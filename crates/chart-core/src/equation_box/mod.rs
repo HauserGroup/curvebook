@@ -326,6 +326,16 @@ pub fn resolve_model_equation_tex(
     }
 }
 
+fn equation_status_suffix(res: &ResultSheet) -> Option<&'static str> {
+    match res.status {
+        ResultStatus::FrozenStale => Some(" \\text{ \u{2014} frozen (stale)}"),
+        ResultStatus::ImportedStale => Some(" \\text{ \u{2014} imported (stale)}"),
+        ResultStatus::Imported => Some(" \\text{ \u{2014} imported}"),
+        ResultStatus::UpToDate if res.is_imported() => Some(" \\text{ \u{2014} imported}"),
+        _ => None,
+    }
+}
+
 /// Resolve the live TeX equation string (or diagnostic placeholder) from `doc`.
 pub(super) fn resolve_model_equation(
     doc: &ProjectDocument,
@@ -361,7 +371,7 @@ pub(super) fn resolve_model_equation(
         Some(ov)
     };
 
-    match &res.analysis.kind {
+    let resolved = match &res.analysis.kind {
         AnalysisKind::NonlinearRegression(nl) => {
             let equation_id =
                 overlay_for_dataset.map(|c| c.equation_id.as_str()).filter(|id| !id.trim().is_empty()).unwrap_or(nl.equation_id.as_str());
@@ -402,27 +412,28 @@ pub(super) fn resolve_model_equation(
         }
         AnalysisKind::SimpleLogisticRegression(_) => {
             if !substituted {
-                return ResolvedEquation::Tex(String::from("P(Y=1) = \\frac{1}{1 + e^{-(\\beta_0 + \\beta_1 X)}}"));
-            }
-            let b0 = params
-                .iter()
-                .find(|(k, _)| matches!(normalize_scalar_key(k).as_str(), "beta0" | "b0" | "b_0"))
-                .map(|(_, v)| *v)
-                .or_else(|| find_legacy_prefixed_logistic_scalar(doc, res, data_set_index, &["beta0", "b0", "b_0"]));
-            let b1 = params
-                .iter()
-                .find(|(k, _)| matches!(normalize_scalar_key(k).as_str(), "beta1" | "b1" | "b_1"))
-                .map(|(_, v)| *v)
-                .or_else(|| find_legacy_prefixed_logistic_scalar(doc, res, data_set_index, &["beta1", "b1", "b_1"]));
-            match (b0, b1) {
-                (Some(v0), Some(v1)) if v0.is_finite() && v1.is_finite() => {
-                    let b0_str = format_number_sig_figs(v0, EQUATION_SIG_FIGS);
-                    let sign = if v1 < 0.0 { "-" } else { "+" };
-                    let abs_b1_str = format_number_sig_figs(v1.abs(), EQUATION_SIG_FIGS);
-                    let mul = if abs_b1_str.contains("\\times") { " \\cdot " } else { " " };
-                    ResolvedEquation::Tex(format!("P(Y=1) = \\frac{{1}}{{1 + e^{{-({b0_str} {sign} {abs_b1_str}{mul}X)}}}}"))
+                ResolvedEquation::Tex(String::from("P(Y=1) = \\frac{1}{1 + e^{-(\\beta_0 + \\beta_1 X)}}"))
+            } else {
+                let b0 = params
+                    .iter()
+                    .find(|(k, _)| matches!(normalize_scalar_key(k).as_str(), "beta0" | "b0" | "b_0"))
+                    .map(|(_, v)| *v)
+                    .or_else(|| find_legacy_prefixed_logistic_scalar(doc, res, data_set_index, &["beta0", "b0", "b_0"]));
+                let b1 = params
+                    .iter()
+                    .find(|(k, _)| matches!(normalize_scalar_key(k).as_str(), "beta1" | "b1" | "b_1"))
+                    .map(|(_, v)| *v)
+                    .or_else(|| find_legacy_prefixed_logistic_scalar(doc, res, data_set_index, &["beta1", "b1", "b_1"]));
+                match (b0, b1) {
+                    (Some(v0), Some(v1)) if v0.is_finite() && v1.is_finite() => {
+                        let b0_str = format_number_sig_figs(v0, EQUATION_SIG_FIGS);
+                        let sign = if v1 < 0.0 { "-" } else { "+" };
+                        let abs_b1_str = format_number_sig_figs(v1.abs(), EQUATION_SIG_FIGS);
+                        let mul = if abs_b1_str.contains("\\times") { " \\cdot " } else { " " };
+                        ResolvedEquation::Tex(format!("P(Y=1) = \\frac{{1}}{{1 + e^{{-({b0_str} {sign} {abs_b1_str}{mul}X)}}}}"))
+                    }
+                    _ => ResolvedEquation::Placeholder("(Fit parameters unavailable)".to_owned()),
                 }
-                _ => ResolvedEquation::Placeholder("(Fit parameters unavailable)".to_owned()),
             }
         }
         // Model-free / non-parametric curve analyses never emit bogus diagnostic scalar dumps (`AUD-13-18`).
@@ -457,6 +468,15 @@ pub(super) fn resolve_model_equation(
                 ResolvedEquation::Empty
             }
         }
+    };
+    match resolved {
+        ResolvedEquation::Tex(mut tex) if !tex.trim().is_empty() => {
+            if let Some(suffix) = equation_status_suffix(res) {
+                tex.push_str(suffix);
+            }
+            ResolvedEquation::Tex(tex)
+        }
+        other => other,
     }
 }
 

@@ -78,8 +78,9 @@ mod multiplicity_tab;
 
 pub use linear_trend::{LinearTrendResult, linear_trend_test};
 pub use multiplicity_tab::{
-    PerSliceFamilyMeta, adjusted_p_column_header, build_multiplicity_tab, build_multiplicity_tab_with_options,
-    build_multiplicity_tab_with_slice_families, build_multiplicity_tab_with_spec, format_sp8_6_family_footnote,
+    MultiplicityTabOverrides, PerSliceFamilyMeta, adjusted_p_column_header, build_multiplicity_tab, build_multiplicity_tab_with_options,
+    build_multiplicity_tab_with_overrides, build_multiplicity_tab_with_slice_families, build_multiplicity_tab_with_spec,
+    format_sp8_6_family_footnote, format_sp8_6_family_footnote_with_overrides,
 };
 pub use p_adjust::{
     adjust_benjamini_hochberg, adjust_benjamini_yekutieli, adjust_bonferroni, adjust_hochberg, adjust_holm_bonferroni, adjust_holm_sidak,

@@ -56,24 +56,24 @@ pub(super) fn describe_analysis_kind(
         AnalysisKind::Multivariate(s) => describe_multivariate(s, res, source_ds),
         AnalysisKind::LinearRegression(s) => describe_linear_regression(s, res),
         AnalysisKind::NonlinearRegression(s) => describe_nonlinear_regression(s, res),
-        AnalysisKind::FitSplineLowess(s) => describe_spline_lowess(s),
+        AnalysisKind::FitSplineLowess(s) => describe_spline_lowess(s, res),
         AnalysisKind::AreaUnderCurve(s) => describe_area_under_curve(s, res),
         AnalysisKind::DescriptiveStats(s) => describe_descriptive(s, res, source_ds),
         AnalysisKind::OutlierDetection(s) => describe_outlier_detection(s),
         AnalysisKind::Transform(s) => describe_transform(s, source_ds),
-        AnalysisKind::SimpleLogisticRegression(s) => describe_simple_logistic(s),
+        AnalysisKind::SimpleLogisticRegression(s) => describe_simple_logistic(s, res),
         AnalysisKind::LeveneTest(s) => describe_levene_test(s),
         AnalysisKind::Manova(s) => describe_manova(s, source_ds),
         AnalysisKind::CompetingRisks(s) => describe_competing_risks(s, res, source_ds),
-        AnalysisKind::CochranMantelHaenszel(s) => describe_cmh(s, source_ds),
+        AnalysisKind::CochranMantelHaenszel(s) => describe_cmh(s, res, source_ds),
         AnalysisKind::ImportedSnapshot(s) => {
             let label = if s.original_kind_label.trim().is_empty() { "Imported analysis" } else { s.original_kind_label.as_str() };
             vec![ReportBlock::Paragraph(vec![plain(format!("Preserved external result snapshot ({label}); not computed by CurveBook."))])]
         }
-        AnalysisKind::RowStatistics(s) => describe_row_statistics(s, spec.confidence_level.percent()),
-        AnalysisKind::FractionOfTotal(s) => describe_fraction_of_total(s, spec.confidence_level.percent()),
+        AnalysisKind::RowStatistics(s) => describe_row_statistics(s, source_ds, spec.confidence_level.percent()),
+        AnalysisKind::FractionOfTotal(s) => describe_fraction_of_total(s, res, spec.confidence_level.percent()),
         AnalysisKind::CurveCalculus(s) => describe_curve_calculus(s),
-        AnalysisKind::MonteCarloSimulation(s) => describe_monte_carlo(s),
+        AnalysisKind::MonteCarloSimulation(s) => describe_monte_carlo(doc, s),
         AnalysisKind::FrequencyDistribution(s) => describe_frequency_distribution(s, res),
     }
 }
@@ -90,7 +90,7 @@ fn describe_frequency_distribution(s: &FrequencyDistributionSpec, res: &ResultSh
     } else {
         None
     };
-    let rule_desc = match effective_note {
+    let base_rule_desc = match effective_note {
         Some(note) if note.contains("single unit-width bin") => {
             String::from("a single unit-width bin centered on the constant active data value (automatic binning fallback)")
         }
@@ -104,6 +104,16 @@ fn describe_frequency_distribution(s: &FrequencyDistributionSpec, res: &ResultSh
             format!("{requested_desc} (bin count capped at the automatic safety ceiling)")
         }
         _ => requested_desc,
+    };
+    let rule_desc = if effective_note.is_some_and(|note| note.contains("Floating-point resolution")) {
+        match res.lookup_scalar("Bin count", None) {
+            Some(k) if k >= 1.0 => {
+                format!("{base_rule_desc} (reduced to {} strictly ascending bin(s) due to floating-point precision)", format_exact_float(k))
+            }
+            _ => format!("{base_rule_desc} (bin count reduced due to floating-point precision)"),
+        }
+    } else {
+        base_rule_desc
     };
     let bounds_desc = match (s.first_bin_center, s.last_bin_center) {
         (Some(lo), Some(hi)) => format!(" spanning bin centers from {} to {}", format_exact_float(lo), format_exact_float(hi)),
@@ -126,20 +136,31 @@ fn describe_frequency_distribution(s: &FrequencyDistributionSpec, res: &ResultSh
         SubcolumnAggregation::PerSubcolumn => "tabulating each replicate subcolumn separately",
     };
     let gauss_desc = if s.overlay_gaussian {
-        if s.output_mode.is_cumulative() {
-            " A Gaussian cumulative distribution curve parameterized by each series' sample mean and SD was overlaid."
+        let curve_kind = if s.output_mode.is_cumulative() { "cumulative distribution" } else { "density" };
+        if res.is_computed_readable() {
+            let emitted_gauss = res.fitted_curves.iter().filter(|c| c.equation_id.starts_with("histogram_gaussian_")).count();
+            let skipped_gauss = res.checklist.iter().any(|c| c.assumption == "Gaussian density overlay" && c.status == ChecklistStatus::Warn);
+            if emitted_gauss == 0 {
+                String::from(" A Gaussian overlay was requested but omitted because n < 2 or sample SD equaled zero.")
+            } else if skipped_gauss {
+                format!(
+                    " A Gaussian {curve_kind} curve parameterized by sample mean and SD was overlaid for series with n >= 2 and positive SD (omitted where n < 2 or SD = 0)."
+                )
+            } else {
+                format!(" A Gaussian {curve_kind} curve parameterized by each series' sample mean and SD was overlaid.")
+            }
         } else {
-            " A Gaussian density curve parameterized by each series' sample mean and SD was overlaid."
+            format!(" A Gaussian {curve_kind} curve parameterized by each series' sample mean and SD was overlaid.")
         }
     } else {
-        ""
+        String::new()
     };
     vec![ReportBlock::Paragraph(vec![plain(format!(
         "Frequency distributions were tabulated into uniform right-closed bins using {rule_desc}{bounds_desc}, {agg_desc}, and reported as {mode_desc}.{gauss_desc}"
     ))])]
 }
 
-fn describe_row_statistics(s: &RowStatisticsSpec, conf_percent: f64) -> Vec<ReportBlock> {
+fn describe_row_statistics(s: &RowStatisticsSpec, source_ds: Option<&DataSheet>, conf_percent: f64) -> Vec<ReportBlock> {
     let conf_pct = format_exact_float(conf_percent);
     let summary_desc = match s.summary {
         RowSummaryKind::MeanSd => String::from("arithmetic mean, sample standard deviation (SD), and active replicate count N"),
@@ -147,7 +168,7 @@ fn describe_row_statistics(s: &RowStatisticsSpec, conf_percent: f64) -> Vec<Repo
         RowSummaryKind::MeanCv => String::from("arithmetic mean, percentage coefficient of variation (%CV), and active replicate count N"),
         RowSummaryKind::MeanCi => format!("arithmetic mean and two-sided Student's t {conf_pct}% confidence interval"),
         RowSummaryKind::MeanMinMax => String::from("arithmetic mean with minimum and maximum bounds"),
-        RowSummaryKind::Total => String::from("row-wise sum (total) across active replicates"),
+        RowSummaryKind::Total => String::from("row-wise sum (total) across active entries"),
         RowSummaryKind::MedianQuartiles => {
             String::from("median with first/third quartiles (Q1, Q3) and interquartile range (IQR; Hyndman-Fan type 6)")
         }
@@ -161,17 +182,27 @@ fn describe_row_statistics(s: &RowStatisticsSpec, conf_percent: f64) -> Vec<Repo
                 format_exact_float(upper)
             )
         }
-        RowSummaryKind::GeometricMeanSd => String::from("geometric mean and geometric SD factor over strictly positive replicates"),
+        RowSummaryKind::GeometricMeanSd => String::from("geometric mean and geometric SD factor over strictly positive observations"),
         RowSummaryKind::GeometricMeanCi => {
-            format!("geometric mean and back-transformed {conf_pct}% confidence interval over strictly positive replicates")
+            format!("geometric mean and back-transformed {conf_pct}% confidence interval over strictly positive observations")
         }
     };
+    let scope_desc = match source_ds.map(|ds| &ds.archetype) {
+        Some(curvebook_doc::TableArchetype::Column(_) | curvebook_doc::TableArchetype::MultipleVariables(_)) => "across selected columns in each row",
+        _ => "across active replicates in each row",
+    };
+    let is_pre_sum = source_ds.is_some_and(|ds| ds.archetype.primary_subcolumn_mode().is_some_and(SubcolumnMode::is_pre_summarized));
+    let pre_sum_note = if is_pre_sum {
+        " On pre-summarized tables, raw-replicate-only metrics (min/max, order statistics, and geometric summaries) are left blank where not reconstructible from entered summaries."
+    } else {
+        ""
+    };
     vec![ReportBlock::Paragraph(vec![plain(format!(
-        "Row-wise replicate summary statistics computed the {summary_desc} across active replicates in each row, exposing an analyzable summary table for downstream analyses."
+        "Row-wise summary statistics computed the {summary_desc} {scope_desc}, exposing an analyzable summary table for downstream analyses.{pre_sum_note}"
     ))])]
 }
 
-fn describe_fraction_of_total(s: &FractionOfTotalSpec, conf_percent: f64) -> Vec<ReportBlock> {
+fn describe_fraction_of_total(s: &FractionOfTotalSpec, res: &ResultSheet, conf_percent: f64) -> Vec<ReportBlock> {
     let scale = if s.output_percent { "percentages (0% to 100%)" } else { "unit fractions (0.0 to 1.0)" };
     let denom = match s.denominator {
         FractionDenominator::ColumnTotal => "column totals",
@@ -181,21 +212,74 @@ fn describe_fraction_of_total(s: &FractionOfTotalSpec, conf_percent: f64) -> Vec
     };
     let ci_note = match s.ci_method {
         ProportionCiMethod::None => String::new(),
-        ProportionCiMethod::Wilson => format!(
-            " Binomial proportion {}% confidence intervals were computed for non-negative integer count tables using the Wilson (1927) score interval.",
-            format_exact_float(conf_percent)
-        ),
-        ProportionCiMethod::ClopperPearson => format!(
-            " Binomial proportion {}% confidence intervals were computed for non-negative integer count tables using the exact Clopper-Pearson (1934) beta-quantile interval.",
-            format_exact_float(conf_percent)
-        ),
+        ProportionCiMethod::Wilson | ProportionCiMethod::ClopperPearson => {
+            let method_lbl = match s.ci_method {
+                ProportionCiMethod::Wilson => "Wilson (1927) score",
+                ProportionCiMethod::ClopperPearson => "exact Clopper-Pearson (1934) beta-quantile",
+                ProportionCiMethod::None => "",
+            };
+            let conf_str = format_exact_float(conf_percent);
+            if res.is_computed_readable() {
+                let mut computed_ci = 0_usize;
+                let mut omitted_ci = 0_usize;
+                for tab in &res.tabs {
+                    if !tab.id.starts_with("fraction-") {
+                        continue;
+                    }
+                    let ci_pairs: Vec<(usize, usize)> = tab
+                        .column_headers
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(idx, h)| {
+                            if h.ends_with("(Lower CI)") && idx >= 1 {
+                                Some((idx, idx - 1))
+                            } else if h.ends_with("(Upper CI)") && idx >= 2 {
+                                Some((idx, idx - 2))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    for row in &tab.rows {
+                        for &(c_idx, val_idx) in &ci_pairs {
+                            let val_present = !matches!(row.get(val_idx), None | Some(curvebook_doc::ResultCell::Empty));
+                            if !val_present {
+                                continue;
+                            }
+                            match row.get(c_idx) {
+                                Some(curvebook_doc::ResultCell::Number { value, .. }) if value.is_finite() => computed_ci += 1,
+                                Some(curvebook_doc::ResultCell::ConfidenceInterval { .. }) => computed_ci += 1,
+                                _ => omitted_ci += 1,
+                            }
+                        }
+                    }
+                }
+                if computed_ci == 0 {
+                    format!(
+                        " Binomial proportion {conf_str}% confidence intervals ({method_lbl}) were requested but omitted because the table does not contain unaveraged non-negative integer counts."
+                    )
+                } else if omitted_ci > 0 {
+                    format!(
+                        " Binomial proportion {conf_str}% confidence intervals ({method_lbl}) were computed only for eligible unaveraged non-negative integer count totals and omitted on non-integer or averaged cells."
+                    )
+                } else {
+                    format!(
+                        " Binomial proportion {conf_str}% confidence intervals were computed for non-negative integer count tables using the {method_lbl} interval."
+                    )
+                }
+            } else {
+                format!(
+                    " Binomial proportion {conf_str}% confidence intervals were computed for non-negative integer count tables using the {method_lbl} interval."
+                )
+            }
+        }
     };
     vec![ReportBlock::Paragraph(vec![plain(format!(
         "Fraction-of-total reduction expressed each active cell as {scale} relative to {denom}, exposing an analyzable table for downstream analyses.{ci_note}"
     ))])]
 }
 
-fn describe_monte_carlo(s: &MonteCarloSpec) -> Vec<ReportBlock> {
+fn describe_monte_carlo(doc: &ProjectDocument, s: &MonteCarloSpec) -> Vec<ReportBlock> {
     let mut runs = vec![plain(format!(
         "A deterministic chained Monte Carlo simulation (Metropolis & Ulam 1949; Robert & Casella 2004) executed {} iteration(s) from master seed {} using SplitMix64/Xoshiro256** per-iteration seed derivation.",
         s.iterations, s.seed
@@ -233,7 +317,15 @@ fn describe_monte_carlo(s: &MonteCarloSpec) -> Vec<ReportBlock> {
     } else {
         runs.push(plain(" Summary statistics and per-iteration tables were emitted for All, Hits, and Not Hits partitions."));
     }
-    if s.exclude_flagged_fits {
+    let downstream_excludes_flagged = s.downstream_result_sheet_id.as_ref().is_some_and(|cid| {
+        doc.result_sheet(cid).is_some_and(|rs| {
+            matches!(
+                &rs.analysis.kind,
+                AnalysisKind::NonlinearRegression(nl) if nl.fit_flag_rules.as_ref().is_some_and(|rules| rules.exclude_flagged_from_summary)
+            )
+        })
+    });
+    if s.exclude_flagged_fits || downstream_excludes_flagged {
         runs.push(plain(" Iterations with flagged, ambiguous, or non-converged downstream nonlinear fits were excluded from summaries."));
     }
     vec![ReportBlock::Paragraph(runs)]
@@ -264,16 +356,21 @@ fn describe_descriptive(s: &DescriptiveSpec, res: &ResultSheet, source_ds: Optio
     } else {
         !is_summary && (s.run_normality_battery || s.normality_only)
     };
-    let has_qq = if res.is_computed_readable() {
-        res.tabs.iter().any(|t| t.id == "normal-qq" || t.id == "lognormal-qq")
+    let (has_normal_qq, has_lognormal_qq) = if res.is_computed_readable() {
+        (res.tabs.iter().any(|t| t.id == "normal-qq"), res.tabs.iter().any(|t| t.id == "lognormal-qq"))
     } else {
-        !is_summary && (s.emit_qq_tabs || s.normality_only)
+        (!is_summary && (s.emit_qq_tabs || s.normality_only || s.run_normality_battery), !is_summary && (s.emit_qq_tabs || s.normality_only))
     };
     let one_sample_tab = if res.is_computed_readable() { res.tabs.iter().find(|t| t.id == "one-sample") } else { None };
     let has_one_sample =
         if res.is_computed_readable() { one_sample_tab.is_some() } else { !is_summary && !s.normality_only && s.hypothetical_value.is_some() };
 
-    let qq_note = if has_qq { " Normal and lognormal Q-Q coordinate tables were emitted." } else { "" };
+    let qq_note = match (has_normal_qq, has_lognormal_qq) {
+        (true, true) => " Normal and lognormal Q-Q coordinate tables were emitted.",
+        (true, false) => " A normal Q-Q coordinate table was emitted.",
+        (false, true) => " A lognormal Q-Q coordinate table was emitted.",
+        (false, false) => "",
+    };
     let norm = if has_normality { NORM_DESC } else { "" };
     let sig_note = s.significant_digits.map_or_else(String::new, |d| format!(" Results were formatted to {d} significant digits."));
     let xy_x_note = if s.include_x_column && matches!(source_ds.map(|ds| &ds.archetype), Some(curvebook_doc::TableArchetype::Xy(_))) {
@@ -459,32 +556,53 @@ fn describe_transform(s: &TransformAnalysisSpec, source_ds: Option<&DataSheet>) 
                 ErrorPropagationMode::FirstOrderDeltaMethod => "first-order Taylor delta method",
             };
             let mut extra = String::new();
-            if let Some(preset) = pharmacology_preset {
+            let lead = if let Some(preset) = pharmacology_preset {
                 let lbl = match preset {
-                    PharmacologyTransformPreset::LineweaverBurk => "Lineweaver-Burk (1/X, 1/Y)",
-                    PharmacologyTransformPreset::EadieHofstee => "Eadie-Hofstee (Y/X, Y)",
-                    PharmacologyTransformPreset::HanesWoolf => "Hanes-Woolf (X, X/Y)",
-                    PharmacologyTransformPreset::Scatchard => "Scatchard (Y, Y/X)",
-                    PharmacologyTransformPreset::Hill { .. } => "Hill (log10 X, log10(Y / (Y_max - Y)))",
+                    PharmacologyTransformPreset::LineweaverBurk => String::from("Lineweaver-Burk (1/X, 1/Y)"),
+                    PharmacologyTransformPreset::EadieHofstee => String::from("Eadie-Hofstee (Y/X, Y)"),
+                    PharmacologyTransformPreset::HanesWoolf => String::from("Hanes-Woolf (X, X/Y)"),
+                    PharmacologyTransformPreset::Scatchard => String::from("Scatchard (Y, Y/X)"),
+                    PharmacologyTransformPreset::Hill { y_max: Some(ym) } => {
+                        format!("Hill (log10 X, log10(Y / (Y_max - Y)); Y_max = {})", format_exact_float(*ym))
+                    }
+                    PharmacologyTransformPreset::Hill { y_max: None } => String::from("Hill (log10 X, log10(Y / (Y_max - Y)))"),
                 };
-                let _ = write!(extra, " Pharmacology linearizing preset: {lbl}.");
-            }
+                if x_transform.is_some() || y_transform.is_some() {
+                    format!(
+                        "Mathematical table transformation using the {lbl} pharmacology linearizing preset followed by (X: {x_str}; Y: {y_str}) with {err_str} for summary error columns."
+                    )
+                } else {
+                    format!(
+                        "Mathematical table transformation using the {lbl} pharmacology linearizing preset with {err_str} for summary error columns."
+                    )
+                }
+            } else {
+                format!("Mathematical table transformation (X: {x_str}; Y: {y_str}) with {err_str} for summary error columns.")
+            };
             if *interchange_xy {
                 extra.push_str(" X and Y coordinates were interchanged.");
             }
             if let Some(sub) = zero_x_substitute {
-                let _ = write!(extra, " Zero X values were substituted with {} prior to logarithmic transformation.", format_exact_float(*sub));
+                let target_phrase = if is_log_x_transform(*x_transform, *pharmacology_preset) {
+                    "prior to logarithmic transformation"
+                } else {
+                    "prior to X transformation"
+                };
+                let _ = write!(extra, " Zero X values were substituted with {} {target_phrase}.", format_exact_float(*sub));
             }
-            match asymmetric_ci_policy {
-                AsymmetricCiTransformPolicy::Default => {}
-                AsymmetricCiTransformPolicy::AsymmetricEndpoints => {
-                    extra.push_str(" Nonlinear confidence intervals preserved exact transformed asymmetric endpoints.");
-                }
-                AsymmetricCiTransformPolicy::Omit => {
-                    extra.push_str(" Transformed confidence intervals were omitted under nonlinear scaling.");
+            let has_pre_sum_ci = source_ds.is_none_or(|ds| ds.archetype.primary_subcolumn_mode().is_some_and(SubcolumnMode::is_pre_summarized));
+            if has_pre_sum_ci {
+                match asymmetric_ci_policy {
+                    AsymmetricCiTransformPolicy::Default => {}
+                    AsymmetricCiTransformPolicy::AsymmetricEndpoints => {
+                        extra.push_str(" Nonlinear confidence intervals preserved exact transformed asymmetric endpoints.");
+                    }
+                    AsymmetricCiTransformPolicy::Omit => {
+                        extra.push_str(" Transformed confidence intervals were omitted under nonlinear scaling.");
+                    }
                 }
             }
-            vec![plain(format!("Mathematical table transformation (X: {x_str}; Y: {y_str}) with {err_str} for summary error columns.{extra}"))]
+            vec![plain(format!("{lead}{extra}"))]
         }
         TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, output_percent, per_data_set } => {
             let scale = if *output_percent { "0% to 100%" } else { "0.0 to 1.0" };
@@ -599,11 +717,20 @@ fn describe_transform(s: &TransformAnalysisSpec, source_ds: Option<&DataSheet>) 
                     vec![plain(format!("Monte Carlo 2x2 contingency table simulation using {design_lbl} sampling (RNG seed = {seed})."))]
                 }
                 Some(SimulationMode::Column(spec)) => {
+                    let n_groups = spec.column_means.len().max(spec.hooked_means.len());
                     let re_note =
                         spec.random_effect_sd.map_or_else(String::new, |sd| format!(", subject random-effect SD = {}", format_exact_float(sd)));
+                    let outlier_note = if spec.outlier_fraction > 0.0 {
+                        format!(
+                            ", outlier contamination = {}% (shift = {} SD)",
+                            format_exact_float(spec.outlier_fraction * 100.0),
+                            format_exact_float(spec.outlier_shift_sd)
+                        )
+                    } else {
+                        String::new()
+                    };
                     vec![plain(format!(
-                        "Monte Carlo multi-group column simulation ({} group(s) x {row_count} rows, within-group SD = {}{re_note}, RNG seed = {seed}).",
-                        spec.column_means.len(),
+                        "Monte Carlo multi-group column simulation ({n_groups} group(s) x {row_count} rows, within-group SD = {}{re_note}{outlier_note}, RNG seed = {seed}).",
                         format_exact_float(spec.within_sd)
                     ))]
                 }
@@ -640,6 +767,19 @@ fn describe_transform(s: &TransformAnalysisSpec, source_ds: Option<&DataSheet>) 
         }
     };
     vec![ReportBlock::Paragraph(runs)]
+}
+
+fn is_log_x_transform(x_transform: Option<MathTransformPreset>, pharmacology_preset: Option<PharmacologyTransformPreset>) -> bool {
+    matches!(
+        x_transform,
+        Some(
+            MathTransformPreset::Ln
+                | MathTransformPreset::Log10
+                | MathTransformPreset::Log2
+                | MathTransformPreset::ConcentrationToLogM { .. }
+                | MathTransformPreset::ConcentrationToNegativeLogM { .. }
+        )
+    ) || matches!(pharmacology_preset, Some(PharmacologyTransformPreset::Hill { .. }))
 }
 
 fn format_math_preset(preset: MathTransformPreset, axis_symbol: &str) -> String {
@@ -833,13 +973,18 @@ fn describe_power_analysis_spec_base(spec: &PowerAnalysisSpec) -> String {
     };
     let family_detail = match spec.family {
         PowerTestFamily::TwoProportions => {
-            let mode = match spec.two_proportions_mode {
-                TwoProportionsMethod::PooledNullUnpooledAlt => "pooled null / unpooled alternative variance",
-                TwoProportionsMethod::Unpooled => "unpooled variance",
-                TwoProportionsMethod::CohensH => "arcsine Cohen's h transformation",
-            };
-            let cc = if spec.continuity_correction { " with continuity correction" } else { "" };
-            format!("{} ({mode}{cc})", spec.family.label())
+            let uses_cohens_h = spec.two_proportions_mode == TwoProportionsMethod::CohensH || matches!(spec.effect, PowerEffectSpec::Standardized(_));
+            if uses_cohens_h {
+                format!("{} (uncorrected arcsine Cohen's h transformation)", spec.family.label())
+            } else {
+                let mode = match spec.two_proportions_mode {
+                    TwoProportionsMethod::PooledNullUnpooledAlt => "pooled null / unpooled alternative variance",
+                    TwoProportionsMethod::Unpooled => "unpooled variance",
+                    TwoProportionsMethod::CohensH => "arcsine Cohen's h transformation",
+                };
+                let cc = if spec.continuity_correction { " with continuity correction" } else { "" };
+                format!("{} ({mode}{cc})", spec.family.label())
+            }
         }
         PowerTestFamily::Correlation => {
             let corr_mode = match spec.correlation_method {
@@ -851,7 +996,11 @@ fn describe_power_analysis_spec_base(spec: &PowerAnalysisSpec) -> String {
             format!("{} ({corr_mode})", spec.family.label())
         }
         PowerTestFamily::OneWayAnova => {
-            let k_str = spec.num_groups.map_or_else(|| String::from("unspecified"), |k| k.to_string());
+            let eff_k = spec.num_groups.or(match &spec.effect {
+                PowerEffectSpec::GroupMeansAndSd { means, .. } if means.len() >= 2 => Some(means.len()),
+                _ => None,
+            });
+            let k_str = eff_k.map_or_else(|| String::from("unspecified"), |k| k.to_string());
             format!("{} (k = {k_str} groups)", spec.family.label())
         }
         PowerTestFamily::ChiSquare => {
@@ -967,6 +1116,7 @@ fn describe_power_design_analysis(spec: &PowerAnalysisSpec, res: Option<&ResultS
 
     let source_clause =
         spec.assumed_effect_source.as_deref().map(str::trim).filter(|s| !s.is_empty()).map_or_else(String::new, |s| format!(" (source: {s})"));
+    let two_sided_clause = if matches!(spec.tail_mode, PowerTailMode::OneSided(_)) { " using a two-sided rejection threshold" } else { "" };
 
     let mut sentences = Vec::new();
     let solved = curvebook_stats::power::solve_power(&curvebook_stats::power::power_request_from_doc_spec(spec)).ok();
@@ -978,34 +1128,34 @@ fn describe_power_design_analysis(spec: &PowerAnalysisSpec, res: Option<&ResultS
     if let Some(d) = spec.assumed_true_effect {
         let d_str = format_exact_float(d);
         let type_s = res
-            .filter(|r| matches!(r.status, curvebook_doc::ResultStatus::UpToDate))
+            .filter(|r| r.is_computed_readable())
             .and_then(|r| r.lookup_scalar("TypeSErrorRate", None))
             .or_else(|| computed_summary.and_then(|s| s.single).and_then(|pt| pt.type_s));
         let exag = res
-            .filter(|r| matches!(r.status, curvebook_doc::ResultStatus::UpToDate))
+            .filter(|r| r.is_computed_readable())
             .and_then(|r| r.lookup_scalar("ExaggerationRatio", None))
             .or_else(|| computed_summary.and_then(|s| s.single).and_then(|pt| pt.exaggeration));
 
         if d == 0.0 {
             sentences.push(format!(
-                "Design analysis (Gelman & Carlin, 2014) evaluated an assumed true effect from outside this study of 0{source_clause}; because the assumed true effect is zero (no true direction), both the Type S error rate and exaggeration ratio are undefined."
+                "Design analysis (Gelman & Carlin, 2014) evaluated an assumed true effect from outside this study of 0{source_clause}{two_sided_clause}; because the assumed true effect is zero (no true direction), both the Type S error rate and exaggeration ratio are undefined."
             ));
         } else if let (Some(ts), Some(ex)) = (type_s, exag) {
             sentences.push(format!(
-                "Design analysis (Gelman & Carlin, 2014) evaluated an assumed true effect from outside this study of {d_str}{source_clause}: if the true difference is {d_str}, a significant result would have the wrong sign with probability {} and would overstate the difference by about {:.2}-fold on average.",
+                "Design analysis (Gelman & Carlin, 2014) evaluated an assumed true effect from outside this study of {d_str}{source_clause}{two_sided_clause}: if the true difference is {d_str}, a significant result would have the wrong sign with probability {} and would overstate the difference by about {:.2}-fold on average.",
                 format_design_prob(ts),
                 ex
             ));
         } else {
             sentences.push(format!(
-                "Design analysis (Gelman & Carlin, 2014) evaluated an assumed true effect from outside this study of {d_str}{source_clause}."
+                "Design analysis (Gelman & Carlin, 2014) evaluated an assumed true effect from outside this study of {d_str}{source_clause}{two_sided_clause}."
             ));
         }
     }
 
     if let Some([lo, hi]) = spec.assumed_true_effect_range {
         sentences.push(format!(
-            "Plausible external assumed true effects from {} to {}{source_clause} were swept across the planned design (Gelman & Carlin, 2014).",
+            "Plausible external assumed true effects from {} to {}{source_clause} were swept across the planned design{two_sided_clause} (Gelman & Carlin, 2014).",
             format_exact_float(lo),
             format_exact_float(hi)
         ));

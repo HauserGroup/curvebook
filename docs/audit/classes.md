@@ -10,7 +10,7 @@ States: `open` (no guard yet), `guarded` (guard on `main`), `partial` (guard on 
 | [import-fidelity](#import-fidelity) | `guarded` | Every value in a file is imported unchanged, or the user is told |
 | [untouched-dialogs](#untouched-dialogs) | `open` | Confirming a dialog without an edit changes nothing |
 | [same-everywhere](#same-everywhere) | `partial` | The same request gives the same result from every entry point |
-| [honest-methods](#honest-methods) | `open` | The methods text describes the calculation that ran |
+| [honest-methods](#honest-methods) | `guarded` | The methods text describes the calculation that ran |
 | [visible-target](#visible-target) | `open` | A command acts only on the table and cells the user can see are selected |
 | [degenerate-data](#degenerate-data) | `open` | Data without information never gives a confident answer |
 
@@ -74,7 +74,7 @@ For every analysis and option, the method, correction and number of comparisons 
 | `CB-1855` unadjusted *P* values labelled adjusted | `2b4a344b1` |
 | `CB-2030` ignored formula reported as used · `CB-2034` wrong test explained · `CB-2035` effect sizes left out | `bb86c83f5` |
 
-**Extend:** `check_methods_report_honesty` in `crates/testkit/src/metamorphic/runner.rs`.
+**Guard:** `check_methods_report_honesty` and `check_result_sheet_label_honesty` in `crates/testkit/src/metamorphic/runner.rs` (`methods_honesty/*`), driven by the exhaustive generated suites in `crates/engine/tests/core_suite/methods_report/honest_groups/` and `crates/engine/tests/core_suite/methods_report/honest_models/` ([run of 2026-12-29](runs/2026-12-29-honest-methods.md)). They cover all 33 `AnalysisKind` variants (compile-time exhaustive match), all 5 `ResultStatus` variants, PlainText/Markdown/LaTeX × Methods/FullReport scopes, result-sheet headers/footnotes/checklists/assumptions, and graph/CLD/nested/dispersion/diagnostic captions. Add any new analysis, option, fallback, or figure caption mode there.
 
 ## visible-target
 

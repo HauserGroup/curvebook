@@ -30,8 +30,8 @@ use curvebook_math::{SafeClamp, format_exact_float};
 pub use describe::describe_power_analysis_spec;
 
 use accounting::{
-    build_manuscript_sample_size_paragraph, exclusion_audit_bullet, observation_accounting_bullet, paired_observations_bullet,
-    resolve_exclusion_counts,
+    build_manuscript_sample_size_paragraph, effective_analyzed_column_indices, exclusion_audit_bullet, observation_accounting_bullet,
+    paired_observations_bullet, resolve_exclusion_counts,
 };
 use describe::{describe_analysis_kind, resolve_effective_power_spec};
 use describe_regression::describe_nonlinear_regression_manuscript;
@@ -343,6 +343,11 @@ where
 // Report Assembly
 // ---------------------------------------------------------------------------
 
+fn is_imported_snapshot_sheet(res: &ResultSheet) -> bool {
+    matches!(res.analysis.kind, AnalysisKind::ImportedSnapshot(_))
+        || (res.is_imported() && matches!(res.provenance, curvebook_doc::ResultProvenance::Imported { .. }))
+}
+
 fn build_manuscript_methods_blocks(
     doc: &ProjectDocument,
     res: &ResultSheet,
@@ -364,9 +369,7 @@ fn build_manuscript_methods_blocks(
         return blocks;
     }
 
-    let is_imported_snapshot = matches!(spec.kind, AnalysisKind::ImportedSnapshot(_))
-        || (res.is_imported() && matches!(res.provenance, curvebook_doc::ResultProvenance::Imported { .. }));
-    if is_imported_snapshot {
+    if is_imported_snapshot_sheet(res) {
         let (source_format, original_kind, _reason) = imported_snapshot_metadata(res);
         let label = if original_kind.trim().is_empty() { res.title() } else { original_kind };
         let origin_phrase = if source_format.eq_ignore_ascii_case("external") {
@@ -389,8 +392,14 @@ fn build_manuscript_methods_blocks(
     let conf_pct = format_exact_float(eff_conf_pct);
 
     let mut lead_runs = build_analysis_lead_runs(spec, &software_tag, &conf_pct, eff_alpha, false);
-    if matches!(res.status, ResultStatus::Dirty) {
-        lead_runs.push(plain(" Result status is pending recalculation (Dirty)."));
+    match res.status {
+        ResultStatus::Dirty => {
+            lead_runs.push(plain(" Result status is pending recalculation (Dirty)."));
+        }
+        ResultStatus::FrozenStale => {
+            lead_runs.push(plain(" Result is a frozen snapshot and may be stale because upstream data changed while frozen."));
+        }
+        _ => {}
     }
     blocks.push(ReportBlock::Paragraph(lead_runs));
 
@@ -464,9 +473,14 @@ fn append_study_context_section(blocks: &mut Vec<ReportBlock>, doc: &ProjectDocu
         src_line.push(plain(")"));
         bullets.push(src_line);
 
-        let selected_labels = selected_column_labels(ds, &res.analysis.selected_data_sets);
+        let effective_cols = effective_analyzed_column_indices(ds, &res.analysis);
+        let selected_labels: Vec<String> = effective_cols.iter().map(|&idx| column_title_at(Some(ds), idx)).collect();
         if !selected_labels.is_empty() {
-            let scope = if res.analysis.selected_data_sets.is_empty() { "All columns analyzed" } else { "Selected columns analyzed" };
+            let scope = if res.analysis.selected_data_sets.is_empty() && effective_cols.len() == ds.archetype.column_count() {
+                "All columns analyzed"
+            } else {
+                "Selected columns analyzed"
+            };
             bullets.push(bullet_kv(scope, [plain(selected_labels.join(", "))]));
         }
 
@@ -609,6 +623,17 @@ fn collect_custom_bracket_labels_for_result(doc: &ProjectDocument, res: &ResultS
 }
 
 fn collect_cld_figures_for_result(doc: &ProjectDocument, res: &ResultSheet) -> Vec<(String, Option<f64>)> {
+    if matches!(res.status, ResultStatus::Failed { .. }) {
+        return Vec::new();
+    }
+    const CLD_SKIP_WARNING_CODES: &[&str] = &[
+        "missing_cld_result",
+        "failed_cld_result",
+        "mismatched_cld_source",
+        "incompatible_cld_result",
+        "stacked_cld_guarded",
+        "overlapping_cld_x_guarded",
+    ];
     let mut out = Vec::new();
     for gs in &doc.graph_sheets {
         if !matches!(
@@ -617,9 +642,30 @@ fn collect_cld_figures_for_result(doc: &ProjectDocument, res: &ResultSheet) -> V
         ) {
             continue;
         }
-        if let Some(cld) = &gs.spec.compact_letter_display
-            && cld.result_sheet_id == res.id
+        let Some(cld) = &gs.spec.compact_letter_display else {
+            continue;
+        };
+        if cld.result_sheet_id != res.id {
+            continue;
+        }
+        if !matches!(gs.spec.kind, curvebook_doc::GraphKind::Column | curvebook_doc::GraphKind::Grouped | curvebook_doc::GraphKind::MultipleVariables)
         {
+            continue;
+        }
+        if res.analysis.source_sheet_id.as_ref().is_some_and(|sid| gs.spec.primary_source_sheet_id != *sid) {
+            continue;
+        }
+        let Ok(scene) = curvebook_chart::compile_graph(gs, doc) else {
+            continue;
+        };
+        if scene.warnings.iter().any(|w| CLD_SKIP_WARNING_CODES.contains(&w.code.as_str())) {
+            continue;
+        }
+        let drew_cld = scene
+            .primitives
+            .iter()
+            .any(|p| matches!(p, curvebook_chart::ScenePrimitive::Text(t) if t.rich.plain_text().contains("sharing at least one letter")));
+        if drew_cld {
             out.push((gs.title.clone(), cld.alpha_override));
         }
     }
@@ -779,7 +825,7 @@ fn clean_percent_from_alpha(alpha: f64) -> f64 {
     (((1.0 - alpha) * 100.0) * 1e9).round() / 1e9
 }
 
-fn clean_alpha_cutoff(v: f64) -> f64 {
+pub(crate) fn clean_alpha_cutoff(v: f64) -> f64 {
     if !v.is_finite() {
         return v;
     }
@@ -801,6 +847,14 @@ pub(crate) fn effective_report_alpha(doc: &ProjectDocument, res: &ResultSheet) -
         return (clean_percent_from_alpha(alpha), alpha);
     }
     let spec = &res.analysis;
+    if let AnalysisKind::MultipleRowTTests(mr) = &spec.kind
+        && !mr.multiplicity.method.is_fdr()
+        && mr.multiplicity.threshold.is_finite()
+        && mr.multiplicity.threshold > 0.0
+        && mr.multiplicity.threshold < 1.0
+    {
+        return (spec.confidence_level.percent(), clean_alpha_cutoff(mr.multiplicity.threshold));
+    }
     (spec.confidence_level.percent(), clean_alpha_cutoff(spec.confidence_level.alpha()))
 }
 
@@ -823,7 +877,17 @@ fn append_methods_section(
     source_ds: Option<&DataSheet>,
     software: SoftwareAttribution<'_>,
 ) {
-    if res.is_imported() || matches!(res.analysis.kind, AnalysisKind::ImportedSnapshot(_)) {
+    if let ResultStatus::Failed { code: err_code, message } = &res.status {
+        blocks.push(ReportBlock::Section(vec![plain("Statistical and Mathematical Methods")]));
+        let proc_title = res.analysis.kind.derive_auto_title();
+        let software_tag = CURVEBOOK_CITATION.methods_software_tag_with_doi(software.version, software.concept_doi);
+        blocks.push(ReportBlock::Paragraph(vec![plain(format!(
+            "Analysis failed in {software_tag} ({err_code}: {message}); {proc_title} did not produce computed results."
+        ))]));
+        return;
+    }
+
+    if is_imported_snapshot_sheet(res) {
         blocks.push(ReportBlock::Section(vec![plain("Imported results (not computed by CurveBook)")]));
         let (source_format, original_kind, reason) = imported_snapshot_metadata(res);
         let staleness = if matches!(res.status, ResultStatus::ImportedStale) {
@@ -887,6 +951,13 @@ fn build_analysis_lead_runs(
             }
             runs
         }
+        AnalysisKind::NonlinearRegression(nl) if nl.plot_function_only || nl.plot_distribution.is_some() => {
+            let mut runs = vec![plain(format!("Theoretical curve evaluation was performed in {software_tag}."))];
+            if full_report {
+                runs.push(plain(summary_fmt_note));
+            }
+            runs
+        }
         AnalysisKind::NonlinearRegression(nl) if nl.method == FitMethod::RobustCauchy => {
             let mut runs = vec![plain(format!("Statistical analyses were performed in {software_tag}."))];
             if full_report {
@@ -907,7 +978,10 @@ fn build_analysis_lead_runs(
                 let t2 = format_exact_float(clean_alpha_cutoff(t2_raw));
                 let t3 = format_exact_float(clean_alpha_cutoff(t3_raw));
                 let t4 = format_exact_float(clean_alpha_cutoff(t4_raw));
-                let (sym, tex_sym, metric_sym, desc) = if is_fdr {
+                let is_bky = ps.method == curvebook_doc::PValueStackMethod::TwoStageBky;
+                let (sym, tex_sym, metric_sym, desc) = if is_bky {
+                    ("Q", "Q", "decision value", "false discovery rate threshold ")
+                } else if is_fdr {
                     ("Q", "Q", "q", "false discovery rate threshold ")
                 } else {
                     ("alpha", "\\alpha", "p", "nominal significance threshold ")
@@ -937,13 +1011,23 @@ fn build_analysis_lead_runs(
                     plain("."),
                 ]
             } else if full_report {
+                let output_label = match ps.method {
+                    curvebook_doc::PValueStackMethod::TwoStageBky => "FDR discovery decisions (two-stage BKY)",
+                    curvebook_doc::PValueStackMethod::BenjaminiHochberg | curvebook_doc::PValueStackMethod::BenjaminiYekutieli => "FDR q-values",
+                    _ => "adjusted P values",
+                };
                 vec![
-                    plain(format!("Analyses were conducted in {software_tag} reporting adjusted P values, using stored P-value formatting rule ")),
+                    plain(format!("Analyses were conducted in {software_tag} reporting {output_label}, using stored P-value formatting rule ")),
                     plain(p_format_label(spec.p_value_format)),
                     plain(format!(".{summary_fmt_note}")),
                 ]
             } else {
-                vec![plain(format!("Statistical analyses were performed in {software_tag} reporting adjusted P values."))]
+                let output_label = match ps.method {
+                    curvebook_doc::PValueStackMethod::TwoStageBky => "FDR discovery decisions (two-stage BKY)",
+                    curvebook_doc::PValueStackMethod::BenjaminiHochberg | curvebook_doc::PValueStackMethod::BenjaminiYekutieli => "FDR q-values",
+                    _ => "adjusted P values",
+                };
+                vec![plain(format!("Statistical analyses were performed in {software_tag} reporting {output_label}."))]
             }
         }
         _ if spec.show_significance_stars && full_report => {
@@ -995,12 +1079,6 @@ fn build_analysis_lead_runs(
             plain(" confidence intervals and P values."),
         ],
     }
-}
-
-pub(crate) fn selected_column_labels(ds: &DataSheet, selected: &[usize]) -> Vec<String> {
-    let total = ds.archetype.column_count();
-    let indices: Vec<usize> = if selected.is_empty() { (0..total).collect() } else { selected.iter().copied().filter(|&i| i < total).collect() };
-    indices.into_iter().map(|idx| column_title_at(Some(ds), idx)).collect()
 }
 
 pub(crate) fn column_title_at(source_ds: Option<&DataSheet>, col_idx: usize) -> String {

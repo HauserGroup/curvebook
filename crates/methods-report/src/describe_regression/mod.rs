@@ -5,8 +5,9 @@ mod plot_only;
 mod rules;
 
 use curvebook_doc::{
-    ConvergenceStrictness, CurveContrastAdjustment, CurveContrastFamily, CurveParameterContrastSpec, FitMethod, ModelComparisonQuestion,
-    NonlinearFitSpec, OutlierHandling, ProjectDocument, ReplicateFitMode, ResultSheet, ResultStatus, WeightingScheme, WeightingSource,
+    CiBound, ConvergenceStrictness, CurveContrastAdjustment, CurveContrastFamily, CurveParameterContrastSpec, FitMethod, IdentifiabilityMode,
+    ModelComparisonQuestion, NonlinearFitSpec, OutlierHandling, ProjectDocument, ReplicateFitMode, ResultCell, ResultSheet, ResultStatus, ResultTab,
+    WeightingScheme, WeightingSource,
 };
 use curvebook_fit::result::{EffectiveDoseDefinition, effective_dose_definition};
 use curvebook_fit::{get_builtin_model, resolve_model_from_spec};
@@ -81,7 +82,100 @@ fn append_nonlinear_method_runs(runs: &mut Vec<TextRun>, s: &NonlinearFitSpec, m
     }
 }
 
-fn append_nonlinear_ci_runs(runs: &mut Vec<TextRun>, s: &NonlinearFitSpec, conf_percent: f64, manuscript: bool) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProfileCiOutcome {
+    ComputedAll,
+    ComputedStableSubspace,
+    FallbackToWald,
+}
+
+fn nonlinear_df_is_zero(res: &ResultSheet, param_tab: Option<&ResultTab>) -> bool {
+    if let Some(gof) = res.tabs.iter().find(|t| t.id == "nonlinear_gof")
+        && let Some(row_idx) = gof.row_labels.iter().position(|l| l == "Degrees of Freedom")
+        && let Some(row) = gof.rows.get(row_idx)
+    {
+        let df_vals: Vec<f64> = row
+            .iter()
+            .filter_map(|c| match c {
+                ResultCell::Number { value, .. } if value.is_finite() => Some(*value),
+                _ => None,
+            })
+            .collect();
+        if !df_vals.is_empty() {
+            return df_vals.iter().all(|&v| v <= 0.0);
+        }
+    }
+    param_tab.is_some_and(|t| {
+        t.footnotes.iter().any(|f| f.contains(" \u{00b7} DF = 0 \u{00b7} ") || f.ends_with(" \u{00b7} DF = 0") || f.starts_with("DF = 0"))
+    })
+}
+
+fn nonlinear_cov_is_rank_deficient(res: &ResultSheet, param_tab: Option<&ResultTab>, is_report_all: bool) -> bool {
+    let cov_rank_deficient = res.tabs.iter().find(|t| t.id == "nonlinear_covariance").is_some_and(|cov| {
+        cov.footnotes.iter().any(|f| {
+            f.strip_prefix("Numerical rank: ")
+                .and_then(|rest| rest.split_once('/'))
+                .and_then(|(r, k)| Some((r.trim().parse::<usize>().ok()?, k.trim().parse::<usize>().ok()?)))
+                .is_some_and(|(r, k)| k > 0 && r < k)
+        })
+    });
+    if cov_rank_deficient {
+        return true;
+    }
+    if is_report_all && let Some(pt) = param_tab {
+        let ci_col = pt.column_headers.iter().position(|h| h.contains("Confidence Interval"));
+        let dep_col = pt.column_headers.iter().position(|h| h == "Dependency");
+        if let (Some(ci_idx), Some(dep_idx)) = (ci_col, dep_col) {
+            return pt.rows.iter().any(|row| {
+                let ci_unavail =
+                    matches!(row.get(ci_idx), Some(ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable }));
+                let dep_one = matches!(row.get(dep_idx), Some(ResultCell::Number { value, .. }) if value.is_finite() && *value >= 1.0 - 1e-12);
+                ci_unavail && dep_one
+            });
+        }
+    }
+    false
+}
+
+fn nonlinear_profile_ci_outcome(s: &NonlinearFitSpec, res: &ResultSheet, param_tab: Option<&ResultTab>) -> ProfileCiOutcome {
+    let mode = s.effective_identifiability_mode();
+    let has_ambig_status = param_tab.is_some_and(|t| t.footnotes.iter().any(|f| f.contains("Status: Ambiguous")));
+    if has_ambig_status {
+        let has_stable_profile_ci = mode == Some(IdentifiabilityMode::IdentifyUnstableParameters)
+            && param_tab.is_some_and(|pt| {
+                let Some(ci_idx) = pt.column_headers.iter().position(|h| h.contains("Confidence Interval")) else {
+                    return false;
+                };
+                pt.rows.iter().any(|row| {
+                    matches!(
+                        row.get(ci_idx),
+                        Some(
+                            ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), .. }
+                                | ResultCell::ConfidenceInterval { upper: CiBound::Finite(_), .. }
+                        )
+                    )
+                })
+            });
+        return if has_stable_profile_ci { ProfileCiOutcome::ComputedStableSubspace } else { ProfileCiOutcome::FallbackToWald };
+    }
+    if mode == Some(IdentifiabilityMode::ReportAll) && nonlinear_cov_is_rank_deficient(res, param_tab, true) {
+        return ProfileCiOutcome::FallbackToWald;
+    }
+    ProfileCiOutcome::ComputedAll
+}
+
+fn nonlinear_fit_did_not_converge(param_tab: Option<&ResultTab>) -> bool {
+    param_tab.is_some_and(|t| {
+        t.footnotes.iter().any(|f| {
+            !f.contains("Status: Partial convergence")
+                && ["Status: HitMaxIters", "Status: Diverged", "Status: BadInitialValues", "Status: ImpossibleWeights", "Status: InsufficientData"]
+                    .iter()
+                    .any(|prefix| f.contains(prefix))
+        })
+    })
+}
+
+fn append_nonlinear_ci_runs(runs: &mut Vec<TextRun>, s: &NonlinearFitSpec, res: &ResultSheet, conf_percent: f64, manuscript: bool) {
     if s.method == FitMethod::RobustCauchy {
         runs.push(plain(if manuscript {
             " Robust Cauchy regression reported best-fit parameter estimates, residuals, and RSDR without least-squares standard errors or confidence intervals."
@@ -91,15 +185,49 @@ fn append_nonlinear_ci_runs(runs: &mut Vec<TextRun>, s: &NonlinearFitSpec, conf_
         return;
     }
     let conf_pct = format_exact_float(conf_percent);
+    let up_to_date = res.is_computed_readable();
+    let param_tab = up_to_date.then(|| res.tabs.iter().find(|t| t.id == "nonlinear_parameters")).flatten();
+    if up_to_date && nonlinear_fit_did_not_converge(param_tab) {
+        runs.push(plain(" Parameter confidence intervals were omitted because the nonlinear fit did not converge."));
+        return;
+    }
+    if up_to_date && nonlinear_df_is_zero(res, param_tab) {
+        runs.push(plain(" Parameter confidence intervals were omitted because residual degrees of freedom equaled zero (DF = 0)."));
+        return;
+    }
     if s.profile_likelihood_ci {
+        match if up_to_date { nonlinear_profile_ci_outcome(s, res, param_tab) } else { ProfileCiOutcome::ComputedAll } {
+            ProfileCiOutcome::FallbackToWald => {
+                runs.extend([
+                    plain(" Profile-likelihood "),
+                    pct_math(&conf_pct),
+                    plain(" confidence intervals were requested, but fell back to symmetric asymptotic Wald intervals (with open/unavailable bounds where unidentifiable) because the Jacobian was rank-deficient/ambiguous."),
+                ]);
+            }
+            ProfileCiOutcome::ComputedStableSubspace => {
+                runs.extend([
+                    plain(" Asymmetrical "),
+                    pct_math(&conf_pct),
+                    plain(" confidence intervals were computed by Venzon-Moolgavkar profile-likelihood root finding on the identifiable parameter subspace (unstable parameters were masked without confidence intervals)."),
+                ]);
+            }
+            ProfileCiOutcome::ComputedAll => {
+                runs.extend([
+                    plain(" Asymmetrical "),
+                    pct_math(&conf_pct),
+                    plain(if manuscript {
+                        " confidence intervals were computed by Venzon-Moolgavkar profile-likelihood root finding."
+                    } else {
+                        " confidence intervals were computed by Venzon-Moolgavkar profile-likelihood root finding (supporting open/unbounded bounds on flat likelihood plateaus)."
+                    }),
+                ]);
+            }
+        }
+    } else if s.method == FitMethod::PoissonDeviance {
         runs.extend([
-            plain(" Asymmetrical "),
+            plain(" Symmetric asymptotic "),
             pct_math(&conf_pct),
-            plain(if manuscript {
-                " confidence intervals were computed by Venzon-Moolgavkar profile-likelihood root finding."
-            } else {
-                " confidence intervals were computed by Venzon-Moolgavkar profile-likelihood root finding (supporting open/unbounded bounds on flat likelihood plateaus)."
-            }),
+            plain(" confidence intervals were computed from the inverse Fisher information matrix (fixed unit dispersion) and the standard normal z critical value."),
         ]);
     } else {
         runs.extend([
@@ -108,6 +236,43 @@ fn append_nonlinear_ci_runs(runs: &mut Vec<TextRun>, s: &NonlinearFitSpec, conf_
             plain(" confidence intervals were computed from the Jacobian covariance matrix and Student's t critical value."),
         ]);
     }
+}
+
+fn describe_nonlinear_weighting_and_replicates(runs: &mut Vec<TextRun>, s: &NonlinearFitSpec, withheld_py_irls: bool, manuscript: bool) {
+    if s.method == FitMethod::PoissonDeviance {
+        runs.push(plain(" Observations were internally weighted by 1/mu_i (inverse predicted mean) during Poisson deviance IRLS."));
+    } else {
+        runs.extend(describe_weighting_runs(s.weighting, s.weighting_source));
+    }
+    if withheld_py_irls {
+        runs.push(plain(if manuscript {
+            " Because fixed-weight IRLS does not maximize the prediction-dependent Gaussian log-likelihood, Gaussian likelihood criteria (AICc, BIC, and LRT) were withheld while GLS parameter standard errors and confidence intervals were retained."
+        } else {
+            " Because fixed-weight Predicted-Y IRLS does not maximize the prediction-dependent Gaussian log-likelihood, Gaussian likelihood criteria (AICc, BIC, and LRT) were withheld (WithheldInPredictedYIrls) while GLS parameter standard errors and confidence intervals remain reported."
+        }));
+    }
+    if s.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
+        if s.method == FitMethod::PoissonDeviance {
+            runs.push(plain(
+                " Replicates within each row were collapsed to row means weighted by their replicate count (preserving Poisson count variance).",
+            ));
+        } else {
+            runs.push(plain(" Replicates within each row were collapsed to unweighted row means (1 observation per row)."));
+        }
+    }
+}
+
+fn format_executed_residual_normality_label(res: &ResultSheet) -> String {
+    if res.is_computed_readable()
+        && let Some(gof) = res.tabs.iter().find(|t| t.id == "nonlinear_gof")
+    {
+        let names: Vec<&str> =
+            gof.row_labels.iter().filter_map(|lbl| lbl.strip_prefix("Normality (").and_then(|rest| rest.strip_suffix(") P value"))).collect();
+        if !names.is_empty() {
+            return format!("residual normality testing ({})", names.join(", "));
+        }
+    }
+    String::from("residual normality testing (Shapiro-Wilk for 3 <= n <= 5,000 or D'Agostino-Pearson for n > 5,000, Anderson-Darling, Lilliefors KS)")
 }
 
 fn append_rout_post_selection_runs(runs: &mut Vec<TextRun>, s: &NonlinearFitSpec, res: &ResultSheet) {
@@ -190,16 +355,8 @@ pub(super) fn describe_nonlinear_regression_manuscript(doc: &ProjectDocument, s:
     fit_runs.push(plain(" "));
     append_nonlinear_method_runs(&mut fit_runs, s, true);
     fit_runs.push(plain(". "));
-    fit_runs.extend(describe_weighting_runs(s.weighting, s.weighting_source));
-    if withheld_py_irls {
-        fit_runs.push(plain(
-            " Because fixed-weight IRLS does not maximize the prediction-dependent Gaussian log-likelihood, Gaussian likelihood criteria (AICc, BIC, and LRT) were withheld while GLS parameter standard errors and confidence intervals were retained.",
-        ));
-    }
-    if s.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
-        fit_runs.push(plain(" Replicates within each row were collapsed to unweighted row means (1 observation per row)."));
-    }
-    append_nonlinear_ci_runs(&mut fit_runs, s, res.analysis.confidence_level.percent(), true);
+    describe_nonlinear_weighting_and_replicates(&mut fit_runs, s, withheld_py_irls, true);
+    append_nonlinear_ci_runs(&mut fit_runs, s, res, res.analysis.confidence_level.percent(), true);
     append_rout_post_selection_runs(&mut fit_runs, s, res);
     blocks.push(ReportBlock::Paragraph(fit_runs));
 
@@ -223,6 +380,10 @@ pub(super) fn describe_nonlinear_regression_manuscript(doc: &ProjectDocument, s:
                 describe_bounded_rule_runs(true, cname, rule)
             });
         }
+    }
+    if let Some(rel_sentence) = rules::format_relational_constraints_sentence(&s.relational_constraints) {
+        push_sep(&mut details);
+        details.push(plain(rel_sentence));
     }
     if let Some((method, question)) = s.effective_comparison()
         && s.method != FitMethod::RobustCauchy
@@ -250,9 +411,10 @@ pub(super) fn describe_nonlinear_regression_manuscript(doc: &ProjectDocument, s:
         push_sep(&mut details);
         details.extend(contrast_runs);
     }
+    let norm_lbl = format_executed_residual_normality_label(res);
     let checks: Vec<&str> = [
         (s.replicates_lack_of_fit_test && s.method != FitMethod::RobustCauchy, "replicates lack-of-fit F-test"),
-        (s.normality_of_residuals, "residual normality testing (D'Agostino-Pearson, Shapiro-Wilk, Anderson-Darling, Lilliefors KS)"),
+        (s.normality_of_residuals, norm_lbl.as_str()),
         (s.homoscedasticity_test, "Spearman homoscedasticity testing"),
     ]
     .into_iter()
@@ -303,19 +465,14 @@ pub(super) fn describe_nonlinear_regression(s: &NonlinearFitSpec, res: &ResultSh
         ConvergenceStrictness::Strict => ", convergence strictness = Strict (5 consecutive iterations < 1e-8% SS change)",
     };
     obj_runs.push(plain(format!(" (maximum iterations = {}{strictness_note}). ", s.clamped_max_iters())));
-    obj_runs.extend(describe_weighting_runs(s.weighting, s.weighting_source));
-    if withheld_py_irls {
-        obj_runs.push(plain(
-            " Because fixed-weight Predicted-Y IRLS does not maximize the prediction-dependent Gaussian log-likelihood, Gaussian likelihood criteria (AICc, BIC, and LRT) were withheld (WithheldInPredictedYIrls) while GLS parameter standard errors and confidence intervals remain reported.",
-        ));
-    }
-    if s.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
-        obj_runs.push(plain(" Replicates within each row were collapsed to unweighted row means (1 observation per row)."));
-    }
-    if s.emit_cleaned_data_tab {
+    describe_nonlinear_weighting_and_replicates(&mut obj_runs, s, withheld_py_irls, false);
+    let rout_runs = matches!(s.method, FitMethod::RoutOutlierElimination { .. })
+        || (s.method == FitMethod::LeastSquares && s.effective_outlier_handling() != OutlierHandling::None);
+    let cleaned_emitted = if res.is_computed_readable() { res.tabs.iter().any(|t| t.id == "cleaned_data") } else { rout_runs };
+    if s.emit_cleaned_data_tab && cleaned_emitted {
         obj_runs.push(plain(" An analyzable Cleaned Data table excluding ROUT-identified outliers was emitted."));
     }
-    append_nonlinear_ci_runs(&mut obj_runs, s, res.analysis.confidence_level.percent(), false);
+    append_nonlinear_ci_runs(&mut obj_runs, s, res, res.analysis.confidence_level.percent(), false);
     append_rout_post_selection_runs(&mut obj_runs, s, res);
     blocks.push(ReportBlock::Paragraph(obj_runs));
 
@@ -377,9 +534,10 @@ pub(super) fn describe_nonlinear_regression(s: &NonlinearFitSpec, res: &ResultSh
     if let Some((y_lo, y_hi)) = s.y_range_filter {
         extras.push(vec![plain(format!("Y range filter: [{} , {}].", opt_bound_str(y_lo), opt_bound_str(y_hi)))]);
     }
+    let norm_lbl = format_executed_residual_normality_label(res);
     let mut checks: Vec<&str> = [
         (s.replicates_lack_of_fit_test && s.method != FitMethod::RobustCauchy, "replicates lack-of-fit F-test"),
-        (s.normality_of_residuals, "residual normality battery (D'Agostino-Pearson, Shapiro-Wilk, Anderson-Darling, Lilliefors KS)"),
+        (s.normality_of_residuals, norm_lbl.as_str()),
         (s.homoscedasticity_test, "Spearman homoscedasticity test"),
     ]
     .into_iter()
@@ -459,7 +617,7 @@ fn describe_parameter_contrasts_runs(s: &NonlinearFitSpec, res: &ResultSheet, ma
         .parameter_contrasts
         .clone()
         .unwrap_or_else(|| CurveParameterContrastSpec { prefer_profile_ci: s.profile_likelihood_ci, ..CurveParameterContrastSpec::default() });
-    let alpha = res.analysis.confidence_level.alpha();
+    let alpha = crate::clean_alpha_cutoff(res.analysis.confidence_level.alpha());
     let ci_pct = format_exact_float(res.analysis.confidence_level.percent());
     let family_text = match eff_spec.family {
         CurveContrastFamily::AllPairs => "all curve pairs".to_owned(),

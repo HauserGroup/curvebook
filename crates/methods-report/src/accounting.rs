@@ -2,8 +2,8 @@
 
 use curvebook_chart::{infer_nested_replicate_noun, infer_nested_unit_noun, nested_graph_unit_summary, pluralize_nested_noun};
 use curvebook_doc::{
-    Cell, DataSetColumn, DataSheet, ObservationAccounting, ObservationAccountingKind, PairedObservationAccounting, ProjectDocument, ResultSheet,
-    SubcolumnMode, TableArchetype,
+    AnalysisKind, AnalysisSpec, Cell, DataSetColumn, DataSheet, ObservationAccounting, ObservationAccountingKind, PairedObservationAccounting,
+    ProjectDocument, ResultSheet, SubcolumnMode, TableArchetype,
 };
 
 use super::{ReportBlock, TextRun, bullet_kv, column_title_at, format_exact_float, plain};
@@ -16,7 +16,7 @@ pub(super) fn build_manuscript_sample_size_paragraph(doc: &ProjectDocument, res:
         sentences.push(paired_observations_sentence(acc));
     } else {
         if let Some(ds) = source_ds
-            && let Some(summary) = describe_manuscript_sample_sizes(ds, &res.analysis.selected_data_sets)
+            && let Some(summary) = describe_manuscript_sample_sizes(ds, res)
         {
             sentences.push(summary);
         }
@@ -176,6 +176,103 @@ fn selected_indices(total: usize, selected: &[usize]) -> Vec<usize> {
     if selected.is_empty() { (0..total).collect() } else { selected.iter().copied().filter(|&i| i < total).collect() }
 }
 
+fn mv_numeric_response_indices(mv: &curvebook_doc::MultipleVariablesTable, limit: usize) -> Vec<usize> {
+    mv.variables
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| !matches!(v.role, curvebook_doc::VariableRole::Categorical | curvebook_doc::VariableRole::Label))
+        .map(|(i, _)| i)
+        .take(limit)
+        .collect()
+}
+
+fn dedup_in_bounds(indices: &[usize], total: usize) -> Vec<usize> {
+    let mut out = Vec::with_capacity(indices.len());
+    for &idx in indices {
+        if idx < total && !out.contains(&idx) {
+            out.push(idx);
+        }
+    }
+    out
+}
+
+/// Return the effective column indices analyzed by `spec` on `ds`.
+///
+/// Subset-column analyses (`TwoGroupComparison`, `RocCurve`, `MultipleRowTTests`, `BlandAltman`,
+/// and `PValueStack { column: Some(c) }`) execute on a strict subset of table columns even when
+/// `selected_data_sets` is empty, so both Study Context and manuscript sample-size summaries
+/// report only the analyzed column(s).
+pub(super) fn effective_analyzed_column_indices(ds: &DataSheet, spec: &AnalysisSpec) -> Vec<usize> {
+    let total = ds.archetype.column_count();
+    match &spec.kind {
+        AnalysisKind::TwoGroupComparison(tg) if tg.method.is_one_sample() => match &ds.archetype {
+            TableArchetype::Column(t) if spec.selected_data_sets.is_empty() => {
+                return if t.data_sets.is_empty() { Vec::new() } else { vec![0] };
+            }
+            TableArchetype::MultipleVariables(mv) => {
+                if let Some(r_col) = tg.mv_response_column {
+                    return if r_col < mv.variables.len() { vec![r_col] } else { Vec::new() };
+                }
+                if spec.selected_data_sets.is_empty() {
+                    return mv_numeric_response_indices(mv, 1);
+                }
+            }
+            _ => {}
+        },
+        AnalysisKind::TwoGroupComparison(tg) => match &ds.archetype {
+            TableArchetype::Column(t) if spec.selected_data_sets.is_empty() => {
+                return (0..t.data_sets.len().min(2)).collect();
+            }
+            TableArchetype::MultipleVariables(mv) => {
+                if let (Some(g), Some(r)) = (tg.mv_group_column, tg.mv_response_column) {
+                    return dedup_in_bounds(&[g, r], mv.variables.len());
+                }
+                if spec.selected_data_sets.is_empty()
+                    && tg.mv_group_column.is_none()
+                    && tg.mv_response_column.is_none()
+                    && !mv.variables.iter().any(|v| v.role == curvebook_doc::VariableRole::Categorical)
+                {
+                    return mv_numeric_response_indices(mv, 2);
+                }
+            }
+            _ => {}
+        },
+        AnalysisKind::RocCurve(_) if spec.selected_data_sets.is_empty() => match &ds.archetype {
+            TableArchetype::Column(t) => return (0..t.data_sets.len().min(2)).collect(),
+            TableArchetype::MultipleVariables(mv) => return mv_numeric_response_indices(mv, 2),
+            _ => {}
+        },
+        AnalysisKind::MultipleRowTTests(_) if spec.selected_data_sets.is_empty() => {
+            if matches!(&ds.archetype, TableArchetype::Grouped(_) | TableArchetype::Xy(_)) {
+                return (0..total.min(2)).collect();
+            }
+        }
+        AnalysisKind::BlandAltman(ba) => match &ds.archetype {
+            TableArchetype::Xy(xy) if ba.xy_compare_x_vs_y.unwrap_or(xy.data_sets.len() == 1) => {
+                return if xy.data_sets.is_empty() { Vec::new() } else { vec![0] };
+            }
+            TableArchetype::Column(_) | TableArchetype::MultipleVariables(_) | TableArchetype::Xy(_) => {
+                return dedup_in_bounds(&[ba.column_a, ba.column_b], total);
+            }
+            _ => {}
+        },
+        AnalysisKind::GeneralizedLinearModel(s) if matches!(&ds.archetype, TableArchetype::Xy(_)) => {
+            let y_idx = match spec.selected_data_sets.as_slice() {
+                [sel] if s.response_column == 0 || s.response_column == *sel => *sel,
+                _ => s.response_column,
+            };
+            return (y_idx < total).then_some(y_idx).into_iter().collect();
+        }
+        AnalysisKind::PValueStack(ps) => {
+            if let Some(col) = ps.column {
+                return if col < total { vec![col] } else { Vec::new() };
+            }
+        }
+        _ => {}
+    }
+    selected_indices(total, &spec.selected_data_sets)
+}
+
 fn describe_xy_sample_sizes(ds: &DataSheet, t: &curvebook_doc::XyTable, selected: &[usize]) -> Option<String> {
     let items: Vec<(String, usize)> = selected_indices(t.data_sets.len(), selected)
         .into_iter()
@@ -202,10 +299,48 @@ fn sum_non_negative_first_subcol(cols: &[DataSetColumn], indices: &[usize]) -> f
         .sum()
 }
 
-fn describe_manuscript_sample_sizes(ds: &DataSheet, selected: &[usize]) -> Option<String> {
+fn parse_reduced_contingency_dims(res: &ResultSheet) -> Option<(usize, usize)> {
+    res.checklist.iter().find(|c| c.assumption == "Empty margin reduction").and_then(|c| {
+        let metric = c.diagnostic_metric.as_deref()?;
+        let (_, rhs) = metric.rsplit_once("->")?;
+        let (r_str, c_str) = rhs.split_once('x')?;
+        Some((r_str.trim().parse::<usize>().ok()?, c_str.trim().parse::<usize>().ok()?))
+    })
+}
+
+fn active_contingency_dims(t: &curvebook_doc::ContingencyTable, selected: &[usize]) -> (usize, usize) {
+    let n_rows = t.row_count();
+    let mut row_has_pos = vec![false; n_rows];
+    let mut active_cols = 0_usize;
+    for &c_idx in selected {
+        let Some(col) = t.data_sets.get(c_idx) else {
+            continue;
+        };
+        let mut col_has_pos = false;
+        for (r, row) in col.cells.iter().enumerate() {
+            if row.first().and_then(Cell::active_number).is_some_and(|v| v > 0.0) {
+                col_has_pos = true;
+                if let Some(slot) = row_has_pos.get_mut(r) {
+                    *slot = true;
+                }
+            }
+        }
+        if col_has_pos {
+            active_cols += 1;
+        }
+    }
+    let active_rows = row_has_pos.into_iter().filter(|&b| b).count();
+    (active_rows, active_cols)
+}
+
+fn describe_manuscript_sample_sizes(ds: &DataSheet, res: &ResultSheet) -> Option<String> {
+    let spec = &res.analysis;
+    let eff_indices = effective_analyzed_column_indices(ds, spec);
+    let selected = eff_indices.as_slice();
     let column_counts = |cols: &[DataSetColumn], mode: SubcolumnMode| -> Option<String> {
-        let items: Vec<(String, usize)> = selected_indices(cols.len(), selected)
-            .into_iter()
+        let items: Vec<(String, usize)> = selected
+            .iter()
+            .copied()
             .filter_map(|idx| cols.get(idx).map(|c| (column_title_at(Some(ds), idx), count_column_observations(c, mode))))
             .collect();
         format_named_sample_counts("Sample sizes", "groups", &items)
@@ -215,8 +350,9 @@ fn describe_manuscript_sample_sizes(ds: &DataSheet, selected: &[usize]) -> Optio
         TableArchetype::Grouped(t) => column_counts(&t.data_sets, t.subcolumn_mode),
         TableArchetype::Xy(t) => describe_xy_sample_sizes(ds, t, selected),
         TableArchetype::Survival(t) => {
-            let items: Vec<(String, usize)> = selected_indices(t.cohorts.len(), selected)
-                .into_iter()
+            let items: Vec<(String, usize)> = selected
+                .iter()
+                .copied()
                 .filter_map(|idx| {
                     let cohort = t.cohorts.get(idx)?;
                     let n = cohort
@@ -238,7 +374,7 @@ fn describe_manuscript_sample_sizes(ds: &DataSheet, selected: &[usize]) -> Optio
             let mut parts = Vec::new();
             let mut total_units = 0_usize;
             let mut total_reps = 0_usize;
-            for idx in selected_indices(t.groups.len(), selected) {
+            for &idx in selected {
                 if let Some(group) = t.groups.get(idx) {
                     let n_sub = group.cells.first().map_or(0, Vec::len);
                     let mut units = 0_usize;
@@ -268,20 +404,42 @@ fn describe_manuscript_sample_sizes(ds: &DataSheet, selected: &[usize]) -> Optio
             }
         }
         TableArchetype::Contingency(t) => {
-            let indices = selected_indices(t.data_sets.len(), selected);
-            let total = sum_non_negative_first_subcol(&t.data_sets, &indices);
+            let total = sum_non_negative_first_subcol(&t.data_sets, selected);
             (total > 0.0).then(|| {
-                format!(
-                    "The contingency table comprised {} x {} cells (total count N = {}).",
-                    t.row_count(),
-                    indices.len(),
-                    format_exact_float(total)
-                )
+                let raw_r = t.row_count();
+                let raw_c = selected.len();
+                let reduced_dims = if res.is_computed_readable() {
+                    parse_reduced_contingency_dims(res)
+                } else if matches!(
+                    &spec.kind,
+                    AnalysisKind::Contingency(cs)
+                        if !matches!(
+                            cs.method,
+                            curvebook_doc::ContingencyMethod::CohenKappa { .. }
+                                | curvebook_doc::ContingencyMethod::FleissKappa
+                                | curvebook_doc::ContingencyMethod::McNemarPaired
+                                | curvebook_doc::ContingencyMethod::ExactBinomial
+                        )
+                ) {
+                    let (ar, ac) = active_contingency_dims(t, selected);
+                    (ar > 0 && ac > 0 && (ar < raw_r || ac < raw_c)).then_some((ar, ac))
+                } else {
+                    None
+                };
+                if let Some((eff_r, eff_c)) = reduced_dims
+                    && (eff_r < raw_r || eff_c < raw_c)
+                {
+                    format!(
+                        "The contingency table comprised {raw_r} x {raw_c} raw cells, reduced to {eff_r} x {eff_c} active non-empty cells after dropping all-zero margins (total count N = {}).",
+                        format_exact_float(total)
+                    )
+                } else {
+                    format!("The contingency table comprised {raw_r} x {raw_c} cells (total count N = {}).", format_exact_float(total))
+                }
             })
         }
         TableArchetype::PartsOfWhole(t) => {
-            let indices = selected_indices(t.data_sets.len(), selected);
-            let total = sum_non_negative_first_subcol(&t.data_sets, &indices);
+            let total = sum_non_negative_first_subcol(&t.data_sets, selected);
             (total > 0.0).then(|| format!("The dataset comprised {} categories (total N = {}).", t.row_count(), format_exact_float(total)))
         }
         TableArchetype::MultipleVariables(t) => {

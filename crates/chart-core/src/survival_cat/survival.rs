@@ -23,20 +23,22 @@ use crate::xy::{SegmentedAxis, format_point_value};
 // 1. Kaplan-Meier Survival Graph (Step Curve + CI Ribbon + Censors + At-Risk)
 // ============================================================================
 
-struct KmCurveData {
+pub(super) struct KmCurveData {
     sheet_id: Option<SheetId>,
     col_index: usize,
     label: String,
     color: Rgba8,
     stroke_width_pt: f64,
     show_censored_ticks: bool,
-    show_greenwood_ci: bool,
+    pub(super) show_greenwood_ci: bool,
+    pub(super) has_ci: bool,
+    pub(super) confidence_level: ConfidenceLevel,
     ci_dashed: bool,
     display_metric: SurvivalDisplayMetric,
     staircase: bool,
-    error_display: Option<ErrorBarMetric>,
+    pub(super) error_display: Option<ErrorBarMetric>,
     n_total: usize,
-    steps: Vec<KmPointStep>,
+    pub(super) steps: Vec<KmPointStep>,
     censored_times: Vec<(f64, Option<usize>, usize)>,
     excluded_times: Vec<f64>,
     observations: Vec<SurvivalObservation>,
@@ -46,10 +48,19 @@ struct KmCurveData {
 pub(super) struct KmPointStep {
     pub(super) time: f64,
     pub(super) survival: f64,
-    greenwood_se: f64,
+    pub(super) greenwood_se: f64,
     ci_lower: f64,
     ci_upper: f64,
     n_at_risk_before: usize,
+}
+
+pub(super) fn cohort_shows_ci_band(cohort: &KmCurveData) -> bool {
+    cohort.has_ci
+        && match cohort.error_display {
+            Some(ErrorBarMetric::ConfidenceInterval95) => true,
+            Some(_) => false,
+            None => cohort.show_greenwood_ci,
+        }
 }
 
 #[derive(Debug, Clone)]
@@ -71,7 +82,7 @@ pub(super) fn compile_survival(
     scene: &mut ChartScene,
     typography: &curvebook_text::ExportTypography,
 ) -> Result<(), ChartError> {
-    let cohorts = extract_km_cohorts(graph, doc, &mut scene.warnings);
+    let cohorts = extract_km_cohorts(&graph.spec, doc, &mut scene.warnings);
     if cohorts.is_empty() {
         scene.warnings.push(ChartWarning::new("empty_survival_data", "no survival cohort observations or result curves available"));
         draw_empty_open_frame(scene);
@@ -170,13 +181,8 @@ pub(super) fn compile_survival(
                 user_offset_pt: graph.spec.series.get(idx).and_then(|s| s.direct_label_offset_pt),
             });
         }
-        let show_ci_band = match cohort.error_display {
-            Some(ErrorBarMetric::ConfidenceInterval95) => true,
-            Some(_) => false,
-            None => cohort.show_greenwood_ci,
-        };
         let mut entry = LegendEntry::line(cohort.label.clone(), cohort.color, step_dash);
-        if !legacy_v1 && show_ci_band {
+        if !legacy_v1 && cohort_shows_ci_band(cohort) {
             let dash = cohort.ci_dashed.then_some(LineDashStyle::Dashed);
             entry = entry.with_band(cohort.color.with_alpha(if cohort.ci_dashed { 28 } else { 52 }), dash);
         }
@@ -262,8 +268,8 @@ fn is_survival_result_for(res: &ResultSheet, primary: &SheetId) -> bool {
                     || res.tabs.iter().any(|t| matches!(t.id.as_str(), "cox-profile-survival" | "cox-baseline-survival")))))
 }
 
-fn extract_km_cohorts(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> Vec<KmCurveData> {
-    let primary = &graph.spec.primary_source_sheet_id;
+pub(super) fn extract_km_cohorts(spec: &GraphSpec, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> Vec<KmCurveData> {
+    let primary = &spec.primary_source_sheet_id;
     if let Some(res) = doc.result_sheet(primary) {
         if matches!(res.status, ResultStatus::Failed { .. }) {
             warnings
@@ -278,7 +284,7 @@ fn extract_km_cohorts(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut 
             return Vec::new();
         }
         if !res.fitted_curves.is_empty() || matches!(res.analysis.kind, AnalysisKind::Survival(_)) {
-            return build_km_from_result_sheet(graph, res);
+            return build_km_from_result_sheet(spec, res);
         }
     }
 
@@ -317,19 +323,19 @@ fn extract_km_cohorts(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut 
     if let Some(ds) = resolve_fresh_data_sheet_or_upstream(doc, primary, warnings)
         && let TableArchetype::Survival(surv) = &ds.archetype
     {
-        return build_km_from_survival_table(graph, &ds.id, surv, km_result, warnings);
+        return build_km_from_survival_table(spec, &ds.id, surv, km_result, warnings);
     }
 
     if let Some(res) = km_result {
-        return build_km_from_result_sheet(graph, res);
+        return build_km_from_result_sheet(spec, res);
     }
 
     Vec::new()
 }
 
-fn km_series_style(graph: &GraphSheet, data_set_idx: usize, fallback_idx: usize) -> KmResolvedStyle {
-    let default_col = graph.spec.palette.color_at(fallback_idx);
-    let series = graph.spec.series.iter().find(|s| s.data_set_index == data_set_idx).or_else(|| graph.spec.series.get(fallback_idx));
+fn km_series_style(spec: &GraphSpec, data_set_idx: usize, fallback_idx: usize) -> KmResolvedStyle {
+    let default_col = spec.palette.color_at(fallback_idx);
+    let series = spec.series.iter().find(|s| s.data_set_index == data_set_idx).or_else(|| spec.series.get(fallback_idx));
     if let Some(s) = series {
         if let GraphicalDataObject::KaplanMeierStep {
             line_color,
@@ -392,16 +398,16 @@ fn lookup_step_greenwood_se(computed: &[KmPointStep], time: f64, ci_lo: f64, ci_
 }
 
 fn build_km_from_survival_table(
-    graph: &GraphSheet,
+    spec: &GraphSpec,
     sheet_id: &SheetId,
     surv: &curvebook_doc::SurvivalTable,
     km_result: Option<&ResultSheet>,
     warnings: &mut Vec<ChartWarning>,
 ) -> Vec<KmCurveData> {
-    let indices: Vec<usize> = if graph.spec.series.is_empty() {
+    let indices: Vec<usize> = if spec.series.is_empty() {
         (0..surv.cohorts.len()).collect()
     } else {
-        graph.spec.series.iter().filter(|s| s.data_set_index < surv.cohorts.len()).map(|s| s.data_set_index).collect()
+        spec.series.iter().filter(|s| s.data_set_index < surv.cohorts.len()).map(|s| s.data_set_index).collect()
     };
     let custom_coding = extract_km_status_coding(km_result);
 
@@ -426,7 +432,7 @@ fn build_km_from_survival_table(
         if obs.is_empty() {
             continue;
         }
-        let style = km_series_style(graph, c_idx, pos);
+        let style = km_series_style(spec, c_idx, pos);
         let label = style.legend_label.clone().unwrap_or_else(|| cohort_col.title.clone());
         let censored_times: Vec<(f64, Option<usize>, usize)> =
             obs.iter().filter(|o| o.status == SurvivalStatus::Censored).map(|o| (o.time, Some(o.row), c_idx)).collect();
@@ -467,6 +473,10 @@ fn build_km_from_survival_table(
                     KmPointStep { time: p.x, survival: p.y, greenwood_se: se, ci_lower: ci_lo, ci_upper: ci_hi, n_at_risk_before: at_risk }
                 })
                 .collect();
+            let has_ci = curve
+                .points
+                .iter()
+                .any(|p| p.x.is_finite() && p.y.is_finite() && p.ci_lower.is_some_and(f64::is_finite) && p.ci_upper.is_some_and(f64::is_finite));
             if !steps.is_empty() {
                 out.push(KmCurveData {
                     sheet_id: Some(sheet_id.clone()),
@@ -475,7 +485,9 @@ fn build_km_from_survival_table(
                     color: style.color,
                     stroke_width_pt: style.stroke_width_pt,
                     show_censored_ticks: style.show_censored_ticks,
-                    show_greenwood_ci: style.show_greenwood_ci,
+                    show_greenwood_ci: style.show_greenwood_ci && has_ci,
+                    has_ci,
+                    confidence_level: res.analysis.confidence_level,
                     ci_dashed: style.ci_dashed,
                     display_metric: style.display_metric,
                     staircase: style.staircase,
@@ -500,6 +512,8 @@ fn build_km_from_survival_table(
                     stroke_width_pt: style.stroke_width_pt,
                     show_censored_ticks: style.show_censored_ticks,
                     show_greenwood_ci: style.show_greenwood_ci,
+                    has_ci: true,
+                    confidence_level: ConfidenceLevel::DEFAULT_95,
                     ci_dashed: style.ci_dashed,
                     display_metric: style.display_metric,
                     staircase: style.staircase,
@@ -592,13 +606,13 @@ fn result_curve_label(res: &ResultSheet, fc: &curvebook_doc::FittedCurveOverlay,
     }
 }
 
-fn km_result_curve_style(graph: &GraphSheet, fc: &curvebook_doc::FittedCurveOverlay, idx: usize) -> KmResolvedStyle {
+fn km_result_curve_style(spec: &GraphSpec, fc: &curvebook_doc::FittedCurveOverlay, idx: usize) -> KmResolvedStyle {
     // `cox_profile:{idx}` overlays carry 0-based profile indices that overlap `cox_baseline` (0)
     // and `cox_covariate` (1..=p); resolve by flat curve slot `idx` so each profile receives a
     // distinct palette color instead of colliding with `cox_baseline`.
     if fc.equation_id.starts_with("cox_profile:") {
-        let default_col = graph.spec.palette.color_at(idx);
-        if let Some(s) = graph.spec.series.get(idx)
+        let default_col = spec.palette.color_at(idx);
+        if let Some(s) = spec.series.get(idx)
             && let GraphicalDataObject::KaplanMeierStep {
                 line_color,
                 stroke_width_pt,
@@ -634,10 +648,10 @@ fn km_result_curve_style(graph: &GraphSheet, fc: &curvebook_doc::FittedCurveOver
             legend_label: None,
         };
     }
-    km_series_style(graph, fc.data_set_index, idx)
+    km_series_style(spec, fc.data_set_index, idx)
 }
 
-fn build_km_from_cox_profile_tab(graph: &GraphSheet, tab: &ResultTab) -> Vec<KmCurveData> {
+fn build_km_from_cox_profile_tab(spec: &GraphSpec, tab: &ResultTab) -> Vec<KmCurveData> {
     let time_col = tab.column_headers.iter().position(|h| h.eq_ignore_ascii_case("time")).unwrap_or(0);
     let mut surv_cols: Vec<(usize, String)> = Vec::new();
     for (ci, hdr) in tab.column_headers.iter().enumerate() {
@@ -675,10 +689,12 @@ fn build_km_from_cox_profile_tab(graph: &GraphSheet, tab: &ResultTab) -> Vec<KmC
             sheet_id: None,
             col_index: idx,
             label,
-            color: graph.spec.palette.color_at(idx),
+            color: spec.palette.color_at(idx),
             stroke_width_pt: 1.8,
             show_censored_ticks: false,
             show_greenwood_ci: false,
+            has_ci: false,
+            confidence_level: ConfidenceLevel::DEFAULT_95,
             ci_dashed: false,
             display_metric: SurvivalDisplayMetric::default(),
             staircase: true,
@@ -693,11 +709,11 @@ fn build_km_from_cox_profile_tab(graph: &GraphSheet, tab: &ResultTab) -> Vec<KmC
     out
 }
 
-fn build_km_from_result_sheet(graph: &GraphSheet, res: &ResultSheet) -> Vec<KmCurveData> {
+fn build_km_from_result_sheet(spec: &GraphSpec, res: &ResultSheet) -> Vec<KmCurveData> {
     let nar_tab = res.tabs.iter().find(|t| t.kind == ResultTabKind::NumberAtRisk);
     let mut out = Vec::with_capacity(res.fitted_curves.len());
     for (idx, fc) in res.fitted_curves.iter().filter(|fc| !fc.equation_id.eq_ignore_ascii_case("ROC")).enumerate() {
-        let style = km_result_curve_style(graph, fc, idx);
+        let style = km_result_curve_style(spec, fc, idx);
         let canonical_label = result_curve_label(res, fc, idx);
         let label = style.legend_label.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| canonical_label.clone());
         let mut nar_rows = nar_tab.map_or_else(Vec::new, |tab| cohort_nar_rows(tab, res, idx, &canonical_label));
@@ -745,6 +761,8 @@ fn build_km_from_result_sheet(graph: &GraphSheet, res: &ResultSheet) -> Vec<KmCu
             stroke_width_pt: style.stroke_width_pt,
             show_censored_ticks: style.show_censored_ticks,
             show_greenwood_ci: style.show_greenwood_ci && has_ci,
+            has_ci,
+            confidence_level: res.analysis.confidence_level,
             ci_dashed: style.ci_dashed,
             display_metric: style.display_metric,
             staircase: style.staircase,
@@ -763,7 +781,7 @@ fn build_km_from_result_sheet(graph: &GraphSheet, res: &ResultSheet) -> Vec<KmCu
             .find(|t| t.id == "cox-profile-survival")
             .or_else(|| res.tabs.iter().find(|t| t.id == "cox-baseline-survival" || t.kind == ResultTabKind::BaselineSurvival))
     {
-        return build_km_from_cox_profile_tab(graph, tab);
+        return build_km_from_cox_profile_tab(spec, tab);
     }
     out
 }
@@ -897,12 +915,7 @@ fn draw_single_km_cohort(
         return;
     }
 
-    let show_ci_band = match cohort.error_display {
-        Some(ErrorBarMetric::ConfidenceInterval95) => true,
-        Some(_) => false,
-        None => cohort.show_greenwood_ci,
-    };
-    if show_ci_band {
+    if cohort_shows_ci_band(cohort) {
         draw_km_ci_band(scene, r, stroke_clip, cohort, x_axis, y_axis, scale_pct);
     }
 

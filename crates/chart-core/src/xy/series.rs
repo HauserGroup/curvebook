@@ -399,6 +399,39 @@ fn collect_xy_legend_labels(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -
     labels
 }
 
+fn xy_overlay_band_swatch(fitted_overlay: Option<&FittedOverlayData>, curve_color: Rgba8, legacy_v1: bool) -> (Option<Rgba8>, Option<LineDashStyle>) {
+    if legacy_v1 {
+        return (None, None);
+    }
+    let Some(ov) = fitted_overlay.filter(|ov| ov.curve.converged && ov.distribution.is_none()) else {
+        return (None, None);
+    };
+    let has_ci = ov.spec.show_confidence_band
+        && ov
+            .curve
+            .points
+            .iter()
+            .filter(|p| p.x.is_finite() && p.y.is_finite() && p.ci_lower.is_some_and(f64::is_finite) && p.ci_upper.is_some_and(f64::is_finite))
+            .count()
+            >= 2;
+    let has_pred = ov.spec.show_prediction_band
+        && ov
+            .curve
+            .points
+            .iter()
+            .filter(|p| p.x.is_finite() && p.y.is_finite() && p.pred_lower.is_some_and(f64::is_finite) && p.pred_upper.is_some_and(f64::is_finite))
+            .count()
+            >= 2;
+    if !has_ci && !has_pred {
+        return (None, None);
+    }
+    if ov.spec.shaded_ribbon {
+        (Some(curve_color.with_alpha(if has_ci { 68 } else { 38 })), None)
+    } else {
+        (Some(curve_color.with_alpha(28)), Some(if has_ci { LineDashStyle::Dashed } else { LineDashStyle::Dotted }))
+    }
+}
+
 fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries], style: &crate::ResolvedFigureStyle) -> Vec<crate::scales::LegendEntry> {
     let mut legend_items = Vec::new();
     let legacy_v1 = matches!(spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
@@ -434,18 +467,30 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries], styl
             };
             raw.map(|m| style.resolve_marker_style(m, Some(slot_idx), series_spec.style_overrides))
         };
+        let has_raw_line = series_spec.show_raw_data && matches!(series_spec.gdo, GraphicalDataObject::ScatterAndLine { line: Some(_), .. });
+        let has_converged_fit = data.fitted_overlay.as_ref().is_some_and(|ov| ov.curve.converged);
+        let fit_is_ambiguous = data.fitted_overlay.as_ref().is_some_and(|ov| ov.curve.converged && ov.curve.ambiguous);
         let line_color = if is_shade_series || is_discrete_pmf_bar {
             None
-        } else {
+        } else if has_raw_line {
             match &series_spec.gdo {
                 GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => Some(l.color),
-                _ if data.fitted_overlay.as_ref().is_some_and(|ov| ov.curve.converged) || data.direct_distribution.is_some() => Some(curve_color),
-                _ => None,
+                _ => Some(curve_color),
             }
+        } else if has_converged_fit || data.direct_distribution.is_some() {
+            Some(curve_color)
+        } else {
+            None
         };
-        let raw_line_dash = match &series_spec.gdo {
-            GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => l.dash_style,
-            _ => LineDashStyle::Solid,
+        let raw_line_dash = if has_raw_line {
+            match &series_spec.gdo {
+                GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => l.dash_style,
+                _ => LineDashStyle::Solid,
+            }
+        } else if fit_is_ambiguous {
+            LineDashStyle::Dashed
+        } else {
+            LineDashStyle::Solid
         };
         let line_dash = crate::hatching::resolve_line_dash_style(raw_line_dash, spec.palette, slot_idx, series_count, legacy_v1);
         let swatch_fill = if let Some(sc) = shade_swatch_color {
@@ -470,20 +515,7 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries], styl
         } else {
             crate::hatching::resolve_fill_pattern(series_spec.fill_pattern, spec.palette, slot_idx, series_count, legacy_v1)
         };
-        let (band_color, band_border_dash) = if !legacy_v1
-            && let Some(ov) = data.fitted_overlay.as_ref()
-            && (ov.spec.show_confidence_band || ov.spec.show_prediction_band)
-        {
-            if ov.spec.shaded_ribbon {
-                let alpha = if ov.spec.show_confidence_band { 68 } else { 38 };
-                (Some(curve_color.with_alpha(alpha)), None)
-            } else {
-                let dash = if ov.spec.show_confidence_band { LineDashStyle::Dashed } else { LineDashStyle::Dotted };
-                (Some(curve_color.with_alpha(28)), Some(dash))
-            }
-        } else {
-            (None, None)
-        };
+        let (band_color, band_border_dash) = xy_overlay_band_swatch(data.fitted_overlay.as_ref(), curve_color, legacy_v1);
         let entry = if let Some(fill) = swatch_fill {
             crate::scales::LegendEntry {
                 label: data.label.clone(),
@@ -597,6 +629,8 @@ fn extract_all_xy_series(graph: &GraphSheet, doc: &ProjectDocument, warnings: &m
             }
             if !ov.curve.converged {
                 label_tags.push("Not converged");
+            } else if ov.curve.ambiguous {
+                label_tags.push("Ambiguous");
             }
         }
         let label = if label_tags.is_empty() { base_label } else { format!("{base_label} [{}]", label_tags.join(", ")) };

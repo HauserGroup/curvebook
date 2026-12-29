@@ -6,7 +6,26 @@ use curvebook_doc::{
 };
 
 use super::super::{ReportBlock, TextRun, code, column_title_at, format_exact_float, plain};
-use super::correlation::describe_multiplicity_runs;
+use super::correlation::{describe_multiplicity_runs, effective_multiplicity_spec};
+
+fn result_has_metric_row(res: &ResultSheet, tab_id: Option<&str>, row_needles: &[&str]) -> bool {
+    res.tabs.iter().filter(|t| tab_id.is_none_or(|id| t.id == id)).any(|tab| {
+        tab.row_labels.iter().any(|label| {
+            let lower = label.to_ascii_lowercase();
+            row_needles.iter().any(|needle| lower.contains(needle))
+        })
+    })
+}
+
+fn result_has_finite_metric_row(res: &ResultSheet, tab_id: Option<&str>, row_needles: &[&str]) -> bool {
+    res.tabs.iter().filter(|t| tab_id.is_none_or(|id| t.id == id)).any(|tab| {
+        tab.row_labels.iter().zip(tab.rows.iter()).any(|(label, row)| {
+            let lower = label.to_ascii_lowercase();
+            row_needles.iter().any(|needle| lower.contains(needle))
+                && row.iter().any(|cell| matches!(cell, ResultCell::Number { value, .. } if value.is_finite()))
+        })
+    })
+}
 
 fn brunner_munzel_permutation_info(res: &ResultSheet) -> Option<(bool, u64, Option<u64>)> {
     match res.runtime_p_value_method()? {
@@ -164,25 +183,47 @@ fn describe_yuen_paired(s: &TwoGroupSpec, res: &ResultSheet) -> String {
     )
 }
 
-fn append_one_sample_multiplicity_runs(s: &TwoGroupSpec, res: &ResultSheet, runs: &mut Vec<TextRun>) {
+fn one_sample_family_size(s: &TwoGroupSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> usize {
     if !s.method.is_one_sample() {
-        return;
+        return 1;
     }
-    let family_size = if res.is_computed_readable() {
+    if res.is_computed_readable() {
         res.scalars
             .iter()
             .find(|sc| sc.key == "MultiplicityFamilySize")
             .map(|sc| sc.value.round() as usize)
             .unwrap_or_else(|| res.tabs.first().map_or(1, |t| t.column_headers.len()))
+    } else if !res.analysis.selected_data_sets.is_empty() {
+        res.analysis.selected_data_sets.len()
+    } else if let Some(ds) = source_ds {
+        match &ds.archetype {
+            TableArchetype::Column(_) | TableArchetype::MultipleVariables(_) => 1,
+            _ => ds.archetype.column_count().max(1),
+        }
     } else {
-        res.analysis.selected_data_sets.len().max(1)
-    };
+        1
+    }
+}
+
+fn one_sample_primary_column_label(s: &TwoGroupSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> String {
+    if res.is_computed_readable()
+        && let Some(lbl) = res.tabs.first().and_then(|t| t.column_headers.first()).map(|h| h.trim()).filter(|h| !h.is_empty())
+    {
+        return lbl.to_owned();
+    }
+    let first_col = s.mv_response_column.or_else(|| res.analysis.selected_data_sets.first().copied()).unwrap_or(0);
+    column_title_at(source_ds, first_col)
+}
+
+fn append_one_sample_multiplicity_runs(s: &TwoGroupSpec, res: &ResultSheet, source_ds: Option<&DataSheet>, runs: &mut Vec<TextRun>) {
+    let family_size = one_sample_family_size(s, res, source_ds);
     if family_size < 2 {
         return;
     }
     runs.push(plain(format!(" Across the family of {family_size} columns tested simultaneously: ")));
+    let eff_mult = effective_multiplicity_spec(&s.multiplicity, res);
     runs.extend(describe_non_anova_multiplicity_runs(
-        &s.multiplicity,
+        &eff_mult,
         "P values were left unadjusted across columns (no multiplicity correction applied).",
         "P values were left unadjusted across columns (no multiplicity correction applied).",
         matches!(res.status, ResultStatus::Failed { .. })
@@ -191,8 +232,7 @@ fn append_one_sample_multiplicity_runs(s: &TwoGroupSpec, res: &ResultSheet, runs
     runs.push(plain(" Per-column confidence intervals remain marginal (single-column coverage, unadjusted for multiplicity)."));
 }
 
-pub(crate) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
-    let tail_text = two_group_tail_text(s);
+fn describe_two_group_method_sentence(s: &TwoGroupSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> String {
     let levene_reported = source_ds.is_none_or(|ds| match &ds.archetype {
         TableArchetype::Column(t) => !t.subcolumn_mode.is_pre_summarized(),
         TableArchetype::Grouped(t) => !t.subcolumn_mode.is_pre_summarized(),
@@ -200,7 +240,7 @@ pub(crate) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds:
         _ => true,
     }) && !res.checklist.iter().any(|c| c.assumption == "Pre-summarized input mode")
         || res.checklist.iter().any(|c| c.diagnostic_metric.as_deref().is_some_and(|m| m.contains("Levene")));
-    let method_desc = match s.method {
+    match s.method {
         TwoGroupMethod::UnpairedT => {
             if levene_reported {
                 String::from(
@@ -265,8 +305,13 @@ pub(crate) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds:
                 Some(RuntimePValueMethod::AsymptoticNormal) => " (tie- and continuity-corrected asymptotic normal P-value approximation)",
                 _ => "",
             };
+            let rb_clause = if !res.is_computed_readable() || result_has_finite_metric_row(res, Some("wilcoxon-paired"), &["rank-biserial"]) {
+                " and descriptive rank-biserial correlation (r)"
+            } else {
+                ""
+            };
             format!(
-                "A nonparametric Wilcoxon matched-pairs signed-rank test{p_clause} was performed on paired differences with Hodges-Lehmann pseudomedian estimation."
+                "A nonparametric Wilcoxon matched-pairs signed-rank test{p_clause} was performed on paired differences with Hodges-Lehmann pseudomedian estimation{rb_clause}."
             )
         }
         TwoGroupMethod::KolmogorovSmirnov => {
@@ -285,10 +330,19 @@ pub(crate) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds:
             let p_clause = match res.runtime_p_value_method() {
                 Some(RuntimePValueMethod::ExactSignedRank) => " (exact signed-rank P value)",
                 Some(RuntimePValueMethod::AsymptoticNormal) => " (tie- and continuity-corrected asymptotic normal P-value approximation)",
+                Some(RuntimePValueMethod::MixedExactAndAsymptotic) => {
+                    " (exact signed-rank P values for small untied columns and tie-/continuity-corrected asymptotic normal approximations for remaining columns)"
+                }
                 _ => "",
             };
+            let hl_clause =
+                if !res.is_computed_readable() || result_has_finite_metric_row(res, Some("one-sample-w"), &["hodges-lehmann", "hl pseudomedian"]) {
+                    " with Hodges-Lehmann pseudomedian estimation"
+                } else {
+                    ""
+                };
             format!(
-                "A one-sample Wilcoxon signed-rank test{p_clause} compared the observed sample median against the hypothetical reference median {}.",
+                "A one-sample Wilcoxon signed-rank test{p_clause} compared the observed sample median against the hypothetical reference median {}{hl_clause}.",
                 format_exact_float(hypothetical)
             )
         }
@@ -329,21 +383,32 @@ pub(crate) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds:
         }
         TwoGroupMethod::YuenT => describe_yuen_unpaired(s, res),
         TwoGroupMethod::PairedYuenT => describe_yuen_paired(s, res),
-    };
+    }
+}
 
-    let mut runs = if s.method == TwoGroupMethod::ShiftFunction {
-        vec![plain(method_desc)]
-    } else {
-        vec![plain(format!("Hypothesis testing was {tail_text}. {method_desc}"))]
-    };
+fn append_two_group_effect_size_runs(s: &TwoGroupSpec, res: &ResultSheet, runs: &mut Vec<TextRun>) {
     match s.method {
         TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT if s.compute_effect_sizes => {
-            runs.push(plain(" Standardized effect size indices (Cohen's d, Hedges' g, Glass's delta, and R^2) were computed."));
+            let has_glass = !res.is_computed_readable() || result_has_finite_metric_row(res, None, &["glass's delta", "glass delta"]);
+            if has_glass {
+                runs.push(plain(" Standardized effect size indices (Cohen's d, Hedges' g, Glass's delta, and R^2) were computed."));
+            } else {
+                runs.push(plain(
+                    " Standardized effect size indices (Cohen's d, Hedges' g, and R^2) were computed (Glass's delta was omitted because the standardizing group had zero SD).",
+                ));
+            }
         }
         TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT if s.compute_effect_sizes => {
-            runs.push(plain(
-                " Standardized effect size indices (Cohen's d, Hedges' g, Glass's delta, and R^2) were computed on the natural-logarithm scale.",
-            ));
+            let has_glass = !res.is_computed_readable() || result_has_finite_metric_row(res, None, &["glass's delta", "glass delta"]);
+            if has_glass {
+                runs.push(plain(
+                    " Standardized effect size indices (Cohen's d, Hedges' g, Glass's delta, and R^2) were computed on the natural-logarithm scale.",
+                ));
+            } else {
+                runs.push(plain(
+                    " Standardized effect size indices (Cohen's d, Hedges' g, and R^2) were computed on the natural-logarithm scale (Glass's delta was omitted because the standardizing group had zero log-scale SD).",
+                ));
+            }
         }
         TwoGroupMethod::PairedT if s.compute_effect_sizes => {
             runs.push(plain(" Standardized paired effect size indices (Cohen's d_z and Hedges' g_z) were computed."));
@@ -353,12 +418,33 @@ pub(crate) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds:
                 " Standardized paired effect size indices (Cohen's d_z and Hedges' g_z) were computed on natural-logarithm-transformed paired ratios.",
             ));
         }
-        TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleRatioT { .. } => {
+        TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleRatioT { .. }
+            if !res.is_computed_readable() || result_has_finite_metric_row(res, None, &["hedges' g", "hedges g"]) =>
+        {
             runs.push(plain(" Standardized effect size index (Hedges' g) was computed."));
         }
         _ => {}
     }
-    append_one_sample_multiplicity_runs(s, res, &mut runs);
+}
+
+pub(crate) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
+    let tail_text = two_group_tail_text(s);
+    let method_desc = describe_two_group_method_sentence(s, res, source_ds);
+
+    let mut runs = if s.method == TwoGroupMethod::ShiftFunction {
+        vec![plain(method_desc)]
+    } else {
+        vec![plain(format!("Hypothesis testing was {tail_text}. {method_desc}"))]
+    };
+    append_two_group_effect_size_runs(s, res, &mut runs);
+    let family_size = one_sample_family_size(s, res, source_ds);
+    let single_col_scope = if s.method.is_one_sample() && family_size >= 2 {
+        let primary_lbl = one_sample_primary_column_label(s, res, source_ds);
+        format!(" on the primary column \"{primary_lbl}\" only (1 of {family_size} analyzed columns)")
+    } else {
+        String::new()
+    };
+    append_one_sample_multiplicity_runs(s, res, source_ds, &mut runs);
     let is_pre_summarized =
         source_ds.and_then(|ds| ds.archetype.primary_subcolumn_mode()).is_some_and(curvebook_doc::SubcolumnMode::is_pre_summarized);
     let up_to_date = res.is_computed_readable();
@@ -382,7 +468,7 @@ pub(crate) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds:
         let reason_clause =
             eq.reason.as_deref().map(str::trim).filter(|r| !r.is_empty()).map_or_else(String::new, |r| format!(" (user-specified rationale: {r})"));
         runs.push(plain(format!(
-            " Equivalence was evaluated using the Two One-Sided Tests (TOST) procedure (Schuirmann, 1987; Lakens, 2017) with {bounds_desc}{reason_clause}, reporting both one-sided t statistics and P values, the overall TOST P value max(p_lower, p_upper), and the (1 - 2*alpha) equivalence confidence interval."
+            " Equivalence was evaluated{single_col_scope} using the Two One-Sided Tests (TOST) procedure (Schuirmann, 1987; Lakens, 2017) with {bounds_desc}{reason_clause}, reporting both one-sided t statistics and P values, the overall TOST P value max(p_lower, p_upper), and the (1 - 2*alpha) equivalence confidence interval."
         )));
     }
     append_two_group_bootstrap_description(s, res, up_to_date, is_pre_summarized, &mut runs);
@@ -402,7 +488,7 @@ pub(crate) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds:
             ),
         };
         runs.push(plain(format!(
-            " A default two-sided Jeffreys-Zellner-Siow (JZS) Bayes factor (Rouder et al., 2009; Jeffreys, 1961; Ly et al., 2016) was computed with Cauchy prior scale r = {} on standardized effect size delta{curve_clause}.",
+            " A default two-sided Jeffreys-Zellner-Siow (JZS) Bayes factor (Rouder et al., 2009; Jeffreys, 1961; Ly et al., 2016) was computed{single_col_scope} with Cauchy prior scale r = {} on standardized effect size delta{curve_clause}.",
             format_exact_float(bf.prior_scale_r)
         )));
     }
@@ -421,11 +507,8 @@ pub(crate) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds:
 pub(crate) fn describe_multiple_row_tests(s: &MultipleRowTestsSpec, res: &ResultSheet) -> Vec<ReportBlock> {
     let effective_paired = s.is_paired();
     let family = match (s.lognormal_mode, effective_paired, s.nonparametric, s.assume_equal_sd) {
-        (LognormalRowTestMode::RatioPaired, _, _, _) => {
+        (LognormalRowTestMode::RatioPaired, _, _, _) | (LognormalRowTestMode::Lognormal, true, _, _) => {
             "ratio paired t-tests on natural-logarithm-transformed positive pairs (reporting geometric mean ratios)"
-        }
-        (LognormalRowTestMode::Lognormal, true, _, _) => {
-            "lognormal paired t-tests on natural-logarithm-transformed positive pairs (reporting geometric mean ratios)"
         }
         (LognormalRowTestMode::Lognormal, false, _, true) => {
             "unpaired lognormal Student's t-tests assuming equal log-scale SD (reporting geometric mean ratios)"
@@ -509,13 +592,29 @@ fn append_two_group_bootstrap_description(s: &TwoGroupSpec, res: &ResultSheet, u
         curvebook_doc::BootstrapCiMethod::Bca => "bias-corrected and accelerated (BCa)",
         curvebook_doc::BootstrapCiMethod::Percentile => "percentile",
     };
-    let scale_desc = if matches!(s.method, TwoGroupMethod::RatioPairedT | TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT) {
-        " on the primary natural-logarithm scale (reporting log-scale Hedges' g / g_z and back-transformed ratio CIs via exp)"
-    } else {
-        ""
+    let is_paired = matches!(s.method, TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT | TwoGroupMethod::WilcoxonSignedRank);
+    let is_lognormal = matches!(s.method, TwoGroupMethod::RatioPairedT | TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT);
+    let has_hedges = if up_to_date { result_has_finite_metric_row(res, Some("bootstrap-ci"), &["hedges' g", "hedges g"]) } else { true };
+    let has_cliffs =
+        if up_to_date { result_has_finite_metric_row(res, Some("bootstrap-ci"), &["cliff's delta", "cliffs delta"]) } else { !is_paired };
+    let hedges_unavailable = up_to_date && !has_hedges && result_has_metric_row(res, Some("bootstrap-ci"), &["hedges' g", "hedges g"]);
+    let cliffs_unavailable = up_to_date && !has_cliffs && result_has_metric_row(res, Some("bootstrap-ci"), &["cliff's delta", "cliffs delta"]);
+    let scale_desc = if is_lognormal { " on the primary natural-logarithm scale (reporting back-transformed ratio CIs via exp)" } else { "" };
+    let hedges_lbl = if is_paired { "Hedges' g_z" } else { "Hedges' g" };
+    let metrics_desc = match (has_hedges, has_cliffs) {
+        (true, true) => format!("location differences, {hedges_lbl}, and Cliff's delta"),
+        (true, false) => format!("location differences and {hedges_lbl}"),
+        (false, true) => String::from("location differences and Cliff's delta"),
+        (false, false) => String::from("location differences"),
+    };
+    let unavailable_clause = match (hedges_unavailable, cliffs_unavailable) {
+        (true, true) => format!(" (bootstrap CIs for {hedges_lbl} and Cliff's delta were unavailable for this sample)"),
+        (true, false) => format!(" (bootstrap CI for {hedges_lbl} was unavailable for this sample)"),
+        (false, true) => String::from(" (bootstrap CI for Cliff's delta was unavailable for this sample)"),
+        (false, false) => String::new(),
     };
     runs.push(plain(format!(
-        " Nonparametric {method_name} bootstrap confidence intervals (B = {} resamples, seed = {}; Efron, 1987; Efron & Tibshirani, 1993) were computed{scale_desc} for location differences and standardized/dominance effect sizes.",
+        " Nonparametric {method_name} bootstrap confidence intervals (B = {} resamples, seed = {}; Efron, 1987; Efron & Tibshirani, 1993) were computed{scale_desc} for {metrics_desc}{unavailable_clause}.",
         boot.resamples, boot.seed
     )));
 }

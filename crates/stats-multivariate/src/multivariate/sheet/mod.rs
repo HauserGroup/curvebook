@@ -461,6 +461,9 @@ fn run_multivariate_analysis_inner(
 
             push_scalar(&mut out, "Clusters (k)", None, km.k as f64);
             push_scalar(&mut out, "Total WCSS", None, km.wcss);
+            if dist_metric != ClusterDistance::Euclidean {
+                push_scalar(&mut out, "Total within-cluster dissimilarity", None, km.wcss);
+            }
             push_scalar(&mut out, "Mean silhouette", None, km.mean_silhouette);
             push_scalar(&mut out, "KMeansSeed", None, KMEANS_DEFAULT_SEED as f64);
             if let Some(r_coph) = row_cophenetic_r {
@@ -597,11 +600,12 @@ fn run_multivariate_analysis_inner(
                 ],
             ));
 
+            let disp_metric_lbl = if dist_metric == ClusterDistance::Euclidean { "WCSS" } else { "within-cluster dissimilarity" };
             out.checklist.push(checklist_item(
                 "Cluster separation quality & cophenetic fit",
                 ChecklistStatus::Info,
                 Some(format!(
-                    "k = {}, silhouette = {}, WCSS = {}, cophenetic r = {}",
+                    "k = {}, silhouette = {}, {disp_metric_lbl} = {}, cophenetic r = {}",
                     km.k,
                     if km.mean_silhouette.is_finite() { format!("{:.3}", km.mean_silhouette) } else { String::from("unavailable") },
                     curvebook_math::format_adaptive_scalar(km.wcss, 4),

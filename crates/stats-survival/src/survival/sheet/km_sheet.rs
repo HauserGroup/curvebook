@@ -705,8 +705,9 @@ pub(super) fn append_km_endpoint_comparisons(
         .headers([String::from("Ratio"), format!("{}% CI", confidence.percent())]);
     let mut mr_rows = 0_usize;
 
-    // CB-1427: name the procedure that runs on log-rank P values, not the requested one.
-    let executed_mult = MultiplicitySpec { method: executed_survival_multiplicity_method(multiplicity), ..multiplicity.clone() };
+    // CB-1427: name executed log-rank adjustment and preserve Dunnett's control column.
+    let mut executed_mult = MultiplicitySpec { method: executed_survival_multiplicity_method(multiplicity), ..multiplicity.clone() };
+    executed_mult.control_column = multiplicity.effective_control_column();
     let pw_adj_hdr = curvebook_stats_core::multiplicity::adjusted_p_column_header(Some(executed_mult.method), executed_mult.method.is_fdr());
     let mut pw_headers = vec![
         String::from("Chi-square"),

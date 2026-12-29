@@ -20,9 +20,8 @@ use super::scatter_common::{
     emit_horizontal_ref_line, emit_vertical_ref_line, format_diag_compact_value, layout_diag_xy_frame, proportional_axis_pad,
 };
 use super::{
-    DiagPoint, active_xy_pairs_with_sources, find_header_col, find_matching_result_checked, find_matching_result_where,
-    find_matching_result_where_checked, has_blocked_matching_result, resolve_analysis_source_data_sheet, resolve_source_data_sheet_checked,
-    result_cell_num, result_cell_p_or_num,
+    DiagPoint, active_xy_pairs_with_sources, find_header_col, find_matching_result_checked, find_matching_result_where_checked,
+    has_blocked_matching_result, resolve_analysis_source_data_sheet, resolve_source_data_sheet_checked, result_cell_num, result_cell_p_or_num,
 };
 use crate::PointOverrideIndex;
 use crate::markers::{MarkerSizingMode, emit_marker};
@@ -74,6 +73,7 @@ struct VolcanoExtracted {
     points: Vec<VolcanoPoint>,
     is_difference_units: bool,
     y_metric: VolcanoYMetric,
+    result_p_threshold: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -248,15 +248,7 @@ pub(in crate::multivariate_layout) fn compile_volcano(
         return emit_empty_diagnostic(scene, "empty_volcano", "no fold-change / p-value observations for volcano plot");
     }
 
-    let mr_res = find_matching_result_where(graph, doc, |r| matches!(r.analysis.kind, AnalysisKind::MultipleRowTTests(_)));
-    let mr_spec = mr_res.and_then(|r| match &r.analysis.kind {
-        AnalysisKind::MultipleRowTTests(mr) => Some(mr),
-        _ => None,
-    });
-    let mr_threshold = mr_spec
-        .filter(|mr| mr.multiplicity.threshold.is_finite() && mr.multiplicity.threshold > 0.0 && mr.multiplicity.threshold < 1.0)
-        .map(|mr| -mr.multiplicity.threshold.log10());
-    let is_difference_units = if let Some(mr) = mr_spec { mr.lognormal_mode == LognormalRowTestMode::None } else { extracted.is_difference_units };
+    let is_difference_units = extracted.is_difference_units;
 
     let volc = &graph.spec.volcano;
     let has_user_x_thresholds = !graph.spec.x_axis.thresholds.is_empty();
@@ -267,7 +259,7 @@ pub(in crate::multivariate_layout) fn compile_volcano(
     } else if has_user_y_thresholds {
         default_p_thresh
     } else {
-        mr_threshold.unwrap_or(default_p_thresh)
+        extracted.result_p_threshold.unwrap_or(default_p_thresh)
     };
 
     let y_ceil = resolve_volcano_p_zero_ceiling(&mut extracted.points, p_thresh, &mut scene.warnings);
@@ -780,32 +772,36 @@ fn apply_volcano_raw_y_transform(hdr: &str, pts: &mut Vec<VolcanoPoint>, warning
 
 fn infer_y_metric_from_header(header: &str) -> VolcanoYMetric {
     let low = header.to_ascii_lowercase();
-    if low.contains("-log10") {
-        VolcanoYMetric::PreTransformedNegLog10
-    } else if low.contains("q value") || low.contains("q-value") || low.contains("q_val") || low.contains("fdr") || low == "q" {
+    if ["q value", "q-value", "q_val", "qval", "fdr", "(q)"].iter().any(|k| low.contains(k)) || low.ends_with("log10q") || low == "q" {
         VolcanoYMetric::FdrQ
-    } else if low.contains("adj") || low.contains("p / q") {
+    } else if (!low.contains("unadj") && low.contains("adj")) || low.contains("p / q") {
         VolcanoYMetric::AdjustedP
+    } else if low.contains("-log10") {
+        VolcanoYMetric::PreTransformedNegLog10
     } else {
         VolcanoYMetric::RawP
     }
 }
 
 fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> VolcanoExtracted {
-    let empty = VolcanoExtracted { points: Vec::new(), is_difference_units: false, y_metric: VolcanoYMetric::RawP };
+    let empty = VolcanoExtracted { points: Vec::new(), is_difference_units: false, y_metric: VolcanoYMetric::RawP, result_p_threshold: None };
     if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, |r| matches!(r.analysis.kind, AnalysisKind::MultipleRowTTests(_)))
         .or_else(|| find_matching_result_checked(graph, doc, warnings))
         && (matches!(res.analysis.kind, AnalysisKind::MultipleRowTTests(_)) || doc.result_sheet(&graph.spec.primary_source_sheet_id).is_some())
     {
+        let result_p_threshold = super::volcano_result_neg_log10_threshold(res);
         let ds_id = res.analysis.source_sheet_id.clone().unwrap_or_else(|| graph.spec.primary_source_sheet_id.clone());
         let ds_opt = resolve_analysis_source_data_sheet(res, graph, doc);
         let default_col = graph.spec.series.first().map_or(0, |s| s.data_set_index);
-        let (is_mr, is_mr_lognormal, is_mr_unadjusted) = match &res.analysis.kind {
-            AnalysisKind::MultipleRowTTests(mr) => {
-                (true, mr.lognormal_mode != LognormalRowTestMode::None, mr.multiplicity.method == curvebook_doc::MultiplicityMethod::None)
-            }
-            _ => (false, false, false),
+        let (is_mr, is_mr_lognormal) = match &res.analysis.kind {
+            AnalysisKind::MultipleRowTTests(mr) => (true, mr.lognormal_mode != LognormalRowTestMode::None),
+            _ => (false, false),
         };
+        let is_fwer_adjusted = match &res.analysis.kind {
+            AnalysisKind::OneWayAnova(s) => Some(curvebook_stats::anova::executed_one_way_multiplicity_method(s)),
+            kind => kind.multiplicity_spec().map(|m| m.method),
+        }
+        .is_some_and(|m| !m.is_unadjusted() && !m.is_fdr());
 
         let mut pairs_fdr = false;
         let from_pairs: Vec<VolcanoPoint> = res
@@ -839,12 +835,12 @@ fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
         if !from_pairs.is_empty() {
             let y_metric = if pairs_fdr {
                 VolcanoYMetric::FdrQ
-            } else if is_mr && !is_mr_unadjusted {
+            } else if is_fwer_adjusted {
                 VolcanoYMetric::AdjustedP
             } else {
                 VolcanoYMetric::RawP
             };
-            return VolcanoExtracted { points: from_pairs, is_difference_units: !is_mr_lognormal, y_metric };
+            return VolcanoExtracted { points: from_pairs, is_difference_units: !is_mr_lognormal, y_metric, result_p_threshold };
         }
 
         if let Some(tab) = res
@@ -855,10 +851,15 @@ fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
         {
             let diff_col = find_header_col(&tab.column_headers, |h| h.contains("log2"))
                 .or_else(|| find_header_col(&tab.column_headers, |h| h.contains("diff") || h.contains("fold") || h == "fc" || h.contains("effect")));
-            let p_col =
-                find_header_col(&tab.column_headers, |h| h.contains("adj") || h.contains("q value") || h.contains("q-value") || h.contains("p / q"))
-                    .or_else(|| find_header_col(&tab.column_headers, |h| h.contains("raw p") || h.contains("p value") || h.contains("p-value")))
-                    .or_else(|| tab.rows.first().and_then(|r| r.iter().position(|c| matches!(c, ResultCell::PValue { .. }))));
+            let p_col = find_header_col(&tab.column_headers, |h| {
+                (!h.contains("unadj") && h.contains("adj")) || h.contains("q value") || h.contains("q-value") || h.contains("p / q")
+            })
+            .or_else(|| {
+                find_header_col(&tab.column_headers, |h| {
+                    h.contains("raw p") || h.contains("unadjusted p") || h.contains("p value") || h.contains("p-value")
+                })
+            })
+            .or_else(|| tab.rows.first().and_then(|r| r.iter().position(|c| matches!(c, ResultCell::PValue { .. }))));
             let sig_col = find_header_col(&tab.column_headers, |h| h == "significant" || h.contains("discover"));
             if let (Some(dc), Some(pc)) = (diff_col, p_col) {
                 let p_hdr = tab.column_headers.get(pc).map_or("", String::as_str);
@@ -925,6 +926,7 @@ fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                         points: from_tab,
                         is_difference_units: if is_mr { !is_mr_lognormal } else { !hdr_is_log2_fc },
                         y_metric,
+                        result_p_threshold,
                     };
                 }
             }
@@ -968,7 +970,7 @@ fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                     let y_metric = apply_volcano_raw_y_transform(&yc.title, &mut raw, warnings);
                     let x_title_low = xc.title.to_ascii_lowercase();
                     let is_diff = x_title_low.contains("diff") && !x_title_low.contains("log2") && !x_title_low.contains("fold");
-                    return VolcanoExtracted { points: raw, is_difference_units: is_diff, y_metric };
+                    return VolcanoExtracted { points: raw, is_difference_units: is_diff, y_metric, result_p_threshold: None };
                 }
             }
             TableArchetype::Xy(xy) => {
@@ -983,7 +985,7 @@ fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                 let y_metric = apply_volcano_raw_y_transform(&y_hdr, &mut pts, warnings);
                 let x_low = xy.x_title.to_ascii_lowercase();
                 let is_diff = x_low.contains("diff") && !x_low.contains("log2") && !x_low.contains("fold");
-                return VolcanoExtracted { points: pts, is_difference_units: is_diff, y_metric };
+                return VolcanoExtracted { points: pts, is_difference_units: is_diff, y_metric, result_p_threshold: None };
             }
             _ => {}
         }

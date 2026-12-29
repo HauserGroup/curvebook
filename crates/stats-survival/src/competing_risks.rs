@@ -1093,16 +1093,16 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
     push_scalar(&mut out, "Groups", None, cohorts.len() as f64);
 
     // Tab 1: Cohort CIF summary.
-    let ci_pct = confidence.percent();
+    let ci_pct = curvebook_math::format_exact_float(confidence.percent());
     let mut summary_tab = TabBuilder::new("cr-summary", "Competing-Risks CIF Summary", ResultTabKind::MainSummary).headers([
         String::from("N"),
         String::from("Primary events"),
         String::from("Competing events"),
         String::from("Censored"),
         String::from("Final primary CIF"),
-        format!("Primary {ci_pct:.0}% CI"),
+        format!("Primary {ci_pct}% CI"),
         String::from("Final competing CIF"),
-        format!("Competing {ci_pct:.0}% CI"),
+        format!("Competing {ci_pct}% CI"),
     ]);
     for (g, c) in extraction.groups.iter().zip(cohorts.iter()) {
         let src_idx = Some(g.source_index);
@@ -1157,10 +1157,10 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
             String::from("Event-Free S(t)"),
             String::from("Primary CIF"),
             String::from("Primary SE"),
-            format!("Primary {ci_pct:.0}% CI"),
+            format!("Primary {ci_pct}% CI"),
             String::from("Competing CIF"),
             String::from("Competing SE"),
-            format!("Competing {ci_pct:.0}% CI"),
+            format!("Competing {ci_pct}% CI"),
         ]);
         let mut pts = Vec::with_capacity(c.steps.len() + 1);
         pts.push(CurveSamplePoint { x: 0.0, y: 0.0, ci_lower: Some(0.0), ci_upper: Some(0.0), pred_lower: None, pred_upper: None });

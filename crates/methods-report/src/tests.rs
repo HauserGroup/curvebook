@@ -628,20 +628,22 @@ fn survival_scoped_posthoc_and_contingency_and_trimmed_means_reports_match_execu
             }),
         )?)
     };
-    for bad_method in [MultiplicityMethod::TukeyHsd, MultiplicityMethod::GamesHowell, MultiplicityMethod::Scheffe, MultiplicityMethod::None] {
+    for (method, expected) in [
+        (MultiplicityMethod::TukeyHsd, "Bonferroni FWER adjustment"),
+        (MultiplicityMethod::GamesHowell, "Bonferroni FWER adjustment"),
+        (MultiplicityMethod::Scheffe, "Bonferroni FWER adjustment"),
+        (MultiplicityMethod::None, "without multiplicity adjustment"),
+    ] {
         for mult in [
-            MultiplicitySpec { method: bad_method, selected_pairs: Some(vec![(0, 1), (0, 2)]), ..MultiplicitySpec::default() },
-            MultiplicitySpec { method: bad_method, control_column: Some(0), ..MultiplicitySpec::default() },
+            MultiplicitySpec { method, selected_pairs: Some(vec![(0, 1), (0, 2)]), ..MultiplicitySpec::default() },
+            MultiplicitySpec { method, control_column: Some(0), ..MultiplicitySpec::default() },
         ] {
             let mut doc = ProjectDocument::default();
             doc.add_data_sheet(surv_ds.clone())?;
             let spec = mk_km_spec("km-res", mult)?;
             doc.add_result_sheet(ResultSheet::new(spec)?)?;
             let report = generate_methods_report_with_scope(&doc, &SheetId::new("km-res"), ReportFormat::PlainText, ReportScope::Methods)?;
-            assert!(
-                report.contains("Bonferroni FWER adjustment"),
-                "Scoped survival with {bad_method:?} must report Bonferroni FWER adjustment:\n{report}"
-            );
+            assert!(report.contains(expected), "Scoped survival with {method:?} must report `{expected}`:\n{report}");
         }
     }
     // Live executed KM ControlVsAll with Dunnett confirms Bonferroni fallback parity.
@@ -1449,5 +1451,49 @@ fn descriptive_methods_report_standard_presets_and_custom_subset() -> Result<(),
     };
     let custom_text = render("res-custom", custom)?;
     assert!(custom_text.contains("A customized metric subset was displayed (8 metric group(s) hidden)."), "{custom_text}");
+    Ok(())
+}
+
+#[test]
+fn cox_non_nested_lrt_omission_is_honest() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{ModelFormulaSpec, SurvivalAnalysisSpec};
+    let mut doc = ProjectDocument::new("Survival Sibling Honesty")?;
+    let ds = DataSheet::new("col-1", "Data", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4)?))?;
+    doc.add_data_sheet(ds)?;
+    let mut cox_rs = ResultSheet::new(AnalysisSpec::new(
+        "r-cox",
+        "col-1",
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+            time_column: 0,
+            status_column: 1,
+            predictor_columns: vec![0, 1],
+            reference_levels: Vec::new(),
+            tie_method: curvebook_doc::CoxTieMethod::Efron,
+            formula: None,
+            covariate_profiles: Vec::new(),
+            nested_comparison: Some(ModelFormulaSpec::default()),
+            emit_cox_snell_residuals: false,
+            ci_method: curvebook_doc::RegressionCiMethod::Wald,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+        }),
+    )?)?;
+    cox_rs.status = ResultStatus::UpToDate;
+    cox_rs.tabs.push(ResultTab {
+        id: String::from("cox-nested-comparison"),
+        title: String::from("Nested Cox"),
+        kind: ResultTabKind::ModelComparison,
+        column_headers: vec![String::from("Value")],
+        row_labels: Vec::new(),
+        rows: Vec::new(),
+        footnotes: vec![String::from("Nested Cox LRT omitted because models are not nested.")],
+    });
+    doc.add_result_sheet(cox_rs)?;
+    let cox_txt = generate_methods_report_with_scope(&doc, &SheetId::new("r-cox"), ReportFormat::PlainText, ReportScope::Methods)?;
+    assert!(
+        cox_txt.contains("omitted because the candidate models were not nested") && !cox_txt.contains("evaluated a partial-likelihood ratio test"),
+        "{cox_txt}"
+    );
     Ok(())
 }

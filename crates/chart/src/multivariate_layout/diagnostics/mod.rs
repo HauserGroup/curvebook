@@ -56,6 +56,27 @@ pub(super) fn volcano_thresholds(spec: &curvebook_doc::GraphSpec, is_difference_
     (cuts, p_cut)
 }
 
+pub(super) fn volcano_result_neg_log10_threshold(res: &ResultSheet) -> Option<f64> {
+    let raw = match &res.analysis.kind {
+        AnalysisKind::MultipleRowTTests(mr) => mr.multiplicity.threshold,
+        AnalysisKind::PValueStack(ps) => ps.threshold,
+        AnalysisKind::OneWayAnova(s) => {
+            if curvebook_stats::anova::executed_one_way_multiplicity_method(s).is_fdr() {
+                s.multiplicity.threshold
+            } else {
+                res.analysis.confidence_level.alpha()
+            }
+        }
+        AnalysisKind::TwoGroupComparison(s) if s.method.is_one_sample() => {
+            s.multiplicity.effective_significance_alpha(res.analysis.confidence_level.alpha())
+        }
+        kind => kind
+            .multiplicity_spec()
+            .map_or_else(|| res.analysis.confidence_level.alpha(), |m| m.effective_significance_alpha(res.analysis.confidence_level.alpha())),
+    };
+    (raw.is_finite() && raw > 0.0 && raw < 1.0).then(|| -raw.log10())
+}
+
 /// Resolve the active volcano-plot fold-change cutoffs `(lower, upper)` matching the exact
 /// rendering logic (including `(Some(0.0), Some(0.0))` meaning explicit no cutoff; `CB-1808`).
 #[must_use]

@@ -37,11 +37,9 @@ pub(super) fn append_results_section(blocks: &mut Vec<ReportBlock>, doc: &Projec
         blocks.push(ReportBlock::Bullets(scalar_bullets));
     }
 
-    let (_, default_alpha) = effective_report_alpha(doc, res);
-    let mult_threshold = analysis_multiplicity_threshold(&res.analysis.kind);
-    let is_p_stack = matches!(res.analysis.kind, AnalysisKind::PValueStack(_));
+    let p_star_ctx = PStarContext::for_sheet(doc, res);
     for tab in &res.tabs {
-        if let Some(tbl) = render_result_tab_block(tab, res.analysis.p_value_format, default_alpha, mult_threshold, is_p_stack) {
+        if let Some(tbl) = render_result_tab_block(tab, res.analysis.p_value_format, p_star_ctx) {
             blocks.push(tbl);
         }
     }
@@ -55,31 +53,68 @@ pub(super) fn append_results_section(blocks: &mut Vec<ReportBlock>, doc: &Projec
     }
 }
 
-const fn analysis_multiplicity_threshold(kind: &AnalysisKind) -> Option<f64> {
+#[derive(Clone, Copy)]
+struct PStarContext {
+    default_alpha: f64,
+    mult_threshold: Option<f64>,
+    all_cells_use_threshold: bool,
+    mc_raw_p_uses_threshold: bool,
+}
+
+impl PStarContext {
+    fn for_sheet(doc: &ProjectDocument, res: &ResultSheet) -> Self {
+        let default_alpha = match &res.analysis.kind {
+            AnalysisKind::MultipleRowTTests(_) => res.analysis.confidence_level.alpha(),
+            _ => effective_report_alpha(doc, res).1,
+        };
+        let mult_threshold = analysis_multiplicity_threshold(&res.analysis.kind, default_alpha);
+        let all_cells_use_threshold = match &res.analysis.kind {
+            AnalysisKind::PValueStack(_) => true,
+            AnalysisKind::MultipleRowTTests(s) => s.multiplicity.method.is_unadjusted(),
+            _ => false,
+        };
+        let mc_raw_p_uses_threshold = match &res.analysis.kind {
+            AnalysisKind::OneWayAnova(s) => s.multiplicity.method.is_fdr(),
+            AnalysisKind::Ancova(s) => s.multiplicity.method.is_fdr(),
+            AnalysisKind::FactorialAnova(s) => s.multiplicity.method.is_fdr(),
+            AnalysisKind::NestedComparison(s) => s.multiplicity.method.is_fdr(),
+            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => multiplicity.method.is_fdr(),
+            _ => false,
+        };
+        Self { default_alpha, mult_threshold, all_cells_use_threshold, mc_raw_p_uses_threshold }
+    }
+}
+
+fn analysis_multiplicity_threshold(kind: &AnalysisKind, default_alpha: f64) -> Option<f64> {
     match kind {
         AnalysisKind::MultipleRowTTests(s) => Some(s.multiplicity.threshold),
-        AnalysisKind::OneWayAnova(s) => Some(s.multiplicity.threshold),
-        AnalysisKind::Ancova(s) => Some(s.multiplicity.threshold),
-        AnalysisKind::FactorialAnova(s) => Some(s.multiplicity.threshold),
-        AnalysisKind::NestedComparison(s) => Some(s.multiplicity.threshold),
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => Some(multiplicity.threshold),
+        AnalysisKind::TwoGroupComparison(s) if s.method.is_one_sample() => Some(s.multiplicity.effective_significance_alpha(default_alpha)),
+        AnalysisKind::OneWayAnova(s) => Some(s.multiplicity.effective_significance_alpha(default_alpha)),
+        AnalysisKind::Ancova(s) => Some(s.multiplicity.effective_significance_alpha(default_alpha)),
+        AnalysisKind::FactorialAnova(s) => Some(s.multiplicity.effective_significance_alpha(default_alpha)),
+        AnalysisKind::NestedComparison(s) => Some(s.multiplicity.effective_significance_alpha(default_alpha)),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
+            Some(multiplicity.effective_significance_alpha(default_alpha))
+        }
         AnalysisKind::PValueStack(s) => Some(s.threshold),
         _ => None,
     }
 }
 
-fn cell_p_alpha(tab: &ResultTab, header: &str, row_label: &str, default_alpha: f64, mult_threshold: Option<f64>, is_p_stack: bool) -> f64 {
-    let Some(thresh) = mult_threshold.filter(|t| t.is_finite() && *t > 0.0 && *t < 1.0) else {
-        return default_alpha;
+fn cell_p_alpha(tab: &ResultTab, header: &str, row_label: &str, ctx: PStarContext) -> f64 {
+    let Some(thresh) = ctx.mult_threshold.filter(|t| t.is_finite() && *t > 0.0 && *t < 1.0) else {
+        return ctx.default_alpha;
     };
-    if is_p_stack {
+    if ctx.all_cells_use_threshold {
         return thresh;
     }
     let col_lower = header.to_ascii_lowercase();
     let row_lower = row_label.to_ascii_lowercase();
-    let is_adjusted_col =
-        (col_lower.contains("adjusted") && !col_lower.contains("unadjusted")) || col_lower.contains("fdr") || col_lower.contains("q value");
-    if tab.kind == ResultTabKind::MultipleComparisons && is_adjusted_col {
+    let is_adjusted_col = (col_lower.contains("adjusted") && !col_lower.contains("unadjusted"))
+        || col_lower.contains("bky decision")
+        || col_lower.contains("fdr")
+        || col_lower.contains("q value");
+    if tab.kind == ResultTabKind::MultipleComparisons && (is_adjusted_col || (ctx.mc_raw_p_uses_threshold && col_lower == "raw p")) {
         return thresh;
     }
     let is_adjusted_row = (row_lower.contains("adjusted") && !row_lower.contains("unadjusted"))
@@ -89,16 +124,10 @@ fn cell_p_alpha(tab: &ResultTab, header: &str, row_label: &str, default_alpha: f
     if is_adjusted_row {
         return thresh;
     }
-    default_alpha
+    ctx.default_alpha
 }
 
-fn render_result_tab_block(
-    tab: &ResultTab,
-    p_format: PValueFormat,
-    default_alpha: f64,
-    mult_threshold: Option<f64>,
-    is_p_stack: bool,
-) -> Option<ReportBlock> {
+fn render_result_tab_block(tab: &ResultTab, p_format: PValueFormat, ctx: PStarContext) -> Option<ReportBlock> {
     if tab.rows.is_empty() {
         return None;
     }
@@ -141,7 +170,7 @@ fn render_result_tab_block(
         for c_idx in 0..shown_cols {
             let cell = row.get(c_idx).unwrap_or(&ResultCell::Empty);
             let header = tab.column_headers.get(c_idx).map_or("", String::as_str);
-            let cell_alpha = cell_p_alpha(tab, header, &label, default_alpha, mult_threshold, is_p_stack);
+            let cell_alpha = cell_p_alpha(tab, header, &label, ctx);
             let se_decimals = se_ctx.decimals_for_cell(idx, c_idx);
             cells.push(format_result_cell(cell, p_format, cell_alpha, se_decimals));
         }

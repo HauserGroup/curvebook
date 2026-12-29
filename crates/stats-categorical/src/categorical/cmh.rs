@@ -671,12 +671,12 @@ pub fn run_cmh_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cmh_spec: &CmhSp
     push_cmh_scalars(&mut out, &res, primary_chi2, primary_p);
 
     // Tab 1: Main CMH & Homogeneity summary.
-    let ci_pct = confidence.percent();
+    let ci_pct = curvebook_math::format_exact_float(confidence.percent());
     let mut main_tab = TabBuilder::new("cmh-summary", "Cochran-Mantel-Haenszel summary", ResultTabKind::MainSummary).headers([
         String::from("Estimate / Statistic"),
         String::from("df"),
         String::from("P value"),
-        format!("{ci_pct:.0}% CI"),
+        format!("{ci_pct}% CI"),
     ]);
     main_tab
         .push_row(

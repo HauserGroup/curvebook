@@ -184,13 +184,19 @@ fn build_convention_notes(ctx: &ResolvedContext) -> Vec<String> {
             notes.push(String::from("Balanced one-way ANOVA using exact noncentral-F distribution (lambda = k * n * f^2)."));
         }
         PowerTestFamily::TwoProportions => {
-            let mode_str = match ctx.two_proportions_mode {
-                TwoProportionsMethod::PooledNullUnpooledAlt => "pooled null SE / unpooled alternative SE",
-                TwoProportionsMethod::Unpooled => "unpooled Wald SE",
-                TwoProportionsMethod::CohensH => "arcsine Cohen's h approximation",
-            };
-            let cc = if ctx.continuity_correction { " with Yates/Fleiss continuity correction" } else { "" };
-            notes.push(format!("Two-proportions normal approximation ({mode_str}{cc})."));
+            let uses_cohens_h = ctx.two_proportions_mode == TwoProportionsMethod::CohensH
+                || !matches!(&ctx.effect, ResolvedEffect::TwoProportions { p1: Some(_), p2: Some(_), .. });
+            if uses_cohens_h {
+                notes.push(String::from("Two-proportions normal approximation (uncorrected arcsine Cohen's h approximation)."));
+            } else {
+                let mode_str = match ctx.two_proportions_mode {
+                    TwoProportionsMethod::PooledNullUnpooledAlt => "pooled null SE / unpooled alternative SE",
+                    TwoProportionsMethod::Unpooled => "unpooled Wald SE",
+                    TwoProportionsMethod::CohensH => "arcsine Cohen's h approximation",
+                };
+                let cc = if ctx.continuity_correction { " with Yates/Fleiss continuity correction" } else { "" };
+                notes.push(format!("Two-proportions normal approximation ({mode_str}{cc})."));
+            }
         }
         PowerTestFamily::Correlation => {
             let conv = match ctx.correlation_method {

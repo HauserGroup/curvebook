@@ -464,13 +464,13 @@ fn factorial_anova_methods_report_matches_executed_family_target() {
         generate_methods_report(sess.document(), &SheetId::new(sid), ReportFormat::PlainText).unwrap()
     };
 
-    // 1. TwoFactorFamilies + single targeted factor -> describes ONE single-factor family, NOT two-factor marginal families.
+    // 1. TwoFactorFamilies + single targeted factor -> describes ONE single-factor family, NOT per-factor all-factor families.
     let mut single_holm = FactorialAnovaSpec::default();
     single_holm.enable_simple_effects_holm(1);
     let txt_single = run_and_report(&mut s, "r-mr-single", single_holm);
     assert!(txt_single.contains("pooled simple-effect comparisons for the targeted factor into a single family"), "got: {txt_single}");
     assert!(txt_single.contains("Simple-effect comparisons targeted the column factor (factor 2)."), "got: {txt_single}");
-    assert!(!txt_single.contains("two-factor marginal families"), "got: {txt_single}");
+    assert!(!txt_single.contains("one family per varying factor") && !txt_single.contains("marginal families"), "got: {txt_single}");
 
     // 2. TwoFactorFamilies all-pairs with legacy leftover `control_factor: Some(1)` and `all_pairs_factor: None` -> both factors, no single-factor claim.
     let legacy_both = FactorialAnovaSpec {
@@ -481,7 +481,7 @@ fn factorial_anova_methods_report_matches_executed_family_target() {
         ..FactorialAnovaSpec::default()
     };
     let txt_legacy = run_and_report(&mut s, "r-mr-legacy", legacy_both);
-    assert!(txt_legacy.contains("two-factor marginal families"), "got: {txt_legacy}");
+    assert!(txt_legacy.contains("one family per varying factor") && !txt_legacy.contains("marginal families"), "got: {txt_legacy}");
     assert!(!txt_legacy.contains("targeted the column factor") && !txt_legacy.contains("targeted the row factor"), "got: {txt_legacy}");
 
     // 3. SingleGrandFamily, CellsDifferingByOneFactor, and PreselectedPairs never claim a factor was targeted.

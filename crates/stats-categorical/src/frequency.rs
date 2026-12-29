@@ -730,8 +730,12 @@ pub fn run_frequency_distribution_analysis(
         }
         main_tab.push_row(format!("Bin {}", j + 1), row);
     }
+    let rule_clause = match &dist.effective_rule_note {
+        Some(note) => format!("{rule_desc} (fallback applied: {note})"),
+        None => rule_desc.clone(),
+    };
     main_tab.push_footnote(format!(
-        "Binning rule: {rule_desc}; {k} uniform bins of width {}; right-closed intervals (e_j, e_{{j+1}}] with leftmost bin [e_0, e_1].",
+        "Binning rule: {rule_clause}; {k} uniform bins of width {}; right-closed intervals (e_j, e_{{j+1}}] with leftmost bin [e_0, e_1].",
         format_adaptive_scalar(dist.bin_width, 6)
     ));
     res.tabs.push(main_tab.build());

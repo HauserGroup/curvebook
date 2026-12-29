@@ -33,7 +33,23 @@ pub(crate) fn describe_curve_calculus(s: &CurveCalculusSpec) -> Vec<ReportBlock>
     ))])]
 }
 
-pub(crate) fn describe_spline_lowess(s: &SplineLowessSpec) -> Vec<ReportBlock> {
+pub(crate) fn describe_spline_lowess(s: &SplineLowessSpec, res: &ResultSheet) -> Vec<ReportBlock> {
+    let up_to_date = res.is_computed_readable();
+    let eff_df_opt = up_to_date.then(|| res.lookup_scalar("effective_df", None)).flatten().filter(|v| v.is_finite());
+    let eff_lam_opt = up_to_date.then(|| res.lookup_scalar("smoothing_lambda", None)).flatten().filter(|v| v.is_finite());
+    let eff_segs_opt = up_to_date.then(|| res.lookup_scalar("segments", None)).flatten().filter(|v| v.is_finite() && *v >= 1.0).map(|v| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        {
+            v.round() as usize
+        }
+    });
+    let lowess_n_opt = up_to_date.then(|| res.lookup_scalar("n_points", None)).flatten().filter(|v| v.is_finite() && *v >= 1.0).map(|v| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        {
+            v.round() as usize
+        }
+    });
+
     let method_text = match s.method {
         SplineLowessMethod::NaturalCubicSpline => String::from(
             "A natural cubic spline (de Boor 1978; C^2 piecewise cubic with zero endpoint second derivatives S''(X_min) = S''(X_max) = 0) was fitted through the sorted distinct (X, mean Y) knots.",
@@ -42,15 +58,28 @@ pub(crate) fn describe_spline_lowess(s: &SplineLowessSpec) -> Vec<ReportBlock> {
             "An Akima subspline (Akima 1970; C^1 piecewise cubic using five-point secant slope weighting to suppress overshoot around sharp transitions) was fitted through the sorted distinct (X, mean Y) knots.",
         ),
         SplineLowessMethod::SmoothingSpline => {
-            let param = if let Some(df) = s.smoothing_df {
+            let req_param = if let Some(df) = s.smoothing_df {
                 format!(" with target effective degrees of freedom df = {df:.3}")
             } else if let Some(knots) = s.smoothing_knots {
                 format!(" parameterized by {knots} effective knots")
             } else {
                 String::from(" with automatic effective degrees of freedom")
             };
+            let achieved_note = match (eff_df_opt, eff_lam_opt) {
+                (Some(df), Some(0.0)) => format!(" (achieved df = {df:.3}; exact interpolating cubic spline limit, lambda = 0)"),
+                (Some(df), _) if df <= 2.0 + 1e-6 => format!(" (achieved df = {df:.3}; weighted linear regression limit)"),
+                (Some(df), _) => {
+                    let req_df = s.smoothing_df.or_else(|| s.smoothing_knots.map(|k| k as f64));
+                    if req_df.is_some_and(|r| (r - df).abs() > 0.05) {
+                        format!(" (achieved df = {df:.3} after clamping to distinct knot count)")
+                    } else {
+                        String::new()
+                    }
+                }
+                _ => String::new(),
+            };
             format!(
-                "A penalized cubic smoothing spline (Reinsch 1967; Hutchinson & de Hoog 1985) minimizing weighted RSS plus curvature penalty was fitted{param}."
+                "A penalized cubic smoothing spline (Reinsch 1967; Hutchinson & de Hoog 1985) minimizing weighted RSS plus curvature penalty was fitted{req_param}{achieved_note}."
             )
         }
         SplineLowessMethod::Lowess => {
@@ -60,8 +89,22 @@ pub(crate) fn describe_spline_lowess(s: &SplineLowessSpec) -> Vec<ReportBlock> {
             } else {
                 format!("{} preset (f = {frac:.2})", s.lowess_preset.label())
             };
+            let delta_note = if let Some(n) = lowess_n_opt {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let q = ((frac * (n as f64)).ceil() as usize).max(2).min(n);
+                if n > 200 && n.saturating_mul(q) > 500_000 { ", using Cleveland's delta-anchor linear interpolation for large N" } else { "" }
+            } else {
+                ""
+            };
+            let seg_clause = match eff_segs_opt {
+                Some(seg) if seg >= SplineLowessSpec::MAX_SEGMENTS => {
+                    format!(", sampled onto {seg} polyline vertices (capped at the {} vertex ceiling)", SplineLowessSpec::MAX_SEGMENTS)
+                }
+                Some(seg) => format!(", sampled onto {seg} polyline vertices"),
+                None => String::from(", enforcing at least 4 * N sampled polyline vertices (up to the segment ceiling)"),
+            };
             format!(
-                "Cleveland (1979) LOWESS tricube-weighted local linear regression was fitted using the {preset_note} and {} Tukey bisquare robustness pass(es), enforcing at least 4 * N sampled polyline vertices.",
+                "Cleveland (1979) LOWESS tricube-weighted local linear regression was fitted using the {preset_note} and {} Tukey bisquare robustness pass(es){delta_note}{seg_clause}.",
                 s.lowess_robustness_iters
             )
         }
@@ -70,7 +113,20 @@ pub(crate) fn describe_spline_lowess(s: &SplineLowessSpec) -> Vec<ReportBlock> {
         ),
     };
     let mut extras = Vec::new();
-    extras.push(format!("Curve overlay resolution was configured to {} vertices.", s.segment_count));
+    match eff_segs_opt {
+        Some(seg) if seg != s.segment_count => {
+            extras.push(format!("Curve overlay resolution used {seg} vertices (configured target: {}).", s.segment_count));
+        }
+        _ => extras.push(format!("Curve overlay resolution was configured to {} vertices.", s.segment_count)),
+    }
+    match (s.plot_x_min, s.plot_x_max) {
+        (Some(lo), Some(hi)) => {
+            extras.push(format!("The curve was evaluated over custom X bounds [{}, {}].", format_exact_float(lo), format_exact_float(hi)))
+        }
+        (Some(lo), None) => extras.push(format!("The curve was evaluated starting at custom X bound {}.", format_exact_float(lo))),
+        (None, Some(hi)) => extras.push(format!("The curve was evaluated up to custom X bound {}.", format_exact_float(hi))),
+        (None, None) => {}
+    }
     if s.emit_curve_coordinates_tab {
         extras.push(String::from("Sampled (X, Y) curve coordinates were emitted as an auxiliary result tab."));
     }
@@ -231,18 +287,26 @@ pub(crate) fn describe_linear_regression(s: &LinearRegressionSpec, res: &ResultS
             "Model II Deming linear regression was fitted {error_desc} to account for measurement error in both X and Y variables, with standard errors and confidence intervals computed by leave-one-out jackknife resampling.{extend_str}{range}{plot_bounds}"
         ))])];
     }
-    let constraint = match s.effective_fixed_point() {
+    let fixed_pt = s.effective_fixed_point();
+    let forced_origin = fixed_pt == Some((0.0, 0.0));
+    let non_origin_fixed = fixed_pt.is_some() && !forced_origin;
+    let constraint = match fixed_pt {
         Some((0.0, 0.0)) => String::from("constrained through the origin (Y = Slope * X)"),
         Some((x0, y0)) => format!("constrained through fixed point ({x0}, {y0}) (Y - {y0} = Slope * (X - {x0}))"),
         None => String::from("with free Y-intercept (Y = Slope * X + YIntercept)"),
     };
     let cb_label =
         if s.working_hotelling_bands { "Working-Hotelling (1929) simultaneous confidence bands" } else { "pointwise Student-t confidence bands" };
+    let std_add_label = if forced_origin {
+        "standard-addition concentration (undefined when constrained through the origin)"
+    } else {
+        "standard-addition unknown concentration (-X-intercept) with Fieller CI"
+    };
     let extras: Vec<&str> = [
         (s.confidence_bands, cb_label),
         (s.prediction_bands, "prediction bands"),
         (s.interpolate_unknowns, "standard-curve inverse/forward unknown interpolation"),
-        (s.standard_addition, "standard-addition unknown concentration (-X-intercept) with Fieller CI"),
+        (s.standard_addition, std_add_label),
         (s.extend_line_to_x_intercept, "fitted line extended to X-intercept"),
     ]
     .into_iter()
@@ -253,13 +317,62 @@ pub(crate) fn describe_linear_regression(s: &LinearRegressionSpec, res: &ResultS
     } else {
         ""
     };
+    let ancova_clause = if non_origin_fixed {
+        ""
+    } else if forced_origin {
+        " and ANCOVA comparison of slopes when multiple datasets are present"
+    } else {
+        " and ANCOVA comparison of slopes and intercepts when multiple datasets are present"
+    };
     let extra_str = if extras.is_empty() { String::new() } else { format!(" Enabled outputs: {}.", extras.join(", ")) };
     vec![ReportBlock::Paragraph(vec![plain(format!(
-        "Ordinary least-squares simple linear regression was fitted {constraint}, including a runs test for departure from linearity and ANCOVA comparison of slopes and intercepts when multiple datasets are present.{replicate_mode}{extra_str}{range}{plot_bounds}"
+        "Ordinary least-squares simple linear regression was fitted {constraint}, including a runs test for departure from linearity{ancova_clause}.{replicate_mode}{extra_str}{range}{plot_bounds}"
     ))])]
 }
 
-pub(crate) fn describe_simple_logistic(s: &SimpleLogisticSpec) -> Vec<ReportBlock> {
+pub(crate) fn describe_simple_logistic(s: &SimpleLogisticSpec, res: &ResultSheet) -> Vec<ReportBlock> {
+    let up_to_date = res.is_computed_readable();
+    let has_finite_fit = !up_to_date || res.scalars.iter().any(|sc| sc.key == "Beta1" && sc.value.is_finite());
+    let has_roc_auc = !up_to_date || res.scalars.iter().any(|sc| sc.key == "ROC_AUC" && sc.value.is_finite());
+    let separated_labels: Vec<String> = if up_to_date {
+        res.tabs
+            .iter()
+            .find(|t| t.id == "goodness-of-fit")
+            .map(|t| {
+                t.row_labels
+                    .iter()
+                    .zip(t.rows.iter())
+                    .filter_map(|(lbl, row)| {
+                        if !lbl.ends_with("Separation status") {
+                            return None;
+                        }
+                        match row.first() {
+                            Some(curvebook_doc::ResultCell::Text(txt)) => {
+                                let trimmed = txt.trim();
+                                let low = trimmed.to_ascii_lowercase();
+                                if trimmed.is_empty() || low == "none" || low.starts_with("none (") { None } else { Some(trimmed.to_owned()) }
+                            }
+                            _ => None,
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    if up_to_date && !has_finite_fit {
+        let diag = if separated_labels.is_empty() {
+            String::from("complete/quasi-complete separation or collinearity")
+        } else {
+            separated_labels.join("; ")
+        };
+        return vec![ReportBlock::Paragraph(vec![plain(format!(
+            "Standalone simple binary logistic regression (logit P(Y=1 | X) = beta_0 + beta_1 * X) attempted maximum-likelihood IRLS fitting on single-subcolumn XY data with Y in {{0, 1}}, but {diag} was detected; unpenalized parameter estimates, asymptotic standard errors, profile-likelihood confidence intervals, pseudo-R^2 metrics, and ROC AUC were therefore non-estimable and omitted (Hosmer, Lemeshow & Sturdivant 2013; Heinze & Schemper 2002)."
+        ))])];
+    }
+
     let mut extras = Vec::new();
     if s.confidence_bands {
         extras.push("sigmoid probability confidence bands");
@@ -274,8 +387,17 @@ pub(crate) fn describe_simple_logistic(s: &SimpleLogisticSpec) -> Vec<ReportBloc
         (None, Some(hi)) => format!(" The fitted sigmoid curve ended at X = {hi}."),
         (None, None) => String::new(),
     };
+    let roc_clause = if has_roc_auc { ", DeLong ROC AUC" } else { "" };
+    let partial_sep_note = if !separated_labels.is_empty() {
+        format!(
+            " Separation or collinearity ({}) was detected on one or more datasets, where unpenalized estimates, confidence intervals, and ROC AUC were omitted.",
+            separated_labels.join("; ")
+        )
+    } else {
+        String::new()
+    };
     vec![ReportBlock::Paragraph(vec![plain(format!(
-        "Standalone simple binary logistic regression (logit P(Y=1 | X) = beta_0 + beta_1 * X) was fitted by Newton-Raphson / Fisher scoring IRLS maximum likelihood on single-subcolumn XY data with Y in {{0, 1}}. Parameter inference included asymptotic standard errors, Wald Z-tests, likelihood-ratio G^2 test against the intercept-only null, asymmetrical profile-likelihood confidence intervals (including odds ratios and X at 50%), deviance, AICc, Tjur's R^2, Cox-Snell R^2, DeLong ROC AUC, classification at cutoff {}, and explicit collinearity / separation diagnostics (Hosmer, Lemeshow & Sturdivant 2013; Tjur 2009; Heinze & Schemper 2002).{extra_str}{range_str}",
+        "Standalone simple binary logistic regression (logit P(Y=1 | X) = beta_0 + beta_1 * X) was fitted by Newton-Raphson / Fisher scoring IRLS maximum likelihood on single-subcolumn XY data with Y in {{0, 1}}. Parameter inference included asymptotic standard errors, Wald Z-tests, likelihood-ratio G^2 test against the intercept-only null, asymmetrical profile-likelihood confidence intervals (including odds ratios and X at 50%), deviance, AICc, Tjur's R^2, Cox-Snell R^2{roc_clause}, classification at cutoff {}, and explicit collinearity / separation diagnostics (Hosmer, Lemeshow & Sturdivant 2013; Tjur 2009; Heinze & Schemper 2002).{partial_sep_note}{extra_str}{range_str}",
         s.classification_cutoff
     ))])]
 }

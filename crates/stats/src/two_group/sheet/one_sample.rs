@@ -391,15 +391,22 @@ pub(super) fn run_multi_column_one_sample_wilcoxon(
         let raw_mins: Option<Vec<f64>> = outs.iter().map(|o| exact_min_p_signed_rank(o.n_nonzero, alternative)).collect();
         if let Some(raw_mins) = raw_mins {
             let adj_mins = exact_min_p_family_after_multiplicity(&raw_mins, proc_eff, sig_alpha);
+            let min_p_kind = if is_fdr {
+                "FDR q"
+            } else if tg.multiplicity.method.is_unadjusted() {
+                "unadjusted P"
+            } else {
+                "adjusted P"
+            };
             let unreachable: Vec<String> = labels
                 .iter()
                 .zip(adj_mins.iter())
                 .filter(|&(_, &min_p)| is_exact_alpha_unreachable(min_p, sig_alpha))
-                .map(|(lbl, &min_p)| format!("{lbl} (min adj. P = {min_p:.4})"))
+                .map(|(lbl, &min_p)| format!("{lbl} (min {min_p_kind} = {min_p:.4})"))
                 .collect();
             if !unreachable.is_empty() {
                 let msg = format!(
-                    "Smallest attainable exact signed-rank adjusted P exceeds threshold ({sig_alpha:.4}) for {} column(s): {}; significance could not be reached at these sample sizes.",
+                    "Smallest attainable exact signed-rank {min_p_kind} exceeds threshold ({sig_alpha:.4}) for {} column(s): {}; significance could not be reached at these sample sizes.",
                     unreachable.len(),
                     unreachable.join(", ")
                 );
@@ -415,8 +422,15 @@ pub(super) fn run_multi_column_one_sample_wilcoxon(
     }
 
     res.tabs.push(tab.build());
-    res.p_value_method =
-        Some(if outs.iter().all(|o| o.exact_p_used) { RuntimePValueMethod::ExactSignedRank } else { RuntimePValueMethod::AsymptoticNormal });
+    let all_exact = outs.iter().all(|o| o.exact_p_used);
+    let any_exact = outs.iter().any(|o| o.exact_p_used);
+    res.p_value_method = Some(if all_exact {
+        RuntimePValueMethod::ExactSignedRank
+    } else if any_exact {
+        RuntimePValueMethod::MixedExactAndAsymptotic
+    } else {
+        RuntimePValueMethod::AsymptoticNormal
+    });
     push_family_scalars(res, &indices, &raw_p, &adj_p, is_fdr);
     for (&col_idx, out) in indices.iter().zip(outs.iter()) {
         push_scalar(res, "W", Some(col_idx), out.w_stat);

@@ -28,10 +28,10 @@
 //!   Journal of Statistics*, 6(2), 65–70.
 
 use super::{
-    AnalysisKind, ContingencyMethod, CorrelationMethod, FitMethod, GlmFamily, MixedModelDfMethod, MultiplicityErrorRate, MultivariateSpec,
-    OneWayMethod, SurvivalAnalysisSpec, TwoGroupMethod,
+    AnalysisKind, ContingencyMethod, CorrelationMethod, FitMethod, GlmFamily, LognormalRowTestMode, MixedModelDfMethod, MultiplicityErrorRate,
+    MultivariateSpec, NonlinearFitSpec, OneWayMethod, SurvivalAnalysisSpec, TwoGroupMethod,
 };
-use crate::result::{ResultSheet, ResultTabKind};
+use crate::result::{ResultSheet, ResultTabKind, RuntimePValueMethod};
 
 /// Stated null hypothesis, supporting statistical assumptions, and uncheckable design assumptions
 /// for a statistical test family (`SP8.3`).
@@ -76,20 +76,100 @@ pub fn result_used_mixed_effects_reml(result: &ResultSheet) -> bool {
         || result.scalars.iter().any(|s| s.key == "REML log-likelihood" || s.key == "REML AIC")
 }
 
+/// Return `true` when `result` executed the small-sample regularized SPD shrinkage fallback
+/// instead of unstructured mixed-effects REML (`CB-1612`).
+#[must_use]
+pub fn result_used_unstructured_shrinkage_fallback(result: &ResultSheet) -> bool {
+    result.tabs.iter().any(|t| t.title.contains("Shrinkage Fallback") || t.title.contains("REML Not Fitted"))
+        || result.scalars.iter().any(|s| s.key == "Mean diagonal variance (shrinkage fallback)" || s.key == "Fallback denominator df")
+}
+
 /// Look up the declarative stated null hypothesis and supporting/uncheckable assumptions for
 /// the executed analysis stored in `result` (`SP8.3`, CB-1724).
 ///
 /// Unlike [`test_assumptions_for_kind`], this inspects `result` so repeated-measures analyses
-/// that switched at runtime to mixed-effects REML (for example due to missing observations)
-/// report mixed-effects REML / MAR assumptions instead of classical sphericity assumptions.
+/// that switched at runtime to mixed-effects REML or the unstructured shrinkage fallback, as well
+/// as contingency analyses that ran one-way goodness-of-fit or Fisher fallbacks, report the
+/// assumptions of the estimator that actually executed.
 #[must_use]
 pub fn test_assumptions_for_result(result: &ResultSheet) -> Option<TestAssumptionsSpec> {
     let used_reml = result_used_mixed_effects_reml(result);
+    let used_shrinkage = result_used_unstructured_shrinkage_fallback(result);
     match &result.analysis.kind {
-        AnalysisKind::OneWayAnova(spec) => Some(one_way_assumptions(spec.method, used_reml)),
-        AnalysisKind::FactorialAnova(spec) => Some(factorial_assumptions(spec, used_reml)),
+        AnalysisKind::OneWayAnova(spec) => {
+            Some(if used_shrinkage { one_way_shrinkage_assumptions(spec.method) } else { one_way_assumptions(spec.method, used_reml) })
+        }
+        AnalysisKind::FactorialAnova(spec) => {
+            Some(if used_shrinkage { factorial_shrinkage_assumptions() } else { factorial_assumptions(spec, used_reml) })
+        }
+        AnalysisKind::Contingency(spec) => Some(contingency_assumptions_for_result(spec.method, result)),
         other => test_assumptions_for_kind(other),
     }
+}
+
+fn one_way_shrinkage_assumptions(method: OneWayMethod) -> TestAssumptionsSpec {
+    let is_lognormal = matches!(method, OneWayMethod::LognormalRepeatedMeasures { .. });
+    TestAssumptionsSpec {
+        test_label: if is_lognormal {
+            "Lognormal repeated-measures shrinkage fallback (REML skipped)"
+        } else {
+            "Repeated-measures shrinkage fallback (REML skipped)"
+        },
+        null_hypothesis: if is_lognormal {
+            "H0: all condition geometric means are equal across matched subjects."
+        } else {
+            "H0: all condition population means are equal across matched subjects."
+        },
+        supporting_assumptions: if is_lognormal {
+            "Strictly positive observations on the natural-log scale; unstructured REML was skipped due to insufficient subjects or residual df, using a regularized SPD moment covariance fallback with conservative between-subject denominator df (missing data assumed MAR)."
+        } else {
+            "Unstructured REML was skipped due to insufficient subjects or residual df; fixed-effect Wald inference uses a regularized SPD moment covariance fallback with conservative between-subject denominator df (missing data assumed MAR)."
+        },
+        uncheckable_assumptions: UNCHECKABLE_PAIRED_OR_RM,
+    }
+}
+
+fn factorial_shrinkage_assumptions() -> TestAssumptionsSpec {
+    TestAssumptionsSpec {
+        test_label: "Factorial repeated-measures shrinkage fallback (REML skipped)",
+        null_hypothesis: "H0: each tested main effect and interaction equals zero across factor levels.",
+        supporting_assumptions: "Unstructured REML was skipped due to insufficient subjects or residual df; fixed-effect Wald inference uses a regularized SPD moment covariance fallback with conservative between-subject denominator df (missing data assumed MAR).",
+        uncheckable_assumptions: UNCHECKABLE_PAIRED_OR_RM,
+    }
+}
+
+fn contingency_assumptions_for_result(method: ContingencyMethod, result: &ResultSheet) -> TestAssumptionsSpec {
+    if result.tabs.iter().any(|t| t.id == "parts-gof") {
+        let is_g2 = matches!(method, ContingencyMethod::LikelihoodRatioG2);
+        return TestAssumptionsSpec {
+            test_label: if is_g2 { "Likelihood-ratio G-test goodness-of-fit" } else { "Pearson chi-square goodness-of-fit" },
+            null_hypothesis: "H0: observed category proportions match the specified expected proportions.",
+            supporting_assumptions: "Mutually exclusive category counts with adequate expected counts for the one-way chi-square goodness-of-fit approximation.",
+            uncheckable_assumptions: UNCHECKABLE_ONE_SAMPLE,
+        };
+    }
+    if method == ContingencyMethod::FisherExact {
+        match result.runtime_p_value_method() {
+            Some(RuntimePValueMethod::AsymptoticChiSquare) => {
+                return TestAssumptionsSpec {
+                    test_label: "Pearson chi-square fallback (from Fisher's exact)",
+                    null_hypothesis: "H0: row and column variables are independent.",
+                    supporting_assumptions: "Mutually exclusive categorical counts; large-sample asymptotic Pearson chi-square fallback was used instead of exact hypergeometric enumeration.",
+                    uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
+                };
+            }
+            Some(RuntimePValueMethod::MonteCarloPermutation { .. }) => {
+                return TestAssumptionsSpec {
+                    test_label: "Monte Carlo Fisher-Freeman-Halton test",
+                    null_hypothesis: "H0: row and column variables are independent.",
+                    supporting_assumptions: "Mutually exclusive categorical counts; Monte Carlo permutation approximation conditioning on observed row and column totals.",
+                    uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
+                };
+            }
+            _ => {}
+        }
+    }
+    contingency_assumptions(method)
 }
 
 fn factorial_assumptions(spec: &super::FactorialAnovaSpec, mixed_effects_reml: bool) -> TestAssumptionsSpec {
@@ -133,18 +213,7 @@ pub fn test_assumptions_for_kind(kind: &AnalysisKind) -> Option<TestAssumptionsS
             supporting_assumptions: "Normally distributed cluster random intercepts and within-cluster residuals with constant variance.",
             uncheckable_assumptions: "Independent top-level experimental units (clusters), valid nesting hierarchy, and representative sampling.",
         }),
-        AnalysisKind::MultipleRowTTests(spec) => Some(TestAssumptionsSpec {
-            test_label: "Multiple row-wise comparisons",
-            null_hypothesis: "H0: no difference between groups within each tested row.",
-            supporting_assumptions: if spec.nonparametric {
-                "Rank-based per-row comparisons (Mann-Whitney stochastic equality or Wilcoxon symmetric paired differences) adjusted across the tested row family."
-            } else if spec.assume_equal_sd {
-                "Per-row normal errors with equal group variances (or paired differences), adjusted across the tested row family."
-            } else {
-                "Per-row normal errors allowing unequal group variances (Welch), adjusted across the tested row family."
-            },
-            uncheckable_assumptions: if spec.is_paired() { UNCHECKABLE_PAIRED_OR_RM } else { UNCHECKABLE_INDEPENDENT_GROUPS },
-        }),
+        AnalysisKind::MultipleRowTTests(spec) => Some(multiple_row_assumptions(spec)),
         AnalysisKind::Contingency(spec) => Some(contingency_assumptions(spec.method)),
         AnalysisKind::CochranMantelHaenszel(_) => Some(TestAssumptionsSpec {
             test_label: "Cochran-Mantel-Haenszel stratified test",
@@ -185,12 +254,7 @@ pub fn test_assumptions_for_kind(kind: &AnalysisKind) -> Option<TestAssumptionsS
             uncheckable_assumptions: UNCHECKABLE_REGRESSION,
         }),
         AnalysisKind::GeneralizedLinearModel(spec) => Some(glm_assumptions(spec.family)),
-        AnalysisKind::NonlinearRegression(_) => Some(TestAssumptionsSpec {
-            test_label: "Nonlinear least-squares regression",
-            null_hypothesis: "H0 (for model comparisons): the simpler nested model describes the data as well as the fuller model.",
-            supporting_assumptions: "Specified parametric curve accurately represents the mean response; residuals follow the chosen weighting variance model and are approximately normal for standard intervals.",
-            uncheckable_assumptions: UNCHECKABLE_REGRESSION,
-        }),
+        AnalysisKind::NonlinearRegression(spec) => nonlinear_assumptions(spec),
         AnalysisKind::RocCurve(_) => Some(TestAssumptionsSpec {
             test_label: "ROC curve analysis",
             null_hypothesis: "H0: area under the ROC curve equals 0.5 (no discrimination beyond chance).",
@@ -199,7 +263,7 @@ pub fn test_assumptions_for_kind(kind: &AnalysisKind) -> Option<TestAssumptionsS
         }),
         AnalysisKind::BlandAltman(_) => Some(TestAssumptionsSpec {
             test_label: "Bland-Altman method agreement",
-            null_hypothesis: "Descriptive agreement analysis (bias and 95% limits of agreement); optional bias check tests H0: mean difference = 0.",
+            null_hypothesis: "Descriptive agreement analysis (bias and limits of agreement at the selected confidence level); optional bias check tests H0: mean difference = 0.",
             supporting_assumptions: "Differences are approximately normal with constant scatter across the measurement range (check proportional bias and funneling).",
             uncheckable_assumptions: UNCHECKABLE_PAIRED_OR_RM,
         }),
@@ -218,7 +282,7 @@ pub fn test_assumptions_for_kind(kind: &AnalysisKind) -> Option<TestAssumptionsS
         AnalysisKind::Manova(_) => Some(TestAssumptionsSpec {
             test_label: "One-way MANOVA",
             null_hypothesis: "H0: multivariate group mean vectors are equal across all outcomes.",
-            supporting_assumptions: "Multivariate normal residuals with homogeneous covariance matrices across groups (assess with Box's M).",
+            supporting_assumptions: "Multivariate normal residuals with homogeneous covariance matrices across groups.",
             uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
         }),
         AnalysisKind::DescriptiveStats(_)
@@ -236,6 +300,67 @@ pub fn test_assumptions_for_kind(kind: &AnalysisKind) -> Option<TestAssumptionsS
         | AnalysisKind::FractionOfTotal(_)
         | AnalysisKind::ImportedSnapshot(_) => None,
     }
+}
+
+fn multiple_row_assumptions(spec: &super::MultipleRowTestsSpec) -> TestAssumptionsSpec {
+    let unadjusted = spec.multiplicity.method.is_unadjusted();
+    let is_lognormal = spec.lognormal_mode != LognormalRowTestMode::None;
+    let supporting_assumptions = match (spec.nonparametric, is_lognormal, spec.assume_equal_sd || spec.is_paired(), unadjusted) {
+        (true, _, _, true) => {
+            "Rank-based per-row comparisons (Mann-Whitney stochastic equality or Wilcoxon symmetric paired differences), evaluated without multiplicity adjustment across rows."
+        }
+        (true, _, _, false) => {
+            "Rank-based per-row comparisons (Mann-Whitney stochastic equality or Wilcoxon symmetric paired differences) adjusted across the tested row family."
+        }
+        (false, true, _, true) => {
+            "Strictly positive per-row observations that are approximately normal on the natural-log scale (lognormal or ratio-paired t-tests), evaluated without multiplicity adjustment across rows."
+        }
+        (false, true, _, false) => {
+            "Strictly positive per-row observations that are approximately normal on the natural-log scale (lognormal or ratio-paired t-tests), adjusted across the tested row family."
+        }
+        (false, false, true, true) => {
+            "Per-row normal errors with equal group variances (or paired differences), evaluated without multiplicity adjustment across rows."
+        }
+        (false, false, true, false) => {
+            "Per-row normal errors with equal group variances (or paired differences), adjusted across the tested row family."
+        }
+        (false, false, false, true) => {
+            "Per-row normal errors allowing unequal group variances (Welch), evaluated without multiplicity adjustment across rows."
+        }
+        (false, false, false, false) => "Per-row normal errors allowing unequal group variances (Welch), adjusted across the tested row family.",
+    };
+    TestAssumptionsSpec {
+        test_label: "Multiple row-wise comparisons",
+        null_hypothesis: "H0: no difference between groups within each tested row.",
+        supporting_assumptions,
+        uncheckable_assumptions: if spec.is_paired() { UNCHECKABLE_PAIRED_OR_RM } else { UNCHECKABLE_INDEPENDENT_GROUPS },
+    }
+}
+
+fn nonlinear_assumptions(spec: &NonlinearFitSpec) -> Option<TestAssumptionsSpec> {
+    if spec.plot_distribution.is_some() || spec.plot_function_only {
+        return None;
+    }
+    Some(match spec.method {
+        FitMethod::RobustCauchy => TestAssumptionsSpec {
+            test_label: "Robust nonlinear regression (Cauchy loss)",
+            null_hypothesis: "Robust point-estimation fit (Motulsky & Brown Cauchy loss); formal hypothesis tests and standard confidence intervals are omitted in robust mode.",
+            supporting_assumptions: "Specified parametric curve represents the central trend; heavy-tailed Cauchy loss downweights extreme outliers without assuming Gaussian residuals.",
+            uncheckable_assumptions: UNCHECKABLE_REGRESSION,
+        },
+        FitMethod::PoissonDeviance => TestAssumptionsSpec {
+            test_label: "Nonlinear Poisson-deviance regression",
+            null_hypothesis: "H0 (for model comparisons): the simpler nested count model describes the data as well as the fuller model.",
+            supporting_assumptions: "Non-negative count responses with variance proportional to the mean (Poisson likelihood with fixed dispersion phi = 1) and correctly specified mean curve.",
+            uncheckable_assumptions: UNCHECKABLE_REGRESSION,
+        },
+        FitMethod::LeastSquares | FitMethod::RoutOutlierElimination { .. } => TestAssumptionsSpec {
+            test_label: "Nonlinear least-squares regression",
+            null_hypothesis: "H0 (for model comparisons): the simpler nested model describes the data as well as the fuller model.",
+            supporting_assumptions: "Specified parametric curve accurately represents the mean response; residuals follow the chosen weighting variance model and are approximately normal for standard intervals.",
+            uncheckable_assumptions: UNCHECKABLE_REGRESSION,
+        },
+    })
 }
 
 fn two_group_assumptions(method: TwoGroupMethod) -> TestAssumptionsSpec {
@@ -879,5 +1004,88 @@ mod tests {
         assert!(two_way.brief_rationale.contains("Holm-Bonferroni"));
         assert!(two_way.when_it_applies.contains("factorial") && two_way.when_it_applies.contains("Holm-Sidak"));
         assert!(two_way.reviewer_sentence.contains("Holm-Bonferroni"));
+    }
+
+    #[test]
+    fn test_assumptions_for_result_honors_shrinkage_contingency_nonlinear_bland_altman_multiple_row_and_manova() {
+        use crate::analysis::{
+            AnalysisKind, AnalysisSpec, BlandAltmanSpec, ContingencyMethod, ContingencySpec, FitMethod, LognormalRowTestMode, ManovaSpec,
+            MultipleRowTestsSpec, MultiplicityMethod, MultiplicitySpec, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod,
+        };
+        use crate::result::{ResultSheet, ResultStatus, ResultTab, ResultTabKind, RuntimePValueMethod};
+
+        let make = |kind| {
+            let mut s = ResultSheet::new(AnalysisSpec::new("r", "d", kind).unwrap()).unwrap();
+            s.status = ResultStatus::UpToDate;
+            s
+        };
+
+        // F37: Unstructured shrinkage fallback must NOT attach classical sphericity assumptions.
+        let mut shrink = make(AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+            mixed_effects_reml: true,
+            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+        }));
+        shrink.tabs.push(ResultTab {
+            id: "unstructured-reml-covariance".to_owned(),
+            title: "Estimated Residual Covariance Matrix (Shrinkage Fallback; REML Not Fitted)".to_owned(),
+            kind: ResultTabKind::CovarianceMatrix,
+            column_headers: Vec::new(),
+            row_labels: Vec::new(),
+            rows: Vec::new(),
+            footnotes: Vec::new(),
+        });
+        let a_shrink = super::test_assumptions_for_result(&shrink).unwrap();
+        assert!(a_shrink.test_label.contains("shrinkage fallback"));
+        assert!(!a_shrink.supporting_assumptions.to_ascii_lowercase().contains("sphericity"));
+
+        // F51a: BlandAltman does not hardcode "95%".
+        let a_ba = super::test_assumptions_for_result(&make(AnalysisKind::BlandAltman(BlandAltmanSpec::default()))).unwrap();
+        assert!(!a_ba.null_hypothesis.contains("95%"));
+
+        // F51b: MultipleRowTTests reflects unadjusted + lognormal mode.
+        let a_mr = super::test_assumptions_for_result(&make(AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec {
+            lognormal_mode: LognormalRowTestMode::Lognormal,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::None, ..MultiplicitySpec::default() },
+            ..MultipleRowTestsSpec::default()
+        })))
+        .unwrap();
+        assert!(a_mr.supporting_assumptions.contains("natural-log") && a_mr.supporting_assumptions.contains("without multiplicity adjustment"));
+
+        // F51c: Contingency PartsOfWhole GOF & Fisher -> AsymptoticChiSquare fallback.
+        let mut gof = make(AnalysisKind::Contingency(ContingencySpec::default()));
+        gof.tabs.push(ResultTab {
+            id: "parts-gof".to_owned(),
+            title: "Goodness of Fit".to_owned(),
+            kind: ResultTabKind::MainSummary,
+            column_headers: Vec::new(),
+            row_labels: Vec::new(),
+            rows: Vec::new(),
+            footnotes: Vec::new(),
+        });
+        assert!(super::test_assumptions_for_result(&gof).unwrap().test_label.contains("goodness-of-fit"));
+        let mut fisher_fb = make(AnalysisKind::Contingency(ContingencySpec { method: ContingencyMethod::FisherExact, ..ContingencySpec::default() }));
+        fisher_fb.p_value_method = Some(RuntimePValueMethod::AsymptoticChiSquare);
+        let a_fb = super::test_assumptions_for_result(&fisher_fb).unwrap();
+        assert!(a_fb.test_label.contains("chi-square fallback") && a_fb.supporting_assumptions.contains("instead of exact hypergeometric"));
+
+        // F51d: NonlinearRegression RobustCauchy / PoissonDeviance / plot_function_only.
+        let mut nl_plot = NonlinearFitSpec::new("straight_line");
+        nl_plot.plot_function_only = true;
+        assert!(super::test_assumptions_for_result(&make(AnalysisKind::NonlinearRegression(Box::new(nl_plot)))).is_none());
+        let mut nl_rob = NonlinearFitSpec::new("straight_line");
+        nl_rob.method = FitMethod::RobustCauchy;
+        assert!(
+            super::test_assumptions_for_result(&make(AnalysisKind::NonlinearRegression(Box::new(nl_rob)))).unwrap().test_label.contains("Robust")
+        );
+        let mut nl_pois = NonlinearFitSpec::new("exponential_growth");
+        nl_pois.method = FitMethod::PoissonDeviance;
+        assert!(
+            super::test_assumptions_for_result(&make(AnalysisKind::NonlinearRegression(Box::new(nl_pois)))).unwrap().test_label.contains("Poisson")
+        );
+
+        // F51e: MANOVA removes Box's M reference.
+        let a_man = super::test_assumptions_for_result(&make(AnalysisKind::Manova(ManovaSpec::default()))).unwrap();
+        assert!(!a_man.supporting_assumptions.contains("Box's M"));
     }
 }

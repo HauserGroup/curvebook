@@ -3,11 +3,13 @@
 //! Ensures every `UnifiedV1` figure with active error bars or box-plot whiskers
 //! states what those marks represent while keeping `LegacyV1` scenes untouched (`F2.11`).
 
+use std::borrow::Cow;
+
 use curvebook_doc::{
     ErrorBarMetric, ErrorBarSpec, FigureStyleProfile, GraphKind, GraphSpec, GraphicalDataObject, GroupedArrangement, MultivariatePlotMode,
     ProjectDocument, SMALL_N_ERROR_BAR_LIMIT, SeriesSpec, SmallNErrorBars, SubcolumnMode, SummaryMeasure, TableArchetype, WhiskerMethod, XColumnMode,
 };
-use curvebook_math::SafeClamp;
+use curvebook_math::{ConfidenceLevel, SafeClamp};
 use curvebook_palette::Rgba8;
 use curvebook_text::{ExportTypography, RichText, measure_text_pt_with_typography, metrics::split_rich_text_lines, parse_markup};
 
@@ -93,6 +95,45 @@ fn push_unique_str(out: &mut Vec<&'static str>, value: &'static str) {
     }
 }
 
+fn push_unique_cow(out: &mut Vec<Cow<'static, str>>, value: Cow<'static, str>) {
+    if !out.iter().any(|existing| existing == &value) {
+        out.push(value);
+    }
+}
+
+fn static_ci_label(conf: ConfidenceLevel) -> Option<&'static str> {
+    let p = conf.percent();
+    if (p - 95.0).abs() < 1e-6 {
+        Some("95% CI")
+    } else if (p - 99.0).abs() < 1e-6 {
+        Some("99% CI")
+    } else if (p - 90.0).abs() < 1e-6 {
+        Some("90% CI")
+    } else if (p - 99.9).abs() < 1e-6 {
+        Some("99.9% CI")
+    } else if (p - 99.5).abs() < 1e-6 {
+        Some("99.5% CI")
+    } else if (p - 98.0).abs() < 1e-6 {
+        Some("98% CI")
+    } else if (p - 80.0).abs() < 1e-6 {
+        Some("80% CI")
+    } else if (p - 50.0).abs() < 1e-6 {
+        Some("50% CI")
+    } else {
+        None
+    }
+}
+
+fn format_ci_label(conf: ConfidenceLevel) -> Cow<'static, str> {
+    if let Some(s) = static_ci_label(conf) {
+        Cow::Borrowed(s)
+    } else {
+        let raw = format!("{:.2}", conf.percent());
+        let trimmed = curvebook_math::format::trim_decimal_trailing_zeros(&raw);
+        Cow::Owned(format!("{trimmed}% CI"))
+    }
+}
+
 fn nested_series_emits_distribution(graph: &GraphSpec, nested: &curvebook_doc::NestedTable, series_idx: usize) -> bool {
     nested.groups.iter().enumerate().any(|(g_idx, group)| {
         let owner_idx = graph.series.iter().position(|s| s.data_set_index == g_idx).unwrap_or(0);
@@ -132,10 +173,34 @@ fn styled_data_sets(graph: &GraphSpec, table: &TableArchetype, series_idx: usize
 
 /// One group whose interval the app left out because it has few values.
 struct SmallNOmission {
+    series_idx: usize,
+    row: usize,
+    is_x: bool,
     label: String,
     n: usize,
     /// The figure was saved before schema v16, so its caption stays as it was.
     before_schema_16: bool,
+}
+
+fn error_bar_metric_is_compatible(metric: ErrorBarMetric, subcol_mode: Option<SubcolumnMode>, summary: Option<SummaryMeasure>) -> bool {
+    if let Some(mode) = subcol_mode {
+        if !mode.supports_error_bar_metric(metric) {
+            return false;
+        }
+        if mode.is_pre_summarized() {
+            return true;
+        }
+    } else if metric == ErrorBarMetric::ExplicitSubcolumns {
+        return false;
+    }
+    !matches!((summary, metric), (Some(SummaryMeasure::Median), ErrorBarMetric::Sd | ErrorBarMetric::Sem))
+}
+
+fn gdo_draws_cartesian_error_bars(gdo: &GraphicalDataObject) -> bool {
+    matches!(
+        gdo,
+        GraphicalDataObject::BarWithReplicates { .. } | GraphicalDataObject::AlignedDotPlot { .. } | GraphicalDataObject::ScatterAndLine { .. }
+    )
 }
 
 fn series_small_n_omissions(graph: &GraphSpec, doc: &ProjectDocument, series_idx: usize) -> (Vec<SmallNOmission>, usize) {
@@ -167,8 +232,68 @@ fn series_small_n_omissions(graph: &GraphSpec, doc: &ProjectDocument, series_idx
                 None if by_row => format!("{title}, row {}", row + 1),
                 None => title,
             };
-            omitted.push(SmallNOmission { label, n, before_schema_16: eb.small_n == SmallNErrorBars::BeforeSchema16 });
+            omitted.push(SmallNOmission { series_idx, row, is_x: false, label, n, before_schema_16: eb.small_n == SmallNErrorBars::BeforeSchema16 });
         }
+    }
+    (omitted, drawn)
+}
+
+fn series_x_small_n_omissions(graph: &GraphSpec, doc: &ProjectDocument, series_idx: usize) -> (Vec<SmallNOmission>, usize) {
+    let mut omitted = Vec::new();
+    let mut drawn = 0;
+    if graph.kind != GraphKind::Xy {
+        return (omitted, drawn);
+    }
+    let Some(series) = graph.series.get(series_idx) else {
+        return (omitted, drawn);
+    };
+    let (Some(eb), Some(ds)) = (series.x_error_bars, crate::resolve_data_sheet_or_upstream(doc, &series.source_sheet_id)) else {
+        return (omitted, drawn);
+    };
+    let TableArchetype::Xy(xy) = &ds.archetype else {
+        return (omitted, drawn);
+    };
+    let XColumnMode::Numbers { subcolumn_mode } = xy.x_mode else {
+        return (omitted, drawn);
+    };
+    if !matches!(subcolumn_mode, SubcolumnMode::RawReplicates(_)) || subcolumn_mode.subcolumn_count() <= 1 {
+        return (omitted, drawn);
+    }
+    let y_ds = xy.data_sets.get(series.data_set_index);
+    let y_presum = xy.y_subcolumn_mode.is_pre_summarized();
+    let base_title = y_ds
+        .map(|d| d.title.as_str())
+        .filter(|t| !t.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("column {}", series.data_set_index + 1));
+    for row in 0..xy.row_count() {
+        let has_active_y = y_ds.and_then(|d| d.cells.get(row)).is_some_and(|cells| {
+            if y_presum {
+                cells.first().and_then(curvebook_doc::Cell::active_number).is_some()
+            } else {
+                cells.iter().any(|c| c.active_number().is_some())
+            }
+        });
+        if !has_active_y {
+            continue;
+        }
+        let n = xy.x_cells.get(row).map_or(0, |cells| cells.iter().filter(|c| c.active_number().is_some()).count());
+        if n == 0 {
+            continue;
+        }
+        if !omits_interval_at(graph, series, &eb, n) {
+            drawn += usize::from(n > 1);
+            continue;
+        }
+        let row_part = xy.row_titles.get(row).filter(|r| !r.trim().is_empty()).cloned().unwrap_or_else(|| format!("row {}", row + 1));
+        omitted.push(SmallNOmission {
+            series_idx,
+            row,
+            is_x: true,
+            label: format!("{base_title} (X), {row_part}"),
+            n,
+            before_schema_16: eb.small_n == SmallNErrorBars::BeforeSchema16,
+        });
     }
     (omitted, drawn)
 }
@@ -178,22 +303,75 @@ fn small_n_omissions(graph: &GraphSpec, doc: &ProjectDocument) -> Vec<SmallNOmis
     if !matches!(graph.kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped) {
         return Vec::new();
     }
-    let per_series: Vec<_> = (0..graph.series.len())
-        .filter(|&i| graph.series.get(i).is_some_and(|s| s.show_raw_data) && series_can_draw_y_error_bars(graph, doc, i))
-        .map(|i| series_small_n_omissions(graph, doc, i))
-        .collect();
-    if per_series.iter().all(|(_, drawn)| *drawn == 0) {
+    let mut all_omitted = Vec::new();
+    let mut total_drawn = 0_usize;
+    for i in 0..graph.series.len() {
+        if !graph.series.get(i).is_some_and(|s| s.show_raw_data) {
+            continue;
+        }
+        if series_can_draw_y_error_bars(graph, doc, i) {
+            let (omitted, drawn) = series_small_n_omissions(graph, doc, i);
+            total_drawn += drawn;
+            all_omitted.extend(omitted);
+        }
+        if series_can_draw_x_error_bars(graph, doc, i) {
+            let (omitted, drawn) = series_x_small_n_omissions(graph, doc, i);
+            total_drawn += drawn;
+            all_omitted.extend(omitted);
+        }
+    }
+    if total_drawn == 0 {
         return Vec::new();
     }
-    per_series.into_iter().flat_map(|(omitted, _)| omitted).collect()
+    all_omitted
 }
 
 fn series_can_draw_y_error_bars(graph: &GraphSpec, doc: &ProjectDocument, series_idx: usize) -> bool {
-    let table = graph.series.get(series_idx).and_then(|s| crate::resolve_data_sheet_or_upstream(doc, &s.source_sheet_id)).map(|d| &d.archetype);
+    let Some(series) = graph.series.get(series_idx) else {
+        return false;
+    };
+    let Some(eb) = series.y_error_bars else {
+        return false;
+    };
+    if !gdo_draws_cartesian_error_bars(&series.gdo) {
+        return false;
+    }
+    let table = crate::resolve_data_sheet_or_upstream(doc, &series.source_sheet_id).map(|d| &d.archetype);
+    let subcol_mode = table.and_then(|t| match t {
+        TableArchetype::Xy(xy) => Some(xy.y_subcolumn_mode),
+        TableArchetype::Column(c) => Some(c.subcolumn_mode),
+        TableArchetype::Grouped(g) => Some(g.subcolumn_mode),
+        _ => None,
+    });
+    let summary = drawn_summary_measure(&series.gdo, table, subcol_mode);
+    if !error_bar_metric_is_compatible(eb.metric, subcol_mode, summary) {
+        return false;
+    }
     match table {
         Some(TableArchetype::Xy(t)) => t.y_subcolumn_mode.subcolumn_count() > 1,
         Some(TableArchetype::Grouped(t)) => t.subcolumn_mode.subcolumn_count() > 1,
         Some(TableArchetype::Column(_) | TableArchetype::Nested(_)) | None => true,
+        _ => false,
+    }
+}
+
+fn series_can_draw_x_error_bars(graph: &GraphSpec, doc: &ProjectDocument, series_idx: usize) -> bool {
+    let Some(series) = graph.series.get(series_idx) else {
+        return false;
+    };
+    let Some(eb) = series.x_error_bars else {
+        return false;
+    };
+    if graph.kind != GraphKind::Xy || !gdo_draws_cartesian_error_bars(&series.gdo) {
+        return false;
+    }
+    match crate::resolve_data_sheet_or_upstream(doc, &series.source_sheet_id).map(|d| &d.archetype) {
+        Some(TableArchetype::Xy(t)) => match t.x_mode {
+            XColumnMode::Numbers { subcolumn_mode } => {
+                subcolumn_mode.subcolumn_count() > 1 && error_bar_metric_is_compatible(eb.metric, Some(subcolumn_mode), None)
+            }
+            _ => false,
+        },
         _ => false,
     }
 }
@@ -211,12 +389,32 @@ pub fn small_n_omission_note(graph: &GraphSpec, doc: &ProjectDocument, error_bar
     if !error_bars.contains(&CI_LABEL) {
         return String::new();
     }
-    let count = small_n_omissions(graph, doc).iter().filter(|o| !o.before_schema_16).count();
-    if count == 0 {
+    let omitted = small_n_omissions(graph, doc);
+    let active: Vec<&SmallNOmission> = omitted.iter().filter(|o| !o.before_schema_16).collect();
+    if active.is_empty() {
         return String::new();
     }
+    if graph.kind == GraphKind::Xy {
+        let x_only = active.iter().all(|o| o.is_x);
+        let y_only = active.iter().all(|o| !o.is_x);
+        let mut seen: Vec<(usize, usize)> = Vec::new();
+        for o in active {
+            let key = (o.series_idx, o.row);
+            if !seen.contains(&key) {
+                seen.push(key);
+            }
+        }
+        let subject = if x_only {
+            "X 95% CI "
+        } else if !y_only || error_bars.len() > 1 {
+            "95% CI "
+        } else {
+            ""
+        };
+        return format!(" ({subject}{})", small_n_not_drawn(seen.len(), "point"));
+    }
     let subject = if error_bars.len() > 1 { "95% CI " } else { "" };
-    format!(" ({subject}{})", small_n_not_drawn(count, if graph.kind == GraphKind::Xy { "point" } else { "group" }))
+    format!(" ({subject}{})", small_n_not_drawn(active.len(), "group"))
 }
 
 /// Name the groups that have no error bar because the app left it out (`F4.1`).
@@ -242,11 +440,32 @@ fn small_n_omission_notice(graph: &GraphSpec, doc: &ProjectDocument) -> Option<C
 /// Collect deduplicated active error-bar and whisker labels for `graph` (`F4.5`).
 #[must_use]
 pub fn collect_graph_dispersion_labels(graph: &GraphSpec, doc: &ProjectDocument) -> (Vec<&'static str>, Vec<&'static str>) {
-    let mut error_bars = Vec::new();
-    let mut whiskers = Vec::new();
+    let (eb_cow, whiskers) = collect_graph_dispersion_cow_labels(graph, doc);
+    let mut error_bars = Vec::with_capacity(eb_cow.len());
+    for label in eb_cow {
+        match label {
+            Cow::Borrowed(s) => push_unique_str(&mut error_bars, s),
+            Cow::Owned(_) => push_unique_str(&mut error_bars, "CI"),
+        }
+    }
+    (error_bars, whiskers)
+}
+
+fn collect_graph_dispersion_cow_labels(graph: &GraphSpec, doc: &ProjectDocument) -> (Vec<Cow<'static, str>>, Vec<&'static str>) {
+    let mut error_bars: Vec<Cow<'static, str>> = Vec::new();
+    let mut whiskers: Vec<&'static str> = Vec::new();
 
     match graph.kind {
-        GraphKind::Xy | GraphKind::Column | GraphKind::Grouped | GraphKind::Survival => {
+        GraphKind::Survival => {
+            let (ci_levels, draws_se) = crate::survival_cat::survival_drawn_dispersion(graph, doc);
+            for conf in ci_levels {
+                push_unique_cow(&mut error_bars, format_ci_label(conf));
+            }
+            if draws_se {
+                push_unique_cow(&mut error_bars, Cow::Borrowed("SE"));
+            }
+        }
+        GraphKind::Xy | GraphKind::Column | GraphKind::Grouped => {
             for (s_idx, series) in graph.series.iter().enumerate() {
                 if !series.show_raw_data {
                     continue;
@@ -260,36 +479,32 @@ pub fn collect_graph_dispersion_labels(graph: &GraphSpec, doc: &ProjectDocument)
                 });
                 match &series.gdo {
                     GraphicalDataObject::BoxAndWhisker { whiskers: method, .. } | GraphicalDataObject::Raincloud { whiskers: method, .. } => {
-                        let emits_whiskers = match ds.map(|d| &d.archetype) {
-                            Some(TableArchetype::Nested(nested)) => nested_series_emits_distribution(graph, nested, s_idx),
-                            _ => true,
+                        let emits_whiskers = if subcol_mode.is_some_and(SubcolumnMode::is_pre_summarized) {
+                            false
+                        } else {
+                            match ds.map(|d| &d.archetype) {
+                                Some(TableArchetype::Nested(nested)) => nested_series_emits_distribution(graph, nested, s_idx),
+                                _ => true,
+                            }
                         };
                         if emits_whiskers {
                             push_unique_str(&mut whiskers, whisker_method_label(*method));
                         }
                     }
-                    GraphicalDataObject::KaplanMeierStep { show_greenwood_ci, error_display, .. } => {
-                        if let Some(metric) = error_display {
-                            push_unique_str(&mut error_bars, error_bar_metric_label(*metric, None));
-                        } else if *show_greenwood_ci {
-                            push_unique_str(&mut error_bars, "95% CI");
-                        }
-                    }
                     GraphicalDataObject::BarWithReplicates { .. }
                     | GraphicalDataObject::AlignedDotPlot { .. }
-                    | GraphicalDataObject::ScatterAndLine { .. }
-                    | GraphicalDataObject::FloatingBar { .. } => {
+                    | GraphicalDataObject::ScatterAndLine { .. } => {
                         // A series that has every interval left out shows none to label.
                         let can_draw_y_err = series_can_draw_y_error_bars(graph, doc, s_idx)
                             && !matches!(series_small_n_omissions(graph, doc, s_idx), (omitted, 0) if !omitted.is_empty());
                         if can_draw_y_err && let Some(eb) = series.y_error_bars {
-                            push_unique_str(
+                            push_unique_cow(
                                 &mut error_bars,
-                                error_bar_metric_label_for_summary(
+                                Cow::Borrowed(error_bar_metric_label_for_summary(
                                     eb.metric,
                                     subcol_mode,
                                     drawn_summary_measure(&series.gdo, ds.map(|d| &d.archetype), subcol_mode),
-                                ),
+                                )),
                             );
                         }
                         let x_subcol_mode = ds.and_then(|d| match &d.archetype {
@@ -299,15 +514,17 @@ pub fn collect_graph_dispersion_labels(graph: &GraphSpec, doc: &ProjectDocument)
                             },
                             _ => None,
                         });
-                        let can_draw_x_err = matches!(
-                            ds.map(|d| &d.archetype),
-                            Some(TableArchetype::Xy(t)) if t.x_mode.subcolumn_count() > 1
-                        );
+                        let can_draw_x_err = series_can_draw_x_error_bars(graph, doc, s_idx)
+                            && !matches!(series_x_small_n_omissions(graph, doc, s_idx), (omitted, 0) if !omitted.is_empty());
                         if can_draw_x_err && let Some(eb) = series.x_error_bars {
-                            push_unique_str(&mut error_bars, error_bar_metric_label(eb.metric, x_subcol_mode));
+                            push_unique_cow(&mut error_bars, Cow::Borrowed(error_bar_metric_label(eb.metric, x_subcol_mode)));
                         }
                     }
-                    GraphicalDataObject::Violin { .. } | GraphicalDataObject::BeforeAfterLines { .. } | GraphicalDataObject::PartsOfWhole { .. } => {}
+                    GraphicalDataObject::FloatingBar { .. }
+                    | GraphicalDataObject::Violin { .. }
+                    | GraphicalDataObject::BeforeAfterLines { .. }
+                    | GraphicalDataObject::KaplanMeierStep { .. }
+                    | GraphicalDataObject::PartsOfWhole { .. } => {}
                 }
             }
         }
@@ -315,19 +532,13 @@ pub fn collect_graph_dispersion_labels(graph: &GraphSpec, doc: &ProjectDocument)
             if let Some(mv) = &graph.multivariate
                 && let MultivariatePlotMode::CategoricalSummary { gdo, y_error_bars } = &mv.plot_mode
             {
-                match gdo {
-                    GraphicalDataObject::BoxAndWhisker { whiskers: method, .. } | GraphicalDataObject::Raincloud { whiskers: method, .. } => {
-                        push_unique_str(&mut whiskers, whisker_method_label(*method));
-                    }
-                    GraphicalDataObject::BarWithReplicates { .. }
-                    | GraphicalDataObject::AlignedDotPlot { .. }
-                    | GraphicalDataObject::ScatterAndLine { .. }
-                    | GraphicalDataObject::FloatingBar { .. } => {
-                        if let Some(eb) = y_error_bars {
-                            push_unique_str(&mut error_bars, error_bar_metric_label_for_summary(eb.metric, None, gdo_summary_measure(gdo)));
-                        }
-                    }
-                    _ => {}
+                if let GraphicalDataObject::BoxAndWhisker { whiskers: method, .. } | GraphicalDataObject::Raincloud { whiskers: method, .. } = gdo {
+                    push_unique_str(&mut whiskers, whisker_method_label(*method));
+                }
+                if let Some(eb) = y_error_bars
+                    && error_bar_metric_is_compatible(eb.metric, None, gdo_summary_measure(gdo))
+                {
+                    push_unique_cow(&mut error_bars, Cow::Borrowed(error_bar_metric_label_for_summary(eb.metric, None, gdo_summary_measure(gdo))));
                 }
             }
         }
@@ -341,17 +552,18 @@ pub fn collect_graph_dispersion_labels(graph: &GraphSpec, doc: &ProjectDocument)
 /// or `None` if no active error bars or box-plot whiskers are drawn.
 #[must_use]
 pub fn dispersion_caption_for_graph(graph: &GraphSpec, doc: &ProjectDocument) -> Option<String> {
-    let (error_bars, whiskers) = collect_graph_dispersion_labels(graph, doc);
+    let (error_bars, whiskers) = collect_graph_dispersion_cow_labels(graph, doc);
     dispersion_caption(graph, doc, &error_bars, &whiskers)
 }
 
-fn dispersion_caption(graph: &GraphSpec, doc: &ProjectDocument, error_bars: &[&str], whiskers: &[&str]) -> Option<String> {
-    let note = small_n_omission_note(graph, doc, error_bars);
-    match (error_bars.is_empty(), whiskers.is_empty()) {
+fn dispersion_caption(graph: &GraphSpec, doc: &ProjectDocument, error_bars: &[Cow<'static, str>], whiskers: &[&str]) -> Option<String> {
+    let eb_refs: Vec<&str> = error_bars.iter().map(Cow::as_ref).collect();
+    let note = small_n_omission_note(graph, doc, &eb_refs);
+    match (eb_refs.is_empty(), whiskers.is_empty()) {
         (true, true) => None,
-        (false, true) => Some(format!("Error bars: {}{note}", error_bars.join(", "))),
+        (false, true) => Some(format!("Error bars: {}{note}", eb_refs.join(", "))),
         (true, false) => Some(format!("Whiskers: {}", whiskers.join(", "))),
-        (false, false) => Some(format!("Error bars: {}{note}; whiskers: {}", error_bars.join(", "), whiskers.join(", "))),
+        (false, false) => Some(format!("Error bars: {}{note}; whiskers: {}", eb_refs.join(", "), whiskers.join(", "))),
     }
 }
 
@@ -376,7 +588,7 @@ fn dispersion_subtitle_layout(
     if matches!(graph.figure_style.profile, FigureStyleProfile::LegacyV1) {
         return None;
     }
-    let (mut error_bars, whiskers) = collect_graph_dispersion_labels(graph, doc);
+    let (mut error_bars, whiskers) = collect_graph_dispersion_cow_labels(graph, doc);
     if !error_bars.is_empty() && graph.kind != GraphKind::Survival && !scene_has_emitted_error_bars(scene) {
         error_bars.clear();
     }

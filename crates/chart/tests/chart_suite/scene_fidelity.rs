@@ -111,7 +111,8 @@ fn bracket_endpoints_align_with_named_bar_centers_and_stars_reflect_effective_al
     let build_result = |threshold: f64, p_mid: f64, sig_mid: bool, p_high: f64, sig_high: bool| -> TestResult<ResultSheet> {
         let mut anova = curvebook_doc::OneWayAnovaSpec::default();
         anova.multiplicity.threshold = threshold;
-        let spec = AnalysisSpec::new(SheetId::new("r-anova"), ds.id.clone(), AnalysisKind::OneWayAnova(anova))?;
+        let mut spec = AnalysisSpec::new(SheetId::new("r-anova"), ds.id.clone(), AnalysisKind::OneWayAnova(anova))?;
+        spec.confidence_level = curvebook_doc::ConfidenceLevel::from_percent((1.0 - threshold) * 100.0)?;
         let mut rs = ResultSheet::new(spec)?;
         rs.status = ResultStatus::UpToDate;
         rs.pairwise_comparisons = vec![
