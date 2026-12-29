@@ -4,7 +4,7 @@ use crate::analysis::{
     AnalysisKind, AnalysisSpec, BaselineKind, FormulaTerm, GlmWeightSpec, ModelFormulaSpec, SurvivalAnalysisSpec, TransformAnalysisSpec,
     TwoGroupMethod,
 };
-use crate::{DataSetColumn, DataSheet, TableArchetype};
+use crate::{DataSetColumn, DataSheet, TableArchetype, VariableRole};
 
 use super::ResultSheet;
 
@@ -108,17 +108,23 @@ fn explicit_spec_column_indices(ds: &DataSheet, kind: &AnalysisKind, total: usiz
             }
         }
         AnalysisKind::GeneralizedLinearModel(s) => {
-            let mut glm_cols: Vec<usize> = std::iter::once(s.response_column)
-                .chain(s.predictor_columns.iter().copied())
-                .chain(match s.weights {
-                    GlmWeightSpec::Column(c) => Some(c),
-                    GlmWeightSpec::None | GlmWeightSpec::Scheme(_) => None,
-                })
-                .collect();
-            if let Some(f) = &s.formula {
-                push_formula_columns(f, &mut glm_cols);
+            if matches!(ds.archetype, TableArchetype::Xy(_)) {
+                if s.response_column < total {
+                    cols.push(s.response_column);
+                }
+            } else {
+                let mut glm_cols: Vec<usize> = std::iter::once(s.response_column)
+                    .chain(s.predictor_columns.iter().copied())
+                    .chain(match s.weights {
+                        GlmWeightSpec::Column(c) => Some(c),
+                        GlmWeightSpec::None | GlmWeightSpec::Scheme(_) => None,
+                    })
+                    .collect();
+                if let Some(f) = &s.formula {
+                    push_formula_columns(f, &mut glm_cols);
+                }
+                cols.extend(glm_cols.into_iter().filter(|&i| i < total));
             }
-            cols.extend(glm_cols.into_iter().filter(|&i| i < total));
         }
         AnalysisKind::PassingBablok(s) => {
             if matches!(ds.archetype, TableArchetype::Xy(_)) {
@@ -194,7 +200,13 @@ fn explicit_spec_column_indices(ds: &DataSheet, kind: &AnalysisKind, total: usiz
 #[must_use]
 pub fn analyzed_column_indices(ds: &DataSheet, spec: &AnalysisSpec) -> Vec<usize> {
     let total = ds.archetype.column_count();
-    let mut cols: Vec<usize> = if !spec.selected_data_sets.is_empty() {
+    let mut cols: Vec<usize> = if let (TableArchetype::Xy(_), AnalysisKind::GeneralizedLinearModel(s)) = (&ds.archetype, &spec.kind) {
+        let y_idx = match spec.selected_data_sets.as_slice() {
+            [sel] if s.response_column == 0 || s.response_column == *sel => *sel,
+            _ => s.response_column,
+        };
+        (y_idx < total).then_some(y_idx).into_iter().collect()
+    } else if !spec.selected_data_sets.is_empty() {
         let mut selected: Vec<usize> = spec.selected_data_sets.iter().copied().filter(|&i| i < total).collect();
         selected.extend(explicit_spec_column_indices(ds, &spec.kind, total));
         selected
@@ -214,11 +226,21 @@ pub fn analyzed_column_indices(ds: &DataSheet, spec: &AnalysisSpec) -> Vec<usize
                     (0..total.min(2)).collect()
                 }
             }
-            AnalysisKind::RocCurve(_) | AnalysisKind::MultipleRowTTests(_)
-                if matches!(ds.archetype, TableArchetype::Column(_) | TableArchetype::Grouped(_)) =>
-            {
+            AnalysisKind::MultipleRowTTests(_) if matches!(ds.archetype, TableArchetype::Grouped(_) | TableArchetype::Xy(_)) => {
                 (0..total.min(2)).collect()
             }
+            AnalysisKind::RocCurve(_) => match &ds.archetype {
+                TableArchetype::Column(_) => (0..total.min(2)).collect(),
+                TableArchetype::MultipleVariables(mv) => mv
+                    .variables
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, v)| !matches!(v.role, VariableRole::Categorical | VariableRole::Label))
+                    .map(|(i, _)| i)
+                    .take(2)
+                    .collect(),
+                _ => (0..total).collect(),
+            },
             AnalysisKind::PValueStack(s) if s.column.is_some() => explicit_spec_column_indices(ds, &spec.kind, total),
             AnalysisKind::BlandAltman(_) | AnalysisKind::GeneralizedLinearModel(_) | AnalysisKind::PassingBablok(_) => {
                 explicit_spec_column_indices(ds, &spec.kind, total)
@@ -381,5 +403,74 @@ mod tests {
         )
         .unwrap();
         assert_eq!(analyzed_column_indices(&mv, &cox), vec![0, 1, 2, 4]);
+    }
+
+    #[test]
+    fn analyzed_column_indices_multiple_row_roc_mv_and_xy_glm() {
+        use crate::Cell;
+        use crate::analysis::GlmSpec;
+
+        // F81: ColumnTable MultipleRowTTests splits ALL columns (0..N/2 vs N/2..N), so none are truncated.
+        let mut col_tbl = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 4, 4).unwrap();
+        col_tbl.data_sets[3].cells[0][0] = Cell::excluded_number(9.0);
+        let col = DataSheet::new("col-mr", "ColMR", TableArchetype::Column(col_tbl)).unwrap();
+        let mr_col = AnalysisSpec::new("r-mr-col", "col-mr", AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec::default())).unwrap();
+        let mr_col_idx = analyzed_column_indices(&col, &mr_col);
+        assert_eq!(mr_col_idx, vec![0, 1, 2, 3]);
+        assert_eq!(count_excluded_cells_scoped(&col, &mr_col, &mr_col_idx), 1);
+
+        // F81: XyTable MultipleRowTTests analyzes only the first two Y data sets when selected_data_sets is empty.
+        let xy3 = DataSheet::new("xy3", "XY3", TableArchetype::Xy(XyTable::new(SubcolumnMode::RawReplicates(2), 3, 4).unwrap())).unwrap();
+        let mr_xy = AnalysisSpec::new("r-mr-xy", "xy3", AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec::default())).unwrap();
+        assert_eq!(analyzed_column_indices(&xy3, &mr_xy), vec![0, 1]);
+
+        // F81: MultipleVariablesTable RocCurve picks the first two numeric (non-Label, non-Categorical) columns.
+        let mut mv_tbl = MultipleVariablesTable::new(5, 4).unwrap();
+        mv_tbl.variables[0].lock_role(VariableRole::Label);
+        mv_tbl.variables[1].lock_role(VariableRole::Categorical);
+        mv_tbl.variables[2].lock_role(VariableRole::Continuous);
+        mv_tbl.variables[3].lock_role(VariableRole::Continuous);
+        mv_tbl.variables[4].lock_role(VariableRole::Continuous);
+        let mv = DataSheet::new("mv-roc", "MVROC", TableArchetype::MultipleVariables(mv_tbl)).unwrap();
+        let roc_mv = AnalysisSpec::new("r-roc-mv", "mv-roc", AnalysisKind::RocCurve(RocSpec::default())).unwrap();
+        assert_eq!(analyzed_column_indices(&mv, &roc_mv), vec![2, 3]);
+
+        // P3 #1: XyTable GLM models only y_idx vs X; predictor_columns and formula must not pull in other Y columns.
+        let mut xy2_tbl = XyTable::new(SubcolumnMode::Single, 2, 4).unwrap();
+        xy2_tbl.data_sets[1].cells[0][0] = Cell::excluded_number(42.0);
+        let xy2 = DataSheet::new("xy2", "XY2", TableArchetype::Xy(xy2_tbl)).unwrap();
+        let glm_xy = AnalysisSpec::new(
+            "r-glm-xy",
+            "xy2",
+            AnalysisKind::GeneralizedLinearModel(GlmSpec {
+                response_column: 0,
+                predictor_columns: vec![1],
+                formula: Some(ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(1)] }),
+                ..GlmSpec::default()
+            }),
+        )
+        .unwrap();
+        let glm_xy_idx = analyzed_column_indices(&xy2, &glm_xy);
+        assert_eq!(glm_xy_idx, vec![0]);
+        assert_eq!(count_excluded_cells_scoped(&xy2, &glm_xy, &glm_xy_idx), 0);
+
+        let mut glm_xy_sel1 = glm_xy.clone();
+        glm_xy_sel1.selected_data_sets = vec![1];
+        assert_eq!(analyzed_column_indices(&xy2, &glm_xy_sel1), vec![1]);
+
+        // Non-XY (MultipleVariables) GLM retains response, predictors, explicit weight column, and formula columns.
+        let glm_mv = AnalysisSpec::new(
+            "r-glm-mv",
+            "mv-roc",
+            AnalysisKind::GeneralizedLinearModel(GlmSpec {
+                response_column: 0,
+                predictor_columns: vec![1],
+                weights: GlmWeightSpec::Column(2),
+                formula: Some(ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Interaction2(1, 3)] }),
+                ..GlmSpec::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(analyzed_column_indices(&mv, &glm_mv), vec![0, 1, 2, 3]);
     }
 }
