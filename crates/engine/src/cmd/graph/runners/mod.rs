@@ -114,10 +114,6 @@ fn resolved_y_error_bar_metric(spec: &GraphSpec) -> Option<curvebook_doc::ErrorB
     spec.series.first().and_then(|s| s.y_error_bars.map(|eb| eb.metric))
 }
 
-const fn is_group_graph(kind: GraphKind) -> bool {
-    matches!(kind, GraphKind::Column | GraphKind::Grouped)
-}
-
 /// Attach the latest up-to-date compatible regression fit overlay for `data_id` onto an XY graph's
 /// matching series, clearing straight point-to-point connecting lines so they do not fight the fitted curve.
 fn auto_attach_xy_regression_overlay(doc: &ProjectDocument, data_id: &SheetId, spec: &mut GraphSpec) {
@@ -179,13 +175,13 @@ pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) ->
             }
             Some((preset, resolved))
         }
-        // Naming the group-graph kind the table opens with gives the same graph as leaving `kind` out.
+        // Naming the graph kind the table opens with gives the same graph as leaving `kind` out.
         None => params
             .kind
             .as_ref()
             .map(parse_graph_kind)
             .transpose()?
-            .filter(|kind| !is_group_graph(*kind) || *kind != GraphSpec::default_for_data_sheet(ds).kind)
+            .filter(|kind| *kind != GraphSpec::default_for_data_sheet(ds).kind)
             .map(|kind| (default_preset_for_source(kind, Some(ds), &GraphPresetOptions::default(), None), kind)),
     };
     let kind_named = option_id.is_some() || params.kind.is_some();
@@ -404,7 +400,7 @@ pub(crate) fn exec_graph_initialize(ctx: &mut Ctx<'_>, params: GraphInitializePa
             let resolved = preset.resolve_kind(kind_opt, source_table_kind);
             apply_graph_preset(updated_spec, preset, resolved, &GraphPresetOptions::default(), true);
         } else if let Some(kind) = kind_opt
-            && (was_initialized || !is_group_graph(kind) || kind != updated_spec.kind)
+            && (was_initialized || kind != updated_spec.kind)
         {
             let source = resolve_source_data_sheet(doc, &updated_spec.primary_source_sheet_id);
             let options = GraphPresetOptions::default();

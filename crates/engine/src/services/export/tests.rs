@@ -273,3 +273,96 @@ fn strict_export_accepts_imported_results_until_their_data_change() {
         assert_eq!((warning.code.as_str(), warning.severity), ("imported_result_provenance", severity));
     }
 }
+
+#[test]
+fn export_option_applicability_refuses_mismatched_format_options() {
+    use super::ExportOptionApplicability;
+
+    let all_doc_formats = [
+        DocumentExportFormat::Svg,
+        DocumentExportFormat::Pdf,
+        DocumentExportFormat::Emf,
+        DocumentExportFormat::Png,
+        DocumentExportFormat::Tiff,
+        DocumentExportFormat::Jpg,
+        DocumentExportFormat::Csv,
+        DocumentExportFormat::Tsv,
+        DocumentExportFormat::Json,
+        DocumentExportFormat::Pptx,
+        DocumentExportFormat::Docx,
+    ];
+
+    // Default (no options explicitly set) succeeds for every document and project format.
+    for fmt in all_doc_formats {
+        assert!(ExportOptionApplicability::default().validate(Some(fmt), fmt.as_str()).is_ok());
+    }
+    assert!(ExportOptionApplicability::default().validate(None, "pzfx").is_ok());
+
+    let cases: [(&str, ExportOptionApplicability, &[DocumentExportFormat]); 19] = [
+        (
+            "transparent_bg",
+            ExportOptionApplicability { transparent_bg: true, ..Default::default() },
+            &[DocumentExportFormat::Svg, DocumentExportFormat::Png, DocumentExportFormat::Tiff],
+        ),
+        (
+            "grayscale",
+            ExportOptionApplicability { grayscale: true, ..Default::default() },
+            &[DocumentExportFormat::Png, DocumentExportFormat::Tiff, DocumentExportFormat::Jpg],
+        ),
+        ("jpeg_quality", ExportOptionApplicability { jpeg_quality: true, ..Default::default() }, &[DocumentExportFormat::Jpg]),
+        ("tiff_compression", ExportOptionApplicability { tiff_compression: true, ..Default::default() }, &[DocumentExportFormat::Tiff]),
+        (
+            "dpi",
+            ExportOptionApplicability { dpi: true, ..Default::default() },
+            &[
+                DocumentExportFormat::Png,
+                DocumentExportFormat::Tiff,
+                DocumentExportFormat::Jpg,
+                DocumentExportFormat::Pptx,
+                DocumentExportFormat::Docx,
+            ],
+        ),
+        (
+            "width_px",
+            ExportOptionApplicability { width_px: true, ..Default::default() },
+            &[DocumentExportFormat::Png, DocumentExportFormat::Tiff, DocumentExportFormat::Jpg],
+        ),
+        (
+            "height_px",
+            ExportOptionApplicability { height_px: true, ..Default::default() },
+            &[DocumentExportFormat::Png, DocumentExportFormat::Tiff, DocumentExportFormat::Jpg],
+        ),
+        ("svg_precision", ExportOptionApplicability { svg_precision: true, ..Default::default() }, &[DocumentExportFormat::Svg]),
+        ("svg_outline_text", ExportOptionApplicability { svg_outline_text: true, ..Default::default() }, &[DocumentExportFormat::Svg]),
+        ("pdf_color_space", ExportOptionApplicability { pdf_color_space: true, ..Default::default() }, &[DocumentExportFormat::Pdf]),
+        ("pdf_version", ExportOptionApplicability { pdf_version: true, ..Default::default() }, &[DocumentExportFormat::Pdf]),
+        ("pdf_outline_text", ExportOptionApplicability { pdf_outline_text: true, ..Default::default() }, &[DocumentExportFormat::Pdf]),
+        ("ttf_font", ExportOptionApplicability { ttf_font: true, ..Default::default() }, &[DocumentExportFormat::Pdf]),
+        ("all_graphs", ExportOptionApplicability { all_graphs: true, ..Default::default() }, &[DocumentExportFormat::Pdf]),
+        (
+            "csv_delimiter",
+            ExportOptionApplicability { csv_delimiter: true, ..Default::default() },
+            &[DocumentExportFormat::Csv, DocumentExportFormat::Tsv],
+        ),
+        ("tidy", ExportOptionApplicability { tidy: true, ..Default::default() }, &[DocumentExportFormat::Csv, DocumentExportFormat::Tsv]),
+        ("tab_id", ExportOptionApplicability { tab_id: true, ..Default::default() }, &[DocumentExportFormat::Csv, DocumentExportFormat::Tsv]),
+        ("tab_index", ExportOptionApplicability { tab_index: true, ..Default::default() }, &[DocumentExportFormat::Csv, DocumentExportFormat::Tsv]),
+        ("pretty", ExportOptionApplicability { pretty: true, ..Default::default() }, &[DocumentExportFormat::Svg, DocumentExportFormat::Json]),
+    ];
+
+    for (option, applicability, allowed) in cases {
+        for fmt in all_doc_formats {
+            let res = applicability.validate(Some(fmt), fmt.as_str());
+            if allowed.contains(&fmt) {
+                assert!(res.is_ok(), "{option} should be allowed for {}", fmt.as_str());
+            } else {
+                let err = res.expect_err(&format!("{option} must be rejected for {}", fmt.as_str()));
+                assert_eq!(err.code, ErrorCode::BadInput);
+                assert_eq!(err.details.as_ref().and_then(|d| d.get("pointer")), Some(&json!(format!("/{option}"))));
+            }
+        }
+        let proj_err = applicability.validate(None, "pzfx").expect_err(&format!("{option} must be rejected for pzfx"));
+        assert_eq!(proj_err.code, ErrorCode::BadInput);
+        assert_eq!(proj_err.details.as_ref().and_then(|d| d.get("pointer")), Some(&json!(format!("/{option}"))));
+    }
+}

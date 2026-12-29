@@ -231,7 +231,7 @@ pub(super) fn apply_default_km_multiplicity_for_sheet(source_ds: &curvebook_doc:
 pub(super) fn is_key_allowed_for_survival_multivariate(kind: &AnalysisKind, key: &str, compat: bool) -> bool {
     match kind {
         AnalysisKind::Multivariate(mv) => is_key_allowed_for_multivariate(mv, key, compat),
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, compute_rmst, .. }) => {
             matches!(
                 key,
                 "log_rank_mantel_cox"
@@ -248,8 +248,8 @@ pub(super) fn is_key_allowed_for_survival_multivariate(kind: &AnalysisKind, key:
                     | "mv_status_columns"
                     | "mv_group_columns"
                     | "compute_rmst"
-                    | "rmst_horizon"
-            ) || is_key_allowed_for_multiplicity(multiplicity, key, true, true)
+            ) || (*compute_rmst && key == "rmst_horizon")
+                || is_key_allowed_for_multiplicity(multiplicity, key, true, true)
         }
         AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { .. }) => matches!(
             key,

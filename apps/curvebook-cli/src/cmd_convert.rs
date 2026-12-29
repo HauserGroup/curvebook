@@ -7,9 +7,9 @@ use curvebook_doc::{ColumnEqualsFilter, ErrorCode, ProjectDocument, ResultStatus
 use curvebook_engine::EngineError;
 use curvebook_engine::services::with_file_hook_path;
 use curvebook_engine::services::{
-    self, DEFAULT_EXPORT_DPI, DocumentExportFormat, ExportArtifactRequest, ExportOptionsSpec, ExportTarget, RasterSizingPolicy,
-    export_document_artifact, find_sheet_id_by_name, format_import_or_archive_warning, format_pzfx_export_warning, has_unpacked_dir_suffix,
-    resolve_json_target_by_name_or_id, resolve_tabular_sheet_by_name_or_id, resolve_visual_sheet_by_name_or_id,
+    self, DEFAULT_EXPORT_DPI, DocumentExportFormat, ExportArtifactRequest, ExportOptionApplicability, ExportOptionsSpec, ExportTarget,
+    RasterSizingPolicy, export_document_artifact, find_sheet_id_by_name, format_import_or_archive_warning, format_pzfx_export_warning,
+    has_unpacked_dir_suffix, resolve_json_target_by_name_or_id, resolve_tabular_sheet_by_name_or_id, resolve_visual_sheet_by_name_or_id,
 };
 pub use curvebook_engine::services::{LoadedProject, is_unpacked_project_path, pdf_version_str};
 pub(crate) use curvebook_engine::services::{MAX_RASTER_DPI, MIN_RASTER_DPI};
@@ -69,6 +69,10 @@ pub struct AdvancedExportOptions {
     pub pdf_outline_text: bool,
     pub tidy: Option<bool>,
     pub strict: bool,
+    /// Caller explicitly provided `--pdf-version` / `pdf_version` (even if equal to default `1.7`).
+    pub pdf_version_explicit: bool,
+    /// Caller explicitly provided `pretty` (even if equal to default `true`).
+    pub pretty_explicit: bool,
 }
 
 /// Export configuration shared by `convert` and `batch`.
@@ -178,7 +182,6 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
         let parsed = parse_export_or_convert_args(args, command_name)?;
         let in_path = Path::new(&parsed.input_path);
         let out_path = Path::new(&parsed.output_path);
-        let font_bytes = parsed.ttf_font.as_deref().map(Path::new).map(load_validated_ttf_font).transpose()?;
 
         let xlsx_options = parsed.build_xlsx_options();
         let (mut loaded, _input_bytes) = load_project_from_path_with_xlsx_options(in_path, true, xlsx_options.as_ref())?;
@@ -189,6 +192,17 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
             Some(fmt) => fmt,
             None => detect_export_format_from_path(out_path)?,
         };
+        validate_cli_export_option_applicability(CliExportApplicabilityInput {
+            format,
+            dpi: parsed.dpi,
+            pretty: true,
+            tab_index: None,
+            pdf_version: parsed.pdf_version,
+            has_ttf_font: parsed.ttf_font.is_some(),
+            experimental: parsed.experimental,
+            advanced: &parsed.advanced,
+        })?;
+        let font_bytes = parsed.ttf_font.as_deref().map(Path::new).map(load_validated_ttf_font).transpose()?;
         if parsed.sheet.is_some()
             && matches!(
                 format,
@@ -513,6 +527,53 @@ pub fn export_from_document(req: &ExportRequest<'_>) -> Result<ExportOutcomeSumm
     export_from_document_with_policy(req, &ExternalPathPolicy::Unconstrained)
 }
 
+/// Inputs for validating CLI/batch export option applicability against a target format.
+pub(crate) struct CliExportApplicabilityInput<'a> {
+    pub(crate) format: ExportFormat,
+    pub(crate) dpi: Option<u16>,
+    pub(crate) pretty: bool,
+    pub(crate) tab_index: Option<usize>,
+    pub(crate) pdf_version: PdfVersion,
+    pub(crate) has_ttf_font: bool,
+    pub(crate) experimental: bool,
+    pub(crate) advanced: &'a AdvancedExportOptions,
+}
+
+/// Validate that all explicitly provided CLI/batch export options apply to `input.format`.
+pub(crate) fn validate_cli_export_option_applicability(input: CliExportApplicabilityInput<'_>) -> Result<(), CliError> {
+    let CliExportApplicabilityInput { format, dpi, pretty, tab_index, pdf_version, has_ttf_font, experimental, advanced } = input;
+    if experimental && format != ExportFormat::ExternalArchive {
+        return Err(CliError::Usage(format!("`experimental` is not supported for `{}` exports", format.as_str())));
+    }
+    let doc_format = match format {
+        ExportFormat::Document(df) => Some(df),
+        ExportFormat::CurveBook | ExportFormat::CurveBookDir | ExportFormat::Cbtemplate | ExportFormat::Pzfx | ExportFormat::ExternalArchive => None,
+    };
+    ExportOptionApplicability {
+        transparent_bg: advanced.transparent_bg,
+        grayscale: advanced.grayscale,
+        jpeg_quality: advanced.jpeg_quality.is_some(),
+        tiff_compression: advanced.tiff_compression.is_some(),
+        dpi: dpi.is_some(),
+        width_px: advanced.width_px.is_some(),
+        height_px: advanced.height_px.is_some(),
+        svg_precision: advanced.svg_precision.is_some(),
+        svg_outline_text: advanced.svg_outline_text,
+        pdf_color_space: advanced.pdf_color_space.is_some(),
+        pdf_version: advanced.pdf_version_explicit || pdf_version != PdfVersion::Pdf17,
+        pdf_outline_text: advanced.pdf_outline_text,
+        ttf_font: has_ttf_font,
+        all_graphs: false,
+        csv_delimiter: false,
+        tidy: advanced.tidy.is_some(),
+        tab_id: false,
+        tab_index: tab_index.is_some(),
+        pretty: advanced.pretty_explicit || !pretty,
+    }
+    .validate(doc_format, format.as_str())
+    .map_err(|err| CliError::Usage(err.message().to_owned()))
+}
+
 /// Write an exported sheet or whole document to `req.out_path` enforcing `policy`.
 pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &ExternalPathPolicy) -> Result<ExportOutcomeSummary, CliError> {
     run_guarded_cli("cli.export_from_document", || {
@@ -520,28 +581,26 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
             let _ = services::validate_dpi(dpi).map_err(|err| CliError::Usage(err.message().to_owned()))?;
         }
 
+        validate_cli_export_option_applicability(CliExportApplicabilityInput {
+            format: req.format,
+            dpi: req.dpi,
+            pretty: req.pretty,
+            tab_index: req.tab_index,
+            pdf_version: req.pdf_version,
+            has_ttf_font: req.embedded_truetype_font.is_some(),
+            experimental: req.experimental,
+            advanced: &req.advanced,
+        })?;
+
         if matches!(
             req.format,
             ExportFormat::CurveBook | ExportFormat::CurveBookDir | ExportFormat::Cbtemplate | ExportFormat::Pzfx | ExportFormat::ExternalArchive
-        ) {
-            if req.sheet.is_some() {
-                return Err(CliError::Usage(format!(
-                    "`--sheet` is not supported for whole-project `{}` exports (only single-sheet or report formats support `--sheet`)",
-                    req.format.as_str()
-                )));
-            }
-            if req.advanced.transparent_bg {
-                return Err(CliError::Usage(format!(
-                    "`transparent_bg` is not supported for `{}` exports (only `svg`, `png`, and `tiff` support transparent backgrounds)",
-                    req.format.as_str()
-                )));
-            }
-            if req.advanced.grayscale {
-                return Err(CliError::Usage(format!(
-                    "`grayscale` is not supported for `{}` exports (only `png`, `tiff`, and `jpg` support raster grayscale)",
-                    req.format.as_str()
-                )));
-            }
+        ) && req.sheet.is_some()
+        {
+            return Err(CliError::Usage(format!(
+                "`--sheet` is not supported for whole-project `{}` exports (only single-sheet or report formats support `--sheet`)",
+                req.format.as_str()
+            )));
         }
 
         if matches!(req.format, ExportFormat::CurveBook | ExportFormat::CurveBookDir | ExportFormat::Cbtemplate) {
@@ -676,18 +735,6 @@ fn build_cli_export_request(req: &ExportRequest<'_>) -> Result<(ExportArtifactRe
     let ExportFormat::Document(doc_format) = req.format else {
         return Err(CliError::Runtime(format!("format `{}` is exported directly", req.format.as_str())));
     };
-    if req.advanced.transparent_bg && !matches!(doc_format, DocumentExportFormat::Svg | DocumentExportFormat::Png | DocumentExportFormat::Tiff) {
-        return Err(CliError::Usage(format!(
-            "`transparent_bg` is not supported for `{}` exports (only `svg`, `png`, and `tiff` support transparent backgrounds)",
-            doc_format.as_str()
-        )));
-    }
-    if req.advanced.grayscale && !matches!(doc_format, DocumentExportFormat::Png | DocumentExportFormat::Tiff | DocumentExportFormat::Jpg) {
-        return Err(CliError::Usage(format!(
-            "`grayscale` is not supported for `{}` exports (only `png`, `tiff`, and `jpg` support raster grayscale)",
-            doc_format.as_str()
-        )));
-    }
     let mut spec = ExportOptionsSpec::new(doc_format);
     spec.pretty = req.pretty;
     spec.dpi = Some(req.dpi.unwrap_or(DEFAULT_EXPORT_DPI));
@@ -855,6 +902,7 @@ fn parse_export_or_convert_args(args: &[String], cmd_name: &str) -> Result<Conve
             dpi = Some(parse_dpi_value(val)?);
         } else if let Some(val) = cursor.take_value("--pdf-version", "--pdf-version requires `1.4` or `1.7`")? {
             pdf_version = parse_pdf_version(val)?;
+            advanced.pdf_version_explicit = true;
         } else if let Some(val) = cursor.take_value("--ttf-font", "--ttf-font requires a TrueType font file path")? {
             if val.trim().is_empty() {
                 return Err(CliError::Usage(String::from("--ttf-font requires a non-empty font file path")));

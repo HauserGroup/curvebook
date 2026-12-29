@@ -314,9 +314,23 @@ pub(super) fn is_key_allowed_for_multiplicity(mult: &MultiplicitySpec, key: &str
 pub(super) fn is_key_allowed_for_compare_groups(kind: &AnalysisKind, key: &str, desc_accepts: &dyn Fn(&str) -> bool) -> bool {
     match kind {
         AnalysisKind::TwoGroupComparison(tg) => {
-            (!matches!(key, "method" | "hypothetical" | "multiplicity" | "alpha") && desc_accepts(key))
+            (!matches!(
+                key,
+                "method"
+                    | "hypothetical"
+                    | "multiplicity"
+                    | "alpha"
+                    | "trim_proportion"
+                    | "paired_trimmed_estimand"
+                    | "permutation_p"
+                    | "permutation_count"
+                    | "permutation_seed"
+            ) && desc_accepts(key))
                 || key == "one_tailed"
                 || (tg.method.is_one_sample() && matches!(key, "hypothetical" | "multiplicity" | "alpha"))
+                || (matches!(tg.method, TwoGroupMethod::YuenT | TwoGroupMethod::PairedYuenT) && key == "trim_proportion")
+                || (matches!(tg.method, TwoGroupMethod::PairedYuenT) && key == "paired_trimmed_estimand")
+                || (matches!(tg.method, TwoGroupMethod::BrunnerMunzel) && matches!(key, "permutation_p" | "permutation_count" | "permutation_seed"))
         }
         AnalysisKind::Contingency(c) => {
             (!matches!(key, "yates_continuity" | "weighting") && desc_accepts(key))
@@ -328,10 +342,20 @@ pub(super) fn is_key_allowed_for_compare_groups(kind: &AnalysisKind, key: &str, 
         }
         AnalysisKind::OneWayAnova(spec) => {
             (!MULTIPLICITY_GATED_KEYS.contains(&key)
-                && !matches!(key, "method" | "geisser_greenhouse" | "sphericity_correction")
+                && !matches!(
+                    key,
+                    "method"
+                        | "geisser_greenhouse"
+                        | "sphericity_correction"
+                        | "mixed_effects_reml"
+                        | "df_method"
+                        | "residual_covariance"
+                        | "trim_proportion"
+                )
                 && desc_accepts(key))
                 || (matches!(spec.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. })
-                    && matches!(key, "geisser_greenhouse" | "sphericity_correction"))
+                    && matches!(key, "geisser_greenhouse" | "sphericity_correction" | "mixed_effects_reml" | "df_method" | "residual_covariance"))
+                || (matches!(spec.method, OneWayMethod::TrimmedMeansAnova) && key == "trim_proportion")
                 || is_key_allowed_for_multiplicity(&spec.multiplicity, key, true, true)
         }
         AnalysisKind::Ancova(AncovaSpec { multiplicity, .. })

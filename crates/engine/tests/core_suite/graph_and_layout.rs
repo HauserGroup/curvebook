@@ -482,7 +482,7 @@ fn graph_set_spec_axes_series_and_broken_axis_segments() {
         &[
             ("sheet.createData", json!({ "sheet_id": "d-xy", "title": "XY", "kind": "xy", "cols": 2, "rows": 3, "replicates": 2 })),
             ("sheet.createData", json!({ "sheet_id": "d-surv", "title": "Surv", "kind": "survival", "cols": 2, "rows": 3 })),
-            ("graph.create", json!({ "sheet_id": "g-xy", "data_sheet_id": "d-xy", "kind": "xy" })),
+            ("graph.create", json!({ "sheet_id": "g-xy", "data_sheet_id": "d-xy", "kind": "xy", "option_id": "xy.scatter_line" })),
             ("graph.create", json!({ "sheet_id": "g-surv", "data_sheet_id": "d-surv", "kind": "survival" })),
             (
                 "graph.setSpec",

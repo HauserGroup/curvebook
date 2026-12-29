@@ -19,6 +19,118 @@ use super::{
     resolve_csv_export_target_with_tab_index,
 };
 
+/// Explicit format-specific export options supplied by a caller, used to refuse inapplicable
+/// options for a target [`DocumentExportFormat`] (or non-document/project export format when
+/// `format` is `None`) with [`ErrorCode::BadInput`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExportOptionApplicability {
+    /// Caller explicitly passed `transparent_bg: true`.
+    pub transparent_bg: bool,
+    /// Caller explicitly passed `grayscale: true`.
+    pub grayscale: bool,
+    /// Caller explicitly supplied `jpeg_quality`.
+    pub jpeg_quality: bool,
+    /// Caller explicitly supplied `tiff_compression`.
+    pub tiff_compression: bool,
+    /// Caller explicitly supplied `dpi`.
+    pub dpi: bool,
+    /// Caller explicitly supplied `width_px`.
+    pub width_px: bool,
+    /// Caller explicitly supplied `height_px`.
+    pub height_px: bool,
+    /// Caller explicitly supplied `svg_precision`.
+    pub svg_precision: bool,
+    /// Caller explicitly passed `svg_outline_text: true`.
+    pub svg_outline_text: bool,
+    /// Caller explicitly supplied `pdf_color_space` (or `color_space`).
+    pub pdf_color_space: bool,
+    /// Caller explicitly supplied `pdf_version`.
+    pub pdf_version: bool,
+    /// Caller explicitly passed `pdf_outline_text: true`.
+    pub pdf_outline_text: bool,
+    /// Caller explicitly supplied `ttf_font`.
+    pub ttf_font: bool,
+    /// Caller explicitly passed `all_graphs: true` (or `all: true`).
+    pub all_graphs: bool,
+    /// Caller explicitly supplied `csv_delimiter`.
+    pub csv_delimiter: bool,
+    /// Caller explicitly supplied `tidy`.
+    pub tidy: bool,
+    /// Caller explicitly supplied `tab_id`.
+    pub tab_id: bool,
+    /// Caller explicitly supplied `tab_index`.
+    pub tab_index: bool,
+    /// Caller explicitly supplied `pretty`.
+    pub pretty: bool,
+}
+
+impl ExportOptionApplicability {
+    /// Validate that every explicitly supplied format-specific option applies to `format`
+    /// (`None` for whole-project/interchange formats such as `.curvebook`, `.pzfx`, or `.prism`).
+    ///
+    /// # Errors
+    /// Returns [`EngineError`] with [`ErrorCode::BadInput`] and `details.pointer` pointing to the
+    /// first inapplicable option.
+    pub fn validate(&self, format: Option<DocumentExportFormat>, format_label: &str) -> Result<(), EngineError> {
+        let is_raster = matches!(format, Some(DocumentExportFormat::Png | DocumentExportFormat::Tiff | DocumentExportFormat::Jpg));
+        let is_dpi_capable = matches!(
+            format,
+            Some(
+                DocumentExportFormat::Png
+                    | DocumentExportFormat::Tiff
+                    | DocumentExportFormat::Jpg
+                    | DocumentExportFormat::Pptx
+                    | DocumentExportFormat::Docx
+            )
+        );
+        let is_svg = format == Some(DocumentExportFormat::Svg);
+        let is_pdf = format == Some(DocumentExportFormat::Pdf);
+        let is_tiff = format == Some(DocumentExportFormat::Tiff);
+        let is_jpg = format == Some(DocumentExportFormat::Jpg);
+        let is_delimited = matches!(format, Some(DocumentExportFormat::Csv | DocumentExportFormat::Tsv));
+        let is_pretty_capable = matches!(format, Some(DocumentExportFormat::Svg | DocumentExportFormat::Json));
+        let is_transparent_capable = matches!(format, Some(DocumentExportFormat::Svg | DocumentExportFormat::Png | DocumentExportFormat::Tiff));
+
+        let checks: [(&str, bool, bool, &str); 19] = [
+            ("transparent_bg", self.transparent_bg, is_transparent_capable, "`svg`, `png`, and `tiff`"),
+            ("grayscale", self.grayscale, is_raster, "`png`, `tiff`, and `jpg`"),
+            ("jpeg_quality", self.jpeg_quality, is_jpg, "`jpg`"),
+            ("tiff_compression", self.tiff_compression, is_tiff, "`tiff`"),
+            ("dpi", self.dpi, is_dpi_capable, "`png`, `tiff`, `jpg`, `pptx`, and `docx`"),
+            ("width_px", self.width_px, is_raster, "`png`, `tiff`, and `jpg`"),
+            ("height_px", self.height_px, is_raster, "`png`, `tiff`, and `jpg`"),
+            ("svg_precision", self.svg_precision, is_svg, "`svg`"),
+            ("svg_outline_text", self.svg_outline_text, is_svg, "`svg`"),
+            ("pdf_color_space", self.pdf_color_space, is_pdf, "`pdf`"),
+            ("pdf_version", self.pdf_version, is_pdf, "`pdf`"),
+            ("pdf_outline_text", self.pdf_outline_text, is_pdf, "`pdf`"),
+            ("ttf_font", self.ttf_font, is_pdf, "`pdf`"),
+            ("all_graphs", self.all_graphs, is_pdf, "`pdf`"),
+            ("csv_delimiter", self.csv_delimiter, is_delimited, "`csv` and `tsv`"),
+            ("tidy", self.tidy, is_delimited, "`csv` and `tsv`"),
+            ("tab_id", self.tab_id, is_delimited, "`csv` and `tsv`"),
+            ("tab_index", self.tab_index, is_delimited, "`csv` and `tsv`"),
+            ("pretty", self.pretty, is_pretty_capable, "`svg` and `json`"),
+        ];
+
+        for (option, supplied, supported, allowed_formats) in checks {
+            if supplied && !supported {
+                return Err(EngineError::with_code(
+                    ErrorCode::BadInput,
+                    format!("`{option}` is not supported for `{format_label}` exports; only {allowed_formats} support `{option}`"),
+                )
+                .with_details(json!({
+                    "pointer": format!("/{option}"),
+                    "option": option,
+                    "format": format_label,
+                }))
+                .with_remediation(format!("Omit `{option}` or export as {allowed_formats}.")));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Format-agnostic export configuration assembled before building an [`ExportArtifactRequest`].
 #[derive(Debug, Clone)]
 pub struct ExportOptionsSpec {

@@ -428,6 +428,15 @@ pub fn default_analysis_kind_for_sheet(id: &str, sheet: &curvebook_doc::DataShee
     if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, mv_group_column, mv_group_columns, .. }) = &mut kind {
         multiplicity.method = default_km_multiplicity_for_sheet(sheet, selected_data_sets, *mv_group_column, mv_group_columns);
     }
+    if id == "fit.nonlinear"
+        && let AnalysisKind::NonlinearRegression(fit) = &mut kind
+        && let curvebook_doc::TableArchetype::Xy(xy) = &sheet.archetype
+    {
+        let xs: Vec<f64> = (0..xy.row_count()).filter_map(|r| xy.x_summary_at(r).ok().flatten()).filter(|x| x.is_finite()).collect();
+        if !xs.is_empty() {
+            fit.equation_id = String::from(curvebook_fit::suggested_default_dose_response_equation(&xs));
+        }
+    }
     Some(kind)
 }
 
@@ -487,18 +496,13 @@ pub fn default_analysis_kind_for_id(id: &str) -> Option<AnalysisKind> {
         })),
         "transform.simulate" => Some(AnalysisKind::Transform(TransformAnalysisSpec::Simulate {
             seed: 42,
-            row_count: 24,
+            row_count: 13,
             replicates: 3,
             x_min: -9.0,
             x_max: -3.0,
             equation_id: String::from("log_agonist_vs_response_4pl"),
-            parameters: vec![
-                (String::from("Bottom"), 0.0),
-                (String::from("Top"), 100.0),
-                (String::from("LogEC50"), -6.0),
-                (String::from("HillSlope"), 1.0),
-            ],
-            noise: curvebook_doc::SimulationNoise::Gaussian { sd: 4.0 },
+            parameters: Vec::new(),
+            noise: curvebook_doc::SimulationNoise::None,
             simulation_mode: None,
         })),
         "transform.random_sample" => Some(AnalysisKind::Transform(TransformAnalysisSpec::RandomSample {
@@ -648,5 +652,45 @@ mod tests {
             let hit_ids: Vec<&str> = az.ordered_matching_entries().into_iter().map(|item| item.id).collect();
             assert!(hit_ids.contains(&expected_id), "query `{query}` on {tk:?} must match `{expected_id}`, got {hit_ids:?}");
         }
+    }
+
+    #[test]
+    fn transform_simulate_and_fit_nonlinear_sheet_defaults_match_engine() {
+        assert_eq!(
+            default_analysis_kind_for_id("transform.simulate"),
+            Some(AnalysisKind::Transform(TransformAnalysisSpec::Simulate {
+                seed: 42,
+                row_count: 13,
+                replicates: 3,
+                x_min: -9.0,
+                x_max: -3.0,
+                equation_id: String::from("log_agonist_vs_response_4pl"),
+                parameters: Vec::new(),
+                noise: curvebook_doc::SimulationNoise::None,
+                simulation_mode: None,
+            }))
+        );
+
+        let mut raw_xy = curvebook_doc::XyTable::new(curvebook_doc::SubcolumnMode::Single, 1, 4).expect("xy");
+        for (row, x) in [0.001, 0.01, 0.1, 1.0].into_iter().enumerate() {
+            raw_xy.x_cells[row][0] = curvebook_doc::Cell::number(x);
+            raw_xy.data_sets[0].cells[row][0] = curvebook_doc::Cell::number(10.0 * (row as f64 + 1.0));
+        }
+        let raw_sheet = curvebook_doc::DataSheet::new("xy-raw", "Raw Conc", curvebook_doc::TableArchetype::Xy(raw_xy)).expect("sheet");
+        let Some(AnalysisKind::NonlinearRegression(raw_fit)) = default_analysis_kind_for_sheet("fit.nonlinear", &raw_sheet, &[]) else {
+            panic!("expected nonlinear regression for raw XY");
+        };
+        assert_eq!(raw_fit.equation_id, "agonist_vs_response_4pl");
+
+        let mut log_xy = curvebook_doc::XyTable::new(curvebook_doc::SubcolumnMode::Single, 1, 4).expect("xy");
+        for (row, x) in [-9.0, -7.0, -5.0, -3.0].into_iter().enumerate() {
+            log_xy.x_cells[row][0] = curvebook_doc::Cell::number(x);
+            log_xy.data_sets[0].cells[row][0] = curvebook_doc::Cell::number(10.0 * (row as f64 + 1.0));
+        }
+        let log_sheet = curvebook_doc::DataSheet::new("xy-log", "Log Conc", curvebook_doc::TableArchetype::Xy(log_xy)).expect("sheet");
+        let Some(AnalysisKind::NonlinearRegression(log_fit)) = default_analysis_kind_for_sheet("fit.nonlinear", &log_sheet, &[]) else {
+            panic!("expected nonlinear regression for log XY");
+        };
+        assert_eq!(log_fit.equation_id, "log_agonist_vs_response_4pl");
     }
 }

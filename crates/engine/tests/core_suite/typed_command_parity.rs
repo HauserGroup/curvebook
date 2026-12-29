@@ -1,6 +1,11 @@
 //! Wire-vs-typed parity tests for `R16.22` Stage 1 (`EngineCommand`, single execution path,
 //! single typed `ExternalPathPolicy`, canonical `to_wire_json()` replay, and deliberate
 //! error precedence).
+//!
+//! Generative `same-everywhere` registry-driven parity guards (explicit vs omitted defaults,
+//! shorthand vs full-object transforms/analyses, `selected_data_sets` effectivity, multi-caller
+//! & alias parity, and unknown/inapplicable option refusal) live in the companion submodule
+//! `same_everywhere_guard.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use crate::prelude::*;

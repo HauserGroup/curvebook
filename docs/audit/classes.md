@@ -9,7 +9,7 @@ States: `open` (no guard yet), `guarded` (guard on `main`), `partial` (guard on 
 | [table-edits](#table-edits) | `partial` | Editing a table's layout never changes which groups an analysis or graph compares |
 | [import-fidelity](#import-fidelity) | `guarded` | Every value in a file is imported unchanged, or the user is told |
 | [untouched-dialogs](#untouched-dialogs) | `open` | Confirming a dialog without an edit changes nothing |
-| [same-everywhere](#same-everywhere) | `open` | The same request gives the same result from every entry point |
+| [same-everywhere](#same-everywhere) | `partial` | The same request gives the same result from every entry point |
 | [honest-methods](#honest-methods) | `open` | The methods text describes the calculation that ran |
 | [visible-target](#visible-target) | `open` | A command acts only on the table and cells the user can see are selected |
 | [degenerate-data](#degenerate-data) | `open` | Data without information never gives a confident answer |
@@ -61,7 +61,9 @@ The desktop command, CLI, batch file and MCP tool store the same settings and gi
 | `CB-2057` naming the default graph kind changes the graph | `cda244eab` |
 | `CB-2111` selected columns ignored | `c77d6cf1f` |
 
-**Extend:** `crates/engine/tests/core_suite/typed_command_parity.rs`, using the command registry as the list of things to cover.
+**Guard:** `crates/engine/tests/core_suite/same_everywhere_guard.rs` ([run of 2026-12-29](runs/2026-12-29-same-everywhere.md)), cross-referenced from `typed_command_parity.rs`. Sweeps explicit vs omitted defaults across all table archetypes and schema-declared defaults, shorthand vs full-object round-trips (14 analyses/transforms), `selected_data_sets` role-column parity and arity rejection, multi-caller/alias/typed-wire parity, and unknown/inapplicable option refusal across all 7 open-map commands and method/mode-specific options. Companion applicability tests live in `crates/engine/src/services/export/tests.rs`, `crates/mcp/tests/mcp_suite/`, `apps/curvebook-cli/src/cmd_convert_tests.rs`, `crates/ui-egui/src/control_io/export_clipboard.rs`, and `crates/ui-state/src/dialogs_canvas/analysis_catalog.rs`.
+
+**Known gaps:** open items awaiting maintainer decisions: `analyze.run` open-map acceptance (F2, strict expected failure in guard; 3 pinned tests), `stats.pca`/`pcr` `parallel_analysis_seed` (`7` in UI tests vs `42` in engine), `stats.clustering` `k_means_k` (`Some(3)` in UI tests vs `None` in engine/docs), MCP/live-control export defaults (`144`/`150` DPI + `lzw` vs `300` DPI + `deflate`), `transform.select` `target_archetype` (`Column` vs `Xy` vs `MultipleVariables`), and batch-only `info.*` single-sheet `sheet_id` auto-fill.
 
 ## honest-methods
 

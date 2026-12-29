@@ -289,10 +289,11 @@ pub(super) fn seed_r10_40_inspector_app() -> Result<UiApp, String> {
         true,
     );
     app.host_draws_menu_bar = false;
+    let xy_params = json!({ "sheet_id": "g-xy-40", "data_sheet_id": "xy-40", "kind": "xy", "option_id": "xy.scatter_line", "title": "XY Curve" });
     exec_batch(
         &mut app,
         &[
-            ("graph.create", json!({ "sheet_id": "g-xy-40", "data_sheet_id": "xy-40", "kind": "xy", "title": "XY Curve" })),
+            ("graph.create", xy_params),
             ("graph.create", json!({ "sheet_id": "g-col-40", "data_sheet_id": "col-40", "kind": "column", "title": "Column Bars" })),
             ("graph.setSeries", json!({ "sheet_id": "g-col-40", "all_series": true, "gdo": bar_gdo() })),
             ("sheet.select", json!({ "sheet_id": "g-xy-40" })),
