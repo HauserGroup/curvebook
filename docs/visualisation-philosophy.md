@@ -28,7 +28,7 @@ The first graph should already use legible type, restrained guides and a clear v
 
 Its style is quiet, precise and generous. Give observations room to be seen, comparisons room to be judged and uncertainty room to be understood. Prefer familiar forms when they communicate clearly. Give the main comparison the most visual weight. Judge the result at the size readers will see.
 
-The [provisional aesthetic brief](figure-aesthetics.md) explores what makes a scientifically sound figure look finished. It sets out comparisons for editorial review. The drawing rules remain in [Figure Design](figure-design.md).
+Principles for how a scientifically sound figure should look are being developed separately in the [figure aesthetics](figure-aesthetics.md) draft. The drawing rules remain in [Figure Design](figure-design.md).
 
 **Make the simplest figure that faithfully answers the scientific question.** Every mark, label, panel and annotation competes for the reader’s attention. Include one when it materially improves interpretation. Supporting detail can stay available without occupying the figure. This restraint applies to every principle below. A requirement to record or report something does not by itself call for another mark on the graph (VP8.4).
 

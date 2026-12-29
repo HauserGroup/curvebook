@@ -34,6 +34,7 @@ Coverage for the six additions in the final draft records selected passages revi
 
 | Key | Source kind | Version read | Coverage |
 |---|---|---|---|
+| Ajani et al. 2021 | Controlled study ($n = 24$, mostly students) comparing cluttered, decluttered and decluttered-plus-focused versions of six business charts | Accepted manuscript, *IEEE Transactions on Visualization and Computer Graphics*, "Declutter and Focus: Empirically Evaluating Design Guidelines for Effective Data Communication", <https://doi.org/10.1109/TVCG.2021.3068337>. Read in full; supplementary material not read. **Verdict 1** (strengthens `VP5.3`). | Manuscript pp. 1–11 (Figs. 1–6, Tables 1–4) |
 | Bateman et al. 2010 | Controlled lab & eye-tracking study ($n = 20$ total; $n = 10$ per recall arm) comparing 14 embellished vs. plain charts | Conference paper, *CHI 2010* (pp. 2573–2582), "Useful Junk? The Effects of Visual Embellishment on Comprehension and Memorability of Charts", <https://doi.org/10.1145/1753326.1753716>. Read in full apart from the reference list. **Verdict 1** (sharpens `VP5` on the limits of bare minimalism and the "false objectivity" of plain charts). | pp. 2573–2582 (Figs. 1–10) |
 | Buja et al. 2009 | Methodological & conceptual framework with 6 worked lineups (graphical statistical inference) | Journal version, *Philosophical Transactions of the Royal Society A* 367, "Statistical inference for exploratory data analysis and model diagnostics", <https://doi.org/10.1098/rsta.2009.0120>. Read in full apart from the reference list. **Verdict 4** (strengthens `VP4.4` and `VP5.3` with graphical inference & visual calibration) + **Verdict 3** (`Ideas reported`). | pp. 4361–4383 (Figs. 1–8) |
 | Cleveland 1993 | Theoretical visual-decoding model + psychophysical/computational-vision synthesis (display methods, reference grids, symbols, banking to 45°) | Journal version, *Journal of Computational and Graphical Statistics* 2(4), "A Model for Studying Display Methods of Statistical Graphics", <https://doi.org/10.1080/10618600.1993.10474616>. Read in full apart from the reference list. **Verdict 4** (completes the `VP6.2` visual-decoding foundation) + **Verdict 3** (`Ideas reported` for `figure-design.md`). | pp. 323–343 (Figs. 1–6, Table 1) |
@@ -65,6 +66,16 @@ Coverage for the six additions in the final draft records selected passages revi
 | Wilke 2019 | Practitioner's scientific-figure handbook with visual demonstrations & selective empirical citations | Online edition, *Fundamentals of Data Visualization*, O'Reilly Media, <https://clauswilke.com/dataviz/>. Read Preface + Ch. 1–4, 6–14, 16–29 (skipping Ch. 5 visual directory, Ch. 15 geospatial, Ch. 30 bibliography, technical notes, and references). **Verdict 4** (completes `§1`–`§2` broad-stroke foundation) + **Verdict 3** (`Ideas reported` for `figure-design.md`, `design-language.md`, `ROADMAP.md`). | Preface; Ch. 1–4, 6–14, 16–29 |
 | Zeileis, Hornik & Murrell 2009 | Methodological & computational colour-space framework (HCL palettes for statistical graphics) | Preprint of *Computational Statistics & Data Analysis* 53(9): 3259–3270, "Escaping RGBland: Selecting Colors for Statistical Graphics", <https://doi.org/10.1016/j.csda.2008.11.033>. Read in full apart from the reference list. **Verdict 4** (adds perceptual HCL colour foundation to `VP5.1`) + **Verdict 3** (`Ideas reported` for `design-language.md` §10 & `figure-design.md`). | preprint pp. 1–15 (Figs. 1–8) |
 | Zong et al. 2022 | Co-design and evaluation with 13 blind or visually impaired participants | EuroVis 2022, *Rich Screen Reader Experiences for Accessible Data Visualization*. [Author copy](https://vis.mit.edu/pubs/rich-screen-reader-vis-experiences/). **Verdict 1** for VP7.3. | PDF pp. 1, 3–10 |
+
+---
+
+## Ajani et al. (2021)
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `VP5.3` | pp. 6–7, 9, Figs. 3–4 | Colouring one pattern and stating it in a sentence strongly directed what viewers took away after ten seconds. Without that emphasis, viewers reported many different patterns from the same chart. Decluttering alone made no detectable difference to recall. | stated; figure |
+| `VP5.3` | pp. 8, 10 | Emphasis has costs. Some viewers felt the focused charts had an agenda, and the authors advise against focusing when the important pattern is unknown or there are too many to highlight. | stated |
+| `VP5.3` | pp. 4–6, 10 | *Evidence boundary:* Recall was scored against the pattern the designers had highlighted, so the study shows steering, not better understanding. Colour and sentence were always added together. The charts showed no replicates, error bars or fitted curves. | ours |
 
 ---
 
