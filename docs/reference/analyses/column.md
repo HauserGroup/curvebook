@@ -27,7 +27,8 @@ Optional statistical modules:
 
 ### Reported outputs & interpretation
 
-- **Summary:** Group means or medians, difference or ratio of means (or Hodges–Lehmann shift or Brunner–Munzel $\hat{p}$) with CI, test statistic ($t, U, W, D_{\text{KS}}, S$), df, *P* value, equal-variance checks (*F* and median-centered Levene for unpaired tests), pairing correlation $r$ and *P* (for paired tests), and requested effect sizes. For Brunner–Munzel, also reports placement variances $S_1^2, S_2^2$, $\text{SE}(\hat{p})$, and both permutation and asymptotic *P* values when permutation testing is enabled (applying the Neubert & Brunner 2007 zero-variance adjustment under complete separation).
+- **Summary (effect-first layout):** Leads with the estimated effect—mean difference, geometric mean ratio, Hodges–Lehmann shift, or Brunner–Munzel stochastic superiority $\hat{p}$—together with its confidence interval and group summaries, followed by test statistics ($t, U, W, D_{\text{KS}}, S$), df, exact *P* value, equal-variance checks (*F* and median-centered Levene for unpaired tests), pairing correlation $r$ and *P* (for paired tests), and requested standardized effect sizes. For Brunner–Munzel, also reports placement variances $S_1^2, S_2^2$, $\text{SE}(\hat{p})$, and both permutation and asymptotic *P* values when permutation testing is enabled (applying the Neubert & Brunner 2007 zero-variance adjustment under complete separation).
+- **Multi-column one-sample multiplicity:** When you run a one-sample *t*, one-sample ratio *t*, or one-sample Wilcoxon test across two or more columns, CurveBook applies **Holm–Bonferroni** FWER adjustment by default on new analyses, reporting raw and adjusted *P* (or FDR *q*) values alongside single-column marginal confidence intervals and family-size footnotes. Choose **None** if you want unadjusted *P* values; saved legacy files preserve their stored setting.
 - **TOST Equivalence Test** (when enabled): Plain-language decision (`Equivalent`, `Not equivalent`, or `Inconclusive`), overall TOST *P* value ($\max(p_{\text{lower}}, p_{\text{upper}})$), both one-sided *t* statistics and *P* values, df, $(1 - 2\alpha)$ TOST CI, and raw/standardized bounds.
 - **Bootstrap Confidence Intervals** (when enabled): Point estimates, bootstrap SEs, BCa or percentile CIs, resample count $B$, and seed.
 - **Bayes Factor Robustness (BF vs r)** (when enabled): $\text{BF}_{10}$, $\text{BF}_{01}$, and $\log_{10}(\text{BF}_{10})$ across prior scales $r$. When $|\ln \text{BF}_{10}|$ exceeds double-precision range, $\log_{10}(\text{BF}_{10})$ remains exact and finite while the raw ratio shows `> 1e308 (10^...)`.
@@ -39,20 +40,31 @@ See [Analysis Registry: `two-group-comparison`](../registry/tables.html#analysis
 
 ### Assumptions, diagnostics & edge cases
 
-- **Checklist diagnostics:** Reports per-group Shapiro–Wilk normality, *F* and Levene equal-variance checks, pairing effectiveness (warning if $r \le 0$ or $|r| = 1$), achieved coverage of exact small-$n$ Hodges–Lehmann CIs, and non-positive values in ratio/lognormal tests. If TOST or a Bayes factor cannot be evaluated (such as confidence $\le 50\%$ or zero standardizing SD), a warning is added while preserving the primary *t* test.
+- **Checklist diagnostics & zero-variance guardrails:** Reports per-group Shapiro–Wilk normality, *F* and Levene equal-variance checks, pairing effectiveness (warning if $r \le 0$ or $|r| = 1$), achieved coverage of exact small-$n$ Hodges–Lehmann CIs, and non-positive values in ratio/lognormal tests. Constant (zero-variance) groups are flagged cleanly by name rather than failing silently or emitting `NaN`. If TOST or a Bayes factor cannot be evaluated (such as confidence $\le 50\%$ or zero standardizing SD), a warning is added while preserving the primary *t* test.
 - **Pre-summarized subcolumns:** Unpaired, Welch, and one-sample *t* tests accept [pre-summarized subcolumns](../tables.md#subcolumn-modes) (including exact *F* test, TOST, and JZS Bayes factors for pooled/one-sample *t*); Levene and bootstrap CIs require raw replicates.
 - **Exact rank & bootstrap budgets:** Exact Mann–Whitney permutation *P* values run up to $N = n_a + n_b \le 250$ (tied or untied) via the Streitberg–Röhmel shift algorithm before switching to the tie- and continuity-corrected normal approximation. Exact Wilcoxon signed-rank runs for small zero- and tie-free samples; Hodges–Lehmann switches to $O((m + n)\log(mn))$ when $m \cdot n > 40{,}000$. Bootstrap resampling requires $n \ge 2$ per group ($n \le 20{,}000$, $B \cdot n_{\text{total}} \le 10^8$) and omits degenerate resamples in a footnote (failing only if fewer than $\max(20, B/4)$ valid resamples remain). Incomplete paired rows are dropped listwise and recorded.
 
+### Defaults {#two-group-defaults}
+
+| Setting | Default |
+|---|---|
+| Unpaired comparison method | **Welch's *t* test** (`welch_t`) |
+| Tail & direction | Two-sided (`two_tailed = true`, `alternative = two_sided`) |
+| Standardized effect sizes | Enabled (`compute_effect_sizes = true`) |
+| Multi-column one-sample multiplicity | **Holm–Bonferroni** (`holm_bonferroni`) on new analyses with $\ge 2$ columns (`none` on single column and legacy saved specs) |
+| Trimmed-mean / Yuen settings | `trim_proportion = 0.20` (20% per tail), `paired_trimmed_estimand = within_pair_differences` |
+| Optional modules | TOST equivalence off (no prefilled bounds), bootstrap CI off (defaults when enabled: `bca`, `2,000` resamples, seed `42`), JZS Bayes factor off (default prior scale $r = \sqrt{2}/2 \approx 0.7071$), Brunner–Munzel permutation off (`10,000` permutations when enabled) |
+
 ### References & verification
 
-- **References:** Student (1908); Welch (1947); Satterthwaite (1946); Schuirmann (1987) & Lakens (2017) (TOST equivalence); Efron (1987), Efron & Tibshirani (1993) & DiCiccio & Efron (1996) (Percentile and BCa bootstrap); Rouder et al. (2009), Jeffreys (1961) & Ly, Verhagen & Wagenmakers (2016) (JZS Bayes factors); Mann & Whitney (1947); Streitberg & Röhmel (1986); Brunner & Munzel (2000) & Neubert & Brunner (2007); Wilcoxon (1945); Pratt (1959); Hodges & Lehmann (1963); Smirnov (1948) & Hodges (1958); Dixon & Mood (1946); Cohen (1988), Hedges (1981) & Steiger & Fouladi (1997); Cliff (1993) & Wendt (1972) / Kerby (2014); Levene (1960) & Brown & Forsythe (1974a).
+- **References:** Student (1908); Welch (1947); Satterthwaite (1946); Schuirmann (1987) & Lakens (2017) (TOST equivalence); Efron (1987), Efron & Tibshirani (1993) & DiCiccio & Efron (1996) (Percentile and BCa bootstrap); Rouder et al. (2009), Jeffreys (1961) & Ly, Verhagen & Wagenmakers (2016) (JZS Bayes factors); Mann & Whitney (1947); Streitberg & Röhmel (1986); Brunner & Munzel (2000) & Neubert & Brunner (2007); Wilcoxon (1945); Pratt (1959); Hodges & Lehmann (1963); Smirnov (1948) & Hodges (1958); Dixon & Mood (1946); Cohen (1988), Hedges (1981) & Steiger & Fouladi (1997); Cliff (1993) & Wendt (1972) / Kerby (2014); Levene (1960) & Brown & Forsythe (1974a); Holm (1979).
 - **Verification:** Verified against R, SciPy, 30-digit mpmath log-space JZS integrals and exact BCa formulas, and published exact rank benchmarks ([verification overview](../../evidence/overview.md)).
 
 <details>
 <summary>Automation (CLI & JSON options)</summary>
 
 - **Commands:** Run [`analysis.run`](../../commands.md) or `stats.run` with `kind` set to `t_test` or `welch_t` (Welch's *t*, default), `unpaired_t` / `unpaired_t_test` / `student_t` (pooled Student's *t*), `paired_t`, `ratio_paired_t`, `one_sample_ratio_t`, `lognormal_unpaired_t`, `lognormal_welch_t`, `yuen_t`, `paired_yuen_t`, `shift_function`, `mann_whitney`, `brunner_munzel`, `wilcoxon`, `wilcoxon_matched_pairs`, `kolmogorov_smirnov`, `ks`, `ks_two_sample`, `paired_sign_test`, `sign_test`, `one_sample_t`, or `one_sample_wilcoxon`.
-- **Key options:** `two_tailed` (default `true`), `alternative` (`two_sided`, `greater`, `less`, Brunner–Munzel), `permutation_p`, `permutation_count` (`100..=100_000`, default `10_000`), `permutation_seed`, `compute_effect_sizes` (default `true`), `mv_group_column`, `mv_response_column`, `hypothetical`, `equivalence` (`{ "lower", "upper", "unit": "raw" | "standardized" }`), `bootstrap_ci`, and `bayes_factor` (`true` or `{ "prior_scale_r": 0.7071 }`).
+- **Key options:** `two_tailed` (default `true`), `alternative` (`two_sided`, `greater`, `less`), `permutation_p`, `permutation_count` (`100..=100_000`, default `10_000`), `permutation_seed`, `compute_effect_sizes` (default `true`), `multiplicity` (defaults to `holm_bonferroni` for new multi-column one-sample tests), `mv_group_column`, `mv_response_column`, `hypothetical`, `equivalence` (`{ "lower", "upper", "unit": "raw" | "standardized" }`), `bootstrap_ci`, and `bayes_factor` (`true` or `{ "prior_scale_r": 0.7071 }`).
 - **Full wire schema:** See [Analysis Registry: `two-group-comparison`](../registry/tables.html#analysis-kind-two-group-comparison) and [Control protocol & batch runs](../automation/control-and-batch.md).
 
 </details>
@@ -74,8 +86,8 @@ Post-hoc multiplicity methods are listed in [Statistical analyses reference](../
 
 ### Reported outputs & interpretation
 
-- **ANOVA Table:** Treatment, residual, and total SS, df, and MS; test statistic ($F$, Welch $W$, Brown–Forsythe $F^*$, Kruskal–Wallis $H$, or Friedman $\chi^2_F$); *P* value; and optional effect sizes ($\eta^2$ with noncentral-*F* CI, $\omega^2 \ge 0$, Cohen's $f$, or $\varepsilon^2$ and Kendall's $W$ for rank tests).
-- **Diagnostics:** Bartlett's and Brown–Forsythe variance tests (unpaired ANOVA) or Mauchly's $W$ and Greenhouse–Geisser $\hat{\varepsilon}$ / Huynh–Feldt $\tilde{\varepsilon}$ sphericity estimates (repeated measures).
+- **ANOVA Table:** Treatment, residual, and total SS, df, and MS; test statistic ($F$, Welch $W$, Brown–Forsythe $F^*$, Kruskal–Wallis $H$, or Friedman $\chi^2_F$); *P* value; and optional effect sizes ($\eta^2$ with noncentral-*F* CI, $\omega^2 \ge 0$, Cohen's $f$ for equal-variance ANOVA, or $\varepsilon^2$ and Kendall's $W$ for rank tests). For Welch unequal-variance ANOVA, incompatible equal-variance effect sizes ($\eta^2, \omega^2$) are omitted with an explanatory footnote rather than reporting misleading pooled-variance indices.
+- **Diagnostics:** Bartlett's and Brown–Forsythe variance tests (unpaired ANOVA) or Mauchly's $W$ and Greenhouse–Geisser $\hat{\varepsilon}$ / Huynh–Feldt $\tilde{\varepsilon}$ sphericity estimates (repeated measures). Non-rejecting ANOVA assumption checks stay in the **Interpret Result** pane rather than crowding the top of the result sheet, while warnings stay prominent.
 - **Parameters and CIs** and **Covariance Matrix:** REML variance components (including AR(1) $\sigma^2$, lag-1 $\rho$, log-likelihood, AIC, BIC) and estimated residual covariance/correlation matrices.
 - **Multiple Comparisons:** Pairwise mean or rank differences, SEs, raw and adjusted *P* or *q* values, simultaneous CIs (omitted for step-down procedures like Holm, Holm–Šídák, Newman–Keuls, and Duncan, where simultaneous CIs are not defined; Duncan's test uses protection levels $\alpha_p = 1 - (1 - \alpha)^{p - 1}$ and does not guarantee strong FWER control for $k > 2$), and CLD letter groups.
 
@@ -87,6 +99,17 @@ See [Analysis Registry: `one-way-anova`](../registry/tables.html#analysis-kind-o
 - **Pre-summarized subcolumns:** Ordinary ANOVA and Brown–Forsythe/Welch ANOVA accept [pre-summarized subcolumns](../tables.md#subcolumn-modes) (normality and Levene checks are omitted).
 - **Missing data & covariance fallbacks:** REML handles missing cells automatically; collinear or degenerate unstructured covariance falls back to compound symmetry with a note, and AR(1) drops all-missing timepoints. Friedman's test drops incomplete rows listwise.
 - **Exact Kruskal–Wallis:** Evaluates exact conditional permutation *P* values for small samples ($k = 2$ up to $N \le 250$; $k = 3$ up to $N \le 25$; $k \ge 4$ within bounded meet-in-the-middle splits, with or without ties) before switching to the tie-corrected $\chi^2(k - 1)$ approximation.
+
+### Defaults {#one-way-anova-defaults}
+
+| Setting | Default |
+|---|---|
+| Independent-groups omnibus & follow-up | **Welch's ANOVA** (`welch_anova`) with **Games–Howell** all pairs (or **Holm-adjusted Welch** vs. control) |
+| Equal-variance omnibus & follow-up | Ordinary ANOVA with **Tukey–Kramer** all pairs (or **Dunnett** vs. control) |
+| Repeated-measures omnibus & follow-up | **Greenhouse–Geisser** sphericity correction (`geisser_greenhouse = true`) with **Tukey–Kramer** |
+| Nonparametric & trimmed follow-up | **Dunn** (Kruskal–Wallis and Friedman); **Holm–Bonferroni** (trimmed-means ANOVA, 20% trim per tail) |
+| REML mixed-effects (when enabled or missing cells) | `df_method = kenward_roger`, `residual_covariance = compound_symmetry` |
+| Effect sizes & threshold | `compute_effect_sizes = true` (omitted on Welch ANOVA with footnote), multiplicity threshold `0.05` |
 
 ### References & verification
 
@@ -126,6 +149,14 @@ See [Analysis Registry: `nested-comparison`](../registry/tables.html#analysis-ki
 - **Clustering & boundaries:** The checklist reports the subcluster ICC (passing when $\text{ICC} > 0.05$) and flags REML variance components that hit a zero or search boundary.
 - **Unbalanced designs:** REML models unequal technical replicate counts per subcluster and unequal subcluster counts per group directly without unweighted pooling. Non-numeric and excluded cells are ignored.
 
+### Defaults {#nested-defaults}
+
+| Setting | Default |
+|---|---|
+| Mode | Nested one-way ANOVA (`two_group_t_test = false`; set `true` for 2-group nested *t*-test) |
+| Denominator df | **Kenward–Roger** (`kenward_roger`) |
+| Post-hoc comparisons ($k \ge 3$) | **None** (threshold `0.05` when enabled) |
+
 ### References & verification
 
 - **References:** Zar (2010); Satterthwaite (1946); Kenward & Roger (1997).
@@ -161,6 +192,13 @@ See [Analysis Registry: `bland-altman`](../registry/tables.html#analysis-kind-bl
 
 - **Sample size & assumptions:** The checklist checks whether $n \ge 10$ (warning below 10), notes normality and constant-variance assumptions for differences, and counts skipped incomplete pairs or ignored text cells.
 - **Percent difference & raw data:** Percent-difference mode requires strictly positive measurements ($A > 0, B > 0$). Pre-summarized tables are rejected because matched subject pairs are required.
+
+### Defaults {#bland-altman-defaults}
+
+| Setting | Default |
+|---|---|
+| Compared columns | `column_a = 0`, `column_b = 1` (on XY with 1 *Y* dataset, compares *X* vs. *Y* automatically) |
+| Difference scale | Absolute differences $A - B$ (`percent_difference = false`) |
 
 ### References & verification
 
@@ -198,6 +236,13 @@ See [Analysis Registry: `roc-curve`](../registry/tables.html#analysis-kind-roc-c
 - **Direction & separation:** The checklist reports group sizes and flags $\text{AUC} < 0.5$ (higher values are assumed to indicate cases). Under DeLong or Hanley–McNeil, complete separation ($\text{SE} = 0$) or small groups trigger a warning and use a boundary-aware Wilson score CI with a Mann–Whitney *U* *P* value. Newcombe handles $\text{AUC} = 1$ natively.
 - **Ties & minimum sizes:** Ties use midpoint ranks; LR+ is blank when specificity equals 1. DeLong requires at least 2 observations per group; Hanley–McNeil and Newcombe accept single-subject groups ($n \ge 1$).
 
+### Defaults {#roc-defaults}
+
+| Setting | Default |
+|---|---|
+| AUC SE & CI estimator | **DeLong** nonparametric variance (`ci_method = de_long`) |
+| Pre-specified cutpoint | Unset (`prespecified_cutpoint` omitted); data-driven Youden's $J$ is labeled exploratory |
+
 ### References & verification
 
 - **References:** DeLong, DeLong & Clarke-Pearson (1988); Hanley & McNeil (1982); Newcombe (2006); Youden (1950).
@@ -231,6 +276,12 @@ See [Analysis Registry: `levene-test`](../registry/tables.html#analysis-kind-lev
 
 - **Checklist diagnostics:** Reports the equal-variance decision, warns when any group has fewer than 5 values, notes skewness sensitivity under mean centering, and lists excluded or ignored cells.
 - **Sample-size & variance limits:** Requires at least 2 groups, $n \ge 2$ per group, and raw (not pre-summarized) replicates. If absolute deviations have zero within-group spread (such as constant groups or all groups of size 2), the analysis returns a zero-variance error instead of an undefined $F$.
+
+### Defaults {#levene-defaults}
+
+| Setting | Default |
+|---|---|
+| Deviation center | Group **median** (Brown–Forsythe variant; `center = median`) |
 
 ### References & verification
 
@@ -268,6 +319,13 @@ See [Analysis Registry: `p-value-stack`](../registry/tables.html#analysis-kind-p
 - **Checklist diagnostics:** Confirms all included *P* values lie in $[0, 1]$, reports discovery counts at the chosen threshold, and lists ignored non-numeric cells.
 - **Validation & ties:** Rejects values outside $[0, 1]$, non-finite numbers, thresholds outside $(0, 1)$, and pre-summarized subcolumns. Blank and excluded cells are skipped; exact ties keep equal ranks and adjusted values remain monotone.
 
+### Defaults {#p-value-stack-defaults}
+
+| Setting | Default |
+|---|---|
+| Adjustment procedure | **Benjamini–Hochberg FDR** (`benjamini_hochberg_fdr`) |
+| Threshold ($Q$ or $\alpha$) | `0.05` |
+
 ### References & verification
 
 - **References:** Bonferroni (1936) & Dunn (1961); Holm (1979); Hochberg (1988); Hommel (1988); Wright (1992); Shaffer (1995); Sarkar & Chang (1997); Sarkar (1998); Šídák (1967); Holland & Copenhaver (1987); Benjamini & Hochberg (1995); Benjamini & Yekutieli (2001); Benjamini, Krieger & Yekutieli (2006).
@@ -304,6 +362,14 @@ See [Analysis Registry: `power-analysis`](../registry/tables.html#analysis-kind-
 
 - **Rounding & exactness:** The checklist notes how much rounding continuous $n$ up to integer group sizes raises achieved power, states whether exact or asymptotic distributions were used, and flags out-of-range effect sizes.
 - **Numerical & input limits:** Uses tail-accurate noncentral $t$, $F$, and $\chi^2$ distributions with Brent–Dekker root finding. One-sided tests are disallowed for one-way ANOVA and chi-square. Solving for sample size fails when the effect is zero or $p_1 = p_2$. $R^2$ must lie in $[0, 1)$ and proportions in $[0, 1]$.
+
+### Defaults {#power-defaults}
+
+| Setting | Default |
+|---|---|
+| Design family & solve target | Unpaired two-sample *t* (`two_sample_unpaired_t`), solving for `sample_size` |
+| Tail mode, $\alpha$, & target power | Two-sided (`two_sided`), $\alpha = 0.05$, `target_power = 0.80` (80%) |
+| Effect size in interactive wizard | Blank (must be supplied from external expectations; never derived from a result's observed effect) |
 
 ### References & verification
 

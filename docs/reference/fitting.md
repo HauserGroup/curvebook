@@ -154,8 +154,9 @@ Bates & Watts dependency measures how much collinearity with other parameters in
 $$R_j^2 = 1 - \frac{1}{(J^T J)_{jj} \cdot [(J^T J)^{-1}]_{jj}}$$
 
 - **Collinearity warning:** Dependency above 0.99 adds a warning on the parameter and in the diagnostic checklist.
-- **Identifiability reporting:** Choose whether to flag unstable parameters (via greedy reduction of the Hessian condition number), flag ambiguous fits (rank deficiency, $R_j^2 > 0.9999$, or open profile-likelihood bounds), or report all estimates unflagged.
-- **Standard errors and batch quality flags:** By default, standard errors are hidden when asymmetric profile-likelihood CIs are shown and displayed when symmetric Wald CIs are selected (you can override this). Automatic batch quality rules can flag fits based on $R^2$, *N*, dependency, residual normality, runs or lack-of-fit tests, and outlier counts.
+- **Identifiability reporting and Output → Advanced:** By default, covariance-level rank deficiency and extreme collinearity (dependency > 0.9999) are still detected safely, while full greedy Hessian identifiability checks are opt-in. When identifiability checks were not run, the diagnostic checklist notes this and points to **Output** → **Advanced** in the fit parameters dialog, where you can choose **Unstable** (greedy Hessian condition-number reduction), **Ambiguous** (dependency/rank criterion), or **Report all** alongside the $R^2$ flagging threshold, parameter covariance tab, standard-error visibility override, automated six-rule quality flags, summary parameter graph, output significant digits, and *P*-value formatting.
+- **Active parameter constraints and boundary-hit CIs:** When box bounds, constants, or relational constraints are active without pinning an estimate, the checklist records an informational **Active parameter constraints** summary. Whenever a parameter converges onto a configured bound, the checklist raises a **Constraint boundary reached** warning naming the parameter and bound kind, and explains that one-sided or open profile-likelihood confidence bounds on boundary-pinned parameters reflect the active constraint rather than model unidentifiability.
+- **Standard errors and batch quality flags:** By default, standard errors are hidden when asymmetric profile-likelihood CIs are shown and displayed when symmetric Wald CIs are selected (you can override this under **Output** → **Advanced**). Automatic batch quality rules can flag fits based on $R^2$, *N*, dependency, residual normality, runs or lack-of-fit tests, and outlier counts.
 
 ### Residual diagnostics, range filters, and threshold alerts
 
@@ -256,6 +257,25 @@ Every custom equation runs inside strict compile-time and runtime safety limits 
 
 - **User equation library:** Save, list, inspect, clone from any built-in model, and delete reusable custom equations (stored atomically in your CurveBook configuration folder). See the [CLI and MCP command registry](registry/commands.html) for automation commands.
 - **Theoretical distribution plotting:** Plot exact theoretical probability curves without fitting data—continuous PDF/CDF curves (Normal, Student *t*, Fisher *F*, Chi-square) with optional lower-tail, upper-tail, two-tailed, or between-bounds shading, and discrete PMF/step-CDF curves (Binomial, Poisson)—with optional parameter hooks from Info or Result sheets.
+
+## Solver and fitting defaults {#fitting-defaults}
+
+New nonlinear, linear, logistic, and spline/LOWESS curve fits start with the defaults below (saved analyses preserve their stored settings):
+
+| Setting | Default | Alternatives |
+|---|---|---|
+| Nonlinear fitting objective | Least squares (trust-region Levenberg–Marquardt) | Poisson deviance, Robust Cauchy, ROUT outlier elimination |
+| Confidence intervals (nonlinear) | Profile-likelihood (Venzon–Moolgavkar, 95%) | Symmetric Wald-*t* (90%, 95%, 99%, or custom level) |
+| Standard error column (nonlinear) | Hidden under profile-likelihood CIs; shown under Wald CIs | Explicit override in **Output** → **Advanced** |
+| Weighting scheme & source | None (unweighted), static observed *Y* when weighted | $1/Y^2$, $1/|Y|$, $1/|Y|^k$, $1/|X|$, $1/X^2$, $1/\text{SD}^2$; predicted-*Y* IRLS |
+| Replicate handling (linear & nonlinear) | Individual replicates | Row means only |
+| Convergence strictness & iteration cap | Default (MINPACK machine tolerances), `max_iters = 1000` (hard cap `50,000`) | Quick, Medium, Strict |
+| ROUT outlier threshold ($Q$) | `1.0`% (when ROUT is enabled; range `(0, 50]`% in curve fitting) | Identify & count only, or eliminate and refit |
+| Curve bands & diagnostics (nonlinear) | 95% confidence bands on, Residuals tab on; prediction bands, covariance tab, normality/runs, lack-of-fit, homoscedasticity, and interpolation off | Toggle individually in **Output** and **Output** → **Advanced** |
+| Identifiability mode (nonlinear) | Safe covariance-level guard (greedy check off until selected) | Unstable, Ambiguous, or Report all in **Output** → **Advanced** |
+| Simple linear regression | Ordinary least squares (Model I), unconstrained intercept, 95% pointwise confidence bands on, `plot_segments = 100` | Deming Model II ($\lambda = 1$ default, explicit SDs, ratio, or duplicates), fixed point / origin, Working–Hotelling bands, prediction bands, interpolation |
+| Simple logistic regression | 95% confidence bands on, Row Classification tab on, `classification_cutoff = 0.5`, `plot_segments = 100` | Custom cutoff in `(0, 1)`, custom plot range |
+| Spline / LOWESS | Natural cubic spline, `segment_count = 200`; LOWESS Medium (`f = 0.50`), 3 robustness passes | Akima subspline, Reinsch smoothing spline, LOWESS (Coarse `0.75`, Fine `0.25`, custom), dense point-to-point |
 
 ## Published references and oracle verification {#oracle-verification}
 

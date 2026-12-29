@@ -50,19 +50,31 @@ curvebook-cli --version
 
 Every subcommand accepts `-h` or `--help`. Each one runs as a single call that gives the same result every time for the same input:
 
-- `info <file> [--list-sheets] [--json]` — Lists the tables, info sheets, analyses, graphs, and layouts in an archive or project file (or worksheet tabs in an `.xlsx` workbook).
-- `commands [--group <group>] [--json]` — Lists the registered engine commands with their schemas, effects, and shortcuts (see the [Engine Command Registry](../registry/commands.html)).
-- `<command-id> [--in <file>] [--out <file>] [--workdir <dir>] [--json] [--<param> <val> ...]` — Runs any engine command directly. Its parameters become flags typed by the command's schema. Use `--no-<param>` to set a boolean flag to `false`.
-- `run <script> [--workdir <dir>] [--json]` — Runs a stream of commands, written as NDJSON or as a JSON array, without the desktop window. Use `-` as the script name to read from standard input.
-- `batch <manifest> [--workdir <dir>] [--json]` — Runs a `curvebook.batch.v1` manifest without the desktop window (see the [control protocol and batch reference](control-and-batch.md#batch-manifest)).
-- `convert <in> <out> [--format <fmt>] [--sheet <id>] [--dpi <u16>] [--pdf-version <1.4|1.7>] [--ttf-font <path>] [--xlsx-*] [--json]` — Converts archives, `.curvebook.d/` folders, templates, or data files, and exports tables and figures. When reading `.xlsx` workbooks, use `--xlsx-sheets`, `--xlsx-range`, `--xlsx-skip-rows`, `--xlsx-fill-merged`, `--xlsx-split-by-column`, `--xlsx-row-match`, `--xlsx-extract-preamble`, and `--xlsx-no-header` to select and slice worksheet data.
-- `export <in> (<out> | --out <out>) [--format <fmt>] [--sheet <id>] [--dpi <u16>] [--pdf-version <1.4|1.7>] [--ttf-font <path>] [--xlsx-*] [--json]` — Exports a table, graph, layout, or project. Supported targets include SVG, PDF, EMF, PNG, TIFF, JPG, PPTX, DOCX, CSV, TSV, JSON, data-only `.pzfx`, data-only `.prism`, `.curvebook`, and `.curvebook.d`. Supports the same `--xlsx-*` slicing flags as `convert` when reading `.xlsx` inputs.
-- `thumbnail [--size <16..=1024>] <input> <output>` — Extracts or renders a bounded PNG preview thumbnail for a `.curvebook`, `.cbtemplate`, `.prism`, or `.pzfx` file without loading a full desktop workspace.
-- `bench <file> [--json]` — Times parsing, recalculation, scene compilation, and export for a project file.
-- `perf [--json] [--require-release]` — Runs synthetic checks against the performance budgets.
-- `mcp [--control-port <port>] [--workdir <dir>] [--automation-read-root <dir>]... [--automation-write-root <dir>]... [--control-token-file <path>]` — Starts the stdio [MCP server](mcp.md).
+- `info <file> [--list-sheets] [--json]` — Lists the tables, info sheets, analyses, graphs, and layouts in an archive or project file (or worksheet tabs in an `.xlsx` workbook). Defaults: `--list-sheets` `false`, `--json` `false`.
+- `audit <file> [--format text|json|markdown] [--workdir <dir>] [--json]` — Runs read-only pre-flight statistical and data-hygiene audit checks on a `.curvebook`, `.curvebook.d/`, `.cbtemplate`, `.pzfx`, or `.prism` project without modifying the file. Defaults: `--format` `text`, `--workdir` unconstrained, `--json` `false` (passing `--json` emits JSON regardless of `--format`).
+- `commands [--group <group>] [--json]` — Lists the registered engine commands with their schemas, effects, and shortcuts (see the [Engine Command Registry](../registry/commands.html)). Defaults: `--group` all groups, `--json` `false`.
+- `<command-id> [--in <file>] [--out <file>] [--workdir <dir>] [--json] [--<param> <val> ...]` — Runs any engine command directly. Its parameters become flags typed by the command's schema (`--no-<param>` sets a boolean flag to `false`). Defaults: `--in` fresh empty session, `--out` none (in-memory only), `--workdir` unconstrained, `--json` `false`.
+- `run <script> [--workdir <dir>] [--json]` — Runs a stream of commands, written as NDJSON or as a JSON array, without the desktop window. Use `-` as the script name to read from standard input. Defaults: `--workdir` unconstrained, `--json` `false`.
+- `batch <manifest> [--workdir <dir>] [--json]` — Runs a `curvebook.batch.v1` manifest without the desktop window (see the [control protocol and batch reference](control-and-batch.md#batch-manifest)). Defaults: `--workdir` unconstrained, `--json` `false`.
+- `convert <in> <out> [--format <fmt>] [--sheet <id>] [--dpi <u16>] [--pdf-version <1.4|1.7>] [--ttf-font <path>] [--strict] [--xlsx-*] [--json]` — Converts archives, `.curvebook.d/` folders, templates, or data files, and exports tables and figures. When reading `.xlsx` workbooks, use `--xlsx-sheets` (default: all visible sheets), `--xlsx-range` (default: full sheet), `--xlsx-skip-rows` (default: `0`), `--xlsx-fill-merged` (default: `false`), `--xlsx-split-by-column` (default: none), `--xlsx-row-match` (default: none), `--xlsx-extract-preamble` (default: `false`), and `--xlsx-no-header` (default: `false`) to select and slice worksheet data. Defaults: `--format` inferred from `<out>`, `--sheet` first matching sheet, `--dpi` `300`, `--pdf-version` `1.7`, `--ttf-font` none, `--strict` `false`, `--json` `false`.
+- `export <in> (<out> | --out <out>) [--format <fmt>] [--sheet <id>] [--dpi <u16>] [--pdf-version <1.4|1.7>] [--ttf-font <path>] [--strict] [--xlsx-*] [--json]` — Exports a table, graph, layout, or project. Supported targets include SVG, PDF, EMF, PNG, TIFF, JPG, PPTX, DOCX, CSV, TSV, JSON, data-only `.pzfx`, data-only `.prism`, `.curvebook`, and `.curvebook.d`. Accepts the same defaults and `--xlsx-*` slicing flags as `convert`; pass `--strict` to refuse the export without writing a file if content would be missing, stale, or drawn with a substitute.
+- `thumbnail [--size <16..=1024>] <input> <output>` — Extracts or renders a bounded PNG preview thumbnail for a `.curvebook`, `.cbtemplate`, `.prism`, or `.pzfx` file without loading a full desktop workspace. Default: `--size` `256` px.
+- `bench <file> [--json]` — Times parsing, recalculation, scene compilation, and export for a project file. Default: `--json` `false`.
+- `perf [--json] [--require-release]` — Runs synthetic checks against the performance budgets. Defaults: `--json` `false`, `--require-release` `false`.
+- `mcp [--control-port <port>] [--workdir <dir>] [--automation-read-root <dir>]... [--automation-write-root <dir>]... [--control-token-file <path>]` — Starts the stdio [MCP server](mcp.md). Defaults: headless session unless `--control-port` or `CURVEBOOK_CONTROL_PORT` is set; unconfined unless `--workdir` or `--automation-*-root` is passed; token read from `--control-token-file`, `CURVEBOOK_CONTROL_TOKEN`, or `control-<port>.token`.
 
 The [CLI Reference Registry](../registry/cli.html) lists the full flags, defaults, and option descriptions for every subcommand.
+
+### Pre-flight project audit (`audit`) {#preflight-audit}
+
+Run `curvebook-cli audit <file>` before sharing a project or submitting figures to check stored diagnostic checklists, transform ancestry, analysis specifications, and cell exclusions without mutating the file:
+
+```sh
+curvebook-cli audit study.curvebook --format markdown --workdir "$PWD"
+curvebook-cli audit study.curvebook --json --workdir "$PWD"
+```
+
+The audit reports factual warning and informational findings covering zero-variance groups, control-normalized data entering *t* tests or ANOVA, repeated two-group comparisons across three or more groups, unadjusted pairwise families, repeated-measures ANOVA assuming sphericity, percentages entered as contingency counts, low survival event counts, undocumented exclusions (or exclusions without a sensitivity check), and ambiguous or extrapolated curve fits. Result sheets that are stale, pending recalculation, failed, or non-recomputed `.pzfx`/`.prism` snapshots are listed explicitly under partial coverage rather than counted as clean. Zero findings confirms only that no checked automated pattern fired; it does not establish statistical validity.
 
 ## Direct command flag mapping
 

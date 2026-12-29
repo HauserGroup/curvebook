@@ -32,6 +32,15 @@ See [Analysis Registry: `linear-regression`](../registry/tables.html#analysis-ki
 - **Sample-size and input limits:** Fails when $n \le 2$ ($n \le 1$ when forced through the origin), when $X$ has zero variance, or when inputs are non-finite. Simple linear regression accepts pre-summarized `(Mean, SD/SEM, N)` inputs; Deming regression requires raw pairs.
 - **Zero slope:** When the estimated slope is 0 or the Deming jackknife variance collapses, $X$-intercept and $1/\text{slope}$ are omitted.
 
+### Defaults {#linear-regression-defaults}
+
+| Setting | Default |
+|---|---|
+| Model & intercept | Ordinary least squares (`deming_model_ii = false`), unconstrained intercept (`force_through_origin = false`, `fixed_point` unset) |
+| Deming error model (when enabled) | Equal error variances (`lambda = 1.0`), `deming_error_from_duplicates = false` |
+| Replicates | Individual replicates (`replicate_fit_mode = individual_replicates`) |
+| Bands & interpolation | Pointwise 95% confidence bands on (`working_hotelling_bands = false`), prediction bands off, `interpolate_unknowns = false`, `plot_segments = 100` |
+
 ### References & verification
 
 - **References:** Deming (1943); Linnet (1990); Fieller (1954); Zar (2010) ANCOVA.
@@ -75,6 +84,17 @@ See [Analysis Registry: `nonlinear-regression`](../registry/tables.html#analysis
 - **Robust regression:** Under robust Cauchy fitting, parametric covariance, confidence intervals, and bands are deliberately omitted.
 - **Pre-summarized data & safety caps:** [Pre-summarized XY subcolumns](../tables.md#subcolumn-modes) (Mean/SD/N, Mean/SEM/N, Mean/%CV/N) are fitted using exact sufficient statistics. Custom equations enforce strict execution caps (`4,096` AST nodes and `50,000` ODE steps per point; see [Custom DSL and ODE caps](../fitting.md#custom-dsl-and-ode)).
 
+### Defaults {#nonlinear-regression-defaults}
+
+| Setting | Default |
+|---|---|
+| Fitting method & weighting | Least squares (`least_squares`), unweighted (`weighting = none`), observed-*Y* weighting basis when weighted |
+| Confidence intervals & SEs | Profile-likelihood 95% CIs (`profile_likelihood_ci = true`); asymptotic SEs hidden under profile CIs (shown under Wald CIs) |
+| Replicates, tolerances & iterations | Individual replicates (`individual_replicates`), default MINPACK strictness, `max_iters = 1000` (hard cap `50,000`) |
+| Outputs & bands | 95% confidence bands on, Residuals tab on; prediction bands, covariance tab, normality/runs, lack-of-fit, homoscedasticity, and interpolation off |
+
+See [Solver and fitting defaults](../fitting.md#fitting-defaults) for complete solver and diagnostics defaults.
+
 ### References & verification
 
 - **References:** Bates & Watts (1988); Seber & Wild (1989); Motulsky & Christopoulos (2004); Venzon & Moolgavkar (1988); Motulsky & Brown (2006); Moré (1978); Hairer, Nørsett & Wanner (1993).
@@ -113,6 +133,13 @@ See [Analysis Registry: `simple-logistic-regression`](../registry/tables.html#an
 - **Input validation:** Rejects non-binary $Y$, all-zero or all-one outcomes, non-finite values, $N < 3$, non-XY tables, and XY tables with multiple subcolumns.
 - **Open $X_{50}$ bounds:** Whenever $G^2 \le \chi^2_{1, 1-\alpha}$, the profile-likelihood confidence bounds for $X_{50}$ are reported as open.
 
+### Defaults {#simple-logistic-defaults}
+
+| Setting | Default |
+|---|---|
+| Row classification & bands | `emit_row_classification = true`, `confidence_bands = true` |
+| Cutoff & curve resolution | `classification_cutoff = 0.5`, `plot_segments = 100` |
+
 ### References & verification
 
 - **References:** Hosmer, Lemeshow & Sturdivant (2013); McCullagh & Nelder (1989); Tjur (2009); Albert & Anderson (1984); Heinze & Schemper (2002); Venzon & Moolgavkar (1988); DeLong, DeLong & Clarke-Pearson (1988).
@@ -146,6 +173,12 @@ See [Analysis Registry: `passing-bablok`](../registry/tables.html#analysis-kind-
 
 - **Linearity and bias checks:** Runs the Passing–Bablok Kolmogorov-type CUSUM linearity test. The checklist notes whether the slope CI excludes 1 (proportional bias) and whether the intercept CI excludes 0 (systematic bias).
 - **Ties and sample limits:** Requires at least $n \ge 3$ complete pairs and raw (not pre-summarized) subcolumns. Exact duplicate points and slopes of $S_{ij} = −1$ are dropped symmetrically; the analysis fails if no valid slopes remain or only vertical ties remain.
+
+### Defaults {#passing-bablok-defaults}
+
+| Setting | Default |
+|---|---|
+| Assay columns | `x_column = 0` (reference assay), `y_column = 1` (candidate assay) |
 
 ### References & verification
 
@@ -185,6 +218,14 @@ See [Analysis Registry: `fit-spline-lowess`](../registry/tables.html#analysis-ki
 - **Tied $X$ values:** Natural cubic splines, Akima curves, and point-to-point curves collapse tied $X$ values to $(x_g, \bar{y}_g)$; Reinsch smoothing splines weight tied $X$ means by multiplicity. On pre-summarized XY tables, row means are used.
 - **Input validation:** Rejects non-finite inputs, fewer than 2 distinct $X$ values, out-of-range spans or df, and non-XY tables.
 
+### Defaults {#spline-lowess-defaults}
+
+| Setting | Default |
+|---|---|
+| Method & sampling | Natural cubic spline (`natural_cubic_spline`), `segment_count = 200` |
+| LOWESS settings (when selected) | Medium preset (`f = 0.50`), `lowess_robustness_iters = 3` |
+| Optional outputs | `emit_curve_coordinates_tab = false`, `interpolate_unknowns = false` |
+
 ### References & verification
 
 - **References:** de Boor (1978); Akima (1970); Reinsch (1967); Hutchinson & de Hoog (1985); Cleveland (1979); Brent (1973).
@@ -207,33 +248,47 @@ See [Analysis Registry: `fit-spline-lowess`](../registry/tables.html#analysis-ki
 
 Use AUC to integrate XY curves by the linear trapezoidal rule, optionally restricted to a partial window $[x_{\min}, x_{\max}]$, relative to a fixed baseline (default $Y = 0$) or each series' first-point baseline $Y(\text{Start } X)$. Open it from **Analyze › Analyze…** under **XY & Regression**. It works with **XY** tables.
 
-The analysis also detects peaks above baseline (filtered by minimum peak height and minimum area fraction) and computes Bailer (1988) standard errors for signed net area when time points are sampled from independent subjects. The *X* column must contain finite numbers in your desired units (see the [Numeric-X contract](../tables.md#numeric-x-contract)).
+When an **XY** table contains replicate subcolumns, choose the replicate handling mode (`replicate_mode`) that matches your experimental design:
+
+- **Per-subject longitudinal AUC (`per_subject`):** Integrates each replicate subcolumn independently as its own longitudinal subject trajectory (Matthews et al. 1990), emitting one AUC per subject for downstream group comparisons and summarizing each dataset with `n_subjects`, mean AUC, SD, SEM, and Student-*t* confidence interval. Use this for repeated measurements on the same subjects over time.
+- **Cross-sectional independent cohorts (`independent_cohorts_bailer`):** Integrates the per-row mean curve and propagates analytical Bailer (1988) standard errors for signed net area when different independent subjects are sampled at each time point (synchronized with legacy `independent_time_points: true`).
+- **Row mean only (`row_mean_only`):** Integrates the per-row mean curve without an AUC standard error (default for legacy saved projects where `replicate_mode` is omitted and `independent_time_points` is `false`).
+
+The analysis also detects peaks above baseline (filtered by minimum peak height and minimum area fraction). The *X* column must contain finite numbers in your desired units (see the [Numeric-X contract](../tables.md#numeric-x-contract)).
 
 ### Reported outputs & interpretation
 
-- **Summary:** Start *X*, End *X*, Span, *N* Points, Baseline, Positive Area, Negative Area, Net Area, Total Area, Bailer Net Area SE (when independent time points are enabled and every knot has a finite SE), Peak Count, Peak *X*, Peak *Y* (tallest qualifying peak, breaking ties by largest area then earliest *X*), and Status.
+- **Summary:** Start *X*, End *X*, Span, *N* Points, Baseline, Positive Area, Negative Area, Net Area, Total Area, Bailer Net Area SE (in `independent_cohorts_bailer` mode when every knot has a finite SE) or per-subject summary (`n_subjects`, mean AUC, SD, SEM, Student-*t* CI in `per_subject` mode), Peak Count, Peak *X*, Peak *Y* (tallest qualifying peak, breaking ties by largest area then earliest *X*), and Status.
 - **Descriptive Summary** (when peaks qualify): Per-peak coordinates, height above baseline, start/end *X*, area, and area fraction.
-- **Analyzable Data:** A Multiple Variables summary sheet ready for downstream group comparisons or plate-map workflows.
+- **Analyzable Data:** A Multiple Variables summary sheet (one row per dataset, or one row per subject in `per_subject` mode) ready for downstream group comparisons or plate-map workflows.
 
 See [Analysis Registry: `area-under-curve`](../registry/tables.html#analysis-kind-area-under-curve) for linkable scalar keys.
 
 ### Assumptions, diagnostics & edge cases
 
 - **Partial-window interpolation & Bailer weights:** Window bounds must lie within the series' observed $X$ range (within relative tolerance $10^{-12}$). Bounds between data points are linearly interpolated; each clipped segment accumulates trapezoidal knot weights $w_i$ so that $\text{Var}(\text{Net Area}) = \sum_k w_k^2 \text{SE}_k^2$ remains exact even under a first-point baseline (where subtracting baseline interpolation weights keeps $\sum_k w_k = 0$).
-- **Bailer SE availability:** Net Area SE applies only to signed Net Area and requires independent time points plus a finite SE at every contributing knot ($n \ge 2$ replicates or parametric summary subcolumns). Otherwise it stays blank with an explanatory diagnostic note.
+- **Bailer SE availability:** Net Area SE applies only to signed Net Area in `independent_cohorts_bailer` mode and requires independent time points plus a finite SE at every contributing knot ($n \ge 2$ replicates or parametric summary subcolumns). Otherwise it stays blank with an explanatory diagnostic note.
 - **Window mismatches & missing interior points:** Warns when series cover different effective windows. Missing or excluded interior rows are bridged linearly and counted in a note. Uncomputable series keep a row with an explanation in Status; the analysis fails only if no series succeeds.
 - **Ties and validation:** Tied *X* values collapse to their arithmetic mean (pooling replicate SEM or summary moments). Text entries in *X* trigger a numeric-X warning. Invalid bounds ($x_{\min} \ge x_{\max}$), non-finite baselines, negative minimum peak height, out-of-range area fractions, and non-XY tables are rejected.
 
+### Defaults {#auc-defaults}
+
+| Setting | Default |
+|---|---|
+| Baseline | Fixed `Y = 0.0` (alternative: `first_point`) |
+| Replicate mode (`replicate_mode`) | `row_mean_only` when omitted in saved/legacy specs (`independent_time_points = false`); choose `per_subject` for longitudinal repeated measures or `independent_cohorts_bailer` for cross-sectional Bailer SE |
+| Integration window & peak filters | Full observed $X$ span (`x_min` and `x_max` unset), `min_peak_height = 0.0`, `min_area_fraction = 0.0` |
+
 ### References & verification
 
-- **References:** Yeh & Kwan (1978) (*J. Pharmacokinet. Biopharm.* 6(1):79–98); Bailer (1988) (*J. Pharmacokinet. Biopharm.* 16(3):303–309).
-- **Verification:** Verified against R, SciPy, and exact closed-form benchmarks for partial windows and first-point knot weights ([verification overview](../../evidence/overview.md)).
+- **References:** Yeh & Kwan (1978) (*J. Pharmacokinet. Biopharm.* 6(1):79–98); Bailer (1988) (*J. Pharmacokinet. Biopharm.* 16(3):303–309); Matthews et al. (1990) (*BMJ* 300:230–235).
+- **Verification:** Verified against R, SciPy, and exact closed-form benchmarks for partial windows, per-subject trajectories, and first-point knot weights ([verification overview](../../evidence/overview.md)).
 
 <details>
 <summary>Automation (CLI & JSON options)</summary>
 
 - **Commands:** Run [`analysis.run`](../../commands.md) or `transform.run` with `kind` set to `auc` (preferred), `area_under_curve`, or `transform.auc`.
-- **Key options:** `baseline` (fixed value, default `0.0`, or `"first_point"`), `x_min`, `x_max`, `independent_time_points` (default `false`), `min_peak_height` (default `0.0`), and `min_area_fraction` in $[0, 1]$ (default `0.0`).
+- **Key options:** `baseline` (fixed value, default `0.0`, or `"first_point"`), `x_min`, `x_max`, `replicate_mode` (`row_mean_only`, `per_subject`, `independent_cohorts_bailer`), `independent_time_points` (legacy boolean kept synchronized with `independent_cohorts_bailer`; default `false`), `min_peak_height` (default `0.0`), and `min_area_fraction` in $[0, 1]$ (default `0.0`).
 - **Full wire schema:** See [Analysis Registry: `area-under-curve`](../registry/tables.html#analysis-kind-area-under-curve) and [Control protocol & batch runs](../automation/control-and-batch.md).
 
 </details>
@@ -264,6 +319,14 @@ See [Analysis Registry: `curve-calculus`](../registry/tables.html#analysis-kind-
 - **Replicate collapse:** Replicate and pre-summarized rows are collapsed to row means before computing the operation.
 - **Tied *X* values:** Numerical differentiation rejects duplicate *X* values; cumulative integration collapses tied *X* values.
 - **Parameter checks:** Validates that Savitzky–Golay windows are odd and strictly larger than the polynomial order, and that LOWESS spans lie in $(0, 1]$.
+
+### Defaults {#curve-calculus-defaults}
+
+| Setting | Default |
+|---|---|
+| Operation | First derivative (`first_derivative`) |
+| Cumulative integral baseline | `0.0` |
+| LOWESS robustness iterations | `3` (hard cap `20`) |
 
 ### References & verification
 

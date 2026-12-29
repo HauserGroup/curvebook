@@ -33,6 +33,15 @@ See [Analysis Registry: `generalized-linear-model`](../registry/tables.html#anal
 - **Separation and overdispersion:** Logistic models detect Albert–Anderson separation and stop cleanly instead of returning diverging estimates. Poisson and NB2 models report overdispersion, convergence status, and the Poisson-vs-NB2 boundary test (including when $\theta \to \infty$ reaches the Poisson limit).
 - **Outcome and sample-size limits:** Logistic models require binary $0/1$ outcomes. Poisson and NB2 models require non-negative integer counts, and quasi-Poisson dispersion applies only to Poisson models. Models require at least $n \ge p + 1$ complete rows (at least 3 rows on XY tables), at least 2 active levels per categorical predictor after dropping incomplete rows, and raw (not pre-summarized) subcolumns.
 
+### Defaults {#glm-defaults}
+
+| Setting | Default |
+|---|---|
+| Family & intercept | Gaussian linear (`family = linear`), intercept included (`include_intercept = true`) |
+| Weighting & dispersion | Unweighted (`weights = none`), canonical dispersion (`dispersion_mode = canonical`) |
+| Confidence intervals & diagnostics | Symmetric Wald CIs (`ci_method = wald`), `compute_vif = true`, `emit_influence_diagnostics = false` |
+| Logistic classification cutoff | `0.5` |
+
 ### References & verification
 
 - **References:** Golub (1965) & Björck (1967) QR/SVD; McCullagh & Nelder (1989); Albert & Anderson (1984); Hosmer & Lemeshow (1980); Lawless (1987), Venables & Ripley (2002), Hilbe (2011) & Self & Liang (1987) (NB2 GLM).
@@ -55,9 +64,9 @@ See [Analysis Registry: `generalized-linear-model`](../registry/tables.html#anal
 
 Use this analysis for exploratory dimensionality reduction, pairwise correlation screening, hierarchical or $k$-means clustering, supervised principal component regression (PCR), or multiple imputation of missing data. Open it from **Analyze › Analyze…** under **Multivariate**. It works with **Multiple Variables**, **XY**, and **Column** tables.
 
-- **PCA and PCR:** Standardize variables to decompose the correlation matrix, or leave unstandardized for the covariance matrix. Retain components by Kaiser's criterion ($\lambda > 1$), Horn's parallel analysis, a cumulative-variance threshold, or a fixed count. Selecting an outcome column runs supervised PCR.
+- **PCA and PCR:** Standardize variables to decompose the correlation matrix, or leave unstandardized for the covariance matrix. Retain components by Kaiser's criterion ($\lambda > 1$), Horn's parallel analysis, a cumulative-variance threshold, or a fixed count. In the parameters dialog, the optional supervised **PCR Outcome Variable** selector is staged cleanly under **Advanced** (collapsed by default, showing a modified badge when an outcome is chosen).
 - **Correlation matrix:** Computes Pearson $r$ (default), Spearman rank $\rho$, or tie-adjusted Kendall's $\tau_b$ (with tie-corrected normal-approximation *P* values) across all variable pairs, with Benjamini–Hochberg *q* values across off-diagonal pairs.
-- **Clustering:** Supports hierarchical clustering of rows or columns (Euclidean, Manhattan, cosine, or Pearson-correlation dissimilarity; single, complete, average/UPGMA, weighted/WPGMA, centroid/UPGMC, median/WPGMC, or Ward D2 linkage) and $k$-means partitioning (`k-means++` initialization with Lloyd, Hartigan–Wong, or MacQueen algorithms). Optional $k$-sweeps select optimal $k$ by majority consensus across NbClust-style cluster-validity indices and by the Tibshirani–Walther–Hastie gap statistic.
+- **Clustering:** Supports hierarchical clustering of rows or columns (Euclidean, Manhattan, cosine, or Pearson-correlation dissimilarity; single, complete, average/UPGMA, weighted/WPGMA, centroid/UPGMC, median/WPGMC, or Ward D2 linkage) and $k$-means partitioning (`k-means++` initialization with Lloyd, Hartigan–Wong, or MacQueen algorithms). In the parameters dialog, specialist options—dendrogram **Cut height**, **Silhouette/Elbow Sweep Max K**, *k*-means partitioning algorithm (**Lloyd**, **Hartigan–Wong**, **MacQueen**), and the 17-index **Consensus optimal-K** suite (including the Tibshirani–Walther–Hastie gap statistic)—are staged under **Advanced** (collapsed by default, displaying a modified count when changed, and opening automatically if a field contains an invalid value).
 - **Multiple imputation (MICE):** Imputes missing values by multivariate imputation by chained equations with predictive mean matching ($2$ to $50$ imputations) and pools estimates using Rubin's rules with Barnard–Rubin degrees of freedom.
 
 ### Reported outputs & interpretation
@@ -74,6 +83,16 @@ See [Analysis Registry: `multivariate`](../registry/tables.html#analysis-kind-mu
 - **Missing data handling:** Correlation matrices use pairwise complete cases; pairs with $n < 3$ or zero variance are omitted from the Benjamini–Hochberg family. PCA and clustering require complete finite rows, while MICE imputes missing cells across incomplete rows.
 - **Raw data required:** Pre-summarized subcolumns are rejected.
 - **Checklist notes:** Reports retained component counts, cluster separation quality (mean silhouette $\ge 0.25$), MICE convergence, and when full distance matrices are omitted on large tables (the linkage tree and cophenetic $r$ are always kept).
+
+### Defaults {#multivariate-defaults}
+
+| Method | Setting | Default |
+|---|---|---|
+| **PCA / PCR** | Scaling, retention & PCR | Standardized correlation matrix (`standardize = true`), Kaiser/parallel retention rule, Horn parallel analysis off, supervised PCR outcome unset (staged under **Advanced**), `emit_extra_matrices = false` |
+| **Correlation Matrix** | Coefficient & multiplicity | **Pearson *r*** (`method = pearson`), Benjamini–Hochberg *q* values across off-diagonal pairs |
+| **Clustering** | Distance, linkage & direction | **Euclidean** distance (`euclidean`), **Ward** linkage (`ward_d2`), cluster **Rows** (`cluster_direction = rows`), hierarchical only (`k_means_k` unset) |
+| **Clustering (Advanced)** | Specialist controls | `cut_height` and `k_sweep_max` unset (stepper starts at `6` when stepped), **Lloyd** *k*-means (`kmeans_algorithm = lloyd`), `consensus_optimal_k = false`, `emit_anova_tab = false` |
+| **MICE** | Imputations & iterations | Configurable `imputations_m` (`2..=50`), `max_iters` (`1..=100`), deterministic seed |
 
 ### References & verification
 
@@ -119,6 +138,14 @@ See [Analysis Registry: `ancova`](../registry/tables.html#analysis-kind-ancova) 
 - **Design and sample-size requirements:** Requires at least 2 non-empty groups, at least 1 continuous covariate, a full-rank additive design matrix, and residual degrees of freedom $n - k - q \ge 1$. Collinear covariates or zero residual df return a structured error.
 - **Raw observations required:** Pre-summarized XY subcolumns are rejected.
 
+### Defaults {#ancova-defaults}
+
+| Setting | Default |
+|---|---|
+| Sums of squares | Type III marginal (`ss_type = type_iii`) |
+| Slope homogeneity & effect sizes | `test_homogeneity_of_slopes = true`, `compute_effect_sizes = true` |
+| Post-hoc comparisons | **None** (threshold `0.05` when enabled) |
+
 ### References & verification
 
 - **References:** Maxwell & Delaney (2004); Kutner, Nachtsheim, Neter, & Li (2005); Searle, Speed, & Milliken (1980).
@@ -156,6 +183,13 @@ See [Analysis Registry: `manova`](../registry/tables.html#analysis-kind-manova) 
 - **Missing rows and sample size:** Incomplete or excluded rows are dropped listwise, and retained/omitted counts are reported. The checklist notes the Pillai's trace omnibus decision and warns when total sample size is small relative to $g \times p$.
 - **Rank and degrees-of-freedom limits:** Requires $g \ge 2$ groups, $p \ge 2$ response variables, and error degrees of freedom $\nu_e = N - g \ge p$ so $E$ is strictly positive definite. When $s > 1$ and $\nu_e \le p + 1$, Hotelling–Lawley's *F* approximation is undefined and its *F*, denominator df, and *P* cells are left blank.
 - **Collinearity:** Perfectly collinear responses or zero within-group error variance return a zero-variance error instead of `NaN`.
+
+### Defaults {#manova-defaults}
+
+| Setting | Default |
+|---|---|
+| Grouping & response columns | Auto-selected when omitted (first categorical column for `group_column`; all remaining numeric/calculated columns for `response_columns`) |
+| Reported criteria | All four classical criteria (Pillai's trace, Wilks' $\Lambda$, Hotelling–Lawley trace, Roy's largest root) plus univariate follow-up ANOVAs |
 
 ### References & verification
 

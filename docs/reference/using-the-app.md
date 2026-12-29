@@ -20,8 +20,8 @@ CurveBook opens each project in one window with collapsible panes whose visibili
 | **Project Navigator** | Open on left | **View › Project Navigator** (`Cmd/Ctrl+B`) | Five sheet folders (**Data**, **Info**, **Results**, **Graphs**, **Layouts**). |
 | **Main viewport** | Always visible | Center of window (`F6` to focus) | Active data table, results tabs, graph canvas, layout canvas, or **Sheet Gallery**. |
 | **Formula Bar** | Shown on Multiple Variables tables | Click a variable header or choose **Insert › Calculated Variable** | Inline editor for live `=` Calculated Variables formulas. |
-| **Right Format Inspector** | Open on demand | **View › Inspector** (`Cmd/Ctrl+Shift+I`) or **Format** | Live formatting for graphs, results, and **Page Layout Composer**. |
-| **Linked sheets** | Open below Navigator (when window height ≥ 420 pt) | **Linked Sheets › Show Linked Sheets** (`Cmd/Ctrl+Shift+L`) | Upstream sources and downstream sheets linked to the scoped sheet. |
+| **Right Format Inspector** | Open on demand | **View › Inspector** (`Cmd/Ctrl+Shift+I`) or **Format** | Live formatting for graphs, **Interpret Result** (**Assumptions** and **Methods** tabs), and **Page Layout Composer**. |
+| **Linked sheets** | Open below Navigator (when window height ≥ 420 pt) | **Linked Sheets › Show Linked Sheets** (`Cmd/Ctrl+Shift+L`) | Flat **Sources** and **Used by** view of sheets linked to the pinned scope sheet. |
 | **Status & Quick Statistics bar** | Always visible | Bottom edge of window | Live summary statistics for selected numeric cells and **Import Warnings** link. |
 
 To return pane visibility and widths to their defaults (Navigator open, Linked sheets open, Inspector collapsed to rail), choose **Window › Reset Workspace**, or pick a layout from **Window › Workspace Presets**.
@@ -29,6 +29,23 @@ To return pane visibility and widths to their defaults (Navigator open, Linked s
 ### Selection quick statistics {#quick-statistics}
 
 When you select a cell or rectangular range in any data table, the bottom status bar computes live summary statistics over the active finite numeric values without modifying the table: selected cell count, active count (*n*), excluded count, sum, mean, median, minimum, and maximum, plus sample SD (*n* − 1 denominator) and SEM ($\text{SD}/\sqrt{n}$) when $n \ge 2$. Excluded, blank, text, and non-finite cells are left out of *n* and all moments.
+
+### Linked sheets pane {#linked-sheets}
+
+The **Linked sheets** pane sits below the **Project Navigator** (**Linked Sheets › Show Linked Sheets**, `Cmd/Ctrl+Shift+L`) and displays flat **Sources** (upstream inputs) and **Used by** (downstream analyses, graphs, and layouts) lists for one scoped sheet:
+
+- **Pinned scope:** Clicking a row in **Linked sheets** opens that sheet in the main viewport while keeping the scope pinned to the anchor sheet so you can step through linked results and graphs without losing your place. Re-scope from the pane header or right-click any row and choose **Show links for this sheet**.
+- **Steady split divider:** Drag the divider between **Project Navigator** and **Linked sheets** to resize either pane. The split height stays steady across sheet changes and persists across sessions (in short windows, CurveBook enforces 140 pt / 96 pt minimums temporarily without changing your saved split).
+- **Status badges:** Rows display color tags, frozen/stale badges, origin markers, and multi-source (`2→`) indicators alongside sheet titles.
+- **Context menu:** Right-clicking a row (or pressing `Shift+F10`) opens **Show links for this sheet**, **Reveal in Navigator** (expands collapsed folders or nested parents and focuses the **Project Navigator** without changing the open sheet or Linked sheets scope), and **Compare in Split View** (opens a side-by-side comparison against the active sheet; disabled with an explanation if you target the active sheet itself), followed by standard sheet actions.
+- **Keyboard navigation:** Focus **Linked sheets** with `F6`, move with `Up`/`Down`, activate with `Enter` or `Space`, rename inline with `F2` (returning focus to **Linked sheets** on commit or cancel), and open the context menu with `Shift+F10`.
+
+### Interpret Result pane {#interpret-result}
+
+When viewing a results sheet, open the right-hand **Interpret Result** pane (**View › Inspector**, `Cmd/Ctrl+Shift+I`, or **Analyze › Inspect Diagnostics**) to inspect assumption checks (**Assumptions** tab) and copy or export methods text (**Methods** tab):
+
+- **Tab persistence:** Your active **Interpret Result** tab (**Assumptions** or **Methods**) stays selected across recalculations and result updates rather than resetting.
+- **Quieter result headers:** Non-rejecting ANOVA assumption checks remain cleanly inside **Interpret Result** instead of crowding the top of the results sheet, while warnings stay prominent.
 
 ### Split Data + Graph Workspace {#split-workspace}
 
@@ -94,8 +111,9 @@ CurveBook supports keyboard-first operation, screen-reader navigation, high-cont
 
 - **Screen-reader support:** Every workspace pane, dialog, and control exposes a native platform accessibility tree with semantic roles (buttons, tabs, radio buttons, checkboxes, tree items, spin buttons, disclosure triangles, menu items, and tooltips), expanded and selected states, and full accessible labels—even when long localized text is ellipsized visually. Screen readers and assistive tools can focus and activate controls directly.
 - **Full keyboard navigation:**
+  - Move from the Welcome screen to data entry and analysis using only the keyboard: Welcome auto-focuses the active table archetype on launch (`Cmd/Ctrl+N` or `F6` returns focus to it), pressing `Enter` creates the table and focuses the first editable cell for immediate TSV/CSV pasting, **Analyze Data** (`Cmd/Ctrl+Shift+A`) auto-focuses search on every open (auto-selecting the first matching compatible analysis and supporting `Up`/`Down` arrows), and non-destructive dialogs confirm on `Enter` even when radio buttons, checkboxes, or tabs hold focus.
   - Press `F6` (or `Shift+F6` in reverse) to cycle focus between the **Project Navigator**, **Linked sheets**, main viewport, and **Format Inspector**.
-  - Use `Cmd/Ctrl+K` to run any menu or toolbar action by name, and `Cmd/Ctrl+F` to search inside the active sheet (`Enter` / `Shift+Enter` jumps between matches).
+  - Use `Cmd/Ctrl+K` to run any menu or toolbar action by name (entries announce sheet kinds and subtitles), and `Cmd/Ctrl+F` to search inside the active sheet (`Enter` / `Shift+Enter` jumps between matches).
   - Navigate data grids with arrow keys, `Tab` / `Shift+Tab`, `Enter` to commit edits, and `Escape` to cancel.
   - Hold `Shift` while resizing an embedded image to unlock its aspect ratio, or while rotating it to snap to 15° increments.
 - **Light, Dark, and High Contrast themes:** Switch themes from **View › Theme** or **Settings** (`Cmd/Ctrl+,`). The **High Contrast** theme applies WCAG AAA contrast across toolbars, tables, dialogs, and focus rings.
@@ -119,6 +137,7 @@ Use this map to jump from a scientific task to its menu path and reference page:
 | **Sorting, randomizing & sampling** | **Edit › Sort Rows**, **Change › Randomize Groups…**, **Change › Sample Rows…**, **Insert › Simulate Distributions…** | [Table transforms](tables.md#transforms-and-reshaping) |
 | **Statistical hypothesis tests** | **Analyze › Analyze…** (`Cmd/Ctrl+Shift+A`); edit with **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Shift+R`) | [Statistical analyses reference](analyses.md) |
 | **Diagnostics & methods text** | **Analyze › Inspect Diagnostics**, **Analyze › Copy Methods Report**, **File › Export › Methods Report…** | [Interpreting results](interpreting-results.md) |
+| **Pre-flight project audit** | Headless via `curvebook-cli audit <file>`, engine command `project.audit`, or MCP `audit_project` (read-only check before sharing or submitting) | [CLI pre-flight audit](automation/cli.md#preflight-audit) |
 | **Power & sample size planning** | **Analyze › Power and Sample Size…** | [Power test families](registry/tables.html#power-families) |
 | **Nonlinear & linear curve fitting** | **Analyze › Analyze…** → **Nonlinear Regression (Curve Fit)** or **Linear Regression**; place equations via **Insert › Insert Object › Insert Fitted Model Equation…** | [Curve fitting reference](fitting.md) |
 | **Graphs, styling & overlays** | **Insert › New Graph…**, **Change › Change Graph Type…** (`Cmd/Ctrl+Shift+C`), **Change › Format Graph** (`Cmd/Ctrl+Shift+I`), **Insert › Pairwise Comparisons…** | [Graphs and page layouts](graphs.md) |
