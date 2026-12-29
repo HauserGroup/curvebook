@@ -666,9 +666,19 @@ fn honest_models_round2_power_categorical_freq_survival_cmh() {
         ],
     );
 
+    let ds_mv_cox_2ev = build_mv_sheet(
+        "mv-r4-cox-2ev",
+        "MV Cox Converged 2 Events",
+        &[
+            ("Time", Some(VariableRole::Continuous), [1.0, 2.0, 3.0, 4.0, 5.0, 6.0].into_iter().map(Cell::number).collect()),
+            ("Event", Some(VariableRole::Continuous), [0.0, 1.0, 0.0, 1.0, 0.0, 0.0].into_iter().map(Cell::number).collect()),
+            ("X", Some(VariableRole::Continuous), [0.0, 1.0, 2.0, 1.0, 0.0, 2.0].into_iter().map(Cell::number).collect()),
+        ],
+    );
+
     let mut session = doc_session(
         "Round2 Core Guards",
-        vec![ds_ct_empty, ds_ct_mcn_z, ds_ct_ca_r2, ds_ct_fleiss, ds_col_const, ds_col_fp, ds_surv3, ds_mv_cox, ds_mv_cmh1],
+        vec![ds_ct_empty, ds_ct_mcn_z, ds_ct_ca_r2, ds_ct_fleiss, ds_col_const, ds_col_fp, ds_surv3, ds_mv_cox, ds_mv_cox_2ev, ds_mv_cmh1],
     );
     let mut violations = Vec::new();
 
@@ -1090,6 +1100,70 @@ fn honest_models_round2_power_categorical_freq_survival_cmh() {
         "covariance was non-estimable",
         "F82 separated Cox must attribute omitted Schoenfeld tests to non-convergence / non-estimable covariance",
     );
+
+    // Round-4 F82 converse guard: converged 2-event Cox PH must attribute omitted Schoenfeld tests to `< 3 events`,
+    // and must NOT falsely claim separation/non-convergence/non-estimable covariance!
+    let cox_2ev_conv = AnalysisSpec::new(
+        "cox-r4-2ev-conv",
+        "mv-r4-cox-2ev",
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+            time_column: 0,
+            status_column: 1,
+            predictor_columns: vec![2],
+            reference_levels: Vec::new(),
+            tie_method: CoxTieMethod::Efron,
+            formula: None,
+            covariate_profiles: Vec::new(),
+            nested_comparison: None,
+            emit_cox_snell_residuals: false,
+            ci_method: RegressionCiMethod::Wald,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+        }),
+    )
+    .expect("cox 2ev");
+    let scox_2ev = exec_spec(&mut session, &cox_2ev_conv);
+    let rcox_2ev = fetch_plain_reports(&mut session, "cox-r4-2ev-conv");
+    check_universal_honesty("cox-r4-2ev-conv", &scox_2ev, &rcox_2ev, &mut violations);
+    assert!(
+        scox_2ev.scalars.iter().any(|sc| sc.key == "Converged" && sc.value == 1.0),
+        "cox-r4-2ev-conv fixture must converge cleanly (Converged == 1.0)"
+    );
+    for (scope, txt) in [("full", methods_prose_only(&rcox_2ev.full_plain)), ("methods", rcox_2ev.methods_plain.as_str())] {
+        push_if_missing(
+            &mut violations,
+            "cox-r4-2ev-conv",
+            scope,
+            txt,
+            "fewer than 3 events",
+            "F82 converged 2-event Cox must cite fewer than 3 events for omitted Schoenfeld tests",
+        );
+        push_if_present(
+            &mut violations,
+            "cox-r4-2ev-conv",
+            scope,
+            txt,
+            "Separation or collinearity",
+            "F82 converged 2-event Cox must not falsely claim separation/collinearity",
+        );
+        push_if_present(
+            &mut violations,
+            "cox-r4-2ev-conv",
+            scope,
+            txt,
+            "did not converge",
+            "F82 converged 2-event Cox must not falsely claim non-convergence",
+        );
+        push_if_present(
+            &mut violations,
+            "cox-r4-2ev-conv",
+            scope,
+            txt,
+            "covariance was non-estimable",
+            "F82 converged 2-event Cox must not falsely claim non-estimable covariance",
+        );
+    }
 
     // F80a: 1-stratum CMH with zero cell (common_or == 0) omits RBG CI and Breslow-Day-Tarone homogeneity test!
     let cmh1_spec = AnalysisSpec::new(

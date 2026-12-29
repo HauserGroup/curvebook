@@ -560,7 +560,7 @@ fn describe_cox_ph(args: CoxDescribeArgs<'_>, res: &ResultSheet, source_ds: Opti
         let any_miss = tab.rows.iter().any(|r| !matches!(r.get(se_col), Some(ResultCell::Number { value, .. }) if value.is_finite()))
             || tab.footnotes.iter().any(|f| {
                 let fl = f.to_ascii_lowercase();
-                fl.contains("did not converge") || fl.contains("separation") || fl.contains("non-estimable")
+                fl.contains("did not converge") || fl.contains("separation") || fl.contains("non-estimable se")
             });
         (any_fin, any_miss)
     } else {
