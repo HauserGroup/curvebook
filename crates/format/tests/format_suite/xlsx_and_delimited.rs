@@ -455,7 +455,8 @@ fn audit_73_quote_aware_csv_round_trip_and_colon_subcolumn_headers() {
     let rt = import_csv_to_datasheet("quote-rt-re", "Quote Round-Trip", &csv_out, TableKind::Column, SubcolumnMode::Single, &opts).unwrap();
     let TableArchetype::Column(ref rt_col) = rt.archetype else { panic!("expected Column") };
     assert_eq!(rt_col.data_sets[0].title, "  Padded Title  ");
-    // RFC-4180 quotes are transport quoting, so whole-field numeric tokens ("007", "1e3") parse as numbers while sentinels/strings remain text.
+    // On explicit numeric archetypes (`Column`), RFC-4180 quotes are transport quoting so whole-field
+    // numeric tokens ("007", "1e3") parse as numbers while sentinels/strings remain text.
     let expected_reimported = vec![
         Cell::text("NA"),
         Cell::text("."),
@@ -474,6 +475,58 @@ fn audit_73_quote_aware_csv_round_trip_and_colon_subcolumn_headers() {
         Cell::excluded_number(3.5),
     ];
     assert_eq!(rt_col.data_sets[0].cells.iter().map(|r| r[0].clone()).collect::<Vec<_>>(), expected_reimported);
+
+    // On untyped `MultipleVariables` CSV columns (F35), leading-zero integer tokens (`"007"`, `"00123"`,
+    // `"+0042"`, `"-0042"`, `"0042*"`) stay verbatim `Text` and infer `Categorical`, whereas `"0"`, `"-0"`,
+    // `"0.5"`, `"0,5"`, and `"0e3"` remain numeric (`Continuous`).
+    let mv_csv = "ID,Signed,Starred,Zeros\n\"007\",+0042,0042*,0\n00123,-0042,0007,-0\n0042,\u{2212}0001,0099,0.5\n,,0000,0e3\n";
+    let mv_res = import_csv_sheets_with_filter(
+        "mv-lz",
+        "MV Leading Zeros",
+        mv_csv,
+        &CsvFilteredImportSpec {
+            target_kind: TableKind::MultipleVariables,
+            subcolumn_mode: SubcolumnMode::Single,
+            opts: &opts,
+            filter: &ImportFilterSpec::default(),
+            split_by_column: None,
+            extract_preamble_info: false,
+        },
+    )
+    .unwrap();
+    let TableArchetype::MultipleVariables(ref mv) = mv_res.sheets[0].archetype else { panic!("expected MultipleVariables") };
+    assert_eq!(mv.variables[0].role, curvebook_doc::VariableRole::Categorical);
+    assert_eq!(
+        mv.variables[0].cells.iter().cloned().collect::<Vec<_>>(),
+        vec![Cell::text("007"), Cell::text("00123"), Cell::text("0042"), Cell::empty()]
+    );
+    assert_eq!(mv.variables[1].role, curvebook_doc::VariableRole::Categorical);
+    assert_eq!(
+        mv.variables[1].cells.iter().cloned().collect::<Vec<_>>(),
+        vec![Cell::text("+0042"), Cell::text("-0042"), Cell::text("\u{2212}0001"), Cell::empty()]
+    );
+    assert_eq!(mv.variables[2].role, curvebook_doc::VariableRole::Categorical);
+    assert_eq!(
+        mv.variables[2].cells.iter().cloned().collect::<Vec<_>>(),
+        vec![Cell::text("0042*"), Cell::text("0007"), Cell::text("0099"), Cell::text("0000")]
+    );
+    assert!(mv_res.warnings.iter().any(|w| w.message.contains("Starred") && w.message.contains("1 trailing-asterisk")));
+    assert_eq!(mv.variables[3].role, curvebook_doc::VariableRole::Continuous);
+    assert_eq!(mv.variables[3].cells.iter().map(|c| c.active_number()).collect::<Vec<_>>(), vec![Some(0.0), Some(-0.0), Some(0.5), Some(0.0)]);
+    let eu_mv = import_csv_to_datasheet(
+        "mv-eu-lz",
+        "EU MV",
+        "Batch;Dec\n007;0,5\n0042;0\n",
+        TableKind::MultipleVariables,
+        SubcolumnMode::Single,
+        &CsvOptions::european_csv(),
+    )
+    .unwrap();
+    let TableArchetype::MultipleVariables(ref eu_mv_t) = eu_mv.archetype else { panic!("expected MultipleVariables") };
+    assert_eq!(eu_mv_t.variables[0].role, curvebook_doc::VariableRole::Categorical);
+    assert_eq!(eu_mv_t.variables[0].cells.iter().cloned().collect::<Vec<_>>(), vec![Cell::text("007"), Cell::text("0042")]);
+    assert_eq!(eu_mv_t.variables[1].role, curvebook_doc::VariableRole::Continuous);
+    assert_eq!(eu_mv_t.variables[1].cells.iter().cloned().collect::<Vec<_>>(), vec![Cell::number(0.5), Cell::number(0.0)]);
 
     let euro_opts = CsvOptions::european_csv();
     let mut euro = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap();

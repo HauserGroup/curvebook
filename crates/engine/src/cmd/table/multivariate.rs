@@ -120,7 +120,9 @@ pub(crate) fn exec_set_variable_role(ctx: &mut Ctx<'_>, p: SetVariableRoleParams
             if matches!(prev_role, VariableRole::Categorical | VariableRole::Label) {
                 let all_non_empty_numeric = var.cells.iter().filter(|c| !c.is_empty()).all(|c| match &c.value {
                     CellValue::Number(_) => true,
-                    CellValue::Text(raw) => parse_numeric_text_cell(raw, dec, thousands).is_some(),
+                    CellValue::Text(raw) => {
+                        !curvebook_doc::is_leading_zero_integer_token(raw, true) && parse_numeric_text_cell(raw, dec, thousands).is_some()
+                    }
                     CellValue::Empty => true,
                 });
                 if all_non_empty_numeric {

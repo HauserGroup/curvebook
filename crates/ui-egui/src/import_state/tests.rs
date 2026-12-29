@@ -1117,3 +1117,134 @@ fn f33_tidy_preview_validates_aux_cols_keeps_col_window_and_applies_row_match_an
     assert_eq!(ds_w.cell(CellCoord::new(1, 0, 0)).and_then(|c| c.value.finite_f64()), Some(3.0));
     assert_eq!(ds_w.cell(CellCoord::new(2, 1, 0)).and_then(|c| c.value.finite_f64()), Some(6.0));
 }
+
+#[test]
+fn f35_mv_reshape_preview_and_commit_handles_append_filters_transpose_and_infer() {
+    use curvebook_doc::{Cell, ColumnEqualsFilter, ImportFilterSpec, PlacementMode, SheetId, VariableRole};
+    use curvebook_format::CsvOptions;
+
+    // 1. `infer_delimited_table_kind` classifies leading-zero IDs as `MultipleVariables`, keeping plain zeros numeric (`Xy`).
+    let csv_opts = CsvOptions { delimiter: ',', header_rows: 1, ..CsvOptions::default() };
+    assert_eq!(
+        preview_infer::infer_delimited_table_kind("SampleID,Value\n00123,12.5\n0007,25.0\n", &csv_opts, &ImportFilterSpec::default(), None),
+        TableKind::MultipleVariables
+    );
+    assert_eq!(
+        preview_infer::infer_delimited_table_kind("X,Y\n0,1.5\n-0,2.5\n0.5,3.5\n", &csv_opts, &ImportFilterSpec::default(), None),
+        TableKind::Xy
+    );
+
+    // Helper: create an existing MV sheet with col 0 locked Continuous and col 1 untyped/inferred.
+    let make_existing_mv_app = || -> (UiApp, SheetId) {
+        let mut app = UiApp::new();
+        let created = app
+            .execute_command("sheet.createData", serde_json::json!({ "sheet_id": "mv-dst", "kind": "multiple_variables", "cols": 2, "rows": 2 }))
+            .expect("create mv");
+        let sid = SheetId::new(created.payload["sheet_id"].as_str().expect("sid"));
+        app.execute_command("table.setVariableRole", serde_json::json!({ "sheet_id": sid.as_str(), "col": 0, "role": "continuous" }))
+            .expect("lock col 0 continuous");
+        (app, sid)
+    };
+
+    // 2. Existing MV + `PlacementMode::AppendColumns` preserves leading-zero IDs in preview and commit.
+    let (mut app_app, sid_app) = make_existing_mv_app();
+    app_app.grid.import = ImportState {
+        origin_kind: ImportOriginKind::Clipboard,
+        delimiter: ',',
+        header_rows: 1,
+        raw_text: String::from("BatchID,Score\n00123,1.5\n0007,2.5\n"),
+        target_existing_sheet: true,
+        target_sheet_id: Some(sid_app.clone()),
+        ..ImportState::default()
+    };
+    app_app.grid.import.placement.mode = PlacementMode::AppendColumns;
+    let prev_app = commit::compute_reshape_preview(&app_app, &app_app.grid.import);
+    assert_eq!(prev_app.rows[0][0], Cell::text("00123"));
+    assert_eq!(prev_app.rows[1][0], Cell::text("0007"));
+    assert_eq!(prev_app.rows[0][1], Cell::number(1.5));
+    commit_import(&mut app_app, ImportCommitMode::Reshape).expect("append columns commit");
+    let TableArchetype::MultipleVariables(mv_app) = &app_app.document().data_sheet(&sid_app).expect("mv").archetype else { panic!("expected MV") };
+    assert_eq!(mv_app.variables[2].role, VariableRole::Categorical);
+    assert_eq!(mv_app.variables[2].cells[0], Cell::text("00123"));
+    assert_eq!(mv_app.variables[2].cells[1], Cell::text("0007"));
+    assert_eq!(mv_app.variables[3].role, VariableRole::Continuous);
+    assert_eq!(mv_app.variables[3].cells[0], Cell::number(1.5));
+
+    // 3. Existing MV + `row_match { drop_column: true }` + `col_window` aligns post-filter columns with target roles:
+    // source cols [Grp, Pad, LockedNum, UntypedID] -> drop Grp -> col_window(1, 2) keeps [LockedNum -> col 0, UntypedID -> col 1].
+    let (mut app_flt, sid_flt) = make_existing_mv_app();
+    app_flt.grid.import = ImportState {
+        origin_kind: ImportOriginKind::Clipboard,
+        delimiter: ',',
+        header_rows: 1,
+        raw_text: String::from("Grp,Pad,LockedNum,UntypedID\nA,999,0007,0007\nB,888,0012,0012\nA,777,0042,0042\n"),
+        target_existing_sheet: true,
+        target_sheet_id: Some(sid_flt.clone()),
+        ..ImportState::default()
+    };
+    app_flt.grid.import.filter.row_match = Some(ColumnEqualsFilter { column: 0, equals: String::from("A"), drop_column: true });
+    app_flt.grid.import.filter.col_window = Some((1, 2));
+    let prev_flt = commit::compute_reshape_preview(&app_flt, &app_flt.grid.import);
+    assert_eq!(prev_flt.rows.len(), 2);
+    assert_eq!(prev_flt.rows[0], vec![Cell::number(7.0), Cell::text("0007")]);
+    assert_eq!(prev_flt.rows[1], vec![Cell::number(42.0), Cell::text("0042")]);
+    commit_import(&mut app_flt, ImportCommitMode::Reshape).expect("filtered commit");
+    let TableArchetype::MultipleVariables(mv_flt) = &app_flt.document().data_sheet(&sid_flt).expect("mv").archetype else { panic!("expected MV") };
+    assert_eq!(mv_flt.variables[0].role, VariableRole::Continuous);
+    assert_eq!(mv_flt.variables[0].cells[0], Cell::number(7.0));
+    assert_eq!(mv_flt.variables[1].role, VariableRole::Categorical);
+    assert_eq!(mv_flt.variables[1].cells[0], Cell::text("0007"));
+    assert_eq!(mv_flt.variables[1].cells[1], Cell::text("0042"));
+
+    // 4. New MV + `placement.transpose == true` preserves leading-zero row as Categorical without stringifying numeric row.
+    let mut app_new_tr = UiApp::new();
+    app_new_tr.grid.import = ImportState {
+        origin_kind: ImportOriginKind::Clipboard,
+        delimiter: ',',
+        header_rows: 0,
+        has_row_titles: true,
+        raw_text: String::from("ID,00123,0007\nVal,12.5,25.0\n"),
+        target_existing_sheet: false,
+        ..ImportState::default()
+    };
+    app_new_tr.grid.import.placement.transpose = true;
+    app_new_tr.grid.import_reshape.target_kind = TableKind::MultipleVariables;
+    let prev_new_tr = commit::compute_reshape_preview(&app_new_tr, &app_new_tr.grid.import);
+    assert_eq!(prev_new_tr.headers, vec!["ID", "Val"]);
+    assert_eq!(prev_new_tr.rows[0], vec![Cell::text("00123"), Cell::number(12.5)]);
+    assert_eq!(prev_new_tr.rows[1], vec![Cell::text("0007"), Cell::number(25.0)]);
+    let payload_tr = commit_import(&mut app_new_tr, ImportCommitMode::Reshape).expect("new transposed mv commit");
+    let sid_tr = SheetId::new(payload_tr["sheet_id"].as_str().expect("sid"));
+    let TableArchetype::MultipleVariables(mv_new_tr) = &app_new_tr.document().data_sheet(&sid_tr).expect("mv").archetype else {
+        panic!("expected MV")
+    };
+    assert_eq!(mv_new_tr.variables[0].role, VariableRole::Categorical);
+    assert_eq!(mv_new_tr.variables[0].cells[0], Cell::text("00123"));
+    assert_eq!(mv_new_tr.variables[1].role, VariableRole::Continuous);
+    assert_eq!(mv_new_tr.variables[1].cells[0], Cell::number(12.5));
+
+    // 5. Existing MV + `placement.transpose == true`: row 0 -> col 0 (locked Continuous -> numeric), row 1 -> col 1 (untyped -> Text).
+    let (mut app_ex_tr, sid_ex_tr) = make_existing_mv_app();
+    app_ex_tr.grid.import = ImportState {
+        origin_kind: ImportOriginKind::Clipboard,
+        delimiter: ',',
+        header_rows: 0,
+        raw_text: String::from("0007,0042\n00123,0099\n"),
+        target_existing_sheet: true,
+        target_sheet_id: Some(sid_ex_tr.clone()),
+        ..ImportState::default()
+    };
+    app_ex_tr.grid.import.placement.transpose = true;
+    let prev_ex_tr = commit::compute_reshape_preview(&app_ex_tr, &app_ex_tr.grid.import);
+    assert_eq!(prev_ex_tr.rows[0], vec![Cell::number(7.0), Cell::text("00123")]);
+    assert_eq!(prev_ex_tr.rows[1], vec![Cell::number(42.0), Cell::text("0099")]);
+    commit_import(&mut app_ex_tr, ImportCommitMode::Reshape).expect("existing transposed mv commit");
+    let TableArchetype::MultipleVariables(mv_ex_tr) = &app_ex_tr.document().data_sheet(&sid_ex_tr).expect("mv").archetype else {
+        panic!("expected MV")
+    };
+    assert_eq!(mv_ex_tr.variables[0].role, VariableRole::Continuous);
+    assert_eq!(mv_ex_tr.variables[0].cells[0], Cell::number(7.0));
+    assert_eq!(mv_ex_tr.variables[1].role, VariableRole::Categorical);
+    assert_eq!(mv_ex_tr.variables[1].cells[0], Cell::text("00123"));
+    assert_eq!(mv_ex_tr.variables[1].cells[1], Cell::text("0099"));
+}

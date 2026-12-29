@@ -38,7 +38,12 @@ pub(super) fn extract_complete_workbook_source(bytes: &[u8], source: &LinkSource
 
 /// Borrow an extracted grid as an import-pipeline payload.
 pub(crate) fn workbook_payload(grid: &XlsxExtractedGrid) -> ImportSourcePayload<'_> {
-    ImportSourcePayload::WorkbookGrid { rows: &grid.rows, row_titles: &grid.row_titles, has_header_row: grid.has_header_row }
+    ImportSourcePayload::WorkbookGrid {
+        rows: &grid.rows,
+        leading_zero_rows: &grid.leading_zero_rows,
+        row_titles: &grid.row_titles,
+        has_header_row: grid.has_header_row,
+    }
 }
 
 /// Import warnings of an extracted grid as user-facing text.

@@ -20,6 +20,8 @@ use super::{ImportOriginKind, SpreadsheetFileKind, SpreadsheetImportDestination,
 pub(crate) use extract::{extract_datasheet_grid, extract_resultsheet_grid};
 pub use paste::commit_import_paste_dialog;
 pub(crate) use paste::serialize_delimited_rows;
+#[cfg(test)]
+pub(super) use preview::compute_reshape_preview;
 
 pub(super) fn import_source_label(state: &super::ImportState) -> String {
     if !state.file_name.trim().is_empty() {

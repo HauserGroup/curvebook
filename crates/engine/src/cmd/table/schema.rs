@@ -203,7 +203,12 @@ pub(super) fn parse_cell_value_with_mode_and_thousands(
         }
         Value::String(s) => match mode {
             CellParseMode::Numeric => Ok(Cell::parse_import_token_with_thousands(s, dec, eff_thousands, parse_asterisk)),
-            CellParseMode::InferredText if let Some(num) = parse_import_number(s, dec, eff_thousands) => Ok(Cell::number(num)),
+            CellParseMode::InferredText
+                if !curvebook_doc::is_leading_zero_integer_token(s, false)
+                    && let Some(num) = parse_import_number(s, dec, eff_thousands) =>
+            {
+                Ok(Cell::number(num))
+            }
             CellParseMode::LiteralText | CellParseMode::InferredText => Ok(Cell::parse_inline_text_literal(s)),
         },
         Value::Object(_) => {

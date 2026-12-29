@@ -366,9 +366,9 @@ fn cb_1284_raw_fields_retention_drop_and_move_semantics() {
 
     // Stage 1 skips raw_fields when retain_raw = false.
     let payload = ImportSourcePayload::DelimitedText { text: "01,10\n02,20\n", delimiter: ',', decimal_separator: '.' };
-    let no_raw = extract_stage1(&LinkSource::Clipboard, &Ifs::default(), payload.clone(), false, None).unwrap();
+    let no_raw = extract_stage1(&LinkSource::Clipboard, &Ifs::default(), payload.clone(), false, false, None).unwrap();
     assert!(no_raw.raw_fields.is_empty());
-    let with_raw = extract_stage1(&LinkSource::Clipboard, &Ifs::default(), payload, true, None).unwrap();
+    let with_raw = extract_stage1(&LinkSource::Clipboard, &Ifs::default(), payload, true, false, None).unwrap();
     assert_eq!(with_raw.raw_fields.len(), 2);
 
     // Stage 2 drops raw_fields immediately after row_match when needs_literal_reparse = false.
@@ -388,8 +388,17 @@ fn cb_1284_raw_fields_retention_drop_and_move_semantics() {
         decimal_separator: '.',
         unstack_level_order: None,
     };
-    let s2_no_reparse =
-        apply_stage2_filter(with_raw.grid.clone(), with_raw.raw_fields.clone(), &mut header_row, &mut row_headers, &ctx_no_reparse).unwrap();
+    let mut stage2_warnings = Vec::new();
+    let s2_no_reparse = apply_stage2_filter(
+        with_raw.grid.clone(),
+        with_raw.raw_fields.clone(),
+        Vec::new(),
+        &mut header_row,
+        &mut row_headers,
+        &mut stage2_warnings,
+        &ctx_no_reparse,
+    )
+    .unwrap();
     assert_eq!(s2_no_reparse, vec![vec![Cell::number(10.0)]]);
 
     // Stage 2 reparses LiteralText columns early (both normal and transposed) before returning grid.
@@ -407,7 +416,9 @@ fn cb_1284_raw_fields_retention_drop_and_move_semantics() {
         decimal_separator: '.',
         unstack_level_order: None,
     };
-    let s2_reparse = apply_stage2_filter(with_raw.grid, with_raw.raw_fields, &mut header_row, &mut row_headers, &ctx_reparse).unwrap();
+    let s2_reparse =
+        apply_stage2_filter(with_raw.grid, with_raw.raw_fields, Vec::new(), &mut header_row, &mut row_headers, &mut stage2_warnings, &ctx_reparse)
+            .unwrap();
     assert_eq!(s2_reparse[0][0], Cell::text("01"));
 }
 
@@ -733,7 +744,7 @@ fn xlsx_row_match_with_row_titles_drops_only_matched_column() {
         filter: Ifs { row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("BatchA"), drop_column: true }), ..Default::default() },
         placement: Ips { propagate_title_header: true, ..Default::default() },
     };
-    let payload = ImportSourcePayload::WorkbookGrid { rows: &rows, row_titles: &row_titles, has_header_row: true };
+    let payload = ImportSourcePayload::WorkbookGrid { rows: &rows, leading_zero_rows: &[], row_titles: &row_titles, has_header_row: true };
     apply_import_link_pipeline(&mut dst_drop0, &spec_drop0, payload.clone(), &ImportPipelineOptions::default(), None).unwrap();
     let col0 = th::as_col(&dst_drop0);
     assert_eq!(col0.data_sets.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(), vec!["Treated"]);
@@ -774,7 +785,7 @@ fn xlsx_row_match_with_row_titles_drops_only_matched_column() {
         filter: Ifs { row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("10"), drop_column: false }), ..Default::default() },
         placement: Ips { propagate_title_header: true, ..Default::default() },
     };
-    let empty_titles_payload = ImportSourcePayload::WorkbookGrid { rows: &rows, row_titles: &[], has_header_row: true };
+    let empty_titles_payload = ImportSourcePayload::WorkbookGrid { rows: &rows, leading_zero_rows: &[], row_titles: &[], has_header_row: true };
     apply_import_link_pipeline(&mut dst_empty_titles, &spec_empty_titles, empty_titles_payload, &ImportPipelineOptions::default(), None).unwrap();
     let col_et = th::as_col(&dst_empty_titles);
     assert_eq!(col_et.data_sets.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(), vec!["Control", "Treated"]);
@@ -788,7 +799,7 @@ fn xlsx_row_match_with_row_titles_drops_only_matched_column() {
         filter: Ifs { row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("10"), drop_column: true }), ..Default::default() },
         placement: Ips { propagate_title_header: true, ..Default::default() },
     };
-    let no_titles_payload = ImportSourcePayload::WorkbookGrid { rows: &rows, row_titles: &[], has_header_row: true };
+    let no_titles_payload = ImportSourcePayload::WorkbookGrid { rows: &rows, leading_zero_rows: &[], row_titles: &[], has_header_row: true };
     apply_import_link_pipeline(&mut dst_no_titles, &spec_no_titles, no_titles_payload, &ImportPipelineOptions::default(), None).unwrap();
     let col_nt = th::as_col(&dst_no_titles);
     assert_eq!(col_nt.data_sets.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(), vec!["Treated"]);
@@ -823,7 +834,7 @@ fn xlsx_import_layout_preserves_domain_colons_and_strips_known_subcolumn_suffixe
     apply_import_link_pipeline(
         &mut grp_dil,
         &spec,
-        ImportSourcePayload::WorkbookGrid { rows: &rows_dil, row_titles: &[], has_header_row: true },
+        ImportSourcePayload::WorkbookGrid { rows: &rows_dil, leading_zero_rows: &[], row_titles: &[], has_header_row: true },
         &ImportPipelineOptions::default(),
         None,
     )
@@ -841,11 +852,141 @@ fn xlsx_import_layout_preserves_domain_colons_and_strips_known_subcolumn_suffixe
     apply_import_link_pipeline(
         &mut grp_suf,
         &spec,
-        ImportSourcePayload::WorkbookGrid { rows: &rows_suf, row_titles: &[], has_header_row: true },
+        ImportSourcePayload::WorkbookGrid { rows: &rows_suf, leading_zero_rows: &[], row_titles: &[], has_header_row: true },
         &ImportPipelineOptions::default(),
         None,
     )
     .unwrap();
     let TableArchetype::Grouped(gs) = &grp_suf.archetype else { panic!("expected Grouped") };
     assert_eq!(gs.data_sets.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(), vec!["Control", "Dose"]);
+}
+
+#[test]
+fn mv_pipeline_preserves_leading_zero_ids_on_untyped_columns_and_respects_locked_continuous() {
+    use curvebook_doc::{MultipleVariablesTable, VariableRole, XlsxLinkTarget};
+
+    let make_mv = |id: &str| DataSheet::new(id, "MV", TableArchetype::MultipleVariables(MultipleVariablesTable::new(2, 1).unwrap())).unwrap();
+
+    // 1. Untyped MV sheet (col 0 inferred, col 1 locked Continuous, col 2 newly grown):
+    let mut dst = make_mv("mv-lz");
+    if let TableArchetype::MultipleVariables(mv) = &mut dst.archetype {
+        mv.variables[1].lock_role(VariableRole::Continuous);
+    }
+    let spec = clip(Ifs::default(), Ips { propagate_title_header: true, ..Default::default() });
+    let csv = "UntypedID,LockedNum,NewZeros,NewID\n00123,00123,0,0007\n0042*,0007,-0,0042\n-0009,0042,0.5,0099\n";
+    let rep = apply_import_link_pipeline(
+        &mut dst,
+        &spec,
+        ImportSourcePayload::DelimitedText { text: csv, delimiter: ',', decimal_separator: '.' },
+        &ImportPipelineOptions::default(),
+        None,
+    )
+    .unwrap();
+    assert!(rep.warnings.iter().any(|w| w.contains("UntypedID") && w.contains("1 trailing-asterisk")));
+    let TableArchetype::MultipleVariables(mv) = &dst.archetype else { panic!("expected MV") };
+    assert_eq!((mv.variables[0].role, mv.variables[0].role_inferred), (VariableRole::Categorical, true));
+    assert_eq!(mv.variables[0].cells.iter().cloned().collect::<Vec<_>>(), vec![Cell::text("00123"), Cell::text("0042*"), Cell::text("-0009")]);
+    assert_eq!((mv.variables[1].role, mv.variables[1].role_inferred), (VariableRole::Continuous, false));
+    assert_eq!(mv.variables[1].cells.iter().cloned().collect::<Vec<_>>(), vec![Cell::number(123.0), Cell::number(7.0), Cell::number(42.0)]);
+    assert_eq!(mv.variables[2].role, VariableRole::Continuous);
+    assert_eq!(mv.variables[2].cells.iter().map(|c| c.active_number()).collect::<Vec<_>>(), vec![Some(0.0), Some(-0.0), Some(0.5)]);
+    assert_eq!(mv.variables[3].role, VariableRole::Categorical);
+    assert_eq!(mv.variables[3].cells.iter().cloned().collect::<Vec<_>>(), vec![Cell::text("0007"), Cell::text("0042"), Cell::text("0099")]);
+
+    // 2. WorkbookGrid refresh applies `leading_zero_rows` only to untyped/categorical MV columns.
+    let mut wb_dst = make_mv("mv-wb");
+    if let TableArchetype::MultipleVariables(mv) = &mut wb_dst.archetype {
+        mv.variables[1].lock_role(VariableRole::Continuous);
+    }
+    let wb_spec = ImportLinkSpec {
+        source: LinkSource::ExternalXlsx {
+            path: String::from("ids.xlsx"),
+            relative_path: None,
+            target: XlsxLinkTarget::WorksheetRange { sheet_name: String::from("Sheet1"), cell_range: None },
+            skip_rows: 0,
+            header_rows: 1,
+            has_row_titles: false,
+            fill_merged_cells: false,
+        },
+        filter: Ifs::default(),
+        placement: Ips { propagate_title_header: true, ..Default::default() },
+    };
+    let rows = vec![vec![Cell::text("ID"), Cell::text("Locked")], vec![Cell::number(123.0), Cell::number(7.0)]];
+    let lz_rows = vec![Vec::new(), vec![Some(String::from("00123")), Some(String::from("0007"))]];
+    apply_import_link_pipeline(
+        &mut wb_dst,
+        &wb_spec,
+        ImportSourcePayload::WorkbookGrid { rows: &rows, leading_zero_rows: &lz_rows, row_titles: &[], has_header_row: true },
+        &ImportPipelineOptions::default(),
+        None,
+    )
+    .unwrap();
+    let TableArchetype::MultipleVariables(wb_mv) = &wb_dst.archetype else { panic!("expected MV") };
+    assert_eq!(wb_mv.variables[0].role, VariableRole::Categorical);
+    assert_eq!(wb_mv.variables[0].cells[0], Cell::text("00123"));
+    assert_eq!(wb_mv.variables[1].role, VariableRole::Continuous);
+    assert_eq!(wb_mv.variables[1].cells[0], Cell::number(7.0));
+}
+
+#[test]
+fn xlsx_workbook_grid_preserves_leading_zero_promoted_row_titles_and_transposed_headers() {
+    use curvebook_doc::{ColumnEqualsFilter, XlsxLinkTarget};
+
+    let xlsx_src = |has_row_titles: bool| LinkSource::ExternalXlsx {
+        path: String::from("ids.xlsx"),
+        relative_path: None,
+        target: XlsxLinkTarget::WorksheetRange { sheet_name: String::from("Sheet1"), cell_range: None },
+        skip_rows: 0,
+        header_rows: 1,
+        has_row_titles,
+        fill_merged_cells: false,
+    };
+
+    // Minor #2: `has_row_titles: true` + `row_match { column: 0, drop_column: true }` promotes col 1 to row titles
+    // and must preserve leading-zero strings from `leading_zero_rows` instead of numeric `"42"`.
+    let mut dst_rt = col_dst("xlsx-lz-row-title", 1, 1);
+    let spec_rt = ImportLinkSpec {
+        source: xlsx_src(true),
+        filter: Ifs { row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("Keep"), drop_column: true }), ..Default::default() },
+        placement: Ips { propagate_title_header: true, ..Default::default() },
+    };
+    let rows_rt =
+        vec![vec![Cell::text("ID"), Cell::text("Val")], vec![Cell::number(42.0), Cell::number(1.5)], vec![Cell::number(99.0), Cell::number(2.5)]];
+    let lz_rt = vec![Vec::new(), vec![Some(String::from("0042")), None], vec![Some(String::from("0099")), None]];
+    let rt_titles = vec![String::from("Keep"), String::from("Skip")];
+    apply_import_link_pipeline(
+        &mut dst_rt,
+        &spec_rt,
+        ImportSourcePayload::WorkbookGrid { rows: &rows_rt, leading_zero_rows: &lz_rt, row_titles: &rt_titles, has_header_row: true },
+        &ImportPipelineOptions::default(),
+        None,
+    )
+    .unwrap();
+    let col_rt = th::as_col(&dst_rt);
+    assert_eq!(col_rt.row_titles, vec![String::from("0042")]);
+    assert_eq!(col_rt.data_sets[0].title, "Val");
+    assert_eq!(dst_rt.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::number(1.5));
+
+    // Minor #3: transposed `WorkbookGrid` with `propagate_title_header: true` preserves col-0 leading-zero series titles.
+    let mut dst_tr = col_dst("xlsx-lz-transpose", 2, 2);
+    let spec_tr = ImportLinkSpec {
+        source: xlsx_src(false),
+        filter: Ifs::default(),
+        placement: Ips { propagate_title_header: true, transpose: true, ..Default::default() },
+    };
+    let rows_tr =
+        vec![vec![Cell::number(123.0), Cell::number(10.0), Cell::number(20.0)], vec![Cell::number(7.0), Cell::number(30.0), Cell::number(40.0)]];
+    let lz_tr = vec![vec![Some(String::from("00123")), None, None], vec![Some(String::from("0007")), None, None]];
+    apply_import_link_pipeline(
+        &mut dst_tr,
+        &spec_tr,
+        ImportSourcePayload::WorkbookGrid { rows: &rows_tr, leading_zero_rows: &lz_tr, row_titles: &[], has_header_row: true },
+        &ImportPipelineOptions::default(),
+        None,
+    )
+    .unwrap();
+    let col_tr = th::as_col(&dst_tr);
+    assert_eq!(col_tr.data_sets.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(), vec!["00123", "0007"]);
+    assert_eq!(dst_tr.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::number(10.0));
+    assert_eq!(dst_tr.cell(Cc::new(1, 1, 0)).unwrap(), &Cell::number(40.0));
 }

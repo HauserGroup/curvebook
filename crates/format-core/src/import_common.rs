@@ -413,6 +413,12 @@ pub trait TabularGridSource {
     fn format_header_title(&self, col: usize, strip_subcol_suffix: bool) -> Result<Option<String>, FormatError>;
     fn format_title_text(&self, raw: &str) -> Result<String, FormatError>;
     fn cell_at(&self, row: usize, col: usize) -> Option<Cell>;
+    /// Whether `(row, col)` originates from a multi-digit leading-zero integer token
+    /// (e.g. `"00123"`, `"0007"`, `"0042"`, `"+0042"`, `"-0042"`, `"0042*"`) that should be
+    /// preserved as text on untyped `MultipleVariables` columns rather than coerced to a number.
+    fn has_leading_zero_integer_token(&self, _row: usize, _col: usize) -> bool {
+        false
+    }
     /// Whether this source retains raw delimited fields that can be re-parsed non-destructively
     /// under [`curvebook_doc::CellParseMode::LiteralText`] once a column is recognized as text/categorical.
     fn supports_literal_text_reparse(&self) -> bool {
@@ -625,7 +631,11 @@ pub fn assemble_tabular_datasheet<S: TabularGridSource>(
                 if let Some(h) = src.format_header_title(c, false)? {
                     var.title = h;
                 }
+                let mut has_leading_zero_id = false;
                 for r in 0..row_count {
+                    if src.has_leading_zero_integer_token(r, c) {
+                        has_leading_zero_id = true;
+                    }
                     if let Some(cell) = src.cell_at(r, c)
                         && let Some(slot) = var.cells.get_mut(r)
                     {
@@ -633,6 +643,9 @@ pub fn assemble_tabular_datasheet<S: TabularGridSource>(
                     }
                 }
                 var.refresh_inferred_role();
+                if has_leading_zero_id && var.role_inferred && var.role == VariableRole::Continuous {
+                    var.role = VariableRole::Categorical;
+                }
                 if src.supports_literal_text_reparse() && matches!(var.role, VariableRole::Categorical | VariableRole::Label) {
                     let mut dropped_asterisk_exclusions = 0_usize;
                     for r in 0..row_count {

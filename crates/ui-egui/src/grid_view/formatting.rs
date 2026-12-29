@@ -598,7 +598,9 @@ pub(crate) fn parse_grid_scalar_value_with_mode(final_text: &str, preset: &Local
     }
     let normalized = normalize_custom_minus(trimmed, &preset.minus_sign);
     let cell = Cell::parse_import_token_with_thousands(&normalized, preset.decimal_separator, preset.thousands_separator, true);
-    if mode == curvebook_doc::CellParseMode::InferredText && (cell.excluded || !matches!(cell.value, CellValue::Number(_))) {
+    if mode == curvebook_doc::CellParseMode::InferredText
+        && (cell.excluded || !matches!(cell.value, CellValue::Number(_)) || curvebook_doc::is_leading_zero_integer_token(&normalized, false))
+    {
         return Value::String(final_text.to_owned());
     }
     match cell.value {

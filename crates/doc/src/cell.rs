@@ -200,13 +200,20 @@ impl Cell {
                 let trimmed = raw.trim();
                 if trimmed.is_empty() { Self::empty() } else { Self::text(trimmed) }
             }
-            CellParseMode::InferredText => parse_import_number(raw, decimal_separator, thousands_separator).map_or_else(
-                || {
+            CellParseMode::InferredText => {
+                if is_leading_zero_integer_token(raw, false) {
                     let trimmed = raw.trim();
                     if trimmed.is_empty() { Self::empty() } else { Self::text(trimmed) }
-                },
-                Self::number,
-            ),
+                } else {
+                    parse_import_number(raw, decimal_separator, thousands_separator).map_or_else(
+                        || {
+                            let trimmed = raw.trim();
+                            if trimmed.is_empty() { Self::empty() } else { Self::text(trimmed) }
+                        },
+                        Self::number,
+                    )
+                }
+            }
         }
     }
 
@@ -245,6 +252,27 @@ impl Cell {
 
         Self { value: CellValue::Text(if starred { core.to_owned() } else { trimmed.to_owned() }), excluded: starred }
     }
+}
+
+/// Return `true` when `raw` is a multi-digit leading-zero integer token matching
+/// `^[+-−]?0[0-9]+$` (optionally wrapped in leading/trailing `*` exclusion markers when
+/// `strip_asterisk` is `true`, e.g. `"00123"`, `"0007"`, `"0042"`, `"+0042"`, `"-0042"`,
+/// `"\u{2212}0042"`, `"0042*"`).
+///
+/// Returns `false` for single zero (`"0"`, `"-0"`, `"+0"`), decimals (`"0.5"`, `"0,5"`,
+/// `"0.0"`), scientific notation (`"0e3"`), and ordinary integers (`"42"`).
+#[must_use]
+pub fn is_leading_zero_integer_token(raw: &str, strip_asterisk: bool) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let core = if strip_asterisk { strip_asterisk_exclusion(trimmed).0 } else { trimmed };
+    let Some((_, body)) = split_numeric_sign(core) else {
+        return false;
+    };
+    let bytes = body.as_bytes();
+    bytes.len() >= 2 && bytes.first() == Some(&b'0') && bytes.iter().all(u8::is_ascii_digit)
 }
 
 /// Strip a single optional leading and/or trailing `*` exclusion marker from a trimmed token.
@@ -1078,5 +1106,24 @@ mod parse_import_number_tests {
         assert_eq!(amb.decimal_separator, ',');
         assert_eq!(amb.thousands_separator, Some('.'));
         assert!(!amb.overrode_comma_decimal_to_dot);
+    }
+
+    #[test]
+    fn leading_zero_integer_token_classification_matches_id_contract() {
+        use super::is_leading_zero_integer_token;
+
+        for yes in ["00123", "0007", "0042", "00", "000", "+0042", "-0042", "\u{2212}0042", "  00123  "] {
+            assert!(is_leading_zero_integer_token(yes, false), "expected true for {yes:?}");
+            assert!(is_leading_zero_integer_token(yes, true), "expected true (strip_asterisk) for {yes:?}");
+        }
+        for starred in ["0042*", "*0042", "*0042*", "+0042*", "-0042*"] {
+            assert!(is_leading_zero_integer_token(starred, true), "expected true (strip_asterisk) for {starred:?}");
+            assert!(!is_leading_zero_integer_token(starred, false), "expected false (!strip_asterisk) for {starred:?}");
+        }
+        for no in ["", "   ", "0", "-0", "+0", "\u{2212}0", "0*", "-0*", "0.5", "0,5", "0.0", "0,0", "0e3", "0E-3", "00.5", "00e3", "7", "42", "123"]
+        {
+            assert!(!is_leading_zero_integer_token(no, false), "expected false for {no:?}");
+            assert!(!is_leading_zero_integer_token(no, true), "expected false (strip_asterisk) for {no:?}");
+        }
     }
 }

@@ -314,6 +314,7 @@ pub(super) fn expand_merged_cells_with_sparse_limit(
             CellValue::Empty | CellValue::Number(_) => 0,
         };
         let anchor_date_kind = anchor_date_kinds.get(&(m.r1, m.c1)).copied();
+        let anchor_leading_zero = ws.leading_zero_raw.get(&(m.r1, m.c1)).cloned();
         for r in r_start..=r_end {
             for c in c_start..=c_end {
                 if (r, c) == (m.r1, m.c1) || ws.cells.contains_key(&(r, c)) {
@@ -325,6 +326,10 @@ pub(super) fn expand_merged_cells_with_sparse_limit(
                 let is_new = ws.insert_sparse_cell((r, c), anchor.clone(), max_sparse_bytes)?;
                 if is_new && let Some(dk) = anchor_date_kind {
                     ws.date_time_cells.push((r, c, dk));
+                }
+                if is_new && let Some(ref lz) = anchor_leading_zero {
+                    reserve_text_bytes(cumulative_text_bytes, lz.len(), "expanded merged cells")?;
+                    ws.leading_zero_raw.insert((r, c), lz.clone());
                 }
             }
         }

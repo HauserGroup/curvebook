@@ -1107,3 +1107,90 @@ fn superscript_and_subscript_digits_stay_text_instead_of_joining_the_number() {
         ]
     );
 }
+
+#[test]
+fn xlsx_untyped_mv_preserves_leading_zero_ids_and_keeps_zeros_numeric() {
+    let styles = r#"<?xml version="1.0" encoding="UTF-8"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <numFmts count="2">
+    <numFmt numFmtId="164" formatCode="00000"/>
+    <numFmt numFmtId="165" formatCode="0"/>
+  </numFmts>
+  <cellXfs count="3">
+    <xf numFmtId="0"/>
+    <xf numFmtId="164" applyNumberFormat="1"/>
+    <xf numFmtId="165" applyNumberFormat="1"/>
+  </cellXfs>
+</styleSheet>"#;
+    let sheet = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>RawID</t></is></c>
+      <c r="B1" t="inlineStr"><is><t>PaddedID</t></is></c>
+      <c r="C1" t="inlineStr"><is><t>StrID</t></is></c>
+      <c r="D1" t="inlineStr"><is><t>Zeros</t></is></c>
+    </row>
+    <row r="2">
+      <c r="A2"><v>00123</v></c>
+      <c r="B2" s="1"><v>7</v></c>
+      <c r="C2" t="inlineStr"><is><t>0042</t></is></c>
+      <c r="D2" s="2"><v>0</v></c>
+    </row>
+    <row r="3">
+      <c r="A3"><v>-0007</v></c>
+      <c r="B3" s="1"><v>42</v></c>
+      <c r="C3" t="inlineStr"><is><t>0042*</t></is></c>
+      <c r="D3"><v>0.5</v></c>
+    </row>
+    <row r="4">
+      <c r="A4"><v>+0042</v></c>
+      <c r="B4" s="1"><v>0</v></c>
+      <c r="C4" t="inlineStr"><is><t>00123</t></is></c>
+      <c r="D4"><v>0e3</v></c>
+    </row>
+  </sheetData>
+</worksheet>"#;
+    let rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#;
+    let wb = r#"<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
+    let wb_rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#;
+    let bytes = build_zip_str_entries(&[
+        ("_rels/.rels", rels),
+        ("xl/workbook.xml", wb),
+        ("xl/_rels/workbook.xml.rels", wb_rels),
+        ("xl/styles.xml", styles),
+        ("xl/worksheets/sheet1.xml", sheet),
+    ]);
+
+    // 1. Auto-inferred archetype detects leading-zero IDs -> MultipleVariables with Categorical ID cols and Continuous Zeros.
+    let auto_rep = import_xlsx_bytes(&bytes).unwrap();
+    let TableArchetype::MultipleVariables(mv) = &auto_rep.document.data_sheets[0].archetype else {
+        panic!("expected MultipleVariables, got {:?}", auto_rep.document.data_sheets[0].archetype.kind());
+    };
+    assert_eq!(mv.variables[0].role, curvebook_doc::VariableRole::Categorical);
+    assert_eq!(mv.variables[0].cells.iter().cloned().collect::<Vec<_>>(), vec![Cell::text("00123"), Cell::text("-0007"), Cell::text("+0042")]);
+    assert_eq!(mv.variables[1].role, curvebook_doc::VariableRole::Categorical);
+    assert_eq!(mv.variables[1].cells.iter().cloned().collect::<Vec<_>>(), vec![Cell::text("00007"), Cell::text("00042"), Cell::text("00000")]);
+    assert_eq!(mv.variables[2].role, curvebook_doc::VariableRole::Categorical);
+    assert_eq!(mv.variables[2].cells.iter().cloned().collect::<Vec<_>>(), vec![Cell::text("0042"), Cell::text("0042*"), Cell::text("00123")]);
+    assert_eq!(mv.variables[3].role, curvebook_doc::VariableRole::Continuous);
+    assert_eq!(mv.variables[3].cells.iter().cloned().collect::<Vec<_>>(), vec![Cell::number(0.0), Cell::number(0.5), Cell::number(0.0)]);
+
+    // 2. Explicit numeric archetype (`Column`) still keeps numeric XML values as Number.
+    let col_rep = import_xlsx_bytes_with_options(&bytes, &XlsxImportOptions { table_kind: Some(TableKind::Column), ..Default::default() }).unwrap();
+    let TableArchetype::Column(col) = &col_rep.document.data_sheets[0].archetype else { panic!("expected Column") };
+    assert_eq!(col.data_sets[0].cell(0, 0), Some(&Cell::number(123.0)));
+    assert_eq!(col.data_sets[1].cell(0, 0), Some(&Cell::number(7.0)));
+
+    // 3. `extract_xlsx_typed_grid` carries `leading_zero_rows` aligned with `rows` for live-link parity.
+    let grid = curvebook_format_xlsx::extract_xlsx_typed_grid(
+        &bytes,
+        &curvebook_doc::XlsxLinkTarget::WorksheetRange { sheet_name: String::from("Data"), cell_range: None },
+        &curvebook_format_xlsx::XlsxExtractOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(grid.leading_zero_rows.len(), grid.rows.len());
+    assert_eq!(grid.leading_zero_rows[1][0].as_deref(), Some("00123"));
+    assert_eq!(grid.leading_zero_rows[1][1].as_deref(), Some("00007"));
+    assert_eq!(grid.leading_zero_rows[1][3].as_deref(), None);
+}

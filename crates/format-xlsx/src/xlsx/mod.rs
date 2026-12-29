@@ -402,6 +402,9 @@ pub(super) struct ParsedWorksheet {
     /// Numbers with superscript or subscript digits, kept as marked-up text.
     scripted_number_cells: BoundedDiagnosticCounter<1>,
     date_time_cells: Vec<(usize, usize, XlsxDateFormatKind)>,
+    /// Preserved leading-zero integer text for numeric XML cells (`<v>00123</v>`) or zero-padded
+    /// custom integer styles (`formatCode="00000"`), consumed on untyped `MultipleVariables` columns.
+    pub(super) leading_zero_raw: HashMap<(usize, usize), String>,
     hidden_data_rows: BTreeSet<usize>,
 }
 

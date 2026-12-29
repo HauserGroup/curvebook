@@ -343,7 +343,7 @@ fn sparse_map_budget_rejects_before_exceeding_cap_and_allows_boundary_overwrites
     assert_eq!(ws.sparse_map_bytes, max_bytes);
 
     // End-to-end XML parse with exact boundary + duplicate overwrites (including date-styled duplicates).
-    let styles = XlsxStyles { xf_date_kinds: vec![None, Some(XlsxDateFormatKind::DateOrDateTime)] };
+    let styles = XlsxStyles { xf_date_kinds: vec![None, Some(XlsxDateFormatKind::DateOrDateTime)], ..XlsxStyles::default() };
     let mut xml_ok = String::from(r#"<?xml version="1.0"?><worksheet><sheetData>"#);
     for r in 1..=cap {
         xml_ok.push_str(&format!(r#"<row r="{r}"><c r="A{r}" s="1"><v>{r}</v></c></row>"#));
@@ -760,4 +760,111 @@ fn xlsx_skip_rows_header_merges_do_not_warn_and_dollar_refs_and_custom_numfmt_ov
         "explicit numeric override for numFmtId 14 must not be classified as date: {:?}",
         report.warnings
     );
+}
+
+#[test]
+fn xlsx_zero_pad_multi_section_format_classification_and_formatting() {
+    use super::styles::{ZeroPadSpec, classify_zero_pad_format, format_zero_padded_integer};
+    use curvebook_doc::{Cell, VariableRole};
+    use curvebook_format_core::test_support::build_zip_str_entries;
+
+    // 1-section pure zero-pad applies to positive, negative (prefixed `-`), and zero.
+    let s1 = classify_zero_pad_format("0000").expect("0000");
+    assert_eq!(s1, ZeroPadSpec { pos: Some(4), neg: Some(4), zero: Some(4) });
+    assert_eq!(format_zero_padded_integer(7.0, s1).as_deref(), Some("0007"));
+    assert_eq!(format_zero_padded_integer(-7.0, s1).as_deref(), Some("-0007"));
+    assert_eq!(format_zero_padded_integer(0.0, s1).as_deref(), Some("0000"));
+    assert_eq!(format_zero_padded_integer(12345.0, s1), None);
+    assert_eq!(format_zero_padded_integer(0.5, s1), None);
+
+    // 2-section formats: section 1 controls positive & zero; section 2 controls negative ONLY if `-00..`.
+    let pos_only_dec = classify_zero_pad_format("0000;0.00").expect("0000;0.00");
+    assert_eq!(pos_only_dec, ZeroPadSpec { pos: Some(4), neg: None, zero: Some(4) });
+    assert_eq!(format_zero_padded_integer(7.0, pos_only_dec).as_deref(), Some("0007"));
+    assert_eq!(format_zero_padded_integer(-7.0, pos_only_dec), None);
+    assert_eq!(format_zero_padded_integer(0.0, pos_only_dec).as_deref(), Some("0000"));
+
+    // Negative section without leading `-` (`0000;0000`), accounting parens, or literal text must NOT fabricate `-0007`.
+    for code in ["0000;0000", "0000;(0000)", "0000;\"N/A\""] {
+        let spec = classify_zero_pad_format(code).unwrap_or_else(|| panic!("expected pos/zero spec for {code}"));
+        assert_eq!(spec, ZeroPadSpec { pos: Some(4), neg: None, zero: Some(4) }, "{code}");
+        assert_eq!(format_zero_padded_integer(-7.0, spec), None, "{code} must not fabricate -0007");
+    }
+
+    // 3-section and 4-section formats distinguish positive, negative, and zero sections independently.
+    let s3_plain_zero = classify_zero_pad_format("0000;-0000;0").expect("0000;-0000;0");
+    assert_eq!(s3_plain_zero, ZeroPadSpec { pos: Some(4), neg: Some(4), zero: None });
+    assert_eq!(format_zero_padded_integer(7.0, s3_plain_zero).as_deref(), Some("0007"));
+    assert_eq!(format_zero_padded_integer(-7.0, s3_plain_zero).as_deref(), Some("-0007"));
+    assert_eq!(format_zero_padded_integer(0.0, s3_plain_zero), None);
+
+    let s3_blank = classify_zero_pad_format("0000;;").expect("0000;;");
+    assert_eq!(s3_blank, ZeroPadSpec { pos: Some(4), neg: None, zero: None });
+    assert_eq!(format_zero_padded_integer(7.0, s3_blank).as_deref(), Some("0007"));
+    assert_eq!(format_zero_padded_integer(-7.0, s3_blank), None);
+    assert_eq!(format_zero_padded_integer(0.0, s3_blank), None);
+
+    let s4 = classify_zero_pad_format("0000;-0000;0000;@").expect("0000;-0000;0000;@");
+    assert_eq!(s4, ZeroPadSpec { pos: Some(4), neg: Some(4), zero: Some(4) });
+    assert_eq!(format_zero_padded_integer(0.0, s4).as_deref(), Some("0000"));
+
+    // Color/condition brackets, decimals, single `0`, and >4 sections are rejected cleanly.
+    for rejected in ["[Red]0000", "[>10]0000;0000", "00.00", "0", "0;0;0;0;0", "\"0000\""] {
+        assert_eq!(classify_zero_pad_format(rejected), None, "{rejected} must not classify as pure zero-pad");
+    }
+
+    // End-to-end XLSX MV import: `"0000;0.00"` pads positive `7` to `"0007"`, while `-7` under `"0000;0.00"`
+    // stays numeric (`-7.0`) rather than fabricating `"-0007"`.
+    let rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#;
+    let wb = r#"<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
+    let wb_rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#;
+    let styles = r#"<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="0000;0.00"/></numFmts><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="164" applyNumberFormat="1"/></cellXfs></styleSheet>"#;
+    let ws = r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>PosOnly</t></is></c><c r="B1" t="inlineStr"><is><t>NegOnly</t></is></c></row><row r="2"><c r="A2" s="1"><v>7</v></c><c r="B2" s="1"><v>-7</v></c></row></sheetData></worksheet>"#;
+    let bytes = build_zip_str_entries(&[
+        ("_rels/.rels", rels),
+        ("xl/workbook.xml", wb),
+        ("xl/_rels/workbook.xml.rels", wb_rels),
+        ("xl/styles.xml", styles),
+        ("xl/worksheets/sheet1.xml", ws),
+    ]);
+    let opts = super::XlsxImportOptions { table_kind: Some(TableKind::MultipleVariables), ..super::XlsxImportOptions::default() };
+    let rep = super::import_xlsx_bytes_with_options(&bytes, &opts).expect("multi-section mv import");
+    let TableArchetype::MultipleVariables(mv) = &rep.document.data_sheets[0].archetype else { panic!("expected MV") };
+    assert_eq!(mv.variables[0].role, VariableRole::Categorical);
+    assert_eq!(mv.variables[0].cells[0], Cell::text("0007"));
+    assert_eq!(mv.variables[1].role, VariableRole::Continuous);
+    assert_eq!(mv.variables[1].cells[0], Cell::number(-7.0));
+}
+
+#[test]
+fn xlsx_overlong_leading_zero_header_truncates_to_max_title_bytes() {
+    use curvebook_doc::MAX_TITLE_BYTES;
+    use curvebook_format_core::test_support::build_zip_str_entries;
+
+    let long_id = format!("{}1", "0".repeat(MAX_TITLE_BYTES + 40));
+    let rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#;
+    let wb = r#"<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
+    let wb_rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#;
+    let ws = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>{long_id}</v></c></row><row r="2"><c r="A2"><v>1</v></c><c r="B2"><v>2</v></c></row></sheetData><mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells></worksheet>"#
+    );
+    let bytes = build_zip_str_entries(&[
+        ("_rels/.rels", rels),
+        ("xl/workbook.xml", wb),
+        ("xl/_rels/workbook.xml.rels", wb_rels),
+        ("xl/worksheets/sheet1.xml", &ws),
+    ]);
+    let opts = super::XlsxImportOptions {
+        header_rows: 1,
+        fill_merged_cells: true,
+        table_kind: Some(TableKind::MultipleVariables),
+        ..super::XlsxImportOptions::default()
+    };
+    let rep = super::import_xlsx_bytes_with_options(&bytes, &opts).expect("overlong leading-zero header must truncate, not fail");
+    let TableArchetype::MultipleVariables(mv) = &rep.document.data_sheets[0].archetype else { panic!("expected MV") };
+    assert_eq!(mv.variables.len(), 2);
+    for var in &mv.variables {
+        assert!(var.title.len() <= MAX_TITLE_BYTES, "header length {} exceeds MAX_TITLE_BYTES", var.title.len());
+        assert!(var.title.starts_with("0000"), "leading zeros must remain intact on truncated header: {}", var.title);
+    }
 }

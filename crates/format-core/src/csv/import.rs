@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use curvebook_doc::error::{MAX_SHEET_ID_BYTES, MAX_TITLE_BYTES};
 use curvebook_doc::{
     Cell, CellParseMode, DataSheet, DelimitedScanOptions, DelimitedVisitorError, DocError, ImportFilterSpec, InfoSheet, MAX_DATA_SETS, MAX_ROWS,
-    MAX_SUBCOLUMNS, SheetId, SubcolumnMode, TableKind, scan_delimited, validate_title,
+    MAX_SUBCOLUMNS, SheetId, SubcolumnMode, TableKind, is_leading_zero_integer_token, scan_delimited, validate_title,
 };
 
 use crate::error::{FormatError, ImportWarning, ImportWarningKind};
@@ -702,6 +702,13 @@ impl TabularGridSource for CsvGridSource<'_> {
 
     fn cell_at(&self, row: usize, col: usize) -> Option<Cell> {
         self.data_rows.get(row.saturating_mul(self.step)).and_then(|rec| rec.get(col)).map(|tok| parse_csv_field_cell(tok, self.opts))
+    }
+
+    fn has_leading_zero_integer_token(&self, row: usize, col: usize) -> bool {
+        self.data_rows
+            .get(row.saturating_mul(self.step))
+            .and_then(|rec| rec.get(col))
+            .is_some_and(|tok| is_leading_zero_integer_token(strip_csv_formula_guard_str(&tok.text), self.opts.parse_asterisk_exclusions))
     }
 
     fn supports_literal_text_reparse(&self) -> bool {

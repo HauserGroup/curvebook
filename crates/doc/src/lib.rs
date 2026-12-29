@@ -123,8 +123,8 @@ pub use archetypes::{
 };
 pub use cell::{
     Cell, CellParseMode, CellValue, ExplicitErrorBounds, ReplicateStacking, ResolvedNumberSeparators, SubcolumnMode, SubcolumnRole, SummarizedPoint,
-    infer_number_separators, parse_import_number, parse_numeric_text_cell, resolve_delimited_number_separators, strip_asterisk_exclusion,
-    strip_thousands_grouping,
+    infer_number_separators, is_leading_zero_integer_token, parse_import_number, parse_numeric_text_cell, resolve_delimited_number_separators,
+    strip_asterisk_exclusion, strip_thousands_grouping,
 };
 pub use citation::{CURVEBOOK_CITATION, SoftwareAuthor, SoftwareCitation};
 pub use delimited::{
