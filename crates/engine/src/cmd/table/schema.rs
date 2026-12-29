@@ -180,6 +180,17 @@ impl CellPayloadFields {
 }
 
 pub(super) fn parse_cell_value_with_mode(val: &Value, dec: char, parse_asterisk: bool, mode: CellParseMode) -> Result<Cell, EngineError> {
+    parse_cell_value_with_mode_and_thousands(val, dec, (dec == ',').then_some('.'), parse_asterisk, mode)
+}
+
+pub(super) fn parse_cell_value_with_mode_and_thousands(
+    val: &Value,
+    dec: char,
+    thousands: Option<char>,
+    parse_asterisk: bool,
+    mode: CellParseMode,
+) -> Result<Cell, EngineError> {
+    let eff_thousands = thousands.filter(|&sep| sep != dec);
     match val {
         Value::Null => Ok(Cell::empty()),
         Value::Bool(b) => Ok(Cell::text(if *b { "true" } else { "false" })),
@@ -191,8 +202,8 @@ pub(super) fn parse_cell_value_with_mode(val: &Value, dec: char, parse_asterisk:
             Ok(Cell::number(f))
         }
         Value::String(s) => match mode {
-            CellParseMode::Numeric => Ok(Cell::parse_import_token_with_thousands(s, dec, (dec == ',').then_some('.'), parse_asterisk)),
-            CellParseMode::InferredText if let Some(num) = parse_import_number(s, dec, (dec == ',').then_some('.')) => Ok(Cell::number(num)),
+            CellParseMode::Numeric => Ok(Cell::parse_import_token_with_thousands(s, dec, eff_thousands, parse_asterisk)),
+            CellParseMode::InferredText if let Some(num) = parse_import_number(s, dec, eff_thousands) => Ok(Cell::number(num)),
             CellParseMode::LiteralText | CellParseMode::InferredText => Ok(Cell::parse_inline_text_literal(s)),
         },
         Value::Object(_) => {
@@ -222,6 +233,47 @@ pub(super) fn parse_explicit_decimal_opt(raw: Option<&str>) -> Result<Option<cha
         _ => Err(EngineError::with_code(ErrorCode::BadInput, format!("unsupported decimal separator `{s}` (expected `.` or `,`)"))
             .with_remediation("Supply an explicit `.`/`dot`/`period` or `,`/`comma`.")),
     }
+}
+
+/// Parse an optional one-off `thousands_separator` parameter (`auto`, `none`, `,`, `.`, or ` `).
+///
+/// Returns `Ok(None)` for automatic inference (`None` or `"auto"`), `Ok(Some(None))` when
+/// grouping is explicitly disabled (`"none"`), or `Ok(Some(Some(ch)))` for an explicit grouping
+/// separator. Rejects unknown tokens and any separator equal to `decimal_separator`.
+pub(super) fn parse_thousands_separator_opt(raw: Option<&str>, decimal_separator: char) -> Result<Option<Option<char>>, EngineError> {
+    let Some(s) = raw else {
+        return Ok(None);
+    };
+    let parsed = if s == " " {
+        Some(Some(' '))
+    } else {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => None,
+            "none" | "" => Some(None),
+            "," | "comma" => Some(Some(',')),
+            "." | "dot" | "period" => Some(Some('.')),
+            "space" => Some(Some(' ')),
+            other => {
+                return Err(EngineError::with_code(
+                    ErrorCode::BadInput,
+                    format!("unsupported thousands separator `{other}` (expected `auto`, `none`, `,`, `.`, or `space`)"),
+                )
+                .with_remediation("Use `auto`, `none`, `,`/`comma`, `.`/`period`, or ` `/`space`.")
+                .with_details(json!({ "pointer": "/thousands_separator" })));
+            }
+        }
+    };
+    if let Some(Some(ch)) = parsed
+        && ch == decimal_separator
+    {
+        return Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            format!("`thousands_separator` (`{ch}`) cannot match `decimal_separator` (`{decimal_separator}`)"),
+        )
+        .with_remediation("Choose a thousands separator different from the decimal separator, or use `none`/`auto`.")
+        .with_details(json!({ "pointer": "/thousands_separator" })));
+    }
+    Ok(parsed)
 }
 
 pub(super) fn parse_delimiter_char(raw: &str) -> Result<char, EngineError> {

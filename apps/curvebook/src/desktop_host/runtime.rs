@@ -1137,6 +1137,9 @@ impl DesktopHostRuntime {
         if dst.saved_export_figure_default() != src.saved_export_figure_default() {
             dst.set_saved_export_figure_default(src.saved_export_figure_default().cloned());
         }
+        if dst.saved_import_wizard_preset() != src.saved_import_wizard_preset() {
+            dst.set_saved_import_wizard_preset(src.saved_import_wizard_preset().cloned());
+        }
         if dst.workspace_layout_preferences().fingerprint() != src.workspace_layout_preferences().fingerprint() {
             dst.apply_workspace_layout_preferences(src.workspace_layout_preferences());
         }

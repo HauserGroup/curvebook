@@ -450,6 +450,7 @@ pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<C
         exclude_row_predicate: spec.filter.exclude_row_predicate.clone(),
         link_id: Some(link_id),
         provenance_summary: Some(provenance_summary),
+        ..ImportPipelineOptions::default()
     };
 
     // `Session::execute` rolls back the full document on any error (`CB-1648`).

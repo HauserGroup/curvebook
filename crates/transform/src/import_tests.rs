@@ -366,9 +366,9 @@ fn cb_1284_raw_fields_retention_drop_and_move_semantics() {
 
     // Stage 1 skips raw_fields when retain_raw = false.
     let payload = ImportSourcePayload::DelimitedText { text: "01,10\n02,20\n", delimiter: ',', decimal_separator: '.' };
-    let no_raw = extract_stage1(&LinkSource::Clipboard, &Ifs::default(), payload.clone(), false).unwrap();
+    let no_raw = extract_stage1(&LinkSource::Clipboard, &Ifs::default(), payload.clone(), false, None).unwrap();
     assert!(no_raw.raw_fields.is_empty());
-    let with_raw = extract_stage1(&LinkSource::Clipboard, &Ifs::default(), payload, true).unwrap();
+    let with_raw = extract_stage1(&LinkSource::Clipboard, &Ifs::default(), payload, true, None).unwrap();
     assert_eq!(with_raw.raw_fields.len(), 2);
 
     // Stage 2 drops raw_fields immediately after row_match when needs_literal_reparse = false.

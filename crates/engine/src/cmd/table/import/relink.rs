@@ -267,6 +267,7 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
                     exclude_row_predicate: new_spec.filter.exclude_row_predicate.clone(),
                     link_id: Some(old_region.id.clone()),
                     provenance_summary: Some(prov),
+                    ..ImportPipelineOptions::default()
                 };
                 let rep = apply_import_link_pipeline(&mut staged, &refresh_spec, workbook_payload(&grid), &opts, None)?;
                 source_warnings.extend(workbook_warnings(&grid));
@@ -283,6 +284,7 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
                     exclude_row_predicate: new_spec.filter.exclude_row_predicate.clone(),
                     link_id: Some(old_region.id.clone()),
                     provenance_summary: Some(prov),
+                    ..ImportPipelineOptions::default()
                 };
                 let rep = apply_import_link_pipeline(
                     &mut staged,

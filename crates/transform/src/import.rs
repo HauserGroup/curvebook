@@ -35,6 +35,9 @@ pub struct ImportPipelineOptions {
     pub link_id: Option<String>,
     /// Optional provenance summary text.
     pub provenance_summary: Option<String>,
+    /// Optional explicit thousands grouping override (`None` = auto-infer, `Some(None)` = disable grouping, `Some(Some(ch))` = explicit separator).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thousands_separator_override: Option<Option<char>>,
 }
 
 /// Source data bundle passed into [`apply_import_link_pipeline`].
@@ -241,7 +244,7 @@ pub fn apply_import_link_pipeline(
         (!levels.is_empty()).then_some(levels)
     });
     let ExtractedStage1 { grid: mut raw_grid, raw_fields, col_headers: mut header_row, mut row_headers, warnings: stage1_warnings } =
-        extract_stage1(&spec.source, &spec.filter, payload, retain_raw)?;
+        extract_stage1(&spec.source, &spec.filter, payload, retain_raw, opts.thousands_separator_override)?;
     clear_blank_source_lines(&mut raw_grid, if wraps_source_lines { &raw_fields } else { &[] });
 
     // Stage 2: Row/column window, decimation, unstacking, baseline, and exclusion rules.
@@ -433,6 +436,7 @@ fn extract_stage1(
     filter: &ImportFilterSpec,
     payload: ImportSourcePayload<'_>,
     retain_raw: bool,
+    thousands_override: Option<Option<char>>,
 ) -> Result<ExtractedStage1, TransformError> {
     match (source, payload) {
         (LinkSource::InternalSheet { range, .. }, ImportSourcePayload::InternalData(sheet)) => {
@@ -480,29 +484,12 @@ fn extract_stage1(
             let headers = (range.start.col..=end_c).map(|c| tab.column_headers.get(c).map_or_else(Cell::empty, |h| Cell::text(h.clone()))).collect();
             Ok(ExtractedStage1 { grid, raw_fields: Vec::new(), col_headers: headers, row_headers: Vec::new(), warnings: Vec::new() })
         }
-        (LinkSource::ExternalDelimitedFile { delimiter, decimal_separator, .. }, ImportSourcePayload::DelimitedText { text, .. }) => {
-            let (grid, raw_text, warnings) = parse_delimited_text_and_raw_with_blanks(
-                text,
-                *delimiter,
-                *decimal_separator,
-                filter.parse_asterisk_exclusions,
-                &filter.missing_sentinels,
-                true,
-                retain_raw,
-            )?;
-            Ok(ExtractedStage1::delimited(grid, raw_text, warnings))
-        }
-        (LinkSource::Clipboard, ImportSourcePayload::DelimitedText { text, delimiter, decimal_separator }) => {
-            let (grid, raw_text, warnings) = parse_delimited_text_and_raw_with_blanks(
-                text,
-                delimiter,
-                decimal_separator,
-                filter.parse_asterisk_exclusions,
-                &filter.missing_sentinels,
-                true,
-                retain_raw,
-            )?;
-            Ok(ExtractedStage1::delimited(grid, raw_text, warnings))
+        (&LinkSource::ExternalDelimitedFile { delimiter, decimal_separator, .. }, ImportSourcePayload::DelimitedText { text, .. })
+        | (&LinkSource::Clipboard, ImportSourcePayload::DelimitedText { text, delimiter, decimal_separator }) => {
+            let sep = DelimitedSepConfig { delimiter, decimal_sep: decimal_separator, thousands_override };
+            let (g, raw, w) =
+                parse_delimited_text_and_raw_with_blanks(text, sep, filter.parse_asterisk_exclusions, &filter.missing_sentinels, true, retain_raw)?;
+            Ok(ExtractedStage1::delimited(g, raw, w))
         }
         (LinkSource::Clipboard, ImportSourcePayload::InternalData(sheet) | ImportSourcePayload::InternalDataWithoutTitles(sheet)) => {
             let full = SheetCellRange::new(CellCoord::default(), CellCoord::new(usize::MAX, usize::MAX, usize::MAX));
@@ -616,9 +603,17 @@ fn map_delimited_scan_error(err: DelimitedScanError) -> TransformError {
     }
 }
 
+#[derive(Clone, Copy)]
+struct DelimitedSepConfig {
+    delimiter: char,
+    decimal_sep: char,
+    thousands_override: Option<Option<char>>,
+}
+
 #[cfg(test)]
 fn parse_delimited_text(text: &str, delimiter: char, decimal_sep: char, parse_asterisk: bool) -> Result<Vec<Vec<Cell>>, TransformError> {
-    Ok(parse_delimited_text_and_raw_with_blanks(text, delimiter, decimal_sep, parse_asterisk, &[], false, false)?.0)
+    let sep = DelimitedSepConfig { delimiter, decimal_sep, thousands_override: None };
+    Ok(parse_delimited_text_and_raw_with_blanks(text, sep, parse_asterisk, &[], false, false)?.0)
 }
 
 type ParsedGridWithRaw = (Vec<Vec<Cell>>, Vec<Vec<(String, bool)>>);
@@ -626,13 +621,13 @@ type ParsedDelimitedWithWarnings = (Vec<Vec<Cell>>, Vec<Vec<(String, bool)>>, Ve
 
 fn parse_delimited_text_and_raw_with_blanks(
     text: &str,
-    delimiter: char,
-    decimal_sep: char,
+    sep: DelimitedSepConfig,
     parse_asterisk: bool,
     custom_missing_sentinels: &[String],
     preserve_blank_lines: bool,
     retain_raw: bool,
 ) -> Result<ParsedDelimitedWithWarnings, TransformError> {
+    let DelimitedSepConfig { delimiter, decimal_sep, thousands_override } = sep;
     if decimal_sep != '.' && decimal_sep != ',' {
         return Err(TransformError::InvalidSpec { message: format!("unsupported decimal separator `{decimal_sep}` (expected '.' or ',')") });
     }
@@ -673,15 +668,19 @@ fn parse_delimited_text_and_raw_with_blanks(
         DelimitedVisitorError::Callback(e) => e,
     })?;
 
-    let resolved = curvebook_doc::resolve_delimited_number_separators(
-        raw_rows.iter().take(128).flat_map(|row| row.iter().map(|f| f.text.as_str())),
-        delimiter,
-        decimal_sep,
-    );
-    let eff_decimal = resolved.decimal_separator;
-    let thousands = resolved.thousands_separator;
+    let (eff_decimal, thousands, overrode_comma_decimal_to_dot) = match thousands_override {
+        Some(explicit) => (decimal_sep, explicit.filter(|&sep| sep != decimal_sep), false),
+        None => {
+            let resolved = curvebook_doc::resolve_delimited_number_separators(
+                raw_rows.iter().take(128).flat_map(|row| row.iter().map(|f| f.text.as_str())),
+                delimiter,
+                decimal_sep,
+            );
+            (resolved.decimal_separator, resolved.thousands_separator, resolved.overrode_comma_decimal_to_dot)
+        }
+    };
     let mut warnings = Vec::new();
-    if resolved.overrode_comma_decimal_to_dot {
+    if overrode_comma_decimal_to_dot {
         warnings.push(String::from(
             "Detected dot-decimal values in pasted/imported block under a comma-decimal locale; parsed numbers using `.` as the decimal separator.",
         ));

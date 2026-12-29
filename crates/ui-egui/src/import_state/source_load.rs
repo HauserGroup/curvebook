@@ -35,10 +35,27 @@ impl ImportState {
 
     /// Record an explicit decimal separator choice, then re-detect the delimiter (unless chosen)
     /// and the headers around it, so a decimal comma is not also the detected column delimiter.
+    /// Automatically resets a conflicting explicit thousands separator to `None`.
     pub fn choose_decimal_separator(&mut self, sep: char) {
         self.decimal_separator = sep;
         self.decimal_separator_chosen = true;
+        if self.thousands_separator.conflicts_with_decimal(sep) {
+            self.thousands_separator = crate::dialogs_canvas::ImportThousandsSeparator::None;
+        }
         self.redetect_pasted_or_typed_format();
+    }
+
+    /// Record an explicit thousands grouping separator choice (`R34.8`).
+    ///
+    /// Returns `false` and leaves the current selection unchanged if `sep` conflicts with
+    /// [`Self::decimal_separator`].
+    pub fn choose_thousands_separator(&mut self, sep: crate::dialogs_canvas::ImportThousandsSeparator) -> bool {
+        if sep.conflicts_with_decimal(self.decimal_separator) {
+            return false;
+        }
+        self.thousands_separator = sep;
+        self.touch();
+        true
     }
 
     /// Auto-detect the delimiter (when the text has a delimiter cue) and the decimal separator of the
@@ -58,6 +75,9 @@ impl ImportState {
                 (false, false) => self.decimal_separator = CsvOptions::detect_decimal_for_delimiter(&self.raw_text, self.delimiter),
                 (false, true) => {}
             }
+        }
+        if self.thousands_separator.conflicts_with_decimal(self.decimal_separator) {
+            self.thousands_separator = crate::dialogs_canvas::ImportThousandsSeparator::None;
         }
         self.redetect_header_rows();
     }

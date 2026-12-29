@@ -115,11 +115,15 @@ impl ImportState {
         let mut grid = match self.origin_kind {
             ImportOriginKind::Clipboard | ImportOriginKind::ExternalDelimitedFile | ImportOriginKind::Reshape => {
                 let delim = if self.delimiter == '\0' { '\t' } else { self.delimiter };
+                let explicit_thousands = match self.thousands_separator {
+                    crate::dialogs_canvas::ImportThousandsSeparator::Auto => None,
+                    other => Some(other.as_char().filter(|&c| c != self.decimal_separator)),
+                };
                 let opts = CsvOptions {
                     delimiter: delim,
                     quote_char: '"',
                     decimal_separator: self.decimal_separator,
-                    thousands_separator: None,
+                    thousands_separator: explicit_thousands.flatten(),
                     header_rows: self.header_rows,
                     has_row_titles: false,
                     parse_asterisk_exclusions: self.filter.parse_asterisk_exclusions,
@@ -134,7 +138,14 @@ impl ImportState {
                 let raw_body_rows = records.get(hdr_n..).unwrap_or(&[]);
                 let body_rows =
                     if raw_body_rows.len() > preview_rows { raw_body_rows.get(..preview_rows).unwrap_or(raw_body_rows) } else { raw_body_rows };
-                let resolved_sep = resolve_delimited_number_separators(body_rows.iter().flatten().map(String::as_str), delim, self.decimal_separator);
+                let (eff_dec, eff_thousands) = match explicit_thousands {
+                    Some(ts) => (self.decimal_separator, ts),
+                    None => {
+                        let resolved_sep =
+                            resolve_delimited_number_separators(body_rows.iter().flatten().map(String::as_str), delim, self.decimal_separator);
+                        (resolved_sep.decimal_separator, resolved_sep.thousands_separator)
+                    }
+                };
                 let mut out_rows = Vec::with_capacity(body_rows.len() + usize::from(collapsed_header.is_some()));
                 if let Some(hdr) = collapsed_header {
                     out_rows.push(hdr.into_iter().map(Cell::text).collect());
@@ -145,8 +156,8 @@ impl ImportState {
                             .map(|tok| {
                                 parse_preview_cell_with_sentinels(
                                     tok,
-                                    resolved_sep.decimal_separator,
-                                    resolved_sep.thousands_separator,
+                                    eff_dec,
+                                    eff_thousands,
                                     self.filter.parse_asterisk_exclusions,
                                     &self.filter.missing_sentinels,
                                     curvebook_doc::CellParseMode::Numeric,
@@ -473,6 +484,9 @@ impl ImportState {
         };
         csv_opts.delimiter = delim;
         csv_opts.decimal_separator = dec;
+        if self.thousands_separator != crate::dialogs_canvas::ImportThousandsSeparator::Auto {
+            csv_opts.thousands_separator = self.thousands_separator.as_char().filter(|&c| c != dec);
+        }
         csv_opts.header_rows = self.header_rows;
         csv_opts.has_row_titles = self.has_row_titles;
         csv_opts.parse_asterisk_exclusions = self.row_filter.parse_asterisk_exclusions;

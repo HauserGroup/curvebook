@@ -715,6 +715,73 @@ pub fn write_export_figure_default_to_preferences_extra(
     }
 }
 
+const MAX_IMPORT_PRESET_FIELD_BYTES: usize = 4_096;
+
+/// Extract persisted [`dialogs_canvas::ImportWizardSavedPreset`] from a `PreferencesFile.extra` map (`R34.8`).
+///
+/// # Errors
+/// Returns an error if a present `"import_wizard_preset"` entry is malformed, contains invalid
+/// separator characters, sets `thousands_separator` equal to `decimal_separator`, or exceeds
+/// safe field-length bounds.
+pub fn extract_import_wizard_preset_from_preferences_extra(
+    extra: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<dialogs_canvas::ImportWizardSavedPreset>, String> {
+    let Some(val) = extra.get("import_wizard_preset") else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    if !val.is_object() {
+        return Err(String::from("`import_wizard_preset` preference must be a JSON object"));
+    }
+    let preset: dialogs_canvas::ImportWizardSavedPreset =
+        serde_json::from_value(val.clone()).map_err(|err| format!("`import_wizard_preset` preference is invalid: {err}"))?;
+    if preset.delimiter == '\0' || (preset.delimiter.is_control() && preset.delimiter != '\t') {
+        return Err(String::from("`import_wizard_preset.delimiter` must be a printable character or tab"));
+    }
+    if !matches!(preset.decimal_separator, '.' | ',') {
+        return Err(format!("`import_wizard_preset.decimal_separator` (`{}`) must be `.` or `,`", preset.decimal_separator));
+    }
+    if preset.thousands_separator.conflicts_with_decimal(preset.decimal_separator) {
+        return Err(String::from("`import_wizard_preset.thousands_separator` cannot match `decimal_separator`"));
+    }
+    for (field, text) in [
+        ("encoding_name", preset.encoding_name.as_str()),
+        ("missing_tokens_draft", preset.missing_tokens_draft.as_str()),
+        ("filter_predicate_draft", preset.filter_predicate_draft.as_str()),
+        ("plate_values_per_row_draft", preset.plate_values_per_row_draft.as_str()),
+        ("plate_rows_per_dataset_draft", preset.plate_rows_per_dataset_draft.as_str()),
+        ("xlsx_skip_rows_draft", preset.xlsx_skip_rows_draft.as_str()),
+        ("split_filter_col_draft", preset.split_filter_col_draft.as_str()),
+        ("row_match_equals_draft", preset.row_match_equals_draft.as_str()),
+    ] {
+        if text.len() > MAX_IMPORT_PRESET_FIELD_BYTES || text.contains('\0') {
+            return Err(format!("`import_wizard_preset.{field}` exceeds length limit or contains NUL"));
+        }
+    }
+    Ok(Some(preset))
+}
+
+/// Store or clear the user's persisted [`dialogs_canvas::ImportWizardSavedPreset`] inside a
+/// `PreferencesFile.extra` map (`R34.8`).
+pub fn write_import_wizard_preset_to_preferences_extra(
+    extra: &mut serde_json::Map<String, serde_json::Value>,
+    preset: Option<&dialogs_canvas::ImportWizardSavedPreset>,
+) {
+    let Some(preset) = preset else {
+        extra.remove("import_wizard_preset");
+        return;
+    };
+    let mut clean = preset.clone();
+    if clean.thousands_separator.conflicts_with_decimal(clean.decimal_separator) {
+        clean.thousands_separator = dialogs_canvas::ImportThousandsSeparator::None;
+    }
+    if let Ok(val) = serde_json::to_value(&clean) {
+        extra.insert(String::from("import_wizard_preset"), val);
+    }
+}
+
 /// Migrate a raw `preferences.json` JSON object (`v0` -> `v1`), extracting normalized `ui_scale`
 /// while refusing any schema version newer than [`CURRENT_UI_PREFERENCES_VERSION`].
 ///
