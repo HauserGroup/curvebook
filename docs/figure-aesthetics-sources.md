@@ -43,9 +43,32 @@ Name the kind of source, because each supports a different sort of claim.
 | Key | Source kind | Version read | Coverage |
 |---|---|---|---|
 | Ajani et al. 2021 | Study (*n* = 24, mostly students) | Accepted manuscript, "Declutter and Focus: Empirically Evaluating Design Guidelines for Effective Data Communication", *IEEE TVCG*, <https://doi.org/10.1109/TVCG.2021.3068337>. **Verdict 3:** it concerns steering attention, and its passages are in the [visualisation ledger](visualisation-philosophy-sources.md#ajani-et-al-2021). It adds nothing here. | Read in full. Supplementary material not read. |
+| Cairo 2013 | Craft | Book, *The Functional Art: An Introduction to Information Graphics and Visualization*, New Riders, ISBN 978-0-321-83473-7. Read as a scan with a text layer. **Verdict 2.** | Introduction, most of the chapters on beauty, density and layout, and parts of the Grimwade and Stefaner interviews. Eight pages checked as images. The rest was searched for relevant terms. The DVD lesson on unity, variety and hierarchy was not available. |
+| Kennedy et al. 2016 | Study (interviews with 13 designers and the authors’ interpretation of 10 media visualisations) | Journal version, "The work that visualisation conventions do", *Information, Communication & Society* 19(6), 715–735, <https://doi.org/10.1080/1369118X.2016.1153126>. **Verdict 1:** it explains why clean figures look authoritative, not how to make them look good. | Read in full apart from the reference list |
 | Müller-Brockmann 1981 | Craft | Book, first edition in English and German, *Grid Systems in Graphic Design*, Arthur Niggli, Niederteufen, ISBN 3-7212-0145-0. Read as a scan, mostly from its English text layer. Colour could not be judged. **Verdict 2.** | Main English text on type, margins, grids and corporate identity. Six pages checked as images. Some picture captions were cut off in the text layer. Client examples, exhibitions and the history of order were skimmed. |
 | Palmer, Schloss & Sammartino 2013 | Narrative review of preference research | Journal version, "Visual Aesthetics and Human Preference", *Annual Review of Psychology* 64, 77–107, <https://doi.org/10.1146/annurev-psych-120710-100504>. **Verdict 0:** it reviews what people prefer, and has nothing on graphs. | Read in full apart from the reference list |
 | Tufte 2020 | Craft | Book, first printing, *Seeing with Fresh Eyes: Meaning, Space, Data, Truth*, Graphics Press, Cheshire, CT. Read as a scan with discoloured pages, so colour choices and pale tones could not be judged. **Verdict 2.** | Pages on grids, maps, edges, labels, annotation and showing data. The rest was skimmed. |
+
+## Cairo (2013)
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| Decision 5 | p. 175, Fig. 8.15 | Limiting colours and fonts gives a composition unity. Suggests two or three colours and their shades, with a neutral for the background and an accent for what matters most. | stated; figure |
+| Decision 4 | pp. 117–118, Fig. 6.11 | Too many background boxes make a page look cluttered. Separate sections with white space and closeness instead. | stated; figure |
+| Decision 1 | pp. 65–66 | Doubts that less ink always helps. Gridlines and other supporting elements may aid understanding. | stated |
+| Decision 3 | pp. 176–177, Fig. 8.16 | Planning a layout as rectangles of different sizes gives it a clear hierarchy and reading path. | stated; figure |
+| Q1 | pp. 76, 155 | Settle content and structure before visual style. | stated |
+| Q1, Decisions 1, 3–5 | whole book | *Evidence boundary:* One designer’s advice, drawn mostly from magazine and news graphics. He calls some of his rules of thumb unscientific (p. 80) and says he lacks an eye for colour and fonts (p. 167). | ours |
+
+## Kennedy, Hill, Aiello & Allen (2016)
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| Q11 | p. 729 | Clean layouts come partly from the practical need to show data without distraction. They may also reflect Modernism and Tufte’s early writing. | stated |
+| Q2 | p. 729 | The simplicity of a clean layout rubs off on the data, so that messy data and difficult choices look simple too. | stated |
+| Q10 | pp. 724–725 | Regular, repeated shapes give a feeling of order, and breaks in a regular setting draw the eye. This reports Gombrich and is not about data. | stated |
+| Decisions 1–4 | p. 729 | Tufte and Müller-Brockmann both favour this clean style, so their agreement is not independent support for it. | ours |
+| Q2, Q10, Q11 | pp. 718–719, 723 | *Evidence boundary:* Interviews and interpretation of media visualisations. No readers were tested and no scientific figures were studied, so claims about effects on readers are argued, not measured. | ours |
 
 ## Müller-Brockmann (1981)
 
@@ -113,6 +136,8 @@ Suggestions only. A listing is no evidence for anything. The short references ar
 |---|---|
 | Cleveland 1994, *The Elements of Graphing Data* (rev. ed.) | Q1, Q5, Q6, Q7 |
 | Bringhurst, *The Elements of Typographic Style* | Q1, Q8 |
+| Gombrich 1984, *The Sense of Order* | Q1, Q10 |
+| Kinross 1985, *The Rhetoric of Neutrality* | Q2, Q11 |
 | Wong 2011, *Points of View* columns on typography and layout | Q8, Q10 |
 | Krzywinski & Wong 2013, *Points of View: Plotting Symbols* | Q5 |
 | Published figures we admire, recorded as specimens | Q1 |
@@ -149,7 +174,8 @@ Number decisions from 1 and never reuse a number.
 | 1 | Q4, Q6: how strong should supporting elements be? | Give every supporting element the least strength at which it still does its job. If it has no job, remove it. Nothing that supports the data should look stronger than the data. | Tufte 2020, pp. 22, 24–26, 32, 62. Agrees with Tufte 2001 (muted grids, pp. 112–116; heavier data lines, pp. 184–186) and Wilke 2019 (Ch. 23, removing too much leaves points floating). All are craft judgements. *Strongest objection:* making things fainter can become an excuse to keep everything, and faint lines can vanish in print. Check the figure at final size. | None yet |
 | 2 | Q8: how should type sizes differ? | Make two text sizes clearly different or make them the same. Prefer few sizes with obvious steps. | Müller-Brockmann 1981, p. 45. This challenges the sizes in Figure Design §2.1 (12, 10, 8.5 and 7.5 pt), whose steps are ratios of only 1.13 to 1.2. Those sizes stay until alternatives are compared in a real figure at final size. *Strongest objection:* journal figures are small and have a minimum text size (F2.3), so wide steps leave room for only two or three sizes, and position already tells a tick label from an axis title. | None yet |
 | 3 | Q10: how should panels be sized? | Use few panel sizes on a page and share edges between panels. Give a panel a different size only for a reason, such as its importance or the shape its data need. | Müller-Brockmann 1981, pp. 11, 13, 75. Extends F6.3, which aligns plot areas but does not limit the number of sizes. *Strongest objection:* panels differ in what they need, and forcing a common size can squeeze a plot or break a required aspect ratio (VP3.4). Accuracy wins. | None yet |
-| 4 | Q4, Q10: how should parts be separated or emphasised? | Try space first. Add a rule, box, tint or heavier type only when space does not do the job. | Müller-Brockmann 1981, pp. 46, 69, 82, on titles and pictures. Putting space before the other means is CurveBook’s inference, consistent with decision 1. *Strongest objection:* space is scarce at journal width, and a thin rule can cost less than the gap it replaces. | None yet |
+| 4 | Q4, Q10: how should parts be separated or emphasised? | Try space first. Add a rule, box, tint or heavier type only when space does not do the job. | Müller-Brockmann 1981, pp. 46, 69, 82, on titles and pictures. Cairo 2013, pp. 117–118, prefers white space to background boxes. Putting space before rules, tints and heavier type as well is CurveBook’s inference, consistent with decision 1. *Strongest objection:* space is scarce at journal width, and a thin rule can cost less than the gap it replaces. | None yet |
+| 5 | Q9: how should colour be spent? | Use neutrals for supporting elements and no more hues than the data need. Use an accent only when one thing is the subject of the figure. | Cairo 2013, p. 175. **Rests on one source**, whose author says colour is not his strength, so test it against a second. His limit of two or three colours is not adopted, because some figures have more groups. Groups of equal standing keep equal emphasis (VP5.1), and colour is never the only cue (F4.7). *Strongest objection:* a restrained palette can look dull, and hues that are too close make groups hard to tell apart. | None yet |
 
 ## Ideas reported
 
