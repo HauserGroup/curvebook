@@ -798,4 +798,57 @@ fn surgical_false_positive_negative_controls_preserve_real_detections() {
     let omitting_roc =
         "Receiver Operating Characteristic analysis computed sensitivity and specificity via DeLong nonparametric variance estimation.";
     assert!(codes(&check_methods_report_honesty(&roc, omitting_roc)).contains(&"effect_size_omitted"));
+
+    // 4. Kaplan-Meier + TamhaneT2 maps to Bonferroni for all-pairs and Sidak only when targeted (control/selected pairs).
+    let make_km = |control_column: Option<usize>| {
+        let mut km = make_sheet(
+            "r-km-tamhane",
+            AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier {
+                log_rank_mantel_cox: true,
+                gehan_breslow_wilcoxon: false,
+                trend_test: false,
+                asymmetrical_greenwood_ci: true,
+                multiplicity: MultiplicitySpec { method: MultiplicityMethod::TamhaneT2, control_column, ..MultiplicitySpec::default() },
+                mv_time_column: None,
+                mv_status_column: None,
+                mv_group_column: None,
+                event_code: None,
+                censored_code: None,
+                treat_other_as: Default::default(),
+                ratio_median_ci: false,
+                mv_status_columns: Vec::new(),
+                mv_group_columns: Vec::new(),
+                compute_rmst: false,
+                rmst_horizon: None,
+            }),
+        );
+        km.tabs.push(ResultTab {
+            id: "pairwise-log-rank".to_owned(),
+            title: "Pairwise Log-Rank Comparisons".to_owned(),
+            kind: ResultTabKind::MultipleComparisons,
+            column_headers: vec!["Raw P".to_owned(), "Adjusted P".to_owned()],
+            row_labels: vec!["A vs. B".to_owned(), "A vs. C".to_owned()],
+            rows: vec![vec![p_cell(0.01), p_cell(0.02)], vec![p_cell(0.04), p_cell(0.08)]],
+            footnotes: Vec::new(),
+        });
+        km
+    };
+
+    let km_all_pairs = make_km(None);
+    let km_bonf_prose = "Kaplan-Meier survival curves were compared with the log-rank (Mantel-Cox) test. Pairwise log-rank comparisons across all cohort pairs mapped the ANOVA/rank post-hoc setting to Bonferroni FWER adjustment at alpha = 0.05.";
+    let km_sidak_prose = "Kaplan-Meier survival curves were compared with the log-rank (Mantel-Cox) test. Pairwise log-rank comparisons used Sidak FWER adjustment at alpha = 0.05.";
+    assert!(
+        check_methods_report_honesty(&km_all_pairs, km_bonf_prose).is_empty(),
+        "{:?}",
+        check_methods_report_honesty(&km_all_pairs, km_bonf_prose)
+    );
+    assert!(codes(&check_methods_report_honesty(&km_all_pairs, km_sidak_prose)).contains(&"multiplicity_prose_mismatch"));
+
+    let km_targeted = make_km(Some(0));
+    assert!(
+        check_methods_report_honesty(&km_targeted, km_sidak_prose).is_empty(),
+        "{:?}",
+        check_methods_report_honesty(&km_targeted, km_sidak_prose)
+    );
+    assert!(codes(&check_methods_report_honesty(&km_targeted, km_bonf_prose)).contains(&"multiplicity_prose_mismatch"));
 }

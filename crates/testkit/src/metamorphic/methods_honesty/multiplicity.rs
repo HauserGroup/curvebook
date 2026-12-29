@@ -166,9 +166,10 @@ pub(super) fn resolve_executed_multiplicity(sheet: &ResultSheet) -> Option<Execu
         }
         AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
             let m = multiplicity.method;
+            let targeted = multiplicity.selected_pairs.is_some() || multiplicity.control_column.is_some();
             if m.is_unadjusted() || m.is_pairwise_adjustment() {
                 Some(ExecutedMultiplicity::from_method(m))
-            } else if m == MultiplicityMethod::TamhaneT2 {
+            } else if m == MultiplicityMethod::TamhaneT2 && targeted {
                 Some(ExecutedMultiplicity::Sidak)
             } else {
                 Some(ExecutedMultiplicity::Bonferroni)

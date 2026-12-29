@@ -8,8 +8,8 @@
 use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, BlandAltmanSpec, Cell, ChecklistStatus, CurveSamplePoint, DataSheet, FittedCurveOverlay, LognormalRowTestMode,
-    MultipleRowTestsSpec, ObservationAccounting, PairwiseComparisonRecord, ResultCell, ResultSheet, ResultTabKind, TableArchetype, VariableRole,
-    XColumnMode,
+    MultipleRowTestsSpec, MultiplicityMethod, ObservationAccounting, PairwiseComparisonRecord, ResultCell, ResultSheet, ResultTabKind,
+    TableArchetype, VariableRole, XColumnMode,
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::sum::SummaryMoments;
@@ -112,6 +112,28 @@ pub fn run_bland_altman_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ba: &Bl
     Ok(res)
 }
 
+/// Return `(threshold_label, min_adjusted_row_label, volcano_explanation)` matching the
+/// executed multiplicity mode for [`run_multiple_row_t_tests_analysis`].
+const fn multiple_row_multiplicity_labels(method: MultiplicityMethod, is_fdr: bool) -> (&'static str, Option<&'static str>, &'static str) {
+    if method.is_unadjusted() {
+        ("Significance level (alpha)", None, "Per-row test statistics and unadjusted P values are available for Volcano plotting.")
+    } else if matches!(method, MultiplicityMethod::TwoStageBkyFdr) {
+        (
+            "Desired FDR (Q)",
+            Some("Minimum BKY decision value"),
+            "Per-row test statistics and two-stage BKY decision values are available for Volcano plotting.",
+        )
+    } else if is_fdr {
+        ("Desired FDR (Q)", Some("Minimum FDR q value"), "Per-row test statistics and FDR q values are available for Volcano plotting.")
+    } else {
+        (
+            "Significance level (alpha)",
+            Some("Minimum adjusted P"),
+            "Per-row test statistics and multiplicity-adjusted P values are available for Volcano plotting.",
+        )
+    }
+}
+
 /// Execute [`MultipleRowTestsSpec`] row-by-row across two groups and emit a complete [`ResultSheet`]
 /// (`MainSummary`, `MultipleComparisons`, `scalars`, and `PairwiseComparisonRecord`s for Volcano plots).
 pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec, mr: &MultipleRowTestsSpec) -> Result<ResultSheet, StatsError> {
@@ -206,6 +228,8 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
         }
     };
 
+    let (threshold_label, min_adj_label, hyp_base) = multiple_row_multiplicity_labels(mr.multiplicity.method, is_fdr);
+    let min_raw_alpha = if min_adj_label.is_none() { threshold } else { conf.alpha() };
     let pair_desc = format!("{lbl_a} vs. {lbl_b}");
     let mut summary_tab = KvTabBuilder::new("multiple-row-summary", "Multiple Row t-Tests Summary", ResultTabKind::MainSummary, pair_desc.clone())
         .count("Rows tested", entries.len())
@@ -216,9 +240,11 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
         .count("Significant discoveries", discoveries)
         .text("Test family", variant_label)
         .text("Multiplicity method", format!("{:?}", mr.multiplicity.method))
-        .num("Significance / FDR threshold", threshold)
-        .p("Minimum raw P", min_raw_p, p_fmt, conf.alpha())
-        .p("Minimum adjusted P / q", min_adj_p, p_fmt, threshold);
+        .num(threshold_label, threshold)
+        .p("Minimum raw P", min_raw_p, p_fmt, min_raw_alpha);
+    if let Some(lbl) = min_adj_label {
+        summary_tab = summary_tab.p(lbl, min_adj_p, p_fmt, threshold);
+    }
     if let Some(ref detail) = skipped_detail {
         summary_tab.push_text("Excluded rows", detail.clone());
         summary_tab.push_footnote(format!("Excluded from multiplicity family (only the {} tested rows enter adjustment): {detail}", entries.len()));
@@ -341,7 +367,7 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
     push_scalar(&mut res, "Threshold", None, threshold);
     push_scalar(&mut res, "MinRawP", None, min_raw_p);
     push_scalar(&mut res, "MinAdjustedP", None, min_adj_p);
-    let mut hyp_explanation = String::from("Per-row test statistics and multiplicity-adjusted P/q values are available for Volcano plotting.");
+    let mut hyp_explanation = String::from(hyp_base);
     if let Some(note) = dep_note {
         hyp_explanation.push(' ');
         hyp_explanation.push_str(note);
@@ -918,4 +944,54 @@ fn run_single_row_comparison(ra: &[f64], rb: &[f64], mr: &MultipleRowTestsSpec, 
         df: out.df,
         p_val: out.p_value,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{GroupedTable, MultiplicitySpec, SubcolumnMode};
+
+    #[test]
+    fn multiple_row_summary_labels_match_executed_multiplicity_mode() {
+        let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 2).unwrap();
+        grp.row_titles = vec![String::from("Gene1"), String::from("Gene2")];
+        grp.data_sets[0].title = String::from("Ctrl");
+        grp.data_sets[1].title = String::from("Drug");
+        for (r, vals) in [(0, ([10.0, 10.5, 11.0], [15.0, 15.5, 16.0])), (1, ([20.0, 20.5, 21.0], [21.0, 21.5, 22.0]))] {
+            for s in 0..3 {
+                grp.data_sets[0].cells[r][s] = Cell::number(vals.0[s]);
+                grp.data_sets[1].cells[r][s] = Cell::number(vals.1[s]);
+            }
+        }
+        let sheet = DataSheet::new("mr-1", "MR", TableArchetype::Grouped(grp)).unwrap();
+
+        for (method, expected_row, expected_threshold, ban_adjusted) in [
+            (MultiplicityMethod::None, None, "Significance level (alpha)", true),
+            (MultiplicityMethod::FisherLsd, None, "Significance level (alpha)", true),
+            (MultiplicityMethod::HolmBonferroni, Some("Minimum adjusted P"), "Significance level (alpha)", false),
+            (MultiplicityMethod::BenjaminiHochbergFdr, Some("Minimum FDR q value"), "Desired FDR (Q)", false),
+            (MultiplicityMethod::TwoStageBkyFdr, Some("Minimum BKY decision value"), "Desired FDR (Q)", false),
+        ] {
+            let mr = MultipleRowTestsSpec {
+                multiplicity: MultiplicitySpec { method, threshold: 0.05, ..MultiplicitySpec::default() },
+                ..MultipleRowTestsSpec::default()
+            };
+            let spec = AnalysisSpec::new("res-mr", "mr-1", AnalysisKind::MultipleRowTTests(mr.clone())).unwrap();
+            let res = run_multiple_row_t_tests_analysis(&sheet, &spec, &mr).unwrap();
+            let sum = res.tabs.iter().find(|t| t.id == "multiple-row-summary").unwrap();
+            assert!(sum.row_labels.iter().any(|l| l == expected_threshold), "{method:?}: {:?}", sum.row_labels);
+            if let Some(lbl) = expected_row {
+                assert!(sum.row_labels.iter().any(|l| l == lbl), "{method:?} missing {lbl}: {:?}", sum.row_labels);
+            }
+            if ban_adjusted {
+                assert!(
+                    sum.row_labels.iter().all(|l| !l.to_ascii_lowercase().contains("adjusted") && !l.to_ascii_lowercase().contains("fdr")),
+                    "{method:?} summary leaked adjusted/FDR row label: {:?}",
+                    sum.row_labels
+                );
+                let hyp = res.checklist.iter().find(|c| c.assumption == "Multiple row hypothesis testing").unwrap();
+                assert!(hyp.explanation.contains("unadjusted P values"), "{method:?}: {}", hyp.explanation);
+            }
+        }
+    }
 }

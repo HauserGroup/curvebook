@@ -708,7 +708,9 @@ pub fn describe_cld_source(sheet: &ResultSheet, alpha_override: Option<f64>) -> 
         AnalysisKind::OneWayAnova(spec) => {
             let is_rank = matches!(spec.method, OneWayMethod::KruskalWallis | OneWayMethod::Friedman);
             let effective_method = crate::anova::executed_one_way_multiplicity_method(spec);
-            let test_name = if is_rank && matches!(effective_method, MultiplicityMethod::None | MultiplicityMethod::DunnRankSum) {
+            let test_name = if is_rank && spec.multiplicity.method.is_unadjusted() {
+                String::from("unadjusted Dunn's rank-sum test")
+            } else if is_rank && matches!(effective_method, MultiplicityMethod::None | MultiplicityMethod::DunnRankSum) {
                 String::from("Dunn's rank-sum test")
             } else {
                 String::from(cld_multiplicity_test_name(effective_method))
@@ -736,7 +738,7 @@ pub fn describe_cld_source(sheet: &ResultSheet, alpha_override: Option<f64>) -> 
             // Pairwise survival P values are always log-rank, whichever overall test was chosen.
             let executed = curvebook_stats_survival::survival::executed_survival_multiplicity_method(multiplicity);
             let name = if executed == MultiplicityMethod::None {
-                String::from("pairwise log-rank test")
+                String::from("unadjusted pairwise log-rank test")
             } else {
                 format!("pairwise log-rank ({})", cld_multiplicity_test_name(executed))
             };
@@ -849,5 +851,64 @@ mod tests {
         let err_bky = compute_cld_from_result_sheet(&s_bky, None, CldOptions { alpha_override: Some(0.01), ..CldOptions::default() })
             .expect_err("two-stage BKY must reject mismatched Q override");
         assert!(matches!(err_bky, StatsError::IncompatibleAnalysisSpec { .. }));
+    }
+
+    #[test]
+    fn describe_cld_source_discloses_unadjusted_rank_and_survival_comparisons() {
+        use curvebook_doc::{AnalysisSpec, MultiplicitySpec, OneWayAnovaSpec};
+        use curvebook_math::ConfidenceLevel;
+
+        for ow in [OneWayMethod::KruskalWallis, OneWayMethod::Friedman] {
+            for mm in [MultiplicityMethod::None, MultiplicityMethod::FisherLsd] {
+                let spec = AnalysisSpec::new(
+                    "res-rank-unadj",
+                    "ds-1",
+                    AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                        method: ow,
+                        multiplicity: MultiplicitySpec { method: mm, ..MultiplicitySpec::default() },
+                        ..OneWayAnovaSpec::for_method(ow)
+                    }),
+                )
+                .unwrap();
+                let sheet = ResultSheet::new(spec).unwrap();
+                let meta = describe_cld_source(&sheet, None);
+                assert_eq!(meta.test_name, "unadjusted Dunn's rank-sum test", "{ow:?} + {mm:?}");
+                assert_eq!(meta.subject, "Groups");
+                assert!(!meta.is_fdr);
+                let cap = format_cld_caption(&sheet, None);
+                assert!(cap.contains("unadjusted Dunn's rank-sum test"), "{cap}");
+            }
+        }
+
+        for mm in [MultiplicityMethod::None, MultiplicityMethod::FisherLsd] {
+            let mut spec = AnalysisSpec::new(
+                "res-km-unadj",
+                "ds-surv",
+                AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+                    log_rank_mantel_cox: true,
+                    gehan_breslow_wilcoxon: false,
+                    trend_test: false,
+                    asymmetrical_greenwood_ci: true,
+                    multiplicity: MultiplicitySpec { method: mm, ..MultiplicitySpec::default() },
+                    mv_time_column: None,
+                    mv_status_column: None,
+                    mv_group_column: None,
+                    event_code: None,
+                    censored_code: None,
+                    treat_other_as: Default::default(),
+                    ratio_median_ci: false,
+                    mv_status_columns: Vec::new(),
+                    mv_group_columns: Vec::new(),
+                    compute_rmst: false,
+                    rmst_horizon: None,
+                }),
+            )
+            .unwrap();
+            spec.confidence_level = ConfidenceLevel::DEFAULT_95;
+            let sheet = ResultSheet::new(spec).unwrap();
+            let meta = describe_cld_source(&sheet, None);
+            assert_eq!(meta.test_name, "unadjusted pairwise log-rank test", "KM + {mm:?}");
+            assert_eq!(meta.subject, "Groups");
+        }
     }
 }
