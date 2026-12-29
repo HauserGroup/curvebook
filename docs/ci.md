@@ -230,7 +230,6 @@ cargo xtask assets
 cargo xtask brands
 cargo xtask cleanroom
 cargo xtask design-tokens
-cargo xtask ui-commands --check
 cargo xtask secrets
 cargo xtask licenses
 cargo xtask telemetry

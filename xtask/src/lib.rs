@@ -36,7 +36,6 @@ mod stats;
 mod status;
 mod telemetry;
 pub mod text_decode;
-mod ui_commands;
 mod version;
 mod workflow_security;
 mod workflows;
@@ -72,7 +71,6 @@ commands:
   design-tokens [--verbose]
                         verify raw UI colours and sizes in crates/ui-egui/src stay within ratcheted ceilings
   i18n-report           report untranslated locale keys in curvebook-ui-egui
-  ui-commands [--check] sync (or verify) crates/mcp/src/ui_catalog.rs from crates/ui-egui
   commands [--check]    regenerate (or verify) docs/commands.md from curvebook-engine
   schemas [--check]     regenerate (or verify) docs/schemas/*.schema.json from curvebook-format
   docs-site [--check] [--output <dir>] [--build-manual [<dir>]] [--manual-dir <dir>] [--release <ver>] [--sitemap]
@@ -132,10 +130,6 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         "citations" => citations::run(&root, rest),
         "design-tokens" => design_tokens::run(&root, rest),
         "i18n-report" => run_no_args("i18n-report", rest, || cmd_i18n_report(&root)),
-        "ui-commands" => match parse_single_flag_with_help(rest, "--check", "usage: cargo xtask ui-commands [--check]")? {
-            Some(check) => ui_commands::run(&root, check),
-            None => Ok(()),
-        },
         "commands" => commands::run_cli(&root, rest),
         "schemas" => schemas::run_cli(&root, rest),
         "docs-site" => cmd_docs_site(&root, rest),

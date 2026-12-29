@@ -355,7 +355,6 @@ fn fa_sec23_12_14_stats_exact_and_remediated_xtask_platform_hygiene() -> Result<
         "xtask/src/ico.rs",
         "xtask/src/schemas.rs",
         "xtask/src/screenshots.rs",
-        "xtask/src/ui_commands.rs",
         "xtask/src/docs_site/mod.rs",
         "xtask/src/docs_site/verify.rs",
     ] {

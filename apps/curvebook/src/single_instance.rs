@@ -130,42 +130,48 @@ fn absolutize_handoff_paths(paths: &[PathBuf]) -> Vec<String> {
     out
 }
 
+struct AuthenticatedPrimary {
+    stream: LoopbackStream,
+    reader: BufReader<std::io::Take<LoopbackStream>>,
+    auth: ControlAuth,
+    client_nonce: [u8; 32],
+    server_nonce: [u8; 32],
+}
+
+fn connect_and_authenticate_primary(data_dir: &Path, timeout: Duration) -> Option<AuthenticatedPrimary> {
+    let path = instance_file_path(data_dir);
+    let desc = load_instance_descriptor(&path)?;
+    let auth = ControlAuth::from_token(desc.token).ok()?;
+    let client_nonce = ControlAuth::generate_nonce().ok()?;
+    let mut stream = LoopbackStream::connect(desc.port, timeout).ok()?;
+    let _ = stream.set_timeouts(timeout);
+    let read_stream = stream.try_clone().ok()?;
+    let mut reader = BufReader::new(read_stream.take(MAX_HANDOFF_REPLY_BYTES as u64));
+
+    // Mutual authentication: the listener must prove knowledge of the token for this connection's
+    // fresh nonce before the file paths are transmitted. The token itself is never sent.
+    if !write_json_line(&mut stream, &HandoffOpening { client_nonce: encode_hex_32(&client_nonce) }, MAX_HANDOFF_REPLY_BYTES) {
+        return None;
+    }
+    let mut challenge_buf = String::new();
+    if reader.read_line(&mut challenge_buf).is_err() {
+        return None;
+    }
+    let challenge = serde_json::from_str::<HandoffChallenge>(challenge_buf.trim()).ok()?;
+    let (Some(server_nonce), Some(server_proof)) = (decode_hex_32(&challenge.server_nonce), decode_hex_32(&challenge.server_proof)) else {
+        return None;
+    };
+    if !auth.verify_server_proof(&client_nonce, &server_nonce, &server_proof) {
+        return None;
+    }
+    Some(AuthenticatedPrimary { stream, reader, auth, client_nonce, server_nonce })
+}
+
 /// Probe whether `<data_dir>/instance.json` currently points to a live, authenticated primary
 /// instance without delivering any files (`CB-1972`).
 #[must_use]
 pub fn is_primary_instance_alive(data_dir: &Path, timeout: Duration) -> bool {
-    let path = instance_file_path(data_dir);
-    let Some(desc) = load_instance_descriptor(&path) else {
-        return false;
-    };
-    let Ok(auth) = ControlAuth::from_token(desc.token) else {
-        return false;
-    };
-    let Ok(client_nonce) = ControlAuth::generate_nonce() else {
-        return false;
-    };
-    let Ok(mut stream) = LoopbackStream::connect(desc.port, timeout) else {
-        return false;
-    };
-    let _ = stream.set_timeouts(timeout);
-    let Ok(read_stream) = stream.try_clone() else {
-        return false;
-    };
-    let mut reader = BufReader::new(read_stream.take(MAX_HANDOFF_REPLY_BYTES as u64));
-    if !write_json_line(&mut stream, &HandoffOpening { client_nonce: encode_hex_32(&client_nonce) }, MAX_HANDOFF_REPLY_BYTES) {
-        return false;
-    }
-    let mut challenge_buf = String::new();
-    if reader.read_line(&mut challenge_buf).is_err() {
-        return false;
-    }
-    let Ok(challenge) = serde_json::from_str::<HandoffChallenge>(challenge_buf.trim()) else {
-        return false;
-    };
-    let (Some(server_nonce), Some(server_proof)) = (decode_hex_32(&challenge.server_nonce), decode_hex_32(&challenge.server_proof)) else {
-        return false;
-    };
-    auth.verify_server_proof(&client_nonce, &server_nonce, &server_proof)
+    connect_and_authenticate_primary(data_dir, timeout).is_some()
 }
 
 /// Attempt to hand off `files` to an already-running primary instance described by
@@ -186,57 +192,25 @@ pub fn try_handoff_to_primary_with_timeout(data_dir: &Path, files: &[PathBuf], t
     if files.is_empty() || files.len() > MAX_HANDOFF_PATHS {
         return false;
     }
-    let path = instance_file_path(data_dir);
-    let Some(desc) = load_instance_descriptor(&path) else {
-        return false;
-    };
-    let Ok(auth) = ControlAuth::from_token(desc.token) else {
-        return false;
-    };
     let resolved_paths = absolutize_handoff_paths(files);
     if resolved_paths.is_empty() {
         return false;
     }
-    let Ok(client_nonce) = ControlAuth::generate_nonce() else {
+    let Some(mut primary) = connect_and_authenticate_primary(data_dir, timeout) else {
         return false;
     };
 
-    let Ok(mut stream) = LoopbackStream::connect(desc.port, timeout) else {
-        return false;
+    let req = HandoffRequest {
+        client_proof: encode_hex_32(&primary.auth.client_proof(&primary.client_nonce, &primary.server_nonce)),
+        paths: resolved_paths,
     };
-    let _ = stream.set_timeouts(timeout);
-    let Ok(read_stream) = stream.try_clone() else {
-        return false;
-    };
-    let mut reader = BufReader::new(read_stream.take(MAX_HANDOFF_REPLY_BYTES as u64));
-
-    // Mutual authentication: the listener must prove knowledge of the token for this connection's
-    // fresh nonce before the file paths are transmitted. The token itself is never sent.
-    if !write_json_line(&mut stream, &HandoffOpening { client_nonce: encode_hex_32(&client_nonce) }, MAX_HANDOFF_REPLY_BYTES) {
-        return false;
-    }
-    let mut challenge_buf = String::new();
-    if reader.read_line(&mut challenge_buf).is_err() {
-        return false;
-    }
-    let Ok(challenge) = serde_json::from_str::<HandoffChallenge>(challenge_buf.trim()) else {
-        return false;
-    };
-    let (Some(server_nonce), Some(server_proof)) = (decode_hex_32(&challenge.server_nonce), decode_hex_32(&challenge.server_proof)) else {
-        return false;
-    };
-    if !auth.verify_server_proof(&client_nonce, &server_nonce, &server_proof) {
+    if !write_json_line(&mut primary.stream, &req, MAX_HANDOFF_PAYLOAD_BYTES) {
         return false;
     }
 
-    let req = HandoffRequest { client_proof: encode_hex_32(&auth.client_proof(&client_nonce, &server_nonce)), paths: resolved_paths };
-    if !write_json_line(&mut stream, &req, MAX_HANDOFF_PAYLOAD_BYTES) {
-        return false;
-    }
-
-    reader.get_mut().set_limit(MAX_HANDOFF_REPLY_BYTES as u64);
+    primary.reader.get_mut().set_limit(MAX_HANDOFF_REPLY_BYTES as u64);
     let mut reply_buf = String::new();
-    if reader.read_line(&mut reply_buf).is_err() {
+    if primary.reader.read_line(&mut reply_buf).is_err() {
         return false;
     }
     matches!(serde_json::from_str::<HandoffReply>(reply_buf.trim()), Ok(HandoffReply { ok: true, .. }))

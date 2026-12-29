@@ -16,7 +16,7 @@ This builds `./target/release/curvebook-cli` (`.\target\release\curvebook-cli.ex
 - `completions.rs`: `completions/complete` handler for `ref/prompt` arguments and `ref/resource` URI templates (`sheet://`, `result://`, `graph://`), capped at 100 values.
 - `resources.rs`: `sheet://`, `result://`, and `graph://` descriptors/templates with text + base64 PNG/SVG rendering.
 - `prompts.rs`: Guided scientific workflow prompts with strict argument validation.
-- `tools/` (`mod.rs`, `catalog.rs`, `dispatch.rs`, `args.rs`, `batch.rs`, `inspect.rs`, `live_control.rs`), `gui_tools.rs`, `toolsets.rs`, `formats/`, `ui_catalog.rs`, `errors.rs`: Core tools (`outputSchema`, progressive `CommandGroup` and `gui` toolsets; calling an unknown tool or a tool in a disabled toolset returns JSON-RPC `-32602` / `ERR_INVALID_PARAMS` with an `enable_toolset` hint), `McpLogLevel` / `_meta.progressToken` state, and streaming notifications.
+- `tools/` (`mod.rs`, `catalog.rs`, `dispatch.rs`, `args.rs`, `batch.rs`, `inspect.rs`, `live_control.rs`), `gui_tools.rs`, `toolsets.rs`, `formats/`, `ui_catalog` (re-exported from `curvebook-ui-nav::ui_commands`), `errors.rs`: Core tools (`outputSchema`, progressive `CommandGroup` and `gui` toolsets; calling an unknown tool or a tool in a disabled toolset returns JSON-RPC `-32602` / `ERR_INVALID_PARAMS` with an `enable_toolset` hint), `McpLogLevel` / `_meta.progressToken` state, and streaming notifications.
 
 ## `GuiSessionHost` & Live Desktop Attach
 
@@ -26,4 +26,4 @@ This builds `./target/release/curvebook-cli` (`.\target\release\curvebook-cli.ex
 
 ## UI Command Sync
 
-Desktop UI commands declared in `crates/ui-egui/src/menus/ui_commands.rs` (`UI_COMMANDS`; live count in [`STATUS.md`](STATUS.md)) are mirrored into `crates/mcp/src/ui_catalog.rs` via `cargo xtask ui-commands` (enforced in CI with `cargo xtask ui-commands --check`) so `curvebook-mcp` never depends directly on `curvebook-ui-egui`.
+Desktop UI commands declared in `crates/ui-nav/src/ui_commands/mod.rs` (`UI_COMMANDS`; live count in [`STATUS.md`](STATUS.md)) are single-sourced in L5 `curvebook-ui-nav` and re-exported by `curvebook-mcp` as `ui_catalog` so `curvebook-mcp` never depends directly on `curvebook-ui-egui`.

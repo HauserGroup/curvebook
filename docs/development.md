@@ -54,7 +54,6 @@ cache behavior, per-test timeouts, and scoped `cargo xtask ci <stage>` commands.
 | Enforce OKLab/OKLCH design-token literal ratchet | `cargo xtask design-tokens` |
 | Build or verify the offline reference manual (`--check`, `--build-manual`) | `cargo xtask-full docs-site [--check]` |
 | Check translation coverage | `cargo xtask i18n-report` |
-| Sync desktop UI commands to MCP catalog | `cargo xtask ui-commands` |
 | Verify offline corpus & NIST StRD suites (`--fetch` to download) | `cargo xtask corpus` |
 | Print per-crate LOC and test statistics | `cargo xtask stats` |
 | Write a local source-coverage report (lcov + HTML) | `cargo xtask coverage [-p <crate>]` |

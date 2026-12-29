@@ -43,7 +43,7 @@ Every rule in this section is non-negotiable:
 Keep generated artifacts synced with the typed registries (never hand-edit generated files or use positional tuples; [docs/pitfalls.md](docs/pitfalls.md)):
 
 - **Engine commands:** `crates/engine/src/cmd/mod.rs` (`cmd::registry()`) -> regenerate [docs/commands.md](docs/commands.md) with `cargo xtask commands`.
-- **UI commands:** `crates/ui-egui/src/menus/ui_commands.rs` (`UI_COMMANDS`, including each command's `HeadlessReach` verified against `cmd::registry()`) -> regenerate `crates/mcp/src/ui_catalog.rs` with `cargo xtask ui-commands`.
+- **UI commands:** `crates/ui-nav/src/ui_commands/mod.rs` (`UI_COMMANDS`, including each command's `HeadlessReach` verified against `cmd::registry()`), single-sourced in L5 `curvebook-ui-nav` and re-exported by `curvebook-ui-egui` and `curvebook-mcp` (`ui_catalog`).
 
 Before adding or editing commands, read [docs/extending.md](docs/extending.md) and [docs/command-ids.md](docs/command-ids.md).
 
@@ -86,7 +86,7 @@ Details and reserved binary exceptions: [docs/development.md#tests--numerical-ve
 
 ### Verification & Parallel Agents
 
-- **Done means:** Tests, lints, oracles, and generated-file `--check` gates (`ui_catalog.rs`, `docs/commands.md`, `docs/schemas/*.schema.json`) pass with zero warnings; roadmap/status entries stay accurate.
+- **Done means:** Tests, lints, oracles, and generated-file `--check` gates (`docs/commands.md`, `docs/schemas/*.schema.json`) pass with zero warnings; roadmap/status entries stay accurate.
 - **Verification:** Iterate with scoped checks (`cargo xtask ci quick --direct`, `cargo xtask workflows`); run `cargo xtask ci quick` before opening a PR (`--transitive` for cross-crate API/wire changes; hosted CI is the full gate). Reuse passing results when inputs are unchanged; never report a partial or failed run as passed.
 - **Two-strike stop:** After two failed fix attempts for the same failing check or root cause, stop, leave the PR as a draft, state what was tried, and ask the user.
 - **Pre-existing `main` failures:** If a check also fails on `main`, link the failing `main` run under **Not verified** and do not fold unrelated fixes into your PR.

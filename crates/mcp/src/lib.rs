@@ -2,8 +2,8 @@
 //! headless batch/agent sessions and live attachment to a running desktop window over the control
 //! channel.
 //!
-//! Layer L6 crate: never depends on `curvebook-ui-egui`; UI command discovery uses the generated
-//! `ui_catalog` mirror checked by `cargo xtask ui-commands --check`.
+//! Layer L6 crate: never depends on `curvebook-ui-egui`; UI command discovery re-exports the
+//! UI-toolkit-free `curvebook_ui_nav::ui_commands` registry as `ui_catalog`.
 //! Governing spec: `docs/mcp.md` and `docs/implementation/scripting-and-automation.md`.
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
@@ -19,7 +19,7 @@ pub mod protocol;
 pub mod resources;
 pub mod tools;
 pub mod toolsets;
-pub mod ui_catalog;
+pub use curvebook_ui_nav::ui_commands as ui_catalog;
 
 /// MCP server protocol name advertised during initialization.
 pub const SERVER_NAME: &str = "curvebook";

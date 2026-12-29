@@ -7,7 +7,7 @@ use std::time::Instant;
 use crate::docs_site;
 use crate::{
     assets, brands, citations, cleanroom, cmd_i18n_report, cmd_layers, cmd_test, commands, design_tokens, has_cargo_nextest, licenses, pending,
-    run_cargo, run_cargo_strs, schemas, screenshots, secrets, status, telemetry, ui_commands, version, workflows,
+    run_cargo, run_cargo_strs, schemas, screenshots, secrets, status, telemetry, version, workflows,
 };
 
 // Keep genuine benchmark, throughput, and anti-DoS wall-clock suites off the parallel correctness
@@ -250,7 +250,6 @@ pub(crate) fn policy(root: &Path, include_i18n: bool) -> Result<(), String> {
     if include_i18n {
         cmd_i18n_report(root)?;
     }
-    ui_commands::run(root, true)?;
     commands::run(root, true)?;
     schemas::run(root, true)?;
     #[cfg(feature = "docs-site")]
