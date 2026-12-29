@@ -1,9 +1,10 @@
 //! Survival analysis, competing risks, ROC, GLM, simple logistic, PCA, correlation, clustering, MI, and MANOVA.
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, CellValue, ClusterDirection, ClusterDistance, ClusterLinkage, CompetingRisksSpec, CorrelationMethod, CoxTieMethod,
-    ErrorCode, GlmFamily, GlmSpec, KMeansAlgorithm, ManovaSpec, MultipleVariablesTable, MultiplicitySpec, MultivariateSpec, PcaRetentionRule,
-    RegressionCiMethod, RocSpec, SimpleLogisticSpec, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, VariableRole, XyTable,
+    AnalysisKind, AnalysisSpec, CellValue, ClusterDirection, ClusterDistance, ClusterLinkage, CmhSpec, CompetingRisksSpec, CorrelationMethod,
+    CoxTieMethod, ErrorCode, GlmFamily, GlmSpec, KMeansAlgorithm, ManovaSpec, MultipleVariablesTable, MultiplicitySpec, MultivariateSpec,
+    PcaRetentionRule, RegressionCiMethod, RocSpec, SimpleLogisticSpec, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, VariableColumn, VariableRole,
+    XyTable,
 };
 use serde_json::Value;
 
@@ -215,6 +216,188 @@ pub(super) fn persist_mv_km_defaults(mv: &MultipleVariablesTable, selected: &[us
             .iter()
             .copied()
             .find(|&i| i != time_col && !is_status_col(i) && mv.variables.get(i).is_some_and(|v| v.role == VariableRole::Categorical));
+    }
+}
+
+fn manova_column_is_numeric(col: &VariableColumn) -> bool {
+    matches!(col.role, VariableRole::Continuous | VariableRole::Calculated)
+        || (col.role != VariableRole::Label && col.cells.iter().any(|c| c.active_number().is_some()))
+}
+
+pub(super) fn persist_mv_manova_defaults(mv: &MultipleVariablesTable, selected: &[usize], manova: &mut ManovaSpec) {
+    let n_vars = mv.variables.len();
+    if n_vars < 3 || manova.group_column.is_some_and(|g| g >= n_vars) || manova.response_columns.iter().any(|&c| c >= n_vars) {
+        return;
+    }
+    let group_col_idx = match manova.group_column {
+        Some(idx) => idx,
+        None => {
+            let Some(inferred) = mv
+                .variables
+                .iter()
+                .position(|v| v.role == VariableRole::Categorical)
+                .or_else(|| mv.variables.iter().position(|v| !manova_column_is_numeric(v)))
+            else {
+                return;
+            };
+            if manova.response_columns.contains(&inferred) {
+                return;
+            }
+            inferred
+        }
+    };
+    if manova.response_columns.is_empty() {
+        let raw_responses: Vec<usize> = if !selected.is_empty() {
+            selected.iter().copied().filter(|&c| c < n_vars && c != group_col_idx).collect()
+        } else {
+            (0..n_vars).filter(|&c| c != group_col_idx && mv.variables.get(c).is_some_and(manova_column_is_numeric)).collect()
+        };
+        let mut deduped = Vec::with_capacity(raw_responses.len());
+        for c in raw_responses {
+            if !deduped.contains(&c) {
+                deduped.push(c);
+            }
+        }
+        if deduped.len() < 2 {
+            return;
+        }
+        manova.response_columns = deduped;
+    }
+    if manova.group_column.is_none() {
+        manova.group_column = Some(group_col_idx);
+    }
+}
+
+fn cmh_is_count_like_title(title: &str) -> bool {
+    let t = title.trim().to_ascii_lowercase();
+    matches!(
+        t.as_str(),
+        "count"
+            | "counts"
+            | "freq"
+            | "frequency"
+            | "frequencies"
+            | "n"
+            | "weight"
+            | "weights"
+            | "cases"
+            | "subjects"
+            | "total"
+            | "obs"
+            | "observations"
+    ) || t.contains("count")
+        || t.contains("freq")
+}
+
+fn cmh_column_is_valid_auto_count(col: &VariableColumn) -> bool {
+    const TWO_POW_64: f64 = (1_u128 << 64) as f64;
+    if !matches!(col.role, VariableRole::Continuous | VariableRole::Calculated) || !cmh_is_count_like_title(&col.title) {
+        return false;
+    }
+    let mut saw_active = false;
+    for cell in &col.cells {
+        if let Some(v) = cell.active_number() {
+            if !v.is_finite() || v < 0.0 || v.fract() != 0.0 || v >= TWO_POW_64 {
+                return false;
+            }
+            saw_active = true;
+        }
+    }
+    saw_active
+}
+
+pub(super) fn persist_mv_cmh_defaults(mv: &MultipleVariablesTable, cmh: &mut CmhSpec) {
+    let n_vars = mv.variables.len();
+    if n_vars < 3
+        || cmh.exposure_column.is_some_and(|i| i >= n_vars)
+        || cmh.outcome_column.is_some_and(|i| i >= n_vars)
+        || cmh.stratum_column.is_some_and(|i| i >= n_vars)
+        || cmh.count_column.is_some_and(|i| i >= n_vars)
+    {
+        return;
+    }
+    let cat_cols: Vec<usize> = (0..n_vars).filter(|&i| mv.variables.get(i).is_some_and(|v| v.role == VariableRole::Categorical)).collect();
+    let pick_cat = |explicit: Option<usize>, used: &[usize]| -> Option<usize> {
+        if let Some(idx) = explicit { (!used.contains(&idx)).then_some(idx) } else { cat_cols.iter().copied().find(|c| !used.contains(c)) }
+    };
+    let Some(exp_col) = pick_cat(cmh.exposure_column, &[]) else { return };
+    let Some(out_col) = pick_cat(cmh.outcome_column, &[exp_col]) else { return };
+    let Some(str_col) = pick_cat(cmh.stratum_column, &[exp_col, out_col]) else { return };
+    if cmh.count_column.is_some_and(|c| c == exp_col || c == out_col || c == str_col) {
+        return;
+    }
+    let cnt_col = cmh.count_column.or_else(|| {
+        (0..n_vars).find(|&i| i != exp_col && i != out_col && i != str_col && mv.variables.get(i).is_some_and(cmh_column_is_valid_auto_count))
+    });
+    cmh.exposure_column = Some(exp_col);
+    cmh.outcome_column = Some(out_col);
+    cmh.stratum_column = Some(str_col);
+    if cmh.count_column.is_none() {
+        cmh.count_column = cnt_col;
+    }
+}
+
+fn cr_column_is_numeric_candidate(col: &VariableColumn) -> bool {
+    !matches!(col.role, VariableRole::Categorical | VariableRole::Label)
+        && (matches!(col.role, VariableRole::Continuous | VariableRole::Calculated) || col.cells.iter().any(|c| c.active_number().is_some()))
+}
+
+fn title_matches_any_hint(title: &str, hints: &[&str]) -> bool {
+    let lower = title.to_ascii_lowercase();
+    hints.iter().any(|h| lower.contains(h))
+}
+
+pub(super) fn persist_mv_competing_risks_defaults(mv: &MultipleVariablesTable, selected: &[usize], cr: &mut CompetingRisksSpec) {
+    let n_vars = mv.variables.len();
+    if n_vars < 2
+        || cr.time_column.is_some_and(|i| i >= n_vars)
+        || cr.status_column.is_some_and(|i| i >= n_vars)
+        || cr.group_column.is_some_and(|i| i >= n_vars)
+    {
+        return;
+    }
+    let selected_pool: Vec<usize> =
+        if selected.is_empty() { (0..n_vars).collect() } else { selected.iter().copied().filter(|&i| i < n_vars).collect() };
+    let numeric_cols: Vec<usize> =
+        selected_pool.iter().copied().filter(|&i| mv.variables.get(i).is_some_and(cr_column_is_numeric_candidate)).collect();
+    let Some(time_col) = cr.time_column.or_else(|| {
+        numeric_cols
+            .iter()
+            .copied()
+            .find(|&i| mv.variables.get(i).is_some_and(|v| title_matches_any_hint(&v.title, &["time", "surv", "follow", "dur"])))
+            .or_else(|| numeric_cols.first().copied())
+    }) else {
+        return;
+    };
+    let status_col = match cr.status_column {
+        Some(idx) if idx != time_col => idx,
+        Some(_) => return,
+        None => {
+            let Some(inferred) = numeric_cols
+                .iter()
+                .copied()
+                .find(|&i| {
+                    i != time_col && mv.variables.get(i).is_some_and(|v| title_matches_any_hint(&v.title, &["status", "event", "cause", "censor"]))
+                })
+                .or_else(|| numeric_cols.iter().copied().find(|&i| i != time_col))
+            else {
+                return;
+            };
+            inferred
+        }
+    };
+    let group_col = match cr.group_column {
+        Some(idx) if idx != time_col && idx != status_col => Some(idx),
+        Some(_) => return,
+        None => selected_pool
+            .iter()
+            .copied()
+            .find(|&i| i != time_col && i != status_col && mv.variables.get(i).is_some_and(|v| v.role == VariableRole::Categorical)),
+    };
+    cr.time_column = Some(time_col);
+    cr.status_column = Some(status_col);
+    if cr.group_column.is_none() {
+        cr.group_column = group_col;
     }
 }
 

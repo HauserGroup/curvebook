@@ -681,6 +681,13 @@ fn describe_parameter_contrasts_runs(s: &NonlinearFitSpec, res: &ResultSheet, ma
         return Some(vec![plain(msg)]);
     }
 
+    if res.is_computed_readable()
+        && let Some(skipped) =
+            res.checklist.iter().find(|c| matches!(c.assumption.as_str(), "Parameter contrasts (excluded control)" | "Parameter contrasts"))
+    {
+        return Some(vec![plain(skipped.explanation.clone())]);
+    }
+
     // Spec-based fallback only when ResultSheet is Dirty / Imported or contrasts were skipped.
     let requested_ci = if eff_spec.prefer_profile_ci {
         "reparameterized profile-likelihood CIs (with joint-covariance Wald fallback)"
@@ -727,4 +734,36 @@ fn resolve_equation_description(s: &NonlinearFitSpec) -> (String, Vec<String>, S
 
 fn opt_bound_str(bound: Option<f64>) -> String {
     bound.map_or_else(|| String::from("unbounded"), format_exact_float)
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, ChecklistItem, ChecklistStatus, CurveContrastFamily, CurveParameterContrastSpec, DataSheet, NonlinearFitSpec,
+        ProjectDocument, ResultSheet, ResultStatus, SheetId, SubcolumnMode, TableArchetype, XyTable,
+    };
+
+    use crate::{ReportFormat, generate_methods_report};
+
+    #[test]
+    fn nonlinear_methods_report_surfaces_omitted_contrasts_for_excluded_control() -> Result<(), Box<dyn std::error::Error>> {
+        let mut doc = ProjectDocument::new("FitExcludedCtrl")?;
+        doc.add_data_sheet(DataSheet::new("xy-1", "XY", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 3, 2)?))?)?;
+        let mut nl = NonlinearFitSpec::new("straight_line");
+        nl.parameter_contrasts =
+            Some(CurveParameterContrastSpec { family: CurveContrastFamily::VsControl { control_dataset_index: 0 }, ..Default::default() });
+        let mut fit_rs = ResultSheet::new(AnalysisSpec::new("fit-1", "xy-1", AnalysisKind::NonlinearRegression(Box::new(nl)))?)?;
+        fit_rs.status = ResultStatus::UpToDate;
+        fit_rs.checklist.push(ChecklistItem {
+            assumption: "Parameter contrasts (excluded control)".into(),
+            status: ChecklistStatus::Warn,
+            diagnostic_metric: None,
+            explanation: "Pairwise parameter contrasts against control group `Vehicle` were omitted.".into(),
+            remediation: None,
+        });
+        doc.add_result_sheet(fit_rs)?;
+        let fit_txt = generate_methods_report(&doc, &SheetId::new("fit-1"), ReportFormat::PlainText)?;
+        assert!(fit_txt.contains("Vehicle") && fit_txt.contains("omitted"), "{fit_txt}");
+        Ok(())
+    }
 }

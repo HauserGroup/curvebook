@@ -532,6 +532,30 @@ pub(crate) fn exec_result_generate_report(ctx: &mut Ctx<'_>, params: GenerateRep
     )
 }
 
+pub(super) fn validate_bland_altman_for_sheet(source_ds: &DataSheet, ba: &BlandAltmanSpec) -> Result<(), EngineError> {
+    match &source_ds.archetype {
+        TableArchetype::Xy(xy) => {
+            if xy.data_sets.is_empty() {
+                if ba.xy_y_column.is_some() {
+                    return Err(bad_input("Bland-Altman `xy_y_column` is out of range for an XY table with 0 Y data sets"));
+                }
+                return Ok(());
+            }
+            validate_xy_bland_altman_params(xy, ba)
+        }
+        _ => {
+            if ba.xy_y_column.is_some() {
+                return Err(bad_input(format!(
+                    "Bland-Altman `xy_y_column` is only supported on XY tables with `xy_compare_x_vs_y: true` (got `{}` table)",
+                    source_ds.kind().label()
+                ))
+                .with_remediation("Remove `xy_y_column` for non-XY tables and use `column_a` / `column_b` instead."));
+            }
+            Ok(())
+        }
+    }
+}
+
 pub(super) fn validate_xy_bland_altman_params(xy: &XyTable, ba: &BlandAltmanSpec) -> Result<(), EngineError> {
     if ba.column_a == ba.column_b {
         return Err(bad_input(format!("Bland-Altman requires two distinct columns (`column_a` = {}, `column_b` = {})", ba.column_a, ba.column_b)));
@@ -540,9 +564,24 @@ pub(super) fn validate_xy_bland_altman_params(xy: &XyTable, ba: &BlandAltmanSpec
     if compare_x_vs_y {
         if ba.column_a != 0 || ba.column_b != 1 {
             let missing = if ba.column_a != 0 { ba.column_a } else { ba.column_b };
-            return Err(bad_input(format!("X-vs-Y XY Bland-Altman compares X (0) vs Y0 (1); invalid column index {missing}")));
+            return Err(bad_input(format!(
+                "X-vs-Y XY Bland-Altman compares X (0) vs Y[xy_y_column] (canonical column_a = 0, column_b = 1); invalid column index {missing}"
+            )));
+        }
+        let y_col = ba.effective_xy_y_column();
+        if y_col >= xy.data_sets.len() {
+            return Err(bad_input(format!(
+                "X-vs-Y XY Bland-Altman `xy_y_column` {y_col} out of range for XY table with {} Y data set(s)",
+                xy.data_sets.len()
+            )));
         }
         return Ok(());
+    }
+    if ba.xy_y_column.is_some() {
+        return Err(bad_input(
+            "Bland-Altman `xy_y_column` cannot be set when `xy_compare_x_vs_y` is false (Y-vs-Y comparison uses `column_a` and `column_b`)",
+        )
+        .with_remediation("Set `xy_compare_x_vs_y: true` to compare X against `Y[xy_y_column]`, or omit `xy_y_column`."));
     }
     if ba.column_a >= xy.data_sets.len() || ba.column_b >= xy.data_sets.len() {
         let missing = if ba.column_a >= xy.data_sets.len() { ba.column_a } else { ba.column_b };

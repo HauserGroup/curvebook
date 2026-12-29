@@ -17,17 +17,23 @@ use serde_json::json;
 fn bland_altman_xy_compare_mode_serde_and_defaults() {
     let def = BlandAltmanSpec::default();
     assert_eq!(def.xy_compare_x_vs_y, None);
+    assert_eq!(def.xy_y_column, None);
+    assert_eq!(def.effective_xy_y_column(), 0);
 
-    // Default omits `xy_compare_x_vs_y` cleanly and legacy payloads deserialize as `None`.
+    // Default omits `xy_compare_x_vs_y` and `xy_y_column` cleanly and legacy payloads deserialize as `None`.
     let json_def = serde_json::to_string(&def).unwrap();
     assert!(!json_def.contains("xy_compare_x_vs_y"), "default JSON unexpectedly serialized None field: {json_def}");
+    assert!(!json_def.contains("xy_y_column"), "default JSON unexpectedly serialized None field: {json_def}");
     let legacy = r#"{"column_a":0,"column_b":1,"percent_difference":false}"#;
     assert_eq!(serde_json::from_str::<BlandAltmanSpec>(legacy).unwrap(), def);
 
     for mode in [None, Some(true), Some(false)] {
-        let spec = BlandAltmanSpec { xy_compare_x_vs_y: mode, ..BlandAltmanSpec::default() };
-        let rt: BlandAltmanSpec = serde_json::from_str(&serde_json::to_string(&spec).unwrap()).unwrap();
-        assert_eq!(rt, spec);
+        for y_col in [None, Some(0), Some(2)] {
+            let spec = BlandAltmanSpec { xy_compare_x_vs_y: mode, xy_y_column: y_col, ..BlandAltmanSpec::default() };
+            assert_eq!(spec.effective_xy_y_column(), y_col.unwrap_or(0));
+            let rt: BlandAltmanSpec = serde_json::from_str(&serde_json::to_string(&spec).unwrap()).unwrap();
+            assert_eq!(rt, spec);
+        }
     }
 }
 

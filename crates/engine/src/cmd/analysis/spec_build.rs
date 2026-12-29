@@ -333,6 +333,9 @@ pub(super) fn validate_domain_and_compat(kind: &AnalysisKind, domain: AnalysisDo
 }
 
 fn validate_xy_analysis_spec(ds: &DataSheet, spec: &AnalysisSpec) -> Result<(), EngineError> {
+    if let AnalysisKind::BlandAltman(ba) = &spec.kind {
+        return descriptive::validate_bland_altman_for_sheet(ds, ba);
+    }
     let TableArchetype::Xy(xy) = &ds.archetype else {
         return Ok(());
     };
@@ -340,7 +343,6 @@ fn validate_xy_analysis_spec(ds: &DataSheet, spec: &AnalysisSpec) -> Result<(), 
         return Ok(());
     }
     match &spec.kind {
-        AnalysisKind::BlandAltman(ba) => descriptive::validate_xy_bland_altman_params(xy, ba),
         AnalysisKind::GeneralizedLinearModel(glm) => survival_multivariate::validate_xy_glm_params(xy, &spec.selected_data_sets, glm),
         _ => Ok(()),
     }
@@ -544,6 +546,9 @@ pub(super) fn persist_default_mv_columns(source_ds: &DataSheet, spec: &mut Analy
         AnalysisKind::NonlinearRegression(nl) => regression_fit::persist_mv_nonlinear_defaults(mv, &spec.selected_data_sets, nl),
         AnalysisKind::LinearRegression(_) => regression_fit::persist_mv_linear_defaults(mv, &mut spec.selected_data_sets),
         AnalysisKind::Survival(surv) => survival_multivariate::persist_mv_km_defaults(mv, &spec.selected_data_sets, surv),
+        AnalysisKind::Manova(manova) => survival_multivariate::persist_mv_manova_defaults(mv, &spec.selected_data_sets, manova),
+        AnalysisKind::CochranMantelHaenszel(cmh) => survival_multivariate::persist_mv_cmh_defaults(mv, cmh),
+        AnalysisKind::CompetingRisks(cr) => survival_multivariate::persist_mv_competing_risks_defaults(mv, &spec.selected_data_sets, cr),
         other if other.descriptor().auto_selects_mv_numeric_columns && spec.selected_data_sets.is_empty() => {
             let numeric_cols: Vec<usize> = mv.variables.iter().enumerate().filter(|(_, v)| is_mv_numeric_var(v)).map(|(i, _)| i).collect();
             if !numeric_cols.is_empty() {
@@ -575,10 +580,7 @@ pub(super) fn persist_default_mv_columns(source_ds: &DataSheet, spec: &mut Analy
         | AnalysisKind::GeneralizedLinearModel(_)
         | AnalysisKind::Ancova(_)
         | AnalysisKind::FactorialAnova(_)
-        | AnalysisKind::CochranMantelHaenszel(_)
-        | AnalysisKind::PValueStack(_)
-        | AnalysisKind::Manova(_)
-        | AnalysisKind::CompetingRisks(_) => {}
+        | AnalysisKind::PValueStack(_) => {}
     }
 }
 
@@ -887,7 +889,8 @@ fn field_expects_whole_int(kind: &AnalysisKind, key: &str) -> bool {
             matches!(key, "column" | "stratify_column" | "seed" | "baseline_columns" | "subject_column" | "row_title_column")
         }
         AnalysisKind::PowerAnalysis(_) => matches!(key, "num_groups"),
-        AnalysisKind::BlandAltman(_) | AnalysisKind::FrequencyDistribution(_) => matches!(key, "column"),
+        AnalysisKind::BlandAltman(_) => matches!(key, "column" | "xy_y_column"),
+        AnalysisKind::FrequencyDistribution(_) => matches!(key, "column"),
         _ => false,
     }
 }

@@ -225,7 +225,7 @@ fn honest_models_linear_deming_logistic_ba_pb_and_spline_lowess() {
         (
             "ba-diff-yy-95",
             "xy-lin",
-            BlandAltmanSpec { column_a: 0, column_b: 1, percent_difference: false, xy_compare_x_vs_y: Some(false) },
+            BlandAltmanSpec { column_a: 0, column_b: 1, percent_difference: false, xy_compare_x_vs_y: Some(false), ..Default::default() },
             95.0,
             "AssayA",
             "AssayB",
@@ -233,7 +233,7 @@ fn honest_models_linear_deming_logistic_ba_pb_and_spline_lowess() {
         (
             "ba-pct-yy-99",
             "xy-lin",
-            BlandAltmanSpec { column_a: 0, column_b: 1, percent_difference: true, xy_compare_x_vs_y: Some(false) },
+            BlandAltmanSpec { column_a: 0, column_b: 1, percent_difference: true, xy_compare_x_vs_y: Some(false), ..Default::default() },
             99.0,
             "AssayA",
             "AssayB",
@@ -241,7 +241,7 @@ fn honest_models_linear_deming_logistic_ba_pb_and_spline_lowess() {
         (
             "ba-diff-xy-90",
             "xy-ba1",
-            BlandAltmanSpec { column_a: 0, column_b: 1, percent_difference: false, xy_compare_x_vs_y: Some(true) },
+            BlandAltmanSpec { column_a: 0, column_b: 1, percent_difference: false, xy_compare_x_vs_y: Some(true), ..Default::default() },
             90.0,
             "GoldStd",
             "NewAssay",

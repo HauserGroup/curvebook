@@ -22,7 +22,7 @@ use serde_json::json;
 use self::col_plan::ColMapTarget;
 pub(crate) use self::col_plan::ConversionColPlan;
 use self::impact::{ConversionImpact, build_enriched_conversion_preview, plan_conversion_impacts, preserve_mappable_incoming_links};
-use self::remap_analysis::analysis_references_sheet;
+use self::remap_analysis::{POISON_COL_SENTINEL, analysis_references_sheet, poison_analysis_spec_oob};
 pub(crate) use self::remap_analysis::{SourceRemapMeta, remap_analysis_spec_for_conversion};
 use self::remap_delete_col::remap_analysis_spec_for_delete_columns;
 use self::remap_graph::{ConvertedSheetBounds, graph_references_sheet};
@@ -193,11 +193,58 @@ pub(crate) fn exec_convert_archetype(ctx: &mut Ctx<'_>, p: ConvertArchetypeParam
     Ok(outcome)
 }
 
-fn is_identity_col_plan(plan: &ConversionColPlan) -> bool {
+pub(super) fn is_identity_col_plan(plan: &ConversionColPlan) -> bool {
     plan.cols.len() == plan.converted_col_count && plan.cols.iter().enumerate().all(|(i, t)| matches!(t, ColMapTarget::Exact(new_c) if *new_c == i))
 }
 
-fn transform_output_source_columns(spec: &AnalysisSpec, total_input_cols: usize) -> Option<Vec<usize>> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum TransformOutSrc {
+    ExternalAxis,
+    SourceCol(usize),
+}
+
+pub(crate) fn predicted_transform_output_kind(spec: &AnalysisSpec, source_kind: TableKind) -> TableKind {
+    match &spec.kind {
+        AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { target_archetype, .. }) => *target_archetype,
+        _ => source_kind,
+    }
+}
+
+fn select_transform_output_sources(
+    spec: &AnalysisSpec,
+    source_kind: Option<TableKind>,
+    target_archetype: TableKind,
+    total_input_cols: usize,
+    row_title_column: Option<usize>,
+    subject_column: Option<usize>,
+    contingency_count_column: Option<usize>,
+) -> Vec<TransformOutSrc> {
+    let selected: Vec<usize> = if spec.selected_data_sets.is_empty() {
+        (0..total_input_cols).collect()
+    } else {
+        spec.selected_data_sets.iter().copied().filter(|&c| c < total_input_cols).collect()
+    };
+    let effective: Vec<usize> =
+        selected.into_iter().filter(|&c| Some(c) != row_title_column && Some(c) != subject_column && Some(c) != contingency_count_column).collect();
+    let Some(src_kind) = source_kind else {
+        return effective.into_iter().map(TransformOutSrc::SourceCol).collect();
+    };
+    if src_kind == target_archetype {
+        return effective.into_iter().map(TransformOutSrc::SourceCol).collect();
+    }
+    let has_external_axis = matches!(src_kind, TableKind::Xy | TableKind::Survival);
+    let drops_axis_target = matches!(target_archetype, TableKind::Contingency | TableKind::PartsOfWhole);
+    let include_axis = has_external_axis && !drops_axis_target;
+    if include_axis && !matches!(target_archetype, TableKind::Xy | TableKind::Survival) {
+        std::iter::once(TransformOutSrc::ExternalAxis).chain(effective.into_iter().map(TransformOutSrc::SourceCol)).collect()
+    } else if !has_external_axis && matches!(target_archetype, TableKind::Xy | TableKind::Survival) && effective.len() >= 2 {
+        effective.into_iter().skip(1).map(TransformOutSrc::SourceCol).collect()
+    } else {
+        effective.into_iter().map(TransformOutSrc::SourceCol).collect()
+    }
+}
+
+fn transform_output_source_columns(spec: &AnalysisSpec, source_kind: Option<TableKind>, total_input_cols: usize) -> Option<Vec<TransformOutSrc>> {
     let selected: Vec<usize> = if spec.selected_data_sets.is_empty() {
         (0..total_input_cols).collect()
     } else {
@@ -205,13 +252,15 @@ fn transform_output_source_columns(spec: &AnalysisSpec, total_input_cols: usize)
     };
     match &spec.kind {
         AnalysisKind::Transform(tx) => match tx {
-            TransformAnalysisSpec::Math { pharmacology_preset, .. } => pharmacology_preset.is_none().then(|| (0..total_input_cols).collect()),
+            TransformAnalysisSpec::Math { pharmacology_preset, .. } => {
+                pharmacology_preset.is_none().then(|| (0..total_input_cols).map(TransformOutSrc::SourceCol).collect())
+            }
             TransformAnalysisSpec::Normalize { .. } | TransformAnalysisSpec::PruneRows { .. } | TransformAnalysisSpec::RandomSample { .. } => {
-                Some((0..total_input_cols).collect())
+                Some((0..total_input_cols).map(TransformOutSrc::SourceCol).collect())
             }
             TransformAnalysisSpec::RemoveBaseline { baseline_columns, baseline_kind, retain_unselected_columns, .. } => {
                 if *retain_unselected_columns {
-                    return Some((0..total_input_cols).collect());
+                    return Some((0..total_input_cols).map(TransformOutSrc::SourceCol).collect());
                 }
                 let is_paired = matches!(baseline_kind, Some(BaselineKind::PairedEveryOtherColumn));
                 let explicit_baseline_cols: &[usize] = match baseline_kind {
@@ -231,28 +280,44 @@ fn transform_output_source_columns(spec: &AnalysisSpec, total_input_cols: usize)
                     }
                     _ => &[],
                 };
-                if is_paired || !explicit_baseline_cols.is_empty() {
-                    Some(
-                        selected.into_iter().filter(|&col| !(is_paired && col.is_multiple_of(2)) && !explicit_baseline_cols.contains(&col)).collect(),
-                    )
+                let kept: Vec<usize> = if is_paired || !explicit_baseline_cols.is_empty() {
+                    selected.into_iter().filter(|&col| !(is_paired && col.is_multiple_of(2)) && !explicit_baseline_cols.contains(&col)).collect()
                 } else if !spec.selected_data_sets.is_empty() {
-                    Some(selected)
-                } else {
-                    Some((0..total_input_cols).collect())
-                }
-            }
-            TransformAnalysisSpec::SelectAndTransform { roles, row_title_column, subject_column, contingency_count_column, .. } => {
-                roles.as_ref().is_none_or(curvebook_doc::ExtractRoleBindings::is_empty).then(|| {
                     selected
-                        .into_iter()
-                        .filter(|&c| Some(c) != *row_title_column && Some(c) != *subject_column && Some(c) != *contingency_count_column)
-                        .collect()
-                })
+                } else {
+                    (0..total_input_cols).collect()
+                };
+                Some(kept.into_iter().map(TransformOutSrc::SourceCol).collect())
+            }
+            TransformAnalysisSpec::SelectAndTransform {
+                roles,
+                row_title_column,
+                subject_column,
+                contingency_count_column,
+                target_archetype,
+                derived_columns,
+                ..
+            } => {
+                let is_mv_specialized_pivot = source_kind == Some(TableKind::MultipleVariables)
+                    && ((*target_archetype == TableKind::Contingency && contingency_count_column.is_some())
+                        || (matches!(*target_archetype, TableKind::Column | TableKind::Grouped) && subject_column.is_some()));
+                (!is_mv_specialized_pivot && roles.as_ref().is_none_or(curvebook_doc::ExtractRoleBindings::is_empty) && derived_columns.is_empty())
+                    .then(|| {
+                        select_transform_output_sources(
+                            spec,
+                            source_kind,
+                            *target_archetype,
+                            total_input_cols,
+                            *row_title_column,
+                            *subject_column,
+                            *contingency_count_column,
+                        )
+                    })
             }
             TransformAnalysisSpec::Transpose { .. } | TransformAnalysisSpec::Simulate { .. } => None,
         },
-        AnalysisKind::CurveCalculus(_) | AnalysisKind::FractionOfTotal(_) => Some(selected),
-        AnalysisKind::OutlierDetection(_) => Some((0..total_input_cols).collect()),
+        AnalysisKind::CurveCalculus(_) | AnalysisKind::FractionOfTotal(_) => Some(selected.into_iter().map(TransformOutSrc::SourceCol).collect()),
+        AnalysisKind::OutlierDetection(_) => Some((0..total_input_cols).map(TransformOutSrc::SourceCol).collect()),
         _ => None,
     }
 }
@@ -264,7 +329,7 @@ pub(crate) fn columns_showing_variable(doc: &ProjectDocument, root: &SheetId, co
     let mut next = 0;
     while let Some((sheet_id, column)) = found.get(next).cloned() {
         next += 1;
-        let Some(width) = crate::dag::resolve_source_table(doc, &sheet_id).ok().map(|ds| ds.archetype.column_count()) else {
+        let Some((src_kind, width)) = crate::dag::resolve_source_table(doc, &sheet_id).ok().map(|ds| (ds.kind(), ds.archetype.column_count())) else {
             continue;
         };
         for rs in doc.result_sheets.iter().filter(|rs| !rs.is_imported() && !rs.frozen && rs.analysis.source_sheet_id.as_ref() == Some(&sheet_id)) {
@@ -276,11 +341,13 @@ pub(crate) fn columns_showing_variable(doc: &ProjectDocument, root: &SheetId, co
                     let selected = &rs.analysis.selected_data_sets;
                     let mut columns: Vec<usize> = if selected.is_empty() { (0..width).collect() } else { selected.clone() };
                     columns.retain(|&c| Some(c) != *row_title_column && Some(c) != *subject_column);
-                    Some(columns)
+                    Some(columns.into_iter().map(TransformOutSrc::SourceCol).collect())
                 }
-                _ => transform_output_source_columns(&rs.analysis, width),
+                _ => transform_output_source_columns(&rs.analysis, Some(src_kind), width),
             };
-            for (output, _) in sources.into_iter().flatten().enumerate().filter(|(_, source)| *source == column) {
+            for (output, _) in
+                sources.into_iter().flatten().enumerate().filter(|(_, source)| matches!(source, TransformOutSrc::SourceCol(s) if *s == column))
+            {
                 let copy = (rs.id.clone(), output);
                 if !found.contains(&copy) {
                     found.push(copy);
@@ -291,34 +358,64 @@ pub(crate) fn columns_showing_variable(doc: &ProjectDocument, root: &SheetId, co
     found
 }
 
-fn derive_transform_output_col_plan(
+pub(crate) fn derive_transform_output_col_plan(
     old_spec: &AnalysisSpec,
     new_spec: &AnalysisSpec,
     parent_plan: &ConversionColPlan,
+    parent_meta: &SourceRemapMeta,
     output_kind: TableKind,
 ) -> Option<ConversionColPlan> {
-    let old_out_sources = transform_output_source_columns(old_spec, parent_plan.cols.len())?;
-    let new_out_sources = transform_output_source_columns(new_spec, parent_plan.converted_col_count)?;
-    let mut new_pos_by_src: BTreeMap<usize, usize> = BTreeMap::new();
-    for (out_idx, &src_col) in new_out_sources.iter().enumerate() {
-        new_pos_by_src.entry(src_col).or_insert(out_idx);
+    let old_out_sources = transform_output_source_columns(old_spec, parent_meta.source_kind, parent_plan.cols.len())?;
+    let new_out_sources = transform_output_source_columns(new_spec, Some(parent_plan.target_table_kind), parent_plan.converted_col_count)?;
+    let mut new_pos_by_src: BTreeMap<TransformOutSrc, usize> = BTreeMap::new();
+    for (out_idx, &src) in new_out_sources.iter().enumerate() {
+        new_pos_by_src.entry(src).or_insert(out_idx);
     }
     let cols: Vec<ColMapTarget> = old_out_sources
         .iter()
-        .map(|&old_src| match parent_plan.cols.get(old_src) {
-            Some(ColMapTarget::Exact(new_src)) => new_pos_by_src.get(new_src).copied().map_or(ColMapTarget::Unmappable, ColMapTarget::Exact),
-            Some(ColMapTarget::Expanded(vec)) => {
-                let mapped: Vec<usize> = vec.iter().filter_map(|ns| new_pos_by_src.get(ns).copied()).collect();
-                if mapped.is_empty() { ColMapTarget::Unmappable } else { ColMapTarget::Expanded(mapped) }
+        .map(|&old_src| match old_src {
+            TransformOutSrc::ExternalAxis => {
+                if let Some(&idx) = new_pos_by_src.get(&TransformOutSrc::ExternalAxis) {
+                    ColMapTarget::Exact(idx)
+                } else if parent_plan.x_injected_at_col0
+                    && let Some(&idx) = new_pos_by_src.get(&TransformOutSrc::SourceCol(0))
+                {
+                    ColMapTarget::Exact(idx)
+                } else {
+                    ColMapTarget::Unmappable
+                }
             }
-            Some(ColMapTarget::MovedToX) => ColMapTarget::MovedToX,
-            Some(ColMapTarget::Unmappable) | None => ColMapTarget::Unmappable,
+            TransformOutSrc::SourceCol(old_c) => match parent_plan.cols.get(old_c) {
+                Some(ColMapTarget::Exact(new_c)) => {
+                    new_pos_by_src.get(&TransformOutSrc::SourceCol(*new_c)).copied().map_or(ColMapTarget::Unmappable, ColMapTarget::Exact)
+                }
+                Some(ColMapTarget::Expanded(vec)) => {
+                    let mapped: Vec<usize> = vec.iter().filter_map(|nc| new_pos_by_src.get(&TransformOutSrc::SourceCol(*nc)).copied()).collect();
+                    if mapped.is_empty() { ColMapTarget::Unmappable } else { ColMapTarget::Expanded(mapped) }
+                }
+                Some(ColMapTarget::MovedToX) => {
+                    if let Some(&idx) = new_pos_by_src.get(&TransformOutSrc::ExternalAxis) {
+                        ColMapTarget::Exact(idx)
+                    } else {
+                        ColMapTarget::MovedToX
+                    }
+                }
+                Some(ColMapTarget::Unmappable) | None => ColMapTarget::Unmappable,
+            },
         })
         .collect();
+    let maps_to_col0 = cols.iter().any(|t| match t {
+        ColMapTarget::Exact(0) => true,
+        ColMapTarget::Expanded(v) => v.contains(&0),
+        ColMapTarget::Exact(_) | ColMapTarget::MovedToX | ColMapTarget::Unmappable => false,
+    });
+    let injected_col0_at_out = !maps_to_col0
+        && (matches!(new_out_sources.first(), Some(TransformOutSrc::ExternalAxis))
+            || (parent_plan.x_injected_at_col0 && matches!(new_out_sources.first(), Some(TransformOutSrc::SourceCol(0)))));
     Some(ConversionColPlan {
         cols,
-        x_injected_at_col0: parent_plan.x_injected_at_col0,
-        preserves_cell_shape: parent_plan.preserves_cell_shape,
+        x_injected_at_col0: injected_col0_at_out,
+        preserves_cell_shape: parent_plan.preserves_cell_shape && !injected_col0_at_out,
         transposes_row_subcol: parent_plan.transposes_row_subcol,
         target_table_kind: output_kind,
         converted_col_count: new_out_sources.len(),
@@ -397,11 +494,12 @@ fn remap_result_and_graph_dependents_impl(
             }
             let is_direct_child = rs.analysis.source_sheet_id.as_ref() == Some(&curr_id);
             let old_spec_opt = is_direct_child.then(|| rs.analysis.clone());
+            let mut remap_ok = true;
             if analysis_references_sheet(&rs.analysis, &curr_id) {
                 if delete_mode {
                     remap_analysis_spec_for_delete_columns(&mut rs.analysis, &curr_id, &curr_plan, &curr_meta, &mut warnings);
-                } else {
-                    let _ = remap_analysis_spec_for_conversion(&mut rs.analysis, &curr_id, &curr_plan, &curr_meta, &mut warnings);
+                } else if remap_analysis_spec_for_conversion(&mut rs.analysis, &curr_id, &curr_plan, &curr_meta, &mut warnings).is_err() {
+                    remap_ok = false;
                 }
             }
             if is_direct_child {
@@ -423,17 +521,19 @@ fn remap_result_and_graph_dependents_impl(
             // them. Its table stays as it is, so nothing built on that table may move; unfreezing does that.
             if let Some(old_spec) = old_spec_opt
                 && !rs.frozen
+                && remap_ok
             {
                 if rs.analyzable_data.is_some() {
-                    let out_kind = rs.analyzable_data.as_ref().map_or(curr_plan.target_table_kind, DataSheet::kind);
+                    let out_kind = predicted_transform_output_kind(&rs.analysis, curr_plan.target_table_kind);
                     let out_meta = rs.analyzable_data.as_ref().map_or_else(|| curr_meta.clone(), SourceRemapMeta::from_data_sheet);
                     let out_bounds = rs.analyzable_data.as_ref().map(ConvertedSheetBounds::from_data_sheet);
-                    if let Some(derived_plan) = derive_transform_output_col_plan(&old_spec, &rs.analysis, &curr_plan, out_kind) {
-                        if !is_identity_col_plan(&derived_plan) {
+                    let out_kind_changed = out_meta.source_kind != Some(out_kind);
+                    if let Some(derived_plan) = derive_transform_output_col_plan(&old_spec, &rs.analysis, &curr_plan, &curr_meta, out_kind) {
+                        if !is_identity_col_plan(&derived_plan) || out_kind_changed {
                             let out_bounds = out_bounds.map(|bounds| bounds.with_moved_columns(&derived_plan));
                             next_children.push((rs.id.clone(), derived_plan, out_meta, out_bounds));
                         }
-                    } else if curr_non_identity {
+                    } else if curr_non_identity || curr_meta.source_kind != Some(curr_plan.target_table_kind) {
                         unmappable_children.push(rs.id.clone());
                     }
                 } else if curr_non_identity && numbers_values_by_column(&old_spec, &curr_plan, &curr_meta) {
@@ -666,6 +766,32 @@ pub(crate) fn remap_pivot_dataset_order(doc: &mut ProjectDocument, id: &SheetId,
     }
 }
 
+/// Remap downstream analyses and graphs when `table.importCsv` (`replace: true`) replaces an
+/// existing `DataSheet` with a new sheet of the same [`TableKind`] (`F25`).
+///
+/// Matches columns by unique title first via [`ConversionColPlan::between_same_kind_sheets`],
+/// falls back to positional matching only when titles do not match, and returns explicit warnings
+/// whenever positional fallback or column-count changes occur.
+pub(crate) fn remap_dependents_after_replace_import(doc: &mut ProjectDocument, id: &SheetId, before: &DataSheet, after: &DataSheet) -> Vec<String> {
+    if !sheet_has_downstream_dependents(doc, id) {
+        return Vec::new();
+    }
+    if before.kind() != after.kind() {
+        return vec![format!(
+            "Replacing `{}` changed its table archetype from {} to {}; check dependent analyses and graphs",
+            id.as_str(),
+            before.kind().label(),
+            after.kind().label()
+        )];
+    }
+    let (plan, mut warnings) = ConversionColPlan::between_same_kind_sheets(before, after);
+    if !is_identity_col_plan(&plan) {
+        let source_meta = SourceRemapMeta::from_data_sheet(before);
+        warnings.extend(remap_result_and_graph_dependents(doc, id, &plan, &source_meta, Some(after)));
+    }
+    warnings
+}
+
 /// Remap downstream analyses and graphs when a linked `DataSheet`'s columns or row titles shifted
 /// during link refresh (`F30`, `F33`).
 pub(crate) fn remap_dependents_on_table_title_change(doc: &mut ProjectDocument, id: &SheetId, before: &DataSheet, after: &DataSheet) {
@@ -762,6 +888,19 @@ fn apply_conversion_dependents(doc: &mut ProjectDocument, target_sheet_id: &Shee
     }
     let source_meta = SourceRemapMeta::from_data_sheet(old_ds);
     let _ = remap_result_and_graph_dependents(doc, target_sheet_id, &impact.col_plan, &source_meta, None);
+    let broken_ids: HashSet<SheetId> = impact.broken_result_reasons.iter().map(|(id, _)| id.clone()).collect();
+    for (rid, _) in &impact.broken_result_reasons {
+        if let Some(rs) = doc.result_sheet_mut(rid)
+            && !rs.frozen
+            && rs
+                .analysis
+                .source_sheet_id
+                .as_ref()
+                .is_some_and(|src| *src == *target_sheet_id || impact.unmappable_transform_ids.contains(src) || broken_ids.contains(src))
+        {
+            poison_analysis_spec_oob(&mut rs.analysis, POISON_COL_SENTINEL);
+        }
+    }
 }
 
 fn finalize_broken_dependents(doc: &mut ProjectDocument, impact: &ConversionImpact, recalc: &mut super::super::project::RecalcSummary) {

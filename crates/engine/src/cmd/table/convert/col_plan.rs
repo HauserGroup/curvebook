@@ -1,12 +1,87 @@
 //! Column mapping plans for table archetype conversions and column insertions.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use curvebook_doc::{
     CellCoord, DataSetColumn, DataSheet, MAX_DATA_SETS, MultipleVariablesTable, SheetCellRange, SubcolumnMode, TableArchetype, TableKind,
     VariableRole, XColumnMode,
 };
 use curvebook_transform::TargetArchetypeKind;
+
+/// Typed warning emitted when matching columns between two same-kind tables
+/// (`sheet.applyPipeline` or `table.importCsv` with `replace: true`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SameKindColumnMatchWarning {
+    PositionalFallback {
+        table_kind: TableKind,
+        target_sheet_id: String,
+        pairs: Vec<(usize, String, String)>,
+    },
+    ColumnCountChanged {
+        table_kind: TableKind,
+        target_sheet_id: String,
+        source_cols: usize,
+        target_cols: usize,
+        added_target_titles: Vec<String>,
+        unmatched_source_titles: Vec<String>,
+    },
+}
+
+impl SameKindColumnMatchWarning {
+    pub(crate) fn into_message(self) -> String {
+        match self {
+            Self::PositionalFallback { table_kind, target_sheet_id, pairs } => {
+                let mapped: Vec<String> = pairs.into_iter().map(|(idx, src, dst)| format!("`{src}` -> `{dst}` (col {idx})")).collect();
+                format!(
+                    "{} table `{target_sheet_id}`: fell back to positional column matching because source title(s) had no unique match in target: {}",
+                    table_kind.label(),
+                    mapped.join(", ")
+                )
+            }
+            Self::ColumnCountChanged { table_kind, target_sheet_id, source_cols, target_cols, added_target_titles, unmatched_source_titles } => {
+                let mut details = Vec::new();
+                if !added_target_titles.is_empty() {
+                    let listed: Vec<String> = added_target_titles.into_iter().map(|t| format!("`{t}`")).collect();
+                    details.push(format!("added: {}", listed.join(", ")));
+                }
+                if !unmatched_source_titles.is_empty() {
+                    let listed: Vec<String> = unmatched_source_titles.into_iter().map(|t| format!("`{t}`")).collect();
+                    details.push(format!("unmatched: {}", listed.join(", ")));
+                }
+                let detail_suffix = if details.is_empty() { String::new() } else { format!(" ({})", details.join("; ")) };
+                if source_cols != target_cols {
+                    format!(
+                        "{} table `{target_sheet_id}`: column count changed from {source_cols} to {target_cols}{detail_suffix}",
+                        table_kind.label()
+                    )
+                } else {
+                    format!(
+                        "{} table `{target_sheet_id}`: source column title(s) changed without matching all columns{detail_suffix}",
+                        table_kind.label()
+                    )
+                }
+            }
+        }
+    }
+}
+
+fn archetype_column_titles(arch: &TableArchetype) -> Vec<&str> {
+    match arch {
+        TableArchetype::Column(t) => t.data_sets.iter().map(|d| d.title.as_str()).collect(),
+        TableArchetype::Grouped(t) => t.data_sets.iter().map(|d| d.title.as_str()).collect(),
+        TableArchetype::Xy(t) => t.data_sets.iter().map(|d| d.title.as_str()).collect(),
+        TableArchetype::Nested(t) => t.groups.iter().map(|g| g.title.as_str()).collect(),
+        TableArchetype::Survival(t) => t.cohorts.iter().map(|c| c.title.as_str()).collect(),
+        TableArchetype::Contingency(t) => t.data_sets.iter().map(|d| d.title.as_str()).collect(),
+        TableArchetype::PartsOfWhole(t) => t.data_sets.iter().map(|d| d.title.as_str()).collect(),
+        TableArchetype::MultipleVariables(mv) => mv.variables.iter().map(|v| v.title.as_str()).collect(),
+    }
+}
+
+fn display_col_label(raw: &str, index: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() { format!("col {index}") } else { trimmed.to_owned() }
+}
 
 #[derive(Debug, Clone)]
 pub(crate) enum ColMapTarget {
@@ -22,7 +97,7 @@ pub(crate) struct ConversionColPlan {
     pub(super) x_injected_at_col0: bool,
     pub(super) preserves_cell_shape: bool,
     pub(super) transposes_row_subcol: bool,
-    pub(super) target_table_kind: TableKind,
+    pub(crate) target_table_kind: TableKind,
     pub(crate) converted_col_count: usize,
 }
 
@@ -69,111 +144,121 @@ const fn target_table_kind_from(target: TargetArchetypeKind) -> TableKind {
 impl ConversionColPlan {
     /// Build a column-index mapping from `donor` to an already-populated `target` of the same [`TableKind`].
     ///
-    /// For [`TableArchetype::MultipleVariables`], columns are matched by trimmed case-insensitive header title
-    /// when unambiguous, falling back to positional index for blank or generic (`"Var N"`) headers.
-    /// Structured archetypes map positionally (`0..min(donor_cols, target_cols)`), marking excess donor columns
-    /// as [`ColMapTarget::Unmappable`].
+    /// Matches columns by unique trimmed case-insensitive header title first across all table kinds
+    /// (ignoring blank headers and generic `"Var N"` placeholders on [`TableArchetype::MultipleVariables`]).
+    /// Falls back to positional matching only for unmatched donor columns whose positional slot is
+    /// still free, emitting explicit typed warnings (`SameKindColumnMatchWarning`) whenever positional
+    /// fallback occurs or the column count / matched membership changes (`F25`).
     pub(crate) fn between_same_kind_sheets(donor: &DataSheet, target: &DataSheet) -> (Self, Vec<String>) {
-        let donor_cols = donor.archetype.column_count();
-        let target_cols = target.archetype.column_count();
+        let donor_titles = archetype_column_titles(&donor.archetype);
+        let target_titles = archetype_column_titles(&target.archetype);
+        let donor_cols = donor_titles.len();
+        let target_cols = target_titles.len();
         let target_table_kind = target.kind();
-        let mut warnings = Vec::new();
+        let is_mv = matches!(target.archetype, TableArchetype::MultipleVariables(_));
+        let mut cols = vec![ColMapTarget::Unmappable; donor_cols];
+        let mut used_target: HashSet<usize> = HashSet::new();
 
-        if let (TableArchetype::MultipleVariables(d_mv), TableArchetype::MultipleVariables(t_mv)) = (&donor.archetype, &target.archetype) {
-            let mut cols = vec![ColMapTarget::Unmappable; donor_cols];
-            let mut used_target: HashSet<usize> = HashSet::new();
-
-            // Count normalized non-generic titles on donor and target to ensure unambiguous matches.
-            let norm_title = |raw: &str| -> Option<String> {
-                let trimmed = raw.trim();
-                if trimmed.is_empty() {
-                    return None;
-                }
-                let lower = trimmed.to_lowercase();
-                if let Some(rest) = lower.strip_prefix("var ")
-                    && !rest.is_empty()
-                    && rest.chars().all(|c| c.is_ascii_digit())
-                {
-                    return None;
-                }
-                Some(lower)
-            };
-
-            let mut target_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-            for var in &t_mv.variables {
-                if let Some(key) = norm_title(&var.title) {
-                    *target_counts.entry(key).or_insert(0) += 1;
-                }
+        let norm_title = |raw: &str| -> Option<String> {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return None;
             }
-            let mut donor_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-            for var in &d_mv.variables {
-                if let Some(key) = norm_title(&var.title) {
-                    *donor_counts.entry(key).or_insert(0) += 1;
-                }
+            let lower = trimmed.to_lowercase();
+            if is_mv
+                && let Some(rest) = lower.strip_prefix("var ")
+                && !rest.is_empty()
+                && rest.chars().all(|c| c.is_ascii_digit())
+            {
+                return None;
             }
+            Some(lower)
+        };
 
-            // Pass 1: exact unambiguous header-name match.
-            for (di, d_var) in d_mv.variables.iter().enumerate() {
-                let Some(key) = norm_title(&d_var.title) else {
-                    continue;
-                };
-                if donor_counts.get(&key).copied().unwrap_or(0) == 1
-                    && target_counts.get(&key).copied().unwrap_or(0) == 1
-                    && let Some(ti) = t_mv
-                        .variables
-                        .iter()
-                        .enumerate()
-                        .position(|(idx, tv)| !used_target.contains(&idx) && norm_title(&tv.title).as_deref() == Some(key.as_str()))
-                    && let Some(slot) = cols.get_mut(di)
-                {
-                    *slot = ColMapTarget::Exact(ti);
-                    used_target.insert(ti);
-                }
+        let mut target_counts: HashMap<String, usize> = HashMap::new();
+        for &raw in &target_titles {
+            if let Some(key) = norm_title(raw) {
+                *target_counts.entry(key).or_insert(0) += 1;
             }
-
-            // Pass 2: positional fallback for blank/generic or unmatched donor columns when target slot is free.
-            for (di, d_var) in d_mv.variables.iter().enumerate() {
-                if !matches!(cols.get(di), Some(ColMapTarget::Unmappable)) {
-                    continue;
-                }
-                if di < target_cols
-                    && !used_target.contains(&di)
-                    && let Some(slot) = cols.get_mut(di)
-                {
-                    if norm_title(&d_var.title).is_some()
-                        && let Some(t_var) = t_mv.variables.get(di)
-                    {
-                        warnings.push(format!(
-                            "MultipleVariables table `{}`: donor column `{}` (index {di}) had no header match; mapped positionally to `{}`",
-                            target.id.as_str(),
-                            d_var.title.trim(),
-                            t_var.title.trim()
-                        ));
-                    }
-                    *slot = ColMapTarget::Exact(di);
-                    used_target.insert(di);
-                }
+        }
+        let mut donor_counts: HashMap<String, usize> = HashMap::new();
+        for &raw in &donor_titles {
+            if let Some(key) = norm_title(raw) {
+                *donor_counts.entry(key).or_insert(0) += 1;
             }
-
-            return (
-                Self {
-                    cols,
-                    x_injected_at_col0: false,
-                    preserves_cell_shape: false,
-                    transposes_row_subcol: false,
-                    target_table_kind,
-                    converted_col_count: target_cols,
-                },
-                warnings,
-            );
         }
 
-        let cols = (0..donor_cols).map(|c| if c < target_cols { ColMapTarget::Exact(c) } else { ColMapTarget::Unmappable }).collect();
+        // Pass 1: unique trimmed case-insensitive title match.
+        for (di, &d_raw) in donor_titles.iter().enumerate() {
+            let Some(key) = norm_title(d_raw) else {
+                continue;
+            };
+            if donor_counts.get(&key).copied().unwrap_or(0) == 1
+                && target_counts.get(&key).copied().unwrap_or(0) == 1
+                && let Some(ti) = target_titles
+                    .iter()
+                    .enumerate()
+                    .position(|(idx, &t_raw)| !used_target.contains(&idx) && norm_title(t_raw).as_deref() == Some(key.as_str()))
+                && let Some(slot) = cols.get_mut(di)
+            {
+                *slot = ColMapTarget::Exact(ti);
+                used_target.insert(ti);
+            }
+        }
+
+        // Pass 2: positional fallback for unmatched donor columns whose target index is still free.
+        let mut fallback_pairs: Vec<(usize, String, String)> = Vec::new();
+        for (di, &d_raw) in donor_titles.iter().enumerate() {
+            if !matches!(cols.get(di), Some(ColMapTarget::Unmappable)) {
+                continue;
+            }
+            if di < target_cols
+                && !used_target.contains(&di)
+                && let Some(slot) = cols.get_mut(di)
+            {
+                *slot = ColMapTarget::Exact(di);
+                used_target.insert(di);
+                let t_raw = target_titles.get(di).copied().unwrap_or("");
+                if norm_title(d_raw).is_some() || (!is_mv && !t_raw.trim().is_empty()) {
+                    fallback_pairs.push((di, display_col_label(d_raw, di), display_col_label(t_raw, di)));
+                }
+            }
+        }
+
+        let mut typed_warnings: Vec<SameKindColumnMatchWarning> = Vec::new();
+        if !fallback_pairs.is_empty() {
+            typed_warnings.push(SameKindColumnMatchWarning::PositionalFallback {
+                table_kind: target_table_kind,
+                target_sheet_id: target.id.as_str().to_owned(),
+                pairs: fallback_pairs,
+            });
+        }
+
+        let unmatched_source_titles: Vec<String> = donor_titles
+            .iter()
+            .enumerate()
+            .filter(|&(di, _)| matches!(cols.get(di), Some(ColMapTarget::Unmappable)))
+            .map(|(di, &raw)| display_col_label(raw, di))
+            .collect();
+        let added_target_titles: Vec<String> =
+            target_titles.iter().enumerate().filter(|&(ti, _)| !used_target.contains(&ti)).map(|(ti, &raw)| display_col_label(raw, ti)).collect();
+        if donor_cols != target_cols || !unmatched_source_titles.is_empty() {
+            typed_warnings.push(SameKindColumnMatchWarning::ColumnCountChanged {
+                table_kind: target_table_kind,
+                target_sheet_id: target.id.as_str().to_owned(),
+                source_cols: donor_cols,
+                target_cols,
+                added_target_titles,
+                unmatched_source_titles,
+            });
+        }
+
+        let warnings = typed_warnings.into_iter().map(SameKindColumnMatchWarning::into_message).collect();
         (
             Self {
                 cols,
                 x_injected_at_col0: false,
-                preserves_cell_shape: false,
+                preserves_cell_shape: true,
                 transposes_row_subcol: false,
                 target_table_kind,
                 converted_col_count: target_cols,
@@ -626,6 +711,33 @@ impl ConversionColPlan {
     pub(super) fn map_opt_or_oob(&self, opt: &mut Option<usize>, role_desc: &str, err: &mut Option<String>) {
         if let Some(col) = opt.as_mut() {
             self.map_one_or_oob(col, role_desc, err);
+        }
+    }
+
+    pub(super) fn map_one_exact(&self, old_col: usize, role_desc: &str) -> Result<usize, String> {
+        match self.cols.get(old_col) {
+            Some(ColMapTarget::Exact(new_c)) => Ok(*new_c),
+            Some(ColMapTarget::Expanded(_)) => Err(format!("{role_desc} (col {old_col}) was split into multiple columns by conversion")),
+            Some(ColMapTarget::MovedToX) => Err(format!("{role_desc} (col {old_col}) moved into X/row-factor column")),
+            Some(ColMapTarget::Unmappable) | None => Err(format!("{role_desc} (col {old_col}) cannot be mapped after conversion")),
+        }
+    }
+
+    pub(super) fn map_one_exact_or_oob(&self, col: &mut usize, role_desc: &str, err: &mut Option<String>) {
+        match self.map_one_exact(*col, role_desc) {
+            Ok(nc) => *col = nc,
+            Err(reason) => {
+                *col = self.oob_index();
+                if err.is_none() {
+                    *err = Some(reason);
+                }
+            }
+        }
+    }
+
+    pub(super) fn map_opt_exact_or_oob(&self, opt: &mut Option<usize>, role_desc: &str, err: &mut Option<String>) {
+        if let Some(col) = opt.as_mut() {
+            self.map_one_exact_or_oob(col, role_desc, err);
         }
     }
 

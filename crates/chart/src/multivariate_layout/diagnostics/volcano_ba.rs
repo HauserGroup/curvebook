@@ -1138,6 +1138,7 @@ fn extract_bland_altman_pairs_from_ds(
     col_a: usize,
     col_b: usize,
     xy_compare_x_vs_y: Option<bool>,
+    xy_y_column: Option<usize>,
     from_analysis: bool,
     graph: &GraphSheet,
 ) -> Option<BlandAltmanExtractedPairs> {
@@ -1190,9 +1191,9 @@ fn extract_bland_altman_pairs_from_ds(
         TableArchetype::Xy(xy) => {
             let compare_x_vs_y = xy_compare_x_vs_y.unwrap_or(xy.data_sets.len() == 1);
             if compare_x_vs_y {
-                let target_col = if col_a < xy.data_sets.len() { col_a } else { 0 };
+                let target_col = xy_y_column.unwrap_or(if col_a < xy.data_sets.len() { col_a } else { 0 });
+                let label = xy.data_sets.get(target_col)?.title.clone();
                 let pairs = active_xy_pairs_with_sources(&ds.id, xy, target_col);
-                let label = xy.data_sets.get(target_col).map_or_else(|| String::from("Method A"), |d| d.title.clone());
                 let mut sources = Vec::with_capacity(pairs.len());
                 let mut va = Vec::with_capacity(pairs.len());
                 let mut vb = Vec::with_capacity(pairs.len());
@@ -1232,7 +1233,8 @@ fn extract_bland_altman_from_result(res: &ResultSheet, graph: &GraphSheet, doc: 
     let AnalysisKind::BlandAltman(ba_spec) = &res.analysis.kind else {
         return None;
     };
-    let (col_a, col_b, spec_pct, xy_compare_x_vs_y) = (ba_spec.column_a, ba_spec.column_b, ba_spec.percent_difference, ba_spec.xy_compare_x_vs_y);
+    let (col_a, col_b, spec_pct, xy_compare_x_vs_y, xy_y_column) =
+        (ba_spec.column_a, ba_spec.column_b, ba_spec.percent_difference, ba_spec.xy_compare_x_vs_y, ba_spec.xy_y_column);
     let mut raw_pts: Vec<(f64, f64)> = res
         .fitted_curves
         .iter()
@@ -1260,7 +1262,7 @@ fn extract_bland_altman_from_result(res: &ResultSheet, graph: &GraphSheet, doc: 
     let mut sd_bias_opt = find_scalar_ci(res, |k| k == "sdbias" || k == "sd_bias").or_else(|| find_tab_row_value(res, |l| l.contains("sd of bias")));
 
     let ds_opt = resolve_analysis_source_data_sheet(res, graph, doc);
-    let ds_pairs = ds_opt.and_then(|ds| extract_bland_altman_pairs_from_ds(ds, col_a, col_b, xy_compare_x_vs_y, true, graph));
+    let ds_pairs = ds_opt.and_then(|ds| extract_bland_altman_pairs_from_ds(ds, col_a, col_b, xy_compare_x_vs_y, xy_y_column, true, graph));
     if (raw_pts.is_empty() || bias_opt.is_none() || loa_lo_opt.is_none() || loa_hi_opt.is_none())
         && let Some(ref extracted) = ds_pairs
         && let Ok(ba) = bland_altman(&extracted.a, &extracted.b, spec_pct, res.analysis.confidence_level)
@@ -1341,7 +1343,7 @@ fn extract_bland_altman_data(graph: &GraphSheet, doc: &ProjectDocument, warnings
             return Some(BlandAltmanData { points, bias, loa_lo, loa_hi, loa_lo_label, loa_hi_label, percent_difference: title_pct_diff });
         }
     }
-    let extracted = extract_bland_altman_pairs_from_ds(ds, 0, 1, None, false, graph)?;
+    let extracted = extract_bland_altman_pairs_from_ds(ds, 0, 1, None, None, false, graph)?;
     let ba = bland_altman(&extracted.a, &extracted.b, title_pct_diff, ConfidenceLevel::DEFAULT_95).ok()?;
     let (loa_hi_label, loa_lo_label) = format_bland_altman_loa_labels(ba.bias, ba.loa_lower, ba.loa_upper, Some(ba.sd_bias), z_default, false);
     let points = ba

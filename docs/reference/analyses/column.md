@@ -197,7 +197,7 @@ See [Analysis Registry: `bland-altman`](../registry/tables.html#analysis-kind-bl
 
 | Setting | Default |
 |---|---|
-| Compared columns | `column_a = 0`, `column_b = 1` (on XY with 1 *Y* dataset, compares *X* vs. *Y* automatically) |
+| Compared columns | `column_a = 0`, `column_b = 1` (on XY with 1 *Y* dataset, compares *X* vs. *Y* automatically; `xy_y_column` defaults to `0` in *X* vs. *Y* mode) |
 | Difference scale | Absolute differences $A - B$ (`percent_difference = false`) |
 
 ### References & verification
@@ -209,7 +209,7 @@ See [Analysis Registry: `bland-altman`](../registry/tables.html#analysis-kind-bl
 <summary>Automation (CLI & JSON options)</summary>
 
 - **Commands:** Run [`analysis.run`](../../commands.md) or `stats.run` with `kind` set to `bland_altman` (preferred) or `stats.bland_altman`.
-- **Key options:** `column_a` (default `0`), `column_b` (default `1`), `percent_difference` (default `false`), and `xy_compare_x_vs_y` (optional boolean for XY tables).
+- **Key options:** `column_a` (default `0`), `column_b` (default `1`), `percent_difference` (default `false`), `xy_compare_x_vs_y` (optional boolean for XY tables; `true` locks comparison to *X* against *Y*, `false` compares *Y* columns), and `xy_y_column` (optional 0-based *Y* dataset index compared against *X* when `xy_compare_x_vs_y` is `true`; defaults to `0`).
 - **Full wire schema:** See [Analysis Registry: `bland-altman`](../registry/tables.html#analysis-kind-bland-altman) and [Control protocol & batch runs](../automation/control-and-batch.md).
 
 </details>

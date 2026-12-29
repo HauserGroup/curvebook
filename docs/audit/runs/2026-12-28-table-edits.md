@@ -1,8 +1,8 @@
 # 2026-12-28 · table-edits
 
-**Now:** Scope B follow-up complete (2026-12-28 19:00) on `bugfix/table-edits-open-findings` stacked on rebased #707
-**So far:** guard proven (7 of 7 known bugs) · 47 found, 40 fixed (32 in Scope B follow-up), 7 open (6 awaiting maintainer decisions + F14; F32 warns pending decision)
-**Decisions for you:** nine (8 original + F32 positional vs remapped partial-row live links on sort)
+**Now:** Maintainer decisions follow-up complete (2026-12-29) on `bugfix/run-2026-12-29-table-edits-decisions`
+**So far:** guard proven (7 of 7 known bugs) · 47 found, 46 fixed (32 in Scope B follow-up + 6 maintainer-decision fixes F5/F6/F13/F23/F24/F25 + Cochran–Armitage trend blank-column handling; F32 confirmed range-based with warning), 1 open (F14)
+**Decisions for you:** none (all 9 decisions resolved 2026-12-29: F5, F6, Cochran–Armitage trend test, F13, RM ANOVA/Friedman blank-column skip, F23, F24, F25, and F32)
 
 ## Log
 - 11:07 Started, 1 hour. `main` (`86dfa7eb3`) is green. No earlier runs are open.
@@ -37,6 +37,16 @@ After the run:
 - 13:33 All three fixed in `ada850d5a`. Their new cases were written first and failed on the old code: 5 of 14 guard tests, and the click test. They pass now. Quick CI: 3,212 of 3,213 tests pass (434 s). The one failure, `split_pane_paste_and_toggle_exclude_target_secondary_sheet_and_respect_freeze`, is not from this branch: the test pastes from the real macOS clipboard, so it fails whenever that holds text. The final report below describes the run as it ended and is unchanged.
 - 18:12 Rebased #707 (`bugfix/run-2026-12-28-table-edits`) cleanly onto `origin/main` (`7420bf881`, dropping already-merged #706). All clippy and test suites across 10 crates passed with zero failures (including the clipboard test fixed in #713).
 - 19:00 Scope B follow-up (`bugfix/table-edits-open-findings`, stacked on rebased #707): fixed 32 additional findings (F9, F10, F11, F12, F15, F16, F17, F18, F20, F21, F22, F26, F27, remaining F28 multi-response edge, F29, F30, F31, F33, F34, F35, F36, F37, F38, F39, F40, F41, F43, F44, F45, F46, F47, F48). F32 now emits a warning when sorting a table with partial-row outbound live links (preserving existing `r10_32` positional-link test semantics pending maintainer decision). Deferred 6 design-decision findings (F5, F6, F13, F23, F24, F25) and F14.
+- 2026-12-29 Maintainer decisions follow-up (`bugfix/run-2026-12-29-table-edits-decisions`): resolved all 9 decisions and guarded every one in `table_edit_invariants.rs` and `table_edit_invariants_decisions.rs`:
+  - **F5 (fixed):** added `BlandAltmanSpec.xy_y_column: Option<usize>` (defaulting to `0`), remapped across XY edits so X-vs-Y Bland-Altman survives column inserts/deletes with identical bias/LoA; removed F5 strict expected-failure carve-out from `table_edit_invariants.rs`.
+  - **F6 (fixed):** grouped three-way ANOVA now fails with a clear plain-English message naming the 4-column requirement, actual column count, and remediation (and keeps working identically when 4 columns are explicitly selected); removed F6 strict expected-failure carve-out from `table_edit_invariants.rs`.
+  - **Trend test (implemented):** Cochran–Armitage trend test skips completely blank/empty/all-excluded columns before assigning ordinal scores and emits a named note in the checklist, primary footnote, and methods report; explicit `0` counts keep their ordinal slot.
+  - **F13 (fixed):** excluding the comparison control curve in a nonlinear fit keeps the fit `UpToDate` and surfaces a prominent warning naming the excluded control group across the checklist, primary tab footnotes, and methods report.
+  - **RM ANOVA / Friedman blank-column skip (confirmed):** keep skipping blank columns when all columns are analysed (matching one-way ANOVA).
+  - **F23 (fixed):** MANOVA, CMH, and Competing Risks persist inferred default MV columns at creation so inserting/filling new columns never silently alters results.
+  - **F24 (fixed):** table archetype conversions remap unfrozen dependents accurately by named column/group or mark incompatible analyses `Failed` with a clear message (preserving the F19 frozen-snapshot invariant).
+  - **F25 (fixed):** `sheet.applyPipeline` and `table.importCsv` (`replace: true`) on non-MV tables match columns by unique title first and fall back to positional matching only for unmatched slots with explicit warnings naming remapped/added titles.
+  - **F32 (confirmed):** keep range-based partial-row live links on sort and emit an explicit warning when sorting a source table with partial-row outbound live links.
 
 ## Findings
 
@@ -50,10 +60,10 @@ P3, "input dataset contains no valid observations". State: fixed. Repeated-measu
 P1, same file. Smallest case: columns Alfa and Bravo, ROC without a selection, `table.insertColumn` at 0, then fill the new column. State: fixed; the original columns are stored when they move.
 
 ### F5: Bland-Altman of X against the first Y column fails when a column is inserted before that Y column
-P3, "requested column index 1 does not exist". The setting can only mean "X against the first Y column". State: open, strict expected failure. It no longer breaks when a column is inserted elsewhere.
+P3, "requested column index 1 does not exist". State: fixed (2026-12-29 maintainer decision), in the guard. `BlandAltmanSpec.xy_y_column: Option<usize>` tracks the chosen Y column in XY X-vs-Y mode and remaps across column inserts/deletes while keeping identical bias/LoA.
 
 ### F6: Three-way ANOVA fails with "invalid parameter `three_way_column_count` = 5" after a column is inserted
-P3. The analysis needs exactly four columns, but the message does not say so. State: open, strict expected failure.
+P3. State: fixed (2026-12-29 maintainer decision), in the guard. Unselected grouped three-way ANOVA now fails with a clear plain-English message naming the 4-column requirement, actual column count, and remediation; explicitly selecting 4 columns keeps the analysis working across column inserts.
 
 ### F7: A curve fit on a variables table changes its control group
 P1, `remap_analysis.rs` and `crates/doc/src/analysis/level_numbering.rs`. Smallest case: a fit with one group column and contrasts against Vehicle. Inserting a column, reordering the levels or excluding Vehicle compared against Low or High instead. Constants fixed per curve moved in the same way. State: fixed for fits with one response column; the numbers now follow the names, and an excluded control is named. Fits with several response columns still count by position.
@@ -74,7 +84,7 @@ P1, `remap_analysis.rs`. Smallest case: column table with four columns, `multipl
 P2, `analysis.updateParams`. A fit by Dose with Vehicle as control becomes a fit by Site with North as control when `mv_group_columns` is set to [4]. ANCOVA and Kaplan-Meier refuse this (reviewer's statement, not checked). Found by the reviewer, reproduced. State: open.
 
 ### F13: A curve fit whose control group is excluded still counts as up to date
-P3. The contrasts disappear, and only the checklist says why. Found by the reviewer, reproduced. State: open; see the decisions.
+P3. The contrasts disappear, and only the checklist says why. Found by the reviewer, reproduced. State: fixed (2026-12-29 maintainer decision), in the guard. The fit stays valid (`UpToDate`) for the remaining curves and surfaces a prominent warning naming the excluded control group in the checklist (`ChecklistStatus::Warn`), both primary tab footnotes, and the methods report.
 
 ### F14: An excluded control column is reported by number only
 P3. One-way ANOVA, repeated-measures ANOVA and Friedman fail with "invalid parameter `control_column` = 1". The failure is right, but the message does not name the column. A group with a single value gives "invalid parameter `group_n` = 1", which names nothing either. The same holds for reference levels of GLM and Cox (`reference_levels` = 1), planned pairs (`selected_pairs` = 3), Kaplan-Meier, ROC and normalisation (seen by an agent). Found by the reviewer, reproduced. State: open.
@@ -104,13 +114,13 @@ P1, `convert/mod.rs`. Smallest case: freeze a log copy and the t test on it (Bra
 P1, `convert/mod.rs`. Smallest case: two-way ANOVA on a log copy of a grouped table with Topaz as control. Freeze the copy, sort the table by row title, unfreeze the copy: Mica is the control, without a warning. The code says that rows "have no identity to match, so they are only reported", but it reports only formatted points on graphs. State: open, not in the guard.
 
 ### F23: MANOVA and stratified tables without chosen columns take in a new column
-P2, `spec_build.rs` (`persist_default_mv_columns` stores the default columns for other analyses, not for these). MANOVA of three numeric columns includes a fourth as soon as it is filled (Pillai's trace 1.129 becomes 1.148) and fails for as long as a blank column exists anywhere. A Mantel-Haenszel test uses a new text column filled in first place as its exposure: *P* goes from 1.00 to 0.27. Competing risks fails while the first column is blank, but recovers. State: open; it was listed as a known gap.
+P2, `spec_build.rs` (`persist_default_mv_columns` stores the default columns for other analyses, not for these). State: fixed (2026-12-29 maintainer decision), in the guard. MANOVA, Cochran–Mantel–Haenszel, and Competing Risks now persist their inferred default MV columns at creation so inserting or filling new columns leaves results unchanged.
 
 ### F24: Converting a table can change what an analysis compares
-P1, `convert/`. Table conversion is not named in the rule of this class, so this may belong to another one. XY to variables table: a regression of Bravo and Delta on X becomes a regression of Delta on Bravo (slope 0.81 instead of 1.66 and 1.35). Column to XY: an ANOVA on a selection of columns gets Echo as control instead of Bravo. Neither result is marked as failed. State: open.
+P1, `convert/`. State: fixed (2026-12-29 maintainer decision), in the guard. Table archetype conversions now remap unfrozen dependent analyses accurately by named column/group or mark incompatible analyses `Failed` clearly (never silently switching regression variables or ANOVA control groups, while preserving the F19 frozen-snapshot invariant).
 
 ### F25: "Apply Pipeline From" matches columns by position, except on variables tables
-P2, `crates/engine/src/cmd/table/convert/col_plan.rs`, `between_same_kind_sheets`. A code comment says this is intended. If the target has one more column at the front, a control named Bravo becomes Alfa, a t test of Bravo and Delta becomes Alfa and Carla, and nothing says so. Variables tables are matched by title and come out right. `table.importCsv` with `replace` over an existing table does the same: with a new first column in the file, control Bravo becomes Alfa. State: open; see the decisions.
+P2, `crates/engine/src/cmd/table/convert/col_plan.rs`, `between_same_kind_sheets`. State: fixed (2026-12-29 maintainer decision), in the guard. Both `sheet.applyPipeline` and `table.importCsv` (`replace: true`) on non-MV tables now match columns by unique title first and fall back to positional matching only for unmatched slots with explicit typed warnings naming remapped/added columns.
 
 ### F26: Chosen cell pairs on a pivoted copy move when the row levels are reordered
 P1. Smallest case: `select_and_transform` to a grouped table (Site by Dose), two-way ANOVA on it with `preselected_pairs` [[0, 5], [2, 7]]. Reordering the levels of Site replaces "North:Vehicle and South:Lower" by "North:Lower and South:Vehicle", without a warning. Reordering Dose, the columns, is right. State: open, not in the guard.
@@ -133,7 +143,7 @@ P1, probably `convert/mod.rs`, `remap_result_and_graph_dependents`. Smallest cas
 P1, `structure.rs`, `shift_outbound_live_links_on_insert_column` (follows only links to the edited table itself). Smallest case: a cell linked to Bravo's mean shows 14.543; after an insert at 0 and filling it, 17.980, which is Alfa's.
 
 ### F32: Sorting a table changes which rows a linked part of it shows
-P1, `sort_rows.rs`. Smallest case: a table linked to the rows Quartz and Topaz. After a sort by row title, its row "Quartz" holds Agate's values (Alfa 15.990 becomes 19.765), without a warning.
+P1, `sort_rows.rs`. Smallest case: a table linked to the rows Quartz and Topaz. After a sort by row title, its row "Quartz" holds Agate's values (Alfa 15.990 becomes 19.765), without a warning. State: confirmed (2026-12-29 maintainer decision) — partial-row live links stay range-based on sort and emit an explicit warning.
 
 ### F33: A linked table split by group changes the order of its groups after a sort
 P1, function not traced. Smallest case: a variables table linked with `unstack_group_column` into columns A to D, one-way ANOVA with A as control. Sorting the source in descending order puts Upper in A, where Vehicle was: B against A goes from 3.254 to -2.674.

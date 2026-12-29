@@ -26,9 +26,138 @@
 //! - Altman, D. G. (1998). Confidence intervals for the number needed to treat. *BMJ*, 317(7168),
 //!   1309-1312.
 
-use curvebook_doc::{ChecklistStatus, ResultSheet};
-use curvebook_stats_core::common::checklist_item;
+use curvebook_doc::{ChecklistStatus, ObservationAccounting, ResultSheet};
+use curvebook_stats_core::common::{checklist_item, is_ignored_non_numeric_cell, unpaired_observation_accounting};
+use curvebook_stats_core::error::StatsError;
 use serde::{Deserialize, Serialize};
+
+pub(super) struct ExtractedContingencyMatrix {
+    pub(super) counts: Vec<Vec<u64>>,
+    pub(super) row_has_active_count: Vec<bool>,
+    pub(super) col_has_active_count: Vec<bool>,
+    pub(super) accounting: ObservationAccounting,
+}
+
+pub(super) fn extract_contingency_matrix(
+    table: &curvebook_doc::ContingencyTable,
+    selected_cols: &[usize],
+) -> Result<ExtractedContingencyMatrix, StatsError> {
+    let n_rows = table.row_count();
+    let n_cols = selected_cols.len();
+    let mut counts = vec![vec![0_u64; n_cols]; n_rows];
+    let mut row_has_active_count = vec![false; n_rows];
+    let mut col_has_active_count = vec![false; n_cols];
+    let mut analyzed_cells = 0_usize;
+    let mut excluded_cells = 0_usize;
+    let mut ignored_non_numeric_cells = 0_usize;
+    for (r, row_vec) in counts.iter_mut().enumerate() {
+        for (c_out, &c_src) in selected_cols.iter().enumerate() {
+            let cell = table.data_sets.get(c_src).and_then(|ds| ds.cell(r, 0));
+            if cell.is_some_and(|c| c.excluded) {
+                excluded_cells += 1;
+                row_vec[c_out] = 0;
+            } else if let Some(v) = table.count_at(r, c_src)? {
+                analyzed_cells += 1;
+                row_vec[c_out] = v;
+                row_has_active_count[r] = true;
+                col_has_active_count[c_out] = true;
+            } else {
+                if cell.is_some_and(is_ignored_non_numeric_cell) {
+                    ignored_non_numeric_cells += 1;
+                }
+                row_vec[c_out] = 0;
+            }
+        }
+    }
+    Ok(ExtractedContingencyMatrix {
+        counts,
+        row_has_active_count,
+        col_has_active_count,
+        accounting: unpaired_observation_accounting(analyzed_cells, ignored_non_numeric_cells, excluded_cells),
+    })
+}
+
+pub(super) struct FilteredContingencyMargins {
+    pub(super) counts: Vec<Vec<u64>>,
+    pub(super) non_blank_rows: Vec<usize>,
+    pub(super) non_blank_cols: Vec<usize>,
+    pub(super) skipped_blank_rows: Vec<String>,
+    pub(super) skipped_blank_cols: Vec<String>,
+}
+
+/// Remove completely blank rows/columns (where every cell is empty, missing, excluded, or ignored
+/// non-numeric — NOT explicit numeric `0` counts, which retain their slot) prior to assigning
+/// Cochran–Armitage ordinal scores (Cochran 1954; Armitage 1955) and margin reduction.
+pub(super) fn filter_blank_contingency_margins(
+    extracted: &ExtractedContingencyMatrix,
+    row_labels: &[String],
+    col_labels: &[String],
+) -> FilteredContingencyMargins {
+    let mut non_blank_rows = Vec::with_capacity(extracted.row_has_active_count.len());
+    let mut skipped_blank_rows = Vec::new();
+    for (r, &has_active) in extracted.row_has_active_count.iter().enumerate() {
+        if has_active {
+            non_blank_rows.push(r);
+        } else {
+            skipped_blank_rows.push(row_labels.get(r).cloned().unwrap_or_else(|| format!("Row {}", r + 1)));
+        }
+    }
+    let mut non_blank_cols = Vec::with_capacity(extracted.col_has_active_count.len());
+    let mut skipped_blank_cols = Vec::new();
+    for (c, &has_active) in extracted.col_has_active_count.iter().enumerate() {
+        if has_active {
+            non_blank_cols.push(c);
+        } else {
+            skipped_blank_cols.push(col_labels.get(c).cloned().unwrap_or_else(|| format!("Column {}", c + 1)));
+        }
+    }
+    let counts = non_blank_rows.iter().map(|&r| non_blank_cols.iter().map(|&c| extracted.counts[r][c]).collect()).collect();
+    FilteredContingencyMargins { counts, non_blank_rows, non_blank_cols, skipped_blank_rows, skipped_blank_cols }
+}
+
+pub(super) fn append_skipped_blank_margins_note(
+    out: &mut ResultSheet,
+    skipped_rows: &[String],
+    skipped_cols: &[String],
+    is_trend: bool,
+    has_cochran_armitage: bool,
+) {
+    if skipped_rows.is_empty() && skipped_cols.is_empty() {
+        return;
+    }
+    let (assumption, target_desc, metric) = match (skipped_rows.is_empty(), skipped_cols.is_empty()) {
+        (true, false) => {
+            let cols = skipped_cols.join(", ");
+            ("Blank columns skipped", format!("column(s) ({cols})"), format!("Skipped blank column(s): {cols}"))
+        }
+        (false, true) => {
+            let rows = skipped_rows.join(", ");
+            ("Blank rows skipped", format!("row(s) ({rows})"), format!("Skipped blank row(s): {rows}"))
+        }
+        (false, false) => {
+            let rows = skipped_rows.join(", ");
+            let cols = skipped_cols.join(", ");
+            (
+                "Blank rows and columns skipped",
+                format!("row(s) ({rows}) and column(s) ({cols})"),
+                format!("Skipped blank row(s): {rows}; column(s): {cols}"),
+            )
+        }
+        (true, true) => return,
+    };
+    let msg = if is_trend || has_cochran_armitage {
+        format!(
+            "Skipped completely blank {target_desc} where all cells were empty, missing, or excluded before assigning Cochran-Armitage ordinal scores; levels with explicit 0 counts retain their ordinal slot."
+        )
+    } else {
+        format!("Skipped completely blank {target_desc} where all cells were empty, missing, or excluded.")
+    };
+    if let Some(tab) = out.tabs.iter_mut().find(|t| t.id == "contingency-main") {
+        tab.footnotes.push(msg.clone());
+    }
+    let status = if is_trend { ChecklistStatus::Warn } else { ChecklistStatus::Info };
+    out.checklist.push(checklist_item(assumption, status, Some(metric), msg));
+}
 
 pub(super) fn append_excluded_cells_checklist(out: &mut ResultSheet, excluded_cells: usize, contingency_zero_coercion: bool) {
     if excluded_cells == 0 {

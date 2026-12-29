@@ -322,6 +322,17 @@ impl PreselectedCells {
     /// left alone. A cell that is gone gets a number that no table has, so the analysis fails instead of
     /// comparing another cell.
     pub(crate) fn follow_size_change(before_edit: Option<Self>, doc: &mut ProjectDocument, root_sheet_id: &SheetId) {
+        Self::follow_size_change_impl(before_edit, doc, root_sheet_id, false);
+    }
+
+    /// Renumber pairs after `table.importCsv`; when `replaced` is true, two-way `preselected_pairs`
+    /// were already remapped by unique column title (`F25`), so only `three_way` row-width changes
+    /// are adjusted here.
+    pub(crate) fn follow_size_change_after_import(before_edit: Option<Self>, doc: &mut ProjectDocument, root_sheet_id: &SheetId, replaced: bool) {
+        Self::follow_size_change_impl(before_edit, doc, root_sheet_id, replaced);
+    }
+
+    fn follow_size_change_impl(before_edit: Option<Self>, doc: &mut ProjectDocument, root_sheet_id: &SheetId, only_three_way: bool) {
         let Some(Self { shape, pairs }) = before_edit else {
             return;
         };
@@ -332,6 +343,9 @@ impl PreselectedCells {
             let Some(AnalysisKind::FactorialAnova(spec)) = doc.result_sheets.iter_mut().find(|rs| rs.id == id).map(|rs| &mut rs.analysis.kind) else {
                 continue;
             };
+            if only_three_way && !spec.three_way {
+                continue;
+            }
             let (old_width, new_width) = if spec.three_way { (shape.0, new_shape.0) } else { (shape.1, new_shape.1) };
             if spec.preselected_pairs != before || new_width == old_width {
                 continue;

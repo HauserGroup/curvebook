@@ -523,7 +523,13 @@ fn honest_models_seeded_multiformat_randomized_sweep() {
         (
             "rand-ba",
             "xy-rand",
-            AnalysisKind::BlandAltman(BlandAltmanSpec { column_a: 0, column_b: 1, percent_difference: true, xy_compare_x_vs_y: Some(false) }),
+            AnalysisKind::BlandAltman(BlandAltmanSpec {
+                column_a: 0,
+                column_b: 1,
+                percent_difference: true,
+                xy_compare_x_vs_y: Some(false),
+                ..Default::default()
+            }),
         ),
         ("rand-pb", "xy-rand", AnalysisKind::PassingBablok(PassingBablokSpec { x_column: 0, y_column: 1 })),
         ("rand-sp", "xy-rand", AnalysisKind::FitSplineLowess(SplineLowessSpec { method: SplineLowessMethod::AkimaSubspline, ..Default::default() })),

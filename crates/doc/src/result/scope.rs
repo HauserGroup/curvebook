@@ -100,8 +100,9 @@ fn explicit_spec_column_indices(ds: &DataSheet, kind: &AnalysisKind, total: usiz
             if let TableArchetype::Xy(xy) = &ds.archetype
                 && s.xy_compare_x_vs_y.unwrap_or(xy.data_sets.len() == 1)
             {
-                if 0 < total {
-                    cols.push(0);
+                let y_col = s.effective_xy_y_column();
+                if y_col < total {
+                    cols.push(y_col);
                 }
             } else {
                 cols.extend([s.column_a, s.column_b].into_iter().filter(|&i| i < total));

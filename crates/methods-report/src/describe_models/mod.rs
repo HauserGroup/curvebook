@@ -337,6 +337,11 @@ pub(super) fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, sou
     {
         append_chi_square_adequacy(&mut runs);
     }
+    if res.is_computed_readable()
+        && let Some(blank_note) = res.checklist.iter().find(|c| c.assumption.starts_with("Blank ") && c.assumption.ends_with(" skipped"))
+    {
+        runs.push(plain(format!(" {}", blank_note.explanation)));
+    }
     para(runs)
 }
 
@@ -908,4 +913,34 @@ pub(super) fn describe_roc(s: &RocSpec, res: &ResultSheet) -> Vec<ReportBlock> {
     vec![ReportBlock::Paragraph(vec![plain(format!(
         "Diagnostic discrimination was quantified via Receiver Operating Characteristic (ROC) curve analysis, computing sensitivity, specificity, an exploratory (post-selection) Youden's J cutpoint, and area under the curve (AUC) with confidence intervals via {ci_method}{p_clause}.{prespec_clause}{optimism_clause}"
     ))])]
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, ChecklistItem, ChecklistStatus, ContingencyMethod, ContingencySpec, ContingencyTable, DataSheet, ProjectDocument,
+        ResultSheet, ResultStatus, SheetId, TableArchetype,
+    };
+
+    use crate::{ReportFormat, generate_methods_report};
+
+    #[test]
+    fn contingency_methods_report_surfaces_blank_trend_columns_skipped() -> Result<(), Box<dyn std::error::Error>> {
+        let mut doc = ProjectDocument::new("TrendBlank")?;
+        doc.add_data_sheet(DataSheet::new("ct-1", "CT", TableArchetype::Contingency(ContingencyTable::new(4, 2)?))?)?;
+        let ca_kind = AnalysisKind::Contingency(ContingencySpec { method: ContingencyMethod::CochranArmitageTrend, ..Default::default() });
+        let mut ct_rs = ResultSheet::new(AnalysisSpec::new("ca-1", "ct-1", ca_kind)?)?;
+        ct_rs.status = ResultStatus::UpToDate;
+        ct_rs.checklist.push(ChecklistItem {
+            assumption: "Blank columns skipped".into(),
+            status: ChecklistStatus::Warn,
+            diagnostic_metric: None,
+            explanation: "Skipped completely blank column(s) (BlankMid) before assigning Cochran-Armitage ordinal scores.".into(),
+            remediation: None,
+        });
+        doc.add_result_sheet(ct_rs)?;
+        let txt = generate_methods_report(&doc, &SheetId::new("ca-1"), ReportFormat::PlainText)?;
+        assert!(txt.contains("BlankMid"), "{txt}");
+        Ok(())
+    }
 }

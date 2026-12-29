@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use crate::{CommandOutcome, EngineError, ErrorCode, ExternalPathPolicy, dag};
 
-use super::super::convert::PreselectedCells;
+use super::super::convert::{PreselectedCells, remap_dependents_after_replace_import};
 use super::super::{
     ImportFilterSchema, PlacementFields, ensure_insert_rows_does_not_split_linked_regions, ensure_mv_edit_preserves_calculated,
     ensure_range_outside_linked_regions, parse_import_filter_val, parse_table_kind, remap_after_insert_rows, resolve_decimal_char, resolve_delimiter,
@@ -337,11 +337,13 @@ fn import_replace_linked_csv(
     imported.prune_stale_exclusion_notes();
     imported.prune_stale_cell_metadata();
     validate_project_cell_budget_after_change(doc, Some(id), imported.archetype.allocated_cell_slots())?;
+    let previous_ds = doc.data_sheet(id).cloned();
     if let (Some(iid), Some(updated_info)) = (info_id, info_copy)
         && let Some(slot) = doc.info_sheet_mut(iid)
     {
         *slot = updated_info;
     }
+    let after_for_remap = previous_ds.is_some().then(|| imported.clone());
     if let Some(slot) = doc.data_sheet_mut(id) {
         *slot = imported;
     }
@@ -350,6 +352,9 @@ fn import_replace_linked_csv(
         warnings.push(w);
     }
     warnings.extend(report.warnings);
+    if let (Some(before), Some(after)) = (previous_ds.as_ref(), after_for_remap.as_ref()) {
+        warnings.extend(remap_dependents_after_replace_import(doc, id, before, after));
+    }
     Ok((None, warnings))
 }
 
@@ -421,11 +426,16 @@ pub(super) fn import_into_existing_sheet(
             imported.info_sheet_id = info_id;
             None
         };
+        let previous_ds = doc.data_sheet(id).cloned();
+        let after_for_remap = previous_ds.is_some().then(|| imported.clone());
         if let Some(slot) = doc.data_sheet_mut(id) {
             *slot = imported;
         }
         if new_info_id.is_some() {
             sync_info_linked_data_sheets(doc, &HashSet::new());
+        }
+        if let (Some(before), Some(after)) = (previous_ds.as_ref(), after_for_remap.as_ref()) {
+            warnings.extend(remap_dependents_after_replace_import(doc, id, before, after));
         }
         return Ok((new_info_id, warnings));
     }
@@ -638,7 +648,7 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
                 policy: &policy,
             },
         )?;
-        PreselectedCells::follow_size_change(preselected, doc, &id);
+        PreselectedCells::follow_size_change_after_import(preselected, doc, &id, p.replace.unwrap_or(false));
         import_warnings.extend(warns);
         if let Some(info_id) = updated_info {
             dirty_seeds.push(info_id.clone());

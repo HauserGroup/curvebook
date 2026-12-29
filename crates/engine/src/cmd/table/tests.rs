@@ -408,3 +408,223 @@ fn wave13_table_fast_pivot_undo_csv_replace_unicode_and_calc_shadow() -> Result<
     assert_eq!(series_undone, series_before, "undo after pivot-reordering table.setCell must restore graph series indices");
     Ok(())
 }
+
+#[test]
+fn archetype_conversion_preserves_or_fails_dependents_and_xy_bland_altman_remaps() -> Result<(), String> {
+    // 1. XY -> MultipleVariables: multi-Y linear regression fails clearly instead of regressing Delta on Bravo;
+    // single-Y linear regression and multi-Y nonlinear regression preserve exact slopes on X.
+    let mut s_xy = Session::new();
+    s_xy.execute("sheet.createData", json!({ "sheet_id": "xy", "kind": "xy", "cols": 4, "rows": 6 })).map_err(|e| e.to_string())?;
+    s_xy.execute("table.setGroupTitles", json!({ "sheet_id": "xy", "titles": ["Alfa", "Bravo", "Carla", "Delta"] })).map_err(|e| e.to_string())?;
+    s_xy.execute("table.setXCells", json!({ "sheet_id": "xy", "start_row": 0, "values": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0] }))
+        .map_err(|e| e.to_string())?;
+    let mut edits = Vec::new();
+    for r in 0..6 {
+        let x = (r + 1) as f64;
+        edits.push(json!({ "row": r, "col": 0, "value": 10.0 + 0.5 * x }));
+        edits.push(json!({ "row": r, "col": 1, "value": 3.0 + 1.66 * x }));
+        edits.push(json!({ "row": r, "col": 2, "value": 8.0 + 0.25 * x }));
+        edits.push(json!({ "row": r, "col": 3, "value": 2.0 + 1.35 * x }));
+    }
+    s_xy.execute("table.setCells", json!({ "sheet_id": "xy", "edits": edits })).map_err(|e| e.to_string())?;
+    s_xy.execute("fit.run", json!({ "sheet_id": "lin-two", "source_sheet_id": "xy", "kind": "linear", "selected_data_sets": [1, 3] }))
+        .map_err(|e| e.to_string())?;
+    s_xy.execute("fit.run", json!({ "sheet_id": "lin-one", "source_sheet_id": "xy", "kind": "linear", "selected_data_sets": [1] }))
+        .map_err(|e| e.to_string())?;
+    s_xy.execute("stats.run", json!({ "sheet_id": "anc", "source_sheet_id": "xy", "kind": "ancova" })).map_err(|e| e.to_string())?;
+    s_xy.execute("fit.run", json!({ "sheet_id": "nl-two", "source_sheet_id": "xy", "kind": "straight_line", "selected_data_sets": [1, 3] }))
+        .map_err(|e| e.to_string())?;
+    s_xy.execute("table.convertArchetype", json!({ "sheet_id": "xy", "target_kind": "MultipleVariables", "allow_lossy": true }))
+        .map_err(|e| e.to_string())?;
+
+    assert!(
+        matches!(s_xy.document().result_sheet(&SheetId::new("lin-two")).unwrap().status, curvebook_doc::ResultStatus::Failed { ref message, .. } if message.contains("MultipleVariables")),
+        "multi-Y XY linear regression must fail cleanly on XY -> MV"
+    );
+    assert!(
+        matches!(s_xy.document().result_sheet(&SheetId::new("anc")).unwrap().status, curvebook_doc::ResultStatus::Failed { ref message, .. } if message.contains("MultipleVariables")),
+        "wide XY ANCOVA must fail cleanly on XY -> MV"
+    );
+    let lin_one = s_xy.document().result_sheet(&SheetId::new("lin-one")).unwrap();
+    assert_eq!(lin_one.status, curvebook_doc::ResultStatus::UpToDate);
+    assert!((lin_one.lookup_scalar("Slope", Some(0)).unwrap() - 1.66).abs() < 1e-6);
+    let nl_two = s_xy.document().result_sheet(&SheetId::new("nl-two")).unwrap();
+    assert_eq!(nl_two.status, curvebook_doc::ResultStatus::UpToDate);
+    assert!((nl_two.lookup_scalar("Slope", Some(0)).unwrap() - 1.66).abs() < 1e-6);
+    assert!((nl_two.lookup_scalar("Slope", Some(1)).unwrap() - 1.35).abs() < 1e-6);
+
+    // 2. Column -> XY: ANOVA on a SelectAndTransform subset keeps Bravo as control (not Echo) even though SelectAndTransform prepends X.
+    let mut s_col = Session::new();
+    s_col.execute("sheet.createData", json!({ "sheet_id": "d", "kind": "column", "cols": 5, "rows": 5 })).map_err(|e| e.to_string())?;
+    s_col
+        .execute("table.setGroupTitles", json!({ "sheet_id": "d", "titles": ["Alfa", "Bravo", "Carla", "Delta", "Echo"] }))
+        .map_err(|e| e.to_string())?;
+    let mut c_edits = Vec::new();
+    for r in 0..5 {
+        for c in 0..5 {
+            c_edits.push(json!({ "row": r, "col": c, "value": 10.0 + c as f64 * 5.0 + r as f64 * 0.4 + ((r * 7 + c * 3) % 5) as f64 * 0.1 }));
+        }
+    }
+    s_col.execute("table.setCells", json!({ "sheet_id": "d", "edits": c_edits })).map_err(|e| e.to_string())?;
+    s_col
+        .execute(
+            "transform.run",
+            json!({ "sheet_id": "part", "source_sheet_id": "d", "kind": "select_and_transform", "target_archetype": "Column", "selected_data_sets": [4, 1, 3] }),
+        )
+        .map_err(|e| e.to_string())?;
+    s_col
+        .execute(
+            "stats.run",
+            json!({ "sheet_id": "part-ctrl", "source_sheet_id": "part", "kind": "one_way_anova", "multiplicity": "bonferroni", "control_column": 1 }),
+        )
+        .map_err(|e| e.to_string())?;
+    s_col.execute("stats.run", json!({ "sheet_id": "direct-t", "source_sheet_id": "d", "kind": "unpaired_t" })).map_err(|e| e.to_string())?;
+    s_col
+        .execute("stats.run", json!({ "sheet_id": "direct-anova", "source_sheet_id": "d", "kind": "one_way_anova", "multiplicity": "tukey" }))
+        .map_err(|e| e.to_string())?;
+    let pairs_before: Vec<(String, String, f64)> = s_col
+        .document()
+        .result_sheet(&SheetId::new("part-ctrl"))
+        .unwrap()
+        .pairwise_comparisons
+        .iter()
+        .map(|p| (p.label_a.clone(), p.label_b.clone(), p.raw_p_or_q))
+        .collect();
+    assert_eq!(pairs_before.len(), 2, "pre-convert part-ctrl must compare Echo and Delta vs Bravo: {pairs_before:?}");
+    assert!(pairs_before.iter().all(|(_, b, _)| b == "Bravo"), "pre-convert control must be Bravo: {pairs_before:?}");
+
+    s_col.execute("table.convertArchetype", json!({ "sheet_id": "d", "target_kind": "XY", "allow_lossy": true })).map_err(|e| e.to_string())?;
+    let part_ctrl_after = s_col.document().result_sheet(&SheetId::new("part-ctrl")).unwrap();
+    assert_eq!(part_ctrl_after.status, curvebook_doc::ResultStatus::UpToDate);
+    assert_eq!(part_ctrl_after.analysis.selected_data_sets, vec![1, 2, 3], "part-ctrl must exclude prepended X column Alfa");
+    let pairs_after: Vec<(String, String, f64)> =
+        part_ctrl_after.pairwise_comparisons.iter().map(|p| (p.label_a.clone(), p.label_b.clone(), p.raw_p_or_q)).collect();
+    assert_eq!(pairs_after.len(), 2, "post-convert part-ctrl must still compare only Echo and Delta vs Bravo: {pairs_after:?}");
+    for (b, a) in pairs_before.iter().zip(pairs_after.iter()) {
+        assert_eq!((&a.0, &a.1), (&b.0, &b.1), "compared groups/control must stay identical");
+        assert!((a.2 - b.2).abs() < 1e-12, "adjusted P must stay identical");
+    }
+    assert!(
+        matches!(s_col.document().result_sheet(&SheetId::new("direct-t")).unwrap().status, curvebook_doc::ResultStatus::Failed { .. }),
+        "unselected t-test including col 0 (moved to X) must fail cleanly on Column -> XY"
+    );
+    assert!(
+        matches!(s_col.document().result_sheet(&SheetId::new("direct-anova")).unwrap().status, curvebook_doc::ResultStatus::Failed { .. }),
+        "unselected one-way ANOVA including col 0 (moved to X) must fail cleanly on Column -> XY"
+    );
+    Ok(())
+}
+
+#[test]
+fn xy_to_column_excludes_injected_x_and_xy_bland_altman_remaps() -> Result<(), String> {
+    // 1. XY -> Column: unselected DescriptiveStats on Y0..Y1 excludes the newly injected X column.
+    let mut s_xy2 = Session::new();
+    s_xy2.execute("sheet.createData", json!({ "sheet_id": "xy2", "kind": "xy", "cols": 2, "rows": 5 })).map_err(|e| e.to_string())?;
+    s_xy2.execute("table.setGroupTitles", json!({ "sheet_id": "xy2", "titles": ["Alfa", "Bravo"] })).map_err(|e| e.to_string())?;
+    s_xy2.execute("table.setXCells", json!({ "sheet_id": "xy2", "start_row": 0, "values": [1.0, 2.0, 3.0, 4.0, 5.0] })).map_err(|e| e.to_string())?;
+    let xy2_edits: Vec<_> = (0..5)
+        .flat_map(|r| [json!({ "row": r, "col": 0, "value": 10.0 + r as f64 }), json!({ "row": r, "col": 1, "value": 25.0 + r as f64 * 1.5 })])
+        .collect();
+    s_xy2.execute("table.setCells", json!({ "sheet_id": "xy2", "edits": xy2_edits })).map_err(|e| e.to_string())?;
+    s_xy2.execute("stats.run", json!({ "sheet_id": "xy-desc", "source_sheet_id": "xy2", "kind": "descriptive_stats" })).map_err(|e| e.to_string())?;
+    let mean_alfa_before = s_xy2.document().result_sheet(&SheetId::new("xy-desc")).unwrap().lookup_scalar("Mean", Some(0)).unwrap();
+    let mean_bravo_before = s_xy2.document().result_sheet(&SheetId::new("xy-desc")).unwrap().lookup_scalar("Mean", Some(1)).unwrap();
+    s_xy2.execute("table.convertArchetype", json!({ "sheet_id": "xy2", "target_kind": "Column", "allow_lossy": true })).map_err(|e| e.to_string())?;
+    let xy_desc_after = s_xy2.document().result_sheet(&SheetId::new("xy-desc")).unwrap();
+    assert_eq!(xy_desc_after.status, curvebook_doc::ResultStatus::UpToDate);
+    assert_eq!(xy_desc_after.analysis.selected_data_sets, vec![1, 2]);
+    assert!(xy_desc_after.lookup_scalar("Mean", Some(0)).is_none(), "injected X column must not be added to descriptive stats");
+    assert!((xy_desc_after.lookup_scalar("Mean", Some(1)).unwrap() - mean_alfa_before).abs() < 1e-12);
+    assert!((xy_desc_after.lookup_scalar("Mean", Some(2)).unwrap() - mean_bravo_before).abs() < 1e-12);
+
+    // 2. F5: XY Bland-Altman X vs Y survives inserting and deleting a column before that Y column.
+    let mut s_ba = Session::new();
+    s_ba.execute("sheet.createData", json!({ "sheet_id": "xy1", "kind": "xy", "cols": 1, "rows": 5 })).map_err(|e| e.to_string())?;
+    s_ba.execute("table.setXCells", json!({ "sheet_id": "xy1", "start_row": 0, "values": [1.0, 2.0, 3.0, 4.0, 5.0] })).map_err(|e| e.to_string())?;
+    let y_edits: Vec<_> = (0..5).map(|r| json!({ "row": r, "col": 0, "value": (r + 1) as f64 + 3.0 + (r % 2) as f64 * 0.2 })).collect();
+    s_ba.execute("table.setCells", json!({ "sheet_id": "xy1", "edits": y_edits })).map_err(|e| e.to_string())?;
+    s_ba.execute("stats.run", json!({ "sheet_id": "ba", "source_sheet_id": "xy1", "kind": "bland_altman" })).map_err(|e| e.to_string())?;
+    let bias_before = s_ba.document().result_sheet(&SheetId::new("ba")).unwrap().lookup_scalar("Bias", None).unwrap();
+    s_ba.execute("table.insertColumn", json!({ "sheet_id": "xy1", "at_col": 0, "title": "Inserted" })).map_err(|e| e.to_string())?;
+    let ba_after_ins = s_ba.document().result_sheet(&SheetId::new("ba")).unwrap();
+    assert_eq!(ba_after_ins.status, curvebook_doc::ResultStatus::UpToDate);
+    assert!((ba_after_ins.lookup_scalar("Bias", None).unwrap() - bias_before).abs() < 1e-12);
+    if let curvebook_doc::AnalysisKind::BlandAltman(spec) = &ba_after_ins.analysis.kind {
+        assert_eq!((spec.xy_compare_x_vs_y, spec.xy_y_column), (Some(true), Some(1)));
+    } else {
+        return Err(String::from("expected BlandAltman"));
+    }
+    s_ba.execute("table.deleteColumns", json!({ "sheet_id": "xy1", "cols": [0] })).map_err(|e| e.to_string())?;
+    let ba_after_del = s_ba.document().result_sheet(&SheetId::new("ba")).unwrap();
+    assert_eq!(ba_after_del.status, curvebook_doc::ResultStatus::UpToDate);
+    assert!((ba_after_del.lookup_scalar("Bias", None).unwrap() - bias_before).abs() < 1e-12);
+    Ok(())
+}
+
+#[test]
+fn verifier_regressions_delete_ba_poison_broken_dependents_and_mv_xy_subset() -> Result<(), String> {
+    // Blocking #1: deleting targeted xy_y_column when col 0 has numeric data keeps Bland-Altman Failed even after a cell edit.
+    let mut s1 = Session::new();
+    s1.execute("sheet.createData", json!({ "sheet_id": "xy", "kind": "xy", "cols": 3, "rows": 5 })).map_err(|e| e.to_string())?;
+    s1.execute("table.setXCells", json!({ "sheet_id": "xy", "start_row": 0, "values": [1.0, 2.0, 3.0, 4.0, 5.0] })).map_err(|e| e.to_string())?;
+    let e1: Vec<_> = (0..5).flat_map(|r| (0..3).map(move |c| json!({ "row": r, "col": c, "value": 10.0 * (c + 1) as f64 + r as f64 }))).collect();
+    s1.execute("table.setCells", json!({ "sheet_id": "xy", "edits": e1 })).map_err(|e| e.to_string())?;
+    s1.execute(
+        "stats.run",
+        json!({ "sheet_id": "ba-c", "source_sheet_id": "xy", "kind": "bland_altman", "xy_compare_x_vs_y": true, "xy_y_column": 2 }),
+    )
+    .map_err(|e| e.to_string())?;
+    s1.execute("table.deleteColumns", json!({ "sheet_id": "xy", "cols": [2] })).map_err(|e| e.to_string())?;
+    assert!(matches!(s1.document().result_sheet(&SheetId::new("ba-c")).unwrap().status, curvebook_doc::ResultStatus::Failed { .. }));
+    s1.execute("table.setCell", json!({ "sheet_id": "xy", "row": 0, "col": 0, "value": 11.5 })).map_err(|e| e.to_string())?;
+    assert!(
+        matches!(s1.document().result_sheet(&SheetId::new("ba-c")).unwrap().status, curvebook_doc::ResultStatus::Failed { .. }),
+        "deleted xy_y_column must not silently revive onto surviving col 0"
+    );
+
+    // Blocking #2: broken Column -> XY Bland-Altman & OneWayAnova on unmappable Transpose stay Failed after a later cell edit.
+    let mut s2 = Session::new();
+    s2.execute("sheet.createData", json!({ "sheet_id": "c", "kind": "column", "cols": 3, "rows": 4 })).map_err(|e| e.to_string())?;
+    let e2: Vec<_> = (0..4).flat_map(|r| (0..3).map(move |c| json!({ "row": r, "col": c, "value": (c + 1) as f64 * 5.0 + r as f64 }))).collect();
+    s2.execute("table.setCells", json!({ "sheet_id": "c", "edits": e2 })).map_err(|e| e.to_string())?;
+    s2.execute("stats.run", json!({ "sheet_id": "ba-ref", "source_sheet_id": "c", "kind": "bland_altman", "column_a": 1, "column_b": 0 }))
+        .map_err(|e| e.to_string())?;
+    s2.execute("transform.run", json!({ "sheet_id": "tr", "source_sheet_id": "c", "kind": "transpose" })).map_err(|e| e.to_string())?;
+    s2.execute("stats.run", json!({ "sheet_id": "tr-anova", "source_sheet_id": "tr", "kind": "one_way_anova", "multiplicity": "tukey" }))
+        .map_err(|e| e.to_string())?;
+    s2.execute("table.convertArchetype", json!({ "sheet_id": "c", "target_kind": "XY", "allow_lossy": true })).map_err(|e| e.to_string())?;
+    assert!(matches!(s2.document().result_sheet(&SheetId::new("ba-ref")).unwrap().status, curvebook_doc::ResultStatus::Failed { .. }));
+    assert!(matches!(s2.document().result_sheet(&SheetId::new("tr-anova")).unwrap().status, curvebook_doc::ResultStatus::Failed { .. }));
+    s2.execute("table.setCell", json!({ "sheet_id": "c", "row": 0, "col": 0, "value": 99.0 })).map_err(|e| e.to_string())?;
+    assert!(
+        matches!(s2.document().result_sheet(&SheetId::new("ba-ref")).unwrap().status, curvebook_doc::ResultStatus::Failed { .. }),
+        "broken Bland-Altman must stay Failed after subsequent cell edit"
+    );
+    assert!(
+        matches!(s2.document().result_sheet(&SheetId::new("tr-anova")).unwrap().status, curvebook_doc::ResultStatus::Failed { .. }),
+        "broken analysis downstream of unmappable Transpose must stay Failed after subsequent cell edit"
+    );
+
+    // M4: multi-Y MV -> XY nonlinear regression preserves curve-index subset in selected_data_sets.
+    let mut s3 = Session::new();
+    s3.execute(
+        "table.importCsv",
+        json!({ "sheet_id": "mv", "archetype": "multiple_variables", "csv": "X,Y1,Y2\n1,3,12\n2,5,22\n3,7,32\n4,9,42\n5,11,52\n" }),
+    )
+    .map_err(|e| e.to_string())?;
+    s3.execute(
+        "fit.run",
+        json!({ "sheet_id": "nl", "source_sheet_id": "mv", "kind": "straight_line", "mv_x_columns": [0], "mv_y_columns": [1, 2], "selected_data_sets": [1] }),
+    )
+    .map_err(|e| e.to_string())?;
+    let nl_before = s3.document().result_sheet(&SheetId::new("nl")).unwrap();
+    let slope_before = nl_before.lookup_scalar("Slope", Some(1)).unwrap();
+    assert!((slope_before - 10.0).abs() < 1e-6);
+    s3.execute("table.convertArchetype", json!({ "sheet_id": "mv", "target_kind": "XY", "allow_lossy": true })).map_err(|e| e.to_string())?;
+    let nl_after = s3.document().result_sheet(&SheetId::new("nl")).unwrap();
+    assert_eq!(nl_after.status, curvebook_doc::ResultStatus::UpToDate);
+    assert_eq!(nl_after.analysis.selected_data_sets, vec![1], "only Y2 (curve 1 -> XY col 1) must stay selected");
+    assert!(nl_after.lookup_scalar("Slope", Some(0)).is_none(), "unselected Y1 must not be fitted after MV -> XY");
+    assert!((nl_after.lookup_scalar("Slope", Some(1)).unwrap() - slope_before).abs() < 1e-6);
+    Ok(())
+}

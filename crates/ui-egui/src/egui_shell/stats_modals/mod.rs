@@ -285,6 +285,7 @@ pub(crate) fn apply_saved_default_to_create_spec(doc: &curvebook_doc::ProjectDoc
             a.column_a = f.column_a;
             a.column_b = f.column_b;
             a.xy_compare_x_vs_y = f.xy_compare_x_vs_y;
+            a.xy_y_column = f.xy_y_column;
         }
         (AnalysisKind::PassingBablok(a), AnalysisKind::PassingBablok(f)) => {
             a.x_column = f.x_column;

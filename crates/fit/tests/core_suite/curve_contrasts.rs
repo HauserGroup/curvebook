@@ -405,3 +405,130 @@ fn poisson_multi_dataset_pre_summarized_suppresses_ll_and_gof() {
         assert!(d.poisson_gof.is_none(), "per-dataset poisson_gof must be None for pre-summarized dataset");
     }
 }
+
+#[test]
+fn nonlinear_excluded_control_keeps_fit_valid_with_prominent_warning() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, ChecklistStatus, CurveContrastAdjustment, CurveContrastFamily, CurveParameterContrastSpec, DataSheet,
+        NonlinearFitSpec, ResultStatus, SubcolumnMode, TableArchetype, XyTable,
+    };
+    use curvebook_fit::execute_nonlinear_analysis;
+
+    // 1. XY table with 3 curves (Vehicle, LowDose, HighDose) where Vehicle is excluded -> 2 active curves remain.
+    let mut xy3 = XyTable::new(SubcolumnMode::Single, 3, 6).unwrap();
+    for (c, title) in ["Vehicle", "LowDose", "HighDose"].into_iter().enumerate() {
+        xy3.data_sets[c].title = title.to_owned();
+    }
+    for r in 0..6 {
+        let x = r as f64;
+        xy3.set_x_cell(r, Cell::number(x)).unwrap();
+        xy3.data_sets[0].cells[r][0] = Cell { value: curvebook_doc::CellValue::Number(2.0 + 1.0 * x), excluded: true };
+        xy3.data_sets[1].cells[r][0] = Cell::number(2.0 + 2.0 * x);
+        xy3.data_sets[2].cells[r][0] = Cell::number(2.0 + 3.5 * x);
+    }
+    let sh3 = DataSheet::new("xy3-excl-ctrl", "XY3", TableArchetype::Xy(xy3)).unwrap();
+    let mut nl = NonlinearFitSpec::new("straight_line");
+    nl.parameter_contrasts = Some(CurveParameterContrastSpec {
+        family: CurveContrastFamily::VsControl { control_dataset_index: 0 },
+        adjustment: CurveContrastAdjustment::Holm,
+        prefer_profile_ci: false,
+    });
+    let spec3 = AnalysisSpec::new("fit-excl-3", "xy3-excl-ctrl", AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
+    let res3 = execute_nonlinear_analysis(&spec3, &nl, &sh3, &HookContext::default()).expect("fit must stay valid when control is excluded");
+    assert_eq!(res3.status, ResultStatus::UpToDate);
+    assert!(res3.tabs.iter().all(|t| t.id != "curve_parameter_contrasts"));
+    assert_eq!(res3.fitted_curves.len(), 2);
+    let warn3 = res3
+        .checklist
+        .iter()
+        .find(|c| c.assumption == "Parameter contrasts (excluded control)")
+        .expect("expected prominent excluded-control warning in checklist");
+    assert_eq!(warn3.status, ChecklistStatus::Warn);
+    assert!(warn3.diagnostic_metric.as_deref().is_some_and(|m| m.contains("Vehicle")));
+    assert!(warn3.explanation.contains("Vehicle") && warn3.explanation.contains("omitted"), "explanation={}", warn3.explanation);
+    for tab_id in ["nonlinear_parameters", "nonlinear_gof"] {
+        let tab = res3.tabs.iter().find(|t| t.id == tab_id).expect("primary fit tab");
+        assert!(
+            tab.footnotes.iter().any(|f| f.contains("Vehicle") && f.contains("omitted")),
+            "expected excluded-control footnote on {tab_id}, got {:?}",
+            tab.footnotes
+        );
+    }
+
+    // 2. XY table with 2 curves (Control, Treated) where Control is excluded -> only 1 active curve remains; warning must STILL surface!
+    let mut xy2 = XyTable::new(SubcolumnMode::Single, 2, 6).unwrap();
+    xy2.data_sets[0].title = String::from("Control");
+    xy2.data_sets[1].title = String::from("Treated");
+    for r in 0..6 {
+        let x = r as f64;
+        xy2.set_x_cell(r, Cell::number(x)).unwrap();
+        xy2.data_sets[0].cells[r][0] = Cell { value: curvebook_doc::CellValue::Number(1.0 + x), excluded: true };
+        xy2.data_sets[1].cells[r][0] = Cell::number(3.0 + 2.5 * x);
+    }
+    let sh2 = DataSheet::new("xy2-excl-ctrl", "XY2", TableArchetype::Xy(xy2)).unwrap();
+    let spec2 = AnalysisSpec::new("fit-excl-2", "xy2-excl-ctrl", AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
+    let res2 = execute_nonlinear_analysis(&spec2, &nl, &sh2, &HookContext::default()).expect("1 remaining curve must stay valid");
+    assert_eq!(res2.status, ResultStatus::UpToDate);
+    assert_eq!(res2.fitted_curves.len(), 1);
+    let warn2 = res2
+        .checklist
+        .iter()
+        .find(|c| c.assumption == "Parameter contrasts (excluded control)")
+        .expect("warning must also emit when excluding control leaves only 1 curve");
+    assert_eq!(warn2.status, ChecklistStatus::Warn);
+    assert!(warn2.explanation.contains("Control") && warn2.explanation.contains("omitted"), "explanation={}", warn2.explanation);
+
+    // 3. Grouped table with excluded control column resolves its actual column title ("Baseline"), not "dataset 1".
+    let mut grp = curvebook_doc::GroupedTable::new(SubcolumnMode::RawReplicates(1), 3, 6).unwrap();
+    for (c, title) in ["Baseline", "ArmA", "ArmB"].into_iter().enumerate() {
+        grp.data_sets[c].title = title.to_owned();
+    }
+    for r in 0..6 {
+        let x = r as f64;
+        grp.row_titles[r] = format!("{x}");
+        grp.data_sets[0].cells[r][0] = Cell { value: curvebook_doc::CellValue::Number(1.0 + x), excluded: true };
+        grp.data_sets[1].cells[r][0] = Cell::number(2.0 + 2.0 * x);
+        grp.data_sets[2].cells[r][0] = Cell::number(2.0 + 3.0 * x);
+    }
+    let sh_grp = DataSheet::new("grp-excl-ctrl", "GRP", TableArchetype::Grouped(grp)).unwrap();
+    let spec_grp = AnalysisSpec::new("fit-excl-grp", "grp-excl-ctrl", AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
+    let res_grp = execute_nonlinear_analysis(&spec_grp, &nl, &sh_grp, &HookContext::default()).expect("grouped fit stays valid");
+    assert_eq!(res_grp.status, ResultStatus::UpToDate);
+    let warn_grp = res_grp
+        .checklist
+        .iter()
+        .find(|c| c.assumption == "Parameter contrasts (excluded control)")
+        .expect("expected excluded-control warning on Grouped table");
+    assert!(warn_grp.explanation.contains("Baseline") && !warn_grp.explanation.contains("dataset 1"), "explanation={}", warn_grp.explanation);
+
+    // 4. MultipleVariables multi-Y without mv_group_columns resolves the excluded control's variable title ("CtrlResp").
+    let mut mv = curvebook_doc::MultipleVariablesTable::new(4, 6).unwrap();
+    for (c, title) in ["Dose", "RespA", "RespB", "CtrlResp"].into_iter().enumerate() {
+        mv.variables[c].title = title.to_owned();
+    }
+    for r in 0..6 {
+        let x = r as f64;
+        mv.variables[0].cells[r] = Cell::number(x);
+        mv.variables[1].cells[r] = Cell::number(1.0 + 2.0 * x);
+        mv.variables[2].cells[r] = Cell::number(1.5 + 3.0 * x);
+        mv.variables[3].cells[r] = Cell { value: curvebook_doc::CellValue::Number(0.5 + x), excluded: true };
+    }
+    let sh_mv = DataSheet::new("mv-excl-ctrl", "MV", TableArchetype::MultipleVariables(mv)).unwrap();
+    let mut nl_mv = NonlinearFitSpec::new("straight_line");
+    nl_mv.mv_x_columns = vec![0];
+    nl_mv.mv_y_columns = vec![1, 2, 3];
+    nl_mv.parameter_contrasts = Some(CurveParameterContrastSpec {
+        family: CurveContrastFamily::VsControl { control_dataset_index: 2 },
+        adjustment: CurveContrastAdjustment::Holm,
+        prefer_profile_ci: false,
+    });
+    let spec_mv = AnalysisSpec::new("fit-excl-mv", "mv-excl-ctrl", AnalysisKind::NonlinearRegression(Box::new(nl_mv.clone()))).unwrap();
+    let res_mv = execute_nonlinear_analysis(&spec_mv, &nl_mv, &sh_mv, &HookContext::default()).expect("MV multi-Y fit stays valid");
+    assert_eq!(res_mv.status, ResultStatus::UpToDate);
+    let warn_mv = res_mv
+        .checklist
+        .iter()
+        .find(|c| c.assumption == "Parameter contrasts (excluded control)")
+        .expect("expected excluded-control warning on MV multi-Y table");
+    assert!(warn_mv.explanation.contains("CtrlResp") && !warn_mv.explanation.contains("dataset 3"), "explanation={}", warn_mv.explanation);
+}

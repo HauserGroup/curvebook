@@ -16,6 +16,7 @@ pub(crate) struct SourceRemapMeta {
     pub(crate) row_count: Option<usize>,
     pub(crate) mv_numeric_cols: Vec<usize>,
     pub(crate) is_xy: bool,
+    pub(crate) source_kind: Option<TableKind>,
 }
 
 impl SourceRemapMeta {
@@ -29,7 +30,8 @@ impl SourceRemapMeta {
                 .collect(),
             _ => Vec::new(),
         };
-        Self { row_count: Some(ds.archetype.row_count()), mv_numeric_cols, is_xy: ds.kind() == TableKind::Xy }
+        let kind = ds.kind();
+        Self { row_count: Some(ds.archetype.row_count()), mv_numeric_cols, is_xy: kind == TableKind::Xy, source_kind: Some(kind) }
     }
 }
 
@@ -60,6 +62,102 @@ pub(super) fn analysis_references_sheet(spec: &AnalysisSpec, target_sheet_id: &S
     }
 }
 
+/// Out-of-bounds sentinel written into invalidated analysis specifications so a broken
+/// cross-archetype or unmappable-transform dependent cannot silently revive on a later cell edit.
+pub(super) const POISON_COL_SENTINEL: usize = curvebook_doc::MAX_DATA_SETS + 1;
+
+/// Poison `selected_data_sets` and kind-specific column indices with `oob` so executors that
+/// ignore `selected_data_sets` (e.g. `BlandAltman`, MV `Ancova`, `PassingBablok`, `GLM`) still
+/// fail deterministically on any subsequent recalculation (`F24`).
+pub(super) fn poison_analysis_spec_oob(spec: &mut AnalysisSpec, oob: usize) {
+    spec.selected_data_sets = vec![oob];
+    match &mut spec.kind {
+        AnalysisKind::BlandAltman(ba) => {
+            ba.column_a = oob;
+            ba.column_b = oob;
+            if ba.xy_compare_x_vs_y == Some(true) {
+                ba.xy_y_column = Some(oob);
+            }
+        }
+        AnalysisKind::Ancova(a) => {
+            a.response_column = oob;
+            a.group_column = oob;
+            a.covariate_columns = vec![oob];
+        }
+        AnalysisKind::PassingBablok(pb) => {
+            pb.x_column = oob;
+            pb.y_column = oob;
+        }
+        AnalysisKind::GeneralizedLinearModel(glm) => {
+            glm.response_column = oob;
+            glm.predictor_columns = vec![oob];
+        }
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { time_column, status_column, predictor_columns, .. }) => {
+            *time_column = oob;
+            *status_column = oob;
+            *predictor_columns = vec![oob];
+        }
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { mv_time_column, mv_status_column, mv_group_column, .. }) => {
+            *mv_time_column = Some(oob);
+            *mv_status_column = Some(oob);
+            *mv_group_column = Some(oob);
+        }
+        AnalysisKind::Manova(m) => {
+            m.group_column = Some(oob);
+            m.response_columns = vec![oob];
+        }
+        AnalysisKind::CompetingRisks(cr) => {
+            cr.time_column = Some(oob);
+            cr.status_column = Some(oob);
+            cr.group_column = Some(oob);
+        }
+        AnalysisKind::CochranMantelHaenszel(cmh) => {
+            cmh.exposure_column = Some(oob);
+            cmh.outcome_column = Some(oob);
+            cmh.stratum_column = Some(oob);
+            cmh.count_column = Some(oob);
+        }
+        AnalysisKind::TwoGroupComparison(tg) if tg.mv_group_column.is_some() || tg.mv_response_column.is_some() => {
+            tg.mv_group_column = Some(oob);
+            tg.mv_response_column = Some(oob);
+        }
+        AnalysisKind::FactorialAnova(fac) => {
+            if !fac.multifactor_columns.is_empty() || fac.response_column.is_some() {
+                fac.multifactor_columns = vec![oob];
+                fac.response_column = Some(oob);
+            } else {
+                fac.multiplicity.control_column = Some(oob);
+            }
+        }
+        AnalysisKind::OneWayAnova(a) => a.multiplicity.control_column = Some(oob),
+        AnalysisKind::MultipleRowTTests(r) => r.multiplicity.control_column = Some(oob),
+        AnalysisKind::NestedComparison(n) => n.multiplicity.control_column = Some(oob),
+        AnalysisKind::NonlinearRegression(nl)
+            if !nl.mv_x_columns.is_empty() || nl.mv_y_column.is_some() || !nl.mv_y_columns.is_empty() || !nl.mv_group_columns.is_empty() =>
+        {
+            nl.mv_x_columns = vec![oob];
+            nl.mv_y_column = Some(oob);
+            nl.mv_y_columns = vec![oob];
+        }
+        AnalysisKind::PValueStack(p) => p.column = Some(oob),
+        AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation { response_column, predictor_columns, .. }) => {
+            *response_column = Some(oob);
+            *predictor_columns = vec![oob];
+        }
+        AnalysisKind::Multivariate(MultivariateSpec::Pca { pcr_outcome_column, .. }) => *pcr_outcome_column = Some(oob),
+        AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, .. }) => {
+            *zero_anchor = NormalizeAnchor::ControlColumnMean { column: oob };
+        }
+        AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline { baseline_columns, baseline_kind, .. }) => {
+            *baseline_columns = vec![oob];
+            *baseline_kind = None;
+        }
+        AnalysisKind::Transform(TransformAnalysisSpec::RandomSample { stratify_column, .. }) => *stratify_column = Some(oob),
+        AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { row_title_column, .. }) => *row_title_column = Some(oob),
+        _ => {}
+    }
+}
+
 pub(crate) fn remap_analysis_spec_for_conversion(
     spec: &mut AnalysisSpec,
     target_sheet_id: &SheetId,
@@ -76,16 +174,41 @@ pub(crate) fn remap_analysis_spec_for_conversion(
         };
     }
     if !spec.kind.is_compatible_with(plan.target_table_kind) {
+        let from_desc = source_meta.source_kind.map_or("source", TableKind::label);
+        poison_analysis_spec_oob(spec, POISON_COL_SENTINEL);
         return Err(format!(
-            "analysis `{}` is incompatible with converted {:?} table `{target_sheet_id}`",
+            "analysis `{}` is incompatible with converted {} table `{target_sheet_id}` (converted from {from_desc})",
             spec.effective_title(),
-            plan.target_table_kind
+            plan.target_table_kind.label()
         ));
+    }
+    if let Some(from_kind) = source_meta.source_kind
+        && from_kind != plan.target_table_kind
+        && let Some(outcome) = try_remap_cross_archetype_analysis(spec, from_kind, plan, source_meta)
+    {
+        return match outcome {
+            Ok(()) => {
+                for column in spec.level_numbering.iter_mut().flat_map(|n| &mut n.columns) {
+                    plan.map_one_or_oob(column, "level numbering column", &mut err);
+                }
+                if let Some(reason) = err {
+                    poison_analysis_spec_oob(spec, POISON_COL_SENTINEL);
+                    Err(reason)
+                } else {
+                    Ok(())
+                }
+            }
+            Err(reason) => {
+                poison_analysis_spec_oob(spec, POISON_COL_SENTINEL);
+                Err(reason)
+            }
+        };
     }
     let selected_is_empty = spec.selected_data_sets.is_empty();
     let skip_selected_remap = plan.target_table_kind == TableKind::MultipleVariables
         && matches!(&spec.kind, AnalysisKind::NonlinearRegression(nl) if curvebook_doc::nl_selected_data_sets_are_curves(nl));
-    let materialized_first_columns = !skip_selected_remap && materialize_shifted_first_columns(spec, plan, source_meta);
+    let materialized_first_columns = !skip_selected_remap
+        && (materialize_all_columns_past_injected_x(spec, plan, &mut err) || materialize_shifted_first_columns(spec, plan, source_meta, &mut err));
     if !skip_selected_remap && !materialized_first_columns {
         match plan.map_selected_data_sets(&spec.selected_data_sets) {
             Ok((new_sel, sel_note)) => {
@@ -95,7 +218,7 @@ pub(crate) fn remap_analysis_spec_for_conversion(
                 }
             }
             Err(reason) => {
-                spec.selected_data_sets = vec![plan.oob_index()];
+                spec.selected_data_sets = vec![POISON_COL_SENTINEL];
                 if err.is_none() {
                     err = Some(reason);
                 }
@@ -107,10 +230,405 @@ pub(crate) fn remap_analysis_spec_for_conversion(
         plan.map_one_or_oob(column, "level numbering column", &mut err);
     }
     if let Some(reason) = err {
-        spec.selected_data_sets = vec![plan.oob_index()];
+        poison_analysis_spec_oob(spec, POISON_COL_SENTINEL);
         return Err(reason);
     }
     Ok(())
+}
+
+fn remap_cross_archetype_linear(
+    spec: &mut AnalysisSpec,
+    from_kind: TableKind,
+    plan: &ConversionColPlan,
+    source_meta: &SourceRemapMeta,
+    title: &str,
+    conv_label: &str,
+) -> Option<Result<(), String>> {
+    match (from_kind, plan.target_table_kind) {
+        (TableKind::Xy, TableKind::MultipleVariables) => {
+            if !plan.x_injected_at_col0 || plan.all_unmappable() {
+                return Some(Err(format!(
+                    "Linear regression `{title}` cannot be preserved after {conv_label} conversion because X and Y series were restructured"
+                )));
+            }
+            let old_y_cols: Vec<usize> =
+                if spec.selected_data_sets.is_empty() { (0..plan.cols.len()).collect() } else { spec.selected_data_sets.clone() };
+            if old_y_cols.len() != 1 {
+                return Some(Err(format!(
+                    "Linear regression `{title}` fits {} Y series against X, which cannot be preserved after {conv_label} conversion (MultipleVariables linear regression supports a single Y response column)",
+                    old_y_cols.len()
+                )));
+            }
+            let Some(&old_y) = old_y_cols.first() else {
+                return Some(Err(format!("Linear regression `{title}` has no Y series to remap after {conv_label} conversion")));
+            };
+            match plan.cols.get(old_y) {
+                Some(ColMapTarget::Exact(new_y)) => {
+                    spec.selected_data_sets = vec![0, *new_y];
+                    Some(Ok(()))
+                }
+                _ => Some(Err(format!("Linear regression `{title}` Y column {old_y} cannot be mapped after {conv_label} conversion"))),
+            }
+        }
+        (TableKind::MultipleVariables, TableKind::Xy) => {
+            if plan.all_unmappable() {
+                return Some(Err(format!(
+                    "Linear regression `{title}` cannot be preserved after {conv_label} conversion because columns were restructured"
+                )));
+            }
+            let has_cat_in_sel = spec.selected_data_sets.iter().any(|c| !source_meta.mv_numeric_cols.contains(c));
+            let mv_has_cat = source_meta.mv_numeric_cols.len() < plan.cols.len();
+            if has_cat_in_sel || (spec.selected_data_sets.len() < 2 && mv_has_cat) {
+                return Some(Err(format!("Linear regression `{title}` with categorical grouping cannot be preserved after {conv_label} conversion")));
+            }
+            let numeric_sel: Vec<usize> = if spec.selected_data_sets.is_empty() {
+                source_meta.mv_numeric_cols.clone()
+            } else {
+                spec.selected_data_sets.iter().copied().filter(|c| source_meta.mv_numeric_cols.contains(c)).collect()
+            };
+            if let [x_col, y_col] = numeric_sel.as_slice()
+                && matches!(plan.cols.get(*x_col), Some(ColMapTarget::MovedToX))
+                && let Some(ColMapTarget::Exact(new_y)) = plan.cols.get(*y_col)
+            {
+                spec.selected_data_sets = vec![*new_y];
+                Some(Ok(()))
+            } else {
+                Some(Err(format!(
+                    "Linear regression `{title}` cannot be preserved after {conv_label} conversion because its X predictor column role changed"
+                )))
+            }
+        }
+        (TableKind::MultipleVariables, TableKind::Grouped) => Some(Err(format!(
+            "Linear regression `{title}` cannot be preserved after {conv_label} conversion because Grouped tables regress Y columns on row spacing instead of a predictor column"
+        ))),
+        _ => None,
+    }
+}
+
+fn remap_nl_curve_refs(
+    nl: &mut curvebook_doc::NonlinearFitSpec,
+    map_idx: impl Fn(usize) -> Option<usize>,
+    title: &str,
+    conv_label: &str,
+) -> Result<(), String> {
+    for rule in &mut nl.parameter_rules {
+        if let ParameterScope::PerDatasetConstant(pairs) = &mut rule.scope {
+            for (col, _) in pairs.iter_mut() {
+                *col = map_idx(*col).ok_or_else(|| {
+                    format!("Nonlinear regression `{title}` PerDatasetConstant curve {col} cannot be mapped after {conv_label} conversion")
+                })?;
+            }
+        }
+    }
+    if let Some(contrasts) = &mut nl.parameter_contrasts
+        && let CurveContrastFamily::VsControl { control_dataset_index } = &mut contrasts.family
+    {
+        *control_dataset_index = map_idx(*control_dataset_index).ok_or_else(|| {
+            format!("Nonlinear regression `{title}` control curve {control_dataset_index} cannot be mapped after {conv_label} conversion")
+        })?;
+    }
+    Ok(())
+}
+
+fn remap_cross_archetype_nonlinear(
+    nl: &mut curvebook_doc::NonlinearFitSpec,
+    selected_data_sets: &mut Vec<usize>,
+    from_kind: TableKind,
+    plan: &ConversionColPlan,
+    title: &str,
+    conv_label: &str,
+) -> Option<Result<(), String>> {
+    if nl.plot_distribution.is_some() {
+        return None;
+    }
+    match (from_kind, plan.target_table_kind) {
+        (TableKind::Xy, TableKind::MultipleVariables) => {
+            if !plan.x_injected_at_col0 || plan.all_unmappable() {
+                return Some(Err(format!(
+                    "Nonlinear regression `{title}` cannot be preserved after {conv_label} conversion because X and Y series were restructured"
+                )));
+            }
+            let old_y_cols: Vec<usize> = if selected_data_sets.is_empty() { (0..plan.cols.len()).collect() } else { selected_data_sets.clone() };
+            let mut mapped_y = Vec::with_capacity(old_y_cols.len());
+            for &old_y in &old_y_cols {
+                match plan.cols.get(old_y) {
+                    Some(ColMapTarget::Exact(new_y)) => mapped_y.push(*new_y),
+                    _ => {
+                        return Some(Err(format!(
+                            "Nonlinear regression `{title}` Y column {old_y} cannot be mapped 1:1 after {conv_label} conversion"
+                        )));
+                    }
+                }
+            }
+            if mapped_y.is_empty() {
+                return Some(Err(format!("Nonlinear regression `{title}` has no Y series after {conv_label} conversion")));
+            }
+            if let Err(reason) = remap_nl_curve_refs(nl, |c| old_y_cols.iter().position(|&old| old == c), title, conv_label) {
+                return Some(Err(reason));
+            }
+            nl.mv_x_columns = vec![0];
+            nl.mv_group_columns.clear();
+            if let [only_y] = mapped_y.as_slice() {
+                nl.mv_y_column = Some(*only_y);
+                nl.mv_y_columns.clear();
+            } else {
+                nl.mv_y_column = None;
+                nl.mv_y_columns = mapped_y;
+            }
+            selected_data_sets.clear();
+            Some(Ok(()))
+        }
+        (TableKind::MultipleVariables, TableKind::Xy) => {
+            if !nl.mv_group_columns.is_empty() || plan.all_unmappable() {
+                return Some(Err(format!(
+                    "Nonlinear regression `{title}` grouped by categorical column(s) cannot be preserved after {conv_label} conversion"
+                )));
+            }
+            let old_y_cols = nl.effective_mv_y_columns();
+            let [x_col] = nl.mv_x_columns.as_slice() else {
+                return Some(Err(format!(
+                    "Nonlinear regression `{title}` cannot be preserved after {conv_label} conversion because its X predictor or Y response column roles changed"
+                )));
+            };
+            if !matches!(plan.cols.get(*x_col), Some(ColMapTarget::MovedToX)) || old_y_cols.is_empty() {
+                return Some(Err(format!(
+                    "Nonlinear regression `{title}` cannot be preserved after {conv_label} conversion because its X predictor or Y response column roles changed"
+                )));
+            }
+            let mut mapped_y = Vec::with_capacity(old_y_cols.len());
+            for &old_y in &old_y_cols {
+                match plan.cols.get(old_y) {
+                    Some(ColMapTarget::Exact(new_y)) => mapped_y.push(*new_y),
+                    _ => {
+                        return Some(Err(format!("Nonlinear regression `{title}` Y column {old_y} cannot be mapped after {conv_label} conversion")));
+                    }
+                }
+            }
+            if let Err(reason) = remap_nl_curve_refs(nl, |c| mapped_y.get(c).copied(), title, conv_label) {
+                return Some(Err(reason));
+            }
+            let next_selected = if !selected_data_sets.is_empty() && curvebook_doc::nl_selected_data_sets_are_curves(nl) {
+                let mut subset = Vec::with_capacity(selected_data_sets.len());
+                for &curve_idx in selected_data_sets.iter() {
+                    let Some(&new_y) = mapped_y.get(curve_idx) else {
+                        return Some(Err(format!(
+                            "Nonlinear regression `{title}` selected curve {curve_idx} cannot be mapped after {conv_label} conversion"
+                        )));
+                    };
+                    subset.push(new_y);
+                }
+                subset
+            } else {
+                mapped_y
+            };
+            nl.mv_x_columns.clear();
+            nl.mv_y_column = None;
+            nl.mv_y_columns.clear();
+            *selected_data_sets = next_selected;
+            Some(Ok(()))
+        }
+        (TableKind::MultipleVariables, TableKind::Grouped) => Some(Err(format!(
+            "Nonlinear regression `{title}` cannot be preserved after {conv_label} conversion because Grouped tables fit Y columns against row spacing instead of a predictor column"
+        ))),
+        _ => None,
+    }
+}
+
+fn remap_cross_archetype_glm(
+    glm: &mut curvebook_doc::GlmSpec,
+    selected_data_sets: &mut Vec<usize>,
+    from_kind: TableKind,
+    plan: &ConversionColPlan,
+    title: &str,
+    conv_label: &str,
+) -> Option<Result<(), String>> {
+    let simple_structure =
+        matches!(glm.weights, GlmWeightSpec::None) && glm.formula.is_none() && glm.nested_comparison.is_none() && glm.reference_levels.is_empty();
+    match (from_kind, plan.target_table_kind) {
+        (TableKind::Xy, TableKind::MultipleVariables) => {
+            if plan.x_injected_at_col0
+                && simple_structure
+                && glm.predictor_columns.len() == 1
+                && let Some(ColMapTarget::Exact(new_y)) = plan.cols.get(glm.response_column)
+            {
+                glm.response_column = *new_y;
+                glm.predictor_columns = vec![0];
+                selected_data_sets.clear();
+                Some(Ok(()))
+            } else {
+                Some(Err(format!("GLM `{title}` cannot be preserved after {conv_label} conversion")))
+            }
+        }
+        (TableKind::MultipleVariables, TableKind::Xy) => {
+            if simple_structure
+                && let [x_col] = glm.predictor_columns.as_slice()
+                && matches!(plan.cols.get(*x_col), Some(ColMapTarget::MovedToX))
+                && let Some(ColMapTarget::Exact(new_y)) = plan.cols.get(glm.response_column)
+            {
+                glm.response_column = *new_y;
+                glm.predictor_columns = vec![0];
+                *selected_data_sets = vec![*new_y];
+                Some(Ok(()))
+            } else {
+                Some(Err(format!(
+                    "GLM `{title}` cannot be preserved after {conv_label} conversion because XY GLM supports only a single X predictor column"
+                )))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn remap_cross_archetype_bland_altman(
+    ba: &mut curvebook_doc::BlandAltmanSpec,
+    selected_data_sets: &mut Vec<usize>,
+    from_kind: TableKind,
+    plan: &ConversionColPlan,
+    title: &str,
+    conv_label: &str,
+) -> Result<(), String> {
+    if from_kind == TableKind::Xy {
+        let is_x_vs_y = ba.xy_compare_x_vs_y.unwrap_or(plan.cols.len() == 1);
+        if is_x_vs_y {
+            if !plan.x_injected_at_col0 {
+                return Err(format!(
+                    "Bland-Altman `{title}` X-vs-Y comparison cannot be preserved after {conv_label} conversion because X is no longer a data column"
+                ));
+            }
+            let y_old = ba.effective_xy_y_column();
+            let Some(ColMapTarget::Exact(new_y)) = plan.cols.get(y_old) else {
+                return Err(format!("Bland-Altman `{title}` Y column {y_old} cannot be mapped 1:1 after {conv_label} conversion"));
+            };
+            ba.column_a = 0;
+            ba.column_b = *new_y;
+            ba.xy_compare_x_vs_y = None;
+            ba.xy_y_column = None;
+            if !selected_data_sets.is_empty() {
+                *selected_data_sets = vec![0, *new_y];
+            }
+            return Ok(());
+        }
+        let (Some(ColMapTarget::Exact(na)), Some(ColMapTarget::Exact(nb))) = (plan.cols.get(ba.column_a), plan.cols.get(ba.column_b)) else {
+            return Err(format!("Bland-Altman `{title}` columns cannot be mapped 1:1 after {conv_label} conversion"));
+        };
+        ba.column_a = *na;
+        ba.column_b = *nb;
+        ba.xy_compare_x_vs_y = None;
+        ba.xy_y_column = None;
+        if !selected_data_sets.is_empty() {
+            *selected_data_sets = vec![*na, *nb];
+        }
+        return Ok(());
+    }
+    if matches!(plan.cols.get(ba.column_a), Some(ColMapTarget::MovedToX)) {
+        let Some(ColMapTarget::Exact(new_y)) = plan.cols.get(ba.column_b) else {
+            return Err(format!("Bland-Altman `{title}` column_b ({}) cannot be mapped after {conv_label} conversion", ba.column_b));
+        };
+        ba.column_a = 0;
+        ba.column_b = 1;
+        ba.xy_compare_x_vs_y = Some(true);
+        ba.xy_y_column = (*new_y != 0).then_some(*new_y);
+        if !selected_data_sets.is_empty() {
+            *selected_data_sets = vec![*new_y];
+        }
+        return Ok(());
+    }
+    if matches!(plan.cols.get(ba.column_b), Some(ColMapTarget::MovedToX)) {
+        return Err(format!(
+            "Bland-Altman `{title}` reference column (column_b = {}) moved to X on {conv_label} conversion (X-vs-Y mode cannot represent Y - X without negating bias)",
+            ba.column_b
+        ));
+    }
+    let (Some(ColMapTarget::Exact(na)), Some(ColMapTarget::Exact(nb))) = (plan.cols.get(ba.column_a), plan.cols.get(ba.column_b)) else {
+        return Err(format!("Bland-Altman `{title}` columns cannot be mapped 1:1 after {conv_label} conversion"));
+    };
+    ba.column_a = *na;
+    ba.column_b = *nb;
+    ba.xy_compare_x_vs_y = Some(false);
+    ba.xy_y_column = None;
+    if !selected_data_sets.is_empty() {
+        *selected_data_sets = vec![*na, *nb];
+    }
+    Ok(())
+}
+
+/// Handle analyses whose column/role semantics change across a table archetype conversion (`F24`).
+///
+/// Returns `Some(Ok(()))` when this function fully remapped `spec.selected_data_sets` and `spec.kind`,
+/// `Some(Err(reason))` when the archetype change cannot preserve the compared columns/groups, or
+/// `None` to fall through to standard positional remapping.
+fn try_remap_cross_archetype_analysis(
+    spec: &mut AnalysisSpec,
+    from_kind: TableKind,
+    plan: &ConversionColPlan,
+    source_meta: &SourceRemapMeta,
+) -> Option<Result<(), String>> {
+    let to_kind = plan.target_table_kind;
+    let title = spec.effective_title().to_owned();
+    let conv_label = format!("{} -> {}", from_kind.label(), to_kind.label());
+
+    match &mut spec.kind {
+        AnalysisKind::LinearRegression(_) => remap_cross_archetype_linear(spec, from_kind, plan, source_meta, &title, &conv_label),
+        AnalysisKind::NonlinearRegression(nl) => {
+            remap_cross_archetype_nonlinear(nl, &mut spec.selected_data_sets, from_kind, plan, &title, &conv_label)
+        }
+        AnalysisKind::Ancova(_)
+            if matches!((from_kind, to_kind), (TableKind::Xy, TableKind::MultipleVariables) | (TableKind::MultipleVariables, TableKind::Xy)) =>
+        {
+            Some(Err(format!(
+                "ANCOVA `{title}` cannot be preserved after {conv_label} conversion because wide XY series and tidy MultipleVariables (response, group, covariate) roles are incompatible"
+            )))
+        }
+        AnalysisKind::GeneralizedLinearModel(glm) => {
+            remap_cross_archetype_glm(glm, &mut spec.selected_data_sets, from_kind, plan, &title, &conv_label)
+        }
+        AnalysisKind::BlandAltman(ba) if from_kind == TableKind::Xy || to_kind == TableKind::Xy => {
+            Some(remap_cross_archetype_bland_altman(ba, &mut spec.selected_data_sets, from_kind, plan, &title, &conv_label))
+        }
+        AnalysisKind::TwoGroupComparison(tg)
+            if from_kind == TableKind::MultipleVariables
+                && to_kind != TableKind::MultipleVariables
+                && (tg.mv_group_column.is_some() || tg.mv_response_column.is_some()) =>
+        {
+            Some(Err(format!(
+                "Two-group comparison `{title}` using MultipleVariables group/response columns cannot be preserved after {conv_label} conversion"
+            )))
+        }
+        AnalysisKind::FactorialAnova(fac)
+            if from_kind == TableKind::MultipleVariables
+                && to_kind == TableKind::Grouped
+                && (!fac.multifactor_columns.is_empty() || fac.response_column.is_some()) =>
+        {
+            Some(Err(format!(
+                "Factorial ANOVA `{title}` using MultipleVariables factor/response columns cannot be preserved after {conv_label} conversion"
+            )))
+        }
+        AnalysisKind::CochranMantelHaenszel(_) if from_kind == TableKind::MultipleVariables && to_kind == TableKind::Contingency => {
+            Some(Err(format!(
+                "Cochran-Mantel-Haenszel `{title}` cannot be preserved after {conv_label} conversion because tidy factor columns and K x 4 stratum rows are incompatible"
+            )))
+        }
+        AnalysisKind::Transform(TransformAnalysisSpec::Math { x_transform: Some(_), .. })
+            if from_kind == TableKind::Xy && to_kind != TableKind::Xy =>
+        {
+            Some(Err(format!("Math transform `{title}` with an X-axis transform cannot be preserved after {conv_label} conversion")))
+        }
+        AnalysisKind::MultipleRowTTests(_)
+            if from_kind == TableKind::Column
+                && matches!(to_kind, TableKind::Xy | TableKind::Grouped)
+                && (spec.selected_data_sets.is_empty() && (plan.cols.len() > 2 || plan.cols.iter().any(|c| matches!(c, ColMapTarget::MovedToX)))) =>
+        {
+            Some(Err(format!(
+                "Multiple row t tests `{title}` cannot be preserved after {conv_label} conversion because half-table column splitting differs from replicate-column comparison"
+            )))
+        }
+        AnalysisKind::OneWayAnova(_) | AnalysisKind::LeveneTest(_)
+            if spec.selected_data_sets.is_empty() && plan.cols.iter().any(|c| matches!(c, ColMapTarget::MovedToX | ColMapTarget::Unmappable)) =>
+        {
+            Some(Err(format!("`{title}` included column(s) that moved to X or cannot be mapped after {conv_label} conversion")))
+        }
+        _ => None,
+    }
 }
 
 pub(super) const fn two_group_method_is_one_sample(method: curvebook_doc::TwoGroupMethod) -> bool {
@@ -134,27 +652,69 @@ pub(super) const fn two_group_method_is_one_sample(method: curvebook_doc::TwoGro
     }
 }
 
-/// When a wide `TwoGroupComparison`, ROC curve or set of row t tests has an empty `selected_data_sets`
-/// (which implicitly selects the first columns, or splits all columns into two halves) and a column edit shifts those columns, materialize the mapped
-/// column indices so the analysis keeps comparing the original groups (`CB-1644`).
-fn materialize_shifted_first_columns(spec: &mut AnalysisSpec, plan: &ConversionColPlan, source_meta: &SourceRemapMeta) -> bool {
-    if !spec.selected_data_sets.is_empty() || plan.x_injected_at_col0 {
+/// When a conversion or `SelectAndTransform` injects an external X column at index 0, materialize
+/// `selected_data_sets` for unselected all-column analyses so the injected X column is not silently
+/// pulled into the compared groups (`F24`).
+fn materialize_all_columns_past_injected_x(spec: &mut AnalysisSpec, plan: &ConversionColPlan, err: &mut Option<String>) -> bool {
+    if !spec.selected_data_sets.is_empty() || !plan.x_injected_at_col0 || plan.cols.is_empty() {
         return false;
     }
+    let is_all_column_analysis = matches!(
+        spec.kind,
+        AnalysisKind::OneWayAnova(_)
+            | AnalysisKind::LeveneTest(_)
+            | AnalysisKind::DescriptiveStats(_)
+            | AnalysisKind::OutlierDetection(_)
+            | AnalysisKind::RowStatistics(_)
+            | AnalysisKind::FractionOfTotal(_)
+            | AnalysisKind::FrequencyDistribution(_)
+    );
+    if !is_all_column_analysis {
+        return false;
+    }
+    let all_src: Vec<usize> = (0..plan.cols.len()).collect();
+    match plan.map_col_list(&all_src, "columns") {
+        Ok(mapped) => {
+            spec.selected_data_sets = mapped;
+            true
+        }
+        Err(reason) => {
+            if err.is_none() {
+                *err = Some(reason);
+            }
+            spec.selected_data_sets = vec![plan.oob_index()];
+            true
+        }
+    }
+}
+
+/// When a wide `TwoGroupComparison`, ROC curve or set of row t tests has an empty `selected_data_sets`
+/// (which implicitly selects the first columns, or splits all columns into two halves) and a column edit shifts those columns, materialize the mapped
+/// column indices so the analysis keeps comparing the original groups (`CB-1644`, `F24`).
+fn materialize_shifted_first_columns(
+    spec: &mut AnalysisSpec,
+    plan: &ConversionColPlan,
+    source_meta: &SourceRemapMeta,
+    err: &mut Option<String>,
+) -> bool {
+    if !spec.selected_data_sets.is_empty() {
+        return false;
+    }
+    let source_kind = source_meta.source_kind.unwrap_or(plan.target_table_kind);
     let required = match &spec.kind {
         AnalysisKind::TwoGroupComparison(tg) if tg.mv_group_column.is_none() && tg.mv_response_column.is_none() => {
             if two_group_method_is_one_sample(tg.method) { 1 } else { 2 }
         }
         AnalysisKind::RocCurve(_) => 2,
         // Tables with replicates compare the first two data sets; other tables compare two halves of all columns.
-        AnalysisKind::MultipleRowTTests(_) => match plan.target_table_kind {
+        AnalysisKind::MultipleRowTTests(_) => match source_kind {
             TableKind::Grouped | TableKind::Xy => 2,
             TableKind::MultipleVariables => source_meta.mv_numeric_cols.len(),
             _ => plan.cols.len(),
         },
         _ => return false,
     };
-    let default_cols: Vec<usize> = match plan.target_table_kind {
+    let default_cols: Vec<usize> = match source_kind {
         TableKind::Column | TableKind::Grouped | TableKind::Xy => {
             if plan.cols.len() < required {
                 return false;
@@ -169,13 +729,33 @@ fn materialize_shifted_first_columns(spec: &mut AnalysisSpec, plan: &ConversionC
         }
         _ => return false,
     };
-    let Ok(mapped) = plan.map_col_list(&default_cols, "default columns") else {
-        return false;
+    let mapped = match plan.map_col_list(&default_cols, "default columns") {
+        Ok(mapped) => mapped,
+        Err(reason) => {
+            if err.is_none() {
+                *err = Some(reason);
+            }
+            spec.selected_data_sets = vec![plan.oob_index()];
+            return true;
+        }
     };
+    let exact_count_needed =
+        !matches!(spec.kind, AnalysisKind::MultipleRowTTests(_)) || matches!(plan.target_table_kind, TableKind::Grouped | TableKind::Xy);
+    if exact_count_needed && mapped.len() != required {
+        if err.is_none() {
+            *err = Some(format!(
+                "`{}` default columns expanded from {required} to {} column(s) and cannot be mapped 1:1 after conversion",
+                spec.effective_title(),
+                mapped.len()
+            ));
+        }
+        spec.selected_data_sets = vec![plan.oob_index()];
+        return true;
+    }
     let append_changes_halves = matches!(spec.kind, AnalysisKind::MultipleRowTTests(_))
         && !matches!(plan.target_table_kind, TableKind::Grouped | TableKind::Xy)
-        && plan.converted_col_count != plan.cols.len();
-    if (mapped != default_cols || append_changes_halves) && mapped.len() == required {
+        && (plan.converted_col_count != plan.cols.len() || plan.x_injected_at_col0);
+    if mapped != default_cols || append_changes_halves || plan.x_injected_at_col0 {
         spec.selected_data_sets = mapped;
         return true;
     }
@@ -263,13 +843,13 @@ fn remap_model_formula_columns(formula: &mut ModelFormulaSpec, label: &str, plan
 
 fn remap_multiplicity_columns(mult: &mut MultiplicitySpec, label: &str, plan: &ConversionColPlan, err: &mut Option<String>) {
     if let MultiplicityMethod::Dunnett { control_column } = &mut mult.method {
-        plan.map_one_or_oob(control_column, label, err);
+        plan.map_one_exact_or_oob(control_column, label, err);
     }
-    plan.map_opt_or_oob(&mut mult.control_column, label, err);
+    plan.map_opt_exact_or_oob(&mut mult.control_column, label, err);
     if let Some(pairs) = &mut mult.selected_pairs {
         for (a, b) in pairs.iter_mut() {
-            plan.map_one_or_oob(a, label, err);
-            plan.map_one_or_oob(b, label, err);
+            plan.map_one_exact_or_oob(a, label, err);
+            plan.map_one_exact_or_oob(b, label, err);
         }
     }
 }
@@ -460,11 +1040,12 @@ fn remap_analysis_kind_columns(
             plan.map_opt_or_oob(&mut spec.mv_group_column, "mv_group_column", err);
             plan.map_opt_or_oob(&mut spec.mv_response_column, "mv_response_column", err);
         }
-        // X against the first Y column has the fixed numbers 0 and 1, which hold while that column stays first.
-        AnalysisKind::BlandAltman(spec)
-            if spec.xy_compare_x_vs_y == Some(true)
-                && plan.target_table_kind == TableKind::Xy
-                && matches!(plan.cols.first(), Some(ColMapTarget::Exact(0))) => {}
+        AnalysisKind::BlandAltman(spec) if plan.target_table_kind == TableKind::Xy && spec.xy_compare_x_vs_y.unwrap_or(plan.cols.len() == 1) => {
+            spec.xy_compare_x_vs_y = Some(true);
+            let mut y_col = spec.effective_xy_y_column();
+            plan.map_one_or_oob(&mut y_col, "BlandAltman xy_y_column", err);
+            spec.xy_y_column = if y_col == 0 && spec.xy_y_column.is_none() && err.is_none() { None } else { Some(y_col) };
+        }
         AnalysisKind::BlandAltman(spec) => {
             plan.map_one_or_oob(&mut spec.column_a, "BlandAltman column_a", err);
             plan.map_one_or_oob(&mut spec.column_b, "BlandAltman column_b", err);

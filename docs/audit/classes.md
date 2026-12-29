@@ -23,9 +23,9 @@ After a sort, an inserted or appended row, an inserted column, a level reorder, 
 | `CB-1640` sorting or inserting rows · `CB-1641` inserting a column in a grouped table · `CB-1642` the same through a transformed copy · `CB-1643` reordering levels | `2b4a344b1` |
 | `CB-2106` ANCOVA control · `CB-2107` control that switches between row and column · `CB-2118` brackets in grouped bars | `a15b25938` |
 
-**Guard:** `crates/engine/tests/core_suite/table_edit_invariants.rs` ([run of 2026-12-28](runs/2026-12-28-table-edits.md)). It applies every single layout edit, then random sequences, to tables that carry many analyses, and compares everything by name. Add a new analysis or setting to one of its tables. `group_references.rs` in the same folder has fixed cases.
+**Guard:** `crates/engine/tests/core_suite/table_edit_invariants.rs` and `table_edit_invariants_decisions.rs` ([run of 2026-12-28](runs/2026-12-28-table-edits.md)). It applies every single layout edit, then random sequences, to tables that carry many analyses, compares everything by name, and guards the 2026-12-29 maintainer decisions (F5, F6, Cochran–Armitage blank-column handling, F13, F23, F24, F25). Add a new analysis or setting to one of its tables. `group_references.rs` in the same folder has fixed cases.
 
-**Known gaps:** open findings awaiting design decisions or follow-up: Bland-Altman X vs non-first Y (F5), three-way ANOVA blank 5th column (F6), excluded curve-fit control status (F13), raw index in excluded-control error messages (F14), MANOVA/stratified default columns (F23), table conversion (F24), positional matching in pipelines/CSV replace (F25), and partial-row live links on sort (F32, now warns). Templates, merged projects and duplicated families were probed once and were right, but the guard does not cover them.
+**Known gaps:** raw index in excluded-control error messages (F14). Partial-row live links on sort stay range-based with an explicit warning (F32, confirmed 2026-12-29). Templates, merged projects and duplicated families were probed once and were right, but the guard does not cover them.
 
 ## import-fidelity
 
