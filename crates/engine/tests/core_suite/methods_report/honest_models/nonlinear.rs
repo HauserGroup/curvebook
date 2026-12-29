@@ -859,30 +859,44 @@ fn honest_models_round2_nonlinear_profile_ci_df_and_cleaned_data() {
         }
     }
 
-    // F63c: Footnote with `DF = 10 · Sy.x = N/A (DF = 0)` (e.g. non-converged rsd=NaN with DF > 0) must NOT falsely claim DF = 0!
+    // F63c + F83: Non-converged fit with `DF = 10 · Sy.x = N/A (DF = 0)` must NOT falsely claim DF = 0,
+    // and must disclose CIs were omitted due to non-convergence for BOTH profile_likelihood_ci=false and true!
     let mut doc_nc = session.document().clone();
-    let nl_nc_spec = NonlinearFitSpec { profile_likelihood_ci: false, ..NonlinearFitSpec::new("michaelis_menten") };
-    let mut rs_nc = ResultSheet::new(
-        AnalysisSpec::new("nl-r2-nonconv-df10", "xy-r2-healthy", AnalysisKind::NonlinearRegression(Box::new(nl_nc_spec))).expect("spec"),
-    )
-    .expect("rs");
-    rs_nc.status = ResultStatus::UpToDate;
-    rs_nc.tabs.push(ResultTab {
-        id: String::from("nonlinear_parameters"),
-        title: String::from("Best-Fit Values & Confidence Intervals"),
-        kind: ResultTabKind::ParametersAndConfidenceIntervals,
-        column_headers: vec![String::from("Best-fit value")],
-        row_labels: vec![String::from("Vmax")],
-        rows: vec![vec![ResultCell::Text(String::from("Not converged"))]],
-        footnotes: vec![String::from(
-            "Status: HitMaxIters \u{00b7} R\u{00b2} = N/A \u{00b7} DF = 10 \u{00b7} Sy.x = N/A (DF = 0) \u{00b7} RSS = N/A",
-        )],
-    });
-    doc_nc.add_result_sheet(rs_nc).expect("add");
+    for (id, prof) in [("nl-r2-nonconv-df10-wald", false), ("nl-r2-nonconv-df10-prof", true)] {
+        let nl_nc_spec = NonlinearFitSpec { profile_likelihood_ci: prof, ..NonlinearFitSpec::new("michaelis_menten") };
+        let mut rs_nc =
+            ResultSheet::new(AnalysisSpec::new(id, "xy-r2-healthy", AnalysisKind::NonlinearRegression(Box::new(nl_nc_spec))).expect("spec"))
+                .expect("rs");
+        rs_nc.status = ResultStatus::UpToDate;
+        rs_nc.tabs.push(ResultTab {
+            id: String::from("nonlinear_parameters"),
+            title: String::from("Best-Fit Values & Confidence Intervals"),
+            kind: ResultTabKind::ParametersAndConfidenceIntervals,
+            column_headers: vec![String::from("Best-fit value")],
+            row_labels: vec![String::from("Vmax")],
+            rows: vec![vec![ResultCell::Text(String::from("Not converged"))]],
+            footnotes: vec![String::from(
+                "Status: HitMaxIters \u{00b7} R\u{00b2} = N/A \u{00b7} DF = 10 \u{00b7} Sy.x = N/A (DF = 0) \u{00b7} RSS = N/A",
+            )],
+        });
+        doc_nc.add_result_sheet(rs_nc).expect("add");
+    }
     let mut sess_nc = Session::from_document(doc_nc);
-    let rep_nc = fetch_plain_reports(&mut sess_nc, "nl-r2-nonconv-df10");
-    for (scope, txt) in [("full", methods_prose_only(&rep_nc.full_plain)), ("methods", rep_nc.methods_plain.as_str())] {
-        push_if_present(&mut violations, "nl-r2-nonconv-df10", scope, txt, "DF = 0", "F63 non-converged DF=10 must not claim DF=0");
+    for id in ["nl-r2-nonconv-df10-wald", "nl-r2-nonconv-df10-prof"] {
+        let rep_nc = fetch_plain_reports(&mut sess_nc, id);
+        for (scope, txt) in [("full", methods_prose_only(&rep_nc.full_plain)), ("methods", rep_nc.methods_plain.as_str())] {
+            push_if_present(&mut violations, id, scope, txt, "DF = 0", "F63 non-converged DF=10 must not claim DF=0");
+            push_if_present(&mut violations, id, scope, txt, "Venzon-Moolgavkar", "F83 non-converged must not claim Venzon-Moolgavkar ran");
+            push_if_present(&mut violations, id, scope, txt, "Jacobian covariance matrix", "F83 non-converged must not claim Wald CIs were computed");
+            push_if_missing(
+                &mut violations,
+                id,
+                scope,
+                txt,
+                "omitted because the nonlinear fit did not converge",
+                "F83 non-converged must disclose omitted CIs",
+            );
+        }
     }
 
     // F79b: emit_cleaned_data_tab=true without ROUT (LeastSquares+None & RobustCauchy) must NOT claim Cleaned Data table was emitted;

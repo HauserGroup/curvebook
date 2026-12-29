@@ -892,5 +892,52 @@ fn honest_models_round2_glm_xy_weights_and_zero_rss() {
         push_if_missing(&mut violations, "glm-r2-zero-rss", scope, txt, "omitted because", "F71a zero-RSS Linear GLM must disclose omitted F-test");
     }
 
+    // Round-3 P3 #2: NB2 with `Poisson limit reached = 0.0` and intercept-only null-model footnote
+    // must NOT falsely claim the full NB2 model reached the Poisson limit!
+    let mut doc_nb = session.document().clone();
+    let nb_spec = AnalysisSpec::new(
+        "glm-r3-nb-null-limit",
+        "mv-glm-r2",
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::NegativeBinomial,
+            response_column: 0,
+            predictor_columns: vec![1, 2],
+            ..Default::default()
+        }),
+    )
+    .expect("nb spec");
+    let mut nb_rs = ResultSheet::new(nb_spec).expect("nb rs");
+    nb_rs.status = ResultStatus::UpToDate;
+    nb_rs.scalars.push(curvebook_doc::ResultScalarEntry {
+        key: String::from("Poisson limit reached"),
+        data_set_index: None,
+        value: 0.0,
+        units: None,
+    });
+    nb_rs.tabs.push(curvebook_doc::ResultTab {
+        id: String::from("glm-negbin-params"),
+        title: String::from("Negative Binomial (NB2) regression incidence rate ratios"),
+        kind: curvebook_doc::ResultTabKind::ParametersAndConfidenceIntervals,
+        column_headers: vec![String::from("Estimate")],
+        row_labels: vec![String::from("X1")],
+        rows: vec![vec![ResultCell::Number { value: 0.4, prefix: None, units: None }]],
+        footnotes: vec![String::from(
+            "Omnibus LR test compares the full NB2 model against the freely fitted intercept-only null model (Poisson limit); conditional null deviance is evaluated at the full-model theta.",
+        )],
+    });
+    doc_nb.add_result_sheet(nb_rs).expect("add nb");
+    let mut sess_nb = curvebook_engine::Session::from_document(doc_nb);
+    let rep_nb = fetch_plain_reports(&mut sess_nb, "glm-r3-nb-null-limit");
+    for (scope, txt) in [("full", methods_prose_only(&rep_nb.full_plain)), ("methods", rep_nb.methods_plain.as_str())] {
+        push_if_present(
+            &mut violations,
+            "glm-r3-nb-null-limit",
+            scope,
+            txt,
+            "reached the Poisson limit",
+            "NB2 null-model Poisson-limit footnote must not trigger full-model Poisson limit disclosure",
+        );
+    }
+
     assert_no_violations("honest_models_round2_glm_xy_weights_and_zero_rss", &violations);
 }

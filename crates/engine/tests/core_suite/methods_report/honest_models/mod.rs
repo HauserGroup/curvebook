@@ -1074,6 +1074,22 @@ fn honest_models_round2_power_categorical_freq_survival_cmh() {
         "hazard ratios with confidence intervals",
         "F78a non-converged Cox must not claim HR CIs were reported",
     );
+    push_if_present(
+        &mut violations,
+        "cox-r2-sep-wald",
+        "methods",
+        &rcox_sep.methods_plain,
+        "fewer than 3 events",
+        "F82 separated Cox with 4 events must not blame fewer than 3 events for omitted Schoenfeld tests",
+    );
+    push_if_missing(
+        &mut violations,
+        "cox-r2-sep-wald",
+        "methods",
+        &rcox_sep.methods_plain,
+        "covariance was non-estimable",
+        "F82 separated Cox must attribute omitted Schoenfeld tests to non-convergence / non-estimable covariance",
+    );
 
     // F80a: 1-stratum CMH with zero cell (common_or == 0) omits RBG CI and Breslow-Day-Tarone homogeneity test!
     let cmh1_spec = AnalysisSpec::new(

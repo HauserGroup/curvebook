@@ -614,9 +614,15 @@ fn describe_cox_ph(args: CoxDescribeArgs<'_>, res: &ResultSheet, source_ds: Opti
         runs.push(plain(" Harrell's concordance index (C-index) was unavailable because no comparable subject pairs existed."));
     }
     if !has_schoenfeld {
-        runs.push(plain(
-            " Schoenfeld proportional-hazards residual tests were omitted because fewer than 3 events (or fewer than 2 distinct event times) were observed.",
-        ));
+        if non_converged || any_se_missing {
+            runs.push(plain(
+                " Schoenfeld proportional-hazards residual tests were omitted because the fit did not converge or covariance was non-estimable.",
+            ));
+        } else {
+            runs.push(plain(
+                " Schoenfeld proportional-hazards residual tests were omitted because fewer than 3 events (or fewer than 2 distinct event times) were observed.",
+            ));
+        }
     }
     if ci_method == RegressionCiMethod::ProfileLikelihood {
         let recorded_ci = if up_to_date { tab_first_row_text(res, "cox-beta-cis", "CI method") } else { None };

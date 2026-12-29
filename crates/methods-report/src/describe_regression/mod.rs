@@ -164,6 +164,17 @@ fn nonlinear_profile_ci_outcome(s: &NonlinearFitSpec, res: &ResultSheet, param_t
     ProfileCiOutcome::ComputedAll
 }
 
+fn nonlinear_fit_did_not_converge(param_tab: Option<&ResultTab>) -> bool {
+    param_tab.is_some_and(|t| {
+        t.footnotes.iter().any(|f| {
+            !f.contains("Status: Partial convergence")
+                && ["Status: HitMaxIters", "Status: Diverged", "Status: BadInitialValues", "Status: ImpossibleWeights", "Status: InsufficientData"]
+                    .iter()
+                    .any(|prefix| f.contains(prefix))
+        })
+    })
+}
+
 fn append_nonlinear_ci_runs(runs: &mut Vec<TextRun>, s: &NonlinearFitSpec, res: &ResultSheet, conf_percent: f64, manuscript: bool) {
     if s.method == FitMethod::RobustCauchy {
         runs.push(plain(if manuscript {
@@ -176,6 +187,10 @@ fn append_nonlinear_ci_runs(runs: &mut Vec<TextRun>, s: &NonlinearFitSpec, res: 
     let conf_pct = format_exact_float(conf_percent);
     let up_to_date = res.is_computed_readable();
     let param_tab = up_to_date.then(|| res.tabs.iter().find(|t| t.id == "nonlinear_parameters")).flatten();
+    if up_to_date && nonlinear_fit_did_not_converge(param_tab) {
+        runs.push(plain(" Parameter confidence intervals were omitted because the nonlinear fit did not converge."));
+        return;
+    }
     if up_to_date && nonlinear_df_is_zero(res, param_tab) {
         runs.push(plain(" Parameter confidence intervals were omitted because residual degrees of freedom equaled zero (DF = 0)."));
         return;

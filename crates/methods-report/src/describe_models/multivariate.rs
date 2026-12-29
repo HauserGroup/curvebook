@@ -12,11 +12,6 @@ use curvebook_doc::{
 use super::{collect_formula_column_indices, nested_comparison_omitted_reason, tab_first_row_text};
 use crate::{ReportBlock, TextRun, code, column_title_at, format_exact_float, passing_bablok_column_title, plain, push_code_list};
 
-fn tab_has_footnote_containing(res: &ResultSheet, tab_id: &str, needle: &str) -> bool {
-    let needle_low = needle.to_ascii_lowercase();
-    tab_has_footnote_matching(res, tab_id, |fl| fl.contains(&needle_low))
-}
-
 fn tab_has_footnote_matching(res: &ResultSheet, tab_id: &str, pred: impl Fn(&str) -> bool) -> bool {
     res.tabs.iter().find(|t| t.id == tab_id).is_some_and(|t| t.footnotes.iter().any(|f| pred(&f.to_ascii_lowercase())))
 }
@@ -101,7 +96,7 @@ pub(crate) fn describe_glm(s: &GlmSpec, res: &ResultSheet, source_ds: Option<&Da
     let nb_poisson_limit = s.family == GlmFamily::NegativeBinomial
         && up_to_date
         && (res.lookup_scalar("Poisson limit reached", None).is_some_and(|v| v == 1.0)
-            || tab_has_footnote_containing(res, "glm-negbin-params", "Poisson limit"));
+            || tab_has_footnote_matching(res, "glm-negbin-params", |fl| fl.contains("reached the poisson limit")));
     let logistic_separation = s.family == GlmFamily::Logistic
         && up_to_date
         && (tab_has_footnote_matching(res, "glm-logistic-params", |fl| fl.contains("separation") && !fl.contains("without separation"))
