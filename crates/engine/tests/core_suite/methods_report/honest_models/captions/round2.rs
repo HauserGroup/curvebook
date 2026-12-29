@@ -132,8 +132,9 @@ fn honest_models_f60_and_f72_volcano_unadjusted_p_and_posthoc_threshold_honesty(
         title: String::from("Multiple Comparisons"),
         kind: ResultTabKind::MultipleComparisons,
         column_headers: vec![String::from("Mean Diff."), String::from("Unadjusted P")],
-        row_labels: vec![String::from("Low vs Ctrl"), String::from("Hi vs Ctrl")],
+        row_labels: vec![String::from("Skipped"), String::from("Low vs Ctrl"), String::from("Hi vs Ctrl")],
         rows: vec![
+            vec![ResultCell::Text(String::from("N/A")), ResultCell::Text(String::from("N/A"))],
             vec![
                 ResultCell::Number { value: 2.0, prefix: None, units: None },
                 ResultCell::PValue { raw: 0.02, formatted: String::from("0.020"), stars: String::from("*") },

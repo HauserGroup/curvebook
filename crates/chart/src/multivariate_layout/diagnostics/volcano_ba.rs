@@ -854,7 +854,11 @@ fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
             let p_col = find_header_col(&tab.column_headers, |h| {
                 (!h.contains("unadj") && h.contains("adj")) || h.contains("q value") || h.contains("q-value") || h.contains("p / q")
             })
-            .or_else(|| find_header_col(&tab.column_headers, |h| h.contains("raw p") || h.contains("p value") || h.contains("p-value")))
+            .or_else(|| {
+                find_header_col(&tab.column_headers, |h| {
+                    h.contains("raw p") || h.contains("unadjusted p") || h.contains("p value") || h.contains("p-value")
+                })
+            })
             .or_else(|| tab.rows.first().and_then(|r| r.iter().position(|c| matches!(c, ResultCell::PValue { .. }))));
             let sig_col = find_header_col(&tab.column_headers, |h| h == "significant" || h.contains("discover"));
             if let (Some(dc), Some(pc)) = (diff_col, p_col) {
