@@ -978,7 +978,10 @@ fn build_analysis_lead_runs(
                 let t2 = format_exact_float(clean_alpha_cutoff(t2_raw));
                 let t3 = format_exact_float(clean_alpha_cutoff(t3_raw));
                 let t4 = format_exact_float(clean_alpha_cutoff(t4_raw));
-                let (sym, tex_sym, metric_sym, desc) = if is_fdr {
+                let is_bky = ps.method == curvebook_doc::PValueStackMethod::TwoStageBky;
+                let (sym, tex_sym, metric_sym, desc) = if is_bky {
+                    ("Q", "Q", "decision value", "false discovery rate threshold ")
+                } else if is_fdr {
                     ("Q", "Q", "q", "false discovery rate threshold ")
                 } else {
                     ("alpha", "\\alpha", "p", "nominal significance threshold ")

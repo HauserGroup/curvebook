@@ -37,7 +37,7 @@ fn resolve_factorial_rm_estimator(s: &FactorialAnovaSpec, res: &ResultSheet, sou
     if is_mv_three_way_rm(s) {
         return RmEstimator::ClassicalBalancedOls;
     }
-    if s.repeated_measures == RepeatedMeasuresDesign::None || !s.multifactor_columns.is_empty() {
+    if !s.has_repeated_measures() || !s.multifactor_columns.is_empty() {
         return RmEstimator::None;
     }
     if is_unstructured_shrinkage_fallback(res) {
@@ -66,7 +66,7 @@ fn resolve_factorial_rm_estimator(s: &FactorialAnovaSpec, res: &ResultSheet, sou
     if s.residual_covariance == ResidualCovariance::Unstructured {
         return RmEstimator::UnstructuredReml;
     }
-    if s.mixed_effects_reml || s.three_way {
+    if s.mixed_effects_reml || (s.three_way && s.three_way_rm_factors.is_none() && s.sphericity_correction == RmSphericityCorrection::None) {
         return RmEstimator::CompoundSymmetryReml;
     }
     if s.fit_reml_on_missing
@@ -99,7 +99,9 @@ pub(crate) fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet
     } else {
         String::from("two-way factorial ANOVA")
     };
-    let rm_label = if mv_three_way_rm {
+    let grouped_three_way_rm_by_flags =
+        s.multifactor_columns.is_empty() && s.three_way && s.three_way_rm_factors.is_some_and(|flags| flags.iter().any(|&f| f));
+    let rm_label = if mv_three_way_rm || (grouped_three_way_rm_by_flags && s.repeated_measures == RepeatedMeasuresDesign::None) {
         "repeated measures on the specified within-subject factor(s)"
     } else {
         match s.repeated_measures {
@@ -174,7 +176,7 @@ pub(crate) fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet
             flags[0], flags[1], flags[2]
         )));
     }
-    append_fitted_terms(&mut runs, s, res);
+    append_fitted_terms(&mut runs, s, res, rm_estimator);
     let mode_uses_factor_target = factorial_mode_uses_factor_target(s.comparison_family_mode);
     append_factorial_family_mode_run(&mut runs, s, mode_uses_factor_target);
     for (enabled, msg) in [
@@ -232,7 +234,9 @@ fn append_factorial_family_mode_run(runs: &mut Vec<TextRun>, s: &FactorialAnovaS
             if has_single_target_factor {
                 runs.push(plain(" Post-hoc multiplicity correction pooled simple-effect comparisons for the targeted factor into a single family."));
             } else {
-                runs.push(plain(" Post-hoc multiplicity correction partitioned comparisons into two-factor marginal families."));
+                runs.push(plain(
+                    " Post-hoc multiplicity correction pooled simple-effect within-level comparisons into one family per varying factor (no marginal-mean contrasts).",
+                ));
             }
         }
         FactorialComparisonFamilyMode::SingleGrandFamily => {
@@ -304,7 +308,19 @@ fn append_factorial_posthoc_runs(
 }
 
 /// Name the terms of the fitted model when they are not simply all main effects and interactions.
-fn append_fitted_terms(runs: &mut Vec<TextRun>, s: &FactorialAnovaSpec, res: &ResultSheet) {
+fn append_fitted_terms(runs: &mut Vec<TextRun>, s: &FactorialAnovaSpec, res: &ResultSheet, rm_estimator: RmEstimator) {
+    if s.multifactor_columns.is_empty()
+        && s.three_way
+        && rm_estimator == RmEstimator::ClassicalBalancedOls
+        && s.formula.is_none()
+        && s.max_interaction_order < 3
+    {
+        runs.push(plain(format!(
+            " Classical balanced 3-way RM ANOVA fitted the full 3-way factorial model including the 3-way interaction (requested interaction-order limit of {} was overridden).",
+            s.max_interaction_order
+        )));
+        return;
+    }
     let reduced_order = s.multifactor_columns.is_empty() && s.max_interaction_order < if s.three_way { 3 } else { 2 };
     if s.formula.is_none() && !reduced_order {
         return;

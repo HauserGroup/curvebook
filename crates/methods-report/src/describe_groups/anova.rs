@@ -311,6 +311,13 @@ fn describe_rm_one_way_header(s: &OneWayAnovaSpec, res: &ResultSheet, sph_corr: 
     }
 }
 
+fn run_blocked_tab_emitted_simultaneous_ci(res: &ResultSheet) -> bool {
+    res.tabs
+        .iter()
+        .find(|t| t.id == "run-blocked-contrasts")
+        .is_some_and(|t| t.column_headers.iter().any(|h| h.to_ascii_lowercase().contains("ci (simultaneous)")))
+}
+
 /// Describe run-blocked contrasts, which compare each condition only with the reference condition
 /// (`CB-1421`).
 fn append_run_blocked_contrast_runs(runs: &mut Vec<TextRun>, mult: &MultiplicitySpec, res: &ResultSheet, has_ci: bool) {
@@ -327,13 +334,18 @@ fn append_run_blocked_contrast_runs(runs: &mut Vec<TextRun>, mult: &Multiplicity
         runs.push(code(reference));
     }
     runs.push(plain(". "));
-    let eff_mult = effective_multiplicity_spec(mult, res);
+    let mut eff_mult = effective_multiplicity_spec(mult, res);
+    let emitted_sim_ci = run_blocked_tab_emitted_simultaneous_ci(res);
+    if emitted_sim_ci {
+        eff_mult.report_confidence_intervals = true;
+    }
+    let eff_has_ci = has_ci || emitted_sim_ci;
     match eff_mult.method {
         MultiplicityMethod::None | MultiplicityMethod::LinearTrend => {
             runs.push(plain("Their P values and confidence intervals are not adjusted for multiple comparisons."));
         }
         MultiplicityMethod::TukeyHsd => {
-            let ci_note = if eff_mult.report_confidence_intervals && has_ci { " with multiplicity-adjusted confidence intervals" } else { "" };
+            let ci_note = if eff_mult.report_confidence_intervals && eff_has_ci { " with multiplicity-adjusted confidence intervals" } else { "" };
             runs.extend(multiplicity_adjustment_clause(
                 "Multiple comparisons used the Tukey-Kramer studentized range adjustment at ",
                 false,
@@ -341,7 +353,7 @@ fn append_run_blocked_contrast_runs(runs: &mut Vec<TextRun>, mult: &Multiplicity
                 format!("{ci_note}."),
             ));
         }
-        _ => runs.extend(describe_posthoc_with_dunnett_fallback(&eff_mult, res, has_ci)),
+        _ => runs.extend(describe_posthoc_with_dunnett_fallback(&eff_mult, res, eff_has_ci)),
     }
 }
 
@@ -603,7 +615,7 @@ pub(crate) fn append_welch_posthoc_runs(
             runs.push(plain("Control column for post-hoc comparisons: "));
             runs.push(code(ctrl_name));
             let lead = if result_used_dunnett_smm_fallback(res) {
-                ". Multiple comparisons used unequal-variance Welch t comparisons versus the control group with conservative Studentized Maximum Modulus (SMM) FWER fallback (non-estimable single-factor contrast correlation structure) and Satterthwaite degrees of freedom at "
+                ". Multiple comparisons used unequal-variance Welch t comparisons versus the control group, falling back from heteroscedastic Dunnett loadings to conservative Studentized Maximum Modulus (SMM) FWER adjustment (non-estimable single-factor contrast correlation structure) with Satterthwaite degrees of freedom at "
             } else {
                 ". Multiple comparisons used unequal-variance Welch t comparisons versus the control group with heteroscedastic Dunnett loadings and Satterthwaite degrees of freedom at "
             };

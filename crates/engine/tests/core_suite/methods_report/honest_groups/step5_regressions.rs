@@ -8,10 +8,11 @@
 //! `PValueStack` unstarred FDR lead), and `F58a` (CLD prose gating on skipped figures).
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, FactorialAnovaSpec, GraphKind, GraphSheet, GroupedArrangement,
-    MultipleRowTestsSpec, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, PValueFormat, PValueStackMethod, PValueStackSpec,
-    PairwiseDisplayMode, ProjectDocument, RepeatedMeasuresDesign, ResidualCovariance, ResultStatus, ResultTabKind, RmSphericityCorrection,
-    RuntimePValueMethod, SubcolumnMode, TableArchetype, TwoGroupMethod, TwoGroupSpec,
+    AnalysisKind, AnalysisSpec, BlandAltmanSpec, Cell, ColumnDesignHint, ColumnTable, ContingencyMethod, ContingencySpec, DataSheet,
+    FactorialAnovaSpec, GraphKind, GraphSheet, GroupedArrangement, MultipleRowTestsSpec, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec,
+    OneWayMethod, PValueFormat, PValueStackMethod, PValueStackSpec, PairwiseDisplayMode, ProjectDocument, RepeatedMeasuresDesign, ResidualCovariance,
+    ResultStatus, ResultTabKind, RmSphericityCorrection, RocSpec, RuntimePValueMethod, SubcolumnMode, SumOfSquaresType, TableArchetype,
+    TwoGroupMethod, TwoGroupSpec,
 };
 use curvebook_engine::methods_report::{ReportFormat, ReportScope, generate_methods_report_with_scope};
 use curvebook_math::ConfidenceLevel;
@@ -167,6 +168,100 @@ fn honest_groups_step5_f35_f36_full_report_stars_and_multiple_row_lead_alpha() {
     let mr_fdr_methods = generate_public_report(&mut session, "res-f36-mr-fdr", "plain", "methods");
     assert!(mr_fdr_methods.contains("Q = 0.1"), "F36 FDR must state Q = 0.1:\n{mr_fdr_methods}");
     assert!(!mr_fdr_methods.contains("alpha = 0.1"), "F36 FDR must NEVER print FDR Q = 0.1 as alpha = 0.1:\n{mr_fdr_methods}");
+}
+
+#[test]
+fn honest_groups_step5_f62_raw_p_star_parity_between_result_sheet_and_full_report() {
+    let mut session = Session::new();
+
+    // F62a: Live ResultSheet == FullReport star parity for MultipleRowTTests FWER (HolmBonferroni, 99% CI, threshold = 0.05):
+    //       Engine contract (contracts_and_guards.rs:458): Raw P & Minimum raw P star at conf.alpha() = 0.01, Adjusted P stars at threshold = 0.05.
+    create_grouped_table(
+        &mut session,
+        "f62-mr-live",
+        &["BoundaryGene", "NullGene"],
+        &[
+            ("Ctrl", &[&[Some(10.0), Some(11.1), Some(9.6), Some(10.5)], &[Some(5.0), Some(5.4), Some(4.7), Some(5.1)]]),
+            ("Drug", &[&[Some(11.3), Some(12.2), Some(10.9), Some(11.8)], &[Some(5.1), Some(5.3), Some(4.9), Some(5.0)]]),
+        ],
+    );
+    let mut mr_holm = AnalysisSpec::new(
+        "res-f62-mr-holm",
+        "f62-mr-live",
+        AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec {
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::HolmBonferroni, threshold: 0.05, ..Default::default() },
+            ..Default::default()
+        }),
+    )
+    .expect("mr holm");
+    mr_holm.confidence_level = ConfidenceLevel::from_percent(99.0).expect("99%");
+    mr_holm.show_significance_stars = true;
+    mr_holm.p_value_format = PValueFormat::FourDecimal;
+    ok_cmd(&mut session, "analysis.run", json!({ "spec": mr_holm, "overwrite": true }));
+    let mr_holm_methods = generate_public_report(&mut session, "res-f62-mr-holm", "plain", "methods");
+    let mr_holm_full = generate_public_report(&mut session, "res-f62-mr-holm", "plain", "full");
+    for (scope, txt) in [("methods", &mr_holm_methods), ("full", &mr_holm_full)] {
+        assert!(txt.contains("99% confidence intervals"), "F62a ({scope}) must preserve 99% CI:\n{txt}");
+        assert!(txt.contains("alpha = 0.05"), "F62a ({scope}) must state alpha = 0.05:\n{txt}");
+    }
+    let rs_mr_holm = rs(&session, "res-f62-mr-holm");
+    let cmp_tab = rs_mr_holm.tabs.iter().find(|t| t.kind == ResultTabKind::MultipleComparisons).expect("mr cmp tab");
+    let raw_col = cmp_tab.column_headers.iter().position(|h| h == "Raw P").expect("Raw P col");
+    let adj_col = cmp_tab.column_headers.iter().position(|h| h.contains("Adjusted P")).expect("Adjusted P col");
+    let mut saw_mr_boundary = false;
+    for row in &cmp_tab.rows {
+        if let Some(ResultCell::PValue { raw, formatted, stars }) = row.get(raw_col) {
+            let expected = format!("{formatted} ({stars})");
+            assert!(mr_holm_full.contains(&expected), "F62a: FullReport Raw P must match ResultSheet `{expected}` (raw={raw}):\n{mr_holm_full}");
+            if *raw > 0.01 && *raw < 0.05 {
+                assert_eq!(stars, "ns", "F62a engine contract: Raw P at 99% CI (alpha=0.01) is ns");
+                saw_mr_boundary = true;
+            }
+        }
+        if let Some(ResultCell::PValue { formatted, stars, .. }) = row.get(adj_col) {
+            let expected = format!("{formatted} ({stars})");
+            assert!(mr_holm_full.contains(&expected), "F62a: FullReport Adjusted P must match ResultSheet `{expected}`:\n{mr_holm_full}");
+        }
+    }
+    assert!(saw_mr_boundary, "F62a fixture must produce a live Raw P in (0.01, 0.05)");
+
+    // F62b: Live ResultSheet == FullReport star parity for OneWayAnova BH FDR (95% CI, Q = 0.10):
+    //       Engine contract (anova_strata_and_lsmeans.rs:311): MultipleComparisons Raw P & FDR q both star at Q = 0.10.
+    create_col_table_f64(
+        &mut session,
+        "f62-aov-fdr",
+        "UnpairedReplicates",
+        &[("G1", &[10.0, 11.2, 9.5, 10.8, 10.1, 10.4]), ("G2", &[10.6, 11.6, 10.2, 11.4, 10.9, 11.0]), ("G3", &[16.0, 17.2, 15.8, 16.5, 16.9, 16.2])],
+    );
+    let mut aov_fdr_spec = AnalysisSpec::new(
+        "res-f62-aov-fdr",
+        "f62-aov-fdr",
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::OrdinaryAnova,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::BenjaminiHochbergFdr, threshold: 0.10, ..Default::default() },
+            ..Default::default()
+        }),
+    )
+    .expect("aov fdr");
+    aov_fdr_spec.show_significance_stars = true;
+    aov_fdr_spec.p_value_format = PValueFormat::FourDecimal;
+    ok_cmd(&mut session, "analysis.run", json!({ "spec": aov_fdr_spec, "overwrite": true }));
+    let aov_fdr_full = generate_public_report(&mut session, "res-f62-aov-fdr", "plain", "full");
+    let rs_aov_fdr = rs(&session, "res-f62-aov-fdr");
+    let fdr_mc_tab = rs_aov_fdr.tabs.iter().find(|t| t.kind == ResultTabKind::MultipleComparisons).expect("fdr mc tab");
+    let fdr_raw_col = fdr_mc_tab.column_headers.iter().position(|h| h == "Raw P").expect("Raw P col");
+    let mut saw_fdr_raw_boundary = false;
+    for row in &fdr_mc_tab.rows {
+        if let Some(ResultCell::PValue { raw, formatted, stars }) = row.get(fdr_raw_col) {
+            let expected = format!("{formatted} ({stars})");
+            assert!(aov_fdr_full.contains(&expected), "F62b: FullReport FDR Raw P must match ResultSheet `{expected}` (raw={raw}):\n{aov_fdr_full}");
+            if *raw > 0.05 && *raw < 0.10 {
+                assert_eq!(stars, "*", "F62b engine contract: FDR MultipleComparisons Raw P in (0.05, 0.10) stars at Q=0.10");
+                saw_fdr_raw_boundary = true;
+            }
+        }
+    }
+    assert!(saw_fdr_raw_boundary, "F62b fixture must produce a live Raw P in (0.05, 0.10)");
 }
 
 #[test]
@@ -377,6 +472,37 @@ fn honest_groups_step5_f41_f42_f43_factorial_overrides_and_dunnett_smm() {
         !smm_methods.contains("Dunnett's many-to-one comparison"),
         "F42 must not affirmatively claim exact Dunnett when SMM fallback ran:\n{smm_methods}"
     );
+
+    // 3b. F70b: Welch Dunnett -> SMM fallback prose MUST include both "Dunnett" and "Studentized Maximum Modulus (SMM)".
+    let spec_welch_smm = AnalysisSpec::new(
+        "res-f70b-welch-smm",
+        "f42-rm",
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::BrownForsytheAndWelch,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 0 }, ..Default::default() },
+            ..Default::default()
+        }),
+    )
+    .expect("welch dunnett");
+    ok_cmd(&mut session, "analysis.run", json!({ "spec": spec_welch_smm, "overwrite": true }));
+    let mut doc_wsmm = session.document().clone();
+    let rs_wsmm = doc_wsmm.result_sheet_mut(&SheetId::new("res-f70b-welch-smm")).expect("res-f70b-welch-smm");
+    let mc_wsmm = rs_wsmm.tabs.iter_mut().find(|t| t.kind == ResultTabKind::MultipleComparisons).expect("welch mc tab");
+    mc_wsmm.footnotes.push(String::from(
+        "Contrast correlation structure is non-estimable in single-factor Dunnett form; conservative Studentized Maximum Modulus adjustment applied.",
+    ));
+    let wsmm_methods =
+        generate_methods_report_with_scope(&doc_wsmm, &SheetId::new("res-f70b-welch-smm"), ReportFormat::PlainText, ReportScope::Methods)
+            .expect("wsmm report");
+    assert!(
+        wsmm_methods.contains("Dunnett") && wsmm_methods.contains("Studentized Maximum Modulus (SMM)") && wsmm_methods.contains("falling back"),
+        "F70b Welch Dunnett->SMM must mention both Dunnett and SMM fallback:\n{wsmm_methods}"
+    );
+    let wsmm_vs = curvebook_testkit::metamorphic::check_methods_report_honesty(
+        doc_wsmm.result_sheet(&SheetId::new("res-f70b-welch-smm")).expect("rs"),
+        &wsmm_methods,
+    );
+    assert!(wsmm_vs.is_empty(), "F70b Welch Dunnett->SMM oracle violations: {wsmm_vs:?}");
 
     // 4. F43: MV classical 3-way RM overrides max_interaction_order < 3 -> must state full 3-way model!
     let mut subj = Vec::new();
@@ -726,4 +852,254 @@ fn honest_groups_step5_f46_f47_f52_f58a_scope_effect_sizes_run_blocked_and_cld_g
     assert!(!rep_stack.contains("Compact letter display"), "F58a: Stacked guarded CLD must omit CLD prose:\n{rep_stack}");
 
     assert_no_honesty_findings("honest_groups_step5_f46_f47_f52_f58a", 3, &findings);
+}
+
+#[test]
+fn honest_groups_step5_round2_f66_f67_f75b_f77b_f80b_f80f() {
+    let mut session = Session::new();
+    let mut findings = Vec::new();
+
+    // 1. F66: 3-way GroupedTable with three_way_rm_factors: Some([true, false, false]) & repeated_measures: None.
+    //    (a) mixed_effects_reml: true, ss_type: TypeI, compute_effect_sizes: true -> REML + Type III + omitted effect sizes!
+    //    (b) mixed_effects_reml: false, sphericity_correction: GG, max_interaction_order: 1 -> classical 3-way RM + override disclosure!
+    create_grouped_table(
+        &mut session,
+        "f66-3way",
+        &["T1", "T2"],
+        &[
+            ("A1_B1", &[&[Some(10.0), Some(11.4), Some(12.2)], &[Some(12.1), Some(13.5), Some(14.4)]]),
+            ("A1_B2", &[&[Some(11.2), Some(12.6), Some(13.1)], &[Some(13.6), Some(15.0), Some(15.9)]]),
+            ("A2_B1", &[&[Some(14.0), Some(15.3), Some(16.0)], &[Some(17.2), Some(18.6), Some(19.4)]]),
+            ("A2_B2", &[&[Some(15.8), Some(17.1), Some(18.2)], &[Some(20.1), Some(21.5), Some(22.6)]]),
+        ],
+    );
+    let spec_f66_reml = AnalysisSpec::new(
+        "res-f66-reml",
+        "f66-3way",
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            three_way: true,
+            repeated_measures: RepeatedMeasuresDesign::None,
+            three_way_rm_factors: Some([true, false, false]),
+            mixed_effects_reml: true,
+            ss_type: SumOfSquaresType::TypeI,
+            compute_effect_sizes: true,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::None, ..Default::default() },
+            ..Default::default()
+        }),
+    )
+    .expect("f66 reml");
+    ok_cmd(&mut session, "analysis.run", json!({ "spec": spec_f66_reml, "overwrite": true }));
+    check_existing_result_sheet(&mut session, "res-f66-reml", "F66/3way_rm_flags_reml", true, &mut findings);
+    let f66_reml_txt = generate_public_report(&mut session, "res-f66-reml", "plain", "methods");
+    assert!(
+        f66_reml_txt.contains("repeated measures on the specified within-subject factor(s)")
+            && f66_reml_txt.contains("Type III (partial / marginal)")
+            && f66_reml_txt.contains("restricted maximum likelihood (REML)")
+            && f66_reml_txt.contains("Effect sizes are not reported for REML mixed-effects fits"),
+        "F66a must report RM REML + Type III + omitted effect sizes:\n{f66_reml_txt}"
+    );
+    assert!(
+        !f66_reml_txt.contains("all factors between-subjects")
+            && !f66_reml_txt.contains("Type I (sequential)")
+            && !f66_reml_txt.contains("Partial eta-squared and eta-squared effect sizes were calculated"),
+        "F66a must NOT claim between-subjects OLS, Type I SS, or calculated eta-squared:\n{f66_reml_txt}"
+    );
+
+    let spec_f66_ols = AnalysisSpec::new(
+        "res-f66-ols",
+        "f66-3way",
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            three_way: true,
+            repeated_measures: RepeatedMeasuresDesign::None,
+            three_way_rm_factors: Some([true, false, false]),
+            mixed_effects_reml: false,
+            sphericity_correction: RmSphericityCorrection::GreenhouseGeisser,
+            max_interaction_order: 1,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::None, ..Default::default() },
+            ..Default::default()
+        }),
+    )
+    .expect("f66 ols");
+    ok_cmd(&mut session, "analysis.run", json!({ "spec": spec_f66_ols, "overwrite": true }));
+    check_existing_result_sheet(&mut session, "res-f66-ols", "F66/3way_rm_flags_classical", true, &mut findings);
+    let f66_ols_txt = generate_public_report(&mut session, "res-f66-ols", "plain", "methods");
+    assert!(
+        f66_ols_txt.contains("repeated measures on the specified within-subject factor(s)")
+            && f66_ols_txt.contains("classical balanced repeated-measures ANOVA")
+            && f66_ols_txt.contains("Greenhouse-Geisser")
+            && f66_ols_txt.contains("full 3-way factorial model")
+            && !f66_ols_txt.contains("all factors between-subjects"),
+        "F66b must report classical balanced 3-way RM + GG sphericity + full-model override:\n{f66_ols_txt}"
+    );
+
+    // 2. F67: FactorialAnova untargeted TwoFactorFamilies must describe pooled simple-effect families per varying factor (NOT marginal families).
+    let spec_f67 = AnalysisSpec::new(
+        "res-f67-tff",
+        "f66-3way",
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            three_way: true,
+            comparison_family_mode: curvebook_doc::FactorialComparisonFamilyMode::TwoFactorFamilies,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..Default::default() },
+            ..Default::default()
+        }),
+    )
+    .expect("f67 spec");
+    ok_cmd(&mut session, "analysis.run", json!({ "spec": spec_f67, "overwrite": true }));
+    check_existing_result_sheet(&mut session, "res-f67-tff", "F67/untargeted_two_factor_families", true, &mut findings);
+    let f67_txt = generate_public_report(&mut session, "res-f67-tff", "plain", "methods");
+    assert!(
+        f67_txt.contains("pooled simple-effect within-level comparisons into one family per varying factor (no marginal-mean contrasts)"),
+        "F67 must describe per-factor pooled simple-effect families:\n{f67_txt}"
+    );
+    assert!(!f67_txt.contains("two-factor marginal families"), "F67 must NOT claim two-factor marginal families:\n{f67_txt}");
+
+    // 3. F75b: Contingency 3x2 table with all-zero 3rd row reduced to 2x2 -> accounting reports reduced 2 x 2 active cells!
+    create_contingency_table(&mut session, "f75b-cont", &["Row1", "Row2", "EmptyRow"], &["Yes", "No"], &[&[12.0, 5.0], &[4.0, 15.0], &[0.0, 0.0]]);
+    let spec_f75b = AnalysisSpec::new(
+        "res-f75b",
+        "f75b-cont",
+        AnalysisKind::Contingency(ContingencySpec { method: ContingencyMethod::PearsonChiSquare { yates_continuity: true }, ..Default::default() }),
+    )
+    .expect("f75b spec");
+    ok_cmd(&mut session, "analysis.run", json!({ "spec": spec_f75b, "overwrite": true }));
+    let f75b_txt = generate_public_report(&mut session, "res-f75b", "plain", "methods");
+    assert!(
+        f75b_txt.contains("3 x 2 raw cells, reduced to 2 x 2 active non-empty cells after dropping all-zero margins"),
+        "F75b UpToDate must disclose empty-margin reduction:\n{f75b_txt}"
+    );
+    let mut dirty_f75b = session.document().clone();
+    dirty_f75b.result_sheet_mut(&SheetId::new("res-f75b")).expect("res-f75b").status = ResultStatus::Dirty;
+    let f75b_dirty_txt = generate_methods_report_with_scope(&dirty_f75b, &SheetId::new("res-f75b"), ReportFormat::PlainText, ReportScope::Methods)
+        .expect("f75b dirty");
+    assert!(
+        f75b_dirty_txt.contains("3 x 2 raw cells, reduced to 2 x 2 active non-empty cells after dropping all-zero margins"),
+        "F75b Dirty must disclose empty-margin reduction:\n{f75b_dirty_txt}"
+    );
+
+    // 4. F77b: Subset-column accounting & Study Context must list ONLY analyzed columns (never "All columns analyzed" on 4-col tables!).
+    create_col_table_f64(
+        &mut session,
+        "f77b-col4",
+        "UnpairedReplicates",
+        &[
+            ("ColA", &[0.01, 0.04, 0.12, 0.25, 0.35, 0.45]),
+            ("ColB", &[0.42, 0.55, 0.63, 0.72, 0.81, 0.91]),
+            ("UnusedC", &[0.002, 0.015, 0.04, 0.20, 0.50, 0.80]),
+            ("UnusedD", &[50.0, 52.0, 54.0, 56.0, 58.0, 60.0]),
+        ],
+    );
+    let f77b_cases: Vec<(&str, AnalysisKind, &str, &[&str])> = vec![
+        (
+            "res-f77b-tg",
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, ..Default::default() }),
+            "Selected columns analyzed: ColA, ColB",
+            &["UnusedC", "UnusedD"],
+        ),
+        ("res-f77b-roc", AnalysisKind::RocCurve(RocSpec::default()), "Selected columns analyzed: ColA, ColB", &["UnusedC", "UnusedD"]),
+        (
+            "res-f77b-ba",
+            AnalysisKind::BlandAltman(BlandAltmanSpec { column_a: 1, column_b: 3, percent_difference: false, xy_compare_x_vs_y: None }),
+            "Selected columns analyzed: ColB, UnusedD",
+            &["ColA", "UnusedC"],
+        ),
+        (
+            "res-f77b-ps",
+            AnalysisKind::PValueStack(PValueStackSpec { method: PValueStackMethod::BenjaminiHochberg, threshold: 0.05, column: Some(2) }),
+            "Selected columns analyzed: UnusedC",
+            &["ColA", "ColB", "UnusedD"],
+        ),
+    ];
+    for (rid, kind, expected_ctx, forbidden) in f77b_cases {
+        let spec = AnalysisSpec::new(rid, "f77b-col4", kind).expect("f77b spec");
+        ok_cmd(&mut session, "analysis.run", json!({ "spec": spec, "overwrite": true }));
+        let full = generate_public_report(&mut session, rid, "plain", "full");
+        let methods = generate_public_report(&mut session, rid, "plain", "methods");
+        assert!(full.contains(expected_ctx) && !full.contains("All columns analyzed"), "F77b ({rid}) full:\n{full}");
+        for bad in forbidden {
+            assert!(!methods.contains(bad), "F77b ({rid}) methods must not list unanalyzed column `{bad}`:\n{methods}");
+        }
+    }
+    // MultipleRowTTests on a 4-column GroupedTable with empty selected_data_sets analyzes only columns 0 & 1!
+    create_grouped_table(
+        &mut session,
+        "f77b-mr4",
+        &["R1", "R2"],
+        &[
+            ("GrpA", &[&[Some(1.0), Some(1.4)], &[Some(2.0), Some(2.4)]]),
+            ("GrpB", &[&[Some(3.0), Some(3.5)], &[Some(5.0), Some(5.4)]]),
+            ("UnusedGrpC", &[&[Some(9.0), Some(9.2)], &[Some(8.0), Some(8.2)]]),
+            ("UnusedGrpD", &[&[Some(20.0), Some(20.5)], &[Some(21.0), Some(21.5)]]),
+        ],
+    );
+    let spec_f77b_mr =
+        AnalysisSpec::new("res-f77b-mr", "f77b-mr4", AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec::default())).expect("f77b mr");
+    ok_cmd(&mut session, "analysis.run", json!({ "spec": spec_f77b_mr, "overwrite": true }));
+    let mr4_full = generate_public_report(&mut session, "res-f77b-mr", "plain", "full");
+    let mr4_methods = generate_public_report(&mut session, "res-f77b-mr", "plain", "methods");
+    assert!(
+        mr4_full.contains("Selected columns analyzed: GrpA, GrpB") && !mr4_full.contains("All columns analyzed"),
+        "F77b MultipleRowTTests full:\n{mr4_full}"
+    );
+    assert!(
+        !mr4_methods.contains("UnusedGrpC") && !mr4_methods.contains("UnusedGrpD"),
+        "F77b MultipleRowTTests methods must omit unanalyzed columns:\n{mr4_methods}"
+    );
+
+    // 5. F80b: PValueStack TwoStageBky with stars=true must NOT call BKY decision values "FDR q-values" or print "q <= 0.05".
+    let mut spec_f80b = AnalysisSpec::new(
+        "res-f80b-bky",
+        "f77b-col4",
+        AnalysisKind::PValueStack(PValueStackSpec { method: PValueStackMethod::TwoStageBky, threshold: 0.05, column: Some(2) }),
+    )
+    .expect("f80b spec");
+    spec_f80b.show_significance_stars = true;
+    ok_cmd(&mut session, "analysis.run", json!({ "spec": spec_f80b, "overwrite": true }));
+    let bky_methods = generate_public_report(&mut session, "res-f80b-bky", "plain", "methods");
+    let bky_full = generate_public_report(&mut session, "res-f80b-bky", "plain", "full");
+    assert!(
+        bky_methods.contains("Threshold-dependent two-stage BKY discovery decision values (not threshold-independent FDR q-values)"),
+        "F80b methods:\n{bky_methods}"
+    );
+    assert!(
+        bky_full.contains("decision value <= 0.05")
+            && !bky_full.contains("for q <= 0.05")
+            && !bky_full.contains("Adjusted P values (or FDR q-values)"),
+        "F80b full star legend must use `decision value` instead of `q`:\n{bky_full}"
+    );
+
+    // 6. F80f: Run-blocked RM ANOVA with report_confidence_intervals: false still emits simultaneous CIs -> prose must disclose them!
+    create_grouped_table(
+        &mut session,
+        "f80f-rb",
+        &["Run1", "Run2", "Run3", "Run4"],
+        &[
+            ("Ctrl", &[&[Some(10.0), Some(10.4)], &[Some(11.0), Some(11.5)], &[Some(9.5), Some(9.9)], &[Some(12.0), Some(12.4)]]),
+            ("DrugA", &[&[Some(14.0), Some(14.5)], &[Some(15.2), Some(15.7)], &[Some(13.6), Some(14.1)], &[Some(16.0), Some(16.5)]]),
+            ("DrugB", &[&[Some(19.0), Some(19.6)], &[Some(20.1), Some(20.8)], &[Some(18.5), Some(19.0)], &[Some(21.0), Some(21.4)]]),
+        ],
+    );
+    let spec_f80f = AnalysisSpec::new(
+        "res-f80f-rb",
+        "f80f-rb",
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, report_confidence_intervals: false, ..Default::default() },
+            ..Default::default()
+        }),
+    )
+    .expect("f80f spec");
+    ok_cmd(&mut session, "analysis.run", json!({ "spec": spec_f80f, "overwrite": true }));
+    let rb_tab = rs(&session, "res-f80f-rb").tabs.iter().find(|t| t.id == "run-blocked-contrasts").expect("run-blocked tab");
+    assert!(
+        rb_tab.column_headers.iter().any(|h| h.contains("CI (simultaneous)")),
+        "F80f fixture must emit simultaneous CIs, got {:?}",
+        rb_tab.column_headers
+    );
+    let f80f_txt = generate_public_report(&mut session, "res-f80f-rb", "plain", "methods");
+    assert!(
+        f80f_txt.contains("with multiplicity-adjusted confidence intervals"),
+        "F80f must disclose emitted simultaneous CIs even when report_confidence_intervals=false:\n{f80f_txt}"
+    );
+
+    assert_no_honesty_findings("honest_groups_step5_round2_f66_f67_f75b_f77b_f80b_f80f", 3, &findings);
 }

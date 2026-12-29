@@ -70,8 +70,13 @@ pub(crate) fn describe_pvalue_stack(s: &PValueStackSpec, source_ds: Option<&Data
     } else {
         runs.push(plain("across the selected P-value column(s)"));
     }
+    let output_noun = match s.method {
+        PValueStackMethod::TwoStageBky => "Threshold-dependent two-stage BKY discovery decision values (not threshold-independent FDR q-values)",
+        PValueStackMethod::BenjaminiHochberg | PValueStackMethod::BenjaminiYekutieli => "FDR q-values",
+        _ => "Adjusted P values",
+    };
     runs.push(plain(format!(
-        " were evaluated for statistical discovery using the {} procedure ({citation}) to control the {control} at {threshold_sym} = {}. Adjusted P values (or FDR q-values) and boolean discovery indicators preserve the original input row order and rank mapping.",
+        " were evaluated for statistical discovery using the {} procedure ({citation}) to control the {control} at {threshold_sym} = {}. {output_noun} and boolean discovery indicators preserve the original input row order and rank mapping.",
         s.method.label(),
         format_exact_float(s.threshold)
     )));
