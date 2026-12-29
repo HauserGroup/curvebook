@@ -442,12 +442,12 @@ fn audit_user_expr_pole(report: &mut Report) {
 // 2. Chart / SVG Error Bars
 // ---------------------------------------------------------------------------
 
-fn svg_has_error_bars(svg: &str) -> bool {
+pub(super) fn svg_has_error_bars(svg: &str) -> bool {
     svg.contains("-error-bars\"")
 }
 
 /// Extract the `<g id="...-error-bars">...</g>` XML slice without panicking string indexing.
-fn extract_error_bar_group(svg: &str) -> Option<&str> {
+pub(super) fn extract_error_bar_group(svg: &str) -> Option<&str> {
     let (before, after_marker) = svg.split_once("-error-bars\"")?;
     let (g_start_prefix, _) = before.rsplit_once("<g ")?;
     let tail = svg.get(g_start_prefix.len()..)?;
@@ -456,8 +456,8 @@ fn extract_error_bar_group(svg: &str) -> Option<&str> {
     tail.get(..total_len)
 }
 
-/// Extract all vertical Y coordinates from `<line .../>` or `<path d="M x y L x y ..."/>` inside a group.
-fn extract_svg_y_coords(fragment: &str) -> Vec<f64> {
+/// Extract all vertical Y coordinates from `<line .../>` or compact `<path d="M12 34 V56 v-12 ..."/>` inside a group.
+pub(super) fn extract_svg_y_coords(fragment: &str) -> Vec<f64> {
     let mut ys = Vec::new();
     for attr in ["y1=\"", "y2=\"", "cy=\""] {
         let mut rest = fragment;
@@ -476,26 +476,88 @@ fn extract_svg_y_coords(fragment: &str) -> Vec<f64> {
         let Some((d, tail)) = after.split_once('"') else {
             break;
         };
-        let tokens: Vec<&str> = d.split(|c: char| c.is_whitespace() || c == ',').filter(|t| !t.is_empty()).collect();
-        let mut i = 0;
-        while i < tokens.len() {
-            if matches!(tokens[i], "M" | "L") && i + 2 < tokens.len() {
-                if let Ok(y) = tokens[i + 2].parse::<f64>() {
-                    ys.push(y);
-                }
-                i += 3;
-            } else {
-                i += 1;
-            }
-        }
+        parse_svg_path_y_coords(d, &mut ys);
         rest = tail;
     }
     ys
 }
 
-fn export_svg_and_preflight(session: &mut Session, graph_id: &str, case: &str, report: &mut Report) -> Option<(String, Vec<String>)> {
-    if let Err(err) = session.execute("graph.preflightCheck", json!({ "sheet_id": graph_id })) {
-        report.push(ViolationKind::ImpossibleChartErrorBar, case, format!("graph.preflightCheck failed: {err}"));
+fn parse_svg_path_y_coords(d: &str, ys: &mut Vec<f64>) {
+    // Split command letters (`M`, `m`, `L`, `l`, `H`, `h`, `V`, `v`, `Z`, `z`) away from attached numbers.
+    let mut spaced = String::with_capacity(d.len() + 16);
+    for ch in d.chars() {
+        if matches!(ch, 'M' | 'm' | 'L' | 'l' | 'H' | 'h' | 'V' | 'v' | 'Z' | 'z') {
+            spaced.push(' ');
+            spaced.push(ch);
+            spaced.push(' ');
+        } else if ch == ',' {
+            spaced.push(' ');
+        } else {
+            spaced.push(ch);
+        }
+    }
+    let tokens: Vec<&str> = spaced.split_whitespace().collect();
+    let mut cur_y = 0.0_f64;
+    let mut i = 0;
+    while i < tokens.len() {
+        match tokens[i] {
+            "M" | "L" if i + 2 < tokens.len() => {
+                if let Ok(y) = tokens[i + 2].parse::<f64>() {
+                    cur_y = y;
+                    ys.push(cur_y);
+                }
+                i += 3;
+            }
+            "m" | "l" if i + 2 < tokens.len() => {
+                if let Ok(dy) = tokens[i + 2].parse::<f64>() {
+                    cur_y += dy;
+                    ys.push(cur_y);
+                }
+                i += 3;
+            }
+            "V" if i + 1 < tokens.len() => {
+                if let Ok(y) = tokens[i + 1].parse::<f64>() {
+                    cur_y = y;
+                    ys.push(cur_y);
+                }
+                i += 2;
+            }
+            "v" if i + 1 < tokens.len() => {
+                if let Ok(dy) = tokens[i + 1].parse::<f64>() {
+                    cur_y += dy;
+                    ys.push(cur_y);
+                }
+                i += 2;
+            }
+            "H" | "h" if i + 1 < tokens.len() => {
+                i += 2;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+}
+
+pub(super) fn export_svg_and_preflight(session: &mut Session, graph_id: &str, case: &str, report: &mut Report) -> Option<(String, Vec<String>)> {
+    let mut all_warnings = Vec::new();
+    match session.execute("graph.preflightCheck", json!({ "sheet_id": graph_id })) {
+        Ok(pf) => {
+            all_warnings.extend(pf.warnings);
+            if let Some(issues) = pf.payload.get("issues").and_then(Value::as_array) {
+                for issue in issues {
+                    if let Some(code) = issue.get("code").and_then(Value::as_str) {
+                        all_warnings.push(code.to_owned());
+                    }
+                    if let Some(msg) = issue.get("message").and_then(Value::as_str) {
+                        all_warnings.push(msg.to_owned());
+                    }
+                }
+            }
+        }
+        Err(err) => {
+            report.push(ViolationKind::ImpossibleChartErrorBar, case, format!("graph.preflightCheck failed: {err}"));
+        }
     }
     match session.execute("graph.exportSvg", json!({ "sheet_id": graph_id })) {
         Ok(outcome) => {
@@ -506,7 +568,8 @@ fn export_svg_and_preflight(session: &mut Session, graph_id: &str, case: &str, r
             if svg.contains("NaN") || svg.contains("inf\"") || svg.contains("-inf\"") {
                 report.push(ViolationKind::ImpossibleChartErrorBar, case, "SVG contains non-finite coordinate token");
             }
-            Some((svg, outcome.warnings))
+            all_warnings.extend(outcome.warnings);
+            Some((svg, all_warnings))
         }
         Err(err) => {
             if matches!(err.code, ErrorCode::InternalError | ErrorCode::InternalPanic) {
@@ -586,15 +649,25 @@ fn audit_chart_center_outside_bounds(report: &mut Report) {
         ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "g", "data_sheet_id": "xy", "kind": "xy" }));
         ok_cmd(&mut s, "graph.setSeries", json!({ "sheet_id": "g", "all_series": true, "y_error_bars": { "metric": "explicit" } }));
         let case = format!("chart_svg/center_outside_bounds/{mode}");
-        if let Some((svg, warnings)) = export_svg_and_preflight(&mut s, "g", &case, report)
-            && svg_has_error_bars(&svg)
-            && warnings.is_empty()
-        {
-            report.push(
-                ViolationKind::ImpossibleChartErrorBar,
-                &case,
-                format!("`{mode}` with center=5 outside [6, 10] silently drew error bars with zero warnings"),
-            );
+        if let Some((svg, warnings)) = export_svg_and_preflight(&mut s, "g", &case, report) {
+            if svg_has_error_bars(&svg) {
+                report.push(
+                    ViolationKind::ImpossibleChartErrorBar,
+                    &case,
+                    format!("`{mode}` with center=5 outside [6, 10] drew impossible error bars in SVG"),
+                );
+            }
+            let has_warn = warnings.iter().any(|w| {
+                let l = w.to_ascii_lowercase();
+                l.contains("inconsistent_explicit_error_bounds") || l.contains("outside") || l.contains("inconsistent")
+            });
+            if !has_warn {
+                report.push(
+                    ViolationKind::ImpossibleChartErrorBar,
+                    &case,
+                    format!("`{mode}` with center=5 outside [6, 10] omitted expected bounds warning (warnings={warnings:?})"),
+                );
+            }
         }
     }
 }
@@ -610,15 +683,17 @@ fn audit_chart_overflow_error_bars(report: &mut Report) {
         json!({ "sheet_id": "gc", "all_series": true, "summary_measure": "geometric_mean", "y_error_bars": { "metric": "sd" } }),
     );
     let case_geo = "chart_svg/overflow_error_bar/geometric_mean_wide_scale";
-    if let Some((svg, warnings)) = export_svg_and_preflight(&mut s, "gc", case_geo, report)
-        && !svg_has_error_bars(&svg)
-        && warnings.is_empty()
-    {
-        report.push(
-            ViolationKind::ImpossibleChartErrorBar,
-            case_geo,
-            "GeometricMean SD overflow silently collapsed/omitted error bars with zero warnings",
-        );
+    if let Some((svg, warnings)) = export_svg_and_preflight(&mut s, "gc", case_geo, report) {
+        if svg_has_error_bars(&svg) {
+            report.push(ViolationKind::ImpossibleChartErrorBar, case_geo, "GeometricMean SD overflow still drew error bars in SVG");
+        }
+        if !warnings.iter().any(|w| w.to_ascii_lowercase().contains("overflow")) {
+            report.push(
+                ViolationKind::ImpossibleChartErrorBar,
+                case_geo,
+                format!("GeometricMean SD overflow missing expected overflow warning (warnings={warnings:?})"),
+            );
+        }
     }
 
     // [0.0, 1.5e308, 1.5e308] has mean = 1.0e308, sd ≈ 8.66e307, so mean + sd ≈ 1.87e308 > f64::MAX.
@@ -627,14 +702,20 @@ fn audit_chart_overflow_error_bars(report: &mut Report) {
     ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "gb", "data_sheet_id": "xy-big", "kind": "xy" }));
     ok_cmd(&mut s, "graph.setSeries", json!({ "sheet_id": "gb", "all_series": true, "y_error_bars": { "metric": "sd" } }));
     let case_big = "chart_svg/overflow_error_bar/mean_sd_near_f64_max";
-    if let Some((_svg, warnings)) = export_svg_and_preflight(&mut s, "gb", case_big, report)
-        && warnings.is_empty()
-    {
-        report.push(
-            ViolationKind::ImpossibleChartErrorBar,
-            case_big,
-            "Mean±SD overflow at [0.0, 1.5e308, 1.5e308] silently dropped overflowing whisker with zero warnings",
-        );
+    if let Some((svg, warnings)) = export_svg_and_preflight(&mut s, "gb", case_big, report) {
+        if !warnings.iter().any(|w| w.to_ascii_lowercase().contains("overflow")) {
+            report.push(
+                ViolationKind::ImpossibleChartErrorBar,
+                case_big,
+                format!("Mean±SD overflow at [0.0, 1.5e308, 1.5e308] missing expected overflow warning (warnings={warnings:?})"),
+            );
+        }
+        if svg_has_error_bars(&svg)
+            && let Some(eb_grp) = extract_error_bar_group(&svg)
+            && extract_svg_y_coords(eb_grp).iter().any(|y| !y.is_finite())
+        {
+            report.push(ViolationKind::ImpossibleChartErrorBar, case_big, "Mean±SD overflow emitted non-finite error-bar coords");
+        }
     }
 }
 
@@ -661,6 +742,31 @@ fn audit_chart_log_axis_offscale_low(report: &mut Report) {
                     format!("log-axis lower_only whisker for off-scale low point (center=5 < min=10, lower=-1) drew inverted vertical span [{y_min:.2}, {y_max:.2}]"),
                 );
             }
+        }
+    }
+
+    // Visible point near log floor (Y=15.0 >= min=10.0) with SD=20.0 (lower = -5.0 <= 0) under lower_only:
+    // clamping must clip cleanly down to floor and emit log_axis_floor_clip warning without inversion.
+    let vis_row = [Some(15.0), Some(20.0), Some(5.0)];
+    create_xy_subcols(&mut s, "xy-log-vis", "mean_sd_n", None, &[1.0], &[&[&vis_row]]);
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "glv", "data_sheet_id": "xy-log-vis", "kind": "xy" }));
+    ok_cmd(&mut s, "graph.setAxes", json!({ "sheet_id": "glv", "y_axis": { "scale": "log10", "min": 10.0, "max": 1000.0 } }));
+    ok_cmd(
+        &mut s,
+        "graph.setSeries",
+        json!({ "sheet_id": "glv", "all_series": true, "y_error_bars": { "metric": "sd", "direction": "lower_only" } }),
+    );
+    let case_vis = "chart_svg/log_axis_visible_near_floor_lower_only";
+    if let Some((svg, warnings)) = export_svg_and_preflight(&mut s, "glv", case_vis, report) {
+        if !svg_has_error_bars(&svg) {
+            report.push(ViolationKind::ImpossibleChartErrorBar, case_vis, "visible point near log floor omitted clamped lower whisker");
+        }
+        if !warnings.iter().any(|w| w.to_ascii_lowercase().contains("log_axis_floor_clip") || w.to_ascii_lowercase().contains("floor")) {
+            report.push(
+                ViolationKind::ImpossibleChartErrorBar,
+                case_vis,
+                format!("visible point near log floor missing log_axis_floor_clip warning (warnings={warnings:?})"),
+            );
         }
     }
 }
@@ -894,13 +1000,19 @@ fn audit_sparse_nonlinear_calculus_and_spline(report: &mut Report) {
     }
 
     create_xy_single(&mut s, "xy-sp", &[-1e308, 0.0, 1e308], &[&[1.0, 2.0, 3.0]]);
-    for kind in ["spline", "akima"] {
+    for kind in ["point_to_point", "spline", "akima"] {
         let case_sp = format!("sparse/spline_extreme_x/{kind}");
         if let Some(sheet) =
             run_allow_failed(&mut s, "transform.run", json!({ "source_sheet_id": "xy-sp", "sheet_id": "rsp", "kind": kind }), &case_sp, report)
         {
             audit_result_sheet(&sheet, &case_sp, AuditOpts::basic_hygiene(), report);
-            if sheet.is_computed_up_to_date() {
+            if !sheet.is_computed_up_to_date() {
+                report.push(
+                    ViolationKind::DegenerateSparseOrRankFailure,
+                    &case_sp,
+                    format!("expected `{kind}` on [-1e308, 0, 1e308] to succeed UpToDate, got {:?}", sheet.status),
+                );
+            } else {
                 for fc in &sheet.fitted_curves {
                     if fc.points.iter().any(|pt| !pt.x.is_finite() || !pt.y.is_finite()) {
                         report.push(

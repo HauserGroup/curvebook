@@ -137,9 +137,53 @@ fn nonlinear_cov_is_rank_deficient(res: &ResultSheet, param_tab: Option<&ResultT
     false
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NonlinearParamCiSummary {
+    Unknown,
+    AllComputed,
+    PartiallyComputed,
+    AllMaskedVeryWide,
+    NoneComputed,
+}
+
+fn nonlinear_has_ambiguous_status(param_tab: Option<&ResultTab>) -> bool {
+    param_tab.is_some_and(|t| t.footnotes.iter().any(|f| f.contains("Status: Ambiguous")))
+}
+
+fn summarize_nonlinear_param_cis(param_tab: Option<&ResultTab>) -> NonlinearParamCiSummary {
+    let Some(pt) = param_tab else {
+        return NonlinearParamCiSummary::Unknown;
+    };
+    let Some(ci_idx) = pt.column_headers.iter().position(|h| h.contains("Confidence Interval")) else {
+        return NonlinearParamCiSummary::Unknown;
+    };
+    let mut computed = 0_usize;
+    let mut very_wide = 0_usize;
+    let mut unavailable = 0_usize;
+    for row in &pt.rows {
+        match row.get(ci_idx) {
+            Some(ResultCell::Text(s)) if s == "Fixed" => {}
+            Some(
+                ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), .. }
+                | ResultCell::ConfidenceInterval { upper: CiBound::Finite(_), .. }
+                | ResultCell::ConfidenceInterval { lower: CiBound::Open, upper: CiBound::Open },
+            ) => computed += 1,
+            Some(ResultCell::Text(s)) if s == "Very wide" => very_wide += 1,
+            _ => unavailable += 1,
+        }
+    }
+    match (computed, very_wide, unavailable) {
+        (0, 0, 0) => NonlinearParamCiSummary::Unknown,
+        (0, 0, _) => NonlinearParamCiSummary::NoneComputed,
+        (0, _, _) => NonlinearParamCiSummary::AllMaskedVeryWide,
+        (_, 0, 0) => NonlinearParamCiSummary::AllComputed,
+        (_, _, _) => NonlinearParamCiSummary::PartiallyComputed,
+    }
+}
+
 fn nonlinear_profile_ci_outcome(s: &NonlinearFitSpec, res: &ResultSheet, param_tab: Option<&ResultTab>) -> ProfileCiOutcome {
     let mode = s.effective_identifiability_mode();
-    let has_ambig_status = param_tab.is_some_and(|t| t.footnotes.iter().any(|f| f.contains("Status: Ambiguous")));
+    let has_ambig_status = nonlinear_has_ambiguous_status(param_tab);
     if has_ambig_status {
         let has_stable_profile_ci = mode == Some(IdentifiabilityMode::IdentifyUnstableParameters)
             && param_tab.is_some_and(|pt| {
@@ -195,6 +239,8 @@ fn append_nonlinear_ci_runs(runs: &mut Vec<TextRun>, s: &NonlinearFitSpec, res: 
         runs.push(plain(" Parameter confidence intervals were omitted because residual degrees of freedom equaled zero (DF = 0)."));
         return;
     }
+    let has_ambig_status = up_to_date && nonlinear_has_ambiguous_status(param_tab);
+    let ci_summary = if up_to_date { summarize_nonlinear_param_cis(param_tab) } else { NonlinearParamCiSummary::Unknown };
     if s.profile_likelihood_ci {
         match if up_to_date { nonlinear_profile_ci_outcome(s, res, param_tab) } else { ProfileCiOutcome::ComputedAll } {
             ProfileCiOutcome::FallbackToWald => {
@@ -212,29 +258,47 @@ fn append_nonlinear_ci_runs(runs: &mut Vec<TextRun>, s: &NonlinearFitSpec, res: 
                 ]);
             }
             ProfileCiOutcome::ComputedAll => {
-                runs.extend([
-                    plain(" Asymmetrical "),
-                    pct_math(&conf_pct),
-                    plain(if manuscript {
-                        " confidence intervals were computed by Venzon-Moolgavkar profile-likelihood root finding."
-                    } else {
-                        " confidence intervals were computed by Venzon-Moolgavkar profile-likelihood root finding (supporting open/unbounded bounds on flat likelihood plateaus)."
-                    }),
-                ]);
+                if ci_summary == NonlinearParamCiSummary::NoneComputed {
+                    runs.push(plain(
+                        " Parameter confidence intervals were omitted because parameter uncertainty could not be estimated (all parameter intervals unavailable or unstable).",
+                    ));
+                } else {
+                    runs.extend([
+                        plain(" Asymmetrical "),
+                        pct_math(&conf_pct),
+                        plain(if manuscript {
+                            " confidence intervals were computed by Venzon-Moolgavkar profile-likelihood root finding."
+                        } else {
+                            " confidence intervals were computed by Venzon-Moolgavkar profile-likelihood root finding (supporting open/unbounded bounds on flat likelihood plateaus)."
+                        }),
+                    ]);
+                }
             }
         }
-    } else if s.method == FitMethod::PoissonDeviance {
-        runs.extend([
-            plain(" Symmetric asymptotic "),
-            pct_math(&conf_pct),
-            plain(" confidence intervals were computed from the inverse Fisher information matrix (fixed unit dispersion) and the standard normal z critical value."),
-        ]);
+    } else if ci_summary == NonlinearParamCiSummary::AllMaskedVeryWide {
+        runs.push(plain(
+            " Parameter confidence intervals were omitted/masked as \"Very wide\" because the nonlinear fit was ambiguous/unidentifiable.",
+        ));
+    } else if ci_summary == NonlinearParamCiSummary::NoneComputed || (has_ambig_status && ci_summary == NonlinearParamCiSummary::Unknown) {
+        runs.push(plain(if has_ambig_status {
+            " Parameter confidence intervals were omitted because the nonlinear fit was ambiguous/unidentifiable (all parameter intervals unavailable or unstable)."
+        } else {
+            " Parameter confidence intervals were omitted because parameter uncertainty could not be estimated (all parameter intervals unavailable or unstable)."
+        }));
     } else {
-        runs.extend([
-            plain(" Symmetric asymptotic "),
-            pct_math(&conf_pct),
-            plain(" confidence intervals were computed from the Jacobian covariance matrix and Student's t critical value."),
-        ]);
+        let qualifier = match (ci_summary, has_ambig_status) {
+            (NonlinearParamCiSummary::PartiallyComputed, _) => {
+                " for identifiable parameters (unavailable/unstable parameter intervals were omitted)."
+            }
+            (_, true) => " (the fit was flagged as ambiguous/unidentifiable).",
+            _ => ".",
+        };
+        let basis = if s.method == FitMethod::PoissonDeviance {
+            " confidence intervals were computed from the inverse Fisher information matrix (fixed unit dispersion) and the standard normal z critical value"
+        } else {
+            " confidence intervals were computed from the Jacobian covariance matrix and Student's t critical value"
+        };
+        runs.extend([plain(" Symmetric asymptotic "), pct_math(&conf_pct), plain(format!("{basis}{qualifier}"))]);
     }
 }
 
@@ -739,11 +803,14 @@ fn opt_bound_str(bound: Option<f64>) -> String {
 #[cfg(test)]
 mod tests {
     use curvebook_doc::{
-        AnalysisKind, AnalysisSpec, ChecklistItem, ChecklistStatus, CurveContrastFamily, CurveParameterContrastSpec, DataSheet, NonlinearFitSpec,
-        ProjectDocument, ResultSheet, ResultStatus, SheetId, SubcolumnMode, TableArchetype, XyTable,
+        AnalysisKind, AnalysisSpec, Cell, ChecklistItem, ChecklistStatus, CiBound, CurveContrastFamily, CurveParameterContrastSpec, DataSheet,
+        IdentifiabilityMode, NonlinearFitSpec, ProjectDocument, ResultCell, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId,
+        SubcolumnMode, TableArchetype, XyTable,
     };
+    use curvebook_fit::{HookContext, execute_analysis};
+    use curvebook_testkit::metamorphic::check_methods_report_honesty;
 
-    use crate::{ReportFormat, generate_methods_report};
+    use crate::{ReportFormat, ReportScope, generate_methods_report, generate_methods_report_with_scope};
 
     #[test]
     fn nonlinear_methods_report_surfaces_omitted_contrasts_for_excluded_control() -> Result<(), Box<dyn std::error::Error>> {
@@ -765,5 +832,130 @@ mod tests {
         let fit_txt = generate_methods_report(&doc, &SheetId::new("fit-1"), ReportFormat::PlainText)?;
         assert!(fit_txt.contains("Vehicle") && fit_txt.contains("omitted"), "{fit_txt}");
         Ok(())
+    }
+
+    fn xy_const_sheet(id: &str, xs: &[f64], ys: &[f64]) -> DataSheet {
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, xs.len()).expect("xy");
+        xy.x_title = String::from("X");
+        xy.data_sets[0].title = String::from("Y");
+        for (r, (&x, &y)) in xs.iter().zip(ys).enumerate() {
+            xy.x_cells[r][0] = Cell::number(x);
+            xy.data_sets[0].cells[r][0] = Cell::number(y);
+        }
+        DataSheet::new(SheetId::new(id), "XY", TableArchetype::Xy(xy)).expect("ds")
+    }
+
+    #[test]
+    fn wald_nonlinear_report_discloses_omitted_cis_on_constant_y_and_ambiguous_fits() {
+        let ds_const = xy_const_sheet("xy-const-4pl", &[-9.0, -8.0, -7.0, -6.0, -5.0, -4.0], &[5.0; 6]);
+        let ds_collinear = xy_const_sheet("xy-collinear", &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[2.1, 4.0, 6.2, 7.9, 10.1, 12.0]);
+
+        let mut doc = ProjectDocument::new("F53 Nonlinear CI Honesty").expect("doc");
+        doc.add_data_sheet(ds_const.clone()).expect("add const");
+        doc.add_data_sheet(ds_collinear.clone()).expect("add collinear");
+
+        // 1. Constant Y on 4PL with default Wald CIs (`profile_likelihood_ci == false`).
+        let mut nl_4pl = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+        nl_4pl.profile_likelihood_ci = false;
+        let spec_4pl = AnalysisSpec::new("res-const-4pl", "xy-const-4pl", AnalysisKind::NonlinearRegression(Box::new(nl_4pl))).expect("spec");
+        let res_4pl = execute_analysis(&spec_4pl, &ds_const, &HookContext::default()).expect("fit 4pl");
+        doc.add_result_sheet(res_4pl.clone()).expect("add res");
+
+        // 2. Ambiguous collinear custom model `Y = (A + B) * X` with Wald CIs (both IdentifyUnstableParameters & IdentifyAmbiguousFits).
+        for (id, mode) in
+            [("res-ambig-unstable", IdentifiabilityMode::IdentifyUnstableParameters), ("res-ambig-flag", IdentifiabilityMode::IdentifyAmbiguousFits)]
+        {
+            let mut nl = NonlinearFitSpec::new("custom_collinear");
+            nl.custom_dsl = Some(String::from("Y = (A + B) * X"));
+            nl.profile_likelihood_ci = false;
+            nl.identifiability_mode = Some(mode);
+            let spec = AnalysisSpec::new(id, "xy-collinear", AnalysisKind::NonlinearRegression(Box::new(nl))).expect("spec");
+            let res = execute_analysis(&spec, &ds_collinear, &HookContext::default()).expect("fit ambig");
+            doc.add_result_sheet(res).expect("add ambig");
+        }
+
+        // 3. Synthetic Status: Ambiguous sheet with all Unavailable / Empty / Unstable CI cells.
+        let mut nl_syn = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+        nl_syn.profile_likelihood_ci = false;
+        let mut res_syn =
+            ResultSheet::new(AnalysisSpec::new("res-syn-ambig", "xy-const-4pl", AnalysisKind::NonlinearRegression(Box::new(nl_syn))).expect("spec"))
+                .expect("rs");
+        res_syn.status = ResultStatus::UpToDate;
+        res_syn.tabs.push(ResultTab {
+            id: String::from("nonlinear_parameters"),
+            title: String::from("Best-Fit Values & Confidence Intervals"),
+            kind: ResultTabKind::ParametersAndConfidenceIntervals,
+            column_headers: vec![String::from("Best-fit value"), String::from("Std. Error"), String::from("95% Confidence Interval")],
+            row_labels: vec![String::from("Bottom"), String::from("Top"), String::from("LogEC50")],
+            rows: vec![
+                vec![
+                    ResultCell::Text(String::from("Unstable")),
+                    ResultCell::Text(String::from("Unstable")),
+                    ResultCell::Text(String::from("Unstable")),
+                ],
+                vec![
+                    ResultCell::Number { value: 5.0, prefix: Some(String::from("~")), units: None },
+                    ResultCell::Empty,
+                    ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable },
+                ],
+                vec![ResultCell::Empty, ResultCell::Empty, ResultCell::Empty],
+            ],
+            footnotes: vec![String::from("Status: Ambiguous \u{00b7} R\u{00b2} = N/A \u{00b7} DF = 2 \u{00b7} Sy.x = 0 \u{00b7} RSS = 0")],
+        });
+        doc.add_result_sheet(res_syn).expect("add syn");
+
+        for id in ["res-const-4pl", "res-ambig-flag", "res-syn-ambig"] {
+            let sid = SheetId::new(id);
+            let sheet = doc.result_sheet(&sid).expect("sheet");
+            let full = generate_methods_report(&doc, &sid, ReportFormat::PlainText).expect("full");
+            let methods = generate_methods_report_with_scope(&doc, &sid, ReportFormat::PlainText, ReportScope::Methods).expect("methods");
+            for (scope, txt) in [("full", full.as_str()), ("methods", methods.as_str())] {
+                assert!(
+                    !txt.contains("Jacobian covariance matrix"),
+                    "{id}[{scope}] must not claim Wald CIs were computed when all CIs are unavailable/unstable:\n{txt}"
+                );
+                assert!(
+                    txt.contains("omitted") && (txt.contains("unavailable") || txt.contains("unstable") || txt.contains("ambiguous")),
+                    "{id}[{scope}] must disclose omitted/unavailable CIs:\n{txt}"
+                );
+                let violations = check_methods_report_honesty(sheet, txt);
+                assert!(violations.is_empty(), "{id}[{scope}] honesty violations: {violations:?}");
+            }
+        }
+
+        // 4. Partial identifiability (`Y = (A + B) * X` and `Y = A * X + 0 * B`, Wald, IdentifyUnstableParameters):
+        // A has a finite CI while B is unstable -> must honestly state Wald CIs for identifiable parameters and omit unavailable/unstable ones.
+        let mut nl_part = NonlinearFitSpec::new("custom_partial");
+        nl_part.custom_dsl = Some(String::from("Y = A * X + 0 * B"));
+        nl_part.profile_likelihood_ci = false;
+        nl_part.identifiability_mode = Some(IdentifiabilityMode::IdentifyUnstableParameters);
+        let spec_part = AnalysisSpec::new("res-partial", "xy-collinear", AnalysisKind::NonlinearRegression(Box::new(nl_part))).expect("spec");
+        let res_part = execute_analysis(&spec_part, &ds_collinear, &HookContext::default()).expect("fit partial");
+        doc.add_result_sheet(res_part).expect("add partial");
+        for id in ["res-ambig-unstable", "res-partial"] {
+            let sid = SheetId::new(id);
+            let sheet = doc.result_sheet(&sid).expect("sheet");
+            let part_methods =
+                generate_methods_report_with_scope(&doc, &sid, ReportFormat::PlainText, ReportScope::Methods).expect("partial methods");
+            assert!(part_methods.contains("Jacobian covariance matrix"), "{id}: must name Jacobian covariance for identifiable A: {part_methods}");
+            assert!(part_methods.contains("unavailable/unstable"), "{id}: must note omitted unstable intervals: {part_methods}");
+            let part_violations = check_methods_report_honesty(sheet, &part_methods);
+            assert!(part_violations.is_empty(), "{id}: partial honesty violations: {part_violations:?}");
+        }
+
+        // 5. Constant-Y on straight_line (zero residual variance, Status: Converged, all CIs Unavailable)
+        // must disclose omitted CIs under BOTH Wald and profile-likelihood specs.
+        for (id, profile_ci) in [("res-const-line-wald", false), ("res-const-line-prof", true)] {
+            let mut nl_line = NonlinearFitSpec::new("straight_line");
+            nl_line.profile_likelihood_ci = profile_ci;
+            let spec_line = AnalysisSpec::new(id, "xy-const-4pl", AnalysisKind::NonlinearRegression(Box::new(nl_line))).expect("spec");
+            let res_line = execute_analysis(&spec_line, &ds_const, &HookContext::default()).expect("fit line");
+            doc.add_result_sheet(res_line.clone()).expect("add line");
+            let txt = generate_methods_report_with_scope(&doc, &SheetId::new(id), ReportFormat::PlainText, ReportScope::Methods).expect("methods");
+            assert!(!txt.contains("Jacobian covariance matrix"), "{id} must not claim Wald CIs were computed: {txt}");
+            assert!(!txt.contains("Venzon-Moolgavkar"), "{id} must not claim profile CIs were computed: {txt}");
+            assert!(txt.contains("omitted"), "{id} must disclose omitted CIs: {txt}");
+            assert!(check_methods_report_honesty(&res_line, &txt).is_empty());
+        }
     }
 }

@@ -1,6 +1,6 @@
 //! Aggregation helper for horizontal-line null-model comparison reports (Burnham & Anderson 2002; Motulsky & Christopoulos 2004).
 
-use curvebook_doc::{ParameterRule, ParameterScope};
+use curvebook_doc::{FitMethod, OutlierHandling, ParameterRule, ParameterScope, ReplicateFitMode, WeightingScheme};
 use curvebook_fit_models::error::FitError;
 use curvebook_fit_models::types::{DatasetSeries, HookContext};
 
@@ -10,7 +10,41 @@ use super::{
 };
 use crate::NonlinearFitResult;
 use crate::solver::fit::fit_nonlinear;
+use crate::solver::inference::fit_weighted_ss_scaled;
 use crate::solver::results::SolverConfig;
+
+pub(super) fn horizontal_null_solver_config(config: &SolverConfig) -> SolverConfig {
+    let mut null_cfg = SolverConfig {
+        method: if config.method == FitMethod::PoissonDeviance { FitMethod::PoissonDeviance } else { FitMethod::LeastSquares },
+        weighting: config.weighting,
+        parameter_rules: Vec::new(),
+        confidence: config.confidence,
+        max_iters: config.max_iters,
+        compute_profile_ci: false,
+        identify_unstable_parameters: false,
+        identifiability_mode: None,
+        compute_hougaard: false,
+        compute_bands: false,
+        compute_prediction_bands: false,
+        curve_overlay_segments: 0,
+        interpolate_unknowns: false,
+        compute_runs_test: false,
+        compute_lack_of_fit: false,
+        compute_normality: false,
+        compute_homoscedasticity: false,
+        x_range_filter: None,
+        y_range_filter: None,
+        weighting_source: config.weighting_source,
+        outlier_handling: OutlierHandling::None,
+        replicate_fit_mode: ReplicateFitMode::IndividualReplicates,
+        convergence_strictness: config.convergence_strictness,
+        ..SolverConfig::default()
+    };
+    if null_cfg.method == FitMethod::PoissonDeviance {
+        null_cfg.weighting = WeightingScheme::None;
+    }
+    null_cfg
+}
 
 fn shared_horizontal_null_config(horiz_cfg: &SolverConfig) -> SolverConfig {
     let mut cfg = horiz_cfg.clone();
@@ -64,6 +98,7 @@ pub(super) fn compare_pooled_vs_horizontal(
             primary_ambiguous: primary_fit.covariance.ambiguous
                 || matches!(primary_fit.identifiability, curvebook_fit_models::error::FitIdentifiability::Ambiguous { .. }),
             primary_ss: primary_fit.weighted_ss,
+            primary_ss_scaled: fit_weighted_ss_scaled(primary_fit),
             primary_k: primary_fit.k_free,
             primary_df: primary_fit.df,
             primary_n_obs: primary_fit.n_obs,

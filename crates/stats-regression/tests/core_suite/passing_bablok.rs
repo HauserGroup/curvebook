@@ -300,3 +300,40 @@ fn passing_bablok_rejects_constant_and_ulp_jitter_x_or_y_symmetrically() {
         assert!(matches!(err, StatsError::ZeroVariance { .. }), "{label}: expected ZeroVariance, got {err:?}");
     }
 }
+
+#[test]
+fn passing_bablok_handles_1e308_range_without_nan_and_omits_exact_linear_zero_width_cis() {
+    use curvebook_doc::ResultCell;
+
+    let conf = ConfidenceLevel::DEFAULT_95;
+
+    // 1. Extreme [-1e308, 1e308] spans must never overflow dx = xj - xi into NaN slopes.
+    let x_ext = [-1.0e308, -0.5e308, 0.0, 0.5e308, 1.0e308];
+    let y_ext = [-0.9e308, -0.52e308, 0.01e308, 0.48e308, 0.95e308];
+    let pb_ext = passing_bablok_regression(&x_ext, &y_ext, conf).expect("extreme 1e308 Passing-Bablok must not push NaN slopes");
+    assert!(pb_ext.slope.is_finite() && (pb_ext.slope - 0.95).abs() < 0.15, "slope={}", pb_ext.slope);
+    assert_eq!(pb_ext.valid_slopes, 10);
+
+    // 2. Exact linear fit omits zero-width CIs, zero-width confidence bands, and false bias claims.
+    let x_exact = [1.0, 2.0, 3.0, 5.0, 8.0, 11.0];
+    let y_exact: Vec<f64> = x_exact.iter().map(|&x| 2.5 * x - 3.0).collect();
+    let pb_ex = passing_bablok_regression(&x_exact, &y_exact, conf).unwrap();
+    assert!(pb_ex.slope_ci.0.is_nan() && pb_ex.slope_ci.1.is_nan(), "exact linear slope_ci must be NaN, got {:?}", pb_ex.slope_ci);
+    assert!(pb_ex.intercept_ci.0.is_nan() && pb_ex.intercept_ci.1.is_nan(), "exact linear intercept_ci must be NaN, got {:?}", pb_ex.intercept_ci);
+
+    let sh = col_sheet_hint("pb-exact", ColumnDesignHint::PairedRepeatedMeasures, &[("X", &x_exact), ("Y", &y_exact)]);
+    let rs = run_kind(&sh, AnalysisKind::PassingBablok(PassingBablokSpec { x_column: 0, y_column: 1 })).unwrap();
+    let params = rs.tabs.iter().find(|t| t.id == "pb-parameters").expect("pb-parameters");
+    assert_eq!(params.rows[0][1], ResultCell::Empty, "exact linear slope CI cell must be Empty");
+    assert_eq!(params.rows[1][1], ResultCell::Empty, "exact linear intercept CI cell must be Empty");
+    assert!(matches!(&params.rows[0][2], ResultCell::Text(t) if !t.contains("excludes")), "row 0 identity check: {:?}", params.rows[0][2]);
+    assert!(matches!(&params.rows[1][2], ResultCell::Text(t) if !t.contains("excludes")), "row 1 identity check: {:?}", params.rows[1][2]);
+    assert!(
+        rs.fitted_curves[0].points.iter().all(|pt| pt.ci_lower.is_none() && pt.ci_upper.is_none()),
+        "exact linear Passing-Bablok overlay must omit zero-width confidence bands"
+    );
+    assert!(
+        !rs.checklist.iter().any(|c| c.assumption == "Method equivalence against Y = X" && c.explanation.contains("indicating method bias")),
+        "exact linear Passing-Bablok must not claim statistical bias from zero-width CIs"
+    );
+}

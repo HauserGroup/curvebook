@@ -23,7 +23,8 @@ use curvebook_doc::KappaWeighting;
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::{norm_sf, norm_two_sided_isf};
-use curvebook_math::sum::NeumaierSum;
+use curvebook_math::sum::{NeumaierSum, SummaryMoments};
+use curvebook_math::varies_only_by_rounding;
 
 use super::contingency::{checked_sum_u64, checked_table_margins};
 use super::types::KappaResult;
@@ -66,8 +67,12 @@ pub fn cohens_kappa(counts: &[Vec<u64>], weighting: KappaWeighting, confidence: 
     let mut pe = 0.0_f64;
     let mut w_i_bar = vec![0.0_f64; k];
     let mut w_j_bar = vec![0.0_f64; k];
+    let mut has_off_diagonal = false;
     for i in 0..k {
         for j in 0..k {
+            if i != j && counts[i][j] > 0 {
+                has_off_diagonal = true;
+            }
             let w = weight(i, j);
             let pij = (counts[i][j] as f64) / nf;
             po += w * pij;
@@ -82,33 +87,66 @@ pub fn cohens_kappa(counts: &[Vec<u64>], weighting: KappaWeighting, confidence: 
     }
     let kappa = (po - pe) / (1.0 - pe);
 
-    // Asymptotic SE (Fleiss, Cohen & Everitt 1969, Psychol. Bull. 72:323-327):
-    // subtract the squared expectation [p_o - 2 * p_e * (1 - kappa)]^2 before normalizing by N(1 - p_e)^2.
-    let mut var_sum = 0.0_f64;
-    for i in 0..k {
-        for j in 0..k {
-            let pij = (counts[i][j] as f64) / nf;
-            let term = weight(i, j) - (w_i_bar[i] + w_j_bar[j]) * (1.0 - kappa);
-            var_sum += pij * term * term;
-        }
-    }
+    // Asymptotic SE (Fleiss, Cohen & Everitt 1969, Psychol. Bull. 72:323-327) via two-pass centered
+    // variance sum p_ij * (term_ij - mean_term)^2 to prevent catastrophic cancellation on diagonal
+    // or constant-score tables (e.g. I_k or [[1,0,0],[0,4,0],[0,0,1]]).
     let denom_sq = (1.0 - pe) * (1.0 - pe);
-    let mean_term = po - 2.0 * pe * (1.0 - kappa);
-    let se = ((var_sum - mean_term * mean_term).max(0.0) / (nf * denom_sq)).sqrt();
+    let se = if !has_off_diagonal {
+        0.0
+    } else {
+        let mut active_terms = Vec::new();
+        let mut active_probs = Vec::new();
+        let mut mean_acc = NeumaierSum::new();
+        for i in 0..k {
+            for j in 0..k {
+                if counts[i][j] == 0 {
+                    continue;
+                }
+                let pij = (counts[i][j] as f64) / nf;
+                let term = weight(i, j) - (w_i_bar[i] + w_j_bar[j]) * (1.0 - kappa);
+                active_terms.push(term);
+                active_probs.push(pij);
+                mean_acc.add(pij * term);
+            }
+        }
+        if varies_only_by_rounding(&active_terms) {
+            0.0
+        } else {
+            let mean_term = mean_acc.total();
+            let mut centered_var = NeumaierSum::new();
+            for (&pij, &term) in active_probs.iter().zip(active_terms.iter()) {
+                let d = term - mean_term;
+                centered_var.add(pij * d * d);
+            }
+            (centered_var.total().max(0.0) / (nf * denom_sq)).sqrt()
+        }
+    };
 
     let z_crit = norm_two_sided_isf(confidence.alpha()).unwrap_or(1.959_963_984_540_054);
     let ci =
         if se > 0.0 { ((kappa - z_crit * se).clamp_or_lo(-1.0, 1.0), (kappa + z_crit * se).clamp_or_lo(-1.0, 1.0)) } else { (f64::NAN, f64::NAN) };
 
-    // SE under null kappa = 0 for H0: kappa = 0 test.
-    let mut var0 = 0.0_f64;
+    // SE under null kappa = 0 for H0: kappa = 0 test (two-pass centered variance).
+    let mut null_mean_acc = NeumaierSum::new();
+    let mut null_cells = Vec::with_capacity(k * k);
     for i in 0..k {
         for j in 0..k {
+            let p_ij0 = row_p[i] * col_p[j];
+            if p_ij0 <= 0.0 {
+                continue;
+            }
             let term = weight(i, j) - (w_i_bar[i] + w_j_bar[j]);
-            var0 += row_p[i] * col_p[j] * term * term;
+            null_cells.push((p_ij0, term));
+            null_mean_acc.add(p_ij0 * term);
         }
     }
-    let se0 = ((var0 - pe * pe).max(0.0) / (nf * denom_sq)).sqrt();
+    let null_mean = null_mean_acc.total();
+    let mut var0_acc = NeumaierSum::new();
+    for &(p_ij0, term) in &null_cells {
+        let d = term - null_mean;
+        var0_acc.add(p_ij0 * d * d);
+    }
+    let se0 = (var0_acc.total().max(0.0) / (nf * denom_sq)).sqrt();
     let z_stat = if se0 > 0.0 { kappa / se0 } else { 0.0 };
     let p_val = (2.0 * norm_sf(z_stat.abs())).clamp_or_lo(0.0, 1.0);
 
@@ -163,21 +201,30 @@ pub fn fleiss_kappa(rater_counts: &[Vec<u64>], confidence: ConfidenceLevel) -> R
     }
     let kappa = (p_bar - pe) / (1.0 - pe);
 
-    // Non-null subject-level asymptotic SE (Fleiss, Levin & Paik 2003, ch. 18; Gwet 2008) for displayed SE & CI.
-    let v_bar = p_bar - 2.0 * pe * (1.0 - kappa);
-    let mut ss_v = NeumaierSum::new();
+    // Non-null subject-level asymptotic SE (Fleiss, Levin & Paik 2003, ch. 18; Gwet 2008) for
+    // displayed SE & CI, using centered two-pass variance + rounding-constant guard so identical
+    // subject profiles (e.g. [[1, 4, 1]; 3]) yield exact SE = 0.0.
+    let mut v_vals = Vec::with_capacity(n);
     for (row, &p_i) in rater_counts.iter().zip(p_i_vals.iter()) {
         let mut p_bar_i = 0.0_f64;
         for (&c, &pj) in row.iter().zip(p_j.iter()) {
             p_bar_i += pj * ((c as f64) / mf);
         }
-        let v_i = p_i - 2.0 * (1.0 - kappa) * p_bar_i;
-        let dv = v_i - v_bar;
-        ss_v.add(dv * dv);
+        v_vals.push(p_i - 2.0 * (1.0 - kappa) * p_bar_i);
     }
     let one_minus_pe_sq = (1.0 - pe).powi(2);
-    let var_non_null = ss_v.total() / (nf * (nf - 1.0) * one_minus_pe_sq);
-    let se = var_non_null.max(0.0).sqrt();
+    let se = if varies_only_by_rounding(&v_vals) {
+        0.0
+    } else {
+        let v_bar = SummaryMoments::from_slice(&v_vals)?.mean;
+        let mut ss_v = NeumaierSum::new();
+        for &v_i in &v_vals {
+            let dv = v_i - v_bar;
+            ss_v.add(dv * dv);
+        }
+        let var_non_null = ss_v.total() / (nf * (nf - 1.0) * one_minus_pe_sq);
+        var_non_null.max(0.0).sqrt()
+    };
     let z_crit = norm_two_sided_isf(confidence.alpha()).unwrap_or(1.959_963_984_540_054);
     let ci =
         if se > 0.0 { ((kappa - z_crit * se).clamp_or_lo(-1.0, 1.0), (kappa + z_crit * se).clamp_or_lo(-1.0, 1.0)) } else { (f64::NAN, f64::NAN) };

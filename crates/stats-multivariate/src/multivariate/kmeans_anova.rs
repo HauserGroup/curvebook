@@ -111,16 +111,29 @@ pub fn kmeans_feature_anova(
                 let (scale, inv_scale) = pow2_scale_for_max(max_dev);
                 let mut c_sums = vec![0.0_f64; k];
                 let mut c_counts = vec![0_usize; k];
+                let mut cluster_vals: Vec<Vec<f64>> = vec![Vec::new(); k];
                 for (&v, &c) in col.iter().zip(assignments.iter()) {
                     c_sums[c] += (v - grand_mean) * inv_scale;
                     c_counts[c] += 1;
+                    cluster_vals[c].push(v);
                 }
                 let c_means: Vec<f64> = c_sums.iter().zip(c_counts.iter()).map(|(&s, &cnt)| if cnt > 0 { s / (cnt as f64) } else { 0.0 }).collect();
                 let b_raw: f64 = c_means.iter().zip(c_counts.iter()).map(|(&m, &cnt)| (cnt as f64) * m * m).sum();
-                let w_raw: f64 = col.iter().zip(assignments.iter()).map(|(&v, &c)| ((v - grand_mean) * inv_scale - c_means[c]).powi(2)).sum();
+                let mut w_raw = 0.0_f64;
+                for vals in &cluster_vals {
+                    if vals.len() <= 1 || varies_only_by_rounding(vals) {
+                        continue;
+                    }
+                    let c_mean = SummaryMoments::from_slice(vals)?.mean;
+                    for &v in vals {
+                        let d = (v - c_mean) * inv_scale;
+                        w_raw += d * d;
+                    }
+                }
                 let max_u = max_dev * inv_scale;
                 let ss_tol_u = (n as f64) * (16.0 * f64::EPSILON * max_u).powi(2);
-                let (b_u, w_u) = if b_raw <= ss_tol_u && w_raw <= ss_tol_u { (0.0, 0.0) } else { (b_raw, w_raw) };
+                let b_u = if b_raw <= ss_tol_u { 0.0 } else { b_raw };
+                let w_u = if w_raw <= ss_tol_u { 0.0 } else { w_raw };
                 let (ms_b_u, ms_w_u) = (b_u / df_b, w_u / df_w);
                 let (f_val, p_val, r2) = if ms_w_u > 0.0 {
                     let f = ms_b_u / ms_w_u;

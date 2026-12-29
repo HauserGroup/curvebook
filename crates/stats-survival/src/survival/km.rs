@@ -24,6 +24,7 @@ use curvebook_math::{ConfidenceLevel, SafeClamp, normalize_zero};
 use super::{
     HazardRatioResult, KaplanMeierCohortResult, KaplanMeierStep, RmstAnalysisResult, RmstComparisonResult, RmstGroupResult, SurvivalComparisonResult,
 };
+use curvebook_stats_core::common::values_equal_within_rounding;
 use curvebook_stats_core::error::StatsError;
 
 // ============================================================================
@@ -70,6 +71,12 @@ pub fn kaplan_meier_curve(
         })
         .collect();
     sorted.sort_by(|a, b| a.time.total_cmp(&b.time));
+    if sorted.len() >= 2 && values_equal_within_rounding(sorted[0].time, sorted[sorted.len() - 1].time) {
+        let t0 = sorted[0].time;
+        for o in &mut sorted {
+            o.time = t0;
+        }
+    }
 
     let z_crit = norm_two_sided_isf(confidence.alpha())?;
     let n_total = sorted.len();
@@ -721,12 +728,17 @@ pub(super) fn sweep_sorted_cohorts(
 ) -> Result<CombinedSurvivalSweep, StatsError> {
     let k = cohorts.len();
     let mut at_risk = vec![0_usize; k];
+    let mut min_t = f64::INFINITY;
+    let mut max_t = f64::NEG_INFINITY;
     for (g, obs) in cohorts.iter().enumerate() {
         if obs.is_empty() {
             return Err(StatsError::EmptyInput);
         }
         at_risk[g] = obs.len();
+        min_t = min_t.min(obs[0].0);
+        max_t = max_t.max(obs[obs.len() - 1].0);
     }
+    let all_times_rounding_tied = min_t.is_finite() && max_t.is_finite() && values_equal_within_rounding(min_t, max_t);
 
     let mut lr_u = if want_log_rank { vec![0.0_f64; k] } else { Vec::new() };
     let mut lr_obs = if want_log_rank { vec![0.0_f64; k] } else { Vec::new() };
@@ -763,7 +775,7 @@ pub(super) fn sweep_sorted_cohorts(
         for g in 0..k {
             let slice = cohorts[g];
             let mut idx = cursors[g];
-            while idx < slice.len() && slice[idx].0 == t {
+            while idx < slice.len() && (all_times_rounding_tied || slice[idx].0 == t) {
                 match slice[idx].1 {
                     SurvivalStatus::Event => d_g[g] += 1,
                     SurvivalStatus::Censored => c_g[g] += 1,

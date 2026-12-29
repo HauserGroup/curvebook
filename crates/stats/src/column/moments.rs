@@ -633,6 +633,9 @@ pub(crate) fn anderson_darling_sorted(sorted: &[f64], alpha: f64) -> Result<Norm
     if n < 8 {
         return Err(StatsError::InsufficientSampleSize { context: "Anderson-Darling", required: 8, actual: n });
     }
+    if curvebook_math::varies_only_by_rounding(sorted) {
+        return Err(StatsError::ZeroVariance { context: "Anderson-Darling" });
+    }
     let res = curvebook_math::normality::anderson_darling_sorted(sorted).map_err(|err| match err {
         MathError::DomainError { name: "sd", .. } => StatsError::ZeroVariance { context: "Anderson-Darling" },
         other => StatsError::Math(other),
@@ -662,6 +665,9 @@ pub(crate) fn lilliefors_ks_sorted(sorted: &[f64], alpha: f64) -> Result<Normali
     if n < 5 {
         return Err(StatsError::InsufficientSampleSize { context: "Kolmogorov-Smirnov (Lilliefors)", required: 5, actual: n });
     }
+    if curvebook_math::varies_only_by_rounding(sorted) {
+        return Err(StatsError::ZeroVariance { context: "Kolmogorov-Smirnov (Lilliefors)" });
+    }
     let moments = SummaryMoments::from_slice(sorted)?;
     if moments.sample_sd()? == 0.0 {
         return Err(StatsError::ZeroVariance { context: "Kolmogorov-Smirnov (Lilliefors)" });
@@ -674,7 +680,7 @@ pub(crate) fn lilliefors_ks_sorted(sorted: &[f64], alpha: f64) -> Result<Normali
 
 fn safe_log_mle_variance(values: &[f64]) -> Option<f64> {
     let n = values.len();
-    if n == 0 {
+    if n == 0 || curvebook_math::varies_only_by_rounding(values) {
         return None;
     }
     let max_abs = values.iter().fold(0.0_f64, |acc, &v| acc.max(v.abs()));
@@ -708,7 +714,7 @@ pub(crate) fn normality_battery_with_sorted(values: &[f64], sorted: &[f64], alph
     let anderson_darling_res = anderson_darling_sorted(sorted, alpha).ok();
     let ks_res = lilliefors_ks_sorted(sorted, alpha).ok();
 
-    let (ln_dp, ln_sw, ln_ad, ln_ks, ll_pair) = if n_impossible_nonpositive == 0 && n >= 3 {
+    let (ln_dp, ln_sw, ln_ad, ln_ks, ll_pair) = if n_impossible_nonpositive == 0 && n >= 3 && !curvebook_math::varies_only_by_rounding(values) {
         let logs: Vec<f64> = values.iter().map(|v| v.ln()).collect();
         // `ln` is strictly monotone increasing on `(0, +inf)`, so `ln(x_(i))` is already sorted.
         let sorted_logs: Vec<f64> = sorted.iter().map(|v| v.ln()).collect();
@@ -847,5 +853,23 @@ mod tests {
         assert_eq!(compute_skewness_kurtosis(&[1.0, 2.0], 1.5, Some(std::f64::consts::FRAC_1_SQRT_2)), (None, None));
         assert_eq!(compute_skewness_kurtosis(&[1.0, 2.0, 3.0, 4.0], 2.5, None), (None, None));
         assert_eq!(compute_skewness_kurtosis(&[2.0, 2.0, 2.0, 2.0], 2.0, Some(0.0)), (None, None));
+    }
+
+    #[test]
+    fn normality_battery_rejects_one_ulp_rounding_dust() {
+        for base in [0.3_f64, 1.0_f64] {
+            let mut ulp = vec![base; 9];
+            ulp.push(if base == 0.3 { 0.1_f64 + 0.2_f64 } else { 1.0_f64 + 2.0 * f64::EPSILON });
+            let bat = super::normality_battery(&ulp, 0.05).expect("normality battery");
+            assert!(bat.shapiro_wilk.is_none(), "base={base}: {:?}", bat.shapiro_wilk);
+            assert!(bat.dagostino_pearson.is_none(), "base={base}: {:?}", bat.dagostino_pearson);
+            assert!(bat.anderson_darling.is_none(), "base={base}: {:?}", bat.anderson_darling);
+            assert!(bat.kolmogorov_smirnov.is_none(), "base={base}: {:?}", bat.kolmogorov_smirnov);
+            assert!(bat.lognormal_shapiro_wilk.is_none());
+            assert!(bat.lognormal_dagostino_pearson.is_none());
+            assert!(bat.lognormal_anderson_darling.is_none());
+            assert!(bat.lognormal_kolmogorov_smirnov.is_none());
+            assert!(bat.ll_normal.is_none() && bat.ll_lognormal.is_none());
+        }
     }
 }

@@ -132,6 +132,7 @@ pub(crate) struct RmBalancedPostHocModel {
     pub(crate) err_b_df: f64,
     pub(crate) err_ab_ms: f64,
     pub(crate) err_ab_df: f64,
+    pub(crate) err_exp: i32,
     pub(crate) cell_samples: Vec<Vec<Vec<f64>>>,
 }
 
@@ -410,12 +411,13 @@ pub(crate) fn fit_rm_two_way_anova_with_posthoc(
         row_means,
         col_means,
         cell_means,
-        err_a_ms: unscale_ss(err_a_ss / err_a_df.max(1.0)),
+        err_a_ms: err_a_ss / err_a_df.max(1.0),
         err_a_df,
-        err_b_ms: unscale_ss(err_b_ss / err_b_df.max(1.0)),
+        err_b_ms: err_b_ss / err_b_df.max(1.0),
         err_b_df,
-        err_ab_ms: ms_resid,
+        err_ab_ms: err_ab_ss / df_resid.max(1.0),
         err_ab_df,
+        err_exp: exp,
         cell_samples,
     };
     Ok((rm_res, post_hoc))
@@ -547,11 +549,12 @@ fn build_split_plot_posthoc(
     groups: &[Vec<Vec<f64>>],
     stats: &SplitPlotStats,
     rm_design: RepeatedMeasuresDesign,
-    ms_subj: f64,
-    df_subj: f64,
-    ms_err_w: f64,
-    df_err_w: f64,
+    err_subj: (f64, f64),
+    err_w: (f64, f64),
+    err_exp: i32,
 ) -> RmBalancedPostHocModel {
+    let (ms_subj, df_subj) = err_subj;
+    let (ms_err_w, df_err_w) = err_w;
     let g_count = stats.g_count;
     let w_count = stats.w_count;
     let s_count = stats.group_counts.first().copied().unwrap_or(0);
@@ -577,6 +580,7 @@ fn build_split_plot_posthoc(
             err_b_df: df_err_w,
             err_ab_ms: ms_err_w,
             err_ab_df: df_err_w,
+            err_exp,
             cell_samples,
         }
     } else {
@@ -603,6 +607,7 @@ fn build_split_plot_posthoc(
             err_b_df: df_subj,
             err_ab_ms: ms_err_w,
             err_ab_df: df_err_w,
+            err_exp,
             cell_samples,
         }
     }
@@ -765,8 +770,9 @@ pub(crate) fn fit_rm_two_way_split_plot_with_posthoc(
         terms.push(make_term(format!("{row_name} × {col_name}"), ss_inter, df_inter, err_w_ss, err_w_df, Some(&sph_w))?);
     }
 
-    let ms_subj = unscale_ss(ss_subj / df_subj.max(1.0));
-    let ms_err_w = unscale_ss(err_w_ss / err_w_df.max(1.0));
+    let ms_subj_s = ss_subj / df_subj.max(1.0);
+    let ms_err_w_s = err_w_ss / err_w_df.max(1.0);
+    let ms_err_w = unscale_ss(ms_err_w_s);
     let unbalanced = stats.group_counts.iter().any(|&n| n != stats.group_counts[0]);
     let anova = FactorialAnovaResult {
         terms,
@@ -781,7 +787,7 @@ pub(crate) fn fit_rm_two_way_split_plot_with_posthoc(
         ss_type,
     };
     let rm_res = RmTwoWayAnovaResult { anova, design: rm_design, sphericities, correction, term_error_dfs };
-    let post_hoc = build_split_plot_posthoc(groups, &stats, rm_design, ms_subj, df_subj, ms_err_w, err_w_df);
+    let post_hoc = build_split_plot_posthoc(groups, &stats, rm_design, (ms_subj_s, df_subj), (ms_err_w_s, err_w_df), exp);
     Ok((rm_res, post_hoc))
 }
 
@@ -958,8 +964,9 @@ pub(crate) struct RmThreeWayPostHocModel {
     pub(crate) rm_factors: [bool; 3],
     pub(crate) cell_means: Vec<Vec<Vec<f64>>>,
     /// Per within-subject subset bitmask `u` in `0..8` (bit `f` corresponds to factor `f` in `0..3`;
-    /// entries with `(u & wth_mask_3) == u` are populated): `(MS_u, df_u)`.
+    /// entries with `(u & wth_mask_3) == u` are populated): `(MS_u_scaled, df_u)` scaled by `2^(-2*err_exp)`.
     pub(crate) stratum_ms_df: [(f64, f64); 8],
+    pub(crate) err_exp: i32,
     pub(crate) subject_data: Vec<Vec<Vec<Vec<f64>>>>,
 }
 
@@ -1037,7 +1044,7 @@ pub(crate) fn fit_rm_three_way_anova_with_posthoc(
         }
         let wth_df: f64 = (1..=3).filter(|&b_i| (e_wth & (1 << b_i)) != 0).map(|b_i| (dims[b_i] - 1) as f64).product();
         let e_df = bet_prod * ((s_count - 1) as f64) * wth_df;
-        *slot = (unscale_ss(e_ss / e_df.max(1.0)), e_df.max(1.0));
+        *slot = (e_ss / e_df.max(1.0), e_df.max(1.0));
         stratum_ss_df[u_mask] = (unscale_ss(e_ss), e_df);
     }
 
@@ -1131,7 +1138,7 @@ pub(crate) fn fit_rm_three_way_anova_with_posthoc(
         ss_type: SumOfSquaresType::TypeIII,
     };
 
-    let post_hoc = RmThreeWayPostHocModel { dims, rm_factors, cell_means, stratum_ms_df, subject_data: subject_data.to_vec() };
+    let post_hoc = RmThreeWayPostHocModel { dims, rm_factors, cell_means, stratum_ms_df, err_exp: exp, subject_data: subject_data.to_vec() };
     Ok((RmThreeWayAnovaResult { anova, rm_factors, correction, term_error_dfs, term_error_ss, term_sphericities }, post_hoc))
 }
 

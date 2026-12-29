@@ -161,7 +161,8 @@ pub(super) fn sample_auto_domain_min(
                 && raw_min < raw_max
                 && lo_margin.is_none();
             let (step, padded_base) = if raw_span.is_finite() {
-                let span = raw_span.max(base.abs() * 0.1);
+                let max_mag = raw_max.abs().max(base.abs());
+                let span = if raw_span <= 16.0 * f64::EPSILON * max_mag { base.abs() * 0.1 } else { raw_span };
                 let safe_span = if span.is_finite() && span > MIN_FINITE_AXIS_SPAN { span } else { 1.0 };
                 let adj = if eff_margin > 0.0 {
                     let b = base - eff_margin * safe_span;
@@ -230,7 +231,8 @@ pub(super) fn sample_auto_domain_max(valid: &[f64], scale: AxisScale, top_headro
                 hi_margin.unwrap_or_else(|| DEFAULT_AUTORANGE_HEADROOM.base_linear_headroom_frac + sanitize_top_headroom_frac(top_headroom_frac));
             let clamp_neg_to_zero = DEFAULT_AUTORANGE_HEADROOM.clamp_negative_max_at_zero && raw_max < 0.0 && raw_min < raw_max;
             let (step, padded) = if raw_span.is_finite() {
-                let span = raw_span.max(raw_max.abs() * 0.1);
+                let max_mag = raw_max.abs().max(raw_min.abs());
+                let span = if raw_span <= 16.0 * f64::EPSILON * max_mag { raw_max.abs() * 0.1 } else { raw_span };
                 let safe_span = if span.is_finite() && span > MIN_FINITE_AXIS_SPAN { span } else { 1.0 };
                 let p = raw_max + safe_span * headroom;
                 let clamped = if clamp_neg_to_zero && p > 0.0 { 0.0 } else { p };
@@ -483,6 +485,21 @@ mod tests {
         assert_eq!(prev_nice_linear_step(50.0), 20.0);
         assert_eq!(prev_nice_linear_step(20.0), 10.0);
         assert_eq!(prev_nice_linear_step(10.0), 5.0);
+    }
+
+    #[test]
+    fn offset_linear_data_does_not_inflate_span_by_ten_percent_of_offset() {
+        // F49: 1e12 + {0, 1, 2} has genuine span 2.0 and must not be inflated to ~1e11.
+        let vals = [1e12, 1e12 + 1.0, 1e12 + 2.0];
+        let dmin = sample_auto_domain_min(&vals, AxisScale::Linear, false, None, false);
+        let dmax = super::sample_auto_domain_max(&vals, AxisScale::Linear, 0.0, None);
+        assert!(dmin <= 1e12 && dmax >= 1e12 + 2.0, "got [{dmin}, {dmax}]");
+        assert!(dmax - dmin <= 10.0, "offset span over-inflated: [{dmin}, {dmax}] (span={})", dmax - dmin);
+
+        // Truly constant and 1-ULP-constant data still expand to a non-degenerate span.
+        let cmin = sample_auto_domain_min(&[0.3, 0.1 + 0.2], AxisScale::Linear, false, None, false);
+        let cmax = super::sample_auto_domain_max(&[0.3, 0.1 + 0.2], AxisScale::Linear, 0.0, None);
+        assert!(cmax > cmin && cmin < 0.3 && cmax > 0.3, "constant expansion failed: [{cmin}, {cmax}]");
     }
 
     proptest! {

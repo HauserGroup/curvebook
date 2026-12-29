@@ -803,7 +803,11 @@ pub fn bootstrap_two_group_paired_with_distributions_cancellable(
     if group_a.len() != group_b.len() {
         return Err(StatsError::DimensionMismatch { expected: group_a.len(), actual: group_b.len() }.into());
     }
-    let diffs: Vec<f64> = group_a.iter().zip(group_b.iter()).map(|(&x, &y)| x - y).collect();
+    let mut diffs: Vec<f64> = group_a.iter().zip(group_b.iter()).map(|(&x, &y)| x - y).collect();
+    if diffs.len() >= 2 && crate::common::paired_diffs_vary_only_by_rounding(group_a, group_b, &diffs) {
+        let rep = diffs[0];
+        diffs.fill(rep);
+    }
     let mean_difference =
         dist_result_cancellable(paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::MeanDifference, true, cancelled))?;
     let median_difference =
@@ -849,7 +853,11 @@ pub fn bootstrap_two_group_paired(
     if group_a.len() != group_b.len() {
         return Err(StatsError::DimensionMismatch { expected: group_a.len(), actual: group_b.len() });
     }
-    let diffs: Vec<f64> = group_a.iter().zip(group_b.iter()).map(|(&x, &y)| x - y).collect();
+    let mut diffs: Vec<f64> = group_a.iter().zip(group_b.iter()).map(|(&x, &y)| x - y).collect();
+    if diffs.len() >= 2 && crate::common::paired_diffs_vary_only_by_rounding(group_a, group_b, &diffs) {
+        let rep = diffs[0];
+        diffs.fill(rep);
+    }
     let mean_difference =
         unwrap_non_cancelled_ci(paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::MeanDifference, false, None));
     let median_difference =

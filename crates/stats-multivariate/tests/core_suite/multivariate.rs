@@ -1067,4 +1067,39 @@ fn correlation_ulp_constant_all_excluded_and_pca_pcr_extreme_scales() {
     .expect("1e160 PCA sheet");
     let eig_tab = rs_hi.tabs.iter().find(|t| t.id == "pca-eigenvalues").expect("pca-eigenvalues");
     assert!(matches!(&eig_tab.rows[0][0], ResultCell::Text(s) if s == "Exceeds f64 range"));
+
+    // 5. PCR separated-scale back-transformed SE preserves non-zero SE & scale-invariant t/P at X~1e165 and Y~1e-165.
+    let y_pcr = [3.1, 5.4, 6.8, 9.2, 11.1, 13.4, 14.9, 17.3, 19.2, 21.0];
+    let p1 = [1.0, 2.2, 2.9, 4.1, 5.0, 6.2, 7.1, 7.8, 9.1, 10.2];
+    let p2 = [2.1, 1.8, 3.5, 3.0, 5.4, 4.7, 7.5, 6.6, 9.4, 8.5];
+    let run_pcr = |id: &str, xs: f64, ys: f64| {
+        let s1: Vec<f64> = p1.iter().map(|&v| v * xs).collect();
+        let s2: Vec<f64> = p2.iter().map(|&v| v * xs).collect();
+        let sy: Vec<f64> = y_pcr.iter().map(|&v| v * ys).collect();
+        let mv = mv_num_sheet(id, &[("X1", &s1), ("X2", &s2), ("Y", &sy)]);
+        run_kind(
+            &mv,
+            AnalysisKind::Multivariate(MultivariateSpec::Pca {
+                standardize: true,
+                parallel_analysis_seed: None,
+                pcr_outcome_column: Some(2),
+                retention_rule: PcaRetentionRule::default(),
+                emit_extra_matrices: false,
+            }),
+        )
+        .unwrap()
+    };
+    let pcr_base = run_pcr("pcr-base", 1.0, 1.0);
+    let base_pred = pcr_base.tabs.iter().find(|t| t.id == "pcr-predictors").unwrap();
+    let base_se1 = base_pred.rows[1][1].as_f64().unwrap();
+    let base_t1 = base_pred.rows[1][2].as_f64().unwrap();
+    for (tag, xs, ys) in [("x1e165", 1e165_f64, 1.0_f64), ("y1e-165", 1.0_f64, 1e-165_f64)] {
+        let rs = run_pcr(tag, xs, ys);
+        let pred = rs.tabs.iter().find(|t| t.id == "pcr-predictors").unwrap();
+        let se1 = pred.rows[1][1].as_f64().expect("PCR predictor SE must be finite");
+        let t1 = pred.rows[1][2].as_f64().expect("PCR predictor t must be finite");
+        assert!(se1 > 0.0, "{tag}: PCR back-transformed SE underflowed to 0");
+        assert_approx_eq(t1, base_t1, 1e-8, 1e-8, &format!("{tag} PCR predictor t"));
+        assert_approx_eq(se1 * (xs / ys), base_se1, 1e-8, 1e-8, &format!("{tag} PCR predictor scaled SE"));
+    }
 }

@@ -5,7 +5,7 @@ use curvebook_doc::{
     AnalysisKind, CorrelationMethod, GraphSheet, MultivariateSpec, ProjectDocument, ResultCell, ResultSheet, ResultTab, ResultTabKind,
     TableArchetype, VariableRole,
 };
-use curvebook_math::SafeClamp;
+use curvebook_math::{SafeClamp, varies_only_by_rounding};
 use curvebook_palette::{ColorRamp, ColormapId};
 use curvebook_stats::multivariate::correlation_matrix;
 
@@ -242,6 +242,18 @@ fn corr_matrix_from_columns(labels: &[String], opt_cols: &[Vec<Option<f64>>]) ->
     Some(ParamCorrMatrix { row_labels: corr.labels.clone(), col_labels: corr.labels, values, colorbar_title: "r" })
 }
 
+fn single_column_corr_matrix(label: &str, vals: &[f64]) -> Option<ParamCorrMatrix> {
+    if vals.len() < 2 || varies_only_by_rounding(vals) {
+        return None;
+    }
+    Some(ParamCorrMatrix {
+        row_labels: vec![label.to_owned()],
+        col_labels: vec![label.to_owned()],
+        values: vec![vec![Some(1.0)]],
+        colorbar_title: "r",
+    })
+}
+
 fn extract_param_corr_matrix(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> Option<ParamCorrMatrix> {
     if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, is_param_corr_result)
         && let Some(tab) = find_param_corr_tab(res)
@@ -293,14 +305,12 @@ fn extract_param_corr_matrix(graph: &GraphSheet, doc: &ProjectDocument, warnings
                 }
             }
             if let [(ci, only_lbl)] = num_cols.as_slice() {
-                let lbl = only_lbl.clone();
-                let has_finite = mv.variables.get(*ci).is_some_and(|v| v.cells.iter().any(|c| c.active_number().is_some_and(f64::is_finite)));
-                return has_finite.then(|| ParamCorrMatrix {
-                    row_labels: vec![lbl.clone()],
-                    col_labels: vec![lbl],
-                    values: vec![vec![Some(1.0)]],
-                    colorbar_title: "r",
-                });
+                let vals: Vec<f64> = mv
+                    .variables
+                    .get(*ci)
+                    .map(|v| v.cells.iter().filter_map(|c| c.active_number().filter(|x| x.is_finite())).collect())
+                    .unwrap_or_default();
+                return single_column_corr_matrix(only_lbl, &vals);
             }
             let labels: Vec<String> = num_cols.iter().map(|(_, t)| t.clone()).collect();
             let opt_cols: Vec<Vec<Option<f64>>> = num_cols
@@ -316,14 +326,9 @@ fn extract_param_corr_matrix(graph: &GraphSheet, doc: &ProjectDocument, warnings
                 return None;
             }
             if let [only_ds] = col.data_sets.as_slice() {
-                let lbl = only_ds.title.clone();
-                let has_finite = only_ds.cells.iter().any(|s| s.first().and_then(|c| c.active_number()).is_some_and(f64::is_finite));
-                return has_finite.then(|| ParamCorrMatrix {
-                    row_labels: vec![lbl.clone()],
-                    col_labels: vec![lbl],
-                    values: vec![vec![Some(1.0)]],
-                    colorbar_title: "r",
-                });
+                let vals: Vec<f64> =
+                    only_ds.cells.iter().filter_map(|s| s.first().and_then(|c| c.active_number()).filter(|v| v.is_finite())).collect();
+                return single_column_corr_matrix(&only_ds.title, &vals);
             }
             let labels: Vec<String> = col.data_sets.iter().map(|d| d.title.clone()).collect();
             let opt_cols: Vec<Vec<Option<f64>>> = col
@@ -334,5 +339,74 @@ fn extract_param_corr_matrix(graph: &GraphSheet, doc: &ProjectDocument, warnings
             corr_matrix_from_columns(&labels, &opt_cols)
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{
+        Cell, ColumnDesignHint, ColumnTable, DataSheet, DiagnosticPlotKind, GraphKind, GraphSheet, MultipleVariablesTable, ProjectDocument, SheetId,
+        TableArchetype,
+    };
+
+    use crate::{ScenePrimitive, compile_graph};
+
+    fn compile_corr_scene(ds: DataSheet) -> crate::ChartScene {
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds.clone()).expect("add ds");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-corr-test"), &ds).expect("gs");
+        gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::ParameterCorrelationHeatmap);
+        gs.spec.multivariate = None;
+        compile_graph(&gs, &doc).expect("compile")
+    }
+
+    #[test]
+    fn single_column_degenerate_data_emits_empty_warning_instead_of_r_one() {
+        for (tag, vals) in [("n1", &[5.0][..]), ("const", &[5.0, 5.0, 5.0, 5.0][..]), ("ulp_const", &[0.3, 0.1 + 0.2, 0.3, 0.3][..])] {
+            // Column table
+            let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, vals.len()).expect("col");
+            col.data_sets[0].title = "OnlyCol".into();
+            for (r, &v) in vals.iter().enumerate() {
+                col.data_sets[0].cells[r][0] = Cell::number(v);
+            }
+            let sc_col = compile_corr_scene(DataSheet::new(SheetId::new(format!("col-{tag}")), "Col", TableArchetype::Column(col)).expect("ds"));
+            assert!(
+                sc_col.warnings.iter().any(|w| w.code == "empty_correlation_heatmap"),
+                "Column {tag} must emit empty_correlation_heatmap, got {:?}",
+                sc_col.warnings
+            );
+            assert!(
+                !sc_col.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == "1.00")),
+                "Column {tag} must not fabricate r = 1.00"
+            );
+
+            // MultipleVariables table
+            let mut mv = MultipleVariablesTable::new(1, vals.len()).expect("mv");
+            mv.variables[0].title = "OnlyVar".into();
+            for (r, &v) in vals.iter().enumerate() {
+                mv.variables[0].cells[r] = Cell::number(v);
+            }
+            let sc_mv =
+                compile_corr_scene(DataSheet::new(SheetId::new(format!("mv-{tag}")), "MV", TableArchetype::MultipleVariables(mv)).expect("ds"));
+            assert!(
+                sc_mv.warnings.iter().any(|w| w.code == "empty_correlation_heatmap"),
+                "MV {tag} must emit empty_correlation_heatmap, got {:?}",
+                sc_mv.warnings
+            );
+            assert!(
+                !sc_mv.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == "1.00")),
+                "MV {tag} must not fabricate r = 1.00"
+            );
+        }
+
+        // Varying 1-column data still has well-defined self-correlation r = 1.00.
+        let mut col_ok = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3).expect("col");
+        col_ok.data_sets[0].title = "Varying".into();
+        for (r, v) in [1.0, 2.0, 3.0].into_iter().enumerate() {
+            col_ok.data_sets[0].cells[r][0] = Cell::number(v);
+        }
+        let sc_ok = compile_corr_scene(DataSheet::new(SheetId::new("col-var"), "ColVar", TableArchetype::Column(col_ok)).expect("ds"));
+        assert!(sc_ok.warnings.is_empty(), "varying 1-col warnings: {:?}", sc_ok.warnings);
+        assert!(sc_ok.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == "1.00")));
     }
 }

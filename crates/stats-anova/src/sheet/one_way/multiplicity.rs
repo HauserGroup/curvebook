@@ -1,16 +1,20 @@
-use curvebook_doc::{ChecklistItem, ChecklistStatus, MultiplicityMethod, MultiplicitySpec, PValueFormat, ResultSheet, ResultTabKind};
+use curvebook_doc::{ChecklistItem, ChecklistStatus, MultiplicityMethod, MultiplicitySpec, PValueFormat, ResultCell, ResultSheet, ResultTabKind};
 use curvebook_math::dist::{
     dunnett_two_sided_crit_loadings, dunnett_two_sided_p_loadings, f_sf, norm_two_sided_p, student_t_two_sided_isf, student_t_two_sided_p,
 };
 use curvebook_math::sum::{NeumaierSum, SummaryMoments, varies_only_by_rounding};
 use curvebook_math::{ConfidenceLevel, SafeClamp};
 
+use crate::effect_sizes::scale_pow2;
 use crate::posthoc::{
     ContrastEstimate, ContrastFamilyEval, NamedSliceContrast, compare_contrast_family, compare_independent_contrast_family, mark_pair_significance,
     push_pairwise_outputs_with_footnote, zero_se_pair,
 };
 use crate::results::OneWayAnovaResult;
-use curvebook_stats_core::common::{TabBuilder, checklist_item, num_cell, p_cell_at_alpha, push_scalar, rank_with_ties, welch_satterthwaite_terms};
+use curvebook_stats_core::common::{
+    TabBuilder, checklist_item, num_cell, p_cell_at_alpha, paired_diffs_vary_only_by_rounding, push_scalar, rank_with_ties,
+    values_equal_within_rounding, welch_satterthwaite_terms,
+};
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::multiplicity::{
     GroupComparisonInput, MultiplicityProcedure, PairwiseComparisonDetail, compare_groups_pairwise_with_confidence, try_adjust_p_values,
@@ -325,7 +329,8 @@ pub(super) fn append_welch_multiplicity(
 pub(super) fn append_rm_subject_linear_trend(
     out: &mut ResultSheet,
     blocks: &[Vec<f64>],
-    ss_total: f64,
+    ss_total_scaled: f64,
+    scale_exp: i32,
     p_fmt: PValueFormat,
     alpha: f64,
 ) -> Result<(), StatsError> {
@@ -339,32 +344,50 @@ pub(super) fn append_rm_subject_linear_trend(
     let center = 0.5 * (kf - 1.0);
     let weights: Vec<f64> = (0..k).map(|j| (j as f64) - center).collect();
     let sum_c2: f64 = weights.iter().map(|&c| c * c).sum();
-    let slopes: Vec<f64> = blocks.iter().map(|row| row.iter().zip(weights.iter()).map(|(&y, &c)| y * c).sum::<f64>() / sum_c2).collect();
+    let slopes: Vec<f64> = blocks
+        .iter()
+        .map(|row| {
+            let row_mean = row.iter().copied().sum::<f64>() / kf;
+            row.iter().zip(weights.iter()).map(|(&y, &c)| (y - row_mean) * c).sum::<f64>() / sum_c2
+        })
+        .collect();
     let moments = SummaryMoments::from_slice(&slopes)?;
     let df = (n - 1) as f64;
-    let se = moments.sample_sd().unwrap_or(0.0) / nf.sqrt();
-    let (f_stat, p_val) = if se > 0.0 {
-        let f = (moments.mean / se).powi(2);
-        (f, f_sf(f, 1.0, df)?)
-    } else if moments.mean != 0.0 {
-        (f64::INFINITY, 0.0)
+    let data_max_abs = blocks.iter().flatten().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    let slope_span = slopes.iter().copied().fold(f64::NEG_INFINITY, f64::max) - slopes.iter().copied().fold(f64::INFINITY, f64::min);
+    let zero_slope_var = varies_only_by_rounding(&slopes) || slope_span <= 64.0 * f64::EPSILON * data_max_abs;
+    let se = if zero_slope_var { 0.0 } else { moments.sample_sd().unwrap_or(0.0) / nf.sqrt() };
+    let mean_slope = if moments.mean.abs() <= 64.0 * f64::EPSILON * data_max_abs && zero_slope_var { 0.0 } else { moments.mean };
+    let mean_slope_s = scale_pow2(mean_slope, -scale_exp);
+    let ss_trend_s = nf * mean_slope_s * mean_slope_s * sum_c2;
+    let r_squared = if ss_total_scaled > 0.0 { (ss_trend_s / ss_total_scaled).clamp_or_lo(0.0, 1.0) } else { f64::NAN };
+    let (f_cell, p_cell, extra_note) = if se > 0.0 {
+        let f = (mean_slope / se).powi(2);
+        let p = f_sf(f, 1.0, df)?;
+        push_scalar(out, "Linear trend F", None, f);
+        push_scalar(out, "Linear trend P", None, p);
+        (num_cell(f), p_cell_at_alpha(p, p_fmt, alpha), None)
+    } else if mean_slope == 0.0 {
+        push_scalar(out, "Linear trend F", None, 0.0);
+        push_scalar(out, "Linear trend P", None, 1.0);
+        (num_cell(0.0), p_cell_at_alpha(1.0, p_fmt, alpha), None)
     } else {
-        (0.0, 1.0)
+        (
+            ResultCell::Empty,
+            ResultCell::Empty,
+            Some(
+                "Linear-trend F and P value are omitted because subject-level linear slopes have zero variance (SE = 0) while the mean slope is non-zero.",
+            ),
+        )
     };
-    let ss_trend = nf * moments.mean * moments.mean * sum_c2;
-    let r_squared = if ss_total > 0.0 { (ss_trend / ss_total).clamp_or_lo(0.0, 1.0) } else { f64::NAN };
-    push_scalar(out, "Linear trend F", None, f_stat);
-    push_scalar(out, "Linear trend P", None, p_val);
-    out.tabs.push(
-        TabBuilder::new("linear-trend", "Test for Linear Trend (Paired Contrast)", ResultTabKind::MultipleComparisons)
-            .headers(["Slope", "SE", "DFd", "R squared", "F", "P value"])
-            .row(
-                "Linear trend",
-                [num_cell(moments.mean), num_cell(se), num_cell(df), num_cell(r_squared), num_cell(f_stat), p_cell_at_alpha(p_val, p_fmt, alpha)],
-            )
-            .footnote("Subject-level linear-trend contrast without assuming sphericity (df = n - 1; Maxwell & Delaney, 2004, ch. 11).")
-            .build(),
-    );
+    let mut tab = TabBuilder::new("linear-trend", "Test for Linear Trend (Paired Contrast)", ResultTabKind::MultipleComparisons)
+        .headers(["Slope", "SE", "DFd", "R squared", "F", "P value"])
+        .row("Linear trend", [num_cell(mean_slope), num_cell(se), num_cell(df), num_cell(r_squared), f_cell, p_cell])
+        .footnote("Subject-level linear-trend contrast without assuming sphericity (df = n - 1; Maxwell & Delaney, 2004, ch. 11).");
+    if let Some(note) = extra_note {
+        tab.push_footnote(note);
+    }
+    out.tabs.push(tab.build());
     Ok(())
 }
 
@@ -421,14 +444,23 @@ pub(super) fn append_rm_non_sphericity_family_multiplicity(
         let m = treats.len();
         let mut diffs_by_treat: Vec<Vec<f64>> = Vec::with_capacity(m);
         let mut means_by_treat: Vec<f64> = Vec::with_capacity(m);
+        let mut zero_var_by_treat: Vec<bool> = Vec::with_capacity(m);
+        let ctrl_vals: Vec<f64> = blocks.iter().map(|row| row[ctrl_pos]).collect();
         for &tr in &treats {
-            let diffs: Vec<f64> = blocks.iter().map(|row| row[tr] - row[ctrl_pos]).collect();
+            let tr_vals: Vec<f64> = blocks.iter().map(|row| row[tr]).collect();
+            let diffs: Vec<f64> = tr_vals.iter().zip(&ctrl_vals).map(|(&a, &b)| a - b).collect();
             let mom = SummaryMoments::from_slice(&diffs)?;
-            means_by_treat.push(mom.mean);
+            let all_eq = tr_vals.iter().zip(&ctrl_vals).all(|(&a, &b)| values_equal_within_rounding(a, b));
+            let zero_var = paired_diffs_vary_only_by_rounding(&tr_vals, &ctrl_vals, &diffs);
+            means_by_treat.push(if all_eq { 0.0 } else { mom.mean });
+            zero_var_by_treat.push(zero_var);
             diffs_by_treat.push(diffs);
         }
         let mut max_abs = 0.0_f64;
         for a in 0..m {
+            if zero_var_by_treat[a] {
+                continue;
+            }
             let mean_a = means_by_treat[a];
             for &v in &diffs_by_treat[a] {
                 max_abs = max_abs.max((v - mean_a).abs());
@@ -438,7 +470,13 @@ pub(super) fn append_rm_non_sphericity_family_multiplicity(
         let mut cov_scaled = vec![vec![0.0_f64; m]; m];
         if max_abs > 0.0 && max_abs.is_finite() {
             for a in 0..m {
+                if zero_var_by_treat[a] {
+                    continue;
+                }
                 for b in a..m {
+                    if zero_var_by_treat[b] {
+                        continue;
+                    }
                     let mut acc = NeumaierSum::new();
                     for s in 0..n {
                         let da = (diffs_by_treat[a][s] - means_by_treat[a]) / max_abs;
@@ -455,7 +493,7 @@ pub(super) fn append_rm_non_sphericity_family_multiplicity(
         for (a, &tr) in treats.iter().enumerate() {
             let mut unit = vec![0.0_f64; m];
             unit[a] = 1.0;
-            let se = if max_abs > 0.0 && max_abs.is_finite() { max_abs * cov_scaled[a][a].max(0.0).sqrt() } else { 0.0 };
+            let se = if !zero_var_by_treat[a] && max_abs > 0.0 && max_abs.is_finite() { max_abs * cov_scaled[a][a].max(0.0).sqrt() } else { 0.0 };
             out_pairs.push((
                 tr,
                 ctrl_pos,
@@ -467,16 +505,20 @@ pub(super) fn append_rm_non_sphericity_family_multiplicity(
         let pair_indices = resolve_family_pair_positions(inputs, &family)?;
         let mut out_pairs = Vec::with_capacity(pair_indices.len());
         for (i, j) in pair_indices {
-            let diffs: Vec<f64> = blocks.iter().map(|row| row[i] - row[j]).collect();
+            let col_i: Vec<f64> = blocks.iter().map(|row| row[i]).collect();
+            let col_j: Vec<f64> = blocks.iter().map(|row| row[j]).collect();
+            let diffs: Vec<f64> = col_i.iter().zip(&col_j).map(|(&a, &b)| a - b).collect();
             let moments = SummaryMoments::from_slice(&diffs)?;
-            let se = moments.sem().unwrap_or(0.0);
-            out_pairs.push((i, j, ContrastEstimate { diff: moments.mean, se, df, ctrl_var_pair: None, cov_vectors: None }));
+            let all_eq = col_i.iter().zip(&col_j).all(|(&a, &b)| values_equal_within_rounding(a, b));
+            let diff = if all_eq { 0.0 } else { moments.mean };
+            let se = if paired_diffs_vary_only_by_rounding(&col_i, &col_j, &diffs) { 0.0 } else { moments.sem().unwrap_or(0.0) };
+            out_pairs.push((i, j, ContrastEstimate { diff, se, df, ctrl_var_pair: None, cov_vectors: None }));
         }
         out_pairs
     };
     let numbered_levels: Vec<(usize, String)> = inputs.iter().map(|g| (g.index, g.label.clone())).collect();
     let level_means: Vec<Option<f64>> = inputs.iter().map(|g| Some(g.mean)).collect();
-    let (details, fam_note) = compare_contrast_family(ContrastFamilyEval {
+    let (mut details, fam_note) = compare_contrast_family(ContrastFamilyEval {
         levels: &numbered_levels,
         level_means: &level_means,
         mult_spec: &mapped_mult,
@@ -484,9 +526,35 @@ pub(super) fn append_rm_non_sphericity_family_multiplicity(
         n_slices: 1,
         pairs,
     })?;
-    let base_note = String::from(
+    let mut omitted_zero_se = Vec::new();
+    details.retain(|d| {
+        if (d.se_diff <= 0.0 || !d.se_diff.is_finite()) && d.mean_diff != 0.0 {
+            omitted_zero_se.push(format!("{} vs {}", d.label_a, d.label_b));
+            false
+        } else {
+            true
+        }
+    });
+    if details.is_empty() && !omitted_zero_se.is_empty() {
+        let note = format!(
+            "Paired-difference post-hoc contrasts were omitted because contrast standard error is zero (SE = 0) while condition means differ ({}).",
+            omitted_zero_se.join(", ")
+        );
+        if let Some(tab) = out.tabs.iter_mut().find(|t| t.id == "rm-one-way-anova") {
+            tab.footnotes.push(note.clone());
+        }
+        out.checklist.push(checklist_item("Post-hoc multiple comparisons", ChecklistStatus::Warn, Some(String::from("Omitted (SE = 0)")), note));
+        return Ok(());
+    }
+    let mut base_note = String::from(
         "Paired-difference contrasts across matched subjects using individual contrast standard errors without assuming sphericity (df = n - 1; Maxwell & Delaney, 2004, ch. 11).",
     );
+    if !omitted_zero_se.is_empty() {
+        base_note.push_str(&format!(
+            " Omitted contrast(s) with zero paired-difference variance (SE = 0) and non-zero mean difference: {}.",
+            omitted_zero_se.join(", ")
+        ));
+    }
     let note = match fam_note {
         Some(extra) => format!("{base_note} {extra}"),
         None => base_note,
@@ -537,19 +605,39 @@ pub(super) fn append_rm_paired_contrast_multiplicity(
         }
     };
     let mut entries = Vec::with_capacity(pair_indices.len());
+    let mut omitted_zero_se = Vec::new();
     for (i, j) in pair_indices {
-        let diffs: Vec<f64> = blocks.iter().map(|row| row[i] - row[j]).collect();
+        let col_i: Vec<f64> = blocks.iter().map(|row| row[i]).collect();
+        let col_j: Vec<f64> = blocks.iter().map(|row| row[j]).collect();
+        let diffs: Vec<f64> = col_i.iter().zip(&col_j).map(|(&a, &b)| a - b).collect();
         let moments = SummaryMoments::from_slice(&diffs)?;
-        let se = moments.sample_sd().unwrap_or(0.0) / n.sqrt();
+        let all_eq = col_i.iter().zip(&col_j).all(|(&a, &b)| values_equal_within_rounding(a, b));
+        let diff = if all_eq { 0.0 } else { moments.mean };
+        let se = if paired_diffs_vary_only_by_rounding(&col_i, &col_j, &diffs) { 0.0 } else { moments.sample_sd().unwrap_or(0.0) / n.sqrt() };
+        if se == 0.0 && diff != 0.0 {
+            omitted_zero_se.push(format!("{} vs {}", inputs[i].label, inputs[j].label));
+            continue;
+        }
         entries.push(NamedSliceContrast {
             id_a: inputs[i].index,
             id_b: inputs[j].index,
             label_a: inputs[i].label.as_str(),
             label_b: inputs[j].label.as_str(),
-            diff: moments.mean,
+            diff,
             se,
             df,
         });
+    }
+    if entries.is_empty() && !omitted_zero_se.is_empty() {
+        let note = format!(
+            "Paired-difference t contrasts were omitted because contrast standard error is zero (SE = 0) while condition means differ ({}).",
+            omitted_zero_se.join(", ")
+        );
+        if let Some(tab) = out.tabs.iter_mut().find(|t| t.id == "rm-one-way-anova") {
+            tab.footnotes.push(note.clone());
+        }
+        out.checklist.push(checklist_item("Post-hoc multiple comparisons", ChecklistStatus::Warn, Some(String::from("Omitted (SE = 0)")), note));
+        return Ok(());
     }
     let sig_alpha = mult.effective_significance_alpha(confidence.alpha());
     let details = compare_independent_contrast_family(
@@ -559,6 +647,13 @@ pub(super) fn append_rm_paired_contrast_multiplicity(
         confidence.alpha(),
         mult.report_confidence_intervals,
     )?;
+    let mut note = String::from("Paired-difference t tests across matched subjects without assuming sphericity (df = n - 1).");
+    if !omitted_zero_se.is_empty() {
+        note.push_str(&format!(
+            " Omitted contrast(s) with zero paired-difference variance (SE = 0) and non-zero mean difference: {}.",
+            omitted_zero_se.join(", ")
+        ));
+    }
     push_pairwise_outputs_with_footnote(
         out,
         &details,
@@ -566,7 +661,7 @@ pub(super) fn append_rm_paired_contrast_multiplicity(
         "Multiple Comparisons (Paired Contrasts)",
         p_fmt,
         confidence,
-        Some(String::from("Paired-difference t tests across matched subjects without assuming sphericity (df = n - 1).")),
+        Some(note),
     );
     Ok(())
 }

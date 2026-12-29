@@ -11,7 +11,8 @@ use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 use curvebook_math::{ConfidenceLevel, SafeClamp};
 
 use super::MultipleLinearResult;
-use crate::glm_ext::{LinearTermsContext, LinearTermsData, build_linear_terms, compute_glm_sandwich_cov};
+use super::irls_linalg::{compute_glm_sandwich_cov_scaled, pow2_scale_exp, scale_pow2};
+use crate::glm_ext::{LinearTermsContext, LinearTermsData, build_linear_terms};
 use curvebook_stats_core::common::validate_finite_slice;
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::primitives::regression::compute_vifs;
@@ -265,8 +266,13 @@ fn compute_linear_fit_summary(input: &LinearFitSummaryInput<'_>) -> Result<Linea
 pub(crate) struct LinearRegressionCore {
     pub(crate) result: MultipleLinearResult,
     pub(crate) cov_unscaled: DenseMatrix,
+    pub(crate) cov_scaled: DenseMatrix,
+    pub(crate) cov_sd_exp: i32,
     pub(crate) weights: Vec<f64>,
-    pub(crate) mse: f64,
+    pub(crate) ratio_scale: Option<f64>,
+    pub(crate) rss_r: f64,
+    pub(crate) mse_r: f64,
+    pub(crate) exact_fit: bool,
 }
 
 pub(crate) struct LinearRegressionCoreSpec<'a> {
@@ -278,6 +284,53 @@ pub(crate) struct LinearRegressionCoreSpec<'a> {
     pub(crate) compute_vif: bool,
     pub(crate) use_sandwich: bool,
     pub(crate) confidence: ConfidenceLevel,
+}
+
+struct LinearCovInput<'a> {
+    x: &'a DenseMatrix,
+    residuals: &'a [f64],
+    w_vec: &'a [f64],
+    cov_unscaled: &'a DenseMatrix,
+    aliased_flags: &'a [bool],
+    residual_sd: f64,
+    df_resid_f: f64,
+    use_sandwich: bool,
+}
+
+fn build_scaled_linear_cov(input: &LinearCovInput<'_>) -> Result<(DenseMatrix, i32, DenseMatrix), StatsError> {
+    let LinearCovInput { x, residuals, w_vec, cov_unscaled, aliased_flags, residual_sd, df_resid_f, use_sandwich } = *input;
+    let n = x.nrows();
+    let p = x.ncols();
+    let (cov_scaled, cov_sd_exp) = if use_sandwich {
+        let score_res: Vec<f64> = residuals.iter().zip(w_vec.iter()).map(|(&r, &w)| w * r).collect();
+        let hc1 = (n as f64) / df_resid_f.max(1.0);
+        compute_glm_sandwich_cov_scaled(x, &score_res, cov_unscaled, hc1)?
+    } else if residual_sd.is_finite() && residual_sd > 0.0 {
+        let exp = pow2_scale_exp(residual_sd);
+        let s_norm = scale_pow2(residual_sd, exp);
+        let s2 = s_norm * s_norm;
+        let mut data = vec![0.0_f64; p * p];
+        for j in 0..p {
+            for k in 0..p {
+                if !aliased_flags[j] && !aliased_flags[k] {
+                    data[j * p + k] = s2 * cov_unscaled.get(j, k).unwrap_or(0.0);
+                }
+            }
+        }
+        (DenseMatrix::from_row_major(p, p, data)?, -exp)
+    } else {
+        (DenseMatrix::zeros(p, p)?, 0)
+    };
+    let mut raw_data = vec![0.0_f64; p * p];
+    for j in 0..p {
+        for k in 0..p {
+            if !aliased_flags[j] && !aliased_flags[k] {
+                let v = cov_scaled.get(j, k).unwrap_or(0.0);
+                raw_data[j * p + k] = scale_pow2(scale_pow2(v, cov_sd_exp), cov_sd_exp);
+            }
+        }
+    }
+    Ok((cov_scaled, cov_sd_exp, DenseMatrix::from_row_major(p, p, raw_data)?))
 }
 
 pub(crate) fn solve_linear_regression_core(spec: &LinearRegressionCoreSpec<'_>) -> Result<LinearRegressionCore, StatsError> {
@@ -372,21 +425,16 @@ pub(crate) fn solve_linear_regression_core(spec: &LinearRegressionCoreSpec<'_>) 
         }
     }
 
-    let cov_beta_mat: DenseMatrix = if use_sandwich {
-        let score_res: Vec<f64> = residuals.iter().zip(w_vec.iter()).map(|(&r, &w)| w * r).collect();
-        let hc1 = (n as f64) / df_resid_f.max(1.0);
-        compute_glm_sandwich_cov(x, &score_res, &cov_unscaled, hc1)?
-    } else {
-        let mut data = vec![0.0_f64; p * p];
-        for j in 0..p {
-            for k in 0..p {
-                if !aliased_flags[j] && !aliased_flags[k] {
-                    data[j * p + k] = mse * cov_unscaled.get(j, k).unwrap_or(0.0);
-                }
-            }
-        }
-        DenseMatrix::from_row_major(p, p, data)?
-    };
+    let (cov_scaled, cov_sd_exp, cov_beta_mat) = build_scaled_linear_cov(&LinearCovInput {
+        x,
+        residuals: &residuals,
+        w_vec: &w_vec,
+        cov_unscaled: &cov_unscaled,
+        aliased_flags: &aliased_flags,
+        residual_sd,
+        df_resid_f,
+        use_sandwich,
+    })?;
 
     // Leverage h_i = w_i * x_i^T (X^T W X)^+ x_i and Cook's distance D_i.
     let mut leverage = Vec::with_capacity(n);
@@ -415,11 +463,8 @@ pub(crate) fn solve_linear_regression_core(spec: &LinearRegressionCoreSpec<'_>) 
 
     let vifs = if compute_vif { compute_vifs(x, weights, has_intercept, &aliased_flags) } else { vec![None; p] };
     let t_crit = student_t_two_sided_isf(confidence.alpha(), df_resid_f)?;
-    let raw_ses: Vec<f64> = if !use_sandwich && ratio_scale.is_some() && residual_sd.is_finite() {
-        (0..p).map(|j| residual_sd * cov_unscaled.get(j, j).unwrap_or(0.0).max(0.0).sqrt()).collect()
-    } else {
-        (0..p).map(|j| cov_beta_mat.get(j, j).unwrap_or(0.0).max(0.0).sqrt()).collect()
-    };
+    let raw_ses: Vec<f64> =
+        (0..p).map(|j| if aliased_flags[j] { 0.0 } else { scale_pow2(cov_scaled.get(j, j).unwrap_or(0.0).max(0.0).sqrt(), cov_sd_exp) }).collect();
     let terms = build_linear_terms(
         &LinearTermsData {
             x_eval: x_fit,
@@ -430,7 +475,7 @@ pub(crate) fn solve_linear_regression_core(spec: &LinearRegressionCoreSpec<'_>) 
             aliased_flags: &aliased_flags,
             vifs: &vifs,
         },
-        LinearTermsContext { has_intercept, rank, rss, mse, df_resid_f, t_crit, exact_fit },
+        LinearTermsContext { has_intercept, rank, rss, mse, ratio_scale, rss_r, mse_r, df_resid_f, t_crit, exact_fit },
     )?;
 
     // Exact Gaussian log-likelihood AIC / AICc / BIC with k_params = rank + 1 (including sigma^2)
@@ -490,8 +535,13 @@ pub(crate) fn solve_linear_regression_core(spec: &LinearRegressionCoreSpec<'_>) 
             cov_beta,
         },
         cov_unscaled,
+        cov_scaled,
+        cov_sd_exp,
         weights: w_vec,
-        mse,
+        ratio_scale,
+        rss_r,
+        mse_r,
+        exact_fit,
     })
 }
 

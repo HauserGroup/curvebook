@@ -35,10 +35,11 @@ use curvebook_math::linalg::{DenseMatrix, sym_eigen};
 use curvebook_math::{ConfidenceLevel, SafeClamp, normalize_zero};
 use serde::{Deserialize, Serialize};
 
+use crate::survival::{non_degenerate_ci_cell, non_degenerate_overlay_ci};
 use curvebook_stats_core::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, count_cell,
     init_result_sheet, is_ignored_non_numeric_cell, mv_cell_token, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason,
-    sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices,
+    sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices, values_equal_within_rounding,
 };
 use curvebook_stats_core::error::StatsError;
 
@@ -207,6 +208,10 @@ pub fn aalen_johansen_cif(
         cleaned.push(CompetingRiskObservation { time: normalize_zero(obs.time), status: obs.status });
     }
     cleaned.sort_by(|a, b| a.time.total_cmp(&b.time));
+    if cleaned.len() >= 2 && values_equal_within_rounding(cleaned[0].time, cleaned[cleaned.len() - 1].time) {
+        let t0 = cleaned[0].time;
+        cleaned.iter_mut().for_each(|o| o.time = t0);
+    }
 
     let z = norm_two_sided_isf(confidence.alpha())?;
     let n_total = cleaned.len();
@@ -381,6 +386,8 @@ fn validate_and_sort_gray_groups(
 ) -> Result<(Vec<Vec<CompetingRiskObservation>>, Vec<f64>), StatsError> {
     let mut ev_times: Vec<f64> = Vec::new();
     let mut sorted_groups: Vec<Vec<CompetingRiskObservation>> = Vec::with_capacity(groups.len());
+    let mut min_t = f64::INFINITY;
+    let mut max_t = f64::NEG_INFINITY;
     for (_, obs_list) in groups {
         if obs_list.is_empty() {
             return Err(StatsError::EmptyInput);
@@ -391,6 +398,8 @@ fn validate_and_sort_gray_groups(
                 return Err(StatsError::InvalidParameter { name: "survival_time", value: o.time });
             }
             let t = normalize_zero(o.time);
+            min_t = min_t.min(t);
+            max_t = max_t.max(t);
             if !matches!(o.status, CompetingRiskStatus::Censored) {
                 ev_times.push(t);
             }
@@ -399,8 +408,15 @@ fn validate_and_sort_gray_groups(
         clean.sort_by(|a, b| a.time.total_cmp(&b.time));
         sorted_groups.push(clean);
     }
-    ev_times.sort_by(f64::total_cmp);
-    ev_times.dedup();
+    if min_t.is_finite() && max_t.is_finite() && values_equal_within_rounding(min_t, max_t) {
+        sorted_groups.iter_mut().flatten().for_each(|o| o.time = min_t);
+        if !ev_times.is_empty() {
+            ev_times = vec![min_t];
+        }
+    } else {
+        ev_times.sort_by(f64::total_cmp);
+        ev_times.dedup();
+    }
     Ok((sorted_groups, ev_times))
 }
 
@@ -977,17 +993,13 @@ fn extract_cr_mv_groups(
 }
 
 fn append_gray_results(out: &mut ResultSheet, gp: &GrayTestResult, gc: &GrayTestResult, spec: &AnalysisSpec) {
-    let alpha = spec.confidence_level.alpha();
-    let p_fmt = spec.p_value_format;
-    if gp.chi_square.is_finite() {
-        push_scalar(out, "Gray test chi-square", None, gp.chi_square);
-        push_scalar(out, "Gray test df", None, gp.df);
-        push_scalar(out, "Gray test P", None, gp.p_value);
-    }
-    if gc.chi_square.is_finite() {
-        push_scalar(out, "Gray test chi-square (competing)", None, gc.chi_square);
-        push_scalar(out, "Gray test df (competing)", None, gc.df);
-        push_scalar(out, "Gray test P (competing)", None, gc.p_value);
+    let (alpha, p_fmt) = (spec.confidence_level.alpha(), spec.p_value_format);
+    for (suf, gr) in [("", gp), (" (competing)", gc)] {
+        if gr.chi_square.is_finite() {
+            push_scalar(out, format!("Gray test chi-square{suf}"), None, gr.chi_square);
+            push_scalar(out, format!("Gray test df{suf}"), None, gr.df);
+            push_scalar(out, format!("Gray test P{suf}"), None, gr.p_value);
+        }
     }
     let mut gray_tab = TabBuilder::new("cr-gray-test", "Gray's K-Sample Test", ResultTabKind::MainSummary).headers([
         "Weight rho",
@@ -1016,20 +1028,20 @@ fn append_gray_results(out: &mut ResultSheet, gp: &GrayTestResult, gc: &GrayTest
         );
     }
     out.tabs.push(gray_tab.build());
-
+    let metric = if gp.chi_square.is_finite() {
+        format!(
+            "chi2 = {}, df = {:.0}, {}",
+            curvebook_math::format_adaptive_scalar(gp.chi_square, 4),
+            gp.df,
+            crate::format_checklist_p_clause("P", gp.p_value)
+        )
+    } else {
+        String::from("Non-estimable")
+    };
     out.checklist.push(checklist_item(
         "Gray's K-sample test (primary event CIF)",
         ChecklistStatus::Info,
-        Some(if gp.chi_square.is_finite() {
-            format!(
-                "chi2 = {}, df = {:.0}, {}",
-                curvebook_math::format_adaptive_scalar(gp.chi_square, 4),
-                gp.df,
-                crate::format_checklist_p_clause("P", gp.p_value)
-            )
-        } else {
-            String::from("Non-estimable")
-        }),
+        Some(metric),
         "Gray's (1988) subdistribution test compares cumulative incidence directly across cohorts without censoring competing events as independent.",
     ));
 }
@@ -1051,15 +1063,11 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
     if !cr_spec.gray_rho.is_finite() {
         return Err(StatsError::InvalidParameter { name: "gray_rho", value: cr_spec.gray_rho });
     }
-
     let mut extraction = match &sheet.archetype {
         TableArchetype::Survival(table) => extract_cr_survival_groups(table, &spec.selected_data_sets, cr_spec)?,
         TableArchetype::MultipleVariables(mv) => extract_cr_mv_groups(mv, &spec.selected_data_sets, cr_spec)?,
-        other => {
-            return Err(StatsError::IncompatibleTable { analysis: "competing-risks cumulative incidence", actual: other.kind() });
-        }
+        other => return Err(StatsError::IncompatibleTable { analysis: "competing-risks cumulative incidence", actual: other.kind() }),
     };
-
     if extraction.groups.is_empty() {
         return Err(StatsError::EmptyInput);
     }
@@ -1090,7 +1098,6 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
     push_scalar(&mut out, "Total subjects", None, total_subjects as f64);
     push_scalar(&mut out, "Groups", None, cohorts.len() as f64);
 
-    // Tab 1: Cohort CIF summary.
     let ci_pct = curvebook_math::format_exact_float(confidence.percent());
     let mut summary_tab = TabBuilder::new("cr-summary", "Competing-Risks CIF Summary", ResultTabKind::MainSummary).headers([
         String::from("N"),
@@ -1118,9 +1125,9 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
                 count_cell(c.n_competing),
                 count_cell(c.n_censored),
                 num_cell(c.final_cif_primary),
-                crate::survival::non_degenerate_ci_cell(se_p, c.final_ci_primary.0, c.final_ci_primary.1),
+                non_degenerate_ci_cell(se_p, c.final_ci_primary.0, c.final_ci_primary.1),
                 num_cell(c.final_cif_competing),
-                crate::survival::non_degenerate_ci_cell(se_c, c.final_ci_competing.0, c.final_ci_competing.1),
+                non_degenerate_ci_cell(se_c, c.final_ci_competing.0, c.final_ci_competing.1),
             ],
         );
     }
@@ -1140,13 +1147,9 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
         out.checklist.push(checklist_item("Competing-risks status code fallback", ChecklistStatus::Warn, adopted, note.clone()));
     }
     out.tabs.push(summary_tab);
-
-    // Tab 2: Gray's K-sample test table (when >= 2 groups).
     if let (Some(gp), Some(gc)) = (&gray_primary, &gray_competing) {
         append_gray_results(&mut out, gp, gc, spec);
     }
-
-    // Per-cohort CIF curve tabs + FittedCurveOverlay for primary CIF.
     for (idx, (g, c)) in extraction.groups.iter().zip(cohorts.iter()).enumerate() {
         let mut tab = TabBuilder::new(format!("cr-cif-{idx}"), format!("CIF Schedule: {}", c.label), ResultTabKind::CurveCoordinates).headers([
             String::from("Time"),
@@ -1163,7 +1166,7 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
             format!("Competing {ci_pct}% CI"),
         ]);
         let mut pts = Vec::with_capacity(c.steps.len() + 1);
-        pts.push(CurveSamplePoint { x: 0.0, y: 0.0, ci_lower: Some(0.0), ci_upper: Some(0.0), pred_lower: None, pred_upper: None });
+        pts.push(CurveSamplePoint { x: 0.0, y: 0.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None });
         for (s_idx, s) in c.steps.iter().enumerate() {
             tab.push_row(
                 format!("Step {}", s_idx + 1),
@@ -1176,20 +1179,14 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
                     num_cell(s.overall_survival),
                     num_cell(s.cif_primary),
                     num_cell(s.se_primary),
-                    crate::survival::non_degenerate_ci_cell(s.se_primary, s.ci_primary_lower, s.ci_primary_upper),
+                    non_degenerate_ci_cell(s.se_primary, s.ci_primary_lower, s.ci_primary_upper),
                     num_cell(s.cif_competing),
                     num_cell(s.se_competing),
-                    crate::survival::non_degenerate_ci_cell(s.se_competing, s.ci_competing_lower, s.ci_competing_upper),
+                    non_degenerate_ci_cell(s.se_competing, s.ci_competing_lower, s.ci_competing_upper),
                 ],
             );
-            pts.push(CurveSamplePoint {
-                x: s.time,
-                y: s.cif_primary,
-                ci_lower: Some(s.ci_primary_lower),
-                ci_upper: Some(s.ci_primary_upper),
-                pred_lower: None,
-                pred_upper: None,
-            });
+            let (ci_lower, ci_upper) = non_degenerate_overlay_ci(s.se_primary, s.ci_primary_lower, s.ci_primary_upper);
+            pts.push(CurveSamplePoint { x: s.time, y: s.cif_primary, ci_lower, ci_upper, pred_lower: None, pred_upper: None });
         }
         out.tabs.push(tab.build());
         out.fitted_curves.push(FittedCurveOverlay {

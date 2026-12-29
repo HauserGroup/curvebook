@@ -56,7 +56,8 @@ struct RowMetrics {
     geo_sd_factor: Option<f64>,
     geo_ci: Option<(f64, f64)>,
     has_non_positive: bool,
-    zero_var_ci_omitted: bool,
+    mean_zero_var_ci_omitted: bool,
+    geo_zero_var_ci_omitted: bool,
     geo_range_omitted: bool,
 }
 
@@ -95,10 +96,10 @@ impl RowMetrics {
         #[allow(clippy::cast_precision_loss)]
         let t_crit = if n >= 2 { scratch.t_crit(alpha, (n - 1) as f64) } else { None };
         let row_is_constant = n >= 2 && sum::varies_only_by_rounding(values);
-        let mut zero_var_ci_omitted = false;
+        let mut mean_zero_var_ci_omitted = false;
         let mean_ci = match (mean, sem, t_crit) {
             (Some(_), Some(se), Some(_)) if se == 0.0 || row_is_constant => {
-                zero_var_ci_omitted = true;
+                mean_zero_var_ci_omitted = true;
                 None
             }
             (Some(m), Some(se), Some(t)) => {
@@ -136,6 +137,7 @@ impl RowMetrics {
         let p_high = quantile_type7_sorted(&scratch.sorted, upper_p / 100.0).filter(|v| v.is_finite());
 
         let has_non_positive = values.iter().any(|&v| v <= 0.0);
+        let mut geo_zero_var_ci_omitted = false;
         let mut geo_range_omitted = false;
         let (geo_mean, geo_sd_factor, geo_ci) = if has_non_positive {
             (None, None, None)
@@ -143,7 +145,7 @@ impl RowMetrics {
             && values.iter().all(|&v| v == first)
         {
             if n >= 2 {
-                zero_var_ci_omitted = true;
+                geo_zero_var_ci_omitted = true;
             }
             (first.is_finite().then_some(first), (n >= 2).then_some(1.0), None)
         } else {
@@ -161,7 +163,7 @@ impl RowMetrics {
             let logs_constant = n >= 2 && sum::varies_only_by_rounding(&scratch.logs);
             let gci = match (ml, seml, t_crit) {
                 (Some(_), Some(se), Some(_)) if se == 0.0 || logs_constant => {
-                    zero_var_ci_omitted = true;
+                    geo_zero_var_ci_omitted = true;
                     None
                 }
                 (Some(m), Some(se), Some(t)) => {
@@ -201,7 +203,8 @@ impl RowMetrics {
             geo_sd_factor,
             geo_ci,
             has_non_positive,
-            zero_var_ci_omitted,
+            mean_zero_var_ci_omitted,
+            geo_zero_var_ci_omitted,
             geo_range_omitted,
         }
     }
@@ -260,10 +263,10 @@ impl RowMetrics {
             }
             _ => None,
         };
-        let mut zero_var_ci_omitted = false;
+        let mut mean_zero_var_ci_omitted = false;
         let mean_ci = match (mean, sem) {
             (Some(_), Some(se)) if pt.n >= 2.0 && se == 0.0 => {
-                zero_var_ci_omitted = true;
+                mean_zero_var_ci_omitted = true;
                 None
             }
             (Some(m), Some(se)) if pt.n >= 2.0 => scratch.t_crit(alpha, pt.n - 1.0).and_then(|t| {
@@ -273,7 +276,7 @@ impl RowMetrics {
             }),
             _ => None,
         };
-        Self { n: n_usize, total, mean, sd, sem, cv_percent, mean_ci, zero_var_ci_omitted, ..Self::default() }
+        Self { n: n_usize, total, mean, sd, sem, cv_percent, mean_ci, mean_zero_var_ci_omitted, ..Self::default() }
     }
 }
 
@@ -681,8 +684,12 @@ fn build_row_stats_tab(
             "Geometric statistics left blank for {non_pos_rows} row(s) containing zero or negative observations (strict positivity required)."
         ));
     }
-    let zero_var_ci_rows: usize = series_list.iter().flat_map(|s| s.rows.iter()).filter(|m| m.zero_var_ci_omitted).count();
-    if matches!(summary, RowSummaryKind::MeanCi | RowSummaryKind::GeometricMeanCi) && zero_var_ci_rows > 0 {
+    let zero_var_ci_rows: usize = match summary {
+        RowSummaryKind::MeanCi => series_list.iter().flat_map(|s| s.rows.iter()).filter(|m| m.mean_zero_var_ci_omitted).count(),
+        RowSummaryKind::GeometricMeanCi => series_list.iter().flat_map(|s| s.rows.iter()).filter(|m| m.geo_zero_var_ci_omitted).count(),
+        _ => 0,
+    };
+    if zero_var_ci_rows > 0 {
         footnotes.push(format!(
             "Confidence intervals left blank for {zero_var_ci_rows} row(s) with zero within-row variance (degenerate Student-t interval)."
         ));
@@ -940,5 +947,19 @@ mod tests {
         let gsd_res = execute_row_statistics(&sub_sheet, &gsd_an, &gsd_spec, &TransformContext::default()).unwrap();
         assert_eq!(gsd_res.tabs[0].rows[0][0], ResultCell::Number { value: 5e-324, prefix: None, units: None });
         assert_eq!(gsd_res.tabs[0].rows[0][1], ResultCell::Number { value: 1.0, prefix: None, units: None });
+
+        // Negative constant row under GeometricMeanCi must emit positivity footnote only, NOT zero-variance CI footnote.
+        let mut neg_xy = XyTable::new(SubcolumnMode::RawReplicates(3), 1, 1).unwrap();
+        neg_xy.x_cells[0] = vec![Cell::number(1.0)];
+        neg_xy.data_sets[0].cells[0] = vec![Cell::number(-5.0), Cell::number(-5.0), Cell::number(-5.0)];
+        let neg_sheet = DataSheet::new("xy-neg", "Neg", TableArchetype::Xy(neg_xy)).unwrap();
+        let neg_an = AnalysisSpec::new("an-neg", neg_sheet.id.clone(), AnalysisKind::RowStatistics(gci_spec.clone())).unwrap();
+        let neg_res = execute_row_statistics(&neg_sheet, &neg_an, &gci_spec, &TransformContext::default()).unwrap();
+        assert!(neg_res.tabs[0].footnotes.iter().any(|f| f.contains("strict positivity")), "{:?}", neg_res.tabs[0].footnotes);
+        assert!(
+            !neg_res.tabs[0].footnotes.iter().any(|f| f.contains("zero within-row variance")),
+            "spurious zero-variance footnote on non-positive geometric row: {:?}",
+            neg_res.tabs[0].footnotes
+        );
     }
 }

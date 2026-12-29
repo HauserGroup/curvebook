@@ -17,6 +17,7 @@
 mod constant_response;
 mod distant_x_and_scales;
 mod empty_sparse_and_error_bars;
+mod pass2_gaps;
 
 use std::collections::BTreeMap;
 
@@ -799,11 +800,12 @@ fn audit_scalars(sheet: &ResultSheet, case: &str, opts: AuditOpts, report: &mut 
     }
 }
 
-/// True when `[lo, hi]` has exact zero width (`lo == hi`) or relative width `<= 1e-12` (scale-free,
-/// so genuinely wide tiny-scale CIs like `[-4e-100, -2e-100]` are never falsely flagged).
+/// True when `[lo, hi]` has exact zero width (`lo == hi`) or rounding-dust relative width
+/// (`<= 64 * EPS * max(|lo|, |hi|)`), catching collapsed/1-ULP CIs while preserving genuinely
+/// wide tiny-scale CIs (`[-4e-100, -2e-100]`) and genuine `1e-13`-wide Cox HR CIs.
 pub fn is_zero_width_ci(lo: f64, hi: f64) -> bool {
     let scale = lo.abs().max(hi.abs());
-    lo == hi || (scale > 0.0 && (hi - lo).abs() <= 1e-12 * scale)
+    lo == hi || (scale > 0.0 && (hi - lo).abs() <= 64.0 * f64::EPSILON * scale)
 }
 
 /// Verify that scaling a well-conditioned dataset did not silently wipe finite numeric/PValue/CI

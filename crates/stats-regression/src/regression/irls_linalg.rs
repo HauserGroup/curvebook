@@ -16,8 +16,188 @@
 
 use curvebook_math::MathError;
 use curvebook_math::linalg::{DenseMatrix, svd};
-use curvebook_math::sum::{NeumaierSum, SummaryMoments, scaled_norm2};
+use curvebook_math::sum::{NeumaierSum, SummaryMoments, scaled_norm2, varies_only_by_rounding};
 use curvebook_stats_core::error::StatsError;
+
+/// Return an exact power-of-2 exponent `e` such that `max_abs * 2^e` lies in `[1, 2)`.
+pub(crate) fn pow2_scale_exp(max_abs: f64) -> i32 {
+    if !max_abs.is_finite() || max_abs <= 0.0 {
+        return 0;
+    }
+    let bits = max_abs.to_bits();
+    let biased = ((bits >> 52) & 0x7ff) as i32;
+    let exp = if biased == 0 {
+        let norm_bits = (max_abs * f64::from_bits((1023 + 54) << 52)).to_bits();
+        (((norm_bits >> 52) & 0x7ff) as i32) - 1023 - 54
+    } else {
+        biased - 1023
+    };
+    -exp
+}
+
+/// Multiply `v` by `2^exp` in safe exact steps without intermediate overflow or underflow.
+pub(crate) fn scale_pow2(v: f64, mut exp: i32) -> f64 {
+    let mut out = v;
+    while exp > 1023 {
+        out *= f64::from_bits((1023 + 1023) << 52);
+        exp -= 1023;
+    }
+    while exp < -1022 {
+        out *= f64::from_bits((1023 - 1022) << 52);
+        exp += 1022;
+    }
+    if exp != 0 {
+        out *= f64::from_bits(((1023 + exp) as u64) << 52);
+    }
+    out
+}
+
+/// Scale-safe Huber–White sandwich covariance returning `(cov_scaled, sd_exp)` where the true
+/// covariance matrix is `(2^sd_exp)^2 * cov_scaled`, preventing underflow at `1e-170` and
+/// overflow at `1e160` (White 1980; MacKinnon & White 1985).
+pub(crate) fn compute_glm_sandwich_cov_scaled(
+    x: &DenseMatrix,
+    score_residuals: &[f64],
+    bread: &DenseMatrix,
+    finite_sample_scale: f64,
+) -> Result<(DenseMatrix, i32), StatsError> {
+    let n = x.nrows();
+    let p = x.ncols();
+    if score_residuals.len() != n || bread.nrows() != p || bread.ncols() != p {
+        return Err(StatsError::DimensionMismatch { expected: n, actual: score_residuals.len() });
+    }
+    let max_u = score_residuals.iter().filter(|v| v.is_finite()).map(|v| v.abs()).fold(0.0_f64, f64::max);
+    if !max_u.is_finite() || max_u == 0.0 || !finite_sample_scale.is_finite() || finite_sample_scale <= 0.0 {
+        return Ok((DenseMatrix::zeros(p, p)?, 0));
+    }
+    let exp_u = pow2_scale_exp(max_u);
+    let mut left_rows = vec![0.0_f64; n * p];
+    let mut right_rows = vec![0.0_f64; n * p];
+    let mut max_vw = 0.0_f64;
+    for (r, &u_raw) in score_residuals.iter().enumerate() {
+        if !u_raw.is_finite() || u_raw == 0.0 {
+            continue;
+        }
+        let u_s = scale_pow2(u_raw, exp_u);
+        for j in 0..p {
+            let mut l_acc = NeumaierSum::new();
+            let mut r_acc = NeumaierSum::new();
+            for k in 0..p {
+                let xrk = x.get(r, k).unwrap_or(0.0);
+                l_acc.add(bread.get(j, k).unwrap_or(0.0) * xrk);
+                r_acc.add(bread.get(k, j).unwrap_or(0.0) * xrk);
+            }
+            let lv = u_s * l_acc.total();
+            let rv = u_s * r_acc.total();
+            if lv.is_finite() && rv.is_finite() {
+                left_rows[r * p + j] = lv;
+                right_rows[r * p + j] = rv;
+                max_vw = max_vw.max(lv.abs()).max(rv.abs());
+            }
+        }
+    }
+    if !max_vw.is_finite() || max_vw == 0.0 {
+        return Ok((DenseMatrix::zeros(p, p)?, 0));
+    }
+    let exp_vw = if !(max_vw * max_vw).is_normal() { pow2_scale_exp(max_vw) } else { 0 };
+    if exp_vw != 0 {
+        for v in &mut left_rows {
+            *v = scale_pow2(*v, exp_vw);
+        }
+        for v in &mut right_rows {
+            *v = scale_pow2(*v, exp_vw);
+        }
+    }
+    let mut out = vec![0.0_f64; p * p];
+    for j in 0..p {
+        for k in j..p {
+            let mut acc_jk = NeumaierSum::new();
+            let mut acc_kj = NeumaierSum::new();
+            for r in 0..n {
+                let base = r * p;
+                acc_jk.add(left_rows[base + j] * right_rows[base + k]);
+                acc_kj.add(left_rows[base + k] * right_rows[base + j]);
+            }
+            let val = 0.5 * finite_sample_scale * (acc_jk.total() + acc_kj.total());
+            out[j * p + k] = val;
+            out[k * p + j] = val;
+        }
+    }
+    let sd_exp = -(exp_u + exp_vw);
+    Ok((DenseMatrix::from_row_major(p, p, out)?, sd_exp))
+}
+
+/// Center and scale a column for profile-likelihood nuisance standardization using active IRLS
+/// weights when supplied, or median/Q75 fallback on distant-X columns while preserving exact
+/// mean/SD standardization on regular and tiny-scale columns.
+pub(crate) fn profile_nuisance_center_scale(vals: &[f64], weights: Option<&[f64]>) -> (f64, f64) {
+    let n = vals.len();
+    if n == 0 {
+        return (0.0, 1.0);
+    }
+    let nf = n as f64;
+    if let Some(ws) = weights
+        && ws.len() == n
+    {
+        let w_max = ws.iter().copied().filter(|w| w.is_finite() && *w > 0.0).fold(0.0_f64, f64::max);
+        if w_max > 0.0 {
+            let mut wn_acc = NeumaierSum::new();
+            let mut vx_acc = NeumaierSum::new();
+            for (&v, &w) in vals.iter().zip(ws.iter()) {
+                if w.is_finite() && w > 0.0 {
+                    let wn = w / w_max;
+                    wn_acc.add(wn);
+                    vx_acc.add(wn * v);
+                }
+            }
+            let wn_sum = wn_acc.total();
+            if wn_sum.is_finite() && wn_sum > 0.0 {
+                let w_mean = vx_acc.total() / wn_sum;
+                let max_dev =
+                    vals.iter().zip(ws.iter()).filter(|(_, w)| w.is_finite() && **w > 0.0).map(|(&v, _)| (v - w_mean).abs()).fold(0.0_f64, f64::max);
+                let dev_floor = 64.0 * f64::EPSILON * w_mean.abs();
+                if w_mean.is_finite() {
+                    if !max_dev.is_finite() || max_dev <= dev_floor {
+                        return (w_mean, 1.0);
+                    }
+                    let mut ss = NeumaierSum::new();
+                    for (&v, &w) in vals.iter().zip(ws.iter()) {
+                        if w.is_finite() && w > 0.0 {
+                            let d = (v - w_mean) / max_dev;
+                            ss.add((w / w_max) * d * d);
+                        }
+                    }
+                    let w_sd = max_dev * (ss.total() / wn_sum).sqrt();
+                    return (w_mean, if w_sd.is_finite() && w_sd > 0.0 { w_sd } else { 1.0 });
+                }
+            }
+        }
+    }
+    let mean_c = SummaryMoments::from_slice(vals).map_or(0.0, |m| m.mean);
+    let max_dev = vals.iter().map(|&v| (v - mean_c).abs()).fold(0.0_f64, f64::max);
+    let dev_floor = 64.0 * f64::EPSILON * mean_c.abs();
+    if !max_dev.is_finite() || max_dev <= dev_floor {
+        return (mean_c, 1.0);
+    }
+    let ss_scaled: f64 = vals
+        .iter()
+        .map(|&v| {
+            let d = (v - mean_c) / max_dev;
+            d * d
+        })
+        .sum();
+    let sd_c = max_dev * (ss_scaled / nf).sqrt();
+    let mut sorted = vals.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let med = if n % 2 == 1 { sorted[n / 2] } else { 0.5 * sorted[n / 2 - 1] + 0.5 * sorted[n / 2] };
+    let mut abs_devs: Vec<f64> = vals.iter().map(|&v| (v - med).abs()).collect();
+    abs_devs.sort_by(f64::total_cmp);
+    let q75 = abs_devs[(3 * n.saturating_sub(1)) / 4];
+    if q75.is_finite() && q75 > 0.0 && (sd_c > 10.0 * q75 || (mean_c - med).abs() > 10.0 * q75) {
+        return (med, q75);
+    }
+    (mean_c, if sd_c.is_finite() && sd_c > 0.0 { sd_c } else { 1.0 })
+}
 
 /// Robustly center and scale a GLM design matrix around each predictor's median and bulk spread
 /// (`75th` percentile of `|x - median|`, falling back to population SD / RMS when the upper
@@ -29,12 +209,19 @@ pub(super) fn standardize_glm_design_robust(x: &DenseMatrix) -> Result<(DenseMat
     let has_const_intercept = p > 0 && (0..n).all(|r| (x.get(r, 0).unwrap_or(0.0) - 1.0).abs() <= 1.0e-14);
     let mut centers = vec![0.0_f64; p];
     let mut scales = vec![1.0_f64; p];
+    let mut zero_col = vec![false; p];
     let start = usize::from(has_const_intercept);
     let q75_idx = (3 * n.saturating_sub(1)) / 4;
 
     for j in start..p {
         let col: Vec<f64> = (0..n).map(|r| x.get(r, j).unwrap_or(0.0)).collect();
         if has_const_intercept {
+            if varies_only_by_rounding(&col) {
+                zero_col[j] = true;
+                centers[j] = col.first().copied().unwrap_or(0.0);
+                scales[j] = 1.0;
+                continue;
+            }
             let mut sorted = col.clone();
             sorted.sort_by(f64::total_cmp);
             let med = if n == 0 {
@@ -83,6 +270,8 @@ pub(super) fn standardize_glm_design_robust(x: &DenseMatrix) -> Result<(DenseMat
             let raw = x.get(r, j).unwrap_or(0.0);
             let u_rj = if has_const_intercept && j == 0 {
                 1.0
+            } else if zero_col[j] {
+                0.0
             } else {
                 let diff = raw - centers[j];
                 if diff.is_finite() { diff / scales[j] } else { raw / scales[j] - centers[j] / scales[j] }
@@ -395,7 +584,7 @@ pub(super) fn invert_weighted_fisher_info(spec: &WeightedFisherSpec<'_>) -> Resu
 
 /// Largest linear-predictor step magnitude across rows that are not already deeply saturated in the
 /// direction matching their observed outcome (returns `None` if any step is non-finite).
-pub(super) fn active_max_eta_jump(u_mat: &DenseMatrix, step: &[f64], etas: &[f64], y: &[f64], is_binary: bool) -> Option<f64> {
+pub(crate) fn active_max_eta_jump(u_mat: &DenseMatrix, step: &[f64], etas: &[f64], y: &[f64], is_binary: bool) -> Option<f64> {
     let n = u_mat.nrows();
     let p = step.len();
     let mut active_max = 0.0_f64;

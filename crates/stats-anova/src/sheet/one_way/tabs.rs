@@ -2,12 +2,12 @@ use curvebook_doc::{
     CellValue, ChecklistStatus, CiBound, DataSheet, MultiplicityMethod, MultiplicitySpec, OneWayMethod, PValueFormat, ResultCell, ResultSheet,
     ResultTab, ResultTabKind, SummaryPointError, TableArchetype,
 };
-use curvebook_math::sum::SummaryMoments;
+use curvebook_math::sum::{NeumaierSum, SummaryMoments, varies_only_by_rounding};
 use curvebook_math::{ConfidenceLevel, SafeClamp};
 
 use super::multiplicity::push_pairwise_outputs;
-use crate::effect_sizes::{pow2_scale_exp, scale_pow2};
-use crate::one_way::ordinary_one_way_anova;
+use crate::effect_sizes::scale_pow2;
+use crate::one_way::{ScaledAnovaVariance, ordinary_one_way_anova_with_scale};
 use crate::results::{OneWayAnovaResult, VarianceHomogeneityResult};
 use curvebook_stats_core::common::{
     TabBuilder, checklist_item, ci_cell, extract_numeric_columns, num_cell, opt_ci_cell, p_cell_at_alpha, push_scalar, text_cell,
@@ -21,7 +21,8 @@ pub(crate) fn spec_selected_from_sheet(sheet: &ResultSheet) -> Vec<usize> {
     sheet.analysis.selected_data_sets.clone()
 }
 
-pub(crate) type ExtractedOneWayInputs = (Vec<GroupComparisonInput>, Option<OneWayAnovaResult>, Vec<Vec<f64>>, Vec<(String, usize)>, usize);
+pub(crate) type ExtractedOneWayInputs =
+    (Vec<GroupComparisonInput>, Option<OneWayAnovaResult>, Option<ScaledAnovaVariance>, Vec<Vec<f64>>, Vec<(String, usize)>, usize);
 
 pub(crate) fn extract_one_way_inputs(
     sheet: &DataSheet,
@@ -86,7 +87,7 @@ pub(crate) fn extract_one_way_inputs(
                 sd: pooled.sd.unwrap_or(0.0),
             });
         }
-        return Ok((inputs, None, Vec::new(), Vec::new(), excluded_total));
+        return Ok((inputs, None, None, Vec::new(), Vec::new(), excluded_total));
     }
 
     let mut cols = extract_numeric_columns(sheet, selected)?;
@@ -120,17 +121,18 @@ pub(crate) fn extract_one_way_inputs(
         for col in &cols {
             validate_finite_slice(&col.values)?;
             let m = SummaryMoments::from_slice(&col.values)?;
+            let is_group_const = col.values.len() >= 2 && varies_only_by_rounding(&col.values);
             inputs.push(GroupComparisonInput {
                 index: col.index,
                 label: col.label.clone(),
                 n: col.values.len() as f64,
-                mean: m.mean,
-                sd: m.sample_sd().unwrap_or(0.0),
+                mean: if is_group_const { col.values[0] } else { m.mean },
+                sd: if is_group_const { 0.0 } else { m.sample_sd().unwrap_or(0.0) },
             });
         }
-        return Ok((inputs, None, raw_slices, ignored_non_numeric, excluded_total));
+        return Ok((inputs, None, None, raw_slices, ignored_non_numeric, excluded_total));
     }
-    let res = ordinary_one_way_anova(&paired, confidence)?;
+    let (res, scaled_var) = ordinary_one_way_anova_with_scale(&paired, confidence)?;
     let inputs = cols
         .iter()
         .enumerate()
@@ -142,7 +144,7 @@ pub(crate) fn extract_one_way_inputs(
             sd: res.group_sds[i],
         })
         .collect();
-    Ok((inputs, Some(res), raw_slices, ignored_non_numeric, excluded_total))
+    Ok((inputs, Some(res), Some(scaled_var), raw_slices, ignored_non_numeric, excluded_total))
 }
 
 pub(crate) fn build_lognormal_group_summary_tab(id: &str, title: &str, log_inputs: &[GroupComparisonInput]) -> ResultTab {
@@ -307,6 +309,28 @@ pub(crate) struct OneWayErrorTerms {
     pub(crate) ms_within: f64,
     pub(crate) df_within: f64,
     pub(crate) ss_total: f64,
+    pub(crate) mse_scaled: f64,
+    pub(crate) ss_total_scaled: f64,
+    pub(crate) scale_exp: i32,
+}
+
+fn shift_and_scale_inputs(inputs: &[GroupComparisonInput], scale_exp: i32) -> Vec<GroupComparisonInput> {
+    let total_n: f64 = inputs.iter().map(|g| g.n).sum::<f64>().max(1.0);
+    let mut origin_acc = NeumaierSum::new();
+    for g in inputs {
+        origin_acc.add((g.n / total_n) * g.mean);
+    }
+    let origin = origin_acc.total();
+    inputs
+        .iter()
+        .map(|g| GroupComparisonInput {
+            index: g.index,
+            label: g.label.clone(),
+            n: g.n,
+            mean: scale_pow2(g.mean - origin, -scale_exp),
+            sd: scale_pow2(g.sd, -scale_exp),
+        })
+        .collect()
 }
 
 pub(crate) fn append_one_way_multiplicity(
@@ -317,37 +341,45 @@ pub(crate) fn append_one_way_multiplicity(
     p_fmt: PValueFormat,
     confidence: ConfidenceLevel,
 ) -> Result<(), StatsError> {
-    let OneWayErrorTerms { ms_within, df_within, ss_total } = error_terms;
+    let OneWayErrorTerms { ms_within, df_within, ss_total, mse_scaled, ss_total_scaled, scale_exp } = error_terms;
     let _ = curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(mult)?;
-    let max_sd = inputs.iter().map(|g| g.sd).fold(0.0_f64, f64::max);
     let max_mean_diff = inputs.first().map_or(0.0, |first| inputs.iter().map(|g| (g.mean - first.mean).abs()).fold(0.0_f64, f64::max));
 
-    // Guard against squaring underflow on subnormal / 1e-300 data where `ms_within` rounded to
-    // 0.0 even though within-group SDs are strictly positive: rescale inputs by an exact power of 2
-    // so pooled pairwise contrasts retain full precision without fabricating SE = 0, P = 0.
-    let underflowed_mse = ms_within == 0.0 && max_sd > 0.0 && max_sd.is_finite();
+    // Genuine zero pooled residual variance with distinct group means (e.g. [5,5,5], [6,6,6] or
+    // additive RM blocks with zero interaction residual): parametric pooled-SE contrasts and
+    // linear-trend F divide non-zero differences by SE = 0 and are undefined.
+    let uses_pooled_mse = !matches!(mult.method, MultiplicityMethod::GamesHowell | MultiplicityMethod::TamhaneT2 | MultiplicityMethod::DunnettT3);
+    if uses_pooled_mse && mse_scaled == 0.0 && (ss_total_scaled > 0.0 || max_mean_diff > 0.0) {
+        if mult.method == MultiplicityMethod::None {
+            return Ok(());
+        }
+        let note = if mult.method == MultiplicityMethod::LinearTrend {
+            "Linear-trend contrast was omitted because pooled residual variance is zero (SE = 0) while group means differ, so the F-test is undefined."
+        } else {
+            "Post-hoc pairwise comparisons were omitted because pooled residual variance is zero (SE = 0) while group means differ, so Student t / studentized-range contrasts are undefined."
+        };
+        if let Some(tab) = out.tabs.iter_mut().find(|t| t.id == "anova-table" || t.id == "rm-one-way-anova") {
+            tab.footnotes.push(String::from(note));
+        }
+        out.checklist.push(checklist_item(
+            "Post-hoc multiple comparisons",
+            ChecklistStatus::Warn,
+            Some(String::from("Omitted (MS_within = 0, SE = 0)")),
+            note,
+        ));
+        return Ok(());
+    }
+
+    // Use the exact power-of-two scaled residual MSE passed from the ANOVA fit whenever unscaled
+    // `ms_within` underflowed or entered the subnormal range (`scale_exp != 0`), never
+    // reconstructing residual MSE from raw between-subject column SDs.
+    let underflowed_mse = (ms_within == 0.0 || scale_exp != 0) && mse_scaled > 0.0 && mse_scaled.is_finite();
     if mult.method == MultiplicityMethod::LinearTrend {
         let (trend, r_squared) = if underflowed_mse {
-            let max_mag = inputs.iter().map(|g| g.mean.abs().max(g.sd)).fold(0.0_f64, f64::max);
-            let exp = pow2_scale_exp(max_mag);
-            let scaled_inputs: Vec<GroupComparisonInput> = inputs
-                .iter()
-                .map(|g| GroupComparisonInput {
-                    index: g.index,
-                    label: g.label.clone(),
-                    n: g.n,
-                    mean: scale_pow2(g.mean, -exp),
-                    sd: scale_pow2(g.sd, -exp),
-                })
-                .collect();
-            let ss_w_s: f64 = scaled_inputs.iter().map(|g| (g.n - 1.0).max(0.0) * g.sd * g.sd).sum();
-            let mse_s = if df_within > 0.0 { ss_w_s / df_within } else { 0.0 };
-            let mut tr = linear_trend_test(&scaled_inputs, mse_s, df_within)?;
-            tr.slope_estimate = scale_pow2(tr.slope_estimate, exp);
-            let grand_s: f64 = scaled_inputs.iter().map(|g| g.n * g.mean).sum::<f64>() / scaled_inputs.iter().map(|g| g.n).sum::<f64>().max(1.0);
-            let ss_b_s: f64 = scaled_inputs.iter().map(|g| g.n * (g.mean - grand_s).powi(2)).sum();
-            let ss_tot_s = ss_b_s + ss_w_s;
-            let r2 = if ss_tot_s > 0.0 { (tr.ss_trend / ss_tot_s).clamp_or_lo(0.0, 1.0) } else { f64::NAN };
+            let scaled_inputs = shift_and_scale_inputs(inputs, scale_exp);
+            let mut tr = linear_trend_test(&scaled_inputs, mse_scaled, df_within)?;
+            tr.slope_estimate = scale_pow2(tr.slope_estimate, scale_exp);
+            let r2 = if ss_total_scaled > 0.0 { (tr.ss_trend / ss_total_scaled).clamp_or_lo(0.0, 1.0) } else { f64::NAN };
             (tr, r2)
         } else {
             let tr = linear_trend_test(inputs, ms_within, df_within)?;
@@ -373,53 +405,54 @@ pub(crate) fn append_one_way_multiplicity(
         return Ok(());
     }
 
-    // Genuine zero within-group error variance with distinct group means (e.g. [5,5,5], [6,6,6]):
-    // parametric pooled-SE pairwise tests divide non-zero differences by SE = 0 and are undefined.
-    let uses_pooled_mse = !matches!(mult.method, MultiplicityMethod::GamesHowell | MultiplicityMethod::TamhaneT2 | MultiplicityMethod::DunnettT3);
-    if uses_pooled_mse && ms_within == 0.0 && !underflowed_mse && (ss_total > 0.0 || max_mean_diff > 0.0) {
-        let note = "Post-hoc pairwise comparisons were omitted because pooled within-group residual variance is zero (SE = 0) while group means differ, so Student t / studentized-range contrasts are undefined.";
-        if let Some(tab) = out.tabs.iter_mut().find(|t| t.id == "anova-table" || t.id == "rm-one-way-anova") {
-            tab.footnotes.push(String::from(note));
-        }
-        out.checklist.push(checklist_item(
-            "Post-hoc multiple comparisons",
-            ChecklistStatus::Warn,
-            Some(String::from("Omitted (MS_within = 0, SE = 0)")),
-            note,
-        ));
-        return Ok(());
-    }
-
     let mut details = if underflowed_mse {
-        let max_mag = inputs.iter().map(|g| g.mean.abs().max(g.sd)).fold(0.0_f64, f64::max);
-        let exp = pow2_scale_exp(max_mag);
-        let scaled_inputs: Vec<GroupComparisonInput> = inputs
-            .iter()
-            .map(|g| GroupComparisonInput {
-                index: g.index,
-                label: g.label.clone(),
-                n: g.n,
-                mean: scale_pow2(g.mean, -exp),
-                sd: scale_pow2(g.sd, -exp),
-            })
-            .collect();
-        let ss_w_s: f64 = scaled_inputs.iter().map(|g| (g.n - 1.0).max(0.0) * g.sd * g.sd).sum();
-        let mse_s = if df_within > 0.0 { ss_w_s / df_within } else { 0.0 };
-        let mut res = compare_groups_pairwise_with_confidence(&scaled_inputs, mse_s, df_within, mult, confidence)?;
+        let scaled_inputs = shift_and_scale_inputs(inputs, scale_exp);
+        let mut res = compare_groups_pairwise_with_confidence(&scaled_inputs, mse_scaled, df_within, mult, confidence)?;
         for d in &mut res {
-            d.mean_diff = scale_pow2(d.mean_diff, exp);
-            d.se_diff = scale_pow2(d.se_diff, exp);
-            d.ci = d.ci.map(|(lo, hi)| (scale_pow2(lo, exp), scale_pow2(hi, exp)));
+            d.mean_diff = scale_pow2(d.mean_diff, scale_exp);
+            d.se_diff = scale_pow2(d.se_diff, scale_exp);
+            d.ci = d.ci.map(|(lo, hi)| (scale_pow2(lo, scale_exp), scale_pow2(hi, scale_exp)));
         }
         res
     } else {
         compare_groups_pairwise_with_confidence(inputs, ms_within, df_within, mult, confidence)?
     };
+
+    // Omit undefined pairwise rows with zero SE and non-zero mean difference (e.g. Games-Howell /
+    // Tamhane T2 / Dunnett T3 comparing two zero-variance groups at distinct levels).
+    let mut omitted_zero_se = Vec::new();
+    details.retain(|d| {
+        if (d.se_diff <= 0.0 || !d.se_diff.is_finite()) && d.mean_diff != 0.0 {
+            omitted_zero_se.push(format!("{} vs {}", d.label_a, d.label_b));
+            false
+        } else {
+            true
+        }
+    });
     for d in &mut details {
         if d.se_diff <= 0.0 || !d.se_diff.is_finite() {
             d.ci = None;
         }
     }
+    if details.is_empty() && !omitted_zero_se.is_empty() {
+        let note = format!(
+            "Post-hoc pairwise comparisons were omitted because contrast standard error is zero (SE = 0) while group means differ ({}).",
+            omitted_zero_se.join(", ")
+        );
+        if let Some(tab) = out.tabs.iter_mut().find(|t| t.id == "anova-table" || t.id == "rm-one-way-anova") {
+            tab.footnotes.push(note.clone());
+        }
+        out.checklist.push(checklist_item("Post-hoc multiple comparisons", ChecklistStatus::Warn, Some(String::from("Omitted (SE = 0)")), note));
+        return Ok(());
+    }
     push_pairwise_outputs(out, &details, "Multiple Comparisons", p_fmt, confidence);
+    if !omitted_zero_se.is_empty()
+        && let Some(tab) = out.tabs.last_mut()
+    {
+        tab.footnotes.push(format!(
+            "Pairwise comparison(s) with zero standard error and distinct group means were omitted as undefined: {}.",
+            omitted_zero_se.join(", ")
+        ));
+    }
     Ok(())
 }

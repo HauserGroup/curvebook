@@ -123,17 +123,26 @@ impl ParametricModel for StraightLine {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (ymin, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
+        let y_const = ymax - ymin <= 16.0 * f64::EPSILON * ymin.abs().max(ymax.abs());
+        if y_const && !self.through_origin {
+            return vec![0.0, ymin];
+        }
         let dx = xmax - xmin;
         let x_scale = xmin.abs().max(xmax.abs());
         let slope = if dx.is_finite() && dx > 16.0 * f64::EPSILON * x_scale {
-            let s = (ymax - ymin) / dx;
+            let s = if y_const { 0.0 } else { (ymax - ymin) / dx };
             if s.is_finite() { s } else { 0.0 }
         } else if self.through_origin && xmin != 0.0 && (ymin / xmin).is_finite() {
             ymin / xmin
         } else {
             1.0
         };
-        if self.through_origin { vec![slope] } else { vec![slope, ymin - slope * xmin] }
+        if self.through_origin {
+            vec![slope]
+        } else {
+            let intercept = ymin - slope * xmin;
+            vec![slope, if intercept.is_finite() { intercept } else { ymin }]
+        }
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         Some(crate::tex_format::format_polynomial_equation_tex(1, self.through_origin, ctx.params(), ctx.substituted(), ctx.sig_figs()))

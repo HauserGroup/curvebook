@@ -10,14 +10,17 @@ use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::{
     FitFlagRules, FitMethod, ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, OutlierHandling, ParameterRule, ParameterScope,
-    RelationalConstraintOp, ReplicateFitMode, WeightingScheme,
+    RelationalConstraintOp, ReplicateFitMode,
 };
 use curvebook_math::sum::NeumaierSum;
 
 use crate::diagnostics::{compare_models_aicc, compare_models_f_test, compare_models_lrt, compare_models_lrt_deviance, compute_information_criteria};
 use crate::solver::fit::{fit_nonlinear, fit_nonlinear_cancellable, preprocess_datasets};
 use crate::solver::identifiability::is_fit_well_defined;
-use crate::solver::inference::{compare_poisson_aicc, fit_is_zero_or_dust_ss, information_criteria_from_poisson_ll};
+use crate::solver::inference::{
+    compare_poisson_aicc, dataset_weighted_ss_scaled, fit_is_zero_or_dust_ss, fit_weighted_ss_scaled, information_criteria_from_poisson_ll,
+    normalized_ss_pair,
+};
 use crate::solver::layout::{check_fit_abort, find_param_index, find_rule_for_param, find_rule_for_param_mut};
 use crate::solver::results::{InferenceAvailability, ModelComparisonOutcome, ModelComparisonResult, NonlinearFitResult, SolverConfig};
 use curvebook_fit_models::error::{FitError, FitStatus};
@@ -295,7 +298,6 @@ fn compare_validated_pair(
         return Err(predicted_y_irls_fit_error(method));
     }
     let both_dust = fit_is_zero_or_dust_ss(fit_a) && fit_is_zero_or_dust_ss(fit_b);
-    let eff_ss = |fit: &NonlinearFitResult| if both_dust { 0.0 } else { fit.weighted_ss };
     let map_ss_err = |err: FitError| match err {
         FitError::InvalidParameter { name: "ss", reason } => FitError::InvalidParameter { name: "comparison", reason },
         other => other,
@@ -306,9 +308,9 @@ fn compare_validated_pair(
                 return Err(non_nested_fit_error(method, &fit_a.equation_id, &fit_b.equation_id));
             };
             let (null_fit, complex_fit) = resolve_nested_roles_for_relation(fit_a, fit_b, rel)?;
-            let (ss_null, ss_complex) = (eff_ss(null_fit), eff_ss(complex_fit));
+            let (ss_null, ss_complex) = if both_dust { (0.0, 0.0) } else { normalized_ss_pair(null_fit, complex_fit) };
             if !both_dust {
-                ensure_nested_ss_order(null_fit, complex_fit)?;
+                ensure_nested_ss_order_values(ss_null, null_fit.df, ss_complex, complex_fit.df)?;
             }
             Ok(ModelComparisonOutcome::ExtraSumOfSquaresF(compare_models_f_test(
                 ss_null,
@@ -324,8 +326,9 @@ fn compare_validated_pair(
                 let aicc_b = fit_b.aic_c.ok_or_else(|| FitError::InsufficientData { required: fit_b.k_free + 2, actual: fit_b.n_obs })?;
                 Ok(ModelComparisonOutcome::Aicc(compare_poisson_aicc(aicc_a, aicc_b)?))
             } else {
-                let (ss_a, ss_b) = (eff_ss(fit_a), eff_ss(fit_b));
-                if (ss_a == 0.0 || ss_b == 0.0)
+                let (ss_a, ss_b) = if both_dust { (0.0, 0.0) } else { (fit_a.weighted_ss, fit_b.weighted_ss) };
+                if !both_dust
+                    && (ss_a <= f64::MIN_POSITIVE * 1e6 || ss_b <= f64::MIN_POSITIVE * 1e6)
                     && let (Some(a), Some(b)) = (fit_a.aic_c, fit_b.aic_c)
                 {
                     return Ok(ModelComparisonOutcome::Aicc(compare_poisson_aicc(a, b)?));
@@ -342,9 +345,9 @@ fn compare_validated_pair(
                 ensure_nested_ss_order(null_fit, complex_fit)?;
                 compare_models_lrt_deviance(null_fit.weighted_ss, null_fit.df, complex_fit.weighted_ss, complex_fit.df, config.confidence.alpha())?
             } else {
-                let (ss_null, ss_complex) = (eff_ss(null_fit), eff_ss(complex_fit));
+                let (ss_null, ss_complex) = if both_dust { (0.0, 0.0) } else { normalized_ss_pair(null_fit, complex_fit) };
                 if !both_dust {
-                    ensure_nested_ss_order(null_fit, complex_fit)?;
+                    ensure_nested_ss_order_values(ss_null, null_fit.df, ss_complex, complex_fit.df)?;
                 }
                 compare_models_lrt(ss_null, null_fit.df, ss_complex, complex_fit.df, fit_a.n_obs, config.confidence.alpha()).map_err(map_ss_err)?
             };
@@ -353,17 +356,20 @@ fn compare_validated_pair(
     }
 }
 
-fn ensure_nested_ss_order(null_fit: &NonlinearFitResult, complex_fit: &NonlinearFitResult) -> Result<(), FitError> {
-    if complex_fit.df < null_fit.df && complex_fit.weighted_ss > null_fit.weighted_ss + 1e-6 * null_fit.weighted_ss.abs() {
+fn ensure_nested_ss_order_values(ss_null: f64, df_null: usize, ss_complex: f64, df_complex: usize) -> Result<(), FitError> {
+    if df_complex < df_null && ss_complex > ss_null + 1e-6 * ss_null.abs() {
         return Err(FitError::InvalidParameter {
             name: "comparison",
             reason: format!(
-                "Nested model comparison failed: complex model (df = {}, objective = {:.6}) fits worse than simpler model (df = {}, objective = {:.6})",
-                complex_fit.df, complex_fit.weighted_ss, null_fit.df, null_fit.weighted_ss
+                "Nested model comparison failed: complex model (df = {df_complex}, objective = {ss_complex:.6}) fits worse than simpler model (df = {df_null}, objective = {ss_null:.6})"
             ),
         });
     }
     Ok(())
+}
+
+fn ensure_nested_ss_order(null_fit: &NonlinearFitResult, complex_fit: &NonlinearFitResult) -> Result<(), FitError> {
+    ensure_nested_ss_order_values(null_fit.weighted_ss, null_fit.df, complex_fit.weighted_ss, complex_fit.df)
 }
 
 /// Compare two models and return a typed [`ModelComparisonResult`] that cleanly carries
@@ -1057,39 +1063,6 @@ pub struct HorizontalLineComparisonReport {
     pub delta_aicc: Option<f64>,
 }
 
-fn horizontal_null_solver_config(config: &SolverConfig) -> SolverConfig {
-    let mut null_cfg = SolverConfig {
-        method: if config.method == FitMethod::PoissonDeviance { FitMethod::PoissonDeviance } else { FitMethod::LeastSquares },
-        weighting: config.weighting,
-        parameter_rules: Vec::new(),
-        confidence: config.confidence,
-        max_iters: config.max_iters,
-        compute_profile_ci: false,
-        identify_unstable_parameters: false,
-        identifiability_mode: None,
-        compute_hougaard: false,
-        compute_bands: false,
-        compute_prediction_bands: false,
-        curve_overlay_segments: 0,
-        interpolate_unknowns: false,
-        compute_runs_test: false,
-        compute_lack_of_fit: false,
-        compute_normality: false,
-        compute_homoscedasticity: false,
-        x_range_filter: None,
-        y_range_filter: None,
-        weighting_source: config.weighting_source,
-        outlier_handling: OutlierHandling::None,
-        replicate_fit_mode: ReplicateFitMode::IndividualReplicates,
-        convergence_strictness: config.convergence_strictness,
-        ..SolverConfig::default()
-    };
-    if null_cfg.method == FitMethod::PoissonDeviance {
-        null_cfg.weighting = WeightingScheme::None;
-    }
-    null_cfg
-}
-
 fn format_diag_p_value(p: Option<f64>) -> String {
     match p {
         Some(v) if v.is_finite() && (0.0..=1.0).contains(&v) => curvebook_math::PValueFormat::new_custom(4, Some(0.0001)).format_p(v),
@@ -1109,6 +1082,7 @@ pub(super) struct PrimaryHorizontalSummary {
     pub(super) label: String,
     pub(super) primary_ambiguous: bool,
     pub(super) primary_ss: f64,
+    pub(super) primary_ss_scaled: (f64, f64),
     pub(super) primary_k: usize,
     pub(super) primary_df: usize,
     pub(super) primary_n_obs: usize,
@@ -1127,6 +1101,7 @@ pub(super) fn classify_vs_horizontal(
         label,
         primary_ambiguous,
         primary_ss,
+        primary_ss_scaled,
         primary_k,
         primary_df,
         primary_n_obs,
@@ -1179,19 +1154,27 @@ pub(super) fn classify_vs_horizontal(
         _ => None,
     };
 
-    let primary_no_better =
-        primary_ss >= horiz_fit.weighted_ss - 1e-12 * horiz_fit.weighted_ss.abs() || (!is_poisson && fit_is_zero_or_dust_ss(horiz_fit));
+    let (horiz_ss_eff, primary_ss_eff) = if !is_poisson && (horiz_fit.weighted_ss <= f64::MIN_POSITIVE * 1e6 || primary_ss <= f64::MIN_POSITIVE * 1e6)
+    {
+        let (sh, qh) = fit_weighted_ss_scaled(horiz_fit);
+        let (sp, qp) = primary_ss_scaled;
+        let common = sh.max(sp);
+        if common > 0.0 { (((sh / common).powi(2)) * qh, ((sp / common).powi(2)) * qp) } else { (0.0, 0.0) }
+    } else {
+        (horiz_fit.weighted_ss, primary_ss)
+    };
+    let primary_no_better = primary_ss_eff >= horiz_ss_eff - 1e-12 * horiz_ss_eff.abs() || (!is_poisson && fit_is_zero_or_dust_ss(horiz_fit));
 
     let (f_statistic, p_value) = if horiz_fit.df > primary_df {
         if primary_no_better {
             (if is_poisson { None } else { Some(0.0) }, Some(1.0))
         } else if is_poisson {
-            match compare_models_lrt_deviance(horiz_fit.weighted_ss, horiz_fit.df, primary_ss, primary_df, alpha) {
+            match compare_models_lrt_deviance(horiz_ss_eff, horiz_fit.df, primary_ss_eff, primary_df, alpha) {
                 Ok(lrt) => (None, Some(lrt.p_value)),
                 Err(_) => (None, None),
             }
         } else if primary_df > 0 {
-            match compare_models_f_test(horiz_fit.weighted_ss, horiz_fit.df, primary_ss, primary_df, alpha) {
+            match compare_models_f_test(horiz_ss_eff, horiz_fit.df, primary_ss_eff, primary_df, alpha) {
                 Ok(f_res) => (Some(f_res.f_stat), Some(f_res.p_value)),
                 Err(_) => (None, None),
             }
@@ -1353,7 +1336,7 @@ pub fn compare_vs_horizontal_line(
     };
     let active_datasets = cleaned_storage.as_deref().unwrap_or(datasets);
     let null_model = HorizontalLineModel;
-    let horiz_cfg = horizontal_null_solver_config(config);
+    let horiz_cfg = comparison_horizontal::horizontal_null_solver_config(config);
     let alpha = config.confidence.alpha();
 
     let per_dataset = if !primary_fit.has_shared_parameters && active_datasets.len() == primary_fit.datasets.len() && !active_datasets.is_empty() {
@@ -1392,6 +1375,7 @@ pub fn compare_vs_horizontal_line(
                     label: ds.label.clone(),
                     primary_ambiguous: ds_fit.ambiguous,
                     primary_ss,
+                    primary_ss_scaled: dataset_weighted_ss_scaled(ds_fit),
                     primary_k: ds_fit.k_free,
                     primary_df: ds_fit.df,
                     primary_n_obs: n_obs,

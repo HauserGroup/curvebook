@@ -19,7 +19,7 @@ use curvebook_stats_core::common::{
     SurvivalFollowupSummary, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote,
     append_small_sample_note, append_uncheckable_assumptions, checklist_item, ci_cell, count_cell, init_result_sheet, is_ignored_non_numeric_cell,
     num_cell, opt_num_cell, push_scalar, record_omitted_row_reason, sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices,
-    validate_selected_data_sets,
+    validate_selected_data_sets, values_equal_within_rounding,
 };
 use curvebook_stats_core::error::StatsError;
 
@@ -34,12 +34,23 @@ use km_sheet::{
 };
 
 /// Render a confidence interval cell as `CiBound::Unavailable` whenever `se <= 0` or the endpoints
-/// collapse to zero width (e.g. boundary `S(t) in {0, 1}`, all-censored RMST, or boundary CIF).
+/// collapse within floating-point rounding (e.g. boundary `S(t) in {0, 1}`, all-censored RMST, or
+/// boundary CIF), preserving genuine narrow and subnormal intervals.
 pub(crate) fn non_degenerate_ci_cell(se: f64, lo: f64, hi: f64) -> ResultCell {
-    if se.is_finite() && se > 0.0 && lo.is_finite() && hi.is_finite() && (hi - lo).abs() > 1.0e-12 * lo.abs().max(hi.abs()).max(1.0e-300) {
+    if se.is_finite() && se > 0.0 && lo.is_finite() && hi.is_finite() && !values_equal_within_rounding(lo, hi) {
         ci_cell(lo, hi)
     } else {
         ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Unavailable, upper: curvebook_doc::CiBound::Unavailable }
+    }
+}
+
+/// Return `(Some(lo), Some(hi))` for a curve-overlay CI point only when `se > 0` and the interval
+/// has non-rounding width (emitting `(None, None)` on `t = 0`, all-censored, and boundary steps).
+pub(crate) fn non_degenerate_overlay_ci(se: f64, lo: f64, hi: f64) -> (Option<f64>, Option<f64>) {
+    if se.is_finite() && se > 0.0 && lo.is_finite() && hi.is_finite() && !values_equal_within_rounding(lo, hi) {
+        (Some(lo), Some(hi))
+    } else {
+        (None, None)
     }
 }
 
@@ -316,16 +327,10 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
                     push_scalar(&mut out, format!("Median survival ({})", km.label), Some(c_idx), med);
                 }
                 let mut curve_pts = Vec::with_capacity(km.steps.len() + 1);
-                curve_pts.push(CurveSamplePoint { x: 0.0, y: 1.0, ci_lower: Some(1.0), ci_upper: Some(1.0), pred_lower: None, pred_upper: None });
+                curve_pts.push(CurveSamplePoint { x: 0.0, y: 1.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None });
                 for s in &km.steps {
-                    curve_pts.push(CurveSamplePoint {
-                        x: s.time,
-                        y: s.survival,
-                        ci_lower: Some(s.ci_lower),
-                        ci_upper: Some(s.ci_upper),
-                        pred_lower: None,
-                        pred_upper: None,
-                    });
+                    let (ci_lower, ci_upper) = non_degenerate_overlay_ci(s.greenwood_se, s.ci_lower, s.ci_upper);
+                    curve_pts.push(CurveSamplePoint { x: s.time, y: s.survival, ci_lower, ci_upper, pred_lower: None, pred_upper: None });
                 }
                 out.fitted_curves.push(FittedCurveOverlay {
                     data_set_index: c_idx,
@@ -530,7 +535,12 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
                 let prof = cox_profile_likelihood_ci(&extraction.subjects, &beta_hat, &se_hat, cox.log_lik_model, *tie_method, confidence)?;
                 if prof.iter().all(|&(lo, hi)| !lo.is_nan() && !hi.is_nan()) {
                     for (cov, &(lo, hi)) in cox.covariates.iter_mut().zip(prof.iter()) {
-                        cov.hr_ci = (lo.exp(), hi.exp());
+                        let (hr_lo, hr_hi) = (lo.exp(), hi.exp());
+                        cov.hr_ci = if hr_lo.is_finite() && hr_hi.is_finite() && hr_lo > 0.0 && !values_equal_within_rounding(hr_lo, hr_hi) {
+                            (hr_lo, hr_hi)
+                        } else {
+                            (f64::NAN, f64::NAN)
+                        };
                     }
                     (prof, true)
                 } else {

@@ -279,38 +279,44 @@ pub fn summarize_pre_summarized_points(
         return Err(StatsError::InvalidParameter { name: "mean", value: grand_mean });
     }
     let (sd, sd_ci, sem, mean_ci) = if total_n > 1.0 {
-        let mut scale = 0.0_f64;
-        let mut dev_overflow = false;
-        for pt in points {
-            if pt.df_within > 0.0 {
-                scale = scale.max(pt.sd.abs());
-            }
-            let dev = (pt.mean - grand_mean).abs();
-            if dev.is_finite() {
-                scale = scale.max(dev);
-            } else {
-                dev_overflow = true;
-            }
-        }
-        if dev_overflow {
-            scale = scale.max(max_abs_mean);
-        }
-        let (s, se) = if scale == 0.0 {
+        let all_within_zero = points.iter().all(|pt| pt.df_within <= 0.0 || pt.sd == 0.0);
+        let means: Vec<f64> = points.iter().map(|pt| pt.mean).collect();
+        let (s, se) = if all_within_zero && curvebook_math::varies_only_by_rounding(&means) {
             (0.0, 0.0)
         } else {
-            let mut ss_within_scaled = NeumaierSum::new();
-            let mut ss_between_scaled = NeumaierSum::new();
+            let mut scale = 0.0_f64;
+            let mut dev_overflow = false;
             for pt in points {
-                if pt.df_within > 0.0 && pt.sd > 0.0 {
-                    let rs = pt.sd / scale;
-                    ss_within_scaled.add(pt.df_within * rs * rs);
+                if pt.df_within > 0.0 {
+                    scale = scale.max(pt.sd.abs());
                 }
-                let d = if dev_overflow { pt.mean / scale - grand_mean / scale } else { (pt.mean - grand_mean) / scale };
-                ss_between_scaled.add(pt.n * d * d);
+                let dev = (pt.mean - grand_mean).abs();
+                if dev.is_finite() {
+                    scale = scale.max(dev);
+                } else {
+                    dev_overflow = true;
+                }
             }
-            let ss_total_scaled = (ss_within_scaled.total() + ss_between_scaled.total()).max(0.0);
-            let var_scaled = ss_total_scaled / (total_n - 1.0);
-            (scale * var_scaled.sqrt(), scale * (var_scaled / total_n).sqrt())
+            if dev_overflow {
+                scale = scale.max(max_abs_mean);
+            }
+            if scale == 0.0 {
+                (0.0, 0.0)
+            } else {
+                let mut ss_within_scaled = NeumaierSum::new();
+                let mut ss_between_scaled = NeumaierSum::new();
+                for pt in points {
+                    if pt.df_within > 0.0 && pt.sd > 0.0 {
+                        let rs = pt.sd / scale;
+                        ss_within_scaled.add(pt.df_within * rs * rs);
+                    }
+                    let d = if dev_overflow { pt.mean / scale - grand_mean / scale } else { (pt.mean - grand_mean) / scale };
+                    ss_between_scaled.add(pt.n * d * d);
+                }
+                let ss_total_scaled = (ss_within_scaled.total() + ss_between_scaled.total()).max(0.0);
+                let var_scaled = ss_total_scaled / (total_n - 1.0);
+                (scale * var_scaled.sqrt(), scale * (var_scaled / total_n).sqrt())
+            }
         };
         let s_ci = compute_sd_ci_df(Some(s), total_n - 1.0, confidence)?;
         let m_ci = if se > 0.0 && se.is_finite() {
@@ -412,7 +418,32 @@ mod tests {
             SummarizedPoint { mean: 5.0, sd: 0.0, n: 4.0, ss_within: 0.0, df_within: 3.0 },
         ];
         let pooled = summarize_pre_summarized_points("Const", &pts, ConfidenceLevel::DEFAULT_95).expect("constant pooled");
+        assert_eq!(pooled.sd, Some(0.0));
+        assert_eq!(pooled.sem, Some(0.0));
         assert_eq!(pooled.mean_ci, None);
         assert_eq!(pooled.sd_ci, None);
+
+        // Non-dyadic identical means with unequal n (0.7 * 3 + 0.7 * 5 + 0.7 * 7 rounds grand_mean by 1 ULP)
+        // and 1-ULP separated means (0.3 vs 0.1+0.2) must both yield zero SD/SEM and no CI.
+        let pts_07 = [
+            SummarizedPoint { mean: 0.7, sd: 0.0, n: 3.0, ss_within: 0.0, df_within: 2.0 },
+            SummarizedPoint { mean: 0.7, sd: 0.0, n: 5.0, ss_within: 0.0, df_within: 4.0 },
+            SummarizedPoint { mean: 0.7, sd: 0.0, n: 7.0, ss_within: 0.0, df_within: 6.0 },
+        ];
+        let pooled_07 = summarize_pre_summarized_points("Const07", &pts_07, ConfidenceLevel::DEFAULT_95).expect("const 0.7 pooled");
+        assert_eq!(pooled_07.sd, Some(0.0));
+        assert_eq!(pooled_07.sem, Some(0.0));
+        assert_eq!(pooled_07.mean_ci, None);
+        assert_eq!(pooled_07.sd_ci, None);
+
+        let pts_ulp = [
+            SummarizedPoint { mean: 0.3, sd: 0.0, n: 3.0, ss_within: 0.0, df_within: 2.0 },
+            SummarizedPoint { mean: 0.1_f64 + 0.2_f64, sd: 0.0, n: 5.0, ss_within: 0.0, df_within: 4.0 },
+        ];
+        let pooled_ulp = summarize_pre_summarized_points("Ulp", &pts_ulp, ConfidenceLevel::DEFAULT_95).expect("ulp pooled");
+        assert_eq!(pooled_ulp.sd, Some(0.0));
+        assert_eq!(pooled_ulp.sem, Some(0.0));
+        assert_eq!(pooled_ulp.mean_ci, None);
+        assert_eq!(pooled_ulp.sd_ci, None);
     }
 }

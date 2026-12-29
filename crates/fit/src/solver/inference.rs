@@ -312,34 +312,123 @@ pub(in crate::solver) fn is_rounding_dust_ss(obs: &[ObsRecord], weighted_ss: f64
     if obs.iter().any(|o| o.ss_within > 0.0) {
         return false;
     }
-    let max_wy = obs.iter().map(|o| (o.sqrt_weight * o.point.y).abs()).fold(0.0_f64, f64::max);
-    let tol_rms = 64.0 * f64::EPSILON * max_wy;
-    let dust_ss = (obs.len() as f64) * (tol_rms * tol_rms);
+    let mut max_wy = 0.0_f64;
+    let mut max_sw = 0.0_f64;
+    let mut all_y_zero = !obs.is_empty();
+    for o in obs {
+        if o.point.y != 0.0 {
+            all_y_zero = false;
+        }
+        max_wy = max_wy.max((o.sqrt_weight * o.point.y).abs());
+        max_sw = max_sw.max(o.sqrt_weight.abs());
+    }
+    let tol_rms = if max_wy > 0.0 {
+        64.0 * f64::EPSILON * max_wy
+    } else if all_y_zero {
+        1e-12 * max_sw
+    } else {
+        0.0
+    };
+    let dust_ss = (obs.len().max(1) as f64) * (tol_rms * tol_rms);
     weighted_ss <= dust_ss
+}
+
+/// Overflow/underflow-safe `(scale, ssq)` representation of a single dataset's `weighted_ss`.
+pub(in crate::solver) fn dataset_weighted_ss_scaled(ds: &FittedDatasetResult) -> (f64, f64) {
+    if ds.weighted_ss.is_finite() && ds.weighted_ss > f64::MIN_POSITIVE * 1e6 {
+        return (ds.weighted_ss.sqrt(), 1.0);
+    }
+    let (wr_s, wr_q) = scaled_sum_squares(ds.weighted_residuals.iter().copied());
+    let rmse_pair = ds.weighted_rmse.filter(|w| w.is_finite() && *w > 0.0 && ds.n_obs > 0).map(|w| (w, ds.n_obs as f64));
+    let wr_norm = if wr_s.is_finite() && wr_q.is_finite() { wr_s * wr_q.sqrt() } else { 0.0 };
+    if let Some((rs, rq)) = rmse_pair
+        && rs * rq.sqrt() > wr_norm
+    {
+        return (rs, rq);
+    }
+    if wr_s.is_finite() && wr_q.is_finite() && wr_s > 0.0 && wr_q > 0.0 {
+        return (wr_s, wr_q);
+    }
+    if ds.weighted_ss.is_finite() && ds.weighted_ss > 0.0 { (ds.weighted_ss.sqrt(), 1.0) } else { (0.0, 0.0) }
+}
+
+/// Overflow/underflow-safe `(scale, ssq)` representation of `fit.weighted_ss = scale^2 * ssq`,
+/// recovering full precision from `weighted_residuals` / `weighted_rmse` when `weighted_ss`
+/// underflowed at extreme scales (`<= 1e-165`).
+pub(in crate::solver) fn fit_weighted_ss_scaled(fit: &NonlinearFitResult) -> (f64, f64) {
+    if fit.weighted_ss.is_finite() && fit.weighted_ss > f64::MIN_POSITIVE * 1e6 {
+        return (fit.weighted_ss.sqrt(), 1.0);
+    }
+    let (wr_s, wr_q) = scaled_sum_squares(fit.datasets.iter().flat_map(|ds| ds.weighted_residuals.iter().copied()));
+    let rmse_pair = fit.weighted_rmse.filter(|w| w.is_finite() && *w > 0.0 && fit.n_obs > 0).map(|w| (w, fit.n_obs as f64));
+    let wr_norm = if wr_s.is_finite() && wr_q.is_finite() { wr_s * wr_q.sqrt() } else { 0.0 };
+    if let Some((rs, rq)) = rmse_pair
+        && rs * rq.sqrt() > wr_norm
+    {
+        return (rs, rq);
+    }
+    if wr_s.is_finite() && wr_q.is_finite() && wr_s > 0.0 && wr_q > 0.0 {
+        return (wr_s, wr_q);
+    }
+    if fit.weighted_ss.is_finite() && fit.weighted_ss > 0.0 { (fit.weighted_ss.sqrt(), 1.0) } else { (0.0, 0.0) }
+}
+
+/// Scale-normalized `(ss_a_norm, ss_b_norm)` pair preserving the exact ratio `SS_a / SS_b` for
+/// nested Extra-SS *F* and Gaussian LRT comparisons even when raw `weighted_ss` underflows.
+pub(in crate::solver) fn normalized_ss_pair(fit_a: &NonlinearFitResult, fit_b: &NonlinearFitResult) -> (f64, f64) {
+    let (sa, qa) = fit_weighted_ss_scaled(fit_a);
+    let (sb, qb) = fit_weighted_ss_scaled(fit_b);
+    let common = sa.max(sb);
+    if !common.is_finite() || common <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let ua = sa / common;
+    let ub = sb / common;
+    ((ua * ua) * qa, (ub * ub) * qb)
 }
 
 /// Whether a least-squares [`NonlinearFitResult`]'s `weighted_ss` is zero or pure floating-point
 /// rounding dust relative to the weighted response scale.
 pub(in crate::solver) fn fit_is_zero_or_dust_ss(fit: &NonlinearFitResult) -> bool {
-    if !fit.weighted_ss.is_finite() || fit.weighted_ss <= 0.0 {
+    let (res_s, res_q) = fit_weighted_ss_scaled(fit);
+    if !res_s.is_finite() || !res_q.is_finite() || res_s <= 0.0 || res_q <= 0.0 {
         return true;
     }
     let mut max_wy = 0.0_f64;
+    let mut max_sw = 0.0_f64;
+    let mut any_finite_y = false;
+    let mut all_y_zero = true;
     for ds in &fit.datasets {
         for ((&yh, &r), &wr) in ds.y_hat.iter().zip(ds.residuals.iter()).zip(ds.weighted_residuals.iter()) {
             let y = yh + r;
             if !y.is_finite() {
                 continue;
             }
-            let sw = if r.abs() > 0.0 && wr.is_finite() { (wr / r).abs() } else { 1.0 };
-            let wy = (sw * y).abs();
-            if wy.is_finite() && wy > max_wy {
-                max_wy = wy;
+            any_finite_y = true;
+            if y != 0.0 {
+                all_y_zero = false;
+            }
+            if r.abs() > 0.0 && wr.is_finite() {
+                let sw = (wr / r).abs();
+                if sw.is_finite() {
+                    max_sw = max_sw.max(sw);
+                    let wy = (sw * y).abs();
+                    if wy.is_finite() && wy > max_wy {
+                        max_wy = wy;
+                    }
+                }
             }
         }
     }
-    let tol_rms = 64.0 * f64::EPSILON * max_wy;
-    fit.weighted_ss <= (fit.n_obs.max(1) as f64) * (tol_rms * tol_rms)
+    let tol_rms = if max_wy > 0.0 {
+        64.0 * f64::EPSILON * max_wy
+    } else if any_finite_y && all_y_zero {
+        1e-12 * max_sw.max(1.0)
+    } else {
+        0.0
+    };
+    let res_rms = res_s * (res_q / (fit.n_obs.max(1) as f64)).sqrt();
+    res_rms <= tol_rms
 }
 
 /// Total sum of squares around the replicate-weighted mean of `(y, replicates, within-replicate SS)`
@@ -380,6 +469,7 @@ pub(in crate::solver) struct WeightedGofMetrics {
 
 /// Compute Willett & Singer (1988) Weighted $R^2$, Weighted Adjusted $R^2$, Weighted RMSE,
 /// and Weighted $S_{y.x}$ using the observation weights active at convergence.
+#[cfg(test)]
 pub(in crate::solver) fn compute_weighted_gof(obs: &[ObsRecord], weighted_ss: f64, n_obs: usize, df: usize) -> WeightedGofMetrics {
     compute_weighted_gof_scaled(obs, weighted_ss, 1.0, n_obs, df)
 }

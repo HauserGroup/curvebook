@@ -1423,4 +1423,17 @@ fn kappa_perfect_agreement_marks_zero_se_ci_unavailable() {
         run_kind(&sh_f, AnalysisKind::Contingency(ContingencySpec { method: ContingencyMethod::FleissKappa, ..ContingencySpec::default() })).unwrap();
     let tab_f = rs_f.tabs.iter().find(|t| t.id == "contingency-kappa").expect("contingency-kappa");
     assert_eq!(tab_f.rows[0][2], ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable });
+
+    // Non-uniform diagonal Cohen tables & identical-profile Fleiss tables must yield exact SE = 0.0 (no cancellation dust).
+    let cohen_3x3 = cohens_kappa(&[vec![1, 0, 0], vec![0, 4, 0], vec![0, 0, 1]], KappaWeighting::Unweighted, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert_eq!(cohen_3x3.se, 0.0, "diagonal 3x3 Cohen SE must be exact 0");
+    assert!(cohen_3x3.ci.0.is_nan() && cohen_3x3.ci.1.is_nan());
+
+    let eye6: Vec<Vec<u64>> = (0..6).map(|i| (0..6).map(|j| u64::from(i == j)).collect()).collect();
+    let cohen_i6 = cohens_kappa(&eye6, KappaWeighting::Quadratic, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert_eq!(cohen_i6.se, 0.0, "I_6 Cohen SE must be exact 0");
+
+    let fleiss_ident = fleiss_kappa(&[vec![1, 4, 1], vec![1, 4, 1], vec![1, 4, 1]], ConfidenceLevel::DEFAULT_95).unwrap();
+    assert_eq!(fleiss_ident.se, 0.0, "identical-row Fleiss SE must be exact 0, got {}", fleiss_ident.se);
+    assert!(fleiss_ident.ci.0.is_nan() && fleiss_ident.ci.1.is_nan());
 }

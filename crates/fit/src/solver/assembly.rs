@@ -209,10 +209,10 @@ fn compute_derived_scalar_grads(ctx: &DerivedEvalCtx<'_>, scalars: &[DerivedScal
 }
 
 fn propagate_single_param_derived_ci(ctx: &DerivedEvalCtx<'_>, sc: &mut DerivedScalar, slot: usize, grad_s: f64, cfg: &DatasetAssemblyConfig<'_>) {
-    let var_s = cfg.cov.covariance_matrix.get(slot).and_then(|r| r.get(slot)).copied().unwrap_or(f64::NAN);
-    if var_s >= 0.0 && var_s.is_finite() {
-        let se = grad_s.abs() * var_s.sqrt();
-        if se.is_finite() {
+    let se_s = cfg.cov.standard_errors.get(slot).copied().unwrap_or(f64::NAN);
+    if se_s.is_finite() && se_s > 0.0 {
+        let se = grad_s.abs() * se_s;
+        if se.is_finite() && se > 0.0 {
             sc.se = Some(se);
         }
     }
@@ -274,7 +274,14 @@ fn compute_derived_scalars_with_ci(
     let mut scalars = model.derived_transforms_for_dataset(ds_params, model_ds_idx);
     let is_robust = cfg.solver.method == FitMethod::RobustCauchy;
     let k = layout.k_free();
-    if scalars.is_empty() || is_robust || !cfg.t_crit.is_finite() || k == 0 || cfg.cov.covariance_matrix.len() < k || cfg.parameters.len() < k {
+    if scalars.is_empty()
+        || is_robust
+        || !cfg.t_crit.is_finite()
+        || k == 0
+        || cfg.cov.standard_errors.len() < k
+        || cfg.cov.correlation_matrix.len() < k
+        || cfg.parameters.len() < k
+    {
         return scalars;
     }
 
@@ -292,8 +299,8 @@ fn compute_derived_scalars_with_ci(
             if !gs.is_finite() || gs == 0.0 {
                 continue;
             }
-            let var_s = cfg.cov.covariance_matrix.get(s).and_then(|r| r.get(s)).copied().unwrap_or(0.0);
-            let se_scale = if var_s.is_finite() && var_s > 0.0 { var_s.sqrt() } else { 0.0 };
+            let se_s = cfg.cov.standard_errors.get(s).copied().unwrap_or(0.0);
+            let se_scale = if se_s.is_finite() && se_s > 0.0 { se_s } else { 0.0 };
             let param_scale = se_scale.max(theta_s.abs() * 1e-12).max(f64::MIN_POSITIVE);
             let contrib = gs * param_scale;
             if contrib.is_finite() {
@@ -325,10 +332,11 @@ fn compute_derived_scalars_with_ci(
         if !slots_well_identified {
             continue;
         }
-        let cov_ok = sig_slots
-            .iter()
-            .all(|&a| sig_slots.iter().all(|&b| cfg.cov.covariance_matrix.get(a).and_then(|r| r.get(b)).is_some_and(|v| v.is_finite())));
-        if !cov_ok {
+        let corr_ok = sig_slots.iter().all(|&a| {
+            cfg.cov.standard_errors.get(a).is_some_and(|&se_a| se_a.is_finite() && se_a > 0.0)
+                && sig_slots.iter().all(|&b| cfg.cov.correlation_matrix.get(a).and_then(|r| r.get(b)).is_some_and(|v| v.is_finite()))
+        });
+        if !corr_ok {
             continue;
         }
 
@@ -337,28 +345,32 @@ fn compute_derived_scalars_with_ci(
                 propagate_single_param_derived_ci(&ctx, sc, s, gs, cfg);
             }
         } else {
-            // Multi-parameter first-order delta method: Var(h) = g^T Cov g.
-            let mut var_acc = NeumaierSum::new();
-            for &a in &sig_slots {
-                let Some(&ga) = g.get(a) else {
-                    continue;
-                };
-                for &b in &sig_slots {
-                    if let (Some(&gb), Some(&cov_ab)) = (g.get(b), cfg.cov.covariance_matrix.get(a).and_then(|r| r.get(b))) {
-                        var_acc.add(ga * cov_ab * gb);
+            // Multi-parameter first-order delta method in scale-safe (SE, Corr) coordinates so
+            // extreme scales (e.g. 1e-160) never underflow `Cov = SE * Corr * SE`.
+            let terms: Vec<(usize, f64)> =
+                sig_slots.iter().filter_map(|&a| Some((a, g.get(a).copied()? * cfg.cov.standard_errors.get(a).copied()?))).collect();
+            let t_scale = terms.iter().map(|&(_, t)| t.abs()).fold(0.0_f64, f64::max);
+            if t_scale.is_finite() && t_scale > 0.0 {
+                let mut quad_acc = NeumaierSum::new();
+                for &(a, ta) in &terms {
+                    let ua = ta / t_scale;
+                    for &(b, tb) in &terms {
+                        if let Some(&corr_ab) = cfg.cov.correlation_matrix.get(a).and_then(|r| r.get(b)) {
+                            quad_acc.add(ua * corr_ab * (tb / t_scale));
+                        }
                     }
                 }
-            }
-            let var_h = var_acc.total();
-            if var_h.is_finite() && var_h > 0.0 {
-                let se = var_h.sqrt();
-                if se.is_finite() && se > 0.0 {
-                    sc.se = Some(se);
-                    let lo = sc.value - cfg.t_crit * se;
-                    let hi = sc.value + cfg.t_crit * se;
-                    if lo.is_finite() && hi.is_finite() {
-                        sc.ci_lower = Some(lo);
-                        sc.ci_upper = Some(hi);
+                let q = quad_acc.total();
+                if q.is_finite() && q > 0.0 {
+                    let se = t_scale * q.sqrt();
+                    if se.is_finite() && se > 0.0 {
+                        sc.se = Some(se);
+                        let lo = sc.value - cfg.t_crit * se;
+                        let hi = sc.value + cfg.t_crit * se;
+                        if lo.is_finite() && hi.is_finite() {
+                            sc.ci_lower = Some(lo);
+                            sc.ci_upper = Some(hi);
+                        }
                     }
                 }
             }
@@ -370,6 +382,7 @@ fn compute_derived_scalars_with_ci(
 
 pub(in crate::solver) struct AssembledDatasets {
     pub(in crate::solver) ds_results: Vec<FittedDatasetResult>,
+    pub(in crate::solver) ds_raw_rss_scaled: Vec<(f64, f64)>,
     pub(in crate::solver) derived_scalars: Vec<Vec<DerivedScalar>>,
     pub(in crate::solver) interpolated_x: Vec<InterpolatedUnknown>,
     pub(in crate::solver) interpolated_y: Vec<InterpolatedUnknown>,
@@ -433,6 +446,7 @@ pub(in crate::solver) fn assemble_dataset_results(
 ) -> Result<AssembledDatasets, FitError> {
     let slot_ds_count = compute_slot_dataset_counts(layout, obs, datasets.len());
     let mut ds_results = Vec::with_capacity(datasets.len());
+    let mut ds_raw_rss_scaled = Vec::with_capacity(datasets.len());
     let mut derived_scalars = Vec::with_capacity(datasets.len());
     let mut interpolated_x = Vec::new();
     let mut interpolated_y = Vec::new();
@@ -482,6 +496,7 @@ pub(in crate::solver) fn assemble_dataset_results(
             }
         }
         let ds_rss_s = residual_sum_of_squares_scaled(ds_rss_vals.iter().copied());
+        ds_raw_rss_scaled.push(ds_rss_s);
         let ds_ss = if ds_rss_s.0.is_finite() && ds_rss_s.1.is_finite() { (ds_rss_s.0 * ds_rss_s.0) * ds_rss_s.1 } else { f64::NAN };
         let dtss_s = total_sum_of_squares_scaled(ds_y_vals.iter().map(|&(y, rep_n, ss_w)| (y, rep_n as f64, ss_w)));
         let ds_r2 = compute_r_squared_scaled(ds_rss_s, dtss_s, ds_n);
@@ -685,5 +700,5 @@ pub(in crate::solver) fn assemble_dataset_results(
         return Err(err);
     }
 
-    Ok(AssembledDatasets { ds_results, derived_scalars, interpolated_x, interpolated_y })
+    Ok(AssembledDatasets { ds_results, ds_raw_rss_scaled, derived_scalars, interpolated_x, interpolated_y })
 }

@@ -569,10 +569,12 @@ fn kmeans_extreme_scales_and_zero_within_variance_feature_anova() {
         }
     }
 
-    // Zero within-cluster variance across distinct cluster means must produce NaN F/P/R^2, never F = Inf / P = 0 / R^2 = 1.
-    let zero_w = vec![vec![0.0, 1.0], vec![0.0, 1.0], vec![0.0, 1.0], vec![10.0, 2.0], vec![10.0, 2.0], vec![10.0, 2.0]];
+    // Zero within-cluster variance across distinct cluster means must produce NaN F/P/R^2, never F = Inf / P = 0 / R^2 = 1,
+    // including non-dyadic values like 0.3 whose mean subtraction leaves O(eps) dust.
+    let zero_w = vec![vec![0.0, 0.3], vec![0.0, 0.3], vec![0.0, 0.1_f64 + 0.2_f64], vec![10.0, 1.0], vec![10.0, 1.0], vec![10.0, 1.0]];
     let zw = kmeans_feature_anova(&zero_w, &labels, &[0, 0, 0, 1, 1, 1], 2).unwrap();
     for r in &zw {
+        assert_eq!(r.ss_within, 0.0, "constant cluster ss_within must be 0, got {r:?}");
         assert!(r.f_statistic.is_nan() && r.p_value.is_nan() && r.r_squared.is_nan(), "expected NaN F/P/R2 on ms_w=0, got {r:?}");
     }
 

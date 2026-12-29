@@ -694,20 +694,29 @@ fn compute_single_pair_contrast(ctx: &SingleContrastCtx<'_>) -> ParameterContras
     }
 
     let cov = &ctx.joint_fit.covariance.covariance_matrix;
-    let cov_aa = cov.get(slot_a).and_then(|r| r.get(slot_a)).copied().unwrap_or(f64::NAN);
-    let cov_bb = cov.get(slot_b).and_then(|r| r.get(slot_b)).copied().unwrap_or(f64::NAN);
-    let cov_ab = cov.get(slot_a).and_then(|r| r.get(slot_b)).copied().unwrap_or(f64::NAN);
-    let var_diff = cov_aa + cov_bb - 2.0 * cov_ab;
-    let se_joint = if var_diff.is_finite() && var_diff > 0.0 {
-        Some(var_diff.sqrt())
-    } else if var_diff.is_finite() && var_diff == 0.0 && ctx.joint_fit.weighted_ss <= f64::MIN_POSITIVE * 1e6 {
-        Some(0.0)
+    let se_a = param_a.se;
+    let se_b = param_b.se;
+    let corr_ab = ctx.joint_fit.covariance.correlation_matrix.get(slot_a).and_then(|r| r.get(slot_b)).copied().unwrap_or(f64::NAN);
+    let se_joint = if se_a.is_finite() && se_a > 0.0 && se_b.is_finite() && se_b > 0.0 && corr_ab.is_finite() {
+        let scale = se_a.max(se_b);
+        let (ua, ub) = (se_a / scale, se_b / scale);
+        let var_u = (ua * ua + ub * ub - 2.0 * corr_ab * ua * ub).max(0.0);
+        if var_u > 0.0 {
+            let s = scale * var_u.sqrt();
+            (s.is_finite() && s > 0.0).then_some(s)
+        } else {
+            None
+        }
     } else {
-        None
+        let cov_aa = cov.get(slot_a).and_then(|r| r.get(slot_a)).copied().unwrap_or(f64::NAN);
+        let cov_bb = cov.get(slot_b).and_then(|r| r.get(slot_b)).copied().unwrap_or(f64::NAN);
+        let cov_ab = cov.get(slot_a).and_then(|r| r.get(slot_b)).copied().unwrap_or(f64::NAN);
+        let var_diff = cov_aa + cov_bb - 2.0 * cov_ab;
+        (var_diff.is_finite() && var_diff > 0.0).then(|| var_diff.sqrt())
     };
 
-    let Some(se) = se_joint else {
-        return make_omitted("Joint covariance variance for contrast is singular or non-finite".to_owned());
+    let Some(se) = se_joint.filter(|&s| s.is_finite() && s > 0.0) else {
+        return make_omitted("Joint covariance variance for contrast is zero, singular, or non-finite".to_owned());
     };
 
     let df = ctx.joint_fit.df;
@@ -721,34 +730,6 @@ fn compute_single_pair_contrast(ctx: &SingleContrastCtx<'_>) -> ParameterContras
     let Some(crit) = crit.filter(|c| c.is_finite() && *c > 0.0) else {
         return make_omitted("Unable to compute critical value for confidence level".to_owned());
     };
-
-    // Exact-fit guard (zero residual variance): degenerate point interval at diff.
-    if !is_poisson && ctx.joint_fit.weighted_ss <= f64::MIN_POSITIVE * 1e6 {
-        let ci_lo = CiBound::Finite(ctx.diff);
-        let ci_hi = CiBound::Finite(ctx.diff);
-        let p_val = if ctx.diff == 0.0 { 1.0 } else { 0.0 };
-        return ParameterContrastEntry {
-            parameter_name: ctx.pname.to_owned(),
-            dataset_a_index: ds_a_index,
-            dataset_a_label: ds_a_label,
-            dataset_b_index: ds_b_index,
-            dataset_b_label: ds_b_label,
-            estimate_a: ctx.est_a,
-            estimate_b: ctx.est_b,
-            difference: ctx.diff,
-            se_joint: Some(0.0),
-            ci_lower: ci_lo,
-            ci_upper: ci_hi,
-            ci_method: ContrastCiMethod::JointCovarianceWald,
-            ci_fallback_reason: Some("Exact zero-residual fit".to_owned()),
-            p_value_unadjusted: Some(p_val),
-            p_value_adjusted: None,
-            fold_change_ratio,
-            fold_change_ci_lower: is_log_potency.then(|| map_ci_bound_pow10(ci_lo)),
-            fold_change_ci_upper: is_log_potency.then(|| map_ci_bound_pow10(ci_hi)),
-            non_parallel_warning: ctx.non_parallel_warning.clone(),
-        };
-    }
 
     let wald_lo = ctx.diff - crit * se;
     let wald_hi = ctx.diff + crit * se;

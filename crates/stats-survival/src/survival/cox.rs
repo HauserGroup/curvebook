@@ -21,6 +21,7 @@ use curvebook_math::{ConfidenceLevel, SafeClamp, normalize_zero};
 use serde::{Deserialize, Serialize};
 
 use super::{CoxBaselinePoint, CoxCovariateResult, CoxPhResult};
+use curvebook_stats_core::common::values_equal_within_rounding;
 use curvebook_stats_core::error::StatsError;
 
 // ============================================================================
@@ -84,6 +85,12 @@ fn standardize_cox_subjects(subjects: &[CoxSubject], p: usize) -> Result<(Vec<Or
         })
         .collect();
     ordered.sort_by(|a, b| a.time.total_cmp(&b.time).then_with(|| b.event.cmp(&a.event)));
+    if ordered.len() >= 2 && values_equal_within_rounding(ordered[0].time, ordered[ordered.len() - 1].time) {
+        let t0 = ordered[0].time;
+        for s in &mut ordered {
+            s.time = t0;
+        }
+    }
     Ok((ordered, x_sds))
 }
 
@@ -94,29 +101,24 @@ pub(crate) fn prepare_cox_ordered(subjects: &[CoxSubject], p: usize) -> Result<P
 }
 
 fn validate_cox_exact_ties_budget(n: usize, clusters: &[CoxTimeCluster], p: usize) -> Result<(), StatsError> {
-    let p_sq = p.checked_mul(p).ok_or(StatsError::InvalidParameter { name: "cox_exact_ties_budget", value: f64::INFINITY })?;
-    let p_tri = p
-        .checked_mul(p.saturating_add(1))
-        .map(|v| v / 2)
-        .ok_or(StatsError::InvalidParameter { name: "cox_exact_ties_budget", value: f64::INFINITY })?;
+    let budget_err = |v: f64| StatsError::InvalidParameter { name: "cox_exact_ties_budget", value: v };
+    let p_sq = p.checked_mul(p).ok_or_else(|| budget_err(f64::INFINITY))?;
+    let p_tri = p.checked_mul(p.saturating_add(1)).map(|v| v / 2).ok_or_else(|| budget_err(f64::INFINITY))?;
     let mut total_ops = 0_usize;
     for cl in clusters {
-        let d = cl.event_end - cl.risk_start;
-        let m = n - cl.risk_start;
+        let (d, m) = (cl.event_end - cl.risk_start, n - cl.risk_start);
         if d < 2 || d >= m {
             continue;
         }
         let k_target = d.min(m - d);
-        let dp_elems = k_target.checked_add(1).and_then(|kp1| kp1.checked_mul(p_sq));
-        if dp_elems.is_none_or(|elems| elems > COX_EXACT_MAX_DP_ELEMS) {
-            return Err(StatsError::InvalidParameter { name: "cox_exact_ties_budget", value: ((k_target as f64) + 1.0) * (p as f64) * (p as f64) });
+        if k_target.checked_add(1).and_then(|kp1| kp1.checked_mul(p_sq)).is_none_or(|e| e > COX_EXACT_MAX_DP_ELEMS) {
+            return Err(budget_err(((k_target as f64) + 1.0) * (p as f64) * (p as f64)));
         }
-        let cl_ops = m.checked_mul(k_target).and_then(|mk| mk.checked_mul(p_tri));
-        let Some(next_ops) = cl_ops.and_then(|ops| total_ops.checked_add(ops)) else {
-            return Err(StatsError::InvalidParameter { name: "cox_exact_ties_budget", value: (m as f64) * (k_target as f64) * (p_tri as f64) });
+        let Some(next_ops) = m.checked_mul(k_target).and_then(|mk| mk.checked_mul(p_tri)).and_then(|ops| total_ops.checked_add(ops)) else {
+            return Err(budget_err((m as f64) * (k_target as f64) * (p_tri as f64)));
         };
         if next_ops > COX_EXACT_MAX_OPS_PER_EVAL {
-            return Err(StatsError::InvalidParameter { name: "cox_exact_ties_budget", value: next_ops as f64 });
+            return Err(budget_err(next_ops as f64));
         }
         total_ops = next_ops;
     }
@@ -188,8 +190,9 @@ pub fn cox_ph_regression_with_schoenfeld_transform(
     }
 
     let zero_beta = vec![0.0_f64; p];
+    let trivial_partial_lik = clusters.iter().all(|cl| cl.event_end == cl.risk_start || cl.event_end == n);
     let (ll_null, grad_null, info_null) = cox_eval(&ordered, &clusters, &zero_beta, tie_method, p)?;
-    let (score_chi2, score_p) = cox_score_stat_and_p(&info_null, &grad_null, p)?;
+    let (score_chi2, score_p) = if trivial_partial_lik { (f64::NAN, f64::NAN) } else { cox_score_stat_and_p(&info_null, &grad_null, p)? };
 
     let mut beta_std = vec![0.0_f64; p];
     let mut ll_curr = ll_null;
@@ -199,7 +202,7 @@ pub fn cox_ph_regression_with_schoenfeld_transform(
     let mut converged = false;
     let mut iterations = 0_usize;
 
-    for iter in 1..=80 {
+    for iter in 1..=if trivial_partial_lik { 0 } else { 80 } {
         iterations = iter;
         let info_mat = DenseMatrix::from_row_major(p, p, info.clone())?;
         let step = if let Ok(chol) = cholesky(&info_mat) {
@@ -252,8 +255,9 @@ pub fn cox_ph_regression_with_schoenfeld_transform(
     let separated = detect_cox_separation(&ordered, &clusters, &beta_std, &last_step, &info_null, &info, tie_method);
     let diverged = !converged || !ll_curr.is_finite() || beta_std.iter().any(|b| !b.is_finite());
 
-    // Never regularize (info + 1e-6*I) or substitute I when covariance is singular/separated.
-    if diverged || separated || !null_well_conditioned || !curr_well_conditioned {
+    // Never regularize (info + 1e-6*I) or substitute I when covariance is singular/separated or
+    // when all uncensored events exhaust the final risk set (zero comparable pairs; trivial L = 1).
+    if diverged || separated || trivial_partial_lik || !null_well_conditioned || !curr_well_conditioned {
         converged = false;
     }
     let cov_std = if converged { chol_opt.and_then(|chol| chol.inverse().ok()) } else { None };
@@ -287,11 +291,8 @@ pub fn cox_ph_regression_with_schoenfeld_transform(
             let s = s_std / x_sds[j];
             let z = beta_std[j] / s_std;
             let (lo, hi) = ((beta_j - z_crit * s).exp(), (beta_j + z_crit * s).exp());
-            let (hl, hh) = if lo.is_finite() && hi.is_finite() && (hi - lo).abs() > 1.0e-12 * lo.abs().max(hi.abs()).max(1.0e-300) {
-                (lo, hi)
-            } else {
-                (f64::NAN, f64::NAN)
-            };
+            let (hl, hh) =
+                if lo.is_finite() && hi.is_finite() && lo > 0.0 && !values_equal_within_rounding(lo, hi) { (lo, hi) } else { (f64::NAN, f64::NAN) };
             (s, z, norm_two_sided_p(z), hl, hh)
         } else {
             (f64::NAN, f64::NAN, f64::NAN, f64::NAN, f64::NAN)

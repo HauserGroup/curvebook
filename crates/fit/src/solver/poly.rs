@@ -79,7 +79,7 @@ impl CenteredRawPolyModel {
         let p = self.degree + 1;
         let inv_s = 1.0 / self.s_x;
         let ratio = -self.mu_x * inv_s;
-        if !inv_s.is_finite() || !ratio.is_finite() {
+        if !inv_s.is_finite() || inv_s <= 0.0 || !ratio.is_finite() {
             return None;
         }
         // Build via Pascal / binomial recurrence on column polynomials:
@@ -93,7 +93,7 @@ impl CenteredRawPolyModel {
                 if j > 0 {
                     val += inv_s * m.get(j - 1).and_then(|r| r.get(k - 1)).copied()?;
                 }
-                if !val.is_finite() {
+                if !val.is_finite() || (j == k && val == 0.0) {
                     return None;
                 }
                 *m.get_mut(j).and_then(|r| r.get_mut(k))? = val;
@@ -412,11 +412,12 @@ impl CenteredPolyContext {
         let mut cov_mat = vec![vec![0.0_f64; p]; p];
         let mut corr_mat = vec![vec![0.0_f64; p]; p];
 
+        let centered_has_var = sigma_w.is_finite() && sigma_w > 0.0 && c_unc.cov.standard_errors.iter().any(|&s| s.is_finite() && s > 0.0);
         for (i, (((((a_row, cov_row), se_slot), lo_slot), hi_slot), &theta_i)) in
             a.iter().zip(cov_mat.iter_mut()).zip(se.iter_mut()).zip(sym_lo.iter_mut()).zip(sym_hi.iter_mut()).zip(raw_theta.iter()).enumerate()
         {
             let se_i = scaled_norm2(a_row);
-            if !se_i.is_finite() {
+            if !se_i.is_finite() || (centered_has_var && se_i <= 0.0) {
                 return None;
             }
             *cov_row.get_mut(i)? = se_i * se_i;

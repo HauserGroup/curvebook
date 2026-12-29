@@ -7,8 +7,19 @@ use super::{
 #[test]
 fn solve_inverse_quadratic_exact_g_eq_1_and_extreme_regimes() {
     // Exact g = 1.0 rational unit test: a = 0, b = 1, x_c = 0, S_xx = 16, k0 in {0.25, 1.25}, t*s = 4 => g = 16 / 16 = 1.0.
-    let ctx =
-        InverseQuadraticContext { slope: 1.0, intercept: 0.0, sy_x: 2.0, t_crit: 2.0, n_inv: 0.25, x_center: 0.0, s_xx: 16.0, sqrt_sxx: 4.0, g: 1.0 };
+    let ctx = InverseQuadraticContext {
+        slope: 1.0,
+        intercept: 0.0,
+        sy_x: 2.0,
+        t_crit: 2.0,
+        n_inv: 0.25,
+        x_center: 0.0,
+        x_scale: 1.0,
+        s_xx: 16.0,
+        s_xx_scaled: 16.0,
+        sqrt_sxx: 4.0,
+        g: 1.0,
+    };
     // d = 5, k_mean = 0.25 -> [0.5*(5 - 4/5), +inf) = [2.1, +inf)
     let s_pos_mean = solve_inverse_quadratic(&ctx, 5.0, 5.0, 0.25);
     assert_eq!(s_pos_mean, InverseIntervalSet::HalfLine { lower: Some(2.1), upper: None });
@@ -32,8 +43,19 @@ fn solve_inverse_quadratic_exact_g_eq_1_and_extreme_regimes() {
     // Choose b = 1, a = 0, x_c = 0, S_xx = 16, t*s = 8 => g = 64 / 16 = 4.0, k0 = 1.0:
     // (g - 1)*16*1 = 48, g*16*1 = 64 => pick d = 7.5 (d^2 = 56.25 in (48, 64))!
     // Quadratic: 3 x^2 + 15 x + (64 - 56.25) = 3 x^2 + 15 x + 7.75 >= 0, roots (-15 +- sqrt(225 - 93))/6 = (-15 +- sqrt(132))/6 < 0!
-    let ctx_gt =
-        InverseQuadraticContext { slope: 1.0, intercept: 0.0, sy_x: 4.0, t_crit: 2.0, n_inv: 0.0, x_center: 0.0, s_xx: 16.0, sqrt_sxx: 4.0, g: 4.0 };
+    let ctx_gt = InverseQuadraticContext {
+        slope: 1.0,
+        intercept: 0.0,
+        sy_x: 4.0,
+        t_crit: 2.0,
+        n_inv: 0.0,
+        x_center: 0.0,
+        x_scale: 1.0,
+        s_xx: 16.0,
+        s_xx_scaled: 16.0,
+        sqrt_sxx: 4.0,
+        g: 4.0,
+    };
     let two_neg_rays = solve_inverse_quadratic(&ctx_gt, 7.5, 7.5, 1.0);
     let InverseIntervalSet::TwoRays { left_upper, right_lower } = two_neg_rays else {
         panic!("expected TwoRays, got {two_neg_rays:?}");
@@ -53,7 +75,9 @@ fn solve_inverse_quadratic_exact_g_eq_1_and_extreme_regimes() {
         t_crit: 2.0,
         n_inv: 0.25,
         x_center: 0.0,
+        x_scale: 1.0,
         s_xx: 16.0,
+        s_xx_scaled: 16.0,
         sqrt_sxx: 4.0,
         g: 0.25,
     };
@@ -84,7 +108,9 @@ fn solve_inverse_g_gt_1_overflow_fallback_returns_finite_two_rays() {
         t_crit: std::f64::consts::SQRT_2,
         n_inv: 0.0,
         x_center: 0.0,
+        x_scale: 1.0,
         s_xx: 1e308,
+        s_xx_scaled: 1e308,
         sqrt_sxx: 1e154,
         g: 2.0,
     };
@@ -174,4 +200,79 @@ fn constant_non_dyadic_predictor_rejected_and_zero_width_cis_omitted() {
     assert!(dem.se_slope.is_nan() && dem.se_intercept.is_nan());
     assert!(dem.ci_slope.0.is_nan() && dem.ci_slope.1.is_nan());
     assert!(dem.ci_intercept.0.is_nan() && dem.ci_intercept.1.is_nan());
+}
+
+#[test]
+fn fixed_point_rounding_dust_and_zero_width_bands_interp_omitted() {
+    let ulp_pts: Vec<DataPoint> = (1..=6).map(|i| DataPoint::xy(f64::from(i), 0.1 + 0.2)).collect();
+    let fp = simple_linear_regression(&ulp_pts, &SimpleLinearOptions { fixed_point: Some((0.0, 0.3)), ..Default::default() }).unwrap();
+    assert_eq!((fp.slope, fp.rss, fp.sy_x), (0.0, 0.0, 0.0));
+    assert!(fp.se_slope.is_nan() && fp.ci_slope.0.is_nan());
+
+    let x0_pts: Vec<DataPoint> = (1..=6).map(|i| DataPoint::xy(f64::from(i), 2.0 * (f64::from(i) - 2.0) + 0.1 * f64::from(i % 2))).collect();
+    let fp_x0 = simple_linear_regression(&x0_pts, &SimpleLinearOptions { fixed_point: Some((2.0, 0.0)), ..Default::default() }).unwrap();
+    assert_eq!(fp_x0.x_intercept, Some(2.0));
+    assert_eq!(fp_x0.x_intercept_ci, InverseIntervalSet::Undefined);
+
+    let const_pts: Vec<DataPoint> = (1..=6).map(|i| DataPoint::xy(f64::from(i), 0.1)).collect();
+    let res = simple_linear_regression(
+        &const_pts,
+        &SimpleLinearOptions { compute_bands: true, band_grid_points: 5, unknown_x_values: vec![2.5, 4.5], ..Default::default() },
+    )
+    .unwrap();
+    assert!(res.bands.iter().all(|b| b.ci_lower.is_none() && b.ci_upper.is_none() && b.pred_lower.is_none() && b.pred_upper.is_none()));
+    assert!(
+        res.interpolated_y_from_x.iter().all(|it| (it.ci_lower, it.ci_upper) == (CiBound::Unavailable, CiBound::Unavailable)
+            && it.pred_lower.is_none()
+            && it.pred_upper.is_none())
+    );
+}
+
+#[test]
+fn linear_ancova_and_deming_are_scale_equivariant_at_extreme_tiny_y() {
+    use super::compare_linear_lines;
+    use crate::{DemingOptions, deming_regression};
+
+    // Constant-Y groups with distinct elevations must omit elevation F instead of F = +Inf, P = 0.
+    let g_a: Vec<DataPoint> = (1..=4).map(|i| DataPoint::xy(f64::from(i), 5.0)).collect();
+    let g_b: Vec<DataPoint> = (1..=4).map(|i| DataPoint::xy(f64::from(i), 10.0)).collect();
+    let cmp_const = compare_linear_lines(&[&g_a, &g_b], false).unwrap();
+    assert_eq!((cmp_const.f_slopes, cmp_const.p_slopes, cmp_const.slopes_significantly_different), (0.0, 1.0, false));
+    assert!(cmp_const.f_intercepts.is_none() && cmp_const.p_intercepts.is_none());
+
+    // Noisy Y ~ 1e-162 OLS + ANCOVA must stay scale-equivariant (no RSS underflow to 0).
+    let xs = [1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let noise = [0.15_f64, -0.2, 0.1, -0.15, 0.25, -0.15];
+    let s_ols = 1e-162_f64;
+    let pts_1: Vec<DataPoint> = xs.iter().zip(noise.iter()).map(|(&x, &e)| DataPoint::xy(x, 2.0 * x + 1.0 + e)).collect();
+    let pts_s: Vec<DataPoint> = xs.iter().zip(noise.iter()).map(|(&x, &e)| DataPoint::xy(x, (2.0 * x + 1.0 + e) * s_ols)).collect();
+    let f1 = simple_linear_regression(&pts_1, &SimpleLinearOptions::default()).unwrap();
+    let fs = simple_linear_regression(&pts_s, &SimpleLinearOptions::default()).unwrap();
+    assert!(fs.r_squared < 1.0 && (fs.r_squared - f1.r_squared).abs() < 1e-12);
+    assert!(fs.f_stat.is_finite() && (fs.f_stat - f1.f_stat).abs() < 1e-9 * f1.f_stat);
+    assert!(fs.p_value > 0.0 && (fs.p_value - f1.p_value).abs() < 1e-10);
+    assert!((fs.sy_x / s_ols - f1.sy_x).abs() < 1e-10 * f1.sy_x);
+
+    let pts2_1: Vec<DataPoint> = xs.iter().zip(noise.iter()).map(|(&x, &e)| DataPoint::xy(x, 2.0 * x + 3.0 - e)).collect();
+    let pts2_s: Vec<DataPoint> = xs.iter().zip(noise.iter()).map(|(&x, &e)| DataPoint::xy(x, (2.0 * x + 3.0 - e) * s_ols)).collect();
+    let c1 = compare_linear_lines(&[&pts_1, &pts2_1], false).unwrap();
+    let cs = compare_linear_lines(&[&pts_s, &pts2_s], false).unwrap();
+    assert!((cs.f_slopes - c1.f_slopes).abs() < 1e-9 * c1.f_slopes.max(1.0));
+    assert!((cs.f_intercepts.unwrap() - c1.f_intercepts.unwrap()).abs() < 1e-9 * c1.f_intercepts.unwrap());
+
+    // Noisy Y ~ 1e-165 Deming regression must not underflow s_yy / sy_x / jackknife SE.
+    let s_dem = 1e-165_f64;
+    let d_pts_1: Vec<DataPoint> = xs.iter().zip(noise.iter()).map(|(&x, &e)| DataPoint::xy(x, 2.0 * x + 1.0 + e)).collect();
+    let d_pts_s: Vec<DataPoint> = xs.iter().zip(noise.iter()).map(|(&x, &e)| DataPoint::xy(x * s_dem, (2.0 * x + 1.0 + e) * s_dem)).collect();
+    let d1 = deming_regression(&d_pts_1, &DemingOptions::default()).unwrap();
+    let ds = deming_regression(&d_pts_s, &DemingOptions::default()).unwrap();
+    assert!((ds.slope - d1.slope).abs() < 1e-10);
+    assert!(ds.sy_x > 0.0 && (ds.sy_x / s_dem - d1.sy_x).abs() < 1e-10 * d1.sy_x);
+    assert!(ds.se_slope > 0.0 && (ds.se_slope - d1.se_slope).abs() < 1e-10 * d1.se_slope);
+    assert!(ds.se_intercept > 0.0 && (ds.se_intercept / s_dem - d1.se_intercept).abs() < 1e-10 * d1.se_intercept);
+
+    // Separate-scale Deming (X ~ 1, Y ~ 1e-165) must stay finite and non-zero.
+    let d_pts_sep: Vec<DataPoint> = xs.iter().zip(noise.iter()).map(|(&x, &e)| DataPoint::xy(x, (2.0 * x + 1.0 + e) * s_dem)).collect();
+    let d_sep = deming_regression(&d_pts_sep, &DemingOptions::default()).unwrap();
+    assert!(d_sep.slope > 0.0 && d_sep.sy_x > 0.0 && d_sep.se_slope > 0.0 && d_sep.se_intercept > 0.0);
 }

@@ -5,7 +5,7 @@ use curvebook_doc::{
     GraphSheet, PairedTrimmedEstimand, ProjectDocument, ResultSheet, TableArchetype, TwoGroupMethod, VariableRole,
 };
 use curvebook_math::sum::SummaryMoments;
-use curvebook_math::{ConfidenceLevel, SafeClamp, sorted_finite};
+use curvebook_math::{ConfidenceLevel, SafeClamp, sorted_finite, varies_only_by_rounding};
 use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_stats::bootstrap::{BootstrapDensityCurve, two_group_cliffs_delta_stat};
 use curvebook_stats::column::summarize_trimmed_mean;
@@ -23,6 +23,7 @@ use super::super::{
 };
 use super::shared::{
     BootstrapQuery, ObsPoint, TrimmedContrastQuery, effective_paired_lines, resolve_bootstrap_distribution, resolve_trimmed_contrast,
+    sanitize_ci_bounds,
 };
 use crate::column_grouped::{HalfViolinSpec, emit_half_violin_polygon};
 use crate::markers::emit_marker;
@@ -86,10 +87,11 @@ fn compute_cumming_bounds(data: &CummingData) -> ((f64, f64), (f64, f64), String
         raw_max = 1.0;
     }
     let raw_span = raw_max - raw_min;
-    let raw_pad = if raw_span > 0.0 {
+    let raw_scale = raw_min.abs().max(raw_max.abs());
+    let raw_pad = if raw_span > 16.0 * f64::EPSILON * raw_scale {
         raw_span * 0.12
-    } else if raw_min != 0.0 {
-        raw_min.abs() * 0.15
+    } else if raw_scale > 0.0 {
+        raw_scale * 0.15
     } else {
         0.15
     };
@@ -253,7 +255,11 @@ fn emit_cumming_contrasts(
             );
         }
         if let Some((ci_lo, ci_hi)) = c.ci
+            && ci_lo.is_finite()
+            && ci_hi.is_finite()
+            && ci_lo < ci_hi
             && let (Some((_, p_lo)), Some((_, p_hi))) = (val_axis.map_value(ci_lo), val_axis.map_value(ci_hi))
+            && (p_hi - p_lo).abs() > 1e-6
         {
             if is_horizontal {
                 scene.primitives.push(ScenePrimitive::Path {
@@ -629,26 +635,39 @@ fn summarize_group_center_spread(vals: &[f64], use_median: bool, ctx: &CummingLi
         if !pos.is_empty() {
             let ln_vals: Vec<f64> = pos.iter().map(|v| v.ln()).collect();
             if let Ok(m) = SummaryMoments::from_slice(&ln_vals) {
+                let gm = m.mean.exp();
+                if varies_only_by_rounding(&pos) || !gm.is_finite() {
+                    return (gm, gm, gm);
+                }
                 let sd = m.sample_sd().unwrap_or(0.0);
-                return (m.mean.exp(), (m.mean - sd).exp(), (m.mean + sd).exp());
+                let (lo, hi) = ((m.mean - sd).exp(), (m.mean + sd).exp());
+                return if lo.is_finite() && hi.is_finite() && lo < hi { (gm, lo, hi) } else { (gm, gm, gm) };
             }
         }
     }
     if ctx.is_trimmed
         && let Ok(tm) = summarize_trimmed_mean(vals, ctx.trim_proportion, ctx.confidence)
     {
-        let (lo, hi) = tm.trimmed_mean_ci.unwrap_or((tm.trimmed_mean, tm.trimmed_mean));
+        let (lo, hi) = if varies_only_by_rounding(vals) {
+            (tm.trimmed_mean, tm.trimmed_mean)
+        } else {
+            tm.trimmed_mean_ci.unwrap_or((tm.trimmed_mean, tm.trimmed_mean))
+        };
         return (tm.trimmed_mean, lo, hi);
     }
     if use_median {
         let sorted = sorted_finite(vals);
         if let Some((q1, med, q3)) = quartiles_hinge(&sorted) {
-            return (med, q1, q3);
+            return if varies_only_by_rounding(&sorted) { (med, med, med) } else { (med, q1, q3) };
         }
     }
     if let Ok(m) = SummaryMoments::from_slice(vals) {
+        if varies_only_by_rounding(vals) {
+            return (m.mean, m.mean, m.mean);
+        }
         let sd = m.sample_sd().unwrap_or(0.0);
-        return (m.mean, m.mean - sd, m.mean + sd);
+        let (lo, hi) = (m.mean - sd, m.mean + sd);
+        return if sd.is_finite() && lo.is_finite() && hi.is_finite() && lo < hi { (m.mean, lo, hi) } else { (m.mean, m.mean, m.mean) };
     }
     (0.0, 0.0, 0.0)
 }
@@ -856,7 +875,13 @@ fn build_cumming_contrasts(
                     .map(|r| (r.geometric_mean_ratio, r.geometric_mean_ratio_ci)),
             };
             if let Some((Some(est), ci_opt)) = ratio_res {
-                contrasts.push(CummingContrast { plot_group_idx: plot_idx, estimate: est, ci: ci_opt, density: None, color: plot_group.color });
+                contrasts.push(CummingContrast {
+                    plot_group_idx: plot_idx,
+                    estimate: est,
+                    ci: sanitize_ci_bounds(ci_opt, true),
+                    density: None,
+                    color: plot_group.color,
+                });
                 continue;
             }
         }
@@ -882,7 +907,13 @@ fn build_cumming_contrasts(
                 _ => None,
             };
             if let Some((est, ci_opt)) = hl_res {
-                contrasts.push(CummingContrast { plot_group_idx: plot_idx, estimate: est, ci: ci_opt, density: None, color: plot_group.color });
+                contrasts.push(CummingContrast {
+                    plot_group_idx: plot_idx,
+                    estimate: est,
+                    ci: sanitize_ci_bounds(ci_opt, false),
+                    density: None,
+                    color: plot_group.color,
+                });
                 continue;
             }
         }
@@ -907,7 +938,13 @@ fn build_cumming_contrasts(
                 },
                 warnings,
             );
-            contrasts.push(CummingContrast { plot_group_idx: plot_idx, estimate: est, ci, density: None, color: plot_group.color });
+            contrasts.push(CummingContrast {
+                plot_group_idx: plot_idx,
+                estimate: est,
+                ci: sanitize_ci_bounds(ci, false),
+                density: None,
+                color: plot_group.color,
+            });
             continue;
         }
 
@@ -920,7 +957,7 @@ fn build_cumming_contrasts(
             contrasts.push(CummingContrast {
                 plot_group_idx: plot_idx,
                 estimate: res.median_difference,
-                ci: res.ci,
+                ci: sanitize_ci_bounds(res.ci, false),
                 density: None,
                 color: plot_group.color,
             });
@@ -944,7 +981,7 @@ fn build_cumming_contrasts(
             Ok(dist) => contrasts.push(CummingContrast {
                 plot_group_idx: plot_idx,
                 estimate: dist.ci.estimate,
-                ci: Some((dist.ci.lower, dist.ci.upper)),
+                ci: sanitize_ci_bounds(Some((dist.ci.lower, dist.ci.upper)), ctx.is_lognormal),
                 density: dist.density,
                 color: plot_group.color,
             }),

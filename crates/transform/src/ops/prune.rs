@@ -404,7 +404,7 @@ fn pooled_parametric_moments(points: &[SummarizedPoint]) -> Option<(f64, f64, f6
             max_abs_mean
         } else {
             let max_diff = points.iter().map(|p| (p.mean - mean_p).abs()).fold(0.0_f64, f64::max);
-            let max_within_rms = points.iter().map(|p| (p.ss_within.max(0.0) / df).sqrt()).fold(0.0_f64, f64::max);
+            let max_within_rms = points.iter().map(|p| p.sd.abs() * (p.df_within.max(0.0) / df).sqrt()).fold(0.0_f64, f64::max);
             max_diff.max(max_within_rms)
         };
         if sd_scale == 0.0 {
@@ -414,7 +414,7 @@ fn pooled_parametric_moments(points: &[SummarizedPoint]) -> Option<(f64, f64, f6
             for pt in points {
                 let d_scaled = if diff_overflows { (pt.mean / sd_scale) - (mean_p / sd_scale) } else { (pt.mean - mean_p) / sd_scale };
                 scaled_terms.push((pt.n / df) * d_scaled * d_scaled);
-                let w_scaled = (pt.ss_within.max(0.0) / df).sqrt() / sd_scale;
+                let w_scaled = (pt.sd.abs() / sd_scale) * (pt.df_within.max(0.0) / df).sqrt();
                 scaled_terms.push(w_scaled * w_scaled);
             }
             sd_scale * sum::sum(&scaled_terms).max(0.0).sqrt()

@@ -337,11 +337,14 @@ fn hodges_lehmann_two_sample(a: &[f64], b: &[f64], confidence: ConfidenceLevel) 
         let hi_idx = (m - k).min(m - 1);
         (hl, diffs[lo_idx], diffs[hi_idx], actual_conf_pct)
     };
-    let max_input_abs = a.iter().chain(b.iter()).fold(0.0_f64, |acc, &v| acc.max(v.abs()));
-    let hl = if hl.abs() <= 16.0 * f64::EPSILON * max_input_abs { 0.0 } else { hl };
-    let degenerate_ci = (curvebook_math::varies_only_by_rounding(a) && curvebook_math::varies_only_by_rounding(b))
-        || values_equal_within_rounding(lo_ci_val, hi_ci_val)
-        || (hi_ci_val - lo_ci_val).abs() <= 16.0 * f64::EPSILON * max_input_abs;
+    let all_combined_constant = {
+        let (lo, hi) = a.iter().chain(b.iter()).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+        lo.is_finite() && hi.is_finite() && (hi - lo) <= 16.0 * f64::EPSILON * lo.abs().max(hi.abs())
+    };
+    let hl = if all_combined_constant { 0.0 } else { hl };
+    let degenerate_ci = all_combined_constant
+        || (curvebook_math::varies_only_by_rounding(a) && curvebook_math::varies_only_by_rounding(b))
+        || values_equal_within_rounding(lo_ci_val, hi_ci_val);
     let (ci, actual_conf_pct) =
         if !degenerate_ci && lo_ci_val.is_finite() && hi_ci_val.is_finite() { (Some((lo_ci_val, hi_ci_val)), actual_conf_pct) } else { (None, None) };
     Ok((hl, ci, actual_conf_pct))

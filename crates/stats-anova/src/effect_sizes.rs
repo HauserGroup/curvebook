@@ -32,18 +32,6 @@ use curvebook_stats_core::common::validate_finite_slice;
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::primitives::variance::levene_variance_core;
 
-/// Exact power-of-two scaling factor for sum-of-squares accumulation so `|dev / scale|` stays
-/// safely away from `f64` squaring overflow (`> 1e154`) and underflow (`< 1e-154`), returning
-/// `1.0` across normal magnitudes for bit-identical classical precision.
-#[inline]
-pub(crate) fn pow2_ss_scale(max_dev: f64) -> f64 {
-    if max_dev == 0.0 || !max_dev.is_finite() || (max_dev > 1e-140 && max_dev < 1e130) {
-        return 1.0;
-    }
-    let exp2 = (max_dev.log2().floor() as i32).clamp_or_lo(-1000, 1000);
-    2.0_f64.powi(exp2)
-}
-
 /// Exact power-of-two exponent `e` such that `scale_pow2(max_mag, -e)` lies in `[1, 2)`, returning
 /// `0` across normal magnitudes `(1e-140, 1e130)` for bit-identical classical precision.
 #[inline]

@@ -559,3 +559,169 @@ fn extreme_scale_subnormal_one_way_rm_two_way_and_constant_distinct_posthoc() {
         assert_no_zero_width_cis(&res, "constant_distinct_5_6_7");
     }
 }
+
+#[test]
+fn additive_rm_zero_residual_per_group_ulp_dust_and_games_howell_zero_se_guards() {
+    // 1. Additive O(1) RM blocks have zero residual variance even though column SDs are > 0:
+    //    never reconstruct RM residual MSE from between-subject SDs, and omit undefined contrasts.
+    let add_rm = col_sheet_hint(
+        "add-rm",
+        ColumnDesignHint::PairedRepeatedMeasures,
+        &[("C1", &[10.0, 20.0, 30.0, 40.0]), ("C2", &[15.0, 25.0, 35.0, 45.0]), ("C3", &[20.0, 30.0, 40.0, 50.0])],
+    );
+    for (gg, method) in [
+        (false, MultiplicityMethod::TukeyHsd),
+        (false, MultiplicityMethod::LinearTrend),
+        (true, MultiplicityMethod::TukeyHsd),
+        (true, MultiplicityMethod::HolmBonferroni),
+    ] {
+        let mut spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: gg });
+        spec.multiplicity = MultiplicitySpec { method, ..MultiplicitySpec::default() };
+        let res = run_kind(&add_rm, AnalysisKind::OneWayAnova(spec)).unwrap();
+        assert!(res.pairwise_comparisons.is_empty(), "additive RM gg={gg} {method:?}: zero-SE contrasts must be omitted");
+        assert!(res.checklist.iter().any(|c| c.assumption == "Post-hoc multiple comparisons" && c.status == ChecklistStatus::Warn));
+        assert_no_zero_width_cis(&res, &format!("additive RM gg={gg} {method:?}"));
+    }
+    let mut rm_gg_lt = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true });
+    rm_gg_lt.multiplicity = MultiplicitySpec { method: MultiplicityMethod::LinearTrend, ..MultiplicitySpec::default() };
+    let res_lt = run_kind(&add_rm, AnalysisKind::OneWayAnova(rm_gg_lt)).unwrap();
+    let lt_tab = tab_by_id(&res_lt, "linear-trend");
+    assert_eq!(lt_tab.rows[0][4], ResultCell::Empty, "RM GG linear trend F omitted on zero slope SE");
+    assert_eq!(lt_tab.rows[0][5], ResultCell::Empty, "RM GG linear trend P omitted on zero slope SE");
+
+    // 2. Per-group 1-ULP rounding dust at distinct group levels: Welch refuses; Ordinary omits zero-MSE post-hoc.
+    let ulp_a = [0.3_f64, 0.3, 0.1 + 0.2, 0.1 + 0.2];
+    let ulp_b = [1.3_f64, 1.3, 1.1 + 0.2, 1.1 + 0.2];
+    let ulp_sheet = col_sheet("per-grp-ulp", &[("A", &ulp_a), ("B", &ulp_b)]);
+    for wm in [OneWayMethod::WelchAnova, OneWayMethod::BrownForsytheAndWelch] {
+        let err = run_kind(&ulp_sheet, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(wm))).unwrap_err();
+        assert!(matches!(err, StatsError::ZeroVarianceGroups { .. }), "{wm:?}: expected ZeroVarianceGroups, got {err:?}");
+    }
+    let mut ord_ulp = OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova);
+    ord_ulp.multiplicity = tukey();
+    let res_ord = run_kind(&ulp_sheet, AnalysisKind::OneWayAnova(ord_ulp)).unwrap();
+    assert!(res_ord.pairwise_comparisons.is_empty(), "per-group 1-ULP ordinary post-hoc should be omitted");
+    assert_no_zero_width_cis(&res_ord, "per-group 1-ULP ordinary");
+
+    // 3. Games-Howell / Tamhane T2 / Dunnett T3 on A=[5,5,5], B=[2,2,2], C=[1,2,3]:
+    //    omit zero-SE A vs B while retaining valid finite A vs C and B vs C.
+    let mix_sheet = col_sheet("gh-mix", &[("A", &[5.0, 5.0, 5.0]), ("B", &[2.0, 2.0, 2.0]), ("C", &[1.0, 2.0, 3.0])]);
+    for method in [MultiplicityMethod::GamesHowell, MultiplicityMethod::TamhaneT2, MultiplicityMethod::DunnettT3] {
+        let mut spec = OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova);
+        spec.multiplicity = MultiplicitySpec { method, ..MultiplicitySpec::default() };
+        let res = run_kind(&mix_sheet, AnalysisKind::OneWayAnova(spec)).unwrap();
+        assert_eq!(res.pairwise_comparisons.len(), 2, "{method:?}: expected A vs B omitted and 2 valid pairs kept");
+        assert!(
+            res.pairwise_comparisons.iter().all(|p| !(p.label_a == "A" && p.label_b == "B")),
+            "{method:?}: zero-SE pair A vs B should be omitted"
+        );
+        let mc = tab_by_id(&res, "multiple-comparisons");
+        assert!(mc.footnotes.iter().any(|f| f.contains("A vs B")), "{method:?}: missing omission footnote");
+        assert_no_zero_width_cis(&res, &format!("gh-mix {method:?}"));
+    }
+}
+
+#[test]
+fn extreme_scale_run_blocked_rm_posthoc_summary_welch_and_nested_overflow_guards() {
+    use curvebook_math::ConfidenceLevel;
+    use curvebook_stats_anova::{
+        FactorialObservations, RunBlockInput, fit_factorial_anova, ordinary_one_way_from_summary, run_blocked_comparison,
+        unequal_variance_one_way_anova,
+    };
+
+    // 1. run_blocked_comparison at 1e-170 preserves positive SE, finite non-zero-width CI, and P value.
+    let labels = vec![String::from("Ctrl"), String::from("Drug")];
+    let mk_runs = |scale: f64| {
+        vec![
+            RunBlockInput {
+                run_label: String::from("R1"),
+                condition_replicates: vec![vec![10.0 * scale, 10.2 * scale], vec![14.5 * scale, 14.9 * scale]],
+            },
+            RunBlockInput {
+                run_label: String::from("R2"),
+                condition_replicates: vec![vec![12.1 * scale, 12.3 * scale], vec![17.2 * scale, 17.6 * scale]],
+            },
+            RunBlockInput {
+                run_label: String::from("R3"),
+                condition_replicates: vec![vec![11.0 * scale, 11.4 * scale], vec![15.1 * scale, 15.3 * scale]],
+            },
+            RunBlockInput {
+                run_label: String::from("R4"),
+                condition_replicates: vec![vec![13.2 * scale, 13.0 * scale], vec![18.8 * scale, 19.2 * scale]],
+            },
+        ]
+    };
+    let rb_base = run_blocked_comparison(&labels, &mk_runs(1.0), 0, ConfidenceLevel::DEFAULT_95).unwrap();
+    let rb_tiny = run_blocked_comparison(&labels, &mk_runs(1e-170), 0, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(rb_tiny.contrasts[0].se_block > 0.0, "run_blocked 1e-170 se_block must stay > 0");
+    assert!(rb_tiny.contrasts[0].ci_block.0 < rb_tiny.contrasts[0].ci_block.1, "run_blocked 1e-170 CI must have positive width");
+    assert_close(rb_tiny.contrasts[0].p_value_block, rb_base.contrasts[0].p_value_block, 1e-8, "run_blocked 1e-170 P");
+
+    // 2. Two-way and three-way RM factorial post-hoc at 1e-170 match unit scale without MSE underflow.
+    let mk_2w = |scale: f64| {
+        let vals =
+            [[[10.1, 11.4, 12.0, 13.3, 13.9], [14.3, 15.0, 16.9, 17.2, 18.8]], [[15.2, 16.1, 16.5, 18.4, 18.7], [22.8, 23.1, 25.4, 25.9, 27.7]]];
+        grouped_sheet_fill("rm2-tiny", 2, 2, 5, |c, r, s| Some(vals[r][c][s] * scale))
+    };
+    let rm2_spec = AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+        repeated_measures: Design::BothFactorsMatched,
+        sphericity_correction: RmSphericityCorrection::None,
+        multiplicity: tukey(),
+        ..FactorialAnovaSpec::default()
+    });
+    let rm2_base = run_kind(&mk_2w(1.0), rm2_spec.clone()).unwrap();
+    let rm2_tiny = run_kind(&mk_2w(1e-170), rm2_spec).unwrap();
+    assert_eq!(rm2_tiny.pairwise_comparisons.len(), rm2_base.pairwise_comparisons.len());
+    for (a, b) in rm2_tiny.pairwise_comparisons.iter().zip(&rm2_base.pairwise_comparisons) {
+        assert_close(a.raw_p_or_q, b.raw_p_or_q, 1e-8, "RM two-way 1e-170 post-hoc P");
+    }
+    assert_no_zero_width_cis(&rm2_tiny, "RM two-way 1e-170");
+
+    // 3. ordinary_one_way_from_summary at 1e-200 matches unit scale; Welch/BF handles 1e308 and 5e-324.
+    let sum_base = [group_input(0, "A", 6.0, 10.0, 1.2), group_input(1, "B", 6.0, 14.0, 1.5), group_input(2, "C", 6.0, 19.0, 1.1)];
+    let sum_tiny: Vec<_> = sum_base.iter().map(|g| group_input(g.index, &g.label, g.n, g.mean * 1e-200, g.sd * 1e-200)).collect();
+    let s_base = ordinary_one_way_from_summary(&sum_base, ConfidenceLevel::DEFAULT_95).unwrap();
+    let s_tiny = ordinary_one_way_from_summary(&sum_tiny, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert_close(s_tiny.f_statistic, s_base.f_statistic, 1e-8 * s_base.f_statistic.max(1.0), "summary ANOVA 1e-200 F");
+    assert_close(s_tiny.p_value, s_base.p_value, 1e-8, "summary ANOVA 1e-200 P");
+
+    let uv_big =
+        [group_input(0, "A", 6.0, 0.4e308, 0.05e308), group_input(1, "B", 6.0, 0.6e308, 0.06e308), group_input(2, "C", 6.0, 0.8e308, 0.04e308)];
+    let uv_big_res = unequal_variance_one_way_anova(&uv_big).unwrap();
+    assert!(uv_big_res.welch_w.is_finite() && uv_big_res.brown_forsythe_f_star.is_finite() && uv_big_res.brown_forsythe_p.is_finite());
+
+    let uv_sub = [group_input(0, "A", 6.0, 10.0 * 5e-324, 5e-324), group_input(1, "B", 6.0, 20.0 * 5e-324, 5e-324)];
+    let uv_sub_res = unequal_variance_one_way_anova(&uv_sub).unwrap();
+    assert!(uv_sub_res.welch_w.is_finite() && uv_sub_res.welch_w > 0.0 && uv_sub_res.brown_forsythe_f_star.is_finite());
+
+    // 4. Nested ANOVA sheet at 1e160 fails cleanly with DomainError rather than dropping SS/MS/variance cells.
+    let nt_big = nested_sheet(
+        "nt-big",
+        &[
+            ("A", &[&[10.0e160, 10.4e160, 10.8e160], &[11.2e160, 11.6e160, 12.0e160]]),
+            ("B", &[&[15.0e160, 15.5e160, 16.0e160], &[16.5e160, 17.0e160, 17.5e160]]),
+        ],
+    );
+    assert!(matches!(
+        run_kind(&nt_big, AnalysisKind::NestedComparison(NestedAnalysisSpec::default())),
+        Err(StatsError::Math(curvebook_math::MathError::DomainError { .. }))
+    ));
+
+    // 5. Exact noiseless factorial clamps roundoff SS_residual to 0.0.
+    let exact_fac = FactorialObservations {
+        factor_names: vec![String::from("A"), String::from("B")],
+        factor_levels: vec![vec![String::from("A0"), String::from("A1")], vec![String::from("B0"), String::from("B1")]],
+        rows: vec![
+            (vec![0, 0], 10.3),
+            (vec![0, 0], 10.3),
+            (vec![0, 1], 12.3),
+            (vec![0, 1], 12.3),
+            (vec![1, 0], 13.3),
+            (vec![1, 0], 13.3),
+            (vec![1, 1], 15.3),
+            (vec![1, 1], 15.3),
+        ],
+    };
+    let fac_res = fit_factorial_anova(&exact_fac, 1, SumOfSquaresType::TypeIII).unwrap();
+    assert_eq!(fac_res.ss_residual, 0.0, "exact noiseless factorial must clamp roundoff SS_residual to 0.0");
+}

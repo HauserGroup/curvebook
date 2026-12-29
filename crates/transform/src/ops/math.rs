@@ -111,7 +111,7 @@ mod presets;
 pub fn math_preset_value(preset: MathTransformPreset, v: f64) -> Option<f64> {
     presets::eval_preset(preset, v)
 }
-use self::presets::{CompiledOp, IntervalImage, MathColumnEnv, transformed_axis_title};
+use self::presets::{CompiledOp, IntervalImage, MathColumnEnv, UserExprDomainProbe, transformed_axis_title};
 
 /// Apply a single [`MathTransformOp`] to Y (and optionally X) columns.
 pub fn execute_math_op(
@@ -818,6 +818,16 @@ impl MathTransformState<'_> {
             *c2 = Cell { value: CellValue::Empty, excluded: n_excl };
             return false;
         };
+        if sem == 0.0 {
+            *c1 = Cell { value: CellValue::Empty, excluded: spread_excl };
+            *c2 = Cell { value: CellValue::Empty, excluded: n_excl };
+            if !spread_excl {
+                self.warnings.push_cell(loc.row_idx, loc.col_title, "input spread is zero; degenerate asymmetric CI blanked", || {
+                    String::from("input spread is zero; degenerate asymmetric CI blanked")
+                });
+            }
+            return false;
+        }
         let Some(t_crit) = self.t_crit_for_df(n - 1.0) else {
             *c1 = Cell { value: CellValue::Empty, excluded: spread_excl };
             *c2 = Cell { value: CellValue::Empty, excluded: n_excl };
@@ -1006,28 +1016,34 @@ impl MathTransformState<'_> {
         if matches!(op, CompiledOp::Preset(MathTransformPreset::Reciprocal) | CompiledOp::HanesWoolfY) && lo <= 0.0 && hi >= 0.0 {
             return DeltaSlope::Invalid("spread interval crosses a transform discontinuity; spread blanked");
         }
-        if op.user_expr_has_pole_or_discontinuity((lo, mean, hi), slope, loc, self.info, &mut self.rng_counter) {
-            return DeltaSlope::Invalid("spread interval crosses a transform discontinuity; spread blanked");
-        }
         let span = hi - lo;
         if matches!(op, CompiledOp::Preset(MathTransformPreset::Square))
             && ((lo < 0.0 && hi > 0.0) || (span.is_finite() && mean.abs() <= 1e-6 * span))
         {
             return DeltaSlope::Invalid("first-order delta method is degenerate at a stationary turning point; spread blanked");
         }
-        if matches!(op, CompiledOp::UserExpr(_))
-            && let IntervalImage::Bounded { lo: img_lo, hi: img_hi, crossed_turning_point, .. } =
-                op.transform_interval(lo, hi, Some(mean), loc, self.info, &mut self.rng_counter)
-        {
-            if crossed_turning_point {
-                return DeltaSlope::Invalid("first-order delta method is degenerate at a stationary turning point; spread blanked");
-            }
-            let img_span = img_hi - img_lo;
-            if span.is_finite() && img_span.is_finite() && img_span > 0.0 && slope.abs() * span <= 1e-6 * img_span {
-                let d_lo = op.derivative(lo, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter).map_or(0.0, f64::abs);
-                let d_hi = op.derivative(hi, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter).map_or(0.0, f64::abs);
-                if slope.abs() <= 1e-6 * d_lo.max(d_hi) {
+        if matches!(op, CompiledOp::UserExpr(_)) {
+            let (def_lo, def_hi) = match op.probe_user_expr_domain((lo, mean, hi), loc, self.info, &mut self.rng_counter) {
+                UserExprDomainProbe::Discontinuous => {
+                    return DeltaSlope::Invalid("spread interval crosses a transform discontinuity; spread blanked");
+                }
+                UserExprDomainProbe::DefinedSpan { lo: d_lo, hi: d_hi } => (d_lo, d_hi),
+            };
+            if def_hi > def_lo
+                && let IntervalImage::Bounded { lo: img_lo, hi: img_hi, crossed_turning_point, .. } =
+                    op.transform_interval(def_lo, def_hi, Some(mean), loc, self.info, &mut self.rng_counter)
+            {
+                if crossed_turning_point {
                     return DeltaSlope::Invalid("first-order delta method is degenerate at a stationary turning point; spread blanked");
+                }
+                let def_span = def_hi - def_lo;
+                let img_span = img_hi - img_lo;
+                if def_span.is_finite() && img_span.is_finite() && img_span > 0.0 && slope.abs() * def_span <= 1e-6 * img_span {
+                    let d_lo = op.derivative(def_lo, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter).map_or(0.0, f64::abs);
+                    let d_hi = op.derivative(def_hi, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter).map_or(0.0, f64::abs);
+                    if slope.abs() <= 1e-6 * d_lo.max(d_hi) {
+                        return DeltaSlope::Invalid("first-order delta method is degenerate at a stationary turning point; spread blanked");
+                    }
                 }
             }
         }

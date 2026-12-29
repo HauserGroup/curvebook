@@ -251,4 +251,41 @@ fn spline_sampling_handles_extreme_x_span_without_overflow() {
     assert_eq!(pts[0].x, -1e308);
     assert_eq!(pts[5].x, 0.0);
     assert_eq!(pts[10].x, 1e308);
+
+    // Extreme-X inverse solve on [-1e308, 1e308] must not overflow x_hi - x_lo.
+    let p2p = fit_point_to_point(&[(-1e308, -1.0), (0.0, 0.0), (1e308, 1.0)]).unwrap();
+    let roots = p2p.solve_inverse(0.0, -1e308, 1e308);
+    assert_eq!(roots, vec![0.0]);
+    let lowess = fit_lowess_curve(&[(-1e308, -1.0), (-0.5e308, -0.5), (0.0, 0.0), (0.5e308, 0.5), (1e308, 1.0)], 0.75, 0).unwrap();
+    let l_roots = lowess.solve_inverse(0.0, -1e308, 1e308);
+    assert_eq!(l_roots.len(), 1, "{l_roots:?}");
+    assert!(l_roots[0].is_finite() && l_roots[0].abs() <= 1e296, "{l_roots:?}");
+}
+
+#[test]
+fn constant_curve_inverse_interpolation_is_blank_uninvertible() {
+    // F48: constant and 1-ULP-constant curves must not return arbitrary X = x_0 or "Multiple crossings (201)".
+    for ys in [[5.0, 5.0, 5.0, 5.0, 5.0], [0.3, 0.1 + 0.2, 0.3, 0.1 + 0.2, 0.3]] {
+        let pts: Vec<(f64, f64)> = (0..5).map(|i| (i as f64, ys[i])).collect();
+        for model in [fit_point_to_point(&pts).unwrap(), fit_natural_cubic_spline(&pts).unwrap(), fit_lowess_curve(&pts, 0.75, 0).unwrap()] {
+            assert!(model.solve_inverse(ys[0], 0.0, 4.0).is_empty(), "constant curve must not report roots");
+        }
+    }
+
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 6).unwrap();
+    for r in 0..5 {
+        xy.x_cells[r] = vec![Cell::number(r as f64)];
+        xy.data_sets[0].cells[r] = vec![Cell::number(5.0)];
+    }
+    // Row 5: blank X, Y = 5.0 -> inverse unknown query.
+    xy.x_cells[5] = vec![Cell::empty()];
+    xy.data_sets[0].cells[5] = vec![Cell::number(5.0)];
+    let sheet = DataSheet::new("const-inv", "ConstInv", TableArchetype::Xy(xy)).unwrap();
+    for method in [Method::PointToPoint, Method::NaturalCubicSpline, Method::Lowess] {
+        let spec = Spec { method, interpolate_unknowns: true, ..Spec::default() };
+        let res = run_spline(&sheet, &spec).unwrap();
+        let unk_tab = res.tabs.iter().find(|t| t.kind == ResultTabKind::InterpolatedUnknowns).expect("unknowns tab");
+        assert_eq!(unk_tab.rows[0][3], ResultCell::Empty, "{method:?}: constant curve inverse X must be blank");
+        assert_eq!(unk_tab.rows[0][4], ResultCell::Text(String::from("Uninvertible (constant curve)")), "{method:?}");
+    }
 }

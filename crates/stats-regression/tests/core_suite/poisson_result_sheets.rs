@@ -400,3 +400,316 @@ fn quasipoisson_constant_positive_counts_omits_zero_width_ci_and_fake_p() {
     }
     assert!(params.footnotes.iter().any(|f| f.contains("zero") && f.contains("unavailable")));
 }
+
+#[test]
+fn glm_rejects_ulp_constant_predictor_with_intercept_across_families() {
+    use curvebook_math::{ConfidenceLevel, DenseMatrix, MathError};
+    use curvebook_stats_regression::StatsError;
+    use curvebook_stats_regression::regression::{multiple_logistic_regression, multiple_negbin_regression, multiple_poisson_regression};
+
+    let conf = ConfidenceLevel::DEFAULT_95;
+    let names = [String::from("Intercept"), String::from("X")];
+    let y_bin = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    let y_cnt = [2.0, 3.0, 1.0, 2.0, 12.0, 14.0, 11.0, 15.0];
+    let x_ulp_03 = [0.3, 0.3, 0.3, 0.3, 0.1_f64 + 0.2_f64, 0.1_f64 + 0.2_f64, 0.1_f64 + 0.2_f64, 0.1_f64 + 0.2_f64];
+    let x_ulp_1e8 = [1e8, 1e8, 1e8, 1e8, 1e8 + 1e-8, 1e8 + 1e-8, 1e8 + 1e-8, 1e8 + 1e-8];
+
+    for (label, xs) in [("0.3 vs 0.1+0.2", x_ulp_03), ("1e8 +/- 1e-8", x_ulp_1e8)] {
+        let x_mat = DenseMatrix::from_fn(xs.len(), 2, |r, c| if c == 0 { 1.0 } else { xs[r] }).unwrap();
+        assert!(
+            matches!(multiple_logistic_regression(&x_mat, &y_bin, &names, false, conf), Err(StatsError::Math(MathError::SingularMatrix { .. }))),
+            "logistic GLM must reject ULP-constant predictor ({label})"
+        );
+        assert!(
+            matches!(multiple_poisson_regression(&x_mat, &y_cnt, &names, false, conf), Err(StatsError::Math(MathError::SingularMatrix { .. }))),
+            "poisson GLM must reject ULP-constant predictor ({label})"
+        );
+        assert!(
+            matches!(multiple_negbin_regression(&x_mat, &y_cnt, &names, false, conf), Err(StatsError::Math(MathError::SingularMatrix { .. }))),
+            "negbin GLM must reject ULP-constant predictor ({label})"
+        );
+    }
+}
+
+#[test]
+fn linear_glm_hc1_sandwich_and_oos_preserve_scale_equivariance_and_omit_exact_fit_oos_cis() {
+    use curvebook_doc::{CiBound, GlmDispersionMode, GlmFamily, GlmSpec};
+    use curvebook_math::{ConfidenceLevel, DenseMatrix};
+    use curvebook_stats_regression::glm_ext::predict_linear_oos;
+
+    let xs = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+    let ys_unit = [2.1, 3.9, 6.4, 7.7, 10.5, 11.8, 14.3, 15.6];
+    let x_oos = 4.5_f64;
+
+    let run_scaled = |scale: f64| {
+        let mut mv = MultipleVariablesTable::new(2, xs.len() + 1).unwrap();
+        mv.variables[0].title = String::from("Y");
+        mv.variables[1].title = String::from("X");
+        for i in 0..xs.len() {
+            mv.variables[0].cells[i] = Cell::number(ys_unit[i] * scale);
+            mv.variables[1].cells[i] = Cell::number(xs[i]);
+        }
+        mv.variables[0].cells[xs.len()] = Cell::empty();
+        mv.variables[1].cells[xs.len()] = Cell::number(x_oos);
+        let sh = DataSheet::new(SheetId::new("lin-hc1"), "Lin HC1", TableArchetype::MultipleVariables(mv)).unwrap();
+        run_analysis(
+            &sh,
+            &AnalysisSpec::new(
+                SheetId::new("lin-hc1-res"),
+                sh.id.clone(),
+                AnalysisKind::GeneralizedLinearModel(GlmSpec {
+                    family: GlmFamily::Linear,
+                    response_column: 0,
+                    predictor_columns: vec![1],
+                    dispersion_mode: GlmDispersionMode::RobustSandwich,
+                    emit_influence_diagnostics: true,
+                    ..Default::default()
+                }),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+
+    let base = run_scaled(1.0);
+    let cell_f = |c: &ResultCell| match *c {
+        ResultCell::Number { value, .. } => value,
+        ref other => panic!("expected Number, got {other:?}"),
+    };
+    let cell_ci = |c: &ResultCell| match *c {
+        ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) } => (lo, hi),
+        ref other => panic!("expected finite CI, got {other:?}"),
+    };
+    let base_p = tab_by_id(&base, "glm-linear-params").expect("base params");
+    let base_oos = tab_by_id(&base, "glm-oos-predictions").expect("base oos");
+    let base_diag = tab_by_id(&base, "glm-linear-diagnostics").expect("base diag");
+
+    for scale in [1.0e-170_f64, 1.0e160_f64] {
+        let rs = run_scaled(scale);
+        let params = tab_by_id(&rs, "glm-linear-params").expect("params");
+        assert!(
+            !params.footnotes.iter().any(|f| f.contains("Exact linear fit")),
+            "scale={scale:e}: noisy HC1 linear GLM must not emit false exact-fit footnote"
+        );
+        for r in 0..2 {
+            let se = cell_f(&params.rows[r][1]);
+            let se_ref = cell_f(&base_p.rows[r][1]) * scale;
+            assert!((se - se_ref).abs() <= 1e-10 * se_ref.abs(), "scale={scale:e} row={r} SE mismatch: {se:e} vs {se_ref:e}");
+            let t = cell_f(&params.rows[r][2]);
+            let t_ref = cell_f(&base_p.rows[r][2]);
+            assert!((t - t_ref).abs() <= 1e-10 * t_ref.abs().max(1.0), "scale={scale:e} row={r} t mismatch: {t} vs {t_ref}");
+        }
+        let oos = tab_by_id(&rs, "glm-oos-predictions").expect("oos");
+        let se_fit = cell_f(&oos.rows[0][1]);
+        let se_fit_ref = cell_f(&base_oos.rows[0][1]) * scale;
+        assert!((se_fit - se_fit_ref).abs() <= 1e-10 * se_fit_ref.abs(), "scale={scale:e} OOS SE mismatch: {se_fit:e} vs {se_fit_ref:e}");
+        let (ci_lo, ci_hi) = cell_ci(&oos.rows[0][2]);
+        let (b_ci_lo, b_ci_hi) = cell_ci(&base_oos.rows[0][2]);
+        assert!((ci_lo - b_ci_lo * scale).abs() <= 1e-10 * (b_ci_lo * scale).abs().max(scale));
+        assert!((ci_hi - b_ci_hi * scale).abs() <= 1e-10 * (b_ci_hi * scale).abs().max(scale));
+        let (pi_lo, pi_hi) = cell_ci(&oos.rows[0][3]);
+        let (b_pi_lo, b_pi_hi) = cell_ci(&base_oos.rows[0][3]);
+        assert!((pi_lo - b_pi_lo * scale).abs() <= 1e-10 * (b_pi_lo * scale).abs().max(scale));
+        assert!((pi_hi - b_pi_hi * scale).abs() <= 1e-10 * (b_pi_hi * scale).abs().max(scale));
+
+        let diag = tab_by_id(&rs, "glm-linear-diagnostics").expect("diag");
+        assert!((cell_f(&diag.rows[0][3]) - cell_f(&base_diag.rows[0][3])).abs() <= 1e-10, "std resid at scale={scale:e}");
+        assert!((cell_f(&diag.rows[0][6]) - cell_f(&base_diag.rows[0][6])).abs() <= 1e-10, "Cook's D at scale={scale:e}");
+    }
+
+    // Exact zero-residual linear GLM omits zero-width OOS CI and PI.
+    let mut mv_ex = MultipleVariablesTable::new(2, xs.len() + 1).unwrap();
+    mv_ex.variables[0].title = String::from("Y");
+    mv_ex.variables[1].title = String::from("X");
+    for i in 0..xs.len() {
+        mv_ex.variables[0].cells[i] = Cell::number(2.0 * xs[i]);
+        mv_ex.variables[1].cells[i] = Cell::number(xs[i]);
+    }
+    mv_ex.variables[0].cells[xs.len()] = Cell::empty();
+    mv_ex.variables[1].cells[xs.len()] = Cell::number(x_oos);
+    let sh_ex = DataSheet::new(SheetId::new("lin-exact-oos"), "Exact OOS", TableArchetype::MultipleVariables(mv_ex)).unwrap();
+    let rs_ex = run_analysis(
+        &sh_ex,
+        &AnalysisSpec::new(
+            SheetId::new("lin-exact-oos-res"),
+            sh_ex.id.clone(),
+            AnalysisKind::GeneralizedLinearModel(GlmSpec {
+                family: GlmFamily::Linear,
+                response_column: 0,
+                predictor_columns: vec![1],
+                ..Default::default()
+            }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let oos_ex = tab_by_id(&rs_ex, "glm-oos-predictions").expect("exact oos tab");
+    assert!((cell_f(&oos_ex.rows[0][0]) - 9.0).abs() < 1e-12);
+    assert_eq!(oos_ex.rows[0][2], ResultCell::Empty, "exact-fit OOS CI must be Empty");
+    assert_eq!(oos_ex.rows[0][3], ResultCell::Empty, "exact-fit OOS PI must be Empty");
+
+    let x_q = DenseMatrix::from_row_major(1, 2, vec![1.0, 4.5]).unwrap();
+    let direct_zero = predict_linear_oos(&x_q, &[0.0, 2.0], &[vec![0.0, 0.0], vec![0.0, 0.0]], 0.0, 6.0, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(direct_zero[0].ci.0.is_nan() && direct_zero[0].ci.1.is_nan());
+    assert!(direct_zero[0].pi.0.is_nan() && direct_zero[0].pi.1.is_nan());
+}
+
+#[test]
+fn glm_ratio_cis_omit_collapsed_unity_at_1e17_and_profile_ci_converges_with_distant_x() {
+    use curvebook_doc::{GlmFamily, GlmSpec, RegressionCiMethod};
+    use curvebook_math::{ConfidenceLevel, DenseMatrix};
+    use curvebook_stats_regression::glm_ext::{profile_ci_logistic, profile_ci_negbin, profile_ci_poisson};
+    use curvebook_stats_regression::regression::{multiple_logistic_regression, multiple_negbin_regression, multiple_poisson_regression};
+
+    let conf = ConfidenceLevel::DEFAULT_95;
+    let names = [String::from("Intercept"), String::from("X")];
+
+    // 1. x ~ 1e17 produces beta ~ 1e-17 where exp(beta_ci) collapses to [1.0, 1.0]: omit collapsed ratio CI.
+    let x17 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0].map(|v| v * 1.0e17);
+    let y_bin = [0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0];
+    let y_cnt = [2.0, 3.0, 4.0, 5.0, 7.0, 9.0, 12.0, 16.0, 21.0, 28.0];
+    let dm17 = DenseMatrix::from_fn(x17.len(), 2, |r, c| if c == 0 { 1.0 } else { x17[r] }).unwrap();
+
+    let log17 = multiple_logistic_regression(&dm17, &y_bin, &names, false, conf).unwrap();
+    assert!(log17.terms[1].exp_beta_ci.0.is_nan() && log17.terms[1].exp_beta_ci.1.is_nan(), "logistic OR CI must omit collapsed [1, 1]");
+    let pois17 = multiple_poisson_regression(&dm17, &y_cnt, &names, false, conf).unwrap();
+    assert!(pois17.terms[1].exp_beta_ci.0.is_nan() && pois17.terms[1].exp_beta_ci.1.is_nan(), "poisson RR CI must omit collapsed [1, 1]");
+    let nb17 = multiple_negbin_regression(&dm17, &y_cnt, &names, false, conf).unwrap();
+    assert!(nb17.terms[1].exp_beta_ci.0.is_nan() && nb17.terms[1].exp_beta_ci.1.is_nan(), "negbin IRR CI must omit collapsed [1, 1]");
+
+    let mut mv = MultipleVariablesTable::new(2, x17.len()).unwrap();
+    mv.variables[0].title = String::from("Y");
+    mv.variables[1].title = String::from("X");
+    for i in 0..x17.len() {
+        mv.variables[0].cells[i] = Cell::number(y_bin[i]);
+        mv.variables[1].cells[i] = Cell::number(x17[i]);
+    }
+    let sh = DataSheet::new(SheetId::new("log-1e17"), "Log 1e17", TableArchetype::MultipleVariables(mv)).unwrap();
+    let rs = run_analysis(
+        &sh,
+        &AnalysisSpec::new(
+            SheetId::new("log-1e17-res"),
+            sh.id.clone(),
+            AnalysisKind::GeneralizedLinearModel(GlmSpec {
+                family: GlmFamily::Logistic,
+                response_column: 0,
+                predictor_columns: vec![1],
+                ci_method: RegressionCiMethod::Wald,
+                ..Default::default()
+            }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let params = tab_by_id(&rs, "glm-logistic-params").expect("logistic params");
+    let ratios = tab_by_id(&rs, "glm-logistic-ratios").expect("logistic ratios");
+    assert_eq!(params.rows[1][5], ResultCell::Empty, "collapsed OR CI must be Empty on params tab");
+    assert_eq!(ratios.rows[1][5], ResultCell::Empty, "collapsed OR CI must be Empty on ratios tab");
+    assert!(matches!(ratios.rows[1][2], ResultCell::ConfidenceInterval { .. }), "beta CI on log-odds scale must remain finite");
+
+    // 2. Distant-X (xfar = 1e8) profile-likelihood CIs match bulk-only profile CIs across Logistic, Poisson, and NB2.
+    let x_log_bulk = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 4.0, 4.0, 4.0, 8.0, 8.0, 8.0, 16.0, 16.0, 16.0];
+    let y_log_bulk = [1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+    let d_lb = DenseMatrix::from_fn(x_log_bulk.len(), 2, |r, c| if c == 0 { 1.0 } else { x_log_bulk[r] }).unwrap();
+    let fl_b = multiple_logistic_regression(&d_lb, &y_log_bulk, &names, false, conf).unwrap();
+    let pl_b = profile_ci_logistic(
+        &d_lb,
+        &y_log_bulk,
+        &[fl_b.terms[0].beta, fl_b.terms[1].beta],
+        &[fl_b.terms[0].se, fl_b.terms[1].se],
+        fl_b.log_lik_model,
+        conf,
+    )
+    .unwrap();
+    let mut xl = x_log_bulk.to_vec();
+    xl.push(1.0e8);
+    let mut yl = y_log_bulk.to_vec();
+    yl.push(0.0);
+    let d_lf = DenseMatrix::from_fn(xl.len(), 2, |r, c| if c == 0 { 1.0 } else { xl[r] }).unwrap();
+    let fl_f = multiple_logistic_regression(&d_lf, &yl, &names, false, conf).unwrap();
+    let pl_f =
+        profile_ci_logistic(&d_lf, &yl, &[fl_f.terms[0].beta, fl_f.terms[1].beta], &[fl_f.terms[0].se, fl_f.terms[1].se], fl_f.log_lik_model, conf)
+            .unwrap();
+    for j in 0..2 {
+        assert!(
+            (pl_f[j].0 - pl_b[j].0).abs() < 1e-6 && (pl_f[j].1 - pl_b[j].1).abs() < 1e-6,
+            "logistic profile CI j={j}: {:?} vs {:?}",
+            pl_f[j],
+            pl_b[j]
+        );
+    }
+
+    let x_cb = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 4.0, 4.0, 8.0, 8.0, 24.0, 24.0, 48.0, 48.0, 96.0, 96.0, 240.0, 240.0];
+    let y_pb = [100.0, 95.0, 62.0, 58.0, 36.0, 40.0, 14.0, 12.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let y_nb = [130.0, 60.0, 90.0, 31.0, 20.0, 55.0, 22.0, 6.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let d_cb = DenseMatrix::from_fn(x_cb.len(), 2, |r, c| if c == 0 { 1.0 } else { x_cb[r] }).unwrap();
+    let mut xc = x_cb.to_vec();
+    xc.push(1.0e8);
+    let d_cf = DenseMatrix::from_fn(xc.len(), 2, |r, c| if c == 0 { 1.0 } else { xc[r] }).unwrap();
+
+    let fp_b = multiple_poisson_regression(&d_cb, &y_pb, &names, false, conf).unwrap();
+    let pp_b = profile_ci_poisson(
+        &d_cb,
+        &y_pb,
+        &[fp_b.terms[0].beta, fp_b.terms[1].beta],
+        &[fp_b.terms[0].se, fp_b.terms[1].se],
+        fp_b.log_lik_model,
+        None,
+        conf,
+    )
+    .unwrap();
+    let mut yp = y_pb.to_vec();
+    yp.push(0.0);
+    let fp_f = multiple_poisson_regression(&d_cf, &yp, &names, false, conf).unwrap();
+    let pp_f = profile_ci_poisson(
+        &d_cf,
+        &yp,
+        &[fp_f.terms[0].beta, fp_f.terms[1].beta],
+        &[fp_f.terms[0].se, fp_f.terms[1].se],
+        fp_f.log_lik_model,
+        None,
+        conf,
+    )
+    .unwrap();
+    for j in 0..2 {
+        assert!(
+            (pp_f[j].0 - pp_b[j].0).abs() < 1e-6 && (pp_f[j].1 - pp_b[j].1).abs() < 1e-6,
+            "poisson profile CI j={j}: {:?} vs {:?}",
+            pp_f[j],
+            pp_b[j]
+        );
+    }
+
+    let fn_b = multiple_negbin_regression(&d_cb, &y_nb, &names, false, conf).unwrap();
+    let pn_b = profile_ci_negbin(
+        &d_cb,
+        &y_nb,
+        &[fn_b.terms[0].beta, fn_b.terms[1].beta],
+        &[fn_b.terms[0].se, fn_b.terms[1].se],
+        fn_b.theta,
+        fn_b.log_lik_model,
+        conf,
+    )
+    .unwrap();
+    let mut yn = y_nb.to_vec();
+    yn.push(0.0);
+    let fn_f = multiple_negbin_regression(&d_cf, &yn, &names, false, conf).unwrap();
+    let pn_f = profile_ci_negbin(
+        &d_cf,
+        &yn,
+        &[fn_f.terms[0].beta, fn_f.terms[1].beta],
+        &[fn_f.terms[0].se, fn_f.terms[1].se],
+        fn_f.theta,
+        fn_f.log_lik_model,
+        conf,
+    )
+    .unwrap();
+    for j in 0..2 {
+        assert!(
+            (pn_f[j].0 - pn_b[j].0).abs() < 1e-5 && (pn_f[j].1 - pn_b[j].1).abs() < 1e-5,
+            "negbin profile CI j={j}: {:?} vs {:?}",
+            pn_f[j],
+            pn_b[j]
+        );
+    }
+}

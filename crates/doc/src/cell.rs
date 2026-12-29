@@ -950,7 +950,12 @@ impl SubcolumnMode {
                     return None;
                 }
                 let (lower, upper) = if low <= high { (low, high) } else { (high, low) };
-                (lower <= center && center <= upper).then_some(ExplicitErrorBounds { center, lower, upper })
+                let tol = 16.0 * f64::EPSILON * center.abs().max(lower.abs()).max(upper.abs());
+                (center + tol >= lower && center <= upper + tol).then_some(ExplicitErrorBounds {
+                    center,
+                    lower: lower.min(center),
+                    upper: upper.max(center),
+                })
             }
         }
     }
@@ -1156,6 +1161,11 @@ mod parse_import_number_tests {
             assert_eq!(
                 mode.explicit_bounds(&[Cell::number(12.0), Cell::number(8.0), Cell::number(12.0)]),
                 Some(ExplicitErrorBounds { center: 12.0, lower: 8.0, upper: 12.0 })
+            );
+            // 1-ULP boundary rounding (e.g., 0.3 vs 0.1 + 0.2) is accepted and snapped to lower <= center <= upper.
+            assert_eq!(
+                mode.explicit_bounds(&[Cell::number(0.3), Cell::number(0.1 + 0.2), Cell::number(1.0)]),
+                Some(ExplicitErrorBounds { center: 0.3, lower: 0.3, upper: 1.0 })
             );
         }
     }

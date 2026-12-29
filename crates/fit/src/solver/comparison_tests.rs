@@ -1,5 +1,6 @@
+use super::comparison_horizontal::horizontal_null_solver_config;
 use super::*;
-use curvebook_doc::IdentifiabilityMode;
+use curvebook_doc::{IdentifiabilityMode, WeightingScheme};
 
 #[test]
 fn comparison_refit_config_strips_unused_extras_and_preserves_needed_diagnostics() {
@@ -498,4 +499,275 @@ fn nonlinear_straight_line_is_scale_equivariant_at_1e_minus_160() {
     assert!((int_s.estimate / s - int_1.estimate).abs() < 1e-11);
     assert!((int_s.se / s - int_1.se).abs() < 1e-10 * int_1.se);
     assert!(int_s.hougaard_g1.is_finite() && (int_s.hougaard_g1 - int_1.hougaard_g1).abs() < 1e-9);
+}
+
+#[test]
+fn pass2_tiny_scale_lof_pooled_wls_comparisons_contrasts_and_poly_guards() {
+    use curvebook_doc::{CiBound, CurveParameterContrastSpec, ModelComparisonSpec, ParameterRule, ParameterScope, WeightingScheme};
+    use curvebook_fit_models::error::{FitError, FitStatus};
+    use curvebook_fit_models::library::get_builtin_model;
+    use curvebook_fit_models::types::{DataPoint, DatasetSeries, HookContext};
+
+    use super::{ModelComparisonOutcome, compare_models, compare_vs_horizontal_line};
+    use crate::solver::contrasts::{ContrastCiMethod, compute_curve_parameter_contrasts};
+    use crate::solver::fit_nonlinear;
+    use crate::solver::inference::fit_is_zero_or_dust_ss;
+
+    let line = get_builtin_model("straight_line").unwrap();
+    let poly2 = get_builtin_model("polynomial_2").unwrap();
+    let poly3 = get_builtin_model("polynomial_3").unwrap();
+    let four_pl = get_builtin_model("4pl").unwrap();
+    let hooks = HookContext::default();
+
+    // 1. Replicate lack-of-fit SS must be unscaled back to original units at 1e-160.
+    let s160 = 1e-160_f64;
+    let rep_xs = [1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0];
+    let rep_ys = [3.4, 3.6, 5.9, 6.1, 8.8, 9.2, 12.9, 13.1];
+    let make_rep = |sc: f64| {
+        [DatasetSeries {
+            data_set_index: 0,
+            label: "Rep".to_owned(),
+            points: rep_xs.iter().zip(rep_ys.iter()).map(|(&x, &y)| DataPoint::xy(x, y * sc)).collect(),
+            unknowns_y: Vec::new(),
+            unknowns_x: Vec::new(),
+            is_pre_summarized: false,
+            column_title_value: None,
+        }]
+    };
+    let cfg_lof = SolverConfig { compute_lack_of_fit: true, compute_profile_ci: false, ..SolverConfig::default() };
+    let lof_1 = fit_nonlinear(line.as_ref(), &make_rep(1.0), &hooks, &cfg_lof).unwrap().lack_of_fit.unwrap();
+    let lof_s = fit_nonlinear(line.as_ref(), &make_rep(s160), &hooks, &cfg_lof).unwrap().lack_of_fit.unwrap();
+    assert!((lof_s.f_stat - lof_1.f_stat).abs() < 1e-9 * lof_1.f_stat);
+    assert!(lof_s.ss_pure_error < 1e-300 && lof_s.ss_lack_of_fit < 1e-300);
+
+    // 2. At s = 1e-165: nested F/LRT, horizontal comparison, independent pooled WLS/AICc, and shared ds RMSE stay exact.
+    let s165 = 1e-165_f64;
+    let xs6 = [1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let y_quad_1 = [2.9, 7.2, 13.8, 23.1, 34.8, 49.2];
+    let make_ds = |idx: usize, sc: f64, shift: f64| DatasetSeries {
+        data_set_index: idx,
+        label: format!("D{idx}"),
+        points: xs6.iter().zip(y_quad_1.iter()).map(|(&x, &y)| DataPoint::xy(x, (y + shift) * sc)).collect(),
+        unknowns_y: Vec::new(),
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    };
+    let cfg_fast = SolverConfig { compute_profile_ci: false, compute_bands: false, curve_overlay_segments: 0, ..SolverConfig::default() };
+    let ds_1 = [make_ds(0, 1.0, 0.0)];
+    let ds_s = [make_ds(0, s165, 0.0)];
+    let f_line_1 = fit_nonlinear(line.as_ref(), &ds_1, &hooks, &cfg_fast).unwrap();
+    let f_line_s = fit_nonlinear(line.as_ref(), &ds_s, &hooks, &cfg_fast).unwrap();
+    assert!(!fit_is_zero_or_dust_ss(&f_line_s));
+    let (_, cmp_f_1) = compare_models(
+        &f_line_1,
+        poly2.as_ref(),
+        &ds_1,
+        &hooks,
+        &cfg_fast,
+        &ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "polynomial_2".to_owned() },
+    )
+    .unwrap();
+    let (_, cmp_f_s) = compare_models(
+        &f_line_s,
+        poly2.as_ref(),
+        &ds_s,
+        &hooks,
+        &cfg_fast,
+        &ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "polynomial_2".to_owned() },
+    )
+    .unwrap();
+    let (ModelComparisonOutcome::ExtraSumOfSquaresF(r1), ModelComparisonOutcome::ExtraSumOfSquaresF(rs)) = (cmp_f_1, cmp_f_s) else {
+        panic!("expected F");
+    };
+    assert!((rs.f_stat - r1.f_stat).abs() < 1e-8 * r1.f_stat, "f1={} fs={}", r1.f_stat, rs.f_stat);
+
+    let h1 = compare_vs_horizontal_line(&f_line_1, &ds_1, &hooks, &cfg_fast).unwrap();
+    let hs = compare_vs_horizontal_line(&f_line_s, &ds_s, &hooks, &cfg_fast).unwrap();
+    assert!((hs.per_dataset[0].f_statistic.unwrap() - h1.per_dataset[0].f_statistic.unwrap()).abs() < 1e-8 * h1.per_dataset[0].f_statistic.unwrap());
+
+    // Independent 2-dataset pooled WLS/AICc + shared-parameter per-dataset RMSE at 1e-165.
+    let pair_s = [make_ds(0, s165, 0.0), make_ds(1, s165, 2.0)];
+    let ind_s = fit_nonlinear(line.as_ref(), &pair_s, &hooks, &cfg_fast).unwrap();
+    assert!(ind_s.weighted_r_squared.is_some_and(|v| v.is_finite() && v > 0.9));
+    assert!(ind_s.weighted_rmse.is_some_and(|v| v.is_finite() && v > 0.0));
+    assert!(ind_s.aic_c.is_some_and(f64::is_finite));
+
+    let shared_cfg = SolverConfig {
+        parameter_rules: vec![ParameterRule {
+            name: "Slope".to_owned(),
+            scope: ParameterScope::SharedGlobal,
+            initial_override: None,
+            lower_bound: None,
+            upper_bound: None,
+        }],
+        ..cfg_fast.clone()
+    };
+    let sh_s = fit_nonlinear(line.as_ref(), &pair_s, &hooks, &shared_cfg).unwrap();
+    assert!(sh_s.datasets.iter().all(|d| d.rmse.is_finite() && d.rmse > 0.0));
+
+    // 3. 1/Y^2 WLS with one exact-zero residual at y ~ 1e16 must NOT be misclassified as dust.
+    let wls_ds = [DatasetSeries {
+        data_set_index: 0,
+        label: "Wls1e16".to_owned(),
+        points: vec![
+            DataPoint::xy(0.0, 1.0e16),
+            DataPoint::xy(1.0, 1.5e16),
+            DataPoint::xy(2.0, 2.1e16),
+            DataPoint::xy(3.0, 2.4e16),
+            DataPoint::xy(4.0, 3.2e16),
+            DataPoint::xy(5.0, 3.4e16),
+        ],
+        unknowns_y: Vec::new(),
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    }];
+    let wls_cfg = SolverConfig { weighting: WeightingScheme::RelativeSquare, ..cfg_fast.clone() };
+    let mut wls_fit = fit_nonlinear(line.as_ref(), &wls_ds, &hooks, &wls_cfg).unwrap();
+    wls_fit.datasets[0].residuals[0] = 0.0;
+    wls_fit.datasets[0].weighted_residuals[0] = 0.0;
+    assert!(!fit_is_zero_or_dust_ss(&wls_fit));
+
+    // 4. All-zero constant Y = [0; 8] must not fabricate model preference.
+    let zero_ds = [DatasetSeries {
+        data_set_index: 0,
+        label: "Zero".to_owned(),
+        points: (1..=8).map(|i| DataPoint::xy(f64::from(i), 0.0)).collect(),
+        unknowns_y: Vec::new(),
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    }];
+    let z_poly = fit_nonlinear(poly2.as_ref(), &zero_ds, &hooks, &cfg_fast).unwrap();
+    let (_, z_f) = compare_models(
+        &z_poly,
+        line.as_ref(),
+        &zero_ds,
+        &hooks,
+        &cfg_fast,
+        &ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "straight_line".to_owned() },
+    )
+    .unwrap();
+    assert!(matches!(z_f, ModelComparisonOutcome::ExtraSumOfSquaresF(r) if r.f_stat == 0.0 && r.p_value == 1.0 && !r.preferred_complex_model));
+    assert!(matches!(
+        compare_models(
+            &z_poly,
+            line.as_ref(),
+            &zero_ds,
+            &hooks,
+            &cfg_fast,
+            &ModelComparisonSpec::Aicc { alternative_equation_id: "straight_line".to_owned() },
+        ),
+        Err(FitError::InvalidParameter { name: "comparison", .. })
+    ));
+
+    // 5. Multi-dataset per-dataset constant Y ([5; 5] vs [10; 5]) suppresses zero-width CIs & omits contrasts.
+    let const_pair = [
+        DatasetSeries {
+            data_set_index: 0,
+            label: "C5".to_owned(),
+            points: (1..=5).map(|i| DataPoint::xy(f64::from(i), 5.0)).collect(),
+            unknowns_y: Vec::new(),
+            unknowns_x: Vec::new(),
+            is_pre_summarized: false,
+            column_title_value: None,
+        },
+        DatasetSeries {
+            data_set_index: 1,
+            label: "C10".to_owned(),
+            points: (1..=5).map(|i| DataPoint::xy(f64::from(i), 10.0)).collect(),
+            unknowns_y: Vec::new(),
+            unknowns_x: Vec::new(),
+            is_pre_summarized: false,
+            column_title_value: None,
+        },
+    ];
+    let const_sh = fit_nonlinear(line.as_ref(), &const_pair, &hooks, &shared_cfg).unwrap();
+    assert!(const_sh.parameters.iter().all(|p| (p.ci_lower, p.ci_upper) == (CiBound::Unavailable, CiBound::Unavailable)));
+    let const_con = compute_curve_parameter_contrasts(
+        line.as_ref(),
+        &const_pair,
+        &hooks,
+        &cfg_fast,
+        &CurveParameterContrastSpec { prefer_profile_ci: false, ..Default::default() },
+        Some(&["YIntercept".to_owned()]),
+    )
+    .unwrap();
+    assert_eq!(const_con.contrasts[0].ci_method, ContrastCiMethod::Omitted);
+    assert!(const_con.contrasts[0].p_value_unadjusted.is_none());
+
+    // 6. Contrasts at s = 1e-160 noisy data must produce positive finite SE (not bogus se = 0, P = 0).
+    let pair_160 = [make_ds(0, s160, 0.0), make_ds(1, s160, 5.0)];
+    let con_160 = compute_curve_parameter_contrasts(
+        line.as_ref(),
+        &pair_160,
+        &hooks,
+        &cfg_fast,
+        &CurveParameterContrastSpec { prefer_profile_ci: false, ..Default::default() },
+        Some(&["YIntercept".to_owned()]),
+    )
+    .unwrap();
+    assert!(con_160.contrasts[0].se_joint.is_some_and(|s| s.is_finite() && s > 0.0));
+    assert!(con_160.contrasts[0].p_value_unadjusted.is_some_and(|p| p.is_finite() && p > 0.0));
+
+    // 7. Derived scalar Span on 4PL at Y ~ 1e-160 must have strictly positive finite SE (no cov underflow).
+    let logx = [-9.0, -8.5, -8.0, -7.5, -7.0, -6.5, -6.0, -5.5, -5.0, -4.5];
+    let y_4pl: Vec<f64> =
+        logx.iter().enumerate().map(|(i, &x)| (5.0 + 95.0 / (1.0 + 10.0_f64.powf(-7.0 - x)) + if i % 2 == 0 { 1.2 } else { -1.2 }) * s160).collect();
+    let ds_4pl = [DatasetSeries {
+        data_set_index: 0,
+        label: "4PL".to_owned(),
+        points: logx.iter().zip(y_4pl.iter()).map(|(&x, &y)| DataPoint::xy(x, y)).collect(),
+        unknowns_y: Vec::new(),
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    }];
+    let fit_4pl_160 = fit_nonlinear(four_pl.as_ref(), &ds_4pl, &hooks, &cfg_fast).unwrap();
+    let span_160 = fit_4pl_160.derived_scalars[0].iter().find(|d| d.name == "Span").unwrap();
+    assert!(span_160.se.is_some_and(|se| se.is_finite() && se > 0.0), "span_160={span_160:?}");
+
+    // 8. F29: polynomial_3 at X ~ 1e160 must never emit Converged with underflowed B3 = 0, SE = 0, CI = [0, 0].
+    let huge_x_ds = [DatasetSeries {
+        data_set_index: 0,
+        label: "HugeX".to_owned(),
+        points: (1..=8).map(|i| DataPoint::xy(f64::from(i) * 1e160, f64::from(i * i) + 0.3 * f64::from(i % 2))).collect(),
+        unknowns_y: Vec::new(),
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    }];
+    if let Ok(fit_p3) = fit_nonlinear(poly3.as_ref(), &huge_x_ds, &hooks, &cfg_fast) {
+        assert!(
+            fit_p3.status != FitStatus::Converged || fit_p3.parameters[3].se.is_nan() || fit_p3.parameters[3].se > 0.0,
+            "underflowed poly3 B3: {:?}",
+            fit_p3.parameters[3]
+        );
+    }
+
+    // 9. F28: Non-finite F statistic in model_comparison_f tab must never render literal "inf (DFn, DFd)".
+    let exact_quad = [DatasetSeries {
+        data_set_index: 0,
+        label: "ExactQuad".to_owned(),
+        points: (1..=8).map(|i| DataPoint::xy(f64::from(i), f64::from(i * i))).collect(),
+        unknowns_y: Vec::new(),
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    }];
+    let mut xy = curvebook_doc::XyTable::new(curvebook_doc::SubcolumnMode::Single, 1, exact_quad[0].points.len()).unwrap();
+    for (r, pt) in exact_quad[0].points.iter().enumerate() {
+        xy.x_cells[r][0] = curvebook_doc::Cell::number(pt.x0());
+        xy.data_sets[0].cells[r][0] = curvebook_doc::Cell::number(pt.y);
+    }
+    let sheet = curvebook_doc::DataSheet::new("s-f28", "F28", curvebook_doc::TableArchetype::Xy(xy)).unwrap();
+    let mut nl = curvebook_doc::NonlinearFitSpec::new("straight_line");
+    nl.profile_likelihood_ci = false;
+    nl.comparison = Some(ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "polynomial_2".to_owned() });
+    let spec = curvebook_doc::AnalysisSpec::new("a-f28", "s-f28", curvebook_doc::AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
+    let rs = crate::execute_nonlinear_analysis(&spec, &nl, &sheet, &hooks).unwrap();
+    let cmp_tab = rs.tabs.iter().find(|t| t.id == "model_comparison_f").expect("model_comparison_f tab");
+    let f_row_idx = cmp_tab.row_labels.iter().position(|l| l == "F (DFn, DFd)").expect("F row");
+    assert!(!matches!(&cmp_tab.rows[f_row_idx][0], curvebook_doc::ResultCell::Text(s) if s.to_ascii_lowercase().contains("inf")));
 }

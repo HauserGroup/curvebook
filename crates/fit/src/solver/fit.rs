@@ -713,8 +713,29 @@ fn clear_cov_for_constant_zero_var(cov: &mut CovarianceDiagnostics) {
     }
 }
 
+fn all_datasets_constant_y(obs: &[ObsRecord]) -> bool {
+    let Some(max_ds) = obs.iter().map(|o| o.ds_local_idx).max() else {
+        return true;
+    };
+    if max_ds == 0 {
+        return varies_only_by_rounding(obs.iter().map(|o| o.point.y));
+    }
+    let mut bounds = vec![(f64::INFINITY, f64::NEG_INFINITY, false); max_ds + 1];
+    for o in obs {
+        if !o.point.y.is_finite() {
+            return false;
+        }
+        if let Some((lo, hi, seen)) = bounds.get_mut(o.ds_local_idx) {
+            *seen = true;
+            *lo = lo.min(o.point.y);
+            *hi = hi.max(o.point.y);
+        }
+    }
+    bounds.into_iter().filter(|&(_, _, seen)| seen).all(|(lo, hi, _)| hi - lo <= 16.0 * f64::EPSILON * lo.abs().max(hi.abs()))
+}
+
 fn is_constant_zero_var_fit(obs: &[ObsRecord], weighted_ss: f64, ss_within_total: f64, df: usize, is_poisson: bool) -> bool {
-    !is_poisson && df > 0 && ss_within_total == 0.0 && varies_only_by_rounding(obs.iter().map(|o| o.point.y)) && is_rounding_dust_ss(obs, weighted_ss)
+    !is_poisson && df > 0 && ss_within_total == 0.0 && all_datasets_constant_y(obs) && is_rounding_dust_ss(obs, weighted_ss)
 }
 
 pub(in crate::solver) fn finalize_fit_uncertainty(

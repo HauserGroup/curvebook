@@ -174,7 +174,9 @@ fn append_unpaired_checklist(checklist: &mut Vec<ChecklistItem>, out: &UnpairedT
     let levene_opt = if has_raw_replicates { out.levene_median.as_ref() } else { None };
     let f_rejects = out.f_test.p_value <= alpha;
     let (diagnostic, statistic, p_value) = match levene_opt {
-        Some(levene) if !assumes_equal_var || !f_rejects => ("Levene (median) test", levene.f_statistic, levene.p_value),
+        Some(levene) if levene.f_statistic.is_finite() && (!assumes_equal_var || !f_rejects) => {
+            ("Levene (median) test", levene.f_statistic, levene.p_value)
+        }
         _ => ("Variance F-test", out.f_test.f_statistic, out.f_test.p_value),
     };
     let (status, explanation) = match (p_value <= alpha, assumes_equal_var) {
@@ -353,15 +355,18 @@ pub(super) fn populate_shift_function_sheet(res: &mut ResultSheet, pair: GroupPa
     ]);
 
     let mut n_excluding_zero = 0_usize;
+    let mut n_evaluated = 0_usize;
     let mut any_zero_se = false;
     for (idx, d) in out.deciles.iter().enumerate() {
         let decile_pct = (idx + 1) * 10;
         let has_ci = d.bootstrap_se > 0.0;
-        if !has_ci {
+        if has_ci {
+            n_evaluated += 1;
+            if d.excludes_zero {
+                n_excluding_zero += 1;
+            }
+        } else {
             any_zero_se = true;
-        }
-        if d.excludes_zero {
-            n_excluding_zero += 1;
         }
         tab.push_row(
             format!("{decile_pct}th percentile"),
@@ -373,7 +378,7 @@ pub(super) fn populate_shift_function_sheet(res: &mut ResultSheet, pair: GroupPa
                 num_cell(d.bootstrap_se),
                 if has_ci { num_cell(d.ci_lower) } else { ResultCell::Empty },
                 if has_ci { num_cell(d.ci_upper) } else { ResultCell::Empty },
-                ResultCell::Boolean(d.excludes_zero),
+                if has_ci { ResultCell::Boolean(d.excludes_zero) } else { ResultCell::Empty },
             ],
         );
         push_scalar(res, format!("ShiftD{decile_pct}"), None, d.difference);
@@ -385,7 +390,7 @@ pub(super) fn populate_shift_function_sheet(res: &mut ResultSheet, pair: GroupPa
     ));
     if any_zero_se {
         tab.push_footnote(
-            "Simultaneous confidence band bounds are omitted for deciles with zero bootstrap SE (constant or rounding-identical groups) because no finite sampling-error interval is defined.",
+            "Simultaneous confidence band bounds and zero-exclusion indicators are omitted for deciles with zero bootstrap SE (constant or rounding-identical groups) because no finite sampling-error interval is defined.",
         );
     }
     res.tabs.push(tab.build());
@@ -405,10 +410,17 @@ pub(super) fn populate_shift_function_sheet(res: &mut ResultSheet, pair: GroupPa
     push_scalar(res, "N_A", None, out.n_a as f64);
     push_scalar(res, "N_B", None, out.n_b as f64);
 
+    let shift_metric = if n_evaluated == 0 {
+        String::from("Simultaneous CI omitted (0 / 9 deciles have non-zero bootstrap SE)")
+    } else if any_zero_se {
+        format!("{n_excluding_zero} / {n_evaluated} evaluated deciles exclude zero ({} omitted: SE = 0)", out.deciles.len() - n_evaluated)
+    } else {
+        format!("{n_excluding_zero} / 9 deciles exclude zero")
+    };
     res.checklist.push(checklist_item(
         "Doksum decile shift function",
         ChecklistStatus::Info,
-        Some(format!("{n_excluding_zero} / 9 deciles exclude zero")),
+        Some(shift_metric),
         format!(
             "Harrell-Davis decile differences computed with {pct}% simultaneous sup-t bootstrap confidence band (B = {}, seed = {}).",
             out.resamples, out.seed

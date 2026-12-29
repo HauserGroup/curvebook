@@ -586,7 +586,17 @@ where
         !has_nontrivial_rel_se && ss_min <= 1e-28 * param_sq_scale
     };
     if is_exact_fit {
-        return theta_hat.iter().map(|&t| (CiBound::Finite(t), CiBound::Finite(t))).collect();
+        return theta_hat
+            .iter()
+            .enumerate()
+            .map(|(k, &t)| {
+                if cov_diag.standard_errors.get(k).is_some_and(|s| s.is_finite()) {
+                    (CiBound::Finite(t), CiBound::Finite(t))
+                } else {
+                    (CiBound::Unavailable, CiBound::Unavailable)
+                }
+            })
+            .collect();
     }
     let Ok(t_crit) = student_t_two_sided_isf(confidence.alpha(), df as f64) else {
         return vec![(CiBound::Open, CiBound::Open); p];
@@ -1040,11 +1050,18 @@ pub fn compare_models_aicc(ss_a: f64, p_free_a: usize, ss_b: f64, p_free_b: usiz
         });
     }
     // Preserve finite one-sided comparison when one non-constant model achieves an exact noiseless
-    // fit (SS == 0) against a strictly worse competitor (pinned by existing non-nested AICc test).
-    let eff_a = if ss_a == 0.0 { 1e-300 * (n_obs as f64) } else { ss_a };
-    let eff_b = if ss_b == 0.0 { 1e-300 * (n_obs as f64) } else { ss_b };
-    let ic_a = compute_information_criteria(eff_a, n_obs, p_free_a)?;
-    let ic_b = compute_information_criteria(eff_b, n_obs, p_free_b)?;
+    // fit (SS == 0) against a strictly worse competitor (pinned by existing non-nested AICc test),
+    // ensuring the zero-SS floor stays strictly below `other_ss` even at tiny scales (<= 1e-155).
+    let one_sided_zero_ic = |other_ss: f64, p_free: usize| -> Result<InformationCriteria, FitError> {
+        if other_ss >= 1e-290 {
+            let eff = (1e-300 * (n_obs as f64)).min(other_ss * 1e-16).max(f64::MIN_POSITIVE);
+            compute_information_criteria(eff, n_obs, p_free)
+        } else {
+            compute_information_criteria_scaled(other_ss * 2.0_f64.powi(100), 2.0_f64.powi(80), n_obs, p_free)
+        }
+    };
+    let ic_a = if ss_a == 0.0 { one_sided_zero_ic(ss_b, p_free_a)? } else { compute_information_criteria(ss_a, n_obs, p_free_a)? };
+    let ic_b = if ss_b == 0.0 { one_sided_zero_ic(ss_a, p_free_b)? } else { compute_information_criteria(ss_b, n_obs, p_free_b)? };
     let min_aicc = ic_a.aicc.min(ic_b.aicc);
     let wa_raw = (-0.5 * (ic_a.aicc - min_aicc)).exp();
     let wb_raw = (-0.5 * (ic_b.aicc - min_aicc)).exp();
@@ -1544,7 +1561,7 @@ pub fn homoscedasticity_spearman_test(y_hat: &[f64], residuals: &[f64], alpha: f
         }
     }
     let n = yh_vals.len();
-    if n < 3 || curvebook_math::varies_only_by_rounding(&yh_vals) || curvebook_math::varies_only_by_rounding(&abs_r) {
+    if n < 4 || curvebook_math::varies_only_by_rounding(&yh_vals) || curvebook_math::varies_only_by_rounding(&abs_r) {
         return None;
     }
     let rx = average_ranks(&yh_vals);

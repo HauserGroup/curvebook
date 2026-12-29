@@ -137,6 +137,15 @@ pub fn render_raincloud_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], cfg: 
     if !cfg.clip_to_observed_range {
         maybe_warn_violin_tails_clamped(&mut scene.warnings, val_axis, unclipped_bounds, "raincloud");
     }
+    if sorted.len() >= 2
+        && curvebook_math::sum::varies_only_by_rounding(&sorted)
+        && !scene.warnings.iter().any(|w| w.code == "degenerate_constant_kde")
+    {
+        scene.warnings.push(ChartWarning::new(
+            "degenerate_constant_kde",
+            "KDE density is undefined for constant observations (zero variance); rendered box/points without density cloud",
+        ));
+    }
     if profile.len() >= 2 {
         let violin_base = cx + dir * 0.10 * half_w;
         let violin_span = dir * 0.90 * half_w;

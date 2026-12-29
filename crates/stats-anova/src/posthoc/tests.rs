@@ -225,6 +225,7 @@ fn sample_rm_balanced_2x3_model() -> crate::rm_two_way::RmBalancedPostHocModel {
         err_b_df: 4.0,
         err_ab_ms: 0.75,
         err_ab_df: 4.0,
+        err_exp: 0,
         cell_samples,
     }
 }
@@ -249,7 +250,14 @@ fn sample_rm_three_way_2x2x2_model() -> crate::rm_two_way::RmThreeWayPostHocMode
     stratum_ms_df[2] = (2.4, 4.0); // B within
     stratum_ms_df[4] = (1.8, 4.0); // C within
     stratum_ms_df[6] = (0.9, 4.0); // B x C within
-    crate::rm_two_way::RmThreeWayPostHocModel { dims: [3, 2, 2, 2], rm_factors: [false, true, true], cell_means, stratum_ms_df, subject_data }
+    crate::rm_two_way::RmThreeWayPostHocModel {
+        dims: [3, 2, 2, 2],
+        rm_factors: [false, true, true],
+        cell_means,
+        stratum_ms_df,
+        err_exp: 0,
+        subject_data,
+    }
 }
 
 fn sample_reml_2x2_model(df_method: curvebook_doc::MixedModelDfMethod, estimable: bool) -> super::RemlContrastModel {

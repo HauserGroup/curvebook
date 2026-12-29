@@ -303,6 +303,9 @@ pub(super) fn emit_mapped_polyline(
 }
 
 pub(super) fn emit_vertical_whisker(scene: &mut ChartScene, cx: f64, y_lo_pt: f64, y_hi_pt: f64, cap_half: f64, stroke: StrokePaint, clip: RectPt) {
+    if !cx.is_finite() || !y_lo_pt.is_finite() || !y_hi_pt.is_finite() || (y_hi_pt - y_lo_pt).abs() <= 1e-6 {
+        return;
+    }
     scene.primitives.push(ScenePrimitive::Path {
         path: Path2D::line(PointPt::new(cx, y_lo_pt), PointPt::new(cx, y_hi_pt)),
         fill: None,

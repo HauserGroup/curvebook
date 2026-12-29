@@ -2,13 +2,14 @@ use std::collections::BTreeMap;
 
 use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{DataSheet, GraphSheet, PairedTrimmedEstimand, TableArchetype, TwoGroupMethod, VariableRole};
-use curvebook_math::ConfidenceLevel;
+use curvebook_math::{ConfidenceLevel, varies_only_by_rounding};
 use curvebook_stats::column::summarize_trimmed_mean;
+use curvebook_stats::common::paired_diffs_vary_only_by_rounding;
 use curvebook_stats::two_group::{paired_sign_test, ratio_paired_t_test, wilcoxon_matched_pairs, yuen_paired_test};
 
 use super::super::super::multivariate::{cell_token, column_categorical_levels};
 use super::super::collect_ds_active_values_with_sources;
-use super::shared::{EffectMode, ObsPoint, group_geom_mean_ci, group_mean_ci, group_median_ci};
+use super::shared::{EffectMode, ObsPoint, group_geom_mean_ci, group_mean_ci, group_median_ci, sanitize_ci_bounds};
 use crate::scene::{ChartWarning, SourceCellId};
 
 pub(super) type EstimationStatsTuple = (f64, f64, f64, f64, f64, f64, f64, Option<(f64, f64)>);
@@ -76,13 +77,13 @@ pub(super) fn summarize_paired_estimation(
             let (mb, lob, hib) = group_geom_mean_ci(&vals_b, confidence)?;
             let res = ratio_paired_t_test(&vals_b, &vals_a, true, confidence).ok()?;
             let ratio = res.geometric_mean_ratio?;
-            Some((ma, loa, hia, mb, lob, hib, ratio, res.geometric_mean_ratio_ci))
+            Some((ma, loa, hia, mb, lob, hib, ratio, sanitize_ci_bounds(res.geometric_mean_ratio_ci, true)))
         }
         EffectMode::SampleMedianDiff => {
             let (ma, loa, hia) = group_median_ci(&vals_a, confidence)?;
             let (mb, lob, hib) = group_median_ci(&vals_b, confidence)?;
             let res = paired_sign_test(&vals_b, &vals_a, true, confidence).ok()?;
-            Some((ma, loa, hia, mb, lob, hib, res.median_difference, res.ci))
+            Some((ma, loa, hia, mb, lob, hib, res.median_difference, sanitize_ci_bounds(res.ci, false)))
         }
         EffectMode::HodgesLehmannMedianDiff => {
             let (ma, loa, hia) = group_median_ci(&vals_a, confidence)?;
@@ -94,15 +95,23 @@ pub(super) fn summarize_paired_estimation(
                 let res = wilcoxon_matched_pairs(&vals_b, &vals_a, true, confidence, false).ok()?;
                 (res.hodges_lehmann_pseudomedian, res.hodges_lehmann_ci)
             };
-            Some((ma, loa, hia, mb, lob, hib, est, ci))
+            Some((ma, loa, hia, mb, lob, hib, est, sanitize_ci_bounds(ci, false)))
         }
         EffectMode::TrimmedMeanDiff => {
             let tm_a = summarize_trimmed_mean(&vals_a, trim_proportion, confidence).ok()?;
             let tm_b = summarize_trimmed_mean(&vals_b, trim_proportion, confidence).ok()?;
-            let (loa, hia) = tm_a.trimmed_mean_ci.unwrap_or((tm_a.trimmed_mean, tm_a.trimmed_mean));
-            let (lob, hib) = tm_b.trimmed_mean_ci.unwrap_or((tm_b.trimmed_mean, tm_b.trimmed_mean));
+            let (loa, hia) = if varies_only_by_rounding(&vals_a) {
+                (tm_a.trimmed_mean, tm_a.trimmed_mean)
+            } else {
+                tm_a.trimmed_mean_ci.unwrap_or((tm_a.trimmed_mean, tm_a.trimmed_mean))
+            };
+            let (lob, hib) = if varies_only_by_rounding(&vals_b) {
+                (tm_b.trimmed_mean, tm_b.trimmed_mean)
+            } else {
+                tm_b.trimmed_mean_ci.unwrap_or((tm_b.trimmed_mean, tm_b.trimmed_mean))
+            };
             match yuen_paired_test(&vals_b, &vals_a, trim_proportion, paired_trimmed_estimand, AlternativeHypothesis::TwoSided, confidence) {
-                Ok(res) => Some((tm_a.trimmed_mean, loa, hia, tm_b.trimmed_mean, lob, hib, res.estimate, Some(res.ci))),
+                Ok(res) => Some((tm_a.trimmed_mean, loa, hia, tm_b.trimmed_mean, lob, hib, res.estimate, sanitize_ci_bounds(Some(res.ci), false))),
                 Err(_) => {
                     let est = match paired_trimmed_estimand {
                         PairedTrimmedEstimand::WithinPairDifferences => {
@@ -121,8 +130,8 @@ pub(super) fn summarize_paired_estimation(
             let (ma, loa, hia) = group_mean_ci(&vals_a, confidence)?;
             let (mb, lob, hib) = group_mean_ci(&vals_b, confidence)?;
             let (d, dlo, dhi) = group_mean_ci(&diffs, confidence)?;
-            let zero_var = (dhi - dlo).abs() <= 1e-12 * d.abs();
-            Some((ma, loa, hia, mb, lob, hib, d, (!zero_var).then_some((dlo, dhi))))
+            let ci = if paired_diffs_vary_only_by_rounding(&vals_b, &vals_a, &diffs) { None } else { sanitize_ci_bounds(Some((dlo, dhi)), false) };
+            Some((ma, loa, hia, mb, lob, hib, d, ci))
         }
     }
 }
@@ -352,5 +361,44 @@ pub(super) fn extract_two_groups_from_sheet(
             }
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::PairedTrimmedEstimand;
+    use curvebook_math::ConfidenceLevel;
+
+    use super::summarize_paired_estimation;
+    use crate::multivariate_layout::diagnostics::estimation_plot::shared::EffectMode;
+
+    #[test]
+    fn summarize_paired_estimation_handles_rounding_constant_large_offset_and_extreme_scales() {
+        let conf = ConfidenceLevel::DEFAULT_95;
+        let run = |links: &[(f64, f64)]| {
+            summarize_paired_estimation(links, conf, EffectMode::ArithmeticMeanDiff, None, 0.2, PairedTrimmedEstimand::WithinPairDifferences)
+                .expect("paired summary")
+        };
+
+        // 1-ULP-constant paired differences omit diff CI.
+        let (_, _, _, _, _, _, d_const, ci_const) = run(&[(1.0, 1.1), (2.0, 2.1), (3.0, 3.1), (4.0, 4.1)]);
+        assert!((d_const - 0.1).abs() <= 1e-15);
+        assert!(ci_const.is_none(), "1-ULP-constant paired diffs must omit CI: {ci_const:?}");
+
+        // Genuine variation (`SD = 1.0`) on large offset (`1e14`) preserves finite diff CI.
+        let (_, _, _, _, _, _, d_off, ci_off) = run(&[(0.0, 1e14 + 1.0), (0.0, 1e14 + 2.0), (0.0, 1e14 + 3.0)]);
+        let (lo_off, hi_off) = ci_off.expect("genuine variation on 1e14 offset must keep paired CI");
+        assert!(lo_off < d_off && d_off < hi_off);
+
+        // Extreme scales `1e-165` and `1e160` remain finite and scale-equivariant.
+        let (_, _, _, _, _, _, _, ci_unit) = run(&[(1.0, 2.0), (2.0, 5.0), (3.0, 7.0)]);
+        let (u_lo, u_hi) = ci_unit.expect("unit CI");
+        for scale in [1e-165_f64, 1e160_f64] {
+            let (_, _, _, _, _, _, d, ci) = run(&[(1.0 * scale, 2.0 * scale), (2.0 * scale, 5.0 * scale), (3.0 * scale, 7.0 * scale)]);
+            let (lo, hi) = ci.unwrap_or_else(|| panic!("scale={scale:e} must keep paired CI"));
+            assert!(d.is_finite() && lo.is_finite() && hi.is_finite() && lo < d && d < hi);
+            assert!((lo / scale - u_lo).abs() <= 1e-12 * u_lo.abs().max(1.0));
+            assert!((hi / scale - u_hi).abs() <= 1e-12 * u_hi.abs().max(1.0));
+        }
     }
 }

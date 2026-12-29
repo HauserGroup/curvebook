@@ -236,7 +236,8 @@ fn summarize_pre_summarized(
                 (subcells.get(1).and_then(curvebook_doc::Cell::active_number), subcells.get(2).and_then(curvebook_doc::Cell::active_number))
         {
             let (lower, upper) = if low <= high { (low, high) } else { (high, low) };
-            if center < lower || center > upper {
+            let tol = 16.0 * f64::EPSILON * center.abs().max(lower.abs()).max(upper.abs());
+            if center + tol < lower || center > upper + tol {
                 warnings.push(ChartWarning::new(
                     "inconsistent_explicit_error_bounds",
                     format!("pre-summarized {mode:?} center ({center}) lies outside [{lower}, {upper}]; error bar omitted"),

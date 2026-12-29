@@ -280,6 +280,10 @@ pub(super) fn estimate_ols_from_pairs(pairs: &[(f64, f64)]) -> (f64, f64) {
     if pairs.is_empty() {
         return (1.0, 0.0);
     }
+    let ys: Vec<f64> = pairs.iter().map(|&(_, y)| y).collect();
+    if curvebook_math::varies_only_by_rounding(&ys) {
+        return (0.0, pairs.first().map_or(0.0, |&(_, y)| y));
+    }
     let n = pairs.len() as f64;
     let mut sx = curvebook_math::sum::NeumaierSum::new();
     let mut sy = curvebook_math::sum::NeumaierSum::new();
@@ -314,4 +318,39 @@ pub(super) fn estimate_ols_from_pairs(pairs: &[(f64, f64)]) -> (f64, f64) {
     };
     let intercept = mean_y - slope * mean_x;
     (slope, if intercept.is_finite() { intercept } else { mean_y })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::estimate_ols_from_pairs;
+    use crate::library::get_builtin_model;
+    use crate::types::DataPoint;
+
+    #[test]
+    fn initial_guesses_snap_rounding_dust_and_guard_intercept_overflow() {
+        let ulp_pairs = [(1.0, 0.3), (2.0, 0.1 + 0.2), (3.0, 0.3), (4.0, 0.1 + 0.2)];
+        assert_eq!(estimate_ols_from_pairs(&ulp_pairs), (0.0, 0.3));
+
+        let line = get_builtin_model("straight_line").unwrap();
+        let huge_pts = [DataPoint::xy(1e300, 1.0), DataPoint::xy(1e300 + 1e290, 1e200)];
+        let g = line.initial_guess(&huge_pts);
+        assert!(g.iter().all(|v| v.is_finite()), "straight_line guess overflowed: {g:?}");
+
+        let ulp_pts: Vec<DataPoint> = (1..=6).map(|i| DataPoint::xy(f64::from(i), if i % 2 == 0 { 0.3 } else { 0.1 + 0.2 })).collect();
+        for id in [
+            "4pl",
+            "agonist_vs_response_4pl",
+            "log_agonist_vs_response_5pl",
+            "bell_shaped_dose_response",
+            "biphasic_dose_response",
+            "log_agonist_vs_response_ecf",
+            "absolute_ic50_4pl",
+        ] {
+            let model = get_builtin_model(id).unwrap();
+            let guess = model.initial_guess(&ulp_pts);
+            assert!(guess.iter().all(|v| v.is_finite()), "{id}: {guess:?}");
+            let (bottom, top) = if id == "bell_shaped_dose_response" { (guess[0], guess[2]) } else { (guess[0], guess[1]) };
+            assert_eq!(bottom, top, "{id}: expected snapped constant asymptotes, got {guess:?}");
+        }
+    }
 }

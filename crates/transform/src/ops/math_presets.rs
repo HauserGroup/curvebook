@@ -226,9 +226,10 @@ where
     }
     const STEPS: usize = 32;
     let mut xs = Vec::with_capacity(STEPS + 3);
+    let span = b - a;
     for i in 0..=STEPS {
         let t = (i as f64) / (STEPS as f64);
-        xs.push(a + (b - a) * t);
+        xs.push(if span.is_finite() { a + span * t } else { (1.0 - t) * a + t * b });
     }
     if a < 0.0 && b > 0.0 {
         xs.push(0.0);
@@ -240,7 +241,7 @@ where
         xs.push(c);
     }
     xs.sort_by(f64::total_cmp);
-    xs.dedup_by(|u, v| (*u - *v).abs() <= 1e-15 * a.abs().max(b.abs()).max(1.0));
+    xs.dedup_by(|u, v| (*u - *v).abs() <= 16.0 * f64::EPSILON * a.abs().max(b.abs()));
 
     let mut samples: Vec<(f64, f64)> = Vec::with_capacity(xs.len());
     for x in xs {
@@ -250,35 +251,8 @@ where
         samples.push((x, y));
     }
 
-    // Check adjacent samples for poles/asymptotes where sign flips with diverging midpoints.
-    for pair in samples.windows(2) {
-        let [(x0, y0), (x1, y1)] = *pair else { continue };
-        if (y0 > 0.0 && y1 < 0.0) || (y0 < 0.0 && y1 > 0.0) {
-            let mut lo_x = x0;
-            let mut hi_x = x1;
-            let mut lo_y = y0;
-            let mut hi_y = y1;
-            let base_mag = y0.abs().max(y1.abs()).max(1.0);
-            for _ in 0..8 {
-                let mid = 0.5 * (lo_x + hi_x);
-                let Some(my) = f(mid).filter(|v| v.is_finite()) else {
-                    return IntervalImage::Discontinuous;
-                };
-                if my.abs() > 16.0 * base_mag {
-                    return IntervalImage::Discontinuous;
-                }
-                if (lo_y > 0.0 && my < 0.0) || (lo_y < 0.0 && my > 0.0) {
-                    hi_x = mid;
-                    hi_y = my;
-                } else {
-                    lo_x = mid;
-                    lo_y = my;
-                }
-                if (hi_y - lo_y).abs() > 16.0 * base_mag {
-                    return IntervalImage::Discontinuous;
-                }
-            }
-        }
+    if samples_contain_pole(&samples, &mut f) {
+        return IntervalImage::Discontinuous;
     }
 
     let (end_lo, end_hi) = if fa <= fb { (fa, fb) } else { (fb, fa) };
@@ -347,6 +321,137 @@ where
         }
     }
     Some(if find_min { fc.min(fd) } else { fc.max(fd) })
+}
+
+/// Shared scale-free detector for odd-order (sign-flip) and even-order (non-sign-flip) interior
+/// poles across a contiguous slice of finite `(x, y)` samples.
+fn samples_contain_pole<F>(samples: &[(f64, f64)], f: &mut F) -> bool
+where
+    F: FnMut(f64) -> Option<f64>,
+{
+    if samples.len() < 2 {
+        return false;
+    }
+    // 1. Odd-order poles: sign flip with diverging magnitude under bisection.
+    for pair in samples.windows(2) {
+        let [(x0, y0), (x1, y1)] = *pair else { continue };
+        if (y0 > 0.0 && y1 < 0.0) || (y0 < 0.0 && y1 > 0.0) {
+            let (mut lx, mut hx, mut ly, mut hy) = (x0, x1, y0, y1);
+            let base_mag = y0.abs().max(y1.abs()).max(f64::MIN_POSITIVE);
+            for _ in 0..10 {
+                let mid = 0.5 * lx + 0.5 * hx;
+                let Some(my) = f(mid).filter(|v| v.is_finite()) else {
+                    return true;
+                };
+                if my.abs() > 16.0 * base_mag {
+                    return true;
+                }
+                if (ly > 0.0 && my < 0.0) || (ly < 0.0 && my > 0.0) {
+                    hx = mid;
+                    hy = my;
+                } else {
+                    lx = mid;
+                    ly = my;
+                }
+                if (hy - ly).abs() > 16.0 * base_mag {
+                    return true;
+                }
+            }
+        }
+    }
+
+    // 2. Even-order poles: local `|y|` peaks, midpoint exceedances, or sharp secant-slope jumps
+    // refined via golden-section maximization of `|f(x)|`.
+    let mut slopes: Vec<f64> = Vec::with_capacity(samples.len().saturating_sub(1));
+    for pair in samples.windows(2) {
+        let [(x0, y0), (x1, y1)] = *pair else { continue };
+        let dx = x1 - x0;
+        let s = if dx.is_finite() && dx > 0.0 { ((y1 - y0) / dx).abs() } else { 0.0 };
+        slopes.push(if s.is_finite() { s } else { f64::MAX });
+    }
+
+    for (idx, pair) in samples.windows(2).enumerate() {
+        let [(x0, y0), (x1, y1)] = *pair else { continue };
+        let mid = 0.5 * x0 + 0.5 * x1;
+        let Some(ym) = f(mid).filter(|v| v.is_finite()) else {
+            return true;
+        };
+        let edge_max = y0.abs().max(y1.abs()).max(f64::MIN_POSITIVE);
+        let slope_jump = {
+            let s_cur = slopes.get(idx).copied().unwrap_or(0.0);
+            let prev_jump = idx > 0 && s_cur > 8.0 * slopes.get(idx - 1).copied().unwrap_or(0.0).max(f64::MIN_POSITIVE);
+            let next_jump = idx + 1 < slopes.len() && s_cur > 8.0 * slopes.get(idx + 1).copied().unwrap_or(0.0).max(f64::MIN_POSITIVE);
+            prev_jump || next_jump
+        };
+        if (ym.abs() > edge_max || slope_jump) && refine_abs_peak_is_pole(x0, x1, edge_max, f) {
+            return true;
+        }
+    }
+
+    for triple in samples.windows(3) {
+        let [(xl, yl), (_, ym), (xr, yr)] = *triple else { continue };
+        let edge_max = yl.abs().max(yr.abs()).max(f64::MIN_POSITIVE);
+        if ym.abs() >= edge_max && ym.abs() > yl.abs().min(yr.abs()) && refine_abs_peak_is_pole(xl, xr, edge_max.max(ym.abs()), f) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Golden-section maximization of `|f(x)|` on `(a, b)` detecting diverging interior singularities
+/// without false positives on smooth finite peaks or steep monotone functions.
+fn refine_abs_peak_is_pole<F>(mut lo: f64, mut hi: f64, edge_max: f64, f: &mut F) -> bool
+where
+    F: FnMut(f64) -> Option<f64>,
+{
+    const INV_PHI: f64 = 0.618_033_988_749_894_9;
+    let span = hi - lo;
+    if !span.is_finite() || span <= 0.0 {
+        return false;
+    }
+    let mut c = hi - INV_PHI * span;
+    let mut d = lo + INV_PHI * span;
+    let (Some(fc), Some(fd)) = (f(c).filter(|v| v.is_finite()), f(d).filter(|v| v.is_finite())) else {
+        return true;
+    };
+    let mut ac = fc.abs();
+    let mut ad = fd.abs();
+    let mut best = ac.max(ad);
+    let mut peak_mid = best;
+    for iter in 0..24 {
+        if ac > ad {
+            hi = d;
+            d = c;
+            ad = ac;
+            let w = hi - lo;
+            c = hi - INV_PHI * w;
+            let Some(v) = f(c).filter(|v| v.is_finite()) else {
+                return true;
+            };
+            ac = v.abs();
+        } else {
+            lo = c;
+            c = d;
+            ac = ad;
+            let w = hi - lo;
+            d = lo + INV_PHI * w;
+            let Some(v) = f(d).filter(|v| v.is_finite()) else {
+                return true;
+            };
+            ad = v.abs();
+        }
+        best = best.max(ac).max(ad);
+        if iter == 5 {
+            peak_mid = best;
+        }
+    }
+    let ref_edge = edge_max.max(f64::MIN_POSITIVE);
+    best > 16.0 * ref_edge && (best > 8.0 * peak_mid.max(f64::MIN_POSITIVE) || best > 1e4 * ref_edge)
+}
+
+pub(super) enum UserExprDomainProbe {
+    Discontinuous,
+    DefinedSpan { lo: f64, hi: f64 },
 }
 
 pub(super) enum CompiledOp {
@@ -505,22 +610,22 @@ impl CompiledOp {
         d.is_finite().then_some(d)
     }
 
-    /// Detect interior undefined points, sign-flip poles, sharp interior blow-ups, and endpoint
-    /// vertical asymptotes of a user expression across `[lo, hi]` without rejecting one-sided
-    /// bounded domain edges (such as `if(y >= 0, 2 * y, nan)` at `mean = 0`).
-    pub(super) fn user_expr_has_pole_or_discontinuity(
+    /// Probe a user expression across `[lo, hi]` for interior undefined gaps, sign-flip or
+    /// even-order interior poles, and endpoint vertical asymptotes without rejecting one-sided
+    /// bounded domain edges (such as `if(y >= 0, 2 * y, nan)` at `mean = 0`). Returns the
+    /// contiguous defined sub-interval `[first_def_x, last_def_x]` when continuous.
+    pub(super) fn probe_user_expr_domain(
         &self,
         (lo, mean, hi): (f64, f64, f64),
-        slope: f64,
         loc: RowTransformLoc<'_>,
         info: Option<&InfoSheet>,
         rng_counter: &mut u64,
-    ) -> bool {
+    ) -> UserExprDomainProbe {
         let Self::UserExpr(expr) = self else {
-            return false;
+            return UserExprDomainProbe::DefinedSpan { lo, hi };
         };
         if !lo.is_finite() || !hi.is_finite() || hi <= lo {
-            return false;
+            return UserExprDomainProbe::DefinedSpan { lo, hi };
         }
         let mut c_copy = *rng_counter;
         let mut eval_at = |x: f64| eval_user_expr(expr, x, loc.x_val, loc.is_x_axis, loc.row_idx, info, &mut c_copy);
@@ -538,100 +643,76 @@ impl CompiledOp {
             xs.push(mean);
         }
         xs.sort_by(f64::total_cmp);
-        xs.dedup_by(|u, v| (*u - *v).abs() <= 1e-15 * lo.abs().max(hi.abs()).max(1.0));
+        xs.dedup_by(|u, v| (*u - *v).abs() <= 16.0 * f64::EPSILON * lo.abs().max(hi.abs()));
 
         let samples: Vec<(f64, Option<f64>)> = xs.into_iter().map(|x| (x, eval_at(x))).collect();
         let first_def = samples.iter().position(|(_, y)| y.is_some());
         let last_def = samples.iter().rposition(|(_, y)| y.is_some());
         let (Some(first_idx), Some(last_idx)) = (first_def, last_def) else {
-            return true;
+            return UserExprDomainProbe::Discontinuous;
         };
         // Any undefined point strictly between two defined samples indicates an interior pole/gap.
         if samples.get(first_idx..=last_idx).is_some_and(|sl| sl.iter().any(|(_, y)| y.is_none())) {
-            return true;
+            return UserExprDomainProbe::Discontinuous;
         }
         // Check endpoint vertical asymptote when an interval edge is undefined and values blow up approaching it.
-        let mut has_edge_asymptote = |undef_x: f64, def_x: f64| -> bool {
+        let mut has_edge_asymptote = |undef_x: f64, def_x: f64, def_y: f64| -> bool {
             let gap = def_x - undef_x;
             if !gap.is_finite() || gap == 0.0 {
                 return false;
             }
-            let x_a = undef_x + 1e-4 * gap;
-            let x_b = undef_x + 1e-8 * gap;
-            matches!((eval_at(x_a), eval_at(x_b)), (Some(ya), Some(yb)) if yb.abs() > 100.0 * ya.abs().max(1.0))
+            let x_a = undef_x + 1e-3 * gap;
+            let x_b = undef_x + 1e-9 * gap;
+            if let (Some(ya), Some(yb)) = (eval_at(x_a), eval_at(x_b)) {
+                let ya_m = ya.abs().max(f64::MIN_POSITIVE);
+                if yb.abs() > 10.0 * ya_m && yb.abs() > 10.0 * def_y.abs().max(f64::MIN_POSITIVE) {
+                    return true;
+                }
+            }
+            // Bisect toward an interior domain boundary between `undef_x` and `def_x`.
+            let (mut u, mut d) = (undef_x, def_x);
+            let mut early_mag = def_y.abs();
+            let mut mid_mag = def_y.abs();
+            let mut last_mag = def_y.abs();
+            let mut hits = 0_usize;
+            for _ in 0..24 {
+                let mid = 0.5 * u + 0.5 * d;
+                if let Some(ym) = eval_at(mid) {
+                    d = mid;
+                    last_mag = ym.abs();
+                    hits += 1;
+                    if hits == 2 {
+                        early_mag = early_mag.max(last_mag);
+                    }
+                    if hits == 6 {
+                        mid_mag = mid_mag.max(last_mag);
+                    }
+                } else {
+                    u = mid;
+                }
+            }
+            hits >= 6 && last_mag > 10.0 * early_mag.max(f64::MIN_POSITIVE) && last_mag > 4.0 * mid_mag.max(f64::MIN_POSITIVE)
         };
         if first_idx > 0
-            && let (Some(&(ux, _)), Some(&(dx, _))) = (samples.get(first_idx - 1), samples.get(first_idx))
-            && has_edge_asymptote(ux, dx)
+            && let (Some(&(ux, _)), Some(&(dx, Some(dy)))) = (samples.get(first_idx - 1), samples.get(first_idx))
+            && has_edge_asymptote(ux, dx, dy)
         {
-            return true;
+            return UserExprDomainProbe::Discontinuous;
         }
         if last_idx + 1 < samples.len()
-            && let (Some(&(dx, _)), Some(&(ux, _))) = (samples.get(last_idx), samples.get(last_idx + 1))
-            && has_edge_asymptote(ux, dx)
+            && let (Some(&(dx, Some(dy))), Some(&(ux, _))) = (samples.get(last_idx), samples.get(last_idx + 1))
+            && has_edge_asymptote(ux, dx, dy)
         {
-            return true;
+            return UserExprDomainProbe::Discontinuous;
         }
-        // Check adjacent defined pairs for opposite-sign vertical asymptotes via bisection.
-        let f_mean = eval_at(mean).unwrap_or(0.0);
-        let lin_ref = (slope.abs() * span.abs()).max(f_mean.abs()).max(1.0);
-        let defined = samples.get(first_idx..=last_idx).unwrap_or(&[]);
-        for pair in defined.windows(2) {
-            let [(x0, Some(y0)), (x1, Some(y1))] = *pair else { continue };
-            if (y0 > 0.0 && y1 < 0.0) || (y0 < 0.0 && y1 > 0.0) {
-                let (mut lx, mut hx, mut ly, mut hy) = (x0, x1, y0, y1);
-                let base_mag = y0.abs().max(y1.abs()).max(1.0);
-                for _ in 0..10 {
-                    let mid = 0.5 * lx + 0.5 * hx;
-                    let Some(my) = eval_at(mid) else {
-                        return true;
-                    };
-                    if my.abs() > 16.0 * base_mag {
-                        return true;
-                    }
-                    if (ly > 0.0 && my < 0.0) || (ly < 0.0 && my > 0.0) {
-                        hx = mid;
-                        hy = my;
-                    } else {
-                        lx = mid;
-                        ly = my;
-                    }
-                    if (hy - ly).abs() > 16.0 * base_mag {
-                        return true;
-                    }
-                }
-            }
+
+        let defined: Vec<(f64, f64)> = samples.get(first_idx..=last_idx).unwrap_or(&[]).iter().filter_map(|&(x, y)| y.map(|v| (x, v))).collect();
+        if samples_contain_pole(&defined, &mut eval_at) {
+            return UserExprDomainProbe::Discontinuous;
         }
-        // Check even-order interior poles where magnitude spikes sharply without a sign flip.
-        for triple in defined.windows(3) {
-            let [(xl, Some(yl)), (xm, Some(ym)), (xr, Some(yr))] = *triple else { continue };
-            let edge_mag = yl.abs().max(yr.abs()).max(lin_ref);
-            if ym.abs() > 16.0 * edge_mag {
-                let mut a = xl;
-                let mut b = xr;
-                let mut peak = ym.abs();
-                for _ in 0..10 {
-                    let m1 = a + (b - a) / 3.0;
-                    let m2 = b - (b - a) / 3.0;
-                    let (Some(v1), Some(v2)) = (eval_at(m1), eval_at(m2)) else {
-                        return true;
-                    };
-                    let (a1, a2) = (v1.abs(), v2.abs());
-                    if a1.max(a2) > 16.0 * peak {
-                        return true;
-                    }
-                    if a1 > a2 {
-                        b = m2;
-                        peak = peak.max(a1);
-                    } else {
-                        a = m1;
-                        peak = peak.max(a2);
-                    }
-                }
-            }
-            let _ = xm;
-        }
-        false
+        let def_lo = defined.first().map_or(lo, |p| p.0);
+        let def_hi = defined.last().map_or(hi, |p| p.0);
+        UserExprDomainProbe::DefinedSpan { lo: def_lo, hi: def_hi }
     }
 
     pub(super) fn transform_interval(

@@ -396,6 +396,13 @@ fn check_scale_invariant_scalar(base: &ResultSheet, scaled: &ResultSheet, key: &
         return;
     }
     let Some(b_val) = base.lookup_scalar(key, ds_idx) else {
+        if base.is_computed_up_to_date() {
+            report.push(
+                ViolationKind::ScaleEquivarianceFailure,
+                case,
+                format!("baseline sheet is UpToDate but missing expected scalar `{key}` (ds_idx={ds_idx:?}) — key mismatch"),
+            );
+        }
         return;
     };
     let Some(s_val) = scaled.lookup_scalar(key, ds_idx) else {
@@ -533,9 +540,7 @@ fn audit_scale_one_way_and_two_group(report: &mut Report) {
             if let Some(sheet) = run_allow_failed(&mut s, "stats.run", json!({ "source_sheet_id": "d", "sheet_id": "r", "kind": m }), &case, report) {
                 audit_result_sheet(&sheet, &case, AuditOpts::basic_hygiene(), report);
                 if let Some(base) = &tg_bases[i] {
-                    if s_lbl != "5e-324" {
-                        check_scale_invariant_scalar(base, &sheet, "PValue", None, &case, report);
-                    }
+                    check_scale_invariant_scalar(base, &sheet, "PValue", None, &case, report);
                     check_no_silent_cell_drop(base, &sheet, &case, report);
                 }
             }
@@ -644,7 +649,7 @@ fn audit_scale_factorial_ancova_manova(report: &mut Report) {
         ) {
             audit_result_sheet(&sheet, &case_m, AuditOpts::basic_hygiene(), report);
             if let Some(base) = &b_man {
-                check_scale_invariant_scalar(base, &sheet, "Pillai's trace P", None, &case_m, report);
+                check_scale_invariant_scalar(base, &sheet, "Pillai P", None, &case_m, report);
                 check_no_silent_cell_drop(base, &sheet, &case_m, report);
             }
         }
@@ -690,7 +695,7 @@ fn audit_scale_regression_multivariate_and_cox(report: &mut Report) {
         ) {
             audit_result_sheet(&sheet, &case_n, AuditOpts::basic_hygiene(), report);
             if let Some(base) = &b_nl {
-                check_scale_invariant_scalar(base, &sheet, "R2", Some(0), &case_n, report);
+                check_scale_invariant_scalar(base, &sheet, "R2", None, &case_n, report);
                 check_no_silent_cell_drop(base, &sheet, &case_n, report);
             }
         }
@@ -784,16 +789,8 @@ fn audit_scale_regression_multivariate_and_cox(report: &mut Report) {
             audit_result_sheet(&sheet, &case_k, AuditOpts::basic_hygiene(), report);
             if let Some(base) = &b_km {
                 check_no_silent_cell_drop(base, &sheet, &case_k, report);
-                if sheet.is_computed_up_to_date()
-                    && let Some(bp) = find_first_pvalue(base)
-                    && bp < 0.01
-                    && find_first_pvalue(&sheet).is_none_or(|sp| sp > 0.5)
-                {
-                    report.push(
-                        ViolationKind::ScaleEquivarianceFailure,
-                        &case_k,
-                        format!("k-means feature ANOVA collapsed real effect: base P={bp:.4e}, scaled P={:?}", find_first_pvalue(&sheet)),
-                    );
+                if sheet.is_computed_up_to_date() {
+                    check_kmeans_anova_scale_invariance(base, &sheet, &case_k, report);
                 }
             }
         }
@@ -936,15 +933,44 @@ fn audit_scale_frequency_row_stats_and_normalize(report: &mut Report) {
     }
 }
 
-fn find_first_pvalue(sheet: &ResultSheet) -> Option<f64> {
-    for tab in &sheet.tabs {
-        for row in &tab.rows {
-            for cell in row {
-                if let ResultCell::PValue { raw, .. } = *cell {
-                    return Some(raw);
-                }
+fn check_kmeans_anova_scale_invariance(base: &ResultSheet, scaled: &ResultSheet, case: &str, report: &mut Report) {
+    let Some(btab) = base.tabs.iter().find(|t| t.id == "kmeans-anova") else {
+        report.push(ViolationKind::ScaleEquivarianceFailure, case, "baseline missing `kmeans-anova` tab");
+        return;
+    };
+    let Some(stab) = scaled.tabs.iter().find(|t| t.id == "kmeans-anova") else {
+        report.push(ViolationKind::ScaleEquivarianceFailure, case, "scaled result missing `kmeans-anova` tab");
+        return;
+    };
+    for hdr in ["F (descriptive)", "R squared"] {
+        let Some(bc) = btab.column_headers.iter().position(|h| h == hdr) else {
+            report.push(ViolationKind::ScaleEquivarianceFailure, case, format!("`kmeans-anova` missing column `{hdr}`"));
+            continue;
+        };
+        let Some(sc) = stab.column_headers.iter().position(|h| h == hdr) else {
+            report.push(ViolationKind::ScaleEquivarianceFailure, case, format!("scaled `kmeans-anova` missing column `{hdr}`"));
+            continue;
+        };
+        for (r_idx, brow) in btab.rows.iter().enumerate() {
+            let Some(bv) = brow.get(bc).and_then(ResultCell::as_f64) else {
+                continue;
+            };
+            let Some(sv) = stab.rows.get(r_idx).and_then(|r| r.get(sc)).and_then(ResultCell::as_f64) else {
+                report.push(
+                    ViolationKind::ScaleEquivarianceFailure,
+                    case,
+                    format!("`kmeans-anova` row {r_idx} col `{hdr}` vanished (base={bv:.4e})"),
+                );
+                continue;
+            };
+            let tol = 1e-3 * bv.abs().max(1.0);
+            if !sv.is_finite() || (sv - bv).abs() > tol {
+                report.push(
+                    ViolationKind::ScaleEquivarianceFailure,
+                    case,
+                    format!("`kmeans-anova` row {r_idx} col `{hdr}` drifted: base={bv:.6e}, scaled={sv:.6e}"),
+                );
             }
         }
     }
-    None
 }

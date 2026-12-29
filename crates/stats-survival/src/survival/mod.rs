@@ -78,8 +78,8 @@ pub use km::{
     compare_rmst_groups, compare_survival_curves, kaplan_meier_curve, kaplan_meier_rmst, kaplan_meier_rmst_group, log_rank_trend_test,
     resolve_rmst_horizon, two_cohort_hazard_ratio,
 };
-pub(crate) use sheet::non_degenerate_ci_cell;
 pub use sheet::{executed_survival_multiplicity_method, kaplan_meier_level_numbering, run_survival_analysis};
+pub(crate) use sheet::{non_degenerate_ci_cell, non_degenerate_overlay_ci};
 
 use curvebook_doc::CoxTieMethod;
 use curvebook_math::ConfidenceLevel;

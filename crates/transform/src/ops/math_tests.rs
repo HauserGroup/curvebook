@@ -438,3 +438,46 @@ fn delta_method_blanks_near_turning_point_square_and_user_expr_poles() {
     assert!(out_ok.warnings.is_empty(), "{:?}", out_ok.warnings);
     th::assert_close(th::num(&th::as_xy(&out_ok.data_sheet).data_sets[0].cells[0][1]), 0.125, 1e-10);
 }
+
+#[test]
+fn user_expr_scale_free_poles_even_order_poles_one_sided_turning_and_zero_sd_asymmetric_ci() {
+    use curvebook_doc::AsymmetricCiTransformPolicy;
+
+    // 1. Scale-free sign-flip pole at 1e-10, edge asymptote 1/sqrt(Y) (normal & tiny scale),
+    //    and even-order interior poles 1/(Y - 0.03)^2 & 1/(Y - 0.35)^2 across both delta & endpoints.
+    for (expr, cells) in [
+        ("1e-10 / (Y - 1e-10)", [1.5e-10, 1.0e-10, 5.0]),
+        ("1 / sqrt(Y)", [1.0, 1.0, 5.0]),
+        ("1e-10 / sqrt(Y)", [1.0, 1.0, 5.0]),
+        ("1 / (Y - 0.03)^2", [1.0, 1.0, 5.0]),
+        ("1 / (Y - 0.35)^2", [1.0, 1.0, 5.0]),
+    ] {
+        let sheet = th::xy_sheet("ue-pole2", SubcolumnMode::MeanSdN, &[1.0], &[vec![th::nums(&cells)]]);
+        for mode in [Epm::FirstOrderDeltaMethod, Epm::ReplicateEndpoints] {
+            let out = run(&sheet, Op::UserExpression(String::from(expr)), mode).unwrap();
+            let row = &th::as_xy(&out.data_sheet).data_sets[0].cells[0];
+            assert_eq!(row[1].value, CellValue::Empty, "expr={expr} mode={mode:?} must blank spread");
+            assert!(!out.warnings.is_empty(), "expr={expr} mode={mode:?} must emit warning");
+        }
+    }
+
+    // 2. One-sided domain turning point `if(Y >= 0, Y^2, nan)` at mean = 1e-16, sd = 1.0 blanks spread.
+    let one_sided = th::xy_sheet("ue-1s", SubcolumnMode::MeanSdN, &[1.0], &[vec![th::nums(&[1e-16, 1.0, 5.0])]]);
+    let out_1s = delta(&one_sided, Op::UserExpression(String::from("if(Y >= 0, Y^2, nan)"))).unwrap();
+    assert_eq!(th::as_xy(&out_1s.data_sheet).data_sets[0].cells[0][1].value, CellValue::Empty);
+    assert!(out_1s.warnings.iter().any(|w| w.contains("stationary turning point")), "{:?}", out_1s.warnings);
+
+    // 3. F47: AsymmetricEndpoints on zero SD blanks CI bounds with warning instead of [g(m), g(m)].
+    let zero_sd = th::xy_sheet("asym-zsd", SubcolumnMode::MeanSdN, &[1.0], &[vec![th::nums(&[5.0, 0.0, 4.0])]]);
+    let opts = super::MathTransformOptions {
+        asymmetric_ci_policy: AsymmetricCiTransformPolicy::AsymmetricEndpoints,
+        ..super::MathTransformOptions::default()
+    };
+    let out_asym =
+        super::execute_math_transform_with_options(&zero_sd, None, Some(&Op::Log10), Epm::FirstOrderDeltaMethod, &opts, &TransformContext::default())
+            .unwrap();
+    let row = &th::as_xy(&out_asym.data_sheet).data_sets[0].cells[0];
+    assert_eq!(row[1].value, CellValue::Empty, "zero-SD asymmetric lower CI must be blank");
+    assert_eq!(row[2].value, CellValue::Empty, "zero-SD asymmetric upper CI must be blank");
+    assert!(out_asym.warnings.iter().any(|w| w.contains("input spread is zero")), "{:?}", out_asym.warnings);
+}

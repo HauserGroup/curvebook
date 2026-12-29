@@ -1,8 +1,8 @@
 # 2026-12-29 · degenerate-data
 
-**Now:** step 5 of 6, independent diff review and blind 20-minute rule-violation search · updated 22:12 CET · deadline 2026-12-30 04:44 CET
-**So far:** guard proven (4 of 4 known bugs caught: `CB-2110`, `CB-2031`, `CB-2109`, `CB-2112`) · 25 findings verified (F1–F24 + F5b), 23 fixed (570+ guard violations eliminated), 3 deferred with strict xfails (F5b, F15, F22-GUM) pending maintainer calls on pinned tests
-**Decisions for you:** 1. F15 separated logistic GLM ridge Wald CIs (`regression.rs:396-397, 1194-1227`); 2. F5b paired parametric `MultipleRowTTests` 1-ULP fixture (`statistical_analyses_and_validation.rs:581-610`); 3. F22-GUM `FirstOrderDeltaMethod` domain-boundary & one-sided `UpperLowerLimits` D1 GUM §5.1.2 oracles (`d1_normalization.rs:390-396, 539-575`); 4. Zero-variance struct/omnibus `(+Inf, 0.0)` & exact-fit zero-width CI tests pinned by existing unit/D1 tests (see full details under Decisions below)
+**Now:** step 5 (pass 2), auditing Pass-2 diff and running second blind search · updated 23:19 CET · deadline 2026-12-30 04:44 CET
+**So far:** guard proven (4 of 4 known bugs caught: `CB-2110`, `CB-2031`, `CB-2109`, `CB-2112`) · 54 findings verified (F1–F53 + F5b), 51 fixed across Pass 1 + Pass 2, 3 left with strict xfails (F5b, F15, F22-GUM) pending maintainer calls · 4,502 tests pass, 0 failed, 0 clippy warnings
+**Decisions for you:** 1. F15 separated logistic GLM ridge Wald CIs (`regression.rs:396-397, 1194-1227`); 2. F5b paired parametric `MultipleRowTTests` 1-ULP fixture (`statistical_analyses_and_validation.rs:581-610`); 3. F22-GUM `FirstOrderDeltaMethod` domain-boundary & one-sided `UpperLowerLimits` D1 GUM §5.1.2 oracles (`d1_normalization.rs:390-396, 539-575`); 4. `SummarizedPoint::reconstruct` spread overflow error variant (`cell.rs:970-975`, `analysis_and_format_invariants.rs:128-136`); 5. Pinned existing struct/omnibus `(+Inf, 0.0)` and exact-fit zero-width CI tests (details below)
 
 ## Log
 - 20:44 Started (`degenerate-data`, 8-hour budget, deadline `2026-12-30 04:44 CET`). Open `bugfix/run-*` PR cap explicitly waived by maintainer (`#744`, `#745`, `#746`, `#747` open).
@@ -11,140 +11,73 @@
 - 20:53 Scouting complete: mapped all 4 known bugs, 33 analyses, 170 curve models, 8 transforms, and chart error bars. Started `guard-builder` (Step 2) and `prover` (Step 3 pre-build).
 - 21:15 Step 2 complete: built `crates/engine/tests/core_suite/degenerate_data_guard/` (4 submodules, 9 tests, 0 clippy warnings, runs in 1.35 s). Uncarved run on HEAD (`754bf30e5`) reported 602 violations across 12 categories (F1–F24).
 - 21:18 Step 3 complete: guard proven **4 of 4 known bugs caught** with zero compiler edits and zero warnings:
-  - `bb86c83f5`: `cargo test --locked -p curvebook-engine --test core_suite degenerate_data_guard -- --nocapture` -> `0 passed; 9 failed; finished in 1.32s` — caught **`CB-2110`** (235 `FALSE_SIGNIFICANCE`, 64 `FALSE_PERFECT_FIT`, 31 `ZERO_SE_INF_STAT_OR_ZERO_P` across ordinary/RM/REML/2-way/3-way ANOVA, ANCOVA, nested).
-  - `c77d6cf1f`: `cargo test --locked -p curvebook-engine --test core_suite degenerate_data_guard -- --nocapture` -> `0 passed; 9 failed; finished in 1.33s` — caught **`CB-2031`** (all 6 `logistic_glm`/`poisson_glm`/`negbin_glm` at `xfar ∈ {3e3, 1e4}` failed to converge), **`CB-2109`** (`MeanLowHigh` `FirstOrderDeltaMethod` `square_exact_0` collapsed to `0.0` and `reciprocal_pole` emitted finite error bars across `1/0`), and **`CB-2112`** (82 `FALSE_PERFECT_FIT` `R2 = 1` across linear, nonlinear, distant-X const-Y, and Lineweaver-Burk).
+  - `bb86c83f5`: `cargo test --locked -p curvebook-engine --test core_suite degenerate_data_guard -- --nocapture` -> `0 passed; 9 failed; finished in 1.32s` — caught **`CB-2110`**.
+  - `c77d6cf1f`: `cargo test --locked -p curvebook-engine --test core_suite degenerate_data_guard -- --nocapture` -> `0 passed; 9 failed; finished in 1.33s` — caught **`CB-2031`**, **`CB-2109`**, and **`CB-2112`**.
 - 21:19 Removed detached proof worktrees and `/tmp` proof build dirs, committed guard + run log (`20e10f372`), pushed branch, and opened draft PR #748. Started Step 4 across 6 parallel disjoint crate fixers.
-- 21:38 Decision raised (F15): suppressing finite ridge-damped Wald CIs on separated logistic GLM conflicts with pinned tests `crates/stats-regression/tests/core_suite/regression.rs:396-397` and `:1194-1227` (accidentally linearly separated). Kept both tests untouched and deferred F15 to strict xfail + Decisions for you.
-- 21:49 Decision raised (F5b): rounding-dust guard in `paired_t_test_core` broke accidentally-constant fixture in `crates/engine/tests/core_suite/statistical_analyses_and_validation.rs:581-610` (`audit_7_paired_multiple_row_tests_return_bad_input`). Kept test untouched, deferred `paired_t_test_core` 1-ULP guard to strict xfail `F5b` + Decisions for you.
-- 21:49–21:55 All 6 fixer lanes completed: `fixer-regression` (30/30 of F14/F16/F17 fixed; 57/57 tests), `fixer-xfer-chart` (F22 near-turning-point & UserExpr pole, F23 chart error bars, F24 transforms fixed; 716/716 tests), `fixer-fit` (68 -> 0 violations; 572/572 tests), `fixer-stats` (175 -> 0 violations; 375/375 tests), `fixer-multi-surv` (82 -> 0 violations; 161/161 tests), `fixer-anova` (287 -> 0 violations; 147/147 tests).
-- 22:07–22:11 Wired strict `ExpectedFinding` tripwires (`F15`, `F22-GUM`, `F5b`), fixed non-overflow chart guard fixture (`[0.0, 1.5e308, 1.5e308]`), cleared 4 `xtask` hygiene hits (3 `allow(clippy::too_many_arguments)`, `ancova.rs` `xtask citations`), and verified ALL gates green: `fmt`, `layers` (45 pkgs), `citations` (0 violations, 156 modules / 911 routines), `brands`, `cleanroom`, `commands --check` (153), `schemas --check` (6), `secrets`, 14-crate `clippy --all-targets -D warnings` (0 warnings), `degenerate_data_guard` (9/9 in 1.08 s), `core_suite` (708/708), `engine --lib` (166/166), `chart`+`methods-report`+`mcp` (643/643), `ui-egui --lib` (643/643).
-- 22:12 Committed Step 4 checkpoint and pushed to PR #748. Launching Step 5: fresh independent Diff Reviewer and fresh 20-minute Blind Rule-Violation Searcher.
+- 21:38–22:12 Step 4 Pass 1 complete (`d18aa8b46`, 129 files): fixed 23 of 25 Pass-1 findings (F1–F24; deferred F5b, F15, F22-GUM as strict xfails); all 15/15 gates passed. Launched Step 5: 2 independent Diff Reviewers + 2 isolated 20-minute Blind Searchers.
+- 22:26–22:38 Step 5 Pass 1 finished: Diff Reviewers found 10 blocking / 11 moderate issues in Pass-1 fixes (RM ANOVA zero-residual column-SD MSE guess, Hodges–Lehmann `1e17` outlier snap, `kmeans_anova` dust conjunction, GLM 1-ULP predictor amplification, `lack_of_fit` unscaling, `user_expr` pole/tiny-scale bypasses, `fit_is_zero_or_dust_ss` `1/Y^2` fallback, 3 silent no-op scale checks in guard), and Blind Searchers found 29 additional user-reachable violations (F25–F53). Dispatched 7-lane parallel Pass-2 closure wave.
+- 22:51–22:58 All 7 Pass-2 closure lanes finished with zero existing test edits and zero clippy warnings.
+- 23:18 `guard-builder` hardened existing guard assertions, added `pass2_gaps.rs` (1,231 LOC, 6 new tests covering all 45 F25–F53 & review items), and verified **14/14 gates PASS**: `fmt`, `layers` (45 pkgs), `citations` (0 violations, 156 modules / 912 routines), `brands`, `cleanroom`, `commands --check` (153), `schemas --check` (6), `secrets`, 18-crate `clippy --all-targets -D warnings` (0 warnings), `degenerate_data_guard` (**15/15 in 1.14 s**, strict xfails: F15 3 + F22-GUM 29 + F5b 10), `engine --lib` (166), `core_suite` (714), 17 core/stats/fit/transform/chart/mcp crates (2,979), `ui-egui --lib` (643) — **4,502 passed, 0 failed, 0 ignored**.
+- 23:19 Committed Pass-2 closure wave and pushed to PR #748. Launching Pass-2 Diff Reviewer (auditing `d18aa8b46..HEAD`) and second Blind Rule-Violation Searcher to verify convergence.
 
 ## Findings
 
-### F1: Linear line comparison reports P = 0 (significant slope/intercept difference) on constant non-dyadic Y
-- **Severity:** P1 · **Location:** `crates/fit/src/linear.rs` (`compare_linear_lines_at_alpha`, `fit_with_intercept`, `fit_through_fixed_point`)
-- **Smallest case:** 2-column XY table with constant `Y = 0.1` (`n = 3` per group) -> `Are slopes equal?` reports `P = 0.0`.
-- **State:** fixed (guarded per-group and pooled `xs`/`ys` with `varies_only_by_rounding`; 3 -> 0 guard violations).
+### Pass 1 Findings (F1–F24 + F5b)
+- **F1 (P1 — fixed):** Linear line comparison `compare_linear_lines_at_alpha` reported `P = 0.0` on constant non-dyadic `Y` (`0.1`, `7.4`, `98.6`), and `fit_with_intercept` lacked `varies_only_by_rounding` on `X`.
+- **F2 (P1 — fixed):** Nonlinear `PoissonDeviance` reported `PoissonPseudoR2 = 1.0` on constant non-dyadic `Y`.
+- **F3 (P1 — fixed):** Nonlinear model comparison (`F`, `LRT`, `AICc`) and residual diagnostics (`lack_of_fit`, `homoscedasticity`, `runs_test`) fabricated significance on constant-Y rounding dust.
+- **F4 (P2 — fixed):** Linear, Deming, and nonlinear fits emitted zero-width CIs on constant Y, and `nonlinear_straight_line` dropped cells at `1e-160`.
+- **F5 (P1 — fixed):** Two-group, one-sample, shift-function, and nonparametric multiple-row t-tests reported false significance on 1-ULP constant data.
+- **F5b (P1 — left, strict xfail):** Paired parametric `MultipleRowTTests` (`paired_t_test_core`) still fabricates significance on 1-ULP constant paired diffs; existing test `crates/engine/tests/core_suite/statistical_analyses_and_validation.rs:581-610` accidentally relies on 1-ULP dust in row 1 to avoid `EmptyInput`.
+- **F6 (P1 — fixed):** `ROUT` emitted `Text("∞")` and `Grubbs` flagged 1-ULP constant rounding dust.
+- **F7 (P1 — fixed):** `paired_t` dropped cells at subnormal `5e-324`; `ks_two_sample` accepted `n = 1` per group.
+- **F8 (P2 — fixed on ResultSheet & non-pinned structs):** Zero-SE post-hoc, descriptive, Bland–Altman, and two-group CIs emitted zero-width `[x, x]`.
+- **F9 (P1 — fixed):** Friedman test reported `P = 0.00248, Kendall's W = 1.0` on 1-ULP dust.
+- **F10 (P1 — fixed):** REML mixed models fabricated finite `REML LL` and `AIC/BIC` from `1e-30` floor on constant responses.
+- **F11 (P1 — fixed):** ANCOVA underflowed at `1e-170` (`SE = 0, P = 0`, `Group P` collapsed `4.26e-8 -> 1.0`) and emitted zero-width CIs on constant Y.
+- **F12 (P1 — fixed):** Extreme-scale overflow (`1e160`/`2^900`) and subnormal underflow (`1e-300`/`5e-324`) in One-Way and Factorial ANOVA (incl. RM & REML).
+- **F13 (P2 — fixed on ResultSheet):** ANOVA post-hoc families emitted `SE = 0, P = 0` and zero-width CIs on constant-distinct groups.
+- **F14 (P1 — fixed):** Distant-X (`xfar = 1e8`, finite MLE exists) failed in logistic, `simple_logistic`, Poisson, and NegBin GLMs.
+- **F15 (P1 — left, strict xfail):** Completely separated logistic GLM publishes finite ridge-damped Wald CIs; conflicts with pinned `crates/stats-regression/tests/core_suite/regression.rs:396-397` and accidentally-separated `:1194-1227`.
+- **F16 (P1 — fixed):** Linear GLM fabricated finite `AIC` from `1e-300` floor on constant Y; `QuasiPoisson` emitted `phi = 0, SE = 0, P = 0, CI = (5, 5)` on constant counts.
+- **F17 (P2 — fixed):** Passing–Bablok on constant Y emitted zero-width CIs and declared proportional bias.
+- **F18 (P1 — fixed):** Correlation, PCR, and MICE fabricated significance / perfect fit on 1-ULP dust; all-excluded correlation failed to return `InsufficientData`.
+- **F19 (P1 — fixed):** Extreme-scale overflow at `1e160` in MANOVA, unstandardized PCA, Clustering, and K-means feature ANOVA.
+- **F20 (P1 — fixed):** ROC reported `AUC = 1.0, P = 1.08e-5` on 1-ULP constant data (and Kappa emitted zero-width `[1, 1]` CIs).
+- **F21 (P1 — fixed on compare_rmst_groups, Cox, & ResultSheet):** KM RMST and Competing Risks emitted zero-width CIs and `diff_p = 0.0` on all-censored / all-tied cohorts.
+- **F22 (P1 — partially fixed; F22-GUM left as strict xfail):** Fixed near-turning-point `Square` (`mean = 1e-16`) and `UserExpression` poles/even-order poles/tiny-scale/one-sided turning points; 29 D1 GUM §5.1.2 linearization / one-sided `UpperLowerLimits` cases pinned by `d1_normalization.rs:390-396, 539-575` left as strict xfails pending maintainer decision.
+- **F23 (P1 — fixed):** Charts drew impossible error bars (`N = 1` pre-summarized, center outside bounds, silent overflow collapse, log-axis off-scale bound inversion).
+- **F24 (P2 — fixed):** `RowStatistics` subnormal geometric CI underflow & constant zero-width CI, `Normalize` 1-ULP anchor explosion, `CurveCalculus` 2nd derivative on `n = 2`, `AUC` phantom dust peaks, `Spline` `[-1e308, 1e308]` overflow.
 
-### F2: Poisson nonlinear regression reports PoissonPseudoR2 = 1.0 on constant non-dyadic Y
-- **Severity:** P1 · **Location:** `crates/fit/src/solver/inference.rs` (`compute_poisson_gof`, `compute_weighted_gof_scaled`)
-- **Smallest case:** XY table with constant `Y = 0.1` or `7.4`, `straight_line` with `PoissonDeviance` -> `PoissonPseudoR2 = 1.0`.
-- **State:** fixed (`varies_only_by_rounding` guards across Poisson, weighted, and unweighted GOF; 2 -> 0 guard violations).
-
-### F3: Nonlinear model comparison and residual diagnostics fabricate significance on constant-Y rounding dust
-- **Severity:** P1 · **Location:** `crates/fit/src/{diagnostics.rs,solver/{comparison,inference}.rs}`
-- **Smallest case:** Constant replicate `Y = 0.1` -> `lack_of_fit`, `homoscedasticity`, `runs_test`, or nested model F/LRT/AICc reports `P = 0` / significant.
-- **State:** fixed (scale-relative dust guards across runs test, lack-of-fit, homoscedasticity, F/LRT/AICc, and removed `1e-300` clamp from `compute_information_criteria` & two-sided zero-SS comparisons; retained one-sided `compare_models_aicc` floor only where pinned by `comparison_and_ci.rs:132-210`).
-
-### F4: Linear, Deming, and nonlinear fits emit zero-width CIs on constant/zero-residual Y, and nonlinear straight-line drops cells at 1e-160 scale
-- **Severity:** P2 · **Location:** `crates/fit/src/{linear.rs,linear_deming.rs,diagnostics.rs,diagnostics_hougaard.rs,solver/{fit,datasets,curves,assembly,poly,lm}.rs}`, `crates/fit-models/src/library/{curves/{lines_poly,mod}.rs,pharma/dose_response.rs}`
-- **Smallest case:** Constant `Y = 0.1` emits `[0, 0]` / `[0.1, 0.1]` CIs; scaling straight-line XY data by `1e-160` drops output cells to `Empty` under `UpToDate`.
-- **State:** fixed (63 -> 0 guard violations: power-of-2 tiny-LS weight scaling, dimensionless Hougaard skewness, scale-relative initial guesses, constant-Y zero-width CI omission; non-constant exact-fit tests `comparison_and_ci.rs:1239-1255` and `d1_edge_matrix.rs:331-333` preserved untouched).
-
-### F5: Two-group, one-sample, shift-function, and multiple-row t-tests report false significance on 1-ULP constant data
-- **Severity:** P1 · **Location:** `crates/stats/src/{two_group/{parametric,nonparametric,yuen,shift_function,cliff,variance}.rs,column/wilcoxon.rs,lognormal.rs}`, `crates/stats-core/src/common.rs`
-- **Smallest case:** `[0.3; 10]` vs `[0.1+0.2; 10]` or paired `[1.1..5.1]` vs `[1.0..5.0]` -> `P = 9.07e-21..0.008` and `Excludes Zero = true`.
-- **State:** fixed everywhere except `paired_t_test_core` (`F5b` below); 44 -> 0 original guard violations.
-
-### F5b: Paired parametric MultipleRowTTests fabricates significance on 1-ULP-constant paired differences
-- **Severity:** P1 · **Location:** `crates/stats/src/two_group/parametric.rs` (`paired_t_test_core`)
-- **Smallest case:** Paired parametric `multiple_row_t_tests` on `[0.3, 2.3, 3.3, 2.3, 3.3]` vs `[0.1+0.2, 2.1+0.2, 3.1+0.2, 2.1+0.2, 3.1+0.2]` (true diff `0.0`) -> `P = 0.00921, significant = true`.
-- **State:** left (strict expected failure in `constant_response.rs`; existing test `crates/engine/tests/core_suite/statistical_analyses_and_validation.rs:581-610` accidentally relies on 1-ULP dust to avoid `EmptyInput` — awaiting maintainer call).
-
-### F6: ROUT and Grubbs outlier detection fail on 1-ULP constant data (ROUT emits Text("∞"))
-- **Severity:** P1 · **Location:** `crates/stats/src/column/outliers.rs`
-- **Smallest case:** `[0.3; 5, 0.1+0.2]` -> ROUT emits `Text("∞")` in `Statistic`; Grubbs flags rounding dust.
-- **State:** fixed (1 -> 0 guard violations).
-
-### F7: Paired t-test silently drops cells at subnormal 5e-324 and two-sample KS runs on n = 1 per group
-- **Severity:** P1 · **Location:** `crates/stats/src/two_group/{parametric,nonparametric}.rs`, `crates/stats/src/column/wilcoxon.rs`
-- **Smallest case:** Paired t-test scaled to `5e-324` returns `UpToDate` with empty cells; `ks_two_sample` accepts `n_a = 1, n_b = 1`.
-- **State:** fixed (exact power-of-2 diff scaling + `n >= 2` per group guard; 3 -> 0 guard violations).
-
-### F8: Zero-SE post-hoc, descriptive, Bland-Altman, and two-group CIs emit SE = 0 with P = 0 or zero-width CIs [x, x]
-- **Severity:** P2 · **Location:** `crates/stats-core/src/{multiplicity/posthoc.rs,multiplicity_tab.rs,primitives/summary.rs}`, `crates/stats/src/{column/{moments,sheet}.rs,two_group/{bland_altman,nonparametric,sheet/{populate,populate_nonparametric,bland_altman}}.rs}`
-- **Smallest case:** Constant-distinct groups `[5,5,5]` vs `[6,6,6]` or constant paired diffs/columns emit `SE = 0, P = 0` and zero-width CIs `[x, x]`.
-- **State:** fixed on `ResultSheet` and non-pinned structs (91 -> 0 guard violations; pinned struct/stat tests `multiplicity.rs:150-191`, `two_group_and_nonparametric.rs:2546-2550`, `shift_function.rs:285-296`, `d1_extended_stats_oracles.rs:483-491` preserved untouched and listed under Decisions).
-
-### F9: Friedman test reports P = 0.00248 and Kendall's W = 1.0 on 1-ULP rounding dust
-- **Severity:** P1 · **Location:** `crates/stats-anova/src/{nonparametric.rs,sheet/one_way/{mod,multiplicity}.rs}`
-- **Smallest case:** Repeated-measures table with `[0.3; 6]` vs `[0.1+0.2; 6]` -> `P = 0.00248`, `Kendall's W = 1.0`.
-- **State:** fixed (whole-table `varies_only_by_rounding` + shared `rank_with_ties`; 10 -> 0 guard violations).
-
-### F10: REML mixed models fabricate finite log-likelihood and AIC/BIC from 1e-30 variance floor on constant responses
-- **Severity:** P1 · **Location:** `crates/stats-anova/src/{reml/{mod,random_intercept,ar1,multi_vc}.rs,reml_unstructured.rs,sheet/{one_way/reml_emit.rs,factorial/reml.rs}}`
-- **Smallest case:** Constant `Y = 0.1` under RM-REML (CS/AR1/Unstructured) or 2-way/3-way REML -> `REML LL = 100..1154`, `AIC = -1599..-155`.
-- **State:** fixed (removed `1e-30` floor, emit `NaN`/blank with explanatory footnote, plus huge-offset Y centering; 99 -> 0 guard violations).
-
-### F11: ANCOVA lacks Y-scaling (underflows at 1e-170 to SE = 0, P = 0 and collapses Group P to 1.0) and emits zero-width CIs on constant Y
-- **Severity:** P1 · **Location:** `crates/stats-anova/src/ancova.rs`
-- **Smallest case:** Scaling ANCOVA Y by `1e-170` collapses `Group P` from `4.26e-8` to `1.0` and emits `SE = 0, P = 0`; constant `Y = 0.1` emits zero-width CIs.
-- **State:** fixed (exact `pow2_scale_exp`/`scale_pow2` Y-scaling, centering, zero-width CI & exact-noiseless slope SE omission, typed `DomainError` on SS/MS overflow; 22 -> 0 guard violations; pinned `constant_response.rs:124-127` preserved).
-
-### F12: Extreme-scale overflow and subnormal underflow in One-Way and Factorial ANOVA (incl. RM and REML)
-- **Severity:** P1 · **Location:** `crates/stats-anova/src/{effect_sizes,one_way,rm_two_way}.rs`, `crates/stats-anova/src/sheet/{one_way/{mod,multiplicity,rm,reml_emit},factorial/{mod,reml}}.rs`
-- **Smallest case:** Ordinary one-way ANOVA at `1e-300`/`5e-324` underflows MSE to `0` (`SE = 0, P = 0`); RM/REML/Factorial ANOVA at `1e160`/`2^900` overflows and silently drops cells to `Empty`.
-- **State:** fixed (exact power-of-2 scaling down to `2^-1074`, MSE underflow rescaling in multiplicity, typed `DomainError` on squared-unit SS/MS overflow; 26 -> 0 guard violations; pinned G-G `anova_core.rs:841` preserved with explicit overflow footnote).
-
-### F13: ANOVA post-hoc families emit SE = 0, P = 0, and zero-width CIs on constant-distinct groups
-- **Severity:** P2 · **Location:** `crates/stats-anova/src/{posthoc/families.rs,run_blocked.rs,sheet/{one_way/{multiplicity,tabs,rm},factorial/mod,nested}.rs}`
-- **Smallest case:** Groups `[5,5,5]`, `[6,6,6]`, `[7,7,7]` under Tukey/Dunnett emit `SE = 0, P = 0` and zero-width CIs.
-- **State:** fixed (130 -> 0 guard violations; pinned Bartlett and omnibus constant-distinct `(+Inf, 0.0)` tests preserved untouched and listed under Decisions).
-
-### F14: Distant-X (xfar = 1e8, finite MLE exists) fails in logistic, simple_logistic, Poisson, and NegBin GLMs
-- **Severity:** P1 · **Location:** `crates/stats-regression/src/{regression/{irls_linalg,logistic,poisson,negbin}.rs,glm_ext/mod.rs,simple_logistic/mod.rs}`
-- **Smallest case:** Well-conditioned bulk + 1 non-separating point at `x = 1e8, y = 0` -> false rank deficiency / IRLS non-convergence / `Converged = 0`.
-- **State:** fixed (robust median/Q75 centering, active-weight column-equilibrated thin-SVD IRLS, saturated-row-aware `EtaStepLimit`, removed `1e-12` weight/mu floors; 4 -> 0 guard violations).
-
-### F15: Completely separated logistic GLM publishes finite Wald CIs via ridge-damped Phase 2 Hessian
-- **Severity:** P1 · **Location:** `crates/stats-regression/src/regression/logistic.rs`
-- **Smallest case:** Completely separated distant-X logistic data emits finite `OR CI [0.9979, 1.0031]`.
-- **State:** left (strict expected failure in `distant_x_and_scales.rs`; conflicts with pinned `regression.rs:396-397` and accidentally-separated `regression.rs:1194-1227` — awaiting maintainer call).
-
-### F16: Linear GLM fabricates finite AIC from 1e-300 floor on constant Y, and QuasiPoisson emits SE = 0, P = 0 on constant counts
-- **Severity:** P1 · **Location:** `crates/stats-regression/src/regression/{linear,poisson,negbin,logistic,sheet/{mod,families}}.rs`
-- **Smallest case:** Constant `Y = 0.1` in linear GLM emits `AIC = -5499..-583`; constant counts `[5; 5]` in QuasiPoisson emits `phi = 0, SE = 0, P = 0, CI = (5, 5)`.
-- **State:** fixed (20 -> 0 guard violations; NIST StRD `Wampler1`/`Wampler2` certified `F = +Inf` preserved).
-
-### F17: Passing-Bablok on constant Y emits zero-width CIs and declares proportional bias
-- **Severity:** P2 · **Location:** `crates/stats-regression/src/regression/passing_bablok.rs`
-- **Smallest case:** Varying X with constant `Y = 0.1` emits `slope CI = (0, 0)` and `"CI excludes 1 (proportional bias)"`.
-- **State:** fixed (symmetric `varies_only_by_rounding` guard on X & Y returning `ZeroVariance`; 6 -> 0 guard violations).
-
-### F18: Correlation, PCR, and MICE fabricate significance / perfect fit on 1-ULP dust, and all-excluded correlation does not fail cleanly
-- **Severity:** P1 · **Location:** `crates/stats-multivariate/src/multivariate/{correlation,mice,pca,sheet/pca_pcr}.rs`, `crates/stats-core/src/primitives/correlation.rs`
-- **Smallest case:** `[0.3; 5] ++ [0.1+0.2; 5]` yields `|r|, |rho|, |tau_b| = 0.745..1.0, P = 0..0.009`; PCR on 1-ULP outcome yields `P = 0.0667` + zero-width CIs; all-excluded correlation does not fail cleanly.
-- **State:** fixed (42 -> 0 guard violations; preserves `max_pair_n == 1` for pinned chart heatmap test `diagnostics_and_distributions.rs:860-895`).
-
-### F19: Extreme-scale overflow at 1e160 in MANOVA, unstandardized PCA, Clustering, and K-means feature ANOVA
-- **Severity:** P1 · **Location:** `crates/stats-multivariate/src/{manova.rs,multivariate/{pca,clustering,kmeans_consensus,kmeans_anova,sheet/{mod,pca_pcr}}.rs}`
-- **Smallest case:** Scaling data by `1e160` silently drops MANOVA / unstandardized PCA / K-means ANOVA cells to `Empty` under `UpToDate` (and overflows Euclidean squared distances).
-- **State:** fixed (exact power-of-2 scaling + `"Exceeds f64 range"` overflow cell rendering with footnote/warning; 3 -> 0 guard violations).
-
-### F20: ROC curve reports AUC = 1.0 and P = 1.08e-5 on 1-ULP constant data
-- **Severity:** P1 · **Location:** `crates/stats-categorical/src/roc.rs` (plus `categorical/{kappa,sheet}.rs` zero-width Kappa CI omission)
-- **Smallest case:** Controls `[0.3; 10]` vs Cases `[0.1+0.2; 10]` -> `AUC = 1.0, P = 1.08e-5`.
-- **State:** fixed (3 -> 0 guard violations; pinned `CB-714` `roc_z_statistic` test `multivariate.rs:209-213` preserved untouched).
-
-### F21: Kaplan-Meier RMST and Competing Risks emit zero-width CIs and P = 0 on all-censored or all-tied cohorts
-- **Severity:** P1 · **Location:** `crates/stats-survival/src/{survival/{km,mod,cox,sheet/{mod,km_sheet,cox_sheet}}.rs,competing_risks.rs}`
-- **Smallest case:** All-censored cohort emits `RMST SE = 0, CI = [tau, tau]`; all-tied groups emit `diff_se = 0, diff_p = 0.0`.
-- **State:** fixed on `compare_rmst_groups`, Cox `1e±200` HR/CI guards, and all `ResultSheet` zero-SE CI cells (`CiBound::Unavailable` with footnotes; 34 -> 0 guard violations; pinned struct tests `survival.rs:978-980`, `competing_risks_tests.rs:34-36`, `competing_risks.rs:84` preserved untouched).
-
-### F22: Math transform error propagation emits finite bars across domain boundaries / UserExpr poles and collapses near turning points
-- **Severity:** P1 · **Location:** `crates/transform/src/ops/{math,math_presets}.rs`
-- **Smallest case:** `Square` at `mean = 1e-16` collapses error bar to `2e-16`; `UserExpression("1/Y")` crossing `0` emits finite bar `2.0`; `FirstOrderDeltaMethod` on `ln`/`log10`/`log2`/`sqrt` with `mean - spread = -0.5 <= 0` and `UpperLowerLimits` `ReplicateEndpoints` retain finite/half bounds.
-- **State:** partially fixed: near-turning-point `Square` (5 -> 0) and `UserExpression` pole/turning-point (1 -> 0) fixed; the remaining 29 `F22-GUM` domain-edge linearization and one-sided `UpperLowerLimits` cases are pinned by D1 GUM §5.1.2 oracle tests (`d1_normalization.rs:390-396, 539-575`, `math_tests.rs:117-120`) and left as strict expected failures awaiting maintainer decision.
-
-### F23: Charts draw impossible error bars (N = 1 pre-summarized, center outside bounds, and silent overflow collapse)
-- **Severity:** P1 · **Location:** `crates/doc/src/cell.rs`, `crates/chart-core/src/{xy/summary_stats.rs,column_grouped/mod.rs,scales/mapping.rs}`
-- **Smallest case:** `MeanSdN`/`MeanSemN`/`MeanCvN` with `N = 1` draws SD/SEM error bars in SVG; `UpperLowerLimits`/`MedianIqr` with `center = 5` outside `[6, 10]` draws bars with 0 warnings; overflowing `GeometricMean` / `Mean±SD` drop/collapse whiskers with 0 warnings.
-- **State:** fixed (16 -> 0 guard violations + log/logit/probit/reciprocal off-scale bound inversion guard).
-
-### F24: Transform edge cases (subnormal RowStatistics geometric CI underflow, Normalize 1-ULP anchor explosion, CurveCalculus 2nd derivative on n = 2)
-- **Severity:** P2 · **Location:** `crates/transform/src/ops/{row_stats,normalize_baseline}.rs`, `crates/transform-curve/src/{curve/{calculus,auc,mod},spline/{execute,types}}.rs`
-- **Smallest case:** Subnormal `[1e-320, 1e-310]` `RowStatistics` underflows `Lower CI` to `0.0`; `Normalize` 1-ULP anchor span explodes to `-1.801e17`; `CurveCalculus` 2nd derivative on `n = 2` silently emits `0.0`.
-- **State:** fixed (6 -> 0 guard violations + AUC phantom peak dust snap + spline `[-1e308, 1e308]` convex interpolation).
+### Pass 2 Findings from Step 5 Blind Search & Diff Review (F25–F53, all fixed & guarded in `pass2_gaps.rs`)
+- **F25 (P1 — fixed):** Linear OLS & `compare_linear_lines` underflowed `rss = 0` at `Y ~ 1e-162` (`R² = 1, P = 0`) and emitted `P = 0` elevation test on two constant lines `[5;4]` vs `[10;4]`; `fit_ols_core` bypassed fixed-point `y_const_at_y0`.
+- **F26 (P1 — fixed):** Constant-Y linear fits emitted zero-width confidence/prediction bands `[5, 5]` and forward interpolation CIs.
+- **F27 (P1 — fixed):** Nonlinear shared fits & parameter contrasts emitted zero SEs / zero-width CIs / `P = 0` on two constant datasets (`[5;4]` vs `[10;4]`) and noisy `Y ~ 1e-160` (plus `lack_of_fit` unscaling, `fit_is_zero_or_dust_ss` `1/Y^2`/`1e-165`/all-zero Y, multi-dataset `1e-165` GOF/RMSE, and `(SE, Corr)` derived CIs).
+- **F28 (P1 — fixed):** Nonlinear model comparison emitted literal `"inf (DFn, DFd)"` into result tabs & methods reports and inverted `AICc` at `1e-162`.
+- **F29 (P1 — fixed):** Centered polynomial (`polynomial_3`..6) at `X ~ 1e160` underflowed `inv_s^k` to `B3 = 0, SE = 0, CI = [0, 0]`.
+- **F30 (P1/P2 — fixed):** `homoscedasticity_spearman_test` emitted `t = ±inf, P = 0` at `n = 3` (where exact minimum permutation `P = 1/3`).
+- **F31 (P2 — fixed):** Deming regression at `Y ~ 1e-165` underflowed `s_yy` and `sy_x` to `0.0` (plus `fit-models` 7 dose-response 1-ULP snaps & `StraightLine` `±1e308` overflow).
+- **F32 (P1 — fixed):** `levene_variance_core` / `levene_variance_test` fired `F = 9.0, P = 0.0077` on 1-ULP dust and `Levene: F = inf, p < 0.0001` warning on `n = 2` unpaired t-tests (plus Hodges–Lehmann `1e17` outlier snap, `summarize_pre_summarized_points` `0.7`, subnormal `unpaired_t`/`welch_t`, `linear_trend_test` 1-ULP).
+- **F33 (P1 — fixed):** Bootstrap `Percentile` emitted exact zero-width `[c, c]` CIs and `BCa` emitted 1-ULP collapsed CIs on constant/1-ULP data.
+- **F34 (P1 — fixed):** Normality battery (`Shapiro-Wilk`, `Anderson-Darling`, `D'Agostino-Pearson`, `Lilliefors KS`) & lognormal check fired `p < 0.0001` on 1-ULP constant `[0.3; 9, 0.1+0.2]`.
+- **F35 (P1 — fixed):** Doksum Shift Function emitted `Excludes Zero = true` (`"9 / 9 deciles exclude zero"`) on constant groups even after omitting undefined CIs.
+- **F36 (P1 — fixed):** Additive `O(1)` RM One-Way ANOVA reconstructed bogus residual MSE from between-subject SDs; per-group 1-ULP distinct groups bypassed Welch/post-hoc zero-variance guards; `run_blocked` & RM 2-way/3-way post-hoc underflowed at `1e-170`; RM non-sphericity constant-diff contrasts and `GamesHowell`/`TamhaneT2`/`DunnettT3` zero-SE pairs emitted `P = 0`.
+- **F37 (P2 — fixed):** Factorial `clamp_ss_roundoff`, Nested `1e160` overflow, `ordinary_one_way_from_summary` `1e-200` underflow, and Welch/Brown–Forsythe `1e308` `grand_mean` overflow & `5e-324` `se_i` scaling.
+- **F38 (P1 — fixed):** Multiple Logistic, Poisson, and NB2 GLMs amplified 1-ULP constant predictors into full-rank indicators with `P < 0.001`.
+- **F39 (P1 — fixed):** `RobustSandwich` (HC1) linear GLM emitted `SE = 0.0` and false `"Exact linear fit"` at `1e-170` and `1e160`; OOS predictions underflowed to `SE = 0, [fit, fit]` at `1e-170` and exact fits.
+- **F40 (P1 — fixed):** Multiple GLMs, `SimpleLogistic`, and Cox PH `ProfileLikelihood` emitted exact zero-width `[1.0, 1.0]` OR/RR/HR CIs at `x ~ 1e17` (and Cox/RMST replaced over-broad `1e-12`/`1e-300` CI floor with `values_equal_within_rounding`).
+- **F41 (P1 — fixed):** Passing–Bablok emitted zero-width CIs/bands and false bias claims on exact linear data and pushed `NaN` slopes on `±1e308`.
+- **F42 (P1 — fixed):** Survival log-rank, Gehan–Breslow, Gray's test, and Cox PH fabricated `P = 0.0027` on 1-ULP tied survival times (`0.3` vs `0.1+0.2`); `kmeans_anova` dust conjunction emitted `F = 3e32, P = 0, R² = 1` on constant clusters; Cohen/Fleiss Kappa two-pass centered variance.
+- **F43 (P2 — fixed):** MICE `pool_imputed_means` / `pool_imputed_regression` underflowed to `Pooled SE = 0.0` at `1e-170`.
+- **F44 (P2 — fixed):** PCR back-transformed SE underflowed to `0.0` at `X ~ 1e165` / `Y ~ 1e-165`.
+- **F45 (P2 — fixed):** Cox PH under `Efron`/`Breslow` declared `converged = true` with finite HR CI on all-tied survival times (zero comparable pairs), and all-censored KM/CIF curve overlays emitted zero-width `[0,0]`/`[1,1]` bands.
+- **F46 (P2 — fixed):** `PerSubject` AUC emitted zero-width Student-t CI `[15, 15]` on constant curves.
+- **F47 (P2 — fixed):** `Math` `AsymmetricEndpoints` emitted zero-width transformed CI on `SD = 0`.
+- **F48 (P2 — fixed):** `FitSplineLowess` inverse interpolation on constant `Y = 5` fabricated `X = x_0` + `"Multiple crossings (201)"` (and fixed duplicate `x_hi - x_lo` overflow in `solve_inverse_with_grid`).
+- **F49 (P1 — fixed):** Linear auto-ranging inflated huge-offset `1e12 + {0, 1, 2}` by `0.1 * |base| = 1e11`, collapsing all error bars to zero pixels.
+- **F50 (P2 — fixed):** Unclipped Violin / Raincloud synthesized a fake `±10%` density band on constant data with no warning (plus `prune.rs` `sd=1e-165`, `explicit_bounds` 1-ULP tolerance, log `!is_lower` clamping, `row_stats` footnote separation).
+- **F51 (P1 — fixed):** Gardner–Altman Estimation Plot drew zero-height whiskers on constant groups and underflowed/overflowed `unpaired_diff_ci` at `1e-165` / `1e160`.
+- **F52 (P2 — fixed):** `ParameterCorrelationHeatmap` hardcoded `r = 1.00` for 1-column `n = 1` or constant tables.
+- **F53 (P2 — fixed):** Methods Report claimed Wald CIs were computed on constant-Y / ambiguous nonlinear fits even when all parameter CIs were `Unavailable` / `Unstable`.
 
 ## Final report

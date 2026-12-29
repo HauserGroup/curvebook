@@ -530,4 +530,22 @@ fn competing_risks_all_censored_sheet_marks_boundary_cis_unavailable() {
     }
     let summary = rs.tabs.iter().find(|t| t.id == "cr-summary").expect("cr-summary");
     assert_eq!(summary.rows[0][5], ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable });
+    for fc in &rs.fitted_curves {
+        for pt in &fc.points {
+            assert!(pt.ci_lower.is_none() && pt.ci_upper.is_none(), "all-censored CIF overlay must omit CI band: {pt:?}");
+        }
+    }
+
+    // F42: Pooled 1-ULP tied times (0.3 vs 0.1+0.2) collapse to a single tie time in Gray's test and Aalen-Johansen CIF.
+    let g_a: Vec<CompetingRiskObservation> =
+        (0..10).map(|_| CompetingRiskObservation { time: 0.3, status: CompetingRiskStatus::PrimaryEvent }).collect();
+    let g_b: Vec<CompetingRiskObservation> =
+        (0..10).map(|_| CompetingRiskObservation { time: 0.1_f64 + 0.2_f64, status: CompetingRiskStatus::PrimaryEvent }).collect();
+    let gray =
+        gray_k_sample_test(&[(String::from("A"), g_a.clone()), (String::from("B"), g_b.clone())], CompetingRiskStatus::PrimaryEvent, 0.0).unwrap();
+    assert!(gray.p_value.is_nan(), "1-ULP tied competing-risks times must not produce spurious Gray P={}", gray.p_value);
+    let mut pooled = g_a;
+    pooled.extend(g_b);
+    let cif = aalen_johansen_cif("ULP", &pooled, ConfidenceLevel::DEFAULT_95, true).unwrap();
+    assert_eq!(cif.steps.len(), 1, "1-ULP tied CIF cohort must collapse to 1 time step");
 }

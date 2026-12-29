@@ -43,6 +43,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::regression::eta_step::EtaStepLimit;
 use curvebook_stats_categorical::roc::{RocCiMethod, RocResult, roc_curve_analysis};
+use curvebook_stats_core::common::values_equal_within_rounding;
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::primitives::regression::solve_profile_ci_bound;
 
@@ -849,7 +850,14 @@ fn compute_profile_ci_x50_std(fit: &StandardizedLogisticFit, y: &[f64], z50: f64
 }
 
 fn exp_profile_ci(ci: ProfileCi) -> ProfileCi {
-    ProfileCi { lower: ci.lower.map(f64::exp).filter(|v| v.is_finite()), upper: ci.upper.map(f64::exp).filter(|v| v.is_finite()) }
+    let lower = ci.lower.map(f64::exp).filter(|v| v.is_finite());
+    let upper = ci.upper.map(f64::exp).filter(|v| v.is_finite());
+    if let (Some(lo), Some(hi)) = (lower, upper)
+        && (lo >= hi || values_equal_within_rounding(lo, hi))
+    {
+        return ProfileCi::OPEN;
+    }
+    ProfileCi { lower, upper }
 }
 
 pub(super) fn predict_prob_with_ci_std(x_val: f64, fit: &StandardizedLogisticFit, z_crit: f64) -> (f64, (f64, f64)) {

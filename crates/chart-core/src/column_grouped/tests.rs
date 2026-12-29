@@ -1049,3 +1049,39 @@ fn column_and_grouped_presummarized_guard_n1_inconsistent_bounds_and_overflow() 
     let sc_grp = compile_graph(&gs_grp, &doc_grp).expect("compile");
     assert!(sc_grp.warnings.iter().any(|w| w.code == "inconsistent_explicit_error_bounds"), "{:?}", sc_grp.warnings);
 }
+
+#[test]
+fn unclipped_violin_and_raincloud_warn_on_constant_observations() {
+    use curvebook_doc::WhiskerMethod;
+
+    // F50: constant observations [10; 5] must warn and omit fabricated +-10% density band.
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 5).expect("col");
+    col.data_sets[0].cells = vec![vec![Cell::number(10.0)]; 5].into();
+    let ds = DataSheet::new(SheetId::new("c-const-kde"), "ConstKde", TableArchetype::Column(col)).expect("ds");
+
+    for gdo in [
+        GraphicalDataObject::Violin {
+            fill_color: Rgba8::rgb(100, 150, 200),
+            stroke_color: Rgba8::BLACK,
+            clip_to_observed_range: false,
+            show_median_and_quartiles: true,
+            half_violin_with_points: false,
+        },
+        GraphicalDataObject::Raincloud {
+            fill_color: Rgba8::rgb(100, 150, 200),
+            stroke_color: Rgba8::BLACK,
+            clip_to_observed_range: false,
+            whiskers: WhiskerMethod::default(),
+            point_style: ReplicateOverlayStyle::default(),
+            marker: Some(curvebook_palette::MarkerStyle::default()),
+        },
+    ] {
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-const-kde"), &ds).expect("gs");
+        gs.spec.series[0].gdo = gdo;
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds.clone()).expect("add");
+        doc.add_graph_sheet(gs.clone()).expect("add");
+        let sc = compile_graph(&gs, &doc).expect("compile");
+        assert!(sc.warnings.iter().any(|w| w.code == "degenerate_constant_kde"), "expected degenerate_constant_kde warning: {:?}", sc.warnings);
+    }
+}

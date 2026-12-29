@@ -492,3 +492,23 @@ fn simple_logistic_converges_to_exact_mle_with_distant_non_separating_x_1e8_and_
         assert_rel_close(fit.log_lik_model, base.log_lik_model, 1e-11, "distant-X log_lik");
     }
 }
+
+#[test]
+fn simple_logistic_omits_collapsed_ratio_ci_at_x_1e17() {
+    use curvebook_doc::ResultCell;
+
+    let conf = ConfidenceLevel::DEFAULT_95;
+    let x17 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0].map(|v| v * 1.0e17);
+    let y10 = [0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0];
+    let res = simple_logistic_regression(&x17, &y10, &[], 0.5, conf).expect("simple logistic at 1e17");
+    assert!(res.converged);
+    assert!(res.profile_ci_beta1.lower.is_some() && res.profile_ci_beta1.upper.is_some());
+    assert!(res.odds_ratio_ci_beta1.lower.is_none() && res.odds_ratio_ci_beta1.upper.is_none(), "collapsed [1, 1] OR CI must be omitted");
+
+    let rs =
+        run_kind(&xy_multi_sheet("sl-1e17", &x17, &[("Y", &y10)]), AnalysisKind::SimpleLogisticRegression(SimpleLogisticSpec::default())).unwrap();
+    let params = rs.tabs.iter().find(|t| t.id == "parameter-estimates").expect("parameter-estimates tab");
+    let or1_idx = params.row_labels.iter().position(|l| l == "Odds Ratio (beta_1)").expect("OR beta_1 row");
+    assert_eq!(params.rows[or1_idx][2], ResultCell::Empty, "collapsed OR CI cell must be Empty rather than [1.0, 1.0]");
+    assert!(params.footnotes.iter().any(|f| f.contains("collapsed") || f.contains("omitted")));
+}

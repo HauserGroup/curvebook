@@ -252,10 +252,17 @@ pub(super) fn append_comparison_tab(
                 ResultTabKind::ModelComparison,
                 "Value",
             );
-            kv = prepend_leading_contrast_rows(kv, contrast_report)
-                .text("Null hypothesis model", null_lbl)
-                .text("Alternative model", complex_lbl)
-                .text("F (DFn, DFd)", format!("{:.4} ({}, {})", f.f_stat, f.df_num, f.df_den))
+            kv = prepend_leading_contrast_rows(kv, contrast_report).text("Null hypothesis model", null_lbl).text("Alternative model", complex_lbl);
+            if f.f_stat.is_finite() {
+                kv = kv.text("F (DFn, DFd)", format!("{:.4} ({}, {})", f.f_stat, f.df_num, f.df_den));
+            } else {
+                kv = kv.cell("F (DFn, DFd)", ResultCell::Empty);
+                kv.push_footnote(format!(
+                    "F statistic is undefined (zero residual variance in the more complex model; DF = {}, {}).",
+                    f.df_num, f.df_den
+                ));
+            }
+            kv = kv
                 .cell("P value", p_cell_opt_stars(f.p_value, p_fmt, alpha, show_stars))
                 .text("Preferred model", preferred_label(null_lbl, complex_lbl, f.preferred_complex_model));
             if swapped {

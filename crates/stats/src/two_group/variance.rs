@@ -143,17 +143,23 @@ pub(super) fn f_test_from_summary(sd_a: f64, n_a: f64, sd_b: f64, n_b: f64) -> R
 /// One-way ANOVA *F* on absolute deviations `|x_ij - c_i|`, where `c_i` is the group mean
 /// (Levene 1960) or the group median (Brown & Forsythe 1974).
 ///
-/// When every group's absolute deviations are identical (zero within-group spread of `|x_ij - c_i|`)
-/// the *F* ratio is undefined; this function keeps its historical convention of returning
-/// `F = 0, p = 1` (no between-group spread either) or `F = +Inf, p = 0`. The standalone analysis in
-/// [`crate::variance_homogeneity`] instead rejects that case with [`StatsError::ZeroVariance`].
+/// When every group's absolute deviations are identical (zero within-group spread of `|x_ij - c_i|`
+/// below the rounding-noise floor) and between-group spread is non-zero (for example `n = 2` groups
+/// with distinct spreads), the *F* ratio is undefined and returns [`StatsError::ZeroVariance`]
+/// rather than `F = +Inf, P = 0.0`. When all deviations are identically equal across all groups
+/// (`F = 0, p = 1`), preserves the historical null outcome for legacy callers; the standalone
+/// analysis in [`crate::variance_homogeneity`] rejects all zero-within-spread inputs uniformly.
 pub fn levene_variance_test(groups: &[&[f64]], use_median: bool) -> Result<LeveneTestResult, StatsError> {
-    Ok(levene_variance_core(groups, use_median)?.test)
+    let core = levene_variance_core(groups, use_median)?;
+    if core.ss_within <= core.ss_within_noise_floor && !(core.test.f_statistic == 0.0 && core.test.p_value == 1.0) {
+        return Err(StatsError::ZeroVariance { context: "Levene test absolute deviations (every group has identical |x - center|)" });
+    }
+    Ok(core.test)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::f_test_from_summary;
+    use super::{f_test_from_summary, levene_variance_test};
     use crate::error::StatsError;
 
     #[test]
@@ -169,11 +175,18 @@ mod tests {
     }
 
     #[test]
-    fn f_test_variances_treats_one_ulp_constant_groups_as_equal_zero_variance() {
-        let a = [0.3; 6];
-        let b = [0.1_f64 + 0.2_f64; 6];
-        let res = super::f_test_variances(&a, &b).expect("ulp f-test");
+    fn f_test_and_levene_handle_within_group_ulp_dust_and_n2_degenerate_deviations() {
+        // Mix 0.3 and 0.1 + 0.2 within each group so raw sample_sd > 0 without rounding guard.
+        let a = [0.3, 0.3, 0.3, 0.1_f64 + 0.2_f64, 0.1_f64 + 0.2_f64, 0.1_f64 + 0.2_f64];
+        let b = [0.3, 0.1_f64 + 0.2_f64, 0.3, 0.3, 0.1_f64 + 0.2_f64, 0.3];
+        let res = super::f_test_variances(&a, &b).expect("mixed ulp f-test");
         assert_eq!(res.f_statistic, 1.0);
         assert_eq!(res.p_value, 1.0);
+
+        let lev_ulp = levene_variance_test(&[&a, &b], true).expect("mixed ulp Levene");
+        assert_eq!((lev_ulp.f_statistic, lev_ulp.p_value), (0.0, 1.0));
+
+        // n = 2 per group has identical |x - c_i| within every group (ss_within == 0) -> ZeroVariance, never F = +Inf, P = 0.
+        assert!(matches!(levene_variance_test(&[&[0.0, 1.0], &[0.0, 1.0001]], true), Err(StatsError::ZeroVariance { .. })));
     }
 }

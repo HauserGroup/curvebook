@@ -11,7 +11,8 @@ use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::{chi2_sf, norm_two_sided_isf, norm_two_sided_p, student_t_two_sided_p};
 use curvebook_math::linalg::{DenseMatrix, cholesky, solve_linear_least_squares, svd};
-use curvebook_math::sum::{NeumaierSum, SummaryMoments};
+use curvebook_math::sum::{NeumaierSum, SummaryMoments, varies_only_by_rounding};
+use curvebook_stats_core::common::values_equal_within_rounding;
 
 use super::eta_step::EtaStepLimit;
 use super::irls_linalg::{
@@ -218,10 +219,17 @@ pub(super) fn standardize_glm_design(x: &DenseMatrix) -> Result<(DenseMatrix, Ve
     let has_const_intercept = p > 0 && (0..n).all(|r| (x.get(r, 0).unwrap_or(0.0) - 1.0).abs() <= 1.0e-14);
     let mut means = vec![0.0_f64; p];
     let mut scales = vec![1.0_f64; p];
+    let mut zero_col = vec![false; p];
     let start = usize::from(has_const_intercept);
     for j in start..p {
         let col: Vec<f64> = (0..n).map(|r| x.get(r, j).unwrap_or(0.0)).collect();
         if has_const_intercept {
+            if varies_only_by_rounding(&col) {
+                zero_col[j] = true;
+                means[j] = col.first().copied().unwrap_or(0.0);
+                scales[j] = 1.0;
+                continue;
+            }
             let mom = SummaryMoments::from_slice(&col)?;
             let max_dev = col.iter().map(|&v| (v - mom.mean).abs()).fold(0.0_f64, f64::max);
             let sd = if max_dev > 0.0 {
@@ -259,7 +267,7 @@ pub(super) fn standardize_glm_design(x: &DenseMatrix) -> Result<(DenseMatrix, Ve
     for r in 0..n {
         for j in 0..p {
             let raw = x.get(r, j).unwrap_or(0.0);
-            z_flat.push((raw - means[j]) / scales[j]);
+            z_flat.push(if zero_col[j] { 0.0 } else { (raw - means[j]) / scales[j] });
         }
     }
     let z_mat = DenseMatrix::from_row_major(n, p, z_flat)?;
@@ -771,6 +779,15 @@ pub(super) fn build_glm_term_estimates(
         } else {
             (f64::NAN, f64::NAN)
         };
+        let (eb_lo, eb_hi) = (beta_cis[j].0.exp(), beta_cis[j].1.exp());
+        let exp_beta_ci = if eb_lo.is_nan()
+            || eb_hi.is_nan()
+            || (eb_lo.is_finite() && eb_hi.is_finite() && (eb_lo >= eb_hi || values_equal_within_rounding(eb_lo, eb_hi)))
+        {
+            (f64::NAN, f64::NAN)
+        } else {
+            (eb_lo, eb_hi)
+        };
         terms.push(GlmTermEstimate {
             name: term_names[j].clone(),
             beta: beta[j],
@@ -778,7 +795,7 @@ pub(super) fn build_glm_term_estimates(
             z_statistic: stat,
             p_value: p_val,
             exp_beta: beta[j].exp(),
-            exp_beta_ci: (beta_cis[j].0.exp(), beta_cis[j].1.exp()),
+            exp_beta_ci,
             vif: vifs[j],
         });
     }

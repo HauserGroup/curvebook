@@ -216,7 +216,7 @@ pub(in crate::solver) fn build_curve_overlay(ctx: &CurveOverlayContext<'_>) -> F
                 grad_ok = delta_grad_at_x_into(ctx.model, ctx.layout, ctx.theta, pt, &mut scratch);
             }
             let raw_quad = if grad_ok { quadratic_form_active(cov_u, &g, active) } else { f64::NAN };
-            if raw_quad.is_finite() && ctx.sigma.is_finite() {
+            if raw_quad.is_finite() && ctx.sigma.is_finite() && ctx.sigma > 0.0 {
                 let quad = raw_quad.max(0.0);
                 let se_f = ctx.sigma * quad.sqrt();
                 let b_lo = (y - ctx.t_crit * se_f).is_finite().then_some(y - ctx.t_crit * se_f);
@@ -930,6 +930,7 @@ pub(in crate::solver) fn interpolate_y_from_x(ctx: &InterpolateCtx<'_>, row: usi
         && let Some(cov_u) = cov_unscaled
         && t_crit.is_finite()
         && sigma.is_finite()
+        && sigma > 0.0
         && let Some(g) = delta_grad_at_x(model, layout, theta, ds_params, ds_local_idx, ds, x_val)
     {
         let raw_quad = quadratic_form(cov_u, &g);

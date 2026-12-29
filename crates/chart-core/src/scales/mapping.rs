@@ -368,7 +368,7 @@ impl AxisMapping {
                         return (safe, true);
                     }
                     diag.non_positive_log_skipped += 1;
-                    let safe = if center.is_finite() && center > 0.0 { floor.max(center) } else { floor };
+                    let safe = if center.is_finite() && center > 0.0 { center } else { floor };
                     return (safe, true);
                 }
                 (bound, false)
@@ -428,6 +428,11 @@ mod error_bar_clamp_tests {
             assert!(mapped.lower_clipped && !mapped.upper_clipped, "{scale:?}");
             assert!(mapped.lower_pt <= mapped.center_pt + 1e-12, "{scale:?}: lower_pt={} > center_pt={}", mapped.lower_pt, mapped.center_pt);
             assert!(mapped.upper_pt >= mapped.center_pt - 1e-12, "{scale:?}: upper_pt={} < center_pt={}", mapped.upper_pt, mapped.center_pt);
+
+            // Non-positive upper bound on off-scale positive center must clamp to center (never upward to floor).
+            let mut d_up = ScaleDiagnostics::default();
+            let up_bad = m.map_error_bar(5.0, 2.0, -1.0, 0.0, 100.0, &mut d_up).expect("positive center maps");
+            assert!(up_bad.upper_clipped && (up_bad.upper_pt - up_bad.center_pt).abs() <= 1e-12, "{scale:?}: {up_bad:?}");
         }
 
         // Logit/Probit: off-scale low and off-scale high points never invert safe bounds past center.

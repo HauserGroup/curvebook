@@ -197,8 +197,8 @@ mod tests {
     fn lognormal_tests_reject_one_ulp_constant_inputs() {
         let ulp_col = [0.3, 0.3, 0.3, 0.3, 0.1_f64 + 0.2_f64, 0.1_f64 + 0.2_f64];
         assert!(matches!(one_sample_ratio_t_test(&ulp_col, 0.3, true, ConfidenceLevel::DEFAULT_95), Err(StatsError::ZeroVariance { .. })));
-        let a = [0.3; 6];
-        let b = [0.1_f64 + 0.2_f64; 6];
+        let a = [0.3, 0.3, 0.1_f64 + 0.2_f64, 0.3, 0.1_f64 + 0.2_f64, 0.3];
+        let b = [0.1_f64 + 0.2_f64, 0.3, 0.3, 0.1_f64 + 0.2_f64, 0.3, 0.1_f64 + 0.2_f64];
         assert!(matches!(lognormal_welch_t_test(&a, &b, true, ConfidenceLevel::DEFAULT_95), Err(StatsError::ZeroVariance { .. })));
     }
 }

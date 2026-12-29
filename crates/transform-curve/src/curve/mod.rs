@@ -408,4 +408,24 @@ mod tests {
         assert_eq!(real_res.peaks.len(), 1);
         th::assert_close(real_res.total_area, 1e-12, 1e-24);
     }
+
+    #[test]
+    fn per_subject_auc_omits_zero_width_ci_on_identical_subject_curves() {
+        use curvebook_doc::{AnalysisKind, AnalysisSpec, AreaUnderCurveSpec, AucReplicateMode, ResultCell, SubcolumnMode};
+
+        let sheet = th::xy_sheet(
+            "auc-ps-const",
+            SubcolumnMode::RawReplicates(3),
+            &[0.0, 1.0, 2.0, 3.0],
+            &[vec![th::nums(&[5.0, 5.0, 5.0]), th::nums(&[5.0, 5.0, 5.0]), th::nums(&[5.0, 5.0, 5.0]), th::nums(&[5.0, 5.0, 5.0])]],
+        );
+        let mut spec = AreaUnderCurveSpec::default();
+        spec.set_replicate_mode(AucReplicateMode::PerSubject);
+        let analysis = AnalysisSpec::new("an-auc-ps", sheet.id.clone(), AnalysisKind::AreaUnderCurve(spec.clone())).unwrap();
+        let res = super::execute_area_under_curve(&sheet, &analysis, &spec).unwrap();
+        let summary = &res.tabs[0];
+        assert_eq!(summary.rows[0][0], ResultCell::Number { value: 15.0, prefix: None, units: None });
+        assert_eq!(summary.rows[0][1], ResultCell::Empty, "identical subject AUCs must omit zero-width Student-t CI");
+        assert!(summary.footnotes.iter().any(|f| f.contains("zero between-subject AUC variance")), "{:?}", summary.footnotes);
+    }
 }

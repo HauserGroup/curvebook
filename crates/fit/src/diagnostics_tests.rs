@@ -194,4 +194,18 @@ fn replicates_lack_of_fit_homoscedasticity_and_runs_ignore_rounding_dust() {
     assert_eq!((runs.n_above, runs.n_below, runs.runs), (0, 0, 0));
     assert_eq!((runs.p_too_few_runs, runs.p_two_sided), (1.0, 1.0));
     assert!(!runs.deviates_significantly);
+
+    // F30: n = 3 Spearman homoscedasticity cannot be significant (exact min P = 1/3) -> returns None.
+    assert!(homoscedasticity_spearman_test(&[1.0, 2.0, 3.0], &[0.1, -0.2, 0.3], 0.05).is_none());
+}
+
+#[test]
+fn compare_models_aicc_one_sided_zero_never_inverts_at_tiny_scale() {
+    use super::compare_models_aicc;
+
+    for tiny_ss in [1e-305_f64, 1e-310, 1e-320] {
+        let cmp = compare_models_aicc(0.0, 3, tiny_ss, 2, 10).unwrap();
+        assert_eq!(cmp.preferred_index, 0, "tiny_ss={tiny_ss:e}: aicc_a={} aicc_b={}", cmp.aicc_a, cmp.aicc_b);
+        assert!(cmp.aicc_a < cmp.aicc_b, "tiny_ss={tiny_ss:e}: {} vs {}", cmp.aicc_a, cmp.aicc_b);
+    }
 }

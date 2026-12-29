@@ -30,6 +30,33 @@ pub(crate) fn push_pairwise_outputs_with_opts(out: &mut ResultSheet, details: &[
     if details.is_empty() {
         return;
     }
+    let mut kept = Vec::with_capacity(details.len());
+    let mut omitted_zero_se = Vec::new();
+    for d in details {
+        if (d.se_diff <= 0.0 || !d.se_diff.is_finite()) && d.mean_diff != 0.0 {
+            omitted_zero_se.push(format!("{} vs {}", d.label_a, d.label_b));
+        } else {
+            kept.push(d.clone());
+        }
+    }
+    if kept.is_empty() {
+        if !omitted_zero_se.is_empty() {
+            let note = format!(
+                "Post-hoc pairwise comparisons were omitted because contrast standard error is zero (SE = 0) while group means differ ({}).",
+                omitted_zero_se.join(", ")
+            );
+            if let Some(tab) = out.tabs.iter_mut().find(|t| t.kind == curvebook_doc::ResultTabKind::AnovaTable) {
+                tab.footnotes.push(note.clone());
+            }
+            out.checklist.push(curvebook_stats_core::common::checklist_item(
+                "Post-hoc multiple comparisons",
+                curvebook_doc::ChecklistStatus::Warn,
+                Some(String::from("Omitted (SE = 0)")),
+                note,
+            ));
+        }
+        return;
+    }
     let mut effective_spec = effective_multiplicity_spec_for_tab(&out.analysis.kind);
     if let (Some(spec), Some(method_override)) = (effective_spec.as_mut(), opts.effective_method_override) {
         spec.control_column = spec.effective_control_column();
@@ -39,7 +66,7 @@ pub(crate) fn push_pairwise_outputs_with_opts(out: &mut ResultSheet, details: &[
     let (adj_p_header, correction_name) =
         if is_dunnett_smm_fallback { (Some("Adjusted P (SMM)"), Some("Studentized Maximum Modulus (SMM fallback)")) } else { (None, None) };
     let mut tab = build_multiplicity_tab_with_overrides(
-        details,
+        &kept,
         opts.title,
         opts.p_fmt,
         opts.confidence,
@@ -51,11 +78,17 @@ pub(crate) fn push_pairwise_outputs_with_opts(out: &mut ResultSheet, details: &[
     if let Some(note) = opts.extra_footnote {
         tab.footnotes.push(note);
     }
-    if details.iter().any(|d| d.se_diff <= 0.0 || !d.se_diff.is_finite()) {
+    if !omitted_zero_se.is_empty() {
+        tab.footnotes.push(format!(
+            "Pairwise comparison(s) with zero standard error and distinct group means were omitted as undefined: {}.",
+            omitted_zero_se.join(", ")
+        ));
+    }
+    if kept.iter().any(|d| d.se_diff <= 0.0 || !d.se_diff.is_finite()) {
         tab.footnotes.push(String::from("Confidence intervals are omitted where the contrast standard error is zero."));
     }
     out.tabs.push(tab);
-    out.pairwise_comparisons.extend(details.iter().map(PairwiseComparisonDetail::to_record));
+    out.pairwise_comparisons.extend(kept.iter().map(PairwiseComparisonDetail::to_record));
 }
 
 pub(crate) fn push_pairwise_outputs_with_effective_method(

@@ -26,6 +26,14 @@ pub(super) struct LogDoseResponse {
     pub(super) normalized: bool,
 }
 
+fn dose_response_y_min_max(points: &[DataPoint]) -> (f64, f64) {
+    let (ymin, mut ymax) = data_y_min_max(points);
+    if ymax - ymin <= 16.0 * f64::EPSILON * ymin.abs().max(ymax.abs()) {
+        ymax = ymin;
+    }
+    (ymin, ymax)
+}
+
 impl ParametricModel for LogDoseResponse {
     impl_meta_methods!();
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
@@ -98,10 +106,7 @@ impl ParametricModel for LogDoseResponse {
         out[..p_len].iter().all(|v| v.is_finite())
     }
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
-        let (ymin, mut ymax) = data_y_min_max(points);
-        if ymax - ymin <= 16.0 * f64::EPSILON * ymin.abs().max(ymax.abs()) {
-            ymax = ymin;
-        }
+        let (ymin, ymax) = dose_response_y_min_max(points);
         let log_mid = estimate_x_at_ymid(points);
         let falling = estimate_curve_is_falling(points);
         // Match the initial HillSlope sign to the observed monotonic trend so that
@@ -303,7 +308,7 @@ impl ParametricModel for LinearDoseResponse {
                 (true, true) => vec![c50, -1.0],
             };
         }
-        let (ymin, ymax) = data_y_min_max(points);
+        let (ymin, ymax) = dose_response_y_min_max(points);
         if self.variable_slope { vec![ymin, ymax, c50, 1.0] } else { vec![ymin, ymax, c50] }
     }
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
@@ -459,7 +464,7 @@ impl ParametricModel for RichardsFivePl {
         y.is_finite().then_some(y)
     }
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
-        let (ymin, ymax) = data_y_min_max(points);
+        let (ymin, ymax) = dose_response_y_min_max(points);
         let mid = if self.log_x { estimate_x_at_ymid(points) } else { estimate_positive_x_midpoint(points, 1e-30) };
         vec![ymin, ymax, mid, 1.0, 1.0]
     }
@@ -538,7 +543,7 @@ impl ParametricModel for BellShapedDoseResponse {
         y.is_finite().then_some(y)
     }
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
-        let (ymin, ymax) = data_y_min_max(points);
+        let (ymin, ymax) = dose_response_y_min_max(points);
         if self.log_x {
             let (xmin, xmax) = data_x_min_max(points);
             let span = positive_or_default(xmax - xmin, 1.0);
@@ -628,7 +633,7 @@ impl ParametricModel for BiphasicDoseResponse {
         y.is_finite().then_some(y)
     }
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
-        let (ymin, ymax) = data_y_min_max(points);
+        let (ymin, ymax) = dose_response_y_min_max(points);
         let slope = if estimate_curve_is_falling(points) { -1.0 } else { 1.0 };
         if self.log_x {
             let (xmin, xmax) = data_x_min_max(points);
@@ -730,7 +735,7 @@ impl ParametricModel for DoseResponseEcF {
         y.is_finite().then_some(y)
     }
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
-        let (ymin, ymax) = data_y_min_max(points);
+        let (ymin, ymax) = dose_response_y_min_max(points);
         let mid = if self.log_x { estimate_x_at_ymid(points) } else { estimate_positive_x_midpoint(points, 1e-30) };
         vec![ymin, ymax, mid, 1.0, 50.0]
     }
@@ -829,7 +834,7 @@ impl ParametricModel for AbsoluteIc50 {
         y.is_finite().then_some(y)
     }
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
-        let (ymin, ymax) = data_y_min_max(points);
+        let (ymin, ymax) = dose_response_y_min_max(points);
         let mid = if self.log_x { estimate_x_at_ymid(points) } else { estimate_positive_x_midpoint(points, 1e-30) };
         vec![ymin, ymax, mid, 1.0, ymin, ymax]
     }
@@ -841,7 +846,7 @@ impl ParametricModel for AbsoluteIc50 {
         }
     }
     fn default_parameter_rules(&self, points: &[DataPoint]) -> Vec<ParameterRule> {
-        let (ymin, ymax) = data_y_min_max(points);
+        let (ymin, ymax) = dose_response_y_min_max(points);
         vec![constant_rule("Control0", ymin), constant_rule("Control100", ymax)]
     }
     fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {

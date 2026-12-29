@@ -47,6 +47,9 @@ pub fn dagostino_pearson_k2(values: &[f64], alpha: f64) -> Result<NormalityTestO
     if n < 8 {
         return Err(StatsError::InsufficientSampleSize { context: "D'Agostino-Pearson K^2", required: 8, actual: n });
     }
+    if curvebook_math::varies_only_by_rounding(values) {
+        return Err(StatsError::ZeroVariance { context: "D'Agostino-Pearson K^2" });
+    }
     let res = curvebook_math::normality::dagostino_pearson(values).map_err(|err| match err {
         MathError::DomainError { name: "variance", .. } => StatsError::ZeroVariance { context: "D'Agostino-Pearson K^2" },
         other => StatsError::Math(other),
@@ -69,6 +72,9 @@ pub fn shapiro_wilk(values: &[f64], alpha: f64) -> Result<NormalityTestOutcome, 
     }
     if n > 5000 {
         return Err(StatsError::InvalidParameter { name: "n", value: n as f64 });
+    }
+    if curvebook_math::varies_only_by_rounding(values) {
+        return Err(StatsError::ZeroVariance { context: "Shapiro-Wilk" });
     }
     let res = curvebook_math::normality::shapiro_wilk(values).map_err(|err| match err {
         MathError::DomainError { name: "variance", .. } => StatsError::ZeroVariance { context: "Shapiro-Wilk" },
@@ -114,5 +120,11 @@ mod tests {
             Err(StatsError::InsufficientSampleSize { required: 8, actual: 7, .. })
         ));
         assert!(matches!(dagostino_pearson_k2(&[3.0; 8], 0.05), Err(StatsError::ZeroVariance { .. })));
+
+        // 1-ULP rounding dust on constant values must return ZeroVariance, never p < 0.0001.
+        let mut ulp = vec![0.3; 9];
+        ulp.push(0.1_f64 + 0.2_f64);
+        assert!(matches!(shapiro_wilk(&ulp, 0.05), Err(StatsError::ZeroVariance { .. })));
+        assert!(matches!(dagostino_pearson_k2(&ulp, 0.05), Err(StatsError::ZeroVariance { .. })));
     }
 }

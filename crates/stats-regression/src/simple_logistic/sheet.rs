@@ -19,11 +19,13 @@ use curvebook_math::dist::norm_two_sided_isf;
 use curvebook_stats_core::common::{
     KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, ci_cell,
     count_cell, enforce_summary_mode_matrix, init_result_sheet, is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar,
-    record_omitted_row_reason, sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices,
+    record_omitted_row_reason, sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices, values_equal_within_rounding,
 };
 use curvebook_stats_core::error::StatsError;
 
-use super::{SimpleLogisticResult, SimpleLogisticSeparation, StandardizedLogisticFit, predict_prob_with_ci_std, simple_logistic_regression_rows};
+use super::{
+    ProfileCi, SimpleLogisticResult, SimpleLogisticSeparation, StandardizedLogisticFit, predict_prob_with_ci_std, simple_logistic_regression_rows,
+};
 
 // ============================================================================
 // ResultSheet Builder
@@ -229,6 +231,18 @@ fn build_sigmoid_overlay(
     }))
 }
 
+fn ratio_profile_ci_cell(beta_ci: ProfileCi, ratio_ci: ProfileCi) -> (ResultCell, bool) {
+    if let (Some(lo), Some(hi)) = (ratio_ci.lower, ratio_ci.upper)
+        && (lo >= hi || values_equal_within_rounding(lo, hi))
+    {
+        return (ResultCell::Empty, true);
+    }
+    if beta_ci.lower.is_some() && beta_ci.upper.is_some() && ratio_ci.lower.is_none() && ratio_ci.upper.is_none() {
+        return (ResultCell::Empty, true);
+    }
+    (ratio_ci.to_result_cell(), false)
+}
+
 fn append_parameter_rows(tab: &mut TabBuilder, ds_label: Option<&str>, res: &SimpleLogisticResult, p_fmt: curvebook_doc::PValueFormat, alpha: f64) {
     let prefix = ds_label.map(|l| format!("{l}: ")).unwrap_or_default();
     tab.push_row(
@@ -251,26 +265,33 @@ fn append_parameter_rows(tab: &mut TabBuilder, ds_label: Option<&str>, res: &Sim
             if res.wald_p_beta1.is_finite() { p_cell_at_alpha(res.wald_p_beta1, p_fmt, alpha) } else { ResultCell::Empty },
         ],
     );
+    let (or0_cell, or0_collapsed) = ratio_profile_ci_cell(res.profile_ci_beta0, res.odds_ratio_ci_beta0);
     tab.push_row(
         format!("{prefix}Odds Ratio (beta_0)"),
         vec![
             opt_num_cell(res.odds_ratio_beta0.is_finite().then_some(res.odds_ratio_beta0)),
             ResultCell::Empty,
-            res.odds_ratio_ci_beta0.to_result_cell(),
+            or0_cell,
             ResultCell::Empty,
             ResultCell::Empty,
         ],
     );
+    let (or1_cell, or1_collapsed) = ratio_profile_ci_cell(res.profile_ci_beta1, res.odds_ratio_ci_beta1);
     tab.push_row(
         format!("{prefix}Odds Ratio (beta_1)"),
         vec![
             opt_num_cell(res.odds_ratio_beta1.is_finite().then_some(res.odds_ratio_beta1)),
             ResultCell::Empty,
-            res.odds_ratio_ci_beta1.to_result_cell(),
+            or1_cell,
             ResultCell::Empty,
             ResultCell::Empty,
         ],
     );
+    if or0_collapsed || or1_collapsed {
+        tab.push_footnote(
+            "Ratio-scale odds-ratio CI collapsed within floating-point precision (or exceeded f64 range) and was omitted; inspect the log-odds beta CI.",
+        );
+    }
     tab.push_row(
         format!("{prefix}X at 50%"),
         vec![opt_num_cell(res.x50), ResultCell::Empty, res.x50_profile_ci.to_result_cell(), ResultCell::Empty, ResultCell::Empty],

@@ -16,15 +16,16 @@ use curvebook_math::linalg::{DenseMatrix, solve_linear_least_squares};
 mod families;
 
 use super::design::{GlmDesignMatrix, build_glm_design_with_factors};
+use super::irls_linalg::{pow2_scale_exp, scale_pow2};
 use super::{GlmTermEstimate, MultipleLinearResult};
 use crate::glm_ext::{
-    GlmRowDiagnostics, LinearRegressionOptions, OosPredictionWeight, drop_matrix_columns, multiple_linear_regression_weighted,
-    predict_linear_oos_weighted,
+    GlmRowDiagnostics, LinearOosCovInfo, LinearRegressionOptions, OosPredictionWeight, ScaledLinearOosSpec, drop_matrix_columns,
+    multiple_linear_regression_weighted, multiple_linear_regression_weighted_with_cov_info, predict_linear_oos_scaled,
 };
 use curvebook_stats_core::common::{
     KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item,
     count_cell, enforce_summary_mode_matrix, finite_ci_cell, init_result_sheet, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar,
-    sanitize_result_sheet_floats, text_cell,
+    sanitize_result_sheet_floats, text_cell, values_equal_within_rounding,
 };
 use curvebook_stats_core::error::{CancellableStatsError, StatsError};
 use curvebook_stats_core::primitives::normality::{dagostino_pearson_k2, shapiro_wilk};
@@ -50,6 +51,13 @@ pub(super) struct DevianceModelSummary<'a> {
     pub(super) aicc: f64,
     pub(super) converged: bool,
     pub(super) x_mat: &'a DenseMatrix,
+}
+
+fn non_collapsed_ci_cell(lo: f64, hi: f64) -> ResultCell {
+    if lo.is_finite() && hi.is_finite() && (lo >= hi || values_equal_within_rounding(lo, hi)) {
+        return ResultCell::Empty;
+    }
+    finite_ci_cell(lo, hi)
 }
 
 fn append_linear_type_iii_tab(
@@ -102,24 +110,38 @@ fn append_linear_type_iii_tab(
             continue;
         }
         let x_red = drop_matrix_columns(x_solve, span.col_start, span.col_end)?;
-        if let Ok((red_sol, _)) = solve_linear_least_squares(&x_red, y_solve) {
+        let y_scale_exp = if res.residual_sd.is_finite() && res.residual_sd > 0.0 && !mse.is_normal() { pow2_scale_exp(res.residual_sd) } else { 0 };
+        let y_scaled_owned: Option<Vec<f64>> = (y_scale_exp != 0).then(|| y_solve.iter().map(|&v| scale_pow2(v, y_scale_exp)).collect());
+        let y_t3 = y_scaled_owned.as_deref().unwrap_or(y_solve);
+        if let Ok((red_sol, _)) = solve_linear_least_squares(&x_red, y_t3) {
             let df_factor = res.rank.saturating_sub(red_sol.rank) as f64;
             if df_factor <= 0.0 {
                 continue;
             }
-            let ss_drop = (red_sol.rss - res.rss).max(0.0);
-            let ms_drop = ss_drop / df_factor;
-            let (f_drop, p_drop) = if mse > 0.0 {
-                let f = ms_drop / mse;
+            let (ss_drop_s, mse_s, ss_drop_raw) = if y_scale_exp != 0 {
+                let sd_s = scale_pow2(res.residual_sd, y_scale_exp);
+                let mse_sc = sd_s * sd_s;
+                let full_rss_s = mse_sc * res.df_residual;
+                let d_s = (red_sol.rss - full_rss_s).max(0.0);
+                let d_raw = scale_pow2(scale_pow2(d_s, -y_scale_exp), -y_scale_exp);
+                (d_s, mse_sc, d_raw)
+            } else {
+                let d = (red_sol.rss - res.rss).max(0.0);
+                (d, mse, d)
+            };
+            let ms_drop_s = ss_drop_s / df_factor;
+            let ms_drop_raw = ss_drop_raw / df_factor;
+            let (f_drop, p_drop) = if mse_s.is_finite() && mse_s > 0.0 {
+                let f = ms_drop_s / mse_s;
                 (f, f_sf(f, df_factor, res.df_residual).unwrap_or(1.0))
-            } else if ms_drop > 0.0 {
+            } else if ms_drop_s > 0.0 {
                 (f64::NAN, f64::NAN)
             } else {
                 (0.0, 1.0)
             };
             type_iii_tab.push_row(
                 span.label.clone(),
-                [num_cell(ss_drop), num_cell(df_factor), num_cell(ms_drop), num_cell(f_drop), p_cell_at_alpha(p_drop, p_fmt, alpha)],
+                [num_cell(ss_drop_raw), num_cell(df_factor), num_cell(ms_drop_raw), num_cell(f_drop), p_cell_at_alpha(p_drop, p_fmt, alpha)],
             );
             row_count += 1;
         }
@@ -164,10 +186,10 @@ pub(super) fn append_glm_ratios_tab(
             [
                 num_cell(t.beta),
                 num_cell(t.se),
-                finite_ci_cell(b_lo, b_hi),
+                non_collapsed_ci_cell(b_lo, b_hi),
                 num_cell(t.exp_beta),
                 num_cell(se_ratio),
-                finite_ci_cell(t.exp_beta_ci.0, t.exp_beta_ci.1),
+                non_collapsed_ci_cell(t.exp_beta_ci.0, t.exp_beta_ci.1),
                 text_cell(ci_method_label),
             ],
         );
@@ -384,6 +406,7 @@ fn append_linear_nested_comparison(
 fn append_linear_oos_predictions(
     out: &mut ResultSheet,
     res: &crate::regression::MultipleLinearResult,
+    oos_cov: &LinearOosCovInfo,
     design: &GlmDesignMatrix,
     glm_spec: &GlmSpec,
     confidence: ConfidenceLevel,
@@ -397,8 +420,17 @@ fn append_linear_oos_predictions(
         GlmWeightSpec::Column(_) => OosPredictionWeight::Explicit(design.oos_explicit_weights.as_deref().unwrap_or(&[])),
         GlmWeightSpec::Scheme(scheme) => OosPredictionWeight::Scheme { scheme, x_first: design.oos_first_cont_x.as_deref() },
     };
-    let preds =
-        predict_linear_oos_weighted(oos_x, &beta_vec, &res.cov_beta, res.residual_sd * res.residual_sd, res.df_residual, confidence, weight_rule)?;
+    let preds = predict_linear_oos_scaled(&ScaledLinearOosSpec {
+        x_new: oos_x,
+        beta: &beta_vec,
+        cov_scaled: &oos_cov.cov_scaled,
+        cov_sd_exp: oos_cov.cov_sd_exp,
+        residual_sd: res.residual_sd,
+        df_resid: res.df_residual,
+        exact_fit: oos_cov.exact_fit,
+        confidence,
+        weight_rule,
+    })?;
     let pct = confidence.percent();
     let mut oos_tab = TabBuilder::new("glm-oos-predictions", "Out-of-sample linear GLM predictions", ResultTabKind::InterpolatedUnknowns).headers([
         String::from("Predicted Y"),
@@ -408,6 +440,11 @@ fn append_linear_oos_predictions(
     ]);
     for (lbl, pr) in design.oos_row_labels.iter().zip(preds.iter()) {
         oos_tab.push_row(lbl.clone(), [num_cell(pr.fit), num_cell(pr.se_fit), finite_ci_cell(pr.ci.0, pr.ci.1), finite_ci_cell(pr.pi.0, pr.pi.1)]);
+    }
+    if oos_cov.exact_fit {
+        oos_tab.push_footnote(
+            "Exact linear fit or constant response (zero residual variance): out-of-sample confidence and prediction intervals are unavailable.",
+        );
     }
     match glm_spec.weights {
         GlmWeightSpec::None | GlmWeightSpec::Scheme(WeightingScheme::None) => {}
@@ -436,7 +473,7 @@ fn populate_linear_glm_sheet(
     if glm_spec.dispersion_mode == GlmDispersionMode::QuasiPoisson {
         return Err(StatsError::IncompatibleAnalysisSpec { expected: "Poisson GLM family for QuasiPoisson dispersion mode" });
     }
-    let ext = multiple_linear_regression_weighted(
+    let (ext, oos_cov) = multiple_linear_regression_weighted_with_cov_info(
         &design.x_mat,
         &design.y_vec,
         design.weights.as_deref(),
@@ -606,7 +643,7 @@ fn populate_linear_glm_sheet(
         append_linear_nested_comparison(out, res, &red_ext.core, &design.x_mat, &nested.x_mat, p_fmt, confidence.alpha())?;
     }
 
-    append_linear_oos_predictions(out, res, &design, glm_spec, confidence)?;
+    append_linear_oos_predictions(out, res, &oos_cov, &design, glm_spec, confidence)?;
 
     if !aliased_names.is_empty() {
         out.checklist.push(checklist_item(
@@ -768,7 +805,7 @@ pub(super) fn build_glm_ratio_params_tab(
             num_cell(t.z_statistic),
             p_cell_at_alpha(t.p_value, p_fmt, confidence.alpha()),
             num_cell(t.exp_beta),
-            finite_ci_cell(t.exp_beta_ci.0, t.exp_beta_ci.1),
+            non_collapsed_ci_cell(t.exp_beta_ci.0, t.exp_beta_ci.1),
         ];
         if compute_vif {
             r.push(opt_num_cell(t.vif));

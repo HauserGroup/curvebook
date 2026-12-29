@@ -330,3 +330,32 @@ fn mice_ulp_constant_column_suppresses_spurious_se_and_zero_width_ci() {
     assert!(slope.p_value.is_nan(), "1-ULP constant outcome slope P must be NaN, got {}", slope.p_value);
     assert!(slope.ci.0.is_nan() && slope.ci.1.is_nan(), "1-ULP constant outcome slope CI must be NaN");
 }
+
+#[test]
+fn mice_extreme_tiny_scale_1e_minus_170_preserves_nonzero_pooled_se() {
+    let labels = vec![String::from("Y"), String::from("X")];
+    let x_base: Vec<Option<f64>> = (1..=12).map(|i| Some(i as f64)).collect();
+    let y_base: Vec<Option<f64>> =
+        vec![Some(2.1), Some(4.3), None, Some(8.2), Some(9.7), Some(12.4), None, Some(15.8), Some(18.5), Some(19.9), Some(22.3), Some(24.1)];
+    let scale = 1e-170_f64;
+    let x_tiny: Vec<Option<f64>> = x_base.iter().map(|v| v.map(|z| z * scale)).collect();
+    let y_tiny: Vec<Option<f64>> = y_base.iter().map(|v| v.map(|z| z * scale)).collect();
+    let cfg = MultipleImputationConfig {
+        imputations_m: 5,
+        max_iters: 5,
+        seed: 23,
+        response_col: Some(0),
+        predictor_cols: vec![1],
+        confidence: ConfidenceLevel::DEFAULT_95,
+    };
+    let r_base = mice_predictive_mean_matching(&labels, &[y_base, x_base], &cfg).unwrap();
+    let r_tiny = mice_predictive_mean_matching(&labels, &[y_tiny, x_tiny], &cfg).unwrap();
+    assert!(r_tiny.pooled_means[0].pooled_se > 0.0, "1e-170 pooled mean SE must not underflow to 0");
+    assert_approx_eq(r_tiny.pooled_means[0].pooled_se / scale, r_base.pooled_means[0].pooled_se, 1e-6, 1e-6, "1e-170 pooled mean SE");
+    assert!(r_tiny.pooled_means[0].ci.1 > r_tiny.pooled_means[0].ci.0, "1e-170 pooled mean CI must have positive width");
+
+    let reg_b = r_base.pooled_regression.as_ref().unwrap();
+    let reg_t = r_tiny.pooled_regression.as_ref().unwrap();
+    assert!(reg_t[0].pooled_se > 0.0 && reg_t[1].pooled_se > 0.0, "1e-170 pooled regression SEs must not underflow");
+    assert_approx_eq(reg_t[1].pooled_se, reg_b[1].pooled_se, 1e-6, 1e-6, "1e-170 slope SE is scale-invariant when both X & Y scaled");
+}
