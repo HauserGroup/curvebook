@@ -1,7 +1,7 @@
 # 2026-12-29 · honest-methods
 
-**Now:** step 5 of 6 (Round 3 caught 1 P1 regression `F81`, 2 P2s `F82`–`F83`, 3 tiny P3s — fixing & guarding across 4 disjoint lanes before final verification & Step 6 handover) · updated 17:18 · deadline 21:28
-**So far:** Step 3 proof **4/4** · **79/79** prior bugs verified PASS · Step 5 Round-3 review (`hm-reviewer-3`) caught 3 final surgical fixes (`F81`–`F83` + 3 P3s) · fixing & guarding now
+**Now:** complete (all 6 steps finished; 82/82 confirmed bugs fixed, 4/4 historical bugs caught, 14 crates + all 10 `xtask` gates green, `classes.md` marked `guarded`, PR `#743` updated, temp worktrees & `/tmp` builds cleaned) · ended 17:39 · deadline 21:28
+**So far:** Step 3 proof **4/4** (`CB-1855`, `CB-2030`, `CB-2034a/b`, `CB-2035`) · **82/82 confirmed bugs fixed** (`55 P1`, `26 P2`, `1 P3`; `F25` withdrawn oracle bug) · `honest_groups` **19/19** (3.22s) · `honest_models` **20/20** (1.11s) · `methods_report` **98/98** (5.43s) · `metamorphic_coherence` **8/8** (0.55s) · `curvebook-testkit` **112/112** (0.03s) · all 14 touched crates + clippy `-D warnings` + `rustfmt` + all 10 `xtask` gates PASS · PR `#743`
 **Decisions for you:** none
 
 ## Log
@@ -75,6 +75,14 @@
 - 17:08 Pushed Round-2 fixes to `PR #743` and launched **Step 5 Round-3 final diff review** (`hm-reviewer-3`) on `048803c41..cb72a0223` before Step 6 handover.
 - 17:17 **Step 5 Round-3 final diff review (`#151`) completed:** Verified `F60`–`F62`, `F64`–`F76`, `F79`, `F80`, `advanced_stats_workflows.rs:473,484`, and `AGENTS.md` compliance **PASS**, while catching **3 surgical items** (`F81` P1 `MultipleRowTTests` `ColumnTable` truncated to `0..2` in `scope.rs`/`accounting.rs`, `F82` P2 separated/non-converged Cox PH with `>= 3` events falsely blaming `< 3` events for omitted Schoenfeld tests, `F83` P2 non-converged `NonlinearRegression` with `DF > 0` claiming profile/Wald CIs ran) plus 3 minor P3s (`scope.rs` GLM `XyTable`, `multivariate.rs` NB2 `"null model"`, `volcano_ba.rs` secondary `"unadjusted p"`).
 - 17:18 Dispatched surgical Round-3 fixes across all 4 disjoint lanes (`hm-checker`, `hm-groups-guard`, `hm-models-guard`, `hm-chart-fixer`).
+- 17:22–17:23 All 4 Round-3 surgical fixes landed cleanly (`1597018cd`, `bfef3d766`, `42f9266a1`, `020299417`). `hm-prover` verified `020299417` 100% GREEN (`clippy` 14 crates 0 warnings, `curvebook-doc` 246/246, `curvebook-chart` 381/381, `curvebook-methods-report` 19/19, `honest_groups` 19/19, `honest_models` 20/20, `methods_report` 98/98, `metamorphic_coherence` 8/8, `core_suite` 687/688 with sole pre-existing `402f78d74` `docs_commands_md_matches_engine_registry`, `rustfmt` 75 files 0 diffs, all 10 `xtask` gates PASS).
+- 17:28 **Step 5 Round-4 final sign-off review (`hm-reviewer-4`, `#162`)** certified `F81` (`scope.rs`), `F83`, NB2, `volcano_ba.rs`, and `AGENTS.md` PASS while catching 2 tiny remaining items: `describe_models/mod.rs:557` (`fl.contains("non-estimable")` matching `cox_sheet.rs:108`'s Schoenfeld footnote on healthy converged `< 3`-event Cox fits) and `accounting.rs` missing `XyTable` GLM parity with `scope.rs`.
+- 17:32–17:34 Fixed both Round-4 items + added converged 2-event Cox PH & 2-Y `XyTable` GLM regression guards (`a0681d945`, `ad3807b8f`), and marked `honest-methods` as `guarded` in `docs/audit/classes.md` (`1c3ba8b8b`).
+- 17:38 **Final Sign-Off Verification PASSED 100% on `1c3ba8b8b`** (`78 files changed, 22585 insertions(+), 2038 deletions(-)` vs `402f78d74`):
+  - Clippy (all 14 touched crates + `--tests`, `-D warnings`): **PASS (0 warnings, 14s)**
+  - `curvebook-methods-report` **19/19** (0.29s) · `honest_groups` **19/19** (3.22s) · `honest_models` **20/20** (1.11s) · `methods_report` **98/98** (5.43s) · `metamorphic_coherence` **8/8** (0.55s) · full `core_suite` **687 passed; 1 failed** (sole pre-existing `402f78d74` `docs_commands_md_matches_engine_registry`).
+  - `rustfmt --check` (all 75 changed `.rs` files): **PASS (0 diffs)**; all 10 `xtask` gates (`layers`, `cleanroom`, `brands`, `secrets`, `telemetry`, `ui-commands --check`, `citations`, `version`, `screenshots --check`, `status`): **PASS**.
+- 17:38–17:39 **Step 6 Handover:** Removed both proof worktrees, all 4 temporary lane worktrees, and all `/tmp/cb-run-2026-12-29-hm*` build folders (zero branches deleted), updated PR `#743` body via REST API, committed & pushed final report, and printed verbatim final report.
 
 ## Findings
 
@@ -557,22 +565,37 @@
 - **What the user sees:** Minor wording/rounding mismatches across the 6 edge cases in `#131` #18–#23.
 - **Smallest case:** Respective configurations per `#131` #18–#23.
 
-### F81: Round-3 regression (`F77`) — `MultipleRowTTests` on `ColumnTable` truncated to columns `0..2`, dropping Group B columns from accounting/scope (+ `scope.rs` `XyTable` GLM/MR & `RocCurve` archetype parity)
-- **Severity:** `P1` · **State:** open (caught by `hm-reviewer-3`)
-- **Location:** `crates/doc/src/result/scope.rs:110-121,217-220`, `crates/methods-report/src/accounting.rs:245-249`
-- **What the user sees:** `MultipleRowTTests` on a 4-column `ColumnTable` splits all columns (`0..N/2` vs `N/2..N`), yet `F77` capped `ColumnTable` to `0..2`, omitting Group B from Study Context, Manuscript sample sizes, and excluded-cell accounting.
-- **Smallest case:** 4-column `ColumnTable` (`A1, A2, B1, B2`) with `MultipleRowTTests` and `selected_data_sets: []`.
+### F81: Round-3 regression (`F77`) — `MultipleRowTTests` on `ColumnTable` truncated to columns `0..2`, dropping Group B columns from accounting/scope (+ `scope.rs`/`accounting.rs` `XyTable` GLM/MR & `RocCurve` archetype parity)
+- **Severity:** `P1` · **State:** fixed (`bfef3d766`, `020299417` & `ad3807b8f`, caught by `hm-reviewer-3` & `hm-reviewer-4`)
+- **Location:** `crates/doc/src/result/scope.rs`, `crates/methods-report/src/accounting.rs`
+- **What the user sees:** `MultipleRowTTests` on a 4-column `ColumnTable` splits all columns (`0..N/2` vs `N/2..N`), yet `F77` capped `ColumnTable` to `0..2`, omitting Group B from Study Context, Manuscript sample sizes, and excluded-cell accounting; `XyTable` GLM also listed unanalyzed Y columns in `scope.rs` and `accounting.rs`.
+- **Smallest case:** 4-column `ColumnTable` (`A1, A2, B1, B2`) with `MultipleRowTTests` and `selected_data_sets: []`; 2-Y `XyTable` Linear GLM (`response_column: 0`).
 
-### F82: Round-3 regression (`F78`) — separated / non-converged Cox PH with `>= 3` events falsely blames `"fewer than 3 events"` for omitted Schoenfeld tests (+ NB2 `"null model"` footnote guard)
-- **Severity:** `P2` · **State:** open (caught by `hm-reviewer-3`)
-- **Location:** `crates/methods-report/src/describe_models/{mod.rs:615-619,multivariate.rs:102}`
-- **What the user sees:** Non-converged/separated Cox PH with `>= 3` events omits Schoenfeld tests because covariance is non-estimable, yet prose blames `"fewer than 3 events"`.
-- **Smallest case:** Separated/non-converged Cox PH with 4 events (`cox-r2-sep-wald`).
+### F82: Round-3 regression (`F78`) — separated / non-converged Cox PH with `>= 3` events falsely blames `"fewer than 3 events"` for omitted Schoenfeld tests (+ converged `< 3`-event Schoenfeld footnote false positive & NB2 `"null model"` guard)
+- **Severity:** `P2` · **State:** fixed (`42f9266a1` & `a0681d945`, caught by `hm-reviewer-3` & `hm-reviewer-4`)
+- **Location:** `crates/methods-report/src/describe_models/{mod.rs,multivariate.rs}`
+- **What the user sees:** Non-converged/separated Cox PH with `>= 3` events omits Schoenfeld tests because covariance is non-estimable, yet prose blamed `"fewer than 3 events"`; conversely, bare `fl.contains("non-estimable")` matched `cox_sheet.rs:108`'s Schoenfeld footnote on converged `< 3`-event Cox fits (tightened to `"non-estimable se"`).
+- **Smallest case:** Separated/non-converged Cox PH with 4 events (`cox-r2-sep-wald`); converged 2-event Cox PH (`cox-r4-2ev-conv`).
 
 ### F83: Incomplete `F63` — non-converged `NonlinearRegression` (`DF > 0`) falsely claims profile-likelihood or Wald CIs were computed (+ Volcano secondary `"unadjusted p"` header search)
-- **Severity:** `P2` · **State:** open (caught by `hm-reviewer-3`)
-- **Location:** `crates/methods-report/src/describe_regression/mod.rs:140-210`, `crates/chart/src/multivariate_layout/diagnostics/volcano_ba.rs:857`
+- **Severity:** `P2` · **State:** fixed (`1597018cd` & `42f9266a1`, caught by `hm-reviewer-3`)
+- **Location:** `crates/methods-report/src/describe_regression/mod.rs`, `crates/chart/src/multivariate_layout/diagnostics/volcano_ba.rs`
 - **What the user sees:** Non-converged nonlinear fits (`HitMaxIters`/`Diverged`/etc.) with `DF > 0` omit parameter CIs (`CiBound::Unavailable`), yet prose claims profile-likelihood or Wald CIs were computed.
 - **Smallest case:** Non-converged `NonlinearRegression` (`DF = 10`) with `profile_likelihood_ci: true` or `false`.
 
 ## Final report
+
+```text
+IMPROVEMENT RUN 2026-12-29 · class honest-methods
+Started / deadline / ended: 2026-12-29T14:28:21+01:00 / 2026-12-29T21:28:21+01:00 / 2026-12-29T17:39:00+01:00
+Result: Guarded all 33 AnalysisKind variants, all 5 ResultStatus variants, result-sheet headers/footnotes/checklists, and figure/CLD/nested/dispersion/diagnostic captions against honest-methods mismatches, proved 4/4 historical bugs caught with zero oracle adjustments, and fixed all 82 confirmed bugs found across Step 4 and four independent review/blind-search rounds in draft PR #743.
+Guard: check_methods_report_honesty & check_result_sheet_label_honesty (crates/testkit/src/metamorphic/methods_honesty/*: 112 tests, 0.03s) + honest_groups (19 tests, 3.22s) + honest_models (20 tests, 1.11s) + metamorphic_coherence (8 tests, 0.55s) · >650 generated cases across all 33 AnalysisKind variants, 5 ResultStatus variants, PlainText/Markdown/LaTeX × Methods/FullReport, and chart captions · ~4.91s total run time
+Proof on old code: 4 of 4 known bugs caught (CB-1855 on 2b4a344b1; CB-2030, CB-2034a/b, CB-2035 on bb86c83f5; 0 compiler edits on testkit oracle, 0 assertion changes) · missed: none
+Found today: 82 confirmed (55 P1, 26 P2, 1 P3 bundle; plus 1 withdrawn oracle bug F25) · fixed 82 · left 0
+Blind search: 3 strictly blind audits (hm-blind-stats: 22 verified bugs; hm-blind-ui: 18 verified bugs; hm-blind-round2 across 70+ files: 23 verified bugs) plus 4 independent diff-review rounds (hm-reviewer..hm-reviewer-4) uncovered F30-F83 (54 additional bugs + 7 guard/oracle loopholes); all 54 fixed, guarded, and re-verified green.
+Checks: PASS — clippy -D warnings (all 14 touched crates + --tests, 0 warnings, 14s), curvebook-testkit (112/112), curvebook-doc (246/246), curvebook-stats-core (40/40), curvebook-stats (325/325), curvebook-stats-anova (143/143), curvebook-stats-survival (52/52), curvebook-stats-categorical (46/46), curvebook-stats-power (29/29), curvebook-stats-multivariate (54/54), curvebook-fit (473/473), curvebook-chart-core (116/116), curvebook-chart (381/381), curvebook-methods-report (19/19), honest_groups (19/19, 3.22s), honest_models (20/20, 1.11s), methods_report (98/98, 5.43s), metamorphic_coherence (8/8, 0.55s), advanced_stats_workflows (7/7), rustfmt --check (75 files, 0 diffs), xtask layers/cleanroom/brands/secrets/telemetry/ui-commands/citations/version/screenshots/status (all PASS); NOT RUN / PRE-EXISTING: full engine core_suite 687/688 (sole failure is pre-existing 402f78d74 base drift in docs/commands.md table.fillSeries), xtask ci quick stopped at commands --check and local machine lacks actionlint/shellcheck/cargo-deny, xtask docs-site requires --features docs-site (0 docs-site pages touched), and origin/main (402f78d74) CI run 52514092556 was pre-existing RED.
+Pull request: https://github.com/HauserGroup/curvebook/pull/743 (draft, branch bugfix/run-2026-12-29-honest-methods)
+Decisions for you: none
+Not done: nothing
+Next class: visible-target
+```
