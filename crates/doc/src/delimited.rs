@@ -616,7 +616,10 @@ pub fn parse_delimited_field_cell_with_mode(
         crate::cell::CellParseMode::Numeric => {
             parse_delimited_field_cell(text, quoted, decimal_separator, thousands_separator, parse_asterisk_exclusions, missing_sentinels)
         }
-        crate::cell::CellParseMode::InferredText if crate::cell::parse_import_number(text, decimal_separator, thousands_separator).is_some() => {
+        crate::cell::CellParseMode::InferredText
+            if !crate::cell::is_leading_zero_integer_token(text, false)
+                && crate::cell::parse_import_number(text, decimal_separator, thousands_separator).is_some() =>
+        {
             Cell::parse_import_token_with_mode(text, decimal_separator, thousands_separator, parse_asterisk_exclusions, mode)
         }
         crate::cell::CellParseMode::LiteralText | crate::cell::CellParseMode::InferredText => {

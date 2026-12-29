@@ -19,9 +19,169 @@ pub(super) enum XlsxDateFormatKind {
     IsoText,
 }
 
+/// Maximum width recognized for custom Excel zero-padded integer formats (`00`..`000...`).
+const MAX_ZERO_PAD_WIDTH: usize = 64;
+
+/// Per-sign zero-pad widths parsed from an Excel custom number `formatCode` (`POSITIVE;NEGATIVE;ZERO[;TEXT]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ZeroPadSpec {
+    /// Zero-pad width for strictly positive integers (`v > 0.0`).
+    pub(super) pos: Option<usize>,
+    /// Zero-pad width for strictly negative integers (`v < 0.0`), always formatted with a leading `-`.
+    pub(super) neg: Option<usize>,
+    /// Zero-pad width for exact zero (`v == 0.0` / `-0.0`).
+    pub(super) zero: Option<usize>,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct XlsxStyles {
     pub(super) xf_date_kinds: Vec<Option<XlsxDateFormatKind>>,
+    pub(super) xf_zero_pad_specs: Vec<Option<ZeroPadSpec>>,
+}
+
+/// Split an Excel `formatCode` on unquoted, unescaped `;` section separators.
+fn split_format_sections(code: &str) -> Vec<&str> {
+    let mut sections = Vec::new();
+    let mut start = 0_usize;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (idx, ch) in code.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_quotes {
+            if ch == '"' {
+                in_quotes = false;
+            }
+            continue;
+        }
+        match ch {
+            '\\' | '_' | '*' => escaped = true,
+            '"' => in_quotes = true,
+            ';' => {
+                sections.push(code.get(start..idx).unwrap_or(""));
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    sections.push(code.get(start..).unwrap_or(""));
+    sections
+}
+
+/// Return `true` if `code` contains an unquoted conditional bracket such as `[<100]` or `[>=0]`,
+/// which overrides Excel's default `POSITIVE;NEGATIVE;ZERO` section assignment.
+fn has_conditional_bracket(code: &str) -> bool {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    let mut chars = code.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_quotes {
+            if ch == '"' {
+                in_quotes = false;
+            }
+            continue;
+        }
+        match ch {
+            '\\' | '_' | '*' => escaped = true,
+            '"' => in_quotes = true,
+            '[' => {
+                let mut inner = String::new();
+                for c in chars.by_ref() {
+                    if c == ']' {
+                        break;
+                    }
+                    inner.push(c);
+                }
+                let trimmed = inner.trim_start();
+                if trimmed.starts_with(['<', '>', '=']) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn parse_pure_zero_pad_width(section: &str) -> Option<usize> {
+    let trimmed = section.trim();
+    if trimmed.len() >= 2 && trimmed.len() <= MAX_ZERO_PAD_WIDTH && trimmed.bytes().all(|b| b == b'0') { Some(trimmed.len()) } else { None }
+}
+
+fn parse_neg_zero_pad_width(section: &str) -> Option<usize> {
+    let trimmed = section.trim();
+    let rest = trimmed.strip_prefix('-')?;
+    parse_pure_zero_pad_width(rest)
+}
+
+/// Classify an Excel custom `formatCode` into per-sign zero-padded integer widths following
+/// ECMA-376 §18.8.31 section rules (`POSITIVE`, `POSITIVE;NEGATIVE`, `POSITIVE;NEGATIVE;ZERO[;TEXT]`).
+///
+/// Non-zero-padded sections (decimals like `0.00`, single `0`, omitted `-`, parenthesized `(0000)`,
+/// literal `"N/A"`, empty `;;`, color/condition brackets like `[Red]0000`) return `None` for that
+/// sign rather than fabricating leading zeros or signs.
+pub(super) fn classify_zero_pad_format(code: &str) -> Option<ZeroPadSpec> {
+    if has_conditional_bracket(code) {
+        return None;
+    }
+    let sections = split_format_sections(code);
+    let spec = match sections.as_slice() {
+        [s0] => {
+            let w = parse_pure_zero_pad_width(s0);
+            ZeroPadSpec { pos: w, neg: w, zero: w }
+        }
+        [s0, s1] => {
+            let pos = parse_pure_zero_pad_width(s0);
+            let neg = parse_neg_zero_pad_width(s1);
+            // ECMA-376: 2-section format uses section 1 for both positive and zero.
+            ZeroPadSpec { pos, neg, zero: pos }
+        }
+        [s0, s1, s2] | [s0, s1, s2, _] => {
+            let pos = parse_pure_zero_pad_width(s0);
+            let neg = parse_neg_zero_pad_width(s1);
+            let zero = parse_pure_zero_pad_width(s2);
+            ZeroPadSpec { pos, neg, zero }
+        }
+        _ => return None,
+    };
+    (spec.pos.is_some() || spec.neg.is_some() || spec.zero.is_some()).then_some(spec)
+}
+
+/// Format an exact finite integer under a [`ZeroPadSpec`] (e.g. `00000` + `123` -> `"00123"`)
+/// only when the matching sign section is zero-padded and padding introduces at least one leading zero.
+pub(super) fn format_zero_padded_integer(v: f64, spec: ZeroPadSpec) -> Option<String> {
+    if !v.is_finite() || v.fract() != 0.0 || v.abs() > 9_007_199_254_740_991.0 {
+        return None;
+    }
+    let (neg, pad_width) = if v == 0.0 {
+        (false, spec.zero?)
+    } else if v < 0.0 {
+        (true, spec.neg?)
+    } else {
+        (false, spec.pos?)
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let mag = v.abs() as u64;
+    let digits = mag.to_string();
+    if digits.len() >= pad_width {
+        return None;
+    }
+    let zeros = pad_width - digits.len();
+    let mut out = String::with_capacity(usize::from(neg) + pad_width);
+    if neg {
+        out.push('-');
+    }
+    for _ in 0..zeros {
+        out.push('0');
+    }
+    out.push_str(&digits);
+    Some(out)
 }
 
 pub(super) fn classify_builtin_num_fmt(id: u32) -> Option<XlsxDateFormatKind> {
@@ -126,29 +286,36 @@ pub(super) fn load_xlsx_styles(index: &mut ZipIndex<'_>, styles_path: Option<&st
     let xml = decode_xml_entry(&bytes, path)?;
     let root = parse_xml_with_limits(&xml, XmlLimits::default())?;
     let mut custom_formats: HashMap<u32, Option<XlsxDateFormatKind>> = HashMap::new();
+    let mut custom_zero_pad: HashMap<u32, Option<ZeroPadSpec>> = HashMap::new();
     if let Some(num_fmts) = root.first_child("numFmts") {
         for nf in num_fmts.children_named("numFmt") {
             if let (Some(id_str), Some(code)) = (nf.attr("numFmtId"), nf.attr("formatCode"))
                 && let Ok(id) = id_str.trim().parse::<u32>()
             {
-                custom_formats.insert(id, classify_custom_date_format(code));
+                let date_kind = classify_custom_date_format(code);
+                custom_formats.insert(id, date_kind);
+                custom_zero_pad.insert(id, if date_kind.is_none() { classify_zero_pad_format(code) } else { None });
             }
         }
     }
     let mut xf_date_kinds = Vec::new();
+    let mut xf_zero_pad_specs = Vec::new();
     if let Some(cell_xfs) = root.first_child("cellXfs") {
         for xf in cell_xfs.children_named("xf").take(MAX_STYLE_XFS) {
             let apply_nf = xf.attr("applyNumberFormat").is_none_or(|v| !matches!(v.trim(), "0" | "false" | "FALSE"));
-            let kind = if let Some(id_str) = xf.attr("numFmtId")
+            let (kind, zero_pad) = if let Some(id_str) = xf.attr("numFmtId")
                 && let Ok(id) = id_str.trim().parse::<u32>()
                 && (apply_nf || id != 0)
             {
-                custom_formats.get(&id).copied().unwrap_or_else(|| classify_builtin_num_fmt(id))
+                let dk = custom_formats.get(&id).copied().unwrap_or_else(|| classify_builtin_num_fmt(id));
+                let zp = if dk.is_none() { custom_zero_pad.get(&id).copied().flatten() } else { None };
+                (dk, zp)
             } else {
-                None
+                (None, None)
             };
             xf_date_kinds.push(kind);
+            xf_zero_pad_specs.push(zero_pad);
         }
     }
-    Ok(XlsxStyles { xf_date_kinds })
+    Ok(XlsxStyles { xf_date_kinds, xf_zero_pad_specs })
 }

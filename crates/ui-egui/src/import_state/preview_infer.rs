@@ -382,6 +382,7 @@ pub(super) fn infer_delimited_table_kind(text: &str, opts: &CsvOptions, filter: 
             }
             let cell = curvebook_format::parse_cell_token(tok, opts);
             matches!(cell, Cell { value: CellValue::Text(_), .. })
+                || curvebook_doc::is_leading_zero_integer_token(tok, opts.parse_asterisk_exclusions)
         })
     });
     if has_text_data { TableKind::MultipleVariables } else { TableKind::Xy }

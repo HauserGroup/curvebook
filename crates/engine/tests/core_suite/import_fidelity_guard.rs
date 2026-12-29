@@ -304,54 +304,39 @@ fn import_fidelity_guard_csv_new_and_replace_locales_exclusions_and_edge_values(
         }
     }
 
-    // B) Leading-zero text identifiers in MultipleVariables (new + replace: true).
-    for use_replace in [false, true] {
+    // B) Leading-zero text identifiers in untyped MultipleVariables (new, replace: true, replace: false).
+    for (mode, precreate, use_replace) in [("new", false, false), ("replace", true, true), ("existing", true, false)] {
         let mut session = Session::new();
         let target_id = "csv-mv";
-        if use_replace {
+        if precreate {
             ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": target_id, "kind": "MultipleVariables", "rows": 1, "cols": 1 }));
         }
-        let csv = "SampleID,Value\n00123,12.5\n0007,25.0\n0042,37.5*\n";
+        let csv = "SampleID,Value,Zeros\n00123,12.5,0\n0007,25.0,-0\n0042,37.5*,0.5\n+0042,50.0,0e3\n";
         let out = ok_cmd(
             &mut session,
             "table.importCsv",
-            json!({
-                "sheet_id": target_id,
-                "csv": csv,
-                "has_header": true,
-                "archetype": "MultipleVariables",
-                "replace": use_replace,
-            }),
+            json!({ "sheet_id": target_id, "csv": csv, "has_header": true, "archetype": "MultipleVariables", "replace": use_replace }),
         );
         let sheet = ds(&session, target_id);
-        let tag = format!("csv-mv replace={use_replace}");
+        let tag = format!("csv-mv mode={mode}");
         let TableArchetype::MultipleVariables(mv) = &sheet.archetype else {
             failures.push(format!("{tag}: expected MultipleVariables"));
             continue;
         };
-        // F35 (open pending maintainer Decision #2): untyped CSV `MultipleVariables` currently
-        // parses redundant leading-zero integer tokens as `Number` per RFC-4180 contract.
-        // Record as a strict expected failure so the guard fails if F35 changes behavior.
-        for (r, (id_str, coerced_num)) in [("00123", 123.0), ("0007", 7.0), ("0042", 42.0)].iter().enumerate() {
-            let cell = mv.variables.first().and_then(|v| v.cells.get(r));
-            let still_coerced = matches!(cell.map(|c| (&c.value, c.excluded)), Some((CellValue::Number(n), false)) if approx_eq(*n, *coerced_num))
-                && !warning_mentions_any(&out.warnings, &["leading", "00123", "0007", "0042", "coerced", "SampleID"]);
-            if !still_coerced {
-                failures.push(format!(
-                    "{tag} r{r}.id ({id_str}): F35 is now fixed; remove expected failure and assert Text preserved (got={cell:?}, warnings={:?})",
-                    out.warnings
-                ));
-            }
+        let cell = |c: usize, r: usize| mv.variables.get(c).and_then(|v| v.cells.get(r));
+        if mv.variables.first().map(|v| v.role) != Some(VariableRole::Categorical) {
+            failures.push(format!("{tag}: expected SampleID role Categorical, got {:?}", mv.variables.first().map(|v| v.role)));
         }
-        assert_num_cell(
-            &mut failures,
-            &format!("{tag} r2.val"),
-            mv.variables.get(1).and_then(|v| v.cells.get(2)),
-            37.5,
-            true,
-            &out.warnings,
-            &["excluded"],
-        );
+        for (r, id_str) in ["00123", "0007", "0042", "+0042"].iter().enumerate() {
+            assert_text_cell(&mut failures, &format!("{tag} r{r}.id"), cell(0, r), id_str, false, &out.warnings, &[]);
+        }
+        assert_num_cell(&mut failures, &format!("{tag} r2.val"), cell(1, 2), 37.5, true, &out.warnings, &["excluded"]);
+        if mv.variables.get(2).map(|v| v.role) != Some(VariableRole::Continuous) {
+            failures.push(format!("{tag}: Zeros column must stay Continuous, got {:?}", mv.variables.get(2).map(|v| v.role)));
+        }
+        for (r, z) in [0.0, -0.0, 0.5, 0.0].iter().enumerate() {
+            assert_num_cell(&mut failures, &format!("{tag} r{r}.zero"), cell(2, r), *z, false, &out.warnings, &[]);
+        }
     }
 
     // C) convert_x_time_unit (`seconds`, `minutes`, `hours`) against exact numeric ground truth.
@@ -476,14 +461,16 @@ fn build_xlsx_bytes(sheet_name: &str, date1904: bool, rows: &[Vec<XlsxCell<'_>>]
     let styles = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <styleSheet xmlns="{MAIN}">
-  <numFmts count="2">
+  <numFmts count="3">
     <numFmt numFmtId="164" formatCode="yyyy-mm-dd"/>
     <numFmt numFmtId="165" formatCode="hh:mm:ss"/>
+    <numFmt numFmtId="166" formatCode="0000"/>
   </numFmts>
-  <cellXfs count="3">
+  <cellXfs count="4">
     <xf numFmtId="0"/>
     <xf numFmtId="164" applyNumberFormat="1"/>
     <xf numFmtId="165" applyNumberFormat="1"/>
+    <xf numFmtId="166" applyNumberFormat="1"/>
   </cellXfs>
 </styleSheet>"#
     );
@@ -544,6 +531,7 @@ fn import_fidelity_guard_xlsx_numeric_sparse_dates_scripts_formulas_and_link() {
                 XlsxCell::Str(String::from("Script")),
                 XlsxCell::Str(String::from("Formula")),
                 XlsxCell::Str(String::from("Edge")),
+                XlsxCell::Str(String::from("SampleID")),
             ],
             vec![
                 XlsxCell::DateSerial { serial: date_serial, style_idx: 1 },
@@ -551,6 +539,7 @@ fn import_fidelity_guard_xlsx_numeric_sparse_dates_scripts_formulas_and_link() {
                 XlsxCell::Script { base: "10", script: "3", kind: "superscript" },
                 XlsxCell::Formula { expr: "B2+1", cached: cached_f },
                 XlsxCell::Str(format!("{num_b:.2}*")),
+                XlsxCell::NumRaw("00123"),
             ],
             vec![
                 XlsxCell::Empty,
@@ -558,6 +547,7 @@ fn import_fidelity_guard_xlsx_numeric_sparse_dates_scripts_formulas_and_link() {
                 XlsxCell::Script { base: "H", script: "2", kind: "subscript" },
                 XlsxCell::NumRaw("1e-999"),
                 XlsxCell::Empty,
+                XlsxCell::DateSerial { serial: 42.0, style_idx: 3 },
             ],
         ];
         let bytes = build_xlsx_bytes("Data", date1904, &rows);
@@ -606,62 +596,48 @@ fn import_fidelity_guard_xlsx_numeric_sparse_dates_scripts_formulas_and_link() {
                     }
                 }
             }
-            // Numeric cell col 1 row 0.
-            assert_num_cell(
+            let mv_cell = |c: usize, r: usize| mv.variables.get(c).and_then(|v| v.cells.get(r));
+            // Numeric cell col 1 row 0 & formula cached value col 3 row 0.
+            assert_num_cell(failures, &format!("{tag} {phase} r0.c1"), mv_cell(1, 0), num_a, false, warnings, &["coerced"]);
+            assert_num_cell(failures, &format!("{tag} {phase} r0.c3(formula)"), mv_cell(3, 0), cached_f, false, warnings, &["formula"]);
+            // Superscript run col 2 row 0 & subscript run col 2 row 1.
+            assert_text_cell(
                 failures,
-                &format!("{tag} {phase} r0.c1"),
-                mv.variables.get(1).and_then(|v| v.cells.first()),
-                num_a,
+                &format!("{tag} {phase} r0.c2(sup)"),
+                mv_cell(2, 0),
+                "10<sup>3</sup>",
                 false,
                 warnings,
-                &["coerced"],
+                &["superscript", "subscript"],
             );
-            // Formula cached value col 3 row 0.
-            assert_num_cell(
-                failures,
-                &format!("{tag} {phase} r0.c3(formula)"),
-                mv.variables.get(3).and_then(|v| v.cells.first()),
-                cached_f,
-                false,
-                warnings,
-                &["formula"],
-            );
-            // Superscript run col 2 row 0: must preserve `10<sup>3</sup>` with script warning.
-            let sc0 = mv.variables.get(2).and_then(|v| v.cells.first());
-            assert_text_cell(failures, &format!("{tag} {phase} r0.c2(sup)"), sc0, "10<sup>3</sup>", false, warnings, &["superscript", "subscript"]);
-            // Subscript run col 2 row 1.
             assert_text_cell(
                 failures,
                 &format!("{tag} {phase} r1.c2(sub)"),
-                mv.variables.get(2).and_then(|v| v.cells.get(1)),
+                mv_cell(2, 1),
                 "H<sub>2</sub>",
                 false,
                 warnings,
                 &["superscript", "subscript"],
             );
-            // Asterisk exclusion col 4 row 0.
-            assert_num_cell(
-                failures,
-                &format!("{tag} {phase} r0.c4(excl)"),
-                mv.variables.get(4).and_then(|v| v.cells.first()),
-                num_b,
-                true,
-                warnings,
-                &["excluded", "text", "*"],
-            );
-            // Sparse gaps col 0 row 1 and col 4 row 1.
-            assert_empty_cell(failures, &format!("{tag} {phase} r1.c0(sparse)"), mv.variables.first().and_then(|v| v.cells.get(1)), warnings, &[]);
-            assert_empty_cell(failures, &format!("{tag} {phase} r1.c4(sparse)"), mv.variables.get(4).and_then(|v| v.cells.get(1)), warnings, &[]);
+            // Asterisk exclusion col 4 row 0 & sparse gaps col 0/4 row 1.
+            assert_num_cell(failures, &format!("{tag} {phase} r0.c4(excl)"), mv_cell(4, 0), num_b, true, warnings, &["excluded", "text", "*"]);
+            assert_empty_cell(failures, &format!("{tag} {phase} r1.c0(sparse)"), mv_cell(0, 1), warnings, &[]);
+            assert_empty_cell(failures, &format!("{tag} {phase} r1.c4(sparse)"), mv_cell(4, 1), warnings, &[]);
             // Formula error `#DIV/0!` col 1 row 1 must warn.
             if !warning_mentions_any(warnings, &["#DIV/0!", "error"]) {
                 failures.push(format!("{tag} {phase}: `#DIV/0!` error cell not reported in warnings={warnings:?}"));
             }
             // Scientific underflow `1e-999` col 3 row 1 must not silently become `0.0`.
-            let u = mv.variables.get(3).and_then(|v| v.cells.get(1));
-            if matches!(u.map(|c| &c.value), Some(CellValue::Number(n)) if *n == 0.0)
+            if matches!(mv_cell(3, 1).map(|c| &c.value), Some(CellValue::Number(n)) if *n == 0.0)
                 && !warning_mentions_any(warnings, &["underflow", "1e-999", "zero", "precision", "subnormal", "overflow"])
             {
                 failures.push(format!("{tag} {phase}: `1e-999` silently became 0.0 without warning; warnings={warnings:?}"));
+            }
+            // Leading-zero MV IDs (raw `<v>00123</v>` + `formatCode="0000"` `42` -> `"0042"`) stay Text across import and link refresh.
+            assert_text_cell(failures, &format!("{tag} {phase} r0.c5(lz)"), mv_cell(5, 0), "00123", false, warnings, &[]);
+            assert_text_cell(failures, &format!("{tag} {phase} r1.c5(lz)"), mv_cell(5, 1), "0042", false, warnings, &[]);
+            if mv.variables.get(5).map(|v| v.role) != Some(VariableRole::Categorical) {
+                failures.push(format!("{tag} {phase}: SampleID role expected Categorical, got {:?}", mv.variables.get(5).map(|v| v.role)));
             }
         };
 
