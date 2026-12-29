@@ -388,6 +388,11 @@ fn honest_groups_step5_f41_f42_f43_factorial_overrides_and_dunnett_smm() {
     .expect("2x2 scheffe");
     ok_cmd(&mut session, "analysis.run", json!({ "spec": spec_2x2, "overwrite": true }));
     let txt_2x2 = generate_public_report(&mut session, "res-f41-2x2", "plain", "methods");
+    let full_2x2 = generate_public_report(&mut session, "res-f41-2x2", "plain", "full");
+    for (scope, rep) in [("methods", &txt_2x2), ("full", &full_2x2)] {
+        let vs = curvebook_testkit::metamorphic::check_methods_report_honesty(rs(&session, "res-f41-2x2"), rep);
+        assert!(vs.is_empty(), "F41a ({scope}) testkit violations: {vs:?}");
+    }
     assert!(
         txt_2x2.contains("Sidak FWER correction was substituted"),
         "F41a 2x2 Standard must disclose Sidak substitution for 2-level simple effects:\n{txt_2x2}"
@@ -425,6 +430,11 @@ fn honest_groups_step5_f41_f42_f43_factorial_overrides_and_dunnett_smm() {
     .expect("2x3 scheffe");
     ok_cmd(&mut session, "analysis.run", json!({ "spec": spec_2x3, "overwrite": true }));
     let txt_2x3 = generate_public_report(&mut session, "res-f41-2x3", "plain", "methods");
+    let full_2x3 = generate_public_report(&mut session, "res-f41-2x3", "plain", "full");
+    for (scope, rep) in [("methods", &txt_2x3), ("full", &full_2x3)] {
+        let vs = curvebook_testkit::metamorphic::check_methods_report_honesty(rs(&session, "res-f41-2x3"), rep);
+        assert!(vs.is_empty(), "F41b ({scope}) testkit violations: {vs:?}");
+    }
     assert!(
         txt_2x3.contains("Scheff") && txt_2x3.contains("Sidak FWER correction was substituted"),
         "F41b mixed 2x3 design must disclose both Scheffe and Sidak substitution:\n{txt_2x3}"
@@ -1102,4 +1112,32 @@ fn honest_groups_step5_round2_f66_f67_f75b_f77b_f80b_f80f() {
     );
 
     assert_no_honesty_findings("honest_groups_step5_round2_f66_f67_f75b_f77b_f80b_f80f", 3, &findings);
+}
+
+#[test]
+fn honest_groups_step5_f81_column_table_multiple_row_t_tests_all_columns() {
+    let mut session = Session::new();
+    let mut findings = Vec::new();
+
+    // F81: On a ColumnTable, MultipleRowTTests splits ALL columns (0..N/2 vs N/2..N), NOT just columns 0..2!
+    create_col_table_f64(
+        &mut session,
+        "f81-col4",
+        "UnpairedReplicates",
+        &[("A1", &[10.0, 11.0, 9.5]), ("A2", &[10.4, 11.3, 9.8]), ("B1", &[14.0, 15.2, 13.8]), ("B2", &[14.6, 15.8, 14.1])],
+    );
+    let spec_f81 =
+        AnalysisSpec::new("res-f81-mr-col", "f81-col4", AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec::default())).expect("f81 spec");
+    ok_cmd(&mut session, "analysis.run", json!({ "spec": spec_f81, "overwrite": true }));
+    check_existing_result_sheet(&mut session, "res-f81-mr-col", "F81/column_table_mr_all_cols", true, &mut findings);
+    let full = generate_public_report(&mut session, "res-f81-mr-col", "plain", "full");
+    let methods = generate_public_report(&mut session, "res-f81-mr-col", "plain", "methods");
+    assert!(
+        full.contains("All columns analyzed: A1, A2, B1, B2"),
+        "F81: Study Context must list all 4 ColumnTable columns (Group A + Group B):\n{full}"
+    );
+    for col in ["A1 (n = 3)", "A2 (n = 3)", "B1 (n = 3)", "B2 (n = 3)"] {
+        assert!(methods.contains(col), "F81: Manuscript sample sizes must include `{col}`:\n{methods}");
+    }
+    assert_no_honesty_findings("honest_groups_step5_f81", 1, &findings);
 }

@@ -243,7 +243,7 @@ pub(super) fn effective_analyzed_column_indices(ds: &DataSheet, spec: &AnalysisS
             _ => {}
         },
         AnalysisKind::MultipleRowTTests(_) if spec.selected_data_sets.is_empty() => {
-            if matches!(&ds.archetype, TableArchetype::Column(_) | TableArchetype::Grouped(_) | TableArchetype::Xy(_)) {
+            if matches!(&ds.archetype, TableArchetype::Grouped(_) | TableArchetype::Xy(_)) {
                 return (0..total.min(2)).collect();
             }
         }
