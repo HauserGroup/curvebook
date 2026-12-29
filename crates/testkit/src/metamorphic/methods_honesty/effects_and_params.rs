@@ -584,8 +584,14 @@ fn check_alpha_and_confidence_honesty(sheet: &ResultSheet, prose: &str, violatio
 
 fn check_sidedness_honesty(sheet: &ResultSheet, prose: &str, violations: &mut Vec<CoherenceViolation>) {
     let id = sheet.id.as_str();
-    // Strip TOST phrases ("two one-sided tests", "both one-sided t statistics") before inspecting primary tail wording.
-    let cleaned = prose.replace("two one-sided tests", "").replace("both one-sided", "").replace("one-sided lower/upper exact tail", "");
+    // Strip TOST phrases ("two one-sided tests", "both one-sided t statistics"), binomial exact tail wording,
+    // and Gelman–Carlin design-analysis two-sided threshold disclosure before inspecting primary tail wording.
+    let cleaned = prose
+        .replace("two one-sided tests", "")
+        .replace("both one-sided", "")
+        .replace("one-sided lower/upper exact tail", "")
+        .replace("two-sided rejection threshold", "")
+        .replace("two-sided threshold", "");
 
     match &sheet.analysis.kind {
         AnalysisKind::TwoGroupComparison(spec) => {

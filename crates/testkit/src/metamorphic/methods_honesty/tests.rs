@@ -1071,4 +1071,19 @@ fn step5_oracle_hardening_catches_alpha_footnotes_shrinkage_unadj_km_hr_and_fail
     assert!(check_methods_report_honesty(&smm_sheet, honest_smm).is_empty(), "{:?}", check_methods_report_honesty(&smm_sheet, honest_smm));
     let hiding_smm = "Group means were compared using ordinary one-way ANOVA. Control comparisons used Dunnett's test at alpha = 0.05.";
     assert!(codes(&check_methods_report_honesty(&smm_sheet, hiding_smm)).contains(&"fallback_undisclosed"));
+
+    // 8. One-sided PowerAnalysis disclosing Gelman-Carlin Type S/M "using a two-sided rejection threshold"
+    //    must NOT trigger false `sidedness_mismatch`, while claiming primary two-sided testing still does.
+    let pw_1s = make_sheet(
+        "r-pw-1s-da",
+        AnalysisKind::PowerAnalysis(curvebook_doc::PowerAnalysisSpec {
+            tail_mode: curvebook_doc::PowerTailMode::OneSided(curvebook_doc::PowerOneSidedDirection::Greater),
+            alpha: 0.05,
+            ..curvebook_doc::PowerAnalysisSpec::default()
+        }),
+    );
+    let honest_pw_da = "A priori power analysis used a one-sided test at alpha = 0.05. Gelman and Carlin design analysis (Type S and Type M error) was evaluated using a two-sided rejection threshold.";
+    assert!(check_methods_report_honesty(&pw_1s, honest_pw_da).is_empty(), "{:?}", check_methods_report_honesty(&pw_1s, honest_pw_da));
+    let dishonest_pw = "A priori power analysis used a two-sided test at alpha = 0.05.";
+    assert!(codes(&check_methods_report_honesty(&pw_1s, dishonest_pw)).contains(&"sidedness_mismatch"));
 }
