@@ -16,6 +16,8 @@ use super::common::{
     pow_sheet, rs, run_analysis, run_cmds, run_spec, run_wire_as_typed, session_with, survival_sheet, xy_4pl_sheet, xy_sheet,
 };
 
+mod nonlinear_wording;
+
 fn rep_txt(doc: &ProjectDocument, id: &str) -> String {
     generate_methods_report(doc, &SheetId::new(id), ReportFormat::PlainText).unwrap()
 }

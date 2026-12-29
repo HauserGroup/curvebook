@@ -1,0 +1,451 @@
+{
+  "schema_version": 1,
+  "generator": "crates/fit/tests/reference/sebaugh_plateau_oracles.py",
+  "versions": {
+    "mpmath": "1.4.1",
+    "python": "3.13.14"
+  },
+  "notes": "Independent 80-digit mpmath & published-table D1 oracles for Sebaugh & McCray (2003) and Sebaugh (2011) 4PL bend-point and absolute-IC50 coverage checks (R33.20).",
+  "cases": [
+    {
+      "id": "sebaugh_mccray_2003_fig1_fig3a",
+      "kind": "published",
+      "source": "Sebaugh & McCray (2003), Pharmaceutical Statistics 2(3):167-174, doi:10.1002/pst.062, Fig. 1 & Fig. 3(a), pp. 168, 170-171",
+      "inputs": {
+        "a": 0.212,
+        "d": 1.38,
+        "b": 1.359,
+        "c": 0.517,
+        "x": [
+          5.0,
+          5.0,
+          2.5,
+          2.5,
+          1.25,
+          1.25,
+          0.625,
+          0.625,
+          0.3125,
+          0.3125,
+          0.15625,
+          0.078125,
+          0.078125,
+          0.0390625,
+          0.0390625
+        ],
+        "y": [
+          1.296,
+          1.363,
+          1.234,
+          1.281,
+          1.018,
+          1.195,
+          0.902,
+          0.845,
+          0.671,
+          0.538,
+          0.4,
+          0.296,
+          0.293,
+          0.254,
+          0.241
+        ]
+      },
+      "settings": {
+        "equation": "agonist_vs_response_4pl",
+        "k": 4.6805
+      },
+      "assertions": [
+        {
+          "name": "z_exact",
+          "expected": 4.6804985798829053,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-14,
+            "rel_tol": 1e-14
+          }
+        },
+        {
+          "name": "x_lo",
+          "expected": 0.16606034265117778,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "x_hi",
+          "expected": 1.6095895969663305,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "y_lo",
+          "expected": 0.4176157028430596,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "y_hi",
+          "expected": 1.1743842971569405,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "distinct_below_x_lo",
+          "expected": 3,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "distinct_above_x_hi",
+          "expected": 2,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
+      ]
+    },
+    {
+      "id": "sebaugh_2011_table1_abc",
+      "kind": "published",
+      "source": "Sebaugh (2011), Pharmaceutical Statistics 10(2):128-134, doi:10.1002/pst.426, Table I & Eq. 3, p. 130",
+      "inputs": {
+        "a": {
+          "a": 2.3,
+          "d": 103.7,
+          "b": 0.69,
+          "c": 1.57
+        },
+        "b": {
+          "a": 1.6,
+          "d": 111.7,
+          "b": 0.63,
+          "c": 2.04
+        },
+        "c": {
+          "a": -0.3,
+          "d": 196.1,
+          "b": 0.46,
+          "c": 15.33
+        }
+      },
+      "settings": {
+        "k": 4.6805
+      },
+      "assertions": [
+        {
+          "name": "a.x_lo",
+          "expected": 0.16767241113168169,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "a.x_hi",
+          "expected": 14.700689179355741,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "a.y_lo",
+          "expected": 20.150541325587536,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "a.y_hi",
+          "expected": 85.84945867441246,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "b.x_lo",
+          "expected": 0.17606548026796759,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "b.x_hi",
+          "expected": 23.636660597330842,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "b.y_lo",
+          "expected": 20.982096646421969,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "b.y_hi",
+          "expected": 92.317903353578032,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "c.x_lo",
+          "expected": 0.53503856983852982,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "c.x_hi",
+          "expected": 439.23730595893994,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "c.y_lo",
+          "expected": 34.27442126573365,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "c.y_hi",
+          "expected": 161.52557873426636,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "relative_4pl_log_x_bend_points",
+      "kind": "exact",
+      "source": "crates/fit/tests/reference/sebaugh_plateau_oracles.py (Sebaugh 2011 Eq. 3, mpmath 1.4.1)",
+      "inputs": {
+        "agonist_log_ec50": -6.0,
+        "agonist_hill": 1.25,
+        "inhibitor_log_ic50": -7.0,
+        "inhibitor_hill": 0.8,
+        "neg_slope_log_ec50": -6.0,
+        "neg_slope_hill": -1.5
+      },
+      "settings": {
+        "k": 4.6805
+      },
+      "assertions": [
+        {
+          "name": "agonist.x_lo",
+          "expected": -6.5362337996630657,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "agonist.x_hi",
+          "expected": -5.4637662003369343,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "inhibitor.x_lo",
+          "expected": -7.8378653119735393,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "inhibitor.x_hi",
+          "expected": -6.1621346880264607,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "neg_slope.x_lo",
+          "expected": -6.4468614997192208,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "neg_slope.x_hi",
+          "expected": -5.5531385002807792,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "relative_4pl_linear_x_zero_dose",
+      "kind": "exact",
+      "source": "crates/fit/tests/reference/sebaugh_plateau_oracles.py (Sebaugh 2011 Eq. 3, mpmath 1.4.1)",
+      "inputs": {
+        "bottom": 10.0,
+        "top": 110.0,
+        "ec50": 10.0,
+        "hill": 1.0,
+        "x_supported": [
+          0.0,
+          1.0,
+          5.0,
+          10.0,
+          20.0,
+          100.0,
+          500.0
+        ],
+        "x_unsupported_low": [
+          0.0,
+          5.0,
+          10.0,
+          20.0,
+          100.0,
+          500.0
+        ]
+      },
+      "settings": {
+        "equation": "agonist_vs_response_4pl",
+        "k": 4.6805
+      },
+      "assertions": [
+        {
+          "name": "x_lo",
+          "expected": 2.1365238756543103,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "x_hi",
+          "expected": 46.805,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "supported_low_count",
+          "expected": 2,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "supported_high_count",
+          "expected": 2,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "unsupported_low_count",
+          "expected": 1,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
+      ]
+    },
+    {
+      "id": "absolute_ic50_predicted_vs_observed",
+      "kind": "exact",
+      "source": "crates/fit/tests/reference/sebaugh_plateau_oracles.py (Sebaugh 2011 Table IV & §8, mpmath 1.4.1)",
+      "inputs": {
+        "bottom": 5.0,
+        "top": 95.0,
+        "log_ic50": -6.0,
+        "hill": 1.2,
+        "control0": 0.0,
+        "control100": 100.0,
+        "x_above_probe": -6.12,
+        "x_below_probe": -5.88
+      },
+      "settings": {
+        "equation": "absolute_ic50_4pl"
+      },
+      "assertions": [
+        {
+          "name": "fifty_midpoint",
+          "expected": 50,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "y_pred_at_minus_6_12",
+          "expected": 57.392769295670341,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "y_pred_at_minus_5_88",
+          "expected": 42.607230704329659,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    }
+  ]
+}
