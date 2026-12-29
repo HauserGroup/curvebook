@@ -8,126 +8,122 @@
     <text transform="matrix(1 0 0 1 66 56)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="15" fill="#465d6b"><tspan x="0" y="0">Mean ± 1 SD (6 values per group)</tspan></text>
     <polyline points="66,76 66,192 345,192" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
     <line x1="62" y1="192" x2="66" y2="192" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
-    <text transform="matrix(1 0 0 1 57 196)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">4</tspan></text>
+    <text transform="matrix(1 0 0 1 57 196)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">0</tspan></text>
     <line x1="62" y1="164" x2="66" y2="164" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
-    <text transform="matrix(1 0 0 1 57 168)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">7</tspan></text>
+    <text transform="matrix(1 0 0 1 57 168)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">5</tspan></text>
     <line x1="62" y1="136" x2="66" y2="136" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
     <text transform="matrix(1 0 0 1 57 140)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">10</tspan></text>
     <line x1="62" y1="108" x2="66" y2="108" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
-    <text transform="matrix(1 0 0 1 57 112)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">13</tspan></text>
+    <text transform="matrix(1 0 0 1 57 112)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">15</tspan></text>
     <line x1="62" y1="80" x2="66" y2="80" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
-    <text transform="matrix(1 0 0 1 57 84)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">16</tspan></text>
+    <text transform="matrix(1 0 0 1 57 84)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">20</tspan></text>
     <text transform="matrix(1 0 0 1 136 211)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#182c3b" text-anchor="middle"><tspan x="0" y="0">Group 1</tspan></text>
     <text transform="matrix(1 0 0 1 271 211)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#182c3b" text-anchor="middle"><tspan x="0" y="0">Group 2</tspan></text>
-    <line x1="136" y1="166.672" x2="136" y2="105.328" fill="none" stroke="#116799" stroke-width="1.8" stroke-linejoin="round"/>
-    <line x1="129" y1="166.672" x2="143" y2="166.672" fill="none" stroke="#116799" stroke-width="1.8" stroke-linejoin="round"/>
-    <line x1="129" y1="105.328" x2="143" y2="105.328" fill="none" stroke="#116799" stroke-width="1.8" stroke-linejoin="round"/>
+    <line x1="136" y1="154.403" x2="136" y2="117.597" fill="none" stroke="#116799" stroke-width="1.8" stroke-linejoin="round"/>
+    <line x1="129" y1="154.403" x2="143" y2="154.403" fill="none" stroke="#116799" stroke-width="1.8" stroke-linejoin="round"/>
+    <line x1="129" y1="117.597" x2="143" y2="117.597" fill="none" stroke="#116799" stroke-width="1.8" stroke-linejoin="round"/>
     <circle cx="136" cy="136" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <line x1="271" y1="166.672" x2="271" y2="105.328" fill="none" stroke="#116799" stroke-width="1.8" stroke-linejoin="round"/>
-    <line x1="264" y1="166.672" x2="278" y2="166.672" fill="none" stroke="#116799" stroke-width="1.8" stroke-linejoin="round"/>
-    <line x1="264" y1="105.328" x2="278" y2="105.328" fill="none" stroke="#116799" stroke-width="1.8" stroke-linejoin="round"/>
+    <line x1="271" y1="154.403" x2="271" y2="117.597" fill="none" stroke="#116799" stroke-width="1.8" stroke-linejoin="round"/>
+    <line x1="264" y1="154.403" x2="278" y2="154.403" fill="none" stroke="#116799" stroke-width="1.8" stroke-linejoin="round"/>
+    <line x1="264" y1="117.597" x2="278" y2="117.597" fill="none" stroke="#116799" stroke-width="1.8" stroke-linejoin="round"/>
     <circle cx="271" cy="136" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
     <text transform="matrix(1 0 0 1 446 56)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="15" fill="#465d6b"><tspan x="0" y="0">Individual observations</tspan></text>
     <polyline points="446,76 446,192 725,192" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
     <line x1="442" y1="192" x2="446" y2="192" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
-    <text transform="matrix(1 0 0 1 437 196)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">4</tspan></text>
+    <text transform="matrix(1 0 0 1 437 196)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">0</tspan></text>
     <line x1="442" y1="164" x2="446" y2="164" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
-    <text transform="matrix(1 0 0 1 437 168)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">7</tspan></text>
+    <text transform="matrix(1 0 0 1 437 168)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">5</tspan></text>
     <line x1="442" y1="136" x2="446" y2="136" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
     <text transform="matrix(1 0 0 1 437 140)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">10</tspan></text>
     <line x1="442" y1="108" x2="446" y2="108" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
-    <text transform="matrix(1 0 0 1 437 112)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">13</tspan></text>
+    <text transform="matrix(1 0 0 1 437 112)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">15</tspan></text>
     <line x1="442" y1="80" x2="446" y2="80" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
-    <text transform="matrix(1 0 0 1 437 84)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">16</tspan></text>
+    <text transform="matrix(1 0 0 1 437 84)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">20</tspan></text>
     <text transform="matrix(1 0 0 1 516 211)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#182c3b" text-anchor="middle"><tspan x="0" y="0">Group 1</tspan></text>
     <text transform="matrix(1 0 0 1 651 211)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#182c3b" text-anchor="middle"><tspan x="0" y="0">Group 2</tspan></text>
-    <circle cx="505" cy="164" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="516" cy="164" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="527" cy="164" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="505" cy="108" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="516" cy="108" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="527" cy="108" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="651" cy="182.667" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="645.5" cy="145.333" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="656.5" cy="145.333" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="645.5" cy="126.667" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="656.5" cy="126.667" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="651" cy="89.333" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="505" cy="152.8" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="516" cy="152.8" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="527" cy="152.8" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="505" cy="119.2" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="516" cy="119.2" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="527" cy="119.2" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="651" cy="164" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="645.5" cy="141.6" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="656.5" cy="141.6" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="645.5" cy="130.4" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="656.5" cy="130.4" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="651" cy="108" r="4" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
     <line x1="24" y1="240" x2="756" y2="240" fill="none" stroke="#c4d1d8" stroke-linejoin="round"/>
     <text transform="matrix(1 0 0 1 24 269)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="19" font-weight="bold" fill="#116799"><tspan x="0" y="0">b</tspan></text>
-    <text transform="matrix(1 0 0 1 52 269)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="19" font-weight="bold" fill="#182c3b"><tspan x="0" y="0">Is each response higher than its same-day control?</tspan></text>
+    <text transform="matrix(1 0 0 1 52 269)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="19" font-weight="bold" fill="#182c3b"><tspan x="0" y="0">Does each drug exceed its same-day control?</tspan></text>
     <text transform="matrix(1 0 0 1 66 296)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="15" fill="#465d6b"><tspan x="0" y="0">Dishes grouped by treatment</tspan></text>
     <polyline points="66,316 66,432 345,432" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
     <line x1="62" y1="432" x2="66" y2="432" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
     <text transform="matrix(1 0 0 1 57 436)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">0</tspan></text>
-    <line x1="62" y1="406.154" x2="66" y2="406.154" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
-    <text transform="matrix(1 0 0 1 57 410.154)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">6</tspan></text>
-    <line x1="62" y1="380.308" x2="66" y2="380.308" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
-    <text transform="matrix(1 0 0 1 57 384.308)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">12</tspan></text>
-    <line x1="62" y1="354.462" x2="66" y2="354.462" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
-    <text transform="matrix(1 0 0 1 57 358.462)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">18</tspan></text>
-    <line x1="62" y1="328.615" x2="66" y2="328.615" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
-    <text transform="matrix(1 0 0 1 57 332.615)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">24</tspan></text>
+    <line x1="62" y1="394.667" x2="66" y2="394.667" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
+    <text transform="matrix(1 0 0 1 57 398.667)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">10</tspan></text>
+    <line x1="62" y1="357.333" x2="66" y2="357.333" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
+    <text transform="matrix(1 0 0 1 57 361.333)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">20</tspan></text>
+    <line x1="62" y1="320" x2="66" y2="320" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
+    <text transform="matrix(1 0 0 1 57 324)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">30</tspan></text>
     <text transform="matrix(1 0 0 1 104 451)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#182c3b" text-anchor="middle"><tspan x="0" y="0">Control</tspan></text>
     <text transform="matrix(1 0 0 1 203.5 451)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#182c3b" text-anchor="middle"><tspan x="0" y="0">Drug 1</tspan></text>
     <text transform="matrix(1 0 0 1 303 451)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#182c3b" text-anchor="middle"><tspan x="0" y="0">Drug 2</tspan></text>
-    <circle cx="104" cy="410.462" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="203.5" cy="401.846" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="303" cy="393.231" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="104" cy="397.538" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="203.5" cy="384.615" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="104" cy="413.334" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="203.5" cy="405.867" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="303" cy="398.4" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="104" cy="402.133" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="203.5" cy="390.933" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="303" cy="383.467" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="104" cy="390.933" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="203.5" cy="383.467" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
     <circle cx="303" cy="376" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="104" cy="384.615" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="203.5" cy="376" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="303" cy="367.385" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="104" cy="371.692" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="203.5" cy="358.769" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="303" cy="350.154" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="104" cy="358.769" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="203.5" cy="350.154" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="303" cy="341.538" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="104" cy="345.846" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="203.5" cy="332.923" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="303" cy="324.308" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="104" cy="379.733" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="203.5" cy="368.533" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="303" cy="361.067" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="104" cy="368.533" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="203.5" cy="361.067" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="303" cy="353.6" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="104" cy="357.333" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="203.5" cy="346.133" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="303" cy="338.667" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
     <text transform="matrix(1 0 0 1 446 296)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="15" fill="#465d6b"><tspan x="0" y="0">Dishes linked within each day</tspan></text>
     <polyline points="446,316 446,432 725,432" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
     <line x1="442" y1="432" x2="446" y2="432" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
     <text transform="matrix(1 0 0 1 437 436)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">0</tspan></text>
-    <line x1="442" y1="406.154" x2="446" y2="406.154" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
-    <text transform="matrix(1 0 0 1 437 410.154)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">6</tspan></text>
-    <line x1="442" y1="380.308" x2="446" y2="380.308" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
-    <text transform="matrix(1 0 0 1 437 384.308)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">12</tspan></text>
-    <line x1="442" y1="354.462" x2="446" y2="354.462" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
-    <text transform="matrix(1 0 0 1 437 358.462)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">18</tspan></text>
-    <line x1="442" y1="328.615" x2="446" y2="328.615" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
-    <text transform="matrix(1 0 0 1 437 332.615)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">24</tspan></text>
+    <line x1="442" y1="394.667" x2="446" y2="394.667" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
+    <text transform="matrix(1 0 0 1 437 398.667)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">10</tspan></text>
+    <line x1="442" y1="357.333" x2="446" y2="357.333" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
+    <text transform="matrix(1 0 0 1 437 361.333)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">20</tspan></text>
+    <line x1="442" y1="320" x2="446" y2="320" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
+    <text transform="matrix(1 0 0 1 437 324)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">30</tspan></text>
     <text transform="matrix(1 0 0 1 484 451)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#182c3b" text-anchor="middle"><tspan x="0" y="0">Control</tspan></text>
     <text transform="matrix(1 0 0 1 583.5 451)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#182c3b" text-anchor="middle"><tspan x="0" y="0">Drug 1</tspan></text>
     <text transform="matrix(1 0 0 1 683 451)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#182c3b" text-anchor="middle"><tspan x="0" y="0">Drug 2</tspan></text>
-    <polyline points="484,410.462 583.5,401.846 683,393.231" fill="none" stroke="#465d6b" stroke-width="1.5" stroke-linejoin="round"/>
-    <polyline points="484,397.538 583.5,384.615 683,376" fill="none" stroke="#465d6b" stroke-width="1.5" stroke-linejoin="round"/>
-    <polyline points="484,384.615 583.5,376 683,367.385" fill="none" stroke="#465d6b" stroke-width="1.5" stroke-linejoin="round"/>
-    <polyline points="484,371.692 583.5,358.769 683,350.154" fill="none" stroke="#465d6b" stroke-width="1.5" stroke-linejoin="round"/>
-    <polyline points="484,358.769 583.5,350.154 683,341.538" fill="none" stroke="#465d6b" stroke-width="1.5" stroke-linejoin="round"/>
-    <polyline points="484,345.846 583.5,332.923 683,324.308" fill="none" stroke="#465d6b" stroke-width="1.5" stroke-linejoin="round"/>
-    <circle cx="484" cy="410.462" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="583.5" cy="401.846" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="683" cy="393.231" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="484" cy="397.538" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="583.5" cy="384.615" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <polyline points="484,413.334 583.5,405.867 683,398.4" fill="none" stroke="#465d6b" stroke-width="1.5" stroke-linejoin="round"/>
+    <polyline points="484,402.133 583.5,390.933 683,383.467" fill="none" stroke="#465d6b" stroke-width="1.5" stroke-linejoin="round"/>
+    <polyline points="484,390.933 583.5,383.467 683,376" fill="none" stroke="#465d6b" stroke-width="1.5" stroke-linejoin="round"/>
+    <polyline points="484,379.733 583.5,368.533 683,361.067" fill="none" stroke="#465d6b" stroke-width="1.5" stroke-linejoin="round"/>
+    <polyline points="484,368.533 583.5,361.067 683,353.6" fill="none" stroke="#465d6b" stroke-width="1.5" stroke-linejoin="round"/>
+    <polyline points="484,357.333 583.5,346.133 683,338.667" fill="none" stroke="#465d6b" stroke-width="1.5" stroke-linejoin="round"/>
+    <circle cx="484" cy="413.334" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="583.5" cy="405.867" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="683" cy="398.4" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="484" cy="402.133" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="583.5" cy="390.933" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="683" cy="383.467" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="484" cy="390.933" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="583.5" cy="383.467" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
     <circle cx="683" cy="376" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="484" cy="384.615" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="583.5" cy="376" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="683" cy="367.385" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="484" cy="371.692" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="583.5" cy="358.769" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="683" cy="350.154" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="484" cy="358.769" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="583.5" cy="350.154" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="683" cy="341.538" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="484" cy="345.846" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="583.5" cy="332.923" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
-    <circle cx="683" cy="324.308" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="484" cy="379.733" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="583.5" cy="368.533" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="683" cy="361.067" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="484" cy="368.533" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="583.5" cy="361.067" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="683" cy="353.6" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="484" cy="357.333" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="583.5" cy="346.133" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
+    <circle cx="683" cy="338.667" r="2.65" fill="#116799" stroke="#116799" stroke-width="1.6" stroke-miterlimit="10"/>
     <line x1="24" y1="480" x2="756" y2="480" fill="none" stroke="#c4d1d8" stroke-linejoin="round"/>
     <text transform="matrix(1 0 0 1 24 509)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="19" font-weight="bold" fill="#116799"><tspan x="0" y="0">c</tspan></text>
     <text transform="matrix(1 0 0 1 52 509)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="19" font-weight="bold" fill="#182c3b"><tspan x="0" y="0">Where is the response gap largest?</tspan></text>
@@ -135,12 +131,14 @@
     <polyline points="66,556 66,672 345,672" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
     <line x1="62" y1="672" x2="66" y2="672" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
     <text transform="matrix(1 0 0 1 57 676)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">0</tspan></text>
-    <line x1="62" y1="644" x2="66" y2="644" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
-    <text transform="matrix(1 0 0 1 57 648)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">25</tspan></text>
-    <line x1="62" y1="616" x2="66" y2="616" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
-    <text transform="matrix(1 0 0 1 57 620)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">50</tspan></text>
-    <line x1="62" y1="588" x2="66" y2="588" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
-    <text transform="matrix(1 0 0 1 57 592)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">75</tspan></text>
+    <line x1="62" y1="649.6" x2="66" y2="649.6" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
+    <text transform="matrix(1 0 0 1 57 653.6)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">20</tspan></text>
+    <line x1="62" y1="627.2" x2="66" y2="627.2" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
+    <text transform="matrix(1 0 0 1 57 631.2)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">40</tspan></text>
+    <line x1="62" y1="604.8" x2="66" y2="604.8" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
+    <line x1="62" y1="582.4" x2="66" y2="582.4" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
+    <text transform="matrix(1 0 0 1 57 608.8)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">60</tspan></text>
+    <text transform="matrix(1 0 0 1 57 586.4)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">80</tspan></text>
     <line x1="62" y1="560" x2="66" y2="560" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
     <text transform="matrix(1 0 0 1 57 564)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">100</tspan></text>
     <line x1="76" y1="672" x2="76" y2="676" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
@@ -199,7 +197,7 @@
     <line x1="24" y1="720" x2="756" y2="720" fill="none" stroke="#c4d1d8" stroke-linejoin="round"/>
     <text transform="matrix(1 0 0 1 24 749)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="19" font-weight="bold" fill="#116799"><tspan x="0" y="0">d</tspan></text>
     <text transform="matrix(1 0 0 1 52 749)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="19" font-weight="bold" fill="#182c3b"><tspan x="0" y="0">Where do measurements end?</tspan></text>
-    <text transform="matrix(1 0 0 1 66 776)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="15" fill="#465d6b"><tspan x="0" y="0">Fitted response (arbitrary units)</tspan></text>
+    <text transform="matrix(1 0 0 1 66 776)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="15" fill="#465d6b"><tspan x="0" y="0">Fitted line alone</tspan></text>
     <polyline points="66,796 66,912 345,912" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
     <line x1="62" y1="912" x2="66" y2="912" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
     <text transform="matrix(1 0 0 1 57 916)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">0</tspan></text>
@@ -210,16 +208,22 @@
     <line x1="62" y1="800" x2="66" y2="800" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
     <text transform="matrix(1 0 0 1 57 804)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">30</tspan></text>
     <line x1="66" y1="912" x2="66" y2="916" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
+    <line x1="111.833" y1="912" x2="111.833" y2="916" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
     <text transform="matrix(1 0 0 1 66 931)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#182c3b" text-anchor="middle"><tspan x="0" y="0">0</tspan></text>
+    <text transform="matrix(1 0 0 1 111.833 931)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#182c3b" text-anchor="middle"><tspan x="0" y="0">2</tspan></text>
     <line x1="157.667" y1="912" x2="157.667" y2="916" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
+    <line x1="203.5" y1="912" x2="203.5" y2="916" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
     <text transform="matrix(1 0 0 1 157.667 931)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#182c3b" text-anchor="middle"><tspan x="0" y="0">4</tspan></text>
+    <text transform="matrix(1 0 0 1 203.5 931)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#182c3b" text-anchor="middle"><tspan x="0" y="0">6</tspan></text>
     <line x1="249.333" y1="912" x2="249.333" y2="916" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
+    <line x1="295.166" y1="912" x2="295.166" y2="916" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
     <text transform="matrix(1 0 0 1 249.333 931)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#182c3b" text-anchor="middle"><tspan x="0" y="0">8</tspan></text>
+    <text transform="matrix(1 0 0 1 295.166 931)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#182c3b" text-anchor="middle"><tspan x="0" y="0">10</tspan></text>
     <line x1="341" y1="912" x2="341" y2="916" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
     <text transform="matrix(1 0 0 1 341 931)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#182c3b" text-anchor="middle"><tspan x="0" y="0">12</tspan></text>
     <text transform="matrix(1 0 0 1 203.5 950)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#465d6b" text-anchor="middle"><tspan x="0" y="0">Time (h)</tspan></text>
     <line x1="88.917" y1="897.067" x2="341" y2="814.933" fill="none" stroke="#116799" stroke-width="2.2" stroke-linejoin="round"/>
-    <text transform="matrix(1 0 0 1 446 776)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="15" fill="#465d6b"><tspan x="0" y="0">Measured response and fitted line</tspan></text>
+    <text transform="matrix(1 0 0 1 446 776)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="15" fill="#465d6b"><tspan x="0" y="0">Measurements and fitted line</tspan></text>
     <polyline points="446,796 446,912 725,912" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
     <line x1="442" y1="912" x2="446" y2="912" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
     <text transform="matrix(1 0 0 1 437 916)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">0</tspan></text>
@@ -230,11 +234,17 @@
     <line x1="442" y1="800" x2="446" y2="800" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
     <text transform="matrix(1 0 0 1 437 804)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="13" fill="#465d6b" text-anchor="end"><tspan x="0" y="0">30</tspan></text>
     <line x1="446" y1="912" x2="446" y2="916" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
+    <line x1="491.833" y1="912" x2="491.833" y2="916" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
     <text transform="matrix(1 0 0 1 446 931)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#182c3b" text-anchor="middle"><tspan x="0" y="0">0</tspan></text>
+    <text transform="matrix(1 0 0 1 491.833 931)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#182c3b" text-anchor="middle"><tspan x="0" y="0">2</tspan></text>
     <line x1="537.667" y1="912" x2="537.667" y2="916" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
+    <line x1="583.5" y1="912" x2="583.5" y2="916" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
     <text transform="matrix(1 0 0 1 537.667 931)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#182c3b" text-anchor="middle"><tspan x="0" y="0">4</tspan></text>
+    <text transform="matrix(1 0 0 1 583.5 931)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#182c3b" text-anchor="middle"><tspan x="0" y="0">6</tspan></text>
     <line x1="629.333" y1="912" x2="629.333" y2="916" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
+    <line x1="675.166" y1="912" x2="675.166" y2="916" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
     <text transform="matrix(1 0 0 1 629.333 931)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#182c3b" text-anchor="middle"><tspan x="0" y="0">8</tspan></text>
+    <text transform="matrix(1 0 0 1 675.166 931)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#182c3b" text-anchor="middle"><tspan x="0" y="0">10</tspan></text>
     <line x1="721" y1="912" x2="721" y2="916" fill="none" stroke="#182c3b" stroke-width="1.2" stroke-linejoin="round"/>
     <text transform="matrix(1 0 0 1 721 931)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#182c3b" text-anchor="middle"><tspan x="0" y="0">12</tspan></text>
     <text transform="matrix(1 0 0 1 583.5 950)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#465d6b" text-anchor="middle"><tspan x="0" y="0">Time (h)</tspan></text>
@@ -247,8 +257,10 @@
     <circle cx="537.667" cy="874.667" r="3.6" fill="#182c3b" stroke="#182c3b" stroke-width="1.6" stroke-miterlimit="10"/>
     <circle cx="629.333" cy="844.8" r="3.6" fill="#182c3b" stroke="#182c3b" stroke-width="1.6" stroke-miterlimit="10"/>
     <text transform="matrix(0 -1 1 0 24 134)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#39566e" text-anchor="middle"><tspan x="0" y="0">Response (a.u.)</tspan></text>
+    <text transform="matrix(0 -1 1 0 24 854)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#39566e" text-anchor="middle"><tspan x="0" y="0">Response (a.u.)</tspan></text>
     <text transform="matrix(0 -1 1 0 24 374)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#39566e" text-anchor="middle"><tspan x="0" y="0">Response (a.u.)</tspan></text>
     <text transform="matrix(0 -1 1 0 404 134)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#39566e" text-anchor="middle"><tspan x="0" y="0">Response (a.u.)</tspan></text>
+    <text transform="matrix(0 -1 1 0 404 854)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#39566e" text-anchor="middle"><tspan x="0" y="0">Response (a.u.)</tspan></text>
     <text transform="matrix(0 -1 1 0 404 374)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#39566e" text-anchor="middle"><tspan x="0" y="0">Response (a.u.)</tspan></text>
   </g>
 </svg>
