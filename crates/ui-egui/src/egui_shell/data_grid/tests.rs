@@ -10,6 +10,7 @@ use curvebook_tools::GridCellCoord;
 use super::{ColumnGridEguiState, ColumnGridRenderContext, GridInlineEditBuffer, GridInlineEditTarget, render_column_grid};
 use crate::UiApp;
 use crate::egui_shell::driver::{EguiHumanPathDriver, TextBleedPolicy, build_driver_font_definitions};
+use crate::egui_shell::test_harness::EguiUnitHarness;
 use crate::egui_shell::{PendingUiIntents, Tokens};
 use crate::interaction::ViewportMetrics;
 
@@ -1036,9 +1037,8 @@ fn linked_region_guard_backdrop_has_accesskit_label() {
     app.execute_command("sheet.createData", serde_json::json!({ "sheet_id": "ds-link", "kind": "xy", "cols": 2, "rows": 2 })).unwrap();
     app.execute_command("sheet.select", serde_json::json!({ "sheet_id": "ds-link" })).unwrap();
 
-    let ctx = egui::Context::default();
-    ctx.enable_accesskit();
-    let tokens = Tokens::default();
+    let h = EguiUnitHarness::new(800.0, 500.0);
+    h.ctx.enable_accesskit();
     let mut grid_state = ColumnGridEguiState {
         active_link_popover: Some(super::LinkedRegionPopover {
             region_id: String::from("reg-1"),
@@ -1047,24 +1047,15 @@ fn linked_region_guard_backdrop_has_accesskit_label() {
         }),
         ..Default::default()
     };
-    let size = egui::vec2(800.0, 500.0);
-    let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
-    let mut meta = crate::egui_shell::FrameInspectMeta::new();
-    let mut out = ctx.run_ui(raw.clone(), |ui| {
-        meta.begin_pass(ui.ctx());
-        let mut intents = PendingUiIntents::new();
-        let rctx = ColumnGridRenderContext::new(&tokens, false).with_pane_focused(true);
-        let _ = super::render_data_grid(ui, &app, &mut grid_state, rctx, &mut meta, &mut intents);
+    let _ = h.run(|ui, tokens, meta, intents| {
+        let rctx = ColumnGridRenderContext::new(tokens, false).with_pane_focused(true);
+        let _ = super::render_data_grid(ui, &app, &mut grid_state, rctx, meta, intents);
     });
-    out.textures_delta.clear();
-    let mut out2 = ctx.run_ui(raw, |ui| {
-        meta.begin_pass(ui.ctx());
-        let mut intents = PendingUiIntents::new();
-        let rctx = ColumnGridRenderContext::new(&tokens, false).with_pane_focused(true);
-        let _ = super::render_data_grid(ui, &app, &mut grid_state, rctx, &mut meta, &mut intents);
+    let out2 = h.run(|ui, tokens, meta, intents| {
+        let rctx = ColumnGridRenderContext::new(tokens, false).with_pane_focused(true);
+        let _ = super::render_data_grid(ui, &app, &mut grid_state, rctx, meta, intents);
     });
-    out2.textures_delta.clear();
-    let update = out2.platform_output.accesskit_update.as_ref().expect("accesskit update");
+    let update = out2.accesskit_update.as_ref().expect("accesskit update");
     assert!(
         update.nodes.iter().any(|(_, n)| n.label() == Some("Linked Region Guard Backdrop")),
         "Linked Region Guard Backdrop must expose an AccessKit label"
@@ -1381,11 +1372,8 @@ fn failed_clipboard_write_during_x_cut_does_not_clear_x_values_cb1839() {
     app.execute_command("table.setXCells", serde_json::json!({ "sheet_id": "xy-cut", "row": 1, "subcol": 0, "value": 20.0 })).expect("set x1");
     app.set_clipboard_adapter(std::sync::Arc::new(FailingClipboard));
     let ds = app.document().data_sheet(&SheetId::new("xy-cut")).expect("ds").clone();
-    let ctx = egui::Context::default();
-    let mut copy_res = Ok(());
-    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-        copy_res = super::shortcuts::copy_x_range_to_clipboard(ui, &app, &ds, 0, 1, 0, 0);
-    });
-    out.textures_delta.clear();
+    let h = EguiUnitHarness::new(640.0, 480.0);
+    let copy_res =
+        h.run_with_input(egui::RawInput::default(), |ui, _, _, _| super::shortcuts::copy_x_range_to_clipboard(ui, &app, &ds, 0, 1, 0, 0)).value;
     assert!(copy_res.is_err(), "failing clipboard writer must return Err so X cut aborts before clearing");
 }
