@@ -1,7 +1,7 @@
 //! Canonical English scientific search aliases for Engine (`cmd::registry()`) and UI (`UI_COMMANDS`)
 //! commands (`docs/design-philosophy.md` DP2.3, `docs/interface-design.md` I4.3, Decision #7, `R36.6`).
 //!
-//! Kept in a sibling module to [`super::ui_commands`] so `crates/mcp/src/ui_catalog.rs` stays slim
+//! Kept in a sibling module to [`super::ui_commands`] so `curvebook-ui-nav::ui_commands` stays slim
 //! while every alias target ID is validated against the live registries in unit tests.
 //! Paired localized synonyms live as `syn.<id>` rows in `crates/ui-egui/locales/catalog.tsv`.
 

@@ -55,8 +55,7 @@ Before writing code or opening a pull request, read [AGENTS.md](AGENTS.md) and [
    git checkout -b feature/R0.10-atomic-platform-writes
    ```
 3. **Regenerate derived files when touching source registries/schemas:**
-   - UI commands (`UI_COMMANDS`) -> `cargo xtask ui-commands`
-   - Engine / UI command catalog -> `cargo xtask commands`
+   - Engine command catalog -> `cargo xtask commands`
    - Persisted schemas -> `cargo xtask schemas`
    - Windows icons -> `cargo xtask ico`
 4. **Pull request title & merge policy:** **All merges into `main` must be squash merges** (GitHub squash PRs or local integrator `git merge --squash`; no merge commits on `main`). Use a plain-English PR title **ending with `(R<m>.<n>)`**, for example:
@@ -71,7 +70,6 @@ Before writing code or opening a pull request, read [AGENTS.md](AGENTS.md) and [
    cargo xtask assets
    cargo xtask brands
    cargo xtask cleanroom
-   cargo xtask ui-commands --check
    cargo xtask secrets
    cargo xtask licenses
    cargo xtask telemetry

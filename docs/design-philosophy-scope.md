@@ -92,6 +92,6 @@ Parked under [**Parked**](ROADMAP.md#parked) in `ROADMAP.md` so the four waves a
 Each `R36` item is verified across four layers as its roadmap entry specifies:
 
 - **Tokens, contrast, assets & licences:** `cargo xtask design-tokens`, `cargo xtask assets`, and `cargo xtask licenses` (enforcing `V2`, `V4`, `V8`, and Apache-2.0 icon provenance).
-- **Registries & localization:** `cargo xtask i18n-report`, `cargo xtask ui-commands --check`, `cargo xtask commands --check`, and `cargo xtask status` (static text scans stay inside `xtask` gates per [`pitfalls.md` #15](pitfalls.md#15-repository-text-tests-failing-ci-on-every-legitimate-bump)).
+- **Registries & localization:** `cargo xtask i18n-report`, `cargo xtask commands --check`, and `cargo xtask status` (static text scans stay inside `xtask` gates per [`pitfalls.md` #15](pitfalls.md#15-repository-text-tests-failing-ci-on-every-legitimate-bump)).
 - **Human-path GUI & cross-locale parity:** five-stage `WorkflowRun` tests, `verify_egui_frame_parity`, and cross-locale `en` vs `de` differential geometry invariants plus localized `gui_sanity_sweeps` (`R36.9`).
 - **Visual & accessibility inspection:** paired `ui_screenshot` and `ui_inspect` AccessKit audits checking [`interface-design.md` §9.1](interface-design.md#91-known-accessibility-failure-modes), plus three-platform reference renders ([`.github/workflows/renders.yml`](../.github/workflows/renders.yml)).

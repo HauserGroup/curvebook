@@ -1,7 +1,7 @@
 //! Extended front-end command table concatenated into `UI_COMMANDS` in `ui_commands.rs` and
 //! inlined into `crates/mcp/src/ui_catalog.rs` by `cargo xtask ui-commands`.
 
-use super::ui_command_spec::{ActionRank, HeadlessReach, UiCommandSpec};
+use super::{ActionRank, HeadlessReach, UiCommandSpec};
 
 pub(super) const UI_COMMANDS_EXTENDED: &[UiCommandSpec] = &[
     UiCommandSpec {

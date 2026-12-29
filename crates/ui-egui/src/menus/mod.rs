@@ -4,9 +4,7 @@ pub mod command_aliases;
 pub mod menu_bar;
 pub mod shortcuts;
 pub mod tooltips;
-mod ui_command_spec;
 pub mod ui_commands;
-mod ui_commands_extended;
 
 pub use command_aliases::{COMMAND_ALIASES, CommandAliasSpec, command_aliases, localized_command_synonyms};
 pub use menu_bar::{CuratedMenuNode, CuratedMenuSection, curated_menu_bar};

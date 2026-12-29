@@ -142,7 +142,6 @@ cargo test -p curvebook-ui-egui
 cargo xtask i18n-report
 cargo xtask brands
 cargo xtask cleanroom
-cargo xtask ui-commands --check   # when UI commands changed
 cargo xtask commands --check      # when engine commands changed
 ```
 

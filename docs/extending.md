@@ -11,8 +11,8 @@ Follow the existing seams below whenever adding a capability. Every user-facing 
 
 ### UI command (`UiCommandSpec`)
 
-- **Where:** `crates/ui-egui/src/menus/ui_commands.rs` (`UI_COMMANDS`) + `crates/ui-egui/` menu/panel wiring + generated `crates/mcp/src/ui_catalog.rs`
-- **How:** Choose a `ui.*` (or `app.*`) ID per [docs/command-ids.md](command-ids.md). Add a `UiCommandSpec` entry using its named fields (`id`, `label`, `shortcut`, `params_doc`, `summary`, `beginner`, `rank: ActionRank`, `headless: HeadlessReach`). Set `headless` honestly (`Engine(&[...])` / `Partial(&[...])` naming registered `cmd::registry()` IDs, or `NeedsWindow` / `NeedsOsService` / `EngineGap` when headless reach is absent; `crates/mcp` tests verify every referenced ID exists in `cmd::registry()`). Wire its UI handler in `crates/ui-egui`, and add localized entries for every locale in `crates/i18n/locales/catalog.tsv`. Run `cargo xtask ui-commands` so `crates/mcp/src/ui_catalog.rs` regenerates cleanly, then verify `cargo xtask ui-commands --check` and `cargo xtask i18n-report`.
+- **Where:** `crates/ui-nav/src/ui_commands/mod.rs` (`UI_COMMANDS`, single-sourced in L5 `curvebook-ui-nav` and re-exported by `curvebook-ui-egui` and `curvebook-mcp`) + `crates/ui-egui/` menu/panel wiring
+- **How:** Choose a `ui.*` (or `app.*`) ID per [docs/command-ids.md](command-ids.md). Add a `UiCommandSpec` entry using its named fields (`id`, `label`, `shortcut`, `params_doc`, `summary`, `beginner`, `rank: ActionRank`, `headless: HeadlessReach`). Set `headless` honestly (`Engine(&[...])` / `Partial(&[...])` naming registered `cmd::registry()` IDs, or `NeedsWindow` / `NeedsOsService` / `EngineGap` when headless reach is absent; `crates/mcp` tests verify every referenced ID exists in `cmd::registry()`). Wire its UI handler in `crates/ui-egui`, and add localized entries for every locale in `crates/i18n/locales/catalog.tsv`. Verify with `cargo xtask status` and `cargo xtask i18n-report`.
 
 ### CLI subcommand (`CLI_COMMANDS`)
 

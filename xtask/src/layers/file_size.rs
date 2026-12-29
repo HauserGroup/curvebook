@@ -68,7 +68,7 @@ fn is_test_or_bench(rel: &str) -> bool {
 }
 
 /// Canonical generated Rust paths exempt from [`SRC_MAX_LINES`] when carrying a generated header.
-const GENERATED_RUST_ALLOWLIST: &[&str] = &["crates/mcp/src/ui_catalog.rs"];
+const GENERATED_RUST_ALLOWLIST: &[&str] = &[];
 
 fn is_generated_rust(rel: &str, src: &str) -> bool {
     GENERATED_RUST_ALLOWLIST.contains(&rel) && src.lines().take(5).any(|line| line.contains("@generated") || line.contains("Do not edit by hand"))

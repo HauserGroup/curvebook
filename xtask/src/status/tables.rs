@@ -76,8 +76,8 @@ pub fn check_live_status_metrics(root: &Path, status_md: &str) -> Vec<EvidenceVi
         None
     };
     let _ = in_ci;
-    let ui_rel = "crates/ui-egui/src/menus/ui_commands.rs";
-    let ui_ext_rel = "crates/ui-egui/src/menus/ui_commands_extended.rs";
+    let ui_rel = "crates/ui-nav/src/ui_commands/mod.rs";
+    let ui_ext_rel = "crates/ui-nav/src/ui_commands/extended.rs";
     let live_ui = match fs::read_to_string(root.join(ui_rel)).map_err(|e| format!("cannot read `{ui_rel}`: {e}")).and_then(|s| {
         let ext = if root.join(ui_ext_rel).is_file() {
             Some(fs::read_to_string(root.join(ui_ext_rel)).map_err(|e| format!("cannot read `{ui_ext_rel}`: {e}"))?)
@@ -251,7 +251,7 @@ mod tests {
     fn check_live_status_metrics_detects_missing_sections_and_count_drift() {
         let dir = TestDir::new("status-live-metrics");
         dir.write(
-            "crates/ui-egui/src/menus/ui_commands.rs",
+            "crates/ui-nav/src/ui_commands/mod.rs",
             "pub const UI_COMMANDS: &[UiCommandSpec] = &[UiCommandSpec { id: \"a\" }, UiCommandSpec { id: \"b\" }];\n",
         );
         dir.write("docs/commands.md", "Registered commands: 0\n");
