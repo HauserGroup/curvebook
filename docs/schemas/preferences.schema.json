@@ -124,6 +124,13 @@
         "null"
       ]
     },
+    "import_wizard_preset": {
+      "description": "Optional saved Import Wizard format/filter/reshape preset (format settings only, never file paths or data); omitted when matching built-in defaults.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
     "locale": {
       "default": "en",
       "description": "BCP-47 UI locale code override (for example `en`, `de`, `pt-BR`, `ja`).",

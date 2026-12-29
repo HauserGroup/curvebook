@@ -362,7 +362,7 @@ fn docs_site_release_snapshot_pages_stage_and_negative_gates() -> Result<(), Str
         ),
         (
             "settings",
-            "# Settings\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\nSee [Prefs](../schemas/preferences.schema.json): `version`, `locale`, `theme`, `shortcuts`, `shortcuts_reset`, `workspace_layout`, `ui_scale`, `compact_toolbar`, `alt_selects_menu_bar`, `display_ppi_override`, `recent_items`, `descriptive_stats_default`, `export_figure_default`.\n\n## Storage {#storage-paths}\n\nPaths.\n\n## Keyboard shortcuts {#keyboard-shortcuts}\n\nShortcuts.\n",
+            "# Settings\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\nSee [Prefs](../schemas/preferences.schema.json): `version`, `locale`, `theme`, `shortcuts`, `shortcuts_reset`, `workspace_layout`, `ui_scale`, `compact_toolbar`, `alt_selects_menu_bar`, `display_ppi_override`, `recent_items`, `descriptive_stats_default`, `export_figure_default`, `import_wizard_preset`.\n\n## Storage {#storage-paths}\n\nPaths.\n\n## Keyboard shortcuts {#keyboard-shortcuts}\n\nShortcuts.\n",
         ),
         (
             "privacy-security",

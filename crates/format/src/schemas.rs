@@ -422,6 +422,7 @@ pub const PREFERENCES_SCHEMA_KEYS: &[&str] = &[
     "recent_items",
     "descriptive_stats_default",
     "export_figure_default",
+    "import_wizard_preset",
 ];
 
 fn preferences_property_schema(key: &str) -> Option<SchemaNode> {
@@ -484,6 +485,9 @@ fn preferences_property_schema(key: &str) -> Option<SchemaNode> {
         "export_figure_default" => {
             Some(nullable_object_schema().with_description("Optional saved Export Figure dialog defaults; omitted when matching built-in defaults."))
         }
+        "import_wizard_preset" => Some(nullable_object_schema().with_description(
+            "Optional saved Import Wizard format/filter/reshape preset (format settings only, never file paths or data); omitted when matching built-in defaults.",
+        )),
         _ => None,
     }
 }
@@ -687,7 +691,7 @@ mod tests {
         let props = schema["properties"].as_object().unwrap();
         let actual: BTreeSet<&str> = props.keys().map(String::as_str).collect();
         assert_eq!(actual, PREFERENCES_SCHEMA_KEYS.iter().copied().collect());
-        assert_eq!(PREFERENCES_SCHEMA_KEYS.len(), 13);
+        assert_eq!(PREFERENCES_SCHEMA_KEYS.len(), 14);
 
         assert_eq!(props["version"]["default"], json!(1));
         assert_eq!(props["locale"]["default"], json!("en"));
