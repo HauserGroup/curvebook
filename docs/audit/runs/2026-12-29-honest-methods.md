@@ -1,7 +1,7 @@
 # 2026-12-29 · honest-methods
 
-**Now:** step 5 of 6 (Round 3 final diff review running on `cb72a0223` after all 79/79 confirmed bugs fixed & verified across 14 crates + all 10 `xtask` gates) · updated 17:08 · deadline 21:28
-**So far:** Step 3 proof **4/4** (re-verified on final oracle, 0 adjustments) · **79/79 confirmed bugs fixed** (`F1`–`F24`, `F26`–`F80`; `F25` withdrawn oracle bug) · all 14 touched crates + `honest_groups` (18/18) + `honest_models` (20/20) + `methods_report` (97/97) + `metamorphic_coherence` (8/8) + `xtask layers` + all policy gates PASS · Round-3 review running
+**Now:** step 5 of 6 (Round 3 caught 1 P1 regression `F81`, 2 P2s `F82`–`F83`, 3 tiny P3s — fixing & guarding across 4 disjoint lanes before final verification & Step 6 handover) · updated 17:18 · deadline 21:28
+**So far:** Step 3 proof **4/4** · **79/79** prior bugs verified PASS · Step 5 Round-3 review (`hm-reviewer-3`) caught 3 final surgical fixes (`F81`–`F83` + 3 P3s) · fixing & guarding now
 **Decisions for you:** none
 
 ## Log
@@ -73,6 +73,8 @@
   - `rustfmt --check` (all 75 changed `.rs` files): **PASS (0 diffs)**; ALL 10 `xtask` gates (`layers`, `cleanroom`, `brands`, `secrets`, `telemetry`, `ui-commands --check`, `citations`, `version`, `screenshots --check`, `status`): **PASS**.
   - Final historical proof with `cb72a0223` oracle (`0` compiler edits): `2b4a344b1` (`testkit` 111/111, `CB-1855` CAUGHT) & `bb86c83f5` (`testkit` 112/112, `CB-2030`/`CB-2034a`/`CB-2034b`/`CB-2035` ALL CAUGHT).
 - 17:08 Pushed Round-2 fixes to `PR #743` and launched **Step 5 Round-3 final diff review** (`hm-reviewer-3`) on `048803c41..cb72a0223` before Step 6 handover.
+- 17:17 **Step 5 Round-3 final diff review (`#151`) completed:** Verified `F60`–`F62`, `F64`–`F76`, `F79`, `F80`, `advanced_stats_workflows.rs:473,484`, and `AGENTS.md` compliance **PASS**, while catching **3 surgical items** (`F81` P1 `MultipleRowTTests` `ColumnTable` truncated to `0..2` in `scope.rs`/`accounting.rs`, `F82` P2 separated/non-converged Cox PH with `>= 3` events falsely blaming `< 3` events for omitted Schoenfeld tests, `F83` P2 non-converged `NonlinearRegression` with `DF > 0` claiming profile/Wald CIs ran) plus 3 minor P3s (`scope.rs` GLM `XyTable`, `multivariate.rs` NB2 `"null model"`, `volcano_ba.rs` secondary `"unadjusted p"`).
+- 17:18 Dispatched surgical Round-3 fixes across all 4 disjoint lanes (`hm-checker`, `hm-groups-guard`, `hm-models-guard`, `hm-chart-fixer`).
 
 ## Findings
 
@@ -554,5 +556,23 @@
 - **Location:** `crates/methods-report/src/{lib.rs,describe_models/{mod.rs,multivariate.rs},describe_groups/{anova.rs,correlation.rs}}`, `crates/stats-categorical/src/categorical/cmh.rs`, `crates/stats-survival/src/competing_risks.rs`, `crates/stats-multivariate/src/multivariate/sheet/mod.rs`, `crates/stats/src/cld.rs`
 - **What the user sees:** Minor wording/rounding mismatches across the 6 edge cases in `#131` #18–#23.
 - **Smallest case:** Respective configurations per `#131` #18–#23.
+
+### F81: Round-3 regression (`F77`) — `MultipleRowTTests` on `ColumnTable` truncated to columns `0..2`, dropping Group B columns from accounting/scope (+ `scope.rs` `XyTable` GLM/MR & `RocCurve` archetype parity)
+- **Severity:** `P1` · **State:** open (caught by `hm-reviewer-3`)
+- **Location:** `crates/doc/src/result/scope.rs:110-121,217-220`, `crates/methods-report/src/accounting.rs:245-249`
+- **What the user sees:** `MultipleRowTTests` on a 4-column `ColumnTable` splits all columns (`0..N/2` vs `N/2..N`), yet `F77` capped `ColumnTable` to `0..2`, omitting Group B from Study Context, Manuscript sample sizes, and excluded-cell accounting.
+- **Smallest case:** 4-column `ColumnTable` (`A1, A2, B1, B2`) with `MultipleRowTTests` and `selected_data_sets: []`.
+
+### F82: Round-3 regression (`F78`) — separated / non-converged Cox PH with `>= 3` events falsely blames `"fewer than 3 events"` for omitted Schoenfeld tests (+ NB2 `"null model"` footnote guard)
+- **Severity:** `P2` · **State:** open (caught by `hm-reviewer-3`)
+- **Location:** `crates/methods-report/src/describe_models/{mod.rs:615-619,multivariate.rs:102}`
+- **What the user sees:** Non-converged/separated Cox PH with `>= 3` events omits Schoenfeld tests because covariance is non-estimable, yet prose blames `"fewer than 3 events"`.
+- **Smallest case:** Separated/non-converged Cox PH with 4 events (`cox-r2-sep-wald`).
+
+### F83: Incomplete `F63` — non-converged `NonlinearRegression` (`DF > 0`) falsely claims profile-likelihood or Wald CIs were computed (+ Volcano secondary `"unadjusted p"` header search)
+- **Severity:** `P2` · **State:** open (caught by `hm-reviewer-3`)
+- **Location:** `crates/methods-report/src/describe_regression/mod.rs:140-210`, `crates/chart/src/multivariate_layout/diagnostics/volcano_ba.rs:857`
+- **What the user sees:** Non-converged nonlinear fits (`HitMaxIters`/`Diverged`/etc.) with `DF > 0` omit parameter CIs (`CiBound::Unavailable`), yet prose claims profile-likelihood or Wald CIs were computed.
+- **Smallest case:** Non-converged `NonlinearRegression` (`DF = 10`) with `profile_likelihood_ci: true` or `false`.
 
 ## Final report
