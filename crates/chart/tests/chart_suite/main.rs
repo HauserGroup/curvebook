@@ -15,6 +15,7 @@ mod diagnostics_and_distributions;
 mod direct_labels_and_advisories;
 mod equations_and_overlays;
 mod estimation_plot;
+mod estimation_plot_sources;
 mod export_typography;
 mod forest_plot;
 mod histogram_chart;
