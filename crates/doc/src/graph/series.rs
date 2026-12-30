@@ -463,6 +463,11 @@ pub struct SeriesSpec {
     /// overwriting values that happen to equal built-in defaults.
     #[serde(default, skip_serializing_if = "SeriesStyleOverrideFlags::is_empty")]
     pub style_overrides: SeriesStyleOverrideFlags,
+    /// When `true` on a full symmetric [`GraphicalDataObject::Violin`], superimposes all
+    /// individual observations using deterministic beeswarm placement (`FIG-A2`).
+    /// Omitted (`false`) on saved graphs so `LegacyV1` and saved `UnifiedV1` scenes remain unchanged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub violin_show_all_points: bool,
 }
 
 /// Horizontal cluster arrangement for `Grouped` and `Contingency` graphs (`docs/implementation/graphing-and-layouts.md` §2.2).

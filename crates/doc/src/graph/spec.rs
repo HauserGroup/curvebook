@@ -685,6 +685,7 @@ impl GraphSpec {
                 palette_slot: Some(idx),
                 fill_pattern: curvebook_palette::FillPattern::Solid,
                 style_overrides: super::series::SeriesStyleOverrideFlags::default(),
+                violin_show_all_points: false,
             });
         }
 

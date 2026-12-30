@@ -416,6 +416,7 @@ fn build_rebuilt_graph_spec(primary_ds: &DataSheet, bindings: &[(SheetId, usize)
             palette_slot: None,
             fill_pattern: curvebook_palette::FillPattern::Solid,
             style_overrides: curvebook_doc::SeriesStyleOverrideFlags::default(),
+            violin_show_all_points: false,
         });
     }
     spec.series = rebuilt_series;
