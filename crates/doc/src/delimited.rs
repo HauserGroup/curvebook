@@ -446,6 +446,117 @@ pub fn is_delimited_missing_sentinel(token: &str, sentinels: &[String]) -> bool 
     })
 }
 
+/// Return non-empty tokens that overlap between `missing` and `excluded` sentinel lists using
+/// the same matching semantics as [`is_delimited_missing_sentinel`] (`R39.2`, `EW-A03`).
+#[must_use]
+pub fn find_conflicting_sentinels(missing: &[String], excluded: &[String]) -> Vec<String> {
+    let mut conflicts = Vec::new();
+    for ex in excluded {
+        let trimmed = ex.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let collides = missing.iter().any(|m| {
+            let mt = m.trim();
+            !mt.is_empty() && is_delimited_missing_sentinel(trimmed, &[mt.to_owned()])
+        });
+        if collides && !conflicts.iter().any(|c: &String| c.eq_ignore_ascii_case(trimmed)) {
+            conflicts.push(trimmed.to_owned());
+        }
+    }
+    conflicts
+}
+
+/// Return `true` when `token` resembles an analytical detection/quantification-limit string
+/// (for example `<LOQ`, `<0.5`, `<= 0.1`, `>100`, `>=50`, `BLQ`, `BDL`, `LLOQ`, `ULOQ`) that must
+/// stay verbatim text for review pending typed bound storage (`R38.28`) rather than being silently
+/// coerced to missing, excluded, or `0.0` (`R39.2`, `EW-A03`).
+#[must_use]
+pub fn looks_like_detection_limit_token(token: &str) -> bool {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("<=")
+        .or_else(|| trimmed.strip_prefix(">="))
+        .or_else(|| trimmed.strip_prefix('\u{2264}'))
+        .or_else(|| trimmed.strip_prefix('\u{2265}'))
+        .or_else(|| trimmed.strip_prefix('<'))
+        .or_else(|| trimmed.strip_prefix('>'))
+    {
+        let body = rest.trim();
+        return !body.is_empty()
+            && (body.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '.' || c == '-' || c == '+')
+                || matches!(
+                    body.to_ascii_uppercase().as_str(),
+                    "LOQ" | "LOD" | "LLOD" | "LLOQ" | "ULOD" | "ULOQ" | "BLQ" | "BDL" | "DL" | "QL" | "RL" | "MRL"
+                ));
+    }
+    matches!(trimmed.to_ascii_uppercase().as_str(), "BLQ" | "BLOQ" | "BDL" | "BQL" | "ALQ" | "ALOQ" | "LLOQ" | "ULOQ" | "LLOD" | "ULOD")
+}
+
+/// Separate missing-value and excluded-value sentinel token lists (`R39.2`, `EW-A03`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SentinelMapping<'a> {
+    /// Tokens parsed as [`Cell::empty`] (blank / missing).
+    pub missing: &'a [String],
+    /// Tokens imported with `excluded = true` while preserving numeric or verbatim text values.
+    pub excluded: &'a [String],
+}
+
+/// Parse an unquoted delimited cell token into a typed [`Cell`], distinguishing explicit
+/// `missing` sentinels (imported as `Cell::empty()`) from `excluded` sentinels (imported with
+/// `excluded = true`, keeping numeric value or verbatim text), while never coercing unmapped
+/// detection-limit strings to missing, excluded, or `0.0` (`R39.2`, `EW-A03`).
+#[must_use]
+pub fn parse_delimited_token_with_sentinels(
+    raw: &str,
+    decimal_separator: char,
+    thousands_separator: Option<char>,
+    parse_asterisk_exclusions: bool,
+    sentinels: SentinelMapping<'_>,
+) -> Cell {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Cell::empty();
+    }
+    if !sentinels.excluded.is_empty() && is_delimited_missing_sentinel(trimmed, sentinels.excluded) {
+        return match parse_import_number(trimmed, decimal_separator, thousands_separator) {
+            Some(num) => Cell::excluded_number(num),
+            None => Cell::excluded_text(trimmed.to_owned()),
+        };
+    }
+    parse_delimited_token(raw, decimal_separator, thousands_separator, parse_asterisk_exclusions, sentinels.missing)
+}
+
+/// Parse a scanned delimited field into a typed [`Cell`], honoring column [`crate::CellParseMode`]
+/// plus distinct `missing` and `excluded` sentinels (`R39.2`, `EW-A03`).
+///
+/// Quoted fields keep their literal token identity (only finite numbers, `*`-affixed excluded
+/// numbers, and CurveBook `[excluded]:`/`[text]:` envelopes coerce under `Numeric` mode).
+#[must_use]
+pub fn parse_delimited_field_cell_with_sentinels(
+    text: &str,
+    quoted: bool,
+    decimal_separator: char,
+    thousands_separator: Option<char>,
+    parse_asterisk_exclusions: bool,
+    sentinels: SentinelMapping<'_>,
+    mode: crate::cell::CellParseMode,
+) -> Cell {
+    if !quoted && mode == crate::cell::CellParseMode::Numeric && !sentinels.excluded.is_empty() {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() && is_delimited_missing_sentinel(trimmed, sentinels.excluded) {
+            return match parse_import_number(trimmed, decimal_separator, thousands_separator) {
+                Some(num) => Cell::excluded_number(num),
+                None => Cell::excluded_text(trimmed.to_owned()),
+            };
+        }
+    }
+    parse_delimited_field_cell_with_mode(text, quoted, decimal_separator, thousands_separator, parse_asterisk_exclusions, sentinels.missing, mode)
+}
+
 const QUOTED_TEXT_TAG: &str = "[text]";
 
 fn split_tagged_envelope<'a>(text: &'a str, tag: &str) -> Option<(usize, &'a str)> {
@@ -794,5 +905,48 @@ mod tests {
         })
         .unwrap();
         assert_eq!(borrowed, owned);
+    }
+
+    #[test]
+    fn sentinel_mapping_distinguishes_missing_excluded_zero_quoted_and_detection_limits() {
+        let missing = vec![String::from("NA"), String::from("NULL")];
+        let excluded = vec![String::from("BAD"), String::from("-99")];
+        let map = super::SentinelMapping { missing: &missing, excluded: &excluded };
+
+        assert_eq!(super::find_conflicting_sentinels(&missing, &[String::from("na"), String::from("BAD")]), vec![String::from("na")]);
+        assert!(super::find_conflicting_sentinels(&missing, &excluded).is_empty());
+
+        // Literal zero, blank, missing sentinel, excluded numeric/text sentinels, quoted tokens.
+        assert_eq!(
+            super::parse_delimited_field_cell_with_sentinels("0", false, '.', None, true, map, crate::CellParseMode::Numeric),
+            Cell::number(0.0)
+        );
+        assert_eq!(super::parse_delimited_field_cell_with_sentinels("", false, '.', None, true, map, crate::CellParseMode::Numeric), Cell::empty());
+        assert_eq!(super::parse_delimited_field_cell_with_sentinels("na", false, '.', None, true, map, crate::CellParseMode::Numeric), Cell::empty());
+        assert_eq!(
+            super::parse_delimited_field_cell_with_sentinels("-99", false, '.', None, true, map, crate::CellParseMode::Numeric),
+            Cell::excluded_number(-99.0)
+        );
+        assert_eq!(
+            super::parse_delimited_field_cell_with_sentinels("bad", false, '.', None, true, map, crate::CellParseMode::Numeric),
+            Cell::excluded_text(String::from("bad"))
+        );
+        // Quoted tokens preserve verbatim text identity.
+        assert_eq!(
+            super::parse_delimited_field_cell_with_sentinels("NA", true, '.', None, true, map, crate::CellParseMode::Numeric),
+            Cell::text(String::from("NA"))
+        );
+        assert_eq!(
+            super::parse_delimited_field_cell_with_sentinels("BAD", true, '.', None, true, map, crate::CellParseMode::Numeric),
+            Cell::text(String::from("BAD"))
+        );
+        // Detection-limit tokens remain active verbatim Text (never missing, excluded, or 0.0).
+        for tok in ["<LOQ", "<0.5", "<= 0.1", ">100", ">=50", "BLQ", "BDL", "ULOQ"] {
+            assert!(super::looks_like_detection_limit_token(tok), "expected detection-limit token: {tok}");
+            let cell = super::parse_delimited_field_cell_with_sentinels(tok, false, '.', None, true, map, crate::CellParseMode::Numeric);
+            assert_eq!(cell, Cell::text(tok.to_owned()), "token {tok} must stay active verbatim text");
+        }
+        assert!(!super::looks_like_detection_limit_token("0.0"));
+        assert!(!super::looks_like_detection_limit_token("SampleA"));
     }
 }

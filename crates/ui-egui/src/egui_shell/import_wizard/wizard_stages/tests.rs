@@ -555,3 +555,62 @@ fn import_wizard_preset_preferences_extra_round_trip_and_malformed_rejection() {
     extra.insert(String::from("import_wizard_preset"), serde_json::json!({ "delimiter": ",", "decimal_separator": "x" }));
     assert!(extract_import_wizard_preset_from_preferences_extra(&extra).is_err());
 }
+
+#[test]
+fn wizard_sentinel_controls_expose_accesskit_and_reject_conflicting_tokens() {
+    let mut wiz = ImportState { raw_text: String::from("A,B,C\n0,ND,QC_FAIL\n"), delimiter: ',', decimal_separator: '.', ..ImportState::default() };
+    let mut state = ImportWizardPipelineDraft {
+        missing_tokens_draft: String::from("ND, NA"),
+        excluded_tokens_draft: String::from("QC_FAIL"),
+        ..ImportWizardPipelineDraft::default()
+    };
+    assert!(super::steps::validate_wizard_filter_drafts(&wiz, &state).is_ok());
+    super::steps::sync_wizard_filter_from_drafts(&mut wiz, &state).expect("non-conflicting sentinels sync cleanly");
+    assert_eq!(wiz.filter.missing_sentinels, vec![String::from("ND"), String::from("NA")]);
+    assert_eq!(wiz.filter.excluded_sentinels, vec![String::from("QC_FAIL")]);
+
+    // Conflicting token blocks validation and sync with an explicit message naming the token.
+    state.excluded_tokens_draft = String::from("na, QC_FAIL");
+    let err = super::steps::validate_wizard_filter_drafts(&wiz, &state).expect_err("overlapping token must be rejected");
+    assert!(err.contains("na"), "expected offending token in error, got {err}");
+
+    // Render Stage 1 Source step and verify AccessKit nodes for both sentinel inputs.
+    let ctx = egui::Context::default();
+    let app = UiApp::new();
+    let tokens = crate::egui_shell::Tokens::default();
+    let mut meta = crate::egui_shell::FrameInspectMeta::default();
+    let mut intents = crate::egui_shell::PendingUiIntents::default();
+    let mut egui_state = crate::egui_shell::import_wizard::ImportWizardEguiState {
+        wizard: ImportWizardPipelineDraft {
+            missing_tokens_draft: String::from("ND"),
+            excluded_tokens_draft: String::from("nd"),
+            ..ImportWizardPipelineDraft::default()
+        },
+        ..Default::default()
+    };
+    let mut cx = super::super::ImportModalCtx {
+        app: &app,
+        state: &mut egui_state,
+        wiz: std::borrow::Cow::Owned(wiz),
+        wiz_dirty: false,
+        tokens: &tokens,
+        meta: &mut meta,
+        intents: &mut intents,
+    };
+    let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0))), ..Default::default() };
+    let mut full_output = ctx.run_ui(raw, |ui| {
+        super::source::render_step_source(ui, &mut cx, 1000.0);
+    });
+    full_output.textures_delta.clear();
+    let m_node = cx.meta.find_by_widget_id("import_paste.input.missing_tokens").expect("missing tokens textbox");
+    let e_node = cx.meta.find_by_widget_id("import_paste.input.excluded_tokens").expect("excluded tokens textbox");
+    assert_eq!(m_node.role, "textbox");
+    assert_eq!(m_node.label, "Missing Sentinels");
+    assert_eq!(e_node.role, "textbox");
+    assert_eq!(e_node.label, "Excluded Sentinels");
+    assert!(
+        cx.state.wizard.parse_error.as_deref().is_some_and(|msg| msg.contains("Conflicting") && msg.contains("nd")),
+        "expected inline conflict error on rendered source step, got {:?}",
+        cx.state.wizard.parse_error
+    );
+}

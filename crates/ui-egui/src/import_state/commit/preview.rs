@@ -50,6 +50,7 @@ pub(in crate::import_state) fn compute_reshape_preview(app: &UiApp, state: &Impo
         has_row_titles: state.has_row_titles,
         parse_asterisk_exclusions: state.filter.parse_asterisk_exclusions,
         missing_sentinels: state.filter.missing_sentinels.clone(),
+        excluded_sentinels: state.filter.excluded_sentinels.clone(),
     };
     let mut records = match parse_delimited_records(&clean, &opts) {
         Ok(r) => r,
@@ -106,7 +107,7 @@ pub(in crate::import_state) fn compute_reshape_preview(app: &UiApp, state: &Impo
                     eff_dec,
                     thousands_sep,
                     state.filter.parse_asterisk_exclusions,
-                    &state.filter.missing_sentinels,
+                    curvebook_doc::SentinelMapping { missing: &state.filter.missing_sentinels, excluded: &state.filter.excluded_sentinels },
                     curvebook_doc::CellParseMode::Numeric,
                 )
             })
@@ -368,7 +369,7 @@ fn reparse_mv_preview_grid(grid: &mut [Vec<Cell>], raw_rows: &[Vec<String>], ctx
             ctx.dec,
             ctx.thousands_sep,
             parse_asterisk,
-            &state.filter.missing_sentinels,
+            curvebook_doc::SentinelMapping { missing: &state.filter.missing_sentinels, excluded: &state.filter.excluded_sentinels },
             mode,
         )
     };

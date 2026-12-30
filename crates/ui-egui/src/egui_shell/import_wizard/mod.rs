@@ -129,6 +129,7 @@ pub struct ImportWizardPipelineDraft {
     pub active_step: ImportWizardStep,
     pub raw_source_draft: String,
     pub missing_tokens_draft: String,
+    pub excluded_tokens_draft: String,
     pub plate_values_per_row_draft: String,
     pub plate_rows_per_dataset_draft: String,
     pub extract_info_metadata: bool,
@@ -502,6 +503,7 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
         } else {
             w.missing_tokens_draft = wiz.filter.missing_sentinels.join(", ");
         }
+        w.excluded_tokens_draft = wiz.filter.excluded_sentinels.join(", ");
         wiz.encoding = canonical_encoding_id(&wiz.encoding).to_owned();
         w.encoding_name = encoding_display_label(&wiz.encoding).to_owned();
         w.plate_values_per_row_draft = String::from("12");

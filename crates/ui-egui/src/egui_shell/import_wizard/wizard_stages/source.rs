@@ -470,7 +470,40 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                 state.preset_saved_feedback = false;
                 dirty = true;
             }
+            FormCtx::modal(row, tokens, &mut FrameInspectMeta::default()).label_with_tooltip(
+                "Excluded:",
+                "Comma-separated unquoted tokens imported with excluded = true while preserving numeric values or verbatim text (must not overlap Missing Sentinels).",
+            );
+            let exr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
+                ui.add(
+                    crate::egui_shell::ui_kit::singleline_text_edit(&mut state.excluded_tokens_draft)
+                        .hint_text("BAD, QC_FAIL")
+                        .desired_width(110.0),
+                )
+            });
+            exr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Excluded Sentinels"));
+            FormCtx::modal(row, tokens, meta).record_modal(
+                &exr,
+                "import_paste.input.excluded_tokens",
+                "textbox",
+                "Excluded Sentinels",
+                Some(state.excluded_tokens_draft.clone()),
+                true,
+            );
+            if exr.changed() {
+                wiz.to_mut().filter.excluded_sentinels = super::steps::parse_missing_sentinels(&state.excluded_tokens_draft);
+                state.preset_saved_feedback = false;
+                dirty = true;
+            }
         });
+    }
+
+    let sentinel_conflicts = curvebook_doc::find_conflicting_sentinels(
+        &super::steps::parse_missing_sentinels(&state.missing_tokens_draft),
+        &super::steps::parse_missing_sentinels(&state.excluded_tokens_draft),
+    );
+    if !sentinel_conflicts.is_empty() {
+        state.parse_error = Some(format!("Conflicting missing and excluded sentinel token(s): {}.", sentinel_conflicts.join(", ")));
     }
 
     if dirty {

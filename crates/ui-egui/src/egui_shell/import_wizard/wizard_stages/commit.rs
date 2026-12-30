@@ -95,6 +95,7 @@ pub(in crate::egui_shell::import_wizard) fn commit_wizard_import(cx: &mut Import
         commit_wiz.filter.unstack_group_column = None;
         commit_wiz.filter.row_match = None;
         commit_wiz.filter.missing_sentinels.clear();
+        commit_wiz.filter.excluded_sentinels.clear();
         commit_wiz.filter.filter_pattern = None;
         commit_wiz.split_by_column = split_col_after_window;
         commit_wiz.placement.transpose = false;

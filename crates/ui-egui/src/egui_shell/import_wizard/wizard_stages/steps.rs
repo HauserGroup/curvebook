@@ -743,6 +743,7 @@ pub(super) fn reset_wizard_defaults(state: &mut ImportWizardPipelineDraft, wiz: 
     state.saved_preset = None;
     state.preset_saved_feedback = false;
     state.missing_tokens_draft = String::from("NA, NaN, .");
+    state.excluded_tokens_draft.clear();
     state.encoding_name = String::from("UTF-8");
     state.row_start_draft.clear();
     state.row_end_draft.clear();
@@ -813,6 +814,7 @@ pub(super) fn reset_wizard_defaults(state: &mut ImportWizardPipelineDraft, wiz: 
         next.set_header_rows(detected_hdr);
     }
     next.filter.missing_sentinels = parse_missing_sentinels(&state.missing_tokens_draft);
+    next.filter.excluded_sentinels = parse_missing_sentinels(&state.excluded_tokens_draft);
     *wiz = next;
 }
 
@@ -860,6 +862,13 @@ pub(super) fn validate_wizard_filter_drafts(wiz: &ImportState, state: &ImportWiz
         let _ = super::commit::validate_opt_window("Column range", &state.col_start_draft, &state.col_end_draft)?;
     }
     let _ = super::commit::validate_decimate_draft(&state.decimate_draft)?;
+    let conflicts = curvebook_doc::find_conflicting_sentinels(
+        &parse_missing_sentinels(&state.missing_tokens_draft),
+        &parse_missing_sentinels(&state.excluded_tokens_draft),
+    );
+    if !conflicts.is_empty() {
+        return Err(format!("Conflicting missing and excluded sentinel token(s): {}.", conflicts.join(", ")));
+    }
     Ok(())
 }
 
@@ -877,6 +886,11 @@ pub(super) fn sync_wizard_filter_from_drafts(wiz: &mut ImportState, state: &Impo
     }
     wiz.filter.decimate_every_k = super::commit::validate_decimate_draft(&state.decimate_draft)?;
     wiz.filter.missing_sentinels = parse_missing_sentinels(&state.missing_tokens_draft);
+    wiz.filter.excluded_sentinels = parse_missing_sentinels(&state.excluded_tokens_draft);
+    let conflicts = curvebook_doc::find_conflicting_sentinels(&wiz.filter.missing_sentinels, &wiz.filter.excluded_sentinels);
+    if !conflicts.is_empty() {
+        return Err(format!("Conflicting missing and excluded sentinel token(s): {}.", conflicts.join(", ")));
+    }
     wiz.skip_rows = state.xlsx_skip_rows_draft.trim().parse::<usize>().unwrap_or(0);
     wiz.extract_preamble_info = state.extract_info_metadata;
     wiz.placement.reshape = wizard_block_reshape_to_import_reshape_mode(state);

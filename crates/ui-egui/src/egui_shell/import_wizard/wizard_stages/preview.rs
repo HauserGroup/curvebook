@@ -88,6 +88,7 @@ struct WizardPreviewCacheKey {
     xlsx_sheets: Vec<(usize, String, bool)>,
     source_fingerprint: (usize, u64, u64),
     missing_tokens_draft: String,
+    excluded_tokens_draft: String,
     extract_info_metadata: bool,
     filter_predicate_draft: String,
     unstack_value_column: Option<usize>,
@@ -208,6 +209,7 @@ fn build_wizard_preview_cache_key(app: &UiApp, wiz: &ImportState, state: &Import
         xlsx_sheets,
         source_fingerprint: fingerprint_wizard_source(wiz, state),
         missing_tokens_draft: state.missing_tokens_draft.clone(),
+        excluded_tokens_draft: state.excluded_tokens_draft.clone(),
         extract_info_metadata: state.extract_info_metadata,
         filter_predicate_draft: state.filter_predicate_draft.clone(),
         unstack_value_column: state.unstack_value_column,
@@ -329,6 +331,7 @@ fn wizard_csv_options(delim: char, decimal_sep: char, thousands_sep: Option<char
         has_row_titles: false,
         parse_asterisk_exclusions: false,
         missing_sentinels: Vec::new(),
+        excluded_sentinels: Vec::new(),
     }
 }
 

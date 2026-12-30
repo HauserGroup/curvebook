@@ -130,6 +130,7 @@ impl ImportState {
                     has_row_titles: false,
                     parse_asterisk_exclusions: self.filter.parse_asterisk_exclusions,
                     missing_sentinels: self.filter.missing_sentinels.clone(),
+                    excluded_sentinels: self.filter.excluded_sentinels.clone(),
                 };
                 let row_start_margin = self.filter.row_window.map_or(0, |(r0, _)| r0.min(1024));
                 let preview_rows = MAX_PREVIEW_PARSE_ROWS.saturating_add(self.header_rows.min(16)).saturating_add(row_start_margin);
@@ -161,7 +162,10 @@ impl ImportState {
                                     eff_dec,
                                     eff_thousands,
                                     self.filter.parse_asterisk_exclusions,
-                                    &self.filter.missing_sentinels,
+                                    curvebook_doc::SentinelMapping {
+                                        missing: &self.filter.missing_sentinels,
+                                        excluded: &self.filter.excluded_sentinels,
+                                    },
                                     curvebook_doc::CellParseMode::Numeric,
                                 )
                             })
@@ -840,17 +844,28 @@ pub(super) fn parse_preview_cell_with_sentinels(
     decimal_sep: char,
     thousands_sep: Option<char>,
     parse_asterisk: bool,
-    missing_sentinels: &[String],
+    sentinels: curvebook_doc::SentinelMapping<'_>,
     mode: curvebook_doc::CellParseMode,
 ) -> Cell {
-    if mode == curvebook_doc::CellParseMode::Numeric && !missing_sentinels.is_empty() {
-        let trimmed = tok.trim();
-        let (core, excluded) = if parse_asterisk { curvebook_doc::strip_asterisk_exclusion(trimmed) } else { (trimmed, false) };
-        if curvebook_doc::is_delimited_missing_sentinel(trimmed, missing_sentinels) {
-            return Cell::empty();
+    if mode == curvebook_doc::CellParseMode::Numeric {
+        if !sentinels.excluded.is_empty() {
+            let trimmed = tok.trim();
+            if !trimmed.is_empty() && curvebook_doc::is_delimited_missing_sentinel(trimmed, sentinels.excluded) {
+                return match curvebook_doc::parse_import_number(trimmed, decimal_sep, thousands_sep) {
+                    Some(num) => Cell::excluded_number(num),
+                    None => Cell::excluded_text(trimmed.to_owned()),
+                };
+            }
         }
-        if !core.is_empty() && curvebook_doc::is_delimited_missing_sentinel(core, missing_sentinels) {
-            return Cell { value: CellValue::Empty, excluded };
+        if !sentinels.missing.is_empty() {
+            let trimmed = tok.trim();
+            let (core, excluded) = if parse_asterisk { curvebook_doc::strip_asterisk_exclusion(trimmed) } else { (trimmed, false) };
+            if curvebook_doc::is_delimited_missing_sentinel(trimmed, sentinels.missing) {
+                return Cell::empty();
+            }
+            if !core.is_empty() && curvebook_doc::is_delimited_missing_sentinel(core, sentinels.missing) {
+                return Cell { value: CellValue::Empty, excluded };
+            }
         }
     }
     Cell::parse_import_token_with_mode(tok, decimal_sep, thousands_sep, parse_asterisk, mode)

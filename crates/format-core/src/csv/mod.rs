@@ -17,8 +17,9 @@ use std::fmt::Write as _;
 
 use curvebook_doc::{
     Cell, CellParseMode, CellValue, DataSheet, DelimitedScanError, DelimitedScanOptions, DelimitedVisitorError, MAX_DATA_SETS, MAX_ROWS,
-    MAX_SUBCOLUMNS, TableArchetype, default_missing_sentinels, encode_quoted_excluded_text, escape_quoted_active_text, infer_number_separators,
-    is_delimited_missing_sentinel, parse_delimited_field_cell_with_mode, parse_delimited_token, parse_import_number, scan_delimited,
+    MAX_SUBCOLUMNS, SentinelMapping, TableArchetype, default_missing_sentinels, encode_quoted_excluded_text, escape_quoted_active_text,
+    infer_number_separators, is_delimited_missing_sentinel, looks_like_detection_limit_token, parse_delimited_field_cell_with_sentinels,
+    parse_delimited_token_with_sentinels, parse_import_number, scan_delimited,
 };
 
 use crate::error::{FormatError, ImportWarning, ImportWarningKind};
@@ -43,6 +44,8 @@ pub struct CsvOptions {
     pub has_row_titles: bool,
     pub parse_asterisk_exclusions: bool,
     pub missing_sentinels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_sentinels: Vec<String>,
 }
 
 impl Default for CsvOptions {
@@ -102,6 +105,7 @@ impl CsvOptions {
             has_row_titles: false,
             parse_asterisk_exclusions: true,
             missing_sentinels: default_missing_sentinels(),
+            excluded_sentinels: Vec::new(),
         }
     }
 
@@ -492,7 +496,13 @@ pub(super) fn parse_delimited_records_with_quotes_and_limits(
 /// separators, thousands separators, and inline `*` exclusions.
 #[must_use]
 pub fn parse_cell_token(raw: &str, opts: &CsvOptions) -> Cell {
-    parse_delimited_token(raw, opts.decimal_separator, opts.thousands_separator, opts.parse_asterisk_exclusions, &opts.missing_sentinels)
+    parse_delimited_token_with_sentinels(
+        raw,
+        opts.decimal_separator,
+        opts.thousands_separator,
+        opts.parse_asterisk_exclusions,
+        SentinelMapping { missing: &opts.missing_sentinels, excluded: &opts.excluded_sentinels },
+    )
 }
 
 /// Format a [`Cell`] back to an unquoted delimited field string.
@@ -517,18 +527,48 @@ pub fn format_cell_token(cell: &Cell, opts: &CsvOptions) -> String {
     out
 }
 
+pub(super) fn push_detection_limit_review_warning(
+    rows: &[Vec<ParsedCsvField>],
+    opts: &CsvOptions,
+    source_label: &str,
+    warnings: &mut Vec<crate::error::ImportWarning>,
+) {
+    let mut seen: Vec<String> = Vec::new();
+    for row in rows {
+        for field in row {
+            let t = field.text.trim();
+            if !field.quoted
+                && looks_like_detection_limit_token(t)
+                && !is_delimited_missing_sentinel(t, &opts.missing_sentinels)
+                && !is_delimited_missing_sentinel(t, &opts.excluded_sentinels)
+                && !seen.iter().any(|s| s == t)
+                && seen.len() < 8
+            {
+                seen.push(t.to_owned());
+            }
+        }
+    }
+    if !seen.is_empty() {
+        warnings.push(crate::error::ImportWarning::new(
+            crate::error::ImportWarningKind::CoercedValue,
+            source_label,
+            format!("Retained detection-limit token(s) as text for review (never coerced to missing, excluded, or 0): {}.", seen.join(", ")),
+        ));
+    }
+}
+
 pub(super) fn parse_csv_field_cell(field: &ParsedCsvField, opts: &CsvOptions) -> Cell {
     parse_csv_field_cell_with_mode(field, opts, CellParseMode::Numeric)
 }
 
 pub(super) fn parse_csv_field_cell_with_mode(field: &ParsedCsvField, opts: &CsvOptions, mode: CellParseMode) -> Cell {
-    let mut cell = parse_delimited_field_cell_with_mode(
+    let mut cell = parse_delimited_field_cell_with_sentinels(
         &field.text,
         field.quoted,
         opts.decimal_separator,
         opts.thousands_separator,
         opts.parse_asterisk_exclusions,
-        &opts.missing_sentinels,
+        SentinelMapping { missing: &opts.missing_sentinels, excluded: &opts.excluded_sentinels },
         mode,
     );
     strip_csv_formula_guard_cell(&mut cell);

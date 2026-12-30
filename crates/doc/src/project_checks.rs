@@ -136,6 +136,16 @@ pub(crate) fn validate_linked_regions(regions: &[LinkedDataRegion]) -> Result<()
         for sentinel in &filter.missing_sentinels {
             validate_title(sentinel)?;
         }
+        if filter.excluded_sentinels.len() > MAX_IMPORT_MISSING_SENTINELS {
+            return Err(DocError::TooManyCells { count: filter.excluded_sentinels.len(), max: MAX_IMPORT_MISSING_SENTINELS });
+        }
+        for sentinel in &filter.excluded_sentinels {
+            validate_title(sentinel)?;
+        }
+        let conflicts = crate::find_conflicting_sentinels(&filter.missing_sentinels, &filter.excluded_sentinels);
+        if !conflicts.is_empty() {
+            return Err(DocError::InvalidIdentifier { reason: "missing_sentinels and excluded_sentinels must not contain overlapping tokens" });
+        }
         if let Some(pat) = &filter.filter_pattern {
             validate_title(pat)?;
         }

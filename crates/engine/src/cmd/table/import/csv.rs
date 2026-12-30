@@ -199,6 +199,15 @@ fn apply_xy_temporal_x_handling(ds: &mut DataSheet, convert_unit: Option<XTimeUn
     Ok(())
 }
 
+pub(super) fn build_csv_options_with_filter(delimiter: char, decimal_separator: char, filter: &ImportFilterSpec) -> CsvOptions {
+    let mut opts = build_csv_options(delimiter, decimal_separator);
+    if !filter.missing_sentinels.is_empty() {
+        opts.missing_sentinels = filter.missing_sentinels.clone();
+    }
+    opts.excluded_sentinels = filter.excluded_sentinels.clone();
+    opts
+}
+
 pub(super) fn build_csv_options(delimiter: char, decimal_separator: char) -> CsvOptions {
     let mut opts = match (delimiter, decimal_separator) {
         ('\t', _) => CsvOptions::tsv(),
@@ -771,7 +780,7 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
         )
         .with_details(json!({ "pointer": "/thousands_separator" })));
     }
-    let mut csv_opts = build_csv_options(delimiter, decimal_separator);
+    let mut csv_opts = build_csv_options_with_filter(delimiter, decimal_separator, &filter);
     match explicit_thousands {
         Some(explicit) => csv_opts.thousands_separator = explicit,
         None => {
@@ -1073,5 +1082,80 @@ mod tests {
             "unexpected transpose warning: {:?}",
             out_tr.warnings
         );
+    }
+
+    #[test]
+    fn missing_excluded_sentinels_and_detection_limits_share_one_mapping_across_csv_and_link() {
+        let mut s = Session::new();
+        let csv_payload = "A,B,C,D,E,F\n0,,ND,QC_FAIL,\"ND\",<LOQ\n";
+        let filter = json!({ "missing_sentinels": ["ND"], "excluded_sentinels": ["QC_FAIL"] });
+
+        // 1. Non-linked CSV import honors missing_sentinels, excluded_sentinels, literal 0, blank, quoted token, and flags <LOQ.
+        let out_csv = s
+            .execute(
+                "table.importCsv",
+                json!({
+                    "sheet_id": "csv_sent",
+                    "title": "CSV Sentinels",
+                    "archetype": "column",
+                    "csv": csv_payload,
+                    "header_rows": 1,
+                    "filter": filter,
+                }),
+            )
+            .expect("importCsv with distinct sentinels");
+        assert!(out_csv.warnings.iter().any(|w| w.contains("detection-limit") && w.contains("<LOQ")), "warnings: {:?}", out_csv.warnings);
+        let ds_csv = s.document().data_sheet(&SheetId::new("csv_sent")).unwrap().clone();
+        assert_eq!(ds_csv.cell(CellCoord::new(0, 0, 0)), Some(&curvebook_doc::Cell::number(0.0)));
+        assert_eq!(ds_csv.cell(CellCoord::new(0, 1, 0)), Some(&curvebook_doc::Cell::empty()));
+        assert_eq!(ds_csv.cell(CellCoord::new(0, 2, 0)), Some(&curvebook_doc::Cell::empty()));
+        assert_eq!(ds_csv.cell(CellCoord::new(0, 3, 0)), Some(&curvebook_doc::Cell::excluded_text(String::from("QC_FAIL"))));
+        assert_eq!(ds_csv.cell(CellCoord::new(0, 4, 0)), Some(&curvebook_doc::Cell::text(String::from("ND"))));
+        assert_eq!(ds_csv.cell(CellCoord::new(0, 5, 0)), Some(&curvebook_doc::Cell::text(String::from("<LOQ"))));
+
+        // 2. Conflicting missing/excluded tokens are refused cleanly with typed BadInput pointing at /filter/excluded_sentinels.
+        let err = s
+            .execute(
+                "table.importCsv",
+                json!({
+                    "sheet_id": "csv_bad",
+                    "archetype": "column",
+                    "csv": "A\n1\n",
+                    "filter": { "missing_sentinels": ["NA"], "excluded_sentinels": ["na"] },
+                }),
+            )
+            .expect_err("conflicting sentinels must fail");
+        assert_eq!(err.code, ErrorCode::BadInput);
+        assert!(err.message.contains("conflicting"), "err={}", err.message);
+
+        // 3. Linked refresh via table.pasteLink produces identical cell states and detection-limit warning.
+        s.execute("sheet.createData", json!({ "sheet_id": "lnk_sent", "title": "Linked Sentinels", "kind": "column", "cols": 6, "rows": 2 }))
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("cb_r39_2_link_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sentinels.csv");
+        std::fs::write(&path, csv_payload).unwrap();
+        let out_lnk = s
+            .execute(
+                "table.pasteLink",
+                json!({
+                    "target_sheet_id": "lnk_sent",
+                    "source_path": path.to_string_lossy(),
+                    "delimiter": ",",
+                    "decimal_separator": ".",
+                    "filter": { "row_window": [1, 1], "missing_sentinels": ["ND"], "excluded_sentinels": ["QC_FAIL"] },
+                }),
+            )
+            .expect("pasteLink with distinct sentinels");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(out_lnk.warnings.iter().any(|w| w.contains("detection-limit") && w.contains("<LOQ")), "warnings: {:?}", out_lnk.warnings);
+        let ds_lnk = s.document().data_sheet(&SheetId::new("lnk_sent")).unwrap();
+        for c in 0..6 {
+            assert_eq!(
+                ds_lnk.cell(CellCoord::new(0, c, 0)),
+                ds_csv.cell(CellCoord::new(0, c, 0)),
+                "col {c} mismatch between importCsv and pasteLink"
+            );
+        }
     }
 }

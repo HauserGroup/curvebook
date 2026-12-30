@@ -26,13 +26,6 @@ pub(crate) fn insert_placement_anchor_fields(map: &mut serde_json::Map<String, V
 /// (`table.importCsv` / `table.paste`) cannot apply directly.
 pub(super) fn ignored_non_live_filter_warnings(filter: &ImportFilterSpec) -> Vec<String> {
     let mut warnings = Vec::new();
-    let sentinels: Vec<&str> = filter.missing_sentinels.iter().map(String::as_str).filter(|s| !s.trim().is_empty()).collect();
-    if !sentinels.is_empty() {
-        warnings.push(format!(
-            "Non-live import command does not accept custom filter.missing_sentinels ({}); use a live link or pre-processed preview to apply them.",
-            sentinels.join(", ")
-        ));
-    }
     if let Some(pat) = filter.filter_pattern.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         warnings.push(format!(
             "Non-live import command does not accept filter.filter_pattern (`{pat}`); use a live link or pre-processed preview to apply it."
@@ -248,10 +241,8 @@ impl ImportState {
                 map.insert(String::from("column_roles"), Value::Object(roles_map));
             }
         }
-        // `table.importCsv`'s engine wire schema (`ImportFilterSchema`) rejects `missing_sentinels`
-        // and `filter_pattern`; strip them here (the wizard already applies them during preview/prep,
-        // while live links pass the full `ImportFilterSpec` via `table.pasteLink`).
-        filter.missing_sentinels.clear();
+        // `table.importCsv`'s engine wire schema (`ImportFilterSchema`) now accepts
+        // `missing_sentinels` and `excluded_sentinels` directly; only clear `filter_pattern` if unapplied.
         filter.filter_pattern = None;
         map.insert(String::from("filter"), json!(filter));
         if let Some(col) = split_col {
@@ -284,7 +275,6 @@ impl ImportState {
         let delimiter = if self.delimiter == '\0' { String::from("\t") } else { self.delimiter.to_string() };
         let decimal_separator = if self.decimal_separator == ',' { "," } else { "." };
         let mut paste_filter = self.filter.clone();
-        paste_filter.missing_sentinels.clear();
         paste_filter.filter_pattern = None;
         let mut params = serde_json::Map::new();
         params.insert(String::from("sheet_id"), json!(target_sheet_id.as_str()));
