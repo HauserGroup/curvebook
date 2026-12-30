@@ -162,6 +162,44 @@ fn has_blocked_matching_result(graph: &GraphSheet, doc: &ProjectDocument, pred: 
     raw_matching_results(graph, doc).into_iter().any(|r| !r.has_displayable_output() && pred(r))
 }
 
+/// Returns `true` when `graph` directly links to a `ResultSheet` that must not fall back to raw
+/// `DataSheet` observations for residual/Q-Q diagnostics (excludes derived `analyzable_data`
+/// transform tables, `UpToDate` raw-distribution `DescriptiveStats` sheets, and `BlandAltman`
+/// sheets whose pair-coordinate tab is explicitly skipped by residual/Q-Q builders).
+fn blocks_raw_fallback_for_linked_result(graph: &GraphSheet, doc: &ProjectDocument) -> bool {
+    let Some(res) = doc.result_sheet(&graph.spec.primary_source_sheet_id) else {
+        return false;
+    };
+    if res.analyzable_data.is_some() {
+        return false;
+    }
+    if matches!(res.status, ResultStatus::Failed { .. }) || !res.has_displayable_output() {
+        return true;
+    }
+    !matches!(res.analysis.kind, AnalysisKind::DescriptiveStats(_) | AnalysisKind::BlandAltman(_))
+}
+
+fn warn_linked_result_without_diagnostic(graph: &GraphSheet, doc: &ProjectDocument, label: &str, warnings: &mut Vec<ChartWarning>) {
+    let Some(res) = doc.result_sheet(&graph.spec.primary_source_sheet_id) else {
+        return;
+    };
+    if matches!(res.status, ResultStatus::Failed { .. }) {
+        push_unique_warning(warnings, "failed_result_sheet", format!("result sheet '{}' failed; omitted stale analysis results", res.id));
+    } else if !res.has_displayable_output() {
+        push_unique_warning(
+            warnings,
+            "pending_analysis_result",
+            format!("result sheet '{}' is pending recalculation; omitted stale analysis results", res.id),
+        );
+    } else {
+        push_unique_warning(
+            warnings,
+            "missing_diagnostic_tab",
+            format!("result sheet '{}' has no usable {label}; raw observations are not substituted", res.id),
+        );
+    }
+}
+
 fn find_matching_result_checked<'a>(graph: &GraphSheet, doc: &'a ProjectDocument, warnings: &mut Vec<ChartWarning>) -> Option<&'a ResultSheet> {
     find_matching_result_where_checked(graph, doc, warnings, |_| true)
 }

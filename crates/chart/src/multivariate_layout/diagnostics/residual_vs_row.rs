@@ -10,10 +10,10 @@ use super::scatter_common::{
     emit_horizontal_ref_line, emit_mapped_polyline, layout_diag_xy_frame, proportional_axis_pad,
 };
 use super::{
-    DiagPoint, GLM_DIAG_TAB_IDS, active_mv_xy_pairs_with_sources, active_xy_pairs_with_sources, collect_ds_active_values_with_sources,
-    extract_filtered_tab_diag_points, extract_residuals_cols, find_header_col, find_matching_result_where_checked, find_preferred_diag_tab,
-    has_blocked_matching_result, is_ds_pre_summarized, ols_diag_points, resolve_source_data_sheet_checked, result_cell_num,
-    warn_pre_summarized_summary_only,
+    DiagPoint, GLM_DIAG_TAB_IDS, active_mv_xy_pairs_with_sources, active_xy_pairs_with_sources, blocks_raw_fallback_for_linked_result,
+    collect_ds_active_values_with_sources, extract_filtered_tab_diag_points, extract_residuals_cols, find_header_col,
+    find_matching_result_where_checked, find_preferred_diag_tab, has_blocked_matching_result, is_ds_pre_summarized, ols_diag_points,
+    resolve_source_data_sheet_checked, result_cell_num, warn_linked_result_without_diagnostic, warn_pre_summarized_summary_only,
 };
 use crate::scene::{ChartError, ChartScene, ChartWarning};
 use crate::survival_cat::{PlotMarginConfig, solid_stroke};
@@ -143,6 +143,10 @@ fn extract_residual_vs_row_points(graph: &GraphSheet, doc: &ProjectDocument, war
         return extract_row_residuals_from_tab(res, tab, graph, doc);
     }
     if has_blocked_matching_result(graph, doc, is_row_residual_result) {
+        return (Vec::new(), String::from("Residual"));
+    }
+    if blocks_raw_fallback_for_linked_result(graph, doc) {
+        warn_linked_result_without_diagnostic(graph, doc, "residual", warnings);
         return (Vec::new(), String::from("Residual"));
     }
 
