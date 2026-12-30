@@ -123,6 +123,15 @@ suspicious_xor_used_as_pow = "warn"
 cloned_instead_of_copied = "warn"
 implicit_clone = "warn"
 
+[workspace.lints.cargo]
+blanket_hint_mostly_unused = "deny"
+missing_lints_inheritance = "deny"
+redundant_homepage = "deny"
+unknown_lints = "deny"
+unused_dependencies = "deny"
+unused_workspace_dependencies = "deny"
+unused_workspace_package_fields = "deny"
+
 # Workspace crates keep line tables, so panics and backtraces name file and line; dependencies
 # carry no debug info. Full debug info would make the dev target dir several times larger.
 [profile.dev.package."*"]
@@ -170,6 +179,7 @@ debug = true
 lto = "thin"
 # Give LLVM room to compile in parallel without dropping ThinLTO.
 codegen-units = 16
+trim-paths = "object"
 
 # Release-optimized profile for performance budget gates: keeps `-O3`,
 # `debug_assertions = false`, and thin-local LTO (`lto = false`) while

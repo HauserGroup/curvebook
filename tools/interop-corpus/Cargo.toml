@@ -12,7 +12,7 @@ curvebook-doc = { workspace = true }
 curvebook-engine = { workspace = true }
 curvebook-format = { workspace = true }
 curvebook-palette = { workspace = true }
-curvebook-platform = { path = "../../crates/platform", default-features = false }
+curvebook-platform = { workspace = true, default-features = false }
 serde_json = { workspace = true }
 xtask = { path = "../../xtask", default-features = false }
 

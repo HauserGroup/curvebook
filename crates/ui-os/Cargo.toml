@@ -21,7 +21,6 @@ curvebook-doc = { workspace = true }
 curvebook-engine = { workspace = true }
 curvebook-format = { workspace = true }
 curvebook-math = { workspace = true }
-curvebook-palette = { workspace = true }
 curvebook-pdf = { workspace = true }
 curvebook-platform = { workspace = true }
 curvebook-render = { workspace = true }
@@ -32,5 +31,6 @@ serde = { workspace = true }
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [dev-dependencies]
+curvebook-palette = { workspace = true }
 curvebook-ui-os = { path = ".", features = ["test-support"] }
 serde_json = { workspace = true }

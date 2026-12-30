@@ -11,10 +11,9 @@
 #   pointing at the release tag + commit SHA on https://github.com/HauserGroup/curvebook.git,
 #   and commit the matching `cargo-sources.json` generated from that tag's Cargo.lock.
 #
-# Minimum Rust version: Cargo.toml declares rust-version = "1.101.0" (edition 2024),
-# while all locked external crates require <= 1.95. Keep --ignore-rust-version
-# until flatpak.yml confirms the published org.freedesktop.Sdk.Extension.rust-stable//25.08
-# extension serves >= 1.101.0 (branch/25.08 moved to 1.101.0 on 2026-12-24).
+# Minimum Rust version: Cargo.toml declares rust-version = "1.101.0" (edition 2024);
+# org.freedesktop.Sdk.Extension.rust-stable//25.08 serves Rust 1.101.0
+# (verified by flatpak.yml run 52773023681).
 id: org.curvebook.CurveBook
 runtime: org.freedesktop.Platform
 runtime-version: '25.08'
@@ -45,7 +44,7 @@ modules:
         CARGO_NET_OFFLINE: 'true'
     build-commands:
       - bash packaging/fonts/stage-export-fonts.sh --archive liberation-fonts-ttf-2.1.5.tar.gz --stage-dir /run/build/curvebook/fonts-stage
-      - CURVEBOOK_FONTS_DIR=/run/build/curvebook/fonts-stage CURVEBOOK_FONTS_REQUIRED=1 cargo --offline build --release --locked --ignore-rust-version -p curvebook -p curvebook-cli
+      - CURVEBOOK_FONTS_DIR=/run/build/curvebook/fonts-stage CURVEBOOK_FONTS_REQUIRED=1 cargo --offline build --release --locked -p curvebook -p curvebook-cli
       - install -Dm755 target/release/curvebook /app/bin/curvebook
       - install -Dm755 target/release/curvebook-cli /app/bin/curvebook-cli
       - install -Dm644 LICENSE-MIT /app/share/licenses/org.curvebook.CurveBook/LICENSE-MIT

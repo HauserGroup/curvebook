@@ -39,3 +39,9 @@ unimplemented = "deny"
 unreachable = "deny"
 string_slice = "deny"
 indexing_slicing = "deny"
+
+[lints.cargo]
+blanket_hint_mostly_unused = "deny"
+redundant_homepage = "deny"
+unknown_lints = "deny"
+unused_dependencies = "deny"

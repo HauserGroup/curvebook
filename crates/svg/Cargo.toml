@@ -15,7 +15,6 @@ workspace = true
 crc32fast = { workspace = true }
 curvebook-chart = { workspace = true }
 curvebook-doc = { workspace = true }
-curvebook-palette = { workspace = true }
 curvebook-platform = { workspace = true }
 curvebook-render = { workspace = true }
 curvebook-text = { workspace = true }
@@ -24,4 +23,5 @@ quick-xml = { workspace = true }
 serde = { workspace = true }
 
 [dev-dependencies]
+curvebook-palette = { workspace = true }
 curvebook-testkit = { workspace = true }
