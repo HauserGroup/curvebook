@@ -1345,7 +1345,7 @@ fn model_specific_residuals_definitions_edge_cases_and_calibration_caveats() {
     assert_close(log_r.values.iter().sum::<f64>(), 0.0, 1e-12, "pooled log sum == 0");
 
     // 2. Welch group-standardized residuals: unit variance per group & zero-SD omission.
-    let w = welch_group_standardized_residuals(&[&g1, &g2], "Welch t");
+    let w = welch_group_standardized_residuals(&[&g1, &g2], false, "Welch t");
     assert_eq!((w.definition.kind, w.definition.scale), (ResidualKind::GroupStandardized, ResidualScale::Standardized));
     assert_eq!(w.definition.calibration, ResidualNormalityCalibration::HeteroscedasticCaveat);
     let ss1: f64 = w.values[..3].iter().map(|v| v * v).sum();
@@ -1356,7 +1356,7 @@ fn model_specific_residuals_definitions_edge_cases_and_calibration_caveats() {
     assert_eq!(w_chk.status, ChecklistStatus::Info);
     assert!(w_chk.explanation.contains("distorts the null distribution of W"));
 
-    let w_zero = welch_group_standardized_residuals(&[&[5.0, 5.0, 5.0], &g2], "Welch t");
+    let w_zero = welch_group_standardized_residuals(&[&[5.0, 5.0, 5.0], &g2], false, "Welch t");
     assert_eq!(w_zero.omitted_reason, Some(ZERO_RESIDUAL_VARIANCE_REASON));
     assert_eq!(build_residual_normality_checklist(&w_zero, 0.05).status, ChecklistStatus::Info);
 
@@ -1389,31 +1389,28 @@ fn model_specific_residuals_definitions_edge_cases_and_calibration_caveats() {
 
     // 6. End-to-end ResultSheet residual_definition across two-group, ANOVA, ANCOVA, and GLM.
     let col2 = col_sheet("c2-r", &[("A", &[1.0, 2.0, 3.0, 4.0]), ("B", &[3.0, 5.0, 7.0, 9.0])]);
-    assert_eq!(
-        run_kind(&col2, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, ..Default::default() }))
-            .unwrap()
-            .residual_definition
-            .unwrap()
-            .kind,
-        ResidualKind::GroupStandardized
-    );
-    assert_eq!(
-        run_kind(&col2, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::PairedT, ..Default::default() }))
-            .unwrap()
-            .residual_definition
-            .unwrap()
-            .kind,
-        ResidualKind::PairedCenteredDifference
-    );
+    let welch_rs = run_kind(&col2, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, ..Default::default() })).unwrap();
+    assert_eq!(welch_rs.residual_definition.unwrap().kind, ResidualKind::GroupStandardized);
+    assert!(welch_rs.checklist.iter().any(|c| c.assumption == "Residual normality (Shapiro-Wilk)"
+        && c.status == ChecklistStatus::Info
+        && c.explanation.contains("distorts the null distribution of W")));
+    let log_welch_rs =
+        run_kind(&col2, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::LognormalWelchT, ..Default::default() })).unwrap();
+    assert_eq!(log_welch_rs.residual_definition.unwrap().kind, ResidualKind::LogGroupStandardized);
+    assert!(log_welch_rs.checklist.iter().any(|c| c.assumption == "Residual normality (Shapiro-Wilk)"
+        && c.status == ChecklistStatus::Info
+        && c.diagnostic_metric.as_deref().is_some_and(|m| m.contains("Log-scale group-standardized"))));
+    let paired_rs =
+        run_kind(&col2, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::PairedT, ..Default::default() })).unwrap();
+    assert_eq!(paired_rs.residual_definition.unwrap().kind, ResidualKind::PairedCenteredDifference);
+    assert!(paired_rs.checklist.iter().any(|c| c.assumption == "Residual normality (Shapiro-Wilk)" && c.status == ChecklistStatus::Info));
     let col3 = col_sheet("c3-r", &[("A", &[1.0, 2.0, 3.0, 4.0]), ("B", &[2.0, 3.0, 5.0, 6.0]), ("C", &[5.0, 6.0, 8.0, 9.0])]);
-    assert_eq!(
-        run_kind(&col3, AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::WelchAnova, ..Default::default() }))
-            .unwrap()
-            .residual_definition
-            .unwrap()
-            .kind,
-        ResidualKind::GroupStandardized
-    );
+    let bf_rs =
+        run_kind(&col3, AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::BrownForsytheAndWelch, ..Default::default() })).unwrap();
+    assert_eq!(bf_rs.residual_definition.unwrap().kind, ResidualKind::GroupStandardized);
+    assert!(bf_rs.checklist.iter().any(|c| c.assumption == "Residual normality (Shapiro-Wilk)"
+        && c.status == ChecklistStatus::Info
+        && c.explanation.contains("distorts the null distribution of W")));
     let sum_col = presum_col_sheet("sum-r", SubcolumnMode::MeanSdN, &[("A", &[&[10.0, 2.0, 5.0]]), ("B", &[&[12.0, 2.5, 5.0]])]);
     let sum_rs =
         run_kind(&sum_col, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, ..Default::default() })).unwrap();

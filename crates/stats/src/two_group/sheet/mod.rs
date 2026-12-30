@@ -472,7 +472,7 @@ fn run_two_group_analysis_inner(
         TwoGroupMethod::UnpairedT => Some((curvebook_doc::ResidualKind::PooledRaw, "Unpaired Student's t-test")),
         TwoGroupMethod::WelchT => Some((curvebook_doc::ResidualKind::GroupStandardized, "Welch unequal-variance t-test")),
         TwoGroupMethod::LognormalUnpairedT => Some((curvebook_doc::ResidualKind::PooledLog, "Lognormal unpaired t-test")),
-        TwoGroupMethod::LognormalWelchT => Some((curvebook_doc::ResidualKind::GroupStandardized, "Lognormal Welch t-test")),
+        TwoGroupMethod::LognormalWelchT => Some((curvebook_doc::ResidualKind::LogGroupStandardized, "Lognormal Welch t-test")),
         TwoGroupMethod::PairedT => Some((curvebook_doc::ResidualKind::PairedCenteredDifference, "Paired t-test")),
         TwoGroupMethod::RatioPairedT => Some((curvebook_doc::ResidualKind::PairedCenteredLogDifference, "Ratio paired t-test")),
         _ => None,
@@ -590,7 +590,7 @@ fn run_two_group_analysis_inner(
                     let n_eff = (out.n_a as f64 * out.n_b as f64) / (out.n_a as f64 + out.n_b as f64);
                     append_jzs_bayes_factor_or_warn(&mut res, out.t_statistic, n_eff, out.df, r, is_two_sided);
                 }
-                append_unpaired_normality_checklist(&mut res.checklist, &lvl_a.values, &lvl_b.values, false, conf.alpha());
+                append_unpaired_normality_checklist(&mut res.checklist, &lvl_a.values, &lvl_b.values, false, false, conf.alpha());
             }
             TwoGroupMethod::WelchT => {
                 let out = welch_t_test_with_alternative(&lvl_a.values, &lvl_b.values, alternative, conf)
@@ -604,7 +604,7 @@ fn run_two_group_analysis_inner(
                         fmt,
                     );
                 }
-                append_unpaired_normality_checklist(&mut res.checklist, &lvl_a.values, &lvl_b.values, false, conf.alpha());
+                append_unpaired_normality_checklist(&mut res.checklist, &lvl_a.values, &lvl_b.values, false, true, conf.alpha());
             }
             TwoGroupMethod::LognormalUnpairedT => {
                 let out = lognormal_unpaired_t_test_with_alternative(&lvl_a.values, &lvl_b.values, alternative, conf)?;
@@ -613,7 +613,7 @@ fn run_two_group_analysis_inner(
                     let n_eff = (out.n_a as f64 * out.n_b as f64) / (out.n_a as f64 + out.n_b as f64);
                     append_jzs_bayes_factor_or_warn(&mut res, out.t_statistic, n_eff, out.df, r, is_two_sided);
                 }
-                append_unpaired_normality_checklist(&mut res.checklist, &lvl_a.values, &lvl_b.values, true, conf.alpha());
+                append_unpaired_normality_checklist(&mut res.checklist, &lvl_a.values, &lvl_b.values, true, false, conf.alpha());
             }
             TwoGroupMethod::MannWhitneyU => {
                 let out = mann_whitney_u_with_alternative(&lvl_a.values, &lvl_b.values, alternative, conf, MannWhitneyPMethod::Auto)?;
@@ -632,7 +632,7 @@ fn run_two_group_analysis_inner(
                 let out = run_lognormal_welch_with_alternative(&lvl_a.values, &lvl_b.values, alternative, conf)
                     .map_err(|e| map_welch_zero_variance(e, "Lognormal Welch's t test", &lvl_a.label, &lvl_b.label))?;
                 populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
-                append_unpaired_normality_checklist(&mut res.checklist, &lvl_a.values, &lvl_b.values, true, conf.alpha());
+                append_unpaired_normality_checklist(&mut res.checklist, &lvl_a.values, &lvl_b.values, true, true, conf.alpha());
             }
             TwoGroupMethod::ShiftFunction => {
                 let boot_spec = tg.bootstrap_ci.unwrap_or_default();
@@ -708,7 +708,7 @@ fn run_two_group_analysis_inner(
                 let n_eff = (out.n_a as f64 * out.n_b as f64) / (out.n_a as f64 + out.n_b as f64);
                 append_jzs_bayes_factor_or_warn(&mut res, out.t_statistic, n_eff, out.df, r, is_two_sided);
             }
-            append_unpaired_normality_checklist(&mut res.checklist, &ca.values, &cb.values, false, conf.alpha());
+            append_unpaired_normality_checklist(&mut res.checklist, &ca.values, &cb.values, false, false, conf.alpha());
             res.observation_accounting = Some(unpaired_accounting());
             append_ignored_text_checklist_and_footnote(&mut res, "unpaired t test", &unpaired_ignored());
         }
@@ -724,7 +724,7 @@ fn run_two_group_analysis_inner(
                     fmt,
                 );
             }
-            append_unpaired_normality_checklist(&mut res.checklist, &ca.values, &cb.values, false, conf.alpha());
+            append_unpaired_normality_checklist(&mut res.checklist, &ca.values, &cb.values, false, true, conf.alpha());
             res.observation_accounting = Some(unpaired_accounting());
             append_ignored_text_checklist_and_footnote(&mut res, "Welch t test", &unpaired_ignored());
         }
@@ -735,7 +735,7 @@ fn run_two_group_analysis_inner(
                 let n_eff = (out.n_a as f64 * out.n_b as f64) / (out.n_a as f64 + out.n_b as f64);
                 append_jzs_bayes_factor_or_warn(&mut res, out.t_statistic, n_eff, out.df, r, is_two_sided);
             }
-            append_unpaired_normality_checklist(&mut res.checklist, &ca.values, &cb.values, true, conf.alpha());
+            append_unpaired_normality_checklist(&mut res.checklist, &ca.values, &cb.values, true, false, conf.alpha());
             res.observation_accounting = Some(unpaired_accounting());
             append_ignored_text_checklist_and_footnote(&mut res, "lognormal unpaired t test", &unpaired_ignored());
         }
@@ -801,7 +801,7 @@ fn run_two_group_analysis_inner(
             let out = run_lognormal_welch_with_alternative(&ca.values, &cb.values, alternative, conf)
                 .map_err(|e| map_welch_zero_variance(e, "Lognormal Welch's t test", &ca.label, &cb.label))?;
             populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
-            append_unpaired_normality_checklist(&mut res.checklist, &ca.values, &cb.values, true, conf.alpha());
+            append_unpaired_normality_checklist(&mut res.checklist, &ca.values, &cb.values, true, true, conf.alpha());
             res.observation_accounting = Some(unpaired_accounting());
             append_ignored_text_checklist_and_footnote(&mut res, "lognormal Welch t test", &unpaired_ignored());
         }

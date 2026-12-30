@@ -9,6 +9,8 @@ pub enum ResidualKind {
     PooledLog,
     /// Within-group standardized residual `e_gj = (y_gj - y_bar_g) / s_g` (Welch unequal-variance t / ANOVA).
     GroupStandardized,
+    /// Log-scale within-group standardized residual `e_gj = (ln(y_gj) - mean(ln y_g)) / s_g` (lognormal Welch t-test).
+    LogGroupStandardized,
     /// Within-pair centered difference `e_i = d_i - d_bar` (paired t-test).
     PairedCenteredDifference,
     /// Within-pair centered log-difference `e_i = ln(a_i / b_i) - mean(ln(a / b))` (ratio paired t-test).
@@ -60,7 +62,7 @@ impl ResidualKind {
         match self {
             Self::PooledRaw | Self::PairedCenteredDifference | Self::Conditional | Self::Marginal => ResidualScale::Response,
             Self::PooledLog | Self::PairedCenteredLogDifference => ResidualScale::LogResponse,
-            Self::GroupStandardized | Self::GlmPearson => ResidualScale::Standardized,
+            Self::GroupStandardized | Self::LogGroupStandardized | Self::GlmPearson => ResidualScale::Standardized,
             Self::Weighted => ResidualScale::WeightedResponse,
             Self::GlmDeviance => ResidualScale::Deviance,
         }
@@ -73,7 +75,7 @@ impl ResidualKind {
             Self::PooledRaw | Self::PooledLog | Self::PairedCenteredDifference | Self::PairedCenteredLogDifference | Self::Weighted => {
                 ResidualNormalityCalibration::StandardGaussian
             }
-            Self::GroupStandardized => ResidualNormalityCalibration::HeteroscedasticCaveat,
+            Self::GroupStandardized | Self::LogGroupStandardized => ResidualNormalityCalibration::HeteroscedasticCaveat,
             Self::Conditional | Self::Marginal => ResidualNormalityCalibration::DependentCaveat,
             Self::GlmPearson | Self::GlmDeviance => ResidualNormalityCalibration::InapplicableNonGaussian,
         }
@@ -86,6 +88,7 @@ impl ResidualKind {
             Self::PooledRaw => "Pooled raw residuals (y - y_hat)",
             Self::PooledLog => "Pooled log-scale residuals (ln y - ln y_hat)",
             Self::GroupStandardized => "Group-standardized residuals ((y - y_bar_g) / s_g)",
+            Self::LogGroupStandardized => "Log-scale group-standardized residuals ((ln y - mean_g) / s_g)",
             Self::PairedCenteredDifference => "Paired centered differences (d - d_bar)",
             Self::PairedCenteredLogDifference => "Paired centered log-differences (ln(a/b) - mean)",
             Self::Conditional => "Conditional subject-centered residuals (y - y_hat_cond)",

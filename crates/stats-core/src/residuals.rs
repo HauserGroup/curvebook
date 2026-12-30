@@ -72,26 +72,33 @@ pub fn pooled_group_residuals(groups: &[&[f64]], log_scale: bool, model_label: &
     ModelResiduals { definition: ResidualDefinition::new(kind, model_label), values, omitted_reason: None }
 }
 
-/// Within-group standardized residuals `(y_gj - y_bar_g) / s_g` for Welch unequal-variance *t* and Welch ANOVA.
+/// Within-group standardized residuals `(y_gj - y_bar_g) / s_g` (or log-scale when `log_scale`).
 ///
 /// Preserves group-specific scale rather than pooling heteroscedastic raw residuals as i.i.d. (`SC-A5.1`).
 #[must_use]
-pub fn welch_group_standardized_residuals(groups: &[&[f64]], model_label: &str) -> ModelResiduals {
-    let kind = ResidualKind::GroupStandardized;
+pub fn welch_group_standardized_residuals(groups: &[&[f64]], log_scale: bool, model_label: &str) -> ModelResiduals {
+    let kind = if log_scale { ResidualKind::LogGroupStandardized } else { ResidualKind::GroupStandardized };
     let mut values = Vec::new();
     for &g in groups {
-        let finite: Vec<f64> = g.iter().copied().filter(|v| v.is_finite()).collect();
-        if finite.len() < 2 {
+        let transformed: Vec<f64> = if log_scale {
+            if g.iter().any(|&v| !v.is_finite() || v <= 0.0) {
+                return ModelResiduals::omitted(kind, model_label, "Non-positive or non-finite values prevent log-scale standardized residuals");
+            }
+            g.iter().map(|&v| v.ln()).collect()
+        } else {
+            g.iter().copied().filter(|v| v.is_finite()).collect()
+        };
+        if transformed.len() < 2 {
             return ModelResiduals::omitted(kind, model_label, "Requires at least 2 finite observations per group for group SD standardization");
         }
-        let n = finite.len() as f64;
-        let mean = finite.iter().sum::<f64>() / n;
-        let ss = finite.iter().map(|&v| (v - mean) * (v - mean)).sum::<f64>();
+        let n = transformed.len() as f64;
+        let mean = transformed.iter().sum::<f64>() / n;
+        let ss = transformed.iter().map(|&v| (v - mean) * (v - mean)).sum::<f64>();
         let sd = (ss / (n - 1.0)).sqrt();
         if !sd.is_finite() || sd <= 0.0 {
             return ModelResiduals::omitted(kind, model_label, ZERO_RESIDUAL_VARIANCE_REASON);
         }
-        values.extend(finite.into_iter().map(|v| (v - mean) / sd));
+        values.extend(transformed.into_iter().map(|v| (v - mean) / sd));
     }
     ModelResiduals { definition: ResidualDefinition::new(kind, model_label), values, omitted_reason: None }
 }
@@ -119,20 +126,31 @@ pub fn conditional_residuals(values: Vec<f64>, model_label: &str) -> ModelResidu
     ModelResiduals { definition: ResidualDefinition::new(ResidualKind::Conditional, model_label), values, omitted_reason: None }
 }
 
-/// Compute subject-centered conditional residuals `y_ij - y_bar_.j - y_bar_i. + y_bar_..` from complete blocks.
+/// Compute subject-centered conditional residuals `y_ij - y_bar_.j - y_bar_i. + y_bar_..` from complete finite blocks.
 #[must_use]
 pub fn rm_block_conditional_residuals(blocks: &[Vec<f64>], k_conds: usize, model_label: &str) -> ModelResiduals {
+    if blocks.is_empty() || k_conds == 0 {
+        return ModelResiduals::omitted(ResidualKind::Conditional, model_label, "Requires at least 3 residuals");
+    }
+    if blocks.iter().any(|b| b.len() != k_conds) {
+        return ModelResiduals::omitted(
+            ResidualKind::Conditional,
+            model_label,
+            "Ragged repeated-measures blocks prevent balanced conditional residuals",
+        );
+    }
+    if blocks.iter().flatten().any(|v| !v.is_finite()) {
+        return ModelResiduals::omitted(ResidualKind::Conditional, model_label, "Non-finite values prevent conditional residuals");
+    }
     let mut values = Vec::with_capacity(blocks.len().saturating_mul(k_conds));
-    if !blocks.is_empty() && k_conds > 0 {
-        let k = k_conds as f64;
-        let nb = blocks.len() as f64;
-        let col_means: Vec<f64> = (0..k_conds).map(|j| blocks.iter().map(|b| b.get(j).copied().unwrap_or(0.0)).sum::<f64>() / nb).collect();
-        let grand = col_means.iter().sum::<f64>() / k;
-        for b in blocks {
-            let row_mean = b.iter().take(k_conds).sum::<f64>() / k;
-            for (j, &v) in b.iter().take(k_conds).enumerate() {
-                values.push(v - col_means[j] - row_mean + grand);
-            }
+    let k = k_conds as f64;
+    let nb = blocks.len() as f64;
+    let col_means: Vec<f64> = (0..k_conds).map(|j| blocks.iter().map(|b| b[j]).sum::<f64>() / nb).collect();
+    let grand = col_means.iter().sum::<f64>() / k;
+    for b in blocks {
+        let row_mean = b.iter().sum::<f64>() / k;
+        for (j, &v) in b.iter().enumerate() {
+            values.push(v - col_means[j] - row_mean + grand);
         }
     }
     conditional_residuals(values, model_label)
@@ -230,10 +248,15 @@ mod tests {
         assert!(raw.values[..3].iter().sum::<f64>().abs() < 1e-12);
         assert!(raw.values[3..].iter().sum::<f64>().abs() < 1e-12);
 
-        let w = welch_group_standardized_residuals(&[&g1, &g2], "Welch t");
+        let w = welch_group_standardized_residuals(&[&g1, &g2], false, "Welch t");
         let v1: f64 = w.values[..3].iter().map(|x| x * x).sum::<f64>() / 2.0;
         let v2: f64 = w.values[3..].iter().map(|x| x * x).sum::<f64>() / 2.0;
         assert!((v1 - 1.0).abs() < 1e-12 && (v2 - 1.0).abs() < 1e-12);
+
+        let wl = welch_group_standardized_residuals(&[&g1, &g2], true, "Lognormal Welch t");
+        assert_eq!(wl.definition.kind, curvebook_doc::ResidualKind::LogGroupStandardized);
+        assert!((wl.values[..3].iter().map(|x| x * x).sum::<f64>() / 2.0 - 1.0).abs() < 1e-12);
+        assert!(welch_group_standardized_residuals(&[&[0.0, 1.0, 2.0], &g2], true, "Lognormal Welch t").omitted_reason.is_some());
 
         let pd = paired_difference_residuals(&[1.0, 3.0, 5.0], false, "Paired t");
         assert!(pd.values.iter().sum::<f64>().abs() < 1e-12);
@@ -247,5 +270,8 @@ mod tests {
             assert!((0..3).map(|r| rm.values[r * 3 + c]).sum::<f64>().abs() < 1e-12);
         }
         assert_eq!(build_residual_normality_checklist(&rm, 0.05).status, ChecklistStatus::Info);
+        assert!(rm_block_conditional_residuals(&[vec![1.0, 2.0], vec![3.0, 4.0, 5.0]], 3, "RM").omitted_reason.is_some());
+        assert!(rm_block_conditional_residuals(&[vec![1.0, f64::NAN, 3.0]], 3, "RM").omitted_reason.is_some());
+        assert!(rm_block_conditional_residuals(&[vec![1.0, f64::INFINITY, 3.0]], 3, "RM").omitted_reason.is_some());
     }
 }

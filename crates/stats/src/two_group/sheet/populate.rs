@@ -235,6 +235,7 @@ pub(super) fn append_unpaired_normality_checklist(
     vals_a: &[f64],
     vals_b: &[f64],
     is_lognormal: bool,
+    is_welch: bool,
     alpha: f64,
 ) {
     let prep =
@@ -243,11 +244,7 @@ pub(super) fn append_unpaired_normality_checklist(
     let b = prep(vals_b);
     let sw_a = shapiro_wilk(&a, alpha).ok();
     let sw_b = shapiro_wilk(&b, alpha).ok();
-    if sw_a.is_none() && sw_b.is_none() {
-        return;
-    }
-    let min_sw = [sw_a.as_ref(), sw_b.as_ref()].into_iter().flatten().min_by(|x, y| x.p_value.total_cmp(&y.p_value));
-    if let Some(worst) = min_sw {
+    if let Some(worst) = [sw_a.as_ref(), sw_b.as_ref()].into_iter().flatten().min_by(|x, y| x.p_value.total_cmp(&y.p_value)) {
         let violated = !worst.passed;
         let p_clause = curvebook_stats_core::common::format_checklist_p_clause("p", worst.p_value);
         checklist.push(checklist_item(
@@ -261,6 +258,15 @@ pub(super) fn append_unpaired_normality_checklist(
             },
         ));
     }
+    let mres = match (is_welch, is_lognormal) {
+        (true, true) => curvebook_stats_core::residuals::welch_group_standardized_residuals(&[vals_a, vals_b], true, "Lognormal Welch t-test"),
+        (true, false) => {
+            curvebook_stats_core::residuals::welch_group_standardized_residuals(&[vals_a, vals_b], false, "Welch unequal-variance t-test")
+        }
+        (false, true) => curvebook_stats_core::residuals::pooled_group_residuals(&[vals_a, vals_b], true, "Lognormal unpaired t-test"),
+        (false, false) => curvebook_stats_core::residuals::pooled_group_residuals(&[vals_a, vals_b], false, "Unpaired Student's t-test"),
+    };
+    checklist.push(curvebook_stats_core::residuals::build_residual_normality_checklist(&mres, alpha));
 }
 
 pub(super) fn append_paired_normality_checklist(checklist: &mut Vec<ChecklistItem>, vals_a: &[f64], vals_b: &[f64], is_ratio: bool, alpha: f64) {
@@ -286,6 +292,12 @@ pub(super) fn append_paired_normality_checklist(checklist: &mut Vec<ChecklistIte
             },
         ));
     }
+    let mres = curvebook_stats_core::residuals::paired_difference_residuals(
+        &diffs,
+        is_ratio,
+        if is_ratio { "Ratio paired t-test" } else { "Paired t-test" },
+    );
+    checklist.push(curvebook_stats_core::residuals::build_residual_normality_checklist(&mres, alpha));
 }
 
 pub(super) fn populate_paired_t_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>, out: &PairedTResult, include_es: bool, fmt: SheetFormatCtx) {
