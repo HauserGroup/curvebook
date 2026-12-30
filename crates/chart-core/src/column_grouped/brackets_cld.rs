@@ -1253,15 +1253,36 @@ fn build_bracket_label(
 
 fn emit_horizontal_bracket_geometry(primitives: &mut Vec<ScenePrimitive>, br: &ResolvedBracket, bar_x: f64) {
     let stroke = StrokePaint::solid(Rgba8::BLACK, br.stroke_width_pt);
-    let path = Path2D {
-        commands: vec![
-            PathCmd::MoveTo(PointPt::new(bar_x - 4.0, br.x_lo)),
-            PathCmd::LineTo(PointPt::new(bar_x, br.x_lo)),
-            PathCmd::LineTo(PointPt::new(bar_x, br.x_hi)),
-            PathCmd::LineTo(PointPt::new(bar_x - 4.0, br.x_hi)),
-        ],
+    let path = match br.style {
+        BracketStyle::FlatLine => Path2D::line(PointPt::new(bar_x, br.x_lo), PointPt::new(bar_x, br.x_hi)),
+        BracketStyle::HalfTick => horizontal_bracket_legs_path(br.x_lo, br.x_hi, bar_x, 2.5),
+        BracketStyle::Square => horizontal_bracket_legs_path(br.x_lo, br.x_hi, bar_x, 4.0),
+        BracketStyle::CurlyBrace => horizontal_curly_brace_path(br.x_lo, br.x_hi, bar_x, 4.0),
     };
     primitives.push(ScenePrimitive::Path { path, fill: None, stroke: Some(stroke), clip: None });
+}
+
+fn horizontal_bracket_legs_path(y0: f64, y1: f64, x: f64, tick_len: f64) -> Path2D {
+    Path2D {
+        commands: vec![
+            PathCmd::MoveTo(PointPt::new(x - tick_len, y0)),
+            PathCmd::LineTo(PointPt::new(x, y0)),
+            PathCmd::LineTo(PointPt::new(x, y1)),
+            PathCmd::LineTo(PointPt::new(x - tick_len, y1)),
+        ],
+    }
+}
+
+fn horizontal_curly_brace_path(y0: f64, y1: f64, x: f64, amp: f64) -> Path2D {
+    let mid = 0.5 * (y0 + y1);
+    let left = x - amp;
+    Path2D {
+        commands: vec![
+            PathCmd::MoveTo(PointPt::new(left, y0)),
+            PathCmd::CubicTo { c1: PointPt::new(x, y0), c2: PointPt::new(left, mid), to: PointPt::new(x + 1.5, mid) },
+            PathCmd::CubicTo { c1: PointPt::new(left, mid), c2: PointPt::new(x, y1), to: PointPt::new(left, y1) },
+        ],
+    }
 }
 
 fn bracket_leg_height(style: BracketStyle) -> f64 {

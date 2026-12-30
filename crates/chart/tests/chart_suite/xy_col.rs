@@ -3534,7 +3534,7 @@ fn nested_box_and_violin_keep_unit_level_without_mixing_technical_replicates() -
             summary_warn.message.contains("experimental-unit means")
                 && summary_warn.message.contains("OneUnit")
                 && summary_warn.message.contains("TwoUnits")
-                && summary_warn.message.contains("SuperPlot"),
+                && summary_warn.message.contains("individual-points"),
             "{label}: unexpected nested_summary_level message: {}",
             summary_warn.message
         );
@@ -3553,8 +3553,8 @@ fn nested_box_and_violin_keep_unit_level_without_mixing_technical_replicates() -
         assert!(all_points_finite(&scene2), "{label}: n=2 scene finite");
         assert_eq!(scene2.plotted_points.len(), 4, "{label}: 2 groups x 2 experimental units = 4 raw unit-mean points");
         assert!(
-            scene2.warnings.iter().any(|w| w.severity == Error && w.code == "nested_summary_level" && w.message.contains("SuperPlot")),
-            "{label}: expected SuperPlot hint in nested_summary_level warning, got {:?}",
+            scene2.warnings.iter().any(|w| w.severity == Error && w.code == "nested_summary_level" && w.message.contains("individual-points")),
+            "{label}: expected individual-points hint in nested_summary_level warning, got {:?}",
             scene2.warnings
         );
 

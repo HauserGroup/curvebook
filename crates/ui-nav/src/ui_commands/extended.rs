@@ -529,7 +529,7 @@ pub(super) const UI_COMMANDS_EXTENDED: &[UiCommandSpec] = &[
         label: "Save As\u{2026}",
         shortcut: "Cmd+Shift+S",
         params_doc: "{}",
-        summary: "Save a copy of the active project to a new path via the native save dialog.",
+        summary: "Save the active project to a new path via the native save dialog; subsequent saves write to the new file.",
         beginner: "Opens a system save dialog to write the active project to a chosen `.curvebook` file path.",
         rank: ActionRank::Secondary,
         headless: HeadlessReach::Partial(&["project.save"]),

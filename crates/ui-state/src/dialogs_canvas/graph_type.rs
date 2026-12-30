@@ -48,7 +48,7 @@ pub const GRAPH_TYPE_OPTIONS: &[GraphTypeOption] = &[
     ui_option(
         &engine_presets::XY_SCATTER_LINE,
         "XY Points + Connecting Lines",
-        "Point-to-point or spline curve connecting series points",
+        "Straight point-to-point lines connecting series points",
         ThumbnailGlyphKind::ScatterLine,
     ),
     ui_option(
@@ -65,7 +65,7 @@ pub const GRAPH_TYPE_OPTIONS: &[GraphTypeOption] = &[
     ),
     ui_option(
         &engine_presets::COL_BOX_WHISKER,
-        "Box and Whiskers (Tukey / Min-Max)",
+        "Box and Whiskers (Tukey)",
         "Median, IQR box, Tukey whiskers, and outlier points",
         ThumbnailGlyphKind::BoxWhisker,
     ),
@@ -79,7 +79,7 @@ pub const GRAPH_TYPE_OPTIONS: &[GraphTypeOption] = &[
     ui_option(
         &engine_presets::COL_ALIGNED_DOT,
         "Scatter Dot Plot + Crossbar",
-        "Beeswarm or aligned points with Mean/Median summary line",
+        "Beeswarm points with Mean/Median summary line",
         ThumbnailGlyphKind::AlignedDot,
     ),
     ui_option(

@@ -3097,7 +3097,7 @@ fn r10_28_wf19_contingency_attributable_risk_and_r6_ci_selectors() -> TestRes {
         ("edit.contingency.ci.baptista_pike", "OR CI: Baptista-Pike"),
         ("edit.contingency.ci.koopman", "RR CI: Koopman"),
         ("edit.contingency.ci.newcombe_wilson", "ARR CI: Newcombe-Wilson"),
-        ("edit.contingency.ci.wilson_brown", "Diag CI: Wilson-Brown"),
+        ("edit.contingency.ci.wilson_brown", "Diag CI: Wilson score"),
     ] {
         assert_eq!(widget_label(&driver, wid)?, expected_label);
     }
