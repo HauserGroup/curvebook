@@ -13,6 +13,12 @@ States: `open` (no guard yet), `guarded` (guard on `main`), `partial` (guard on 
 | [honest-methods](#honest-methods) | `guarded` | The methods text describes the calculation that ran |
 | [visible-target](#visible-target) | `guarded` | A command acts only on the table and cells the user can see are selected |
 | [degenerate-data](#degenerate-data) | `guarded` | Data without information never gives a confident answer |
+| [fresh-recalc](#fresh-recalc) | `open` | Every live dependent result, graph, hook, and link matches a fresh recalculation from scratch, while frozen results stay untouched and visibly marked stale |
+| [undo-and-rollback](#undo-and-rollback) | `open` | Undoing any edit or rolling back a failed operation restores the exact prior document, formatting, selection, and dirty state, and frozen sheets refuse mutating edits |
+| [honest-figures](#honest-figures) | `open` | Every plotted mark, axis tick, break, legend entry, and omission warning in a figure faithfully reflects the data and axis limits, without overlapping or unreadable labels |
+| [export-fidelity](#export-fidelity) | `open` | Every exported file preserves the source's values, styling, text, and physical size — or warns what it dropped — and every interchange export reopens intact |
+| [save-and-reopen](#save-and-reopen) | `open` | Anything CurveBook saves reopens with the same data, links, and figures, older versions migrate without changing meaning, and saves never misreport disk state or resurrect discarded edits |
+| [locale-fidelity](#locale-fidelity) | `open` | Under every locale and script, entering, pasting, replacing, converting, and reading numbers or Unicode/RTL text preserves exact values and characters without 1,000× corruption or split graphemes |
 
 ## table-edits
 
@@ -97,3 +103,73 @@ Constant responses, empty groups, one distant X value and extreme scales give a 
 | `CB-2031` fit stops early · `CB-2109` impossible error bars · `CB-2112` *R*² of 1 for a constant response | `c77d6cf1f` |
 
 **Guard:** `crates/engine/tests/core_suite/degenerate_data_guard/` (15 tests across 6 submodules, 0 strict expected failures, cross-referenced from `metamorphic_coherence.rs`; [run of 2026-12-29](runs/2026-12-29-degenerate-data.md)). Sweeps constant responses (exact and 1-ULP rounding), empty/singleton/all-excluded/zero-margin/rank-deficient inputs, one distant X value, extreme scales (`5e-324` through `1e308`), huge offsets (`1e12`–`1e17`), transform error propagation (GUM §5.1.2 `FirstOrderDeltaMethod`, `ReplicateEndpoints`, and `#55` partial-OOD `UpperLowerLimits`), chart SVG error bars, and methods reports through public `Session::execute` JSON commands. All 61 verified findings (including separated logistic GLM F15, paired multiple-row t-tests F5b, overdetermined noiseless nonlinear CIs, `SummaryPointError::SpreadOverflow`, and zero-variance Bartlett / Variance F-test sheets) are resolved and guarded.
+
+## fresh-recalc
+
+After any edit to data, exclusions, info constants, hooks, transforms, specs, or linked external files, every live dependent result, graph, hook, and recalculation failure report matches a fresh recalculation from scratch. Frozen results stay untouched and readable with a stale indicator, clones never inherit frozen state, and refreshing an unchanged external link is a no-op.
+
+| Known bugs | Prove on |
+|---|---|
+| `CB-1388` Monte Carlo reuses frozen snapshot · `CB-1390` clones inherit frozen flag · `CB-1391` archetype conversion wipes frozen snapshot · `CB-1392` `FrozenStale` blanks charts and hooks · `CB-1396` freezing a failed result hides the failure | `75b88be19` |
+| `CB-1429` `.xlsx` link refresh shifts X/time into Y · `CB-1430` `headerRowCount="0"` refresh drops row 1 · `CB-1431` `row_match` refresh empties table · `CB-1436` `{{file:...}}` hooks unresolved · `CB-1440` one unreadable link aborts whole recalc | `a24226ba8` |
+| `CB-1533` `header_rows: 0` refresh turns header into data · `CB-1535` locked linked file aborts sibling links · `CB-1556` deleting an analysis retargets Monte Carlo scalar · `CB-1673` row filter mutates derived formula column · `CB-1685` changing `selected_data_sets` keeps old variable · `CB-1739` stale *P*-value brackets stay without warning · `CB-1850` rename/info-constant edit omits failed dependents from reply | `2b4a344b1` |
+
+**Extend:** `crates/engine/tests/core_suite/dag_reactivity.rs` and `xlsx_link_refresh.rs`. Generate multi-hop DAGs (tables, transforms, filters, all analyses, Monte Carlo, graphs, info/file hooks, live links, frozen sheets) and compare incremental recalculation — including `A -> B -> A` edits that exercise early-cutoff fingerprint caches — against a fresh from-scratch recompute.
+
+## undo-and-rollback
+
+For every mutating command, undoing restores the exact prior document (including embedded image assets and downstream graph point formatting), selection, and dirty state, and redo replays the exact change. Failed operations and atomic batches leave the document untouched, read-only commands never mutate state, and frozen data or result sheets refuse mutating edits.
+
+| Known bugs | Prove on |
+|---|---|
+| `CB-1460` deleting a nudged layout panel restores it · `CB-1461` deleting a nudged annotation shifts the next one · `CB-1464` Undo after nudge undoes prior edit · `CB-1467` held-key nudge splits undo steps · `CB-1475` mutating commands misclassified read-only | `a24226ba8` |
+| `CB-1512` keyboard Undo/Redo ignores pending nudge · `CB-1645` `SingleCellDelta` undo loses graph point formatting · `CB-1663` lost live batch misreports `rolled_back: true` · `CB-1826` Undo leaves stale selection · `CB-1839` / `CB-1882` failed Cut clears cells or splits undo · `CB-1846` Z-order Undo jumps selection | `2b4a344b1` |
+
+**Extend:** `crates/engine/tests/core_suite/command_sweep_props.rs` (registry-wide `do -> undo -> redo`, read-only classification, atomic rollback, and frozen-sheet refusal sweeps), `session_invariant_fuzzer.rs`, and `crates/ui-egui/tests/ui_shell_suite/buffered_studio_edits.rs`.
+
+## honest-figures
+
+Across all graph families, scales, manual limits, axis breaks, and multi-panel layouts, every plotted mark, bar baseline, whisker, curve, tick label, legend entry, and panel label faithfully reflects the underlying data and axis limits, keeps readable contrast and non-overlapping text, and emits a warning whenever data or rows are omitted.
+
+| Known bugs | Prove on |
+|---|---|
+| `CB-1539` layouts drop inlay overlap bounds · `CB-1540` off-axis bars drawn as fake sliver · `CB-1541` lines bridge across off-axis groups · `CB-1710` duplicate rounded axis tick labels · `CB-1711` embedded tables silently drop rows · `CB-1712` histograms clamp overflow values flat at axis top · `CB-1716` cumulative histogram shifted half a bin · `CB-1717` legends merge distinct markers · `CB-1733` survival curves stop early at axis break · `CB-1734` bars start from wrong baseline · `CB-1743` error bars stop at break · `CB-1744` box whiskers drawn inside box · `CB-1746` shaded ranges vanish off-axis · `CB-1851` bubble plots drop log-unplottable points silently | `2b4a344b1` |
+| `CB-2009` tall shared legend drops entries silently · `CB-2019` shared legend merges before expanding `{{info:...}}` · `CB-2020` layout panel letters ignore grid order · `CB-2022` monochrome column legend draws absent dashes | `ce0a6c415` |
+
+**Extend:** `crates/chart/tests/chart_suite/scene_fidelity.rs` and `axes_scales_geometry.rs`. Sweep all 24 graph families (8 `GraphKind` + 16 `DiagnosticPlotKind`) across linear, log, symlog, broken, negative, and custom-background axes; check vector geometry, text-collision, contrast, omission warnings, and shift/shuffle invariances. Keep roadmap feature additions (`VPD1`, `VPD3`, `VPD6`, `VPD8`) out of bug-class runs.
+
+## export-fidelity
+
+Every figure, layout, table, or result exported to SVG, PDF, PNG, TIFF, EMF, `.docx`, `.pptx`, CSV, `.pzfx`, or `.prism` preserves the source's values, styling, text, footnotes, physical dimensions/DPI, and backend parity — or emits a warning naming what could not be represented — and every interchange export reopens intact.
+
+| Known bugs | Prove on |
+|---|---|
+| `CB-1470` `--strict` rejects healthy figures on info notices · `CB-1471` SVG embedded fonts drop kerning/OpenType tables · `CB-1473` CLI `convert --strict` ignores `.pzfx`/`.prism` | `a24226ba8` |
+| `CB-1688` `.docx` export drops result footnotes · `CB-1694` CSV/TSV/JSON export omits stale-result warning · `CB-1757` exported large `.pzfx` fails to reopen · `CB-1758` `.pzfx` notice omits dropped styling/constants · `CB-1761` `.prism` writes wrong X replicates/errors · `CB-1762` `.prism` rewrites elapsed units as hours · `CB-1770` excluded text reactivates across CSV round-trip · `CB-1771` `.docx` export rounds results to 4 sig figs · `CB-1779` `width_px` raster embeds wrong DPI · `CB-1780` inline `<font>` ignored in PDF/PNG silently · `CB-1781` EMF draws transparent strokes solid silently · `CB-1783` miter limit differs across SVG/PNG vs PDF/EMF | `2b4a344b1` |
+| `CB-2023` SVG groups numbered per cell · `CB-2024` raster hairlines blurred · `CB-2026` hairlines vanish at low DPI · `CB-2027` exported SVG element IDs collide | `ce0a6c415` |
+
+**Extend:** `crates/engine/tests/core_suite/export_parity_tests.rs`, `figure_and_data_export.rs`, and `crates/format/tests/format_suite/interop_and_export.rs`. Sweep all 24 graph families, multi-panel layouts, and rich result/data tables across every export backend, validating emitted bytes, metadata, warnings, `--strict`, and interchange reopen round-trips.
+
+## save-and-reopen
+
+Anything CurveBook writes to `.curvebook`, `.curvebook.d`, or `.cbtemplate` reopens with identical data, links, analyses, and figures. Older schema versions migrate without altering behaviour, Save As preserves portable link resolution, post-commit disk errors never misreport retryability or dirty state, and edits discarded via "Don't Save" never reappear.
+
+| Known bugs | Prove on |
+|---|---|
+| `CB-1408` v13→v14 migration turns default gutter sentinel into explicit override | `b35155057` |
+| `CB-1441` Save As to distant folder keeps shadowing relative link · `CB-1444` v0.3.0 projects with progressive/CMYK JPEG fail to open | `a24226ba8` |
+| `CB-1553` v0.2.0 projects with legacy axis/colour values refuse to open · `CB-1591` / `CB-1593` saved linked CSV (>10k cells) or large manifest (>4 MiB) fails to reopen · `CB-1592` large v0.3.0 checkpoint fails upgrade · `CB-1661` / `CB-1970` post-rename sync/recovery failure misreported as failed/retryable save · `CB-1662` relative save path wipes portable links · `CB-1964` discarded "Don't Save" edits reappear | `2b4a344b1` |
+| `CB-2007` v13 migration silently enables raster layers on dense scatter plots | `ce0a6c415` |
+
+**Extend:** `crates/format/tests/format_suite/release_compat.rs`, `crates/engine/tests/core_suite/compat_project_upgrade.rs`, and `recovery_wal_regression.rs`.
+
+## locale-fidelity
+
+Under both dot-decimal and comma-decimal locales and across non-ASCII/RTL/combining-mark scripts, entering, pasting, replacing, converting, formatting, cursor-editing, and hovering numbers or text preserves exact values and grapheme clusters without 1,000× corruption or silent numeric-to-text drift.
+
+| Known bugs | Prove on |
+|---|---|
+| `CB-1538` pasting dot-decimal block under comma locale shifts 1,000× · `CB-1564` Replace All corrupts decimal-comma numbers · `CB-1568` Plate Map text box round-trip corrupts comma decimals · `CB-1704` thousands commas read 1,000× too small · `CB-1792` word movement stalls on combining marks · `CB-1793` RTL measurement diverges from drawing · `CB-1800` Backspace splits flag/skin-tone emoji | `2b4a344b1` |
+| `CB-1424` `table.setVariableRole` shifts `1.500` to `1.5` and drops `2,5` · `CB-1425` grid edit over text cell leaves typed numbers as text | `ce0a6c415` |
+
+**Extend:** `crates/engine/tests/core_suite/data_ingestion_locale_matrix.rs`, `crates/text/tests/text_suite/rich_text_edit.rs`, and `crates/ui-egui/tests/ui_shell_suite/i18n_theme.rs`.
