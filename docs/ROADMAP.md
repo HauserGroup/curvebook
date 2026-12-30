@@ -22,7 +22,8 @@ Active tracks grouped by horizon.
 
 | Track | Open items | Depends on | Horizon |
 |---|---|---|---|
-| **1.0 stability & RC soak** | [`R14.9`](#r149-10-stability-freeze-desktop-triage-and-release-candidate-soak-10-gate) | Everyday desktop triage (`R34.6`–`R34.8`) | **1.0 gate** |
+| **Scientific figures and comparisons** | [R38.1–R38.34](#scientific-figures-and-comparisons-r38) | Start with R38.1 and R38.2 | Foundations through R38.17 before 1.0, extensions in 1.x |
+| **1.0 stability & RC soak** | [`R14.9`](#r149-10-stability-freeze-desktop-triage-and-release-candidate-soak-10-gate) | Everyday desktop triage (`R34.6`–`R34.8`) and R38.17 | **1.0 gate** |
 | **1.0 cross-OS desktop QA** | [`R10.24`](#r1024-cross-os-release-candidate-desktop-qa-10-gate) (absorbs `R10.13`) | `1.0.0-rc.1` signed installers on macOS, Windows 11, Linux | **1.0 gate** |
 | **Legal & copyright (administrative)** | [`R12.20`](#r1220-website-privacy-contact-and-institutional-copyright-confirmation) (website privacy contact done; institutional/copyright confirmation separate) | Written institutional / copyright confirmation | Ongoing (administrative track) |
 | **Spec-vs-code gap closure** | [`R34.6`](#r346-wire-headless-transform-simulation-and-welcome-hub-controls-into-the-desktop-gui)–[`R34.8`](#r348-complete-data-table-structure-info-sheet-creation-and-live-link-ux), [`R34.15`](#r3415-linear-replicatefitmode-contingency-ratios-and-safe-archive-live-recompute) (partial) | Independent (`R34.1`–`R34.5`, `R34.9`–`R34.14`, `R34.16` done) | Triage everyday items before `1.0` |
@@ -41,10 +42,11 @@ Active tracks grouped by horizon.
 ## 1.0 release gate
 
 ### R14.9 1.0 stability freeze, desktop triage, and release-candidate soak (1.0 gate)
-Owner: maintainers · Status: todo · Was: 1.0 readiness review 2026-12-28 · Depends on: none · Gate: **1.0**
+Owner: maintainers · Status: todo · Was: 1.0 readiness review 2026-12-28 · Depends on: R38.17 · Gate: **1.0**
 
 **Pre-1.0 vs. `1.x` compatibility policy:** Breaking `.curvebook` schema bumps (forward-migrated by newer versions, refused by older versions) and analysis/visual default refinements remain **likely throughout `0.x`** as remaining desktop features land. Starting at `v1.0.0-rc.1` / `v1.0.0`, CurveBook commits to a **stable `1.x` contract**: every `1.x` release opens all earlier `.curvebook` files, avoids gratuitous schema bumps so collaborators on different `1.x` patch/minor versions can share files cleanly, and never silently changes saved analysis defaults.
 
+- [ ] **Scientific figures.** Confirm the [R38 foundations](#scientific-figures-and-comparisons-r38) through R38.17, including the R38.2 storage decision before rc.1. Broader comparison previews and advanced exports can follow in 1.x.
 - [ ] **Triage everyday desktop gaps:** Close or explicitly defer to `1.x` the remaining everyday desktop-GUI gaps in `R34.6`–`R34.8` (especially basic table edits such as `Delete Rows/Columns`, `Reverse Row Order`, `Create/Fill Series`, `Insert › New Info…`, and core fit/stats parameter pickers; `R10.65` GUI polish inbox is done). Document `R30.9` (macOS Finder double-click) as a known `1.0` limitation unless upstream `winit`/`eframe` lands a safe hook first.
 - [ ] **Freeze schema and analysis defaults (`v1.0.0-rc.1`):** Cut `v1.0.0-rc.1` with no further breaking `.curvebook` schema bumps or statistical/visual default flips during the RC window, and publish the `1.x` stability commitment in the release notes and user manual.
 - [ ] **Real-world RC soak:** Run `v1.0.0-rc.1` (and any bugfix-only `rc.N` spins) with real lab workflows and external user feedback for at least two weeks with zero open P0/P1 data-loss, crash, or numerical-correctness regressions before tagging `v1.0.0`.
@@ -151,6 +153,220 @@ Adopt `expect-test` (`UPDATE_EXPECT=1`) for inline reviewable snapshots of DSL A
 
 ---
 
+## Scientific figures and comparisons (R38)
+
+**R38.0 · Planning.** The [product scope](visualisation-philosophy-scope.md) sets the defaults. The [scientific figure contract](implementation/scientific-figure-contract.md) supplies fixtures and source ownership. This planning entry covers the track definition only. Claim implementation items below individually once their dependencies land.
+
+Start with R38.1 and R38.2 in parallel. Prove 10/8/5 before generalising. R38.1–R38.17 are the pre-1.0 foundation. Settle R38.2 before rc.1. R38.18–R38.34 may ship through 1.x and can start earlier when unblocked. Phase numbers in the scope describe the product work, not additional dependencies.
+
+For every item, preserve saved figures, use engine commands for mutations and verify the corresponding [everyday tasks](visualisation-philosophy-scope.md#protect-five-everyday-tasks). Cover every affected entry point, follow D1 for numerical changes and use five-stage workflow tests plus accessibility inspection for changed desktop paths. Record each consequential default, its evidence limits and an alternative. Keep tests and human inspection results distinct.
+
+### R38.1 Baseline everyday graphing and figure evidence
+Owner: open · Status: todo · Depends on: none · Gate: 1.0 · Touchpoints: chart, ui-egui, engine
+
+- [ ] Record existing routes, interruptions and export gaps for the five everyday tasks and four workflows. Probe VPD2 and VPD7 before assigning a failure.
+- [ ] Capture the three-column, equal-means and 10/8/5 inputs with exact expected answers. Record untested paths separately. Preserve prior LegacyV1 and UnifiedV1 graph and layout baselines.
+
+### R38.2 Decide storage before the release candidate
+Owner: open · Status: todo · Depends on: none · Gate: 1.0 · Touchpoints: doc, format, engine
+
+- [ ] Document the minimum persistent facts for study roles, quantity references, caption edits, stable source links and saved appearance. Compare sparse and cell-level bounds, visit schedules and imputation provenance.
+- [ ] Exercise old-reader refusal, migration, memory cost, sorting, copying and reopening on representative inputs. Record what can safely wait for 1.x and any required pre-RC migration in the file format guide.
+
+### R38.3 Reconcile recorded and analysed membership
+Owner: open · Status: todo · Depends on: R38.1 · Gate: 1.0 · Touchpoints: doc, stats, fit, chart
+
+- [ ] Resolve the counting unit, input selection and linked result separately for each fit. Reuse ObservationAccounting and preserve omission precedence. Report unavailable identities honestly.
+- [ ] Test two different fits on one selection, incomplete pairs, summary-only input and stale results. Never subtract unlike populations or units.
+
+### R38.4 Account for displayed measurements once
+Owner: open · Status: todo · Depends on: R38.3 · Gate: 1.0 · Touchpoints: chart-core, chart
+
+- [ ] Expose mapping reasons per series and layer alongside the scene. Deduplicate repeated passes and overlapping reasons without parsing warnings.
+- [ ] Run the contract fixture through five, seven, eight and ten visible points. Verify that zero contributes once, fitted membership stays fixed and frame clipping differs from a scale break.
+
+### R38.5 Generate factual captions and methods context
+Owner: open · Status: todo · Depends on: R38.4 · Gate: 1.0 · Touchpoints: chart, methods-report, engine, i18n
+
+- [ ] Resolve scoped clauses and figure-specific display facts from the same revision. Keep analysis-only reports scene independent. Include independent n per group where known, selection rules, adjustments and normalisation provenance.
+- [ ] Reconcile 10/8/5 and both reasons across caption and methods. Check unknown units, unequal groups, stale results, display-only normalisation and localised wording.
+
+### R38.6 Describe figures and expose exact values
+Owner: open · Status: todo · Depends on: R38.5 · Gate: 1.0 · Touchpoints: chart, engine, ui-egui, cli, mcp
+
+- [ ] Expose the overview, signed comparisons, units, omissions and exact-value table to headless and desktop readers. Explain an empty view and retain access to source observations.
+- [ ] Verify VPD7 on linear and log displays and after restyling. Recover 60%, 35% and +25 percentage points at 4 nM without a fitted model. Inspect the accessibility tree and record a screen-reader check.
+
+### R38.7 Persist reusable study and quantity declarations
+Owner: open · Status: todo · Depends on: R38.2 · Gate: 1.0 · Touchpoints: doc, engine, format
+
+- [ ] Bind allocation, block, parent, independent replication, quantity, reference and normalisation to stable sources. Copy compatible defaults into new analyses only.
+- [ ] Round-trip unnamed groups, nested cultures and day blocks. Rename and reorder sources, undo a change and flag conflicts without rewriting an existing analysis.
+
+### R38.8 Edit study facts without interrupting graphing
+Owner: open · Status: todo · Depends on: R38.7 · Gate: 1.0 · Touchpoints: ui-egui, ui-nav, engine
+
+- [ ] Expose optional design fields and review differences in context. Treat inferred nouns as suggestions requiring acceptance. Preserve the ordinary graph path.
+- [ ] Verify neutral and suggestive headings, positional pairing and no implicit independence. Paste three columns and graph without a setup prompt or extra action.
+
+### R38.9 Preserve author edits in live captions
+Owner: open · Status: todo · Depends on: R38.2, R38.5 · Gate: 1.0 · Touchpoints: doc, engine, ui-egui
+
+- [ ] Keep linked clauses, author prose, overridden typed values and review state distinct. Support reset and undo. List typed-over facts in preflight.
+- [ ] Change one group only, review six to five complete days, remove a unit label, switch locale and reopen. Check that lost links never relabel another group.
+
+### R38.10 Correct quantity baselines and ranges
+Owner: open · Status: todo · Depends on: R38.7 · Gate: 1.0 · Touchpoints: chart-core, doc, ui-egui
+
+- [ ] Anchor linear amounts and filled areas at zero and declared ratios at one. Preserve range endpoints. Offer dots for log amounts and a dismissible warning for hidden baselines.
+- [ ] Check a manual 10–60 frame, mixed layers and a log axis without ratio semantics. Preserve saved geometry and the chosen limits (VPD4).
+
+### R38.11 Distinguish fitted support and extrapolation
+Owner: open · Status: todo · Depends on: R38.3 · Gate: 1.0 · Touchpoints: fit, doc, chart-core
+
+- [ ] Default to the predictor range actually fitted. Mark requested extensions, out-of-range midpoints and band type. Keep poorly supported plateaus at normal opacity.
+- [ ] Check example d at 8 and 12 hours, refit after excluding the final point, test a dashed series and a separate extrapolated EC50 (VPD5).
+
+### R38.12 Identify uncertainty by series
+Owner: open · Status: todo · Depends on: R38.5 · Gate: 1.0 · Touchpoints: chart-core, methods-report, engine
+
+- [ ] Take FD24 and FD25 from R24.1. Name each series’ interval, dispersion or whisker rule in the figure and report. Warn quietly at export for unlabelled saved figures.
+- [ ] Mix SD, confidence intervals and whiskers. Test small groups, explicit overrides and legacy preflight without changing saved scenes.
+
+### R38.13 Disclose selected comparison families
+Owner: open · Status: todo · Depends on: R38.5 · Gate: 1.0 · Touchpoints: chart-core, engine, methods-report
+
+- [ ] Take SPD19 and VPD9 from R24.1. Keep all results, never preselect a subset and show the count on new subset figures. Give the selection rule in the caption and retain numeric P values and adjustments.
+- [ ] Test manual and filtered 3 of 10, empty subsets and unavailable family size. Preserve saved scenes with a dismissible notice. Verify paired export under R38.14 before closing the deviation.
+
+### R38.14 Keep preview and publication in agreement
+Owner: open · Status: todo · Depends on: R38.6, R38.9, R38.12, R38.13 · Gate: 1.0 · Touchpoints: chart, engine, format-xlsx, ui-egui
+
+- [ ] Keep standalone labels by default. Allow an explicit visible DOCX caption composition to carry duplicates only. Render the preview scene unchanged and restore labels if the caption loses a required fact.
+- [ ] Check PNG, detached text and DOCX at 89 mm, including a mixed-interval figure and the subset rule. Verify accessible caption and table recovery without opening the project.
+
+### R38.15 Resolve blocked contrasts from a linked result
+Owner: open · Status: todo · Depends on: R38.3, R38.7 · Gate: 1.0 · Touchpoints: doc, stats-anova, chart
+
+- [ ] Bind the two within-day estimates and their own intervals to the selected result. Identify coverage and missing intervals. Never mix methods or infer an effect from table layout.
+- [ ] Verify +2.5 and +4.5, identifier-preserving shuffle, changed daily differences on a day swap and a +1 Drug 1 shift. Compare five complete blocks with 17 available dishes after one exclusion.
+
+### R38.16 Open estimation first from an eligible result
+Owner: open · Status: todo · Depends on: R38.6, R38.8, R38.15 · Gate: 1.0 · Touchpoints: engine, ui-nav, ui-egui
+
+- [ ] Deliver the first complete result-to-graph workflow with the blocked example. On explicit Graph Result open the linked observations and contrasts by default. Keep conventional choices directly accessible. Running the analysis creates no graph.
+- [ ] Exercise table, analysis, result graph, exclusion, refreshed caption and exact values, undo and reopen. Confirm both paths preserve source and result identities.
+
+### R38.17 Verify the publication and everyday defaults
+Owner: open · Status: todo · Depends on: R38.10, R38.11, R38.14, R38.16 · Gate: 1.0 · Touchpoints: chart, ui-egui, engine
+
+- [ ] Review the five everyday tasks at final size. Correct default layout defects on the ordinary fixture. Require no manual formatting, retyped interval or added graphing step.
+- [ ] Check the 89 mm print, mixed group sizes, greyscale, long labels and empty output. Test removal of each new cue and compare saved graphs and layouts under fixed conditions. Record the pre-RC evidence for R14.9.
+
+### R38.18 Offer quiet contextual guidance
+Owner: open · Status: todo · Depends on: R38.17 · Gate: 1.x · Touchpoints: ui-egui, i18n
+
+- [ ] Give one relevant inspector suggestion with a reason, alternative and dismissal. Keep required qualifications and actionable data warnings separate.
+- [ ] Try dense summary bars and long category labels. Dismiss, redraw and revisit unchanged data. Verify no modal, automatic restyle or extra prompt on ordinary graph creation.
+
+### R38.19 Preview matched differences from a selection
+Owner: open · Status: todo · Depends on: R38.6, R38.7 · Gate: 1.x · Touchpoints: chart, engine, ui-egui
+
+- [ ] Offer Show difference in one action for eligible series, with shared X, a zero line, reversible order and source lookup. Keep only by explicit undoable action.
+- [ ] Verify example c, flat +5, repeated and missing doses, incompatible references and keyboard return to the same selection. Cancelling leaves the project and history unchanged.
+
+### R38.20 Show nested measurements and independent units
+Owner: open · Status: todo · Depends on: R38.8, R38.14 · Gate: 1.x · Touchpoints: chart-core, ui-egui
+
+- [ ] Prioritise three culture summaries over 300 linked cells. Preserve the descriptive small-group rule. Use a reproducible density fallback only with disclosure and individual lookup.
+- [ ] Verify every assignment, ties, dense clusters and loss of the unit name versus loss of independent replication. Confirm the printed and accessible counts (VPD1, VPD8).
+
+### R38.21 Extend estimation to eligible comparisons
+Owner: open · Status: todo · Depends on: R38.16 · Gate: 1.x · Touchpoints: chart, engine, ui-egui
+
+- [ ] Cover two-group, paired and shared-control results, larger contrast families and unavailable intervals. Keep unmatched observations and coverage visible.
+- [ ] Check a paired signed-rank example with separate median change and Hodges–Lehmann estimate, its symmetry assumption and correct interval. Check a simultaneous shared-control result and no mismatched sampling curve.
+
+### R38.22 Preview meaningful ratios
+Owner: open · Status: todo · Depends on: R38.19 · Gate: 1.x · Touchpoints: chart, engine, ui-egui
+
+- [ ] Offer a ratio only with compatible quantities and an explicit denominator. Use the original values and label equality at one.
+- [ ] Check 60/35 and its reciprocal, valid zero numerators, undefined denominators and log display. Never substitute relative potency.
+
+### R38.23 Inspect fit diagnostics and comparison sources
+Owner: open · Status: todo · Depends on: R38.16, R38.19 · Gate: 1.x · Touchpoints: engine, chart, ui-egui
+
+- [ ] Link residuals and contrasts back to observations and offer current model comparisons with reference and uncertainty. Offer analysis setup separately when a result is absent.
+- [ ] Return to the same observation, test excluded inputs and aggregate-only records, and show that navigating between views fits no model.
+
+### R38.24 Compose aligned comparison panels
+Owner: open · Status: todo · Depends on: R38.14, R38.19 · Gate: 1.x · Touchpoints: chart, doc, ui-egui
+
+- [ ] Coordinate factor order, shared scales, units and stable series identity. Compose captions in final panel order with explicit letters respected.
+- [ ] Reverse ranks, omit a group and rearrange panels. Identify intentional scale differences. Check reduced layouts, source independence and retained author edits.
+
+### R38.25 Export accessible vector figures
+Owner: open · Status: todo · Depends on: R38.14, R38.24 · Gate: 1.x · Touchpoints: chart, svg, engine
+
+- [ ] Provide a meaningful title, description and exact-value route for standalone and layout SVG exports using resolved facts.
+- [ ] Recover the dose gap and 10/8/5 from exported material alone. Record the reader and application, including unsupported navigation.
+
+### R38.26 Verify accessible PDF output
+Owner: open · Status: todo · Depends on: R38.14 · Gate: 1.x · Touchpoints: pdf, engine
+
+- [ ] Carry meaningful descriptions, reading order and an exact-value route through PDF. Document any necessary accessible companion and limitations.
+- [ ] Read a multi-panel comparison and its qualifications outside the project. Verify content through assistive technology independently of metadata checks.
+
+### R38.27 Extend captioned sharing and slides
+Owner: open · Status: todo · Depends on: R38.14, R38.24 · Gate: 1.x · Touchpoints: format-xlsx, engine, ui-egui
+
+- [ ] Support visible slide captions, clipboard and sidecar sharing. Keep speaker notes and detachable content standalone-safe.
+- [ ] Verify spoken descriptions, attachment loss and explicit composition changes. Compare desktop and headless output for identical choices.
+
+### R38.28 Preserve reported bounds through entry and import
+Owner: open · Status: todo · Depends on: R38.2, R38.7 · Gate: 1.x · Touchpoints: doc, engine, format-core, format-xlsx
+
+- [ ] Implement the approved storage path for typed upper and lower bounds. Preserve exclusion independently. Report unsupported format losses before writing.
+- [ ] Round-trip two different limits, zero, an excluded bound and literal text through native files and supported spreadsheet and delimited paths. Verify migration and refusal.
+
+### R38.29 Represent scheduled visits and imputation
+Owner: open · Status: todo · Depends on: R38.2, R38.7 · Gate: 1.x · Touchpoints: doc, engine, transform
+
+- [ ] Keep expected visits independent of cells and imputed provenance linked to the generating result.
+- [ ] Distinguish a missed visit, unscheduled gap, blank and imputed value after sorting, copying, undo and reopening.
+
+### R38.30 Disclose measurement status across outputs
+Owner: open · Status: todo · Depends on: R38.28, R38.29, R38.14 · Gate: 1.x · Touchpoints: chart-core, stats, fit, methods-report
+
+- [ ] Show directional bounds, breaks at missed visits and distinct imputed series. Refuse silent substitution at analytical boundaries. Keep survival censoring distinct from events.
+- [ ] Follow the same mixed-status fixture through calculation, drawing, accessible values and methods. Confirm no measured zero is invented (VPD3). Leave specialist estimators with SPA27.
+
+### R38.31 Navigate figures without sight
+Owner: open · Status: todo · Depends on: R38.6, R38.24 · Gate: 1.x · Touchpoints: ui-egui, tools
+
+- [ ] Traverse overview, panel, series, group and observation, jump to source and restore focus through AccessKit.
+- [ ] Find the largest dose gap by keyboard, inspect both responses and return. Exercise deleted observations, empty views and focus recovery after updates.
+
+### R38.32 Respect density bounds and histogram units
+Owner: open · Status: todo · Depends on: R38.7 · Gate: 1.x · Touchpoints: chart-core, ui-egui
+
+- [ ] Keep smoothed distributions within declared support and report resolved histogram bin width in data units.
+- [ ] Check boundary mass, ties, unbounded samples and a resized histogram. Never infer support from extrema. Apply D1 to any new numerical method.
+
+### R38.33 Check identity geometry and series readability
+Owner: open · Status: todo · Depends on: R38.17 · Gate: 1.x · Touchpoints: chart-core, chart, palette
+
+- [ ] Preserve equal distance per unit for identity plots. Review 5 pt symbols, direct labels, legend order and shape cycling for overlapping series.
+- [ ] Test unequal spans, crossing curves, missing cells, diverging arms and key reversal at final size under greyscale and colour-vision simulations. Keep sequential direction and FD22 unchanged.
+
+### R38.34 Verify all four workflows across outputs
+Owner: open · Status: todo · Depends on: R38.18, R38.20, R38.21, R38.22, R38.23, R38.25, R38.26, R38.27, R38.30, R38.31, R38.32, R38.33 · Gate: 1.x · Touchpoints: engine, chart, ui-egui
+
+- [ ] Run the scope review across desktop, headless, print and accessible paths. Record format-specific evidence, removal tests and remaining gaps in the issue log.
+- [ ] Reopen saved work, compare source links and undo edits. Report actual reader and application versions. Close only demonstrated deviations and retain unverified cases.
+
+---
+
 ## Post-Beta & deferred backlog
 
 ### R17.8 Import OpenReadout plate reads with well provenance
@@ -244,8 +460,8 @@ Owner: open · Status: deferred · Was: reference-coverage audit 2026-11-26 (Clu
 - [ ] Extend `GraphSpec` and `Format Graph`: independent plot-area fill & axis color, custom user-defined named Color Schemes, bar/box/violin/shape fill patterns & hatching, per-dataset heterogeneous Grouped bar arrangements, custom bar baseline $\ne 0$, granular bar spacing %, bar/point value annotations, connecting-line `"gap at symbols"`, XY per-dataset row skipping, subset bulk editing (`Select Datasets…`), reset individual point formatting, independent canvas axis-length drag vs. proportional `Resize Graph`, and multi-table compound graph UI (`SeriesSpec::source_sheet_id`). *(Cross-file/recent-donor `ApplyStyleFrom`, `ScatterAndLine::area_fill`, and `Sheet::color_tag` moved to `R34.3`/`R34.5`/`R34.14`.)*
 - [ ] Extend Heatmaps, Multivariate graphs, Survival & Post-hoc overlays: heatmap square-cell lock, cell borders, group-separator gaps, 3-stop diverging midpoint, `'×'` missing/excluded marker, and **2D categorical aggregation** (`Count`/`Mean`/`Median`/`SD`/`Sum`); optional box-plot enhancements (notched medians $m \pm 1.58 \times \text{IQR}/\sqrt{n}$ with IQR-bounds guard, $\sqrt{n}$-scaled box widths, embedded mean + 95% CI, and methods-report output of per-group $n$, whisker rule, and quartile method; Krzywinski & Altman, 2014); MV bubble sizing modes (smallest-only/largest-only/categorical, clamp-vs-omit, 3-circle & combined fill+size legends, decoupled grouping & configurable CI level on Confidence Ellipses/Convex Hulls); MV categorical summary lines / error bars / before–after strips; `Format Number at Risk Table`; CLD outside-graph/direction/numeric modes; and `PairwiseBracketSpec` custom prefix & split asterisk/text sizes.
 - [ ] Heatmap leaf order and cluster gaps (`figure-design.md` `F4.14`): add optimal leaf ordering (Bar-Joseph, Gifford & Jaakkola, 2001) to `crates/stats/src/multivariate/clustering.rs` under `D1` (citation, edge cases, and a pinned SciPy `optimal_leaf_ordering` oracle in `tests/oracles/`), use it for heatmap rows, columns, and dendrograms with saved projects keeping their order (`F2.11`), draw `4 pt` gaps (or `2 pt` when cells are narrower than `4 pt`) between clusters when a cut height is set (the "group-separator gaps" above), and add the chart tests (closes `FD22`; `FD19` landed in `R34.14`).
-- [ ] Comparison annotations (`SP8.6`, `VP4.9`, `SPD19` / `VPD9`). When authors annotate a subset, show the count out of the full family on the figure and the selection rule in its caption. Verify exports, preserve saved figures and keep the full results.
-- [ ] Error-bar and whisker labels (`figure-design.md` `F4.5`): when series use different measures, name the measure for each series in the generated label and the methods report, with a chart test (closes `FD24`); add a dismissible export-preflight notice for saved `LegacyV1` figures that carry no label, leaving the figure unchanged (`F2.11`; closes `FD25`).
+
+Comparison disclosure (SPD19 / VPD9) moved to [R38.13](#r3813-disclose-selected-comparison-families) and uncertainty labels (FD24 / FD25) to [R38.12](#r3812-identify-uncertainty-by-series).
 
 ### R24.2 Sheet freezing, figure layouts, printing & lab preferences (post-Beta)
 Owner: open · Status: deferred · Was: reference-coverage audit 2026-11-26 (Cluster 6; deferred post-Beta) · Gate: deferred

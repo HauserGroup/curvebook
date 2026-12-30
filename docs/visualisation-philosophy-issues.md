@@ -1,6 +1,6 @@
 # Visualisation philosophy issue log
 
-The [Visualisation Philosophy](visualisation-philosophy.md) sets the principles. This log records follow-up work and verification cases. It does not set policy. Scope implementation work separately before changing the product.
+The [Visualisation Philosophy](visualisation-philosophy.md) sets the principles. This log records follow-up work and verification cases. It does not set policy. See the [product scope](visualisation-philosophy-scope.md) and [claimable R38 items](ROADMAP.md#scientific-figures-and-comparisons-r38) for delivery and verification.
 
 The first review compared the specifications on 2026-12-27. The [deviations table](visualisation-philosophy.md#6-known-deviations) reflects a source review of `origin/main` at `a1371c443`, with SP8.6 and F4.5 as amended on this branch. Issue numbers remain stable. A gap in a specification alone does not establish a product defect.
 
@@ -39,7 +39,7 @@ The first review compared the specifications on 2026-12-27. The [deviations tabl
 |---|---|---|---|
 | 1 | [F4.1](figure-design.md#4-honest-defaults) specifies points, a mean crossbar and a 95 % CI for new continuous group graphs, subject to the small-group default. | VP1.1, VP4.5 | Resolved in `adc25261b` and `350d33f6c`. See [SPD13](statistical-philosophy.md#5-deviations). Paired columns, count bars and saved figures keep their respective treatments. |
 | 4 | [Figure Design §11, decision 3](figure-design.md#11-recorded-decisions) retains a donut default for parts-of-whole tables with the F5.10 advisory. | VP2.1 | Agreed house choice. Spence & Lewandowsky tested pie charts, bars and tables. VP2.1 favours aligned position for direct magnitude comparisons. |
-| 18 | SP8.6 did not say whether its ban on hiding non-significant comparisons covered figures. | VP4.9 | Resolved by amending SP8.6 (decision 18 in the [Statistical Philosophy ledger](statistical-philosophy-sources.md#decision-log-decisions-118)). Results show every comparison. A figure may show a subset with a count, and its caption gives the selection rule. The product gap is tracked under [R24.1](ROADMAP.md#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta) as [SPD19](statistical-philosophy.md#5-deviations) (VPD9). Saved figures should stay unchanged, with a dismissible notice. |
+| 18 | SP8.6 did not say whether its ban on hiding non-significant comparisons covered figures. | VP4.9 | Resolved by amending SP8.6 (decision 18 in the [Statistical Philosophy ledger](statistical-philosophy-sources.md#decision-log-decisions-118)). Results show every comparison. A figure may show a subset with a count, and its caption gives the selection rule. The product gap is tracked under [R38.13](ROADMAP.md#r3813-disclose-selected-comparison-families) as [SPD19](statistical-philosophy.md#5-deviations) (VPD9). Saved figures should stay unchanged, with a dismissible notice. |
 
 ## Verification tasks
 
