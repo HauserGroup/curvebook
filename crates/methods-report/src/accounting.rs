@@ -6,7 +6,7 @@ use curvebook_doc::{
     ProjectDocument, ResultSheet, SubcolumnMode, TableArchetype,
 };
 
-use super::{ReportBlock, TextRun, bullet_kv, column_title_at, format_exact_float, plain};
+use super::{ReportBlock, TextRun, bullet_kv, column_title_at, format_exact_float, passing_bablok_column_title, plain};
 
 pub(super) fn build_manuscript_sample_size_paragraph(doc: &ProjectDocument, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Option<ReportBlock> {
     let mut sentences = Vec::new();
@@ -202,6 +202,38 @@ fn dedup_in_bounds(indices: &[usize], total: usize) -> Vec<usize> {
 /// and `PValueStack { column: Some(c) }`) execute on a strict subset of table columns even when
 /// `selected_data_sets` is empty, so both Study Context and manuscript sample-size summaries
 /// report only the analyzed column(s).
+fn xy_multivariate_raw_columns(spec: &AnalysisSpec, mv: &curvebook_doc::MultivariateSpec, xy_y_count: usize) -> Vec<usize> {
+    let raw_total = 1 + xy_y_count;
+    let mut raw = Vec::new();
+    match mv {
+        curvebook_doc::MultivariateSpec::Pca { pcr_outcome_column: Some(outcome), .. } => {
+            if spec.selected_data_sets.is_empty() {
+                raw.extend(0..raw_total);
+            } else {
+                raw.extend(spec.selected_data_sets.iter().copied());
+                raw.push(*outcome);
+            }
+        }
+        curvebook_doc::MultivariateSpec::MultipleImputation { response_column, predictor_columns, .. }
+            if response_column.is_some() || !predictor_columns.is_empty() =>
+        {
+            if let Some(resp) = *response_column {
+                raw.push(resp);
+            }
+            raw.extend(predictor_columns.iter().copied());
+            if !spec.selected_data_sets.is_empty() {
+                raw.extend(spec.selected_data_sets.iter().copied());
+            } else if response_column.is_some() && predictor_columns.is_empty() {
+                raw.extend(0..raw_total);
+            }
+        }
+        _ => {
+            return selected_indices(raw_total, &spec.selected_data_sets);
+        }
+    }
+    dedup_in_bounds(&raw, raw_total)
+}
+
 pub(super) fn effective_analyzed_column_indices(ds: &DataSheet, spec: &AnalysisSpec) -> Vec<usize> {
     let total = ds.archetype.column_count();
     match &spec.kind {
@@ -264,6 +296,18 @@ pub(super) fn effective_analyzed_column_indices(ds: &DataSheet, spec: &AnalysisS
             };
             return (y_idx < total).then_some(y_idx).into_iter().collect();
         }
+        AnalysisKind::NonlinearRegression(nl)
+            if matches!(&ds.archetype, TableArchetype::MultipleVariables(_)) && curvebook_doc::nl_selected_data_sets_are_curves(nl) =>
+        {
+            let cols: Vec<usize> =
+                nl.mv_x_columns.iter().copied().chain(nl.effective_mv_y_columns()).chain(nl.mv_group_columns.iter().copied()).collect();
+            return dedup_in_bounds(&cols, total);
+        }
+        AnalysisKind::Multivariate(mv) => {
+            if let TableArchetype::Xy(xy) = &ds.archetype {
+                return xy_multivariate_raw_columns(spec, mv, xy.data_sets.len());
+            }
+        }
         AnalysisKind::PValueStack(ps) => {
             if let Some(col) = ps.column {
                 return if col < total { vec![col] } else { Vec::new() };
@@ -274,7 +318,23 @@ pub(super) fn effective_analyzed_column_indices(ds: &DataSheet, spec: &AnalysisS
     selected_indices(total, &spec.selected_data_sets)
 }
 
-fn describe_xy_sample_sizes(ds: &DataSheet, t: &curvebook_doc::XyTable, selected: &[usize]) -> Option<String> {
+fn describe_xy_sample_sizes(ds: &DataSheet, t: &curvebook_doc::XyTable, spec: &AnalysisSpec, selected: &[usize]) -> Option<String> {
+    if matches!(&spec.kind, AnalysisKind::Multivariate(_)) {
+        let items: Vec<(String, usize)> = selected_indices(1 + t.data_sets.len(), selected)
+            .into_iter()
+            .filter_map(|idx| {
+                if idx == 0 {
+                    let n = (0..t.row_count()).filter(|&r| t.x_value_at(r).is_some()).count();
+                    Some((passing_bablok_column_title(Some(ds), 0), n))
+                } else {
+                    let col = t.data_sets.get(idx - 1)?;
+                    let n = col.cells.iter().fold(0_usize, |acc, row| acc.saturating_add(count_row_observations(row, t.y_subcolumn_mode)));
+                    Some((passing_bablok_column_title(Some(ds), idx), n))
+                }
+            })
+            .collect();
+        return format_named_sample_counts("Sample sizes", "variables", &items);
+    }
     let items: Vec<(String, usize)> = selected_indices(t.data_sets.len(), selected)
         .into_iter()
         .filter_map(|idx| {
@@ -349,7 +409,7 @@ fn describe_manuscript_sample_sizes(ds: &DataSheet, res: &ResultSheet) -> Option
     match &ds.archetype {
         TableArchetype::Column(t) => column_counts(&t.data_sets, t.subcolumn_mode),
         TableArchetype::Grouped(t) => column_counts(&t.data_sets, t.subcolumn_mode),
-        TableArchetype::Xy(t) => describe_xy_sample_sizes(ds, t, selected),
+        TableArchetype::Xy(t) => describe_xy_sample_sizes(ds, t, spec, selected),
         TableArchetype::Survival(t) => {
             let items: Vec<(String, usize)> = selected
                 .iter()
@@ -522,8 +582,11 @@ fn format_exclusion_reasons_sentence(ds: &DataSheet, res: &ResultSheet) -> Strin
     let mut group_parts = Vec::new();
     match &ds.archetype {
         TableArchetype::Xy(t) => {
-            let uses_x = curvebook_doc::analysis_uses_xy_x(&res.analysis.kind)
-                || matches!(&res.analysis.kind, curvebook_doc::AnalysisKind::BlandAltman(ba) if ba.xy_compare_x_vs_y.unwrap_or(t.data_sets.len() == 1));
+            let uses_x = match &res.analysis.kind {
+                AnalysisKind::Multivariate(mv) => xy_multivariate_raw_columns(&res.analysis, mv, t.data_sets.len()).contains(&0),
+                AnalysisKind::BlandAltman(ba) => ba.xy_compare_x_vs_y.unwrap_or(t.data_sets.len() == 1),
+                _ => curvebook_doc::analysis_uses_xy_x(&res.analysis.kind),
+            };
             if uses_x {
                 let x_excluded = t.x_cells.iter().flat_map(|r| r.iter()).filter(|c| c.excluded).count();
                 if x_excluded > 0 {
@@ -590,4 +653,205 @@ pub(super) fn resolve_exclusion_counts(ds: &DataSheet, res: &ResultSheet) -> (us
     let excluded_count = curvebook_doc::resolve_result_excluded_cell_count(ds, res);
     let documented_count = count_active_exclusion_notes_scoped(ds, &analyzed_cols).min(excluded_count);
     (excluded_count, documented_count)
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, DataSheet, LevelNumbering, MultipleVariablesTable, NonlinearFitSpec, ProjectDocument, ResultSheet, SheetId,
+        TableArchetype, VariableRole,
+    };
+
+    use super::effective_analyzed_column_indices;
+    use crate::{ReportFormat, generate_methods_report};
+
+    #[test]
+    fn f25_mv_grouped_nonlinear_curve_selection_resolves_curve_labels_not_mv_columns() -> Result<(), Box<dyn std::error::Error>> {
+        let mut mv = MultipleVariablesTable::new(3, 8)?;
+        mv.variables[0].title = "Dose".into();
+        mv.variables[1].title = "Response".into();
+        mv.variables[2].title = "Group".into();
+        mv.variables[2].lock_role(VariableRole::Categorical);
+        let groups = ["Ctrl", "Ctrl", "Low", "Low", "Med", "Med", "High", "High"];
+        for (r, g) in groups.into_iter().enumerate() {
+            mv.variables[0].cells[r] = Cell::number((r + 1) as f64);
+            mv.variables[1].cells[r] = Cell::number((r + 3) as f64);
+            mv.variables[2].cells[r] = Cell::text(g);
+        }
+        let ds = DataSheet::new("mv-grp-nl", "MvGrpNl", TableArchetype::MultipleVariables(mv))?;
+        let mut nl = NonlinearFitSpec::new("straight_line");
+        nl.mv_x_columns = vec![0];
+        nl.mv_y_columns = vec![1];
+        nl.mv_group_columns = vec![2];
+        let mut spec = AnalysisSpec::new("fit-mv-grp", "mv-grp-nl", AnalysisKind::NonlinearRegression(Box::new(nl)))?;
+        spec.selected_data_sets = vec![1, 3]; // Curves "Low" (1) and "High" (3 >= mv.variables.len())
+        spec.level_numbering = vec![LevelNumbering::single(2, vec!["Ctrl".into(), "Low".into(), "Med".into(), "High".into()])];
+
+        assert_eq!(effective_analyzed_column_indices(&ds, &spec), vec![0, 1, 2]);
+
+        let mut doc = ProjectDocument::new("MvCurveSelection")?;
+        doc.add_data_sheet(ds)?;
+        doc.add_result_sheet(ResultSheet::new(spec)?)?;
+        let report = generate_methods_report(&doc, &SheetId::new("fit-mv-grp"), ReportFormat::PlainText)?;
+        assert!(report.contains("Selected curves analyzed: Low, High"), "12d must list curve labels Low, High: {report}");
+        assert!(!report.contains("Selected columns analyzed: Response"), "12d must not interpret curve indices as MV columns: {report}");
+        Ok(())
+    }
+
+    #[test]
+    fn f45_xy_multivariate_x_zero_indexing_in_study_context_sample_sizes_and_labels() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_doc::{MultivariateSpec, PcaRetentionRule, ResultScalarEntry, ResultStatus, SubcolumnMode, XyTable};
+
+        use crate::{ReportScope, dataset_or_curve_label, generate_methods_report_with_scope};
+
+        let mut xy = XyTable::new(SubcolumnMode::Single, 2, 4)?;
+        xy.x_title = "Dose".into();
+        xy.data_sets[0].title = "WT".into();
+        xy.data_sets[1].title = "KO".into();
+        for r in 0..4 {
+            xy.set_x_cell(r, Cell::number((r + 1) as f64))?;
+            xy.data_sets[0].cells[r][0] = Cell::number(10.0 + r as f64);
+            xy.data_sets[1].cells[r][0] = Cell::number(20.0 + r as f64);
+        }
+        let ds = DataSheet::new("xy-mv", "XyMv", TableArchetype::Xy(xy))?;
+        let mk_pca = |id: &str, selected: Vec<usize>| -> Result<ResultSheet, Box<dyn std::error::Error>> {
+            let mut spec = AnalysisSpec::new(
+                id,
+                "xy-mv",
+                AnalysisKind::Multivariate(MultivariateSpec::Pca {
+                    standardize: true,
+                    parallel_analysis_seed: None,
+                    pcr_outcome_column: None,
+                    retention_rule: PcaRetentionRule::FixedCount(2),
+                    emit_extra_matrices: false,
+                }),
+            )?;
+            spec.selected_data_sets = selected;
+            let mut rs = ResultSheet::new(spec)?;
+            rs.status = ResultStatus::UpToDate;
+            rs.scalars.push(ResultScalarEntry { key: "Loading".into(), value: 0.7, units: None, data_set_index: Some(0) });
+            rs.scalars.push(ResultScalarEntry { key: "Loading".into(), value: 0.6, units: None, data_set_index: Some(2) });
+            Ok(rs)
+        };
+
+        // 1. selected_data_sets = [1, 2] -> WT and KO (index 2 must not be dropped).
+        let rs_y = mk_pca("pca-y", vec![1, 2])?;
+        assert_eq!(effective_analyzed_column_indices(&ds, &rs_y.analysis), vec![1, 2]);
+        assert_eq!(dataset_or_curve_label(&rs_y, Some(&ds), 0), "Dose");
+        assert_eq!(dataset_or_curve_label(&rs_y, Some(&ds), 1), "WT");
+        assert_eq!(dataset_or_curve_label(&rs_y, Some(&ds), 2), "KO");
+
+        let mut doc = ProjectDocument::new("XyMvReport")?;
+        doc.add_data_sheet(ds.clone())?;
+        doc.add_result_sheet(rs_y)?;
+        let full_y = generate_methods_report_with_scope(&doc, &SheetId::new("pca-y"), ReportFormat::PlainText, ReportScope::FullReport)?;
+        let meth_y = generate_methods_report_with_scope(&doc, &SheetId::new("pca-y"), ReportFormat::PlainText, ReportScope::Methods)?;
+        assert!(full_y.contains("Selected columns analyzed: WT, KO"), "{full_y}");
+        assert!(full_y.contains("[Dose]") && full_y.contains("[KO]"), "{full_y}");
+        assert!(meth_y.contains("Sample sizes comprised WT (n = 4) and KO (n = 4)."), "{meth_y}");
+
+        // 2. selected_data_sets = [0, 1] -> Dose and WT (never WT, KO).
+        let rs_xy = mk_pca("pca-xy", vec![0, 1])?;
+        doc.add_result_sheet(rs_xy)?;
+        let full_xy = generate_methods_report_with_scope(&doc, &SheetId::new("pca-xy"), ReportFormat::PlainText, ReportScope::FullReport)?;
+        let meth_xy = generate_methods_report_with_scope(&doc, &SheetId::new("pca-xy"), ReportFormat::PlainText, ReportScope::Methods)?;
+        assert!(full_xy.contains("Selected columns analyzed: Dose, WT"), "{full_xy}");
+        assert!(meth_xy.contains("Sample sizes comprised Dose (n = 4) and WT (n = 4)."), "{meth_xy}");
+
+        // 3. selected_data_sets = [] -> All columns analyzed: Dose, WT, KO.
+        let rs_all = mk_pca("pca-all", vec![])?;
+        doc.add_result_sheet(rs_all)?;
+        let full_all = generate_methods_report_with_scope(&doc, &SheetId::new("pca-all"), ReportFormat::PlainText, ReportScope::FullReport)?;
+        assert!(full_all.contains("All columns analyzed: Dose, WT, KO"), "{full_all}");
+        Ok(())
+    }
+
+    #[test]
+    fn f55_xy_multivariate_exclusion_audit_attributes_y_columns_and_gates_x_on_selection() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_doc::{CellCoord, CellExclusionNote, MultivariateSpec, PcaRetentionRule, SubcolumnMode, XyTable};
+
+        use crate::{ReportScope, generate_methods_report_with_scope};
+
+        let mut xy = XyTable::new(SubcolumnMode::Single, 2, 4)?;
+        xy.x_title = "Dose".into();
+        xy.data_sets[0].title = "WT".into();
+        xy.data_sets[1].title = "KO".into();
+        for r in 0..4 {
+            xy.set_x_cell(r, Cell::number((r + 1) as f64))?;
+            xy.data_sets[0].cells[r][0] = Cell::number(10.0 + r as f64);
+            xy.data_sets[1].cells[r][0] = Cell::number(20.0 + r as f64);
+        }
+        xy.set_x_cell(0, Cell::excluded_number(1.0))?;
+        xy.data_sets[0].cells[0][0] = Cell::excluded_number(10.0);
+        xy.data_sets[1].cells[1][0] = Cell::excluded_number(21.0);
+        let mut ds = DataSheet::new("xy-ex", "XyEx", TableArchetype::Xy(xy))?;
+        ds.exclusion_notes.push(CellExclusionNote {
+            coord: CellCoord { row: 0, col: 0, subcol: 0 },
+            reason_tag: "pipetting_error".into(),
+            note: "Contaminated".into(),
+            timestamp_utc: "2026-12-30T00:00:00Z".into(),
+        });
+
+        let mut doc = ProjectDocument::new("XyMvExcl")?;
+        doc.add_data_sheet(ds)?;
+
+        let mk_pca = |id: &str, selected: Vec<usize>| -> Result<ResultSheet, Box<dyn std::error::Error>> {
+            let mut spec = AnalysisSpec::new(
+                id,
+                "xy-ex",
+                AnalysisKind::Multivariate(MultivariateSpec::Pca {
+                    standardize: true,
+                    parallel_analysis_seed: None,
+                    pcr_outcome_column: None,
+                    retention_rule: PcaRetentionRule::FixedCount(2),
+                    emit_extra_matrices: false,
+                }),
+            )?;
+            spec.selected_data_sets = selected;
+            Ok(ResultSheet::new(spec)?)
+        };
+
+        // (a) selected_data_sets = [1, 2] (WT, KO): Dose (X) must NOT be counted; WT & KO must both appear.
+        doc.add_result_sheet(mk_pca("pca-y", vec![1, 2])?)?;
+        let r_y = generate_methods_report_with_scope(&doc, &SheetId::new("pca-y"), ReportFormat::PlainText, ReportScope::FullReport)?;
+        assert!(r_y.contains("2 cell(s) masked as excluded prior to analysis (1 with recorded audit justification note(s))"), "{r_y}");
+        assert!(r_y.contains("WT (1: pipetting_error: Contaminated)"), "{r_y}");
+        assert!(r_y.contains("KO (1: no reason recorded)"), "{r_y}");
+        assert!(!r_y.contains("Dose ("), "unselected X column Dose must not appear in exclusion reasons: {r_y}");
+
+        // (b) selected_data_sets = [0, 2] (Dose, KO): Dose (X) & KO must appear; WT must NOT appear.
+        doc.add_result_sheet(mk_pca("pca-x-ko", vec![0, 2])?)?;
+        let r_xko = generate_methods_report_with_scope(&doc, &SheetId::new("pca-x-ko"), ReportFormat::PlainText, ReportScope::FullReport)?;
+        assert!(r_xko.contains("2 cell(s) masked as excluded prior to analysis (0 with recorded audit justification note(s))"), "{r_xko}");
+        assert!(r_xko.contains("Dose (1: no reason recorded)"), "{r_xko}");
+        assert!(r_xko.contains("KO (1: no reason recorded)"), "{r_xko}");
+        assert!(!r_xko.contains("WT ("), "unselected WT column must not appear in exclusion reasons: {r_xko}");
+
+        // (c) CorrelationMatrix with [1, 2] and MultipleImputation with response=2, predictors=[1] also omit Dose.
+        let mut corr_spec = AnalysisSpec::new(
+            "corr-y",
+            "xy-ex",
+            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None }),
+        )?;
+        corr_spec.selected_data_sets = vec![1, 2];
+        doc.add_result_sheet(ResultSheet::new(corr_spec)?)?;
+        let r_corr = generate_methods_report_with_scope(&doc, &SheetId::new("corr-y"), ReportFormat::PlainText, ReportScope::FullReport)?;
+        assert!(r_corr.contains("2 cell(s) masked as excluded") && r_corr.contains("WT (1:") && !r_corr.contains("Dose ("), "{r_corr}");
+
+        let mi_spec = AnalysisSpec::new(
+            "mi-y",
+            "xy-ex",
+            AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation {
+                imputations_m: 3,
+                max_iters: 5,
+                seed: 7,
+                response_column: Some(2),
+                predictor_columns: vec![1],
+            }),
+        )?;
+        doc.add_result_sheet(ResultSheet::new(mi_spec)?)?;
+        let r_mi = generate_methods_report_with_scope(&doc, &SheetId::new("mi-y"), ReportFormat::PlainText, ReportScope::FullReport)?;
+        assert!(r_mi.contains("2 cell(s) masked as excluded") && r_mi.contains("WT (1:") && !r_mi.contains("Dose ("), "{r_mi}");
+        Ok(())
+    }
 }

@@ -18,8 +18,8 @@ use curvebook_math::SafeClamp;
 use std::collections::{BTreeMap, HashSet};
 
 use curvebook_doc::{
-    AnalysisSpec, ChecklistStatus, CmhSpec, DataSheet, ObservationAccounting, ObservationAccountingKind, ResultCell, ResultSheet, ResultTabKind,
-    TableArchetype, VariableColumn, VariableRole,
+    AnalysisSpec, ChecklistStatus, CmhSpec, DataSheet, LevelNumbering, ObservationAccounting, ObservationAccountingKind, ResultCell, ResultSheet,
+    ResultTabKind, TableArchetype, VariableColumn, VariableRole,
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::dist::{chi2_sf, norm_two_sided_isf};
@@ -33,6 +33,7 @@ use curvebook_stats_core::common::{
     sanitize_result_sheet_floats, try_resolve_selected_indices, u64_count_cell,
 };
 use curvebook_stats_core::error::StatsError;
+use curvebook_stats_core::formula_design::pinned_binary_levels;
 
 /// Single `2 × 2` contingency table stratum `[a, b; c, d]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -479,7 +480,36 @@ fn order_active_levels(col: &VariableColumn, active_first_seen: Vec<String>) -> 
     ordered
 }
 
-fn extract_cmh_mv_strata(mv: &curvebook_doc::MultipleVariablesTable, cmh_spec: &CmhSpec) -> Result<CmhExtraction, StatsError> {
+fn resolve_cmh_binary_levels(
+    col: usize,
+    var: &VariableColumn,
+    seen: Vec<String>,
+    level_numbering: &[LevelNumbering],
+    missing_param: &'static str,
+    count_param: &'static str,
+) -> Result<Vec<String>, StatsError> {
+    let active = order_active_levels(var, seen);
+    if let Some([l0, l1]) = pinned_binary_levels(level_numbering, col) {
+        if !active.iter().any(|a| a == &l0) || !active.iter().any(|a| a == &l1) {
+            return Err(StatsError::InvalidParameter { name: missing_param, value: col as f64 });
+        }
+        if active.len() != 2 {
+            return Err(StatsError::InvalidParameter { name: count_param, value: active.len() as f64 });
+        }
+        Ok(vec![l0, l1])
+    } else {
+        if active.len() != 2 {
+            return Err(StatsError::InvalidParameter { name: count_param, value: active.len() as f64 });
+        }
+        Ok(active)
+    }
+}
+
+fn extract_cmh_mv_strata(
+    mv: &curvebook_doc::MultipleVariablesTable,
+    cmh_spec: &CmhSpec,
+    level_numbering: &[LevelNumbering],
+) -> Result<CmhExtraction, StatsError> {
     let n_vars = mv.variables.len();
     if n_vars < 3 {
         return Err(StatsError::InsufficientSampleSize { context: "CMH columns (exposure, outcome, stratum)", required: 3, actual: n_vars });
@@ -564,16 +594,11 @@ fn extract_cmh_mv_strata(mv: &curvebook_doc::MultipleVariablesTable, cmh_spec: &
         }
     }
 
-    let exp_levels = order_active_levels(&mv.variables[exp_col], exp_seen);
-    let out_levels = order_active_levels(&mv.variables[out_col], out_seen);
+    let exp_levels =
+        resolve_cmh_binary_levels(exp_col, &mv.variables[exp_col], exp_seen, level_numbering, "exposure_level", "exposure_levels_must_be_2")?;
+    let out_levels =
+        resolve_cmh_binary_levels(out_col, &mv.variables[out_col], out_seen, level_numbering, "outcome_level", "outcome_levels_must_be_2")?;
     let str_levels = order_active_levels(&mv.variables[str_col], str_seen);
-
-    if exp_levels.len() != 2 {
-        return Err(StatsError::InvalidParameter { name: "exposure_levels_must_be_2", value: exp_levels.len() as f64 });
-    }
-    if out_levels.len() != 2 {
-        return Err(StatsError::InvalidParameter { name: "outcome_levels_must_be_2", value: out_levels.len() as f64 });
-    }
     let count_note = match cnt_col {
         Some(cc) if auto_detected_count => format!("Count column: {} (auto-detected)", mv.variables[cc].title),
         Some(cc) => format!("Count column: {}", mv.variables[cc].title),
@@ -651,7 +676,7 @@ fn push_cmh_scalars(out: &mut ResultSheet, res: &CmhResult, primary_chi2: f64, p
 pub fn run_cmh_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cmh_spec: &CmhSpec) -> Result<ResultSheet, StatsError> {
     let extraction = match &sheet.archetype {
         TableArchetype::Contingency(table) => extract_cmh_contingency_strata(table, &spec.selected_data_sets)?,
-        TableArchetype::MultipleVariables(mv) => extract_cmh_mv_strata(mv, cmh_spec)?,
+        TableArchetype::MultipleVariables(mv) => extract_cmh_mv_strata(mv, cmh_spec, &spec.level_numbering)?,
         other => {
             return Err(StatsError::IncompatibleTable { analysis: "Cochran-Mantel-Haenszel test", actual: other.kind() });
         }

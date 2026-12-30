@@ -1416,3 +1416,62 @@ fn distant_x_1e8_and_1e12_glms_match_bulk_mle_and_linear_zero_resid_omits_fake_a
         }
     }
 }
+
+#[test]
+fn f59d_logistic_glm_honors_pinned_outcome_polarity_and_rejects_missing_or_extra_levels() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, DataSheet, GlmFamily, GlmSpec, LevelNumbering, LevelOrderKind, LevelOrderSpec, MultipleVariablesTable,
+        ResultCell, SheetId, TableArchetype, VariableRole,
+    };
+    use curvebook_stats_core::error::StatsError;
+    use curvebook_stats_regression::regression::run_glm_analysis;
+
+    let rows: &[(&str, f64)] =
+        &[("No", -2.0), ("No", -1.5), ("No", -1.0), ("Yes", -0.4), ("No", 0.1), ("Yes", 0.5), ("No", 0.8), ("Yes", 1.2), ("Yes", 1.8), ("Yes", 2.5)];
+    let mut mv = MultipleVariablesTable::new(2, rows.len()).unwrap();
+    mv.variables[0].title = String::from("Dose");
+    mv.variables[1].title = String::from("Outcome");
+    mv.variables[1].lock_role(VariableRole::Categorical);
+    for (r, &(lbl, x)) in rows.iter().enumerate() {
+        mv.variables[0].cells[r] = Cell::number(x);
+        mv.variables[1].cells[r] = Cell::text(lbl);
+    }
+    let glm_spec = GlmSpec { family: GlmFamily::Logistic, response_column: 1, predictor_columns: vec![0], ..Default::default() };
+    let ds_base = DataSheet::new(SheetId::new("mv-log-pin"), "Log Pin", TableArchetype::MultipleVariables(mv.clone())).unwrap();
+    let mut spec =
+        AnalysisSpec::new(SheetId::new("res-log-pin"), ds_base.id.clone(), AnalysisKind::GeneralizedLinearModel(glm_spec.clone())).unwrap();
+    spec.level_numbering = vec![LevelNumbering::single(1, vec![String::from("No"), String::from("Yes")])];
+    let base_res = run_glm_analysis(&ds_base, &spec, &glm_spec).expect("baseline pinned logistic GLM");
+    let beta_from = |rs: &curvebook_doc::ResultSheet| match rs.tabs[0].rows[1][0] {
+        ResultCell::Number { value, .. } => value,
+        ref other => panic!("expected numeric slope beta, got {other:?}"),
+    };
+    let base_beta = beta_from(&base_res);
+    assert!(base_beta > 0.5, "expected positive slope for No=0 / Yes=1, got {base_beta}");
+
+    // Reversing Outcome's column level_order must NOT invert beta when level_numbering pins [No, Yes].
+    let mut mv_rev = mv.clone();
+    mv_rev.variables[1].level_order = LevelOrderSpec { order: LevelOrderKind::Alphabetical, reversed: true };
+    let ds_rev = DataSheet::new(SheetId::new("mv-log-pin"), "Log Pin", TableArchetype::MultipleVariables(mv_rev)).unwrap();
+    let rev_res = run_glm_analysis(&ds_rev, &spec, &glm_spec).expect("reordered pinned logistic GLM");
+    let rev_beta = beta_from(&rev_res);
+    assert!((rev_beta - base_beta).abs() < 1e-12, "pinned logistic slope must stay {base_beta}, got {rev_beta}");
+
+    // Excluding all `No` cells fails with `InvalidParameter { name: "logistic_text_levels", value: 1.0 }` (resp_col = 1).
+    let mut mv_no_neg = mv.clone();
+    for (r, &(lbl, _)) in rows.iter().enumerate() {
+        if lbl == "No" {
+            mv_no_neg.variables[1].cells[r].excluded = true;
+        }
+    }
+    let ds_no_neg = DataSheet::new(SheetId::new("mv-log-pin"), "Log Pin", TableArchetype::MultipleVariables(mv_no_neg)).unwrap();
+    let err_miss = run_glm_analysis(&ds_no_neg, &spec, &glm_spec).expect_err("missing pinned logistic outcome level must fail");
+    assert!(matches!(err_miss, StatsError::InvalidParameter { name: "logistic_text_levels", value } if value == 1.0), "{err_miss:?}");
+
+    // Adding a 3rd active text level also fails with `logistic_text_levels` and `value: resp_col as f64`.
+    let mut mv_extra = mv;
+    mv_extra.variables[1].cells[0] = Cell::text("Maybe");
+    let ds_extra = DataSheet::new(SheetId::new("mv-log-pin"), "Log Pin", TableArchetype::MultipleVariables(mv_extra)).unwrap();
+    let err_extra = run_glm_analysis(&ds_extra, &spec, &glm_spec).expect_err("3rd active logistic outcome level must fail");
+    assert!(matches!(err_extra, StatsError::InvalidParameter { name: "logistic_text_levels", value } if value == 1.0), "{err_extra:?}");
+}

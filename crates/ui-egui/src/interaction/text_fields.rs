@@ -715,7 +715,10 @@ pub(super) fn sync_focused_text_field(app: &mut UiApp, fid: &str) {
             let _ = app.canvas_dialogs.randomize_groups.set_groups_from_str(&text);
         }
         "rand_groups.title_input" => app.canvas_dialogs.randomize_groups.title = text,
-        "mv_formula.name.input" => app.grid.formula_bar.target_title = text,
+        "mv_formula.name.input" => {
+            app.grid.formula_bar.target_title = text;
+            app.grid.formula_bar.target_title_edited = true;
+        }
         "inspector.axes.title.input" | "inspector.mv.color_clamp_min.input" | "inspector.mv.color_clamp_max.input" => {}
         _ => {}
     }

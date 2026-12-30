@@ -451,7 +451,38 @@ fn clone_family_into_doc(
         override_replicates: req.override_replicates,
         override_subcolumn_mode: req.override_subcolumn_mode,
     };
+    let mut clone_warnings: Vec<String> = Vec::new();
+    let source_linked_children: Vec<(SheetId, Vec<SheetId>)> = source_doc_ref
+        .data_sheets
+        .iter()
+        .filter(|ds| ds.id != root_data_id)
+        .filter_map(|ds| {
+            let sources: Vec<SheetId> = ds
+                .linked_regions
+                .iter()
+                .filter_map(|r| match &r.spec.source {
+                    curvebook_doc::LinkSource::InternalSheet { sheet_id, .. } => Some(sheet_id.clone()),
+                    _ => None,
+                })
+                .collect();
+            (!sources.is_empty()).then_some((ds.id.clone(), sources))
+        })
+        .collect();
+
+    let old_live_subcol_layout = crate::cmd::table::subcolumn_mode::live_table_subcol_layout(&src_ds.archetype);
     let mut cloned_ds = src_ds.clone_structure(new_data_id.clone(), &clone_opts)?;
+    let new_live_subcol_layout = crate::cmd::table::subcolumn_mode::live_table_subcol_layout(&cloned_ds.archetype);
+    // Preserve root DataSheet floating notes (remapped with `effective_map` once all family IDs are allocated).
+    cloned_ds.floating_notes = src_ds.floating_notes.clone();
+    if !src_ds.linked_regions.is_empty() {
+        let detached_ids: Vec<&str> = src_ds.linked_regions.iter().map(|r| r.id.as_str()).collect();
+        clone_warnings.push(format!(
+            "detached {} live linked region(s) [{}] from `{}` (cloned data tables do not inherit incoming live links)",
+            detached_ids.len(),
+            detached_ids.join(", "),
+            new_data_id.as_str()
+        ));
+    }
 
     let mut id_map: BTreeMap<SheetId, SheetId> = BTreeMap::new();
     id_map.insert(root_data_id.clone(), new_data_id.clone());
@@ -473,7 +504,14 @@ fn clone_family_into_doc(
             req.clone_layouts,
         );
         copy_referenced_image_assets(doc, ext_doc, &donor_graphs, &donor_layouts)?;
-        let referenced = collect_slice_referenced_sheet_ids(src_info.as_ref(), &donor_results, &donor_graphs, &donor_layouts);
+        let mut referenced = collect_slice_referenced_sheet_ids(src_info.as_ref(), &donor_results, &donor_graphs, &donor_layouts);
+        for note in &src_ds.floating_notes {
+            for hook in extract_template_hooks(&note.body_markdown) {
+                if let Some(sid) = hook.upstream_sheet_id() {
+                    referenced.insert(sid.clone());
+                }
+            }
+        }
         let mut isolation_reserved: HashSet<String> = host_ids.clone();
         isolation_reserved.extend(reserved.iter().cloned());
         let (iso_map, iso_warnings) = plan_external_donor_isolation_remap(host_ids, &donor_family_keys, &referenced, &mut isolation_reserved)?;
@@ -527,14 +565,48 @@ fn clone_family_into_doc(
     } else {
         Vec::new()
     };
+    if let (Some((leading, old_w)), Some((_, new_w))) = (old_live_subcol_layout, new_live_subcol_layout)
+        && old_w != new_w
+        && !layout_ids.is_empty()
+    {
+        for lid in &layout_ids {
+            if let Some(ls) = doc.layout_sheet_mut(&SheetId::new(lid.as_str())) {
+                crate::cmd::table::subcolumn_mode::remap_layout_live_table_cols_for_subcolumn_resize(
+                    std::slice::from_mut(ls),
+                    &new_data_id,
+                    leading,
+                    &old_w,
+                    &new_w,
+                    &mut clone_warnings,
+                );
+            }
+        }
+    }
+    let effective_map = merge_remap_maps(&id_map, isolation_map.as_ref());
+    if let Some(cloned_data) = doc.data_sheet_mut(&new_data_id) {
+        for note in &mut cloned_data.floating_notes {
+            curvebook_doc::remap_inline_hook_tokens(&mut note.body_markdown, effective_map.as_ref());
+        }
+    }
     if let Some(ref info_id) = new_info_id
         && let Some(cloned_info) = doc.info_sheet_mut(info_id)
     {
-        let effective_map = merge_remap_maps(&id_map, isolation_map.as_ref());
         curvebook_doc::remap_inline_hook_tokens(&mut cloned_info.notes_markdown, effective_map.as_ref());
         for note in &mut cloned_info.floating_notes {
             curvebook_doc::remap_inline_hook_tokens(&mut note.body_markdown, effective_map.as_ref());
         }
+    }
+    let omitted_linked_children: Vec<String> = source_linked_children
+        .iter()
+        .filter(|(_, srcs)| srcs.iter().any(|src| id_map.contains_key(src)))
+        .map(|(child_id, _)| child_id.as_str().to_owned())
+        .collect();
+    if !omitted_linked_children.is_empty() {
+        clone_warnings.push(format!(
+            "source family `{}` has live-linked / extracted child data sheet(s) ({}) that are not duplicated automatically",
+            root_data_id.as_str(),
+            omitted_linked_children.join(", ")
+        ));
     }
 
     let recalc_result = if !req.clear_results {
@@ -562,6 +634,7 @@ fn clone_family_into_doc(
     let mut outcome = CommandOutcome::mutated(req.command_id, "cloned sheet pipeline", payload);
     outcome.warnings.extend(external_warnings);
     outcome.warnings.extend(isolation_warnings);
+    outcome.warnings.extend(clone_warnings);
     if let Some((recalc, link_warnings)) = recalc_result {
         recalc.attach_to_outcome(&mut outcome, link_warnings);
     }
@@ -1008,7 +1081,18 @@ pub(crate) fn exec_sheet_clone_pipeline(ctx: &mut Ctx<'_>, parsed: ClonePipeline
         None => (parsed.keep_x_values.unwrap_or(true), parsed.clear_y_values.unwrap_or(true)),
     };
     let external_donor = match parsed.donor_path.as_deref() {
-        Some(donor_path) => Some(ctx.session.path_policy.open_donor_document_via_policy(donor_path)?),
+        Some(donor_path) => {
+            let (mut ext_doc, ext_warnings) = ctx.session.path_policy.open_donor_document_via_policy(donor_path)?;
+            if ext_doc.info_sheets.is_empty() && !ctx.session.doc.info_sheets.is_empty() {
+                let mut reserved = collect_all_sheet_ids(&ctx.session.doc);
+                reserved.extend(collect_all_sheet_ids(&ext_doc));
+                let sentinel = crate::cmd::project::next_collision_free_sheet_id(&SheetId::new("unresolved-info"), &mut reserved)?;
+                curvebook_doc::remap::pin_unscoped_info_hooks_with_id(&mut ext_doc, &sentinel);
+            } else {
+                curvebook_doc::pin_unscoped_info_hooks_in_document(&mut ext_doc);
+            }
+            Some((ext_doc, ext_warnings))
+        }
         None => None,
     };
     let source_kind = {
@@ -1058,4 +1142,39 @@ pub(crate) fn exec_sheet_clone_pipeline(ctx: &mut Ctx<'_>, parsed: ClonePipeline
     let session = &mut *ctx.session;
     let ext_ref = external_donor.as_ref().map(|(d, w)| (d, w.clone()));
     clone_family_into_doc(&mut session.doc, ext_ref, &req, ctx.cancelled, &mut session.recalc_fingerprints)
+}
+
+#[cfg(test)]
+mod f20_tests {
+    use curvebook_doc::{FloatingNote, RectPt, SheetId};
+    use serde_json::json;
+
+    use crate::Session;
+
+    #[test]
+    fn f20_duplicate_family_preserves_root_floating_notes_and_warns_on_links() {
+        let mut s = Session::new();
+        s.execute("sheet.createData", json!({ "sheet_id": "src", "kind": "column", "cols": 1, "rows": 2 })).unwrap();
+        s.execute("sheet.createData", json!({ "sheet_id": "d1", "kind": "column", "cols": 1, "rows": 2, "auto_info": true })).unwrap();
+        s.execute("sheet.createData", json!({ "sheet_id": "child", "kind": "column", "cols": 1, "rows": 2 })).unwrap();
+        s.execute("table.pasteLink", json!({ "source_sheet_id": "src", "target_sheet_id": "d1", "link_id": "in-d1" })).unwrap();
+        s.execute("table.pasteLink", json!({ "source_sheet_id": "d1", "target_sheet_id": "child", "link_id": "out-child" })).unwrap();
+        let old_info = s.document().data_sheet(&SheetId::new("d1")).unwrap().info_sheet_id.clone().unwrap();
+        let mut doc = s.document().clone();
+        doc.data_sheet_mut(&SheetId::new("d1")).unwrap().floating_notes.push(FloatingNote::new(
+            "n1",
+            RectPt::new(0.0, 0.0, 80.0, 30.0),
+            format!("Kd={{{{info:{}:Kd}}}}", old_info.as_str()),
+        ));
+        let mut s = Session::from_document(doc);
+
+        let out = s.execute("sheet.duplicateFamily", json!({ "sheet_id": "d1", "prefix": "dup" })).unwrap();
+        let new_d = SheetId::new(out.payload["sheet_id"].as_str().unwrap());
+        let new_info = out.payload["info_sheet_id"].as_str().unwrap();
+        let notes = &s.document().data_sheet(&new_d).unwrap().floating_notes;
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].body_markdown, format!("Kd={{{{info:{new_info}:Kd}}}}"));
+        assert!(out.warnings.iter().any(|w| w.contains("in-d1")), "must warn on detached linked_regions: {:?}", out.warnings);
+        assert!(out.warnings.iter().any(|w| w.contains("child")), "must warn on omitted linked child sheet: {:?}", out.warnings);
+    }
 }

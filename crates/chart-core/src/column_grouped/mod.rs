@@ -814,7 +814,7 @@ fn resolve_series_style(graph: &GraphSheet, col_idx: usize, group_count: usize) 
             fill_pattern: crate::hatching::resolve_fill_pattern(s.fill_pattern, graph.spec.palette, slot_idx, group_count, legacy_v1),
             style_overrides: s.style_overrides,
             y_error_bars: s.y_error_bars,
-            default_color: palette_color,
+            default_color: graph.spec.palette.color_at(slot_idx),
             bind_to_right_y2: s.bind_to_right_y2,
             bar_width_override_pt: sanitize_bar_width_override(s.bar_width_override_pt),
         };
@@ -1533,7 +1533,8 @@ fn build_legend_items(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet, doc:
                     return None;
                 }
                 let style = resolve_series_style(graph, c, group_count);
-                let mut entry = categorical_legend_entry(label, &style.gdo, graph.spec.palette.color_at(c));
+                let swatch_color = series_spec.and_then(|s| s.palette_slot).map_or(style.default_color, |slot| graph.spec.palette.color_at(slot));
+                let mut entry = categorical_legend_entry(label, &style.gdo, swatch_color);
                 entry.fill_pattern = style.fill_pattern;
                 Some(entry)
             })
@@ -1562,8 +1563,8 @@ fn build_legend_items(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet, doc:
             if label.trim().is_empty() {
                 return None;
             }
-            let mut entry = categorical_legend_entry(label, &s.gdo, graph.spec.palette.color_at(idx));
             let slot_idx = s.palette_slot.unwrap_or(idx);
+            let mut entry = categorical_legend_entry(label, &s.gdo, graph.spec.palette.color_at(slot_idx));
             entry.fill_pattern = crate::hatching::resolve_fill_pattern(s.fill_pattern, graph.spec.palette, slot_idx, series_count, legacy_v1);
             Some(entry)
         })

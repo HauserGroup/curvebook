@@ -1085,3 +1085,57 @@ fn unclipped_violin_and_raincloud_warn_on_constant_observations() {
         assert!(sc.warnings.iter().any(|w| w.code == "degenerate_constant_kde"), "expected degenerate_constant_kde warning: {:?}", sc.warnings);
     }
 }
+
+#[test]
+fn f26_column_and_grouped_default_color_and_legend_follow_palette_slot() {
+    use curvebook_doc::ReplicateLineMode;
+    use curvebook_palette::PaletteId;
+
+    // 1. Grouped graph: series shifted to data_set_index 1 and 2 retain palette_slot 0 and 3.
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(1), 3, 2).expect("grouped");
+    for (c, title) in ["Inserted", "Alpha", "Beta"].into_iter().enumerate() {
+        grp.data_sets[c].title = title.into();
+        for r in 0..2 {
+            grp.data_sets[c].cells[r][0] = Cell::number((c + r + 1) as f64);
+        }
+    }
+    let grp_ds = DataSheet::new(SheetId::new("grp-slot"), "GrpSlot", TableArchetype::Grouped(grp)).expect("ds");
+    let mut grp_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-grp-slot"), &grp_ds).expect("gs");
+    grp_gs.spec.set_palette(PaletteId::OkabeIto);
+    grp_gs.spec.series.remove(0); // Only cols 1 and 2 remain.
+    grp_gs.spec.series[0].palette_slot = Some(0);
+    grp_gs.spec.series[1].palette_slot = Some(3);
+    // Use ScatterAndLine with marker: None so entry_from_gdo falls back to `palette_color`.
+    for s in &mut grp_gs.spec.series {
+        s.gdo = GraphicalDataObject::ScatterAndLine { marker: None, line: None, replicate_lines: ReplicateLineMode::default(), area_fill: None };
+    }
+    let pal = grp_gs.spec.palette;
+    assert_eq!(super::resolve_series_style(&grp_gs, 1, 3).default_color, pal.color_at(0));
+    assert_eq!(super::resolve_series_style(&grp_gs, 2, 3).default_color, pal.color_at(3));
+    let grp_legend = super::build_legend_items(&grp_gs, &grp_ds, None);
+    let alpha_entry = grp_legend.iter().find(|e| e.label == "Alpha").expect("Alpha legend");
+    let beta_entry = grp_legend.iter().find(|e| e.label == "Beta").expect("Beta legend");
+    assert_eq!(alpha_entry.swatch_color, pal.color_at(0), "Grouped legend must use palette_slot 0, not col index 1");
+    assert_eq!(beta_entry.swatch_color, pal.color_at(3), "Grouped legend must use palette_slot 3, not col index 2");
+
+    // 2. Column graph: legend uses s.palette_slot rather than raw position idx.
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 2).expect("col");
+    for (c, title) in ["Inserted", "Ctrl", "Trt"].into_iter().enumerate() {
+        col.data_sets[c].title = title.into();
+    }
+    let col_ds = DataSheet::new(SheetId::new("col-slot"), "ColSlot", TableArchetype::Column(col)).expect("ds");
+    let mut col_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-col-slot"), &col_ds).expect("gs");
+    col_gs.spec.set_palette(PaletteId::OkabeIto);
+    col_gs.spec.series.remove(0); // Remaining series at positions idx=0,1 map to data_set_index 1,2.
+    col_gs.spec.series[0].palette_slot = Some(4);
+    col_gs.spec.series[1].palette_slot = Some(2);
+    for s in &mut col_gs.spec.series {
+        s.gdo = GraphicalDataObject::ScatterAndLine { marker: None, line: None, replicate_lines: ReplicateLineMode::default(), area_fill: None };
+    }
+    assert_eq!(super::resolve_series_style(&col_gs, 1, 3).default_color, pal.color_at(4));
+    assert_eq!(super::resolve_series_style(&col_gs, 2, 3).default_color, pal.color_at(2));
+    let col_legend = super::build_legend_items(&col_gs, &col_ds, None);
+    assert_eq!(col_legend.len(), 2);
+    assert_eq!(col_legend[0].swatch_color, pal.color_at(4), "Column legend must use palette_slot 4, not idx 0");
+    assert_eq!(col_legend[1].swatch_color, pal.color_at(2), "Column legend must use palette_slot 2, not idx 1");
+}

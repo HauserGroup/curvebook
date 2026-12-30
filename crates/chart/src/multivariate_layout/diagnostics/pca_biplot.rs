@@ -6,9 +6,9 @@
 //!   component analysis. *Biometrika*, 58(3), 453–467.
 //! - Jolliffe, I. T. (2002). *Principal Component Analysis* (2nd ed.). Springer.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use curvebook_doc::{AnalysisKind, Cell, GraphSheet, MultivariateSpec, ProjectDocument, ResultSheet, TableArchetype, VariableRole};
+use curvebook_doc::{AnalysisKind, Cell, GraphSheet, MultivariateSpec, ProjectDocument, ResultSheet, TableArchetype, VariableColumn, VariableRole};
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_stats::multivariate::pca_analysis;
@@ -70,6 +70,20 @@ fn build_group_index(group_names: &[String]) -> BTreeMap<&str, usize> {
     group_names.iter().enumerate().map(|(idx, name)| (name.as_str(), idx)).collect()
 }
 
+fn ordered_observed_group_names(cat_var: &VariableColumn, observed: &BTreeSet<String>) -> Vec<String> {
+    if observed.is_empty() {
+        return Vec::new();
+    }
+    let mut names: Vec<String> =
+        cat_var.ordered_levels_with(&cat_var.level_order).into_iter().map(|lv| lv.level).filter(|lv| observed.contains(lv)).collect();
+    for g in observed {
+        if !names.iter().any(|existing| existing == g) {
+            names.push(g.clone());
+        }
+    }
+    names
+}
+
 fn extract_optional_mv_meta(
     doc: &ProjectDocument,
     source_sheet_id: Option<&curvebook_doc::SheetId>,
@@ -79,7 +93,7 @@ fn extract_optional_mv_meta(
     let Some(sid) = source_sheet_id else {
         return (vec![None; expected_n], Vec::new(), None);
     };
-    let Some(ds) = doc.data_sheet(sid) else {
+    let Some(ds) = doc.resolve_source_data_sheet(sid) else {
         return (vec![None; expected_n], Vec::new(), None);
     };
     match &ds.archetype {
@@ -93,9 +107,8 @@ fn extract_optional_mv_meta(
                 return (vec![None; expected_n], Vec::new(), None);
             }
             let mut row_groups = Vec::new();
-            let mut group_names = Vec::new();
             let mut row_sources = Vec::new();
-            let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+            let mut observed = BTreeSet::new();
             for r in 0..mv.row_count() {
                 let complete = num_cols
                     .iter()
@@ -105,14 +118,12 @@ fn extract_optional_mv_meta(
                 }
                 row_sources.push(SourceCellId { sheet_id: ds.id.clone(), row: r, col: primary_col, subcol: 0 });
                 let grp = cat_col.and_then(|cc| categorical_cell_label(mv.variables.get(cc)?.cells.get(r)?));
-                if let Some(ref g) = grp
-                    && !seen.contains_key(g)
-                {
-                    seen.insert(g.clone(), group_names.len());
-                    group_names.push(g.clone());
+                if let Some(ref g) = grp {
+                    observed.insert(g.clone());
                 }
                 row_groups.push(grp);
             }
+            let group_names = cat_col.and_then(|cc| mv.variables.get(cc)).map_or_else(Vec::new, |v| ordered_observed_group_names(v, &observed));
             let sources_opt = (row_sources.len() == expected_n).then_some(row_sources);
             if row_groups.len() != expected_n || group_names.is_empty() {
                 return (vec![None; expected_n], Vec::new(), sources_opt);
@@ -171,9 +182,8 @@ fn compute_biplot_from_datasheet(
             let mut o_labels = Vec::new();
             let mut mat_rows = Vec::new();
             let mut r_groups = Vec::new();
-            let mut g_names = Vec::new();
             let mut r_sources = Vec::new();
-            let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+            let mut observed = BTreeSet::new();
             for r in 0..mv.row_count() {
                 let vals: Option<Vec<f64>> =
                     num_cols.iter().map(|&c| mv.variables.get(c)?.cells.get(r)?.active_number().filter(|v| v.is_finite())).collect();
@@ -183,11 +193,8 @@ fn compute_biplot_from_datasheet(
                         .or_else(|| mv.row_titles.get(r).filter(|s| !s.trim().is_empty()).cloned())
                         .unwrap_or_else(|| format!("Obs {}", r + 1));
                     let grp = cat_col.and_then(|cc| categorical_cell_label(mv.variables.get(cc)?.cells.get(r)?));
-                    if let Some(ref g) = grp
-                        && !seen.contains_key(g)
-                    {
-                        seen.insert(g.clone(), g_names.len());
-                        g_names.push(g.clone());
+                    if let Some(ref g) = grp {
+                        observed.insert(g.clone());
                     }
                     o_labels.push(ol);
                     mat_rows.push(v);
@@ -195,6 +202,7 @@ fn compute_biplot_from_datasheet(
                     r_sources.push(SourceCellId { sheet_id: ds.id.clone(), row: r, col: primary_col, subcol: 0 });
                 }
             }
+            let g_names = cat_col.and_then(|cc| mv.variables.get(cc)).map_or_else(Vec::new, |v| ordered_observed_group_names(v, &observed));
             (v_labels, o_labels, mat_rows, r_groups, g_names, r_sources)
         }
         TableArchetype::Column(col) => {
@@ -308,8 +316,11 @@ fn extract_pca_biplot_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
             let pc1_var_pct = ev_tab.and_then(|t| t.rows.first()).and_then(|r| r.get(1)).and_then(result_cell_num);
             let pc2_var_pct = ev_tab.and_then(|t| t.rows.get(1)).and_then(|r| r.get(1)).and_then(result_cell_num);
 
-            let (row_groups, group_names, row_sources) =
-                extract_optional_mv_meta(doc, res.analysis.source_sheet_id.as_ref(), &res.analysis.selected_data_sets, st.rows.len());
+            let (row_groups, group_names, row_sources) = if res.is_computed_up_to_date() {
+                extract_optional_mv_meta(doc, res.analysis.source_sheet_id.as_ref(), &res.analysis.selected_data_sets, st.rows.len())
+            } else {
+                (vec![None; st.rows.len()], Vec::new(), None)
+            };
             let g_index = build_group_index(&group_names);
 
             let scores: Vec<BiplotScore> = st
@@ -355,11 +366,14 @@ fn extract_pca_biplot_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
         }
 
         // Legacy PCA result sheet without `pca-scores` tab: recompute from source DataSheet using the spec's `standardize` flag.
+        if !res.is_computed_up_to_date() {
+            return None;
+        }
         let standardize = match &res.analysis.kind {
             AnalysisKind::Multivariate(MultivariateSpec::Pca { standardize, .. }) => *standardize,
             _ => true,
         };
-        if let Some(src_ds) = res.analysis.source_sheet_id.as_ref().and_then(|sid| doc.data_sheet(sid)) {
+        if let Some(src_ds) = res.analysis.source_sheet_id.as_ref().and_then(|sid| doc.resolve_source_data_sheet(sid)) {
             return compute_biplot_from_datasheet(src_ds, &res.analysis.selected_data_sets, standardize, warnings);
         }
     }
@@ -608,13 +622,7 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
 }
 
 fn categorical_cell_label(cell: &Cell) -> Option<String> {
-    if cell.excluded {
-        return None;
-    }
-    cell.active_text()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .or_else(|| cell.active_number().filter(|v| v.is_finite()).map(|v| format!("{v}")))
+    cell.categorical_token().map(std::borrow::Cow::into_owned)
 }
 
 #[cfg(test)]
@@ -692,5 +700,132 @@ mod tests {
         for code in ["0", "1", "2"] {
             assert!(texts.iter().any(|t| t == code), "missing numeric-coded categorical legend group '{code}' in {texts:?}");
         }
+    }
+
+    #[test]
+    fn pca_biplot_respects_level_order_and_skips_live_groups_when_frozen_stale() {
+        use curvebook_doc::{
+            AnalysisKind, AnalysisSpec, LevelOrderKind, LevelOrderSpec, MultivariateSpec, PcaRetentionRule, ResultCell, ResultSheet, ResultStatus,
+            ResultTab, ResultTabKind,
+        };
+
+        let build_mv = |reversed: bool| {
+            let mut mv = MultipleVariablesTable::new(3, 6).expect("mv");
+            mv.variables[0].title = "Group".into();
+            mv.variables[0].lock_role(VariableRole::Categorical);
+            mv.variables[1].title = "X1".into();
+            mv.variables[2].title = "X2".into();
+            let mut rows =
+                [("Ctrl", -3.0, -1.0), ("Ctrl", -2.6, -0.5), ("Ctrl", -2.8, -1.2), ("Drug", 3.0, 1.0), ("Drug", 2.7, 0.8), ("Drug", 3.2, 1.3)];
+            if reversed {
+                rows.reverse();
+                mv.variables[0].level_order = LevelOrderSpec { order: LevelOrderKind::Explicit(vec!["Ctrl".into(), "Drug".into()]), reversed: false };
+            }
+            for (r, (g, x1, x2)) in rows.into_iter().enumerate() {
+                mv.variables[0].cells[r] = Cell::text(g);
+                mv.variables[1].cells[r] = Cell::number(x1);
+                mv.variables[2].cells[r] = Cell::number(x2);
+            }
+            DataSheet::new(SheetId::new("mv-ord"), "MvOrd", TableArchetype::MultipleVariables(mv)).expect("ds")
+        };
+
+        let legend_y = |scene: &crate::ChartScene, label: &str| {
+            scene
+                .primitives
+                .iter()
+                .find_map(|p| match p {
+                    ScenePrimitive::Text(t) if t.rich.plain_text() == label => Some(t.anchor_pt.y),
+                    _ => None,
+                })
+                .expect("legend label")
+        };
+        let marker_colors = |scene: &crate::ChartScene| -> Vec<curvebook_palette::Rgba8> {
+            scene
+                .primitives
+                .iter()
+                .filter_map(|p| match p {
+                    ScenePrimitive::Path { fill: Some(f), clip: Some(_), .. } => Some(f.color),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // 1. Reversed rows with pinned Explicit level_order preserve Ctrl = slot 0, Drug = slot 1.
+        let ds_rev = build_mv(true);
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds_rev.clone()).expect("add ds");
+        let mut gs_raw = GraphSheet::new_uninitialized_for_data(SheetId::new("g-raw"), &ds_rev).expect("gs");
+        gs_raw.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::PcaBiplot);
+        let sc_raw = compile_graph(&gs_raw, &doc).expect("compile raw");
+        assert!(legend_y(&sc_raw, "Ctrl") < legend_y(&sc_raw, "Drug"), "Ctrl must stay first in legend");
+        let colors = marker_colors(&sc_raw);
+        let c0 = gs_raw.spec.palette.color_at(0);
+        let c1 = gs_raw.spec.palette.color_at(1);
+        // First 3 rows in reversed table are Drug (slot 1), next 3 rows are Ctrl (slot 0).
+        assert_eq!(&colors[0..3], &[c1, c1, c1], "Drug points must keep palette slot 1 after reverseRows");
+        assert_eq!(&colors[3..6], &[c0, c0, c0], "Ctrl points must keep palette slot 0 after reverseRows");
+
+        // 2. FrozenStale PCA ResultSheet must NOT attach live reversed-row groups onto frozen scores.
+        let spec = AnalysisSpec::new(
+            SheetId::new("res-pca-fs"),
+            ds_rev.id.clone(),
+            AnalysisKind::Multivariate(MultivariateSpec::Pca {
+                standardize: true,
+                parallel_analysis_seed: None,
+                pcr_outcome_column: None,
+                retention_rule: PcaRetentionRule::FixedCount(2),
+                emit_extra_matrices: false,
+            }),
+        )
+        .expect("spec");
+        let mut res = ResultSheet::new(spec).expect("res");
+        res.frozen = true;
+        res.status = ResultStatus::FrozenStale;
+        let num = |v: f64| ResultCell::Number { value: v, prefix: None, units: None };
+        res.tabs.push(ResultTab {
+            id: "pca-eigenvalues".into(),
+            title: "Eigen".into(),
+            kind: ResultTabKind::MainSummary,
+            column_headers: vec!["Eigenvalue".into(), "Proportion (%)".into()],
+            row_labels: vec!["PC1".into(), "PC2".into()],
+            rows: vec![vec![num(1.8), num(90.0)], vec![num(0.2), num(10.0)]],
+            footnotes: Vec::new(),
+        });
+        res.tabs.push(ResultTab {
+            id: "pca-loadings".into(),
+            title: "Loadings".into(),
+            kind: ResultTabKind::Diagnostics,
+            column_headers: vec!["PC1".into(), "PC2".into()],
+            row_labels: vec!["X1".into(), "X2".into()],
+            rows: vec![vec![num(0.7), num(0.7)], vec![num(0.7), num(-0.7)]],
+            footnotes: Vec::new(),
+        });
+        res.tabs.push(ResultTab {
+            id: "pca-scores".into(),
+            title: "Scores".into(),
+            kind: ResultTabKind::Diagnostics,
+            column_headers: vec!["PC1".into(), "PC2".into()],
+            row_labels: (1..=6).map(|i| format!("Row {i}")).collect(),
+            rows: vec![
+                vec![num(-1.5), num(0.1)],
+                vec![num(-1.3), num(-0.1)],
+                vec![num(-1.4), num(0.2)],
+                vec![num(1.5), num(-0.1)],
+                vec![num(1.3), num(0.1)],
+                vec![num(1.4), num(-0.2)],
+            ],
+            footnotes: Vec::new(),
+        });
+        doc.add_result_sheet(res.clone()).expect("add res");
+        let mut gs_res = GraphSheet::new_uninitialized_for_data(SheetId::new("g-fs"), &ds_rev).expect("gs");
+        gs_res.spec.primary_source_sheet_id = res.id.clone();
+        gs_res.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::PcaBiplot);
+        let sc_fs = compile_graph(&gs_res, &doc).expect("compile frozen stale");
+        assert_eq!(sc_fs.plotted_points.len(), 6);
+        assert!(sc_fs.plotted_points.iter().all(|p| p.series_label == "Scores"), "FrozenStale must not attach live sorted row groups");
+        assert!(sc_fs.plotted_points.iter().all(|p| p.source_cell.sheet_id == res.id), "FrozenStale points must reference frozen result sheet");
+        let fs_texts: Vec<String> =
+            sc_fs.primitives.iter().filter_map(|p| if let ScenePrimitive::Text(t) = p { Some(t.rich.plain_text()) } else { None }).collect();
+        assert!(!fs_texts.iter().any(|t| t == "Ctrl" || t == "Drug"), "FrozenStale biplot must not emit stale-row group legend: {fs_texts:?}");
     }
 }

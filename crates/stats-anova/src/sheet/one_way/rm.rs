@@ -5,7 +5,7 @@ use curvebook_doc::{
     OneWayMethod, PValueFormat, ResidualCovariance, ResultCell, ResultSheet, ResultTabKind, RmSphericityCorrection, TableArchetype,
 };
 use curvebook_math::ConfidenceLevel;
-use curvebook_math::dist::f_sf;
+use curvebook_math::dist::{f_sf, student_t_two_sided_p};
 use curvebook_math::sum::SummaryMoments;
 
 use super::multiplicity::{
@@ -29,11 +29,12 @@ use crate::posthoc::{
     push_pairwise_outputs_with_footnote,
 };
 use crate::reml::reml_response;
-use crate::run_blocked::{RunBlockInput, run_blocked_comparison};
+use crate::run_blocked::{RunBlockInput, RunBlockedComparisonResult, RunBlockedContrast, run_blocked_comparison};
 use curvebook_stats_core::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, append_small_sample_note,
     append_uncheckable_assumptions, append_zero_variance_groups_warning, checklist_item, count_cell, detect_zero_variance_slices, finite_ci_cell,
-    num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason, sanitize_result_sheet_floats, try_resolve_selected_indices,
+    num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason, sanitize_result_sheet_floats, t_crit_two_sided,
+    try_resolve_selected_indices,
 };
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::multiplicity::GroupComparisonInput;
@@ -74,8 +75,14 @@ pub(crate) fn run_rm_one_way_reml(
         return Err(StatsError::EmptyInput);
     }
     if let Some((empty_pos, _)) = scan.cond_counts.iter().enumerate().find(|(_, count)| **count == 0) {
-        let _ = empty_pos;
-        return Err(StatsError::EmptyInput);
+        let col_idx = indices.get(empty_pos).copied().unwrap_or(empty_pos);
+        let level = col_tab
+            .data_sets
+            .get(col_idx)
+            .map(|ds| ds.title.trim())
+            .filter(|t| !t.is_empty())
+            .map_or_else(|| format!("Column {}", col_idx + 1), str::to_owned);
+        return Err(StatsError::ReferenceLevelWithoutData { level });
     }
     let n_obs = scan.y_vec.len();
     if anova_spec.residual_covariance == ResidualCovariance::CompoundSymmetry && n_obs <= k {
@@ -613,20 +620,19 @@ pub(crate) fn run_rm_one_way_anova_sheet(
     Ok(out.clone())
 }
 
-/// Run-blocked comparison (`SP3.6`) on a `GroupedTable` where rows are independent runs/blocks,
-/// columns are conditions, and subcolumns are technical replicates within each `(run, condition)` cell.
-fn run_grouped_run_blocked_anova_sheet(
-    grouped: &curvebook_doc::GroupedTable,
-    out: &mut ResultSheet,
-    anova_spec: &OneWayAnovaSpec,
-    confidence: ConfidenceLevel,
-    p_fmt: PValueFormat,
-) -> Result<ResultSheet, StatsError> {
-    if grouped.subcolumn_mode.is_pre_summarized() {
-        return Err(StatsError::RequiresRawReplicates);
-    }
-    let indices = try_resolve_selected_indices(&spec_selected_from_sheet(out), grouped.data_sets.len())?;
-    let cond_labels: Vec<String> = indices.iter().map(|&c| grouped.data_sets[c].title.clone()).collect();
+struct RunBlockedFamilyPlan {
+    ref_cond: usize,
+    selected_pairs: Option<Vec<(usize, usize)>>,
+}
+
+struct RunBlockedScan {
+    runs: Vec<RunBlockInput>,
+    excluded_cells: usize,
+    non_numeric_cells: usize,
+    run_omissions: ObservationAccounting,
+}
+
+fn collect_run_blocked_runs(grouped: &curvebook_doc::GroupedTable, indices: &[usize]) -> RunBlockedScan {
     let mut runs = Vec::with_capacity(grouped.row_count());
     let mut excluded_cells = 0_usize;
     let mut non_numeric_cells = 0_usize;
@@ -637,7 +643,7 @@ fn run_grouped_run_blocked_anova_sheet(
         let mut run_has_empty_cond = false;
         let mut empty_cond_has_excluded = false;
         let mut empty_cond_has_non_numeric = false;
-        for &c in &indices {
+        for &c in indices {
             let mut reps = Vec::new();
             let mut cond_has_excluded = false;
             let mut cond_has_non_numeric = false;
@@ -666,8 +672,124 @@ fn run_grouped_run_blocked_anova_sheet(
         }
         runs.push(RunBlockInput { run_label, condition_replicates: cond_reps });
     }
-    let ref_cond = anova_spec.multiplicity.effective_control_column().and_then(|cc| indices.iter().position(|&idx| idx == cc)).unwrap_or(0);
+    RunBlockedScan { runs, excluded_cells, non_numeric_cells, run_omissions }
+}
+
+fn missing_run_blocked_col_err(grouped: &curvebook_doc::GroupedTable, col: usize, param: &'static str) -> StatsError {
+    if let Some(ds) = grouped.data_sets.get(col) {
+        let level = if ds.title.trim().is_empty() { format!("Column {}", col + 1) } else { ds.title.trim().to_owned() };
+        return StatsError::ReferenceLevelWithoutData { level };
+    }
+    StatsError::InvalidParameter { name: param, value: col as f64 }
+}
+
+fn resolve_run_blocked_family(
+    grouped: &curvebook_doc::GroupedTable,
+    indices: &[usize],
+    cond_labels: &[String],
+    runs: &[RunBlockInput],
+    anova_spec: &OneWayAnovaSpec,
+) -> Result<RunBlockedFamilyPlan, StatsError> {
+    use curvebook_stats_core::multiplicity::{MultiplicityFamilySelection as Mfs, validate_multiplicity_family_spec};
+    let find_pos =
+        |col: usize, param: &'static str| indices.iter().position(|&idx| idx == col).ok_or_else(|| missing_run_blocked_col_err(grouped, col, param));
+    let (ref_cond, selected_pairs) = match validate_multiplicity_family_spec(&anova_spec.multiplicity)? {
+        Mfs::ControlVsAll(cc) => (find_pos(cc, "control_column")?, None),
+        Mfs::SelectedPairs(raw_pairs) => {
+            let mut remapped = Vec::with_capacity(raw_pairs.len());
+            for &(raw_a, raw_b) in raw_pairs {
+                remapped.push((find_pos(raw_a, "selected_pairs")?, find_pos(raw_b, "selected_pairs")?));
+            }
+            (0, Some(remapped))
+        }
+        Mfs::AllPairs => (0, None),
+    };
+    if runs.iter().any(|run| run.condition_replicates.iter().any(|reps| !reps.is_empty())) {
+        let pair_positions = selected_pairs.iter().flat_map(|ps| ps.iter().flat_map(|&(a, b)| [a, b]));
+        for pos in pair_positions.chain(std::iter::once(ref_cond)).chain(0..indices.len()) {
+            if !runs.iter().any(|run| run.condition_replicates.get(pos).is_some_and(|reps| !reps.is_empty())) {
+                let col_idx = indices.get(pos).copied().unwrap_or(pos);
+                let level = cond_labels
+                    .get(pos)
+                    .map(String::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map_or_else(|| format!("Column {}", col_idx + 1), str::to_owned);
+                return Err(StatsError::ReferenceLevelWithoutData { level });
+            }
+        }
+    }
+    Ok(RunBlockedFamilyPlan { ref_cond, selected_pairs })
+}
+
+fn build_run_blocked_selected_contrasts(
+    rb: &RunBlockedComparisonResult,
+    cond_labels: &[String],
+    selected_pairs: &[(usize, usize)],
+    confidence: ConfidenceLevel,
+) -> Result<Vec<(usize, usize, RunBlockedContrast)>, StatsError> {
+    let se_block = (2.0 * rb.anova.ms_residual / (rb.n_runs as f64)).sqrt();
+    let df_block = rb.anova.df_residual;
+    let t_block = t_crit_two_sided(confidence, df_block)?;
+    let df_paired = (rb.n_runs - 1) as f64;
+    let t_paired = t_crit_two_sided(confidence, df_paired)?;
+    let mut out = Vec::with_capacity(selected_pairs.len());
+    for &(pos_a, pos_b) in selected_pairs {
+        let diffs: Vec<f64> = rb.run_cell_means.iter().map(|row| row[pos_a] - row[pos_b]).collect();
+        let run_contrasts = rb.contributing_runs.iter().cloned().zip(diffs.iter().copied()).collect();
+        let dm = SummaryMoments::from_slice(&diffs)?;
+        let pooled_estimate = dm.mean;
+        let se_paired = dm.sem().unwrap_or(0.0);
+        let p_value_block = if se_block > 0.0 {
+            student_t_two_sided_p(pooled_estimate / se_block, df_block)?
+        } else if pooled_estimate == 0.0 {
+            1.0
+        } else {
+            0.0
+        };
+        out.push((
+            pos_a,
+            pos_b,
+            RunBlockedContrast {
+                condition_index: pos_a,
+                condition_label: cond_labels[pos_a].clone(),
+                reference_label: cond_labels[pos_b].clone(),
+                pooled_estimate,
+                se_block,
+                df_block,
+                ci_block: (pooled_estimate - t_block * se_block, pooled_estimate + t_block * se_block),
+                p_value_block,
+                se_paired,
+                df_paired,
+                ci_paired: (pooled_estimate - t_paired * se_paired, pooled_estimate + t_paired * se_paired),
+                run_contrasts,
+            },
+        ));
+    }
+    Ok(out)
+}
+
+/// Run-blocked comparison (`SP3.6`) on a `GroupedTable` where rows are independent runs/blocks,
+/// columns are conditions, and subcolumns are technical replicates within each `(run, condition)` cell.
+fn run_grouped_run_blocked_anova_sheet(
+    grouped: &curvebook_doc::GroupedTable,
+    out: &mut ResultSheet,
+    anova_spec: &OneWayAnovaSpec,
+    confidence: ConfidenceLevel,
+    p_fmt: PValueFormat,
+) -> Result<ResultSheet, StatsError> {
+    if grouped.subcolumn_mode.is_pre_summarized() {
+        return Err(StatsError::RequiresRawReplicates);
+    }
+    let indices = try_resolve_selected_indices(&spec_selected_from_sheet(out), grouped.data_sets.len())?;
+    let cond_labels: Vec<String> = indices.iter().map(|&c| grouped.data_sets[c].title.clone()).collect();
+    let RunBlockedScan { runs, excluded_cells, non_numeric_cells, run_omissions } = collect_run_blocked_runs(grouped, &indices);
+    let RunBlockedFamilyPlan { ref_cond, selected_pairs } = resolve_run_blocked_family(grouped, &indices, &cond_labels, &runs, anova_spec)?;
     let rb = run_blocked_comparison(&cond_labels, &runs, ref_cond, confidence)?;
+    let active_contrasts: Vec<(usize, usize, RunBlockedContrast)> = match &selected_pairs {
+        Some(pairs) => build_run_blocked_selected_contrasts(&rb, &cond_labels, pairs, confidence)?,
+        None => rb.contrasts.iter().map(|c| (c.condition_index, ref_cond, c.clone())).collect(),
+    };
     let sph_corr = anova_spec.effective_sphericity_correction();
     check_rm_ss_overflow(&rb.anova, sph_corr, "run_blocked_ss_overflow")?;
     let p_eff = match sph_corr {
@@ -748,7 +870,17 @@ fn run_grouped_run_blocked_anova_sheet(
     // (or label clearly as unadjusted when MultiplicityMethod::None / LinearTrend).
     emit_run_blocked_contrasts_tab(
         out,
-        RunBlockedContrastTabCtx { rb: &rb, indices: &indices, cond_labels: &cond_labels, ref_cond, anova_spec, confidence, p_fmt },
+        RunBlockedContrastTabCtx {
+            rb: &rb,
+            active_contrasts: &active_contrasts,
+            selected_pairs: selected_pairs.as_deref(),
+            indices: &indices,
+            cond_labels: &cond_labels,
+            ref_cond,
+            anova_spec,
+            confidence,
+            p_fmt,
+        },
     )?;
 
     out.observation_accounting = Some(ObservationAccounting {
@@ -792,6 +924,8 @@ fn check_rm_ss_overflow(rm: &crate::results::RmOneWayAnovaResult, sph_corr: RmSp
 
 struct RunBlockedContrastTabCtx<'a> {
     rb: &'a crate::run_blocked::RunBlockedComparisonResult,
+    active_contrasts: &'a [(usize, usize, RunBlockedContrast)],
+    selected_pairs: Option<&'a [(usize, usize)]>,
     indices: &'a [usize],
     cond_labels: &'a [String],
     ref_cond: usize,
@@ -801,12 +935,12 @@ struct RunBlockedContrastTabCtx<'a> {
 }
 
 fn emit_run_blocked_contrasts_tab(out: &mut ResultSheet, ctx: RunBlockedContrastTabCtx<'_>) -> Result<(), StatsError> {
-    let RunBlockedContrastTabCtx { rb, indices, cond_labels, ref_cond, anova_spec, confidence, p_fmt } = ctx;
+    let RunBlockedContrastTabCtx { rb, active_contrasts, selected_pairs, indices, cond_labels, ref_cond, anova_spec, confidence, p_fmt } = ctx;
     let mult_method = anova_spec.multiplicity.method;
     let pct = confidence.percent();
     let mut adj_details: Option<Vec<curvebook_stats_core::multiplicity::PairwiseComparisonDetail>> = None;
     let mut mult_note: Option<String> = None;
-    let has_zero_se_nonzero_contrast = rb.contrasts.iter().any(|c| c.se_block <= 0.0 && c.pooled_estimate != 0.0);
+    let has_zero_se_nonzero_contrast = active_contrasts.iter().any(|(_, _, c)| c.se_block <= 0.0 && c.pooled_estimate != 0.0);
     if mult_method == MultiplicityMethod::LinearTrend {
         let (_, rb_scale) = rm_one_way_anova_with_scale(&rb.run_cell_means)?;
         append_rm_subject_linear_trend(out, &rb.run_cell_means, rb_scale.ss_total_scaled, rb_scale.exp, p_fmt, confidence.alpha())?;
@@ -824,13 +958,12 @@ fn emit_run_blocked_contrasts_tab(out: &mut ResultSheet, ctx: RunBlockedContrast
             })
             .collect();
         let inv_n = 1.0 / (rb.n_runs as f64);
-        let pairs: Vec<(usize, usize, crate::posthoc::ContrastEstimate)> = rb
-            .contrasts
+        let pairs: Vec<(usize, usize, crate::posthoc::ContrastEstimate)> = active_contrasts
             .iter()
-            .map(|c| {
+            .map(|(pos_a, pos_b, c)| {
                 (
-                    c.condition_index,
-                    ref_cond,
+                    *pos_a,
+                    *pos_b,
                     crate::posthoc::ContrastEstimate {
                         diff: c.pooled_estimate,
                         se: c.se_block,
@@ -843,7 +976,9 @@ fn emit_run_blocked_contrasts_tab(out: &mut ResultSheet, ctx: RunBlockedContrast
             .collect();
         let mut mapped_mult = anova_spec.multiplicity.clone();
         mapped_mult.report_confidence_intervals = true;
-        if matches!(mapped_mult.method, MultiplicityMethod::Dunnett { .. }) {
+        if let Some(sel) = selected_pairs {
+            mapped_mult.selected_pairs = Some(sel.to_vec());
+        } else if mapped_mult.effective_control_column().is_some() {
             mapped_mult = mapped_mult.with_control_column(ref_cond);
         }
         let (details, note) = compare_contrast_family(ContrastFamilyEval {
@@ -881,7 +1016,7 @@ fn emit_run_blocked_contrasts_tab(out: &mut ResultSheet, ctx: RunBlockedContrast
     }
     let mut contrast_tab = TabBuilder::new("run-blocked-contrasts", "Within-Run Contrasts (Pooled and Per-Run)", ResultTabKind::MultipleComparisons)
         .headers(contrast_headers);
-    for (i, c) in rb.contrasts.iter().enumerate() {
+    for (i, (_, _, c)) in active_contrasts.iter().enumerate() {
         let adj = adj_details.as_ref().and_then(|ds| ds.get(i));
         let p_val = adj.map_or(c.p_value_block, |d| d.adjusted_p_or_q);
         let mut row = vec![num_cell(c.pooled_estimate), num_cell(c.se_block), finite_ci_cell(c.ci_block.0, c.ci_block.1)];
@@ -906,16 +1041,24 @@ fn emit_run_blocked_contrasts_tab(out: &mut ResultSheet, ctx: RunBlockedContrast
     let adj_note = match &adj_details {
         Some(ds) if mult_method != MultiplicityMethod::FisherLsd => {
             let ci_kind = if has_simultaneous_ci { "simultaneous" } else { "marginal (unadjusted)" };
-            format!(
-                " Multiplicity correction: {} across m = {} within-run contrast(s) against {}; reported {pct}% CIs are {ci_kind}.",
-                mult_method.display_name(),
-                ds.len(),
-                cond_labels[ref_cond]
-            )
+            if selected_pairs.is_some() {
+                format!(
+                    " Multiplicity correction: {} across m = {} selected within-run contrast(s); reported {pct}% CIs are {ci_kind}.",
+                    mult_method.display_name(),
+                    ds.len()
+                )
+            } else {
+                format!(
+                    " Multiplicity correction: {} across m = {} within-run contrast(s) against {}; reported {pct}% CIs are {ci_kind}.",
+                    mult_method.display_name(),
+                    ds.len(),
+                    cond_labels[ref_cond]
+                )
+            }
         }
         Some(_) => format!(
             " Fisher's unprotected LSD applied across m = {} within-run contrast(s); P values and {pct}% CIs are unadjusted.",
-            rb.contrasts.len()
+            active_contrasts.len()
         ),
         None => format!(" Within-run contrast P values and {pct}% block CIs are unadjusted (multiplicity method: {}).", mult_method.display_name()),
     };
@@ -1051,47 +1194,5 @@ fn emit_rm_one_way_reml_anova_summary(out: &mut ResultSheet, trt_term: &crate::r
 }
 
 #[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used)]
-
-    use super::{RmOneWayRemlSummaryOpts, emit_rm_one_way_reml_anova_summary};
-    use crate::results::FactorialAnovaTerm;
-    use curvebook_doc::{AnalysisKind, AnalysisSpec, OneWayAnovaSpec, PValueFormat, ResultCell, ResultSheet, SheetId};
-    use curvebook_math::ConfidenceLevel;
-
-    #[test]
-    fn rm_one_way_reml_summary_omits_f_and_p_when_undefined() {
-        let spec = AnalysisSpec::new(SheetId::new("res"), SheetId::new("data"), AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap();
-        let mut out = ResultSheet::new(spec).unwrap();
-        let trt_term = FactorialAnovaTerm {
-            name: String::from("Treatment (between columns)"),
-            ss: 0.0,
-            df: 0.0,
-            ms: 0.0,
-            f_statistic: None,
-            p_value: None,
-            den_df: None,
-            partial_eta_squared: None,
-            partial_eta_squared_ci: None,
-            eta_squared: None,
-        };
-        emit_rm_one_way_reml_anova_summary(
-            &mut out,
-            &trt_term,
-            RmOneWayRemlSummaryOpts {
-                sigma2_e: 1.5,
-                denom_df: 10.0,
-                compute_effect_sizes: true,
-                is_lognormal: false,
-                is_non_reml_fallback: false,
-                unapplied_sphericity_under_cs: None,
-                confidence: ConfidenceLevel::DEFAULT_95,
-                p_fmt: PValueFormat::default(),
-            },
-        );
-        assert!(out.scalars.iter().all(|s| s.key != "F (treatment)" && s.key != "P value"), "must not fabricate F/P scalars: {:?}", out.scalars);
-        let tab = out.tabs.iter().find(|t| t.id == "rm-one-way-anova").expect("rm-one-way-anova tab");
-        assert_eq!(tab.rows[0][3], ResultCell::Empty, "F cell must be Empty");
-        assert_eq!(tab.rows[0][4], ResultCell::Empty, "P cell must be Empty");
-    }
-}
+#[path = "rm_tests.rs"]
+mod tests;

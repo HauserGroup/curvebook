@@ -6,4 +6,5 @@ mod common;
 mod cmh;
 mod contingency_and_categorical;
 mod frequency_distribution;
+mod nnt_margins;
 mod roc;

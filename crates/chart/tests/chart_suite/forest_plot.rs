@@ -138,3 +138,82 @@ fn linked_axis_follows_results_that_a_member_graph_looks_up_by_source() -> TestR
     assert!(after >= widened, "linked X axis kept the old limits: before {before}, after {after}, interval reaches {widened}");
     Ok(())
 }
+
+#[test]
+fn f24_unlinked_column_roc_and_forest_respect_remapped_series() -> TestResult {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, XyTable};
+
+    // 1. Unlinked Column ROC with remapped series [1, 2] ignores inserted col 0.
+    let mut col_roc = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4)?;
+    col_roc.data_sets[0].title = "Inserted".into();
+    col_roc.data_sets[1].title = "Controls".into();
+    col_roc.data_sets[2].title = "Cases".into();
+    for r in 0..4 {
+        col_roc.data_sets[0].cells[r][0] = Cell::number(100.0 + r as f64);
+        col_roc.data_sets[1].cells[r][0] = Cell::number(1.0 + r as f64);
+        col_roc.data_sets[2].cells[r][0] = Cell::number(10.0 + r as f64);
+    }
+    let ds_roc = DataSheet::new(SheetId::new("col-roc-f24"), "ColRoc", TableArchetype::Column(col_roc))?;
+    let mut gs_roc = GraphSheet::new_uninitialized_for_data(SheetId::new("g-roc-f24"), &ds_roc)?;
+    gs_roc.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::RocCurve);
+    gs_roc.spec.series.remove(0); // Remapped to [1, 2].
+    let mut doc_roc = ProjectDocument::default();
+    doc_roc.add_data_sheet(ds_roc)?;
+    let sc_roc = compile_graph(&gs_roc, &doc_roc)?;
+    let roc_texts = plain_texts(&sc_roc);
+    assert!(roc_texts.iter().any(|t| t.contains("AUC = 1.000")), "remapped Column ROC [1, 2] must have AUC=1.000: {roc_texts:?}");
+
+    // 2. Unlinked 3-column Column Forest with remapped series [1, 2, 3] ignores inserted col 0.
+    let mut col_f = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 4, 2)?;
+    col_f.row_titles = vec!["StudyA".into(), "StudyB".into()];
+    for (r, (est, lo, hi)) in [(1.5, 1.1, 1.9), (2.2, 1.7, 2.7)].into_iter().enumerate() {
+        col_f.data_sets[0].cells[r][0] = Cell::number(99.0);
+        col_f.data_sets[1].cells[r][0] = Cell::number(est);
+        col_f.data_sets[2].cells[r][0] = Cell::number(lo);
+        col_f.data_sets[3].cells[r][0] = Cell::number(hi);
+    }
+    let ds_cf = DataSheet::new(SheetId::new("col-f-f24"), "ColForest", TableArchetype::Column(col_f))?;
+    let mut gs_cf = GraphSheet::new_uninitialized_for_data(SheetId::new("g-cf-f24"), &ds_cf)?;
+    gs_cf.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot);
+    gs_cf.spec.series.remove(0); // Remapped to [1, 2, 3].
+    let mut doc_cf = ProjectDocument::default();
+    doc_cf.add_data_sheet(ds_cf)?;
+    let sc_cf = compile_graph(&gs_cf, &doc_cf)?;
+    let (cf_lo, cf_hi) = sc_cf.resolved_x_domain.expect("col forest x domain");
+    assert!(cf_lo < 1.5 && cf_hi < 10.0, "3-col Column Forest must read remapped [1, 2, 3], not col 0=99: ({cf_lo}, {cf_hi})");
+
+    // 3. Unlinked Grouped and XY subcolumn Forest with remapped series [1] ignore inserted col 0.
+    let mut grp_f = GroupedTable::new(SubcolumnMode::UpperLowerLimits, 2, 2)?;
+    grp_f.row_titles = vec!["S1".into(), "S2".into()];
+    for r in 0..2 {
+        grp_f.data_sets[0].cells[r] = vec![Cell::number(80.0), Cell::number(70.0), Cell::number(90.0)];
+        grp_f.data_sets[1].cells[r] = vec![Cell::number(2.0), Cell::number(1.2), Cell::number(2.8)];
+    }
+    let ds_gf = DataSheet::new(SheetId::new("grp-f-f24"), "GrpForest", TableArchetype::Grouped(grp_f))?;
+    let mut gs_gf = GraphSheet::new_uninitialized_for_data(SheetId::new("g-gf-f24"), &ds_gf)?;
+    gs_gf.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot);
+    gs_gf.spec.series.remove(0); // Remapped to [1].
+    let mut doc_gf = ProjectDocument::default();
+    doc_gf.add_data_sheet(ds_gf)?;
+    let sc_gf = compile_graph(&gs_gf, &doc_gf)?;
+    let (_, gf_hi) = sc_gf.resolved_x_domain.expect("grouped forest x domain");
+    assert!(gf_hi < 10.0, "Grouped subcolumn Forest must read remapped series [1], not col 0=80: hi={gf_hi}");
+
+    let mut xy_f = XyTable::new(SubcolumnMode::UpperLowerLimits, 2, 2)?;
+    xy_f.row_titles = vec!["S1".into(), "S2".into()];
+    for r in 0..2 {
+        xy_f.x_cells[r][0] = Cell::number((r + 1) as f64);
+        xy_f.data_sets[0].cells[r] = vec![Cell::number(80.0), Cell::number(70.0), Cell::number(90.0)];
+        xy_f.data_sets[1].cells[r] = vec![Cell::number(2.0), Cell::number(1.2), Cell::number(2.8)];
+    }
+    let ds_xyf = DataSheet::new(SheetId::new("xy-f-f24"), "XyForest", TableArchetype::Xy(xy_f))?;
+    let mut gs_xyf = GraphSheet::new_uninitialized_for_data(SheetId::new("g-xyf-f24"), &ds_xyf)?;
+    gs_xyf.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot);
+    gs_xyf.spec.series.remove(0); // Remapped to [1].
+    let mut doc_xyf = ProjectDocument::default();
+    doc_xyf.add_data_sheet(ds_xyf)?;
+    let sc_xyf = compile_graph(&gs_xyf, &doc_xyf)?;
+    let (_, xyf_hi) = sc_xyf.resolved_x_domain.expect("xy forest x domain");
+    assert!(xyf_hi < 10.0, "XY subcolumn Forest must read remapped series [1], not col 0=80: hi={xyf_hi}");
+    Ok(())
+}

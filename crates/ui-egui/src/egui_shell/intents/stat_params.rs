@@ -17,10 +17,19 @@ fn conflict(msg: impl Into<String>) -> EngineError {
 
 fn source_sheet_col_count(app: &UiApp) -> usize {
     let doc = app.document();
-    let Some(src_id) = app.canvas_dialogs.edit_params.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref()) else {
+    let Some(draft) = app.canvas_dialogs.edit_params.draft.as_ref() else {
         return 0;
     };
-    doc.data_sheet(src_id).or_else(|| doc.result_sheet(src_id).and_then(|rs| rs.analyzable_data.as_ref())).map_or(0, |ds| ds.archetype.column_count())
+    let Some(src_id) = draft.source_sheet_id.as_ref() else {
+        return 0;
+    };
+    let Some(ds) = doc.data_sheet(src_id).or_else(|| doc.result_sheet(src_id).and_then(|rs| rs.analyzable_data.as_ref())) else {
+        return 0;
+    };
+    match (&draft.kind, &ds.archetype) {
+        (AnalysisKind::Multivariate(_), curvebook_doc::TableArchetype::Xy(xy)) => 1 + xy.data_sets.len(),
+        _ => ds.archetype.column_count(),
+    }
 }
 
 pub(super) fn apply_analyze_picker_intent(app: &mut UiApp, intent: AnalyzePickerIntent) -> Result<UiIntentOutcome, EngineError> {
@@ -124,6 +133,12 @@ pub(super) fn apply_stat_params_intent(app: &mut UiApp, intent: StatParamsIntent
         StatParamsIntent::SetMultiplicityMethod { slug } => set_multiplicity_method(app, &slug)?,
         StatParamsIntent::StepMultiplicityThreshold { delta } => step_multiplicity_threshold(app, delta),
         StatParamsIntent::SetCompareAgainstControl { enabled } => {
+            if enabled {
+                let valid = app.canvas_dialogs.edit_params.effective_analyzed_columns(app.document());
+                if !valid.is_empty() && !valid.contains(&app.canvas_dialogs.edit_params.control_column) {
+                    app.canvas_dialogs.edit_params.control_column = valid[0];
+                }
+            }
             app.canvas_dialogs.edit_params.set_compare_against_control(enabled);
         }
         StatParamsIntent::CycleControlColumn => handle_cycle_control_col(app)?,
@@ -547,6 +562,10 @@ fn parse_mult_method(raw: &str, ctrl: usize) -> Result<MultiplicityMethod, Engin
 }
 
 fn available_dataset_indices(app: &UiApp) -> Vec<usize> {
+    let valid = app.canvas_dialogs.edit_params.effective_analyzed_columns(app.document());
+    if !valid.is_empty() {
+        return valid;
+    }
     let total = source_sheet_col_count(app);
     let selected = app.canvas_dialogs.edit_params.draft.as_ref().map(|d| d.selected_data_sets.as_slice()).unwrap_or(&[]);
     if selected.is_empty() { (0..total).collect() } else { selected.iter().copied().filter(|&i| i < total).collect() }
@@ -562,5 +581,74 @@ fn current_multiplicity(ep: &EditAnalysisParametersState) -> Option<curvebook_do
         AnalysisKind::MultipleRowTTests(m) => Some(m.multiplicity.clone()),
         AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => Some(multiplicity.clone()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{
+        AnalysisSpec, AncovaSpec, Cell, DataSheet, MultipleVariablesTable, MultivariateSpec, ProjectDocument, SubcolumnMode, TableArchetype,
+        VariableRole, XyTable,
+    };
+    use curvebook_engine::Session;
+
+    #[test]
+    fn xy_multivariate_dataset_toggle_counts_x_plus_y_and_mv_ancova_uses_level_indices() {
+        let mut doc = ProjectDocument::new("Intents").expect("doc");
+        let mut xy = XyTable::new(SubcolumnMode::Single, 2, 3).expect("xy");
+        xy.x_title = String::from("Dose");
+        xy.data_sets[0].title = String::from("WT");
+        xy.data_sets[1].title = String::from("KO");
+        doc.add_data_sheet(DataSheet::new("xy-1", "XY", TableArchetype::Xy(xy)).expect("ds")).expect("add xy");
+
+        let mut mv = MultipleVariablesTable::new(5, 4).expect("mv");
+        mv.variables[1].role = VariableRole::Categorical;
+        for (r, lvl) in ["WT", "WT", "KO", "KO"].into_iter().enumerate() {
+            mv.variables[1].cells[r] = Cell::text(lvl);
+            mv.variables[2].cells[r] = Cell::number((r + 1) as f64);
+            mv.variables[3].cells[r] = Cell::number((r + 10) as f64);
+        }
+        doc.add_data_sheet(DataSheet::new("mv-1", "MV", TableArchetype::MultipleVariables(mv)).expect("ds")).expect("add mv");
+
+        let mut app = UiApp::from_session(Session::from_document(doc));
+
+        // 1. XY CorrelationMatrix: 3 selectable columns (0=Dose, 1=WT, 2=KO).
+        let corr_spec = AnalysisSpec::new(
+            "res-corr",
+            "xy-1",
+            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None }),
+        )
+        .expect("corr");
+        app.canvas_dialogs.edit_params.open_for_pending_create(corr_spec, None);
+        apply_stat_params_intent(&mut app, StatParamsIntent::ToggleDataset { idx: 0 }).expect("uncheck X");
+        assert_eq!(
+            app.canvas_dialogs.edit_params.draft.as_ref().unwrap().selected_data_sets,
+            vec![1, 2],
+            "unchecking X must keep both Y0 (1) and Y1 (2)"
+        );
+        apply_stat_params_intent(&mut app, StatParamsIntent::ToggleDataset { idx: 0 }).expect("recheck X");
+        assert!(app.canvas_dialogs.edit_params.draft.as_ref().unwrap().selected_data_sets.is_empty(), "rechecking all 3 columns must clear to All");
+
+        // 2. MV ANCOVA with selected_data_sets = [2, 3, 4] and 2-level group_column = 1.
+        let mut anc_spec = AnalysisSpec::new(
+            "res-anc",
+            "mv-1",
+            AnalysisKind::Ancova(AncovaSpec { response_column: 3, group_column: 1, covariate_columns: vec![2], ..AncovaSpec::default() }),
+        )
+        .expect("anc");
+        anc_spec.selected_data_sets = vec![2, 3, 4];
+        app.canvas_dialogs.edit_params.open_for_pending_create(anc_spec, None);
+
+        apply_stat_params_intent(&mut app, StatParamsIntent::SetCompareSelectedPairs { enabled: true }).expect("selected pairs");
+        let AnalysisKind::Ancova(anc) = &app.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind else { panic!("ancova") };
+        assert_eq!(anc.multiplicity.selected_pairs, Some(vec![(0, 1)]), "MV ANCOVA selected_pairs must seed level indices (0, 1), not table columns");
+
+        apply_stat_params_intent(&mut app, StatParamsIntent::SetCompareAgainstControl { enabled: true }).expect("vs control");
+        assert_eq!(app.canvas_dialogs.edit_params.control_column, 0);
+        apply_stat_params_intent(&mut app, StatParamsIntent::CycleControlColumn).expect("cycle 1");
+        assert_eq!(app.canvas_dialogs.edit_params.control_column, 1);
+        apply_stat_params_intent(&mut app, StatParamsIntent::CycleControlColumn).expect("cycle wrap");
+        assert_eq!(app.canvas_dialogs.edit_params.control_column, 0, "CycleControlColumn must wrap over 2 levels, not 5 table columns");
     }
 }

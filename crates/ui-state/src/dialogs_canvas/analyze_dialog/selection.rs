@@ -110,11 +110,46 @@ impl AnalyzeDialogState {
             self.curated_entries().first().copied().or_else(|| self.compatible_entries().first().copied()).map(|item| item.id.to_owned());
     }
 
+    /// Whether the currently selected catalog entry indexes `XyTable` columns starting at `X = 0`
+    /// (`0 = X`, `1 = Y0`, ...) rather than `0 = Y0` (Multivariate analyses).
+    #[must_use]
+    pub fn selected_entry_uses_xy_x_zero(&self) -> bool {
+        self.source_table_kind == Some(TableKind::Xy)
+            && matches!(
+                self.selected_entry_id.as_deref(),
+                Some(
+                    "stats.pca"
+                        | "stats.pcr"
+                        | "stats.corr_matrix"
+                        | "stats.clustering"
+                        | "stats.multiple_imputation"
+                        | "pca"
+                        | "pcr"
+                        | "correlation_matrix"
+                        | "clustering"
+                        | "multiple_imputation"
+                )
+            )
+    }
+
     /// Switch the selected catalog entry (`analyze.entry.<id>`), resetting PCR selection cleanly when entering `stats.pcr`.
     pub fn select_catalog_entry(&mut self, entry_id: &str) {
+        let was_xy_x_zero = self.selected_entry_uses_xy_x_zero();
         let entering_pcr = entry_id == "stats.pcr" && self.selected_entry_id.as_deref() != Some("stats.pcr");
         let leaving_pcr = self.selected_entry_id.as_deref() == Some("stats.pcr") && entry_id != "stats.pcr";
         self.selected_entry_id = Some(entry_id.to_owned());
+        let is_xy_x_zero = self.selected_entry_uses_xy_x_zero();
+        if was_xy_x_zero != is_xy_x_zero && !self.selected_data_sets.is_empty() {
+            if is_xy_x_zero {
+                for idx in &mut self.selected_data_sets {
+                    *idx = idx.saturating_add(1);
+                }
+            } else {
+                self.selected_data_sets = self.selected_data_sets.iter().filter_map(|&idx| idx.checked_sub(1)).collect();
+            }
+            self.selected_data_sets.sort_unstable();
+            self.selected_data_sets.dedup();
+        }
         if self.search_query.trim().is_empty()
             && !self.curated_entries().iter().any(|item| item.id == entry_id)
             && self.compatible_entries().iter().any(|item| item.id == entry_id)

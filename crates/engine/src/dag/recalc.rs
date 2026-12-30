@@ -14,6 +14,7 @@ use curvebook_transform::{
     execute_analysis_transform_cancellable,
 };
 
+use super::error_context::{enrich_fit_error, enrich_solver_failed_message, enrich_stats_error, enrich_transform_error};
 use super::fingerprint::{RecalcFingerprintCache, compute_result_input_fingerprint};
 use super::links::{data_sheet_has_stale_cached_links, refresh_data_sheet_links};
 use super::topo::{DependentsMap, topological_order_with_dependents};
@@ -325,9 +326,26 @@ fn evaluate_data_sheet_node(working: &mut ProjectDocument, ds_idx: usize, ctx: &
 
     let before_active = crate::cmd::helpers::snapshot_active_series_lengths(working, &sheet_id);
     let info_sheet_id = ds.info_sheet_id.clone();
+    let old_table_kind = ds.kind();
+    let old_col_count = ds.archetype.column_count();
+    let old_source_meta = crate::cmd::table::convert::SourceRemapMeta::from_data_sheet(ds);
     let preselected = crate::cmd::table::convert::PreselectedCells::capture(working, &sheet_id);
     let (refreshed, retained_stale) =
         refresh_data_sheet_links(working, ds_idx, ctx.report, ctx.dirty_closure, ctx.stale_upstream, ctx.external_links, ctx.cancelled)?;
+    if refreshed > 0
+        && let Some(after_ds) = working.data_sheets.get(ds_idx)
+        && after_ds.archetype.column_count() > old_col_count
+    {
+        let new_col_count = after_ds.archetype.column_count();
+        let _ = crate::cmd::table::convert::remap_dependents_on_append_columns(
+            working,
+            &sheet_id,
+            old_table_kind,
+            old_col_count,
+            new_col_count,
+            &old_source_meta,
+        );
+    }
     crate::cmd::table::convert::PreselectedCells::follow_size_change(preselected, working, &sheet_id);
     if retained_stale {
         ctx.stale_upstream.insert(sheet_id.clone());
@@ -640,8 +658,9 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
                         Ok(rs) => Ok(rs),
                         Err(TransformError::Cancelled) => return Err(EngineError::from(TransformError::Cancelled)),
                         Err(err) => {
-                            let mapped = EngineError::from(err);
-                            Err((mapped.code, mapped.message))
+                            let mapped = EngineError::from(err.clone());
+                            let message = enrich_transform_error(source_ds, &existing.analysis, &err, mapped.message);
+                            Err((mapped.code, message))
                         }
                     }
                 }
@@ -664,8 +683,9 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
                         Ok(rs) => Ok(rs),
                         Err(curvebook_fit::FitError::Cancelled) => return Err(EngineError::from(curvebook_fit::FitError::Cancelled)),
                         Err(err) => {
-                            let mapped = EngineError::from(err);
-                            Err((mapped.code, mapped.message))
+                            let mapped = EngineError::from(err.clone());
+                            let message = enrich_fit_error(source_ds, &existing.analysis, &err, mapped.message);
+                            Err((mapped.code, message))
                         }
                     }
                 }
@@ -698,8 +718,9 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
                             return Err(EngineError::with_code(ErrorCode::Cancelled, "statistical analysis cancelled by caller").with_retryable(true));
                         }
                         Err(curvebook_stats::CancellableStatsError::Stats(err)) => {
-                            let mapped = EngineError::from(err);
-                            Err((mapped.code, mapped.message))
+                            let mapped = EngineError::from(err.clone());
+                            let message = enrich_stats_error(source_ds, &existing.analysis, &err, mapped.message);
+                            Err((mapped.code, message))
                         }
                     }
                 }
@@ -723,6 +744,7 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
             // Preserve `ResultStatus::Failed` emitted by solvers (e.g. unconverged/diverged
             // nonlinear fits) rather than overwriting to `UpToDate` (`AUD-13-04`).
             if let ResultStatus::Failed { code, message } = computed.status {
+                let message = enrich_solver_failed_message(source_ds, &existing.analysis, code, message);
                 let message = augment_xy_non_numeric_x_error(source_ds, code, message);
                 computed.scalars.clear();
                 computed.pairwise_comparisons.clear();
@@ -1003,8 +1025,9 @@ fn resolve_power_analysis_with_info_hooks(
     let mut patched_spec = existing.analysis.clone();
     patched_spec.kind = AnalysisKind::PowerAnalysis(patched);
     curvebook_stats::run_analysis(source_ds, &patched_spec).map_err(|err| {
-        let mapped = EngineError::from(err);
-        (mapped.code, mapped.message)
+        let mapped = EngineError::from(err.clone());
+        let message = enrich_stats_error(source_ds, &patched_spec, &err, mapped.message);
+        (mapped.code, message)
     })
 }
 

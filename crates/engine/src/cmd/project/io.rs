@@ -288,6 +288,11 @@ fn collect_all_referenced_sheet_ids(doc: &ProjectDocument) -> HashSet<SheetId> {
     for ls in &doc.layout_sheets {
         collect_layout_referenced_sheet_ids(ls, &mut refs);
     }
+    for group in &doc.axis_link_groups {
+        for member in &group.members {
+            refs.insert(member.clone());
+        }
+    }
     refs
 }
 
@@ -434,6 +439,13 @@ fn merge_imported_document_with_remap_and_warnings(
     if total_asset_bytes > MAX_PROJECT_IMAGE_ASSET_BYTES {
         return Err(EngineError::from(DocError::ImageAssetsTooLarge { total_bytes: total_asset_bytes, max_bytes: MAX_PROJECT_IMAGE_ASSET_BYTES }));
     }
+    let total_axis_link_groups = doc.axis_link_groups.len().saturating_add(imported.axis_link_groups.len());
+    if total_axis_link_groups > curvebook_doc::MAX_AXIS_LINK_GROUPS {
+        return Err(EngineError::from(DocError::InvalidGraphSpec {
+            field: "axis_link_groups",
+            reason: "axis_link_groups count exceeds MAX_AXIS_LINK_GROUPS",
+        }));
+    }
 
     curvebook_doc::pin_unscoped_info_hooks_in_document(&mut imported);
     let doc_ids = collect_all_sheet_ids(doc);
@@ -509,6 +521,35 @@ fn merge_imported_document_with_remap_and_warnings(
         if !doc.legacy_unverified_links.iter().any(|l| l.sheet_id == legacy.sheet_id && l.region_id == legacy.region_id) {
             doc.legacy_unverified_links.push(legacy);
         }
+    }
+    if !imported.axis_link_groups.is_empty() {
+        let mut seen_group_ids: HashSet<String> = doc.axis_link_groups.iter().map(|g| g.id.clone()).collect();
+        for mut group in imported.axis_link_groups {
+            if !seen_group_ids.insert(group.id.clone()) {
+                let base = if group.id.trim().is_empty() { "axis-link" } else { group.id.as_str() };
+                let mut assigned = None;
+                for suffix in 2..=100_000_usize {
+                    let tag = format!("-{suffix}");
+                    let budget = MAX_TITLE_BYTES.saturating_sub(tag.len());
+                    let prefix = truncate_utf8_prefix(base, budget);
+                    let candidate = if prefix.is_empty() { format!("g{tag}") } else { format!("{prefix}{tag}") };
+                    if seen_group_ids.insert(candidate.clone()) {
+                        assigned = Some(candidate);
+                        break;
+                    }
+                }
+                let Some(unique_id) = assigned else {
+                    return Err(EngineError::with_code(
+                        ErrorCode::ResourceLimit,
+                        format!("exhausted collision-free axis link group IDs for `{}`", group.id),
+                    ));
+                };
+                group.id = unique_id;
+            }
+            doc.axis_link_groups.push(group);
+        }
+        doc.prune_dangling_axis_link_members();
+        doc.validate_axis_link_groups()?;
     }
     let _ = dag::topological_order(doc)?;
     Ok((btree_map, dangling_warnings))
@@ -1077,4 +1118,42 @@ pub(crate) fn exec_project_recalculate(ctx: &mut Ctx<'_>, parsed: RecalculatePar
         }),
     )
     .with_warnings(link_warnings))
+}
+
+#[cfg(test)]
+mod f22_merge_axis_links_tests {
+    use curvebook_doc::{AxisLinkGroup, AxisSlot, SheetId};
+    use curvebook_format::save_project_bytes;
+    use serde_json::json;
+
+    use crate::Session;
+    use crate::cmd::helpers::encode_base64;
+
+    #[test]
+    fn f22_project_merge_preserves_and_remaps_imported_axis_link_groups() {
+        let build = || {
+            let mut s = Session::new();
+            s.execute("sheet.createData", json!({ "sheet_id": "d1", "kind": "xy", "cols": 1, "rows": 2, "auto_graph": false })).unwrap();
+            s.execute("graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "d1", "kind": "xy" })).unwrap();
+            s.execute("graph.create", json!({ "sheet_id": "g2", "data_sheet_id": "d1", "kind": "xy" })).unwrap();
+            let mut doc = s.document().clone();
+            doc.axis_link_groups.push(AxisLinkGroup {
+                id: String::from("ax-1"),
+                name: String::from("Shared Y"),
+                axis_slot: AxisSlot::Y,
+                members: vec![SheetId::new("g1"), SheetId::new("g2")],
+                manual_limits: Some((0.0, 100.0)),
+            });
+            Session::from_document(doc)
+        };
+        let mut host = build();
+        let imp = build();
+        let b64 = encode_base64(&save_project_bytes(imp.document()).unwrap());
+        host.execute("project.merge", json!({ "bytes_base64": b64 })).unwrap();
+        let groups = &host.document().axis_link_groups;
+        assert_eq!(groups.len(), 2, "project.merge must preserve imported axis_link_groups");
+        assert_ne!(groups[0].id, groups[1].id, "colliding axis_link_group IDs must be renumbered");
+        assert_eq!(groups[1].members, vec![SheetId::new("g1-2"), SheetId::new("g2-2")]);
+        assert_eq!(groups[1].manual_limits, Some((0.0, 100.0)));
+    }
 }

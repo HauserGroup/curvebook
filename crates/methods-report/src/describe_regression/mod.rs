@@ -5,9 +5,9 @@ mod plot_only;
 mod rules;
 
 use curvebook_doc::{
-    CiBound, ConvergenceStrictness, CurveContrastAdjustment, CurveContrastFamily, CurveParameterContrastSpec, FitMethod, IdentifiabilityMode,
-    ModelComparisonQuestion, NonlinearFitSpec, OutlierHandling, ProjectDocument, ReplicateFitMode, ResultCell, ResultSheet, ResultStatus, ResultTab,
-    WeightingScheme, WeightingSource,
+    CiBound, ConvergenceStrictness, CurveContrastAdjustment, CurveContrastFamily, CurveParameterContrastSpec, DataSheet, FitMethod,
+    IdentifiabilityMode, ModelComparisonQuestion, NonlinearFitSpec, OutlierHandling, ProjectDocument, ReplicateFitMode, ResultCell, ResultSheet,
+    ResultStatus, ResultTab, WeightingScheme, WeightingSource,
 };
 use curvebook_fit::result::{EffectiveDoseDefinition, effective_dose_definition};
 use curvebook_fit::{get_builtin_model, resolve_model_from_spec};
@@ -400,12 +400,17 @@ fn result_withheld_likelihood_criteria_in_predicted_y_irls(s: &NonlinearFitSpec,
     false
 }
 
-pub(super) fn describe_nonlinear_regression_manuscript(doc: &ProjectDocument, s: &NonlinearFitSpec, res: &ResultSheet) -> Vec<ReportBlock> {
+pub(super) fn describe_nonlinear_regression_manuscript(
+    doc: &ProjectDocument,
+    s: &NonlinearFitSpec,
+    res: &ResultSheet,
+    source_ds: Option<&DataSheet>,
+) -> Vec<ReportBlock> {
     if let Some(dist_spec) = &s.plot_distribution {
         return describe_theoretical_distribution_plot(dist_spec);
     }
     if s.plot_function_only {
-        return describe_plot_function_only(Some(doc), s, res);
+        return describe_plot_function_only(Some(doc), true, s, res, source_ds);
     }
     let mut blocks = Vec::new();
     let withheld_py_irls = result_withheld_likelihood_criteria_in_predicted_y_irls(s, res);
@@ -435,7 +440,7 @@ pub(super) fn describe_nonlinear_regression_manuscript(doc: &ProjectDocument, s:
         let (fixed_or_shared, bounded) = split_fixed_and_bounded_rules(&part.applied);
         if !fixed_or_shared.is_empty() {
             push_rule_sentence(&mut details, fixed_or_shared_heading(&fixed_or_shared), &fixed_or_shared, |cname, rule| {
-                describe_fixed_or_shared_rule_runs(Some(doc), cname, rule)
+                describe_fixed_or_shared_rule_runs(Some(doc), res, source_ds, true, cname, rule)
             });
         }
         if !bounded.is_empty() {
@@ -471,7 +476,7 @@ pub(super) fn describe_nonlinear_regression_manuscript(doc: &ProjectDocument, s:
         push_sep(&mut details);
         details.push(plain(format!("Observations were restricted to Y in [{}, {}].", opt_bound_str(y_lo), opt_bound_str(y_hi))));
     }
-    if let Some(contrast_runs) = describe_parameter_contrasts_runs(s, res, true) {
+    if let Some(contrast_runs) = describe_parameter_contrasts_runs(s, res, source_ds, true) {
         push_sep(&mut details);
         details.extend(contrast_runs);
     }
@@ -494,12 +499,17 @@ pub(super) fn describe_nonlinear_regression_manuscript(doc: &ProjectDocument, s:
     blocks
 }
 
-pub(super) fn describe_nonlinear_regression(s: &NonlinearFitSpec, res: &ResultSheet) -> Vec<ReportBlock> {
+pub(super) fn describe_nonlinear_regression(
+    doc: &ProjectDocument,
+    s: &NonlinearFitSpec,
+    res: &ResultSheet,
+    source_ds: Option<&DataSheet>,
+) -> Vec<ReportBlock> {
     if let Some(dist_spec) = &s.plot_distribution {
         return describe_theoretical_distribution_plot(dist_spec);
     }
     if s.plot_function_only {
-        return describe_plot_function_only(None, s, res);
+        return describe_plot_function_only(Some(doc), false, s, res, source_ds);
     }
     let mut blocks = Vec::new();
 
@@ -546,7 +556,7 @@ pub(super) fn describe_nonlinear_regression(s: &NonlinearFitSpec, res: &ResultSh
         let (fixed_or_shared, bounded) = split_fixed_and_bounded_rules(&part.applied);
         if !fixed_or_shared.is_empty() {
             let rule_bullets: Vec<Vec<TextRun>> =
-                fixed_or_shared.iter().map(|&(cname, r)| describe_fixed_or_shared_rule_runs(None, cname, r)).collect();
+                fixed_or_shared.iter().map(|&(cname, r)| describe_fixed_or_shared_rule_runs(Some(doc), res, source_ds, false, cname, r)).collect();
             blocks.push(ReportBlock::Paragraph(vec![bold(format!("{}:", fixed_or_shared_heading(&fixed_or_shared)))]));
             blocks.push(ReportBlock::Bullets(rule_bullets));
         }
@@ -589,7 +599,7 @@ pub(super) fn describe_nonlinear_regression(s: &NonlinearFitSpec, res: &ResultSh
             extras.push(describe_model_comparison_question_runs(method, &question, s.prefer_well_defined_fit));
         }
     }
-    if let Some(contrast_runs) = describe_parameter_contrasts_runs(s, res, false) {
+    if let Some(contrast_runs) = describe_parameter_contrasts_runs(s, res, source_ds, false) {
         extras.push(contrast_runs);
     }
     if let Some((x_lo, x_hi)) = s.x_range_filter {
@@ -667,7 +677,12 @@ fn describe_weighting_runs(weighting: WeightingScheme, source: WeightingSource) 
     }
 }
 
-fn describe_parameter_contrasts_runs(s: &NonlinearFitSpec, res: &ResultSheet, manuscript: bool) -> Option<Vec<TextRun>> {
+fn describe_parameter_contrasts_runs(
+    s: &NonlinearFitSpec,
+    res: &ResultSheet,
+    source_ds: Option<&DataSheet>,
+    manuscript: bool,
+) -> Option<Vec<TextRun>> {
     let is_curve_comp = matches!(
         s.effective_comparison(),
         Some((_, ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { .. } | ModelComparisonQuestion::SingleGlobalCurveVsSeparate))
@@ -686,7 +701,7 @@ fn describe_parameter_contrasts_runs(s: &NonlinearFitSpec, res: &ResultSheet, ma
     let family_text = match eff_spec.family {
         CurveContrastFamily::AllPairs => "all curve pairs".to_owned(),
         CurveContrastFamily::VsControl { control_dataset_index } => {
-            let ctrl_lbl = super::dataset_or_curve_label(res, None, control_dataset_index);
+            let ctrl_lbl = super::dataset_or_curve_label(res, source_ds, control_dataset_index);
             format!("each curve versus control {ctrl_lbl}")
         }
     };
@@ -957,5 +972,121 @@ mod tests {
             assert!(txt.contains("omitted"), "{id} must disclose omitted CIs: {txt}");
             assert!(check_methods_report_honesty(&res_line, &txt).is_empty());
         }
+    }
+
+    #[test]
+    fn f25_nonlinear_report_names_contrast_controls_mv_y_columns_per_dataset_constants_and_scalar_hooks() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_doc::{Cell, HookSource, LinearRegressionSpec, MultipleVariablesTable, ParameterRule, ParameterScope, ResultScalarEntry};
+
+        use crate::{ReportScope, generate_methods_report_with_scope};
+
+        // 12b + 12e: XY contrast control, PerDatasetConstant, and ResultScalar hooked constant use dataset names.
+        let mut doc = ProjectDocument::new("FitNaming")?;
+        let mut xy = XyTable::new(SubcolumnMode::Single, 2, 4)?;
+        xy.data_sets[0].title = "Vehicle".into();
+        xy.data_sets[1].title = "DrugX".into();
+        doc.add_data_sheet(DataSheet::new("xy-1", "DoseResponse", TableArchetype::Xy(xy))?)?;
+        let mut lin_spec = AnalysisSpec::new("lin-1", "xy-1", AnalysisKind::LinearRegression(LinearRegressionSpec::default()))?;
+        lin_spec.custom_title = Some("Linear Fit".into());
+        let mut lin_rs = ResultSheet::new(lin_spec)?;
+        lin_rs.status = ResultStatus::UpToDate;
+        doc.add_result_sheet(lin_rs)?;
+
+        let mut nl = NonlinearFitSpec::new("straight_line");
+        nl.parameter_contrasts =
+            Some(CurveParameterContrastSpec { family: CurveContrastFamily::VsControl { control_dataset_index: 1 }, ..Default::default() });
+        nl.parameter_rules = vec![
+            ParameterRule {
+                name: "Slope".into(),
+                scope: ParameterScope::PerDatasetConstant(vec![(0, 1.5), (1, 2.5)]),
+                lower_bound: None,
+                upper_bound: None,
+                initial_override: None,
+            },
+            ParameterRule {
+                name: "YIntercept".into(),
+                scope: ParameterScope::HookedConstant(HookSource::ResultScalar {
+                    result_sheet_id: SheetId::new("lin-1"),
+                    parameter_key: "YIntercept".into(),
+                    data_set_index: Some(1),
+                }),
+                lower_bound: None,
+                upper_bound: None,
+                initial_override: None,
+            },
+        ];
+        let fit_rs = ResultSheet::new(AnalysisSpec::new("fit-xy", "xy-1", AnalysisKind::NonlinearRegression(Box::new(nl)))?)?;
+        doc.add_result_sheet(fit_rs)?;
+        for scope in [ReportScope::FullReport, ReportScope::Methods] {
+            let txt = generate_methods_report_with_scope(&doc, &SheetId::new("fit-xy"), ReportFormat::PlainText, scope)?;
+            assert!(txt.contains("versus control DrugX"), "12b ({scope:?}) must name control DrugX: {txt}");
+            assert!(txt.contains("Vehicle = 1.5, DrugX = 2.5"), "12e XY PerDatasetConstant must name datasets ({scope:?}): {txt}");
+            assert!(
+                txt.contains("fitted scalar 'YIntercept' (DrugX) from 'Linear Fit'"),
+                "12e ({scope:?}) must resolve ResultScalar dataset label & title: {txt}"
+            );
+        }
+
+        // 12e (Column table): PerDatasetConstant prints column dataset titles rather than positional DS1/DS2.
+        let mut col_tbl = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 2, 4)?;
+        col_tbl.data_sets[0].title = "Placebo".into();
+        col_tbl.data_sets[1].title = "Treated".into();
+        doc.add_data_sheet(DataSheet::new("col-1", "ColResp", TableArchetype::Column(col_tbl))?)?;
+        let mut nl_col = NonlinearFitSpec::new("straight_line");
+        nl_col.parameter_rules = vec![ParameterRule {
+            name: "Slope".into(),
+            scope: ParameterScope::PerDatasetConstant(vec![(0, -6.0), (1, -4.0)]),
+            lower_bound: None,
+            upper_bound: None,
+            initial_override: None,
+        }];
+        doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new("fit-col", "col-1", AnalysisKind::NonlinearRegression(Box::new(nl_col)))?)?)?;
+        for scope in [ReportScope::FullReport, ReportScope::Methods] {
+            let txt = generate_methods_report_with_scope(&doc, &SheetId::new("fit-col"), ReportFormat::PlainText, scope)?;
+            assert!(txt.contains("Placebo = -6, Treated = -4"), "12e Column PerDatasetConstant must name columns ({scope:?}): {txt}");
+        }
+
+        // 12c: MV NonlinearRegression single mv_y_column and multi mv_y_columns use Y variable titles (never X col 0 or "Group 1").
+        let mut mv = MultipleVariablesTable::new(3, 4)?;
+        mv.variables[0].title = "Dose".into();
+        mv.variables[1].title = "Binding".into();
+        mv.variables[2].title = "Inhibition".into();
+        for r in 0..4 {
+            mv.variables[0].cells[r] = Cell::number((r + 1) as f64);
+            mv.variables[1].cells[r] = Cell::number((r + 2) as f64);
+            mv.variables[2].cells[r] = Cell::number((r + 5) as f64);
+        }
+        doc.add_data_sheet(DataSheet::new("mv-nl", "MvNl", TableArchetype::MultipleVariables(mv))?)?;
+
+        let mut nl_single = NonlinearFitSpec::new("straight_line");
+        nl_single.mv_x_columns = vec![0];
+        nl_single.mv_y_column = Some(1);
+        let mut rs_single = ResultSheet::new(AnalysisSpec::new("fit-mv-single", "mv-nl", AnalysisKind::NonlinearRegression(Box::new(nl_single)))?)?;
+        rs_single.status = ResultStatus::UpToDate;
+        rs_single.scalars.push(ResultScalarEntry { key: "Slope".into(), value: 1.0, units: None, data_set_index: Some(0) });
+        doc.add_result_sheet(rs_single)?;
+        let txt_single = generate_methods_report(&doc, &SheetId::new("fit-mv-single"), ReportFormat::PlainText)?;
+        assert!(txt_single.contains("[Binding]"), "12c single mv_y_column must label scalar as [Binding]: {txt_single}");
+        assert!(!txt_single.contains("[Dose]"), "12c single mv_y_column must never label curve 0 as X col [Dose]: {txt_single}");
+
+        let mut nl_multi = NonlinearFitSpec::new("straight_line");
+        nl_multi.mv_x_columns = vec![0];
+        nl_multi.mv_y_columns = vec![1, 2];
+        nl_multi.parameter_contrasts =
+            Some(CurveParameterContrastSpec { family: CurveContrastFamily::VsControl { control_dataset_index: 1 }, ..Default::default() });
+        nl_multi.parameter_rules = vec![ParameterRule {
+            name: "Slope".into(),
+            scope: ParameterScope::PerDatasetConstant(vec![(0, 3.0), (1, 4.0)]),
+            lower_bound: None,
+            upper_bound: None,
+            initial_override: None,
+        }];
+        let rs_multi = ResultSheet::new(AnalysisSpec::new("fit-mv-multi", "mv-nl", AnalysisKind::NonlinearRegression(Box::new(nl_multi)))?)?;
+        doc.add_result_sheet(rs_multi)?;
+        let txt_multi = generate_methods_report(&doc, &SheetId::new("fit-mv-multi"), ReportFormat::PlainText)?;
+        assert!(txt_multi.contains("versus control Inhibition"), "12c multi mv_y_columns must name Inhibition: {txt_multi}");
+        assert!(txt_multi.contains("Binding = 3, Inhibition = 4"), "12c/12e multi mv_y_columns PerDatasetConstant: {txt_multi}");
+        assert!(!txt_multi.contains("Group 1") && !txt_multi.contains("Group 2"), "must not emit raw Group 1/2: {txt_multi}");
+        Ok(())
     }
 }

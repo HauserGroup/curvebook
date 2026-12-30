@@ -269,6 +269,7 @@ fn summarize_distribution_and_result_sheet_handle_extreme_scales_without_underfl
         target_sheet_id: Some(down_id),
         parameter_key: String::from("Mean"),
         data_set_index: Some(0),
+        tracked_group_key: None,
         label: String::from("ExtremeMean"),
         builtin_fallback: None,
     }];
@@ -416,6 +417,7 @@ fn builtin_fallback_extraction_and_partition_summary_scalars_match_tabs() {
             target_sheet_id: None,
             parameter_key: String::from("Mean"),
             data_set_index: None,
+            tracked_group_key: None,
             builtin_fallback: Some(crate::BuiltinSimSummary::Mean),
         },
         crate::ResolvedTrackedScalar {
@@ -423,6 +425,7 @@ fn builtin_fallback_extraction_and_partition_summary_scalars_match_tabs() {
             target_sheet_id: None,
             parameter_key: String::from("SD"),
             data_set_index: None,
+            tracked_group_key: None,
             builtin_fallback: Some(crate::BuiltinSimSummary::Sd),
         },
         crate::ResolvedTrackedScalar {
@@ -430,6 +433,7 @@ fn builtin_fallback_extraction_and_partition_summary_scalars_match_tabs() {
             target_sheet_id: None,
             parameter_key: String::from("Median"),
             data_set_index: None,
+            tracked_group_key: None,
             builtin_fallback: Some(crate::BuiltinSimSummary::Median),
         },
     ];
@@ -724,6 +728,7 @@ fn single_value_table_omits_simulated_sd_and_never_fabricates_zero() {
         target_sheet_id: None,
         parameter_key: String::from("Simulated SD"),
         data_set_index: None,
+        tracked_group_key: None,
         builtin_fallback: Some(crate::BuiltinSimSummary::Sd),
     }];
     let extracted = crate::chain::extract_tracked_values(&doc, Some(&ds), &sd_only);
@@ -1046,5 +1051,354 @@ fn monte_carlo_binomial_and_multinomial_resampling_match_scipy_oracle() {
             ("multinomial_means", ActualValue::from(mn_means)),
             ("multinomial_vars", ActualValue::from(mn_vars)),
         ],
+    );
+}
+
+#[test]
+fn mv_bootstrap_pins_entry_order_and_tracks_group_identity_when_a_group_drops_out() {
+    let mut doc = ProjectDocument::new("mc-mv-group-id").unwrap();
+    // 2 groups ("Vehicle" with mean Y=10, "Drug" with mean Y=100), 2 rows per group so some
+    // bootstrap draws flip row 0 to "Drug" and some draws omit "Vehicle" or "Drug" altogether.
+    let mut mv = curvebook_doc::MultipleVariablesTable::new(3, 4).unwrap();
+    mv.variables[0].title = String::from("Group");
+    mv.variables[0].lock_role(curvebook_doc::VariableRole::Categorical);
+    mv.variables[0].level_order = curvebook_doc::LevelOrderSpec { order: curvebook_doc::LevelOrderKind::EntryOrder, reversed: false };
+    mv.variables[1].title = String::from("Dose");
+    mv.variables[2].title = String::from("Response");
+    for (r, (grp, x, y)) in [("Vehicle", 1.0, 10.0), ("Vehicle", 2.0, 10.0), ("Drug", 1.0, 100.0), ("Drug", 2.0, 100.0)].into_iter().enumerate() {
+        mv.variables[0].cells[r] = Cell::text(grp);
+        mv.variables[1].cells[r] = Cell::number(x);
+        mv.variables[2].cells[r] = Cell::number(y);
+    }
+    let src_id = SheetId::new("mv-src");
+    let source_ds = DataSheet::new(src_id.clone(), "MV", TableArchetype::MultipleVariables(mv)).unwrap();
+    doc.add_data_sheet(source_ds.clone()).unwrap();
+
+    // Direct resample check: EntryOrder must be pinned to Explicit(["Vehicle", "Drug"]).
+    let boot =
+        bootstrap_resample_datasheet(&source_ds, BootstrapDesignContext { column_paired: false, grouped_rm: RepeatedMeasuresDesign::None }, 7, None)
+            .unwrap();
+    let TableArchetype::MultipleVariables(ref bmv) = boot.archetype else {
+        panic!("expected MV");
+    };
+    assert_eq!(
+        bmv.variables[0].level_order,
+        curvebook_doc::LevelOrderSpec {
+            order: curvebook_doc::LevelOrderKind::Explicit(vec![String::from("Vehicle"), String::from("Drug")]),
+            reversed: false,
+        }
+    );
+
+    let fit_id = SheetId::new("res-mv-fit");
+    let mut nl = curvebook_doc::NonlinearFitSpec::new("one_phase_decay");
+    nl.mv_group_columns = vec![0];
+    nl.mv_x_columns = vec![1];
+    nl.mv_y_columns = vec![2];
+    let fit_spec = AnalysisSpec::new(fit_id.clone(), src_id.clone(), AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
+    doc.add_result_sheet(ResultSheet::new(fit_spec).unwrap()).unwrap();
+
+    // Track ONLY group index 1 ("Drug", true mean = 100.0) across 40 iterations.
+    let mc_drug = MonteCarloSpec {
+        seed: 19,
+        iterations: 40,
+        downstream_result_sheet_id: Some(fit_id.clone()),
+        tracked_scalars: vec![MonteCarloTrackedScalar {
+            label: String::from("Drug Y"),
+            result_sheet_id: Some(fit_id.clone()),
+            parameter_key: String::from("MeanY"),
+            data_set_index: Some(1),
+        }],
+        hit_rules: Vec::new(),
+        exclude_flagged_fits: false,
+    };
+    let existing = mc_result_sheet(&src_id, mc_drug);
+    let mut saw_vehicle_dropout_shift = false;
+    let res_drug = run_monte_carlo_with_executor(&doc, &existing, &source_ds, None, |scratch, cid, _cancel| {
+        let Some(TableArchetype::MultipleVariables(smv)) = scratch.data_sheet(&src_id).map(|ds| &ds.archetype) else {
+            return Ok(false);
+        };
+        let ordered = smv.variables[0].ordered_levels();
+        let active_levels: Vec<String> = ordered.into_iter().filter(|l| l.included_count > 0).map(|l| l.level).collect();
+        if active_levels == vec![String::from("Drug")] {
+            saw_vehicle_dropout_shift = true;
+        }
+        // Emit compacted group-indexed scalars just like real MV NonlinearRegression:
+        // index 0 is the first active group, index 1 is the second active group.
+        let mut scalars = Vec::new();
+        for (idx, lvl) in active_levels.iter().enumerate() {
+            let val = if lvl == "Vehicle" { 10.0 } else { 100.0 };
+            scalars.push(ResultScalarEntry { key: String::from("MeanY"), data_set_index: Some(idx), value: val, units: None });
+        }
+        if let Some(rs) = scratch.result_sheet_mut(cid) {
+            rs.scalars = scalars;
+            rs.status = ResultStatus::UpToDate;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    })
+    .unwrap();
+
+    assert!(saw_vehicle_dropout_shift, "test should exercise at least one draw where Vehicle drops out and Drug shifts to index 0");
+    // Every retained Drug draw must equal 100.0 (never contaminated by Vehicle=10.0), and draws where
+    // Drug is absent must be counted as MissingScalar rather than reading Vehicle at index 0.
+    assert_eq!(res_drug.lookup_scalar("Drug Y (All Mean)", None), Some(100.0));
+    assert_eq!(res_drug.lookup_scalar("Drug Y (All SD)", None), Some(0.0));
+    assert_eq!(res_drug.lookup_scalar("Drug Y (All Median)", None), Some(100.0));
+    assert_eq!(res_drug.lookup_scalar("FailedIterations", None), Some(0.0));
+    assert!(
+        res_drug.lookup_scalar("RetainedIterations", None).unwrap_or(40.0) < 40.0,
+        "draws missing Drug must be excluded as MissingScalar rather than reading Vehicle"
+    );
+
+    // Also track group index 0 ("Vehicle", true mean = 10.0): draws missing Vehicle must NEVER
+    // silently read Drug (100.0) after compaction to index 0!
+    let mc_veh = MonteCarloSpec {
+        seed: 19,
+        iterations: 40,
+        downstream_result_sheet_id: Some(fit_id.clone()),
+        tracked_scalars: vec![MonteCarloTrackedScalar {
+            label: String::from("Vehicle Y"),
+            result_sheet_id: Some(fit_id.clone()),
+            parameter_key: String::from("MeanY"),
+            data_set_index: Some(0),
+        }],
+        hit_rules: Vec::new(),
+        exclude_flagged_fits: false,
+    };
+    let existing_veh = mc_result_sheet(&src_id, mc_veh);
+    let res_veh = run_monte_carlo_with_executor(&doc, &existing_veh, &source_ds, None, |scratch, cid, _cancel| {
+        let Some(TableArchetype::MultipleVariables(smv)) = scratch.data_sheet(&src_id).map(|ds| &ds.archetype) else {
+            return Ok(false);
+        };
+        let active_levels: Vec<String> = smv.variables[0].ordered_levels().into_iter().filter(|l| l.included_count > 0).map(|l| l.level).collect();
+        let scalars: Vec<_> = active_levels
+            .iter()
+            .enumerate()
+            .map(|(idx, lvl)| ResultScalarEntry {
+                key: String::from("MeanY"),
+                data_set_index: Some(idx),
+                value: if lvl == "Vehicle" { 10.0 } else { 100.0 },
+                units: None,
+            })
+            .collect();
+        if let Some(rs) = scratch.result_sheet_mut(cid) {
+            rs.scalars = scalars;
+            rs.status = ResultStatus::UpToDate;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    })
+    .unwrap();
+    assert_eq!(res_veh.lookup_scalar("Vehicle Y (All Mean)", None), Some(10.0));
+    assert_eq!(res_veh.lookup_scalar("Vehicle Y (All SD)", None), Some(0.0));
+    assert_eq!(res_veh.lookup_scalar("Vehicle Y (All Median)", None), Some(10.0));
+    assert_eq!(res_veh.lookup_scalar("FailedIterations", None), Some(0.0));
+    assert!(res_veh.lookup_scalar("RetainedIterations", None).unwrap_or(40.0) < 40.0);
+}
+
+#[test]
+fn f43_mv_curve_selected_unindexed_ds_suffix_and_ancova_factorial_scratch_pinning() {
+    let mut doc = ProjectDocument::new("mc-f43").unwrap();
+    let mut mv = curvebook_doc::MultipleVariablesTable::new(4, 4).unwrap();
+    mv.variables[0].title = String::from("Group");
+    mv.variables[0].lock_role(curvebook_doc::VariableRole::Categorical);
+    mv.variables[0].level_order = curvebook_doc::LevelOrderSpec { order: curvebook_doc::LevelOrderKind::EntryOrder, reversed: false };
+    mv.variables[1].title = String::from("X");
+    mv.variables[2].title = String::from("Y");
+    mv.variables[3].title = String::from("FactorB");
+    mv.variables[3].lock_role(curvebook_doc::VariableRole::Categorical);
+    for (r, (grp, x, y, fb)) in
+        [("Vehicle", 1.0, 10.0, "Low"), ("Vehicle", 2.0, 10.0, "High"), ("Drug", 1.0, 100.0, "Low"), ("Drug", 2.0, 100.0, "High")]
+            .into_iter()
+            .enumerate()
+    {
+        mv.variables[0].cells[r] = Cell::text(grp);
+        mv.variables[1].cells[r] = Cell::number(x);
+        mv.variables[2].cells[r] = Cell::number(y);
+        mv.variables[3].cells[r] = Cell::text(fb);
+    }
+    let src_id = SheetId::new("mv-f43-src");
+    let source_ds = DataSheet::new(src_id.clone(), "MV F43", TableArchetype::MultipleVariables(mv)).unwrap();
+    doc.add_data_sheet(source_ds.clone()).unwrap();
+
+    // (a) Curve-indexed `selected_data_sets: [1]` on MV NL fit must NOT misread 1 as an MV column index.
+    let fit_id = SheetId::new("res-mv-nl-curve");
+    let mut nl = curvebook_doc::NonlinearFitSpec::new("straight_line");
+    nl.mv_group_columns = vec![0];
+    nl.mv_x_columns = vec![1];
+    nl.mv_y_columns = vec![2];
+    let mut fit_spec = AnalysisSpec::new(fit_id.clone(), src_id.clone(), AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
+    fit_spec.selected_data_sets = vec![1];
+    let mut fit_rs = ResultSheet::new(fit_spec).unwrap();
+    fit_rs.scalars = vec![
+        ResultScalarEntry { key: String::from("Slope"), data_set_index: Some(0), value: 10.0, units: None },
+        ResultScalarEntry { key: String::from("Slope"), data_set_index: Some(1), value: 100.0, units: None },
+        ResultScalarEntry { key: String::from("GlobalP"), data_set_index: None, value: 0.05, units: None },
+    ];
+    fit_rs.status = ResultStatus::UpToDate;
+    doc.add_result_sheet(fit_rs).unwrap();
+
+    // (b) MV FactorialAnova & Ancova get baseline `level_numbering` seeded in scratch doc when empty.
+    let anc_id = SheetId::new("res-mv-anc");
+    let anc_spec = AnalysisSpec::new(
+        anc_id.clone(),
+        src_id.clone(),
+        AnalysisKind::Ancova(curvebook_doc::AncovaSpec {
+            response_column: 2,
+            group_column: 0,
+            covariate_columns: vec![1],
+            multiplicity: curvebook_doc::MultiplicitySpec {
+                method: curvebook_doc::MultiplicityMethod::Bonferroni,
+                control_column: Some(0),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    doc.add_result_sheet(ResultSheet::new(anc_spec).unwrap()).unwrap();
+
+    let fac_id = SheetId::new("res-mv-fac");
+    let fac_spec = AnalysisSpec::new(
+        fac_id.clone(),
+        src_id.clone(),
+        AnalysisKind::FactorialAnova(curvebook_doc::FactorialAnovaSpec {
+            multifactor_columns: vec![0, 3],
+            response_column: Some(2),
+            control_factor: Some(0),
+            multiplicity: curvebook_doc::MultiplicitySpec {
+                method: curvebook_doc::MultiplicityMethod::Bonferroni,
+                control_column: Some(0),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    doc.add_result_sheet(ResultSheet::new(fac_spec).unwrap()).unwrap();
+
+    let chain_set: std::collections::HashSet<SheetId> = [fit_id.clone(), anc_id.clone(), fac_id.clone()].into_iter().collect();
+    let ordered = vec![fit_id.clone(), anc_id.clone(), fac_id.clone()];
+    let scratch = crate::chain::assemble_scratch_doc(&doc, &src_id, &chain_set, &ordered).unwrap();
+    assert_eq!(
+        scratch.result_sheet(&anc_id).unwrap().analysis.level_numbering.first().unwrap().levels,
+        vec![vec![String::from("Vehicle")], vec![String::from("Drug")]]
+    );
+    assert_eq!(scratch.result_sheet(&fac_id).unwrap().analysis.level_numbering.len(), 2);
+    assert_eq!(
+        scratch.result_sheet(&fac_id).unwrap().analysis.level_numbering[0].levels,
+        vec![vec![String::from("Vehicle")], vec![String::from("Drug")]]
+    );
+    assert_eq!(
+        scratch.result_sheet(&fac_id).unwrap().analysis.level_numbering[1].levels,
+        vec![vec![String::from("Low")], vec![String::from("High")]]
+    );
+
+    // (c) Track unindexed `Slope` (resolves to baseline group 0 = Vehicle = 10.0), `[DS2]` key
+    // `Slope [DS2]` (resolves to baseline group 1 = Drug = 100.0), and global `GlobalP` (= 0.05).
+    let mc = MonteCarloSpec {
+        seed: 23,
+        iterations: 40,
+        downstream_result_sheet_id: Some(fit_id.clone()),
+        tracked_scalars: vec![
+            MonteCarloTrackedScalar {
+                label: String::from("Unindexed Vehicle"),
+                result_sheet_id: Some(fit_id.clone()),
+                parameter_key: String::from("Slope"),
+                data_set_index: None,
+            },
+            MonteCarloTrackedScalar {
+                label: String::from("DS2 Drug"),
+                result_sheet_id: Some(fit_id.clone()),
+                parameter_key: String::from("Slope [DS2]"),
+                data_set_index: None,
+            },
+            MonteCarloTrackedScalar {
+                label: String::from("GlobalP"),
+                result_sheet_id: Some(fit_id.clone()),
+                parameter_key: String::from("GlobalP"),
+                data_set_index: None,
+            },
+        ],
+        hit_rules: Vec::new(),
+        exclude_flagged_fits: false,
+    };
+    let existing = mc_result_sheet(&src_id, mc);
+    let res = run_monte_carlo_with_executor(&doc, &existing, &source_ds, None, |sc, cid, _cancel| {
+        let Some(TableArchetype::MultipleVariables(smv)) = sc.data_sheet(&src_id).map(|ds| &ds.archetype) else {
+            return Ok(false);
+        };
+        let active_levels: Vec<String> = smv.variables[0].ordered_levels().into_iter().filter(|l| l.included_count > 0).map(|l| l.level).collect();
+        let mut scalars: Vec<_> = active_levels
+            .iter()
+            .enumerate()
+            .map(|(idx, lvl)| ResultScalarEntry {
+                key: String::from("Slope"),
+                data_set_index: Some(idx),
+                value: if lvl == "Vehicle" { 10.0 } else { 100.0 },
+                units: None,
+            })
+            .collect();
+        scalars.push(ResultScalarEntry { key: String::from("GlobalP"), data_set_index: None, value: 0.05, units: None });
+        if let Some(rs) = sc.result_sheet_mut(cid) {
+            rs.scalars = scalars;
+            rs.status = ResultStatus::UpToDate;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    })
+    .unwrap();
+
+    // Every retained draw must have exact Vehicle=10, Drug=100, GlobalP=0.05 with zero cross-group contamination.
+    assert_eq!(res.lookup_scalar("Unindexed Vehicle (All Mean)", None), Some(10.0));
+    assert_eq!(res.lookup_scalar("Unindexed Vehicle (All SD)", None), Some(0.0));
+    assert_eq!(res.lookup_scalar("DS2 Drug (All Mean)", None), Some(100.0));
+    assert_eq!(res.lookup_scalar("DS2 Drug (All SD)", None), Some(0.0));
+    assert_eq!(res.lookup_scalar("GlobalP (All Mean)", None), Some(0.05));
+    assert!(res.lookup_scalar("RetainedIterations", None).unwrap_or(40.0) < 40.0);
+}
+
+#[test]
+fn f56_factorial_scratch_numbering_keeps_all_excluded_leading_level() {
+    use curvebook_doc::{MultipleVariablesTable, VariableRole};
+    let mut mv = MultipleVariablesTable::new(2, 3).unwrap();
+    mv.variables[0].title = String::from("Group");
+    mv.variables[0].lock_role(VariableRole::Categorical);
+    mv.variables[1].title = String::from("Y");
+    mv.variables[0].cells[0] = Cell { value: curvebook_doc::CellValue::Text(String::from("OldExcl")), excluded: true };
+    mv.variables[0].cells[1] = Cell::text("Vehicle");
+    mv.variables[0].cells[2] = Cell::text("Drug");
+    for r in 0..3 {
+        mv.variables[1].cells[r] = Cell::number(10.0 + r as f64);
+    }
+    let src_id = SheetId::new("f56-mv");
+    let fac_id = SheetId::new("f56-fac");
+    let mut doc = ProjectDocument::new("F56").unwrap();
+    doc.add_data_sheet(DataSheet::new(src_id.clone(), "MV", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+    let fac_spec = AnalysisSpec::new(
+        fac_id.clone(),
+        src_id.clone(),
+        AnalysisKind::FactorialAnova(curvebook_doc::FactorialAnovaSpec {
+            multifactor_columns: vec![0],
+            response_column: Some(1),
+            control_factor: Some(0),
+            multiplicity: curvebook_doc::MultiplicitySpec {
+                method: curvebook_doc::MultiplicityMethod::Bonferroni,
+                control_column: Some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    doc.add_result_sheet(ResultSheet::new(fac_spec).unwrap()).unwrap();
+    let chain_set: std::collections::HashSet<SheetId> = [fac_id.clone()].into_iter().collect();
+    let scratch = crate::chain::assemble_scratch_doc(&doc, &src_id, &chain_set, std::slice::from_ref(&fac_id)).unwrap();
+    assert_eq!(
+        scratch.result_sheet(&fac_id).unwrap().analysis.level_numbering[0].levels,
+        vec![vec![String::from("OldExcl")], vec![String::from("Vehicle")], vec![String::from("Drug")]]
     );
 }

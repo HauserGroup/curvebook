@@ -51,7 +51,7 @@ use chain::{
     resolve_tracked_scalars,
 };
 use report::{MonteCarloSummaryInput, build_monte_carlo_result_sheet};
-use resample::{bootstrap_resample_datasheet, validate_bootstrap_source_table};
+use resample::{bootstrap_resample_datasheet, pin_mv_categorical_level_orders, validate_bootstrap_source_table};
 
 /// Maximum number of downstream `ResultSheet`s allowed in a single chained Monte Carlo pipeline.
 pub const MAX_MC_CHAIN_SHEETS: usize = 16;
@@ -147,6 +147,7 @@ struct ResolvedTrackedScalar {
     target_sheet_id: Option<SheetId>,
     parameter_key: String,
     data_set_index: Option<usize>,
+    tracked_group_key: Option<Vec<String>>,
     builtin_fallback: Option<BuiltinSimSummary>,
 }
 
@@ -246,6 +247,8 @@ where
     let mut first_failure_message: Option<String> = None;
     let mut first_missing_scalar_message: Option<String> = None;
 
+    let baseline_chain_analyses: Vec<(SheetId, AnalysisSpec)> =
+        chain_ids.iter().filter_map(|cid| scratch_template.result_sheet(cid).map(|rs| (cid.clone(), rs.analysis.clone()))).collect();
     let mut scratch = scratch_template;
     let has_builtin_fallback = tracked.iter().any(|ts| ts.builtin_fallback.is_some());
 
@@ -277,6 +280,11 @@ where
         let (sim_ds_for_extract, iter_failed, iter_flagged) = if !chain_ids.is_empty() {
             let saved = if has_builtin_fallback { Some(sim_ds.clone()) } else { None };
             inject_simulated_source(&mut scratch, source_id, sim_ds);
+            for (cid, base_analysis) in &baseline_chain_analyses {
+                if let Some(rs) = scratch.result_sheet_mut(cid) {
+                    rs.analysis.clone_from(base_analysis);
+                }
+            }
             let outcome = run_chain_iteration(&mut scratch, &chain_ids, cancelled, &mut recompute_sheet)?;
             if first_failure_message.is_none()
                 && let Some(msg) = outcome.failure_message
@@ -316,7 +324,9 @@ where
                 if first_missing_scalar_message.is_none()
                     && let Some(ts) = tracked.get(s_idx)
                 {
-                    first_missing_scalar_message = Some(format!("tracked scalar `{}` (`{}`) was missing or non-finite", ts.label, ts.parameter_key));
+                    let group_note = ts.tracked_group_key.as_ref().map(|key| format!(", group `{}`", key.join(" / "))).unwrap_or_default();
+                    first_missing_scalar_message =
+                        Some(format!("tracked scalar `{}` (`{}`{group_note}) was missing or non-finite", ts.label, ts.parameter_key));
                 }
                 break;
             }
@@ -792,7 +802,10 @@ fn build_iteration_generator(
                 let Some(base_id) = src_rs.analysis.source_sheet_id.as_ref() else {
                     return Err(MonteCarloExecError::Domain(String::from("upstream RandomSample analysis is missing source_sheet_id")));
                 };
-                let base_source_ds = resolve_sheet_table_for_mc(doc, base_id)?;
+                let mut base_source_ds = resolve_sheet_table_for_mc(doc, base_id)?;
+                if let TableArchetype::MultipleVariables(ref mut mv) = base_source_ds.archetype {
+                    pin_mv_categorical_level_orders(mv);
+                }
                 return Ok(IterationGenerator::UpstreamRandomSample { base_source_ds, template_spec: src_rs.analysis.clone() });
             }
             _ => {}
@@ -804,7 +817,11 @@ fn build_iteration_generator(
         )));
     }
     validate_bootstrap_source_table(resolved_source_ds)?;
-    Ok(IterationGenerator::BootstrapDataSheet { template_ds: resolved_source_ds.clone(), design })
+    let mut template_ds = resolved_source_ds.clone();
+    if let TableArchetype::MultipleVariables(ref mut mv) = template_ds.archetype {
+        pin_mv_categorical_level_orders(mv);
+    }
+    Ok(IterationGenerator::BootstrapDataSheet { template_ds, design })
 }
 
 fn resolve_sheet_table_for_mc(doc: &ProjectDocument, id: &SheetId) -> Result<DataSheet, MonteCarloExecError> {

@@ -15,9 +15,9 @@
 //! - Fox, J. (2016). *Applied Regression Analysis and Generalized Linear Models* (3rd ed.). SAGE
 //!   Publications (Ch. 4, logarithmic and power predictor transformations).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use curvebook_doc::{Cell, CellValue, FormulaTerm, ModelFormulaSpec, MultipleVariablesTable, VariableColumn, VariableRole};
+use curvebook_doc::{Cell, CellValue, FormulaTerm, LevelNumbering, ModelFormulaSpec, MultipleVariablesTable, VariableColumn, VariableRole};
 use curvebook_math::linalg::matrix::MAX_MATRIX_ELEMENTS;
 use curvebook_math::linalg::{DenseMatrix, svd};
 
@@ -711,10 +711,44 @@ pub struct BinaryOutcomeEncoding {
     pub from_text: bool,
 }
 
+/// Look up a single-column binary level pinning (`[level_0, level_1]`) from
+/// `AnalysisSpec::level_numbering` for `col`.
+#[must_use]
+pub fn pinned_binary_levels(level_numbering: &[LevelNumbering], col: usize) -> Option<[String; 2]> {
+    level_numbering.iter().find_map(|n| {
+        if n.columns.as_slice() == [col]
+            && let [a, b] = n.levels.as_slice()
+            && let ([l0], [l1]) = (a.as_slice(), b.as_slice())
+            && !l0.is_empty()
+            && !l1.is_empty()
+            && l0 != l1
+        {
+            Some([l0.clone(), l1.clone()])
+        } else {
+            None
+        }
+    })
+}
+
 /// Encode a `VariableColumn` as a binary `{0.0, 1.0}` logistic outcome, supporting both numeric
 /// `{0, 1}` columns and 2-level categorical/text columns (ordered via `level_order`, with level 0
 /// mapped to `0.0` and level 1 mapped to `1.0`).
 pub fn encode_binary_outcome_column(var: &VariableColumn, row_count: usize) -> Result<BinaryOutcomeEncoding, StatsError> {
+    encode_binary_outcome_column_with_pinned(var, row_count, None)
+}
+
+/// Encode a `VariableColumn` as a binary `{0.0, 1.0}` logistic outcome with optional pinned
+/// `[negative, positive]` polarity from `AnalysisSpec::level_numbering`.
+///
+/// When `pinned` is `Some([neg, pos])`, uses `[neg, pos]` as exact `[0.0, 1.0]` polarity
+/// regardless of `var.ordered_levels_with`, returning
+/// `Err(StatsError::InvalidParameter { name: "logistic_text_levels", .. })` if either pinned level
+/// has zero active observations or if any extra active level is present.
+pub fn encode_binary_outcome_column_with_pinned(
+    var: &VariableColumn,
+    row_count: usize,
+    pinned: Option<&[String; 2]>,
+) -> Result<BinaryOutcomeEncoding, StatsError> {
     let mut has_text = false;
     let mut has_num = false;
     for r in 0..row_count {
@@ -728,54 +762,40 @@ pub fn encode_binary_outcome_column(var: &VariableColumn, row_count: usize) -> R
             }
         }
     }
-    if var.role == VariableRole::Categorical || (has_text && !has_num) {
-        let mut active_cells = Vec::new();
-        for r in 0..row_count {
-            if let Some(cell) = var.cells.get(r)
-                && !cell.excluded
-            {
-                match &cell.value {
-                    CellValue::Text(s) if !s.trim().is_empty() => active_cells.push(Cell::text(s.trim())),
-                    CellValue::Number(v) if v.is_finite() => active_cells.push(Cell::text(format!("{v}"))),
-                    _ => {}
-                }
-            }
-        }
-        let temp_col = VariableColumn {
-            title: var.title.clone(),
-            role: VariableRole::Categorical,
-            role_inferred: false,
-            source: var.source.clone(),
-            level_order: var.level_order.clone(),
-            cells: active_cells.into(),
-            display_decimals: None,
+    if pinned.is_some() || var.role == VariableRole::Categorical || (has_text && !has_num) {
+        let levels: Vec<String> = if var.cells.len() <= row_count {
+            var.ordered_levels_with(&var.level_order).into_iter().filter(|s| s.included_count > 0).map(|s| s.level).collect()
+        } else {
+            let scoped = VariableColumn {
+                title: var.title.clone(),
+                role: VariableRole::Categorical,
+                role_inferred: false,
+                source: var.source.clone(),
+                level_order: var.level_order.clone(),
+                cells: var.cells.get(..row_count).unwrap_or(&[]).to_vec().into(),
+                display_decimals: var.display_decimals,
+            };
+            scoped.ordered_levels_with(&var.level_order).into_iter().filter(|s| s.included_count > 0).map(|s| s.level).collect()
         };
-        let levels: Vec<String> = temp_col.ordered_levels_with(&var.level_order).into_iter().map(|s| s.level).collect();
-        if levels.len() != 2 {
-            return Err(StatsError::InvalidParameter { name: "logistic_text_levels", value: levels.len() as f64 });
-        }
-        let neg_lbl = levels[0].clone();
-        let pos_lbl = levels[1].clone();
+        let (neg_lbl, pos_lbl) = if let Some([neg, pos]) = pinned {
+            let has_neg = levels.iter().any(|l| l == neg);
+            let has_pos = levels.iter().any(|l| l == pos);
+            if neg == pos || !has_neg || !has_pos || levels.len() != 2 {
+                return Err(StatsError::InvalidParameter { name: "logistic_text_levels", value: levels.len() as f64 });
+            }
+            (neg.clone(), pos.clone())
+        } else {
+            if levels.len() != 2 {
+                return Err(StatsError::InvalidParameter { name: "logistic_text_levels", value: levels.len() as f64 });
+            }
+            (levels[0].clone(), levels[1].clone())
+        };
         let mut values = Vec::with_capacity(row_count);
         for r in 0..row_count {
-            let val = var.cells.get(r).and_then(|c| {
-                if c.excluded {
-                    return None;
-                }
-                let tok = match &c.value {
-                    CellValue::Text(s) => {
-                        let t = s.trim();
-                        if t.is_empty() {
-                            return None;
-                        }
-                        t.to_owned()
-                    }
-                    CellValue::Number(v) if v.is_finite() => format!("{v}"),
-                    _ => return None,
-                };
-                if tok == neg_lbl {
+            let val = var.cells.get(r).and_then(Cell::categorical_token).and_then(|tok| {
+                if tok.as_ref() == neg_lbl {
                     Some(0.0)
-                } else if tok == pos_lbl {
+                } else if tok.as_ref() == pos_lbl {
                     Some(1.0)
                 } else {
                     None
@@ -860,22 +880,12 @@ pub fn extract_mv_pred_cell(cell: &Cell, is_cat: bool) -> Option<RetainedMvPred>
     if !is_cat {
         return cell.active_number().map(RetainedMvPred::Numeric);
     }
-    let tok = match &cell.value {
-        CellValue::Text(s) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            trimmed.to_owned()
-        }
-        CellValue::Number(v) if v.is_finite() => format!("{v}"),
-        _ => return None,
-    };
-    Some(RetainedMvPred::Categorical(tok))
+    cell.categorical_token().map(|tok| RetainedMvPred::Categorical(tok.into_owned()))
 }
 
 /// Resolve ordered categorical levels and promote explicit or default reference levels to index `0`
-/// strictly from retained complete-case rows.
+/// strictly from retained complete-case rows while preserving the source column's entry-order
+/// baseline across cell exclusions.
 pub fn resolve_mv_categorical_levels<R>(
     mv: &MultipleVariablesTable,
     pred_cols: &[usize],
@@ -892,24 +902,14 @@ pub fn resolve_mv_categorical_levels<R>(
             continue;
         }
         let var = &mv.variables[pc];
-        let cells: Vec<Cell> = retained_rows
-            .iter()
-            .filter_map(|row| match get_preds(row).get(pos).and_then(Option::as_ref) {
-                Some(RetainedMvPred::Categorical(tok)) => Some(Cell::text(tok.as_str())),
-                _ => None,
-            })
-            .collect();
-        let retained_col = VariableColumn {
-            title: var.title.clone(),
-            role: var.role,
-            role_inferred: var.role_inferred,
-            source: var.source.clone(),
-            level_order: var.level_order.clone(),
-            cells: cells.into(),
-            display_decimals: var.display_decimals,
-        };
-        let mut lvls: Vec<String> =
-            retained_col.ordered_levels_with(&var.level_order).into_iter().filter(|s| s.included_count > 0).map(|s| s.level).collect();
+        let mut retained_set: HashSet<&str> = HashSet::new();
+        for row in retained_rows {
+            if let Some(RetainedMvPred::Categorical(tok)) = get_preds(row).get(pos).and_then(Option::as_ref) {
+                retained_set.insert(tok.as_str());
+            }
+        }
+        let full_summaries = var.ordered_levels_with(&var.level_order);
+        let mut lvls: Vec<String> = full_summaries.iter().filter(|s| retained_set.contains(s.level.as_str())).map(|s| s.level.clone()).collect();
         if lvls.len() > MAX_FORMULA_CATEGORICAL_LEVELS {
             return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: lvls.len() as f64 });
         }
@@ -921,7 +921,15 @@ pub fn resolve_mv_categorical_levels<R>(
                 }
                 Some(req)
             }
-            None => lvls.first().cloned(),
+            None => {
+                if let Some(default_ref) = full_summaries.first()
+                    && !retained_set.contains(default_ref.level.as_str())
+                    && !lvls.is_empty()
+                {
+                    return Err(StatsError::InvalidParameter { name: "reference_levels", value: pc as f64 });
+                }
+                lvls.first().cloned()
+            }
         };
         if let Some(rl) = ref_lvl {
             lvls.retain(|l| l != &rl);

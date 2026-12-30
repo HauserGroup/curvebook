@@ -347,53 +347,60 @@ fn render_pca_design_controls(
             state.numeric_field_errors.remove("edit.pca.retention.cum_var_val");
         }
     }
-    if let Some(ds) = spec.source_sheet_id.as_ref().and_then(|src| resolve_source_data_sheet(doc, src))
-        && let TableArchetype::MultipleVariables(mv_tbl) = &ds.archetype
-    {
-        let selected_outcome = pcr_outcome_column.or(ep.mv_corr.pcr_outcome_column);
-        let adv_modified = count_pca_advanced_modifications(mv, selected_outcome);
-        if form.modal_disclosure_with_tooltip(
-            "edit.pca.advanced_toggle",
-            tr(locale, "inspector.advanced"),
-            state.pca_advanced_open,
-            adv_modified,
-            "Configure optional supervised Principal Component Regression (PCR) outcome variable.",
-        ) {
-            state.pca_advanced_open = !state.pca_advanced_open;
-        }
-        if state.pca_advanced_open {
-            let card_tokens = form.tokens;
-            let card_meta = &mut *form.meta;
-            form.ui.add_space(card_tokens.metrics.space_xs);
-            crate::egui_shell::ui_kit::settings_card(form.ui, card_tokens, None, |ui| {
-                let mut sub = FormCtx::modal(ui, card_tokens, card_meta);
-                sub.disclosure_subgroup_title(
-                    "Optional PCR Outcome Variable (Supervised Mode)",
-                    Some("Assign a numeric response (Y) to regress on the retained principal components (Principal Component Regression)."),
-                    true,
-                );
-                let items = mv_tbl.variables.iter().enumerate().filter_map(|(idx, var)| {
-                    if matches!(var.role, VariableRole::Label | VariableRole::Categorical) {
-                        return None;
+    if let Some(ds) = spec.source_sheet_id.as_ref().and_then(|src| resolve_source_data_sheet(doc, src)) {
+        let pcr_candidates: Vec<(usize, String)> = match &ds.archetype {
+            TableArchetype::MultipleVariables(mv_tbl) => mv_tbl
+                .variables
+                .iter()
+                .enumerate()
+                .filter(|&(_, var)| !matches!(var.role, VariableRole::Label | VariableRole::Categorical))
+                .map(|(idx, var)| (idx, var.title.clone()))
+                .collect(),
+            TableArchetype::Xy(_) => {
+                crate::egui_shell::stat_anova_modal::xy_with_x_column_titles(doc, spec.source_sheet_id.as_ref()).into_iter().enumerate().collect()
+            }
+            _ => Vec::new(),
+        };
+        if !pcr_candidates.is_empty() {
+            let selected_outcome = pcr_outcome_column.or(ep.mv_corr.pcr_outcome_column);
+            let adv_modified = count_pca_advanced_modifications(mv, selected_outcome);
+            if form.modal_disclosure_with_tooltip(
+                "edit.pca.advanced_toggle",
+                tr(locale, "inspector.advanced"),
+                state.pca_advanced_open,
+                adv_modified,
+                "Configure optional supervised Principal Component Regression (PCR) outcome variable.",
+            ) {
+                state.pca_advanced_open = !state.pca_advanced_open;
+            }
+            if state.pca_advanced_open {
+                let card_tokens = form.tokens;
+                let card_meta = &mut *form.meta;
+                form.ui.add_space(card_tokens.metrics.space_xs);
+                crate::egui_shell::ui_kit::settings_card(form.ui, card_tokens, None, |ui| {
+                    let mut sub = FormCtx::modal(ui, card_tokens, card_meta);
+                    sub.disclosure_subgroup_title(
+                        "Optional PCR Outcome Variable (Supervised Mode)",
+                        Some("Assign a numeric response (Y) to regress on the retained principal components (Principal Component Regression)."),
+                        true,
+                    );
+                    let items = pcr_candidates.iter().map(|(idx, title)| {
+                        let en = r10_pcr_outcome_column(*idx, &spec.selected_data_sets);
+                        SegmentItem::new(format!("edit.pcr.outcome.{idx}"), title.as_str(), *idx, selected_outcome == Some(*idx)).with_enablement(en)
+                    });
+                    if let Some(idx) = sub.toggle_row(items) {
+                        let mut next = spec.clone();
+                        let next_outcome = if selected_outcome == Some(idx) { None } else { Some(idx) };
+                        if let AnalysisKind::Multivariate(MultivariateSpec::Pca { pcr_outcome_column: out_col, .. }) = &mut next.kind {
+                            *out_col = next_outcome;
+                        }
+                        if let Some(y_col) = next_outcome {
+                            next.selected_data_sets.retain(|&c| c != y_col);
+                        }
+                        intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
                     }
-                    let en = r10_pcr_outcome_column(idx, &spec.selected_data_sets);
-                    Some(
-                        SegmentItem::new(format!("edit.pcr.outcome.{idx}"), var.title.as_str(), idx, selected_outcome == Some(idx))
-                            .with_enablement(en),
-                    )
                 });
-                if let Some(idx) = sub.toggle_row(items) {
-                    let mut next = spec.clone();
-                    let next_outcome = if selected_outcome == Some(idx) { None } else { Some(idx) };
-                    if let AnalysisKind::Multivariate(MultivariateSpec::Pca { pcr_outcome_column: out_col, .. }) = &mut next.kind {
-                        *out_col = next_outcome;
-                    }
-                    if let Some(y_col) = next_outcome {
-                        next.selected_data_sets.retain(|&c| c != y_col);
-                    }
-                    intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
-                }
-            });
+            }
         }
     }
 }
@@ -715,4 +722,47 @@ pub(super) fn render_multivariate_design_controls(
     }
     form.ui.add_space(form.tokens.metrics.space_xs);
     render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::egui_shell::FrameInspectMeta;
+    use curvebook_doc::{DataSheet, SubcolumnMode, XyTable};
+
+    #[test]
+    fn xy_multivariate_checklist_indexes_x_at_zero_and_y_from_one() {
+        let mut doc = ProjectDocument::new("XyMvModal").expect("doc");
+        let mut xy = XyTable::new(SubcolumnMode::Single, 2, 3).expect("xy");
+        xy.x_title = String::from("Dose");
+        xy.data_sets[0].title = String::from("WT");
+        xy.data_sets[1].title = String::from("KO");
+        doc.add_data_sheet(DataSheet::new("xy-1", "XY", TableArchetype::Xy(xy)).expect("ds")).expect("add");
+
+        let mv_spec = MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None };
+        let spec = AnalysisSpec::new("res-corr", "xy-1", AnalysisKind::Multivariate(mv_spec.clone())).expect("spec");
+        let ep = EditAnalysisParametersState::default();
+        let mut state = StatsModalsEguiState::default();
+        let tokens = Tokens::default();
+        let preset = LocalePreset::for_locale("en");
+        let ctx = egui::Context::default();
+        let mut meta = FrameInspectMeta::default();
+        let mut out = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() },
+            |ui| {
+                render_multivariate_design_controls(
+                    ui,
+                    MultivariateDesignCtx { doc: &doc, ep: &ep, spec: &spec, mv: &mv_spec, locale_preset: &preset },
+                    &mut state,
+                    &tokens,
+                    &mut meta,
+                    &mut PendingUiIntents::default(),
+                );
+            },
+        );
+        out.textures_delta.clear();
+        assert_eq!(meta.find_by_widget_id("edit.dataset.0").expect("ds 0").label, "Dose");
+        assert_eq!(meta.find_by_widget_id("edit.dataset.1").expect("ds 1").label, "WT");
+        assert_eq!(meta.find_by_widget_id("edit.dataset.2").expect("ds 2").label, "KO");
+    }
 }

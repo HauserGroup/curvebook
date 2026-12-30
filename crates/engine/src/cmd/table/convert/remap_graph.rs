@@ -1,12 +1,13 @@
 //! Graph specification series, point override, and multivariate encoding remapping.
 
 use curvebook_doc::{
-    AnalysisKind, ColorChannelMapping, DataSheet, FactorialComparisonFamilyMode, GraphSpec, PointStyleOverride, ResultSheet, SheetId,
-    SizeChannelMapping, TableKind,
+    AnalysisKind, ColorChannelMapping, DataSheet, FactorialComparisonFamilyMode, GraphSpec, LayoutItem, PointStyleOverride, ProjectDocument,
+    ResultSheet, SheetId, SizeChannelMapping, TableArchetype, TableKind,
 };
 
 use super::super::super::helpers::column_subcolumn_count;
 use super::col_plan::{ColMapTarget, ConversionColPlan};
+use super::remap_analysis::SourceRemapMeta;
 
 /// Lightweight shape summary of a converted `DataSheet` used to validate `point_overrides`
 /// without cloning the underlying cell matrix.
@@ -49,6 +50,22 @@ impl ConvertedSheetBounds {
 
 pub(super) fn graph_references_sheet(spec: &GraphSpec, target_sheet_id: &SheetId) -> bool {
     spec.primary_source_sheet_id == *target_sheet_id || spec.series.iter().any(|s| s.source_sheet_id == *target_sheet_id)
+}
+
+/// Whether `spec` references `target_sheet_id` directly or via a comparison bracket or
+/// `ModelEquation` bound to a result sheet whose `source_sheet_id == target_sheet_id` (`F8`).
+pub(crate) fn graph_references_sheet_or_results(spec: &GraphSpec, target_sheet_id: &SheetId, result_sheets: &[ResultSheet]) -> bool {
+    if graph_references_sheet(spec, target_sheet_id) {
+        return true;
+    }
+    let result_matches = |res_id: &SheetId| {
+        result_sheets.iter().find(|r| r.id == *res_id).is_some_and(|r| r.analysis.source_sheet_id.as_ref() == Some(target_sheet_id))
+    };
+    spec.comparisons.iter().any(|c| result_matches(&c.result_sheet_id))
+        || spec
+            .annotations
+            .iter()
+            .any(|ann| matches!(ann, curvebook_doc::GraphAnnotation::ModelEquation { result_sheet_id, .. } if result_matches(result_sheet_id)))
 }
 
 fn remap_point_override_for_conversion(
@@ -294,19 +311,83 @@ pub(super) fn map_comparison_groups(
     Ok((map(a, "graph comparison group_a")?, map(b, "graph comparison group_b")?))
 }
 
+fn map_exact_col_only(plan: &ConversionColPlan, col: usize, role: &str) -> Result<usize, String> {
+    match plan.cols.get(col) {
+        Some(ColMapTarget::Exact(new_c)) => Ok(*new_c),
+        Some(ColMapTarget::Expanded(_)) => Err(format!("{role} (col {col}) split across multiple columns after conversion")),
+        Some(ColMapTarget::MovedToX) => Err(format!("{role} (col {col}) moved into X column")),
+        Some(ColMapTarget::Unmappable) | None => Err(format!("{role} (col {col}) cannot be mapped after conversion")),
+    }
+}
+
 fn remap_graph_comparisons_and_equations_for_conversion(
     spec: &mut GraphSpec,
+    target_sheet_id: &SheetId,
     plan: &ConversionColPlan,
     ctx: &GraphRemapContext<'_>,
     warnings: &mut Vec<String>,
     graph_id: &SheetId,
 ) {
-    if !plan.keeps_comparison_brackets() {
-        return;
-    }
+    let keeps_brackets = plan.keeps_comparison_brackets();
+    let all_unmappable = plan.all_unmappable();
+    let primary_matches = spec.primary_source_sheet_id == *target_sheet_id;
+    let belongs_to_target = |res_id: &SheetId| -> (bool, Option<&ResultSheet>) {
+        let rs = ctx.result_sheets.iter().find(|r| r.id == *res_id);
+        let belongs = rs.map_or(primary_matches, |r| r.analysis.source_sheet_id.as_ref() == Some(target_sheet_id));
+        (belongs, rs)
+    };
 
     let mut kept_comparisons = Vec::with_capacity(spec.comparisons.len());
     for mut cmp in std::mem::take(&mut spec.comparisons) {
+        let (belongs, rs) = belongs_to_target(&cmp.result_sheet_id);
+        if !belongs {
+            kept_comparisons.push(cmp);
+            continue;
+        }
+        if !keeps_brackets {
+            if all_unmappable {
+                if plan.drop_stale_annotations_on_unmappable {
+                    warnings
+                        .push(format!("Graph `{graph_id}` dropped comparison bracket because `{target_sheet_id}` changed table shape or archetype"));
+                } else {
+                    kept_comparisons.push(cmp);
+                }
+                continue;
+            }
+            if rs.is_some_and(|r| {
+                r.frozen
+                    || matches!(r.status, curvebook_doc::ResultStatus::Failed { .. })
+                    || !r.analysis.kind.is_compatible_with(plan.target_table_kind)
+            }) {
+                kept_comparisons.push(cmp);
+                continue;
+            }
+            if let Some(cells) = cmp.cells.as_mut() {
+                let moved = cells.iter_mut().try_for_each(|c| {
+                    c.column = map_exact_col_only(plan, c.column, "graph comparison cell")?;
+                    Ok::<(), String>(())
+                });
+                match moved {
+                    Ok(()) => kept_comparisons.push(cmp),
+                    Err(reason) => warnings.push(format!("Graph `{graph_id}` dropped comparison bracket: {reason}")),
+                }
+                continue;
+            }
+            match (
+                map_exact_col_only(plan, cmp.group_a, "graph comparison group_a"),
+                map_exact_col_only(plan, cmp.group_b, "graph comparison group_b"),
+            ) {
+                (Ok(ga), Ok(gb)) => {
+                    cmp.group_a = ga;
+                    cmp.group_b = gb;
+                    kept_comparisons.push(cmp);
+                }
+                (Err(reason), _) | (_, Err(reason)) => {
+                    warnings.push(format!("Graph `{graph_id}` dropped comparison bracket: {reason}"));
+                }
+            }
+            continue;
+        }
         if let Some(cells) = cmp.cells.as_mut() {
             let moved = cells.iter_mut().try_for_each(|c| {
                 c.column = plan.map_one(c.column, "graph comparison cell")?;
@@ -318,7 +399,6 @@ fn remap_graph_comparisons_and_equations_for_conversion(
             }
             continue;
         }
-        let rs = ctx.result_sheets.iter().find(|r| r.id == cmp.result_sheet_id);
         match map_comparison_groups((cmp.group_a, cmp.group_b), plan, rs, ctx.source_row_count) {
             Ok(groups) => {
                 (cmp.group_a, cmp.group_b) = groups;
@@ -334,14 +414,83 @@ fn remap_graph_comparisons_and_equations_for_conversion(
     let mut kept_annotations = Vec::with_capacity(spec.annotations.len());
     for mut ann in std::mem::take(&mut spec.annotations) {
         if let curvebook_doc::GraphAnnotation::ModelEquation { ref result_sheet_id, ref mut data_set_index, .. } = ann {
+            let (belongs, rs) = belongs_to_target(result_sheet_id);
+            if !belongs {
+                kept_annotations.push(ann);
+                continue;
+            }
             let curve_indexed = plan.target_table_kind == TableKind::MultipleVariables
-                && ctx.result_sheets.iter().find(|r| r.id == *result_sheet_id).is_some_and(|r| {
+                && rs.is_some_and(|r| {
                     matches!(
                         &r.analysis.kind,
                         AnalysisKind::NonlinearRegression(nl)
-                            if !nl.mv_group_columns.is_empty() || nl.mv_y_columns.len() > 1 || nl.plot_distribution.is_some()
+                            if !nl.mv_group_columns.is_empty()
+                                || !nl.mv_y_columns.is_empty()
+                                || nl.mv_y_column.is_some()
+                                || nl.plot_distribution.is_some()
                     )
                 });
+            let mv_to_xy_curve_indexed = plan.target_table_kind == TableKind::Xy
+                && plan.cols.iter().any(|c| matches!(c, ColMapTarget::MovedToX))
+                && rs.is_some_and(|r| matches!(&r.analysis.kind, AnalysisKind::NonlinearRegression(_) | AnalysisKind::LinearRegression(_)));
+            if !keeps_brackets {
+                if all_unmappable {
+                    if plan.drop_stale_annotations_on_unmappable {
+                        warnings.push(format!(
+                            "Graph `{graph_id}` dropped model equation annotation because `{target_sheet_id}` changed table shape or archetype"
+                        ));
+                    } else {
+                        kept_annotations.push(ann);
+                    }
+                    continue;
+                }
+                // Option B (`F53`): preserve `ModelEquation` across `XY -> Column -> XY -> MV`
+                // round-trip (`session_invariant_fuzzer.rs:633,1093`) when `x_injected_at_col0`,
+                // frozen, curve-indexed, or already `Failed` from an incompatible intermediate
+                // table; map `MV -> Xy` curves via `selected_data_sets` (`F64`), otherwise remap
+                // `Exact` or drop on `MovedToX`/`Expanded` (`F53`).
+                let already_failed = rs.is_some_and(|r| matches!(r.status, curvebook_doc::ResultStatus::Failed { .. }));
+                if rs.is_some_and(|r| r.frozen) || plan.x_injected_at_col0 || curve_indexed || already_failed {
+                    kept_annotations.push(ann);
+                    continue;
+                }
+                if mv_to_xy_curve_indexed && let Some(r) = rs {
+                    let sel = &r.analysis.selected_data_sets;
+                    if sel.is_empty() {
+                        kept_annotations.push(ann);
+                        continue;
+                    }
+                    let mapped = if !sel.iter().any(|&c| c >= plan.converted_col_count) {
+                        if r.fitted_curves.len() == sel.len() {
+                            r.fitted_curves.iter().position(|c| c.data_set_index == *data_set_index).and_then(|pos| sel.get(pos).copied())
+                        } else {
+                            sel.get(*data_set_index).copied()
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(new_idx) = mapped {
+                        *data_set_index = new_idx;
+                        kept_annotations.push(ann);
+                    } else {
+                        warnings.push(format!(
+                            "Graph `{graph_id}` dropped model equation annotation because curve {} on `{result_sheet_id}` could not be mapped after conversion",
+                            *data_set_index
+                        ));
+                    }
+                    continue;
+                }
+                match map_exact_col_only(plan, *data_set_index, "graph model equation data_set_index") {
+                    Ok(mapped) => {
+                        *data_set_index = mapped;
+                        kept_annotations.push(ann);
+                    }
+                    Err(reason) => {
+                        warnings.push(format!("Graph `{graph_id}` dropped model equation annotation: {reason}"));
+                    }
+                }
+                continue;
+            }
             if curve_indexed {
                 kept_annotations.push(ann);
                 continue;
@@ -428,9 +577,7 @@ pub(crate) fn remap_graph_spec_for_conversion(
         remap_graph_point_overrides_for_conversion(spec, target_sheet_id, &series_remaps, plan, converted_bounds, warnings, graph_id);
     }
 
-    if spec.primary_source_sheet_id == *target_sheet_id {
-        remap_graph_comparisons_and_equations_for_conversion(spec, plan, ctx, warnings, graph_id);
-    }
+    remap_graph_comparisons_and_equations_for_conversion(spec, target_sheet_id, plan, ctx, warnings, graph_id);
 
     if spec.primary_source_sheet_id == *target_sheet_id
         && let Some(mv) = &mut spec.multivariate
@@ -491,8 +638,197 @@ pub(crate) fn remap_graph_spec_for_conversion(
     }
 }
 
-/// Keep `GraphAnnotation::EmbeddedResultTable::selected_rows` pointing at the same named rows
-/// when an upstream result tab regenerates with shifted or reordered rows (`F39`).
+fn live_table_has_leading_axis(kind: TableKind) -> bool {
+    matches!(kind, TableKind::Xy | TableKind::Survival)
+}
+
+fn live_table_subcol_widths(arch: &TableArchetype) -> Vec<usize> {
+    match arch {
+        TableArchetype::Xy(xy) => vec![xy.y_subcolumn_mode.subcolumn_count().max(1); xy.data_sets.len()],
+        TableArchetype::Grouped(grp) => vec![grp.subcolumn_mode.subcolumn_count().max(1); grp.data_sets.len()],
+        TableArchetype::Nested(nes) => nes.groups.iter().map(|g| g.biological_unit_count().max(1)).collect(),
+        _ => vec![1; arch.column_count()],
+    }
+}
+
+fn decode_live_table_grid_col(grid_col: usize, leading_axis: usize, widths: &[usize]) -> Option<(usize, usize)> {
+    let mut rem = grid_col.checked_sub(leading_axis)?;
+    for (ds_idx, &w) in widths.iter().enumerate() {
+        let w = w.max(1);
+        if rem < w {
+            return Some((ds_idx, rem));
+        }
+        rem -= w;
+    }
+    None
+}
+
+fn encode_live_table_grid_col(ds_idx: usize, sub_off: usize, leading_axis: usize, widths: &[usize]) -> Option<usize> {
+    let dst_w = widths.get(ds_idx).copied()?.max(1);
+    if sub_off >= dst_w {
+        return None;
+    }
+    let prefix: usize = widths.get(..ds_idx)?.iter().map(|&w| w.max(1)).sum();
+    leading_axis.checked_add(prefix)?.checked_add(sub_off)
+}
+
+/// Remap `LayoutItem::LiveTable::selected_cols` on a single `LayoutSheet` for `target_sheet_id`
+/// (`F9`, `F35`).
+fn remap_layout_sheet_live_tables_for_col_plan(
+    ls: &mut curvebook_doc::LayoutSheet,
+    target_sheet_id: &SheetId,
+    is_data_sheet: bool,
+    plan: &ConversionColPlan,
+    source_meta: &SourceRemapMeta,
+    dst_widths: &[usize],
+    warnings: &mut Vec<String>,
+) {
+    let src_kind = source_meta.source_kind.unwrap_or(plan.target_table_kind);
+    let src_leading = usize::from(live_table_has_leading_axis(src_kind));
+    let dst_leading = usize::from(live_table_has_leading_axis(plan.target_table_kind));
+    let src_widths: Vec<usize> =
+        if source_meta.subcol_widths.len() == plan.cols.len() { source_meta.subcol_widths.clone() } else { vec![1; plan.cols.len()] };
+    let lid = ls.id.clone();
+    for item in &mut ls.spec.items {
+        let LayoutItem::LiveTable { id: item_id, source_sheet_id, tab_id, selected_cols: Some(cols), .. } = item else {
+            continue;
+        };
+        if source_sheet_id != target_sheet_id || cols.is_empty() || (!is_data_sheet && tab_id.is_some()) {
+            continue;
+        }
+        let before = cols.len();
+        let mut mapped = Vec::with_capacity(before);
+        for &gc in cols.iter() {
+            if src_leading == 1 && gc == 0 {
+                if dst_leading == 1 || plan.x_injected_at_col0 {
+                    mapped.push(0);
+                }
+                continue;
+            }
+            let Some((ds_idx, sub_off)) = decode_live_table_grid_col(gc, src_leading, &src_widths) else {
+                continue;
+            };
+            match plan.cols.get(ds_idx) {
+                Some(ColMapTarget::Exact(new_ds)) => {
+                    if let Some(ngc) = encode_live_table_grid_col(*new_ds, sub_off, dst_leading, dst_widths) {
+                        mapped.push(ngc);
+                    }
+                }
+                Some(ColMapTarget::Expanded(expanded)) => {
+                    let src_w = src_widths.get(ds_idx).copied().unwrap_or(1);
+                    if src_w <= 1 {
+                        for &new_ds in expanded {
+                            if let Some(ngc) = encode_live_table_grid_col(new_ds, 0, dst_leading, dst_widths) {
+                                mapped.push(ngc);
+                            }
+                        }
+                    } else if let Some(&new_ds) = expanded.get(sub_off)
+                        && let Some(ngc) = encode_live_table_grid_col(new_ds, 0, dst_leading, dst_widths)
+                    {
+                        mapped.push(ngc);
+                    }
+                }
+                Some(ColMapTarget::MovedToX) => {
+                    if dst_leading == 1 {
+                        mapped.push(0);
+                    }
+                }
+                Some(ColMapTarget::Unmappable) | None => {}
+            }
+        }
+        if mapped.len() < before {
+            warnings.push(format!(
+                "Layout `{lid}` live table `{item_id}` dropped {} column selection(s) after editing `{target_sheet_id}`",
+                before - mapped.len()
+            ));
+        }
+        *cols = mapped;
+    }
+}
+
+/// Remap `LayoutItem::LiveTable::selected_cols` bound directly to data sheet (or genuinely
+/// tab-less analyzable result sheet with `tab_id: None`) `target_sheet_id` across column edits and
+/// conversions (`F9`, `F35`, `F50`).
+pub(crate) fn remap_layout_live_tables_for_col_plan(
+    doc: &mut ProjectDocument,
+    target_sheet_id: &SheetId,
+    plan: &ConversionColPlan,
+    source_meta: &SourceRemapMeta,
+    converted_sheet_override: Option<&DataSheet>,
+    warnings: &mut Vec<String>,
+) {
+    let is_data_sheet = doc.data_sheet(target_sheet_id).is_some();
+    let targets_data_cols = is_data_sheet
+        || doc.result_sheet(target_sheet_id).is_some_and(|rs| rs.tabs.is_empty() && rs.scalars.is_empty() && rs.analyzable_data.is_some());
+    if !targets_data_cols {
+        return;
+    }
+    let dst_widths: Vec<usize> = converted_sheet_override
+        .or_else(|| doc.data_sheet(target_sheet_id))
+        .or_else(|| doc.result_sheet(target_sheet_id).and_then(|rs| rs.analyzable_data.as_ref()))
+        .map_or_else(|| vec![1; plan.converted_col_count], |ds| live_table_subcol_widths(&ds.archetype));
+
+    for ls in &mut doc.layout_sheets {
+        remap_layout_sheet_live_tables_for_col_plan(ls, target_sheet_id, is_data_sheet, plan, source_meta, &dst_widths, warnings);
+    }
+}
+
+fn remap_selected_tab_indices(selected: &mut Vec<usize>, old_labels: &[String], new_labels: &[String]) {
+    if selected.is_empty() || old_labels == new_labels {
+        return;
+    }
+    let trimmed_old: Vec<&str> = old_labels.iter().map(|s| s.trim()).collect();
+    let trimmed_new: Vec<&str> = new_labels.iter().map(|s| s.trim()).collect();
+
+    // First resolve every selected index whose old label is unique in `old_labels` and uniquely
+    // present in `new_labels`. Ambiguous labels abort the remap so we never guess between duplicates.
+    let mut resolved: Vec<Option<usize>> = Vec::with_capacity(selected.len());
+    let mut used_new: Vec<bool> = vec![false; new_labels.len()];
+    for &idx in selected.iter() {
+        let Some(&lbl) = trimmed_old.get(idx).filter(|s| !s.is_empty()) else {
+            return;
+        };
+        if trimmed_old.iter().filter(|&&s| s == lbl).count() != 1 {
+            return;
+        }
+        let matches: Vec<usize> = trimmed_new.iter().enumerate().filter(|&(_, &s)| s == lbl).map(|(i, _)| i).collect();
+        match matches.as_slice() {
+            [new_i] => {
+                if let Some(slot) = used_new.get_mut(*new_i) {
+                    *slot = true;
+                }
+                resolved.push(Some(*new_i));
+            }
+            [] => resolved.push(None),
+            _ => return,
+        }
+    }
+
+    // Preserve in-place renames when label count is unchanged and the same position now holds a
+    // brand-new label that did not exist in `old_labels` and was not claimed by another match.
+    let same_len = old_labels.len() == new_labels.len();
+    let mut mapped = Vec::with_capacity(selected.len());
+    for (&old_idx, matched) in selected.iter().zip(resolved) {
+        if let Some(new_idx) = matched {
+            mapped.push(new_idx);
+        } else if same_len
+            && used_new.get(old_idx).is_some_and(|&used| !used)
+            && let Some(&fresh_lbl) = trimmed_new.get(old_idx)
+            && !fresh_lbl.is_empty()
+            && !trimmed_old.contains(&fresh_lbl)
+        {
+            if let Some(slot) = used_new.get_mut(old_idx) {
+                *slot = true;
+            }
+            mapped.push(old_idx);
+        }
+    }
+    *selected = mapped;
+}
+
+/// Keep `GraphAnnotation::EmbeddedResultTable` and `LayoutItem::LiveTable` `selected_rows` and
+/// `selected_cols` pointing at the same named rows/columns when an upstream result tab regenerates
+/// with shifted, reordered, or removed rows/columns (`F39`, `F9`).
 pub(crate) fn remap_embedded_result_table_rows(
     doc: &mut curvebook_doc::ProjectDocument,
     result_sheet_id: &SheetId,
@@ -501,45 +837,46 @@ pub(crate) fn remap_embedded_result_table_rows(
 ) {
     fn find_tab<'a>(tabs: &'a [curvebook_doc::ResultTab], tab_id: Option<&str>) -> Option<&'a curvebook_doc::ResultTab> {
         match tab_id {
-            Some(id) => tabs.iter().find(|t| t.id == id),
+            Some(id) => tabs.iter().find(|t| t.id == id || t.title.eq_ignore_ascii_case(id)),
             None => tabs.first(),
         }
     }
     for gs in &mut doc.graph_sheets {
         for ann in &mut gs.spec.annotations {
-            let curvebook_doc::GraphAnnotation::EmbeddedResultTable { result_sheet_id: ann_res, tab_id, selected_rows: Some(rows), .. } = ann else {
+            let curvebook_doc::GraphAnnotation::EmbeddedResultTable { result_sheet_id: ann_res, tab_id, selected_rows, selected_cols, .. } = ann
+            else {
                 continue;
             };
-            if ann_res != result_sheet_id || rows.is_empty() {
+            if ann_res != result_sheet_id {
                 continue;
             }
             let (Some(old_tab), Some(new_tab)) = (find_tab(old_tabs, tab_id.as_deref()), find_tab(new_tabs, tab_id.as_deref())) else {
                 continue;
             };
-            if old_tab.row_labels == new_tab.row_labels {
+            if let Some(rows) = selected_rows.as_mut() {
+                remap_selected_tab_indices(rows, &old_tab.row_labels, &new_tab.row_labels);
+            }
+            if let Some(cols) = selected_cols.as_mut() {
+                remap_selected_tab_indices(cols, &old_tab.column_headers, &new_tab.column_headers);
+            }
+        }
+    }
+    for ls in &mut doc.layout_sheets {
+        for item in &mut ls.spec.items {
+            let LayoutItem::LiveTable { source_sheet_id, tab_id, selected_rows, selected_cols, .. } = item else {
+                continue;
+            };
+            if source_sheet_id != result_sheet_id {
                 continue;
             }
-            let mut mapped = Vec::with_capacity(rows.len());
-            let mut all_unique_and_matched = true;
-            for &r in rows.iter() {
-                let Some(lbl) = old_tab.row_labels.get(r).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
-                    all_unique_and_matched = false;
-                    break;
-                };
-                if old_tab.row_labels.iter().filter(|s| s.trim() == lbl).count() != 1 {
-                    all_unique_and_matched = false;
-                    break;
-                }
-                let matches: Vec<usize> = new_tab.row_labels.iter().enumerate().filter(|(_, s)| s.trim() == lbl).map(|(i, _)| i).collect();
-                if let [new_r] = matches.as_slice() {
-                    mapped.push(*new_r);
-                } else {
-                    all_unique_and_matched = false;
-                    break;
-                }
+            let (Some(old_tab), Some(new_tab)) = (find_tab(old_tabs, tab_id.as_deref()), find_tab(new_tabs, tab_id.as_deref())) else {
+                continue;
+            };
+            if let Some(rows) = selected_rows.as_mut() {
+                remap_selected_tab_indices(rows, &old_tab.row_labels, &new_tab.row_labels);
             }
-            if all_unique_and_matched {
-                *rows = mapped;
+            if let Some(cols) = selected_cols.as_mut() {
+                remap_selected_tab_indices(cols, &old_tab.column_headers, &new_tab.column_headers);
             }
         }
     }

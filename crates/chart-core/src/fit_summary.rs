@@ -435,7 +435,7 @@ pub fn extract_fit_summary_entries(graph: &GraphSheet, doc: &ProjectDocument, ma
         out.push(FitSummaryEntry {
             series_label,
             equation_label,
-            color: resolved_series_curve_color(series, palette.color_at(idx)),
+            color: resolved_series_curve_color(series, palette.color_at(series.palette_slot.unwrap_or(idx))),
             converged: curve.converged,
             ambiguous: curve.ambiguous,
             imported_label,
@@ -871,4 +871,52 @@ pub fn render_fit_summary_card(scene: &mut ChartScene, entries: &[FitSummaryEntr
         bounds_pt,
         plot_rect_pt: None,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, CurveSamplePoint, DataSheet, FittedCurveOverlay, GraphSheet, GraphicalDataObject, NonlinearFitSpec,
+        ProjectDocument, RegressionOverlaySpec, ReplicateLineMode, ResultSheet, ResultStatus, SheetId, SubcolumnMode, TableArchetype, XyTable,
+    };
+    use curvebook_palette::PaletteId;
+
+    use super::extract_fit_summary_entries;
+
+    #[test]
+    fn f46_fit_summary_uses_series_palette_slot_color() {
+        let xy = XyTable::new(SubcolumnMode::Single, 2, 3).expect("xy");
+        let ds = DataSheet::new(SheetId::new("xy-fs"), "XyFs", TableArchetype::Xy(xy)).expect("ds");
+        let mut rs = ResultSheet::new(
+            AnalysisSpec::new("res-fs", "xy-fs", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("straight_line")))).expect("spec"),
+        )
+        .expect("rs");
+        rs.status = ResultStatus::UpToDate;
+        rs.fitted_curves.push(FittedCurveOverlay {
+            data_set_index: 1,
+            equation_id: "straight_line".into(),
+            converged: true,
+            ambiguous: false,
+            points: vec![CurveSamplePoint { x: 0.0, y: 0.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None }],
+        });
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-fs"), &ds).expect("gs");
+        gs.spec.set_palette(PaletteId::OkabeIto);
+        gs.spec.series.remove(0); // Only data_set_index = 1 remains at idx = 0.
+        gs.spec.series[0].palette_slot = Some(5);
+        gs.spec.series[0].gdo =
+            GraphicalDataObject::ScatterAndLine { marker: None, line: None, replicate_lines: ReplicateLineMode::default(), area_fill: None };
+        gs.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+            result_sheet_id: rs.id.clone(),
+            sample_segments: 256,
+            show_confidence_band: false,
+            show_prediction_band: false,
+            shaded_ribbon: false,
+        });
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds).expect("add ds");
+        doc.add_result_sheet(rs).expect("add rs");
+        let entries = extract_fit_summary_entries(&gs, &doc, 4);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].color, gs.spec.palette.color_at(5), "fit summary must use palette_slot 5, not idx 0");
+    }
 }

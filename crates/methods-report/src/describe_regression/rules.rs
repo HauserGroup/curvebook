@@ -2,7 +2,7 @@
 //! manuscript model-comparison helpers for nonlinear regression reports.
 
 use curvebook_doc::{
-    HookSource, IdentifiabilityMode, ModelComparisonMethod, ModelComparisonQuestion, NonlinearFitSpec, ParameterRule, ParameterScope,
+    DataSheet, HookSource, IdentifiabilityMode, ModelComparisonMethod, ModelComparisonQuestion, NonlinearFitSpec, ParameterRule, ParameterScope,
     ProjectDocument, RelationalConstraintOp, ResultSheet,
 };
 
@@ -144,22 +144,59 @@ pub(in crate::describe_regression) fn push_rule_sentence(
     dst.push(plain("."));
 }
 
+fn format_hook_source_for_mode(doc: Option<&ProjectDocument>, manuscript: bool, hook: &HookSource) -> String {
+    if manuscript {
+        return format_hook_source_with_doc(doc, hook);
+    }
+    match hook {
+        HookSource::ResultScalar { result_sheet_id, parameter_key, data_set_index } => {
+            let res_opt = doc.and_then(|d| d.result_sheet(result_sheet_id));
+            let src = res_opt.map_or(result_sheet_id.as_str(), ResultSheet::title);
+            match data_set_index {
+                Some(idx) => {
+                    let lbl = res_opt.map_or_else(
+                        || format!("dataset {}", idx + 1),
+                        |r| {
+                            let sds = r.analysis.source_sheet_id.as_ref().and_then(|sid| doc.and_then(|d| d.resolve_source_data_sheet(sid)));
+                            dataset_or_curve_label(r, sds, *idx)
+                        },
+                    );
+                    format!("fitted scalar '{parameter_key}' ({lbl}) from '{src}'")
+                }
+                None => format!("fitted scalar '{parameter_key}' from '{src}'"),
+            }
+        }
+        _ => format_hook_source_with_doc(None, hook),
+    }
+}
+
+pub(in crate::describe_regression) fn per_dataset_constant_label(res: &ResultSheet, source_ds: Option<&DataSheet>, ds: usize) -> String {
+    dataset_or_curve_label(res, source_ds, ds)
+}
+
 pub(in crate::describe_regression) fn describe_fixed_or_shared_rule_runs(
     doc: Option<&ProjectDocument>,
+    res: &ResultSheet,
+    source_ds: Option<&DataSheet>,
+    manuscript: bool,
     canonical_name: &str,
     rule: &ParameterRule,
 ) -> Vec<TextRun> {
-    let manuscript = doc.is_some();
-    let per_ds_str =
-        |pairs: &[(usize, f64)]| pairs.iter().map(|(ds, v)| format!("DS{} = {}", ds + 1, format_exact_float(*v))).collect::<Vec<_>>().join(", ");
+    let per_ds_str = |pairs: &[(usize, f64)]| {
+        pairs
+            .iter()
+            .map(|(ds, v)| format!("{} = {}", per_dataset_constant_label(res, source_ds, *ds), format_exact_float(*v)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let scope_desc = match (&rule.scope, manuscript) {
         (ParameterScope::Local, true) => String::from("fitted independently per dataset"),
         (ParameterScope::Local, false) => String::from("fitted independently per dataset (local)"),
         (ParameterScope::SharedGlobal, _) => String::from("shared globally across all datasets"),
         (ParameterScope::Constant(v), true) => format!("fixed at {}", format_exact_float(*v)),
         (ParameterScope::Constant(v), false) => format!("fixed constant {}", format_exact_float(*v)),
-        (ParameterScope::HookedConstant(hook), true) => format!("fixed to {}", format_hook_source_with_doc(doc, hook)),
-        (ParameterScope::HookedConstant(hook), false) => format!("fixed to hooked constant ({})", format_hook_source_with_doc(doc, hook)),
+        (ParameterScope::HookedConstant(hook), true) => format!("fixed to {}", format_hook_source_for_mode(doc, true, hook)),
+        (ParameterScope::HookedConstant(hook), false) => format!("fixed to hooked constant ({})", format_hook_source_for_mode(doc, false, hook)),
         (ParameterScope::PerDatasetConstant(pairs), _) => format!("fixed per dataset ({})", per_ds_str(pairs)),
         (ParameterScope::ColumnTitleConstant, true) => String::from("fixed to the numeric dataset column title"),
         (ParameterScope::ColumnTitleConstant, false) => String::from("fixed to numeric value parsed from dataset column title"),

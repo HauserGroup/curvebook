@@ -568,4 +568,37 @@ mod tests {
             assert_eq!(az.factorial_three_way, ticked, "{columns} columns");
         }
     }
+
+    #[test]
+    fn xy_multivariate_entries_use_x_zero_and_translate_selections() {
+        use curvebook_doc::{SubcolumnMode, XyTable};
+
+        let mut xy = XyTable::new(SubcolumnMode::Single, 2, 4).expect("xy");
+        xy.x_title = String::from("Dose");
+        xy.data_sets[0].title = String::from("WT");
+        xy.data_sets[1].title = String::from("KO");
+        let ds = DataSheet::new("xy-mv", "XY", TableArchetype::Xy(xy)).expect("ds");
+
+        let mut az = AnalyzeDialogState::default();
+        az.open_for_data_sheet(&ds);
+        assert!(!az.selected_entry_uses_xy_x_zero());
+        // Select Y0 ("WT") while on a Y=0 entry, then switch to Correlation Matrix (X=0).
+        az.selected_data_sets = vec![0];
+        az.select_catalog_entry("stats.corr_matrix");
+        assert!(az.selected_entry_uses_xy_x_zero());
+        assert_eq!(az.selected_data_sets, vec![1], "WT must shift from Y=0 index 0 to X=0 index 1");
+
+        // Switching between X=0 Multivariate entries preserves indices verbatim (including X = 0).
+        az.selected_data_sets = vec![0, 1];
+        az.select_catalog_entry("stats.pca");
+        assert!(az.selected_entry_uses_xy_x_zero());
+        assert_eq!(az.selected_data_sets, vec![0, 1]);
+        let intent = az.build_create_new_intent().expect("pca run intent");
+        assert_eq!(intent.params["selected_data_sets"], json!([0, 1]));
+
+        // Switching back to a Y=0 entry drops X (0) and shifts Y indices back down by 1.
+        az.select_catalog_entry("fit.nonlinear");
+        assert!(!az.selected_entry_uses_xy_x_zero());
+        assert_eq!(az.selected_data_sets, vec![0]);
+    }
 }

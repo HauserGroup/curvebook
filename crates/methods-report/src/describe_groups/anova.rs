@@ -515,15 +515,22 @@ fn ancova_cell_category_label(cell: &Cell) -> Option<String> {
 }
 
 fn ancova_group_levels(s: &AncovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<String> {
-    if let Some(numbering) = res.analysis.level_numbering.first() {
+    if let Some(numbering) = res.analysis.level_numbering.first().filter(|n| !n.levels.is_empty()) {
         return numbering.labels();
     }
-    if let Some(tab) = res.tabs.iter().find(|t| t.id == "ancova-adjusted-means")
+    if res.is_computed_up_to_date()
+        && let Some(tab) = res.tabs.iter().find(|t| t.id == "ancova-adjusted-means")
         && !tab.row_labels.is_empty()
     {
         return tab.row_labels.clone();
     }
     let Some(ds) = source_ds else {
+        if res.is_computed_readable()
+            && let Some(tab) = res.tabs.iter().find(|t| t.id == "ancova-adjusted-means")
+            && !tab.row_labels.is_empty()
+        {
+            return tab.row_labels.clone();
+        }
         return Vec::new();
     };
     match &ds.archetype {
@@ -534,7 +541,6 @@ fn ancova_group_levels(s: &AncovaSpec, res: &ResultSheet, source_ds: Option<&Dat
             let Some(g_var) = mv.variables.get(s.group_column) else {
                 return Vec::new();
             };
-            let mut levels = Vec::new();
             let mut seen = std::collections::BTreeSet::new();
             for r in 0..mv.row_count() {
                 let Some(_) = y_var.cells.get(r).and_then(Cell::active_number).filter(|v| v.is_finite()) else {
@@ -547,11 +553,13 @@ fn ancova_group_levels(s: &AncovaSpec, res: &ResultSheet, source_ds: Option<&Dat
                     .covariate_columns
                     .iter()
                     .all(|&c| mv.variables.get(c).and_then(|v| v.cells.get(r)).and_then(Cell::active_number).is_some_and(f64::is_finite));
-                if covs_ok && seen.insert(g_lbl.clone()) {
-                    levels.push(g_lbl);
+                if covs_ok {
+                    seen.insert(g_lbl);
                 }
             }
-            if levels.len() >= 2 { levels } else { g_var.ordered_levels_with(&g_var.level_order).into_iter().map(|lv| lv.level).collect() }
+            let ordered: Vec<String> = g_var.ordered_levels_with(&g_var.level_order).into_iter().map(|lv| lv.level).collect();
+            let active: Vec<String> = ordered.iter().filter(|lv| seen.contains(*lv)).cloned().collect();
+            if active.len() >= 2 { active } else { ordered }
         }
         TableArchetype::Xy(xy) => {
             let selected: Vec<usize> = if res.analysis.selected_data_sets.is_empty() {
@@ -673,5 +681,61 @@ pub(super) fn df_method_label(df_method: MixedModelDfMethod) -> &'static str {
     match df_method {
         MixedModelDfMethod::KenwardRoger => "Kenward-Roger",
         MixedModelDfMethod::Satterthwaite => "Satterthwaite",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, AncovaSpec, DataSheet, MultiplicityMethod, MultiplicitySpec, ProjectDocument, ResultSheet, ResultStatus,
+        ResultTab, ResultTabKind, SheetId, SubcolumnMode, TableArchetype, XyTable,
+    };
+
+    use crate::{ReportFormat, generate_methods_report};
+
+    #[test]
+    fn f25_ancova_group_levels_skips_stale_tab_labels_when_dirty_or_frozen_stale() -> Result<(), Box<dyn std::error::Error>> {
+        let mut doc = ProjectDocument::new("AncovaStale")?;
+        let mut xy = XyTable::new(SubcolumnMode::Single, 3, 4)?;
+        xy.data_sets[0].title = "Inserted".into();
+        xy.data_sets[1].title = "Vehicle".into();
+        xy.data_sets[2].title = "Treated".into();
+        doc.add_data_sheet(DataSheet::new("xy-anc", "XY", TableArchetype::Xy(xy))?)?;
+
+        let spec = AnalysisSpec::new(
+            "res-anc",
+            "xy-anc",
+            AnalysisKind::Ancova(AncovaSpec {
+                multiplicity: MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 1 }, ..MultiplicitySpec::default() },
+                ..AncovaSpec::default()
+            }),
+        )?;
+        let stale_tab = ResultTab {
+            id: "ancova-adjusted-means".into(),
+            title: "Adjusted Means".into(),
+            kind: ResultTabKind::MainSummary,
+            column_headers: vec!["Mean".into()],
+            row_labels: vec!["Vehicle".into(), "Treated".into()],
+            rows: Vec::new(),
+            footnotes: Vec::new(),
+        };
+
+        for (frozen, status) in [(false, ResultStatus::Dirty), (true, ResultStatus::FrozenStale)] {
+            let mut rs = ResultSheet::new(spec.clone())?;
+            rs.frozen = frozen;
+            rs.status = status.clone();
+            rs.tabs.push(stale_tab.clone());
+            if let Some(existing) = doc.result_sheet_mut(&SheetId::new("res-anc")) {
+                *existing = rs;
+            } else {
+                doc.add_result_sheet(rs)?;
+            }
+            let report = generate_methods_report(&doc, &SheetId::new("res-anc"), ReportFormat::PlainText)?;
+            assert!(
+                report.contains("Control group level for post-hoc comparisons: Vehicle."),
+                "status={status:?} must resolve live control 'Vehicle', not stale tab row_labels[1]='Treated': {report}"
+            );
+        }
+        Ok(())
     }
 }

@@ -14,7 +14,9 @@ use crate::modal_predicates::{ControlEnablement, r9_pvalue_precision_spinner};
 
 use crate::egui_shell::form_ctx::{CheckItem, FormCtx, SegmentItem, StepperRowSpec, edit_analysis_draft};
 use crate::egui_shell::inspect_bridge::ModalCaptureReport;
-use crate::egui_shell::stat_anova_modal::{ClippedTextSpec, column_titles_for_draft, render_clipped_text, render_selectable_status_text};
+use crate::egui_shell::stat_anova_modal::{
+    ClippedTextSpec, column_titles_for_draft, render_clipped_text, render_selectable_status_text, xy_with_x_column_titles,
+};
 use crate::egui_shell::ui_kit::{
     AnalysisParamFooterAction, AnalysisParamFooterSpec, ButtonRole, ButtonSpec, ButtonWidth, ModalFrameCtx, ModalShellSpec, button, record_widget,
     render_analysis_param_footer, show_modal_shell,
@@ -518,16 +520,14 @@ pub(super) fn render_cov_structure_picker(
     }
 }
 
-pub(in crate::egui_shell) fn render_dataset_checklist_with_title(
+fn render_dataset_checklist_for_titles(
     form: &mut FormCtx<'_>,
-    doc: &ProjectDocument,
-    source_sheet_id: Option<&SheetId>,
+    titles: &[String],
     selected_data_sets: &[usize],
     show_title: bool,
     one_sample_explicit: bool,
     intents: &mut PendingUiIntents,
 ) {
-    let titles = column_titles_for_draft(doc, source_sheet_id);
     let all_selected = if one_sample_explicit {
         !titles.is_empty() && selected_data_sets.len() == titles.len() && (0..titles.len()).all(|i| selected_data_sets.contains(&i))
     } else {
@@ -560,6 +560,19 @@ pub(in crate::egui_shell) fn render_dataset_checklist_with_title(
     });
 }
 
+pub(in crate::egui_shell) fn render_dataset_checklist_with_title(
+    form: &mut FormCtx<'_>,
+    doc: &ProjectDocument,
+    source_sheet_id: Option<&SheetId>,
+    selected_data_sets: &[usize],
+    show_title: bool,
+    one_sample_explicit: bool,
+    intents: &mut PendingUiIntents,
+) {
+    let titles = column_titles_for_draft(doc, source_sheet_id);
+    render_dataset_checklist_for_titles(form, &titles, selected_data_sets, show_title, one_sample_explicit, intents);
+}
+
 pub(super) fn render_dataset_checklist(
     ui: &mut Ui,
     doc: &ProjectDocument,
@@ -570,7 +583,12 @@ pub(super) fn render_dataset_checklist(
 ) {
     let mut form = FormCtx::modal(ui, tokens, meta);
     let one_sample_explicit = matches!(&spec.kind, AnalysisKind::TwoGroupComparison(tg) if tg.method.is_one_sample());
-    render_dataset_checklist_with_title(&mut form, doc, spec.source_sheet_id.as_ref(), &spec.selected_data_sets, true, one_sample_explicit, intents);
+    let titles = if matches!(spec.kind, AnalysisKind::Multivariate(_)) {
+        xy_with_x_column_titles(doc, spec.source_sheet_id.as_ref())
+    } else {
+        column_titles_for_draft(doc, spec.source_sheet_id.as_ref())
+    };
+    render_dataset_checklist_for_titles(&mut form, &titles, &spec.selected_data_sets, true, one_sample_explicit, intents);
 }
 
 /// Resolve the source [`DataSheet`] for an analysis, delegating to [`ProjectDocument::resolve_source_data_sheet`]

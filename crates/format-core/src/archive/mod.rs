@@ -622,6 +622,7 @@ pub fn strip_project_data_for_template(doc: &ProjectDocument) -> Result<ProjectD
     let mut dropped_graph_ids: HashSet<SheetId> = HashSet::new();
     out.graph_sheets.retain_mut(|graph| {
         graph.origin = None;
+        graph.spec.point_overrides.clear();
         if !dropped_result_ids.is_empty() {
             graph.spec.series.retain(|s| !dropped_result_ids.contains(&s.source_sheet_id));
             for series in &mut graph.spec.series {
@@ -762,5 +763,34 @@ mod guard_tests {
         let reopened = super::open_template_bytes(&bytes).expect("reopen template");
         assert!(reopened.checkpoints.is_empty());
         assert!(reopened.image_assets.is_empty());
+    }
+
+    #[test]
+    fn template_strip_clears_graph_point_overrides_on_emptied_tables() {
+        use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, GraphSheet, PointStyleOverride, TableArchetype};
+
+        let mut doc = curvebook_doc::ProjectDocument::new("Template Overrides").expect("new doc");
+        let ds = DataSheet::new("d1", "D1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3).expect("col")))
+            .expect("ds");
+        let mut gs = GraphSheet::new_uninitialized_for_data("g1", &ds).expect("graph");
+        gs.initialized = true;
+        gs.spec.point_overrides.push(PointStyleOverride {
+            series_index: 0,
+            point_index: 0,
+            subcol: None,
+            color: Some(curvebook_palette::Rgba8::rgb(255, 0, 0)),
+            symbol: None,
+            size_pt: None,
+            border_width_pt: None,
+            fill_color: None,
+            fill_mode: None,
+            hidden: false,
+        });
+        doc.add_data_sheet(ds).expect("add ds");
+        doc.add_graph_sheet(gs).expect("add gs");
+
+        let bytes = super::save_template_bytes(&doc).expect("save template");
+        let instantiated = super::instantiate_template_bytes(&bytes, Some("Fresh")).expect("instantiate");
+        assert!(instantiated.graph_sheets[0].spec.point_overrides.is_empty(), "template must clear point_overrides on emptied tables");
     }
 }

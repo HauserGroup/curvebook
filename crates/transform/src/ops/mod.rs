@@ -4,6 +4,7 @@ use curvebook_math::SafeClamp;
 pub mod fraction_of_total;
 pub mod math;
 pub mod normalize_baseline;
+mod normalize_baseline_helpers;
 pub mod prune;
 pub mod row_stats;
 pub mod select;

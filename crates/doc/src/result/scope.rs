@@ -1,10 +1,10 @@
 //! Analysis-scoped column selection and excluded-cell accounting helpers.
 
 use crate::analysis::{
-    AnalysisKind, AnalysisSpec, BaselineKind, FormulaTerm, GlmWeightSpec, ModelFormulaSpec, SurvivalAnalysisSpec, TransformAnalysisSpec,
-    TwoGroupMethod,
+    AnalysisKind, AnalysisSpec, BaselineKind, FormulaTerm, GlmWeightSpec, ModelFormulaSpec, MultivariateSpec, SurvivalAnalysisSpec,
+    TransformAnalysisSpec, TwoGroupMethod,
 };
-use crate::{DataSetColumn, DataSheet, TableArchetype, VariableRole};
+use crate::{DataSetColumn, DataSheet, TableArchetype, VariableRole, XyTable};
 
 use super::ResultSheet;
 
@@ -197,6 +197,53 @@ fn explicit_spec_column_indices(ds: &DataSheet, kind: &AnalysisKind, total: usiz
     cols
 }
 
+fn xy_multivariate_raw_columns(spec: &AnalysisSpec, mv: &MultivariateSpec, xy_y_count: usize) -> Vec<usize> {
+    let raw_total = 1 + xy_y_count;
+    let mut raw = Vec::new();
+    match mv {
+        MultivariateSpec::Pca { pcr_outcome_column: Some(outcome), .. } => {
+            if spec.selected_data_sets.is_empty() {
+                raw.extend(0..raw_total);
+            } else {
+                raw.extend(spec.selected_data_sets.iter().copied());
+                raw.push(*outcome);
+            }
+        }
+        MultivariateSpec::MultipleImputation { response_column, predictor_columns, .. }
+            if response_column.is_some() || !predictor_columns.is_empty() =>
+        {
+            if let Some(resp) = *response_column {
+                raw.push(resp);
+            }
+            raw.extend(predictor_columns.iter().copied());
+            if !spec.selected_data_sets.is_empty() {
+                raw.extend(spec.selected_data_sets.iter().copied());
+            } else if response_column.is_some() && predictor_columns.is_empty() {
+                raw.extend(0..raw_total);
+            }
+        }
+        _ => {
+            if spec.selected_data_sets.is_empty() {
+                raw.extend(0..raw_total);
+            } else {
+                raw.extend(spec.selected_data_sets.iter().copied());
+            }
+        }
+    }
+    raw.retain(|&i| i < raw_total);
+    raw.sort_unstable();
+    raw.dedup();
+    raw
+}
+
+fn xy_spec_uses_x(t: &XyTable, spec: &AnalysisSpec) -> bool {
+    match &spec.kind {
+        AnalysisKind::Multivariate(mv) => xy_multivariate_raw_columns(spec, mv, t.data_sets.len()).contains(&0),
+        AnalysisKind::BlandAltman(ba) => ba.xy_compare_x_vs_y.unwrap_or(t.data_sets.len() == 1),
+        _ => analysis_uses_xy_x(&spec.kind),
+    }
+}
+
 /// Return sorted, deduplicated zero-based column indices analyzed by `spec` on `ds`.
 #[must_use]
 pub fn analyzed_column_indices(ds: &DataSheet, spec: &AnalysisSpec) -> Vec<usize> {
@@ -207,6 +254,9 @@ pub fn analyzed_column_indices(ds: &DataSheet, spec: &AnalysisSpec) -> Vec<usize
             _ => s.response_column,
         };
         (y_idx < total).then_some(y_idx).into_iter().collect()
+    } else if let (TableArchetype::Xy(xy), AnalysisKind::Multivariate(mv)) = (&ds.archetype, &spec.kind) {
+        // On XyTable, Multivariate indices use 0 = X and 1.. = data_sets[col - 1].
+        xy_multivariate_raw_columns(spec, mv, xy.data_sets.len()).into_iter().filter_map(|i| i.checked_sub(1)).collect()
     } else if !spec.selected_data_sets.is_empty() {
         let mut selected: Vec<usize> = spec.selected_data_sets.iter().copied().filter(|&i| i < total).collect();
         selected.extend(explicit_spec_column_indices(ds, &spec.kind, total));
@@ -301,9 +351,7 @@ pub fn count_excluded_cells_scoped(ds: &DataSheet, spec: &AnalysisSpec, analyzed
     };
     match &ds.archetype {
         TableArchetype::Xy(t) => {
-            let uses_x = analysis_uses_xy_x(&spec.kind)
-                || matches!(&spec.kind, AnalysisKind::BlandAltman(ba) if ba.xy_compare_x_vs_y.unwrap_or(t.data_sets.len() == 1));
-            let x_ex = if uses_x { t.x_cells.iter().flat_map(|r| r.iter()).filter(|c| c.excluded).count() } else { 0 };
+            let x_ex = if xy_spec_uses_x(t, spec) { t.x_cells.iter().flat_map(|r| r.iter()).filter(|c| c.excluded).count() } else { 0 };
             x_ex + cols_excluded(&t.data_sets)
         }
         TableArchetype::Column(t) => cols_excluded(&t.data_sets),
@@ -473,5 +521,110 @@ mod tests {
         )
         .unwrap();
         assert_eq!(analyzed_column_indices(&mv, &glm_mv), vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn f55_xy_multivariate_analyzed_columns_and_excluded_cell_count_honor_x_zero_indexing() {
+        use crate::Cell;
+        use crate::analysis::{ClusterDirection, ClusterDistance, ClusterLinkage, KMeansAlgorithm, MultivariateSpec, PcaRetentionRule};
+
+        let mut xy_tbl = XyTable::new(SubcolumnMode::Single, 2, 4).unwrap();
+        xy_tbl.x_title = "Dose".into();
+        xy_tbl.data_sets[0].title = "WT".into();
+        xy_tbl.data_sets[1].title = "KO".into();
+        xy_tbl.set_x_cell(0, Cell::excluded_number(1.0)).unwrap();
+        xy_tbl.data_sets[0].cells[0][0] = Cell::excluded_number(10.0);
+        xy_tbl.data_sets[1].cells[1][0] = Cell::excluded_number(20.0);
+        let xy = DataSheet::new("xy-mv", "XYMV", TableArchetype::Xy(xy_tbl)).unwrap();
+
+        let mk_pca = |id: &str, selected: Vec<usize>, outcome: Option<usize>| {
+            let mut spec = AnalysisSpec::new(
+                id,
+                "xy-mv",
+                AnalysisKind::Multivariate(MultivariateSpec::Pca {
+                    standardize: true,
+                    parallel_analysis_seed: None,
+                    pcr_outcome_column: outcome,
+                    retention_rule: PcaRetentionRule::FixedCount(2),
+                    emit_extra_matrices: false,
+                }),
+            )
+            .unwrap();
+            spec.selected_data_sets = selected;
+            spec
+        };
+
+        // selected_data_sets = [1, 2] -> WT (0) & KO (1), excluding X (Dose).
+        let pca_y = mk_pca("pca-y", vec![1, 2], None);
+        let cols_y = analyzed_column_indices(&xy, &pca_y);
+        assert_eq!(cols_y, vec![0, 1]);
+        assert_eq!(count_excluded_cells_scoped(&xy, &pca_y, &cols_y), 2);
+
+        // selected_data_sets = [0, 2] -> Dose (X) & KO (1), excluding WT (0).
+        let pca_x_ko = mk_pca("pca-x-ko", vec![0, 2], None);
+        let cols_x_ko = analyzed_column_indices(&xy, &pca_x_ko);
+        assert_eq!(cols_x_ko, vec![1]);
+        assert_eq!(count_excluded_cells_scoped(&xy, &pca_x_ko, &cols_x_ko), 2);
+
+        // selected_data_sets = [] -> all variables (Dose, WT, KO).
+        let pca_all = mk_pca("pca-all", vec![], None);
+        let cols_all = analyzed_column_indices(&xy, &pca_all);
+        assert_eq!(cols_all, vec![0, 1]);
+        assert_eq!(count_excluded_cells_scoped(&xy, &pca_all, &cols_all), 3);
+
+        // PCR with outcome=0 and selected=[1, 2] includes X + WT + KO.
+        let pcr_x = mk_pca("pcr-x", vec![1, 2], Some(0));
+        let cols_pcr = analyzed_column_indices(&xy, &pcr_x);
+        assert_eq!(cols_pcr, vec![0, 1]);
+        assert_eq!(count_excluded_cells_scoped(&xy, &pcr_x, &cols_pcr), 3);
+
+        // CorrelationMatrix, Clustering, and MultipleImputation with Y-only selection omit X.
+        let mut corr = AnalysisSpec::new(
+            "corr-y",
+            "xy-mv",
+            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None }),
+        )
+        .unwrap();
+        corr.selected_data_sets = vec![1, 2];
+        let cols_corr = analyzed_column_indices(&xy, &corr);
+        assert_eq!(cols_corr, vec![0, 1]);
+        assert_eq!(count_excluded_cells_scoped(&xy, &corr, &cols_corr), 2);
+
+        let mut clus = AnalysisSpec::new(
+            "clus-y",
+            "xy-mv",
+            AnalysisKind::Multivariate(MultivariateSpec::Clustering {
+                k_means_k: Some(2),
+                distance: ClusterDistance::default(),
+                linkage: ClusterLinkage::Ward,
+                k_sweep_max: None,
+                consensus_optimal_k: false,
+                kmeans_algorithm: KMeansAlgorithm::Lloyd,
+                cluster_direction: ClusterDirection::Rows,
+                cut_height: None,
+                emit_anova_tab: false,
+            }),
+        )
+        .unwrap();
+        clus.selected_data_sets = vec![1, 2];
+        let cols_clus = analyzed_column_indices(&xy, &clus);
+        assert_eq!(cols_clus, vec![0, 1]);
+        assert_eq!(count_excluded_cells_scoped(&xy, &clus, &cols_clus), 2);
+
+        let mi = AnalysisSpec::new(
+            "mi-y",
+            "xy-mv",
+            AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation {
+                imputations_m: 3,
+                max_iters: 5,
+                seed: 7,
+                response_column: Some(2),
+                predictor_columns: vec![1],
+            }),
+        )
+        .unwrap();
+        let cols_mi = analyzed_column_indices(&xy, &mi);
+        assert_eq!(cols_mi, vec![0, 1]);
+        assert_eq!(count_excluded_cells_scoped(&xy, &mi, &cols_mi), 2);
     }
 }

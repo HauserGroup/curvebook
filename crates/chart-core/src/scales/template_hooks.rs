@@ -47,12 +47,27 @@ pub fn resolve_template_hooks(template: &str, doc: &ProjectDocument, primary_dat
     resolve_template_hooks_with_info(template, doc, paired_info_id)
 }
 
+/// Fall back to a project's sole [`curvebook_doc::InfoSheet`] ONLY when it is not paired to any
+/// `DataSheet` (so unpairing/deleting one sheet's InfoSheet never silently resolves against
+/// another data sheet's paired InfoSheet).
+fn fallback_unpaired_info(doc: &ProjectDocument) -> Option<&curvebook_doc::InfoSheet> {
+    if doc.info_sheets.len() != 1 {
+        return None;
+    }
+    let only = doc.info_sheets.first()?;
+    let paired_to_any_data = !only.linked_data_sheets.is_empty() || doc.data_sheets.iter().any(|ds| ds.info_sheet_id.as_ref() == Some(&only.id));
+    (!paired_to_any_data).then_some(only)
+}
+
 /// Resolve template hooks using `doc` and an already-resolved `paired_info_id` (`InfoSheet` identifier).
 pub(crate) fn resolve_template_hooks_with_info(template: &str, doc: &ProjectDocument, paired_info_id: Option<&SheetId>) -> String {
     if !template.contains("{{") {
         return template.to_owned();
     }
-    let paired_info = paired_info_id.and_then(|id| doc.info_sheet(id)).or_else(|| doc.info_sheets.first());
+    let paired_info = match paired_info_id {
+        Some(id) => doc.info_sheet(id),
+        None => fallback_unpaired_info(doc),
+    };
     expand_template_hooks(template, |token| resolve_single_hook(token, doc, paired_info))
 }
 
@@ -186,5 +201,41 @@ mod tests {
 
         // An unsaved project has no file name: only the count and version hooks resolve.
         assert_eq!(expand("{{file:name}} / {{file:data_sheets}}"), "{{file:name}} / 1");
+    }
+
+    #[test]
+    fn unscoped_info_hook_does_not_fall_back_to_another_sheets_paired_info() {
+        use curvebook_doc::{ConstantValue, InfoSheet, SheetId};
+
+        let mut doc = ProjectDocument::new("Info Pairing Isolation").unwrap();
+        let mut d0 =
+            DataSheet::new("d0", "D0", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap())).unwrap();
+        let d1 = DataSheet::new("d1", "D1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap())).unwrap();
+        let mut info1 = InfoSheet::new_preseeded("info-1", "Info 1").unwrap();
+        info1.set_constant("Kd", ConstantValue::Number(1.0), None).unwrap();
+        info1.linked_data_sheets.push(SheetId::new("d0"));
+        d0.info_sheet_id = Some(SheetId::new("info-1"));
+        doc.add_data_sheet(d0).unwrap();
+        doc.add_data_sheet(d1).unwrap();
+        doc.add_info_sheet(info1).unwrap();
+
+        // Paired d0 resolves its own info-1, while unpaired d1 stays unresolved (never steals d0's info-1).
+        assert_eq!(resolve_template_hooks("Kd={{info:Kd}}", &doc, Some(&SheetId::new("d0"))), "Kd=1");
+        assert_eq!(resolve_template_hooks("Kd={{info:Kd}}", &doc, Some(&SheetId::new("d1"))), "Kd={{info:Kd}}");
+
+        // When a second info sheet is added (even unpaired), unscoped hooks on unpaired sheets remain unresolved.
+        let mut info2 = InfoSheet::new_preseeded("info-2", "Info 2").unwrap();
+        info2.set_constant("Kd", ConstantValue::Number(99.0), None).unwrap();
+        doc.add_info_sheet(info2).unwrap();
+        assert_eq!(resolve_template_hooks("Kd={{info:Kd}}", &doc, Some(&SheetId::new("d1"))), "Kd={{info:Kd}}");
+
+        // A project with a single truly unpaired InfoSheet still resolves unscoped hooks.
+        let mut single = ProjectDocument::new("Single Unpaired Info").unwrap();
+        let ds = DataSheet::new("d0", "D0", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap())).unwrap();
+        let mut info = InfoSheet::new_preseeded("info-only", "Only").unwrap();
+        info.set_constant("Kd", ConstantValue::Number(42.0), None).unwrap();
+        single.add_data_sheet(ds).unwrap();
+        single.add_info_sheet(info).unwrap();
+        assert_eq!(resolve_template_hooks("Kd={{info:Kd}}", &single, Some(&SheetId::new("d0"))), "Kd=42");
     }
 }

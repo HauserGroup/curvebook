@@ -1,5 +1,5 @@
 use curvebook_doc::{
-    AnalysisSpec, Cell, DataSheet, FormulaTerm, GlmFamily, GlmSpec, GlmWeightSpec, ModelFormulaSpec, ObservationAccounting,
+    AnalysisSpec, Cell, DataSheet, FormulaTerm, GlmFamily, GlmSpec, GlmWeightSpec, LevelNumbering, ModelFormulaSpec, ObservationAccounting,
     ObservationAccountingKind, TableArchetype, VariableColumn, VariableRole, WeightingScheme, XColumnMode,
 };
 
@@ -9,8 +9,8 @@ use curvebook_stats_core::common::{is_ignored_non_numeric_cell, record_omitted_r
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::formula_design::{
     AssembledMvPredictors, CategoricalCoding, FormulaPredictorColumn, OwnedFormulaPred, RetainedMvPred, assemble_mv_owned_predictors,
-    build_level_index_map, collect_formula_columns, compile_formula_design, encode_binary_outcome_column, extract_mv_pred_cell,
-    remap_formula_columns, resolve_mv_categorical_levels, validate_formula_predictor_columns,
+    build_level_index_map, collect_formula_columns, compile_formula_design, encode_binary_outcome_column_with_pinned, extract_mv_pred_cell,
+    pinned_binary_levels, remap_formula_columns, resolve_mv_categorical_levels, validate_formula_predictor_columns,
 };
 
 // ============================================================================
@@ -74,6 +74,7 @@ fn extract_mv_glm_pred(var: &VariableColumn, row: usize, n_rows: usize, is_cat: 
 fn collect_mv_glm_rows(
     mv: &curvebook_doc::MultipleVariablesTable,
     glm_spec: &GlmSpec,
+    level_numbering: &[LevelNumbering],
     pred_cols: &[usize],
     required_mask: &[bool],
     is_cat: &[bool],
@@ -81,7 +82,17 @@ fn collect_mv_glm_rows(
 ) -> Result<MvGlmRows, StatsError> {
     let resp_var = &mv.variables[glm_spec.response_column];
     let n_rows = mv.row_count();
-    let binary_enc = if glm_spec.family == GlmFamily::Logistic { Some(encode_binary_outcome_column(resp_var, n_rows)?) } else { None };
+    let pinned_outcome = if glm_spec.family == GlmFamily::Logistic { pinned_binary_levels(level_numbering, glm_spec.response_column) } else { None };
+    let binary_enc = if glm_spec.family == GlmFamily::Logistic {
+        Some(encode_binary_outcome_column_with_pinned(resp_var, n_rows, pinned_outcome.as_ref()).map_err(|err| match err {
+            StatsError::InvalidParameter { name: "logistic_text_levels", .. } if pinned_outcome.is_some() => {
+                StatsError::InvalidParameter { name: "logistic_text_levels", value: glm_spec.response_column as f64 }
+            }
+            other => other,
+        })?)
+    } else {
+        None
+    };
     let binary_outcome_labels = binary_enc.as_ref().filter(|e| e.from_text).map(|e| (e.negative_label.clone(), e.positive_label.clone()));
 
     let Some(end_row) = (0..n_rows).rfind(|&r| {
@@ -212,6 +223,13 @@ fn collect_mv_glm_rows(
         if pred_non_num[pos] > 0 {
             ignored_non_numeric.push((mv.variables[pc].title.clone(), pred_non_num[pos]));
             ignored_total += pred_non_num[pos];
+        }
+    }
+    if pinned_outcome.is_some() && !retained_rows.is_empty() {
+        let has_neg = retained_rows.iter().any(|(_, y, _)| *y == 0.0);
+        let has_pos = retained_rows.iter().any(|(_, y, _)| *y == 1.0);
+        if !has_neg || !has_pos {
+            return Err(StatsError::InvalidParameter { name: "logistic_text_levels", value: glm_spec.response_column as f64 });
         }
     }
     accounting.analyzed = retained_rows.len();
@@ -405,7 +423,12 @@ fn compile_mv_oos_matrix(
     compile_mv_oos_fallback_per_row(mv, pred_cols, cat_levels, primary_local, oos_rows, &valid_indices, &col_storage)
 }
 
-fn build_mv_glm_design(mv: &curvebook_doc::MultipleVariablesTable, selected: &[usize], glm_spec: &GlmSpec) -> Result<GlmDesignMatrix, StatsError> {
+fn build_mv_glm_design(
+    mv: &curvebook_doc::MultipleVariablesTable,
+    selected: &[usize],
+    level_numbering: &[LevelNumbering],
+    glm_spec: &GlmSpec,
+) -> Result<GlmDesignMatrix, StatsError> {
     validate_selected_data_sets(selected, mv.variables.len())?;
     if glm_spec.response_column >= mv.variables.len() {
         return Err(StatsError::MissingColumn { index: glm_spec.response_column });
@@ -472,7 +495,7 @@ fn build_mv_glm_design(mv: &curvebook_doc::MultipleVariablesTable, selected: &[u
     }
 
     let MvGlmRows { retained_rows, explicit_weights, oos_rows, binary_outcome_labels, skipped_rows, ignored_non_numeric, accounting } =
-        collect_mv_glm_rows(mv, glm_spec, &pred_cols, &required_mask, &is_cat, explicit_weight_col)?;
+        collect_mv_glm_rows(mv, glm_spec, level_numbering, &pred_cols, &required_mask, &is_cat, explicit_weight_col)?;
     let cat_levels =
         resolve_mv_categorical_levels(mv, &pred_cols, &required_mask, &is_cat, &glm_spec.reference_levels, &retained_rows, |(_, _, p)| p)?;
 
@@ -803,7 +826,7 @@ fn build_xy_glm_design(xy: &curvebook_doc::XyTable, selected: &[usize], glm_spec
 /// or an `XyTable`.
 pub(super) fn build_glm_design_with_factors(sheet: &DataSheet, spec: &AnalysisSpec, glm_spec: &GlmSpec) -> Result<GlmDesignMatrix, StatsError> {
     match &sheet.archetype {
-        TableArchetype::MultipleVariables(mv) => build_mv_glm_design(mv, &spec.selected_data_sets, glm_spec),
+        TableArchetype::MultipleVariables(mv) => build_mv_glm_design(mv, &spec.selected_data_sets, &spec.level_numbering, glm_spec),
         TableArchetype::Xy(xy) => build_xy_glm_design(xy, &spec.selected_data_sets, glm_spec),
         other => Err(StatsError::IncompatibleTable { analysis: "generalized linear model", actual: other.kind() }),
     }

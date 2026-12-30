@@ -102,7 +102,6 @@ Parked so the waves above stay shippable; any item can be pulled forward later. 
 | Pharmacology & clinical workflows | GPCR ligand bias (`R26.18`); native nondetects (`SPA27`); per-subject summary-measure extractor; E-value for relative risk; Model II regression; transform-both-sides and benchmark dose |
 | Graphs | SuperPlot preset; estimation plot as suggested graph; equivalence plot; compatibility curves; cumulative-event survival plots and tail curtailment; contingency probability plots |
 | Reporting & planning | ARRIVE 2.0 checklist and imported randomisation/power records; user-chosen one-step alternative-model sensitivity view (Decision 4); nested-design power planning; dose-grid assessment across plausible curve shapes; proportion credible interval; JZS large-*n* coverage |
-| Public website | Publishing [`drafts/statistical-philosophy/statement.md`](drafts/statistical-philosophy/statement.md) |
 
 ## Verification
 

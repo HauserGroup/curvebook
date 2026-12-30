@@ -31,7 +31,9 @@ use super::ui_kit::{ModalFrameCtx, ModalScrollMode, ModalShellSpec, show_modal_s
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 pub use helpers::multiplicity_hover_help;
-pub(super) use helpers::{ClippedTextSpec, column_titles_for_draft, post_hoc_banner_name, render_clipped_text, render_selectable_status_text};
+pub(super) use helpers::{
+    ClippedTextSpec, column_titles_for_draft, post_hoc_banner_name, render_clipped_text, render_selectable_status_text, xy_with_x_column_titles,
+};
 
 use design_tab::{render_tab_experimental_design, render_tab_repeated_measures};
 use helpers::{localized_modal_title, tab_label};

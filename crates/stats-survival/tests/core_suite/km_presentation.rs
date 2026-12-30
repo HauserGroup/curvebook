@@ -214,3 +214,103 @@ fn km_rmst_all_censored_and_all_tied_suppress_zero_width_cis_and_false_p() {
         rmst_tab.rows[1][2]
     );
 }
+
+#[test]
+fn f58_km_validates_control_column_and_selected_pairs_when_active_cohorts_drop_below_three() {
+    use curvebook_doc::MultiplicityMethod;
+    use curvebook_stats_core::error::StatsError;
+
+    let mut sheet = survival_sheet(
+        "f58-km-3arm",
+        &[
+            ("Control", &[(2.0, true), (4.0, true), (6.0, false), (8.0, true)]),
+            ("Low", &[(3.0, true), (5.0, false), (7.0, true), (9.0, true)]),
+            ("High", &[(5.0, true), (8.0, true), (11.0, false), (14.0, true)]),
+        ],
+    );
+    // Exclude every cell of cohort 2 (`High`), reducing active cohorts from 3 -> 2.
+    if let TableArchetype::Survival(ref mut t) = sheet.archetype {
+        for row in &mut t.cohorts[2].cells {
+            for cell in row {
+                cell.excluded = true;
+            }
+        }
+    }
+
+    let km_with = |multiplicity: MultiplicitySpec| {
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity,
+            mv_time_column: None,
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
+        })
+    };
+
+    let err_ctrl = run_kind(
+        &sheet,
+        km_with(MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 2 }, control_column: Some(2), ..Default::default() }),
+    )
+    .expect_err("excluded control cohort must fail even when only 2 cohorts remain");
+    assert!(matches!(err_ctrl, StatsError::InvalidParameter { name: "control_column", value } if (value - 2.0).abs() < 1e-12), "{err_ctrl:?}");
+
+    let err_pairs = run_kind(
+        &sheet,
+        km_with(MultiplicitySpec { method: MultiplicityMethod::Bonferroni, selected_pairs: Some(vec![(0, 2)]), ..Default::default() }),
+    )
+    .expect_err("excluded selected_pairs cohort must fail even when only 2 cohorts remain");
+    assert!(matches!(err_pairs, StatsError::InvalidParameter { name: "selected_pairs", value } if (value - 2.0).abs() < 1e-12), "{err_pairs:?}");
+
+    // Poisoned sentinel (after table.deleteColumns) must also fail when 2 cohorts remain.
+    let poison = curvebook_doc::MAX_DATA_SETS + 1;
+    let two_arm =
+        survival_sheet("f58-km-2arm", &[("Control", &[(2.0, true), (4.0, true), (6.0, true)]), ("Low", &[(3.0, true), (5.0, true), (7.0, true)])]);
+    let err_p_ctrl = run_kind(
+        &two_arm,
+        km_with(MultiplicitySpec {
+            method: MultiplicityMethod::Dunnett { control_column: poison },
+            control_column: Some(poison),
+            ..Default::default()
+        }),
+    )
+    .expect_err("poisoned control_column must fail on 2-cohort KM");
+    assert!(
+        matches!(err_p_ctrl, StatsError::InvalidParameter { name: "control_column", value } if (value - poison as f64).abs() < 1e-12),
+        "{err_p_ctrl:?}"
+    );
+    let err_p_pair = run_kind(
+        &two_arm,
+        km_with(MultiplicitySpec { method: MultiplicityMethod::Bonferroni, selected_pairs: Some(vec![(0, poison)]), ..Default::default() }),
+    )
+    .expect_err("poisoned selected_pairs must fail on 2-cohort KM");
+    assert!(
+        matches!(err_p_pair, StatsError::InvalidParameter { name: "selected_pairs", value } if (value - poison as f64).abs() < 1e-12),
+        "{err_p_pair:?}"
+    );
+
+    // Exclude cohort 1 too (leaving 1 active cohort): explicit control_column still fails.
+    if let TableArchetype::Survival(ref mut t) = sheet.archetype {
+        for row in &mut t.cohorts[1].cells {
+            for cell in row {
+                cell.excluded = true;
+            }
+        }
+    }
+    let err_one = run_kind(
+        &sheet,
+        km_with(MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 2 }, control_column: Some(2), ..Default::default() }),
+    )
+    .expect_err("excluded control cohort must fail even when only 1 cohort remains");
+    assert!(matches!(err_one, StatsError::InvalidParameter { name: "control_column", value } if (value - 2.0).abs() < 1e-12), "{err_one:?}");
+}

@@ -283,6 +283,7 @@ fn render_bubble_mode_and_axes(
             && col_count > 1
         {
             draft.x_column = (draft.x_column + col_count - 1) % col_count;
+            draft.x_level_order_override = None;
             *dirty = true;
         }
         if record_button(
@@ -302,6 +303,7 @@ fn render_bubble_mode_and_axes(
             && col_count > 1
         {
             draft.x_column = (draft.x_column + 1) % col_count;
+            draft.x_level_order_override = None;
             *dirty = true;
         }
         if record_button(

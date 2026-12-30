@@ -14,7 +14,7 @@ use crate::modal_predicates::{ControlEnablement, evaluate_dialog_button, r7_corr
 
 use crate::egui_shell::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpec};
 use crate::egui_shell::inspect_bridge::ModalCaptureReport;
-use crate::egui_shell::stat_anova_modal::{ClippedTextSpec, column_titles_for_draft, render_clipped_text};
+use crate::egui_shell::stat_anova_modal::{ClippedTextSpec, column_titles_for_draft, render_clipped_text, xy_with_x_column_titles};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 #[cfg(test)]
@@ -563,8 +563,13 @@ fn summarize_source_column_roles(doc: &ProjectDocument, az: &AnalyzeDialogState)
     let count_selected = |total: usize| if az.selected_data_sets.is_empty() { total } else { az.selected_data_sets.len().min(total) };
     match &ds.archetype {
         TableArchetype::Xy(xy) => {
-            let x = if xy.x_title.trim().is_empty() { "X" } else { xy.x_title.trim() };
-            Some(format!("X: {x}  |  Y data sets: {}/{}", count_selected(xy.data_sets.len()), xy.data_sets.len()))
+            if az.selected_entry_uses_xy_x_zero() {
+                let total = 1 + xy.data_sets.len();
+                Some(format!("Columns (X + Y): {}/{total}", count_selected(total)))
+            } else {
+                let x = if xy.x_title.trim().is_empty() { "X" } else { xy.x_title.trim() };
+                Some(format!("X: {x}  |  Y data sets: {}/{}", count_selected(xy.data_sets.len()), xy.data_sets.len()))
+            }
         }
         TableArchetype::Survival(s) => {
             let t = if s.time_title.trim().is_empty() { "Time" } else { s.time_title.trim() };
@@ -727,7 +732,11 @@ fn render_analyze_datasets_pane(
             "Choose which data columns (groups) to include in this analysis. Unchecked columns remain untouched in the source table.",
         );
         render_column_roles_summary(form, role_summary.as_deref());
-        let titles = column_titles_for_draft(app.document(), Some(src_id));
+        let titles = if az.selected_entry_uses_xy_x_zero() {
+            xy_with_x_column_titles(app.document(), Some(src_id))
+        } else {
+            column_titles_for_draft(app.document(), Some(src_id))
+        };
         let all_selected = az.selected_data_sets.is_empty();
         if form.modal_checkbox_with_tooltip(
             "analyze.dataset.all",

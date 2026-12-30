@@ -643,15 +643,49 @@ impl LayoutSpec {
         Ok(())
     }
 
-    /// Collect all inline template hooks (`{{info:...}}`, `{{result:...}}`) in layout callouts.
+    /// Visit every hookable text field on this [`LayoutSpec`] (callouts, row/column labels,
+    /// and shared legend title).
+    pub fn visit_text_fields(&self, mut f: impl FnMut(&str)) {
+        for item in &self.items {
+            if let LayoutItem::TextCallout { markdown, .. } = item {
+                f(markdown);
+            }
+        }
+        for label in &self.row_labels {
+            f(label);
+        }
+        for label in &self.col_labels {
+            f(label);
+        }
+        if let Some(ref title) = self.shared_legend.title {
+            f(title);
+        }
+    }
+
+    /// Visit every hookable text field on this [`LayoutSpec`] mutably.
+    pub fn visit_text_fields_mut(&mut self, mut f: impl FnMut(&mut String)) {
+        for item in &mut self.items {
+            if let LayoutItem::TextCallout { markdown, .. } = item {
+                f(markdown);
+            }
+        }
+        for label in &mut self.row_labels {
+            f(label);
+        }
+        for label in &mut self.col_labels {
+            f(label);
+        }
+        if let Some(ref mut title) = self.shared_legend.title {
+            f(title);
+        }
+    }
+
+    /// Collect all inline template hooks (`{{info:...}}`, `{{result:...}}`) across layout
+    /// callouts, row/column labels, and the shared legend title.
     #[must_use]
     pub fn inline_hooks(&self) -> Vec<HookSource> {
         let mut hooks = Vec::new();
-        for item in &self.items {
-            if let LayoutItem::TextCallout { markdown, .. } = item {
-                hooks.extend(extract_template_hooks(markdown));
-            }
-        }
+        self.visit_text_fields(|text| hooks.extend(extract_template_hooks(text)));
         hooks
     }
 }

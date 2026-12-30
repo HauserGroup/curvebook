@@ -682,3 +682,98 @@ fn heatmap_bounds_edit_preserves_custom_color_ramp() {
         }
     );
 }
+
+#[test]
+fn mv_formula_studio_syncs_title_on_rename_and_clears_recode_drafts_on_switch() {
+    use curvebook_doc::MultipleVariablesTable;
+
+    let mut mv = MultipleVariablesTable::new(2, 2).expect("mv");
+    mv.variables[0].title = String::from("Dose");
+    mv.variables[1].title = String::from("Calc");
+    let ds = DataSheet::new(SheetId::new("mv-s"), "MV", TableArchetype::MultipleVariables(mv.clone())).expect("ds");
+
+    let mut state = TrailingStudioEguiState::default();
+    mv_formula::follow_moved_columns(&ds, &mv, &mut state.mv);
+    state.mv.selected_col = 1;
+    mv_formula::sync_mv_formula_drafts(&ds, &mv, 1, &mut state);
+    assert_eq!(state.mv.title_draft, "Calc");
+
+    // Rename column 1 in-place (same column count): title_draft must update to the new name.
+    let mut mv_renamed = mv.clone();
+    mv_renamed.variables[1].title = String::from("Scaled");
+    let ds_renamed = DataSheet::new(SheetId::new("mv-s"), "MV", TableArchetype::MultipleVariables(mv_renamed.clone())).expect("ds");
+    mv_formula::follow_moved_columns(&ds_renamed, &mv_renamed, &mut state.mv);
+    mv_formula::sync_mv_formula_drafts(&ds_renamed, &mv_renamed, state.mv.selected_col, &mut state);
+    assert_eq!(state.mv.title_draft, "Scaled", "in-place rename must update title_draft instead of reverting on Apply");
+
+    // Switching columns or sheets must clear stale recode drafts.
+    state.mv.recode_from = String::from("OldLvl");
+    state.mv.recode_to = String::from("NewLvl");
+    state.mv.selected_col = 0;
+    mv_formula::sync_mv_formula_drafts(&ds_renamed, &mv_renamed, 0, &mut state);
+    assert!(state.mv.recode_from.is_empty() && state.mv.recode_to.is_empty(), "column switch must clear recode drafts");
+}
+
+#[test]
+fn mv_formula_follow_moved_columns_rejects_duplicate_and_untitled_retargets() {
+    use curvebook_doc::MultipleVariablesTable;
+
+    // 1. Duplicate titles ["X", "X"], targeting col 1 -> deleting col 1 must clear synced_col & draft, never jump to col 0.
+    let mut mv_dup = MultipleVariablesTable::new(2, 2).expect("mv");
+    mv_dup.variables[0].title = String::from("X");
+    mv_dup.variables[1].title = String::from("X");
+    let ds_dup = DataSheet::new(SheetId::new("mv-dup"), "Dup", TableArchetype::MultipleVariables(mv_dup.clone())).expect("ds");
+    let mut state = TrailingStudioEguiState::default();
+    mv_formula::follow_moved_columns(&ds_dup, &mv_dup, &mut state.mv);
+    state.mv.selected_col = 1;
+    mv_formula::sync_mv_formula_drafts(&ds_dup, &mv_dup, 1, &mut state);
+    state.mv.formula_draft = String::from("= X * 2");
+    state.mv.draft_dirty = true;
+
+    let mut mv_one = MultipleVariablesTable::new(1, 2).expect("mv1");
+    mv_one.variables[0].title = String::from("X");
+    let ds_one = DataSheet::new(SheetId::new("mv-dup"), "Dup", TableArchetype::MultipleVariables(mv_one.clone())).expect("ds1");
+    mv_formula::follow_moved_columns(&ds_one, &mv_one, &mut state.mv);
+    assert_eq!(state.mv.synced_col, None, "duplicate title delete must clear synced_col");
+    assert!(state.mv.formula_draft.is_empty() && !state.mv.draft_dirty);
+
+    // 2. Inserting a duplicate title "X" at col 0 on ["X", "Y"] targeting col 0 must not silently stay on the new col 0.
+    let mut mv_xy = MultipleVariablesTable::new(2, 2).expect("mv_xy");
+    mv_xy.variables[0].title = String::from("X");
+    mv_xy.variables[1].title = String::from("Y");
+    let ds_xy = DataSheet::new(SheetId::new("mv-ins"), "Ins", TableArchetype::MultipleVariables(mv_xy.clone())).expect("ds_xy");
+    let mut st2 = TrailingStudioEguiState::default();
+    mv_formula::follow_moved_columns(&ds_xy, &mv_xy, &mut st2.mv);
+    st2.mv.selected_col = 0;
+    mv_formula::sync_mv_formula_drafts(&ds_xy, &mv_xy, 0, &mut st2);
+    st2.mv.formula_draft = String::from("= Y + 1");
+    st2.mv.draft_dirty = true;
+
+    let mut mv_xxy = MultipleVariablesTable::new(3, 2).expect("mv_xxy");
+    mv_xxy.variables[0].title = String::from("X");
+    mv_xxy.variables[1].title = String::from("X");
+    mv_xxy.variables[2].title = String::from("Y");
+    let ds_xxy = DataSheet::new(SheetId::new("mv-ins"), "Ins", TableArchetype::MultipleVariables(mv_xxy.clone())).expect("ds_xxy");
+    mv_formula::follow_moved_columns(&ds_xxy, &mv_xxy, &mut st2.mv);
+    assert_eq!(st2.mv.synced_col, None, "inserting duplicate title must clear synced_col instead of retargeting new col 0");
+    assert!(st2.mv.formula_draft.is_empty() && !st2.mv.draft_dirty);
+
+    // 3. Untitled columns ["", ""], targeting col 1 -> deleting col 1 must clear synced_col & draft.
+    let mut mv_blank = MultipleVariablesTable::new(2, 2).expect("mv_blank");
+    mv_blank.variables[0].title.clear();
+    mv_blank.variables[1].title.clear();
+    let ds_blank = DataSheet::new(SheetId::new("mv-blank"), "Blank", TableArchetype::MultipleVariables(mv_blank.clone())).expect("ds_blank");
+    let mut st3 = TrailingStudioEguiState::default();
+    mv_formula::follow_moved_columns(&ds_blank, &mv_blank, &mut st3.mv);
+    st3.mv.selected_col = 1;
+    mv_formula::sync_mv_formula_drafts(&ds_blank, &mv_blank, 1, &mut st3);
+    st3.mv.formula_draft = String::from("= 1 + 2");
+    st3.mv.draft_dirty = true;
+
+    let mut mv_blank1 = MultipleVariablesTable::new(1, 2).expect("mv_blank1");
+    mv_blank1.variables[0].title.clear();
+    let ds_blank1 = DataSheet::new(SheetId::new("mv-blank"), "Blank", TableArchetype::MultipleVariables(mv_blank1.clone())).expect("ds_blank1");
+    mv_formula::follow_moved_columns(&ds_blank1, &mv_blank1, &mut st3.mv);
+    assert_eq!(st3.mv.synced_col, None, "untitled column delete must clear synced_col");
+    assert!(st3.mv.formula_draft.is_empty() && !st3.mv.draft_dirty);
+}

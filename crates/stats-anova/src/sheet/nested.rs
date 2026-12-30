@@ -243,6 +243,28 @@ pub fn run_nested_analysis(sheet: &DataSheet, spec: &AnalysisSpec, nested_spec: 
     // Group-level post-hoc contrasts using exact REML GLS means, Phi / Phi_A SEs, and per-contrast KR/Satterthwaite df.
     if !nested_spec.two_group_t_test {
         validate_nested_multiplicity(nested_spec.multiplicity.method)?;
+        if nested_spec.multiplicity.method != MultiplicityMethod::None {
+            let missing_group_err = |idx: usize, param: &'static str| -> StatsError {
+                nested.groups.get(idx).map_or(StatsError::InvalidParameter { name: param, value: idx as f64 }, |g| {
+                    let title = g.title.trim();
+                    let level = if title.is_empty() { format!("Group {}", idx + 1) } else { title.to_owned() };
+                    StatsError::ReferenceLevelWithoutData { level }
+                })
+            };
+            match curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(&nested_spec.multiplicity)? {
+                curvebook_stats_core::multiplicity::MultiplicityFamilySelection::AllPairs => {}
+                curvebook_stats_core::multiplicity::MultiplicityFamilySelection::ControlVsAll(control_column) => {
+                    if !selected_groups.contains(&control_column) {
+                        return Err(missing_group_err(control_column, "control_column"));
+                    }
+                }
+                curvebook_stats_core::multiplicity::MultiplicityFamilySelection::SelectedPairs(pairs) => {
+                    if let Some(missing) = pairs.iter().flat_map(|&(a, b)| [a, b]).find(|idx| !selected_groups.contains(idx)) {
+                        return Err(missing_group_err(missing, "selected_pairs"));
+                    }
+                }
+            }
+        }
         if selected_groups.len() >= 3 {
             append_nested_multiplicity(&mut out, &selected_groups, &res, reml_core, spec, nested_spec)?;
         }

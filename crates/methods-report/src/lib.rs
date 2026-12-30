@@ -15,6 +15,7 @@ mod describe_groups;
 mod describe_model_comparison;
 mod describe_models;
 mod describe_regression;
+mod labels;
 mod render;
 mod results;
 #[cfg(test)]
@@ -23,11 +24,13 @@ mod tests;
 use std::fmt::Write as _;
 
 use curvebook_doc::{
-    AnalysisKind, CURVEBOOK_CITATION, DataSheet, ErrorCode, FitMethod, PValueFormat, ProjectDocument, ResultSheet, ResultStatus, SheetId, StudyIntent,
+    AnalysisKind, CURVEBOOK_CITATION, DataSheet, ErrorCode, FitMethod, PValueFormat, ProjectDocument, ResultSheet, ResultStatus, SheetId,
+    StudyIntent, TableArchetype,
 };
-use curvebook_math::{SafeClamp, format_exact_float};
+use curvebook_math::format_exact_float;
 
 pub use describe::describe_power_analysis_spec;
+pub(crate) use labels::{column_title_at, dataset_or_curve_label, format_stat_value, p_format_label, passing_bablok_column_title};
 
 use accounting::{
     build_manuscript_sample_size_paragraph, effective_analyzed_column_indices, exclusion_audit_bullet, observation_accounting_bullet,
@@ -404,7 +407,7 @@ fn build_manuscript_methods_blocks(
     blocks.push(ReportBlock::Paragraph(lead_runs));
 
     let mut method_blocks = match &spec.kind {
-        AnalysisKind::NonlinearRegression(nl) => describe_nonlinear_regression_manuscript(doc, nl, res),
+        AnalysisKind::NonlinearRegression(nl) => describe_nonlinear_regression_manuscript(doc, nl, res, source_ds),
         _ => describe_analysis_kind(doc, spec, res, source_ds),
     };
     blocks.append(&mut method_blocks);
@@ -473,15 +476,31 @@ fn append_study_context_section(blocks: &mut Vec<ReportBlock>, doc: &ProjectDocu
         src_line.push(plain(")"));
         bullets.push(src_line);
 
-        let effective_cols = effective_analyzed_column_indices(ds, &res.analysis);
-        let selected_labels: Vec<String> = effective_cols.iter().map(|&idx| column_title_at(Some(ds), idx)).collect();
-        if !selected_labels.is_empty() {
-            let scope = if res.analysis.selected_data_sets.is_empty() && effective_cols.len() == ds.archetype.column_count() {
-                "All columns analyzed"
-            } else {
-                "Selected columns analyzed"
-            };
-            bullets.push(bullet_kv(scope, [plain(selected_labels.join(", "))]));
+        let is_mv_nl_curves = matches!(&ds.archetype, TableArchetype::MultipleVariables(_))
+            && matches!(&res.analysis.kind, AnalysisKind::NonlinearRegression(nl) if curvebook_doc::nl_selected_data_sets_are_curves(nl))
+            && !res.analysis.selected_data_sets.is_empty();
+        if is_mv_nl_curves {
+            let curve_labels: Vec<String> = res.analysis.selected_data_sets.iter().map(|&idx| dataset_or_curve_label(res, Some(ds), idx)).collect();
+            bullets.push(bullet_kv("Selected curves analyzed", [plain(curve_labels.join(", "))]));
+        } else {
+            let xy_mv_x_zero = matches!(&ds.archetype, TableArchetype::Xy(_)) && matches!(&res.analysis.kind, AnalysisKind::Multivariate(_));
+            let effective_cols = effective_analyzed_column_indices(ds, &res.analysis);
+            let selected_labels: Vec<String> = effective_cols
+                .iter()
+                .map(|&idx| if xy_mv_x_zero { passing_bablok_column_title(Some(ds), idx) } else { column_title_at(Some(ds), idx) })
+                .collect();
+            if !selected_labels.is_empty() {
+                let total_cols = match &ds.archetype {
+                    TableArchetype::Xy(xy) if xy_mv_x_zero => 1 + xy.data_sets.len(),
+                    _ => ds.archetype.column_count(),
+                };
+                let scope = if res.analysis.selected_data_sets.is_empty() && effective_cols.len() == total_cols {
+                    "All columns analyzed"
+                } else {
+                    "Selected columns analyzed"
+                };
+                bullets.push(bullet_kv(scope, [plain(selected_labels.join(", "))]));
+            }
         }
 
         let (excluded_count, documented_count) = resolve_exclusion_counts(ds, res);
@@ -1078,82 +1097,5 @@ fn build_analysis_lead_runs(
             pct_math(conf_pct),
             plain(" confidence intervals and P values."),
         ],
-    }
-}
-
-pub(crate) fn column_title_at(source_ds: Option<&DataSheet>, col_idx: usize) -> String {
-    match source_ds.and_then(|ds| ds.archetype.column_title(col_idx)) {
-        Some(t) if !t.trim().is_empty() => t.to_owned(),
-        _ => format!("Column {}", col_idx + 1),
-    }
-}
-
-pub(crate) fn passing_bablok_column_title(source_ds: Option<&DataSheet>, col_idx: usize) -> String {
-    if let Some(ds) = source_ds
-        && let curvebook_doc::TableArchetype::Xy(xy) = &ds.archetype
-    {
-        if col_idx == 0 {
-            let t = xy.x_title.trim();
-            return if t.is_empty() { String::from("X") } else { t.to_owned() };
-        }
-        return match xy.data_sets.get(col_idx - 1).map(|d| d.title.trim()) {
-            Some(t) if !t.is_empty() => t.to_owned(),
-            _ => format!("Y{col_idx}"),
-        };
-    }
-    column_title_at(source_ds, col_idx)
-}
-
-pub(crate) fn dataset_or_curve_label(res: &ResultSheet, source_ds: Option<&DataSheet>, idx: usize) -> String {
-    if let Some(numbering) = res.analysis.level_numbering.first().filter(|n| !n.levels.is_empty()) {
-        if let Some(label) = numbering.label(idx)
-            && !label.trim().is_empty()
-        {
-            return label;
-        }
-        return format!("Group {}", idx + 1);
-    }
-    let is_mv_grouped = source_ds.is_some_and(|ds| matches!(ds.archetype, curvebook_doc::TableArchetype::MultipleVariables(_)))
-        && match &res.analysis.kind {
-            AnalysisKind::NonlinearRegression(nl) => !nl.mv_group_columns.is_empty() || nl.mv_y_columns.len() > 1,
-            AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier { mv_group_column, mv_group_columns, .. }) => {
-                mv_group_column.is_some() || !mv_group_columns.is_empty()
-            }
-            AnalysisKind::CompetingRisks(cr) => cr.group_column.is_some(),
-            _ => false,
-        };
-    if is_mv_grouped {
-        return format!("Group {}", idx + 1);
-    }
-    column_title_at(source_ds, idx)
-}
-
-pub(crate) fn p_format_label(fmt: PValueFormat) -> String {
-    match fmt {
-        PValueFormat::FourDecimal => String::from("0.0001 style (4 decimals)"),
-        PValueFormat::Apa => String::from("APA style (3 decimals, no leading zero)"),
-        PValueFormat::Nejm => String::from("NEJM style (3 decimals with leading zero)"),
-        PValueFormat::Custom { decimals, scientific_below } => {
-            let clamped_decimals = decimals.clamp_or_lo(1, 15);
-            match scientific_below.filter(|v| v.is_finite() && *v > 0.0) {
-                Some(thresh) => format!("custom ({clamped_decimals} decimals, scientific below {})", format_exact_float(thresh)),
-                None => format!("custom ({clamped_decimals} decimals)"),
-            }
-        }
-    }
-}
-
-pub(crate) fn format_stat_value(v: f64) -> String {
-    let exact = format_exact_float(v);
-    if !v.is_finite() || (v.fract() == 0.0 && v.abs() < 1e12) {
-        return exact;
-    }
-    let clean = if v == 0.0 { 0.0 } else { v };
-    if clean != 0.0 && (clean.abs() < 1e-4 || clean.abs() >= 1e7) {
-        if exact.len() <= 12 { exact } else { format!("{clean:.6e}") }
-    } else if exact.len() <= 10 {
-        exact
-    } else {
-        format!("{clean:.6}")
     }
 }

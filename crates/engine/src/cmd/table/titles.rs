@@ -207,7 +207,31 @@ fn row_title_at(arch: &TableArchetype, row: usize) -> String {
     slice.get(row).cloned().unwrap_or_default()
 }
 
-fn propagate_volcano_pinned_label_renames(doc: &mut ProjectDocument, sheet_id: &SheetId, renames: &[(String, String)]) {
+fn transform_preserves_row_titles(rs: &curvebook_doc::ResultSheet) -> bool {
+    if rs.is_imported() || rs.frozen {
+        return false;
+    }
+    match &rs.analysis.kind {
+        AnalysisKind::Transform(tx) => match tx {
+            TransformAnalysisSpec::Math { pharmacology_preset, .. } => pharmacology_preset.is_none(),
+            TransformAnalysisSpec::Normalize { .. }
+            | TransformAnalysisSpec::RemoveBaseline { .. }
+            | TransformAnalysisSpec::PruneRows { .. }
+            | TransformAnalysisSpec::RandomSample { .. } => true,
+            TransformAnalysisSpec::SelectAndTransform { roles, row_title_column, subject_column, contingency_count_column, .. } => {
+                roles.as_ref().is_none_or(curvebook_doc::ExtractRoleBindings::is_empty)
+                    && row_title_column.is_none()
+                    && subject_column.is_none()
+                    && contingency_count_column.is_none()
+            }
+            TransformAnalysisSpec::Transpose { .. } | TransformAnalysisSpec::Simulate { .. } => false,
+        },
+        AnalysisKind::FractionOfTotal(_) | AnalysisKind::RowStatistics(_) | AnalysisKind::OutlierDetection(_) => true,
+        _ => false,
+    }
+}
+
+pub(super) fn propagate_volcano_pinned_label_renames(doc: &mut ProjectDocument, sheet_id: &SheetId, renames: &[(String, String)]) {
     let active_renames: Vec<(&str, &str)> = renames
         .iter()
         .filter_map(|(old, new)| {
@@ -219,13 +243,27 @@ fn propagate_volcano_pinned_label_renames(doc: &mut ProjectDocument, sheet_id: &
     if active_renames.is_empty() {
         return;
     }
-    let matching_results: BTreeSet<SheetId> =
-        doc.result_sheets.iter().filter(|rs| rs.analysis.source_sheet_id.as_ref() == Some(sheet_id)).map(|rs| rs.id.clone()).collect();
+    let mut row_title_chain: Vec<SheetId> = vec![sheet_id.clone()];
+    let mut matching_results: BTreeSet<SheetId> = BTreeSet::new();
+    let mut cursor = 0;
+    while let Some(curr) = row_title_chain.get(cursor).cloned() {
+        cursor += 1;
+        for rs in &doc.result_sheets {
+            if !rs.is_imported() && rs.analysis.source_sheet_id.as_ref() == Some(&curr) {
+                matching_results.insert(rs.id.clone());
+                if transform_preserves_row_titles(rs) && !row_title_chain.contains(&rs.id) {
+                    row_title_chain.push(rs.id.clone());
+                }
+            }
+        }
+    }
     for gs in &mut doc.graph_sheets {
         if gs.spec.volcano.pinned_labels.is_empty() {
             continue;
         }
-        let targets_sheet = gs.spec.primary_source_sheet_id == *sheet_id || matching_results.contains(&gs.spec.primary_source_sheet_id);
+        let targets_sheet = gs.spec.primary_source_sheet_id == *sheet_id
+            || matching_results.contains(&gs.spec.primary_source_sheet_id)
+            || gs.spec.series.iter().any(|s| s.source_sheet_id == *sheet_id || matching_results.contains(&s.source_sheet_id));
         if !targets_sheet {
             continue;
         }
@@ -375,10 +413,46 @@ pub(crate) fn resolve_mv_role_title_index(titles: &[String], name: &str) -> Opti
     }
 }
 
+fn is_mv_column_preserving_transform(rs: &curvebook_doc::ResultSheet) -> bool {
+    if rs.is_imported() || rs.frozen {
+        return false;
+    }
+    match &rs.analysis.kind {
+        AnalysisKind::Transform(tx) => match tx {
+            TransformAnalysisSpec::Math { pharmacology_preset, .. } => pharmacology_preset.is_none(),
+            TransformAnalysisSpec::Normalize { .. }
+            | TransformAnalysisSpec::RemoveBaseline { .. }
+            | TransformAnalysisSpec::PruneRows { .. }
+            | TransformAnalysisSpec::RandomSample { .. } => true,
+            TransformAnalysisSpec::SelectAndTransform { roles, target_archetype, .. } => {
+                *target_archetype == curvebook_doc::TableKind::MultipleVariables
+                    && roles.as_ref().is_none_or(curvebook_doc::ExtractRoleBindings::is_empty)
+            }
+            TransformAnalysisSpec::Transpose { .. } | TransformAnalysisSpec::Simulate { .. } => false,
+        },
+        _ => false,
+    }
+}
+
+fn collect_mv_chain(doc: &ProjectDocument, sheet_id: &SheetId) -> Vec<SheetId> {
+    let mut mv_chain: Vec<SheetId> = vec![sheet_id.clone()];
+    let mut cursor = 0;
+    while let Some(curr) = mv_chain.get(cursor).cloned() {
+        cursor += 1;
+        for rs in &doc.result_sheets {
+            if rs.analysis.source_sheet_id.as_ref() == Some(&curr) && is_mv_column_preserving_transform(rs) && !mv_chain.contains(&rs.id) {
+                mv_chain.push(rs.id.clone());
+            }
+        }
+    }
+    mv_chain
+}
+
 pub(crate) fn collect_downstream_mv_formulas(doc: &ProjectDocument, sheet_id: &SheetId) -> Vec<String> {
+    let mv_chain = collect_mv_chain(doc, sheet_id);
     let mut out = Vec::new();
     for rs in &doc.result_sheets {
-        if rs.analysis.source_sheet_id.as_ref() == Some(sheet_id)
+        if rs.analysis.source_sheet_id.as_ref().is_some_and(|src| mv_chain.contains(src))
             && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, .. }) = &rs.analysis.kind
         {
             if let Some(f) = filter_formula {
@@ -386,6 +460,18 @@ pub(crate) fn collect_downstream_mv_formulas(doc: &ProjectDocument, sheet_id: &S
             }
             for dc in derived_columns {
                 out.push(dc.formula.clone());
+            }
+        }
+    }
+    if doc.data_sheet(sheet_id).is_some_and(|ds| matches!(ds.archetype, TableArchetype::MultipleVariables(_))) {
+        for ds_other in &doc.data_sheets {
+            for region in &ds_other.linked_regions {
+                if let curvebook_doc::LinkSource::InternalSheet { sheet_id: ref src_id, .. } = region.spec.source
+                    && mv_chain.contains(src_id)
+                    && let Some(pred) = region.spec.filter.exclude_row_predicate.as_ref()
+                {
+                    out.push(pred.clone());
+                }
             }
         }
     }
@@ -413,9 +499,10 @@ pub(crate) fn collect_downstream_mv_role_names(doc: &ProjectDocument, sheet_id: 
         return Vec::new();
     };
     let source_titles: Vec<_> = mv.variables.iter().map(|variable| variable.title.clone()).collect();
+    let mv_chain = collect_mv_chain(doc, sheet_id);
     let mut out = Vec::new();
     for rs in &doc.result_sheets {
-        if rs.analysis.source_sheet_id.as_ref() == Some(sheet_id)
+        if rs.analysis.source_sheet_id.as_ref().is_some_and(|src| mv_chain.contains(src))
             && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { roles: Some(bindings), derived_columns, .. }) =
                 &rs.analysis.kind
         {
@@ -619,23 +706,7 @@ pub(super) fn propagate_mv_variable_renames(doc: &mut ProjectDocument, sheet_id:
             }
         }
     }
-    let mut mv_chain: Vec<SheetId> = vec![sheet_id.clone()];
-    let mut cursor = 0;
-    while let Some(curr) = mv_chain.get(cursor).cloned() {
-        cursor += 1;
-        for rs in &doc.result_sheets {
-            if rs.analysis.source_sheet_id.as_ref() == Some(&curr)
-                && matches!(
-                    &rs.analysis.kind,
-                    AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { roles, .. })
-                        if roles.as_ref().is_none_or(curvebook_doc::ExtractRoleBindings::is_empty)
-                )
-                && !mv_chain.contains(&rs.id)
-            {
-                mv_chain.push(rs.id.clone());
-            }
-        }
-    }
+    let mv_chain = collect_mv_chain(doc, sheet_id);
     for rs in &mut doc.result_sheets {
         if rs.analysis.source_sheet_id.as_ref().is_some_and(|src| mv_chain.contains(src))
             && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, roles, .. }) =
@@ -1014,4 +1085,33 @@ pub(crate) fn exec_set_display_decimals(ctx: &mut Ctx<'_>, p: SetDisplayDecimals
             "updated_count": updated,
         }),
     ))
+}
+
+#[cfg(test)]
+mod f19_mv_chain_tests {
+    use curvebook_doc::{AnalysisKind, ResultStatus, SheetId, TransformAnalysisSpec};
+    use serde_json::json;
+
+    use crate::Session;
+
+    #[test]
+    fn f19_set_titles_propagates_mv_rename_through_prune_rows_to_select_and_transform() {
+        let mut s = Session::new();
+        s.execute("table.importCsv", json!({ "sheet_id": "mv", "archetype": "multiple_variables", "csv": "Dose,Y\n1,10\n2,20\n3,30\n" })).unwrap();
+        s.execute("transform.run", json!({ "sheet_id": "pr1", "source_sheet_id": "mv", "kind": "prune_rows", "every_k_rows": 1 })).unwrap();
+        s.execute(
+            "transform.run",
+            json!({ "sheet_id": "st1", "source_sheet_id": "pr1", "kind": "select_and_transform", "target_archetype": "multiple_variables", "filter_formula": "[Dose] > 1" }),
+        )
+        .unwrap();
+        assert_eq!(s.document().result_sheet(&SheetId::new("st1")).unwrap().status, ResultStatus::UpToDate);
+
+        s.execute("table.setTitles", json!({ "sheet_id": "mv", "col": 0, "title": "Conc" })).unwrap();
+        let st1 = s.document().result_sheet(&SheetId::new("st1")).unwrap();
+        assert_eq!(st1.status, ResultStatus::UpToDate);
+        let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, .. }) = &st1.analysis.kind else {
+            panic!("expected SelectAndTransform");
+        };
+        assert_eq!(filter_formula.as_deref(), Some("[Conc] > 1"));
+    }
 }

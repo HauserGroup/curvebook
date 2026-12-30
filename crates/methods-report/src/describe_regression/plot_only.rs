@@ -1,8 +1,9 @@
 //! Methods text for a curve drawn from given values without fitting (`plot_function_only`).
 
-use curvebook_doc::{NonlinearFitSpec, ParameterRule, ParameterScope, ProjectDocument, ResultSheet};
+use curvebook_doc::{DataSheet, NonlinearFitSpec, ParameterRule, ParameterScope, ProjectDocument, ResultSheet};
 
 use super::super::{ReportBlock, TextRun, bold, bullet_kv, code, format_exact_float, math_pm, plain};
+use super::rules::per_dataset_constant_label;
 use super::{
     describe_fixed_or_shared_rule_runs, display_equation_id, is_fixed_parameter_scope, opt_bound_str, partition_parameter_rules,
     resolve_equation_description,
@@ -11,8 +12,13 @@ use super::{
 const NOT_FITTED: &str = "without fitting to data (no parameters were estimated and no confidence intervals were computed)";
 
 /// Describe the drawn curve and the value of every parameter. `doc` is given for manuscript text.
-pub(super) fn describe_plot_function_only(doc: Option<&ProjectDocument>, s: &NonlinearFitSpec, res: &ResultSheet) -> Vec<ReportBlock> {
-    let manuscript = doc.is_some();
+pub(super) fn describe_plot_function_only(
+    doc: Option<&ProjectDocument>,
+    manuscript: bool,
+    s: &NonlinearFitSpec,
+    res: &ResultSheet,
+    source_ds: Option<&DataSheet>,
+) -> Vec<ReportBlock> {
     let (model_name, model_params, formula_plain, formula_latex) = resolve_equation_description(s);
     let applied = partition_parameter_rules(&s.parameter_rules, &model_params).applied;
     let names: Vec<&str> =
@@ -52,7 +58,7 @@ pub(super) fn describe_plot_function_only(doc: Option<&ProjectDocument>, s: &Non
         return blocks;
     }
 
-    let values: Vec<Vec<TextRun>> = names.iter().map(|name| describe_drawn_value(doc, name, rule_for(name), res)).collect();
+    let values: Vec<Vec<TextRun>> = names.iter().map(|name| describe_drawn_value(doc, manuscript, name, rule_for(name), res, source_ds)).collect();
     if manuscript {
         let mut runs = vec![plain("Parameter values: ")];
         for (idx, value) in values.into_iter().enumerate() {
@@ -87,7 +93,7 @@ fn uses_automatic_value(rule: Option<&ParameterRule>) -> bool {
 }
 
 /// Values the result recorded for `name`: one number, or one per data set when they differ.
-fn recorded_values(name: &str, res: &ResultSheet) -> Option<String> {
+fn recorded_values(name: &str, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Option<String> {
     let recorded: Vec<(Option<usize>, f64)> = res
         .scalars
         .iter()
@@ -99,15 +105,22 @@ fn recorded_values(name: &str, res: &ResultSheet) -> Option<String> {
         return Some(format_exact_float(first));
     }
     let labelled = recorded.iter().map(|&(ds, v)| match ds {
-        Some(idx) => format!("DS{} = {}", idx + 1, format_exact_float(v)),
+        Some(idx) => format!("{} = {}", per_dataset_constant_label(res, source_ds, idx), format_exact_float(v)),
         None => format_exact_float(v),
     });
     Some(labelled.collect::<Vec<_>>().join(", "))
 }
 
-fn describe_drawn_value(doc: Option<&ProjectDocument>, name: &str, rule: Option<&ParameterRule>, res: &ResultSheet) -> Vec<TextRun> {
+fn describe_drawn_value(
+    doc: Option<&ProjectDocument>,
+    manuscript: bool,
+    name: &str,
+    rule: Option<&ParameterRule>,
+    res: &ResultSheet,
+    source_ds: Option<&DataSheet>,
+) -> Vec<TextRun> {
     let typed = rule.and_then(typed_start_value);
-    let recorded = recorded_values(name, res);
+    let recorded = recorded_values(name, res, source_ds);
     let start = match (typed, &recorded) {
         // The recorded value also reflects constraints between parameters.
         (Some(_), Some(values)) => format!("set to {values}"),
@@ -117,13 +130,14 @@ fn describe_drawn_value(doc: Option<&ProjectDocument>, name: &str, rule: Option<
     };
     match rule {
         Some(rule) if matches!(rule.scope, ParameterScope::PerDatasetConstant(_)) => {
-            let mut runs = describe_fixed_or_shared_rule_runs(doc, name, &ParameterRule { initial_override: None, ..rule.clone() });
+            let mut runs =
+                describe_fixed_or_shared_rule_runs(doc, res, source_ds, manuscript, name, &ParameterRule { initial_override: None, ..rule.clone() });
             let rest = typed.map_or_else(|| String::from("automatic start value"), |v| format!("set to {}", format_exact_float(v)));
             runs.push(plain(format!(", any other dataset {rest}")));
             runs
         }
-        Some(rule) if is_fixed_parameter_scope(&rule.scope) => describe_fixed_or_shared_rule_runs(doc, name, rule),
-        _ if doc.is_some() => vec![plain(format!("{name} {start}"))],
+        Some(rule) if is_fixed_parameter_scope(&rule.scope) => describe_fixed_or_shared_rule_runs(doc, res, source_ds, manuscript, name, rule),
+        _ if manuscript => vec![plain(format!("{name} {start}"))],
         _ => vec![code(name), plain(format!(": {start}"))],
     }
 }

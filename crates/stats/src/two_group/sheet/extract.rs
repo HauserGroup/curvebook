@@ -4,6 +4,7 @@ use curvebook_doc::{
 
 use crate::common::{extract_numeric_columns, is_ignored_non_numeric_cell, mv_cell_token, record_omitted_row_reason, try_resolve_selected_indices};
 use crate::error::StatsError;
+use crate::formula_design::pinned_binary_levels;
 
 pub(super) struct LabeledGroupSample {
     pub(super) label: String,
@@ -171,10 +172,26 @@ pub(super) fn resolve_mv_two_group_inputs(
         return Err(StatsError::InvalidParameter { name: "mv_group_column", value: g_col as f64 });
     }
 
-    let levels: Vec<String> = g_var.ordered_levels().into_iter().filter(|l| l.included_count > 0).map(|l| l.level).collect();
-    if levels.len() != 2 {
-        return Err(StatsError::DimensionMismatch { expected: 2, actual: levels.len() });
-    }
+    let active_levels: Vec<String> = g_var.ordered_levels().into_iter().filter(|l| l.included_count > 0).map(|l| l.level).collect();
+    let pinned = pinned_binary_levels(&spec.level_numbering, g_col);
+    let has_pinned = pinned.is_some();
+    let levels: [String; 2] = if let Some([l0, l1]) = pinned {
+        if !active_levels.iter().any(|a| a == &l0) || !active_levels.iter().any(|a| a == &l1) {
+            return Err(StatsError::InvalidParameter { name: "mv_group_level", value: g_col as f64 });
+        }
+        if active_levels.len() != 2 {
+            return Err(StatsError::DimensionMismatch { expected: 2, actual: active_levels.len() });
+        }
+        [l0, l1]
+    } else {
+        if active_levels.len() != 2 {
+            return Err(StatsError::DimensionMismatch { expected: 2, actual: active_levels.len() });
+        }
+        let mut iter = active_levels.into_iter();
+        let a = iter.next().ok_or(StatsError::DimensionMismatch { expected: 2, actual: 0 })?;
+        let b = iter.next().ok_or(StatsError::DimensionMismatch { expected: 2, actual: 1 })?;
+        [a, b]
+    };
 
     let mut vals_a = Vec::new();
     let mut vals_b = Vec::new();
@@ -213,6 +230,9 @@ pub(super) fn resolve_mv_two_group_inputs(
     }
 
     if vals_a.is_empty() || vals_b.is_empty() {
+        if has_pinned {
+            return Err(StatsError::InvalidParameter { name: "mv_group_level", value: g_col as f64 });
+        }
         return Err(StatsError::InsufficientSampleSize {
             context: "two-group MV level observations",
             required: 1,

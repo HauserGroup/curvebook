@@ -123,6 +123,15 @@ fn compute_and_append_parameter_contrasts(
         ctx.effective_comp,
         Some((_, ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { .. } | ModelComparisonQuestion::SingleGlobalCurveVsSeparate))
     );
+    if let Some(CurveParameterContrastSpec { family: CurveContrastFamily::VsControl { control_dataset_index }, .. }) =
+        ctx.nl_spec.parameter_contrasts.as_ref()
+        && *control_dataset_index > curvebook_doc::MAX_DATA_SETS
+    {
+        return Err(FitError::InvalidParameter {
+            name: "control_dataset_index",
+            reason: String::from("control dataset was deleted or invalidated by an earlier table edit or conversion"),
+        });
+    }
     if let Some(group) =
         ctx.nl_spec.parameter_contrasts.as_ref().and_then(|c| absent_control_group(ctx.spec, ctx.nl_spec, ctx.sheet, c, ctx.datasets))
     {

@@ -532,3 +532,30 @@ fn nonlinear_excluded_control_keeps_fit_valid_with_prominent_warning() {
         .expect("expected excluded-control warning on MV multi-Y table");
     assert!(warn_mv.explanation.contains("CtrlResp") && !warn_mv.explanation.contains("dataset 3"), "explanation={}", warn_mv.explanation);
 }
+
+#[test]
+fn f39_poisoned_vs_control_index_fails_instead_of_emitting_bogus_dataset_1026_warning() {
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 6).unwrap();
+    xy.data_sets[0].title = String::from("DrugA");
+    xy.data_sets[1].title = String::from("DrugB");
+    for r in 0..6 {
+        let x = (r + 1) as f64;
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(2.0 + 1.5 * x);
+        xy.data_sets[1].cells[r][0] = Cell::number(3.0 + 2.5 * x);
+    }
+    let sh = DataSheet::new("xy-poison-ctrl", "XY Poisoned Ctrl", TableArchetype::Xy(xy)).unwrap();
+    let mut nl = NonlinearFitSpec::new("straight_line");
+    nl.parameter_contrasts = Some(CurveParameterContrastSpec {
+        family: CurveContrastFamily::VsControl { control_dataset_index: curvebook_doc::MAX_DATA_SETS + 1 },
+        adjustment: CurveContrastAdjustment::Holm,
+        prefer_profile_ci: false,
+    });
+    let spec = AnalysisSpec::new("fit-poison-ctrl", "xy-poison-ctrl", AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
+    let err = execute_nonlinear_analysis(&spec, &nl, &sh, &HookContext::default())
+        .expect_err("deleted/poisoned VsControl control_dataset_index must fail, not return UpToDate");
+    assert!(
+        matches!(err, curvebook_fit::FitError::InvalidParameter { name: "control_dataset_index", ref reason } if reason.contains("deleted or invalidated") && !reason.contains("1026")),
+        "unexpected error: {err:?}"
+    );
+}

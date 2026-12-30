@@ -981,6 +981,9 @@ where
             }
         }
         curvebook_stats_core::multiplicity::MultiplicityFamilySelection::ControlVsAll(control_column) => {
+            if control_column >= n_levels {
+                return Err(StatsError::InvalidParameter { name: "control_column", value: control_column as f64 });
+            }
             for tr in 0..n_levels {
                 if tr == control_column {
                     continue;

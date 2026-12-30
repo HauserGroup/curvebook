@@ -1,8 +1,9 @@
 //! Exhaustive analysis-spec column and hook remapping for `table.deleteColumns`.
 //!
-//! Shifts surviving column indices downward, drops/resets direct references to deleted columns
-//! with actionable warnings, and leaves zero dangling indices across every [`AnalysisKind`]
-//! variant (`Pitfall #18`).
+//! Shifts surviving column indices downward, poisons direct references to deleted columns so
+//! downstream analyses fail cleanly naming the missing column instead of silently rebinding to
+//! another column (`F4`, `F5`, `Pitfall #18`), and propagates through every [`AnalysisKind`]
+//! variant.
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, BaselineKind, CurveContrastFamily, ExtractColumnRef, FormulaTerm, GlmWeightSpec, HookSource, ModelFormulaSpec,
@@ -11,7 +12,7 @@ use curvebook_doc::{
 };
 
 use super::col_plan::{ColMapTarget, ConversionColPlan};
-use super::remap_analysis::SourceRemapMeta;
+use super::remap_analysis::{POISON_COL_SENTINEL, SourceRemapMeta, two_group_method_is_one_sample};
 use super::remap_rows::resolve_factorial_multiplicity_target_factor;
 
 fn map_col_opt(plan: &ConversionColPlan, col: usize) -> Option<usize> {
@@ -22,7 +23,14 @@ fn map_col_opt(plan: &ConversionColPlan, col: usize) -> Option<usize> {
     }
 }
 
-fn filter_map_cols(plan: &ConversionColPlan, cols: &[usize], label: &str, sheet_title: &str, warnings: &mut Vec<String>) -> Vec<usize> {
+fn filter_map_cols(
+    plan: &ConversionColPlan,
+    source_meta: &SourceRemapMeta,
+    cols: &[usize],
+    label: &str,
+    sheet_title: &str,
+    warnings: &mut Vec<String>,
+) -> Vec<usize> {
     let mut out = Vec::with_capacity(cols.len());
     let mut dropped = Vec::new();
     for &c in cols {
@@ -32,89 +40,157 @@ fn filter_map_cols(plan: &ConversionColPlan, cols: &[usize], label: &str, sheet_
                     out.push(nc);
                 }
             }
-            None => dropped.push(c),
+            None => dropped.push(source_meta.column_label(c)),
         }
     }
     if !dropped.is_empty() {
-        warnings.push(format!("Result sheet `{sheet_title}`: dropped deleted column(s) {dropped:?} from {label}"));
+        warnings.push(format!("Result sheet `{sheet_title}`: deleted {} referenced by {label}", dropped.join(", ")));
     }
     out
 }
 
-fn remap_opt_col_drop(plan: &ConversionColPlan, opt: &mut Option<usize>, label: &str, sheet_title: &str, warnings: &mut Vec<String>) {
+fn map_col_list_poison(
+    plan: &ConversionColPlan,
+    source_meta: &SourceRemapMeta,
+    cols: &[usize],
+    label: &str,
+    sheet_title: &str,
+    warnings: &mut Vec<String>,
+) -> Vec<usize> {
+    let mut out = Vec::with_capacity(cols.len());
+    let mut deleted = Vec::new();
+    for &c in cols {
+        match map_col_opt(plan, c) {
+            Some(nc) => {
+                if !out.contains(&nc) {
+                    out.push(nc);
+                }
+            }
+            None => {
+                deleted.push(source_meta.column_label(c));
+                if !out.contains(&POISON_COL_SENTINEL) {
+                    out.push(POISON_COL_SENTINEL);
+                }
+            }
+        }
+    }
+    if !deleted.is_empty() {
+        warnings.push(format!("Result sheet `{sheet_title}`: deleted {} referenced by {label}", deleted.join(", ")));
+    }
+    out
+}
+
+fn remap_opt_col_poison(
+    plan: &ConversionColPlan,
+    source_meta: &SourceRemapMeta,
+    opt: &mut Option<usize>,
+    label: &str,
+    sheet_title: &str,
+    warnings: &mut Vec<String>,
+) {
     if let Some(old) = *opt {
         match map_col_opt(plan, old) {
             Some(nc) => *opt = Some(nc),
             None => {
-                *opt = None;
-                warnings.push(format!("Result sheet `{sheet_title}`: cleared deleted column {old} from {label}"));
+                *opt = Some(POISON_COL_SENTINEL);
+                warnings.push(format!(
+                    "Result sheet `{sheet_title}`: {} referenced by {label} was deleted; update column settings to recalculate",
+                    source_meta.column_label(old)
+                ));
             }
         }
     }
 }
 
-fn remap_req_col_clamp(plan: &ConversionColPlan, col: &mut usize, label: &str, sheet_title: &str, warnings: &mut Vec<String>) {
+fn remap_req_col_poison(
+    plan: &ConversionColPlan,
+    source_meta: &SourceRemapMeta,
+    col: &mut usize,
+    label: &str,
+    sheet_title: &str,
+    warnings: &mut Vec<String>,
+) {
     match map_col_opt(plan, *col) {
         Some(nc) => *col = nc,
         None => {
             let old = *col;
-            *col = 0;
-            warnings.push(format!("Result sheet `{sheet_title}`: {label} (column {old}) was deleted; reset to column 0"));
+            *col = POISON_COL_SENTINEL;
+            warnings.push(format!(
+                "Result sheet `{sheet_title}`: {label} ({}) was deleted; update column settings to recalculate",
+                source_meta.column_label(old)
+            ));
         }
     }
 }
 
-fn remap_model_formula_delete(formula: &mut ModelFormulaSpec, plan: &ConversionColPlan, label: &str, sheet_title: &str, warnings: &mut Vec<String>) {
-    let before = formula.terms.len();
-    formula.terms.retain_mut(|term| match term {
-        FormulaTerm::Main(c) | FormulaTerm::Sqrt(c) | FormulaTerm::Ln(c) | FormulaTerm::Log10(c) => {
-            let Some(nc) = map_col_opt(plan, *c) else { return false };
-            *c = nc;
-            true
+fn remap_model_formula_delete(
+    formula: &mut ModelFormulaSpec,
+    plan: &ConversionColPlan,
+    source_meta: &SourceRemapMeta,
+    label: &str,
+    sheet_title: &str,
+    warnings: &mut Vec<String>,
+) {
+    let mut deleted = Vec::new();
+    let mut map_term_col = |c: &mut usize| match map_col_opt(plan, *c) {
+        Some(nc) => *c = nc,
+        None => {
+            deleted.push(source_meta.column_label(*c));
+            *c = POISON_COL_SENTINEL;
         }
-        FormulaTerm::Interaction2(a, b) => {
-            let (Some(na), Some(nb)) = (map_col_opt(plan, *a), map_col_opt(plan, *b)) else { return false };
-            *a = na;
-            *b = nb;
-            true
+    };
+    for term in &mut formula.terms {
+        match term {
+            FormulaTerm::Main(c) | FormulaTerm::Sqrt(c) | FormulaTerm::Ln(c) | FormulaTerm::Log10(c) => map_term_col(c),
+            FormulaTerm::Interaction2(a, b) => {
+                map_term_col(a);
+                map_term_col(b);
+            }
+            FormulaTerm::Interaction3(a, b, c) => {
+                map_term_col(a);
+                map_term_col(b);
+                map_term_col(c);
+            }
+            FormulaTerm::Power { column, .. } => map_term_col(column),
         }
-        FormulaTerm::Interaction3(a, b, c) => {
-            let (Some(na), Some(nb), Some(nc)) = (map_col_opt(plan, *a), map_col_opt(plan, *b), map_col_opt(plan, *c)) else { return false };
-            *a = na;
-            *b = nb;
-            *c = nc;
-            true
-        }
-        FormulaTerm::Power { column, .. } => {
-            let Some(nc) = map_col_opt(plan, *column) else { return false };
-            *column = nc;
-            true
-        }
-    });
-    if formula.terms.len() < before {
-        warnings
-            .push(format!("Result sheet `{sheet_title}`: dropped {} {label} term(s) referencing deleted column(s)", before - formula.terms.len()));
+    }
+    if !deleted.is_empty() {
+        warnings.push(format!("Result sheet `{sheet_title}`: deleted {} referenced by {label}", deleted.join(", ")));
     }
 }
 
-fn remap_multiplicity_delete(mult: &mut MultiplicitySpec, plan: &ConversionColPlan, label: &str, sheet_title: &str, warnings: &mut Vec<String>) {
+fn remap_multiplicity_delete_poison(
+    mult: &mut MultiplicitySpec,
+    plan: &ConversionColPlan,
+    source_meta: &SourceRemapMeta,
+    label: &str,
+    sheet_title: &str,
+    warnings: &mut Vec<String>,
+) {
     if let MultiplicityMethod::Dunnett { control_column } = &mut mult.method {
-        remap_req_col_clamp(plan, control_column, &format!("{label} Dunnett control_column"), sheet_title, warnings);
+        remap_req_col_poison(plan, source_meta, control_column, &format!("{label} Dunnett control_column"), sheet_title, warnings);
     }
-    remap_opt_col_drop(plan, &mut mult.control_column, &format!("{label} control_column"), sheet_title, warnings);
+    remap_opt_col_poison(plan, source_meta, &mut mult.control_column, &format!("{label} control_column"), sheet_title, warnings);
     if let Some(pairs) = &mut mult.selected_pairs {
-        let before = pairs.len();
-        pairs.retain_mut(|(a, b)| {
-            let (Some(na), Some(nb)) = (map_col_opt(plan, *a), map_col_opt(plan, *b)) else { return false };
-            *a = na;
-            *b = nb;
-            true
-        });
-        if pairs.len() < before {
-            warnings.push(format!("Result sheet `{sheet_title}`: dropped {} {label} pair(s) referencing deleted column(s)", before - pairs.len()));
+        let mut deleted = Vec::new();
+        for (a, b) in pairs.iter_mut() {
+            match map_col_opt(plan, *a) {
+                Some(na) => *a = na,
+                None => {
+                    deleted.push(source_meta.column_label(*a));
+                    *a = POISON_COL_SENTINEL;
+                }
+            }
+            match map_col_opt(plan, *b) {
+                Some(nb) => *b = nb,
+                None => {
+                    deleted.push(source_meta.column_label(*b));
+                    *b = POISON_COL_SENTINEL;
+                }
+            }
         }
-        if pairs.is_empty() {
-            mult.selected_pairs = None;
+        if !deleted.is_empty() {
+            warnings.push(format!("Result sheet `{sheet_title}`: deleted {} referenced by {label} selected_pairs", deleted.join(", ")));
         }
     }
 }
@@ -123,6 +199,7 @@ fn remap_hook_slot_delete(
     slot: &mut Option<HookSource>,
     target_sheet_id: &SheetId,
     plan: &ConversionColPlan,
+    source_meta: &SourceRemapMeta,
     label: &str,
     sheet_title: &str,
     warnings: &mut Vec<String>,
@@ -134,37 +211,41 @@ fn remap_hook_slot_delete(
             Some(nc) => *data_set_index = nc,
             None => {
                 let old = *data_set_index;
-                *slot = None;
+                *data_set_index = POISON_COL_SENTINEL;
                 warnings.push(format!(
-                    "Result sheet `{sheet_title}`: dropped ColumnTitleValue hook on deleted column {old} of `{target_sheet_id}` ({label})"
+                    "Result sheet `{sheet_title}`: ColumnTitleValue hook on deleted {} of `{target_sheet_id}` ({label}) was invalidated",
+                    source_meta.column_label(old)
                 ));
             }
         }
     }
 }
 
+struct DeleteRemapCtx<'a> {
+    target_sheet_id: &'a SheetId,
+    plan: &'a ConversionColPlan,
+    source_meta: &'a SourceRemapMeta,
+    sheet_title: &'a str,
+}
+
 fn remap_normalize_anchor_delete(
     anchor: &mut NormalizeAnchor,
-    fallback: NormalizeAnchor,
-    target_sheet_id: &SheetId,
-    plan: &ConversionColPlan,
+    label: &str,
+    ctx: &DeleteRemapCtx<'_>,
     is_source_sheet: bool,
-    sheet_title: &str,
     warnings: &mut Vec<String>,
 ) {
-    let label = match fallback {
-        NormalizeAnchor::ColumnMin => "Normalize zero_anchor",
-        _ => "Normalize hundred_anchor",
-    };
+    let DeleteRemapCtx { target_sheet_id, plan, source_meta, sheet_title } = *ctx;
     match anchor {
         NormalizeAnchor::Hooked(HookSource::ColumnTitleValue { data_sheet_id, data_set_index }) if data_sheet_id == target_sheet_id => {
             match map_col_opt(plan, *data_set_index) {
                 Some(nc) => *data_set_index = nc,
                 None => {
                     let old = *data_set_index;
-                    *anchor = fallback;
+                    *data_set_index = POISON_COL_SENTINEL;
                     warnings.push(format!(
-                        "Result sheet `{sheet_title}`: dropped ColumnTitleValue hook on deleted column {old} of `{target_sheet_id}` ({label})"
+                        "Result sheet `{sheet_title}`: ColumnTitleValue hook on deleted {} of `{target_sheet_id}` ({label}) was invalidated",
+                        source_meta.column_label(old)
                     ));
                 }
             }
@@ -173,8 +254,11 @@ fn remap_normalize_anchor_delete(
             Some(nc) => *column = nc,
             None => {
                 let old = *column;
-                *anchor = fallback;
-                warnings.push(format!("Result sheet `{sheet_title}`: reset {label} control column {old} after column deletion"));
+                *column = POISON_COL_SENTINEL;
+                warnings.push(format!(
+                    "Result sheet `{sheet_title}`: {label} control {} was deleted; update normalization settings to recalculate",
+                    source_meta.column_label(old)
+                ));
             }
         },
         NormalizeAnchor::ColumnMin
@@ -188,22 +272,16 @@ fn remap_normalize_anchor_delete(
     }
 }
 
-fn remap_hooks_delete(
-    kind: &mut AnalysisKind,
-    target_sheet_id: &SheetId,
-    plan: &ConversionColPlan,
-    is_source_sheet: bool,
-    sheet_title: &str,
-    warnings: &mut Vec<String>,
-) {
+fn remap_hooks_delete(kind: &mut AnalysisKind, ctx: &DeleteRemapCtx<'_>, is_source_sheet: bool, warnings: &mut Vec<String>) {
+    let DeleteRemapCtx { target_sheet_id, plan, source_meta, sheet_title } = *ctx;
     match kind {
         AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, .. }) => {
-            remap_normalize_anchor_delete(zero_anchor, NormalizeAnchor::ColumnMin, target_sheet_id, plan, is_source_sheet, sheet_title, warnings);
-            remap_normalize_anchor_delete(hundred_anchor, NormalizeAnchor::ColumnMax, target_sheet_id, plan, is_source_sheet, sheet_title, warnings);
+            remap_normalize_anchor_delete(zero_anchor, "Normalize zero_anchor", ctx, is_source_sheet, warnings);
+            remap_normalize_anchor_delete(hundred_anchor, "Normalize hundred_anchor", ctx, is_source_sheet, warnings);
         }
         AnalysisKind::Transform(TransformAnalysisSpec::Simulate { simulation_mode: Some(SimulationMode::Column(col_sim)), .. }) => {
             for slot in &mut col_sim.hooked_means {
-                remap_hook_slot_delete(slot, target_sheet_id, plan, "Simulate hooked_means", sheet_title, warnings);
+                remap_hook_slot_delete(slot, target_sheet_id, plan, source_meta, "Simulate hooked_means", sheet_title, warnings);
             }
         }
         AnalysisKind::NonlinearRegression(nl) => {
@@ -215,10 +293,11 @@ fn remap_hooks_delete(
                         Some(nc) => *data_set_index = nc,
                         None => {
                             let old = *data_set_index;
-                            let pname = rule.name.clone();
-                            rule.scope = ParameterScope::Local;
+                            *data_set_index = POISON_COL_SENTINEL;
                             warnings.push(format!(
-                                "Result sheet `{sheet_title}`: dropped ColumnTitleValue hook on deleted column {old} of `{target_sheet_id}` for parameter `{pname}`"
+                                "Result sheet `{sheet_title}`: ColumnTitleValue hook on deleted {} of `{target_sheet_id}` for parameter `{}` was invalidated",
+                                source_meta.column_label(old),
+                                rule.name
                             ));
                         }
                     }
@@ -226,7 +305,7 @@ fn remap_hooks_delete(
             }
             if let Some(dist) = &mut nl.plot_distribution {
                 for slot in &mut dist.parameter_hooks {
-                    remap_hook_slot_delete(slot, target_sheet_id, plan, "NonlinearRegression plot_distribution", sheet_title, warnings);
+                    remap_hook_slot_delete(slot, target_sheet_id, plan, source_meta, "NonlinearRegression plot_distribution", sheet_title, warnings);
                 }
             }
         }
@@ -247,20 +326,55 @@ fn remap_x_then_y_col_delete(
             match map_col_opt(plan, ds_idx) {
                 Some(nc) => *col = nc.saturating_add(1),
                 None => {
-                    let old = *col;
-                    *col = 1;
-                    warnings.push(format!("Result sheet `{sheet_title}`: {label} (col {old}) was deleted; reset to first Y column"));
+                    *col = POISON_COL_SENTINEL;
+                    warnings.push(format!(
+                        "Result sheet `{sheet_title}`: {label} ({}) was deleted; update column settings to recalculate",
+                        source_meta.column_label(ds_idx)
+                    ));
                 }
             }
         }
     } else {
-        remap_req_col_clamp(plan, col, label, sheet_title, warnings);
+        remap_req_col_poison(plan, source_meta, col, label, sheet_title, warnings);
     }
+}
+
+fn remap_x_then_y_opt_col_delete(
+    opt: &mut Option<usize>,
+    plan: &ConversionColPlan,
+    source_meta: &SourceRemapMeta,
+    label: &str,
+    sheet_title: &str,
+    warnings: &mut Vec<String>,
+) {
+    if let Some(col) = opt.as_mut() {
+        remap_x_then_y_col_delete(col, plan, source_meta, label, sheet_title, warnings);
+    }
+}
+
+fn remap_x_then_y_col_list_delete(
+    cols: &[usize],
+    plan: &ConversionColPlan,
+    source_meta: &SourceRemapMeta,
+    label: &str,
+    sheet_title: &str,
+    warnings: &mut Vec<String>,
+) -> Vec<usize> {
+    let mut out = Vec::with_capacity(cols.len());
+    for &c in cols {
+        let mut mapped = c;
+        remap_x_then_y_col_delete(&mut mapped, plan, source_meta, label, sheet_title, warnings);
+        if !out.contains(&mapped) {
+            out.push(mapped);
+        }
+    }
+    out
 }
 
 fn remap_extract_role_ref(
     role_slot: &mut Option<ExtractColumnRef>,
     plan: &ConversionColPlan,
+    source_meta: &SourceRemapMeta,
     role_name: &str,
     sheet_title: &str,
     warnings: &mut Vec<String>,
@@ -270,8 +384,11 @@ fn remap_extract_role_ref(
             Some(nc) => *idx = nc,
             None => {
                 let old = *idx;
-                *role_slot = None;
-                warnings.push(format!("Result sheet `{sheet_title}`: cleared deleted column {old} from SelectAndTransform role `{role_name}`"));
+                *idx = POISON_COL_SENTINEL;
+                warnings.push(format!(
+                    "Result sheet `{sheet_title}`: {} referenced by SelectAndTransform role `{role_name}` was deleted",
+                    source_meta.column_label(old)
+                ));
             }
         }
     }
@@ -279,8 +396,10 @@ fn remap_extract_role_ref(
 
 fn remap_transform_spec_delete(
     tx: &mut TransformAnalysisSpec,
+    selected_data_sets: &mut Vec<usize>,
     target_sheet_id: &SheetId,
     plan: &ConversionColPlan,
+    source_meta: &SourceRemapMeta,
     sheet_title: &str,
     warnings: &mut Vec<String>,
 ) {
@@ -292,14 +411,15 @@ fn remap_transform_spec_delete(
             if let Some(kind) = baseline_kind.as_mut() {
                 match kind {
                     BaselineKind::ColumnsRowWise(cols) => {
-                        *cols = filter_map_cols(plan, cols, "RemoveBaseline ColumnsRowWise", sheet_title, warnings);
+                        *cols = map_col_list_poison(plan, source_meta, cols, "RemoveBaseline ColumnsRowWise", sheet_title, warnings);
                     }
                     BaselineKind::ColumnsMean(cols) => {
-                        *cols = filter_map_cols(plan, cols, "RemoveBaseline ColumnsMean", sheet_title, warnings);
+                        *cols = map_col_list_poison(plan, source_meta, cols, "RemoveBaseline ColumnsMean", sheet_title, warnings);
                     }
                     BaselineKind::PairedEveryOtherColumn => {
+                        *selected_data_sets = vec![POISON_COL_SENTINEL];
                         warnings.push(format!(
-                            "Result sheet `{sheet_title}`: deleting columns changed PairedEveryOtherColumn pairing on `{target_sheet_id}`"
+                            "Result sheet `{sheet_title}`: deleting columns broke PairedEveryOtherColumn pairing on `{target_sheet_id}`; update baseline settings to recalculate"
                         ));
                     }
                     BaselineKind::Constant(_)
@@ -309,24 +429,25 @@ fn remap_transform_spec_delete(
                 }
             }
             if !baseline_columns.is_empty() {
-                *baseline_columns = filter_map_cols(plan, baseline_columns, "RemoveBaseline baseline_columns", sheet_title, warnings);
+                *baseline_columns =
+                    map_col_list_poison(plan, source_meta, baseline_columns, "RemoveBaseline baseline_columns", sheet_title, warnings);
             }
         }
         TransformAnalysisSpec::RandomSample { stratify_column, .. } => {
-            remap_opt_col_drop(plan, stratify_column, "RandomSample stratify_column", sheet_title, warnings);
+            remap_opt_col_poison(plan, source_meta, stratify_column, "RandomSample stratify_column", sheet_title, warnings);
         }
         TransformAnalysisSpec::SelectAndTransform { subject_column, row_title_column, contingency_count_column, roles, .. } => {
-            remap_opt_col_drop(plan, subject_column, "SelectAndTransform subject_column", sheet_title, warnings);
-            remap_opt_col_drop(plan, row_title_column, "SelectAndTransform row_title_column", sheet_title, warnings);
-            remap_opt_col_drop(plan, contingency_count_column, "SelectAndTransform contingency_count_column", sheet_title, warnings);
+            remap_opt_col_poison(plan, source_meta, subject_column, "SelectAndTransform subject_column", sheet_title, warnings);
+            remap_opt_col_poison(plan, source_meta, row_title_column, "SelectAndTransform row_title_column", sheet_title, warnings);
+            remap_opt_col_poison(plan, source_meta, contingency_count_column, "SelectAndTransform contingency_count_column", sheet_title, warnings);
             if let Some(bindings) = roles.as_mut() {
-                remap_extract_role_ref(&mut bindings.x, plan, "x", sheet_title, warnings);
-                remap_extract_role_ref(&mut bindings.response, plan, "response", sheet_title, warnings);
-                remap_extract_role_ref(&mut bindings.group, plan, "group", sheet_title, warnings);
-                remap_extract_role_ref(&mut bindings.row_factor, plan, "row_factor", sheet_title, warnings);
-                remap_extract_role_ref(&mut bindings.column_factor, plan, "column_factor", sheet_title, warnings);
-                remap_extract_role_ref(&mut bindings.replicate, plan, "replicate", sheet_title, warnings);
-                remap_extract_role_ref(&mut bindings.subject, plan, "subject", sheet_title, warnings);
+                remap_extract_role_ref(&mut bindings.x, plan, source_meta, "x", sheet_title, warnings);
+                remap_extract_role_ref(&mut bindings.response, plan, source_meta, "response", sheet_title, warnings);
+                remap_extract_role_ref(&mut bindings.group, plan, source_meta, "group", sheet_title, warnings);
+                remap_extract_role_ref(&mut bindings.row_factor, plan, source_meta, "row_factor", sheet_title, warnings);
+                remap_extract_role_ref(&mut bindings.column_factor, plan, source_meta, "column_factor", sheet_title, warnings);
+                remap_extract_role_ref(&mut bindings.replicate, plan, source_meta, "replicate", sheet_title, warnings);
+                remap_extract_role_ref(&mut bindings.subject, plan, source_meta, "subject", sheet_title, warnings);
             }
         }
         TransformAnalysisSpec::Math { .. }
@@ -344,11 +465,12 @@ fn remap_factorial_anova_delete(
     warnings: &mut Vec<String>,
 ) {
     let is_mv_factorial = !s.multifactor_columns.is_empty() || s.response_column.is_some();
-    s.multifactor_columns = filter_map_cols(plan, &s.multifactor_columns, "FactorialAnova multifactor_columns", sheet_title, warnings);
-    remap_opt_col_drop(plan, &mut s.response_column, "FactorialAnova response_column", sheet_title, warnings);
+    s.multifactor_columns =
+        map_col_list_poison(plan, source_meta, &s.multifactor_columns, "FactorialAnova multifactor_columns", sheet_title, warnings);
+    remap_opt_col_poison(plan, source_meta, &mut s.response_column, "FactorialAnova response_column", sheet_title, warnings);
     if is_mv_factorial {
         if let Some(f) = s.formula.as_mut() {
-            remap_model_formula_delete(f, plan, "FactorialAnova formula", sheet_title, warnings);
+            remap_model_formula_delete(f, plan, source_meta, "FactorialAnova formula", sheet_title, warnings);
         }
     } else if !s.three_way && plan.target_table_kind == TableKind::Grouped {
         let old_cols = plan.cols.len();
@@ -356,37 +478,288 @@ fn remap_factorial_anova_delete(
         let radices = [source_meta.row_count.unwrap_or(0), old_cols];
         let targets_col_factor = resolve_factorial_multiplicity_target_factor(&s.multiplicity, s.control_factor, &radices) == Some(1);
         if targets_col_factor {
-            remap_multiplicity_delete(&mut s.multiplicity, plan, "FactorialAnova multiplicity", sheet_title, warnings);
+            remap_multiplicity_delete_poison(&mut s.multiplicity, plan, source_meta, "FactorialAnova multiplicity", sheet_title, warnings);
         }
         if !s.preselected_pairs.is_empty() && old_cols > 0 {
-            let before = s.preselected_pairs.len();
-            s.preselected_pairs.retain_mut(|(a, b)| {
-                let map_cell = |flat: usize| -> Option<usize> {
-                    let row = flat / old_cols;
-                    let col = flat % old_cols;
-                    let new_col = map_col_opt(plan, col)?;
-                    row.checked_mul(new_cols)?.checked_add(new_col)
-                };
-                let (Some(na), Some(nb)) = (map_cell(*a), map_cell(*b)) else { return false };
-                *a = na;
-                *b = nb;
-                true
-            });
-            if s.preselected_pairs.len() < before {
-                warnings.push(format!(
-                    "Result sheet `{sheet_title}`: dropped {} FactorialAnova preselected_pairs referencing deleted column(s)",
-                    before - s.preselected_pairs.len()
-                ));
+            let mut deleted = Vec::new();
+            let map_cell = |flat: usize, deleted: &mut Vec<String>| -> usize {
+                let row = flat / old_cols;
+                let col = flat % old_cols;
+                match map_col_opt(plan, col) {
+                    Some(new_col) => row.checked_mul(new_cols).and_then(|base| base.checked_add(new_col)).unwrap_or(curvebook_doc::MAX_SHEET_CELLS),
+                    None => {
+                        deleted.push(source_meta.column_label(col));
+                        curvebook_doc::MAX_SHEET_CELLS
+                    }
+                }
+            };
+            for (a, b) in &mut s.preselected_pairs {
+                *a = map_cell(*a, &mut deleted);
+                *b = map_cell(*b, &mut deleted);
+            }
+            if !deleted.is_empty() {
+                warnings.push(format!("Result sheet `{sheet_title}`: deleted {} referenced by FactorialAnova preselected_pairs", deleted.join(", ")));
             }
         }
     } else if !s.three_way && s.control_factor != Some(0) {
-        remap_multiplicity_delete(&mut s.multiplicity, plan, "FactorialAnova multiplicity", sheet_title, warnings);
+        remap_multiplicity_delete_poison(&mut s.multiplicity, plan, source_meta, "FactorialAnova multiplicity", sheet_title, warnings);
+    }
+}
+
+/// Build a sub-plan mapping old positions `0..old_selected.len()` of XY `Ancova`'s explicit
+/// `selected_data_sets` into their new positions in `new_selected` (or `Unmappable` if deleted).
+fn build_selected_position_subplan(old_selected: &[usize], new_selected: &[usize], plan: &ConversionColPlan) -> (ConversionColPlan, SourceRemapMeta) {
+    let cols = old_selected
+        .iter()
+        .map(|&old_col| {
+            map_col_opt(plan, old_col)
+                .and_then(|new_col| new_selected.iter().position(|&c| c == new_col))
+                .map_or(ColMapTarget::Unmappable, ColMapTarget::Exact)
+        })
+        .collect();
+    let sub_plan = ConversionColPlan {
+        cols,
+        x_injected_at_col0: false,
+        preserves_cell_shape: true,
+        transposes_row_subcol: false,
+        drop_stale_annotations_on_unmappable: false,
+        target_table_kind: plan.target_table_kind,
+        converted_col_count: new_selected.len(),
+    };
+    (sub_plan, SourceRemapMeta::default())
+}
+
+/// If a wide `TwoGroupComparison`, `RocCurve`, or `MultipleRowTTests` had an empty
+/// `selected_data_sets` (implicitly comparing the first columns or splitting all columns into two
+/// halves), poison `selected_data_sets` when any implicit column was deleted, or materialize the
+/// shifted indices so the analysis never silently rebinds to different surviving columns (`F5`).
+fn handle_unselected_wide_delete(
+    spec: &mut AnalysisSpec,
+    plan: &ConversionColPlan,
+    source_meta: &SourceRemapMeta,
+    sheet_title: &str,
+    warnings: &mut Vec<String>,
+) {
+    if !spec.selected_data_sets.is_empty() {
+        return;
+    }
+    let source_kind = source_meta.source_kind.unwrap_or(plan.target_table_kind);
+    let required = match &spec.kind {
+        AnalysisKind::TwoGroupComparison(tg) if tg.mv_group_column.is_none() && tg.mv_response_column.is_none() => {
+            if two_group_method_is_one_sample(tg.method) { 1 } else { 2 }
+        }
+        AnalysisKind::RocCurve(_) => 2,
+        AnalysisKind::MultipleRowTTests(_) => match source_kind {
+            TableKind::Grouped | TableKind::Xy => 2,
+            TableKind::MultipleVariables => source_meta.mv_numeric_cols.len(),
+            _ => plan.cols.len(),
+        },
+        AnalysisKind::OneWayAnova(anova)
+            if source_kind == TableKind::Grouped
+                && matches!(anova.method, curvebook_doc::OneWayMethod::RepeatedMeasures { .. })
+                && anova.multiplicity.effective_control_column().is_none() =>
+        {
+            1
+        }
+        _ => return,
+    };
+    let default_cols: Vec<usize> = match source_kind {
+        TableKind::Column | TableKind::Grouped | TableKind::Xy => {
+            if plan.cols.len() < required {
+                return;
+            }
+            (0..required).collect()
+        }
+        TableKind::MultipleVariables => {
+            if source_meta.mv_numeric_cols.len() < required {
+                return;
+            }
+            source_meta.mv_numeric_cols.iter().take(required).copied().collect()
+        }
+        _ => return,
+    };
+    let mut mapped = Vec::with_capacity(default_cols.len());
+    let mut deleted = Vec::new();
+    for &c in &default_cols {
+        match map_col_opt(plan, c) {
+            Some(nc) => mapped.push(nc),
+            None => deleted.push(source_meta.column_label(c)),
+        }
+    }
+    if !deleted.is_empty() {
+        spec.selected_data_sets = vec![POISON_COL_SENTINEL];
+        warnings.push(format!(
+            "Result sheet `{sheet_title}`: deleted {} from default compared columns; update column selection to recalculate",
+            deleted.join(", ")
+        ));
+    } else if mapped != default_cols {
+        spec.selected_data_sets = mapped;
+    }
+}
+
+fn remap_survival_delete(s: &mut SurvivalAnalysisSpec, ctx: &DeleteRemapCtx<'_>, warnings: &mut Vec<String>) {
+    let DeleteRemapCtx { plan, source_meta, sheet_title, .. } = *ctx;
+    match s {
+        SurvivalAnalysisSpec::KaplanMeier {
+            multiplicity,
+            mv_time_column,
+            mv_status_column,
+            mv_group_column,
+            mv_status_columns,
+            mv_group_columns,
+            ..
+        } => {
+            let uses_cohort_columns = mv_group_column.is_none()
+                && mv_group_columns.is_empty()
+                && mv_time_column.is_none()
+                && mv_status_column.is_none()
+                && mv_status_columns.is_empty();
+            remap_opt_col_poison(plan, source_meta, mv_time_column, "KaplanMeier mv_time_column", sheet_title, warnings);
+            remap_opt_col_poison(plan, source_meta, mv_status_column, "KaplanMeier mv_status_column", sheet_title, warnings);
+            remap_opt_col_poison(plan, source_meta, mv_group_column, "KaplanMeier mv_group_column", sheet_title, warnings);
+            *mv_status_columns = map_col_list_poison(plan, source_meta, mv_status_columns, "KaplanMeier mv_status_columns", sheet_title, warnings);
+            *mv_group_columns = map_col_list_poison(plan, source_meta, mv_group_columns, "KaplanMeier mv_group_columns", sheet_title, warnings);
+            if uses_cohort_columns {
+                remap_multiplicity_delete_poison(multiplicity, plan, source_meta, "KaplanMeier multiplicity", sheet_title, warnings);
+            }
+        }
+        SurvivalAnalysisSpec::CoxProportionalHazards {
+            time_column,
+            status_column,
+            predictor_columns,
+            reference_levels,
+            formula,
+            covariate_profiles,
+            nested_comparison,
+            ..
+        } => {
+            remap_req_col_poison(plan, source_meta, time_column, "Cox time_column", sheet_title, warnings);
+            remap_req_col_poison(plan, source_meta, status_column, "Cox status_column", sheet_title, warnings);
+            *predictor_columns = map_col_list_poison(plan, source_meta, predictor_columns, "Cox predictor_columns", sheet_title, warnings);
+            for (col, _) in reference_levels.iter_mut() {
+                remap_req_col_poison(plan, source_meta, col, "Cox reference_levels", sheet_title, warnings);
+            }
+            if let Some(f) = formula.as_mut() {
+                remap_model_formula_delete(f, plan, source_meta, "Cox formula", sheet_title, warnings);
+            }
+            if let Some(nf) = nested_comparison.as_mut() {
+                remap_model_formula_delete(nf, plan, source_meta, "Cox nested_comparison", sheet_title, warnings);
+            }
+            for profile in covariate_profiles.iter_mut() {
+                for (col, _) in &mut profile.numeric_values {
+                    remap_req_col_poison(plan, source_meta, col, "Cox covariate_profiles numeric", sheet_title, warnings);
+                }
+                for (col, _) in &mut profile.categorical_values {
+                    remap_req_col_poison(plan, source_meta, col, "Cox covariate_profiles categorical", sheet_title, warnings);
+                }
+            }
+        }
+    }
+}
+
+fn remap_glm_delete(s: &mut curvebook_doc::GlmSpec, ctx: &DeleteRemapCtx<'_>, warnings: &mut Vec<String>) {
+    let DeleteRemapCtx { plan, source_meta, sheet_title, .. } = *ctx;
+    remap_req_col_poison(plan, source_meta, &mut s.response_column, "GLM response_column", sheet_title, warnings);
+    s.predictor_columns = map_col_list_poison(plan, source_meta, &s.predictor_columns, "GLM predictor_columns", sheet_title, warnings);
+    for (col, _) in &mut s.reference_levels {
+        remap_req_col_poison(plan, source_meta, col, "GLM reference_levels", sheet_title, warnings);
+    }
+    if let GlmWeightSpec::Column(col) = &mut s.weights {
+        remap_req_col_poison(plan, source_meta, col, "GLM weights column", sheet_title, warnings);
+    }
+    if let Some(f) = s.formula.as_mut() {
+        remap_model_formula_delete(f, plan, source_meta, "GLM formula", sheet_title, warnings);
+    }
+    if let Some(nf) = s.nested_comparison.as_mut() {
+        remap_model_formula_delete(nf, plan, source_meta, "GLM nested_comparison", sheet_title, warnings);
+    }
+}
+
+fn remap_nonlinear_delete(nl: &mut curvebook_doc::NonlinearFitSpec, ctx: &DeleteRemapCtx<'_>, warnings: &mut Vec<String>) {
+    let DeleteRemapCtx { plan, source_meta, sheet_title, .. } = *ctx;
+    nl.mv_group_columns = map_col_list_poison(plan, source_meta, &nl.mv_group_columns, "NonlinearRegression mv_group_columns", sheet_title, warnings);
+    nl.mv_x_columns = map_col_list_poison(plan, source_meta, &nl.mv_x_columns, "NonlinearRegression mv_x_columns", sheet_title, warnings);
+    remap_opt_col_poison(plan, source_meta, &mut nl.mv_y_column, "NonlinearRegression mv_y_column", sheet_title, warnings);
+    nl.mv_y_columns = map_col_list_poison(plan, source_meta, &nl.mv_y_columns, "NonlinearRegression mv_y_columns", sheet_title, warnings);
+    if plan.target_table_kind == TableKind::MultipleVariables
+        && (!nl.mv_group_columns.is_empty() || !nl.mv_y_columns.is_empty() || nl.mv_y_column.is_some())
+    {
+        return;
+    }
+    for rule in &mut nl.parameter_rules {
+        if let ParameterScope::PerDatasetConstant(pairs) = &mut rule.scope {
+            let before = pairs.len();
+            pairs.retain_mut(|(col, _)| {
+                let Some(nc) = map_col_opt(plan, *col) else { return false };
+                *col = nc;
+                true
+            });
+            if pairs.len() < before {
+                warnings
+                    .push(format!("Result sheet `{sheet_title}`: dropped PerDatasetConstant constraint on deleted column(s) for `{}`", rule.name));
+            }
+        }
+    }
+    if let Some(contrasts) = &mut nl.parameter_contrasts
+        && let CurveContrastFamily::VsControl { control_dataset_index } = &mut contrasts.family
+    {
+        remap_req_col_poison(plan, source_meta, control_dataset_index, "NonlinearRegression control_dataset_index", sheet_title, warnings);
+    }
+}
+
+fn remap_bland_altman_delete(s: &mut curvebook_doc::BlandAltmanSpec, ctx: &DeleteRemapCtx<'_>, warnings: &mut Vec<String>) {
+    let DeleteRemapCtx { plan, source_meta, sheet_title, .. } = *ctx;
+    if plan.target_table_kind == TableKind::Xy && s.xy_compare_x_vs_y.unwrap_or(plan.cols.len() == 1) {
+        s.xy_compare_x_vs_y = Some(true);
+        let old = s.effective_xy_y_column();
+        match map_col_opt(plan, old) {
+            Some(nc) => {
+                s.xy_y_column = if nc == 0 && s.xy_y_column.is_none() { None } else { Some(nc) };
+            }
+            None => {
+                s.xy_y_column = Some(POISON_COL_SENTINEL);
+                warnings.push(format!("Result sheet `{sheet_title}`: BlandAltman xy_y_column ({}) was deleted", source_meta.column_label(old)));
+            }
+        }
+    } else {
+        if plan.target_table_kind == TableKind::Xy && s.xy_compare_x_vs_y.is_none() && plan.cols.len() > 1 {
+            s.xy_compare_x_vs_y = Some(false);
+        }
+        remap_req_col_poison(plan, source_meta, &mut s.column_a, "BlandAltman column_a", sheet_title, warnings);
+        remap_req_col_poison(plan, source_meta, &mut s.column_b, "BlandAltman column_b", sheet_title, warnings);
+    }
+}
+
+fn remap_ancova_delete(
+    s: &mut curvebook_doc::AncovaSpec,
+    selected_was_empty: bool,
+    old_selected: &[usize],
+    new_selected: &[usize],
+    ctx: &DeleteRemapCtx<'_>,
+    warnings: &mut Vec<String>,
+) {
+    let DeleteRemapCtx { plan, source_meta, sheet_title, .. } = *ctx;
+    if plan.target_table_kind == TableKind::MultipleVariables {
+        remap_req_col_poison(plan, source_meta, &mut s.response_column, "Ancova response_column", sheet_title, warnings);
+        remap_req_col_poison(plan, source_meta, &mut s.group_column, "Ancova group_column", sheet_title, warnings);
+        s.covariate_columns = map_col_list_poison(plan, source_meta, &s.covariate_columns, "Ancova covariate_columns", sheet_title, warnings);
+    }
+    if plan.target_table_kind == TableKind::Xy {
+        if selected_was_empty {
+            remap_multiplicity_delete_poison(&mut s.multiplicity, plan, source_meta, "Ancova multiplicity", sheet_title, warnings);
+        } else {
+            let (sub_plan, mut sub_meta) = build_selected_position_subplan(old_selected, new_selected, plan);
+            sub_meta.column_titles = old_selected.iter().map(|&c| source_meta.column_titles.get(c).cloned().unwrap_or_default()).collect();
+            remap_multiplicity_delete_poison(&mut s.multiplicity, &sub_plan, &sub_meta, "Ancova multiplicity", sheet_title, warnings);
+        }
     }
 }
 
 /// Remap one [`AnalysisSpec`] after deleting columns described by `plan` on `target_sheet_id`.
 ///
-/// Leaves zero dangling column indices and records warnings for every dropped or reset reference.
+/// Shifts surviving indices downward, poisons direct references to deleted columns so dependent
+/// analyses fail cleanly instead of silently rebinding, and records warnings naming deleted
+/// columns across every [`AnalysisKind`] variant (`F4`, `F5`, `Pitfall #18`).
 pub(super) fn remap_analysis_spec_for_delete_columns(
     spec: &mut AnalysisSpec,
     target_sheet_id: &SheetId,
@@ -395,227 +768,145 @@ pub(super) fn remap_analysis_spec_for_delete_columns(
     warnings: &mut Vec<String>,
 ) {
     let sheet_title = spec.effective_title().to_owned();
+    let ctx = DeleteRemapCtx { target_sheet_id, plan, source_meta, sheet_title: &sheet_title };
     let is_source_sheet = spec.source_sheet_id.as_ref() == Some(target_sheet_id);
-    remap_hooks_delete(&mut spec.kind, target_sheet_id, plan, is_source_sheet, &sheet_title, warnings);
+    remap_hooks_delete(&mut spec.kind, &ctx, is_source_sheet, warnings);
     if !is_source_sheet {
         return;
     }
 
     let selected_was_empty = spec.selected_data_sets.is_empty();
-    if !selected_was_empty {
-        spec.selected_data_sets = filter_map_cols(plan, &spec.selected_data_sets, "selected_data_sets", &sheet_title, warnings);
-        if spec.selected_data_sets.is_empty() {
-            warnings.push(format!(
-                "Result sheet `{sheet_title}`: all explicitly selected columns were deleted; selection reverted to all remaining columns"
-            ));
+    let old_selected = spec.selected_data_sets.clone();
+    let skip_selected_remap = plan.target_table_kind == TableKind::MultipleVariables
+        && matches!(&spec.kind, AnalysisKind::NonlinearRegression(nl) if curvebook_doc::nl_selected_data_sets_are_curves(nl));
+    let mv_xy_selected = source_meta.is_xy && matches!(&spec.kind, AnalysisKind::Multivariate(_));
+
+    if selected_was_empty {
+        if !skip_selected_remap {
+            handle_unselected_wide_delete(spec, plan, source_meta, &sheet_title, warnings);
+        }
+    } else if mv_xy_selected {
+        spec.selected_data_sets =
+            remap_x_then_y_col_list_delete(&spec.selected_data_sets, plan, source_meta, "selected_data_sets", &sheet_title, warnings);
+    } else if !skip_selected_remap {
+        // Wide `MultipleRowTTests` splits `selected_data_sets` at `mid = len / 2` across Group A /
+        // Group B (`F40`), and explicit `OneWayAnova` `selected_data_sets` must poison instead of
+        // silently shrinking when a selected group column is deleted (`F4b`).
+        let wide_split_poison =
+            !matches!(plan.target_table_kind, TableKind::Grouped | TableKind::Xy) && matches!(spec.kind, AnalysisKind::MultipleRowTTests(_));
+        if wide_split_poison || matches!(spec.kind, AnalysisKind::OneWayAnova(_)) {
+            spec.selected_data_sets = map_col_list_poison(plan, source_meta, &spec.selected_data_sets, "selected_data_sets", &sheet_title, warnings);
+        } else {
+            spec.selected_data_sets = filter_map_cols(plan, source_meta, &spec.selected_data_sets, "selected_data_sets", &sheet_title, warnings);
+            if spec.selected_data_sets.is_empty() {
+                spec.selected_data_sets = vec![POISON_COL_SENTINEL];
+                warnings.push(format!(
+                    "Result sheet `{sheet_title}`: all explicitly selected columns were deleted; update column selection to recalculate"
+                ));
+            }
         }
     }
 
     for numbering in &mut spec.level_numbering {
-        numbering.columns = filter_map_cols(plan, &numbering.columns, "level_numbering", &sheet_title, warnings);
+        numbering.columns = filter_map_cols(plan, source_meta, &numbering.columns, "level_numbering", &sheet_title, warnings);
     }
+    spec.level_numbering.retain(|n| !n.columns.is_empty());
 
     match &mut spec.kind {
-        AnalysisKind::Transform(tx) => remap_transform_spec_delete(tx, target_sheet_id, plan, &sheet_title, warnings),
-        AnalysisKind::OneWayAnova(s) => remap_multiplicity_delete(&mut s.multiplicity, plan, "OneWayAnova multiplicity", &sheet_title, warnings),
-        AnalysisKind::Ancova(s) => {
-            remap_req_col_clamp(plan, &mut s.response_column, "Ancova response_column", &sheet_title, warnings);
-            remap_req_col_clamp(plan, &mut s.group_column, "Ancova group_column", &sheet_title, warnings);
-            s.covariate_columns = filter_map_cols(plan, &s.covariate_columns, "Ancova covariate_columns", &sheet_title, warnings);
-            if plan.target_table_kind == TableKind::Xy && selected_was_empty {
-                remap_multiplicity_delete(&mut s.multiplicity, plan, "Ancova multiplicity", &sheet_title, warnings);
-            }
+        AnalysisKind::Transform(tx) => {
+            remap_transform_spec_delete(tx, &mut spec.selected_data_sets, target_sheet_id, plan, source_meta, &sheet_title, warnings);
         }
+        AnalysisKind::OneWayAnova(s) => {
+            remap_multiplicity_delete_poison(&mut s.multiplicity, plan, source_meta, "OneWayAnova multiplicity", &sheet_title, warnings);
+        }
+        AnalysisKind::Ancova(s) => remap_ancova_delete(s, selected_was_empty, &old_selected, &spec.selected_data_sets, &ctx, warnings),
         AnalysisKind::MultipleRowTTests(s) => {
-            remap_multiplicity_delete(&mut s.multiplicity, plan, "MultipleRowTTests multiplicity", &sheet_title, warnings);
+            remap_multiplicity_delete_poison(&mut s.multiplicity, plan, source_meta, "MultipleRowTTests multiplicity", &sheet_title, warnings);
         }
         AnalysisKind::NestedComparison(s) => {
-            remap_multiplicity_delete(&mut s.multiplicity, plan, "NestedComparison multiplicity", &sheet_title, warnings);
+            remap_multiplicity_delete_poison(&mut s.multiplicity, plan, source_meta, "NestedComparison multiplicity", &sheet_title, warnings);
         }
         AnalysisKind::TwoGroupComparison(s) => {
-            remap_opt_col_drop(plan, &mut s.mv_group_column, "TwoGroupComparison mv_group_column", &sheet_title, warnings);
-            remap_opt_col_drop(plan, &mut s.mv_response_column, "TwoGroupComparison mv_response_column", &sheet_title, warnings);
+            remap_opt_col_poison(plan, source_meta, &mut s.mv_group_column, "TwoGroupComparison mv_group_column", &sheet_title, warnings);
+            remap_opt_col_poison(plan, source_meta, &mut s.mv_response_column, "TwoGroupComparison mv_response_column", &sheet_title, warnings);
         }
-        AnalysisKind::BlandAltman(s) => {
-            if plan.target_table_kind == TableKind::Xy && s.xy_compare_x_vs_y.unwrap_or(plan.cols.len() == 1) {
-                s.xy_compare_x_vs_y = Some(true);
-                let old = s.effective_xy_y_column();
-                match map_col_opt(plan, old) {
-                    Some(nc) => {
-                        s.xy_y_column = if nc == 0 && s.xy_y_column.is_none() { None } else { Some(nc) };
-                    }
-                    None => {
-                        s.xy_y_column = Some(plan.oob_index());
-                        warnings.push(format!("Result sheet `{sheet_title}`: BlandAltman xy_y_column (column {old}) was deleted"));
-                    }
-                }
-            } else {
-                if plan.target_table_kind == TableKind::Xy && s.xy_compare_x_vs_y.is_none() && plan.cols.len() > 1 {
-                    s.xy_compare_x_vs_y = Some(false);
-                }
-                remap_req_col_clamp(plan, &mut s.column_a, "BlandAltman column_a", &sheet_title, warnings);
-                remap_req_col_clamp(plan, &mut s.column_b, "BlandAltman column_b", &sheet_title, warnings);
-            }
-        }
+        AnalysisKind::BlandAltman(s) => remap_bland_altman_delete(s, &ctx, warnings),
         AnalysisKind::PassingBablok(s) => {
             remap_x_then_y_col_delete(&mut s.x_column, plan, source_meta, "PassingBablok x_column", &sheet_title, warnings);
             remap_x_then_y_col_delete(&mut s.y_column, plan, source_meta, "PassingBablok y_column", &sheet_title, warnings);
         }
-        AnalysisKind::PValueStack(s) => remap_opt_col_drop(plan, &mut s.column, "PValueStack column", &sheet_title, warnings),
-        AnalysisKind::FactorialAnova(s) => remap_factorial_anova_delete(s, plan, source_meta, &sheet_title, warnings),
-        AnalysisKind::Survival(s) => match s {
-            SurvivalAnalysisSpec::KaplanMeier {
-                multiplicity,
-                mv_time_column,
-                mv_status_column,
-                mv_group_column,
-                mv_status_columns,
-                mv_group_columns,
-                ..
-            } => {
-                let uses_cohort_columns = mv_group_column.is_none()
-                    && mv_group_columns.is_empty()
-                    && mv_time_column.is_none()
-                    && mv_status_column.is_none()
-                    && mv_status_columns.is_empty();
-                remap_opt_col_drop(plan, mv_time_column, "KaplanMeier mv_time_column", &sheet_title, warnings);
-                remap_opt_col_drop(plan, mv_status_column, "KaplanMeier mv_status_column", &sheet_title, warnings);
-                remap_opt_col_drop(plan, mv_group_column, "KaplanMeier mv_group_column", &sheet_title, warnings);
-                *mv_status_columns = filter_map_cols(plan, mv_status_columns, "KaplanMeier mv_status_columns", &sheet_title, warnings);
-                *mv_group_columns = filter_map_cols(plan, mv_group_columns, "KaplanMeier mv_group_columns", &sheet_title, warnings);
-                if uses_cohort_columns {
-                    remap_multiplicity_delete(multiplicity, plan, "KaplanMeier multiplicity", &sheet_title, warnings);
-                }
-            }
-            SurvivalAnalysisSpec::CoxProportionalHazards {
-                time_column,
-                status_column,
-                predictor_columns,
-                reference_levels,
-                formula,
-                covariate_profiles,
-                nested_comparison,
-                ..
-            } => {
-                remap_req_col_clamp(plan, time_column, "Cox time_column", &sheet_title, warnings);
-                remap_req_col_clamp(plan, status_column, "Cox status_column", &sheet_title, warnings);
-                *predictor_columns = filter_map_cols(plan, predictor_columns, "Cox predictor_columns", &sheet_title, warnings);
-                let ref_before = reference_levels.len();
-                reference_levels.retain_mut(|(col, _)| {
-                    let Some(nc) = map_col_opt(plan, *col) else { return false };
-                    *col = nc;
-                    true
-                });
-                if reference_levels.len() < ref_before {
-                    warnings.push(format!("Result sheet `{sheet_title}`: dropped Cox reference_levels entry referencing deleted column(s)"));
-                }
-                if let Some(f) = formula.as_mut() {
-                    remap_model_formula_delete(f, plan, "Cox formula", &sheet_title, warnings);
-                }
-                if let Some(nf) = nested_comparison.as_mut() {
-                    remap_model_formula_delete(nf, plan, "Cox nested_comparison", &sheet_title, warnings);
-                }
-                for profile in covariate_profiles.iter_mut() {
-                    profile.numeric_values.retain_mut(|(col, _)| {
-                        let Some(nc) = map_col_opt(plan, *col) else { return false };
-                        *col = nc;
-                        true
-                    });
-                    profile.categorical_values.retain_mut(|(col, _)| {
-                        let Some(nc) = map_col_opt(plan, *col) else { return false };
-                        *col = nc;
-                        true
-                    });
-                }
-            }
-        },
-        AnalysisKind::GeneralizedLinearModel(s) => {
-            remap_req_col_clamp(plan, &mut s.response_column, "GLM response_column", &sheet_title, warnings);
-            s.predictor_columns = filter_map_cols(plan, &s.predictor_columns, "GLM predictor_columns", &sheet_title, warnings);
-            let ref_before = s.reference_levels.len();
-            s.reference_levels.retain_mut(|(col, _)| {
-                let Some(nc) = map_col_opt(plan, *col) else { return false };
-                *col = nc;
-                true
-            });
-            if s.reference_levels.len() < ref_before {
-                warnings.push(format!("Result sheet `{sheet_title}`: dropped GLM reference_levels entry referencing deleted column(s)"));
-            }
-            if let GlmWeightSpec::Column(col) = &mut s.weights {
-                match map_col_opt(plan, *col) {
-                    Some(nc) => *col = nc,
-                    None => {
-                        let old = *col;
-                        s.weights = GlmWeightSpec::None;
-                        warnings.push(format!("Result sheet `{sheet_title}`: cleared GLM weights column {old} after column deletion"));
-                    }
-                }
-            }
-            if let Some(f) = s.formula.as_mut() {
-                remap_model_formula_delete(f, plan, "GLM formula", &sheet_title, warnings);
-            }
-            if let Some(nf) = s.nested_comparison.as_mut() {
-                remap_model_formula_delete(nf, plan, "GLM nested_comparison", &sheet_title, warnings);
-            }
+        AnalysisKind::PValueStack(s) => {
+            remap_opt_col_poison(plan, source_meta, &mut s.column, "PValueStack column", &sheet_title, warnings);
         }
+        AnalysisKind::FactorialAnova(s) => remap_factorial_anova_delete(s, plan, source_meta, &sheet_title, warnings),
+        AnalysisKind::Survival(s) => remap_survival_delete(s, &ctx, warnings),
+        AnalysisKind::GeneralizedLinearModel(s) => remap_glm_delete(s, &ctx, warnings),
         AnalysisKind::Multivariate(s) => match s {
             MultivariateSpec::Pca { pcr_outcome_column, .. } => {
-                remap_opt_col_drop(plan, pcr_outcome_column, "PCA pcr_outcome_column", &sheet_title, warnings);
+                remap_x_then_y_opt_col_delete(pcr_outcome_column, plan, source_meta, "PCA pcr_outcome_column", &sheet_title, warnings);
             }
             MultivariateSpec::MultipleImputation { response_column, predictor_columns, .. } => {
-                remap_opt_col_drop(plan, response_column, "MultipleImputation response_column", &sheet_title, warnings);
-                *predictor_columns = filter_map_cols(plan, predictor_columns, "MultipleImputation predictor_columns", &sheet_title, warnings);
+                remap_x_then_y_opt_col_delete(response_column, plan, source_meta, "MultipleImputation response_column", &sheet_title, warnings);
+                *predictor_columns = remap_x_then_y_col_list_delete(
+                    predictor_columns,
+                    plan,
+                    source_meta,
+                    "MultipleImputation predictor_columns",
+                    &sheet_title,
+                    warnings,
+                );
             }
             MultivariateSpec::CorrelationMatrix { .. } | MultivariateSpec::Clustering { .. } => {}
         },
         AnalysisKind::Manova(s) => {
-            remap_opt_col_drop(plan, &mut s.group_column, "MANOVA group_column", &sheet_title, warnings);
-            s.response_columns = filter_map_cols(plan, &s.response_columns, "MANOVA response_columns", &sheet_title, warnings);
+            remap_opt_col_poison(plan, source_meta, &mut s.group_column, "MANOVA group_column", &sheet_title, warnings);
+            s.response_columns = map_col_list_poison(plan, source_meta, &s.response_columns, "MANOVA response_columns", &sheet_title, warnings);
         }
         AnalysisKind::CompetingRisks(s) => {
-            remap_opt_col_drop(plan, &mut s.time_column, "CompetingRisks time_column", &sheet_title, warnings);
-            remap_opt_col_drop(plan, &mut s.status_column, "CompetingRisks status_column", &sheet_title, warnings);
-            remap_opt_col_drop(plan, &mut s.group_column, "CompetingRisks group_column", &sheet_title, warnings);
+            remap_opt_col_poison(plan, source_meta, &mut s.time_column, "CompetingRisks time_column", &sheet_title, warnings);
+            remap_opt_col_poison(plan, source_meta, &mut s.status_column, "CompetingRisks status_column", &sheet_title, warnings);
+            remap_opt_col_poison(plan, source_meta, &mut s.group_column, "CompetingRisks group_column", &sheet_title, warnings);
         }
         AnalysisKind::CochranMantelHaenszel(s) => {
-            remap_opt_col_drop(plan, &mut s.exposure_column, "CMH exposure_column", &sheet_title, warnings);
-            remap_opt_col_drop(plan, &mut s.outcome_column, "CMH outcome_column", &sheet_title, warnings);
-            remap_opt_col_drop(plan, &mut s.stratum_column, "CMH stratum_column", &sheet_title, warnings);
-            remap_opt_col_drop(plan, &mut s.count_column, "CMH count_column", &sheet_title, warnings);
+            remap_opt_col_poison(plan, source_meta, &mut s.exposure_column, "CMH exposure_column", &sheet_title, warnings);
+            remap_opt_col_poison(plan, source_meta, &mut s.outcome_column, "CMH outcome_column", &sheet_title, warnings);
+            remap_opt_col_poison(plan, source_meta, &mut s.stratum_column, "CMH stratum_column", &sheet_title, warnings);
+            remap_opt_col_poison(plan, source_meta, &mut s.count_column, "CMH count_column", &sheet_title, warnings);
         }
-        AnalysisKind::NonlinearRegression(nl) => {
-            nl.mv_group_columns = filter_map_cols(plan, &nl.mv_group_columns, "NonlinearRegression mv_group_columns", &sheet_title, warnings);
-            nl.mv_x_columns = filter_map_cols(plan, &nl.mv_x_columns, "NonlinearRegression mv_x_columns", &sheet_title, warnings);
-            remap_opt_col_drop(plan, &mut nl.mv_y_column, "NonlinearRegression mv_y_column", &sheet_title, warnings);
-            nl.mv_y_columns = filter_map_cols(plan, &nl.mv_y_columns, "NonlinearRegression mv_y_columns", &sheet_title, warnings);
-            if plan.target_table_kind == TableKind::MultipleVariables && !nl.mv_group_columns.is_empty() {
-                return;
-            }
-            for rule in &mut nl.parameter_rules {
-                if let ParameterScope::PerDatasetConstant(pairs) = &mut rule.scope {
-                    let before = pairs.len();
-                    pairs.retain_mut(|(col, _)| {
-                        let Some(nc) = map_col_opt(plan, *col) else { return false };
-                        *col = nc;
-                        true
-                    });
-                    if pairs.len() < before {
+        AnalysisKind::NonlinearRegression(nl) => remap_nonlinear_delete(nl, &ctx, warnings),
+        AnalysisKind::Contingency(s) => {
+            let nnt_active = s.nnt_outcome_column.is_some() || s.nnt_outcome_is_adverse.is_some() || s.nnt_treatment_row.is_some();
+            if selected_was_empty {
+                if s.nnt_outcome_column.is_some() {
+                    remap_opt_col_poison(plan, source_meta, &mut s.nnt_outcome_column, "Contingency nnt_outcome_column", &sheet_title, warnings);
+                } else if nnt_active && !plan.cols.is_empty() {
+                    match map_col_opt(plan, 0) {
+                        Some(nc) if nc != 0 => s.nnt_outcome_column = Some(nc),
+                        Some(_) => {}
+                        None => {
+                            s.nnt_outcome_column = Some(POISON_COL_SENTINEL);
+                            warnings.push(format!(
+                                "Result sheet `{sheet_title}`: Contingency nnt_outcome_column {} was deleted; update NNT settings to recalculate",
+                                source_meta.column_label(0)
+                            ));
+                        }
+                    }
+                }
+            } else if nnt_active && let Some(&old_col) = old_selected.get(s.nnt_outcome_column.unwrap_or(0)) {
+                match map_col_opt(plan, old_col).and_then(|nc| spec.selected_data_sets.iter().position(|&c| c == nc)) {
+                    Some(new_idx) => {
+                        if s.nnt_outcome_column.is_some() || new_idx != 0 {
+                            s.nnt_outcome_column = Some(new_idx);
+                        }
+                    }
+                    None => {
+                        s.nnt_outcome_column = Some(POISON_COL_SENTINEL);
                         warnings.push(format!(
-                            "Result sheet `{sheet_title}`: dropped PerDatasetConstant constraint on deleted column(s) for `{}`",
-                            rule.name
+                            "Result sheet `{sheet_title}`: Contingency nnt_outcome_column {} was deleted; update NNT settings to recalculate",
+                            source_meta.column_label(old_col)
                         ));
                     }
                 }
-            }
-            if let Some(contrasts) = &mut nl.parameter_contrasts
-                && let CurveContrastFamily::VsControl { control_dataset_index } = &mut contrasts.family
-            {
-                remap_req_col_clamp(plan, control_dataset_index, "NonlinearRegression control_dataset_index", &sheet_title, warnings);
-            }
-        }
-        AnalysisKind::Contingency(s) => {
-            if selected_was_empty {
-                remap_opt_col_drop(plan, &mut s.nnt_outcome_column, "Contingency nnt_outcome_column", &sheet_title, warnings);
             }
         }
         AnalysisKind::DescriptiveStats(_)

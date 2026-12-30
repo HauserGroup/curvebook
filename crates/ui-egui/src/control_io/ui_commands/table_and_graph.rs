@@ -310,6 +310,7 @@ pub(super) fn dispatch_ui_open_formula_bar(app: &mut UiApp, params: &Value) -> R
             app.shell.grid.formula_bar.open_for_column(ds, col, Some(doc));
             if let Some(t) = maybe_title {
                 app.shell.grid.formula_bar.target_title = t.to_owned();
+                app.shell.grid.formula_bar.target_title_edited = true;
             }
         }
         (Some(col), Some(t)) if col == mv.variables.len() => {

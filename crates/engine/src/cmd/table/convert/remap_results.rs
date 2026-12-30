@@ -6,7 +6,7 @@
 use curvebook_doc::{AnalysisKind, AnalysisSpec, ResultSheet, SurvivalAnalysisSpec, TableKind, renumber_scalar_reference};
 
 use super::col_plan::ConversionColPlan;
-use super::remap_analysis::{SourceRemapMeta, two_group_method_is_one_sample};
+use super::remap_analysis::{POISON_COL_SENTINEL, SourceRemapMeta, two_group_method_is_one_sample};
 use super::remap_graph::map_comparison_groups;
 
 /// Whether the values and curves of this analysis are numbered by column of its source table, and not
@@ -28,9 +28,9 @@ pub(super) fn numbers_values_by_column(spec: &AnalysisSpec, plan: &ConversionCol
     }
 }
 
-/// New number of a value or curve that belonged to `column`; past the last column when that is gone.
+/// New number of a value or curve that belonged to `column`; non-revivable sentinel when gone (`F49`).
 pub(super) fn moved_number(plan: &ConversionColPlan, column: usize) -> usize {
-    if column < plan.cols.len() { plan.map_one(column, "quoted value").unwrap_or_else(|_| plan.oob_index()) } else { column }
+    if column < plan.cols.len() { plan.map_one(column, "quoted value").unwrap_or(POISON_COL_SENTINEL) } else { column }
 }
 
 /// Move the numbers of a frozen result; `plan` must keep comparison brackets. `by_column` is the answer of [`numbers_values_by_column`].
@@ -48,7 +48,7 @@ pub(super) fn renumber_frozen_result(rs: &mut ResultSheet, plan: &ConversionColP
         let mut pairs = std::mem::take(&mut rs.pairwise_comparisons);
         for pair in &mut pairs {
             let groups = map_comparison_groups((pair.group_a, pair.group_b), plan, Some(rs), source_row_count);
-            (pair.group_a, pair.group_b) = groups.unwrap_or_else(|_| (plan.oob_index(), plan.oob_index()));
+            (pair.group_a, pair.group_b) = groups.unwrap_or((POISON_COL_SENTINEL, POISON_COL_SENTINEL));
         }
         rs.pairwise_comparisons = pairs;
     }

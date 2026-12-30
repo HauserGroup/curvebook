@@ -11,7 +11,7 @@ use serde_json::json;
 use super::cells::mutate_doc_data_sheet_and_recalc;
 use super::convert::{self, RowMap, SourceRemapMeta};
 use super::schema::{linked_region_conflict_error, normalize_range_bounds};
-use super::structure::{per_row_slot_stride, result_link_dataset_col_offset};
+use super::structure::{ResultLinkColLayout, dataset_titles_for_result_link, per_row_slot_stride, result_link_dataset_col_layout};
 use crate::cmd::Ctx;
 use crate::cmd::helpers::{bad_input, bad_input_ptr, require_unfrozen_data_sheet_mut};
 use crate::{CommandOutcome, EngineError};
@@ -192,6 +192,7 @@ pub(crate) fn exec_delete_rows(ctx: &mut Ctx<'_>, p: DeleteRowsParams) -> Result
         let mut warnings = Vec::new();
         let row_map = RowMap::Delete { deleted_rows_sorted: deleted_sorted.clone(), old_rows: existing_rows };
         convert::remap_dependents_for_row_edit(doc, id, &row_map, &mut warnings)?;
+        let _ = super::sort_rows::pin_mv_entry_order_before_row_edit(doc, id, 1);
 
         let materialized_x = {
             let ds = require_unfrozen_data_sheet_mut(doc, id)?;
@@ -273,25 +274,40 @@ fn validate_inbound_links_on_delete_cols(ds: &curvebook_doc::DataSheet, deleted_
     Ok(())
 }
 
+fn effective_deleted_cols_for_link(
+    doc: &ProjectDocument,
+    source_sheet_id: &SheetId,
+    deleted_cols_sorted: &[usize],
+    pre_src_titles: Option<&[String]>,
+    sheet_id: &SheetId,
+    kind: InternalLinkKind,
+    tab_id: Option<&str>,
+) -> Option<Vec<usize>> {
+    if kind == InternalLinkKind::DataSheet && *sheet_id == *source_sheet_id {
+        return Some(deleted_cols_sorted.to_vec());
+    }
+    match result_link_dataset_col_layout(doc, source_sheet_id, pre_src_titles, sheet_id, kind, tab_id)? {
+        ResultLinkColLayout::Direct { offset } => Some(deleted_cols_sorted.iter().map(|&c| c.saturating_add(offset)).collect()),
+        ResultLinkColLayout::TerminalTabCols(map) => Some(deleted_cols_sorted.iter().filter_map(|&c| map.get(c).copied().flatten()).collect()),
+    }
+}
+
 fn validate_outbound_live_links_on_delete_cols(
     doc: &ProjectDocument,
     source_sheet_id: &SheetId,
     deleted_cols_sorted: &[usize],
+    pre_src_titles: Option<&[String]>,
 ) -> Result<(), EngineError> {
     for other in &doc.data_sheets {
         for region in &other.linked_regions {
             if let LinkSource::InternalSheet { sheet_id, kind, tab_id, range } = &region.spec.source {
-                let offset = if *kind == InternalLinkKind::DataSheet && *sheet_id == *source_sheet_id {
-                    Some(0_usize)
-                } else {
-                    result_link_dataset_col_offset(doc, source_sheet_id, sheet_id, *kind, tab_id.as_deref())
-                };
-                let Some(off) = offset else {
+                let Some(shifted_deleted) =
+                    effective_deleted_cols_for_link(doc, source_sheet_id, deleted_cols_sorted, pre_src_titles, sheet_id, *kind, tab_id.as_deref())
+                else {
                     continue;
                 };
                 let min_col = range.start.col.min(range.end.col);
                 let max_col = range.start.col.max(range.end.col);
-                let shifted_deleted: Vec<usize> = deleted_cols_sorted.iter().map(|&c| c.saturating_add(off)).collect();
                 let idx = shifted_deleted.partition_point(|&c| c < min_col);
                 if shifted_deleted.get(idx).is_some_and(|&c| c <= max_col) {
                     return Err(bad_input(format!(
@@ -309,20 +325,21 @@ fn validate_outbound_live_links_on_delete_cols(
     Ok(())
 }
 
-fn shift_outbound_live_links_on_delete_cols(doc: &mut ProjectDocument, source_sheet_id: &SheetId, deleted_cols_sorted: &[usize]) {
+fn shift_outbound_live_links_on_delete_cols(
+    doc: &mut ProjectDocument,
+    source_sheet_id: &SheetId,
+    deleted_cols_sorted: &[usize],
+    pre_src_titles: Option<&[String]>,
+) {
     let mut updates: Vec<(usize, usize, usize, usize)> = Vec::new();
     for (ds_i, other) in doc.data_sheets.iter().enumerate() {
         for (reg_i, region) in other.linked_regions.iter().enumerate() {
             if let LinkSource::InternalSheet { sheet_id, kind, tab_id, range } = &region.spec.source {
-                let offset = if *kind == InternalLinkKind::DataSheet && *sheet_id == *source_sheet_id {
-                    Some(0_usize)
-                } else {
-                    result_link_dataset_col_offset(doc, source_sheet_id, sheet_id, *kind, tab_id.as_deref())
-                };
-                let Some(off) = offset else {
+                let Some(shifted_deleted) =
+                    effective_deleted_cols_for_link(doc, source_sheet_id, deleted_cols_sorted, pre_src_titles, sheet_id, *kind, tab_id.as_deref())
+                else {
                     continue;
                 };
-                let shifted_deleted: Vec<usize> = deleted_cols_sorted.iter().map(|&c| c.saturating_add(off)).collect();
                 let map_col = |c: usize| -> usize {
                     match shifted_deleted.binary_search(&c) {
                         Ok(_) => c,
@@ -434,11 +451,12 @@ pub(crate) fn exec_delete_columns(ctx: &mut Ctx<'_>, p: DeleteColumnsParams) -> 
 
     let (id, (deleted_desc, remaining_cols, warnings), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
         let mut warnings = Vec::new();
-        let (table_kind, existing_cols, deleted_sorted, source_meta) = {
+        let (table_kind, existing_cols, deleted_sorted, source_meta, pre_src_titles) = {
             let ds = require_unfrozen_data_sheet_mut(doc, id)?;
             let table_kind = ds.kind();
             let existing_cols = ds.archetype.column_count();
             let source_meta = SourceRemapMeta::from_data_sheet(ds);
+            let pre_src_titles = dataset_titles_for_result_link(ds);
             let deleted_sorted = resolve_delete_cols_target(col_opt, cols_opt.as_deref(), existing_cols)?;
             if matches!(ds.archetype, TableArchetype::PartsOfWhole(_)) && (existing_cols <= 1 || deleted_sorted.len() >= existing_cols) {
                 return Err(bad_input("cannot delete the sole column of a PartsOfWhole table")
@@ -449,9 +467,9 @@ pub(crate) fn exec_delete_columns(ctx: &mut Ctx<'_>, p: DeleteColumnsParams) -> 
                     .with_remediation("Keep at least one column in the table, or delete the sheet with `sheet.delete`."));
             }
             validate_inbound_links_on_delete_cols(ds, &deleted_sorted)?;
-            (table_kind, existing_cols, deleted_sorted, source_meta)
+            (table_kind, existing_cols, deleted_sorted, source_meta, pre_src_titles)
         };
-        validate_outbound_live_links_on_delete_cols(doc, id, &deleted_sorted)?;
+        validate_outbound_live_links_on_delete_cols(doc, id, &deleted_sorted, pre_src_titles.as_deref())?;
         let broken_calc_vars = if let Some(ds) = doc.data_sheet(id)
             && let TableArchetype::MultipleVariables(ref mv) = ds.archetype
         {
@@ -481,7 +499,7 @@ pub(crate) fn exec_delete_columns(ctx: &mut Ctx<'_>, p: DeleteColumnsParams) -> 
         if cleared_three_way {
             warnings.push(format!("cleared three-way column grouping on `{id}` because column count is no longer 4"));
         }
-        shift_outbound_live_links_on_delete_cols(doc, id, &deleted_sorted);
+        shift_outbound_live_links_on_delete_cols(doc, id, &deleted_sorted, pre_src_titles.as_deref());
         warnings.extend(convert::remap_dependents_on_delete_column(doc, id, table_kind, &deleted_sorted, existing_cols, &source_meta));
 
         let remaining_cols = existing_cols.saturating_sub(deleted_sorted.len());
@@ -501,4 +519,119 @@ pub(crate) fn exec_delete_columns(ctx: &mut Ctx<'_>, p: DeleteColumnsParams) -> 
         }),
         warnings,
     ))
+}
+
+#[cfg(test)]
+mod f12_f17_tests {
+    use curvebook_doc::{CellCoord, CellValue, SheetId};
+    use serde_json::json;
+
+    use crate::{ErrorCode, Session};
+
+    #[test]
+    fn f12_insert_and_delete_column_shift_terminal_result_live_links_using_pre_mutation_titles() {
+        let mut s = Session::new();
+        s.execute("table.importCsv", json!({ "sheet_id": "d1", "archetype": "column", "csv": "A,B,C\n10,20,30\n12,22,32\n14,24,34\n" })).unwrap();
+        s.execute("stats.run", json!({ "sheet_id": "r1", "source_sheet_id": "d1", "kind": "descriptive_stats" })).unwrap();
+        let tab = &s.document().result_sheet(&SheetId::new("r1")).unwrap().tabs[0];
+        let c_col = tab.column_headers.iter().position(|h| h.trim() == "C").expect("C header in descriptive stats");
+
+        s.execute("sheet.createData", json!({ "sheet_id": "d2", "kind": "column", "cols": 1, "rows": 20 })).unwrap();
+        s.execute(
+            "table.pasteLink",
+            json!({
+                "source_sheet_id": "r1",
+                "target_sheet_id": "d2",
+                "source_range": { "start": { "row": 0, "col": c_col }, "end": { "row": 5, "col": c_col } },
+                "start_row": 0,
+                "start_col": 0
+            }),
+        )
+        .unwrap();
+        let before_vals: Vec<CellValue> =
+            (0..=5).map(|r| s.document().data_sheet(&SheetId::new("d2")).unwrap().cell(CellCoord::new(r, 0, 0)).unwrap().value.clone()).collect();
+
+        // Inserting an empty column at index 0 leaves r1 headers unchanged until X is populated; d2 must stay on C.
+        s.execute("table.insertColumn", json!({ "sheet_id": "d1", "at_col": 0, "title": "X" })).unwrap();
+        let read_d2 = |sess: &Session| -> Vec<CellValue> {
+            (0..=5).map(|r| sess.document().data_sheet(&SheetId::new("d2")).unwrap().cell(CellCoord::new(r, 0, 0)).unwrap().value.clone()).collect()
+        };
+        assert_eq!(read_d2(&s), before_vals, "d2 live link to C must survive insertColumn at 0");
+
+        // Populating X shifts C right by 1 in r1; d2's linked source range must shift 2 -> 3 automatically.
+        s.execute(
+            "table.setCells",
+            json!({ "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": 1.0 }, { "row": 1, "col": 0, "value": 2.0 }, { "row": 2, "col": 0, "value": 3.0 }] }),
+        )
+        .unwrap();
+        assert_eq!(read_d2(&s), before_vals, "d2 live link to C must follow C when inserted col X is populated");
+
+        // Deleting column 2 ("B") shifts C left by 1 in r1; d2 must still track C.
+        s.execute("table.deleteColumns", json!({ "sheet_id": "d1", "col": 2 })).unwrap();
+        assert_eq!(read_d2(&s), before_vals, "d2 live link to C must survive deleteColumns of B");
+
+        // Deleting column 0 ("X") must match pre-mutation headers at offset 0 (not offset 1) and shift C left by 1.
+        s.execute("table.deleteColumns", json!({ "sheet_id": "d1", "col": 0 })).unwrap();
+        assert_eq!(read_d2(&s), before_vals, "d2 live link to C must survive deleteColumns of col 0");
+    }
+
+    #[test]
+    fn f17_paste_transpose_propagates_mv_renames_remaps_append_and_warns_dropped_subcol_headers() {
+        // 1. MV pasteTranspose with propagate_title_header rewrites calc var and rejects colliding rename.
+        let mut s = Session::new();
+        s.execute(
+            "sheet.createData",
+            json!({
+                "sheet_id": "mv",
+                "kind": "multiple_variables",
+                "rows": 2,
+                "variables": [{ "title": "Dose", "role": "continuous" }, { "title": "Resp", "role": "continuous" }]
+            }),
+        )
+        .unwrap();
+        s.execute("table.setCalculatedVariable", json!({ "sheet_id": "mv", "title": "Double", "formula": "=[Dose]*2" })).unwrap();
+        s.execute(
+            "table.pasteTranspose",
+            json!({ "sheet_id": "mv", "rows": [["Conc", 1.0, 2.0], ["Resp", 3.0, 4.0]], "propagate_title_header": true }),
+        )
+        .unwrap();
+        let curvebook_doc::TableArchetype::MultipleVariables(mv) = &s.document().data_sheet(&SheetId::new("mv")).unwrap().archetype else {
+            panic!("expected MV");
+        };
+        assert_eq!(mv.variables[0].title, "Conc");
+        assert!(matches!(&mv.variables[2].source, curvebook_doc::VariableSource::Calculated { formula } if formula.contains("Conc")));
+        assert_eq!(mv.variables[2].cells[1].value, CellValue::Number(4.0));
+
+        // Colliding header paste fails with Conflict.
+        let err = s
+            .execute(
+                "table.pasteTranspose",
+                json!({ "sheet_id": "mv", "rows": [["Resp", 1.0, 2.0], ["Resp", 3.0, 4.0]], "propagate_title_header": true }),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict);
+
+        // 2. AppendColumns remaps unselected MultipleRowTTests so half-column split stays on original cols.
+        let mut sc = Session::new();
+        sc.execute("table.importCsv", json!({ "sheet_id": "c4", "archetype": "column", "csv": "A,B,C,D\n1,2,10,11\n2,3,11,12\n3,4,12,13\n" }))
+            .unwrap();
+        sc.execute("stats.run", json!({ "sheet_id": "mr", "source_sheet_id": "c4", "kind": "multiple_row_t_tests" })).unwrap();
+        sc.execute("table.paste", json!({ "sheet_id": "c4", "mode": "append_columns", "rows": [[50.0], [51.0], [52.0]] })).unwrap();
+        assert_eq!(sc.document().result_sheet(&SheetId::new("mr")).unwrap().analysis.selected_data_sets, vec![0, 1, 2, 3]);
+
+        // 3. pasteTranspose with propagate_title_header onto RawReplicates(3) warns about dropped subcol headers.
+        let mut sr = Session::new();
+        sr.execute("sheet.createData", json!({ "sheet_id": "g3", "kind": "grouped", "cols": 1, "rows": 2, "replicates": 3 })).unwrap();
+        let out = sr
+            .execute(
+                "table.pasteTranspose",
+                json!({ "sheet_id": "g3", "rows": [["H0", 1.0, 2.0], ["H1", 3.0, 4.0], ["H2", 5.0, 6.0]], "propagate_title_header": true }),
+            )
+            .unwrap();
+        assert!(
+            out.warnings.iter().any(|w| w.contains("header cell") && w.contains("subcolumn")),
+            "expected subcol header warning, got {:?}",
+            out.warnings
+        );
+    }
 }

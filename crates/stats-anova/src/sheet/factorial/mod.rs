@@ -296,13 +296,15 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
         && fac_spec.comparison_family_mode == FactorialComparisonFamilyMode::PreselectedPairs
         && !fac_spec.preselected_pairs.is_empty()
     {
-        remap_preselected_cell_pairs(
+        let mapped = remap_preselected_cell_pairs(
             &fac_spec.preselected_pairs,
             &source_factor_radices,
             &obs.factor_levels,
             &factor_source_indices,
             |factor, idx| missing_level(factor, idx, "preselected_pairs"),
-        )?
+        )?;
+        validate_preselected_cells_observed(sheet, spec, fac_spec, &obs, &fac_spec.preselected_pairs, &mapped)?;
+        mapped
     } else {
         fac_spec.preselected_pairs.clone()
     };
@@ -470,4 +472,55 @@ fn remap_preselected_cell_pairs(
         out.push((map_flat(a)?, map_flat(b)?));
     }
     Ok(out)
+}
+
+fn validate_preselected_cells_observed(
+    sheet: &DataSheet,
+    spec: &AnalysisSpec,
+    fac_spec: &FactorialAnovaSpec,
+    obs: &FactorialObservations,
+    raw_pairs: &[(usize, usize)],
+    mapped_pairs: &[(usize, usize)],
+) -> Result<(), StatsError> {
+    let radices: Vec<usize> = obs.factor_levels.iter().map(Vec::len).collect();
+    let Some(total) = radices.iter().try_fold(1_usize, |acc, &r| acc.checked_mul(r)) else {
+        return Ok(());
+    };
+    let observed_cells: std::collections::HashSet<&[usize]> = obs.rows.iter().map(|(lvl, _)| lvl.as_slice()).collect();
+    let unflatten = |mut flat: usize| -> Option<Vec<usize>> {
+        if flat >= total || radices.is_empty() {
+            return None;
+        }
+        let mut coords = vec![0_usize; radices.len()];
+        for pos in (0..radices.len()).rev() {
+            let r = *radices.get(pos)?;
+            if r == 0 {
+                return None;
+            }
+            if let Some(slot) = coords.get_mut(pos) {
+                *slot = flat % r;
+            }
+            flat /= r;
+        }
+        Some(coords)
+    };
+    for (&(raw_a, raw_b), &(mapped_a, mapped_b)) in raw_pairs.iter().zip(mapped_pairs) {
+        for (raw_flat, mapped_flat) in [(raw_a, mapped_a), (raw_b, mapped_b)] {
+            if let Some(coords) = unflatten(mapped_flat)
+                && !observed_cells.contains(coords.as_slice())
+            {
+                let level = cells::factorial_cell_label(&sheet.archetype, &spec.selected_data_sets, fac_spec, &spec.level_numbering, raw_flat)
+                    .unwrap_or_else(|| {
+                        coords
+                            .iter()
+                            .enumerate()
+                            .map(|(f, &lvl)| obs.factor_levels.get(f).and_then(|v| v.get(lvl)).map_or("?", String::as_str))
+                            .collect::<Vec<_>>()
+                            .join(" : ")
+                    });
+                return Err(StatsError::ReferenceLevelWithoutData { level });
+            }
+        }
+    }
+    Ok(())
 }

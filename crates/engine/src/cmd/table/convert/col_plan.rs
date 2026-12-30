@@ -97,6 +97,7 @@ pub(crate) struct ConversionColPlan {
     pub(super) x_injected_at_col0: bool,
     pub(super) preserves_cell_shape: bool,
     pub(super) transposes_row_subcol: bool,
+    pub(super) drop_stale_annotations_on_unmappable: bool,
     pub(crate) target_table_kind: TableKind,
     pub(crate) converted_col_count: usize,
 }
@@ -260,6 +261,7 @@ impl ConversionColPlan {
                 x_injected_at_col0: false,
                 preserves_cell_shape: true,
                 transposes_row_subcol: false,
+                drop_stale_annotations_on_unmappable: false,
                 target_table_kind,
                 converted_col_count: target_cols,
             },
@@ -276,6 +278,7 @@ impl ConversionColPlan {
                 x_injected_at_col0: false,
                 preserves_cell_shape: true,
                 transposes_row_subcol: false,
+                drop_stale_annotations_on_unmappable: false,
                 target_table_kind,
                 converted_col_count: old_cols,
             };
@@ -286,6 +289,7 @@ impl ConversionColPlan {
                 x_injected_at_col0: false,
                 preserves_cell_shape: true,
                 transposes_row_subcol: false,
+                drop_stale_annotations_on_unmappable: false,
                 target_table_kind,
                 converted_col_count: old_cols,
             },
@@ -301,6 +305,7 @@ impl ConversionColPlan {
                     x_injected_at_col0: false,
                     preserves_cell_shape: true,
                     transposes_row_subcol: false,
+                    drop_stale_annotations_on_unmappable: false,
                     target_table_kind,
                     converted_col_count: if old_cols == 1 { 1 } else { old_cols.saturating_sub(1) },
                 }
@@ -311,6 +316,7 @@ impl ConversionColPlan {
                 x_injected_at_col0: false,
                 preserves_cell_shape: false,
                 transposes_row_subcol: false,
+                drop_stale_annotations_on_unmappable: false,
                 target_table_kind,
                 converted_col_count: 3,
             },
@@ -329,6 +335,7 @@ impl ConversionColPlan {
                     x_injected_at_col0: false,
                     preserves_cell_shape: subs <= 1,
                     transposes_row_subcol: false,
+                    drop_stale_annotations_on_unmappable: false,
                     target_table_kind,
                     converted_col_count: old_cols.saturating_mul(subs),
                 }
@@ -339,6 +346,7 @@ impl ConversionColPlan {
                 x_injected_at_col0: false,
                 preserves_cell_shape: true,
                 transposes_row_subcol: false,
+                drop_stale_annotations_on_unmappable: false,
                 target_table_kind,
                 converted_col_count: old_cols,
             },
@@ -347,6 +355,7 @@ impl ConversionColPlan {
                 x_injected_at_col0: false,
                 preserves_cell_shape: true,
                 transposes_row_subcol: false,
+                drop_stale_annotations_on_unmappable: false,
                 target_table_kind,
                 converted_col_count: old_cols,
             },
@@ -355,6 +364,7 @@ impl ConversionColPlan {
                 x_injected_at_col0: false,
                 preserves_cell_shape: grp.subcolumn_mode.subcolumn_count() <= 1,
                 transposes_row_subcol: false,
+                drop_stale_annotations_on_unmappable: false,
                 target_table_kind,
                 converted_col_count: old_cols,
             },
@@ -363,6 +373,7 @@ impl ConversionColPlan {
                 x_injected_at_col0: false,
                 preserves_cell_shape: xy.y_subcolumn_mode.subcolumn_count() <= 1,
                 transposes_row_subcol: false,
+                drop_stale_annotations_on_unmappable: false,
                 target_table_kind,
                 converted_col_count: old_cols,
             },
@@ -372,6 +383,7 @@ impl ConversionColPlan {
                 x_injected_at_col0: false,
                 preserves_cell_shape: false,
                 transposes_row_subcol: false,
+                drop_stale_annotations_on_unmappable: false,
                 target_table_kind,
                 converted_col_count: old_cols,
             },
@@ -396,6 +408,7 @@ impl ConversionColPlan {
                 x_injected_at_col0: false,
                 preserves_cell_shape: true,
                 transposes_row_subcol: false,
+                drop_stale_annotations_on_unmappable: false,
                 target_table_kind,
                 converted_col_count: old_cols,
             },
@@ -404,6 +417,7 @@ impl ConversionColPlan {
                 x_injected_at_col0: false,
                 preserves_cell_shape: false,
                 transposes_row_subcol: true,
+                drop_stale_annotations_on_unmappable: false,
                 target_table_kind,
                 converted_col_count: old_cols,
             },
@@ -416,6 +430,7 @@ impl ConversionColPlan {
                         x_injected_at_col0: false,
                         preserves_cell_shape: false,
                         transposes_row_subcol: true,
+                        drop_stale_annotations_on_unmappable: false,
                         target_table_kind,
                         converted_col_count: total_cols,
                     }
@@ -425,6 +440,7 @@ impl ConversionColPlan {
                         x_injected_at_col0: false,
                         preserves_cell_shape: false,
                         transposes_row_subcol: false,
+                        drop_stale_annotations_on_unmappable: false,
                         target_table_kind,
                         converted_col_count: old_cols,
                     }
@@ -435,6 +451,7 @@ impl ConversionColPlan {
                 x_injected_at_col0: false,
                 preserves_cell_shape: false,
                 transposes_row_subcol: false,
+                drop_stale_annotations_on_unmappable: false,
                 target_table_kind,
                 converted_col_count: old_cols,
             },
@@ -453,6 +470,7 @@ impl ConversionColPlan {
                     x_injected_at_col0: true,
                     preserves_cell_shape: false,
                     transposes_row_subcol: false,
+                    drop_stale_annotations_on_unmappable: false,
                     target_table_kind,
                     converted_col_count: 1 + old_cols * n,
                 };
@@ -462,6 +480,7 @@ impl ConversionColPlan {
                 x_injected_at_col0: true,
                 preserves_cell_shape: false,
                 transposes_row_subcol: false,
+                drop_stale_annotations_on_unmappable: false,
                 target_table_kind,
                 converted_col_count: 1 + old_cols,
             };
@@ -474,6 +493,7 @@ impl ConversionColPlan {
                     x_injected_at_col0: true,
                     preserves_cell_shape: true,
                     transposes_row_subcol: false,
+                    drop_stale_annotations_on_unmappable: false,
                     target_table_kind,
                     converted_col_count: 1 + old_cols,
                 };
@@ -483,6 +503,7 @@ impl ConversionColPlan {
                 x_injected_at_col0: false,
                 preserves_cell_shape: true,
                 transposes_row_subcol: false,
+                drop_stale_annotations_on_unmappable: false,
                 target_table_kind,
                 converted_col_count: old_cols,
             };
@@ -492,6 +513,7 @@ impl ConversionColPlan {
             x_injected_at_col0: true,
             preserves_cell_shape: true,
             transposes_row_subcol: false,
+            drop_stale_annotations_on_unmappable: false,
             target_table_kind,
             converted_col_count: 1 + old_cols,
         }
@@ -506,6 +528,7 @@ impl ConversionColPlan {
                 x_injected_at_col0: false,
                 preserves_cell_shape: true,
                 transposes_row_subcol: false,
+                drop_stale_annotations_on_unmappable: false,
                 target_table_kind,
                 converted_col_count: old_cols,
             }
@@ -515,6 +538,7 @@ impl ConversionColPlan {
                 x_injected_at_col0: false,
                 preserves_cell_shape: false,
                 transposes_row_subcol: false,
+                drop_stale_annotations_on_unmappable: false,
                 target_table_kind,
                 converted_col_count: 1,
             }
@@ -531,6 +555,7 @@ impl ConversionColPlan {
                 x_injected_at_col0: true,
                 preserves_cell_shape: true,
                 transposes_row_subcol: false,
+                drop_stale_annotations_on_unmappable: false,
                 target_table_kind,
                 converted_col_count: 1 + old_cols,
             };
@@ -541,6 +566,7 @@ impl ConversionColPlan {
                 x_injected_at_col0: false,
                 preserves_cell_shape: false,
                 transposes_row_subcol: false,
+                drop_stale_annotations_on_unmappable: false,
                 target_table_kind,
                 converted_col_count: 4,
             };
@@ -557,6 +583,7 @@ impl ConversionColPlan {
             x_injected_at_col0: x_vars > 0,
             preserves_cell_shape: false,
             transposes_row_subcol: false,
+            drop_stale_annotations_on_unmappable: false,
             target_table_kind,
             converted_col_count: x_vars + old_cols * y_subs,
         }
@@ -571,6 +598,7 @@ impl ConversionColPlan {
                 x_injected_at_col0: false,
                 preserves_cell_shape: false,
                 transposes_row_subcol: false,
+                drop_stale_annotations_on_unmappable: false,
                 target_table_kind,
                 converted_col_count: 1,
             };
@@ -585,6 +613,7 @@ impl ConversionColPlan {
                 x_injected_at_col0: false,
                 preserves_cell_shape: cat_cols.is_empty() && label_cols.is_empty(),
                 transposes_row_subcol: false,
+                drop_stale_annotations_on_unmappable: false,
                 target_table_kind,
                 converted_col_count: 1,
             };
@@ -605,11 +634,20 @@ impl ConversionColPlan {
                 x_injected_at_col0: false,
                 preserves_cell_shape: cat_cols.is_empty() && label_cols.is_empty(),
                 transposes_row_subcol: false,
+                drop_stale_annotations_on_unmappable: false,
                 target_table_kind,
                 converted_col_count: rest_nums.len(),
             };
         }
-        Self { cols, x_injected_at_col0: false, preserves_cell_shape: false, transposes_row_subcol: false, target_table_kind, converted_col_count: 1 }
+        Self {
+            cols,
+            x_injected_at_col0: false,
+            preserves_cell_shape: false,
+            transposes_row_subcol: false,
+            drop_stale_annotations_on_unmappable: false,
+            target_table_kind,
+            converted_col_count: 1,
+        }
     }
 
     fn from_mv_to_column(mv: &MultipleVariablesTable, target_table_kind: TableKind) -> Self {
@@ -621,6 +659,7 @@ impl ConversionColPlan {
                 x_injected_at_col0: false,
                 preserves_cell_shape: false,
                 transposes_row_subcol: false,
+                drop_stale_annotations_on_unmappable: false,
                 target_table_kind,
                 converted_col_count: 1,
             }
@@ -630,6 +669,7 @@ impl ConversionColPlan {
                 x_injected_at_col0: false,
                 preserves_cell_shape: cat_cols.is_empty() && label_cols.is_empty(),
                 transposes_row_subcol: false,
+                drop_stale_annotations_on_unmappable: false,
                 target_table_kind,
                 converted_col_count: old_cols,
             }
@@ -651,6 +691,7 @@ impl ConversionColPlan {
                 x_injected_at_col0: false,
                 preserves_cell_shape: false,
                 transposes_row_subcol: false,
+                drop_stale_annotations_on_unmappable: false,
                 target_table_kind,
                 converted_col_count: 2,
             };
@@ -669,6 +710,7 @@ impl ConversionColPlan {
             x_injected_at_col0: false,
             preserves_cell_shape: false,
             transposes_row_subcol: false,
+            drop_stale_annotations_on_unmappable: false,
             target_table_kind,
             converted_col_count: data_indices.len().max(1),
         }

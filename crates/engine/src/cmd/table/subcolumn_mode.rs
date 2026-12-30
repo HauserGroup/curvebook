@@ -1,8 +1,8 @@
 //! Post-creation subcolumn and replicate mode editing (`table.setSubcolumnMode`).
 
 use curvebook_doc::{
-    Cell, ColumnDesignHint, DataSetColumn, DataSheet, DocError, InternalLinkKind, LinkSource, ProjectDocument, SheetId, SubcolumnMode,
-    TableArchetype, TableKind, validate_cell_grid,
+    Cell, ColumnDesignHint, DataSetColumn, DataSheet, DocError, InternalLinkKind, LayoutItem, LayoutSheet, LinkSource, ProjectDocument, SheetId,
+    SubcolumnMode, TableArchetype, TableKind, validate_cell_grid,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -113,29 +113,38 @@ fn current_mode_and_datasets(ds: &DataSheet) -> Result<(TableKind, SubcolumnMode
     }
 }
 
-fn range_hits_removed_subcolumn(range: curvebook_doc::SheetCellRange, anchor_subcol: Option<usize>, old_k: usize, new_k: usize) -> bool {
-    if new_k >= old_k {
+fn range_affected_by_subcolumn_resize(range: curvebook_doc::SheetCellRange, anchor_subcol: Option<usize>, old_k: usize, new_k: usize) -> bool {
+    if new_k == old_k {
         return false;
     }
     let min_col = range.start.col.min(range.end.col);
     let max_col = range.start.col.max(range.end.col);
     let max_subcol = range.start.subcol.max(range.end.subcol);
-    max_subcol >= new_k || anchor_subcol.is_some_and(|s| s >= new_k) || min_col < max_col
+    if min_col < max_col {
+        return true;
+    }
+    if new_k < old_k {
+        max_subcol >= new_k || anchor_subcol.is_some_and(|s| s >= new_k)
+    } else {
+        // Growing `new_k > old_k`: an outgoing single-column link with an open/oversized end subcolumn
+        // (e.g. `usize::MAX`) would silently absorb newly added subcolumns on refresh.
+        anchor_subcol.is_none() && max_subcol >= old_k
+    }
 }
 
 fn collect_affected_incoming_links(ds: &DataSheet, old_k: usize, new_k: usize) -> Vec<String> {
-    if new_k >= old_k {
+    if new_k == old_k {
         return Vec::new();
     }
     ds.linked_regions
         .iter()
-        .filter(|r| range_hits_removed_subcolumn(r.target_range, Some(r.spec.placement.anchor.subcol), old_k, new_k))
+        .filter(|r| range_affected_by_subcolumn_resize(r.target_range, Some(r.spec.placement.anchor.subcol), old_k, new_k))
         .map(|r| r.id.clone())
         .collect()
 }
 
 fn collect_affected_outgoing_links(doc: &ProjectDocument, source_id: &SheetId, old_k: usize, new_k: usize) -> Vec<(SheetId, String)> {
-    if new_k >= old_k {
+    if new_k == old_k {
         return Vec::new();
     }
     let mut affected = Vec::new();
@@ -146,7 +155,7 @@ fn collect_affected_outgoing_links(doc: &ProjectDocument, source_id: &SheetId, o
         for region in &other.linked_regions {
             if let LinkSource::InternalSheet { sheet_id, kind: InternalLinkKind::DataSheet, range, .. } = &region.spec.source
                 && *sheet_id == *source_id
-                && range_hits_removed_subcolumn(*range, None, old_k, new_k)
+                && range_affected_by_subcolumn_resize(*range, None, old_k, new_k)
             {
                 affected.push((other.id.clone(), region.id.clone()));
             }
@@ -258,16 +267,20 @@ fn compute_preview(
         warnings.push(format!("Changing mode from {current_mode:?} to {target_mode:?} reinterprets existing subcolumn meanings in place."));
     }
     if !detached_incoming_link_ids.is_empty() {
-        warnings.push(format!(
-            "Shrinking subcolumns from {old_k} to {new_k} removes target subcolumn(s) and will detach incoming live link(s): {}.",
-            detached_incoming_link_ids.join(", ")
-        ));
+        let reason = if new_k < old_k {
+            format!("Shrinking subcolumns from {old_k} to {new_k} removes target subcolumn(s)")
+        } else {
+            format!("Growing subcolumns from {old_k} to {new_k} alters multi-column subcolumn stride")
+        };
+        warnings.push(format!("{reason} and will detach incoming live link(s): {}.", detached_incoming_link_ids.join(", ")));
     }
     if !detached_outgoing_link_ids.is_empty() {
-        warnings.push(format!(
-            "Shrinking subcolumns from {old_k} to {new_k} removes source subcolumn(s) and will detach outgoing live link(s): {}.",
-            detached_outgoing_link_ids.join(", ")
-        ));
+        let reason = if new_k < old_k {
+            format!("Shrinking subcolumns from {old_k} to {new_k} removes source subcolumn(s)")
+        } else {
+            format!("Growing subcolumns from {old_k} to {new_k} alters multi-column subcolumn stride")
+        };
+        warnings.push(format!("{reason} and will detach outgoing live link(s): {}.", detached_outgoing_link_ids.join(", ")));
     }
     if has_linked_regions && detached_incoming_link_ids.is_empty() && detached_outgoing_link_ids.is_empty() {
         warnings.push(format!("Table `{}` participates in live linked region(s) whose subcolumn layout may be affected.", ds.id.as_str()));
@@ -303,6 +316,116 @@ fn compute_preview(
         detached_outgoing_link_ids,
         affected_point_overrides,
         warnings,
+    }
+}
+
+/// Return `(leading_axis_cols, per_dataset_subcolumn_widths)` matching `extract_sheet_grid_with_selection`
+/// for archetypes whose `LayoutItem::LiveTable::selected_cols` indexes flattened subcolumns (`F42`).
+pub(crate) fn live_table_subcol_layout(arch: &TableArchetype) -> Option<(usize, Vec<usize>)> {
+    match arch {
+        TableArchetype::Xy(t) => Some((1, vec![t.y_subcolumn_mode.subcolumn_count().max(1); t.data_sets.len()])),
+        TableArchetype::Grouped(t) => Some((0, vec![t.subcolumn_mode.subcolumn_count().max(1); t.data_sets.len()])),
+        TableArchetype::Nested(t) => Some((0, t.groups.iter().map(|g| g.biological_unit_count().max(1)).collect())),
+        _ => None,
+    }
+}
+
+fn decode_live_subcol(grid_col: usize, leading_axis: usize, widths: &[usize]) -> Option<(usize, usize)> {
+    let mut rem = grid_col.checked_sub(leading_axis)?;
+    for (ds_idx, &w) in widths.iter().enumerate() {
+        let w = w.max(1);
+        if rem < w {
+            return Some((ds_idx, rem));
+        }
+        rem -= w;
+    }
+    None
+}
+
+fn encode_live_subcol(ds_idx: usize, sub_off: usize, leading_axis: usize, widths: &[usize]) -> Option<usize> {
+    let w = widths.get(ds_idx).copied()?.max(1);
+    if sub_off >= w {
+        return None;
+    }
+    let prefix: usize = widths.get(..ds_idx)?.iter().map(|&v| v.max(1)).sum();
+    leading_axis.checked_add(prefix)?.checked_add(sub_off)
+}
+
+/// Remap `LayoutItem::LiveTable::selected_cols` when an `Xy`, `Grouped`, or `Nested` table's
+/// subcolumn widths change (`table.setSubcolumnMode`, `sheet.clonePipeline` `override_replicates`/`override_subcolumn_mode`) (`F42`).
+pub(crate) fn remap_layout_live_table_cols_for_subcolumn_resize(
+    layouts: &mut [LayoutSheet],
+    target_sheet_id: &SheetId,
+    leading_axis: usize,
+    old_widths: &[usize],
+    new_widths: &[usize],
+    warnings: &mut Vec<String>,
+) {
+    if old_widths == new_widths {
+        return;
+    }
+    for ls in layouts {
+        let lid = ls.id.clone();
+        for item in &mut ls.spec.items {
+            let LayoutItem::LiveTable { id: item_id, source_sheet_id, selected_cols: Some(cols), .. } = item else {
+                continue;
+            };
+            if source_sheet_id != target_sheet_id || cols.is_empty() {
+                continue;
+            }
+            // Detect datasets where every old subcolumn was selected so growing `k` expands them cleanly.
+            let mut full_ds_selected: Vec<bool> = vec![false; old_widths.len()];
+            for (ds_idx, &old_w) in old_widths.iter().enumerate() {
+                let ow = old_w.max(1);
+                let all_present = (0..ow).all(|sc| encode_live_subcol(ds_idx, sc, leading_axis, old_widths).is_some_and(|gc| cols.contains(&gc)));
+                if let Some(slot) = full_ds_selected.get_mut(ds_idx) {
+                    *slot = all_present;
+                }
+            }
+            let mut expanded_done: Vec<bool> = vec![false; old_widths.len()];
+            let mut dropped = 0_usize;
+            let mut mapped: Vec<usize> = Vec::with_capacity(cols.len());
+            for &gc in cols.iter() {
+                if leading_axis == 1 && gc == 0 {
+                    if !mapped.contains(&0) {
+                        mapped.push(0);
+                    }
+                    continue;
+                }
+                let Some((ds_idx, sub_off)) = decode_live_subcol(gc, leading_axis, old_widths) else {
+                    dropped = dropped.saturating_add(1);
+                    continue;
+                };
+                let old_w = old_widths.get(ds_idx).copied().unwrap_or(1).max(1);
+                let new_w = new_widths.get(ds_idx).copied().unwrap_or(0);
+                if new_w > old_w && full_ds_selected.get(ds_idx).copied().unwrap_or(false) {
+                    if let Some(done) = expanded_done.get_mut(ds_idx)
+                        && !*done
+                    {
+                        *done = true;
+                        for sc in 0..new_w {
+                            if let Some(ngc) = encode_live_subcol(ds_idx, sc, leading_axis, new_widths)
+                                && !mapped.contains(&ngc)
+                            {
+                                mapped.push(ngc);
+                            }
+                        }
+                    }
+                } else if let Some(ngc) = encode_live_subcol(ds_idx, sub_off, leading_axis, new_widths) {
+                    if !mapped.contains(&ngc) {
+                        mapped.push(ngc);
+                    }
+                } else {
+                    dropped = dropped.saturating_add(1);
+                }
+            }
+            if dropped > 0 {
+                warnings.push(format!(
+                    "Layout `{lid}` live table `{item_id}` dropped {dropped} removed subcolumn selection(s) after resizing `{target_sheet_id}`"
+                ));
+            }
+            *cols = mapped;
+        }
     }
 }
 
@@ -402,6 +525,7 @@ pub(crate) fn exec_set_subcolumn_mode(ctx: &mut Ctx<'_>, p: SetSubcolumnModePara
 
     let outgoing_targets = collect_affected_outgoing_links(doc, &sheet_id, current_mode.subcolumn_count(), new_k);
 
+    let old_live_layout = doc.data_sheets.get(idx).and_then(|d| live_table_subcol_layout(&d.archetype));
     let ds_mut = doc
         .data_sheets
         .get_mut(idx)
@@ -459,10 +583,31 @@ pub(crate) fn exec_set_subcolumn_mode(ctx: &mut Ctx<'_>, p: SetSubcolumnModePara
         }
     }
 
+    let mut pruned_outliers = 0_usize;
+    if new_k < current_mode.subcolumn_count() {
+        for rs in &mut doc.result_sheets {
+            let before = rs.eliminated_outliers.len();
+            rs.eliminated_outliers.retain(|o| o.sheet_id != sheet_id || o.subcol < new_k);
+            pruned_outliers = pruned_outliers.saturating_add(before.saturating_sub(rs.eliminated_outliers.len()));
+        }
+    }
+
+    let new_live_layout = doc.data_sheets.get(idx).and_then(|d| live_table_subcol_layout(&d.archetype));
+    let mut layout_warnings: Vec<String> = Vec::new();
+    if let (Some((leading, old_w)), Some((_, new_w))) = (old_live_layout, new_live_layout)
+        && old_w != new_w
+    {
+        remap_layout_live_table_cols_for_subcolumn_resize(&mut doc.layout_sheets, &sheet_id, leading, &old_w, &new_w, &mut layout_warnings);
+    }
+
     prune_out_of_bounds_point_overrides(doc);
     let (recalc, link_warnings) =
         recalculate_dirty_with_links_and_warnings(doc, std::slice::from_ref(&sheet_id), None, Some(ctx.cancelled), &mut session.recalc_fingerprints)?;
     let mut warnings = preview.warnings;
+    warnings.extend(layout_warnings);
+    if pruned_outliers > 0 {
+        warnings.push(format!("Pruned {pruned_outliers} eliminated outlier reference(s) in removed subcolumn(s) of `{}`.", sheet_id.as_str()));
+    }
     warnings.extend(link_warnings);
 
     Ok(CommandOutcome::mutated(
@@ -480,4 +625,130 @@ pub(crate) fn exec_set_subcolumn_mode(ctx: &mut Ctx<'_>, p: SetSubcolumnModePara
         }),
     )
     .with_warnings(warnings))
+}
+
+#[cfg(test)]
+mod f16_tests {
+    use curvebook_doc::{SheetId, SourceCellId};
+    use serde_json::json;
+
+    use crate::{ErrorCode, Session};
+
+    #[test]
+    fn f16_grow_subcolumns_guards_and_detaches_multi_col_links_and_shrink_prunes_outliers() {
+        let mut s = Session::new();
+        s.execute("sheet.createData", json!({ "sheet_id": "src", "kind": "xy", "cols": 3, "rows": 2 })).unwrap();
+        s.execute("sheet.createData", json!({ "sheet_id": "dst", "kind": "xy", "cols": 3, "rows": 2 })).unwrap();
+        s.execute(
+            "table.pasteLink",
+            json!({
+                "source_sheet_id": "src",
+                "target_sheet_id": "dst",
+                "source_range": { "start": { "row": 0, "col": 0 }, "end": { "row": 1, "col": 2 } },
+                "start_row": 0,
+                "start_col": 0,
+                "link_id": "multi-link"
+            }),
+        )
+        .unwrap();
+
+        let prev = s
+            .execute(
+                "table.setSubcolumnMode",
+                json!({ "sheet_id": "dst", "subcolumn_mode": "raw_replicates", "replicates": 3, "preview_only": true }),
+            )
+            .unwrap();
+        assert_eq!(prev.payload["preview"]["detached_incoming_link_ids"], json!(["multi-link"]));
+        assert_eq!(
+            s.execute("table.setSubcolumnMode", json!({ "sheet_id": "dst", "subcolumn_mode": "raw_replicates", "replicates": 3 })).unwrap_err().code,
+            ErrorCode::BadInput
+        );
+        s.execute("table.setSubcolumnMode", json!({ "sheet_id": "dst", "subcolumn_mode": "raw_replicates", "replicates": 3, "allow_lossy": true }))
+            .unwrap();
+        assert!(s.document().data_sheet(&SheetId::new("dst")).unwrap().linked_regions.is_empty());
+
+        // Shrink from 3 replicates to 2 prunes ResultSheet::eliminated_outliers with subcol >= 2.
+        s.execute(
+            "table.setCells",
+            json!({ "sheet_id": "dst", "edits": [{ "row": 0, "col": 0, "subcol": 0, "value": 1.0 }, { "row": 1, "col": 0, "subcol": 0, "value": 2.0 }] }),
+        )
+        .unwrap();
+        s.execute("stats.run", json!({ "sheet_id": "r-desc", "source_sheet_id": "dst", "kind": "descriptive_stats" })).unwrap();
+        let mut doc = s.document().clone();
+        let rs = doc.result_sheet_mut(&SheetId::new("r-desc")).unwrap();
+        rs.frozen = true;
+        rs.eliminated_outliers.push(SourceCellId { sheet_id: SheetId::new("dst"), row: 0, col: 0, subcol: 1 });
+        rs.eliminated_outliers.push(SourceCellId { sheet_id: SheetId::new("dst"), row: 0, col: 0, subcol: 2 });
+        let mut s2 = Session::from_document(doc);
+        let shrink_out = s2
+            .execute("table.setSubcolumnMode", json!({ "sheet_id": "dst", "subcolumn_mode": "raw_replicates", "replicates": 2, "allow_lossy": true }))
+            .unwrap();
+        assert!(
+            shrink_out.warnings.iter().any(|w| w.contains("eliminated outlier")),
+            "expected outlier prune warning, got {:?}",
+            shrink_out.warnings
+        );
+        let outliers = &s2.document().result_sheet(&SheetId::new("r-desc")).unwrap().eliminated_outliers;
+        assert_eq!(outliers.len(), 1);
+        assert_eq!(outliers[0].subcol, 1);
+    }
+
+    #[test]
+    fn f42_subcolumn_resize_and_clone_pipeline_remap_layout_live_table_selected_cols() {
+        use curvebook_doc::{EmbeddedTableStyle, LayoutItem, RectPt};
+
+        let read_cols = |s: &Session, layout_id: &str| -> Vec<usize> {
+            let ls = s.document().layout_sheet(&SheetId::new(layout_id)).unwrap();
+            let LayoutItem::LiveTable { selected_cols: Some(cols), .. } = &ls.spec.items[0] else {
+                panic!("expected LiveTable with selected_cols");
+            };
+            cols.clone()
+        };
+
+        // 1. Grouped RawReplicates(2) -> RawReplicates(3) -> RawReplicates(1): B's subcols stay on B.
+        let mut s = Session::new();
+        s.execute("sheet.createData", json!({ "sheet_id": "g1", "kind": "grouped", "cols": 2, "rows": 2, "replicates": 2 })).unwrap();
+        s.execute("layout.create", json!({ "sheet_id": "l1", "title": "L1" })).unwrap();
+        let mut doc = s.document().clone();
+        doc.layout_sheet_mut(&SheetId::new("l1")).unwrap().spec.items.push(LayoutItem::LiveTable {
+            id: String::from("lt-1"),
+            source_sheet_id: SheetId::new("g1"),
+            tab_id: None,
+            bounds_pt: RectPt::new(10.0, 10.0, 200.0, 100.0),
+            selected_rows: None,
+            selected_cols: Some(vec![2, 3]),
+            style: EmbeddedTableStyle::default(),
+        });
+        let mut s = Session::from_document(doc);
+
+        s.execute("table.setSubcolumnMode", json!({ "sheet_id": "g1", "subcolumn_mode": "raw_replicates", "replicates": 3, "allow_lossy": true }))
+            .unwrap();
+        assert_eq!(read_cols(&s, "l1"), vec![3, 4, 5], "all subcols of B must expand to [3, 4, 5]");
+
+        let shrink = s
+            .execute("table.setSubcolumnMode", json!({ "sheet_id": "g1", "subcolumn_mode": "raw_replicates", "replicates": 1, "allow_lossy": true }))
+            .unwrap();
+        assert_eq!(read_cols(&s, "l1"), vec![1], "shrinking B must keep B at index 1");
+        assert!(shrink.warnings.iter().any(|w| w.contains("dropped 2 removed subcolumn")));
+
+        // 2. XY keeps X at index 0 while remapping dataset B, and clonePipeline with override_replicates remaps cloned layout only.
+        let mut sx = Session::new();
+        sx.execute("sheet.createData", json!({ "sheet_id": "xy1", "kind": "xy", "cols": 2, "rows": 2, "replicates": 2 })).unwrap();
+        sx.execute("layout.create", json!({ "sheet_id": "lx", "title": "LX" })).unwrap();
+        let mut docx = sx.document().clone();
+        docx.layout_sheet_mut(&SheetId::new("lx")).unwrap().spec.items.push(LayoutItem::LiveTable {
+            id: String::from("lt-xy"),
+            source_sheet_id: SheetId::new("xy1"),
+            tab_id: None,
+            bounds_pt: RectPt::new(10.0, 10.0, 200.0, 100.0),
+            selected_rows: None,
+            selected_cols: Some(vec![0, 3, 4]),
+            style: EmbeddedTableStyle::default(),
+        });
+        let mut sx = Session::from_document(docx);
+        let cloned = sx.execute("sheet.clonePipeline", json!({ "sheet_id": "xy1", "override_replicates": 3, "clone_layouts": true })).unwrap();
+        let cloned_lid = cloned.payload["layout_sheet_ids"][0].as_str().unwrap();
+        assert_eq!(read_cols(&sx, "lx"), vec![0, 3, 4], "donor layout must remain untouched");
+        assert_eq!(read_cols(&sx, cloned_lid), vec![0, 4, 5, 6], "cloned layout must preserve X=0 and expand B to [4, 5, 6]");
+    }
 }

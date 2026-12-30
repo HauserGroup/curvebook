@@ -394,6 +394,25 @@ pub(crate) fn exec_set_xy_mode(ctx: &mut Ctx<'_>, p: SetXyModeParams) -> Result<
 
     ensure_no_frozen_downstream_link(doc, &sheet_id)?;
 
+    if current_mode.subcolumn_count() != target_mode.subcolumn_count()
+        && let Some(ds) = doc.data_sheets.get(idx)
+        && let Some(region) =
+            ds.linked_regions.iter().find(|r| r.spec.placement.import_layout && !r.spec.placement.transpose && r.spec.placement.reshape.is_none())
+    {
+        return Err(EngineError::with_code(
+            ErrorCode::Conflict,
+            format!(
+                "cannot change X column width on `{}` from {} to {} subcolumn(s) while whole-table live linked region `{}` (`import_layout: true`) is active",
+                sheet_id.as_str(),
+                current_mode.subcolumn_count(),
+                target_mode.subcolumn_count(),
+                region.id
+            ),
+        )
+        .with_remediation("Detach or unlink the live linked region first (`table.clearCells` with `unlink: true` or re-import with `link: false`) before changing X column width.")
+        .with_details(json!({ "sheet_id": sheet_id.as_str(), "region_id": region.id })));
+    }
+
     let new_x_width = target_x_storage_width(&target_mode, has_subcol0_excl);
     validate_cell_grid(row_count, col_count, y_subs, new_x_width)?;
     let projected_slots = row_count
@@ -727,4 +746,51 @@ pub(crate) fn exec_set_grouped_structure(ctx: &mut Ctx<'_>, p: SetGroupedStructu
         }),
     )
     .with_warnings(link_warnings))
+}
+
+#[cfg(test)]
+mod f16_xy_mode_tests {
+    use curvebook_doc::{
+        CellCoord, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource, LinkedDataRegion, PlacementMode, SheetCellRange, SheetId,
+    };
+    use serde_json::json;
+
+    use crate::{ErrorCode, Session};
+
+    #[test]
+    fn f16_set_xy_mode_blocks_x_width_shift_when_import_layout_link_active() {
+        let mut s = Session::new();
+        s.execute("sheet.createData", json!({ "sheet_id": "xy1", "kind": "xy", "cols": 2, "rows": 3 })).unwrap();
+        let mut doc = s.document().clone();
+        doc.data_sheet_mut(&SheetId::new("xy1")).unwrap().linked_regions.push(LinkedDataRegion::new(
+            "xlsx-link",
+            ImportLinkSpec {
+                source: LinkSource::ExternalDelimitedFile {
+                    path: String::from("data.csv"),
+                    relative_path: None,
+                    delimiter: ',',
+                    decimal_separator: '.',
+                },
+                filter: ImportFilterSpec::default(),
+                placement: ImportPlacementSpec {
+                    mode: PlacementMode::Overwrite,
+                    anchor: CellCoord::new(0, 0, 0),
+                    import_layout: true,
+                    ..ImportPlacementSpec::default()
+                },
+            },
+            SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 1, 0)),
+            String::from("xlsx"),
+            None,
+        ));
+        let mut s = Session::from_document(doc);
+
+        // Changing width 1 -> 2 (Single -> MeanSd) must fail with Conflict.
+        let err = s.execute("table.setXyMode", json!({ "sheet_id": "xy1", "x_mode": "error_bars" })).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict);
+        assert!(err.message.contains("xlsx-link"), "unexpected message: {}", err.message);
+
+        // Same width 1 -> 1 (Single -> ElapsedTime) remains allowed.
+        s.execute("table.setXyMode", json!({ "sheet_id": "xy1", "x_mode": "elapsed_time" })).unwrap();
+    }
 }
