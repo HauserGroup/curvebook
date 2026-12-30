@@ -402,3 +402,282 @@ fn single_unnamed_default_xy_series_suppresses_placeholder_a_legend() {
     assert_eq!(multi_scene.legend_entries[0].label, "A");
     assert_eq!(multi_scene.legend_entries[1].label, "B");
 }
+
+fn make_column_bar_doc(values: &[f64], study_design: Option<curvebook_doc::StudyDeclaration>) -> (ProjectDocument, GraphSheet) {
+    let mut doc = ProjectDocument::default();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, values.len()).expect("col");
+    for (c, ds) in col.data_sets.iter_mut().enumerate() {
+        ds.title = format!("G{}", c + 1);
+        for (r, &v) in values.iter().enumerate() {
+            ds.cells[r][0] = Cell::number(v + (c as f64) * 0.5);
+        }
+    }
+    let mut ds = DataSheet::new(SheetId::new("d-col-base"), "ColBase", TableArchetype::Column(col)).expect("ds");
+    ds.study_design = study_design;
+    let mut gr = GraphSheet::new_uninitialized_for_data(SheetId::new("g-col-base"), &ds).expect("gr");
+    for (idx, s) in gr.spec.series.iter_mut().enumerate() {
+        s.gdo = GraphicalDataObject::BarWithReplicates {
+            summary: curvebook_doc::SummaryMeasure::Mean,
+            fill_color: gr.spec.palette.color_at(idx).with_alpha(210),
+            border_color: Rgba8::BLACK,
+            border_width_pt: 1.0,
+            replicate_overlay: None,
+        };
+    }
+    doc.add_data_sheet(ds).expect("add ds");
+    doc.add_graph_sheet(gr.clone()).expect("add gr");
+    (doc, gr)
+}
+
+fn ratio_study_declaration() -> curvebook_doc::StudyDeclaration {
+    curvebook_doc::StudyDeclaration {
+        quantity_label: Some(String::from("Fold change")),
+        normalization_basis: Some(curvebook_doc::StudyNormalizationBasis::Reference { source: curvebook_doc::StudySourceRef::Column { col: 0 } }),
+        ..curvebook_doc::StudyDeclaration::default()
+    }
+}
+
+#[test]
+fn hidden_bar_baseline_preserves_manual_10_60_frame_and_separates_advisory_from_ratio_and_log() {
+    use curvebook_chart::advisory::ADVISORY_HIDDEN_BAR_BASELINE;
+    use curvebook_chart::xy::{hidden_bar_baseline, resolve_bar_baseline, resolve_quantity_baseline};
+    use curvebook_doc::{StudyDeclaration, StudyNormalizationBasis};
+
+    // 1. Only Reference / Denominator qualify as declared ratios (never free-text Custom or label).
+    assert!(ratio_study_declaration().is_declared_ratio());
+    assert!(
+        StudyDeclaration {
+            normalization_basis: Some(StudyNormalizationBasis::Denominator { source: curvebook_doc::StudySourceRef::Column { col: 0 } }),
+            ..StudyDeclaration::default()
+        }
+        .is_declared_ratio()
+    );
+    assert!(
+        !StudyDeclaration {
+            quantity_label: Some(String::from("Fold change ratio")),
+            normalization_basis: Some(StudyNormalizationBasis::Custom { description: String::from("relative to day 0") }),
+            ..StudyDeclaration::default()
+        }
+        .is_declared_ratio()
+    );
+    assert!(!StudyDeclaration { normalization_basis: Some(StudyNormalizationBasis::None), ..StudyDeclaration::default() }.is_declared_ratio());
+
+    // 2. Manual 10-60 frame on linear amount bars preserves limits and emits dismissible VPD4 advisory.
+    let (doc_amt, mut gr_amt) = make_column_bar_doc(&[20.0, 35.0, 50.0], None);
+    gr_amt.spec.y_axis = AxisSpec::linear("Amount");
+    gr_amt.spec.y_axis.segments[0].min = Some(10.0);
+    gr_amt.spec.y_axis.segments[0].max = Some(60.0);
+    let sc_amt = compile_graph(&gr_amt, &doc_amt).expect("compile manual 10-60");
+    let adv =
+        sc_amt.warnings.iter().find(|w| w.code == ADVISORY_HIDDEN_BAR_BASELINE).expect("manual 10-60 bar must emit advisory_hidden_bar_baseline");
+    assert_eq!(adv.severity, ChartWarningSeverity::Advisory);
+    assert!(adv.message.contains("baseline 0"), "expected baseline 0 message: {}", adv.message);
+    assert!(adv.suggestion.as_deref().is_some_and(|s| s.contains("dot")), "expected dot/strip suggestion: {:?}", adv.suggestion);
+    // Author's manual bounds remain untouched.
+    assert_eq!(gr_amt.spec.y_axis.segments[0].min, Some(10.0));
+    assert_eq!(gr_amt.spec.y_axis.segments[0].max, Some(60.0));
+
+    // Dismissing hides only the advisory.
+    let mut gr_dismissed = gr_amt.clone();
+    gr_dismissed.spec.dismissed_advisories.push(ADVISORY_HIDDEN_BAR_BASELINE.to_owned());
+    let sc_dismissed = compile_graph(&gr_dismissed, &doc_amt).expect("compile dismissed");
+    assert!(!sc_dismissed.warnings.iter().any(|w| w.code == ADVISORY_HIDDEN_BAR_BASELINE));
+
+    // 3. Declared ratio bars: manual 2-10 hides baseline 1; manual 0.5-4.0 shows baseline 1 cleanly.
+    let (doc_ratio, mut gr_ratio) = make_column_bar_doc(&[1.5, 2.5, 3.0], Some(ratio_study_declaration()));
+    gr_ratio.spec.y_axis = AxisSpec::linear("Ratio");
+    gr_ratio.spec.y_axis.segments[0].min = Some(2.0);
+    gr_ratio.spec.y_axis.segments[0].max = Some(10.0);
+    let sc_ratio_hidden = compile_graph(&gr_ratio, &doc_ratio).expect("compile ratio 2-10");
+    let ratio_adv = sc_ratio_hidden.warnings.iter().find(|w| w.code == ADVISORY_HIDDEN_BAR_BASELINE).expect("ratio 2-10 must warn");
+    assert!(ratio_adv.message.contains("baseline 1"), "expected baseline 1 message: {}", ratio_adv.message);
+
+    gr_ratio.spec.y_axis.segments[0].min = Some(0.5);
+    gr_ratio.spec.y_axis.segments[0].max = Some(4.0);
+    let sc_ratio_ok = compile_graph(&gr_ratio, &doc_ratio).expect("compile ratio 0.5-4.0");
+    assert!(!sc_ratio_ok.warnings.iter().any(|w| w.code == ADVISORY_HIDDEN_BAR_BASELINE));
+
+    // 4. Log axis without ratio semantics offers dots; log axis WITH declared ratio including 1.0 stays clean.
+    let (doc_log, mut gr_log) = make_column_bar_doc(&[10.0, 20.0, 40.0], None);
+    gr_log.spec.y_axis = AxisSpec::linear("Amount");
+    gr_log.spec.y_axis.segments[0].scale = AxisScale::Log10;
+    let sc_log = compile_graph(&gr_log, &doc_log).expect("compile log no ratio");
+    let log_adv = sc_log.warnings.iter().find(|w| w.code == ADVISORY_HIDDEN_BAR_BASELINE).expect("log without ratio must warn");
+    assert!(log_adv.message.contains("logarithmic"), "expected log message: {}", log_adv.message);
+    assert!(log_adv.suggestion.as_deref().is_some_and(|s| s.contains("dot")));
+
+    let (doc_log_ratio, mut gr_log_ratio) = make_column_bar_doc(&[0.5, 2.0, 4.0], Some(ratio_study_declaration()));
+    gr_log_ratio.spec.y_axis = AxisSpec::linear("Fold change");
+    gr_log_ratio.spec.y_axis.segments[0].scale = AxisScale::Log10;
+    gr_log_ratio.spec.y_axis.segments[0].min = Some(0.1);
+    gr_log_ratio.spec.y_axis.segments[0].max = Some(10.0);
+    let sc_log_ratio = compile_graph(&gr_log_ratio, &doc_log_ratio).expect("compile log with ratio");
+    assert!(!sc_log_ratio.warnings.iter().any(|w| w.code == ADVISORY_HIDDEN_BAR_BASELINE));
+
+    // 5. Direct resolver checks (including legacy negative range preservation).
+    let ax_10_60 = curvebook_chart::xy::SegmentedAxis::build_with_legacy_v1_mode(
+        &gr_amt.spec.y_axis,
+        curvebook_chart::scales::AxisOrientation::Vertical,
+        (200.0, 20.0),
+        &[20.0, 50.0],
+        false,
+        0.0,
+        false,
+    );
+    assert_eq!(resolve_bar_baseline(&ax_10_60), 10.0);
+    assert_eq!(resolve_quantity_baseline(&ax_10_60, false), 10.0);
+    assert_eq!(hidden_bar_baseline(&ax_10_60, false), Some(0.0));
+    let mut neg_spec = AxisSpec::linear("Neg");
+    neg_spec.segments[0].min = Some(-100.0);
+    neg_spec.segments[0].max = Some(-50.0);
+    let ax_neg = curvebook_chart::xy::SegmentedAxis::build_with_legacy_v1_mode(
+        &neg_spec,
+        curvebook_chart::scales::AxisOrientation::Vertical,
+        (200.0, 20.0),
+        &[-100.0, -50.0],
+        false,
+        0.0,
+        true,
+    );
+    assert_eq!(resolve_bar_baseline(&ax_neg), -50.0);
+    assert_eq!(hidden_bar_baseline(&ax_neg, false), Some(0.0));
+}
+
+#[test]
+fn display_omission_warnings_are_non_dismissible_idempotent_and_area_fill_anchors_ratio_at_one() {
+    use curvebook_chart::advisory::{
+        ADVISORY_HIDDEN_BAR_BASELINE, WARNING_DISPLAY_OMISSION_AXIS_BREAK, WARNING_DISPLAY_OMISSION_FRAME_CLIPPED,
+        WARNING_DISPLAY_OMISSION_NON_POSITIVE_LOG, append_display_omission_warnings,
+    };
+    use curvebook_chart::{PathCmd, ScenePrimitive};
+    use curvebook_doc::{AreaFillSpec, ConnectingLineStyle, LineConnectionKind, ReplicateLineMode};
+
+    // Build XY dataset with points spanning below/inside/above manual 10-60 and a 0.0 point for log check.
+    let mut doc = ProjectDocument::default();
+    let ys = [0.0, 5.0, 20.0, 40.0, 75.0];
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, ys.len()).expect("xy");
+    for (r, &y) in ys.iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number((r + 1) as f64);
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let ds = DataSheet::new(SheetId::new("xy-omission"), "XyOm", TableArchetype::Xy(xy)).expect("ds");
+    let mut gr = GraphSheet::new_uninitialized_for_data(SheetId::new("g-xy-omission"), &ds).expect("gr");
+    gr.spec.series[0].gdo = GraphicalDataObject::BarWithReplicates {
+        summary: curvebook_doc::SummaryMeasure::Mean,
+        fill_color: PaletteId::OkabeIto.color_at(0).with_alpha(180),
+        border_color: Rgba8::BLACK,
+        border_width_pt: 0.75,
+        replicate_overlay: None,
+    };
+    gr.spec.y_axis = AxisSpec::linear("Y");
+    gr.spec.y_axis.segments[0].min = Some(10.0);
+    gr.spec.y_axis.segments[0].max = Some(60.0);
+    // Dismiss the baseline advisory — factual omission warnings MUST remain visible!
+    gr.spec.dismissed_advisories.push(ADVISORY_HIDDEN_BAR_BASELINE.to_owned());
+    doc.add_data_sheet(ds).expect("add ds");
+    doc.add_graph_sheet(gr.clone()).expect("add gr");
+
+    let mut sc_clip = compile_graph(&gr, &doc).expect("compile xy clip");
+    assert!(!sc_clip.warnings.iter().any(|w| w.code == ADVISORY_HIDDEN_BAR_BASELINE));
+    let clip_warn = sc_clip
+        .warnings
+        .iter()
+        .find(|w| w.code == WARNING_DISPLAY_OMISSION_FRAME_CLIPPED)
+        .expect("clipped points must emit non-dismissible display_omission_frame_clipped");
+    assert_eq!(clip_warn.severity, ChartWarningSeverity::Error);
+    assert!(clip_warn.message.contains("3 active point(s)"), "expected 3 clipped points (0, 5, 75): {}", clip_warn.message);
+
+    // Repeated passes never duplicate factual warnings.
+    append_display_omission_warnings(&mut sc_clip);
+    append_display_omission_warnings(&mut sc_clip);
+    assert_eq!(sc_clip.warnings.iter().filter(|w| w.code == WARNING_DISPLAY_OMISSION_FRAME_CLIPPED).count(), 1);
+
+    // Broken-axis gap emits WARNING_DISPLAY_OMISSION_AXIS_BREAK distinct from clipping.
+    gr.spec.y_axis.segments = vec![
+        AxisSegment { min: Some(0.0), max: Some(30.0), scale: AxisScale::Linear, ..AxisSegment::default() },
+        AxisSegment { min: Some(50.0), max: Some(80.0), scale: AxisScale::Linear, ..AxisSegment::default() },
+    ];
+    let sc_break = compile_graph(&gr, &doc).expect("compile xy break");
+    let break_warn = sc_break.warnings.iter().find(|w| w.code == WARNING_DISPLAY_OMISSION_AXIS_BREAK).expect("y=40 must emit axis break warning");
+    assert_eq!(break_warn.severity, ChartWarningSeverity::Error);
+    assert!(break_warn.message.contains("1 active point(s)"), "expected 1 gap point: {}", break_warn.message);
+    assert!(!sc_break.warnings.iter().any(|w| w.code == WARNING_DISPLAY_OMISSION_FRAME_CLIPPED));
+
+    // Log axis counts exact zero once in NonPositiveOnLogAxis with zero_on_log_count subset marker.
+    gr.spec.y_axis = AxisSpec::linear("Y");
+    gr.spec.y_axis.segments[0].scale = AxisScale::Log10;
+    let sc_log = compile_graph(&gr, &doc).expect("compile xy log");
+    let log_warn = sc_log.warnings.iter().find(|w| w.code == WARNING_DISPLAY_OMISSION_NON_POSITIVE_LOG).expect("y=0 must emit log omission warning");
+    assert_eq!(log_warn.severity, ChartWarningSeverity::Error);
+    assert!(log_warn.message.contains("1 active point(s)") && log_warn.message.contains("1 exact zero"), "unexpected log msg: {}", log_warn.message);
+
+    // Area fill anchors default baseline_y=0.0 at 1.0 for declared ratios and keeps explicit 5.0 untouched.
+    let mut ratio_doc = ProjectDocument::default();
+    let mut xy_r = XyTable::new(SubcolumnMode::Single, 1, 3).expect("xy r");
+    for (r, y) in [1.5, 2.5, 3.5].into_iter().enumerate() {
+        xy_r.x_cells[r][0] = Cell::number((r + 1) as f64);
+        xy_r.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let mut ds_r = DataSheet::new(SheetId::new("xy-ratio"), "Ratio", TableArchetype::Xy(xy_r)).expect("ds r");
+    ds_r.study_design = Some(ratio_study_declaration());
+    let mut gr_r = GraphSheet::new_uninitialized_for_data(SheetId::new("g-xy-ratio"), &ds_r).expect("gr r");
+    gr_r.spec.y_axis = AxisSpec::linear("Fold change");
+    gr_r.spec.y_axis.segments[0].min = Some(0.0);
+    gr_r.spec.y_axis.segments[0].max = Some(4.0);
+    let area_color = PaletteId::OkabeIto.color_at(0).with_alpha(64);
+    gr_r.spec.series[0].gdo = GraphicalDataObject::ScatterAndLine {
+        marker: None,
+        line: Some(ConnectingLineStyle {
+            kind: LineConnectionKind::PointToPoint,
+            dash_style: curvebook_palette::LineDashStyle::Solid,
+            stroke_width_pt: 1.0,
+            color: PaletteId::OkabeIto.color_at(0),
+        }),
+        replicate_lines: ReplicateLineMode::default(),
+        area_fill: Some(AreaFillSpec { baseline_y: 0.0, fill_color: area_color }),
+    };
+    ratio_doc.add_data_sheet(ds_r).expect("add ds r");
+    ratio_doc.add_graph_sheet(gr_r.clone()).expect("add gr r");
+    let sc_r = compile_graph(&gr_r, &ratio_doc).expect("compile ratio area");
+    let max_poly_y = sc_r
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, fill: Some(f), stroke: None, .. } if f.color == area_color => path
+                .commands
+                .iter()
+                .filter_map(|c| match c {
+                    PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) => Some(pt.y),
+                    _ => None,
+                })
+                .reduce(f64::max),
+            _ => None,
+        })
+        .reduce(f64::max)
+        .expect("ratio area polygon present");
+    let expected_y_at_1 = sc_r.plot_rect_pt.bottom() - sc_r.plot_rect_pt.height * (1.0 / 4.0);
+    assert!((max_poly_y - expected_y_at_1).abs() < 1.0, "default ratio area baseline should sit at y=1.0 ({expected_y_at_1}), got {max_poly_y}");
+
+    // Explicit non-default baseline_y=5.0 stays at 5.0 (clamped/mapped to plot top on 0-4 frame).
+    if let GraphicalDataObject::ScatterAndLine { area_fill: Some(af), .. } = &mut gr_r.spec.series[0].gdo {
+        af.baseline_y = 5.0;
+    }
+    let sc_r_explicit = compile_graph(&gr_r, &ratio_doc).expect("compile explicit baseline area");
+    let min_poly_y = sc_r_explicit
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, fill: Some(f), stroke: None, .. } if f.color == area_color => path
+                .commands
+                .iter()
+                .filter_map(|c| match c {
+                    PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) => Some(pt.y),
+                    _ => None,
+                })
+                .reduce(f64::min),
+            _ => None,
+        })
+        .reduce(f64::min)
+        .expect("explicit area polygon present");
+    assert!((min_poly_y - sc_r_explicit.plot_rect_pt.y).abs() < 1.0, "explicit baseline_y=5.0 must stay at 5.0 (plot top)");
+}

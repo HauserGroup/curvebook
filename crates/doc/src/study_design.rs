@@ -256,6 +256,14 @@ impl StudyDeclaration {
             && self.normalization_basis.is_none()
     }
 
+    /// True when the study explicitly declares a ratio/relative normalization basis
+    /// ([`StudyNormalizationBasis::Reference`] or [`StudyNormalizationBasis::Denominator`]).
+    /// Free-text [`StudyNormalizationBasis::Custom`] and quantity labels are never guessed as ratios.
+    #[must_use]
+    pub const fn is_declared_ratio(&self) -> bool {
+        matches!(self.normalization_basis, Some(StudyNormalizationBasis::Reference { .. } | StudyNormalizationBasis::Denominator { .. }))
+    }
+
     /// Validate string bounds and sheet identifiers across all declared bindings.
     pub fn validate(&self) -> Result<(), DocError> {
         for r in [self.allocation.as_ref(), self.block.as_ref(), self.parent.as_ref(), self.independent_unit.as_ref(), self.reference_group.as_ref()]

@@ -142,37 +142,85 @@ impl SegmentedAxis {
 
 /// Shared bar-baseline resolver used by column/grouped, XY bar, and categorical summary renderers.
 ///
-/// - On log-like axes, anchors bars at the lowest positive segment floor.
-/// - On linear/symlog axes, anchors at `0.0` if **any** segment contains `0.0`.
-/// - Otherwise (e.g. strictly negative `[-100, -50]` or strictly positive `[10, 60]`), anchors at
-///   the segment boundary closest to `0.0` so larger-magnitude values always produce taller bars.
+/// Delegates to [`resolve_quantity_baseline`] with `declared_ratio = false` for backward compatibility.
 #[doc(hidden)]
 #[must_use]
 pub fn resolve_bar_baseline(axis: &SegmentedAxis) -> f64 {
+    resolve_quantity_baseline(axis, false)
+}
+
+/// Shared quantity-baseline resolver for magnitude bars and default-anchored area fills (`R38.10`, `VPD4`).
+///
+/// - Amounts (`declared_ratio == false`) prefer `0.0`; explicitly declared ratios
+///   (`declared_ratio == true`, from `StudyNormalizationBasis::Reference` or `Denominator`) prefer `1.0`.
+/// - On linear/symlog axes containing the preferred anchor, returns that anchor.
+/// - On log-like axes, returns `1.0` for declared ratios when any segment contains `1.0`, or the
+///   lowest positive segment floor for amounts (preserving existing geometry).
+/// - When manual bounds exclude the preferred anchor (e.g. `[10, 60]` or `[2, 10]`), returns the
+///   finite segment boundary closest to that anchor without altering the author's chosen limits.
+#[doc(hidden)]
+#[must_use]
+pub fn resolve_quantity_baseline(axis: &SegmentedAxis, declared_ratio: bool) -> f64 {
+    let anchor = if declared_ratio { 1.0 } else { 0.0 };
     let Some(first) = axis.segments.first() else {
-        return 0.0;
+        return anchor;
     };
-    if axis.segments.iter().any(|s| crate::xy::is_log_like(s.scale)) {
-        return first.domain_min.min(first.domain_max);
-    }
-    if axis.segments.iter().any(|s| {
+    let contains_anchor = axis.segments.iter().any(|s| {
         let lo = s.domain_min.min(s.domain_max);
         let hi = s.domain_min.max(s.domain_max);
-        lo <= 0.0 && hi >= 0.0
-    }) {
-        return 0.0;
+        lo <= anchor && hi >= anchor
+    });
+    if axis.segments.iter().any(|s| crate::xy::is_log_like(s.scale)) {
+        if declared_ratio && contains_anchor {
+            return 1.0;
+        }
+        if !declared_ratio {
+            return first.domain_min.min(first.domain_max);
+        }
+    } else if contains_anchor {
+        return anchor;
     }
     let mut best = first.domain_min;
-    let mut best_abs = best.abs();
+    let mut best_dist = (best - anchor).abs();
     for seg in &axis.segments {
         for cand in [seg.domain_min, seg.domain_max] {
-            if cand.is_finite() && cand.abs() < best_abs {
-                best = cand;
-                best_abs = cand.abs();
+            if cand.is_finite() {
+                let dist = (cand - anchor).abs();
+                if dist < best_dist {
+                    best = cand;
+                    best_dist = dist;
+                }
             }
         }
     }
     best
+}
+
+/// Returns the expected quantity baseline (`0.0` for amounts, `1.0` for declared ratios) when
+/// `axis` hides it, or `None` when the axis faithfully shows the baseline (`R38.10`, `VPD4`).
+#[doc(hidden)]
+#[must_use]
+pub fn hidden_bar_baseline(axis: &SegmentedAxis, declared_ratio: bool) -> Option<f64> {
+    if axis.segments.is_empty() {
+        return None;
+    }
+    let anchor = if declared_ratio { 1.0 } else { 0.0 };
+    let contains_anchor = axis.segments.iter().any(|s| {
+        let lo = s.domain_min.min(s.domain_max);
+        let hi = s.domain_min.max(s.domain_max);
+        lo <= anchor && hi >= anchor
+    });
+    if axis.segments.iter().any(|s| crate::xy::is_log_like(s.scale)) {
+        return if !declared_ratio { Some(0.0) } else { (!contains_anchor).then_some(1.0) };
+    }
+    (!contains_anchor).then_some(anchor)
+}
+
+/// Return `true` when `sheet_id` resolves to a [`DataSheet`] declaring ratio/relative normalization.
+#[doc(hidden)]
+#[must_use]
+pub fn sheet_declares_ratio(doc: &ProjectDocument, sheet_id: &SheetId) -> bool {
+    resolve_data_sheet(doc, sheet_id).and_then(|ds| ds.study_design.as_ref()).is_some_and(curvebook_doc::StudyDeclaration::is_declared_ratio)
 }
 
 impl SegmentedAxis {}
