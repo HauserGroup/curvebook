@@ -390,14 +390,6 @@ where
     }
 }
 
-struct ThreadExitSignal(mpsc::Sender<()>);
-
-impl Drop for ThreadExitSignal {
-    fn drop(&mut self) {
-        let _ = self.0.send(());
-    }
-}
-
 /// Active loopback single-instance listener guard; stops the listener thread and removes its own
 /// `instance.json` cleanly on [`Drop`].
 pub struct PrimaryInstanceGuard {
@@ -482,7 +474,9 @@ impl PrimaryInstanceGuard {
         let join = std::thread::Builder::new()
             .name(String::from("curvebook-single-instance"))
             .spawn(move || {
-                let _exit_signal = ThreadExitSignal(done_tx);
+                let _exit_signal = std::mem::DropGuard::new(done_tx, |tx| {
+                    let _ = tx.send(());
+                });
                 run_accept_loop_with(
                     &thread_stop,
                     || listener.accept_stream(),

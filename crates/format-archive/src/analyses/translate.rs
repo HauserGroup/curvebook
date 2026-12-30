@@ -1334,7 +1334,7 @@ fn normalize_transform_expr(raw: &str, axis: TransformAxis) -> String {
         TransformAxis::X => "X=",
         TransformAxis::Y => "Y=",
     };
-    compact.strip_prefix(assign_prefix).unwrap_or(&compact).to_owned()
+    compact.trim_prefix(assign_prefix).to_owned()
 }
 
 fn parse_transform_fn(axis_obj: Option<&JsonMap>, axis: TransformAxis, blocking: &mut Vec<String>) -> Option<MathTransformPreset> {

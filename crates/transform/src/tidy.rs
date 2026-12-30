@@ -239,7 +239,7 @@ fn is_missing_token(raw: &str) -> bool {
 fn strip_tidy_asterisk(raw: &str) -> (&str, bool) {
     let t = raw.trim();
     if let Some(rest) = t.strip_prefix('*') {
-        (rest.strip_suffix('*').unwrap_or(rest).trim(), true)
+        (rest.trim_suffix('*').trim(), true)
     } else if let Some(rest) = t.strip_suffix('*') {
         (rest.trim(), true)
     } else {
@@ -469,7 +469,7 @@ fn parse_replicate_number(s: &str, decimal_sep: char) -> Option<f64> {
     if trimmed.is_empty() {
         return None;
     }
-    let body = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
+    let body = trimmed.trim_prefix(['+', '-']);
     if body.is_empty() {
         return None;
     }
@@ -478,7 +478,7 @@ fn parse_replicate_number(s: &str, decimal_sep: char) -> Option<f64> {
         None => (body, None),
     };
     if let Some(exp) = exp_part {
-        let exp_digits = exp.strip_prefix(['+', '-']).unwrap_or(exp);
+        let exp_digits = exp.trim_prefix(['+', '-']);
         if exp_digits.is_empty() || !exp_digits.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }

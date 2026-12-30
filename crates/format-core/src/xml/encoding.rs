@@ -339,9 +339,8 @@ fn parse_decl_encoding_pseudo_attr(mut rest: &[u8]) -> Option<String> {
             return None;
         }
         let after_open = rest.get(1..)?;
-        let val_len = after_open.iter().position(|&b| b == quote)?;
-        let val_bytes = after_open.get(..val_len)?;
-        rest = after_open.get(val_len + 1..)?;
+        let (val_bytes, tail) = after_open.split_once(|&b| b == quote)?;
+        rest = tail;
         if name == b"encoding" {
             let val_str = std::str::from_utf8(val_bytes).ok()?;
             return Some(val_str.to_owned());

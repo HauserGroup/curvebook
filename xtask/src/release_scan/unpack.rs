@@ -15,19 +15,6 @@ use super::{
     read_prefix_bytes,
 };
 
-struct DmgMountGuard<'a> {
-    tools: &'a ToolConfig,
-    mountpoint: PathBuf,
-    mounted: bool,
-}
-impl Drop for DmgMountGuard<'_> {
-    fn drop(&mut self) {
-        if self.mounted {
-            let _ = detach_dmg_mount(self.tools, &self.mountpoint);
-        }
-    }
-}
-
 fn detach_dmg_mount(tools: &ToolConfig, mountpoint: &Path) -> Result<(), String> {
     let mnt = mountpoint.to_string_lossy();
     if build_cmd(tools, &tools.hdiutil_bin).args(["detach", mnt.as_ref()]).run().is_ok_and(|o| o.success) {
@@ -209,9 +196,11 @@ pub(super) fn unpack_dmg(
         asset_name,
         "attach `.dmg` read-only via hdiutil",
     )?;
-    let mut guard = DmgMountGuard { tools, mountpoint: mountpoint.clone(), mounted: true };
-    copy_mounted_tree_no_symlinks(asset_name, &mountpoint, &mountpoint, stage_dir, violations)?;
-    guard.mounted = false;
+    let guard = std::mem::DropGuard::new(mountpoint, |mp| {
+        let _ = detach_dmg_mount(tools, &mp);
+    });
+    copy_mounted_tree_no_symlinks(asset_name, &guard, &guard, stage_dir, violations)?;
+    let mountpoint = std::mem::DropGuard::dismiss(guard);
     detach_dmg_mount(tools, &mountpoint)
 }
 
@@ -450,7 +439,7 @@ pub(super) fn validate_safe_archive_member_path(asset_name: &str, raw_entry: &st
     if raw_entry.contains(['\0', '\\']) || raw_entry.starts_with('/') {
         return Err(format!("`{asset_name}`: unsafe archive member path `{raw_entry}`"));
     }
-    let trimmed = raw_entry.strip_prefix("./").unwrap_or(raw_entry).trim_end_matches('/');
+    let trimmed = raw_entry.trim_prefix("./").trim_end_matches('/');
     if trimmed.is_empty() || trimmed == "." {
         return Ok(PathBuf::new());
     }

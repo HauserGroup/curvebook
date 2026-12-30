@@ -1049,7 +1049,7 @@ fn write_json_value_and_write_response_reject_oversized_payload_preserving_id() 
     let huge_id_resp = super::JsonRpcResponse::ok(json!("z".repeat(96)), json!({ "blob": "y".repeat(512) }));
     let mut out_huge_id = Vec::new();
     super::write_response_with_limit(&mut out_huge_id, &huge_id_resp, FramingMode::Newline, 128).expect("write null-id fallback");
-    let trimmed = out_huge_id.strip_suffix(b"\n").unwrap_or(&out_huge_id);
+    let trimmed = out_huge_id.trim_suffix(b"\n");
     assert!(trimmed.len() <= 128, "fallback frame with oversized id must fit within 128 bytes (got {})", trimmed.len());
     let parsed_huge: Value = serde_json::from_slice(trimmed).expect("valid null-id fallback response");
     assert_eq!(parsed_huge["id"], Value::Null);

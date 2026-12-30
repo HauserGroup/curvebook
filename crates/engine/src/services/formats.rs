@@ -775,7 +775,7 @@ fn sniff_project_bytes(bytes: &[u8]) -> Result<LoadedProject, EngineError> {
         }
         return load_import_report(import_prism_bytes(bytes)?, "prism");
     }
-    let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let body = bytes.trim_prefix(&[0xEF, 0xBB, 0xBF]);
     let trimmed = body.iter().copied().find(|b| !b.is_ascii_whitespace());
     match trimmed {
         Some(b'<') => load_import_report(import_pzfx_bytes(bytes)?, "pzfx"),

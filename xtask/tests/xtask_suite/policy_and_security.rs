@@ -509,7 +509,7 @@ fn r2_s13_04_all_workflows_pin_40_char_shas_and_verify_tool_checksums() {
         let text = fs::read_to_string(&path).unwrap();
         for (idx, line) in text.lines().enumerate() {
             let trimmed = line.split('#').next().unwrap_or("").trim();
-            let after_dash = trimmed.strip_prefix('-').map_or(trimmed, str::trim_start);
+            let after_dash = trimmed.trim_prefix('-').trim_start();
             if let Some(uses_rhs) = after_dash.strip_prefix("uses:") {
                 let spec = uses_rhs.trim();
                 if spec.starts_with("./") {

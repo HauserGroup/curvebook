@@ -254,7 +254,7 @@ fn split_sign_mantissa_exponent(trimmed: &str) -> Option<(&str, &str, &str)> {
         let mant = after_sign.get(..pos)?;
         let exp_full = after_sign.get(pos..)?;
         let exp_body = exp_full.get(1..)?;
-        let exp_digits = exp_body.strip_prefix(['+', '-']).unwrap_or(exp_body);
+        let exp_digits = exp_body.trim_prefix(['+', '-']);
         if exp_digits.is_empty() || !exp_digits.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }

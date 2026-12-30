@@ -133,7 +133,7 @@ impl std::error::Error for PlatformError {}
 /// # Errors
 /// Returns [`PlatformError::Io`] if resolving `current_exe` or calling `exec` fails.
 #[cfg(unix)]
-pub fn reexec_current_exe_with_env(extra_env: &[(&str, &str)]) -> Result<std::convert::Infallible, PlatformError> {
+pub fn reexec_current_exe_with_env(extra_env: &[(&str, &str)]) -> Result<!, PlatformError> {
     use std::os::unix::process::CommandExt as _;
     let exe = std::env::current_exe().map_err(|err| PlatformError::Io { context: String::from("resolve current_exe"), message: err.to_string() })?;
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();

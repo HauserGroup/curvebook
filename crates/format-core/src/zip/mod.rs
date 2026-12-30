@@ -203,7 +203,7 @@ pub fn sanitize_zip_path_with_options(raw: &str, options: ZipReadOptions) -> Res
 
     let normalized: String = raw.chars().map(|ch| if ch == '\\' { '/' } else { ch }).collect();
     let is_dir = normalized.ends_with('/');
-    let trimmed = normalized.strip_suffix('/').unwrap_or(&normalized);
+    let trimmed = normalized.trim_suffix('/');
     if trimmed.is_empty() {
         return Err(FormatError::UnsafePath { path: raw.to_owned() });
     }
@@ -241,7 +241,7 @@ fn sanitize_zip_path_strict(raw: &str) -> Result<String, FormatError> {
         return Err(FormatError::UnsafePath { path: raw.to_owned() });
     }
     let is_dir = raw.ends_with('/');
-    let trimmed = raw.strip_suffix('/').unwrap_or(raw);
+    let trimmed = raw.trim_suffix('/');
     if trimmed.is_empty() {
         return Err(FormatError::UnsafePath { path: raw.to_owned() });
     }

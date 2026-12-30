@@ -97,7 +97,7 @@ pub fn parse_cargo_repo_slug(cargo_toml: &str) -> Option<String> {
     parse_toml_entries(cargo_toml).into_iter().find_map(|entry| match entry {
         TomlEntry::Leaf { path, value, .. } if path == ["workspace", "package", "repository"] => {
             let trimmed = value.as_str()?.trim_end_matches('/');
-            let rest = trimmed.strip_suffix(".git").unwrap_or(trimmed).strip_prefix("https://github.com/")?;
+            let rest = trimmed.trim_suffix(".git").strip_prefix("https://github.com/")?;
             (rest.split('/').count() == 2).then(|| rest.to_owned())
         }
         _ => None,

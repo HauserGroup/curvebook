@@ -341,7 +341,7 @@ pub(super) fn full_precision_detail_for_cell(cell: &ResultCell, disp_text: &str,
                 full_disp.push_str(u);
             }
             let rounded_by_text = full_disp != disp_text.trim() && {
-                let core = disp_text.trim().strip_prefix('~').unwrap_or(disp_text.trim());
+                let core = disp_text.trim().trim_prefix('~');
                 let numeric_head = core.split_whitespace().next().unwrap_or(core);
                 parse_localized_display_number(numeric_head, preset).is_none_or(|parsed| (parsed - *value).abs() > value.abs() * 1e-12 + 1e-15)
             };

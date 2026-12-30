@@ -482,33 +482,9 @@ pub fn check_and_consume_unread_notice(data_dir: &Path) -> Option<StatusNotice> 
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use curvebook_testkit::harness::TempDirGuard;
 
     use super::*;
-
-    static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(tag: &str) -> Result<Self, std::io::Error> {
-            let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-            let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-            let path = std::env::temp_dir().join(format!("cb-crash-notice-{tag}-{}-{seq}-{nanos}", std::process::id()));
-            std::fs::create_dir_all(&path)?;
-            Ok(Self(path))
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     #[test]
     fn redact_quoted_text_strips_quoted_spans_escaped_quotes_and_unclosed_quotes() {
@@ -525,7 +501,7 @@ mod tests {
 
     #[test]
     fn append_find_and_mark_reported_advance_cursor_across_day_files() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = TempDir::new("cursor-days")?;
+        let dir = TempDirGuard::new("crash-notice-cursor-days")?;
         let day100 = 100 * SECS_PER_DAY + 42;
         let day101 = 101 * SECS_PER_DAY + 99;
 
@@ -566,7 +542,7 @@ mod tests {
 
     #[test]
     fn find_unread_bounds_file_count_tail_and_text_bytes() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = TempDir::new("bounds")?;
+        let dir = TempDirGuard::new("crash-notice-bounds")?;
         let logs = dir.path().join(LOGS_SUBDIR);
         std::fs::create_dir_all(&logs)?;
 
@@ -582,7 +558,7 @@ mod tests {
         assert!(report.text.contains("day-9-marker"));
 
         // Write an oversized single file (> MAX_TAIL_BYTES) to verify truncation and MAX_TEXT_BYTES cap.
-        let dir2 = TempDir::new("truncate")?;
+        let dir2 = TempDirGuard::new("crash-notice-truncate")?;
         let logs2 = dir2.path().join(LOGS_SUBDIR);
         std::fs::create_dir_all(&logs2)?;
         let mut big = "A".repeat(MAX_TAIL_BYTES + 4096);
@@ -604,7 +580,7 @@ mod tests {
 
     #[test]
     fn corrupt_and_newer_version_cursors_are_handled_safely() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = TempDir::new("cursor-versions")?;
+        let dir = TempDirGuard::new("crash-notice-cursor-versions")?;
         let logs = dir.path().join(LOGS_SUBDIR);
         std::fs::create_dir_all(&logs)?;
         std::fs::write(logs.join(crash_log_filename(50)), b"entry-50\n")?;
@@ -629,7 +605,7 @@ mod tests {
     fn symlinks_and_non_regular_entries_are_refused() -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::symlink;
 
-        let dir = TempDir::new("symlinks")?;
+        let dir = TempDirGuard::new("crash-notice-symlinks")?;
         let outside = dir.path().join("outside");
         std::fs::create_dir_all(&outside)?;
         let victim = outside.join("victim.txt");

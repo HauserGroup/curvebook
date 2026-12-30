@@ -797,7 +797,7 @@ fn is_leading_plate_col_number_row(rows: &[Vec<String>], start_col: usize) -> bo
 }
 
 fn is_english_thousands_grouped(t: &str) -> bool {
-    let s = t.strip_prefix(['+', '-']).unwrap_or(t);
+    let s = t.trim_prefix(['+', '-']);
     let (mantissa, _exp) = s.split_once(['e', 'E']).unwrap_or((s, ""));
     let (int_part, frac_part) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     if !frac_part.is_empty() && !frac_part.bytes().all(|b| b.is_ascii_digit()) {

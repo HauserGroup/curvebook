@@ -50,7 +50,7 @@ fn parse_catalog_tsv(src: &str) -> Result<Vec<(String, Vec<String>)>, String> {
 
     for (idx, raw_line) in src.lines().enumerate() {
         let line_no = idx + 1;
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let line = raw_line.trim_suffix('\r');
         if line.is_empty() || line.starts_with('#') {
             continue;
         }

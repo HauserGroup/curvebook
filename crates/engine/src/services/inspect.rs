@@ -816,7 +816,7 @@ fn csv_record_boundaries(csv: &str) -> Vec<usize> {
 }
 
 fn strip_final_eol(s: &str) -> &str {
-    s.strip_suffix('\n').map_or(s, |t| t.strip_suffix('\r').unwrap_or(t))
+    s.strip_suffix('\n').map_or(s, |t| t.trim_suffix('\r'))
 }
 
 /// Truncate a CSV preview to at most `max_rows` data records after the header record, stopping only

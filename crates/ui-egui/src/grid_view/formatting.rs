@@ -662,7 +662,7 @@ pub fn should_propagate_transposed_headers(raw_text: &str, anchor: GridCellCoord
     if anchor.row != 0 {
         return false;
     }
-    let clean = raw_text.strip_prefix('\u{FEFF}').unwrap_or(raw_text).replace('\0', "");
+    let clean = raw_text.trim_prefix('\u{FEFF}').replace('\0', "");
     if clean.trim().is_empty() {
         return false;
     }
@@ -678,7 +678,7 @@ pub fn should_propagate_transposed_headers(raw_text: &str, anchor: GridCellCoord
                 cur_row.clear();
             }
         }
-        Ok::<(), std::convert::Infallible>(())
+        Ok::<(), !>(())
     });
     if scan_res.is_err() {
         return false;
@@ -731,7 +731,7 @@ pub(crate) fn build_grid_paste_params_with_transpose(
     preset: &LocalePreset,
     transpose: bool,
 ) -> Value {
-    let clean_clip = raw_text.strip_prefix('\u{FEFF}').unwrap_or(raw_text).replace('\0', "");
+    let clean_clip = raw_text.trim_prefix('\u{FEFF}').replace('\0', "");
     let dec = if preset.decimal_separator == ',' { ',' } else { '.' };
     let delim_char = if dec == ',' && !clean_clip.contains('\t') && clean_clip.contains(';') { ';' } else { '\t' };
     let propagate_title_header = transpose && should_propagate_transposed_headers(&clean_clip, anchor, delim_char, dec);

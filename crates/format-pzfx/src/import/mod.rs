@@ -633,7 +633,7 @@ struct TableParseInputs<'a> {
 
 /// Whether text such as `007` would lose digits as a number; constants like it are read as text.
 pub(crate) fn has_redundant_leading_zero(trimmed: &str) -> bool {
-    let body = trimmed.strip_prefix(['+', '-', '\u{2212}']).unwrap_or(trimmed);
+    let body = trimmed.trim_prefix(['+', '-', '\u{2212}']);
     let bytes = body.as_bytes();
     bytes.first() == Some(&b'0') && bytes.get(1).is_some_and(u8::is_ascii_digit)
 }

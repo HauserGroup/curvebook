@@ -386,7 +386,7 @@ fn discover_referenced_rs(rel: &str, src: &str) -> Vec<String> {
     let base_mod_dir = if is_bin_root || matches!(file_name, "lib.rs" | "main.rs" | "mod.rs") {
         file_dir.to_owned()
     } else {
-        join_posix(file_dir, file_name.strip_suffix(".rs").unwrap_or(file_name))
+        join_posix(file_dir, file_name.trim_suffix(".rs"))
     };
 
     let mut out = Vec::new();

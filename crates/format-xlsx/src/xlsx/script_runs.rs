@@ -131,7 +131,7 @@ impl ScriptRuns {
 /// `−2.5E+500`).
 fn is_scientific_number_literal(trimmed: &str) -> bool {
     let (unstarred, _) = strip_asterisk_exclusion(trimmed);
-    let core = unstarred.strip_prefix(['-', '+', '\u{2212}']).unwrap_or(unstarred).trim_start();
+    let core = unstarred.trim_prefix(['-', '+', '\u{2212}']).trim_start();
     let Some(exp_idx) = core.find(['e', 'E']) else {
         return false;
     };
@@ -141,7 +141,7 @@ fn is_scientific_number_literal(trimmed: &str) -> bool {
     let Some(exp_raw) = core.get(exp_idx + 1..) else {
         return false;
     };
-    let exp_digits = exp_raw.strip_prefix(['-', '+', '\u{2212}']).unwrap_or(exp_raw);
+    let exp_digits = exp_raw.trim_prefix(['-', '+', '\u{2212}']);
     if exp_digits.is_empty() || !exp_digits.bytes().all(|b| b.is_ascii_digit()) {
         return false;
     }

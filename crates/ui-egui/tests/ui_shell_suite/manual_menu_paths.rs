@@ -214,7 +214,7 @@ fn manual_bold_menu_paths_match_curated_menu_tree() -> Result<(), String> {
     let mut total_checked = 0usize;
     let mut all_errors = Vec::new();
     for path in &md_files {
-        let rel = path.strip_prefix(&repo_root).unwrap_or(path).display().to_string();
+        let rel = path.trim_prefix(&repo_root).display().to_string();
         let md = fs::read_to_string(path).map_err(|e| format!("failed to read {rel}: {e}"))?;
         let (count, errs) = check_manual_menu_paths(&rel, &md, &valid_paths);
         total_checked += count;
@@ -224,7 +224,7 @@ fn manual_bold_menu_paths_match_curated_menu_tree() -> Result<(), String> {
     let html_files = collect_landing_html_files(&repo_root.join("docs"))?;
     assert!(html_files.len() >= 10, "expected >= 10 landing HTML files under docs/ (excluding 404.html), found {}", html_files.len());
     for html_path in &html_files {
-        let rel = html_path.strip_prefix(&repo_root).unwrap_or(html_path).display().to_string();
+        let rel = html_path.trim_prefix(&repo_root).display().to_string();
         let html = fs::read_to_string(html_path).map_err(|e| format!("failed to read {rel}: {e}"))?;
         let extracted = extract_html_strong_menu_paths(&html);
         total_checked += extracted.len();
@@ -383,7 +383,7 @@ fn manual_t10_verified_gui_paths_exist_in_human_wf_suite() -> Result<(), String>
     let mut total_refs = 0usize;
     let mut all_errors = Vec::new();
     for path in &md_files {
-        let rel = path.strip_prefix(&repo_root).unwrap_or(path).display().to_string();
+        let rel = path.trim_prefix(&repo_root).display().to_string();
         let md = fs::read_to_string(path).map_err(|e| format!("failed to read {rel}: {e}"))?;
         let (count, errs) = check_t10_verified_gui_paths(&rel, &md, &suite_dir, &mut cache)?;
         total_refs += count;

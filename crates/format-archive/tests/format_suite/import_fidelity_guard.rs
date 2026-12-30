@@ -1136,7 +1136,7 @@ fn import_fidelity_guard_external_rich_text_headers_notes_and_info() {
         assert_eq!(info.get_constant("Code").unwrap().value, ConstantValue::Text(leading_zero), "{ctx_head}: leading-zero ID");
         assert_eq!(info.get_constant("LongId").unwrap().value, ConstantValue::Text(long_digits), "{ctx_head}: long digit ID");
         assert_eq!(info.get_constant("When").unwrap().value, ConstantValue::Date(date_val), "{ctx_head}: date");
-        let mant = num_tok.strip_prefix('-').unwrap_or(&num_tok).split(['e', 'E']).next().unwrap_or(&num_tok);
+        let mant = num_tok.trim_prefix('-').split(['e', 'E']).next().unwrap_or(&num_tok);
         let sig_digits = mant.bytes().filter(u8::is_ascii_digit).skip_while(|&b| b == b'0').count();
         match (&info.get_constant("Dose").unwrap().value, sig_digits > 15) {
             (ConstantValue::Text(got_txt), true) => assert_eq!(got_txt, &num_tok, "{ctx_head}: high-precision Dose text"),

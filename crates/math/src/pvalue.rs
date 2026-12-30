@@ -207,7 +207,7 @@ impl PValueFormat {
                     String::from("> .999")
                 } else {
                     let s = format!("{p:.3}");
-                    s.strip_prefix('0').map_or(s.clone(), str::to_owned)
+                    s.trim_prefix('0').to_owned()
                 }
             }
             Self::Nejm => {

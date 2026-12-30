@@ -341,7 +341,7 @@ fn is_valid_point_color_str(raw: &str) -> bool {
     ) {
         return true;
     }
-    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    let hex = trimmed.trim_prefix('#');
     hex.is_ascii() && (hex.len() == 6 || hex.len() == 8) && hex.bytes().all(|b| b.is_ascii_hexdigit())
 }
 

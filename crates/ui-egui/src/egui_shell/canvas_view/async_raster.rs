@@ -305,18 +305,6 @@ pub(super) fn prune_kept_slots(kept_by_slot: &mut Vec<((String, SheetId), Option
 }
 
 pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results: &RwLock<RasterWorkerResults>) {
-    struct WakeGuard {
-        ctx: Option<egui::Context>,
-        _job_guard: PendingJobGuard,
-    }
-    impl Drop for WakeGuard {
-        fn drop(&mut self) {
-            if let Some(ctx) = self.ctx.take() {
-                ctx.request_repaint();
-            }
-        }
-    }
-
     let mut pending: Vec<RasterJobRequest> = Vec::new();
     let mut kept_by_slot: Vec<((String, SheetId), Option<KeptViewportFrame>)> = Vec::new();
     let mut local_prune_gen: u64 = 0;
@@ -332,7 +320,8 @@ pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results:
         }
         coalesce_pending_raster_jobs(rx, &mut pending);
         let job = pending.remove(0);
-        let mut wake_guard = WakeGuard { ctx: Some(job.ctx_wake.clone()), _job_guard: job.job_guard };
+        let _job_guard = job.job_guard;
+        let wake_guard = std::mem::DropGuard::new(job.ctx_wake.clone(), |ctx| ctx.request_repaint());
         if let Ok(guard) = results.read_or_recover()
             && guard.prune_generation != local_prune_gen
         {
@@ -375,7 +364,7 @@ pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results:
         coalesce_pending_raster_jobs(rx, &mut pending);
         let superseded = pending.iter().any(|p| p.slot_key == job.slot_key);
         if superseded {
-            let _ = wake_guard.ctx.take();
+            let _ = std::mem::DropGuard::dismiss(wake_guard);
         }
         if let Ok(mut guard) = results.write_or_recover() {
             guard.last_render_ms = elapsed_ms;
@@ -383,9 +372,6 @@ pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results:
             if !superseded {
                 guard.store_completed(job.slot_key, job.req_key, rendered, elapsed_ms);
             }
-        }
-        if !superseded && let Some(ctx) = wake_guard.ctx.take() {
-            ctx.request_repaint();
         }
     }
 }

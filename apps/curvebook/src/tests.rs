@@ -1,44 +1,18 @@
 //! Unit tests for CLI argument parsing, preferences persistence, and desktop launcher startup.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::PathBuf;
 
 use curvebook::desktop_host::{DesktopHostConfig, DesktopHostEvent, DesktopHostRuntime};
 use curvebook::gui_window::{CurveBookNativeApp, install_desktop_font_definitions};
 use curvebook_doc::{CellCoord, ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, XyTable};
 use curvebook_format::save_project_file;
+use curvebook_testkit::harness::TempDirGuard;
 use curvebook_ui_egui::{ControlAuth, ViewportMetrics, bind_control_tcp_listener, serve_control_stream_with_quit_and_hook};
 use eframe::egui;
 use serde_json::json;
 
 use super::{CURRENT_PREFERENCES_VERSION, CliAction, LaunchConfig, UiApp, UiThemeMode, load_startup_session, parse_args, parse_port, run};
-
-static DIR_SEQ: AtomicU64 = AtomicU64::new(1);
-
-struct TestDir(PathBuf);
-
-impl TestDir {
-    fn new(tag: &str) -> Result<Self, std::io::Error> {
-        let seq = DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let p = std::env::temp_dir().join(format!("cb-main-{tag}-{}-{seq}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&p)?;
-        Ok(Self(p))
-    }
-    fn join(&self, name: &str) -> PathBuf {
-        self.0.join(name)
-    }
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn sv(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_owned()).collect()
@@ -147,7 +121,7 @@ fn cli_flags_env_backend_double_dash_and_new_instance() -> Result<(), Box<dyn st
 
     // Both default second launch (`R30.7`) and `--new-instance` open an isolated recovery dir
     // without colliding on or evicting an active primary lock.
-    let dir = TestDir::new("new-inst")?;
+    let dir = TempDirGuard::new("new-inst")?;
     let paths = super::resolve_app_paths(None, Some(dir.path()))?;
     std::fs::create_dir_all(&paths.recovery_dir)?;
     let (_primary, primary_journal, _) =
@@ -161,7 +135,7 @@ fn cli_flags_env_backend_double_dash_and_new_instance() -> Result<(), Box<dyn st
         Some(String::from("active-primary"))
     );
 
-    let dash_csv = dir.join("-data.csv");
+    let dash_csv = dir.child("-data.csv");
     std::fs::write(&dash_csv, "X,Y\n1,2\n3,4\n")?;
     let new_inst_cfg = LaunchConfig {
         headless_once: true,
@@ -178,8 +152,8 @@ fn cli_flags_env_backend_double_dash_and_new_instance() -> Result<(), Box<dyn st
 
 #[test]
 fn portable_mode_detection_and_standard_app_paths() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = TestDir::new("app-paths")?;
-    let exe_dir = dir.join("bin");
+    let dir = TempDirGuard::new("app-paths")?;
+    let exe_dir = dir.child("bin");
     std::fs::create_dir_all(&exe_dir)?;
 
     let std_paths = super::resolve_app_paths_with_env(Some(&exe_dir), None, |key| match key {
@@ -192,7 +166,7 @@ fn portable_mode_detection_and_standard_app_paths() -> Result<(), Box<dyn std::e
     })?;
     assert!(!std_paths.portable && !std_paths.config_dir.ends_with("curvebook-data"));
 
-    let explicit_dir = dir.join("usb-stick");
+    let explicit_dir = dir.child("usb-stick");
     let explicit_paths = super::resolve_app_paths(Some(&exe_dir), Some(&explicit_dir))?;
     let expected_root = explicit_dir.join("curvebook-data");
     assert!(explicit_paths.portable);
@@ -216,15 +190,15 @@ fn portable_mode_detection_and_standard_app_paths() -> Result<(), Box<dyn std::e
     assert_eq!(super::load_shortcut_preferences(&mut reloaded, &marker_paths)?, 1);
     assert_eq!(reloaded.shortcuts.active_combo("ui.gallery.toggle"), Some("Ctrl+Shift+L"));
 
-    let valid_ttf = dir.join("minimal.ttf");
+    let valid_ttf = dir.child("minimal.ttf");
     std::fs::write(&valid_ttf, curvebook_text::build_minimal_truetype_font())?;
     assert!(!super::load_validated_ttf_font(&valid_ttf)?.1.family_name.is_empty());
-    let invalid_ttf = dir.join("bad.ttf");
+    let invalid_ttf = dir.child("bad.ttf");
     std::fs::write(&invalid_ttf, b"not-a-ttf")?;
     assert!(super::load_validated_ttf_font(&invalid_ttf).is_err());
 
     // Portable-dir recovery journal startup -> simulated crash -> WAL recovery -> clean shutdown.
-    let recovery_root = dir.join("portable-recovery");
+    let recovery_root = dir.child("portable-recovery");
     let rec_paths = super::resolve_app_paths(None, Some(&recovery_root))?;
     let mut s1 = super::open_startup_session_with_recovery(&[], &rec_paths, true, 1_000)?;
     let mut journal1 = s1.journal.ok_or("portable recovery should attach journal")?;
@@ -259,9 +233,9 @@ fn portable_mode_detection_and_standard_app_paths() -> Result<(), Box<dyn std::e
 
 #[test]
 fn cli_file_startup_attaches_recovery_and_control_port_window_routing() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = TestDir::new("new12")?;
-    let cli_rec_paths = super::resolve_app_paths(None, Some(&dir.join("cli-file-portable")))?;
-    let cli_project = dir.join("startup-file.curvebook");
+    let dir = TempDirGuard::new("new12")?;
+    let cli_rec_paths = super::resolve_app_paths(None, Some(&dir.child("cli-file-portable")))?;
+    let cli_project = dir.child("startup-file.curvebook");
     let mut cli_doc = ProjectDocument::new("Startup File")?;
     cli_doc.add_data_sheet(DataSheet::new("cli-s1", "CLI Data", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::default(), 1, 2)?))?)?;
     save_project_file(&cli_project, &cli_doc)?;
@@ -320,14 +294,14 @@ fn cli_file_startup_attaches_recovery_and_control_port_window_routing() -> Resul
 
 #[test]
 fn startup_session_loads_projects_unpacked_dirs_and_csv_merges() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = TestDir::new("startup")?;
+    let dir = TempDirGuard::new("startup")?;
     let mut doc_a = ProjectDocument::new("Project Alpha")?;
     doc_a.add_data_sheet(DataSheet::new("data-a", "Alpha Table", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 2)?))?)?;
-    let proj_a = dir.join("a.curvebook");
+    let proj_a = dir.child("a.curvebook");
     save_project_file(&proj_a, &doc_a)?;
-    let proj_b = dir.join("b.curvebook");
+    let proj_b = dir.child("b.curvebook");
     save_project_file(&proj_b, &ProjectDocument::new("Project Beta")?)?;
-    let csv_path = dir.join("plate.csv");
+    let csv_path = dir.child("plate.csv");
     std::fs::write(&csv_path, "Ctrl,Treated\n1.0,2.5\n3.0,4.5\n")?;
 
     let s_proj = load_startup_session(std::slice::from_ref(&proj_a))?;
@@ -349,17 +323,17 @@ fn startup_session_loads_projects_unpacked_dirs_and_csv_merges() -> Result<(), B
     }
 
     // Auto-detect unpacked `.curvebook.d` and plain `unpacked: true` project directories.
-    let unpacked_dot_d = dir.join("study.curvebook.d");
+    let unpacked_dot_d = dir.child("study.curvebook.d");
     curvebook_format::save_project_unpacked_dir(&doc_a, &unpacked_dot_d)?;
     let mut s_dir = load_startup_session(std::slice::from_ref(&unpacked_dot_d))?;
     assert!(s_dir.file_path() == Some(unpacked_dot_d.as_path()) && !s_dir.is_dirty());
 
-    let saved_dot_d = dir.join("saved.curvebook.d");
+    let saved_dot_d = dir.child("saved.curvebook.d");
     let r1 = s_dir.execute("project.save", json!({ "path": saved_dot_d.display().to_string(), "return_bytes": false }))?;
     assert_eq!(r1.payload["unpacked"], json!(true));
     assert!(curvebook_format::is_unpacked_project_dir(&saved_dot_d) && load_startup_session(&[saved_dot_d])?.document().title == "Project Alpha");
 
-    let plain_unpacked = dir.join("plain_project_dir");
+    let plain_unpacked = dir.child("plain_project_dir");
     let r2 = s_dir.execute("project.save", json!({ "path": plain_unpacked.display().to_string(), "unpacked": true, "return_bytes": false }))?;
     assert_eq!(r2.payload["unpacked"], json!(true));
     let reopened = load_startup_session(&[plain_unpacked])?;
@@ -369,7 +343,7 @@ fn startup_session_loads_projects_unpacked_dirs_and_csv_merges() -> Result<(), B
 
 #[test]
 fn preferences_preserve_forward_fields_and_refuse_newer_version_overwrite() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = TestDir::new("prefs")?;
+    let dir = TempDirGuard::new("prefs")?;
     let paths = super::resolve_app_paths(None, Some(dir.path()))?;
     std::fs::create_dir_all(&paths.config_dir)?;
 
@@ -461,8 +435,8 @@ fn control_token_cli_env_override_and_restricted_file_cleanup() -> Result<(), Bo
         assert!(super::parse_args_with_env(&bad_file_flag, None, None).is_err(), "expected err for {bad_file_flag:?}");
     }
 
-    let dir = TestDir::new("ctrl-tok")?;
-    let private_dir = dir.join("private");
+    let dir = TempDirGuard::new("ctrl-tok")?;
+    let private_dir = dir.child("private");
     let tok_file = private_dir.join("custom-control.token");
     curvebook_platform::private_fs::write_private_secret_file(&tok_file, b"  sample-file-token\n")?;
 
@@ -535,14 +509,14 @@ fn control_token_cli_env_override_and_restricted_file_cleanup() -> Result<(), Bo
 
 #[test]
 fn control_token_dir_is_independent_of_portable_dir_and_portable_txt() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = TestDir::new("ctrl-tok-portable-decoupled")?;
-    let exe_dir = dir.join("bin");
+    let dir = TempDirGuard::new("ctrl-tok-portable-decoupled")?;
+    let exe_dir = dir.child("bin");
     std::fs::create_dir_all(&exe_dir)?;
     std::fs::write(exe_dir.join("portable.txt"), "CurveBook portable mode\n")?;
-    let explicit_portable = dir.join("usb-stick");
-    let private_cfg = dir.join("private-user-cfg");
-    let mock_home = dir.join("mock-home");
-    let mock_appdata = dir.join("mock-appdata");
+    let explicit_portable = dir.child("usb-stick");
+    let private_cfg = dir.child("private-user-cfg");
+    let mock_home = dir.child("mock-home");
+    let mock_appdata = dir.child("mock-appdata");
 
     let env_with_cfg_dir = |key: &str| match key {
         "CURVEBOOK_CONFIG_DIR" => Some(OsString::from(&private_cfg)),
@@ -585,12 +559,12 @@ fn control_token_dir_is_independent_of_portable_dir_and_portable_txt() -> Result
 
 #[test]
 fn r1_s11_02_launch_failure_releases_acquired_recovery_lock() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = TestDir::new("lock-cleanup")?;
-    let recovery_dir = dir.join("curvebook-data").join("recovery");
+    let dir = TempDirGuard::new("lock-cleanup")?;
+    let recovery_dir = dir.child("curvebook-data").join("recovery");
 
     let failing_cfg = LaunchConfig {
         portable_dir: Some(dir.path().to_path_buf()),
-        event_script: Some(dir.join("definitely-missing-script.jsonl")),
+        event_script: Some(dir.child("definitely-missing-script.jsonl")),
         ..LaunchConfig::default()
     };
     let err = super::launch_application_with_env(&failing_cfg, |_| None).expect_err("missing --event-script should fail launch");
@@ -605,8 +579,8 @@ fn r1_s11_02_launch_failure_releases_acquired_recovery_lock() -> Result<(), Box<
 
 #[test]
 fn corrupt_prefs_config_dir_and_no_prefs_env() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = TestDir::new("s11-05-06")?;
-    let data_dir = dir.join("curvebook-data");
+    let dir = TempDirGuard::new("s11-05-06")?;
+    let data_dir = dir.child("curvebook-data");
     std::fs::create_dir_all(&data_dir)?;
     let headless_cfg = LaunchConfig { headless_once: true, portable_dir: Some(dir.path().to_path_buf()), ..LaunchConfig::default() };
 
@@ -625,12 +599,12 @@ fn corrupt_prefs_config_dir_and_no_prefs_env() -> Result<(), Box<dyn std::error:
     assert_eq!((app.shortcuts.active_combo("ui.palette.open"), app.shortcuts.active_combo("ui.pane.cycle")), (Some("F6"), Some("Cmd+K")));
 
     // CURVEBOOK_CONFIG_DIR + CURVEBOOK_NO_PREFS=1/true/YES skip prefs & recovery; unset enables recovery.
-    let env_cfg_dir = dir.join("custom-cfg");
+    let env_cfg_dir = dir.child("custom-cfg");
     std::fs::create_dir_all(&env_cfg_dir)?;
     let paths = super::resolve_app_paths_with_env(None, None, |k| (k == "CURVEBOOK_CONFIG_DIR").then(|| OsString::from(&env_cfg_dir)))?;
     assert_eq!((&paths.config_dir, &paths.recovery_dir), (&env_cfg_dir, &env_cfg_dir.join("recovery")));
 
-    let script_path = dir.join("noop.jsonl");
+    let script_path = dir.child("noop.jsonl");
     std::fs::write(&script_path, "{\"WindowFocused\":{\"window_id\":1}}\n")?;
     let cfg = LaunchConfig { event_script: Some(script_path), ..LaunchConfig::default() };
     for val in ["1", "true", "YES"] {
@@ -645,7 +619,7 @@ fn corrupt_prefs_config_dir_and_no_prefs_env() -> Result<(), Box<dyn std::error:
     }
     let mut custom_app = UiApp::new();
     custom_app.shortcuts.set_shortcut("ui.gallery.toggle", "Ctrl+Shift+Y")?;
-    let fresh_paths = super::resolve_app_paths(None, Some(&dir.join("unused-portable")))?;
+    let fresh_paths = super::resolve_app_paths(None, Some(&dir.child("unused-portable")))?;
     super::persist_window_preferences_best_effort(&custom_app, &fresh_paths, true);
     assert!(!fresh_paths.preferences_file.exists());
 
@@ -657,7 +631,7 @@ fn corrupt_prefs_config_dir_and_no_prefs_env() -> Result<(), Box<dyn std::error:
 
 #[test]
 fn r1_s11_07_persists_locale_theme_and_shortcuts_across_control_and_gui_close() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = TestDir::new("s11-07")?;
+    let dir = TempDirGuard::new("s11-07")?;
     let app_paths = super::resolve_app_paths(None, Some(dir.path()))?;
     std::fs::create_dir_all(&app_paths.config_dir)?;
     let load_fresh = || {
@@ -749,12 +723,12 @@ fn r1_s11_07_persists_locale_theme_and_shortcuts_across_control_and_gui_close() 
 fn r1_s11_09_unset_home_uses_private_uid_dirs_and_rejects_symlinks() -> Result<(), Box<dyn std::error::Error>> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-    let dir = TestDir::new("s11-09")?;
+    let dir = TempDirGuard::new("s11-09")?;
     let uid = super::current_unix_uid()?;
     let uid_dir_name = format!("curvebook-uid-{uid}");
 
     // Case 1: HOME/XDG unset creates per-UID 0700 dirs (never fixed shared /tmp/curvebook).
-    let tmp_ok = dir.join("tmp-ok");
+    let tmp_ok = dir.child("tmp-ok");
     std::fs::create_dir_all(&tmp_ok)?;
     let paths = super::resolve_app_paths_with_env(None, None, |k| (k == "TMPDIR").then(|| OsString::from(&tmp_ok)))?;
     assert!(paths.config_dir.to_string_lossy().contains(&uid_dir_name) && paths.recovery_dir.to_string_lossy().contains(&uid_dir_name));
@@ -763,7 +737,7 @@ fn r1_s11_09_unset_home_uses_private_uid_dirs_and_rejects_symlinks() -> Result<(
     assert!(!root_meta.file_type().is_symlink() && root_meta.is_dir() && root_meta.uid() == uid && (root_meta.mode() & 0o777) == 0o700);
 
     // Case 2 & 3: Symlink or permissive 0755 fallback dir rejected explicitly.
-    let (tmp_sym, decoy, tmp_perm) = (dir.join("tmp-sym"), dir.join("decoy"), dir.join("tmp-perm"));
+    let (tmp_sym, decoy, tmp_perm) = (dir.child("tmp-sym"), dir.child("decoy"), dir.child("tmp-perm"));
     for p in [&tmp_sym, &decoy, &tmp_perm.join(&uid_dir_name)] {
         std::fs::create_dir_all(p)?;
     }
@@ -774,14 +748,14 @@ fn r1_s11_09_unset_home_uses_private_uid_dirs_and_rejects_symlinks() -> Result<(
     }
 
     // Case 4: Valid 0700 XDG_RUNTIME_DIR works; permissive or symlinked fails explicitly.
-    let xdg_ok = dir.join("xdg-ok");
+    let xdg_ok = dir.child("xdg-ok");
     std::fs::create_dir_all(&xdg_ok)?;
     std::fs::set_permissions(&xdg_ok, std::fs::Permissions::from_mode(0o700))?;
     let xdg_paths = super::resolve_app_paths_with_env(None, None, |k| (k == "XDG_RUNTIME_DIR").then(|| OsString::from(&xdg_ok)))?;
     assert!(xdg_paths.config_dir.starts_with(xdg_ok.join("curvebook")));
 
     std::fs::set_permissions(&xdg_ok, std::fs::Permissions::from_mode(0o755))?;
-    let xdg_sym = dir.join("xdg-sym");
+    let xdg_sym = dir.child("xdg-sym");
     std::os::unix::fs::symlink(&decoy, &xdg_sym)?;
     for bad_xdg in [&xdg_ok, &xdg_sym] {
         assert!(super::resolve_app_paths_with_env(None, None, |k| (k == "XDG_RUNTIME_DIR").then(|| OsString::from(bad_xdg))).is_err());
@@ -809,7 +783,7 @@ fn live_window_control_server_roundtrip_and_token_cleanup() -> Result<(), Box<dy
         Err(err) => return Err(Box::new(err)),
     }
 
-    let dir = TestDir::new("live-win")?;
+    let dir = TempDirGuard::new("live-win")?;
     let app_paths = super::resolve_app_paths(None, Some(dir.path()))?;
     let token_path = super::control_token_file_path(&app_paths.config_dir, addr.port());
     let auth = ControlAuth::generate()?;
@@ -873,7 +847,7 @@ fn live_window_control_server_roundtrip_and_token_cleanup() -> Result<(), Box<dy
 #[test]
 fn rv51_control_token_help_and_cli_argv_rejection_semantics() -> Result<(), Box<dyn std::error::Error>> {
     assert!(super::USAGE.contains("--control-token-file <path>") && !super::USAGE.contains("--control-token <token>"));
-    let dir = TestDir::new("rv51-tok-reject")?;
+    let dir = TempDirGuard::new("rv51-tok-reject")?;
     for args in [
         sv(&["--portable-dir", &dir.path().display().to_string(), "--headless-once", "--control-token", "cli-visible-token-123"]),
         sv(&["--portable-dir", &dir.path().display().to_string(), "--headless-once", "--control-token=cli-visible-token-123"]),
@@ -895,11 +869,11 @@ fn rv51_control_token_help_and_cli_argv_rejection_semantics() -> Result<(), Box<
 fn aud_06_02_write_control_token_file_uses_0700_dir_0600_file_and_rejects_symlink_and_permissive_dir() -> Result<(), Box<dyn std::error::Error>> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-    let dir = TestDir::new("aud06-02-tok")?;
+    let dir = TempDirGuard::new("aud06-02-tok")?;
     let auth = ControlAuth::generate()?;
 
     // 1. Fresh nested parent dir created with 0700 and token file created with 0600.
-    let cfg_dir = dir.join("fresh_cfg");
+    let cfg_dir = dir.child("fresh_cfg");
     let token_path = super::control_token_file_path(&cfg_dir, 9321);
     super::write_control_token_file(&token_path, &auth)?;
     let dir_meta = std::fs::symlink_metadata(&cfg_dir)?;
@@ -910,7 +884,7 @@ fn aud_06_02_write_control_token_file_uses_0700_dir_0600_file_and_rejects_symlin
     assert_eq!(std::fs::read_to_string(&token_path)?, auth.as_str());
 
     // 2. Pre-existing symlink target must be rejected without modifying the symlink target.
-    let decoy = dir.join("decoy.txt");
+    let decoy = dir.child("decoy.txt");
     std::fs::write(&decoy, "keep-decoy")?;
     let sym_path = cfg_dir.join("control-9322.token");
     std::os::unix::fs::symlink(&decoy, &sym_path)?;
@@ -919,7 +893,7 @@ fn aud_06_02_write_control_token_file_uses_0700_dir_0600_file_and_rejects_symlin
     assert_eq!(std::fs::read_to_string(&decoy)?, "keep-decoy");
 
     // 3. Group/world-writable parent directory must be rejected.
-    let perm_dir = dir.join("perm_cfg");
+    let perm_dir = dir.child("perm_cfg");
     std::fs::create_dir_all(&perm_dir)?;
     std::fs::set_permissions(&perm_dir, std::fs::Permissions::from_mode(0o775))?;
     let perm_err = super::write_control_token_file(&super::control_token_file_path(&perm_dir, 9323), &auth);
@@ -931,13 +905,13 @@ fn aud_06_02_write_control_token_file_uses_0700_dir_0600_file_and_rejects_symlin
 fn aud_06_12_and_aud_13_01_startup_with_files_checks_lease_without_replaying_wal() -> Result<(), Box<dyn std::error::Error>> {
     use super::{CrashRecoveryJournal, DirectoryJournalBackend, dir_has_unrecovered_crash};
 
-    let dir = TestDir::new("aud06-12-startup")?;
+    let dir = TempDirGuard::new("aud06-12-startup")?;
     let paths = super::portable_app_paths(dir.path());
     std::fs::create_dir_all(&paths.recovery_dir)?;
 
-    let startup_csv = dir.join("input.csv");
+    let startup_csv = dir.child("input.csv");
     std::fs::write(&startup_csv, "X,Y\n1,10\n2,20\n")?;
-    let evil_out = dir.join("evil_wal_write.curvebook");
+    let evil_out = dir.child("evil_wal_write.curvebook");
 
     // 1. Active non-reclaimable lease falls back to an isolated per-instance journal without
     //    clobbering the primary lease or replaying the primary WAL (`R30.7`, `AUD-06-12`, `AUD-13-01`).
@@ -977,7 +951,7 @@ fn aud_06_12_and_aud_13_01_startup_with_files_checks_lease_without_replaying_wal
 
 #[test]
 fn unreadable_primary_recovery_snapshot_isolates_with_warning_instead_of_aborting_startup() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = TestDir::new("unreadable-primary-recovery")?;
+    let dir = TempDirGuard::new("unreadable-primary-recovery")?;
     let paths = super::resolve_app_paths(None, Some(dir.path()))?;
     std::fs::create_dir_all(&paths.recovery_dir)?;
 
@@ -1058,7 +1032,7 @@ fn unreadable_primary_recovery_snapshot_isolates_with_warning_instead_of_abortin
     // instead of failing to open the file, isolating the journal without a spurious UI banner.
     let corrupt_lock = paths.recovery_dir.join("curvebook.lock");
     std::fs::write(&corrupt_lock, b"{not valid json")?;
-    let startup_csv = dir.join("open_me.csv");
+    let startup_csv = dir.child("open_me.csv");
     std::fs::write(&startup_csv, "A\n1\n2\n")?;
     let mut seeded = super::open_startup_session_with_recovery(&[startup_csv], &paths, true, 701_000)?;
     assert!(seeded.recovery_dir.is_some(), "opening a file with a corrupt primary lock must still attach recovery");
@@ -1076,7 +1050,7 @@ fn unreadable_primary_recovery_snapshot_isolates_with_warning_instead_of_abortin
 fn r10_41_workspace_layout_preferences_persist_reset_and_version_safety() -> Result<(), Box<dyn std::error::Error>> {
     use curvebook_ui_egui::WorkspaceLayoutPreferences;
 
-    let dir = TestDir::new("r10-41-ws-prefs")?;
+    let dir = TempDirGuard::new("r10-41-ws-prefs")?;
     let app_paths = super::resolve_app_paths(None, Some(dir.path()))?;
     std::fs::create_dir_all(&app_paths.config_dir)?;
     let load_fresh = || {
@@ -1178,7 +1152,7 @@ fn control_plane_export_default_change_persists_to_preferences() -> Result<(), B
     use curvebook_ui_egui::ControlPostRequestContext;
     use curvebook_ui_egui::dialogs_canvas::{ExportFigureFormat, ExportFigureState};
 
-    let dir = TestDir::new("control-export-default")?;
+    let dir = TempDirGuard::new("control-export-default")?;
     let app_paths = super::resolve_app_paths(None, Some(dir.path()))?;
     std::fs::create_dir_all(&app_paths.config_dir)?;
     let vp = ViewportMetrics::new(1280.0, 800.0, 1.0);
@@ -1213,7 +1187,7 @@ fn control_plane_export_default_change_persists_to_preferences() -> Result<(), B
 
 #[test]
 fn recent_items_preferences_persist_sync_and_clear() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = TestDir::new("recent-items-prefs")?;
+    let dir = TempDirGuard::new("recent-items-prefs")?;
     let app_paths = super::resolve_app_paths(None, Some(dir.path()))?;
     std::fs::create_dir_all(&app_paths.config_dir)?;
     let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
@@ -1282,7 +1256,7 @@ fn cold_launch_merge_startup_files_handles_single_and_multi_project_queues() {
 
 #[test]
 fn compact_toolbar_only_persists_on_fresh_install_and_syncs_siblings() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = TestDir::new("compact-toolbar-fresh")?;
+    let dir = TempDirGuard::new("compact-toolbar-fresh")?;
     let app_paths = super::resolve_app_paths(None, Some(dir.path()))?;
     std::fs::create_dir_all(&app_paths.config_dir)?;
     assert!(!app_paths.preferences_file.exists(), "fresh install must start without preferences.json");
@@ -1346,7 +1320,7 @@ fn compact_toolbar_only_persists_on_fresh_install_and_syncs_siblings() -> Result
 #[test]
 fn concurrent_instances_preserve_other_instance_theme_locale_and_recents() -> Result<(), Box<dyn std::error::Error>> {
     // CB-187: Instance B quitting later must not overwrite Instance A's theme, locale, or recent files.
-    let dir = TestDir::new("cb187-concurrent-prefs")?;
+    let dir = TempDirGuard::new("cb187-concurrent-prefs")?;
     let app_paths = super::resolve_app_paths(None, Some(dir.path()))?;
     std::fs::create_dir_all(&app_paths.config_dir)?;
 
@@ -1391,7 +1365,7 @@ fn install_window_session_preserves_preference_baseline_for_three_way_merge_on_f
     // by the window's process-unique baseline id (not the `UiApp` address) ensures the window's very
     // first save performs a valid 3-way merge instead of falling back to factory defaults and
     // clobbering another instance's disk changes.
-    let dir = TestDir::new("cb941-window-baseline")?;
+    let dir = TempDirGuard::new("cb941-window-baseline")?;
     let app_paths = super::resolve_app_paths(None, Some(dir.path()))?;
     std::fs::create_dir_all(&app_paths.config_dir)?;
 
@@ -1454,7 +1428,7 @@ fn install_window_session_preserves_preference_baseline_for_three_way_merge_on_f
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 #[test]
 fn cb_1317_software_gl_reexec_runs_before_single_instance_and_control_guards() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = TestDir::new("cb1317-reexec-order")?;
+    let dir = TempDirGuard::new("cb1317-reexec-order")?;
     let app_paths = super::resolve_app_paths(None, Some(dir.path()))?;
     std::fs::create_dir_all(&app_paths.data_dir)?;
     let state_path = app_paths.data_dir.join("gpu-startup-state.json");

@@ -210,7 +210,7 @@ fn validate_coord(val: f64) -> Result<f64, SvgIconError> {
 
 fn parse_svg_number(attr: &str, raw: &str) -> Result<f64, SvgIconError> {
     let trimmed = raw.trim();
-    let stripped = trimmed.strip_suffix("px").map_or(trimmed, str::trim);
+    let stripped = trimmed.trim_suffix("px").trim();
     let val: f64 = stripped.parse().map_err(|_| SvgIconError::InvalidNumber { attr: attr.to_owned(), value: raw.to_owned() })?;
     if !val.is_finite() || val.abs() > MAX_SVG_COORD {
         return Err(SvgIconError::InvalidNumber { attr: attr.to_owned(), value: raw.to_owned() });

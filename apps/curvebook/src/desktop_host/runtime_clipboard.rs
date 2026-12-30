@@ -532,7 +532,7 @@ impl DesktopHostRuntime {
             });
         };
 
-        let clean_paste = paste_text.strip_prefix('\u{FEFF}').unwrap_or(&paste_text).replace('\0', "");
+        let clean_paste = paste_text.trim_prefix('\u{FEFF}').replace('\0', "");
         let x_anchor = win
             .app
             .grid

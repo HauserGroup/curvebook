@@ -46,7 +46,7 @@ pub fn encoding_display_label(encoding: &str) -> &'static str {
 /// Normalize line endings, leading BOM, and encoding-specific artifacts (`UTF-8` / `UTF-16*` / `Latin-1`).
 #[must_use]
 pub fn normalize_text_for_encoding(raw: &str, encoding: &str) -> String {
-    let stripped = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
+    let stripped = raw.trim_prefix('\u{FEFF}');
     let mut text = if stripped.contains('\r') { stripped.replace("\r\n", "\n").replace('\r', "\n") } else { stripped.to_owned() };
     if let Some(after_bom) = text.strip_prefix('\u{FEFF}') {
         text = after_bom.to_owned();
@@ -255,7 +255,7 @@ pub fn slice_delimited_preview_prefix(
     max_non_empty_records: usize,
     max_bytes: usize,
 ) -> Result<&str, String> {
-    let src = src.strip_prefix('\u{FEFF}').unwrap_or(src);
+    let src = src.trim_prefix('\u{FEFF}');
     if src.is_empty() || max_non_empty_records == 0 {
         return Ok("");
     }

@@ -41,7 +41,7 @@ impl Rgba8 {
     /// hex digit: `u8::from_str_radix` alone would accept a leading `+` in a byte pair (`CB-1104`).
     #[must_use]
     pub fn from_hex(hex: &str) -> Option<Self> {
-        let raw = hex.trim().strip_prefix('#').unwrap_or(hex.trim());
+        let raw = hex.trim().trim_prefix('#');
         if !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
         }

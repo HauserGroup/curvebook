@@ -418,40 +418,6 @@ fn record_tr_or_miss_if_active(key: &str) {
     });
 }
 
-#[cfg(any(test, feature = "test-support"))]
-struct TrOrMissGuard {
-    previous: Option<Vec<String>>,
-    restored: bool,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl TrOrMissGuard {
-    fn finish(mut self) -> Vec<String> {
-        self.restored = true;
-        let prev = self.previous.take();
-        TR_OR_MISSES
-            .try_with(|slot| slot.try_borrow_mut().ok().and_then(|mut guard| std::mem::replace(&mut *guard, prev)))
-            .ok()
-            .flatten()
-            .unwrap_or_default()
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl Drop for TrOrMissGuard {
-    fn drop(&mut self) {
-        if self.restored {
-            return;
-        }
-        let prev = self.previous.take();
-        let _ = TR_OR_MISSES.try_with(|slot| {
-            if let Ok(mut guard) = slot.try_borrow_mut() {
-                *guard = prev;
-            }
-        });
-    }
-}
-
 /// Record every non-empty key that misses the localization catalog inside [`tr_or`] while `f` runs.
 ///
 /// Active only in test and `test-support` builds (`R10.55`). An RAII guard restores any outer
@@ -459,9 +425,21 @@ impl Drop for TrOrMissGuard {
 #[cfg(any(test, feature = "test-support"))]
 pub fn record_tr_or_misses<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
     let previous = TR_OR_MISSES.try_with(|slot| slot.try_borrow_mut().ok().and_then(|mut guard| guard.replace(Vec::new()))).ok().flatten();
-    let guard = TrOrMissGuard { previous, restored: false };
+    let guard = std::mem::DropGuard::new(previous, |prev| {
+        let _ = TR_OR_MISSES.try_with(|slot| {
+            if let Ok(mut guard) = slot.try_borrow_mut() {
+                *guard = prev;
+            }
+        });
+    });
     let result = f();
-    (result, guard.finish())
+    let prev = std::mem::DropGuard::dismiss(guard);
+    let recorded = TR_OR_MISSES
+        .try_with(|slot| slot.try_borrow_mut().ok().and_then(|mut guard| std::mem::replace(&mut *guard, prev)))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    (result, recorded)
 }
 
 /// Look up a localized string, returning `key` unchanged if it is not registered in the catalog.

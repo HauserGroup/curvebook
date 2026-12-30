@@ -155,7 +155,7 @@ impl VariableColumn {
 
     /// Configure this column as an in-table Calculated Variable (`=formula`), stripping any leading `=`.
     pub fn set_calculated_formula(&mut self, raw_formula: &str) {
-        let normalized = raw_formula.trim().strip_prefix('=').unwrap_or(raw_formula.trim()).trim().to_owned();
+        let normalized = raw_formula.trim().trim_prefix('=').trim().to_owned();
         self.role = VariableRole::Calculated;
         self.role_inferred = false;
         self.source = VariableSource::Calculated { formula: normalized };

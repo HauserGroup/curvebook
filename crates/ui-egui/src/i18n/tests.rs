@@ -270,7 +270,7 @@ fn tr_string_literal_calls_all_exist_in_catalog() -> Result<(), Box<dyn std::err
     let mut extracted = Vec::new();
     for path in &files {
         let text = std::fs::read_to_string(path)?;
-        let rel = path.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap_or(path);
+        let rel = path.trim_prefix(env!("CARGO_MANIFEST_DIR"));
         extract_tr_literal_keys(&rel.display().to_string(), &text, &mut extracted);
     }
     assert!(!extracted.is_empty(), "expected at least one string-literal tr() call in crates/ui-egui/src");

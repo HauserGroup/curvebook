@@ -53,7 +53,7 @@ fn read_analysis_json<'a>(
         return Some(std::borrow::Cow::Borrowed(val));
     }
     let bytes = zip_index.read_entry(&path).ok()??;
-    let clean = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+    let clean = bytes.trim_prefix(&[0xEF, 0xBB, 0xBF]);
     serde_json::from_slice::<Value>(clean).ok().map(std::borrow::Cow::Owned)
 }
 

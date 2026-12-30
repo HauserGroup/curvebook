@@ -386,7 +386,7 @@ pub fn scan_delimited_borrowed<E, F>(input: &str, opts: DelimitedScanOptions, mu
 where
     F: FnMut(BorrowedDelimitedField<'_>) -> Result<(), E>,
 {
-    let text = input.strip_prefix('\u{FEFF}').unwrap_or(input);
+    let text = input.trim_prefix('\u{FEFF}');
     if text.is_empty() {
         return Ok(());
     }

@@ -1132,7 +1132,7 @@ fn is_lossless_info_number_text(trimmed: &str, num: f64) -> bool {
     if !num.is_finite() || trimmed.starts_with('+') {
         return false;
     }
-    let body = trimmed.strip_prefix('-').unwrap_or(trimmed);
+    let body = trimmed.trim_prefix('-');
     let mantissa = body.split(['e', 'E']).next().unwrap_or(body);
     let int_part = mantissa.split('.').next().unwrap_or(mantissa);
     // Preserve leading-zero identifiers such as `"00451"` or `"-007"` as text (`CB-1768`).

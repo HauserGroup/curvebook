@@ -587,7 +587,7 @@ fn strip_blockquote_prefix(mut rest: &str) -> (usize, &str) {
         (rest.bytes().take_while(|&b| b == b' ').count() <= 3).then(|| rest.trim_start_matches(' ').strip_prefix('>')).flatten()
     {
         depth += 1;
-        rest = after_gt.strip_prefix(' ').unwrap_or(after_gt);
+        rest = after_gt.trim_prefix(' ');
     }
     (depth, rest)
 }

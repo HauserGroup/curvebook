@@ -371,14 +371,10 @@ mod unix_tests {
         // Non-NotFound inspection error (PermissionDenied inside 0o000 parent) must fail even when must_exist == false.
         let locked_parent = root.join("locked-parent");
         std::fs::create_dir(&locked_parent).unwrap();
-        struct RestoreModeGuard<'a>(&'a std::path::Path);
-        impl Drop for RestoreModeGuard<'_> {
-            fn drop(&mut self) {
-                let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700));
-            }
-        }
         std::fs::set_permissions(&locked_parent, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let _restore_locked = RestoreModeGuard(&locked_parent);
+        let _restore_locked = std::mem::DropGuard::new(&locked_parent, |path| {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+        });
         if std::fs::read_dir(&locked_parent).is_err() {
             let unsearchable_child = locked_parent.join("child");
             let locked_res = verify_unix_dir_checked(&unsearchable_child, uid, "secret dir", false, 0o077);
@@ -441,14 +437,10 @@ mod unix_tests {
         // Non-NotFound metadata error (PermissionDenied inside 0o000 parent) must return Io error, not Ok(None).
         let locked = root.join("locked");
         std::fs::create_dir(&locked).unwrap();
-        struct RestoreModeGuard<'a>(&'a std::path::Path);
-        impl Drop for RestoreModeGuard<'_> {
-            fn drop(&mut self) {
-                let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700));
-            }
-        }
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let _restore_locked = RestoreModeGuard(&locked);
+        let _restore_locked = std::mem::DropGuard::new(&locked, |path| {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+        });
         if std::fs::read_dir(&locked).is_err() {
             let locked_res = read_private_secret_file_unix(&locked.join("control.token"), 128);
             assert!(matches!(locked_res, Err(PlatformError::Io { .. })));

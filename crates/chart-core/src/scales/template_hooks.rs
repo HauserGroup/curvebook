@@ -18,16 +18,12 @@ thread_local! {
 /// Hosts wrap scene compilation and export in this scope. With `None` the enclosing scope (if any)
 /// stays in effect; outside every scope the two tokens remain literal, because the project has no file.
 pub fn with_file_hook_path<R>(path: Option<&Path>, f: impl FnOnce() -> R) -> R {
-    struct Guard(Option<PathBuf>);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            ACTIVE_FILE_HOOK_PATH.set(self.0.take());
-        }
-    }
     let Some(path) = path else {
         return f();
     };
-    let _guard = Guard(ACTIVE_FILE_HOOK_PATH.replace(Some(path.to_path_buf())));
+    let _guard = core::mem::DropGuard::new(ACTIVE_FILE_HOOK_PATH.replace(Some(path.to_path_buf())), |prev| {
+        ACTIVE_FILE_HOOK_PATH.set(prev);
+    });
     f()
 }
 

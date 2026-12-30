@@ -358,7 +358,7 @@ pub(super) fn apply_parsed_series_patch(
     if let Some(ref gdo_val) = patch.gdo {
         series.gdo = deserialize_strict(gdo_val, "/gdo").map_err(|err| {
             let msg = err.to_string();
-            let detail = msg.strip_prefix("invalid command parameters: ").unwrap_or(&msg);
+            let detail = msg.trim_prefix("invalid command parameters: ");
             EngineError::with_code(ErrorCode::BadInput, format!("invalid `gdo`: {detail}"))
         })?;
     }

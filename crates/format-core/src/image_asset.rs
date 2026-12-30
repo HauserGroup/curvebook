@@ -36,7 +36,7 @@ fn bounded_reader(bytes: &[u8], kind: ImageMimeKind) -> ImageReader<Cursor<&[u8]
 }
 
 fn has_svg_or_xml_signature(bytes: &[u8]) -> bool {
-    let mut tail = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let mut tail = bytes.trim_prefix(&[0xEF, 0xBB, 0xBF]);
     while let Some((&b, rest)) = tail.split_first() {
         if b.is_ascii_whitespace() {
             tail = rest;

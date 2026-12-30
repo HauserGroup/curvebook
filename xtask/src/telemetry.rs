@@ -329,7 +329,7 @@ fn for_each_use_item(prod_code: &str, mut f: impl FnMut(usize, &str, bool)) {
         let mut items = Vec::new();
         crate::layers::expand_use_tree_items("", &stmt, &mut items);
         for item in items {
-            f(line, item.path.strip_prefix("::").unwrap_or(&item.path), item.alias.is_some());
+            f(line, item.path.trim_prefix("::"), item.alias.is_some());
         }
     }
 }

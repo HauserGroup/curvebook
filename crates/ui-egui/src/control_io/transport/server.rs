@@ -61,14 +61,6 @@ pub(super) struct HeadlessClientReply {
     quit: bool,
 }
 
-struct ListenerBlockingGuard<'a>(&'a TcpListener);
-
-impl Drop for ListenerBlockingGuard<'_> {
-    fn drop(&mut self) {
-        let _ = self.0.set_nonblocking(false);
-    }
-}
-
 pub(in crate::control_io) fn serve_control_listener_with_handler<F>(
     app: &mut UiApp,
     listener: &TcpListener,
@@ -82,7 +74,9 @@ where
     use std::time::Duration;
 
     listener.set_nonblocking(true)?;
-    let _restore_blocking = ListenerBlockingGuard(listener);
+    let _restore_blocking = std::mem::DropGuard::new(listener, |l| {
+        let _ = l.set_nonblocking(false);
+    });
     let shutdown = Arc::new(AtomicBool::new(false));
     let pool = ControlClientPool::new();
     let (req_tx, req_rx) = mpsc::sync_channel::<HeadlessClientRequest>(CONTROL_REQUEST_QUEUE_CAPACITY);

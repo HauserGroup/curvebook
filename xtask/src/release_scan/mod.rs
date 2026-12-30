@@ -251,7 +251,7 @@ fn parse_args(args: &[String]) -> Result<ScanOptions, String> {
 }
 
 pub(crate) fn normalize_release_version(raw: &str) -> Result<String, String> {
-    let ver = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+    let ver = raw.trim().trim_prefix('v');
     semver::Version::parse(ver).map_err(|err| format!("invalid release version `{raw}` for `--expect-beta-set`: {err}"))?;
     Ok(ver.to_owned())
 }

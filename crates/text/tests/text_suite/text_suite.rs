@@ -340,7 +340,7 @@ fn format_axis_ticks_with_step_shares_decimals_and_keeps_true_minus_and_leading_
         let s_single = format_axis_tick(v, AxisScale::Linear, &pub_policy);
         let s_fixed = format_axis_tick_fixed(v, AxisScale::Linear, 2, &pub_policy);
         for s in [s_single, s_fixed] {
-            let body = s.strip_prefix('\u{2212}').unwrap_or(&s);
+            let body = s.trim_prefix('\u{2212}');
             assert!(body.starts_with("0."), "expected leading '0.' for {v}, got {s:?}");
         }
     }

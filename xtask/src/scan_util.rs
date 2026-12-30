@@ -24,7 +24,7 @@ pub(crate) fn words_has(list: &str, needle: &str) -> bool {
 
 pub fn norm_rel(path: &str) -> String {
     let n = path.replace('\\', "/");
-    n.strip_prefix("./").unwrap_or(&n).to_owned()
+    n.trim_prefix("./").to_owned()
 }
 
 /// Skip hidden dirs, the workspace-root `target`/`dist`/`corpus` output dirs and nested Cargo target
@@ -276,8 +276,7 @@ pub(crate) fn is_md_table_row(trimmed: &str) -> bool {
 }
 
 pub(crate) fn split_md_table_cells(trimmed: &str) -> Vec<&str> {
-    let inner = trimmed.strip_prefix('|').unwrap_or(trimmed);
-    inner.strip_suffix('|').unwrap_or(inner).split('|').collect()
+    trimmed.trim_prefix('|').trim_suffix('|').split('|').collect()
 }
 
 pub(crate) fn is_md_table_separator(trimmed: &str) -> bool {
@@ -384,7 +383,7 @@ pub fn rel_slash(root: &Path, path: &Path) -> Result<String, String> {
     Ok(path.strip_prefix(root).map_err(|e| format!("strip prefix {}: {e}", path.display()))?.to_string_lossy().replace('\\', "/"))
 }
 pub(crate) fn rel_slash_lossy(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
+    path.trim_prefix(root).to_string_lossy().replace('\\', "/")
 }
 pub fn lower_ext(path: &str) -> String {
     Path::new(path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default()
@@ -718,7 +717,7 @@ pub(crate) fn find_html_tag_close(rest: &str) -> Option<usize> {
 
 #[must_use]
 pub(crate) fn extract_html_tag_name(trimmed_tag: &str) -> &str {
-    let body = trimmed_tag.strip_prefix('/').unwrap_or(trimmed_tag).trim_start();
+    let body = trimmed_tag.trim_prefix('/').trim_start();
     body.get(..body.bytes().position(|b| b.is_ascii_whitespace() || b == b'/').unwrap_or(body.len())).unwrap_or("")
 }
 

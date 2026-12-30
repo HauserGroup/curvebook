@@ -114,9 +114,7 @@ const CONFLICT_PROVENANCE_PREFIX: &str = "[Conflict] ";
 const STALE_PROVENANCE_PREFIX: &str = "[Stale] ";
 
 fn strip_link_status_prefix(summary: &str) -> &str {
-    let stripped = summary.strip_prefix(UNAVAILABLE_PROVENANCE_PREFIX).unwrap_or(summary);
-    let stripped = stripped.strip_prefix(CONFLICT_PROVENANCE_PREFIX).unwrap_or(stripped);
-    stripped.strip_prefix(STALE_PROVENANCE_PREFIX).unwrap_or(stripped)
+    summary.trim_prefix(UNAVAILABLE_PROVENANCE_PREFIX).trim_prefix(CONFLICT_PROVENANCE_PREFIX).trim_prefix(STALE_PROVENANCE_PREFIX)
 }
 
 fn with_link_status_prefix(summary: &str, prefix: &str) -> String {

@@ -333,7 +333,7 @@ fn verify_manifest_file(
                 ((*rel).to_owned(), loaded, (expected_bytes, sha_hex.to_ascii_lowercase()))
             }
             [sha_hex, rel] => {
-                let clean_rel = rel.strip_prefix('*').unwrap_or(rel);
+                let clean_rel = rel.trim_prefix('*');
                 let full_path = validate_manifest_rel_path(nist_root, clean_rel, &loc)?;
                 if enforce_pinned && !clean_rel.ends_with(".dat") {
                     return Err(format!("{clean_rel}: unexpected non-`.dat` manifest entry is not in `PINNED_NIST_STRD_CORPUS`"));

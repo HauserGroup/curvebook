@@ -28,7 +28,7 @@ pub fn trim_decimal_trailing_zeros(s: &str) -> &str {
         return s;
     }
     let trimmed = s.trim_end_matches('0');
-    trimmed.strip_suffix('.').unwrap_or(trimmed)
+    trimmed.trim_suffix('.')
 }
 
 /// Format a floating-point value as an exact integer when `v.fract() == 0.0 && |v| < 1e12`,

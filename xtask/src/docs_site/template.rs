@@ -274,7 +274,7 @@ fn strip_leading_lead_paragraph(body_html: &str) -> &str {
     if let Some(rest) = body_html.strip_prefix("<p class=\"lead\">")
         && let Some((_, tail)) = rest.split_once("</p>")
     {
-        return tail.strip_prefix('\n').unwrap_or(tail);
+        return tail.trim_prefix('\n');
     }
     body_html
 }

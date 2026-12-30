@@ -500,7 +500,7 @@ pub(crate) fn exec_graph_set_kind(ctx: &mut Ctx<'_>, params: GraphSetKindParams)
     let checked = GraphPresetOptions { grouped_arrangement: options.grouped_arrangement.filter(|_| !kept_arrangement), ..options };
     validate_graph_preset_options_with_current_arrangement(preset, kind, &checked, effective_arrangement_override)?;
     if !reset_series && let Some(ptr) = options.first_series_override_pointer() {
-        return Err(bad_input_ptr(ptr, format!("`{}` cannot be combined with `reset_series_style: false`", ptr.strip_prefix('/').unwrap_or(ptr)))
+        return Err(bad_input_ptr(ptr, format!("`{}` cannot be combined with `reset_series_style: false`", ptr.trim_prefix('/')))
             .with_remediation("Set `reset_series_style: true` (or omit it) to apply series-level preset overrides, or remove the series override."));
     }
 

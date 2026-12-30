@@ -252,7 +252,7 @@ impl FormulaBarState {
         if let Some(err) = &self.parse_error {
             return Err(err.clone());
         }
-        let normalized = self.input.trim().strip_prefix('=').unwrap_or(self.input.trim()).trim().to_owned();
+        let normalized = self.input.trim().trim_prefix('=').trim().to_owned();
         if normalized.is_empty() {
             return Err(String::from("calculated variable formula cannot be empty"));
         }
@@ -270,7 +270,7 @@ impl FormulaBarState {
 
     fn refresh_validation_and_completions(&mut self, doc: Option<&ProjectDocument>, sheet: Option<&DataSheet>) {
         let trimmed = self.input.trim();
-        let body = trimmed.strip_prefix('=').unwrap_or(trimmed).trim();
+        let body = trimmed.trim_prefix('=').trim();
         if body.is_empty() {
             self.parse_error = None;
             self.is_valid = false;

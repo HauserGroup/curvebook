@@ -387,7 +387,7 @@ fn write_info_sheet_entry(
         }
         if let ConstantValue::Text(ref raw) = c.value {
             let trimmed = raw.trim();
-            let body = trimmed.strip_prefix(['+', '-', '\u{2212}']).unwrap_or(trimmed);
+            let body = trimmed.trim_prefix(['+', '-', '\u{2212}']);
             let has_leading_zero = body.as_bytes().first() == Some(&b'0') && body.as_bytes().get(1).is_some_and(u8::is_ascii_digit);
             let would_coerce =
                 (!has_leading_zero && trimmed.parse::<f64>().is_ok_and(f64::is_finite)) || parse_strict_iso8601_date(trimmed).is_some();
