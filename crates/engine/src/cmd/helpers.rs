@@ -899,8 +899,9 @@ pub(super) fn deserialize_patch<T: DeserializeOwned>(val: &Value, context: &str)
         return Err(EngineError::with_code(ErrorCode::BadInput, format!("{context} must be a JSON object")));
     }
     crate::cmd::params::deserialize_strict(val, "").map_err(|err| {
-        let mut mapped = EngineError::with_code(ErrorCode::BadInput, format!("invalid {context}: {}", err.message));
-        mapped.details = err.details;
+        let inner = err.into_inner();
+        let mut mapped = EngineError::with_code(ErrorCode::BadInput, format!("invalid {context}: {}", inner.message));
+        mapped.details = inner.details;
         mapped
     })
 }

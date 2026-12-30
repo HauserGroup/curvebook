@@ -658,7 +658,7 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
                         Ok(rs) => Ok(rs),
                         Err(TransformError::Cancelled) => return Err(EngineError::from(TransformError::Cancelled)),
                         Err(err) => {
-                            let mapped = EngineError::from(err.clone());
+                            let mapped = EngineError::from(err.clone()).into_inner();
                             let message = enrich_transform_error(source_ds, &existing.analysis, &err, mapped.message);
                             Err((mapped.code, message))
                         }
@@ -683,7 +683,7 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
                         Ok(rs) => Ok(rs),
                         Err(curvebook_fit::FitError::Cancelled) => return Err(EngineError::from(curvebook_fit::FitError::Cancelled)),
                         Err(err) => {
-                            let mapped = EngineError::from(err.clone());
+                            let mapped = EngineError::from(err.clone()).into_inner();
                             let message = enrich_fit_error(source_ds, &existing.analysis, &err, mapped.message);
                             Err((mapped.code, message))
                         }
@@ -718,7 +718,7 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
                             return Err(EngineError::with_code(ErrorCode::Cancelled, "statistical analysis cancelled by caller").with_retryable(true));
                         }
                         Err(curvebook_stats::CancellableStatsError::Stats(err)) => {
-                            let mapped = EngineError::from(err.clone());
+                            let mapped = EngineError::from(err.clone()).into_inner();
                             let message = enrich_stats_error(source_ds, &existing.analysis, &err, mapped.message);
                             Err((mapped.code, message))
                         }
@@ -730,7 +730,7 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
                     Ok(rs) => Ok(rs),
                     Err(err @ crate::monte_carlo::MonteCarloExecError::Cancelled(_)) => return Err(EngineError::from(err)),
                     Err(err @ crate::monte_carlo::MonteCarloExecError::Domain(_)) => {
-                        let mapped = EngineError::from(err);
+                        let mapped = EngineError::from(err).into_inner();
                         Err((mapped.code, mapped.message))
                     }
                 }
@@ -1025,7 +1025,7 @@ fn resolve_power_analysis_with_info_hooks(
     let mut patched_spec = existing.analysis.clone();
     patched_spec.kind = AnalysisKind::PowerAnalysis(patched);
     curvebook_stats::run_analysis(source_ds, &patched_spec).map_err(|err| {
-        let mapped = EngineError::from(err.clone());
+        let mapped = EngineError::from(err.clone()).into_inner();
         let message = enrich_stats_error(source_ds, &patched_spec, &err, mapped.message);
         (mapped.code, message)
     })

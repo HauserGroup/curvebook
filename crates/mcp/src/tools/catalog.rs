@@ -17,6 +17,31 @@ pub fn list_tools() -> Vec<ToolDefinition> {
     CORE_TOOLS.get_or_init(build_core_tools).clone()
 }
 
+fn parse_static_schema(raw: &'static str) -> Value {
+    serde_json::from_str(raw).unwrap_or(Value::Null)
+}
+
+fn set_property_enum(schema: &mut Value, property: &str, values: Value) {
+    if let Some(prop) =
+        schema.get_mut("properties").and_then(Value::as_object_mut).and_then(|props| props.get_mut(property)).and_then(Value::as_object_mut)
+    {
+        prop.insert(String::from("enum"), values);
+    }
+}
+
+fn set_property_items_enum(schema: &mut Value, property: &str, values: Value) {
+    if let Some(items) = schema
+        .get_mut("properties")
+        .and_then(Value::as_object_mut)
+        .and_then(|props| props.get_mut(property))
+        .and_then(Value::as_object_mut)
+        .and_then(|prop| prop.get_mut("items"))
+        .and_then(Value::as_object_mut)
+    {
+        items.insert(String::from("enum"), values);
+    }
+}
+
 fn build_core_tools() -> Vec<ToolDefinition> {
     let mut group_enum = vec![Value::String(String::from("all"))];
     if let Value::Array(items) = group_enum_json() {
@@ -37,29 +62,12 @@ fn build_core_tools() -> Vec<ToolDefinition> {
                 env!("CARGO_PKG_VERSION_MINOR"),
                 "/registry/mcp-tools.html#mcp-tool-create_project.",
             )),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "title": { "type": "string", "description": "Title for the new blank project (defaults to 'Untitled Project')." },
-                    "discard_unsaved": { "type": "boolean", "description": "Allow replacing the active project when it has unsaved changes (default: true; pass false to fail with `conflict` instead of discarding unsaved edits)." }
-                },
-                "additionalProperties": false
-            }),
-            output_schema: Some(json!({
-                "type": "object",
-                "required": ["created", "title", "dirty", "total_sheet_count", "discarded_unsaved"],
-                "properties": {
-                    "created": { "type": "boolean" },
-                    "title": { "type": "string" },
-                    "file_path": { "type": ["string", "null"] },
-                    "dirty": { "type": "boolean" },
-                    "total_sheet_count": { "type": "integer" },
-                    "discarded_unsaved": { "type": "boolean" },
-                    "mode": { "type": "string" },
-                    "control_port": { "type": "integer" }
-                },
-                "additionalProperties": true
-            })),
+            input_schema: parse_static_schema(
+                r#"{"type":"object","properties":{"title":{"type":"string","description":"Title for the new blank project (defaults to 'Untitled Project')."},"discard_unsaved":{"type":"boolean","description":"Allow replacing the active project when it has unsaved changes (default: true; pass false to fail with `conflict` instead of discarding unsaved edits)."}},"additionalProperties":false}"#,
+            ),
+            output_schema: Some(parse_static_schema(
+                r#"{"type":"object","required":["created","title","dirty","total_sheet_count","discarded_unsaved"],"properties":{"created":{"type":"boolean"},"title":{"type":"string"},"file_path":{"type":["string","null"]},"dirty":{"type":"boolean"},"total_sheet_count":{"type":"integer"},"discarded_unsaved":{"type":"boolean"},"mode":{"type":"string"},"control_port":{"type":"integer"}},"additionalProperties":true}"#,
+            )),
             annotations: ToolAnnotations::from_effects(Effects::MUTATES_DOCUMENT.with(Effects::MAY_DISCARD_DATA)),
         },
         ToolDefinition {
@@ -72,39 +80,12 @@ fn build_core_tools() -> Vec<ToolDefinition> {
                 env!("CARGO_PKG_VERSION_MINOR"),
                 "/registry/mcp-tools.html#mcp-tool-inspect_project.",
             )),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "sheet_id": { "type": "string", "description": "Specific sheet ID to inspect (obtain from an overview call with `sheet_id` omitted); omit for a project overview." },
-                    "include_cells": { "type": "boolean", "description": "Include CSV cell preview, ResultSheet tabs/checklist, or full graph/layout spec when `sheet_id` is set (valid only when `sheet_id` is provided; default: false)." },
-                    "detail": { "type": "string", "enum": ["compact", "standard", "full"], "description": "Response verbosity: 'compact' omits large scalar arrays/specs, 'standard' (default) returns bounded summaries, 'full' includes full specs and null metadata." },
-                    "sections": { "type": "array", "items": { "type": "string", "enum": ["data", "info", "analyses", "graphs", "layouts", "variables", "hooks"] }, "description": "Project overview sections to include (valid only when `sheet_id` is omitted; defaults to all sections)." },
-                    "tab_id": { "type": "string", "description": "Filter a single ResultSheet inspection to one ResultTab ID (obtain from inspecting that ResultSheet with `include_cells: true`; implies `include_cells: true`)." },
-                    "max_rows": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Maximum CSV preview rows or ResultTab rows returned per single-sheet inspection (1..=100, default: 100)." },
-                    "max_scalars": { "type": "integer", "minimum": 1, "maximum": 2048, "description": "Maximum scalar entries returned per ResultSheet (1..=2048, default: 2048)." }
-                },
-                "additionalProperties": false
-            }),
-            output_schema: Some(json!({
-                "type": "object",
-                "properties": {
-                    "title": { "type": "string" },
-                    "schema_version": { "type": "integer" },
-                    "file_path": { "type": ["string", "null"] },
-                    "dirty": { "type": "boolean" },
-                    "total_sheet_count": { "type": "integer" },
-                    "active_sheet_id": { "type": ["string", "null"] },
-                    "section": { "type": "string", "enum": ["data", "info", "analyses", "graphs", "layouts"] },
-                    "id": { "type": "string" },
-                    "sheets": { "type": "object" },
-                    "analyses": { "type": "array", "items": { "type": "object" } },
-                    "graphs": { "type": "array", "items": { "type": "object" } },
-                    "layouts": { "type": "array", "items": { "type": "object" } },
-                    "variables": { "type": "object" },
-                    "hooks": { "type": "array", "items": { "type": "object" } }
-                },
-                "additionalProperties": true
-            })),
+            input_schema: parse_static_schema(
+                r#"{"type":"object","properties":{"sheet_id":{"type":"string","description":"Specific sheet ID to inspect (obtain from an overview call with `sheet_id` omitted); omit for a project overview."},"include_cells":{"type":"boolean","description":"Include CSV cell preview, ResultSheet tabs/checklist, or full graph/layout spec when `sheet_id` is set (valid only when `sheet_id` is provided; default: false)."},"detail":{"type":"string","enum":["compact","standard","full"],"description":"Response verbosity: 'compact' omits large scalar arrays/specs, 'standard' (default) returns bounded summaries, 'full' includes full specs and null metadata."},"sections":{"type":"array","items":{"type":"string","enum":["data","info","analyses","graphs","layouts","variables","hooks"]},"description":"Project overview sections to include (valid only when `sheet_id` is omitted; defaults to all sections)."},"tab_id":{"type":"string","description":"Filter a single ResultSheet inspection to one ResultTab ID (obtain from inspecting that ResultSheet with `include_cells: true`; implies `include_cells: true`)."},"max_rows":{"type":"integer","minimum":1,"maximum":100,"description":"Maximum CSV preview rows or ResultTab rows returned per single-sheet inspection (1..=100, default: 100)."},"max_scalars":{"type":"integer","minimum":1,"maximum":2048,"description":"Maximum scalar entries returned per ResultSheet (1..=2048, default: 2048)."}},"additionalProperties":false}"#,
+            ),
+            output_schema: Some(parse_static_schema(
+                r#"{"type":"object","properties":{"title":{"type":"string"},"schema_version":{"type":"integer"},"file_path":{"type":["string","null"]},"dirty":{"type":"boolean"},"total_sheet_count":{"type":"integer"},"active_sheet_id":{"type":["string","null"]},"section":{"type":"string","enum":["data","info","analyses","graphs","layouts"]},"id":{"type":"string"},"sheets":{"type":"object"},"analyses":{"type":"array","items":{"type":"object"}},"graphs":{"type":"array","items":{"type":"object"}},"layouts":{"type":"array","items":{"type":"object"}},"variables":{"type":"object"},"hooks":{"type":"array","items":{"type":"object"}}},"additionalProperties":true}"#,
+            )),
             annotations: ToolAnnotations::from_effects(Effects::NONE.with(Effects::IDEMPOTENT)),
         },
         ToolDefinition {
@@ -117,37 +98,10 @@ fn build_core_tools() -> Vec<ToolDefinition> {
                 env!("CARGO_PKG_VERSION_MINOR"),
                 "/registry/mcp-tools.html#mcp-tool-audit_project.",
             )),
-            input_schema: json!({
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false
-            }),
-            output_schema: Some(json!({
-                "type": "object",
-                "required": [
-                    "project_title",
-                    "schema_version",
-                    "audited_result_sheets",
-                    "partial_sheets",
-                    "findings",
-                    "warning_count",
-                    "info_count",
-                    "rules_checked",
-                    "summary"
-                ],
-                "properties": {
-                    "project_title": { "type": "string" },
-                    "schema_version": { "type": "integer" },
-                    "audited_result_sheets": { "type": "integer" },
-                    "partial_sheets": { "type": "array", "items": { "type": "object" } },
-                    "findings": { "type": "array", "items": { "type": "object" } },
-                    "warning_count": { "type": "integer" },
-                    "info_count": { "type": "integer" },
-                    "rules_checked": { "type": "array", "items": { "type": "string" } },
-                    "summary": { "type": "string" }
-                },
-                "additionalProperties": true
-            })),
+            input_schema: parse_static_schema(r#"{"type":"object","properties":{},"additionalProperties":false}"#),
+            output_schema: Some(parse_static_schema(
+                r#"{"type":"object","required":["project_title","schema_version","audited_result_sheets","partial_sheets","findings","warning_count","info_count","rules_checked","summary"],"properties":{"project_title":{"type":"string"},"schema_version":{"type":"integer"},"audited_result_sheets":{"type":"integer"},"partial_sheets":{"type":"array","items":{"type":"object"}},"findings":{"type":"array","items":{"type":"object"}},"warning_count":{"type":"integer"},"info_count":{"type":"integer"},"rules_checked":{"type":"array","items":{"type":"string"}},"summary":{"type":"string"}},"additionalProperties":true}"#,
+            )),
             annotations: ToolAnnotations::from_effects(Effects::NONE.with(Effects::IDEMPOTENT)),
         },
         ToolDefinition {
@@ -161,47 +115,12 @@ fn build_core_tools() -> Vec<ToolDefinition> {
                 env!("CARGO_PKG_VERSION_MINOR"),
                 "/registry/mcp-tools.html#mcp-tool-open_file.",
             )),
-            input_schema: json!({
-                "type": "object",
-                "required": ["path"],
-                "properties": {
-                    "path": { "type": "string", "description": "Filesystem path to open or import (confined to `--workdir` when sandboxed)." },
-                    "format": { "type": "string", "enum": ["curvebook", "curvebook.d", "cbtemplate", "prism", "pzfx", "xlsx", "csv", "tsv"], "description": "Optional format override; inferred from the file extension when omitted." },
-                    "target_kind": { "type": "string", "enum": ["xy", "column", "grouped", "contingency", "survival", "parts_of_whole", "partsofwhole", "multiple_variables", "multiplevariables", "nested"], "description": "Target table archetype for CSV/TSV/XLSX imports (default: 'xy' for CSV/TSV, auto-inferred for XLSX)." },
-                    "subcolumn_mode": { "type": "string", "description": "Subcolumn layout for imported tables: 'single' (default), 'replicates:<1..=512>', 'mean_sd', 'mean_sem', 'mean_sd_n', 'mean_sem_n', 'mean_cv_n', 'mean_low_high', 'upper_lower_limits', or 'median_iqr'." },
-                    "delimiter": { "type": "string", "description": "Single-character delimiter override for CSV/TSV only (omit to auto-detect comma, tab, semicolon, and European decimal comma)." },
-                    "sheet_id": { "type": "string", "description": "Sheet ID to assign for CSV/TSV imports only (defaults to a sanitized filename stem)." },
-                    "title": { "type": "string", "description": "Title override for an imported CSV/TSV sheet (replace or append) or the newly created project when opening `.cbtemplate`, `.xlsx`, `.pzfx`, or `.prism` without `append`." },
-                    "append": { "type": "boolean", "description": "Merge imported CSV, TSV, XLSX, CurveBook project/template (`.curvebook`, `.curvebook.d`, `.cbtemplate`), `.pzfx`, or `.prism` sheets into the active project instead of replacing it (default: false)." },
-                    "sheets": { "type": "array", "items": { "type": "string" }, "description": "`.xlsx` worksheet names to import (discover via `list_sheets: true`; defaults to all visible sheets)." },
-                    "sheet_indices": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "description": "Zero-based `.xlsx` worksheet indices to import (discover via `list_sheets: true`)." },
-                    "list_sheets": { "type": "boolean", "description": "When true on `.xlsx`, return workbook sheet names and indices without mutating session state (default: false)." },
-                    "has_header": { "type": "boolean", "description": "Treat top row(s) of `.xlsx` sheets as column headers (default: true)." },
-                    "header_rows": { "type": "integer", "minimum": 0, "maximum": 16, "description": "Number of header rows to combine per `.xlsx` sheet (0..=16; default: 1 when `has_header` is true, 0 otherwise)." },
-                    "has_row_titles": { "type": "boolean", "description": "Treat the first column of each `.xlsx` sheet as row titles (default: false)." }
-                },
-                "additionalProperties": false
-            }),
-            output_schema: Some(json!({
-                "type": "object",
-                "required": ["opened", "format", "path"],
-                "properties": {
-                    "opened": { "type": "boolean" },
-                    "format": { "type": "string" },
-                    "path": { "type": "string" },
-                    "title": { "type": "string" },
-                    "total_sheet_count": { "type": "integer" },
-                    "sheet_id": { "type": "string" },
-                    "table_kind": { "type": "string" },
-                    "rows": { "type": "integer" },
-                    "columns": { "type": "integer" },
-                    "sheet_count": { "type": "integer" },
-                    "sheets": { "type": "array", "items": { "type": "object" } },
-                    "merged": { "type": "boolean" },
-                    "warnings": { "type": "array" }
-                },
-                "additionalProperties": true
-            })),
+            input_schema: parse_static_schema(
+                r#"{"type":"object","required":["path"],"properties":{"path":{"type":"string","description":"Filesystem path to open or import (confined to `--workdir` when sandboxed)."},"format":{"type":"string","enum":["curvebook","curvebook.d","cbtemplate","prism","pzfx","xlsx","csv","tsv"],"description":"Optional format override; inferred from the file extension when omitted."},"target_kind":{"type":"string","enum":["xy","column","grouped","contingency","survival","parts_of_whole","partsofwhole","multiple_variables","multiplevariables","nested"],"description":"Target table archetype for CSV/TSV/XLSX imports (default: 'xy' for CSV/TSV, auto-inferred for XLSX)."},"subcolumn_mode":{"type":"string","description":"Subcolumn layout for imported tables: 'single' (default), 'replicates:<1..=512>', 'mean_sd', 'mean_sem', 'mean_sd_n', 'mean_sem_n', 'mean_cv_n', 'mean_low_high', 'upper_lower_limits', or 'median_iqr'."},"delimiter":{"type":"string","description":"Single-character delimiter override for CSV/TSV only (omit to auto-detect comma, tab, semicolon, and European decimal comma)."},"sheet_id":{"type":"string","description":"Sheet ID to assign for CSV/TSV imports only (defaults to a sanitized filename stem)."},"title":{"type":"string","description":"Title override for an imported CSV/TSV sheet (replace or append) or the newly created project when opening `.cbtemplate`, `.xlsx`, `.pzfx`, or `.prism` without `append`."},"append":{"type":"boolean","description":"Merge imported CSV, TSV, XLSX, CurveBook project/template (`.curvebook`, `.curvebook.d`, `.cbtemplate`), `.pzfx`, or `.prism` sheets into the active project instead of replacing it (default: false)."},"sheets":{"type":"array","items":{"type":"string"},"description":"`.xlsx` worksheet names to import (discover via `list_sheets: true`; defaults to all visible sheets)."},"sheet_indices":{"type":"array","items":{"type":"integer","minimum":0},"description":"Zero-based `.xlsx` worksheet indices to import (discover via `list_sheets: true`)."},"list_sheets":{"type":"boolean","description":"When true on `.xlsx`, return workbook sheet names and indices without mutating session state (default: false)."},"has_header":{"type":"boolean","description":"Treat top row(s) of `.xlsx` sheets as column headers (default: true)."},"header_rows":{"type":"integer","minimum":0,"maximum":16,"description":"Number of header rows to combine per `.xlsx` sheet (0..=16; default: 1 when `has_header` is true, 0 otherwise)."},"has_row_titles":{"type":"boolean","description":"Treat the first column of each `.xlsx` sheet as row titles (default: false)."}},"additionalProperties":false}"#,
+            ),
+            output_schema: Some(parse_static_schema(
+                r#"{"type":"object","required":["opened","format","path"],"properties":{"opened":{"type":"boolean"},"format":{"type":"string"},"path":{"type":"string"},"title":{"type":"string"},"total_sheet_count":{"type":"integer"},"sheet_id":{"type":"string"},"table_kind":{"type":"string"},"rows":{"type":"integer"},"columns":{"type":"integer"},"sheet_count":{"type":"integer"},"sheets":{"type":"array","items":{"type":"object"}},"merged":{"type":"boolean"},"warnings":{"type":"array"}},"additionalProperties":true}"#,
+            )),
             annotations: ToolAnnotations::from_effects(Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM).with(Effects::MAY_DISCARD_DATA)),
         },
         ToolDefinition {
@@ -215,29 +134,12 @@ fn build_core_tools() -> Vec<ToolDefinition> {
                 env!("CARGO_PKG_VERSION_MINOR"),
                 "/registry/mcp-tools.html#mcp-tool-save_file.",
             )),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "Destination path (confined to `--workdir` when sandboxed; atomically writes target and refuses read-only or externally modified files unless `overwrite: true`; defaults to the active project's current `file_path` when omitted)." },
-                    "format": { "type": "string", "enum": ["curvebook", "curvebook.d", "cbtemplate"], "description": "Native output format override; inferred from `path` extension when omitted." },
-                    "overwrite": { "type": "boolean", "description": "Overwrite the target file even if modified externally since last opened or saved (default: false)." }
-                },
-                "additionalProperties": false
-            }),
-            output_schema: Some(json!({
-                "type": "object",
-                "required": ["saved", "format", "path"],
-                "properties": {
-                    "saved": { "type": "boolean" },
-                    "format": { "type": "string" },
-                    "path": { "type": "string" },
-                    "schema_version": { "type": "integer" },
-                    "total_sheet_count": { "type": "integer" },
-                    "bytes_written": { "type": "integer" },
-                    "warnings": { "type": "array" }
-                },
-                "additionalProperties": true
-            })),
+            input_schema: parse_static_schema(
+                r#"{"type":"object","properties":{"path":{"type":"string","description":"Destination path (confined to `--workdir` when sandboxed; atomically writes target and refuses read-only or externally modified files unless `overwrite: true`; defaults to the active project's current `file_path` when omitted)."},"format":{"type":"string","enum":["curvebook","curvebook.d","cbtemplate"],"description":"Native output format override; inferred from `path` extension when omitted."},"overwrite":{"type":"boolean","description":"Overwrite the target file even if modified externally since last opened or saved (default: false)."}},"additionalProperties":false}"#,
+            ),
+            output_schema: Some(parse_static_schema(
+                r#"{"type":"object","required":["saved","format","path"],"properties":{"saved":{"type":"boolean"},"format":{"type":"string"},"path":{"type":"string"},"schema_version":{"type":"integer"},"total_sheet_count":{"type":"integer"},"bytes_written":{"type":"integer"},"warnings":{"type":"array"}},"additionalProperties":true}"#,
+            )),
             annotations: ToolAnnotations::from_effects(Effects::WRITES_FILESYSTEM.with(Effects::IDEMPOTENT)),
         },
         ToolDefinition {
@@ -250,47 +152,16 @@ fn build_core_tools() -> Vec<ToolDefinition> {
                 env!("CARGO_PKG_VERSION_MINOR"),
                 "/registry/mcp-tools.html#mcp-tool-list_commands.",
             )),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "filter": { "type": "string", "description": "Case-insensitive substring matched against `id`, `mcp_tool`, `label`, `menu_path`, and `summary`." },
-                    "group": { "type": "string", "enum": group_enum_json(), "description": "Filter to one engine `CommandGroup` (excludes UI-only commands; combining with `ui_only: true` returns an empty list)." },
-                    "command_id": { "type": "string", "description": "Exact command ID (e.g. `fit.run`) or `mcp_tool` name (e.g. `fit_run`) to inspect with its parameter schema." },
-                    "include_schemas": { "type": "boolean", "description": "Include compacted parameter JSON Schemas (default: false for list queries, true when `command_id` or `detail: 'full'` is set)." },
-                    "detail": { "type": "string", "enum": ["compact", "full"], "description": "'compact' (default) returns compact entries; 'full' adds schemas, effects, menu paths, shortcuts, and headless reachability." },
-                    "include_ui": { "type": "boolean", "description": "Include UI-only desktop commands from `ui_catalog` (default: true; ignored when `group` is set)." },
-                    "ui_only": { "type": "boolean", "description": "Return only UI-only desktop commands (default: false)." }
-                },
-                "additionalProperties": false
-            }),
-            output_schema: Some(json!({
-                "type": "object",
-                "required": ["count", "live_attached", "mode", "commands"],
-                "properties": {
-                    "count": { "type": "integer" },
-                    "live_attached": { "type": "boolean" },
-                    "mode": { "type": "string", "enum": ["headless", "live_attach"] },
-                    "commands": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "required": ["id", "label", "summary", "ui", "available"],
-                            "properties": {
-                                "id": { "type": "string" },
-                                "label": { "type": "string" },
-                                "group": { "type": "string" },
-                                "summary": { "type": "string" },
-                                "mcp_tool": { "type": "string" },
-                                "ui": { "type": "boolean" },
-                                "available": { "type": "boolean" },
-                                "input_schema": { "type": "object" }
-                            },
-                            "additionalProperties": true
-                        }
-                    }
-                },
-                "additionalProperties": false
-            })),
+            input_schema: {
+                let mut schema = parse_static_schema(
+                    r#"{"type":"object","properties":{"filter":{"type":"string","description":"Case-insensitive substring matched against `id`, `mcp_tool`, `label`, `menu_path`, and `summary`."},"group":{"type":"string","enum":[],"description":"Filter to one engine `CommandGroup` (excludes UI-only commands; combining with `ui_only: true` returns an empty list)."},"command_id":{"type":"string","description":"Exact command ID (e.g. `fit.run`) or `mcp_tool` name (e.g. `fit_run`) to inspect with its parameter schema."},"include_schemas":{"type":"boolean","description":"Include compacted parameter JSON Schemas (default: false for list queries, true when `command_id` or `detail: 'full'` is set)."},"detail":{"type":"string","enum":["compact","full"],"description":"'compact' (default) returns compact entries; 'full' adds schemas, effects, menu paths, shortcuts, and headless reachability."},"include_ui":{"type":"boolean","description":"Include UI-only desktop commands from `ui_catalog` (default: true; ignored when `group` is set)."},"ui_only":{"type":"boolean","description":"Return only UI-only desktop commands (default: false)."}},"additionalProperties":false}"#,
+                );
+                set_property_enum(&mut schema, "group", group_enum_json());
+                schema
+            },
+            output_schema: Some(parse_static_schema(
+                r#"{"type":"object","required":["count","live_attached","mode","commands"],"properties":{"count":{"type":"integer"},"live_attached":{"type":"boolean"},"mode":{"type":"string","enum":["headless","live_attach"]},"commands":{"type":"array","items":{"type":"object","required":["id","label","summary","ui","available"],"properties":{"id":{"type":"string"},"label":{"type":"string"},"group":{"type":"string"},"summary":{"type":"string"},"mcp_tool":{"type":"string"},"ui":{"type":"boolean"},"available":{"type":"boolean"},"input_schema":{"type":"object"}},"additionalProperties":true}}},"additionalProperties":false}"#,
+            )),
             annotations: ToolAnnotations::from_effects(Effects::NONE.with(Effects::IDEMPOTENT)),
         },
         ToolDefinition {
@@ -303,28 +174,12 @@ fn build_core_tools() -> Vec<ToolDefinition> {
                 env!("CARGO_PKG_VERSION_MINOR"),
                 "/registry/mcp-tools.html#mcp-tool-run_command.",
             )),
-            input_schema: json!({
-                "type": "object",
-                "required": ["command_id"],
-                "properties": {
-                    "command_id": { "type": "string", "description": "Catalog command ID obtained from `list_commands` (e.g. `sheet.createData`, `stats.run`, `fit.run`, `graph.setAxes`; UI-only IDs require live desktop attach)." },
-                    "params": { "type": "object", "description": "JSON parameter object matching the command's schema from `list_commands(command_id=...)` (default: `{}`; unknown keys are rejected)." }
-                },
-                "additionalProperties": false
-            }),
-            output_schema: Some(json!({
-                "type": "object",
-                "required": ["command_id"],
-                "properties": {
-                    "command_id": { "type": "string" },
-                    "mutated": { "type": "boolean" },
-                    "message": { "type": "string" },
-                    "payload": {},
-                    "dirty": { "type": "boolean" },
-                    "warnings": { "type": "array", "items": { "type": "string" } }
-                },
-                "additionalProperties": true
-            })),
+            input_schema: parse_static_schema(
+                r#"{"type":"object","required":["command_id"],"properties":{"command_id":{"type":"string","description":"Catalog command ID obtained from `list_commands` (e.g. `sheet.createData`, `stats.run`, `fit.run`, `graph.setAxes`; UI-only IDs require live desktop attach)."},"params":{"type":"object","description":"JSON parameter object matching the command's schema from `list_commands(command_id=...)` (default: `{}`; unknown keys are rejected)."}},"additionalProperties":false}"#,
+            ),
+            output_schema: Some(parse_static_schema(
+                r#"{"type":"object","required":["command_id"],"properties":{"command_id":{"type":"string"},"mutated":{"type":"boolean"},"message":{"type":"string"},"payload":{},"dirty":{"type":"boolean"},"warnings":{"type":"array","items":{"type":"string"}}},"additionalProperties":true}"#,
+            )),
             annotations: ToolAnnotations::from_effects(
                 Effects::MUTATES_DOCUMENT
                     .with(Effects::CHANGES_UI_STATE)
@@ -344,50 +199,12 @@ fn build_core_tools() -> Vec<ToolDefinition> {
                 env!("CARGO_PKG_VERSION_MINOR"),
                 "/registry/mcp-tools.html#mcp-tool-run_command_batch.",
             )),
-            input_schema: json!({
-                "type": "object",
-                "required": ["commands"],
-                "properties": {
-                    "commands": {
-                        "type": "array",
-                        "maxItems": 1000,
-                        "description": "Ordered command steps executed sequentially (maximum 1,000 items).",
-                        "items": {
-                            "type": "object",
-                            "required": ["command_id"],
-                            "properties": {
-                                "command_id": { "type": "string", "description": "Catalog command ID obtained from `list_commands`." },
-                                "params": { "type": "object", "description": "JSON parameter object matching `list_commands(command_id=...)` (default: `{}`)." }
-                            },
-                            "additionalProperties": false
-                        }
-                    },
-                    "atomic": { "type": "boolean", "description": "Roll back in-memory session mutations if any step fails (default: false; prior filesystem writes cannot be unlinked and report `filesystem_side_effects_persisted: true` with `rolled_back: false`)." }
-                },
-                "additionalProperties": false
-            }),
-            output_schema: Some(json!({
-                "type": "object",
-                "required": ["atomic", "count", "results"],
-                "properties": {
-                    "atomic": { "type": "boolean" },
-                    "count": { "type": "integer" },
-                    "results": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "required": ["index", "ok"],
-                            "properties": {
-                                "index": { "type": "integer" },
-                                "ok": { "type": "boolean" },
-                                "outcome": { "type": "object" }
-                            },
-                            "additionalProperties": true
-                        }
-                    }
-                },
-                "additionalProperties": true
-            })),
+            input_schema: parse_static_schema(
+                r#"{"type":"object","required":["commands"],"properties":{"commands":{"type":"array","maxItems":1000,"description":"Ordered command steps executed sequentially (maximum 1,000 items).","items":{"type":"object","required":["command_id"],"properties":{"command_id":{"type":"string","description":"Catalog command ID obtained from `list_commands`."},"params":{"type":"object","description":"JSON parameter object matching `list_commands(command_id=...)` (default: `{}`)."}},"additionalProperties":false}},"atomic":{"type":"boolean","description":"Roll back in-memory session mutations if any step fails (default: false; prior filesystem writes cannot be unlinked and report `filesystem_side_effects_persisted: true` with `rolled_back: false`)."}},"additionalProperties":false}"#,
+            ),
+            output_schema: Some(parse_static_schema(
+                r#"{"type":"object","required":["atomic","count","results"],"properties":{"atomic":{"type":"boolean"},"count":{"type":"integer"},"results":{"type":"array","items":{"type":"object","required":["index","ok"],"properties":{"index":{"type":"integer"},"ok":{"type":"boolean"},"outcome":{"type":"object"}},"additionalProperties":true}}},"additionalProperties":true}"#,
+            )),
             annotations: ToolAnnotations::from_effects(
                 Effects::MUTATES_DOCUMENT
                     .with(Effects::CHANGES_UI_STATE)
@@ -407,34 +224,12 @@ fn build_core_tools() -> Vec<ToolDefinition> {
                 env!("CARGO_PKG_VERSION_MINOR"),
                 "/registry/mcp-tools.html#mcp-tool-render_preview.",
             )),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "sheet_id": { "type": "string", "description": "GraphSheet or LayoutSheet ID (obtain via `inspect_project(sections=[\"graphs\", \"layouts\"])`; defaults to active or first graph/layout)." },
-                    "width_px": { "type": "integer", "minimum": 1, "maximum": 8192, "description": "Output width in pixels (1..=8192; auto-sized from canvas and DPI when omitted)." },
-                    "height_px": { "type": "integer", "minimum": 1, "maximum": 8192, "description": "Output height in pixels (1..=8192; auto-sized from canvas and DPI when omitted)." },
-                    "dpi": { "type": "integer", "minimum": 18, "maximum": 2400, "description": "Rasterization resolution in DPI (18..=2400, default: 144)." }
-                },
-                "additionalProperties": false
-            }),
-            output_schema: Some(json!({
-                "type": "object",
-                "required": ["sheet_id", "width_px", "height_px", "dpi"],
-                "properties": {
-                    "sheet_id": { "type": "string" },
-                    "sheet_kind": { "type": "string" },
-                    "title": { "type": "string" },
-                    "width_px": { "type": "integer" },
-                    "height_px": { "type": "integer" },
-                    "dpi": { "type": "integer" },
-                    "width_pt": { "type": "number" },
-                    "height_pt": { "type": "number" },
-                    "png_bytes": { "type": "integer" },
-                    "primitives_count": { "type": "integer" },
-                    "warnings": { "type": "array" }
-                },
-                "additionalProperties": true
-            })),
+            input_schema: parse_static_schema(
+                r#"{"type":"object","properties":{"sheet_id":{"type":"string","description":"GraphSheet or LayoutSheet ID (obtain via `inspect_project(sections=[\"graphs\", \"layouts\"])`; defaults to active or first graph/layout)."},"width_px":{"type":"integer","minimum":1,"maximum":8192,"description":"Output width in pixels (1..=8192; auto-sized from canvas and DPI when omitted)."},"height_px":{"type":"integer","minimum":1,"maximum":8192,"description":"Output height in pixels (1..=8192; auto-sized from canvas and DPI when omitted)."},"dpi":{"type":"integer","minimum":18,"maximum":2400,"description":"Rasterization resolution in DPI (18..=2400, default: 144)."}},"additionalProperties":false}"#,
+            ),
+            output_schema: Some(parse_static_schema(
+                r#"{"type":"object","required":["sheet_id","width_px","height_px","dpi"],"properties":{"sheet_id":{"type":"string"},"sheet_kind":{"type":"string"},"title":{"type":"string"},"width_px":{"type":"integer"},"height_px":{"type":"integer"},"dpi":{"type":"integer"},"width_pt":{"type":"number"},"height_pt":{"type":"number"},"png_bytes":{"type":"integer"},"primitives_count":{"type":"integer"},"warnings":{"type":"array"}},"additionalProperties":true}"#,
+            )),
             annotations: ToolAnnotations::from_effects(Effects::NONE.with(Effects::IDEMPOTENT)),
         },
         ToolDefinition {
@@ -448,59 +243,12 @@ fn build_core_tools() -> Vec<ToolDefinition> {
                 env!("CARGO_PKG_VERSION_MINOR"),
                 "/registry/mcp-tools.html#mcp-tool-export_file.",
             )),
-            input_schema: json!({
-                "type": "object",
-                "required": ["format"],
-                "properties": {
-                    "format": { "type": "string", "enum": ["svg", "pdf", "emf", "png", "tiff", "jpg", "csv", "tsv", "json", "pptx", "docx", "pzfx", "prism"], "description": "Target export format." },
-                    "sheet_id": { "type": "string", "description": "Target sheet ID (obtain via `inspect_project`; defaults to active/first matching sheet, or whole project for `.pzfx`/`.prism` and `all_graphs`)." },
-                    "output_path": { "type": "string", "description": "Destination file path confined to `--workdir` (atomically overwrites any existing file; omit to return payload inline)." },
-                    "width_px": { "type": "integer", "minimum": 1, "maximum": 8192, "description": "Raster width in pixels for `png`, `tiff`, or `jpg` (1..=8192; auto-sized from canvas and DPI when omitted)." },
-                    "height_px": { "type": "integer", "minimum": 1, "maximum": 8192, "description": "Raster height in pixels for `png`, `tiff`, or `jpg` (1..=8192; auto-sized from canvas and DPI when omitted)." },
-                    "dpi": { "type": "integer", "minimum": 18, "maximum": 2400, "description": "Rasterization DPI for `png`, `tiff`, `jpg`, `pptx`, or `docx` (18..=2400, default: 300)." },
-                    "tiff_compression": { "type": "string", "enum": ["none", "deflate", "lzw"], "description": "Compression codec for `tiff` exports (default: 'deflate')." },
-                    "transparent_bg": { "type": "boolean", "description": "Use a transparent canvas background for `svg`, `png`, or `tiff` exports (default: false)." },
-                    "grayscale": { "type": "boolean", "description": "Convert raster output (`png`, `tiff`, `jpg`) to grayscale (default: false)." },
-                    "jpeg_quality": { "type": "integer", "minimum": 1, "maximum": 100, "description": "JPEG quality (1..=100, default: 92) when `format` is 'jpg'." },
-                    "pdf_color_space": { "type": "string", "enum": ["srgb", "cmyk", "grayscale"], "description": "Color space for `pdf` exports (default: 'srgb')." },
-                    "pdf_version": { "type": "string", "enum": ["1.4", "1.7"], "description": "PDF specification version for `pdf` exports (default: '1.7')." },
-                    "pdf_outline_text": { "type": "boolean", "description": "Convert PDF text spans into vector glyph outline paths (default: false)." },
-                    "ttf_font": { "type": "string", "description": "Path to a TrueType (`.ttf`) font file for PDF font embedding (confined to `--workdir` when sandboxed)." },
-                    "all_graphs": { "type": "boolean", "description": "Export every graph sheet as a multi-page `pdf` (default: false)." },
-                    "svg_precision": { "type": "integer", "minimum": 1, "maximum": 8, "description": "Decimal coordinate precision for `svg` output (1..=8, default: 3)." },
-                    "svg_outline_text": { "type": "boolean", "description": "Convert SVG text spans into vector glyph outline paths (default: false)." },
-                    "pretty": { "type": "boolean", "description": "Pretty-print `svg` or `json` exports with indentation (default: true)." },
-                    "tidy": {
-                        "type": "boolean",
-                        "description": "Export ResultSheet in tidy long format (defaults to true when `tab_id` is omitted, and false when `tab_id` is supplied; passing `tidy: true` with `tab_id` is rejected)."
-                    },
-                    "tab_id": {
-                        "type": "string",
-                        "description": "Specific ResultSheet tab ID to export via CSV/TSV (obtain via `inspect_project(sheet_id=..., include_cells=true)`; defaults `tidy` to false when supplied)."
-                    },
-                    "csv_delimiter": { "type": "string", "description": "Single-character delimiter override for `csv`/`tsv` exports (default: ',' for csv, '\\t' for tsv)." }
-                },
-                "additionalProperties": false
-            }),
-            output_schema: Some(json!({
-                "type": "object",
-                "properties": {
-                    "exported": { "type": "boolean" },
-                    "format": { "type": "string" },
-                    "sheet_id": { "type": "string" },
-                    "path": { "type": "string" },
-                    "bytes_written": { "type": "integer" },
-                    "bytes_len": { "type": "integer" },
-                    "encoding": { "type": "string" },
-                    "data": { "type": "string" },
-                    "xml": { "type": "string" },
-                    "width_px": { "type": "integer" },
-                    "height_px": { "type": "integer" },
-                    "dpi": { "type": "integer" },
-                    "warnings": { "type": "array" }
-                },
-                "additionalProperties": true
-            })),
+            input_schema: parse_static_schema(
+                r#"{"type":"object","required":["format"],"properties":{"format":{"type":"string","enum":["svg","pdf","emf","png","tiff","jpg","csv","tsv","json","pptx","docx","pzfx","prism"],"description":"Target export format."},"sheet_id":{"type":"string","description":"Target sheet ID (obtain via `inspect_project`; defaults to active/first matching sheet, or whole project for `.pzfx`/`.prism` and `all_graphs`)."},"output_path":{"type":"string","description":"Destination file path confined to `--workdir` (atomically overwrites any existing file; omit to return payload inline)."},"width_px":{"type":"integer","minimum":1,"maximum":8192,"description":"Raster width in pixels for `png`, `tiff`, or `jpg` (1..=8192; auto-sized from canvas and DPI when omitted)."},"height_px":{"type":"integer","minimum":1,"maximum":8192,"description":"Raster height in pixels for `png`, `tiff`, or `jpg` (1..=8192; auto-sized from canvas and DPI when omitted)."},"dpi":{"type":"integer","minimum":18,"maximum":2400,"description":"Rasterization DPI for `png`, `tiff`, `jpg`, `pptx`, or `docx` (18..=2400, default: 300)."},"tiff_compression":{"type":"string","enum":["none","deflate","lzw"],"description":"Compression codec for `tiff` exports (default: 'deflate')."},"transparent_bg":{"type":"boolean","description":"Use a transparent canvas background for `svg`, `png`, or `tiff` exports (default: false)."},"grayscale":{"type":"boolean","description":"Convert raster output (`png`, `tiff`, `jpg`) to grayscale (default: false)."},"jpeg_quality":{"type":"integer","minimum":1,"maximum":100,"description":"JPEG quality (1..=100, default: 92) when `format` is 'jpg'."},"pdf_color_space":{"type":"string","enum":["srgb","cmyk","grayscale"],"description":"Color space for `pdf` exports (default: 'srgb')."},"pdf_version":{"type":"string","enum":["1.4","1.7"],"description":"PDF specification version for `pdf` exports (default: '1.7')."},"pdf_outline_text":{"type":"boolean","description":"Convert PDF text spans into vector glyph outline paths (default: false)."},"ttf_font":{"type":"string","description":"Path to a TrueType (`.ttf`) font file for PDF font embedding (confined to `--workdir` when sandboxed)."},"all_graphs":{"type":"boolean","description":"Export every graph sheet as a multi-page `pdf` (default: false)."},"svg_precision":{"type":"integer","minimum":1,"maximum":8,"description":"Decimal coordinate precision for `svg` output (1..=8, default: 3)."},"svg_outline_text":{"type":"boolean","description":"Convert SVG text spans into vector glyph outline paths (default: false)."},"pretty":{"type":"boolean","description":"Pretty-print `svg` or `json` exports with indentation (default: true)."},"tidy":{"type":"boolean","description":"Export ResultSheet in tidy long format (defaults to true when `tab_id` is omitted, and false when `tab_id` is supplied; passing `tidy: true` with `tab_id` is rejected)."},"tab_id":{"type":"string","description":"Specific ResultSheet tab ID to export via CSV/TSV (obtain via `inspect_project(sheet_id=..., include_cells=true)`; defaults `tidy` to false when supplied)."},"csv_delimiter":{"type":"string","description":"Single-character delimiter override for `csv`/`tsv` exports (default: ',' for csv, '\\t' for tsv)."}},"additionalProperties":false}"#,
+            ),
+            output_schema: Some(parse_static_schema(
+                r#"{"type":"object","properties":{"exported":{"type":"boolean"},"format":{"type":"string"},"sheet_id":{"type":"string"},"path":{"type":"string"},"bytes_written":{"type":"integer"},"bytes_len":{"type":"integer"},"encoding":{"type":"string"},"data":{"type":"string"},"xml":{"type":"string"},"width_px":{"type":"integer"},"height_px":{"type":"integer"},"dpi":{"type":"integer"},"warnings":{"type":"array"}},"additionalProperties":true}"#,
+            )),
             annotations: ToolAnnotations::from_effects(Effects::WRITES_FILESYSTEM.with(Effects::IDEMPOTENT)),
         },
         ToolDefinition {
@@ -513,26 +261,16 @@ fn build_core_tools() -> Vec<ToolDefinition> {
                 env!("CARGO_PKG_VERSION_MINOR"),
                 "/registry/mcp-tools.html#mcp-tool-list_toolsets.",
             )),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "group": { "type": "string", "enum": group_enum_json(), "description": "Filter to one engine `CommandGroup` (omits `gui_toolset.tools` when set; omit to list all groups)." },
-                    "include_tools": { "type": "boolean", "description": "Include per-command tool entries inside each group (default: true; set false for compact group names/counts)." },
-                    "detail": { "type": "string", "enum": ["compact", "full"], "description": "'compact' (default) returns names, IDs, and summaries; 'full' adds labels and behavioral annotations." }
-                },
-                "additionalProperties": false
-            }),
-            output_schema: Some(json!({
-                "type": "object",
-                "required": ["toolsets", "gui_toolset", "enabled_groups", "total_engine_commands"],
-                "properties": {
-                    "toolsets": { "type": "array", "items": { "type": "object" } },
-                    "gui_toolset": { "type": "object" },
-                    "enabled_groups": { "type": "array", "items": { "type": "string" } },
-                    "total_engine_commands": { "type": "integer" }
-                },
-                "additionalProperties": false
-            })),
+            input_schema: {
+                let mut schema = parse_static_schema(
+                    r#"{"type":"object","properties":{"group":{"type":"string","enum":[],"description":"Filter to one engine `CommandGroup` (omits `gui_toolset.tools` when set; omit to list all groups)."},"include_tools":{"type":"boolean","description":"Include per-command tool entries inside each group (default: true; set false for compact group names/counts)."},"detail":{"type":"string","enum":["compact","full"],"description":"'compact' (default) returns names, IDs, and summaries; 'full' adds labels and behavioral annotations."}},"additionalProperties":false}"#,
+                );
+                set_property_enum(&mut schema, "group", group_enum_json());
+                schema
+            },
+            output_schema: Some(parse_static_schema(
+                r#"{"type":"object","required":["toolsets","gui_toolset","enabled_groups","total_engine_commands"],"properties":{"toolsets":{"type":"array","items":{"type":"object"}},"gui_toolset":{"type":"object"},"enabled_groups":{"type":"array","items":{"type":"string"}},"total_engine_commands":{"type":"integer"}},"additionalProperties":false}"#,
+            )),
             annotations: ToolAnnotations::from_effects(Effects::NONE.with(Effects::IDEMPOTENT)),
         },
         ToolDefinition {
@@ -545,26 +283,17 @@ fn build_core_tools() -> Vec<ToolDefinition> {
                 env!("CARGO_PKG_VERSION_MINOR"),
                 "/registry/mcp-tools.html#mcp-tool-enable_toolset.",
             )),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "group": { "type": "string", "enum": group_enum, "description": "Single `CommandGroup` (from `list_toolsets`), `'gui'`, or `'all'` to toggle; unioned with `groups` if both are set (at least one of `group` or `groups` is required)." },
-                    "groups": { "type": "array", "items": { "type": "string", "enum": groups_item_enum }, "description": "Multiple `CommandGroup` names, `'gui'`, or `'all'` to toggle; unioned with `group` if both are set (at least one of `group` or non-empty `groups` is required)." },
-                    "enabled": { "type": "boolean", "description": "Enable (`true`, default) or disable (`false`) the requested toolset(s)." }
-                },
-                "additionalProperties": false
-            }),
-            output_schema: Some(json!({
-                "type": "object",
-                "required": ["changed", "enabled", "requested_groups", "enabled_groups"],
-                "properties": {
-                    "changed": { "type": "boolean" },
-                    "enabled": { "type": "boolean" },
-                    "requested_groups": { "type": "array", "items": { "type": "string" } },
-                    "enabled_groups": { "type": "array", "items": { "type": "string" } }
-                },
-                "additionalProperties": false
-            })),
+            input_schema: {
+                let mut schema = parse_static_schema(
+                    r#"{"type":"object","properties":{"group":{"type":"string","enum":[],"description":"Single `CommandGroup` (from `list_toolsets`), `'gui'`, or `'all'` to toggle; unioned with `groups` if both are set (at least one of `group` or `groups` is required)."},"groups":{"type":"array","items":{"type":"string","enum":[]},"description":"Multiple `CommandGroup` names, `'gui'`, or `'all'` to toggle; unioned with `group` if both are set (at least one of `group` or non-empty `groups` is required)."},"enabled":{"type":"boolean","description":"Enable (`true`, default) or disable (`false`) the requested toolset(s)."}},"additionalProperties":false}"#,
+                );
+                set_property_enum(&mut schema, "group", Value::Array(group_enum));
+                set_property_items_enum(&mut schema, "groups", Value::Array(groups_item_enum));
+                schema
+            },
+            output_schema: Some(parse_static_schema(
+                r#"{"type":"object","required":["changed","enabled","requested_groups","enabled_groups"],"properties":{"changed":{"type":"boolean"},"enabled":{"type":"boolean"},"requested_groups":{"type":"array","items":{"type":"string"}},"enabled_groups":{"type":"array","items":{"type":"string"}}},"additionalProperties":false}"#,
+            )),
             annotations: ToolAnnotations::from_effects(Effects::CHANGES_UI_STATE.with(Effects::IDEMPOTENT)),
         },
     ]

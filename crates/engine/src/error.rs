@@ -18,15 +18,43 @@ use curvebook_transform::TransformError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-/// Structured error returned by engine commands and file I/O operations.
+/// Boxed inner payload for [`EngineError`] so `Result<T, EngineError>` stays pointer-sized
+/// (`8` bytes on 64-bit targets) across all engine commands (`R37.8`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EngineError {
+pub struct EngineErrorInner {
     pub code: ErrorCode,
     pub category: ErrorCategory,
     pub(crate) message: String,
     pub retryable: bool,
     pub remediation: Option<String>,
     pub details: Option<Value>,
+}
+
+impl EngineErrorInner {
+    /// Diagnostic message text.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+/// Structured error returned by engine commands and file I/O operations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct EngineError(Box<EngineErrorInner>);
+
+impl std::ops::Deref for EngineError {
+    type Target = EngineErrorInner;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for EngineError {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
 }
 
 impl EngineError {
@@ -39,34 +67,53 @@ impl EngineError {
     /// Construct a structured engine error with an explicit [`ErrorCode`].
     #[must_use]
     pub fn with_code(code: ErrorCode, message: impl Into<String>) -> Self {
-        Self { code, category: code.category(), message: message.into(), retryable: false, remediation: None, details: None }
+        Self(Box::new(EngineErrorInner {
+            code,
+            category: code.category(),
+            message: message.into(),
+            retryable: false,
+            remediation: None,
+            details: None,
+        }))
     }
 
     /// Attach an actionable remediation suggestion for callers and users.
     #[must_use]
     pub fn with_remediation(mut self, remediation: impl Into<String>) -> Self {
-        self.remediation = Some(remediation.into());
+        self.0.remediation = Some(remediation.into());
         self
     }
 
     /// Attach structured diagnostic details metadata.
     #[must_use]
     pub fn with_details(mut self, details: Value) -> Self {
-        self.details = Some(details);
+        self.0.details = Some(details);
         self
     }
 
     /// Mark whether retrying the operation might succeed without input changes.
     #[must_use]
-    pub const fn with_retryable(mut self, retryable: bool) -> Self {
-        self.retryable = retryable;
+    pub fn with_retryable(mut self, retryable: bool) -> Self {
+        self.0.retryable = retryable;
         self
     }
 
     /// Diagnostic message text.
     #[must_use]
     pub fn message(&self) -> &str {
-        &self.message
+        &self.0.message
+    }
+
+    /// Consume this error and return the owned diagnostic message without cloning.
+    #[must_use]
+    pub fn into_message(self) -> String {
+        self.0.message
+    }
+
+    /// Consume this error and unbox its inner payload without cloning.
+    #[must_use]
+    pub fn into_inner(self) -> EngineErrorInner {
+        *self.0
     }
 }
 
@@ -810,5 +857,18 @@ mod tests {
             EngineError::from(FormatError::XmlLimitExceeded { offset: 0, reason: String::from("DOM heap budget exceeded") }).code,
             ErrorCode::ResourceLimit
         );
+    }
+
+    #[test]
+    fn engine_error_is_pointer_sized_and_serializes_transparently() {
+        assert_eq!(std::mem::size_of::<EngineError>(), std::mem::size_of::<usize>());
+        let err = EngineError::with_code(ErrorCode::BadInput, "bad param").with_remediation("fix param").with_retryable(true);
+        let json_val = serde_json::to_value(&err).expect("serialize EngineError");
+        assert_eq!(json_val.get("code"), Some(&json!("bad_input")));
+        assert_eq!(json_val.get("message"), Some(&json!("bad param")));
+        assert_eq!(json_val.get("remediation"), Some(&json!("fix param")));
+        assert_eq!(json_val.get("retryable"), Some(&json!(true)));
+        let roundtrip: EngineError = serde_json::from_value(json_val).expect("deserialize EngineError");
+        assert_eq!(roundtrip, err);
     }
 }

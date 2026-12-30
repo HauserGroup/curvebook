@@ -71,7 +71,7 @@ pub struct CliErrorEnvelope {
 impl CliError {
     /// Process exit code associated with this error variant (`1`, `2`, or `130`).
     #[must_use]
-    pub const fn exit_code(&self) -> u8 {
+    pub fn exit_code(&self) -> u8 {
         match self {
             Self::Usage(_) | Self::Schema(_) | Self::PathEscape(_) => EXIT_USAGE_OR_POLICY,
             Self::Runtime(_) | Self::ReportedRuntime(_) => EXIT_RUNTIME,
@@ -218,12 +218,12 @@ impl CliError {
     /// category, retryability, remediation, and details instead of flattening them into `Runtime` (`CB-1130`).
     #[must_use]
     pub fn with_context(err: impl Into<EngineError>, context: &str) -> Self {
-        let err = err.into();
-        let mut out = EngineError::with_code(err.code, format!("{context}: {}", err.message()));
-        out.category = err.category;
-        out.retryable = err.retryable;
-        out.remediation = err.remediation;
-        out.details = err.details;
+        let inner = err.into().into_inner();
+        let mut out = EngineError::with_code(inner.code, format!("{context}: {}", inner.message()));
+        out.category = inner.category;
+        out.retryable = inner.retryable;
+        out.remediation = inner.remediation;
+        out.details = inner.details;
         Self::from(out)
     }
 }
