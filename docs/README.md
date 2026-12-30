@@ -43,7 +43,7 @@ Read [AGENTS.md](../AGENTS.md), [known pitfalls](pitfalls.md), [engineering pitf
 | [MCP server internals](mcp.md) and [control protocol specification](control-protocol.md) | Source builds, client presets, and implementation detail behind the published automation reference |
 | [Localization](localization.md) | Catalog entries, locales, fallback, fonts, and translation review |
 | [Licences](licences.md) | Dependency and asset licence policy (contributor credits live in [CONTRIBUTING.md](../CONTRIBUTING.md#6-licensing-attribution--security)) |
-| Implementation specifications | [Data tables and transforms](implementation/data-tables-and-transforms.md), [statistics](implementation/statistics-implementation.md), [curve fitting](implementation/curve-fitting-implementation.md), [graphing and layouts](implementation/graphing-and-layouts.md), [GUI layout specification](implementation/gui-layout-spec.md), and [scripting and automation](implementation/scripting-and-automation.md) |
+| Implementation specifications | [Data tables and transforms](implementation/data-tables-and-transforms.md), [statistics](implementation/statistics-implementation.md), [curve fitting](implementation/curve-fitting-implementation.md), [graphing and layouts](implementation/graphing-and-layouts.md), [GUI layout specification](implementation/gui-layout-spec.md), [scripting and automation](implementation/scripting-and-automation.md), and [desktop, interop & editor engineering notes](implementation/desktop-and-interop-notes.md) |
 
 ## Status & evidence
 
