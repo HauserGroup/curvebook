@@ -1,6 +1,6 @@
 # Desktop, Interop, and Editor Engineering Notes
 
-> **Tier 3 internal engineering notes (unpublished).** Captured `2026-12-30` from a cross-project engineering review of pure-Rust `egui` / `wgpu` desktop spreadsheet architectures. Every recommendation is written as an independent CurveBook requirement against CurveBook's actual files and roadmap items (`R30.9`, `R24.2`, `R31.9`, `R37.5`); any new crates.io dependency must still clear [`docs/licences.md`](../licences.md) and [`deny.toml`](../../deny.toml).
+> **Tier 3 internal engineering notes (unpublished).** Captured `2026-12-30` from a cross-project engineering review of pure-Rust `egui` / `wgpu` desktop spreadsheet architectures. Every recommendation is written as an independent CurveBook requirement against CurveBook's actual files and roadmap items (`R30.9`, `R24.1`, `R24.2`, `R26.17`, `R26.18`, `R31.9`, `R37.5`, and parked post-`1.0` items); any new crates.io dependency must still clear [`docs/licences.md`](../licences.md) and [`deny.toml`](../../deny.toml).
 
 ---
 
@@ -25,7 +25,9 @@
 
 ---
 
-## 2. Desktop `wgpu` Startup and Host-Font Validation Hardening
+## 2. Desktop Host Hardening: GPU Startup, Fonts, Logging, Linux Theme/Chrome, and Shutdown Lifecycle
+
+### 2.1 `wgpu` Startup and Host-Font Validation Hardening
 
 CurveBook already implements `Dx12Compiler::Fxc`, Windows Vulkan avoidance, Linux DRM compositor matching, and a crash-safe persistent `gpu-startup-state.json` sentinel with `FirstFrameHangGuard` in [`apps/curvebook/src/gui_window/gpu_startup.rs`](../../apps/curvebook/src/gui_window/gpu_startup.rs) and [`apps/curvebook/src/gui_window/scale_and_app.rs`](../../apps/curvebook/src/gui_window/scale_and_app.rs). Three targeted hardenings remain worthwhile:
 
@@ -33,9 +35,24 @@ CurveBook already implements `Dx12Compiler::Fxc`, Windows Vulkan avoidance, Linu
 2. **Windows hardware OpenGL ahead of CPU WARP:** CurveBook's Windows ladder currently steps `Dx12Hardware -> Dx12Warp -> Gl -> Vulkan`. On machines with an OpenGL driver whose GPU lacks DX12 support or fails `required_limits`, probing DX12 adapters up front (`required.check_limits(&adapter.limits())`) and preferring `Backends::GL` (or `Backends::DX12 | Backends::GL` when only WARP is present) keeps rendering on hardware OpenGL instead of falling directly to slow CPU WARP. An in-process retry on startup graphics failure (`DX12 <-> GL`, never Vulkan by default) also avoids making the user relaunch twice.
 3. **Final `skrifa` `charmap().has_map()` font sweep:** [`crates/ui-egui/src/egui_shell/fonts/assembly.rs`](../../crates/ui-egui/src/egui_shell/fonts/assembly.rs) already validates faces through [`sfnt_face_has_vector_outlines`](../../crates/text/src/metrics/sfnt_parse.rs) (blocking macOS `hvgl`-only faces). Extending that gate with `font.charmap().has_map()` rejects truncated or broken faces that parse headers but map no characters, and running a final `drop_unparseable_fonts(&mut egui::FontDefinitions)` pass immediately before `ctx.set_fonts(...)` closes edge paths such as CLI `--ttf` overrides in `scale_and_app.rs` so corrupt fonts can never panic `epaint`.
 
+### 2.2 Bridging Third-Party `log::` Diagnostics into `startup.log`
+
+- **Current state:** [`apps/curvebook/src/startup_log.rs`](../../apps/curvebook/src/startup_log.rs) already writes single-line records to `<data_dir>/startup.log` with a symlink-refusing `ConfinedDir`, `0o600` permissions, `256 KiB` rotation, and quoted-text redaction, **but** [`apps/curvebook/Cargo.toml`](../../apps/curvebook/Cargo.toml) does not depend on `log` or call `log::set_logger`. As a result, internal `log::warn!` / `log::error!` diagnostics from `wgpu`, `naga`, `eframe`, `egui`, `winit`, and `muda` vanish on GUI launches with detached `stderr`.
+- **Improvement:** Install a lightweight `log::Log` adapter forwarding into `startup.log` (defaulting third-party crates to `warn` because `wgpu` and `naga` are chatty at `info`, honoring `RUST_LOG` prefix/glob filters, and buffering early startup records in a bounded ring until `<data_dir>` resolves).
+
+### 2.3 Linux OS Dark/Light Theme Following (`System` Mode) and GNOME Wayland Chrome
+
+- **Zero-new-dependency `System` theme on Linux:** [`crates/ui-egui/src/egui_shell/app_modals/preferences.rs`](../../crates/ui-egui/src/egui_shell/app_modals/preferences.rs) currently exposes `Light`, `Dark`, and `High Contrast (AAA)` (no `System` mode), and `winit` does not reliably report Linux dark-mode changes across GNOME, KDE, and Wayland compositors. Because [`crates/ui-os/Cargo.toml`](../../crates/ui-os/Cargo.toml) already depends on `zbus` on Linux, adding a `System` theme option can run a background watcher thread polling `org.freedesktop.portal.Desktop` / `org.freedesktop.portal.Settings` (`org.gnome.desktop.interface` and `org.freedesktop.interface.color-scheme` `color-scheme` -> `"prefer-dark"` / `"prefer-light"`, with per-call timeouts and automatic reconnect on bus I/O errors) without blocking the UI thread or adding new crates.
+- **GNOME Wayland client-side decorations:** [`apps/curvebook/Cargo.toml`](../../apps/curvebook/Cargo.toml) enables `eframe`'s `wayland` feature without Adwaita CSD, leaving GNOME Wayland (which lacks server-side decorations) with `winit`'s bare fallback frame. Enabling `winit`'s `wayland-csd-adwaita-notitle` feature on Linux provides native Adwaita borders and window buttons without embedding a fallback title font.
+
+### 2.4 Tracking Print-Submission Worker Lifecycle on Shutdown
+
+- **Current state:** [`crates/ui-os/src/os_integration/printing.rs`](../../crates/ui-os/src/os_integration/printing.rs) (`launch_xdg_print_portal_async_with_fallback` and `try_launch_xdg_print_portal_async`) spawns `cb-xdg-print-portal` holding `owned_stage_dir` (`StageDirGuard`, keeping the staged PDF alive until the portal replies), then drops `_join_handle` immediately (`map(|(status, _join_handle)| status)`).
+- **Improvement:** Retain active print-submission worker `JoinHandle`s, hold window close while a print handoff is in flight, and join/drain pending print workers during `eframe::App::on_exit` so quitting immediately after printing cannot terminate CUPS/PowerShell/XDG portal handoff early or leave orphaned staging directories behind.
+
 ---
 
-## 3. Data Interchange, Content Sniffing, CSV Export, and HTML Table Paste
+## 3. Data Interchange, Content Sniffing, CSV Export, HTML Paste, and Lossy-Export Memory
 
 ### 3.1 Magic-Byte Content Sniffing and Encrypted-Workbook Detection
 
@@ -58,11 +75,15 @@ CurveBook already implements `Dx12Compiler::Fxc`, Windows Vulkan avoidance, Linu
 - **Current state:** [`crates/ui-os/src/os_integration/clipboard/bundle.rs`](../../crates/ui-os/src/os_integration/clipboard/bundle.rs) writes `CF_HTML` when copying figures, while grid paste ([`crates/ui-egui/src/egui_shell/data_grid/shortcuts.rs`](../../crates/ui-egui/src/egui_shell/data_grid/shortcuts.rs)) reads plain text only.
 - **Improvement:** Parse `text/html` / `CF_HTML` `<table>` payloads before falling back to plain text on grid paste. This preserves multi-line cell values, row/column structure, and spans when scientists copy tables directly from browsers, electronic lab notebooks, Google Sheets, or desktop spreadsheets.
 
+### 3.5 Per-Document `accepted_losses` Memory for Repeated Non-Native Exports
+
+- When a scientist exports or saves to a lossy non-native format and acknowledges the pre-export warning, record the exact accepted loss set in session state per document so subsequent re-exports do not re-prompt unless new lossy content has been added since the last acceptance.
+
 ---
 
 ## 4. Paginated Table Printing (`R24.2`)
 
-[`docs/ROADMAP.md`](../ROADMAP.md#r242-sheet-freezing-figure-layouts-printing--lab-preferences-post-beta) (`R24.2`) tracks paginated `DataSheet` / `InfoSheet` / `ResultSheet` printing. Two clean-room architectural pieces keep it simple and headless-first:
+[`docs/ROADMAP.md`](../ROADMAP.md#r242-sheet-freezing-figure-layouts-printing--lab-preferences-post-beta) (`R24.2`) tracks paginated `DataSheet` / `InfoSheet` / `ResultSheet` printing. Two clean-room architectural pieces keep it simple and headless-first (pair with [§2.4](#24-tracking-print-submission-worker-lifecycle-on-shutdown) for safe shutdown handoff):
 
 1. **Single shared paper-size catalog:** Maintain one canonical paper-size table (for example in `curvebook-doc` or `curvebook-pdf`) mapping standard names and common aliases (`Letter` / `US Letter`, `A4`, `Legal`, `Tabloid`, `B5`, etc.) to exact dimensions in points, plus a nearest-size `for_size(width_pt, height_pt)` lookup within a 2 mm tolerance. Share this table across Print Setup UI, layout pages, and PDF export so page-size normalization never drifts.
 2. **Headless pure-Rust grid pagination:** Compute page breaks, repeating header rows/columns, right-edge text-overflow expansion for unclipped headers/labels, and `from`/`to` page-range selection in an OS-free layout pass before emitting vector pages through `curvebook-pdf` (retaining CurveBook's full font-subsetting and vector typography pipeline).
@@ -91,19 +112,68 @@ CurveBook already implements `Dx12Compiler::Fxc`, Windows Vulkan avoidance, Linu
 
 ---
 
-## 6. Canvas Zoom, Deterministic GUI Tests, and Corpus Diagnostics
+## 6. Desktop Editor, Grid UX, Caching, and Native Multi-Window Patterns
 
-1. **Reversible Ctrl+wheel zoom ladder:** [`crates/ui-egui/src/egui_shell/canvas_view.rs`](../../crates/ui-egui/src/egui_shell/canvas_view.rs) currently forwards raw `ui.input(|i| i.zoom_delta())` multiplicatively. Because `egui` eases scroll-wheel notches over multiple frames, multiplying rounded zoom factors per frame drifts (a notch in plus a notch out does not return cleanly to `100%`). Accumulating discrete wheel notches against a logarithmic ladder (~4 steps per doubling: `25, 30, 35, 42, 50, 60, 70, 85, 100, 120, 140, 170, 200, ...`, never skipping `100%`) while keeping continuous pinch-zoom separate makes wheel zooming predictable and reversible.
-2. **Strict non-host-font `egui_kittest` harness:** Keeping `MissingGlyphPolicy::Panic` and explicit `check_accessibility()` assertions enabled in a shared headless test constructor that installs only pinned test fonts (never scanning host system fonts) catches unnamed widgets and missing glyphs deterministically in CI rather than depending on runner-installed fonts.
-3. **Mismatch-signature grouping in batch corpus checks:** Grouping batch `.pzfx`/`.prism`/`.xlsx` verification mismatches by compact error signature (`expected_kind -> actual_kind` or root-cause tag) makes it easy to spot a single underlying bug across hundreds of corpus files.
+### 6.1 Resetting `TextEditState` on Reused Inline Editor `Id`s (`egui` Pitfall)
+
+- **Current state:** [`crates/ui-egui/src/egui_shell/data_grid/inline_edit.rs`](../../crates/ui-egui/src/egui_shell/data_grid/inline_edit.rs) requests focus on the first frame of a fresh inline cell edit without clearing persisted `egui::text_edit::TextEditState` (there are currently no `TextEditState` resets in `crates/ui-egui/src/`).
+- **Improvement:** On the first frame of a fresh inline cell or text-box edit session, call `egui::text_edit::TextEditState::default().store(ui.ctx(), id)` so a reused editor `Id` can never inherit the previous edit's caret offset, selection range, or `TextEdit`-internal `Ctrl+Z` undo stack.
+
+### 6.2 Reversible Ctrl+Wheel Canvas Zoom Ladder
+
+- [`crates/ui-egui/src/egui_shell/canvas_view.rs`](../../crates/ui-egui/src/egui_shell/canvas_view.rs) currently forwards raw `ui.input(|i| i.zoom_delta())` multiplicatively. Because `egui` eases scroll-wheel notches over multiple frames, multiplying rounded zoom factors per frame drifts (a notch in plus a notch out does not return cleanly to `100%`). Accumulating discrete wheel notches against a logarithmic ladder (~4 steps per doubling: `25, 30, 35, 42, 50, 60, 70, 85, 100, 120, 140, 170, 200, ...`, never skipping `100%`) while keeping continuous pinch-zoom separate makes wheel zooming predictable and reversible.
+
+### 6.3 Scientist Table Ergonomics: Copy as Markdown & Active-Row Highlight
+
+- **Copy Selection as Markdown:** CurveBook exports `methods-report` as Markdown, but has no one-step **Copy as Markdown** command on `DataSheet` / `ResultSheet` grid selections — a high-value shortcut for pasting summary tables into pull requests, electronic lab notebooks, Quarto/Markdown manuscripts, and AI chats.
+- **Highlight active row:** An optional subtle full-row highlight band across the active cell's row makes wide `Grouped`, `MultipleVariables`, and multi-column `ResultSheet` tables easier to track across the screen.
+
+### 6.4 Collapsible Range-Picker Bar with Stable `SheetId` Home Tracking (`R24.1`, `R26.17`, `R26.18`)
+
+- For future multi-sheet data/series pickers (compound graphs in `R24.1` and multi-sheet independent-run / pathway pickers in `R26.17` / `R26.18`), let the modal collapse into a compact single-line bar anchored at its top-left corner while the scientist selects ranges across sheets. Track the dialog's home sheet by stable `SheetId` (surviving sheet renames and reorders) and restore the original sheet and selection when the picker confirms or cancels.
+
+### 6.5 Byte-Budgeted Texture Cache and `Weak<Arc<Sheet>>` Derived-Layout Invalidation
+
+- **Byte-budgeted texture cache with header-only admission and 2-frame guard:** [`crates/ui-egui/src/egui_shell/tex_cache.rs`](../../crates/ui-egui/src/egui_shell/tex_cache.rs) cleanly isolates handles per `egui::Context` via `context_tag`, but evicts solely by fixed entry count (FIFO). For multi-panel `LayoutSheet`s and embedded `ImageAsset` annotations, bound caches by decoded RGBA bytes (for example `64 MiB`), inspect image headers **before** decoding so oversized assets never decode-then-evict every frame, protect entries used in the current or previous frame (`used + 1 < frame`) so visible sets never thrash, and key entries on `Weak<Arc<...>>` so replaced or closed assets prune without per-frame byte hashing.
+- **`Weak<Arc<Sheet>>` `O(1)` derived-layout cache invalidation:** Keying per-sheet UI caches (row/column prefix sums, layout geometry) on `Weak::upgrade()` + `Arc::ptr_eq` invalidates automatically on copy-on-write sheet mutation and drops cleanly when a sheet is deleted.
+
+### 6.6 Native Multi-Window Blueprint on Stock `egui` Immediate Viewports
+
+- CurveBook currently uses an in-window switcher strip and lists multi-window projects under [Parked](../ROADMAP.md#parked). When revisiting native multi-window projects without leaving stock crates.io `egui`, keep one project in `ViewportId::ROOT` and render additional windows via `ctx.show_viewport_immediate`:
+  - Promote a surviving child window into `ViewportId::ROOT` via an `adopt()` handoff when root closes (transferring outer position, inner size, and focus so UI state carries over smoothly).
+  - Cascade new windows by `28 pt` from the last focused window on its monitor.
+  - On macOS, hide the root window instead of exiting when the last document window closes so the native `NSMenu` bar stays alive.
 
 ---
 
-## 7. Non-Goals and Existing CurveBook Strengths
+## 7. Automation, CLI Packaging, Testing, and Corpus/Perf Diagnostics
+
+### 7.1 Zero-Config Live MCP Discovery and Deferred-Frame Confinement
+
+- **Dynamic live desktop discovery (`agent-connection.json`):** Open desktop windows can write a small private connection descriptor (`port`, `pid`, and `token_file` path) inside CurveBook's private data directory and have `curvebook-mcp` re-read it per tool call so live desktop attachment survives restarts and port changes without manual `--control-port` wiring.
+- **Deferred-frame confinement for synthetic UI input:** Whenever an MCP or `--control` request queues synthetic input (`ui.press_key`, `ui.pointer_gesture`, `ui.type_text`), keep the agent's read/write folder confinement active across every subsequent UI frame until the queued synthetic input drains completely so synthetic shortcuts (such as `Cmd+S` / `Ctrl+S`) cannot escape the agent's allowed write roots.
+
+### 7.2 CLI Shell Completions and Man Pages
+
+- **Current state:** [`apps/curvebook-cli/Cargo.toml`](../../apps/curvebook-cli/Cargo.toml) ships no generated shell completions or `.1` man pages for Linux, FreeBSD, or Homebrew packages, while [`apps/curvebook-cli/src/cli_catalog.rs`](../../apps/curvebook-cli/src/cli_catalog.rs) already defines a single typed `CliCommandSpec` / `CliFlagSpec` / `CliPositionalSpec` catalog.
+- **Improvement:** Generate `bash`, `zsh`, `fish`, `elvish`, and PowerShell completions plus per-subcommand `.1` man pages directly from `cli_catalog.rs` (zero new parser crates). If a `clap`-based tool ever combines `clap_complete` and `clap_mangen`, note that `clap_complete::generate_to` mutates `Command` by inserting a synthetic `help` subcommand, so pass a fresh `Command` to `clap_mangen::generate_to` to avoid spurious `*-help-*.1` man pages.
+
+### 7.3 Strict Non-Host-Font `egui_kittest` Harness
+
+- Keeping `MissingGlyphPolicy::Panic` and explicit `check_accessibility()` assertions enabled in a shared headless test constructor that installs only pinned test fonts (never scanning host system fonts) catches unnamed widgets and missing glyphs deterministically in CI rather than depending on runner-installed fonts.
+
+### 7.4 Batch Corpus Mismatch Grouping and Local Benchmark Baseline Diffing
+
+- **Mismatch-signature grouping in batch corpus checks:** Grouping batch `.pzfx`/`.prism`/`.xlsx` verification mismatches by compact error signature (`expected_kind -> actual_kind` or root-cause tag) makes it easy to spot a single underlying bug across hundreds of corpus files.
+- **Local benchmark baseline diffing:** Extending [`apps/curvebook-cli/src/cmd_bench_perf.rs`](../../apps/curvebook-cli/src/cmd_bench_perf.rs) (or a small wrapper around its JSON output without adding unapproved `xtask` subcommands per [`AGENTS.md`](../../AGENTS.md) §3) to store `<target>/bench/{latest,baseline}.json` — deleting stale `latest.json` at run start, refusing `--save` if any scenario fails, refusing cross-workload/row-count comparisons, and printing per-scenario median `%` deltas — keeps local performance tracking crisp and honest.
+
+---
+
+## 8. Non-Goals and Existing CurveBook Strengths
 
 Avoid adopting patterns that conflict with CurveBook's invariants or duplicate stronger existing implementations:
 
 - **Stay on stock crates.io `egui` / `eframe` / `winit`:** Do not introduce git forks of `egui`/`winit` or external framework git dependencies; preserve CurveBook's registry-only `deny.toml` policy and clean `cargo xtask layers` boundary.
 - **Keep CurveBook's stricter safety and time rules:** Maintain workspace-wide `unwrap_used`/`expect_used`/`panic`/`string_slice` denies and the `no chrono` policy (`AGENTS.md` §1).
 - **Keep CurveBook's stronger typography and vector pipeline:** CurveBook already uses `harfrust`, `unicode-bidi`, `vello_cpu`, and `subsetter` for real complex-script shaping and embedded PDF font subsetting.
-- **Already solved in CurveBook (no rework needed):** HMAC-SHA256 `--control` challenge-response authentication ([`auth_protocol.rs`](../../crates/ui-egui/src/control_io/transport/auth_protocol.rs)), CoW undo snapshots with retained-cell budgets ([`undo.rs`](../../crates/engine/src/undo.rs)), `Session::execute` panic-guard rollback ([`crates/engine/src/lib.rs`](../../crates/engine/src/lib.rs)), `Dx12Compiler::Fxc` + crash-safe GPU startup sentinel ([`gpu_startup.rs`](../../apps/curvebook/src/gui_window/gpu_startup.rs)), CSV `sep=` import ([`crates/format-core/src/csv/mod.rs`](../../crates/format-core/src/csv/mod.rs)), and macOS `hvgl`-only font filtering ([`sfnt_parse.rs`](../../crates/text/src/metrics/sfnt_parse.rs)).
+- **Already solved in CurveBook (no rework needed):** HMAC-SHA256 `--control` challenge-response authentication ([`auth_protocol.rs`](../../crates/ui-egui/src/control_io/transport/auth_protocol.rs)), CoW undo snapshots with retained-cell budgets ([`undo.rs`](../../crates/engine/src/undo.rs)), `Session::execute` panic-guard rollback ([`crates/engine/src/lib.rs`](../../crates/engine/src/lib.rs)), `Dx12Compiler::Fxc` + crash-safe GPU startup sentinel ([`gpu_startup.rs`](../../apps/curvebook/src/gui_window/gpu_startup.rs)), hardened rotating `startup.log` with `ConfinedDir`, `0o600` permissions, and quoted-text redaction ([`startup_log.rs`](../../apps/curvebook/src/startup_log.rs)), `SheetId`-tracked inline grid edits across discarded layout passes ([`inline_edit.rs`](../../crates/ui-egui/src/egui_shell/data_grid/inline_edit.rs)), CSV `sep=` import ([`crates/format-core/src/csv/mod.rs`](../../crates/format-core/src/csv/mod.rs)), macOS `hvgl`-only font filtering ([`sfnt_parse.rs`](../../crates/text/src/metrics/sfnt_parse.rs)), Windows MSI install-policy verification ([`check-install-policy.ps1`](../../packaging/windows/check-install-policy.ps1)), and commit-SHA-pinned GitHub Actions in `.github/workflows/`.
