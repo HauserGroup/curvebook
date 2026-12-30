@@ -965,5 +965,15 @@ fn live_caption_inspector_accesskit_ownership_review_and_locale_switch() -> Test
         .find(|e| e.widget_id.starts_with("inspector.graph.caption.span.") && e.label.contains("Prüfung nötig"))
         .expect("German pending review span");
     ensure(de_pending.label.contains("six complete days"), format!("German locale must keep literal wording: {}", de_pending.label))?;
+    let de_unit_unknown = driver
+        .frame_meta()
+        .entries
+        .iter()
+        .find(|e| e.widget_id.starts_with("inspector.graph.caption.span.") && e.label.contains("Einheiten der Y-Achse"))
+        .expect("German localized linked unit_unknown clause");
+    ensure(
+        de_unit_unknown.label.contains("[Verknüpft] Einheiten der Y-Achse sind nicht angegeben."),
+        format!("expected localized LinkedClause text in German, got: {}", de_unit_unknown.label),
+    )?;
     Ok(())
 }

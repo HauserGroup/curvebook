@@ -20,6 +20,7 @@ use crate::{CommandOutcome, EngineError};
 pub(crate) struct ResolvedCaptionEntry {
     pub(crate) clause_key: String,
     pub(crate) binding: CaptionBindingTarget,
+    pub(crate) group_label: Option<String>,
     pub(crate) typed_value: String,
     pub(crate) unit: Option<String>,
     pub(crate) rendered_english: String,
@@ -53,6 +54,7 @@ pub(crate) fn extract_live_caption_entries(doc: &ProjectDocument, graph: &GraphS
                 entries.push(ResolvedCaptionEntry {
                     clause_key: String::from("figure_title"),
                     binding: CaptionBindingTarget::Graph { sheet_id: graph.id.clone() },
+                    group_label: None,
                     typed_value: title.clone(),
                     unit: None,
                     rendered_english: curvebook_chart::render_clause_english(clause),
@@ -63,6 +65,7 @@ pub(crate) fn extract_live_caption_entries(doc: &ProjectDocument, graph: &GraphS
                 entries.push(ResolvedCaptionEntry {
                     clause_key: format!("axis_scale:{axis}"),
                     binding: CaptionBindingTarget::AxisUnit { axis: axis_slot_from_str(axis) },
+                    group_label: None,
                     typed_value: format!("{scale:?}"),
                     unit: unit.clone(),
                     rendered_english: curvebook_chart::render_clause_english(clause),
@@ -73,6 +76,7 @@ pub(crate) fn extract_live_caption_entries(doc: &ProjectDocument, graph: &GraphS
                 entries.push(ResolvedCaptionEntry {
                     clause_key: format!("unit_unknown:{axis}"),
                     binding: CaptionBindingTarget::AxisUnit { axis: axis_slot_from_str(axis) },
+                    group_label: None,
                     typed_value: String::from("unknown"),
                     unit: None,
                     rendered_english: curvebook_chart::render_clause_english(clause),
@@ -85,7 +89,12 @@ pub(crate) fn extract_live_caption_entries(doc: &ProjectDocument, graph: &GraphS
                     let label = format!("{} (n = {})", g.label, g.count);
                     entries.push(ResolvedCaptionEntry {
                         clause_key: format!("group_count:{idx}"),
-                        binding: CaptionBindingTarget::Group { source_sheet_id: primary_id.clone(), group_index: idx },
+                        binding: CaptionBindingTarget::Group {
+                            source_sheet_id: primary_id.clone(),
+                            group_index: idx,
+                            expected_label: Some(g.label.clone()),
+                        },
+                        group_label: Some(g.label.clone()),
                         typed_value: count_str,
                         unit: Some(if g.summary_only { String::from("entries") } else { String::from("observations") }),
                         rendered_english: label,
@@ -97,6 +106,7 @@ pub(crate) fn extract_live_caption_entries(doc: &ProjectDocument, graph: &GraphS
                 entries.push(ResolvedCaptionEntry {
                     clause_key: format!("selection_rule:{primary_id}"),
                     binding: CaptionBindingTarget::Graph { sheet_id: graph.id.clone() },
+                    group_label: None,
                     typed_value: label.clone(),
                     unit: None,
                     rendered_english: curvebook_chart::render_clause_english(clause),
@@ -107,6 +117,7 @@ pub(crate) fn extract_live_caption_entries(doc: &ProjectDocument, graph: &GraphS
                 entries.push(ResolvedCaptionEntry {
                     clause_key: format!("adjustment:{primary_id}"),
                     binding: CaptionBindingTarget::Graph { sheet_id: graph.id.clone() },
+                    group_label: None,
                     typed_value: format!("{method} ({threshold})"),
                     unit: None,
                     rendered_english: curvebook_chart::render_clause_english(clause),
@@ -118,6 +129,7 @@ pub(crate) fn extract_live_caption_entries(doc: &ProjectDocument, graph: &GraphS
                     entries.push(ResolvedCaptionEntry {
                         clause_key: format!("normalization:{primary_id}"),
                         binding: CaptionBindingTarget::Graph { sheet_id: graph.id.clone() },
+                        group_label: None,
                         typed_value: format!("{prov:?}"),
                         unit: None,
                         rendered_english: curvebook_chart::render_clause_english(clause),
@@ -133,6 +145,7 @@ pub(crate) fn extract_live_caption_entries(doc: &ProjectDocument, graph: &GraphS
                         source_sheet_id: primary_id.clone(),
                         unit: *counting_unit,
                     },
+                    group_label: None,
                     typed_value: analyzed.map_or_else(|| String::from("unavailable"), |n| n.to_string()),
                     unit: None,
                     rendered_english: curvebook_chart::render_clause_english(clause),
@@ -143,6 +156,7 @@ pub(crate) fn extract_live_caption_entries(doc: &ProjectDocument, graph: &GraphS
                 entries.push(ResolvedCaptionEntry {
                     clause_key: format!("stale_notice:{result_sheet_id}"),
                     binding: CaptionBindingTarget::Result { result_sheet_id: result_sheet_id.clone() },
+                    group_label: None,
                     typed_value: format!("{state:?}"),
                     unit: None,
                     rendered_english: curvebook_chart::render_clause_english(clause),
@@ -153,6 +167,7 @@ pub(crate) fn extract_live_caption_entries(doc: &ProjectDocument, graph: &GraphS
                 entries.push(ResolvedCaptionEntry {
                     clause_key: format!("display_accounting:{series_label}"),
                     binding: CaptionBindingTarget::Graph { sheet_id: graph.id.clone() },
+                    group_label: None,
                     typed_value: visible.to_string(),
                     unit: Some(String::from("visible")),
                     rendered_english: curvebook_chart::render_clause_english(clause),
@@ -163,6 +178,7 @@ pub(crate) fn extract_live_caption_entries(doc: &ProjectDocument, graph: &GraphS
                 entries.push(ResolvedCaptionEntry {
                     clause_key: format!("reconciliation:{primary_id}"),
                     binding: CaptionBindingTarget::Graph { sheet_id: graph.id.clone() },
+                    group_label: None,
                     typed_value: format!("{total_recorded}/{analyzed}/{visible_active}"),
                     unit: None,
                     rendered_english: curvebook_chart::render_clause_english(clause),
@@ -234,25 +250,57 @@ pub(crate) fn reconcile_caption_spec(spec: &mut FigureCaptionSpec, doc: &Project
     let live_entries = extract_live_caption_entries(doc, graph);
     let by_key: BTreeMap<&str, &ResolvedCaptionEntry> = live_entries.iter().map(|e| (e.clause_key.as_str(), e)).collect();
 
-    let span_ids: Vec<(String, Option<String>, bool, bool)> = spec
+    struct SpanSyncRow {
+        span_id: String,
+        clause_key: Option<String>,
+        expected_group_label: Option<Option<String>>,
+        is_broken: bool,
+        is_linked: bool,
+    }
+    let span_rows: Vec<SpanSyncRow> = spec
         .spans
         .iter()
-        .map(|s| {
-            let is_group = matches!(s.binding(), Some(CaptionBindingTarget::Group { .. }));
-            let is_linked = matches!(s.kind, CaptionSpanKind::LinkedClause { .. });
-            (s.id.clone(), s.clause_key().map(str::to_owned), is_group, is_linked)
+        .map(|s| SpanSyncRow {
+            span_id: s.id.clone(),
+            clause_key: s.clause_key().map(str::to_owned),
+            expected_group_label: match s.binding() {
+                Some(CaptionBindingTarget::Group { expected_label, .. }) => Some(expected_label.clone()),
+                _ => None,
+            },
+            is_broken: matches!(s.binding(), Some(CaptionBindingTarget::Broken { .. })),
+            is_linked: matches!(s.kind, CaptionSpanKind::LinkedClause { .. }),
         })
         .collect();
 
-    for (span_id, key_opt, is_group, is_linked) in span_ids {
+    for row in span_rows {
+        let SpanSyncRow { span_id, clause_key: key_opt, expected_group_label, is_broken, is_linked } = row;
+        // Never clear or overwrite a poisoned `Broken` link even if a key/index matches later.
+        if is_broken {
+            continue;
+        }
         let Some(key) = key_opt else {
             continue;
         };
         if let Some(entry) = by_key.get(key.as_str()) {
+            // If a positional Group binding carries an expected label that no longer matches the
+            // live group at this index (e.g. group 0 was deleted and group 1 shifted left), poison
+            // the binding instead of silently relabeling another group.
+            if let Some(Some(expected)) = expected_group_label.as_ref()
+                && entry.group_label.as_deref() != Some(expected.as_str())
+            {
+                spec.poison_missing_group(
+                    &span_id,
+                    format!(
+                        "bound group `{expected}` shifted or was removed (index now holds `{}`)",
+                        entry.group_label.as_deref().unwrap_or("unknown")
+                    ),
+                );
+                continue;
+            }
             let val = if is_linked { entry.rendered_english.as_str() } else { entry.typed_value.as_str() };
             let unit = if is_linked { None } else { entry.unit.as_deref() };
             spec.reconcile_live_value(&span_id, val, unit);
-        } else if is_group {
+        } else if expected_group_label.is_some() {
             spec.poison_missing_group(&span_id, format!("group binding `{key}` is no longer present in the source table"));
         }
     }

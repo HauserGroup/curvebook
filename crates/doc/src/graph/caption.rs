@@ -65,6 +65,10 @@ pub enum CaptionBindingTarget {
         source_sheet_id: SheetId,
         /// Zero-based group/column index inside `source_sheet_id`.
         group_index: usize,
+        /// Optional expected group/column title recorded at bind time so positional shifts
+        /// (for example deleting group 0) poison the link rather than silently relabeling.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_label: Option<String>,
     },
     /// Bound to an axis unit declaration slot.
     AxisUnit {
@@ -133,7 +137,7 @@ impl CaptionBindingTarget {
             Self::Comparison { result_sheet_id, .. } if !existing_sheets.contains(result_sheet_id) => {
                 Some((result_sheet_id.clone(), None, "bound comparison result deleted"))
             }
-            Self::Group { source_sheet_id, group_index } if !existing_sheets.contains(source_sheet_id) => {
+            Self::Group { source_sheet_id, group_index, .. } if !existing_sheets.contains(source_sheet_id) => {
                 Some((source_sheet_id.clone(), Some(*group_index), "bound source group sheet deleted"))
             }
             Self::CountingUnit { result_sheet_id, source_sheet_id, .. } => {
@@ -159,7 +163,7 @@ impl CaptionBindingTarget {
 
     /// Poison a [`Self::Group`] binding when its group index no longer exists in the source table.
     pub fn poison_missing_group(&mut self, reason: impl Into<String>) -> bool {
-        if let Self::Group { source_sheet_id, group_index } = self {
+        if let Self::Group { source_sheet_id, group_index, .. } = self {
             let former_sheet_id = Some(source_sheet_id.clone());
             let former_group_index = Some(*group_index);
             *self = Self::Broken { reason: reason.into(), former_sheet_id, former_group_index };
@@ -423,6 +427,10 @@ impl FigureCaptionSpec {
         let Some(span) = self.spans.iter_mut().find(|s| s.id == span_id) else {
             return false;
         };
+        // Never clear or overwrite a poisoned `Broken` link via a matching key/index.
+        if matches!(span.binding(), Some(CaptionBindingTarget::Broken { .. })) {
+            return false;
+        }
         match &mut span.kind {
             CaptionSpanKind::LinkedClause { last_value, .. } => {
                 let next = Some(new_value.to_owned());

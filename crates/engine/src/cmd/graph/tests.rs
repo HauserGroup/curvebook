@@ -494,14 +494,43 @@ fn live_caption_edits_preserve_prose_flag_changes_poison_lost_links_and_roundtri
     let reopened: curvebook_doc::GraphSheet = serde_json::from_str(&raw_json).unwrap();
     assert_eq!(reopened.spec.caption, session.document().graph_sheet(&SheetId::new("g-cap")).unwrap().spec.caption);
 
-    // 8. Losing group 1 poisons its link to Broken + SourceMissing (NEVER relabels group 0).
-    let mut poisoned_cap = reopened.spec.caption.clone().unwrap();
-    assert!(poisoned_cap.poison_missing_group("group_count:1", "group deleted"));
-    let lost = poisoned_cap.spans.iter().find(|s| s.id == "group_count:1").unwrap();
-    assert!(matches!(lost.binding(), Some(CaptionBindingTarget::Broken { former_group_index: Some(1), .. })));
-    assert!(matches!(&lost.kind, CaptionSpanKind::OverriddenFact { review_state: CaptionSpanReviewState::SourceMissing { .. }, .. }));
+    // 8. Losing a group via real `table.deleteColumns` + `sync` poisons BOTH the removed index AND
+    //    any shifted positional binding whose `expected_label` no longer matches (never relabels Control -> Treated!).
+    let mut col_shift = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap();
+    col_shift.data_sets[0].title = String::from("Control");
+    col_shift.data_sets[1].title = String::from("Treated");
+    for r in 0..3 {
+        col_shift.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64);
+        col_shift.data_sets[1].cells[r][0] = Cell::number((r + 10) as f64);
+    }
+    let mut doc_shift = ProjectDocument::new("Group Shift").unwrap();
+    doc_shift.add_data_sheet(DataSheet::new(SheetId::new("col-shift"), "Shift", TableArchetype::Column(col_shift)).unwrap()).unwrap();
+    let mut s_shift = Session::from_document(doc_shift);
+    s_shift.execute("graph.create", json!({ "data_sheet_id": "col-shift", "sheet_id": "g-shift" })).unwrap();
+    s_shift.execute("graph.editCaption", json!({ "sheet_id": "g-shift", "action": "init_auto" })).unwrap();
+    s_shift.execute("table.deleteColumns", json!({ "sheet_id": "col-shift", "cols": [0] })).unwrap();
+    s_shift.execute("graph.editCaption", json!({ "sheet_id": "g-shift", "action": "sync" })).unwrap();
+    let cap_shift = s_shift.document().graph_sheet(&SheetId::new("g-shift")).unwrap().spec.caption.as_ref().unwrap();
+    let shifted_g0 = cap_shift.spans.iter().find(|s| s.id == "group_count:0").unwrap();
+    let missing_g1 = cap_shift.spans.iter().find(|s| s.id == "group_count:1").unwrap();
+    assert!(
+        matches!(shifted_g0.binding(), Some(CaptionBindingTarget::Broken { former_group_index: Some(0), .. })),
+        "deleting group 0 must poison group_count:0 instead of relabeling it to Treated: {shifted_g0:?}"
+    );
+    assert!(
+        matches!(missing_g1.binding(), Some(CaptionBindingTarget::Broken { former_group_index: Some(1), .. })),
+        "deleting group 0 must poison group_count:1: {missing_g1:?}"
+    );
+    // Syncing again must NEVER clear a poisoned Broken binding even though `group_count:0` exists in live facts!
+    s_shift.execute("graph.editCaption", json!({ "sheet_id": "g-shift", "action": "sync" })).unwrap();
+    let cap_shift_again = s_shift.document().graph_sheet(&SheetId::new("g-shift")).unwrap().spec.caption.as_ref().unwrap();
+    assert!(
+        matches!(cap_shift_again.spans.iter().find(|s| s.id == "group_count:0").unwrap().binding(), Some(CaptionBindingTarget::Broken { .. })),
+        "re-sync must never clear a poisoned Broken binding"
+    );
 
-    // 9. Mark reviewed accepts 4 as current; undo restores previous state; reset clears back to automatic.
+    // 9. Mark reviewed accepts 4 as current; undo restores previous state; deleting a bound result sheet via
+    //    `sheet.delete` poisons the link and `sync` leaves it Broken + SourceMissing; reset clears back to automatic.
     session.execute("graph.editCaption", json!({ "sheet_id": "g-cap", "action": "mark_reviewed", "span_id": "group_count:1" })).unwrap();
     assert!(matches!(
         &session.document().graph_sheet(&SheetId::new("g-cap")).unwrap().spec.caption.as_ref().unwrap().spans.iter().find(|s| s.id == "group_count:1").unwrap().kind,
@@ -524,6 +553,52 @@ fn live_caption_edits_preserve_prose_flag_changes_poison_lost_links_and_roundtri
             .kind,
         CaptionSpanKind::OverriddenFact { review_state: CaptionSpanReviewState::PendingReview { .. }, .. }
     ));
+
+    let mut s_del = Session::from_document(session.document().clone());
+    s_del.execute("analysis.run", json!({ "source_sheet_id": "col-cap", "kind": "one_way_anova", "sheet_id": "res-cap" })).unwrap();
+    if let Some(gs) = s_del.doc.graph_sheet_mut(&SheetId::new("g-cap"))
+        && let Some(cap) = gs.spec.caption.as_mut()
+    {
+        cap.spans.push(curvebook_doc::CaptionSpan {
+            id: String::from("stale_notice:res-cap"),
+            kind: CaptionSpanKind::OverriddenFact {
+                clause_key: String::from("stale_notice:res-cap"),
+                binding: CaptionBindingTarget::Result { result_sheet_id: SheetId::new("res-cap") },
+                literal_text: String::from("adjusted comparison"),
+                last_reviewed_value: String::from("up_to_date"),
+                unit: None,
+                current_value: Some(String::from("up_to_date")),
+                review_state: CaptionSpanReviewState::Current,
+                required_qualification: false,
+            },
+        });
+    }
+    s_del.execute("sheet.delete", json!({ "sheet_id": "res-cap", "cascade": false })).unwrap();
+    let after_del = s_del.document().graph_sheet(&SheetId::new("g-cap")).unwrap().spec.caption.as_ref().unwrap();
+    let del_span = after_del.spans.iter().find(|s| s.id == "stale_notice:res-cap").unwrap();
+    assert!(matches!(del_span.binding(), Some(CaptionBindingTarget::Broken { .. })));
+    assert!(matches!(&del_span.kind, CaptionSpanKind::OverriddenFact { review_state: CaptionSpanReviewState::SourceMissing { .. }, .. }));
+    s_del.execute("graph.editCaption", json!({ "sheet_id": "g-cap", "action": "sync" })).unwrap();
+    let after_del_sync = s_del.document().graph_sheet(&SheetId::new("g-cap")).unwrap().spec.caption.as_ref().unwrap();
+    assert!(matches!(
+        &after_del_sync.spans.iter().find(|s| s.id == "stale_notice:res-cap").unwrap().kind,
+        CaptionSpanKind::OverriddenFact {
+            binding: CaptionBindingTarget::Broken { .. },
+            review_state: CaptionSpanReviewState::SourceMissing { .. },
+            ..
+        }
+    ));
+    let mut direct_broken = after_del_sync.clone();
+    assert!(!direct_broken.reconcile_live_value("stale_notice:res-cap", "up_to_date", None));
+    assert!(matches!(
+        &direct_broken.spans.iter().find(|s| s.id == "stale_notice:res-cap").unwrap().kind,
+        CaptionSpanKind::OverriddenFact {
+            binding: CaptionBindingTarget::Broken { .. },
+            review_state: CaptionSpanReviewState::SourceMissing { .. },
+            ..
+        }
+    ));
+
     session.execute("graph.editCaption", json!({ "sheet_id": "g-cap", "action": "reset" })).unwrap();
     assert!(session.document().graph_sheet(&SheetId::new("g-cap")).unwrap().spec.caption.is_none());
 }

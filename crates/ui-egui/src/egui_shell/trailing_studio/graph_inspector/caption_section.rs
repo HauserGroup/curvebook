@@ -10,8 +10,42 @@ use serde_json::json;
 use crate::egui_shell::trailing_studio::TrailingStudioContext;
 use crate::egui_shell::trailing_studio::helpers::{StudioButtonSpec, studio_full_button, studio_subheader_with_tooltip};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, widgets};
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_template};
 use crate::inspect::ZLayer;
+
+/// Localize a generated `LinkedClause` via the `caption.*` catalog templates without ever
+/// translating `AuthorProse` or `OverriddenFact::literal_text`.
+fn render_localized_linked_clause(locale: &str, clause_key: &str, fallback: Option<&str>) -> String {
+    if let Some(axis) = clause_key.strip_prefix("unit_unknown:")
+        && let Some(loc) = tr_template(locale, "caption.unit_unknown", &[("axis", axis)])
+    {
+        return loc;
+    }
+    if let Some(axis) = clause_key.strip_prefix("axis_scale:")
+        && let Some(raw) = fallback
+        && let Some(scale) = raw.split(" display scale").next().and_then(|s| s.split(" uses a ").nth(1))
+    {
+        let key = if raw.contains("not data normalisation") { "caption.axis_log_scale" } else { "caption.axis_scale" };
+        if let Some(loc) = tr_template(locale, key, &[("axis", axis), ("scale", scale)]) {
+            return loc;
+        }
+    }
+    if clause_key == "figure_title"
+        && let Some(raw) = fallback
+        && let Some(title) = raw.strip_prefix("Figure: ").map(|s| s.trim_end_matches('.'))
+        && let Some(loc) = tr_template(locale, "caption.figure_title", &[("title", title)])
+    {
+        return loc;
+    }
+    if clause_key.starts_with("selection_rule:")
+        && let Some(raw) = fallback
+        && let Some(label) = raw.strip_prefix("Selection rule: ").map(|s| s.trim_end_matches('.'))
+        && let Some(loc) = tr_template(locale, "caption.selection_rule", &[("label", label)])
+    {
+        return loc;
+    }
+    fallback.unwrap_or(clause_key).to_owned()
+}
 
 fn ownership_badge(locale: &str, span: &CaptionSpan) -> (&'static str, String) {
     match &span.kind {
@@ -72,13 +106,14 @@ pub(super) fn render_live_caption_section(
     }
 
     for (idx, span) in caption.spans.iter().enumerate() {
-        let (_, badge) = ownership_badge(locale, span);
+        let (ownership_code, badge) = ownership_badge(locale, span);
         let summary = match &span.kind {
-            CaptionSpanKind::LinkedClause { last_value, binding, .. } => {
+            CaptionSpanKind::LinkedClause { clause_key, last_value, binding, .. } => {
                 if matches!(binding, CaptionBindingTarget::Broken { .. }) {
                     format!("[{badge}] {}: {}", span.id, tr(locale, "caption_editor.badge.source_missing"))
                 } else {
-                    format!("[{badge}] {}", last_value.as_deref().unwrap_or(&span.id))
+                    let localized = render_localized_linked_clause(locale, clause_key, last_value.as_deref());
+                    format!("[{badge}] {localized}")
                 }
             }
             CaptionSpanKind::AuthorProse { text } => format!("[{badge}] {text}"),
@@ -114,7 +149,7 @@ pub(super) fn render_live_caption_section(
                 role: "label",
                 label: &summary,
                 command_id: None,
-                value: Some(json!({ "span_id": span.id, "ownership": ownership_badge(locale, span).0 })),
+                value: Some(json!({ "span_id": span.id, "ownership": ownership_code })),
                 enabled: ctx_in.enabled,
                 disabled_reason: None,
                 z_layer: ZLayer::Workspace,
