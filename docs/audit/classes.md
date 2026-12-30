@@ -17,6 +17,8 @@ States: `open` (no guard yet), `guarded` (guard on `main`), `partial` (guard on 
 | [undo-and-rollback](#undo-and-rollback) | `open` | Undoing any edit or rolling back a failed operation restores the exact prior document, formatting, selection, and dirty state, and frozen sheets refuse mutating edits |
 | [honest-figures](#honest-figures) | `open` | Every plotted mark, axis tick, break, legend entry, and omission warning in a figure faithfully reflects the data and axis limits, without overlapping or unreadable labels |
 | [export-fidelity](#export-fidelity) | `open` | Every exported file preserves the source's values, styling, text, and physical size — or warns what it dropped — and every interchange export reopens intact |
+| [save-and-reopen](#save-and-reopen) | `open` | Anything CurveBook saves reopens with the same data, links, and figures, older versions migrate without changing meaning, and saves never misreport disk state or resurrect discarded edits |
+| [locale-fidelity](#locale-fidelity) | `open` | Under every locale and script, entering, pasting, replacing, converting, and reading numbers or Unicode/RTL text preserves exact values and characters without 1,000× corruption or split graphemes |
 
 ## table-edits
 
@@ -147,3 +149,27 @@ Every figure, layout, table, or result exported to SVG, PDF, PNG, TIFF, EMF, `.d
 | `CB-2023` SVG groups numbered per cell · `CB-2024` raster hairlines blurred · `CB-2026` hairlines vanish at low DPI · `CB-2027` exported SVG element IDs collide | `ce0a6c415` |
 
 **Extend:** `crates/engine/tests/core_suite/export_parity_tests.rs`, `figure_and_data_export.rs`, and `crates/format/tests/format_suite/interop_and_export.rs`. Sweep all 24 graph families, multi-panel layouts, and rich result/data tables across every export backend, validating emitted bytes, metadata, warnings, `--strict`, and interchange reopen round-trips.
+
+## save-and-reopen
+
+Anything CurveBook writes to `.curvebook`, `.curvebook.d`, or `.cbtemplate` reopens with identical data, links, analyses, and figures. Older schema versions migrate without altering behaviour, Save As preserves portable link resolution, post-commit disk errors never misreport retryability or dirty state, and edits discarded via "Don't Save" never reappear.
+
+| Known bugs | Prove on |
+|---|---|
+| `CB-1408` v13→v14 migration turns default gutter sentinel into explicit override | `b35155057` |
+| `CB-1441` Save As to distant folder keeps shadowing relative link · `CB-1444` v0.3.0 projects with progressive/CMYK JPEG fail to open | `a24226ba8` |
+| `CB-1553` v0.2.0 projects with legacy axis/colour values refuse to open · `CB-1591` / `CB-1593` saved linked CSV (>10k cells) or large manifest (>4 MiB) fails to reopen · `CB-1592` large v0.3.0 checkpoint fails upgrade · `CB-1661` / `CB-1970` post-rename sync/recovery failure misreported as failed/retryable save · `CB-1662` relative save path wipes portable links · `CB-1964` discarded "Don't Save" edits reappear | `2b4a344b1` |
+| `CB-2007` v13 migration silently enables raster layers on dense scatter plots | `ce0a6c415` |
+
+**Extend:** `crates/format/tests/format_suite/release_compat.rs`, `crates/engine/tests/core_suite/compat_project_upgrade.rs`, and `recovery_wal_regression.rs`.
+
+## locale-fidelity
+
+Under both dot-decimal and comma-decimal locales and across non-ASCII/RTL/combining-mark scripts, entering, pasting, replacing, converting, formatting, cursor-editing, and hovering numbers or text preserves exact values and grapheme clusters without 1,000× corruption or silent numeric-to-text drift.
+
+| Known bugs | Prove on |
+|---|---|
+| `CB-1538` pasting dot-decimal block under comma locale shifts 1,000× · `CB-1564` Replace All corrupts decimal-comma numbers · `CB-1568` Plate Map text box round-trip corrupts comma decimals · `CB-1704` thousands commas read 1,000× too small · `CB-1792` word movement stalls on combining marks · `CB-1793` RTL measurement diverges from drawing · `CB-1800` Backspace splits flag/skin-tone emoji | `2b4a344b1` |
+| `CB-1424` `table.setVariableRole` shifts `1.500` to `1.5` and drops `2,5` · `CB-1425` grid edit over text cell leaves typed numbers as text | `ce0a6c415` |
+
+**Extend:** `crates/engine/tests/core_suite/data_ingestion_locale_matrix.rs`, `crates/text/tests/text_suite/rich_text_edit.rs`, and `crates/ui-egui/tests/ui_shell_suite/i18n_theme.rs`.
