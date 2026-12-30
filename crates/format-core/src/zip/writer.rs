@@ -24,6 +24,7 @@ pub(crate) struct BorrowedZipWriter<'a> {
     total_uncompressed: u64,
     limits: ZipLimits,
     compression: Compression,
+    always_deflate: bool,
 }
 
 impl Default for BorrowedZipWriter<'_> {
@@ -35,12 +36,18 @@ impl Default for BorrowedZipWriter<'_> {
 impl<'a> BorrowedZipWriter<'a> {
     #[must_use]
     pub(crate) fn with_limits(limits: ZipLimits) -> Self {
-        Self { entries: BTreeMap::new(), total_uncompressed: 0, limits, compression: Compression::default() }
+        Self { entries: BTreeMap::new(), total_uncompressed: 0, limits, compression: Compression::default(), always_deflate: false }
     }
 
     #[must_use]
     pub(crate) fn with_compression(mut self, compression: Compression) -> Self {
         self.compression = compression;
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_always_deflate(mut self) -> Self {
+        self.always_deflate = true;
         self
     }
 
@@ -110,7 +117,7 @@ impl<'a> BorrowedZipWriter<'a> {
                 continue;
             }
             let raw = payload.data.as_ref();
-            let deflated = prepare_entry_payload(name, raw, self.compression)?;
+            let deflated = prepare_entry_payload(name, raw, self.compression, self.always_deflate)?;
             let method = if deflated.is_some() { CompressionMethod::DEFLATE } else { CompressionMethod::STORE };
             let crc_option = payload.precomputed_crc32.map_or(Crc32Option::Calculate, Crc32Option::Custom);
             let (mut entry, config) = archive
@@ -154,6 +161,17 @@ impl ZipWriter {
         Self { inner: BorrowedZipWriter::with_limits(limits) }
     }
 
+    /// Force every file entry to use `DEFLATE` (falling back to RFC 1951 uncompressed deflate
+    /// blocks via `Compression::none()` for pre-compressed or incompressible payloads).
+    ///
+    /// Required for strict streaming ZIP / OPC readers (such as LibreOffice's OOXML loader) that
+    /// reject `METHOD_STORED` entries carrying ZIP general-purpose bit flag 3 (data descriptors).
+    #[must_use]
+    pub fn with_always_deflate(mut self) -> Self {
+        self.inner = self.inner.with_always_deflate();
+        self
+    }
+
     /// Add an explicit empty directory entry (ending with `/`) to the archive.
     ///
     /// Adding an already-registered directory entry is a deterministic no-op.
@@ -186,13 +204,25 @@ pub(super) fn is_precompressed_asset_name(name: &str) -> bool {
         || ext.eq_ignore_ascii_case("tiff")
 }
 
-fn prepare_entry_payload(name: &str, raw: &[u8], compression: Compression) -> Result<Option<Vec<u8>>, FormatError> {
+fn encode_deflate_stored_blocks(raw: &[u8]) -> Result<Vec<u8>, FormatError> {
+    let mut encoder = DeflateEncoder::new(Vec::with_capacity(raw.len().saturating_add(32)), Compression::none());
+    encoder.write_all(raw)?;
+    Ok(encoder.finish()?)
+}
+
+fn prepare_entry_payload(name: &str, raw: &[u8], compression: Compression, always_deflate: bool) -> Result<Option<Vec<u8>>, FormatError> {
     if is_precompressed_asset_name(name) {
-        return Ok(None);
+        return if always_deflate { encode_deflate_stored_blocks(raw).map(Some) } else { Ok(None) };
     }
     let est_cap = (raw.len() / 2).min(8 * 1024 * 1024);
     let mut encoder = DeflateEncoder::new(Vec::with_capacity(est_cap), compression);
     encoder.write_all(raw)?;
     let deflated = encoder.finish()?;
-    Ok((deflated.len() < raw.len()).then_some(deflated))
+    if deflated.len() < raw.len() {
+        Ok(Some(deflated))
+    } else if always_deflate {
+        encode_deflate_stored_blocks(raw).map(Some)
+    } else {
+        Ok(None)
+    }
 }

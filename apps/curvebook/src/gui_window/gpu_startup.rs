@@ -282,7 +282,7 @@ fn try_acquire_startup_lock(state_path: &Path) -> StartupLockAttempt {
         Ok(dir) => dir,
         Err(err) => return StartupLockAttempt::Unavailable(err.to_string()),
     };
-    let file = match dir.open_regular_file_append(Path::new(GPU_STARTUP_LOCK_FILE)) {
+    let file = match dir.open_regular_file_lock(Path::new(GPU_STARTUP_LOCK_FILE)) {
         Ok(f) => f,
         Err(err) => return StartupLockAttempt::Unavailable(err.to_string()),
     };

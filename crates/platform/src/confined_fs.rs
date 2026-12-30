@@ -488,17 +488,39 @@ impl ConfinedDir {
     /// [`PlatformError::InvalidPath`] if `rel` is empty or names a symlink/non-regular target, or
     /// [`PlatformError::Io`] on OS open/stat failure.
     pub fn open_regular_file_append(&self, rel: &Path) -> Result<File, PlatformError> {
+        let mut opts = CapOpenOptions::new();
+        opts.create(true).append(true);
+        self.open_regular_file_with_options(rel, opts, "append")
+    }
+
+    /// Open (or create with `0o600` on Unix) a regular file inside this directory with read+write
+    /// access suitable for advisory OS locking (`std::fs::File::try_lock`), refusing symlinks and
+    /// non-regular files.
+    ///
+    /// On Windows, `LockFileEx` (`File::try_lock`) requires `GENERIC_READ` or `GENERIC_WRITE` and
+    /// fails with `ERROR_ACCESS_DENIED` on `FILE_APPEND_DATA`-only handles opened via
+    /// [`Self::open_regular_file_append`].
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::PathEscape`] if `rel` escapes this directory handle,
+    /// [`PlatformError::InvalidPath`] if `rel` is empty or names a symlink/non-regular target, or
+    /// [`PlatformError::Io`] on OS open/stat failure.
+    pub fn open_regular_file_lock(&self, rel: &Path) -> Result<File, PlatformError> {
+        let mut opts = CapOpenOptions::new();
+        opts.create(true).read(true).write(true);
+        self.open_regular_file_with_options(rel, opts, "lock")
+    }
+
+    fn open_regular_file_with_options(&self, rel: &Path, mut opts: CapOpenOptions, label: &str) -> Result<File, PlatformError> {
         let clean = validate_relative_subpath(rel, &self.display_root, false)?;
         let display_path = self.display_root.join(&clean);
         if let Some(meta) = self.symlink_metadata_if_exists(&clean)?
             && (meta.is_symlink || !meta.is_file)
         {
             return Err(PlatformError::InvalidPath {
-                reason: format!("refusing unsafe symlink or non-regular append target `{}`", display_path.display()),
+                reason: format!("refusing unsafe symlink or non-regular {label} target `{}`", display_path.display()),
             });
         }
-        let mut opts = CapOpenOptions::new();
-        opts.create(true).append(true);
         #[cfg(unix)]
         {
             opts.mode(0o600);
@@ -509,36 +531,36 @@ impl ConfinedDir {
         }
         let cap_file = self.dir.open_with(&clean, &opts).map_err(|err| {
             if is_escape_io_error(&err) || crate::fs::is_unix_eloop(&err) {
-                PlatformError::InvalidPath { reason: format!("refusing unsafe symlink or escaping append target `{}`", display_path.display()) }
+                PlatformError::InvalidPath { reason: format!("refusing unsafe symlink or escaping {label} target `{}`", display_path.display()) }
             } else {
-                PlatformError::Io { context: format!("open append target `{}`", display_path.display()), message: err.to_string() }
+                PlatformError::Io { context: format!("open {label} target `{}`", display_path.display()), message: err.to_string() }
             }
         })?;
         let std_file = cap_file.into_std();
         let fmeta = std_file.metadata().map_err(|err| PlatformError::Io {
-            context: format!("inspect open append target `{}`", display_path.display()),
+            context: format!("inspect open {label} target `{}`", display_path.display()),
             message: err.to_string(),
         })?;
         if !fmeta.file_type().is_file() {
-            return Err(PlatformError::InvalidPath { reason: format!("refusing non-regular append target `{}`", display_path.display()) });
+            return Err(PlatformError::InvalidPath { reason: format!("refusing non-regular {label} target `{}`", display_path.display()) });
         }
         #[cfg(unix)]
         {
-            let post_lmeta = self.dir.symlink_metadata(&clean).map_err(|err| self.map_err(&err, "verify append target", &clean))?;
+            let post_lmeta = self.dir.symlink_metadata(&clean).map_err(|err| self.map_err(&err, "verify target", &clean))?;
             if post_lmeta.file_type().is_symlink()
                 || !post_lmeta.file_type().is_file()
                 || post_lmeta.dev() != fmeta.dev()
                 || post_lmeta.ino() != fmeta.ino()
             {
                 return Err(PlatformError::InvalidPath {
-                    reason: format!("append target `{}` changed or resolved through a symlink while opening", display_path.display()),
+                    reason: format!("{label} target `{}` changed or resolved through a symlink while opening", display_path.display()),
                 });
             }
         }
         #[cfg(windows)]
         if crate::private_fs::is_unsafe_symlink_or_reparse(&fmeta) {
             return Err(PlatformError::InvalidPath {
-                reason: format!("refusing symlink or reparse-point append target `{}`", display_path.display()),
+                reason: format!("refusing symlink or reparse-point {label} target `{}`", display_path.display()),
             });
         }
         Ok(std_file)
