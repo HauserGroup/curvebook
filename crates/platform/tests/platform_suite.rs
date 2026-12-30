@@ -336,29 +336,50 @@ fn workdir_guard_blocks_ancestor_swap_before_temp_creation_and_before_rename() {
     fs::rename(workdir.join("sub_orig"), workdir.join("sub")).expect("restore sub");
 
     // 2. Swap ancestor AFTER temp creation, right BEFORE rename.
-    // Anchored `parent_dir` handle commits strictly inside the original verified directory inode
-    // (`sub_moved`), never writing to `outside/existing.txt`.
-    let wd_for_hook = workdir.clone();
-    let out_for_hook = outside.clone();
-    let _ = guard
-        .write_atomic_guarded_with_hook("sub/existing.txt", b"ANCHORED_COMMIT", &AtomicWriteGuard::default(), move |_staged| {
-            fs::rename(wd_for_hook.join("sub"), wd_for_hook.join("sub_moved"))?;
-            let _ = create_dir_symlink(&out_for_hook, &wd_for_hook.join("sub"))?;
-            Ok(())
-        })
-        .expect("anchored rename completes inside original verified directory inode");
-    assert_eq!(fs::read(&outside_existing).expect("outside untouched"), b"OUTSIDE_ORIG");
-    assert_eq!(fs::read(workdir.join("sub_moved/existing.txt")).expect("original dir updated"), b"ANCHORED_COMMIT");
-    let outside_entries: Vec<String> =
-        fs::read_dir(&outside).expect("list outside").map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-    assert_eq!(outside_entries, vec![String::from("existing.txt")], "no staged temp files may appear outside workdir");
-
-    // Restore real `workdir/sub` for leaf-symlink swap test.
+    // On Unix, an open directory fd does not block `rename(2)`, so the anchored `parent_dir`
+    // handle commits strictly inside the original verified directory inode (`sub_moved`),
+    // never writing to `outside/existing.txt`.
+    // On Windows, holding the anchored `parent_dir` handle prevents the kernel from renaming
+    // `workdir/sub` at all (`ERROR_SHARING_VIOLATION`, os error 32), so the ancestor swap
+    // is blocked by the OS and the commit lands safely in `workdir/sub/existing.txt`.
     #[cfg(unix)]
-    fs::remove_file(workdir.join("sub")).expect("remove dir symlink");
+    {
+        let wd_for_hook = workdir.clone();
+        let out_for_hook = outside.clone();
+        let _ = guard
+            .write_atomic_guarded_with_hook("sub/existing.txt", b"ANCHORED_COMMIT", &AtomicWriteGuard::default(), move |_staged| {
+                fs::rename(wd_for_hook.join("sub"), wd_for_hook.join("sub_moved"))?;
+                let _ = create_dir_symlink(&out_for_hook, &wd_for_hook.join("sub"))?;
+                Ok(())
+            })
+            .expect("anchored rename completes inside original verified directory inode");
+        assert_eq!(fs::read(&outside_existing).expect("outside untouched"), b"OUTSIDE_ORIG");
+        assert_eq!(fs::read(workdir.join("sub_moved/existing.txt")).expect("original dir updated"), b"ANCHORED_COMMIT");
+        let outside_entries: Vec<String> =
+            fs::read_dir(&outside).expect("list outside").map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(outside_entries, vec![String::from("existing.txt")], "no staged temp files may appear outside workdir");
+
+        // Restore real `workdir/sub` for leaf-symlink swap test.
+        fs::remove_file(workdir.join("sub")).expect("remove dir symlink");
+        fs::rename(workdir.join("sub_moved"), workdir.join("sub")).expect("restore sub");
+    }
     #[cfg(windows)]
-    fs::remove_dir(workdir.join("sub")).expect("remove dir symlink");
-    fs::rename(workdir.join("sub_moved"), workdir.join("sub")).expect("restore sub");
+    {
+        let wd_for_hook = workdir.clone();
+        let _ = guard
+            .write_atomic_guarded_with_hook("sub/existing.txt", b"ANCHORED_COMMIT", &AtomicWriteGuard::default(), move |_staged| {
+                let err = fs::rename(wd_for_hook.join("sub"), wd_for_hook.join("sub_moved"))
+                    .expect_err("anchored directory handle must block ancestor rename on Windows");
+                assert_eq!(err.raw_os_error(), Some(32), "expected ERROR_SHARING_VIOLATION (32), got {err:?}");
+                Ok(())
+            })
+            .expect("anchored rename completes inside original verified directory");
+        assert_eq!(fs::read(&outside_existing).expect("outside untouched"), b"OUTSIDE_ORIG");
+        assert_eq!(fs::read(workdir.join("sub/existing.txt")).expect("original dir updated"), b"ANCHORED_COMMIT");
+        let outside_entries: Vec<String> =
+            fs::read_dir(&outside).expect("list outside").map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(outside_entries, vec![String::from("existing.txt")], "no staged temp files may appear outside workdir");
+    }
 
     // 3. Swap leaf target itself to an outside symlink right BEFORE rename.
     let wd_for_leaf = workdir.clone();

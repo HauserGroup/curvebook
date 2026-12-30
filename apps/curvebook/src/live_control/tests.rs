@@ -150,19 +150,29 @@ fn rv10_32_idle_clients_plus_33rd_rejects_without_blocking_and_34th_succeeds_aft
 
     let mut tcp_authed = Vec::with_capacity(MAX_CONCURRENT_CONTROL_CLIENTS);
     let auth_line = format!("{{\"id\":\"auth\",\"method\":\"auth\",\"params\":{{\"token\":\"{}\"}}}}\n", auth.as_str());
-    for _ in 0..MAX_CONCURRENT_CONTROL_CLIENTS {
-        let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
-        s.set_read_timeout(Some(Duration::from_secs(2)))?;
-        s.write_all(auth_line.as_bytes())?;
-        s.flush()?;
-        let mut r = BufReader::new(s.try_clone()?);
-        let mut reply = String::new();
-        r.read_line(&mut reply)?;
-        let parsed: Value = serde_json::from_str(&reply)?;
-        assert_eq!(parsed["ok"], json!(true));
-        tcp_authed.push(s);
+    // Authenticate in batches of 8 (well below the 16-slot pre-auth cap) so the accept loop
+    // drains each burst without 32 separate 10ms poll sleeps; on slower macOS CI runners,
+    // 32 sequential round-trips can exceed the 2s `CONTROL_CLIENT_IDLE_TIMEOUT` for early slots.
+    const AUTH_BATCH_SIZE: usize = 8;
+    while tcp_authed.len() < MAX_CONCURRENT_CONTROL_CLIENTS {
+        let batch_len = (MAX_CONCURRENT_CONTROL_CLIENTS - tcp_authed.len()).min(AUTH_BATCH_SIZE);
+        let mut batch = Vec::with_capacity(batch_len);
+        for _ in 0..batch_len {
+            let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
+            s.set_read_timeout(Some(Duration::from_secs(2)))?;
+            s.write_all(auth_line.as_bytes())?;
+            s.flush()?;
+            batch.push(s);
+        }
+        for s in batch {
+            let mut r = BufReader::new(s.try_clone()?);
+            let mut reply = String::new();
+            r.read_line(&mut reply)?;
+            let parsed: Value = serde_json::from_str(&reply)?;
+            assert_eq!(parsed["ok"], json!(true));
+            tcp_authed.push(s);
+        }
     }
-    std::thread::sleep(Duration::from_millis(40));
 
     // 33rd TCP connection arrives while all 32 authenticated slots are occupied: immediate busy error.
     let busy_conn = TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
@@ -176,7 +186,10 @@ fn rv10_32_idle_clients_plus_33rd_rejects_without_blocking_and_34th_succeeds_aft
     }
 
     // Closing 1 authenticated TCP slot immediately lets a legitimate client succeed.
-    drop(tcp_authed.pop());
+    if let Some(released) = tcp_authed.pop() {
+        let _ = released.shutdown(Shutdown::Both);
+        drop(released);
+    }
     std::thread::sleep(Duration::from_millis(80));
     let legit = TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
     legit.set_read_timeout(Some(Duration::from_secs(2)))?;
