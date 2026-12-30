@@ -1,15 +1,15 @@
 //! `table.importCsv` command handler and existing-sheet CSV import pipeline.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use curvebook_doc::{
     CellCoord, ColumnDesignHint, ColumnTable, ContingencyTable, DataSheet, DocError, GroupedTable, ImportFilterSpec, ImportLinkSpec,
     ImportPlacementSpec, LinkSource, MAX_SHEETS_PER_PROJECT, MultipleVariablesTable, NestedTable, PlacementMode, ProjectDocument, SheetCellRange,
-    SheetId, SubcolumnMode, TableArchetype, TableKind, VariableSource, validate_project_cells, validate_title,
+    SheetId, SubcolumnMode, TableArchetype, TableKind, VariableRole, VariableSource, validate_project_cells, validate_title,
 };
 use curvebook_format::{
     CsvFilteredImportSpec, CsvOptions, MAX_CSV_FILE_BYTES, XTimeUnit, collect_xy_temporal_x_warnings, convert_xy_time_x_cells,
-    import_csv_sheets_with_filter,
+    import_csv_sheets_with_filter_and_roles,
 };
 use curvebook_transform::{ImportPipelineOptions, ImportSourcePayload, apply_import_link_pipeline};
 use schemars::JsonSchema;
@@ -30,7 +30,7 @@ use super::super::{
 use crate::cmd::Ctx;
 use crate::cmd::helpers::{
     bad_input, ensure_sheet_not_frozen, locate_target_and_info_indices, next_unique_sheet_id, parse_sheet_id, parse_subcolumn_mode,
-    prune_shortened_series_overrides, require_data_sheet, snapshot_active_series_lengths, sync_info_linked_data_sheets,
+    parse_variable_role, prune_shortened_series_overrides, require_data_sheet, snapshot_active_series_lengths, sync_info_linked_data_sheets,
 };
 use crate::cmd::project::{collect_all_sheet_ids, next_collision_free_sheet_id, recalculate_dirty_with_links_and_warnings};
 
@@ -108,8 +108,46 @@ pub struct ImportCsvParams {
     #[schemars(schema_with = "convert_x_time_unit_schema")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub convert_x_time_unit: Option<String>,
+    /// Optional per-column variable role overrides (`continuous`, `categorical`, or `label`) keyed by zero-based column index (`"0"`, `"1"`, ...) for `MultipleVariables` imports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_roles: Option<BTreeMap<String, String>>,
     #[serde(flatten)]
     pub placement: PlacementFields,
+}
+
+fn parse_import_column_roles(
+    raw: Option<&BTreeMap<String, String>>,
+    effective_kind: Option<TableKind>,
+    has_link: bool,
+) -> Result<Option<BTreeMap<usize, VariableRole>>, EngineError> {
+    let Some(map) = raw else {
+        return Ok(None);
+    };
+    if map.is_empty() {
+        return Ok(None);
+    }
+    if effective_kind != Some(TableKind::MultipleVariables) {
+        return Err(bad_input("`column_roles` is only supported when importing as a `multiple_variables` table")
+            .with_details(json!({ "pointer": "/column_roles" })));
+    }
+    if has_link {
+        return Err(bad_input("`column_roles` cannot be combined with `link: true` yet; import without linking to lock variable roles")
+            .with_details(json!({ "pointer": "/column_roles" })));
+    }
+    let mut parsed = BTreeMap::new();
+    for (k, v) in map {
+        let idx = k.trim().parse::<usize>().map_err(|_| {
+            bad_input(format!("invalid `column_roles` column index `{k}`; expected a non-negative integer"))
+                .with_details(json!({ "pointer": format!("/column_roles/{k}") }))
+        })?;
+        let role = parse_variable_role(v).map_err(|e| e.with_details(json!({ "pointer": format!("/column_roles/{k}") })))?;
+        if role == VariableRole::Calculated {
+            return Err(bad_input("`column_roles` supports `continuous`, `categorical`, or `label` (not `calculated`)")
+                .with_details(json!({ "pointer": format!("/column_roles/{k}") })));
+        }
+        parsed.insert(idx, role);
+    }
+    Ok(Some(parsed))
 }
 
 fn convert_x_time_unit_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
@@ -276,6 +314,7 @@ pub(super) struct ExistingSheetCsvImport<'a> {
     pub(super) thousands_override: Option<Option<char>>,
     pub(super) subcolumn_mode: SubcolumnMode,
     pub(super) convert_unit: Option<XTimeUnit>,
+    pub(super) column_roles: Option<&'a BTreeMap<usize, VariableRole>>,
     pub(super) policy: &'a ExternalPathPolicy,
 }
 
@@ -382,7 +421,8 @@ pub(super) fn import_into_existing_sheet(
         };
         return import_replace_linked_csv(doc, id, info_id.as_ref(), title, kind, &req);
     }
-    let ExistingSheetCsvImport { p, filter, text, source_digest, csv_opts, thousands_override, subcolumn_mode, convert_unit, policy } = req;
+    let ExistingSheetCsvImport { p, filter, text, source_digest, csv_opts, thousands_override, subcolumn_mode, convert_unit, column_roles, policy } =
+        req;
     let delimiter = csv_opts.delimiter;
     let decimal_separator = csv_opts.decimal_separator;
     let keep_link = p.link.unwrap_or(false);
@@ -393,7 +433,7 @@ pub(super) fn import_into_existing_sheet(
             None => cur_kind,
         };
         let extract_preamble = p.extract_preamble_info.unwrap_or(false);
-        let mut multi = import_csv_sheets_with_filter(
+        let mut multi = import_csv_sheets_with_filter_and_roles(
             id.clone(),
             title,
             &text,
@@ -405,6 +445,7 @@ pub(super) fn import_into_existing_sheet(
                 split_by_column: None,
                 extract_preamble_info: extract_preamble,
             },
+            column_roles,
         )?;
         let mut imported = multi.sheets.pop().ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "CSV import returned no sheets"))?;
         let created_info = multi.info_sheet;
@@ -760,6 +801,7 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
         }
     }
     let subcolumn_mode = parse_subcolumn_mode(p.subcolumn_mode.as_ref(), p.replicates, effective_kind)?;
+    let column_roles = parse_import_column_roles(p.column_roles.as_ref(), effective_kind, targets_existing && p.link == Some(true))?;
 
     let mut dirty_seeds: Vec<SheetId> = Vec::new();
     let mut imported_sheet_ids: Vec<String> = Vec::new();
@@ -781,6 +823,7 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
                 thousands_override: explicit_thousands,
                 subcolumn_mode,
                 convert_unit,
+                column_roles: column_roles.as_ref(),
                 policy: &policy,
             },
         )?;
@@ -798,7 +841,7 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
     } else {
         let title = p.title.as_deref().unwrap_or("Imported CSV");
         let kind = parse_table_kind(p.archetype.as_deref().unwrap_or("xy"))?;
-        let mut multi = import_csv_sheets_with_filter(
+        let mut multi = import_csv_sheets_with_filter_and_roles(
             id.clone(),
             title,
             &text,
@@ -810,6 +853,7 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
                 split_by_column: p.split_by_column,
                 extract_preamble_info: p.extract_preamble_info.unwrap_or(false),
             },
+            column_roles.as_ref(),
         )?;
         let added_sheet_count = multi.sheets.len().saturating_add(usize::from(multi.info_sheet.is_some()));
         let total_sheets = doc.total_sheet_count().saturating_add(added_sheet_count);

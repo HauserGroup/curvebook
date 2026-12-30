@@ -452,6 +452,108 @@ fn localized_failed_fit_banners_and_import_preview_render_non_english_strings() 
     }
 }
 
+#[test]
+fn import_preview_role_strip_accesskit_click_live_link_gate_and_cancel() {
+    use curvebook_doc::{Cell, TableArchetype, TableKind, VariableRole};
+    use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
+    use curvebook_ui_egui::egui_shell::{FrameInspectMeta, PendingUiIntents, fonts, inspect_bridge::render_egui_shell_frame};
+    use curvebook_ui_egui::import_state::{ImportState, SpreadsheetFileKind, commit_spreadsheet_import_preview};
+
+    let mut app = UiApp::new();
+    let mut views = curvebook_ui_egui::egui_shell::EguiShellViewState::default();
+    let ctx = egui::Context::default();
+    fonts::install_font_definitions(&ctx, fonts::build_egui_font_definitions().definitions);
+    app.grid.import = ImportState {
+        file_kind: SpreadsheetFileKind::Csv,
+        file_name: String::from("samples.csv"),
+        delimiter: ',',
+        decimal_separator: '.',
+        header_rows: 1,
+        raw_text: String::from("Code,Concentration\n00123,1.5\n1e2,oops\nNA,2.5\n*tag,3.5\n"),
+        target_kind: Some(TableKind::MultipleVariables),
+        ..ImportState::default()
+    };
+    app.canvas_dialogs.active_dialog = ActiveDialog::ImportDataPreview;
+
+    let render_once =
+        |app: &mut UiApp, views: &mut curvebook_ui_egui::egui_shell::EguiShellViewState, events: Vec<egui::Event>| -> FrameInspectMeta {
+            let mut meta = FrameInspectMeta::default();
+            let mut intents = PendingUiIntents::new();
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = render_egui_shell_frame(ui, app, views, &mut meta, &mut intents);
+                },
+            );
+            out.textures_delta.clear();
+            let _ = intents.commit_all_if_settled(app, false);
+            meta
+        };
+
+    // Stabilize layout and verify initial AccessKit cues (including malformed cell cue "! oops").
+    let _ = render_once(&mut app, &mut views, Vec::new());
+    let meta = render_once(&mut app, &mut views, Vec::new());
+    let role0 = meta.find_by_widget_id("import_preview.col_role.0").expect("col_role.0 pill");
+    assert!(role0.enabled, "non-linked CSV role pill must be enabled");
+    assert_eq!(role0.label, "Categorical", "leading-zero ID column should start Categorical");
+    let role1 = meta.find_by_widget_id("import_preview.col_role.1").expect("col_role.1 pill");
+    assert_eq!(role1.label, "Categorical", "mixed numeric/text column is inferred Categorical until overridden");
+    let warn1 = meta.find_by_widget_id("import_preview.col_warn.1").expect("col_warn.1 badge");
+    assert_eq!(warn1.label, "! 1");
+    let bad_cell = meta.find_by_widget_id("import_preview.cell.1.1").expect("malformed cell inspect entry");
+    assert!(bad_cell.label.contains("! oops"), "AccessKit must include malformed cue, got {:?}", bad_cell.label);
+
+    // Click col_role.0 pill: Categorical -> Label; verify preview + commit parity.
+    let center = role0.clipped_rect.center();
+    let _ = render_once(
+        &mut app,
+        &mut views,
+        vec![
+            egui::Event::PointerMoved(center),
+            egui::Event::PointerButton { pos: center, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+            egui::Event::PointerButton { pos: center, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+        ],
+    );
+    let after_meta = render_once(&mut app, &mut views, Vec::new());
+    let role0_after = after_meta.find_by_widget_id("import_preview.col_role.0").expect("col_role.0 after click");
+    assert_eq!(role0_after.label, "Label", "clicking Categorical pill must cycle to Label");
+    assert_eq!(app.grid.import.column_roles.get(&0), Some(&VariableRole::Label));
+
+    // When Live Link is active on a file-backed CSV, role pills must disable and preview must ignore overrides.
+    app.grid.import.file_path = String::from("samples.csv");
+    app.grid.import.is_live_link = true;
+    app.grid.import.touch();
+    assert!(app.grid.import.supports_live_link());
+    let linked_meta = render_once(&mut app, &mut views, Vec::new());
+    let linked_role0 = linked_meta.find_by_widget_id("import_preview.col_role.0").expect("linked col_role.0");
+    assert!(!linked_role0.enabled, "role override pill must disable while Live Link is enabled");
+    let linked_snap = app.grid.import.compute_preview();
+    let linked_tbl = linked_snap.table.expect("linked preview table");
+    assert!(linked_tbl.column_role_inferred[0], "live-linked preview must ignore column_roles overrides");
+
+    // Disable Live Link, commit the non-linked override, verify 1:1 parity, then verify Cancel leaves zero sheets.
+    app.grid.import.is_live_link = false;
+    app.grid.import.file_path.clear();
+    app.grid.import.touch();
+    commit_spreadsheet_import_preview(&mut app).expect("commit overridden CSV");
+    let TableArchetype::MultipleVariables(mv) = &app.document().data_sheets[0].archetype else { panic!("expected MV") };
+    assert_eq!(mv.variables[0].role, VariableRole::Label);
+    assert_eq!(mv.variables[0].cells.as_slice(), &[Cell::text("00123"), Cell::text("1e2"), Cell::text("NA"), Cell::text("*tag")]);
+    app.execute_command("edit.undo", serde_json::json!({})).expect("undo commit");
+    assert!(app.document().data_sheets.is_empty());
+
+    app.canvas_dialogs.active_dialog = ActiveDialog::ImportDataPreview;
+    let mut cancel_intents = PendingUiIntents::new();
+    cancel_intents.push(curvebook_ui_egui::egui_shell::UiIntent::CloseImportDataPreview);
+    let _ = cancel_intents.commit_all_if_settled(&mut app, false);
+    assert!(app.grid.import.column_roles.is_empty());
+    assert!(app.document().data_sheets.is_empty());
+}
+
 fn is_allowed_studio_invariant_label(widget_id: &str, label: &str) -> bool {
     let trimmed = label.trim();
     if trimmed.is_empty() {

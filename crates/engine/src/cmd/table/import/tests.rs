@@ -326,3 +326,70 @@ fn hybrid_title_matching_for_replace_csv_and_apply_pipeline() {
         panic!("expected FactorialAnova");
     }
 }
+
+#[test]
+fn import_csv_column_roles_validation_commit_and_undo_no_partial_table() {
+    use curvebook_doc::{Cell, TableArchetype, VariableRole};
+    use serde_json::json;
+
+    let mut s = Session::new();
+
+    // Invalid role overrides must fail before creating any sheet (zero partial table).
+    for bad_params in [
+        json!({ "sheet_id": "bad1", "archetype": "column", "csv": "A,B\n1,2\n", "column_roles": { "0": "categorical" } }),
+        json!({ "sheet_id": "bad2", "archetype": "multiple_variables", "csv": "A,B\n1,2\n", "column_roles": { "0": "calculated" } }),
+        json!({ "sheet_id": "bad3", "archetype": "multiple_variables", "csv": "A,B\n1,2\n", "column_roles": { "x": "label" } }),
+        json!({ "sheet_id": "bad4", "archetype": "multiple_variables", "csv": "A,B\n1,2\n", "column_roles": { "0": "bogus" } }),
+    ] {
+        let err = s.execute("table.importCsv", bad_params).expect_err("invalid column_roles must fail");
+        assert_eq!(err.code, ErrorCode::BadInput);
+        assert!(s.document().data_sheets.is_empty(), "failed import must not leave a partial table");
+    }
+
+    // Valid commit preserves overridden literal text without coercion, and undo removes the whole sheet.
+    s.execute(
+        "table.importCsv",
+        json!({
+            "sheet_id": "mv1",
+            "archetype": "multiple_variables",
+            "csv": "Code,Concentration\n00123,1.5\n1e2,oops\nNA,2.5\n*tag,3.5\n",
+            "column_roles": { "0": "categorical", "1": "continuous" }
+        }),
+    )
+    .unwrap();
+    let TableArchetype::MultipleVariables(mv) = &s.document().data_sheet(&SheetId::new("mv1")).unwrap().archetype else {
+        panic!("expected MultipleVariables");
+    };
+    assert_eq!(mv.variables[0].role, VariableRole::Categorical);
+    assert!(!mv.variables[0].role_inferred);
+    assert_eq!(mv.variables[0].cells.as_slice(), &[Cell::text("00123"), Cell::text("1e2"), Cell::text("NA"), Cell::text("*tag")]);
+    assert_eq!(mv.variables[1].role, VariableRole::Continuous);
+    assert_eq!(mv.variables[1].cells[0], Cell::number(1.5));
+    assert_eq!(mv.variables[1].cells[1], Cell::text("oops"));
+
+    // Semicolon / decimal-comma locale round-trips identically.
+    s.execute(
+        "table.importCsv",
+        json!({
+            "sheet_id": "mv-eu",
+            "archetype": "multiple_variables",
+            "delimiter": ";",
+            "decimal_separator": ",",
+            "csv": "Code;Dose\n00123;1,5\n1e2;bad\n",
+            "column_roles": { "0": "label", "1": "continuous" }
+        }),
+    )
+    .unwrap();
+    let TableArchetype::MultipleVariables(eu) = &s.document().data_sheet(&SheetId::new("mv-eu")).unwrap().archetype else {
+        panic!("expected MultipleVariables");
+    };
+    assert_eq!(eu.variables[0].role, VariableRole::Label);
+    assert_eq!(eu.variables[0].cells.as_slice(), &[Cell::text("00123"), Cell::text("1e2")]);
+    assert_eq!(eu.variables[1].cells[0], Cell::number(1.5));
+    assert_eq!(eu.variables[1].cells[1], Cell::text("bad"));
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.document().data_sheet(&SheetId::new("mv-eu")).is_none());
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.document().data_sheet(&SheetId::new("mv1")).is_none());
+}

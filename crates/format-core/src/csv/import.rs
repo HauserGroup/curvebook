@@ -1,10 +1,10 @@
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use curvebook_doc::error::{MAX_SHEET_ID_BYTES, MAX_TITLE_BYTES};
 use curvebook_doc::{
     Cell, CellParseMode, DataSheet, DelimitedScanOptions, DelimitedVisitorError, DocError, ImportFilterSpec, InfoSheet, MAX_DATA_SETS, MAX_ROWS,
-    MAX_SUBCOLUMNS, SheetId, SubcolumnMode, TableKind, is_leading_zero_integer_token, scan_delimited, validate_title,
+    MAX_SUBCOLUMNS, SheetId, SubcolumnMode, TableKind, VariableRole, is_leading_zero_integer_token, scan_delimited, validate_title,
 };
 
 use crate::error::{FormatError, ImportWarning, ImportWarningKind};
@@ -129,7 +129,15 @@ pub fn import_csv_to_datasheet(
         id,
         title,
         input,
-        &CsvImportContext { target_kind, subcolumn_mode, explicit_x_subcolumn_mode: None, opts, max_cells: MAX_IMPORT_CELLS, step: 1 },
+        &CsvImportContext {
+            target_kind,
+            subcolumn_mode,
+            explicit_x_subcolumn_mode: None,
+            opts,
+            max_cells: MAX_IMPORT_CELLS,
+            step: 1,
+            column_roles: None,
+        },
     )
 }
 
@@ -148,7 +156,15 @@ pub fn import_csv_to_datasheet_with_x_mode(
         id,
         title,
         input,
-        &CsvImportContext { target_kind, subcolumn_mode, explicit_x_subcolumn_mode: x_subcolumn_mode, opts, max_cells: MAX_IMPORT_CELLS, step: 1 },
+        &CsvImportContext {
+            target_kind,
+            subcolumn_mode,
+            explicit_x_subcolumn_mode: x_subcolumn_mode,
+            opts,
+            max_cells: MAX_IMPORT_CELLS,
+            step: 1,
+            column_roles: None,
+        },
     )
 }
 
@@ -219,6 +235,19 @@ pub fn import_csv_sheets_with_filter(
     base_title: impl Into<String>,
     input: &str,
     spec: &CsvFilteredImportSpec<'_>,
+) -> Result<CsvMultiImportResult, FormatError> {
+    import_csv_sheets_with_filter_and_roles(base_id, base_title, input, spec, None)
+}
+
+/// Same as [`import_csv_sheets_with_filter`], also applying optional per-column
+/// [`VariableRole`] overrides on `MultipleVariables` tables so preview and commit share one
+/// parser and non-coerced `LiteralText` handling (`EW-A02`, `R39.1`).
+pub fn import_csv_sheets_with_filter_and_roles(
+    base_id: impl Into<SheetId>,
+    base_title: impl Into<String>,
+    input: &str,
+    spec: &CsvFilteredImportSpec<'_>,
+    column_roles: Option<&BTreeMap<usize, VariableRole>>,
 ) -> Result<CsvMultiImportResult, FormatError> {
     let CsvFilteredImportSpec { target_kind, subcolumn_mode, opts, filter, split_by_column, extract_preamble_info: extract_preamble_info_flag } =
         *spec;
@@ -362,6 +391,7 @@ pub fn import_csv_sheets_with_filter(
                 opts: &parse_opts,
                 max_cells: MAX_IMPORT_CELLS,
                 step: 1,
+                column_roles,
             };
             let mut ds = build_datasheet_from_parsed_csv_with_warnings(
                 sheet_id.clone(),
@@ -388,8 +418,15 @@ pub fn import_csv_sheets_with_filter(
         return Ok(CsvMultiImportResult { sheets, info_sheet: final_info, warnings });
     }
 
-    let import_ctx =
-        CsvImportContext { target_kind, subcolumn_mode, explicit_x_subcolumn_mode: None, opts: &parse_opts, max_cells: MAX_IMPORT_CELLS, step: 1 };
+    let import_ctx = CsvImportContext {
+        target_kind,
+        subcolumn_mode,
+        explicit_x_subcolumn_mode: None,
+        opts: &parse_opts,
+        max_cells: MAX_IMPORT_CELLS,
+        step: 1,
+        column_roles,
+    };
     let mut ds = if let Some(ref rm) = filter.row_match {
         let rel_col = rm
             .column
@@ -593,7 +630,7 @@ pub fn import_csv_to_datasheet_with_budget(
         id,
         title,
         input,
-        &CsvImportContext { target_kind, subcolumn_mode, explicit_x_subcolumn_mode: None, opts, max_cells, step: 1 },
+        &CsvImportContext { target_kind, subcolumn_mode, explicit_x_subcolumn_mode: None, opts, max_cells, step: 1, column_roles: None },
     )
 }
 
@@ -605,6 +642,7 @@ struct CsvImportContext<'a> {
     opts: &'a CsvOptions,
     max_cells: usize,
     step: usize,
+    column_roles: Option<&'a BTreeMap<usize, VariableRole>>,
 }
 
 fn import_csv_to_datasheet_with_context(
@@ -660,6 +698,7 @@ struct CsvGridSource<'a> {
     opts: &'a CsvOptions,
     err_line: usize,
     max_cells: usize,
+    column_roles: Option<&'a BTreeMap<usize, VariableRole>>,
     warnings: RefCell<Vec<ImportWarning>>,
 }
 
@@ -711,6 +750,10 @@ impl TabularGridSource for CsvGridSource<'_> {
         true
     }
 
+    fn variable_role_override(&self, var_idx: usize) -> Option<VariableRole> {
+        self.column_roles.and_then(|roles| roles.get(&var_idx).copied())
+    }
+
     fn cell_at_literal_text(&self, row: usize, col: usize) -> Option<Cell> {
         self.data_rows
             .get(row.saturating_mul(self.step))
@@ -756,7 +799,7 @@ fn build_datasheet_from_parsed_csv_with_warnings(
     ctx: &CsvImportContext<'_>,
     warnings: &mut Vec<ImportWarning>,
 ) -> Result<DataSheet, FormatError> {
-    let CsvImportContext { target_kind, subcolumn_mode, explicit_x_subcolumn_mode, opts, max_cells, step } = *ctx;
+    let CsvImportContext { target_kind, subcolumn_mode, explicit_x_subcolumn_mode, opts, max_cells, step, column_roles } = *ctx;
     let eff_step = step.max(1);
     let raw_col_count = headers.len().max(data_rows.iter().step_by(eff_step).map(Vec::len).max().unwrap_or(0));
     let src = CsvGridSource {
@@ -767,6 +810,7 @@ fn build_datasheet_from_parsed_csv_with_warnings(
         opts,
         err_line: header_count.saturating_add(1),
         max_cells,
+        column_roles,
         warnings: RefCell::new(Vec::new()),
     };
     let ds = assemble_tabular_datasheet(id, title, target_kind, subcolumn_mode, explicit_x_subcolumn_mode, opts.has_row_titles, &src)?;

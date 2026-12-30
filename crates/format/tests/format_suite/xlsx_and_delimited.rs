@@ -832,3 +832,65 @@ fn multivar_categorical_excluded_text_round_trips_as_excluded_through_csv() {
     assert_eq!(re_mv.variables[0].cells[1], Cell::text("drug"));
     assert_eq!(re_mv.variables[0].cells[2], Cell::excluded_text("ctrl"));
 }
+
+#[test]
+fn csv_column_role_overrides_preserve_literal_text_without_coercion() {
+    use std::collections::BTreeMap;
+
+    use curvebook_doc::{ImportFilterSpec, VariableRole};
+    use curvebook_format::import_csv_sheets_with_filter_and_roles;
+
+    let mut roles = BTreeMap::new();
+    roles.insert(0_usize, VariableRole::Categorical);
+    roles.insert(1_usize, VariableRole::Continuous);
+
+    // Dot-decimal CSV: column 0 overridden to Categorical keeps every token verbatim as active Text.
+    let csv = "ID,Concentration\n00123,1.5\n1e2,oops\nNA,3.25\n*tag,4.0\n";
+    let res = import_csv_sheets_with_filter_and_roles(
+        "mv-dot",
+        "Dot MV",
+        csv,
+        &CsvFilteredImportSpec {
+            target_kind: TableKind::MultipleVariables,
+            subcolumn_mode: SubcolumnMode::Single,
+            opts: &CsvOptions::csv(),
+            filter: &ImportFilterSpec::default(),
+            split_by_column: None,
+            extract_preamble_info: false,
+        },
+        Some(&roles),
+    )
+    .unwrap();
+    let TableArchetype::MultipleVariables(mv) = &res.sheets[0].archetype else { panic!("expected MultipleVariables") };
+    assert_eq!(mv.variables[0].role, VariableRole::Categorical);
+    assert!(!mv.variables[0].role_inferred);
+    assert_eq!(mv.variables[0].cells.as_slice(), &[Cell::text("00123"), Cell::text("1e2"), Cell::text("NA"), Cell::text("*tag")]);
+    assert_eq!(mv.variables[1].role, VariableRole::Continuous);
+    assert_eq!(mv.variables[1].cells[0], Cell::number(1.5));
+    assert_eq!(mv.variables[1].cells[1], Cell::text("oops"));
+
+    // Semicolon / decimal-comma locale matches identically.
+    let mut eu_opts = CsvOptions::csv();
+    eu_opts.delimiter = ';';
+    eu_opts.decimal_separator = ',';
+    let eu_csv = "ID;Concentration\n00123;1,5\n1e2;bad\n";
+    let eu_res = import_csv_sheets_with_filter_and_roles(
+        "mv-eu",
+        "EU MV",
+        eu_csv,
+        &CsvFilteredImportSpec {
+            target_kind: TableKind::MultipleVariables,
+            subcolumn_mode: SubcolumnMode::Single,
+            opts: &eu_opts,
+            filter: &ImportFilterSpec::default(),
+            split_by_column: None,
+            extract_preamble_info: false,
+        },
+        Some(&roles),
+    )
+    .unwrap();
+    let TableArchetype::MultipleVariables(eu_mv) = &eu_res.sheets[0].archetype else { panic!("expected MultipleVariables") };
+    assert_eq!(eu_mv.variables[0].cells.as_slice(), &[Cell::text("00123"), Cell::text("1e2")]);
+    assert_eq!(eu_mv.variables[1].cells[0], Cell::number(1.5));
+    assert_eq!(eu_mv.variables[1].cells[1], Cell::text("bad"));
+}

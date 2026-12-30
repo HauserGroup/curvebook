@@ -420,6 +420,11 @@ pub trait TabularGridSource {
     fn supports_literal_text_reparse(&self) -> bool {
         false
     }
+    /// Optional explicit user override for zero-based `MultipleVariables` column `var_idx`;
+    /// `None` uses deterministic role inference.
+    fn variable_role_override(&self, _var_idx: usize) -> Option<VariableRole> {
+        None
+    }
     /// Parse `(row, col)` strictly as literal text without numeric, missing-sentinel, or `*` exclusion coercion.
     fn cell_at_literal_text(&self, _row: usize, _col: usize) -> Option<Cell> {
         None
@@ -638,9 +643,14 @@ pub fn assemble_tabular_datasheet<S: TabularGridSource>(
                         *slot = cell;
                     }
                 }
-                var.refresh_inferred_role();
-                if has_leading_zero_id && var.role_inferred && var.role == VariableRole::Continuous {
-                    var.role = VariableRole::Categorical;
+                if let Some(override_role) = src.variable_role_override(idx) {
+                    var.role = override_role;
+                    var.role_inferred = false;
+                } else {
+                    var.refresh_inferred_role();
+                    if has_leading_zero_id && var.role_inferred && var.role == VariableRole::Continuous {
+                        var.role = VariableRole::Categorical;
+                    }
                 }
                 if src.supports_literal_text_reparse() && matches!(var.role, VariableRole::Categorical | VariableRole::Label) {
                     let mut dropped_asterisk_exclusions = 0_usize;

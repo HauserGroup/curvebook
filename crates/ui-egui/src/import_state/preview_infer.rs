@@ -1,8 +1,8 @@
 //! Spreadsheet preview-table materialization, `.xlsx` header/grid extraction, and delimited type inference (`CB-650`).
 
 use curvebook_doc::{
-    Cell, CellCoord, CellValue, DataSheet, ImportFilterSpec, SheetCellRange, SubcolumnMode, TableArchetype, TableKind, XColumnMode,
-    default_column_label,
+    Cell, CellCoord, CellValue, DataSheet, ImportFilterSpec, SheetCellRange, SubcolumnMode, TableArchetype, TableKind, VariableColumn, VariableRole,
+    XColumnMode, default_column_label,
 };
 use curvebook_format::{CsvOptions, ImportWarning, XlsxImportOptions, import_xlsx_bytes_with_options, parse_delimited_records};
 
@@ -44,11 +44,21 @@ pub fn datasheet_to_preview_table(ds: &DataSheet, max_rows: usize, max_cols: usi
         TableArchetype::Nested(t) => preview_nested_table(t, shown_rows, &preset),
     };
 
+    let has_rt = headers.first().is_some_and(|h| h == "Row Title");
+    let column_data_start = usize::from(has_rt);
+    let mut meta = compute_column_roles_and_issues(ds, headers.len(), shown_rows, column_data_start);
+
     let total_cols = headers.len().max(rows.iter().map(Vec::len).max().unwrap_or(0));
     let truncated_cols = total_cols > max_cols;
     if truncated_cols {
         headers.truncate(max_cols);
+        meta.roles.truncate(max_cols);
+        meta.inferred.truncate(max_cols);
+        meta.counts.truncate(max_cols);
         for row in &mut rows {
+            row.truncate(max_cols);
+        }
+        for row in &mut meta.malformed {
             row.truncate(max_cols);
         }
     }
@@ -58,6 +68,11 @@ pub fn datasheet_to_preview_table(ds: &DataSheet, max_rows: usize, max_cols: usi
         resolved_kind: Some(ds.archetype.kind()),
         headers,
         rows,
+        column_data_start,
+        column_roles: meta.roles,
+        column_role_inferred: meta.inferred,
+        column_non_numeric_counts: meta.counts,
+        malformed_cells: meta.malformed,
         total_rows,
         total_cols,
         truncated_rows: total_rows > max_rows,
@@ -65,6 +80,202 @@ pub fn datasheet_to_preview_table(ds: &DataSheet, max_rows: usize, max_cols: usi
         emitted_sheet_count: 1,
         emitted_sheet_titles: vec![ds.title.clone()],
         preamble_entry_count: 0,
+    }
+}
+
+struct PreviewColumnMeta {
+    roles: Vec<Option<VariableRole>>,
+    inferred: Vec<bool>,
+    counts: Vec<usize>,
+    malformed: Vec<Vec<bool>>,
+}
+
+fn infer_role_from_cells(cells: &[Cell]) -> VariableRole {
+    let Ok(mut probe) = VariableColumn::new("", 0) else {
+        return VariableRole::Continuous;
+    };
+    probe.cells = cells.to_vec().into();
+    probe.refresh_inferred_role();
+    probe.role
+}
+
+fn is_non_numeric_active_text(cell: &Cell) -> bool {
+    !cell.excluded && matches!(&cell.value, CellValue::Text(s) if !s.trim().is_empty())
+}
+
+fn collect_non_mv_columns(ds: &DataSheet, total_rows: usize) -> Vec<Vec<Cell>> {
+    let mut cols: Vec<Vec<Cell>> = Vec::new();
+    match &ds.archetype {
+        TableArchetype::Xy(t) => {
+            let is_gen_x = matches!(t.x_mode, XColumnMode::GeneratedSequence { .. });
+            let x_subs = if is_gen_x { 1 } else { t.x_mode.subcolumn_count().max(1) };
+            for sx in 0..x_subs {
+                let mut col = Vec::with_capacity(total_rows);
+                for r in 0..total_rows {
+                    let c = if is_gen_x && sx == 0 {
+                        t.materialized_x_cell_at(r)
+                    } else {
+                        t.x_cells.get(r).and_then(|subs| subs.get(sx)).cloned().unwrap_or_default()
+                    };
+                    col.push(c);
+                }
+                cols.push(col);
+            }
+            for ds_col in &t.data_sets {
+                for s in 0..ds_col.subcolumn_count().max(1) {
+                    cols.push((0..total_rows).map(|r| ds_col.cell(r, s).cloned().unwrap_or_default()).collect());
+                }
+            }
+        }
+        TableArchetype::Column(t) => {
+            for ds_col in &t.data_sets {
+                for s in 0..ds_col.subcolumn_count().max(1) {
+                    cols.push((0..total_rows).map(|r| ds_col.cell(r, s).cloned().unwrap_or_default()).collect());
+                }
+            }
+        }
+        TableArchetype::Grouped(t) => {
+            for ds_col in &t.data_sets {
+                for s in 0..ds_col.subcolumn_count().max(1) {
+                    cols.push((0..total_rows).map(|r| ds_col.cell(r, s).cloned().unwrap_or_default()).collect());
+                }
+            }
+        }
+        TableArchetype::Contingency(t) => {
+            for ds_col in &t.data_sets {
+                for s in 0..ds_col.subcolumn_count().max(1) {
+                    cols.push((0..total_rows).map(|r| ds_col.cell(r, s).cloned().unwrap_or_default()).collect());
+                }
+            }
+        }
+        TableArchetype::PartsOfWhole(t) => {
+            for ds_col in &t.data_sets {
+                for s in 0..ds_col.subcolumn_count().max(1) {
+                    cols.push((0..total_rows).map(|r| ds_col.cell(r, s).cloned().unwrap_or_default()).collect());
+                }
+            }
+        }
+        TableArchetype::Survival(t) => {
+            cols.push((0..total_rows).map(|r| t.times.get(r).cloned().unwrap_or_default()).collect());
+            for ds_col in &t.cohorts {
+                for s in 0..ds_col.subcolumn_count().max(1) {
+                    cols.push((0..total_rows).map(|r| ds_col.cell(r, s).cloned().unwrap_or_default()).collect());
+                }
+            }
+        }
+        TableArchetype::Nested(t) => {
+            for grp in &t.groups {
+                for s in 0..grp.biological_unit_count() {
+                    cols.push((0..total_rows).map(|r| grp.cells.get(r).and_then(|subs| subs.get(s)).cloned().unwrap_or_default()).collect());
+                }
+            }
+        }
+        TableArchetype::MultipleVariables(_) => {}
+    }
+    cols
+}
+
+fn flag_non_numeric_cells(cells: &[Cell], col_pos: usize, malformed: &mut [Vec<bool>]) -> usize {
+    let mut bad = 0_usize;
+    for (r, cell) in cells.iter().enumerate() {
+        if is_non_numeric_active_text(cell) {
+            bad = bad.saturating_add(1);
+            if let Some(flag) = malformed.get_mut(r).and_then(|row| row.get_mut(col_pos)) {
+                *flag = true;
+            }
+        }
+    }
+    bad
+}
+
+fn is_numeric_like_text(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || curvebook_doc::is_leading_zero_integer_token(trimmed, true) {
+        return false;
+    }
+    curvebook_doc::parse_import_number(trimmed, '.', None).is_some() || curvebook_doc::parse_import_number(trimmed, ',', None).is_some()
+}
+
+fn flag_mixed_inferred_numeric_typos(cells: &[Cell], col_pos: usize, malformed: &mut [Vec<bool>]) -> usize {
+    let mut num_like = 0_usize;
+    let mut bad_rows = Vec::new();
+    for (r, cell) in cells.iter().enumerate() {
+        if cell.excluded {
+            continue;
+        }
+        match &cell.value {
+            CellValue::Number(v) if v.is_finite() => num_like = num_like.saturating_add(1),
+            CellValue::Text(s) if !s.trim().is_empty() => {
+                if is_numeric_like_text(s) {
+                    num_like = num_like.saturating_add(1);
+                } else {
+                    bad_rows.push(r);
+                }
+            }
+            _ => {}
+        }
+    }
+    if bad_rows.is_empty() || num_like <= bad_rows.len() {
+        return 0;
+    }
+    for &r in &bad_rows {
+        if let Some(flag) = malformed.get_mut(r).and_then(|row| row.get_mut(col_pos)) {
+            *flag = true;
+        }
+    }
+    bad_rows.len()
+}
+
+fn compute_column_roles_and_issues(ds: &DataSheet, total_headers: usize, shown_rows: usize, data_start: usize) -> PreviewColumnMeta {
+    let mut roles = vec![None; total_headers];
+    let mut inferred = vec![true; total_headers];
+    let mut counts = vec![0_usize; total_headers];
+    let mut malformed = vec![vec![false; total_headers]; shown_rows];
+    let total_rows = ds.archetype.row_count();
+
+    if let TableArchetype::MultipleVariables(mv) = &ds.archetype {
+        for (v_idx, var) in mv.variables.iter().enumerate() {
+            let col_pos = data_start + v_idx;
+            if col_pos >= total_headers {
+                break;
+            }
+            roles[col_pos] = Some(var.role);
+            inferred[col_pos] = var.role_inferred;
+            if var.role == VariableRole::Continuous {
+                counts[col_pos] = flag_non_numeric_cells(&var.cells, col_pos, &mut malformed);
+            } else if var.role_inferred && var.role == VariableRole::Categorical {
+                counts[col_pos] = flag_mixed_inferred_numeric_typos(&var.cells, col_pos, &mut malformed);
+            }
+        }
+    } else {
+        for (v_idx, cells) in collect_non_mv_columns(ds, total_rows).into_iter().enumerate() {
+            let col_pos = data_start + v_idx;
+            if col_pos >= total_headers {
+                break;
+            }
+            roles[col_pos] = Some(infer_role_from_cells(&cells));
+            inferred[col_pos] = true;
+            // On non-MV numeric tables, any active text cell in a numeric column warrants review.
+            counts[col_pos] = flag_non_numeric_cells(&cells, col_pos, &mut malformed);
+        }
+    }
+    PreviewColumnMeta { roles, inferred, counts, malformed }
+}
+
+/// Append concise per-column non-numeric cell summaries to `warnings` so preview surfaces
+/// malformed values without silently dropping them (`EW-A02`, `R39.1`).
+pub(super) fn append_column_issue_warnings(table: &SpreadsheetPreviewTable, warnings: &mut Vec<String>) {
+    for (c_idx, &count) in table.column_non_numeric_counts.iter().enumerate() {
+        if count == 0 {
+            continue;
+        }
+        let col_name = table
+            .headers
+            .get(c_idx)
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map_or_else(|| format!("column {}", c_idx + 1), str::to_owned);
+        warnings.push(format!("{count} non-numeric cell(s) in column `{col_name}`"));
     }
 }
 
