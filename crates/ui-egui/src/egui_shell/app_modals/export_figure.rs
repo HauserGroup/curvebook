@@ -51,9 +51,9 @@ fn apply_export_format_change(
     next
 }
 
-const JOURNAL_WIDTH_PRESETS_MM: [f64; 3] = [85.0, 114.0, 174.0];
+const JOURNAL_WIDTH_PRESETS_MM: [f64; 4] = [85.0, 89.0, 114.0, 174.0];
 
-/// Return the matching standard journal column width in mm (`85`, `114`, or `174`) when `ef`'s
+/// Return the matching standard journal column width in mm (`85`, `89`, `114`, or `174`) when `ef`'s
 /// physical width `(width_px / dpi) * 25.4` is within `0.5 mm` of a preset, or `None` (`Custom`).
 #[must_use]
 pub(crate) fn matched_journal_width_preset(ef: &crate::dialogs_canvas::ExportFigureState) -> Option<f64> {
@@ -352,7 +352,7 @@ fn export_figure_command_and_params_at_size(
     (width_px, height_px): (u32, u32),
 ) -> (&'static str, serde_json::Value) {
     let ef = &app.canvas_dialogs.export_figure;
-    match ef.format {
+    let (cmd, mut params) = match ef.format {
         ExportFigureFormat::Emf => {
             let cmd = if is_layout { "layout.exportEmf" } else { "graph.exportEmf" };
             (cmd, json!({ "sheet_id": sheet_id.as_str() }))
@@ -433,7 +433,9 @@ fn export_figure_command_and_params_at_size(
             }
             ("export.jpg", params)
         }
-    }
+    };
+    super::export_figure_pub_controls::append_publication_export_params(ef, &mut params);
+    (cmd, params)
 }
 
 fn render_export_body(
@@ -460,11 +462,12 @@ type SheetPixelSize = (SheetId, (u32, u32));
 
 #[derive(Clone)]
 struct CachedExportPreflight {
-    key: (u64, Vec<SheetPixelSize>, bool, u16),
+    key: (u64, Vec<SheetPixelSize>, bool, u16, bool, u8, bool),
     warnings: Vec<(String, String)>,
 }
 
-/// Compute preflight warnings for `targets` using vector or raster-scaled export checks.
+/// Compute preflight warnings for `targets` using vector or raster-scaled export checks,
+/// recompiling at the selected vector width / crop options before preview (`FIG-A11`).
 pub(crate) fn collect_export_preflight_issues(
     ctx: &Context,
     app: &UiApp,
@@ -474,8 +477,22 @@ pub(crate) fn collect_export_preflight_issues(
 ) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let typography = ExportTypography::global_default();
+    let ef = &app.canvas_dialogs.export_figure;
+    let scene_opts = curvebook_engine::services::ExportSceneOptions {
+        crop_to_content: ef.crop_to_content,
+        crop_margin_pt: ef.crop_to_content.then_some(f64::from(ef.crop_margin_pt)),
+        target_width_pt: super::export_figure_pub_controls::vector_target_width_pt(ef),
+    };
+    let use_recompiled = scene_opts.crop_to_content || scene_opts.target_width_pt.is_some();
     for (sid, (width_px, height_px)) in targets {
-        let Some(scene) = crate::egui_shell::canvas_view::resolve_cached_scene(ctx, app, sid, "canvas") else {
+        let recompiled = use_recompiled
+            .then(|| {
+                curvebook_engine::services::compile_visual_scene_for_export_with_options(app.document(), sid, typography, &scene_opts)
+                    .ok()
+                    .map(std::sync::Arc::new)
+            })
+            .flatten();
+        let Some(scene) = recompiled.or_else(|| crate::egui_shell::canvas_view::resolve_cached_scene(ctx, app, sid, "canvas")) else {
             continue;
         };
         let issues: Vec<PreflightIssue> =
@@ -515,7 +532,7 @@ fn render_export_preflight_section(ui: &mut Ui, ctx: &ExportBodyCtx<'_>, is_vect
     } else {
         vec![(ctx.sheet_id.clone(), (ef.width_px, ef.height_px))]
     };
-    let key = (ctx.app.mutation_seq(), targets.clone(), is_vector, ef.dpi);
+    let key = (ctx.app.mutation_seq(), targets.clone(), is_vector, ef.dpi, ef.crop_to_content, ef.crop_margin_pt, ef.size_chosen);
     let cache_id = egui::Id::unique("egui_shell.export_modal.preflight_cache");
     let warnings = if let Some(cached) = ui.ctx().data(|d| d.get_temp::<CachedExportPreflight>(cache_id))
         && cached.key == key
@@ -763,7 +780,8 @@ fn render_export_dimensions_section(
             intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
         }
 
-        let dim_disabled_reason = is_vector.then_some("Vector formats (PDF/SVG/EMF) use sheet geometry instead of pixel dimensions");
+        let dims_disabled = ef.format == ExportFigureFormat::Emf;
+        let dim_disabled_reason = dims_disabled.then_some("EMF vector export uses sheet geometry instead of custom dimensions");
         let dim_enablement = match dim_disabled_reason {
             Some(reason) => ControlEnablement::disabled(reason),
             None => ControlEnablement::enabled(),
@@ -774,7 +792,7 @@ fn render_export_dimensions_section(
             tokens,
             tr(locale, "export.unit"),
             Some(tr(locale, "tooltip.app.export.unit")),
-            !is_vector,
+            !dims_disabled,
             |ctrl_ui, _| {
                 FormCtx::modal(ctrl_ui, tokens, meta).segmented_row([
                     SegmentItem::new("export.unit.px", "px", "px", ef.unit == "px").with_enablement(dim_enablement.clone()),
@@ -783,7 +801,7 @@ fn render_export_dimensions_section(
                 ])
             },
         );
-        if !is_vector && let Some(unit_lbl) = picked_unit {
+        if !dims_disabled && let Some(unit_lbl) = picked_unit {
             let mut next = ef.clone();
             next.unit = String::from(unit_lbl);
             intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
@@ -793,9 +811,10 @@ fn render_export_dimensions_section(
         let matched_mm = matched_journal_width_preset(ef);
         let jw_label = tr(locale, "export.journal_width");
         let jw_tip = tr(locale, "tooltip.app.export.journal_width");
-        let jw_options: [(&str, &str, Option<f64>); 4] = [
+        let jw_options: [(&str, &str, Option<f64>); 5] = [
             ("export.journal_width.custom", tr(locale, "export.journal_width.custom"), None),
             ("export.journal_width.85mm", tr(locale, "export.journal_width.single_85mm"), Some(85.0)),
+            ("export.journal_width.89mm", tr(locale, "export.journal_width.single_89mm"), Some(89.0)),
             ("export.journal_width.114mm", tr(locale, "export.journal_width.one_half_114mm"), Some(114.0)),
             ("export.journal_width.174mm", tr(locale, "export.journal_width.double_174mm"), Some(174.0)),
         ];
@@ -803,11 +822,11 @@ fn render_export_dimensions_section(
             jw_options.iter().find(|(_, _, mm)| *mm == matched_mm).map_or_else(|| tr(locale, "export.journal_width.custom"), |(_, lbl, _)| *lbl);
         let mut picked_preset_mm: Option<f64> = None;
         let mut popup_items: Vec<(&'static str, &'static str, egui::Response, bool)> = Vec::new();
-        render_export_two_col_row(ui, tokens, jw_label, Some(jw_tip), !is_vector, |ctrl_ui, ctrl_w| {
+        render_export_two_col_row(ui, tokens, jw_label, Some(jw_tip), !dims_disabled, |ctrl_ui, ctrl_w| {
             let dd = dropdown("export.journal_width", selected_jw_label)
                 .width(ctrl_w)
                 .emphasized_border(true)
-                .enabled(!is_vector)
+                .enabled(!dims_disabled)
                 .disabled_reason(dim_disabled_reason.map(str::to_owned))
                 .accessible_name(jw_label)
                 .show_ui(ctrl_ui, |pop_ui| {
@@ -825,7 +844,7 @@ fn render_export_dimensions_section(
                         popup_items.push((wid, lbl, resp, is_sel));
                     }
                 });
-            let trigger_resp = if !is_vector {
+            let trigger_resp = if !dims_disabled {
                 show_tooltip_with_mode(&dd.response, tokens, TooltipSpec::new(jw_label).with_summary(jw_tip), TooltipMode::ModalAlwaysOpen)
             } else {
                 dd.response
@@ -833,7 +852,7 @@ fn render_export_dimensions_section(
             FormCtx::modal(ctrl_ui, tokens, meta).record_modal_entry(
                 &trigger_resp,
                 FrameInspectEntryInput::new("export.journal_width", "combobox", jw_label)
-                    .enabled(!is_vector)
+                    .enabled(!dims_disabled)
                     .disabled_reason(dim_disabled_reason)
                     .value(Some(json!(selected_jw_label)))
                     .ellipsized(dd.ellipsized),
@@ -844,7 +863,7 @@ fn render_export_dimensions_section(
             entry.z_layer = ZLayer::ModalDropdown;
             meta.record_response(ui, &resp, entry);
         }
-        if !is_vector && let Some(mm) = picked_preset_mm {
+        if !dims_disabled && let Some(mm) = picked_preset_mm {
             let mut next = ef.clone();
             let raw_w_px = (mm / 25.4) * f64::from(ef.dpi.max(72));
             next.set_width_f64_preserving_aspect(raw_w_px, aspect_ratio);
@@ -889,12 +908,12 @@ fn render_export_dimensions_section(
             step_per_pt: 2.0,
             decimals: if ef.unit == "px" { 0 } else { 1 },
             allow_unit_switch: false,
-            enabled: !is_vector,
+            enabled: !dims_disabled,
             disabled_reason: dim_disabled_reason,
             ..ScrubUnitFieldConfig::new("export.width", tr(locale, "export.width"), dim_min, dim_max)
         };
         let w_out = render_scrub_unit_field(ui, w_display, &mut state.export_width_spinner, w_cfg, tokens, meta);
-        if !is_vector && let Some(val) = w_out.committed_value {
+        if !dims_disabled && let Some(val) = w_out.committed_value {
             let mut next = ef.clone();
             let px = match ef.unit.as_str() {
                 "mm" => (val / 25.4) * dpi_f,
@@ -909,12 +928,12 @@ fn render_export_dimensions_section(
             step_per_pt: 2.0,
             decimals: if ef.unit == "px" { 0 } else { 1 },
             allow_unit_switch: false,
-            enabled: !is_vector,
+            enabled: !dims_disabled,
             disabled_reason: dim_disabled_reason,
             ..ScrubUnitFieldConfig::new("export.height", tr(locale, "export.height"), dim_min, dim_max)
         };
         let h_out = render_scrub_unit_field(ui, h_display, &mut state.export_height_spinner, h_cfg, tokens, meta);
-        if !is_vector && let Some(val) = h_out.committed_value {
+        if !dims_disabled && let Some(val) = h_out.committed_value {
             let mut next = ef.clone();
             let px = match ef.unit.as_str() {
                 "mm" => (val / 25.4) * dpi_f,
@@ -1003,6 +1022,16 @@ fn render_export_appearance_and_defaults_section(
             next.transparent_bg = !next.transparent_bg;
             intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
         }
+
+        super::export_figure_pub_controls::render_publication_export_controls(
+            ui,
+            locale,
+            ef,
+            tokens,
+            meta,
+            intents,
+            |row_ui, row_tok, lbl, tip, en, draw| render_export_two_col_row(row_ui, row_tok, lbl, tip, en, draw),
+        );
 
         let more_modified = count_export_more_modifications(ef);
         let emf_selected = ef.format == ExportFigureFormat::Emf;

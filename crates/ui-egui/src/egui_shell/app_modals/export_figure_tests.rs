@@ -95,7 +95,7 @@ fn batch_raster_export_keeps_aspect_when_a_tall_sheet_hits_the_pixel_limit() {
 #[test]
 fn matched_journal_width_preset_honours_half_millimeter_tolerance_and_clamps() {
     let mut ef = crate::dialogs_canvas::ExportFigureState { dpi: 300, ..Default::default() };
-    for mm in [85.0_f64, 114.0_f64, 174.0_f64] {
+    for mm in [85.0_f64, 89.0_f64, 114.0_f64, 174.0_f64] {
         ef.width_px = ((mm / 25.4) * 300.0).round() as u32;
         assert_eq!(matched_journal_width_preset(&ef), Some(mm), "exact {mm} mm at 300 DPI");
     }
@@ -109,4 +109,37 @@ fn matched_journal_width_preset_honours_half_millimeter_tolerance_and_clamps() {
     ef.dpi = 2400;
     ef.width_px = 9600;
     assert_eq!(matched_journal_width_preset(&ef), None);
+}
+
+#[test]
+fn svg_and_pdf_export_commands_emit_crop_text_mode_embed_fonts_and_target_width() {
+    let (mut app, ids) = two_graph_export_app((360.0, 240.0));
+    let ef = &mut app.canvas_dialogs.export_figure;
+    ef.format = crate::dialogs_canvas::ExportFigureFormat::Svg;
+    ef.dpi = 300;
+    ef.set_width_f64_preserving_aspect((89.0 / 25.4) * 300.0, 1.5);
+    ef.crop_to_content = true;
+    ef.crop_margin_pt = 6;
+    ef.outline_text = false;
+    ef.embed_fonts = true;
+
+    let (cmd, params) = export_figure_command_and_params(&app, false, &ids[0]);
+    assert_eq!(cmd, "graph.exportSvg");
+    assert_eq!(params["crop_to_content"], serde_json::json!(true));
+    assert_eq!(params["crop_margin_pt"], serde_json::json!(6.0));
+    assert_eq!(params["outline_text"], serde_json::json!(false));
+    assert_eq!(params["embed_fonts"], serde_json::json!(true));
+    let tw = params["target_width_pt"].as_f64().expect("target_width_pt");
+    assert!((tw - (89.0 * 72.0 / 25.4)).abs() < 0.25, "expected ~89 mm in pt, got {tw}");
+
+    // Switching to outlined PDF omits embed_fonts and passes outline_text: true.
+    let ef = &mut app.canvas_dialogs.export_figure;
+    ef.format = crate::dialogs_canvas::ExportFigureFormat::Pdf;
+    ef.outline_text = true;
+    let (pdf_cmd, pdf_params) = export_figure_command_and_params(&app, false, &ids[0]);
+    assert_eq!(pdf_cmd, "graph.exportPdf");
+    assert_eq!(pdf_params["outline_text"], serde_json::json!(true));
+    assert!(pdf_params.get("embed_fonts").is_none());
+    assert_eq!(pdf_params["crop_to_content"], serde_json::json!(true));
+    assert!(pdf_params["target_width_pt"].as_f64().is_some());
 }

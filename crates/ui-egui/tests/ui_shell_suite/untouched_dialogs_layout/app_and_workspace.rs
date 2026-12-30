@@ -623,6 +623,7 @@ fn export_print_and_info_table_inspectors_untouched() {
                 dimension_clamp_note: None,
                 size_chosen: true,
                 requested_size_uin: None,
+                ..ExportFigureState::default()
             },
         ),
         (
@@ -640,6 +641,7 @@ fn export_print_and_info_table_inspectors_untouched() {
                 dimension_clamp_note: None,
                 size_chosen: false,
                 requested_size_uin: None,
+                ..ExportFigureState::default()
             },
         ),
         (
@@ -657,6 +659,7 @@ fn export_print_and_info_table_inspectors_untouched() {
                 dimension_clamp_note: None,
                 size_chosen: true,
                 requested_size_uin: None,
+                ..ExportFigureState::default()
             },
         ),
     ];

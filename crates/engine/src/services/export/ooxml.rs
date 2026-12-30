@@ -23,9 +23,9 @@ use serde_json::json;
 use crate::EngineError;
 
 use super::{
-    DocxExportRequest, ExportedArtifact, MAX_DOCX_FIGURES, MAX_DOCX_RESULT_TABLES, MAX_OOXML_TOTAL_PRIMITIVES, MAX_PPTX_SLIDES, PptxExportRequest,
-    append_emf_transparency_warning, append_fallback_warnings, append_strict_preflight_warnings, check_cancelled,
-    compile_visual_scene_for_export_with_typography, pending_result_sheet_warning, resolve_strict_raster_target, validate_dpi,
+    DocxExportRequest, ExportSceneOptions, ExportedArtifact, MAX_DOCX_FIGURES, MAX_DOCX_RESULT_TABLES, MAX_OOXML_TOTAL_PRIMITIVES, MAX_PPTX_SLIDES,
+    PptxExportRequest, append_emf_transparency_warning, append_fallback_warnings, append_strict_preflight_warnings, check_cancelled,
+    compile_visual_scene_for_export_with_options, pending_result_sheet_warning, resolve_strict_raster_target, validate_dpi,
 };
 
 fn sheet_exists_in_document(doc: &ProjectDocument, id: &SheetId) -> bool {
@@ -41,12 +41,13 @@ fn compile_ooxml_visual_sheet(
     id: &SheetId,
     pointer: &str,
     typography: &ExportTypography,
+    scene_opts: &ExportSceneOptions,
 ) -> Result<(String, ChartScene), EngineError> {
     if let Some(graph) = doc.graph_sheet(id) {
-        return Ok((graph.title.clone(), compile_visual_scene_for_export_with_typography(doc, id, typography)?));
+        return Ok((graph.title.clone(), compile_visual_scene_for_export_with_options(doc, id, typography, scene_opts)?));
     }
     if let Some(layout) = doc.layout_sheet(id) {
-        return Ok((layout.title.clone(), compile_visual_scene_for_export_with_typography(doc, id, typography)?));
+        return Ok((layout.title.clone(), compile_visual_scene_for_export_with_options(doc, id, typography, scene_opts)?));
     }
     if sheet_exists_in_document(doc, id) {
         return Err(EngineError::with_code(ErrorCode::BadInput, format!("sheet `{id}` is not a graph or layout sheet"))
@@ -335,6 +336,7 @@ struct OoxmlFigureBatchOpts<'a> {
     outline_text: bool,
     dpi: u16,
     strict: bool,
+    scene_opts: &'a ExportSceneOptions,
     pointer_prefix: &'a str,
     format_label: &'a str,
     context: &'a str,
@@ -358,7 +360,7 @@ fn compile_and_render_ooxml_figures(
         check_cancelled(cancelled, opts.context)?;
         if !compiled_by_id.contains_key(sid) {
             let ptr = format!("{}/{idx}", opts.pointer_prefix);
-            compiled_by_id.insert(sid.clone(), compile_ooxml_visual_sheet(doc, sid, &ptr, typography)?);
+            compiled_by_id.insert(sid.clone(), compile_ooxml_visual_sheet(doc, sid, &ptr, typography, opts.scene_opts)?);
         }
     }
 
@@ -419,7 +421,7 @@ pub fn export_pptx_artifact(
     cancelled: Option<&AtomicBool>,
     context: &str,
 ) -> Result<ExportedArtifact, EngineError> {
-    export_pptx_artifact_with_typography(doc, req, false, ExportTypography::global_default(), cancelled, context)
+    export_pptx_artifact_with_typography(doc, req, false, ExportTypography::global_default(), &ExportSceneOptions::default(), cancelled, context)
 }
 
 pub(super) fn export_pptx_artifact_with_typography(
@@ -427,6 +429,7 @@ pub(super) fn export_pptx_artifact_with_typography(
     req: &PptxExportRequest,
     strict: bool,
     typography: &ExportTypography,
+    scene_opts: &ExportSceneOptions,
     cancelled: Option<&AtomicBool>,
     context: &str,
 ) -> Result<ExportedArtifact, EngineError> {
@@ -456,6 +459,7 @@ pub(super) fn export_pptx_artifact_with_typography(
             outline_text: req.outline_text,
             dpi,
             strict,
+            scene_opts,
             pointer_prefix: "/sheet_ids",
             format_label: "PowerPoint",
             context,
@@ -495,7 +499,7 @@ pub fn export_docx_artifact(
     cancelled: Option<&AtomicBool>,
     context: &str,
 ) -> Result<ExportedArtifact, EngineError> {
-    export_docx_artifact_with_typography(doc, req, false, ExportTypography::global_default(), cancelled, context)
+    export_docx_artifact_with_typography(doc, req, false, ExportTypography::global_default(), &ExportSceneOptions::default(), cancelled, context)
 }
 
 pub(super) fn export_docx_artifact_with_typography(
@@ -503,6 +507,7 @@ pub(super) fn export_docx_artifact_with_typography(
     req: &DocxExportRequest,
     strict: bool,
     typography: &ExportTypography,
+    scene_opts: &ExportSceneOptions,
     cancelled: Option<&AtomicBool>,
     context: &str,
 ) -> Result<ExportedArtifact, EngineError> {
@@ -586,6 +591,7 @@ pub(super) fn export_docx_artifact_with_typography(
             outline_text: req.outline_text,
             dpi,
             strict,
+            scene_opts,
             pointer_prefix: "/figure_sheet_ids",
             format_label: "Word",
             context,

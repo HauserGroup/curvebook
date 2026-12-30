@@ -366,3 +366,134 @@ fn export_option_applicability_refuses_mismatched_format_options() {
         assert_eq!(proj_err.details.as_ref().and_then(|d| d.get("pointer")), Some(&json!(format!("/{option}"))));
     }
 }
+
+#[test]
+fn publication_export_89mm_crop_and_text_modes_preserve_source_sheets() {
+    use curvebook_doc::{
+        Cell, ColumnDesignHint, ColumnTable, DataSheet, GraphSheet, LayoutItem, LayoutSheet, LayoutSpec, RectPt, SheetId, TableArchetype,
+    };
+    use curvebook_pdf::PdfExportOptions;
+    use curvebook_svg::SvgExportOptions;
+    use curvebook_text::ExportTypography;
+
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap();
+    col.data_sets[0].title = String::from("Ctrl");
+    col.data_sets[1].title = String::from("Drug");
+    for r in 0..4 {
+        col.data_sets[0].cells[r][0] = Cell::number(r as f64 + 10.0);
+        col.data_sets[1].cells[r][0] = Cell::number(r as f64 + 20.0);
+    }
+    let ds = DataSheet::new(SheetId::new("ds-89"), "Data89", TableArchetype::Column(col)).unwrap();
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("gs-89"), &ds).unwrap();
+    gs.title = String::from("Single Column");
+    gs.spec.title = String::from("Single Column");
+    gs.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 240.0);
+    let mut doc = curvebook_doc::ProjectDocument::new("Pub89").unwrap();
+    doc.add_data_sheet(ds).unwrap();
+    doc.add_graph_sheet(gs.clone()).unwrap();
+
+    let mut lspec = LayoutSpec::default();
+    lspec.items.push(LayoutItem::LiveGraph {
+        id: String::from("p1"),
+        graph_sheet_id: SheetId::new("gs-89"),
+        bounds_pt: RectPt::new(10.0, 10.0, 180.0, 120.0),
+        scale_percent: 100.0,
+        badge_override: None,
+    });
+    let ls = LayoutSheet {
+        id: SheetId::new("ls-89"),
+        title: String::from("Layout89"),
+        spec: lspec,
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    };
+    doc.add_layout_sheet(ls.clone()).unwrap();
+
+    let width_89mm_pt = 89.0 * 72.0 / 25.4;
+    let scaled_opts = super::ExportSceneOptions { crop_to_content: false, crop_margin_pt: None, target_width_pt: Some(width_89mm_pt) };
+    let cropped_opts = super::ExportSceneOptions { crop_to_content: true, crop_margin_pt: Some(4.0), target_width_pt: Some(width_89mm_pt) };
+
+    // 1. Editable SVG at 89 mm keeps `<text` and preserves 3:2 aspect ratio.
+    let svg_edit_req = super::ExportArtifactRequest::new(
+        super::ExportTarget::Explicit(SheetId::new("gs-89")),
+        super::ExportArtifactFormat::Svg { options: SvgExportOptions { outline_text: false, ..SvgExportOptions::default() } },
+    );
+    let svg_edit = super::export_document_artifact_with_scene_options(
+        &doc,
+        &svg_edit_req,
+        &scaled_opts,
+        ExportTypography::global_default(),
+        None,
+        "test.svg.edit",
+    )
+    .unwrap();
+    assert!((svg_edit.width_pt.unwrap() - width_89mm_pt).abs() < 1e-3);
+    assert!((svg_edit.height_pt.unwrap() - (width_89mm_pt * 240.0 / 360.0)).abs() < 1e-3);
+    let svg_edit_str = String::from_utf8(svg_edit.bytes).unwrap();
+    assert!(svg_edit_str.contains("<text"), "editable SVG must contain <text> elements");
+
+    // 2. Outlined SVG at 89 mm emits path glyphs without `<text`.
+    let svg_out_req = super::ExportArtifactRequest::new(
+        super::ExportTarget::Explicit(SheetId::new("gs-89")),
+        super::ExportArtifactFormat::Svg { options: SvgExportOptions { outline_text: true, ..SvgExportOptions::default() } },
+    );
+    let svg_out = super::export_document_artifact_with_scene_options(
+        &doc,
+        &svg_out_req,
+        &cropped_opts,
+        ExportTypography::global_default(),
+        None,
+        "test.svg.out",
+    )
+    .unwrap();
+    let svg_out_str = String::from_utf8(svg_out.bytes).unwrap();
+    assert!(!svg_out_str.contains("<text"), "outlined SVG must not contain <text> elements");
+    assert!(svg_out.width_pt.unwrap() < width_89mm_pt || svg_out.height_pt.unwrap() < (width_89mm_pt * 240.0 / 360.0));
+
+    // 3. Cropped PDF & PNG & Layout SVG match recompiled cropped dimensions.
+    let pdf_req = super::ExportArtifactRequest::new(
+        super::ExportTarget::Explicit(SheetId::new("gs-89")),
+        super::ExportArtifactFormat::Pdf { options: PdfExportOptions::default(), all_graphs: false, sheet_ids: None },
+    );
+    let pdf_art =
+        super::export_document_artifact_with_scene_options(&doc, &pdf_req, &cropped_opts, ExportTypography::global_default(), None, "test.pdf")
+            .unwrap();
+    assert!((pdf_art.width_pt.unwrap() - svg_out.width_pt.unwrap()).abs() < 1e-3);
+    assert!((pdf_art.height_pt.unwrap() - svg_out.height_pt.unwrap()).abs() < 1e-3);
+
+    let layout_svg_req = super::ExportArtifactRequest::new(
+        super::ExportTarget::Explicit(SheetId::new("ls-89")),
+        super::ExportArtifactFormat::Svg { options: SvgExportOptions::default() },
+    );
+    let layout_cropped = super::export_document_artifact_with_scene_options(
+        &doc,
+        &layout_svg_req,
+        &super::ExportSceneOptions { crop_to_content: true, crop_margin_pt: Some(4.0), target_width_pt: Some(width_89mm_pt) },
+        ExportTypography::global_default(),
+        None,
+        "test.layout.svg",
+    )
+    .unwrap();
+    assert!(layout_cropped.width_pt.unwrap() < width_89mm_pt);
+
+    // 4. Invalid target_width_pt and crop_margin_pt are rejected cleanly.
+    let bad_w = super::compile_visual_scene_for_export_with_options(
+        &doc,
+        &SheetId::new("gs-89"),
+        ExportTypography::global_default(),
+        &super::ExportSceneOptions { target_width_pt: Some(1.0), ..Default::default() },
+    );
+    assert_eq!(bad_w.unwrap_err().code, ErrorCode::BadInput);
+    let bad_m = super::compile_visual_scene_for_export_with_options(
+        &doc,
+        &SheetId::new("gs-89"),
+        ExportTypography::global_default(),
+        &super::ExportSceneOptions { crop_to_content: true, crop_margin_pt: Some(-1.0), target_width_pt: None },
+    );
+    assert_eq!(bad_m.unwrap_err().code, ErrorCode::BadInput);
+
+    // 5. Source GraphSheet and LayoutSheet remain completely untouched.
+    assert_eq!(doc.graph_sheet(&SheetId::new("gs-89")).unwrap().spec.canvas_size_pt, gs.spec.canvas_size_pt);
+    assert_eq!(doc.layout_sheet(&SheetId::new("ls-89")).unwrap().spec, ls.spec);
+}
