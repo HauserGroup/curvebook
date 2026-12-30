@@ -460,3 +460,86 @@ fn chained_normalisation_reports_every_step_and_keeps_the_control_note() {
     assert!(report.contains("each value was divided by") && report.contains("), then ("), "both steps must be described:\n{report}");
     assert!(report.contains("The control's own variation is not included in this one-sample test"), "{report}");
 }
+
+#[test]
+fn result_generate_report_is_scene_independent_without_figure_and_reconciles_10_8_5_with_figure() {
+    use curvebook_doc::{AxisScale, AxisSpec, ErrorCode, GraphSheet, LinearRegressionSpec, RegressionOverlaySpec};
+    use curvebook_engine::methods_report::{
+        FigureDisplayContext, ReportScope, generate_methods_report_with_figure_display, generate_methods_report_with_scope,
+    };
+
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 10).expect("xy");
+    xy.data_sets[0].title = String::from("Response");
+    for (r, (x, y)) in [(1.0, 4.0), (2.0, 6.0), (3.0, -2.0), (4.0, -1.0), (5.0, 0.0), (6.0, 2.0), (7.0, 4.0), (8.0, 6.0), (9.0, 8.0), (10.0, 10.0)]
+        .into_iter()
+        .enumerate()
+    {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = if r < 2 { Cell::excluded_number(y) } else { Cell::number(y) };
+    }
+    let ds = DataSheet::new("xy-1085", "Responses", TableArchetype::Xy(xy)).expect("ds");
+    let fit_spec = AnalysisSpec::new("fit-1085", "xy-1085", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).expect("spec");
+    let fit_res = curvebook_fit::execute_analysis(&fit_spec, &ds, &Default::default()).expect("fit");
+
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-1085"), &ds).expect("gs");
+    gs.title = String::from("Log Y Response");
+    gs.spec.y_axis = AxisSpec::linear("Response");
+    gs.spec.y_axis.segments[0].scale = AxisScale::Log10;
+    gs.spec.hide_excluded_points = true;
+    gs.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+        result_sheet_id: SheetId::new("fit-1085"),
+        sample_segments: 256,
+        show_confidence_band: false,
+        show_prediction_band: false,
+        shaded_ribbon: false,
+    });
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds).expect("add ds");
+    doc.add_result_sheet(fit_res).expect("add fit");
+    doc.add_graph_sheet(gs).expect("add gs");
+    let mut session = Session::from_document(doc);
+
+    // 1. Analysis-only reports are byte-identical when display context is None.
+    for fmt in [ReportFormat::PlainText, ReportFormat::Markdown, ReportFormat::Latex] {
+        for scope in [ReportScope::Methods, ReportScope::FullReport] {
+            let base = generate_methods_report_with_scope(session.document(), &SheetId::new("fit-1085"), fmt, scope).expect("base");
+            let with_none =
+                generate_methods_report_with_figure_display(session.document(), &SheetId::new("fit-1085"), fmt, scope, None).expect("none");
+            assert_eq!(base, with_none);
+        }
+    }
+
+    // 2. Engine command without figure_sheet_id omits figure_caption.
+    let plain_out = session
+        .execute("result.generateReport", json!({ "result_sheet_id": "fit-1085", "format": "plain", "scope": "methods" }))
+        .expect("generateReport without figure");
+    assert!(plain_out.payload.get("figure_caption").is_none());
+
+    // 3. Engine command with figure_sheet_id reconciles 10/8/5 and both omission reasons across formats.
+    for fmt_name in ["plain", "markdown", "latex"] {
+        let out = session
+            .execute(
+                "result.generateReport",
+                json!({ "result_sheet_id": "fit-1085", "format": fmt_name, "scope": "full", "figure_sheet_id": "g-1085" }),
+            )
+            .expect("generateReport with figure");
+        let caption = out.payload["figure_caption"].as_str().expect("figure_caption string");
+        let report = out.payload["report"].as_str().expect("report string");
+        assert!(caption.contains("10 recorded rows; 8 analyzed (2 excluded, hidden from display); 5 visible"), "{caption}");
+        assert!(caption.contains("3 non-positive on log axis (1 equal to zero)"), "{caption}");
+        assert!(report.contains("10 recorded rows; 8 analyzed (2 excluded, hidden from display); 5 visible"), "{fmt_name}: {report}");
+        assert!(report.contains("3 non-positive on log axis (1 equal to zero)"), "{fmt_name}: {report}");
+    }
+
+    // 4. Direct helper produces matching context, and missing figure returns NotFound.
+    let gs_ref = session.document().graph_sheet(&SheetId::new("g-1085")).expect("gs");
+    let scene = curvebook_chart::compile_graph(gs_ref, session.document()).expect("compile");
+    let facts = curvebook_chart::FigureCaptionFacts::resolve(gs_ref, &scene, session.document());
+    let ctx = FigureDisplayContext::from_caption_facts(&facts).expect("context");
+    assert_eq!(ctx.graph_sheet_id, SheetId::new("g-1085"));
+
+    let err = session
+        .execute("result.generateReport", json!({ "result_sheet_id": "fit-1085", "figure_sheet_id": "g-missing" }))
+        .expect_err("missing figure must error");
+    assert_eq!(err.code, ErrorCode::NotFound);
+}

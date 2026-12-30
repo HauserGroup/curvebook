@@ -399,6 +399,22 @@ pub fn tr_or_fallback<'a>(locale: &str, key: &str, fallback: &'a str) -> &'a str
     try_tr_by_index(idx, key).or_else(|| if idx == 0 { None } else { try_tr_by_index(0, key) }).unwrap_or(fallback)
 }
 
+/// Look up a localized template string for `(locale, key)` (falling back to `"en"`) and replace
+/// `{name}` placeholders from `params`. Returns `None` when `key` is not registered.
+#[must_use]
+pub fn tr_template(locale: &str, key: &str, params: &[(&str, &str)]) -> Option<String> {
+    let idx = normalized_locale_index(locale);
+    let template = try_tr_by_index(idx, key).or_else(|| if idx == 0 { None } else { try_tr_by_index(0, key) })?;
+    let mut out = template.to_owned();
+    for &(name, value) in params {
+        let token = format!("{{{name}}}");
+        if out.contains(&token) {
+            out = out.replace(&token, value);
+        }
+    }
+    Some(out)
+}
+
 #[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
     static TR_OR_MISSES: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };

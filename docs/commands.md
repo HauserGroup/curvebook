@@ -842,7 +842,7 @@ Registered commands: 153
 - **Menu:** `File/Export/Methods Report`
 - **Summary:** Generate a publication-ready statistical methods prose report in `plain`, `markdown`, or `latex`, optionally saving to disk.
 - **Beginner note:** Creates a narrative methods paragraph describing the statistical test, sample sizes, and options used.
-- **Parameters:** `format` (string|null), `path` (string|null), `result_sheet_id*` (string), `return_bytes` (boolean|null), `scope` (string|null)
+- **Parameters:** `figure_sheet_id` (string|null), `format` (string|null), `path` (string|null), `result_sheet_id*` (string), `return_bytes` (boolean|null), `scope` (string|null)
 
 ### `stats.pvalueStack` — Multiple Testing p-Value Adjustment
 
