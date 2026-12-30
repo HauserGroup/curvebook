@@ -255,7 +255,10 @@ jobs:
           - arch: aarch64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "fat"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -315,7 +318,10 @@ jobs:
     if: github.event_name != 'schedule'
     needs: [git-sources, credits, licenses]
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "fat"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
     outputs:
       payload_sha256: ${{ steps.stage_unsigned.outputs.payload_sha256 }}
     steps:
@@ -568,7 +574,10 @@ jobs:
     name: Windows (x64 build)
     needs: [git-sources, credits, licenses]
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "fat"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
     outputs:
       curvebook_sha256: ${{ steps.stage_unsigned.outputs.curvebook_sha256 }}
       cli_sha256: ${{ steps.stage_unsigned.outputs.cli_sha256 }}
@@ -674,7 +683,10 @@ jobs:
     name: Windows (arm64 build)
     needs: [git-sources, credits, licenses]
     runs-on: windows-11-arm
-    timeout-minutes: 60
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "fat"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
     outputs:
       curvebook_sha256: ${{ steps.stage_unsigned.outputs.curvebook_sha256 }}
       cli_sha256: ${{ steps.stage_unsigned.outputs.cli_sha256 }}
@@ -1017,7 +1029,7 @@ jobs:
     name: FreeBSD x86_64 (CLI)
     needs: [git-sources, credits, licenses]
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1034,9 +1046,11 @@ jobs:
         uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
         env:
           CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
+          CARGO_PROFILE_RELEASE_LTO: "fat"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
         with:
           usesh: true
-          envs: 'CURVEBOOK_VERSION'
+          envs: 'CURVEBOOK_VERSION CARGO_PROFILE_RELEASE_LTO CARGO_PROFILE_RELEASE_CODEGEN_UNITS'
           prepare: pkg install -y bash curl git pkgconf python3 rustup-init
           run: |
             set -eu
