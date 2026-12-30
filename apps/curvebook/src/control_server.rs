@@ -259,7 +259,8 @@ mod tests {
         assert_eq!(client_read, 0);
 
         // Trailing bytes sent by the client must have been drained from the server's receive buffer.
-        server.set_read_timeout(Some(Duration::from_millis(100))).map_err(|e| e.to_string())?;
+        // (`drain_oversized_tcp_stream` already configured a short read timeout; avoid calling
+        // `setsockopt(SO_RCVTIMEO)` after both sides have sent FIN, which returns `EINVAL` on macOS.)
         let mut server_buf = [0u8; 16];
         let remaining = server.read(&mut server_buf).map_err(|e| e.to_string())?;
         assert_eq!(remaining, 0, "expected trailing bytes to be drained");

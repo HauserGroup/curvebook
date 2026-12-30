@@ -553,7 +553,7 @@ mod tests {
         .expect("start primary instance");
 
         // Valid handoff succeeds and delivers paths.
-        let files = vec![PathBuf::from("/lab/alpha.curvebook"), PathBuf::from("/lab/beta.csv")];
+        let files = vec![dir.join("alpha.curvebook"), dir.join("beta.csv")];
         assert!(try_handoff_to_primary(&dir, &files));
         let received = rx.recv_timeout(Duration::from_secs(2)).expect("receive handed-off paths");
         assert_eq!(received, files);
@@ -608,8 +608,9 @@ mod tests {
         })
         .expect("replace stale primary");
         assert_ne!(guard.port(), 0);
-        assert!(try_handoff_to_primary(&dir, &[PathBuf::from("/lab/recovered.curvebook")]));
-        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).expect("recv"), vec![PathBuf::from("/lab/recovered.curvebook")]);
+        let recovered = vec![dir.join("recovered.curvebook")];
+        assert!(try_handoff_to_primary(&dir, &recovered));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).expect("recv"), recovered);
 
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);
@@ -677,8 +678,9 @@ mod tests {
         assert!(reply.contains("read_timeout") || reply.contains("read_failed") || reply.is_empty(), "unexpected slow-loris reply: {reply:?}");
 
         // Legitimate handoff succeeds right after slow-loris peer is evicted.
-        assert!(try_handoff_to_primary(&dir, &[PathBuf::from("/lab/after_slowloris.curvebook")]));
-        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).expect("recv"), vec![PathBuf::from("/lab/after_slowloris.curvebook")]);
+        let after_slowloris = vec![dir.join("after_slowloris.curvebook")];
+        assert!(try_handoff_to_primary(&dir, &after_slowloris));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).expect("recv"), after_slowloris);
 
         // 2. Stalled peer connected during Drop must not hang shutdown.
         let mut stalled = LoopbackStream::connect(port, Duration::from_secs(1)).expect("connect stalled peer");
@@ -908,7 +910,7 @@ mod tests {
         assert_eq!(desc.port, primary.port());
 
         // File handoff still reaches the original primary instance.
-        let files = vec![PathBuf::from("/lab/keep_primary.curvebook")];
+        let files = vec![dir.join("keep_primary.curvebook")];
         assert!(try_handoff_to_primary(&dir, &files));
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).expect("receive handoff"), files);
 

@@ -603,6 +603,16 @@ fn confined_dir_open_regular_file_append_creates_private_file_and_refuses_symlin
         assert!(matches!(err, PlatformError::InvalidPath { .. }), "expected InvalidPath for FIFO, got {err:?}");
     }
 
+    // 3. `open_regular_file_lock` supports advisory `File::try_lock()` across platforms (including Windows).
+    {
+        let first = confined.open_regular_file_lock(Path::new("startup.lock")).expect("open first lock handle");
+        first.try_lock().expect("acquire exclusive advisory lock");
+        let second = confined.open_regular_file_lock(Path::new("startup.lock")).expect("open second lock handle");
+        assert!(matches!(second.try_lock(), Err(std::fs::TryLockError::WouldBlock)), "second handle must see WouldBlock while first lock is held");
+        drop(first);
+        second.try_lock().expect("second handle must acquire lock after first drops");
+    }
+
     let _ = fs::remove_dir_all(&root);
 }
 

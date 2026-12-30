@@ -285,7 +285,7 @@ impl OpcPackage {
             max_total_uncompressed_bytes: self.max_total_bytes as u64,
             max_entry_uncompressed_bytes: self.max_total_bytes as u64,
         };
-        let mut zip = ZipWriter::with_limits(limits);
+        let mut zip = ZipWriter::with_limits(limits).with_always_deflate();
         for (path, data) in self.parts {
             zip.add_file(&path, data)?;
         }

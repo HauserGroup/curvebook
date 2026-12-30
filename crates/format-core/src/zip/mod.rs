@@ -339,6 +339,26 @@ mod tests {
     }
 
     #[test]
+    fn always_deflate_uses_method_deflate_for_png_and_incompressible_entries() -> Result<(), FormatError> {
+        let png_bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
+        let tiny_bytes = b"hi".to_vec();
+        let mut writer = ZipWriter::new().with_always_deflate();
+        writer.add_file("ppt/media/image1.png", png_bytes.clone())?;
+        writer.add_file("tiny.txt", tiny_bytes.clone())?;
+        let archive_bytes = writer.finish()?;
+        let index = ZipIndex::from_bytes(&archive_bytes)?;
+
+        for name in ["ppt/media/image1.png", "tiny.txt"] {
+            let info = index.entry_info(name).ok_or_else(|| FormatError::InvalidZip { reason: format!("missing {name}") })?;
+            assert_eq!(info.method, METHOD_DEFLATE, "{name} must use METHOD_DEFLATE when always_deflate is enabled");
+        }
+        let decoded = ZipArchive::from_bytes(&archive_bytes)?;
+        assert_eq!(decoded.get("ppt/media/image1.png"), Some(png_bytes.as_slice()));
+        assert_eq!(decoded.get("tiny.txt"), Some(tiny_bytes.as_slice()));
+        Ok(())
+    }
+
+    #[test]
     fn comment_fallback_reaches_eager_lazy_and_metadata_peek() -> Result<(), FormatError> {
         let mut writer = ZipWriter::new();
         writer.add_file("manifest.json", b"{\"schema_version\":1}".to_vec())?;

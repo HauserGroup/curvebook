@@ -462,7 +462,7 @@ enum PeerLockStatus {
 
 fn try_acquire_hang_report_lock(logs_dir: &Path, lock_file_name: &str) -> Option<std::fs::File> {
     let dir = ConfinedDir::create_ambient_dir_all_and_open(logs_dir).ok()?;
-    let file = dir.open_regular_file_append(Path::new(lock_file_name)).ok()?;
+    let file = dir.open_regular_file_lock(Path::new(lock_file_name)).ok()?;
     match file.try_lock() {
         Ok(()) => Some(file),
         Err(_) => None,
@@ -475,7 +475,7 @@ fn check_peer_hang_report_lock(dir: &ConfinedDir, pid: u32) -> PeerLockStatus {
     match dir.symlink_metadata_if_exists(lock_rel) {
         Ok(None) => PeerLockStatus::Unlocked,
         Ok(Some(meta)) if !meta.is_symlink && meta.is_file => {
-            let Ok(file) = dir.open_regular_file_append(lock_rel) else {
+            let Ok(file) = dir.open_regular_file_lock(lock_rel) else {
                 return PeerLockStatus::Unavailable;
             };
             match file.try_lock() {

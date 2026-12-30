@@ -1621,6 +1621,11 @@ fn test_os_open_app(initial_file: Option<PathBuf>) -> Result<(CurveBookNativeApp
     Ok((CurveBookNativeApp::new(rt, win_id, None), win_id))
 }
 
+fn test_file_url(host: &str, path: &std::path::Path) -> String {
+    let slash_path = path.to_string_lossy().replace('\\', "/").replace(' ', "%20");
+    if slash_path.starts_with('/') { format!("file://{host}{slash_path}") } else { format!("file://{host}/{slash_path}") }
+}
+
 #[test]
 fn os_open_file_cold_launch_loads_in_place_and_splits_multi_project_batch() -> Result<(), String> {
     let temp = curvebook_testkit::harness::TempDirGuard::new("cb-os-open-cold").map_err(|err| err.to_string())?;
@@ -1633,8 +1638,8 @@ fn os_open_file_cold_launch_loads_in_place_and_splits_multi_project_batch() -> R
     let ctx = egui::Context::default();
 
     // Cold launch: two `.curvebook` files queued (with percent-encoded space in `file://` URL).
-    let url_a = format!("file://{}", proj_a.to_string_lossy().replace(' ', "%20"));
-    let url_b = format!("file://localhost{}", proj_b.to_string_lossy().replace(' ', "%20"));
+    let url_a = test_file_url("", &proj_a);
+    let url_b = test_file_url("localhost", &proj_b);
     assert_eq!(app.enqueue_os_open_file_urls([url_a.as_str(), url_b.as_str()]), 2);
 
     app.step_logic(&ctx);
@@ -1733,7 +1738,7 @@ fn os_open_file_macos_delegate_seam_drains_through_step_logic() -> Result<(), St
     let ctx = egui::Context::default();
 
     crate::os_open_file::install_os_open_file_repaint_ctx(ctx.clone());
-    let file_url = format!("file://{}", proj.to_string_lossy());
+    let file_url = test_file_url("", &proj);
     assert_eq!(crate::os_open_file::handle_macos_delegate_open_urls([file_url.as_str()]), 1);
 
     app.step_logic(&ctx);

@@ -75,6 +75,7 @@ fn parse_sysfs_hex_u32(bytes: &[u8]) -> Option<u32> {
 
 /// Resolve PCI `(vendor, device)` IDs for character device `(major, minor)` beneath `sysfs_root`
 /// (normally `/sys`), reading `<sysfs_root>/dev/char/<major>:<minor>/device/{vendor,device}`.
+#[cfg(unix)]
 #[must_use]
 pub(super) fn pci_ids_in(sysfs_root: &Path, major: u32, minor: u32) -> Option<PciIds> {
     let device_dir = sysfs_root.join("dev").join("char").join(format!("{major}:{minor}")).join("device");
@@ -237,6 +238,7 @@ mod tests {
         assert_eq!(decode_dev_t(&[0; 16]), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn pci_ids_in_reads_mock_sysfs_and_rejects_missing_or_malformed() -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!(
