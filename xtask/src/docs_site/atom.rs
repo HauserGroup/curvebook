@@ -375,12 +375,12 @@ mod tests {
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let html = std::fs::read_to_string(workspace.join("docs/releases.html")).unwrap();
         let entries = parse_release_entries(&html).unwrap();
-        assert!(entries.len() >= 7, "expected >= 7 releases, got {}", entries.len());
-        assert_eq!(entries[0].id, "v0-4-0");
-        assert_eq!(entries[0].date, "2026-12-27");
-        assert_eq!(entries[0].title, "CurveBook v0.4.0");
+        assert!(entries.len() >= 8, "expected >= 8 releases, got {}", entries.len());
+        assert_eq!(entries[0].id, "v0-5-0");
+        assert_eq!(entries[0].date, "2026-12-30");
+        assert_eq!(entries[0].title, "CurveBook v0.5.0");
         assert!(!entries[0].lead.is_empty());
-        assert!(entries[0].highlights.len() >= 5, "expected highlights bullets for v0.4.0");
+        assert!(entries[0].highlights.len() >= 5, "expected highlights bullets for v0.5.0");
 
         let xml = render_atom_feed(&entries).unwrap();
         assert_eq!(xml, build_atom_feed(workspace).unwrap());
@@ -389,8 +389,8 @@ mod tests {
                 && xml.contains("<id>https://curvebook.org/releases.xml</id>")
                 && xml.contains("<link rel=\"self\" type=\"application/atom+xml\" href=\"https://curvebook.org/releases.xml\"/>")
                 && xml.contains("<link rel=\"alternate\" type=\"text/html\" href=\"https://curvebook.org/releases.html\"/>")
-                && xml.contains("<updated>2026-12-27T00:00:00Z</updated>")
-                && xml.contains("<id>https://curvebook.org/releases.html#v0-4-0</id>")
+                && xml.contains("<updated>2026-12-30T00:00:00Z</updated>")
+                && xml.contains("<id>https://curvebook.org/releases.html#v0-5-0</id>")
                 && xml.contains("Highlights:\n- ")
                 && xml.ends_with("</feed>\n")
         );

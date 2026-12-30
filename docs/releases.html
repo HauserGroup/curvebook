@@ -94,13 +94,14 @@
           <h1 id="page-title">Releases</h1>
           <p class="lead"><strong>CurveBook</strong> is free, open-source software for biostatistics, curve fitting, and scientific graphs. Everything runs on your own computer with zero telemetry. Because CurveBook never connects to the internet, updates are manual.</p>
           <div class="action-row">
-            <a class="button primary" href="./#downloads">Download <span class="button-version">v0.4.0</span></a>
+            <a class="button primary" href="./#downloads">Download <span class="button-version">v0.5.0</span></a>
             <a class="button secondary" href="https://github.com/HauserGroup/curvebook/releases">GitHub Releases <span aria-hidden="true">↗</span></a>
             <a class="button secondary" href="releases.xml">Atom feed</a>
           </div>
           <nav class="release-jump" aria-label="Jump to release">
             <span class="release-jump-label">Versions</span>
-            <a class="is-current" href="#v0-4-0">v0.4.0</a>
+            <a class="is-current" href="#v0-5-0">v0.5.0</a>
+            <a href="#v0-4-0">v0.4.0</a>
             <a href="#v0-3-0">v0.3.0</a>
             <a href="#v0-2-0">v0.2.0</a>
             <a href="#v0-1-0-beta-5">v0.1.0-beta.5</a>
@@ -110,8 +111,91 @@
           </nav>
         </section>
 
-        <section id="v0-4-0" class="release-entry is-current" aria-labelledby="v0-4-0-title" tabindex="-1">
-          <p class="eyebrow">Current release · 2026-12-27</p>
+        <section id="v0-5-0" class="release-entry is-current" aria-labelledby="v0-5-0-title" tabindex="-1">
+          <p class="eyebrow">Current release · 2026-12-30</p>
+          <h2 id="v0-5-0-title">CurveBook v0.5.0</h2>
+          <p>CurveBook 0.5.0 brings publication-ready default colors, vehicle (dose 0) controls on broken Log<sub>10</sub> dose–response axes, pre-flight project audits before paper submission, per-subject AUC, focused two-way ANOVA and one-sample multiplicity tools, Info sheets and richer table editing, a redesigned Linked sheets pane, and hundreds of bug fixes across statistics, methods reporting, table edits, imports, and dialogs.</p>
+
+          <h3>Highlights</h3>
+          <ul class="release-highlights">
+            <li><strong>Publication-ready default colors:</strong> New graphs start with the Curvebook palette, where markers carry dark ink outlines and lighter solid lines get a thin ink edge so every series stays distinct on white paper, in print, and in colour-vision preview. A vivid <strong>Curvebook bright</strong> palette is ready for slides and posters, saved graphs keep their existing colors, and Okabe-Ito remains in the palette menu. See <a href="manual/latest/graphs.html">Graphs and export</a>.</li>
+            <li><strong>Plot vehicle (dose 0) controls on log-scale dose–response curves:</strong> Display exact zero-concentration controls beside log-spaced doses on a broken Log<sub>10</sub> X axis, with smooth fitted curves bridging cleanly across the axis break—no placeholder concentration required. See <a href="manual/latest/graphs.html">Graphs and export</a>.</li>
+            <li><strong>Run a pre-flight check before submitting a paper:</strong> Audit any project read-only with <code>curvebook-cli audit &lt;file&gt;</code>, <code>project.audit</code>, or your local AI assistant (<code>audit_project</code>) to catch common pitfalls—zero-variance groups, control-normalised data fed into ANOVA, repeated two-group tests across three or more groups, unadjusted pairwise families, undocumented exclusions, low survival event counts, and ambiguous or extrapolated fits—without changing your file. See <a href="manual/latest/automation/cli.html">CLI reference</a>.</li>
+            <li><strong>Per-subject area under the curve (AUC) for longitudinal time courses:</strong> Compute AUC separately for each replicate column so downstream group comparisons operate on biological replicates instead of collapsing a time course into a single mean curve, or select Bailer SE for cross-sectional cohorts. See <a href="manual/latest/analyses/transforms.html">Transforms</a>.</li>
+            <li><strong>Focus two-way ANOVA post-hoc tests on one factor:</strong> Scope all-pairs post-hoc comparisons to a single factor in two-way ANOVA rather than testing every cross-factor pair at once, with Holm–Šídák selected by default when you opt in. See <a href="manual/latest/analyses/grouped.html">Grouped analyses</a>.</li>
+            <li><strong>Multiplicity correction for one-sample tests:</strong> Apply FWER or FDR adjustments across multiple columns in one-sample <em>t</em> and Wilcoxon signed-rank tests directly in the dialog or from scripts, with Holm–Bonferroni enabled by default for multi-column analyses. See <a href="manual/latest/analyses/column.html">Column analyses</a>.</li>
+            <li><strong>Info sheets, flexible table layouts, and faster grid editing:</strong> Create Info sheets and pair them with data tables from the Navigator, change a table’s structure and replicate settings after you start entering data in the Table Inspector, save Import Wizard presets for recurring instrument exports, and reshape tables with <strong>Delete Rows/Columns</strong>, <strong>Reverse Row Order</strong>, <strong>Fill Series</strong>, <strong>Paste Transpose</strong> with headers, an <strong>Edit › Select</strong> submenu, and right-click grid menus. See <a href="manual/latest/tables.html">Data tables</a>.</li>
+            <li><strong>Clearer biological vs. technical replicates in Nested tables:</strong> Nested tables display group headers directly above their biological-unit subcolumns, paired with a live biological-unit count badge that stays visible as you scroll horizontally. See <a href="manual/latest/tables.html">Data tables</a>.</li>
+            <li><strong>A clearer Linked sheets pane:</strong> The former Family pane is now <strong>Linked sheets</strong> across all locales, giving you a flat <strong>Sources</strong> and <strong>Used by</strong> view with pinned scope, status badges, upstream info snippets, right-click actions, and full keyboard navigation. See <a href="manual/latest/using-the-app.html">Using the app</a>.</li>
+          </ul>
+
+          <details class="release-drawer is-notice">
+            <summary>Action needed before upgrading (schema v17, updated defaults) <span class="drawer-meta">2 notes</span></summary>
+            <div class="release-drawer-body">
+              <ul>
+                <li><strong>Project files now use schema v17:</strong> The new Curvebook palettes, one-sample multiplicity adjustments, single-factor two-way ANOVA post-hoc targeting, and per-subject AUC settings require a newer project format. CurveBook 0.5.0 opens every earlier <code>.curvebook</code> file automatically, while CurveBook 0.4.0 and older refuse to open v17 files so they cannot drop settings silently. Update shared lab installations before sharing project files. See <a href="manual/latest/files.html">Files, import and export</a>.</li>
+                <li><strong>Some new analyses start with different defaults:</strong> Saved analyses keep their settings. To repeat 0.4.0 defaults on a new analysis, choose the previous option in the dialog or script:
+                  <ul>
+                    <li><strong>Descriptive statistics</strong> starts with a concise core summary and no longer runs the normality test battery by default. Turn on extra metrics under <strong>More statistics</strong>, or run the standalone normality analysis when you want normality tests and Q–Q plots. See <a href="manual/latest/analyses/descriptive.html">Descriptive statistics</a>.</li>
+                    <li><strong>One-sample <em>t</em> and Wilcoxon tests</strong> across multiple columns apply Holm–Bonferroni multiplicity adjustment by default. Choose <strong>None</strong> if you want unadjusted <em>P</em> values. See <a href="manual/latest/analyses/column.html">Column analyses</a>.</li>
+                    <li><strong>Kaplan–Meier survival</strong> with three or more cohorts applies Holm–Bonferroni multiplicity adjustment to pairwise comparisons by default (one- and two-cohort analyses remain unadjusted). See <a href="manual/latest/analyses/survival.html">Survival analyses</a>.</li>
+                    <li><strong>Two-way ANOVA</strong> defaults to Holm–Šídák when you opt in to post-hoc multiple comparisons. See <a href="manual/latest/analyses/grouped.html">Grouped analyses</a>.</li>
+                  </ul>
+                </li>
+              </ul>
+            </div>
+          </details>
+
+          <details class="release-drawer">
+            <summary>Improvements <span class="drawer-meta">6 items</span></summary>
+            <div class="release-drawer-body">
+              <ul>
+                <li><strong>Statistical guardrails, plateau checks, and effect-first reporting:</strong> Flags zero-variance groups, warns when contingency table rows or columns sum to 100 (suggesting percentages were entered instead of counts), checks 4PL and 5PL dose–response fits for adequate top and bottom plateau coverage (Sebaugh criteria), adds ANOVA interaction and family-wise error guardrails, omits incompatible ordinary-ANOVA effect sizes from Welch’s ANOVA with an explanatory footnote, and leads two-group comparisons with effect sizes. See <a href="manual/latest/interpreting-results.html">Interpreting results</a>.</li>
+                <li><strong>Calmer ANOVA result sheets:</strong> Passing ANOVA assumption checks stay tucked into the <strong>Interpret</strong> tab instead of crowding the top of the results table, while genuine warnings stay prominent. See <a href="manual/latest/interpreting-results.html">Interpreting results</a>.</li>
+                <li><strong>Clearer survival and normality summaries:</strong> Kaplan–Meier summaries lead with per-cohort <code>Events / N</code> counts and put Mantel–Haenszel hazard ratios ahead of log-rank (O/E) and Peto approximations, noting divergences above 1.5×. Standalone normality analyses lead with Normal Q–Q and Shapiro–Wilk <em>W</em> and note low power when any group has fewer than 8 observations. See <a href="manual/latest/analyses/survival.html">Survival analyses</a> and <a href="manual/latest/analyses/descriptive.html">Descriptive statistics</a>.</li>
+                <li><strong>Clearer nonlinear fit constraints and boundary hits:</strong> Active parameter constraints and parameters that converge onto a bound are highlighted in the results checklist—explaining one-sided or open profile-likelihood confidence intervals—alongside clearer <strong>Output › Advanced</strong> guidance and a fit dialog layout that adapts cleanly to longer German labels. See <a href="manual/latest/fitting.html">Curve fitting</a>.</li>
+                <li><strong>Simpler analysis and transform dialogs:</strong> Specialist metrics and options in Descriptive Statistics, Clustering, Principal Component Analysis, and method lists are staged under <strong>More statistics</strong> or <strong>Advanced</strong>, closed choices are named directly, and redundant cycle buttons are removed. See <a href="manual/latest/analyses.html">Analyses</a>.</li>
+                <li><strong>Smoother daily workspace ergonomics:</strong> Summary-format XY options are staged cleanly on the Welcome screen, new XY curve fits attach automatically to the active graph, a lone default “A” legend is hidden, scrollable panes show overflow cues, the <strong>Interpret Result</strong> tab stays selected across recalculations, the Navigator reveals the active result sheet, the toolbar adds distinct transform and line-style icons, journal-width presets in Layout Composer sit in a compact dropdown, and <code>[Draft]</code> badges are retired from the language picker. See <a href="manual/latest/using-the-app.html">Using the app</a>.</li>
+              </ul>
+            </div>
+          </details>
+
+          <details class="release-drawer">
+            <summary>Fixes — hundreds of bugs across statistics, methods, tables, imports &amp; UI <span class="drawer-meta">10 areas</span></summary>
+            <div class="release-drawer-body">
+              <p>This release includes hundreds of bug fixes from systematic audits across statistics, methods reporting, table editing, file import, and dialogs—including:</p>
+              <ul>
+                <li><strong>No more fabricated significance from constant data or rounding dust:</strong> Identical values that differ only by floating-point rounding (such as <code>0.3</code> vs <code>0.1 + 0.2</code>) or constant columns can no longer produce false <em>P</em> values in normality tests, Friedman, ROC (<code>AUC = 1.0</code>), survival log-rank, linear/nonlinear comparisons, or outlier checks (Grubbs/ROUT), nor zero-width confidence intervals.</li>
+                <li><strong>Methods reports now match what actually ran:</strong> Generated methods text no longer claims a failed analysis was performed, omits staleness notices on frozen sheets, labels unadjusted survival or Kruskal–Wallis <em>P</em> values as Bonferroni-adjusted, or describes ratio-paired <em>t</em>-test results as arithmetic differences <code>(A − B)</code>.</li>
+                <li><strong>Analyses and graphs follow the right groups when you edit tables:</strong> Inserting, reordering, editing, or converting columns keeps ANOVA, Bland–Altman, trend tests, curve fits, multivariate tables, transforms, and linked graphs pointed at the intended groups instead of silently shifting onto a neighbor.</li>
+                <li><strong>Opening a dialog and clicking OK no longer changes settings you never touched:</strong> Confirming an untouched analysis, transform, or graph dialog preserves your existing settings, and toolbar, menu, and shortcut actions always act on the sheet you are looking at rather than a hidden one.</li>
+                <li><strong>Series keep their marker shapes:</strong> Choosing a graph type, showing hidden markers again, or switching a series from bars to points preserves each series’ distinct marker shape instead of resetting every series to a circle. See <a href="manual/latest/graphs.html">Graphs and export</a>.</li>
+                <li><strong>Full keyboard workflow from Welcome to results:</strong> The Welcome screen and newly created data tables take focus automatically so you can paste immediately, searching in <strong>Analyze Data</strong> selects the first matching test with arrow-key navigation, and <code>Enter</code> confirms non-destructive dialogs even when radio buttons, checkboxes, or tabs hold focus.</li>
+                <li><strong>Safer imports and preserved sample IDs:</strong> Untitled <code>.pzfx</code> low–high error columns raise an explicit warning, untyped CSV and Excel imports keep leading zeros in sample IDs (such as <code>00142</code>), and tricky <code>.pzfx</code>, <code>.prism</code>, and Excel import cases are handled consistently.</li>
+                <li><strong>Clearer screen-reader labels and error banners:</strong> Command Palette entries announce sheet kinds and subtitles, Welcome stepper buttons carry localized accessible labels, disabled controls behind an open dialog explain why they are inactive, and old error banners clear as soon as a valid sheet is created or a later action succeeds.</li>
+                <li><strong>Cleaner ANOVA, Survival, and Clustering dialogs:</strong> Duplicate post-hoc radio controls on the first ANOVA tab and a duplicate checkbox in Clustering/PCA are removed, and ANOVA and Survival result tabs use consistent Title Case.</li>
+                <li><strong>Consistent tables, plots, and results across every interface:</strong> Unavailable cells in small-<em>n</em> normality tables and undefined two-cohort hazard ratios display an em dash (<code>—</code>) instead of rendering as collapsible headers, two-cohort median and hazard-ratio labels fit without truncation, kernel-density curves and colour-vision previews handle edge cases accurately, and calculations stay consistent across dialogs, scripts, and AI assistants.</li>
+              </ul>
+            </div>
+          </details>
+
+          <details class="release-drawer">
+            <summary>Known issues <span class="drawer-meta">1 item</span></summary>
+            <div class="release-drawer-body">
+              <ul>
+                <li><strong>FreeBSD scope:</strong> The FreeBSD <code>x86_64</code> archive provides <code>curvebook-cli</code> and the MCP server without the desktop GUI. Workaround: none yet (Tier 2 CLI-only target). See <a href="manual/latest/troubleshooting.html#known-issues">Troubleshooting</a>.</li>
+              </ul>
+            </div>
+          </details>
+
+          <div class="action-row">
+            <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/tag/v0.5.0">View v0.5.0 assets on GitHub <span aria-hidden="true">↗</span></a>
+            <a class="button secondary" href="manual/latest/get-started.html#verifying-downloads">Install and verify downloads <span aria-hidden="true">→</span></a>
+          </div>
+        </section>
+
+        <section id="v0-4-0" class="release-entry" aria-labelledby="v0-4-0-title" tabindex="-1">
+          <p class="eyebrow">Previous release · 2026-12-27</p>
           <h2 id="v0-4-0-title">CurveBook v0.4.0</h2>
           <p>CurveBook 0.4.0 adds live Excel links, reusable custom equations, faster figure layout, and three-way repeated-measures ANOVA in the dialogs, alongside a broad round of statistical, import, and crash-recovery fixes.</p>
 
@@ -222,8 +306,7 @@
           </details>
 
           <div class="action-row">
-            <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/tag/v0.4.0">View v0.4.0 assets on GitHub <span aria-hidden="true">↗</span></a>
-            <a class="button secondary" href="manual/latest/get-started.html#verifying-downloads">Install and verify downloads <span aria-hidden="true">→</span></a>
+            <a class="button secondary" href="https://github.com/HauserGroup/curvebook/releases/tag/v0.4.0">View v0.4.0 assets on GitHub <span aria-hidden="true">↗</span></a>
           </div>
         </section>
 

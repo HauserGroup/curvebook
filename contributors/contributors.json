@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "repo": "HauserGroup/curvebook",
-  "branch": "release/prepare-0.4.0",
-  "head": "5505261c9afc3d26a0a58d37a0d5d02ad2799fcb",
-  "head_date": "2026-12-27T17:46:34+01:00",
-  "commits": 1760,
-  "unattributed_commits": 14,
+  "branch": "release/prepare-0.5.0",
+  "head": "40e0aa2184ee6dce21a173ad8f4f732fecf6f0bf",
+  "head_date": "2026-12-30T17:41:49+01:00",
+  "commits": 1844,
+  "unattributed_commits": 19,
   "contributors": [
     {
       "login": "jsture",
-      "commits": 1745
+      "commits": 1824
     },
     {
       "login": "pablobaceiredo",

@@ -33,7 +33,7 @@
 </p>
 
 > [!NOTE]
-> **Pre-1.0 release (`v0.4.0`).** Ready for everyday lab work, though the `.curvebook` project format and analysis defaults are still likely to change before `1.0` — newer releases always open earlier `.curvebook` files, while older releases refuse files saved by a newer version, so keep shared lab computers on the same release until `1.0`. Starting with `1.0`, CurveBook commits to keeping `1.x` project files and defaults stable so labs can upgrade and share files without version friction. If a result looks wrong, a file will not open, or something is unclear, please [open an issue](https://github.com/HauserGroup/curvebook/issues) with a screenshot or small example file.
+> **Pre-1.0 release (`v0.5.0`).** Ready for everyday lab work, though the `.curvebook` project format and analysis defaults are still likely to change before `1.0` — newer releases always open earlier `.curvebook` files, while older releases refuse files saved by a newer version, so keep shared lab computers on the same release until `1.0`. Starting with `1.0`, CurveBook commits to keeping `1.x` project files and defaults stable so labs can upgrade and share files without version friction. If a result looks wrong, a file will not open, or something is unclear, please [open an issue](https://github.com/HauserGroup/curvebook/issues) with a screenshot or small example file.
 
 ## A look around
 
