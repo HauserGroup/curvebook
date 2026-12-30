@@ -6,6 +6,7 @@ mod advanced;
 mod palette;
 mod series_controls;
 mod specialized;
+mod subset_overrides;
 
 use curvebook_doc::{
     CartesianOrientation, ConnectingLineStyle, DiagnosticPlotKind, ErrorBarDirection, GraphKind, GraphSheet, GraphicalDataObject, GroupedArrangement,
@@ -415,6 +416,7 @@ pub(super) fn render_data_tab(
         let apply_all = state.graph_inspector.apply_all_series && gs.spec.series.len() > 1;
         render_series_section_header(ui, gs, sel_idx, apply_all, tokens);
         render_series_selector(ui, gs, state, tokens, ctx_in.enabled, meta);
+        subset_overrides::render_subset_picker_and_override_resets(ui, gs, state, ctx_in, meta, intents);
 
         let apply_all = state.graph_inspector.apply_all_series && gs.spec.series.len() > 1;
         let targets: &[SeriesSpec] = if apply_all { &gs.spec.series } else { std::slice::from_ref(series) };
@@ -655,6 +657,7 @@ fn render_series_selector(
                         },
                     ) {
                         state.graph_inspector.apply_all_series = !state.graph_inspector.apply_all_series;
+                        state.graph_inspector.selected_series_subset.clear();
                         state.graph_inspector.active_popup = None;
                         state.graph_inspector.reset_series_spinners();
                     }
@@ -684,6 +687,7 @@ fn render_series_selector(
                     {
                         state.graph_series_index = idx;
                         state.graph_inspector.apply_all_series = false;
+                        state.graph_inspector.selected_series_subset.clear();
                         state.graph_inspector.active_popup = None;
                         state.graph_inspector.reset_series_spinners();
                     }

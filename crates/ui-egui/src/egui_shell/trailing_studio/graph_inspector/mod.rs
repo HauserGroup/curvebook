@@ -82,6 +82,8 @@ pub struct GraphInspectorEguiState {
     pub axes_advanced_open: bool,
     pub annotations_advanced_open: bool,
     pub apply_all_series: bool,
+    pub selected_series_subset: Vec<usize>,
+    pub subset_picker_open: bool,
     pub series_scope_sheet: Option<SheetId>,
     pub active_popup: Option<GraphInspectorPopup>,
     pub cvd_preview: Option<CvdKind>,
@@ -201,6 +203,8 @@ impl Default for GraphInspectorEguiState {
             axes_advanced_open: false,
             annotations_advanced_open: false,
             apply_all_series: false,
+            selected_series_subset: Vec::new(),
+            subset_picker_open: false,
             series_scope_sheet: None,
             active_popup: None,
             cvd_preview: None,
@@ -525,11 +529,17 @@ pub(in crate::egui_shell::trailing_studio) fn render_graph_inspector_studio(
     if state.graph_inspector.series_scope_sheet.as_ref() != Some(&gs.id) {
         state.graph_inspector.series_scope_sheet = Some(gs.id.clone());
         state.graph_inspector.apply_all_series = false;
+        state.graph_inspector.selected_series_subset.clear();
+        state.graph_inspector.subset_picker_open = false;
         state.graph_inspector.active_popup = None;
     }
     let series_count = gs.spec.series.len();
     if series_count <= 1 {
         state.graph_inspector.apply_all_series = false;
+        state.graph_inspector.selected_series_subset.clear();
+        state.graph_inspector.subset_picker_open = false;
+    } else {
+        state.graph_inspector.selected_series_subset.retain(|&idx| idx < series_count);
     }
     if series_count > 0 && state.graph_series_index >= series_count {
         state.graph_series_index = 0;

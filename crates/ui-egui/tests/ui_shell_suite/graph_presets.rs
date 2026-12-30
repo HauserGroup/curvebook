@@ -402,3 +402,93 @@ fn bar_and_grouped_graph_type_gallery_captions_are_distinct_non_ellipsized_and_u
     }
     Ok(())
 }
+
+#[test]
+fn graph_inspector_select_datasets_subset_and_override_resets_workflow() -> TestRes {
+    use curvebook_palette::CanvasPreviewFilter;
+
+    let (mut app, _) = seed_xy_app(&[1.0, 2.0, 3.0], &[10.0, 20.0, 30.0]);
+    exec(&mut app, "sheet.createData", json!({ "sheet_id": "d3", "title": "Three", "kind": "xy", "rows": 3, "cols": 3 }))?;
+    exec(&mut app, "table.setTitles", json!({ "sheet_id": "d3", "x_title": "X", "titles": ["A", "B", "C"] }))?;
+    exec(&mut app, "table.setXCells", json!({ "sheet_id": "d3", "values": [1.0, 2.0, 3.0] }))?;
+    exec(
+        &mut app,
+        "table.setCells",
+        json!({
+            "sheet_id": "d3",
+            "edits": [
+                { "row": 0, "col": 0, "value": 1.0 },
+                { "row": 1, "col": 0, "value": 2.0 },
+                { "row": 2, "col": 0, "value": 3.0 },
+                { "row": 0, "col": 1, "value": 4.0 },
+                { "row": 1, "col": 1, "value": 5.0 },
+                { "row": 2, "col": 1, "value": 6.0 },
+                { "row": 0, "col": 2, "value": 7.0 },
+                { "row": 1, "col": 2, "value": 8.0 },
+                { "row": 2, "col": 2, "value": 9.0 }
+            ]
+        }),
+    )?;
+    exec(&mut app, "graph.create", json!({ "sheet_id": "g3", "data_sheet_id": "d3", "title": "Three Series" }))?;
+    exec(
+        &mut app,
+        "graph.formatSelectedPoints",
+        json!({
+            "sheet_id": "g3",
+            "overrides": [
+                { "series_index": 0, "point_index": 0, "size_pt": 10.0 },
+                { "series_index": 1, "point_index": 0, "size_pt": 11.0 }
+            ]
+        }),
+    )?;
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "g3" }))?;
+    app.nav.welcome.open = false;
+    app.nav.inspector_open = true;
+    app.egui_views.trailing_collapsed_rail = false;
+    app.egui_views.launcher_open = false;
+    app.host_draws_menu_bar = false;
+    app.sync_views();
+    let orig_data = app.document().data_sheet(&SheetId::new("d3")).cloned().ok_or("missing d3")?;
+
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut driver = make_shell_driver_with_state(ShellTestState::new(app).with_merge_passes(), ViewportMetrics::new(1280.0, 900.0, 1.0), tokens);
+    driver.run_settled();
+
+    // Expand Select Datasets… and toggle subset {0, 2}.
+    driver.click_widget_id("inspector.graph.select_datasets")?;
+    driver.run_settled();
+    ensure(
+        driver.state().views.trailing_studio.graph_inspector.subset_picker_open,
+        "expected subset_picker_open=true after clicking Select Datasets…",
+    )?;
+    driver.click_widget_id("inspector.graph.subset.0")?;
+    driver.run_settled();
+    driver.click_widget_id("inspector.graph.subset.2")?;
+    driver.run_settled();
+    assert_eq!(driver.state().views.trailing_studio.graph_inspector.selected_series_subset, vec![0, 2]);
+
+    // Apply bulk subset alpha in one transaction (leaves series 1 untouched).
+    driver.click_widget_id("inspector.graph.subset.opacity_half")?;
+    driver.run_settled();
+    let g = driver.state().app.document().graph_sheet(&SheetId::new("g3")).ok_or("missing g3")?;
+    let alpha_of = |s: &curvebook_doc::SeriesSpec| match &s.gdo {
+        curvebook_doc::GraphicalDataObject::ScatterAndLine { marker, .. } => marker.as_ref().map_or(255, |m| m.fill_color.a),
+        _ => 255,
+    };
+    assert_eq!(alpha_of(&g.spec.series[0]), 128);
+    assert_eq!(alpha_of(&g.spec.series[1]), 255);
+    assert_eq!(alpha_of(&g.spec.series[2]), 128);
+
+    // Scoped reset clears series 0 override while keeping series 1 override.
+    driver.click_widget_id("inspector.graph.reset_series_overrides")?;
+    driver.run_settled();
+    let ovs = &driver.state().app.document().graph_sheet(&SheetId::new("g3")).ok_or("missing g3")?.spec.point_overrides;
+    assert_eq!(ovs.len(), 1);
+    assert_eq!(ovs[0].series_index, 1);
+
+    // Preview filter toggle never mutates source data.
+    driver.state_mut().app.preview_filter = CanvasPreviewFilter::GrayscalePrint;
+    driver.run_settled();
+    assert_eq!(driver.state().app.document().data_sheet(&SheetId::new("d3")), Some(&orig_data));
+    Ok(())
+}
