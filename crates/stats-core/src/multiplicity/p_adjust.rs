@@ -213,7 +213,7 @@ pub(super) fn hommel_adjust_finite(raw_p: &[f64]) -> Vec<f64> {
 
     let mut hull: Vec<usize> = Vec::with_capacity(m);
     let mut head = 0_usize;
-    for j in 2..=m {
+    for (j, d_slot) in d_by_j.iter_mut().enumerate().skip(2) {
         let start = m - j;
         let new_idx = start + 1;
         let p_new = order[new_idx].1;
@@ -249,7 +249,7 @@ pub(super) fn hommel_adjust_finite(raw_p: &[f64]) -> Vec<f64> {
         let best = hull[head];
         let jf = j as f64;
         let d_j = jf * order[best].1 / ((best - start + 1) as f64);
-        d_by_j[j] = d_j;
+        *d_slot = d_j;
         c_by_start[start] = (jf * order[start].1).min(d_j);
     }
 

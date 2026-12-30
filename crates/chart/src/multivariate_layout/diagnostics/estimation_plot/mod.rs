@@ -49,11 +49,7 @@ fn should_use_cumming_layout(graph: &GraphSheet, doc: &ProjectDocument) -> bool 
     if matches!(graph.spec.estimation.effect_size, EstimationEffectSize::HedgesG | EstimationEffectSize::CliffsDelta) {
         return true;
     }
-    let group_count = count_candidate_groups(graph, doc);
-    if group_count >= 3 {
-        return true;
-    }
-    false
+    count_candidate_groups(graph, doc) >= 3
 }
 
 fn count_candidate_groups(graph: &GraphSheet, doc: &ProjectDocument) -> usize {

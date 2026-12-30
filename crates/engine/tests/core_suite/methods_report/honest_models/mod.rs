@@ -365,17 +365,17 @@ pub(super) fn build_nested_sheet(id: &str, title: &str, unit_prefix: &str, rep_p
     let max_units = group_units.iter().map(|(_, us)| us.len()).max().unwrap_or(1).max(1);
     let max_reps = group_units.iter().flat_map(|(_, us)| us.iter().map(|r| r.len())).max().unwrap_or(1).max(1);
     let mut table = NestedTable::new(n_groups, max_units, max_reps).expect("nested table");
-    for r in 0..max_reps {
-        table.row_titles[r] = format!("{rep_prefix} {}", r + 1);
+    for (r, title) in table.row_titles.iter_mut().enumerate() {
+        *title = format!("{rep_prefix} {}", r + 1);
     }
-    for (g_idx, (g_title, units)) in group_units.iter().enumerate() {
-        table.groups[g_idx].title = (*g_title).to_owned();
-        for u in 0..max_units {
-            table.groups[g_idx].subcolumn_titles[u] = format!("{unit_prefix} {}", u + 1);
+    for (group, (g_title, units)) in table.groups.iter_mut().zip(group_units.iter()) {
+        group.title = (*g_title).to_owned();
+        for (u, sub_title) in group.subcolumn_titles.iter_mut().enumerate() {
+            *sub_title = format!("{unit_prefix} {}", u + 1);
         }
         for (u_idx, reps) in units.iter().enumerate() {
             for (r_idx, &val) in reps.iter().enumerate() {
-                table.groups[g_idx].cells[r_idx][u_idx] = Cell::number(val);
+                group.cells[r_idx][u_idx] = Cell::number(val);
             }
         }
     }
@@ -654,13 +654,13 @@ fn honest_models_round2_power_categorical_freq_survival_cmh() {
 
     // 3. Survival 3-cohort table (for KM omnibus-off + pairwise) and MV tables (paired multi-status KM, Cox formula & <3 events, 1-stratum CMH).
     let mut surv3 = SurvivalTable::new(3, 6).expect("surv3");
-    for c in 0..3 {
-        surv3.cohorts[c].title = format!("Arm{}", c + 1);
+    for (c, cohort) in surv3.cohorts.iter_mut().enumerate() {
+        cohort.title = format!("Arm{}", c + 1);
     }
-    for r in 0..6 {
-        surv3.times[r] = Cell::number((r + 1) as f64);
-        for c in 0..3 {
-            surv3.cohorts[c].cells[r][0] = Cell::number(if (r + c) % 2 == 0 { 1.0 } else { 0.0 });
+    for (r, time_cell) in surv3.times.iter_mut().enumerate() {
+        *time_cell = Cell::number((r + 1) as f64);
+        for (c, cohort) in surv3.cohorts.iter_mut().enumerate() {
+            cohort.cells[r][0] = Cell::number(if (r + c) % 2 == 0 { 1.0 } else { 0.0 });
         }
     }
     let ds_surv3 = DataSheet::new("surv-r2-3", "Surv 3", TableArchetype::Survival(surv3)).expect("ds");

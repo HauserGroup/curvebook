@@ -132,9 +132,9 @@ pub(super) fn build_all_stats_archetypes_doc() -> Result<ProjectDocument, String
         for (c, title) in titles.iter().enumerate() {
             grp.data_sets[c].title = (*title).to_owned();
             for r in 0..2 {
-                for rep in 0..4 {
+                for (rep, cell) in grp.data_sets[c].cells[r].iter_mut().enumerate() {
                     let v = 10.0 + (r as f64) * 5.2 + (c as f64) * 3.7 + (rep as f64) * 0.65 + ((r * c + rep) as f64) * 0.21;
-                    grp.data_sets[c].cells[r][rep] = Cell::number(v);
+                    *cell = Cell::number(v);
                 }
             }
         }
@@ -156,9 +156,9 @@ pub(super) fn build_all_stats_archetypes_doc() -> Result<ProjectDocument, String
         for (c, title) in titles.iter().enumerate() {
             grp3.data_sets[c].title = (*title).to_owned();
             for r in 0..2 {
-                for rep in 0..3 {
+                for (rep, cell) in grp3.data_sets[c].cells[r].iter_mut().enumerate() {
                     let v = 12.0 + (r as f64) * 4.5 + (c as f64) * 2.8 + (rep as f64) * 0.9 + ((r + c * rep) as f64) * 0.17;
-                    grp3.data_sets[c].cells[r][rep] = Cell::number(v);
+                    *cell = Cell::number(v);
                 }
             }
         }
@@ -334,10 +334,10 @@ pub(super) fn build_all_stats_archetypes_doc() -> Result<ProjectDocument, String
         let mut nested = NestedTable::new(3, 3, 4).map_err(|e| e.to_string())?;
         for (g, title) in ["Control", "Low", "High"].iter().enumerate() {
             nested.groups[g].title = (*title).to_owned();
-            for u in 0..3 {
-                for r in 0..4 {
+            for r in 0..4 {
+                for (u, cell) in nested.groups[g].cells[r].iter_mut().enumerate() {
                     let v = 10.0 + (g as f64) * 5.0 + (u as f64) * 1.3 + (r as f64) * 0.4;
-                    nested.groups[g].cells[r][u] = Cell::number(v);
+                    *cell = Cell::number(v);
                 }
             }
         }

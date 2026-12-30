@@ -197,12 +197,12 @@ fn session_execute_bootstrap_experimental_units_cb078() {
     // 3. Row-factor-matched Grouped RM table (2 groups x 4 subjects x 3 repeated timepoints).
     let mut grp_rm = GroupedTable::new(SubcolumnMode::RawReplicates(4), 2, 3).unwrap();
     grp_rm.row_titles = vec![String::from("T0"), String::from("T1"), String::from("T2")];
-    for g_idx in 0..2 {
-        grp_rm.data_sets[g_idx].title = format!("Arm{g_idx}");
-        for subj in 0..4 {
-            let subj_base = 50.0 * ((subj + 1) as f64);
-            for (r_idx, delta) in [0.0, 5.0, 10.0].iter().enumerate() {
-                grp_rm.data_sets[g_idx].cells[r_idx][subj] = Cell::number(subj_base + delta + (g_idx as f64) * 3.0);
+    for (g_idx, ds) in grp_rm.data_sets.iter_mut().enumerate() {
+        ds.title = format!("Arm{g_idx}");
+        for (row, delta) in ds.cells.iter_mut().zip([0.0, 5.0, 10.0]) {
+            for (subj, cell) in row.iter_mut().enumerate() {
+                let subj_base = 50.0 * ((subj + 1) as f64);
+                *cell = Cell::number(subj_base + delta + (g_idx as f64) * 3.0);
             }
         }
     }

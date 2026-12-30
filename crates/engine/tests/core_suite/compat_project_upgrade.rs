@@ -1139,11 +1139,11 @@ fn build_pr2_defaults_fixture_doc() -> ProjectDocument {
     });
     grp3.row_factor_title = String::from("Time");
     grp3.row_titles = vec![String::from("T1"), String::from("T2"), String::from("T3")];
-    for r in 0..3 {
-        for c in 0..4 {
-            for s in 0..4 {
+    for (c, ds) in grp3.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            for (s, cell) in row.iter_mut().enumerate() {
                 let v = 10.0 + (r as f64) * 3.0 + (c as f64) * 2.0 + (s as f64) * 1.1 + (((r * 3 + c + s) % 4) as f64) * 0.4;
-                grp3.data_sets[c].cells[r][s] = Cell::number(v);
+                *cell = Cell::number(v);
             }
         }
     }

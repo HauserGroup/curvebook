@@ -113,10 +113,10 @@ fn column_grouped_nested_provenance_and_hit_test() -> TestResult {
     grp.row_titles = vec![String::from("Low"), String::from("High")];
     grp.data_sets[0].title = String::from("Vehicle");
     grp.data_sets[1].title = String::from("Compound");
-    for r in 0..2 {
-        for c in 0..2 {
-            grp.data_sets[c].cells[r][0] = Cell::number(10.0 + (r * 5 + c * 3) as f64);
-            grp.data_sets[c].cells[r][1] = Cell::number(12.0 + (r * 5 + c * 3) as f64);
+    for (c, ds) in grp.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            row[0] = Cell::number(10.0 + (r * 5 + c * 3) as f64);
+            row[1] = Cell::number(12.0 + (r * 5 + c * 3) as f64);
         }
     }
     let ds_grp = DataSheet::new(SheetId::new("grp-raw"), "Grouped", TableArchetype::Grouped(grp))?;
@@ -144,10 +144,10 @@ fn column_grouped_nested_provenance_and_hit_test() -> TestResult {
     let mut nested = NestedTable::new(2, 2, 3)?;
     nested.groups[0].title = String::from("WT");
     nested.groups[1].title = String::from("KO");
-    for g in 0..2 {
-        for b in 0..2 {
-            for r in 0..3 {
-                nested.groups[g].cells[r][b] = Cell::number(5.0 + (g * 10 + b * 3 + r) as f64);
+    for (g, group) in nested.groups.iter_mut().enumerate() {
+        for (r, row) in group.cells.iter_mut().enumerate() {
+            for (b, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(5.0 + (g * 10 + b * 3 + r) as f64);
             }
         }
     }

@@ -971,22 +971,22 @@ fn partial_multi_dataset_nonlinear_fit_commits_up_to_date_with_diagnostics() {
     }
     for (r, &x) in xs.iter().enumerate() {
         xy.set_x_cell(r, Cell::number(x)).unwrap();
-        for c in 0..8 {
+        for (c, ds) in xy.data_sets.iter_mut().enumerate() {
             match c {
                 2 => {
                     // Only 2 points -> hard InsufficientData for 3-parameter one_phase_decay.
                     if r < 2 {
-                        xy.data_sets[c].cells[r][0] = Cell::number(50.0 - 4.0 * x);
+                        ds.cells[r][0] = Cell::number(50.0 - 4.0 * x);
                     }
                 }
                 5 => {
                     // Y = 0 on row 2 -> hard ImpossibleWeights under 1/Y^2 weighting.
                     let y = if r == 2 { 0.0 } else { 10.0 + 80.0 * (-0.3 * x).exp() };
-                    xy.data_sets[c].cells[r][0] = Cell::number(y);
+                    ds.cells[r][0] = Cell::number(y);
                 }
                 _ => {
                     let k = 0.20 + 0.04 * (c as f64);
-                    xy.data_sets[c].cells[r][0] = Cell::number(10.0 + 90.0 * (-k * x).exp());
+                    ds.cells[r][0] = Cell::number(10.0 + 90.0 * (-k * x).exp());
                 }
             }
         }

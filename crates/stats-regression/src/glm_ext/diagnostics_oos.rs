@@ -176,12 +176,12 @@ fn compute_glm_row_diagnostics(
         let (wi, rp, _dev_i, rd) = row_stats(yi, fi);
         w_vec.push(wi);
         let mut cx = vec![0.0_f64; p];
-        for j in 0..p {
+        for (j, cx_j) in cx.iter_mut().enumerate() {
             let mut acc = 0.0_f64;
             for k in 0..p {
                 acc += cov_canonical.get(j, k).unwrap_or(0.0) * x.get(r, k).unwrap_or(0.0);
             }
-            cx[j] = acc;
+            *cx_j = acc;
         }
         let quad: f64 = (0..p).map(|j| x.get(r, j).unwrap_or(0.0) * cx[j]).sum();
         let hi = (wi * quad).clamp_or_lo(0.0, 0.999_999);
@@ -448,7 +448,7 @@ fn resolve_oos_new_weight(rule: OosPredictionWeight<'_>, row: usize, fit: f64) -
         OosPredictionWeight::Scheme { scheme, x_first } => match scheme {
             curvebook_doc::WeightingScheme::None => Some(1.0),
             curvebook_doc::WeightingScheme::RelativeSquare => {
-                (fit.is_finite() && fit != 0.0).then(|| 1.0 / (fit * fit)).filter(|w| w.is_finite() && *w > 0.0)
+                (fit.is_finite() && fit != 0.0).then_some(1.0 / (fit * fit)).filter(|w| w.is_finite() && *w > 0.0)
             }
             curvebook_doc::WeightingScheme::Relative => {
                 (fit.is_finite() && fit != 0.0).then(|| 1.0 / fit.abs()).filter(|w| w.is_finite() && *w > 0.0)
@@ -535,18 +535,18 @@ pub(crate) fn predict_linear_oos_scaled(spec: &ScaledLinearOosSpec<'_>) -> Resul
         let mut non_estimable = false;
         let mut fit = 0.0_f64;
         let mut var_fit_s = 0.0_f64;
-        for j in 0..p {
+        for (j, &beta_j) in beta.iter().enumerate() {
             let xj = x_new.get(r, j).unwrap_or(0.0);
-            if !xj.is_finite() || (!beta[j].is_finite() && xj != 0.0) {
+            if !xj.is_finite() || (!beta_j.is_finite() && xj != 0.0) {
                 non_estimable = true;
                 break;
             }
-            if beta[j].is_finite() {
-                fit += xj * beta[j];
+            if beta_j.is_finite() {
+                fit += xj * beta_j;
             }
-            for k in 0..p {
+            for (k, &beta_k) in beta.iter().enumerate() {
                 let xk = x_new.get(r, k).unwrap_or(0.0);
-                if !xk.is_finite() || (!beta[k].is_finite() && xk != 0.0) {
+                if !xk.is_finite() || (!beta_k.is_finite() && xk != 0.0) {
                     non_estimable = true;
                     break;
                 }
@@ -646,9 +646,9 @@ fn predict_glm_eta_se(x_new: &DenseMatrix, beta: &[f64], cov_beta: &DenseMatrix)
         let mut var_eta = 0.0_f64;
         let mut abs_sum = 0.0_f64;
         let mut var_valid = true;
-        for j in 0..p {
+        for (j, &beta_j) in beta.iter().enumerate() {
             let xj = x_new.get(r, j).unwrap_or(0.0);
-            eta += xj * beta[j];
+            eta += xj * beta_j;
             for k in 0..p {
                 let xk = x_new.get(r, k).unwrap_or(0.0);
                 let cjk = cov_beta.get(j, k).unwrap_or(0.0);

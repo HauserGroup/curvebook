@@ -1172,9 +1172,9 @@ fn fa_sec09_11_and_13_axes_frames_broken_segments_and_cat_tick_sources() -> Test
     grp.row_titles = vec![String::from("Day0"), String::from("Day7")];
     grp.data_sets[0].title = String::from("Placebo");
     grp.data_sets[1].title = String::from("Active");
-    for r in 0..2 {
-        for c in 0..2 {
-            grp.data_sets[c].cells[r][0] = Cell::number(10.0 + (r + c) as f64);
+    for (c, ds) in grp.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            row[0] = Cell::number(10.0 + (r + c) as f64);
         }
     }
     let grp_ds = DataSheet::new(SheetId::new("grp-cat"), "GrpCat", TableArchetype::Grouped(grp))?;

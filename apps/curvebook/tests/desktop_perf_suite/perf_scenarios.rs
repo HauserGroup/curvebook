@@ -132,10 +132,10 @@ fn build_60_sheet_project(rows_per_sheet: usize) -> Result<ProjectDocument, Box<
 fn build_100k_grid_doc(rows: usize) -> Result<ProjectDocument, Box<dyn std::error::Error>> {
     let mut doc = ProjectDocument::default();
     let mut mv = MultipleVariablesTable::new(6, rows)?;
-    for c in 0..5 {
-        mv.variables[c].title = format!("Var {}", c + 1);
+    for (c, var) in mv.variables.iter_mut().take(5).enumerate() {
+        var.title = format!("Var {}", c + 1);
         for r in 0..rows {
-            mv.variables[c].cells[r] = Cell::number(((r % 997) as f64) * 0.25 + (c as f64));
+            var.cells[r] = Cell::number(((r % 997) as f64) * 0.25 + (c as f64));
         }
     }
     mv.variables[5].title = String::from("CalcSum");
@@ -153,8 +153,8 @@ fn build_multipanel_layout_doc(panel_count: usize, pts: usize) -> Result<Project
     let mut xy = XyTable::new(SubcolumnMode::Single, 3, pts)?;
     for r in 0..pts {
         xy.x_cells[r][0] = Cell::number((r as f64) * 0.1);
-        for c in 0..3 {
-            xy.data_sets[c].cells[r][0] = Cell::number(((r as f64) * 0.05 + c as f64).sin() * 50.0 + 50.0);
+        for (c, ds) in xy.data_sets.iter_mut().enumerate() {
+            ds.cells[r][0] = Cell::number(((r as f64) * 0.05 + c as f64).sin() * 50.0 + 50.0);
         }
     }
     doc.add_data_sheet(DataSheet::new(SheetId::from("xy-src"), "Curve Data", TableArchetype::Xy(xy))?)?;

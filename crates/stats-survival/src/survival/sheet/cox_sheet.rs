@@ -797,9 +797,9 @@ pub(super) fn build_cox_design_subjects(mv: &MultipleVariablesTable, spec: &CoxD
     let mut x_means = vec![0.0_f64; p_cols];
     for (r, row) in retained_rows.iter().enumerate() {
         let mut x_vals = Vec::with_capacity(p_cols);
-        for j in 0..p_cols {
+        for (j, mean_slot) in x_means.iter_mut().enumerate() {
             let v = compiled.matrix.get(r, j).unwrap_or(0.0);
-            x_means[j] += v;
+            *mean_slot += v;
             x_vals.push(v);
         }
         row_labels.push(format!("Row {}", row.row_num));

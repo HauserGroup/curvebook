@@ -60,8 +60,8 @@ fn r1_s11_11_navigator_drag_preserves_sheet_id_and_ignores_cross_folder_hover() 
 fn r1_s11_12_category_slots_resolve_real_coordinates_and_reject_misses() -> TestRes {
     // Column table on a wide canvas where slots are ~200pt wide rather than 48pt.
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).map_err(|e| format!("{e}"))?;
-    for c in 0..3 {
-        col.data_sets[c].title = format!("Group {c}");
+    for (c, ds) in col.data_sets.iter_mut().enumerate() {
+        ds.title = format!("Group {c}");
     }
     let mut ds = DataSheet::new("col-1", "Groups", TableArchetype::Column(col)).map_err(|e| format!("{e}"))?;
     for c in 0..3 {

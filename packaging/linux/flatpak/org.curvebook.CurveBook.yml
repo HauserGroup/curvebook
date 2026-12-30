@@ -11,10 +11,10 @@
 #   pointing at the release tag + commit SHA on https://github.com/HauserGroup/curvebook.git,
 #   and commit the matching `cargo-sources.json` generated from that tag's Cargo.lock.
 #
-# Minimum Rust version: Cargo.toml declares rust-version = "1.99.1" (edition 2024),
-# while org.freedesktop.Sdk.Extension.rust-stable//25.08 currently ships 1.98.1 and
-# all locked external crates require <= 1.95. Pass --ignore-rust-version until the
-# Flathub rust-stable extension advances to >= 1.99.1.
+# Minimum Rust version: Cargo.toml declares rust-version = "1.101.0" (edition 2024),
+# while all locked external crates require <= 1.95. Keep --ignore-rust-version
+# until flatpak.yml confirms the published org.freedesktop.Sdk.Extension.rust-stable//25.08
+# extension serves >= 1.101.0 (branch/25.08 moved to 1.101.0 on 2026-12-24).
 id: org.curvebook.CurveBook
 runtime: org.freedesktop.Platform
 runtime-version: '25.08'

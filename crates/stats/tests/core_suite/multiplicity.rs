@@ -1121,17 +1121,17 @@ fn piepho_aud05_30_complexity_cap_blocks_exponential_matching_graph() {
     ));
     let src = col_sheet("cld-cap", &[("A", &[1.0, 2.0])]);
     let mut rs = ResultSheet::new(AnalysisSpec::new("res-cld", src.id, AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap()).unwrap();
-    for i in 0..n {
-        for j in (i + 1)..n {
+    for (i, row) in sig.iter().enumerate() {
+        for (j, &is_sig) in row.iter().enumerate().skip(i + 1) {
             rs.pairwise_comparisons.push(PairwiseComparisonRecord {
                 group_a: i,
                 group_b: j,
                 label_a: format!("G{i}"),
                 label_b: format!("G{j}"),
                 estimate_diff: Some((j as f64) - (i as f64)),
-                raw_p_or_q: if sig[i][j] { 0.001 } else { 0.5 },
+                raw_p_or_q: if is_sig { 0.001 } else { 0.5 },
                 is_fdr_q: false,
-                significant: sig[i][j],
+                significant: is_sig,
             });
         }
     }

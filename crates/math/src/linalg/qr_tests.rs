@@ -271,8 +271,8 @@ fn linalg_solvers_track_condition_number_without_kappa_squared_loss() {
         for i in 0..6 {
             for j in 0..4 {
                 let mut sum = 0.0;
-                for k in 0..4 {
-                    sum += u.get(i, k).unwrap() * sigmas[k] * v.get(j, k).unwrap();
+                for (k, &sigma) in sigmas.iter().enumerate() {
+                    sum += u.get(i, k).unwrap() * sigma * v.get(j, k).unwrap();
                 }
                 a.set_in_bounds(i, j, sum);
             }
@@ -302,8 +302,8 @@ fn linalg_solvers_track_condition_number_without_kappa_squared_loss() {
             for i in 0..4 {
                 for j in 0..4 {
                     let mut sum = 0.0;
-                    for k in 0..4 {
-                        sum += v.get(i, k).unwrap() * sigmas[k] * v.get(j, k).unwrap();
+                    for (k, &sigma) in sigmas.iter().enumerate() {
+                        sum += v.get(i, k).unwrap() * sigma * v.get(j, k).unwrap();
                     }
                     g.set_in_bounds(i, j, sum);
                 }

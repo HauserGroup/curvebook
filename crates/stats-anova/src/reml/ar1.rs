@@ -131,10 +131,10 @@ fn ar1_eval_profile(blocks: &[UnstructuredClusterBlock], p_eff: usize, n_minus_p
         let w_c = chol_r.inverse()?;
         let w_c_x_c = w_c.matmul(&block.x_c)?;
         let w_c_y_c = w_c.matvec(&block.y_c)?;
-        for a in 0..m {
+        for (a, &wy) in w_c_y_c.iter().enumerate().take(m) {
             for c1 in 0..p_eff {
                 let x_a1 = block.x_c.get(a, c1).unwrap_or(0.0);
-                xtvy[c1] += x_a1 * w_c_y_c[a];
+                xtvy[c1] += x_a1 * wy;
                 for c2 in c1..p_eff {
                     xtvx_data[c1 * p_eff + c2] += x_a1 * w_c_x_c.get(a, c2).unwrap_or(0.0);
                 }

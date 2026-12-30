@@ -340,9 +340,10 @@ fn boundary_tolerance_snaps_jitter_and_retains_unavailable_truncated_rows() {
     }
     assert_eq!(cell_text(&summary.rows[0][13]), Some("OK"));
 
-    for row_idx in 1..=3 {
-        assert!((0..13).all(|c| summary.rows[row_idx][c] == ResultCell::Empty), "row {row_idx} numeric cells must be empty");
-        assert!(cell_text(&summary.rows[row_idx][13]).unwrap().starts_with("Unavailable:"));
+    assert_eq!(summary.rows.len(), 4);
+    for (row_idx, row) in summary.rows.iter().enumerate().skip(1) {
+        assert!(row[..13].iter().all(|c| *c == ResultCell::Empty), "row {row_idx} numeric cells must be empty");
+        assert!(cell_text(&row[13]).unwrap().starts_with("Unavailable:"));
     }
 
     let TableArchetype::MultipleVariables(mv) = &res.analyzable_data.as_ref().unwrap().archetype else {
@@ -807,8 +808,8 @@ fn auc_observation_accounting_counts_replicates_and_out_of_window_points() {
     let mut xy = XyTable::new(SubcolumnMode::RawReplicates(3), 1, 10).unwrap();
     for r in 0..10 {
         xy.set_x_cell(r, Cell::number(r as f64)).unwrap();
-        for s in 0..3 {
-            xy.data_sets[0].cells[r][s] = Cell::number((r * 3 + s + 1) as f64);
+        for (s, cell) in xy.data_sets[0].cells[r].iter_mut().enumerate() {
+            *cell = Cell::number((r * 3 + s + 1) as f64);
         }
     }
     xy.data_sets[0].cells[4][1].excluded = true;

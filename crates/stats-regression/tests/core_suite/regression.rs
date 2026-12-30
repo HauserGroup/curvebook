@@ -694,9 +694,9 @@ fn wf41_logistic_glm_vif_aic_hosmer_classification_sweep_and_predictions() {
     assert_approx(cell_num(&cls_tab.rows[0][7]), tp / (tp + fp), 1e-12, "PPV");
     assert_approx(cell_num(&cls_tab.rows[0][8]), tn / (tn + fn_cnt), 1e-12, "NPV");
     assert_approx(cell_num(&cls_tab.rows[0][9]), (tp + tn) / 14.0, 1e-12, "Accuracy");
-    for k in 1..=9 {
-        assert_approx(cell_num(&cls_tab.rows[k][0]), (k as f64) * 0.1, 1e-12, "Sweep cutoff value");
-        let sum_k: f64 = (1..=4).map(|c| cell_num(&cls_tab.rows[k][c])).sum();
+    for (k, row) in cls_tab.rows.iter().enumerate().skip(1) {
+        assert_approx(cell_num(&row[0]), (k as f64) * 0.1, 1e-12, "Sweep cutoff value");
+        let sum_k: f64 = row[1..=4].iter().map(cell_num).sum();
         assert_approx(sum_k, 14.0, 1e-12, "Sweep confusion counts sum to N");
     }
 

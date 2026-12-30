@@ -340,9 +340,9 @@ fn v15_reopen_preserves_legacy_one_sample_unadjusted_and_auc_replicate_mode() {
     //    AreaUnderCurve specs omit `replicate_mode`.
     let mut doc = ProjectDocument::new("Legacy V15 Reopen").unwrap();
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap();
-    for c in 0..2 {
-        for r in 0..3 {
-            col.data_sets[c].cells[r][0] = Cell::number((c * 5 + r + 1) as f64);
+    for (c, ds) in col.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            row[0] = Cell::number((c * 5 + r + 1) as f64);
         }
     }
     doc.add_data_sheet(DataSheet::new("ds-col", "Groups", TableArchetype::Column(col)).unwrap()).unwrap();

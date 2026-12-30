@@ -336,7 +336,7 @@ fn sort_partitions(partitions: &mut [Vec<usize>], order_cols: &[OrderKeyColumn],
             width = width.saturating_mul(2);
         }
         if in_scratch {
-            part.as_mut_slice().copy_from_slice(buf);
+            part.copy_from_slice(buf);
         }
         if pending_ops > 0 {
             rt.charge_ops(pending_ops)?;

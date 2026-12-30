@@ -486,10 +486,11 @@ fn cld_and_nested_unit_captions_scale_to_narrow_canvas_and_do_not_overlap() {
     nested.groups[1].title = String::from("Drug");
     nested.groups[0].subcolumn_titles = (1..=4).map(|i| format!("Mouse {i}")).collect();
     nested.groups[1].subcolumn_titles = (5..=8).map(|i| format!("Mouse {i}")).collect();
-    for g in 0..2 {
-        for b in 0..4 {
-            nested.groups[g].cells[0][b] = Cell::number(10.0 + (g as f64) * 8.0 + (b as f64));
-            nested.groups[g].cells[1][b] = Cell::number(11.0 + (g as f64) * 8.0 + (b as f64));
+    for (g, group) in nested.groups.iter_mut().enumerate() {
+        for (r, row) in group.cells.iter_mut().enumerate() {
+            for (b, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number((10 + r) as f64 + (g as f64) * 8.0 + (b as f64));
+            }
         }
     }
     let ds = DataSheet::new(SheetId::new("ds-cld-nest-cap"), "CLDNest", TableArchetype::Nested(nested)).unwrap();
@@ -702,10 +703,10 @@ fn broken_axis_bars_violins_before_after_and_picomolar_contingency_parts_of_whol
 
     // Unstacked contingency proportion chart with small proportions (<= 0.25) must not clamp Y to [0, 1.1].
     let mut cont = ContingencyTable::new(5, 2).unwrap();
-    for c in 0..5 {
-        cont.data_sets[c].title = format!("C{c}");
-        cont.data_sets[c].cells[0][0] = Cell::number(1.0);
-        cont.data_sets[c].cells[1][0] = Cell::number(1.0);
+    for (c, ds) in cont.data_sets.iter_mut().enumerate() {
+        ds.title = format!("C{c}");
+        ds.cells[0][0] = Cell::number(1.0);
+        ds.cells[1][0] = Cell::number(1.0);
     }
     let ds_cont = DataSheet::new(SheetId::new("cont-prop"), "Prop", TableArchetype::Contingency(cont)).unwrap();
     let mut doc_cont = ProjectDocument::default();
@@ -891,12 +892,12 @@ fn aligned_dot_plot_default_covers_column_grouped_nested_small_n_beeswarm_and_sa
 
     // 3. New Grouped graph: row 0 has n=4 (draws 95% CI), row 1 has n=3 (omits 95% CI); zero bars.
     let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(4), 2, 2).unwrap();
-    for c in 0..2 {
-        for s in 0..4 {
-            grp.data_sets[c].cells[0][s] = Cell::number(10.0 + (c as f64) * 5.0 + (s as f64));
+    for (c, ds) in grp.data_sets.iter_mut().enumerate() {
+        for (s, cell) in ds.cells[0].iter_mut().enumerate() {
+            *cell = Cell::number(10.0 + (c as f64) * 5.0 + (s as f64));
         }
-        for s in 0..3 {
-            grp.data_sets[c].cells[1][s] = Cell::number(20.0 + (c as f64) * 5.0 + (s as f64));
+        for (s, cell) in ds.cells[1].iter_mut().take(3).enumerate() {
+            *cell = Cell::number(20.0 + (c as f64) * 5.0 + (s as f64));
         }
     }
     let ds_grp = DataSheet::new(SheetId::new("grp-new-dot"), "NewGrp", TableArchetype::Grouped(grp)).unwrap();
@@ -1036,9 +1037,9 @@ fn caption_names_no_interval_that_every_group_of_a_series_lost() {
 fn stacked_arrangement_accumulates_the_value_axis_for_bars_only() {
     use curvebook_doc::{GroupedArrangement, GroupedTable};
     let mut table = GroupedTable::new(SubcolumnMode::RawReplicates(4), 2, 1).unwrap();
-    for c in 0..2 {
-        for (s, v) in [98.0, 99.0, 101.0, 102.0].into_iter().enumerate() {
-            table.data_sets[c].cells[0][s] = Cell::number(v);
+    for ds in &mut table.data_sets {
+        for (cell, v) in ds.cells[0].iter_mut().zip([98.0, 99.0, 101.0, 102.0]) {
+            *cell = Cell::number(v);
         }
     }
     let mut doc = ProjectDocument::new("Stack").unwrap();

@@ -289,8 +289,7 @@ fn import_fidelity_guard_csv_new_and_replace_locales_exclusions_and_edge_values(
         for r in 0..rows {
             let (xv, xe) = x_gt[r];
             assert_num_cell(&mut failures, &format!("{tag} r{r}.x"), xy.x_cells.get(r).and_then(|row| row.first()), xv, xe, &out.warnings, &["x"]);
-            for s in 0..3 {
-                let (yv, ye) = y_gt[r][s];
+            for (s, &(yv, ye)) in y_gt[r].iter().enumerate() {
                 assert_num_cell(
                     &mut failures,
                     &format!("{tag} r{r}.y[{s}]"),
@@ -770,13 +769,13 @@ fn import_fidelity_guard_pzfx_scripts_asym_errors_exclusions_mv_labels_and_under
                 &out.warnings,
                 &["excluded", "xy-guard"],
             );
-            for s in 0..3 {
+            for (s, &(yv, ye)) in y_gt[r].iter().enumerate() {
                 assert_num_cell(
                     &mut failures,
                     &format!("{tag} r{r}.y[{s}]"),
                     xy.data_sets.first().and_then(|d| d.cells.get(r)).and_then(|row| row.get(s)),
-                    y_gt[r][s].0,
-                    y_gt[r][s].1,
+                    yv,
+                    ye,
                     &out.warnings,
                     &["PlusMinus", "duplicated", "low-high", "error", "subcolumn"],
                 );

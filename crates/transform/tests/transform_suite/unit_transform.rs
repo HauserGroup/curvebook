@@ -652,9 +652,9 @@ fn rowwise_round_sum_mean_if_log10_and_qpcr_ddct_chain() {
 fn append_columns_grows_multiple_variables_and_column_tables() {
     // 1. MultipleVariables: append text column, shorter numeric columns, and unstacked header columns.
     let mut mv = MultipleVariablesTable::new(3, 4).unwrap();
-    for c in 0..3 {
-        for r in 0..4 {
-            mv.variables[c].cells[r] = num((c * 10 + r + 1) as f64);
+    for (c, var) in mv.variables.iter_mut().enumerate() {
+        for (r, cell) in var.cells.iter_mut().enumerate() {
+            *cell = num((c * 10 + r + 1) as f64);
         }
     }
     let mut mv_s = sheet("mv-append", TableArchetype::MultipleVariables(mv));

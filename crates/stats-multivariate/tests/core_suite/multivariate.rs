@@ -362,9 +362,11 @@ fn audit_aud05_multivariate_clustering_rubin_kendall_and_pca_scale() {
         }
         assert!(merges.windows(2).all(|w| w[0].distance <= w[1].distance));
         let coph = cophenetic_distance_matrix(4, &merges).unwrap();
-        for i in 0..4 {
-            for j in (i + 1)..4 {
-                assert_close(coph[i][j], side, 1e-12, id);
+        assert_eq!(coph.len(), 4);
+        for (i, row) in coph.iter().enumerate() {
+            assert_eq!(row.len(), 4);
+            for &d in &row[(i + 1)..4] {
+                assert_close(d, side, 1e-12, id);
             }
         }
         for k in 1..=4 {

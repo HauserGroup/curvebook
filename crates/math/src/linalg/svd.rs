@@ -436,9 +436,10 @@ mod tests {
         }
         // Check U * diag(sigma) * V^T == A:
         let mut u_sigma = s.u.clone();
+        assert_eq!(s.singular_values.len(), k);
         for r in 0..a.nrows() {
-            for j in 0..k {
-                u_sigma.set_in_bounds(r, j, u_sigma.entry(r, j) * s.singular_values[j]);
+            for (j, &sigma) in s.singular_values.iter().enumerate() {
+                u_sigma.set_in_bounds(r, j, u_sigma.entry(r, j) * sigma);
             }
         }
         let recon = u_sigma.matmul(&s.v.transpose()).unwrap();

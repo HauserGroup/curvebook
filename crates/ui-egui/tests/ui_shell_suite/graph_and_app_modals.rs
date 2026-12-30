@@ -2539,8 +2539,8 @@ fn build_heatmap_doc() -> Result<(ProjectDocument, SheetId), String> {
     let doc = ShellFixture::new("SEC18 Heatmap Test")
         .with_grouped("ds-grp", "Matrix", SubcolumnMode::RawReplicates(1), &["R1", "R2", "R3"], &["Ctrl", "DrugA", "DrugB"], |grp| {
             for r in 0..3 {
-                for c in 0..3 {
-                    grp.data_sets[c].cells[r][0] = Cell::number((r * 3 + c + 1) as f64 * 4.0);
+                for (c, ds) in grp.data_sets.iter_mut().enumerate() {
+                    ds.cells[r][0] = Cell::number((r * 3 + c + 1) as f64 * 4.0);
                 }
             }
         })

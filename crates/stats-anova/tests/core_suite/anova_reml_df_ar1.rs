@@ -863,11 +863,10 @@ fn rm_one_way_reml_small_sample_checklist_counts_all_fitted_subjects() {
         for (idx, lbl) in ["T0", "T1", "T2"].iter().enumerate() {
             ct.data_sets[idx].title = (*lbl).to_owned();
         }
-        for s in 0..n_subjects {
-            let missing_col = s % 3;
-            for c in 0..3 {
-                if c != missing_col {
-                    ct.data_sets[c].cells[s][0] = Cell::number(10.0 + (s as f64) * 1.1 + (c as f64) * 3.0 + ((s * c) as f64) * 0.2);
+        for (c, ds) in ct.data_sets.iter_mut().enumerate() {
+            for (s, row) in ds.cells.iter_mut().enumerate() {
+                if c != s % 3 {
+                    row[0] = Cell::number(10.0 + (s as f64) * 1.1 + (c as f64) * 3.0 + ((s * c) as f64) * 0.2);
                 }
             }
         }
@@ -956,10 +955,10 @@ fn ar1_covariance_rejects_multiple_within_subject_factors() {
     use curvebook_stats_core::error::StatsError;
 
     let mut g2 = GroupedTable::new(SubcolumnMode::RawReplicates(4), 2, 3).unwrap();
-    for r in 0..3 {
-        for c in 0..2 {
-            for s in 0..4 {
-                g2.data_sets[c].cells[r][s] = Cell::number(10.0 + (r as f64) + (c as f64) * 2.0 + (s as f64) * 0.5);
+    for (c, ds) in g2.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            for (s, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(10.0 + (r as f64) + (c as f64) * 2.0 + (s as f64) * 0.5);
             }
         }
     }
@@ -982,10 +981,10 @@ fn ar1_covariance_rejects_multiple_within_subject_factors() {
         factor_2_name: String::from("Dose"),
         factor_2_levels: [String::from("Low"), String::from("High")],
     });
-    for r in 0..3 {
-        for c in 0..4 {
-            for s in 0..4 {
-                g3.data_sets[c].cells[r][s] = Cell::number(10.0 + (r as f64) + (c as f64) + (s as f64) * 0.5);
+    for (c, ds) in g3.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            for (s, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(10.0 + (r as f64) + (c as f64) + (s as f64) * 0.5);
             }
         }
     }
@@ -1012,12 +1011,14 @@ fn rm_reml_unequal_group_sizes_reports_unbalanced_checklist() {
     let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(5), 2, 3).unwrap();
     g.data_sets[0].title = String::from("GroupA");
     g.data_sets[1].title = String::from("GroupB");
-    for r in 0..3 {
-        for s in 0..3 {
-            g.data_sets[0].cells[r][s] = Cell::number(10.0 + (r as f64) * 1.5 + (s as f64) * 0.6);
+    for (r, row) in g.data_sets[0].cells.iter_mut().enumerate() {
+        for (s, cell) in row.iter_mut().enumerate().take(3) {
+            *cell = Cell::number(10.0 + (r as f64) * 1.5 + (s as f64) * 0.6);
         }
-        for s in 0..5 {
-            g.data_sets[1].cells[r][s] = Cell::number(14.0 + (r as f64) * 1.8 + (s as f64) * 0.5);
+    }
+    for (r, row) in g.data_sets[1].cells.iter_mut().enumerate() {
+        for (s, cell) in row.iter_mut().enumerate() {
+            *cell = Cell::number(14.0 + (r as f64) * 1.8 + (s as f64) * 0.5);
         }
     }
     let sh = DataSheet::new("rm-unbal-grp", "RM Unbalanced Groups", TableArchetype::Grouped(g)).unwrap();

@@ -865,9 +865,9 @@ pub(crate) fn cox_eval_ordered_with_offset(
             if tie_method == CoxTieMethod::Exact && d >= 2 {
                 let (ll_cl, mu_d, c_d) = glr_exact_cluster_dp(ordered, &raw_lp, cl.risk_start, cl.event_end, p, need_info);
                 ll += ll_cl;
-                for i in cl.risk_start..cl.event_end {
+                for subj in &ordered[cl.risk_start..cl.event_end] {
                     for j in 0..p {
-                        grad[j] += ordered[i].x[j];
+                        grad[j] += subj.x[j];
                     }
                 }
                 for j in 0..p {
@@ -1038,10 +1038,10 @@ fn schoenfeld_diagnostics_with_transform(
             SchoenfeldTimeTransform::Rank => 0.5 * ((cl.risk_start + 1 + cl.cluster_end) as f64) / denom_rank,
         };
         let mut r_sum = vec![0.0_f64; p];
-        for i in cl.risk_start..cl.event_end {
+        for subj in &ordered[cl.risk_start..cl.event_end] {
             let mut r_vec = vec![0.0_f64; p];
             for j in 0..p {
-                let rj = ordered[i].x[j] - e_bar[j];
+                let rj = subj.x[j] - e_bar[j];
                 r_vec[j] = rj;
                 r_sum[j] += rj;
             }

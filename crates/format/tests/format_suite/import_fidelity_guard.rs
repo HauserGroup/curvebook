@@ -277,17 +277,16 @@ proptest! {
         }
         lines.push(header.join(&delim.to_string()));
 
-        for r in 0..rows {
-            let mut fields = Vec::new();
-            if has_row_titles {
-                fields.push(format!("R{r}"));
-            }
-            for c in 0..cols {
-                let raw = seed_cells[c][r].format_csv(dec_sep, group_sep);
+        let mut row_fields: Vec<Vec<String>> = (0..rows).map(|r| if has_row_titles { vec![format!("R{r}")] } else { Vec::new() }).collect();
+        for col_cells in seed_cells.iter().take(cols) {
+            for (fields, seed_cell) in row_fields.iter_mut().zip(col_cells) {
+                let raw = seed_cell.format_csv(dec_sep, group_sep);
                 // Force-quote only when comma is both delimiter and grouping char or decimal separator.
                 let needs_quote = raw.contains(delim);
                 fields.push(csv_quote(&raw, delim, needs_quote));
             }
+        }
+        for fields in row_fields {
             lines.push(fields.join(&delim.to_string()));
         }
         // Guarantee at least one unambiguous decimal token matching the locale so auto-detection
@@ -326,9 +325,9 @@ proptest! {
         for c in 0..cols {
             let exp_title = format!("G{c}");
             prop_assert_eq!(col_tbl.data_sets[c].title.as_str(), exp_title.as_str());
-            for r in 0..rows {
+            for (r, seed_cell) in seed_cells[c].iter().enumerate().take(rows) {
                 let actual = col_tbl.data_sets[c].cell(r, 0).cloned().unwrap_or_else(Cell::empty);
-                let expected = seed_cells[c][r].expected_cell();
+                let expected = seed_cell.expected_cell();
                 assert_cell_matches(
                     &actual,
                     &expected,
@@ -443,16 +442,14 @@ proptest! {
                 fields.push(format!("Row{r}"));
             }
             let mut x_row = Vec::with_capacity(x_subs);
-            for s in 0..x_subs {
-                let (v, ex) = x_nums[r][s];
+            for &(v, ex) in x_nums[r].iter().take(x_subs) {
                 let (tok, cell) = fmt_val(v, ex);
                 fields.push(tok);
                 x_row.push(cell);
             }
             exp_x.push(x_row);
             for yc in 0..y_count {
-                for s in 0..y_subs {
-                    let (v, ex) = y_nums[yc][r][s];
+                for &(v, ex) in y_nums[yc][r].iter().take(y_subs) {
                     let (tok, cell) = fmt_val(v, ex);
                     fields.push(tok);
                     exp_y[yc][r].push(cell);
@@ -485,14 +482,14 @@ proptest! {
         prop_assert_eq!(xy.data_sets.len(), y_count, "Y dataset count shifted (X leaked into Y?)");
         prop_assert_eq!(xy.row_count(), rows);
         for r in 0..rows {
-            for s in 0..x_subs {
+            for (s, exp_cell) in exp_x[r].iter().enumerate().take(x_subs) {
                 let actual = xy.x_cells.get(r).and_then(|row| row.get(s)).cloned().unwrap_or_else(Cell::empty);
-                assert_cell_matches(&actual, &exp_x[r][s], &format!("xy X(r={r}, s={s}, x_mode={x_mode:?}, headerless={headerless})"))?;
+                assert_cell_matches(&actual, exp_cell, &format!("xy X(r={r}, s={s}, x_mode={x_mode:?}, headerless={headerless})"))?;
             }
             for yc in 0..y_count {
-                for s in 0..y_subs {
+                for (s, exp_cell) in exp_y[yc][r].iter().enumerate().take(y_subs) {
                     let actual = xy.data_sets[yc].cell(r, s).cloned().unwrap_or_else(Cell::empty);
-                    assert_cell_matches(&actual, &exp_y[yc][r][s], &format!("xy Y(c={yc}, r={r}, s={s}, y_mode={y_mode:?})"))?;
+                    assert_cell_matches(&actual, exp_cell, &format!("xy Y(c={yc}, r={r}, s={s}, y_mode={y_mode:?})"))?;
                 }
             }
         }
@@ -740,12 +737,12 @@ proptest! {
         prop_assert_eq!(xy.row_count(), rows);
 
         // Verify Y cells (including separate lower & upper errors on y_high_low!)
-        for r in 0..rows {
-            for s in 0..expected_mode.subcolumn_count() {
+        for (r, exp_row) in exp_y.iter().enumerate().take(rows) {
+            for (s, exp_cell) in exp_row.iter().enumerate().take(expected_mode.subcolumn_count()) {
                 let actual = xy.data_sets[0].cell(r, s).cloned().unwrap_or_else(Cell::empty);
                 assert_cell_matches(
                     &actual,
-                    &exp_y[r][s],
+                    exp_cell,
                     &format!(".prism Y(r={r}, s={s}, x_fmt={x_fmt}, y_fmt={y_fmt}, missing_x={missing_x_json})"),
                 )?;
             }

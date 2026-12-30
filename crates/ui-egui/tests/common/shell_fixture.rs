@@ -97,9 +97,9 @@ impl ShellFixture {
                 &["Male", "Female"],
                 |grp| {
                     for r in 0..3 {
-                        for c in 0..2 {
-                            grp.data_sets[c].cells[r][0] = Cell::number(20.0 + (r * 3 + c) as f64);
-                            grp.data_sets[c].cells[r][1] = Cell::number(21.5 + (r * 3 + c) as f64);
+                        for (c, ds) in grp.data_sets.iter_mut().enumerate() {
+                            ds.cells[r][0] = Cell::number(20.0 + (r * 3 + c) as f64);
+                            ds.cells[r][1] = Cell::number(21.5 + (r * 3 + c) as f64);
                         }
                     }
                 },
@@ -135,11 +135,11 @@ impl ShellFixture {
                     r.pop();
                 }
                 for r in 0..4 {
-                    for s in 0..3 {
-                        nest.groups[0].cells[r][s] = Cell::number(10.0 + r as f64 + s as f64 * 0.5);
+                    for (s, cell) in nest.groups[0].cells[r].iter_mut().enumerate() {
+                        *cell = Cell::number(10.0 + r as f64 + s as f64 * 0.5);
                     }
-                    for s in 0..2 {
-                        nest.groups[1].cells[r][s] = Cell::number(18.0 + r as f64 + s as f64 * 0.5);
+                    for (s, cell) in nest.groups[1].cells[r].iter_mut().enumerate() {
+                        *cell = Cell::number(18.0 + r as f64 + s as f64 * 0.5);
                     }
                 }
             })
@@ -231,10 +231,10 @@ impl ShellFixture {
     #[must_use]
     pub fn with_column_grid(mut self, id: &str, title: &str, cols: usize, rows: usize) -> Self {
         let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, cols, rows).unwrap();
-        for c in 0..cols {
-            table.data_sets[c].title = format!("Group {}", c + 1);
+        for (c, ds) in table.data_sets.iter_mut().enumerate() {
+            ds.title = format!("Group {}", c + 1);
             for r in 0..rows {
-                table.data_sets[c].cells[r][0] = Cell::number((r as f64) + (c as f64) * 10.0 + 1.0);
+                ds.cells[r][0] = Cell::number((r as f64) + (c as f64) * 10.0 + 1.0);
             }
         }
         self.doc.add_data_sheet(DataSheet::new(id, title, TableArchetype::Column(table)).unwrap()).unwrap();

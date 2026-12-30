@@ -547,7 +547,7 @@ pub(super) fn compile_protrusion_grid_layout(
                     let (core_w, core_h) = pass1_graphs
                         .get(unsuppressed_idx)
                         .and_then(|e| e.scene.as_ref())
-                        .map_or_else(|| (bounds_pt.width, bounds_pt.height), |sub| (sub.plot_rect_pt.width * pct, sub.plot_rect_pt.height * pct));
+                        .map_or((bounds_pt.width, bounds_pt.height), |sub| (sub.plot_rect_pt.width * pct, sub.plot_rect_pt.height * pct));
                     let scaled_prot = Protrusions::new(raw_prot.left * pct, raw_prot.right * pct, raw_prot.top * pct, raw_prot.bottom * pct);
                     let fallback_assign = GridAssignment {
                         row: 0,

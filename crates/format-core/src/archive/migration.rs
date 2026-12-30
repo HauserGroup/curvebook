@@ -462,7 +462,7 @@ fn map_rule_numeric_values(rule_obj: &mut serde_json::Map<String, serde_json::Va
 }
 
 fn invert_positive_rule_values(rule_obj: &mut serde_json::Map<String, serde_json::Value>) {
-    map_rule_numeric_values(rule_obj, |v| (v > 0.0).then(|| 1.0 / v));
+    map_rule_numeric_values(rule_obj, |v| (v > 0.0).then_some(1.0 / v));
     let new_hi = rule_obj.get("lower_bound").and_then(serde_json::Value::as_f64).map_or(serde_json::Value::Null, serde_json::Value::from);
     let new_lo = rule_obj.get("upper_bound").and_then(serde_json::Value::as_f64).map_or(serde_json::Value::Null, serde_json::Value::from);
     rule_obj.insert(String::from("lower_bound"), new_lo);

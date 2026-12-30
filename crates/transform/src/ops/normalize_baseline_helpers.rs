@@ -177,7 +177,7 @@ pub(super) fn apply_linear_norm_column(
 ) -> Vec<usize> {
     let col_title = crate::ops::column_display_title(arch, col);
     let span = hundred - zero;
-    let factor_opt = span.is_finite().then(|| scale / span).filter(|f| f.is_finite());
+    let factor_opt = span.is_finite().then_some(scale / span).filter(|f| f.is_finite());
     let half_span = 0.5 * hundred - 0.5 * zero;
     let reverses = hundred < zero;
     let map_val = |v: f64| -> f64 {
@@ -882,7 +882,7 @@ pub(crate) fn apply_baseline_op(v: f64, b: f64, op: BaselineOperation) -> Option
         BaselineOperation::Difference => v - b,
         BaselineOperation::Add => v + b,
         BaselineOperation::Multiply => v * b,
-        BaselineOperation::Ratio => (b != 0.0).then(|| v / b)?,
+        BaselineOperation::Ratio => (b != 0.0).then_some(v / b)?,
         BaselineOperation::PercentChange | BaselineOperation::FractionalChange => {
             if b == 0.0 {
                 return None;

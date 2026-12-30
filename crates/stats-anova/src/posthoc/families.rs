@@ -631,8 +631,8 @@ pub(crate) fn factor_loadings_from_cov_vectors(pairs: &[(usize, usize, ContrastE
         return None;
     }
     let mut sds = Vec::with_capacity(m);
-    for a in 0..m {
-        let (la, cov_la) = pairs[a].2.cov_vectors.as_ref()?;
+    for (_, _, est) in pairs {
+        let (la, cov_la) = est.cov_vectors.as_ref()?;
         let va = dot_slice(la, cov_la);
         if !va.is_finite() || va <= 0.0 {
             return None;

@@ -769,9 +769,9 @@ fn cb_1735_cb_1739_cb_1741_cb_1744_cb_1745_brackets_stale_spacing_whiskers_and_n
     // 2. CB-1745: Nested box plot caption must not report error bars.
     let mut nested = NestedTable::new(2, 4, 3).expect("nested");
     for g in &mut nested.groups {
-        for r in 0..3 {
-            for u in 0..4 {
-                g.cells[r][u] = Cell::number(10.0 + (r + u) as f64);
+        for (r, row) in g.cells.iter_mut().enumerate() {
+            for (u, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(10.0 + (r + u) as f64);
             }
         }
     }

@@ -91,9 +91,9 @@ fn edit_select_submenu_all_five_actions_disabled_reasons_and_accesskit() -> Test
 
     // 1. Column table with 0 excluded cells.
     let mut col_tbl = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).map_err(err_str)?;
-    for c in 0..3 {
+    for (c, ds) in col_tbl.data_sets.iter_mut().enumerate() {
         for r in 0..4 {
-            col_tbl.data_sets[c].cells[r][0] = Cell::number(((c + 1) * 10 + r) as f64);
+            ds.cells[r][0] = Cell::number(((c + 1) * 10 + r) as f64);
         }
     }
     doc.add_data_sheet(DataSheet::new("ds-col", "Column Data", TableArchetype::Column(col_tbl)).map_err(err_str)?).map_err(err_str)?;

@@ -55,10 +55,10 @@ fn gap_02_13_perf_capped_heatmap_compiles_within_budget() -> TestResult {
     let nrows = 4_000;
     let ncols = 10;
     let mut mv = MultipleVariablesTable::new(ncols, nrows)?;
-    for c in 0..ncols {
-        mv.variables[c].title = format!("V{c}");
-        for r in 0..nrows {
-            mv.variables[c].cells[r] = Cell::number(((r + c) % 100) as f64);
+    for (c, var) in mv.variables.iter_mut().enumerate() {
+        var.title = format!("V{c}");
+        for (r, cell) in var.cells.iter_mut().enumerate() {
+            *cell = Cell::number(((r + c) % 100) as f64);
         }
     }
     let ds = DataSheet::new(SheetId::new("hm-huge"), "HugeHM", TableArchetype::MultipleVariables(mv))?;

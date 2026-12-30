@@ -235,10 +235,10 @@ fn scheffe_two_level_simple_effects_reports_sidak_footnote() {
     g.row_titles = vec![String::from("R1"), String::from("R2"), String::from("R3")];
     g.data_sets[0].title = String::from("C1");
     g.data_sets[1].title = String::from("C2");
-    for r in 0..3 {
-        for c in 0..2 {
-            for s in 0..4 {
-                g.data_sets[c].cells[r][s] = Cell::number(10.0 + (r as f64) * 2.0 + (c as f64) * 3.0 + (s as f64) * 0.4);
+    for (c, ds) in g.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            for (s, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(10.0 + (r as f64) * 2.0 + (c as f64) * 3.0 + (s as f64) * 0.4);
             }
         }
     }
@@ -274,11 +274,11 @@ fn three_way_rm_discloses_reduced_interaction_order_and_rejects_formula() {
     });
     g.row_factor_title = String::from("Time");
     g.row_titles = vec![String::from("T1"), String::from("T2")];
-    for r in 0..2 {
-        for c in 0..4 {
-            for s in 0..4 {
+    for (c, ds) in g.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            for (s, cell) in row.iter_mut().enumerate() {
                 let v = 10.0 + (r as f64) * 2.0 + (c as f64) * 1.5 + (s as f64) * 0.7 + (((r + c + s) % 3) as f64) * 0.1;
-                g.data_sets[c].cells[r][s] = Cell::number(v);
+                *cell = Cell::number(v);
             }
         }
     }
@@ -328,10 +328,10 @@ fn swap_direction_preserves_vs_inside_level_names_and_friedman_marks_asymptotic_
     g.row_titles = vec![String::from("R1"), String::from("R2")];
     g.data_sets[0].title = String::from("WT vs. KO");
     g.data_sets[1].title = String::from("X");
-    for r in 0..2 {
-        for c in 0..2 {
-            for s in 0..3 {
-                g.data_sets[c].cells[r][s] = Cell::number(10.0 + (r as f64) * 2.0 + (c as f64) * 4.0 + (s as f64) * 0.3);
+    for (c, ds) in g.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            for (s, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(10.0 + (r as f64) * 2.0 + (c as f64) * 4.0 + (s as f64) * 0.3);
             }
         }
     }
@@ -800,10 +800,10 @@ fn per_slice_families_reports_global_fwer_upper_bound_while_two_factor_and_fdr_d
     gt.data_sets[0].title = String::from("D0");
     gt.data_sets[1].title = String::from("D1");
     gt.data_sets[2].title = String::from("D2");
-    for r in 0..3 {
-        for c in 0..3 {
-            for s in 0..3 {
-                gt.data_sets[c].cells[r][s] = Cell::number(10.0 + (r as f64) * 2.0 + (c as f64) * 4.0 + (s as f64) * 0.4);
+    for (c, ds) in gt.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            for (s, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(10.0 + (r as f64) * 2.0 + (c as f64) * 4.0 + (s as f64) * 0.4);
             }
         }
     }
@@ -854,10 +854,10 @@ fn per_slice_families_reports_global_fwer_upper_bound_while_two_factor_and_fdr_d
     gt2.row_titles = vec![String::from("R1"), String::from("R2")];
     gt2.data_sets[0].title = String::from("C1");
     gt2.data_sets[1].title = String::from("C2");
-    for r in 0..2 {
-        for c in 0..2 {
-            for s in 0..3 {
-                gt2.data_sets[c].cells[r][s] = Cell::number(5.0 + (r as f64) + (c as f64) * 3.0 + (s as f64) * 0.2);
+    for (c, ds) in gt2.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            for (s, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(5.0 + (r as f64) + (c as f64) * 3.0 + (s as f64) * 0.2);
             }
         }
     }
@@ -986,11 +986,11 @@ fn saved_two_way_anova_all_pairs_ignores_leftover_control_factor() {
 
     let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 3, 2).unwrap();
     grp.row_titles = vec!["Low".into(), "High".into()];
-    for c in 0..3 {
-        grp.data_sets[c].title = format!("Col{c}");
-        for r in 0..2 {
-            for s in 0..3 {
-                grp.data_sets[c].cells[r][s] = Cell::number(10.0 + (r as f64) * 4.0 + (c as f64) * 3.0 + (s as f64) * 0.5);
+    for (c, ds) in grp.data_sets.iter_mut().enumerate() {
+        ds.title = format!("Col{c}");
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            for (s, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(10.0 + (r as f64) * 4.0 + (c as f64) * 3.0 + (s as f64) * 0.5);
             }
         }
     }

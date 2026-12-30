@@ -4,7 +4,7 @@
 name = "curvebook-search-loader"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.99.1"
+rust-version = "1.101.0"
 license = "MIT OR Apache-2.0"
 description = "Turns the staged CurveBook website into the search index sections and results-page shell"
 publish = false

@@ -1212,9 +1212,9 @@ mod aud09_remediation_tests {
 
         let mut doc = ProjectDocument::new("Duplicate Commit").unwrap();
         let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 3).unwrap();
-        for c in 0..3 {
+        for (c, ds) in col.data_sets.iter_mut().enumerate() {
             for r in 0..3 {
-                col.data_sets[c].cells[r][0] = Cell::number(((c + 1) * 10 + r) as f64);
+                ds.cells[r][0] = Cell::number(((c + 1) * 10 + r) as f64);
             }
         }
         let ds = DataSheet::new("ds-1", "Col", TableArchetype::Column(col)).unwrap();
@@ -1595,9 +1595,9 @@ mod aud09_remediation_tests {
 
         // One-way named method syncs parametric <-> DunnRankSum multiplicity and rejects invalid MultipleRowTTests post-hoc.
         let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).map_err(|e| e.to_string())?;
-        for c in 0..3 {
+        for (c, ds) in col.data_sets.iter_mut().enumerate() {
             for r in 0..4 {
-                col.data_sets[c].cells[r][0] = Cell::number((r + c + 1) as f64);
+                ds.cells[r][0] = Cell::number((r + c + 1) as f64);
             }
         }
         let mut doc = ProjectDocument::new("PostHoc").map_err(|e| e.to_string())?;

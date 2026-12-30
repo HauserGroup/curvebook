@@ -547,20 +547,19 @@ proptest! {
         );
 
         let col_offset = usize::from(use_row_titles);
-        for r in 0..eff_rows {
+        for (r, exp_row) in expected_grid.iter().enumerate().take(eff_rows) {
             if use_row_titles {
-                let want = match &expected_grid[r][0].value {
+                let want = match &exp_row[0].value {
                     CellValue::Text(s) => s.as_str(),
                     _ => "",
                 };
                 assert_eq!(ds.archetype.row_titles()[r], want, "row title mismatch at r={r}");
             }
-            for c in col_offset..cols {
+            for (c, exp) in exp_row.iter().enumerate().take(cols).skip(col_offset) {
                 let data_col = c - col_offset;
                 let got = sheet_col_cell(ds, r, data_col).unwrap_or_else(|| {
                     panic!("missing cell ({r}, {data_col}) in {:?}", ds.archetype)
                 });
-                let exp = &expected_grid[r][c];
                 match (&got.value, &exp.value) {
                     (CellValue::Number(a), CellValue::Number(e)) => {
                         let aa = if *a == 0.0 { 0.0 } else { *a };
@@ -625,10 +624,10 @@ proptest! {
         )
         .expect("import strings workbook");
         let ds = &report.document.data_sheets[0];
-        for r in 0..eff_rows {
-            for c in 0..cols {
+        for (r, exp_row) in expected.iter().enumerate().take(eff_rows) {
+            for (c, exp_cell) in exp_row.iter().enumerate().take(cols) {
                 let got = ds.archetype.data_cell(CellCoord::new(r, c, 0)).expect("cell");
-                assert_cell_eq(got, &expected[r][c], &format!("r={r} c={c}"));
+                assert_cell_eq(got, exp_cell, &format!("r={r} c={c}"));
             }
         }
         if expect_coerced_warning {

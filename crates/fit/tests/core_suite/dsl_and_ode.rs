@@ -1296,8 +1296,8 @@ fn multi_dataset_cancellable_fit_aborts_promptly_between_and_within_subfits() {
     let err_between = fit_nonlinear_cancellable(&between, &datasets, &HookContext::default(), &cfg, Some(&between.cancelled))
         .expect_err("cancellation between independent sub-fits must return Cancelled");
     assert_eq!(err_between, FitError::Cancelled);
-    for trailing in 1..5 {
-        assert_eq!(between.per_dataset_evals[trailing].load(Ordering::Relaxed), 0, "dataset {trailing} must not start after cancellation");
+    for (trailing, counter) in between.per_dataset_evals.iter().enumerate().skip(1) {
+        assert_eq!(counter.load(Ordering::Relaxed), 0, "dataset {trailing} must not start after cancellation");
     }
 
     // 2. Cancelled mid-way within sub-fit 1: aborts promptly without starting sub-fits 2..5.
@@ -1305,8 +1305,8 @@ fn multi_dataset_cancellable_fit_aborts_promptly_between_and_within_subfits() {
     let err_within = fit_nonlinear_cancellable(&within, &datasets, &HookContext::default(), &cfg, Some(&within.cancelled))
         .expect_err("cancellation within sub-fit 1 must return Cancelled");
     assert_eq!(err_within, FitError::Cancelled);
-    for trailing in 2..5 {
-        assert_eq!(within.per_dataset_evals[trailing].load(Ordering::Relaxed), 0, "dataset {trailing} must not start after sub-fit 1 cancellation");
+    for (trailing, counter) in within.per_dataset_evals.iter().enumerate().skip(2) {
+        assert_eq!(counter.load(Ordering::Relaxed), 0, "dataset {trailing} must not start after sub-fit 1 cancellation");
     }
 }
 

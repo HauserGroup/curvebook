@@ -844,10 +844,10 @@ fn metamorphic_all_33_analysis_kinds_coherence_and_relations() {
     exercise(grp_ds.clone(), AnalysisKind::FactorialAnova(FactorialAnovaSpec::default()), "kind/factorial");
     // 10. NestedComparison
     let mut nested = NestedTable::new(2, 3, 4).unwrap();
-    for g in 0..2 {
-        for u in 0..3 {
-            for r in 0..4 {
-                nested.groups[g].cells[r][u] = Cell::number(10.0 + 5.0 * (g as f64) + (u as f64) + 0.2 * (r as f64));
+    for (g, group) in nested.groups.iter_mut().enumerate() {
+        for (r, row) in group.cells.iter_mut().enumerate() {
+            for (u, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(10.0 + 5.0 * (g as f64) + (u as f64) + 0.2 * (r as f64));
             }
         }
     }

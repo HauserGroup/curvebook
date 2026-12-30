@@ -31,10 +31,7 @@ fn is_number_start(bytes: &[u8], i: usize) -> bool {
     {
         return next.is_ascii_digit() || (next == b'.' && bytes.get(i + 2).is_some_and(u8::is_ascii_digit));
     }
-    if b == b'.' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit) {
-        return true;
-    }
-    false
+    b == b'.' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)
 }
 
 fn scan_number_end(bytes: &[u8], start: usize) -> usize {

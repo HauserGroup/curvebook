@@ -349,9 +349,9 @@ fn r1_s04_04_builtin_constants_not_shadowed_by_column_letters() {
 
     // Calculated variable at index 4 (`E`) using `=exp(1) * e` must neither falsely self-cycle nor read col 4.
     let mut mv = MultipleVariablesTable::new(5, 2).unwrap();
-    for i in 0..5 {
-        mv.variables[i].title = if i == 4 { String::from("E") } else { format!("V{i}") };
-        mv.variables[i].cells = vec![num(99.0), num(99.0)].into();
+    for (i, var) in mv.variables.iter_mut().enumerate() {
+        var.title = if i == 4 { String::from("E") } else { format!("V{i}") };
+        var.cells = vec![num(99.0), num(99.0)].into();
     }
     validate_no_formula_cycle(&mv, 4, "=exp(1) * e").unwrap();
     assert!(matches!(validate_no_formula_cycle(&mv, 4, "=[E] + 1"), Err(TransformError::CircularDependency { .. })));
@@ -1101,9 +1101,9 @@ fn calculated_dag_rejects_aggregate_text_exceeding_shared_budget() {
     let mut mv_broadcast = MultipleVariablesTable::new(5, rows).unwrap();
     mv_broadcast.variables[0].title = String::from("Seed");
     let lit_formula = format!("=\"{payload_4k}\"");
-    for col in 1..=4 {
-        mv_broadcast.variables[col].title = format!("T{col}");
-        mv_broadcast.variables[col].set_calculated_formula(&lit_formula);
+    for (col, var) in mv_broadcast.variables.iter_mut().enumerate().skip(1) {
+        var.title = format!("T{col}");
+        var.set_calculated_formula(&lit_formula);
     }
     let err = evaluate_calculated_variables(&mut mv_broadcast, None).expect_err("80 MiB aggregate DAG text must exceed 64 MiB budget");
     assert!(matches!(err, TransformError::InvalidSpec { ref message } if message.contains("text")), "unexpected error: {err:?}");
@@ -1151,9 +1151,9 @@ fn calculated_dag_enforces_shared_work_limit_across_columns() {
     for r in 0..rows {
         mv.variables[0].cells[r] = Cell::number(1.0);
     }
-    for col in 1..=3 {
-        mv.variables[col].title = format!("C{col}");
-        mv.variables[col].set_calculated_formula(&per_col_formula);
+    for (col, var) in mv.variables.iter_mut().enumerate().skip(1) {
+        var.title = format!("C{col}");
+        var.set_calculated_formula(&per_col_formula);
     }
     let sentinel = Cell::number(777.0);
     mv.variables[1].cells[0] = sentinel.clone();
@@ -1318,10 +1318,10 @@ fn reduction_after_concat_charges_intermediate_text_bytes_to_shared_budget() {
 
     // 2. Five calculated columns doing `=counta(concat(S, "<k>"))` materialize ~80 MiB (> 64 MiB)
     //    across the shared DAG budget and must be rejected without mutating any column.
-    for col in 1..=5 {
-        mv.variables[col].title = format!("C{col}");
-        mv.variables[col].cells[0] = Cell::number(-99.0);
-        mv.variables[col].set_calculated_formula(&format!("=counta(concat(S, \"{col}\"))"));
+    for (col, var) in mv.variables.iter_mut().enumerate().skip(1) {
+        var.title = format!("C{col}");
+        var.cells[0] = Cell::number(-99.0);
+        var.set_calculated_formula(&format!("=counta(concat(S, \"{col}\"))"));
     }
     let err = evaluate_calculated_variables(&mut mv, None).expect_err("5 * 16 MiB reduced concat columns must exceed 64 MiB budget");
     assert!(matches!(err, TransformError::InvalidSpec { ref message } if message.contains("text memory budget")), "unexpected error: {err:?}");
@@ -1435,10 +1435,10 @@ fn rank_and_dense_rank_preserve_midrank_vs_competition_semantics_and_meter_ties(
     // 2. 0-arg tie scan in `eval_order_rank_into` meters all key comparisons across tied rows.
     let rows = 512_usize;
     let mut mv = MultipleVariablesTable::new(4, rows).unwrap();
-    for k in 0..4 {
-        mv.variables[k].title = format!("K{k}");
-        for r in 0..rows {
-            mv.variables[k].cells[r] = Cell::number(7.0);
+    for (k, var) in mv.variables.iter_mut().enumerate() {
+        var.title = format!("K{k}");
+        for cell in var.cells.iter_mut() {
+            *cell = Cell::number(7.0);
         }
     }
     let ctx = MultipleVariablesContext { table: &mv, info_sheet: None };
@@ -1477,8 +1477,8 @@ fn wide_table_dag_resolution_matches_label_case_and_first_match_rules() {
     mv.variables[750].set_calculated_formula("=AA + PI + ZZ + [Dup] + [Alpha] + [ALPHA]");
     mv.variables[751].title = String::from("ConstCheck");
     mv.variables[751].set_calculated_formula("=E - e + pi");
-    for col in 500..650 {
-        mv.variables[col].set_calculated_formula("=CalcBase + 1");
+    for var in &mut mv.variables[500..650] {
+        var.set_calculated_formula("=CalcBase + 1");
     }
 
     validate_no_formula_cycle(&mv, 752, "=CalcBase + ConstCheck").unwrap();

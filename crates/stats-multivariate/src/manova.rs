@@ -484,8 +484,8 @@ fn forward_solve_lower(l: &DenseMatrix, rhs: &[f64]) -> Result<Vec<f64>, StatsEr
     let mut x = vec![0.0_f64; n];
     for i in 0..n {
         let mut sum = NeumaierSum::new();
-        for j in 0..i {
-            sum.add(l.get(i, j).unwrap_or(0.0) * x[j]);
+        for (j, &xj) in x.iter().enumerate().take(i) {
+            sum.add(l.get(i, j).unwrap_or(0.0) * xj);
         }
         let diag = l.get(i, i).unwrap_or(0.0);
         if !diag.is_finite() || diag == 0.0 {

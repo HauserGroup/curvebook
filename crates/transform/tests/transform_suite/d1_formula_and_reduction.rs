@@ -93,8 +93,8 @@ fn build_replicates(id: &str, kind: TableKind, rows: &[Vec<Option<f64>>]) -> Dat
             xy.data_sets[0].title = String::from("Assay");
             for (r, row) in rows.iter().enumerate() {
                 xy.set_x_cell(r, Cell::number((r + 1) as f64)).unwrap();
-                for c in 0..max_reps {
-                    xy.data_sets[0].cells[r][c] = cell_at(row, c);
+                for (c, cell) in xy.data_sets[0].cells[r].iter_mut().enumerate() {
+                    *cell = cell_at(row, c);
                 }
             }
             sheet(id, TableArchetype::Xy(xy))
@@ -104,21 +104,21 @@ fn build_replicates(id: &str, kind: TableKind, rows: &[Vec<Option<f64>>]) -> Dat
             grp.data_sets[0].title = String::from("GroupA");
             for (r, row) in rows.iter().enumerate() {
                 grp.row_titles[r] = format!("R{r}");
-                for c in 0..max_reps {
-                    grp.data_sets[0].cells[r][c] = cell_at(row, c);
+                for (c, cell) in grp.data_sets[0].cells[r].iter_mut().enumerate() {
+                    *cell = cell_at(row, c);
                 }
             }
             sheet(id, TableArchetype::Grouped(grp))
         }
         TableKind::Column => {
             let mut tbl = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, max_reps, rows.len()).unwrap();
-            for c in 0..max_reps {
-                tbl.data_sets[c].title = format!("Rep{}", c + 1);
+            for (c, ds) in tbl.data_sets.iter_mut().enumerate() {
+                ds.title = format!("Rep{}", c + 1);
             }
             for (r, row) in rows.iter().enumerate() {
                 tbl.row_titles[r] = format!("Row{r}");
-                for c in 0..max_reps {
-                    tbl.data_sets[c].cells[r][0] = cell_at(row, c);
+                for (c, ds) in tbl.data_sets.iter_mut().enumerate() {
+                    ds.cells[r][0] = cell_at(row, c);
                 }
             }
             sheet(id, TableArchetype::Column(tbl))
@@ -292,16 +292,13 @@ fn d1_fraction_of_total_matches_r_oracles_and_binomial_cis() {
             let tab = &res.tabs[tab_idx];
             let val_key = format!("{prefix}_{}", if output_percent { "percent" } else { "fraction" });
             let full_ci_key = format!("{prefix}_{ci_key}");
-            for r in 0..3 {
+            assert_eq!(tab.rows.len(), 3);
+            for (r, tab_row) in tab.rows.iter().enumerate() {
                 for c in 0..4 {
                     let case_id = format!("fraction_of_total.r{r}_c{c}");
                     let base = c * 3;
-                    oracles.assert_assertion(&case_id, &val_key, tab_num(&tab.rows[r][base]));
-                    oracles.assert_assertion(
-                        &case_id,
-                        &full_ci_key,
-                        vec![tab_num(&tab.rows[r][base + 1]) / scale, tab_num(&tab.rows[r][base + 2]) / scale],
-                    );
+                    oracles.assert_assertion(&case_id, &val_key, tab_num(&tab_row[base]));
+                    oracles.assert_assertion(&case_id, &full_ci_key, vec![tab_num(&tab_row[base + 1]) / scale, tab_num(&tab_row[base + 2]) / scale]);
                 }
             }
         }

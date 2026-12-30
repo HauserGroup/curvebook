@@ -156,31 +156,31 @@ fn build_fixture_matrix() -> Vec<(&'static str, DataSheet)> {
     }
 
     let mut col_unpaired = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 12).expect("col_unpaired");
-    for c in 0..3 {
+    for (c, ds) in col_unpaired.data_sets.iter_mut().enumerate() {
         for r in 0..12 {
-            col_unpaired.data_sets[c].cells[r][0] = Cell::number(10.0 * (c + 1) as f64 + r as f64);
+            ds.cells[r][0] = Cell::number(10.0 * (c + 1) as f64 + r as f64);
         }
     }
 
     let mut col_matched = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 3, 12).expect("col_matched");
-    for c in 0..3 {
+    for (c, ds) in col_matched.data_sets.iter_mut().enumerate() {
         for r in 0..12 {
-            col_matched.data_sets[c].cells[r][0] = Cell::number(10.0 * (c + 1) as f64 + r as f64);
+            ds.cells[r][0] = Cell::number(10.0 * (c + 1) as f64 + r as f64);
         }
     }
 
     let mut col_pvalues = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 12).expect("col_pvalues");
-    for c in 0..2 {
+    for (c, ds) in col_pvalues.data_sets.iter_mut().enumerate() {
         for r in 0..12 {
-            col_pvalues.data_sets[c].cells[r][0] = Cell::number(0.01 + 0.07 * r as f64 + 0.005 * c as f64);
+            ds.cells[r][0] = Cell::number(0.01 + 0.07 * r as f64 + 0.005 * c as f64);
         }
     }
 
     let mut grouped_2way = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 10).expect("grouped_2way");
-    for c in 0..2 {
+    for (c, ds) in grouped_2way.data_sets.iter_mut().enumerate() {
         for r in 0..10 {
-            grouped_2way.data_sets[c].cells[r][0] = Cell::number(10.0 + (c * 5 + r) as f64);
-            grouped_2way.data_sets[c].cells[r][1] = Cell::number(11.0 + (c * 5 + r) as f64);
+            ds.cells[r][0] = Cell::number(10.0 + (c * 5 + r) as f64);
+            ds.cells[r][1] = Cell::number(11.0 + (c * 5 + r) as f64);
         }
     }
 
@@ -191,10 +191,10 @@ fn build_fixture_matrix() -> Vec<(&'static str, DataSheet)> {
         factor_2_name: String::from("Sex"),
         factor_2_levels: [String::from("F"), String::from("M")],
     });
-    for c in 0..4 {
+    for (c, ds) in grouped_3way.data_sets.iter_mut().enumerate() {
         for r in 0..10 {
-            grouped_3way.data_sets[c].cells[r][0] = Cell::number(10.0 + (c * 4 + r) as f64);
-            grouped_3way.data_sets[c].cells[r][1] = Cell::number(11.5 + (c * 4 + r) as f64);
+            ds.cells[r][0] = Cell::number(10.0 + (c * 4 + r) as f64);
+            ds.cells[r][1] = Cell::number(11.5 + (c * 4 + r) as f64);
         }
     }
 
@@ -220,16 +220,16 @@ fn build_fixture_matrix() -> Vec<(&'static str, DataSheet)> {
     let mut surv3 = SurvivalTable::new(3, 12).expect("surv3");
     for r in 0..12 {
         surv3.times[r] = Cell::number((r + 1) as f64 * 2.0);
-        for c in 0..3 {
-            surv3.cohorts[c].cells[r][0] = Cell::number(if (r + c) % 3 == 0 { 0.0 } else { 1.0 });
+        for (c, cohort) in surv3.cohorts.iter_mut().enumerate() {
+            cohort.cells[r][0] = Cell::number(if (r + c) % 3 == 0 { 0.0 } else { 1.0 });
         }
     }
 
     let mut nested = NestedTable::new(2, 2, 10).expect("nested");
-    for g in 0..2 {
+    for (g, group) in nested.groups.iter_mut().enumerate() {
         for r in 0..10 {
-            for s in 0..2 {
-                nested.groups[g].cells[r][s] = Cell::number(10.0 * (g + 1) as f64 + (r * 2 + s) as f64);
+            for (s, cell) in group.cells[r].iter_mut().enumerate() {
+                *cell = Cell::number(10.0 * (g + 1) as f64 + (r * 2 + s) as f64);
             }
         }
     }
@@ -563,9 +563,9 @@ fn ui_state_pass2_intent_builders_and_defaults_match_engine() {
 #[test]
 fn normality_ignores_saved_descriptive_summary_defaults_and_commits_cleanly() {
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 10).expect("col");
-    for c in 0..2 {
+    for (c, ds) in col.data_sets.iter_mut().enumerate() {
         for r in 0..10 {
-            col.data_sets[c].cells[r][0] = Cell::number(10.0 + (c * 5 + r) as f64);
+            ds.cells[r][0] = Cell::number(10.0 + (c * 5 + r) as f64);
         }
     }
     let ds = DataSheet::new("d-norm", "Assay", TableArchetype::Column(col)).expect("ds");
@@ -600,10 +600,10 @@ fn normality_ignores_saved_descriptive_summary_defaults_and_commits_cleanly() {
 #[test]
 fn factorial_anova_multiplicity_switch_clears_inapplicable_posthoc_selectors_for_engine() {
     let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 3).expect("grp");
-    for c in 0..2 {
+    for (c, ds) in grp.data_sets.iter_mut().enumerate() {
         for r in 0..3 {
-            grp.data_sets[c].cells[r][0] = Cell::number(10.0 + (c * 6 + r) as f64);
-            grp.data_sets[c].cells[r][1] = Cell::number(11.5 + (c * 6 + r) as f64);
+            ds.cells[r][0] = Cell::number(10.0 + (c * 6 + r) as f64);
+            ds.cells[r][1] = Cell::number(11.5 + (c * 6 + r) as f64);
         }
     }
     let ds = DataSheet::new("g-fac", "Two-Way", TableArchetype::Grouped(grp)).expect("ds");
@@ -659,9 +659,9 @@ fn factorial_anova_multiplicity_switch_clears_inapplicable_posthoc_selectors_for
 #[test]
 fn correlation_matrix_edit_commit_omits_dead_keys_and_spawns_heatmap_cleanly() {
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 6).expect("col");
-    for c in 0..3 {
+    for (c, ds) in col.data_sets.iter_mut().enumerate() {
         for r in 0..6 {
-            col.data_sets[c].cells[r][0] = Cell::number(10.0 + (c * 3 + r) as f64);
+            ds.cells[r][0] = Cell::number(10.0 + (c * 3 + r) as f64);
         }
     }
     let ds = DataSheet::new("c-corr", "Assay", TableArchetype::Column(col)).expect("ds");

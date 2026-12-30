@@ -162,10 +162,10 @@ fn xy_summary_error_bars_student_t_explicit_horizontal_and_directions() {
         xy.set_x_subcell(r, 2, Cell::number(4.0)).unwrap();
 
         // Series 0 (95% CI, Both), Series 1 (SD, UpperOnly, Dashed), Series 2 (Range, LowerOnly, Dotted)
-        for c in 0..3 {
-            xy.data_sets[c].cells[r][0] = Cell::number(20.0 + (r as f64) * 5.0 - 2.0);
-            xy.data_sets[c].cells[r][1] = Cell::number(20.0 + (r as f64) * 5.0);
-            xy.data_sets[c].cells[r][2] = Cell::number(20.0 + (r as f64) * 5.0 + 4.0);
+        for ds in &mut xy.data_sets {
+            ds.cells[r][0] = Cell::number(20.0 + (r as f64) * 5.0 - 2.0);
+            ds.cells[r][1] = Cell::number(20.0 + (r as f64) * 5.0);
+            ds.cells[r][2] = Cell::number(20.0 + (r as f64) * 5.0 + 4.0);
         }
     }
 
@@ -259,8 +259,8 @@ fn xy_all_markers_splines_area_fill_and_okabe_ito() {
     let mut xy = XyTable::new(SubcolumnMode::Single, shapes.len(), 5).unwrap();
     for r in 0..5 {
         xy.set_x_cell(r, Cell::number((r + 1) as f64)).unwrap();
-        for c in 0..shapes.len() {
-            xy.data_sets[c].cells[r][0] = Cell::number(10.0 + (c as f64) * 3.0 + ((r as f64) * 0.9).sin() * 4.0);
+        for (c, ds) in xy.data_sets.iter_mut().enumerate() {
+            ds.cells[r][0] = Cell::number(10.0 + (c as f64) * 3.0 + ((r as f64) * 0.9).sin() * 4.0);
         }
     }
     doc.add_data_sheet(DataSheet::new("d-shapes", "Markers", TableArchetype::Xy(xy)).unwrap()).unwrap();
@@ -499,10 +499,10 @@ fn column_grouped_and_nested_all_gdos_and_arrangements() {
     assert!(all_points_finite(&s_paired));
 
     let mut nested = NestedTable::new(2, 3, 3).unwrap();
-    for g in 0..2 {
-        for b in 0..3 {
-            for r in 0..3 {
-                nested.groups[g].cells[r][b] = Cell::number(20.0 + (g * 15 + b * 2 + r) as f64);
+    for (g, group) in nested.groups.iter_mut().enumerate() {
+        for (r, row) in group.cells.iter_mut().enumerate() {
+            for (b, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(20.0 + (g * 15 + b * 2 + r) as f64);
             }
         }
     }
@@ -518,9 +518,9 @@ fn column_grouped_and_nested_all_gdos_and_arrangements() {
     grp.row_titles = vec![String::from("Day 1"), String::from("Day 7")];
     grp.data_sets[0].title = String::from("Control");
     grp.data_sets[1].title = String::from("Drug");
-    for c in 0..2 {
-        for r in 0..2 {
-            grp.data_sets[c].cells[r] = vec![Cell::number(10.0 + (c * 12 + r * 5) as f64), Cell::number(12.0 + (c * 12 + r * 5) as f64)];
+    for (c, ds) in grp.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            *row = vec![Cell::number(10.0 + (c * 12 + r * 5) as f64), Cell::number(12.0 + (c * 12 + r * 5) as f64)];
         }
     }
     doc.add_data_sheet(DataSheet::new("d-grp", "Grouped", TableArchetype::Grouped(grp)).unwrap()).unwrap();
@@ -676,9 +676,9 @@ fn frames_thresholds_dual_y2_tick_formats_and_annotations() {
 
     // Verify RowNumbers tick source on Column graph & ScientificE Y format
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap();
-    for c in 0..2 {
-        for r in 0..3 {
-            col.data_sets[c].cells[r][0] = Cell::number(5.0 + (c * 3 + r) as f64);
+    for (c, ds) in col.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            row[0] = Cell::number(5.0 + (c * 3 + r) as f64);
         }
     }
     doc.add_data_sheet(DataSheet::new("d-rn", "RowNums", TableArchetype::Column(col)).unwrap()).unwrap();
@@ -753,9 +753,9 @@ fn model_equation_box_live_refresh_across_xy_and_column_graphs() {
 
     // Column family also compiles ModelEquation annotations via xy::render_legend_and_annotations.
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap();
-    for c in 0..2 {
-        for r in 0..3 {
-            col.data_sets[c].cells[r][0] = Cell::number((c * 3 + r + 1) as f64);
+    for (c, ds) in col.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            row[0] = Cell::number((c * 3 + r + 1) as f64);
         }
     }
     doc.add_data_sheet(DataSheet::new("ds-col", "Groups", TableArchetype::Column(col)).unwrap()).unwrap();
@@ -846,9 +846,9 @@ fn auto_legend_respects_parts_of_whole_horizontal_overlays_grouped_and_y2() {
     let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(1), 2, 2).unwrap();
     grp.data_sets[0].title = String::from("Wild-Type");
     grp.data_sets[1].title = String::from("Mutant K1");
-    for c in 0..2 {
-        for r in 0..2 {
-            grp.data_sets[c].cells[r][0] = Cell::number((c * 5 + r + 10) as f64);
+    for (c, ds) in grp.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            row[0] = Cell::number((c * 5 + r + 10) as f64);
         }
     }
     let ds_grp = DataSheet::new("ds-grp-empty-series", "Grouped", TableArchetype::Grouped(grp)).unwrap();
@@ -1077,10 +1077,10 @@ fn fa_sec09_07_horizontal_column_and_grouped_before_after() -> TestResult {
     grp.row_titles = vec![String::from("Week 1"), String::from("Week 2")];
     grp.data_sets[0].title = String::from("Vehicle");
     grp.data_sets[1].title = String::from("Drug");
-    for r in 0..2 {
-        for c in 0..2 {
-            for k in 0..3 {
-                grp.data_sets[c].cells[r][k] = Cell::number(10.0 + (r * 10 + c * 5 + k) as f64);
+    for (c, ds) in grp.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            for (k, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(10.0 + (r * 10 + c * 5 + k) as f64);
             }
         }
     }
@@ -1106,10 +1106,10 @@ fn fa_sec09_07_horizontal_column_and_grouped_before_after() -> TestResult {
     }
 
     let mut nested = NestedTable::new(2, 2, 2)?;
-    for g in 0..2 {
-        for s in 0..2 {
-            for r in 0..2 {
-                nested.groups[g].cells[r][s] = Cell::number(5.0 + (g * 4 + s * 2 + r) as f64);
+    for (g, group) in nested.groups.iter_mut().enumerate() {
+        for (r, row) in group.cells.iter_mut().enumerate() {
+            for (s, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(5.0 + (g * 4 + s * 2 + r) as f64);
             }
         }
     }
@@ -2830,13 +2830,13 @@ fn cb_133_twelve_long_legend_series_never_overlap_plot_and_skip_hidden_empty() -
     use curvebook_chart::preflight_check_scene;
 
     let mut xy = XyTable::new(SubcolumnMode::Single, 12, 4).unwrap();
-    for i in 0..12 {
-        xy.data_sets[i].title = format!("Treatment {} with a fairly long descriptive name (n=6)", i + 1);
+    for (i, ds) in xy.data_sets.iter_mut().enumerate() {
+        ds.title = format!("Treatment {} with a fairly long descriptive name (n=6)", i + 1);
     }
-    for r in 0..4 {
-        xy.x_cells[r][0] = Cell::number((r + 1) as f64);
-        for c in 0..12 {
-            xy.data_sets[c].cells[r][0] = Cell::number(((c + 1) * (r + 1)) as f64);
+    for (r, x_row) in xy.x_cells.iter_mut().enumerate() {
+        x_row[0] = Cell::number((r + 1) as f64);
+        for (c, ds) in xy.data_sets.iter_mut().enumerate() {
+            ds.cells[r][0] = Cell::number(((c + 1) * (r + 1)) as f64);
         }
     }
     let ds = DataSheet::new("ds-12-leg", "Long Legend", TableArchetype::Xy(xy)).unwrap();
@@ -2879,10 +2879,10 @@ fn cb_133_twelve_long_legend_series_never_overlap_plot_and_skip_hidden_empty() -
     xy_small.data_sets[0].title = String::from("Visible Series");
     xy_small.data_sets[1].title = String::from("Hidden Raw Series");
     xy_small.data_sets[2].title = String::from("Unnamed Blank Label");
-    for r in 0..3 {
-        xy_small.x_cells[r][0] = Cell::number((r + 1) as f64);
-        for c in 0..3 {
-            xy_small.data_sets[c].cells[r][0] = Cell::number((r + c + 1) as f64);
+    for (r, x_row) in xy_small.x_cells.iter_mut().enumerate() {
+        x_row[0] = Cell::number((r + 1) as f64);
+        for (c, ds) in xy_small.data_sets.iter_mut().enumerate() {
+            ds.cells[r][0] = Cell::number((r + c + 1) as f64);
         }
     }
     let ds_sm = DataSheet::new("ds-hide-leg", "Hidden Legend", TableArchetype::Xy(xy_small)).unwrap();

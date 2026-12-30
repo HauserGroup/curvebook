@@ -156,6 +156,22 @@ fn audit_04_104_bland_altman_xy_modes_replicates_percent_and_scale() {
     let res_big = run_kind(&col_sheet("ba-1e300", &[("A", &big_a), ("B", &big_b)]), AnalysisKind::BlandAltman(BlandAltmanSpec::default())).unwrap();
     assert_all_sheet_numbers_finite(&res_big, "BA 1e300");
 }
+fn xy_replicates_sheet(id: &str, name: &str, n_sets: usize, n_rows: usize, n_reps: usize) -> DataSheet {
+    let mut tbl = XyTable::new(SubcolumnMode::RawReplicates(n_reps), n_sets, n_rows).unwrap();
+    assert!(
+        tbl.data_sets.len() == n_sets && tbl.data_sets.iter().all(|ds| ds.cells.len() == n_rows && ds.cells.iter().all(|row| row.len() == n_reps))
+    );
+    for r in 0..n_rows {
+        tbl.set_x_cell(r, Cell::number((r + 1) as f64)).unwrap();
+        for (c, ds) in tbl.data_sets.iter_mut().enumerate() {
+            for (s, cell) in ds.cells[r].iter_mut().enumerate() {
+                *cell = Cell::number((c + r + 1) as f64 + 0.01 * (s as f64));
+            }
+        }
+    }
+    DataSheet::new(id, name, TableArchetype::Xy(tbl)).unwrap()
+}
+
 #[test]
 fn audit_07_08_multiple_row_parity_nonparametric_df_and_df1_t_tests() {
     let paired = AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec {
@@ -206,16 +222,7 @@ fn audit_07_08_multiple_row_parity_nonparametric_df_and_df1_t_tests() {
 
     // Grouped & XY 3-dataset parity + replicate width mismatch + blank-cell gap alignment.
     let grp3 = grouped_sheet_fill("g3", 3, 2, 3, |c, r, s| Some((c + 1) as f64 + 0.1 * (r as f64) + 0.05 * (s as f64)));
-    let mut xy3_tbl = XyTable::new(SubcolumnMode::RawReplicates(3), 3, 2).unwrap();
-    for r in 0..2 {
-        xy3_tbl.set_x_cell(r, Cell::number((r + 1) as f64)).unwrap();
-        for c in 0..3 {
-            for s in 0..3 {
-                xy3_tbl.data_sets[c].cells[r][s] = Cell::number((c + r + 1) as f64 + 0.01 * (s as f64));
-            }
-        }
-    }
-    let xy3 = DataSheet::new("xy3", "XY3", TableArchetype::Xy(xy3_tbl)).unwrap();
+    let xy3 = xy_replicates_sheet("xy3", "XY3", 3, 2, 3);
     for sh in [&grp3, &xy3] {
         assert!(
             matches!(run_kind(sh, paired.clone()), Err(StatsError::InvalidParameter { name: "paired_selected_columns", value }) if (value - 3.0).abs() < 1e-9)

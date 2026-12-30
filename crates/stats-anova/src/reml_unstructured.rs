@@ -570,10 +570,10 @@ pub(crate) fn unstructured_eval_state(
         sum_ln_det_v += ln_det_v;
         let w_c_x_c = w_c.matmul(&block.x_c)?;
         let w_c_y_c = w_c.matvec(&block.y_c)?;
-        for a in 0..m {
+        for (a, &wy) in w_c_y_c.iter().enumerate().take(m) {
             for c1 in 0..p_eff {
                 let x_a1 = block.x_c.get(a, c1).unwrap_or(0.0);
-                xtvy[c1] += x_a1 * w_c_y_c[a];
+                xtvy[c1] += x_a1 * wy;
                 for c2 in c1..p_eff {
                     xtvx_data[c1 * p_eff + c2] += x_a1 * w_c_x_c.get(a, c2).unwrap_or(0.0);
                 }
@@ -1101,8 +1101,8 @@ pub(crate) fn unstructured_build_fisher_mats(
         let mut w_tilde = vec![0.0_f64; t_obs * t_obs];
         let mut u_rows = vec![vec![0.0_f64; p_eff]; t_obs];
         for (a, &ta) in block.tps.iter().enumerate() {
-            for c in 0..p_eff {
-                u_rows[ta][c] = w_c_x_c.get(a, c).unwrap_or(0.0);
+            for (c, slot) in u_rows[ta].iter_mut().enumerate() {
+                *slot = w_c_x_c.get(a, c).unwrap_or(0.0);
             }
             for (b, &tb) in block.tps.iter().enumerate() {
                 w_tilde[ta * t_obs + tb] = w_c.get(a, b).unwrap_or(0.0);

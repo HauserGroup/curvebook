@@ -623,8 +623,8 @@ fn gap_01_06_fit_summary_swatch_uses_resolved_series_line_or_marker_color() {
         area_fill: None,
         replicate_lines: Default::default(),
     };
-    for s in 0..2 {
-        graph.spec.series[s].regression_overlay = Some(RegressionOverlaySpec {
+    for series in graph.spec.series.iter_mut().take(2) {
+        series.regression_overlay = Some(RegressionOverlaySpec {
             result_sheet_id: SheetId::new("fit-sw"),
             sample_segments: 64,
             show_confidence_band: false,

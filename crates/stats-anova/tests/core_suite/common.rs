@@ -44,16 +44,16 @@ pub fn run_kind_conf_stars(sheet: &DataSheet, kind: AnalysisKind, pct: f64) -> R
 
 pub fn build_grouped_grid(id: &str, n_rows: usize, n_cols: usize, n_rep: usize) -> DataSheet {
     let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(n_rep), n_cols, n_rows).unwrap();
-    for c in 0..n_cols {
-        g.data_sets[c].title = format!("B{c}");
-        for r in 0..n_rows {
-            for s in 0..n_rep {
-                g.data_sets[c].cells[r][s] = Cell::number(10.0 + 3.0 * (r as f64) + 2.0 * (c as f64) + 0.4 * (s as f64) + 0.1 * ((r * c) as f64));
+    for (c, ds) in g.data_sets.iter_mut().enumerate() {
+        ds.title = format!("B{c}");
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            for (s, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(10.0 + 3.0 * (r as f64) + 2.0 * (c as f64) + 0.4 * (s as f64) + 0.1 * ((r * c) as f64));
             }
         }
     }
-    for r in 0..n_rows {
-        g.row_titles[r] = format!("A{r}");
+    for (r, title) in g.row_titles.iter_mut().enumerate() {
+        *title = format!("A{r}");
     }
     DataSheet::new(id, id, TableArchetype::Grouped(g)).unwrap()
 }
@@ -137,8 +137,8 @@ pub fn build_3way_grouped(id: &str, n_rows: usize, n_subs: usize, entries: &[(us
         factor_2_name: String::from("B"),
         factor_2_levels: [String::from("B1"), String::from("B2")],
     });
-    for c in 0..4 {
-        grp.data_sets[c].title = format!("A{}B{}", (c / 2) + 1, (c % 2) + 1);
+    for (c, ds) in grp.data_sets.iter_mut().enumerate() {
+        ds.title = format!("A{}B{}", (c / 2) + 1, (c % 2) + 1);
     }
     for &(s, l1, l2, r, y) in entries {
         let c = l1 * 2 + l2;

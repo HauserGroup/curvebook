@@ -55,10 +55,10 @@ fn qol1_grouped_replicates_to_column_flattens_and_remaps_exclusion_note() {
     let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 3).unwrap();
     grp.row_titles = str_vec(&["1nM", "10nM", "100nM"]);
     (grp.data_sets[0].title, grp.data_sets[1].title) = ("WT".into(), "KO".into());
-    for r in 0..3 {
-        for c in 0..2 {
-            for s in 0..2 {
-                grp.data_sets[c].cells[r][s] = num((r * 100 + c * 10 + s + 1) as f64);
+    for (c, ds) in grp.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            for (s, cell) in row.iter_mut().enumerate() {
+                *cell = num((r * 100 + c * 10 + s + 1) as f64);
             }
         }
     }

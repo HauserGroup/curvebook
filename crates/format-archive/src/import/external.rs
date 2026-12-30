@@ -1145,10 +1145,7 @@ fn is_lossless_info_number_text(trimmed: &str, num: f64) -> bool {
     }
     // Preserve long digit identifiers (> 15 significant digits) where `f64` rounds away digits.
     let sig_digits = mantissa.bytes().filter(u8::is_ascii_digit).skip_while(|&b| b == b'0').count();
-    if sig_digits > 15 {
-        return false;
-    }
-    true
+    sig_digits <= 15
 }
 
 fn parse_info_string_value(raw: &str) -> ConstantValue {

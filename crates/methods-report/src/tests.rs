@@ -444,9 +444,9 @@ fn nested_methods_report_states_unit_count_and_linked_graph_summary() -> Result<
     nested.groups[1].title = String::from("Treated");
     for (g_idx, base) in [(0_usize, 10.0_f64), (1_usize, 20.0_f64)] {
         nested.groups[g_idx].subcolumn_titles = (1..=4).map(|i| format!("Mouse {i}")).collect();
-        for b in 0..4 {
-            for r in 0..3 {
-                nested.groups[g_idx].cells[r][b] = Cell::number(base + (b as f64) * 2.0 + (r as f64) * 0.2);
+        for (r, row) in nested.groups[g_idx].cells.iter_mut().enumerate() {
+            for (b, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(base + (b as f64) * 2.0 + (r as f64) * 0.2);
             }
         }
     }
@@ -594,13 +594,13 @@ fn survival_scoped_posthoc_and_contingency_and_trimmed_means_reports_match_execu
 
     // 1. KM SelectedPairs and ControlVsAll with ANOVA-only / None methods report Bonferroni FWER adjustment.
     let mut surv = SurvivalTable::new(3, 6)?;
-    for c in 0..3 {
-        surv.cohorts[c].title = format!("Arm{c}");
+    for (r, time_cell) in surv.times.iter_mut().enumerate() {
+        *time_cell = Cell::number((r + 1) as f64);
     }
-    for r in 0..6 {
-        surv.times[r] = Cell::number((r + 1) as f64);
-        for c in 0..3 {
-            surv.cohorts[c].cells[r][0] = Cell::number(if (r + c) % 2 == 0 { 1.0 } else { 0.0 });
+    for (c, cohort) in surv.cohorts.iter_mut().enumerate() {
+        cohort.title = format!("Arm{c}");
+        for (r, row) in cohort.cells.iter_mut().enumerate() {
+            row[0] = Cell::number(if (r + c) % 2 == 0 { 1.0 } else { 0.0 });
         }
     }
     let surv_ds = DataSheet::new(SheetId::new("surv-ds"), "Survival", TableArchetype::Survival(surv))?;
@@ -700,10 +700,10 @@ fn survival_scoped_posthoc_and_contingency_and_trimmed_means_reports_match_execu
     grp.row_titles = vec![String::from("Vehicle"), String::from("Drug")];
     grp.data_sets[0].title = String::from("WT");
     grp.data_sets[1].title = String::from("KO");
-    for c in 0..2 {
-        for r in 0..2 {
-            for s in 0..3 {
-                grp.data_sets[c].cells[r][s] = Cell::number((1 + r * 3 + c * 2 + s) as f64);
+    for (c, ds) in grp.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            for (s, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number((1 + r * 3 + c * 2 + s) as f64);
             }
         }
     }
@@ -845,9 +845,9 @@ fn methods_report_fdr_stars_plot_dist_manuscript_backticks_indices_and_md_lists(
     // 1. FDR q value uses Q (0.01 -> ns at 0.03), while Unadjusted P uses default alpha (0.05 -> * at 0.03).
     let mut doc = ProjectDocument::default();
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4)?;
-    for c in 0..3 {
-        for r in 0..4 {
-            col.data_sets[c].cells[r][0] = Cell::number((c * 5 + r) as f64);
+    for (c, ds) in col.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            row[0] = Cell::number((c * 5 + r) as f64);
         }
     }
     let ds = DataSheet::new(SheetId::new("fdr-ds"), "FDR", TableArchetype::Column(col))?;
@@ -1063,9 +1063,9 @@ fn methods_report_honestly_describes_r34_7_d1_options() -> Result<(), Box<dyn st
     }
     doc.add_data_sheet(DataSheet::new("ds-xy", "XY", TableArchetype::Xy(xy))?)?;
     let mut col = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 3, 4)?;
-    for r in 0..4 {
-        for c in 0..3 {
-            col.data_sets[c].cells[r][0] = Cell::number((r + c + 1) as f64);
+    for (c, ds) in col.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            row[0] = Cell::number((r + c + 1) as f64);
         }
     }
     doc.add_data_sheet(DataSheet::new("ds-col", "Col", TableArchetype::Column(col))?)?;
@@ -1155,10 +1155,10 @@ fn methods_report_honestly_describes_r34_7_d1_options() -> Result<(), Box<dyn st
     gt_ctrl.data_sets[0].title = String::from("Col1");
     gt_ctrl.data_sets[1].title = String::from("Col2");
     gt_ctrl.data_sets[2].title = String::from("Col3");
-    for r in 0..2 {
-        for c in 0..3 {
-            gt_ctrl.data_sets[c].cells[r][0] = Cell::number(10.0 + (r as f64) * 2.0 + (c as f64) * 3.0);
-            gt_ctrl.data_sets[c].cells[r][1] = Cell::number(10.5 + (r as f64) * 2.0 + (c as f64) * 3.0);
+    for (c, ds) in gt_ctrl.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate().take(2) {
+            row[0] = Cell::number(10.0 + (r as f64) * 2.0 + (c as f64) * 3.0);
+            row[1] = Cell::number(10.5 + (r as f64) * 2.0 + (c as f64) * 3.0);
         }
     }
     let ds_grp_ctrl = DataSheet::new("ds-grp-ctrl", "Grouped Ctrl", TableArchetype::Grouped(gt_ctrl))?;

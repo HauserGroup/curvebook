@@ -2823,14 +2823,14 @@ fn w7_r36_3way_rm_and_nested_df_method_human_path_e2e() -> TestRes {
         factor_2_name: "B".into(),
         factor_2_levels: ["B1".into(), "B2".into()],
     });
-    for c in 0..4 {
-        grp.data_sets[c].title = format!("C{c}");
+    for (c, ds) in grp.data_sets.iter_mut().enumerate() {
+        ds.title = format!("C{c}");
         for r in 0..2 {
-            for s in 0..4 {
+            for (s, cell) in ds.cells[r].iter_mut().enumerate() {
                 if !(c == 3 && r == 1 && s == 3) {
                     let jitter = (((s * 5 + c * 3 + r * 7) % 5) as f64) * 0.17;
                     let inter3 = if c == 3 && r == 1 { 1.4 } else { 0.0 };
-                    grp.data_sets[c].cells[r][s] = Cell::number(10.0 + (c as f64) * 2.1 + (r as f64) * 3.4 + (s as f64) * 0.9 + jitter + inter3);
+                    *cell = Cell::number(10.0 + (c as f64) * 2.1 + (r as f64) * 3.4 + (s as f64) * 0.9 + jitter + inter3);
                 }
             }
         }

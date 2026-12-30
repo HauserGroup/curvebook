@@ -24,11 +24,11 @@ fn make_xy_panel_doc(prefix: &str, col_titles: &[&str], y_scale: f64, with_fit: 
     for (c, title) in col_titles.iter().enumerate() {
         xy.data_sets[c].title = (*title).to_owned();
     }
-    for r in 0..4 {
+    for (r, x_row) in xy.x_cells.iter_mut().enumerate() {
         let x = (r + 1) as f64;
-        xy.x_cells[r][0] = Cell::number(x);
-        for c in 0..col_titles.len() {
-            xy.data_sets[c].cells[r][0] = Cell::number(x * y_scale * ((c + 1) as f64));
+        x_row[0] = Cell::number(x);
+        for (c, ds) in xy.data_sets.iter_mut().enumerate() {
+            ds.cells[r][0] = Cell::number(x * y_scale * ((c + 1) as f64));
         }
     }
     let ds = DataSheet::new(SheetId::new(format!("ds-{prefix}")), format!("Data {prefix}"), TableArchetype::Xy(xy))?;

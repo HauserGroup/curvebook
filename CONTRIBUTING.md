@@ -1,6 +1,6 @@
 # Contributing to CurveBook
 
-Thank you for contributing to **CurveBook**! This repository is built in Rust (`edition = "2024"`, `rust-version = "1.99.1"`, pinned via `rust-toolchain.toml`) under `MIT OR Apache-2.0`.
+Thank you for contributing to **CurveBook**! This repository is built in Rust (`edition = "2024"`, `rust-version = "1.101.0"`, pinned via `rust-toolchain.toml`) under `MIT OR Apache-2.0`.
 
 Before writing code or opening a pull request, read [AGENTS.md](AGENTS.md) and [docs/pitfalls.md](docs/pitfalls.md)—all engineering, clean-room, statistical, and verification rules apply equally to human contributors and AI coding agents.
 
@@ -11,7 +11,7 @@ Before writing code or opening a pull request, read [AGENTS.md](AGENTS.md) and [
 - **Engineering & governance rules:** [AGENTS.md](AGENTS.md)
 - **Known pitfalls to avoid:** [docs/pitfalls.md](docs/pitfalls.md)
 - **How to add features cleanly:** [docs/extending.md](docs/extending.md)
-- **Build prerequisites & harnesses:** [docs/development.md](docs/development.md) (check `rustc --version` and `cargo --version` report **`1.99.1+`** per [docs/development.md#prerequisites](docs/development.md#prerequisites), then build with `cargo build --release -p curvebook-cli` or `cargo build --release -p curvebook`)
+- **Build prerequisites & harnesses:** [docs/development.md](docs/development.md) (check `rustc --version` and `cargo --version` report **`1.101.0+`** per [docs/development.md#prerequisites](docs/development.md#prerequisites), then build with `cargo build --release -p curvebook-cli` or `cargo build --release -p curvebook`)
 - **Architecture, formats & protocols:** [docs/architecture.md](docs/architecture.md) · [docs/command-ids.md](docs/command-ids.md) · [docs/commands.md](docs/commands.md) · [docs/file-formats.md](docs/file-formats.md) · [docs/licences.md](docs/licences.md) · [docs/mcp.md](docs/mcp.md) · [docs/control-protocol.md](docs/control-protocol.md) · [docs/implementation/scripting-and-automation.md](docs/implementation/scripting-and-automation.md)
 - **Scientific & UI specifications:** [docs/implementation/data-tables-and-transforms.md](docs/implementation/data-tables-and-transforms.md) · [docs/implementation/statistics-implementation.md](docs/implementation/statistics-implementation.md) · [docs/implementation/curve-fitting-implementation.md](docs/implementation/curve-fitting-implementation.md) · [docs/implementation/graphing-and-layouts.md](docs/implementation/graphing-and-layouts.md) · [docs/gui-workflows.md](docs/gui-workflows.md) · [docs/evidence/user-interface.md](docs/evidence/user-interface.md) · [docs/evidence/overview.md](docs/evidence/overview.md)
 - **Current plan & claimable tasks (`R<m>.<n>`):** [docs/ROADMAP.md](docs/ROADMAP.md)

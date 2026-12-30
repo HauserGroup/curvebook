@@ -856,9 +856,9 @@ fn da02_02_nested_subcolumn_count_uses_biological_units() {
     let make_nested = |id: &str, title: &str, bio: usize, rows: usize| {
         let mut nt = NestedTable::new(2, bio, rows).unwrap();
         for g in &mut nt.groups {
-            for r in 0..rows {
-                for s in 0..bio {
-                    g.cells[r][s] = Cell::number((r * 100 + s) as f64);
+            for (r, row) in g.cells.iter_mut().enumerate() {
+                for (s, cell) in row.iter_mut().enumerate() {
+                    *cell = Cell::number((r * 100 + s) as f64);
                 }
             }
         }

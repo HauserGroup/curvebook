@@ -512,9 +512,8 @@ fn import_fidelity_guard_external_error_subcolumns_and_exclusions() {
         let mut raw_excl: Vec<Vec<BTreeSet<usize>>> = Vec::new();
         let mut ds_titles = Vec::new();
         let mut raw_sub_titles: Vec<Vec<String>> = Vec::new();
-        for c in 0..ds_count {
+        for (c, &reps) in ds_reps.iter().enumerate() {
             ds_titles.push(format!("Grp{c}"));
-            let reps = ds_reps[c];
             let mut cols_vals = vec![Vec::with_capacity(rows); reps];
             let mut cols_excl = Vec::with_capacity(reps);
             for _s in 0..reps {
@@ -532,17 +531,16 @@ fn import_fidelity_guard_external_error_subcolumns_and_exclusions() {
             raw_sub_titles.push((0..target_subs).map(|s| format!("C{c}S{s}")).collect());
         }
 
-        let mut csv = String::new();
-        for r in 0..rows {
-            let mut fields = Vec::new();
-            if format == "xy" {
-                fields.push(format!("{r}"));
-            }
-            for c in 0..ds_count {
-                for s in 0..ds_reps[c] {
-                    fields.push(raw_vals[c][s][r].1.clone());
+        let mut csv_rows: Vec<Vec<String>> = (0..rows).map(|r| if format == "xy" { vec![format!("{r}")] } else { Vec::new() }).collect();
+        for ds_vals in &raw_vals {
+            for sub_vals in ds_vals {
+                for (row_fields, (_, token)) in csv_rows.iter_mut().zip(sub_vals) {
+                    row_fields.push(token.clone());
                 }
             }
+        }
+        let mut csv = String::new();
+        for fields in csv_rows {
             csv.push_str(&fields.join(","));
             csv.push('\n');
         }
@@ -626,15 +624,16 @@ fn assert_error_subcolumns_datasets(
         assert_eq!(set.title, ds_titles[c], "{ctx_head}: ds[{c}] title");
         let swap_3 = data_format == "y_high_low" || (data_format == "y_plus_minus" && ds_reps[c] >= 3);
         let dup_2 = data_format == "y_plus_minus" && ds_reps[c] == 2;
-        for r in 0..rows {
-            for s in 0..target_subs {
+        assert_eq!(set.cells.len(), rows, "{ctx_head}: ds[{c}] row count");
+        for (r, row_cells) in set.cells.iter().enumerate() {
+            assert_eq!(row_cells.len(), target_subs, "{ctx_head}: ds[{c}][{r}] subcolumn count");
+            for (s, got) in row_cells.iter().enumerate() {
                 let src = match s {
                     1 if swap_3 => 2,
                     2 if swap_3 => 1,
                     2 if dup_2 => 1,
                     other => other,
                 };
-                let got = &set.cells[r][s];
                 assert_cell_value_eq(&got.value, &ExpectedCell::Number(raw_vals[c][src][r].0), 1e-12, &format!("{ctx_head} ds[{c}][{r}][{s}]"));
                 assert_eq!(got.excluded, raw_excl[c][src].contains(&r), "{ctx_head}: ds[{c}][{r}][{s}] exclusion (src={src})");
             }
@@ -686,14 +685,16 @@ fn check_mismatched_replicate_cases(rng: &mut Rng) {
             }
             vals.push(ds_v);
         }
-        let mut csv = String::new();
-        for r in 0..rows {
-            let mut fields = Vec::new();
-            for c in 0..2 {
-                for s in 0..reps_pair[c] {
-                    fields.push(vals[c][s][r].1.clone());
+        let mut csv_rows = vec![Vec::new(); rows];
+        for ds_vals in &vals {
+            for sub_vals in ds_vals {
+                for (row_fields, (_, token)) in csv_rows.iter_mut().zip(sub_vals) {
+                    row_fields.push(token.clone());
                 }
             }
+        }
+        let mut csv = String::new();
+        for fields in csv_rows {
             csv.push_str(&fields.join(","));
             csv.push('\n');
         }
@@ -706,15 +707,17 @@ fn check_mismatched_replicate_cases(rng: &mut Rng) {
         let sets = data_sets_of(&rep.document.data_sheets[0]);
         let swap_3 = data_format == "y_high_low";
         for c in 0..2 {
-            for r in 0..rows {
-                for s in 0..target_subs {
+            assert_eq!(sets[c].cells.len(), rows, "{ctx_head}: ds[{c}] row count");
+            for (r, row_cells) in sets[c].cells.iter().enumerate() {
+                assert_eq!(row_cells.len(), target_subs, "{ctx_head}: ds[{c}][{r}] subcolumn count");
+                for (s, cell) in row_cells.iter().enumerate() {
                     let src = match s {
                         1 if swap_3 => 2,
                         2 if swap_3 => 1,
                         other => other,
                     };
                     let expected = if src < reps_pair[c] { ExpectedCell::Number(vals[c][src][r].0) } else { ExpectedCell::Empty };
-                    assert_cell_value_eq(&sets[c].cells[r][s].value, &expected, 1e-12, &format!("{ctx_head} ds[{c}][{r}][{s}]"));
+                    assert_cell_value_eq(&cell.value, &expected, 1e-12, &format!("{ctx_head} ds[{c}][{r}][{s}]"));
                 }
             }
         }
@@ -902,14 +905,14 @@ fn check_archetype_x_drops(rng: &mut Rng) {
                     fields.push(String::new());
                 }
             }
-            for u in 0..units {
+            for val_col in vals.iter_mut().take(units) {
                 let (v, t) = if format == "contingency" {
                     let n = rng.range(500);
                     (n as f64, format!("{n}"))
                 } else {
                     rng.number_and_token()
                 };
-                vals[u].push(v);
+                val_col.push(v);
                 fields.push(t);
             }
             csv.push_str(&fields.join(","));
@@ -1179,15 +1182,15 @@ fn import_fidelity_guard_legacy_csv_separators_thousands_and_exclusions() {
         let ctx_head = format!("seed={DEFAULT_SEED:#x} legacy_case={case_idx} delim={delim:?} dec={dec:?} th={thousands:?} kind={kind}");
 
         let mut expected = vec![Vec::with_capacity(rows); cols];
-        let mut excl = vec![vec![false; rows]; cols];
+        let mut excl = vec![Vec::with_capacity(rows); cols];
         let mut csv = String::new();
         let headers: Vec<String> = (0..cols).map(|c| if kind == "xy" && c == 0 { String::from("X") } else { format!("Col{c}") }).collect();
         csv.push_str(&headers.join(&delim.to_string()));
         csv.push('\n');
 
-        for r in 0..rows {
+        for _ in 0..rows {
             let mut fields = Vec::new();
-            for c in 0..cols {
+            for (exp_col, excl_col) in expected.iter_mut().zip(&mut excl) {
                 // Force values >= 1000 often to exercise grouped thousands parsing (CB-2037).
                 let mag = if rng.bool(2, 3) { 1_000.0 + (rng.range(99_000) as f64) } else { rng.range(900) as f64 };
                 let frac = (rng.range(10_usize.pow(decimals as u32)) as f64) / 10_f64.powi(decimals as i32);
@@ -1199,8 +1202,8 @@ fn import_fidelity_guard_legacy_csv_separators_thousands_and_exclusions() {
                 };
                 let parsed: f64 = fmt_dot_num(raw_val, decimals).parse().unwrap();
                 let is_ex = rng.bool(1, 6);
-                excl[c][r] = is_ex;
-                expected[c].push(parsed);
+                excl_col.push(is_ex);
+                exp_col.push(parsed);
                 let tok = if is_ex { format!("{formatted}*") } else { formatted };
                 fields.push(csv_escape(&tok));
             }

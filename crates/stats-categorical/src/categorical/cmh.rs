@@ -142,7 +142,7 @@ fn solve_fitted_a(r1: f64, c1: f64, n: f64, psi: f64) -> Option<f64> {
     let sign_b = if b_coef >= 0.0 { 1.0 } else { -1.0 };
     let q = -0.5 * (b_coef + sign_b * disc);
     let eps = 1e-9 * n.max(1.0);
-    let candidates = [(q != 0.0).then(|| (c_coef / q) * n), (a_coef != 0.0).then(|| (q / a_coef) * n)];
+    let candidates = [(q != 0.0).then_some((c_coef / q) * n), (a_coef != 0.0).then_some((q / a_coef) * n)];
     for root in candidates.into_iter().flatten() {
         if root.is_finite() && root >= lo - eps && root <= hi + eps {
             return Some(root.clamp_or_lo(lo, hi));

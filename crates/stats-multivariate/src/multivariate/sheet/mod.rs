@@ -122,9 +122,9 @@ fn run_correlation_matrix_branch(
     );
     let p_vars = res.labels.len();
     let mut undefined_pairs = 0_usize;
-    for i in 0..p_vars {
-        for j in (i + 1)..p_vars {
-            if !res.r_matrix[i][j].is_finite() {
+    for (i, row) in res.r_matrix.iter().enumerate().take(p_vars) {
+        for &r in row.iter().take(p_vars).skip(i + 1) {
+            if !r.is_finite() {
                 undefined_pairs += 1;
             }
         }
