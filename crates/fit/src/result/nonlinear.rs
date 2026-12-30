@@ -388,7 +388,12 @@ pub fn execute_nonlinear_analysis_cancellable(
     } else {
         curvebook_doc::ResidualKind::PooledRaw
     };
-    result.residual_definition = Some(curvebook_doc::ResidualDefinition::new(nl_res_kind, format!("Nonlinear regression ({})", nl_spec.equation_id)));
+    let partial = fit.has_partial_independent_convergence();
+    let total_res_pts: usize = fit.datasets.iter().filter(|ds| !partial || ds.is_converged_or_ambiguous()).map(|d| d.y_hat.len()).sum();
+    result.residual_definition = Some(
+        curvebook_doc::ResidualDefinition::new(nl_res_kind, format!("Nonlinear regression ({})", nl_spec.equation_id))
+            .with_qq_reference_line_for_n(total_res_pts),
+    );
     if let Some(rout) = &fit.rout {
         let mut outlier_cells: Vec<SourceCellId> = Vec::new();
         for point in rout.audit.iter().filter(|point| point.is_outlier) {

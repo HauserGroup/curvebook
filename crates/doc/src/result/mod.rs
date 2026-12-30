@@ -20,7 +20,10 @@ pub use membership::{
     CountingUnit, MembershipDiff, MembershipIdentityState, MembershipMismatch, MembershipResultState, ResolvedMembership, table_is_summary_only,
 };
 pub use provenance::ProducerRevision;
-pub use residuals::{QqReferenceLineMode, ResidualDefinition, ResidualDiagnosticRow, ResidualKind, ResidualNormalityCalibration, ResidualScale};
+pub use residuals::{
+    DiagnosticCoordinateRow, DiagnosticCoordinateSet, QqReferenceLineMode, ResidualDefinition, ResidualDiagnosticRow, ResidualKind,
+    ResidualNormalityCalibration, ResidualScale,
+};
 pub use scope::{analysis_uses_xy_x, analyzed_column_indices, count_excluded_cells_scoped, resolve_result_excluded_cell_count};
 
 use curvebook_palette::Rgba8;

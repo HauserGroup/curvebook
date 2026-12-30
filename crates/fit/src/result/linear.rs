@@ -388,6 +388,8 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
     }
 
     append_auc_scalars_and_tab(&mut result, &datasets, None);
+    let total_resid_rows = append_linear_residuals_tab(&mut result, &fits);
+    result.residual_definition = Some(linear_residual_definition(false).with_qq_reference_line_for_n(total_resid_rows));
     accounting.analyzed = fits.iter().map(|(_, _, f, _, _)| f.n).sum();
     append_observation_accounting_checklist(&mut result, "Linear regression", &accounting, &ignored_non_numeric);
     result.observation_accounting = Some(accounting);
@@ -885,4 +887,131 @@ fn build_linear_overlay_points(
             Ok(CurveSamplePoint { x, y, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None })
         })
         .collect()
+}
+
+/// Emit canonical `linear_residuals` tab (`SC-A5.2`–`SC-A5.5`) with Blom (1958) expected normal
+/// quantiles assigned via deterministic stable sort `(residual, row_order)`.
+fn append_linear_residuals_tab(result: &mut ResultSheet, fits: &[(usize, String, SimpleLinearResult, Vec<Option<String>>)]) -> usize {
+    let total_rows: usize = fits.iter().map(|(_, _, f, _)| f.residuals.len()).sum();
+    if total_rows == 0 {
+        return 0;
+    }
+    let mut finite_order: Vec<(usize, f64)> = Vec::with_capacity(total_rows);
+    let mut scan_idx = 0_usize;
+    for (_, _, f, _) in fits {
+        for r in &f.residuals {
+            if r.residual.is_finite() {
+                finite_order.push((scan_idx, r.residual));
+            }
+            scan_idx += 1;
+        }
+    }
+    finite_order.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    let mut qq_quantiles = vec![f64::NAN; total_rows];
+    let n_finite = finite_order.len();
+    if n_finite > 0 {
+        let denom = (n_finite as f64) + 0.25;
+        for (rank, &(orig_idx, _)) in finite_order.iter().enumerate() {
+            let p = ((rank as f64) + 0.625) / denom;
+            if let Some(slot) = qq_quantiles.get_mut(orig_idx) {
+                *slot = curvebook_math::dist::norm_ppf(p).unwrap_or(f64::NAN);
+            }
+        }
+    }
+
+    let multi_ds = fits.len() > 1;
+    let mut headers = vec!["Observed", "Predicted", "Residual", "AbsResidual", "RowOrder", "ExpectedNormalQuantile"];
+    if multi_ds {
+        headers.push("Data Set");
+    }
+    let mut tab = TabBuilder::new("linear_residuals", "Residuals", ResultTabKind::Residuals).headers(headers);
+    let mut flat_idx = 0_usize;
+    for (_, lbl, f, _) in fits {
+        for (i, r) in f.residuals.iter().enumerate() {
+            let row_order = i + 1;
+            let row_lbl = if multi_ds { format!("{lbl} #{row_order}") } else { format!("Obs {row_order}") };
+            let abs_res = if r.residual.is_finite() { r.residual.abs() } else { f64::NAN };
+            let qq = qq_quantiles.get(flat_idx).copied().unwrap_or(f64::NAN);
+            let mut cells = vec![num_cell(r.y), num_cell(r.predicted), num_cell(r.residual), num_cell(abs_res), count_cell(row_order), num_cell(qq)];
+            if multi_ds {
+                cells.push(text_cell(lbl.clone()));
+            }
+            tab.push_row(row_lbl, cells);
+            flat_idx += 1;
+        }
+    }
+    let line_note = match curvebook_doc::ResidualKind::PooledRaw.default_qq_reference_line(n_finite) {
+        Some(mode) => format!("Default Residual Normal Q-Q reference line: {}.", mode.label()),
+        None => String::from("Default Residual Normal Q-Q reference line omitted (fewer than 3 residuals)."),
+    };
+    tab.push_footnote(format!(
+        "Residual definition: {}. Expected normal quantiles use Blom (1958) plotting positions p_i = (i - 0.375) / (n + 0.25) with deterministic stable sorting for ties. {line_note}",
+        curvebook_doc::ResidualKind::PooledRaw.label(),
+    ));
+    result.tabs.push(tab.build());
+    total_rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::execute_linear_analysis;
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, DataSheet, LinearRegressionSpec, QqReferenceLineMode, SheetId, SubcolumnMode, TableArchetype, XyTable,
+    };
+
+    fn make_xy(name: &str, series: &[(&str, &[(f64, f64)])]) -> Result<DataSheet, Box<dyn std::error::Error>> {
+        let rows = series.iter().map(|(_, pts)| pts.len()).max().unwrap_or(0);
+        let mut xy = XyTable::new(SubcolumnMode::Single, series.len(), rows)?;
+        for (c, (title, pts)) in series.iter().enumerate() {
+            xy.data_sets[c].title = (*title).to_owned();
+            for (r, &(x, y)) in pts.iter().enumerate() {
+                xy.set_x_cell(r, Cell::number(x))?;
+                xy.data_sets[c].cells[r][0] = Cell::number(y);
+            }
+        }
+        Ok(DataSheet::new(SheetId::new(name), name, TableArchetype::Xy(xy))?)
+    }
+
+    #[test]
+    fn linear_regression_exposes_bound_diagnostic_coordinates_and_edges() -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Noisy linear fit with negative & positive residuals bound to result identity.
+        let ds = make_xy("lin-noisy", &[("A", &[(1.0, 2.2), (2.0, 3.7), (3.0, 6.4), (4.0, 7.6), (5.0, 10.1)])])?;
+        let spec = AnalysisSpec::new(SheetId::new("r-lin"), ds.id.clone(), AnalysisKind::LinearRegression(LinearRegressionSpec::default()))?;
+        let rs = execute_linear_analysis(&spec, &LinearRegressionSpec::default(), &ds)?;
+        let coords = rs.diagnostic_coordinates().ok_or("missing diagnostic_coordinates")?;
+        assert_eq!(coords.result_sheet_id, rs.id);
+        assert_eq!(coords.source_sheet_id.as_ref(), Some(&ds.id));
+        assert_eq!(coords.tab_id, "linear_residuals");
+        assert_eq!(coords.qq_reference_line, Some(QqReferenceLineMode::QuartileLine));
+        assert!(coords.actual_vs_predicted_identity_line);
+        assert!(!coords.constant_predicted);
+        assert!(!coords.zero_residual_variance);
+        assert_eq!(coords.omitted_row_count, 0);
+        assert_eq!(coords.actual_vs_predicted_points().len(), 5);
+        assert_eq!(coords.homoscedasticity_points().len(), 5);
+        assert_eq!(coords.normal_qq_points().len(), 5);
+        assert!(coords.rows.iter().any(|r| r.residual.is_some_and(|v| v < 0.0)));
+        assert!(coords.rows.iter().all(|r| r.abs_residual == r.residual.map(f64::abs)));
+
+        // 2. Constant response -> constant_predicted == true & zero_residual_variance == true.
+        let ds_const = make_xy("lin-const", &[("C", &[(1.0, 5.0), (2.0, 5.0), (3.0, 5.0), (4.0, 5.0)])])?;
+        let spec_const =
+            AnalysisSpec::new(SheetId::new("r-const"), ds_const.id.clone(), AnalysisKind::LinearRegression(LinearRegressionSpec::default()))?;
+        let rs_const = execute_linear_analysis(&spec_const, &LinearRegressionSpec::default(), &ds_const)?;
+        let cc = rs_const.diagnostic_coordinates().ok_or("missing const coords")?;
+        assert!(cc.constant_predicted);
+        assert!(cc.zero_residual_variance);
+        assert!(cc.homoscedasticity_points().iter().all(|&(_, m)| m == 0.0));
+
+        // 3. Multi-dataset fit populates Data Set labels without losing row alignment.
+        let ds_multi = make_xy("lin-multi", &[("D1", &[(1.0, 2.0), (2.0, 4.1), (3.0, 5.9)]), ("D2", &[(1.0, 10.0), (2.0, 12.2), (3.0, 13.8)])])?;
+        let spec_m =
+            AnalysisSpec::new(SheetId::new("r-multi"), ds_multi.id.clone(), AnalysisKind::LinearRegression(LinearRegressionSpec::default()))?;
+        let rs_m = execute_linear_analysis(&spec_m, &LinearRegressionSpec::default(), &ds_multi)?;
+        let cm = rs_m.diagnostic_coordinates().ok_or("missing multi coords")?;
+        assert_eq!(cm.rows.len(), 6);
+        assert_eq!(cm.rows.iter().filter(|r| r.data_set_label.as_deref() == Some("D1")).count(), 3);
+        assert_eq!(cm.rows.iter().filter(|r| r.data_set_label.as_deref() == Some("D2")).count(), 3);
+        Ok(())
+    }
 }

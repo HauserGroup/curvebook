@@ -256,3 +256,82 @@ fn cell_detail_binary_search_lookup_and_miss_without_linear_scan() {
     assert!(sheet.cell_detail("tab-1", 1, 1).is_none());
     assert!(sheet.cell_detail("tab-missing", 0, 1).is_none());
 }
+
+#[test]
+fn diagnostic_coordinates_bind_by_result_identity_and_track_edges() {
+    let num = |v: f64| ResultCell::Number { value: v, prefix: None, units: None };
+
+    // 1. Canonical tab with negative, zero, and omitted rows (never substituted from raw data).
+    let mut sheet = base_computed_sheet();
+    sheet.residual_definition = Some(ResidualDefinition::new(ResidualKind::PooledRaw, "Test").with_qq_reference_line_for_n(3));
+    sheet.tabs.push(ResultTab {
+        id: String::from("test-residuals"),
+        title: String::from("Residuals"),
+        kind: ResultTabKind::Residuals,
+        column_headers: ["Observed", "Predicted", "Residual", "AbsResidual", "RowOrder", "ExpectedNormalQuantile"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        row_labels: vec![String::from("r1"), String::from("r2"), String::from("r3"), String::from("r4")],
+        rows: vec![
+            vec![num(8.0), num(10.0), num(-2.0), num(2.0), ResultCell::Integer(1), num(-1.0)],
+            vec![num(10.0), num(10.0), num(0.0), num(0.0), ResultCell::Integer(2), num(0.0)],
+            vec![num(12.0), num(10.0), num(2.0), num(2.0), ResultCell::Integer(3), num(1.0)],
+            vec![ResultCell::Empty, num(10.0), ResultCell::Empty, ResultCell::Empty, ResultCell::Integer(4), ResultCell::Empty],
+        ],
+        footnotes: Vec::new(),
+    });
+    let cs = sheet.diagnostic_coordinates().unwrap();
+    assert_eq!(cs.result_sheet_id, sheet.id);
+    assert_eq!(cs.source_sheet_id, sheet.analysis.source_sheet_id);
+    assert_eq!(cs.tab_id, "test-residuals");
+    assert!(cs.constant_predicted);
+    assert!(!cs.zero_residual_variance);
+    assert!(cs.actual_vs_predicted_identity_line);
+    assert_eq!(cs.omitted_row_count, 1);
+    assert_eq!(cs.actual_vs_predicted_points(), vec![(10.0, 8.0), (10.0, 10.0), (10.0, 12.0)]);
+    assert_eq!(cs.homoscedasticity_points(), vec![(10.0, 2.0), (10.0, 0.0), (10.0, 2.0)]);
+    assert_eq!(cs.signed_residual_points(), vec![(10.0, -2.0), (10.0, 0.0), (10.0, 2.0)]);
+    assert_eq!(cs.qq_reference_line, Some(QqReferenceLineMode::QuartileLine));
+
+    // 2. Failed result returns None so stale cached tabs never propagate.
+    sheet.status = ResultStatus::Failed { code: ErrorCode::SolverFailed, message: String::from("failed") };
+    assert!(sheet.diagnostic_coordinates().is_none());
+
+    // 3. Nonlinear residuals reconstruct actual = predicted + unweighted residual strictly for finite rows.
+    let mut nl = base_computed_sheet();
+    nl.residual_definition = Some(ResidualDefinition::new(ResidualKind::Weighted, "NL").with_qq_reference_line_for_n(2));
+    nl.tabs.push(ResultTab {
+        id: String::from("nonlinear_residuals"),
+        title: String::from("Residuals"),
+        kind: ResultTabKind::Residuals,
+        column_headers: ["Predicted Y", "Residual", "Weighted Residual", "Studentized Residual", "Q-Q Normal Quantile", "Data Set"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        row_labels: vec![String::from("Pt 1"), String::from("Pt 2")],
+        rows: vec![
+            vec![num(4.0), num(-0.5), num(-1.0), num(-1.0), num(-0.5), ResultCell::Text(String::from("A"))],
+            vec![num(6.0), ResultCell::Empty, ResultCell::Empty, ResultCell::Empty, ResultCell::Empty, ResultCell::Text(String::from("A"))],
+        ],
+        footnotes: Vec::new(),
+    });
+    let nl_cs = nl.diagnostic_coordinates().unwrap();
+    assert_eq!(nl_cs.qq_reference_line, None);
+    assert_eq!(nl_cs.omitted_row_count, 1);
+    assert_eq!(nl_cs.actual_vs_predicted_points(), vec![(4.0, 3.5)]);
+    assert_eq!(nl_cs.rows[0].data_set_label.as_deref(), Some("A"));
+
+    // 4. Non-coordinate tab (calibration) and zero-residual series handled safely.
+    let mut cal = base_computed_sheet();
+    cal.tabs.push(ResultTab {
+        id: String::from("glm-logistic-calibration"),
+        title: String::from("Cal"),
+        kind: ResultTabKind::Residuals,
+        column_headers: vec![String::from("Observed"), String::from("Predicted")],
+        row_labels: vec![String::from("b1")],
+        rows: vec![vec![num(0.5), num(0.5)]],
+        footnotes: Vec::new(),
+    });
+    assert!(cal.diagnostic_coordinates().is_none());
+}
