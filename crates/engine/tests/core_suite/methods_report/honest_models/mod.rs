@@ -954,6 +954,7 @@ fn honest_models_round2_power_categorical_freq_survival_cmh() {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         }),
     )
     .expect("km");
@@ -999,6 +1000,7 @@ fn honest_models_round2_power_categorical_freq_survival_cmh() {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         }),
     )
     .expect("km paired dirty");

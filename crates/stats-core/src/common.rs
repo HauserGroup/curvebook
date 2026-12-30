@@ -34,7 +34,7 @@ pub use crate::assumptions::{
 use crate::error::StatsError;
 pub use crate::series_extract::{
     DescriptiveSeriesExtraction, IndexedIntervalSummarySeries, IndexedPooledSeries, IndexedRawSeries, IndexedSpreadOnlySeries,
-    extract_indexed_series_for_descriptive, extract_indexed_series_for_descriptive_with_options,
+    extract_indexed_series_for_descriptive, extract_indexed_series_for_descriptive_with_options, resolve_stable_group_ref,
 };
 
 /// Validate that `values` is non-empty and every entry is finite.

@@ -170,7 +170,12 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
     let effective_paired = mr.is_paired();
     let is_lognormal_mode = mr.lognormal_mode != LognormalRowTestMode::None;
     let inputs = extract_multiple_row_inputs(sheet, spec, effective_paired)?;
-    let (lbl_a, lbl_b, row_labels, group_a_rows, group_b_rows) = (inputs.label_a, inputs.label_b, inputs.row_labels, inputs.rows_a, inputs.rows_b);
+    let (mut lbl_a, mut lbl_b, row_labels, mut group_a_rows, mut group_b_rows) =
+        (inputs.label_a, inputs.label_b, inputs.row_labels, inputs.rows_a, inputs.rows_b);
+    if mr.effective_difference_direction().is_reversed() {
+        std::mem::swap(&mut lbl_a, &mut lbl_b);
+        std::mem::swap(&mut group_a_rows, &mut group_b_rows);
+    }
     let mut raw_p = Vec::new();
     let mut staged = Vec::new();
     let mut skipped_domain_rows: Vec<String> = Vec::new();

@@ -424,6 +424,7 @@ fn cox_non_nested_omits_lrt_single_event_schoenfeld_is_nan_and_km_hr_names_group
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         }),
     )
     .unwrap();

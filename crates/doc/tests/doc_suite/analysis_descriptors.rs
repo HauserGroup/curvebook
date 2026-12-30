@@ -240,6 +240,7 @@ fn assert_method_specific_table_rules(desc: &curvebook_doc::analysis::AnalysisKi
                 mv_group_columns: Vec::new(),
                 compute_rmst: false,
                 rmst_horizon: None,
+                reference_group: None,
             });
             let cox = AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
                 time_column: 0,
@@ -434,6 +435,7 @@ fn sub_enum_variant_keys_are_all_registered_including_pcr_outcome_column() {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         }),
         AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
             time_column: 0,

@@ -404,6 +404,7 @@ fn paired_t_scalars_tost_adaptive_formatting_and_dispatcher_delegation() {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         }),
     )
     .expect("surv spec");

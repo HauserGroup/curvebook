@@ -18,8 +18,8 @@ use crate::cox_ext::{compute_cox_vifs, cox_profile_likelihood_ci, parse_survival
 use curvebook_stats_core::common::{
     SurvivalFollowupSummary, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote,
     append_small_sample_note, append_uncheckable_assumptions, checklist_item, ci_cell, count_cell, init_result_sheet, is_ignored_non_numeric_cell,
-    num_cell, opt_num_cell, push_scalar, record_omitted_row_reason, sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices,
-    validate_selected_data_sets, values_equal_within_rounding,
+    num_cell, opt_num_cell, push_scalar, record_omitted_row_reason, resolve_stable_group_ref, sanitize_result_sheet_floats, text_cell,
+    try_resolve_selected_indices, validate_selected_data_sets, values_equal_within_rounding,
 };
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::multiplicity::MultiplicityProcedure;
@@ -295,6 +295,25 @@ pub fn kaplan_meier_level_numbering(sheet: &DataSheet, spec: &AnalysisSpec, surv
     extract_mv_km_cohorts(mv, &mv_km_spec(&spec.selected_data_sets, surv_spec).ok()?).ok()?.numbering
 }
 
+fn resolve_km_reference_and_multiplicity<'a>(
+    reference_group: Option<&curvebook_doc::StableGroupRef>,
+    multiplicity: &'a curvebook_doc::MultiplicitySpec,
+    indices: &[usize],
+    labels: &[&str],
+) -> Result<(Option<usize>, std::borrow::Cow<'a, curvebook_doc::MultiplicitySpec>), StatsError> {
+    let pairs: Vec<(usize, &str)> = indices.iter().copied().zip(labels.iter().copied()).collect();
+    let ref_pos = resolve_stable_group_ref(reference_group, &pairs)?;
+    let eff_mult = if let Some(rp) = ref_pos
+        && multiplicity.selected_pairs.is_none()
+        && (multiplicity.effective_control_column().is_some() || matches!(multiplicity.method, curvebook_doc::MultiplicityMethod::Dunnett { .. }))
+    {
+        std::borrow::Cow::Owned(multiplicity.clone().with_control_column(indices[rp]))
+    } else {
+        std::borrow::Cow::Borrowed(multiplicity)
+    };
+    Ok((ref_pos, eff_mult))
+}
+
 /// Execute a [`SurvivalAnalysisSpec`] against a `Survival` or `MultipleVariables` [`DataSheet`].
 ///
 /// # Edge cases (Kaplan–Meier)
@@ -322,6 +341,7 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             ratio_median_ci,
             compute_rmst,
             rmst_horizon,
+            reference_group,
             ..
         } => {
             type TaggedKmCohort = (usize, String, Vec<SurvivalObservation>, Option<(usize, String)>);
@@ -393,6 +413,9 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             }
 
             let indices: Vec<usize> = cohorts.iter().map(|(idx, _, _, _)| *idx).collect();
+            let labels: Vec<&str> = cohorts.iter().map(|(_, lbl, _, _)| lbl.as_str()).collect();
+            let (ref_pos, multiplicity_cow) = resolve_km_reference_and_multiplicity(reference_group.as_ref(), multiplicity, &indices, &labels)?;
+            let multiplicity = multiplicity_cow.as_ref();
             validate_km_multiplicity_targets(&indices, multiplicity)?;
             let mut cohort_obs = Vec::with_capacity(cohorts.len());
             let mut km_results = Vec::with_capacity(cohorts.len());
@@ -498,7 +521,14 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             // Curve comparisons across independent cohorts. When cohorts arise from multiple status
             // columns on the same subjects, keep valid within-status between-group comparisons and
             // omit cross-endpoint comparisons.
-            let endpoint_groups = partition_km_comparison_endpoints(&endpoint_tags, multi_status, cohort_obs.len());
+            let mut endpoint_groups = partition_km_comparison_endpoints(&endpoint_tags, multi_status, cohort_obs.len());
+            if let Some(rp) = ref_pos {
+                for (_, positions) in &mut endpoint_groups {
+                    if positions.len() == 2 && positions[0] == rp {
+                        positions.swap(0, 1);
+                    }
+                }
+            }
             let km_data = KmEndpointData {
                 endpoint_groups: &endpoint_groups,
                 indices: &indices,

@@ -2543,6 +2543,7 @@ fn insert_column_remaps_glm_cox_km_and_factorial_formulas_and_expansion_clears_s
             mv_group_columns: vec![3, 4],
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         }),
     );
     add_result(

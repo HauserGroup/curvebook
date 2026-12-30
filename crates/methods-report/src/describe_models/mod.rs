@@ -722,6 +722,7 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
             mv_group_columns,
             compute_rmst,
             rmst_horizon,
+            reference_group: _,
         } => {
             let ci_mode = if *asymmetrical_greenwood_ci {
                 "asymmetrical log-log transformed Greenwood confidence intervals"

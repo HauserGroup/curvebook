@@ -348,6 +348,7 @@ fn kaplan_meier_mv_explicit_single_and_autodetect() {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         })
     };
 

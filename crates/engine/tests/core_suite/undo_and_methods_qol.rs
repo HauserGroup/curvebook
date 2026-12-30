@@ -553,6 +553,7 @@ fn uncheckable_assumptions_and_small_sample_note_surface_in_methods_report() {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         }),
     )
     .unwrap();
@@ -681,6 +682,7 @@ fn equivalence_reason_flows_into_result_and_methods_report_and_new_rmst_requires
                     mv_group_columns: Vec::new(),
                     compute_rmst: true,
                     rmst_horizon: None,
+                    reference_group: None,
                 }),
             }),
         )
@@ -712,6 +714,7 @@ fn equivalence_reason_flows_into_result_and_methods_report_and_new_rmst_requires
                 mv_group_columns: Vec::new(),
                 compute_rmst: true,
                 rmst_horizon: Some(10.0),
+                reference_group: None,
             }),
         }),
     );

@@ -6,6 +6,7 @@ use crate::TableKind;
 #[cfg(doc)]
 use super::AnalysisSpec;
 use super::biostats::{DEFAULT_TRIM_PROPORTION, default_trim_proportion, is_default_trim_proportion};
+use super::direction::{DifferenceDirection, StableGroupRef};
 use super::{ModelFormulaSpec, MultiplicityMethod, MultiplicitySpec, WeightingScheme, is_default};
 
 /// Omnibus one-way comparison method across `k >= 2` groups (`crates/stats::anova`).
@@ -151,6 +152,12 @@ pub struct OneWayAnovaSpec {
     /// When `None`, falls back to the legacy `geisser_greenhouse` flag on `method`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sphericity_correction: Option<RmSphericityCorrection>,
+    /// Optional explicit baseline/reference group for vs-control comparisons (`R39.7`).
+    ///
+    /// When `None`, preserves historic `multiplicity.control_column` behavior. Missing targets
+    /// fail with a typed error rather than clamping to `0`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_group: Option<StableGroupRef>,
 }
 
 impl OneWayAnovaSpec {
@@ -166,6 +173,7 @@ impl OneWayAnovaSpec {
             multiplicity: MultiplicitySpec { method: method.default_all_pairs_multiplicity(), ..MultiplicitySpec::default() },
             trim_proportion: DEFAULT_TRIM_PROPORTION,
             sphericity_correction: None,
+            reference_group: None,
         }
     }
 
@@ -603,6 +611,22 @@ pub struct NestedAnalysisSpec {
     pub df_method: MixedModelDfMethod,
     /// Post-hoc group-level multiple-comparisons configuration when `k >= 3` groups are analyzed.
     pub multiplicity: MultiplicitySpec,
+    /// Explicit subtraction direction (`A - B` vs `B - A`) for two-group nested *t*-tests (`R39.7`).
+    ///
+    /// When `None`, preserves historic `A - B` ordering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub difference_direction: Option<DifferenceDirection>,
+}
+
+impl NestedAnalysisSpec {
+    /// Resolve the effective subtraction direction (`FirstMinusSecond` when omitted).
+    #[must_use]
+    pub const fn effective_difference_direction(&self) -> DifferenceDirection {
+        match self.difference_direction {
+            Some(dir) => dir,
+            None => DifferenceDirection::FirstMinusSecond,
+        }
+    }
 }
 
 /// General one-way / *k*-group Analysis of Covariance (ANCOVA) specification (`crates/stats::ancova`).
@@ -854,6 +878,12 @@ pub enum SurvivalAnalysisSpec {
         /// Optional restriction time horizon `tau > 0` for RMST; when `None`, defaults to the smallest of the analyzed cohorts' largest follow-up times.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rmst_horizon: Option<f64>,
+        /// Optional explicit reference cohort for hazard-ratio direction and vs-control comparisons (`R39.7`).
+        ///
+        /// When `None`, preserves historic cohort ordering (`HR = hazard(A) / hazard(B)` where `B` is
+        /// the second cohort). Missing targets fail with a typed error rather than clamping to `0`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reference_group: Option<StableGroupRef>,
     },
     /// Semi-parametric multivariable Cox proportional hazards model `h(t | X) = h_0(t) exp(X beta)` on a [`TableKind::MultipleVariables`] sheet (Cox 1972).
     CoxProportionalHazards {

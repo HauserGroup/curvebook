@@ -904,6 +904,7 @@ fn edit_analysis_params_mode_toggle_off_clears_stale_fields_and_passes_engine_up
             mv_group_columns: Vec::new(),
             compute_rmst: true,
             rmst_horizon: Some(4.0),
+            reference_group: None,
         }),
         &["edit.km.rmst"],
         &|saved| {

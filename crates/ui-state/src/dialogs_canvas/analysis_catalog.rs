@@ -605,6 +605,7 @@ pub fn default_analysis_kind_for_id(id: &str) -> Option<AnalysisKind> {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         })),
         "stats.survival_cox" => Some(AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
             time_column: 0,

@@ -862,6 +862,7 @@ fn wf06_human_prune_descriptive_survival_imputation_reactive() -> TestRes {
         mv_group_columns: Vec::new(),
         compute_rmst: false,
         rmst_horizon: None,
+        reference_group: None,
     }))
     .map_err(|e| e.to_string())?;
 
@@ -1856,6 +1857,5 @@ fn human_subcolumn_mode_editing_and_live_recalculation() -> TestRes {
 
     // Live edit a cell in the reshaped 2-replicate table and verify downstream scalar delta.
     run.live_edit(LiveEditTarget::sheet_grid_cell(xy_id, 0, 0, 1, "42"), LiveEditExpectation::scalar_changed(desc_id, "Mean", Some(0), 1.0))?;
-
     run.finish()
 }

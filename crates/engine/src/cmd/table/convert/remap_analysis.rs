@@ -582,6 +582,7 @@ fn remap_survival_kind_columns(spec: &mut SurvivalAnalysisSpec, plan: &Conversio
             mv_group_column,
             mv_status_columns,
             mv_group_columns,
+            reference_group,
             ..
         } => {
             let uses_cohort_columns = mv_group_column.is_none()
@@ -596,6 +597,9 @@ fn remap_survival_kind_columns(spec: &mut SurvivalAnalysisSpec, plan: &Conversio
             *mv_group_columns = plan.map_col_list_or_oob(mv_group_columns, "KaplanMeier mv_group_columns", err);
             if uses_cohort_columns {
                 remap_multiplicity_columns(multiplicity, "KaplanMeier multiplicity columns", plan, err);
+                if let Some(curvebook_doc::StableGroupRef::Column { index }) = reference_group {
+                    plan.map_one_or_oob(index, "KaplanMeier reference_group", err);
+                }
             }
         }
         SurvivalAnalysisSpec::CoxProportionalHazards {
@@ -715,7 +719,12 @@ fn remap_analysis_kind_columns(
 ) {
     match kind {
         AnalysisKind::Transform(spec) => remap_transform_kind_columns(spec, plan, err),
-        AnalysisKind::OneWayAnova(spec) => remap_multiplicity_columns(&mut spec.multiplicity, "OneWayAnova multiplicity columns", plan, err),
+        AnalysisKind::OneWayAnova(spec) => {
+            remap_multiplicity_columns(&mut spec.multiplicity, "OneWayAnova multiplicity columns", plan, err);
+            if let Some(curvebook_doc::StableGroupRef::Column { index }) = &mut spec.reference_group {
+                plan.map_one_or_oob(index, "OneWayAnova reference_group", err);
+            }
+        }
         AnalysisKind::Ancova(spec) => {
             if plan.target_table_kind == TableKind::MultipleVariables {
                 plan.map_one_or_oob(&mut spec.response_column, "Ancova response_column", err);

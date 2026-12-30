@@ -23,7 +23,7 @@ use curvebook_stats_core::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, append_small_sample_note, append_uncheckable_assumptions,
     append_zero_variance_groups_warning, checklist_item, count_cell, detect_zero_variance_slices, detect_zero_variance_summaries,
     enforce_summary_mode_matrix, init_result_sheet, num_cell, p_cell_at_alpha, push_scalar, rank_with_ties, record_omitted_row_reason,
-    sanitize_result_sheet_floats, unpaired_observation_accounting,
+    resolve_stable_group_ref, sanitize_result_sheet_floats, unpaired_observation_accounting,
 };
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::exact_min_p::{build_unreachable_alpha_note, exact_min_p_kruskal_wallis};
@@ -46,6 +46,25 @@ use tabs::{
     build_variance_homogeneity_tab, extract_one_way_inputs,
 };
 
+fn apply_one_way_reference_group<'a>(
+    anova_spec: &'a OneWayAnovaSpec,
+    group_pairs: &[(usize, &str)],
+) -> Result<std::borrow::Cow<'a, OneWayAnovaSpec>, StatsError> {
+    let Some(ref_target) = anova_spec.reference_group.as_ref() else {
+        return Ok(std::borrow::Cow::Borrowed(anova_spec));
+    };
+    let Some(ref_pos) = resolve_stable_group_ref(Some(ref_target), group_pairs)? else {
+        return Ok(std::borrow::Cow::Borrowed(anova_spec));
+    };
+    let ref_col = group_pairs[ref_pos].0;
+    let mut next = anova_spec.clone();
+    if next.multiplicity.effective_control_column().is_some() || matches!(next.multiplicity.method, curvebook_doc::MultiplicityMethod::Dunnett { .. })
+    {
+        next.multiplicity = next.multiplicity.with_control_column(ref_col);
+    }
+    Ok(std::borrow::Cow::Owned(next))
+}
+
 /// Execute a [`OneWayAnovaSpec`] against a `Column` or `MultipleVariables` [`DataSheet`].
 pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &OneWayAnovaSpec) -> Result<ResultSheet, StatsError> {
     enforce_summary_mode_matrix(sheet, &AnalysisKind::OneWayAnova(anova_spec.clone()))?;
@@ -54,13 +73,31 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
     let p_fmt = spec.p_value_format;
 
     if matches!(anova_spec.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } | OneWayMethod::Friedman) {
-        return run_rm_one_way_anova_sheet(sheet, &mut out, anova_spec, confidence, p_fmt);
+        let rm_spec = match (&sheet.archetype, anova_spec.reference_group.is_some()) {
+            (curvebook_doc::TableArchetype::Column(col_tab), true) => {
+                let idxs = curvebook_stats_core::common::try_resolve_selected_indices(&spec.selected_data_sets, col_tab.data_sets.len())?;
+                let pairs: Vec<(usize, &str)> = idxs.into_iter().map(|i| (i, col_tab.data_sets[i].title.as_str())).collect();
+                apply_one_way_reference_group(anova_spec, &pairs)?
+            }
+            (curvebook_doc::TableArchetype::Grouped(grouped), true) => {
+                let idxs = curvebook_stats_core::common::try_resolve_selected_indices(&spec.selected_data_sets, grouped.data_sets.len())?;
+                let pairs: Vec<(usize, &str)> = idxs.into_iter().map(|i| (i, grouped.data_sets[i].title.as_str())).collect();
+                apply_one_way_reference_group(anova_spec, &pairs)?
+            }
+            _ => std::borrow::Cow::Borrowed(anova_spec),
+        };
+        return run_rm_one_way_anova_sheet(sheet, &mut out, &rm_spec, confidence, p_fmt);
     }
 
     // Handle pre-summarized ColumnTable (`MeanSdN`, `MeanSemN`, `MeanCvN`) vs raw replicates.
     let (group_inputs, raw_res_opt, raw_scale_opt, raw_slices_owned, ignored_non_numeric, excluded_cells) =
         extract_one_way_inputs(sheet, &spec.selected_data_sets, anova_spec.method, confidence)?;
     let is_summary = raw_slices_owned.is_empty();
+
+    // Validate and apply explicit `reference_group` without clamping missing targets to 0 (`R39.7`).
+    let group_pairs: Vec<(usize, &str)> = group_inputs.iter().map(|g| (g.index, g.label.as_str())).collect();
+    let anova_spec_cow = apply_one_way_reference_group(anova_spec, &group_pairs)?;
+    let anova_spec = anova_spec_cow.as_ref();
 
     match anova_spec.method {
         OneWayMethod::OrdinaryAnova => {

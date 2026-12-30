@@ -102,6 +102,7 @@ fn audit_32_unified_selected_data_sets_validation_matrix() {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         })],
         &[9],
         &[0, 0],
@@ -585,6 +586,7 @@ fn audit_82_alpha_aware_pvalue_stars_across_all_families() {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         }),
         99.0,
     )
@@ -750,6 +752,7 @@ fn audit_ignored_text_listwise_finite_and_diagnostics_only_contracts() {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         }),
     )
     .unwrap();
@@ -917,6 +920,7 @@ fn opt_in_significance_gating_and_non_dichotomous_checklist_prose() {
         multiplicity: MultiplicitySpec { method: MultiplicityMethod::Bonferroni, ..MultiplicitySpec::default() },
         compute_rmst: false,
         rmst_horizon: None,
+        reference_group: None,
         mv_time_column: None,
         mv_status_column: None,
         mv_status_columns: Vec::new(),

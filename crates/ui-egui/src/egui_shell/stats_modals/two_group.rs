@@ -407,6 +407,9 @@ pub(super) fn render_two_group_design(
             CoreOption::EffectSizes => edit_two_group(spec, intents, |tg| tg.compute_effect_sizes = !t.compute_effect_sizes),
             CoreOption::DialogClick(wid) => intents.push(UiIntent::DialogWidgetClick { widget_id: String::from(wid) }),
         });
+        if !t.method.is_one_sample() {
+            super::helpers::render_difference_direction_selector(&mut form, spec, t.effective_difference_direction(), intents);
+        }
     }
 
     let has_adv_error = [

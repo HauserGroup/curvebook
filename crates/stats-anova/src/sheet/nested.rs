@@ -75,6 +75,9 @@ pub fn run_nested_analysis(sheet: &DataSheet, spec: &AnalysisSpec, nested_spec: 
                 .is_some_and(|g| (0..g.biological_unit_count()).any(|b_idx| !nested.active_technical_replicates(g_idx, b_idx).is_empty()))
         });
     }
+    if nested_spec.two_group_t_test && selected_groups.len() == 2 && nested_spec.effective_difference_direction().is_reversed() {
+        selected_groups.swap(0, 1);
+    }
     let (res, reml_core, reml_converged, reml_at_boundary) =
         nested_one_way_anova_with_reml_status(nested, &selected_groups, nested_spec.two_group_t_test, nested_spec.df_method)?;
     if ![

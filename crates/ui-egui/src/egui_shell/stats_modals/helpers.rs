@@ -490,6 +490,43 @@ pub(super) fn render_df_method_picker(
     }
 }
 
+/// Shared subtraction-direction selector (`A - B` vs `B - A`) reused across two-group,
+/// multiple-row, and nested *t*-test dialogs (`R39.7`, `EW-A09`).
+pub(super) fn render_difference_direction_selector(
+    form: &mut FormCtx<'_>,
+    spec: &curvebook_doc::AnalysisSpec,
+    current: curvebook_doc::DifferenceDirection,
+    intents: &mut PendingUiIntents,
+) {
+    use curvebook_doc::DifferenceDirection;
+    form.ui.add_space(4.0);
+    form.section_title_with_tooltip(
+        "Subtraction Direction",
+        "Controls whether estimates, differences, ratios, and confidence intervals are computed as first group minus/over second (A \u{2212} B) or reversed (B \u{2212} A).",
+    );
+    if let Some(dir) = form.segmented_row([
+        SegmentItem::new(
+            "edit.direction.a_minus_b",
+            "A \u{2212} B",
+            DifferenceDirection::FirstMinusSecond,
+            current == DifferenceDirection::FirstMinusSecond,
+        ),
+        SegmentItem::new(
+            "edit.direction.b_minus_a",
+            "B \u{2212} A",
+            DifferenceDirection::SecondMinusFirst,
+            current == DifferenceDirection::SecondMinusFirst,
+        ),
+    ]) {
+        edit_analysis_draft(spec, intents, |kind| match kind {
+            AnalysisKind::TwoGroupComparison(tg) => tg.difference_direction = Some(dir),
+            AnalysisKind::MultipleRowTTests(mr) => mr.difference_direction = Some(dir),
+            AnalysisKind::NestedComparison(n) => n.difference_direction = Some(dir),
+            _ => {}
+        });
+    }
+}
+
 pub(super) fn render_cov_structure_picker(
     ui: &mut Ui,
     spec: &curvebook_doc::AnalysisSpec,

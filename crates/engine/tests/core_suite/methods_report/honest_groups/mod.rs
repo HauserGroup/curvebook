@@ -133,6 +133,7 @@ fn honest_groups_exhaustive_analysis_kind_registry() {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         }),
         AnalysisKind::CompetingRisks(CompetingRisksSpec::default()),
         AnalysisKind::RocCurve(RocSpec::default()),

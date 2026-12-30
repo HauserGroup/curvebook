@@ -848,6 +848,7 @@ fn dag_error_enrichment_names_missing_excluded_and_degenerate_groups_across_anal
         mv_group_columns: Vec::new(),
         compute_rmst: false,
         rmst_horizon: None,
+        reference_group: None,
     };
     let mut km_analysis = AnalysisSpec::new("res-km-ctrl", "mv-excl", AnalysisKind::Survival(km_spec)).unwrap();
     km_analysis.level_numbering = vec![curvebook_doc::LevelNumbering::single(0, vec![String::from("Drug"), String::from("Vehicle")])];

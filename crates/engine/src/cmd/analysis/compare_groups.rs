@@ -525,6 +525,7 @@ pub(super) fn apply_compare_groups_overrides(kind: &mut AnalysisKind, norm: &Val
             } else if explicit_tailed.is_some() {
                 spec.alternative = None;
             }
+            apply_opt_enum_field(norm, "difference_direction", &mut spec.difference_direction, "`difference_direction`")?;
             if let Some(tp) = opt_f64_checked(norm, "trim_proportion")? {
                 spec.trim_proportion = tp;
             }
@@ -545,6 +546,7 @@ pub(super) fn apply_compare_groups_overrides(kind: &mut AnalysisKind, norm: &Val
         }
         AnalysisKind::MultipleRowTTests(spec) => {
             apply_enum_field(norm, "lognormal_mode", &mut spec.lognormal_mode, "`lognormal_mode`")?;
+            apply_opt_enum_field(norm, "difference_direction", &mut spec.difference_direction, "`difference_direction`")?;
             apply_multiplicity_override(&mut spec.multiplicity, norm, false, false)?;
         }
         AnalysisKind::OneWayAnova(spec) => {
@@ -588,6 +590,13 @@ pub(super) fn apply_compare_groups_overrides(kind: &mut AnalysisKind, norm: &Val
                 }
             }
             apply_multiplicity_override(&mut spec.multiplicity, norm, true, true)?;
+            if let Some(val) = norm.get("reference_group") {
+                spec.reference_group = if val.is_null() {
+                    None
+                } else {
+                    Some(serde_json::from_value(val.clone()).map_err(|e| bad_input(format!("invalid `reference_group`: {e}")))?)
+                };
+            }
         }
         AnalysisKind::Ancova(spec) => {
             apply_enum_field(norm, "ss_type", &mut spec.ss_type, "ANCOVA `ss_type`")?;
@@ -595,6 +604,7 @@ pub(super) fn apply_compare_groups_overrides(kind: &mut AnalysisKind, norm: &Val
         }
         AnalysisKind::NestedComparison(spec) => {
             apply_enum_field(norm, "df_method", &mut spec.df_method, "`df_method`")?;
+            apply_opt_enum_field(norm, "difference_direction", &mut spec.difference_direction, "`difference_direction`")?;
             apply_multiplicity_override(&mut spec.multiplicity, norm, true, true)?;
         }
         AnalysisKind::FactorialAnova(spec) => {

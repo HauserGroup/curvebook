@@ -388,6 +388,7 @@ fn tost_bounds_and_bootstrap_resample_predicates_disable_commit_buttons() {
             mv_group_columns: Vec::new(),
             compute_rmst: true,
             rmst_horizon,
+            reference_group: None,
         })
     };
     let new_rmst_missing_ep = EditAnalysisParametersState {

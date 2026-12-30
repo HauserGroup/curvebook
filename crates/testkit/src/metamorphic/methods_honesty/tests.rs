@@ -820,6 +820,7 @@ fn surgical_false_positive_negative_controls_preserve_real_detections() {
                 mv_group_columns: Vec::new(),
                 compute_rmst: false,
                 rmst_horizon: None,
+                reference_group: None,
             }),
         );
         km.tabs.push(ResultTab {
@@ -983,6 +984,7 @@ fn step5_oracle_hardening_catches_alpha_footnotes_shrinkage_unadj_km_hr_and_fail
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         }),
     );
     let false_hr_prose = "Kaplan-Meier survival curve was summarized. Mantel-Haenszel hazard ratio was computed.";

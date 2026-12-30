@@ -404,6 +404,7 @@ fn statistical_glm_cox_pca_clustering_survival_and_r9_modals() -> BoxRes {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         }),
     )?);
     doc.data_sheets.push(DataSheet::new(

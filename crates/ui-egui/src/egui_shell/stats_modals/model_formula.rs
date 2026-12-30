@@ -582,6 +582,7 @@ pub(super) fn render_survival_design(
             ratio_median_ci,
             compute_rmst,
             rmst_horizon,
+            reference_group,
             ..
         } => {
             let locale = form.tokens.locale;
@@ -687,8 +688,88 @@ pub(super) fn render_survival_design(
                 intents,
             );
             form.ui.add_space(6.0);
+            render_km_reference_cohort_picker(&mut form, doc, spec, reference_group.as_ref(), intents);
+            form.ui.add_space(6.0);
             render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
         }
+    }
+}
+
+fn render_km_reference_cohort_picker(
+    form: &mut FormCtx<'_>,
+    doc: &ProjectDocument,
+    spec: &AnalysisSpec,
+    current: Option<&curvebook_doc::StableGroupRef>,
+    intents: &mut PendingUiIntents,
+) {
+    use curvebook_doc::StableGroupRef;
+    let Some(src) = spec.source_sheet_id.as_ref().and_then(|id| resolve_source_data_sheet(doc, id)) else {
+        return;
+    };
+    let choices: Vec<(StableGroupRef, String)> = match &src.archetype {
+        TableArchetype::Survival(t) => t.cohorts.iter().enumerate().map(|(i, c)| (StableGroupRef::Column { index: i }, c.title.clone())).collect(),
+        TableArchetype::MultipleVariables(mv) => {
+            let group_col = match &spec.kind {
+                AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { mv_group_column, .. }) => *mv_group_column,
+                _ => None,
+            };
+            group_col
+                .and_then(|gc| mv.variables.get(gc))
+                .map(|v| v.ordered_levels().into_iter().map(|l| (StableGroupRef::Level { label: l.level.clone() }, l.level)).collect())
+                .unwrap_or_default()
+        }
+        _ => Vec::new(),
+    };
+    if choices.len() < 2 {
+        return;
+    }
+    form.section_title_with_tooltip(
+        "Reference Cohort (HR Denominator)",
+        "Selects the reference cohort for Hazard Ratio direction (HR = hazard(other) / hazard(reference)) and vs-control comparisons.",
+    );
+    let cur_label = match current {
+        None => String::from("Default (second cohort)"),
+        Some(target) => choices.iter().find(|(cand, _)| cand == target).map_or_else(
+            || match target {
+                StableGroupRef::Column { index } => format!("Missing cohort #{}", index + 1),
+                StableGroupRef::Level { label } => format!("Missing cohort \"{label}\""),
+            },
+            |(_, lbl)| lbl.clone(),
+        ),
+    };
+    let mut chosen: Option<Option<StableGroupRef>> = None;
+    let resp =
+        crate::egui_shell::widgets::dropdown("edit.km.reference_group", &cur_label).width(220.0).emphasized_border(true).show_ui(form.ui, |ui| {
+            let is_default = current.is_none();
+            if ui
+                .add(crate::egui_shell::ui_kit::egui_button(ui, "Default (second cohort)", crate::egui_shell::ui_kit::ButtonRole::Toggle, is_default))
+                .clicked()
+                && !is_default
+            {
+                chosen = Some(None);
+                ui.close();
+            }
+            for (ref_val, lbl) in &choices {
+                let selected = current == Some(ref_val);
+                if ui.add(crate::egui_shell::ui_kit::egui_button(ui, lbl, crate::egui_shell::ui_kit::ButtonRole::Toggle, selected)).clicked()
+                    && !selected
+                {
+                    chosen = Some(Some(ref_val.clone()));
+                    ui.close();
+                }
+            }
+        });
+    form.record_response(
+        &resp.response,
+        crate::egui_shell::FrameInspectEntryInput::new("edit.km.reference_group", "combobox", "Reference Cohort")
+            .value(Some(serde_json::json!(cur_label))),
+    );
+    if let Some(next_ref) = chosen {
+        edit_analysis_draft(spec, intents, |kind| {
+            if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { reference_group, .. }) = kind {
+                *reference_group = next_ref;
+            }
+        });
     }
 }
 
@@ -840,6 +921,7 @@ mod tests {
                 mv_group_columns: Vec::new(),
                 compute_rmst: false,
                 rmst_horizon: None,
+                reference_group: None,
             }),
         )
         .expect("km spec");

@@ -58,7 +58,6 @@ fn build_fixture_corpus() -> Result<String, Box<dyn std::error::Error>> {
     ds.frozen = true;
     let mut doc = ProjectDocument::new("Refactored Byte Parity")?;
     doc.add_data_sheet(ds)?;
-
     let mut anova = AnalysisSpec::new(
         "res-1",
         "ds-1",
@@ -625,6 +624,7 @@ fn survival_scoped_posthoc_and_contingency_and_trimmed_means_reports_match_execu
                 mv_group_columns: Vec::new(),
                 compute_rmst: false,
                 rmst_horizon: None,
+                reference_group: None,
             }),
         )?)
     };
@@ -804,6 +804,7 @@ fn exclusion_reasons_include_xy_x_and_survival_time_and_small_n_omits_figure_dis
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         }),
     )?;
     doc_surv.add_result_sheet(curvebook_stats::run_analysis(&surv_ds, &km_spec)?)?;

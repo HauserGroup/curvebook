@@ -966,6 +966,7 @@ fn honest_models_step5_lane3_edge_regressions() {
             mv_group_columns: Vec::new(),
             compute_rmst: true,
             rmst_horizon: Some(5.0),
+            reference_group: None,
         }),
     )
     .expect("km1");
@@ -994,6 +995,7 @@ fn honest_models_step5_lane3_edge_regressions() {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         }),
     )
     .expect("km3");
@@ -1023,6 +1025,7 @@ fn honest_models_step5_lane3_edge_regressions() {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         }),
     )
     .expect("km_ep");
@@ -1181,6 +1184,7 @@ fn honest_models_step5_lane3_edge_regressions() {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         }),
     )
     .expect("km_dirty");

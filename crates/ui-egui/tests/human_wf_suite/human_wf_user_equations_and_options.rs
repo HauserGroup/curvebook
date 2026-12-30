@@ -287,6 +287,7 @@ fn wf_human_survival_km_custom_status_coding_and_ratio_median_ci() -> TestRes {
         mv_group_columns: Vec::new(),
         compute_rmst: false,
         rmst_horizon: None,
+        reference_group: None,
     });
     run.verify_reference(
         ReferenceSpec::for_result(rs_id.clone(), move |sess| {
