@@ -29,6 +29,9 @@
 //! - DeLong, E. R., DeLong, D. M., & Clarke-Pearson, D. L. (1988). Comparing the areas under two
 //!   or more correlated receiver operating characteristic curves: A nonparametric approach.
 //!   *Biometrics*, 44(3), 837-845. `doi:10.2307/2531595`.
+//! - Chen, W., Samuelson, F. W., Gallas, B. D., Kang, L., Sahiner, B., & Petrick, N. (2013).
+//!   On the assessment of the added value of new predictive biomarkers. *BMC Medical Research
+//!   Methodology*, 13, 98. `doi:10.1186/1471-2288-13-98`.
 
 mod sheet;
 
@@ -42,7 +45,7 @@ use curvebook_math::sum::{NeumaierSum, SummaryMoments, scaled_norm2, scaled_sum_
 use serde::{Deserialize, Serialize};
 
 use crate::regression::eta_step::EtaStepLimit;
-use curvebook_stats_categorical::roc::{RocCiMethod, RocResult, roc_curve_analysis};
+use curvebook_stats_categorical::roc::{RocCiMethod, RocCurveReport, RocEvaluationProvenance, roc_curve_analysis_with_provenance};
 use curvebook_stats_core::common::values_equal_within_rounding;
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::primitives::regression::solve_profile_ci_bound;
@@ -219,8 +222,9 @@ pub struct SimpleLogisticResult {
     pub nagelkerke_r2: f64,
     /// McFadden pseudo-$R^2 = 1 - D_1 / D_0$.
     pub mcfadden_r2: f64,
-    /// Empirical ROC curve and DeLong (1988) AUC with SE/CI over fitted probabilities.
-    pub roc: Option<RocResult>,
+    /// Empirical ROC curve over apparent (in-sample) fitted probabilities; inferential DeLong SE,
+    /// CI, and `AUC = 0.5` *P*-value are omitted (`SC-A1.10`, Chen et al. 2013).
+    pub roc: Option<RocCurveReport>,
     /// Classification cutoff probability in `(0, 1)`.
     pub classification_cutoff: f64,
     /// True positives at `classification_cutoff`.
@@ -1103,7 +1107,8 @@ pub(super) fn simple_logistic_regression_rows(
     row_predictions.sort_by_key(|r| r.row_index);
 
     let tjur_r2 = (sum_p1 / (n_events as f64) - sum_p0 / ((n - n_events) as f64)).clamp_or_lo(0.0, 1.0);
-    let roc = roc_curve_analysis(&ctrl_probs, &case_probs, RocCiMethod::DeLong, confidence).ok();
+    let roc =
+        roc_curve_analysis_with_provenance(&ctrl_probs, &case_probs, RocCiMethod::DeLong, confidence, RocEvaluationProvenance::ApparentInSample).ok();
     let accuracy = ((tp + tn) as f64) / nf;
     let sensitivity = (tp as f64) / (n_events as f64);
     let specificity = (tn as f64) / ((n - n_events) as f64);

@@ -69,12 +69,13 @@ pub(super) fn populate_logistic_glm_sheet(
         push_scalar(out, "ROC AUC", None, auc);
     }
 
-    let mut roc_tab = TabBuilder::new("glm-logistic-roc", "Logistic ROC curve coordinates", ResultTabKind::CurveCoordinates).headers([
-        "1 - Specificity",
-        "Sensitivity",
-        "Cutoff",
-    ]);
+    let mut roc_tab = TabBuilder::new("glm-logistic-roc", "Apparent (in-sample) logistic ROC curve coordinates", ResultTabKind::CurveCoordinates)
+        .headers(["1 - Specificity", "Sensitivity", "Cutoff"]);
+    let roc_omission = bundle.roc.as_ref().and_then(|r| r.inference_omission);
     if let Some(roc) = bundle.roc.as_ref() {
+        if let Some(reason) = roc.inference_omission {
+            roc_tab.push_footnote(reason.explanation());
+        }
         let mut curve_pts = Vec::with_capacity(roc.points.len());
         for (idx, pt) in roc.points.iter().enumerate() {
             curve_pts.push(CurveSamplePoint {
@@ -245,15 +246,21 @@ pub(super) fn populate_logistic_glm_sheet(
     let auc_str = res.roc_auc.filter(|v| v.is_finite()).map_or_else(|| String::from("unavailable"), |v| format!("{v:.3}"));
     let status = if res.separation_detected || !res.converged { ChecklistStatus::Warn } else { ChecklistStatus::Info };
     let explanation = match (res.converged, res.separation_detected) {
-        (true, false) => "IRLS converged without separation; Hosmer-Lemeshow P and ROC AUC summarize calibration and discrimination.",
+        (true, false) => {
+            "IRLS converged without separation; Hosmer-Lemeshow P summarizes calibration and apparent (in-sample) ROC AUC summarizes training-sample discrimination."
+        }
         (false, true) => "Complete or quasi-complete separation detected; unpenalized IRLS did not converge and a penalized safeguard was applied.",
         (true, true) => "Separation detected; penalized safeguard applied to stabilize odds ratios.",
         (false, false) => "IRLS failed to converge within the iteration limit; parameter estimates and Wald tests may be unreliable.",
     };
+    let explanation = match roc_omission {
+        Some(reason) => format!("{explanation} {}", reason.explanation()),
+        None => explanation.to_owned(),
+    };
     out.checklist.push(checklist_item(
         "Logistic separation & calibration",
         status,
-        Some(format!("converged = {}, {hl_clause}, AUC = {auc_str}", res.converged)),
+        Some(format!("converged = {}, {hl_clause}, apparent AUC = {auc_str}", res.converged)),
         explanation,
     ));
     Ok(())
