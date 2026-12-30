@@ -31,7 +31,7 @@ impl std::error::Error for WindowsAclError {}
 /// Returns [`WindowsAclError`] when `stdout` is empty, malformed CSV, or does not contain
 /// a valid Windows SID (`S-1-...`).
 pub fn parse_whoami_user_sid_csv(stdout: &str) -> Result<String, WindowsAclError> {
-    let trimmed_bom = stdout.strip_prefix('\u{feff}').unwrap_or(stdout);
+    let trimmed_bom = stdout.trim_prefix('\u{feff}');
     let Some(first_line) = trimmed_bom.lines().map(str::trim).find(|line| !line.is_empty()) else {
         return Err(WindowsAclError::InvalidSyntax { detail: String::from("whoami output was empty") });
     };

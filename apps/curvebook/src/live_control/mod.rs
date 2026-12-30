@@ -9,10 +9,9 @@ mod ui_dispatch;
 mod tests;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, OnceLock, SyncView, mpsc};
 use std::time::{Duration, Instant};
 
-use curvebook_platform::sync::Mutex;
 pub use curvebook_ui_egui::control_io::{
     CONTROL_LINE_READ_DEADLINE, ControlLineReadStatus as LiveReadStatus, MAX_PRE_AUTH_CONTROL_LINE_BYTES, read_bounded_control_line_with_deadlines,
     read_bounded_control_line_with_shutdown,
@@ -62,7 +61,7 @@ pub struct LiveControlServerGuard {
     shutdown: Arc<AtomicBool>,
     accept_thread: Option<std::thread::JoinHandle<()>>,
     active_clients: Arc<AtomicUsize>,
-    drain_rx: Mutex<mpsc::Receiver<()>>,
+    drain_rx: SyncView<mpsc::Receiver<()>>,
 }
 
 impl LiveControlServerGuard {
@@ -70,17 +69,12 @@ impl LiveControlServerGuard {
     #[must_use]
     pub fn new(shutdown: Arc<AtomicBool>, accept_thread: std::thread::JoinHandle<()>) -> Self {
         let (_tx, rx) = mpsc::channel();
-        Self {
-            shutdown,
-            accept_thread: Some(accept_thread),
-            active_clients: Arc::new(AtomicUsize::new(0)),
-            drain_rx: Mutex::named("live_control_client_drain", rx),
-        }
+        Self { shutdown, accept_thread: Some(accept_thread), active_clients: Arc::new(AtomicUsize::new(0)), drain_rx: SyncView::new(rx) }
     }
 
     pub(super) fn with_client_tracking(mut self, active_clients: Arc<AtomicUsize>, drain_rx: mpsc::Receiver<()>) -> Self {
         self.active_clients = active_clients;
-        self.drain_rx = Mutex::named("live_control_client_drain", drain_rx);
+        self.drain_rx = SyncView::new(drain_rx);
         self
     }
 
@@ -91,9 +85,7 @@ impl LiveControlServerGuard {
             let _ = handle.join();
         }
         let deadline = Instant::now() + CLIENT_DRAIN_TIMEOUT;
-        let Ok(rx) = self.drain_rx.lock() else {
-            return;
-        };
+        let rx = self.drain_rx.as_mut();
         while self.active_clients.load(Ordering::Acquire) > 0 {
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                 break;

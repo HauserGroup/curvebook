@@ -284,7 +284,7 @@ pub fn is_leading_zero_integer_token(raw: &str, strip_asterisk: bool) -> bool {
 pub fn strip_asterisk_exclusion(raw: &str) -> (&str, bool) {
     let trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix('*') {
-        (rest.strip_suffix('*').unwrap_or(rest).trim(), true)
+        (rest.trim_suffix('*').trim(), true)
     } else if let Some(rest) = trimmed.strip_suffix('*') {
         (rest.trim(), true)
     } else {
@@ -301,7 +301,7 @@ fn parse_finite_no_underflow(raw_ascii: &str) -> Option<f64> {
         return None;
     }
     if num == 0.0 {
-        let body = raw_ascii.strip_prefix(['-', '+']).unwrap_or(raw_ascii);
+        let body = raw_ascii.trim_prefix(['-', '+']);
         let mantissa = body.split(['e', 'E']).next().unwrap_or(body);
         if mantissa.bytes().any(|b| matches!(b, b'1'..=b'9')) {
             return None;

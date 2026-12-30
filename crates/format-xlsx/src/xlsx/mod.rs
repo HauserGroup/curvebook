@@ -667,7 +667,7 @@ pub(super) fn decode_xml_entry(bytes: &[u8], path: &str) -> Result<String, Forma
     }
     let text =
         std::str::from_utf8(bytes).map_err(|err| FormatError::XmlParse { offset: 0, reason: format!("entry `{path}` is not valid UTF-8: {err}") })?;
-    Ok(text.strip_prefix('\u{FEFF}').unwrap_or(text).to_owned())
+    Ok(text.trim_prefix('\u{FEFF}').to_owned())
 }
 
 pub(super) fn parse_workbook_manifest(index: &mut ZipIndex<'_>) -> Result<WorkbookManifest, FormatError> {

@@ -73,7 +73,7 @@ pub fn parse_curvebook_inline_tag(rest: &str) -> Option<(CurveBookInlineTag, usi
         let (attr, raw_val) = inner.split_once('=')?;
         let val = raw_val.trim().strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or_else(|| raw_val.trim());
         if attr.eq_ignore_ascii_case("color") {
-            let hex = val.strip_prefix('#').unwrap_or(val);
+            let hex = val.trim_prefix('#');
             CurveBookInlineTag::ColorOpen(parse_hex_color(hex)?)
         } else if attr.eq_ignore_ascii_case("font") {
             if val.is_empty() || val.len() > 48 || !val.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_')) {

@@ -89,7 +89,7 @@ pub(crate) fn is_nonzero_underflow_token(raw: &str, num: f64) -> bool {
         return false;
     }
     let trimmed = raw.trim();
-    let body = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
+    let body = trimmed.trim_prefix(['+', '-']);
     let mantissa = body.split(['e', 'E']).next().unwrap_or(body);
     mantissa.bytes().any(|b| b.is_ascii_digit() && b != b'0')
 }

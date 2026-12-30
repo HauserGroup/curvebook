@@ -3,16 +3,16 @@
 
 use curvebook::desktop_host::{DesktopHostConfig, DesktopHostRuntime};
 use curvebook_format::versioned::{PreferencesFile, load_preferences_file, save_preferences_file};
+use curvebook_testkit::harness::TempDirGuard;
 use curvebook_ui_egui::dialogs_canvas::{ImportThousandsSeparator, ImportWizardSavedPreset, WizardBlockReshape, WizardColumnSplitMode};
 use curvebook_ui_egui::interaction::ViewportMetrics;
 use curvebook_ui_egui::{ControlPostRequestContext, UiApp};
 
-use super::TestDir;
 use crate::cli::LaunchConfig;
 
 #[test]
 fn import_wizard_preset_persists_across_restart_syncs_windows_and_clears_on_reset() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = TestDir::new("import-wizard-preset-restart")?;
+    let dir = TempDirGuard::new("import-wizard-preset-restart")?;
     let app_paths = crate::paths_and_prefs::resolve_app_paths(None, Some(dir.path()))?;
     std::fs::create_dir_all(&app_paths.config_dir)?;
     let vp = ViewportMetrics::new(1280.0, 800.0, 1.0);
@@ -104,7 +104,7 @@ fn import_wizard_preset_persists_across_restart_syncs_windows_and_clears_on_rese
 
 #[test]
 fn malformed_import_wizard_preset_in_preferences_warns_without_panicking() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = TestDir::new("import-wizard-preset-malformed")?;
+    let dir = TempDirGuard::new("import-wizard-preset-malformed")?;
     let app_paths = crate::paths_and_prefs::resolve_app_paths(None, Some(dir.path()))?;
     std::fs::create_dir_all(&app_paths.config_dir)?;
 

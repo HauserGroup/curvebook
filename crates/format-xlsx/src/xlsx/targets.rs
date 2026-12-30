@@ -568,7 +568,7 @@ fn strip_a1_anchors(raw: &str) -> String {
 }
 
 fn parse_single_area_formula(raw: &str) -> Option<(String, String)> {
-    let trimmed = raw.trim().strip_prefix('=').unwrap_or(raw.trim()).trim();
+    let trimmed = raw.trim().trim_prefix('=').trim();
     let is_plain_reference = |part: &str| !part.contains([',', '(', '[', ' ', '!']) && !part.contains("#REF");
     let (sheet_part, range_part) = if let Some(rest) = trimmed.strip_prefix('\'') {
         let mut sheet = String::new();

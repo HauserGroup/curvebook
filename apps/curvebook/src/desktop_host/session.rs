@@ -257,10 +257,10 @@ pub(super) fn is_auth_handshake_line(trimmed: &str) -> bool {
 }
 
 fn strip_first_control_response_line(bytes: &[u8]) -> Result<Vec<u8>, DesktopHostError> {
-    let Some(nl_pos) = bytes.iter().position(|&b| b == b'\n') else {
+    let Some((_, rest)) = bytes.split_once(|&b| b == b'\n') else {
         return Err(DesktopHostError::InvalidInput(String::from("missing reauth response delimiter")));
     };
-    Ok(bytes.get(nl_pos + 1..).unwrap_or_default().to_vec())
+    Ok(rest.to_vec())
 }
 
 fn parse_auth_response_ok(response_bytes: &[u8]) -> bool {

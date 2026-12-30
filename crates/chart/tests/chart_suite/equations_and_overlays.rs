@@ -953,7 +953,7 @@ fn unstable_parameters_never_leak_to_equation_box_hooks_or_fit_summary() {
         .iter()
         .zip(&param_tab.rows)
         .filter(|(_, row)| matches!(row.first(), Some(ResultCell::Text(s)) if s.eq_ignore_ascii_case("Unstable")))
-        .map(|(lbl, _)| lbl.strip_suffix("(Unstable)").unwrap_or(lbl).trim().to_owned())
+        .map(|(lbl, _)| lbl.trim_suffix("(Unstable)").trim().to_owned())
         .collect();
     assert!(!unstable_names.is_empty(), "expected unstable parameter: {:?}", param_tab.row_labels);
 

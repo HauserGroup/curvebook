@@ -89,7 +89,7 @@ fn row_has_unquoted_split_pair(row: &[ParsedCsvField]) -> bool {
 }
 
 fn is_dot_grouped_int_fragment(raw: &str) -> bool {
-    let core = raw.strip_prefix(['-', '+', '\u{2212}']).unwrap_or(raw).trim_start();
+    let core = raw.trim_prefix(['-', '+', '\u{2212}']).trim_start();
     let Some((first, rest)) = core.split_once('.') else {
         return false;
     };
@@ -100,20 +100,20 @@ fn is_dot_grouped_int_fragment(raw: &str) -> bool {
 }
 
 fn is_unsigned_decimal_comma_frac(raw: &str) -> bool {
-    let core = raw.strip_suffix('*').unwrap_or(raw);
+    let core = raw.trim_suffix('*');
     !core.starts_with(['-', '+', '\u{2212}']) && is_decimal_comma_fragment(core)
 }
 
 fn is_decimal_comma_fragment(raw: &str) -> bool {
-    let core = raw.strip_suffix('*').unwrap_or(raw);
-    let core = core.strip_prefix(['-', '+', '\u{2212}']).unwrap_or(core).trim_start();
+    let core = raw.trim_suffix('*');
+    let core = core.trim_prefix(['-', '+', '\u{2212}']).trim_start();
     if core.is_empty() {
         return false;
     }
     let mant = match core.find(['e', 'E']) {
         Some(idx) => {
             let exp = core.get(idx + 1..).unwrap_or("");
-            let exp = exp.strip_prefix(['-', '+', '\u{2212}']).unwrap_or(exp);
+            let exp = exp.trim_prefix(['-', '+', '\u{2212}']);
             if exp.is_empty() || !exp.bytes().all(|b| b.is_ascii_digit()) {
                 return false;
             }

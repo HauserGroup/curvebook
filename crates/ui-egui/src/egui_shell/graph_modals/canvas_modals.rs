@@ -24,7 +24,7 @@ pub(super) fn format_drag_value_localized(val: f64, preset: &LocalePreset) -> St
 pub(super) fn parse_drag_value_localized(raw: &str, suffix: &str, preset: &LocalePreset) -> Option<f64> {
     let trimmed_suffix = suffix.trim();
     let trimmed = raw.trim();
-    let stripped = if !trimmed_suffix.is_empty() { trimmed.strip_suffix(trimmed_suffix).unwrap_or(trimmed).trim() } else { trimmed };
+    let stripped = if !trimmed_suffix.is_empty() { trimmed.trim_suffix(trimmed_suffix).trim() } else { trimmed };
     parse_localized_number_input(stripped, preset)
 }
 

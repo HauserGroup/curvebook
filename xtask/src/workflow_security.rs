@@ -457,7 +457,7 @@ fn split_yaml_key(trimmed: &str) -> Option<(&str, &str)> {
             quote = b;
         } else if b == b':' && bytes.get(i + 1).is_none_or(u8::is_ascii_whitespace) {
             let (raw_k, rest) = trimmed.split_at_checked(i)?;
-            return Some((unquote_scalar(raw_k.trim()), rest.strip_prefix(':').unwrap_or(rest).trim()));
+            return Some((unquote_scalar(raw_k.trim()), rest.trim_prefix(':').trim()));
         }
         i += 1;
     }
@@ -466,7 +466,7 @@ fn split_yaml_key(trimmed: &str) -> Option<(&str, &str)> {
 
 fn check_workflow_uses_sha(rel: &str, line_no: usize, code: &str, action_pins: &mut ActionPinMap, violations: &mut Vec<TelemetryViolation>) {
     let t = code.trim_start();
-    if let Some(("uses", rhs)) = split_yaml_key(t.strip_prefix('-').map_or(t, str::trim_start)) {
+    if let Some(("uses", rhs)) = split_yaml_key(t.trim_prefix('-').trim_start()) {
         let spec = unquote_scalar(rhs.trim_end_matches([',', '}']).trim());
         if spec.starts_with("./") || spec.starts_with("../") {
             return;
@@ -499,12 +499,12 @@ fn handle_flow_steps_line(
     } else if st.steps_indent.is_some() && trimmed.starts_with('[') {
         Some(trimmed)
     } else if st.steps_indent.is_some()
-        && let Some(("with", rhs)) = split_yaml_key(trimmed.strip_prefix('-').map_or(trimmed, str::trim_start))
+        && let Some(("with", rhs)) = split_yaml_key(trimmed.trim_prefix('-').trim_start())
         && rhs.starts_with('{')
     {
         Some(rhs)
     } else {
-        let step_body = trimmed.strip_prefix('-').map_or(trimmed, str::trim_start);
+        let step_body = trimmed.trim_prefix('-').trim_start();
         (st.steps_indent.is_some() && step_body.starts_with('{')).then_some(step_body)
     };
     let Some(slice) = flow_slice else {

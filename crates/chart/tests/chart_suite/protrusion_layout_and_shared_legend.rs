@@ -912,8 +912,8 @@ fn shared_legend_expands_info_hooks_per_panel_before_merging() -> TestResult {
     assert_eq!((count_plain_text(&scene, "Aspirin"), count_plain_text(&scene, "Ibuprofen")), (1, 1));
     // Different compounds also take different vocabulary colours across the panels.
     let swatch = |label: &str| -> Option<Rgba8> {
-        let at = scene.primitives.iter().position(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == label))?;
-        scene.primitives[..at].iter().rev().find_map(|p| match p {
+        let (before, _) = scene.primitives.split_once(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == label))?;
+        before.iter().rev().find_map(|p| match p {
             ScenePrimitive::Path { fill: Some(f), .. } => Some(f.color),
             ScenePrimitive::Path { stroke: Some(s), .. } => Some(s.color),
             _ => None,

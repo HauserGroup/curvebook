@@ -72,7 +72,7 @@ pub(super) fn format_style_scalar(value: f64, prec: usize, style_prec: usize) ->
 }
 
 pub(super) fn is_formatted_zero(s: &str) -> bool {
-    let rest = s.strip_prefix('-').unwrap_or(s);
+    let rest = s.trim_prefix('-');
     !rest.is_empty() && rest.bytes().all(|b| b == b'0' || b == b'.')
 }
 

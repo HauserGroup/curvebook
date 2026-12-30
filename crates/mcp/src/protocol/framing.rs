@@ -491,24 +491,15 @@ fn skip_json_value(bytes: &[u8], start: usize) -> Option<usize> {
 
 fn has_header_name_prefix(bytes: &[u8]) -> bool {
     let trimmed = trim_ascii_whitespace(bytes);
-    let Some(colon_pos) = trimmed.iter().position(|&b| b == b':') else {
-        return false;
-    };
-    colon_pos > 0 && trimmed.get(..colon_pos).is_some_and(|name| name.iter().copied().all(is_http_token_byte))
+    trimmed.split_once(|&b| b == b':').is_some_and(|(name, _)| !name.is_empty() && name.iter().copied().all(is_http_token_byte))
 }
 
 fn looks_like_header_line(bytes: &[u8]) -> bool {
     let trimmed = trim_ascii_whitespace(bytes);
-    let Some(colon_pos) = trimmed.iter().position(|&b| b == b':') else {
+    let Some((name, _)) = trimmed.split_once(|&b| b == b':') else {
         return false;
     };
-    if colon_pos == 0 {
-        return false;
-    }
-    let Some(name) = trimmed.get(..colon_pos) else {
-        return false;
-    };
-    if !name.iter().copied().all(is_http_token_byte) {
+    if name.is_empty() || !name.iter().copied().all(is_http_token_byte) {
         return false;
     }
     name.eq_ignore_ascii_case(b"content-length") || name.eq_ignore_ascii_case(b"content-type") || bytes.ends_with(b"\r\n")

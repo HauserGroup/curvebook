@@ -98,7 +98,7 @@ fn trim_pdf_num(raw: &str, prec: usize) -> &str {
     let mut s = raw;
     if prec > 0 && s.contains('.') {
         s = s.trim_end_matches('0');
-        s = s.strip_suffix('.').unwrap_or(s);
+        s = s.trim_suffix('.');
     }
     if s == "-0" { "0" } else { s }
 }

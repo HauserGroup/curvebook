@@ -25,44 +25,8 @@ use crate::desktop_host::{ControlFrameKind, classify_control_frame};
 const TRANSIENT_ACCEPT_BACKOFF: Duration = Duration::from_millis(25);
 const ACCEPT_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(1);
 
-struct ActiveClientGuard {
-    active_clients: Arc<AtomicUsize>,
-    drain_tx: mpsc::Sender<()>,
-}
-
-impl Drop for ActiveClientGuard {
-    fn drop(&mut self) {
-        if self.active_clients.fetch_sub(1, Ordering::AcqRel) == 1 {
-            let _ = self.drain_tx.send(());
-        }
-    }
-}
-
 thread_local! {
     static CURRENT_LIVE_CONTROL_SLOT: std::cell::RefCell<Option<ControlClientSlotGuard>> = const { std::cell::RefCell::new(None) };
-}
-
-struct ThreadSlotGuard;
-
-impl ThreadSlotGuard {
-    fn install(slot: ControlClientSlotGuard) -> Self {
-        CURRENT_LIVE_CONTROL_SLOT.with(|cell| {
-            if let Ok(mut guard) = cell.try_borrow_mut() {
-                *guard = Some(slot);
-            }
-        });
-        Self
-    }
-}
-
-impl Drop for ThreadSlotGuard {
-    fn drop(&mut self) {
-        CURRENT_LIVE_CONTROL_SLOT.with(|cell| {
-            if let Ok(mut guard) = cell.try_borrow_mut() {
-                let _ = guard.take();
-            }
-        });
-    }
 }
 
 #[cfg(test)]
@@ -222,12 +186,27 @@ fn dispatch_accepted_stream<S, F, R>(
     let evict_hook = curvebook_ui_egui::build_control_stream_evict_hook(&stream);
     if let Ok(slot) = pool.admit_pre_auth(evict_hook) {
         active_clients.fetch_add(1, Ordering::AcqRel);
-        let guard = ActiveClientGuard { active_clients: Arc::clone(active_clients), drain_tx: drain_tx.clone() };
+        let guard = std::mem::DropGuard::new((Arc::clone(active_clients), drain_tx.clone()), |(active_clients, drain_tx)| {
+            if active_clients.fetch_sub(1, Ordering::AcqRel) == 1 {
+                let _ = drain_tx.send(());
+            }
+        });
         let client_bridge = bridge.clone();
         let client_serve = serve_client.clone();
         let spawned = std::thread::Builder::new().name(String::from("curvebook-control-client")).spawn(move || {
             let _guard = guard;
-            let _slot_guard = ThreadSlotGuard::install(slot);
+            CURRENT_LIVE_CONTROL_SLOT.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    *guard = Some(slot);
+                }
+            });
+            let _slot_guard = std::mem::DropGuard::new((), |()| {
+                CURRENT_LIVE_CONTROL_SLOT.with(|cell| {
+                    if let Ok(mut guard) = cell.try_borrow_mut() {
+                        let _ = guard.take();
+                    }
+                });
+            });
             if let Err(err) = client_serve(stream, &client_bridge) {
                 eprintln!("live control connection closed after error: {err}");
             }

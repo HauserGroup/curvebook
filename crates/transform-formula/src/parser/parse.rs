@@ -21,7 +21,7 @@ pub(super) fn parse_formula_internal(input: &str, collect_refs: bool) -> Result<
         });
     }
     let after_leading_ws = input.trim_start();
-    let after_eq = after_leading_ws.strip_prefix('=').unwrap_or(after_leading_ws);
+    let after_eq = after_leading_ws.trim_prefix('=');
     let body_with_tail = after_eq.trim_start();
     let body = body_with_tail.trim_end();
     if body.is_empty() {

@@ -78,7 +78,7 @@ pub fn format_selection_tsv(sheet: &DataSheet, a: GridCellCoord, b: GridCellCoor
 }
 
 fn strip_clipboard_bom_and_trailing_newline(raw: &str) -> &str {
-    let cleaned = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let cleaned = raw.trim_prefix('\u{feff}');
     cleaned.strip_suffix("\r\n").or_else(|| cleaned.strip_suffix('\n')).or_else(|| cleaned.strip_suffix('\r')).unwrap_or(cleaned)
 }
 

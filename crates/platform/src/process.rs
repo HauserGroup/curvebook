@@ -1028,14 +1028,6 @@ struct WorkerHandle {
     done: Arc<AtomicBool>,
 }
 
-struct DoneFlagGuard(Arc<AtomicBool>);
-
-impl Drop for DoneFlagGuard {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
-    }
-}
-
 impl WorkerHandle {
     fn spawn<F>(f: F) -> Result<Self, PlatformError>
     where
@@ -1045,7 +1037,7 @@ impl WorkerHandle {
         let done_clone = Arc::clone(&done);
         let join = std::thread::Builder::new()
             .spawn(move || {
-                let _guard = DoneFlagGuard(done_clone);
+                let _guard = std::mem::DropGuard::new(done_clone, |d| d.store(true, Ordering::Release));
                 f();
             })
             .map_err(|err| PlatformError::Io { context: String::from("spawn process stream worker thread"), message: err.to_string() })?;

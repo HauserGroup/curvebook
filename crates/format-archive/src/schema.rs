@@ -780,7 +780,7 @@ pub fn parse_elapsed_hms_to_unit(raw: &str, unit_label: &str) -> Option<f64> {
     let trimmed = raw.trim();
     let (neg, body) = match trimmed.strip_prefix('-') {
         Some(rest) => (true, rest),
-        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+        None => (false, trimmed.trim_prefix('+')),
     };
     let mut parts = body.split(':');
     let h_str = parts.next()?;

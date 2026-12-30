@@ -1601,30 +1601,6 @@ fn step_logic_runs_once_per_frame_and_independently_of_ui_pass() -> Result<(), S
     Ok(())
 }
 
-struct OsOpenTestDir {
-    path: PathBuf,
-}
-
-impl OsOpenTestDir {
-    fn new(prefix: &str) -> Result<Self, String> {
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let id = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("{prefix}-{}-{id}", std::process::id()));
-        std::fs::create_dir_all(&path).map_err(|err| err.to_string())?;
-        Ok(Self { path })
-    }
-
-    fn path(&self) -> &std::path::Path {
-        &self.path
-    }
-}
-
-impl Drop for OsOpenTestDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
-    }
-}
-
 fn write_test_curvebook_project(path: &std::path::Path, sheet_id: &str, title: &str) -> Result<(), String> {
     let mut session = curvebook_engine::Session::new();
     session.execute("sheet.createData", json!({ "sheet_id": sheet_id, "title": title, "kind": "xy" })).map_err(|err| err.to_string())?;
@@ -1647,7 +1623,7 @@ fn test_os_open_app(initial_file: Option<PathBuf>) -> Result<(CurveBookNativeApp
 
 #[test]
 fn os_open_file_cold_launch_loads_in_place_and_splits_multi_project_batch() -> Result<(), String> {
-    let temp = OsOpenTestDir::new("cb-os-open-cold")?;
+    let temp = curvebook_testkit::harness::TempDirGuard::new("cb-os-open-cold").map_err(|err| err.to_string())?;
     let proj_a = temp.path().join("alpha assay.curvebook");
     let proj_b = temp.path().join("beta assay.curvebook");
     write_test_curvebook_project(&proj_a, "ds-alpha", "Alpha")?;
@@ -1673,7 +1649,7 @@ fn os_open_file_cold_launch_loads_in_place_and_splits_multi_project_batch() -> R
 
 #[test]
 fn os_open_file_warm_launch_clean_replaces_and_focuses_already_open() -> Result<(), String> {
-    let temp = OsOpenTestDir::new("cb-os-open-warm-clean")?;
+    let temp = curvebook_testkit::harness::TempDirGuard::new("cb-os-open-warm-clean").map_err(|err| err.to_string())?;
     let proj_a = temp.path().join("clean_a.curvebook");
     let proj_b = temp.path().join("clean_b.curvebook");
     write_test_curvebook_project(&proj_a, "ds-clean-a", "Clean A")?;
@@ -1700,7 +1676,7 @@ fn os_open_file_warm_launch_clean_replaces_and_focuses_already_open() -> Result<
 
 #[test]
 fn os_open_file_warm_launch_dirty_and_modal_preserve_unsaved_edits() -> Result<(), String> {
-    let temp = OsOpenTestDir::new("cb-os-open-warm-dirty")?;
+    let temp = curvebook_testkit::harness::TempDirGuard::new("cb-os-open-warm-dirty").map_err(|err| err.to_string())?;
     let proj_a = temp.path().join("dirty_a.curvebook");
     let proj_b = temp.path().join("dirty_b.curvebook");
     let proj_c = temp.path().join("dirty_c.curvebook");
@@ -1749,7 +1725,7 @@ fn os_open_file_warm_launch_dirty_and_modal_preserve_unsaved_edits() -> Result<(
 
 #[test]
 fn os_open_file_macos_delegate_seam_drains_through_step_logic() -> Result<(), String> {
-    let temp = OsOpenTestDir::new("cb-macos-delegate-seam")?;
+    let temp = curvebook_testkit::harness::TempDirGuard::new("cb-macos-delegate-seam").map_err(|err| err.to_string())?;
     let proj = temp.path().join("finder_clicked.curvebook");
     write_test_curvebook_project(&proj, "ds-finder", "Finder Clicked")?;
 
@@ -1771,7 +1747,7 @@ fn os_open_file_macos_delegate_seam_drains_through_step_logic() -> Result<(), St
 #[test]
 fn device_loss_flushes_dirty_recovery_journal_and_bypasses_close_prompt() -> Result<(), String> {
     use curvebook_format::{CrashRecoveryJournal, DirectoryJournalBackend, JournalBackend};
-    let temp = OsOpenTestDir::new("cb-device-loss-close")?;
+    let temp = curvebook_testkit::harness::TempDirGuard::new("cb-device-loss-close").map_err(|err| err.to_string())?;
     let (mut rt, win_id) = test_runtime(ViewportMetrics::new(960.0, 640.0, 1.0))?;
     rt.window_mut(win_id)?.execute_and_journal("table.importCsv", json!({ "csv": "X,Y\n1,2\n" }))?;
     let backend = DirectoryJournalBackend::open_dir(temp.path()).map_err(|e| e.to_string())?;

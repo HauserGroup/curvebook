@@ -706,7 +706,7 @@ pub(super) fn parse_cell_ref(raw: &str, offset: usize) -> Result<(usize, Option<
     if trimmed.is_empty() {
         return Err(FormatError::XmlParse { offset, reason: String::from("empty cell reference") });
     }
-    let col_part = trimmed.strip_prefix('$').unwrap_or(trimmed);
+    let col_part = trimmed.trim_prefix('$');
     let mut col = 0_usize;
     let mut saw_col = false;
     let mut split_idx = col_part.len();
@@ -733,7 +733,7 @@ pub(super) fn parse_cell_ref(raw: &str, offset: usize) -> Result<(usize, Option<
     let row = if row_part.is_empty() {
         None
     } else {
-        let row_digits = row_part.strip_prefix('$').unwrap_or(row_part);
+        let row_digits = row_part.trim_prefix('$');
         let r_one_based: usize =
             row_digits.parse().map_err(|_| FormatError::XmlParse { offset, reason: format!("invalid row index in cell reference `{raw}`") })?;
         if r_one_based == 0 {

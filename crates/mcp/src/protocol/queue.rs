@@ -277,22 +277,6 @@ impl BoundedFrameQueue {
     }
 }
 
-struct QueueConsumerGuard<'a>(&'a BoundedFrameQueue);
-
-impl Drop for QueueConsumerGuard<'_> {
-    fn drop(&mut self) {
-        self.0.close_and_clear();
-    }
-}
-
-struct QueueReaderGuard<'a>(&'a BoundedFrameQueue);
-
-impl Drop for QueueReaderGuard<'_> {
-    fn drop(&mut self) {
-        self.0.mark_reader_done();
-    }
-}
-
 fn sniff_payload_id(bytes: &[u8]) -> Value {
     let prefix = bytes.get(..ID_SNIFF_BYTES).unwrap_or(bytes);
     extract_jsonrpc_id_prefix(prefix)
@@ -350,7 +334,7 @@ pub(super) fn serve_concurrent_inner<R: BufRead + Send + 'static, W: Write + Sen
     let reader_v2_envelope = Arc::clone(&use_v2_envelope);
 
     let reader_thread = std::thread::Builder::new().name(String::from("mcp-stdio-reader")).spawn(move || {
-        let _reader_guard = QueueReaderGuard(&reader_queue);
+        let _reader_guard = std::mem::DropGuard::new(&reader_queue, |q| q.mark_reader_done());
         let mut reader_outbox = OutboxWriter::new(reader_out_tx);
         let mut last_mode = FramingMode::Newline;
         loop {
@@ -419,7 +403,7 @@ pub(super) fn serve_concurrent_inner<R: BufRead + Send + 'static, W: Write + Sen
         };
 
         let dispatch_result = (|| -> io::Result<()> {
-            let _consumer_guard = QueueConsumerGuard(&queue);
+            let _consumer_guard = std::mem::DropGuard::new(&queue, |q| q.close_and_clear());
             let mut dispatch_writer = OutboxWriter::new(out_tx.clone());
             while let Some(item) = queue.pop_next(&wake_rx) {
                 match item {

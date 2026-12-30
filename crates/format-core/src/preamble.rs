@@ -30,7 +30,7 @@ fn is_lossless_preamble_number(trimmed: &str, decimal_separator: char) -> bool {
     if trimmed.contains(['e', 'E']) || trimmed.starts_with('+') {
         return false;
     }
-    let body = trimmed.strip_prefix('-').unwrap_or(trimmed);
+    let body = trimmed.trim_prefix('-');
     let int_part = body.split(decimal_separator).next().unwrap_or(body);
     if int_part.len() > 1 && int_part.starts_with('0') {
         return false;

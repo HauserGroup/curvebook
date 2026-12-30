@@ -117,7 +117,7 @@ fn route_document_json(zip_index: &mut ZipIndex<'_>, root_prefix: &str, warnings
     let Some(raw_doc_bytes) = zip_index.read_entry(&doc_path)? else {
         return Ok(DocumentRoute::Generic { doc_meta: None, handled_doc_path: None });
     };
-    let doc_bytes = raw_doc_bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&raw_doc_bytes);
+    let doc_bytes = raw_doc_bytes.trim_prefix(&[0xEF, 0xBB, 0xBF]);
 
     let streamed = match parse_streamed_document_outcome(doc_bytes) {
         StreamedDocumentOutcome::Parsed(doc) => *doc,

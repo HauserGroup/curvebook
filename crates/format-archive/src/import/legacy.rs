@@ -538,7 +538,7 @@ fn import_csv_entry(
     warnings: &mut Vec<ImportWarning>,
     remaining_cells: usize,
 ) -> Result<DataSheet, FormatError> {
-    let text = raw_text.strip_prefix('\u{FEFF}').unwrap_or(raw_text);
+    let text = raw_text.trim_prefix('\u{FEFF}');
     let fallback_title = path.rsplit('/').next().map(stem_without_ext).filter(|s| !s.is_empty()).unwrap_or("Table");
     let id = allocate_valid_unique_sheet_id(meta.id.as_deref(), "data", idx, used_ids, warnings);
     let raw_title = meta.title.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| fallback_title.to_owned());
@@ -576,7 +576,7 @@ fn import_csv_entry(
 }
 
 fn csv_has_explicit_row_title_header(text: &str, kind: TableKind, opts: &CsvOptions) -> bool {
-    let prefix: String = text.strip_prefix('\u{FEFF}').unwrap_or(text).lines().take(16).collect::<Vec<_>>().join("\n");
+    let prefix: String = text.trim_prefix('\u{FEFF}').lines().take(16).collect::<Vec<_>>().join("\n");
     let Ok(records) = parse_delimited_records(&prefix, opts) else {
         return false;
     };

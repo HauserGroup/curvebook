@@ -37,51 +37,6 @@ thread_local! {
     static ACTIVE_WORK_BUDGET: Cell<Option<WorkBudgetState>> = const { Cell::new(None) };
 }
 
-struct WorkBudgetGuard {
-    prev: Option<WorkBudgetState>,
-}
-
-impl WorkBudgetGuard {
-    fn install(max_work: usize) -> Self {
-        let mut prev = None;
-        let _ = ACTIVE_WORK_BUDGET.try_with(|slot| {
-            prev = slot.get();
-            slot.set(Some(WorkBudgetState { used: 0, max_work, exceeded: false }));
-        });
-        Self { prev }
-    }
-
-    fn finish(self) -> (usize, bool) {
-        let mut current = WorkBudgetState { used: 0, max_work: 0, exceeded: false };
-        let _ = ACTIVE_WORK_BUDGET.try_with(|slot| {
-            if let Some(state) = slot.get() {
-                current = state;
-            }
-        });
-        drop(self);
-        (current.used, current.exceeded)
-    }
-}
-
-impl Drop for WorkBudgetGuard {
-    fn drop(&mut self) {
-        let _ = ACTIVE_WORK_BUDGET.try_with(|slot| {
-            let current = slot.get();
-            let restored = match (self.prev, current) {
-                (Some(mut outer), Some(inner)) => {
-                    outer.used = outer.used.saturating_add(inner.used);
-                    if inner.exceeded || outer.used > outer.max_work {
-                        outer.exceeded = true;
-                    }
-                    Some(outer)
-                }
-                (prev, _) => prev,
-            };
-            slot.set(restored);
-        });
-    }
-}
-
 /// Run `f` under a thread-local special-function iteration work budget capped at `max_work` steps.
 ///
 /// Returns `(output, used.max(1), exceeded)`:
@@ -93,10 +48,36 @@ impl Drop for WorkBudgetGuard {
 /// Nested scopes save and restore the enclosing budget on exit (even on unwind) and propagate the
 /// inner scope's charged `used` count and `exceeded` flag into the enclosing scope.
 pub fn with_math_work_budget<T>(max_work: usize, f: impl FnOnce() -> T) -> (T, usize, bool) {
-    let guard = WorkBudgetGuard::install(max_work);
+    let mut prev = None;
+    let _ = ACTIVE_WORK_BUDGET.try_with(|slot| {
+        prev = slot.get();
+        slot.set(Some(WorkBudgetState { used: 0, max_work, exceeded: false }));
+    });
+    let guard = core::mem::DropGuard::new(prev, |prev| {
+        let _ = ACTIVE_WORK_BUDGET.try_with(|slot| {
+            let current = slot.get();
+            let restored = match (prev, current) {
+                (Some(mut outer), Some(inner)) => {
+                    outer.used = outer.used.saturating_add(inner.used);
+                    if inner.exceeded || outer.used > outer.max_work {
+                        outer.exceeded = true;
+                    }
+                    Some(outer)
+                }
+                (prev, _) => prev,
+            };
+            slot.set(restored);
+        });
+    });
     let output = f();
-    let (used, exceeded) = guard.finish();
-    (output, used.max(1), exceeded)
+    let mut current = WorkBudgetState { used: 0, max_work: 0, exceeded: false };
+    let _ = ACTIVE_WORK_BUDGET.try_with(|slot| {
+        if let Some(state) = slot.get() {
+            current = state;
+        }
+    });
+    drop(guard);
+    (output, current.used.max(1), current.exceeded)
 }
 
 /// Charge one iterative step against the active thread-local math work budget, if any.

@@ -316,19 +316,14 @@ mod dir_sync_fault {
         })
     }
 
-    struct ResetFault(Option<(PathBuf, std::io::ErrorKind)>);
-    impl Drop for ResetFault {
-        fn drop(&mut self) {
-            DIR_SYNC_FAULT.with(|slot| {
-                *slot.borrow_mut() = self.0.take();
-            });
-        }
-    }
-
     /// Run `f` while injecting `kind` whenever directory `fsync` runs on `target_dir` on this thread.
     pub fn with_dir_sync_error_for_test<T>(target_dir: &Path, kind: std::io::ErrorKind, f: impl FnOnce() -> T) -> T {
         let prev = DIR_SYNC_FAULT.with(|slot| slot.borrow_mut().replace((target_dir.to_path_buf(), kind)));
-        let _reset = ResetFault(prev);
+        let _reset = std::mem::DropGuard::new(prev, |prev| {
+            DIR_SYNC_FAULT.with(|slot| {
+                *slot.borrow_mut() = prev;
+            });
+        });
         f()
     }
 }

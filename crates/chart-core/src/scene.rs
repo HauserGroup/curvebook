@@ -604,14 +604,8 @@ pub fn active_axis_label_suppression() -> AxisLabelSuppression {
 
 #[doc(hidden)]
 pub fn with_axis_label_suppression<R>(suppression: AxisLabelSuppression, f: impl FnOnce() -> R) -> R {
-    struct Guard(AxisLabelSuppression);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            ACTIVE_AXIS_LABEL_SUPPRESSION.with(|c| c.set(self.0));
-        }
-    }
     let prev = ACTIVE_AXIS_LABEL_SUPPRESSION.with(|c| c.replace(suppression));
-    let _guard = Guard(prev);
+    let _guard = core::mem::DropGuard::new(prev, |prev| ACTIVE_AXIS_LABEL_SUPPRESSION.with(|c| c.set(prev)));
     f()
 }
 
@@ -643,14 +637,8 @@ pub fn active_layout_overrides() -> LayoutCompileOverrides {
 
 #[doc(hidden)]
 pub fn with_layout_overrides<R>(overrides: LayoutCompileOverrides, f: impl FnOnce() -> R) -> R {
-    struct Guard(LayoutCompileOverrides);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            ACTIVE_LAYOUT_OVERRIDES.with(|c| c.set(self.0));
-        }
-    }
     let prev = ACTIVE_LAYOUT_OVERRIDES.with(|c| c.replace(overrides));
-    let _guard = Guard(prev);
+    let _guard = core::mem::DropGuard::new(prev, |prev| ACTIVE_LAYOUT_OVERRIDES.with(|c| c.set(prev)));
     f()
 }
 
@@ -682,14 +670,8 @@ pub fn active_hover_meta_mode() -> HoverMetaMode {
 
 #[doc(hidden)]
 pub fn with_hover_meta_mode<R>(mode: HoverMetaMode, f: impl FnOnce() -> R) -> R {
-    struct Guard(HoverMetaMode);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            ACTIVE_HOVER_META_MODE.with(|c| c.set(self.0));
-        }
-    }
     let prev = ACTIVE_HOVER_META_MODE.with(|c| c.replace(mode));
-    let _guard = Guard(prev);
+    let _guard = core::mem::DropGuard::new(prev, |prev| ACTIVE_HOVER_META_MODE.with(|c| c.set(prev)));
     f()
 }
 

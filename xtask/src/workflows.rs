@@ -102,7 +102,7 @@ pub fn check_toolchain_pins(root: &Path, workflows: &[String], actions: &[String
                 if !rest.starts_with('=') && !rest.starts_with(char::is_whitespace) {
                     continue;
                 }
-                let after_eq = rest.strip_prefix('=').unwrap_or(rest);
+                let after_eq = rest.trim_prefix('=');
                 let tok = after_eq.split_whitespace().next().unwrap_or("").trim_matches(|c| c == '\'' || c == '"');
                 if !tok.is_empty() && !tok.starts_with('$') && !tok.contains("${{") && tok != "nightly" {
                     return Err(format!(

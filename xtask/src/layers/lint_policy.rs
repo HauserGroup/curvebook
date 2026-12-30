@@ -528,22 +528,11 @@ fn find_lint_escape<'a>(src: &str, lint: &'a str) -> Option<&'a str> {
 mod tests {
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
-    #[cfg(unix)]
-    use std::path::PathBuf;
 
     #[cfg(unix)]
     use super::check_integration_test_binaries;
     use super::{check_lint_policy, check_lint_policy_with_indexing_allowlist};
     use crate::scan_util::test_support::TestDir;
-
-    #[cfg(unix)]
-    struct ChmodGuard(PathBuf);
-    #[cfg(unix)]
-    impl Drop for ChmodGuard {
-        fn drop(&mut self) {
-            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
-        }
-    }
 
     #[test]
     fn too_many_arguments_flags_prod_and_allows_cfg_test() {
@@ -614,7 +603,9 @@ mod tests {
         let unreadable_tests = dir.path().join("crates/demo/tests");
         std::fs::create_dir_all(&unreadable_tests).unwrap();
         std::fs::set_permissions(&unreadable_tests, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let _guard_tests = ChmodGuard(unreadable_tests.clone());
+        let _guard_tests = std::mem::DropGuard::new(&unreadable_tests, |path| {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
+        });
         if crate::scan_util::read_dir_paths_sorted(&unreadable_tests).is_ok() {
             return; // running as root ignores 0o000 permissions
         }
@@ -628,7 +619,9 @@ mod tests {
         let unreadable_apps = dir.path().join("apps");
         std::fs::create_dir_all(&unreadable_apps).unwrap();
         std::fs::set_permissions(&unreadable_apps, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let _guard_apps = ChmodGuard(unreadable_apps.clone());
+        let _guard_apps = std::mem::DropGuard::new(&unreadable_apps, |path| {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
+        });
 
         let policy_violations = check_lint_policy(dir.path());
         assert!(

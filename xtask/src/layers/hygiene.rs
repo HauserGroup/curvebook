@@ -293,7 +293,7 @@ fn scan_use_statements(
         let mut expanded = Vec::new();
         expand_use_tree_items("", &stmt, &mut expanded);
         for item in expanded {
-            let norm = item.path.strip_prefix("::").unwrap_or(&item.path);
+            let norm = item.path.trim_prefix("::");
             for pat in banned_paths.iter().flat_map(|g| g.split_ascii_whitespace()).filter(|&p| norm == p) {
                 push_hyg(out, rel, line, rule, pat);
             }

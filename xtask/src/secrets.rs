@@ -280,7 +280,7 @@ fn scan_git_diff_line(raw: &str, st: &mut DiffScanState, hits: &mut Vec<SecretHi
             u.to_owned()
         } else if let Some(inner) = rest.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
             let dec = unescape_git_quoted_path(inner);
-            dec.strip_prefix("b/").unwrap_or(&dec).to_owned()
+            dec.trim_prefix("b/").to_owned()
         } else {
             rest.to_owned()
         };
@@ -565,7 +565,7 @@ fn detect_inline_secret_assignment(line: &str) -> bool {
     let (is_rust, body) = ["const ", "static mut ", "static ", "let mut ", "let "]
         .iter()
         .find_map(|kw| rest.strip_prefix(kw).map(|a| (true, a.trim_start())))
-        .unwrap_or_else(|| (false, rest.strip_prefix("export ").map_or(rest, str::trim_start)));
+        .unwrap_or_else(|| (false, rest.trim_prefix("export ").trim_start()));
     let Some((raw_lhs, raw_rhs)) = (if is_rust {
         body.split_once('=')
     } else {

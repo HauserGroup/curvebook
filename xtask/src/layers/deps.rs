@@ -109,7 +109,7 @@ pub const ALLOWED_RAW_AMBIENT_FS_BASELINE: &[&str] = &[
 
 #[must_use]
 pub fn short_name(pkg: &str) -> &str {
-    pkg.strip_prefix("curvebook-").unwrap_or(pkg)
+    pkg.trim_prefix("curvebook-")
 }
 
 #[must_use]

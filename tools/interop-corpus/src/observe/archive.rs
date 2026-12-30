@@ -316,7 +316,7 @@ fn normalize_structural_path_template(path: &str) -> String {
                 out.push(low);
             } else {
                 let ext = lower_ext(seg);
-                let stem = if ext.is_empty() { low.as_str() } else { low.strip_suffix(&format!(".{ext}")).unwrap_or(low.as_str()) };
+                let stem = if ext.is_empty() { low.as_str() } else { low.trim_suffix(&format!(".{ext}")) };
                 let stem_tpl = if looks_like_uid(stem) {
                     "<uid>"
                 } else if stem.bytes().all(|b| b.is_ascii_digit()) && !stem.is_empty() {
@@ -368,7 +368,7 @@ fn inspect_archive_json_and_csv(
     if let Some(de) = doc_entry {
         match read_lazy_entry(bytes, de, MAX_ZIP_JSON_BYTES, read_budget) {
             Ok(raw) => {
-                let clean = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&raw);
+                let clean = raw.trim_prefix(&[0xEF, 0xBB, 0xBF]);
                 match serde_json::from_slice::<Value>(clean) {
                     Ok(val) => {
                         obs.dialect = classify_document_json_dialect(&val);
@@ -412,7 +412,7 @@ fn inspect_archive_json_and_csv(
         let Ok(raw) = read_lazy_entry(bytes, entry, MAX_ZIP_JSON_BYTES, read_budget) else {
             continue;
         };
-        let clean = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&raw);
+        let clean = raw.trim_prefix(&[0xEF, 0xBB, 0xBF]);
         let Ok(val) = serde_json::from_slice::<Value>(clean) else {
             continue;
         };

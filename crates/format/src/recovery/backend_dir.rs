@@ -39,29 +39,6 @@ impl Clone for DirectoryJournalBackend {
     }
 }
 
-struct TempFileUnlinkGuard {
-    path: PathBuf,
-    armed: bool,
-}
-
-impl TempFileUnlinkGuard {
-    fn new(path: PathBuf) -> Self {
-        Self { path, armed: true }
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for TempFileUnlinkGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct EvictionLockRecord {
     owner_id: String,
@@ -450,17 +427,18 @@ impl DirectoryJournalBackend {
     }
 
     fn try_create_file_exclusively(&self, target_path: &Path, stem: &str, bytes: &[u8], durable: bool) -> Result<bool, FormatError> {
-        let tmp_path = self.next_unique_sibling_path(stem);
-        let tmp_guard = TempFileUnlinkGuard::new(tmp_path.clone());
+        let tmp_guard = std::mem::DropGuard::new(self.next_unique_sibling_path(stem), |path| {
+            let _ = std::fs::remove_file(path);
+        });
         {
-            let mut tmp_file = OpenOptions::new().write(true).create_new(true).open(&tmp_path)?;
+            let mut tmp_file = OpenOptions::new().write(true).create_new(true).open(&*tmp_guard)?;
             tmp_file.write_all(bytes)?;
             if durable {
                 tmp_file.sync_all()?;
             }
         }
 
-        match std::fs::hard_link(&tmp_path, target_path) {
+        match std::fs::hard_link(&*tmp_guard, target_path) {
             Ok(()) => {
                 drop(tmp_guard);
                 if durable {
@@ -526,8 +504,10 @@ impl DirectoryJournalBackend {
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
             Err(err) => return Err(FormatError::from(err)),
         }
-        let mut reclaim_guard = TempFileUnlinkGuard::new(reclaim_path.clone());
-        let actual = read_bounded_lock_bytes(&reclaim_path, MAX_LOCKFILE_BYTES)?;
+        let reclaim_guard = std::mem::DropGuard::new(reclaim_path, |path| {
+            let _ = std::fs::remove_file(path);
+        });
+        let actual = read_bounded_lock_bytes(&reclaim_guard, MAX_LOCKFILE_BYTES)?;
         let should_restore = match (expected, actual) {
             (ExpectedEvictionState::Bytes(observed_bytes), BoundedLockRead::Bytes(actual_bytes)) => actual_bytes != observed_bytes,
             (ExpectedEvictionState::Oversized, BoundedLockRead::Bytes(actual_bytes)) => !is_eviction_guard_reclaimable(&actual_bytes),
@@ -535,10 +515,9 @@ impl DirectoryJournalBackend {
         };
         if should_restore {
             // Another contender installed a fresh guard just before rename; restore best-effort without clobbering.
-            let _ = std::fs::hard_link(&reclaim_path, evict_path);
+            let _ = std::fs::hard_link(&*reclaim_guard, evict_path);
         }
-        let _ = std::fs::remove_file(&reclaim_path);
-        reclaim_guard.disarm();
+        drop(reclaim_guard);
         Ok(())
     }
 

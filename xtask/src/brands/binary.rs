@@ -118,14 +118,15 @@ pub(crate) fn check_png_metadata_checked(source: &str, png_bytes: &[u8]) -> Resu
         match ctype {
             b"tEXt" => check_single_string_with_extra(source, chunk_idx, &latin1_to_string(cdata), PrismPolicy::Strict, true, &mut out),
             b"zTXt" => {
-                let nul = cdata.iter().position(|&b| b == 0).ok_or_else(|| format!("cannot scan {source}: malformed PNG zTXt chunk {chunk_idx}"))?;
-                let key = cdata.get(..nul).ok_or_else(|| format!("cannot scan {source}: malformed PNG zTXt chunk {chunk_idx}"))?;
+                let (key, after_nul) =
+                    cdata.split_once(|&b| b == 0).ok_or_else(|| format!("cannot scan {source}: malformed PNG zTXt chunk {chunk_idx}"))?;
                 check_single_string_with_extra(source, chunk_idx, &latin1_to_string(key), PrismPolicy::Strict, true, &mut out);
-                let &method = cdata.get(nul + 1).ok_or_else(|| format!("cannot scan {source}: truncated PNG zTXt chunk {chunk_idx}"))?;
+                let (&method, compressed) =
+                    after_nul.split_first().ok_or_else(|| format!("cannot scan {source}: truncated PNG zTXt chunk {chunk_idx}"))?;
                 if method != 0 {
                     return Err(format!("cannot scan {source}: unsupported PNG zTXt compression method {method} in chunk {chunk_idx}"));
                 }
-                let raw = inflate_zlib_bounded(cdata.get(nul + 2..).unwrap_or(&[]))
+                let raw = inflate_zlib_bounded(compressed)
                     .map_err(|()| format!("cannot scan {source}: corrupt or oversized PNG zTXt chunk {chunk_idx}"))?;
                 check_single_string_with_extra(source, chunk_idx, &latin1_to_string(&raw), PrismPolicy::Strict, true, &mut out);
             }
@@ -139,17 +140,12 @@ pub(crate) fn check_png_metadata_checked(source: &str, png_bytes: &[u8]) -> Resu
 
 fn check_png_itxt_chunk(source: &str, chunk_idx: usize, cdata: &[u8], out: &mut Vec<BrandHit>) -> Result<(), String> {
     let err = |m: &str| format!("cannot scan {source}: {m} PNG iTXt chunk {chunk_idx}");
-    let nul1 = cdata.iter().position(|&b| b == 0).ok_or_else(|| err("malformed"))?;
-    let key = cdata.get(..nul1).ok_or_else(|| err("malformed"))?;
+    let (key, after_key) = cdata.split_once(|&b| b == 0).ok_or_else(|| err("malformed"))?;
     check_single_string_with_extra(source, chunk_idx, &latin1_to_string(key), PrismPolicy::Strict, true, out);
-    let (&comp_flag, &comp_method) = (cdata.get(nul1 + 1).ok_or_else(|| err("truncated"))?, cdata.get(nul1 + 2).ok_or_else(|| err("truncated"))?);
-    let rest_lang = cdata.get(nul1 + 3..).ok_or_else(|| err("truncated"))?;
-    let nul2 = rest_lang.iter().position(|&b| b == 0).ok_or_else(|| err("malformed"))?;
-    let rest_trans = rest_lang.get(nul2 + 1..).ok_or_else(|| err("truncated"))?;
-    let nul3 = rest_trans.iter().position(|&b| b == 0).ok_or_else(|| err("malformed"))?;
-    let trans_key = rest_trans.get(..nul3).ok_or_else(|| err("malformed"))?;
+    let (&[comp_flag, comp_method], rest_lang) = after_key.split_first_chunk::<2>().ok_or_else(|| err("truncated"))?;
+    let (_, rest_trans) = rest_lang.split_once(|&b| b == 0).ok_or_else(|| err("malformed"))?;
+    let (trans_key, payload) = rest_trans.split_once(|&b| b == 0).ok_or_else(|| err("malformed"))?;
     check_single_string_with_extra(source, chunk_idx, &String::from_utf8_lossy(trans_key), PrismPolicy::Strict, true, out);
-    let payload = rest_trans.get(nul3 + 1..).unwrap_or(&[]);
     let decoded = match (comp_flag, comp_method) {
         (0, _) => None,
         (1, 0) => Some(inflate_zlib_bounded(payload).map_err(|()| err("corrupt or oversized"))?),
@@ -363,7 +359,7 @@ fn check_webp_metadata(source: &str, bytes: &[u8]) -> Result<Vec<BrandHit>, Stri
             let chunk_src = format!("{source}#webp_{}", String::from_utf8_lossy(fourcc).trim());
             scan_metadata_blob(&chunk_src, chunk_idx, chunk, &mut out);
             if fourcc == b"EXIF" {
-                let tiff = chunk.strip_prefix(b"Exif\0\0").unwrap_or(chunk);
+                let tiff = chunk.trim_prefix(b"Exif\0\0");
                 if tiff.starts_with(b"II\x2A\x00")
                     || tiff.starts_with(b"MM\x00\x2A")
                     || tiff.starts_with(b"II\x2B\x00")

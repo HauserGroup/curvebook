@@ -214,39 +214,6 @@ fn can_create_recovery_root(path: &Path) -> Result<bool, String> {
     }
 }
 
-struct RuntimeShutdownGuard {
-    runtime: Option<DesktopHostRuntime>,
-}
-
-impl RuntimeShutdownGuard {
-    fn new(runtime: DesktopHostRuntime) -> Self {
-        Self { runtime: Some(runtime) }
-    }
-
-    fn get_mut(&mut self) -> Result<&mut DesktopHostRuntime, String> {
-        self.runtime.as_mut().ok_or_else(|| String::from("desktop runtime already consumed"))
-    }
-
-    fn take(&mut self) -> Result<DesktopHostRuntime, String> {
-        self.runtime.take().ok_or_else(|| String::from("desktop runtime already consumed"))
-    }
-
-    fn close_cleanly(&mut self) -> Result<(), String> {
-        match self.runtime.take() {
-            Some(mut rt) => Ok(rt.close_all_force()?),
-            None => Ok(()),
-        }
-    }
-}
-
-impl Drop for RuntimeShutdownGuard {
-    fn drop(&mut self) {
-        if let Some(mut rt) = self.runtime.take() {
-            let _ = rt.close_all_force();
-        }
-    }
-}
-
 #[cfg(test)]
 fn launch_application(cfg: &LaunchConfig) -> Result<(), String> {
     launch_application_with_env(cfg, |_| None).map_err(|err| err.message)
@@ -342,7 +309,9 @@ fn launch_application_with_env_and_reexec(
         initial_viewport,
         ..DesktopHostConfig::default()
     };
-    let mut runtime_guard = RuntimeShutdownGuard::new(DesktopHostRuntime::new(host_cfg));
+    let mut runtime_guard = std::mem::DropGuard::new(DesktopHostRuntime::new(host_cfg), |mut rt| {
+        let _ = rt.close_all_force();
+    });
 
     // Hydrate persisted preferences into EVERY newly opened window (initial, recovered, and
     // secondary `Cmd+N` windows) before explicit CLI/config overrides so closing a secondary
@@ -350,14 +319,14 @@ fn launch_application_with_env_and_reexec(
     {
         let init_paths = app_paths.clone();
         let init_cfg = cfg.clone();
-        runtime_guard.get_mut()?.set_window_preferences_init_hook(move |baseline_id, app| {
+        runtime_guard.set_window_preferences_init_hook(move |baseline_id, app| {
             configure_window_preferences_for_window(baseline_id, app, &init_paths, &init_cfg, no_prefs);
         });
-        runtime_guard.get_mut()?.set_window_preferences_drop_hook(remove_preference_baselines_for_window);
+        runtime_guard.set_window_preferences_drop_hook(remove_preference_baselines_for_window);
     }
     if !no_prefs {
         let persist_paths = app_paths.clone();
-        runtime_guard.get_mut()?.set_window_preferences_persist_hook(move |baseline_id, app| {
+        runtime_guard.set_window_preferences_persist_hook(move |baseline_id, app| {
             persist_window_preferences_best_effort_for_window(baseline_id, app, &persist_paths, false);
         });
     }
@@ -370,25 +339,24 @@ fn launch_application_with_env_and_reexec(
     let (initial_win_id, startup_warnings, failed_primary_dir) = if cfg.new_instance {
         let (session, warnings) = open_document_from_files_with_warnings(&startup_files)?;
         let attach_recovery = recovery_root.is_some();
-        let win_id = runtime_guard.get_mut()?.open_window_with_session(session, initial_viewport, attach_recovery)?;
+        let win_id = runtime_guard.open_window_with_session(session, initial_viewport, attach_recovery)?;
         (win_id, warnings, None)
     } else {
         let startup = open_startup_session_with_recovery(&startup_files, &app_paths, enable_recovery, current_epoch_ms())?;
         let recovery_dir = startup.recovery_dir.unwrap_or_else(|| app_paths.recovery_dir.clone());
         let win_id = if let Some(journal) = startup.journal {
-            runtime_guard.get_mut()?.open_window_with_recovery(startup.session, initial_viewport, recovery_dir, journal, startup.report)?
+            runtime_guard.open_window_with_recovery(startup.session, initial_viewport, recovery_dir, journal, startup.report)?
         } else {
-            runtime_guard.get_mut()?.open_window_with_session(startup.session, initial_viewport, false)?
+            runtime_guard.open_window_with_session(startup.session, initial_viewport, false)?
         };
         (win_id, startup.startup_warnings, startup.failed_primary_dir)
     };
     if let Some(ref warnings) = startup_warnings {
-        runtime_guard.get_mut()?.record_startup_import_warnings(initial_win_id, warnings);
+        runtime_guard.record_startup_import_warnings(initial_win_id, warnings);
     }
     if enable_recovery && !cfg.headless_once {
         let skip_dirs: Vec<PathBuf> = failed_primary_dir.into_iter().collect();
-        let (_, recovery_failures) =
-            runtime_guard.get_mut()?.recover_stale_journals_with_failures_excluding(initial_viewport, current_epoch_ms(), &skip_dirs);
+        let (_, recovery_failures) = runtime_guard.recover_stale_journals_with_failures_excluding(initial_viewport, current_epoch_ms(), &skip_dirs);
         let remaining_failures: Vec<String> = recovery_failures
             .into_iter()
             .filter(|failure| {
@@ -412,18 +380,18 @@ fn launch_application_with_env_and_reexec(
                 })
                 .collect();
             let warn_payload = StartupImportWarnings { path: app_paths.recovery_dir.clone(), command_id: Some("recovery.scan"), warnings };
-            runtime_guard.get_mut()?.record_startup_import_warnings(initial_win_id, &warn_payload);
+            runtime_guard.record_startup_import_warnings(initial_win_id, &warn_payload);
         }
-        let _ = runtime_guard.get_mut()?.scan_and_offer_kept_recovery_work(initial_win_id, current_epoch_ms());
+        let _ = runtime_guard.scan_and_offer_kept_recovery_work(initial_win_id, current_epoch_ms());
         if !startup_files.is_empty() {
-            let _ = runtime_guard.get_mut()?.focus_window(initial_win_id);
+            let _ = runtime_guard.focus_window(initial_win_id);
         }
     }
 
     if let Some(script_path) = cfg.event_script.as_deref() {
         let script = curvebook_platform::fs::read_regular_file_utf8(script_path, MAX_EVENT_SCRIPT_BYTES)
             .map_err(|err| format!("failed to read --event-script `{}`: {err}", script_path.display()))?;
-        let _ = runtime_guard.get_mut()?.run_event_script_jsonl(&script)?;
+        let _ = runtime_guard.run_event_script_jsonl(&script)?;
     }
 
     if launch_window {
@@ -455,7 +423,7 @@ fn launch_application_with_env_and_reexec(
         } else {
             None
         };
-        let runtime = runtime_guard.take()?;
+        let runtime = std::mem::DropGuard::dismiss(runtime_guard);
         let res = run_native_desktop_with_control_and_presentation(runtime, extra_ttf_bytes, cleanup, live_control, cfg.presentation)
             .map_err(StartupError::from);
         drop(single_instance_guard);
@@ -464,15 +432,14 @@ fn launch_application_with_env_and_reexec(
     }
 
     if cfg.headless_once {
-        let headless_ids = runtime_guard.get_mut()?.window_ids();
+        let headless_ids = runtime_guard.window_ids();
         for win_id in headless_ids {
-            let redraw = runtime_guard.get_mut()?.dispatch(DesktopHostEvent::RedrawRequested { window_id: win_id })?;
+            let redraw = runtime_guard.dispatch(DesktopHostEvent::RedrawRequested { window_id: win_id })?;
             let frame = redraw.frame.ok_or_else(|| format!("missing headless frame for window `{win_id}`"))?;
             if frame.rgba_bytes.is_empty() || frame.width_px == 0 || frame.height_px == 0 {
                 return Err(StartupError::from(String::from("headless desktop host produced empty RGBA framebuffer")));
             }
-            let rt = runtime_guard.get_mut()?;
-            let win = rt.window_mut(win_id)?;
+            let win = runtime_guard.window_mut(win_id)?;
             let (png, _, _) = win
                 .app_mut()
                 .render_egui_shell_screenshot_png(RenderTargetSpec { width_px: 800, height_px: 520, dpi: 144 }, ScreenshotRegionTarget::FullWindow)
@@ -484,18 +451,14 @@ fn launch_application_with_env_and_reexec(
     }
 
     if let (Some(port), Some(token_dir)) = (cfg.control_port, control_token_dir.as_deref()) {
-        let rt = runtime_guard.get_mut()?;
-        let focused_id = rt.focused_window_id().ok_or_else(|| String::from("no open window available for --control server"))?;
-        let win = rt.window_mut(focused_id)?;
+        let focused_id = runtime_guard.focused_window_id().ok_or_else(|| String::from("no open window available for --control server"))?;
+        let win = runtime_guard.window_mut(focused_id)?;
         run_authenticated_control_server(win, port, cfg, &app_paths, token_dir, no_prefs)?;
     }
 
-    {
-        let rt = runtime_guard.get_mut()?;
-        persist_all_window_preferences(rt, &app_paths, no_prefs);
-    }
+    persist_all_window_preferences(&runtime_guard, &app_paths, no_prefs);
 
-    runtime_guard.close_cleanly()?;
+    std::mem::DropGuard::dismiss(runtime_guard).close_all_force()?;
     Ok(())
 }
 

@@ -53,7 +53,7 @@ impl Default for CsvOptions {
 /// Recognize an optional spreadsheet `sep=<char>` directive on line 1 (with optional UTF-8 BOM
 /// and optional surrounding quotes such as `"sep=;"`), returning `(Some(delim), rest)` (`CB-1777`).
 pub(super) fn strip_sep_directive(input: &str) -> (Option<char>, &str) {
-    let body = input.strip_prefix('\u{FEFF}').unwrap_or(input);
+    let body = input.trim_prefix('\u{FEFF}');
     let (first_line, rest) = if let Some(idx) = body.find(['\r', '\n']) {
         let line = body.get(..idx).unwrap_or("");
         let after = body.get(idx..).unwrap_or("");
@@ -62,7 +62,7 @@ pub(super) fn strip_sep_directive(input: &str) -> (Option<char>, &str) {
         } else if let Some(s) = after.strip_prefix('\n') {
             s
         } else {
-            after.strip_prefix('\r').unwrap_or(after)
+            after.trim_prefix('\r')
         };
         (line, tail)
     } else {
@@ -120,7 +120,7 @@ impl CsvOptions {
     /// thousands grouping separator from sample text (handling quoted fields and multi-line cells).
     #[must_use]
     pub fn detect(input: &str) -> Self {
-        let sample = input.strip_prefix('\u{FEFF}').unwrap_or(input);
+        let sample = input.trim_prefix('\u{FEFF}');
         if let (Some(sep), rest) = strip_sep_directive(sample) {
             let mut opts = Self { delimiter: sep, ..Self::csv() };
             let sample_tokens = collect_detection_tokens(rest, sep);
@@ -185,7 +185,7 @@ impl CsvOptions {
     #[must_use]
     pub fn detect_delimiter_for_decimal(input: &str, decimal_separator: char) -> char {
         let detected = Self::detect(input).delimiter;
-        let sample = input.strip_prefix('\u{FEFF}').unwrap_or(input);
+        let sample = input.trim_prefix('\u{FEFF}');
         if detected != ',' || decimal_separator != ',' || strip_sep_directive(sample).0.is_some() {
             return detected;
         }
@@ -204,14 +204,14 @@ impl CsvOptions {
     /// Infer the decimal separator of `input` when its column delimiter is already known.
     #[must_use]
     pub fn detect_decimal_for_delimiter(input: &str, delimiter: char) -> char {
-        let sample = input.strip_prefix('\u{FEFF}').unwrap_or(input);
+        let sample = input.trim_prefix('\u{FEFF}');
         infer_number_separators(collect_detection_tokens(sample, delimiter).iter().map(String::as_str), delimiter).0
     }
 
     /// Detect decimal and thousands separators for tab-delimited (`\t`) text.
     #[must_use]
     pub fn detect_tsv(input: &str) -> Self {
-        let sample = input.strip_prefix('\u{FEFF}').unwrap_or(input);
+        let sample = input.trim_prefix('\u{FEFF}');
         let sample_tokens = collect_detection_tokens(sample, '\t');
         let (decimal, thousands) = infer_number_separators(sample_tokens.iter().map(String::as_str), '\t');
         Self { delimiter: '\t', decimal_separator: decimal, thousands_separator: thousands, ..Self::tsv() }
@@ -237,10 +237,10 @@ pub fn decode_delimited_text_bytes(bytes: &[u8], format_id: &str) -> Result<Stri
     if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
         return decode_utf16_bytes(rest, true, format_id);
     }
-    let utf8_bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let utf8_bytes = bytes.trim_prefix(&[0xEF, 0xBB, 0xBF]);
     let text = std::str::from_utf8(utf8_bytes)
         .map_err(|err| FormatError::CsvParse { line: 1, reason: format!("invalid UTF-8 in {format_id} input: {err}") })?;
-    Ok(text.strip_prefix('\u{FEFF}').unwrap_or(text).to_owned())
+    Ok(text.trim_prefix('\u{FEFF}').to_owned())
 }
 
 fn decode_utf16_bytes(bytes: &[u8], big_endian: bool, format_id: &str) -> Result<String, FormatError> {
@@ -254,7 +254,7 @@ fn decode_utf16_bytes(bytes: &[u8], big_endian: bool, format_id: &str) -> Result
         let ch = decoded.map_err(|_| FormatError::CsvParse { line: 1, reason: format!("invalid UTF-16 surrogate in {format_id} input") })?;
         out.push(ch);
     }
-    Ok(out.strip_prefix('\u{FEFF}').unwrap_or(&out).to_owned())
+    Ok(out.trim_prefix('\u{FEFF}').to_owned())
 }
 
 fn bounded_detect_prefix(sample: &str) -> &str {
