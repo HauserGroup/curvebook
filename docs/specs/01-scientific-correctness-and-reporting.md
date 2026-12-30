@@ -548,7 +548,7 @@ After 1.0 (`1.x`) capabilities build directly on the Before 1.0 (`Pre-1.0`) data
 
 ### Workstream B6 — Survival & Cox Model Enhancements (6 Capabilities)
 
-*(Boundary note: Per [`boundaries-and-non-goals.md` §3.5](boundaries-and-non-goals.md#35-not-an-estimator-proliferation-or-legacy-quirk-museum), CurveBook declines algebraically redundant reciprocal ratios such as automatic `1/HR` side-by-side columns; scientists obtain the reversed hazard ratio cleanly via explicit reference-group / contrast-direction selection, consistent with `SC-A1.2` and survival reference-cohort selection.)*
+*(Boundary note: Per [`boundaries-and-non-goals.md` §3.5](boundaries-and-non-goals.md#35-not-an-estimator-proliferation-or-legacy-quirk-museum), CurveBook declines algebraically redundant reciprocal ratios such as automatic `1/HR` side-by-side columns; scientists obtain the reversed hazard ratio cleanly via explicit reference-group / contrast-direction selection, consistent with `SC-A1.3`, [`EW-A11`](02-everyday-desktop-workflows.md), and survival reference-cohort selection.)*
 
 #### SC-B6.1: Confidence Interval for Harrell's *C* Concordance (`SP1.1`)
 - **Requirement:** Cox proportional hazards regression MUST pair Harrell's *C* concordance index with its standard error and `(1 − α)` confidence interval computed via U-statistic / infinitesimal jackknife variance over comparable risk pairs (matching R `survival::concordance`), clamped to $[0, 1]$.
