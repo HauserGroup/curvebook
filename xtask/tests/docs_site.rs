@@ -473,9 +473,7 @@ fn docs_site_release_snapshot_pages_stage_and_negative_gates() -> Result<(), Str
             .contains("href=\"../../index.html\">All versions</a>")
     );
     assert!(
-        !staged.join("troubleshooting.html").exists()
-            && !staged.join("manual/latest/manifest.json").exists()
-            && !staged.join("ROADMAP.md").exists()
+        !staged.join("troubleshooting.html").exists() && !staged.join("manual/latest/manifest.json").exists() && !staged.join("ROADMAP.md").exists()
     );
     for (rel, html) in collect_html_map(&staged)? {
         assert!(!html.to_ascii_lowercase().contains("http-equiv=\"refresh\""), "staged `{rel}` must not emit meta-refresh");
