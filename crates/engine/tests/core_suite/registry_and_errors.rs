@@ -182,7 +182,9 @@ fn expected_doc_code(err: &DocError) -> ErrorCode {
 
 fn expected_summary_point_code(err: &SummaryPointError) -> ErrorCode {
     match err {
-        SummaryPointError::NotParametricSummaryMode { .. } | SummaryPointError::NegativeSpread { .. } => ErrorCode::BadInput,
+        SummaryPointError::NotParametricSummaryMode { .. } | SummaryPointError::NegativeSpread { .. } | SummaryPointError::SpreadOverflow { .. } => {
+            ErrorCode::BadInput
+        }
         SummaryPointError::MissingSpread | SummaryPointError::MissingSampleSize | SummaryPointError::SampleSizeBelowOne { .. } => {
             ErrorCode::InsufficientData
         }

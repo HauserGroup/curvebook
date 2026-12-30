@@ -12,7 +12,7 @@ use curvebook_math::dist::norm_two_sided_isf;
 use curvebook_math::sum::SummaryMoments;
 use serde::{Deserialize, Serialize};
 
-use crate::common::{t_crit_two_sided, validate_finite_slice};
+use crate::common::{paired_diffs_vary_only_by_rounding, t_crit_two_sided, validate_finite_slice};
 use crate::error::StatsError;
 
 /// Bland–Altman method-comparison bias and Limits of Agreement (Bland & Altman 1986, 1999).
@@ -95,13 +95,18 @@ pub fn bland_altman(
         diffs.push(d);
     }
 
+    let const_diffs = if percent_difference {
+        curvebook_math::varies_only_by_rounding(&diffs)
+    } else {
+        paired_diffs_vary_only_by_rounding(method_a, method_b, &diffs)
+    };
     let max_abs = diffs.iter().fold(0.0_f64, |acc, &v| acc.max(v.abs()));
     let (bias, sd_bias, se_bias) = if max_abs == 0.0 {
         (0.0, 0.0, 0.0)
     } else {
         let scaled: Vec<f64> = diffs.iter().map(|&d| d / max_abs).collect();
         let md = SummaryMoments::from_slice(&scaled)?;
-        (md.mean * max_abs, md.sample_sd()? * max_abs, md.sem()? * max_abs)
+        if const_diffs { (md.mean * max_abs, 0.0, 0.0) } else { (md.mean * max_abs, md.sample_sd()? * max_abs, md.sem()? * max_abs) }
     };
     let nf = n as f64;
     let df = nf - 1.0;
@@ -123,4 +128,21 @@ pub fn bland_altman(
     }
 
     Ok(BlandAltmanResult { n, percent_difference, bias, sd_bias, se_bias, bias_ci, loa_lower, loa_upper, loa_lower_ci, loa_upper_ci, points })
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_math::ConfidenceLevel;
+
+    use super::bland_altman;
+
+    #[test]
+    fn bland_altman_constant_difference_up_to_rounding_has_zero_sd() {
+        let a = [1.1, 2.1, 3.1, 4.1, 5.1];
+        let b = [1.0, 2.0, 3.0, 4.0, 5.0];
+        let res = bland_altman(&a, &b, false, ConfidenceLevel::DEFAULT_95).expect("constant diff");
+        assert!((res.bias - 0.1).abs() < 1e-15);
+        assert_eq!(res.sd_bias, 0.0);
+        assert_eq!(res.se_bias, 0.0);
+    }
 }

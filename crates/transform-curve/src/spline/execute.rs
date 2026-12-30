@@ -40,7 +40,9 @@ pub fn sample_curve(model: &FittedCurveModel, x_min: f64, x_max: f64, segment_co
         } else if i + 1 == segment_count {
             x_max
         } else {
-            x_min + (x_max - x_min) * ((i as f64) / denom)
+            let frac = (i as f64) / denom;
+            let span = x_max - x_min;
+            if span.is_finite() { x_min + span * frac } else { (1.0 - frac) * x_min + frac * x_max }
         };
         let y = model.eval(x);
         if !y.is_finite() {
@@ -681,32 +683,44 @@ fn append_interpolated_unknown_rows(
     let lowess_eval_grid =
         if inverse_unknowns.is_empty() || !has_wider_eval { None } else { model.precompute_lowess_inverse_grid(eval_lo, eval_hi, cancelled)? };
 
+    let constant_data_y = if inverse_unknowns.is_empty() { None } else { model.is_constant_on(data_lo, data_hi) };
+    let constant_eval_y = if inverse_unknowns.is_empty() || !has_wider_eval { None } else { model.is_constant_on(eval_lo, eval_hi) };
+
     for &(row_idx, y_unk) in inverse_unknowns {
         check_cancelled(cancelled)?;
         row_labels.push(format!("Row {}", row_idx + 1));
-        let data_roots = model.solve_inverse_with_grid(y_unk, data_lo, data_hi, lowess_data_grid.as_ref());
-        let (val_cell, status) = match data_roots.as_slice() {
-            [x_sol] => (num_cell(*x_sol), String::from("Interpolated")),
-            [first, rest @ ..] => {
-                let all_str: Vec<String> = std::iter::once(*first).chain(rest.iter().copied()).map(format_compact_f64).collect();
-                (num_cell(*first), format!("Multiple crossings ({}): {}", data_roots.len(), all_str.join(", ")))
+        let (val_cell, status) = if let Some(const_y) = constant_data_y.filter(|_| !has_wider_eval || constant_eval_y.is_some()) {
+            let tol = 16.0 * f64::EPSILON * const_y.abs().max(y_unk.abs());
+            if (y_unk - const_y).abs() <= tol {
+                (ResultCell::Empty, String::from("Uninvertible (constant curve)"))
+            } else {
+                (ResultCell::Empty, String::from("Out of curve range (constant curve)"))
             }
-            [] if has_wider_eval => {
-                let eval_roots = model.solve_inverse_with_grid(y_unk, eval_lo, eval_hi, lowess_eval_grid.as_ref());
-                match eval_roots.as_slice() {
-                    [] => (ResultCell::Empty, String::from("Out of curve range")),
-                    [x_sol] => {
-                        extrapolated_count += 1;
-                        (num_cell(*x_sol), format!("Extrapolated (outside data domain [{data_lo_str}, {data_hi_str}])"))
-                    }
-                    [first, rest @ ..] => {
-                        extrapolated_count += 1;
-                        let all_str: Vec<String> = std::iter::once(*first).chain(rest.iter().copied()).map(format_compact_f64).collect();
-                        (num_cell(*first), format!("Multiple crossings ({}, extrapolated): {}", eval_roots.len(), all_str.join(", ")))
+        } else {
+            let data_roots = model.solve_inverse_with_grid(y_unk, data_lo, data_hi, lowess_data_grid.as_ref());
+            match data_roots.as_slice() {
+                [x_sol] => (num_cell(*x_sol), String::from("Interpolated")),
+                [first, rest @ ..] => {
+                    let all_str: Vec<String> = std::iter::once(*first).chain(rest.iter().copied()).map(format_compact_f64).collect();
+                    (num_cell(*first), format!("Multiple crossings ({}): {}", data_roots.len(), all_str.join(", ")))
+                }
+                [] if has_wider_eval => {
+                    let eval_roots = model.solve_inverse_with_grid(y_unk, eval_lo, eval_hi, lowess_eval_grid.as_ref());
+                    match eval_roots.as_slice() {
+                        [] => (ResultCell::Empty, String::from("Out of curve range")),
+                        [x_sol] => {
+                            extrapolated_count += 1;
+                            (num_cell(*x_sol), format!("Extrapolated (outside data domain [{data_lo_str}, {data_hi_str}])"))
+                        }
+                        [first, rest @ ..] => {
+                            extrapolated_count += 1;
+                            let all_str: Vec<String> = std::iter::once(*first).chain(rest.iter().copied()).map(format_compact_f64).collect();
+                            (num_cell(*first), format!("Multiple crossings ({}, extrapolated): {}", eval_roots.len(), all_str.join(", ")))
+                        }
                     }
                 }
+                [] => (ResultCell::Empty, String::from("Out of curve range")),
             }
-            [] => (ResultCell::Empty, String::from("Out of curve range")),
         };
         rows.push(vec![
             ResultCell::Text(ds_title.to_owned()),

@@ -11,7 +11,8 @@ use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 use curvebook_math::{ConfidenceLevel, SafeClamp};
 
 use super::MultipleLinearResult;
-use crate::glm_ext::{LinearTermsContext, LinearTermsData, build_linear_terms, compute_glm_sandwich_cov};
+use super::irls_linalg::{compute_glm_sandwich_cov_scaled, pow2_scale_exp, scale_pow2};
+use crate::glm_ext::{LinearTermsContext, LinearTermsData, build_linear_terms};
 use curvebook_stats_core::common::validate_finite_slice;
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::primitives::regression::compute_vifs;
@@ -140,11 +141,13 @@ fn compute_wls_residuals_dw_and_tss(
 
 struct LinearFitSummary {
     ratio_scale: Option<f64>,
+    rss_r: f64,
     mse_r: f64,
     ss_total: f64,
     ss_reg: f64,
     residual_sd: f64,
     exact_fit: bool,
+    constant_response: bool,
     df_model_f: f64,
     r_squared: f64,
     adj_r2: f64,
@@ -234,22 +237,26 @@ fn compute_linear_fit_summary(input: &LinearFitSummaryInput<'_>) -> Result<Linea
     let mse_r = rss_r / df_resid_f;
     let (f_stat, f_p_val) = if !rss_r.is_finite() || !ss_total_r.is_finite() {
         (f64::NAN, f64::NAN)
-    } else if df_model_f > 0.0 && mse_r > 0.0 {
+    } else if constant_response || ss_reg_r <= 0.0 || df_model_f <= 0.0 {
+        (0.0, 1.0)
+    } else if mse_r > 0.0 {
         let f = (ss_reg_r / df_model_f) / mse_r;
         (f, f_sf(f, df_model_f, df_resid_f)?)
-    } else if df_model_f > 0.0 && ss_reg_r > 0.0 {
-        (f64::INFINITY, 0.0)
     } else {
-        (0.0, 1.0)
+        // Genuine non-constant exact noiseless fit (e.g. NIST StRD Wampler1/Wampler2):
+        // certified omnibus F = MS_reg / 0 = +Inf.
+        (f64::INFINITY, 0.0)
     };
 
     Ok(LinearFitSummary {
         ratio_scale,
+        rss_r,
         mse_r,
         ss_total: ss_total_eff,
         ss_reg,
         residual_sd,
         exact_fit,
+        constant_response,
         df_model_f,
         r_squared,
         adj_r2,
@@ -261,8 +268,14 @@ fn compute_linear_fit_summary(input: &LinearFitSummaryInput<'_>) -> Result<Linea
 pub(crate) struct LinearRegressionCore {
     pub(crate) result: MultipleLinearResult,
     pub(crate) cov_unscaled: DenseMatrix,
+    pub(crate) cov_scaled: DenseMatrix,
+    pub(crate) cov_sd_exp: i32,
     pub(crate) weights: Vec<f64>,
-    pub(crate) mse: f64,
+    pub(crate) ratio_scale: Option<f64>,
+    pub(crate) rss_r: f64,
+    pub(crate) mse_r: f64,
+    pub(crate) exact_fit: bool,
+    pub(crate) constant_response: bool,
 }
 
 pub(crate) struct LinearRegressionCoreSpec<'a> {
@@ -274,6 +287,53 @@ pub(crate) struct LinearRegressionCoreSpec<'a> {
     pub(crate) compute_vif: bool,
     pub(crate) use_sandwich: bool,
     pub(crate) confidence: ConfidenceLevel,
+}
+
+struct LinearCovInput<'a> {
+    x: &'a DenseMatrix,
+    residuals: &'a [f64],
+    w_vec: &'a [f64],
+    cov_unscaled: &'a DenseMatrix,
+    aliased_flags: &'a [bool],
+    residual_sd: f64,
+    df_resid_f: f64,
+    use_sandwich: bool,
+}
+
+fn build_scaled_linear_cov(input: &LinearCovInput<'_>) -> Result<(DenseMatrix, i32, DenseMatrix), StatsError> {
+    let LinearCovInput { x, residuals, w_vec, cov_unscaled, aliased_flags, residual_sd, df_resid_f, use_sandwich } = *input;
+    let n = x.nrows();
+    let p = x.ncols();
+    let (cov_scaled, cov_sd_exp) = if use_sandwich {
+        let score_res: Vec<f64> = residuals.iter().zip(w_vec.iter()).map(|(&r, &w)| w * r).collect();
+        let hc1 = (n as f64) / df_resid_f.max(1.0);
+        compute_glm_sandwich_cov_scaled(x, &score_res, cov_unscaled, hc1)?
+    } else if residual_sd.is_finite() && residual_sd > 0.0 {
+        let exp = pow2_scale_exp(residual_sd);
+        let s_norm = scale_pow2(residual_sd, exp);
+        let s2 = s_norm * s_norm;
+        let mut data = vec![0.0_f64; p * p];
+        for j in 0..p {
+            for k in 0..p {
+                if !aliased_flags[j] && !aliased_flags[k] {
+                    data[j * p + k] = s2 * cov_unscaled.get(j, k).unwrap_or(0.0);
+                }
+            }
+        }
+        (DenseMatrix::from_row_major(p, p, data)?, -exp)
+    } else {
+        (DenseMatrix::zeros(p, p)?, 0)
+    };
+    let mut raw_data = vec![0.0_f64; p * p];
+    for j in 0..p {
+        for k in 0..p {
+            if !aliased_flags[j] && !aliased_flags[k] {
+                let v = cov_scaled.get(j, k).unwrap_or(0.0);
+                raw_data[j * p + k] = scale_pow2(scale_pow2(v, cov_sd_exp), cov_sd_exp);
+            }
+        }
+    }
+    Ok((cov_scaled, cov_sd_exp, DenseMatrix::from_row_major(p, p, raw_data)?))
 }
 
 pub(crate) fn solve_linear_regression_core(spec: &LinearRegressionCoreSpec<'_>) -> Result<LinearRegressionCore, StatsError> {
@@ -347,19 +407,32 @@ pub(crate) fn solve_linear_regression_core(spec: &LinearRegressionCoreSpec<'_>) 
     };
 
     let mse = rss / df_resid_f;
-    let LinearFitSummary { ratio_scale, mse_r, ss_total, ss_reg, residual_sd, exact_fit, df_model_f, r_squared, adj_r2, f_stat, f_p_val } =
-        compute_linear_fit_summary(&LinearFitSummaryInput {
-            y,
-            residuals: &residuals,
-            w_vec: &w_vec,
-            ybar_w,
-            rss,
-            ss_total,
-            max_w_term_scale,
-            rank,
-            df_resid_f,
-            has_intercept,
-        })?;
+    let LinearFitSummary {
+        ratio_scale,
+        rss_r,
+        mse_r,
+        ss_total,
+        ss_reg,
+        residual_sd,
+        exact_fit,
+        constant_response,
+        df_model_f,
+        r_squared,
+        adj_r2,
+        f_stat,
+        f_p_val,
+    } = compute_linear_fit_summary(&LinearFitSummaryInput {
+        y,
+        residuals: &residuals,
+        w_vec: &w_vec,
+        ybar_w,
+        rss,
+        ss_total,
+        max_w_term_scale,
+        rank,
+        df_resid_f,
+        has_intercept,
+    })?;
 
     let mut aliased_flags = vec![false; p];
     for &idx in &sol.aliased_columns {
@@ -368,21 +441,16 @@ pub(crate) fn solve_linear_regression_core(spec: &LinearRegressionCoreSpec<'_>) 
         }
     }
 
-    let cov_beta_mat: DenseMatrix = if use_sandwich {
-        let score_res: Vec<f64> = residuals.iter().zip(w_vec.iter()).map(|(&r, &w)| w * r).collect();
-        let hc1 = (n as f64) / df_resid_f.max(1.0);
-        compute_glm_sandwich_cov(x, &score_res, &cov_unscaled, hc1)?
-    } else {
-        let mut data = vec![0.0_f64; p * p];
-        for j in 0..p {
-            for k in 0..p {
-                if !aliased_flags[j] && !aliased_flags[k] {
-                    data[j * p + k] = mse * cov_unscaled.get(j, k).unwrap_or(0.0);
-                }
-            }
-        }
-        DenseMatrix::from_row_major(p, p, data)?
-    };
+    let (cov_scaled, cov_sd_exp, cov_beta_mat) = build_scaled_linear_cov(&LinearCovInput {
+        x,
+        residuals: &residuals,
+        w_vec: &w_vec,
+        cov_unscaled: &cov_unscaled,
+        aliased_flags: &aliased_flags,
+        residual_sd,
+        df_resid_f,
+        use_sandwich,
+    })?;
 
     // Leverage h_i = w_i * x_i^T (X^T W X)^+ x_i and Cook's distance D_i.
     let mut leverage = Vec::with_capacity(n);
@@ -411,11 +479,8 @@ pub(crate) fn solve_linear_regression_core(spec: &LinearRegressionCoreSpec<'_>) 
 
     let vifs = if compute_vif { compute_vifs(x, weights, has_intercept, &aliased_flags) } else { vec![None; p] };
     let t_crit = student_t_two_sided_isf(confidence.alpha(), df_resid_f)?;
-    let raw_ses: Vec<f64> = if !use_sandwich && ratio_scale.is_some() && residual_sd.is_finite() {
-        (0..p).map(|j| residual_sd * cov_unscaled.get(j, j).unwrap_or(0.0).max(0.0).sqrt()).collect()
-    } else {
-        (0..p).map(|j| cov_beta_mat.get(j, j).unwrap_or(0.0).max(0.0).sqrt()).collect()
-    };
+    let raw_ses: Vec<f64> =
+        (0..p).map(|j| if aliased_flags[j] { 0.0 } else { scale_pow2(cov_scaled.get(j, j).unwrap_or(0.0).max(0.0).sqrt(), cov_sd_exp) }).collect();
     let terms = build_linear_terms(
         &LinearTermsData {
             x_eval: x_fit,
@@ -426,17 +491,32 @@ pub(crate) fn solve_linear_regression_core(spec: &LinearRegressionCoreSpec<'_>) 
             aliased_flags: &aliased_flags,
             vifs: &vifs,
         },
-        LinearTermsContext { has_intercept, rank, rss, mse, df_resid_f, t_crit, exact_fit },
+        LinearTermsContext { has_intercept, rank, rss, mse, ratio_scale, rss_r, mse_r, df_resid_f, t_crit, exact_fit },
     )?;
 
     // Exact Gaussian log-likelihood AIC / AICc / BIC with k_params = rank + 1 (including sigma^2)
-    // and -sum ln(w_i) when weighted (matching R stats::AIC(lm)).
+    // and -sum ln(w_i) when weighted (matching R stats::AIC(lm)). On exact zero-residual /
+    // constant-response fits the Gaussian profile likelihood diverges (`sigma^2 -> 0`), so emit
+    // `NaN` (omitted on sheets with footnote) rather than clamping at an arbitrary `1e-300` floor.
     let nf = n as f64;
     let k_ic = (rank + 1) as f64;
-    let neg2_ll = nf * (rss / nf).max(1e-300).ln() + nf + nf * (2.0 * std::f64::consts::PI).ln() - sum_ln_w;
-    let aic = neg2_ll + 2.0 * k_ic;
-    let aicc = if nf - k_ic - 1.0 > 0.0 { aic + (2.0 * k_ic * (k_ic + 1.0)) / (nf - k_ic - 1.0) } else { f64::INFINITY };
-    let bic = neg2_ll + k_ic * nf.ln();
+    let (aic, aicc, bic) = if exact_fit || !rss_r.is_finite() || rss_r <= 0.0 {
+        (f64::NAN, f64::NAN, f64::NAN)
+    } else {
+        let ln_sigma2 = match ratio_scale {
+            Some(scale) if scale.is_finite() && scale > 0.0 => 2.0 * scale.ln() + (rss_r / nf).ln(),
+            _ => (rss / nf).ln(),
+        };
+        if !ln_sigma2.is_finite() {
+            (f64::NAN, f64::NAN, f64::NAN)
+        } else {
+            let neg2_ll = nf * ln_sigma2 + nf + nf * (2.0 * std::f64::consts::PI).ln() - sum_ln_w;
+            let aic_v = neg2_ll + 2.0 * k_ic;
+            let aicc_v = if nf - k_ic - 1.0 > 0.0 { aic_v + (2.0 * k_ic * (k_ic + 1.0)) / (nf - k_ic - 1.0) } else { f64::INFINITY };
+            let bic_v = neg2_ll + k_ic * nf.ln();
+            (aic_v, aicc_v, bic_v)
+        }
+    };
 
     let cov_beta: Vec<Vec<f64>> = (0..p)
         .map(|j| (0..p).map(|k| if aliased_flags[j] || aliased_flags[k] { 0.0 } else { cov_beta_mat.get(j, k).unwrap_or(0.0) }).collect())
@@ -471,8 +551,14 @@ pub(crate) fn solve_linear_regression_core(spec: &LinearRegressionCoreSpec<'_>) 
             cov_beta,
         },
         cov_unscaled,
+        cov_scaled,
+        cov_sd_exp,
         weights: w_vec,
-        mse,
+        ratio_scale,
+        rss_r,
+        mse_r,
+        exact_fit,
+        constant_response,
     })
 }
 

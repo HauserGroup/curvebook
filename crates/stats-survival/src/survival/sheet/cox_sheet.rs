@@ -11,7 +11,7 @@ use super::SurvivalStatusCoding;
 use crate::cox_ext::{compute_cox_snell_rows, cox_aic_and_aicc_by_events, parse_survival_status_with_policy, predict_cox_profile_survival};
 use curvebook_stats_core::common::{
     KvTabBuilder, TabBuilder, checklist_item, ci_cell, finite_ci_cell, is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha,
-    push_scalar, record_omitted_row_reason, text_cell,
+    push_scalar, record_omitted_row_reason, text_cell, values_equal_within_rounding,
 };
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::formula_design::{
@@ -84,8 +84,23 @@ pub(super) fn append_cox_ph_scalars_and_tabs(
         String::from("Schoenfeld P"),
     ]);
     let mut labels = Vec::with_capacity(cox.covariates.len());
+    let mut hr_scale_unavail = false;
     for cov in &cox.covariates {
         labels.push(cov.name.clone());
+        let estimable = cox.converged && cov.se.is_finite() && cov.se > 0.0;
+        let hr_cell = if cov.beta.is_finite() && !cov.hazard_ratio.is_finite() {
+            hr_scale_unavail = true;
+            text_cell("Exceeds f64 range")
+        } else {
+            num_cell(cov.hazard_ratio)
+        };
+        let hr_ci_collapsed = !cov.hr_ci.0.is_finite() || !cov.hr_ci.1.is_finite() || values_equal_within_rounding(cov.hr_ci.0, cov.hr_ci.1);
+        let hr_ci_cell = if estimable && hr_ci_collapsed {
+            hr_scale_unavail = true;
+            curvebook_doc::ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Unavailable, upper: curvebook_doc::CiBound::Unavailable }
+        } else {
+            ci_cell(cov.hr_ci.0, cov.hr_ci.1)
+        };
         cox_tab.push_row(
             cov.name.clone(),
             [
@@ -93,10 +108,15 @@ pub(super) fn append_cox_ph_scalars_and_tabs(
                 num_cell(cov.se),
                 num_cell(cov.z_statistic),
                 p_cell_at_alpha(cov.p_value, p_fmt, confidence.alpha()),
-                num_cell(cov.hazard_ratio),
-                ci_cell(cov.hr_ci.0, cov.hr_ci.1),
+                hr_cell,
+                hr_ci_cell,
                 p_cell_at_alpha(cov.schoenfeld_p, p_fmt, confidence.alpha()),
             ],
+        );
+    }
+    if hr_scale_unavail {
+        cox_tab.push_footnote(
+            "Per-unit Hazard Ratio or HR CI exceeded floating-point precision/range at extreme covariate scale and is marked unavailable or \"Exceeds f64 range\"; Wald z and P values remain scale-invariant.",
         );
     }
     if !cox.converged || has_non_estimable {
@@ -131,20 +151,28 @@ pub(super) fn append_cox_ph_scalars_and_tabs(
                 String::from("CI method"),
             ]);
     for ((cov, &(b_lo, b_hi)), &vif) in cox.covariates.iter().zip(beta_cis.iter()).zip(vifs.iter()) {
+        let estimable = cox.converged && cov.se.is_finite() && cov.se > 0.0;
         let se_hr = if cov.hazard_ratio.is_finite() && cov.se.is_finite() { cov.hazard_ratio * cov.se } else { f64::NAN };
+        let hr_cell = if cov.beta.is_finite() && !cov.hazard_ratio.is_finite() { text_cell("Exceeds f64 range") } else { num_cell(cov.hazard_ratio) };
+        let se_hr_cell = if estimable && !se_hr.is_finite() { text_cell("Exceeds f64 range") } else { num_cell(se_hr) };
+        let hr_ci_collapsed = !cov.hr_ci.0.is_finite() || !cov.hr_ci.1.is_finite() || values_equal_within_rounding(cov.hr_ci.0, cov.hr_ci.1);
+        let hr_ci_cell = if estimable && hr_ci_collapsed {
+            curvebook_doc::ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Unavailable, upper: curvebook_doc::CiBound::Unavailable }
+        } else {
+            finite_ci_cell(cov.hr_ci.0, cov.hr_ci.1)
+        };
+        let beta_ci_cell = if estimable && (!b_lo.is_finite() || !b_hi.is_finite() || values_equal_within_rounding(b_lo, b_hi)) {
+            curvebook_doc::ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Unavailable, upper: curvebook_doc::CiBound::Unavailable }
+        } else {
+            finite_ci_cell(b_lo, b_hi)
+        };
         beta_ci_tab.push_row(
             cov.name.clone(),
-            [
-                num_cell(cov.beta),
-                num_cell(cov.se),
-                finite_ci_cell(b_lo, b_hi),
-                num_cell(cov.hazard_ratio),
-                num_cell(se_hr),
-                finite_ci_cell(cov.hr_ci.0, cov.hr_ci.1),
-                opt_num_cell(vif),
-                text_cell(ci_lbl),
-            ],
+            [num_cell(cov.beta), num_cell(cov.se), beta_ci_cell, hr_cell, se_hr_cell, hr_ci_cell, opt_num_cell(vif), text_cell(ci_lbl)],
         );
+    }
+    if hr_scale_unavail {
+        beta_ci_tab.push_footnote("Per-unit Hazard Ratio, SE(HR), or HR CI exceeded floating-point precision/range at extreme covariate scale.");
     }
     out.tabs.push(beta_ci_tab.build());
 

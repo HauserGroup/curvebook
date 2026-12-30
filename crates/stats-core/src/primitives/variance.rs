@@ -71,21 +71,25 @@ pub fn levene_variance_core(groups: &[&[f64]], use_median: bool) -> Result<Leven
         };
         max_abs = grp.iter().fold(max_abs, |m, &v| m.max(v.abs()));
         let mut z = Vec::with_capacity(grp.len());
-        let mut overflowed = false;
-        for &v in *grp {
-            let d = (v - center).abs();
-            if !d.is_finite() {
-                overflowed = true;
-                break;
-            }
-            z.push(d);
-        }
-        if overflowed {
-            half_scaled = true;
-            z.clear();
-            let c_half = center * 0.5;
+        if curvebook_math::varies_only_by_rounding(grp) {
+            z.resize(grp.len(), 0.0);
+        } else {
+            let mut overflowed = false;
             for &v in *grp {
-                z.push((v * 0.5 - c_half).abs());
+                let d = (v - center).abs();
+                if !d.is_finite() {
+                    overflowed = true;
+                    break;
+                }
+                z.push(d);
+            }
+            if overflowed {
+                half_scaled = true;
+                z.clear();
+                let c_half = center * 0.5;
+                for &v in *grp {
+                    z.push((v * 0.5 - c_half).abs());
+                }
             }
         }
         all_z.extend_from_slice(&z);
@@ -96,10 +100,14 @@ pub fn levene_variance_core(groups: &[&[f64]], use_median: bool) -> Result<Leven
         // Re-align all groups on the same exact 2^-1 deviation scale when any group spanned > f64::MAX.
         all_z.clear();
         for (grp, (&center, zg)) in groups.iter().zip(centers.iter().zip(z_groups.iter_mut())) {
-            let c_half = center * 0.5;
             zg.clear();
-            for &v in *grp {
-                zg.push((v * 0.5 - c_half).abs());
+            if curvebook_math::varies_only_by_rounding(grp) {
+                zg.resize(grp.len(), 0.0);
+            } else {
+                let c_half = center * 0.5;
+                for &v in *grp {
+                    zg.push((v * 0.5 - c_half).abs());
+                }
             }
             all_z.extend_from_slice(zg);
         }
@@ -203,5 +211,15 @@ mod tests {
         let c2 = [2e200, 2e200, 2e200, 2e200];
         let zero = levene_variance_core(&[&c1, &c2], true).expect("constant groups");
         assert!(zero.ss_within <= zero.ss_within_noise_floor);
+
+        // 1-ULP rounding dust within a constant group must not fabricate F = 9, P = 0.0077.
+        let ulp_a = [0.3, 0.3, 0.3, 0.1_f64 + 0.2_f64];
+        let ulp_b = [0.3, 0.3, 0.3, 0.3];
+        for use_median in [false, true] {
+            let res = levene_variance_core(&[&ulp_a, &ulp_b], use_median).expect("1-ULP Levene");
+            assert_eq!(res.test.f_statistic, 0.0);
+            assert_eq!(res.test.p_value, 1.0);
+            assert!(res.ss_within <= res.ss_within_noise_floor);
+        }
     }
 }

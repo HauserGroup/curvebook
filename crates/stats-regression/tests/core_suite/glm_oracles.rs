@@ -1323,3 +1323,96 @@ fn separated_logistic_data_with_a_far_x_value_is_still_reported_as_separated() {
     let r = multiple_logistic_regression(&design, &y, &[String::from("Intercept"), String::from("x")], false, ConfidenceLevel::default()).unwrap();
     assert!(r.separation_detected && !r.converged);
 }
+
+#[test]
+fn distant_x_1e8_and_1e12_glms_match_bulk_mle_and_linear_zero_resid_omits_fake_aic() {
+    use curvebook_stats_regression::regression::multiple_linear_regression;
+
+    let cl = ConfidenceLevel::default();
+    let names = [String::from("Intercept"), String::from("x")];
+
+    // 1. Logistic GLM at xfar = 1e8 and 1e12 matches bulk MLE (zero-weight distant row identity).
+    let x_log_bulk = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 4.0, 4.0, 4.0, 8.0, 8.0, 8.0, 16.0, 16.0, 16.0];
+    let y_log_bulk = [1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+    let d_log_bulk = DenseMatrix::from_fn(x_log_bulk.len(), 2, |r, c| if c == 0 { 1.0 } else { x_log_bulk[r] }).unwrap();
+    let ref_log = multiple_logistic_regression(&d_log_bulk, &y_log_bulk, &names, false, cl).unwrap();
+    assert!(ref_log.converged && !ref_log.separation_detected);
+    for x_far in [1.0e8_f64, 1.0e12] {
+        let mut xs = x_log_bulk.to_vec();
+        let mut ys = y_log_bulk.to_vec();
+        xs.push(x_far);
+        ys.push(0.0);
+        let d = DenseMatrix::from_fn(xs.len(), 2, |r, c| if c == 0 { 1.0 } else { xs[r] }).unwrap();
+        let fit = multiple_logistic_regression(&d, &ys, &names, false, cl).unwrap();
+        assert!(fit.converged && !fit.separation_detected, "logistic xfar={x_far:e}");
+        for j in 0..2 {
+            assert_approx_eq(fit.terms[j].beta, ref_log.terms[j].beta, 1e-9, 1e-9, "logistic far beta");
+            assert_approx_eq(fit.terms[j].se, ref_log.terms[j].se, 1e-9, 1e-9, "logistic far se");
+        }
+        assert_approx_eq(fit.log_lik_model, ref_log.log_lik_model, 1e-11, 1e-11, "logistic far ll");
+    }
+
+    // 2. Poisson and NB2 GLMs at xfar = 1e8 and 1e12 match bulk MLE.
+    let x_cnt_bulk = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 4.0, 4.0, 8.0, 8.0, 24.0, 24.0, 48.0, 48.0, 96.0, 96.0, 240.0, 240.0];
+    let y_pois_bulk = [100.0, 95.0, 62.0, 58.0, 36.0, 40.0, 14.0, 12.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let y_nb_bulk = [130.0, 60.0, 90.0, 31.0, 20.0, 55.0, 22.0, 6.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let d_cnt_bulk = DenseMatrix::from_fn(x_cnt_bulk.len(), 2, |r, c| if c == 0 { 1.0 } else { x_cnt_bulk[r] }).unwrap();
+    let ref_pois = multiple_poisson_regression(&d_cnt_bulk, &y_pois_bulk, &names, false, cl).unwrap();
+    let ref_nb = multiple_negbin_regression(&d_cnt_bulk, &y_nb_bulk, &names, false, cl).unwrap();
+    for x_far in [1.0e8_f64, 1.0e12] {
+        let mut xs = x_cnt_bulk.to_vec();
+        xs.push(x_far);
+        let d = DenseMatrix::from_fn(xs.len(), 2, |r, c| if c == 0 { 1.0 } else { xs[r] }).unwrap();
+
+        let mut yp = y_pois_bulk.to_vec();
+        yp.push(0.0);
+        let fp = multiple_poisson_regression(&d, &yp, &names, false, cl).unwrap();
+        assert!(fp.converged, "poisson xfar={x_far:e}");
+        for j in 0..2 {
+            assert_approx_eq(fp.terms[j].beta, ref_pois.terms[j].beta, 1e-9, 1e-9, "poisson far beta");
+            assert_approx_eq(fp.terms[j].se, ref_pois.terms[j].se, 1e-9, 1e-9, "poisson far se");
+        }
+        assert_approx_eq(fp.log_lik_model, ref_pois.log_lik_model, 1e-11, 1e-11, "poisson far ll");
+
+        let mut yn = y_nb_bulk.to_vec();
+        yn.push(0.0);
+        let fn_b = multiple_negbin_regression(&d, &yn, &names, false, cl).unwrap();
+        assert!(fn_b.converged, "negbin xfar={x_far:e}");
+        for j in 0..2 {
+            assert_approx_eq(fn_b.terms[j].beta, ref_nb.terms[j].beta, 1e-7, 1e-7, "negbin far beta");
+            assert_approx_eq(fn_b.terms[j].se, ref_nb.terms[j].se, 1e-7, 1e-7, "negbin far se");
+        }
+        assert_approx_eq(fn_b.theta, ref_nb.theta, 1e-7, 1e-7, "negbin far theta");
+        assert_approx_eq(fn_b.log_lik_model, ref_nb.log_lik_model, 1e-9, 1e-9, "negbin far ll");
+    }
+
+    // 3. Linear GLM exact zero-residual and constant/1-ULP-constant responses omit fake finite AIC/AICc/BIC.
+    let xs8 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+    let d_int = DenseMatrix::from_fn(8, 2, |r, c| if c == 0 { 1.0 } else { xs8[r] }).unwrap();
+    let d_noint = DenseMatrix::from_fn(8, 1, |r, _| xs8[r]).unwrap();
+    let y_ulp = [0.3, 0.3, 0.3, 0.3, 0.1_f64 + 0.2_f64, 0.1_f64 + 0.2_f64, 0.1_f64 + 0.2_f64, 0.1_f64 + 0.2_f64];
+    for (label, fit, is_const) in [
+        ("const_0.1", multiple_linear_regression(&d_int, &[0.1; 8], &names, true, false, cl).unwrap(), true),
+        ("const_ulp", multiple_linear_regression(&d_int, &y_ulp, &names, true, false, cl).unwrap(), true),
+        ("noint_zero", multiple_linear_regression(&d_noint, &[0.0; 8], &[String::from("x")], false, false, cl).unwrap(), true),
+        (
+            "noint_exact_2x",
+            multiple_linear_regression(&d_noint, &[2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0], &[String::from("x")], false, false, cl).unwrap(),
+            false,
+        ),
+    ] {
+        assert!(
+            fit.aic.is_nan() && fit.aicc.is_nan() && fit.bic.is_nan(),
+            "{label}: zero-residual linear fit must omit fake finite IC: aic={}",
+            fit.aic
+        );
+        if is_const {
+            assert!(
+                fit.f_statistic == 0.0 && fit.f_p_value == 1.0,
+                "{label}: constant response must give F=0, P=1, got F={}, P={}",
+                fit.f_statistic,
+                fit.f_p_value
+            );
+        }
+    }
+}

@@ -18,7 +18,9 @@ use curvebook_doc::{RepeatedMeasuresDesign, SumOfSquaresType};
 use curvebook_math::dist::f_sf;
 use curvebook_math::sum::NeumaierSum;
 
-use crate::effect_sizes::{clamp_ss_roundoff, constant_response, f_ratio_p, partial_eta_squared, settled_constant_blocks};
+use crate::effect_sizes::{
+    clamp_ss_roundoff, constant_response, f_ratio_p, partial_eta_squared, pow2_scale_exp, scale_pow2, settled_constant_blocks,
+};
 use crate::one_way::{compute_sphericity_from_cov_contrast, helmert_contrast_matrix, kronecker_dense, pooled_within_group_cov, unit_row_vector};
 use crate::results::{
     FactorialAnovaResult, FactorialAnovaTerm, RmSphericityCorrection, RmThreeWayAnovaResult, RmTwoWayAnovaResult, RmTwoWaySphericities,
@@ -130,6 +132,7 @@ pub(crate) struct RmBalancedPostHocModel {
     pub(crate) err_b_df: f64,
     pub(crate) err_ab_ms: f64,
     pub(crate) err_ab_df: f64,
+    pub(crate) err_exp: i32,
     pub(crate) cell_samples: Vec<Vec<Vec<f64>>>,
 }
 
@@ -214,44 +217,58 @@ pub(crate) fn fit_rm_two_way_anova_with_posthoc(
         subj_means[s] = s_acc.total() / (af * bf);
     }
     let gm = grand_sum.total() / (total_n as f64);
+    let mut max_dev = 0.0_f64;
+    for mat in subject_data {
+        for r_vec in mat {
+            for &v in r_vec {
+                max_dev = max_dev.max((v - gm).abs());
+            }
+        }
+    }
+    let exp = pow2_scale_exp(max_dev);
+    let scaled_max_abs = scale_pow2(data_max_abs, -exp);
+    let unscale_ss = |v: f64| scale_pow2(scale_pow2(v, exp), exp);
 
-    let ss_a = clamp_ss_roundoff(row_means.iter().map(|&m| sf * bf * (m - gm).powi(2)).sum(), data_max_abs, total_n);
-    let ss_b = clamp_ss_roundoff(col_means.iter().map(|&m| sf * af * (m - gm).powi(2)).sum(), data_max_abs, total_n);
+    let ss_a = clamp_ss_roundoff(row_means.iter().map(|&m| sf * bf * scale_pow2(m - gm, -exp).powi(2)).sum(), scaled_max_abs, total_n);
+    let ss_b = clamp_ss_roundoff(col_means.iter().map(|&m| sf * af * scale_pow2(m - gm, -exp).powi(2)).sum(), scaled_max_abs, total_n);
     let mut ss_ab = 0.0_f64;
     for i in 0..a {
         for j in 0..b {
-            let eff = cell_means[i][j] - row_means[i] - col_means[j] + gm;
+            let eff = scale_pow2(cell_means[i][j] - row_means[i] - col_means[j] + gm, -exp);
             ss_ab += sf * eff * eff;
         }
     }
-    let ss_ab = clamp_ss_roundoff(ss_ab, data_max_abs, total_n);
-    let ss_s = clamp_ss_roundoff(subj_means.iter().map(|&m| af * bf * (m - gm).powi(2)).sum(), data_max_abs, total_n);
+    let ss_ab = clamp_ss_roundoff(ss_ab, scaled_max_abs, total_n);
+    let ss_s = clamp_ss_roundoff(subj_means.iter().map(|&m| af * bf * scale_pow2(m - gm, -exp).powi(2)).sum(), scaled_max_abs, total_n);
     let mut ss_sa = 0.0_f64;
     let mut ss_sb = 0.0_f64;
     let mut ss_sab = 0.0_f64;
     for s in 0..s_count {
         for i in 0..a {
-            let ea = subj_row_means[s][i] - subj_means[s] - row_means[i] + gm;
+            let ea = scale_pow2(subj_row_means[s][i] - subj_means[s] - row_means[i] + gm, -exp);
             ss_sa += bf * ea * ea;
         }
         for j in 0..b {
-            let eb = subj_col_means[s][j] - subj_means[s] - col_means[j] + gm;
+            let eb = scale_pow2(subj_col_means[s][j] - subj_means[s] - col_means[j] + gm, -exp);
             ss_sb += af * eb * eb;
         }
         for i in 0..a {
             for j in 0..b {
-                let e = subject_data[s][i][j] - subj_row_means[s][i] - subj_col_means[s][j] - cell_means[i][j]
-                    + subj_means[s]
-                    + row_means[i]
-                    + col_means[j]
-                    - gm;
+                let e = scale_pow2(
+                    subject_data[s][i][j] - subj_row_means[s][i] - subj_col_means[s][j] - cell_means[i][j]
+                        + subj_means[s]
+                        + row_means[i]
+                        + col_means[j]
+                        - gm,
+                    -exp,
+                );
                 ss_sab += e * e;
             }
         }
     }
-    let ss_sa = clamp_ss_roundoff(ss_sa, data_max_abs, total_n);
-    let ss_sb = clamp_ss_roundoff(ss_sb, data_max_abs, total_n);
-    let ss_sab = clamp_ss_roundoff(ss_sab, data_max_abs, total_n);
+    let ss_sa = clamp_ss_roundoff(ss_sa, scaled_max_abs, total_n);
+    let ss_sb = clamp_ss_roundoff(ss_sb, scaled_max_abs, total_n);
+    let ss_sab = clamp_ss_roundoff(ss_sab, scaled_max_abs, total_n);
 
     let dfa = af - 1.0;
     let dfb = bf - 1.0;
@@ -317,9 +334,9 @@ pub(crate) fn fit_rm_two_way_anova_with_posthoc(
             let p = apply_rm_sphericity_p(f, df.max(1.0), e_df.max(1.0), sph_opt, correction)?;
             Ok(FactorialAnovaTerm {
                 name,
-                ss,
+                ss: unscale_ss(ss),
                 df,
-                ms,
+                ms: unscale_ss(ms),
                 f_statistic: Some(f),
                 p_value: Some(p),
                 den_df: Some(e_df),
@@ -337,7 +354,8 @@ pub(crate) fn fit_rm_two_way_anova_with_posthoc(
         terms.push(make_term(format!("{row_name} × {col_name}"), ss_ab, dfab, err_ab_ss, err_ab_df, term_sphs[2])?);
     }
 
-    let make_stratum = |name: String, ss: f64, df: f64| crate::results::FactorialErrorStratum { name, ss, df, ms: ss / df.max(1.0) };
+    let make_stratum =
+        |name: String, ss: f64, df: f64| crate::results::FactorialErrorStratum { name, ss: unscale_ss(ss), df, ms: unscale_ss(ss / df.max(1.0)) };
     let error_strata = match rm_design {
         RepeatedMeasuresDesign::ColumnFactorMatched => vec![
             make_stratum(format!("Subjects ({row_name})"), err_a_ss, err_a_df),
@@ -357,14 +375,14 @@ pub(crate) fn fit_rm_two_way_anova_with_posthoc(
     };
 
     let df_resid = err_ab_df;
-    let ms_resid = err_ab_ss / df_resid.max(1.0);
+    let ms_resid = unscale_ss(err_ab_ss / df_resid.max(1.0));
     let anova = FactorialAnovaResult {
         terms,
-        ss_residual: err_ab_ss,
+        ss_residual: unscale_ss(err_ab_ss),
         df_residual: df_resid,
         ms_residual: ms_resid,
         error_strata,
-        ss_total,
+        ss_total: unscale_ss(ss_total),
         df_total: (total_n - 1) as f64,
         total_n,
         unbalanced: false,
@@ -397,8 +415,9 @@ pub(crate) fn fit_rm_two_way_anova_with_posthoc(
         err_a_df,
         err_b_ms: err_b_ss / err_b_df.max(1.0),
         err_b_df,
-        err_ab_ms: ms_resid,
+        err_ab_ms: err_ab_ss / df_resid.max(1.0),
         err_ab_df,
+        err_exp: exp,
         cell_samples,
     };
     Ok((rm_res, post_hoc))
@@ -530,11 +549,12 @@ fn build_split_plot_posthoc(
     groups: &[Vec<Vec<f64>>],
     stats: &SplitPlotStats,
     rm_design: RepeatedMeasuresDesign,
-    ms_subj: f64,
-    df_subj: f64,
-    ms_err_w: f64,
-    df_err_w: f64,
+    err_subj: (f64, f64),
+    err_w: (f64, f64),
+    err_exp: i32,
 ) -> RmBalancedPostHocModel {
+    let (ms_subj, df_subj) = err_subj;
+    let (ms_err_w, df_err_w) = err_w;
     let g_count = stats.g_count;
     let w_count = stats.w_count;
     let s_count = stats.group_counts.first().copied().unwrap_or(0);
@@ -560,6 +580,7 @@ fn build_split_plot_posthoc(
             err_b_df: df_err_w,
             err_ab_ms: ms_err_w,
             err_ab_df: df_err_w,
+            err_exp,
             cell_samples,
         }
     } else {
@@ -586,6 +607,7 @@ fn build_split_plot_posthoc(
             err_b_df: df_subj,
             err_ab_ms: ms_err_w,
             err_ab_df: df_err_w,
+            err_exp,
             cell_samples,
         }
     }
@@ -638,6 +660,11 @@ pub(crate) fn fit_rm_two_way_split_plot_with_posthoc(
     let df_inter = df_between * df_within;
     let df_subj = nf - gf;
 
+    let max_dev = groups.iter().flatten().flatten().map(|&v| (v - stats.grand_wt).abs()).fold(0.0_f64, f64::max);
+    let exp = pow2_scale_exp(max_dev);
+    let scaled_max_abs = scale_pow2(stats.data_max_abs, -exp);
+    let unscale_ss = |v: f64| scale_pow2(scale_pow2(v, exp), exp);
+
     let mut ss_between_raw = NeumaierSum::new();
     let mut ss_subj_raw = NeumaierSum::new();
     let mut ss_err_raw = NeumaierSum::new();
@@ -646,41 +673,41 @@ pub(crate) fn fit_rm_two_way_split_plot_with_posthoc(
 
     for (g, grp) in groups.iter().enumerate() {
         let ng_f = stats.group_counts[g] as f64;
-        ss_between_raw.add(wf * ng_f * (stats.grp_means[g] - stats.grand_wt).powi(2));
+        ss_between_raw.add(wf * ng_f * scale_pow2(stats.grp_means[g] - stats.grand_wt, -exp).powi(2));
         for (s, subj) in grp.iter().enumerate() {
             let sm = stats.subj_means[g][s];
-            ss_subj_raw.add(wf * (sm - stats.grp_means[g]).powi(2));
+            ss_subj_raw.add(wf * scale_pow2(sm - stats.grp_means[g], -exp).powi(2));
             for (w, &v) in subj.iter().enumerate() {
-                let resid = v - sm - stats.cell_means_gw[g][w] + stats.grp_means[g];
+                let resid = scale_pow2(v - sm - stats.cell_means_gw[g][w] + stats.grp_means[g], -exp);
                 ss_err_raw.add(resid * resid);
-                ss_total_raw.add((v - stats.grand_wt).powi(2));
+                ss_total_raw.add(scale_pow2(v - stats.grand_wt, -exp).powi(2));
             }
         }
         for w in 0..stats.w_count {
-            let dev = (stats.cell_means_gw[g][w] - stats.grp_means[g]) - (stats.wt_w_means[w] - stats.grand_wt);
+            let dev = scale_pow2((stats.cell_means_gw[g][w] - stats.grp_means[g]) - (stats.wt_w_means[w] - stats.grand_wt), -exp);
             ss_inter_raw.add(ng_f * dev * dev);
         }
     }
 
     let inv_n_sum: f64 = stats.group_counts.iter().map(|&n| 1.0 / (n as f64)).sum();
     let n_h = gf / inv_n_sum;
-    let ss_within_t3_raw: f64 = gf * n_h * stats.unw_w_means.iter().map(|&m| (m - stats.unw_grand).powi(2)).sum::<f64>();
-    let ss_within_wt_raw: f64 = nf * stats.wt_w_means.iter().map(|&m| (m - stats.grand_wt).powi(2)).sum::<f64>();
+    let ss_within_t3_raw: f64 = gf * n_h * stats.unw_w_means.iter().map(|&m| scale_pow2(m - stats.unw_grand, -exp).powi(2)).sum::<f64>();
+    let ss_within_wt_raw: f64 = nf * stats.wt_w_means.iter().map(|&m| scale_pow2(m - stats.grand_wt, -exp).powi(2)).sum::<f64>();
 
-    let ss_between = clamp_ss_roundoff(ss_between_raw.total(), stats.data_max_abs, stats.total_n);
-    let ss_subj = clamp_ss_roundoff(ss_subj_raw.total(), stats.data_max_abs, stats.total_n);
-    let ss_err_w_full = clamp_ss_roundoff(ss_err_raw.total(), stats.data_max_abs, stats.total_n);
-    let ss_inter = clamp_ss_roundoff(ss_inter_raw.total(), stats.data_max_abs, stats.total_n);
-    let ss_total = clamp_ss_roundoff(ss_total_raw.total(), stats.data_max_abs, stats.total_n);
+    let ss_between = clamp_ss_roundoff(ss_between_raw.total(), scaled_max_abs, stats.total_n);
+    let ss_subj = clamp_ss_roundoff(ss_subj_raw.total(), scaled_max_abs, stats.total_n);
+    let ss_err_w_full = clamp_ss_roundoff(ss_err_raw.total(), scaled_max_abs, stats.total_n);
+    let ss_inter = clamp_ss_roundoff(ss_inter_raw.total(), scaled_max_abs, stats.total_n);
+    let ss_total = clamp_ss_roundoff(ss_total_raw.total(), scaled_max_abs, stats.total_n);
 
     let (ss_within, err_w_ss, err_w_df) = if include_interaction {
         let ss_w = match ss_type {
-            SumOfSquaresType::TypeIII => clamp_ss_roundoff(ss_within_t3_raw, stats.data_max_abs, stats.total_n),
-            SumOfSquaresType::TypeI => clamp_ss_roundoff(ss_within_wt_raw, stats.data_max_abs, stats.total_n),
+            SumOfSquaresType::TypeIII => clamp_ss_roundoff(ss_within_t3_raw, scaled_max_abs, stats.total_n),
+            SumOfSquaresType::TypeI => clamp_ss_roundoff(ss_within_wt_raw, scaled_max_abs, stats.total_n),
         };
         (ss_w, ss_err_w_full, df_subj * df_within)
     } else {
-        (clamp_ss_roundoff(ss_within_wt_raw, stats.data_max_abs, stats.total_n), ss_err_w_full + ss_inter, (nf - 1.0) * df_within)
+        (clamp_ss_roundoff(ss_within_wt_raw, scaled_max_abs, stats.total_n), ss_err_w_full + ss_inter, (nf - 1.0) * df_within)
     };
 
     let sph_w = compute_split_plot_sphericity(groups, &stats, include_interaction)?;
@@ -692,9 +719,9 @@ pub(crate) fn fit_rm_two_way_split_plot_with_posthoc(
             let p = apply_rm_sphericity_p(f, df.max(1.0), e_df.max(1.0), sph, correction)?;
             Ok(FactorialAnovaTerm {
                 name,
-                ss,
+                ss: unscale_ss(ss),
                 df,
-                ms,
+                ms: unscale_ss(ms),
                 f_statistic: Some(f),
                 p_value: Some(p),
                 den_df: Some(e_df),
@@ -705,7 +732,8 @@ pub(crate) fn fit_rm_two_way_split_plot_with_posthoc(
         };
 
     let [row_name, col_name] = factor_names;
-    let make_stratum = |name: String, ss: f64, df: f64| crate::results::FactorialErrorStratum { name, ss, df, ms: ss / df.max(1.0) };
+    let make_stratum =
+        |name: String, ss: f64, df: f64| crate::results::FactorialErrorStratum { name, ss: unscale_ss(ss), df, ms: unscale_ss(ss / df.max(1.0)) };
     let error_strata = match rm_design {
         RepeatedMeasuresDesign::ColumnFactorMatched => vec![
             make_stratum(format!("Subjects ({row_name})"), ss_subj, df_subj),
@@ -742,27 +770,37 @@ pub(crate) fn fit_rm_two_way_split_plot_with_posthoc(
         terms.push(make_term(format!("{row_name} × {col_name}"), ss_inter, df_inter, err_w_ss, err_w_df, Some(&sph_w))?);
     }
 
-    let ms_subj = ss_subj / df_subj.max(1.0);
-    let ms_err_w = err_w_ss / err_w_df.max(1.0);
+    let ms_subj_s = ss_subj / df_subj.max(1.0);
+    let ms_err_w_s = err_w_ss / err_w_df.max(1.0);
+    let ms_err_w = unscale_ss(ms_err_w_s);
     let unbalanced = stats.group_counts.iter().any(|&n| n != stats.group_counts[0]);
     let anova = FactorialAnovaResult {
         terms,
-        ss_residual: err_w_ss,
+        ss_residual: unscale_ss(err_w_ss),
         df_residual: err_w_df,
         ms_residual: ms_err_w,
         error_strata,
-        ss_total,
+        ss_total: unscale_ss(ss_total),
         df_total: (stats.total_n - 1) as f64,
         total_n: stats.total_n,
         unbalanced,
         ss_type,
     };
     let rm_res = RmTwoWayAnovaResult { anova, design: rm_design, sphericities, correction, term_error_dfs };
-    let post_hoc = build_split_plot_posthoc(groups, &stats, rm_design, ms_subj, df_subj, ms_err_w, err_w_df);
+    let post_hoc = build_split_plot_posthoc(groups, &stats, rm_design, (ms_subj_s, df_subj), (ms_err_w_s, err_w_df), exp);
     Ok((rm_res, post_hoc))
 }
 
-fn compute_three_way_lattice_ss(subject_data: &[Vec<Vec<Vec<f64>>>], dims: [usize; 4], gm: f64, data_max_abs: f64, total_n: usize) -> [f64; 16] {
+fn compute_three_way_lattice_ss(
+    subject_data: &[Vec<Vec<Vec<f64>>>],
+    dims: [usize; 4],
+    gm: f64,
+    data_max_abs: f64,
+    total_n: usize,
+) -> ([f64; 16], i32) {
+    let max_dev = subject_data.iter().flatten().flatten().flatten().map(|&v| (v - gm).abs()).fold(0.0_f64, f64::max);
+    let exp = pow2_scale_exp(max_dev);
+    let scaled_max_abs = scale_pow2(data_max_abs, -exp);
     let mut c_vals = [0.0_f64; 16];
     for (mask, c_slot) in c_vals.iter_mut().enumerate().skip(1) {
         let mut cell_count = 1_usize;
@@ -786,7 +824,7 @@ fn compute_three_way_lattice_ss(subject_data: &[Vec<Vec<Vec<f64>>>], dims: [usiz
                                 flat = flat * dims[bit] + coord;
                             }
                         }
-                        sums[flat] += v - gm;
+                        sums[flat] += scale_pow2(v - gm, -exp);
                     }
                 }
             }
@@ -804,9 +842,9 @@ fn compute_three_way_lattice_ss(subject_data: &[Vec<Vec<Vec<f64>>>], dims: [usiz
                 acc += sign * cv;
             }
         }
-        ss_mask[mask] = clamp_ss_roundoff(acc, data_max_abs, total_n);
+        ss_mask[mask] = clamp_ss_roundoff(acc, scaled_max_abs, total_n);
     }
-    ss_mask
+    (ss_mask, exp)
 }
 
 fn increment_odometer(coords: &mut [usize], axes: &[usize], dims: [usize; 4]) {
@@ -926,8 +964,9 @@ pub(crate) struct RmThreeWayPostHocModel {
     pub(crate) rm_factors: [bool; 3],
     pub(crate) cell_means: Vec<Vec<Vec<f64>>>,
     /// Per within-subject subset bitmask `u` in `0..8` (bit `f` corresponds to factor `f` in `0..3`;
-    /// entries with `(u & wth_mask_3) == u` are populated): `(MS_u, df_u)`.
+    /// entries with `(u & wth_mask_3) == u` are populated): `(MS_u_scaled, df_u)` scaled by `2^(-2*err_exp)`.
     pub(crate) stratum_ms_df: [(f64, f64); 8],
+    pub(crate) err_exp: i32,
     pub(crate) subject_data: Vec<Vec<Vec<Vec<f64>>>>,
 }
 
@@ -961,7 +1000,8 @@ pub(crate) fn fit_rm_three_way_anova_with_posthoc(
         }
         None => subject_data,
     };
-    let ss_mask = compute_three_way_lattice_ss(subject_data, dims, gm, data_max_abs, total_n);
+    let (ss_mask, exp) = compute_three_way_lattice_ss(subject_data, dims, gm, data_max_abs, total_n);
+    let unscale_ss = |v: f64| scale_pow2(scale_pow2(v, exp), exp);
     let ss_total: f64 = ss_mask.iter().skip(1).sum();
 
     let mut bet_mask = 0_usize;
@@ -1005,7 +1045,7 @@ pub(crate) fn fit_rm_three_way_anova_with_posthoc(
         let wth_df: f64 = (1..=3).filter(|&b_i| (e_wth & (1 << b_i)) != 0).map(|b_i| (dims[b_i] - 1) as f64).product();
         let e_df = bet_prod * ((s_count - 1) as f64) * wth_df;
         *slot = (e_ss / e_df.max(1.0), e_df.max(1.0));
-        stratum_ss_df[u_mask] = (e_ss, e_df);
+        stratum_ss_df[u_mask] = (unscale_ss(e_ss), e_df);
     }
 
     let mut terms = Vec::with_capacity(7);
@@ -1032,9 +1072,9 @@ pub(crate) fn fit_rm_three_way_anova_with_posthoc(
         let p_val = apply_rm_sphericity_p(f_val, df_eff.max(1.0), e_df.max(1.0), sph_opt.as_ref(), correction)?;
         terms.push(FactorialAnovaTerm {
             name,
-            ss: ss_eff,
+            ss: unscale_ss(ss_eff),
             df: df_eff,
-            ms,
+            ms: unscale_ss(ms),
             f_statistic: Some(f_val),
             p_value: Some(p_val),
             den_df: Some(e_df),
@@ -1043,7 +1083,7 @@ pub(crate) fn fit_rm_three_way_anova_with_posthoc(
             eta_squared: (ss_total > 0.0).then(|| ss_eff / ss_total),
         });
         term_error_dfs.push(e_df);
-        term_error_ss.push(e_ss);
+        term_error_ss.push(unscale_ss(e_ss));
         term_sphericities.push(sph_opt);
     }
 
@@ -1091,14 +1131,14 @@ pub(crate) fn fit_rm_three_way_anova_with_posthoc(
         df_residual: df_resid,
         ms_residual: ms_resid,
         error_strata,
-        ss_total,
+        ss_total: unscale_ss(ss_total),
         df_total: (total_n - 1) as f64,
         total_n,
         unbalanced: false,
         ss_type: SumOfSquaresType::TypeIII,
     };
 
-    let post_hoc = RmThreeWayPostHocModel { dims, rm_factors, cell_means, stratum_ms_df, subject_data: subject_data.to_vec() };
+    let post_hoc = RmThreeWayPostHocModel { dims, rm_factors, cell_means, stratum_ms_df, err_exp: exp, subject_data: subject_data.to_vec() };
     Ok((RmThreeWayAnovaResult { anova, rm_factors, correction, term_error_dfs, term_error_ss, term_sphericities }, post_hoc))
 }
 

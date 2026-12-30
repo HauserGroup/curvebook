@@ -16,15 +16,16 @@ use curvebook_math::linalg::{DenseMatrix, solve_linear_least_squares};
 mod families;
 
 use super::design::{GlmDesignMatrix, build_glm_design_with_factors};
+use super::irls_linalg::{pow2_scale_exp, scale_pow2};
 use super::{GlmTermEstimate, MultipleLinearResult};
 use crate::glm_ext::{
-    GlmRowDiagnostics, LinearRegressionOptions, OosPredictionWeight, drop_matrix_columns, multiple_linear_regression_weighted,
-    predict_linear_oos_weighted,
+    GlmRowDiagnostics, LinearOosCovInfo, LinearRegressionOptions, OosPredictionWeight, ScaledLinearOosSpec, drop_matrix_columns,
+    multiple_linear_regression_weighted_with_cov_info, predict_linear_oos_scaled,
 };
 use curvebook_stats_core::common::{
     KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item,
     count_cell, enforce_summary_mode_matrix, finite_ci_cell, init_result_sheet, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar,
-    sanitize_result_sheet_floats, text_cell,
+    sanitize_result_sheet_floats, text_cell, values_equal_within_rounding,
 };
 use curvebook_stats_core::error::{CancellableStatsError, StatsError};
 use curvebook_stats_core::primitives::normality::{dagostino_pearson_k2, shapiro_wilk};
@@ -52,9 +53,17 @@ pub(super) struct DevianceModelSummary<'a> {
     pub(super) x_mat: &'a DenseMatrix,
 }
 
+pub(super) fn non_collapsed_ci_cell(lo: f64, hi: f64) -> ResultCell {
+    if lo.is_finite() && hi.is_finite() && (lo >= hi || values_equal_within_rounding(lo, hi)) {
+        return ResultCell::Empty;
+    }
+    finite_ci_cell(lo, hi)
+}
+
 fn append_linear_type_iii_tab(
     out: &mut ResultSheet,
     res: &MultipleLinearResult,
+    fit_info: &LinearOosCovInfo,
     design: &GlmDesignMatrix,
     p_fmt: PValueFormat,
     alpha: f64,
@@ -66,7 +75,6 @@ fn append_linear_type_iii_tab(
     let mut type_iii_tab = TabBuilder::new("glm-linear-type-iii", "Type III partial sums of squares", ResultTabKind::AnovaTable)
         .headers(["SS", "df", "MS", "F", "P value"]);
     let mut row_count = 0_usize;
-    let mse = res.residual_sd * res.residual_sd;
     let (xw_opt, yw_opt) = if let Some(w) = weights {
         let nr = x_mat.nrows();
         let nc = x_mat.ncols();
@@ -85,6 +93,12 @@ fn append_linear_type_iii_tab(
     };
     let x_solve = xw_opt.as_ref().unwrap_or(x_mat);
     let y_solve = yw_opt.as_deref().unwrap_or(y_vec);
+    // Scale y_solve by its own max magnitude (never by residual_sd) so mixed-magnitude groups
+    // such as [1e-160..3e-160] vs [0.1; 3] or [1e160; 3] never overflow reduced least-squares RSS.
+    let max_y_solve = y_solve.iter().filter(|v| v.is_finite()).map(|v| v.abs()).fold(0.0_f64, f64::max);
+    let y_scale_exp = if max_y_solve > 0.0 && !(max_y_solve * max_y_solve).is_normal() { pow2_scale_exp(max_y_solve) } else { 0 };
+    let y_scaled_owned: Option<Vec<f64>> = (y_scale_exp != 0).then(|| y_solve.iter().map(|&v| scale_pow2(v, y_scale_exp)).collect());
+    let y_t3 = y_scaled_owned.as_deref().unwrap_or(y_solve);
 
     for span in factor_spans {
         let col_count = span.col_end.saturating_sub(span.col_start);
@@ -102,24 +116,46 @@ fn append_linear_type_iii_tab(
             continue;
         }
         let x_red = drop_matrix_columns(x_solve, span.col_start, span.col_end)?;
-        if let Ok((red_sol, _)) = solve_linear_least_squares(&x_red, y_solve) {
+        if let Ok((red_sol, _)) = solve_linear_least_squares(&x_red, y_t3) {
             let df_factor = res.rank.saturating_sub(red_sol.rank) as f64;
             if df_factor <= 0.0 {
                 continue;
             }
-            let ss_drop = (red_sol.rss - res.rss).max(0.0);
-            let ms_drop = ss_drop / df_factor;
-            let f_drop = if mse > 0.0 {
-                ms_drop / mse
-            } else if ms_drop > 0.0 {
-                f64::INFINITY
+            if fit_info.constant_response {
+                type_iii_tab.push_row(
+                    span.label.clone(),
+                    [num_cell(0.0), num_cell(df_factor), num_cell(0.0), num_cell(0.0), p_cell_at_alpha(1.0, p_fmt, alpha)],
+                );
+                row_count += 1;
+                continue;
+            }
+            let (ss_drop_s, ss_drop_raw) = if y_scale_exp != 0 {
+                let sd_s = scale_pow2(res.residual_sd, y_scale_exp);
+                let full_rss_s = (sd_s * sd_s) * res.df_residual;
+                let d_s = (red_sol.rss - full_rss_s).max(0.0);
+                let d_raw = scale_pow2(scale_pow2(d_s, -y_scale_exp), -y_scale_exp);
+                (d_s, d_raw)
             } else {
-                0.0
+                let d = (red_sol.rss - res.rss).max(0.0);
+                (d, d)
             };
-            let p_drop = f_sf(f_drop, df_factor, res.df_residual).unwrap_or(1.0);
+            let ms_drop_s = ss_drop_s / df_factor;
+            let ms_drop_raw = ss_drop_raw / df_factor;
+            let (f_drop, p_drop) = if fit_info.exact_fit {
+                (f64::NAN, f64::NAN)
+            } else if res.residual_sd.is_finite() && res.residual_sd > 0.0 {
+                let rms_drop_raw = scale_pow2(ms_drop_s.max(0.0).sqrt(), -y_scale_exp);
+                let ratio = rms_drop_raw / res.residual_sd;
+                let f = ratio * ratio;
+                if f.is_finite() { (f, f_sf(f, df_factor, res.df_residual).unwrap_or(1.0)) } else { (f64::NAN, f64::NAN) }
+            } else if ms_drop_s > 0.0 {
+                (f64::NAN, f64::NAN)
+            } else {
+                (0.0, 1.0)
+            };
             type_iii_tab.push_row(
                 span.label.clone(),
-                [num_cell(ss_drop), num_cell(df_factor), num_cell(ms_drop), num_cell(f_drop), p_cell_at_alpha(p_drop, p_fmt, alpha)],
+                [num_cell(ss_drop_raw), num_cell(df_factor), num_cell(ms_drop_raw), num_cell(f_drop), p_cell_at_alpha(p_drop, p_fmt, alpha)],
             );
             row_count += 1;
         }
@@ -164,10 +200,10 @@ pub(super) fn append_glm_ratios_tab(
             [
                 num_cell(t.beta),
                 num_cell(t.se),
-                finite_ci_cell(b_lo, b_hi),
+                non_collapsed_ci_cell(b_lo, b_hi),
                 num_cell(t.exp_beta),
                 num_cell(se_ratio),
-                finite_ci_cell(t.exp_beta_ci.0, t.exp_beta_ci.1),
+                non_collapsed_ci_cell(t.exp_beta_ci.0, t.exp_beta_ci.1),
                 text_cell(ci_method_label),
             ],
         );
@@ -323,29 +359,61 @@ pub(super) fn append_deviance_nested_comparison(
     Ok(())
 }
 
+struct LinearNestedSide<'a> {
+    res: &'a MultipleLinearResult,
+    info: &'a LinearOosCovInfo,
+    x: &'a DenseMatrix,
+}
+
 fn append_linear_nested_comparison(
     out: &mut ResultSheet,
-    res_primary: &MultipleLinearResult,
-    res_nested: &MultipleLinearResult,
-    primary_x: &DenseMatrix,
-    nested_x: &DenseMatrix,
+    primary: LinearNestedSide<'_>,
+    nested: LinearNestedSide<'_>,
     p_fmt: PValueFormat,
     alpha: f64,
 ) -> Result<(), StatsError> {
-    let (full, red, full_x, red_x) = if res_nested.df_residual >= res_primary.df_residual {
-        (res_primary, res_nested, primary_x, nested_x)
+    let (full, red) = if nested.res.df_residual >= primary.res.df_residual { (primary, nested) } else { (nested, primary) };
+    let df1 = red.res.df_residual - full.res.df_residual;
+    let df2 = full.res.df_residual;
+    let is_nested = if df1 > 0.0 { curvebook_stats_core::primitives::regression::is_column_space_nested(full.x, red.x)? } else { false };
+    let constant_resp = full.info.constant_response || red.info.constant_response;
+
+    // Power-of-2 scale residual SDs so nested Extra-SS F and Delta AICc remain scale-equivariant
+    // at 1e-170 and 1e160 where raw RSS underflows to 0 or overflows to +Inf.
+    let sd_max = full.res.residual_sd.max(red.res.residual_sd);
+    let sd_exp = if sd_max.is_finite() && sd_max > 0.0 { pow2_scale_exp(sd_max) } else { 0 };
+    let full_sd_s = scale_pow2(full.res.residual_sd, sd_exp);
+    let red_sd_s = scale_pow2(red.res.residual_sd, sd_exp);
+    let full_rss_s = (full_sd_s * full_sd_s) * full.res.df_residual;
+    let red_rss_s = (red_sd_s * red_sd_s) * red.res.df_residual;
+    let rss_tol_s = 1e-6 * red_rss_s.abs().max(full_rss_s.abs()).max(1e-30);
+    let rss_order_ok = constant_resp || (red_rss_s.is_finite() && full_rss_s.is_finite() && red_rss_s + rss_tol_s >= full_rss_s);
+
+    let delta_aicc = if !full.res.aicc.is_finite() || !red.res.aicc.is_finite() || constant_resp || full.info.exact_fit || red.info.exact_fit {
+        f64::NAN
+    } else if full_rss_s > 0.0 && red_rss_s > 0.0 {
+        let nf = full.res.n as f64;
+        let k_f = (full.res.rank + 1) as f64;
+        let k_r = (red.res.rank + 1) as f64;
+        if nf - k_f - 1.0 > 0.0 && nf - k_r - 1.0 > 0.0 {
+            nf * (full_rss_s / red_rss_s).ln() + 2.0 * (k_f - k_r) + (2.0 * k_f * (k_f + 1.0)) / (nf - k_f - 1.0)
+                - (2.0 * k_r * (k_r + 1.0)) / (nf - k_r - 1.0)
+        } else {
+            full.res.aicc - red.res.aicc
+        }
     } else {
-        (res_nested, res_primary, nested_x, primary_x)
+        full.res.aicc - red.res.aicc
     };
-    let df1 = red.df_residual - full.df_residual;
-    let df2 = full.df_residual;
-    let delta_aicc = full.aicc - red.aicc;
-    let is_nested = if df1 > 0.0 { curvebook_stats_core::primitives::regression::is_column_space_nested(full_x, red_x)? } else { false };
-    let rss_tol = 1e-6 * red.rss.abs().max(full.rss.abs()).max(1.0);
-    let rss_order_ok = red.rss.is_finite() && full.rss.is_finite() && red.rss + rss_tol >= full.rss;
-    let (f_val, p_val) = if df1 > 0.0 && df2 > 0.0 && full.rss > 0.0 && is_nested && rss_order_ok {
-        let num = ((red.rss - full.rss).max(0.0)) / df1;
-        let den = full.rss / df2;
+
+    let (f_val, p_val) = if df1 <= 0.0 || df2 <= 0.0 || !is_nested {
+        (f64::NAN, f64::NAN)
+    } else if constant_resp {
+        (0.0, 1.0)
+    } else if full.info.exact_fit {
+        if red.info.exact_fit { (0.0, 1.0) } else { (f64::NAN, f64::NAN) }
+    } else if full_rss_s > 0.0 && rss_order_ok {
+        let num = ((red_rss_s - full_rss_s).max(0.0)) / df1;
+        let den = full_rss_s / df2;
         let f = num / den;
         (f, f_sf(f, df1, df2)?)
     } else {
@@ -359,21 +427,23 @@ fn append_linear_nested_comparison(
 
     let mut kv =
         KvTabBuilder::new("glm-nested-comparison", "Nested linear GLM comparison (Extra-SS F & AICc)", ResultTabKind::ModelComparison, "Value")
-            .num("Full model RSS", full.rss)
-            .num("Reduced model RSS", red.rss)
-            .num("Full model residual df", full.df_residual)
-            .num("Reduced model residual df", red.df_residual)
+            .num("Full model RSS", full.res.rss)
+            .num("Reduced model RSS", red.res.rss)
+            .num("Full model residual df", full.res.df_residual)
+            .num("Reduced model residual df", red.res.df_residual)
             .num("Extra-SS F", f_val)
             .num("df1", df1)
             .num("df2", df2)
             .p("P value", p_val, p_fmt, alpha)
-            .num("Full model AICc", full.aicc)
-            .num("Reduced model AICc", red.aicc)
+            .num("Full model AICc", full.res.aicc)
+            .num("Reduced model AICc", red.res.aicc)
             .num("Delta AICc (full - reduced)", delta_aicc);
     if df1 <= 0.0 {
         kv = kv.footnote("Nested Extra-SS F-test requires strictly different residual degrees of freedom between the two models.");
     } else if !is_nested {
         kv = kv.footnote("Nested Extra-SS F-test omitted because the candidate models are not nested (the smaller model's design columns do not lie in the column space of the larger model); compare models via AICc instead.");
+    } else if full.info.exact_fit && !constant_resp && !red.info.exact_fit {
+        kv = kv.footnote("Nested Extra-SS F-test and Delta AICc omitted because the full model achieves an exact zero-residual fit.");
     } else if !rss_order_ok {
         kv = kv.footnote("Nested Extra-SS F-test omitted because the larger model had higher residual sum of squares than the reduced model (models may not be strictly nested).");
     }
@@ -384,6 +454,7 @@ fn append_linear_nested_comparison(
 fn append_linear_oos_predictions(
     out: &mut ResultSheet,
     res: &crate::regression::MultipleLinearResult,
+    oos_cov: &LinearOosCovInfo,
     design: &GlmDesignMatrix,
     glm_spec: &GlmSpec,
     confidence: ConfidenceLevel,
@@ -397,8 +468,17 @@ fn append_linear_oos_predictions(
         GlmWeightSpec::Column(_) => OosPredictionWeight::Explicit(design.oos_explicit_weights.as_deref().unwrap_or(&[])),
         GlmWeightSpec::Scheme(scheme) => OosPredictionWeight::Scheme { scheme, x_first: design.oos_first_cont_x.as_deref() },
     };
-    let preds =
-        predict_linear_oos_weighted(oos_x, &beta_vec, &res.cov_beta, res.residual_sd * res.residual_sd, res.df_residual, confidence, weight_rule)?;
+    let preds = predict_linear_oos_scaled(&ScaledLinearOosSpec {
+        x_new: oos_x,
+        beta: &beta_vec,
+        cov_scaled: &oos_cov.cov_scaled,
+        cov_sd_exp: oos_cov.cov_sd_exp,
+        residual_sd: res.residual_sd,
+        df_resid: res.df_residual,
+        exact_fit: oos_cov.exact_fit,
+        confidence,
+        weight_rule,
+    })?;
     let pct = confidence.percent();
     let mut oos_tab = TabBuilder::new("glm-oos-predictions", "Out-of-sample linear GLM predictions", ResultTabKind::InterpolatedUnknowns).headers([
         String::from("Predicted Y"),
@@ -408,6 +488,11 @@ fn append_linear_oos_predictions(
     ]);
     for (lbl, pr) in design.oos_row_labels.iter().zip(preds.iter()) {
         oos_tab.push_row(lbl.clone(), [num_cell(pr.fit), num_cell(pr.se_fit), finite_ci_cell(pr.ci.0, pr.ci.1), finite_ci_cell(pr.pi.0, pr.pi.1)]);
+    }
+    if oos_cov.exact_fit {
+        oos_tab.push_footnote(
+            "Exact linear fit or constant response (zero residual variance): out-of-sample confidence and prediction intervals are unavailable.",
+        );
     }
     match glm_spec.weights {
         GlmWeightSpec::None | GlmWeightSpec::Scheme(WeightingScheme::None) => {}
@@ -436,7 +521,7 @@ fn populate_linear_glm_sheet(
     if glm_spec.dispersion_mode == GlmDispersionMode::QuasiPoisson {
         return Err(StatsError::IncompatibleAnalysisSpec { expected: "Poisson GLM family for QuasiPoisson dispersion mode" });
     }
-    let ext = multiple_linear_regression_weighted(
+    let (ext, oos_cov) = multiple_linear_regression_weighted_with_cov_info(
         &design.x_mat,
         &design.y_vec,
         design.weights.as_deref(),
@@ -497,9 +582,9 @@ fn populate_linear_glm_sheet(
         params_tab
             .push_footnote(format!("Aliased predictor(s) omitted from estimation due to exact linear dependence: {}.", aliased_names.join(", ")));
     }
-    if exact_fit_terms {
+    if exact_fit_terms || !res.aic.is_finite() {
         params_tab.push_footnote(
-            "Exact linear fit (zero residual sum of squares): coefficient t statistics, P values, and confidence intervals are unavailable.",
+            "Exact linear fit or constant response (zero residual variance): coefficient t statistics, P values, confidence intervals, and Gaussian information criteria (AIC, AICc, BIC) are unavailable.",
         );
     }
     if design.weights.is_some() {
@@ -532,7 +617,7 @@ fn populate_linear_glm_sheet(
             .build(),
     );
 
-    append_linear_type_iii_tab(out, res, &design, p_fmt, confidence.alpha())?;
+    append_linear_type_iii_tab(out, res, &oos_cov, &design, p_fmt, confidence.alpha())?;
 
     let mut cov_tab =
         TabBuilder::new("glm-linear-covariance", "Parameter covariance matrix", ResultTabKind::CovarianceMatrix).headers(labels.clone());
@@ -591,7 +676,7 @@ fn populate_linear_glm_sheet(
     }
 
     if let Some(nested) = &design.nested_reduced {
-        let red_ext = multiple_linear_regression_weighted(
+        let (red_ext, red_info) = multiple_linear_regression_weighted_with_cov_info(
             &nested.x_mat,
             &design.y_vec,
             design.weights.as_deref(),
@@ -603,10 +688,16 @@ fn populate_linear_glm_sheet(
                 confidence,
             },
         )?;
-        append_linear_nested_comparison(out, res, &red_ext.core, &design.x_mat, &nested.x_mat, p_fmt, confidence.alpha())?;
+        append_linear_nested_comparison(
+            out,
+            LinearNestedSide { res, info: &oos_cov, x: &design.x_mat },
+            LinearNestedSide { res: &red_ext.core, info: &red_info, x: &nested.x_mat },
+            p_fmt,
+            confidence.alpha(),
+        )?;
     }
 
-    append_linear_oos_predictions(out, res, &design, glm_spec, confidence)?;
+    append_linear_oos_predictions(out, res, &oos_cov, &design, glm_spec, confidence)?;
 
     if !aliased_names.is_empty() {
         out.checklist.push(checklist_item(
@@ -768,7 +859,7 @@ pub(super) fn build_glm_ratio_params_tab(
             num_cell(t.z_statistic),
             p_cell_at_alpha(t.p_value, p_fmt, confidence.alpha()),
             num_cell(t.exp_beta),
-            finite_ci_cell(t.exp_beta_ci.0, t.exp_beta_ci.1),
+            non_collapsed_ci_cell(t.exp_beta_ci.0, t.exp_beta_ci.1),
         ];
         if compute_vif {
             r.push(opt_num_cell(t.vif));

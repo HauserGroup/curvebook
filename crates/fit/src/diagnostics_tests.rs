@@ -158,3 +158,54 @@ fn profile_root_verification_and_monotonicity_hold_at_small_scale_ss() {
     });
     assert_eq!(jumped, CiBound::Open);
 }
+
+#[test]
+fn information_criteria_and_lrt_reject_zero_ss_without_1e300_fabrication() {
+    use super::{compare_models_aicc, compare_models_lrt, compute_information_criteria};
+    use curvebook_fit_models::error::FitError;
+
+    assert!(matches!(compute_information_criteria(0.0, 10, 2), Err(FitError::InvalidParameter { name: "ss", .. })));
+    assert!(matches!(compare_models_aicc(0.0, 2, 0.0, 3, 10), Err(FitError::InvalidParameter { name: "ss", .. })));
+
+    let tied_lrt = compare_models_lrt(0.0, 8, 0.0, 7, 10, 0.05).unwrap();
+    assert_eq!((tied_lrt.lr_statistic, tied_lrt.p_value, tied_lrt.preferred_complex_model), (0.0, 1.0, false));
+    assert!(matches!(compare_models_lrt(5.0, 8, 0.0, 7, 10, 0.05), Err(FitError::InvalidParameter { name: "ss", .. })));
+}
+
+#[test]
+fn replicates_lack_of_fit_homoscedasticity_and_runs_ignore_rounding_dust() {
+    use super::{homoscedasticity_spearman_test, replicates_lack_of_fit_at_alpha, runs_test_with_scale_at_alpha};
+    use curvebook_fit_models::types::DataPoint;
+
+    // Constant non-dyadic replicates (Y = 0.1) have zero pure error -> lack-of-fit is undefined (None).
+    let pts: Vec<DataPoint> = [1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0].iter().map(|&x| DataPoint::xy(x, 0.1)).collect();
+    assert!(replicates_lack_of_fit_at_alpha(&pts, 1e-34, 6, 0.05).is_none());
+
+    // Rounding-dust predicted values or residuals must not trigger Spearman rho = +-1, P = 0.
+    let yh_const = [0.3, 0.1 + 0.2, 0.3, 0.1 + 0.2, 0.3, 0.1 + 0.2];
+    let res_dust = [-1.38e-17, -1.38e-17, 0.0, 1.38e-17, 1.38e-17, 1.38e-17];
+    assert!(homoscedasticity_spearman_test(&yh_const, &res_dust, 0.05).is_none());
+    let yh_ramp = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let abs_const_res = [0.3, -(0.1 + 0.2), 0.3, -(0.1 + 0.2), 0.3, -(0.1 + 0.2)];
+    assert!(homoscedasticity_spearman_test(&yh_ramp, &abs_const_res, 0.05).is_none());
+
+    // Scale-aware runs test drops <= 16 * EPS * y_scale rounding dust instead of fabricating runs.
+    let runs = runs_test_with_scale_at_alpha(&res_dust, 0.1, 0.05);
+    assert_eq!((runs.n_above, runs.n_below, runs.runs), (0, 0, 0));
+    assert_eq!((runs.p_too_few_runs, runs.p_two_sided), (1.0, 1.0));
+    assert!(!runs.deviates_significantly);
+
+    // F30: n = 3 Spearman homoscedasticity cannot be significant (exact min P = 1/3) -> returns None.
+    assert!(homoscedasticity_spearman_test(&[1.0, 2.0, 3.0], &[0.1, -0.2, 0.3], 0.05).is_none());
+}
+
+#[test]
+fn compare_models_aicc_one_sided_zero_never_inverts_at_tiny_scale() {
+    use super::compare_models_aicc;
+
+    for tiny_ss in [1e-305_f64, 1e-310, 1e-320] {
+        let cmp = compare_models_aicc(0.0, 3, tiny_ss, 2, 10).unwrap();
+        assert_eq!(cmp.preferred_index, 0, "tiny_ss={tiny_ss:e}: aicc_a={} aicc_b={}", cmp.aicc_a, cmp.aicc_b);
+        assert!(cmp.aicc_a < cmp.aicc_b, "tiny_ss={tiny_ss:e}: {} vs {}", cmp.aicc_a, cmp.aicc_b);
+    }
+}

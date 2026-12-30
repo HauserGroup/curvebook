@@ -1,16 +1,17 @@
 use curvebook_doc::{
-    CellValue, CiBound, DataSheet, MultiplicityMethod, MultiplicitySpec, OneWayMethod, PValueFormat, ResultCell, ResultSheet, ResultTab,
-    ResultTabKind, SummaryPointError, TableArchetype,
+    CellValue, ChecklistStatus, CiBound, DataSheet, MultiplicityMethod, MultiplicitySpec, OneWayMethod, PValueFormat, ResultCell, ResultSheet,
+    ResultTab, ResultTabKind, SummaryPointError, TableArchetype,
 };
-use curvebook_math::sum::SummaryMoments;
+use curvebook_math::sum::{SummaryMoments, varies_only_by_rounding};
 use curvebook_math::{ConfidenceLevel, SafeClamp};
 
 use super::multiplicity::push_pairwise_outputs;
-use crate::one_way::ordinary_one_way_anova;
+use crate::effect_sizes::{scale_pow2, scaled_diff, scaled_weighted_mean};
+use crate::one_way::{ScaledAnovaVariance, ordinary_one_way_anova_with_scale};
 use crate::results::{OneWayAnovaResult, VarianceHomogeneityResult};
 use curvebook_stats_core::common::{
-    TabBuilder, ci_cell, extract_numeric_columns, num_cell, opt_ci_cell, p_cell_at_alpha, push_scalar, text_cell, try_resolve_selected_indices,
-    validate_finite_slice,
+    TabBuilder, checklist_item, ci_cell, extract_numeric_columns, num_cell, opt_ci_cell, p_cell_at_alpha, push_scalar, text_cell,
+    try_resolve_selected_indices, validate_finite_slice,
 };
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::multiplicity::{GroupComparisonInput, compare_groups_pairwise_with_confidence, linear_trend_test};
@@ -20,7 +21,8 @@ pub(crate) fn spec_selected_from_sheet(sheet: &ResultSheet) -> Vec<usize> {
     sheet.analysis.selected_data_sets.clone()
 }
 
-pub(crate) type ExtractedOneWayInputs = (Vec<GroupComparisonInput>, Option<OneWayAnovaResult>, Vec<Vec<f64>>, Vec<(String, usize)>, usize);
+pub(crate) type ExtractedOneWayInputs =
+    (Vec<GroupComparisonInput>, Option<OneWayAnovaResult>, Option<ScaledAnovaVariance>, Vec<Vec<f64>>, Vec<(String, usize)>, usize);
 
 pub(crate) fn extract_one_way_inputs(
     sheet: &DataSheet,
@@ -85,7 +87,7 @@ pub(crate) fn extract_one_way_inputs(
                 sd: pooled.sd.unwrap_or(0.0),
             });
         }
-        return Ok((inputs, None, Vec::new(), Vec::new(), excluded_total));
+        return Ok((inputs, None, None, Vec::new(), Vec::new(), excluded_total));
     }
 
     let mut cols = extract_numeric_columns(sheet, selected)?;
@@ -119,17 +121,18 @@ pub(crate) fn extract_one_way_inputs(
         for col in &cols {
             validate_finite_slice(&col.values)?;
             let m = SummaryMoments::from_slice(&col.values)?;
+            let is_group_const = col.values.len() >= 2 && varies_only_by_rounding(&col.values);
             inputs.push(GroupComparisonInput {
                 index: col.index,
                 label: col.label.clone(),
                 n: col.values.len() as f64,
-                mean: m.mean,
-                sd: m.sample_sd().unwrap_or(0.0),
+                mean: if is_group_const { col.values[0] } else { m.mean },
+                sd: if is_group_const { 0.0 } else { m.sample_sd().unwrap_or(0.0) },
             });
         }
-        return Ok((inputs, None, raw_slices, ignored_non_numeric, excluded_total));
+        return Ok((inputs, None, None, raw_slices, ignored_non_numeric, excluded_total));
     }
-    let res = ordinary_one_way_anova(&paired, confidence)?;
+    let (res, scaled_var) = ordinary_one_way_anova_with_scale(&paired, confidence)?;
     let inputs = cols
         .iter()
         .enumerate()
@@ -141,7 +144,7 @@ pub(crate) fn extract_one_way_inputs(
             sd: res.group_sds[i],
         })
         .collect();
-    Ok((inputs, Some(res), raw_slices, ignored_non_numeric, excluded_total))
+    Ok((inputs, Some(res), Some(scaled_var), raw_slices, ignored_non_numeric, excluded_total))
 }
 
 pub(crate) fn build_lognormal_group_summary_tab(id: &str, title: &str, log_inputs: &[GroupComparisonInput]) -> ResultTab {
@@ -208,28 +211,57 @@ pub(crate) fn build_variance_homogeneity_tab(vt: &VarianceHomogeneityResult, is_
         "P value",
         "Status",
     ]);
-    if vt.available && vt.brown_forsythe_p.is_finite() {
+    if vt.available {
         let status = |p: f64| text_cell(if p >= alpha { "Equal variances not rejected" } else { "Variances differ" });
-        tab.push_row(
-            "Brown-Forsythe",
-            [
-                num_cell(vt.brown_forsythe_f),
-                num_cell(vt.brown_forsythe_df1),
-                num_cell(vt.brown_forsythe_df2),
-                p_cell_at_alpha(vt.brown_forsythe_p, p_fmt, alpha),
-                status(vt.brown_forsythe_p),
-            ],
-        );
-        tab.push_row(
-            "Bartlett",
-            [
-                num_cell(vt.bartlett_chi2),
-                num_cell(vt.bartlett_df),
-                ResultCell::Empty,
-                p_cell_at_alpha(vt.bartlett_p, p_fmt, alpha),
-                status(vt.bartlett_p),
-            ],
-        );
+        if vt.brown_forsythe_p.is_finite() {
+            tab.push_row(
+                "Brown-Forsythe",
+                [
+                    num_cell(vt.brown_forsythe_f),
+                    num_cell(vt.brown_forsythe_df1),
+                    num_cell(vt.brown_forsythe_df2),
+                    p_cell_at_alpha(vt.brown_forsythe_p, p_fmt, alpha),
+                    status(vt.brown_forsythe_p),
+                ],
+            );
+        } else {
+            tab.push_row(
+                "Brown-Forsythe",
+                [
+                    ResultCell::Empty,
+                    num_cell(vt.brown_forsythe_df1),
+                    num_cell(vt.brown_forsythe_df2),
+                    ResultCell::Empty,
+                    text_cell("Not computable (zero within-group deviation variance)"),
+                ],
+            );
+        }
+        if vt.bartlett_chi2.is_finite() && vt.bartlett_p.is_finite() {
+            tab.push_row(
+                "Bartlett",
+                [
+                    num_cell(vt.bartlett_chi2),
+                    num_cell(vt.bartlett_df),
+                    ResultCell::Empty,
+                    p_cell_at_alpha(vt.bartlett_p, p_fmt, alpha),
+                    status(vt.bartlett_p),
+                ],
+            );
+        } else {
+            tab.push_row(
+                "Bartlett",
+                [
+                    ResultCell::Empty,
+                    num_cell(vt.bartlett_df),
+                    ResultCell::Empty,
+                    ResultCell::Empty,
+                    text_cell("Not computable (zero within-group variance)"),
+                ],
+            );
+            tab.push_footnote(
+                "Bartlett's test requires positive variance in every group (ln(s^2) is undefined when a group has zero variance); use Brown-Forsythe / Levene's median test instead.",
+            );
+        }
     } else {
         let unavail_status = if is_summary { "Not computable from summary statistics" } else { "Not computable (group n < 2)" };
         tab.push_row(
@@ -293,6 +325,23 @@ pub(crate) struct OneWayErrorTerms {
     pub(crate) ms_within: f64,
     pub(crate) df_within: f64,
     pub(crate) ss_total: f64,
+    pub(crate) mse_scaled: f64,
+    pub(crate) ss_total_scaled: f64,
+    pub(crate) scale_exp: i32,
+}
+
+fn shift_and_scale_inputs(inputs: &[GroupComparisonInput], scale_exp: i32) -> Vec<GroupComparisonInput> {
+    let origin = scaled_weighted_mean(inputs.iter().map(|g| (g.n, g.mean)));
+    inputs
+        .iter()
+        .map(|g| GroupComparisonInput {
+            index: g.index,
+            label: g.label.clone(),
+            n: g.n,
+            mean: scaled_diff(g.mean, origin, scale_exp),
+            sd: scale_pow2(g.sd, -scale_exp),
+        })
+        .collect()
 }
 
 pub(crate) fn append_one_way_multiplicity(
@@ -303,11 +352,51 @@ pub(crate) fn append_one_way_multiplicity(
     p_fmt: PValueFormat,
     confidence: ConfidenceLevel,
 ) -> Result<(), StatsError> {
-    let OneWayErrorTerms { ms_within, df_within, ss_total } = error_terms;
+    let OneWayErrorTerms { ms_within, df_within, ss_total, mse_scaled, ss_total_scaled, scale_exp } = error_terms;
     let _ = curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(mult)?;
+    let max_mean_diff = inputs.first().map_or(0.0, |first| inputs.iter().map(|g| (g.mean - first.mean).abs()).fold(0.0_f64, f64::max));
+
+    // Genuine zero pooled residual variance with distinct group means (e.g. [5,5,5], [6,6,6] or
+    // additive RM blocks with zero interaction residual): parametric pooled-SE contrasts and
+    // linear-trend F divide non-zero differences by SE = 0 and are undefined.
+    let uses_pooled_mse = !matches!(mult.method, MultiplicityMethod::GamesHowell | MultiplicityMethod::TamhaneT2 | MultiplicityMethod::DunnettT3);
+    if uses_pooled_mse && mse_scaled == 0.0 && (ss_total_scaled > 0.0 || max_mean_diff > 0.0) {
+        if mult.method == MultiplicityMethod::None {
+            return Ok(());
+        }
+        let note = if mult.method == MultiplicityMethod::LinearTrend {
+            "Linear-trend contrast was omitted because pooled residual variance is zero (SE = 0) while group means differ, so the F-test is undefined."
+        } else {
+            "Post-hoc pairwise comparisons were omitted because pooled residual variance is zero (SE = 0) while group means differ, so Student t / studentized-range contrasts are undefined."
+        };
+        if let Some(tab) = out.tabs.iter_mut().find(|t| t.id == "anova-table" || t.id == "rm-one-way-anova") {
+            tab.footnotes.push(String::from(note));
+        }
+        out.checklist.push(checklist_item(
+            "Post-hoc multiple comparisons",
+            ChecklistStatus::Warn,
+            Some(String::from("Omitted (MS_within = 0, SE = 0)")),
+            note,
+        ));
+        return Ok(());
+    }
+
+    // Use the exact power-of-two scaled residual MSE passed from the ANOVA fit whenever unscaled
+    // `ms_within` underflowed or entered the subnormal range (`scale_exp != 0`), never
+    // reconstructing residual MSE from raw between-subject column SDs.
+    let underflowed_mse = (ms_within == 0.0 || scale_exp != 0) && mse_scaled > 0.0 && mse_scaled.is_finite();
     if mult.method == MultiplicityMethod::LinearTrend {
-        let trend = linear_trend_test(inputs, ms_within, df_within)?;
-        let r_squared = if ss_total > 0.0 { (trend.ss_trend / ss_total).clamp_or_lo(0.0, 1.0) } else { f64::NAN };
+        let (trend, r_squared) = if underflowed_mse {
+            let scaled_inputs = shift_and_scale_inputs(inputs, scale_exp);
+            let mut tr = linear_trend_test(&scaled_inputs, mse_scaled, df_within)?;
+            tr.slope_estimate = scale_pow2(tr.slope_estimate, scale_exp);
+            let r2 = if ss_total_scaled > 0.0 { (tr.ss_trend / ss_total_scaled).clamp_or_lo(0.0, 1.0) } else { f64::NAN };
+            (tr, r2)
+        } else {
+            let tr = linear_trend_test(inputs, ms_within, df_within)?;
+            let r2 = if ss_total > 0.0 { (tr.ss_trend / ss_total).clamp_or_lo(0.0, 1.0) } else { f64::NAN };
+            (tr, r2)
+        };
         push_scalar(out, "Linear trend F", None, trend.f_statistic);
         push_scalar(out, "Linear trend P", None, trend.p_value);
         out.tabs.push(
@@ -326,7 +415,55 @@ pub(crate) fn append_one_way_multiplicity(
         );
         return Ok(());
     }
-    let details = compare_groups_pairwise_with_confidence(inputs, ms_within, df_within, mult, confidence)?;
+
+    let mut details = if underflowed_mse {
+        let scaled_inputs = shift_and_scale_inputs(inputs, scale_exp);
+        let mut res = compare_groups_pairwise_with_confidence(&scaled_inputs, mse_scaled, df_within, mult, confidence)?;
+        for d in &mut res {
+            d.mean_diff = scale_pow2(d.mean_diff, scale_exp);
+            d.se_diff = scale_pow2(d.se_diff, scale_exp);
+            d.ci = d.ci.map(|(lo, hi)| (scale_pow2(lo, scale_exp), scale_pow2(hi, scale_exp)));
+        }
+        res
+    } else {
+        compare_groups_pairwise_with_confidence(inputs, ms_within, df_within, mult, confidence)?
+    };
+
+    // Omit undefined pairwise rows with zero SE and non-zero mean difference (e.g. Games-Howell /
+    // Tamhane T2 / Dunnett T3 comparing two zero-variance groups at distinct levels).
+    let mut omitted_zero_se = Vec::new();
+    details.retain(|d| {
+        if (d.se_diff <= 0.0 || !d.se_diff.is_finite()) && d.mean_diff != 0.0 {
+            omitted_zero_se.push(format!("{} vs {}", d.label_a, d.label_b));
+            false
+        } else {
+            true
+        }
+    });
+    for d in &mut details {
+        if d.se_diff <= 0.0 || !d.se_diff.is_finite() {
+            d.ci = None;
+        }
+    }
+    if details.is_empty() && !omitted_zero_se.is_empty() {
+        let note = format!(
+            "Post-hoc pairwise comparisons were omitted because contrast standard error is zero (SE = 0) while group means differ ({}).",
+            omitted_zero_se.join(", ")
+        );
+        if let Some(tab) = out.tabs.iter_mut().find(|t| t.id == "anova-table" || t.id == "rm-one-way-anova") {
+            tab.footnotes.push(note.clone());
+        }
+        out.checklist.push(checklist_item("Post-hoc multiple comparisons", ChecklistStatus::Warn, Some(String::from("Omitted (SE = 0)")), note));
+        return Ok(());
+    }
     push_pairwise_outputs(out, &details, "Multiple Comparisons", p_fmt, confidence);
+    if !omitted_zero_se.is_empty()
+        && let Some(tab) = out.tabs.last_mut()
+    {
+        tab.footnotes.push(format!(
+            "Pairwise comparison(s) with zero standard error and distinct group means were omitted as undefined: {}.",
+            omitted_zero_se.join(", ")
+        ));
+    }
     Ok(())
 }

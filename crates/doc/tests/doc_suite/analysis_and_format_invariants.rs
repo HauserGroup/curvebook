@@ -133,13 +133,16 @@ fn column_title_numeric_hook_accepts_valid_forms_and_rejects_ambiguous_titles() 
 #[test]
 fn reconstruct_rejects_impossible_moments_and_overflows() -> Result<(), SummaryPointError> {
     let r1 = SummarizedPoint::reconstruct(SubcolumnMode::MeanSdN, &[Cell::number(10.0), Cell::number(1e155), Cell::number(3.0)]);
-    assert!(r1.is_err(), "overflowing ss_within must return Err");
+    assert!(matches!(r1, Err(SummaryPointError::SpreadOverflow { .. })), "overflowing ss_within must return SpreadOverflow, got {r1:?}");
 
     let r2 = SummarizedPoint::reconstruct(SubcolumnMode::MeanSemN, &[Cell::number(10.0), Cell::number(1e200), Cell::number(1e250)]);
     assert!(r2.is_err(), "overflowing sd in MeanSemN must return Err");
 
     let r2b = SummarizedPoint::reconstruct(SubcolumnMode::MeanSdN, &[Cell::number(10.0), Cell::number(1e200), Cell::number(1.0)]);
-    assert!(r2b.is_err(), "overflowing sd^2 at N=1 must return Err instead of silently evaluating 0*inf");
+    assert!(
+        matches!(r2b, Err(SummaryPointError::SpreadOverflow { .. })),
+        "overflowing sd^2 at N=1 must return SpreadOverflow instead of silently evaluating 0*inf, got {r2b:?}"
+    );
 
     for mode in [SubcolumnMode::MeanSdN, SubcolumnMode::MeanSemN, SubcolumnMode::MeanCvN] {
         let frac = SummarizedPoint::reconstruct(mode, &[Cell::number(10.0), Cell::number(2.0), Cell::number(2.5)]);

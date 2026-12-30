@@ -99,7 +99,7 @@ fn validate_anchor_span(z: f64, h: f64, col: Option<usize>) -> Result<(), Transf
     if !z.is_finite() || !h.is_finite() {
         return Err(TransformError::InvalidSpec { message: format!("normalization anchors must be finite (zero={z}, hundred={h})") });
     }
-    if z == h {
+    if z == h || sum::varies_only_by_rounding(&[z, h]) {
         let scope = col.map_or_else(|| String::from("global"), |c| format!("for column {c}"));
         return Err(TransformError::InvalidSpec { message: format!("normalization span is zero {scope} (zero={z}, hundred={h})") });
     }

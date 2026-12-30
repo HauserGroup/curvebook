@@ -466,3 +466,49 @@ fn simple_logistic_scale_invariance_1e160_and_generated_seq_accounting_and_p_for
     assert!(metric.contains("P < 0.0001"), "expected 'P < 0.0001' without '=', got: {metric}");
     assert!(!metric.contains("P = <"), "must never emit 'P = <', got: {metric}");
 }
+
+#[test]
+fn simple_logistic_converges_to_exact_mle_with_distant_non_separating_x_1e8_and_1e12() {
+    let conf = ConfidenceLevel::DEFAULT_95;
+    let x_bulk = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 4.0, 4.0, 4.0, 8.0, 8.0, 8.0, 16.0, 16.0, 16.0];
+    let y_bulk = [1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+    // At x_far >= 1e8 with y = 0 and negative bulk slope, p(x_far) = 0 identically in f64,
+    // so the exact MLE and Fisher SEs coincide with the bulk MLE (McCullagh & Nelder 1989).
+    let base = simple_logistic_regression(&x_bulk, &y_bulk, &[], 0.5, conf).expect("bulk fit");
+    assert!(base.converged);
+
+    for x_far in [1.0e8_f64, 1.0e12] {
+        let mut xs = x_bulk.to_vec();
+        let mut ys = y_bulk.to_vec();
+        xs.push(x_far);
+        ys.push(0.0);
+        let fit = simple_logistic_regression(&xs, &ys, &[], 0.5, conf).expect("distant-X simple logistic must converge");
+        assert!(fit.converged, "xfar={x_far:e} did not converge");
+        assert_eq!(fit.separation, SimpleLogisticSeparation::None);
+        assert_rel_close(fit.beta0, base.beta0, 1e-9, "distant-X beta0");
+        assert_rel_close(fit.beta1, base.beta1, 1e-9, "distant-X beta1");
+        assert_rel_close(fit.se_beta0, base.se_beta0, 1e-9, "distant-X se_beta0");
+        assert_rel_close(fit.se_beta1, base.se_beta1, 1e-9, "distant-X se_beta1");
+        assert_rel_close(fit.log_lik_model, base.log_lik_model, 1e-11, "distant-X log_lik");
+    }
+}
+
+#[test]
+fn simple_logistic_omits_collapsed_ratio_ci_at_x_1e17() {
+    use curvebook_doc::ResultCell;
+
+    let conf = ConfidenceLevel::DEFAULT_95;
+    let x17 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0].map(|v| v * 1.0e17);
+    let y10 = [0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0];
+    let res = simple_logistic_regression(&x17, &y10, &[], 0.5, conf).expect("simple logistic at 1e17");
+    assert!(res.converged);
+    assert!(res.profile_ci_beta1.lower.is_some() && res.profile_ci_beta1.upper.is_some());
+    assert!(res.odds_ratio_ci_beta1.lower.is_none() && res.odds_ratio_ci_beta1.upper.is_none(), "collapsed [1, 1] OR CI must be omitted");
+
+    let rs =
+        run_kind(&xy_multi_sheet("sl-1e17", &x17, &[("Y", &y10)]), AnalysisKind::SimpleLogisticRegression(SimpleLogisticSpec::default())).unwrap();
+    let params = rs.tabs.iter().find(|t| t.id == "parameter-estimates").expect("parameter-estimates tab");
+    let or1_idx = params.row_labels.iter().position(|l| l == "Odds Ratio (beta_1)").expect("OR beta_1 row");
+    assert_eq!(params.rows[or1_idx][2], ResultCell::Empty, "collapsed OR CI cell must be Empty rather than [1.0, 1.0]");
+    assert!(params.footnotes.iter().any(|f| f.contains("collapsed") || f.contains("omitted")));
+}

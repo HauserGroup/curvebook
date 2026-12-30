@@ -6,8 +6,8 @@
 
 use std::sync::atomic::AtomicBool;
 
-use curvebook_math::SafeClamp;
 use curvebook_math::roots::{RootOptions, brent_root};
+use curvebook_math::{SafeClamp, sum};
 use curvebook_transform_core::{TransformError, check_cancelled};
 
 use super::execute::LowessInverseGrid;
@@ -177,7 +177,8 @@ impl FittedCurveModel {
             vec![(x_lo, self.eval(x_lo))]
         } else {
             let n_steps = (4 * xs.len()).clamp_or_lo(200, 2_000);
-            let step = (x_hi - x_lo) / (n_steps as f64);
+            let span = x_hi - x_lo;
+            let step = span / (n_steps as f64);
             let mut pts = Vec::with_capacity(n_steps + 1);
             check_cancelled(cancelled)?;
             pts.push((x_lo, self.eval(x_lo)));
@@ -185,7 +186,14 @@ impl FittedCurveModel {
                 if k % 32 == 0 {
                     check_cancelled(cancelled)?;
                 }
-                let curr_x = if k == n_steps { x_hi } else { x_lo + (k as f64) * step };
+                let curr_x = if k == n_steps {
+                    x_hi
+                } else if span.is_finite() {
+                    x_lo + (k as f64) * step
+                } else {
+                    let frac = (k as f64) / (n_steps as f64);
+                    (1.0 - frac) * x_lo + frac * x_hi
+                };
                 pts.push((curr_x, self.eval(curr_x)));
             }
             pts
@@ -193,13 +201,65 @@ impl FittedCurveModel {
         Ok(Some(LowessInverseGrid { model_y_scale, points }))
     }
 
+    /// Return `Some(constant_y)` when the fitted curve is flat (varies only by floating-point
+    /// rounding) across `[x_lo, x_hi]`, making inverse interpolation `X from Y` uninvertible.
+    #[must_use]
+    pub fn is_constant_on(&self, x_lo: f64, x_hi: f64) -> Option<f64> {
+        if !x_lo.is_finite() || !x_hi.is_finite() || x_hi < x_lo {
+            return None;
+        }
+        let mut vals = Vec::new();
+        match self {
+            Self::PiecewiseLinear { xs, ys } => {
+                for (&x, &y) in xs.iter().zip(ys.iter()) {
+                    if x >= x_lo && x <= x_hi && y.is_finite() {
+                        vals.push(y);
+                    }
+                }
+                vals.push(self.eval(x_lo));
+                vals.push(self.eval(x_hi));
+            }
+            Self::PiecewiseCubic { pieces, .. } => {
+                for p in pieces {
+                    let seg_lo = p.x0.max(x_lo);
+                    let seg_hi = p.x1.min(x_hi);
+                    if seg_hi < seg_lo {
+                        continue;
+                    }
+                    vals.push(p.eval(seg_lo));
+                    vals.push(p.eval(0.5 * seg_lo + 0.5 * seg_hi));
+                    vals.push(p.eval(seg_hi));
+                }
+                vals.push(self.eval(x_lo));
+                vals.push(self.eval(x_hi));
+            }
+            Self::Lowess { xs, fitted_y, .. } => {
+                for (&x, &y) in xs.iter().zip(fitted_y.iter()) {
+                    if x >= x_lo && x <= x_hi && y.is_finite() {
+                        vals.push(y);
+                    }
+                }
+                vals.push(self.eval(x_lo));
+                vals.push(self.eval(x_hi));
+                vals.push(self.eval(0.5 * x_lo + 0.5 * x_hi));
+            }
+        }
+        vals.retain(|v| v.is_finite());
+        if vals.len() >= 2 && sum::varies_only_by_rounding(&vals) { sum::mean(&vals).ok().filter(|v| v.is_finite()) } else { None }
+    }
+
     pub(super) fn solve_inverse_with_grid(&self, y_target: f64, x_lo: f64, x_hi: f64, lowess_grid: Option<&LowessInverseGrid>) -> Vec<f64> {
         if !y_target.is_finite() || !x_lo.is_finite() || !x_hi.is_finite() || x_hi < x_lo {
             return Vec::new();
         }
-        let span = (x_hi - x_lo).abs();
-        let x_scale = span.max(x_lo.abs()).max(x_hi.abs());
-        let dedup_tol = (1e-9 * span).max(16.0 * f64::EPSILON * x_scale);
+        if self.is_constant_on(x_lo, x_hi).is_some() {
+            return Vec::new();
+        }
+        let raw_span = (x_hi - x_lo).abs();
+        let half_span = (0.5 * x_hi - 0.5 * x_lo).abs();
+        let span_finite = if raw_span.is_finite() { raw_span } else { half_span };
+        let x_scale = span_finite.max(x_lo.abs()).max(x_hi.abs());
+        let dedup_tol = (1e-9 * span_finite).max(16.0 * f64::EPSILON * x_scale);
         let mut roots = Vec::new();
 
         match self {
@@ -248,11 +308,7 @@ impl FittedCurveModel {
                                     |x| self.eval(x) - y_target,
                                     prev_x,
                                     curr_x,
-                                    RootOptions {
-                                        rel_tol: 4.0 * f64::EPSILON,
-                                        abs_tol: 1e-13 * (curr_x - prev_x).abs().max(prev_x.abs().max(curr_x.abs())),
-                                        max_iters: 100,
-                                    },
+                                    RootOptions { rel_tol: 4.0 * f64::EPSILON, abs_tol: 1e-13 * safe_x_scale(prev_x, curr_x), max_iters: 100 },
                                 )
                             {
                                 roots.push(r);
@@ -276,14 +332,21 @@ impl FittedCurveModel {
                         }
                     } else {
                         let n_steps = (4 * xs.len()).clamp_or_lo(200, 2_000);
-                        let step = (x_hi - x_lo) / (n_steps as f64);
+                        let raw_step = (x_hi - x_lo) / (n_steps as f64);
                         let mut prev_x = x_lo;
                         let mut prev_f = self.eval(prev_x) - y_target;
                         if prev_f.is_finite() && prev_f.abs() <= res_tol {
                             roots.push(prev_x);
                         }
                         for k in 1..=n_steps {
-                            let curr_x = if k == n_steps { x_hi } else { x_lo + (k as f64) * step };
+                            let curr_x = if k == n_steps {
+                                x_hi
+                            } else if raw_step.is_finite() {
+                                x_lo + (k as f64) * raw_step
+                            } else {
+                                let frac = (k as f64) / (n_steps as f64);
+                                (1.0 - frac) * x_lo + frac * x_hi
+                            };
                             let curr_f = self.eval(curr_x) - y_target;
                             if curr_f.is_finite() && curr_f.abs() <= res_tol {
                                 roots.push(curr_x);
@@ -295,11 +358,7 @@ impl FittedCurveModel {
                                     |x| self.eval(x) - y_target,
                                     prev_x,
                                     curr_x,
-                                    RootOptions {
-                                        rel_tol: 4.0 * f64::EPSILON,
-                                        abs_tol: 1e-13 * (curr_x - prev_x).abs().max(prev_x.abs().max(curr_x.abs())),
-                                        max_iters: 100,
-                                    },
+                                    RootOptions { rel_tol: 4.0 * f64::EPSILON, abs_tol: 1e-13 * safe_x_scale(prev_x, curr_x), max_iters: 100 },
                                 )
                             {
                                 roots.push(r);
@@ -414,7 +473,7 @@ fn solve_piecewise_linear_roots(xs: &[f64], ys: &[f64], y_target: f64, x_lo: f64
             let sa = ya / m;
             let sb = yb / m;
             let frac = (-sa / (sb - sa)).clamp_or_lo(0.0, 1.0);
-            let xr = seg_lo + frac * (seg_hi - seg_lo);
+            let xr = if (seg_hi - seg_lo).is_finite() { seg_lo + frac * (seg_hi - seg_lo) } else { (1.0 - frac) * seg_lo + frac * seg_hi };
             if xr.is_finite() {
                 out.push(xr);
             }
@@ -503,10 +562,16 @@ fn solve_cubic_piece_roots(piece: &CubicPiece, y_target: f64, seg_lo: f64, seg_h
                 |x| piece.eval(x) - y_target,
                 a,
                 b,
-                RootOptions { rel_tol: 4.0 * f64::EPSILON, abs_tol: 1e-13 * (b - a).abs().max(a.abs().max(b.abs())), max_iters: 100 },
+                RootOptions { rel_tol: 4.0 * f64::EPSILON, abs_tol: 1e-13 * safe_x_scale(a, b), max_iters: 100 },
             )
         {
             out.push(r);
         }
     }
+}
+
+fn safe_x_scale(a: f64, b: f64) -> f64 {
+    let diff = (b - a).abs();
+    let span = if diff.is_finite() { diff } else { (0.5 * b - 0.5 * a).abs() };
+    span.max(a.abs()).max(b.abs())
 }

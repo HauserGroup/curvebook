@@ -329,8 +329,13 @@ fn evaluate_dataset_per_subject(
         let df = (n_subjects - 1) as f64;
         let t_crit = dist::student_t_two_sided_isf(conf.alpha(), df).map_err(|e| TransformError::InvalidInput { message: e.to_string() })?;
         let half = t_crit * sem;
-        let ci = (normalize_zero(mean_net_auc - half), normalize_zero(mean_net_auc + half));
-        (Some(sd), Some(sem), Some(ci))
+        let ci = if sem == 0.0 || sum::varies_only_by_rounding(&net_aucs) {
+            None
+        } else {
+            let (lo, hi) = (normalize_zero(mean_net_auc - half), normalize_zero(mean_net_auc + half));
+            (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
+        };
+        (Some(sd), Some(sem), ci)
     } else {
         (None, None, None)
     };
@@ -427,6 +432,22 @@ fn build_per_subject_summary_tab(outcomes: &[DatasetPerSubjectOutcome], spec: &A
         }
     };
 
+    let mut footnotes = vec![
+        format!(
+            "Per-subject linear trapezoidal AUC (Yeh & Kwan 1978; Matthews et al. 1990). {baseline_note} Mean AUC, between-subject SD, SEM, and exact Student-t {pct}% CI (df = N Subjects - 1) summarize individual subject AUCs."
+        ),
+        String::from(
+            "Interior missing timepoints within a subject are linearly interpolated between adjacent active observations; subjects missing the integration endpoints [Start X, End X] are excluded from the comparable summary (see Per-subject AUC tab). The analyzable Column output holds one Net AUC per subject for downstream Welch t-test or ANOVA.",
+        ),
+    ];
+    let zero_var_ci_sets =
+        outcomes.iter().filter(|o| matches!(&o.summary, Ok(s) if s.n_subjects >= 2 && s.sem_net_auc.is_some() && s.ci_net_auc.is_none())).count();
+    if zero_var_ci_sets > 0 {
+        footnotes.push(format!(
+            "Confidence interval left blank for {zero_var_ci_sets} data set(s) with zero between-subject AUC variance (degenerate Student-t interval)."
+        ));
+    }
+
     ResultTab {
         id: String::from("auc-summary"),
         title: String::from("Area under the curve (per subject)"),
@@ -434,14 +455,7 @@ fn build_per_subject_summary_tab(outcomes: &[DatasetPerSubjectOutcome], spec: &A
         column_headers,
         row_labels,
         rows,
-        footnotes: vec![
-            format!(
-                "Per-subject linear trapezoidal AUC (Yeh & Kwan 1978; Matthews et al. 1990). {baseline_note} Mean AUC, between-subject SD, SEM, and exact Student-t {pct}% CI (df = N Subjects - 1) summarize individual subject AUCs."
-            ),
-            String::from(
-                "Interior missing timepoints within a subject are linearly interpolated between adjacent active observations; subjects missing the integration endpoints [Start X, End X] are excluded from the comparable summary (see Per-subject AUC tab). The analyzable Column output holds one Net AUC per subject for downstream Welch t-test or ANOVA.",
-            ),
-        ],
+        footnotes,
     }
 }
 

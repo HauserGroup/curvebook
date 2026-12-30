@@ -280,17 +280,77 @@ pub(super) fn estimate_ols_from_pairs(pairs: &[(f64, f64)]) -> (f64, f64) {
     if pairs.is_empty() {
         return (1.0, 0.0);
     }
-    let n = pairs.len() as f64;
-    let mean_x = pairs.iter().map(|&(x, _)| x).sum::<f64>() / n;
-    let mean_y = pairs.iter().map(|&(_, y)| y).sum::<f64>() / n;
-    let mut sxx = 0.0_f64;
-    let mut sxy = 0.0_f64;
-    for &(x, y) in pairs {
-        let dx = x - mean_x;
-        sxx += dx * dx;
-        sxy += dx * (y - mean_y);
+    let ys: Vec<f64> = pairs.iter().map(|&(_, y)| y).collect();
+    if curvebook_math::varies_only_by_rounding(&ys) {
+        return (0.0, pairs.first().map_or(0.0, |&(_, y)| y));
     }
-    let slope = if sxx > 1e-30 { sxy / sxx } else { 0.0 };
+    let n = pairs.len() as f64;
+    let mut sx = curvebook_math::sum::NeumaierSum::new();
+    let mut sy = curvebook_math::sum::NeumaierSum::new();
+    for &(x, y) in pairs {
+        sx.add(x);
+        sy.add(y);
+    }
+    let mean_x = sx.total() / n;
+    let mean_y = sy.total() / n;
+    let mut max_dx = 0.0_f64;
+    let mut max_x = 0.0_f64;
+    for &(x, _) in pairs {
+        max_dx = max_dx.max((x - mean_x).abs());
+        max_x = max_x.max(x.abs());
+    }
+    if !max_dx.is_finite() || max_dx <= 16.0 * f64::EPSILON * max_x {
+        return (0.0, mean_y);
+    }
+    let mut sxx_s = curvebook_math::sum::NeumaierSum::new();
+    let mut sxy_s = curvebook_math::sum::NeumaierSum::new();
+    for &(x, y) in pairs {
+        let u = (x - mean_x) / max_dx;
+        sxx_s.add(u * u);
+        sxy_s.add(u * (y - mean_y));
+    }
+    let denom = sxx_s.total();
+    let slope = if denom > 0.0 && denom.is_finite() {
+        let s = (sxy_s.total() / denom) / max_dx;
+        if s.is_finite() { s } else { 0.0 }
+    } else {
+        0.0
+    };
     let intercept = mean_y - slope * mean_x;
-    (slope, intercept)
+    (slope, if intercept.is_finite() { intercept } else { mean_y })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::estimate_ols_from_pairs;
+    use crate::library::get_builtin_model;
+    use crate::types::DataPoint;
+
+    #[test]
+    fn initial_guesses_snap_rounding_dust_and_guard_intercept_overflow() {
+        let ulp_pairs = [(1.0, 0.3), (2.0, 0.1 + 0.2), (3.0, 0.3), (4.0, 0.1 + 0.2)];
+        assert_eq!(estimate_ols_from_pairs(&ulp_pairs), (0.0, 0.3));
+
+        let line = get_builtin_model("straight_line").unwrap();
+        let huge_pts = [DataPoint::xy(1e300, 1.0), DataPoint::xy(1e300 + 1e290, 1e200)];
+        let g = line.initial_guess(&huge_pts);
+        assert!(g.iter().all(|v| v.is_finite()), "straight_line guess overflowed: {g:?}");
+
+        let ulp_pts: Vec<DataPoint> = (1..=6).map(|i| DataPoint::xy(f64::from(i), if i % 2 == 0 { 0.3 } else { 0.1 + 0.2 })).collect();
+        for id in [
+            "4pl",
+            "agonist_vs_response_4pl",
+            "log_agonist_vs_response_5pl",
+            "bell_shaped_dose_response",
+            "biphasic_dose_response",
+            "log_agonist_vs_response_ecf",
+            "absolute_ic50_4pl",
+        ] {
+            let model = get_builtin_model(id).unwrap();
+            let guess = model.initial_guess(&ulp_pts);
+            assert!(guess.iter().all(|v| v.is_finite()), "{id}: {guess:?}");
+            let (bottom, top) = if id == "bell_shaped_dose_response" { (guess[0], guess[2]) } else { (guess[0], guess[1]) };
+            assert_eq!(bottom, top, "{id}: expected snapped constant asymptotes, got {guess:?}");
+        }
+    }
 }

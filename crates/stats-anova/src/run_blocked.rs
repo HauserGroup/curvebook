@@ -21,9 +21,10 @@ use curvebook_math::dist::student_t_two_sided_p;
 use curvebook_math::sum::SummaryMoments;
 use serde::{Deserialize, Serialize};
 
-use crate::one_way::rm_one_way_anova;
+use crate::effect_sizes::scale_pow2;
+use crate::one_way::rm_one_way_anova_with_scale;
 use crate::results::RmOneWayAnovaResult;
-use curvebook_stats_core::common::{t_crit_two_sided, validate_finite_slice};
+use curvebook_stats_core::common::{paired_diffs_vary_only_by_rounding, t_crit_two_sided, validate_finite_slice, values_equal_within_rounding};
 use curvebook_stats_core::error::StatsError;
 
 /// Technical replicate measurements for one experimental run (block) across all conditions.
@@ -145,38 +146,52 @@ pub fn run_blocked_comparison(
     }
 
     crate::effect_sizes::settle_constant_rows(&mut run_cell_means);
-    let anova = rm_one_way_anova(&run_cell_means)?;
+    let (anova, rm_scale) = rm_one_way_anova_with_scale(&run_cell_means)?;
     let n_runs_f = n_runs as f64;
-    let se_block = (2.0 * anova.ms_residual / n_runs_f).sqrt();
+    let se_block_s = (2.0 * rm_scale.mse_scaled / n_runs_f).sqrt();
+    let se_block = scale_pow2(se_block_s, rm_scale.exp);
     let df_block = anova.df_residual;
     let t_block = t_crit_two_sided(confidence, df_block)?;
     let df_paired = (n_runs - 1) as f64;
     let t_paired = t_crit_two_sided(confidence, df_paired)?;
 
     let ref_label = condition_labels[reference_condition].clone();
+    let ref_vals: Vec<f64> = run_cell_means.iter().map(|row| row[reference_condition]).collect();
     let mut contrasts = Vec::with_capacity(k - 1);
     for (c, cond_label) in condition_labels.iter().enumerate() {
         if c == reference_condition {
             continue;
         }
+        let mut cond_vals = Vec::with_capacity(n_runs);
         let mut diffs = Vec::with_capacity(n_runs);
         let mut run_contrasts = Vec::with_capacity(n_runs);
         for (r, row) in run_cell_means.iter().enumerate() {
             let d = row[c] - row[reference_condition];
+            cond_vals.push(row[c]);
             diffs.push(d);
             run_contrasts.push((contributing_runs[r].clone(), d));
         }
         let dm = SummaryMoments::from_slice(&diffs)?;
-        let pooled_estimate = dm.mean;
-        let se_paired = dm.sem().unwrap_or(0.0);
-        let ci_block = (pooled_estimate - t_block * se_block, pooled_estimate + t_block * se_block);
-        let ci_paired = (pooled_estimate - t_paired * se_paired, pooled_estimate + t_paired * se_paired);
-        let p_value_block = if se_block > 0.0 {
-            student_t_two_sided_p(pooled_estimate / se_block, df_block)?
+        let all_zero_diff = cond_vals.iter().zip(&ref_vals).all(|(&a, &b)| values_equal_within_rounding(a, b));
+        let pooled_estimate = if all_zero_diff { 0.0 } else { dm.mean };
+        let se_paired = if paired_diffs_vary_only_by_rounding(&cond_vals, &ref_vals, &diffs) { 0.0 } else { dm.sem().unwrap_or(0.0) };
+        let ci_block = if se_block_s > 0.0 && se_block.is_finite() {
+            (pooled_estimate - t_block * se_block, pooled_estimate + t_block * se_block)
+        } else {
+            (f64::NAN, f64::NAN)
+        };
+        let ci_paired = if se_paired > 0.0 && se_paired.is_finite() {
+            (pooled_estimate - t_paired * se_paired, pooled_estimate + t_paired * se_paired)
+        } else {
+            (f64::NAN, f64::NAN)
+        };
+        let p_value_block = if se_block_s > 0.0 {
+            let t_stat = scale_pow2(pooled_estimate, -rm_scale.exp) / se_block_s;
+            student_t_two_sided_p(t_stat, df_block)?
         } else if pooled_estimate == 0.0 {
             1.0
         } else {
-            0.0
+            f64::NAN
         };
         contrasts.push(RunBlockedContrast {
             condition_index: c,

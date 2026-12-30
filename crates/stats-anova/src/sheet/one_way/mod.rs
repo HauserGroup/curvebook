@@ -16,7 +16,9 @@ use curvebook_doc::{
 };
 
 use crate::nonparametric::kruskal_wallis_test;
-use crate::one_way::{ordinary_one_way_from_summary, trimmed_means_one_way_anova, unequal_variance_one_way_anova};
+use crate::one_way::{
+    ordinary_one_way_from_summary, ordinary_one_way_from_summary_with_scale, trimmed_means_one_way_anova, unequal_variance_one_way_anova,
+};
 use curvebook_stats_core::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, append_small_sample_note, append_uncheckable_assumptions,
     append_zero_variance_groups_warning, checklist_item, count_cell, detect_zero_variance_slices, detect_zero_variance_summaries,
@@ -56,13 +58,20 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
     }
 
     // Handle pre-summarized ColumnTable (`MeanSdN`, `MeanSemN`, `MeanCvN`) vs raw replicates.
-    let (group_inputs, raw_res_opt, raw_slices_owned, ignored_non_numeric, excluded_cells) =
+    let (group_inputs, raw_res_opt, raw_scale_opt, raw_slices_owned, ignored_non_numeric, excluded_cells) =
         extract_one_way_inputs(sheet, &spec.selected_data_sets, anova_spec.method, confidence)?;
     let is_summary = raw_slices_owned.is_empty();
 
     match anova_spec.method {
         OneWayMethod::OrdinaryAnova => {
-            let res = if let Some(r) = raw_res_opt { r } else { ordinary_one_way_from_summary(&group_inputs, confidence)? };
+            let (res, scaled_var) = if let (Some(r), Some(sv)) = (raw_res_opt, raw_scale_opt) {
+                (r, sv)
+            } else {
+                ordinary_one_way_from_summary_with_scale(&group_inputs, confidence)?
+            };
+            if ![res.ss_between, res.ss_within, res.ss_total, res.ms_between, res.ms_within].into_iter().all(f64::is_finite) {
+                return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "anova_ss_overflow", value: res.ss_total }));
+            }
             push_scalar(&mut out, "F", None, res.f_statistic);
             push_scalar(&mut out, "P value", None, res.p_value);
             push_scalar(&mut out, "R squared", None, res.r_squared);
@@ -82,7 +91,14 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
             append_one_way_multiplicity(
                 &mut out,
                 &group_inputs,
-                OneWayErrorTerms { ms_within: res.ms_within, df_within: res.df_within, ss_total: res.ss_total },
+                OneWayErrorTerms {
+                    ms_within: res.ms_within,
+                    df_within: res.df_within,
+                    ss_total: res.ss_total,
+                    mse_scaled: scaled_var.mse_scaled,
+                    ss_total_scaled: scaled_var.ss_total_scaled,
+                    scale_exp: scaled_var.exp,
+                },
                 &anova_spec.multiplicity,
                 p_fmt,
                 confidence,
@@ -235,7 +251,7 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
             ));
         }
         OneWayMethod::LognormalOrdinary => {
-            let res = raw_res_opt.ok_or(StatsError::RequiresRawReplicates)?;
+            let (res, scaled_var) = raw_res_opt.zip(raw_scale_opt).ok_or(StatsError::RequiresRawReplicates)?;
             push_scalar(&mut out, "F", None, res.f_statistic);
             push_scalar(&mut out, "P value", None, res.p_value);
             push_scalar(&mut out, "R squared", None, res.r_squared);
@@ -253,7 +269,14 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
             append_one_way_multiplicity(
                 &mut out,
                 &group_inputs,
-                OneWayErrorTerms { ms_within: res.ms_within, df_within: res.df_within, ss_total: res.ss_total },
+                OneWayErrorTerms {
+                    ms_within: res.ms_within,
+                    df_within: res.df_within,
+                    ss_total: res.ss_total,
+                    mse_scaled: scaled_var.mse_scaled,
+                    ss_total_scaled: scaled_var.ss_total_scaled,
+                    scale_exp: scaled_var.exp,
+                },
                 &anova_spec.multiplicity,
                 p_fmt,
                 confidence,

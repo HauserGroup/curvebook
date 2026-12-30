@@ -24,6 +24,7 @@ use curvebook_math::{ConfidenceLevel, SafeClamp, normalize_zero};
 use super::{
     HazardRatioResult, KaplanMeierCohortResult, KaplanMeierStep, RmstAnalysisResult, RmstComparisonResult, RmstGroupResult, SurvivalComparisonResult,
 };
+use curvebook_stats_core::common::values_equal_within_rounding;
 use curvebook_stats_core::error::StatsError;
 
 // ============================================================================
@@ -70,6 +71,12 @@ pub fn kaplan_meier_curve(
         })
         .collect();
     sorted.sort_by(|a, b| a.time.total_cmp(&b.time));
+    if sorted.len() >= 2 && values_equal_within_rounding(sorted[0].time, sorted[sorted.len() - 1].time) {
+        let t0 = sorted[0].time;
+        for o in &mut sorted {
+            o.time = t0;
+        }
+    }
 
     let z_crit = norm_two_sided_isf(confidence.alpha())?;
     let n_total = sorted.len();
@@ -269,14 +276,15 @@ pub fn compare_rmst_groups(a: &RmstGroupResult, b: &RmstGroupResult, confidence:
     let z_crit = norm_two_sided_isf(confidence.alpha())?;
     let diff = normalize_zero(a.rmst - b.rmst);
     let diff_se = normalize_zero(a.se.hypot(b.se));
-    let diff_ci = (normalize_zero(diff - z_crit * diff_se), normalize_zero(diff + z_crit * diff_se));
+    let diff_ci =
+        if diff_se > 0.0 { (normalize_zero(diff - z_crit * diff_se), normalize_zero(diff + z_crit * diff_se)) } else { (f64::NAN, f64::NAN) };
     let diff_tol = 1e-15 * a.rmst.abs().max(b.rmst.abs());
     let diff_p_value = if diff_se > 0.0 {
         norm_two_sided_p(diff / diff_se)
     } else if diff.abs() <= diff_tol {
         1.0
     } else {
-        0.0
+        f64::NAN
     };
 
     let (ratio, ratio_ci, ratio_p_value) = if b.rmst > 0.0 {
@@ -286,17 +294,21 @@ pub fn compare_rmst_groups(a: &RmstGroupResult, b: &RmstGroupResult, confidence:
             let rel_a = a.se / a.rmst;
             let rel_b = b.se / b.rmst;
             let log_se = rel_a.hypot(rel_b);
-            let lo = (log_r - z_crit * log_se).exp();
-            let hi = (log_r + z_crit * log_se).exp();
-            let ratio_ci = (lo.is_finite() && hi.is_finite() && lo > 0.0).then_some((lo, hi));
-            let p = if log_se > 0.0 {
-                norm_two_sided_p(log_r / log_se)
-            } else if log_r.abs() <= 1e-15 {
-                1.0
+            let ratio_ci = if log_se > 0.0 {
+                let lo = (log_r - z_crit * log_se).exp();
+                let hi = (log_r + z_crit * log_se).exp();
+                (lo.is_finite() && hi.is_finite() && lo > 0.0).then_some((lo, hi))
             } else {
-                0.0
+                None
             };
-            (Some(r), ratio_ci, Some(p))
+            let p = if log_se > 0.0 {
+                Some(norm_two_sided_p(log_r / log_se))
+            } else if log_r.abs() <= 1e-15 {
+                Some(1.0)
+            } else {
+                None
+            };
+            (Some(r), ratio_ci, p)
         } else {
             (Some(0.0), None, None)
         }
@@ -716,12 +728,17 @@ pub(super) fn sweep_sorted_cohorts(
 ) -> Result<CombinedSurvivalSweep, StatsError> {
     let k = cohorts.len();
     let mut at_risk = vec![0_usize; k];
+    let mut min_t = f64::INFINITY;
+    let mut max_t = f64::NEG_INFINITY;
     for (g, obs) in cohorts.iter().enumerate() {
         if obs.is_empty() {
             return Err(StatsError::EmptyInput);
         }
         at_risk[g] = obs.len();
+        min_t = min_t.min(obs[0].0);
+        max_t = max_t.max(obs[obs.len() - 1].0);
     }
+    let all_times_rounding_tied = min_t.is_finite() && max_t.is_finite() && values_equal_within_rounding(min_t, max_t);
 
     let mut lr_u = if want_log_rank { vec![0.0_f64; k] } else { Vec::new() };
     let mut lr_obs = if want_log_rank { vec![0.0_f64; k] } else { Vec::new() };
@@ -758,7 +775,7 @@ pub(super) fn sweep_sorted_cohorts(
         for g in 0..k {
             let slice = cohorts[g];
             let mut idx = cursors[g];
-            while idx < slice.len() && slice[idx].0 == t {
+            while idx < slice.len() && (all_times_rounding_tied || slice[idx].0 == t) {
                 match slice[idx].1 {
                     SurvivalStatus::Event => d_g[g] += 1,
                     SurvivalStatus::Censored => c_g[g] += 1,

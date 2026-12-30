@@ -16,11 +16,13 @@
 //!   and Modelling*. Chapman & Hall.
 //! - Hosmer, D. W., & Lemeshow, S. (2000). *Applied Logistic Regression* (2nd ed.). Wiley.
 
+use crate::regression::irls_linalg::{pow2_scale_exp, scale_pow2};
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::{norm_two_sided_isf, student_t_two_sided_isf};
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::sum::NeumaierSum;
+use curvebook_stats_core::common::values_equal_within_rounding;
 use curvebook_stats_core::error::StatsError;
 use serde::{Deserialize, Serialize};
 
@@ -494,6 +496,91 @@ pub fn predict_linear_oos(
     predict_linear_oos_weighted(x_new, beta, cov_beta, mse, df_resid, confidence, OosPredictionWeight::Unit)
 }
 
+fn non_degenerate_interval(fit: f64, half_width: f64) -> (f64, f64) {
+    if !fit.is_finite() || !half_width.is_finite() || half_width <= 0.0 {
+        return (f64::NAN, f64::NAN);
+    }
+    let lo = fit - half_width;
+    let hi = fit + half_width;
+    if lo.is_finite() && hi.is_finite() && lo < hi { (lo, hi) } else { (f64::NAN, f64::NAN) }
+}
+
+pub(crate) struct ScaledLinearOosSpec<'a> {
+    pub(crate) x_new: &'a DenseMatrix,
+    pub(crate) beta: &'a [f64],
+    pub(crate) cov_scaled: &'a DenseMatrix,
+    pub(crate) cov_sd_exp: i32,
+    pub(crate) residual_sd: f64,
+    pub(crate) df_resid: f64,
+    pub(crate) exact_fit: bool,
+    pub(crate) confidence: ConfidenceLevel,
+    pub(crate) weight_rule: OosPredictionWeight<'a>,
+}
+
+/// Scale-safe out-of-sample Linear GLM prediction using factored covariance `(2^cov_sd_exp)^2 * cov_scaled`
+/// and `residual_sd`, preventing `SE (fit) = 0` / `[fit, fit]` underflow at `1e-170` or overflow at
+/// `1e160` and omitting degenerate zero-width CIs/PIs on exact zero-residual fits.
+pub(crate) fn predict_linear_oos_scaled(spec: &ScaledLinearOosSpec<'_>) -> Result<Vec<LinearOosPrediction>, StatsError> {
+    let ScaledLinearOosSpec { x_new, beta, cov_scaled, cov_sd_exp, residual_sd, df_resid, exact_fit, confidence, weight_rule } = *spec;
+    let p = x_new.ncols();
+    if beta.len() != p {
+        return Err(StatsError::DimensionMismatch { expected: p, actual: beta.len() });
+    }
+    if cov_scaled.nrows() != p || cov_scaled.ncols() != p {
+        return Err(StatsError::DimensionMismatch { expected: p, actual: cov_scaled.nrows() });
+    }
+    let t_crit = student_t_two_sided_isf(confidence.alpha(), df_resid.max(1.0))?;
+    let mut out = Vec::with_capacity(x_new.nrows());
+    for r in 0..x_new.nrows() {
+        let mut non_estimable = false;
+        let mut fit = 0.0_f64;
+        let mut var_fit_s = 0.0_f64;
+        for j in 0..p {
+            let xj = x_new.get(r, j).unwrap_or(0.0);
+            if !xj.is_finite() || (!beta[j].is_finite() && xj != 0.0) {
+                non_estimable = true;
+                break;
+            }
+            if beta[j].is_finite() {
+                fit += xj * beta[j];
+            }
+            for k in 0..p {
+                let xk = x_new.get(r, k).unwrap_or(0.0);
+                if !xk.is_finite() || (!beta[k].is_finite() && xk != 0.0) {
+                    non_estimable = true;
+                    break;
+                }
+                let cjk = cov_scaled.get(j, k).unwrap_or(0.0);
+                if !cjk.is_finite() {
+                    if xj != 0.0 && xk != 0.0 {
+                        non_estimable = true;
+                        break;
+                    }
+                    continue;
+                }
+                var_fit_s += xj * cjk * xk;
+            }
+            if non_estimable {
+                break;
+            }
+        }
+        if non_estimable || !fit.is_finite() || !var_fit_s.is_finite() {
+            out.push(LinearOosPrediction { fit: f64::NAN, se_fit: f64::NAN, ci: (f64::NAN, f64::NAN), pi: (f64::NAN, f64::NAN) });
+            continue;
+        }
+        let se_fit = if exact_fit { 0.0 } else { scale_pow2(var_fit_s.max(0.0).sqrt(), cov_sd_exp) };
+        let ci = if exact_fit { (f64::NAN, f64::NAN) } else { non_degenerate_interval(fit, t_crit * se_fit) };
+        let pi = if !exact_fit && let Some(w_new) = resolve_oos_new_weight(weight_rule, r, fit) {
+            let sd_new = if residual_sd.is_finite() && residual_sd >= 0.0 { residual_sd / w_new.sqrt() } else { f64::NAN };
+            if sd_new.is_finite() && se_fit.is_finite() { non_degenerate_interval(fit, t_crit * sd_new.hypot(se_fit)) } else { (f64::NAN, f64::NAN) }
+        } else {
+            (f64::NAN, f64::NAN)
+        };
+        out.push(LinearOosPrediction { fit, se_fit, ci, pi });
+    }
+    Ok(out)
+}
+
 /// Compute out-of-sample Linear GLM predictions, confidence intervals (for mean response), and
 /// prediction intervals accounting for WLS observation weighting (`Var(Y_new) = MSE / w_new`).
 ///
@@ -518,61 +605,28 @@ pub fn predict_linear_oos_weighted(
     if let Some(bad_row) = cov_beta.iter().find(|row| row.len() != p) {
         return Err(StatsError::DimensionMismatch { expected: p, actual: bad_row.len() });
     }
-    let t_crit = student_t_two_sided_isf(confidence.alpha(), df_resid.max(1.0))?;
-    let mut out = Vec::with_capacity(x_new.nrows());
-    for r in 0..x_new.nrows() {
-        let mut non_estimable = false;
-        let mut fit = 0.0_f64;
-        let mut var_fit = 0.0_f64;
-        for j in 0..p {
-            let xj = x_new.get(r, j).unwrap_or(0.0);
-            if !xj.is_finite() || (!beta[j].is_finite() && xj != 0.0) {
-                non_estimable = true;
-                break;
-            }
-            if beta[j].is_finite() {
-                fit += xj * beta[j];
-            }
-            for k in 0..p {
-                let xk = x_new.get(r, k).unwrap_or(0.0);
-                if !xk.is_finite() || (!beta[k].is_finite() && xk != 0.0) {
-                    non_estimable = true;
-                    break;
-                }
-                let cjk = cov_beta[j].get(k).copied().unwrap_or(0.0);
-                if !cjk.is_finite() {
-                    if xj != 0.0 && xk != 0.0 {
-                        non_estimable = true;
-                        break;
-                    }
-                    continue;
-                }
-                var_fit += xj * cjk * xk;
-            }
-            if non_estimable {
-                break;
-            }
+    let max_cov = cov_beta.iter().flat_map(|row| row.iter()).filter(|v| v.is_finite()).map(|v| v.abs()).fold(0.0_f64, f64::max);
+    let half_exp = if max_cov > 0.0 && !max_cov.is_normal() { pow2_scale_exp(max_cov) / 2 } else { 0 };
+    let mut cov_s = Vec::with_capacity(p * p);
+    for row in cov_beta {
+        for &v in row {
+            cov_s.push(if v.is_finite() { scale_pow2(scale_pow2(v, half_exp), half_exp) } else { v });
         }
-        if non_estimable || !fit.is_finite() || !var_fit.is_finite() {
-            out.push(LinearOosPrediction { fit: f64::NAN, se_fit: f64::NAN, ci: (f64::NAN, f64::NAN), pi: (f64::NAN, f64::NAN) });
-            continue;
-        }
-        let vf = var_fit.max(0.0);
-        let se_fit = vf.sqrt();
-        let pi = if let Some(w_new) = resolve_oos_new_weight(weight_rule, r, fit) {
-            let var_new = mse.max(0.0) / w_new;
-            if var_new.is_finite() {
-                let se_pred = (var_new + vf).sqrt();
-                (fit - t_crit * se_pred, fit + t_crit * se_pred)
-            } else {
-                (f64::NAN, f64::NAN)
-            }
-        } else {
-            (f64::NAN, f64::NAN)
-        };
-        out.push(LinearOosPrediction { fit, se_fit, ci: (fit - t_crit * se_fit, fit + t_crit * se_fit), pi });
     }
-    Ok(out)
+    let cov_scaled = DenseMatrix::from_row_major(p, p, cov_s)?;
+    let residual_sd = if mse.is_finite() && mse > 0.0 { mse.sqrt() } else { 0.0 };
+    let exact_fit = mse <= 0.0 && max_cov <= 0.0;
+    predict_linear_oos_scaled(&ScaledLinearOosSpec {
+        x_new,
+        beta,
+        cov_scaled: &cov_scaled,
+        cov_sd_exp: -half_exp,
+        residual_sd,
+        df_resid,
+        exact_fit,
+        confidence,
+        weight_rule,
+    })
 }
 
 fn predict_glm_eta_se(x_new: &DenseMatrix, beta: &[f64], cov_beta: &DenseMatrix) -> Result<Vec<(f64, f64)>, StatsError> {
@@ -590,14 +644,31 @@ fn predict_glm_eta_se(x_new: &DenseMatrix, beta: &[f64], cov_beta: &DenseMatrix)
     for r in 0..x_new.nrows() {
         let mut eta = 0.0_f64;
         let mut var_eta = 0.0_f64;
+        let mut abs_sum = 0.0_f64;
+        let mut var_valid = true;
         for j in 0..p {
             let xj = x_new.get(r, j).unwrap_or(0.0);
             eta += xj * beta[j];
             for k in 0..p {
-                var_eta += xj * cov_beta.get(j, k).unwrap_or(0.0) * x_new.get(r, k).unwrap_or(0.0);
+                let xk = x_new.get(r, k).unwrap_or(0.0);
+                let cjk = cov_beta.get(j, k).unwrap_or(0.0);
+                let term = xj * cjk * xk;
+                if !term.is_finite() {
+                    var_valid = false;
+                } else {
+                    var_eta += term;
+                    abs_sum += term.abs();
+                }
             }
         }
-        out.push((eta, var_eta.max(0.0).sqrt()));
+        let se_eta = if !var_valid || !var_eta.is_finite() {
+            f64::NAN
+        } else if var_eta < 0.0 {
+            if var_eta.abs() <= 64.0 * f64::EPSILON * abs_sum { 0.0 } else { f64::NAN }
+        } else {
+            var_eta.sqrt()
+        };
+        out.push((eta, se_eta));
     }
     Ok(out)
 }
@@ -616,13 +687,26 @@ pub fn predict_logistic_oos(
     Ok(eta_se
         .into_iter()
         .map(|(eta, se_eta)| {
-            let prob = logistic(eta);
+            let prob = if eta.is_finite() { logistic(eta) } else { f64::NAN };
+            let prob_ci = if eta.is_finite() && se_eta.is_finite() && se_eta > 0.0 {
+                let lo = logistic(eta - z_crit * se_eta);
+                let hi = logistic(eta + z_crit * se_eta);
+                if lo.is_finite() && hi.is_finite() && lo < hi && !values_equal_within_rounding(lo, hi) { (lo, hi) } else { (f64::NAN, f64::NAN) }
+            } else {
+                (f64::NAN, f64::NAN)
+            };
             LogisticOosPrediction {
                 eta,
                 se_eta,
                 probability: prob,
-                prob_ci: (logistic(eta - z_crit * se_eta), logistic(eta + z_crit * se_eta)),
-                predicted_class: if prob >= cutoff { 1.0 } else { 0.0 },
+                prob_ci,
+                predicted_class: if !prob.is_finite() {
+                    f64::NAN
+                } else if prob >= cutoff {
+                    1.0
+                } else {
+                    0.0
+                },
             }
         })
         .collect())
@@ -638,11 +722,16 @@ pub fn predict_poisson_oos(
     let eta_se = predict_glm_eta_se(x_new, beta, cov_beta)?;
     Ok(eta_se
         .into_iter()
-        .map(|(eta, se_eta)| PoissonOosPrediction {
-            eta,
-            se_eta,
-            rate: eta.clamp_or_lo(-500.0, 500.0).exp(),
-            rate_ci: ((eta - crit_val * se_eta).clamp_or_lo(-500.0, 500.0).exp(), (eta + crit_val * se_eta).clamp_or_lo(-500.0, 500.0).exp()),
+        .map(|(eta, se_eta)| {
+            let rate = if eta.is_finite() { eta.clamp_or_lo(-500.0, 500.0).exp() } else { f64::NAN };
+            let rate_ci = if eta.is_finite() && se_eta.is_finite() && se_eta > 0.0 && crit_val.is_finite() && crit_val > 0.0 {
+                let lo = (eta - crit_val * se_eta).clamp_or_lo(-500.0, 500.0).exp();
+                let hi = (eta + crit_val * se_eta).clamp_or_lo(-500.0, 500.0).exp();
+                if lo.is_finite() && hi.is_finite() && lo < hi && !values_equal_within_rounding(lo, hi) { (lo, hi) } else { (f64::NAN, f64::NAN) }
+            } else {
+                (f64::NAN, f64::NAN)
+            };
+            PoissonOosPrediction { eta, se_eta, rate, rate_ci }
         })
         .collect())
 }

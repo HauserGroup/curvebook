@@ -14,7 +14,7 @@ use curvebook_math::linalg::matrix::MAX_MATRIX_ELEMENTS;
 use curvebook_math::linalg::{DenseMatrix, solve_linear_least_squares, sym_eigen};
 use curvebook_math::sum::SummaryMoments;
 
-use crate::effect_sizes::{constant_response, partial_eta_squared};
+use crate::effect_sizes::{clamp_ss_roundoff, constant_response, partial_eta_squared};
 use crate::reml::symmetrize_dense;
 use crate::results::{FactorialAnovaResult, FactorialAnovaTerm};
 use curvebook_stats_core::common::validate_finite_slice;
@@ -302,7 +302,7 @@ pub(crate) fn fit_factorial_anova_with_model_and_subsets(
     let constant = constant_response(&y);
     let (y_scale, y_m2) = if constant.is_some() { (1.0, 0.0) } else { y_moments.scaled_m2() };
     let y_mean = constant.unwrap_or(y_moments.mean);
-    let rescale_y = y_scale != 1.0 || y_m2 == 0.0;
+    let rescale_y = y_scale != 1.0 || y_m2 == 0.0 || y_mean.abs() > 1e3 * y_scale;
     let y_work: Vec<f64> = if constant.is_some() {
         vec![0.0; n_obs]
     } else if rescale_y {
@@ -310,8 +310,9 @@ pub(crate) fn fit_factorial_anova_with_model_and_subsets(
     } else {
         y
     };
+    let scaled_max_abs = y_work.iter().fold(0.0_f64, |m, &v| m.max(v.abs()));
     let (full_sol, _) = solve_linear_least_squares(&full_x, &y_work)?;
-    let ss_resid_s = full_sol.rss.max(0.0);
+    let ss_resid_s = clamp_ss_roundoff(full_sol.rss, scaled_max_abs, n_obs);
     let df_resid = full_sol.df_residual as f64;
     if df_resid <= 0.0 {
         return Err(StatsError::InsufficientSampleSize { context: "factorial ANOVA design df", required: total_cols + 1, actual: n_obs });
@@ -333,7 +334,7 @@ pub(crate) fn fit_factorial_anova_with_model_and_subsets(
                 }
                 let red_x = columns_to_matrix(&dropped_cols, n_obs)?;
                 let (red_sol, _) = solve_linear_least_squares(&red_x, &y_work)?;
-                let ss_t_s = (red_sol.rss - ss_resid_s).max(0.0);
+                let ss_t_s = clamp_ss_roundoff((red_sol.rss - ss_resid_s).max(0.0), scaled_max_abs, n_obs);
                 let df_t = full_sol.rank.saturating_sub(red_sol.rank) as f64;
                 out_terms.push(build_factorial_term_scaled(&t.name, ss_t_s, df_t, ms_resid_s, ss_resid_s, ss_total_s, y_scale)?);
             }
@@ -346,7 +347,7 @@ pub(crate) fn fit_factorial_anova_with_model_and_subsets(
                 prev_cols.extend_from_slice(&cols[t.col_start..(t.col_start + t.col_count)]);
                 let seq_x = columns_to_matrix(&prev_cols, n_obs)?;
                 let (seq_sol, _) = solve_linear_least_squares(&seq_x, &y_work)?;
-                let ss_t_s = (prev_rss - seq_sol.rss).max(0.0);
+                let ss_t_s = clamp_ss_roundoff((prev_rss - seq_sol.rss).max(0.0), scaled_max_abs, n_obs);
                 let df_t = seq_sol.rank.saturating_sub(prev_rank) as f64;
                 prev_rss = seq_sol.rss;
                 prev_rank = seq_sol.rank;

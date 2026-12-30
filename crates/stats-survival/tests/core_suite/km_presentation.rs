@@ -137,3 +137,80 @@ fn two_cohort_hr_divergence_note_emits_only_when_mh_and_oe_exceed_one_point_five
         zero_hr.footnotes
     );
 }
+
+#[test]
+fn km_rmst_all_censored_and_all_tied_suppress_zero_width_cis_and_false_p() {
+    use curvebook_doc::{CiBound, SurvivalAnalysisSpec};
+    use curvebook_math::ConfidenceLevel;
+    use curvebook_stats_survival::survival::{RmstGroupResult, compare_rmst_groups};
+
+    // 1. All-censored KM + RMST sheet marks zero-SE pointwise and RMST CIs as CiBound::Unavailable.
+    let sheet =
+        survival_sheet("km-all-cens-rmst", &[("A", &[(1.0, false), (2.0, false), (3.0, false)]), ("B", &[(4.0, false), (5.0, false), (6.0, false)])]);
+    let mut spec = km_default_kind();
+    if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { ref mut compute_rmst, .. }) = spec {
+        *compute_rmst = true;
+    }
+    let rs = run_kind(&sheet, spec).expect("all-censored KM+RMST");
+    for tab_id in ["number-at-risk", "km-rmst"] {
+        let tab = tab_by_id(&rs, tab_id);
+        for row in &tab.rows {
+            for cell in row {
+                if let ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) } = *cell {
+                    panic!("unexpected zero-width finite CI [{lo}, {hi}] in {tab_id}");
+                }
+            }
+        }
+    }
+
+    // 2. Zero-SE distinct RMST contrast: must NOT emit diff_p = 0.0 or zero-width CIs.
+    let ga =
+        RmstGroupResult { label: String::from("A"), tau: 10.0, rmst: 5.0, se: 0.0, ci: (5.0, 5.0), confidence_level: ConfidenceLevel::DEFAULT_95 };
+    let gb =
+        RmstGroupResult { label: String::from("B"), tau: 10.0, rmst: 10.0, se: 0.0, ci: (10.0, 10.0), confidence_level: ConfidenceLevel::DEFAULT_95 };
+    let cmp = compare_rmst_groups(&ga, &gb, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert_eq!(cmp.diff_se, 0.0);
+    assert!(cmp.diff_p_value.is_nan(), "zero-SE non-zero RMST diff must not emit P=0, got {}", cmp.diff_p_value);
+    assert!(cmp.diff_ci.0.is_nan() && cmp.diff_ci.1.is_nan(), "zero-SE diff_ci must be NaN, got {:?}", cmp.diff_ci);
+    assert!(cmp.ratio_ci.is_none(), "zero-SE ratio_ci must be None");
+    assert!(cmp.ratio_p_value.is_none(), "zero-SE non-unit ratio_p_value must be None");
+
+    // 3. All-censored KM curve overlays emit ci_lower = None, ci_upper = None (no zero-width [1, 1] bands).
+    for fc in &rs.fitted_curves {
+        for pt in &fc.points {
+            assert!(pt.ci_lower.is_none() && pt.ci_upper.is_none(), "all-censored overlay point must omit CI band: {pt:?}");
+        }
+    }
+
+    // 4. F42: Pooled survival times differing only by 1 ULP (0.3 vs 0.1+0.2) collapse to a single tie time.
+    use curvebook_doc::{SurvivalObservation, SurvivalStatus};
+    use curvebook_stats_survival::survival::{compare_survival_curves, kaplan_meier_curve, log_rank_trend_test};
+    let mk_t =
+        |t: f64| -> Vec<SurvivalObservation> { (0..10).map(|row| SurvivalObservation { row, time: t, status: SurvivalStatus::Event }).collect() };
+    let obs_a = mk_t(0.3);
+    let obs_b = mk_t(0.1_f64 + 0.2_f64);
+    let lr = compare_survival_curves(&[&obs_a, &obs_b], false).unwrap();
+    let gbw = compare_survival_curves(&[&obs_a, &obs_b], true).unwrap();
+    let trend = log_rank_trend_test(&[&obs_a, &obs_b]).unwrap();
+    assert!(lr.p_value.is_nan(), "1-ULP tied survival times must not produce spurious log-rank P={}", lr.p_value);
+    assert!(gbw.p_value.is_nan(), "1-ULP tied survival times must not produce spurious Gehan P={}", gbw.p_value);
+    assert!(trend.p_value.is_nan(), "1-ULP tied survival times must not produce spurious trend P={}", trend.p_value);
+    let mut mixed_single = mk_t(0.3);
+    mixed_single.extend(mk_t(0.1_f64 + 0.2_f64));
+    let km_single = kaplan_meier_curve("ULP", &mixed_single, true, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert_eq!(km_single.steps.len(), 1, "1-ULP tied single cohort must collapse to 1 KM step");
+
+    // 5. Genuine subnormal RMST CI (< 1e-300) is preserved (no 1e-300 floor wiping valid bounds).
+    let sub_sheet = survival_sheet("km-subnormal-rmst", &[("A", &[(1e-315, true), (2e-315, true), (3e-315, true), (4e-315, false)])]);
+    let mut sub_spec = km_default_kind();
+    if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { ref mut compute_rmst, .. }) = sub_spec {
+        *compute_rmst = true;
+    }
+    let rs_sub = run_kind(&sub_sheet, sub_spec).expect("subnormal RMST sheet");
+    let rmst_tab = tab_by_id(&rs_sub, "km-rmst");
+    assert!(
+        matches!(rmst_tab.rows[1][2], ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) } if hi > lo),
+        "subnormal RMST CI must remain Finite with hi > lo, got {:?}",
+        rmst_tab.rows[1][2]
+    );
+}

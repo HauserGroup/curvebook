@@ -110,6 +110,11 @@ pub(super) fn populate_mann_whitney_sheet(res: &mut ResultSheet, pair: GroupPair
         .push_p("P value", out.p_value, p_fmt, alpha)
         .push_boolean("Exact P used", out.exact_p_used)
         .push_text("Hypothesis alternative", alt_label);
+    if out.hodges_lehmann_ci.is_none() && out.n_a + out.n_b >= 4 {
+        tab.push_footnote(
+            "Hodges-Lehmann confidence interval is omitted because pairwise differences have zero spread (constant or heavily tied groups).",
+        );
+    }
     if out.cliffs_delta_ci.is_none() {
         tab.push_footnote(
             "Asymptotic Cliff's delta CI (Cliff 1996) is omitted because group sizes are < 2, groups are completely separated (|delta| = 1), or all observations are tied.",
@@ -179,7 +184,7 @@ pub(super) fn populate_brunner_munzel_sheet(res: &mut ResultSheet, pair: GroupPa
     let mut tab = KvTabBuilder::new("brunner-munzel", "Brunner-Munzel test", ResultTabKind::MainSummary, format!("{lbl_a} vs. {lbl_b}"))
         .num("Relative effect (p_hat = P(A < B) + 0.5*P(A = B))", out.relative_effect)
         .num("SE of relative effect", out.se_p_hat)
-        .ci(format!("{pct}% CI of relative effect"), out.relative_effect_ci.0, out.relative_effect_ci.1)
+        .opt_ci(format!("{pct}% CI of relative effect"), if out.all_tied { None } else { Some(out.relative_effect_ci) })
         .num("Brunner-Munzel W", out.statistic)
         .num("Degrees of freedom (df)", out.df)
         .p("P value", out.p_value, p_fmt, alpha)
@@ -204,7 +209,9 @@ pub(super) fn populate_brunner_munzel_sheet(res: &mut ResultSheet, pair: GroupPa
         tab.push_footnote(format!("Evaluated for the pre-specified directional alternative: {alt_label}."));
     }
     if out.all_tied {
-        tab.push_footnote("All observations across both groups are identical (p_hat = 0.5, W = 0, P = 1).");
+        tab.push_footnote(
+            "All observations across both groups are identical (p_hat = 0.5, W = 0, P = 1); the confidence interval for relative effect is omitted because SE = 0.",
+        );
     } else if out.complete_separation_adjusted {
         tab.push_footnote(
             "Complete separation (p_hat = 0 or 1) yielded zero raw placement variance; Neubert & Brunner (2007) zero-variance adjustment (S1^2 = 1/(2*n_A), S2^2 = 1/(2*n_B)) was applied.",
@@ -302,6 +309,11 @@ pub(super) fn populate_wilcoxon_paired_sheet(res: &mut ResultSheet, pair: GroupP
         .push_p("P value", out.p_value, p_fmt, alpha)
         .push_boolean("Exact P used", out.exact_p_used)
         .push_text("Hypothesis alternative", alt_label);
+    if out.hodges_lehmann_ci.is_none() && out.n_pairs >= 4 {
+        tab.push_footnote(
+            "Hodges-Lehmann pseudomedian confidence interval is omitted because paired differences have zero spread (constant or heavily tied differences).",
+        );
+    }
     tab.push_footnote(
         "Paired rank-biserial r = (W+ - W-) / (W+ + W-) is reported as a descriptive rank-sum supplement; inferential uncertainty is provided by the Hodges-Lehmann pseudomedian CI.",
     );
@@ -396,6 +408,11 @@ pub(super) fn populate_paired_sign_sheet(res: &mut ResultSheet, pair: GroupPairM
         .count("Effective pairs (n+ + n-)", out.n_nonzero)
         .p("P value", out.p_value, p_fmt, alpha)
         .text("Hypothesis alternative", alt_label);
+    if out.ci.is_none() && out.n_total >= 3 {
+        tab.push_footnote(
+            "Median difference confidence interval is omitted because paired differences have zero spread (constant or heavily tied differences).",
+        );
+    }
     if out.alternative != AlternativeHypothesis::TwoSided {
         tab.push_footnote(format!("Evaluated for the pre-specified directional alternative: {alt_label}."));
     }
@@ -467,6 +484,11 @@ pub(super) fn populate_one_sample_w_sheet(res: &mut ResultSheet, label: &str, ou
     }
     if out.exact_p_used {
         attach_kv_unreachable_alpha_note(&mut tab, &mut res.checklist, exact_min_p_signed_rank(out.n_nonzero, out.alternative), alpha);
+    }
+    if out.pseudomedian_ci.is_none() && out.n_total >= 4 {
+        tab.push_footnote(
+            "Hodges-Lehmann pseudomedian confidence interval is omitted because observations have zero spread (constant or heavily tied values).",
+        );
     }
     tab.push_footnote(
         "Hodges-Lehmann pseudomedian and its confidence interval assume that observations are symmetrically distributed around the population median.",

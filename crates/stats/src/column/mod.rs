@@ -39,6 +39,6 @@ pub use wilcoxon::{
     one_sample_t_test_with_alternative, one_sample_wilcoxon, one_sample_wilcoxon_with_alternative,
 };
 pub(crate) use wilcoxon::{
-    alternative_from_two_tailed, hedges_g_with_ci, hedges_j_factor, hodges_lehmann_one_sample_with_coverage, ks_asymptotic_p,
-    student_t_p_for_alternative, wilcoxon_asymptotic_p, wilcoxon_exact_p, wilcoxon_max_achievable_coverage_percent,
+    alternative_from_two_tailed, extreme_scale_shift, hedges_g_with_ci, hedges_j_factor, hodges_lehmann_one_sample_with_coverage, ks_asymptotic_p,
+    scale_pow2, student_t_p_for_alternative, wilcoxon_asymptotic_p, wilcoxon_exact_p, wilcoxon_max_achievable_coverage_percent,
 };

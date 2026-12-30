@@ -13,11 +13,21 @@ use curvebook_doc::PcaRetentionRule;
 use curvebook_math::SafeClamp;
 use curvebook_math::linalg::{DenseMatrix, svd, sym_eigen};
 use curvebook_math::rng::DeterministicRng;
-use curvebook_math::sum::SummaryMoments;
+use curvebook_math::sum::{SummaryMoments, covariance};
+use curvebook_math::{scale_div, varies_only_by_rounding};
 
 use super::types::PcaResult;
 use curvebook_stats_core::common::quantile_sorted;
 use curvebook_stats_core::error::{CancellableStatsError, StatsError, is_cancelled};
+
+#[inline]
+fn pow2_scale_for_max(max_abs: f64) -> (f64, f64) {
+    if !max_abs.is_finite() || max_abs == 0.0 || (max_abs > 1e-130 && max_abs < 1e130) {
+        return (1.0, 1.0);
+    }
+    let exp2 = (max_abs.log2().floor() as i32).clamp_or_lo(-1000, 1000);
+    (2.0_f64.powi(exp2), 2.0_f64.powi(-exp2))
+}
 
 /// Determine the number of retained principal components according to [`PcaRetentionRule`]
 /// (Jolliffe 2002; Horn 1965).
@@ -90,8 +100,9 @@ pub fn compute_pca_extra_matrices(data: &DenseMatrix, pca: &PcaResult) -> Result
             return Err(StatsError::DimensionMismatch { expected: k_comp, actual: load_row.len() });
         }
     }
+    let mut raw_cols = Vec::with_capacity(p);
     let mut scaled_cols = Vec::with_capacity(p);
-    let mut col_vars = Vec::with_capacity(p);
+    let mut col_sds = Vec::with_capacity(p);
     for c in 0..p {
         let mut col = Vec::with_capacity(n);
         for r in 0..n {
@@ -99,9 +110,24 @@ pub fn compute_pca_extra_matrices(data: &DenseMatrix, pca: &PcaResult) -> Result
         }
         let m = SummaryMoments::from_slice(&col)?;
         let sd = m.sample_sd().unwrap_or(0.0);
-        let denom = if pca.standardized { sd.max(1e-30) } else { 1.0 };
-        col_vars.push(if pca.standardized { 1.0 } else { sd * sd });
-        scaled_cols.push(col.into_iter().map(|v| (v - m.mean) / denom).collect::<Vec<_>>());
+        let is_const = varies_only_by_rounding(&col) || !sd.is_finite() || sd <= 0.0;
+        let scaled_col = if is_const {
+            vec![0.0; n]
+        } else if pca.standardized {
+            let inv_sd = 1.0 / sd;
+            col.iter().map(|&v| scale_div(v - m.mean, sd, inv_sd)).collect()
+        } else {
+            col.iter().map(|&v| v - m.mean).collect()
+        };
+        col_sds.push(if is_const {
+            0.0
+        } else if pca.standardized {
+            1.0
+        } else {
+            sd
+        });
+        scaled_cols.push(scaled_col);
+        raw_cols.push(col);
     }
     let mut scaled_data = vec![vec![0.0_f64; p]; n];
     for r in 0..n {
@@ -113,19 +139,39 @@ pub fn compute_pca_extra_matrices(data: &DenseMatrix, pca: &PcaResult) -> Result
     let mut cov_or_corr = vec![vec![0.0_f64; p]; p];
     for i in 0..p {
         for j in i..p {
-            let dot: f64 = scaled_cols[i].iter().zip(scaled_cols[j].iter()).map(|(&a, &b)| a * b).sum();
-            let val = dot * inv_nm1;
+            let val = if pca.standardized {
+                let dot: f64 = scaled_cols[i].iter().zip(scaled_cols[j].iter()).map(|(&a, &b)| a * b).sum();
+                dot * inv_nm1
+            } else if col_sds[i] <= 0.0 || col_sds[j] <= 0.0 {
+                0.0
+            } else {
+                covariance(&raw_cols[i], &raw_cols[j]).unwrap_or(f64::NAN)
+            };
             cov_or_corr[i][j] = val;
             cov_or_corr[j][i] = val;
         }
     }
+    let mut score_sds = vec![0.0_f64; k_comp];
+    for (j, slot) in score_sds.iter_mut().enumerate() {
+        let s_col: Vec<f64> = pca.scores.iter().map(|row| row.get(j).copied().unwrap_or(0.0)).collect();
+        *slot = if s_col.len() >= 2 && !varies_only_by_rounding(&s_col) {
+            SummaryMoments::from_slice(&s_col).ok().and_then(|m| m.sample_sd().ok()).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+    }
     let mut variable_cos2 = vec![vec![0.0_f64; k_comp]; p];
     for i in 0..p {
-        let var_i = col_vars[i];
+        let sd_i = col_sds[i];
         for j in 0..k_comp {
             let load = pca.loadings[i][j];
-            let ev = pca.eigenvalues[j];
-            variable_cos2[i][j] = if var_i > 0.0 { (load * load * ev / var_i).clamp_or_lo(0.0, 1.0) } else { 0.0 };
+            let s_j = score_sds[j];
+            variable_cos2[i][j] = if sd_i > 0.0 && s_j > 0.0 {
+                let ratio = s_j / sd_i;
+                (load * load * ratio * ratio).clamp_or_lo(0.0, 1.0)
+            } else {
+                0.0
+            };
         }
     }
     Ok(PcaExtraMatrices { scaled_data, cov_or_corr, variable_cos2 })
@@ -170,6 +216,7 @@ pub fn pca_analysis_cancellable(
 
     let mut col_sds = Vec::with_capacity(p);
     let mut scaled_cols = Vec::with_capacity(p);
+    let mut max_centered = 0.0_f64;
     for c in 0..p {
         let mut col = Vec::with_capacity(n);
         for r in 0..n {
@@ -181,18 +228,31 @@ pub fn pca_analysis_cancellable(
         }
         let m = SummaryMoments::from_slice(&col)?;
         let sd = m.sample_sd().unwrap_or(0.0);
-        if standardize && (!sd.is_finite() || sd <= 0.0) {
+        let is_const = varies_only_by_rounding(&col) || !sd.is_finite() || sd <= 0.0;
+        if standardize && is_const {
             return Err(StatsError::ZeroVariance { context: "standardized PCA constant column" }.into());
         }
-        col_sds.push(sd);
-        let denom = if standardize { sd } else { 1.0 };
-        scaled_cols.push(col.into_iter().map(|v| (v - m.mean) / denom).collect::<Vec<_>>());
+        col_sds.push(if is_const { 0.0 } else { sd });
+        let col_out: Vec<f64> = if is_const {
+            vec![0.0; n]
+        } else if standardize {
+            let inv_sd = 1.0 / sd;
+            col.into_iter().map(|v| scale_div(v - m.mean, sd, inv_sd)).collect()
+        } else {
+            col.into_iter().map(|v| v - m.mean).collect()
+        };
+        for &v in &col_out {
+            max_centered = max_centered.max(v.abs());
+        }
+        scaled_cols.push(col_out);
     }
     if !standardize && col_sds.iter().all(|&sd| sd <= 0.0) {
         return Err(StatsError::ZeroVariance { context: "PCA covariance matrix" }.into());
     }
 
-    // Build X_norm = X_centered / sqrt(n - 1) so singular_values^2 == eigenvalues of Cov/Corr.
+    // Build X_norm = (X_centered / data_scale) / sqrt(n - 1) using an exact power-of-two scale
+    // so SVD never overflows at 1e160 or underflows at 1e-160.
+    let (data_scale, inv_data_scale) = if standardize { (1.0, 1.0) } else { pow2_scale_for_max(max_centered) };
     let scale_n = ((n - 1) as f64).sqrt();
     let mut x_scaled_data = vec![0.0_f64; n * p];
     let mut x_norm_data = vec![0.0_f64; n * p];
@@ -200,7 +260,7 @@ pub fn pca_analysis_cancellable(
         for c in 0..p {
             let v = scaled_cols[c][r];
             x_scaled_data[r * p + c] = v;
-            x_norm_data[r * p + c] = v / scale_n;
+            x_norm_data[r * p + c] = scale_div(v, data_scale, inv_data_scale) / scale_n;
         }
     }
     let x_scaled = DenseMatrix::from_row_major(n, p, x_scaled_data)?;
@@ -212,10 +272,18 @@ pub fn pca_analysis_cancellable(
     if !s_max.is_finite() || s_max <= 0.0 {
         return Err(StatsError::ZeroVariance { context: "PCA covariance matrix" }.into());
     }
+    let null_sv_tol = (n.max(p) as f64).max(16.0) * f64::EPSILON * s_max;
     let mut eigenvalues = vec![0.0_f64; k_comp];
     let mut norm_sq = vec![0.0_f64; k_comp];
-    for (i, &s) in dec.singular_values.iter().take(k_comp).enumerate() {
-        eigenvalues[i] = s * s;
+    let mut is_null_comp = vec![false; k_comp];
+    let sv_scaled: Vec<f64> = dec.singular_values.iter().take(k_comp).copied().collect();
+    for (i, &s) in sv_scaled.iter().enumerate() {
+        if !s.is_finite() || s <= null_sv_tol {
+            is_null_comp[i] = true;
+            continue;
+        }
+        let s_raw = s * data_scale;
+        eigenvalues[i] = s_raw * s_raw;
         let ratio = s / s_max;
         norm_sq[i] = ratio * ratio;
     }
@@ -270,6 +338,9 @@ pub fn pca_analysis_cancellable(
     let mut scores = vec![vec![0.0_f64; k_comp]; n];
     for (r, row_scores) in scores.iter_mut().enumerate() {
         for (j, slot) in row_scores.iter_mut().enumerate() {
+            if is_null_comp[j] {
+                continue;
+            }
             let mut acc = 0.0_f64;
             for (c, load_row) in loadings.iter().enumerate() {
                 acc += x_scaled.get(r, c).unwrap_or(0.0) * load_row[j];
@@ -279,8 +350,16 @@ pub fn pca_analysis_cancellable(
     }
 
     let (pa_thresholds, pa_count) = if let Some(seed) = parallel_analysis_seed {
-        let thresh = horn_parallel_analysis(n, p, k_comp, standardize, &col_sds, seed, cancelled)?;
-        let cnt = eigenvalues.iter().zip(thresh.iter()).take_while(|(ev, th)| **ev > **th).count();
+        let (thresh, thresh_scaled, pa_sd_scale) = horn_parallel_analysis(n, p, k_comp, standardize, &col_sds, seed, cancelled)?;
+        let scale_ratio = if pa_sd_scale > 0.0 { data_scale / pa_sd_scale } else { 1.0 };
+        let cnt = sv_scaled
+            .iter()
+            .zip(thresh_scaled.iter())
+            .take_while(|&(&s, &th_s)| {
+                let s_rel = s * scale_ratio;
+                s_rel * s_rel > th_s
+            })
+            .count();
         (Some(thresh), Some(cnt))
     } else {
         (None, None)
@@ -350,10 +429,10 @@ fn horn_parallel_analysis(
     col_sds: &[f64],
     seed: u64,
     cancelled: Option<&std::sync::atomic::AtomicBool>,
-) -> Result<Vec<f64>, CancellableStatsError> {
+) -> Result<(Vec<f64>, Vec<f64>, f64), CancellableStatsError> {
     let n_iter = 40_usize;
     let mut rng = DeterministicRng::from_seed(seed);
-    let mut sim_eigs = vec![Vec::with_capacity(n_iter); k_comp];
+    let mut sim_eigs_scaled = vec![Vec::with_capacity(n_iter); k_comp];
     let scale_n = ((n - 1) as f64).sqrt();
 
     let (sd_scale, use_gram) = if standardize {
@@ -368,7 +447,7 @@ fn horn_parallel_analysis(
             }
         }
         if max_sd <= 0.0 {
-            return Ok(vec![0.0; k_comp]);
+            return Ok((vec![0.0; k_comp], vec![0.0; k_comp], 1.0));
         }
         (max_sd, min_pos_sd / max_sd >= 1e-4)
     };
@@ -394,7 +473,7 @@ fn horn_parallel_analysis(
                     }
                 } else {
                     let target_sd = col_sds.get(c).copied().unwrap_or(0.0).max(0.0);
-                    let factor = if use_gram { target_sd / sd_scale } else { target_sd };
+                    let factor = target_sd / sd_scale;
                     for v in &mut col {
                         *v = (*v - m.mean) * factor;
                     }
@@ -414,21 +493,24 @@ fn horn_parallel_analysis(
         if use_gram {
             let vals = gram_eigenvalues_desc(&cols_flat, n, p, k_comp, &mut gram_buf)?;
             for (j, &ev) in vals.iter().take(k_comp).enumerate() {
-                sim_eigs[j].push((ev * sd_scale) * sd_scale);
+                sim_eigs_scaled[j].push(ev);
             }
         } else {
             let m = DenseMatrix::from_fn(n, p, |r, c| mat_data[r * p + c])?;
             let dec = svd(&m)?;
             for (j, &s) in dec.singular_values.iter().take(k_comp).enumerate() {
-                sim_eigs[j].push(s * s);
+                sim_eigs_scaled[j].push(s * s);
             }
         }
     }
     let fallback = if standardize { 1.0 } else { 0.0 };
-    let mut out = Vec::with_capacity(k_comp);
-    for mut v in sim_eigs {
+    let mut out_raw = Vec::with_capacity(k_comp);
+    let mut out_scaled = Vec::with_capacity(k_comp);
+    for mut v in sim_eigs_scaled {
         v.sort_unstable_by(f64::total_cmp);
-        out.push(quantile_sorted(&v, 0.95).unwrap_or(fallback));
+        let q_s = quantile_sorted(&v, 0.95).unwrap_or(fallback);
+        out_scaled.push(q_s);
+        out_raw.push((q_s * sd_scale) * sd_scale);
     }
-    Ok(out)
+    Ok((out_raw, out_scaled, sd_scale))
 }

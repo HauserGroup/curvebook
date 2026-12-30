@@ -751,7 +751,7 @@ fn partial_independent_convergence_quarantines_params_scalars_and_gof() {
             ("clean_a_tab_k", curvebook_testkit::oracle::ActualValue::from(clean_k_val)),
         ],
     );
-    assert!(matches!(param_tab.rows[clean_k_row][2], ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), upper: CiBound::Finite(_) }));
+    assert_eq!(param_tab.rows[clean_k_row][2], ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable });
     let bad_k_row = param_tab.row_labels.iter().position(|l| l == "K [TooFew]").unwrap();
     assert_eq!(param_tab.rows[bad_k_row][0], ResultCell::Text("Failed (insufficient data)".to_owned()));
     assert_eq!(param_tab.rows[bad_k_row][2], ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable });
@@ -795,7 +795,7 @@ fn partial_independent_convergence_quarantines_summary_residuals_cov_unknowns_an
     let interp_tab = res.tabs.iter().find(|t| t.id == "nonlinear_interpolated").unwrap();
     assert_eq!(interp_tab.rows.len(), 6);
     assert!(matches!(interp_tab.rows[0][1], ResultCell::Number { value, .. } if value.is_finite()));
-    assert!(matches!(interp_tab.rows[0][2], ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), upper: CiBound::Finite(_) }));
+    assert_eq!(interp_tab.rows[0][2], ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable });
     assert!(interp_tab.rows[1..].iter().all(|row| {
         row[1] == ResultCell::Text("Failed (insufficient data)".to_owned())
             && row[2] == ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable }

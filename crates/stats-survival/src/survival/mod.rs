@@ -79,6 +79,7 @@ pub use km::{
     resolve_rmst_horizon, two_cohort_hazard_ratio,
 };
 pub use sheet::{executed_survival_multiplicity_method, kaplan_meier_level_numbering, run_survival_analysis};
+pub(crate) use sheet::{non_degenerate_ci_cell, non_degenerate_overlay_ci};
 
 use curvebook_doc::CoxTieMethod;
 use curvebook_math::ConfidenceLevel;

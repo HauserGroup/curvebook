@@ -889,12 +889,16 @@ fn build_descriptive_tab(
             .push_row(format!("{pct}% CI of Geometric mean"), summaries.iter().map(|s| opt_ci_cell(s.geometric_mean_ci)));
     }
     if visible.harmonic_mean {
-        tab.push_row("Harmonic mean", summaries.iter().map(|s| opt_num_cell(s.harmonic_mean)))
-            .push_row(format!("{pct}% CI of Harmonic mean"), summaries.iter().map(|s| opt_ci_cell(s.harmonic_mean_ci)));
+        tab.push_row("Harmonic mean", summaries.iter().map(|s| opt_num_cell(s.harmonic_mean))).push_row(
+            format!("{pct}% CI of Harmonic mean"),
+            summaries.iter().map(|s| opt_ci_cell(s.harmonic_mean_ci.filter(|&(lo, hi)| !crate::common::values_equal_within_rounding(lo, hi)))),
+        );
     }
     if visible.quadratic_mean {
-        tab.push_row("Quadratic mean (RMS)", summaries.iter().map(|s| num_cell(s.quadratic_mean)))
-            .push_row(format!("{pct}% CI of Quadratic mean (RMS)"), summaries.iter().map(|s| opt_ci_cell(s.quadratic_mean_ci)));
+        tab.push_row("Quadratic mean (RMS)", summaries.iter().map(|s| num_cell(s.quadratic_mean))).push_row(
+            format!("{pct}% CI of Quadratic mean (RMS)"),
+            summaries.iter().map(|s| opt_ci_cell(s.quadratic_mean_ci.filter(|&(lo, hi)| !crate::common::values_equal_within_rounding(lo, hi)))),
+        );
     }
     if visible.skewness_kurtosis {
         tab.push_row("Skewness", summaries.iter().map(|s| opt_num_cell(s.skewness)))
@@ -930,6 +934,19 @@ fn build_descriptive_tab(
         tab.push_footnote(format!(
             "{pct}% CI of SD uses exact chi-square variance bounds under a normal-theory Gaussian assumption; skewed or heavy-tailed distributions are sensitive to non-normality."
         ));
+    }
+    let any_zero_var_omitted_ci = summaries.iter().any(|s| s.n >= 2 && s.mean_ci.is_none());
+    if any_zero_var_omitted_ci
+        && (visible.ci_of_mean
+            || visible.ci_of_median
+            || visible.trimmed_mean
+            || visible.geometric_mean
+            || visible.harmonic_mean
+            || visible.quadratic_mean)
+    {
+        tab.push_footnote(
+            "Location confidence intervals are omitted for columns with zero spread (constant or rounding-identical values) because no finite sampling-error interval is defined when variance is zero.",
+        );
     }
     tab.build()
 }

@@ -18,11 +18,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use curvebook_doc::{MixedModelDfMethod, RepeatedMeasuresDesign};
 use curvebook_math::SafeClamp;
 use curvebook_math::linalg::DenseMatrix;
-use curvebook_math::sum::SummaryMoments;
+use curvebook_math::sum::{SummaryMoments, varies_only_by_rounding};
 
+use crate::effect_sizes::scale_pow2;
 use crate::factorial::OlsPostHocModel;
 use crate::rm_two_way::{RmBalancedPostHocModel, RmThreeWayPostHocModel};
-use curvebook_stats_core::common::{welch_satterthwaite_terms, welch_se_and_df_from_sds};
+use curvebook_stats_core::common::{
+    paired_diffs_vary_only_by_rounding, values_equal_within_rounding, welch_satterthwaite_terms, welch_se_and_df_from_sds,
+};
 use curvebook_stats_core::error::StatsError;
 
 mod factorial_families;
@@ -121,20 +124,33 @@ pub(crate) fn is_vec_estimable(row_proj: &DenseMatrix, v: &[f64]) -> Result<bool
 pub(crate) fn welch_two_slice_stats(a: &[f64], b: &[f64]) -> Result<(f64, f64, f64), StatsError> {
     let ma = SummaryMoments::from_slice(a)?;
     let mb = SummaryMoments::from_slice(b)?;
-    let sd_a = if a.len() >= 2 { ma.sample_sd()? } else { 0.0 };
-    let sd_b = if b.len() >= 2 { mb.sample_sd()? } else { 0.0 };
+    let sd_a = if a.len() >= 2 && !varies_only_by_rounding(a) { ma.sample_sd()? } else { 0.0 };
+    let sd_b = if b.len() >= 2 && !varies_only_by_rounding(b) { mb.sample_sd()? } else { 0.0 };
     let dfa = (a.len().saturating_sub(1)).max(1) as f64;
     let dfb = (b.len().saturating_sub(1)).max(1) as f64;
     let (se, df) = welch_se_and_df_from_sds(sd_a, a.len() as f64, sd_b, b.len() as f64).unwrap_or((0.0, dfa.max(dfb)));
-    Ok((ma.mean - mb.mean, se, df))
+    let diff = if sd_a == 0.0 && sd_b == 0.0 && values_equal_within_rounding(ma.mean, mb.mean) { 0.0 } else { ma.mean - mb.mean };
+    Ok((diff, se, df))
 }
 
+#[cfg(test)]
 pub(crate) fn paired_diff_stats(diffs: &[f64]) -> Result<(f64, f64, f64), StatsError> {
     let m = SummaryMoments::from_slice(diffs)?;
     let n = diffs.len();
     let df = (n.saturating_sub(1)).max(1) as f64;
-    let se = if n >= 2 { m.sem()? } else { 0.0 };
+    let se = if n >= 2 && !varies_only_by_rounding(diffs) { m.sem()? } else { 0.0 };
     Ok((m.mean, se, df))
+}
+
+pub(crate) fn paired_slice_diff_stats(a: &[f64], b: &[f64]) -> Result<(f64, f64, f64), StatsError> {
+    let diffs: Vec<f64> = a.iter().zip(b).map(|(&x, &y)| x - y).collect();
+    let m = SummaryMoments::from_slice(&diffs)?;
+    let n = diffs.len();
+    let df = (n.saturating_sub(1)).max(1) as f64;
+    let all_eq = a.iter().zip(b).all(|(&x, &y)| values_equal_within_rounding(x, y));
+    let diff = if all_eq { 0.0 } else { m.mean };
+    let se = if n >= 2 && !paired_diffs_vary_only_by_rounding(a, b, &diffs) { m.sem()? } else { 0.0 };
+    Ok((diff, se, df))
 }
 
 pub(crate) fn enumerate_cartesian(radices: &[usize]) -> Result<Vec<Vec<usize>>, StatsError> {
@@ -459,25 +475,28 @@ impl RmBalancedPostHocModel {
             matches!((self.design, f_idx), (RepeatedMeasuresDesign::ColumnFactorMatched, 1) | (RepeatedMeasuresDesign::RowFactorMatched, 0));
 
         if !unequal_var {
-            let (ms, df) = if f_idx == 0 { (self.err_a_ms, self.err_a_df) } else { (self.err_b_ms, self.err_b_df) };
+            let (ms_s, df) = if f_idx == 0 { (self.err_a_ms, self.err_a_df) } else { (self.err_b_ms, self.err_b_df) };
             let other = if f_idx == 0 { self.b_count as f64 } else { self.a_count as f64 };
             if is_between {
                 let n_a = self.group_counts[lvl_a] as f64;
                 let n_b = self.group_counts[lvl_b] as f64;
-                let v_a = (ms / (n_a * other)).max(0.0);
-                let v_b = (ms / (n_b * other)).max(0.0);
-                return Ok(Some(ContrastEstimate { diff, se: (v_a + v_b).sqrt(), df, ctrl_var_pair: Some((v_a, v_b)), cov_vectors: None }));
+                let v_a = (ms_s / (n_a * other)).max(0.0);
+                let v_b = (ms_s / (n_b * other)).max(0.0);
+                let se = scale_pow2((v_a + v_b).sqrt(), self.err_exp);
+                return Ok(Some(ContrastEstimate { diff, se, df, ctrl_var_pair: Some((v_a, v_b)), cov_vectors: None }));
             }
             if is_split_plot_within {
                 let g_f = self.group_counts.len() as f64;
                 let inv_sum: f64 = self.group_counts.iter().map(|&n| 1.0 / (n as f64)).sum();
                 let n_h = g_f / inv_sum;
-                let v_lvl = (ms / (g_f * n_h)).max(0.0);
-                return Ok(Some(ContrastEstimate { diff, se: (2.0 * v_lvl).sqrt(), df, ctrl_var_pair: Some((v_lvl, v_lvl)), cov_vectors: None }));
+                let v_lvl = (ms_s / (g_f * n_h)).max(0.0);
+                let se = scale_pow2((2.0 * v_lvl).sqrt(), self.err_exp);
+                return Ok(Some(ContrastEstimate { diff, se, df, ctrl_var_pair: Some((v_lvl, v_lvl)), cov_vectors: None }));
             }
             let n_eff = (self.s_count as f64) * other;
-            let v_lvl = (ms / n_eff).max(0.0);
-            return Ok(Some(ContrastEstimate { diff, se: (2.0 * v_lvl).sqrt(), df, ctrl_var_pair: Some((v_lvl, v_lvl)), cov_vectors: None }));
+            let v_lvl = (ms_s / n_eff).max(0.0);
+            let se = scale_pow2((2.0 * v_lvl).sqrt(), self.err_exp);
+            return Ok(Some(ContrastEstimate { diff, se, df, ctrl_var_pair: Some((v_lvl, v_lvl)), cov_vectors: None }));
         }
 
         if is_between {
@@ -490,8 +509,7 @@ impl RmBalancedPostHocModel {
         if self.design == RepeatedMeasuresDesign::BothFactorsMatched {
             let va = self.subject_marginal_values(f_idx, lvl_a);
             let vb = self.subject_marginal_values(f_idx, lvl_b);
-            let diffs: Vec<f64> = va.into_iter().zip(vb).map(|(x, y)| x - y).collect();
-            let (d, se, df) = paired_diff_stats(&diffs)?;
+            let (d, se, df) = paired_slice_diff_stats(&va, &vb)?;
             return Ok(Some(ContrastEstimate { diff: d, se, df, ctrl_var_pair: None, cov_vectors: None }));
         }
 
@@ -507,10 +525,10 @@ impl RmBalancedPostHocModel {
             } else {
                 (&self.cell_samples[lvl_a][g], &self.cell_samples[lvl_b][g])
             };
-            let diffs: Vec<f64> = sa.iter().zip(sb.iter()).map(|(&x, &y)| x - y).collect();
-            if diffs.len() >= 2 {
-                let (_, g_se, g_df) = paired_diff_stats(&diffs)?;
-                terms.push((w2 * g_se * g_se, g_df));
+            if sa.len().min(sb.len()) >= 2 {
+                let (_, g_se, g_df) = paired_slice_diff_stats(sa, sb)?;
+                let g_se_s = scale_pow2(g_se, -self.err_exp);
+                terms.push((w2 * g_se_s * g_se_s, g_df));
             } else {
                 pooled_fallback_var += w2 * 2.0 * self.err_ab_ms;
             }
@@ -518,9 +536,9 @@ impl RmBalancedPostHocModel {
         if pooled_fallback_var > 0.0 {
             terms.push((pooled_fallback_var, self.err_ab_df));
         }
-        let (se, raw_df) = welch_satterthwaite_terms(&terms);
+        let (se_s, raw_df) = welch_satterthwaite_terms(&terms);
         let df = if pooled_fallback_var > 0.0 { raw_df.min(self.err_ab_df) } else { raw_df };
-        Ok(Some(ContrastEstimate { diff, se, df, ctrl_var_pair: None, cov_vectors: None }))
+        Ok(Some(ContrastEstimate { diff, se: scale_pow2(se_s, self.err_exp), df, ctrl_var_pair: None, cov_vectors: None }))
     }
 
     pub(crate) fn eval_simple_pair(
@@ -545,7 +563,7 @@ impl RmBalancedPostHocModel {
         if !unequal_var {
             let is_pure_within =
                 matches!((self.design, tgt_f), (RepeatedMeasuresDesign::ColumnFactorMatched, 1) | (RepeatedMeasuresDesign::RowFactorMatched, 0));
-            let (ms_pool, df_pool) = if is_pure_within {
+            let (ms_pool_s, df_pool) = if is_pure_within {
                 (self.err_ab_ms, self.err_ab_df)
             } else {
                 let (err_t_ms, err_t_df, n_other) = if tgt_f == 0 {
@@ -557,9 +575,10 @@ impl RmBalancedPostHocModel {
                 let df = welch_satterthwaite_terms(&[(err_t_ms, err_t_df), ((n_other - 1.0) * self.err_ab_ms, self.err_ab_df)]).1;
                 (ms_num / n_other, df)
             };
-            let v_a = (ms_pool / n_a).max(0.0);
-            let v_b = (ms_pool / n_b).max(0.0);
-            return Ok(Some(ContrastEstimate { diff, se: (v_a + v_b).sqrt(), df: df_pool, ctrl_var_pair: Some((v_a, v_b)), cov_vectors: None }));
+            let v_a = (ms_pool_s / n_a).max(0.0);
+            let v_b = (ms_pool_s / n_b).max(0.0);
+            let se = scale_pow2((v_a + v_b).sqrt(), self.err_exp);
+            return Ok(Some(ContrastEstimate { diff, se, df: df_pool, ctrl_var_pair: Some((v_a, v_b)), cov_vectors: None }));
         }
 
         let is_between =
@@ -568,8 +587,7 @@ impl RmBalancedPostHocModel {
             let (d, se, df) = welch_two_slice_stats(va, vb)?;
             Ok(Some(ContrastEstimate { diff: d, se, df, ctrl_var_pair: None, cov_vectors: None }))
         } else {
-            let diffs: Vec<f64> = va.iter().zip(vb.iter()).map(|(&x, &y)| x - y).collect();
-            let (d, se, df) = paired_diff_stats(&diffs)?;
+            let (d, se, df) = paired_slice_diff_stats(va, vb)?;
             Ok(Some(ContrastEstimate { diff: d, se, df, ctrl_var_pair: None, cov_vectors: None }))
         }
     }
@@ -594,7 +612,7 @@ impl RmBalancedPostHocModel {
         if !unequal_var {
             let af = self.a_count as f64;
             let bf = self.b_count as f64;
-            let (ms_pooled, df) = match self.design {
+            let (ms_pooled_s, df) = match self.design {
                 RepeatedMeasuresDesign::ColumnFactorMatched => {
                     let t1 = self.err_a_ms;
                     let t2 = (bf - 1.0) * self.err_ab_ms;
@@ -614,13 +632,13 @@ impl RmBalancedPostHocModel {
                     (w_a + w_b + w_ab, df_sat)
                 }
             };
-            let v_a = (ms_pooled / n_a).max(0.0);
-            let v_b = (ms_pooled / n_b).max(0.0);
-            return Ok(Some(ContrastEstimate { diff, se: (v_a + v_b).sqrt(), df, ctrl_var_pair: Some((v_a, v_b)), cov_vectors: None }));
+            let v_a = (ms_pooled_s / n_a).max(0.0);
+            let v_b = (ms_pooled_s / n_b).max(0.0);
+            let se = scale_pow2((v_a + v_b).sqrt(), self.err_exp);
+            return Ok(Some(ContrastEstimate { diff, se, df, ctrl_var_pair: Some((v_a, v_b)), cov_vectors: None }));
         }
         if self.design == RepeatedMeasuresDesign::BothFactorsMatched {
-            let diffs: Vec<f64> = va.iter().zip(vb.iter()).map(|(&x, &y)| x - y).collect();
-            let (d, se, df) = paired_diff_stats(&diffs)?;
+            let (d, se, df) = paired_slice_diff_stats(va, vb)?;
             Ok(Some(ContrastEstimate { diff: d, se, df, ctrl_var_pair: None, cov_vectors: None }))
         } else {
             let (d, se, df) = welch_two_slice_stats(va, vb)?;
@@ -743,8 +761,14 @@ impl RmThreeWayPostHocModel {
                     }
                 }
             }
-            let (se, df) = welch_satterthwaite_terms(&terms);
-            return Ok(Some(ContrastEstimate { diff, se, df, ctrl_var_pair: None, cov_vectors: Some((c_vec, cov_c)) }));
+            let (se_s, df) = welch_satterthwaite_terms(&terms);
+            return Ok(Some(ContrastEstimate {
+                diff,
+                se: scale_pow2(se_s, self.err_exp),
+                df,
+                ctrl_var_pair: None,
+                cov_vectors: Some((c_vec, cov_c)),
+            }));
         }
 
         // Unequal-variance / non-sphericity path: form one subject-level scalar contrast score per
@@ -796,11 +820,17 @@ impl RmThreeWayPostHocModel {
                 subj_scores.push(score);
             }
             let mom = SummaryMoments::from_slice(&subj_scores)?;
-            let v_b = if s_count >= 2 { (mom.css / df_s).max(0.0) / sf } else { 0.0 };
-            terms.push((v_b, df_s));
+            let v_b_s = if s_count >= 2 && !varies_only_by_rounding(&subj_scores) {
+                let (s_m, m2_m) = mom.scaled_m2();
+                let r = scale_pow2(s_m, -self.err_exp);
+                ((r * r * m2_m) / df_s).max(0.0) / sf
+            } else {
+                0.0
+            };
+            terms.push((v_b_s, df_s));
         }
-        let (se, df) = welch_satterthwaite_terms(&terms);
-        Ok(Some(ContrastEstimate { diff, se, df, ctrl_var_pair: None, cov_vectors: None }))
+        let (se_s, df) = welch_satterthwaite_terms(&terms);
+        Ok(Some(ContrastEstimate { diff, se: scale_pow2(se_s, self.err_exp), df, ctrl_var_pair: None, cov_vectors: None }))
     }
 
     pub(crate) fn eval_marginal_pair(

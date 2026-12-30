@@ -617,3 +617,50 @@ fn cb_1734_cb_1743_cb_1746_cb_1747_baseline_broken_error_bars_shaded_ranges_and_
     });
     assert!(has_shade, "CB-1746: shaded range [0, 50] must still render visible portion [10, 50] when start=0 is off-axis");
 }
+
+#[test]
+fn degenerate_error_bars_warn_and_omit_impossible_or_overflowing_whiskers() {
+    use curvebook_doc::{ErrorBarMetric, ErrorBarSpec, SummaryMeasure};
+
+    // 1. Pre-summarized MeanSdN / MeanSemN / MeanCvN with N = 1 must omit SD / SEM / ExplicitSubcolumns with warning.
+    for mode in [SubcolumnMode::MeanSdN, SubcolumnMode::MeanSemN, SubcolumnMode::MeanCvN] {
+        let cells = [Cell::number(10.0), Cell::number(2.0), Cell::number(1.0)];
+        for metric in [ErrorBarMetric::Sd, ErrorBarMetric::Sem, ErrorBarMetric::ExplicitSubcolumns] {
+            let eb = ErrorBarSpec { metric, ..ErrorBarSpec::default() };
+            let mut warnings = Vec::new();
+            let (c, lo, hi) = super::summary_stats::summarize_subcells(mode, &cells, SummaryMeasure::Mean, Some(&eb), &mut warnings)
+                .expect("point center must remain plotted");
+            assert_eq!((c, lo, hi), (10.0, 10.0, 10.0), "{mode:?}/{metric:?}");
+            assert!(warnings.iter().any(|w| w.code == "insufficient_sample_size_for_error_bar"), "{mode:?}/{metric:?}: {warnings:?}");
+        }
+    }
+
+    // 2. UpperLowerLimits / MedianIqr with center outside [lower, upper] must omit whisker and emit warning.
+    for (mode, cells) in [
+        (SubcolumnMode::UpperLowerLimits, [Cell::number(5.0), Cell::number(8.0), Cell::number(12.0)]),
+        (SubcolumnMode::UpperLowerLimits, [Cell::number(15.0), Cell::number(8.0), Cell::number(12.0)]),
+        (SubcolumnMode::MedianIqr, [Cell::number(2.0), Cell::number(4.0), Cell::number(9.0)]),
+    ] {
+        let eb = ErrorBarSpec { metric: ErrorBarMetric::ExplicitSubcolumns, ..ErrorBarSpec::default() };
+        let mut warnings = Vec::new();
+        let (c, lo, hi) = super::summary_stats::summarize_subcells(mode, &cells, SummaryMeasure::Mean, Some(&eb), &mut warnings)
+            .expect("point center must remain plotted");
+        assert_eq!((lo, hi), (c, c), "{mode:?}");
+        assert!(warnings.iter().any(|w| w.code == "inconsistent_explicit_error_bounds"), "{mode:?}: {warnings:?}");
+    }
+
+    // 3. Raw Mean SD overflow and GeometricMean SD overflow/underflow must warn and keep finite center.
+    let eb_sd = ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() };
+    for (summary, raw, expected_code) in [
+        (SummaryMeasure::Mean, [0.0, 1.5e308, 1.5e308], "error_bar_overflow"),
+        (SummaryMeasure::GeometricMean, [1e100, 1e300, 1e300], "error_bar_overflow"),
+        (SummaryMeasure::GeometricMean, [1e-300, 1e-300, 1e100], "error_bar_underflow"),
+    ] {
+        let cells: Vec<Cell> = raw.into_iter().map(Cell::number).collect();
+        let mut warnings = Vec::new();
+        let (c, lo, hi) = super::summary_stats::summarize_subcells(SubcolumnMode::RawReplicates(3), &cells, summary, Some(&eb_sd), &mut warnings)
+            .expect("center remains finite");
+        assert!(c.is_finite() && lo == c && hi == c, "{summary:?}: ({c}, {lo}, {hi})");
+        assert!(warnings.iter().any(|w| w.code == expected_code), "{summary:?}: {warnings:?}");
+    }
+}

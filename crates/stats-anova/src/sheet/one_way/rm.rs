@@ -23,7 +23,7 @@ use super::{RmOneWayScan, scan_rm_one_way_column_table};
 use crate::effect_sizes::{CONSTANT_RESPONSE_NOTE, constant_response, settle_constant_rows};
 use crate::factorial::build_xtx_pinv_and_proj;
 use crate::nonparametric::friedman_test;
-use crate::one_way::rm_one_way_anova;
+use crate::one_way::rm_one_way_anova_with_scale;
 use crate::posthoc::{
     ContrastFamilyEval, RemlContrastModel, collect_factor_pairs, compare_contrast_family, factorial_design_vector,
     push_pairwise_outputs_with_footnote,
@@ -32,8 +32,8 @@ use crate::reml::reml_response;
 use crate::run_blocked::{RunBlockInput, run_blocked_comparison};
 use curvebook_stats_core::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, append_small_sample_note,
-    append_uncheckable_assumptions, append_zero_variance_groups_warning, checklist_item, ci_cell, count_cell, detect_zero_variance_slices, num_cell,
-    opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason, sanitize_result_sheet_floats, try_resolve_selected_indices,
+    append_uncheckable_assumptions, append_zero_variance_groups_warning, checklist_item, count_cell, detect_zero_variance_slices, finite_ci_cell,
+    num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason, sanitize_result_sheet_floats, try_resolve_selected_indices,
 };
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::multiplicity::GroupComparisonInput;
@@ -393,8 +393,9 @@ pub(crate) fn run_rm_one_way_anova_sheet(
 
     match anova_spec.method {
         OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } => {
-            let rm = rm_one_way_anova(blocks)?;
+            let (rm, rm_scale) = rm_one_way_anova_with_scale(blocks)?;
             let sph_corr = anova_spec.effective_sphericity_correction();
+            check_rm_ss_overflow(&rm, sph_corr, "rm_anova_ss_overflow")?;
             let p_eff = match sph_corr {
                 RmSphericityCorrection::None => rm.p_uncorrected,
                 RmSphericityCorrection::GreenhouseGeisser => rm.p_greenhouse_geisser,
@@ -488,7 +489,7 @@ pub(crate) fn run_rm_one_way_anova_sheet(
             } else if sph_corr != RmSphericityCorrection::None {
                 match anova_spec.multiplicity.method {
                     MultiplicityMethod::LinearTrend => {
-                        append_rm_subject_linear_trend(out, blocks, rm.ss_total, p_fmt, confidence.alpha())?;
+                        append_rm_subject_linear_trend(out, blocks, rm_scale.ss_total_scaled, rm_scale.exp, p_fmt, confidence.alpha())?;
                     }
                     MultiplicityMethod::TukeyHsd
                     | MultiplicityMethod::Dunnett { .. }
@@ -505,7 +506,14 @@ pub(crate) fn run_rm_one_way_anova_sheet(
                 append_one_way_multiplicity(
                     out,
                     &inputs,
-                    OneWayErrorTerms { ms_within: rm.ms_residual, df_within: rm.df_residual, ss_total: rm.ss_total },
+                    OneWayErrorTerms {
+                        ms_within: rm.ms_residual,
+                        df_within: rm.df_residual,
+                        ss_total: rm.ss_total,
+                        mse_scaled: rm_scale.mse_scaled,
+                        ss_total_scaled: rm_scale.ss_total_scaled,
+                        scale_exp: rm_scale.exp,
+                    },
                     &anova_spec.multiplicity,
                     p_fmt,
                     confidence,
@@ -661,6 +669,7 @@ fn run_grouped_run_blocked_anova_sheet(
     let ref_cond = anova_spec.multiplicity.effective_control_column().and_then(|cc| indices.iter().position(|&idx| idx == cc)).unwrap_or(0);
     let rb = run_blocked_comparison(&cond_labels, &runs, ref_cond, confidence)?;
     let sph_corr = anova_spec.effective_sphericity_correction();
+    check_rm_ss_overflow(&rb.anova, sph_corr, "run_blocked_ss_overflow")?;
     let p_eff = match sph_corr {
         RmSphericityCorrection::None => rb.anova.p_uncorrected,
         RmSphericityCorrection::GreenhouseGeisser => rb.anova.p_greenhouse_geisser,
@@ -737,13 +746,71 @@ fn run_grouped_run_blocked_anova_sheet(
 
     // CB-1610: Honor the user's requested multiplicity correction on within-run contrasts
     // (or label clearly as unadjusted when MultiplicityMethod::None / LinearTrend).
+    emit_run_blocked_contrasts_tab(
+        out,
+        RunBlockedContrastTabCtx { rb: &rb, indices: &indices, cond_labels: &cond_labels, ref_cond, anova_spec, confidence, p_fmt },
+    )?;
+
+    out.observation_accounting = Some(ObservationAccounting {
+        omitted_excluded: run_omissions.omitted_excluded,
+        omitted_non_numeric: run_omissions.omitted_non_numeric,
+        omitted_missing: run_omissions.omitted_missing,
+        ignored_non_numeric_cells: non_numeric_cells,
+        excluded_cells,
+        ..ObservationAccounting::new(ObservationAccountingKind::ListwiseAnova, rb.n_runs)
+    });
+    out.checklist.push(checklist_item(
+        "Run-blocked unit of assignment",
+        ChecklistStatus::Info,
+        Some(format!("n = {} runs ({} technical replicates)", rb.n_runs, rb.technical_replicates_total)),
+        format!(
+            "Technical replicates within each run-condition cell were collapsed to one summary value per run and condition; contrasts were estimated within runs across contributing runs: {}.",
+            rb.contributing_runs.join(", ")
+        ),
+    ));
+    if non_numeric_cells > 0 {
+        append_ignored_text_checklist_and_footnote(out, "Run-blocked one-way ANOVA", &[(String::from("Selected columns"), non_numeric_cells)]);
+    }
+    append_small_sample_note(&mut out.checklist, &[rb.n_runs], "runs");
+    append_uncheckable_assumptions(&mut out.checklist, None);
+    sanitize_result_sheet_floats(out)?;
+    Ok(out.clone())
+}
+
+fn check_rm_ss_overflow(rm: &crate::results::RmOneWayAnovaResult, sph_corr: RmSphericityCorrection, name: &'static str) -> Result<(), StatsError> {
+    // When sphericity is assumed (`RmSphericityCorrection::None`), the classical ANOVA table and
+    // any pooled post-hoc contrasts depend directly on finite squared-scale SS/MS; fail with a
+    // typed DomainError rather than silently dropping SS/MS cells to Empty under UpToDate.
+    let ss_overflow = ![rm.ss_treatment, rm.ss_subjects, rm.ss_residual, rm.ss_total, rm.ms_treatment, rm.ms_subjects, rm.ms_residual]
+        .into_iter()
+        .all(f64::is_finite);
+    if ss_overflow && sph_corr == RmSphericityCorrection::None {
+        return Err(StatsError::Math(curvebook_math::MathError::DomainError { name, value: rm.ss_total }));
+    }
+    Ok(())
+}
+
+struct RunBlockedContrastTabCtx<'a> {
+    rb: &'a crate::run_blocked::RunBlockedComparisonResult,
+    indices: &'a [usize],
+    cond_labels: &'a [String],
+    ref_cond: usize,
+    anova_spec: &'a OneWayAnovaSpec,
+    confidence: ConfidenceLevel,
+    p_fmt: PValueFormat,
+}
+
+fn emit_run_blocked_contrasts_tab(out: &mut ResultSheet, ctx: RunBlockedContrastTabCtx<'_>) -> Result<(), StatsError> {
+    let RunBlockedContrastTabCtx { rb, indices, cond_labels, ref_cond, anova_spec, confidence, p_fmt } = ctx;
     let mult_method = anova_spec.multiplicity.method;
     let pct = confidence.percent();
     let mut adj_details: Option<Vec<curvebook_stats_core::multiplicity::PairwiseComparisonDetail>> = None;
     let mut mult_note: Option<String> = None;
+    let has_zero_se_nonzero_contrast = rb.contrasts.iter().any(|c| c.se_block <= 0.0 && c.pooled_estimate != 0.0);
     if mult_method == MultiplicityMethod::LinearTrend {
-        append_rm_subject_linear_trend(out, &rb.run_cell_means, rb.anova.ss_total, p_fmt, confidence.alpha())?;
-    } else if mult_method != MultiplicityMethod::None {
+        let (_, rb_scale) = rm_one_way_anova_with_scale(&rb.run_cell_means)?;
+        append_rm_subject_linear_trend(out, &rb.run_cell_means, rb_scale.ss_total_scaled, rb_scale.exp, p_fmt, confidence.alpha())?;
+    } else if mult_method != MultiplicityMethod::None && !has_zero_se_nonzero_contrast {
         if matches!(mult_method, MultiplicityMethod::DunnRankSum | MultiplicityMethod::NewmanKeuls | MultiplicityMethod::Duncan) {
             return Err(StatsError::IncompatibleAnalysisSpec {
                 expected: "parametric vs-control post-hoc procedure for run-blocked contrasts (Dunn's rank-sum applies to Kruskal-Wallis / Friedman; Newman-Keuls and Duncan require complete all-pairs comparisons)",
@@ -817,17 +884,22 @@ fn run_grouped_run_blocked_anova_sheet(
     for (i, c) in rb.contrasts.iter().enumerate() {
         let adj = adj_details.as_ref().and_then(|ds| ds.get(i));
         let p_val = adj.map_or(c.p_value_block, |d| d.adjusted_p_or_q);
-        let mut row = vec![num_cell(c.pooled_estimate), num_cell(c.se_block), ci_cell(c.ci_block.0, c.ci_block.1)];
+        let mut row = vec![num_cell(c.pooled_estimate), num_cell(c.se_block), finite_ci_cell(c.ci_block.0, c.ci_block.1)];
         if has_simultaneous_ci {
             let (sim_lo, sim_hi) = adj.and_then(|d| d.ci).unwrap_or(c.ci_block);
-            row.push(ci_cell(sim_lo, sim_hi));
+            row.push(finite_ci_cell(sim_lo, sim_hi));
         }
-        row.push(p_cell_at_alpha(p_val, p_fmt, sig_alpha));
+        row.push(if p_val.is_finite() { p_cell_at_alpha(p_val, p_fmt, sig_alpha) } else { ResultCell::Empty });
         row.push(count_cell(rb.n_runs));
         for (_, d_r) in &c.run_contrasts {
             row.push(num_cell(*d_r));
         }
         contrast_tab.push_row(format!("{} - {}", c.condition_label, c.reference_label), row);
+    }
+    if has_zero_se_nonzero_contrast {
+        contrast_tab.push_footnote(
+            "Within-run block P values and CIs are omitted where the randomized-block residual variance is zero (SE = 0) while condition means differ.",
+        );
     }
     let omitted_note =
         if rb.omitted_runs.is_empty() { String::new() } else { format!(" Omitted incomplete run(s): {}.", rb.omitted_runs.join(", ")) };
@@ -857,31 +929,7 @@ fn run_grouped_run_blocked_anova_sheet(
         contrast_tab.push_footnote(extra);
     }
     out.tabs.push(contrast_tab.build());
-
-    out.observation_accounting = Some(ObservationAccounting {
-        omitted_excluded: run_omissions.omitted_excluded,
-        omitted_non_numeric: run_omissions.omitted_non_numeric,
-        omitted_missing: run_omissions.omitted_missing,
-        ignored_non_numeric_cells: non_numeric_cells,
-        excluded_cells,
-        ..ObservationAccounting::new(ObservationAccountingKind::ListwiseAnova, rb.n_runs)
-    });
-    out.checklist.push(checklist_item(
-        "Run-blocked unit of assignment",
-        ChecklistStatus::Info,
-        Some(format!("n = {} runs ({} technical replicates)", rb.n_runs, rb.technical_replicates_total)),
-        format!(
-            "Technical replicates within each run-condition cell were collapsed to one summary value per run and condition; contrasts were estimated within runs across contributing runs: {}.",
-            rb.contributing_runs.join(", ")
-        ),
-    ));
-    if non_numeric_cells > 0 {
-        append_ignored_text_checklist_and_footnote(out, "Run-blocked one-way ANOVA", &[(String::from("Selected columns"), non_numeric_cells)]);
-    }
-    append_small_sample_note(&mut out.checklist, &[rb.n_runs], "runs");
-    append_uncheckable_assumptions(&mut out.checklist, None);
-    sanitize_result_sheet_floats(out)?;
-    Ok(out.clone())
+    Ok(())
 }
 
 fn push_rm_table_footnotes(rm_tab: &mut TabBuilder, sph_corr: RmSphericityCorrection, rm: &crate::results::RmOneWayAnovaResult) {
@@ -903,6 +951,11 @@ fn push_rm_table_footnotes(rm_tab: &mut TabBuilder, sph_corr: RmSphericityCorrec
             ));
         }
         RmSphericityCorrection::None => {}
+    }
+    if !rm.ss_total.is_finite() {
+        rm_tab.push_footnote(
+            "Sums of squares and mean squares exceeded IEEE-754 f64 range (> 1.8e308) and are left blank; scale-invariant F, P, and sphericity statistics remain exact.",
+        );
     }
     if rm.ss_total <= 0.0 {
         rm_tab.push_footnote(CONSTANT_RESPONSE_NOTE);

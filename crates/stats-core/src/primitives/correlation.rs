@@ -14,7 +14,7 @@ use curvebook_math::special::ln_gamma;
 use curvebook_math::sum::pearson_r;
 use serde::{Deserialize, Serialize};
 
-use crate::common::rank_with_ties;
+use crate::common::{rank_with_ties, validate_finite_slice};
 use crate::error::StatsError;
 
 /// Single pairwise correlation summary (Pearson, Spearman, or Kendall tau-b).
@@ -129,6 +129,11 @@ pub fn spearman_from_ranks(rx: &[f64], ry: &[f64]) -> Result<CorrelationPairResu
     if n < 3 {
         return Err(StatsError::InsufficientSampleSize { context: "Spearman correlation", required: 3, actual: n });
     }
+    validate_finite_slice(rx)?;
+    validate_finite_slice(ry)?;
+    if curvebook_math::varies_only_by_rounding(rx) || curvebook_math::varies_only_by_rounding(ry) {
+        return Err(StatsError::ZeroVariance { context: "Spearman correlation" });
+    }
     let rho = pearson_r(rx, ry)?;
     let df = (n - 2) as f64;
     let t_stat = if (1.0 - rho * rho).abs() <= 1e-15 {
@@ -162,6 +167,11 @@ pub fn spearman_correlation(x: &[f64], y: &[f64]) -> Result<CorrelationPairResul
     if n < 3 {
         return Err(StatsError::InsufficientSampleSize { context: "Spearman correlation", required: 3, actual: n });
     }
+    validate_finite_slice(x)?;
+    validate_finite_slice(y)?;
+    if curvebook_math::varies_only_by_rounding(x) || curvebook_math::varies_only_by_rounding(y) {
+        return Err(StatsError::ZeroVariance { context: "Spearman correlation" });
+    }
     let rx = rank_with_ties(x)?.ranks;
     let ry = rank_with_ties(y)?.ranks;
     spearman_from_ranks(&rx, &ry)
@@ -188,5 +198,14 @@ mod tests {
             spearman_from_ranks(&[1.0, 2.0, 3.0, 4.0], &[1.0, 2.0, 3.0]),
             Err(StatsError::DimensionMismatch { expected: 4, actual: 3 })
         ));
+    }
+
+    #[test]
+    fn spearman_rejects_one_ulp_constant_series() {
+        let mut x = vec![0.3; 5];
+        x.extend(std::iter::repeat_n(0.1_f64 + 0.2_f64, 5));
+        let y: Vec<f64> = (1..=10).map(f64::from).collect();
+        assert!(matches!(spearman_correlation(&x, &y), Err(StatsError::ZeroVariance { .. })));
+        assert!(matches!(spearman_correlation(&y, &x), Err(StatsError::ZeroVariance { .. })));
     }
 }

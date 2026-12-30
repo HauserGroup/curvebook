@@ -9,7 +9,10 @@ use std::sync::atomic::AtomicBool;
 use curvebook_doc::{CiBound, FitMethod, FittedCurveOverlay, IdentifiabilityMode, OutlierHandling, ParameterRule, ParameterScope};
 use curvebook_math::sum::NeumaierSum;
 
-use crate::diagnostics::{CovarianceDiagnostics, RoutDetectionResult, compute_information_criteria, compute_rsdr};
+use crate::diagnostics::{
+    CovarianceDiagnostics, RoutDetectionResult, compute_information_criteria, compute_information_criteria_scaled, compute_rsdr,
+};
+use crate::linear::varies_only_by_rounding;
 use crate::solver::assembly::{
     AssembledDatasets, DatasetAssemblyConfig, ParamSummaryInputs, assemble_dataset_results, build_fitted_parameter_summaries,
 };
@@ -17,9 +20,10 @@ use crate::solver::fit::{finalize_fit_uncertainty, solve_lm_by_method};
 use crate::solver::identifiability;
 use crate::solver::identifiability::Assessment;
 use crate::solver::inference::{
-    ResidualDiagnosticsBundle, compute_adj_r_squared, compute_adj_r_squared_with_df, compute_poisson_gof, compute_r_squared,
-    compute_residual_diagnostics, compute_rmse, compute_studentized_residuals, compute_weighted_gof, information_criteria_from_poisson_ll,
-    poisson_information_criteria, poisson_log_likelihood_from_obs, predicted_y_neg_log_weight_sum, total_sum_of_squares,
+    ResidualDiagnosticsBundle, compute_adj_r_squared, compute_adj_r_squared_with_df, compute_poisson_gof, compute_r_squared_scaled,
+    compute_residual_diagnostics, compute_studentized_residuals, compute_weighted_gof_scaled, information_criteria_from_poisson_ll,
+    is_rounding_dust_ss, poisson_information_criteria, poisson_log_likelihood_from_obs, predicted_y_neg_log_weight_sum,
+    residual_sum_of_squares_scaled, scaled_rms, total_sum_of_squares_scaled,
 };
 use crate::solver::irls::{fit_cauchy_irls, fit_cauchy_predicted_y_irls, fit_poisson_irls, fit_predicted_y_irls};
 use crate::solver::layout::{
@@ -41,6 +45,7 @@ struct FinalizedSolvedUnit {
     rel_bound_hits: Vec<bool>,
     parameters: Vec<FittedParameterSummary>,
     raw_rss: f64,
+    raw_rss_scaled: (f64, f64),
     rsd: f64,
     cov: CovarianceDiagnostics,
     theta: Vec<f64>,
@@ -58,6 +63,7 @@ struct FinalizeSolvedUnitCtx<'a> {
     datasets: &'a [DatasetSeries],
     obs: &'a [ObsRecord],
     df: usize,
+    weight_scale: f64,
     use_rep_moments: bool,
     skip_stud_if_unconverged: bool,
     config: &'a SolverConfig,
@@ -73,6 +79,7 @@ fn finalize_solved_unit(ctx: &FinalizeSolvedUnitCtx<'_>, lm_out: &mut LmRunOutpu
         datasets,
         obs,
         df,
+        weight_scale,
         use_rep_moments,
         skip_stud_if_unconverged,
         config,
@@ -111,14 +118,14 @@ fn finalize_solved_unit(ctx: &FinalizeSolvedUnitCtx<'_>, lm_out: &mut LmRunOutpu
         },
     );
 
-    let mut raw_rss_acc = NeumaierSum::new();
-    for (rec, &yh) in obs.iter().zip(lm_out.y_hat.iter()) {
-        let diff = rec.point.y - yh;
-        raw_rss_acc.add((rec.rep_n as f64) * diff * diff);
-        raw_rss_acc.add(rec.raw_ss_within);
-    }
-    let raw_rss = raw_rss_acc.total();
-    let rsd = if df > 0 && !is_robust { (raw_rss / (df as f64)).sqrt() } else { f64::NAN };
+    let raw_rss_scaled =
+        residual_sum_of_squares_scaled(obs.iter().zip(lm_out.y_hat.iter()).map(|(rec, &yh)| (rec.point.y - yh, rec.rep_n as f64, rec.raw_ss_within)));
+    let raw_rss = if raw_rss_scaled.0.is_finite() && raw_rss_scaled.1.is_finite() {
+        (raw_rss_scaled.0 * raw_rss_scaled.0) * raw_rss_scaled.1
+    } else {
+        f64::NAN
+    };
+    let rsd = if df > 0 && !is_robust { scaled_rms(raw_rss_scaled, df as f64) } else { f64::NAN };
     let stud = if is_robust || (skip_stud_if_unconverged && !lm_out.status.is_converged_or_ambiguous()) {
         Vec::new()
     } else {
@@ -137,6 +144,7 @@ fn finalize_solved_unit(ctx: &FinalizeSolvedUnitCtx<'_>, lm_out: &mut LmRunOutpu
             cov: &unc.cov,
             parameters: &parameters,
             sigma_w: unc.sigma_w,
+            weight_scale,
             t_crit: unc.t_crit,
             rsd,
             ambiguous: unc.cov.ambiguous || unc.identifiability.fit.is_ambiguous(),
@@ -162,6 +170,7 @@ fn finalize_solved_unit(ctx: &FinalizeSolvedUnitCtx<'_>, lm_out: &mut LmRunOutpu
         rel_bound_hits,
         parameters,
         raw_rss,
+        raw_rss_scaled,
         rsd,
         cov,
         theta,
@@ -185,6 +194,8 @@ pub(in crate::solver) fn fit_single_or_shared(
     let centered = crate::solver::poly::prepare_centered_solve(model, &layout, &obs, datasets);
     let active_model: &dyn ParametricModel = centered.as_ref().map_or(model, |c| &c.ctx.model);
     let active_layout: &ParameterLayout = centered.as_ref().map_or(&layout, |c| &c.c_layout);
+    let weight_scale = tiny_ls_weight_scale(&obs, config);
+    scale_obs_weights(&mut obs, weight_scale);
     let init_u: Vec<f64> = active_layout.u_init();
     let (mut lm_out, rout_result, n_outliers_excluded) = solve_lm_by_method(active_model, active_layout, &mut obs, &init_u, config, cancelled)?;
     let n_obs = obs_replicate_count(&obs);
@@ -198,6 +209,7 @@ pub(in crate::solver) fn fit_single_or_shared(
             datasets,
             obs: &obs,
             df,
+            weight_scale,
             use_rep_moments,
             skip_stud_if_unconverged: false,
             config,
@@ -207,20 +219,22 @@ pub(in crate::solver) fn fit_single_or_shared(
     )?;
     let parameters = finalized.parameters;
     let raw_rss = finalized.raw_rss;
+    let raw_rss_scaled = finalized.raw_rss_scaled;
     let rsd = finalized.rsd;
     let cov = finalized.cov;
     let unc_identifiability = finalized.identifiability;
     let assembled = finalized.assembled;
 
-    let tss = total_sum_of_squares(obs.iter().map(|rec| (rec.point.y, rec.rep_n as f64, rec.raw_ss_within)));
+    let tss_scaled = total_sum_of_squares_scaled(obs.iter().map(|rec| (rec.point.y, rec.rep_n as f64, rec.raw_ss_within)));
     let is_robust = config.method == FitMethod::RobustCauchy;
     let inference_availability = if is_robust { InferenceAvailability::NotApplicableInRobustMode } else { InferenceAvailability::Available };
     let is_poisson = config.method == FitMethod::PoissonDeviance;
-    let r_squared = compute_r_squared(raw_rss, tss, n_obs);
+    let r_squared = compute_r_squared_scaled(raw_rss_scaled, tss_scaled, n_obs);
     let adj_r_squared = compute_adj_r_squared(r_squared, n_obs, df);
-    let rmse = compute_rmse(raw_rss, n_obs);
+    let rmse = scaled_rms(raw_rss_scaled, n_obs as f64);
     let any_pre_summarized = datasets.iter().any(|d| d.is_pre_summarized);
-    let w_gof = if !is_robust && !is_poisson { compute_weighted_gof(&obs, lm_out.weighted_ss, n_obs, df) } else { Default::default() };
+    let w_gof =
+        if !is_robust && !is_poisson { compute_weighted_gof_scaled(&obs, lm_out.weighted_ss, weight_scale, n_obs, df) } else { Default::default() };
     let poisson_gof = if is_poisson && !any_pre_summarized { compute_poisson_gof(&obs, &lm_out.y_hat, df) } else { None };
 
     let likelihood_criteria_availability = config.likelihood_criteria_availability();
@@ -230,8 +244,10 @@ pub(in crate::solver) fn fit_single_or_shared(
         None
     } else if is_poisson {
         if !any_pre_summarized { poisson_information_criteria(&obs, &lm_out.y_hat, k_free) } else { None }
+    } else if lm_out.weighted_ss <= 0.0 || (varies_only_by_rounding(obs.iter().map(|o| o.point.y)) && is_rounding_dust_ss(&obs, lm_out.weighted_ss)) {
+        None
     } else {
-        compute_information_criteria(lm_out.weighted_ss, n_obs, k_free).ok()
+        compute_information_criteria_scaled(lm_out.weighted_ss, weight_scale, n_obs, k_free).ok()
     };
 
     let raw_residuals_all: Vec<f64> = obs.iter().zip(lm_out.y_hat.iter()).map(|(o, yh)| o.point.y - yh).collect();
@@ -241,9 +257,18 @@ pub(in crate::solver) fn fit_single_or_shared(
     } else {
         None
     };
-    let res_diag = compute_residual_diagnostics(&obs, &assembled.ds_results, &lm_out.y_hat, &raw_residuals_all, lm_out.weighted_ss, df, config);
+    let mut res_diag = compute_residual_diagnostics(&obs, &assembled.ds_results, &lm_out.y_hat, &raw_residuals_all, lm_out.weighted_ss, df, config);
+    unscale_lack_of_fit(&mut res_diag.lack_of_fit, weight_scale);
     let has_shared_parameters = assembled.ds_results.len() > 1;
+    let ds_raw_rss_scaled = assembled.ds_raw_rss_scaled;
     let mut ds_results = assembled.ds_results;
+    if weight_scale != 1.0 {
+        lm_out.weighted_ss = (lm_out.weighted_ss / weight_scale) / weight_scale;
+        for wr in &mut lm_out.weighted_res {
+            *wr /= weight_scale;
+        }
+        unscale_dataset_weighted_outputs(&mut ds_results, weight_scale);
+    }
     if let [ds0] = ds_results.as_mut_slice() {
         ds0.identifiability = unc_identifiability.fit.clone();
         ds0.k_free = k_free;
@@ -272,7 +297,7 @@ pub(in crate::solver) fn fit_single_or_shared(
             ds_res.identifiability = unc_identifiability.fit.clone();
             ds_res.likelihood_criteria_availability = likelihood_criteria_availability;
             ds_res.adj_r_squared = compute_adj_r_squared_with_df(ds_res.r_squared, ds_res.n_obs, ds_res.effective_df_or());
-            ds_res.rmse = compute_rmse(ds_res.ss_residual, ds_res.n_obs);
+            ds_res.rmse = ds_raw_rss_scaled.get(ds_local_idx).copied().map_or(f64::NAN, |rss_s| scaled_rms(rss_s, ds_res.n_obs as f64));
             if is_poisson && !datasets.get(ds_local_idx).is_some_and(|d| d.is_pre_summarized) {
                 let mut ds_obs_sub = Vec::new();
                 let mut ds_yh_sub = Vec::new();
@@ -400,6 +425,8 @@ pub(in crate::solver) fn solve_single_dataset_unit(
         (None, _) => active_layout.u_init(),
     };
 
+    let weight_scale = tiny_ls_weight_scale(&ds_obs, config);
+    scale_obs_weights(&mut ds_obs, weight_scale);
     let mut lm_out = match config.method {
         FitMethod::LeastSquares | FitMethod::RoutOutlierElimination { .. } => {
             if config.uses_predicted_y_weighting() {
@@ -436,6 +463,7 @@ pub(in crate::solver) fn solve_single_dataset_unit(
             datasets: ds_slice,
             obs: &ds_obs,
             df: df_d,
+            weight_scale,
             use_rep_moments,
             skip_stud_if_unconverged: true,
             config,
@@ -460,14 +488,16 @@ pub(in crate::solver) fn solve_single_dataset_unit(
     let ds_poisson_gof =
         if converged_or_ambig && is_poisson && !ds_pre_summarized { compute_poisson_gof(&ds_obs, &lm_out.y_hat, df_d) } else { None };
     let ds_w_gof = if converged_or_ambig && !is_robust && !is_poisson {
-        compute_weighted_gof(&ds_obs, lm_out.weighted_ss, n_d, df_d)
+        compute_weighted_gof_scaled(&ds_obs, lm_out.weighted_ss, weight_scale, n_d, df_d)
     } else {
         Default::default()
     };
-    let obs_moments = ds_obs.iter().map(|o| (o.sqrt_weight, o.rep_n, o.ss_within, o.raw_ss_within)).collect();
-    let (ds_pred_nlw, ds_ic) =
-        if converged_or_ambig { compute_independent_ic(config, &ds_obs, lm_out.weighted_ss, n_d, p_d, poisson_ll) } else { (None, None) };
-    let ds_diag = if converged_or_ambig {
+    let (ds_pred_nlw, ds_ic) = if converged_or_ambig {
+        compute_independent_ic(config, &ds_obs, lm_out.weighted_ss, weight_scale, n_d, p_d, poisson_ll)
+    } else {
+        (None, None)
+    };
+    let mut ds_diag = if converged_or_ambig {
         compute_residual_diagnostics(&ds_obs, std::slice::from_ref(&ds_result), &lm_out.y_hat, &ds_result.residuals, lm_out.weighted_ss, df_d, config)
     } else {
         ds_result.runs_test = None;
@@ -480,6 +510,13 @@ pub(in crate::solver) fn solve_single_dataset_unit(
             homoscedasticity: None,
         }
     };
+    unscale_lack_of_fit(&mut ds_diag.lack_of_fit, weight_scale);
+    if weight_scale != 1.0 {
+        scale_obs_weights(&mut ds_obs, 1.0 / weight_scale);
+        lm_out.weighted_ss = (lm_out.weighted_ss / weight_scale) / weight_scale;
+        unscale_dataset_weighted_outputs(std::slice::from_mut(&mut ds_result), weight_scale);
+    }
+    let obs_moments = ds_obs.iter().map(|o| (o.sqrt_weight, o.rep_n, o.ss_within, o.raw_ss_within)).collect();
     ds_result.status = lm_out.status;
     ds_result.failure_reason = failure_reason;
     ds_result.identifiability = unc_identifiability.fit.clone();
@@ -500,7 +537,7 @@ pub(in crate::solver) fn solve_single_dataset_unit(
     ds_result.predicted_y_neg_log_weight_sum = ds_pred_nlw;
     ds_result.poisson_ll = poisson_ll;
     ds_result.adj_r_squared = compute_adj_r_squared(ds_result.r_squared, n_d, df_d);
-    ds_result.rmse = compute_rmse(ds_result.ss_residual, n_d);
+    ds_result.rmse = scaled_rms(finalized.raw_rss_scaled, n_d as f64);
     ds_result.weighted_r_squared = ds_w_gof.weighted_r_squared;
     ds_result.weighted_adj_r_squared = ds_w_gof.weighted_adj_r_squared;
     ds_result.weighted_rmse = ds_w_gof.weighted_rmse;
@@ -1071,28 +1108,40 @@ pub(in crate::solver) fn fit_independent_datasets(
         },
     );
 
+    let raw_rss_s =
+        residual_sum_of_squares_scaled(all_raw_residuals.iter().zip(all_moments.iter()).map(|(&r, &(rep_n, ss_w))| (r, rep_n as f64, ss_w)));
     let raw_rss = if n_obs > 0 { total_raw_rss.total() } else { f64::NAN };
     let weighted_ss = if n_obs > 0 { total_weighted_ss.total() } else { f64::NAN };
     let pool_k = if any_converged { pooled_k_free } else { k_free };
     let df = n_obs.saturating_sub(pool_k);
-    let tss = total_sum_of_squares(all_points.iter().zip(all_moments.iter()).map(|(pt, &(rep_n, ss_w))| (pt.y, rep_n as f64, ss_w)));
+    let tss_s = total_sum_of_squares_scaled(all_points.iter().zip(all_moments.iter()).map(|(pt, &(rep_n, ss_w))| (pt.y, rep_n as f64, ss_w)));
     let is_poisson = config.method == FitMethod::PoissonDeviance;
-    let r_squared = if n_obs > 0 { compute_r_squared(raw_rss, tss, n_obs) } else { f64::NAN };
+    let r_squared = if n_obs > 0 { compute_r_squared_scaled(raw_rss_s, tss_s, n_obs) } else { f64::NAN };
     let adj_r_squared = if n_obs > 0 { compute_adj_r_squared(r_squared, n_obs, df) } else { f64::NAN };
-    let rmse = if n_obs > 0 { compute_rmse(raw_rss, n_obs) } else { f64::NAN };
-    let rsd = if df > 0 && !is_robust && raw_rss.is_finite() { (raw_rss / (df as f64)).sqrt() } else { f64::NAN };
-    let w_gof = if !is_robust && !is_poisson && n_obs > 0 { compute_weighted_gof(&all_obs, weighted_ss, n_obs, df) } else { Default::default() };
+    let rmse = if n_obs > 0 { scaled_rms(raw_rss_s, n_obs as f64) } else { f64::NAN };
+    let rsd = if df > 0 && !is_robust && n_obs > 0 { scaled_rms(raw_rss_s, df as f64) } else { f64::NAN };
+    let pool_weight_scale = if !is_robust && !is_poisson && n_obs > 0 { tiny_ls_weight_scale(&all_obs, config) } else { 1.0 };
+    scale_obs_weights(&mut all_obs, pool_weight_scale);
+    let pool_weighted_ss = if pool_weight_scale != 1.0 { recompute_scaled_weighted_ss(&all_obs, &all_raw_residuals) } else { weighted_ss };
+    let w_gof = if !is_robust && !is_poisson && n_obs > 0 {
+        compute_weighted_gof_scaled(&all_obs, pool_weighted_ss, pool_weight_scale, n_obs, df)
+    } else {
+        Default::default()
+    };
     let poisson_gof = if is_poisson && n_obs > 0 && !active_datasets.iter().any(|d| d.is_pre_summarized) {
         compute_poisson_gof(&all_obs, &all_y_hat, df)
     } else {
         None
     };
     let rsdr = if n_obs > 0 { compute_independent_rsdr(is_robust, &ds_results, &all_obs, &all_raw_residuals, pool_k) } else { None };
-    let (predicted_y_neg_log_weight_sum, ic) =
-        if n_obs > 0 { compute_independent_ic(config, &all_obs, weighted_ss, n_obs, pool_k, all_poisson_ll) } else { (None, None) };
+    let (predicted_y_neg_log_weight_sum, ic) = if n_obs > 0 {
+        compute_independent_ic(config, &all_obs, pool_weighted_ss, pool_weight_scale, n_obs, pool_k, all_poisson_ll)
+    } else {
+        (None, None)
+    };
 
-    let res_diag = if n_obs > 0 {
-        compute_residual_diagnostics(&all_obs, &ds_results, &all_y_hat, &all_raw_residuals, weighted_ss, df, config)
+    let mut res_diag = if n_obs > 0 {
+        compute_residual_diagnostics(&all_obs, &ds_results, &all_y_hat, &all_raw_residuals, pool_weighted_ss, df, config)
     } else {
         ResidualDiagnosticsBundle {
             runs_test: None,
@@ -1103,6 +1152,7 @@ pub(in crate::solver) fn fit_independent_datasets(
             homoscedasticity: None,
         }
     };
+    unscale_lack_of_fit(&mut res_diag.lack_of_fit, pool_weight_scale);
 
     Ok(NonlinearFitResult {
         equation_id: model.id().to_owned(),
@@ -1196,6 +1246,7 @@ fn compute_independent_ic(
     config: &SolverConfig,
     all_obs: &[ObsRecord],
     weighted_ss: f64,
+    weight_scale: f64,
     n_obs: usize,
     k_free: usize,
     all_poisson_ll: Option<f64>,
@@ -1210,6 +1261,10 @@ fn compute_independent_ic(
         None
     } else if config.method == FitMethod::PoissonDeviance {
         all_poisson_ll.and_then(|ll| information_criteria_from_poisson_ll(ll, n_obs, k_free))
+    } else if weighted_ss <= 0.0 || (varies_only_by_rounding(all_obs.iter().map(|o| o.point.y)) && is_rounding_dust_ss(all_obs, weighted_ss)) {
+        None
+    } else if weight_scale != 1.0 {
+        compute_information_criteria_scaled(weighted_ss, weight_scale, n_obs, k_free).ok()
     } else {
         compute_information_criteria(weighted_ss, n_obs, k_free).ok()
     };
@@ -1261,5 +1316,8 @@ fn collect_independent_fixed_constants(
 
 #[path = "datasets_rout.rs"]
 mod datasets_rout;
+#[path = "datasets_scale.rs"]
+mod datasets_scale;
 
 use datasets_rout::{RoutSlotOutcome, run_independent_rout_prefilter};
+use datasets_scale::{recompute_scaled_weighted_ss, scale_obs_weights, tiny_ls_weight_scale, unscale_dataset_weighted_outputs, unscale_lack_of_fit};

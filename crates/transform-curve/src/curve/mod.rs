@@ -388,4 +388,44 @@ mod tests {
         assert!((got[3].1 - 1e-20).abs() <= 1e-32, "got[3]={:e}", got[3].1);
         assert!((got[6].1 - 1e-200).abs() <= 1e-212, "got[6]={:e}", got[6].1);
     }
+
+    #[test]
+    fn second_derivative_rejects_two_points_and_auc_suppresses_ulp_baseline_dust() {
+        let two_pts = [(0.0, 1.0), (1.0, 3.0)];
+        assert!(differentiate_xy(&two_pts, DerivativeOrder::First).is_ok());
+        let err = differentiate_xy(&two_pts, DerivativeOrder::Second);
+        assert!(matches!(err, Err(TransformError::InvalidInput { .. })), "expected InvalidInput for 2nd deriv on n=2, got {err:?}");
+
+        // 1-ULP floating-point dust above baseline (0.1 + 0.2 vs 0.3) must not create phantom peaks.
+        let dusty = [(0.0, 0.3), (1.0, 0.1 + 0.2), (2.0, 0.3), (3.0, 0.1 + 0.2), (4.0, 0.3)];
+        let res = compute_auc(&dusty, &AucOptions { baseline: 0.3, ..AucOptions::default() }).unwrap();
+        assert!(res.peaks.is_empty(), "expected 0 phantom peaks on ULP dust, got {:?}", res.peaks);
+        assert_eq!(res.total_area, 0.0);
+
+        // Genuine nanomolar peak above baseline = 0.0 must still be preserved.
+        let real = [(0.0, 0.0), (1.0, 1e-12), (2.0, 0.0)];
+        let real_res = compute_auc(&real, &AucOptions { baseline: 0.0, ..AucOptions::default() }).unwrap();
+        assert_eq!(real_res.peaks.len(), 1);
+        th::assert_close(real_res.total_area, 1e-12, 1e-24);
+    }
+
+    #[test]
+    fn per_subject_auc_omits_zero_width_ci_on_identical_subject_curves() {
+        use curvebook_doc::{AnalysisKind, AnalysisSpec, AreaUnderCurveSpec, AucReplicateMode, ResultCell, SubcolumnMode};
+
+        let sheet = th::xy_sheet(
+            "auc-ps-const",
+            SubcolumnMode::RawReplicates(3),
+            &[0.0, 1.0, 2.0, 3.0],
+            &[vec![th::nums(&[5.0, 5.0, 5.0]), th::nums(&[5.0, 5.0, 5.0]), th::nums(&[5.0, 5.0, 5.0]), th::nums(&[5.0, 5.0, 5.0])]],
+        );
+        let mut spec = AreaUnderCurveSpec::default();
+        spec.set_replicate_mode(AucReplicateMode::PerSubject);
+        let analysis = AnalysisSpec::new("an-auc-ps", sheet.id.clone(), AnalysisKind::AreaUnderCurve(spec.clone())).unwrap();
+        let res = super::execute_area_under_curve(&sheet, &analysis, &spec).unwrap();
+        let summary = &res.tabs[0];
+        assert_eq!(summary.rows[0][0], ResultCell::Number { value: 15.0, prefix: None, units: None });
+        assert_eq!(summary.rows[0][1], ResultCell::Empty, "identical subject AUCs must omit zero-width Student-t CI");
+        assert!(summary.footnotes.iter().any(|f| f.contains("zero between-subject AUC variance")), "{:?}", summary.footnotes);
+    }
 }

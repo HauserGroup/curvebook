@@ -297,3 +297,42 @@ fn manova_extreme_scale_invariance_and_perfect_separation_reporting() {
         pillai_row[5]
     );
 }
+
+#[test]
+fn manova_extreme_scale_sheet_marks_squared_overflow_without_dropping_cells() {
+    let build_rs = |scale: f64| {
+        let mut mv = MultipleVariablesTable::new(3, 10).unwrap();
+        mv.variables[0].title = String::from("G");
+        mv.variables[0].role = VariableRole::Categorical;
+        mv.variables[1].title = String::from("Y1");
+        mv.variables[2].title = String::from("Y2");
+        let y1 = [2.1, 4.3, 5.8, 8.2, 9.9, 6.2, 8.0, 10.4, 12.1, 14.3];
+        let y2 = [5.0, 6.1, 5.5, 7.2, 6.8, 12.1, 13.4, 11.9, 14.2, 13.8];
+        for r in 0..10 {
+            mv.variables[0].cells[r] = Cell::text(if r < 5 { "A" } else { "B" });
+            mv.variables[1].cells[r] = Cell::number(y1[r] * scale);
+            mv.variables[2].cells[r] = Cell::number(y2[r] * scale);
+        }
+        let ds = DataSheet::new(SheetId::new("mv-scale"), "MANOVA Scale", TableArchetype::MultipleVariables(mv)).unwrap();
+        let spec = AnalysisSpec::new(
+            SheetId::new("res-scale"),
+            ds.id.clone(),
+            AnalysisKind::Manova(ManovaSpec { group_column: Some(0), response_columns: vec![1, 2] }),
+        )
+        .unwrap();
+        run_analysis(&ds, &spec).unwrap()
+    };
+
+    let base = build_rs(1.0);
+    let hi = build_rs(1e160);
+    let base_p = base.scalars.iter().find(|s| s.key == "Pillai P").unwrap().value;
+    let hi_p = hi.scalars.iter().find(|s| s.key == "Pillai P").unwrap().value;
+    assert!((hi_p - base_p).abs() <= 1e-10, "1e160 MANOVA Pillai P drifted: base={base_p}, hi={hi_p}");
+
+    let sscp_h = hi.tabs.iter().find(|t| t.id == "manova-sscp-h").expect("manova-sscp-h");
+    assert!(
+        sscp_h.rows.iter().flatten().all(|c| !matches!(c, curvebook_doc::ResultCell::Empty)),
+        "1e160 manova-sscp-h must mark overflow instead of dropping to Empty"
+    );
+    assert!(sscp_h.rows.iter().flatten().any(|c| matches!(c, curvebook_doc::ResultCell::Text(s) if s == "Exceeds f64 range")));
+}

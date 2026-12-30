@@ -190,7 +190,7 @@ fn compute_manova_sscp(
                 g_max_abs = g_max_abs.max(v.abs());
             }
             let span = g_max - g_min;
-            if span.is_finite() && span > 64.0 * f64::EPSILON * g_max_abs {
+            if g_max > g_min && (!span.is_finite() || span > 64.0 * f64::EPSILON * g_max_abs) {
                 has_within_variation[j] = true;
             }
             mean_i[j] = if g_min == g_max { g_min } else { sum.total() / (n_i as f64) };
@@ -786,6 +786,17 @@ pub fn run_manova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, manova_spec: 
     out.tabs.push(mv_tab);
 
     // Tab 2: Univariate ANOVA summaries.
+    let mut sscp_overflow = false;
+    let mut sscp_cell = |v: f64| -> ResultCell {
+        if v.is_finite() {
+            num_cell(v)
+        } else if v.is_infinite() {
+            sscp_overflow = true;
+            ResultCell::Text(String::from("Exceeds f64 range"))
+        } else {
+            ResultCell::Empty
+        }
+    };
     let mut uni_tab = TabBuilder::new("manova-univariate", "Univariate one-way ANOVA summary", ResultTabKind::AnovaTable).headers([
         "SS (Between)",
         "SS (Within)",
@@ -804,27 +815,39 @@ pub fn run_manova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, manova_spec: 
         uni_tab.push_row(
             row.variable_name.clone(),
             [
-                num_cell(row.ss_between),
-                num_cell(row.ss_within),
+                sscp_cell(row.ss_between),
+                sscp_cell(row.ss_within),
                 num_cell(row.df_between),
                 num_cell(row.df_within),
-                num_cell(row.ms_between),
-                num_cell(row.ms_within),
+                sscp_cell(row.ms_between),
+                sscp_cell(row.ms_within),
                 num_cell(row.f_statistic),
                 p_cell_at_alpha(row.p_value, p_fmt, alpha),
                 num_cell(row.eta_squared),
             ],
         );
     }
-    out.tabs.push(uni_tab.build());
 
     // Tab 3 & 4: Hypothesis (H) and Error (E) SSCP matrices.
     let mut h_tab = TabBuilder::new("manova-sscp-h", "Hypothesis SSCP matrix (H)", ResultTabKind::MainSummary).headers(res.response_names.clone());
     let mut e_tab = TabBuilder::new("manova-sscp-e", "Error SSCP matrix (E)", ResultTabKind::MainSummary).headers(res.response_names.clone());
     for (i, rname) in res.response_names.iter().enumerate() {
-        h_tab.push_row(rname.clone(), res.h_sscp[i].iter().map(|&v| num_cell(v)));
-        e_tab.push_row(rname.clone(), res.e_sscp[i].iter().map(|&v| num_cell(v)));
+        h_tab.push_row(rname.clone(), res.h_sscp[i].iter().map(|&v| sscp_cell(v)));
+        e_tab.push_row(rname.clone(), res.e_sscp[i].iter().map(|&v| sscp_cell(v)));
     }
+    if sscp_overflow {
+        let msg = "Raw squared-unit SS/MS/SSCP entries exceed IEEE-754 f64::MAX (~1.8e308); Pillai's trace, Wilks' Lambda, Hotelling-Lawley trace, Roy's largest root, univariate F/P/Eta squared, and group means were computed on scale-normalized deviations and remain exact.";
+        uni_tab.push_footnote(msg);
+        h_tab.push_footnote(msg);
+        e_tab.push_footnote(msg);
+        out.checklist.push(checklist_item(
+            "Squared-unit SS / SSCP scale overflow",
+            ChecklistStatus::Warn,
+            Some(String::from("SS / SSCP entries exceed f64::MAX (~1.8e308)")),
+            msg,
+        ));
+    }
+    out.tabs.push(uni_tab.build());
     out.tabs.push(h_tab.build());
     out.tabs.push(e_tab.build());
 

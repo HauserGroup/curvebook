@@ -33,9 +33,10 @@ use std::borrow::Cow;
 use curvebook_doc::MixedModelDfMethod;
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::f_sf;
-use curvebook_math::linalg::{DenseMatrix, cholesky, sym_eigen};
-use curvebook_math::sum::NeumaierSum;
+use curvebook_math::linalg::{DenseMatrix, cholesky, solve_linear_least_squares, sym_eigen};
+use curvebook_math::sum::{NeumaierSum, SummaryMoments, scaled_norm2};
 
+use crate::effect_sizes::{clamp_ss_roundoff, constant_response};
 use crate::factorial::checked_dense_vec;
 use crate::results::FactorialAnovaTerm;
 use curvebook_stats_core::error::StatsError;
@@ -359,7 +360,10 @@ pub(crate) fn ri_eval_profile(
             rss_acc.add(r_in * r_in);
         }
     }
-    let rss = rss_acc.total().max(1e-30);
+    let rss = rss_acc.total();
+    if !rss.is_finite() || rss <= 0.0 {
+        return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "reml_rss", value: rss }));
+    }
     let sigma2_e = rss / n_minus_p;
     let ll = -0.5 * (n_minus_p * sigma2_e.ln() + ln_det_v + ln_det_xtvx + n_minus_p);
     Ok((ll, sigma2_e, xtvx_inv, beta))
@@ -707,6 +711,159 @@ impl RemlContrastCore {
 /// divides one rounding error by another.
 pub(crate) fn reml_response(y: &[f64], constant_level: Option<f64>) -> Cow<'_, [f64]> {
     if constant_level.is_some() { Cow::Owned(vec![0.0; y.len()]) } else { Cow::Borrowed(y) }
+}
+
+/// Centered and scaled REML response together with zero-variance / constant-response flags.
+pub(crate) struct PreparedRemlY {
+    pub(crate) y_scaled: Vec<f64>,
+    pub(crate) y_scale: f64,
+    pub(crate) y_shift: f64,
+    pub(crate) is_zero_variance: bool,
+    pub(crate) constant_level: Option<f64>,
+}
+
+/// True when column 0 of `x_red` is an all-ones intercept column and no tested fixed-effect term
+/// loads on column 0, so shifting `y` by a constant leaves every REML residual, variance
+/// component, likelihood, and tested contrast mathematically invariant.
+pub(crate) fn can_center_reml_intercept(x_red: &DenseMatrix, reduced_terms: &[RemlTermContrast]) -> bool {
+    if x_red.ncols() == 0 || x_red.nrows() == 0 {
+        return false;
+    }
+    if !(0..x_red.nrows()).all(|r| x_red.get(r, 0) == Some(1.0)) {
+        return false;
+    }
+    reduced_terms.iter().all(|term| match term {
+        RemlTermContrast::Slice { start, .. } => *start >= 1,
+        RemlTermContrast::Matrix { l_mat, .. } => (0..l_mat.nrows()).all(|r| l_mat.get(r, 0).unwrap_or(0.0).abs() <= 1e-12),
+    })
+}
+
+/// Center (when intercept-invariant) and scale `y` for REML fitting, detecting constant responses
+/// (`varies_only_by_rounding`) and exact zero-residual OLS fits before entering profile REML.
+pub(crate) fn prepare_reml_y(x_red: &DenseMatrix, y: &[f64], reduced_terms: &[RemlTermContrast]) -> Result<PreparedRemlY, StatsError> {
+    let can_center = can_center_reml_intercept(x_red, reduced_terms);
+    if let Some(level) = constant_response(y) {
+        let y_shift = if can_center { level } else { 0.0 };
+        let y_scaled = if can_center { vec![0.0; y.len()] } else { vec![level; y.len()] };
+        return Ok(PreparedRemlY { y_scaled, y_scale: 1.0, y_shift, is_zero_variance: true, constant_level: Some(level) });
+    }
+    let y_moments = SummaryMoments::from_slice(y)?;
+    let (y_s, y_m2) = y_moments.scaled_m2();
+    let y_scale_raw = y_s * (y_m2 / (y.len() as f64)).sqrt();
+    let y_scale = if y_scale_raw.is_finite() && y_scale_raw > 0.0 { y_scale_raw } else { 1.0 };
+    // Center only when the intercept offset dwarfs the response spread (e.g. 1e12 + {0, 1, 2}):
+    // unconditional mean subtraction introduces scale-dependent 1-ULP rounding across decimal
+    // scales that shifts flat 1D profile-REML optima by ~sqrt(eps).
+    let y_shift = if can_center && y_moments.mean.abs() > 1e3 * y_scale { y_moments.mean } else { 0.0 };
+    let y_scaled: Vec<f64> = y.iter().map(|&v| (v - y_shift) / y_scale).collect();
+    let max_abs = y_scaled.iter().fold(0.0_f64, |m, &v| m.max(v.abs()));
+    let is_zero_variance =
+        solve_linear_least_squares(x_red, &y_scaled).map(|(sol, _)| clamp_ss_roundoff(sol.rss, max_abs, y_scaled.len()) == 0.0).unwrap_or(false);
+    Ok(PreparedRemlY { y_scaled, y_scale, y_shift, is_zero_variance, constant_level: None })
+}
+
+/// Build fixed-effect Wald terms and contrast core for a zero-residual-variance REML fit without
+/// fabricating positive residual variance or finite Gaussian log-likelihood / AIC / BIC.
+pub(crate) fn build_zero_variance_reml_terms(
+    x_red: &DenseMatrix,
+    prep_y: &PreparedRemlY,
+    reduced_terms: &[RemlTermContrast],
+    col_map: Vec<Option<usize>>,
+    n_minus_p: f64,
+    df_method: MixedModelDfMethod,
+) -> Result<(RemlWaldTermsOut, RemlContrastCore), StatsError> {
+    let p_eff = x_red.ncols();
+    let beta_scaled = if prep_y.constant_level.is_some() && prep_y.y_scaled.iter().all(|&v| v == 0.0) {
+        vec![0.0; p_eff]
+    } else {
+        solve_linear_least_squares(x_red, &prep_y.y_scaled)?.0.coefficients
+    };
+    let beta_norm = scaled_norm2(&beta_scaled);
+    let zero_tol = 64.0 * f64::EPSILON * beta_norm.max(1.0);
+
+    let mut fixed_terms = Vec::with_capacity(reduced_terms.len());
+    let mut satt_dfs = Vec::with_capacity(reduced_terms.len());
+    let mut kr_dfs = Vec::with_capacity(reduced_terms.len());
+    for term in reduced_terms {
+        let (name, q_df, contrast_norm) = match term {
+            RemlTermContrast::Slice { name, start, len } => {
+                if *len == 0 || start.checked_add(*len).is_none_or(|end| end > p_eff) {
+                    (name.as_str(), 0_usize, 0.0)
+                } else {
+                    (name.as_str(), *len, scaled_norm2(&beta_scaled[*start..(*start + *len)]))
+                }
+            }
+            RemlTermContrast::Matrix { name, l_mat } => {
+                let q = l_mat.nrows();
+                if q == 0 || l_mat.ncols() != p_eff {
+                    (name.as_str(), 0_usize, 0.0)
+                } else {
+                    let lb = l_mat.matvec(&beta_scaled)?;
+                    (name.as_str(), q, scaled_norm2(&lb))
+                }
+            }
+        };
+        if q_df == 0 {
+            fixed_terms.push(unestimable_wald_term(name));
+            satt_dfs.push(f64::NAN);
+            kr_dfs.push(f64::NAN);
+            continue;
+        }
+        let (f_val, p_val, part_eta) = if prep_y.constant_level.is_some() {
+            (0.0, 1.0, None)
+        } else if contrast_norm <= zero_tol {
+            (0.0, 1.0, Some(0.0))
+        } else {
+            (f64::INFINITY, 0.0, Some(1.0))
+        };
+        fixed_terms.push(FactorialAnovaTerm {
+            name: name.to_owned(),
+            ss: 0.0,
+            df: q_df as f64,
+            ms: 0.0,
+            f_statistic: Some(f_val),
+            p_value: Some(p_val),
+            den_df: Some(n_minus_p),
+            partial_eta_squared: part_eta,
+            partial_eta_squared_ci: None,
+            eta_squared: None,
+        });
+        satt_dfs.push(n_minus_p);
+        kr_dfs.push(n_minus_p);
+    }
+
+    let zero_phi = DenseMatrix::zeros(p_eff, p_eff)?;
+    let mut core = RemlContrastCore {
+        beta: beta_scaled,
+        phi: zero_phi.clone(),
+        phi_a: zero_phi,
+        w_info_inv: DenseMatrix::zeros(0, 0)?,
+        phi_m_phi: Vec::new(),
+        n_minus_p,
+        y_scale: prep_y.y_scale,
+        col_map,
+        df_method,
+    };
+    if prep_y.y_shift != 0.0 {
+        core.restore_intercept(prep_y.y_shift);
+    }
+    Ok(((fixed_terms, satt_dfs, kr_dfs), core))
+}
+
+pub(crate) fn corr_matrix_from_cov(cov: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let t = cov.len();
+    let mut corr = vec![vec![0.0_f64; t]; t];
+    for i in 0..t {
+        let sd_i = cov[i][i].max(0.0).sqrt();
+        corr[i][i] = if cov[i][i] > 0.0 { 1.0 } else { 0.0 };
+        for j in (i + 1)..t {
+            let sd_j = cov[j][j].max(0.0).sqrt();
+            let val = if sd_i > 0.0 && sd_j > 0.0 { (cov[i][j] / (sd_i * sd_j)).clamp_or_lo(-1.0, 1.0) } else { 0.0 };
+            corr[i][j] = val;
+            corr[j][i] = val;
+        }
+    }
+    corr
 }
 
 fn unestimable_wald_term(name: &str) -> FactorialAnovaTerm {

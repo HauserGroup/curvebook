@@ -38,13 +38,14 @@ use curvebook_doc::{GlmDispersionMode, GlmWeightSpec, WeightingScheme};
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::{f_isf, f_sf, norm_two_sided_isf, student_t_two_sided_p};
-use curvebook_math::linalg::{DenseMatrix, cholesky, solve_linear_least_squares};
+use curvebook_math::linalg::{DenseMatrix, solve_linear_least_squares};
 use curvebook_math::sum::NeumaierSum;
 use serde::{Deserialize, Serialize};
 
 pub mod diagnostics_oos;
 
 use crate::regression::eta_step::EtaStepLimit;
+use crate::regression::irls_linalg::{compute_glm_sandwich_cov_scaled, profile_nuisance_center_scale, scale_pow2, solve_weighted_newton_step};
 use crate::regression::{LinearRegressionCoreSpec, LinearTermEstimate, MultipleLinearResult, solve_linear_regression_core};
 use curvebook_stats_core::error::{CancellableStatsError, StatsError};
 use curvebook_stats_core::primitives::regression::solve_profile_ci_bound;
@@ -202,38 +203,14 @@ pub fn compute_glm_sandwich_cov(
     bread: &DenseMatrix,
     finite_sample_scale: f64,
 ) -> Result<DenseMatrix, StatsError> {
-    let n = x.nrows();
-    let p = x.ncols();
-    if score_residuals.len() != n || bread.nrows() != p || bread.ncols() != p {
-        return Err(StatsError::DimensionMismatch { expected: n, actual: score_residuals.len() });
-    }
-    let mut meat = vec![0.0_f64; p * p];
-    for (r, &u) in score_residuals.iter().enumerate() {
-        let u2 = u * u;
-        if !u2.is_finite() || u2 == 0.0 {
-            continue;
-        }
-        for j in 0..p {
-            let xrj = x.get(r, j).unwrap_or(0.0);
-            for k in j..p {
-                meat[j * p + k] += u2 * xrj * x.get(r, k).unwrap_or(0.0);
-            }
-        }
-    }
-    for j in 0..p {
-        for k in 0..j {
-            meat[j * p + k] = meat[k * p + j];
-        }
-    }
-    let meat_mat = DenseMatrix::from_row_major(p, p, meat)?;
-    let bm = bread.matmul(&meat_mat)?;
-    let bmb = bm.matmul(bread)?;
+    let (cov_scaled, sd_exp) = compute_glm_sandwich_cov_scaled(x, score_residuals, bread, finite_sample_scale)?;
+    let p = cov_scaled.nrows();
     let mut out = vec![0.0_f64; p * p];
     for j in 0..p {
         for k in j..p {
-            let val = 0.5 * finite_sample_scale * (bmb.get(j, k).unwrap_or(0.0) + bmb.get(k, j).unwrap_or(0.0));
-            out[j * p + k] = val;
-            out[k * p + j] = val;
+            let v = scale_pow2(scale_pow2(cov_scaled.get(j, k).unwrap_or(0.0), sd_exp), sd_exp);
+            out[j * p + k] = v;
+            out[k * p + j] = v;
         }
     }
     Ok(DenseMatrix::from_row_major(p, p, out)?)
@@ -258,26 +235,6 @@ pub(crate) fn drop_matrix_columns(x: &DenseMatrix, drop_start: usize, drop_end: 
 
 pub(crate) fn drop_matrix_column(x: &DenseMatrix, drop_col: usize) -> Result<DenseMatrix, StatsError> {
     drop_matrix_columns(x, drop_col, drop_col.saturating_add(1))
-}
-
-/// Assemble symmetric weighted Fisher information matrix `X^T diag(weights) X`.
-pub(crate) fn accumulate_weighted_xtx(x: &DenseMatrix, weights: &[f64]) -> Result<DenseMatrix, StatsError> {
-    let p = x.ncols();
-    let mut info = vec![0.0_f64; p * p];
-    for (r, &wr) in weights.iter().enumerate() {
-        for j in 0..p {
-            let xrj = x.get(r, j).unwrap_or(0.0);
-            for k in j..p {
-                info[j * p + k] += wr * xrj * x.get(r, k).unwrap_or(0.0);
-            }
-        }
-    }
-    for j in 0..p {
-        for k in 0..j {
-            info[j * p + k] = info[k * p + j];
-        }
-    }
-    Ok(DenseMatrix::from_row_major(p, p, info)?)
 }
 
 /// Assemble GLM score gradient `X^T s` and symmetric Fisher information `X^T diag(w) X` using
@@ -324,8 +281,9 @@ where
 }
 
 struct LinearDiagScalars {
-    rss: f64,
-    mse: f64,
+    ratio_scale: Option<f64>,
+    rss_r: f64,
+    mse_r: f64,
     rank: usize,
     df_resid_f: f64,
 }
@@ -338,10 +296,10 @@ fn compute_linear_row_diagnostics(
     aliased_flags: &[bool],
     scalars: LinearDiagScalars,
 ) -> LinearRowDiagnostics {
-    let LinearDiagScalars { rss, mse, rank, df_resid_f } = scalars;
+    let LinearDiagScalars { ratio_scale, rss_r, mse_r, rank, df_resid_f } = scalars;
     let n = x.nrows();
     let p = x.ncols();
-    let sigma = mse.sqrt();
+    let sigma_s = if mse_r.is_finite() && mse_r > 0.0 { mse_r.sqrt() } else { 0.0 };
     let p_eff = (rank as f64).max(1.0);
     let mut leverage = Vec::with_capacity(n);
     let mut std_res = Vec::with_capacity(n);
@@ -373,25 +331,30 @@ fn compute_linear_row_diagnostics(
         let one_minus_h = (1.0 - hc).max(1e-12);
         leverage.push(hc);
 
-        let r_wt = wr.sqrt() * res;
-        let r_std = if sigma > 0.0 { r_wt / (sigma * one_minus_h.sqrt()) } else { 0.0 };
+        let sw = wr.sqrt();
+        let r_wt = sw * res;
+        let r_s = match ratio_scale {
+            Some(sc) if sc.is_finite() && sc > 0.0 => r_wt / sc,
+            _ => r_wt,
+        };
+        let r_std = if sigma_s > 0.0 { r_s / (sigma_s * one_minus_h.sqrt()) } else { 0.0 };
         std_res.push(r_std);
 
-        let sigma_del = if df_resid_f > 1.0 {
-            let rss_del = (rss - (r_wt * r_wt) / one_minus_h).max(0.0);
+        let sigma_del_s = if df_resid_f > 1.0 && rss_r.is_finite() {
+            let rss_del = (rss_r - (r_s * r_s) / one_minus_h).max(0.0);
             (rss_del / (df_resid_f - 1.0)).sqrt()
         } else {
             f64::NAN
         };
-        let r_stud = if sigma_del.is_finite() && sigma_del > 0.0 { r_wt / (sigma_del * one_minus_h.sqrt()) } else { f64::NAN };
+        let r_stud = if sigma_del_s.is_finite() && sigma_del_s > 0.0 { r_s / (sigma_del_s * one_minus_h.sqrt()) } else { f64::NAN };
         stud_res.push(r_stud);
 
-        let cook_denom = p_eff * mse * one_minus_h * one_minus_h;
-        cooks.push(if cook_denom > 0.0 { (r_wt * r_wt * hc) / cook_denom } else { 0.0 });
+        let cook_denom = p_eff * mse_r * one_minus_h * one_minus_h;
+        cooks.push(if cook_denom.is_finite() && cook_denom > 0.0 { (r_s * r_s * hc) / cook_denom } else { 0.0 });
 
         let mut dfb_row = vec![f64::NAN; p];
-        if sigma_del.is_finite() && sigma_del > 0.0 {
-            let factor = (wr * res) / (one_minus_h * sigma_del);
+        if sigma_del_s.is_finite() && sigma_del_s > 0.0 {
+            let factor = (sw * r_s) / (one_minus_h * sigma_del_s);
             for j in 0..p {
                 if cov_diag_sqrt[j] > 0.0 {
                     dfb_row[j] = (factor * cx[j]) / cov_diag_sqrt[j];
@@ -416,6 +379,9 @@ pub(crate) struct LinearTermsContext {
     pub(crate) rank: usize,
     pub(crate) rss: f64,
     pub(crate) mse: f64,
+    pub(crate) ratio_scale: Option<f64>,
+    pub(crate) rss_r: f64,
+    pub(crate) mse_r: f64,
     pub(crate) df_resid_f: f64,
     pub(crate) t_crit: f64,
     pub(crate) exact_fit: bool,
@@ -464,17 +430,26 @@ pub(crate) fn build_linear_terms(data: &LinearTermsData<'_>, ctx: LinearTermsCon
 
         let (ss_iii, f_iii, p_iii) = if p > 1 && !(ctx.has_intercept && j == 0) {
             let x_red = drop_matrix_column(x_eval, j)?;
-            if let Ok((red_sol, _)) = solve_linear_least_squares(&x_red, y_eval) {
+            let y_type3_owned: Option<Vec<f64>> =
+                ctx.ratio_scale.filter(|&sc| sc.is_finite() && sc > 0.0).map(|sc| y_eval.iter().map(|&v| v / sc).collect());
+            let y_type3 = y_type3_owned.as_deref().unwrap_or(y_eval);
+            if let Ok((red_sol, _)) = solve_linear_least_squares(&x_red, y_type3) {
                 if red_sol.rank >= ctx.rank {
                     (None, None, None)
                 } else {
-                    let ss_drop = (red_sol.rss - ctx.rss).max(0.0);
-                    if ctx.mse > 0.0 && !ctx.exact_fit {
-                        let f_drop = ss_drop / ctx.mse;
-                        let p_drop = f_sf(f_drop, 1.0, ctx.df_resid_f).unwrap_or(1.0);
-                        (Some(ss_drop), Some(f_drop), Some(p_drop))
+                    let (ss_drop_s, mse_s, ss_drop_raw) = if let Some(sc) = ctx.ratio_scale.filter(|&s| s.is_finite() && s > 0.0) {
+                        let d_s = (red_sol.rss - ctx.rss_r).max(0.0);
+                        (d_s, ctx.mse_r, (d_s * sc) * sc)
                     } else {
-                        (Some(ss_drop), None, None)
+                        let d = (red_sol.rss - ctx.rss).max(0.0);
+                        (d, ctx.mse, d)
+                    };
+                    if mse_s.is_finite() && mse_s > 0.0 && !ctx.exact_fit {
+                        let f_drop = ss_drop_s / mse_s;
+                        let p_drop = f_sf(f_drop, 1.0, ctx.df_resid_f).unwrap_or(1.0);
+                        (Some(ss_drop_raw), Some(f_drop), Some(p_drop))
+                    } else {
+                        (Some(ss_drop_raw), None, None)
                     }
                 }
             } else {
@@ -513,17 +488,20 @@ pub struct LinearRegressionOptions {
     pub confidence: ConfidenceLevel,
 }
 
-/// Fit Ordinary or Weighted Multiple Linear Regression (`WLS`) with full row diagnostics
-/// (standardized/studentized residuals, Cook's D, DFBETAs), optional Huber–White HC1 sandwich
-/// covariance, exact Gaussian log-likelihood AIC/AICc/BIC (including `-sum ln(w_i)`), and
-/// parameter correlation matrix (Golub 1965; Cook 1977; Belsley, Kuh & Welsch 1980; White 1980).
-pub fn multiple_linear_regression_weighted(
+pub(crate) struct LinearOosCovInfo {
+    pub(crate) cov_scaled: DenseMatrix,
+    pub(crate) cov_sd_exp: i32,
+    pub(crate) exact_fit: bool,
+    pub(crate) constant_response: bool,
+}
+
+pub(crate) fn multiple_linear_regression_weighted_with_cov_info(
     x: &DenseMatrix,
     y: &[f64],
     weights: Option<&[f64]>,
     term_names: &[String],
     options: LinearRegressionOptions,
-) -> Result<LinearGlmExtendedResult, StatsError> {
+) -> Result<(LinearGlmExtendedResult, LinearOosCovInfo), StatsError> {
     let LinearRegressionOptions { has_intercept, compute_vif, dispersion_mode, confidence } = options;
     if dispersion_mode == GlmDispersionMode::QuasiPoisson {
         return Err(StatsError::IncompatibleAnalysisSpec { expected: "Poisson GLM family for QuasiPoisson dispersion mode" });
@@ -544,13 +522,40 @@ pub fn multiple_linear_regression_weighted(
         &solved.weights,
         &solved.cov_unscaled,
         &solved.result.aliased_columns,
-        LinearDiagScalars { rss: solved.result.rss, mse: solved.mse, rank: solved.result.rank, df_resid_f: solved.result.df_residual },
+        LinearDiagScalars {
+            ratio_scale: solved.ratio_scale,
+            rss_r: solved.rss_r,
+            mse_r: solved.mse_r,
+            rank: solved.result.rank,
+            df_resid_f: solved.result.df_residual,
+        },
     );
-    let correlation_matrix = cov_to_correlation_rows(&solved.result.cov_beta);
+    let correlation_matrix = dense_cov_to_correlation_rows(&solved.cov_scaled);
     let mut core = solved.result;
     core.leverage.clone_from(&diagnostics.leverage);
     core.cooks_distance.clone_from(&diagnostics.cooks_distance);
-    Ok(LinearGlmExtendedResult { core, diagnostics, correlation_matrix, weights: solved.weights, dispersion_mode })
+    let oos_cov = LinearOosCovInfo {
+        cov_scaled: solved.cov_scaled,
+        cov_sd_exp: solved.cov_sd_exp,
+        exact_fit: solved.exact_fit,
+        constant_response: solved.constant_response,
+    };
+    Ok((LinearGlmExtendedResult { core, diagnostics, correlation_matrix, weights: solved.weights, dispersion_mode }, oos_cov))
+}
+
+/// Fit Ordinary or Weighted Multiple Linear Regression (`WLS`) with full row diagnostics
+/// (standardized/studentized residuals, Cook's D, DFBETAs), optional Huber–White HC1 sandwich
+/// covariance, exact Gaussian log-likelihood AIC/AICc/BIC (including `-sum ln(w_i)`), and
+/// parameter correlation matrix (Golub 1965; Cook 1977; Belsley, Kuh & Welsch 1980; White 1980).
+pub fn multiple_linear_regression_weighted(
+    x: &DenseMatrix,
+    y: &[f64],
+    weights: Option<&[f64]>,
+    term_names: &[String],
+    options: LinearRegressionOptions,
+) -> Result<LinearGlmExtendedResult, StatsError> {
+    let (ext, _) = multiple_linear_regression_weighted_with_cov_info(x, y, weights, term_names, options)?;
+    Ok(ext)
 }
 
 fn eval_logistic_offset_ll(x_rest: &DenseMatrix, offset: &[f64], y: &[f64], b_rest: &[f64]) -> Option<(f64, Vec<f64>)> {
@@ -566,10 +571,21 @@ fn eval_logistic_offset_ll(x_rest: &DenseMatrix, offset: &[f64], y: &[f64], b_re
         if !eta.is_finite() {
             return None;
         }
-        let eta_c = eta.clamp_or_lo(-35.0, 35.0);
-        let p = 1.0 / (1.0 + (-eta_c).exp());
-        let log1p_exp = if eta > 0.0 { eta + (-eta).exp().ln_1p() } else { eta.exp().ln_1p() };
-        ll.add(yr * eta - log1p_exp);
+        let (ll_i, p) = if eta >= 0.0 {
+            let e = (-eta).exp();
+            let inv = 1.0 / (1.0 + e);
+            let li = if yr == 1.0 { 0.0 } else { (yr - 1.0) * eta } - e.ln_1p();
+            (li, inv)
+        } else {
+            let e = eta.exp();
+            let inv = 1.0 / (1.0 + e);
+            let li = if yr == 0.0 { 0.0 } else { yr * eta } - e.ln_1p();
+            (li, e * inv)
+        };
+        if !ll_i.is_finite() {
+            return None;
+        }
+        ll.add(ll_i);
         probs.push(p);
     }
     let val = ll.total();
@@ -606,11 +622,18 @@ struct StandardizedProfileNuisance {
     b_warm_std_init: Vec<f64>,
 }
 
-/// Standardize nuisance columns `x_rest` for well-conditioned, unit-invariant profile-likelihood
-/// optimization. When `x_rest` contains a constant intercept column (`1.0`), non-intercept columns
-/// and the profiled column `col_j` are centered (with the intercept absorbing the exact mean shift
-/// without altering the profile log-likelihood); otherwise, columns are scaled by RMS norm only.
+#[cfg_attr(not(test), allow(dead_code))]
 fn standardize_profile_nuisance(x_rest: &DenseMatrix, col_j: &[f64], b0: f64, b_rest_mle: &[f64]) -> Result<StandardizedProfileNuisance, StatsError> {
+    standardize_profile_nuisance_weighted(x_rest, col_j, b0, b_rest_mle, None)
+}
+
+fn standardize_profile_nuisance_weighted(
+    x_rest: &DenseMatrix,
+    col_j: &[f64],
+    b0: f64,
+    b_rest_mle: &[f64],
+    mle_weights: Option<&[f64]>,
+) -> Result<StandardizedProfileNuisance, StatsError> {
     let n = x_rest.nrows();
     let q = x_rest.ncols();
     if q == 0 {
@@ -621,31 +644,17 @@ fn standardize_profile_nuisance(x_rest: &DenseMatrix, col_j: &[f64], b0: f64, b_
 
     let mut means = vec![0.0_f64; q];
     let mut scales = vec![1.0_f64; q];
-    let mut col_j_mean = 0.0_f64;
+    let mut col_j_center = 0.0_f64;
     if let Some(ic) = intercept_col {
-        col_j_mean = curvebook_math::sum::SummaryMoments::from_slice(col_j).map_or(0.0, |m| m.mean);
+        col_j_center = profile_nuisance_center_scale(col_j, mle_weights).0;
         for c in 0..q {
             if c == ic {
                 continue;
             }
             let col_vals: Vec<f64> = (0..n).map(|r| x_rest.get(r, c).unwrap_or(0.0)).collect();
-            let mean_c = curvebook_math::sum::SummaryMoments::from_slice(&col_vals).map_or(0.0, |m| m.mean);
-            let max_dev = col_vals.iter().map(|&v| (v - mean_c).abs()).fold(0.0_f64, f64::max);
-            let dev_floor = 64.0 * f64::EPSILON * mean_c.abs();
-            let sd_c = if max_dev.is_finite() && max_dev > 0.0 && max_dev > dev_floor {
-                let ss_scaled: f64 = col_vals
-                    .iter()
-                    .map(|&v| {
-                        let d = (v - mean_c) / max_dev;
-                        d * d
-                    })
-                    .sum();
-                max_dev * (ss_scaled / nf).sqrt()
-            } else {
-                0.0
-            };
-            means[c] = mean_c;
-            scales[c] = if sd_c.is_finite() && sd_c > 0.0 { sd_c } else { 1.0 };
+            let (ctr, sc) = profile_nuisance_center_scale(&col_vals, mle_weights);
+            means[c] = ctr;
+            scales[c] = sc;
         }
     } else {
         for c in 0..q {
@@ -663,10 +672,10 @@ fn standardize_profile_nuisance(x_rest: &DenseMatrix, col_j: &[f64], b0: f64, b_
         }
     }
     let z_rest = DenseMatrix::from_row_major(n, q, z_data)?;
-    let col_j_adj: Vec<f64> = if intercept_col.is_some() { col_j.iter().map(|&v| v - col_j_mean).collect() } else { col_j.to_vec() };
+    let col_j_adj: Vec<f64> = if intercept_col.is_some() { col_j.iter().map(|&v| v - col_j_center).collect() } else { col_j.to_vec() };
     let mut b_warm_std_init = vec![0.0_f64; q];
     if let Some(ic) = intercept_col {
-        let mut ic_val = b_rest_mle[ic] + b0 * col_j_mean;
+        let mut ic_val = b_rest_mle[ic] + b0 * col_j_center;
         for c in 0..q {
             if c == ic {
                 continue;
@@ -709,12 +718,27 @@ where
     }
     let grad_tol = 1e-7 * (n as f64).max(1.0) * y_scale;
     let conv_grad_tol = 1e-10 * y_scale;
+    let has_const_intercept = q > 0 && (0..n).all(|r| (x_rest.get(r, 0).unwrap_or(0.0) - 1.0).abs() <= 1e-12);
     let mut step_limit = EtaStepLimit::new(8.0);
+    let mut resids = Vec::with_capacity(n);
+    let mut weights = Vec::with_capacity(n);
     for _ in 0..80 {
         if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
             return None;
         }
-        let (grad, info_mat) = accumulate_glm_grad_and_info(x_rest, y, &means, None, &score_and_weight).ok()?;
+        resids.clear();
+        weights.clear();
+        let mut grad = vec![0.0_f64; q];
+        for r in 0..n {
+            let (s, w) = score_and_weight(y[r], means[r]);
+            resids.push(s);
+            weights.push(w);
+            if s != 0.0 {
+                for (j, g) in grad.iter_mut().enumerate().take(q) {
+                    *g += x_rest.get(r, j).unwrap_or(0.0) * s;
+                }
+            }
+        }
         let max_grad = grad.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
         if !max_grad.is_finite() {
             return None;
@@ -722,9 +746,10 @@ where
         if max_grad < conv_grad_tol {
             return Some(ll_curr);
         }
-        let step = if let Ok(chol) = cholesky(&info_mat) {
-            chol.solve(&grad).ok()?
+        let step = if let Some((s, _)) = solve_weighted_newton_step(x_rest, &resids, &weights, has_const_intercept).ok()? {
+            s
         } else {
+            let (_, info_mat) = accumulate_glm_grad_and_info(x_rest, y, &means, None, &score_and_weight).ok()?;
             let (ls, _) = solve_linear_least_squares(&info_mat, &grad).ok()?;
             ls.coefficients
         };
@@ -732,7 +757,17 @@ where
         if !max_step.is_finite() {
             return None;
         }
-        let max_eta = (0..n).map(|r| (0..q).map(|j| x_rest.get(r, j).unwrap_or(0.0) * step[j]).sum::<f64>().abs()).fold(0.0_f64, f64::max);
+        let w_max = weights.iter().copied().fold(0.0_f64, f64::max);
+        let mut max_eta = 0.0_f64;
+        for r in 0..n {
+            let d_eta = (0..q).map(|j| x_rest.get(r, j).unwrap_or(0.0) * step[j]).sum::<f64>().abs();
+            if !d_eta.is_finite() {
+                return None;
+            }
+            if weights[r] > 1e-16 * w_max || resids[r].abs() > 1e-16 * y_scale {
+                max_eta = max_eta.max(d_eta);
+            }
+        }
         if !max_eta.is_finite() {
             return None;
         }
@@ -780,6 +815,7 @@ struct ProfileCiGlmCtx<'a> {
     y: &'a [f64],
     beta_hat: &'a [f64],
     se_hat: &'a [f64],
+    mle_weights: Option<&'a [f64]>,
     ll_max: f64,
     thresh: f64,
     step_mult: f64,
@@ -790,7 +826,7 @@ fn profile_ci_glm_cancellable(
     ctx: &ProfileCiGlmCtx<'_>,
     solve_nuisance: impl Fn(&DenseMatrix, &[f64], &mut [f64]) -> Option<f64>,
 ) -> Result<Vec<(f64, f64)>, CancellableStatsError> {
-    let ProfileCiGlmCtx { x, y, beta_hat, se_hat, ll_max, thresh, step_mult, cancelled } = *ctx;
+    let ProfileCiGlmCtx { x, y, beta_hat, se_hat, mle_weights, ll_max, thresh, step_mult, cancelled } = *ctx;
     if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
         return Err(CancellableStatsError::Cancelled);
     }
@@ -819,7 +855,7 @@ fn profile_ci_glm_cancellable(
         let col_j: Vec<f64> = (0..n).map(|r| x.get(r, j).unwrap_or(0.0)).collect();
         let x_rest = if p > 1 { drop_matrix_column(x, j)? } else { DenseMatrix::zeros(n, 0)? };
         let b_rest_mle: Vec<f64> = beta_hat.iter().enumerate().filter(|&(k, _)| k != j).map(|(_, &v)| v).collect();
-        let std_nuis = standardize_profile_nuisance(&x_rest, &col_j, b0, &b_rest_mle)?;
+        let std_nuis = standardize_profile_nuisance_weighted(&x_rest, &col_j, b0, &b_rest_mle, mle_weights)?;
 
         let solve_side = |dir: f64| -> f64 {
             if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
@@ -877,17 +913,32 @@ pub fn profile_ci_logistic_cancellable(
 ) -> Result<Vec<(f64, f64)>, CancellableStatsError> {
     let z = norm_two_sided_isf(confidence.alpha())?;
     let thresh = ll_max - 0.5 * z * z;
-    profile_ci_glm_cancellable(&ProfileCiGlmCtx { x, y, beta_hat, se_hat, ll_max, thresh, step_mult: z, cancelled }, |z_rest, offset, b_warm| {
-        solve_glm_offset_nuisance(
-            z_rest,
-            y,
-            1.0,
-            b_warm,
-            cancelled,
-            |b| eval_logistic_offset_ll(z_rest, offset, y, b),
-            |yr, p| (yr - p, (p * (1.0 - p)).max(1e-12)),
-        )
-    })
+    let mle_w: Vec<f64> = (0..x.nrows())
+        .map(|r| {
+            let eta: f64 = (0..x.ncols()).map(|c| x.get(r, c).unwrap_or(0.0) * beta_hat.get(c).copied().unwrap_or(0.0)).sum();
+            let p = if eta >= 0.0 {
+                1.0 / (1.0 + (-eta).exp())
+            } else {
+                let e = eta.exp();
+                e / (1.0 + e)
+            };
+            (p * (1.0 - p)).max(0.0)
+        })
+        .collect();
+    profile_ci_glm_cancellable(
+        &ProfileCiGlmCtx { x, y, beta_hat, se_hat, mle_weights: Some(&mle_w), ll_max, thresh, step_mult: z, cancelled },
+        |z_rest, offset, b_warm| {
+            solve_glm_offset_nuisance(
+                z_rest,
+                y,
+                1.0,
+                b_warm,
+                cancelled,
+                |b| eval_logistic_offset_ll(z_rest, offset, y, b),
+                |yr, p| (yr - p, (p * (1.0 - p)).max(0.0)),
+            )
+        },
+    )
 }
 
 /// Fitted GLM inputs for Venzon–Moolgavkar profile-likelihood confidence intervals.
@@ -946,17 +997,26 @@ pub fn profile_ci_poisson_cancellable(
     let thresh = ll_max - drop_ll;
     let ln_fact: Vec<f64> = y.iter().map(|&yr| curvebook_math::special::ln_gamma(yr + 1.0).unwrap_or(0.0)).collect();
     let y_scale = y.iter().copied().fold(0.0_f64, f64::max).max(1.0);
-    profile_ci_glm_cancellable(&ProfileCiGlmCtx { x, y, beta_hat, se_hat, ll_max, thresh, step_mult, cancelled }, |z_rest, offset, b_warm| {
-        solve_glm_offset_nuisance(
-            z_rest,
-            y,
-            y_scale,
-            b_warm,
-            cancelled,
-            |b| eval_poisson_offset_ll(z_rest, offset, y, &ln_fact, b),
-            |yr, mu| (yr - mu, mu.max(1e-12)),
-        )
-    })
+    let mle_w: Vec<f64> = (0..x.nrows())
+        .map(|r| {
+            let eta: f64 = (0..x.ncols()).map(|c| x.get(r, c).unwrap_or(0.0) * beta_hat.get(c).copied().unwrap_or(0.0)).sum();
+            if eta.is_finite() && eta <= 500.0 { eta.exp() } else { 0.0 }
+        })
+        .collect();
+    profile_ci_glm_cancellable(
+        &ProfileCiGlmCtx { x, y, beta_hat, se_hat, mle_weights: Some(&mle_w), ll_max, thresh, step_mult, cancelled },
+        |z_rest, offset, b_warm| {
+            solve_glm_offset_nuisance(
+                z_rest,
+                y,
+                y_scale,
+                b_warm,
+                cancelled,
+                |b| eval_poisson_offset_ll(z_rest, offset, y, &ln_fact, b),
+                |yr, mu| (yr - mu, if mu.is_finite() && mu > 0.0 { mu } else { 0.0 }),
+            )
+        },
+    )
 }
 
 fn eval_negbin_offset_ll_into(
@@ -1035,8 +1095,19 @@ pub fn profile_ci_negbin_cancellable(
         ln_gamma_const.push(lg_yt - ln_gamma_th - lg_y1);
     }
     let y_scale = y.iter().copied().fold(0.0_f64, f64::max).max(1.0);
+    let mle_w: Vec<f64> = (0..x.nrows())
+        .map(|r| {
+            let eta: f64 = (0..x.ncols()).map(|c| x.get(r, c).unwrap_or(0.0) * beta_hat.get(c).copied().unwrap_or(0.0)).sum();
+            if eta.is_finite() && eta <= 700.0 {
+                let mu = eta.exp();
+                mu / (1.0 + mu / th)
+            } else {
+                0.0
+            }
+        })
+        .collect();
     profile_ci_glm_cancellable(
-        &ProfileCiGlmCtx { x, y, beta_hat, se_hat, ll_max, thresh, step_mult: z.max(1.0), cancelled },
+        &ProfileCiGlmCtx { x, y, beta_hat, se_hat, mle_weights: Some(&mle_w), ll_max, thresh, step_mult: z.max(1.0), cancelled },
         |z_rest, offset, b_warm| {
             solve_glm_offset_nuisance(
                 z_rest,
@@ -1049,9 +1120,12 @@ pub fn profile_ci_negbin_cancellable(
                     eval_negbin_offset_ll_into(z_rest, offset, y, &ln_gamma_const, th, b, &mut mus).map(|ll| (ll, mus))
                 },
                 |yr, mu| {
-                    let m = mu.max(1e-12);
-                    let denom = th + m;
-                    ((th / denom) * (yr - m), ((th * m) / denom).max(1e-12))
+                    if mu.is_finite() && mu > 0.0 {
+                        let inv = 1.0 / (1.0 + mu / th);
+                        (inv * (yr - mu), mu * inv)
+                    } else {
+                        (yr, 0.0)
+                    }
                 },
             )
         },

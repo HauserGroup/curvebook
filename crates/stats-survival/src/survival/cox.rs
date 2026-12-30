@@ -21,6 +21,7 @@ use curvebook_math::{ConfidenceLevel, SafeClamp, normalize_zero};
 use serde::{Deserialize, Serialize};
 
 use super::{CoxBaselinePoint, CoxCovariateResult, CoxPhResult};
+use curvebook_stats_core::common::values_equal_within_rounding;
 use curvebook_stats_core::error::StatsError;
 
 // ============================================================================
@@ -56,23 +57,19 @@ pub(crate) struct PreparedCoxOrder {
 }
 
 fn standardize_cox_subjects(subjects: &[CoxSubject], p: usize) -> Result<(Vec<OrderedCoxSubject>, Vec<f64>), StatsError> {
-    let n = subjects.len();
-    let nf = n as f64;
-    let mut x_means = vec![0.0_f64; p];
-    let mut x_sds = vec![1.0_f64; p];
+    let nf = subjects.len() as f64;
+    let (mut x_means, mut x_sds, mut is_const) = (vec![0.0_f64; p], vec![1.0_f64; p], vec![false; p]);
     for j in 0..p {
         let col: Vec<f64> = subjects.iter().map(|s| s.x[j]).collect();
         let mom = SummaryMoments::from_slice(&col)?;
         x_means[j] = mom.mean;
+        if curvebook_math::varies_only_by_rounding(&col) {
+            is_const[j] = true;
+            continue;
+        }
         let max_dev = col.iter().map(|&v| (v - mom.mean).abs()).fold(0.0_f64, f64::max);
         if max_dev > 0.0 {
-            let ss_scaled: f64 = col
-                .iter()
-                .map(|&v| {
-                    let d = (v - mom.mean) / max_dev;
-                    d * d
-                })
-                .sum();
+            let ss_scaled: f64 = col.iter().map(|&v| ((v - mom.mean) / max_dev).powi(2)).sum();
             let sd = max_dev * (ss_scaled / nf).sqrt();
             if sd.is_finite() && sd > 0.0 {
                 x_sds[j] = sd;
@@ -83,11 +80,17 @@ fn standardize_cox_subjects(subjects: &[CoxSubject], p: usize) -> Result<(Vec<Or
         .iter()
         .enumerate()
         .map(|(orig_idx, s)| {
-            let xs: Vec<f64> = (0..p).map(|j| (s.x[j] - x_means[j]) / x_sds[j]).collect();
+            let xs: Vec<f64> = (0..p).map(|j| if is_const[j] { 0.0 } else { (s.x[j] - x_means[j]) / x_sds[j] }).collect();
             OrderedCoxSubject { time: normalize_zero(s.time), event: s.event, x: xs, orig_idx }
         })
         .collect();
     ordered.sort_by(|a, b| a.time.total_cmp(&b.time).then_with(|| b.event.cmp(&a.event)));
+    if ordered.len() >= 2 && values_equal_within_rounding(ordered[0].time, ordered[ordered.len() - 1].time) {
+        let t0 = ordered[0].time;
+        for s in &mut ordered {
+            s.time = t0;
+        }
+    }
     Ok((ordered, x_sds))
 }
 
@@ -98,29 +101,24 @@ pub(crate) fn prepare_cox_ordered(subjects: &[CoxSubject], p: usize) -> Result<P
 }
 
 fn validate_cox_exact_ties_budget(n: usize, clusters: &[CoxTimeCluster], p: usize) -> Result<(), StatsError> {
-    let p_sq = p.checked_mul(p).ok_or(StatsError::InvalidParameter { name: "cox_exact_ties_budget", value: f64::INFINITY })?;
-    let p_tri = p
-        .checked_mul(p.saturating_add(1))
-        .map(|v| v / 2)
-        .ok_or(StatsError::InvalidParameter { name: "cox_exact_ties_budget", value: f64::INFINITY })?;
+    let budget_err = |v: f64| StatsError::InvalidParameter { name: "cox_exact_ties_budget", value: v };
+    let p_sq = p.checked_mul(p).ok_or_else(|| budget_err(f64::INFINITY))?;
+    let p_tri = p.checked_mul(p.saturating_add(1)).map(|v| v / 2).ok_or_else(|| budget_err(f64::INFINITY))?;
     let mut total_ops = 0_usize;
     for cl in clusters {
-        let d = cl.event_end - cl.risk_start;
-        let m = n - cl.risk_start;
+        let (d, m) = (cl.event_end - cl.risk_start, n - cl.risk_start);
         if d < 2 || d >= m {
             continue;
         }
         let k_target = d.min(m - d);
-        let dp_elems = k_target.checked_add(1).and_then(|kp1| kp1.checked_mul(p_sq));
-        if dp_elems.is_none_or(|elems| elems > COX_EXACT_MAX_DP_ELEMS) {
-            return Err(StatsError::InvalidParameter { name: "cox_exact_ties_budget", value: ((k_target as f64) + 1.0) * (p as f64) * (p as f64) });
+        if k_target.checked_add(1).and_then(|kp1| kp1.checked_mul(p_sq)).is_none_or(|e| e > COX_EXACT_MAX_DP_ELEMS) {
+            return Err(budget_err(((k_target as f64) + 1.0) * (p as f64) * (p as f64)));
         }
-        let cl_ops = m.checked_mul(k_target).and_then(|mk| mk.checked_mul(p_tri));
-        let Some(next_ops) = cl_ops.and_then(|ops| total_ops.checked_add(ops)) else {
-            return Err(StatsError::InvalidParameter { name: "cox_exact_ties_budget", value: (m as f64) * (k_target as f64) * (p_tri as f64) });
+        let Some(next_ops) = m.checked_mul(k_target).and_then(|mk| mk.checked_mul(p_tri)).and_then(|ops| total_ops.checked_add(ops)) else {
+            return Err(budget_err((m as f64) * (k_target as f64) * (p_tri as f64)));
         };
         if next_ops > COX_EXACT_MAX_OPS_PER_EVAL {
-            return Err(StatsError::InvalidParameter { name: "cox_exact_ties_budget", value: next_ops as f64 });
+            return Err(budget_err(next_ops as f64));
         }
         total_ops = next_ops;
     }
@@ -192,8 +190,9 @@ pub fn cox_ph_regression_with_schoenfeld_transform(
     }
 
     let zero_beta = vec![0.0_f64; p];
+    let trivial_partial_lik = clusters.iter().all(|cl| cl.event_end == cl.risk_start || cl.event_end == n);
     let (ll_null, grad_null, info_null) = cox_eval(&ordered, &clusters, &zero_beta, tie_method, p)?;
-    let (score_chi2, score_p) = cox_score_stat_and_p(&info_null, &grad_null, p)?;
+    let (score_chi2, score_p) = if trivial_partial_lik { (f64::NAN, f64::NAN) } else { cox_score_stat_and_p(&info_null, &grad_null, p)? };
 
     let mut beta_std = vec![0.0_f64; p];
     let mut ll_curr = ll_null;
@@ -203,7 +202,7 @@ pub fn cox_ph_regression_with_schoenfeld_transform(
     let mut converged = false;
     let mut iterations = 0_usize;
 
-    for iter in 1..=80 {
+    for iter in 1..=if trivial_partial_lik { 0 } else { 80 } {
         iterations = iter;
         let info_mat = DenseMatrix::from_row_major(p, p, info.clone())?;
         let step = if let Ok(chol) = cholesky(&info_mat) {
@@ -256,8 +255,9 @@ pub fn cox_ph_regression_with_schoenfeld_transform(
     let separated = detect_cox_separation(&ordered, &clusters, &beta_std, &last_step, &info_null, &info, tie_method);
     let diverged = !converged || !ll_curr.is_finite() || beta_std.iter().any(|b| !b.is_finite());
 
-    // Never regularize (info + 1e-6*I) or substitute I when covariance is singular/separated.
-    if diverged || separated || !null_well_conditioned || !curr_well_conditioned {
+    // Never regularize (info + 1e-6*I) or substitute I when covariance is singular/separated or
+    // when all uncensored events exhaust the final risk set (zero comparable pairs; trivial L = 1).
+    if diverged || separated || trivial_partial_lik || !null_well_conditioned || !curr_well_conditioned {
         converged = false;
     }
     let cov_std = if converged { chol_opt.and_then(|chol| chol.inverse().ok()) } else { None };
@@ -269,13 +269,7 @@ pub fn cox_ph_regression_with_schoenfeld_transform(
     let df = p as f64;
     let lr_p = chi2_sf(lr_chi2, df)?;
     let (wald_chi2, wald_p) = if cov_std.is_some() {
-        let w = (0..p)
-            .map(|j| {
-                let row_dot: f64 = (0..p).map(|k| info[j * p + k] * beta_std[k]).sum();
-                beta_std[j] * row_dot
-            })
-            .sum::<f64>()
-            .max(0.0);
+        let w = (0..p).map(|j| beta_std[j] * (0..p).map(|k| info[j * p + k] * beta_std[k]).sum::<f64>()).sum::<f64>().max(0.0);
         (w, chi2_sf(w, df)?)
     } else {
         (f64::NAN, f64::NAN)
@@ -289,16 +283,20 @@ pub fn cox_ph_regression_with_schoenfeld_transform(
     let mut covariates = Vec::with_capacity(p);
     for j in 0..p {
         let beta_j = beta_std[j] / x_sds[j];
+        let hr_raw = beta_j.exp();
+        let hr = if hr_raw.is_finite() && hr_raw > 0.0 { hr_raw } else { f64::NAN };
         let var_std_j = cov_std.as_ref().and_then(|cov| cov.get(j, j)).filter(|v| v.is_finite() && *v > 0.0);
         let (se, z_stat, p_val, hr_lo, hr_hi) = if let Some(vj) = var_std_j {
             let s_std = vj.sqrt();
             let s = s_std / x_sds[j];
             let z = beta_std[j] / s_std;
-            (s, z, norm_two_sided_p(z), (beta_j - z_crit * s).exp(), (beta_j + z_crit * s).exp())
+            let (lo, hi) = ((beta_j - z_crit * s).exp(), (beta_j + z_crit * s).exp());
+            let (hl, hh) =
+                if lo.is_finite() && hi.is_finite() && lo > 0.0 && !values_equal_within_rounding(lo, hi) { (lo, hi) } else { (f64::NAN, f64::NAN) };
+            (s, z, norm_two_sided_p(z), hl, hh)
         } else {
             (f64::NAN, f64::NAN, f64::NAN, f64::NAN, f64::NAN)
         };
-        let hr = beta_j.exp();
         covariates.push(CoxCovariateResult {
             name: covariate_names[j].clone(),
             beta: beta_j,

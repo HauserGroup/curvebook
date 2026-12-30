@@ -546,3 +546,60 @@ fn clustering_constant_anova_descriptive_cosine_unsquared_marriott_frey_gap_skip
     assert!(gap_v.skip_reason.as_deref().is_some_and(|s| s.contains("Gap skipped")));
     assert_eq!(cons_big.optimal_k, 2);
 }
+
+#[test]
+fn kmeans_extreme_scales_and_zero_within_variance_feature_anova() {
+    let base_rows =
+        vec![vec![1.0, 2.0], vec![1.2, 2.3], vec![0.9, 1.8], vec![1.1, 2.1], vec![10.0, 20.1], vec![10.3, 19.7], vec![9.8, 20.4], vec![10.1, 19.9]];
+    let labels = vec![String::from("V1"), String::from("V2")];
+    let base_a = kmeans_feature_anova(&base_rows, &labels, &[0, 0, 0, 0, 1, 1, 1, 1], 2).unwrap();
+
+    for scale in [1e-160_f64, 1e-40, 1e160] {
+        let scaled: Vec<Vec<f64>> = base_rows.iter().map(|r| r.iter().map(|&v| v * scale).collect()).collect();
+        for algo in [KMeansAlgorithm::Lloyd, KMeansAlgorithm::HartiganWong, KMeansAlgorithm::MacQueen] {
+            let km = kmeans_with_algorithm(&scaled, 2, ClusterDistance::Euclidean, algo, 42).unwrap();
+            assert!(km.mean_silhouette > 0.8, "{algo:?} at {scale:e} collapsed clusters: sil={}", km.mean_silhouette);
+            let c0 = km.assignments[0];
+            assert!(km.assignments[..4].iter().all(|&a| a == c0) && km.assignments[4..].iter().all(|&a| a != c0));
+        }
+        let sa = kmeans_feature_anova(&scaled, &labels, &[0, 0, 0, 0, 1, 1, 1, 1], 2).unwrap();
+        for j in 0..2 {
+            assert_approx_eq(sa[j].f_statistic, base_a[j].f_statistic, 1e-9, 1e-9, &format!("F at {scale:e} col {j}"));
+            assert_approx_eq(sa[j].r_squared, base_a[j].r_squared, 1e-11, 1e-11, &format!("R2 at {scale:e} col {j}"));
+        }
+    }
+
+    // Zero within-cluster variance across distinct cluster means must produce NaN F/P/R^2, never F = Inf / P = 0 / R^2 = 1,
+    // including non-dyadic values like 0.3 whose mean subtraction leaves O(eps) dust.
+    let zero_w = vec![vec![0.0, 0.3], vec![0.0, 0.3], vec![0.0, 0.1_f64 + 0.2_f64], vec![10.0, 1.0], vec![10.0, 1.0], vec![10.0, 1.0]];
+    let zw = kmeans_feature_anova(&zero_w, &labels, &[0, 0, 0, 1, 1, 1], 2).unwrap();
+    for r in &zw {
+        assert_eq!(r.ss_within, 0.0, "constant cluster ss_within must be 0, got {r:?}");
+        assert!(r.f_statistic.is_nan() && r.p_value.is_nan() && r.r_squared.is_nan(), "expected NaN F/P/R2 on ms_w=0, got {r:?}");
+    }
+
+    // Sheet at 1e160 marks overflowed SS/MS/WCSS cleanly instead of dropping cells to Empty.
+    use curvebook_doc::ResultCell;
+    let v1_hi: Vec<f64> = base_rows.iter().map(|r| r[0] * 1e160).collect();
+    let v2_hi: Vec<f64> = base_rows.iter().map(|r| r[1] * 1e160).collect();
+    let mv_hi = mv_num_sheet("km-1e160", &[("V1", &v1_hi), ("V2", &v2_hi)]);
+    let rs = run_kind_sel(
+        &mv_hi,
+        AnalysisKind::Multivariate(MultivariateSpec::Clustering {
+            k_means_k: Some(2),
+            distance: ClusterDistance::Euclidean,
+            linkage: curvebook_doc::ClusterLinkage::default(),
+            k_sweep_max: None,
+            consensus_optimal_k: false,
+            kmeans_algorithm: KMeansAlgorithm::Lloyd,
+            cluster_direction: curvebook_doc::ClusterDirection::Rows,
+            cut_height: None,
+            emit_anova_tab: true,
+        }),
+        vec![0, 1],
+    )
+    .unwrap();
+    let anova_tab = rs.tabs.iter().find(|t| t.id == "kmeans-anova").expect("kmeans-anova");
+    assert!(anova_tab.rows.iter().flatten().all(|c| !matches!(c, ResultCell::Empty)));
+    assert!(anova_tab.rows.iter().flatten().any(|c| matches!(c, ResultCell::Text(s) if s == "Exceeds f64 range")));
+}

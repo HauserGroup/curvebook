@@ -19,11 +19,17 @@ use curvebook_math::sum::NeumaierSum;
 ///
 /// Computes row/column dominance means in `O((n_a + n_b) log(n_a + n_b))` from sorted finite
 /// slices `sa` and `sb`. Returns `None` when `n_a < 2`, `n_b < 2`, complete separation
-/// (`|delta| >= 1`), or all observations are tied (`s_delta^2 == 0`).
+/// (`|delta| >= 1`), or all observations are tied (`s_delta^2 == 0` or `sa ∪ sb` varies only by
+/// floating-point rounding).
 pub(super) fn cliffs_delta_ci_from_sorted(sa: &[f64], sb: &[f64], delta: f64, confidence: ConfidenceLevel) -> Option<(f64, f64)> {
     let na = sa.len();
     let nb = sb.len();
     if na < 2 || nb < 2 || !delta.is_finite() || delta.abs() >= 1.0 {
+        return None;
+    }
+    let lo_all = sa[0].min(sb[0]);
+    let hi_all = sa[na - 1].max(sb[nb - 1]);
+    if lo_all.is_finite() && hi_all.is_finite() && (hi_all - lo_all) <= 16.0 * f64::EPSILON * lo_all.abs().max(hi_all.abs()) {
         return None;
     }
     let naf = na as f64;

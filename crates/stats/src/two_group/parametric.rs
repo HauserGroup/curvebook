@@ -51,9 +51,14 @@ use curvebook_math::noncentral_t_ci;
 use curvebook_math::sum::{SummaryMoments, pearson_r};
 use serde::{Deserialize, Serialize};
 
-use super::variance::{LeveneTestResult, VarianceFTestResult, f_test_from_summary, f_test_variances, levene_variance_test};
-use crate::column::{OneSampleTResult, alternative_from_two_tailed, hedges_g_with_ci, hedges_j_factor, student_t_p_for_alternative};
-use crate::common::{exp_ratio_ci, t_ci_for_alternative, validate_finite_slice, welch_se_and_df_from_sds};
+use super::variance::{LeveneTestResult, VarianceFTestResult, f_test_from_summary, f_test_variances, levene_variance_core};
+use crate::column::{
+    OneSampleTResult, alternative_from_two_tailed, extreme_scale_shift, hedges_g_with_ci, hedges_j_factor, scale_pow2, student_t_p_for_alternative,
+};
+use crate::common::{
+    exp_ratio_ci, log_ratios_vary_only_by_rounding, paired_diffs_vary_only_by_rounding, t_ci_for_alternative, validate_finite_slice,
+    welch_se_and_df_from_sds,
+};
 use crate::error::StatsError;
 
 /// Standardized effect sizes and exact noncentral-*t* confidence intervals for two-group tests.
@@ -419,63 +424,110 @@ pub(crate) struct TwoGroupTCore {
     pub(crate) mean_b: f64,
     pub(crate) sd_a: f64,
     pub(crate) sd_b: f64,
-    pub(crate) sd_pooled: f64,
     pub(crate) difference: f64,
     pub(crate) se: f64,
+    sd_a_scaled: f64,
+    sd_b_scaled: f64,
+    sd_pooled_scaled: f64,
+    diff_scaled: f64,
+    se_scaled: f64,
+    scale_shift: i32,
     pub(crate) t_statistic: f64,
     pub(crate) df: f64,
     pub(crate) p_value: f64,
 }
 
-pub(crate) fn unpaired_t_test_core(a: &[f64], b: &[f64], alternative: AlternativeHypothesis) -> Result<TwoGroupTCore, StatsError> {
+fn two_group_t_core(a: &[f64], b: &[f64], welch: bool, alternative: AlternativeHypothesis) -> Result<TwoGroupTCore, StatsError> {
     validate_finite_slice(a)?;
     validate_finite_slice(b)?;
     if a.len() < 2 {
-        return Err(StatsError::InsufficientSampleSize { context: "unpaired t-test group A", required: 2, actual: a.len() });
+        return Err(StatsError::InsufficientSampleSize {
+            context: if welch { "Welch t-test group A" } else { "unpaired t-test group A" },
+            required: 2,
+            actual: a.len(),
+        });
     }
     if b.len() < 2 {
-        return Err(StatsError::InsufficientSampleSize { context: "unpaired t-test group B", required: 2, actual: b.len() });
+        return Err(StatsError::InsufficientSampleSize {
+            context: if welch { "Welch t-test group B" } else { "unpaired t-test group B" },
+            required: 2,
+            actual: b.len(),
+        });
     }
-    let ma = SummaryMoments::from_slice(a)?;
-    let mb = SummaryMoments::from_slice(b)?;
-    let sd_a = ma.sample_sd()?;
-    let sd_b = mb.sample_sd()?;
-    let df_a = (a.len() - 1) as f64;
-    let df_b = (b.len() - 1) as f64;
-    let df = df_a + df_b;
-    let sp = curvebook_math::scaled_pooled_sd(&[(df_a, sd_a), (df_b, sd_b)])?;
-    if sp == 0.0 {
-        return Err(StatsError::ZeroVariance { context: "unpaired t-test" });
-    }
-    let se = sp * (1.0 / (a.len() as f64) + 1.0 / (b.len() as f64)).sqrt();
-    let diff = ma.mean - mb.mean;
-    let t_stat = diff / se;
+    let max_abs = a.iter().chain(b.iter()).fold(0.0_f64, |acc, &v| acc.max(v.abs()));
+    let shift = extreme_scale_shift(max_abs);
+    let const_a = curvebook_math::varies_only_by_rounding(a);
+    let const_b = curvebook_math::varies_only_by_rounding(b);
+    let (mean_a_s, mean_b_s, sd_a_s, sd_b_s) = if shift == 0 {
+        let ma = SummaryMoments::from_slice(a)?;
+        let mb = SummaryMoments::from_slice(b)?;
+        (ma.mean, mb.mean, if const_a { 0.0 } else { ma.sample_sd()? }, if const_b { 0.0 } else { mb.sample_sd()? })
+    } else {
+        let sa: Vec<f64> = a.iter().map(|&v| scale_pow2(v, shift)).collect();
+        let sb: Vec<f64> = b.iter().map(|&v| scale_pow2(v, shift)).collect();
+        let ma = SummaryMoments::from_slice(&sa)?;
+        let mb = SummaryMoments::from_slice(&sb)?;
+        (ma.mean, mb.mean, if const_a { 0.0 } else { ma.sample_sd()? }, if const_b { 0.0 } else { mb.sample_sd()? })
+    };
+    let na = a.len() as f64;
+    let nb = b.len() as f64;
+    let sp_s = curvebook_math::scaled_pooled_sd(&[(na - 1.0, sd_a_s), (nb - 1.0, sd_b_s)])?;
+    let (se_s, df) = if welch {
+        welch_se_and_df_from_sds(sd_a_s, na, sd_b_s, nb).ok_or(StatsError::ZeroVariance { context: "Welch t-test" })?
+    } else {
+        if sp_s == 0.0 {
+            return Err(StatsError::ZeroVariance { context: "unpaired t-test" });
+        }
+        (sp_s * (1.0 / na + 1.0 / nb).sqrt(), na + nb - 2.0)
+    };
+    let diff_s = mean_a_s - mean_b_s;
+    let t_stat = diff_s / se_s;
     let p_value = student_t_p_for_alternative(t_stat, df, alternative)?;
-    Ok(TwoGroupTCore { mean_a: ma.mean, mean_b: mb.mean, sd_a, sd_b, sd_pooled: sp, difference: diff, se, t_statistic: t_stat, df, p_value })
+    Ok(TwoGroupTCore {
+        mean_a: scale_pow2(mean_a_s, -shift),
+        mean_b: scale_pow2(mean_b_s, -shift),
+        sd_a: scale_pow2(sd_a_s, -shift),
+        sd_b: scale_pow2(sd_b_s, -shift),
+        difference: scale_pow2(diff_s, -shift),
+        se: scale_pow2(se_s, -shift),
+        sd_a_scaled: sd_a_s,
+        sd_b_scaled: sd_b_s,
+        sd_pooled_scaled: sp_s,
+        diff_scaled: diff_s,
+        se_scaled: se_s,
+        scale_shift: shift,
+        t_statistic: t_stat,
+        df,
+        p_value,
+    })
 }
 
-/// Unpaired two-sample Student *t*-test under a pre-specified [`AlternativeHypothesis`]
-/// (`TwoSided`, `Greater: mean_a > mean_b`, or `Less: mean_a < mean_b`; Student 1908; Zar 2010, ch. 8).
-pub fn unpaired_t_test_with_alternative(
+pub(crate) fn unpaired_t_test_core(a: &[f64], b: &[f64], alternative: AlternativeHypothesis) -> Result<TwoGroupTCore, StatsError> {
+    two_group_t_core(a, b, false, alternative)
+}
+
+fn build_raw_unpaired_t_result(
     a: &[f64],
     b: &[f64],
+    welch: bool,
     alternative: AlternativeHypothesis,
     confidence: ConfidenceLevel,
 ) -> Result<UnpairedTResult, StatsError> {
-    let core = unpaired_t_test_core(a, b, alternative)?;
+    let core = two_group_t_core(a, b, welch, alternative)?;
     let two_tailed = matches!(alternative, AlternativeHypothesis::TwoSided);
-    let ci = t_ci_for_alternative(core.difference, core.se, core.df, alternative, confidence)?;
+    let ci_s = t_ci_for_alternative(core.diff_scaled, core.se_scaled, core.df, alternative, confidence)?;
+    let ci = (scale_pow2(ci_s.0, -core.scale_shift), scale_pow2(ci_s.1, -core.scale_shift));
     let f_test = f_test_variances(a, b)?;
-    let levene_median = Some(levene_variance_test(&[a, b], true)?);
+    let lev_core = levene_variance_core(&[a, b], true)?;
+    let levene_median = (lev_core.ss_within > lev_core.ss_within_noise_floor).then_some(lev_core.test);
     let effect_sizes = compute_unpaired_effect_sizes(
-        core.difference,
-        (core.sd_a, core.sd_b, core.sd_pooled),
+        core.diff_scaled,
+        (core.sd_a_scaled, core.sd_b_scaled, core.sd_pooled_scaled),
         (a.len(), b.len()),
         (core.t_statistic, core.df, confidence),
     )?;
-
     Ok(UnpairedTResult {
-        method_label: "Unpaired Student t test",
+        method_label: if welch { "Welch's t test" } else { "Unpaired Student t test" },
         n_a: a.len(),
         n_b: b.len(),
         mean_a: core.mean_a,
@@ -498,27 +550,19 @@ pub fn unpaired_t_test_with_alternative(
     })
 }
 
+/// Unpaired two-sample Student *t*-test under a pre-specified [`AlternativeHypothesis`]
+/// (`TwoSided`, `Greater: mean_a > mean_b`, or `Less: mean_a < mean_b`; Student 1908; Zar 2010, ch. 8).
+pub fn unpaired_t_test_with_alternative(
+    a: &[f64],
+    b: &[f64],
+    alternative: AlternativeHypothesis,
+    confidence: ConfidenceLevel,
+) -> Result<UnpairedTResult, StatsError> {
+    build_raw_unpaired_t_result(a, b, false, alternative, confidence)
+}
+
 pub(crate) fn welch_t_test_core(a: &[f64], b: &[f64], alternative: AlternativeHypothesis) -> Result<TwoGroupTCore, StatsError> {
-    validate_finite_slice(a)?;
-    validate_finite_slice(b)?;
-    if a.len() < 2 {
-        return Err(StatsError::InsufficientSampleSize { context: "Welch t-test group A", required: 2, actual: a.len() });
-    }
-    if b.len() < 2 {
-        return Err(StatsError::InsufficientSampleSize { context: "Welch t-test group B", required: 2, actual: b.len() });
-    }
-    let ma = SummaryMoments::from_slice(a)?;
-    let mb = SummaryMoments::from_slice(b)?;
-    let sd_a = ma.sample_sd()?;
-    let sd_b = mb.sample_sd()?;
-    let na = a.len() as f64;
-    let nb = b.len() as f64;
-    let (se, df) = welch_se_and_df_from_sds(sd_a, na, sd_b, nb).ok_or(StatsError::ZeroVariance { context: "Welch t-test" })?;
-    let diff = ma.mean - mb.mean;
-    let t_stat = diff / se;
-    let p_value = student_t_p_for_alternative(t_stat, df, alternative)?;
-    let sd_pooled = curvebook_math::scaled_pooled_sd(&[(na - 1.0, sd_a), (nb - 1.0, sd_b)])?;
-    Ok(TwoGroupTCore { mean_a: ma.mean, mean_b: mb.mean, sd_a, sd_b, sd_pooled, difference: diff, se, t_statistic: t_stat, df, p_value })
+    two_group_t_core(a, b, true, alternative)
 }
 
 /// Unpaired Welch *t*-test (unequal variances, Welch–Satterthwaite fractional df).
@@ -541,40 +585,26 @@ pub fn welch_t_test_with_alternative(
     alternative: AlternativeHypothesis,
     confidence: ConfidenceLevel,
 ) -> Result<UnpairedTResult, StatsError> {
-    let core = welch_t_test_core(a, b, alternative)?;
-    let two_tailed = matches!(alternative, AlternativeHypothesis::TwoSided);
-    let ci = t_ci_for_alternative(core.difference, core.se, core.df, alternative, confidence)?;
-    let f_test = f_test_variances(a, b)?;
-    let levene_median = Some(levene_variance_test(&[a, b], true)?);
-    let effect_sizes = compute_unpaired_effect_sizes(
-        core.difference,
-        (core.sd_a, core.sd_b, core.sd_pooled),
-        (a.len(), b.len()),
-        (core.t_statistic, core.df, confidence),
-    )?;
+    build_raw_unpaired_t_result(a, b, true, alternative, confidence)
+}
 
-    Ok(UnpairedTResult {
-        method_label: "Welch's t test",
-        n_a: a.len(),
-        n_b: b.len(),
-        mean_a: core.mean_a,
-        mean_b: core.mean_b,
-        sd_a: core.sd_a,
-        sd_b: core.sd_b,
-        difference: core.difference,
-        se_difference: core.se,
-        ci,
-        t_statistic: core.t_statistic,
-        df: core.df,
-        p_value: core.p_value,
-        two_tailed,
-        alternative,
-        f_test,
-        levene_median,
-        effect_sizes,
-        geometric_mean_ratio: None,
-        geometric_mean_ratio_ci: None,
-    })
+fn collapse_constant_log_arms(a: &[f64], b: &[f64], la: &mut [f64], lb: &mut [f64]) -> Result<(), StatsError> {
+    if a.len() >= 2 && b.len() >= 2 {
+        let ca = curvebook_math::varies_only_by_rounding(a);
+        let cb = curvebook_math::varies_only_by_rounding(b);
+        if ca && cb {
+            return Err(StatsError::ZeroVariance { context: "lognormal unpaired t-test" });
+        }
+        if ca {
+            let m = SummaryMoments::from_slice(la)?.mean;
+            la.fill(m);
+        }
+        if cb {
+            let m = SummaryMoments::from_slice(lb)?.mean;
+            lb.fill(m);
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn lognormal_unpaired_t_test_core(
@@ -589,8 +619,9 @@ pub(crate) fn lognormal_unpaired_t_test_core(
     if a.iter().any(|&v| v <= 0.0) || b.iter().any(|&v| v <= 0.0) {
         return Err(StatsError::InvalidParameter { name: "lognormal_x", value: 0.0 });
     }
-    let la: Vec<f64> = a.iter().map(|v| v.ln()).collect();
-    let lb: Vec<f64> = b.iter().map(|v| v.ln()).collect();
+    let mut la: Vec<f64> = a.iter().map(|v| v.ln()).collect();
+    let mut lb: Vec<f64> = b.iter().map(|v| v.ln()).collect();
+    collapse_constant_log_arms(a, b, &mut la, &mut lb)?;
     let core = if assume_equal_sd { unpaired_t_test_core(&la, &lb, alternative)? } else { welch_t_test_core(&la, &lb, alternative)? };
     let ci = t_ci_for_alternative(core.difference, core.se, core.df, alternative, confidence)?;
     Ok((core, exp_ratio_ci(ci)))
@@ -618,8 +649,9 @@ pub fn lognormal_unpaired_t_test_with_alternative(
     if a.iter().any(|&v| v <= 0.0) || b.iter().any(|&v| v <= 0.0) {
         return Err(StatsError::InvalidParameter { name: "lognormal_x", value: 0.0 });
     }
-    let la: Vec<f64> = a.iter().map(|v| v.ln()).collect();
-    let lb: Vec<f64> = b.iter().map(|v| v.ln()).collect();
+    let mut la: Vec<f64> = a.iter().map(|v| v.ln()).collect();
+    let mut lb: Vec<f64> = b.iter().map(|v| v.ln()).collect();
+    collapse_constant_log_arms(a, b, &mut la, &mut lb)?;
     let mut out = unpaired_t_test_with_alternative(&la, &lb, alternative, confidence)?;
     out.method_label = "Lognormal unpaired t test";
     out.geometric_mean_ratio = Some(out.difference.exp());
@@ -697,6 +729,9 @@ pub fn paired_t_test_with_alternative(
         return Err(StatsError::DimensionMismatch { expected: a.len(), actual: b.len() });
     }
     let diffs: Vec<f64> = a.iter().zip(b.iter()).map(|(&x, &y)| x - y).collect();
+    if a.len() >= 2 && paired_diffs_vary_only_by_rounding(a, b, &diffs) {
+        return Err(StatsError::ZeroVariance { context: "paired t-test differences" });
+    }
     paired_t_test_from_diffs("Paired t test", &diffs, (a, b), "paired t-test differences", alternative, confidence)
 }
 
@@ -713,6 +748,10 @@ pub(crate) struct PairedTCore {
     pub(crate) mean_of_differences: f64,
     pub(crate) sd_of_differences: f64,
     pub(crate) sem_of_differences: f64,
+    mean_scaled: f64,
+    sem_scaled: f64,
+    scale_shift: i32,
+    cohens_dz: f64,
     pub(crate) t_statistic: f64,
     pub(crate) df: f64,
     pub(crate) p_value: f64,
@@ -723,16 +762,35 @@ fn paired_t_test_core_from_diffs(diffs: &[f64], zero_var_ctx: &'static str, alte
     if n < 2 {
         return Err(StatsError::InsufficientSampleSize { context: "paired t-test", required: 2, actual: n });
     }
-    let md = SummaryMoments::from_slice(diffs)?;
-    let sd = md.sample_sd()?;
-    if sd == 0.0 {
+    let max_abs = diffs.iter().fold(0.0_f64, |acc, &v| acc.max(v.abs()));
+    let shift = extreme_scale_shift(max_abs);
+    let (mean_s, sd_s, sem_s) = if shift == 0 {
+        let md = SummaryMoments::from_slice(diffs)?;
+        (md.mean, md.sample_sd()?, md.sem()?)
+    } else {
+        let scaled: Vec<f64> = diffs.iter().map(|&v| scale_pow2(v, shift)).collect();
+        let md = SummaryMoments::from_slice(&scaled)?;
+        (md.mean, md.sample_sd()?, md.sem()?)
+    };
+    if sd_s == 0.0 || sem_s == 0.0 {
         return Err(StatsError::ZeroVariance { context: zero_var_ctx });
     }
-    let sem = md.sem()?;
     let df = (n - 1) as f64;
-    let t_stat = md.mean / sem;
+    let t_stat = mean_s / sem_s;
     let p_value = student_t_p_for_alternative(t_stat, df, alternative)?;
-    Ok(PairedTCore { n_pairs: n, mean_of_differences: md.mean, sd_of_differences: sd, sem_of_differences: sem, t_statistic: t_stat, df, p_value })
+    Ok(PairedTCore {
+        n_pairs: n,
+        mean_of_differences: scale_pow2(mean_s, -shift),
+        sd_of_differences: scale_pow2(sd_s, -shift),
+        sem_of_differences: scale_pow2(sem_s, -shift),
+        mean_scaled: mean_s,
+        sem_scaled: sem_s,
+        scale_shift: shift,
+        cohens_dz: mean_s / sd_s,
+        t_statistic: t_stat,
+        df,
+        p_value,
+    })
 }
 
 pub(crate) fn paired_t_test_core(a: &[f64], b: &[f64], alternative: AlternativeHypothesis) -> Result<PairedTCore, StatsError> {
@@ -742,6 +800,9 @@ pub(crate) fn paired_t_test_core(a: &[f64], b: &[f64], alternative: AlternativeH
         return Err(StatsError::DimensionMismatch { expected: a.len(), actual: b.len() });
     }
     let diffs: Vec<f64> = a.iter().zip(b.iter()).map(|(&x, &y)| x - y).collect();
+    if a.len() >= 2 && paired_diffs_vary_only_by_rounding(a, b, &diffs) {
+        return Err(StatsError::ZeroVariance { context: "paired t-test differences" });
+    }
     paired_t_test_core_from_diffs(&diffs, "paired t-test differences", alternative)
 }
 
@@ -756,7 +817,8 @@ fn paired_t_test_from_diffs(
     let core = paired_t_test_core_from_diffs(diffs, zero_var_ctx, alternative)?;
     let n = core.n_pairs;
     let two_tailed = matches!(alternative, AlternativeHypothesis::TwoSided);
-    let ci = t_ci_for_alternative(core.mean_of_differences, core.sem_of_differences, core.df, alternative, confidence)?;
+    let ci_s = t_ci_for_alternative(core.mean_scaled, core.sem_scaled, core.df, alternative, confidence)?;
+    let ci = (scale_pow2(ci_s.0, -core.scale_shift), scale_pow2(ci_s.1, -core.scale_shift));
 
     let (pa, pb) = pair_for_r;
     let (pairing_r, pairing_p) = if n >= 3 {
@@ -777,7 +839,7 @@ fn paired_t_test_from_diffs(
         (None, None)
     };
 
-    let dz = core.mean_of_differences / core.sd_of_differences;
+    let dz = core.cohens_dz;
     let inv_sqrt_n = 1.0 / (n as f64).sqrt();
     let dz_ci = noncentral_t_ci(core.t_statistic, core.df, confidence.percent()).ok().map(|(lo, hi)| (lo * inv_sqrt_n, hi * inv_sqrt_n));
     let (gz, gz_ci) = if core.df > 1.0 {
@@ -827,10 +889,14 @@ pub(crate) fn ratio_paired_t_test_core_with_arm_means(
         return Err(StatsError::InvalidParameter { name: "ratio_paired_x", value: 0.0 });
     }
     let log_ratios: Vec<f64> = a.iter().zip(b.iter()).map(|(&x, &y)| log_ratio_stable(x, y)).collect();
+    if a.len() >= 2 && log_ratios_vary_only_by_rounding(&log_ratios) {
+        return Err(StatsError::ZeroVariance { context: "ratio paired t-test log ratios" });
+    }
     let la: Vec<f64> = a.iter().map(|v| v.ln()).collect();
     let lb: Vec<f64> = b.iter().map(|v| v.ln()).collect();
     let core = paired_t_test_core_from_diffs(&log_ratios, "ratio paired t-test log ratios", alternative)?;
-    let ci = t_ci_for_alternative(core.mean_of_differences, core.sem_of_differences, core.df, alternative, confidence)?;
+    let ci_s = t_ci_for_alternative(core.mean_scaled, core.sem_scaled, core.df, alternative, confidence)?;
+    let ci = (scale_pow2(ci_s.0, -core.scale_shift), scale_pow2(ci_s.1, -core.scale_shift));
     let ratio_ci = exp_ratio_ci(ci);
     let gm_a = SummaryMoments::from_slice(&la)?.mean.exp();
     let gm_b = SummaryMoments::from_slice(&lb)?.mean.exp();
@@ -863,6 +929,9 @@ fn ratio_paired_t_test_with_arm_means(
         return Err(StatsError::InvalidParameter { name: "ratio_paired_x", value: 0.0 });
     }
     let log_ratios: Vec<f64> = a.iter().zip(b.iter()).map(|(&x, &y)| log_ratio_stable(x, y)).collect();
+    if a.len() >= 2 && log_ratios_vary_only_by_rounding(&log_ratios) {
+        return Err(StatsError::ZeroVariance { context: "ratio paired t-test log ratios" });
+    }
     let la: Vec<f64> = a.iter().map(|v| v.ln()).collect();
     let lb: Vec<f64> = b.iter().map(|v| v.ln()).collect();
     let mut out =

@@ -176,6 +176,9 @@ pub fn shapiro_wilk(values: &[f64]) -> Result<NormalityResult, MathError> {
     if !(3..=5000).contains(&n) {
         return Err(MathError::InvalidParameter { name: "n", value: n as f64 });
     }
+    if crate::sum::varies_only_by_rounding(values) {
+        return Err(MathError::DomainError { name: "variance", value: 0.0 });
+    }
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
     let moments = SummaryMoments::from_slice(&sorted)?;
@@ -239,6 +242,9 @@ pub fn dagostino_pearson(values: &[f64]) -> Result<NormalityResult, MathError> {
     let n = values.len();
     if n < 8 {
         return Err(MathError::InvalidParameter { name: "n", value: n as f64 });
+    }
+    if crate::sum::varies_only_by_rounding(values) {
+        return Err(MathError::DomainError { name: "variance", value: 0.0 });
     }
     let moments = SummaryMoments::from_slice(values)?;
     let sd = moments.population_sd();
@@ -354,6 +360,9 @@ pub fn anderson_darling_sorted(sorted: &[f64]) -> Result<NormalityResult, MathEr
     let n = sorted.len();
     if n < 8 {
         return Err(MathError::InvalidParameter { name: "n", value: n as f64 });
+    }
+    if crate::sum::varies_only_by_rounding(sorted) {
+        return Err(MathError::DomainError { name: "sd", value: 0.0 });
     }
     let moments = SummaryMoments::from_slice(sorted)?;
     let sd = moments.sample_sd()?;
@@ -604,5 +613,14 @@ mod tests {
             let w2_m1_rat = (2.0 * beta2_m3) / ((2.0 * (2.0 + beta2_m3)).sqrt() + 2.0);
             assert_close(w2_m1_rat, w2_m1_direct, 1e-13, 1e-13, &format!("w2 - 1 identity @ n={nf}"));
         }
+    }
+
+    #[test]
+    fn normality_kernels_reject_one_ulp_rounding_dust() {
+        let mut ulp = vec![0.3; 9];
+        ulp.push(0.1_f64 + 0.2_f64);
+        assert!(matches!(shapiro_wilk(&ulp), Err(MathError::DomainError { name: "variance", .. })));
+        assert!(matches!(dagostino_pearson(&ulp), Err(MathError::DomainError { name: "variance", .. })));
+        assert!(matches!(anderson_darling(&ulp), Err(MathError::DomainError { name: "sd", .. })));
     }
 }

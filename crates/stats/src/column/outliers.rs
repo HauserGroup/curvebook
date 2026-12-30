@@ -15,7 +15,7 @@
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 use serde::{Deserialize, Serialize};
 
-use crate::common::{quantile_type6_sorted, sorted_finite, validate_finite_slice};
+use crate::common::{quantile_type6_sorted, sorted_finite, validate_finite_slice, values_equal_within_rounding};
 use crate::error::StatsError;
 
 // ============================================================================
@@ -79,6 +79,9 @@ pub fn grubbs_outliers(values: &[f64], alpha: f64, iterative: bool) -> Result<Gr
             if !removed[idx] {
                 scratch.push(v);
             }
+        }
+        if curvebook_math::varies_only_by_rounding(&scratch) {
+            break;
         }
         let moments = SummaryMoments::from_slice(&scratch)?;
         let sd = moments.sample_sd()?;
@@ -175,6 +178,24 @@ mod tests {
         assert_eq!(flagged, vec![5, 1]);
         assert_eq!(res.cleaned_values, vec![10.0, 10.2, 9.8, 10.1, 9.9, 10.3, 10.0, 9.7]);
     }
+
+    #[test]
+    fn rout_and_grubbs_ignore_one_ulp_rounding_jitter() {
+        let ulp_data = [0.3, 0.3, 0.3, 0.3, 0.3, 0.1_f64 + 0.2_f64];
+        let rout = rout_outliers(&ulp_data, 1.0).expect("ROUT 1-ULP");
+        assert!(rout.outliers.is_empty(), "1-ULP jitter must not be flagged as ROUT outlier: {:?}", rout.outliers);
+        assert_eq!(rout.rsdr, 0.0);
+
+        let grubbs = grubbs_outliers(&ulp_data, 0.05, true).expect("Grubbs 1-ULP");
+        assert!(grubbs.outliers.is_empty(), "1-ULP jitter must not be flagged as Grubbs outlier: {:?}", grubbs.outliers);
+
+        let mut with_real = vec![0.3; 8];
+        with_real.push(0.1_f64 + 0.2_f64);
+        with_real.push(100.0);
+        let rout_real = rout_outliers(&with_real, 1.0).expect("ROUT with real outlier");
+        let flagged: Vec<usize> = rout_real.outliers.iter().map(|o| o.index).collect();
+        assert_eq!(flagged, vec![9], "only the true outlier (100.0) should be flagged, not 1-ULP dust");
+    }
 }
 
 /// Output of the standalone column ROUT outlier test (`K = 1`; Motulsky & Brown 2006).
@@ -209,8 +230,11 @@ pub fn rout_outliers(values: &[f64], fdr_q_percent: f64) -> Result<RoutResult, S
     }
     let sorted = sorted_finite(values);
     let mut center = quantile_type6_sorted(&sorted, 0.5).or_else(|| sorted.first().copied()).ok_or(StatsError::EmptyInput)?;
+    if curvebook_math::varies_only_by_rounding(values) {
+        return Ok(RoutResult { n, fdr_q_percent, robust_center: center, rsdr: 0.0, outliers: Vec::new(), cleaned_values: values.to_vec() });
+    }
     let mut abs_buf: Vec<f64> = Vec::with_capacity(n);
-    abs_buf.extend(values.iter().map(|&v| (v - center).abs()));
+    abs_buf.extend(values.iter().map(|&v| if values_equal_within_rounding(v, center) { 0.0 } else { (v - center).abs() }));
     let init_scale = curvebook_math::rout::compute_rsdr(&abs_buf, 1);
 
     if init_scale > 0.0 {
@@ -245,7 +269,7 @@ pub fn rout_outliers(values: &[f64], fdr_q_percent: f64) -> Result<RoutResult, S
             let shift = delta.abs();
             center = next_center;
             abs_buf.clear();
-            abs_buf.extend(values.iter().map(|&v| (v - center).abs()));
+            abs_buf.extend(values.iter().map(|&v| if values_equal_within_rounding(v, center) { 0.0 } else { (v - center).abs() }));
             let next_rsdr = curvebook_math::rout::compute_rsdr(&abs_buf, 1);
             if next_rsdr > 0.0 {
                 scale = next_rsdr;
@@ -256,7 +280,7 @@ pub fn rout_outliers(values: &[f64], fdr_q_percent: f64) -> Result<RoutResult, S
         }
     }
 
-    let residuals: Vec<f64> = values.iter().map(|&v| v - center).collect();
+    let residuals: Vec<f64> = values.iter().map(|&v| if values_equal_within_rounding(v, center) { 0.0 } else { v - center }).collect();
     let core = curvebook_math::rout::rout_detect_outliers_core(&residuals, 1, fdr_q_percent, 0.0)?;
     let mut flagged = core.outlier_indices;
     flagged.sort_by(|&a, &b| residuals[a].abs().total_cmp(&residuals[b].abs()));

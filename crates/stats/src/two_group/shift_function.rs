@@ -33,7 +33,7 @@ use curvebook_math::sum::SummaryMoments;
 use serde::{Deserialize, Serialize};
 
 use crate::bootstrap::{MAX_BOOTSTRAP_RESAMPLE_WORK, MAX_BOOTSTRAP_SAMPLE_SIZE, validate_bootstrap_spec};
-use crate::common::{quantile_sorted, sorted_finite, validate_finite_slice};
+use crate::common::{quantile_sorted, sorted_finite, validate_finite_slice, values_equal_within_rounding};
 use crate::error::StatsError;
 
 /// Standard nine decile probabilities evaluated by Doksum's shift function (`0.1..=0.9`).
@@ -153,7 +153,7 @@ pub fn doksum_shift_function_cancellable(
         let wb = harrell_davis_weights(n_b, q)?;
         let qa = harrell_davis_dot_sorted(&sorted_a, &wa)?;
         let qb = harrell_davis_dot_sorted(&sorted_b, &wb)?;
-        let diff = qa - qb;
+        let diff = if values_equal_within_rounding(qa, qb) { 0.0 } else { qa - qb };
         if !diff.is_finite() {
             return Err(StatsError::InvalidParameter { name: "shift_function_difference", value: diff }.into());
         }
@@ -197,10 +197,12 @@ pub fn doksum_shift_function_cancellable(
     let mut boot_se = [0.0_f64; 9];
     let mut any_positive_se = false;
     for m in 0..SHIFT_FUNCTION_DECILES.len() {
-        let sd = SummaryMoments::from_slice(&boot_diffs[m])?.sample_sd().unwrap_or(0.0);
-        if sd.is_finite() && sd > 0.0 {
-            boot_se[m] = sd;
-            any_positive_se = true;
+        if !curvebook_math::varies_only_by_rounding(&boot_diffs[m]) {
+            let sd = SummaryMoments::from_slice(&boot_diffs[m])?.sample_sd().unwrap_or(0.0);
+            if sd.is_finite() && sd > 0.0 {
+                boot_se[m] = sd;
+                any_positive_se = true;
+            }
         }
     }
 
@@ -322,5 +324,19 @@ mod tests {
             doksum_shift_function(&a_edge, &b_edge, ConfidenceLevel::DEFAULT_95, spec),
             Err(StatsError::InvalidParameter { name: "shift_function_resample_difference" | "shift_function_ci", .. })
         ));
+    }
+
+    #[test]
+    fn shift_function_treats_one_ulp_pair_as_zero_shift() {
+        let a = vec![0.3; 10];
+        let b = vec![0.1_f64 + 0.2_f64; 10];
+        let spec = BootstrapCiSpec { resamples: 200, seed: 42, ..BootstrapCiSpec::default() };
+        let res = doksum_shift_function(&a, &b, ConfidenceLevel::DEFAULT_95, spec).expect("ulp shift");
+        assert_eq!(res.simultaneous_critical_value, 0.0);
+        for d in &res.deciles {
+            assert_eq!(d.difference, 0.0);
+            assert_eq!(d.bootstrap_se, 0.0);
+            assert!(!d.excludes_zero);
+        }
     }
 }

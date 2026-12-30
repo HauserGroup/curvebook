@@ -34,7 +34,9 @@ use curvebook_math::linalg::{DenseMatrix, solve_linear_least_squares, svd};
 use curvebook_math::sum::{NeumaierSum, SummaryMoments, scaled_sum_squares};
 use serde::{Deserialize, Serialize};
 
-use crate::effect_sizes::{CONSTANT_RESPONSE_NOTE, compute_anova_effect_sizes_for_n, constant_response};
+use crate::effect_sizes::{
+    CONSTANT_RESPONSE_NOTE, clamp_ss_roundoff, compute_anova_effect_sizes_for_n, constant_response, pow2_scale_exp, scale_pow2,
+};
 use crate::factorial::checked_dense_vec;
 use crate::posthoc::{ContrastEstimate, ContrastFamilyEval, collect_factor_pairs, compare_contrast_family};
 use curvebook_stats_core::common::{
@@ -199,20 +201,43 @@ fn partial_omega_squared(ss_term: f64, df_term: f64, ms_error: f64, n: usize) ->
     if denom > 0.0 && denom.is_finite() { ((ss_term - df_term * ms_error) / denom).clamp_or_lo(0.0, 1.0) } else { 0.0 }
 }
 
-fn build_term_row(name: String, ss: f64, df: f64, ss_error: f64, df_error: f64, ms_error: f64, n: usize) -> Result<AncovaTermRow, StatsError> {
-    let ss_clean = ss.max(0.0);
-    let ms = if df > 0.0 { ss_clean / df } else { 0.0 };
-    let (f_stat, p_val) = if ms_error > 0.0 && df > 0.0 {
-        let f = ms / ms_error;
+fn unscale_ss_pow2(ss_s: f64, y_exp: i32) -> f64 {
+    scale_pow2(scale_pow2(ss_s, y_exp), y_exp)
+}
+
+#[derive(Clone, Copy)]
+struct AncovaTermCtx {
+    ss_error_s: f64,
+    df_error: f64,
+    ms_error_s: f64,
+    n: usize,
+    y_exp: i32,
+}
+
+fn build_term_row_scaled(name: String, ss_s: f64, df: f64, ctx: AncovaTermCtx) -> Result<AncovaTermRow, StatsError> {
+    let AncovaTermCtx { ss_error_s, df_error, ms_error_s, n, y_exp } = ctx;
+    let ss_clean = ss_s.max(0.0);
+    let ms_s = if df > 0.0 { ss_clean / df } else { 0.0 };
+    let (f_stat, p_val) = if ms_error_s > 0.0 && df > 0.0 {
+        let f = ms_s / ms_error_s;
         (f, f_sf(f, df, df_error)?)
     } else if ss_clean > 0.0 && df > 0.0 {
-        (f64::INFINITY, 0.0)
+        (f64::NAN, f64::NAN)
     } else {
         (0.0, 1.0)
     };
-    let partial_eta_squared = if ss_clean + ss_error > 0.0 { (ss_clean / (ss_clean + ss_error)).clamp_or_lo(0.0, 1.0) } else { 0.0 };
-    let partial_omega_squared = partial_omega_squared(ss_clean, df, ms_error, n);
-    Ok(AncovaTermRow { name, ss: ss_clean, df, ms, f_statistic: f_stat, p_value: p_val, partial_eta_squared, partial_omega_squared })
+    let partial_eta_squared = if ss_clean + ss_error_s > 0.0 { (ss_clean / (ss_clean + ss_error_s)).clamp_or_lo(0.0, 1.0) } else { 0.0 };
+    let partial_omega_squared = partial_omega_squared(ss_clean, df, ms_error_s, n);
+    Ok(AncovaTermRow {
+        name,
+        ss: unscale_ss_pow2(ss_clean, y_exp),
+        df,
+        ms: unscale_ss_pow2(ms_s, y_exp),
+        f_statistic: f_stat,
+        p_value: p_val,
+        partial_eta_squared,
+        partial_omega_squared,
+    })
 }
 
 fn ols_sse(x: &DenseMatrix, y: &[f64]) -> Result<f64, StatsError> {
@@ -302,12 +327,26 @@ pub fn fit_general_ancova(
         cov_scales.push(rms);
     }
 
-    // A response that varies only by rounding is fitted as exactly zero; its level is added back to
-    // the group means below. Every F is then 0 instead of a ratio of rounding errors.
+    // A response that varies only by rounding is fitted as exactly zero; otherwise center by the
+    // grand mean and scale by an exact power of two so QR, SSE, F, P, and SE are invariant across
+    // extreme response scales (e.g. 1e-170 or 1e160) without squaring underflow or overflow.
     let constant = constant_response(&y_vec);
-    let level = constant.unwrap_or(0.0);
-    let y_fit: Vec<f64> = if constant.is_some() { vec![0.0; n] } else { y_vec.clone() };
-    let ss_total = if constant.is_some() { 0.0 } else { SummaryMoments::from_slice(&y_vec)?.css.max(0.0) };
+    let y_moments = SummaryMoments::from_slice(&y_vec)?;
+    let y_shift = constant.unwrap_or(y_moments.mean);
+    let max_y_dev = if constant.is_some() { 0.0 } else { y_vec.iter().map(|&v| (v - y_shift).abs()).fold(0.0_f64, f64::max) };
+    let y_exp = pow2_scale_exp(max_y_dev);
+    let y_fit: Vec<f64> = if constant.is_some() { vec![0.0; n] } else { y_vec.iter().map(|&v| scale_pow2(v - y_shift, -y_exp)).collect() };
+    let scaled_max_abs = y_fit.iter().fold(0.0_f64, |m, &v| m.max(v.abs()));
+    let ss_total_s = if constant.is_some() {
+        0.0
+    } else {
+        let mut s = NeumaierSum::new();
+        for &v in &y_fit {
+            s.add(v * v);
+        }
+        s.total().max(0.0)
+    };
+    let ss_total = unscale_ss_pow2(ss_total_s, y_exp);
     let df_total = (n - 1) as f64;
 
     // Build cell-means + standardized centered-covariate additive design matrix Z_add (n x (k + q)).
@@ -323,7 +362,7 @@ pub fn fit_general_ancova(
     if sol_add.rank < p_add || !xtx_inv.all_finite() {
         return Err(StatsError::Math(curvebook_math::MathError::SingularMatrix { rank: sol_add.rank, expected_rank: p_add }));
     }
-    let theta = sol_add.coefficients;
+    let theta_s = sol_add.coefficients;
 
     let mut fitted = Vec::with_capacity(n);
     let mut residuals = Vec::with_capacity(n);
@@ -331,20 +370,22 @@ pub fn fit_general_ancova(
     for i in 0..n {
         let mut yhat = NeumaierSum::new();
         for j in 0..p_add {
-            yhat.add(z_add.get(i, j).unwrap_or(0.0) * theta[j]);
+            yhat.add(z_add.get(i, j).unwrap_or(0.0) * theta_s[j]);
         }
-        let yh = yhat.total();
-        let r = y_fit[i] - yh;
-        fitted.push(yh + level);
-        residuals.push(r);
-        sse_sum.add(r * r);
+        let yh_s = yhat.total();
+        let r_s = y_fit[i] - yh_s;
+        fitted.push(scale_pow2(yh_s, y_exp) + y_shift);
+        residuals.push(scale_pow2(r_s, y_exp));
+        sse_sum.add(r_s * r_s);
     }
-    let ss_error = sse_sum.total().max(0.0);
+    let ss_error_s = clamp_ss_roundoff(sse_sum.total(), scaled_max_abs, n);
     let df_error = (n - p_add) as f64;
-    let ms_error = ss_error / df_error;
+    let ms_error_s = ss_error_s / df_error;
+    let ss_error = unscale_ss_pow2(ss_error_s, y_exp);
+    let ms_error = unscale_ss_pow2(ms_error_s, y_exp);
 
-    let r_squared = if ss_total > 0.0 { (1.0 - ss_error / ss_total).clamp_or_lo(0.0, 1.0) } else { f64::NAN };
-    let adjusted_r_squared = if ss_total > 0.0 && df_error > 0.0 { 1.0 - (1.0 - r_squared) * (df_total / df_error) } else { f64::NAN };
+    let r_squared = if ss_total_s > 0.0 { (1.0 - ss_error_s / ss_total_s).clamp_or_lo(0.0, 1.0) } else { f64::NAN };
+    let adjusted_r_squared = if ss_total_s > 0.0 && df_error > 0.0 { 1.0 - (1.0 - r_squared) * (df_total / df_error) } else { f64::NAN };
 
     // Reduced model without Group (intercept + all standardized covariates) supplies Group SS for both Type III and Type I.
     let mut z_no_group_data = checked_dense_vec(n, 1 + q)?;
@@ -355,9 +396,10 @@ pub fn fit_general_ancova(
         }
     }
     let z_no_group = DenseMatrix::from_row_major(n, 1 + q, z_no_group_data)?;
-    let sse_no_group = ols_sse(&z_no_group, &y_fit)?;
-    let ss_group = (sse_no_group - ss_error).max(0.0);
-    let mut group_term = build_term_row(obs.group_name.clone(), ss_group, (k - 1) as f64, ss_error, df_error, ms_error, n)?;
+    let sse_no_group_s = ols_sse(&z_no_group, &y_fit)?;
+    let ss_group_s = clamp_ss_roundoff((sse_no_group_s - ss_error_s).max(0.0), scaled_max_abs, n);
+    let term_ctx = AncovaTermCtx { ss_error_s, df_error, ms_error_s, n, y_exp };
+    let mut group_term = build_term_row_scaled(obs.group_name.clone(), ss_group_s, (k - 1) as f64, term_ctx)?;
 
     // Covariate sums of squares (Type III marginal vs Type I sequential).
     let mut covariate_terms = Vec::with_capacity(q);
@@ -365,12 +407,12 @@ pub fn fit_general_ancova(
         SumOfSquaresType::TypeIII => {
             for (j, name) in obs.covariate_names.iter().enumerate() {
                 let diag = xtx_inv.get(k + j, k + j).unwrap_or(0.0);
-                let ss_j = if diag > 0.0 { (theta[k + j] * theta[k + j] / diag).max(0.0) } else { 0.0 };
-                covariate_terms.push(build_term_row(name.clone(), ss_j, 1.0, ss_error, df_error, ms_error, n)?);
+                let ss_j_s = if diag > 0.0 { clamp_ss_roundoff((theta_s[k + j] * theta_s[k + j] / diag).max(0.0), scaled_max_abs, n) } else { 0.0 };
+                covariate_terms.push(build_term_row_scaled(name.clone(), ss_j_s, 1.0, term_ctx)?);
             }
         }
         SumOfSquaresType::TypeI => {
-            let mut prev_sse = ss_total;
+            let mut prev_sse = ss_total_s;
             for (j, name) in obs.covariate_names.iter().enumerate() {
                 let cols_j = 1 + (j + 1);
                 let mut z_seq_data = checked_dense_vec(n, cols_j)?;
@@ -382,9 +424,9 @@ pub fn fit_general_ancova(
                 }
                 let z_seq = DenseMatrix::from_row_major(n, cols_j, z_seq_data)?;
                 let cur_sse = ols_sse(&z_seq, &y_fit)?;
-                let ss_j = (prev_sse - cur_sse).max(0.0);
+                let ss_j_s = clamp_ss_roundoff((prev_sse - cur_sse).max(0.0), scaled_max_abs, n);
                 prev_sse = cur_sse;
-                covariate_terms.push(build_term_row(name.clone(), ss_j, 1.0, ss_error, df_error, ms_error, n)?);
+                covariate_terms.push(build_term_row_scaled(name.clone(), ss_j_s, 1.0, term_ctx)?);
             }
         }
     }
@@ -397,13 +439,13 @@ pub fn fit_general_ancova(
 
     let t_crit = t_crit_two_sided(confidence, df_error)?;
 
-    // Adjusted group means (EMMs) at grand covariate means (invariant to covariate scaling).
+    // Adjusted group means (EMMs) at grand covariate means (invariant to covariate and response scaling).
     let mut adjusted_means = Vec::with_capacity(k);
     for (g, label) in obs.group_levels.iter().enumerate() {
-        let est = theta[g] + level;
-        let var_g = (ms_error * xtx_inv.get(g, g).unwrap_or(0.0)).max(0.0);
-        let se = var_g.sqrt();
-        let ci = (est - t_crit * se, est + t_crit * se);
+        let est = scale_pow2(theta_s[g], y_exp) + y_shift;
+        let se_s = (ms_error_s * xtx_inv.get(g, g).unwrap_or(0.0)).max(0.0).sqrt();
+        let se = if se_s > 0.0 { scale_pow2(se_s, y_exp) } else { f64::NAN };
+        let ci = if se_s > 0.0 && se.is_finite() { (est - t_crit * se, est + t_crit * se) } else { (f64::NAN, f64::NAN) };
         let unadj = constant.unwrap_or_else(|| group_y_sums[g].total() / (group_counts[g] as f64));
         adjusted_means.push(AncovaAdjustedMean {
             group_index: g,
@@ -416,31 +458,16 @@ pub fn fit_general_ancova(
         });
     }
 
-    // Covariate common slopes (unscaled back to original covariate units).
-    let mut covariate_slopes = Vec::with_capacity(q);
-    for (j, name) in obs.covariate_names.iter().enumerate() {
-        let est = theta[k + j] / cov_scales[j];
-        let var_b = (ms_error * xtx_inv.get(k + j, k + j).unwrap_or(0.0)).max(0.0);
-        let se = var_b.sqrt() / cov_scales[j];
-        let (t_stat, p_val) = if se > 0.0 {
-            let t = est / se;
-            (t, student_t_two_sided_p(t, df_error)?)
-        } else if est != 0.0 {
-            (est.signum() * f64::INFINITY, 0.0)
-        } else {
-            (0.0, 1.0)
-        };
-        let ci = (est - t_crit * se, est + t_crit * se);
-        covariate_slopes.push(AncovaCovariateSlope {
-            name: name.clone(),
-            grand_mean: cov_means[j],
-            estimate: est,
-            se,
-            t_statistic: t_stat,
-            p_value: p_val,
-            ci,
-        });
-    }
+    // Covariate common slopes (unscaled back to original covariate and response units).
+    let covariate_slopes = build_ancova_covariate_slopes(
+        &obs.covariate_names,
+        &cov_means,
+        &cov_scales,
+        &theta_s[k..],
+        &xtx_inv,
+        k,
+        AncovaSlopeScale { ms_error_s, df_error, t_crit, y_exp },
+    )?;
 
     // Optional homogeneity-of-slopes interaction test (`Y ~ Group + Covs + Group:Covs`).
     let (homogeneity_of_slopes, homogeneity_unavailable_reason) = if test_homogeneity_of_slopes {
@@ -452,54 +479,26 @@ pub fn fit_general_ancova(
             k,
             q,
             p_add,
-            ss_error,
+            ss_error_s,
+            scaled_max_abs,
+            y_exp,
         })?
     } else {
         (None, None)
     };
 
     // Optional covariate-adjusted pairwise comparisons across group levels.
-    let (pairwise_comparisons, pairwise_note) = if multiplicity.method != MultiplicityMethod::None {
-        if matches!(
-            multiplicity.method,
-            MultiplicityMethod::GamesHowell
-                | MultiplicityMethod::TamhaneT2
-                | MultiplicityMethod::DunnettT3
-                | MultiplicityMethod::DunnRankSum
-                | MultiplicityMethod::LinearTrend
-        ) {
-            return Err(StatsError::IncompatibleAnalysisSpec {
-                expected: "ANCOVA pooled-covariance pairwise multiplicity procedure (None, TukeyHsd, Dunnett, Bonferroni, Sidak, HolmBonferroni, Hochberg, Hommel, HolmSidak, NewmanKeuls, Duncan, FisherLsd, or FDR)",
-            });
-        }
-        let pairs = collect_factor_pairs(k, multiplicity, |a, b| {
-            let diff = theta[a] - theta[b];
-            let v_aa = xtx_inv.get(a, a).unwrap_or(0.0);
-            let v_bb = xtx_inv.get(b, b).unwrap_or(0.0);
-            let v_ab = xtx_inv.get(a, b).unwrap_or(0.0);
-            let se = (ms_error * (v_aa + v_bb - 2.0 * v_ab)).max(0.0).sqrt();
-            let mut l_vec = vec![0.0_f64; k];
-            l_vec[a] = 1.0;
-            l_vec[b] = -1.0;
-            let mut cov_l = vec![0.0_f64; k];
-            for (col, slot) in cov_l.iter_mut().enumerate() {
-                *slot = xtx_inv.get(a, col).unwrap_or(0.0) - xtx_inv.get(b, col).unwrap_or(0.0);
-            }
-            Ok(Some(ContrastEstimate { diff, se, df: df_error, ctrl_var_pair: None, cov_vectors: Some((l_vec, cov_l)) }))
-        })?;
-        let levels: Vec<(usize, String)> = obs.group_levels.iter().enumerate().map(|(i, l)| (i, l.clone())).collect();
-        let level_means: Vec<Option<f64>> = adjusted_means.iter().map(|m| Some(m.adjusted_mean)).collect();
-        compare_contrast_family(ContrastFamilyEval {
-            levels: &levels,
-            level_means: &level_means,
-            mult_spec: multiplicity,
-            confidence,
-            n_slices: 1,
-            pairs,
-        })?
-    } else {
-        (Vec::new(), None)
-    };
+    let (pairwise_comparisons, pairwise_note) = compute_ancova_pairwise(&AncovaPairwiseCtx {
+        group_levels: &obs.group_levels,
+        theta_s: &theta_s,
+        xtx_inv: &xtx_inv,
+        ms_error_s,
+        df_error,
+        scaled_max_abs,
+        y_exp,
+        multiplicity,
+        confidence,
+    })?;
 
     Ok(AncovaResult {
         n,
@@ -527,6 +526,128 @@ pub fn fit_general_ancova(
     })
 }
 
+#[derive(Clone, Copy)]
+struct AncovaSlopeScale {
+    ms_error_s: f64,
+    df_error: f64,
+    t_crit: f64,
+    y_exp: i32,
+}
+
+fn build_ancova_covariate_slopes(
+    covariate_names: &[String],
+    cov_means: &[f64],
+    cov_scales: &[f64],
+    cov_theta_s: &[f64],
+    xtx_inv: &DenseMatrix,
+    k: usize,
+    scale: AncovaSlopeScale,
+) -> Result<Vec<AncovaCovariateSlope>, StatsError> {
+    let AncovaSlopeScale { ms_error_s, df_error, t_crit, y_exp } = scale;
+    let mut covariate_slopes = Vec::with_capacity(covariate_names.len());
+    for (j, name) in covariate_names.iter().enumerate() {
+        let est_s = cov_theta_s[j] / cov_scales[j];
+        let est = scale_pow2(est_s, y_exp);
+        let se_s = (ms_error_s * xtx_inv.get(k + j, k + j).unwrap_or(0.0)).max(0.0).sqrt() / cov_scales[j];
+        let (se, t_stat, p_val, ci) = if se_s > 0.0 {
+            let se_u = scale_pow2(se_s, y_exp);
+            let t = est_s / se_s;
+            let ci_u = if se_u.is_finite() { (est - t_crit * se_u, est + t_crit * se_u) } else { (f64::NAN, f64::NAN) };
+            (se_u, t, student_t_two_sided_p(t, df_error)?, ci_u)
+        } else if est_s != 0.0 {
+            // Exact noiseless fit: slope estimate is exact, while SE/t/P/CI are undefined (SP10.3).
+            (f64::NAN, f64::NAN, f64::NAN, (f64::NAN, f64::NAN))
+        } else {
+            (0.0, 0.0, 1.0, (f64::NAN, f64::NAN))
+        };
+        covariate_slopes.push(AncovaCovariateSlope {
+            name: name.clone(),
+            grand_mean: cov_means[j],
+            estimate: est,
+            se,
+            t_statistic: t_stat,
+            p_value: p_val,
+            ci,
+        });
+    }
+    Ok(covariate_slopes)
+}
+
+struct AncovaPairwiseCtx<'a> {
+    group_levels: &'a [String],
+    theta_s: &'a [f64],
+    xtx_inv: &'a DenseMatrix,
+    ms_error_s: f64,
+    df_error: f64,
+    scaled_max_abs: f64,
+    y_exp: i32,
+    multiplicity: &'a MultiplicitySpec,
+    confidence: ConfidenceLevel,
+}
+
+fn compute_ancova_pairwise(ctx: &AncovaPairwiseCtx<'_>) -> Result<(Vec<PairwiseComparisonDetail>, Option<String>), StatsError> {
+    let AncovaPairwiseCtx { group_levels, theta_s, xtx_inv, ms_error_s, df_error, scaled_max_abs, y_exp, multiplicity, confidence } = *ctx;
+    if multiplicity.method == MultiplicityMethod::None {
+        return Ok((Vec::new(), None));
+    }
+    if matches!(
+        multiplicity.method,
+        MultiplicityMethod::GamesHowell
+            | MultiplicityMethod::TamhaneT2
+            | MultiplicityMethod::DunnettT3
+            | MultiplicityMethod::DunnRankSum
+            | MultiplicityMethod::LinearTrend
+    ) {
+        return Err(StatsError::IncompatibleAnalysisSpec {
+            expected: "ANCOVA pooled-covariance pairwise multiplicity procedure (None, TukeyHsd, Dunnett, Bonferroni, Sidak, HolmBonferroni, Hochberg, Hommel, HolmSidak, NewmanKeuls, Duncan, FisherLsd, or FDR)",
+        });
+    }
+    let k = group_levels.len();
+    let diff_zero_tol = 64.0 * f64::EPSILON * scaled_max_abs.max(1.0);
+    let pairs = collect_factor_pairs(k, multiplicity, |a, b| {
+        let raw_diff_s = theta_s[a] - theta_s[b];
+        let diff = if ms_error_s == 0.0 && raw_diff_s.abs() <= diff_zero_tol { 0.0 } else { raw_diff_s };
+        let v_aa = xtx_inv.get(a, a).unwrap_or(0.0);
+        let v_bb = xtx_inv.get(b, b).unwrap_or(0.0);
+        let v_ab = xtx_inv.get(a, b).unwrap_or(0.0);
+        let se = (ms_error_s * (v_aa + v_bb - 2.0 * v_ab)).max(0.0).sqrt();
+        let mut l_vec = vec![0.0_f64; k];
+        l_vec[a] = 1.0;
+        l_vec[b] = -1.0;
+        let mut cov_l = vec![0.0_f64; k];
+        for (col, slot) in cov_l.iter_mut().enumerate() {
+            *slot = xtx_inv.get(a, col).unwrap_or(0.0) - xtx_inv.get(b, col).unwrap_or(0.0);
+        }
+        Ok(Some(ContrastEstimate { diff, se, df: df_error, ctrl_var_pair: None, cov_vectors: Some((l_vec, cov_l)) }))
+    })?;
+    if ms_error_s == 0.0 && pairs.iter().any(|(_, _, e)| e.diff != 0.0) {
+        return Ok((
+            Vec::new(),
+            Some(String::from(
+                "Pairwise comparisons omitted because residual variance is zero (SE = 0) while covariate-adjusted group means differ.",
+            )),
+        ));
+    }
+    let levels: Vec<(usize, String)> = group_levels.iter().enumerate().map(|(i, l)| (i, l.clone())).collect();
+    let level_means: Vec<Option<f64>> = (0..k).map(|g| Some(theta_s[g])).collect();
+    let (mut details, note) = compare_contrast_family(ContrastFamilyEval {
+        levels: &levels,
+        level_means: &level_means,
+        mult_spec: multiplicity,
+        confidence,
+        n_slices: 1,
+        pairs,
+    })?;
+    if y_exp != 0 {
+        for d in &mut details {
+            d.mean_diff = scale_pow2(d.mean_diff, y_exp);
+            d.se_diff = scale_pow2(d.se_diff, y_exp);
+            d.ci = d.ci.map(|(lo, hi)| (scale_pow2(lo, y_exp), scale_pow2(hi, y_exp)));
+        }
+    }
+    Ok((details, note))
+}
+
 struct HomogeneityOfSlopesCtx<'a> {
     obs: &'a AncovaObservations,
     cov_means: &'a [f64],
@@ -535,11 +656,13 @@ struct HomogeneityOfSlopesCtx<'a> {
     k: usize,
     q: usize,
     p_add: usize,
-    ss_error: f64,
+    ss_error_s: f64,
+    scaled_max_abs: f64,
+    y_exp: i32,
 }
 
 fn compute_homogeneity_of_slopes(ctx: &HomogeneityOfSlopesCtx<'_>) -> Result<(Option<AncovaHomogeneityTest>, Option<String>), StatsError> {
-    let HomogeneityOfSlopesCtx { obs, cov_means, cov_scales, y_vec, k, q, p_add, ss_error } = *ctx;
+    let HomogeneityOfSlopesCtx { obs, cov_means, cov_scales, y_vec, k, q, p_add, ss_error_s, scaled_max_abs, y_exp } = *ctx;
     let n = obs.rows.len();
     let p_full = k * (1 + q);
     if n <= p_full {
@@ -564,15 +687,15 @@ fn compute_homogeneity_of_slopes(ctx: &HomogeneityOfSlopesCtx<'_>) -> Result<(Op
     }
     let df_int = (rank_full - p_add) as f64;
     let df_res_full = (n - rank_full) as f64;
-    let sse_full = ols_sse(&z_full, y_vec)?;
-    let ss_int = (ss_error - sse_full).max(0.0);
-    let ms_int = ss_int / df_int;
-    let ms_res_full = sse_full / df_res_full;
-    let (f_hom, p_hom) = if ms_res_full > 0.0 {
-        let f = ms_int / ms_res_full;
+    let sse_full_s = clamp_ss_roundoff(ols_sse(&z_full, y_vec)?, scaled_max_abs, n);
+    let ss_int_s = clamp_ss_roundoff((ss_error_s - sse_full_s).max(0.0), scaled_max_abs, n);
+    let ms_int_s = ss_int_s / df_int;
+    let ms_res_full_s = sse_full_s / df_res_full;
+    let (f_hom, p_hom) = if ms_res_full_s > 0.0 {
+        let f = ms_int_s / ms_res_full_s;
         (f, f_sf(f, df_int, df_res_full)?)
-    } else if ss_int > 0.0 {
-        (f64::INFINITY, 0.0)
+    } else if ss_int_s > 0.0 {
+        (f64::NAN, f64::NAN)
     } else {
         (0.0, 1.0)
     };
@@ -601,22 +724,27 @@ fn compute_homogeneity_of_slopes(ctx: &HomogeneityOfSlopesCtx<'_>) -> Result<(Op
             let z_red = DenseMatrix::from_row_major(n, p_red, z_red_data)?;
             let rank_red = matrix_numerical_rank(&z_red)?;
             if rank_full > rank_red {
-                let sse_red = ols_sse(&z_red, y_vec)?;
-                let ss_drop = (sse_red - sse_full).max(0.0);
+                let sse_red_s = ols_sse(&z_red, y_vec)?;
+                let ss_drop_s = clamp_ss_roundoff((sse_red_s - sse_full_s).max(0.0), scaled_max_abs, n);
                 let df_drop = (rank_full - rank_red) as f64;
-                per_cov.push(build_term_row(format!("{} × {cov_name}", obs.group_name), ss_drop, df_drop, sse_full, df_res_full, ms_res_full, n)?);
+                per_cov.push(build_term_row_scaled(
+                    format!("{} × {cov_name}", obs.group_name),
+                    ss_drop_s,
+                    df_drop,
+                    AncovaTermCtx { ss_error_s: sse_full_s, df_error: df_res_full, ms_error_s: ms_res_full_s, n, y_exp },
+                )?);
             }
         }
     }
 
     Ok((
         Some(AncovaHomogeneityTest {
-            ss_interaction: ss_int,
+            ss_interaction: unscale_ss_pow2(ss_int_s, y_exp),
             df_interaction: df_int,
-            ms_interaction: ms_int,
-            ss_residual_full: sse_full,
+            ms_interaction: unscale_ss_pow2(ms_int_s, y_exp),
+            ss_residual_full: unscale_ss_pow2(sse_full_s, y_exp),
             df_residual_full: df_res_full,
-            ms_residual_full: ms_res_full,
+            ms_residual_full: unscale_ss_pow2(ms_res_full_s, y_exp),
             f_statistic: f_hom,
             p_value: p_hom,
             per_covariate_interactions: per_cov,
@@ -856,6 +984,16 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
         };
     let res =
         fit_general_ancova(&obs, ancova_spec.ss_type, ancova_spec.test_homogeneity_of_slopes, &ancova_spec.multiplicity, spec.confidence_level)?;
+    let ss_overflowed = !res.ss_total.is_finite()
+        || !res.ss_error.is_finite()
+        || !res.ms_error.is_finite()
+        || !res.group_term.ss.is_finite()
+        || !res.group_term.ms.is_finite()
+        || res.covariate_terms.iter().any(|t| !t.ss.is_finite() || !t.ms.is_finite())
+        || res.homogeneity_of_slopes.as_ref().is_some_and(|h| !h.ss_interaction.is_finite() || !h.ss_residual_full.is_finite());
+    if ss_overflowed {
+        return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "sum_of_squares", value: f64::INFINITY }));
+    }
 
     let mut out = init_result_sheet(spec)?;
     let p_fmt: PValueFormat = spec.p_value_format;
@@ -894,8 +1032,8 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
 
     let push_term = |term: &AncovaTermRow, labels: &mut Vec<String>, rows: &mut Vec<Vec<ResultCell>>| {
         labels.push(term.name.clone());
-        let mut r =
-            vec![num_cell(term.ss), num_cell(term.df), num_cell(term.ms), num_cell(term.f_statistic), p_cell_at_alpha(term.p_value, p_fmt, alpha)];
+        let p_cell = if term.p_value.is_finite() { p_cell_at_alpha(term.p_value, p_fmt, alpha) } else { ResultCell::Empty };
+        let mut r = vec![num_cell(term.ss), num_cell(term.df), num_cell(term.ms), num_cell(term.f_statistic), p_cell];
         if ancova_spec.compute_effect_sizes {
             r.push(num_cell(term.partial_eta_squared));
             r.push(num_cell(term.partial_omega_squared));
@@ -957,6 +1095,10 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
     ));
     if !res.r_squared.is_finite() {
         ancova_tab.footnotes.push(String::from(CONSTANT_RESPONSE_NOTE));
+    } else if res.ms_error == 0.0 && res.ss_total > 0.0 {
+        ancova_tab.footnotes.push(String::from(
+            "Exact model fit (zero residual variance): F-statistics and P values for non-zero effects are undefined and omitted.",
+        ));
     }
     out.tabs.push(ancova_tab);
 
@@ -977,6 +1119,9 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
         adj_rows,
     );
     adj_tab.footnotes.push(format!("Estimated marginal means evaluated at grand covariate means: {}.", cov_at_desc.join(", ")));
+    if res.adjusted_means.iter().any(|m| !m.ci.0.is_finite() || !m.ci.1.is_finite()) {
+        adj_tab.footnotes.push(String::from("Standard errors and confidence intervals are omitted because the residual variance is zero."));
+    }
     out.tabs.push(adj_tab);
 
     // 3. Covariate Common Slopes tab.
@@ -988,41 +1133,42 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
             vec![
                 num_cell(c.grand_mean),
                 num_cell(c.estimate),
-                num_cell(c.se),
-                num_cell(c.t_statistic),
-                p_cell_at_alpha(c.p_value, p_fmt, alpha),
+                opt_num_cell(c.se.is_finite().then_some(c.se)),
+                opt_num_cell(c.t_statistic.is_finite().then_some(c.t_statistic)),
+                if c.p_value.is_finite() { p_cell_at_alpha(c.p_value, p_fmt, alpha) } else { ResultCell::Empty },
                 finite_ci_cell(c.ci.0, c.ci.1),
             ]
         })
         .collect();
-    out.tabs.push(build_tab(
+    let mut slope_tab = build_tab(
         "ancova-covariate-slopes",
         "Common Covariate Regression Slopes",
         ResultTabKind::ParametersAndConfidenceIntervals,
         vec![String::from("Grand Mean"), String::from("Slope (beta)"), String::from("SE"), String::from("t"), String::from("P value"), ci_header],
         slope_labels,
         slope_rows,
-    ));
+    );
+    if res.covariate_slopes.iter().any(|c| !c.ci.0.is_finite() || !c.ci.1.is_finite()) {
+        slope_tab.footnotes.push(String::from(
+            "Residual variance is zero; confidence intervals (and, for non-zero exact-fit slopes, SE, t, and P) are undefined and left blank.",
+        ));
+    }
+    out.tabs.push(slope_tab);
 
     // 4. Homogeneity-of-Slopes Interaction Check tab.
     if let Some(ref hom) = res.homogeneity_of_slopes {
         let mut h_labels = vec![format!("{} × Covariates (Omnibus)", obs.group_name)];
+        let opt_p = |p: f64| if p.is_finite() { p_cell_at_alpha(p, p_fmt, alpha) } else { ResultCell::Empty };
         let mut h_rows = vec![vec![
             num_cell(hom.ss_interaction),
             num_cell(hom.df_interaction),
             num_cell(hom.ms_interaction),
             num_cell(hom.f_statistic),
-            p_cell_at_alpha(hom.p_value, p_fmt, alpha),
+            opt_p(hom.p_value),
         ]];
         for term in &hom.per_covariate_interactions {
             h_labels.push(term.name.clone());
-            h_rows.push(vec![
-                num_cell(term.ss),
-                num_cell(term.df),
-                num_cell(term.ms),
-                num_cell(term.f_statistic),
-                p_cell_at_alpha(term.p_value, p_fmt, alpha),
-            ]);
+            h_rows.push(vec![num_cell(term.ss), num_cell(term.df), num_cell(term.ms), num_cell(term.f_statistic), opt_p(term.p_value)]);
         }
         h_labels.push(String::from("Interaction-model Residual"));
         h_rows.push(vec![
@@ -1043,25 +1189,45 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
         h_tab.footnotes.push(String::from(
             "Tests whether group regression slopes are parallel (H0: Group × Covariate interactions = 0). A small P value indicates non-parallel slopes.",
         ));
+        if !hom.f_statistic.is_finite() || !hom.p_value.is_finite() {
+            h_tab.footnotes.push(String::from(
+                "Interaction-model residual variance is zero while group slopes differ; F and P value are undefined and omitted.",
+            ));
+        }
         out.tabs.push(h_tab);
 
-        let parallel_ok = hom.p_value.is_finite() && hom.p_value >= alpha;
-        out.checklist.push(checklist_item(
-            "Homogeneity of regression slopes",
-            if parallel_ok { ChecklistStatus::Info } else { ChecklistStatus::Warn },
-            Some(format!(
-                "F({:.0}, {:.0}) = {:.4}, {}",
-                hom.df_interaction,
-                hom.df_residual_full,
-                hom.f_statistic,
-                crate::format_checklist_p_clause("P", hom.p_value)
-            )),
-            if parallel_ok {
-                "No violation detected by the group-by-covariate interaction test. Small samples can give this check low power."
-            } else {
-                "Group-by-covariate interaction test suggests slopes may differ across groups; inspect per-group regression lines and interpret covariate-adjusted means with caution."
-            },
-        ));
+        let (hom_status, hom_metric, hom_expl) = if !hom.f_statistic.is_finite() || !hom.p_value.is_finite() {
+            (
+                ChecklistStatus::Warn,
+                String::from("exact fit (zero interaction residual variance); F and P undefined"),
+                "Interaction-model residual variance is zero while group slopes differ; the F-test for homogeneity of slopes is undefined.",
+            )
+        } else if hom.p_value >= alpha {
+            (
+                ChecklistStatus::Info,
+                format!(
+                    "F({:.0}, {:.0}) = {:.4}, {}",
+                    hom.df_interaction,
+                    hom.df_residual_full,
+                    hom.f_statistic,
+                    crate::format_checklist_p_clause("P", hom.p_value)
+                ),
+                "No violation detected by the group-by-covariate interaction test. Small samples can give this check low power.",
+            )
+        } else {
+            (
+                ChecklistStatus::Warn,
+                format!(
+                    "F({:.0}, {:.0}) = {:.4}, {}",
+                    hom.df_interaction,
+                    hom.df_residual_full,
+                    hom.f_statistic,
+                    crate::format_checklist_p_clause("P", hom.p_value)
+                ),
+                "Group-by-covariate interaction test suggests slopes may differ across groups; inspect per-group regression lines and interpret covariate-adjusted means with caution.",
+            )
+        };
+        out.checklist.push(checklist_item("Homogeneity of regression slopes", hom_status, Some(hom_metric), hom_expl));
     } else if let Some(ref reason) = res.homogeneity_unavailable_reason {
         out.checklist.push(checklist_item(
             "Homogeneity of regression slopes",
@@ -1174,85 +1340,19 @@ fn build_ancova_residual_normality_checklist(residuals: &[f64], alpha: f64) -> c
 #[cfg(test)]
 #[path = "ancova_tests.rs"]
 mod ancova_tests;
-#[cfg(test)]
-mod tests {
-    use super::{AncovaObservations, fit_general_ancova, run_ancova_analysis};
-    use curvebook_doc::{
-        AnalysisKind, AnalysisSpec, AncovaSpec, Cell, DataSheet, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, SheetId,
-        SubcolumnMode, SumOfSquaresType, TableArchetype, VariableRole, XyTable,
-    };
-    use curvebook_math::ConfidenceLevel;
-    use curvebook_stats_core::error::StatsError;
-    use curvebook_testkit::oracle::CaseFile;
-    /// Cross-validated against R 4.5.2 (`lm(y ~ g + x)`, `drop1(..., test="F")`, `anova(lm(y ~ x + g))`,
-    /// `anova(lm(y ~ g + x), lm(y ~ g * x))`, `predict(..., se.fit=TRUE)`, and `p.adjust(..., "holm")`).
-    #[test]
-    fn d1_oracle_ancova_single_covariate_unbalanced_matches_r_4_5_2() -> Result<(), Box<dyn std::error::Error>> {
-        let oracles = CaseFile::from_json_str("unit_oracles.json", include_str!("../../stats/tests/oracles/unit_oracles.json"))?;
-        let c = oracles.case("ancova_single_covariate_unbalanced")?;
-        let group_levels = c.input_str_vec(&oracles.file, "group_levels")?;
-        let group_indices = c.input_usize_vec(&oracles.file, "group_indices")?;
-        let xs = c.input_f64_vec(&oracles.file, "x")?;
-        let ys = c.input_f64_vec(&oracles.file, "y")?;
-        let rows: Vec<_> = group_indices.into_iter().zip(xs).zip(ys).map(|((g, x), y)| (g, vec![x], y)).collect();
-        let obs = AncovaObservations {
-            response_name: String::from("Y"),
-            group_name: String::from("Group"),
-            group_levels,
-            covariate_names: vec![String::from("X")],
-            rows,
-            omitted_rows: 0,
-        };
-        let mult = MultiplicitySpec { method: MultiplicityMethod::HolmBonferroni, ..MultiplicitySpec::default() };
-        let res = fit_general_ancova(&obs, SumOfSquaresType::TypeIII, true, &mult, ConfidenceLevel::DEFAULT_95)?;
-        let hom = res.homogeneity_of_slopes.as_ref().ok_or("missing homogeneity test")?;
-        assert_eq!(res.pairwise_comparisons.len(), 3);
-        let res_t1 = fit_general_ancova(&obs, SumOfSquaresType::TypeI, false, &MultiplicitySpec::default(), ConfidenceLevel::DEFAULT_95)?;
 
-        oracles.assert_case(
-            "ancova_single_covariate_unbalanced",
-            &[
-                ("r_squared", res.r_squared.into()),
-                ("adjusted_r_squared", res.adjusted_r_squared.into()),
-                ("ss_error", res.ss_error.into()),
-                ("df_error", res.df_error.into()),
-                ("ms_error", res.ms_error.into()),
-                ("group_type3_ss", res.group_term.ss.into()),
-                ("group_type3_f", res.group_term.f_statistic.into()),
-                ("group_type3_p", res.group_term.p_value.into()),
-                ("x_type3_ss", res.covariate_terms[0].ss.into()),
-                ("x_type3_f", res.covariate_terms[0].f_statistic.into()),
-                ("x_type3_p", res.covariate_terms[0].p_value.into()),
-                ("x_slope", res.covariate_slopes[0].estimate.into()),
-                ("x_se", res.covariate_slopes[0].se.into()),
-                ("homogeneity_ss", hom.ss_interaction.into()),
-                ("homogeneity_df1", hom.df_interaction.into()),
-                ("homogeneity_df2", hom.df_residual_full.into()),
-                ("homogeneity_f", hom.f_statistic.into()),
-                ("homogeneity_p", hom.p_value.into()),
-                ("emm_ctrl", res.adjusted_means[0].adjusted_mean.into()),
-                ("emm_ctrl_se", res.adjusted_means[0].se.into()),
-                ("emm_ctrl_ci_lo", res.adjusted_means[0].ci.0.into()),
-                ("emm_ctrl_ci_hi", res.adjusted_means[0].ci.1.into()),
-                ("emm_low", res.adjusted_means[1].adjusted_mean.into()),
-                ("emm_low_se", res.adjusted_means[1].se.into()),
-                ("emm_high", res.adjusted_means[2].adjusted_mean.into()),
-                ("emm_high_se", res.adjusted_means[2].se.into()),
-                ("pair_01_diff", res.pairwise_comparisons[0].mean_diff.into()),
-                ("pair_01_se", res.pairwise_comparisons[0].se_diff.into()),
-                ("pair_01_holm_p", res.pairwise_comparisons[0].adjusted_p_or_q.into()),
-                ("pair_02_diff", res.pairwise_comparisons[1].mean_diff.into()),
-                ("pair_02_holm_p", res.pairwise_comparisons[1].adjusted_p_or_q.into()),
-                ("x_type1_ss", res_t1.covariate_terms[0].ss.into()),
-                ("group_type1_ss", res_t1.group_term.ss.into()),
-            ],
-        );
-        Ok(())
-    }
+#[cfg(test)]
+mod oracle_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     /// Cross-validated against R 4.5.2 (`lm(y2 ~ g + x + x2)`, `drop1`, `anova(m2_add, m2_int)`, `predict`).
     #[test]
     fn d1_oracle_ancova_two_covariates_matches_r_4_5_2() -> Result<(), Box<dyn std::error::Error>> {
+        use super::{AncovaObservations, fit_general_ancova};
+        use curvebook_doc::{MultiplicitySpec, SumOfSquaresType};
+        use curvebook_math::ConfidenceLevel;
+        use curvebook_testkit::oracle::CaseFile;
+
         let oracles = CaseFile::from_json_str("unit_oracles.json", include_str!("../../stats/tests/oracles/unit_oracles.json"))?;
         let c = oracles.case("ancova_two_covariates_unbalanced")?;
         let group_levels = c.input_str_vec(&oracles.file, "group_levels")?;
@@ -1291,100 +1391,6 @@ mod tests {
                 ("homogeneity_p", hom.p_value.into()),
             ],
         );
-        Ok(())
-    }
-
-    #[test]
-    fn ancova_handles_mv_xy_sheets_and_degenerate_inputs() -> Result<(), Box<dyn std::error::Error>> {
-        // MultipleVariables sheet end-to-end with Duncan post-hoc
-        let mut mv = MultipleVariablesTable::new(3, 9)?;
-        mv.variables[0].title = String::from("Response");
-        mv.variables[1].title = String::from("Treatment");
-        mv.variables[1].lock_role(VariableRole::Categorical);
-        mv.variables[2].title = String::from("Baseline");
-        let data = [
-            (10.0, "A", 1.0),
-            (12.2, "A", 2.0),
-            (14.1, "A", 3.0),
-            (14.0, "B", 1.0),
-            (16.1, "B", 2.0),
-            (18.0, "B", 3.0),
-            (20.0, "C", 1.0),
-            (22.2, "C", 2.0),
-            (24.1, "C", 3.0),
-        ];
-        for (r, (y, g, x)) in data.into_iter().enumerate() {
-            mv.variables[0].cells[r] = Cell::number(y);
-            mv.variables[1].cells[r] = Cell::text(g);
-            mv.variables[2].cells[r] = Cell::number(x);
-        }
-        let sheet = DataSheet::new(SheetId::new("mv-anc"), "ANCOVA MV", TableArchetype::MultipleVariables(mv))?;
-        let anc_spec = AncovaSpec {
-            response_column: 0,
-            group_column: 1,
-            covariate_columns: vec![2],
-            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Duncan, ..MultiplicitySpec::default() },
-            ..AncovaSpec::default()
-        };
-        let spec = AnalysisSpec::new(SheetId::new("res-anc"), SheetId::new("mv-anc"), AnalysisKind::Ancova(anc_spec.clone()))?;
-        let rs = run_ancova_analysis(&sheet, &spec, &anc_spec)?;
-        assert!(rs.tabs.iter().any(|t| t.id == "ancova-table"));
-        assert!(rs.tabs.iter().any(|t| t.id == "ancova-adjusted-means"));
-        assert!(rs.tabs.iter().any(|t| t.id == "ancova-covariate-slopes"));
-        assert!(rs.tabs.iter().any(|t| t.id == "ancova-homogeneity"));
-        assert!(rs.tabs.iter().any(|t| t.id == "ancova-posthoc"));
-        assert!(rs.tabs.iter().any(|t| t.id == "ancova-residuals"));
-        assert_eq!(rs.pairwise_comparisons.len(), 3);
-        fn find_sw(s: &curvebook_doc::ResultSheet) -> Option<&curvebook_doc::ChecklistItem> {
-            s.checklist.iter().find(|c| c.assumption == "Residual normality (Shapiro-Wilk)")
-        }
-        let sw_item = find_sw(&rs).ok_or("missing Shapiro-Wilk residual checklist item")?;
-        assert!(matches!(sw_item.status, curvebook_doc::ChecklistStatus::Info | curvebook_doc::ChecklistStatus::Warn));
-        assert!(sw_item.diagnostic_metric.as_deref().is_some_and(|m| m.starts_with("Shapiro-Wilk W = ")));
-
-        // XY sheet end-to-end
-        let mut xy = XyTable::new(SubcolumnMode::Single, 2, 4)?;
-        xy.x_title = String::from("Dose");
-        xy.data_sets[0].title = String::from("Control");
-        xy.data_sets[1].title = String::from("Drug");
-        for (r, (x, y0, y1)) in [(1.0, 5.0, 9.1), (2.0, 7.1, 11.0), (3.0, 8.9, 13.2), (4.0, 11.2, 15.0)].into_iter().enumerate() {
-            xy.set_x_cell(r, Cell::number(x))?;
-            xy.data_sets[0].cells[r][0] = Cell::number(y0);
-            xy.data_sets[1].cells[r][0] = Cell::number(y1);
-        }
-        let xy_sheet = DataSheet::new(SheetId::new("xy-anc"), "ANCOVA XY", TableArchetype::Xy(xy))?;
-        let xy_spec = AnalysisSpec::new(SheetId::new("res-xy-anc"), SheetId::new("xy-anc"), AnalysisKind::Ancova(AncovaSpec::default()))?;
-        let xy_rs = run_ancova_analysis(&xy_sheet, &xy_spec, &AncovaSpec::default())?;
-        assert!(xy_rs.lookup_scalar("Group F", None).is_some_and(|v| v > 100.0));
-        let xy_sw = find_sw(&xy_rs).ok_or("missing XY Shapiro-Wilk residual checklist item")?;
-        assert_eq!(xy_sw.status, curvebook_doc::ChecklistStatus::Info);
-        assert!(xy_sw.explanation.starts_with("No violation detected"));
-        assert!(xy_sw.diagnostic_metric.as_deref().is_some_and(|m| m.starts_with("Shapiro-Wilk W = ")));
-
-        // Collinear constant covariate -> typed SingularMatrix error (no panic)
-        let bad = AncovaObservations {
-            response_name: String::from("Y"),
-            group_name: String::from("G"),
-            group_levels: vec![String::from("A"), String::from("B")],
-            covariate_names: vec![String::from("ConstX")],
-            rows: vec![(0, vec![5.0], 1.0), (0, vec![5.0], 2.0), (1, vec![5.0], 3.0), (1, vec![5.0], 4.0)],
-            omitted_rows: 0,
-        };
-        assert!(matches!(
-            fit_general_ancova(&bad, SumOfSquaresType::TypeIII, true, &MultiplicitySpec::default(), ConfidenceLevel::DEFAULT_95),
-            Err(StatsError::Math(curvebook_math::MathError::SingularMatrix { .. }))
-        ));
-
-        // Non-finite input -> typed DomainError (no panic)
-        let nan_obs = AncovaObservations {
-            response_name: String::from("Y"),
-            group_name: String::from("G"),
-            group_levels: vec![String::from("A"), String::from("B")],
-            covariate_names: vec![String::from("X")],
-            rows: vec![(0, vec![1.0], f64::NAN), (0, vec![2.0], 2.0), (1, vec![1.0], 3.0), (1, vec![2.0], 4.0)],
-            omitted_rows: 0,
-        };
-        assert!(fit_general_ancova(&nan_obs, SumOfSquaresType::TypeIII, true, &MultiplicitySpec::default(), ConfidenceLevel::DEFAULT_95).is_err());
         Ok(())
     }
 }

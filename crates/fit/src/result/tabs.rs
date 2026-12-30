@@ -218,6 +218,7 @@ pub(super) fn nonlinear_param_ci_cell(fit: &NonlinearFitResult, nl_spec: &Nonlin
         || !p.inference_availability.is_available()
         || (!nl_spec.profile_likelihood_ci && (!p.se.is_finite() || fit.covariance.covariance_matrix.is_empty()))
         || (!p.se.is_finite() && matches!(p.ci_lower, CiBound::Open) && matches!(p.ci_upper, CiBound::Open))
+        || matches!((p.ci_lower, p.ci_upper), (CiBound::Finite(lo), CiBound::Finite(hi)) if !lo.is_finite() || !hi.is_finite() || lo >= hi)
     {
         return ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable };
     }
@@ -566,7 +567,7 @@ pub(super) fn derived_scalar_ci_cell(d: &curvebook_fit_models::types::DerivedSca
         return ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable);
     }
     match (d.ci_lower.filter(|v| v.is_finite()), d.ci_upper.filter(|v| v.is_finite())) {
-        (Some(lo), Some(hi)) => ci_bounds_cell(CiBound::Finite(lo), CiBound::Finite(hi)),
+        (Some(lo), Some(hi)) if lo < hi => ci_bounds_cell(CiBound::Finite(lo), CiBound::Finite(hi)),
         _ => ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable),
     }
 }

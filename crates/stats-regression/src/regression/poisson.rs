@@ -11,18 +11,18 @@
 use curvebook_doc::{GlmDispersionMode, RegressionCiMethod};
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::dist::{chi2_sf, f_sf, norm_two_sided_isf, student_t_two_sided_isf};
-use curvebook_math::linalg::{DenseMatrix, cholesky, solve_linear_least_squares, svd};
+use curvebook_math::linalg::{DenseMatrix, cholesky, svd};
 use curvebook_math::sum::NeumaierSum;
 
 use super::eta_step::EtaStepLimit;
+use super::irls_linalg::{
+    WeightedFisherSpec, active_max_eta_jump, invert_weighted_fisher_info, solve_weighted_newton_step, standardize_glm_design_robust,
+};
 use super::logistic::{
-    build_glm_term_estimates, fisher_null_diagonal, invert_glm_fisher_information, resolve_glm_beta_cis, se_from_standardized_cov,
-    standardize_glm_design, transform_cov_from_standardized, uncenter_beta,
+    build_glm_term_estimates, resolve_glm_beta_cis, se_from_standardized_cov, standardize_glm_design, transform_cov_from_standardized, uncenter_beta,
 };
 use super::{GlmFitOpts, MultiplePoissonResult};
-use crate::glm_ext::{
-    ProfileCiFitInput, accumulate_glm_grad_and_info, accumulate_weighted_xtx, compute_glm_sandwich_cov, profile_ci_poisson_cancellable,
-};
+use crate::glm_ext::{ProfileCiFitInput, compute_glm_sandwich_cov, profile_ci_poisson_cancellable};
 use curvebook_stats_core::error::{CancellableStatsError, StatsError};
 use curvebook_stats_core::primitives::regression::compute_vifs;
 
@@ -73,6 +73,7 @@ pub(super) struct CountGlmIrlsConfig {
     pub(super) algo_name: &'static str,
     pub(super) step_tol: f64,
     pub(super) check_separation: bool,
+    pub(super) has_const_intercept: bool,
 }
 
 /// Check whether direction `d` (or `-d`) separates the unit rows of `a_hat` into a half-space
@@ -307,27 +308,34 @@ where
     E: Fn(&[f64]) -> Option<(f64, Vec<f64>, Vec<f64>)>,
     S: Fn(f64, f64) -> (f64, f64),
 {
-    let CountGlmIrlsConfig { eta_err_name, algo_name, step_tol, check_separation } = config;
+    let CountGlmIrlsConfig { eta_err_name, algo_name, step_tol, check_separation, has_const_intercept } = config;
     let n = y_counts.len();
     let p = beta_z.len();
     let (mut hd_curr, mut mus, mut etas) = eval_half_dev(&beta_z).ok_or(StatsError::InvalidParameter { name: eta_err_name, value: beta_z[0] })?;
     let mut converged = false;
     let mut step_limit = EtaStepLimit::new(10.0);
+    let mut resids = Vec::with_capacity(n);
+    let mut weights = Vec::with_capacity(n);
 
     for _iter in 0..80 {
-        let (grad, info_mat) = accumulate_glm_grad_and_info(z_mat, y_counts, &mus, None, &score_and_weight)?;
-        let step = if let Ok(chol) = cholesky(&info_mat) {
-            chol.solve(&grad)?
-        } else {
-            let (ls, _) = solve_linear_least_squares(&info_mat, &grad)?;
-            ls.coefficients
+        resids.clear();
+        weights.clear();
+        for (&yr, &mr) in y_counts.iter().zip(mus.iter()) {
+            let (s, w) = score_and_weight(yr, mr);
+            resids.push(s);
+            weights.push(w);
+        }
+        let Some((step, equil_step_norm)) = solve_weighted_newton_step(z_mat, &resids, &weights, has_const_intercept)? else {
+            break;
         };
-        let max_eta_jump = (0..n).map(|r| (0..p).map(|j| z_mat.get(r, j).unwrap_or(0.0) * step[j]).sum::<f64>().abs()).fold(0.0_f64, f64::max);
+        let Some(active_eta_jump) = active_max_eta_jump(z_mat, &step, &etas, y_counts, false) else {
+            return Err(StatsError::NotConverged { algorithm: algo_name });
+        };
         let max_step = step.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
-        if !max_eta_jump.is_finite() || !max_step.is_finite() {
+        if !active_eta_jump.is_finite() || !max_step.is_finite() {
             return Err(StatsError::NotConverged { algorithm: algo_name });
         }
-        let mut scale = step_limit.initial_scale(max_eta_jump);
+        let mut scale = step_limit.initial_scale(active_eta_jump);
         let mut accepted = false;
         let hd_tol = 1.0e-10 * hd_curr.abs().max(1.0);
         for _ in 0..24 {
@@ -341,8 +349,12 @@ where
                 mus = mu_cand;
                 etas = eta_cand;
                 accepted = true;
-                step_limit.accepted(max_eta_jump, scale);
-                if delta <= hd_tol && max_step * scale < step_tol && max_eta_jump * scale < step_tol {
+                step_limit.accepted(active_eta_jump, scale);
+                let beta_scale = beta_z.iter().map(|v| v.abs()).fold(1.0_f64, f64::max);
+                if delta <= hd_tol
+                    && active_eta_jump * scale < step_tol
+                    && (max_step * scale < step_tol * beta_scale || equil_step_norm * scale < step_tol)
+                {
                     converged = true;
                 }
                 break;
@@ -362,7 +374,12 @@ where
     Ok(PoissonIrlsSolution { beta_z, hd_curr, mus, etas, converged })
 }
 
-pub(super) fn run_poisson_irls_loop(z_mat: &DenseMatrix, y_counts: &[f64], beta_z: Vec<f64>) -> Result<PoissonIrlsSolution, StatsError> {
+pub(super) fn run_poisson_irls_loop(
+    z_mat: &DenseMatrix,
+    y_counts: &[f64],
+    beta_z: Vec<f64>,
+    has_const_intercept: bool,
+) -> Result<PoissonIrlsSolution, StatsError> {
     let n = y_counts.len();
     let eval_poisson_half_dev = |b: &[f64]| -> Option<(f64, Vec<f64>, Vec<f64>)> {
         let mut half_dev = NeumaierSum::new();
@@ -394,9 +411,15 @@ pub(super) fn run_poisson_irls_loop(z_mat: &DenseMatrix, y_counts: &[f64], beta_
         z_mat,
         y_counts,
         beta_z,
-        CountGlmIrlsConfig { eta_err_name: "poisson_eta", algo_name: "Poisson GLM IRLS", step_tol: 1.0e-7, check_separation: true },
+        CountGlmIrlsConfig {
+            eta_err_name: "poisson_eta",
+            algo_name: "Poisson GLM IRLS",
+            step_tol: 1.0e-7,
+            check_separation: true,
+            has_const_intercept,
+        },
         eval_poisson_half_dev,
-        |yr, mu| (yr - mu, mu.max(1e-12)),
+        |yr, mu| (yr - mu, if mu.is_finite() && mu > 0.0 { mu } else { 0.0 }),
     )
 }
 
@@ -423,11 +446,12 @@ pub(super) fn multiple_poisson_regression_with_options(
             return Err(StatsError::InvalidParameter { name: "poisson_y", value: yc });
         }
     }
-    let (z_mat, means, scales, has_const_intercept) = standardize_glm_design(x)?;
+    let (z_mat, _, _, has_const_intercept) = standardize_glm_design(x)?;
     let z_rank = svd(&z_mat)?.rank();
     if z_rank < p {
         return Err(StatsError::Math(curvebook_math::MathError::SingularMatrix { rank: z_rank, expected_rank: p }));
     }
+    let (u_mat, centers_u, scales_u, _) = standardize_glm_design_robust(x)?;
 
     let nf = n as f64;
     let mut y_sum = NeumaierSum::new();
@@ -439,14 +463,13 @@ pub(super) fn multiple_poisson_regression_with_options(
         return Err(StatsError::InvalidParameter { name: "poisson_events", value: 0.0 });
     }
     let y_mean = y_mean_raw.max(1e-6);
-    let diag_null_z = fisher_null_diagonal(&z_mat, y_mean);
     let mut beta_init = vec![0.0_f64; p];
     if has_const_intercept {
         beta_init[0] = y_mean.ln();
     }
-    let PoissonIrlsSolution { beta_z, hd_curr, mus, etas, mut converged } = run_poisson_irls_loop(&z_mat, y_counts, beta_init)?;
+    let PoissonIrlsSolution { beta_z, hd_curr, mus, etas, mut converged } = run_poisson_irls_loop(&u_mat, y_counts, beta_init, has_const_intercept)?;
 
-    let beta = uncenter_beta(&beta_z, &means, &scales, has_const_intercept);
+    let beta = uncenter_beta(&beta_z, &centers_u, &scales_u, has_const_intercept);
 
     let ln_fact = |y: f64| -> f64 { curvebook_math::special::ln_gamma(y + 1.0).unwrap_or(0.0) };
     let mut ll_null_acc = NeumaierSum::new();
@@ -470,66 +493,100 @@ pub(super) fn multiple_poisson_regression_with_options(
     let dev_resid = (2.0 * hd_curr).max(0.0);
 
     let info_weights: Vec<f64> = mus.iter().map(|&mur| if mur.is_finite() && mur > 0.0 { mur } else { 0.0 }).collect();
-    let mut pearson_acc = NeumaierSum::new();
-    for (&yr, &mur) in y_counts.iter().zip(mus.iter()) {
-        if mur.is_finite() && mur > 0.0 {
-            let diff = yr - mur;
-            pearson_acc.add(diff * (diff / mur));
-        } else if yr != 0.0 {
-            pearson_acc.add(f64::INFINITY);
+    let zero_pearson_fit =
+        y_counts.iter().zip(mus.iter()).all(|(&yr, &mr)| mr.is_finite() && (yr - mr).abs() <= 64.0 * f64::EPSILON * yr.abs().max(mr.abs()));
+    let pearson_chi2 = if zero_pearson_fit {
+        0.0
+    } else {
+        let mut pearson_acc = NeumaierSum::new();
+        for (&yr, &mur) in y_counts.iter().zip(mus.iter()) {
+            if mur.is_finite() && mur > 0.0 {
+                let diff = yr - mur;
+                pearson_acc.add(diff * (diff / mur));
+            } else if yr != 0.0 {
+                pearson_acc.add(f64::INFINITY);
+            }
         }
-    }
-    let pearson_chi2 = pearson_acc.total();
-    let info_z_mat = accumulate_weighted_xtx(&z_mat, &info_weights)?;
+        pearson_acc.total()
+    };
     let df_resid = (n - p) as f64;
     let dispersion = pearson_chi2 / df_resid.max(1.0);
     let z_crit = norm_two_sided_isf(confidence.alpha())?;
-    let (cov_canonical, cov_effective, crit_val, use_student_t, se_effective) =
-        match invert_glm_fisher_information(&info_z_mat, &diag_null_z, converged) {
-            Ok(cov_z) => {
-                let cov_canonical = transform_cov_from_standardized(&cov_z, &means, &scales, has_const_intercept)?;
-                let (cov_z_effective, cov_effective, crit_val, use_student_t) = match dispersion_mode {
-                    GlmDispersionMode::Canonical => (cov_z.clone(), cov_canonical.clone(), z_crit, false),
-                    GlmDispersionMode::QuasiPoisson => {
-                        let phi = dispersion.max(0.0);
+    let need_zw = dispersion_mode == GlmDispersionMode::RobustSandwich;
+    let (cov_canonical, cov_effective, crit_val, use_student_t, se_effective) = match invert_weighted_fisher_info(&WeightedFisherSpec {
+        u_mat: &u_mat,
+        weights: &info_weights,
+        centers: &centers_u,
+        scales: &scales_u,
+        has_const_intercept,
+        w_null: y_mean,
+        converged,
+        need_z_w_mat: need_zw,
+    }) {
+        Ok(wcov) => {
+            let cov_canonical = transform_cov_from_standardized(&wcov.cov_z_w, &wcov.means_w, &wcov.scales_w, has_const_intercept)?;
+            match dispersion_mode {
+                GlmDispersionMode::Canonical => {
+                    let se_eff = se_from_standardized_cov(&wcov.cov_z_w, &wcov.means_w, &wcov.scales_w, has_const_intercept);
+                    (cov_canonical.clone(), cov_canonical, z_crit, false, se_eff)
+                }
+                GlmDispersionMode::QuasiPoisson => {
+                    let t_crit = student_t_two_sided_isf(confidence.alpha(), df_resid.max(1.0))?;
+                    if !dispersion.is_finite() || dispersion <= 0.0 {
+                        // Exact zero-residual fit: phi = 0 leaves quasi-Poisson dispersion-scaled
+                        // SEs, t-tests, and CIs undefined rather than emitting SE = 0 / P = 0 / zero-width CIs.
+                        let nan_cov = DenseMatrix::from_row_major(p, p, vec![f64::NAN; p * p])?;
+                        (cov_canonical, nan_cov, t_crit, true, vec![f64::NAN; p])
+                    } else {
+                        let phi = dispersion;
                         let mut scaled_z = vec![0.0_f64; p * p];
                         let mut scaled = vec![0.0_f64; p * p];
                         for j in 0..p {
                             for k in 0..p {
-                                scaled_z[j * p + k] = phi * cov_z.get(j, k).unwrap_or(0.0);
+                                scaled_z[j * p + k] = phi * wcov.cov_z_w.get(j, k).unwrap_or(0.0);
                                 scaled[j * p + k] = phi * cov_canonical.get(j, k).unwrap_or(0.0);
                             }
                         }
-                        let t_crit = student_t_two_sided_isf(confidence.alpha(), df_resid.max(1.0))?;
-                        (DenseMatrix::from_row_major(p, p, scaled_z)?, DenseMatrix::from_row_major(p, p, scaled)?, t_crit, true)
+                        let cov_z_eff = DenseMatrix::from_row_major(p, p, scaled_z)?;
+                        let cov_eff = DenseMatrix::from_row_major(p, p, scaled)?;
+                        let se_eff = se_from_standardized_cov(&cov_z_eff, &wcov.means_w, &wcov.scales_w, has_const_intercept);
+                        (cov_canonical, cov_eff, t_crit, true, se_eff)
                     }
-                    GlmDispersionMode::RobustSandwich => {
+                }
+                GlmDispersionMode::RobustSandwich => {
+                    if zero_pearson_fit {
+                        let nan_cov = DenseMatrix::from_row_major(p, p, vec![f64::NAN; p * p])?;
+                        (cov_canonical, nan_cov, z_crit, false, vec![f64::NAN; p])
+                    } else if let Some(zw_mat) = wcov.z_w_mat.as_ref() {
                         let score_res: Vec<f64> = y_counts.iter().zip(mus.iter()).map(|(&y, &m)| y - m).collect();
                         let hc1 = nf / df_resid.max(1.0);
-                        let cov_z_sand = compute_glm_sandwich_cov(&z_mat, &score_res, &cov_z, hc1)?;
-                        let cov_eff = transform_cov_from_standardized(&cov_z_sand, &means, &scales, has_const_intercept)?;
-                        (cov_z_sand, cov_eff, z_crit, false)
+                        let cov_z_sand = compute_glm_sandwich_cov(zw_mat, &score_res, &wcov.cov_z_w, hc1)?;
+                        let cov_eff = transform_cov_from_standardized(&cov_z_sand, &wcov.means_w, &wcov.scales_w, has_const_intercept)?;
+                        let se_eff = se_from_standardized_cov(&cov_z_sand, &wcov.means_w, &wcov.scales_w, has_const_intercept);
+                        (cov_canonical, cov_eff, z_crit, false, se_eff)
+                    } else {
+                        let se_eff = se_from_standardized_cov(&wcov.cov_z_w, &wcov.means_w, &wcov.scales_w, has_const_intercept);
+                        (cov_canonical.clone(), cov_canonical, z_crit, false, se_eff)
                     }
-                };
-                let se_eff = se_from_standardized_cov(&cov_z_effective, &means, &scales, has_const_intercept);
-                (cov_canonical, cov_effective, crit_val, use_student_t, se_eff)
+                }
             }
-            Err(StatsError::Math(curvebook_math::MathError::SingularMatrix { .. })) => {
-                // CB-1585: Design matrix `X` already passed full-rank check (`z_rank == p`), so
-                // Fisher-information collapse indicates zero-count boundary separation (`mu_i -> 0`).
-                // Return the fit marked non-converged with unavailable (`NaN`) SEs/CIs so the sheet
-                // displays the fitted means and existing zero-count separation warning cleanly.
-                converged = false;
-                let nan_cov = DenseMatrix::from_row_major(p, p, vec![f64::NAN; p * p])?;
-                let (crit_val, use_t) = if dispersion_mode == GlmDispersionMode::QuasiPoisson {
-                    (student_t_two_sided_isf(confidence.alpha(), df_resid.max(1.0))?, true)
-                } else {
-                    (z_crit, false)
-                };
-                (nan_cov.clone(), nan_cov, crit_val, use_t, vec![f64::NAN; p])
-            }
-            Err(err) => return Err(err),
-        };
+        }
+        Err(StatsError::Math(curvebook_math::MathError::SingularMatrix { .. })) => {
+            // CB-1585: Design matrix `X` already passed full-rank check (`z_rank == p`), so
+            // Fisher-information collapse indicates zero-count boundary separation (`mu_i -> 0`).
+            // Return the fit marked non-converged with unavailable (`NaN`) SEs/CIs so the sheet
+            // displays the fitted means and existing zero-count separation warning cleanly.
+            converged = false;
+            let nan_cov = DenseMatrix::from_row_major(p, p, vec![f64::NAN; p * p])?;
+            let (crit_val, use_t) = if dispersion_mode == GlmDispersionMode::QuasiPoisson {
+                (student_t_two_sided_isf(confidence.alpha(), df_resid.max(1.0))?, true)
+            } else {
+                (z_crit, false)
+            };
+            (nan_cov.clone(), nan_cov, crit_val, use_t, vec![f64::NAN; p])
+        }
+        Err(err) => return Err(err),
+    };
 
     let vifs = if compute_vif { compute_vifs(x, None, has_const_intercept, &vec![false; p]) } else { vec![None; p] };
 

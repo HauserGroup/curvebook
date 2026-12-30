@@ -114,23 +114,31 @@ fn extract_parts_of_whole_slices(graph: &GraphSheet, doc: &ProjectDocument, warn
         TableArchetype::Column(col) => {
             let Some(col_data) = col.data_sets.get(series_idx) else { return Vec::new() };
             let mut raw = Vec::new();
-            let mut total = 0.0;
+            let mut max_val = 0.0_f64;
             for (r, subs) in col_data.cells.iter().enumerate() {
                 if let Some(val) = subs.first().and_then(|c| c.active_number())
                     && val.is_finite()
                     && val >= 0.0
                 {
-                    total += val;
+                    if val > max_val {
+                        max_val = val;
+                    }
                     let lbl = col.row_titles.get(r).cloned().unwrap_or_else(|| format!("Item {}", r + 1));
                     raw.push((r, lbl, val));
                 }
             }
+            let scaled_total = if max_val > 0.0 {
+                let scaled: Vec<f64> = raw.iter().map(|(_, _, val)| *val / max_val).collect();
+                curvebook_math::sum::sum(&scaled)
+            } else {
+                0.0
+            };
             raw.into_iter()
                 .map(|(row, label, value)| curvebook_doc::SliceFraction {
                     row,
                     label,
                     value,
-                    fraction: if total > 0.0 { value / total } else { 0.0 },
+                    fraction: if max_val > 0.0 && scaled_total > 0.0 && scaled_total.is_finite() { (value / max_val) / scaled_total } else { 0.0 },
                 })
                 .collect()
         }
@@ -183,15 +191,22 @@ fn render_pie_or_donut(
     }
 
     if show_center_total && inner_ratio > 0.05 {
-        let num_str = crate::xy::format_point_value(total_val);
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: parse_markup(&format!("<b>Total: {num_str}</b>")),
-            anchor_pt: PointPt::new(cx, cy + 3.5),
-            anchor: TextAnchor::Middle,
-            font_size_pt: style.donut_center_pt,
-            rotation_deg: 0.0,
-            color: Rgba8::BLACK,
-        }));
+        if total_val.is_finite() {
+            let num_str = crate::xy::format_point_value(total_val);
+            scene.primitives.push(ScenePrimitive::Text(PositionedText {
+                rich: parse_markup(&format!("<b>Total: {num_str}</b>")),
+                anchor_pt: PointPt::new(cx, cy + 3.5),
+                anchor: TextAnchor::Middle,
+                font_size_pt: style.donut_center_pt,
+                rotation_deg: 0.0,
+                color: Rgba8::BLACK,
+            }));
+        } else if !scene.warnings.iter().any(|w| w.code == "parts_of_whole_total_overflow") {
+            scene.warnings.push(ChartWarning::new(
+                "parts_of_whole_total_overflow",
+                "parts-of-whole slice sum overflowed finite f64 range; donut center total omitted",
+            ));
+        }
     }
 }
 
@@ -390,5 +405,60 @@ mod tests {
         let expected_x = r.x + 0.05 * r.width;
         assert!((major_rect.x - expected_x).abs() < 0.5, "95% slice should start at 5% ({expected_x}), got {}", major_rect.x);
         assert!((major_rect.right() - r.right()).abs() < 0.5, "95% slice should end at 100% ({}), got {}", r.right(), major_rect.right());
+    }
+
+    #[test]
+    fn extreme_scale_parts_of_whole_scales_fractions_and_omits_inf_donut_total() {
+        use curvebook_doc::{ColumnDesignHint, ColumnTable};
+
+        // 1. Column table with [1e308, 1e308] must report 50.0% slices (not 0.0%) and omit "Total: inf".
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).expect("col");
+        col.row_titles = vec![String::from("Alpha"), String::from("Beta")];
+        col.data_sets[0].cells[0][0] = Cell::number(1e308);
+        col.data_sets[0].cells[1][0] = Cell::number(1e308);
+        let ds_col = DataSheet::new(SheetId::new("col-big"), "ColBig", TableArchetype::Column(col)).expect("ds");
+
+        // 2. PartsOfWhole table with [1e308, 1e308] must likewise report 50.0% and omit "Total: inf".
+        let mut pow = PartsOfWholeTable::new(1, 2).expect("pow");
+        pow.slice_labels = vec![String::from("Alpha"), String::from("Beta")];
+        pow.data_sets[0].cells[0][0] = Cell::number(1e308);
+        pow.data_sets[0].cells[1][0] = Cell::number(1e308);
+        let ds_pow = DataSheet::new(SheetId::new("pow-big"), "PowBig", TableArchetype::PartsOfWhole(pow)).expect("ds");
+
+        for (tag, ds) in [("column", ds_col), ("pow", ds_pow)] {
+            let mut doc = ProjectDocument::default();
+            doc.add_data_sheet(ds.clone()).expect("add ds");
+            let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new(format!("g-{tag}")), &ds).expect("gs");
+            gs.spec.kind = GraphKind::PartsOfWhole;
+            gs.spec.series[0].gdo = GraphicalDataObject::PartsOfWhole { layout: PartsOfWholeLayout::Donut, show_center_total: true };
+            let scene = compile_graph(&gs, &doc).expect("compile");
+            let texts: Vec<String> =
+                scene.primitives.iter().filter_map(|p| if let ScenePrimitive::Text(t) = p { Some(t.rich.plain_text()) } else { None }).collect();
+            assert!(texts.iter().any(|t| t == "Alpha (50.0%)"), "{tag}: expected Alpha (50.0%), got {texts:?}");
+            assert!(texts.iter().any(|t| t == "Beta (50.0%)"), "{tag}: expected Beta (50.0%), got {texts:?}");
+            assert!(!texts.iter().any(|t| t.to_ascii_lowercase().contains("inf")), "{tag}: donut center must never render inf: {texts:?}");
+            assert!(
+                scene.warnings.iter().any(|w| w.code == "parts_of_whole_total_overflow"),
+                "{tag}: expected parts_of_whole_total_overflow warning, got {:?}",
+                scene.warnings
+            );
+        }
+
+        // 3. Subnormal [5e-324, 5e-324] Column slices still compute exact 50.0% fractions without underflow.
+        let mut sub = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).expect("sub");
+        sub.row_titles = vec![String::from("Lo"), String::from("Hi")];
+        sub.data_sets[0].cells[0][0] = Cell::number(5e-324);
+        sub.data_sets[0].cells[1][0] = Cell::number(5e-324);
+        let ds_sub = DataSheet::new(SheetId::new("col-sub"), "ColSub", TableArchetype::Column(sub)).expect("ds");
+        let mut doc_sub = ProjectDocument::default();
+        doc_sub.add_data_sheet(ds_sub.clone()).expect("add ds");
+        let mut gs_sub = GraphSheet::new_uninitialized_for_data(SheetId::new("g-sub"), &ds_sub).expect("gs");
+        gs_sub.spec.kind = GraphKind::PartsOfWhole;
+        gs_sub.spec.series[0].gdo = GraphicalDataObject::PartsOfWhole { layout: PartsOfWholeLayout::Pie, show_center_total: false };
+        let sc_sub = compile_graph(&gs_sub, &doc_sub).expect("compile");
+        let sub_texts: Vec<String> =
+            sc_sub.primitives.iter().filter_map(|p| if let ScenePrimitive::Text(t) = p { Some(t.rich.plain_text()) } else { None }).collect();
+        assert!(sub_texts.iter().any(|t| t == "Lo (50.0%)"), "subnormal Lo: {sub_texts:?}");
+        assert!(sub_texts.iter().any(|t| t == "Hi (50.0%)"), "subnormal Hi: {sub_texts:?}");
     }
 }

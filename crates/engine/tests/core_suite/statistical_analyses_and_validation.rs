@@ -575,7 +575,7 @@ fn audit_7_paired_multiple_row_tests_return_bad_input() {
     );
     let mv_cols: Vec<Vec<Cell>> = (0..3).map(|c| (0..4).map(|r| Cell::number((c * 4 + r + 1) as f64)).collect()).collect();
     let mv3 = mv_sheet("mv3", "Mv3", &[], &[("V0", None, &mv_cols[0]), ("V1", None, &mv_cols[1]), ("V2", None, &mv_cols[2])]);
-    let audit_col = |id, cols| make_col_grid(id, cols, 4, |c, r| (c * 10 + r + 1) as f64 + 0.1 * (r as f64));
+    let audit_col = |id, cols| make_col_grid(id, cols, 4, |c, r| (c * 10 + r + 1) as f64 + 0.25 * ((c * c) as f64));
     let mut session = session_with("Audit #7 Paired Row Tests", vec![grp3, xy3, audit_col("col3", 3), audit_col("col4", 4), mv3]);
 
     assert_bad_inputs(

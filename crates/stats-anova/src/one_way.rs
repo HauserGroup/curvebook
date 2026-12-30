@@ -23,10 +23,11 @@ use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::{chi2_sf, f_sf};
 use curvebook_math::linalg::{DenseMatrix, sym_eigen};
-use curvebook_math::sum::{NeumaierSum, SummaryMoments};
+use curvebook_math::sum::{NeumaierSum, SummaryMoments, varies_only_by_rounding};
 
 use crate::effect_sizes::{
-    clamp_ss_roundoff, compute_anova_effect_sizes, constant_response, f_ratio_p, partial_eta_squared, pow2_ss_scale, variance_homogeneity_tests,
+    clamp_ss_roundoff, compute_anova_effect_sizes, constant_response, f_ratio_p, partial_eta_squared, pow2_scale_exp, scale_pow2, scaled_diff,
+    scaled_weighted_mean, variance_homogeneity_tests,
 };
 use crate::factorial::checked_dense_vec;
 use crate::reml::symmetrize_dense;
@@ -39,6 +40,16 @@ use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::multiplicity::GroupComparisonInput;
 use curvebook_stats_core::primitives::summary::{summarize_trimmed_mean, validate_trim_proportion};
 
+/// Exact power-of-two scaled residual mean square and total sum of squares accompanying an ANOVA
+/// result so downstream post-hoc routines never lose precision on subnormal (`1e-300` / `5e-324`)
+/// scales or confuse genuine zero residual variance with squaring underflow.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ScaledAnovaVariance {
+    pub(crate) mse_scaled: f64,
+    pub(crate) ss_total_scaled: f64,
+    pub(crate) exp: i32,
+}
+
 /// Ordinary one-way ANOVA using two-pass `SummaryMoments` and `NeumaierSum` shifted by the grand
 /// mean so stiff NIST StRD series (`SmLs01..09`, `SiRstv`, `AtmWtAg`) retain full precision.
 ///
@@ -46,18 +57,28 @@ use curvebook_stats_core::primitives::summary::{summarize_trimmed_mean, validate
 /// `F = MS_between / MS_within` on `(k - 1, N - k)` df (Zar, 2010, ch. 10), verified against the
 /// NIST StRD ANOVA certified values.
 pub fn ordinary_one_way_anova(groups: &[(&str, &[f64])], confidence: ConfidenceLevel) -> Result<OneWayAnovaResult, StatsError> {
+    ordinary_one_way_anova_with_scale(groups, confidence).map(|(res, _)| res)
+}
+
+pub(crate) fn ordinary_one_way_anova_with_scale(
+    groups: &[(&str, &[f64])],
+    confidence: ConfidenceLevel,
+) -> Result<(OneWayAnovaResult, ScaledAnovaVariance), StatsError> {
     let slices: Vec<&[f64]> = groups.iter().map(|(_, s)| *s).collect();
     let labels: Vec<String> = groups.iter().map(|(l, _)| (*l).to_owned()).collect();
-    let mut res = ordinary_one_way_anova_slices(&slices, confidence)?;
+    let (mut res, scaled_var) = ordinary_one_way_anova_slices(&slices, confidence)?;
     res.group_labels = labels;
     // Variance homogeneity tests (Bartlett and Brown-Forsythe) require n >= 2 in every group.
     if slices.iter().all(|s| s.len() >= 2) {
         res.variance_tests = variance_homogeneity_tests(&slices)?;
     }
-    Ok(res)
+    Ok((res, scaled_var))
 }
 
-pub(crate) fn ordinary_one_way_anova_slices(groups: &[&[f64]], confidence: ConfidenceLevel) -> Result<OneWayAnovaResult, StatsError> {
+pub(crate) fn ordinary_one_way_anova_slices(
+    groups: &[&[f64]],
+    confidence: ConfidenceLevel,
+) -> Result<(OneWayAnovaResult, ScaledAnovaVariance), StatsError> {
     if groups.len() < 2 {
         return Err(StatsError::InsufficientSampleSize { context: "ANOVA groups", required: 2, actual: groups.len() });
     }
@@ -65,52 +86,45 @@ pub(crate) fn ordinary_one_way_anova_slices(groups: &[&[f64]], confidence: Confi
     let mut group_means = Vec::with_capacity(groups.len());
     let mut group_sds = Vec::with_capacity(groups.len());
     let mut group_scaled_m2 = Vec::with_capacity(groups.len());
-    let mut grand_sum_acc = NeumaierSum::new();
     let mut total_n = 0_usize;
     let mut max_dev = 0.0_f64;
 
     for &g in groups {
         validate_finite_slice(g)?;
         let m = SummaryMoments::from_slice(g)?;
-        let (s_i, m2_i) = m.scaled_m2();
+        // Per-group 1-ULP rounding dust at distinct group levels (e.g. [0.3, 0.3, 0.1+0.2] vs
+        // [1.3, 1.3, 1.1+0.2]) has zero true within-group variance.
+        let is_group_const = g.len() >= 2 && varies_only_by_rounding(g);
+        let (s_i, m2_i) = if is_group_const { (0.0, 0.0) } else { m.scaled_m2() };
         if m2_i > 0.0 {
             max_dev = max_dev.max(s_i * m2_i.sqrt());
         }
         group_n.push(g.len());
-        group_means.push(m.mean);
-        group_sds.push(m.sample_sd().unwrap_or(0.0));
+        group_means.push(if is_group_const { g[0] } else { m.mean });
+        group_sds.push(if is_group_const { 0.0 } else { m.sample_sd().unwrap_or(0.0) });
         group_scaled_m2.push((s_i, m2_i));
-        grand_sum_acc.add((g.len() as f64) * m.mean);
         total_n += g.len();
     }
     if total_n <= groups.len() {
         return Err(StatsError::InsufficientSampleSize { context: "ANOVA residual df", required: groups.len() + 1, actual: total_n });
     }
-    let total_nf = total_n as f64;
-    let grand_mean_approx = grand_sum_acc.total() / total_nf;
-
-    // Two-pass refinement on grand mean to preserve precision on large-offset datasets (SmLs07..09).
-    let mut shift_corr = NeumaierSum::new();
-    for (&n_i, &m_i) in group_n.iter().zip(group_means.iter()) {
-        shift_corr.add((n_i as f64) * (m_i - grand_mean_approx));
-    }
-    let grand_mean = grand_mean_approx + shift_corr.total() / total_nf;
+    let grand_mean = scaled_weighted_mean(group_n.iter().zip(group_means.iter()).map(|(&n_i, &m_i)| (n_i as f64, m_i)));
 
     for &m_i in &group_means {
-        max_dev = max_dev.max((m_i - grand_mean).abs());
+        max_dev = max_dev.max((0.5 * m_i - 0.5 * grand_mean).abs() * 2.0);
     }
-    let scale = pow2_ss_scale(max_dev);
+    let exp = if max_dev.is_finite() { pow2_scale_exp(max_dev) } else { 1023 };
 
     let mut ss_within_acc = NeumaierSum::new();
     for &(s_i, m2_i) in &group_scaled_m2 {
         if m2_i > 0.0 {
-            let r = s_i / scale;
+            let r = scale_pow2(s_i, -exp);
             ss_within_acc.add(m2_i * (r * r));
         }
     }
     let mut ss_between_acc = NeumaierSum::new();
     for (&n_i, &m_i) in group_n.iter().zip(group_means.iter()) {
-        let diff = (m_i - grand_mean) / scale;
+        let diff = scaled_diff(m_i, grand_mean, exp);
         ss_between_acc.add((n_i as f64) * diff * diff);
     }
 
@@ -130,41 +144,45 @@ pub(crate) fn ordinary_one_way_anova_slices(groups: &[&[f64]], confidence: Confi
     let r_squared = if ss_total_s > 0.0 { ss_between_s / ss_total_s } else { f64::NAN };
     let effect_sizes = compute_anova_effect_sizes(ss_between_s, ss_within_s, ss_total_s, df_between, df_within, confidence);
 
-    let ss_between = (ss_between_s * scale) * scale;
-    let ss_within = (ss_within_s * scale) * scale;
+    let unscale_ss = |v: f64| scale_pow2(scale_pow2(v, exp), exp);
+    let ss_between = unscale_ss(ss_between_s);
+    let ss_within = unscale_ss(ss_within_s);
     let ss_total = ss_between + ss_within;
-    let ms_between = (ms_between_s * scale) * scale;
-    let ms_within = (ms_within_s * scale) * scale;
+    let ms_between = unscale_ss(ms_between_s);
+    let ms_within = unscale_ss(ms_within_s);
 
-    Ok(OneWayAnovaResult {
-        group_labels: (0..groups.len()).map(|i| format!("Group {}", i + 1)).collect(),
-        group_n,
-        group_means,
-        group_sds,
-        total_n,
-        ss_between,
-        ss_within,
-        ss_total,
-        df_between,
-        df_within,
-        df_total,
-        ms_between,
-        ms_within,
-        f_statistic: f_stat,
-        p_value: p_val,
-        r_squared,
-        variance_tests: VarianceHomogeneityResult {
-            bartlett_chi2: f64::NAN,
-            bartlett_df: df_between,
-            bartlett_p: f64::NAN,
-            brown_forsythe_f: f64::NAN,
-            brown_forsythe_df1: df_between,
-            brown_forsythe_df2: df_within,
-            brown_forsythe_p: f64::NAN,
-            available: false,
+    Ok((
+        OneWayAnovaResult {
+            group_labels: (0..groups.len()).map(|i| format!("Group {}", i + 1)).collect(),
+            group_n,
+            group_means,
+            group_sds,
+            total_n,
+            ss_between,
+            ss_within,
+            ss_total,
+            df_between,
+            df_within,
+            df_total,
+            ms_between,
+            ms_within,
+            f_statistic: f_stat,
+            p_value: p_val,
+            r_squared,
+            variance_tests: VarianceHomogeneityResult {
+                bartlett_chi2: f64::NAN,
+                bartlett_df: df_between,
+                bartlett_p: f64::NAN,
+                brown_forsythe_f: f64::NAN,
+                brown_forsythe_df1: df_between,
+                brown_forsythe_df2: df_within,
+                brown_forsythe_p: f64::NAN,
+                available: false,
+            },
+            effect_sizes,
         },
-        effect_sizes,
-    })
+        ScaledAnovaVariance { mse_scaled: ms_within_s, ss_total_scaled: ss_total_s, exp },
+    ))
 }
 
 /// One-way ANOVA from pre-summarized `(label, n, mean, sd)` records.
@@ -172,14 +190,19 @@ pub(crate) fn ordinary_one_way_anova_slices(groups: &[&[f64]], confidence: Confi
 /// Same partition as [`ordinary_one_way_anova`] with `SS_within = sum (n_i - 1) s_i^2` and
 /// `SS_between = sum n_i (mean_i - grand_mean)^2` (Zar, 2010, ch. 10).
 pub fn ordinary_one_way_from_summary(groups: &[GroupComparisonInput], confidence: ConfidenceLevel) -> Result<OneWayAnovaResult, StatsError> {
+    ordinary_one_way_from_summary_with_scale(groups, confidence).map(|(res, _)| res)
+}
+
+pub(crate) fn ordinary_one_way_from_summary_with_scale(
+    groups: &[GroupComparisonInput],
+    confidence: ConfidenceLevel,
+) -> Result<(OneWayAnovaResult, ScaledAnovaVariance), StatsError> {
     if groups.len() < 2 {
         return Err(StatsError::InsufficientSampleSize { context: "ANOVA groups", required: 2, actual: groups.len() });
     }
     const MAX_EXACT_INT_F64: f64 = 9_007_199_254_740_992.0; // 2^53
     let max_n = MAX_EXACT_INT_F64.min(usize::MAX as f64);
     let mut total_n_f = 0.0_f64;
-    let mut grand_sum = NeumaierSum::new();
-    let mut ss_within = NeumaierSum::new();
     for g in groups {
         if !g.n.is_finite() || g.n < 1.0 || g.n.fract() != 0.0 || g.n > max_n {
             return Err(StatsError::InvalidParameter { name: "group_n", value: g.n });
@@ -191,30 +214,38 @@ pub fn ordinary_one_way_from_summary(groups: &[GroupComparisonInput], confidence
         if !total_n_f.is_finite() || total_n_f > max_n {
             return Err(StatsError::InvalidParameter { name: "group_n", value: total_n_f });
         }
-        grand_sum.add(g.n * g.mean);
-        if g.n > 1.0 {
-            ss_within.add((g.n - 1.0) * g.sd * g.sd);
-        }
     }
-    let grand_mean = grand_sum.total() / total_n_f;
+    let grand_mean = scaled_weighted_mean(groups.iter().map(|g| (g.n, g.mean)));
     if !grand_mean.is_finite() {
         return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "grand_mean", value: grand_mean }));
     }
+
+    let max_dev = groups.iter().map(|g| (0.5 * g.mean - 0.5 * grand_mean).abs().max(0.5 * g.sd)).fold(0.0_f64, f64::max) * 2.0;
+    let exp = if max_dev.is_finite() { pow2_scale_exp(max_dev) } else { 1023 };
+
+    let mut ss_within = NeumaierSum::new();
     let mut ss_between = NeumaierSum::new();
     for g in groups {
-        let d = g.mean - grand_mean;
-        ss_between.add(g.n * d * d);
-    }
-    let ssb_raw = ss_between.total();
-    let ssw_raw = ss_within.total();
-    let sst_raw = ssb_raw + ssw_raw;
-    if !ssb_raw.is_finite() || !ssw_raw.is_finite() || !sst_raw.is_finite() {
-        return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "sum_of_squares", value: sst_raw }));
+        if g.n > 1.0 && g.sd > 0.0 {
+            let sd_s = scale_pow2(g.sd, -exp);
+            ss_within.add((g.n - 1.0) * sd_s * sd_s);
+        }
+        let d_s = scaled_diff(g.mean, grand_mean, exp);
+        ss_between.add(g.n * d_s * d_s);
     }
     let constant = groups.iter().all(|g| g.sd == 0.0) && constant_response(&groups.iter().map(|g| g.mean).collect::<Vec<f64>>()).is_some();
-    let ssb = if constant { 0.0 } else { ssb_raw.max(0.0) };
-    let ssw = ssw_raw.max(0.0);
+    let ssb_s = if constant { 0.0 } else { ss_between.total().max(0.0) };
+    let ssw_s = if constant { 0.0 } else { ss_within.total().max(0.0) };
+    let sst_s = ssb_s + ssw_s;
+
+    let unscale_ss = |v: f64| scale_pow2(scale_pow2(v, exp), exp);
+    let ssb = unscale_ss(ssb_s);
+    let ssw = unscale_ss(ssw_s);
     let sst = ssb + ssw;
+    if !ssb.is_finite() || !ssw.is_finite() || !sst.is_finite() {
+        return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "sum_of_squares", value: sst }));
+    }
+
     let dfb = (groups.len() - 1) as f64;
     let dfw = total_n_f - (groups.len() as f64);
     if dfw <= 0.0 {
@@ -224,47 +255,43 @@ pub fn ordinary_one_way_from_summary(groups: &[GroupComparisonInput], confidence
             actual: total_n_f as usize,
         });
     }
-    let msb = ssb / dfb;
-    let msw = ssw / dfw;
-    let (f_stat, p_val) = if msw > 0.0 {
-        let f = msb / msw;
-        (f, f_sf(f, dfb, dfw)?)
-    } else if msb > 0.0 {
-        (f64::INFINITY, 0.0)
-    } else {
-        (0.0, 1.0)
-    };
-    let effect_sizes = compute_anova_effect_sizes(ssb, ssw, sst, dfb, dfw, confidence);
+    let msb_s = ssb_s / dfb;
+    let msw_s = ssw_s / dfw;
+    let (f_stat, p_val) = f_ratio_p(msb_s, msw_s, dfb, dfw)?;
+    let effect_sizes = compute_anova_effect_sizes(ssb_s, ssw_s, sst_s, dfb, dfw, confidence);
 
-    Ok(OneWayAnovaResult {
-        group_labels: groups.iter().map(|g| g.label.clone()).collect(),
-        group_n: groups.iter().map(|g| g.n.round() as usize).collect(),
-        group_means: groups.iter().map(|g| g.mean).collect(),
-        group_sds: groups.iter().map(|g| g.sd).collect(),
-        total_n: total_n_f.round() as usize,
-        ss_between: ssb,
-        ss_within: ssw,
-        ss_total: sst,
-        df_between: dfb,
-        df_within: dfw,
-        df_total: total_n_f - 1.0,
-        ms_between: msb,
-        ms_within: msw,
-        f_statistic: f_stat,
-        p_value: p_val,
-        r_squared: if sst > 0.0 { ssb / sst } else { f64::NAN },
-        variance_tests: VarianceHomogeneityResult {
-            bartlett_chi2: f64::NAN,
-            bartlett_df: dfb,
-            bartlett_p: f64::NAN,
-            brown_forsythe_f: f64::NAN,
-            brown_forsythe_df1: dfb,
-            brown_forsythe_df2: dfw,
-            brown_forsythe_p: f64::NAN,
-            available: false,
+    Ok((
+        OneWayAnovaResult {
+            group_labels: groups.iter().map(|g| g.label.clone()).collect(),
+            group_n: groups.iter().map(|g| g.n.round() as usize).collect(),
+            group_means: groups.iter().map(|g| g.mean).collect(),
+            group_sds: groups.iter().map(|g| g.sd).collect(),
+            total_n: total_n_f.round() as usize,
+            ss_between: ssb,
+            ss_within: ssw,
+            ss_total: sst,
+            df_between: dfb,
+            df_within: dfw,
+            df_total: total_n_f - 1.0,
+            ms_between: unscale_ss(msb_s),
+            ms_within: unscale_ss(msw_s),
+            f_statistic: f_stat,
+            p_value: p_val,
+            r_squared: if sst_s > 0.0 { ssb_s / sst_s } else { f64::NAN },
+            variance_tests: VarianceHomogeneityResult {
+                bartlett_chi2: f64::NAN,
+                bartlett_df: dfb,
+                bartlett_p: f64::NAN,
+                brown_forsythe_f: f64::NAN,
+                brown_forsythe_df1: dfb,
+                brown_forsythe_df2: dfw,
+                brown_forsythe_p: f64::NAN,
+                available: false,
+            },
+            effect_sizes,
         },
-        effect_sizes,
-    })
+        ScaledAnovaVariance { mse_scaled: msw_s, ss_total_scaled: sst_s, exp },
+    ))
 }
 
 /// Welch's and Brown–Forsythe's unequal-variance one-way ANOVA from group summaries.
@@ -280,9 +307,7 @@ pub fn unequal_variance_one_way_anova(groups: &[GroupComparisonInput]) -> Result
         return Err(StatsError::InsufficientSampleSize { context: "ANOVA groups", required: 2, actual: k });
     }
     let kf = k as f64;
-    let mut weights = Vec::with_capacity(k);
     let mut s_max = 0.0_f64;
-    let mut se_min = f64::INFINITY;
     let mut total_n = 0.0_f64;
 
     let mut zero_var_groups = Vec::new();
@@ -298,46 +323,54 @@ pub fn unequal_variance_one_way_anova(groups: &[GroupComparisonInput]) -> Result
             continue;
         }
         s_max = s_max.max(g.sd);
-        let se_i = g.sd / g.n.sqrt();
-        if se_i > 0.0 {
-            se_min = se_min.min(se_i);
-        }
         total_n += g.n;
     }
     if !zero_var_groups.is_empty() {
         return Err(StatsError::ZeroVarianceGroups { context: "Welch/Brown-Forsythe one-way ANOVA", groups: zero_var_groups });
     }
 
-    // Scale Welch precision weights by `se_min = min_i(sd_i / sqrt(n_i))` so every
-    // `w_rel_i = (se_min / se_i)^2` lies in `(0, 1]` and never overflows or underflows all weights.
-    let mut w_rel_sum = 0.0_f64;
-    let mut w_mean_sum = 0.0_f64;
+    // Power-of-two scaling of `sd` prevents subnormal (`5e-324`) `sd / sqrt(n)` underflow to 0.0,
+    // and weight-normalized mean sums prevent `n * mean` overflow near `1e308`.
+    let exp = pow2_scale_exp(s_max);
+    let s_max_s = scale_pow2(s_max, -exp);
+    let mut se_scaled = Vec::with_capacity(k);
+    let mut se_min_s = f64::INFINITY;
     for g in groups {
-        let se_i = g.sd / g.n.sqrt();
-        let ratio = se_min / se_i;
+        let se_i_s = scale_pow2(g.sd, -exp) / g.n.sqrt();
+        if se_i_s > 0.0 {
+            se_min_s = se_min_s.min(se_i_s);
+        }
+        se_scaled.push(se_i_s);
+    }
+
+    let grand_mean = scaled_weighted_mean(groups.iter().map(|g| (g.n, g.mean)));
+
+    // Scale Welch precision weights by `se_min_s` so every `w_rel_i = (se_min_s / se_i_s)^2` lies
+    // in `(0, 1]` and never overflows or underflows all weights.
+    let mut weights = Vec::with_capacity(k);
+    let mut w_rel_sum = 0.0_f64;
+    for &se_i_s in &se_scaled {
+        let ratio = se_min_s / se_i_s;
         let wr = ratio * ratio;
         weights.push(wr);
         w_rel_sum += wr;
-        w_mean_sum += wr * g.mean;
     }
-    let grand_mean: f64 = groups.iter().map(|g| g.n * g.mean).sum::<f64>() / total_n;
-    let x_bar_w = w_mean_sum / w_rel_sum;
+    let x_bar_w = scaled_weighted_mean(groups.iter().zip(weights.iter()).map(|(g, &wr)| (wr, g.mean)));
 
     let mut welch_num = 0.0_f64;
     let mut lambda_sum = 0.0_f64;
     let mut ssb_num = 0.0_f64;
     let mut bf_denom = 0.0_f64;
     let mut bf_satt_denom = 0.0_f64;
-    for (g, &wr) in groups.iter().zip(weights.iter()) {
-        let se_i = g.sd / g.n.sqrt();
-        let z_w = (g.mean - x_bar_w) / se_i;
+    for ((g, &wr), &se_i_s) in groups.iter().zip(weights.iter()).zip(se_scaled.iter()) {
+        let z_w = scaled_diff(g.mean, x_bar_w, exp) / se_i_s;
         welch_num += z_w * z_w;
         let frac = 1.0 - wr / w_rel_sum;
         lambda_sum += (frac * frac) / (g.n - 1.0);
 
-        let dm_scaled = (g.mean - grand_mean) / s_max;
+        let dm_scaled = scaled_diff(g.mean, grand_mean, exp) / s_max_s;
         ssb_num += g.n * dm_scaled * dm_scaled;
-        let sd_scaled = g.sd / s_max;
+        let sd_scaled = scale_pow2(g.sd, -exp) / s_max_s;
         let v_scaled = sd_scaled * sd_scaled;
         let term = (1.0 - g.n / total_n) * v_scaled;
         bf_denom += term;
@@ -456,6 +489,10 @@ pub fn trimmed_means_one_way_anova(groups: &[&[f64]], trim_proportion: f64) -> R
 /// `(k - 1, (n - 1)(k - 1))` df (Zar, 2010, ch. 12; Maxwell & Delaney, 2004, ch. 11). Corrected
 /// p-values multiply both df by Greenhouse & Geisser (1959) or Huynh & Feldt (1976) epsilon.
 pub fn rm_one_way_anova(blocks: &[Vec<f64>]) -> Result<RmOneWayAnovaResult, StatsError> {
+    rm_one_way_anova_with_scale(blocks).map(|(res, _)| res)
+}
+
+pub(crate) fn rm_one_way_anova_with_scale(blocks: &[Vec<f64>]) -> Result<(RmOneWayAnovaResult, ScaledAnovaVariance), StatsError> {
     let n = blocks.len();
     if n < 2 {
         return Err(StatsError::InsufficientSampleSize { context: "repeated-measures subjects", required: 2, actual: n });
@@ -473,58 +510,65 @@ pub fn rm_one_way_anova(blocks: &[Vec<f64>]) -> Result<RmOneWayAnovaResult, Stat
 
     let nf = n as f64;
     let kf = k as f64;
+    let data_max_abs = blocks.iter().flatten().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    // Scale all block entries by `mean_exp` BEFORE computing row, column, and grand means so
+    // neither subnormal values (`5e-324`) underflow on division nor `1e308` values overflow on sum.
+    let mean_exp = pow2_scale_exp(data_max_abs);
     let mut grand_sum = NeumaierSum::new();
-    let mut row_means = Vec::with_capacity(n);
+    let mut row_means_s = Vec::with_capacity(n);
     let mut col_sums = vec![NeumaierSum::new(); k];
-    let mut data_max_abs = 0.0_f64;
 
+    let inv_total = 1.0 / (nf * kf);
     for row in blocks {
         let mut rsum = NeumaierSum::new();
         for (c, &v) in row.iter().enumerate() {
-            data_max_abs = data_max_abs.max(v.abs());
-            rsum.add(v);
-            col_sums[c].add(v);
-            grand_sum.add(v);
+            let v_s = scale_pow2(v, -mean_exp);
+            rsum.add(v_s / kf);
+            col_sums[c].add(v_s / nf);
+            grand_sum.add(v_s * inv_total);
         }
-        row_means.push(rsum.total() / kf);
+        row_means_s.push(rsum.total());
     }
-    let grand_mean = grand_sum.total() / (nf * kf);
-    let col_means: Vec<f64> = col_sums.iter().map(|s| s.total() / nf).collect();
+    let grand_mean_s = grand_sum.total();
+    let col_means_s: Vec<f64> = col_sums.iter().map(NeumaierSum::total).collect();
 
-    let mut max_dev = 0.0_f64;
-    for &cm in &col_means {
-        max_dev = max_dev.max((cm - grand_mean).abs());
+    let mut max_dev_s = 0.0_f64;
+    for &cm in &col_means_s {
+        max_dev_s = max_dev_s.max((cm - grand_mean_s).abs());
     }
-    for &rm in &row_means {
-        max_dev = max_dev.max((rm - grand_mean).abs());
+    for &rm in &row_means_s {
+        max_dev_s = max_dev_s.max((rm - grand_mean_s).abs());
     }
     for (r, row) in blocks.iter().enumerate() {
         for (c, &v) in row.iter().enumerate() {
-            max_dev = max_dev.max((v - row_means[r] - col_means[c] + grand_mean).abs());
+            let v_s = scale_pow2(v, -mean_exp);
+            max_dev_s = max_dev_s.max((v_s - row_means_s[r] - col_means_s[c] + grand_mean_s).abs());
         }
     }
-    let scale = pow2_ss_scale(max_dev);
+    let dev_exp = pow2_scale_exp(max_dev_s);
+    let exp = mean_exp + dev_exp;
 
     let mut ss_treat = NeumaierSum::new();
-    for &cm in &col_means {
-        let d = (cm - grand_mean) / scale;
+    for &cm in &col_means_s {
+        let d = scale_pow2(cm - grand_mean_s, -dev_exp);
         ss_treat.add(nf * d * d);
     }
     let mut ss_subj = NeumaierSum::new();
-    for &rm in &row_means {
-        let d = (rm - grand_mean) / scale;
+    for &rm in &row_means_s {
+        let d = scale_pow2(rm - grand_mean_s, -dev_exp);
         ss_subj.add(kf * d * d);
     }
     let mut ss_resid = NeumaierSum::new();
     for (r, row) in blocks.iter().enumerate() {
         for (c, &v) in row.iter().enumerate() {
-            let res = (v - row_means[r] - col_means[c] + grand_mean) / scale;
+            let v_s = scale_pow2(v, -mean_exp);
+            let res = scale_pow2(v_s - row_means_s[r] - col_means_s[c] + grand_mean_s, -dev_exp);
             ss_resid.add(res * res);
         }
     }
 
     let obs_count = n * k;
-    let scaled_max_abs = data_max_abs / scale;
+    let scaled_max_abs = scale_pow2(data_max_abs, -exp);
     let sst_s = clamp_ss_roundoff(ss_treat.total(), scaled_max_abs, obs_count);
     let sss_s = clamp_ss_roundoff(ss_subj.total(), scaled_max_abs, obs_count);
     let ssr_s = clamp_ss_roundoff(ss_resid.total(), scaled_max_abs, obs_count);
@@ -549,36 +593,40 @@ pub fn rm_one_way_anova(blocks: &[Vec<f64>]) -> Result<RmOneWayAnovaResult, Stat
 
     let partial_eta2 = partial_eta_squared(sst_s, ssr_s, sst_s + sss_s + ssr_s).unwrap_or(f64::NAN);
 
-    let sst = (sst_s * scale) * scale;
-    let sss = (sss_s * scale) * scale;
-    let ssr = (ssr_s * scale) * scale;
+    let unscale_ss = |v: f64| scale_pow2(scale_pow2(v, exp), exp);
+    let sst = unscale_ss(sst_s);
+    let sss = unscale_ss(sss_s);
+    let ssr = unscale_ss(ssr_s);
     let ss_total = sst + sss + ssr;
-    let mst = (mst_s * scale) * scale;
-    let mss = (mss_s * scale) * scale;
-    let msr = (msr_s * scale) * scale;
+    let mst = unscale_ss(mst_s);
+    let mss = unscale_ss(mss_s);
+    let msr = unscale_ss(msr_s);
 
-    Ok(RmOneWayAnovaResult {
-        n_subjects: n,
-        k_conditions: k,
-        ss_treatment: sst,
-        ss_subjects: sss,
-        ss_residual: ssr,
-        ss_total,
-        df_treatment: dft,
-        df_subjects: dfs,
-        df_residual: dfr,
-        ms_treatment: mst,
-        ms_subjects: mss,
-        ms_residual: msr,
-        f_treatment: f_treat,
-        p_uncorrected: p_uncorr,
-        p_greenhouse_geisser: p_gg,
-        p_huynh_feldt: p_hf,
-        f_subjects: f_subj,
-        p_subjects: p_subj,
-        sphericity,
-        partial_eta_squared: partial_eta2,
-    })
+    Ok((
+        RmOneWayAnovaResult {
+            n_subjects: n,
+            k_conditions: k,
+            ss_treatment: sst,
+            ss_subjects: sss,
+            ss_residual: ssr,
+            ss_total,
+            df_treatment: dft,
+            df_subjects: dfs,
+            df_residual: dfr,
+            ms_treatment: mst,
+            ms_subjects: mss,
+            ms_residual: msr,
+            f_treatment: f_treat,
+            p_uncorrected: p_uncorr,
+            p_greenhouse_geisser: p_gg,
+            p_huynh_feldt: p_hf,
+            f_subjects: f_subj,
+            p_subjects: p_subj,
+            sphericity,
+            partial_eta_squared: partial_eta2,
+        },
+        ScaledAnovaVariance { mse_scaled: msr_s, ss_total_scaled: sst_s + sss_s + ssr_s, exp },
+    ))
 }
 
 pub(crate) fn helmert_contrast_matrix(k: usize) -> Result<DenseMatrix, StatsError> {

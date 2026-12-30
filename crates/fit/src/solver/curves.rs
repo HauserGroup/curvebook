@@ -14,6 +14,7 @@ use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::roots::{RootOptions, brent_root};
 use curvebook_math::sum::NeumaierSum;
 
+use crate::solver::fit::dataset_is_x_saturated_or_constant_y;
 use crate::solver::layout::{ParamBinding, ParameterLayout};
 use crate::solver::lm::{fd_step_size, mat_get};
 use crate::solver::results::{InferenceAvailability, InterpolatedUnknown, SolverConfig};
@@ -29,6 +30,7 @@ pub(in crate::solver) struct CurveOverlayContext<'a> {
     pub(in crate::solver) ds_local_idx: usize,
     pub(in crate::solver) cov_unscaled: Option<&'a DenseMatrix>,
     pub(in crate::solver) sigma: f64,
+    pub(in crate::solver) weight_scale: f64,
     pub(in crate::solver) t_crit: f64,
     pub(in crate::solver) converged: bool,
     pub(in crate::solver) ambiguous: bool,
@@ -215,7 +217,7 @@ pub(in crate::solver) fn build_curve_overlay(ctx: &CurveOverlayContext<'_>) -> F
                 grad_ok = delta_grad_at_x_into(ctx.model, ctx.layout, ctx.theta, pt, &mut scratch);
             }
             let raw_quad = if grad_ok { quadratic_form_active(cov_u, &g, active) } else { f64::NAN };
-            if raw_quad.is_finite() && ctx.sigma.is_finite() {
+            if raw_quad.is_finite() && ctx.sigma.is_finite() && ctx.sigma > 0.0 {
                 let quad = raw_quad.max(0.0);
                 let se_f = ctx.sigma * quad.sqrt();
                 let b_lo = (y - ctx.t_crit * se_f).is_finite().then_some(y - ctx.t_crit * se_f);
@@ -225,7 +227,8 @@ pub(in crate::solver) fn build_curve_overlay(ctx: &CurveOverlayContext<'_>) -> F
                         let se_p = (y.max(0.0) + ctx.sigma * ctx.sigma * quad).sqrt();
                         (Some(y - ctx.t_crit * se_p), Some(y + ctx.t_crit * se_p))
                     } else if let Some(inv_w) = new_observation_inv_weight(ctx.solver.weighting, x, y, has_explicit_weights) {
-                        let se_p = ctx.sigma * (inv_w + quad).sqrt();
+                        let inv_w_s = (inv_w / ctx.weight_scale) / ctx.weight_scale;
+                        let se_p = ctx.sigma * (inv_w_s + quad).sqrt();
                         (
                             (y - ctx.t_crit * se_p).is_finite().then_some(y - ctx.t_crit * se_p),
                             (y + ctx.t_crit * se_p).is_finite().then_some(y + ctx.t_crit * se_p),
@@ -680,6 +683,7 @@ pub(in crate::solver) struct InterpolateCtx<'a> {
     pub(in crate::solver) ds_local_idx: usize,
     pub(in crate::solver) cov_unscaled: Option<&'a DenseMatrix>,
     pub(in crate::solver) sigma: f64,
+    pub(in crate::solver) weight_scale: f64,
     pub(in crate::solver) t_crit: f64,
     pub(in crate::solver) inference_availability: InferenceAvailability,
     pub(in crate::solver) solver: &'a SolverConfig,
@@ -691,7 +695,20 @@ pub(in crate::solver) struct InterpolateCtx<'a> {
 /// - `ci_lower..ci_upper`: inverse **mean-response** confidence interval (treats `y_target` as exact)
 /// - `pred_lower..pred_upper`: inverse **calibration / prediction** interval (includes new-observation error variance, Seber & Wild 1989).
 pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: InverseTarget) -> InterpolatedUnknown {
-    let InterpolateCtx { model, layout, theta: _, ds_params, ds, ds_local_idx, cov_unscaled, sigma, t_crit, inference_availability, solver } = *ctx;
+    let InterpolateCtx {
+        model,
+        layout,
+        theta: _,
+        ds_params,
+        ds,
+        ds_local_idx,
+        cov_unscaled,
+        sigma,
+        weight_scale,
+        t_crit,
+        inference_availability,
+        solver,
+    } = *ctx;
     let (row, replicate_subcolumn) = match target.response {
         UnknownResponse::Single((row, _)) => (row, None),
         UnknownResponse::Replicate { row, subcol, .. } => (row, Some(subcol)),
@@ -768,10 +785,12 @@ pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: 
         };
     };
 
+    let x_saturated_or_const = dataset_is_x_saturated_or_constant_y(&ds.points, layout, ds_local_idx);
     let ((ci_lower, ci_upper), (pred_lower, pred_upper)) = if inference_availability.is_available()
         && let Some(cov_u) = cov_unscaled
         && t_crit.is_finite()
         && sigma.is_finite()
+        && sigma > 0.0
     {
         let band_lo = scan_lo.min(x_hat - xb.span);
         let band_hi = scan_hi.max(x_hat + xb.span);
@@ -816,7 +835,8 @@ pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: 
                     let Some(inv_w_raw) = new_observation_inv_weight(solver.weighting, x, y, has_explicit_weights) else {
                         return f64::NAN;
                     };
-                    sigma * (inv_w_raw / observations + quad).sqrt()
+                    let inv_w_s = (inv_w_raw / weight_scale) / weight_scale;
+                    sigma * (inv_w_s / observations + quad).sqrt()
                 };
                 (y - t_crit * se_p) - y_target
             };
@@ -830,7 +850,8 @@ pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: 
                     let Some(inv_w_raw) = new_observation_inv_weight(solver.weighting, x, y, has_explicit_weights) else {
                         return f64::NAN;
                     };
-                    sigma * (inv_w_raw / observations + quad).sqrt()
+                    let inv_w_s = (inv_w_raw / weight_scale) / weight_scale;
+                    sigma * (inv_w_s / observations + quad).sqrt()
                 };
                 (y + t_crit * se_p) - y_target
             };
@@ -839,6 +860,8 @@ pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: 
             (CiBound::Open, CiBound::Open)
         };
         (band_crossing_interval_tabulated(&scan_ctx, mean_lo_val, mean_hi_val, &mut eval_mean_se), pred_bounds)
+    } else if inference_availability.is_available() && (x_saturated_or_const || (sigma.is_finite() && sigma <= 0.0)) {
+        ((CiBound::Unavailable, CiBound::Unavailable), (CiBound::Unavailable, CiBound::Unavailable))
     } else {
         ((CiBound::Open, CiBound::Open), (CiBound::Open, CiBound::Open))
     };
@@ -875,7 +898,20 @@ pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: 
 /// Predict `Y` at `x_val` with both the pointwise delta-method mean-response confidence interval
 /// (Bates & Watts 1988) and the single-observation prediction interval.
 pub(in crate::solver) fn interpolate_y_from_x(ctx: &InterpolateCtx<'_>, row: usize, x_val: f64) -> InterpolatedUnknown {
-    let InterpolateCtx { model, layout, theta, ds_params, ds, ds_local_idx, cov_unscaled, sigma, t_crit, inference_availability, solver } = *ctx;
+    let InterpolateCtx {
+        model,
+        layout,
+        theta,
+        ds_params,
+        ds,
+        ds_local_idx,
+        cov_unscaled,
+        sigma,
+        weight_scale,
+        t_crit,
+        inference_availability,
+        solver,
+    } = *ctx;
     let xb = dataset_x_bounds(ds);
     let has_explicit_weights = ds.points.iter().any(|pt| pt.explicit_weight.is_some());
     let model_ds_idx = layout.model_ds_index(ds_local_idx);
@@ -895,10 +931,12 @@ pub(in crate::solver) fn interpolate_y_from_x(ctx: &InterpolateCtx<'_>, row: usi
             inference_availability,
         };
     };
+    let x_saturated_or_const = dataset_is_x_saturated_or_constant_y(&ds.points, layout, ds_local_idx);
     let ((ci_lower, ci_upper), (pred_lower, pred_upper)) = if inference_availability.is_available()
         && let Some(cov_u) = cov_unscaled
         && t_crit.is_finite()
         && sigma.is_finite()
+        && sigma > 0.0
         && let Some(g) = delta_grad_at_x(model, layout, theta, ds_params, ds_local_idx, ds, x_val)
     {
         let raw_quad = quadratic_form(cov_u, &g);
@@ -918,7 +956,8 @@ pub(in crate::solver) fn interpolate_y_from_x(ctx: &InterpolateCtx<'_>, row: usi
                     (CiBound::Open, CiBound::Open)
                 }
             } else if let Some(inv_w) = new_observation_inv_weight(solver.weighting, x_val, y_hat, has_explicit_weights) {
-                let se_p = sigma * (inv_w + quad).sqrt();
+                let inv_w_s = (inv_w / weight_scale) / weight_scale;
+                let se_p = sigma * (inv_w_s + quad).sqrt();
                 if se_p.is_finite() {
                     (CiBound::Finite(y_hat - t_crit * se_p), CiBound::Finite(y_hat + t_crit * se_p))
                 } else {
@@ -931,6 +970,8 @@ pub(in crate::solver) fn interpolate_y_from_x(ctx: &InterpolateCtx<'_>, row: usi
         } else {
             ((CiBound::Open, CiBound::Open), (CiBound::Open, CiBound::Open))
         }
+    } else if inference_availability.is_available() && (x_saturated_or_const || (sigma.is_finite() && sigma <= 0.0)) {
+        ((CiBound::Unavailable, CiBound::Unavailable), (CiBound::Unavailable, CiBound::Unavailable))
     } else {
         ((CiBound::Open, CiBound::Open), (CiBound::Open, CiBound::Open))
     };

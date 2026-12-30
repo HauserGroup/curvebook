@@ -175,3 +175,140 @@ fn mv_two_group_numeric_levels_match_ordered_levels_for_neg_zero_and_near_intege
         assert!((scalar_val(&res, "t").abs() - expected.t_statistic.abs()).abs() < 1e-12, "codes=({code_a}, {code_b})");
     }
 }
+
+#[test]
+fn two_group_parametric_handles_ulp_constant_subnormal_and_n2_levene() {
+    let conf = ConfidenceLevel::DEFAULT_95;
+    let a_ulp = vec![0.3; 10];
+    let b_ulp = vec![0.1_f64 + 0.2_f64; 10];
+    // Within-group 1-ULP mix (raw sample_sd > 0 without rounding guard).
+    let a_mix = [0.3, 0.3, 0.1_f64 + 0.2_f64, 0.3, 0.1_f64 + 0.2_f64, 0.3];
+    let b_mix = [0.1_f64 + 0.2_f64, 0.3, 0.3, 0.1_f64 + 0.2_f64, 0.3, 0.1_f64 + 0.2_f64];
+
+    // Parametric tests reject 1-ULP constant groups / differences / ratios with ZeroVariance.
+    assert!(matches!(unpaired_t_test(&a_ulp, &b_ulp, true, conf), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(welch_t_test(&a_ulp, &b_ulp, true, conf), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(unpaired_t_test(&a_mix, &b_mix, true, conf), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(welch_t_test(&a_mix, &b_mix, true, conf), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(paired_t_test(&a_ulp, &b_ulp, true, conf), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(paired_t_test(&[1.1, 2.1, 3.1, 4.1, 5.1], &[1.0, 2.0, 3.0, 4.0, 5.0], true, conf), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(ratio_paired_t_test(&[0.3, 0.6, 0.9, 1.2, 1.5], &[0.1, 0.2, 0.3, 0.4, 0.5], true, conf), Err(StatsError::ZeroVariance { .. })));
+
+    // Subnormal unpaired_t, welch_t, and paired_t at 5e-324 match unscaled t and P to full precision.
+    let base_a = [10.0, 12.0, 11.0, 13.0, 12.0, 11.0];
+    let base_b = [13.0, 16.0, 14.0, 17.0, 16.0, 14.0];
+    let sub_a: Vec<f64> = base_a.into_iter().map(|v| v * 5e-324).collect();
+    let sub_b: Vec<f64> = base_b.into_iter().map(|v| v * 5e-324).collect();
+    let p_base = paired_t_test(&base_a, &base_b, true, conf).expect("base paired_t");
+    let p_sub = paired_t_test(&sub_a, &sub_b, true, conf).expect("subnormal paired_t");
+    assert!(p_sub.t_statistic.is_finite() && (p_sub.t_statistic - p_base.t_statistic).abs() < 1e-12);
+    assert!((p_sub.p_value - p_base.p_value).abs() < 1e-12);
+    assert!(p_sub.ci.0 < p_sub.ci.1, "subnormal paired_t CI collapsed: {:?}", p_sub.ci);
+    assert!(p_sub.hedges_gz_ci.is_some());
+
+    let u_base = unpaired_t_test(&base_a, &base_b, true, conf).expect("base unpaired_t");
+    let u_sub = unpaired_t_test(&sub_a, &sub_b, true, conf).expect("subnormal unpaired_t");
+    assert!((u_sub.t_statistic - u_base.t_statistic).abs() < 1e-12);
+    assert!((u_sub.p_value - u_base.p_value).abs() < 1e-12);
+    assert!(u_sub.ci.0 < u_sub.ci.1, "subnormal unpaired_t CI collapsed: {:?}", u_sub.ci);
+
+    let w_base = welch_t_test(&base_a, &base_b, true, conf).expect("base welch_t");
+    let w_sub = welch_t_test(&sub_a, &sub_b, true, conf).expect("subnormal welch_t");
+    assert!((w_sub.t_statistic - w_base.t_statistic).abs() < 1e-12);
+    assert!((w_sub.p_value - w_base.p_value).abs() < 1e-12);
+    assert!(w_sub.ci.0 < w_sub.ci.1, "subnormal welch_t CI collapsed: {:?}", w_sub.ci);
+
+    // n = 2 per group leaves Levene undefined (ss_within == 0); unpaired_t omits levene_median instead of F=+Inf, P=0.
+    let n2_res = unpaired_t_test(&[0.0, 1.0], &[0.0, 1.0001], true, conf).expect("n=2 unpaired_t");
+    assert!(n2_res.levene_median.is_none());
+    assert!(n2_res.f_test.p_value > 0.9);
+}
+
+#[test]
+fn two_group_nonparametric_handles_ulp_constant_and_distant_outlier() {
+    let conf = ConfidenceLevel::DEFAULT_95;
+    let a_ulp = vec![0.3; 10];
+    let b_ulp = vec![0.1_f64 + 0.2_f64; 10];
+
+    // Nonparametric two-group tests return null P = 1 and omit zero-width CIs on 1-ULP identical data.
+    let mw = mann_whitney_u(&a_ulp, &b_ulp, true, conf).expect("ulp MW");
+    assert_eq!(mw.p_value, 1.0);
+    assert_eq!(mw.hodges_lehmann_diff, 0.0);
+    assert_eq!(mw.hodges_lehmann_ci, None);
+    assert_eq!(mw.cliffs_delta_ci, None);
+
+    // A single 1e17 outlier must NOT snap a genuine O(1) Hodges-Lehmann shift to 0 or drop its CI.
+    let mw_out = mann_whitney_u(&[1.0, 2.0, 3.0, 4.0, 1.0e17], &[0.0, 1.0, 2.0, 3.0, 4.0], true, conf).expect("outlier MW");
+    assert!((mw_out.hodges_lehmann_diff - 1.0).abs() < 1e-12, "got {}", mw_out.hodges_lehmann_diff);
+    let (lo, hi) = mw_out.hodges_lehmann_ci.expect("genuine CI must survive distant 1e17 outlier");
+    assert!(lo < hi);
+
+    let bm = brunner_munzel(&a_ulp, &b_ulp, true, conf).expect("ulp BM");
+    assert!(bm.all_tied);
+    assert_eq!(bm.p_value, 1.0);
+
+    let wx = wilcoxon_matched_pairs(&a_ulp, &b_ulp, true, conf, true).expect("ulp Wilcoxon");
+    assert_eq!(wx.p_value, 1.0);
+    assert_eq!(wx.hodges_lehmann_ci, None);
+
+    let ps = paired_sign_test(&a_ulp, &b_ulp, true, conf).expect("ulp sign");
+    assert_eq!(ps.n_nonzero, 0);
+    assert_eq!(ps.p_value, 1.0);
+    assert_eq!(ps.ci, None);
+
+    // KS rejects n < 2 per group and returns D = 0, P = 1 on 1-ULP identical groups.
+    assert!(matches!(ks_two_sample(&[1.0], &[2.0]), Err(StatsError::InsufficientSampleSize { required: 2, actual: 1, .. })));
+    let ks = ks_two_sample(&a_ulp, &b_ulp).expect("ulp KS");
+    assert_eq!(ks.d_statistic, 0.0);
+    assert_eq!(ks.p_value, 1.0);
+}
+
+#[test]
+fn shift_function_sheet_omits_excludes_zero_on_zero_se_and_bootstrap_rejects_constant() {
+    use curvebook_doc::{BootstrapCiMethod, BootstrapCiSpec, ColumnDesignHint, ColumnTable, ResultCell};
+
+    use crate::bootstrap::{bootstrap_one_sample_median, bootstrap_two_group_paired, bootstrap_two_group_unpaired};
+
+    let conf = ConfidenceLevel::DEFAULT_95;
+
+    // F35: shift_function sheet omits CI bounds and Excludes Zero (Simultaneous) when bootstrap_se == 0.
+    let mut col = ColumnTable::new(ColumnDesignHint::default(), 2, 4).unwrap();
+    col.data_sets[0].title = String::from("A");
+    col.data_sets[1].title = String::from("B");
+    for r in 0..4 {
+        col.data_sets[0].cells[r][0] = Cell::number(5.0);
+        col.data_sets[1].cells[r][0] = Cell::number(2.0);
+    }
+    let sheet = DataSheet::new(SheetId::new("sf-const"), "SF Const", TableArchetype::Column(col)).unwrap();
+    let tg = TwoGroupSpec {
+        method: TwoGroupMethod::ShiftFunction,
+        bootstrap_ci: Some(BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 200, seed: 42 }),
+        ..TwoGroupSpec::default()
+    };
+    let spec = AnalysisSpec::new(SheetId::new("res-sf"), sheet.id.clone(), AnalysisKind::TwoGroupComparison(tg.clone())).unwrap();
+    let res = run_two_group_analysis(&sheet, &spec, &tg).unwrap();
+    let tab = res.tabs.iter().find(|t| t.id == "shift-function").expect("shift-function tab");
+    for row in &tab.rows {
+        assert_eq!(row[5], ResultCell::Empty, "CI lower should be Empty when SE=0");
+        assert_eq!(row[6], ResultCell::Empty, "CI upper should be Empty when SE=0");
+        assert_eq!(row[7], ResultCell::Empty, "Excludes Zero should be Empty when SE=0");
+    }
+    let chk = res.checklist.iter().find(|c| c.assumption == "Doksum decile shift function").unwrap();
+    assert!(chk.diagnostic_metric.as_deref().is_some_and(|m| m.contains("omitted")), "metric={:?}", chk.diagnostic_metric);
+
+    // F33: both Percentile and BCa reject constant and 1-ULP-constant samples/groups/paired diffs.
+    let ulp_col = [0.3, 0.3, 0.3, 0.1_f64 + 0.2_f64, 0.1_f64 + 0.2_f64];
+    for method in [BootstrapCiMethod::Percentile, BootstrapCiMethod::Bca] {
+        let bspec = BootstrapCiSpec { method, resamples: 200, seed: 42 };
+        assert!(matches!(bootstrap_one_sample_median(&[5.0; 5], conf, bspec), Err(StatsError::ZeroVariance { .. })));
+        assert!(matches!(bootstrap_one_sample_median(&ulp_col, conf, bspec), Err(StatsError::ZeroVariance { .. })));
+
+        let unp = bootstrap_two_group_unpaired(&[5.0; 5], &[6.0; 5], conf, bspec).unwrap();
+        assert!(matches!(unp.mean_difference, Err(StatsError::ZeroVariance { .. })));
+        assert!(matches!(unp.median_difference, Err(StatsError::ZeroVariance { .. })));
+
+        let paired = bootstrap_two_group_paired(&[1.1, 2.1, 3.1, 4.1, 5.1], &[1.0, 2.0, 3.0, 4.0, 5.0], conf, bspec).unwrap();
+        assert!(matches!(paired.mean_difference, Err(StatsError::ZeroVariance { .. })));
+        assert!(matches!(paired.median_difference, Err(StatsError::ZeroVariance { .. })));
+    }
+}

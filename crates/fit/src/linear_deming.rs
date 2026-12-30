@@ -15,9 +15,9 @@
 //!
 //! Reference: Bland, J. M. & Altman, D. G. (1996). Measurement error. *BMJ* 313(7059), 744. doi:10.1136/bmj.313.7059.744
 
-use curvebook_math::ConfidenceLevel;
 use curvebook_math::dist::student_t_two_sided_isf;
-use curvebook_math::sum::{NeumaierSum, SummaryMoments};
+use curvebook_math::sum::{NeumaierSum, SummaryMoments, scaled_sum_squares};
+use curvebook_math::{ConfidenceLevel, SafeClamp};
 
 use crate::linear::LinearResidual;
 use curvebook_fit_models::error::FitError;
@@ -241,7 +241,13 @@ pub fn deming_regression(points: &[DataPoint], opts: &DemingOptions) -> Result<D
         let dxx = factor * dx * dx;
         let dyy = factor * dy * dy;
         let dxy = factor * dx * dy;
-        let high_leverage = n <= 32 || dxx > 0.9 * s_xx_full || dyy > 0.9 * s_yy_full || !dxx.is_finite() || !dyy.is_finite();
+        let high_leverage = n <= 32
+            || s_xx_full <= f64::MIN_POSITIVE * 1e6
+            || s_yy_full <= f64::MIN_POSITIVE * 1e6
+            || dxx > 0.9 * s_xx_full
+            || dyy > 0.9 * s_yy_full
+            || !dxx.is_finite()
+            || !dyy.is_finite();
         let res = if high_leverage {
             sub_x.clear();
             sub_y.clear();
@@ -273,12 +279,15 @@ pub fn deming_regression(points: &[DataPoint], opts: &DemingOptions) -> Result<D
 
     let df = n - 2;
     let t_crit = student_t_two_sided_isf(opts.confidence_level.alpha(), df as f64)?;
-    let (se_slope, se_intercept, ci_slope, ci_intercept) = if jack_valid {
+    let y_const = curvebook_math::varies_only_by_rounding(&ys);
+    let (se_slope, se_intercept, ci_slope, ci_intercept) = if y_const || !jack_valid {
+        (f64::NAN, f64::NAN, (f64::NAN, f64::NAN), (f64::NAN, f64::NAN))
+    } else {
         let se_s = jackknife_se(&jack_slopes);
         let se_i = jackknife_se(&jack_ints);
-        (se_s, se_i, (slope - t_crit * se_s, slope + t_crit * se_s), (intercept - t_crit * se_i, intercept + t_crit * se_i))
-    } else {
-        (f64::NAN, f64::NAN, (f64::NAN, f64::NAN), (f64::NAN, f64::NAN))
+        let ci_s = if se_s.is_finite() && se_s > 0.0 { (slope - t_crit * se_s, slope + t_crit * se_s) } else { (f64::NAN, f64::NAN) };
+        let ci_i = if se_i.is_finite() && se_i > 0.0 { (intercept - t_crit * se_i, intercept + t_crit * se_i) } else { (f64::NAN, f64::NAN) };
+        (se_s, se_i, ci_s, ci_i)
     };
 
     let residuals = xs
@@ -363,41 +372,93 @@ pub(crate) fn fit_deming_core(xs: &[f64], ys: &[f64], lambda: f64) -> Result<(f6
     Ok((m.slope, m.intercept, m.sy_x))
 }
 
+fn deming_slope_from_norms(mx: f64, my: f64, ax: f64, ay: f64, r_xy: f64, lambda: f64) -> Result<(f64, f64), FitError> {
+    if !ax.is_finite() || !ay.is_finite() || !r_xy.is_finite() {
+        return Err(FitError::InvalidParameter { name: "data", reason: String::from("centered covariance overflowed f64 range") });
+    }
+    let sqrt_l = lambda.sqrt();
+    let py_raw = sqrt_l * ay;
+    let slope = if r_xy == 0.0 || ax == 0.0 || ay == 0.0 {
+        let vertical_axis = if py_raw.is_finite() { py_raw >= ax } else { ay >= ax / sqrt_l };
+        if vertical_axis {
+            return Err(FitError::InvalidParameter { name: "data", reason: String::from("zero X-Y covariance with vertical Deming axis") });
+        }
+        0.0
+    } else if !py_raw.is_finite() {
+        let inv_scale = (ax / sqrt_l) / ay;
+        let u = 1.0 - inv_scale * inv_scale;
+        let v = 2.0 * inv_scale * r_xy;
+        let disc = u.hypot(v);
+        let s_l = if u >= 0.0 { (u + disc) / v } else { v / (-u + disc) };
+        s_l / sqrt_l
+    } else if py_raw == 0.0 {
+        (ay / ax) * r_xy
+    } else {
+        let m = ax.max(py_raw);
+        let px = ax / m;
+        let py = py_raw / m;
+        let u = py * py - px * px;
+        let v = 2.0 * px * py * r_xy;
+        let disc = u.hypot(v);
+        let s_l = if u >= 0.0 { (u + disc) / v } else { v / (-u + disc) };
+        s_l / sqrt_l
+    };
+    if !slope.is_finite() {
+        return Err(FitError::InvalidParameter { name: "data", reason: String::from("Deming slope is non-finite") });
+    }
+    let intercept = my - slope * mx;
+    if !intercept.is_finite() {
+        return Err(FitError::InvalidParameter { name: "data", reason: String::from("Deming intercept is non-finite") });
+    }
+    Ok((slope, intercept))
+}
+
 fn fit_deming_core_with_moments(xs: &[f64], ys: &[f64], lambda: f64) -> Result<DemingMoments, FitError> {
+    let x_const = curvebook_math::varies_only_by_rounding(xs);
+    let y_const = curvebook_math::varies_only_by_rounding(ys);
     let mx = SummaryMoments::from_slice(xs)?;
     let my = SummaryMoments::from_slice(ys)?;
-    let mut dx_acc = NeumaierSum::new();
-    let mut dy_acc = NeumaierSum::new();
-    let mut xy_acc = NeumaierSum::new();
-    for (&x, &y) in xs.iter().zip(ys.iter()) {
-        let dx = x - mx.mean;
-        let dy = y - my.mean;
-        dx_acc.add(dx);
-        dy_acc.add(dy);
-        let p = dx * dy;
-        xy_acc.add(p);
-        xy_acc.add(dx.mul_add(dy, -p));
-    }
-    let s_xx = mx.css;
-    let s_yy = my.css;
-    let s_xy = xy_acc.total() - (dx_acc.total() * dy_acc.total()) / (xs.len() as f64);
-    let (slope, intercept) = deming_slope_and_intercept(mx.mean, my.mean, s_xx, s_yy, s_xy, lambda)?;
-
-    let sy_x = if xs.len() > 2 {
-        let scale = 1.0_f64.hypot(lambda.sqrt() * slope.abs());
-        let mut d_ss = NeumaierSum::new();
-        for (&x, &y) in xs.iter().zip(ys.iter()) {
-            let r = (y - (intercept + slope * x)) / scale;
-            d_ss.add(r * r);
-        }
-        (d_ss.total().max(0.0) / ((xs.len() - 2) as f64)).sqrt()
+    let x_mean = if x_const { xs.first().copied().unwrap_or(mx.mean) } else { mx.mean };
+    let y_mean = if y_const { ys.first().copied().unwrap_or(my.mean) } else { my.mean };
+    let (sx_scale, sx_q) = if x_const { (0.0, 0.0) } else { scaled_sum_squares(xs.iter().map(|&x| x - x_mean)) };
+    let (sy_scale, sy_q) = if y_const { (0.0, 0.0) } else { scaled_sum_squares(ys.iter().map(|&y| y - y_mean)) };
+    let ax = if sx_scale > 0.0 && sx_q > 0.0 { sx_scale * sx_q.sqrt() } else { 0.0 };
+    let ay = if sy_scale > 0.0 && sy_q > 0.0 { sy_scale * sy_q.sqrt() } else { 0.0 };
+    let s_xx = if x_const { 0.0 } else { mx.css };
+    let s_yy = if y_const { 0.0 } else { my.css };
+    let (r_xy, s_xy) = if x_const || y_const || sx_scale <= 0.0 || sy_scale <= 0.0 || sx_q <= 0.0 || sy_q <= 0.0 {
+        (0.0, 0.0)
     } else {
+        let mut dx_acc = NeumaierSum::new();
+        let mut dy_acc = NeumaierSum::new();
+        let mut xy_acc = NeumaierSum::new();
+        for (&x, &y) in xs.iter().zip(ys.iter()) {
+            let ux = (x - x_mean) / sx_scale;
+            let uy = (y - y_mean) / sy_scale;
+            dx_acc.add(ux);
+            dy_acc.add(uy);
+            let p = ux * uy;
+            xy_acc.add(p);
+            xy_acc.add(ux.mul_add(uy, -p));
+        }
+        let s_xy_norm = xy_acc.total() - (dx_acc.total() * dy_acc.total()) / (xs.len() as f64);
+        let r = (s_xy_norm / (sx_q.sqrt() * sy_q.sqrt())).clamp_or_lo(-1.0, 1.0);
+        let raw_sxy = (s_xy_norm * sx_scale) * sy_scale;
+        (r, if raw_sxy.is_finite() { raw_sxy } else { 0.0 })
+    };
+    let (slope, intercept) = deming_slope_from_norms(x_mean, y_mean, ax, ay, r_xy, lambda)?;
+
+    let sy_x = if y_const || xs.len() <= 2 {
         0.0
+    } else {
+        let scale = 1.0_f64.hypot(lambda.sqrt() * slope.abs());
+        let (r_scale, r_q) = scaled_sum_squares(xs.iter().zip(ys.iter()).map(|(&x, &y)| (y - (intercept + slope * x)) / scale));
+        if !r_scale.is_finite() || !r_q.is_finite() { f64::NAN } else { r_scale * (r_q / ((xs.len() - 2) as f64)).sqrt() }
     };
     if !sy_x.is_finite() {
         return Err(FitError::InvalidParameter { name: "data", reason: String::from("Deming residual SD overflowed f64 range") });
     }
-    Ok(DemingMoments { slope, intercept, sy_x, x_mean: mx.mean, y_mean: my.mean, s_xx, s_yy, s_xy })
+    Ok(DemingMoments { slope, intercept, sy_x, x_mean, y_mean, s_xx, s_yy, s_xy })
 }
 
 /// Leave-one-out jackknife standard error `sqrt((n - 1)/n * sum (theta_(i) - theta_bar)^2)`
@@ -407,9 +468,18 @@ fn jackknife_se(vals: &[f64]) -> f64 {
     if n < 2 {
         return 0.0;
     }
-    let Ok(m) = SummaryMoments::from_slice(vals) else {
+    let mut sum = NeumaierSum::new();
+    for &v in vals {
+        if !v.is_finite() {
+            return f64::NAN;
+        }
+        sum.add(v);
+    }
+    let mean = sum.total() / (n as f64);
+    let (scale, q) = scaled_sum_squares(vals.iter().map(|&v| v - mean));
+    if !scale.is_finite() || !q.is_finite() {
         return f64::NAN;
-    };
+    }
     let factor = ((n - 1) as f64) / (n as f64);
-    (factor * m.css).sqrt()
+    scale * (factor * q).sqrt()
 }

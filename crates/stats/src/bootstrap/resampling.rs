@@ -70,19 +70,24 @@ pub(super) fn finalize_bootstrap_interval_core(
     let bootstrap_se = moments.sample_sd().unwrap_or(0.0);
     replicates.sort_unstable_by(f64::total_cmp);
 
+    if curvebook_math::varies_only_by_rounding(&replicates) {
+        let context = match spec.method {
+            BootstrapCiMethod::Percentile => "bootstrap percentile CI (degenerate bootstrap distribution)",
+            BootstrapCiMethod::Bca => "bootstrap BCa bias correction (degenerate bootstrap distribution)",
+        };
+        return Err(StatsError::ZeroVariance { context });
+    }
+
     let (alpha1, alpha2, bias_correction_z0, acceleration_a) = match spec.method {
         BootstrapCiMethod::Percentile => {
             let half_alpha = 0.5 * confidence.alpha();
             (half_alpha, 1.0 - half_alpha, None, None)
         }
         BootstrapCiMethod::Bca => {
-            // CB-1604: Reject genuinely constant bootstrap distributions (`min == max`), and apply
-            // the tie-symmetric mid-p proportion `(count(< est) + 0.5 * count(== est)) / B` so
-            // discrete statistics (medians, median differences, Cliff's delta) preserve sign-flip
-            // symmetry and remain defined when the sample statistic sits on a boundary tie.
-            if replicates[0] == replicates[b - 1] {
-                return Err(StatsError::ZeroVariance { context: "bootstrap BCa bias correction (degenerate bootstrap distribution)" });
-            }
+            // CB-1604: Apply the tie-symmetric mid-p proportion
+            // `(count(< est) + 0.5 * count(== est)) / B` so discrete statistics (medians, median
+            // differences, Cliff's delta) preserve sign-flip symmetry and remain defined when the
+            // sample statistic sits on a boundary tie.
             let count_less = replicates.iter().filter(|&&v| v < estimate).count();
             let count_equal = replicates.iter().filter(|&&v| v == estimate).count();
             let prop_less = ((count_less as f64) + 0.5 * (count_equal as f64)) / (b as f64);
@@ -138,6 +143,9 @@ where
         return Err(StatsError::InsufficientSampleSize { context: "bootstrap CI", required: 2, actual: n }.into());
     }
     validate_bootstrap_budget(spec, n, n)?;
+    if curvebook_math::varies_only_by_rounding(values) {
+        return Err(StatsError::ZeroVariance { context: "bootstrap CI (constant or rounding-identical sample)" }.into());
+    }
 
     let mut obs_buf = values.to_vec();
     let estimate = stat(&mut obs_buf)?;
@@ -239,6 +247,9 @@ where
         return Err(StatsError::InsufficientSampleSize { context: "two-sample bootstrap CI (group B)", required: 2, actual: nb }.into());
     }
     validate_bootstrap_budget(spec, na.max(nb), na.saturating_add(nb))?;
+    if curvebook_math::varies_only_by_rounding(group_a) && curvebook_math::varies_only_by_rounding(group_b) {
+        return Err(StatsError::ZeroVariance { context: "two-sample bootstrap CI (constant or rounding-identical groups)" }.into());
+    }
 
     let mut obs_a = group_a.to_vec();
     let mut obs_b = group_b.to_vec();

@@ -15,13 +15,13 @@ use curvebook_math::dist::{chi2_sf, norm_two_sided_isf};
 use curvebook_math::linalg::{DenseMatrix, svd};
 use curvebook_math::sum::NeumaierSum;
 
+use super::irls_linalg::{WeightedFisherSpec, invert_weighted_fisher_info, standardize_glm_design_robust};
 use super::logistic::{
-    build_glm_term_estimates, fisher_null_diagonal, invert_glm_fisher_information, resolve_glm_beta_cis, se_from_standardized_cov,
-    standardize_glm_design, transform_cov_from_standardized, uncenter_beta,
+    build_glm_term_estimates, resolve_glm_beta_cis, se_from_standardized_cov, standardize_glm_design, transform_cov_from_standardized, uncenter_beta,
 };
 use super::poisson::{CountGlmIrlsConfig, PoissonIrlsSolution, run_count_glm_irls_loop, run_poisson_irls_loop};
 use super::{GlmFitOpts, MultipleNegBinResult};
-use crate::glm_ext::{ProfileCiFitInput, accumulate_weighted_xtx, compute_glm_sandwich_cov, profile_ci_negbin_cancellable};
+use crate::glm_ext::{ProfileCiFitInput, compute_glm_sandwich_cov, profile_ci_negbin_cancellable};
 use curvebook_stats_core::error::{CancellableStatsError, StatsError};
 use curvebook_stats_core::primitives::regression::compute_vifs;
 
@@ -305,17 +305,32 @@ fn eval_negbin_half_dev(z_mat: &DenseMatrix, y_counts: &[f64], theta: f64, b: &[
     Some((half_dev.total().max(0.0), mu_vec, eta_vec))
 }
 
-fn run_negbin_irls_loop(z_mat: &DenseMatrix, y_counts: &[f64], beta_z: Vec<f64>, theta: f64) -> Result<PoissonIrlsSolution, StatsError> {
+fn run_negbin_irls_loop(
+    z_mat: &DenseMatrix,
+    y_counts: &[f64],
+    beta_z: Vec<f64>,
+    theta: f64,
+    has_const_intercept: bool,
+) -> Result<PoissonIrlsSolution, StatsError> {
     run_count_glm_irls_loop(
         z_mat,
         y_counts,
         beta_z,
-        CountGlmIrlsConfig { eta_err_name: "negbin_eta", algo_name: "Negative Binomial NB2 IRLS", step_tol: 1.0e-8, check_separation: true },
+        CountGlmIrlsConfig {
+            eta_err_name: "negbin_eta",
+            algo_name: "Negative Binomial NB2 IRLS",
+            step_tol: 1.0e-8,
+            check_separation: true,
+            has_const_intercept,
+        },
         |b| eval_negbin_half_dev(z_mat, y_counts, theta, b),
         |yr, mu| {
-            let m = mu.max(1e-12);
-            let denom = theta + m;
-            ((theta / denom) * (yr - m), ((theta * m) / denom).max(1e-12))
+            if mu.is_finite() && mu > 0.0 {
+                let inv = 1.0 / (1.0 + mu / theta);
+                (inv * (yr - mu), mu * inv)
+            } else {
+                (yr, 0.0)
+            }
         },
     )
 }
@@ -398,11 +413,12 @@ pub(super) fn multiple_negbin_regression_with_options(
             return Err(StatsError::InvalidParameter { name: "negbin_y", value: yc });
         }
     }
-    let (z_mat, means, scales, has_const_intercept) = standardize_glm_design(x)?;
+    let (z_mat, _, _, has_const_intercept) = standardize_glm_design(x)?;
     let z_rank = svd(&z_mat)?.rank();
     if z_rank < p {
         return Err(StatsError::Math(curvebook_math::MathError::SingularMatrix { rank: z_rank, expected_rank: p }));
     }
+    let (u_mat, centers_u, scales_u, _) = standardize_glm_design_robust(x)?;
 
     let nf = n as f64;
     let mut y_sum = NeumaierSum::new();
@@ -414,7 +430,6 @@ pub(super) fn multiple_negbin_regression_with_options(
         return Err(StatsError::InvalidParameter { name: "negbin_events", value: 0.0 });
     }
     let y_mean = y_mean_raw.max(1e-6);
-    let diag_null_z = fisher_null_diagonal(&z_mat, y_mean);
     let mut beta_init = vec![0.0_f64; p];
     if has_const_intercept {
         beta_init[0] = y_mean.ln();
@@ -422,7 +437,7 @@ pub(super) fn multiple_negbin_regression_with_options(
 
     // Step 1: Fit nested Poisson GLM to initialize beta and obtain exact l_Poisson for the LRT.
     // `run_poisson_irls_loop` already enforces the exact log-link separation check.
-    let pois_sol = run_poisson_irls_loop(&z_mat, y_counts, beta_init)?;
+    let pois_sol = run_poisson_irls_loop(&u_mat, y_counts, beta_init, has_const_intercept)?;
     if !pois_sol.converged {
         return Err(StatsError::NotConverged { algorithm: "Negative Binomial NB2 IRLS" });
     }
@@ -458,7 +473,7 @@ pub(super) fn multiple_negbin_regression_with_options(
                 let prev_ll = ll_curr;
                 let prev_beta = beta_z.clone();
 
-                let irls = run_negbin_irls_loop(&z_mat, y_counts, beta_z, theta_hat)?;
+                let irls = run_negbin_irls_loop(&u_mat, y_counts, beta_z, theta_hat, has_const_intercept)?;
                 if !irls.converged {
                     return Err(StatsError::NotConverged { algorithm: "Negative Binomial NB2 IRLS" });
                 }
@@ -469,7 +484,7 @@ pub(super) fn multiple_negbin_regression_with_options(
                 match estimate_theta_mle(y_counts, &mus, &ln_fact, ll_poisson, Some(theta_hat)) {
                     ThetaMleEstimate::PoissonLimit => {
                         // Fall back cleanly to the converged Poisson limit solution.
-                        let pois_refit = run_poisson_irls_loop(&z_mat, y_counts, beta_z)?;
+                        let pois_refit = run_poisson_irls_loop(&u_mat, y_counts, beta_z, has_const_intercept)?;
                         beta_z = pois_refit.beta_z;
                         mus = pois_refit.mus;
                         hd_curr = pois_refit.hd_curr;
@@ -502,12 +517,12 @@ pub(super) fn multiple_negbin_regression_with_options(
     }
 
     // Recompute half-deviance at final (beta_z, theta_hat) so deviance is exact at final theta.
-    if !poisson_limit_reached && let Some((hd_final, mus_final, _)) = eval_negbin_half_dev(&z_mat, y_counts, theta_hat, &beta_z) {
+    if !poisson_limit_reached && let Some((hd_final, mus_final, _)) = eval_negbin_half_dev(&u_mat, y_counts, theta_hat, &beta_z) {
         hd_curr = hd_final;
         mus = mus_final;
     }
 
-    let beta = uncenter_beta(&beta_z, &means, &scales, has_const_intercept);
+    let beta = uncenter_beta(&beta_z, &centers_u, &scales_u, has_const_intercept);
     let mu_null = if has_const_intercept { y_mean } else { 1.0 };
     // Conditional null deviance evaluated at the full-model dispersion `theta_hat` (MASS::glm.nb$null.deviance).
     let dev_null = if poisson_limit_reached {
@@ -554,30 +569,51 @@ pub(super) fn multiple_negbin_regression_with_options(
 
     // Fisher information & Pearson chi-square at final (mu, theta).
     let (info_weights, pearson_chi2) = negbin_fisher_weights_and_pearson_chi2(y_counts, &mus, theta_hat, poisson_limit_reached);
-    let info_z_mat = accumulate_weighted_xtx(&z_mat, &info_weights)?;
-    let cov_z = invert_glm_fisher_information(&info_z_mat, &diag_null_z, true)?;
-    let cov_canonical = transform_cov_from_standardized(&cov_z, &means, &scales, has_const_intercept)?;
+    let need_zw = dispersion_mode == GlmDispersionMode::RobustSandwich;
+    let wcov = invert_weighted_fisher_info(&WeightedFisherSpec {
+        u_mat: &u_mat,
+        weights: &info_weights,
+        centers: &centers_u,
+        scales: &scales_u,
+        has_const_intercept,
+        w_null: y_mean,
+        converged: true,
+        need_z_w_mat: need_zw,
+    })?;
+    let cov_canonical = transform_cov_from_standardized(&wcov.cov_z_w, &wcov.means_w, &wcov.scales_w, has_const_intercept)?;
 
     let df_resid = (n - p) as f64;
     let dispersion = pearson_chi2 / df_resid.max(1.0);
     let z_crit = norm_two_sided_isf(confidence.alpha())?;
-    let (cov_z_effective, cov_effective) = match dispersion_mode {
-        GlmDispersionMode::Canonical | GlmDispersionMode::QuasiPoisson => (cov_z.clone(), cov_canonical.clone()),
+    let zero_resid_fit =
+        y_counts.iter().zip(mus.iter()).all(|(&yr, &mr)| mr.is_finite() && (yr - mr).abs() <= 64.0 * f64::EPSILON * yr.abs().max(mr.abs()));
+    let (cov_effective, se_effective) = match dispersion_mode {
+        GlmDispersionMode::Canonical | GlmDispersionMode::QuasiPoisson => {
+            let se_eff = se_from_standardized_cov(&wcov.cov_z_w, &wcov.means_w, &wcov.scales_w, has_const_intercept);
+            (cov_canonical.clone(), se_eff)
+        }
         GlmDispersionMode::RobustSandwich => {
-            let score_res: Vec<f64> = y_counts
-                .iter()
-                .zip(mus.iter())
-                .map(|(&y, &m)| if poisson_limit_reached { y - m } else { (theta_hat / (theta_hat + m)) * (y - m) })
-                .collect();
-            let hc1 = nf / df_resid.max(1.0);
-            let cov_z_sand = compute_glm_sandwich_cov(&z_mat, &score_res, &cov_z, hc1)?;
-            let cov_eff = transform_cov_from_standardized(&cov_z_sand, &means, &scales, has_const_intercept)?;
-            (cov_z_sand, cov_eff)
+            if zero_resid_fit {
+                (DenseMatrix::from_row_major(p, p, vec![f64::NAN; p * p])?, vec![f64::NAN; p])
+            } else if let Some(zw_mat) = wcov.z_w_mat.as_ref() {
+                let score_res: Vec<f64> = y_counts
+                    .iter()
+                    .zip(mus.iter())
+                    .map(|(&y, &m)| if poisson_limit_reached { y - m } else { (theta_hat / (theta_hat + m)) * (y - m) })
+                    .collect();
+                let hc1 = nf / df_resid.max(1.0);
+                let cov_z_sand = compute_glm_sandwich_cov(zw_mat, &score_res, &wcov.cov_z_w, hc1)?;
+                let cov_eff = transform_cov_from_standardized(&cov_z_sand, &wcov.means_w, &wcov.scales_w, has_const_intercept)?;
+                let se_eff = se_from_standardized_cov(&cov_z_sand, &wcov.means_w, &wcov.scales_w, has_const_intercept);
+                (cov_eff, se_eff)
+            } else {
+                let se_eff = se_from_standardized_cov(&wcov.cov_z_w, &wcov.means_w, &wcov.scales_w, has_const_intercept);
+                (cov_canonical.clone(), se_eff)
+            }
         }
     };
 
     let vifs = if compute_vif { compute_vifs(x, None, has_const_intercept, &vec![false; p]) } else { vec![None; p] };
-    let se_effective = se_from_standardized_cov(&cov_z_effective, &means, &scales, has_const_intercept);
 
     let (beta_cis, used_profile_ci) = resolve_glm_beta_cis(
         &beta,

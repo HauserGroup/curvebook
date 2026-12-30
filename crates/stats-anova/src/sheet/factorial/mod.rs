@@ -185,6 +185,18 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
         finalize_term_p_values(&mut result)?;
     }
 
+    let is_reml_table = matches!(post_hoc, FactorialPostHocContext::Reml(_));
+    if !is_reml_table {
+        let ss_overflowed = !result.ss_total.is_finite()
+            || !result.ss_residual.is_finite()
+            || !result.ms_residual.is_finite()
+            || result.terms.iter().any(|t| !t.ss.is_finite() || !t.ms.is_finite())
+            || result.error_strata.iter().any(|s| !s.ss.is_finite() || !s.ms.is_finite());
+        if ss_overflowed {
+            return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "sum_of_squares", value: f64::INFINITY }));
+        }
+    }
+
     for term in &result.terms {
         if let Some(f) = term.f_statistic {
             push_scalar(&mut out, format!("{}: F", term.name), None, f);
@@ -195,7 +207,6 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
     }
     push_scalar(&mut out, "MS residual", None, result.ms_residual);
 
-    let is_reml_table = matches!(post_hoc, FactorialPostHocContext::Reml(_));
     if !is_reml_table && fac_spec.compute_effect_sizes {
         populate_factorial_partial_eta_cis(&mut result, confidence);
     }

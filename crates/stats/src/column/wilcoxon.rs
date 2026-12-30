@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::common::{
     quantile_type6_sorted, rank_with_ties, select_kth_upper_triangle_half_sum, sorted_finite, t_ci_for_alternative, validate_finite_slice,
+    values_equal_within_rounding,
 };
 use crate::error::StatsError;
 
@@ -97,6 +98,42 @@ pub fn one_sample_t_test(
     one_sample_t_test_with_alternative(values, hypothetical_mean, alternative_from_two_tailed(two_tailed), confidence)
 }
 
+/// Multiply finite `v` by an exact power of two `2^exp` without rounding error
+/// (preserving zeros and non-finite bounds such as open one-sided CI endpoints).
+pub(crate) fn scale_pow2(mut v: f64, mut exp: i32) -> f64 {
+    if v == 0.0 || !v.is_finite() || exp == 0 {
+        return v;
+    }
+    while exp > 1000 {
+        v *= f64::from_bits(((1023 + 1000) as u64) << 52);
+        exp -= 1000;
+        if !v.is_finite() {
+            return v;
+        }
+    }
+    while exp < -1000 {
+        v *= f64::from_bits(((1023 - 1000) as u64) << 52);
+        exp += 1000;
+        if v == 0.0 {
+            return v;
+        }
+    }
+    v * f64::from_bits(((1023 + exp) as u64) << 52)
+}
+
+/// Choose an exact power-of-two exponent shift keeping extreme subnormal (`< 1e-290`) or
+/// near-overflow (`> 1e290`) magnitudes safely inside normal `f64` range.
+#[inline]
+pub(crate) fn extreme_scale_shift(max_abs: f64) -> i32 {
+    if max_abs > 0.0 && max_abs < 1e-290 {
+        1000
+    } else if max_abs > 1e290 {
+        -512
+    } else {
+        0
+    }
+}
+
 /// One-sample Student *t*-test against `hypothetical_mean` under a pre-specified
 /// [`AlternativeHypothesis`] (`TwoSided`, `Greater: mean > mu0`, or `Less: mean < mu0`; Student 1908).
 pub fn one_sample_t_test_with_alternative(
@@ -113,27 +150,59 @@ pub fn one_sample_t_test_with_alternative(
     if n < 2 {
         return Err(StatsError::InsufficientSampleSize { context: "one-sample t test", required: 2, actual: n });
     }
-    let moments = SummaryMoments::from_slice(values)?;
-    let sd = moments.sample_sd()?;
-    if sd == 0.0 {
+    if curvebook_math::varies_only_by_rounding(values) {
         return Err(StatsError::ZeroVariance { context: "one-sample t test" });
     }
-    let sem = moments.sem()?;
-    let discrepancy = moments.mean - hypothetical_mean;
-    let t_stat = discrepancy / sem;
-    let df = (n - 1) as f64;
-    let p_value = student_t_p_for_alternative(t_stat, df, alternative)?;
+    let max_abs = values.iter().fold(hypothetical_mean.abs(), |acc, &v| acc.max(v.abs()));
+    let shift = extreme_scale_shift(max_abs);
+    let (sample_mean, discrepancy, sd, sem, t_stat, df, p_value, ci, d) = if shift == 0 {
+        let moments = SummaryMoments::from_slice(values)?;
+        let sd = moments.sample_sd()?;
+        if sd == 0.0 {
+            return Err(StatsError::ZeroVariance { context: "one-sample t test" });
+        }
+        let sem = moments.sem()?;
+        let discrepancy = moments.mean - hypothetical_mean;
+        let t_stat = discrepancy / sem;
+        let df = (n - 1) as f64;
+        let p_value = student_t_p_for_alternative(t_stat, df, alternative)?;
+        let ci = t_ci_for_alternative(discrepancy, sem, df, alternative, confidence)?;
+        (moments.mean, discrepancy, sd, sem, t_stat, df, p_value, ci, discrepancy / sd)
+    } else {
+        let scaled: Vec<f64> = values.iter().map(|&v| scale_pow2(v, shift)).collect();
+        let mu0_s = scale_pow2(hypothetical_mean, shift);
+        let moments = SummaryMoments::from_slice(&scaled)?;
+        let sd_s = moments.sample_sd()?;
+        if sd_s == 0.0 {
+            return Err(StatsError::ZeroVariance { context: "one-sample t test" });
+        }
+        let sem_s = moments.sem()?;
+        let disc_s = moments.mean - mu0_s;
+        let t_stat = disc_s / sem_s;
+        let df = (n - 1) as f64;
+        let p_value = student_t_p_for_alternative(t_stat, df, alternative)?;
+        let ci_s = t_ci_for_alternative(disc_s, sem_s, df, alternative, confidence)?;
+        let ci = (scale_pow2(ci_s.0, -shift), scale_pow2(ci_s.1, -shift));
+        (
+            scale_pow2(moments.mean, -shift),
+            scale_pow2(disc_s, -shift),
+            scale_pow2(sd_s, -shift),
+            scale_pow2(sem_s, -shift),
+            t_stat,
+            df,
+            p_value,
+            ci,
+            disc_s / sd_s,
+        )
+    };
     let two_tailed = matches!(alternative, AlternativeHypothesis::TwoSided);
-    let ci = t_ci_for_alternative(discrepancy, sem, df, alternative, confidence)?;
-
-    let d = discrepancy / sd;
     let inv_sqrt_n = 1.0 / (n as f64).sqrt();
     let (g, g_ci) = hedges_g_with_ci(d, t_stat, df, inv_sqrt_n, confidence.percent())?;
 
     Ok(OneSampleTResult {
         n,
         hypothetical_mean,
-        sample_mean: moments.mean,
+        sample_mean,
         discrepancy,
         sd,
         sem,
@@ -242,7 +311,10 @@ pub fn one_sample_wilcoxon_with_alternative(
     let two_tailed = matches!(alternative, AlternativeHypothesis::TwoSided);
     let sorted = sorted_finite(values);
     let sample_median = quantile_type6_sorted(&sorted, 0.5).or_else(|| sorted.first().copied()).ok_or(StatsError::EmptyInput)?;
-    let diffs: Vec<f64> = values.iter().map(|&v| v - hypothetical_median).filter(|&d| d != 0.0).collect();
+    let diffs: Vec<f64> = values
+        .iter()
+        .filter_map(|&v| if values_equal_within_rounding(v, hypothetical_median) { None } else { Some(v - hypothetical_median) })
+        .collect();
     let n_nz = diffs.len();
     if n_nz == 0 {
         return Ok(OneSampleWilcoxonResult {
@@ -413,6 +485,9 @@ pub(crate) fn hodges_lehmann_one_sample_with_coverage(values: &[f64], confidence
         let hi_idx = (m_u64 - k).min(m_u64 - 1);
         let ci_lo = select_kth_upper_triangle_half_sum(&sorted, lo_idx)?;
         let ci_hi = select_kth_upper_triangle_half_sum(&sorted, hi_idx)?;
+        if curvebook_math::varies_only_by_rounding(values) || values_equal_within_rounding(ci_lo, ci_hi) {
+            return Ok((hl, None, None));
+        }
         return Ok((hl, Some((ci_lo, ci_hi)), None));
     }
 
@@ -425,11 +500,11 @@ pub(crate) fn hodges_lehmann_one_sample_with_coverage(values: &[f64], confidence
     }
     walsh.sort_by(f64::total_cmp);
     let hl = quantile_type6_sorted(&walsh, 0.5).or_else(|| walsh.first().copied()).ok_or(StatsError::EmptyInput)?;
-    if n < 4 {
+    if n < 4 || curvebook_math::varies_only_by_rounding(values) {
         return Ok((hl, None, None));
     }
     let sorted_vals = sorted_finite(values);
-    let untied = sorted_vals.windows(2).all(|w| w[0] < w[1]);
+    let untied = sorted_vals.windows(2).all(|w| !values_equal_within_rounding(w[0], w[1]));
     let (k, actual_conf_pct) = if n <= 30 && untied {
         let (exact_k, cov) = wilcoxon_exact_hl_ci_rank(n, confidence);
         (exact_k, Some(100.0 * cov))
@@ -442,7 +517,12 @@ pub(crate) fn hodges_lehmann_one_sample_with_coverage(values: &[f64], confidence
     };
     let lo_idx = k.saturating_sub(1).min(m - 1);
     let hi_idx = (m - k).min(m - 1);
-    Ok((hl, Some((walsh[lo_idx], walsh[hi_idx])), actual_conf_pct))
+    let ci_lo = walsh[lo_idx];
+    let ci_hi = walsh[hi_idx];
+    if values_equal_within_rounding(ci_lo, ci_hi) {
+        return Ok((hl, None, None));
+    }
+    Ok((hl, Some((ci_lo, ci_hi)), actual_conf_pct))
 }
 
 /// Kolmogorov–Smirnov one-sample test against a known theoretical `Normal(mean, sd^2)` at `alpha = 0.05`.
@@ -523,5 +603,28 @@ mod tests {
         assert_eq!(wilcoxon_max_achievable_coverage_percent(0), None);
         assert_eq!(wilcoxon_max_achievable_coverage_percent(31), None);
         assert_eq!(wilcoxon_max_achievable_coverage_percent(100), None);
+    }
+
+    #[test]
+    fn one_sample_t_and_wilcoxon_handle_one_ulp_jitter_and_subnormal_scale() {
+        use curvebook_math::ConfidenceLevel;
+
+        use super::{one_sample_t_test, one_sample_wilcoxon};
+        use crate::error::StatsError;
+
+        let mut ulp = vec![0.3; 4];
+        ulp.extend(std::iter::repeat_n(0.1_f64 + 0.2_f64, 4));
+        assert!(matches!(one_sample_t_test(&ulp, 0.3, true, ConfidenceLevel::DEFAULT_95), Err(StatsError::ZeroVariance { .. })));
+
+        let w = one_sample_wilcoxon(&ulp, 0.3, true, ConfidenceLevel::DEFAULT_95).expect("ulp wilcoxon");
+        assert_eq!(w.n_nonzero, 0);
+        assert_eq!(w.p_value, 1.0);
+        assert_eq!(w.pseudomedian_ci, None);
+
+        let sub: Vec<f64> = [-3.0, -4.0, -3.0, -4.0, -4.0, -3.0].into_iter().map(|k| k * 5e-324).collect();
+        let t_sub = one_sample_t_test(&sub, 0.0, true, ConfidenceLevel::DEFAULT_95).expect("subnormal one-sample t");
+        assert!(t_sub.t_statistic.is_finite());
+        assert!(t_sub.ci.0 < t_sub.ci.1, "subnormal CI must not collapse: {:?}", t_sub.ci);
+        assert!(t_sub.hedges_g_ci.is_some());
     }
 }

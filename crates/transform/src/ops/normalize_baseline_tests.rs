@@ -163,3 +163,22 @@ fn linear_baseline_scales_extreme_x_without_collapsing_slope_to_zero() {
         }
     }
 }
+
+#[test]
+fn normalize_rejects_one_ulp_anchor_span_and_preserves_nanomolar_scales() {
+    let ulp_rows = vec![vec![Cell::number(0.1 + 0.2)], vec![Cell::number(0.1 + 0.2)], vec![Cell::number(0.1 + 0.2)]];
+    let ulp_sheet = th::xy_sheet("norm-ulp", SubcolumnMode::Single, &[1.0, 2.0, 3.0], &[ulp_rows]);
+    let err = norm(&ulp_sheet, Na::FixedValue(0.3), Na::ColumnMax, true, true);
+    assert!(matches!(err, Err(TransformError::InvalidSpec { .. })), "expected InvalidSpec for 1-ULP anchor span, got {err:?}");
+
+    // Genuine nanomolar and offset high-scale spans must still normalize cleanly.
+    let nm_rows = vec![vec![Cell::number(1e-9)], vec![Cell::number(1.5e-9)], vec![Cell::number(2e-9)]];
+    let nm_sheet = th::xy_sheet("norm-nm", SubcolumnMode::Single, &[1.0, 2.0, 3.0], &[nm_rows]);
+    let nm_out = th::into_xy(norm(&nm_sheet, Na::ColumnMin, Na::ColumnMax, true, true).unwrap().data_sheet);
+    th::assert_close(th::num(&nm_out.data_sets[0].cells[1][0]), 50.0, 1e-10);
+
+    let hi_rows = vec![vec![Cell::number(1e6)], vec![Cell::number(1e6 + 2.0_f64.powi(-10))], vec![Cell::number(1e6 + 2.0_f64.powi(-9))]];
+    let hi_sheet = th::xy_sheet("norm-hi", SubcolumnMode::Single, &[1.0, 2.0, 3.0], &[hi_rows]);
+    let hi_out = th::into_xy(norm(&hi_sheet, Na::ColumnMin, Na::ColumnMax, true, true).unwrap().data_sheet);
+    th::assert_close(th::num(&hi_out.data_sets[0].cells[1][0]), 50.0, 1e-12);
+}

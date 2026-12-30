@@ -682,3 +682,98 @@ fn regression_w1c_cox_profile_ci_shift_and_median_ratio() {
         Err(StatsError::InvalidParameter { name: "martingale_residual", .. })
     ));
 }
+
+#[test]
+fn cox_ulp_constant_predictor_and_extreme_covariate_scale_hr_ci_guards() {
+    use curvebook_stats_survival::survival::cox_ph_regression;
+
+    // 1. 1-ULP rounding jitter predictor must be treated as constant (non-converged, NaN SE/P/HR CI).
+    let times = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+    let events = [true, true, false, true, true, false, true, true];
+    let ulp_x = [0.3_f64, 0.3, 0.3, 0.3, 0.1_f64 + 0.2_f64, 0.1_f64 + 0.2_f64, 0.1_f64 + 0.2_f64, 0.1_f64 + 0.2_f64];
+    let ulp_subs: Vec<CoxSubject> =
+        times.iter().zip(&events).zip(&ulp_x).map(|((&t, &e), &x)| CoxSubject { time: t, event: e, x: vec![x] }).collect();
+    let ulp_fit = cox_ph_regression(&ulp_subs, &[String::from("UlpX")], CoxTieMethod::Efron, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(!ulp_fit.converged, "1-ULP constant Cox predictor must not converge");
+    assert!(ulp_fit.covariates[0].se.is_nan() && ulp_fit.covariates[0].p_value.is_nan());
+
+    // 2. Non-separated predictor at 1e200 and 1e-200 preserves Wald z/P while suppressing degenerate [1, 1] or Inf HR/HR CI.
+    let base_x = [2.0, 0.5, 1.8, 0.2, 1.1, 2.5, 0.9, 1.4];
+    let mk_subs = |scale: f64| -> Vec<CoxSubject> {
+        times.iter().zip(&events).zip(&base_x).map(|((&t, &e), &x)| CoxSubject { time: t, event: e, x: vec![x * scale] }).collect()
+    };
+    let base = cox_ph_regression(&mk_subs(1.0), &[String::from("X")], CoxTieMethod::Efron, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(base.converged);
+
+    let hi = cox_ph_regression(&mk_subs(1e200), &[String::from("X")], CoxTieMethod::Efron, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(hi.converged);
+    assert_approx_eq(hi.covariates[0].z_statistic, base.covariates[0].z_statistic, 1e-10, 1e-10, "1e200 Cox Wald z");
+    assert_approx_eq(hi.covariates[0].p_value, base.covariates[0].p_value, 1e-10, 1e-10, "1e200 Cox Wald P");
+    assert!(hi.covariates[0].hr_ci.0.is_nan() && hi.covariates[0].hr_ci.1.is_nan(), "1e200 HR CI must not collapse to [1, 1]");
+
+    let lo = cox_ph_regression(&mk_subs(1e-200), &[String::from("X")], CoxTieMethod::Efron, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(lo.converged);
+    assert_approx_eq(lo.covariates[0].z_statistic, base.covariates[0].z_statistic, 1e-10, 1e-10, "1e-200 Cox Wald z");
+    assert!(lo.covariates[0].hazard_ratio.is_nan(), "1e-200 overflowed HR must be NaN, not Inf");
+    assert!(lo.covariates[0].hr_ci.0.is_nan() && lo.covariates[0].hr_ci.1.is_nan(), "1e-200 overflowed HR CI must be NaN");
+
+    // 3. Genuine narrow HR CI at x ~ 1e13 is preserved (not wiped by an over-broad 1e-12 floor).
+    let mid_hi = cox_ph_regression(&mk_subs(1e13), &[String::from("X")], CoxTieMethod::Efron, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(mid_hi.converged);
+    assert!(
+        mid_hi.covariates[0].hr_ci.0.is_finite()
+            && mid_hi.covariates[0].hr_ci.1.is_finite()
+            && mid_hi.covariates[0].hr_ci.1 > mid_hi.covariates[0].hr_ci.0,
+        "1e13 Cox HR CI must remain preserved with hi > lo, got {:?}",
+        mid_hi.covariates[0].hr_ci
+    );
+
+    // 4. F45 & F42: Identical uncensored event times (and 1-ULP tied event times) yield trivial L=1 -> converged = false under Breslow, Efron, and Exact.
+    let all_tied_exact: Vec<CoxSubject> = base_x.iter().map(|&x| CoxSubject { time: 5.0, event: true, x: vec![x] }).collect();
+    let all_tied_ulp: Vec<CoxSubject> =
+        base_x.iter().enumerate().map(|(i, &x)| CoxSubject { time: if i < 4 { 0.3 } else { 0.1_f64 + 0.2_f64 }, event: true, x: vec![x] }).collect();
+    for (tag, subs) in [("exact_tie", &all_tied_exact), ("ulp_tie", &all_tied_ulp)] {
+        for tie in [CoxTieMethod::Breslow, CoxTieMethod::Efron, CoxTieMethod::Exact] {
+            let fit = cox_ph_regression(subs, &[String::from("X")], tie, ConfidenceLevel::DEFAULT_95).unwrap();
+            assert!(!fit.converged, "{tag}/{tie:?} trivial all-tied Cox fit must not converge");
+            assert!(fit.covariates[0].se.is_nan(), "{tag}/{tie:?} SE must be NaN");
+            assert!(fit.covariates[0].hr_ci.0.is_nan() && fit.covariates[0].hr_ci.1.is_nan(), "{tag}/{tie:?} HR CI must be NaN");
+        }
+    }
+
+    // 5. ProfileLikelihood overwrite on Cox ResultSheet guards collapsed [1.0, 1.0] HR CI at x ~ 1e17.
+    use curvebook_doc::{AnalysisSpec, CiBound, RegressionCiMethod, ResultCell, SurvivalOtherValuePolicy};
+    let mut mv = MultipleVariablesTable::new(3, 8).unwrap();
+    mv.variables[0].title = String::from("T");
+    mv.variables[1].title = String::from("S");
+    mv.variables[2].title = String::from("X");
+    for i in 0..8 {
+        mv.variables[0].cells[i] = Cell::number(times[i]);
+        mv.variables[1].cells[i] = Cell::number(if events[i] { 1.0 } else { 0.0 });
+        mv.variables[2].cells[i] = Cell::number(base_x[i] * 1e17);
+    }
+    let ds = DataSheet::new(SheetId::new("cox-prof-1e17"), "Cox Prof 1e17", TableArchetype::MultipleVariables(mv)).unwrap();
+    let spec = AnalysisSpec::new(
+        SheetId::new("res-cox-prof-1e17"),
+        ds.id.clone(),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+            time_column: 0,
+            status_column: 1,
+            predictor_columns: vec![2],
+            reference_levels: Vec::new(),
+            tie_method: CoxTieMethod::Efron,
+            formula: None,
+            covariate_profiles: Vec::new(),
+            nested_comparison: None,
+            emit_cox_snell_residuals: false,
+            ci_method: RegressionCiMethod::ProfileLikelihood,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: SurvivalOtherValuePolicy::default(),
+        }),
+    )
+    .unwrap();
+    let rs = curvebook_stats_survival::run_survival_and_cif_analysis(&ds, &spec).unwrap();
+    let tab = rs.tabs.iter().find(|t| t.id == "cox-ph").expect("cox-ph");
+    assert_eq!(tab.rows[0][5], ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable });
+}

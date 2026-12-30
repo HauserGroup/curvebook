@@ -32,16 +32,75 @@ use curvebook_stats_core::common::validate_finite_slice;
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::primitives::variance::levene_variance_core;
 
-/// Exact power-of-two scaling factor for sum-of-squares accumulation so `|dev / scale|` stays
-/// safely away from `f64` squaring overflow (`> 1e154`) and underflow (`< 1e-154`), returning
-/// `1.0` across normal magnitudes for bit-identical classical precision.
+/// Exact power-of-two exponent `e` such that `scale_pow2(max_mag, -e)` lies in `[1, 2)`, returning
+/// `0` across normal magnitudes `(1e-140, 1e130)` for bit-identical classical precision.
 #[inline]
-pub(crate) fn pow2_ss_scale(max_dev: f64) -> f64 {
-    if max_dev == 0.0 || !max_dev.is_finite() || (max_dev > 1e-140 && max_dev < 1e130) {
-        return 1.0;
+pub(crate) fn pow2_scale_exp(max_mag: f64) -> i32 {
+    if max_mag == 0.0 || !max_mag.is_finite() || (max_mag > 1e-140 && max_mag < 1e130) {
+        return 0;
     }
-    let exp2 = (max_dev.log2().floor() as i32).clamp_or_lo(-1000, 1000);
-    2.0_f64.powi(exp2)
+    (max_mag.log2().floor() as i32).clamp_or_lo(-1074, 1023)
+}
+
+/// Exact multiplication by `2^exp` in bounded normal steps (`|step| <= 512`) so subnormals down to
+/// `2^-1074` (`5e-324`) and magnitudes up to `2^1023` rescale without intermediate underflow or
+/// overflow of the power-of-two multiplier.
+#[inline]
+pub(crate) fn scale_pow2(mut v: f64, mut exp: i32) -> f64 {
+    if v == 0.0 || !v.is_finite() || exp == 0 {
+        return v;
+    }
+    while exp > 512 {
+        v *= 2.0_f64.powi(512);
+        exp -= 512;
+    }
+    while exp < -512 {
+        v *= 2.0_f64.powi(-512);
+        exp += 512;
+    }
+    v * 2.0_f64.powi(exp)
+}
+
+/// Overflow- and subnormal-underflow-safe weighted mean `sum(w_i * x_i) / sum(w_i)`: scales all
+/// values by an exact power of two before summing, divides in `O(1)`, applies two-pass shift
+/// refinement for stiff large-offset precision (`SmLs07..09`), and unscales once.
+pub(crate) fn scaled_weighted_mean<I>(terms: I) -> f64
+where
+    I: IntoIterator<Item = (f64, f64)> + Clone,
+{
+    let mut w_sum = 0.0_f64;
+    let mut max_abs = 0.0_f64;
+    for (w, x) in terms.clone() {
+        if w > 0.0 && w.is_finite() {
+            w_sum += w;
+            max_abs = max_abs.max(x.abs());
+        }
+    }
+    if !w_sum.is_finite() || w_sum <= 0.0 || max_abs == 0.0 {
+        return 0.0;
+    }
+    let mean_exp = pow2_scale_exp(max_abs);
+    let mut acc = NeumaierSum::new();
+    for (w, x) in terms.clone() {
+        if w > 0.0 && w.is_finite() {
+            acc.add((w / w_sum) * scale_pow2(x, -mean_exp));
+        }
+    }
+    let approx_s = acc.total();
+    let mut corr = NeumaierSum::new();
+    for (w, x) in terms {
+        if w > 0.0 && w.is_finite() {
+            corr.add((w / w_sum) * (scale_pow2(x, -mean_exp) - approx_s));
+        }
+    }
+    scale_pow2(approx_s + corr.total(), mean_exp)
+}
+
+/// Compute `(a - b) * 2^(-exp)` without intermediate overflow on `±1.5e308` (`exp > 0`) or
+/// underflow on subnormals (`exp <= 0`).
+#[inline]
+pub(crate) fn scaled_diff(a: f64, b: f64, exp: i32) -> f64 {
+    if exp > 0 { scale_pow2(a, -exp) - scale_pow2(b, -exp) } else { scale_pow2(a - b, -exp) }
 }
 
 pub(crate) fn clamp_ss_roundoff(ss: f64, data_max_abs: f64, obs_count: usize) -> f64 {
@@ -307,7 +366,7 @@ pub fn variance_homogeneity_tests(groups: &[&[f64]]) -> Result<VarianceHomogenei
         }
         let m = SummaryMoments::from_slice(g)?;
         let df_i = (g.len() - 1) as f64;
-        let sd_i = m.sample_sd()?;
+        let sd_i = if varies_only_by_rounding(g) { 0.0 } else { m.sample_sd()? };
         if !sd_i.is_finite() {
             return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "group_sd", value: sd_i }));
         }
@@ -346,16 +405,21 @@ pub fn variance_homogeneity_tests(groups: &[&[f64]]) -> Result<VarianceHomogenei
         (0.0, 1.0)
     };
 
-    let bf = levene_variance_core(groups, true)?.test;
+    let bf_core = levene_variance_core(groups, true)?;
+    let (bf_f, bf_p) = if bf_core.ss_within <= bf_core.ss_within_noise_floor {
+        if bf_core.test.f_statistic == 0.0 || groups.iter().all(|g| varies_only_by_rounding(g)) { (0.0, 1.0) } else { (f64::NAN, f64::NAN) }
+    } else {
+        (bf_core.test.f_statistic, bf_core.test.p_value)
+    };
 
     Ok(VarianceHomogeneityResult {
         bartlett_chi2,
         bartlett_df: k - 1.0,
         bartlett_p,
-        brown_forsythe_f: bf.f_statistic,
-        brown_forsythe_df1: bf.df_between,
-        brown_forsythe_df2: bf.df_within,
-        brown_forsythe_p: bf.p_value,
+        brown_forsythe_f: bf_f,
+        brown_forsythe_df1: bf_core.test.df_between,
+        brown_forsythe_df2: bf_core.test.df_within,
+        brown_forsythe_p: bf_p,
         available: true,
     })
 }

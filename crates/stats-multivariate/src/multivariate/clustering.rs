@@ -91,36 +91,41 @@ pub(super) fn seed_kmeans_pp_centroids(rows: &[Vec<f64>], k: usize, distance: Cl
     chosen_mask[first] = true;
     centroids.push(rows[first].clone());
 
-    let mut min_d2 = vec![f64::INFINITY; n];
+    let mut min_d = vec![f64::INFINITY; n];
     for _ in 1..k {
         let last = centroids.last().map_or(&rows[0], |c| c);
-        let mut total_d2 = 0.0_f64;
+        let mut max_d = 0.0_f64;
         for (i, r) in rows.iter().enumerate() {
             if chosen_mask[i] {
-                min_d2[i] = 0.0;
+                min_d[i] = 0.0;
                 continue;
             }
             let dv = pairwise_distance_unchecked(r, last, distance);
-            let d2 = dv * dv;
-            if d2 < min_d2[i] {
-                min_d2[i] = d2;
+            if dv < min_d[i] {
+                min_d[i] = dv;
             }
-            total_d2 += min_d2[i];
+            if min_d[i].is_finite() {
+                max_d = max_d.max(min_d[i]);
+            }
         }
-        let chosen = if total_d2 <= 0.0 {
+        let chosen = if max_d <= 0.0 || !max_d.is_finite() {
             (0..n).find(|&i| !chosen_mask[i]).unwrap_or_else(|| rng.gen_index(n).unwrap_or(0))
         } else {
-            let target = rng.next_open_f64() * total_d2;
+            let total_w: f64 = min_d.iter().filter(|&&d| d > 0.0 && d.is_finite()).map(|&d| (d / max_d).powi(2)).sum();
+            let target = rng.next_open_f64() * total_w;
             let mut acc = 0.0_f64;
             let mut pick = None;
-            for (i, &w) in min_d2.iter().enumerate() {
-                acc += w;
-                if w > 0.0 && acc >= target {
-                    pick = Some(i);
-                    break;
+            for (i, &d) in min_d.iter().enumerate() {
+                if d > 0.0 && d.is_finite() {
+                    let w = (d / max_d).powi(2);
+                    acc += w;
+                    if acc >= target {
+                        pick = Some(i);
+                        break;
+                    }
                 }
             }
-            pick.or_else(|| (0..n).find(|&i| min_d2[i] > 0.0)).unwrap_or(n - 1)
+            pick.or_else(|| (0..n).find(|&i| min_d[i] > 0.0)).unwrap_or(n - 1)
         };
         chosen_mask[chosen] = true;
         centroids.push(rows[chosen].clone());
@@ -305,11 +310,7 @@ pub(super) fn run_lloyd_with_distance(
             let mut best_c = 0_usize;
             let mut best_d = f64::INFINITY;
             for (c_idx, cent) in centroids.iter().enumerate() {
-                let dv = if distance == ClusterDistance::Euclidean {
-                    r.iter().zip(cent.iter()).map(|(x, y)| (x - y).powi(2)).sum()
-                } else {
-                    pairwise_distance_unchecked(r, cent, distance)
-                };
+                let dv = pairwise_distance_unchecked(r, cent, distance);
                 if dv < best_d {
                     best_d = dv;
                     best_c = c_idx;
@@ -358,17 +359,33 @@ pub fn kmeans_pp(rows: &[Vec<f64>], k: usize, seed: u64) -> Result<KMeansResult,
         return Err(StatsError::InvalidParameter { name: "k_means_k", value: k as f64 });
     }
 
-    let sq_dist = |a: &[f64], b: &[f64]| -> f64 { a.iter().zip(b.iter()).map(|(x, y)| (x - y).powi(2)).sum() };
     let init_centroids = seed_kmeans_pp_centroids(rows, k, ClusterDistance::Euclidean, seed);
     let (assignments, centroids) = run_lloyd_with_distance(rows, init_centroids, ClusterDistance::Euclidean, 100);
-
-    let mut wcss = 0.0_f64;
-    for (r, &c_idx) in rows.iter().zip(assignments.iter()) {
-        wcss += sq_dist(r, &centroids[c_idx]);
-    }
+    let wcss = euclidean_wcss(rows, &assignments, &centroids);
     let mean_silhouette = compute_mean_silhouette(rows, &assignments, k)?;
 
     Ok(KMeansResult { k, assignments, centroids, wcss, mean_silhouette })
+}
+
+pub(super) fn euclidean_wcss(rows: &[Vec<f64>], assignments: &[usize], centroids: &[Vec<f64>]) -> f64 {
+    let mut max_d = 0.0_f64;
+    let dists: Vec<f64> = rows
+        .iter()
+        .zip(assignments.iter())
+        .map(|(r, &c)| {
+            let d = pairwise_distance_unchecked(r, &centroids[c], ClusterDistance::Euclidean);
+            max_d = max_d.max(d);
+            d
+        })
+        .collect();
+    if max_d == 0.0 {
+        return 0.0;
+    }
+    if !max_d.is_finite() {
+        return f64::INFINITY;
+    }
+    let sum_u2: f64 = dists.iter().map(|&d| (d / max_d).powi(2)).sum();
+    (sum_u2 * max_d) * max_d
 }
 
 /// Pairwise dissimilarity between two equal-length finite feature vectors under [`ClusterDistance`].
@@ -531,24 +548,16 @@ pub fn kmeans_pp_with_distance(rows: &[Vec<f64>], k: usize, distance: ClusterDis
 }
 
 pub(super) fn kmeans_pp_lloyd_unchecked(rows: &[Vec<f64>], k: usize, distance: ClusterDistance, seed: u64) -> KMeansResult {
-    let sq_dist = |a: &[f64], b: &[f64]| -> f64 {
-        let v = pairwise_distance_unchecked(a, b, distance);
-        v * v
-    };
-
     let init_centroids = seed_kmeans_pp_centroids(rows, k, distance, seed);
     let (assignments, centroids) = run_lloyd_with_distance(rows, init_centroids, distance, 100);
 
     // CB-1623: Sum squared Euclidean distance for Euclidean WCSS, and unsquared dissimilarity
     // (L1, 1 - cos, 1 - r) for Manhattan, Cosine, and Pearson to match the objective Lloyd minimizes.
-    let mut wcss = 0.0_f64;
-    for (r, &c_idx) in rows.iter().zip(assignments.iter()) {
-        wcss += if distance == ClusterDistance::Euclidean {
-            sq_dist(r, &centroids[c_idx])
-        } else {
-            pairwise_distance_unchecked(r, &centroids[c_idx], distance)
-        };
-    }
+    let wcss = if distance == ClusterDistance::Euclidean {
+        euclidean_wcss(rows, &assignments, &centroids)
+    } else {
+        rows.iter().zip(assignments.iter()).map(|(r, &c_idx)| pairwise_distance_unchecked(r, &centroids[c_idx], distance)).sum()
+    };
     KMeansResult { k, assignments, centroids, wcss, mean_silhouette: 0.0 }
 }
 

@@ -577,12 +577,12 @@ pub(crate) fn run_rm_grouped_reml(
             } else {
                 ("Repeated-measures mixed-effects REML", format!("Fitted linear mixed-effects REML with {df_lbl} degrees of freedom."))
             };
-            out.checklist.push(checklist_item(
-                check_title,
-                ChecklistStatus::Info,
-                Some(format!("ICC = {icc_subj:.3}, REML logL = {reml_ll:.2}")),
-                check_desc,
-            ));
+            let reml_metric = if reml_ll.is_finite() {
+                format!("ICC = {icc_subj:.3}, REML logL = {reml_ll:.2}")
+            } else {
+                format!("ICC = {icc_subj:.3}, REML logL omitted (zero variance)")
+            };
+            out.checklist.push(checklist_item(check_title, ChecklistStatus::Info, Some(reml_metric), check_desc));
             let desc = format!("Linear mixed-effects REML (Compound Symmetry, {df_lbl} df)");
             out.checklist.push(checklist_item(
                 "Repeated-measures estimator",

@@ -3,7 +3,7 @@ use curvebook_doc::{
     AnalysisKind, AxisScale, AxisSegment, AxisSpec, BootstrapCiSpec, DataSheet, EstimationComparisonMode, EstimationEffectSize, GraphSheet,
     PairedTrimmedEstimand, ProjectDocument, ResultSheet, TwoGroupMethod,
 };
-use curvebook_math::{ConfidenceLevel, SafeClamp};
+use curvebook_math::{ConfidenceLevel, SafeClamp, varies_only_by_rounding};
 use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
 use curvebook_stats::bootstrap::BootstrapDensityCurve;
 use curvebook_stats::column::summarize_trimmed_mean;
@@ -17,7 +17,7 @@ use super::super::{
 use super::paired::{EstimationStatsTuple, extract_two_groups_from_sheet, retain_positive_lognormal_observations, summarize_paired_estimation};
 use super::shared::{
     BootstrapQuery, EffectMode, ObsPoint, effective_paired_lines, group_geom_mean_ci, group_mean_ci, group_median_ci, linked_trimmed_bootstrap,
-    resolve_bootstrap_distribution, unpaired_diff_ci,
+    resolve_bootstrap_distribution, sanitize_ci_bounds, unpaired_diff_ci,
 };
 use crate::column_grouped::{HalfViolinSpec, emit_half_violin_polygon};
 use crate::markers::emit_marker;
@@ -125,10 +125,11 @@ pub(super) fn compile_gardner_altman(
         (lo, hi)
     } else {
         let raw_span = y_max - y_min;
-        let y_pad = if raw_span > 0.0 {
+        let y_scale_ref = y_min.abs().max(y_max.abs());
+        let y_pad = if raw_span > 16.0 * f64::EPSILON * y_scale_ref {
             raw_span * 0.12
-        } else if y_min != 0.0 {
-            y_min.abs() * 0.15
+        } else if y_scale_ref > 0.0 {
+            y_scale_ref * 0.15
         } else {
             0.15
         };
@@ -288,7 +289,11 @@ struct FloatingAxisLayout {
 
 fn emit_group_mean_ci(scene: &mut ChartScene, group: &EstimationGroup, cx: f64, y_axis: &SegmentedAxis, clip: RectPt, color: Rgba8, paired: bool) {
     let ci_stroke = StrokePaint::solid(Rgba8::rgb(25, 28, 34), 1.5);
-    if let (Some((_, y_lo_pt)), Some((_, y_hi_pt))) = (y_axis.map_value(group.ci_lo), y_axis.map_value(group.ci_hi)) {
+    if group.ci_lo.is_finite()
+        && group.ci_hi.is_finite()
+        && group.ci_lo < group.ci_hi
+        && let (Some((_, y_lo_pt)), Some((_, y_hi_pt))) = (y_axis.map_value(group.ci_lo), y_axis.map_value(group.ci_hi))
+    {
         emit_vertical_whisker(scene, cx, y_lo_pt, y_hi_pt, 3.2, ci_stroke, clip);
     }
     if let Some((_, y_mean_pt)) = y_axis.map_value(group.mean) {
@@ -526,18 +531,24 @@ fn render_floating_difference_axis(
         );
     }
 
+    let mut drew_diff_ci = false;
     if let Some((diff_ci_lo, diff_ci_hi)) = data.diff_ci
+        && diff_ci_lo.is_finite()
+        && diff_ci_hi.is_finite()
+        && diff_ci_lo < diff_ci_hi
         && let (Some((_, y_ci_lo)), Some((_, y_ci_hi))) =
             (y_axis.map_value(effect_anchor_value(data, diff_ci_lo)), y_axis.map_value(effect_anchor_value(data, diff_ci_hi)))
+        && (y_ci_hi - y_ci_lo).abs() > 1e-6
     {
         emit_vertical_whisker(scene, effect_x, y_ci_lo, y_ci_hi, 3.5, StrokePaint::solid(Rgba8::BLACK, 2.0), eff_clip);
+        drew_diff_ci = true;
     }
     if let Some((_, y_eff_pt)) = y_axis.map_value(effect_anchor_value(data, data.diff)) {
         let eff_marker = diag_circle_marker(&graph.spec, Rgba8::BLACK, 6.8, 0.9);
         emit_marker(&mut scene.primitives, PointPt::new(effect_x, y_eff_pt), &eff_marker, Some(eff_clip));
     }
 
-    let ci_suffix = if data.diff_ci.is_some() {
+    let ci_suffix = if drew_diff_ci {
         let pct_raw = format!("{:.2}", data.confidence.percent());
         let pct = curvebook_math::format::trim_decimal_trailing_zeros(&pct_raw);
         format!(", {pct}% CI")
@@ -597,7 +608,7 @@ fn summarize_unpaired_estimation(
                 lognormal_unpaired_t_test(&vals_b, &vals_a, true, confidence).ok()?
             };
             let ratio = res.geometric_mean_ratio?;
-            Some((ma, loa, hia, mb, lob, hib, ratio, res.geometric_mean_ratio_ci))
+            Some((ma, loa, hia, mb, lob, hib, ratio, sanitize_ci_bounds(res.geometric_mean_ratio_ci, true)))
         }
         EffectMode::SampleMedianDiff => {
             let (ma, loa, hia) = group_median_ci(&vals_a, confidence)?;
@@ -609,15 +620,23 @@ fn summarize_unpaired_estimation(
             let (ma, loa, hia) = group_median_ci(&vals_a, confidence)?;
             let (mb, lob, hib) = group_median_ci(&vals_b, confidence)?;
             let res = mann_whitney_u(&vals_b, &vals_a, true, confidence).ok()?;
-            Some((ma, loa, hia, mb, lob, hib, res.hodges_lehmann_diff, res.hodges_lehmann_ci))
+            Some((ma, loa, hia, mb, lob, hib, res.hodges_lehmann_diff, sanitize_ci_bounds(res.hodges_lehmann_ci, false)))
         }
         EffectMode::TrimmedMeanDiff => {
             let tm_a = summarize_trimmed_mean(&vals_a, trim_proportion, confidence).ok()?;
             let tm_b = summarize_trimmed_mean(&vals_b, trim_proportion, confidence).ok()?;
-            let (loa, hia) = tm_a.trimmed_mean_ci.unwrap_or((tm_a.trimmed_mean, tm_a.trimmed_mean));
-            let (lob, hib) = tm_b.trimmed_mean_ci.unwrap_or((tm_b.trimmed_mean, tm_b.trimmed_mean));
+            let (loa, hia) = if varies_only_by_rounding(&vals_a) {
+                (tm_a.trimmed_mean, tm_a.trimmed_mean)
+            } else {
+                tm_a.trimmed_mean_ci.unwrap_or((tm_a.trimmed_mean, tm_a.trimmed_mean))
+            };
+            let (lob, hib) = if varies_only_by_rounding(&vals_b) {
+                (tm_b.trimmed_mean, tm_b.trimmed_mean)
+            } else {
+                tm_b.trimmed_mean_ci.unwrap_or((tm_b.trimmed_mean, tm_b.trimmed_mean))
+            };
             match yuen_unpaired_test(&vals_b, &vals_a, trim_proportion, AlternativeHypothesis::TwoSided, confidence) {
-                Ok(res) => Some((tm_a.trimmed_mean, loa, hia, tm_b.trimmed_mean, lob, hib, res.difference, Some(res.ci))),
+                Ok(res) => Some((tm_a.trimmed_mean, loa, hia, tm_b.trimmed_mean, lob, hib, res.difference, sanitize_ci_bounds(Some(res.ci), false))),
                 Err(_) => Some((tm_a.trimmed_mean, loa, hia, tm_b.trimmed_mean, lob, hib, tm_b.trimmed_mean - tm_a.trimmed_mean, None)),
             }
         }
@@ -794,15 +813,13 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
         (false, _) => {}
     }
 
+    diff_ci = sanitize_ci_bounds(diff_ci, effect_mode == EffectMode::GeometricMeanRatio);
+
     if diff_ci.is_none() {
         if !warnings.iter().any(|w| w.code == "estimation_bootstrap_degenerate") {
             let is_const = |obs: &[ObsPoint]| {
-                obs.windows(2).all(|w| {
-                    matches!(w, [a, b] if {
-                        let scale = a.value.abs().max(b.value.abs());
-                        (a.value - b.value).abs() <= scale * 1e-12
-                    })
-                })
+                let vals: Vec<f64> = obs.iter().map(|o| o.value).collect();
+                varies_only_by_rounding(&vals)
             };
             let zero_var_groups = is_const(&obs_a) && is_const(&obs_b);
             if zero_var_groups {
@@ -874,5 +891,169 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn constant_and_rounding_constant_group_omits_zero_height_whisker() {
+        use curvebook_palette::Rgba8;
+
+        use crate::PathCmd;
+
+        let group_ci_color = Rgba8::rgb(25, 28, 34);
+        for (tag, vals_a, vals_b) in [
+            ("exact_const", &[5.0, 5.0, 5.0, 5.0][..], &[8.0, 9.0, 10.0, 11.0][..]),
+            ("ulp_const", &[0.3, 0.1 + 0.2, 0.3, 0.3][..], &[0.6, 0.7, 0.8, 0.9][..]),
+        ] {
+            let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, vals_a.len()).expect("col");
+            col.data_sets[0].title = "Const".into();
+            col.data_sets[1].title = "Var".into();
+            for (r, (&a, &b)) in vals_a.iter().zip(vals_b).enumerate() {
+                col.data_sets[0].cells[r][0] = Cell::number(a);
+                col.data_sets[1].cells[r][0] = Cell::number(b);
+            }
+            let ds = DataSheet::new(SheetId::new(format!("est-{tag}")), "Est", TableArchetype::Column(col)).expect("ds");
+            let mut doc = ProjectDocument::default();
+            doc.add_data_sheet(ds.clone()).expect("add ds");
+            let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new(format!("g-{tag}")), &ds).expect("gs");
+            gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+            let scene = compile_graph(&gs, &doc).expect("compile");
+
+            let group_ci_paths: Vec<_> = scene
+                .primitives
+                .iter()
+                .filter_map(|p| match p {
+                    ScenePrimitive::Path { path, stroke: Some(st), .. } if st.color == group_ci_color && (st.width_pt - 1.5).abs() < 0.05 => {
+                        match path.commands.as_slice() {
+                            [PathCmd::MoveTo(p0), PathCmd::LineTo(p1)] => Some((*p0, *p1)),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                })
+                .collect();
+            // Only the variable group should emit a whisker (1 vertical stem + 2 caps = 3 paths).
+            assert_eq!(group_ci_paths.len(), 3, "{tag}: constant group must not emit zero-height whisker/caps: {group_ci_paths:?}");
+            let has_zero_len_stem = group_ci_paths.iter().any(|(p0, p1)| (p0.x - p1.x).abs() < 1e-6 && (p1.y - p0.y).abs() <= 1e-6);
+            assert!(!has_zero_len_stem, "{tag}: zero-height vertical whisker stem must not be emitted");
+        }
+    }
+
+    fn compile_linked_two_group(
+        tag: &str,
+        hint: ColumnDesignHint,
+        method: curvebook_doc::TwoGroupMethod,
+        vals_a: &[f64],
+        vals_b: &[f64],
+    ) -> crate::ChartScene {
+        use curvebook_doc::{AnalysisKind, AnalysisSpec, ResultSheet, ResultStatus, TwoGroupSpec};
+
+        let mut col = ColumnTable::new(hint, 2, vals_a.len().max(vals_b.len())).expect("col");
+        col.data_sets[0].title = "A".into();
+        col.data_sets[1].title = "B".into();
+        for (r, &a) in vals_a.iter().enumerate() {
+            col.data_sets[0].cells[r][0] = Cell::number(a);
+        }
+        for (r, &b) in vals_b.iter().enumerate() {
+            col.data_sets[1].cells[r][0] = Cell::number(b);
+        }
+        let ds = DataSheet::new(SheetId::new(format!("ds-{tag}")), "Ext", TableArchetype::Column(col)).expect("ds");
+        let spec = AnalysisSpec::new(
+            SheetId::new(format!("res-{tag}")),
+            ds.id.clone(),
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, ..TwoGroupSpec::default() }),
+        )
+        .expect("spec");
+        let mut rs = ResultSheet::new(spec).expect("rs");
+        rs.status = ResultStatus::UpToDate;
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new(format!("g-{tag}")), &ds).expect("gs");
+        gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+        gs.spec.primary_source_sheet_id = rs.id.clone();
+
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds).expect("add ds");
+        doc.add_result_sheet(rs).expect("add rs");
+        compile_graph(&gs, &doc).expect("compile")
+    }
+
+    #[test]
+    fn linked_unpaired_estimation_extreme_scales_render_finite_ci_without_spurious_omission() {
+        use curvebook_doc::TwoGroupMethod;
+
+        use crate::PathCmd;
+
+        for (tag, scale, method) in [
+            ("tiny_student", 1e-165_f64, TwoGroupMethod::UnpairedT),
+            ("tiny_welch", 1e-165_f64, TwoGroupMethod::WelchT),
+            ("huge_student", 1e160_f64, TwoGroupMethod::UnpairedT),
+            ("huge_welch", 1e160_f64, TwoGroupMethod::WelchT),
+        ] {
+            let scene = compile_linked_two_group(
+                tag,
+                ColumnDesignHint::UnpairedReplicates,
+                method,
+                &[1.0 * scale, 2.0 * scale, 3.0 * scale],
+                &[4.0 * scale, 5.0 * scale, 6.0 * scale],
+            );
+            assert!(
+                !scene.warnings.iter().any(|w| w.code == "estimation_plot_ci_unavailable"),
+                "{tag}: noisy scaled data must not omit diff CI: {:?}",
+                scene.warnings
+            );
+            let has_ci_text = scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("95% CI")));
+            assert!(has_ci_text, "{tag}: expected 95% CI footer text");
+            let has_effect_whisker = scene.primitives.iter().any(|p| match p {
+                ScenePrimitive::Path { path, stroke: Some(st), clip: Some(_), .. } if (st.width_pt - 2.0).abs() < 0.05 => {
+                    matches!(path.commands.as_slice(), [PathCmd::MoveTo(p0), PathCmd::LineTo(p1)] if (p0.x - p1.x).abs() < 1e-6 && (p1.y - p0.y).abs() > 1.0)
+                }
+                _ => false,
+            });
+            assert!(has_effect_whisker, "{tag}: expected non-zero effect CI whisker");
+        }
+    }
+
+    #[test]
+    fn paired_and_overflow_estimation_plots_omit_degenerate_cis_and_preserve_large_offset_variation() {
+        use curvebook_doc::TwoGroupMethod;
+
+        // 1. 1-ULP-constant paired differences (`b - a ~ 0.1` with float rounding) must omit diff CI and "95% CI".
+        let sc_pconst = compile_linked_two_group(
+            "pconst",
+            ColumnDesignHint::PairedRepeatedMeasures,
+            TwoGroupMethod::PairedT,
+            &[1.0, 2.0, 3.0, 4.0],
+            &[1.1, 2.1, 3.1, 4.1],
+        );
+        assert!(sc_pconst.warnings.iter().any(|w| w.code == "estimation_plot_ci_unavailable"), "warnings: {:?}", sc_pconst.warnings);
+        assert!(!sc_pconst.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("95% CI"))));
+
+        // 2. Genuine variation (`SD = 1.0`) on large offset (`1e14`) must NOT be falsely rejected as zero-variance.
+        let sc_off = compile_linked_two_group(
+            "poff",
+            ColumnDesignHint::PairedRepeatedMeasures,
+            TwoGroupMethod::PairedT,
+            &[1e14, 1e14, 1e14],
+            &[1e14 + 1.0, 1e14 + 2.0, 1e14 + 3.0],
+        );
+        assert!(!sc_off.warnings.iter().any(|w| w.code == "estimation_plot_ci_unavailable"), "warnings: {:?}", sc_off.warnings);
+        assert!(sc_off.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("95% CI"))));
+
+        // When group A is 0 and group B is 1e14 + {1,2,3}, diff CI is mathematically computed (no
+        // `estimation_plot_ci_unavailable` warning), while a sub-pixel (<1e-6 pt) whisker is not drawn
+        // and its caption stays honest by omitting ", 95% CI".
+        let sc_subpx = compile_linked_two_group(
+            "psubpx",
+            ColumnDesignHint::PairedRepeatedMeasures,
+            TwoGroupMethod::PairedT,
+            &[0.0, 0.0, 0.0],
+            &[1e14 + 1.0, 1e14 + 2.0, 1e14 + 3.0],
+        );
+        assert!(!sc_subpx.warnings.iter().any(|w| w.code == "estimation_plot_ci_unavailable"), "warnings: {:?}", sc_subpx.warnings);
+        assert!(!sc_subpx.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("95% CI"))));
+
+        // 3. Overflowing unpaired diff CI (`[-1.5e308, 1.5e308]` vs `[0, 0]`) must omit whisker and NOT print "95% CI".
+        let sc_ovf =
+            compile_linked_two_group("ovf", ColumnDesignHint::UnpairedReplicates, TwoGroupMethod::UnpairedT, &[0.0, 0.0], &[-1.5e308, 1.5e308]);
+        assert!(sc_ovf.warnings.iter().any(|w| w.code == "estimation_plot_ci_unavailable"));
+        assert!(!sc_ovf.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("95% CI"))));
     }
 }

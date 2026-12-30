@@ -27,7 +27,7 @@ use crate::reml::RemlContrastCore;
 use crate::results::NestedAnovaResult;
 use crate::sheet::one_way::append_reml_boundary_checklist;
 use curvebook_stats_core::common::{
-    TabBuilder, append_ignored_text_checklist_and_footnote, append_small_sample_note, append_uncheckable_assumptions, checklist_item, ci_cell,
+    TabBuilder, append_ignored_text_checklist_and_footnote, append_small_sample_note, append_uncheckable_assumptions, checklist_item, finite_ci_cell,
     init_result_sheet, is_ignored_non_numeric_cell, num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, t_crit_two_sided,
     try_resolve_selected_indices,
 };
@@ -77,6 +77,24 @@ pub fn run_nested_analysis(sheet: &DataSheet, spec: &AnalysisSpec, nested_spec: 
     }
     let (res, reml_core, reml_converged, reml_at_boundary) =
         nested_one_way_anova_with_reml_status(nested, &selected_groups, nested_spec.two_group_t_test, nested_spec.df_method)?;
+    if ![
+        res.ss_groups,
+        res.ss_subclusters,
+        res.ss_error,
+        res.ms_groups,
+        res.ms_subclusters,
+        res.ms_error,
+        res.variance_subclusters,
+        res.variance_error,
+    ]
+    .into_iter()
+    .all(f64::is_finite)
+    {
+        return Err(StatsError::Math(curvebook_math::MathError::DomainError {
+            name: "nested_anova_ss_overflow",
+            value: res.ss_groups.max(res.variance_error),
+        }));
+    }
     let mut ignored_non_numeric = Vec::new();
     let mut analyzed_total = 0_usize;
     let mut excluded_total = 0_usize;
@@ -108,9 +126,12 @@ pub fn run_nested_analysis(sheet: &DataSheet, spec: &AnalysisSpec, nested_spec: 
         };
         let var_diff = cov_mat.get(1, 1).unwrap_or(0.0).max(0.0);
         let se_diff = var_diff.sqrt() * reml_core.y_scale;
-        let t_crit = t_crit_two_sided(spec.confidence_level, active_df2)?;
-        let ci_lo = mean_diff - t_crit * se_diff;
-        let ci_hi = mean_diff + t_crit * se_diff;
+        let (ci_lo, ci_hi) = if se_diff > 0.0 && se_diff.is_finite() {
+            let t_crit = t_crit_two_sided(spec.confidence_level, active_df2)?;
+            (mean_diff - t_crit * se_diff, mean_diff + t_crit * se_diff)
+        } else {
+            (f64::NAN, f64::NAN)
+        };
         let pct = spec.confidence_level.percent();
         push_scalar(&mut out, "Mean difference", None, mean_diff);
         push_scalar(&mut out, "SE of difference", None, se_diff);
@@ -165,22 +186,26 @@ pub fn run_nested_analysis(sheet: &DataSheet, spec: &AnalysisSpec, nested_spec: 
         let pct = spec.confidence_level.percent();
         let contrast_lbl =
             format!("{} - {}", res.group_labels.first().map_or("Group 1", String::as_str), res.group_labels.get(1).map_or("Group 2", String::as_str));
-        out.tabs.push(
-            TabBuilder::new("nested-t-summary", "Nested t-Test Summary", ResultTabKind::ParametersAndConfidenceIntervals)
-                .headers(["Mean difference", "SE of difference", "t", "df", "P value", &format!("{pct}% CI")])
-                .row(
-                    contrast_lbl,
-                    [
-                        num_cell(mean_diff),
-                        num_cell(se_diff),
-                        num_cell(t_val),
-                        num_cell(active_df2),
-                        p_cell_at_alpha(res.p_among_groups, p_fmt, alpha),
-                        ci_cell(ci_lo, ci_hi),
-                    ],
-                )
-                .build(),
-        );
+        let zero_se_nonzero_diff = (se_diff <= 0.0 || !se_diff.is_finite()) && mean_diff != 0.0;
+        let mut nt_tab = TabBuilder::new("nested-t-summary", "Nested t-Test Summary", ResultTabKind::ParametersAndConfidenceIntervals)
+            .headers(["Mean difference", "SE of difference", "t", "df", "P value", &format!("{pct}% CI")])
+            .row(
+                contrast_lbl,
+                [
+                    num_cell(mean_diff),
+                    num_cell(se_diff),
+                    if zero_se_nonzero_diff { ResultCell::Empty } else { num_cell(t_val) },
+                    num_cell(active_df2),
+                    if zero_se_nonzero_diff { ResultCell::Empty } else { p_cell_at_alpha(res.p_among_groups, p_fmt, alpha) },
+                    finite_ci_cell(ci_lo, ci_hi),
+                ],
+            );
+        if zero_se_nonzero_diff {
+            nt_tab.push_footnote(
+                "Nested t-test statistic, P value, and confidence interval are omitted because the contrast standard error is zero (SE = 0) while group means differ.",
+            );
+        }
+        out.tabs.push(nt_tab.build());
     }
 
     // Variance components tab (scale-invariant percentages).
@@ -304,14 +329,6 @@ pub(crate) fn append_nested_multiplicity(
             }
         }
         if let Some(est) = reml_model.eval_weight_vecs(&wa, &wb)? {
-            let (f_tr, p_tr) = if est.se > 0.0 {
-                let f = (est.diff / est.se).powi(2);
-                (f, f_sf(f, 1.0, est.df)?)
-            } else if est.diff != 0.0 {
-                (f64::INFINITY, 0.0)
-            } else {
-                (0.0, 1.0)
-            };
             // Marginal variance explained by the linear trend across REML GLS group means
             // (Nakagawa & Schielzeth, 2013): var_trend / (var_fixed + sigma^2_u + sigma^2_e).
             let mut gls_means = Vec::with_capacity(k);
@@ -330,25 +347,34 @@ pub(crate) fn append_nested_multiplicity(
             let var_total = var_fixed + res.variance_subclusters + res.variance_error;
             let r_squared = if var_total > 0.0 { (var_trend / var_total).clamp_or_lo(0.0, 1.0) } else { f64::NAN };
 
-            push_scalar(out, "Linear trend F", None, f_tr);
-            push_scalar(out, "Linear trend P", None, p_tr);
-            out.tabs.push(
-                TabBuilder::new("linear-trend", "Test for Linear Trend", ResultTabKind::MultipleComparisons)
-                    .headers(["Slope", "SE", "DFd", "R squared", "F", "P value"])
-                    .row(
-                        "Linear trend",
-                        [
-                            num_cell(est.diff),
-                            num_cell(est.se),
-                            num_cell(est.df),
-                            num_cell(r_squared),
-                            num_cell(f_tr),
-                            p_cell_at_alpha(p_tr, p_fmt, confidence.alpha()),
-                        ],
-                    )
-                    .footnote("REML GLS linear-trend contrast with per-contrast denominator df; R squared is marginal trend variance divided by total REML variance (Nakagawa & Schielzeth, 2013).")
-                    .build(),
-            );
+            let (f_cell, p_cell, extra_note) = if est.se > 0.0 {
+                let f = (est.diff / est.se).powi(2);
+                let p = f_sf(f, 1.0, est.df)?;
+                push_scalar(out, "Linear trend F", None, f);
+                push_scalar(out, "Linear trend P", None, p);
+                (num_cell(f), p_cell_at_alpha(p, p_fmt, confidence.alpha()), None)
+            } else if est.diff == 0.0 {
+                push_scalar(out, "Linear trend F", None, 0.0);
+                push_scalar(out, "Linear trend P", None, 1.0);
+                (num_cell(0.0), p_cell_at_alpha(1.0, p_fmt, confidence.alpha()), None)
+            } else {
+                (
+                    ResultCell::Empty,
+                    ResultCell::Empty,
+                    Some("Linear-trend F and P value are omitted because the contrast standard error is zero (SE = 0) while group means differ."),
+                )
+            };
+            let mut lt_tab = TabBuilder::new("linear-trend", "Test for Linear Trend", ResultTabKind::MultipleComparisons)
+                .headers(["Slope", "SE", "DFd", "R squared", "F", "P value"])
+                .row(
+                    "Linear trend",
+                    [num_cell(est.diff), num_cell(est.se), num_cell(est.df), num_cell(r_squared), f_cell, p_cell],
+                )
+                .footnote("REML GLS linear-trend contrast with per-contrast denominator df; R squared is marginal trend variance divided by total REML variance (Nakagawa & Schielzeth, 2013).");
+            if let Some(note) = extra_note {
+                lt_tab.push_footnote(note);
+            }
+            out.tabs.push(lt_tab.build());
         }
         return Ok(());
     }

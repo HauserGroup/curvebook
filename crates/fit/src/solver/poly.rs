@@ -79,7 +79,7 @@ impl CenteredRawPolyModel {
         let p = self.degree + 1;
         let inv_s = 1.0 / self.s_x;
         let ratio = -self.mu_x * inv_s;
-        if !inv_s.is_finite() || !ratio.is_finite() {
+        if !inv_s.is_finite() || inv_s <= 0.0 || !ratio.is_finite() {
             return None;
         }
         // Build via Pascal / binomial recurrence on column polynomials:
@@ -93,7 +93,7 @@ impl CenteredRawPolyModel {
                 if j > 0 {
                     val += inv_s * m.get(j - 1).and_then(|r| r.get(k - 1)).copied()?;
                 }
-                if !val.is_finite() {
+                if !val.is_finite() || (j == k && val == 0.0) {
                     return None;
                 }
                 *m.get_mut(j).and_then(|r| r.get_mut(k))? = val;
@@ -155,15 +155,21 @@ impl ParametricModel for CenteredRawPolyModel {
     }
 
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
+        let mut finite_ys = Vec::with_capacity(points.len());
         let mut y_sum = NeumaierSum::new();
-        let mut count = 0_usize;
         for pt in points {
             if pt.y.is_finite() {
+                finite_ys.push(pt.y);
                 y_sum.add(pt.y);
-                count += 1;
             }
         }
-        let mean_y = if count > 0 { y_sum.total() / (count as f64) } else { 0.0 };
+        let mean_y = if finite_ys.is_empty() {
+            0.0
+        } else if curvebook_math::varies_only_by_rounding(&finite_ys) {
+            finite_ys.first().copied().unwrap_or(0.0)
+        } else {
+            y_sum.total() / (finite_ys.len() as f64)
+        };
         let mut init = vec![0.0_f64; self.degree + 1];
         if let Some(first) = init.first_mut() {
             *first = mean_y;
@@ -333,7 +339,12 @@ impl CenteredPolyContext {
             ambiguous: c_unc.cov.ambiguous,
         });
 
-        let raw_profile_cis = if is_robust || !raw_cov.standard_errors.iter().all(|v| v.is_finite()) {
+        let raw_profile_cis = if !is_robust
+            && !c_unc.profile_cis.is_empty()
+            && c_unc.profile_cis.iter().all(|&(lo, hi)| matches!((lo, hi), (CiBound::Unavailable, CiBound::Unavailable)))
+        {
+            vec![(CiBound::Unavailable, CiBound::Unavailable); p]
+        } else if is_robust || !raw_cov.standard_errors.iter().all(|v| v.is_finite()) {
             vec![(CiBound::Open, CiBound::Open); p]
         } else if report_all {
             let mut cov_tmp = raw_cov.clone();
@@ -401,11 +412,12 @@ impl CenteredPolyContext {
         let mut cov_mat = vec![vec![0.0_f64; p]; p];
         let mut corr_mat = vec![vec![0.0_f64; p]; p];
 
+        let centered_has_var = sigma_w.is_finite() && sigma_w > 0.0 && c_unc.cov.standard_errors.iter().any(|&s| s.is_finite() && s > 0.0);
         for (i, (((((a_row, cov_row), se_slot), lo_slot), hi_slot), &theta_i)) in
             a.iter().zip(cov_mat.iter_mut()).zip(se.iter_mut()).zip(sym_lo.iter_mut()).zip(sym_hi.iter_mut()).zip(raw_theta.iter()).enumerate()
         {
             let se_i = scaled_norm2(a_row);
-            if !se_i.is_finite() {
+            if !se_i.is_finite() || (centered_has_var && se_i <= 0.0) {
                 return None;
             }
             *cov_row.get_mut(i)? = se_i * se_i;

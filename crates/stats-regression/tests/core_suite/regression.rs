@@ -388,13 +388,13 @@ fn audit_84_85_101_103_logistic_poisson_and_singular_fisher() {
     )
     .unwrap();
     assert!(!fit_sep_unit.converged);
+    assert!(fit_sep_unit.terms.iter().all(|t| t.se.is_nan() && t.z_statistic.is_nan() && t.p_value.is_nan()));
     for sc in [1e4_f64, 1e-6_f64] {
         let x_sc = DenseMatrix::from_row_major(8, 2, [-sc, -sc, -sc, -sc, sc, sc, sc, sc].iter().flat_map(|&v| [1.0, v]).collect()).unwrap();
         let fit_sc = multiple_logistic_regression(&x_sc, &y_sep8, &["I".into(), "x".into()], false, conf).unwrap();
         assert!(!fit_sc.converged);
         assert_close(fit_sc.terms[1].beta * sc, fit_sep_unit.terms[1].beta, 1e-10, "W4-1 unit-invariant slope");
-        assert_close(fit_sc.terms[1].z_statistic, fit_sep_unit.terms[1].z_statistic, 1e-10, "W4-1 unit-invariant z");
-        assert_close(fit_sc.terms[1].p_value, fit_sep_unit.terms[1].p_value, 1e-10, "W4-1 unit-invariant P");
+        assert!(fit_sc.terms[1].se.is_nan() && fit_sc.terms[1].z_statistic.is_nan() && fit_sc.terms[1].p_value.is_nan());
         assert_close(fit_sc.deviance_residual, fit_sep_unit.deviance_residual, 1e-10, "W4-1 unit-invariant deviance");
     }
     // CB-1585: Zero-count boundary separation on a full-rank design matrix returns a non-converged
@@ -1186,7 +1186,7 @@ fn hv_regression_oos_aliasing_generated_seq_exclusions_and_checklist_guards() {
     assert!(!log_metric.contains("NaN"), "must never print raw NaN: {log_metric}");
 
     // 5. GLM profile-likelihood CI remains scale-invariant for femtomolar (1e-16) and extreme (1e-160 / 1e160) nuisance predictors.
-    let y_pr = [0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0];
+    let y_pr = [0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0];
     let x1_pr = [-3.0, -2.5, -2.0, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 0.2, 2.5, 3.0];
     let x2_pr = [1.0, -1.0, 2.0, -2.0, 1.5, -0.5, 0.5, -1.5, 1.0, -1.0, 0.5, 2.0, -0.5, 1.0];
     let run_profile_with_nuisance_scale = |nuisance_scale: f64| {

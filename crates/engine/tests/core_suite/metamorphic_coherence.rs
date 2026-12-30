@@ -3,6 +3,9 @@
 //!
 //! Drives every analysis through `Session::execute` and asserts typed `ResultSheet::lookup_scalar`
 //! and `ResultCell` relations rather than display-string matching.
+//!
+//! Companion degenerate-data invariant guard (constant/1-ULP responses, distant X, extreme scales,
+//! empty/sparse/rank-deficient inputs, and error-bar propagation/SVG checks): `degenerate_data_guard`.
 
 use crate::prelude::*;
 use std::collections::HashSet;

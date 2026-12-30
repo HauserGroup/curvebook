@@ -3,10 +3,11 @@
 use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::{
-    ChecklistStatus, CurveSamplePoint, FittedCurveOverlay, GlmDispersionMode, GlmSpec, PValueFormat, RegressionCiMethod, ResultSheet, ResultTabKind,
+    ChecklistStatus, CurveSamplePoint, FittedCurveOverlay, GlmDispersionMode, GlmSpec, PValueFormat, RegressionCiMethod, ResultCell, ResultSheet,
+    ResultTabKind,
 };
 use curvebook_math::{ConfidenceLevel, SafeClamp};
-use curvebook_stats_core::common::{TabBuilder, checklist_item, count_cell, finite_ci_cell, num_cell, push_scalar};
+use curvebook_stats_core::common::{TabBuilder, checklist_item, count_cell, num_cell, push_scalar};
 use curvebook_stats_core::error::StatsError;
 
 use super::{
@@ -225,13 +226,14 @@ pub(super) fn populate_logistic_glm_sheet(
                 String::from("Predicted class"),
             ]);
         for (lbl, pr) in design.oos_row_labels.iter().zip(preds.iter()) {
+            let se_cell = if pr.se_eta.is_finite() && pr.se_eta > 0.0 { num_cell(pr.se_eta) } else { ResultCell::Empty };
             oos_tab.push_row(
                 lbl.clone(),
                 [
                     num_cell(pr.eta),
-                    num_cell(pr.se_eta),
+                    se_cell,
                     num_cell(pr.probability),
-                    finite_ci_cell(pr.prob_ci.0, pr.prob_ci.1),
+                    super::non_collapsed_ci_cell(pr.prob_ci.0, pr.prob_ci.1),
                     num_cell(pr.predicted_class),
                 ],
             );
@@ -323,11 +325,17 @@ pub(super) fn populate_poisson_glm_sheet(
         params_tab.push_footnote("Profile-likelihood CIs require a converged canonical or quasi-Poisson fit; asymptotic Wald CIs reported instead.");
     }
     if glm_spec.dispersion_mode == GlmDispersionMode::QuasiPoisson {
-        params_tab.push_footnote(format!(
-            "Quasi-Poisson dispersion scaling applied (phi = {}, Student-t on df = {:.0}).",
-            curvebook_math::format_adaptive_scalar(res.dispersion_pearson, 4),
-            res.df_residual
-        ));
+        if !res.dispersion_pearson.is_finite() || res.dispersion_pearson <= 0.0 {
+            params_tab.push_footnote(
+                "Quasi-Poisson residual dispersion is zero (exact fit): dispersion-scaled SEs, t statistics, P values, confidence intervals, and quasi-likelihood criteria are unavailable.",
+            );
+        } else {
+            params_tab.push_footnote(format!(
+                "Quasi-Poisson dispersion scaling applied (phi = {}, Student-t on df = {:.0}).",
+                curvebook_math::format_adaptive_scalar(res.dispersion_pearson, 4),
+                res.df_residual
+            ));
+        }
     } else if glm_spec.dispersion_mode == GlmDispersionMode::RobustSandwich {
         params_tab.push_footnote("Standard errors, Wald z, P values, and CIs use Huber-White HC1 robust sandwich covariance.");
     }
@@ -423,7 +431,8 @@ pub(super) fn populate_poisson_glm_sheet(
         let mut oos_tab = TabBuilder::new("glm-oos-predictions", "Out-of-sample Poisson GLM predictions", ResultTabKind::InterpolatedUnknowns)
             .headers([String::from("Linear predictor"), String::from("SE (eta)"), String::from("Predicted count"), format!("{pct}% CI (count)")]);
         for (lbl, pr) in design.oos_row_labels.iter().zip(preds.iter()) {
-            oos_tab.push_row(lbl.clone(), [num_cell(pr.eta), num_cell(pr.se_eta), num_cell(pr.rate), finite_ci_cell(pr.rate_ci.0, pr.rate_ci.1)]);
+            let se_cell = if pr.se_eta.is_finite() && pr.se_eta > 0.0 { num_cell(pr.se_eta) } else { ResultCell::Empty };
+            oos_tab.push_row(lbl.clone(), [num_cell(pr.eta), se_cell, num_cell(pr.rate), super::non_collapsed_ci_cell(pr.rate_ci.0, pr.rate_ci.1)]);
         }
         out.tabs.push(oos_tab.build());
     }
@@ -627,7 +636,8 @@ pub(super) fn populate_negbin_glm_sheet(
                 format!("{pct}% CI (count)"),
             ]);
         for (lbl, pr) in design.oos_row_labels.iter().zip(preds.iter()) {
-            oos_tab.push_row(lbl.clone(), [num_cell(pr.eta), num_cell(pr.se_eta), num_cell(pr.rate), finite_ci_cell(pr.rate_ci.0, pr.rate_ci.1)]);
+            let se_cell = if pr.se_eta.is_finite() && pr.se_eta > 0.0 { num_cell(pr.se_eta) } else { ResultCell::Empty };
+            oos_tab.push_row(lbl.clone(), [num_cell(pr.eta), se_cell, num_cell(pr.rate), super::non_collapsed_ci_cell(pr.rate_ci.0, pr.rate_ci.1)]);
         }
         out.tabs.push(oos_tab.build());
     }

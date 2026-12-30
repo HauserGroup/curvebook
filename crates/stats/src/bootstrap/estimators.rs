@@ -39,7 +39,7 @@ use super::types::{
     TwoGroupBootstrapSummary,
 };
 use crate::column::{hedges_j_factor, validate_trim_proportion};
-use crate::common::{quantile_sorted, quantile_type6_sorted, sorted_finite, validate_finite_slice};
+use crate::common::{paired_diffs_vary_only_by_rounding, quantile_sorted, quantile_type6_sorted, sorted_finite, validate_finite_slice};
 use crate::error::StatsError;
 use crate::two_group::{yuen_paired_estimate_and_se, yuen_unpaired_diff_and_se};
 
@@ -516,6 +516,15 @@ pub fn two_group_hedges_g_stat(a: &[f64], b: &[f64]) -> Result<f64, StatsError> 
     Ok(j * d)
 }
 
+fn paired_diffs_snapped(a: &[f64], b: &[f64]) -> Vec<f64> {
+    let mut diffs: Vec<f64> = a.iter().zip(b.iter()).map(|(&x, &y)| x - y).collect();
+    if diffs.len() >= 2 && paired_diffs_vary_only_by_rounding(a, b, &diffs) {
+        let rep = diffs[0];
+        diffs.fill(rep);
+    }
+    diffs
+}
+
 /// Paired Hedges' small-sample bias-corrected `g_z` (`J(n - 1) * mean(A - B) / sd(A - B)`; Hedges 1981).
 pub fn paired_hedges_gz_stat(a: &[f64], b: &[f64]) -> Result<f64, StatsError> {
     if a.len() != b.len() {
@@ -525,7 +534,7 @@ pub fn paired_hedges_gz_stat(a: &[f64], b: &[f64]) -> Result<f64, StatsError> {
     if n < 3 {
         return Err(StatsError::InsufficientSampleSize { context: "paired Hedges' gz bootstrap", required: 3, actual: n });
     }
-    let diffs: Vec<f64> = a.iter().zip(b.iter()).map(|(&x, &y)| x - y).collect();
+    let diffs = paired_diffs_snapped(a, b);
     paired_hedges_gz_from_diffs(&diffs)
 }
 
@@ -712,7 +721,7 @@ pub fn bootstrap_two_group_effect_distribution(
         if group_a.len() != group_b.len() {
             return Err(StatsError::DimensionMismatch { expected: group_a.len(), actual: group_b.len() });
         }
-        let diffs: Vec<f64> = group_a.iter().zip(group_b.iter()).map(|(&x, &y)| x - y).collect();
+        let diffs = paired_diffs_snapped(group_a, group_b);
         paired_effect_dist_raw(&diffs, confidence, spec, effect, true, None)
     } else {
         unpaired_effect_dist_raw(group_a, group_b, confidence, spec, effect, true, None)
@@ -803,7 +812,7 @@ pub fn bootstrap_two_group_paired_with_distributions_cancellable(
     if group_a.len() != group_b.len() {
         return Err(StatsError::DimensionMismatch { expected: group_a.len(), actual: group_b.len() }.into());
     }
-    let diffs: Vec<f64> = group_a.iter().zip(group_b.iter()).map(|(&x, &y)| x - y).collect();
+    let diffs = paired_diffs_snapped(group_a, group_b);
     let mean_difference =
         dist_result_cancellable(paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::MeanDifference, true, cancelled))?;
     let median_difference =
@@ -849,7 +858,7 @@ pub fn bootstrap_two_group_paired(
     if group_a.len() != group_b.len() {
         return Err(StatsError::DimensionMismatch { expected: group_a.len(), actual: group_b.len() });
     }
-    let diffs: Vec<f64> = group_a.iter().zip(group_b.iter()).map(|(&x, &y)| x - y).collect();
+    let diffs = paired_diffs_snapped(group_a, group_b);
     let mean_difference =
         unwrap_non_cancelled_ci(paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::MeanDifference, false, None));
     let median_difference =

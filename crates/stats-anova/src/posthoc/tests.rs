@@ -225,6 +225,7 @@ fn sample_rm_balanced_2x3_model() -> crate::rm_two_way::RmBalancedPostHocModel {
         err_b_df: 4.0,
         err_ab_ms: 0.75,
         err_ab_df: 4.0,
+        err_exp: 0,
         cell_samples,
     }
 }
@@ -249,7 +250,14 @@ fn sample_rm_three_way_2x2x2_model() -> crate::rm_two_way::RmThreeWayPostHocMode
     stratum_ms_df[2] = (2.4, 4.0); // B within
     stratum_ms_df[4] = (1.8, 4.0); // C within
     stratum_ms_df[6] = (0.9, 4.0); // B x C within
-    crate::rm_two_way::RmThreeWayPostHocModel { dims: [3, 2, 2, 2], rm_factors: [false, true, true], cell_means, stratum_ms_df, subject_data }
+    crate::rm_two_way::RmThreeWayPostHocModel {
+        dims: [3, 2, 2, 2],
+        rm_factors: [false, true, true],
+        cell_means,
+        stratum_ms_df,
+        err_exp: 0,
+        subject_data,
+    }
 }
 
 fn sample_reml_2x2_model(df_method: curvebook_doc::MixedModelDfMethod, estimable: bool) -> super::RemlContrastModel {
@@ -588,4 +596,14 @@ fn independent_contrast_sidak_ci_avoids_cancellation_at_small_alpha() {
         let rel_err = (got_half - expected_half).abs() / expected_half;
         assert!(rel_err < 1e-12, "proc={proc:?}: got_half={got_half}, expected={expected_half}, rel_err={rel_err}");
     }
+}
+
+#[test]
+fn welch_two_slice_stats_snaps_unequal_length_ulp_constant_groups() {
+    let a = [0.3_f64; 3];
+    let b = [0.1_f64 + 0.2_f64; 4];
+    assert_ne!(a[0].to_bits(), b[0].to_bits());
+    let (diff, se, _df) = super::welch_two_slice_stats(&a, &b).unwrap();
+    assert_eq!(diff, 0.0, "unequal-length 1-ULP constant groups must snap diff to 0.0");
+    assert_eq!(se, 0.0, "constant groups must have se == 0.0");
 }

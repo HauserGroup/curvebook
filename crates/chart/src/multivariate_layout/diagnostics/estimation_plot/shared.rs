@@ -5,11 +5,11 @@ use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{AnalysisKind, BootstrapCiSpec, EstimationEffectSize, GraphSheet, PairedTrimmedEstimand, ResultSheet, TwoGroupMethod};
 use curvebook_math::dist::student_t_two_sided_isf;
 use curvebook_math::sum::SummaryMoments;
-use curvebook_math::{ConfidenceLevel, quantile_type6_sorted, sorted_finite};
+use curvebook_math::{ConfidenceLevel, quantile_type6_sorted, scaled_pooled_sd, sorted_finite, varies_only_by_rounding};
 use curvebook_palette::Rgba8;
 use curvebook_stats::bootstrap::{BootstrapDensityCurve, BootstrapDistributionResult, bootstrap_two_group_effect_distribution};
 use curvebook_stats::column::{exact_binomial_median_ci, summarize_trimmed_mean};
-use curvebook_stats::common::quartiles_hinge;
+use curvebook_stats::common::{quartiles_hinge, welch_se_and_df_from_sds};
 use curvebook_stats::two_group::{yuen_paired_test, yuen_unpaired_test};
 
 use super::super::scatter_common::diag_circle_marker;
@@ -304,13 +304,27 @@ pub(super) fn effective_paired_lines(graph: &GraphSheet) -> bool {
     graph.spec.estimation.paired_lines
 }
 
+pub(super) fn sanitize_ci_bounds(ci: Option<(f64, f64)>, require_positive: bool) -> Option<(f64, f64)> {
+    ci.filter(|&(lo, hi)| lo.is_finite() && hi.is_finite() && lo < hi && (!require_positive || lo > 0.0))
+}
+
 pub(super) fn group_geom_mean_ci(vals: &[f64], confidence: ConfidenceLevel) -> Option<(f64, f64, f64)> {
     if vals.len() < 2 || vals.iter().any(|&v| !v.is_finite() || v <= 0.0) {
         return None;
     }
     let ln_vals: Vec<f64> = vals.iter().map(|v| v.ln()).collect();
+    if varies_only_by_rounding(vals) {
+        let gm = SummaryMoments::from_slice(&ln_vals).ok()?.mean.exp();
+        return gm.is_finite().then_some((gm, gm, gm));
+    }
     let (m_ln, lo_ln, hi_ln) = group_mean_ci(&ln_vals, confidence)?;
-    Some((m_ln.exp(), lo_ln.exp(), hi_ln.exp()))
+    let gm = m_ln.exp();
+    if !gm.is_finite() {
+        return None;
+    }
+    let lo = lo_ln.exp();
+    let hi = hi_ln.exp();
+    if lo.is_finite() && hi.is_finite() && lo < hi { Some((gm, lo, hi)) } else { Some((gm, gm, gm)) }
 }
 
 pub(super) fn group_median_ci(vals: &[f64], confidence: ConfidenceLevel) -> Option<(f64, f64, f64)> {
@@ -319,11 +333,14 @@ pub(super) fn group_median_ci(vals: &[f64], confidence: ConfidenceLevel) -> Opti
         return None;
     }
     let med = quantile_type6_sorted(&sorted, 0.5)?;
+    if varies_only_by_rounding(&sorted) {
+        return Some((med, med, med));
+    }
     let (lo, hi) = match exact_binomial_median_ci(vals, confidence) {
         Ok(mci) => (mci.lower, mci.upper),
         Err(_) => quartiles_hinge(&sorted).map_or((med, med), |(q1, _, q3)| (q1, q3)),
     };
-    Some((med, lo, hi))
+    if lo.is_finite() && hi.is_finite() && lo < hi { Some((med, lo, hi)) } else { Some((med, med, med)) }
 }
 
 pub(super) fn group_mean_ci(vals: &[f64], confidence: ConfidenceLevel) -> Option<(f64, f64, f64)> {
@@ -331,16 +348,23 @@ pub(super) fn group_mean_ci(vals: &[f64], confidence: ConfidenceLevel) -> Option
         return None;
     }
     let mom = SummaryMoments::from_slice(vals).ok()?;
-    let sd = mom.sample_sd().unwrap_or(0.0);
-    let n = vals.len() as f64;
-    let se = sd / n.sqrt();
-    let half = if se > 0.0 {
-        let t_crit = student_t_two_sided_isf(confidence.alpha(), n - 1.0).ok()?;
+    if varies_only_by_rounding(vals) {
+        return Some((mom.mean, mom.mean, mom.mean));
+    }
+    let se = mom.sem().ok()?;
+    let half = if se.is_finite() && se > 0.0 {
+        let t_crit = student_t_two_sided_isf(confidence.alpha(), (vals.len() - 1) as f64).ok()?;
         t_crit * se
     } else {
         0.0
     };
-    Some((mom.mean, mom.mean - half, mom.mean + half))
+    let lo = mom.mean - half;
+    let hi = mom.mean + half;
+    if half.is_finite() && half > 0.0 && lo.is_finite() && hi.is_finite() && lo < hi {
+        Some((mom.mean, lo, hi))
+    } else {
+        Some((mom.mean, mom.mean, mom.mean))
+    }
 }
 
 pub(super) fn unpaired_diff_ci(a: &[f64], b: &[f64], confidence: ConfidenceLevel, welch: bool) -> Option<(f64, Option<(f64, f64)>)> {
@@ -349,33 +373,47 @@ pub(super) fn unpaired_diff_ci(a: &[f64], b: &[f64], confidence: ConfidenceLevel
     }
     let ma = SummaryMoments::from_slice(a).ok()?;
     let mb = SummaryMoments::from_slice(b).ok()?;
+    let diff = ma.mean - mb.mean;
+    if !diff.is_finite() {
+        return None;
+    }
     let na = a.len() as f64;
     let nb = b.len() as f64;
-    let va = ma.sample_variance().unwrap_or(0.0);
-    let vb = mb.sample_variance().unwrap_or(0.0);
-    let diff = ma.mean - mb.mean;
-    let (se, df) = if welch {
-        let se2 = va / na + vb / nb;
-        if se2 <= 0.0 {
+    let df_a = na - 1.0;
+    let df_b = nb - 1.0;
+    let (sa, css_a) = if varies_only_by_rounding(a) { (1.0, 0.0) } else { ma.scaled_m2() };
+    let (sb, css_b) = if varies_only_by_rounding(b) { (1.0, 0.0) } else { mb.scaled_m2() };
+    if css_a <= 0.0 && css_b <= 0.0 {
+        return Some((diff, None));
+    }
+    // Use exact power-of-two scaled moments so `1e-165` variances never underflow to 0 and
+    // `1e160` / `1e308` variances never overflow intermediate squares.
+    let ra = (css_a / df_a).sqrt();
+    let rb = (css_b / df_b).sqrt();
+    let raw_sd_a = sa * ra;
+    let raw_sd_b = sb * rb;
+    let (pre_scale, sd_a, sd_b) =
+        if raw_sd_a.is_finite() && raw_sd_b.is_finite() { (1.0, raw_sd_a, raw_sd_b) } else { (4.0, (0.25 * sa) * ra, (0.25 * sb) * rb) };
+    let (se_scaled, df) = if welch {
+        let Some((se_w, df_w)) = welch_se_and_df_from_sds(sd_a, na, sd_b, nb) else {
             return Some((diff, None));
-        }
-        let qa = va / na;
-        let qb = vb / nb;
-        let denom = (qa * qa) / (na - 1.0) + (qb * qb) / (nb - 1.0);
-        let df_w = if denom > 0.0 { (se2 * se2) / denom } else { na + nb - 2.0 };
-        (se2.sqrt(), df_w.max(1.0))
+        };
+        (se_w, df_w.max(1.0))
     } else {
-        let df_p = na + nb - 2.0;
-        let sp2 = ((na - 1.0) * va + (nb - 1.0) * vb) / df_p;
-        let se2 = sp2 * (1.0 / na + 1.0 / nb);
-        if se2 <= 0.0 {
+        let sp = scaled_pooled_sd(&[(df_a, sd_a), (df_b, sd_b)]).ok()?;
+        if sp <= 0.0 {
             return Some((diff, None));
         }
-        (se2.sqrt(), df_p)
+        (sp * (1.0 / na + 1.0 / nb).sqrt(), df_a + df_b)
     };
+    let se = pre_scale * se_scaled;
+    if !se.is_finite() || se <= 0.0 || !df.is_finite() {
+        return Some((diff, None));
+    }
     let t_crit = student_t_two_sided_isf(confidence.alpha(), df).ok()?;
     let half = t_crit * se;
-    Some((diff, Some((diff - half, diff + half))))
+    let ci = half.is_finite().then_some((diff - half, diff + half));
+    Some((diff, sanitize_ci_bounds(ci, false)))
 }
 
 pub(super) struct EstimationObsStrip<'a> {
@@ -428,5 +466,57 @@ pub(super) fn emit_estimation_obs_strip(scene: &mut ChartScene, strip: &Estimati
             series_label: strip.group_label.to_owned(),
             value_summary: format!("{} = {}", strip.group_label, format_point_value(obs.value)),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_math::ConfidenceLevel;
+
+    use super::{group_geom_mean_ci, group_mean_ci, unpaired_diff_ci};
+
+    #[test]
+    fn group_ci_collapses_rounding_noise_and_handles_extreme_scales() {
+        let conf = ConfidenceLevel::DEFAULT_95;
+        let (m, lo, hi) = group_mean_ci(&[0.3, 0.1 + 0.2, 0.3, 0.3], conf).expect("1-ulp constant");
+        assert!((m - 0.3).abs() <= 1e-15);
+        assert_eq!(lo, hi, "1-ULP rounding noise must not produce a non-zero group CI: ({lo}, {hi})");
+
+        let (gm, glo, ghi) = group_geom_mean_ci(&[1.0, 1.0 + f64::EPSILON, 1.0, 1.0], conf).expect("1-ulp geom");
+        assert!((gm - 1.0).abs() <= 1e-15);
+        assert_eq!(glo, ghi, "1-ULP rounding noise near 1.0 must not produce a non-zero geom CI: ({glo}, {ghi})");
+
+        let (m_tiny, lo_tiny, hi_tiny) = group_mean_ci(&[1e-165, 2e-165, 3e-165], conf).expect("tiny");
+        assert!(m_tiny.is_finite() && lo_tiny.is_finite() && hi_tiny.is_finite() && lo_tiny < m_tiny && m_tiny < hi_tiny);
+
+        let (m_huge, lo_huge, hi_huge) = group_mean_ci(&[1e160, 2e160, 3e160], conf).expect("huge");
+        assert!(m_huge.is_finite() && lo_huge.is_finite() && hi_huge.is_finite() && lo_huge < m_huge && m_huge < hi_huge);
+    }
+
+    #[test]
+    fn unpaired_diff_ci_is_scale_invariant_at_1e_minus_165_and_1e160_and_rejects_overflow() {
+        let conf = ConfidenceLevel::DEFAULT_95;
+        let base_a = [4.0, 5.0, 6.0];
+        let base_b = [1.0, 2.0, 3.0];
+
+        for welch in [false, true] {
+            let (d0, ci0) = unpaired_diff_ci(&base_a, &base_b, conf, welch).expect("unit scale");
+            let (lo0, hi0) = ci0.expect("unit CI");
+            for scale in [1e-165_f64, 1e160_f64] {
+                let a: Vec<f64> = base_a.iter().map(|v| v * scale).collect();
+                let b: Vec<f64> = base_b.iter().map(|v| v * scale).collect();
+                let (d, ci) = unpaired_diff_ci(&a, &b, conf, welch).expect("scaled");
+                let (lo, hi) = ci.unwrap_or_else(|| panic!("scale={scale:e} welch={welch} must produce finite CI"));
+                assert!(d.is_finite() && lo.is_finite() && hi.is_finite() && lo < d && d < hi, "scale={scale:e} welch={welch}: ({d}, {lo}, {hi})");
+                assert!((d / scale - d0).abs() <= 1e-12 * d0.abs().max(1.0), "scale={scale:e} diff mismatch");
+                assert!((lo / scale - lo0).abs() <= 1e-12 * lo0.abs().max(1.0), "scale={scale:e} lo mismatch");
+                assert!((hi / scale - hi0).abs() <= 1e-12 * hi0.abs().max(1.0), "scale={scale:e} hi mismatch");
+            }
+
+            // Genuine f64 overflow in CI half-width must return None rather than Some((-inf, +inf)).
+            let (d_ovf, ci_ovf) = unpaired_diff_ci(&[-1.5e308, 1.5e308], &[0.0, 0.0], conf, welch).expect("overflow");
+            assert!(d_ovf.is_finite());
+            assert!(ci_ovf.is_none(), "overflowing half-width must yield None CI, got {ci_ovf:?}");
+        }
     }
 }

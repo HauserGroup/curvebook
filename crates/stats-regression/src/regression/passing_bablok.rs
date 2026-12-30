@@ -14,14 +14,15 @@ use curvebook_doc::{
     ObservationAccountingKind, PassingBablokSpec, ResultSheet, ResultTabKind, SubcolumnMode, TableArchetype, XColumnMode,
 };
 use curvebook_math::dist::norm_two_sided_isf;
+use curvebook_math::sum::varies_only_by_rounding;
 use curvebook_math::{ConfidenceLevel, SafeClamp};
 use serde::{Deserialize, Serialize};
 
 use super::design::cell_has_entry;
 use curvebook_stats_core::common::{
-    KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, ci_cell,
-    enforce_summary_mode_matrix, init_result_sheet, is_ignored_non_numeric_cell, num_cell, push_scalar, sanitize_result_sheet_floats, text_cell,
-    validate_finite_slice, validate_selected_data_sets,
+    KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item,
+    enforce_summary_mode_matrix, finite_ci_cell, init_result_sheet, is_ignored_non_numeric_cell, num_cell, push_scalar, sanitize_result_sheet_floats,
+    text_cell, validate_finite_slice, validate_selected_data_sets, values_equal_within_rounding,
 };
 use curvebook_stats_core::error::{CancellableStatsError, StatsError};
 
@@ -182,6 +183,14 @@ pub fn passing_bablok_regression_cancellable(
     if n < 3 {
         return Err(StatsError::InsufficientSampleSize { context: "Passing-Bablok regression", required: 3, actual: n }.into());
     }
+    // Passing & Bablok (1983) is symmetric in X and Y; constant (or 1-ULP-constant) values on
+    // either method make the method-comparison slope and rank CIs degenerate.
+    if varies_only_by_rounding(x) {
+        return Err(StatsError::ZeroVariance { context: "Passing-Bablok X values" }.into());
+    }
+    if varies_only_by_rounding(y) {
+        return Err(StatsError::ZeroVariance { context: "Passing-Bablok Y values" }.into());
+    }
     let max_pairs = n.saturating_mul(n.saturating_sub(1)) / 2;
     if max_pairs > PASSING_BABLOK_MAX_PAIRS {
         return Err(StatsError::InvalidParameter { name: "passing_bablok_max_n", value: n as f64 }.into());
@@ -211,8 +220,9 @@ pub fn passing_bablok_regression_cancellable(
             let Some(&yj) = y.get(j) else {
                 break;
             };
-            let dx = xj - xi;
-            let dy = yj - yi;
+            let raw_dx = xj - xi;
+            let raw_dy = yj - yi;
+            let (dx, dy) = if raw_dx.is_finite() && raw_dy.is_finite() { (raw_dx, raw_dy) } else { (0.5 * xj - 0.5 * xi, 0.5 * yj - 0.5 * yi) };
             if dx == 0.0 {
                 if dy == 0.0 {
                     continue;
@@ -221,7 +231,7 @@ pub fn passing_bablok_regression_cancellable(
                 continue;
             }
             let s = dy / dx;
-            if (s + 1.0).abs() <= 1e-12 {
+            if !s.is_finite() || (s + 1.0).abs() <= 1e-12 {
                 continue;
             }
             slopes.push(s);
@@ -303,7 +313,8 @@ pub fn passing_bablok_regression_cancellable(
 
     let b_lo = if raw_lo.is_finite() && raw_lo <= slope { raw_lo } else { f64::NEG_INFINITY };
     let b_hi = if raw_hi.is_finite() && raw_hi >= slope { raw_hi } else { f64::INFINITY };
-    let slope_ci = (b_lo, b_hi);
+    let exact_linear_slopes = b_lo.is_finite() && b_hi.is_finite() && (b_lo >= b_hi || values_equal_within_rounding(b_lo, b_hi));
+    let slope_ci = if exact_linear_slopes { (f64::NAN, f64::NAN) } else { (b_lo, b_hi) };
     let intercept_for = |b: f64, buf: &mut Vec<f64>| -> f64 {
         buf.clear();
         for (&xi, &yi) in x.iter().zip(y.iter()) {
@@ -313,33 +324,45 @@ pub fn passing_bablok_regression_cancellable(
     };
     let all_x_nonneg = x.iter().all(|&xi| xi >= 0.0) && x.iter().any(|&xi| xi > 0.0);
     let all_x_nonpos = x.iter().all(|&xi| xi <= 0.0) && x.iter().any(|&xi| xi < 0.0);
-    let intercept_ci = match (b_lo.is_finite(), b_hi.is_finite()) {
-        (true, true) => {
-            let a1 = intercept_for(b_hi, &mut tmp);
-            let a2 = intercept_for(b_lo, &mut tmp);
-            (a1.min(a2), a1.max(a2))
-        }
-        (true, false) => {
-            let a_lo = intercept_for(b_lo, &mut tmp);
-            if all_x_nonneg {
-                (f64::NEG_INFINITY, a_lo)
-            } else if all_x_nonpos {
-                (a_lo, f64::INFINITY)
-            } else {
-                (f64::NEG_INFINITY, f64::INFINITY)
+    let intercept_ci = if exact_linear_slopes {
+        (f64::NAN, f64::NAN)
+    } else {
+        let raw_int_ci = match (b_lo.is_finite(), b_hi.is_finite()) {
+            (true, true) => {
+                let a1 = intercept_for(b_hi, &mut tmp);
+                let a2 = intercept_for(b_lo, &mut tmp);
+                (a1.min(a2), a1.max(a2))
             }
-        }
-        (false, true) => {
-            let a_hi = intercept_for(b_hi, &mut tmp);
-            if all_x_nonneg {
-                (a_hi, f64::INFINITY)
-            } else if all_x_nonpos {
-                (f64::NEG_INFINITY, a_hi)
-            } else {
-                (f64::NEG_INFINITY, f64::INFINITY)
+            (true, false) => {
+                let a_lo = intercept_for(b_lo, &mut tmp);
+                if all_x_nonneg {
+                    (f64::NEG_INFINITY, a_lo)
+                } else if all_x_nonpos {
+                    (a_lo, f64::INFINITY)
+                } else {
+                    (f64::NEG_INFINITY, f64::INFINITY)
+                }
             }
+            (false, true) => {
+                let a_hi = intercept_for(b_hi, &mut tmp);
+                if all_x_nonneg {
+                    (a_hi, f64::INFINITY)
+                } else if all_x_nonpos {
+                    (f64::NEG_INFINITY, a_hi)
+                } else {
+                    (f64::NEG_INFINITY, f64::INFINITY)
+                }
+            }
+            (false, false) => (f64::NEG_INFINITY, f64::INFINITY),
+        };
+        if raw_int_ci.0.is_finite()
+            && raw_int_ci.1.is_finite()
+            && (raw_int_ci.0 >= raw_int_ci.1 || values_equal_within_rounding(raw_int_ci.0, raw_int_ci.1))
+        {
+            (f64::NAN, f64::NAN)
+        } else {
+            raw_int_ci
         }
-        (false, false) => (f64::NEG_INFINITY, f64::INFINITY),
     };
 
     let residuals: Vec<f64> = x.iter().zip(y.iter()).map(|(&xi, &yi)| yi - (intercept + slope * xi)).collect();
@@ -627,9 +650,12 @@ pub fn run_passing_bablok_analysis_cancellable(
         Includes,
         Excludes,
         Unbounded,
+        Unavailable,
     }
     let check_identity = |(lo, hi): (f64, f64), target: f64| -> IdentityCheck {
-        if lo.is_nan() || hi.is_nan() || (!lo.is_finite() && !hi.is_finite()) {
+        if lo.is_nan() || hi.is_nan() {
+            IdentityCheck::Unavailable
+        } else if !lo.is_finite() && !hi.is_finite() {
             IdentityCheck::Unbounded
         } else if lo <= target && target <= hi {
             IdentityCheck::Includes
@@ -650,11 +676,12 @@ pub fn run_passing_bablok_analysis_cancellable(
         "Slope (b)",
         [
             num_cell(res.slope),
-            ci_cell(res.slope_ci.0, res.slope_ci.1),
+            finite_ci_cell(res.slope_ci.0, res.slope_ci.1),
             text_cell(match prop_check {
                 IdentityCheck::Includes => "CI includes 1 (no proportional bias)",
                 IdentityCheck::Excludes => "CI excludes 1 (proportional bias)",
                 IdentityCheck::Unbounded => "CI unbounded; no conclusion",
+                IdentityCheck::Unavailable => "CI unavailable (exact linear fit)",
             }),
         ],
     )
@@ -662,17 +689,22 @@ pub fn run_passing_bablok_analysis_cancellable(
         "Intercept (a)",
         [
             num_cell(res.intercept),
-            ci_cell(res.intercept_ci.0, res.intercept_ci.1),
+            finite_ci_cell(res.intercept_ci.0, res.intercept_ci.1),
             text_cell(match sys_check {
                 IdentityCheck::Includes => "CI includes 0 (no systematic bias)",
                 IdentityCheck::Excludes => "CI excludes 0 (systematic bias)",
                 IdentityCheck::Unbounded => "CI unbounded; no conclusion",
+                IdentityCheck::Unavailable => "CI unavailable (exact linear fit)",
             }),
         ],
     );
     if [res.slope_ci.0, res.slope_ci.1, res.intercept_ci.0, res.intercept_ci.1].iter().all(|v| v.is_finite()) {
         params_tab.push_footnote(
             "The band around the fitted line spans every line whose slope and intercept both lie in their confidence intervals. It is conservative: wider than an exact band, most of all near the middle of the data.",
+        );
+    } else if prop_check == IdentityCheck::Unavailable || sys_check == IdentityCheck::Unavailable {
+        params_tab.push_footnote(
+            "Exact linear fit (zero pairwise slope dispersion): rank-based confidence intervals and confidence bands are unavailable.",
         );
     }
     out.tabs.push(params_tab.build());
@@ -706,7 +738,7 @@ pub fn run_passing_bablok_analysis_cancellable(
         let mut pts = Vec::with_capacity(n_pts);
         for i in 0..n_pts {
             let t = (i as f64) / ((n_pts - 1) as f64);
-            let xv = x_min + t * (x_max - x_min);
+            let xv = (1.0 - t) * x_min + t * x_max;
             let yv = res.intercept + res.slope * xv;
             // Every line whose slope and intercept both lie in their intervals. Pairing each slope with
             // its own median intercept looks tighter, but those lines all pass near the centre of the
@@ -755,6 +787,8 @@ pub fn run_passing_bablok_analysis_cancellable(
         )),
         if prop_check == IdentityCheck::Excludes || sys_check == IdentityCheck::Excludes {
             "At least one confidence interval excludes the identity line (slope != 1 or intercept != 0), indicating method bias."
+        } else if prop_check == IdentityCheck::Unavailable || sys_check == IdentityCheck::Unavailable {
+            "Exact linear fit (zero pairwise slope dispersion): rank-based confidence intervals are unavailable; no statistical conclusion on proportional or constant systematic bias."
         } else if prop_check == IdentityCheck::Unbounded || sys_check == IdentityCheck::Unbounded {
             "At least one confidence interval is unbounded; no conclusion on proportional or constant systematic bias."
         } else {

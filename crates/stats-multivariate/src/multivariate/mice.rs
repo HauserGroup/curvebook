@@ -20,6 +20,7 @@ use curvebook_math::dist::student_t_two_sided_p;
 use curvebook_math::linalg::{DenseMatrix, cholesky, solve_linear_least_squares, sym_eigen};
 use curvebook_math::rng::DeterministicRng;
 use curvebook_math::sum::{NeumaierSum, SummaryMoments, pearson_r};
+use curvebook_math::varies_only_by_rounding;
 
 use super::types::{MultipleImputationConfig, MultipleImputationResult, RubinPooledEstimate};
 use curvebook_stats_core::common::{t_crit_two_sided, validate_finite_slice};
@@ -28,6 +29,44 @@ use curvebook_stats_regression::regression::multiple_linear_regression;
 
 /// Maximum total retained imputed cells (`m * n_rows * p`) allowed in MICE PMM (CB-789).
 const MAX_MICE_RETAINED_CELLS: usize = 5_000_000;
+
+/// Exact IEEE-754 power-of-2 `(scale, inv_scale)` keeping magnitudes in `O(1)` without mantissa
+/// rounding so extreme-scale (`1e-170` / `1e170`) Rubin pooling and PMM fits neither underflow nor
+/// overflow.
+fn pow2_scale_for_max(max_abs: f64) -> (f64, f64) {
+    if !max_abs.is_finite() || max_abs <= 0.0 || (1.0e-120..=1.0e120).contains(&max_abs) {
+        return (1.0, 1.0);
+    }
+    let exp_bits = ((max_abs.to_bits() >> 52) & 0x7ff) as i32;
+    let unbiased = (exp_bits - 1023).clamp_or_lo(-950, 950);
+    let scale = f64::from_bits(((unbiased + 1023) as u64) << 52);
+    let inv_scale = f64::from_bits(((-unbiased + 1023) as u64) << 52);
+    (scale, inv_scale)
+}
+
+#[inline]
+fn pow2_exp(scale: f64) -> i32 {
+    (((scale.to_bits() >> 52) & 0x7ff) as i32) - 1023
+}
+
+/// Multiply `v` by `2^exp` in balanced power-of-2 steps so extreme combined exponents
+/// (e.g. `Y ~ 1e160, X ~ 1e-150` -> `exp = 1030`) never overflow or underflow an
+/// intermediate scale factor when the true result fits in `f64`.
+fn scale_by_pow2_exp(mut v: f64, mut exp: i32) -> f64 {
+    if !v.is_finite() || v == 0.0 || exp == 0 {
+        return v;
+    }
+    while exp != 0 {
+        let step = if !(-1000..=1000).contains(&exp) { (exp / 2).clamp_or_lo(-1000, 1000) } else { exp };
+        let factor = f64::from_bits(((step + 1023) as u64) << 52);
+        v *= factor;
+        if !v.is_finite() || v == 0.0 {
+            break;
+        }
+        exp -= step;
+    }
+    v
+}
 
 /// Combine `m` scalar parameter estimates `estimates` (`Q_1..Q_m`) and corresponding
 /// within-imputation variances `variances` (`U_1..U_m`, i.e., `SE_k^2`) via Rubin's (1987)
@@ -58,34 +97,62 @@ pub fn rubin_pool_estimates(
     {
         return Err(StatsError::InvalidParameter { name: "complete_data_df", value: vc });
     }
+    let ses: Vec<f64> = variances.iter().map(|&u| u.sqrt()).collect();
+    rubin_pool_from_ses(term, estimates, &ses, complete_data_df, confidence)
+}
+
+/// Scale-safe Rubin (1987) + Barnard–Rubin (1999) pooling directly from unsquared within-imputation
+/// standard errors `ses` (`SE_1..SE_m`), avoiding `SE^2` and `(Q_k - Q_bar)^2` underflow/overflow
+/// at extreme scales (`1e±170`).
+fn rubin_pool_from_ses(
+    term: impl Into<String>,
+    estimates: &[f64],
+    ses: &[f64],
+    complete_data_df: Option<f64>,
+    confidence: ConfidenceLevel,
+) -> Result<RubinPooledEstimate, StatsError> {
+    let m = estimates.len();
+    if ses.len() != m {
+        return Err(StatsError::DimensionMismatch { expected: m, actual: ses.len() });
+    }
+    if m < 2 {
+        return Err(StatsError::InsufficientSampleSize { context: "Rubin pooling imputations (m)", required: 2, actual: m });
+    }
+    validate_finite_slice(estimates)?;
+    validate_finite_slice(ses)?;
+    for &s in ses {
+        if s < 0.0 {
+            return Err(StatsError::InvalidParameter { name: "within_se", value: s });
+        }
+    }
+    if let Some(vc) = complete_data_df
+        && (!vc.is_finite() || vc <= 0.0)
+    {
+        return Err(StatsError::InvalidParameter { name: "complete_data_df", value: vc });
+    }
 
     let m_f = m as f64;
+    let max_abs_q = estimates.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    let (q_scale, inv_q_scale) = pow2_scale_for_max(max_abs_q);
     let mut sum_q = NeumaierSum::new();
-    let mut sum_u = NeumaierSum::new();
-    for (&q, &u) in estimates.iter().zip(variances.iter()) {
-        sum_q.add(q);
-        sum_u.add(u);
-    }
-    let q_bar = sum_q.total() / m_f;
-    let u_bar = sum_u.total() / m_f;
-
-    let mut sum_sq = NeumaierSum::new();
     for &q in estimates {
-        let diff = q - q_bar;
-        sum_sq.add(diff * diff);
+        sum_q.add(q * inv_q_scale);
     }
-    let b = sum_sq.total() / (m_f - 1.0);
-    let b_inflated = (1.0 + 1.0 / m_f) * b;
-    let t_total = u_bar + b_inflated;
+    let q_bar = (sum_q.total() / m_f) * q_scale;
+
+    let const_estimates = varies_only_by_rounding(estimates);
+    let max_se = ses.iter().copied().fold(0.0_f64, f64::max);
+    let max_dev = if const_estimates { 0.0 } else { estimates.iter().map(|&q| (q - q_bar).abs()).fold(0.0_f64, f64::max) };
+    let spread_max = max_se.max(max_dev);
 
     let term = term.into();
-    if t_total <= 0.0 {
+    if spread_max <= 0.0 || !spread_max.is_finite() {
         let df = complete_data_df.unwrap_or(1.0e6);
         return Ok(RubinPooledEstimate {
             term,
             m,
             estimate: q_bar,
-            within_variance: u_bar,
+            within_variance: 0.0,
             between_variance: 0.0,
             total_variance: 0.0,
             pooled_se: 0.0,
@@ -99,14 +166,56 @@ pub fn rubin_pool_estimates(
         });
     }
 
-    let pooled_se = t_total.sqrt();
-    let lambda = (b_inflated / t_total).clamp_or_lo(0.0, 1.0);
-    let one_minus_lambda = (u_bar / t_total).clamp_or_lo(0.0, 1.0);
-    let riv = if u_bar > 0.0 { b_inflated / u_bar } else { f64::INFINITY };
+    let (scale, inv_scale) = pow2_scale_for_max(spread_max);
+    let mut sum_u_scaled = NeumaierSum::new();
+    for &se in ses {
+        let su = se * inv_scale;
+        sum_u_scaled.add(su * su);
+    }
+    let u_bar_u = sum_u_scaled.total() / m_f;
+    let b_u = if const_estimates {
+        0.0
+    } else {
+        let mut sum_sq = NeumaierSum::new();
+        for &q in estimates {
+            let diff = (q - q_bar) * inv_scale;
+            sum_sq.add(diff * diff);
+        }
+        sum_sq.total() / (m_f - 1.0)
+    };
+    let b_inf_u = (1.0 + 1.0 / m_f) * b_u;
+    let t_u = u_bar_u + b_inf_u;
+    if t_u <= 0.0 {
+        let df = complete_data_df.unwrap_or(1.0e6);
+        return Ok(RubinPooledEstimate {
+            term,
+            m,
+            estimate: q_bar,
+            within_variance: 0.0,
+            between_variance: 0.0,
+            total_variance: 0.0,
+            pooled_se: 0.0,
+            t_statistic: f64::NAN,
+            df,
+            p_value: f64::NAN,
+            ci: (f64::NAN, f64::NAN),
+            riv: 0.0,
+            lambda: 0.0,
+            fmi: 0.0,
+        });
+    }
 
-    let (df, fmi) = if b <= 0.0 || lambda <= 1.0e-15 {
+    let pooled_se = scale * t_u.sqrt();
+    let u_bar = (u_bar_u * scale) * scale;
+    let b = (b_u * scale) * scale;
+    let t_total = (t_u * scale) * scale;
+    let lambda = (b_inf_u / t_u).clamp_or_lo(0.0, 1.0);
+    let one_minus_lambda = (u_bar_u / t_u).clamp_or_lo(0.0, 1.0);
+    let riv = if u_bar_u > 0.0 { b_inf_u / u_bar_u } else { f64::INFINITY };
+
+    let (df, fmi) = if b_u <= 0.0 || lambda <= 1.0e-15 {
         (complete_data_df.unwrap_or(1.0e6), 0.0)
-    } else if u_bar <= 0.0 || one_minus_lambda <= 1.0e-12 {
+    } else if u_bar_u <= 0.0 || one_minus_lambda <= 1.0e-12 {
         // When within-imputation variance is zero (or negligible relative to between-imputation
         // variance so 1 - lambda <= 1e-12), avoid collapsing Barnard-Rubin nu_obs to ~0 and use
         // Rubin's large-sample df nu_old = (m - 1) / lambda^2 capped at complete_data_df (Rubin 1987).
@@ -126,7 +235,7 @@ pub fn rubin_pool_estimates(
         (df_val, fmi_val)
     };
 
-    let t_stat = q_bar / pooled_se;
+    let t_stat = if pooled_se > 0.0 { q_bar / pooled_se } else { (q_bar * inv_scale) / t_u.sqrt() };
     let p_val = student_t_two_sided_p(t_stat, df)?;
     let t_crit = match t_crit_two_sided(confidence, df) {
         Ok(tc) => tc,
@@ -347,10 +456,38 @@ fn impute_column_pmm(
 ) -> Result<(), StatsError> {
     let n_obs = obs_rows.len();
     let y_obs: Vec<f64> = obs_rows.iter().map(|&r| rows[r][target_col]).collect();
+    if varies_only_by_rounding(&y_obs) {
+        for &r_mis in mis_rows {
+            let pick = rng.gen_index(n_obs).unwrap_or(0);
+            rows[r_mis][target_col] = y_obs[pick];
+        }
+        return Ok(());
+    }
     let predictors = select_pmm_predictors(rows, obs_rows, target_col, rows[0].len());
 
-    let x_obs = build_design_matrix(rows, obs_rows, &predictors)?;
-    let (sol, cov_unscaled) = solve_linear_least_squares(&x_obs, &y_obs)?;
+    let y_max = y_obs.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    let (_, inv_y_scale) = pow2_scale_for_max(y_max);
+    let y_work: Vec<f64> = if inv_y_scale != 1.0 { y_obs.iter().map(|&v| v * inv_y_scale).collect() } else { y_obs.clone() };
+    let pred_inv_scales: Vec<f64> = predictors
+        .iter()
+        .map(|&c| {
+            let max_c = obs_rows.iter().chain(mis_rows.iter()).map(|&r| rows[r][c].abs()).fold(0.0_f64, f64::max);
+            pow2_scale_for_max(max_c).1
+        })
+        .collect();
+    let build_scaled_design = |row_idxs: &[usize]| -> Result<DenseMatrix, StatsError> {
+        let ncols = 1 + predictors.len();
+        let mut flat = Vec::with_capacity(row_idxs.len() * ncols);
+        for &r in row_idxs {
+            flat.push(1.0);
+            for (&c, &inv_s) in predictors.iter().zip(pred_inv_scales.iter()) {
+                flat.push(rows[r][c] * inv_s);
+            }
+        }
+        Ok(DenseMatrix::from_row_major(row_idxs.len(), ncols, flat)?)
+    };
+    let x_obs = build_scaled_design(obs_rows)?;
+    let (sol, cov_unscaled) = solve_linear_least_squares(&x_obs, &y_work)?;
     let beta_hat = &sol.coefficients;
     let df_res = n_obs.saturating_sub(sol.rank).max(1);
     let g = chi2_draw(df_res, rng);
@@ -358,7 +495,7 @@ fn impute_column_pmm(
     let beta_star = posterior_beta_draw(beta_hat, &cov_unscaled, sigma_star, rng);
 
     let y_hat_obs = predict_rows(&x_obs, beta_hat);
-    let x_mis = build_design_matrix(rows, mis_rows, &predictors)?;
+    let x_mis = build_scaled_design(mis_rows)?;
     let y_hat_mis = predict_rows(&x_mis, &beta_star);
 
     let donors_k = if n_obs <= 3 { n_obs } else { (n_obs / 2).clamp_or_lo(2, 5) };
@@ -437,8 +574,9 @@ fn select_pmm_predictors(rows: &[Vec<f64>], obs_rows: &[usize], target_col: usiz
     let mut candidates: Vec<(usize, f64)> = Vec::new();
     for k in (0..n_cols).filter(|&col_idx| col_idx != target_col) {
         let x_k: Vec<f64> = obs_rows.iter().map(|&r| rows[r].get(k).copied().unwrap_or(0.0)).collect();
-        if let Ok(mx) = SummaryMoments::from_slice(&x_k)
-            && mx.css > 0.0
+        if !varies_only_by_rounding(&x_k)
+            && let Ok(mx) = SummaryMoments::from_slice(&x_k)
+            && mx.scaled_m2().1 > 0.0
         {
             let score = pearson_r(&x_k, &y_obs).map_or(0.0, f64::abs);
             candidates.push((k, score));
@@ -449,19 +587,6 @@ fn select_pmm_predictors(rows: &[Vec<f64>], obs_rows: &[usize], target_col: usiz
         candidates.truncate(max_preds);
     }
     candidates.into_iter().map(|(k, _)| k).collect()
-}
-
-fn build_design_matrix(rows: &[Vec<f64>], row_indices: &[usize], predictor_cols: &[usize]) -> Result<DenseMatrix, StatsError> {
-    let nr = row_indices.len();
-    let nc = 1 + predictor_cols.len();
-    let mut flat = Vec::with_capacity(nr * nc);
-    for &r in row_indices {
-        flat.push(1.0);
-        for &c in predictor_cols {
-            flat.push(rows[r][c]);
-        }
-    }
-    Ok(DenseMatrix::from_row_major(nr, nc, flat)?)
 }
 
 fn predict_rows(x: &DenseMatrix, beta: &[f64]) -> Vec<f64> {
@@ -560,15 +685,20 @@ fn pool_imputed_means(
     let mut out = Vec::with_capacity(p);
     for (j, label) in labels.iter().enumerate() {
         let mut qs = Vec::with_capacity(m);
-        let mut us = Vec::with_capacity(m);
+        let mut ses = Vec::with_capacity(m);
         for ds in imputed_datasets {
             let col: Vec<f64> = ds.iter().map(|row| row[j]).collect();
             let mom = SummaryMoments::from_slice(&col)?;
-            let var_sample = mom.css / denom_df;
+            let se_mean = if varies_only_by_rounding(&col) {
+                0.0
+            } else {
+                let (m_scale, m2_scaled) = mom.scaled_m2();
+                m_scale * (m2_scaled / (denom_df * n_f)).max(0.0).sqrt()
+            };
             qs.push(mom.mean);
-            us.push(var_sample / n_f);
+            ses.push(se_mean);
         }
-        out.push(rubin_pool_estimates(label.clone(), &qs, &us, Some(complete_df), confidence)?);
+        out.push(rubin_pool_from_ses(label.clone(), &qs, &ses, Some(complete_df), confidence)?);
     }
     Ok(out)
 }
@@ -597,16 +727,52 @@ fn pool_imputed_regression(
         return Err(StatsError::InsufficientSampleSize { context: "multiple imputation regression df", required: n_terms + 1, actual: n_rows });
     }
 
+    let all_const_resp = imputed_datasets.iter().all(|ds| {
+        let y_vec: Vec<f64> = ds.iter().map(|row| row[resp]).collect();
+        varies_only_by_rounding(&y_vec)
+    });
+    if all_const_resp {
+        let complete_df = ((n_rows.saturating_sub(n_terms)).max(1)) as f64;
+        let mut y_means = Vec::with_capacity(m);
+        for ds in imputed_datasets {
+            let y_vec: Vec<f64> = ds.iter().map(|row| row[resp]).collect();
+            y_means.push(SummaryMoments::from_slice(&y_vec)?.mean);
+        }
+        let zeros = vec![0.0_f64; m];
+        let mut pooled = Vec::with_capacity(n_terms);
+        pooled.push(rubin_pool_estimates(term_names[0].clone(), &y_means, &zeros, Some(complete_df), config.confidence)?);
+        for name in term_names.iter().skip(1) {
+            pooled.push(rubin_pool_estimates(name.clone(), &zeros, &zeros, Some(complete_df), config.confidence)?);
+        }
+        return Ok(Some(pooled));
+    }
+
     let mut fits = Vec::with_capacity(m);
+    let mut const_pred_mask = vec![false; n_terms];
+    let y_max = imputed_datasets.iter().flat_map(|ds| ds.iter().map(|row| row[resp].abs())).fold(0.0_f64, f64::max);
+    let (y_scale, inv_y_scale) = pow2_scale_for_max(y_max);
+    let pred_scales: Vec<(f64, f64)> = preds
+        .iter()
+        .map(|&c| {
+            let max_c = imputed_datasets.iter().flat_map(|ds| ds.iter().map(|row| row[c].abs())).fold(0.0_f64, f64::max);
+            pow2_scale_for_max(max_c)
+        })
+        .collect();
     for ds in imputed_datasets {
+        for (p_pos, &c) in preds.iter().enumerate() {
+            let p_col: Vec<f64> = ds.iter().map(|row| row[c]).collect();
+            if varies_only_by_rounding(&p_col) {
+                const_pred_mask[1 + p_pos] = true;
+            }
+        }
         let mut x_flat = Vec::with_capacity(n_rows * n_terms);
         let mut y_vec = Vec::with_capacity(n_rows);
         for row in ds {
             x_flat.push(1.0);
-            for &c in &preds {
-                x_flat.push(row[c]);
+            for (&c, &(_, inv_ps)) in preds.iter().zip(pred_scales.iter()) {
+                x_flat.push(row[c] * inv_ps);
             }
-            y_vec.push(row[resp]);
+            y_vec.push(row[resp] * inv_y_scale);
         }
         let x_mat = DenseMatrix::from_row_major(n_rows, n_terms, x_flat)?;
         fits.push(multiple_linear_regression(&x_mat, &y_vec, &term_names, true, false, config.confidence)?);
@@ -615,9 +781,10 @@ fn pool_imputed_regression(
     let complete_df = fits[0].df_residual.max(1.0);
     let mut pooled = Vec::with_capacity(n_terms);
     for (t_idx, name) in term_names.iter().enumerate() {
-        let any_aliased = fits.iter().any(|fit| {
-            fit.aliased_columns.get(t_idx).copied().unwrap_or(false) || !fit.terms[t_idx].estimate.is_finite() || !fit.terms[t_idx].se.is_finite()
-        });
+        let any_aliased = const_pred_mask[t_idx]
+            || fits.iter().any(|fit| {
+                fit.aliased_columns.get(t_idx).copied().unwrap_or(false) || !fit.terms[t_idx].estimate.is_finite() || !fit.terms[t_idx].se.is_finite()
+            });
         if any_aliased {
             pooled.push(RubinPooledEstimate {
                 term: name.clone(),
@@ -637,14 +804,25 @@ fn pool_imputed_regression(
             });
             continue;
         }
+        let term_exp = if t_idx == 0 { pow2_exp(y_scale) } else { pow2_exp(y_scale) + pow2_exp(pred_scales[t_idx - 1].1) };
         let mut qs = Vec::with_capacity(m);
-        let mut us = Vec::with_capacity(m);
+        let mut ses = Vec::with_capacity(m);
         for fit in &fits {
             let term = &fit.terms[t_idx];
             qs.push(term.estimate);
-            us.push(term.se * term.se);
+            ses.push(term.se);
         }
-        pooled.push(rubin_pool_estimates(name.clone(), &qs, &us, Some(complete_df), config.confidence)?);
+        let mut est = rubin_pool_from_ses(name.clone(), &qs, &ses, Some(complete_df), config.confidence)?;
+        if term_exp != 0 {
+            let var_exp = term_exp.saturating_mul(2);
+            est.estimate = scale_by_pow2_exp(est.estimate, term_exp);
+            est.pooled_se = scale_by_pow2_exp(est.pooled_se, term_exp);
+            est.ci = (scale_by_pow2_exp(est.ci.0, term_exp), scale_by_pow2_exp(est.ci.1, term_exp));
+            est.within_variance = scale_by_pow2_exp(est.within_variance, var_exp);
+            est.between_variance = scale_by_pow2_exp(est.between_variance, var_exp);
+            est.total_variance = scale_by_pow2_exp(est.total_variance, var_exp);
+        }
+        pooled.push(est);
     }
     Ok(Some(pooled))
 }

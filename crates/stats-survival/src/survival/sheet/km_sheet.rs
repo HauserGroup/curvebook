@@ -487,7 +487,10 @@ pub(super) fn append_km_rmst_tab(
         let c_idx = indices.get(pos).copied();
         push_scalar(out, format!("RMST ({})", g.label), c_idx, g.rmst);
         push_scalar(out, format!("RMST SE ({})", g.label), c_idx, g.se);
-        rmst_tab.push_row(format!("RMST ({})", g.label), [num_cell(g.rmst), num_cell(g.se), ci_cell(g.ci.0, g.ci.1), ResultCell::Empty]);
+        rmst_tab.push_row(
+            format!("RMST ({})", g.label),
+            [num_cell(g.rmst), num_cell(g.se), super::non_degenerate_ci_cell(g.se, g.ci.0, g.ci.1), ResultCell::Empty],
+        );
     }
 
     if !endpoint_groups.is_empty() {
@@ -511,7 +514,7 @@ pub(super) fn append_km_rmst_tab(
                         [
                             num_cell(cmp.diff),
                             num_cell(cmp.diff_se),
-                            ci_cell(cmp.diff_ci.0, cmp.diff_ci.1),
+                            super::non_degenerate_ci_cell(cmp.diff_se, cmp.diff_ci.0, cmp.diff_ci.1),
                             p_cell_at_alpha(cmp.diff_p_value, p_fmt, confidence.alpha()),
                         ],
                     );
@@ -566,7 +569,7 @@ pub(super) fn append_km_rmst_tab(
     };
     rmst_tab.push_footnote(tau_note);
     rmst_tab.push_footnote(
-        "Per-group RMST is the step-function integral of the Kaplan-Meier curve over [0, tau] with Greenwood-type variance (Klein & Moeschberger 2003). Between-group RMST differences (normal Wald CI and two-sided P) and RMST ratios (log-scale delta-method CI and two-sided P) follow Royston & Parmar (2013) and Uno et al. (2014).",
+        "Per-group RMST is the step-function integral of the Kaplan-Meier curve over [0, tau] with Greenwood-type variance (Klein & Moeschberger 2003). Between-group RMST differences (normal Wald CI and two-sided P) and RMST ratios (log-scale delta-method CI and two-sided P) follow Royston & Parmar (2013) and Uno et al. (2014). Intervals with zero standard error (e.g., all-censored or all-tied cohorts) are marked unavailable.",
     );
     out.tabs.push(rmst_tab.build());
     Ok(())

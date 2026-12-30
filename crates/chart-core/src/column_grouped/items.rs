@@ -1029,6 +1029,15 @@ pub fn render_violin_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], cfg: &Vi
     if !cfg.clip_to_observed_range {
         maybe_warn_violin_tails_clamped(&mut scene.warnings, val_axis, unclipped_bounds, "violin");
     }
+    if sorted.len() >= 2
+        && curvebook_math::sum::varies_only_by_rounding(&sorted)
+        && !scene.warnings.iter().any(|w| w.code == "degenerate_constant_kde")
+    {
+        scene.warnings.push(ChartWarning::new(
+            "degenerate_constant_kde",
+            "KDE density is undefined for constant observations (zero variance); rendered flat reference line instead",
+        ));
+    }
     if profile.len() < 2 {
         let (_, py, clipped) = val_axis.map_clamped_to_nearest(median);
         if clipped {
@@ -1143,7 +1152,7 @@ pub(super) fn build_kde_profile<'a>(
     cached_unclipped: Option<&'a [(f64, f64)]>,
 ) -> KdeProfileWithBounds<'a> {
     let n = sorted.len();
-    if n < 2 {
+    if n < 2 || curvebook_math::sum::varies_only_by_rounding(sorted) {
         return (std::borrow::Cow::Owned(Vec::new()), None);
     }
     let (Some(&min_v), Some(&max_v)) = (sorted.first(), sorted.last()) else {

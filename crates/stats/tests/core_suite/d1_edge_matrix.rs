@@ -511,7 +511,7 @@ fn edge_04a_logistic_separation_and_multicollinear_vif() {
     let sep_comp =
         multiple_logistic_regression(&x_comp, &y_comp, &[String::from("Intercept"), String::from("x")], false, ConfidenceLevel::DEFAULT_95).unwrap();
     assert!(sep_comp.separation_detected);
-    assert!(sep_comp.terms.iter().all(|t| t.beta.is_finite() && t.se.is_finite()));
+    assert!(sep_comp.terms.iter().all(|t| t.beta.is_finite() && t.se.is_nan() && t.z_statistic.is_nan() && t.p_value.is_nan()));
     assert!(sep_comp.predicted_probs[..5].iter().all(|&p| p < 0.15));
     assert!(sep_comp.predicted_probs[5..].iter().all(|&p| p > 0.85));
 

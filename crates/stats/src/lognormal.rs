@@ -110,6 +110,9 @@ pub fn one_sample_ratio_t_test_with_alternative(
         return Err(StatsError::InvalidParameter { name: "hypothetical_geo_mean", value: hypothetical_geo_mean });
     }
     let logs = validate_and_ln_transform(values, "lognormal_x")?;
+    if values.len() >= 2 && curvebook_math::varies_only_by_rounding(values) {
+        return Err(StatsError::ZeroVariance { context: "one-sample ratio t test" });
+    }
     let ln_mu0 = hypothetical_geo_mean.ln();
     let res = one_sample_t_test_with_alternative(&logs, ln_mu0, alternative, confidence)?;
     let moments = SummaryMoments::from_slice(&logs)?;
@@ -159,11 +162,43 @@ pub fn lognormal_welch_t_test_with_alternative(
     alternative: AlternativeHypothesis,
     confidence: ConfidenceLevel,
 ) -> Result<UnpairedTResult, StatsError> {
-    let la = validate_and_ln_transform(a, "lognormal_x")?;
-    let lb = validate_and_ln_transform(b, "lognormal_x")?;
+    let mut la = validate_and_ln_transform(a, "lognormal_x")?;
+    let mut lb = validate_and_ln_transform(b, "lognormal_x")?;
+    if a.len() >= 2 && b.len() >= 2 {
+        let const_a = curvebook_math::varies_only_by_rounding(a);
+        let const_b = curvebook_math::varies_only_by_rounding(b);
+        if const_a && const_b {
+            return Err(StatsError::ZeroVariance { context: "Lognormal Welch t-test" });
+        }
+        if const_a {
+            let m = SummaryMoments::from_slice(&la)?.mean;
+            la.fill(m);
+        }
+        if const_b {
+            let m = SummaryMoments::from_slice(&lb)?.mean;
+            lb.fill(m);
+        }
+    }
     let mut out = welch_t_test_with_alternative(&la, &lb, alternative, confidence)?;
     out.method_label = "Lognormal Welch's t test";
     out.geometric_mean_ratio = Some(out.difference.exp());
     out.geometric_mean_ratio_ci = Some(exp_ratio_ci(out.ci));
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_math::ConfidenceLevel;
+
+    use super::{lognormal_welch_t_test, one_sample_ratio_t_test};
+    use crate::error::StatsError;
+
+    #[test]
+    fn lognormal_tests_reject_one_ulp_constant_inputs() {
+        let ulp_col = [0.3, 0.3, 0.3, 0.3, 0.1_f64 + 0.2_f64, 0.1_f64 + 0.2_f64];
+        assert!(matches!(one_sample_ratio_t_test(&ulp_col, 0.3, true, ConfidenceLevel::DEFAULT_95), Err(StatsError::ZeroVariance { .. })));
+        let a = [0.3, 0.3, 0.1_f64 + 0.2_f64, 0.3, 0.1_f64 + 0.2_f64, 0.3];
+        let b = [0.1_f64 + 0.2_f64, 0.3, 0.3, 0.1_f64 + 0.2_f64, 0.3, 0.1_f64 + 0.2_f64];
+        assert!(matches!(lognormal_welch_t_test(&a, &b, true, ConfidenceLevel::DEFAULT_95), Err(StatsError::ZeroVariance { .. })));
+    }
 }
