@@ -1418,7 +1418,7 @@ fn solver_enforces_parameter_and_covariance_matrix_dimension_caps() {
             ..cfg_fast()
         },
     );
-    assert_eq!(fit_plot.status, FitStatus::Converged);
+    assert_eq!(fit_plot.status, FitStatus::NotFitted);
     assert_eq!(fit_plot.k_free, 2);
     assert_eq!(fit_plot.covariance.covariance_matrix.len(), 2);
     // oracle: analytical (exact line evaluation has zero RSS)

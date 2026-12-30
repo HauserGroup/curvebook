@@ -418,7 +418,7 @@ fn append_one_way_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res
             append_welch_posthoc_runs(runs, &eff_mult, res, source_ds, has_ci);
         }
         OneWayMethod::KruskalWallis => {
-            if eff_mult.method == MultiplicityMethod::None {
+            if s.multiplicity.method == MultiplicityMethod::None {
                 runs.push(plain(" Post-hoc pairwise comparisons were not computed for the Kruskal-Wallis test."));
             } else {
                 runs.push(plain(" "));
