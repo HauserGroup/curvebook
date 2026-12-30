@@ -499,3 +499,66 @@ fn list_toolsets_accepts_json_null_for_optional_group_and_detail() -> TestResult
     assert!(resp["result"]["structuredContent"]["toolsets"].as_array().is_some_and(|a| !a.is_empty()));
     Ok(())
 }
+
+#[test]
+fn inspect_project_preserves_achieved_power_key_and_rejects_conflicting_aliases() -> TestResult {
+    let mut state = McpServerState::new();
+    call_ok_json(
+        &mut state,
+        "run_command",
+        json!({
+            "command_id": "sheet.createData",
+            "params": { "sheet_id": "src-xy", "title": "Seed", "kind": "xy", "cols": 1, "rows": 2 }
+        }),
+    )?;
+    call_ok_json(
+        &mut state,
+        "run_command",
+        json!({
+            "command_id": "analysis.run",
+            "params": {
+                "sheet_id": "power-1",
+                "source_sheet_id": "src-xy",
+                "kind": {
+                    "PowerAnalysis": {
+                        "family": "TwoSampleUnpairedT",
+                        "solve_target": "SampleSize",
+                        "tail_mode": "TwoSided",
+                        "alpha": 0.05,
+                        "target_power": 0.80,
+                        "sample_size": null,
+                        "sample_size_group2": null,
+                        "allocation_ratio": 1.0,
+                        "effect": { "Standardized": 0.8 },
+                        "num_groups": null,
+                        "chi_square_df": 1.0,
+                        "two_proportions_mode": "PooledNullUnpooledAlt",
+                        "continuity_correction": false,
+                        "correlation_method": "ExactTTransform"
+                    }
+                }
+            }
+        }),
+    )?;
+
+    let inspected = call_ok_json(&mut state, "inspect_project", json!({ "sheet_id": "power-1", "detail": "full", "max_scalars": 64 }))?;
+    let scalars = inspected["scalars"].as_array().ok_or("inspect_project missing `scalars` array")?;
+    assert_eq!(inspected["scalars_count"], json!(scalars.len()));
+    let achieved: Vec<&Value> = scalars.iter().filter(|s| s["key"] == json!("AchievedPower")).collect();
+    assert_eq!(achieved.len(), 1, "AchievedPower must appear exactly once in MCP inspect_project: {scalars:?}");
+    let achieved_val = achieved[0]["value"].as_f64().ok_or("AchievedPower value must be numeric")?;
+    assert!((0.80..=1.0).contains(&achieved_val));
+    assert!(achieved[0]["data_set_index"].is_null());
+
+    // Conflicting retired alias + canonical key must fail with typed bad_input on MCP run_command.
+    let err = call_tool(
+        &mut state,
+        "run_command",
+        json!({ "command_id": "sheet.rename", "params": { "id": "src-xy", "sheet_id": "src-xy", "title": "Nope" } }),
+    )
+    .map_err(|e| e.to_string())?;
+    assert!(err.is_error, "conflicting alias+canonical keys must fail on MCP");
+    let sc = err.structured_content.as_ref().ok_or("missing structuredContent on error")?;
+    assert_eq!(sc["code"], json!("bad_input"));
+    Ok(())
+}
