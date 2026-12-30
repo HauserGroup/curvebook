@@ -1150,6 +1150,14 @@ mod tests {
             lin_txt.contains("SatSeries: exact zero-residual fit (df > 0)"),
             "linear report must use real column title from source_ds: {lin_txt}"
         );
+
+        let ki_an = AnalysisSpec::new("ki-rep", "xy-fp", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("one_site_fit_ki"))))?;
+        doc.add_result_sheet(ResultSheet::new(ki_an)?)?;
+        let ki_txt = generate_methods_report(&doc, &SheetId::new("ki-rep"), ReportFormat::PlainText)?;
+        assert!(
+            ki_txt.contains("log10 Ki scale") && ki_txt.contains("Cheng & Prusoff 1973") && ki_txt.contains("Christopoulos 1998"),
+            "got: {ki_txt}"
+        );
         Ok(())
     }
 }

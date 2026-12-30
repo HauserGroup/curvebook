@@ -388,4 +388,9 @@ pub(in crate::describe_regression) fn append_nonlinear_identifiability_and_flags
     if let Some(digits) = s.output_significant_digits {
         extras.push(vec![plain(format!("Output formatting precision: {digits} significant digits."))]);
     }
+    if matches!(s.equation_id.as_str(), "one_site_fit_ki" | "two_sites_fit_ki") {
+        extras.push(vec![plain(
+            "Optimization was performed on the log10 Ki scale; natural-scale Ki (= 10^LogKi) and its asymmetric confidence interval endpoints were obtained by monotonic back-transformation, preserving open profile-likelihood limits (Cheng & Prusoff 1973; Christopoulos 1998).",
+        )]);
+    }
 }

@@ -186,13 +186,19 @@ pub struct DerivedScalar {
     /// Optional upper confidence-interval limit at the analysis confidence level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ci_upper: Option<f64>,
+    /// `true` when the lower confidence endpoint propagated as open (`CiBound::Open`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ci_lower_open: bool,
+    /// `true` when the upper confidence endpoint propagated as open (`CiBound::Open`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ci_upper_open: bool,
 }
 
 impl DerivedScalar {
     /// Construct a derived scalar without standard error or confidence limits.
     #[must_use]
     pub fn new(name: impl Into<String>, value: f64, units: Option<String>) -> Self {
-        Self { name: name.into(), value, units, se: None, ci_lower: None, ci_upper: None }
+        Self { name: name.into(), value, units, se: None, ci_lower: None, ci_upper: None, ci_lower_open: false, ci_upper_open: false }
     }
 }
 

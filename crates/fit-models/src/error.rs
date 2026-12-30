@@ -229,6 +229,13 @@ pub enum FitError {
         /// Human-readable explanation of why the parameter value was rejected.
         reason: String,
     },
+    /// Invalid fixed assay constant (for example non-positive radioligand concentration or `Kd`).
+    InvalidConstant {
+        /// Canonical constant name.
+        name: &'static str,
+        /// Human-readable explanation of why the constant value was rejected.
+        reason: String,
+    },
     /// Upstream `DataSheet` archetype is not compatible with regression.
     IncompatibleTable {
         /// Table archetype encountered in the input `DataSheet`.
@@ -347,6 +354,7 @@ impl fmt::Display for FitError {
             }
             Self::UnknownEquation { id } => write!(f, "unknown built-in equation `{id}`"),
             Self::InvalidParameter { name, reason } => write!(f, "invalid parameter `{name}`: {reason}"),
+            Self::InvalidConstant { name, reason } => write!(f, "invalid constant `{name}`: {reason}"),
             Self::IncompatibleTable { kind } => write!(f, "table kind {kind:?} is not compatible with regression"),
             Self::ImpossibleWeights { reason } => write!(f, "impossible weights: {reason}"),
             Self::RequiresRawReplicates { analysis } => {

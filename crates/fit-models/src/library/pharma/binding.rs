@@ -269,6 +269,9 @@ impl ParametricModel for CompetitionOneSiteKi {
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         vec![(None, None), (None, None), (None, None), (Some(0.0), None), (Some(1e-30), None)]
     }
+    fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
+        super::one_site_ki_derived(params)
+    }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         Some(format!(
             "Y = {} + \\frac{{{} - {}}}{{1 + 10^{{X - {} - \\log(1 + {} / {})}}}}",

@@ -15,10 +15,10 @@ use curvebook_math::dist::norm_ppf;
 use curvebook_math::{PValueFormat, format_adaptive_scalar};
 
 use super::tabs::{
-    dataset_ci_unavailable, dataset_display_names, dataset_failure_cell_text, dataset_failure_detail, derived_scalar_ci_cell,
-    is_ambiguous_param_estimate, nonlinear_param_ci_cell, parameter_display_label, should_mask_parameter_as_unstable,
+    dataset_ci_unavailable, dataset_display_names, dataset_failure_cell_text, dataset_failure_detail, is_ambiguous_param_estimate,
+    nonlinear_param_ci_cell, parameter_display_label, should_mask_parameter_as_unstable,
 };
-use super::{bounded_suffixed_str, ci_bounds_cell, format_percent_label};
+use super::{bounded_suffixed_str, ci_bounds_cell, derived_scalar_ci_cell, format_percent_label};
 use crate::solver::{
     ContrastCiMethod, CurveParameterContrastReport, FittedDatasetResult, InterpolatedUnknown, ModelComparisonOutcome, ModelComparisonQuestionResult,
     NonlinearFitResult, dataset_title_values, ordered_nested_roles,

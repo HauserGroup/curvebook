@@ -770,6 +770,24 @@ pub(super) fn safe_pow10(exp: f64) -> Option<f64> {
     if v.is_finite() { Some(v) } else { None }
 }
 
+/// Back-transformed derived scalars for `one_site_fit_ki` (Cheng & Prusoff 1973; Christopoulos 1998).
+/// Optimization stays on the `log10 Ki` scale; `Ki = 10^LogKi` guards `|LogKi| > 300` against underflow/overflow.
+pub(super) fn one_site_ki_derived(params: &[f64]) -> Vec<crate::DerivedScalar> {
+    let mut out = Vec::new();
+    if let [top, bottom, log_ki, hot_conc, hot_kd, ..] = *params {
+        if let Some(ki) = safe_pow10(log_ki) {
+            crate::library::push_finite_scalar(&mut out, "Ki", ki);
+        }
+        if hot_conc >= 0.0 && hot_kd > 0.0 && log_ki.is_finite() {
+            crate::library::push_finite_scalar(&mut out, "LogIC50", log_ki + crate::library::log10_1p(hot_conc / hot_kd));
+        }
+        if top.is_finite() && bottom.is_finite() {
+            crate::library::push_finite_scalar(&mut out, "Span", top - bottom);
+        }
+    }
+    out
+}
+
 #[inline]
 pub(super) fn sigmoid_from_log_x(x: f64, log_c50: f64, slope: f64) -> Option<(f64, f64)> {
     let arg = (log_c50 - x) * slope;

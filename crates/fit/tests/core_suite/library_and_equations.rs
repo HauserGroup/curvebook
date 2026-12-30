@@ -1000,3 +1000,73 @@ fn all_builtin_equations_reject_empty_and_truncated_param_or_grad_slices_without
         }
     }
 }
+
+#[test]
+fn one_site_fit_ki_emits_back_transformed_ki_asymmetric_ci_open_bounds_and_constant_guards() {
+    use curvebook_doc::{CiBound, ParameterRule, ParameterScope};
+    use curvebook_fit::{FitError, HookContext, SolverConfig, fit_nonlinear, get_builtin_model};
+    use curvebook_testkit::assert_approx_eq;
+
+    // D1 oracle: Cheng & Prusoff (1973); Christopoulos (1998); Motulsky & Christopoulos (2004).
+    let (hot_conc, hot_kd, true_log_ki) = (2.5_f64, 1.25_f64, -8.3_f64);
+    let shift = (1.0 + hot_conc / hot_kd).log10();
+    let xs: Vec<f64> = (-11..=-5).map(|i| i as f64).collect();
+    let ys: Vec<f64> = xs
+        .iter()
+        .enumerate()
+        .map(|(i, &x)| 10.0 + 90.0 / (1.0 + 10_f64.powf(x - (true_log_ki + shift))) + if i % 2 == 0 { 0.4 } else { -0.4 })
+        .collect();
+    let m1 = get_builtin_model("one_site_fit_ki").unwrap();
+    let const_rule = |name: &str, v: f64| ParameterRule {
+        name: name.to_owned(),
+        scope: ParameterScope::Constant(v),
+        lower_bound: None,
+        upper_bound: None,
+        initial_override: None,
+    };
+    let rules = vec![const_rule("HotConc_nM", hot_conc), const_rule("HotKd_nM", hot_kd)];
+    let cfg = SolverConfig { parameter_rules: rules.clone(), ..SolverConfig::default() };
+    let fit = fit_nonlinear(m1.as_ref(), &[series_xy(0, "OneSite", &xs, &ys)], &HookContext::default(), &cfg).unwrap();
+    let log_ki_p = fit.parameters.iter().find(|p| p.name == "LogKi" && p.dataset_index == Some(0)).unwrap();
+    let (CiBound::Finite(l_log), CiBound::Finite(u_log)) = (log_ki_p.ci_lower, log_ki_p.ci_upper) else {
+        panic!("expected finite LogKi CI, got ({:?}, {:?})", log_ki_p.ci_lower, log_ki_p.ci_upper);
+    };
+    let ki = fit.derived_scalars[0].iter().find(|d| d.name == "Ki").expect("derived Ki scalar");
+    assert_approx_eq(ki.value, 10_f64.powf(log_ki_p.estimate), 1e-12, 1e-30, "Ki == 10^LogKi");
+    assert_approx_eq(ki.ci_lower.unwrap(), 10_f64.powf(l_log), 1e-12, 1e-30, "Ki lower == 10^L");
+    assert_approx_eq(ki.ci_upper.unwrap(), 10_f64.powf(u_log), 1e-12, 1e-30, "Ki upper == 10^U");
+    let log_ic50 = fit.derived_scalars[0].iter().find(|d| d.name == "LogIC50").expect("derived LogIC50");
+    assert_approx_eq(log_ic50.value, log_ki_p.estimate + shift, 1e-12, 1e-12, "Cheng-Prusoff LogIC50");
+    assert!(fit.derived_scalars[0].iter().any(|d| d.name == "Span"));
+
+    // Extreme exponents |LogKi| > 300 must omit Ki instead of emitting 0.0 or Inf.
+    assert!(m1.derived_transforms(&[100.0, 10.0, -301.0, hot_conc, hot_kd]).iter().all(|d| d.name != "Ki"));
+    assert!(m1.derived_transforms(&[100.0, 10.0, 301.0, hot_conc, hot_kd]).iter().all(|d| d.name != "Ki"));
+
+    // Non-positive assay constants fail with typed FitError::InvalidConstant; NaN fails typed validation.
+    for (cname, bad_val) in [("HotConc_nM", 0.0), ("HotConc_nM", -1.0), ("HotKd_nM", 0.0), ("HotKd_nM", -0.5)] {
+        let mut bad_rules = rules.clone();
+        bad_rules.retain(|r| r.name != cname);
+        bad_rules.push(const_rule(cname, bad_val));
+        let bad_cfg = SolverConfig { parameter_rules: bad_rules, ..SolverConfig::default() };
+        let err = fit_nonlinear(m1.as_ref(), &[series_xy(0, "Bad", &xs, &ys)], &HookContext::default(), &bad_cfg).unwrap_err();
+        assert!(matches!(err, FitError::InvalidConstant { name, .. } if name == cname), "expected InvalidConstant({cname}), got {err:?}");
+    }
+    let nan_cfg =
+        SolverConfig { parameter_rules: vec![const_rule("HotConc_nM", hot_conc), const_rule("HotKd_nM", f64::NAN)], ..SolverConfig::default() };
+    assert!(matches!(
+        fit_nonlinear(m1.as_ref(), &[series_xy(0, "NanKd", &xs, &ys)], &HookContext::default(), &nan_cfg),
+        Err(FitError::InvalidConstant { .. } | FitError::InvalidParameter { .. })
+    ));
+
+    // Open profile-likelihood endpoint propagates CiBound::Open cleanly to DerivedScalar.
+    let xs_open = [-10.0, -9.0, -8.0, -7.0];
+    let ys_open = [99.0, 96.0, 90.0, 82.0];
+    let open_cfg = SolverConfig { parameter_rules: rules, compute_profile_ci: true, ..SolverConfig::default() };
+    let res_open = fit_nonlinear(m1.as_ref(), &[series_xy(0, "Open", &xs_open, &ys_open)], &HookContext::default(), &open_cfg).unwrap();
+    let log_ki_open = res_open.parameters.iter().find(|p| p.name == "LogKi" && p.dataset_index == Some(0)).unwrap();
+    if let Some(ki_open) = res_open.derived_scalars[0].iter().find(|d| d.name == "Ki") {
+        assert_eq!(ki_open.ci_lower_open, log_ki_open.ci_lower == CiBound::Open);
+        assert_eq!(ki_open.ci_upper_open, log_ki_open.ci_upper == CiBound::Open);
+    }
+}

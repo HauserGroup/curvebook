@@ -11,7 +11,9 @@ use curvebook_doc::{
 };
 use curvebook_math::PValueFormat;
 
-use super::{UNDEFINED_R_SQUARED_NOTE, ci_bounds_cell, collect_boundary_hits, format_percent_label, summarize_active_constraints};
+use super::{
+    UNDEFINED_R_SQUARED_NOTE, ci_bounds_cell, collect_boundary_hits, derived_scalar_ci_cell, format_percent_label, summarize_active_constraints,
+};
 use crate::diagnostics::{BatesWattsCurvature, HomoscedasticityResult, NormalityTestResult, RunsTestResult, format_curvature_cell};
 use crate::solver::{FitFlagOutcome, FittedDatasetResult, FittedParameterSummary, NonlinearFitResult, PoissonNonlinearGof};
 use curvebook_fit_models::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
@@ -574,16 +576,6 @@ pub(super) fn append_nonlinear_derived_tab(
         }
     }
     result.tabs.push(dtab.build());
-}
-
-pub(super) fn derived_scalar_ci_cell(d: &curvebook_fit_models::types::DerivedScalar, ci_unavail: bool) -> ResultCell {
-    if ci_unavail {
-        return ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable);
-    }
-    match (d.ci_lower.filter(|v| v.is_finite()), d.ci_upper.filter(|v| v.is_finite())) {
-        (Some(lo), Some(hi)) if lo < hi => ci_bounds_cell(CiBound::Finite(lo), CiBound::Finite(hi)),
-        _ => ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable),
-    }
 }
 
 /// Fill the nonlinear result tabs and checklist. Checklist thresholds are heuristics, not

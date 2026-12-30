@@ -393,8 +393,26 @@ impl ParameterLayout {
 
         let (rel_edges, rel_parents, topo_order) = compile_relational_dag(&mut free_slots, raw_edges)?;
         let has_relational = !rel_edges.is_empty();
+        Self::validate_positive_constants(model.id(), &fixed_constants)?;
 
         Ok(Self { p_model, n_datasets, model_ds_indices, bindings, free_slots, fixed_constants, rel_edges, rel_parents, topo_order, has_relational })
+    }
+
+    fn validate_positive_constants(eq_id: &str, fixed_constants: &[(String, f64, Vec<ParameterNote>)]) -> Result<(), FitError> {
+        let required: &[&str] = match eq_id {
+            "one_site_fit_ki" => &["HotConc_nM", "HotKd_nM"],
+            "two_sites_fit_ki" => &["HotNM", "HotKdNMHi", "HotKdNMLo"],
+            _ => return Ok(()),
+        };
+        for (name, val, _) in fixed_constants {
+            let base = name.split(" [").next().unwrap_or(name.as_str());
+            if let Some(&canon) = required.iter().find(|&&r| r == base)
+                && (!val.is_finite() || *val <= 0.0)
+            {
+                return Err(FitError::InvalidConstant { name: canon, reason: format!("must be finite and strictly positive (> 0), got {val}") });
+            }
+        }
+        Ok(())
     }
 
     pub(in crate::solver) fn k_free(&self) -> usize {

@@ -225,12 +225,6 @@ fn propagate_single_param_derived_ci(ctx: &DerivedEvalCtx<'_>, sc: &mut DerivedS
     let Some(param) = cfg.parameters.get(slot) else {
         return;
     };
-    let (CiBound::Finite(p_lo), CiBound::Finite(p_hi)) = (param.ci_lower, param.ci_upper) else {
-        return;
-    };
-    if !p_lo.is_finite() || !p_hi.is_finite() || p_lo > p_hi {
-        return;
-    }
     let Some(&base_val) = ctx.theta.get(slot) else {
         return;
     };
@@ -243,28 +237,58 @@ fn propagate_single_param_derived_ci(ctx: &DerivedEvalCtx<'_>, sc: &mut DerivedS
         *work_theta.get_mut(slot)? = base_val;
         lookup_finite_scalar(&list, &sc.name)
     };
-    // Verify strict monotonicity across [p_lo, p_hi] so singularities (e.g. K crossing 0) suppress CI.
-    let mut sample_xs = [p_lo, p_lo + 0.25 * (p_hi - p_lo), 0.5 * (p_lo + p_hi), p_lo + 0.75 * (p_hi - p_lo), p_hi];
-    sample_xs.sort_unstable_by(f64::total_cmp);
-    let mut sample_ys = [0.0_f64; 5];
-    for (dst, &sx) in sample_ys.iter_mut().zip(sample_xs.iter()) {
-        let Some(sy) = eval_at(sx) else {
-            return;
-        };
-        *dst = sy;
-    }
-    let [y0, _, _, _, y4] = sample_ys;
-    let monotone = if grad_s > 0.0 {
-        sample_ys.windows(2).all(|w| matches!(w, [a, b] if b >= a)) && y4 >= y0
-    } else {
-        sample_ys.windows(2).all(|w| matches!(w, [a, b] if b <= a)) && y0 >= y4
-    };
-    if monotone {
-        let (lo_v, hi_v) = if grad_s > 0.0 { (y0, y4) } else { (y4, y0) };
-        if lo_v.is_finite() && hi_v.is_finite() && lo_v <= hi_v {
-            sc.ci_lower = Some(lo_v);
-            sc.ci_upper = Some(hi_v);
+    let (p_lo_bound, p_hi_bound) = (param.ci_lower, param.ci_upper);
+    match (p_lo_bound, p_hi_bound) {
+        (CiBound::Finite(p_lo), CiBound::Finite(p_hi)) if p_lo.is_finite() && p_hi.is_finite() && p_lo <= p_hi => {
+            // Verify strict monotonicity across [p_lo, p_hi] so singularities (e.g. K crossing 0) suppress CI.
+            let mut sample_xs = [p_lo, p_lo + 0.25 * (p_hi - p_lo), 0.5 * (p_lo + p_hi), p_lo + 0.75 * (p_hi - p_lo), p_hi];
+            sample_xs.sort_unstable_by(f64::total_cmp);
+            let mut sample_ys = [0.0_f64; 5];
+            for (dst, &sx) in sample_ys.iter_mut().zip(sample_xs.iter()) {
+                let Some(sy) = eval_at(sx) else {
+                    return;
+                };
+                *dst = sy;
+            }
+            let [y0, _, _, _, y4] = sample_ys;
+            let monotone = if grad_s > 0.0 {
+                sample_ys.windows(2).all(|w| matches!(w, [a, b] if b >= a)) && y4 >= y0
+            } else {
+                sample_ys.windows(2).all(|w| matches!(w, [a, b] if b <= a)) && y0 >= y4
+            };
+            if monotone {
+                let (lo_v, hi_v) = if grad_s > 0.0 { (y0, y4) } else { (y4, y0) };
+                if lo_v.is_finite() && hi_v.is_finite() && lo_v <= hi_v {
+                    sc.ci_lower = Some(lo_v);
+                    sc.ci_upper = Some(hi_v);
+                }
+            }
         }
+        (CiBound::Open, CiBound::Open) => {
+            sc.ci_lower_open = true;
+            sc.ci_upper_open = true;
+        }
+        (CiBound::Open, CiBound::Finite(p_hi)) if p_hi.is_finite() => {
+            let mapped = eval_at(p_hi);
+            if grad_s > 0.0 {
+                sc.ci_lower_open = true;
+                sc.ci_upper = mapped;
+            } else {
+                sc.ci_lower = mapped;
+                sc.ci_upper_open = true;
+            }
+        }
+        (CiBound::Finite(p_lo), CiBound::Open) if p_lo.is_finite() => {
+            let mapped = eval_at(p_lo);
+            if grad_s > 0.0 {
+                sc.ci_lower = mapped;
+                sc.ci_upper_open = true;
+            } else {
+                sc.ci_lower_open = true;
+                sc.ci_upper = mapped;
+            }
+        }
+        _ => {}
     }
 }
 
