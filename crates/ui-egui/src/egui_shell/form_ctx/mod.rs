@@ -52,7 +52,7 @@ fn clean_validation_field_label(label: &str) -> &str {
     label.trim().trim_end_matches([':', '：', ' '])
 }
 
-fn attach_text_input_a11y(ui: &Ui, resp: &Response, label_id: Option<Id>, fallback_label: &str) {
+pub(crate) fn attach_text_input_a11y(ui: &Ui, resp: &Response, label_id: Option<Id>, fallback_label: &str) {
     if let Some(lid) = label_id {
         let _ = resp.clone().labelled_by(lid);
         return;

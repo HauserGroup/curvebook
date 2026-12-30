@@ -888,6 +888,7 @@ fn metamorphic_all_33_analysis_kinds_coherence_and_relations() {
         event_code: None,
         censored_code: None,
         treat_other_as: Default::default(),
+        status_codes: None,
         ratio_median_ci: false,
         mv_status_columns: Vec::new(),
         mv_group_columns: Vec::new(),

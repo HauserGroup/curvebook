@@ -45,6 +45,7 @@ pub(crate) fn cox_kind(time: usize, status: usize, preds: Vec<usize>, refs: Vec<
         event_code: None,
         censored_code: None,
         treat_other_as: Default::default(),
+        status_codes: None,
     })
 }
 #[test]
@@ -82,19 +83,20 @@ fn audit_19_20_survival_rank_df_censored_status_times_and_pairwise() {
             ("EvC", &[(2.0, true), (5.0, true), (7.0, false)]),
         ],
     );
-    let km = |mult: MultiplicitySpec, trend: bool| {
+    let km = |mult: MultiplicitySpec, trend: bool, mv: Option<(usize, usize)>| {
         AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
             log_rank_mantel_cox: true,
-            gehan_breslow_wilcoxon: !trend,
+            gehan_breslow_wilcoxon: !trend && mv.is_none(),
             trend_test: trend,
             asymmetrical_greenwood_ci: true,
             multiplicity: mult,
-            mv_time_column: None,
-            mv_status_column: None,
+            mv_time_column: mv.map(|(t, _)| t),
+            mv_status_column: mv.map(|(_, s)| s),
             mv_group_column: None,
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
@@ -103,7 +105,7 @@ fn audit_19_20_survival_rank_df_censored_status_times_and_pairwise() {
             reference_group: None,
         })
     };
-    let r01 = run_kind_sel(&sh0, km(MultiplicitySpec::default(), false), vec![0, 1]).unwrap();
+    let r01 = run_kind_sel(&sh0, km(MultiplicitySpec::default(), false, None), vec![0, 1]).unwrap();
     assert!(scalar_opt(&r01, "Log-rank chi-square", None).is_none());
     assert!(tab_by_id(&r01, "curve-comparison").rows.iter().all(|r| r.iter().all(|c| matches!(c, ResultCell::Empty))));
     let r_all = run_kind(
@@ -117,6 +119,7 @@ fn audit_19_20_survival_rank_df_censored_status_times_and_pairwise() {
                 selected_pairs: None,
             },
             true,
+            None,
         ),
     )
     .unwrap();
@@ -136,27 +139,8 @@ fn audit_19_20_survival_rank_df_censored_status_times_and_pairwise() {
         assert!(
             matches!(run_kind(&sh, cox_kind(0, 1, vec![2], vec![], CoxTieMethod::Efron)), Err(StatsError::InvalidParameter { name: "survival_status", value }) if (value - bad_st).abs() < 1e-12)
         );
-        let mv_km = AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
-            log_rank_mantel_cox: true,
-            gehan_breslow_wilcoxon: false,
-            trend_test: false,
-            asymmetrical_greenwood_ci: true,
-            multiplicity: MultiplicitySpec::default(),
-            mv_time_column: Some(0),
-            mv_status_column: Some(1),
-            mv_group_column: None,
-            event_code: None,
-            censored_code: None,
-            treat_other_as: Default::default(),
-            ratio_median_ci: false,
-            mv_status_columns: Vec::new(),
-            mv_group_columns: Vec::new(),
-            compute_rmst: false,
-            rmst_horizon: None,
-            reference_group: None,
-        });
         assert!(
-            matches!(run_kind(&sh, mv_km), Err(StatsError::InvalidParameter { name: "survival_status", value }) if (value - bad_st).abs() < 1e-12)
+            matches!(run_kind(&sh, km(MultiplicitySpec::default(), false, Some((0, 1)))), Err(StatsError::InvalidParameter { name: "survival_status", value }) if (value - bad_st).abs() < 1e-12)
         );
     }
 
@@ -188,6 +172,7 @@ fn audit_19_20_survival_rank_df_censored_status_times_and_pairwise() {
                 selected_pairs: None,
             },
             false,
+            None,
         ),
     )
     .unwrap();
@@ -205,6 +190,7 @@ fn audit_19_20_survival_rank_df_censored_status_times_and_pairwise() {
                 selected_pairs: None,
             },
             false,
+            None,
         ),
     )
     .unwrap();
@@ -221,7 +207,8 @@ fn audit_19_20_survival_rank_df_censored_status_times_and_pairwise() {
                     control_column: None,
                     selected_pairs: None
                 },
-                false
+                false,
+                None
             )
         ),
         Err(StatsError::InvalidParameter { name: "control_column", .. })
@@ -229,7 +216,11 @@ fn audit_19_20_survival_rank_df_censored_status_times_and_pairwise() {
     for (m, name) in [(MultiplicityMethod::TukeyHsd, "Tukey-Kramer"), (MultiplicityMethod::GamesHowell, "Games-Howell")] {
         let rf = run_kind(
             &sh4,
-            km(MultiplicitySpec { method: m, threshold: 0.05, report_confidence_intervals: true, control_column: None, selected_pairs: None }, false),
+            km(
+                MultiplicitySpec { method: m, threshold: 0.05, report_confidence_intervals: true, control_column: None, selected_pairs: None },
+                false,
+                None,
+            ),
         )
         .unwrap();
         assert!(tab_by_id(&rf, "survival-pairwise").footnotes.iter().any(|f| f.contains(name) && f.contains("Bonferroni")));
@@ -488,6 +479,7 @@ fn km_kind() -> AnalysisKind {
         event_code: None,
         censored_code: None,
         treat_other_as: Default::default(),
+        status_codes: None,
         ratio_median_ci: false,
         mv_status_columns: Vec::new(),
         mv_group_columns: Vec::new(),
@@ -753,6 +745,7 @@ fn r35_surv_oe_hr_genuine_mh_and_peto_oracles() {
                 event_code: None,
                 censored_code: None,
                 treat_other_as: Default::default(),
+                status_codes: None,
                 ratio_median_ci: false,
                 mv_status_columns: Vec::new(),
                 mv_group_columns: Vec::new(),
@@ -869,6 +862,7 @@ fn wf39_cox_categorical_reference_levels_aic_covariance_and_breslow_overlays() {
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
         })
     };
     assert!(matches!(
@@ -1212,6 +1206,7 @@ fn mv_cox_high_cardinality_categorical_and_profiles_match_parity() {
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
         }),
     )
     .unwrap();
@@ -1245,6 +1240,7 @@ fn mv_cox_high_cardinality_categorical_and_profiles_match_parity() {
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
         }),
     )
     .unwrap_err();
@@ -1288,6 +1284,7 @@ fn mv_km_high_cardinality_multi_status_cohorts_preserve_counts() {
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
             ratio_median_ci: false,
             mv_status_columns: vec![1, 2],
             mv_group_columns: vec![3],
@@ -1454,6 +1451,7 @@ fn pairwise_log_rank_names_the_executed_adjustment_not_the_requested_one() {
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),

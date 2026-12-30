@@ -1656,6 +1656,7 @@ fn translate_survival(content: Option<&JsonMap>, _blocking: &mut Vec<String>) ->
         event_code: None,
         censored_code: None,
         treat_other_as: Default::default(),
+        status_codes: None,
         ratio_median_ci: false,
         mv_status_columns: Vec::new(),
         mv_group_columns: Vec::new(),

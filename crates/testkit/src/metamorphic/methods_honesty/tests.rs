@@ -524,6 +524,7 @@ fn additional_fallbacks_summary_row_labels_and_sample_accounting_caught() {
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
         }),
     );
     cox.tabs.push(ResultTab {
@@ -815,6 +816,7 @@ fn surgical_false_positive_negative_controls_preserve_real_detections() {
                 event_code: None,
                 censored_code: None,
                 treat_other_as: Default::default(),
+                status_codes: None,
                 ratio_median_ci: false,
                 mv_status_columns: Vec::new(),
                 mv_group_columns: Vec::new(),
@@ -979,6 +981,7 @@ fn step5_oracle_hardening_catches_alpha_footnotes_shrinkage_unadj_km_hr_and_fail
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),

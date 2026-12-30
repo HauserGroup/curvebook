@@ -163,6 +163,7 @@ fn r20_10_explicit_ci_and_unstable_formatting_zero_question_marks() {
         event_code: None,
         censored_code: None,
         treat_other_as: Default::default(),
+        status_codes: None,
         ratio_median_ci: false,
         mv_status_columns: Vec::new(),
         mv_group_columns: Vec::new(),

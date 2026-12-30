@@ -535,6 +535,7 @@ pub(super) const CORE_ANALYSIS_DESCRIPTORS: [AnalysisKindDescriptor; 16] = [
             "tie_method",
             "event_code",
             "censored_code",
+            "status_codes",
             "treat_other_as",
             "ratio_median_ci",
             "mv_status_columns",

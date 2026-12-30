@@ -399,11 +399,18 @@ fn append_custom_status_coding_run(
     runs: &mut Vec<TextRun>,
     event_code: Option<f64>,
     censored_code: Option<f64>,
+    status_codes: Option<&curvebook_doc::SurvivalStatusCodes>,
     treat_other_as: SurvivalOtherValuePolicy,
 ) {
-    if event_code.is_some() || censored_code.is_some() || treat_other_as != SurvivalOtherValuePolicy::Exclude {
-        let ev = event_code.map_or_else(|| String::from("1"), format_exact_float);
-        let cen = censored_code.map_or_else(|| String::from("0"), format_exact_float);
+    let has_typed = status_codes.is_some_and(|sc| !sc.is_empty());
+    if has_typed || event_code.is_some() || censored_code.is_some() || treat_other_as != SurvivalOtherValuePolicy::Exclude {
+        let fmt_code = |typed: Option<&curvebook_doc::SurvivalStatusCode>, legacy: Option<f64>, default: &str| match typed {
+            Some(curvebook_doc::SurvivalStatusCode::Text(s)) => format!("\"{}\"", s.trim()),
+            Some(curvebook_doc::SurvivalStatusCode::Number(v)) => format_exact_float(*v),
+            None => legacy.map_or_else(|| String::from(default), format_exact_float),
+        };
+        let ev = fmt_code(status_codes.and_then(|sc| sc.event.as_ref()), event_code, "1");
+        let cen = fmt_code(status_codes.and_then(|sc| sc.censored.as_ref()), censored_code, "0");
         let other_lbl = match treat_other_as {
             SurvivalOtherValuePolicy::Exclude => "excluded",
             SurvivalOtherValuePolicy::Censor => "treated as right-censored",
@@ -566,6 +573,7 @@ struct CoxDescribeArgs<'a> {
     ci_method: RegressionCiMethod,
     event_code: Option<f64>,
     censored_code: Option<f64>,
+    status_codes: Option<&'a curvebook_doc::SurvivalStatusCodes>,
     treat_other_as: SurvivalOtherValuePolicy,
 }
 
@@ -582,6 +590,7 @@ fn describe_cox_ph(args: CoxDescribeArgs<'_>, res: &ResultSheet, source_ds: Opti
         ci_method,
         event_code,
         censored_code,
+        status_codes,
         treat_other_as,
     } = args;
     let tie_lbl = match tie_method {
@@ -715,7 +724,7 @@ fn describe_cox_ph(args: CoxDescribeArgs<'_>, res: &ResultSheet, source_ds: Opti
     if !covariate_profiles.is_empty() {
         runs.push(plain(format!(" Predicted survival curves were generated for {} covariate profile(s).", covariate_profiles.len())));
     }
-    append_custom_status_coding_run(&mut runs, event_code, censored_code, treat_other_as);
+    append_custom_status_coding_run(&mut runs, event_code, censored_code, status_codes, treat_other_as);
     para(runs)
 }
 
@@ -732,6 +741,7 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
             mv_group_column,
             event_code,
             censored_code,
+            status_codes,
             treat_other_as,
             ratio_median_ci,
             mv_status_columns,
@@ -772,7 +782,7 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
                 push_labeled_code(&mut runs, ", status=", column_title_at(source_ds, *sc), "");
                 push_labeled_code(&mut runs, ", group=", g_lbl, ".");
             }
-            append_custom_status_coding_run(&mut runs, *event_code, *censored_code, *treat_other_as);
+            append_custom_status_coding_run(&mut runs, *event_code, *censored_code, status_codes.as_ref(), *treat_other_as);
             append_km_optional_blocks(&mut runs, res, est_cohorts, is_single_cohort, *ratio_median_ci, *compute_rmst, *rmst_horizon);
             if !mv_status_columns.is_empty() || !mv_group_columns.is_empty() {
                 runs.push(plain(format!(
@@ -822,6 +832,7 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
             ci_method,
             event_code,
             censored_code,
+            status_codes,
             treat_other_as,
             ..
         } => describe_cox_ph(
@@ -837,6 +848,7 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
                 ci_method: *ci_method,
                 event_code: *event_code,
                 censored_code: *censored_code,
+                status_codes: status_codes.as_ref(),
                 treat_other_as: *treat_other_as,
             },
             res,

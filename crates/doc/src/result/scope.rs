@@ -448,6 +448,7 @@ mod tests {
                 event_code: None,
                 censored_code: None,
                 treat_other_as: Default::default(),
+                status_codes: None,
             }),
         )
         .unwrap();

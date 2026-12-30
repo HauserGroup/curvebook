@@ -411,6 +411,7 @@ fn saved_kaplan_meier_rmst_without_horizon_untouched_ok_succeeds_noop() {
         event_code: None,
         censored_code: None,
         treat_other_as: curvebook_doc::SurvivalOtherValuePolicy::default(),
+        status_codes: None,
         ratio_median_ci: false,
         mv_status_columns: Vec::new(),
         mv_group_columns: Vec::new(),

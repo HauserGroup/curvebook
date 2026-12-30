@@ -97,6 +97,7 @@ fn audit_32_unified_selected_data_sets_validation_matrix() {
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
@@ -129,6 +130,7 @@ fn audit_32_unified_selected_data_sets_validation_matrix() {
                 event_code: None,
                 censored_code: None,
                 treat_other_as: Default::default(),
+                status_codes: None,
             }),
             AnalysisKind::GeneralizedLinearModel(GlmSpec {
                 family: GlmFamily::Linear,
@@ -581,6 +583,7 @@ fn audit_82_alpha_aware_pvalue_stars_across_all_families() {
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
@@ -729,6 +732,7 @@ fn audit_ignored_text_listwise_finite_and_diagnostics_only_contracts() {
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
         }),
     )
     .unwrap();
@@ -747,6 +751,7 @@ fn audit_ignored_text_listwise_finite_and_diagnostics_only_contracts() {
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
@@ -842,6 +847,7 @@ fn audit_ignored_text_listwise_finite_and_diagnostics_only_contracts() {
                 event_code: None,
                 censored_code: None,
                 treat_other_as: Default::default(),
+                status_codes: None,
             }),
         ),
         (
@@ -930,6 +936,7 @@ fn opt_in_significance_gating_and_non_dichotomous_checklist_prose() {
         event_code: None,
         censored_code: None,
         treat_other_as: Default::default(),
+        status_codes: None,
     });
     let km_def = run_kind(&sh_km, km_kind.clone()).unwrap();
     let km_pw_def = tab_by_id(&km_def, "survival-pairwise");
@@ -979,6 +986,7 @@ fn opt_in_significance_gating_and_non_dichotomous_checklist_prose() {
         event_code: None,
         censored_code: None,
         treat_other_as: Default::default(),
+        status_codes: None,
     });
     let cox_95 = run_kind_conf(&cox_sh, cox_kind.clone(), 95.0).unwrap();
     let p_schoen = scalar(&cox_95, "Global Schoenfeld P");

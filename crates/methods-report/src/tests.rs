@@ -5,13 +5,10 @@ use curvebook_doc::{
 };
 
 use super::describe_groups::{append_welch_posthoc_runs, describe_dunn_multiplicity_runs, describe_multiplicity_runs};
-use super::describe_models::describe_survival_pairwise_runs;
-use super::render::append_md_text;
-use super::*;
+use super::{describe_models::describe_survival_pairwise_runs, render::append_md_text, *};
 
 fn dual_fnv1a(bytes: &[u8]) -> (usize, u64, u64) {
-    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut h2: u64 = 0xaf63_bd4c_8601_b7df;
+    let (mut h1, mut h2): (u64, u64) = (0xcbf2_9ce4_8422_2325, 0xaf63_bd4c_8601_b7df);
     for &b in bytes {
         h1 ^= u64::from(b);
         h1 = h1.wrapping_mul(0x0100_0000_01b3);
@@ -619,6 +616,7 @@ fn survival_scoped_posthoc_and_contingency_and_trimmed_means_reports_match_execu
                 event_code: None,
                 censored_code: None,
                 treat_other_as: Default::default(),
+                status_codes: None,
                 ratio_median_ci: false,
                 mv_status_columns: Vec::new(),
                 mv_group_columns: Vec::new(),
@@ -799,6 +797,7 @@ fn exclusion_reasons_include_xy_x_and_survival_time_and_small_n_omits_figure_dis
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
@@ -927,6 +926,7 @@ fn methods_report_fdr_stars_plot_dist_manuscript_backticks_indices_and_md_lists(
             event_code: None,
             censored_code: None,
             treat_other_as: SurvivalOtherValuePolicy::Censor,
+            status_codes: None,
             reference_levels: Default::default(),
         }),
     )?;
@@ -1478,6 +1478,7 @@ fn cox_non_nested_lrt_omission_is_honest() -> Result<(), Box<dyn std::error::Err
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
         }),
     )?)?;
     cox_rs.status = ResultStatus::UpToDate;

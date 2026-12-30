@@ -836,6 +836,136 @@ pub enum SurvivalOtherValuePolicy {
     Event,
 }
 
+/// Typed survival status code matching either a finite numeric value or a trimmed text token (`R39.23`, `SC-A6.4`).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SurvivalStatusCode {
+    /// Finite numeric status code (for example `1.0` for event or `0.0` for censored).
+    Number(f64),
+    /// Non-empty trimmed text status code (for example `"event"`, `"censored"`, `"dead"`, or `"alive"`).
+    Text(String),
+}
+
+impl SurvivalStatusCode {
+    /// Return whether this code is valid (finite number or non-empty trimmed text).
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        match self {
+            Self::Number(v) => v.is_finite(),
+            Self::Text(s) => !s.trim().is_empty(),
+        }
+    }
+
+    /// Return the underlying finite numeric value, if this is [`Self::Number`].
+    #[must_use]
+    pub fn as_number(&self) -> Option<f64> {
+        match self {
+            Self::Number(v) if v.is_finite() => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Return `true` when `self` and `other` represent colliding status codes
+    /// (same finite number within tolerance, case-insensitive equal trimmed text,
+    /// or numeric-equivalent text such as `1.0` vs `"1"`).
+    #[must_use]
+    pub fn conflicts_with(&self, other: &Self) -> bool {
+        let same_num = |a: f64, b: f64| !a.is_finite() || !b.is_finite() || (a - b).abs() <= 1e-12 * (1.0 + a.abs().max(b.abs()));
+        match (self, other) {
+            (Self::Number(a), Self::Number(b)) => same_num(*a, *b),
+            (Self::Text(a), Self::Text(b)) => {
+                let (at, bt) = (a.trim(), b.trim());
+                !at.is_empty() && !bt.is_empty() && at.eq_ignore_ascii_case(bt)
+            }
+            (Self::Number(n), Self::Text(t)) | (Self::Text(t), Self::Number(n)) => {
+                t.trim().parse::<f64>().ok().is_some_and(|m| m.is_finite() && same_num(m, *n))
+            }
+        }
+    }
+
+    /// Return `true` when `cell` holds an unexcluded active value matching this status code.
+    #[must_use]
+    pub fn matches_cell(&self, cell: &crate::Cell) -> bool {
+        if cell.excluded {
+            return false;
+        }
+        match (self, &cell.value) {
+            (Self::Number(code), crate::CellValue::Number(v)) if code.is_finite() && v.is_finite() => {
+                let tol = 1e-12 * (1.0 + code.abs());
+                (v - code).abs() <= tol
+            }
+            (Self::Text(code), crate::CellValue::Text(s)) => {
+                let ct = code.trim();
+                !ct.is_empty() && s.trim().eq_ignore_ascii_case(ct)
+            }
+            _ => false,
+        }
+    }
+
+    /// Human-readable display representation for UI fields and diagnostics.
+    #[must_use]
+    pub fn display_label(&self) -> String {
+        match self {
+            Self::Number(v) => {
+                let norm = if *v == 0.0 { 0.0 } else { *v };
+                format!("{norm}")
+            }
+            Self::Text(s) => s.trim().to_owned(),
+        }
+    }
+}
+
+/// Optional additive typed event/censor status codes for survival analyses (`R39.23`, `SC-A6.4`).
+///
+/// Legacy numeric `event_code`/`censored_code` fields remain untouched on existing files so they
+/// reopen verbatim without mutation. When a slot here is `Some`, it supersedes the corresponding
+/// legacy numeric field.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct SurvivalStatusCodes {
+    /// Typed event status code override (`None` falls back to `event_code` or `1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<SurvivalStatusCode>,
+    /// Typed censored status code override (`None` falls back to `censored_code` or `0.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub censored: Option<SurvivalStatusCode>,
+}
+
+impl SurvivalStatusCodes {
+    /// Return `true` when neither typed override is configured.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.event.is_none() && self.censored.is_none()
+    }
+
+    /// Effective event code, falling back to `legacy` and then `1.0`.
+    #[must_use]
+    pub fn resolve_event(&self, legacy: Option<f64>) -> SurvivalStatusCode {
+        self.event.clone().unwrap_or_else(|| SurvivalStatusCode::Number(legacy.unwrap_or(1.0)))
+    }
+
+    /// Effective censored code, falling back to `legacy` and then `0.0`.
+    #[must_use]
+    pub fn resolve_censored(&self, legacy: Option<f64>) -> SurvivalStatusCode {
+        self.censored.clone().unwrap_or_else(|| SurvivalStatusCode::Number(legacy.unwrap_or(0.0)))
+    }
+
+    /// Return the first non-finite numeric code field path relative to `prefix`, if any.
+    #[must_use]
+    pub fn first_non_finite_float(&self, prefix: &str) -> Option<String> {
+        if let Some(SurvivalStatusCode::Number(v)) = &self.event
+            && !v.is_finite()
+        {
+            return Some(format!("{prefix}.event"));
+        }
+        if let Some(SurvivalStatusCode::Number(v)) = &self.censored
+            && !v.is_finite()
+        {
+            return Some(format!("{prefix}.censored"));
+        }
+        None
+    }
+}
+
 /// Confidence-interval calculation method for GLM and Cox proportional hazards regression parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum RegressionCiMethod {
@@ -891,6 +1021,9 @@ pub enum SurvivalAnalysisSpec {
         /// Optional custom numeric code representing right-censoring (defaults to `0.0` when `None`; swapping with `event_code` enables reverse-KM follow-up).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         censored_code: Option<f64>,
+        /// Optional additive typed status codes (numeric or text) superseding `event_code`/`censored_code` when set (`R39.23`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status_codes: Option<SurvivalStatusCodes>,
         /// Policy applied to numeric status values matching neither `event_code` nor `censored_code`.
         #[serde(default, skip_serializing_if = "is_default")]
         treat_other_as: SurvivalOtherValuePolicy,
@@ -949,6 +1082,9 @@ pub enum SurvivalAnalysisSpec {
         /// Optional custom numeric code representing right-censoring (defaults to `0.0` when `None`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         censored_code: Option<f64>,
+        /// Optional additive typed status codes (numeric or text) superseding `event_code`/`censored_code` when set (`R39.23`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status_codes: Option<SurvivalStatusCodes>,
         /// Policy applied to numeric status values matching neither `event_code` nor `censored_code`.
         #[serde(default, skip_serializing_if = "is_default")]
         treat_other_as: SurvivalOtherValuePolicy,

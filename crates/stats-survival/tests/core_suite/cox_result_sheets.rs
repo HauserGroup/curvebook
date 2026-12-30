@@ -121,6 +121,7 @@ fn cox_ph_result_sheets_match_r_across_tie_methods_and_efron_baseline() {
                 event_code: None,
                 censored_code: None,
                 treat_other_as: Default::default(),
+                status_codes: None,
             }),
         )
         .unwrap();
@@ -235,6 +236,7 @@ fn cox_schoenfeld_checklist_formats_sub_1e4_p_value_without_equals_sign() {
             event_code: None,
             censored_code: None,
             treat_other_as: curvebook_doc::SurvivalOtherValuePolicy::Exclude,
+            status_codes: None,
             reference_levels: Vec::new(),
         }),
     )
@@ -294,6 +296,7 @@ fn cox_complete_case_omits_excluded_or_missing_predictor_row_before_status_valid
             event_code: None,
             censored_code: None,
             treat_other_as: curvebook_doc::SurvivalOtherValuePolicy::Exclude,
+            status_codes: None,
             reference_levels: Vec::new(),
         }),
     )
@@ -348,6 +351,7 @@ fn cox_non_nested_omits_lrt_single_event_schoenfeld_is_nan_and_km_hr_names_group
             event_code: None,
             censored_code: None,
             treat_other_as: curvebook_doc::SurvivalOtherValuePolicy::Exclude,
+            status_codes: None,
             reference_levels: Vec::new(),
         }),
     )
@@ -385,6 +389,7 @@ fn cox_non_nested_omits_lrt_single_event_schoenfeld_is_nan_and_km_hr_names_group
             event_code: None,
             censored_code: None,
             treat_other_as: curvebook_doc::SurvivalOtherValuePolicy::Exclude,
+            status_codes: None,
             reference_levels: Vec::new(),
         }),
     )
@@ -419,6 +424,7 @@ fn cox_non_nested_omits_lrt_single_event_schoenfeld_is_nan_and_km_hr_names_group
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
@@ -482,6 +488,7 @@ fn issue_647_cox_nested_model_check_resists_1e9_offsets() {
                 event_code: None,
                 censored_code: None,
                 treat_other_as: curvebook_doc::SurvivalOtherValuePolicy::Exclude,
+                status_codes: None,
                 reference_levels: Vec::new(),
             }),
         )
@@ -526,6 +533,7 @@ fn survival_adapters_omit_and_account_for_negative_and_blank_times_while_direct_
                 event_code: None,
                 censored_code: None,
                 treat_other_as: Default::default(),
+                status_codes: None,
                 ratio_median_ci: false,
                 mv_status_columns: Vec::new(),
                 mv_group_columns: Vec::new(),
@@ -621,6 +629,7 @@ fn survival_adapters_omit_and_account_for_negative_and_blank_times_while_direct_
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
@@ -653,6 +662,7 @@ fn survival_adapters_omit_and_account_for_negative_and_blank_times_while_direct_
             event_code: None,
             censored_code: None,
             treat_other_as: Default::default(),
+            status_codes: None,
             reference_levels: Vec::new(),
         }),
     )
@@ -749,4 +759,275 @@ fn survival_strict_default_status_rejects_unknown_and_reports_per_group_negative
     let chk = neg_rs.checklist.iter().find(|c| c.assumption == "Invalid negative survival times").expect("neg-time checklist item");
     assert!(chk.explanation.contains("impossible values are invalid input"), "expected explicit rule: {}", chk.explanation);
     assert!(chk.explanation.contains("Ctrl: 2, Drug: 1"), "expected per-group omitted counts: {}", chk.explanation);
+}
+
+#[test]
+fn survival_typed_status_codes_reconcile_inputs_and_reject_collisions() {
+    use curvebook_doc::{MultiplicitySpec, SurvivalOtherValuePolicy, SurvivalStatusCode, SurvivalStatusCodes, SurvivalTable};
+    use curvebook_stats_core::error::StatsError;
+
+    // 1. KM on SurvivalTable with text codes ("dead"/"alive") + blank, excluded, unknown, and negative time.
+    let mut st = SurvivalTable::new(1, 10).unwrap();
+    st.cohorts[0].title = String::from("ArmA");
+    let st_rows: [(Option<f64>, Option<&str>, bool); 10] = [
+        (Some(1.0), Some("dead"), false),
+        (Some(2.0), Some("Alive"), false),
+        (Some(3.0), Some("dead"), false),
+        (Some(4.0), Some("alive"), false),
+        (Some(5.0), Some("dead"), false),
+        (Some(6.0), Some("alive"), false),
+        (Some(-3.0), Some("dead"), false), // negative time -> omitted_invalid
+        (Some(7.0), Some("lost"), false),  // unknown code -> omitted_invalid + unknown_status_rows
+        (Some(8.0), None, false),          // blank status -> omitted_missing
+        (Some(9.0), Some("dead"), true),   // excluded -> omitted_excluded
+    ];
+    for (r, (t, s, excl)) in st_rows.into_iter().enumerate() {
+        st.times[r] = t.map_or_else(Cell::empty, Cell::number);
+        st.cohorts[0].cells[r][0] = match (s, excl) {
+            (Some(lbl), true) => Cell { value: curvebook_doc::CellValue::Text(lbl.to_owned()), excluded: true },
+            (Some(lbl), false) => Cell::text(lbl),
+            (None, _) => Cell::empty(),
+        };
+    }
+    let st_sheet = DataSheet::new(SheetId::new("surv-typed-st"), "SurvTyped", TableArchetype::Survival(st)).unwrap();
+    let km_typed_spec = |sid: &SheetId,
+                         ev: Option<SurvivalStatusCode>,
+                         cen: Option<SurvivalStatusCode>,
+                         legacy_ev: Option<f64>,
+                         legacy_cen: Option<f64>,
+                         policy: SurvivalOtherValuePolicy,
+                         mv_cols: Option<(usize, usize, Option<usize>)>| {
+        AnalysisSpec::new(
+            SheetId::new("res-km-typed"),
+            sid.clone(),
+            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+                log_rank_mantel_cox: false,
+                gehan_breslow_wilcoxon: false,
+                trend_test: false,
+                asymmetrical_greenwood_ci: true,
+                multiplicity: MultiplicitySpec::default(),
+                mv_time_column: mv_cols.map(|(t, _, _)| t),
+                mv_status_column: mv_cols.map(|(_, s, _)| s),
+                mv_group_column: mv_cols.and_then(|(_, _, g)| g),
+                event_code: legacy_ev,
+                censored_code: legacy_cen,
+                treat_other_as: policy,
+                status_codes: (ev.is_some() || cen.is_some()).then_some(SurvivalStatusCodes { event: ev, censored: cen }),
+                ratio_median_ci: false,
+                mv_status_columns: Vec::new(),
+                mv_group_columns: Vec::new(),
+                compute_rmst: false,
+                rmst_horizon: None,
+            }),
+        )
+        .unwrap()
+    };
+
+    let km_st_rs = run_analysis(
+        &st_sheet,
+        &km_typed_spec(
+            &st_sheet.id,
+            Some(SurvivalStatusCode::Text(String::from("dead"))),
+            Some(SurvivalStatusCode::Text(String::from("alive"))),
+            None,
+            None,
+            SurvivalOtherValuePolicy::Exclude,
+            None,
+        ),
+    )
+    .expect("SurvivalTable text status codes must succeed");
+    let st_acc = km_st_rs.observation_accounting.as_ref().expect("KM accounting");
+    assert_eq!(st_acc.analyzed, 6);
+    assert_eq!(st_acc.events, Some(3));
+    assert_eq!(st_acc.censored, Some(3));
+    assert_eq!(st_acc.omitted_invalid, 2, "1 negative time + 1 unknown status");
+    assert_eq!(st_acc.omitted_excluded, 1);
+    assert_eq!(st_acc.omitted_missing, 1);
+    assert_eq!(st_acc.analyzed + st_acc.rows_omitted(), 10);
+    assert!(km_st_rs.checklist.iter().any(|c| c.assumption == "Unknown survival status codes" && c.status == ChecklistStatus::Warn));
+    assert!(km_st_rs.checklist.iter().any(|c| c.assumption == "Invalid negative survival times" && c.status == ChecklistStatus::Warn));
+    assert!(km_st_rs.checklist.iter().any(|c| c.assumption == "Survival input accounting"));
+
+    // 2. MV KM & Cox PH with text codes + numeric equivalence + accounting reconciliation.
+    let mut mv = MultipleVariablesTable::new(3, 12).unwrap();
+    mv.variables[0].title = String::from("Time");
+    mv.variables[1].title = String::from("Status");
+    mv.variables[1].role = VariableRole::Categorical;
+    mv.variables[2].title = String::from("Dose");
+    let mut mv_num = MultipleVariablesTable::new(3, 8).unwrap();
+    mv_num.variables[0].title = String::from("Time");
+    mv_num.variables[1].title = String::from("Status");
+    mv_num.variables[2].title = String::from("Dose");
+
+    let valid_rows: [(f64, &str, f64, f64); 8] = [
+        (2.0, "dead", 2.0, 0.0),
+        (3.0, "Dead", 2.0, 1.0),
+        (4.0, "alive", 1.0, 0.0),
+        (5.0, "dead", 2.0, 2.0),
+        (6.0, "alive", 1.0, 1.0),
+        (7.0, "dead", 2.0, 3.0),
+        (8.0, "Alive", 1.0, 2.0),
+        (10.0, "alive", 1.0, 3.0),
+    ];
+    for (r, (t, s_txt, s_num, x)) in valid_rows.into_iter().enumerate() {
+        mv.variables[0].cells[r] = Cell::number(t);
+        mv.variables[1].cells[r] = Cell::text(s_txt);
+        mv.variables[2].cells[r] = Cell::number(x);
+        mv_num.variables[0].cells[r] = Cell::number(t);
+        mv_num.variables[1].cells[r] = Cell::number(s_num);
+        mv_num.variables[2].cells[r] = Cell::number(x);
+    }
+    // Row 8: negative time
+    mv.variables[0].cells[8] = Cell::number(-2.0);
+    mv.variables[1].cells[8] = Cell::text("dead");
+    mv.variables[2].cells[8] = Cell::number(1.0);
+    // Row 9: unknown status token
+    mv.variables[0].cells[9] = Cell::number(4.5);
+    mv.variables[1].cells[9] = Cell::text("withdrawn");
+    mv.variables[2].cells[9] = Cell::number(2.0);
+    // Row 10: blank status
+    mv.variables[0].cells[10] = Cell::number(5.5);
+    mv.variables[1].cells[10] = Cell::empty();
+    mv.variables[2].cells[10] = Cell::number(1.5);
+    // Row 11: excluded status
+    mv.variables[0].cells[11] = Cell::number(6.5);
+    mv.variables[1].cells[11] = Cell { value: curvebook_doc::CellValue::Text(String::from("dead")), excluded: true };
+    mv.variables[2].cells[11] = Cell::number(2.5);
+
+    let mv_sheet = DataSheet::new(SheetId::new("mv-typed-surv"), "MvTyped", TableArchetype::MultipleVariables(mv)).unwrap();
+    let mv_num_sheet = DataSheet::new(SheetId::new("mv-num-surv"), "MvNum", TableArchetype::MultipleVariables(mv_num)).unwrap();
+
+    // MV KM unknown code policy: Exclude vs Censor vs Event.
+    let mv_km_ex = run_analysis(
+        &mv_sheet,
+        &km_typed_spec(
+            &mv_sheet.id,
+            Some(SurvivalStatusCode::Text(String::from("dead"))),
+            Some(SurvivalStatusCode::Text(String::from("alive"))),
+            None,
+            None,
+            SurvivalOtherValuePolicy::Exclude,
+            Some((0, 1, None)),
+        ),
+    )
+    .expect("MV KM text exclude");
+    let km_acc = mv_km_ex.observation_accounting.as_ref().expect("MV KM accounting");
+    assert_eq!(km_acc.analyzed, 8);
+    assert_eq!(km_acc.events, Some(4));
+    assert_eq!(km_acc.censored, Some(4));
+    assert_eq!(km_acc.omitted_invalid, 2);
+    assert_eq!(km_acc.omitted_excluded, 1);
+    assert_eq!(km_acc.omitted_missing, 1);
+    assert_eq!(km_acc.analyzed + km_acc.rows_omitted(), 12);
+    assert_eq!(km_acc.ignored_non_numeric_cells, 0, "valid text status codes must not be counted as non-numeric");
+
+    let mv_km_cens = run_analysis(
+        &mv_sheet,
+        &km_typed_spec(
+            &mv_sheet.id,
+            Some(SurvivalStatusCode::Text(String::from("dead"))),
+            Some(SurvivalStatusCode::Text(String::from("alive"))),
+            None,
+            None,
+            SurvivalOtherValuePolicy::Censor,
+            Some((0, 1, None)),
+        ),
+    )
+    .expect("MV KM text censor");
+    assert_eq!(mv_km_cens.observation_accounting.as_ref().unwrap().censored, Some(5));
+
+    let mv_km_ev = run_analysis(
+        &mv_sheet,
+        &km_typed_spec(
+            &mv_sheet.id,
+            Some(SurvivalStatusCode::Text(String::from("dead"))),
+            Some(SurvivalStatusCode::Text(String::from("alive"))),
+            None,
+            None,
+            SurvivalOtherValuePolicy::Event,
+            Some((0, 1, None)),
+        ),
+    )
+    .expect("MV KM text event");
+    assert_eq!(mv_km_ev.observation_accounting.as_ref().unwrap().events, Some(5));
+
+    let cox_typed_spec =
+        |sid: &SheetId, ev: Option<SurvivalStatusCode>, cen: Option<SurvivalStatusCode>, legacy_ev: Option<f64>, legacy_cen: Option<f64>| {
+            AnalysisSpec::new(
+                SheetId::new("res-cox-typed"),
+                sid.clone(),
+                AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+                    time_column: 0,
+                    status_column: 1,
+                    predictor_columns: vec![2],
+                    reference_levels: Vec::new(),
+                    tie_method: CoxTieMethod::Efron,
+                    formula: None,
+                    covariate_profiles: Vec::new(),
+                    nested_comparison: None,
+                    emit_cox_snell_residuals: false,
+                    ci_method: curvebook_doc::RegressionCiMethod::Wald,
+                    event_code: legacy_ev,
+                    censored_code: legacy_cen,
+                    treat_other_as: SurvivalOtherValuePolicy::Exclude,
+                    status_codes: (ev.is_some() || cen.is_some()).then_some(SurvivalStatusCodes { event: ev, censored: cen }),
+                }),
+            )
+            .unwrap()
+        };
+
+    let cox_txt = run_analysis(
+        &mv_sheet,
+        &cox_typed_spec(
+            &mv_sheet.id,
+            Some(SurvivalStatusCode::Text(String::from("dead"))),
+            Some(SurvivalStatusCode::Text(String::from("alive"))),
+            None,
+            None,
+        ),
+    )
+    .expect("Cox PH text status codes");
+    let cox_num =
+        run_analysis(&mv_num_sheet, &cox_typed_spec(&mv_num_sheet.id, None, None, Some(2.0), Some(1.0))).expect("Cox PH custom numeric codes");
+    let c_acc = cox_txt.observation_accounting.as_ref().expect("Cox accounting");
+    assert_eq!(c_acc.analyzed, 8);
+    assert_eq!(c_acc.events, Some(4));
+    assert_eq!(c_acc.censored, Some(4));
+    assert_eq!(c_acc.omitted_invalid, 2);
+    assert_eq!(c_acc.omitted_excluded, 1);
+    assert_eq!(c_acc.omitted_missing, 1);
+    assert_eq!(c_acc.analyzed + c_acc.rows_omitted(), 12);
+    assert_eq!(c_acc.ignored_non_numeric_cells, 0);
+    assert!(cox_txt.checklist.iter().any(|c| c.assumption == "Unknown survival status codes" && c.status == ChecklistStatus::Warn));
+    assert!(cox_txt.checklist.iter().any(|c| c.assumption == "Invalid negative survival times" && c.status == ChecklistStatus::Warn));
+    let ll_txt = scalar_val(&cox_txt, "Log-likelihood (model)").expect("cox txt log-lik");
+    let ll_num = scalar_val(&cox_num, "Log-likelihood (model)").expect("cox num log-lik");
+    assert!((ll_txt - ll_num).abs() < 1e-12, "text and numeric codings must yield identical Cox fits: {ll_txt} vs {ll_num}");
+
+    // 3. Collision rejection across numeric, case-insensitive text, and cross-type pairs in both KM and Cox PH.
+    type CollisionCase = (Option<SurvivalStatusCode>, Option<SurvivalStatusCode>, Option<f64>, Option<f64>);
+    let collisions: [CollisionCase; 3] = [
+        (None, None, Some(1.0), Some(1.0)),
+        (Some(SurvivalStatusCode::Text(String::from("Event"))), Some(SurvivalStatusCode::Text(String::from("event"))), None, None),
+        (Some(SurvivalStatusCode::Number(1.0)), Some(SurvivalStatusCode::Text(String::from("1"))), None, None),
+    ];
+    for (ev, cen, leg_ev, leg_cen) in collisions {
+        assert!(matches!(
+            run_analysis(
+                &mv_sheet,
+                &km_typed_spec(&mv_sheet.id, ev.clone(), cen.clone(), leg_ev, leg_cen, SurvivalOtherValuePolicy::Exclude, Some((0, 1, None)))
+            ),
+            Err(StatsError::InvalidParameter { name: "survival_status_codes", .. })
+        ));
+        assert!(matches!(
+            run_analysis(&mv_sheet, &cox_typed_spec(&mv_sheet.id, ev, cen, leg_ev, leg_cen)),
+            Err(StatsError::InvalidParameter { name: "survival_status_codes", .. })
+        ));
+    }
+
+    // 4. Legacy strict mode: omitted codes still reject numeric code 2.0 on MV sheet.
+    assert!(matches!(
+        run_analysis(&mv_num_sheet, &cox_typed_spec(&mv_num_sheet.id, None, None, None, None)),
+        Err(StatsError::InvalidParameter { name: "survival_status", .. })
+    ));
 }

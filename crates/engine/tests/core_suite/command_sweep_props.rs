@@ -8,10 +8,7 @@
 //!    transactional rollback on error, and exact `ProjectDocument` undo/redo equality.
 
 use crate::prelude::*;
-use std::collections::BTreeSet;
-use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::{collections::BTreeSet, fs, path::Path, path::PathBuf, sync::atomic::AtomicBool};
 
 use curvebook_engine::cmd;
 use proptest::collection::vec;
@@ -1366,6 +1363,7 @@ fn pre_cancelled_analysis_kind_sweep() -> Result<(), String> {
                 event_code: None,
                 censored_code: None,
                 treat_other_as: Default::default(),
+                status_codes: None,
             }),
         ),
         ("competing_risks", &mv, AnalysisKind::CompetingRisks(CompetingRisksSpec::default())),

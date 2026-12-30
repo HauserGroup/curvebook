@@ -409,6 +409,7 @@ mod tests {
             event_code: Some(2.0),
             censored_code: Some(1.0),
             treat_other_as: SurvivalOtherValuePolicy::Exclude,
+            status_codes: None,
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
