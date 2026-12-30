@@ -486,6 +486,12 @@ impl From<StatsError> for EngineError {
                 Some("Restore data for that group, or choose another control group or other pairs."),
                 false,
             ),
+            StatsError::DuplicateSubjectGroupEntry { subject_id, group, count } => (
+                ErrorCode::BadInput,
+                Some(json!({ "subject_id": subject_id, "group": group, "count": count })),
+                Some("Aggregate duplicate replicates explicitly or use a nested/mixed model."),
+                false,
+            ),
             StatsError::InvalidParameter { name, value } => (ErrorCode::BadInput, Some(json!({ "name": name, "value": value })), None, false),
             StatsError::DimensionMismatch { expected, actual } => {
                 (ErrorCode::BadInput, Some(json!({ "expected": expected, "actual": actual })), None, false)

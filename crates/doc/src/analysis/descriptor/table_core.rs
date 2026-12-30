@@ -222,6 +222,7 @@ pub(super) const CORE_ANALYSIS_DESCRIPTORS: [AnalysisKindDescriptor; 16] = [
             "compute_effect_sizes",
             "mv_group_column",
             "mv_response_column",
+            "subject_variable",
             "hypothetical",
             "permutation_p",
             "permutation_count",

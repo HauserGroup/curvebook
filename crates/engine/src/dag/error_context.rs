@@ -23,6 +23,7 @@ pub(super) fn enrich_stats_error(source_ds: &DataSheet, analysis: &AnalysisSpec,
         // F6: preserve the exact three-way column count message without adding raw parameter names.
         StatsError::InvalidParameter { name: "three_way_column_count", .. }
         | StatsError::ReferenceLevelWithoutData { .. }
+        | StatsError::DuplicateSubjectGroupEntry { .. }
         | StatsError::ZeroVarianceGroups { .. } => base_message,
         StatsError::InvalidParameter { name, value } => {
             if let Some(context) = describe_stats_invalid_parameter(source_ds, analysis, name, *value) {

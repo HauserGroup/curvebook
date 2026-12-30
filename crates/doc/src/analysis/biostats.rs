@@ -612,11 +612,11 @@ pub struct TwoGroupSpec {
     #[serde(default, skip_serializing_if = "is_default")]
     pub multiplicity: MultiplicitySpec,
     /// Explicit subtraction direction (`A - B` vs `B - A`) for two-group comparisons (`R39.7`).
-    ///
-    /// When `None`, preserves historic `A - B` (first selected group minus second selected group)
-    /// ordering. Ignored for one-sample methods.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub difference_direction: Option<DifferenceDirection>,
+    /// Zero-based MV Subject / Block ID column defining within-subject pairing (`R39.8`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject_variable: Option<usize>,
 }
 
 impl Default for TwoGroupSpec {
@@ -638,6 +638,7 @@ impl Default for TwoGroupSpec {
             paired_trimmed_estimand: PairedTrimmedEstimand::default(),
             multiplicity: MultiplicitySpec::default(),
             difference_direction: None,
+            subject_variable: None,
         }
     }
 }

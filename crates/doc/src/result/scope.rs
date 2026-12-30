@@ -22,8 +22,8 @@ fn push_formula_columns(formula: &ModelFormulaSpec, cols: &mut Vec<usize>) {
 
 fn mv_analyzed_column_indices(kind: &AnalysisKind, total: usize) -> Option<Vec<usize>> {
     let explicit: Vec<usize> = match kind {
-        AnalysisKind::TwoGroupComparison(s) if s.mv_group_column.is_some() || s.mv_response_column.is_some() => {
-            [s.mv_group_column, s.mv_response_column].into_iter().flatten().filter(|&i| i < total).collect()
+        AnalysisKind::TwoGroupComparison(s) if s.mv_group_column.is_some() || s.mv_response_column.is_some() || s.subject_variable.is_some() => {
+            [s.mv_group_column, s.mv_response_column, s.subject_variable].into_iter().flatten().filter(|&i| i < total).collect()
         }
         AnalysisKind::Ancova(s) => std::iter::once(s.response_column)
             .chain(std::iter::once(s.group_column))

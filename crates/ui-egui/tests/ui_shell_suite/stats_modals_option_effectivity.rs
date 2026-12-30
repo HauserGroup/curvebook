@@ -528,3 +528,62 @@ fn direction_and_reference_selectors_accesskit_round_trip_and_untouched_preserva
     }
     Ok(())
 }
+
+#[test]
+fn mv_paired_subject_variable_selector_round_trips_and_toggles_cleanly() -> TestRes {
+    use curvebook_doc::{Cell, MultipleVariablesTable, TwoGroupMethod, VariableColumn, VariableRole};
+
+    let rows = [("S1", "Pre", 10.0), ("S1", "Post", 13.0), ("S2", "Pre", 20.0), ("S2", "Post", 24.0), ("S3", "Pre", 30.0), ("S3", "Post", 35.0)];
+    let mut subj = VariableColumn::new("Subject", rows.len()).map_err(|e| e.to_string())?;
+    subj.role = VariableRole::Label;
+    let mut grp = VariableColumn::new("Group", rows.len()).map_err(|e| e.to_string())?;
+    grp.role = VariableRole::Categorical;
+    let mut resp = VariableColumn::new("Response", rows.len()).map_err(|e| e.to_string())?;
+    resp.role = VariableRole::Continuous;
+    for (i, &(s, g, y)) in rows.iter().enumerate() {
+        subj.cells[i] = Cell::text(s);
+        grp.cells[i] = Cell::text(g);
+        resp.cells[i] = Cell::number(y);
+    }
+    let mut doc = ProjectDocument::new("MV Subject Pairing").map_err(|e| e.to_string())?;
+    let mv = MultipleVariablesTable { variables: vec![subj, grp, resp], row_titles: Vec::new(), row_titles_expanded: false };
+    doc.add_data_sheet(DataSheet::new(SheetId::new("mv-p"), "MV Paired", TableArchetype::MultipleVariables(mv)).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+
+    let mut session = Session::from_document(doc);
+    session
+        .execute(
+            "stats.run",
+            json!({
+                "sheet_id": "res-mv-p",
+                "source_sheet_id": "mv-p",
+                "kind": "paired_t",
+                "mv_group_column": 1,
+                "mv_response_column": 2,
+                "subject_variable": 0,
+            }),
+        )
+        .map_err(|e| e.to_string())?;
+
+    let app = UiApp::from_session(session);
+    let mut driver = make_sync_driver(app, 1280.0, 900.0);
+    open_edit_params_driver(&mut driver, &SheetId::new("res-mv-p"))?;
+    let subj_btn = driver.frame_meta().find_by_widget_id("edit.two_group.subj.0").ok_or("missing Subj button")?;
+    assert_eq!(subj_btn.role, "button");
+    driver.click_widget_id("edit.two_group.subj.0")?;
+    driver.run_settled();
+    match &driver.state().app.canvas_dialogs.edit_params.draft.as_ref().expect("draft").kind {
+        AnalysisKind::TwoGroupComparison(tg) => {
+            assert_eq!(tg.method, TwoGroupMethod::PairedT);
+            assert_eq!(tg.subject_variable, None);
+        }
+        other => panic!("unexpected draft kind: {other:?}"),
+    }
+    driver.click_widget_id("edit.two_group.subj.0")?;
+    driver.run_settled();
+    match &driver.state().app.canvas_dialogs.edit_params.draft.as_ref().expect("draft").kind {
+        AnalysisKind::TwoGroupComparison(tg) => assert_eq!(tg.subject_variable, Some(0)),
+        other => panic!("unexpected draft kind: {other:?}"),
+    }
+    Ok(())
+}

@@ -216,6 +216,7 @@ fn is_compare_or_anova_key_allowed(kind: &AnalysisKind, table_kind: TableKind, k
             "compute_effect_sizes" => is_two_group_effect_size_method(tg.method),
             "mv_group_column" => table_kind == TableKind::MultipleVariables && !tg.method.is_one_sample(),
             "mv_response_column" => table_kind == TableKind::MultipleVariables,
+            "subject_variable" => table_kind == TableKind::MultipleVariables && tg.method.is_paired(),
             _ => true,
         },
         AnalysisKind::DescriptiveStats(desc) => match key {
@@ -525,11 +526,16 @@ pub(super) fn validate_spec_mode_semantics(source_ds: &DataSheet, spec: &Analysi
             } else if tg.permutation_p || tg.permutation_count.is_some() || tg.permutation_seed.is_some() {
                 return Err(bad_input("permutation options only apply to `BrunnerMunzel`"));
             }
-            if table_kind != TableKind::MultipleVariables && (tg.mv_group_column.is_some() || tg.mv_response_column.is_some()) {
-                return Err(bad_input("`mv_group_column` and `mv_response_column` only apply to Multiple Variables tables"));
+            if table_kind != TableKind::MultipleVariables
+                && (tg.mv_group_column.is_some() || tg.mv_response_column.is_some() || tg.subject_variable.is_some())
+            {
+                return Err(bad_input("`mv_group_column`, `mv_response_column`, and `subject_variable` only apply to Multiple Variables tables"));
             }
             if tg.method.is_one_sample() && tg.mv_group_column.is_some() {
                 return Err(bad_input("`mv_group_column` is not supported for one-sample tests"));
+            }
+            if tg.subject_variable.is_some() && !tg.method.is_paired() {
+                return Err(bad_input("`subject_variable` is only supported for paired two-group comparisons"));
             }
         }
         AnalysisKind::DescriptiveStats(desc) => {

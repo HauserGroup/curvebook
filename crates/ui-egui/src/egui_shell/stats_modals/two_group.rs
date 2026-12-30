@@ -573,6 +573,9 @@ pub(super) fn render_two_group_design(
                             if tg.mv_response_column == Some(idx) {
                                 tg.mv_response_column = prev_grp.filter(|&c| c != idx);
                             }
+                            if tg.subject_variable == Some(idx) {
+                                tg.subject_variable = prev_grp.filter(|&c| c != idx);
+                            }
                         });
                     }
                     if row.modal_seg_btn(&format!("edit.two_group.resp.{idx}"), "Y", t.mv_response_column == Some(idx), &en) {
@@ -581,6 +584,26 @@ pub(super) fn render_two_group_design(
                             tg.mv_response_column = Some(idx);
                             if tg.mv_group_column == Some(idx) {
                                 tg.mv_group_column = prev_resp.filter(|&c| c != idx);
+                            }
+                            if tg.subject_variable == Some(idx) {
+                                tg.subject_variable = prev_resp.filter(|&c| c != idx);
+                            }
+                        });
+                    }
+                    if t.method.is_paired() && row.modal_seg_btn(&format!("edit.two_group.subj.{idx}"), "Subj", t.subject_variable == Some(idx), &en)
+                    {
+                        edit_two_group(spec, intents, |tg| {
+                            if tg.subject_variable == Some(idx) {
+                                tg.subject_variable = None;
+                            } else {
+                                let prev_subj = tg.subject_variable;
+                                tg.subject_variable = Some(idx);
+                                if tg.mv_group_column == Some(idx) {
+                                    tg.mv_group_column = prev_subj.filter(|&c| c != idx);
+                                }
+                                if tg.mv_response_column == Some(idx) {
+                                    tg.mv_response_column = prev_subj.filter(|&c| c != idx);
+                                }
                             }
                         });
                     }
