@@ -744,3 +744,72 @@ fn convert_rejects_inapplicable_xlsx_and_sheet_flags() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn convert_export_and_batch_refuse_inapplicable_format_options() {
+    let dir = unique_temp_dir("inapplicable-export-opts");
+    let doc = build_sample_doc_with_graph_and_layout().unwrap();
+    let archive = dir.join("study.curvebook");
+    save_project_file(&archive, &doc).unwrap();
+
+    // 1. CLI `convert`/`export` refuses inapplicable format options before writing any bytes.
+    let cli_cases: [(&str, &[&str], &str); 12] = [
+        ("fig.svg", &["--jpeg-quality", "80"], "jpeg_quality"),
+        ("fig.svg", &["--dpi", "300"], "dpi"),
+        ("fig.png", &["--svg-precision", "4"], "svg_precision"),
+        ("fig.png", &["--svg-outline-text"], "svg_outline_text"),
+        ("fig.png", &["--pdf-version", "1.4"], "pdf_version"),
+        ("fig.png", &["--pdf-color-space", "cmyk"], "pdf_color_space"),
+        ("fig.png", &["--pdf-outline-text"], "pdf_outline_text"),
+        ("fig.png", &["--ttf-font", "nonexistent.ttf"], "ttf_font"),
+        ("fig.pdf", &["--width-px", "640"], "width_px"),
+        ("data.csv", &["--tiff-compression", "lzw"], "tiff_compression"),
+        ("fig.svg", &["--experimental"], "experimental"),
+        ("out.pzfx", &["--experimental"], "experimental"),
+    ];
+    for (out_name, extra_flags, expected_opt) in cli_cases {
+        let out = dir.join(out_name);
+        let mut args = vec![archive.display().to_string(), out.display().to_string()];
+        args.extend(extra_flags.iter().map(|s| (*s).to_owned()));
+        let err = run_export(&args).expect_err(&format!("{out_name} with {extra_flags:?} must fail"));
+        assert!(
+            matches!(err, CliError::Usage(ref msg) if msg.contains(expected_opt)),
+            "{out_name}/{expected_opt}: expected Usage mentioning `{expected_opt}`, got {err:?}"
+        );
+        assert!(!out.exists(), "{out_name} must not be written when options are inapplicable");
+    }
+
+    // 2. Batch manifest `exports[]` refuses inapplicable format options with Schema (`BadInput`).
+    let batch_cases = [
+        ("out.svg", "svg", serde_json::json!({ "dpi": 300 }), "dpi"),
+        ("out.png", "png", serde_json::json!({ "pretty": false }), "pretty"),
+        ("out.png", "png", serde_json::json!({ "pdf_version": "1.7" }), "pdf_version"),
+        ("out.pdf", "pdf", serde_json::json!({ "height_px": 400 }), "height_px"),
+        ("out.svg", "svg", serde_json::json!({ "tab_index": 0 }), "tab_index"),
+        ("out.pzfx", "pzfx", serde_json::json!({ "jpeg_quality": 90 }), "jpeg_quality"),
+        ("out.svg", "svg", serde_json::json!({ "experimental": true }), "experimental"),
+        ("out.pzfx", "pzfx", serde_json::json!({ "experimental": true }), "experimental"),
+    ];
+    for (idx, (out_name, fmt, extra, expected_opt)) in batch_cases.into_iter().enumerate() {
+        let manifest_path = dir.join(format!("batch_{idx}.json"));
+        let mut export_entry = serde_json::json!({ "format": fmt, "out": out_name });
+        if let (Some(dst), Some(src)) = (export_entry.as_object_mut(), extra.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        let manifest = serde_json::json!({
+            "schema": "curvebook.batch.v1",
+            "project": archive.file_name().unwrap().to_string_lossy(),
+            "exports": [export_entry],
+        });
+        std::fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+        let err = crate::cmd_run_batch::run_batch(&[manifest_path.display().to_string(), String::from("--workdir"), dir.display().to_string()])
+            .expect_err(&format!("batch {fmt}/{expected_opt} must fail"));
+        assert_eq!(err.to_json_envelope().error.code, curvebook_doc::ErrorCode::BadInput, "batch {fmt}/{expected_opt}: got {err:?}");
+        assert!(err.to_string().contains(expected_opt), "batch {fmt}/{expected_opt}: got {err}");
+        assert!(!dir.join(out_name).exists(), "batch {out_name} must not be written");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -518,14 +518,44 @@ fn render_archetype_schema_controls(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx
                 z_layer,
                 cx.meta,
             );
-            let x_opts = [
-                ("welcome.x_mode.numbers", tr(locale, "welcome.x_mode.numbers")),
-                ("welcome.x_mode.numbers_error", "Numbers + X Error"),
-                ("welcome.x_mode.dates", tr(locale, "welcome.x_mode.dates")),
-                ("welcome.x_mode.elapsed", tr(locale, "welcome.x_mode.elapsed")),
-                ("welcome.x_mode.sequence", tr(locale, "welcome.x_mode.sequence")),
+            let primary_x_opts =
+                [("welcome.x_mode.numbers", tr(locale, "welcome.x_mode.numbers")), ("welcome.x_mode.numbers_error", "Numbers + X Error")];
+            let more_x_opts = [
+                (2usize, "welcome.x_mode.dates", tr(locale, "welcome.x_mode.dates")),
+                (3usize, "welcome.x_mode.elapsed", tr(locale, "welcome.x_mode.elapsed")),
+                (4usize, "welcome.x_mode.sequence", tr(locale, "welcome.x_mode.sequence")),
             ];
-            if let Some(idx) = render_radio_grid_2col(ui, content_w, tokens, cx.meta, &x_opts, cx.state.schema.x_mode_kind, (enabled, z_layer)) {
+            if let Some(idx) =
+                render_radio_grid_2col(ui, content_w, tokens, cx.meta, &primary_x_opts, cx.state.schema.x_mode_kind, (enabled, z_layer))
+            {
+                cx.state.schema.x_mode_kind = idx;
+            }
+            let active_more_x = more_x_opts.iter().find(|(idx, _, _)| *idx == cx.state.schema.x_mode_kind).map(|(_, _, lbl)| *lbl);
+            let more_x_base = tr_or_fallback(locale, "welcome.section.more_x_formats", "More X formats");
+            let more_x_label = match active_more_x {
+                Some(sel) if !cx.state.more_x_formats_open => format!("{more_x_base} ({sel})"),
+                _ => more_x_base.to_owned(),
+            };
+            if render_disclosure_button(
+                ui,
+                tokens,
+                cx.meta,
+                DisclosureButtonSpec {
+                    width: content_w,
+                    widget_id: "welcome.x_mode.more_toggle",
+                    label: &more_x_label,
+                    open: cx.state.more_x_formats_open,
+                    enabled,
+                    z_layer,
+                },
+            ) && enabled
+            {
+                cx.state.more_x_formats_open = !cx.state.more_x_formats_open;
+            }
+            if cx.state.more_x_formats_open
+                && let Some(idx) =
+                    render_radio_list(ui, content_w, tokens, cx.meta, &more_x_opts, cx.state.schema.x_mode_kind, (enabled, z_layer, 2.0))
+            {
                 cx.state.schema.x_mode_kind = idx;
             }
             ui.add_space(tokens.metrics.space_xs);
@@ -719,23 +749,29 @@ fn render_archetype_schema_controls(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx
 
 fn render_subcolumn_selector(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>, allow_single: bool) {
     let locale = cx.app.locale.as_str();
-    let all_sub_opts = [
-        ("welcome.subcol.single", tr(locale, "welcome.subcol.single")),
-        ("welcome.subcol.raw", tr(locale, "welcome.subcol.raw")),
-        ("welcome.subcol.mean_sd_n", tr(locale, "welcome.subcol.mean_sd_n")),
-        ("welcome.subcol.mean_sem_n", tr(locale, "welcome.subcol.mean_sem_n")),
-        ("welcome.subcol.mean_cv_n", tr(locale, "welcome.subcol.mean_cv_n")),
-        ("welcome.subcol.mean_low_high", tr(locale, "welcome.subcol.mean_low_high")),
-        ("welcome.subcol.upper_lower", tr(locale, "welcome.subcol.upper_lower")),
-        ("welcome.subcol.median_iqr", tr(locale, "welcome.subcol.median_iqr")),
+    let summary_opts = [
+        (2usize, "welcome.subcol.mean_sd_n", tr(locale, "welcome.subcol.mean_sd_n")),
+        (3usize, "welcome.subcol.mean_sem_n", tr(locale, "welcome.subcol.mean_sem_n")),
+        (4usize, "welcome.subcol.mean_cv_n", tr(locale, "welcome.subcol.mean_cv_n")),
+        (5usize, "welcome.subcol.mean_low_high", tr(locale, "welcome.subcol.mean_low_high")),
+        (6usize, "welcome.subcol.upper_lower", tr(locale, "welcome.subcol.upper_lower")),
+        (7usize, "welcome.subcol.median_iqr", tr(locale, "welcome.subcol.median_iqr")),
     ];
-    let (sub_opts, selected_idx, index_offset) = if allow_single {
-        (&all_sub_opts[..], cx.state.schema.y_subcolumn_kind, 0)
+    if allow_single {
+        let primary_y_opts =
+            [("welcome.subcol.single", tr(locale, "welcome.subcol.single")), ("welcome.subcol.raw", tr(locale, "welcome.subcol.raw"))];
+        if let Some(idx) =
+            render_radio_grid_2col(ui, cx.content_w, cx.tokens, cx.meta, &primary_y_opts, cx.state.schema.y_subcolumn_kind, (cx.enabled, cx.z_layer))
+        {
+            cx.state.schema.y_subcolumn_kind = idx;
+        }
     } else {
-        (&all_sub_opts[1..], cx.state.schema.y_subcolumn_kind.saturating_sub(1), 1)
-    };
-    if let Some(idx) = render_radio_grid_2col(ui, cx.content_w, cx.tokens, cx.meta, sub_opts, selected_idx, (cx.enabled, cx.z_layer)) {
-        cx.state.schema.y_subcolumn_kind = idx + index_offset;
+        let raw_opt = [(1usize, "welcome.subcol.raw", tr(locale, "welcome.subcol.raw"))];
+        if let Some(idx) =
+            render_radio_list(ui, cx.content_w, cx.tokens, cx.meta, &raw_opt, cx.state.schema.y_subcolumn_kind, (cx.enabled, cx.z_layer, 2.0))
+        {
+            cx.state.schema.y_subcolumn_kind = idx;
+        }
     }
     if cx.state.schema.y_subcolumn_kind == 1 {
         cx.state.schema.subcols = render_usize_stepper(
@@ -751,6 +787,34 @@ fn render_subcolumn_selector(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>, a
                 z_layer: cx.z_layer,
             },
         );
+    }
+    let active_summary = summary_opts.iter().find(|(idx, _, _)| *idx == cx.state.schema.y_subcolumn_kind).map(|(_, _, lbl)| *lbl);
+    let summary_base = tr_or_fallback(locale, "welcome.section.summary_y_formats", "Summary error formats");
+    let summary_label = match active_summary {
+        Some(sel) if !cx.state.summary_y_formats_open => format!("{summary_base} ({sel})"),
+        _ => summary_base.to_owned(),
+    };
+    if render_disclosure_button(
+        ui,
+        cx.tokens,
+        cx.meta,
+        DisclosureButtonSpec {
+            width: cx.content_w,
+            widget_id: "welcome.subcol.summary_toggle",
+            label: &summary_label,
+            open: cx.state.summary_y_formats_open,
+            enabled: cx.enabled,
+            z_layer: cx.z_layer,
+        },
+    ) && cx.enabled
+    {
+        cx.state.summary_y_formats_open = !cx.state.summary_y_formats_open;
+    }
+    if cx.state.summary_y_formats_open
+        && let Some(idx) =
+            render_radio_list(ui, cx.content_w, cx.tokens, cx.meta, &summary_opts, cx.state.schema.y_subcolumn_kind, (cx.enabled, cx.z_layer, 2.0))
+    {
+        cx.state.schema.y_subcolumn_kind = idx;
     }
 }
 

@@ -191,16 +191,16 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
  "wl-clipboard-rs",
  "x11rb",
 ]
 
 [[package]]
 name = "arrayvec"
-version = "0.7.8"
+version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "as-raw-xcb-connection"
@@ -989,7 +989,7 @@ dependencies = [
  "curvebook-platform",
  "flate2",
  "image",
- "quick-xml 0.42.0",
+ "quick-xml 0.43.0",
  "rawzip",
  "serde",
  "serde_json",
@@ -1016,7 +1016,7 @@ dependencies = [
  "curvebook-format-core",
  "curvebook-testkit",
  "proptest",
- "quick-xml 0.42.0",
+ "quick-xml 0.43.0",
  "serde",
 ]
 
@@ -1067,6 +1067,7 @@ dependencies = [
  "curvebook-render",
  "curvebook-svg",
  "curvebook-testkit",
+ "curvebook-ui-nav",
  "proptest",
  "schemars",
  "serde",
@@ -1270,7 +1271,7 @@ dependencies = [
  "curvebook-testkit",
  "curvebook-text",
  "png",
- "quick-xml 0.42.0",
+ "quick-xml 0.43.0",
  "serde",
 ]
 
@@ -1412,9 +1413,10 @@ dependencies = [
  "curvebook-platform",
  "curvebook-render",
  "curvebook-text",
+ "curvebook-ui-nav",
  "egui",
  "proptest",
- "quick-xml 0.42.0",
+ "quick-xml 0.43.0",
  "serde",
  "serde_json",
 ]
@@ -1536,9 +1538,9 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "ecolor"
-version = "0.38.0"
+version = "0.38.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa37fe156f296ffe69bb2a132b513cbe06075b3f8f8157179c06f9ea7b274c05"
+checksum = "ad0cd7b06ea90f9f9dc0170e86e3965fbef8361954f934dd1eefb0d966e75da5"
 dependencies = [
  "bytemuck",
  "emath",
@@ -1583,9 +1585,9 @@ dependencies = [
 
 [[package]]
 name = "egui"
-version = "0.38.0"
+version = "0.38.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e31ec8afef9124ff0d878187fc02023e61af8823e328bbefd4a4c2b112ca438b"
+checksum = "45edb9465240e7d8b3837bacfeb690bce8bf9d8a63a02de7e6c1f8ae7285db26"
 dependencies = [
  "accesskit",
  "ahash",
@@ -1660,9 +1662,9 @@ dependencies = [
 
 [[package]]
 name = "egui_kittest"
-version = "0.38.0"
+version = "0.38.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e17972e71994772bd2be825ab57b6578b3d8d133878d703034fb0e7fc3b4f354"
+checksum = "be56f03a22813b10801b61e4f4e7e1ee26fae0f461c617920387bde44749f101"
 dependencies = [
  "egui",
  "kittest",
@@ -1679,9 +1681,9 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "emath"
-version = "0.38.0"
+version = "0.38.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "38818ee44b05cd130535c99758d0c991286c052ffaccf4104d2a096698c7c906"
+checksum = "81529a8267210f2d5956e1b248113915992b98046a2815a1e3e9989bf30e2c75"
 dependencies = [
  "bytemuck",
 ]
@@ -1715,9 +1717,9 @@ dependencies = [
 
 [[package]]
 name = "epaint"
-version = "0.38.0"
+version = "0.38.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "21e2d10b3623c6d8f717d1aade61137eda2a4c40d99d4ddb06395712d3a560ac"
+checksum = "7e3c896059bf64a121101c8f6c2f45d067f95a8856e197f31a1b362c3e7380ba"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1751,7 +1753,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1941,7 +1943,7 @@ checksum = "7faf4684e58845f735514afb09ff7404ab7c26faf9f4d84dbc783a691256ee07"
 dependencies = [
  "io-lifetimes 2.0.4",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2289,7 +2291,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "174362052ac8354d7e0c8be593872c476f204f83e6c4987d9ba760a3d801de26"
 dependencies = [
  "io-lifetimes 3.0.2",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2443,9 +2445,9 @@ dependencies = [
 
 [[package]]
 name = "kurbo"
-version = "0.13.1"
+version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4b60dfc32f652b926df6192e55525b16d186c69d47876c3ead4da5cc9f8450e2"
+checksum = "d81955189231c3ba88324091588384f55ff31b2b651958892675a852cc0237ed"
 dependencies = [
  "arrayvec",
  "euclid",
@@ -2588,9 +2590,9 @@ dependencies = [
 
 [[package]]
 name = "muda"
-version = "0.22.2"
+version = "0.22.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e7609cfd65ff44fcff6158e8213370778297a978c1bc0633be63a79b8900a73"
+checksum = "a5073c48b89ec3e90a41614d8cce4872454709a1247ff1dd7e78796fd7ff6343"
 dependencies = [
  "block2 0.6.2",
  "crossbeam-channel",
@@ -3095,7 +3097,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3396,9 +3398,9 @@ dependencies = [
 
 [[package]]
 name = "quick-xml"
-version = "0.42.0"
+version = "0.43.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
+checksum = "d2163a4eb88ec81db00536d33b0a98bc395555c95c6df9da1e5e12b9733b40d7"
 dependencies = [
  "memchr",
 ]
@@ -3658,7 +3660,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3914,9 +3916,9 @@ dependencies = [
 
 [[package]]
 name = "smallvec"
-version = "1.16.5"
+version = "1.16.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
+checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
 name = "smithay-client-toolkit"
@@ -4031,7 +4033,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4802,7 +4804,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5105,7 +5107,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "18e241e21bf0690cf99541caedf959c02c24f36f0bafec8f142ed4e6505ba774"
 dependencies = [
  "bitflags 2.13.2",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5243,9 +5245,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "5.19.0"
+version = "5.19.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
+checksum = "2da099b19fd41254aef284ef9072100ec53f8f456bad64bd819155c333253b0b"
 dependencies = [
  "async-broadcast",
  "async-executor",
@@ -5302,9 +5304,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "5.19.0"
+version = "5.19.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2990635d09ade6df1868f72f8cac69a876a90981e8bd3c40b1be413f8dc88f40"
+checksum = "6dc816465340e04d4ee24d162b2884cc783a034fa2ab235a7542a6cc6250abdb"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",

@@ -7,9 +7,9 @@ use std::collections::HashMap;
 
 use curvebook_doc::result_builder::{KvTabBuilder, TabBuilder, count_cell, num_cell, opt_num_cell, p_cell_opt_stars, text_cell};
 use curvebook_doc::{
-    Cell, ChecklistItem, ChecklistStatus, CiBound, ColumnDesignHint, ColumnTable, CurveContrastFamily, DataSheet, FloatingNote, IdentifiabilityMode,
-    NonlinearFitSpec, OutlierHandling, RectPt, ResultCell, ResultCellDetail, ResultScalarEntry, ResultSheet, ResultTabKind, SourceCellId,
-    SubcolumnMode, TableArchetype, XColumnMode, XyTable, format_significant_digits,
+    Cell, ChecklistItem, ChecklistStatus, CiBound, ColumnDesignHint, ColumnTable, CurveContrastAdjustment, CurveContrastFamily, DataSheet,
+    FloatingNote, IdentifiabilityMode, NonlinearFitSpec, OutlierHandling, RectPt, ResultCell, ResultCellDetail, ResultScalarEntry, ResultSheet,
+    ResultTabKind, SourceCellId, SubcolumnMode, TableArchetype, XColumnMode, XyTable, format_significant_digits,
 };
 use curvebook_math::dist::norm_ppf;
 use curvebook_math::{PValueFormat, format_adaptive_scalar};
@@ -47,8 +47,15 @@ pub(super) fn append_parameter_contrasts_tab(result: &mut ResultSheet, report: &
         headers.push("Fold-change ratio (B/A)".to_owned());
         headers.push(format!("Ratio {ci_pct}% CI"));
     }
+    let adjusted_col_header = match report.adjustment {
+        CurveContrastAdjustment::Holm => Some("Adjusted P"),
+        CurveContrastAdjustment::BenjaminiHochbergFdr => Some("FDR q value"),
+        CurveContrastAdjustment::Unadjusted => None,
+    };
     headers.push("Unadjusted P".to_owned());
-    headers.push("Adjusted P".to_owned());
+    if let Some(adj_hdr) = adjusted_col_header {
+        headers.push(adj_hdr.to_owned());
+    }
     headers.push("CI Method".to_owned());
 
     let mut tab = TabBuilder::new("curve_parameter_contrasts", "Parameter Contrasts", ResultTabKind::MultipleComparisons).headers(headers);
@@ -75,14 +82,17 @@ pub(super) fn append_parameter_contrasts_tab(result: &mut ResultSheet, report: &
             };
             cells.push(ratio_ci_cell);
         }
+        let stars_on_unadjusted = adjusted_col_header.is_none() && show_stars;
         cells.push(match entry.p_value_unadjusted {
-            Some(p) => p_cell_opt_stars(p, p_fmt, alpha, false),
+            Some(p) => p_cell_opt_stars(p, p_fmt, alpha, stars_on_unadjusted),
             None => text_cell("Omitted"),
         });
-        cells.push(match entry.p_value_adjusted {
-            Some(p) => p_cell_opt_stars(p, p_fmt, alpha, show_stars),
-            None => text_cell("Omitted"),
-        });
+        if adjusted_col_header.is_some() {
+            cells.push(match entry.p_value_adjusted {
+                Some(p) => p_cell_opt_stars(p, p_fmt, alpha, show_stars),
+                None => text_cell("Omitted"),
+            });
+        }
         let method_text = match &entry.ci_fallback_reason {
             Some(reason) if entry.ci_method == ContrastCiMethod::Omitted => format!("Omitted ({reason})"),
             _ => entry.ci_method.label().to_owned(),
@@ -95,7 +105,13 @@ pub(super) fn append_parameter_contrasts_tab(result: &mut ResultSheet, report: &
     let family_desc = match report.family {
         CurveContrastFamily::AllPairs => format!("All pairs (m = {} per parameter)", report.family_size_per_parameter),
         CurveContrastFamily::VsControl { control_dataset_index } => {
-            format!("Vs control dataset index {control_dataset_index} (m = {} per parameter)", report.family_size_per_parameter)
+            let ctrl_name = report
+                .contrasts
+                .first()
+                .map(|c| c.dataset_a_label.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map_or_else(|| format!("dataset {}", control_dataset_index + 1), str::to_owned);
+            format!("Vs control {ctrl_name} (m = {} per parameter)", report.family_size_per_parameter)
         }
     };
     let nuisance_desc = if report.has_shared_nuisance_parameters {
@@ -519,6 +535,7 @@ pub(super) fn append_parameter_summary_tab_and_data(
     }
 
     let has_numeric_x = rows_data.iter().all(|row| row.title_x.is_some_and(f64::is_finite));
+    let ci_header = format!("{}% Confidence Interval", super::format_percent_label(result.analysis.confidence_level.percent()));
     let mut headers = Vec::with_capacity(4);
     if has_numeric_x {
         headers.push(x_unit.as_ref().map_or_else(|| "X (Column Title)".to_owned(), |unit| format!("X (Column Title, {unit})")));
@@ -527,7 +544,7 @@ pub(super) fn append_parameter_summary_tab_and_data(
     if show_se {
         headers.push("Std. Error".to_owned());
     }
-    headers.push("Confidence Interval".to_owned());
+    headers.push(ci_header);
     let mut tab = TabBuilder::new("nonlinear_parameter_summary", format!("Parameter Summary ({target_param})"), ResultTabKind::DescriptiveSummary)
         .headers(headers)
         .footnotes(unit_note);
@@ -1090,4 +1107,72 @@ pub(super) fn append_interpolated_tab<'a>(
         );
     }
     result.tabs.push(tab.build());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::solver::ParameterContrastEntry;
+    use curvebook_doc::{AnalysisKind, AnalysisSpec};
+
+    #[test]
+    fn parameter_contrasts_tab_headers_match_executed_adjustment_mode() {
+        let entry = ParameterContrastEntry {
+            parameter_name: "LogEC50".to_owned(),
+            dataset_a_index: 0,
+            dataset_a_label: "Ctrl".to_owned(),
+            dataset_b_index: 1,
+            dataset_b_label: "Drug".to_owned(),
+            estimate_a: -6.5,
+            estimate_b: -5.8,
+            difference: 0.7,
+            se_joint: Some(0.1),
+            p_value_unadjusted: Some(0.001),
+            p_value_adjusted: Some(0.003),
+            ci_lower: CiBound::Finite(0.5),
+            ci_upper: CiBound::Finite(0.9),
+            ci_method: ContrastCiMethod::JointCovarianceWald,
+            ci_fallback_reason: None,
+            fold_change_ratio: None,
+            fold_change_ci_lower: None,
+            fold_change_ci_upper: None,
+            non_parallel_warning: None,
+        };
+
+        for (adjustment, expected_adj_hdr) in [
+            (CurveContrastAdjustment::Holm, Some("Adjusted P")),
+            (CurveContrastAdjustment::BenjaminiHochbergFdr, Some("FDR q value")),
+            (CurveContrastAdjustment::Unadjusted, None),
+        ] {
+            let nl = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+            let spec = AnalysisSpec::new("res-c", "ds-c", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
+            let mut sheet = ResultSheet::new(spec).unwrap();
+            let report = CurveParameterContrastReport {
+                family: CurveContrastFamily::AllPairs,
+                adjustment,
+                requested_profile_ci: false,
+                confidence_level: 0.95,
+                joint_df: 16,
+                curve_count: 2,
+                family_size_per_parameter: 1,
+                total_contrasts: 1,
+                has_shared_nuisance_parameters: true,
+                contrasted_parameters: vec!["LogEC50".to_owned()],
+                contrasts: vec![entry.clone()],
+                warnings: Vec::new(),
+            };
+            append_parameter_contrasts_tab(&mut sheet, &report, PValueFormat::default());
+            let tab = sheet.tabs.iter().find(|t| t.id == "curve_parameter_contrasts").unwrap();
+            assert_eq!(tab.column_headers.len(), tab.rows[0].len(), "{adjustment:?}: header/row width mismatch");
+            assert!(tab.column_headers.iter().any(|h| h == "Unadjusted P"));
+            match expected_adj_hdr {
+                Some(hdr) => assert!(tab.column_headers.iter().any(|h| h == hdr), "{adjustment:?}: {:?}", tab.column_headers),
+                None => assert!(
+                    tab.column_headers.iter().all(|h| h != "Adjusted P" && !h.contains("FDR")),
+                    "Unadjusted must omit adjusted/FDR column: {:?}",
+                    tab.column_headers
+                ),
+            }
+        }
+    }
 }

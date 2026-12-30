@@ -100,6 +100,24 @@ impl UiApp {
         self.canvas_dialogs.saved_export_figure_default = state;
     }
 
+    /// Return the user's persisted default [`dialogs_canvas::ImportWizardSavedPreset`], if saved (`R34.8`).
+    #[must_use]
+    pub fn saved_import_wizard_preset(&self) -> Option<&dialogs_canvas::ImportWizardSavedPreset> {
+        self.canvas_dialogs.saved_import_wizard_preset.as_ref()
+    }
+
+    /// Update (or clear with `None`) the user's persisted default [`dialogs_canvas::ImportWizardSavedPreset`] (`R34.8`).
+    pub fn set_saved_import_wizard_preset(&mut self, preset: Option<dialogs_canvas::ImportWizardSavedPreset>) {
+        let sanitized = preset.map(|mut p| {
+            if p.thousands_separator.conflicts_with_decimal(p.decimal_separator) {
+                p.thousands_separator = dialogs_canvas::ImportThousandsSeparator::None;
+            }
+            p
+        });
+        self.egui_views.import_wizard.wizard.saved_preset.clone_from(&sanitized);
+        self.canvas_dialogs.saved_import_wizard_preset = sanitized;
+    }
+
     /// Clear both headless and offscreen screenshot `egui` caches so subsequent renders rebuild
     /// cleanly after rollback or session replacement (`CB-872`).
     pub(crate) fn clear_offscreen_caches(&self) {
@@ -270,22 +288,24 @@ impl UiApp {
     pub(crate) fn execute_session_ui_cmd(&mut self, command_id: &str, params: serde_json::Value) -> Result<CommandOutcome, EngineError> {
         self.flush_info_notes_before(command_id);
         let prev_active = self.session.document().active_sheet_id.clone();
+        let prev_rt_expanded = active_sheet_persisted_row_titles_expanded(self.session.document());
         let outcome =
             Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.shell.mutation_seq, command_id, |session| {
                 session.execute_as_ui(command_id, params)
             })?;
-        Ok(self.finish_ui_command_execution(command_id, None, false, prev_active, outcome))
+        Ok(self.finish_ui_command_execution(command_id, None, false, prev_active, prev_rt_expanded, outcome))
     }
 
     pub(crate) fn execute_session_typed_cmd(&mut self, cmd: curvebook_engine::EngineCommand) -> Result<CommandOutcome, EngineError> {
         let command_id = cmd.command_id();
         self.flush_info_notes_before(command_id);
         let prev_active = self.session.document().active_sheet_id.clone();
+        let prev_rt_expanded = active_sheet_persisted_row_titles_expanded(self.session.document());
         let outcome =
             Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.shell.mutation_seq, command_id, |session| {
                 session.execute_typed(cmd)
             })?;
-        Ok(self.finish_ui_command_execution(command_id, None, false, prev_active, outcome))
+        Ok(self.finish_ui_command_execution(command_id, None, false, prev_active, prev_rt_expanded, outcome))
     }
 
     pub(crate) fn execute_power_wizard_create(&mut self) -> Result<power_wizard::PowerWizardCreatedSheets, EngineError> {
@@ -324,6 +344,7 @@ impl UiApp {
             .then(|| params.get("path").and_then(serde_json::Value::as_str).map(str::to_owned))
             .flatten();
         let prev_active = self.session.document().active_sheet_id.clone();
+        let prev_rt_expanded = active_sheet_persisted_row_titles_expanded(self.session.document());
         let outcome =
             Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.shell.mutation_seq, command_id, |session| {
                 match journal {
@@ -331,7 +352,7 @@ impl UiApp {
                     None => session.execute_as_ui(command_id, params),
                 }
             })?;
-        Ok(self.finish_ui_command_execution(command_id, recorded_path.as_deref(), true, prev_active, outcome))
+        Ok(self.finish_ui_command_execution(command_id, recorded_path.as_deref(), true, prev_active, prev_rt_expanded, outcome))
     }
 
     /// Execute a typed [`curvebook_engine::EngineCommand`] (`Caller::Ui`) through the same UI
@@ -359,6 +380,7 @@ impl UiApp {
             _ => None,
         };
         let prev_active = self.session.document().active_sheet_id.clone();
+        let prev_rt_expanded = active_sheet_persisted_row_titles_expanded(self.session.document());
         let outcome =
             Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.shell.mutation_seq, command_id, |session| {
                 match journal {
@@ -366,7 +388,7 @@ impl UiApp {
                     None => session.execute_typed(cmd),
                 }
             })?;
-        Ok(self.finish_ui_command_execution(command_id, recorded_path.as_deref(), true, prev_active, outcome))
+        Ok(self.finish_ui_command_execution(command_id, recorded_path.as_deref(), true, prev_active, prev_rt_expanded, outcome))
     }
 
     /// Commit a [`Session`] and [`CommandOutcome`] produced by a background desktop worker thread.
@@ -396,11 +418,12 @@ impl UiApp {
         }
         let mutated = outcome.mutated;
         let materialized_params = curvebook_engine::Session::materialize_journal_params(command_id, params, &outcome);
+        let prev_rt_expanded = active_sheet_persisted_row_titles_expanded(self.session.document());
         self.session.commit_worker_session_with_journal(updated_session, journal, command_id, &materialized_params, mutated)?;
         if mutated {
             *self.shell.mutation_seq = self.shell.mutation_seq.saturating_add(1);
         }
-        let outcome = self.finish_ui_command_execution(command_id, None, true, prev_active.clone(), outcome);
+        let outcome = self.finish_ui_command_execution(command_id, None, true, prev_active.clone(), prev_rt_expanded, outcome);
         egui_shell::intents::finish_engine_intent_side_effects(self, command_id, &outcome, prev_active.as_ref());
         Ok(outcome)
     }
@@ -449,7 +472,9 @@ impl UiApp {
         clear_canvas(&mut self.egui_views.center_stage.secondary_canvas_view);
         self.inline_editor = InlineEditorState::default();
         self.grid.tool.editing_buffer = None;
+        self.grid.row_titles_collapsed_override = None;
         egui_shell::fit_modal::reset_session_drafts(&mut self.egui_views.fit_modal);
+        self.egui_views.trailing_studio.graph_inspector.clear_saved_toggle_memory();
         self.shell.split.sync_pin_invariants(self.session.document());
     }
 
@@ -483,12 +508,16 @@ impl UiApp {
         recorded_path: Option<&str>,
         sync_views: bool,
         prev_active: Option<SheetId>,
+        prev_rt_expanded: Option<bool>,
         outcome: CommandOutcome,
     ) -> CommandOutcome {
         if let Some(path) = recorded_path {
             self.record_recent_file(path);
         }
-        if matches!(command_id, "project.new" | "file.new" | "project.open" | "project.restoreCheckpoint" | "edit.undo" | "edit.redo") {
+        if matches!(
+            command_id,
+            "project.new" | "file.new" | "project.open" | "project.restoreCheckpoint" | "project.instantiateTemplate" | "edit.undo" | "edit.redo"
+        ) {
             self.reset_ephemeral_project_state();
         }
         if matches!(command_id, "project.open" | "project.restoreCheckpoint") {
@@ -510,6 +539,35 @@ impl UiApp {
             self.sync_split_after_sheet_select(prev_active.as_ref());
         } else if command_id == "sheet.delete" {
             self.shell.split.sync_pin_invariants(self.session.document());
+        }
+        let active_changed = self.session.document().active_sheet_id != prev_active;
+        let new_rt_expanded = active_sheet_persisted_row_titles_expanded(self.session.document());
+        if active_changed {
+            let had_override = self.grid.row_titles_collapsed_override.take().is_some();
+            if had_override || new_rt_expanded == Some(true) {
+                self.egui_views.column_grid.row_titles_collapsed = false;
+            }
+        } else if matches!(command_id, "edit.undo" | "edit.redo")
+            && let Some(new_exp) = new_rt_expanded
+            && prev_rt_expanded != Some(new_exp)
+        {
+            self.grid.row_titles_collapsed_override = None;
+            self.egui_views.column_grid.row_titles_collapsed = !new_exp;
+        }
+        if command_id == "table.setRowTitlesExpanded"
+            && let Some(expanded) = outcome.payload.get("expanded").and_then(serde_json::Value::as_bool)
+            && outcome.payload.get("sheet_id").and_then(serde_json::Value::as_str)
+                == self.session.document().active_sheet_id.as_ref().map(SheetId::as_str)
+        {
+            self.grid.row_titles_collapsed_override = None;
+            self.egui_views.column_grid.row_titles_collapsed = !expanded;
+        } else if command_id == "table.setColumnDesignHint"
+            && outcome.payload.get("row_titles_expanded").and_then(serde_json::Value::as_bool) == Some(true)
+            && outcome.payload.get("sheet_id").and_then(serde_json::Value::as_str)
+                == self.session.document().active_sheet_id.as_ref().map(SheetId::as_str)
+        {
+            self.grid.row_titles_collapsed_override = None;
+            self.egui_views.column_grid.row_titles_collapsed = false;
         }
         if sync_views {
             self.sync_views();
@@ -580,11 +638,12 @@ impl UiApp {
         self.flush_info_notes_before(command_id);
         let cancelled = std::sync::atomic::AtomicBool::new(false);
         let prev_active = self.session.document().active_sheet_id.clone();
+        let prev_rt_expanded = active_sheet_persisted_row_titles_expanded(self.session.document());
         let outcome =
             Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.shell.mutation_seq, command_id, |session| {
                 session.execute_with_caller(command_id, params, curvebook_engine::Caller::Control, &cancelled)
             })?;
-        Ok(self.finish_ui_command_execution(command_id, None, true, prev_active, outcome))
+        Ok(self.finish_ui_command_execution(command_id, None, true, prev_active, prev_rt_expanded, outcome))
     }
 
     /// Process a single JSON-lines control-protocol request line and serialize the JSON reply.
@@ -641,6 +700,7 @@ impl UiApp {
         let layout_prefs = self.workspace_layout_preferences();
         let saved_descriptive_default = self.saved_descriptive_default().cloned();
         let saved_export_figure_default = self.saved_export_figure_default().cloned();
+        let saved_import_wizard_preset = self.saved_import_wizard_preset().cloned();
         let saved_stats_defaults = std::mem::take(&mut self.egui_views.stats_modals.saved_defaults);
         self.session = session;
         self.nav = WorkspaceNavState::default();
@@ -665,6 +725,7 @@ impl UiApp {
         self.apply_workspace_layout_preferences(layout_prefs);
         self.set_saved_descriptive_default(saved_descriptive_default);
         self.set_saved_export_figure_default(saved_export_figure_default);
+        self.set_saved_import_wizard_preset(saved_import_wizard_preset);
         self.clear_offscreen_caches();
         self.batch_undo_log = None;
         self.shell.mutation_seq.0 = self.shell.mutation_seq.0.wrapping_add(1);
@@ -743,11 +804,12 @@ impl UiApp {
     ) -> Result<CommandOutcome, EngineError> {
         self.flush_info_notes_before(command_id);
         let prev_active = self.session.document().active_sheet_id.clone();
+        let prev_rt_expanded = active_sheet_persisted_row_titles_expanded(self.session.document());
         let outcome =
             Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.shell.mutation_seq, command_id, |session| {
                 session.execute_and_record(journal, command_id, params)
             })?;
-        Ok(self.finish_ui_command_execution(command_id, None, false, prev_active, outcome))
+        Ok(self.finish_ui_command_execution(command_id, None, false, prev_active, prev_rt_expanded, outcome))
     }
 
     pub(crate) fn execute_session_typed_cmd_with_journal<B: curvebook_format::JournalBackend>(
@@ -758,11 +820,12 @@ impl UiApp {
         let command_id = cmd.command_id();
         self.flush_info_notes_before(command_id);
         let prev_active = self.session.document().active_sheet_id.clone();
+        let prev_rt_expanded = active_sheet_persisted_row_titles_expanded(self.session.document());
         let outcome =
             Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.shell.mutation_seq, command_id, |session| {
                 session.execute_typed_and_record(journal, cmd)
             })?;
-        Ok(self.finish_ui_command_execution(command_id, None, false, prev_active, outcome))
+        Ok(self.finish_ui_command_execution(command_id, None, false, prev_active, prev_rt_expanded, outcome))
     }
 
     /// Take the next pending buffered trailing-studio command using disjoint field borrows,
@@ -799,5 +862,20 @@ impl UiApp {
         };
         let dec = self.locale_preset.decimal_separator;
         self.grid.prepare_clipboard_selection(ds, dec).map(|sel| Some(sel.tsv)).map_err(UiError::Clipboard)
+    }
+}
+
+fn active_sheet_persisted_row_titles_expanded(doc: &curvebook_doc::ProjectDocument) -> Option<bool> {
+    let id = doc.active_sheet_id.as_ref()?;
+    let ds = doc.data_sheet(id)?;
+    match &ds.archetype {
+        curvebook_doc::TableArchetype::Xy(t) => Some(t.row_titles_expanded),
+        curvebook_doc::TableArchetype::Column(t) => Some(t.row_titles_expanded),
+        curvebook_doc::TableArchetype::Survival(t) => Some(t.row_titles_expanded),
+        curvebook_doc::TableArchetype::MultipleVariables(t) => Some(t.row_titles_expanded),
+        curvebook_doc::TableArchetype::Nested(t) => Some(t.row_titles_expanded),
+        curvebook_doc::TableArchetype::Grouped(_)
+        | curvebook_doc::TableArchetype::Contingency(_)
+        | curvebook_doc::TableArchetype::PartsOfWhole(_) => Some(true),
     }
 }

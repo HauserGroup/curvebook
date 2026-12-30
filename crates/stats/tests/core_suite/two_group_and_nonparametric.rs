@@ -33,7 +33,7 @@ fn audit_04_104_bland_altman_xy_modes_replicates_percent_and_scale() {
     let exp_yy = bland_altman(&y1, &y2, false, ConfidenceLevel::DEFAULT_95).unwrap();
 
     let ba = |a, b, pct, xy_cmp| {
-        AnalysisKind::BlandAltman(BlandAltmanSpec { column_a: a, column_b: b, percent_difference: pct, xy_compare_x_vs_y: xy_cmp })
+        AnalysisKind::BlandAltman(BlandAltmanSpec { column_a: a, column_b: b, percent_difference: pct, xy_compare_x_vs_y: xy_cmp, xy_y_column: None })
     };
 
     // Valid XY mode matrix (Some(true) stays X vs Y[0], Some(false) compares Y[a] vs Y[b], None legacy).

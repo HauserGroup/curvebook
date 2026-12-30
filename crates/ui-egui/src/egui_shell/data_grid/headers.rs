@@ -14,6 +14,10 @@ use super::super::{FrameInspectEntryInput, UiIntent};
 use super::GridInlineEditTarget;
 use super::inline_edit::begin_inline_edit;
 use super::mv_roles::render_mv_tier2_role_chip;
+use super::nested_header::{
+    choose_nested_row_axis_display_label, nested_bio_unit_tooltip, nested_group_tooltip, nested_tier2_bg, paint_nested_group_header_title,
+    render_nested_corner_tier2_label,
+};
 use super::shared::{
     CellTextStyle, ColHeaderSortTarget, GridDragOutcome, MultiGridCtx, MultiGridFrameState, SelectionFastLookup, compute_visible_range,
     is_multi_click_edit, open_col_header_context_menu, paint_find_highlight, record_meta_if_enabled, record_meta_with_unclipped_if_enabled,
@@ -116,7 +120,9 @@ pub(super) fn render_multi_corner(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: 
     let blocked = mctx.blocked;
     let cr = geom.corner_rect;
     ui.painter().rect_filled(cr, 0.0, tokens.header_bg);
-    ui.painter().rect_stroke(cr, 0.0, Stroke::new(1.0, tokens.border), StrokeKind::Inside);
+    if geom.nested_summary_rect.is_none() {
+        ui.painter().rect_stroke(cr, 0.0, Stroke::new(1.0, tokens.border), StrokeKind::Inside);
+    }
 
     let y1 = cr.min.y;
     let y2 = y1 + geom.h_tier1;
@@ -167,6 +173,7 @@ pub(super) fn render_multi_corner(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: 
     }
 
     let rt_hdr_r = Rect::from_min_max(pos2(x_mid, y1), pos2(x_end, y2));
+    let is_nested = matches!(ds.archetype, TableArchetype::Nested(_));
     let row_factor = current_row_factor_title(&ds.archetype).map(str::to_owned);
     let row_factor_editable = !blocked && !ds.frozen && !geom.row_titles_collapsed && row_factor.is_some();
     let editing_row_factor =
@@ -178,6 +185,22 @@ pub(super) fn render_multi_corner(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: 
                 ui.interact(rt_hdr_r, ui.make_persistent_id("grid.row_titles.band"), rt_sense)
             })
             .inner;
+        let mut rt_elided = false;
+        if !geom.row_titles_collapsed {
+            let text_rect = rt_hdr_r.shrink2(vec2(5.0, 1.0));
+            let display_label =
+                if is_nested { choose_nested_row_axis_display_label(ui, text_rect, tokens, mctx.locale).0 } else { rt_band_label.as_str() };
+            let (elided, _) = render_ellipsized_text(
+                ui,
+                text_rect,
+                display_label,
+                CellTextStyle::plain(FontId::proportional(tokens.metrics.font_ui_small_pt), tokens.text_strong, Align::LEFT),
+            );
+            rt_elided = elided;
+            if rt_elided {
+                fstate.state.ellipsized_headers += 1;
+            }
+        }
         if row_factor_editable && rt_resp.hovered() {
             ui.painter().rect_filled(rt_hdr_r, CornerRadius::ZERO, tokens.hover_bg);
             let _ = crate::egui_shell::ui_kit::show_tooltip(
@@ -185,13 +208,12 @@ pub(super) fn render_multi_corner(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: 
                 tokens,
                 crate::egui_shell::ui_kit::TooltipSpec::new(crate::i18n::tr(mctx.locale, "grid.tooltip.edit_row_factor_title")),
             );
-        }
-        if !geom.row_titles_collapsed {
-            render_ellipsized_text(
-                ui,
-                rt_hdr_r.shrink2(vec2(5.0, 1.0)),
-                &rt_band_label,
-                CellTextStyle::plain(FontId::proportional(tokens.metrics.font_ui_small_pt), tokens.text_strong, Align::LEFT),
+        } else if is_nested && rt_resp.hovered() {
+            let _ = crate::egui_shell::ui_kit::show_tooltip(
+                &rt_resp,
+                tokens,
+                crate::egui_shell::ui_kit::TooltipSpec::new(&rt_band_label)
+                    .with_summary(crate::i18n::tr(mctx.locale, "grid.nested.tooltip_row_axis")),
             );
         }
         let acc_rt = rt_band_label.clone();
@@ -201,6 +223,9 @@ pub(super) fn render_multi_corner(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: 
         ui.ctx().accesskit_node_builder(rt_resp.id, |node| {
             node.set_row_index(0);
             node.set_column_index(1);
+            if is_nested {
+                node.set_description(crate::i18n::tr(mctx.locale, "grid.nested.tooltip_row_axis").to_owned());
+            }
         });
         record_meta_if_enabled(
             ui,
@@ -216,8 +241,8 @@ pub(super) fn render_multi_corner(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: 
                 enabled: !has_row_factor || row_factor_editable,
                 disabled_reason: (has_row_factor && !row_factor_editable).then_some("Frozen or blocked"),
                 z_layer: ZLayer::Workspace,
-                ellipsized: false,
-                full_label: None,
+                ellipsized: is_nested && rt_elided,
+                full_label: (is_nested && rt_elided).then_some(rt_band_label.as_str()),
             },
         );
         if row_factor_editable
@@ -232,11 +257,20 @@ pub(super) fn render_multi_corner(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: 
         }
     }
 
+    if is_nested && geom.h_tier2 > 0.0 {
+        let tier2_r = Rect::from_min_max(pos2(cr.min.x, y2), pos2(cr.max.x, y3));
+        render_nested_corner_tier2_label(ui, mctx, fstate, tier2_r);
+    }
+
     let p = ui.painter();
     if geom.h_tier2 > 0.0 {
         p.line_segment([pos2(cr.min.x, y2), pos2(cr.max.x, y2)], Stroke::new(1.0, tokens.divider));
     }
-    p.line_segment([pos2(x_mid, y1), pos2(x_mid, y3)], Stroke::new(1.0, tokens.divider));
+    let x_mid_bottom = if is_nested && geom.h_tier2 > 0.0 { y2 } else { y3 };
+    p.line_segment([pos2(x_mid, y1), pos2(x_mid, x_mid_bottom)], Stroke::new(1.0, tokens.divider));
+    if geom.nested_summary_rect.is_some() {
+        p.line_segment([pos2(cr.max.x, y1), pos2(cr.max.x, y3)], Stroke::new(1.5, tokens.border));
+    }
     p.line_segment([pos2(cr.min.x, y3), pos2(cr.max.x, y3)], Stroke::new(1.5, tokens.border));
 }
 
@@ -245,6 +279,7 @@ fn row_titles_band_label(ds: &DataSheet, locale: &str) -> String {
         TableArchetype::Grouped(g) if !g.row_factor_title.trim().is_empty() => g.row_factor_title.clone(),
         TableArchetype::Contingency(c) if !c.row_factor_title.trim().is_empty() => c.row_factor_title.clone(),
         TableArchetype::PartsOfWhole(_) => String::from("Slice Labels"),
+        TableArchetype::Nested(_) => crate::i18n::tr(locale, "grid.nested.tech_replicates").to_owned(),
         _ => grid_tr(locale, "cmd.ui.view.rowTitles.toggle", "Row Titles").to_owned(),
     }
 }
@@ -278,6 +313,10 @@ pub(super) fn render_multi_column_headers(ui: &mut Ui, mctx: &MultiGridCtx<'_>, 
         let y1 = hdr_rect.min.y;
         let y2 = y1 + geom.h_tier1;
         let y3 = hdr_rect.max.y;
+
+        if matches!(mctx.ds.archetype, TableArchetype::Nested(_)) && geom.h_tier2 > 0.0 {
+            hdr_ui.painter().rect_filled(Rect::from_min_max(pos2(hdr_rect.min.x, y2), pos2(hdr_rect.max.x, y3)), 0.0, nested_tier2_bg(tokens));
+        }
 
         if geom.x_subcols > 0 && vis_flat.start < geom.x_subcols {
             render_multi_x_headers(hdr_ui, mctx, fstate, &vis_flat, view.scroll_x, view.drag_outcome, view.profiles);
@@ -635,20 +674,42 @@ fn render_data_col_tier1_title(
     } else if resp.hovered() && col_editable {
         hdr_ui.painter().rect_filled(t1_r, 0.0, tokens.hover_bg);
     }
-    let (ellip, _) = render_ellipsized_text_in_layout(
-        hdr_ui,
-        header_title_text_rect(title_raw, show_cue),
-        header_title_text_rect(title_r, show_cue),
-        &col_title,
-        CellTextStyle::plain(FontId::proportional(tokens.metrics.font_ui_body_pt), tokens.text_strong, Align::Center),
-    );
+    let is_nested = matches!(ds.archetype, TableArchetype::Nested(_));
+    let ellip = if is_nested {
+        paint_nested_group_header_title(
+            hdr_ui,
+            header_title_text_rect(title_raw, show_cue),
+            header_title_text_rect(title_r, show_cue),
+            &col_title,
+            tokens,
+            mctx.locale,
+        )
+    } else {
+        let (elided, _) = render_ellipsized_text_in_layout(
+            hdr_ui,
+            header_title_text_rect(title_raw, show_cue),
+            header_title_text_rect(title_r, show_cue),
+            &col_title,
+            CellTextStyle::plain(FontId::proportional(tokens.metrics.font_ui_body_pt), tokens.text_strong, Align::Center),
+        );
+        elided
+    };
     if ellip {
         fstate.state.ellipsized_headers += 1;
     }
-    if resp.hovered() && ellip {
-        let _ = crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(&col_title));
+    if resp.hovered() {
+        if is_nested {
+            let group_tip = nested_group_tooltip(&col_title, span_subs, mctx.locale);
+            let _ = crate::egui_shell::ui_kit::show_tooltip(
+                &resp,
+                tokens,
+                crate::egui_shell::ui_kit::TooltipSpec::new(&col_title).with_summary(&group_tip),
+            );
+        } else if ellip {
+            let _ = crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(&col_title));
+        }
     }
-    let acc = col_title.clone();
+    let acc = if is_nested { format!("{}: {col_title}", crate::i18n::tr(mctx.locale, "grid.nested.group")) } else { col_title.clone() };
     resp.widget_info(move || WidgetInfo::labeled(egui::Role::ColumnHeader, col_editable, acc.clone()));
     let (span_flat_start, _) = geom.col_span_flat(col);
     hdr_ui.ctx().accesskit_node_builder(resp.id, |node| {
@@ -656,6 +717,9 @@ fn render_data_col_tier1_title(
         node.set_column_index(mctx.a11y.data_col_offset + geom.x_subcols + span_flat_start);
         if span_subs > 1 {
             node.set_column_span(span_subs);
+        }
+        if is_nested {
+            node.set_description(nested_group_tooltip(&col_title, span_subs, mctx.locale));
         }
     });
     record_meta_with_unclipped_if_enabled(
@@ -775,6 +839,8 @@ fn render_subcolumn_tier2_cells(
             hdr_ui.painter().rect_filled(t2_r, 0.0, fill);
         } else if is_nested && sresp.hovered() && sub_editable {
             hdr_ui.painter().rect_filled(t2_r, 0.0, tokens.hover_bg);
+        } else if is_nested {
+            hdr_ui.painter().rect_filled(t2_r, 0.0, nested_tier2_bg(tokens));
         }
         let fg = if (mv_operand_tinted || subcol_selected) && mctx.pane_focused {
             tokens.text_strong
@@ -793,24 +859,19 @@ fn render_subcolumn_tier2_cells(
             fstate.state.ellipsized_headers += 1;
         }
         if sresp.hovered() {
-            if let TableArchetype::Column(col_t) = &ds.archetype {
-                let hint_tag = column_design_hint_tag(col_t);
-                let _ = crate::egui_shell::ui_kit::show_tooltip(
-                    &sresp,
-                    tokens,
-                    crate::egui_shell::ui_kit::TooltipSpec::new(&sub_lbl).with_summary(hint_tag),
-                );
-            } else if sub_elided {
-                let _ = crate::egui_shell::ui_kit::show_tooltip(&sresp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(&sub_lbl));
-            }
+            show_subcolumn_header_tooltip(&sresp, ds, col, &sub_lbl, sub_elided, tokens, mctx.locale);
         }
-        let acc_s = sub_lbl.clone();
+        let acc_s = if is_nested { format!("{}: {sub_lbl}", crate::i18n::tr(mctx.locale, "grid.nested.bio_unit")) } else { sub_lbl.clone() };
         let role = if is_nested { egui::Role::Button } else { egui::Role::ColumnHeader };
         let role_str = if is_nested { "button" } else { "columnheader" };
         sresp.widget_info(move || WidgetInfo::labeled(role, !is_nested || sub_editable, acc_s.clone()));
         hdr_ui.ctx().accesskit_node_builder(sresp.id, |node| {
             node.set_row_index(1);
             node.set_column_index(mctx.a11y.data_col_offset + geom.x_subcols + flat_data_col);
+            if is_nested {
+                let group_title = data_column_title(&ds.archetype, col);
+                node.set_description(nested_bio_unit_tooltip(&sub_lbl, &group_title, mctx.locale));
+            }
         });
         record_meta_with_unclipped_if_enabled(
             hdr_ui,
@@ -862,6 +923,27 @@ fn render_subcolumn_tier2_cells(
         if subcol + 1 < span_subs {
             hdr_ui.painter().line_segment([pos2(sx1, y2), pos2(sx1, y3)], Stroke::new(1.0, tokens.divider));
         }
+    }
+}
+
+fn show_subcolumn_header_tooltip(
+    sresp: &egui::Response,
+    ds: &DataSheet,
+    col: usize,
+    sub_lbl: &str,
+    sub_elided: bool,
+    tokens: &super::super::Tokens,
+    locale: &str,
+) {
+    if let TableArchetype::Column(col_t) = &ds.archetype {
+        let hint_tag = column_design_hint_tag(col_t);
+        let _ = crate::egui_shell::ui_kit::show_tooltip(sresp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(sub_lbl).with_summary(hint_tag));
+    } else if matches!(ds.archetype, TableArchetype::Nested(_)) {
+        let group_title = data_column_title(&ds.archetype, col);
+        let unit_tip = nested_bio_unit_tooltip(sub_lbl, &group_title, locale);
+        let _ = crate::egui_shell::ui_kit::show_tooltip(sresp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(sub_lbl).with_summary(&unit_tip));
+    } else if sub_elided {
+        let _ = crate::egui_shell::ui_kit::show_tooltip(sresp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(sub_lbl));
     }
 }
 

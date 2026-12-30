@@ -120,7 +120,15 @@ fn validate_sort_target(
     subcol: Option<usize>,
 ) -> Result<(usize, Option<usize>), EngineError> {
     match target {
-        SortTarget::RowTitle => Ok((0, None)),
+        SortTarget::RowTitle => {
+            if col.is_some() {
+                return Err(bad_input_ptr("/col", "`col` is not applicable when sorting by `row_title`"));
+            }
+            if subcol.is_some() {
+                return Err(bad_input_ptr("/subcol", "`subcol` is not applicable when sorting by `row_title`"));
+            }
+            Ok((0, None))
+        }
         SortTarget::X => {
             if !matches!(ds.archetype, TableArchetype::Xy(_) | TableArchetype::Survival(_)) {
                 return Err(bad_input_ptr("/by", "sorting by `x` requires an XY or Survival data sheet")
@@ -524,6 +532,24 @@ pub(crate) fn exec_sort_rows(ctx: &mut Ctx<'_>, p: SortRowsParams) -> Result<Com
             validate_project_cells(total_cells, extra_x_cells)?;
         }
         let row_map = RowMap::Permute { inv_perm: inv_perm.clone() };
+        let total_rows = doc.data_sheet(id).map_or(0, |ds| ds.archetype.row_count());
+        for other in &doc.data_sheets {
+            for region in &other.linked_regions {
+                if let curvebook_doc::LinkSource::InternalSheet { sheet_id: src_id, kind: curvebook_doc::InternalLinkKind::DataSheet, range, .. } =
+                    &region.spec.source
+                    && src_id == id
+                {
+                    let min_row = range.start.row.min(range.end.row);
+                    let max_row = range.start.row.max(range.end.row);
+                    if !(min_row == 0 && max_row.saturating_add(1) >= total_rows) {
+                        remap_warnings.push(format!(
+                            "live linked region `{}` on `{}` selects rows {}..={} of `{id}` by position; sorting changed which rows fall in that range",
+                            region.id, other.id, min_row, max_row
+                        ));
+                    }
+                }
+            }
+        }
         remap_dependents_for_row_edit(doc, id, &row_map, &mut remap_warnings)?;
         {
             let ds = require_unfrozen_data_sheet_mut(doc, id)?;

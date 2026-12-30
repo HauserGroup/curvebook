@@ -123,8 +123,7 @@ pub(crate) fn exec_graph_apply_style_from(ctx: &mut Ctx<'_>, params: GraphApplyS
 
 pub(crate) fn exec_graph_apply_style(ctx: &mut Ctx<'_>, params: GraphApplyStyleParams) -> Result<CommandOutcome, EngineError> {
     let sheet_id = parse_sheet_id(&params.sheet_id)?;
-    let snapshot: GraphStyleSnapshot =
-        serde_json::from_value(params.style).map_err(|err| bad_input_ptr("/style", format!("invalid `GraphStyleSnapshot`: {err}")))?;
+    let snapshot: GraphStyleSnapshot = crate::cmd::params::deserialize_strict(&params.style, "/style")?;
     snapshot.validate()?;
 
     let mut updated = require_graph_sheet(ctx.session.document(), &sheet_id)?.spec.clone();
@@ -251,6 +250,10 @@ fn upgrade_legacy_graph_spec_to_unified(spec: &mut GraphSpec) -> usize {
 
 pub(crate) fn exec_graph_update_figure_style(ctx: &mut Ctx<'_>, params: GraphUpdateFigureStyleParams) -> Result<CommandOutcome, EngineError> {
     let all_graphs = params.all_graphs.unwrap_or(false);
+    if all_graphs && params.sheet_id.is_some() {
+        return Err(bad_input_ptr("/sheet_id", "graph.updateFigureStyle cannot combine `all_graphs: true` with `sheet_id`")
+            .with_remediation("Omit `sheet_id` when updating all graphs, or set `all_graphs: false`."));
+    }
     let mut target_graph_ids: Vec<curvebook_doc::SheetId> = Vec::new();
     let mut target_layout_ids: Vec<curvebook_doc::SheetId> = Vec::new();
     if all_graphs {

@@ -27,15 +27,27 @@ pub(super) fn render_convert_archetype_body(ui: &mut Ui, cx: &mut ImportModalCtx
         body.add_space(6.0);
         FormCtx::modal(body, tokens, &mut FrameInspectMeta::default())
             .label_with_tooltip(tr(tokens.locale, "import.convert.target_format"), tr(tokens.locale, "tooltip.import.convert.target_kind"));
+        let target_en = |kind: TableKind| {
+            let supported =
+                matches!(kind, TableKind::Xy | TableKind::Column | TableKind::Grouped | TableKind::Contingency | TableKind::MultipleVariables)
+                    || ca.source_kind == Some(kind);
+            if supported {
+                ControlEnablement::enabled()
+            } else {
+                ControlEnablement::disabled("Converting to this table format is not yet supported.")
+            }
+        };
         let target_items = [
-            RadioItem::new("convert.target.xy", "XY", TableKind::Xy),
-            RadioItem::new("convert.target.column", "Column", TableKind::Column),
-            RadioItem::new("convert.target.grouped", "Grouped", TableKind::Grouped),
-            RadioItem::new("convert.target.contingency", "Contingency", TableKind::Contingency),
-            RadioItem::new("convert.target.survival", "Survival", TableKind::Survival),
-            RadioItem::new("convert.target.parts_of_whole", "Parts of Whole", TableKind::PartsOfWhole),
-            RadioItem::new("convert.target.multiple_variables", "Multiple Variables", TableKind::MultipleVariables),
-            RadioItem::new("convert.target.nested", "Nested", TableKind::Nested),
+            RadioItem::new("convert.target.xy", "XY", TableKind::Xy).with_enablement(target_en(TableKind::Xy)),
+            RadioItem::new("convert.target.column", "Column", TableKind::Column).with_enablement(target_en(TableKind::Column)),
+            RadioItem::new("convert.target.grouped", "Grouped", TableKind::Grouped).with_enablement(target_en(TableKind::Grouped)),
+            RadioItem::new("convert.target.contingency", "Contingency", TableKind::Contingency).with_enablement(target_en(TableKind::Contingency)),
+            RadioItem::new("convert.target.survival", "Survival", TableKind::Survival).with_enablement(target_en(TableKind::Survival)),
+            RadioItem::new("convert.target.parts_of_whole", "Parts of Whole", TableKind::PartsOfWhole)
+                .with_enablement(target_en(TableKind::PartsOfWhole)),
+            RadioItem::new("convert.target.multiple_variables", "Multiple Variables", TableKind::MultipleVariables)
+                .with_enablement(target_en(TableKind::MultipleVariables)),
+            RadioItem::new("convert.target.nested", "Nested", TableKind::Nested).with_enablement(target_en(TableKind::Nested)),
         ];
         if let Some(kind) = FormCtx::modal(body, tokens, meta).radio_grid(target_items, |k| *k == ca.target_kind) {
             intents.push(UiIntent::SetConvertArchetypeTarget { target_kind: kind });

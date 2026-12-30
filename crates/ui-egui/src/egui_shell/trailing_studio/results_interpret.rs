@@ -11,7 +11,7 @@ use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::icons::{ICON_TEXT_PT, IconId, IconWeight, paint_icon_at};
 use crate::egui_shell::ui_kit::{
     InteractiveChromeSpec, LinkButtonSpec, TooltipSpec, UnderlineTabSpec, link_button, paint_interactive_chrome_with_focus, show_tooltip,
-    underline_tab_bar,
+    underline_tab_bar_with_enabled,
 };
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
 use crate::i18n::{tr, tr_or_fallback};
@@ -382,7 +382,7 @@ pub(super) fn render_results_interpret_studio(
         },
     ];
     let tab_bar_top = ui.cursor().min;
-    if let Some(hit) = underline_tab_bar(ui, tokens, meta, &tab_specs, cur_tab_idx, ZLayer::Workspace)
+    if let Some(hit) = underline_tab_bar_with_enabled(ui, tokens, meta, &tab_specs, cur_tab_idx, ctx_in.enabled, ZLayer::Workspace)
         && ctx_in.enabled
     {
         state.results_tab = if hit == 0 { ResultsStudioTab::Assumptions } else { ResultsStudioTab::Methods };

@@ -14,9 +14,10 @@ use curvebook_text::{TrueTypeFontInfo, parse_truetype_font_info};
 use curvebook_ui_egui::{
     BOOL_PREF_SPECS, DEFAULT_UI_SCALE, UiApp, UiThemeMode, WorkspaceLayoutPreferences, extract_descriptive_default_from_preferences_extra,
     extract_display_ppi_override_from_preferences_extra, extract_export_figure_default_from_preferences_extra,
-    extract_recent_items_from_preferences_extra, extract_ui_scale_from_preferences_extra, extract_workspace_layout_from_preferences_extra,
-    load_bool_pref_specs, normalize_beta_gui_locale, normalize_locale, write_changed_bool_pref_specs, write_descriptive_default_to_preferences_extra,
-    write_display_ppi_override_to_preferences_extra, write_export_figure_default_to_preferences_extra, write_recent_items_to_preferences_extra,
+    extract_import_wizard_preset_from_preferences_extra, extract_recent_items_from_preferences_extra, extract_ui_scale_from_preferences_extra,
+    extract_workspace_layout_from_preferences_extra, load_bool_pref_specs, normalize_beta_gui_locale, normalize_locale,
+    write_changed_bool_pref_specs, write_descriptive_default_to_preferences_extra, write_display_ppi_override_to_preferences_extra,
+    write_export_figure_default_to_preferences_extra, write_import_wizard_preset_to_preferences_extra, write_recent_items_to_preferences_extra,
     write_ui_scale_to_preferences_extra, write_workspace_layout_to_preferences_extra,
 };
 
@@ -113,6 +114,7 @@ pub(crate) fn should_persist_preferences(app: &UiApp, paths: &AppPaths) -> Resul
         || (app.ui_scale() - DEFAULT_UI_SCALE).abs() > 0.001
         || app.saved_descriptive_default().is_some()
         || app.saved_export_figure_default().is_some()
+        || app.saved_import_wizard_preset().is_some()
         || app.workspace_layout_preferences() != WorkspaceLayoutPreferences::default()
         || !app.recent_items().is_empty()
         || BOOL_PREF_SPECS.iter().any(|spec| (spec.get)(app) != spec.default)
@@ -271,6 +273,7 @@ struct PreferenceBaseline {
     shortcuts: BTreeMap<String, String>,
     descriptive_default_json: Option<serde_json::Value>,
     export_figure_default_json: Option<serde_json::Value>,
+    import_wizard_preset_json: Option<serde_json::Value>,
     workspace_layout: WorkspaceLayoutPreferences,
     recent_items: curvebook_ui_egui::RecentItemsPreferences,
     bool_prefs: BTreeMap<&'static str, bool>,
@@ -292,6 +295,7 @@ impl PreferenceBaseline {
             shortcuts,
             descriptive_default_json: app.saved_descriptive_default().and_then(|v| serde_json::to_value(v).ok()),
             export_figure_default_json: app.saved_export_figure_default().and_then(|v| serde_json::to_value(v).ok()),
+            import_wizard_preset_json: app.saved_import_wizard_preset().and_then(|v| serde_json::to_value(v).ok()),
             workspace_layout: app.workspace_layout_preferences(),
             recent_items: app.recent_items().clone(),
             bool_prefs: BOOL_PREF_SPECS.iter().map(|spec| (spec.key, (spec.get)(app))).collect(),
@@ -307,6 +311,7 @@ impl PreferenceBaseline {
             shortcuts: BTreeMap::new(),
             descriptive_default_json: None,
             export_figure_default_json: None,
+            import_wizard_preset_json: None,
             workspace_layout: WorkspaceLayoutPreferences::default(),
             recent_items: curvebook_ui_egui::RecentItemsPreferences::default(),
             bool_prefs: BOOL_PREF_SPECS.iter().map(|spec| (spec.key, spec.default)).collect(),
@@ -443,6 +448,12 @@ fn load_shortcut_preferences_inner(app: &mut UiApp, paths: &AppPaths) -> Result<
                 eprintln!("curvebook preferences warning: ignoring invalid export_figure_default in `{}`: {err}", paths.preferences_file.display());
             }
         }
+        match extract_import_wizard_preset_from_preferences_extra(&prefs.extra) {
+            Ok(preset) => app.set_saved_import_wizard_preset(preset),
+            Err(err) => {
+                eprintln!("curvebook preferences warning: ignoring invalid import_wizard_preset in `{}`: {err}", paths.preferences_file.display());
+            }
+        }
         match extract_workspace_layout_from_preferences_extra(&prefs.extra) {
             Ok(Some(layout_prefs)) => app.apply_workspace_layout_preferences(layout_prefs),
             Ok(None) => {}
@@ -528,6 +539,10 @@ fn save_shortcut_preferences_with_key(key: PreferenceBaselineKey, app: &UiApp, p
     let cur_export = app.saved_export_figure_default().and_then(|v| serde_json::to_value(v).ok());
     if cur_export != baseline.export_figure_default_json {
         write_export_figure_default_to_preferences_extra(&mut prefs.extra, app.saved_export_figure_default());
+    }
+    let cur_import_preset = app.saved_import_wizard_preset().and_then(|v| serde_json::to_value(v).ok());
+    if cur_import_preset != baseline.import_wizard_preset_json {
+        write_import_wizard_preset_to_preferences_extra(&mut prefs.extra, app.saved_import_wizard_preset());
     }
     if app.workspace_layout_preferences() != baseline.workspace_layout {
         write_workspace_layout_to_preferences_extra(&mut prefs.extra, app.workspace_layout_preferences());

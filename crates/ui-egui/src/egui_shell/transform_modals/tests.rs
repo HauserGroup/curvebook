@@ -8,6 +8,7 @@ use curvebook_doc::{
 use super::transform_values::{apply_math_pharmacology_patch, apply_standalone_pharmacology_preset};
 use super::{TransformModalsEguiState, commit_edit_transform_draft_if_needed, render_transform_modal, sync_transform_edit_state};
 use crate::egui_shell::intents::{PendingUiIntents, UiIntent};
+use crate::egui_shell::test_harness::EguiUnitHarness;
 
 #[test]
 fn kinetics_presets_clear_prior_xy_transforms_in_standalone_and_edit_modes() {
@@ -75,7 +76,7 @@ fn uis_1_h2_7_sync_transform_edit_state_hydrates_select_and_simulate() {
     use super::TransformModalKind;
     use crate::UiApp;
     use crate::dialogs_canvas::ActiveDialog;
-    use crate::egui_shell::{FrameInspectMeta, Tokens};
+    use crate::egui_shell::FrameInspectMeta;
     use curvebook_doc::{
         BaselineOperation, ColumnDesignHint, ColumnTable, DataSheet, DerivedColumnFormula, ProjectDocument, SheetId, SimulationNoise, TableArchetype,
         TableKind,
@@ -146,41 +147,28 @@ fn uis_1_h2_7_sync_transform_edit_state_hydrates_select_and_simulate() {
     app.canvas_dialogs.edit_params.draft = Some(sel_rs);
     sync_transform_edit_state(&app, &mut state);
     state.active_tab = 3;
-    let ctx = egui::Context::default();
-    let tokens = Tokens::default();
+    let h = EguiUnitHarness::new(1280.0, 800.0);
     let mut t = 1.0_f64;
     let mut click_widget = |app: &UiApp, state: &mut TransformModalsEguiState, wid: &str| {
         let mut meta = FrameInspectMeta::default();
         for _ in 0..2 {
             t += 1.0;
-            meta = FrameInspectMeta::default();
-            let raw = egui::RawInput {
-                time: Some(t),
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(raw, |ui| {
-                let _ = render_transform_modal(ui.ctx(), app, state, &tokens, &mut meta, &mut PendingUiIntents::default());
-            });
-            out.textures_delta.clear();
+            meta = h
+                .run_with_input(h.raw_input_at(t, Vec::new()), |ui, tokens, m, intents| {
+                    let _ = render_transform_modal(ui.ctx(), app, state, tokens, m, intents);
+                })
+                .meta;
         }
         let pos = meta.entries.iter().find(|e| e.widget_id == wid).unwrap_or_else(|| panic!("missing widget {wid}")).clipped_rect.center();
         let mut intents = PendingUiIntents::default();
         for down in [true, false] {
             t += 0.1;
-            let r = egui::RawInput {
-                time: Some(t),
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
-                events: vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: down, modifiers: egui::Modifiers::NONE },
-                ],
-                ..Default::default()
-            };
-            let mut click_out = ctx.run_ui(r, |ui| {
-                let _ = render_transform_modal(ui.ctx(), app, state, &tokens, &mut FrameInspectMeta::default(), &mut intents);
+            let res = h.run_with_input(h.pointer_button_input(pos, down, t), |ui, tokens, m, i| {
+                let _ = render_transform_modal(ui.ctx(), app, state, tokens, m, i);
             });
-            click_out.textures_delta.clear();
+            for intent in res.intents.intents() {
+                intents.push(intent.clone());
+            }
         }
         intents
     };
@@ -523,15 +511,12 @@ fn prune_rows_buttons_meet_24pt_floor_and_mv_filter_records_predicates_with_dele
 
     use super::{TransformModalKind, render_transform_modal};
     use crate::UiApp;
-    use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
 
     let mut doc = ProjectDocument::new("Transform Hygiene").unwrap();
     let mv = MultipleVariablesTable::new(2, 4).unwrap();
     doc.add_data_sheet(DataSheet::new("mv-1", "MV Table", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
     let app = UiApp::from_session(Session::from_document(doc));
-    let ctx = egui::Context::default();
-    let tokens = Tokens::default();
-    let raw = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 680.0))), ..Default::default() };
+    let h = EguiUnitHarness::new(900.0, 680.0);
 
     // Prune Rows: minus/plus buttons must meet 24x24 pt WCAG floor.
     let mut prune_state = TransformModalsEguiState {
@@ -539,11 +524,11 @@ fn prune_rows_buttons_meet_24pt_floor_and_mv_filter_records_predicates_with_dele
         target_sheet_id: Some(curvebook_doc::SheetId::new("mv-1")),
         ..Default::default()
     };
-    let mut prune_meta = FrameInspectMeta::default();
-    let mut out_p = ctx.run_ui(raw(), |ui| {
-        let _ = render_transform_modal(ui.ctx(), &app, &mut prune_state, &tokens, &mut prune_meta, &mut PendingUiIntents::default());
-    });
-    out_p.textures_delta.clear();
+    let prune_meta = h
+        .run(|ui, tokens, meta, intents| {
+            let _ = render_transform_modal(ui.ctx(), &app, &mut prune_state, tokens, meta, intents);
+        })
+        .meta;
     for wid in ["edit.transform.prune.every_k.minus", "edit.transform.prune.every_k.plus"] {
         let e = prune_meta.find_by_widget_id(wid).unwrap_or_else(|| panic!("expected `{wid}`"));
         assert!(e.clipped_rect.width() >= 24.0 && e.clipped_rect.height() >= 24.0, "`{wid}` rect {:?} must be >= 24x24 pt", e.clipped_rect);
@@ -551,11 +536,11 @@ fn prune_rows_buttons_meet_24pt_floor_and_mv_filter_records_predicates_with_dele
     // At minimum bound k=1, minus button must be disabled with explicit disabled_reason.
     prune_state.transpose_prune.prune_every_k_rows = 1;
     prune_state.transpose_prune.prune_every_k_draft = String::from("1");
-    let mut prune_meta_min = FrameInspectMeta::default();
-    let mut out_p_min = ctx.run_ui(raw(), |ui| {
-        let _ = render_transform_modal(ui.ctx(), &app, &mut prune_state, &tokens, &mut prune_meta_min, &mut PendingUiIntents::default());
-    });
-    out_p_min.textures_delta.clear();
+    let prune_meta_min = h
+        .run(|ui, tokens, meta, intents| {
+            let _ = render_transform_modal(ui.ctx(), &app, &mut prune_state, tokens, meta, intents);
+        })
+        .meta;
     let minus_min = prune_meta_min.find_by_widget_id("edit.transform.prune.every_k.minus").expect("minus at k=1");
     assert!(!minus_min.enabled, "minus button must be disabled at k=1");
     assert!(minus_min.disabled_reason.is_some(), "disabled minus button must carry an explicit disabled_reason");
@@ -566,10 +551,9 @@ fn prune_rows_buttons_meet_24pt_floor_and_mv_filter_records_predicates_with_dele
         target_sheet_id: Some(curvebook_doc::SheetId::new("mv-1")),
         ..Default::default()
     };
-    let mut out_f0 = ctx.run_ui(raw(), |ui| {
-        let _ = render_transform_modal(ui.ctx(), &app, &mut f_state, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
+    let _ = h.run(|ui, tokens, meta, intents| {
+        let _ = render_transform_modal(ui.ctx(), &app, &mut f_state, tokens, meta, intents);
     });
-    out_f0.textures_delta.clear();
     f_state.active_tab = 1;
     f_state.mv_filter.filter_rows.push(super::state::MvFilterPredicateRow {
         left_col: 0,
@@ -577,11 +561,11 @@ fn prune_rows_buttons_meet_24pt_floor_and_mv_filter_records_predicates_with_dele
         right_value_or_col: String::from("5"),
         compare_variable: false,
     });
-    let mut f_meta = FrameInspectMeta::default();
-    let mut out_f = ctx.run_ui(raw(), |ui| {
-        let _ = render_transform_modal(ui.ctx(), &app, &mut f_state, &tokens, &mut f_meta, &mut PendingUiIntents::default());
-    });
-    out_f.textures_delta.clear();
+    let f_meta = h
+        .run(|ui, tokens, meta, intents| {
+            let _ = render_transform_modal(ui.ctx(), &app, &mut f_state, tokens, meta, intents);
+        })
+        .meta;
     for wid in [
         "edit.transform.mv_filter.add_rule",
         "edit.transform.mv_filter.row.0.col",
@@ -598,7 +582,7 @@ fn prune_rows_buttons_meet_24pt_floor_and_mv_filter_records_predicates_with_dele
 fn h2_transform_modal_exposes_method_reference_and_alert_validation_error() {
     use super::TransformModalKind;
     use crate::UiApp;
-    use crate::egui_shell::{FrameInspectMeta, Tokens};
+    use crate::egui_shell::FrameInspectMeta;
     use curvebook_doc::{DataSheet, ProjectDocument, SubcolumnMode, TableArchetype, XyTable};
     use curvebook_engine::Session;
 
@@ -616,10 +600,9 @@ fn h2_transform_modal_exposes_method_reference_and_alert_validation_error() {
         ..TransformModalsEguiState::default()
     };
 
-    let ctx = egui::Context::default();
-    ctx.enable_accesskit();
-    let tokens = Tokens::default();
-    tokens.apply_to_ctx(&ctx);
+    let h = EguiUnitHarness::new(1280.0, 800.0);
+    h.ctx.enable_accesskit();
+    h.tokens.apply_to_ctx(&h.ctx);
     let mut meta = FrameInspectMeta::default();
     let mut ak_update = None;
     for pass in 0..3 {
@@ -627,15 +610,11 @@ fn h2_transform_modal_exposes_method_reference_and_alert_validation_error() {
             state.values.standalone_y_preset = Some(String::from("divide_k"));
             state.values.constant_k_draft = String::from("0");
         }
-        meta = FrameInspectMeta::default();
-        let mut out = ctx.run_ui(
-            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() },
-            |ui| {
-                let _ = render_transform_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta, &mut PendingUiIntents::default());
-            },
-        );
-        ak_update = out.platform_output.accesskit_update.take();
-        out.textures_delta.clear();
+        let res = h.run(|ui, tokens, m, intents| {
+            let _ = render_transform_modal(ui.ctx(), &app, &mut state, tokens, m, intents);
+        });
+        meta = res.meta;
+        ak_update = res.accesskit_update;
     }
 
     assert!(meta.find_by_widget_id("dialog.button.method_ref").is_some(), "H2: transform modal must expose Method Reference button");
@@ -661,26 +640,21 @@ fn removing_a_filter_rule_updates_the_formula_and_custom_zero_anchor_is_shown() 
     use super::TransformModalKind;
     use crate::UiApp;
     use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
-    use crate::egui_shell::{FrameInspectMeta, Tokens};
 
     let mut doc = ProjectDocument::new("Filter").unwrap();
     let mv = MultipleVariablesTable::new(2, 4).unwrap();
     doc.add_data_sheet(DataSheet::new("mv-1", "MV Table", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
     let mut app = UiApp::from_session(Session::from_document(doc));
-    let ctx = egui::Context::default();
-    let tokens = Tokens::default();
+    let h = EguiUnitHarness::new(900.0, 680.0);
     let frame = |app: &UiApp, state: &mut TransformModalsEguiState, events: Vec<egui::Event>| {
-        let raw =
-            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 680.0))), events, ..Default::default() };
-        let mut meta = FrameInspectMeta::default();
-        let mut out = ctx.run_ui(raw, |ui| {
-            let _ = render_transform_modal(ui.ctx(), app, state, &tokens, &mut meta, &mut PendingUiIntents::default());
-        });
-        out.textures_delta.clear();
-        (meta, out.shapes)
+        let mut raw = h.raw_input();
+        raw.events = events;
+        h.run_with_input(raw, |ui, tokens, meta, intents| {
+            let _ = render_transform_modal(ui.ctx(), app, state, tokens, meta, intents);
+        })
     };
     let click = |app: &UiApp, state: &mut TransformModalsEguiState, wid: &str| {
-        let pos = frame(app, state, Vec::new()).0.find_by_widget_id(wid).unwrap_or_else(|| panic!("`{wid}`")).clipped_rect.center();
+        let pos = frame(app, state, Vec::new()).meta.find_by_widget_id(wid).unwrap_or_else(|| panic!("`{wid}`")).clipped_rect.center();
         let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
         let _ = frame(app, state, vec![egui::Event::PointerMoved(pos), button(true)]);
         let _ = frame(app, state, vec![button(false)]);
@@ -713,7 +687,7 @@ fn removing_a_filter_rule_updates_the_formula_and_custom_zero_anchor_is_shown() 
     state.mv_filter.filter_formula_draft = String::from("[Variable 1] < 2");
     click(&app, &mut state, "edit.transform.mv_filter.row.0.remove");
     assert_eq!(state.mv_filter.filter_formula_draft, "[Variable 1] < 2");
-    assert!(frame(&app, &mut state, Vec::new()).0.find_by_widget_id("edit.transform.mv_filter.formula_differs").is_some());
+    assert!(frame(&app, &mut state, Vec::new()).meta.find_by_widget_id("edit.transform.mv_filter.formula_differs").is_some());
 
     // Normalize hydrates Custom fixed value into an editable input, and names a Hooked anchor as read-only Custom.
     let spec = AnalysisSpec::new(
@@ -734,14 +708,7 @@ fn removing_a_filter_rule_updates_the_formula_and_custom_zero_anchor_is_shown() 
     app.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(spec), ..Default::default() };
     let mut norm = TransformModalsEguiState::default();
     let _ = frame(&app, &mut norm, Vec::new());
-    let (_, shapes) = frame(&app, &mut norm, Vec::new());
-    let texts: Vec<String> = shapes
-        .iter()
-        .filter_map(|s| match &s.shape {
-            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
-            _ => None,
-        })
-        .collect();
+    let texts = frame(&app, &mut norm, Vec::new()).texts();
     assert!(texts.iter().any(|t| t == "(Custom: Linked constant (Info Sheet: Blank))"), "{texts:?}");
     assert!(texts.iter().any(|t| t == "42"), "{texts:?}");
 }
@@ -922,7 +889,6 @@ fn remove_baseline_modal_roundtrips_all_baseline_kinds_ops_retain_and_validation
     use super::{TransformModalKind, build_standalone_transform_params};
     use crate::UiApp;
     use crate::dialogs_canvas::ActiveDialog;
-    use crate::egui_shell::{FrameInspectMeta, Tokens};
 
     let mut doc = ProjectDocument::new("RemoveBaseline Parity").unwrap();
     let mut xy = XyTable::new(SubcolumnMode::Single, 4, 5).unwrap();
@@ -1008,16 +974,12 @@ fn remove_baseline_modal_roundtrips_all_baseline_kinds_ops_retain_and_validation
         target_sheet_id: Some(SheetId::new("col-3")),
         ..Default::default()
     };
-    let ctx = egui::Context::default();
-    let tokens = Tokens::default();
-    let mut meta = FrameInspectMeta::default();
-    let mut out = ctx.run_ui(
-        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))), ..Default::default() },
-        |ui| {
-            let _ = render_transform_modal(ui.ctx(), &app, &mut ui_st, &tokens, &mut meta, &mut PendingUiIntents::default());
-        },
-    );
-    out.textures_delta.clear();
+    let h = EguiUnitHarness::new(900.0, 700.0);
+    let meta = h
+        .run(|ui, tokens, m, intents| {
+            let _ = render_transform_modal(ui.ctx(), &app, &mut ui_st, tokens, m, intents);
+        })
+        .meta;
     for wid in ["edit.transform.baseline_source.ols_linear_x", "edit.transform.baseline_source.paired_every_other"] {
         let e = meta.find_by_widget_id(wid).unwrap_or_else(|| panic!("missing `{wid}`"));
         assert!(!e.enabled, "`{wid}` must be disabled on 3-column non-XY table");
@@ -1033,7 +995,7 @@ fn transform_values_modal_supports_log_m_units_zero_x_substitute_and_interchange
     use super::{TransformModalKind, build_standalone_transform_params};
     use crate::UiApp;
     use crate::dialogs_canvas::ActiveDialog;
-    use crate::egui_shell::{FrameInspectMeta, Tokens};
+    use crate::egui_shell::FrameInspectMeta;
 
     let mut doc = ProjectDocument::new("TransformValues Parity").unwrap();
     let mut xy1 = XyTable::new(SubcolumnMode::Single, 1, 3).unwrap();
@@ -1098,8 +1060,7 @@ fn transform_values_modal_supports_log_m_units_zero_x_substitute_and_interchange
 
     // 4. UI renders unit dropdown & zero_x_substitute when ConcentrationToLogM active; interchange_xy disabled on multi-Y / Column.
     app.canvas_dialogs.active_dialog = ActiveDialog::None;
-    let ctx = egui::Context::default();
-    let tokens = Tokens::default();
+    let h = EguiUnitHarness::new(900.0, 760.0);
     let run_tv = |sheet_id: &str, x_slug: Option<&str>| {
         let mut s = TransformModalsEguiState {
             open_kind: Some(TransformModalKind::TransformValues),
@@ -1111,14 +1072,11 @@ fn transform_values_modal_supports_log_m_units_zero_x_substitute_and_interchange
             if pass == 1 {
                 s.values.standalone_x_preset = x_slug.map(str::to_owned);
             }
-            meta = FrameInspectMeta::default();
-            let mut out = ctx.run_ui(
-                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 760.0))), ..Default::default() },
-                |ui| {
-                    let _ = render_transform_modal(ui.ctx(), &app, &mut s, &tokens, &mut meta, &mut PendingUiIntents::default());
-                },
-            );
-            out.textures_delta.clear();
+            meta = h
+                .run(|ui, tokens, m, intents| {
+                    let _ = render_transform_modal(ui.ctx(), &app, &mut s, tokens, m, intents);
+                })
+                .meta;
         }
         meta
     };
@@ -1362,4 +1320,123 @@ fn row_sample_dialog_leaves_the_seed_empty_when_the_random_source_fails() {
     assert_eq!(state.random_sample.seed_draft, "", "the user must type a seed; none may be made up");
     let err = super::random_sample::validate_and_build_random_sample_spec(None, &state, None).unwrap_err();
     assert!(err.contains("RNG seed must be a whole number"), "{err}");
+}
+
+#[test]
+fn untouched_tab_visit_and_commit_preserve_pharmacology_baseline_and_extract_specs() {
+    use super::TransformModalKind;
+    use crate::UiApp;
+    use crate::dialogs_canvas::ActiveDialog;
+    use crate::egui_shell::{FrameInspectMeta, Tokens};
+    use curvebook_doc::{
+        BaselineKind, BaselineOperation, Cell, DataSheet, ExtractColumnRef, ExtractRoleBindings, MultipleVariablesTable, ProjectDocument, SheetId,
+        SubcolumnMode, TableArchetype, TableKind, VariableRole, XyTable,
+    };
+    use curvebook_engine::Session;
+
+    let mut doc = ProjectDocument::new("Untouched Transform Unit").unwrap();
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 3).unwrap();
+    for (r, x) in [1.0, 2.0, 4.0].into_iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x)).unwrap();
+        xy.data_sets[0].cells[r][0] = Cell::number(x * 10.0);
+        xy.data_sets[1].cells[r][0] = Cell::number(x * 20.0);
+    }
+    doc.add_data_sheet(DataSheet::new("xy-1", "XY", TableArchetype::Xy(xy)).unwrap()).unwrap();
+    let mut mv = MultipleVariablesTable::new(2, 3).unwrap();
+    mv.variables[0].title = String::from("Dose");
+    mv.variables[0].role = VariableRole::Continuous;
+    mv.variables[1].title = String::from("Resp");
+    mv.variables[1].role = VariableRole::Continuous;
+    for r in 0..3 {
+        mv.variables[0].cells[r] = Cell::number((r + 1) as f64);
+        mv.variables[1].cells[r] = Cell::number(((r + 1) * 5) as f64);
+    }
+    doc.add_data_sheet(DataSheet::new("mv-1", "MV", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    let xy_ds = app.document().data_sheet(&SheetId::new("xy-1")).unwrap().clone();
+    let mv_ds = app.document().data_sheet(&SheetId::new("mv-1")).unwrap().clone();
+
+    // F1: clicking Standard Functions tab preserves saved LineweaverBurk; explicit `pharmacology.none` clears it.
+    let pharm_spec = math_spec(None, None, Some(PharmacologyTransformPreset::LineweaverBurk), Some(1e-6));
+    app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-lb") };
+    app.canvas_dialogs.edit_params.draft = Some(pharm_spec);
+    let mut st = TransformModalsEguiState::default();
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    let render_once = |app: &UiApp, state: &mut TransformModalsEguiState, events: Vec<egui::Event>| {
+        let raw =
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 680.0))), events, ..Default::default() };
+        let (mut meta, mut intents) = (FrameInspectMeta::default(), PendingUiIntents::default());
+        let mut out = ctx.run_ui(raw, |ui| {
+            let _ = render_transform_modal(ui.ctx(), app, state, &tokens, &mut meta, &mut intents);
+        });
+        out.textures_delta.clear();
+        (meta, intents)
+    };
+    let click = |app: &UiApp, state: &mut TransformModalsEguiState, wid: &str| {
+        let _ = render_once(app, state, Vec::new());
+        let pos = render_once(app, state, Vec::new()).0.find_by_widget_id(wid).unwrap_or_else(|| panic!("missing `{wid}`")).clipped_rect.center();
+        let btn = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let _ = render_once(app, state, vec![egui::Event::PointerMoved(pos), btn(true)]);
+        render_once(app, state, vec![btn(false)]).1
+    };
+    let tab_intents = click(&app, &mut st, "edit.transform.mode.standard");
+    assert!(!st.values.pharmacology_mode);
+    assert!(tab_intents.intents().is_empty(), "switching to Standard Functions tab must not mutate draft: {:?}", tab_intents.intents());
+    let mut commit_intents = PendingUiIntents::default();
+    assert!(commit_edit_transform_draft_if_needed(&app, Some(&xy_ds), TransformModalKind::TransformValues, &mut st, &mut commit_intents));
+    assert!(commit_intents.intents().is_empty(), "untouched OK must not emit draft patch");
+    let _ = click(&app, &mut st, "edit.transform.mode.pharmacology");
+    let clear_intents = click(&app, &mut st, "edit.transform.pharmacology.none");
+    assert!(clear_intents.intents().iter().any(|i| matches!(
+        i,
+        UiIntent::SetEditParamsDraft { spec }
+            if matches!(&spec.kind, AnalysisKind::Transform(TransformAnalysisSpec::Math { pharmacology_preset: None, .. }))
+    )));
+
+    // F2 & F3: untouched RemoveBaseline (`Some(ColumnsRowWise)`) & ExtractAndRearrange emit zero rewrites.
+    let rb_spec = AnalysisSpec::new(
+        "res-rb",
+        "xy-1",
+        AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
+            baseline_columns: vec![0, 1],
+            operation: BaselineOperation::Ratio,
+            baseline_kind: Some(BaselineKind::ColumnsRowWise(vec![0, 1])),
+            retain_unselected_columns: false,
+        }),
+    )
+    .unwrap();
+    app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-rb") };
+    app.canvas_dialogs.edit_params.draft = Some(rb_spec);
+    sync_transform_edit_state(&app, &mut st);
+    let mut rb_intents = PendingUiIntents::default();
+    assert!(commit_edit_transform_draft_if_needed(&app, Some(&xy_ds), TransformModalKind::RemoveBaseline, &mut st, &mut rb_intents));
+    assert!(rb_intents.intents().is_empty(), "untouched RemoveBaseline must not rewrite baseline_kind");
+
+    let ext_spec = AnalysisSpec::new(
+        "res-ext",
+        "mv-1",
+        AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
+            filter_formula: None,
+            target_archetype: TableKind::Xy,
+            derived_columns: Vec::new(),
+            complete_rows_only: false,
+            subject_column: None,
+            row_title_column: None,
+            contingency_count_column: None,
+            include_variable_name_prefixes: false,
+            roles: Some(ExtractRoleBindings {
+                x: Some(ExtractColumnRef::Name(String::from("Dose"))),
+                response: Some(ExtractColumnRef::Name(String::from("Resp"))),
+                ..Default::default()
+            }),
+        }),
+    )
+    .unwrap();
+    app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-ext") };
+    app.canvas_dialogs.edit_params.draft = Some(ext_spec);
+    sync_transform_edit_state(&app, &mut st);
+    let mut ext_intents = PendingUiIntents::default();
+    assert!(commit_edit_transform_draft_if_needed(&app, Some(&mv_ds), TransformModalKind::ExtractAndRearrange, &mut st, &mut ext_intents));
+    assert!(ext_intents.intents().is_empty(), "untouched ExtractAndRearrange must not rewrite selected_data_sets");
 }

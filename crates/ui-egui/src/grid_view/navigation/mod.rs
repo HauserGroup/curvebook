@@ -3,6 +3,9 @@
 
 mod coords;
 mod input;
+mod select;
+
+pub use select::{SelectColumnOutcome, SelectExcludedOutcome};
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -211,6 +214,14 @@ impl GridViewState {
         self.selection_belongs_to(sheet_id).then_some(self.active_x_cell).flatten()
     }
 
+    /// Return the active X-column `(anchor, active)` cell range only when the current selection belongs to `sheet_id`.
+    #[must_use]
+    pub fn active_x_range_for_sheet(&self, sheet_id: &SheetId) -> Option<((usize, usize), (usize, usize))> {
+        let active = self.active_x_cell_for_sheet(sheet_id)?;
+        let anchor = self.active_x_anchor.unwrap_or(active);
+        Some((anchor, active))
+    }
+
     /// Return rectangular `(start, end)` selection bounds only when the selection belongs to `sheet_id` (`W3`).
     #[must_use]
     pub fn selection_bounds_for_sheet(&self, sheet_id: &SheetId) -> Option<(GridCellCoord, GridCellCoord)> {
@@ -271,6 +282,7 @@ impl GridViewState {
     /// Clear active cell, anchor, discontiguous selection, and sheet binding.
     pub fn clear_selection(&mut self) {
         self.active_x_cell = None;
+        self.active_x_anchor = None;
         self.tool.active = None;
         self.tool.anchor = None;
         self.selected_rows.clear();
@@ -284,6 +296,7 @@ impl GridViewState {
     pub fn select_single_for_sheet(&mut self, sheet_id: &SheetId, coord: GridCellCoord) {
         self.selection_sheet_id = Some(sheet_id.clone());
         self.active_x_cell = None;
+        self.active_x_anchor = None;
         self.tool.select_single(coord);
         self.selected_rows = vec![coord.row];
         self.selected_coords = vec![coord];
@@ -293,11 +306,17 @@ impl GridViewState {
 
     /// Focus/select a single X-column cell and bind selection ownership to `sheet_id` (`GAP-07-02`, `W3`).
     pub fn select_x_cell_for_sheet(&mut self, sheet_id: &SheetId, row: usize, subcol: usize) {
+        self.select_x_range_for_sheet(sheet_id, (row, subcol), (row, subcol), vec![row]);
+    }
+
+    /// Select a rectangular X/Time column range `(anchor, active)` and bind selection ownership to `sheet_id`.
+    pub fn select_x_range_for_sheet(&mut self, sheet_id: &SheetId, anchor: (usize, usize), active: (usize, usize), selected_rows: Vec<usize>) {
         self.selection_sheet_id = Some(sheet_id.clone());
-        self.active_x_cell = Some((row, subcol));
+        self.active_x_anchor = Some(anchor);
+        self.active_x_cell = Some(active);
         self.tool.active = None;
         self.tool.anchor = None;
-        self.selected_rows = vec![row];
+        self.selected_rows = selected_rows;
         self.selected_coords.clear();
         self.selected_ranges.clear();
         self.selected_col_subcols.clear();
@@ -307,6 +326,7 @@ impl GridViewState {
     pub fn set_selected_coords_for_sheet(&mut self, sheet_id: &SheetId, mut coords: Vec<GridCellCoord>) {
         self.selection_sheet_id = Some(sheet_id.clone());
         self.active_x_cell = None;
+        self.active_x_anchor = None;
         self.selected_ranges.clear();
         match coords.as_slice() {
             [] => {
@@ -352,6 +372,7 @@ impl GridViewState {
         }
         self.selection_sheet_id = Some(sheet.id.clone());
         self.active_x_cell = None;
+        self.active_x_anchor = None;
         self.tool.extend_selection(coord);
         self.selected_coords.clear();
         self.selected_ranges.clear();
@@ -413,6 +434,7 @@ impl GridViewState {
         }
         self.selection_sheet_id = Some(sheet.id.clone());
         self.active_x_cell = None;
+        self.active_x_anchor = None;
         if !self.selected_ranges.is_empty() {
             self.toggle_cmd_in_block_ranges(sheet, coord);
             return;
@@ -496,6 +518,7 @@ impl GridViewState {
         }
         self.selection_sheet_id = Some(sheet.id.clone());
         self.active_x_cell = None;
+        self.active_x_anchor = None;
         let total_rows = sheet.archetype.row_count();
         if total_rows == 0 {
             self.selected_rows.clear();
@@ -936,6 +959,7 @@ impl GridViewState {
         let next = GridCellCoord::new(next_row, col, subcol);
         self.selection_sheet_id = Some(sheet.id.clone());
         self.active_x_cell = None;
+        self.active_x_anchor = None;
         self.selected_coords.clear();
         self.selected_ranges.clear();
         self.selected_col_subcols.clear();

@@ -63,7 +63,7 @@ pub(crate) fn emit_random_intercept_reml_with_policy(
     push_scalar(out, "REML BIC", None, reml.bic);
     push_reml_df_scalars(out, &reml.fixed_terms, &reml.satterthwaite_df, &reml.kenward_roger_df);
 
-    let mut vc_tab = TabBuilder::new("mixed-reml", "Mixed-effects REML variance components", ResultTabKind::ParametersAndConfidenceIntervals)
+    let mut vc_tab = TabBuilder::new("mixed-reml", "Mixed-Effects REML Variance Components", ResultTabKind::ParametersAndConfidenceIntervals)
         .headers(["Component", "Variance", "ICC", "LRT chi2", "LRT P"])
         .row(
             "Subject",
@@ -181,7 +181,7 @@ pub(crate) fn emit_multi_vc_rm_reml_with_policy(
     push_scalar(out, "REML BIC", None, mres.bic);
     push_reml_df_scalars(out, &mres.fixed_terms, &mres.satterthwaite_df, &mres.kenward_roger_df);
 
-    let mut vc_tab = TabBuilder::new("mixed-reml", "Mixed-effects REML variance components", ResultTabKind::ParametersAndConfidenceIntervals)
+    let mut vc_tab = TabBuilder::new("mixed-reml", "Mixed-Effects REML Variance Components", ResultTabKind::ParametersAndConfidenceIntervals)
         .headers(["Component", "Variance", "SD", "% of total"]);
     for (idx, (_, row_title, _)) in strata.iter().enumerate() {
         let var = mres.variance_components.get(idx).map_or(0.0, |(_, v)| *v);
@@ -319,8 +319,8 @@ pub(crate) fn emit_unstructured_rm_reml(
             expl.push_str(&format!(" Excluded all-missing timepoint(s): {}.", dropped_labels.join(", ")));
         }
         (
-            "Estimated residual covariance matrix (shrinkage fallback; REML not fitted)",
-            "Estimated residual correlation matrix (shrinkage fallback; REML not fitted)",
+            "Estimated Residual Covariance Matrix (Shrinkage Fallback; REML Not Fitted)",
+            "Estimated Residual Correlation Matrix (Shrinkage Fallback; REML Not Fitted)",
             fnotes,
             format!(
                 "t = {}, REML skipped, fallback df = {fallback_df:.2}, mean diag var = {}",
@@ -359,8 +359,8 @@ pub(crate) fn emit_unstructured_rm_reml(
             ));
         }
         (
-            "Estimated residual covariance matrix (REML)",
-            "Estimated residual correlation matrix (REML)",
+            "Estimated Residual Covariance Matrix (REML)",
+            "Estimated Residual Correlation Matrix (REML)",
             fnotes,
             format!(
                 "t = {}, REML logL = {:.2}, mean diag var = {}",
@@ -446,7 +446,7 @@ pub(crate) fn emit_ar1_rm_reml(
     }
 
     let rho_row_label = if ares.rho_sign_unidentifiable { "Autocorrelation (|rho|; sign unidentifiable)" } else { "Autocorrelation (rho)" };
-    let mut param_tab = TabBuilder::new("ar1-reml", "Mixed-effects REML AR(1) covariance", ResultTabKind::ParametersAndConfidenceIntervals)
+    let mut param_tab = TabBuilder::new("ar1-reml", "Mixed-Effects REML AR(1) Covariance", ResultTabKind::ParametersAndConfidenceIntervals)
         .headers(["Parameter", "Estimate"])
         .row("Residual variance (sigma^2)", [text_cell("Residual variance (sigma^2)"), num_cell(ares.sigma2)])
         .row(rho_row_label, [text_cell(rho_row_label), num_cell(ares.rho)]);
@@ -463,14 +463,14 @@ pub(crate) fn emit_ar1_rm_reml(
 
     out.tabs.push(build_matrix_tab(
         "ar1-reml-covariance",
-        "Estimated AR(1) residual covariance matrix (REML)",
+        "Estimated AR(1) Residual Covariance Matrix (REML)",
         &ares.timepoint_labels,
         &ares.covariance_matrix,
         footnotes.clone(),
     ));
     out.tabs.push(build_matrix_tab(
         "ar1-reml-correlation",
-        "Estimated AR(1) residual correlation matrix (REML)",
+        "Estimated AR(1) Residual Correlation Matrix (REML)",
         &ares.timepoint_labels,
         &ares.correlation_matrix,
         footnotes,

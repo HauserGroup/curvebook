@@ -66,6 +66,21 @@ pub struct PasteLinkXlsxFields {
     pub xlsx_fill_merged_cells: Option<bool>,
 }
 
+impl PasteLinkXlsxFields {
+    const fn has_any(&self) -> bool {
+        self.xlsx_sheet.is_some()
+            || self.xlsx_cell_range.is_some()
+            || self.xlsx_table_name.is_some()
+            || self.xlsx_defined_name.is_some()
+            || self.xlsx_defined_name_scope.is_some()
+            || self.xlsx_include_totals_row.is_some()
+            || self.xlsx_skip_rows.is_some()
+            || self.xlsx_header_rows.is_some()
+            || self.xlsx_has_row_titles.is_some()
+            || self.xlsx_fill_merged_cells.is_some()
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct PasteLinkParams {
     /// Destination data sheet identifier.
@@ -241,6 +256,27 @@ pub(super) fn build_paste_link_spec(
 ) -> Result<(ImportLinkSpec, Option<OwnedSourcePayload>), EngineError> {
     let resolved_baseline = resolve_baseline_adjustment(p.baseline.clone())?;
     if let Some(raw_spec) = &p.link_spec {
+        for (present, ptr, name) in [
+            (p.source_sheet_id.is_some(), "/source_sheet_id", "source_sheet_id"),
+            (p.source_kind.is_some(), "/source_kind", "source_kind"),
+            (p.tab_id.is_some(), "/tab_id", "tab_id"),
+            (p.source_range.is_some(), "/source_range", "source_range"),
+            (p.source_path.is_some(), "/source_path", "source_path"),
+            (p.xlsx.has_any(), "/xlsx_sheet", "xlsx_*"),
+            (p.delimiter.is_some(), "/delimiter", "delimiter"),
+            (p.decimal_separator.is_some(), "/decimal_separator", "decimal_separator"),
+            (p.normalize_decimal.is_some(), "/normalize_decimal", "normalize_decimal"),
+            (p.filter.is_some(), "/filter", "filter"),
+            (p.placement.start_row.is_some(), "/start_row", "start_row"),
+            (p.placement.start_col.is_some(), "/start_col", "start_col"),
+            (p.placement.start_subcol.is_some(), "/start_subcol", "start_subcol"),
+            (p.placement.mode.is_some(), "/mode", "mode"),
+            (p.placement.skip_contiguous_blanks.is_some(), "/skip_contiguous_blanks", "skip_contiguous_blanks"),
+        ] {
+            if present {
+                return Err(crate::cmd::helpers::bad_input_ptr(ptr, format!("`{name}` cannot be combined with `link_spec`")));
+            }
+        }
         let mut parsed: ImportLinkSpec = deserialize_strict(raw_spec, "/link_spec").map_err(|mut err| {
             if err.remediation.is_none() {
                 err.remediation = Some(String::from("Provide a valid ImportLinkSpec object or omit `link_spec` to use shorthand parameters."));
@@ -250,6 +286,12 @@ pub(super) fn build_paste_link_spec(
         policy.normalize_stored_link_source(&mut parsed.source)?;
         if let LinkSource::InternalSheet { sheet_id, kind, tab_id, .. } = &mut parsed.source {
             validate_internal_link_kind(doc, sheet_id, *kind)?;
+            if *kind == InternalLinkKind::DataSheet && tab_id.is_some() {
+                return Err(crate::cmd::helpers::bad_input_ptr(
+                    "/link_spec/source/tab_id",
+                    "`tab_id` applies only when linking from a ResultSheet, not a DataSheet",
+                ));
+            }
             if matches!(kind, InternalLinkKind::AnalyzableResultSheet | InternalLinkKind::TerminalResultSheet)
                 && let Some(raw_tab) = tab_id.as_mut()
                 && let Some(res) = doc.result_sheet(sheet_id)
@@ -290,12 +332,30 @@ pub(super) fn build_paste_link_spec(
 
     let mut preread_payload = None;
     let source = if let Some(src_str) = p.source_sheet_id.as_deref() {
+        for (present, ptr, name) in [
+            (p.source_path.is_some(), "/source_path", "source_path"),
+            (p.xlsx.has_any(), "/xlsx_sheet", "xlsx_*"),
+            (p.delimiter.is_some(), "/delimiter", "delimiter"),
+            (p.decimal_separator.is_some(), "/decimal_separator", "decimal_separator"),
+            (p.normalize_decimal.is_some(), "/normalize_decimal", "normalize_decimal"),
+            (p.record_source_constants == Some(true), "/record_source_constants", "record_source_constants"),
+        ] {
+            if present {
+                return Err(crate::cmd::helpers::bad_input_ptr(
+                    ptr,
+                    format!("`{name}` is not applicable when linking from internal `source_sheet_id`"),
+                ));
+            }
+        }
         let src_id = parse_sheet_id(src_str)?;
         if &src_id == target_id {
             return Err(EngineError::with_code(ErrorCode::CycleDetected, format!("self-link on `{target_id}` would create a DAG cycle"))
                 .with_remediation("Link from a different upstream data or result sheet."));
         }
         let kind = resolve_internal_link_kind(doc, &src_id, p.source_kind.as_deref())?;
+        if kind == InternalLinkKind::DataSheet && p.tab_id.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/tab_id", "`tab_id` applies only when linking from a ResultSheet, not a DataSheet"));
+        }
         let tab_id = match p.tab_id.as_deref() {
             Some(raw_tab) if matches!(kind, InternalLinkKind::AnalyzableResultSheet | InternalLinkKind::TerminalResultSheet) => {
                 let res = doc
@@ -312,12 +372,36 @@ pub(super) fn build_paste_link_spec(
         };
         LinkSource::InternalSheet { sheet_id: src_id, kind, tab_id, range }
     } else if let Some(path) = p.source_path.as_deref() {
+        for (present, ptr, name) in [
+            (p.source_kind.is_some(), "/source_kind", "source_kind"),
+            (p.tab_id.is_some(), "/tab_id", "tab_id"),
+            (p.source_range.is_some(), "/source_range", "source_range"),
+        ] {
+            if present {
+                return Err(crate::cmd::helpers::bad_input_ptr(
+                    ptr,
+                    format!("`{name}` applies only to internal `source_sheet_id` links, not external `source_path`"),
+                ));
+            }
+        }
         let is_xlsx = path.to_ascii_lowercase().ends_with(".xlsx")
             || p.xlsx.xlsx_sheet.is_some()
             || p.xlsx.xlsx_cell_range.is_some()
             || p.xlsx.xlsx_table_name.is_some()
             || p.xlsx.xlsx_defined_name.is_some();
         if is_xlsx {
+            for (present, ptr, name) in [
+                (p.delimiter.is_some(), "/delimiter", "delimiter"),
+                (p.decimal_separator.is_some(), "/decimal_separator", "decimal_separator"),
+                (p.normalize_decimal.is_some(), "/normalize_decimal", "normalize_decimal"),
+            ] {
+                if present {
+                    return Err(crate::cmd::helpers::bad_input_ptr(
+                        ptr,
+                        format!("`{name}` applies only to delimited CSV/TSV links, not `.xlsx` links"),
+                    ));
+                }
+            }
             let selector_count = usize::from(p.xlsx.xlsx_table_name.is_some())
                 + usize::from(p.xlsx.xlsx_defined_name.is_some())
                 + usize::from(p.xlsx.xlsx_sheet.is_some());
@@ -326,6 +410,46 @@ pub(super) fn build_paste_link_spec(
                     ErrorCode::BadInput,
                     "specify at most one of `xlsx_table_name`, `xlsx_defined_name`, or `xlsx_sheet`",
                 ));
+            }
+            if p.xlsx.xlsx_table_name.is_some() {
+                if p.xlsx.xlsx_cell_range.is_some() {
+                    return Err(crate::cmd::helpers::bad_input_ptr(
+                        "/xlsx_cell_range",
+                        "`xlsx_cell_range` cannot be combined with `xlsx_table_name`",
+                    ));
+                }
+                if p.xlsx.xlsx_defined_name_scope.is_some() {
+                    return Err(crate::cmd::helpers::bad_input_ptr(
+                        "/xlsx_defined_name_scope",
+                        "`xlsx_defined_name_scope` requires `xlsx_defined_name`",
+                    ));
+                }
+            } else if p.xlsx.xlsx_defined_name.is_some() {
+                if p.xlsx.xlsx_cell_range.is_some() {
+                    return Err(crate::cmd::helpers::bad_input_ptr(
+                        "/xlsx_cell_range",
+                        "`xlsx_cell_range` cannot be combined with `xlsx_defined_name`",
+                    ));
+                }
+                if p.xlsx.xlsx_include_totals_row.is_some() {
+                    return Err(crate::cmd::helpers::bad_input_ptr(
+                        "/xlsx_include_totals_row",
+                        "`xlsx_include_totals_row` requires `xlsx_table_name`",
+                    ));
+                }
+            } else {
+                if p.xlsx.xlsx_include_totals_row.is_some() {
+                    return Err(crate::cmd::helpers::bad_input_ptr(
+                        "/xlsx_include_totals_row",
+                        "`xlsx_include_totals_row` requires `xlsx_table_name`",
+                    ));
+                }
+                if p.xlsx.xlsx_defined_name_scope.is_some() {
+                    return Err(crate::cmd::helpers::bad_input_ptr(
+                        "/xlsx_defined_name_scope",
+                        "`xlsx_defined_name_scope` requires `xlsx_defined_name`",
+                    ));
+                }
             }
             let bytes = policy.read_binary_file(path, "linked workbook", MAX_ARCHIVE_FILE_BYTES)?;
             let source_digest = super::provenance::short_sha256_hex(&bytes);
@@ -368,6 +492,12 @@ pub(super) fn build_paste_link_spec(
             preread_payload = Some(OwnedSourcePayload::Workbook { grid, source_digest });
             src
         } else {
+            if p.xlsx.has_any() {
+                return Err(crate::cmd::helpers::bad_input_ptr(
+                    "/source_path",
+                    "`xlsx_*` parameters apply only to `.xlsx` workbook links, not delimited CSV/TSV files",
+                ));
+            }
             let raw_bytes = policy.read_binary_file(path, "external link file", MAX_CSV_FILE_BYTES)?;
             let source_digest = super::provenance::short_sha256_hex(&raw_bytes);
             let preview_text = curvebook_format::decode_delimited_text_bytes(&raw_bytes, "external link file")?;
@@ -450,6 +580,7 @@ pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<C
         exclude_row_predicate: spec.filter.exclude_row_predicate.clone(),
         link_id: Some(link_id),
         provenance_summary: Some(provenance_summary),
+        ..ImportPipelineOptions::default()
     };
 
     // `Session::execute` rolls back the full document on any error (`CB-1648`).

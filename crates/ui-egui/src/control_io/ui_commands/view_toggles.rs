@@ -8,9 +8,10 @@ use curvebook_tools::{GridCellCoord, PhysicalUnit};
 use serde_json::{Value, json};
 
 use crate::UiApp;
+use crate::control_io::ControlCallError;
 use crate::control_io::params::{
-    opt_bool_param, opt_finite_f64_param, opt_non_empty_str_param, opt_str_param, opt_usize_param, resolve_sheet_id_param,
-    resolve_target_sheet_matching,
+    bad_input_pointer_err, first_non_null_key, has_non_null_key, opt_bool_param, opt_finite_f64_param, opt_non_empty_str_param, opt_str_param,
+    opt_usize_param, reject_unknown_keys, reject_unknown_keys_in_object, resolve_sheet_id_param, resolve_target_sheet_matching,
 };
 use crate::dialogs_canvas::ActiveInspector;
 use crate::egui_shell::intents::{
@@ -24,16 +25,30 @@ use crate::interaction::{UiInputEvent, ViewportMetrics, dispatch_ui_event};
 use crate::theme::UiThemeMode;
 use crate::workspace_nav::ActiveWorkspacePane;
 
-pub(super) fn dispatch_ui_event_cmd(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+const BARE_UI_EVENT_ALLOWED_KEYS: &[&str] =
+    &["PointerDown", "PointerMove", "PointerUp", "DoubleClick", "WheelZoom", "PinchZoom", "InertialPan", "KeyDown", "TextInput", "metrics"];
+
+pub(super) fn dispatch_ui_event_cmd(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    if params.get("event").is_some() {
+        reject_unknown_keys(params, "ui.event.dispatch", &["event", "metrics"])?;
+    } else {
+        reject_unknown_keys(params, "ui.event.dispatch", BARE_UI_EVENT_ALLOWED_KEYS)?;
+    }
+    if let Some(m) = params.get("metrics").filter(|v| !v.is_null()) {
+        let Some(obj) = m.as_object() else {
+            return Err(bad_input_pointer_err("/metrics", "ui.event.dispatch `metrics` must be a JSON object").into());
+        };
+        reject_unknown_keys_in_object(obj, "ui.event.dispatch", "/metrics", &["logical_width", "logical_height", "scale_factor"])?;
+    }
     let ev_val = params.get("event").unwrap_or(params);
     let event: UiInputEvent = serde_json::from_value(ev_val.clone()).map_err(|err| format!("invalid ui.event.dispatch payload: {err}"))?;
-    let metrics: ViewportMetrics = if let Some(m) = params.get("metrics") {
+    let metrics: ViewportMetrics = if let Some(m) = params.get("metrics").filter(|v| !v.is_null()) {
         serde_json::from_value(m.clone()).map_err(|err| format!("invalid viewport metrics: {err}"))?
     } else {
         ViewportMetrics::default()
     };
     let outcome = dispatch_ui_event(app, event, metrics)?;
-    serde_json::to_value(outcome).map_err(|err| format!("failed to serialize ui event outcome: {err}"))
+    serde_json::to_value(outcome).map_err(|err| ControlCallError::from(format!("failed to serialize ui event outcome: {err}")))
 }
 
 pub(super) fn dispatch_ui_split_toggle(app: &mut UiApp, params: &Value) -> Result<Value, String> {
@@ -56,8 +71,13 @@ pub(super) fn dispatch_ui_split_toggle(app: &mut UiApp, params: &Value) -> Resul
     }))
 }
 
-pub(super) fn dispatch_ui_brush_point(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+pub(super) fn dispatch_ui_brush_point(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
     if opt_bool_param(params, &["clear"])? == Some(true) {
+        if let Some(conflict) = first_non_null_key(params, &["sheet_id", "sheetId", "row", "col", "subcol"]) {
+            return Err(
+                bad_input_pointer_err(format!("/{conflict}"), format!("ui.brush.point cannot combine `clear: true` with `{conflict}`")).into()
+            );
+        }
         apply_clear_brush(app);
         return Ok(json!({ "brushed_cell": Value::Null }));
     }
@@ -90,11 +110,21 @@ fn workspace_layout_json(preset_name: &str, prefs: crate::WorkspaceLayoutPrefere
     map.insert(String::from("trailing_collapsed_rail"), json!(prefs.trailing_collapsed_rail));
     map.insert(String::from("leading_width_pt"), json!(prefs.leading_width_pt));
     map.insert(String::from("trailing_width_pt"), json!(prefs.trailing_width_pt));
+    map.insert(String::from("nav_split_fraction"), json!(prefs.nav_split_fraction));
     Value::Object(map)
 }
 
-pub(super) fn dispatch_ui_workspace_preset(app: &mut UiApp, params: &Value) -> Result<Value, String> {
-    let raw = opt_non_empty_str_param(params, &["preset", "mode", "value"])?
+pub(super) fn dispatch_ui_workspace_preset(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    let keys = ["preset", "mode", "value"];
+    let present: Vec<&str> = keys.iter().copied().filter(|k| has_non_null_key(params, k)).collect();
+    if present.len() > 1 {
+        return Err(bad_input_pointer_err(
+            format!("/{}", present[1]),
+            format!("ui.workspace.preset cannot combine `{}` with `{}`", present[0], present[1]),
+        )
+        .into());
+    }
+    let raw = opt_non_empty_str_param(params, &keys)?
         .ok_or_else(|| String::from("ui.workspace.preset requires `preset` (default | data_prep | modeling | publication | compact)"))?;
     let preset = crate::WorkspacePreset::from_name(raw)
         .ok_or_else(|| format!("unknown workspace preset `{raw}`; expected default, data_prep, modeling, publication, or compact"))?;
@@ -209,7 +239,7 @@ pub(in crate::control_io) fn theme_mode_name(mode: UiThemeMode) -> &'static str 
     enum_canonical_name(THEME_MODES, mode)
 }
 
-pub(super) type UiToggleFn = fn(&mut UiApp, &Value) -> Result<Value, String>;
+pub(super) type UiToggleFn = fn(&mut UiApp, &Value) -> Result<Value, ControlCallError>;
 
 const fn graph_studio_tab_slug(tab: crate::egui_shell::trailing_studio::GraphStudioTab) -> &'static str {
     use crate::egui_shell::trailing_studio::GraphStudioTab;
@@ -304,7 +334,13 @@ fn open_graph_inspector_impl(
     };
 
     let series_len = app.document().graph_sheet(&target_gid).map_or(0, |gs| gs.spec.series.len());
-    let clamped_series = series_index.map(|idx| if series_len == 0 { 0 } else { idx.min(series_len.saturating_sub(1)) });
+    let validated_series = match series_index {
+        None => None,
+        Some(idx) if idx < series_len => Some(idx),
+        Some(idx) => {
+            return Err(format!("`series_index` {idx} out of range (graph has {series_len} series)"));
+        }
+    };
 
     if app.document().active_sheet_id.as_ref() != Some(&target_gid) {
         if app.split.enabled && app.split.inspector_pinned {
@@ -340,7 +376,7 @@ fn open_graph_inspector_impl(
         if let Some(ax) = parsed_axis {
             app.egui_views.trailing_studio.graph_axis_target = ax;
         }
-        if let Some(s_idx) = clamped_series {
+        if let Some(s_idx) = validated_series {
             app.egui_views.trailing_studio.graph_series_index = s_idx;
             app.egui_views.trailing_studio.graph_inspector.apply_all_series = false;
         } else if series_len > 0 && app.egui_views.trailing_studio.graph_series_index >= series_len {
@@ -362,60 +398,153 @@ fn open_graph_inspector_impl(
     }))
 }
 
-fn handle_ui_inspector_open(app: &mut UiApp, params: &Value) -> Result<Value, String> {
-    let sheet_id = opt_non_empty_str_param(params, &["sheet_id"])?.map(SheetId::new);
+fn handle_ui_inspector_open(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    if has_non_null_key(params, "axis") && has_non_null_key(params, "target_axis") {
+        return Err(bad_input_pointer_err("/target_axis", "ui.inspector.open cannot specify both `axis` and `target_axis`").into());
+    }
+    let sheet_id = resolve_sheet_id_param(params)?;
     let tab_raw = opt_non_empty_str_param(params, &["tab"])?;
     let axis_raw = opt_non_empty_str_param(params, &["axis", "target_axis"])?;
     let series_index = opt_usize_param(params, &["series_index"])?;
-    open_graph_inspector_impl(app, sheet_id.as_ref(), tab_raw, axis_raw, series_index)
+    open_graph_inspector_impl(app, sheet_id.as_ref(), tab_raw, axis_raw, series_index).map_err(|msg| {
+        if msg.starts_with("`series_index`") { bad_input_pointer_err("/series_index", msg).into() } else { ControlCallError::from(msg) }
+    })
 }
 
-fn handle_ui_inspector_open_axes(app: &mut UiApp, params: &Value) -> Result<Value, String> {
-    let sheet_id = opt_non_empty_str_param(params, &["sheet_id"])?.map(SheetId::new);
+fn handle_ui_inspector_open_axes(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    if has_non_null_key(params, "axis") && has_non_null_key(params, "target_axis") {
+        return Err(bad_input_pointer_err("/target_axis", "ui.inspector.openAxes cannot specify both `axis` and `target_axis`").into());
+    }
+    let sheet_id = resolve_sheet_id_param(params)?;
     let axis_raw = opt_non_empty_str_param(params, &["axis", "target_axis"])?;
-    open_graph_inspector_impl(app, sheet_id.as_ref(), Some("axes"), axis_raw, None)
+    open_graph_inspector_impl(app, sheet_id.as_ref(), Some("axes"), axis_raw, None).map_err(ControlCallError::from)
 }
 
-fn step_canvas_zoom(app: &mut UiApp, factor: f64) -> Result<Value, String> {
+fn handle_ui_layout_composer_open(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    let explicit_id = opt_non_empty_str_param(params, &["sheet_id", "sheetId", "layout_sheet_id"])?.map(SheetId::new);
+    let target_lid = {
+        let doc = app.document();
+        if let Some(sid) = explicit_id {
+            if doc.layout_sheet(&sid).is_none() {
+                return Err(format!("layout sheet `{sid}` not found").into());
+            }
+            sid
+        } else if let Some(active) = doc.active_sheet_id.as_ref().filter(|id| doc.layout_sheet(id).is_some()) {
+            active.clone()
+        } else if let Some(insp) = app.split.effective_inspector_target(doc).filter(|id| doc.layout_sheet(id).is_some()) {
+            insp.clone()
+        } else if let Some(first) = doc.layout_sheets.first() {
+            first.id.clone()
+        } else {
+            return Err(ControlCallError::from("no layout sheet available to inspect"));
+        }
+    };
+
+    if app.document().active_sheet_id.as_ref() != Some(&target_lid) {
+        if app.shell.split.enabled && (app.shell.split.inspector_pinned || app.shell.split.contains_sheet(&target_lid)) {
+            app.shell.split.inspector_pinned = true;
+            app.shell.split.inspector_target_sheet_id = Some(target_lid.clone());
+            app.shell.split.sync_pin_invariants(app.session.document());
+        } else {
+            let prev_active = app.document().active_sheet_id.clone();
+            app.execute_session_ui_cmd("sheet.select", json!({ "sheet_id": target_lid.as_str() }))?;
+            app.sync_split_after_sheet_select(prev_active.as_ref());
+        }
+    }
+
+    if let Some(ls) = app.document().layout_sheet(&target_lid).cloned() {
+        app.canvas_dialogs.page_layout.sync_from_layout(&ls);
+    }
+    app.brushed_cell = None;
+    app.brushed_points.clear();
+    app.nav.inspector_open = true;
+    app.egui_views.trailing_collapsed_rail = false;
+    app.egui_views.trailing_studio.layout.section_page_open = true;
+    app.nav.active_pane = ActiveWorkspacePane::Inspector;
+    app.canvas_dialogs.active_inspector = ActiveInspector::PageLayout;
+
+    Ok(json!({
+        "inspector_open": true,
+        "surface": "PageLayoutComposer",
+        "sheet_id": target_lid.as_str(),
+    }))
+}
+
+fn step_canvas_zoom(app: &mut UiApp, factor: f64) -> Result<Value, ControlCallError> {
     let next = crate::egui_shell::canvas_view::step_focused_manual_zoom(app, factor);
     Ok(json!({ "zoom": next, "fit": false }))
 }
 
-const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
-    ("ui.navigator.toggle", |a, _| Ok(json!({ "navigator_open": a.toggle_navigator_pane() }))),
-    ("ui.inspector.toggle", |a, _| Ok(json!({ "inspector_open": a.toggle_inspector_pane() }))),
-    ("ui.inspector.open", handle_ui_inspector_open),
-    ("ui.inspector.openAxes", handle_ui_inspector_open_axes),
-    ("ui.family.toggle", |a, _| Ok(json!({ "family_open": execute_family_toggle(a) }))),
-    ("ui.zoom.in", |a, _| step_canvas_zoom(a, 1.25)),
-    ("ui.zoom.out", |a, _| step_canvas_zoom(a, 1.0 / 1.25)),
-    ("ui.zoom.fitSheet", |a, _| {
+/// Toggle or set the Row Titles collapsed state on the active data sheet.
+///
+/// On unfrozen data tables with persisted `row_titles_expanded` (`XY`, `Column`, `Survival`,
+/// `MultipleVariables`, `Nested`), executes `table.setRowTitlesExpanded` and clears any transient
+/// `row_titles_collapsed_override`. On frozen or structural-row-title tables (`Grouped`,
+/// `Contingency`, `PartsOfWhole`) or when no data sheet is active, updates the transient view
+/// override only.
+pub(crate) fn apply_row_titles_collapsed(app: &mut UiApp, explicit_collapsed: Option<bool>) -> Result<bool, EngineError> {
+    let fallback = app.egui_views.column_grid.row_titles_collapsed;
+    let next_collapsed = explicit_collapsed.unwrap_or(!app.grid.row_titles_collapsed_override.unwrap_or(fallback));
+
+    let persist_sheet_id = {
+        let doc = app.session.document();
+        doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).and_then(|ds| {
+            let supports_persisted = matches!(
+                ds.archetype,
+                curvebook_doc::TableArchetype::Xy(_)
+                    | curvebook_doc::TableArchetype::Column(_)
+                    | curvebook_doc::TableArchetype::Survival(_)
+                    | curvebook_doc::TableArchetype::MultipleVariables(_)
+                    | curvebook_doc::TableArchetype::Nested(_)
+            );
+            (!ds.frozen && supports_persisted).then(|| ds.id.clone())
+        })
+    };
+
+    if let Some(sheet_id) = persist_sheet_id {
+        let _ = app.execute_session_ui_cmd("table.setRowTitlesExpanded", json!({ "sheet_id": sheet_id.as_str(), "expanded": !next_collapsed }))?;
+        app.grid.row_titles_collapsed_override = None;
+        app.egui_views.column_grid.row_titles_collapsed = next_collapsed;
+    } else {
+        app.grid.row_titles_collapsed_override = Some(next_collapsed);
+        app.egui_views.column_grid.row_titles_collapsed = next_collapsed;
+    }
+    Ok(next_collapsed)
+}
+
+const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, &[&str], UiToggleFn)] = &[
+    ("ui.navigator.toggle", &[], |a, _| Ok(json!({ "navigator_open": a.toggle_navigator_pane() }))),
+    ("ui.inspector.toggle", &[], |a, _| Ok(json!({ "inspector_open": a.toggle_inspector_pane() }))),
+    ("ui.inspector.open", &["sheet_id", "sheetId", "tab", "axis", "target_axis", "series_index"], handle_ui_inspector_open),
+    ("ui.inspector.openAxes", &["sheet_id", "sheetId", "axis", "target_axis"], handle_ui_inspector_open_axes),
+    ("ui.layout.composer.open", &["sheet_id", "sheetId", "layout_sheet_id"], handle_ui_layout_composer_open),
+    ("ui.family.toggle", &[], |a, _| Ok(json!({ "family_open": execute_family_toggle(a) }))),
+    ("ui.zoom.in", &[], |a, _| step_canvas_zoom(a, 1.25)),
+    ("ui.zoom.out", &[], |a, _| step_canvas_zoom(a, 1.0 / 1.25)),
+    ("ui.zoom.fitSheet", &[], |a, _| {
         crate::egui_shell::canvas_view::reset_focused_zoom_to_fit(a);
         Ok(json!({ "zoom": a.canvas_dialogs.canvas.zoom, "fit": true }))
     }),
-    ("view.zoomActualSize", |a, _| {
+    ("view.zoomActualSize", &[], |a, _| {
         let (zoom, screen_ppi) = crate::egui_shell::canvas_view::apply_focused_actual_print_size_zoom(a);
         Ok(json!({ "zoom": zoom, "fit": false, "screen_ppi": screen_ppi }))
     }),
-    ("ui.gridOverlay.toggle", |a, p| {
+    ("ui.gridOverlay.toggle", &["visible", "spacing_pt"], |a, p| {
         if let Some(spacing) = opt_finite_f64_param(p, &["spacing_pt"])? {
             if spacing <= 1.0 || spacing > 200.0 {
-                return Err(String::from("`spacing_pt` must be in (1.0, 200.0]"));
+                return Err(bad_input_pointer_err("/spacing_pt", "`spacing_pt` must be in (1.0, 200.0]").into());
             }
             a.canvas_dialogs.grid_overlay_spacing_pt = spacing;
         }
         a.canvas_dialogs.grid_overlay_visible = opt_bool_param(p, &["visible"])?.unwrap_or(!a.canvas_dialogs.grid_overlay_visible);
         Ok(json!({ "grid_overlay_visible": a.canvas_dialogs.grid_overlay_visible, "spacing_pt": a.canvas_dialogs.grid_overlay_spacing_pt }))
     }),
-    ("ui.view.rowTitles.toggle", |a, p| {
+    ("ui.view.rowTitles.toggle", &["collapsed"], |a, p| {
         let explicit = opt_bool_param(p, &["collapsed"])?;
-        let fallback = a.egui_views.column_grid.row_titles_collapsed;
-        let next = explicit.unwrap_or(!a.grid.row_titles_collapsed_override.unwrap_or(fallback));
-        a.grid.row_titles_collapsed_override = Some(next);
-        a.egui_views.column_grid.row_titles_collapsed = next;
+        let next = apply_row_titles_collapsed(a, explicit).map_err(|err| err.to_string())?;
         Ok(json!({ "row_titles_collapsed": next, "row_titles_expanded": !next }))
     }),
-    ("ui.rulers.toggle", |a, p| {
+    ("ui.rulers.toggle", &["unit", "visible"], |a, p| {
         let unit_override = opt_non_empty_str_param(p, &["unit"])?
             .map(|raw| {
                 let norm = raw.to_ascii_lowercase();
@@ -429,7 +558,7 @@ const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
         a.canvas_dialogs.rulers_visible = visible_override.unwrap_or(!a.canvas_dialogs.rulers_visible);
         Ok(json!({ "rulers_visible": a.canvas_dialogs.rulers_visible, "unit": physical_unit_name(a.canvas_dialogs.ruler_unit) }))
     }),
-    ("ui.gallery.toggle", |a, p| {
+    ("ui.gallery.toggle", &["folder", "open"], |a, p| {
         if let Some(folder_val) = p.get("folder") {
             let folder =
                 match folder_val {
@@ -444,7 +573,7 @@ const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
                             })?)
                         }
                     }
-                    other => return Err(format!("ui.gallery.toggle 'folder' must be a string, got {other}")),
+                    other => return Err(format!("ui.gallery.toggle 'folder' must be a string, got {other}").into()),
                 };
             a.shell.nav.set_gallery_filter(folder, a.session.document());
         } else {
@@ -462,23 +591,24 @@ const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
             "card_count": a.nav.gallery.cards.len(),
         }))
     }),
-    ("ui.pane.cycle", |a, p| {
+    ("ui.pane.cycle", &["reverse"], |a, p| {
         let reverse = opt_bool_param(p, &["reverse"])?.unwrap_or(false);
         Ok(json!({ "active_pane": active_pane_name(a.cycle_focus_pane(reverse)), "reverse": reverse }))
     }),
-    ("ui.previewFilter.set", |a, p| {
+    ("ui.previewFilter.set", &["filter"], |a, p| {
         let raw = opt_non_empty_str_param(p, &["filter"])?.ok_or_else(|| String::from("missing non-empty `filter` string"))?;
         let filter = CanvasPreviewFilter::from_name(raw).ok_or_else(|| format!("unknown preview filter `{raw}`"))?;
         apply_preview_filter(a, filter);
         Ok(json!({ "preview_filter": a.preview_filter.as_str() }))
     }),
-    ("ui.locale.set", |a, p| {
+    ("ui.locale.set", &["locale"], |a, p| {
         let raw = opt_non_empty_str_param(p, &["locale"])?.ok_or_else(|| String::from("ui.locale.set requires non-empty string 'locale'"))?;
         let lower = raw.replace('_', "-").to_ascii_lowercase();
         if !SUPPORTED_LOCALE_PRIMARIES.contains(&lower.split('-').next().unwrap_or("")) {
             return Err(format!(
                 "unsupported locale `{raw}`; expected one of en, de, es, fr, ja, ko, pt-BR, zh-CN, zh-TW, it, nl, pl, ru, tr, da, ar, he"
-            ));
+            )
+            .into());
         }
         apply_locale(a, normalize_locale(raw));
         Ok(json!({
@@ -488,7 +618,10 @@ const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
             "csv_delimiter": a.locale_preset.csv_delimiter.to_string(),
         }))
     }),
-    ("ui.theme.set", |a, p| {
+    ("ui.theme.set", &["mode", "theme"], |a, p| {
+        if has_non_null_key(p, "mode") && has_non_null_key(p, "theme") {
+            return Err(bad_input_pointer_err("/theme", "ui.theme.set cannot specify both `mode` and `theme`").into());
+        }
         let raw = opt_non_empty_str_param(p, &["mode", "theme"])?
             .ok_or_else(|| String::from("ui.theme.set requires non-empty 'mode' (light | dark | high_contrast)"))?;
         let norm = raw.replace(['-', ' '], "_").to_ascii_lowercase();
@@ -497,7 +630,13 @@ const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
         apply_theme_mode(a, mode);
         Ok(json!({ "mode": theme_mode_name(a.theme.mode), "wcag_aa": a.theme.meets_wcag_aa() }))
     }),
-    ("ui.shortcut.set", |a, p| {
+    ("ui.shortcut.set", &["command_id", "id", "shortcut", "combo"], |a, p| {
+        if has_non_null_key(p, "command_id") && has_non_null_key(p, "id") {
+            return Err(bad_input_pointer_err("/id", "ui.shortcut.set cannot specify both `command_id` and `id`").into());
+        }
+        if has_non_null_key(p, "shortcut") && has_non_null_key(p, "combo") {
+            return Err(bad_input_pointer_err("/combo", "ui.shortcut.set cannot specify both `shortcut` and `combo`").into());
+        }
         let cmd_id = opt_non_empty_str_param(p, &["command_id", "id"])?
             .ok_or_else(|| String::from("ui.shortcut.set requires non-empty string 'command_id'"))?;
         let shortcut = opt_str_param(p, &["shortcut", "combo"])?.ok_or_else(|| String::from("ui.shortcut.set requires string 'shortcut'"))?;
@@ -505,7 +644,10 @@ const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
         a.shell.canvas_dialogs.command_palette.sync_shortcuts(&a.shell.shortcuts);
         Ok(json!({ "command_id": cmd_id, "shortcut": a.shortcuts.active_combo(cmd_id).unwrap_or("") }))
     }),
-    ("ui.shortcut.reset", |a, p| {
+    ("ui.shortcut.reset", &["command_id", "id"], |a, p| {
+        if has_non_null_key(p, "command_id") && has_non_null_key(p, "id") {
+            return Err(bad_input_pointer_err("/id", "ui.shortcut.reset cannot specify both `command_id` and `id`").into());
+        }
         if let Some(cmd_id) = opt_non_empty_str_param(p, &["command_id", "id"])? {
             a.shortcuts.reset_shortcut(cmd_id)?;
             a.shell.canvas_dialogs.command_palette.sync_shortcuts(&a.shell.shortcuts);
@@ -518,6 +660,6 @@ const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
     }),
 ];
 
-pub(super) fn lookup_ui_toggle_or_setter(command_id: &str) -> Option<UiToggleFn> {
-    UI_TOGGLE_AND_SETTER_SPECS.iter().find_map(|(id, run)| (*id == command_id).then_some(*run))
+pub(super) fn lookup_ui_toggle_or_setter(command_id: &str) -> Option<(&'static [&'static str], UiToggleFn)> {
+    UI_TOGGLE_AND_SETTER_SPECS.iter().find_map(|(id, allowed, run)| (*id == command_id).then_some((*allowed, *run)))
 }

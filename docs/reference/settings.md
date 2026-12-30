@@ -16,6 +16,7 @@ The desktop app saves its settings in `preferences.json` (schema version 1, maxi
 | `locale` | string \| `null` | BCP-47 UI locale code (e.g., `"en"`, `"de"`, `"pt-BR"`, `"ja"`). Default: `"en"`. |
 | `theme` | string \| `null` | Desktop theme: `"light"` (default), `"dark"`, or `"high-contrast"`. |
 | `shortcuts` | object \| `null` | Map from command ID to key combination (e.g., `{"ui.gallery.toggle": "Ctrl+Alt+G"}`). Empty by default. |
+| `shortcuts_reset` | boolean \| `null` | Recorded as `true` once you clear all custom shortcut overrides, preventing CurveBook from reloading a standalone `shortcuts.json` file on startup. Omitted by default and removed when custom shortcuts are saved. |
 | `workspace_layout` | object \| `null` | Optional pane visibility (`navigator_open`, `family_open`, `inspector_open`), collapsed rail state, and dock widths in logical points; omitted when at defaults. |
 | `ui_scale` | number \| `null` | Interface zoom scale factor in `0.75`–`3.0`. Default: `1.0` (omitted when at default). |
 | `compact_toolbar` | boolean \| `null` | Use compact toolbar height. Default: `false` (omitted when `false`). |
@@ -24,6 +25,7 @@ The desktop app saves its settings in `preferences.json` (schema version 1, maxi
 | `recent_items` | object \| `null` | Recently opened or saved paths (`files`, up to 10; `folders`, up to 6) shown in **Open a File**. Empty and omitted by default. |
 | `descriptive_stats_default` | object \| `null` | Optional saved defaults for the **Descriptive Statistics** dialog. Unset by default. |
 | `export_figure_default` | object \| `null` | Optional saved defaults for the **Export Figure** dialog. Unset by default. |
+| `import_wizard_preset` | object \| `null` | Optional saved format, filter, and reshape presets for the **Import Wizard** (format settings only, never file paths or data). Unset by default. |
 
 How CurveBook handles the preference file:
 
@@ -68,19 +70,17 @@ You can assign custom keyboard shortcuts to desktop commands:
 
 ---
 
-## UI locales and Beta translation status (`[Draft]`) {#locales}
+## UI locales and translation coverage {#locales}
 
-Every active Beta UI locale has complete UI string coverage with no missing keys:
+English (`en`) is the canonical source locale; all other active desktop languages are machine-translated and fall back to English for newly added strings:
 
-| Region or group | Locale codes | Script direction | Beta review status |
+| Region or group | Locale codes | Script direction | Desktop status |
 |---|---|---|---|
-| English | `en` | LTR | Primary reviewed source (`English (en)`) |
-| Spanish, Danish | `es`, `da` | LTR | Native-speaker reviewed (`Español (es)`, `Dansk (da)`) |
-| Scientific (broad) | `de`, `fr`, `ja`, `ko`, `pt-BR`, `zh-CN`, `zh-TW` | LTR | Marked `[Draft]` until native scientific review |
-| European (additional) | `it`, `nl`, `pl`, `ru`, `tr` | LTR | Marked `[Draft]` until native scientific review |
-| Right-to-left (RTL) | `ar`, `he` | RTL | Catalog and PDF/SVG BiDi ready; excluded from the Beta desktop locale picker |
+| English | `en` | LTR | Canonical source (`English (en)`) |
+| Scientific (broad) | `de`, `es`, `fr`, `ja`, `ko`, `pt-BR`, `zh-CN`, `zh-TW` | LTR | Machine-translated with English fallback |
+| European (additional) | `da`, `it`, `nl`, `pl`, `ru`, `tr` | LTR | Machine-translated with English fallback |
+| Right-to-left (RTL) | `ar`, `he` | RTL | Catalog and PDF/SVG BiDi ready; excluded from the desktop locale picker |
 
-- **`[Draft]` indicator:** Unreviewed non-English entries in **View › Language** end with `[Draft]` (`<Autonym> (<code>) [Draft]`) to show that the translation was machine-drafted and awaits native scientific review. Reviewed locales (`en`, `es`, `da`) omit `[Draft]`.
 - **Locale normalization:** Regional variants map to supported tags (for example `en-US` → `en`, `zh-Hans` → `zh-CN`, `zh-Hant` → `zh-TW`, `pt` → `pt-BR`).
 
 ---

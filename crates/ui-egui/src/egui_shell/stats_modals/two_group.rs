@@ -21,19 +21,19 @@ use crate::egui_shell::{PendingUiIntents, UiIntent};
 
 use super::StatsModalsEguiState;
 use super::helpers::{render_dataset_checklist, render_mv_role_badge, resolve_source_data_sheet};
-use super::two_group_robust::{TWO_GROUP_TRIM_ERR_KEY, render_yuen_and_shift_controls};
+pub(super) use super::two_group_robust::is_specialist_two_group_method;
+use super::two_group_robust::{
+    TWO_GROUP_BM_COUNT_ERR_KEY, TWO_GROUP_BM_SEED_ERR_KEY, TWO_GROUP_TRIM_ERR_KEY, alternative_selector_labels,
+    render_brunner_munzel_permutation_controls, render_one_sample_multiplicity_controls, render_yuen_and_shift_controls,
+    specialist_two_group_method_label,
+};
 use super::{TwoGroupOptionTerm, two_group_method_definition, two_group_option_definition};
 
 const TWO_GROUP_HYP_ERR_KEY: &str = "edit.two_group.hypothetical";
-const TWO_GROUP_BM_COUNT_ERR_KEY: &str = "edit.tg.bm_permutation_count";
-const TWO_GROUP_BM_SEED_ERR_KEY: &str = "edit.tg.bm_permutation_seed";
 const TWO_GROUP_TOST_LOWER_ERR_KEY: &str = "edit.tg.tost_lower";
 const TWO_GROUP_TOST_UPPER_ERR_KEY: &str = "edit.tg.tost_upper";
 const TWO_GROUP_TOST_ORDER_ERR_KEY: &str = "edit.tg.tost_order";
 const TWO_GROUP_BF_SCALE_ERR_KEY: &str = "edit.tg.bf_prior_scale";
-const BM_MIN_PERMS: u32 = curvebook_stats::two_group::BRUNNER_MUNZEL_MIN_PERMUTATIONS;
-const BM_MAX_PERMS: u32 = curvebook_stats::two_group::BRUNNER_MUNZEL_MAX_PERMUTATIONS;
-const BM_DEFAULT_PERMS: u32 = 10_000;
 
 fn clear_tost_errors(state: &mut StatsModalsEguiState) {
     state.numeric_field_errors.remove(TWO_GROUP_TOST_LOWER_ERR_KEY);
@@ -70,58 +70,6 @@ const fn uses_explicit_alternative_selector(method: TwoGroupMethod) -> bool {
     )
 }
 
-fn alternative_selector_labels(method: TwoGroupMethod) -> (&'static str, &'static str, &'static str, &'static str, &'static str, &'static str) {
-    match method {
-        TwoGroupMethod::BrunnerMunzel => (
-            "edit.tg.bm_alt.two_sided",
-            "Two-sided (p \u{2260} 0.5)",
-            "edit.tg.bm_alt.greater",
-            "Greater (B > A)",
-            "edit.tg.bm_alt.less",
-            "Less (B < A)",
-        ),
-        TwoGroupMethod::OneSampleRatioT { .. } => (
-            "edit.tg.alt.two_sided",
-            "Two-sided (GM \u{2260} hyp.)",
-            "edit.tg.alt.greater",
-            "Greater (GM > hyp.)",
-            "edit.tg.alt.less",
-            "Less (GM < hyp.)",
-        ),
-        TwoGroupMethod::OneSampleT { .. } => (
-            "edit.tg.alt.two_sided",
-            "Two-sided (mean \u{2260} hyp.)",
-            "edit.tg.alt.greater",
-            "Greater (mean > hyp.)",
-            "edit.tg.alt.less",
-            "Less (mean < hyp.)",
-        ),
-        TwoGroupMethod::OneSampleWilcoxon { .. } => (
-            "edit.tg.alt.two_sided",
-            "Two-sided (median \u{2260} hyp.)",
-            "edit.tg.alt.greater",
-            "Greater (median > hyp.)",
-            "edit.tg.alt.less",
-            "Less (median < hyp.)",
-        ),
-        _ => ("edit.tg.alt.two_sided", "Two-sided (A \u{2260} B)", "edit.tg.alt.greater", "Greater (A > B)", "edit.tg.alt.less", "Less (A < B)"),
-    }
-}
-
-/// Return `true` when `method` is staged inside the collapsed "More methods" disclosure (`I5.6`).
-#[must_use]
-pub(super) const fn is_specialist_two_group_method(method: TwoGroupMethod) -> bool {
-    !matches!(
-        method,
-        TwoGroupMethod::WelchT
-            | TwoGroupMethod::UnpairedT
-            | TwoGroupMethod::PairedT
-            | TwoGroupMethod::MannWhitneyU
-            | TwoGroupMethod::WilcoxonSignedRank
-            | TwoGroupMethod::OneSampleT { .. }
-    )
-}
-
 /// Count how many specialist inference controls inside `two_group`'s `Advanced` disclosure differ
 /// from their default off state (`I5.6`).
 #[must_use]
@@ -129,7 +77,13 @@ pub(super) const fn count_two_group_advanced_modifications(t: &TwoGroupSpec) -> 
     (t.equivalence.is_some() as usize) + (t.bayes_factor.is_some() as usize) + (t.bootstrap_ci.is_some() as usize)
 }
 
-fn apply_two_group_method_selection(state: &mut StatsModalsEguiState, spec: &AnalysisSpec, method: TwoGroupMethod, intents: &mut PendingUiIntents) {
+fn apply_two_group_method_selection(
+    state: &mut StatsModalsEguiState,
+    ep: &EditAnalysisParametersState,
+    spec: &AnalysisSpec,
+    method: TwoGroupMethod,
+    intents: &mut PendingUiIntents,
+) {
     state.numeric_field_errors.remove(TWO_GROUP_HYP_ERR_KEY);
     if !curvebook_stats::two_group::two_group_method_supports_tost(method) {
         clear_tost_errors(state);
@@ -143,10 +97,30 @@ fn apply_two_group_method_selection(state: &mut StatsModalsEguiState, spec: &Ana
     if !matches!(method, TwoGroupMethod::YuenT | TwoGroupMethod::PairedYuenT) {
         state.numeric_field_errors.remove(TWO_GROUP_TRIM_ERR_KEY);
     }
+    let default_multi_col_holm = ep.pending_create && method.is_one_sample() && spec.selected_data_sets.len() >= 2;
+    let alpha = spec.confidence_level.alpha();
     edit_two_group(spec, intents, |tg| {
         let was_bm = tg.method == TwoGroupMethod::BrunnerMunzel;
         tg.method = method;
         crate::modal_predicates::sanitize_two_group_method_options(tg);
+        if tg.method != TwoGroupMethod::BrunnerMunzel {
+            tg.permutation_p = false;
+            tg.permutation_count = None;
+            tg.permutation_seed = None;
+        }
+        if !matches!(tg.method, TwoGroupMethod::YuenT | TwoGroupMethod::PairedYuenT) {
+            tg.trim_proportion = TwoGroupSpec::default().trim_proportion;
+        }
+        if tg.method != TwoGroupMethod::PairedYuenT {
+            tg.paired_trimmed_estimand = curvebook_doc::PairedTrimmedEstimand::default();
+        }
+        if tg.method.is_one_sample() {
+            tg.mv_group_column = None;
+        }
+        if default_multi_col_holm && tg.multiplicity.method == curvebook_doc::MultiplicityMethod::None {
+            tg.multiplicity = curvebook_doc::MultiplicitySpec::holm_default();
+            tg.multiplicity.threshold = alpha;
+        }
         if !uses_explicit_alternative_selector(tg.method) || (was_bm != (tg.method == TwoGroupMethod::BrunnerMunzel)) {
             tg.alternative = None;
         }
@@ -225,15 +199,15 @@ fn render_two_group_design_and_methods_card(
         ],
         |cand| std::mem::discriminant(&t.method) == std::mem::discriminant(cand),
     ) {
-        apply_two_group_method_selection(state, spec, method, intents);
+        apply_two_group_method_selection(state, ep, spec, method, intents);
     }
 
-    let specialist_modified = usize::from(is_specialist_two_group_method(t.method));
-    if form.modal_disclosure_with_tooltip(
+    let active_specialist = specialist_two_group_method_label(locale, t.method);
+    if form.modal_method_disclosure_with_tooltip(
         "edit.tg.more_methods_toggle",
         tr(locale, "stat_params.post_hoc.more_methods"),
         state.two_group_more_methods_open,
-        specialist_modified,
+        active_specialist,
         "Show lognormal/ratio t-tests and specialist nonparametric rank or distribution comparisons.",
     ) {
         state.two_group_more_methods_open = !state.two_group_more_methods_open;
@@ -269,7 +243,7 @@ fn render_two_group_design_and_methods_card(
                 ],
                 |cand| std::mem::discriminant(&t.method) == std::mem::discriminant(cand),
             ) {
-                apply_two_group_method_selection(state, spec, method, intents);
+                apply_two_group_method_selection(state, ep, spec, method, intents);
             }
 
             sub.disclosure_subgroup_title(
@@ -303,12 +277,14 @@ fn render_two_group_design_and_methods_card(
                 ],
                 |cand| std::mem::discriminant(&t.method) == std::mem::discriminant(cand),
             ) {
-                apply_two_group_method_selection(state, spec, method, intents);
+                apply_two_group_method_selection(state, ep, spec, method, intents);
             }
         });
     }
 
     render_two_group_hypothetical_row(&mut form, app, state, spec, t.method, locale, intents);
+    let one_sample_cols = if t.method.is_one_sample() && t.mv_response_column.is_none() { spec.selected_data_sets.len() } else { 0 };
+    render_one_sample_multiplicity_controls(&mut form, state, spec, t, one_sample_cols, locale, intents);
     render_yuen_and_shift_controls(&mut form, app, state, spec, t, locale, intents);
     render_brunner_munzel_permutation_controls(&mut form, state, spec, t, locale, intents);
     if form.modal_info_disclosure_with_tooltip(
@@ -433,6 +409,16 @@ pub(super) fn render_two_group_design(
         });
     }
 
+    let has_adv_error = [
+        TWO_GROUP_TOST_LOWER_ERR_KEY,
+        TWO_GROUP_TOST_UPPER_ERR_KEY,
+        TWO_GROUP_TOST_ORDER_ERR_KEY,
+        TWO_GROUP_BF_SCALE_ERR_KEY,
+        "edit.tg.bootstrap_resamples",
+        "edit.tg.bootstrap_seed",
+    ]
+    .iter()
+    .any(|k| state.numeric_field_errors.contains_key(*k));
     let adv_modified = count_two_group_advanced_modifications(t);
     {
         let mut form = FormCtx::modal(ui, tokens, meta);
@@ -443,7 +429,11 @@ pub(super) fn render_two_group_design(
             adv_modified,
             "Configure TOST equivalence testing, JZS Bayes factors, and bootstrap confidence intervals.",
         ) {
-            state.two_group_advanced_open = !state.two_group_advanced_open;
+            if !has_adv_error {
+                state.two_group_advanced_open = !state.two_group_advanced_open;
+            } else {
+                state.two_group_advanced_open = true;
+            }
         }
     }
     if state.two_group_advanced_open {
@@ -469,11 +459,13 @@ pub(super) fn render_two_group_design(
                 &tost_en,
                 two_group_option_definition(locale, TwoGroupOptionTerm::Tost),
             ) {
-                if t.equivalence.is_some() {
+                if let Some(prev) = t.equivalence.clone() {
+                    state.toggle_memory.tg_equivalence = Some(prev);
                     clear_tost_errors(state);
                     edit_two_group(spec, intents, |tg| tg.equivalence = None);
                 } else {
-                    edit_two_group(spec, intents, |tg| tg.equivalence = Some(EquivalenceSpec::unset()));
+                    let restored = state.toggle_memory.tg_equivalence.clone().unwrap_or_else(EquivalenceSpec::unset);
+                    edit_two_group(spec, intents, |tg| tg.equivalence = Some(restored));
                 }
             }
             render_tost_equivalence_fields(&mut form, app, state, spec, t, locale, intents);
@@ -490,11 +482,13 @@ pub(super) fn render_two_group_design(
                 &bf_en,
                 two_group_option_definition(locale, TwoGroupOptionTerm::BayesFactor),
             ) {
-                if t.bayes_factor.is_some() {
+                if let Some(prev) = t.bayes_factor {
+                    state.toggle_memory.tg_bayes_factor = Some(prev);
                     state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
                     edit_two_group(spec, intents, |tg| tg.bayes_factor = None);
                 } else {
-                    edit_two_group(spec, intents, |tg| tg.bayes_factor = Some(BayesFactorSpec::default()));
+                    let restored = state.toggle_memory.tg_bayes_factor.unwrap_or_default();
+                    edit_two_group(spec, intents, |tg| tg.bayes_factor = Some(restored));
                 }
             }
             render_bayes_factor_controls(&mut form, app, state, spec, t, &bf_en, intents);
@@ -520,11 +514,13 @@ pub(super) fn render_two_group_design(
                 &boot_en,
                 two_group_option_definition(locale, TwoGroupOptionTerm::BootstrapCi),
             ) {
-                if t.bootstrap_ci.is_some() {
+                if let Some(prev) = t.bootstrap_ci {
+                    state.toggle_memory.tg_bootstrap_ci = Some(prev);
                     clear_bootstrap_ci_errors(state, "edit.tg");
                     edit_two_group(spec, intents, |tg| tg.bootstrap_ci = None);
                 } else {
-                    edit_two_group(spec, intents, |tg| tg.bootstrap_ci = Some(BootstrapCiSpec::default()));
+                    let restored = state.toggle_memory.tg_bootstrap_ci.unwrap_or_default();
+                    edit_two_group(spec, intents, |tg| tg.bootstrap_ci = Some(restored));
                 }
             }
             render_bootstrap_ci_fields(&mut form, state, spec, supports_boot.then_some(t.bootstrap_ci).flatten(), "edit.tg", locale, |updated| {
@@ -532,14 +528,20 @@ pub(super) fn render_two_group_design(
             });
         });
     } else {
+        let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
         if !supports_tost || t.equivalence.is_none() {
             clear_tost_errors(state);
+            ui.ctx().data_mut(|d| {
+                d.remove::<String>(Id::unique(("edit_tg_tost_lower", spec.id.as_str(), sid, state.open_generation)));
+                d.remove::<String>(Id::unique(("edit_tg_tost_upper", spec.id.as_str(), sid, state.open_generation)));
+            });
         }
         if !bf_en.enabled || t.bayes_factor.is_none() {
             state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
+            ui.ctx().data_mut(|d| d.remove::<String>(Id::unique(("edit_tg_bf_prior_scale", spec.id.as_str(), sid, state.open_generation))));
         }
         if !supports_boot || t.bootstrap_ci.is_none() {
-            clear_bootstrap_ci_errors(state, "edit.tg");
+            clear_bootstrap_ci_state(ui.ctx(), state, spec, "edit.tg");
         }
     }
 
@@ -641,7 +643,7 @@ fn render_two_group_hypothetical_row(
                 });
             }
         }
-        let step_val = format!("{hypothetical}");
+        let step_val = crate::i18n::format_localized_draft_f64(hypothetical, &app.locale_preset);
         let step = row.stepper_row(StepperRowSpec::new("edit.two_group.hypothetical.step", "Step", &step_val));
         if step != 0 {
             row.ui.ctx().data_mut(|d| d.remove::<String>(hyp_key));
@@ -654,81 +656,6 @@ fn render_two_group_hypothetical_row(
     }
     if let Some(err) = state.numeric_field_errors.get(TWO_GROUP_HYP_ERR_KEY) {
         form.inline_field_error("edit.two_group.hypothetical.error", err);
-    }
-}
-
-fn render_brunner_munzel_permutation_controls(
-    form: &mut FormCtx<'_>,
-    state: &mut StatsModalsEguiState,
-    spec: &AnalysisSpec,
-    t: &TwoGroupSpec,
-    locale: &str,
-    intents: &mut PendingUiIntents,
-) {
-    if t.method != TwoGroupMethod::BrunnerMunzel {
-        state.numeric_field_errors.remove(TWO_GROUP_BM_COUNT_ERR_KEY);
-        state.numeric_field_errors.remove(TWO_GROUP_BM_SEED_ERR_KEY);
-        return;
-    }
-    form.ui.add_space(4.0);
-    let perm_label = tr(locale, "two_group.bm.permutation_p");
-    form.check_list([CheckItem::new("edit.tg.bm_permutation_p", perm_label, t.permutation_p, ())], |()| {
-        edit_two_group(spec, intents, |tg| tg.permutation_p = !t.permutation_p);
-    });
-    if !t.permutation_p {
-        state.numeric_field_errors.remove(TWO_GROUP_BM_COUNT_ERR_KEY);
-        state.numeric_field_errors.remove(TWO_GROUP_BM_SEED_ERR_KEY);
-        return;
-    }
-    let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
-    let count_key = Id::unique(("edit_tg_bm_perm_count", spec.id.as_str(), sid, state.open_generation));
-    let seed_key = Id::unique(("edit_tg_bm_perm_seed", spec.id.as_str(), sid, state.open_generation));
-    let cur_count = t.permutation_count.unwrap_or(BM_DEFAULT_PERMS);
-    let count_label = tr(locale, "two_group.bm.permutation_count");
-    let seed_label = tr(locale, "two_group.bm.permutation_seed");
-
-    form.horizontal_wrapped(|row| {
-        if let Some(parsed) = row.u32_input(
-            crate::egui_shell::form_ctx::U32InputSpec {
-                widget_id: TWO_GROUP_BM_COUNT_ERR_KEY,
-                error_key: TWO_GROUP_BM_COUNT_ERR_KEY,
-                draft_id: count_key,
-                label: count_label,
-                width_pt: 76.0,
-                current_value: cur_count,
-                min: BM_MIN_PERMS,
-                max: BM_MAX_PERMS,
-                invalid_message: tr(locale, "two_group.bm.permutation_count_err"),
-            },
-            &mut state.numeric_field_errors,
-        ) {
-            edit_two_group(spec, intents, |tg| tg.permutation_count = Some(parsed));
-        }
-
-        row.ui.add_space(8.0);
-        if let Some(new_seed) = row.optional_u64_input(
-            crate::egui_shell::form_ctx::OptionalU64Spec {
-                widget_id: TWO_GROUP_BM_SEED_ERR_KEY,
-                error_key: TWO_GROUP_BM_SEED_ERR_KEY,
-                draft_id: seed_key,
-                label: seed_label,
-                width_pt: 88.0,
-                current_value: t.permutation_seed,
-                invalid_message: tr(locale, "two_group.bm.permutation_seed_err"),
-            },
-            &mut state.numeric_field_errors,
-        ) {
-            edit_two_group(spec, intents, |tg| tg.permutation_seed = new_seed);
-        }
-    });
-
-    for (err_key, wid) in
-        [(TWO_GROUP_BM_COUNT_ERR_KEY, "edit.tg.bm_permutation_count.error"), (TWO_GROUP_BM_SEED_ERR_KEY, "edit.tg.bm_permutation_seed.error")]
-    {
-        if let Some(err) = state.numeric_field_errors.get(err_key) {
-            let err_resp = form.ui.add(egui::Label::new(egui::RichText::new(err).small().color(form.tokens.error)).wrap().selectable(true));
-            form.record_visible(&err_resp, crate::egui_shell::FrameInspectEntryInput::new(wid, "alert", err));
-        }
     }
 }
 
@@ -946,10 +873,11 @@ pub(super) fn render_bootstrap_ci_controls(
     let enable_label = tr(locale, "bootstrap.enable");
     form.ui.add_space(4.0);
     form.check_list([CheckItem::new(&toggle_id, enable_label, current.is_some(), ())], |()| {
-        if current.is_some() {
+        if let Some(prev) = current {
+            state.toggle_memory.desc_bootstrap_ci = Some(prev);
             on_change(None);
         } else {
-            on_change(Some(BootstrapCiSpec::default()));
+            on_change(Some(state.toggle_memory.desc_bootstrap_ci.unwrap_or_default()));
         }
     });
     render_bootstrap_ci_fields(form, state, spec, current, prefix, locale, on_change);

@@ -318,7 +318,7 @@ pub(in crate::cmd) fn plan_external_donor_isolation_remap(
             ));
             remap.insert(ref_id, isolated);
         } else {
-            warnings.push(format!("external donor reference `{}` is outside the cloned family and remains unlinked", ref_id.as_str()));
+            warnings.push(format!("external donor reference `{}` is outside the cloned linked sheets and remains unlinked", ref_id.as_str()));
         }
     }
     Ok((remap, warnings))
@@ -615,6 +615,10 @@ pub(crate) fn exec_project_open(ctx: &mut Ctx<'_>, parsed: OpenProjectParams) ->
         return Err(bad_input("project.open accepts either `path` or `bytes_base64`, not both")
             .with_remediation("Provide only one of `path` or `bytes_base64`."));
     }
+    if parsed.path.is_none() && parsed.unpacked.is_some() {
+        return Err(bad_input_ptr("/unpacked", "project.open `unpacked` requires `path`")
+            .with_remediation("Omit `unpacked` when opening inline `bytes_base64`, or provide a directory path in `path`."));
+    }
     let explicit_unpacked = parsed.unpacked.unwrap_or(false);
     let (mut loaded, mut open_warnings, used_unpacked, opened_path, opened_fingerprint) = if let Some(ref path) = parsed.path {
         if path.trim().is_empty() {
@@ -687,6 +691,10 @@ pub(crate) fn exec_project_merge(ctx: &mut Ctx<'_>, parsed: MergeProjectParams) 
     if parsed.path.is_some() && parsed.bytes_base64.is_some() {
         return Err(bad_input("project.merge accepts either `path` or `bytes_base64`, not both")
             .with_remediation("Provide only one of `path` or `bytes_base64`."));
+    }
+    if parsed.path.is_none() && parsed.unpacked.is_some() {
+        return Err(bad_input_ptr("/unpacked", "project.merge `unpacked` requires `path`")
+            .with_remediation("Omit `unpacked` when merging inline `bytes_base64`, or provide a directory path in `path`."));
     }
     let explicit_unpacked = parsed.unpacked.unwrap_or(false);
     let merged_at = resolve_optional_merged_at(parsed.merged_at.as_deref())?;
@@ -785,11 +793,17 @@ pub struct SaveProjectParams {
 }
 
 pub(crate) fn exec_project_save(ctx: &mut Ctx<'_>, parsed: SaveProjectParams) -> Result<CommandOutcome, EngineError> {
-    let explicit_unpacked = parsed.unpacked.unwrap_or(false);
-    if explicit_unpacked && parsed.path.is_none() {
-        return Err(bad_input("project.save with `unpacked: true` requires `path`")
-            .with_remediation("Provide a target directory `path` when saving unpacked format."));
+    if parsed.path.is_none() {
+        if parsed.unpacked.is_some() {
+            return Err(bad_input_ptr("/unpacked", "project.save `unpacked` requires `path`")
+                .with_remediation("Provide a target directory `path` when setting `unpacked`, or omit `unpacked` for inline save."));
+        }
+        if parsed.overwrite.is_some() {
+            return Err(bad_input_ptr("/overwrite", "project.save `overwrite` requires `path`")
+                .with_remediation("Provide a target `path` when setting `overwrite`, or omit `overwrite` for inline save."));
+        }
     }
+    let explicit_unpacked = parsed.unpacked.unwrap_or(false);
     if let Some(ref path) = parsed.path
         && path.trim().is_empty()
     {
@@ -1003,6 +1017,17 @@ pub(crate) fn exec_project_inspect(ctx: &mut Ctx<'_>, parsed: InspectProjectPara
     let payload =
         crate::services::inspect_project_json_lightweight(&ctx.session.doc, ctx.session.is_dirty(), ctx.session.file_path(), focus_id.as_ref())?;
     Ok(CommandOutcome::read_only("project.inspect", "inspected project", payload))
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AuditProjectParams {}
+
+pub(crate) fn exec_project_audit(ctx: &mut Ctx<'_>, _parsed: AuditProjectParams) -> Result<CommandOutcome, EngineError> {
+    let report = crate::preflight_audit::audit_project(&ctx.session.doc);
+    let payload = serde_json::to_value(&report)
+        .map_err(|err| EngineError::with_code(ErrorCode::InternalError, format!("failed to serialize project audit report: {err}")))?;
+    Ok(CommandOutcome::read_only("project.audit", "audited project", payload))
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]

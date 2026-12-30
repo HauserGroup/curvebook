@@ -201,7 +201,14 @@ fn choice_row_inner(
                 full_label: ellipsized.then_some(spec.label),
             },
         );
-        (rect, spec.enabled && resp.clicked())
+        let enter_only_on_checkbox = !spec.is_radio
+            && resp.has_focus()
+            && !resp.clicked_by(egui::PointerButton::Primary)
+            && target_ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.key_pressed(egui::Key::Space));
+        if spec.enabled && resp.has_focus() && (!spec.is_radio || spec.checked) {
+            super::mark_modal_enter_passthrough_focus(target_ui.ctx(), resp.id);
+        }
+        (rect, spec.enabled && resp.clicked() && !enter_only_on_checkbox)
     };
 
     if let Some(def) = term_def {
@@ -391,6 +398,9 @@ pub fn segmented_control_with_rects(
         }
         if seg_enabled && resp.has_focus() {
             paint_focus_ring_snapped(ui.painter(), seg_rect, seg_r, tokens);
+            if is_sel {
+                super::mark_modal_enter_passthrough_focus(ui.ctx(), resp.id);
+            }
         }
         let fg = if !seg_enabled {
             tokens.text_disabled
@@ -536,9 +546,25 @@ pub fn underline_tab_bar(
     current: usize,
     z_layer: ZLayer,
 ) -> Option<usize> {
+    underline_tab_bar_with_enabled(ui, tokens, meta, tabs, current, ui.is_enabled(), z_layer)
+}
+
+/// Render borderless full-word underline panel tabs with explicit modal-occlusion enablement so
+/// occluded studio/inspector tabs always expose `"modal dialog is active"` to AccessKit (`I5.9`, `I9.3`).
+pub fn underline_tab_bar_with_enabled(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    tabs: &[UnderlineTabSpec<'_>],
+    current: usize,
+    enabled: bool,
+    z_layer: ZLayer,
+) -> Option<usize> {
+    let eff_enabled = enabled && ui.is_enabled();
+    let disabled_reason = (!eff_enabled).then_some("modal dialog is active");
     let items: Vec<UnderlineTabItem<'_>> = tabs
         .iter()
-        .map(|tab| UnderlineTabItem { widget_id: tab.widget_id, label: tab.label, tooltip: tab.tooltip, enabled: true, disabled_reason: None })
+        .map(|tab| UnderlineTabItem { widget_id: tab.widget_id, label: tab.label, tooltip: tab.tooltip, enabled: eff_enabled, disabled_reason })
         .collect();
     underline_tab_bar_inner(
         ui,
@@ -655,25 +681,27 @@ fn underline_tab_bar_inner(
                 let (Some(tab), Some(&w)) = (tabs.get(idx), tab_widths.get(idx)) else {
                     continue;
                 };
+                let tab_enabled = tab.enabled && ui.is_enabled();
+                let tab_disabled_reason = if tab_enabled { None } else { tab.disabled_reason.or(Some("modal dialog is active")) };
                 let sel = idx == current;
-                let sense = if tab.enabled { Sense::click() } else { Sense::hover() };
+                let sense = if tab_enabled { Sense::click() } else { Sense::hover() };
                 let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, tab_h), sense);
                 if let Some(slot) = focus_targets.get_mut(idx) {
-                    *slot = (resp.id, tab.enabled);
+                    *slot = (resp.id, tab_enabled);
                 }
-                resp = if tab.enabled && !sel {
+                resp = if tab_enabled && !sel {
                     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
                 } else {
                     resp.on_hover_cursor(egui::CursorIcon::Default)
                 };
-                let fg = if !tab.enabled {
+                let fg = if !tab_enabled {
                     tokens.text_disabled
                 } else if sel || resp.hovered() {
                     tokens.text_strong
                 } else {
                     tokens.text_muted
                 };
-                if tab.enabled && !sel && resp.is_pointer_button_down_on() {
+                if tab_enabled && !sel && resp.is_pointer_button_down_on() {
                     paint_rect_snapped(
                         ui.painter(),
                         rect.shrink(m.space_xxs),
@@ -682,7 +710,7 @@ fn underline_tab_bar_inner(
                         Stroke::NONE,
                         StrokeKind::Inside,
                     );
-                } else if tab.enabled && !sel && resp.hovered() {
+                } else if tab_enabled && !sel && resp.hovered() {
                     paint_rect_snapped(
                         ui.painter(),
                         rect.shrink(m.space_xxs),
@@ -698,28 +726,29 @@ fn underline_tab_bar_inner(
                 let text_x = snap_px(rect.center().x - galley.size().x * 0.5, ui.painter().pixels_per_point());
                 let text_y = centered_singleline_text_y(ui.painter(), text_rect, &galley);
                 ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(Pos2::new(text_x, text_y), galley, fg);
-                if sel && tab.enabled {
+                if sel && tab_enabled {
                     let bar_rect = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - m.stroke_focus_pt), rect.right_bottom());
                     paint_rect_snapped(ui.painter(), bar_rect, CornerRadius::ZERO, tokens.accent, Stroke::NONE, StrokeKind::Inside);
                 }
-                if tab.enabled && resp.has_focus() {
+                if tab_enabled && resp.has_focus() {
                     paint_focus_ring_snapped(ui.painter(), rect, CornerRadius::same(m.radius_sm), tokens);
+                    if sel && z_layer == ZLayer::ModalDialog {
+                        super::mark_modal_enter_passthrough_focus(ui.ctx(), resp.id);
+                    }
                 }
                 let a11y_label = tab.label.to_owned();
-                let a11y_enabled = tab.enabled;
+                let a11y_enabled = tab_enabled;
                 resp.widget_info(move || WidgetInfo::selected(Role::Tab, a11y_enabled, sel, a11y_label.clone()));
-                if !tab.enabled
-                    && let Some(reason) = tab.disabled_reason.map(str::trim).filter(|s| !s.is_empty())
-                {
+                if !tab_enabled && let Some(reason) = tab_disabled_reason.map(str::trim).filter(|s| !s.is_empty()) {
                     ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(reason.to_owned()));
                 }
-                if !tab.enabled || draw_bottom_hairline {
+                if !tab_enabled || draw_bottom_hairline {
                     resp = show_resolved_tooltip(
                         tokens,
                         resp,
                         ControlTooltipSpec {
-                            enabled: tab.enabled,
-                            disabled_reason: tab.disabled_reason,
+                            enabled: tab_enabled,
+                            disabled_reason: tab_disabled_reason,
                             ellipsized,
                             label: tab.label,
                             custom_tip: tab.tooltip,
@@ -741,14 +770,14 @@ fn underline_tab_bar_inner(
                         label: tab.label,
                         command_id: None,
                         value: Some(json!({ "selected": sel })),
-                        enabled: tab.enabled,
-                        disabled_reason: (!tab.enabled).then_some(tab.disabled_reason).flatten(),
+                        enabled: tab_enabled,
+                        disabled_reason: tab_disabled_reason,
                         z_layer,
                         ellipsized,
                         full_label: ellipsized.then_some(tab.label),
                     },
                 );
-                if tab.enabled && resp.clicked() {
+                if tab_enabled && resp.clicked() {
                     clicked = Some(idx);
                 }
             }

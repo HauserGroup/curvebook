@@ -2,14 +2,14 @@
 
 > **Product scope.** What CurveBook will do for scientists so the shipped product matches [`statistical-philosophy.md`](statistical-philosophy.md), grouped into waves. The requirements live in the `SP*` rules. Claimable work, crate touchpoints, and verification live in the [`R33` track of `ROADMAP.md`](ROADMAP.md#statistical-philosophy-implementation-r33), one item per pull request.
 
-CurveBook already ships much of the foundation: numeric *P* values, opt-in significance stars, profile-likelihood CIs with open bounds, `Ambiguous` fit flags, REML with Kenward–Roger df on nested models (`SP3.7`), per-cell exclusion notes, global curve fitting, opt-in Kaplan–Meier RMST, prospective-only power tools, nested-graph unit summaries (`R24.8`), individual trajectories for XY replicates and paired data (`SP2.4`), and log-scale ratio methods (`SPD16`). This scope covers what changes or is added, without inflating the interface (`SP10`, [`interface-design.md`](interface-design.md) `U1`–`U12`).
+CurveBook already ships much of the foundation: numeric *P* values, opt-in significance stars, profile-likelihood CIs with open bounds, `Ambiguous` fit flags, REML with Kenward–Roger df on nested models (`SP3.7`), per-cell exclusion notes, global curve fitting, opt-in Kaplan–Meier RMST, prospective-only power tools, nested-graph unit summaries (`R24.8`), individual trajectories for XY replicates and paired data (`SP2.4`), and log-scale ratio methods (`SPD16`). This scope covers what changes or is added, without inflating the interface (`SP10`, [`interface-design.md`](interface-design.md) `U1`–`U13`).
 
 ```mermaid
 flowchart LR
     W1["Wave 1: Honesty & missing CIs (landed)"]
     W2["Wave 2: New defaults"]
     W3["Wave 3: Design provenance"]
-    W4["Wave 4: Curve fitting (parked)"]
+    W4["Wave 4: Curve fitting (R33.20–R33.21 done; SPD4/SPD10 parked)"]
     W5["Wave 5: Fast-follow"]
 
     W1 --> W2 --> W3 --> W5
@@ -26,7 +26,7 @@ flowchart LR
 
 ## Open calls
 
-1. **Wave 4, robust-fit uncertainty (`SPD10`):** analytic sandwich covariance (Ritz et al., 2015) or design-matched residual bootstrap (Hesterberg, 2015); settle with a small-sample 4PL coverage/runtime benchmark when curve fitting unpins.
+1. **Wave 4, robust-fit uncertainty (`SPD10`, parked):** analytic sandwich covariance (Ritz et al., 2015) or design-matched residual bootstrap (Hesterberg, 2015) — or amending `SP6.8` if neither gives reliable coverage at small bench *n*; settle with a small-sample 4PL coverage/runtime benchmark before unparking `SPD10`.
 
 ---
 
@@ -38,7 +38,7 @@ Landed (`R33.1`–`R33.8`, plus the `R33.9` default-change guard in Wave 2). Sto
 
 | Feature | Users get | IDs | Roadmap |
 |---|---|---|---|
-| Diagnostics-only assumption checks | Every statistical check reports non-rejection as information. Student's *t* reports variance concerns as a warning and keeps the selected analysis. | `SPD3` (statistical analyses), `SPD5` (resolved) | `R33.1` |
+| Diagnostics-only assumption checks | Every statistical check reports non-rejection as information. Student's *t* reports variance concerns as a warning and keeps the selected analysis. | `SPD3` (resolved across stats & fit checklists), `SPD5` (resolved) | `R33.1` |
 | Effect-size reporting | Validated uncertainty for effect sizes presented for inference. Effect-size labels identify the standardiser. | `SPD7`, `SP1.1`, `SP1.3`, `SP1.4` | `R33.2` |
 | Self-explaining letters and power | Caption and methods sentence naming test and α for letter displays; "Power at *n* = 24" instead of "Achieved power", plus a planning-only note | `SPD6`, `SPD8` | `R33.3` |
 | Uncheckable assumptions and small *n* | A details-drawer and methods-report block (independence, sampling, replicate level, survival follow-up); one note at *n* ≤ 5 | `SPD2`, `SP7.5` | `R33.4` |
@@ -68,24 +68,27 @@ Landed (`R33.1`–`R33.8`, plus the `R33.9` default-change guard in Wave 2). Sto
 | Independent-run workflow | Run-blocked summaries with each run's contrast beside the pooled estimate; singular mixed fits flagged | `SP3.6`, `SP3.7` | `R33.18` |
 | Stated nulls, assumptions, and reasons | Each test's null and assumptions in the details drawer; "Why this default?" with a reviewer-ready sentence | `SP8.3`, `SP4.1`, `SP10.4` | `R33.19` |
 
-### Wave 4: Curve fitting and dose–response (parked until curve fitting unpins)
+### Wave 4: Curve fitting and dose–response
 
-Listed under **Parked** in [`ROADMAP.md`](ROADMAP.md#parked).
+Already-landed pieces are marked done below; active Wave 4 work is tracked under [`ROADMAP.md` (`R33`)](ROADMAP.md#statistical-philosophy-implementation-r33), while `SPD4` and `SPD10` remain explicitly under [**Parked**](ROADMAP.md#parked).
 
-| Feature | Users get | IDs |
-|---|---|---|
-| ROUT all-points comparison | The all-points fit one click away; the filtered fit labelled post-selection | `SPD4` |
-| Robust-fit uncertainty | Parameter SEs and CIs in pure robust mode (method per open call 1) | `SPD10` |
-| Dose–response guardrails | Exact dose 0, Sebaugh bend-point check, relative vs. absolute EC50, *R*² paired with residual diagnostics | `SP6.1`–`SP6.7` |
-| Fit diagnostics and wording | Neutral status for non-rejecting fit diagnostics; non-hypothesis-testing AICc wording; display-only labelling for all linearising transforms | `SPD3` (curve fitting), `SP6.5`, `SP6.6`, `SP7.3` |
-| Curve parameter contrasts and two-stage curves | Desktop controls for ΔlogEC50 contrasts (`R26.19`); one fit per experiment with a screening view (`R26.17`) | `R26.16`, `R26.17` |
+| Feature | Users get | IDs | Roadmap / Status |
+|---|---|---|---|
+| Fit diagnostics, AICc & linearising transforms *(landed)* | Neutral `Info` status on all non-rejecting fit diagnostics (zero `Pass` items); non-hypothesis-testing AICc wording (`#389`); *R*² paired with *s*<sub>*y·x*</sub> and residual diagnostics; display-only warnings on all linearising transforms (`#389`) | `SPD3` (resolved), `SP6.5`, `SP6.6`, `SP7.3` | Done (`#389`, `crates/fit`) |
+| Curve parameter contrasts *(landed)* | Desktop controls for ΔlogEC50 / parameter contrasts (`R26.16` headless + `R26.19` desktop GUI) | `SP6.4`, `R26.16` | Done (`R26.19`, `#641`) |
+| Exact dose 0 in solver *(landed)* | Linear-X 4PL/5PL models (`agonist_vs_response_4pl`, `agonist_vs_response_5pl`) keep dose `0` at exact `0` during estimation | `SP6.7`, `SPA21` | Done (`crates/fit`) |
+| Dose–response guardrails & fit wording *(landed)* | Sebaugh (2011) bend-point plateau check (relative 4PL with fixed/shared-global/local asymptote handling + predicted-response `absolute_ic50_4pl`), details-drawer + methods-report Relative vs. Absolute EC50/IC50 definitions, weighting-aware non-prescriptive homoscedasticity wording, and ROUT post-selection SE/CI caveat | `SP6.2`, `SP6.3`, `SPA24`, `SP3.2`, `SP3.3`, `SP10.1` | `R33.20` (done, `#726`) |
+| Exact dose 0 on broken `Log10` X axes *(landed)* | Curve-overlay log sampling/interpolation fix, explicit `AxisSegment::zero_dose_anchor` recalculated dynamically from live positive data with a single `"0"` tick, extended `non_positive_on_log_axis` warning, and Graph Inspector one-click toggle | `SP6.7`, `SPA21` | `R33.21` (done, `#727`) |
+| ROUT all-points comparison *(parked)* | The all-points fit one click away alongside ROUT `Eliminate`; explicitly parked (not redirected to manual-exclusion `R26.12`) | `SPD4`, `SP5.4` | [Parked](ROADMAP.md#parked) |
+| Robust-fit uncertainty *(parked)* | Parameter SEs and CIs in pure `RobustCauchy` mode (method per [Open Call 1](#open-calls): small-sample 4PL coverage/runtime benchmark vs. amending `SP6.8`) | `SPD10`, `SP6.8` | [Parked](ROADMAP.md#parked) |
+| Two-stage independent-run curves *(deferred)* | One XY sheet per run outputting extracted per-run parameters via `ResultSheet::analyzable_data` into existing lognormal/ratio-paired/RM/run-blocked tests, with `ResultSheet` include/exclude screening and `SP3.2` post-selection labelling + unselected summary one choice away | `SP3.2`, `SP3.6`, `SP6.1` | [`R26.17`](ROADMAP.md#r2617-two-stage-comparison-of-independent-experiment-curves) (deferred) |
 
 ### Wave 5: Fast-follow
 
 | Feature | Users get | IDs | Roadmap |
 |---|---|---|---|
-| One-click sensitivity comparison | Side-by-side with/without exclusions, parametric vs. rank-based, or fit weightings | `SP5.4` | `R26.12` |
-| Design analysis in Power Studio | Power, Type S error, and exaggeration for an external effect under one stated model (headless done) | `SP11.1` | `R26.19` |
+| Exclusion sensitivity comparison | Side-by-side with vs. without manual exclusions (holding model and estimand fixed), plus factual exclusion-sensitivity prose in Methods Reports | `SP5.4` | `R26.12` |
+| Design analysis in Power Studio *(landed)* | Power, Type S error, and exaggeration for an external effect under one stated model (headless + desktop GUI + companion graph) | `SP11.1` | `R26.19` (done, `#641`) |
 
 ---
 
@@ -95,10 +98,10 @@ Parked so the waves above stay shippable; any item can be pulled forward later. 
 
 | Category | Deferred |
 |---|---|
-| Robust & nonparametric methods | Common-language effect size; Hedges' *g*<sub>av</sub> / Glass's Δ (trimmed means, Yuen's test, robust spread, and shift function are headless in `R26.13`–`R26.14`, desktop wiring in `R26.19`) |
+| Robust & nonparametric methods | Common-language effect size; Hedges' *g*<sub>av</sub> / Glass's Δ (trimmed means, Yuen's test, robust spread, and shift function shipped in `R26.13`–`R26.14` and desktop-wired in `R26.19`, `#641`) |
 | Pharmacology & clinical workflows | GPCR ligand bias (`R26.18`); native nondetects (`SPA27`); per-subject summary-measure extractor; E-value for relative risk; Model II regression; transform-both-sides and benchmark dose |
 | Graphs | SuperPlot preset; estimation plot as suggested graph; equivalence plot; compatibility curves; cumulative-event survival plots and tail curtailment; contingency probability plots |
-| Reporting & planning | ARRIVE 2.0 checklist and imported randomisation/power records; nested-design power planning; dose-grid assessment across plausible curve shapes; proportion credible interval; JZS large-*n* coverage |
+| Reporting & planning | ARRIVE 2.0 checklist and imported randomisation/power records; user-chosen one-step alternative-model sensitivity view (Decision 4); nested-design power planning; dose-grid assessment across plausible curve shapes; proportion credible interval; JZS large-*n* coverage |
 | Public website | Publishing [`drafts/statistical-philosophy/statement.md`](drafts/statistical-philosophy/statement.md) |
 
 ## Verification

@@ -66,6 +66,7 @@ pub(super) struct ResolvedBracket {
     pub(super) style: BracketStyle,
     pub(super) label: RichText,
     pub(super) is_custom_label: bool,
+    pub(super) status_tag: Option<&'static str>,
     pub(super) stroke_width_pt: f64,
     pub(super) font_size_pt: f64,
     pub(super) step_pt: f64,
@@ -519,7 +520,10 @@ pub fn resolve_cld_overlay(
     let resolved_style = crate::resolve_figure_style(doc, &graph.spec);
     let font_size_pt = if cld_spec.font_size_pt.is_finite() && cld_spec.font_size_pt > 0.0 { cld_spec.font_size_pt } else { 9.5 };
     let offset_pt = cld_spec.offset_pt.filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(resolved_style.spacing_md_pt);
-    let caption = format_cld_caption(res, cld_spec.alpha_override);
+    let mut caption = format_cld_caption(res, cld_spec.alpha_override);
+    if let Some(tag) = result_status_tag(res) {
+        caption.push_str(&if tag == "stale" { String::from(" (stale)") } else { format!(" [{tag}]") });
+    }
     Some(ResolvedCldLabels { font_size_pt, offset_pt, color: cld_spec.color, labels, caption, prefer_row_colon_col })
 }
 
@@ -767,6 +771,7 @@ pub(super) fn render_pairwise_brackets_oriented(
     if resolved.is_empty() {
         return;
     }
+    emit_bracket_status_badge(scene, &resolved, typography);
     for br in &resolved {
         if br.is_custom_label {
             scene.custom_bracket_labels.push(br.label.plain_text());
@@ -1149,6 +1154,7 @@ pub(super) fn resolve_brackets(
             style: spec.style,
             label,
             is_custom_label: matches!(spec.label_mode, BracketLabelMode::Custom(_)),
+            status_tag: (!matches!(spec.label_mode, BracketLabelMode::Custom(_))).then(|| res_opt.and_then(result_status_tag)).flatten(),
             stroke_width_pt: if spec.stroke_width_pt > 0.0 { spec.stroke_width_pt } else { resolved_style.axis_pt },
             font_size_pt: if spec.font_size_pt > 0.0 { spec.font_size_pt } else { resolved_style.annotation_pt },
             step_pt: match spec.bracket_step_pt {
@@ -1161,21 +1167,47 @@ pub(super) fn resolve_brackets(
     out
 }
 
-fn comparison_threshold(res: &ResultSheet) -> f64 {
-    let mult_thresh = match &res.analysis.kind {
-        AnalysisKind::OneWayAnova(s) => Some(s.multiplicity.threshold),
-        AnalysisKind::FactorialAnova(s) => Some(s.multiplicity.threshold),
-        AnalysisKind::NestedComparison(s) => Some(s.multiplicity.threshold),
-        AnalysisKind::Ancova(s) => Some(s.multiplicity.threshold),
-        AnalysisKind::MultipleRowTTests(s) => Some(s.multiplicity.threshold),
-        AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => Some(multiplicity.threshold),
-        AnalysisKind::PValueStack(s) => Some(s.threshold),
+fn result_status_tag(res: &ResultSheet) -> Option<&'static str> {
+    match res.status {
+        ResultStatus::Dirty => Some("stale"),
+        ResultStatus::FrozenStale => Some("Frozen (stale)"),
+        ResultStatus::ImportedStale => Some("Imported (stale)"),
+        ResultStatus::Imported => Some("Imported"),
+        ResultStatus::UpToDate if res.is_imported() => Some("Imported"),
         _ => None,
-    };
-    match mult_thresh {
-        Some(t) if t.is_finite() && t > 0.0 && t < 1.0 => t,
-        _ => res.analysis.confidence_level.alpha(),
     }
+}
+
+fn emit_bracket_status_badge(scene: &mut ChartScene, resolved: &[ResolvedBracket], typography: &ExportTypography) {
+    let mut tags: Vec<&'static str> = Vec::new();
+    for tag in resolved.iter().filter_map(|br| br.status_tag) {
+        if !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
+    if !tags.is_empty() {
+        let badge = RichText::plain(format!("[Comparisons: {}]", tags.join("; ")));
+        let font_size_pt = fit_bottom_caption_font_size_pt(&badge, 7.0, scene.width_pt, typography);
+        let anchor_pt = PointPt::new((scene.width_pt - 4.0).max(4.0), (font_size_pt + 2.0).min((scene.height_pt - 2.0).max(font_size_pt)));
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: badge,
+            anchor_pt,
+            anchor: TextAnchor::End,
+            font_size_pt,
+            rotation_deg: 0.0,
+            color: Rgba8::rgb(146, 64, 14),
+        }));
+    }
+}
+
+fn comparison_threshold(res: &ResultSheet, rec: &PairwiseComparisonRecord) -> f64 {
+    let ci_alpha = res.analysis.confidence_level.alpha();
+    let candidate = match &res.analysis.kind {
+        AnalysisKind::MultipleRowTTests(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::PValueStack(s) => Some(s.threshold),
+        kind => kind.multiplicity_spec().map(|m| if rec.is_fdr_q { m.threshold } else { m.effective_significance_alpha(ci_alpha) }),
+    };
+    candidate.filter(|&t| t.is_finite() && t > 0.0 && t < 1.0).unwrap_or(ci_alpha)
 }
 
 fn build_bracket_label(
@@ -1186,35 +1218,28 @@ fn build_bracket_label(
     info_id: Option<&curvebook_doc::SheetId>,
     warnings: &mut Vec<ChartWarning>,
 ) -> Option<RichText> {
+    if let BracketLabelMode::Custom(raw) = &spec.label_mode {
+        return Some(expand_doc_text(raw, doc, info_id));
+    }
+    let (Some(res), Some(rec)) = (res_opt, rec_opt) else {
+        warnings.push(ChartWarning::new(
+            "missing_comparison_record",
+            format!("pairwise comparison ({}, {}) not found in '{}'", spec.group_a, spec.group_b, spec.result_sheet_id),
+        ));
+        return None;
+    };
     match &spec.label_mode {
-        BracketLabelMode::Custom(raw) => Some(expand_doc_text(raw, doc, info_id)),
         BracketLabelMode::SummaryStars => {
-            let (Some(res), Some(rec)) = (res_opt, rec_opt) else {
-                warnings.push(ChartWarning::new(
-                    "missing_comparison_record",
-                    format!("pairwise comparison ({}, {}) not found in '{}'", spec.group_a, spec.group_b, spec.result_sheet_id),
-                ));
-                return None;
+            let alpha = comparison_threshold(res, rec);
+            let stars = match (rec.significant, res.analysis.p_value_format.stars_at_alpha(rec.raw_p_or_q, alpha)) {
+                (false, _) => "ns",
+                (true, "ns") => "*",
+                (true, s) => s,
             };
-            let alpha = comparison_threshold(res);
-            let mut stars = res.analysis.p_value_format.stars_at_alpha(rec.raw_p_or_q, alpha);
-            if !rec.significant {
-                stars = "ns";
-            } else if stars == "ns" {
-                stars = "*";
-            }
             Some(RichText::plain(stars))
         }
         BracketLabelMode::NumericPOrQ => {
-            let (Some(res), Some(rec)) = (res_opt, rec_opt) else {
-                warnings.push(ChartWarning::new(
-                    "missing_comparison_record",
-                    format!("pairwise comparison ({}, {}) not found in '{}'", spec.group_a, spec.group_b, spec.result_sheet_id),
-                ));
-                return None;
-            };
-            let policy = LocaleNumberPolicy::default();
-            let mut text = format_pvalue_label(rec.raw_p_or_q, res.analysis.p_value_format, true, false, &policy);
+            let mut text = format_pvalue_label(rec.raw_p_or_q, res.analysis.p_value_format, true, false, &LocaleNumberPolicy::default());
             if rec.is_fdr_q
                 && let Some(rest) = text.strip_prefix('P')
             {
@@ -1222,6 +1247,7 @@ fn build_bracket_label(
             }
             Some(RichText::plain(text))
         }
+        BracketLabelMode::Custom(_) => None,
     }
 }
 

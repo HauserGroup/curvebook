@@ -310,10 +310,10 @@ pub fn locale_display_name(locale: &str) -> &'static str {
     LOCALE_META.get(normalized_locale_index(locale)).map_or("English", |m| m.display_name)
 }
 
-/// Returns `true` when `locale` uses draft UI strings pending native-speaker review (`R10.21` / `R10.23` / `R8.12`).
+/// Returns `true` when `locale` uses machine-translated fallback strings rather than the canonical `"en"` source.
 ///
-/// Only `"en"` is canonical and complete; all other [`LOCALES`] are labelled as draft translations
-/// in the language picker and automatically fall back to English for untranslated keys.
+/// Only `"en"` is required to have 100% catalog coverage; all other [`LOCALES`] are machine-translated
+/// and automatically fall back to English for any untranslated keys (without a `[Draft]` badge in the UI).
 #[must_use]
 pub fn is_draft_translation_locale(locale: &str) -> bool {
     LOCALE_META.get(normalized_locale_index(locale)).is_some_and(|m| m.is_draft)
@@ -321,12 +321,12 @@ pub fn is_draft_translation_locale(locale: &str) -> bool {
 
 /// Display caption for a locale row in the UI language picker (`R10.23`).
 ///
-/// Formats canonical `"en"` as `"English (en)"` and appends `" [Draft]"` to all other [`LOCALES`].
+/// Formats every locale cleanly as `"<Autonym> (<code>)"` (for example `"English (en)"`, `"Deutsch (de)"`).
 #[must_use]
 pub fn locale_picker_label(locale: &str) -> String {
     let norm = normalize_locale(locale);
     let autonym = locale_display_name(norm);
-    if is_draft_translation_locale(norm) { format!("{autonym} ({norm}) [Draft]") } else { format!("{autonym} ({norm})") }
+    format!("{autonym} ({norm})")
 }
 
 /// Iterate over every `(key, translation)` pair for a registered `locale`.
@@ -868,9 +868,9 @@ fn verify_locale_labels_and_scripts() -> Result<(), String> {
     }
     for &loc in LOCALES.get(1..).unwrap_or(&[]) {
         if !is_draft_translation_locale(loc) {
-            return Err(format!("expected draft status for `{loc}`"));
+            return Err(format!("expected fallback translation status for `{loc}`"));
         }
-        let expected_label = format!("{} ({loc}) [Draft]", locale_display_name(loc));
+        let expected_label = format!("{} ({loc})", locale_display_name(loc));
         if locale_picker_label(loc) != expected_label {
             return Err(format!("unexpected picker label for `{loc}`: expected `{expected_label}`"));
         }
@@ -880,7 +880,8 @@ fn verify_locale_labels_and_scripts() -> Result<(), String> {
 
 fn verify_non_latin_catalog_keys() -> Result<(), String> {
     for key in all_keys() {
-        if matches!(key, "table.xy" | "w5.grid_core.n_col" | "w5.grid_core.x_col" | "w5.grid_core.row_number_header") {
+        if matches!(key, "form.disclosure.active_label" | "table.xy" | "w5.grid_core.n_col" | "w5.grid_core.x_col" | "w5.grid_core.row_number_header")
+        {
             continue;
         }
         if let Some(ru) = try_tr("ru", key)

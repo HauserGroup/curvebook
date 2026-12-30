@@ -12,7 +12,7 @@ use curvebook_format_core::xml::{MAX_XML_DEPTH, decode_xml_entities};
 
 use super::merge::collect_overlapping_merge_anchors;
 use super::script_runs::ScriptRuns;
-use super::styles::{XlsxDateFormatKind, XlsxStyles};
+use super::styles::{XlsxDateFormatKind, XlsxStyles, format_zero_padded_integer};
 use super::{
     EXCEL_1904_TO_1900_DAY_OFFSET, MAX_IMPORT_TEXT_BYTES, MAX_MERGED_RANGES_PER_SHEET, MAX_XLSX_SPARSE_COL, MAX_XLSX_SPARSE_ROW, MergeRange,
     ParsedWorksheet, SharedStrings, XlsxCellType, XlsxSheetInfo,
@@ -262,6 +262,7 @@ impl<'a> WorksheetParser<'a> {
         let mut precharged_text_bytes = false;
         let mut scripted_number = false;
         let mut date_time_kind: Option<XlsxDateFormatKind> = None;
+        let mut leading_zero_text: Option<String> = None;
         let (cell, has_stored_cache) = match state.cell_type {
             XlsxCellType::SharedString => {
                 if !state.saw_value {
@@ -362,27 +363,10 @@ impl<'a> WorksheetParser<'a> {
                     let raw = state.value_buf.trim();
                     if raw.is_empty() {
                         (Cell::empty(), false)
-                    } else if let Ok(v) = raw.parse::<f64>()
-                        && v.is_finite()
-                    {
-                        let date_kind = state.style_idx.and_then(|s| styles.xf_date_kinds.get(s).copied().flatten()).map(|dk| match dk {
-                            XlsxDateFormatKind::LocaleDateOrTime => {
-                                if v.abs() >= 1.0 {
-                                    XlsxDateFormatKind::DateOrDateTime
-                                } else {
-                                    XlsxDateFormatKind::TimeOnly
-                                }
-                            }
-                            other => other,
-                        });
-                        if let Some(dk) = date_kind {
-                            date_time_kind = Some(dk);
-                            let normalized =
-                                if date_1904 && dk == XlsxDateFormatKind::DateOrDateTime { v + EXCEL_1904_TO_1900_DAY_OFFSET } else { v };
-                            (Cell::number(normalized), true)
-                        } else {
-                            (Cell::number(v), true)
-                        }
+                    } else if let Some((cell, dk, lz)) = decode_xlsx_numeric_cell(raw, state.style_idx, styles, date_1904) {
+                        date_time_kind = dk;
+                        leading_zero_text = lz;
+                        (cell, true)
                     } else {
                         if in_range {
                             ws.coerced_numeric_cells.record(cumulative_text_bytes, || state.coord_label())?;
@@ -433,6 +417,12 @@ impl<'a> WorksheetParser<'a> {
 
         let coord = (state.row, state.col);
         let is_new_coord = ws.insert_sparse_cell(coord, cell, max_sparse_bytes)?;
+        if let Some(lz) = leading_zero_text {
+            reserve_text_bytes(cumulative_text_bytes, lz.len(), "workbook")?;
+            ws.leading_zero_raw.insert(coord, lz);
+        } else if !is_new_coord {
+            ws.leading_zero_raw.remove(&coord);
+        }
         if is_new_coord && let Some(dk) = date_time_kind {
             ws.date_time_cells.push((state.row, state.col, dk));
         }
@@ -453,6 +443,54 @@ pub(super) fn parse_worksheet_xml(
     cumulative_text_bytes: &mut usize,
 ) -> Result<ParsedWorksheet, FormatError> {
     WorksheetParser::parse(xml, cfg, cumulative_text_bytes)
+}
+
+/// Decode a non-empty trimmed `<v>` numeric payload into `(cell, optional_date_kind, optional_leading_zero_text)`.
+fn decode_xlsx_numeric_cell(
+    raw: &str,
+    style_idx: Option<usize>,
+    styles: &XlsxStyles,
+    date_1904: bool,
+) -> Option<(Cell, Option<XlsxDateFormatKind>, Option<String>)> {
+    let v = parse_finite_no_underflow(raw)?;
+    let date_kind = style_idx.and_then(|s| styles.xf_date_kinds.get(s).copied().flatten()).map(|dk| match dk {
+        XlsxDateFormatKind::LocaleDateOrTime => {
+            if v.abs() >= 1.0 {
+                XlsxDateFormatKind::DateOrDateTime
+            } else {
+                XlsxDateFormatKind::TimeOnly
+            }
+        }
+        other => other,
+    });
+    if let Some(dk) = date_kind {
+        let normalized = if date_1904 && dk == XlsxDateFormatKind::DateOrDateTime { v + EXCEL_1904_TO_1900_DAY_OFFSET } else { v };
+        return Some((Cell::number(normalized), Some(dk), None));
+    }
+    let leading_zero = if curvebook_doc::is_leading_zero_integer_token(raw, false) {
+        Some(raw.to_owned())
+    } else {
+        style_idx.and_then(|s| styles.xf_zero_pad_specs.get(s).copied().flatten()).and_then(|spec| format_zero_padded_integer(v, spec))
+    };
+    Some((Cell::number(v), None, leading_zero))
+}
+
+/// Parse a finite `f64`, rejecting nonzero tokens that silently underflow to `0.0` (e.g. `1e-999`).
+fn parse_finite_no_underflow(raw: &str) -> Option<f64> {
+    let v = raw.parse::<f64>().ok()?;
+    if !v.is_finite() {
+        return None;
+    }
+    if v == 0.0 {
+        let mantissa = match raw.find(['e', 'E']) {
+            Some(idx) => raw.get(..idx).unwrap_or(""),
+            None => raw,
+        };
+        if mantissa.bytes().any(|b| matches!(b, b'1'..=b'9')) {
+            return None;
+        }
+    }
+    Some(v)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -990,6 +1028,7 @@ pub(super) fn emit_date_time_column_warning(
         return;
     }
     let mut header_serial_cols: BTreeSet<usize> = BTreeSet::new();
+    let mut header_time_cols: BTreeSet<usize> = BTreeSet::new();
     let mut serial_cols: BTreeSet<usize> = BTreeSet::new();
     let mut iso_cols: BTreeSet<usize> = BTreeSet::new();
     for &(r, c, kind) in &ws.date_time_cells {
@@ -997,8 +1036,14 @@ pub(super) fn emit_date_time_column_warning(
             continue;
         }
         if r >= header_row_lo && r < data_row_lo {
-            if matches!(kind, XlsxDateFormatKind::DateOrDateTime | XlsxDateFormatKind::LocaleDateOrTime) {
-                header_serial_cols.insert(c - col_lo);
+            match kind {
+                XlsxDateFormatKind::DateOrDateTime | XlsxDateFormatKind::LocaleDateOrTime => {
+                    header_serial_cols.insert(c - col_lo);
+                }
+                XlsxDateFormatKind::TimeOnly => {
+                    header_time_cols.insert(c - col_lo);
+                }
+                XlsxDateFormatKind::IsoText => {}
             }
         } else if r >= data_row_lo && r < data_row_hi {
             match kind {
@@ -1036,6 +1081,17 @@ pub(super) fn emit_date_time_column_warning(
                 "worksheet `{}` has Excel date-formatted header cell(s) ({}) imported as numeric date serials using the {epoch_note}",
                 sheet_info.name,
                 format_cols(header_serial_cols)
+            ),
+        ));
+    }
+    if !header_time_cols.is_empty() {
+        warnings.push(ImportWarning::new(
+            ImportWarningKind::CoercedValue,
+            &sheet_info.name,
+            format!(
+                "worksheet `{}` formatted Excel time header cell(s) ({}) as HH:MM[:SS] clock text",
+                sheet_info.name,
+                format_cols(header_time_cols)
             ),
         ));
     }

@@ -86,14 +86,21 @@ fn parse_bounded_limit(raw: Option<u32>, key: &str, max: usize, default: usize) 
 
 fn validate_doc_inspect_target_params(
     section: Option<&str>,
-    sections_present: bool,
-    include_cells: bool,
+    sections: Option<&BTreeSet<String>>,
+    explicit_include_cells: Option<bool>,
     detail: InspectDetail,
     tab_id_present: bool,
     max_rows_present: bool,
     max_scalars_present: bool,
 ) -> Result<(), ToolCallError> {
+    if tab_id_present && explicit_include_cells == Some(false) {
+        return Err(ToolCallError::InvalidParams(String::from("`tab_id` cannot be combined with `include_cells: false`")));
+    }
+    let include_cells = explicit_include_cells.unwrap_or(false);
     let Some(sec) = section else {
+        if explicit_include_cells.is_some() {
+            return Err(ToolCallError::InvalidParams(String::from("`include_cells` applies only when inspecting a single sheet (`sheet_id`)")));
+        }
         if tab_id_present {
             return Err(ToolCallError::InvalidParams(String::from("`tab_id` applies only when inspecting a single ResultSheet (`sheet_id`)")));
         }
@@ -102,9 +109,14 @@ fn validate_doc_inspect_target_params(
                 "`max_rows` applies only when inspecting a single DataSheet or ResultSheet (`sheet_id`)",
             )));
         }
+        if max_scalars_present && sections.is_some_and(|secs| !secs.contains("analyses") && !secs.contains("variables")) {
+            return Err(ToolCallError::InvalidParams(String::from(
+                "`max_scalars` applies only when `sections` includes \"analyses\" or \"variables\"",
+            )));
+        }
         return Ok(());
     };
-    if sections_present {
+    if sections.is_some() {
         return Err(ToolCallError::InvalidParams(String::from("`sections` applies only to project overview inspection (omit `sheet_id`)")));
     }
     if sec != "analyses" && tab_id_present {
@@ -151,7 +163,17 @@ pub(super) fn handle_doc_inspect(state: &mut McpServerState, args: &Map<String, 
     )?;
 
     if sheet_id.is_none() {
-        validate_doc_inspect_target_params(None, sections.is_some(), include_cells, detail, tab_id.is_some(), max_rows_present, max_scalars_present)?;
+        validate_doc_inspect_target_params(
+            None,
+            sections.as_ref(),
+            parsed.include_cells,
+            detail,
+            tab_id.is_some(),
+            max_rows_present,
+            max_scalars_present,
+        )?;
+    } else if tab_id.is_some() && parsed.include_cells == Some(false) {
+        return Err(ToolCallError::InvalidParams(String::from("`tab_id` cannot be combined with `include_cells: false`")));
     }
 
     if let Some(port) = state.control_port() {
@@ -185,8 +207,8 @@ pub(super) fn handle_doc_inspect(state: &mut McpServerState, args: &Map<String, 
                 if !norm_sec.is_empty() {
                     validate_doc_inspect_target_params(
                         Some(&norm_sec),
-                        sections.is_some(),
-                        include_cells,
+                        sections.as_ref(),
+                        parsed.include_cells,
                         detail,
                         tab_id.is_some(),
                         max_rows_present,
@@ -244,8 +266,8 @@ pub(super) fn handle_doc_inspect(state: &mut McpServerState, args: &Map<String, 
         };
         validate_doc_inspect_target_params(
             Some(sec_name),
-            sections.is_some(),
-            include_cells,
+            sections.as_ref(),
+            parsed.include_cells,
             detail,
             tab_id.is_some(),
             max_rows_present,

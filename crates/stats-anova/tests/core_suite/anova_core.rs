@@ -400,7 +400,7 @@ fn audit_fa_sec06_03_malformed_factorial_three_way_and_zero_residual_rm() {
         }),
     )
     .unwrap();
-    assert_eq!(tab_by_id(&r3w, "factorial-anova").title, "Three-way ANOVA");
+    assert_eq!(tab_by_id(&r3w, "factorial-anova").title, "Three-Way ANOVA");
     assert!(r3w.tabs.iter().any(|t| t.id == "mixed-reml"));
 
     // Linear trend R^2 in [0, 1] across one-way, RM, and Nested (RV-92).
@@ -852,4 +852,37 @@ fn extreme_scale_invariance_for_anova_bartlett_sphericity_heteroscedasticity_and
             assert_approx_eq(t_s, t_b, 1e-10, 1e-10, "RM Dunnett t scale invariance");
         }
     }
+}
+
+#[test]
+fn grouped_three_way_blank_fifth_column_message_and_explicit_selection() {
+    let mut g4 = GroupedTable::new(SubcolumnMode::RawReplicates(3), 4, 2).unwrap();
+    let mut g5 = GroupedTable::new(SubcolumnMode::RawReplicates(3), 5, 2).unwrap();
+    g5.data_sets[4].title = String::from("BlankExtra");
+    for c in 0..4 {
+        for r in 0..2 {
+            for s in 0..3 {
+                let v = 10.0 + (c as f64) * 3.5 + (r as f64) * 4.0 + (s as f64) * 0.6;
+                g4.data_sets[c].cells[r][s] = Cell::number(v);
+                g5.data_sets[c].cells[r][s] = Cell::number(v);
+            }
+        }
+    }
+    let sh4 = DataSheet::new("g4-base", "G4", TableArchetype::Grouped(g4)).unwrap();
+    let sh5 = DataSheet::new("g5-extra", "G5", TableArchetype::Grouped(g5)).unwrap();
+    let kind = AnalysisKind::FactorialAnova(FactorialAnovaSpec { three_way: true, max_interaction_order: 3, ..Default::default() });
+
+    // Without selecting 4 columns, a 5-column Grouped table (even with a blank 5th column) fails with a clear message.
+    let err = run_kind(&sh5, kind.clone()).unwrap_err();
+    assert!(matches!(err, StatsError::InvalidParameter { name: "three_way_column_count", value } if (value - 5.0).abs() < 1e-12));
+    let msg = err.to_string();
+    assert!(msg.contains("exactly 4 columns"), "expected 4-column requirement in message: {msg}");
+    assert!(msg.contains("2×2"), "expected 2×2 between-column factors mention in message: {msg}");
+    assert!(msg.contains("got 5"), "expected actual column count 5 in message: {msg}");
+    assert!(msg.contains("select 4 columns"), "expected explicit-selection remediation in message: {msg}");
+
+    // Explicitly selecting the 4 populated columns succeeds and matches the 4-column Grouped table identically.
+    let base = run_kind(&sh4, kind.clone()).unwrap();
+    let sel = run_kind_sel(&sh5, kind, vec![0, 1, 2, 3]).unwrap();
+    assert_eq!(tab_by_id(&sel, "factorial-anova").rows, tab_by_id(&base, "factorial-anova").rows);
 }

@@ -5,7 +5,9 @@
 //! are reordered or a value is excluded. [`LevelNumbering`] records which level each number stood
 //! for, so the numbers can be moved to the same levels in the current data.
 
-use super::{AnalysisKind, MultiplicityMethod, MultiplicitySpec, SurvivalAnalysisSpec};
+use super::{
+    AnalysisKind, AnalysisSpec, CurveContrastFamily, MultiplicityMethod, MultiplicitySpec, NonlinearFitSpec, ParameterScope, SurvivalAnalysisSpec,
+};
 use crate::schema::{SchemaNode, array_schema, integer_schema, object_schema, string_schema};
 
 /// The groups that stored level numbers count, in counting order.
@@ -46,13 +48,20 @@ impl LevelNumbering {
     /// Display name of the group with number `index`.
     #[must_use]
     pub fn label(&self, index: usize) -> Option<String> {
-        self.levels.get(index).map(|names| names.join(" / "))
+        self.levels.get(index).map(|names| {
+            let display = if names.len() == self.columns.len().saturating_add(1) && names.last().is_some_and(|s| s.starts_with("__cb_y_")) {
+                names.get(..self.columns.len()).unwrap_or(names.as_slice())
+            } else {
+                names.as_slice()
+            };
+            display.join(" / ")
+        })
     }
 
     /// Display names of all groups in counting order.
     #[must_use]
     pub fn labels(&self) -> Vec<String> {
-        self.levels.iter().map(|names| names.join(" / ")).collect()
+        (0..self.levels.len()).filter_map(|i| self.label(i)).collect()
     }
 }
 
@@ -135,6 +144,20 @@ fn visit_multiplicity(mult: &mut MultiplicitySpec, scope: ReferenceScope, visit:
     }
 }
 
+/// Visit the control curve and the curves with a fixed parameter value.
+fn visit_curve_references(spec: &mut NonlinearFitSpec, visit: &mut dyn FnMut(&mut usize)) {
+    if let Some(contrasts) = &mut spec.parameter_contrasts
+        && let CurveContrastFamily::VsControl { control_dataset_index } = &mut contrasts.family
+    {
+        visit(control_dataset_index);
+    }
+    for rule in &mut spec.parameter_rules {
+        if let ParameterScope::PerDatasetConstant(constants) = &mut rule.scope {
+            constants.iter_mut().for_each(|(curve, _)| visit(curve));
+        }
+    }
+}
+
 /// Visit every stored number that counts levels of a Multiple Variables table.
 fn visit_level_references(kind: &mut AnalysisKind, visit: &mut dyn FnMut(ReferenceScope, &mut usize)) {
     match kind {
@@ -151,8 +174,20 @@ fn visit_level_references(kind: &mut AnalysisKind, visit: &mut dyn FnMut(Referen
         AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
             visit_multiplicity(multiplicity, ReferenceScope::Cell, visit);
         }
+        AnalysisKind::NonlinearRegression(spec) if !spec.mv_group_columns.is_empty() => {
+            visit_curve_references(spec, &mut |index| visit(ReferenceScope::Entry(0), index));
+        }
         _ => {}
     }
+}
+
+/// Return `true` when `selected_data_sets` on a `MultipleVariables` nonlinear fit counts fitted
+/// curves (group/response combinations) rather than source table columns.
+#[must_use]
+pub fn nl_selected_data_sets_are_curves(spec: &NonlinearFitSpec) -> bool {
+    let has_y = !spec.mv_y_columns.is_empty() || spec.mv_y_column.is_some();
+    let multi_y = spec.mv_y_columns.len() > 1;
+    !spec.mv_x_columns.is_empty() && has_y && (!spec.mv_group_columns.is_empty() || multi_y)
 }
 
 /// Return `true` when `kind` stores a number that counts levels (a control, a pair or a cell).
@@ -163,8 +198,68 @@ pub fn has_level_references(kind: &AnalysisKind) -> bool {
         AnalysisKind::FactorialAnova(spec) => has_family(&spec.multiplicity) || !spec.preselected_pairs.is_empty(),
         AnalysisKind::Ancova(spec) => has_family(&spec.multiplicity),
         AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => has_family(multiplicity),
+        AnalysisKind::NonlinearRegression(spec) => {
+            !spec.mv_group_columns.is_empty()
+                && (spec.parameter_contrasts.as_ref().is_some_and(|c| matches!(c.family, CurveContrastFamily::VsControl { .. }))
+                    || spec.parameter_rules.iter().any(|rule| matches!(rule.scope, ParameterScope::PerDatasetConstant(_))))
+        }
         _ => false,
     }
+}
+
+/// Return `true` when `spec` (including curve-indexed `selected_data_sets`) stores a number that
+/// counts levels or grouped curves of a `MultipleVariables` table.
+#[must_use]
+pub fn has_spec_level_references(spec: &AnalysisSpec) -> bool {
+    if has_level_references(&spec.kind) {
+        return true;
+    }
+    matches!(&spec.kind, AnalysisKind::NonlinearRegression(nl) if nl_selected_data_sets_are_curves(nl) && !spec.selected_data_sets.is_empty())
+}
+
+fn visit_spec_level_references(spec: &mut AnalysisSpec, visit: &mut dyn FnMut(ReferenceScope, &mut usize)) {
+    visit_level_references(&mut spec.kind, visit);
+    if let AnalysisKind::NonlinearRegression(nl) = &spec.kind
+        && nl_selected_data_sets_are_curves(nl)
+    {
+        for idx in &mut spec.selected_data_sets {
+            visit(ReferenceScope::Entry(0), idx);
+        }
+    }
+}
+
+/// Like [`settle_level_references`], but also moves curve-indexed `selected_data_sets` on grouped
+/// `MultipleVariables` nonlinear fits.
+#[must_use]
+pub fn settle_spec_level_references(spec: &mut AnalysisSpec, current: Vec<LevelNumbering>) -> Vec<LevelNumbering> {
+    if !has_spec_level_references(spec) {
+        return Vec::new();
+    }
+    let stored = spec.level_numbering.clone();
+    if stored == current || !same_columns(&stored, &current) {
+        return current;
+    }
+    let mut next = current;
+    let mut probe = spec.clone();
+    visit_spec_level_references(&mut probe, &mut |scope, index| {
+        let referenced: Vec<(usize, usize)> = match scope {
+            ReferenceScope::Entry(entry) => vec![(entry, *index)],
+            ReferenceScope::Cell => cell_coordinates(&stored, *index).unwrap_or_default().into_iter().enumerate().collect(),
+        };
+        for (entry, position) in referenced {
+            if let (Some(names), Some(target)) = (stored.get(entry).and_then(|n| n.levels.get(position)), next.get_mut(entry))
+                && !target.levels.contains(names)
+            {
+                target.levels.push(names.clone());
+            }
+        }
+    });
+    visit_spec_level_references(spec, &mut |scope, index| {
+        if let Ok(Some(moved)) = move_reference(&stored, &next, scope, *index) {
+            *index = moved;
+        }
+    });
+    next
 }
 
 fn same_columns(a: &[LevelNumbering], b: &[LevelNumbering]) -> bool {

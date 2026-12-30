@@ -824,6 +824,7 @@ fn refresh_single_region(
         exclude_row_predicate: region.spec.filter.exclude_row_predicate.clone(),
         link_id: Some(region.id.clone()),
         provenance_summary: Some(clean_provenance),
+        ..ImportPipelineOptions::default()
     };
 
     // Preview the new footprint on a staged copy so conflicts or errors never corrupt `target`.
@@ -990,6 +991,8 @@ pub(super) fn refresh_data_sheet_links(
     // Move target out temporarily so `working` can be read immutably without cloning the target
     // sheet (self-links are rejected by cycle checks). Always restore `target` before returning.
     let mut target = working.data_sheets.remove(ds_idx);
+    let has_dependents = crate::cmd::table::convert::sheet_has_downstream_dependents(working, &target.id);
+    let before_snapshot = has_dependents.then(|| target.clone());
     let legacy_ids: HashSet<String> =
         working.legacy_unverified_links.iter().filter(|l| l.sheet_id == target.id).map(|l| l.region_id.clone()).collect();
     let paired_info_id = target.info_sheet_id.clone();
@@ -1037,8 +1040,12 @@ pub(super) fn refresh_data_sheet_links(
 
     let retained_stale = blocked_retained || data_sheet_has_stale_cached_links(&target);
     let target_id = target.id.clone();
+    let after_snapshot = (refreshed > 0 && before_snapshot.is_some()).then(|| target.clone());
     working.data_sheets.insert(ds_idx, target);
     loop_res?;
+    if let (Some(before), Some(after)) = (before_snapshot.as_ref(), after_snapshot.as_ref()) {
+        crate::cmd::table::convert::remap_dependents_on_table_title_change(working, &target_id, before, after);
+    }
     if !info_updates.is_empty()
         && let Some(ref iid) = paired_info_id
         && let Some(info) = working.info_sheet_mut(iid)

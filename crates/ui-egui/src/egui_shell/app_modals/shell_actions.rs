@@ -3,10 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use curvebook_doc::{AnalysisKind, PValueFormat, ProjectDocument, SheetId, SheetSection, TableArchetype, VariableRole};
+use curvebook_doc::{ProjectDocument, SheetId, SheetSection, TableArchetype, VariableRole};
 use curvebook_math::SafeClamp;
 use egui::{Context, Key, Ui, Vec2};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::UiApp;
 use crate::i18n::{normalize_locale, tr};
@@ -17,10 +17,12 @@ use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{self, ModalFrameCtx, ModalScrollMode, ModalShellSpec, show_modal_shell};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::AppModalsEguiState;
+use super::decimal_format::{DecimalFormatModalState, emit_decimal_format_commit, render_decimal_format_body};
 use super::external_links::{
     AuthorizeExternalLinksState, RelinkExternalSourceState, emit_authorize_external_links_commit, emit_relink_external_source_commit,
     render_authorize_external_links_body, render_relink_external_source_body,
 };
+use super::fill_series::{FillSeriesModalState, clear_fill_series_ephemeral_state, emit_fill_series_commit, render_fill_series_body};
 use super::help_modals::{render_help_links_body, render_user_manual_body};
 use super::helpers::{AppBtn, AppBtnRole, TrailingModalFooterSpec, app_button, modal_bounds, render_trailing_modal_footer};
 
@@ -62,29 +64,7 @@ pub enum ShellActionModal {
     HelpLinks,
     AuthorizeExternalLinks(AuthorizeExternalLinksState),
     RelinkExternalSource(RelinkExternalSourceState),
-}
-
-/// Target state for `Change › Decimal Format…`.
-#[derive(Debug, Clone, PartialEq)]
-pub enum DecimalFormatModalState {
-    DataTable {
-        sheet_id: SheetId,
-        is_xy: bool,
-        column_labels: Vec<String>,
-        /// Stored display precision for each dropdown target (`[All Columns, (X Column if XY), col 0, col 1, ...]`).
-        target_decimals: Vec<Option<u8>>,
-        selected_target: usize,
-        automatic: bool,
-        decimals: u8,
-    },
-    ResultSheet {
-        sheet_id: SheetId,
-        supports_sig_digits: bool,
-        is_nonlinear: bool,
-        automatic_sig: bool,
-        sig_digits: u8,
-        p_value_format: PValueFormat,
-    },
+    FillSeries(FillSeriesModalState),
 }
 
 const ALL_SECTIONS: [SheetSection; 5] = [SheetSection::Data, SheetSection::Info, SheetSection::Analyses, SheetSection::Graphs, SheetSection::Layouts];
@@ -158,83 +138,6 @@ pub fn build_reorder_sheets_modal(doc: &ProjectDocument) -> ShellActionModal {
 pub fn build_rename_sheet_modal(doc: &ProjectDocument, sheet_id: &SheetId) -> Option<ShellActionModal> {
     let title = super::super::doc_sheet_title(doc, sheet_id)?.to_owned();
     Some(ShellActionModal::RenameSheet { sheet_id: sheet_id.clone(), title })
-}
-
-/// Build [`ShellActionModal::DecimalFormat`] for an active Data or Result sheet.
-#[must_use]
-pub fn build_decimal_format_modal(doc: &ProjectDocument, sheet_id: &SheetId, preferred_col: Option<usize>) -> Option<ShellActionModal> {
-    if let Some(ds) = doc.data_sheet(sheet_id) {
-        let (is_xy, x_dec, column_labels, col_decimals): (bool, Option<u8>, Vec<String>, Vec<Option<u8>>) = match &ds.archetype {
-            TableArchetype::Xy(t) => (
-                true,
-                t.x_display_decimals,
-                t.data_sets.iter().map(|c| c.title.clone()).collect(),
-                t.data_sets.iter().map(|c| c.display_decimals).collect(),
-            ),
-            TableArchetype::Column(t) => {
-                (false, None, t.data_sets.iter().map(|c| c.title.clone()).collect(), t.data_sets.iter().map(|c| c.display_decimals).collect())
-            }
-            TableArchetype::Grouped(t) => {
-                (false, None, t.data_sets.iter().map(|c| c.title.clone()).collect(), t.data_sets.iter().map(|c| c.display_decimals).collect())
-            }
-            TableArchetype::Contingency(t) => {
-                (false, None, t.data_sets.iter().map(|c| c.title.clone()).collect(), t.data_sets.iter().map(|c| c.display_decimals).collect())
-            }
-            TableArchetype::PartsOfWhole(t) => {
-                (false, None, t.data_sets.iter().map(|c| c.title.clone()).collect(), t.data_sets.iter().map(|c| c.display_decimals).collect())
-            }
-            TableArchetype::Survival(t) => {
-                (false, None, t.cohorts.iter().map(|c| c.title.clone()).collect(), t.cohorts.iter().map(|c| c.display_decimals).collect())
-            }
-            TableArchetype::MultipleVariables(t) => {
-                (false, None, t.variables.iter().map(|v| v.title.clone()).collect(), t.variables.iter().map(|v| v.display_decimals).collect())
-            }
-            TableArchetype::Nested(_) => return None,
-        };
-        let all_cols_dec = {
-            let mut iter = is_xy.then_some(x_dec).into_iter().chain(col_decimals.iter().copied());
-            match iter.next() {
-                Some(first) if iter.all(|d| d == first) => first,
-                _ => None,
-            }
-        };
-        let mut target_decimals = Vec::with_capacity(1 + usize::from(is_xy) + col_decimals.len());
-        target_decimals.push(all_cols_dec);
-        if is_xy {
-            target_decimals.push(x_dec);
-        }
-        target_decimals.extend(col_decimals);
-
-        let selected_target = match preferred_col {
-            Some(c) if c < column_labels.len() => usize::from(is_xy) + 1 + c,
-            _ => 0,
-        };
-        let current_dec = target_decimals.get(selected_target).copied().flatten();
-        return Some(ShellActionModal::DecimalFormat(DecimalFormatModalState::DataTable {
-            sheet_id: sheet_id.clone(),
-            is_xy,
-            column_labels,
-            target_decimals,
-            selected_target,
-            automatic: current_dec.is_none(),
-            decimals: current_dec.unwrap_or(3),
-        }));
-    }
-
-    if let Some(rs) = doc.result_sheet(sheet_id) {
-        let is_nonlinear = matches!(rs.analysis.kind, AnalysisKind::NonlinearRegression(_));
-        let is_descriptive = matches!(rs.analysis.kind, AnalysisKind::DescriptiveStats(_));
-        let current_sig = rs.analysis.kind.output_significant_digits();
-        return Some(ShellActionModal::DecimalFormat(DecimalFormatModalState::ResultSheet {
-            sheet_id: sheet_id.clone(),
-            supports_sig_digits: is_nonlinear || is_descriptive,
-            is_nonlinear,
-            automatic_sig: current_sig.is_none(),
-            sig_digits: current_sig.unwrap_or(4).clamp_or_lo(1, 15),
-            p_value_format: rs.analysis.p_value_format,
-        }));
-    }
-    None
 }
 
 fn distinct_mv_levels(doc: &ProjectDocument, sheet_id: &SheetId, col: usize) -> Vec<(String, String)> {
@@ -333,6 +236,7 @@ pub(crate) fn render_shell_action_modal(
     let cancel_lbl = tr(locale, "btn.cancel");
     let commit_lbl = match &dialog {
         ShellActionModal::InsertColumnOrRows { .. } => tr(locale, "btn.insert"),
+        ShellActionModal::FillSeries(_) => tr(locale, "dialog.fill_series.btn_fill"),
         ShellActionModal::AuthorizeExternalLinks(_) => {
             crate::i18n::tr_or_fallback(locale, "dialog.external_links.btn_authorize_refresh", "Authorize & Refresh")
         }
@@ -358,6 +262,7 @@ pub(crate) fn render_shell_action_modal(
             crate::i18n::tr_or_fallback(locale, "dialog.external_links.relink_title", "Relink External Source").to_owned(),
             520.0,
         ),
+        ShellActionModal::FillSeries(_) => ("dialog.table.fill_series", tr(locale, "dialog.fill_series.title").to_owned(), 440.0),
     };
     let title: &str = &title_owned;
     let (inner_w, max_h, body_w) = modal_bounds(ctx, preferred_w);
@@ -365,6 +270,8 @@ pub(crate) fn render_shell_action_modal(
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
         if matches!(dialog, ShellActionModal::HelpLinks) {
             super::help_modals::clear_help_links_ephemeral_state(ctx);
+        } else if matches!(dialog, ShellActionModal::FillSeries(_)) {
+            clear_fill_series_ephemeral_state(ctx);
         }
         intents.push(UiIntent::CloseShellActionModal);
         return ModalCaptureReport::default();
@@ -451,6 +358,7 @@ pub(crate) fn render_shell_action_modal(
                 }
                 ShellActionModal::AuthorizeExternalLinks(st) => render_authorize_external_links_body(ui, tokens, locale, st),
                 ShellActionModal::RelinkExternalSource(st) => render_relink_external_source_body(ui, app, tokens, meta, locale, st),
+                ShellActionModal::FillSeries(st) => render_fill_series_body(ui, app, tokens, meta, locale, st),
             };
         },
         |ui, meta, (dialog_ref, close_ref, keep_ref, can_commit_ref, enter_ref, intents)| {
@@ -494,9 +402,10 @@ pub(crate) fn render_shell_action_modal(
                         ShellActionModal::InsertColumnOrRows { .. } => "Column title exceeds the maximum allowed length",
                         ShellActionModal::AuthorizeExternalLinks(_) => "No unauthorized external links to approve",
                         ShellActionModal::RelinkExternalSource(_) => "Enter a source file path and target before relinking",
-                        ShellActionModal::DecimalFormat(_) | ShellActionModal::UserManual { .. } | ShellActionModal::HelpLinks => {
-                            "Enter valid values before continuing"
-                        }
+                        ShellActionModal::DecimalFormat(_)
+                        | ShellActionModal::FillSeries(_)
+                        | ShellActionModal::UserManual { .. }
+                        | ShellActionModal::HelpLinks => "Enter valid values before continuing",
                     });
                     if app_button(
                         ui,
@@ -538,6 +447,8 @@ pub(crate) fn render_shell_action_modal(
     if out.backdrop_clicked || out.close_x_clicked || close_now || !keep_open {
         if matches!(dialog, ShellActionModal::HelpLinks) {
             super::help_modals::clear_help_links_ephemeral_state(ctx);
+        } else if matches!(dialog, ShellActionModal::FillSeries(_)) {
+            clear_fill_series_ephemeral_state(ctx);
         }
         intents.push(UiIntent::CloseShellActionModal);
     } else {
@@ -666,190 +577,6 @@ fn render_rename_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta,
         true
     };
     (valid, enter_submitted)
-}
-
-fn render_decimal_format_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, locale: &str, state: &mut DecimalFormatModalState) -> bool {
-    match state {
-        DecimalFormatModalState::DataTable { is_xy, column_labels, target_decimals, selected_target, automatic, decimals, .. } => {
-            let mut choices: Vec<String> = vec![String::from("All Columns")];
-            if *is_xy {
-                choices.push(String::from("X Column"));
-            }
-            for (idx, lbl) in column_labels.iter().enumerate() {
-                let text = if lbl.trim().is_empty() { curvebook_doc::default_column_label(idx) } else { lbl.clone() };
-                choices.push(text);
-            }
-            ui.label("Target column:");
-            let prev_target = *selected_target;
-            let cur_lbl = choices.get(*selected_target).map_or("All Columns", String::as_str).to_owned();
-            let dd_value = cur_lbl.clone();
-            let dd = crate::egui_shell::widgets::dropdown("dialog.table.decimal_format.col", cur_lbl).emphasized_border(true).show_ui(ui, |ui| {
-                for (i, ch) in choices.iter().enumerate() {
-                    if ui
-                        .add(crate::egui_shell::ui_kit::egui_button(ui, ch, crate::egui_shell::ui_kit::ButtonRole::Toggle, *selected_target == i))
-                        .clicked()
-                    {
-                        *selected_target = i;
-                    }
-                }
-            });
-            FormCtx::modal(ui, tokens, meta).record_modal(
-                &dd.response,
-                "dialog.table.decimal_format.col",
-                "combobox",
-                "Target column",
-                Some(dd_value),
-                true,
-            );
-            if *selected_target != prev_target {
-                let next_dec = target_decimals.get(*selected_target).copied().flatten();
-                *automatic = next_dec.is_none();
-                *decimals = next_dec.unwrap_or(3);
-            }
-            ui.add_space(6.0);
-            let mut fctx = FormCtx::modal(ui, tokens, meta);
-            let mode_items = [
-                RadioItem::new("dialog.table.decimal_format.auto", "Automatic", true),
-                RadioItem::new("dialog.table.decimal_format.fixed", "Fixed Decimal Places", false),
-            ];
-            if let Some(next_auto) = fctx.radio_grid(mode_items, |v| v == automatic) {
-                *automatic = next_auto;
-            }
-            if !*automatic {
-                ui.add_space(4.0);
-                let dec_text = decimals.to_string();
-                let step = FormCtx::modal(ui, tokens, meta).stepper_row(StepperRowSpec::new(
-                    "dialog.table.decimal_format.decimals",
-                    "Decimals (0-15)",
-                    &dec_text,
-                ));
-                if step < 0 {
-                    *decimals = decimals.saturating_sub(1);
-                } else if step > 0 {
-                    *decimals = decimals.saturating_add(1).min(15);
-                }
-            }
-            true
-        }
-        DecimalFormatModalState::ResultSheet { supports_sig_digits, automatic_sig, sig_digits, p_value_format, .. } => {
-            if *supports_sig_digits {
-                FormCtx::modal(ui, tokens, meta).section_title(tr(locale, "dialog.decimal_format.sig_digits"));
-                ui.add_space(tokens.metrics.space_xxs);
-                let mut fctx = FormCtx::modal(ui, tokens, meta);
-                if fctx.modal_radio(
-                    "dialog.table.decimal_format.sig_auto",
-                    tr(locale, "dialog.decimal_format.automatic"),
-                    *automatic_sig,
-                    &ControlEnablement::enabled(),
-                ) {
-                    *automatic_sig = true;
-                }
-                if fctx.modal_radio(
-                    "dialog.table.decimal_format.sig_fixed",
-                    tr(locale, "dialog.decimal_format.fixed"),
-                    !*automatic_sig,
-                    &ControlEnablement::enabled(),
-                ) {
-                    *automatic_sig = false;
-                }
-                if !*automatic_sig {
-                    let sig_text = sig_digits.to_string();
-                    let step = indented_stepper(
-                        ui,
-                        tokens,
-                        meta,
-                        "dialog.table.decimal_format.sig_digits",
-                        tr(locale, "dialog.decimal_format.digits"),
-                        &sig_text,
-                    );
-                    *sig_digits = step_u8(*sig_digits, step).clamp_or_lo(1, 15);
-                }
-                ui.add_space(tokens.metrics.space_lg);
-            }
-            FormCtx::modal(ui, tokens, meta).section_title(tr(locale, "dialog.decimal_format.p_format"));
-            ui.add_space(tokens.metrics.space_xxs);
-            let custom_decimals = match p_value_format {
-                PValueFormat::Custom { decimals, .. } => *decimals,
-                _ => 4,
-            };
-            // Each choice shows how a typical and a very small P value would read, produced by the
-            // same formatter the result sheet uses, so the examples can never drift from the output.
-            let choices = [
-                ("dialog.table.decimal_format.p_4dec", "dialog.decimal_format.p_four_decimal", PValueFormat::FourDecimal),
-                ("dialog.table.decimal_format.p_apa", "dialog.decimal_format.p_apa", PValueFormat::Apa),
-                ("dialog.table.decimal_format.p_nejm", "dialog.decimal_format.p_nejm", PValueFormat::Nejm),
-                ("dialog.table.decimal_format.p_custom", "dialog.decimal_format.custom", PValueFormat::new_custom(custom_decimals, None)),
-            ];
-            let mut picked = None;
-            let body_font = egui::FontId::proportional(tokens.metrics.font_ui_body_pt);
-            let label_w = choices
-                .iter()
-                .map(|(_, key, _)| ui.painter().layout_no_wrap(tr(locale, key).to_owned(), body_font.clone(), tokens.text_primary).size().x)
-                .fold(0.0_f32, f32::max);
-            // Radio glyph + gap + widest label, so no choice label is ever elided.
-            let choice_col_w = label_w + tokens.metrics.space_xl + tokens.metrics.space_md;
-            egui::Grid::new("dialog.table.decimal_format.p_grid")
-                .num_columns(2)
-                .min_col_width(choice_col_w)
-                .spacing(Vec2::new(tokens.metrics.space_lg, ui.spacing().item_spacing.y))
-                .show(ui, |grid| {
-                    for (widget_id, label_key, fmt) in choices {
-                        let selected = std::mem::discriminant(&fmt) == std::mem::discriminant(p_value_format);
-                        if FormCtx::modal(grid, tokens, meta).modal_radio(widget_id, tr(locale, label_key), selected, &ControlEnablement::enabled()) {
-                            picked = Some(fmt);
-                        }
-                        let example = format!("{}  \u{b7}  {}", fmt.format_p(P_EXAMPLE_TYPICAL), fmt.format_p(P_EXAMPLE_TINY));
-                        grid.label(egui::RichText::new(example).font(body_font.clone()).color(tokens.text_muted));
-                        grid.end_row();
-                    }
-                });
-            if let Some(next) = picked
-                && std::mem::discriminant(&next) != std::mem::discriminant(p_value_format)
-            {
-                *p_value_format = next;
-            }
-            if let PValueFormat::Custom { decimals, .. } = p_value_format {
-                let p_text = decimals.to_string();
-                let step = indented_stepper(
-                    ui,
-                    tokens,
-                    meta,
-                    "dialog.table.decimal_format.p_decimals",
-                    tr(locale, "dialog.decimal_format.decimal_places"),
-                    &p_text,
-                );
-                *decimals = step_u8(*decimals, step).clamp_or_lo(1, 15);
-            }
-            true
-        }
-    }
-}
-
-/// Typical and below-floor example P values shown beside each format choice.
-const P_EXAMPLE_TYPICAL: f64 = 0.0123;
-const P_EXAMPLE_TINY: f64 = 0.000_04;
-
-fn step_u8(value: u8, step: i8) -> u8 {
-    match step {
-        s if s < 0 => value.saturating_sub(1),
-        s if s > 0 => value.saturating_add(1),
-        _ => value,
-    }
-}
-
-/// Render a stepper row indented under the radio it belongs to, capped to a compact width so the
-/// label sits next to its control instead of being pushed to the far edge of the dialog.
-fn indented_stepper(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, id_prefix: &str, label: &str, value_text: &str) -> i8 {
-    let indent = tokens.metrics.space_xl + tokens.metrics.space_xs;
-    let mut step = 0;
-    ui.horizontal(|row| {
-        row.add_space(indent);
-        row.vertical(|col| {
-            col.set_max_width(250.0);
-            step = FormCtx::modal(col, tokens, meta).stepper_row(StepperRowSpec::new(id_prefix, label, value_text));
-        });
-    });
-    step
 }
 
 struct RecodeLevelsView<'a> {
@@ -1012,69 +739,19 @@ fn emit_shell_action_commit(dialog: &ShellActionModal, doc: &ProjectDocument, in
                 intents.push(UiIntent::EngineCommandGroup { commands: changed_cmds });
             } else if let Some((_, params)) = changed_cmds.pop() {
                 intents.push_engine("sheet.reorder", params);
-            } else if items.len() >= 2 {
-                let order: Vec<String> = items.iter().map(|(id, _)| id.as_str().to_owned()).collect();
-                intents.push_exec(curvebook_engine::EngineCommand::SheetReorder(curvebook_engine::cmd::sheet::ReorderSheetParams {
-                    folder: None,
-                    section: Some(section_api_name(*section).to_owned()),
-                    from_index: None,
-                    to_index: None,
-                    sheet_id: None,
-                    index: None,
-                    order: Some(order),
-                }));
             }
         }
         ShellActionModal::RenameSheet { sheet_id, title } => {
             let trimmed = title.trim();
-            if !trimmed.is_empty() {
+            let current_title = super::super::doc_sheet_title(doc, sheet_id);
+            if !trimmed.is_empty() && current_title != Some(title.as_str()) && current_title != Some(trimmed) {
                 intents.push_exec(curvebook_engine::EngineCommand::SheetRename(curvebook_engine::cmd::sheet::RenameSheetParams {
                     sheet_id: sheet_id.as_str().to_owned(),
                     title: trimmed.to_owned(),
                 }));
             }
         }
-        ShellActionModal::DecimalFormat(DecimalFormatModalState::DataTable { sheet_id, is_xy, selected_target, automatic, decimals, .. }) => {
-            let dec_val = (!*automatic).then_some(*decimals);
-            let (col, x_column) = if *is_xy && *selected_target == 1 {
-                (None, Some(true))
-            } else if *selected_target > usize::from(*is_xy) {
-                let col_idx = selected_target.saturating_sub(1 + usize::from(*is_xy));
-                (Some(col_idx), (*is_xy).then_some(false))
-            } else {
-                (None, None)
-            };
-            intents.push_exec(curvebook_engine::EngineCommand::TableSetDisplayDecimals(curvebook_engine::cmd::table::SetDisplayDecimalsParams {
-                sheet_id: sheet_id.as_str().to_owned(),
-                col,
-                decimals: dec_val,
-                x_column,
-            }));
-        }
-        ShellActionModal::DecimalFormat(DecimalFormatModalState::ResultSheet {
-            sheet_id,
-            supports_sig_digits,
-            is_nonlinear,
-            automatic_sig,
-            sig_digits,
-            p_value_format,
-        }) => {
-            let params = if *supports_sig_digits {
-                let sig_val = if *automatic_sig { Value::Null } else { json!(*sig_digits) };
-                let key = if *is_nonlinear { "output_significant_digits" } else { "significant_digits" };
-                let mut inner = Map::new();
-                inner.insert(String::from(key), sig_val);
-                Some(Value::Object(inner))
-            } else {
-                None
-            };
-            intents.push_exec(curvebook_engine::EngineCommand::AnalysisUpdateParams(curvebook_engine::cmd::analysis::AnalysisUpdateParams {
-                sheet_id: sheet_id.as_str().to_owned(),
-                p_value_format: serde_json::to_value(p_value_format).ok(),
-                params,
-                ..Default::default()
-            }));
-        }
+        ShellActionModal::DecimalFormat(df) => emit_decimal_format_commit(df, intents),
         ShellActionModal::RecodeLevels { sheet_id, columns, selected_col_pos, mappings } => {
             if let Some((col_idx, _)) = columns.get(*selected_col_pos) {
                 let mut map = std::collections::BTreeMap::new();
@@ -1127,7 +804,8 @@ fn emit_shell_action_commit(dialog: &ShellActionModal, doc: &ProjectDocument, in
             }
         }
         ShellActionModal::AuthorizeExternalLinks(st) => emit_authorize_external_links_commit(st, intents),
-        ShellActionModal::RelinkExternalSource(st) => emit_relink_external_source_commit(st, intents),
+        ShellActionModal::RelinkExternalSource(st) => emit_relink_external_source_commit(st, doc, intents),
+        ShellActionModal::FillSeries(st) => emit_fill_series_commit(st, intents),
         ShellActionModal::UserManual { .. } | ShellActionModal::HelpLinks => {}
     }
 }

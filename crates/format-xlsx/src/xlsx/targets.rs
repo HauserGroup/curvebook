@@ -11,7 +11,7 @@ use curvebook_format_core::zip::{ZipIndex, ZipLimits};
 use super::builder::{cell_as_label, extract_xlsx_headers_window};
 use super::merge::{expand_merged_cells, merge_anchor_range_for_import, parse_a1_cell_range};
 use super::styles::load_xlsx_styles;
-use super::worksheet::{WorksheetParseConfig, emit_worksheet_warnings, parse_worksheet_xml};
+use super::worksheet::{DateTimeWarningWindow, WorksheetParseConfig, emit_date_time_column_warning, emit_worksheet_warnings, parse_worksheet_xml};
 use super::{
     MAX_XLSX_SPARSE_MAP_BYTES, MergeRange, WorkbookManifest, XlsxSheetInfo, decode_xml_entry, load_shared_strings, parse_rels_xml,
     parse_workbook_manifest, read_zip_entry, workbook_dir, workbook_rels_path,
@@ -96,6 +96,9 @@ impl Default for XlsxExtractOptions {
 pub struct XlsxExtractedGrid {
     /// Dense typed cells (row 0 holds collapsed column headers when `include_header_row` is true and headers exist).
     pub rows: Vec<Vec<Cell>>,
+    /// Parallel leading-zero integer text aligned with `rows` (empty when the target contains no
+    /// leading-zero numeric XML or zero-padded custom integer cells).
+    pub leading_zero_rows: Vec<Vec<Option<String>>>,
     /// Collapsed column header strings (empty when `header_rows == 0`).
     pub headers: Vec<String>,
     /// Whether row 0 of `rows` holds column headers (Excel tables can switch their header row off).
@@ -357,6 +360,7 @@ pub fn extract_xlsx_typed_grid(bytes: &[u8], target: &XlsxLinkTarget, opts: &Xls
     if resolved.empty_after_totals_trim {
         return Ok(XlsxExtractedGrid {
             rows: Vec::new(),
+            leading_zero_rows: Vec::new(),
             headers: Vec::new(),
             has_header_row: false,
             row_titles: Vec::new(),
@@ -420,6 +424,7 @@ pub fn extract_xlsx_typed_grid(bytes: &[u8], target: &XlsxLinkTarget, opts: &Xls
             _ => {
                 return Ok(XlsxExtractedGrid {
                     rows: Vec::new(),
+                    leading_zero_rows: Vec::new(),
                     headers: Vec::new(),
                     has_header_row: false,
                     row_titles: Vec::new(),
@@ -444,11 +449,37 @@ pub fn extract_xlsx_typed_grid(bytes: &[u8], target: &XlsxLinkTarget, opts: &Xls
     let remaining_rows = total_rows.saturating_sub(skipped);
     let header_count = effective_header_rows.min(remaining_rows);
     let mut headers = extract_xlsx_headers_window(&parsed, row_lo + skipped, col_lo, header_count, total_cols, &mut cumulative_text_bytes)?;
+    emit_date_time_column_warning(
+        sheet_info,
+        &parsed,
+        DateTimeWarningWindow {
+            date_1904: manifest.date_1904,
+            header_row_lo: row_lo.saturating_add(skipped),
+            data_row_lo: row_lo.saturating_add(skipped).saturating_add(header_count),
+            data_row_hi: row_lo.saturating_add(total_rows),
+            col_lo,
+            total_cols,
+        },
+        &headers,
+        &mut warnings,
+    );
 
     let data_start_rel = skipped + header_count;
     let data_row_count = total_rows.saturating_sub(data_start_rel);
     validate_rows(data_row_count)?;
-    let mut data_rows = parsed.cells.take_dense_window(row_lo.saturating_add(data_start_rel), data_row_count, col_lo, total_cols);
+    let data_row_abs_lo = row_lo.saturating_add(data_start_rel);
+    let mut data_rows = parsed.cells.take_dense_window(data_row_abs_lo, data_row_count, col_lo, total_cols);
+    let has_leading_zeros = !parsed.leading_zero_raw.is_empty();
+    let mut lz_data_rows: Vec<Vec<Option<String>>> = if has_leading_zeros {
+        (0..data_row_count)
+            .map(|r_rel| {
+                let r_abs = data_row_abs_lo.saturating_add(r_rel);
+                (0..total_cols).map(|c_rel| parsed.leading_zero_raw.get(&(r_abs, col_lo.saturating_add(c_rel))).cloned()).collect()
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     let mut row_titles = Vec::new();
     if opts.has_row_titles && total_cols > 0 {
@@ -456,8 +487,18 @@ pub fn extract_xlsx_typed_grid(bytes: &[u8], target: &XlsxLinkTarget, opts: &Xls
             headers.remove(0);
         }
         row_titles.reserve(data_rows.len());
-        for row in &mut data_rows {
-            let label = if row.is_empty() { String::new() } else { cell_as_label(&row.remove(0)) };
+        for (r_rel, row) in data_rows.iter_mut().enumerate() {
+            let lz_title = lz_data_rows.get_mut(r_rel).and_then(|lz_row| (!lz_row.is_empty()).then(|| lz_row.remove(0)).flatten());
+            let label = if let Some(lz) = lz_title {
+                if !row.is_empty() {
+                    let _ = row.remove(0);
+                }
+                lz.trim().to_owned()
+            } else if row.is_empty() {
+                String::new()
+            } else {
+                cell_as_label(&row.remove(0))
+            };
             row_titles.push(label);
         }
     }
@@ -468,9 +509,21 @@ pub fn extract_xlsx_typed_grid(bytes: &[u8], target: &XlsxLinkTarget, opts: &Xls
         rows.push(headers.iter().map(|h| if h.trim().is_empty() { Cell::empty() } else { Cell::text(h.clone()) }).collect());
     }
     rows.extend(data_rows);
+    let any_remaining_lz = lz_data_rows.iter().any(|r| r.iter().any(Option::is_some));
+    let leading_zero_rows = if any_remaining_lz {
+        let mut out = Vec::with_capacity(lz_data_rows.len() + usize::from(has_header_row));
+        if has_header_row {
+            out.push(Vec::new());
+        }
+        out.extend(lz_data_rows);
+        out
+    } else {
+        Vec::new()
+    };
 
     Ok(XlsxExtractedGrid {
         rows,
+        leading_zero_rows,
         headers,
         has_header_row,
         row_titles,

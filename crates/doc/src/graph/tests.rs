@@ -213,14 +213,14 @@ fn palette_slot_binding_persists_across_palette_switches_and_preserves_custom_ov
     let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).expect("column table");
     let ds = DataSheet::new(SheetId::new("col_pal"), "Palette Slot", TableArchetype::Column(col)).expect("data sheet");
     let mut spec = GraphSpec::default_for_data_sheet(&ds);
-    assert_eq!(spec.palette, PaletteId::OkabeIto);
+    assert_eq!(spec.palette, PaletteId::Curvebook);
     assert_eq!(spec.series.len(), 3);
     assert_eq!(spec.series[0].palette_slot, Some(0));
     assert_eq!(spec.series[1].palette_slot, Some(1));
     assert_eq!(spec.series[2].palette_slot, Some(2));
 
     // Manually bind series 1 to palette slot 4 (theme-relative) and series 2 to a custom RGB color.
-    spec.series[1].bind_palette_slot(PaletteId::OkabeIto, 4);
+    spec.series[1].bind_palette_slot(spec.palette, 4);
     let custom = Rgba8::rgb(12, 34, 56);
     spec.series[2].set_custom_color(custom);
     assert_eq!(spec.series[1].palette_slot, Some(4));

@@ -1,106 +1,84 @@
 # CurveBook Desktop Smoke & Manual QA Walkthrough (`R10.24`)
 
-This document is the canonical cross-OS smoke walkthrough for `CurveBook` Beta candidate installers on **macOS** (universal `.dmg`), **Windows 11** (`x64` / `arm64` Authenticode-signed `.msi`), and **Linux** (`x86_64` / `aarch64` `.tar.gz`), aligned with the `R0.28` single-format-per-OS Beta download set and [`R10.24`](../ROADMAP.md#r1024-windows--linux-desktop-gui-smoke-qa-10-gate).
+This document defines the cross-OS `1.0` release-candidate smoke gate for **CurveBook** on **macOS** (universal `.dmg`), **Windows 11** (`x64` / `arm64` Authenticode-signed `.msi`), and **Linux** (`x86_64` / `aarch64` `.tar.gz`), aligned with the `R0.28` single-format-per-OS download set and [`R10.24`](../ROADMAP.md#r1024-windows--linux-desktop-gui-smoke-qa-10-gate).
 
-> **Gate (updated 2026-11-20):** this recorded walkthrough is a **1.0** requirement. **Beta** relies on automated completion of all `65` workflows through the drawn desktop GUI (`R10.25`) and does not wait on this walkthrough. Run it on release candidates as they become available.
+It separates what GitHub Actions already verifies automatically across all three operating systems from what has been recorded as cross-OS evidence and what remains strictly **human-only** (~15 minutes on a release candidate).
 
-Automated interactive regression backing is tracked in [GUI Workflows](../gui-workflows.md) and [UI Feature Parity](../evidence/user-interface.md). Known Beta issues (including Windows SmartScreen guidance) are tracked in [Troubleshooting & Known Issues](https://curvebook.org/manual/latest/troubleshooting.html#known-issues).
+> **Gate:** this human walkthrough is a **1.0** requirement. **Beta** relies on automated completion of all `65` workflows through the drawn desktop GUI (`R10.25`). Known issues (including Windows SmartScreen guidance) are tracked in [Troubleshooting & Known Issues](https://curvebook.org/manual/latest/troubleshooting.html#known-issues).
 
 > [!IMPORTANT]
-> **Desktop Recording & Acceptance Rule (`R10.24`):** Execute this walkthrough using computer-use (mouse and screen) or manual human operation on real or virtual desktop sessions (GitHub-hosted CI runners have no interactive display session, and semantic `--control` / `--event-script` / MCP harness runs never count per [Pitfall #6](../pitfalls.md#6-treating-semantic-agent-harness-tests-as-proof-of-human-gui-parity)). Record the exact **OS version**, **installer/build artifact**, **scaling/display-server configuration**, **steps**, and **results** in [`STATUS.md`](../STATUS.md), and file any regressions against `R10.23` or new `R10` items.
+> **Desktop Recording & Acceptance Rule (`R10.24`):** Execute Section 3 using computer-use (mouse and screen) or manual human operation on real or virtual desktop sessions. Hosted CI runners have no interactive desktop session, and semantic `--control` / `--event-script` / MCP harness runs never count as human GUI proof ([Pitfall #6](../pitfalls.md#6-treating-semantic-agent-harness-tests-as-proof-of-human-gui-parity)). Record the exact **OS version**, **installer/build artifact**, **scaling/display-server configuration**, **steps**, and **results** in [`STATUS.md`](../STATUS.md), and file any regressions as new `R10` items.
 
 ---
 
-## 1. Beta Candidate Matrix, Sessions & Scaling (`R0.28` / `R10.24`)
+## 1. Automated Cross-OS CI Coverage
 
-| Platform | Beta Release Asset (`R0.28`) | Required Desktop Environment, Portal & Scaling Checks |
+The following checks run automatically in GitHub Actions and do **not** need to be repeated manually during RC smoke testing:
+
+| Coverage area | Workflow & job(s) | What CI verifies automatically |
 |---|---|---|
-| **macOS** (`universal`: `aarch64` + `x86_64`) | `curvebook-<version>-macos-universal.dmg` (signed & notarized under `R8.10`, bundles `CurveBook.app` + `curvebook-cli`) | Mount `.dmg`, drag `CurveBook.app` to Applications, launch via Finder; verify menu bar (`File`, `Edit`, `View`, `Insert`, `Data`, `Analyze`, `Graph`, `Help`, plus the macOS `CurveBook` app menu), Retina scaling (`2.0x` / `3.0x`), bundled `curvebook-cli --help`, and `CurveBook.app --headless-once` exit `0`. |
-| **Windows 11** (`x64`, `arm64`) | `curvebook-<version>-windows-x64.msi`, `curvebook-<version>-windows-arm64.msi` (Authenticode-signed via Certum Cloud under `R8.11`) | Install `.msi` on `x64` (and `arm64` where hardware is available); verify the signed publisher and **record SmartScreen / Smart App Control behaviour** for release notes; test at **100%** and **200%** display scaling, window resize/maximize, and crisp HiDPI text/hairlines. |
-| **Linux** (`x86_64`, `aarch64`) | `curvebook-<version>-linux-x86_64.tar.gz`, `curvebook-<version>-linux-aarch64.tar.gz` *(only Linux format in the `R0.28` Beta set)* | Unpack the `.tar.gz`, run `./install.sh` (no `sudo`), and launch **CurveBook** on both a **Wayland** session and an **X11** session using the **XDG file-chooser portal** at **1x** and **2x** scaling; confirm `--in-window-menus` chrome works without missing shared libraries and verify `~/.local/share/curvebook/uninstall.sh`. |
-| **FreeBSD** (`x86_64`) | `curvebook-<version>-freebsd-x86_64.tar.gz` *(Tier 2 CLI-only)* | Tier 2 CLI-only — desktop GUI is not supported on FreeBSD. |
+| **Clean-VM install, CLI fit/export, launch & uninstall** | [`.github/workflows/release.yml`](../../.github/workflows/release.yml): `smoke-linux` (`x86_64`, `aarch64`), `smoke-macos` (`universal`), `smoke-windows` (`x64`, `arm64`) | Runs `packaging/linux/smoke-test.sh`, `packaging/macos/smoke-test.sh`, and `packaging/windows/smoke-test.ps1` on clean runners: extracts/mounts/silently installs the release package, verifies Gatekeeper/notarization (`spctl --assess` on signed macOS builds) and Authenticode + RFC 3161 timestamps (`-RequireSigned` on signed Windows MSIs and binaries), runs an end-to-end `curvebook-cli batch` 4PL dose-response fit + regression-overlay graph + `SVG` (`<svg`) / `PDF` (`%PDF-1.7`) / `PNG` magic-byte export + `.curvebook` save + `curvebook-cli info`, launches the installed desktop executable with `--version`, `--headless-once`, and `--headless-once <smoke.curvebook>`, and verifies clean uninstall (`uninstall.sh` on Linux, `msiexec /x` on Windows). An opt-in live-window idle-CPU probe (`--check-window-idle` / `-CheckWindowIdle`) is also available in all three scripts for local/manual desktop runs. |
+| **Native OS integration, crash recovery, locks, menus & zero-idle-repaint** | [`.github/workflows/cross-os-check.yml`](../../.github/workflows/cross-os-check.yml): `Check & desktop OS tests (macos-latest)`, `Check & desktop OS tests (windows-latest)`; plus [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml): `tests` (`ubuntu-latest`) | Compiles the full workspace (`--all-targets`) and runs `curvebook-platform` (`--lib`, `platform_suite`), `curvebook-ui-os` (`--lib`, plus live macOS `NSPasteboard` TSV/`%PDF-1.7` round-trip in `macos_clipboard_live`), and `curvebook` (`--lib`, `--bin curvebook`, `desktop_suite`, `desktop_host_loop`, `control_loopback`) on macOS, Windows, and Linux. Covers `>64`-edit undo-eviction crash recovery, concurrent-instance write-conflict locks, read-only file/directory error handling, macOS `muda` menu parity across all Beta locales, and deterministic zero-idle-repaint verification across Welcome, Grid, Graph, Layout, Split, 19 dialogs, Navigator, and Gallery. |
+| **Cross-OS figure export parity & LibreOffice `.pptx`/`.docx` QA** | [`.github/workflows/export-parity.yml`](../../.github/workflows/export-parity.yml): `bundled-export-fonts`, `generate` (`ubuntu-latest`, `macos-latest`, `windows-latest`), `compare` (`ubuntu-latest`) | Generates `19` release-mode parity artifacts per OS (including `8` OOXML `.pptx`/`.docx` fixtures spanning scientific graphs, 3-slide multi-panel layouts, native Word result tables, and `Statistical Methods` sections) with bundled Liberation Sans 2.1.5, compares macOS and Windows outputs against Ubuntu (`pdftotext` / `pdftoppm`), and runs `export_parity verify-ooxml --require-tools` in headless LibreOffice (`libreoffice --headless --convert-to pdf` + `pdftoppm -png -r 150` + `pdftotext`) asserting exit `0`, exact `.pptx` slide counts (`1` / `3`), `.docx` page bounds, non-blank raster ink thresholds, and expected text snippets. |
+| **Three-platform `1.0×` / `2.0×` UI renders** | [`.github/workflows/renders.yml`](../../.github/workflows/renders.yml): `Render screenshots (macos-latest)`, `Render screenshots (windows-latest)`, `Render screenshots (ubuntu-latest)` | Renders full-window `1.0×` (`1440×900` px) and `2.0×` (`2880×1800` px) PNGs across workspace, `Light`/`Dark`/`HighContrast` specimens, and tutorial views with `--native-chrome` for `design-language.md` §12 visual review. |
+| **Rendered GUI workflows, themes, locales & HiDPI layout** | [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml): `tests` (`human_wf_suite`, `ui_shell_suite`) | Automated `65 / 65` five-stage `WorkflowRun` completion through rendered `egui` widgets (`WF-01`–`WF-65` + `WF-66`), plus `Light`/`Dark`/`HighContrast` contrast, all `15` active LTR/CJK Beta locales (`ar`/`he` hidden behind `en` fallback), and `640×420` / `1440×600` layout gates ([`gui-workflows.md`](../gui-workflows.md), [`evidence/user-interface.md`](../evidence/user-interface.md)). |
 
-### Theme, RTL & Language Checks
-1. Toggle `Light`, `Dark`, and `HighContrast` themes; confirm zero white-on-white or black-on-black controls, legible contrast on `MultipleVariables` role badges (`NUM`, `CAT`, `LBL`, `FX=`), and visible focus rings.
-2. Open **View › Language** and scroll the Beta-active locales: confirm `"English (en)"` and native-reviewed `es`/`da` have **no** `[Draft]` suffix while the remaining translated non-English Beta locales display `[Draft]` (RTL locales `ar` and `he` stay hidden from the desktop picker behind `"en"` fallback, as desktop RTL GUI mirroring is unlikely and unscheduled under `R8.12`).
-3. *(LTR/CJK `1.0` translation check)* Verify `en` and the 13 active LTR/CJK locales render legible text with no clipped buttons or broken multi-script layout; switch back to `en`.
+---
 
-### OS, Windowing & Read-Only File Checks (`R28.21` / `R30.4`)
+## 2. Recorded Cross-OS Evidence
 
-| Scenario | Steps & Expected Result | Status |
+- **Cross-platform render baseline (`R29.14` / `R29.15`, verified 2026-12-28):** [`.github/workflows/renders.yml`](../../.github/workflows/renders.yml) run [`52376332286`](https://github.com/HauserGroup/curvebook/actions/runs/52376332286) on `main` (`adb7b4cb065d8fd9bed7701102d821ee7cf08177`) succeeded across `ubuntu-latest` (job `162005206334`), `macos-latest` (job `162005206550`), and `windows-latest` (job `162005206630`), producing `66` PNGs (`3` OSes × `2` scales [`1.0×` `1440×900`, `2.0×` `2880×1800`] × `11` views). Representative `1.0×` and `2.0×` renders from all three OSes were inspected against [`docs/design-language.md` §12](../design-language.md#12-visual-review-checklist): **clean pass** with zero OS-specific visual regressions (expected platform differences confirmed: `--native-chrome` macOS menu bar & `⌘K` vs. Windows/Linux in-window menu bar & `Ctrl+K`, host font truncation differences per V5.7; pre-existing known deviation `D22` across all three OSes). *Covers visual appearance only; does not substitute for live desktop interaction (Pitfall #6).*
+- **Local Linux headless & CLI export probe (2026-12-28, Ubuntu `26.04.1 LTS` `x86_64`, commit `7420bf881296846d882be40c15d106940e8f2a07`, headless TTY):** Verified `curvebook --headless-once` (exit `0`), no-display fail-fast guidance without blocking `rfd` modal hang (exit `1`, Pitfall #14), and `curvebook-cli export` (`.pdf`, `.svg`, `.pptx`, `.docx`, `.emf`) on `examples/dose-response-ic50.curvebook` and `examples/multi-panel-layout.curvebook` via Poppler `pdftoppm`/`pdffonts` (embedded `LiberationSans` CID TrueType `Identity-H`), Inkscape `1.4.3`, and ZIP/XML/OPC + embedded image payload inspection. *Not verified on this headless host: LibreOffice rendering (`libreoffice` not installed locally — automated in `export-parity.yml` on `ubuntu-latest`), interactive Wayland/X11 session, XDG portal, Print Preview, and `powertop` idle draw.*
+
+---
+
+## 3. True Human-Only `1.0` RC Smoke Checklist (~15 Minutes)
+
+Run **only** these steps on real or virtual interactive desktops for a `1.0` release candidate. Everything outside this list is covered by Section 1.
+
+### Release Asset Matrix (`R0.28`)
+
+| Platform | Release Asset | Target Session |
 |---|---|---|
-| **Finder / OS double-click (app closed)** | Double-click a `.curvebook` file in Finder (macOS) or file manager when CurveBook is not running; confirm the app launches directly into that project (not an empty Welcome window) with all sheets intact, and opening two `.curvebook` files at once opens both in separate windows. | Pending manual macOS hardware verification (startup queue & routing verified in host tests; native macOS `NSApplicationDelegate` binding awaits upstream safe crate / `winit` hook or maintainer FFI exception under `#![forbid(unsafe_code)]`) |
-| **Finder / OS double-click (app open, clean)** | With CurveBook already open on an unmodified project, double-click a second `.curvebook` file (and double-click the already-open file again); confirm the new file opens cleanly without error and re-opening an already-open project focuses its existing window without duplicating it. | Pending manual macOS hardware verification (host tests pass) |
-| **Finder / OS double-click (app open, dirty)** | With unsaved edits in the active window (including while an unsaved-changes or import modal is open), double-click another `.curvebook` file or open a `.pzfx`/`.csv` via **Open With › CurveBook**; confirm CurveBook opens project files in a separate window or triggers the import / **Save / Don't Save / Cancel** prompt (`CB-018`) and never silently discards dirty edits. | Pending manual macOS hardware verification (host tests pass) |
-| **Second launch & two windows on one project** | While one CurveBook instance is running, launch a second instance (both with no file and by opening a `.curvebook` file) without `--new-instance`; confirm startup succeeds using an isolated recovery journal instead of failing on the primary lease. When both instances open the same `.curvebook` file, confirm a clear concurrent-instance notice banner appears; edit and save in the first instance, then attempt to save from the second instance and confirm the write-conflict prompt blocks silent clobber rather than overwriting the saved file. | Pending manual desktop verification (desktop suite tests pass) |
-| **Read-only project or folder** | Open a read-only `.curvebook` file (`chmod 444`) and attempt **File › Save**, and attempt **File › Save As…** into a read-only directory (`chmod 555`); confirm CurveBook opens the file cleanly, surfaces a clear typed error on save without crashing or clearing dirty state, and succeeds when saved to a writable location via **Save As…**. | Pending manual desktop verification |
+| **macOS** (`universal`: `aarch64` + `x86_64`) | `curvebook-<version>-macos-universal.dmg` (signed & notarized, `R8.10`) | Real macOS desktop (Retina `2.0×`) |
+| **Windows 11** (`x64`, `arm64`) | `curvebook-<version>-windows-x64.msi`, `curvebook-<version>-windows-arm64.msi` (Authenticode-signed, `R8.11`) | Windows 11 `x64` at `100%` & `200%` scaling (`arm64` if hardware available) |
+| **Linux** (`x86_64`, `aarch64`) | `curvebook-<version>-linux-x86_64.tar.gz`, `curvebook-<version>-linux-aarch64.tar.gz` | Wayland session + X11 session at `1×` & `2×` scaling with XDG portal |
+| **FreeBSD** (`x86_64`) | `curvebook-<version>-freebsd-x86_64.tar.gz` *(Tier 2 CLI-only)* | N/A — desktop GUI is not supported on FreeBSD |
+
+### Checklist (~15 minutes per OS)
+
+1. **OS Trust & First Launch (SmartScreen / Gatekeeper / Wayland & X11)**
+   - **Windows 11:** Run the signed `.msi` interactively; verify the signed publisher identity and **record SmartScreen / Smart App Control behaviour** for the release notes. Launch from the Start Menu, resize/maximize at `100%` and `200%` scaling, and confirm crisp HiDPI text/hairlines.
+   - **macOS:** Mount the signed/notarized `.dmg`, drag `CurveBook.app` to `/Applications`, launch via Finder with zero Gatekeeper warnings, and verify the native macOS menu bar (`CurveBook` app menu + `File`..`Help`) and Retina crispness.
+   - **Linux:** Unpack `.tar.gz`, run `./install.sh` (no `sudo`), launch on both **Wayland** and **X11** at `1×` and `2×` scaling, confirm clean rendering, and verify `~/.local/share/curvebook/uninstall.sh` removes the install cleanly without deleting user settings.
+2. **Native OS File Picker, XDG Portal & Live Drag-and-Drop**
+   - From an open project (e.g. a sample dose-response table + 4PL fit + graph), exercise **File › Save**, **File › Save As…**, **File › Open…**, and unified **Export Figure** (`SVG` / `PDF` / `PNG` / `PPTX` / `DOCX`) through the real OS file dialog (confirming the **XDG file-chooser portal** on Linux Wayland and X11).
+   - Drag-and-drop a `.curvebook` or `.csv`/`.pzfx` file from the OS file manager onto the live CurveBook window and confirm clean open/import.
+3. **Interactive OS Print Preview (`File › Print…`)**
+   - On an active `GraphSheet` or `LayoutSheet`, trigger **File › Print…**, confirm page/margin/orientation controls render cleanly, launch the host/OS print preview, and verify clean preview generation without blocking errors.
+4. **Proprietary Office & Vector App Interoperability (Word, PowerPoint, Illustrator)** *(macOS / Windows — LibreOffice `.pptx`/`.docx` is already automated in `export-parity.yml`)*
+   - Focus an active `GraphSheet` and `LayoutSheet`, press `Cmd/Ctrl+C`, and paste into **Microsoft Word**, **Microsoft PowerPoint**, and **Adobe Illustrator** to confirm crisp multi-flavor vector/raster clipboard delivery.
+   - Open CurveBook-exported `.docx` and `.pptx` files in **Microsoft Word** and **Microsoft PowerPoint** and confirm slide/page layout, embedded figures, and result tables render cleanly without repair warnings.
+5. **Live-Session Idle CPU/GPU Glance & Clean Uninstall**
+   - Leave the live desktop window idle for ~30 seconds with a project open and glance at **Task Manager** (Windows), **Activity Monitor** (macOS), or `powertop` / system monitor (Linux) to confirm idle CPU/GPU draw settles near zero (complementing CI's deterministic `idle_repaint` tests and the opt-in `--check-window-idle` / `-CheckWindowIdle` probe).
+   - Uninstall cleanly via *Settings › Apps* (Windows), dragging `CurveBook.app` to Trash (macOS), or `~/.local/share/curvebook/uninstall.sh` (Linux).
+
+> [!NOTE]
+> **Blocked upstream — non-blocking for `1.0` (`R30.9`):** Native macOS Finder double-click / **Open With › CurveBook** (`application:openFile:` / `openURLs:`) is tracked in [`R30.9`](../ROADMAP.md#r309-macos-finder-open-file-delegate-binding-blocked-upstream) and is **blocked upstream** awaiting a safe `NSApplicationDelegate` hook in `winit` / `eframe` under `#![forbid(unsafe_code)]`. Startup file queueing and warm-launch routing are already unit-tested; Finder double-click is explicitly **non-blocking for `1.0`**.
 
 ---
 
-## 2. End-to-End Beta Desktop Walkthrough
+## 4. Automated Pre-Tag Verification Commands
 
-Execute the first-run core desktop probe (`R10.13` / `R10.37`), then complete every stage below sequentially on each target OS session:
-
-### First-Run Core Desktop Probe (`R10.13` / `R10.37`)
-1. **Import a dose-response workbook:** Launch CurveBook and import an `.xlsx` dose-response workbook via the Welcome **Import** view (or **File › Import**).
-2. **Fit and inspect live update after a cell edit:** Run a `4PL` nonlinear dose-response curve fit on the imported table, edit a dose-response measurement cell directly in the rendered grid (`Enter` to commit), and confirm the linked result scalars (`EC50`, `R^2`) and fitted curve redraw immediately.
-3. **Export from both a graph and a layout:** Open unified **Export Figure** from both the linked `GraphSheet` (toolbar **Export Figure** or **File › Export › Export Figure**) and a `LayoutSheet` containing that graph, choose a format (`SVG` / `PDF` / `PNG`) inside the dialog, commit via the native save dialog, and verify both output files.
-
-### Full Walkthrough Stages
-
-1. **Install & Launch from Candidate**: Install/run the OS Beta candidate above and confirm clean startup to the **Welcome to CurveBook** launcher.
-2. **Start a Project from Welcome Hub (`R10.37`)**:
-   - Confirm the left rail puts **Open**, **Import**, **New Data Table**, and **Sample Data** first, followed by grouped **Reuse an Analysis** (**New from Template** and **Clone Pipeline** tabs).
-   - Under **New Data Table**, inspect the 7 core archetypes (`XY`, `Column`, `Grouped`, `Contingency`, `Survival`, `Multiple Variables`, `Nested`), expand **Additional table types** to confirm **Parts of Whole** is present, and inspect **Sample Data** and **Reuse an Analysis** (curated `.cbtemplate` starters + `Open .cbtemplate File` and **Clone Pipeline**).
-   - Create a typed table (e.g., `XY` with concentration/response columns, plus repeat on `MultipleVariables` confirming **Analyze** and the formula bar stay directly on the MV toolbar while **Change › Randomize Groups** and **Change › Sample Rows** run cleanly from the **Change** menu), and verify saving as a template via **File › Save Template** remains available from the open project.
-3. **Enter, Edit & Paste Data**:
-   - Double-click an `X` cell (`GridXCell`) and `Y` data cell (`GridCell`), type/compose IME input (e.g., `"7.5"` or `"濃度"`), verify live inline editing buffer updates, commit with `Enter`, and confirm `Escape` cancels an edit cleanly without mutating the cell or recording an undo entry.
-   - Click a row title (`grid.row_title.*`) -> cancel with `Escape`, then rename and commit with `Enter`.
-   - Double-click a sheet title in the Project Navigator (`nav.sheet.*`) -> verify live inline edit box, `Escape` cancel without mutation, and `Enter` commit via `sheet.rename`.
-   - Copy tabular values (`"10\t20\n30\t40"`) to the OS clipboard, focus a cell, and paste via `Cmd+V` (macOS) / `Ctrl+V` (Windows/Linux).
-   - Drag-select numeric cells (`[10, 20, 30, 40]`) and verify the bottom status-bar footer (`status.summary`) displays live **`n`**, **`excl`**, **`mean`**, **`SD`**, **`SEM`**, **`median`**, and **`sum`**.
-4. **Run an Analysis & a Nonlinear Fit**:
-   - Click **Analyze…**, run a group/statistical analysis (e.g., One-way ANOVA or two-group comparison), press `Cmd/Ctrl+T` to adjust parameters in **Edit Analysis Parameters**, and verify live recomputation.
-   - On a `MultipleVariables` sheet, open **Analyze…** and `Cmd/Ctrl+T`: verify the role filter chips (`All`, `Continuous`, `Categorical`, `Label`, `Calculated`) filter variables cleanly and colour-coded role badges (`NUM`, `CAT`, `LBL`, `FX=`) match variable roles.
-   - Run a **nonlinear fit** (e.g., `4PL` sigmoidal dose-response or `One-Phase Exponential Decay` from the built-in equation catalog), verify fit summary scalars (`R^2`, `EC50`/rate constant, `95% CI`) and assumption diagnostic banner (`QOL-7`), and confirm parameter constraints / comparison via `Cmd/Ctrl+T`.
-5. **Make a Graph, `View › Gallery` & `F6` Pane Cycling**:
-   - Open or create a `GraphSheet` showing the data and fitted curve; test Graph Inspector formatting (`Data`, `Axes`, `Legend`, `Annotations`, `Canvas`) and `Cmd/Ctrl+Z` undo / `Cmd/Ctrl+Shift+Z` redo.
-   - Confirm no Gallery launch control appears in the footer or Navigator folder headers; open the **Sheet Gallery** via its single entry point **View › Gallery**, filter by folder (`All`, `Data`, `Info`, `Results`, `Graphs`, `Layouts`), wheel-scroll the card grid, click a graph thumbnail to open it directly (confirming Welcome does not reappear), and multi-select graphs (`Shift` / `Cmd/Ctrl+Click`) to verify bulk **Change › Apply Style From**.
-   - Cycle focus with `F6` and `Shift+F6`: confirm focus moves strictly across visible panes, and hiding Inspector (`Cmd/Ctrl+Shift+I`) or Family (`Cmd/Ctrl+Shift+F`) skips hidden panes cleanly.
-6. **Native File Dialogs (`Open`, `Save`, `Save As`), Drag-and-Drop & Reopen**:
-   - Trigger `File › Save` and save the project as `.curvebook` via the native OS file picker (confirm XDG file-chooser portal on Linux Wayland & X11); confirm dirty indicator clears and subsequent `File › Save` writes in place.
-   - Trigger `File › Save As…` and verify the native picker always prompts for a new path.
-   - **Close and reopen the saved `.curvebook` project** (via `File › Open…` or relaunching and opening); verify every data sheet, analysis, nonlinear fit curve, and graph renders identically.
-   - Test opening and dragging-and-dropping `.pzfx`, `.prism`, `.csv`, and `.curvebook` files onto the window canvas (verifying foreign imports detach the native `.curvebook` archive path safely).
-7. **Export Figures (`SVG`, `PDF`, `PNG`, `TIFF`, `EMF`) through Unified `Export Figure`**:
-   - On an initialized `GraphSheet` and on a `LayoutSheet`, open the unified **Export Figure** dialog via **File › Export › Export Figure** and via the graph/layout toolbar **Export Figure** button (confirming duplicate per-format `SVG`/`PDF`/`PNG`/`TIFF` entries are absent from **File › Export**, while CSV/JSON/`.pzfx`/Methods Report exports stay available).
-   - Select `SVG`, `PDF`, and `PNG` inside **Export Figure**, commit through native save dialogs, and inspect the exported files (`<svg`, `%PDF-1.7`, PNG signature & dimensions).
-8. **Copy Graph & Paste into Another Application**:
-   - Focus an active `GraphSheet` (and `LayoutSheet`), press `Cmd/Ctrl+C`, and paste into an external vector editor or office document consumer to verify multi-flavor vector/raster clipboard delivery (`%PDF-1.7`, `SVG`, `HTML`, `PNG`, `EMF`).
-9. **Open Print Preview (`File › Print…`)**:
-   - Trigger `File › Print…`, verify page/margin/orientation controls render cleanly, launch OS/host print preview, and verify clean preview generation without blocking errors.
-10. **Idle CPU/GPU Sanity Check, Crash Recovery, Clean Close & Uninstall**:
-    - Leave the desktop window idle for ~30 seconds with a project open and glance at Task Manager (Windows) or `powertop` / system monitor (Linux) to confirm idle CPU/GPU draw settles near zero (from `R17.3`).
-    - Perform >64 inline GUI cell edits (evicting the oldest entry of the 64-entry undo buffer) on an unsaved project, force-terminate without saving, relaunch, and verify the crash-recovery banner restores the 65th+ GUI edit intact without duplicate sheets.
-    - Close cleanly with unsaved changes to verify the **Save / Don't Save / Cancel** guard releases the recovery lock and clears the pending journal.
-    - **Uninstall cleanly** from the OS:
-      - **macOS**: Move `CurveBook.app` from `/Applications` to Trash and confirm clean removal.
-      - **Windows 11**: Uninstall `CurveBook` via *Settings › Apps › Installed apps* (or `msiexec /x`) and confirm clean removal with no leftover Start Menu or broken shortcuts.
-      - **Linux**: Run `~/.local/share/curvebook/uninstall.sh` (or remove the unpacked folder if run portably) and confirm clean removal without deleting user settings.
-
----
-
-## 3. Automated Pre-Tag Verification Commands
-
-Run inside the workspace with clean environment before Beta tag sign-off:
+Run inside the workspace with a clean environment before release tag sign-off:
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo xtask ui-commands --check
-cargo xtask i18n-report
+cargo xtask ci quick
 cargo xtask status
+cargo xtask pending --count
 cargo xtask brands
 cargo xtask cleanroom
+cargo xtask secrets
 ```

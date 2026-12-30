@@ -23,6 +23,78 @@ struct SavedPopoverOpener {
 const LAST_NON_MODAL_FOCUS_KEY: &str = "curvebook.a11y.last_non_modal_focus";
 const ACTIVE_MODAL_OPENERS_KEY: &str = "curvebook.a11y.active_modal_openers";
 const POPOVER_OPENER_PREFIX: &str = "curvebook.a11y.popover_opener";
+const MODAL_ENTER_PASSTHROUGH_KEY: &str = "curvebook.a11y.modal_enter_passthrough";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ModalEnterPassthroughHint {
+    id: Id,
+    pass_nr: u64,
+}
+
+/// Mark `id` on the current pass as a passive modal choice/navigation control (selected radio,
+/// checkbox, active tab, or active segment) whose keyboard focus allows `Key::Enter` to submit
+/// the dialog's non-destructive primary button (`I5.2`, Pitfall #21).
+pub fn mark_modal_enter_passthrough_focus(ctx: &Context, id: Id) {
+    if id == Id::NULL {
+        return;
+    }
+    let pass_nr = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        d.insert_temp(Id::unique(MODAL_ENTER_PASSTHROUGH_KEY), ModalEnterPassthroughHint { id, pass_nr });
+    });
+}
+
+fn is_modal_enter_passthrough_focus(ctx: &Context, id: Id) -> bool {
+    let pass_nr = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<ModalEnterPassthroughHint>(Id::unique(MODAL_ENTER_PASSTHROUGH_KEY)))
+        .is_some_and(|h| h.id == id && pass_nr.saturating_sub(h.pass_nr) <= 1)
+}
+
+/// Pre-render focus & popup snapshot for `I5.2` modal `Key::Enter` submission.
+///
+/// Allows `Key::Enter` to activate a modal's non-destructive primary button when nothing is
+/// focused or when focus rests on a passive choice/navigation control (radio, checkbox, active
+/// tab, active segment), while blocking submission when a `TextEdit` (singleline or multiline),
+/// an open dropdown/popup, or a non-passthrough widget (such as `Cancel`, `Apply`, a combobox
+/// trigger, or a focused primary button that already handles its own `Enter` click) owns focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModalEnterGuard {
+    text_edit_focused_before: bool,
+    popup_open_before: bool,
+    focused_before: Option<Id>,
+}
+
+impl ModalEnterGuard {
+    /// Capture keyboard-focus and popup state before rendering the modal's body and footer.
+    #[must_use]
+    pub fn capture(ctx: &Context) -> Self {
+        Self {
+            text_edit_focused_before: is_text_edit_focused(ctx),
+            popup_open_before: egui::Popup::is_any_open(ctx),
+            focused_before: ctx.memory(|m| m.focused()).filter(|&id| id != Id::NULL),
+        }
+    }
+
+    /// Return `true` when `Key::Enter` may activate the modal's primary button (`I5.2`).
+    #[must_use]
+    pub fn allows_submit(&self, ctx: &Context) -> bool {
+        if self.text_edit_focused_before || is_text_edit_focused(ctx) {
+            return false;
+        }
+        if self.popup_open_before || egui::Popup::is_any_open(ctx) {
+            return false;
+        }
+        let focused_after = ctx.memory(|m| m.focused()).filter(|&id| id != Id::NULL);
+        let focus_ok = |id_opt: Option<Id>| id_opt.is_none_or(|id| is_modal_enter_passthrough_focus(ctx, id));
+        focus_ok(self.focused_before) && focus_ok(focused_after)
+    }
+
+    /// Consume `Key::Enter` (`Modifiers::NONE`) when `enabled` and [`Self::allows_submit`] hold.
+    #[must_use]
+    pub fn consume_submit_enter(&self, ctx: &Context, enabled: bool) -> bool {
+        enabled && self.allows_submit(ctx) && super::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
+    }
+}
 
 /// Remember the currently focused non-modal workspace widget (clearing it when nothing is focused)
 /// so opening a modal or popover later can restore focus to the opener (`I3.2`, `I9.1`).
@@ -369,5 +441,80 @@ mod tests {
         assert!(ctx.memory(|m| m.has_focus(child_opener)));
         assert!(restore_modal_opener_focus_on_dismiss(&ctx));
         assert!(ctx.memory(|m| m.has_focus(field_id)));
+    }
+
+    #[test]
+    fn modal_enter_guard_allows_passthrough_and_blocks_text_edit_and_secondary_buttons() {
+        let ctx = Context::default();
+        let mut text = String::from("hello");
+        let mut radio_id = Id::NULL;
+        let mut cancel_id = Id::NULL;
+        let mut edit_id = Id::NULL;
+
+        // 1. Nothing focused -> allows submit.
+        let mut allowed_none = false;
+        let mut out0 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let guard = ModalEnterGuard::capture(ui.ctx());
+            let r = ui.button("Radio");
+            radio_id = r.id;
+            let c = ui.button("Cancel");
+            cancel_id = c.id;
+            let e = ui.add(super::super::singleline_text_edit(&mut text));
+            edit_id = e.id;
+            allowed_none = guard.allows_submit(ui.ctx());
+        });
+        out0.textures_delta.clear();
+        assert!(allowed_none, "nothing focused should allow modal Enter submit");
+
+        // 2. Passthrough radio focused -> allows submit.
+        ctx.memory_mut(|m| m.request_focus(radio_id));
+        let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let r = ui.button("Radio");
+            if r.has_focus() {
+                mark_modal_enter_passthrough_focus(ui.ctx(), r.id);
+            }
+            let _ = ui.button("Cancel");
+            let _ = ui.add(super::super::singleline_text_edit(&mut text));
+        });
+        out1.textures_delta.clear();
+        let mut allowed_radio = false;
+        let mut out2 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let guard = ModalEnterGuard::capture(ui.ctx());
+            let r = ui.button("Radio");
+            if r.has_focus() {
+                mark_modal_enter_passthrough_focus(ui.ctx(), r.id);
+            }
+            let _ = ui.button("Cancel");
+            let _ = ui.add(super::super::singleline_text_edit(&mut text));
+            allowed_radio = guard.allows_submit(ui.ctx());
+        });
+        out2.textures_delta.clear();
+        assert!(allowed_radio, "focused passthrough radio must allow modal Enter submit");
+
+        // 3. Secondary Cancel button focused -> blocks modal-level Enter submit.
+        ctx.memory_mut(|m| m.request_focus(cancel_id));
+        let mut allowed_cancel = true;
+        let mut out3 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let guard = ModalEnterGuard::capture(ui.ctx());
+            let _ = ui.button("Radio");
+            let _ = ui.button("Cancel");
+            let _ = ui.add(super::super::singleline_text_edit(&mut text));
+            allowed_cancel = guard.allows_submit(ui.ctx());
+        });
+        out3.textures_delta.clear();
+        assert!(!allowed_cancel, "focused Cancel button must block modal-level Enter submit");
+
+        // 4. TextEdit focused -> blocks modal-level Enter submit.
+        ctx.memory_mut(|m| m.request_focus(edit_id));
+        let mut allowed_edit = true;
+        let mut out4 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let guard = ModalEnterGuard::capture(ui.ctx());
+            let _ = ui.button("Radio");
+            let _ = ui.button("Cancel");
+            let _ = ui.add(super::super::singleline_text_edit(&mut text));
+            allowed_edit = guard.allows_submit(ui.ctx());
+        });
+        out4.textures_delta.clear();
+        assert!(!allowed_edit, "focused TextEdit must block modal-level Enter submit");
     }
 }

@@ -350,6 +350,10 @@ fn wf02_human_normalize_to_result_sheet_chaining_and_log_x() -> TestRes {
     run.select_sheet(&tx_id)?;
     let tx_desc_id = run.run_analyze_entry("Descriptive", "analyze.entry.stats.descriptive")?;
     run.open_cmd_t()?;
+    let desc_anchor = run.widget_center("edit.desc.normality_only")?;
+    run.wheel_until_visible(desc_anchor, egui::vec2(0.0, -200.0), "edit.desc.more_metrics_toggle", 12)?;
+    run.click("edit.desc.more_metrics_toggle")?;
+    run.wheel_until_visible(desc_anchor, egui::vec2(0.0, -200.0), "edit.desc.bootstrap_ci", 12)?;
     run.click("edit.desc.bootstrap_ci")?;
     run.commit_modal_ok()?;
     run.select_sheet(&tx_id)?;
@@ -376,17 +380,13 @@ fn wf02_human_normalize_to_result_sheet_chaining_and_log_x() -> TestRes {
     .map_err(|e| e.to_string())?;
     let desc_kind = serde_json::to_value(AnalysisKind::DescriptiveStats(DescriptiveSpec {
         bootstrap_ci: Some(curvebook_doc::BootstrapCiSpec::default()),
-        ..DescriptiveSpec::default()
+        ..DescriptiveSpec::for_new_analysis()
     }))
     .map_err(|e| e.to_string())?;
     let lin_kind = serde_json::to_value(AnalysisKind::LinearRegression(curvebook_doc::LinearRegressionSpec::default())).map_err(|e| e.to_string())?;
-
-    let ref_xy2 = ref_xy.clone();
-    let ref_xy3 = ref_xy.clone();
-    let norm_kind2 = norm_kind.clone();
-    let norm_kind3 = norm_kind.clone();
-    let math_kind2 = math_kind.clone();
-    let math_kind3 = math_kind.clone();
+    let (ref_xy2, ref_xy3) = (ref_xy.clone(), ref_xy.clone());
+    let (norm_kind2, norm_kind3) = (norm_kind.clone(), norm_kind.clone());
+    let (math_kind2, math_kind3) = (math_kind.clone(), math_kind.clone());
     run.verify_reference(
         ReferenceSpec::for_result(tx_id.clone(), move |sess| {
             sess.execute("analysis.run", json!({ "source_sheet_id": "ref-wf02", "sheet_id": "ref-norm-wf02", "kind": norm_kind2 }))
@@ -708,7 +708,8 @@ fn wf05_human_transform_pca_and_clustering_pipeline() -> TestRes {
     run.open_cmd_t()?;
     run.click("edit.cluster.dist.manhattan")?;
     run.click("edit.cluster.link.complete")?;
-    run.click("edit.cluster.k_means_k.dec")?;
+    run.click("edit.cluster.k_means_k.inc")?;
+    run.click("edit.cluster.advanced_toggle")?;
     run.click("edit.cluster.k_sweep_max.inc")?;
     run.commit_modal_ok()?;
 

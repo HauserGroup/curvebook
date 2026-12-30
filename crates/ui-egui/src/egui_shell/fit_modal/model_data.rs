@@ -73,7 +73,11 @@ fn render_fit_mv_mapping_grid(
                             fit.mv_y_columns.sort_unstable();
                             fit.mv_x_columns.retain(|&c| c != idx);
                         }
-                        fit.mv_y_column = fit.mv_y_columns.first().copied();
+                        if fit.mv_y_columns.len() <= 1 {
+                            fit.mv_y_column = fit.mv_y_columns.pop();
+                        } else {
+                            fit.mv_y_column = None;
+                        }
                     });
                 }
                 if row.modal_seg_btn(&format!("fit.mv.x.{idx}"), "X", nl.mv_x_columns.contains(&idx), &en) {
@@ -85,7 +89,10 @@ fn render_fit_mv_mapping_grid(
                             fit.mv_x_columns.sort_unstable();
                             fit.mv_y_columns.retain(|&c| c != idx);
                             if fit.mv_y_column == Some(idx) {
-                                fit.mv_y_column = fit.mv_y_columns.first().copied();
+                                fit.mv_y_column = None;
+                            }
+                            if fit.mv_y_columns.len() == 1 {
+                                fit.mv_y_column = fit.mv_y_columns.pop();
                             }
                         }
                     });
@@ -130,6 +137,42 @@ pub(super) struct FitModelTabCtx<'a> {
     pub(super) avail_h: f32,
 }
 
+fn render_model_preview_and_guidance(form: &mut FormCtx<'_>, nl: &NonlinearFitSpec, param_names: &[String], tokens: &Tokens, locale: &str) {
+    let preview_params: Vec<(String, f64)> = param_names.iter().map(|p| (p.clone(), 1.0)).collect();
+    let tex = format_model_equation_tex(&nl.equation_id, nl.custom_dsl.as_deref(), &preview_params, false, 4);
+    form.section_title_with_tooltip(
+        tr(locale, "fit_params.eq.preview_heading"),
+        "Mathematical expression and parameter definitions for the currently selected curve-fitting model.",
+    );
+    render_tex_equation_preview(form.ui, tokens, form.meta, "fit.eq.tex_preview", &tex, 14.5);
+
+    form.ui.add_space(4.0);
+    // Passive recessed metadata bar (visually distinct from clickable toggle buttons below).
+    let is_hc = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
+    let guidance_w = form.ui.available_width().max(160.0);
+    let guidance_lbl = format!("{}:", tr(locale, "fit.eq.guidance"));
+    let params_lbl = tr(locale, "fit.eq.parameters");
+    egui::Frame::NONE
+        .fill(tokens.surface_recessed)
+        .stroke(if is_hc { Stroke::new(1.0, tokens.divider) } else { Stroke::NONE })
+        .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_sm))
+        .inner_margin(Vec2::new(10.0, 5.0))
+        .show(form.ui, |ui| {
+            ui.set_width((guidance_w - 20.0).max(120.0));
+            let entry_opt = builtin_catalog().iter().find(|e| e.id == nl.equation_id);
+            let cat_str = entry_opt.map_or_else(|| tr(locale, "fit.eq.custom_dsl_category"), |e| eq_category_label(e.category, locale));
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(egui::RichText::new(guidance_lbl).size(tokens.metrics.font_ui_small_pt).strong().color(tokens.text_muted));
+                ui.label(
+                    egui::RichText::new(format!("{cat_str}  \u{00b7}  {params_lbl} ({}): {}", param_names.len(), param_names.join(", ")))
+                        .size(tokens.metrics.font_ui_small_pt)
+                        .color(tokens.text_muted),
+                );
+            });
+        });
+}
+
 pub(super) fn render_fit_model_tab(
     _ctx: &Context,
     ui: &mut Ui,
@@ -140,44 +183,19 @@ pub(super) fn render_fit_model_tab(
     intents: &mut PendingUiIntents,
 ) {
     let FitModelTabCtx { spec, nl, param_names, avail_h } = model_ctx;
+    let locale = tokens.locale;
     let tab_top = ui.cursor().top();
+    let short_viewport = avail_h < 340.0;
     let mut form = FormCtx::modal(ui, tokens, meta);
-    let preview_params: Vec<(String, f64)> = param_names.iter().map(|p| (p.clone(), 1.0)).collect();
-    let tex = format_model_equation_tex(&nl.equation_id, nl.custom_dsl.as_deref(), &preview_params, false, 4);
-    form.section_title_with_tooltip(
-        tr(tokens.locale, "fit_params.eq.preview_heading"),
-        "Mathematical expression and parameter definitions for the currently selected curve-fitting model.",
-    );
-    render_tex_equation_preview(form.ui, tokens, form.meta, "fit.eq.tex_preview", &tex, 14.5);
 
-    form.ui.add_space(4.0);
-    // Passive recessed metadata bar (visually distinct from clickable toggle buttons below).
-    let is_hc = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
-    let guidance_w = form.ui.available_width().max(160.0);
-    egui::Frame::NONE
-        .fill(tokens.surface_recessed)
-        .stroke(if is_hc { Stroke::new(1.0, tokens.divider) } else { Stroke::NONE })
-        .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_sm))
-        .inner_margin(Vec2::new(10.0, 5.0))
-        .show(form.ui, |ui| {
-            ui.set_width((guidance_w - 20.0).max(120.0));
-            let entry_opt = builtin_catalog().iter().find(|e| e.id == nl.equation_id);
-            let cat_str = entry_opt.map_or("Custom DSL Equation", |e| eq_category_label(e.category));
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(egui::RichText::new("Guidance:").size(tokens.metrics.font_ui_small_pt).strong().color(tokens.text_muted));
-                ui.label(
-                    egui::RichText::new(format!("{cat_str}  \u{00b7}  Parameters ({}): {}", param_names.len(), param_names.join(", ")))
-                        .size(tokens.metrics.font_ui_small_pt)
-                        .color(tokens.text_muted),
-                );
-            });
-        });
+    if !short_viewport {
+        render_model_preview_and_guidance(&mut form, nl, param_names, tokens, locale);
+        form.ui.add_space(6.0);
+    }
 
     let builtin_count = builtin_catalog().len();
-    let builtin_tab_lbl = format!("Built-in Library ({builtin_count})");
-    let custom_tab_lbl = format!("{} ({})", tr(tokens.locale, "fit.eq.mode.custom_library"), state.user_equations.len());
-    form.ui.add_space(6.0);
+    let builtin_tab_lbl = format!("{} ({builtin_count})", tr(locale, "fit.eq.mode.builtin_library"));
+    let custom_tab_lbl = format!("{} ({})", tr(locale, "fit.eq.mode.custom_library"), state.user_equations.len());
     if let Some(use_dsl) = form.segmented_row([
         SegmentItem::new("fit.eq.mode.builtin", builtin_tab_lbl.as_str(), false, !state.custom_dsl_enabled),
         SegmentItem::new("fit.eq.custom_toggle", custom_tab_lbl.as_str(), true, state.custom_dsl_enabled),
@@ -287,11 +305,23 @@ pub(super) fn render_fit_model_tab(
     } else {
         let mut active_cat = state.active_category_filter;
 
-        let search_hint = format!("Search {builtin_count} equations (EC50, Michaelis, exponential, NIST)");
+        let search_hint = tr(locale, "fit.eq.search.placeholder").replace("{n}", &builtin_count.to_string());
+        let search_label = tr(locale, "fit.eq.search.label");
+        let clear_label = tr(locale, "fit.eq.search.clear");
+        let clear_en = if state.model_search.trim().is_empty() {
+            ControlEnablement::disabled(tr(locale, "analyze.search.clear_disabled"))
+        } else {
+            ControlEnablement::enabled()
+        };
         form.horizontal(|row| {
+            let clear_w = row.ui.ctx().fonts_mut(|f| {
+                f.layout_no_wrap(clear_label.to_owned(), egui::FontId::proportional(row.tokens.metrics.font_ui_body_pt), row.tokens.text_primary)
+                    .size()
+                    .x
+            }) + 28.0;
             let q_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
                 ui.add_sized(
-                    Vec2::new((ui.available_width() - 64.0).max(120.0), row.tokens.metrics.min_hit_target_pt),
+                    Vec2::new((ui.available_width() - clear_w).max(120.0), row.tokens.metrics.min_hit_target_pt),
                     crate::egui_shell::ui_kit::singleline_text_edit(&mut state.model_search)
                         .id(Id::unique("fit.eq.search"))
                         .hint_text(search_hint.as_str()),
@@ -299,42 +329,45 @@ pub(super) fn render_fit_model_tab(
             });
             row.record_response(
                 &q_resp,
-                crate::egui_shell::FrameInspectEntryInput::new("fit.eq.search", "textbox", "Search Equations")
+                crate::egui_shell::FrameInspectEntryInput::new("fit.eq.search", "textbox", search_label)
                     .value(Some(serde_json::json!(state.model_search))),
             );
-            if row.modal_seg_btn("fit.eq.search.clear", "Clear", false, &ControlEnablement::enabled()) {
+            if row.modal_seg_btn("fit.eq.search.clear", clear_label, false, &clear_en) {
                 state.model_search.clear();
             }
         });
 
-        form.ui.add_space(form.tokens.metrics.space_sm);
-        let selected_cat_label = active_cat.map_or("All Categories", eq_category_label);
+        form.ui.add_space(if short_viewport { form.tokens.metrics.space_xs } else { form.tokens.metrics.space_sm });
+        let all_cats_label = tr(locale, "fit.eq.category.all");
+        let cat_heading = format!("{}:", tr(locale, "fit.eq.category.label"));
+        let cat_a11y_title = tr(locale, "fit.eq.category.accessible_name");
+        let selected_cat_label = active_cat.map_or(all_cats_label, |c| eq_category_label(c, locale));
         let mut next_cat_pick: Option<Option<EquationCategory>> = None;
         form.horizontal_wrapped(|row| {
             let m = row.tokens.metrics;
             row.ui.spacing_mut().item_spacing.x = m.space_md;
-            row.ui.label(egui::RichText::new("Category:").color(row.tokens.text_primary));
+            row.ui.label(egui::RichText::new(cat_heading).color(row.tokens.text_primary));
             let drop_w = (row.ui.available_width() - 4.0).clamp_or_lo(150.0, 220.0);
             let cb = dropdown("fit_eq_category_filter", selected_cat_label)
                 .width(drop_w)
                 .emphasized_border(true)
-                .accessible_name(format!("Equation Category: {selected_cat_label}"))
+                .accessible_name(format!("{cat_a11y_title}: {selected_cat_label}"))
                 .show_ui(row.ui, |ui| {
-                    let all_resp = ui.add(egui::Button::selectable(active_cat.is_none(), "All Categories"));
+                    let all_resp = ui.add(egui::Button::selectable(active_cat.is_none(), all_cats_label));
                     record_widget(
                         ui,
                         row.meta,
                         &all_resp,
                         WidgetMetaSpec {
                             value: Some(json!(active_cat.is_none())),
-                            ..WidgetMetaSpec::new("fit.eq.cat.all", "option", "All Categories", ZLayer::DropdownMenu)
+                            ..WidgetMetaSpec::new("fit.eq.cat.all", "option", all_cats_label, ZLayer::DropdownMenu)
                         },
                     );
                     if all_resp.clicked() {
                         next_cat_pick = Some(None);
                     }
                     for &cat in &ALL_EQ_CATEGORIES {
-                        let lbl = eq_category_label(cat);
+                        let lbl = eq_category_label(cat, locale);
                         let is_sel = active_cat == Some(cat);
                         let opt_resp = ui.add(egui::Button::selectable(is_sel, lbl));
                         let wid = format!("fit.eq.cat.{cat:?}");
@@ -353,13 +386,14 @@ pub(super) fn render_fit_model_tab(
                 let popup_rect = popup_resp.rect;
                 let clipped = if row.meta.viewport_rect.is_positive() { row.meta.viewport_rect.intersect(popup_rect) } else { popup_rect };
                 if clipped.is_positive() {
-                    popup_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Menu, true, "Equation Category"));
+                    let ak_cat = cat_a11y_title.to_owned();
+                    popup_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Menu, true, ak_cat.clone()));
                     row.meta.record(FrameInspectNodeMeta {
                         egui_id: popup_resp.id,
                         accesskit_id: popup_resp.id.accesskit_id(),
                         widget_id: String::from("popup.fit_eq_category_filter"),
                         role: String::from("listbox"),
-                        label: String::from("Equation Category"),
+                        label: cat_a11y_title.to_owned(),
                         command_id: None,
                         value: Some(json!(true)),
                         enabled: true,
@@ -401,12 +435,13 @@ pub(super) fn render_fit_model_tab(
                     && (q.is_empty()
                         || e.id.to_lowercase().contains(&q)
                         || e.name.to_lowercase().contains(&q)
-                        || eq_category_label(e.category).to_lowercase().contains(&q))
+                        || eq_category_label(e.category, locale).to_lowercase().contains(&q)
+                        || eq_category_label(e.category, "en").to_lowercase().contains(&q))
             })
             .collect();
-        form.ui.label(
-            egui::RichText::new(format!("Showing {} of {} built-in equations", matches.len(), builtin_count)).small().color(tokens.text_muted),
-        );
+        let showing_lbl =
+            tr(locale, "fit.eq.showing_count").replace("{shown}", &matches.len().to_string()).replace("{total}", &builtin_count.to_string());
+        form.ui.label(egui::RichText::new(showing_lbl).small().color(tokens.text_muted));
         form.ui.add_space(2.0);
         // Dedicated bounded radio list sized to an exact whole number of rows so the bottom row
         // is never sliced horizontally in half above the modal footer and a scrollbar stays visible.
@@ -415,8 +450,9 @@ pub(super) fn render_fit_model_tab(
         let row_gap = 2.0_f32;
         let row_pitch = row_h + row_gap;
         let frame_pad_y = 8.0_f32;
-        let rem_h = (avail_h - used_h - frame_pad_y - 4.0).max(row_pitch * 4.0);
-        let visible_rows = ((rem_h + row_gap) / row_pitch).floor().clamp_or_lo(4.0, 12.0);
+        let min_rows = if short_viewport { 3.0_f32 } else { 4.0_f32 };
+        let rem_h = (avail_h - used_h - frame_pad_y - 4.0).max(row_pitch * min_rows);
+        let visible_rows = ((rem_h + row_gap) / row_pitch).floor().clamp_or_lo(min_rows, 12.0);
         let list_viewport_h = visible_rows * row_h + (visible_rows - 1.0) * row_gap;
         let list_w = form.ui.available_width().max(160.0);
         let en = ControlEnablement::enabled();
@@ -472,6 +508,11 @@ pub(super) fn render_fit_model_tab(
             saved_scroll.restore(ui);
         });
     }
+
+    if short_viewport {
+        form.ui.add_space(6.0);
+        render_model_preview_and_guidance(&mut form, nl, param_names, tokens, locale);
+    }
 }
 
 const ALL_EQ_CATEGORIES: [EquationCategory; 14] = [
@@ -491,21 +532,21 @@ const ALL_EQ_CATEGORIES: [EquationCategory; 14] = [
     EquationCategory::UserDefined,
 ];
 
-fn eq_category_label(cat: EquationCategory) -> &'static str {
+fn eq_category_label(cat: EquationCategory, locale: &str) -> &'static str {
     match cat {
-        EquationCategory::DoseResponseStimulation => "Dose-Response (Stim)",
-        EquationCategory::DoseResponseInhibition => "Dose-Response (Inhib)",
-        EquationCategory::ReceptorBinding => "Binding",
-        EquationCategory::EnzymeKinetics => "Enzyme Kinetics",
-        EquationCategory::Exponential => "Exponential",
-        EquationCategory::Polynomial => "Polynomial",
-        EquationCategory::Gaussian => "Gaussian",
-        EquationCategory::SineWave => "Sine / Wave",
-        EquationCategory::Growth => "Growth",
-        EquationCategory::Peak => "Peak",
-        EquationCategory::StandardCurve => "Standard Curve",
-        EquationCategory::Radiobiology => "Radiobiology",
-        EquationCategory::NistBenchmark => "NIST StRD",
-        EquationCategory::UserDefined => "User-Defined",
+        EquationCategory::DoseResponseStimulation => tr(locale, "fit.eq.cat.dose_response_stim"),
+        EquationCategory::DoseResponseInhibition => tr(locale, "fit.eq.cat.dose_response_inhib"),
+        EquationCategory::ReceptorBinding => tr(locale, "fit.eq.cat.binding"),
+        EquationCategory::EnzymeKinetics => tr(locale, "fit.eq.cat.enzyme_kinetics"),
+        EquationCategory::Exponential => tr(locale, "fit.eq.cat.exponential"),
+        EquationCategory::Polynomial => tr(locale, "fit.eq.cat.polynomial"),
+        EquationCategory::Gaussian => tr(locale, "fit.eq.cat.gaussian"),
+        EquationCategory::SineWave => tr(locale, "fit.eq.cat.sine_wave"),
+        EquationCategory::Growth => tr(locale, "fit.eq.cat.growth"),
+        EquationCategory::Peak => tr(locale, "fit.eq.cat.peak"),
+        EquationCategory::StandardCurve => tr(locale, "fit.eq.cat.standard_curve"),
+        EquationCategory::Radiobiology => tr(locale, "fit.eq.cat.radiobiology"),
+        EquationCategory::NistBenchmark => tr(locale, "fit.eq.cat.nist_strd"),
+        EquationCategory::UserDefined => tr(locale, "fit.eq.cat.user_defined"),
     }
 }

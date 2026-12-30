@@ -199,6 +199,18 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
     let replacement_target = resolve_shorthand_xlsx_target(&p, existing_xlsx_target)?;
     match &mut new_spec.source {
         LinkSource::ExternalXlsx { path, target, .. } => {
+            if p.delimiter.is_some() {
+                return Err(crate::cmd::helpers::bad_input_ptr(
+                    "/delimiter",
+                    "`delimiter` applies only to delimited CSV/TSV linked regions, not `.xlsx` links",
+                ));
+            }
+            if p.decimal_separator.is_some() {
+                return Err(crate::cmd::helpers::bad_input_ptr(
+                    "/decimal_separator",
+                    "`decimal_separator` applies only to delimited CSV/TSV linked regions, not `.xlsx` links",
+                ));
+            }
             if let Some(ref next_path) = p.path {
                 *path = next_path.clone();
             }
@@ -267,6 +279,7 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
                     exclude_row_predicate: new_spec.filter.exclude_row_predicate.clone(),
                     link_id: Some(old_region.id.clone()),
                     provenance_summary: Some(prov),
+                    ..ImportPipelineOptions::default()
                 };
                 let rep = apply_import_link_pipeline(&mut staged, &refresh_spec, workbook_payload(&grid), &opts, None)?;
                 source_warnings.extend(workbook_warnings(&grid));
@@ -283,6 +296,7 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
                     exclude_row_predicate: new_spec.filter.exclude_row_predicate.clone(),
                     link_id: Some(old_region.id.clone()),
                     provenance_summary: Some(prov),
+                    ..ImportPipelineOptions::default()
                 };
                 let rep = apply_import_link_pipeline(
                     &mut staged,

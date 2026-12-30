@@ -448,6 +448,12 @@ fn exec_svg_with_id(ctx: &mut Ctx<'_>, command_id: &str, params: ExportSvgParams
     if let Some(tb) = params.transparent_bg {
         opts.transparent_bg = tb;
     }
+    if opts.outline_text && opts.embed_fonts {
+        return Err(bad_input_ptr(
+            "/embed_fonts",
+            "`embed_fonts: true` cannot be combined with `outline_text: true` because outlined text emits vector paths without font references",
+        ));
+    }
 
     let req = ExportArtifactRequest {
         target: ExportTarget::Explicit(id.clone()),
@@ -724,6 +730,30 @@ fn exec_emf_with_kind(ctx: &mut Ctx<'_>, command_id: &str, kind: EmfSheetKind, p
     Ok(figure_export_outcome(command_id, "exported EMF figure", payload, &artifact.warnings))
 }
 
+fn validate_ooxml_figure_options(
+    vector_format: curvebook_format::OoxmlVectorFormat,
+    has_dpi: bool,
+    has_outline_text: bool,
+) -> Result<(), EngineError> {
+    match vector_format {
+        curvebook_format::OoxmlVectorFormat::Emf => {
+            if has_dpi {
+                return Err(bad_input_ptr("/dpi", "`dpi` is not applicable when `vector_format` is `emf`"));
+            }
+            if has_outline_text {
+                return Err(bad_input_ptr("/outline_text", "`outline_text` is not applicable when `vector_format` is `emf`"));
+            }
+        }
+        curvebook_format::OoxmlVectorFormat::PngOnly => {
+            if has_outline_text {
+                return Err(bad_input_ptr("/outline_text", "`outline_text` is not applicable when `vector_format` is `png`"));
+            }
+        }
+        curvebook_format::OoxmlVectorFormat::PngWithSvg => {}
+    }
+    Ok(())
+}
+
 pub(crate) fn exec_export_pptx(ctx: &mut Ctx<'_>, params: ExportPptxParams) -> Result<CommandOutcome, EngineError> {
     let return_bytes = params.return_bytes.unwrap_or(params.path.is_none());
     let mut parsed_ids = Vec::with_capacity(params.sheet_ids.len());
@@ -732,6 +762,9 @@ pub(crate) fn exec_export_pptx(ctx: &mut Ctx<'_>, params: ExportPptxParams) -> R
     }
     let slide_size = parse_pptx_slide_size(params.slide_size.as_deref())?;
     let vector_format = parse_ooxml_vector_format(params.vector_format.as_deref())?;
+    if parsed_ids.len() <= curvebook_pdf::MAX_PDF_PAGES {
+        validate_ooxml_figure_options(vector_format, params.dpi.is_some(), params.outline_text.is_some())?;
+    }
     let include_titles = params.include_titles.unwrap_or(true);
     let outline_text = params.outline_text.unwrap_or(true);
     let dpi = params.dpi.unwrap_or(DEFAULT_EXPORT_DPI);
@@ -779,6 +812,24 @@ pub(crate) fn exec_export_docx(ctx: &mut Ctx<'_>, params: ExportDocxParams) -> R
     let include_methods = params.include_methods.unwrap_or(false);
     let methods_scope = parse_docx_methods_scope(params.methods_scope.as_deref())?;
     let vector_format = parse_ooxml_vector_format(params.vector_format.as_deref())?;
+    if figure_ids.len() <= curvebook_pdf::MAX_PDF_PAGES && result_ids.len() <= curvebook_pdf::MAX_PDF_PAGES {
+        if !include_methods && params.methods_scope.is_some() {
+            return Err(bad_input_ptr("/methods_scope", "`methods_scope` requires `include_methods: true`"));
+        }
+        if figure_ids.is_empty() {
+            if params.vector_format.is_some() {
+                return Err(bad_input_ptr("/vector_format", "`vector_format` applies only when `figure_sheet_ids` is non-empty"));
+            }
+            if params.outline_text.is_some() {
+                return Err(bad_input_ptr("/outline_text", "`outline_text` applies only when `figure_sheet_ids` is non-empty"));
+            }
+            if params.dpi.is_some() {
+                return Err(bad_input_ptr("/dpi", "`dpi` applies only when `figure_sheet_ids` is non-empty"));
+            }
+        } else {
+            validate_ooxml_figure_options(vector_format, params.dpi.is_some(), params.outline_text.is_some())?;
+        }
+    }
     let outline_text = params.outline_text.unwrap_or(true);
     let dpi = params.dpi.unwrap_or(DEFAULT_EXPORT_DPI);
 

@@ -231,7 +231,7 @@ fn print_direct_command_help(spec: &CommandSpec, schema: &Value) {
     if !spec.beginner.is_empty() {
         println!("  {}", spec.beginner);
     }
-    println!("\nWrapper flags: --in <file>  --out <file>  --workdir <dir>  --json");
+    println!("\nWrapper flags: --in <file>  --out <file>  --workdir <dir>  --params-json <json>  --json");
     if let Some(props) = schema.get("properties").and_then(Value::as_object)
         && !props.is_empty()
     {
@@ -253,13 +253,19 @@ fn print_direct_command_help(spec: &CommandSpec, schema: &Value) {
     }
 }
 
+struct WrapperFlags {
+    in_path: Option<String>,
+    out_path: Option<String>,
+    workdir: Option<String>,
+    params_json: Option<Map<String, Value>>,
+    json: bool,
+    help: bool,
+}
+
 fn parse_direct_command_args(spec: &CommandSpec, schema: &Value, args: &[String]) -> Result<DirectCommandArgs, CliError> {
     let prop_table = build_property_lookup(schema);
-    let mut in_path = None;
-    let mut out_path = None;
-    let mut workdir = None;
-    let mut json = false;
-    let mut help = false;
+    let allows_additional_props = schema.get("additionalProperties") == Some(&Value::Bool(true));
+    let mut wrapper = WrapperFlags { in_path: None, out_path: None, workdir: None, params_json: None, json: false, help: false };
     let mut params = Map::new();
 
     let mut idx = 0usize;
@@ -267,7 +273,7 @@ fn parse_direct_command_args(spec: &CommandSpec, schema: &Value, args: &[String]
         let Some(arg) = args.get(idx).map(String::as_str) else {
             break;
         };
-        if handle_wrapper_flag(args, &mut idx, &mut in_path, &mut out_path, &mut workdir, &mut json, &mut help)? {
+        if handle_wrapper_flag(args, &mut idx, &mut wrapper)? {
             idx += 1;
             continue;
         }
@@ -285,36 +291,98 @@ fn parse_direct_command_args(spec: &CommandSpec, schema: &Value, args: &[String]
         if let Some((prop, negated)) = resolve_flag_property(&prop_table, flag_name) {
             let parsed_val = parse_flag_value(prop, negated, inline_val, args, &mut idx, flag_name)?;
             merge_param_value(&mut params, prop, parsed_val)?;
+        } else if allows_additional_props {
+            let (key, val) = parse_open_map_flag_value(flag_name, inline_val, args, &mut idx)?;
+            if params.contains_key(&key) {
+                return Err(CliError::Usage(format!("duplicate flag for parameter `{key}`")));
+            }
+            params.insert(key, val);
         } else {
             return Err(CliError::Usage(format!("unknown flag `--{flag_name}` for `{}`", spec.id)));
         }
         idx += 1;
     }
 
-    Ok(DirectCommandArgs { in_path, out_path, workdir, json, help, params: Value::Object(params) })
+    if let Some(mut json_obj) = wrapper.params_json {
+        for (k, v) in params {
+            if json_obj.contains_key(&k) {
+                return Err(CliError::Usage(format!("duplicate parameter `{k}` specified in both `--params-json` and `--{}`", k.replace('_', "-"))));
+            }
+            json_obj.insert(k, v);
+        }
+        params = json_obj;
+    }
+
+    Ok(DirectCommandArgs {
+        in_path: wrapper.in_path,
+        out_path: wrapper.out_path,
+        workdir: wrapper.workdir,
+        json: wrapper.json,
+        help: wrapper.help,
+        params: Value::Object(params),
+    })
 }
 
-fn handle_wrapper_flag(
-    args: &[String],
-    idx: &mut usize,
-    in_path: &mut Option<String>,
-    out_path: &mut Option<String>,
-    workdir: &mut Option<String>,
-    json: &mut bool,
-    help: &mut bool,
-) -> Result<bool, CliError> {
+fn parse_open_map_flag_value(flag_name: &str, inline_val: Option<&str>, args: &[String], idx: &mut usize) -> Result<(String, Value), CliError> {
+    if let Some(rest) = flag_name.strip_prefix("no-")
+        && !rest.is_empty()
+    {
+        if inline_val.is_some() {
+            return Err(CliError::Usage(format!("negated boolean flag `--{flag_name}` does not take a value; use `--{rest}=true|false`")));
+        }
+        return Ok((normalize_token(rest), Value::Bool(false)));
+    }
+    let key = normalize_token(flag_name);
+    if let Some(raw) = inline_val {
+        return Ok((key, parse_flexible_json(raw)));
+    }
+    if let Some(next) = args.get(*idx + 1)
+        && !next.starts_with("--")
+        && (!next.starts_with('-') || next.parse::<f64>().is_ok())
+    {
+        *idx += 1;
+        return Ok((key, parse_flexible_json(next)));
+    }
+    Ok((key, Value::Bool(true)))
+}
+
+fn parse_params_json_object(raw: &str) -> Result<Map<String, Value>, CliError> {
+    let parsed: Value = serde_json::from_str(raw).map_err(|err| CliError::Usage(format!("invalid JSON for `--params-json`: {err}")))?;
+    match parsed {
+        Value::Object(obj) => Ok(obj),
+        _ => Err(CliError::Usage(String::from("`--params-json` expects a JSON object"))),
+    }
+}
+
+fn set_wrapper_once<T>(slot: &mut Option<T>, val: T, flag: &str) -> Result<(), CliError> {
+    if slot.is_some() {
+        return Err(CliError::Usage(format!("duplicate flag `{flag}`")));
+    }
+    *slot = Some(val);
+    Ok(())
+}
+
+fn handle_wrapper_flag(args: &[String], idx: &mut usize, wrapper: &mut WrapperFlags) -> Result<bool, CliError> {
     let Some(arg) = args.get(*idx).map(String::as_str) else {
         return Ok(false);
     };
     match arg {
-        "--json" => *json = true,
-        "--help" | "-h" => *help = true,
-        "--in" => *in_path = Some(next_flag_value(args, idx, "--in requires a file path")?),
-        "--out" => *out_path = Some(next_flag_value(args, idx, "--out requires a file path")?),
-        "--workdir" => *workdir = Some(next_flag_value(args, idx, "--workdir requires a directory path")?),
-        _ if arg.starts_with("--in=") => *in_path = Some(non_empty_inline(arg, "--in=")?),
-        _ if arg.starts_with("--out=") => *out_path = Some(non_empty_inline(arg, "--out=")?),
-        _ if arg.starts_with("--workdir=") => *workdir = Some(non_empty_inline(arg, "--workdir=")?),
+        "--json" => wrapper.json = true,
+        "--help" | "-h" => wrapper.help = true,
+        "--in" => set_wrapper_once(&mut wrapper.in_path, next_flag_value(args, idx, "--in requires a file path")?, "--in")?,
+        "--out" => set_wrapper_once(&mut wrapper.out_path, next_flag_value(args, idx, "--out requires a file path")?, "--out")?,
+        "--workdir" => set_wrapper_once(&mut wrapper.workdir, next_flag_value(args, idx, "--workdir requires a directory path")?, "--workdir")?,
+        "--params-json" => {
+            let raw = next_flag_value(args, idx, "--params-json requires a JSON object")?;
+            set_wrapper_once(&mut wrapper.params_json, parse_params_json_object(&raw)?, "--params-json")?;
+        }
+        _ if arg.starts_with("--in=") => set_wrapper_once(&mut wrapper.in_path, non_empty_inline(arg, "--in=")?, "--in")?,
+        _ if arg.starts_with("--out=") => set_wrapper_once(&mut wrapper.out_path, non_empty_inline(arg, "--out=")?, "--out")?,
+        _ if arg.starts_with("--workdir=") => set_wrapper_once(&mut wrapper.workdir, non_empty_inline(arg, "--workdir=")?, "--workdir")?,
+        _ if arg.starts_with("--params-json=") => {
+            let raw = non_empty_inline(arg, "--params-json=")?;
+            set_wrapper_once(&mut wrapper.params_json, parse_params_json_object(&raw)?, "--params-json")?;
+        }
         _ => return Ok(false),
     }
     Ok(true)
@@ -483,15 +551,24 @@ fn parse_flag_value(
     flag_name: &str,
 ) -> Result<Value, CliError> {
     if negated {
-        if let Some(raw) = inline_val {
-            let parsed = parse_bool_literal(raw, flag_name)?;
-            return Ok(Value::Bool(!parsed));
+        if inline_val.is_some() {
+            return Err(CliError::Usage(format!(
+                "negated boolean flag `--{flag_name}` does not take a value; use `--{}=true|false`",
+                prop.canonical.replace('_', "-")
+            )));
         }
         return Ok(Value::Bool(false));
     }
 
     if let PropKind::Bool = prop.kind {
         return parse_bool_flag(inline_val, args, idx, flag_name);
+    }
+
+    if inline_val.is_none()
+        && matches!(&prop.kind, PropKind::Multi { options, .. } if options.iter().any(|o| matches!(o, PropKind::Bool)))
+        && args.get(*idx + 1).is_none_or(|next| next.starts_with("--") || next == "-h")
+    {
+        return Ok(Value::Bool(true));
     }
 
     let raw = match inline_val {
@@ -722,6 +799,9 @@ fn merge_param_value(params: &mut Map<String, Value>, prop: &PropertySchema, inc
         existing.extend(extra);
         return Ok(());
     }
+    if params.contains_key(&prop.canonical) {
+        return Err(CliError::Usage(format!("duplicate flag for parameter `{}`", prop.canonical)));
+    }
     params.insert(prop.canonical.clone(), incoming);
     Ok(())
 }
@@ -886,5 +966,46 @@ mod tests {
             ["--sheet-id", "mv1", "--col", "0", "--order", "explicit", "--levels", "\"Dose, low"].into_iter().map(String::from).collect();
         let err = parse_direct_command_args(spec, &schema, &unclosed).err();
         assert!(matches!(err, Some(CliError::Usage(msg)) if msg.contains("unclosed quote")));
+    }
+
+    #[test]
+    fn open_map_flags_params_json_multi_bool_and_duplicate_checks_work() {
+        let fit_spec = registry().get("fit.run").unwrap();
+        let fit_schema = (fit_spec.input_schema)();
+        let open_args: Vec<String> =
+            ["--sheet-id", "f1", "--source-sheet-id", "xy1", "--kind", "linear", "--deming", "--min", "-5", "--no-confidence-bands"]
+                .into_iter()
+                .map(String::from)
+                .collect();
+        let parsed = parse_direct_command_args(fit_spec, &fit_schema, &open_args).unwrap();
+        assert_eq!(parsed.params["deming"], json!(true));
+        assert_eq!(parsed.params["min"], json!(-5));
+        assert_eq!(parsed.params["confidence_bands"], json!(false));
+
+        let with_json: Vec<String> =
+            ["--params-json", r#"{"sheet_id":"f1","source_sheet_id":"xy1"}"#, "--kind", "linear"].into_iter().map(String::from).collect();
+        let parsed_json = parse_direct_command_args(fit_spec, &fit_schema, &with_json).unwrap();
+        assert_eq!(parsed_json.params, json!({ "sheet_id": "f1", "source_sheet_id": "xy1", "kind": "linear" }));
+
+        let dup_json: Vec<String> = ["--params-json", r#"{"sheet_id":"f1"}"#, "--sheet-id", "f2"].into_iter().map(String::from).collect();
+        assert!(
+            matches!(parse_direct_command_args(fit_spec, &fit_schema, &dup_json), Err(CliError::Usage(msg)) if msg.contains("duplicate parameter"))
+        );
+
+        let dup_scalar: Vec<String> = ["--sheet-id", "f1", "--sheet-id", "f2"].into_iter().map(String::from).collect();
+        assert!(matches!(parse_direct_command_args(fit_spec, &fit_schema, &dup_scalar), Err(CliError::Usage(msg)) if msg.contains("duplicate flag")));
+
+        let cell_spec = registry().get("table.setCell").unwrap();
+        let cell_schema = (cell_spec.input_schema)();
+        let bare_multi_bool: Vec<String> = ["--sheet-id", "mv1", "--row", "0", "--col", "0", "--value"].into_iter().map(String::from).collect();
+        let parsed_cell = parse_direct_command_args(cell_spec, &cell_schema, &bare_multi_bool).unwrap();
+        assert_eq!(parsed_cell.params["value"], json!(true));
+
+        let data_spec = registry().get("sheet.createData").unwrap();
+        let data_schema = (data_spec.input_schema)();
+        let double_neg: Vec<String> = ["--sheet-id", "d1", "--no-auto-graph=false"].into_iter().map(String::from).collect();
+        assert!(
+            matches!(parse_direct_command_args(data_spec, &data_schema, &double_neg), Err(CliError::Usage(msg)) if msg.contains("does not take a value"))
+        );
     }
 }

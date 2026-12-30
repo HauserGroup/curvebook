@@ -36,11 +36,11 @@ How each sheet kind behaves:
 - **Graphs** draw on one or more data tables and layer on fitted curves, comparison brackets, compact letter displays, and live TeX equations.
 - **Page layouts** combine up to 64 panels on one physical page using standard paper sizes or journal column-width presets.
 
-### Sheet families {#sheet-families}
+### Linked sheets {#sheet-families}
 
-Every sheet remembers the data table it ultimately derives from. Results sheets, derived transform tables, graphs, and page layouts downstream of that table stay grouped together as one **sheet family**.
+Every sheet remembers the data table it derives from. Paired Info sheets, results sheets, derived transform tables, graphs, and page layouts connected to that sheet appear together in the **Linked sheets** pane.
 
-You can inspect an entire family in the **Family** strip, duplicate a sheet together with its dependents (**Insert › Duplicate Family**), or clone a pipeline onto a fresh table (**Insert › Clone Analysis Pipeline…**). For automation commands, see the [CLI and MCP command registry](registry/commands.html).
+You can inspect upstream sources and downstream sheets in the **Linked sheets** pane, duplicate a sheet together with its dependents (**Insert › Duplicate with Linked Sheets**), or clone a pipeline onto a fresh table (**Insert › Clone Analysis Pipeline…**). For automation commands, see the [CLI and MCP command registry](registry/commands.html).
 
 ---
 

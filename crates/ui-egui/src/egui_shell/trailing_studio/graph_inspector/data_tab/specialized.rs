@@ -229,11 +229,15 @@ pub(super) fn render_volcano_controls(
         |disable_cutoff| {
             let mut next = cur_vol.clone();
             if disable_cutoff {
+                if let Some((lo, hi)) = active_fc_cuts {
+                    state.graph_inspector.saved_volcano_fc_cutoffs.insert(gs.id.clone(), (lo, hi));
+                }
                 next.fc_lower = Some(0.0);
                 next.fc_upper = Some(0.0);
             } else {
-                next.fc_lower = Some(-1.0);
-                next.fc_upper = Some(1.0);
+                let (lo, hi) = state.graph_inspector.saved_volcano_fc_cutoffs.get(&gs.id).copied().unwrap_or((-1.0, 1.0));
+                next.fc_lower = Some(lo);
+                next.fc_upper = Some(hi);
             }
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
         },

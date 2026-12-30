@@ -7,9 +7,9 @@ use curvebook_doc::{ColumnEqualsFilter, ErrorCode, ProjectDocument, ResultStatus
 use curvebook_engine::EngineError;
 use curvebook_engine::services::with_file_hook_path;
 use curvebook_engine::services::{
-    self, DEFAULT_EXPORT_DPI, DocumentExportFormat, ExportArtifactRequest, ExportOptionsSpec, ExportTarget, RasterSizingPolicy,
-    export_document_artifact, find_sheet_id_by_name, format_import_or_archive_warning, format_pzfx_export_warning, has_unpacked_dir_suffix,
-    resolve_json_target_by_name_or_id, resolve_tabular_sheet_by_name_or_id, resolve_visual_sheet_by_name_or_id,
+    self, DEFAULT_EXPORT_DPI, DocumentExportFormat, ExportArtifactRequest, ExportOptionApplicability, ExportOptionsSpec, ExportTarget,
+    RasterSizingPolicy, export_document_artifact, find_sheet_id_by_name, format_import_or_archive_warning, format_pzfx_export_warning,
+    has_unpacked_dir_suffix, resolve_json_target_by_name_or_id, resolve_tabular_sheet_by_name_or_id, resolve_visual_sheet_by_name_or_id,
 };
 pub use curvebook_engine::services::{LoadedProject, is_unpacked_project_path, pdf_version_str};
 pub(crate) use curvebook_engine::services::{MAX_RASTER_DPI, MIN_RASTER_DPI};
@@ -69,6 +69,10 @@ pub struct AdvancedExportOptions {
     pub pdf_outline_text: bool,
     pub tidy: Option<bool>,
     pub strict: bool,
+    /// Caller explicitly provided `--pdf-version` / `pdf_version` (even if equal to default `1.7`).
+    pub pdf_version_explicit: bool,
+    /// Caller explicitly provided `pretty` (even if equal to default `true`).
+    pub pretty_explicit: bool,
 }
 
 /// Export configuration shared by `convert` and `batch`.
@@ -178,7 +182,6 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
         let parsed = parse_export_or_convert_args(args, command_name)?;
         let in_path = Path::new(&parsed.input_path);
         let out_path = Path::new(&parsed.output_path);
-        let font_bytes = parsed.ttf_font.as_deref().map(Path::new).map(load_validated_ttf_font).transpose()?;
 
         let xlsx_options = parsed.build_xlsx_options();
         let (mut loaded, _input_bytes) = load_project_from_path_with_xlsx_options(in_path, true, xlsx_options.as_ref())?;
@@ -186,9 +189,27 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
             return Err(CliError::Usage(format!("`--xlsx-*` options are only supported for `.xlsx` inputs (got `{}`)", loaded.format_tag)));
         }
         let format = match parsed.format {
-            Some(fmt) => fmt,
+            Some(fmt) => {
+                validate_export_extension_matches_format(out_path, fmt)?;
+                fmt
+            }
             None => detect_export_format_from_path(out_path)?,
         };
+        validate_cli_export_option_applicability(CliExportApplicabilityInput {
+            format,
+            dpi: parsed.dpi,
+            pretty: true,
+            tab_index: None,
+            pdf_version: parsed.pdf_version,
+            has_ttf_font: parsed.ttf_font.is_some(),
+            experimental: parsed.experimental,
+            transparent_bg_explicit: false,
+            grayscale_explicit: false,
+            svg_outline_text_explicit: false,
+            pdf_outline_text_explicit: false,
+            advanced: &parsed.advanced,
+        })?;
+        let font_bytes = parsed.ttf_font.as_deref().map(Path::new).map(load_validated_ttf_font).transpose()?;
         if parsed.sheet.is_some()
             && matches!(
                 format,
@@ -513,6 +534,100 @@ pub fn export_from_document(req: &ExportRequest<'_>) -> Result<ExportOutcomeSumm
     export_from_document_with_policy(req, &ExternalPathPolicy::Unconstrained)
 }
 
+/// Verify that a non-empty output file extension matches an explicitly selected [`ExportFormat`].
+pub(crate) fn validate_export_extension_matches_format(out_path: &Path, format: ExportFormat) -> Result<(), CliError> {
+    if format == ExportFormat::CurveBookDir {
+        return Ok(());
+    }
+    let Some(ext) = out_path.extension().and_then(std::ffi::OsStr::to_str).map(str::to_ascii_lowercase) else {
+        return Ok(());
+    };
+    let ok = match format {
+        ExportFormat::CurveBook => ext == "curvebook",
+        ExportFormat::CurveBookDir => true,
+        ExportFormat::Cbtemplate => ext == "cbtemplate",
+        ExportFormat::Pzfx => ext == "pzfx",
+        ExportFormat::ExternalArchive => ext == DESC_PRISM.id,
+        ExportFormat::Document(DocumentExportFormat::Jpg) => matches!(ext.as_str(), "jpg" | "jpeg"),
+        ExportFormat::Document(DocumentExportFormat::Tiff) => matches!(ext.as_str(), "tiff" | "tif"),
+        ExportFormat::Document(DocumentExportFormat::Csv) => matches!(ext.as_str(), "csv" | "txt"),
+        ExportFormat::Document(DocumentExportFormat::Tsv) => matches!(ext.as_str(), "tsv" | "txt"),
+        ExportFormat::Document(other) => ext == other.as_str(),
+    };
+    if !ok {
+        return Err(CliError::Usage(format!(
+            "output path `{}` extension `.{ext}` does not match export format `{}`",
+            out_path.display(),
+            format.as_str()
+        )));
+    }
+    Ok(())
+}
+
+/// Inputs for validating CLI/batch export option applicability against a target format.
+pub(crate) struct CliExportApplicabilityInput<'a> {
+    pub(crate) format: ExportFormat,
+    pub(crate) dpi: Option<u16>,
+    pub(crate) pretty: bool,
+    pub(crate) tab_index: Option<usize>,
+    pub(crate) pdf_version: PdfVersion,
+    pub(crate) has_ttf_font: bool,
+    pub(crate) experimental: bool,
+    pub(crate) transparent_bg_explicit: bool,
+    pub(crate) grayscale_explicit: bool,
+    pub(crate) svg_outline_text_explicit: bool,
+    pub(crate) pdf_outline_text_explicit: bool,
+    pub(crate) advanced: &'a AdvancedExportOptions,
+}
+
+/// Validate that all explicitly provided CLI/batch export options apply to `input.format`.
+pub(crate) fn validate_cli_export_option_applicability(input: CliExportApplicabilityInput<'_>) -> Result<(), CliError> {
+    let CliExportApplicabilityInput {
+        format,
+        dpi,
+        pretty,
+        tab_index,
+        pdf_version,
+        has_ttf_font,
+        experimental,
+        transparent_bg_explicit,
+        grayscale_explicit,
+        svg_outline_text_explicit,
+        pdf_outline_text_explicit,
+        advanced,
+    } = input;
+    if experimental && format != ExportFormat::ExternalArchive {
+        return Err(CliError::Usage(format!("`experimental` is not supported for `{}` exports", format.as_str())));
+    }
+    let doc_format = match format {
+        ExportFormat::Document(df) => Some(df),
+        ExportFormat::CurveBook | ExportFormat::CurveBookDir | ExportFormat::Cbtemplate | ExportFormat::Pzfx | ExportFormat::ExternalArchive => None,
+    };
+    ExportOptionApplicability {
+        transparent_bg: advanced.transparent_bg || transparent_bg_explicit,
+        grayscale: advanced.grayscale || grayscale_explicit,
+        jpeg_quality: advanced.jpeg_quality.is_some(),
+        tiff_compression: advanced.tiff_compression.is_some(),
+        dpi: dpi.is_some(),
+        width_px: advanced.width_px.is_some(),
+        height_px: advanced.height_px.is_some(),
+        svg_precision: advanced.svg_precision.is_some(),
+        svg_outline_text: advanced.svg_outline_text || svg_outline_text_explicit,
+        pdf_color_space: advanced.pdf_color_space.is_some(),
+        pdf_version: advanced.pdf_version_explicit || pdf_version != PdfVersion::Pdf17,
+        pdf_outline_text: advanced.pdf_outline_text || pdf_outline_text_explicit,
+        ttf_font: has_ttf_font,
+        all_graphs: false,
+        csv_delimiter: false,
+        tidy: advanced.tidy.is_some(),
+        tab_id: false,
+        tab_index: tab_index.is_some(),
+        pretty: advanced.pretty_explicit || !pretty,
+    }
+    .validate(doc_format, format.as_str())
+    .map_err(|err| CliError::Usage(err.message().to_owned()))
+}
+
 /// Write an exported sheet or whole document to `req.out_path` enforcing `policy`.
 pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &ExternalPathPolicy) -> Result<ExportOutcomeSummary, CliError> {
     run_guarded_cli("cli.export_from_document", || {
@@ -520,31 +635,50 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
             let _ = services::validate_dpi(dpi).map_err(|err| CliError::Usage(err.message().to_owned()))?;
         }
 
+        validate_cli_export_option_applicability(CliExportApplicabilityInput {
+            format: req.format,
+            dpi: req.dpi,
+            pretty: req.pretty,
+            tab_index: req.tab_index,
+            pdf_version: req.pdf_version,
+            has_ttf_font: req.embedded_truetype_font.is_some(),
+            experimental: req.experimental,
+            transparent_bg_explicit: false,
+            grayscale_explicit: false,
+            svg_outline_text_explicit: false,
+            pdf_outline_text_explicit: false,
+            advanced: &req.advanced,
+        })?;
+
         if matches!(
             req.format,
             ExportFormat::CurveBook | ExportFormat::CurveBookDir | ExportFormat::Cbtemplate | ExportFormat::Pzfx | ExportFormat::ExternalArchive
-        ) {
-            if req.sheet.is_some() {
-                return Err(CliError::Usage(format!(
-                    "`--sheet` is not supported for whole-project `{}` exports (only single-sheet or report formats support `--sheet`)",
-                    req.format.as_str()
-                )));
-            }
-            if req.advanced.transparent_bg {
-                return Err(CliError::Usage(format!(
-                    "`transparent_bg` is not supported for `{}` exports (only `svg`, `png`, and `tiff` support transparent backgrounds)",
-                    req.format.as_str()
-                )));
-            }
-            if req.advanced.grayscale {
-                return Err(CliError::Usage(format!(
-                    "`grayscale` is not supported for `{}` exports (only `png`, `tiff`, and `jpg` support raster grayscale)",
-                    req.format.as_str()
-                )));
-            }
+        ) && req.sheet.is_some()
+        {
+            return Err(CliError::Usage(format!(
+                "`--sheet` is not supported for whole-project `{}` exports (only single-sheet or report formats support `--sheet`)",
+                req.format.as_str()
+            )));
         }
 
         if matches!(req.format, ExportFormat::CurveBook | ExportFormat::CurveBookDir | ExportFormat::Cbtemplate) {
+            if req.advanced.strict {
+                let mut issues = Vec::new();
+                for res in &req.doc.result_sheets {
+                    match &res.status {
+                        ResultStatus::Dirty => {
+                            issues.push(format!("pending_result_sheet: result sheet '{}' is pending recalculation", res.id));
+                        }
+                        ResultStatus::Failed { code, message } => {
+                            issues.push(format!("failed_result_sheet: result sheet '{}' failed ({}): {message}", res.id, code.as_str()));
+                        }
+                        _ => {}
+                    }
+                }
+                if !issues.is_empty() {
+                    return Err(strict_refusal(&issues, "Recalculate or fix pending/failed result sheets before exporting, or omit `--strict`."));
+                }
+            }
             let out_str = req.out_path.to_string_lossy();
             // An explicit `--format curvebook.d` gets the same target rule as path detection: a `.curvebook.d`
             // suffix or an existing unpacked project, never an arbitrary directory whose own `manifest.json`
@@ -676,18 +810,6 @@ fn build_cli_export_request(req: &ExportRequest<'_>) -> Result<(ExportArtifactRe
     let ExportFormat::Document(doc_format) = req.format else {
         return Err(CliError::Runtime(format!("format `{}` is exported directly", req.format.as_str())));
     };
-    if req.advanced.transparent_bg && !matches!(doc_format, DocumentExportFormat::Svg | DocumentExportFormat::Png | DocumentExportFormat::Tiff) {
-        return Err(CliError::Usage(format!(
-            "`transparent_bg` is not supported for `{}` exports (only `svg`, `png`, and `tiff` support transparent backgrounds)",
-            doc_format.as_str()
-        )));
-    }
-    if req.advanced.grayscale && !matches!(doc_format, DocumentExportFormat::Png | DocumentExportFormat::Tiff | DocumentExportFormat::Jpg) {
-        return Err(CliError::Usage(format!(
-            "`grayscale` is not supported for `{}` exports (only `png`, `tiff`, and `jpg` support raster grayscale)",
-            doc_format.as_str()
-        )));
-    }
     let mut spec = ExportOptionsSpec::new(doc_format);
     spec.pretty = req.pretty;
     spec.dpi = Some(req.dpi.unwrap_or(DEFAULT_EXPORT_DPI));
@@ -705,7 +827,7 @@ fn build_cli_export_request(req: &ExportRequest<'_>) -> Result<(ExportArtifactRe
     spec.pdf_version = req.pdf_version;
     spec.embedded_ttf_font = req.embedded_truetype_font.map(<[u8]>::to_vec);
     spec.tab_index = req.tab_index;
-    spec.tidy = req.advanced.tidy.unwrap_or(req.tab_index.is_none());
+    spec.tidy = false;
     spec.strict = req.advanced.strict;
 
     let sheet_label = match doc_format {
@@ -723,6 +845,7 @@ fn build_cli_export_request(req: &ExportRequest<'_>) -> Result<(ExportArtifactRe
         DocumentExportFormat::Csv | DocumentExportFormat::Tsv => {
             let id = resolve_tabular_sheet_by_name_or_id(req.doc, req.sheet)?;
             let label = id.as_str().to_owned();
+            spec.tidy = req.advanced.tidy.unwrap_or_else(|| req.tab_index.is_none() && req.doc.result_sheet(&id).is_some());
             spec.sheet_id = Some(id);
             Some(label)
         }
@@ -811,37 +934,37 @@ fn parse_export_or_convert_args(args: &[String], cmd_name: &str) -> Result<Conve
         } else if cursor.take_bool("--xlsx-no-header") {
             xlsx_no_header = true;
         } else if let Some(val) = cursor.take_value("--out", "--out requires an output file path")? {
-            explicit_out = Some(val.to_owned());
+            set_flag_once(&mut explicit_out, val.to_owned(), "--out / -o")?;
         } else if let Some(val) = cursor.take_value("-o", "-o requires an output file path")? {
-            explicit_out = Some(val.to_owned());
+            set_flag_once(&mut explicit_out, val.to_owned(), "--out / -o")?;
         } else if let Some(val) = cursor.take_value("--format", "--format requires an export format name")? {
-            format = Some(parse_export_format(val)?);
+            set_flag_once(&mut format, parse_export_format(val)?, "--format")?;
         } else if let Some(val) = cursor.take_value("--sheet", "--sheet requires a sheet ID or title")? {
-            sheet = Some(val.to_owned());
+            set_flag_once(&mut sheet, val.to_owned(), "--sheet")?;
         } else if let Some(val) = cursor.take_value("--xlsx-sheets", "--xlsx-sheets requires comma-separated worksheet names")? {
             let parsed_names: Vec<String> = val.split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
             if parsed_names.is_empty() {
                 return Err(CliError::Usage(String::from("--xlsx-sheets requires at least one non-empty sheet name")));
             }
-            xlsx_sheets = Some(parsed_names);
+            set_flag_once(&mut xlsx_sheets, parsed_names, "--xlsx-sheets")?;
         } else if let Some(val) = cursor.take_value("--xlsx-range", "--xlsx-range requires an A1 range such as B4:M11")? {
             let trimmed = val.trim();
             if trimmed.is_empty() {
                 return Err(CliError::Usage(String::from("--xlsx-range requires a non-empty A1 range")));
             }
-            xlsx_range = Some(trimmed.to_owned());
+            set_flag_once(&mut xlsx_range, trimmed.to_owned(), "--xlsx-range")?;
         } else if let Some(val) = cursor.take_value("--xlsx-skip-rows", "--xlsx-skip-rows requires a non-negative integer")? {
             let n = val
                 .trim()
                 .parse::<usize>()
                 .map_err(|_| CliError::Usage(format!("invalid --xlsx-skip-rows `{val}` (expected a non-negative integer)")))?;
-            xlsx_skip_rows = Some(n);
+            set_flag_once(&mut xlsx_skip_rows, n, "--xlsx-skip-rows")?;
         } else if let Some(val) = cursor.take_value("--xlsx-split-by-column", "--xlsx-split-by-column requires a zero-based column index")? {
             let col = val
                 .trim()
                 .parse::<usize>()
                 .map_err(|_| CliError::Usage(format!("invalid --xlsx-split-by-column `{val}` (expected a non-negative integer)")))?;
-            xlsx_split_by_column = Some(col);
+            set_flag_once(&mut xlsx_split_by_column, col, "--xlsx-split-by-column")?;
         } else if let Some(val) = cursor.take_value("--xlsx-row-match", "--xlsx-row-match requires `<col>=<value>`")? {
             let Some((col_raw, eq_raw)) = val.split_once('=') else {
                 return Err(CliError::Usage(format!("invalid --xlsx-row-match `{val}` (expected `<col>=<value>`)")));
@@ -850,16 +973,20 @@ fn parse_export_or_convert_args(args: &[String], cmd_name: &str) -> Result<Conve
                 .trim()
                 .parse::<usize>()
                 .map_err(|_| CliError::Usage(format!("invalid --xlsx-row-match column `{col_raw}` (expected a non-negative integer)")))?;
-            xlsx_row_match = Some(ColumnEqualsFilter::new(column, eq_raw.trim()));
+            set_flag_once(&mut xlsx_row_match, ColumnEqualsFilter::new(column, eq_raw.trim()), "--xlsx-row-match")?;
         } else if let Some(val) = cursor.take_value("--dpi", "--dpi requires an integer in 18..=2400")? {
-            dpi = Some(parse_dpi_value(val)?);
+            set_flag_once(&mut dpi, parse_dpi_value(val)?, "--dpi")?;
         } else if let Some(val) = cursor.take_value("--pdf-version", "--pdf-version requires `1.4` or `1.7`")? {
+            if advanced.pdf_version_explicit {
+                return Err(CliError::Usage(String::from("duplicate flag `--pdf-version`")));
+            }
             pdf_version = parse_pdf_version(val)?;
+            advanced.pdf_version_explicit = true;
         } else if let Some(val) = cursor.take_value("--ttf-font", "--ttf-font requires a TrueType font file path")? {
             if val.trim().is_empty() {
                 return Err(CliError::Usage(String::from("--ttf-font requires a non-empty font file path")));
             }
-            ttf_font = Some(val.to_owned());
+            set_flag_once(&mut ttf_font, val.to_owned(), "--ttf-font")?;
         } else if arg.starts_with('-') {
             return Err(CliError::Usage(format!("unknown flag `{arg}` for `{cmd_name}`")));
         } else if let Some(pos) = cursor.next_arg() {
@@ -921,6 +1048,14 @@ fn parse_dpi_value(raw: &str) -> Result<u16, CliError> {
     services::parse_dpi_str(raw).map_err(|err| CliError::Usage(err.message().to_owned()))
 }
 
+fn set_flag_once<T>(slot: &mut Option<T>, value: T, flag: &str) -> Result<(), CliError> {
+    if slot.is_some() {
+        return Err(CliError::Usage(format!("duplicate flag `{flag}`")));
+    }
+    *slot = Some(value);
+    Ok(())
+}
+
 fn try_take_advanced_export_flag(cursor: &mut crate::FlagCursor<'_>, advanced: &mut AdvancedExportOptions) -> Result<bool, CliError> {
     if cursor.take_bool("--transparent-bg") {
         advanced.transparent_bg = true;
@@ -931,9 +1066,9 @@ fn try_take_advanced_export_flag(cursor: &mut crate::FlagCursor<'_>, advanced: &
     } else if cursor.take_bool("--pdf-outline-text") {
         advanced.pdf_outline_text = true;
     } else if cursor.take_bool("--tidy") {
-        advanced.tidy = Some(true);
+        set_flag_once(&mut advanced.tidy, true, "--tidy / --no-tidy")?;
     } else if cursor.take_bool("--no-tidy") {
-        advanced.tidy = Some(false);
+        set_flag_once(&mut advanced.tidy, false, "--tidy / --no-tidy")?;
     } else if cursor.take_bool("--strict") {
         advanced.strict = true;
     } else if let Some(val) = cursor.take_value("--jpeg-quality", "--jpeg-quality requires an integer in 1..=100")? {
@@ -943,9 +1078,9 @@ fn try_take_advanced_export_flag(cursor: &mut crate::FlagCursor<'_>, advanced: &
             .ok()
             .filter(|&v| (1..=100).contains(&v))
             .ok_or_else(|| CliError::Usage(format!("invalid --jpeg-quality `{val}` (expected an integer in 1..=100)")))?;
-        advanced.jpeg_quality = Some(q);
+        set_flag_once(&mut advanced.jpeg_quality, q, "--jpeg-quality")?;
     } else if let Some(val) = cursor.take_value("--tiff-compression", "--tiff-compression requires `none`, `deflate`, or `lzw`")? {
-        advanced.tiff_compression = Some(parse_tiff_compression(val)?);
+        set_flag_once(&mut advanced.tiff_compression, parse_tiff_compression(val)?, "--tiff-compression")?;
     } else if let Some(val) = cursor.take_value("--width-px", "--width-px requires a positive integer pixel width")? {
         let w = val
             .trim()
@@ -953,7 +1088,7 @@ fn try_take_advanced_export_flag(cursor: &mut crate::FlagCursor<'_>, advanced: &
             .ok()
             .filter(|&v| (1..=MAX_RASTER_DIM_PX).contains(&v))
             .ok_or_else(|| CliError::Usage(format!("invalid --width-px `{val}` (expected an integer in 1..={MAX_RASTER_DIM_PX})")))?;
-        advanced.width_px = Some(w);
+        set_flag_once(&mut advanced.width_px, w, "--width-px")?;
     } else if let Some(val) = cursor.take_value("--height-px", "--height-px requires a positive integer pixel height")? {
         let h = val
             .trim()
@@ -961,9 +1096,9 @@ fn try_take_advanced_export_flag(cursor: &mut crate::FlagCursor<'_>, advanced: &
             .ok()
             .filter(|&v| (1..=MAX_RASTER_DIM_PX).contains(&v))
             .ok_or_else(|| CliError::Usage(format!("invalid --height-px `{val}` (expected an integer in 1..={MAX_RASTER_DIM_PX})")))?;
-        advanced.height_px = Some(h);
+        set_flag_once(&mut advanced.height_px, h, "--height-px")?;
     } else if let Some(val) = cursor.take_value("--pdf-color-space", "--pdf-color-space requires `srgb`, `rgb`, `cmyk`, `grayscale`, or `gray`")? {
-        advanced.pdf_color_space = Some(parse_pdf_color_space(val)?);
+        set_flag_once(&mut advanced.pdf_color_space, parse_pdf_color_space(val)?, "--pdf-color-space")?;
     } else if let Some(val) = cursor.take_value("--svg-precision", "--svg-precision requires an integer in 1..=8")? {
         let p = val
             .trim()
@@ -971,7 +1106,7 @@ fn try_take_advanced_export_flag(cursor: &mut crate::FlagCursor<'_>, advanced: &
             .ok()
             .filter(|&v| (1..=8).contains(&v))
             .ok_or_else(|| CliError::Usage(format!("invalid --svg-precision `{val}` (expected an integer in 1..=8)")))?;
-        advanced.svg_precision = Some(p);
+        set_flag_once(&mut advanced.svg_precision, p, "--svg-precision")?;
     } else {
         return Ok(false);
     }

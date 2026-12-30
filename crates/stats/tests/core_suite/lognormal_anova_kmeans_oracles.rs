@@ -153,7 +153,7 @@ fn issue_75_normality_battery_emits_per_dataset_result_scalars() {
     let sheet =
         col_sheet("issue-75-norm", &[("Pos12", &pos_12), ("Mixed10", &mixed_10), ("Small4", &small_4), ("Mid6", &mid_6), ("Const8", &constant_8)]);
     let desc = DescriptiveSpec { run_normality_battery: true, ..DescriptiveSpec::default() };
-    let res = run_kind(&sheet, AnalysisKind::DescriptiveStats(desc)).unwrap();
+    let res = run_kind(&sheet, AnalysisKind::DescriptiveStats(desc.clone())).unwrap();
     assert_all_sheet_numbers_finite(&res, "issue_75 full battery");
 
     let norm_tab = tab_by_id(&res, "normality");
@@ -279,7 +279,7 @@ fn issue_75_normality_battery_emits_per_dataset_result_scalars() {
     assert!(scalar_opt(&res_no_norm, "AndersonDarlingA2", Some(0)).is_none());
 
     // Selected data-set subset preserves original sheet `data_set_index` values.
-    let res_sel = run_kind_sel(&sheet, AnalysisKind::DescriptiveStats(DescriptiveSpec::default()), vec![1, 3]).unwrap();
+    let res_sel = run_kind_sel(&sheet, AnalysisKind::DescriptiveStats(desc), vec![1, 3]).unwrap();
     assert!(scalar_opt(&res_sel, "ShapiroWilkW", Some(0)).is_none());
     assert!(scalar_opt(&res_sel, "ShapiroWilkW", Some(1)).is_some());
     assert!(scalar_opt(&res_sel, "ShapiroWilkW", Some(3)).is_some());

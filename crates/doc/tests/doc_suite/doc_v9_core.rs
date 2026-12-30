@@ -27,7 +27,7 @@ fn make_note(id: &str, body: &str) -> FloatingNote {
 
 #[test]
 fn v9_display_metadata_roundtrip_and_validation() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 16);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 17);
 
     let mut xy = XyTable::new(SubcolumnMode::MeanSd, 1, 2).unwrap();
     xy.x_mode = XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSem };
@@ -923,4 +923,31 @@ fn ragged_allocated_slots_checkpoints_mv_validation_unicode_sort_and_cell_has_en
     assert!(!Cell::empty().has_entry());
     assert!(Cell::number(1.0).has_entry());
     assert!(Cell { value: curvebook_doc::CellValue::Empty, excluded: true }.has_entry());
+}
+
+/// Numbers quoted from one result move in every text and setting, and nothing else does.
+#[test]
+fn quoted_result_numbers_move_in_every_text_and_setting() {
+    let fit = SheetId::new("fit");
+    let quotes = "{{result:fit:1:Slope}} {{result:fit:Slope [DS2]}} {{result:fit:R2}} {{result:other:1:Slope}} {{info:Lab}}";
+    let moved = "{{result:fit:2:Slope}} {{result:fit:Slope [DS3]}} {{result:fit:R2}} {{result:other:1:Slope}} {{info:Lab}}";
+    let mut doc = ProjectDocument::new("Quotes").unwrap();
+    let mut info = InfoSheet::new_preseeded("info", "Info").unwrap();
+    info.notes_markdown = quotes.to_owned();
+    info.floating_notes.push(make_note("n1", quotes));
+    doc.add_info_sheet(info).unwrap();
+    let mut layout = LayoutSpec::default();
+    let bounds_pt = RectPt::new(10.0, 10.0, 100.0, 20.0);
+    layout.items.push(LayoutItem::TextCallout { id: String::from("c"), markdown: quotes.to_owned(), bounds_pt, font_size_pt: 9.0 });
+    let mut sheet = LayoutSheet::new(SheetId::new("page"), "Page", layout).unwrap();
+    sheet.floating_notes.push(make_note("n2", quotes));
+    doc.layout_sheets.push(sheet);
+
+    let numbers = curvebook_doc::quoted_data_set_numbers(&doc, &fit);
+    assert_eq!(numbers.into_iter().collect::<Vec<_>>(), [1]);
+    curvebook_doc::renumber_result_quotes(&mut doc, &fit, |number| number + 1);
+
+    let LayoutItem::TextCallout { markdown, .. } = &doc.layout_sheets[0].spec.items[0] else { panic!("callout") };
+    let notes = [&doc.info_sheets[0].floating_notes[0], &doc.layout_sheets[0].floating_notes[0]].map(|n| n.body_markdown.as_str());
+    assert_eq!([markdown.as_str(), doc.info_sheets[0].notes_markdown.as_str(), notes[0], notes[1]], [moved; 4]);
 }

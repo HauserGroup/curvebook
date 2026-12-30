@@ -23,16 +23,16 @@ pub(crate) use checkpoint::{
 pub use export::{ExportPrismParams, ExportPzfxParams};
 pub(crate) use export::{exec_project_export_prism, exec_project_export_pzfx};
 pub use io::{
-    InspectProjectParams, InstantiateTemplateParams, MergeProjectParams, NewProjectParams, OpenExampleParams, OpenProjectParams, RecalculateParams,
-    SaveProjectParams, SaveTemplateParams,
+    AuditProjectParams, InspectProjectParams, InstantiateTemplateParams, MergeProjectParams, NewProjectParams, OpenExampleParams, OpenProjectParams,
+    RecalculateParams, SaveProjectParams, SaveTemplateParams,
 };
 pub(super) use io::{
     collect_all_sheet_ids, collect_slice_referenced_sheet_ids, extract_source_label, merge_imported_document, merge_imported_document_with_remap,
     next_collision_free_sheet_id, plan_external_donor_isolation_remap, resolve_optional_merged_at, stamp_document_origin,
 };
 pub(crate) use io::{
-    exec_file_new, exec_project_inspect, exec_project_instantiate_template, exec_project_merge, exec_project_new, exec_project_open,
-    exec_project_open_example, exec_project_recalculate, exec_project_save, exec_project_save_template,
+    exec_file_new, exec_project_audit, exec_project_inspect, exec_project_instantiate_template, exec_project_merge, exec_project_new,
+    exec_project_open, exec_project_open_example, exec_project_recalculate, exec_project_save, exec_project_save_template,
 };
 
 /// Summary returned by project link/recalculation helpers.

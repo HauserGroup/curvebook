@@ -2,11 +2,12 @@
 //!
 //! Reference: Ratkowsky, D. A. (1990). *Handbook of Nonlinear Regression Models*. Marcel Dekker.
 
-use curvebook_doc::{ChecklistItem, ChecklistStatus, DataSheet, NonlinearFitSpec, OutlierHandling, ResultSheet, TableArchetype};
+use curvebook_doc::{ChecklistItem, ChecklistStatus, DataSheet, NonlinearFitSpec, OutlierHandling, ResultSheet, TableArchetype, WeightingScheme};
 use curvebook_math::format_adaptive_scalar;
 
+pub(super) use super::sebaugh::{append_effective_dose_definition_check, append_sebaugh_plateau_checks};
 use super::tabs::{dataset_display_names, dataset_failure_short_status};
-use super::{format_p_eq_or_lt, format_percent_label};
+use super::{collect_boundary_hits, format_p_eq_or_lt, format_percent_label, summarize_active_constraints};
 use crate::solver::{FittedDatasetResult, NonlinearFitResult};
 use curvebook_fit_models::error::{FitIdentifiability, FitStatus, ParameterNote};
 
@@ -242,7 +243,7 @@ fn parameter_identifiability_checklist_items(fit: &NonlinearFitResult, is_robust
             explanation: if fit.parameters.is_empty() {
                 "No free parameters were fitted; identifiability diagnostics are not applicable.".to_owned()
             } else {
-                "Parameter identifiability checks were not run for this fit (choose Unstable or Ambiguous under Diagnostics › Identifiability in Parameters to assess).".to_owned()
+                "Parameter identifiability checks were not run for this fit (choose Unstable or Ambiguous under Output \u{203a} Advanced in Parameters to assess).".to_owned()
             },
             remediation: None,
         }
@@ -255,6 +256,33 @@ pub(super) fn append_nonlinear_checklist(result: &mut ResultSheet, fit: &Nonline
         result.checklist.push(conv_item);
     }
     result.checklist.extend(parameter_identifiability_checklist_items(fit, is_robust));
+
+    let active_constraints = summarize_active_constraints(nl_spec);
+    let boundary_hits = collect_boundary_hits(fit);
+    if !boundary_hits.is_empty() {
+        let hit_labels: Vec<String> = boundary_hits.iter().map(|h| h.display_label.clone()).collect();
+        let hit_phrases: Vec<String> = boundary_hits.iter().map(|h| format!("{} ({})", h.display_label, h.bound_kind_phrase())).collect();
+        let constraint_clause =
+            if active_constraints.is_empty() { String::new() } else { format!(" Active constraints: {}.", active_constraints.clauses.join("; ")) };
+        result.checklist.push(ChecklistItem {
+            assumption: "Constraint boundary reached".to_owned(),
+            status: ChecklistStatus::Warn,
+            diagnostic_metric: Some(hit_labels.join(", ")),
+            explanation: format!(
+                "{} converged onto its configured bound.{constraint_clause} One-sided or open profile-likelihood confidence bounds on boundary-pinned parameters reflect the active constraint rather than model unidentifiability.",
+                hit_phrases.join(", ")
+            ),
+            remediation: None,
+        });
+    } else if !active_constraints.is_empty() {
+        result.checklist.push(ChecklistItem {
+            assumption: "Active parameter constraints".to_owned(),
+            status: ChecklistStatus::Info,
+            diagnostic_metric: Some(format!("{} active", active_constraints.count)),
+            explanation: format!("Active parameter constraints applied: {}.", active_constraints.clauses.join("; ")),
+            remediation: None,
+        });
+    }
 
     if nl_spec.outlier_handling != OutlierHandling::None && nl_spec.effective_outlier_handling() == OutlierHandling::None {
         result.checklist.push(ChecklistItem {
@@ -303,6 +331,10 @@ pub(super) fn append_nonlinear_checklist(result: &mut ResultSheet, fit: &Nonline
         });
     }
 
+    append_residual_diagnostic_checks(result, fit, nl_spec);
+}
+
+fn append_residual_diagnostic_checks(result: &mut ResultSheet, fit: &NonlinearFitResult, nl_spec: &NonlinearFitSpec) {
     if fit.datasets.len() > 1 {
         let ds_names = dataset_display_names(fit);
         for ds in &fit.datasets {
@@ -360,15 +392,18 @@ pub(super) fn append_nonlinear_checklist(result: &mut ResultSheet, fit: &Nonline
     }
 
     if let Some(homo) = &fit.homoscedasticity {
+        let explanation = if homo.homoscedastic {
+            "The test did not detect a trend in residual magnitude with fitted response; this does not confirm equal variance.".to_owned()
+        } else if nl_spec.weighting == WeightingScheme::None {
+            "Residual magnitude varies systematically with fitted response (heteroscedasticity); unweighted least-squares SEs and confidence intervals may be inaccurate.".to_owned()
+        } else {
+            "Residual magnitude still varies systematically with fitted response under the configured weighting; least-squares SEs and confidence intervals may be inaccurate.".to_owned()
+        };
         result.checklist.push(ChecklistItem {
             assumption: "Homoscedasticity (Spearman rank |residual| vs Y_hat)".to_owned(),
             status: if homo.homoscedastic { ChecklistStatus::Info } else { ChecklistStatus::Warn },
             diagnostic_metric: Some(format!("rho = {}, {}", format_adaptive_scalar(homo.spearman_rho, 4), format_p_eq_or_lt(homo.p_value))),
-            explanation: if homo.homoscedastic {
-                "The test did not detect a trend in residual magnitude with fitted response; this does not confirm equal variance.".to_owned()
-            } else {
-                "Residual magnitude varies systematically with fitted response (heteroscedasticity); consider weighted regression.".to_owned()
-            },
+            explanation,
             remediation: None,
         });
     }
@@ -389,14 +424,20 @@ pub(super) fn append_nonlinear_checklist(result: &mut ResultSheet, fit: &Nonline
 
     if let Some(rout) = &fit.rout {
         let q_label = format_percent_label(rout.q_threshold_percent);
-        let explanation = if fit.n_outliers_excluded == 0 && !rout.outlier_indices.is_empty() {
+        let eliminated = nl_spec.effective_outlier_handling() == OutlierHandling::Eliminate && fit.n_outliers_excluded > 0;
+        let explanation = if eliminated {
+            format!(
+                "{} outlier(s) identified and excluded before least-squares refit. Post-selection SEs and confidence intervals are conditional on the retained data and may understate uncertainty because excluded points were selected from the same residuals.",
+                fit.n_outliers_excluded
+            )
+        } else if fit.n_outliers_excluded == 0 && !rout.outlier_indices.is_empty() {
             format!("{} outlier(s) identified and counted (retained in least-squares fit).", rout.outlier_indices.len())
         } else {
-            format!("{} outlier(s) identified and excluded before ordinary least-squares refit.", rout.outlier_indices.len())
+            format!("{} outlier(s) identified; all active observations were retained in the least-squares fit.", rout.outlier_indices.len())
         };
         result.checklist.push(ChecklistItem {
             assumption: "ROUT outlier detection".to_owned(),
-            status: ChecklistStatus::Info,
+            status: if eliminated { ChecklistStatus::Warn } else { ChecklistStatus::Info },
             diagnostic_metric: Some(format!(
                 "Q = {q_label}%, RSDR = {}, outliers = {}",
                 format_adaptive_scalar(rout.rsdr, 6),

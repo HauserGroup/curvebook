@@ -355,9 +355,13 @@ fn fa_sec23_12_14_stats_exact_and_remediated_xtask_platform_hygiene() -> Result<
         "xtask/src/ico.rs",
         "xtask/src/schemas.rs",
         "xtask/src/screenshots.rs",
-        "xtask/src/ui_commands.rs",
         "xtask/src/docs_site/mod.rs",
-        "xtask/src/docs_site/verify.rs",
+        "xtask/src/docs_site/atom.rs",
+        "xtask/src/docs_site/verify/mod.rs",
+        "xtask/src/docs_site/verify/html_audit.rs",
+        "xtask/src/docs_site/verify/snapshots.rs",
+        "xtask/src/docs_site/verify/coverage.rs",
+        "xtask/src/docs_site/verify/readability.rs",
     ] {
         let src = fs::read_to_string(root.join(rel)).map_err(|e| format!("read {rel}: {e}"))?;
         let non_test = src.split("#[cfg(test)]").next().unwrap_or(&src);

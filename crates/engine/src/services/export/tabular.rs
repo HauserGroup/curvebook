@@ -54,6 +54,13 @@ fn resolve_tabular_target<'a>(
         if let Some(rs) = doc.result_sheets.first() {
             return Ok(TabularTarget::Result(rs));
         }
+        if tab_desc == Some("`tidy: true`") && !doc.data_sheets.is_empty() {
+            return Err(EngineError::with_code(
+                ErrorCode::BadInput,
+                "`tidy: true` requires a ResultSheet, but this project contains only DataSheets",
+            )
+            .with_details(json!({ "pointer": "/tidy" })));
+        }
         return Err(EngineError::with_code(ErrorCode::NotFound, "no ResultSheet available for tab CSV export"));
     }
 
@@ -94,7 +101,10 @@ pub(super) fn export_csv_artifact(
             "export cannot combine both `tab_id` and `tab_index`; supply at most one tab selector",
         ));
     }
-    let tab_desc = tab_id.map(|id| format!("tab `{id}`")).or_else(|| tab_index.map(|idx| format!("tab index {idx}")));
+    let tab_desc = tab_id
+        .map(|id| format!("tab `{id}`"))
+        .or_else(|| tab_index.map(|idx| format!("tab index {idx}")))
+        .or_else(|| tidy.then(|| String::from("`tidy: true`")));
     let (target_id, csv_text, warnings) = match resolve_tabular_target(doc, target, tab_desc.is_some(), tab_desc.as_deref())? {
         TabularTarget::Data(ds) => (ds.id.as_str().to_owned(), export_datasheet_to_csv(ds, options)?, Vec::new()),
         TabularTarget::Result(rs) => {

@@ -313,7 +313,8 @@ pub(super) fn restore_or_build_display_gdo(
         }
         return restored;
     }
-    build_display_gdo(target_bar, cur_color)
+    let slot = current.palette_slot.unwrap_or(series_index);
+    build_display_gdo(target_bar, slot, cur_color)
 }
 
 /// Build a minimal `marker` JSON patch when re-enabling symbols (`CB-1817`), sending only fields
@@ -352,7 +353,7 @@ pub(super) fn restore_or_default_marker_patch(
     Value::Object(obj)
 }
 
-fn build_display_gdo(target_bar: bool, color: Rgba8) -> GraphicalDataObject {
+fn build_display_gdo(target_bar: bool, slot: usize, color: Rgba8) -> GraphicalDataObject {
     if target_bar {
         GraphicalDataObject::BarWithReplicates {
             summary: SummaryMeasure::Mean,
@@ -363,7 +364,12 @@ fn build_display_gdo(target_bar: bool, color: Rgba8) -> GraphicalDataObject {
         }
     } else {
         GraphicalDataObject::ScatterAndLine {
-            marker: Some(MarkerStyle { fill_color: color, stroke_color: color, ..MarkerStyle::default() }),
+            marker: Some(MarkerStyle {
+                shape: curvebook_doc::default_marker_shape(slot),
+                fill_color: color,
+                stroke_color: color,
+                ..MarkerStyle::default()
+            }),
             line: Some(ConnectingLineStyle { kind: LineConnectionKind::PointToPoint, dash_style: LineDashStyle::Solid, stroke_width_pt: 1.5, color }),
             area_fill: None,
             replicate_lines: ReplicateLineMode::SummaryCenter,
@@ -450,7 +456,7 @@ pub(super) fn render_data_tab(
         }
 
         // Regression Overlay (XY graphs with compatible fits) — paired beside Line controls above the fold
-        render_regression_overlay_controls(ui, app, target, ctx_in, meta, intents);
+        render_regression_overlay_controls(ui, app, target, state, ctx_in, meta, intents);
 
         // Bars (width + auto reset)
         if targets.iter().any(series_supports_bars) {

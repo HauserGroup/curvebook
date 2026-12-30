@@ -87,11 +87,11 @@ fn wf38_human_kmeans_clustering_silhouette_elbow_and_scatter() -> TestRes {
     let ds_id = enter_mv_fixture(&mut run, &fixture)?;
     let rs_id = run.run_analyze_entry("Cluster", "analyze.entry.stats.clustering")?;
 
-    // Configure non-default clustering options via Cmd+T (`k_means_auto` + `k_sweep_max` elbow sweep + Complete linkage)
+    // Configure non-default clustering options via Cmd+T (default hierarchical/auto-k + `k_sweep_max` elbow sweep + Complete linkage)
     run.select_sheet(&rs_id)?;
     run.open_cmd_t()?;
     run.click("edit.cluster.link.complete")?;
-    run.click("edit.cluster.k_means_auto")?;
+    run.click("edit.cluster.advanced_toggle")?;
     run.click("edit.cluster.k_sweep_max.inc")?;
     run.commit_modal_ok()?;
 
@@ -180,7 +180,8 @@ fn wf38_human_kmeans_clustering_silhouette_elbow_and_scatter() -> TestRes {
     run.select_sheet(&rs_id)?;
     run.open_cmd_t()?;
     run.click("edit.cluster.dist.manhattan")?;
-    run.click("edit.cluster.k_means_auto")?;
+    run.click("edit.cluster.k_means_k.inc")?;
+    run.click("edit.cluster.k_means_k.inc")?;
     run.commit_modal_ok()?;
     ensure(chosen_k > 0.0 && mean_sil > 0.0, "WF-38 cached baseline sanity")?;
 

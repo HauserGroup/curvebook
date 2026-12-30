@@ -65,6 +65,9 @@ pub struct ResolvedSegment {
     pub minor_ticks_per_interval: u8,
     /// Whether `Log10` segments with `minor_ticks_per_interval == 0` draw conventional `2..=9 × 10^k` minor ticks.
     pub auto_log_minor_ticks: bool,
+    /// When `true`, this segment is a dynamic zero-dose anchor (`[-h, +h]` centered at `0`) emitting
+    /// strictly one `"0"` major tick and zero minor ticks (`R33.21`).
+    pub zero_dose_anchor: bool,
     /// When `true`, preserve LegacyV1 linear auto-range/tick behavior (no zero-clamp or prev-step alignment).
     #[doc(hidden)]
     pub legacy_v1_axis_mode: bool,
@@ -312,6 +315,7 @@ impl ResolvedAxis {
                     major_tick_interval: seg.and_then(|s| s.major_tick_interval),
                     minor_ticks_per_interval: seg.map_or(0, |s| s.minor_ticks_per_interval),
                     auto_log_minor_ticks: seg.is_none_or(|s| s.auto_log_minor_ticks),
+                    zero_dose_anchor: seg.is_some_and(|s| s.zero_dose_anchor),
                     legacy_v1_axis_mode,
                 }],
                 breaks: Vec::new(),
@@ -421,6 +425,7 @@ impl ResolvedAxis {
                 major_tick_interval: seg.major_tick_interval,
                 minor_ticks_per_interval: seg.minor_ticks_per_interval,
                 auto_log_minor_ticks: seg.auto_log_minor_ticks,
+                zero_dose_anchor: seg.zero_dose_anchor,
                 legacy_v1_axis_mode,
             });
 
@@ -1074,6 +1079,7 @@ mod tests {
                 major_tick_interval: None,
                 minor_ticks_per_interval: 0,
                 auto_log_minor_ticks: false,
+                zero_dose_anchor: false,
                 legacy_v1_axis_mode: false,
             }],
             breaks: Vec::new(),

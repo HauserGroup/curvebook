@@ -179,3 +179,150 @@ fn issue_647_linked_csv_bom_and_utf16_source_digest_matches_disk_fingerprint() {
         assert!(hex_p2.starts_with(d2), "{label} relinkSource digest `{d2}` must match `{hex_p2}`");
     }
 }
+
+#[test]
+fn hybrid_title_matching_for_replace_csv_and_apply_pipeline() {
+    use serde_json::json;
+    // 1. `table.importCsv` with `replace: true` matches by unique title first when a leading column is inserted.
+    let mut s = Session::new();
+    s.execute(
+        "table.importCsv",
+        json!({
+            "sheet_id": "d",
+            "archetype": "column",
+            "csv": "Alfa,Bravo,Carla,Delta\n10,20,30,40\n11,22,31,42\n12,21,33,41\n13,23,32,43\n"
+        }),
+    )
+    .unwrap();
+    s.execute(
+        "stats.run",
+        json!({ "sheet_id": "ctrl", "source_sheet_id": "d", "kind": "one_way_anova", "multiplicity": "bonferroni", "control_column": 1 }),
+    )
+    .unwrap();
+    s.execute("stats.run", json!({ "sheet_id": "tt", "source_sheet_id": "d", "kind": "unpaired_t", "selected_data_sets": [1, 3] })).unwrap();
+
+    let rep_out = s
+        .execute(
+            "table.importCsv",
+            json!({
+                "sheet_id": "d",
+                "archetype": "column",
+                "replace": true,
+                "csv": "Lead,Alfa,Bravo,Carla,Delta\n1,10,20,30,40\n2,11,22,31,42\n3,12,21,33,41\n4,13,23,32,43\n"
+            }),
+        )
+        .unwrap();
+    assert!(
+        rep_out.warnings.iter().any(|w| w.contains("Lead") && w.contains("4 to 5")),
+        "expected count-change warning, got: {:?}",
+        rep_out.warnings
+    );
+    let ctrl_rs = s.document().result_sheet(&SheetId::new("ctrl")).unwrap();
+    assert!(ctrl_rs.pairwise_comparisons.iter().all(|c| c.label_b == "Bravo"), "control must stay Bravo: {:?}", ctrl_rs.pairwise_comparisons);
+    let tt_rs = s.document().result_sheet(&SheetId::new("tt")).unwrap();
+    assert_eq!(tt_rs.analysis.selected_data_sets, vec![2, 4], "t-test must stay on Bravo (2) vs Delta (4)");
+
+    // Positional fallback when titles do not match emits an explicit warning naming old -> new titles.
+    let fb_out = s
+        .execute(
+            "table.importCsv",
+            json!({
+                "sheet_id": "d",
+                "archetype": "column",
+                "replace": true,
+                "csv": "G0,G1,G2,G3,G4\n1,10,20,30,40\n2,11,22,31,42\n3,12,21,33,41\n4,13,23,32,43\n"
+            }),
+        )
+        .unwrap();
+    assert!(
+        fb_out.warnings.iter().any(|w| w.contains("positional") && w.contains("Bravo") && w.contains("G2")),
+        "expected positional-fallback warning naming remapped titles, got: {:?}",
+        fb_out.warnings
+    );
+
+    // 2. `sheet.applyPipeline` on non-MV tables matches by unique title first and falls back positionally with warning.
+    let mut sp = Session::new();
+    sp.execute(
+        "table.importCsv",
+        json!({ "sheet_id": "donor", "archetype": "column", "csv": "Alfa,Bravo,Carla,Delta\n10,20,30,40\n11,22,31,42\n12,21,33,41\n" }),
+    )
+    .unwrap();
+    sp.execute(
+        "stats.run",
+        json!({ "sheet_id": "d-ctrl", "source_sheet_id": "donor", "kind": "one_way_anova", "multiplicity": "bonferroni", "control_column": 1 }),
+    )
+    .unwrap();
+    sp.execute("stats.run", json!({ "sheet_id": "d-tt", "source_sheet_id": "donor", "kind": "unpaired_t", "selected_data_sets": [1, 3] })).unwrap();
+
+    // Target with leading column inserted + reordered titles.
+    sp.execute(
+        "table.importCsv",
+        json!({ "sheet_id": "t-match", "archetype": "column", "csv": "Lead,Delta,Alfa,Bravo,Carla\n1,40,10,20,30\n2,42,11,22,31\n3,41,12,21,33\n" }),
+    )
+    .unwrap();
+    let p_match = sp.execute("sheet.applyPipeline", json!({ "donor_sheet_id": "donor", "sheet_id": "t-match" })).unwrap();
+    assert!(p_match.warnings.iter().any(|w| w.contains("Lead")), "expected added column warning: {:?}", p_match.warnings);
+    let created_res: Vec<SheetId> =
+        p_match.payload["result_sheet_ids"].as_array().unwrap().iter().map(|v| SheetId::new(v.as_str().unwrap())).collect();
+    let matched_ctrl = created_res
+        .iter()
+        .find_map(|id| {
+            let rs = sp.document().result_sheet(id)?;
+            matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::OneWayAnova(_)).then_some(rs)
+        })
+        .unwrap();
+    assert!(matched_ctrl.pairwise_comparisons.iter().all(|c| c.label_b == "Bravo"));
+    let matched_tt = created_res
+        .iter()
+        .find_map(|id| {
+            let rs = sp.document().result_sheet(id)?;
+            matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::TwoGroupComparison(_)).then_some(rs)
+        })
+        .unwrap();
+    assert_eq!(matched_tt.analysis.selected_data_sets, vec![3, 1], "Bravo (3) vs Delta (1)");
+
+    // Target with unrelated titles -> positional fallback with explicit warning.
+    sp.execute(
+        "table.importCsv",
+        json!({ "sheet_id": "t-diff", "archetype": "column", "csv": "Ctrl,Low,Mid,High\n10,20,30,40\n11,22,31,42\n12,21,33,41\n" }),
+    )
+    .unwrap();
+    let p_diff = sp.execute("sheet.applyPipeline", json!({ "donor_sheet_id": "donor", "sheet_id": "t-diff" })).unwrap();
+    assert!(
+        p_diff.warnings.iter().any(|w| w.contains("positional") && w.contains("Bravo") && w.contains("Low")),
+        "expected positional-fallback warning, got: {:?}",
+        p_diff.warnings
+    );
+
+    // Blocking #3: Grouped two-way preselected_pairs fixed point across importCsv(replace: true)
+    // (3-col [Alfa, Bravo, Carla] -> 4-col [Alfa, Carla, Bravo, Delta]: (Row1, Carla) = 1*3+2 = 5 -> 1*4+1 = 5).
+    let mut sg = Session::new();
+    sg.execute(
+        "table.importCsv",
+        json!({ "sheet_id": "g", "archetype": "grouped", "replicates": 2, "has_row_titles": true, "csv": ",Alfa,Alfa,Bravo,Bravo,Carla,Carla\nR0,10,11,20,21,30,31\nR1,12,13,22,23,32,33\n" }),
+    )
+    .unwrap();
+    sg.execute(
+        "stats.run",
+        json!({
+            "sheet_id": "fa",
+            "source_sheet_id": "g",
+            "kind": "two_way_anova",
+            "multiplicity": "bonferroni",
+            "comparison_family_mode": "preselected_pairs",
+            "preselected_pairs": [[0, 5]]
+        }),
+    )
+    .unwrap();
+    sg.execute(
+        "table.importCsv",
+        json!({ "sheet_id": "g", "archetype": "grouped", "replicates": 2, "has_row_titles": true, "replace": true, "csv": ",Alfa,Alfa,Carla,Carla,Bravo,Bravo,Delta,Delta\nR0,10,11,30,31,20,21,40,41\nR1,12,13,32,33,22,23,42,43\n" }),
+    )
+    .unwrap();
+    let fa = sg.document().result_sheet(&SheetId::new("fa")).unwrap();
+    if let curvebook_doc::AnalysisKind::FactorialAnova(spec) = &fa.analysis.kind {
+        assert_eq!(spec.preselected_pairs, vec![(0, 5)], "two-way fixed-point pair (R0,Alfa)-(R1,Carla) must stay (0, 5)");
+    } else {
+        panic!("expected FactorialAnova");
+    }
+}

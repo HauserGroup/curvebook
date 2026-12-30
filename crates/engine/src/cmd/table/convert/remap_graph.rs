@@ -262,16 +262,46 @@ fn map_grouped_comparison_index(
     }
 }
 
+/// New group numbers of a compared pair of result `rs`.
+pub(super) fn map_comparison_groups(
+    (a, b): (usize, usize),
+    plan: &ConversionColPlan,
+    rs: Option<&ResultSheet>,
+    source_row_count: Option<usize>,
+) -> Result<(usize, usize), String> {
+    if plan.target_table_kind == TableKind::MultipleVariables
+        && rs.is_some_and(|r| {
+            !r.analysis.level_numbering.is_empty()
+                || matches!(
+                    &r.analysis.kind,
+                    AnalysisKind::FactorialAnova(_)
+                        | AnalysisKind::Ancova(_)
+                        | AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier { .. })
+                        | AnalysisKind::CompetingRisks(_)
+                )
+                || matches!(&r.analysis.kind, AnalysisKind::TwoGroupComparison(tg) if tg.mv_group_column.is_some())
+        })
+    {
+        return Ok((a, b));
+    }
+    let map = |group: usize, role: &str| {
+        if plan.target_table_kind == TableKind::Grouped {
+            map_grouped_comparison_index(group, plan, rs, source_row_count, role)
+        } else {
+            plan.map_one(group, role)
+        }
+    };
+    Ok((map(a, "graph comparison group_a")?, map(b, "graph comparison group_b")?))
+}
+
 fn remap_graph_comparisons_and_equations_for_conversion(
     spec: &mut GraphSpec,
     plan: &ConversionColPlan,
-    result_sheets: &[ResultSheet],
-    source_row_count: Option<usize>,
+    ctx: &GraphRemapContext<'_>,
     warnings: &mut Vec<String>,
     graph_id: &SheetId,
 ) {
-    let x_boundary_changed = plan.x_injected_at_col0 || plan.cols.iter().any(|c| matches!(c, ColMapTarget::MovedToX));
-    if x_boundary_changed || !plan.preserves_cell_shape {
+    if !plan.keeps_comparison_brackets() {
         return;
     }
 
@@ -288,22 +318,13 @@ fn remap_graph_comparisons_and_equations_for_conversion(
             }
             continue;
         }
-        let mapped = if plan.target_table_kind == TableKind::Grouped {
-            let rs = result_sheets.iter().find(|r| r.id == cmp.result_sheet_id);
-            (
-                map_grouped_comparison_index(cmp.group_a, plan, rs, source_row_count, "graph comparison group_a"),
-                map_grouped_comparison_index(cmp.group_b, plan, rs, source_row_count, "graph comparison group_b"),
-            )
-        } else {
-            (plan.map_one(cmp.group_a, "graph comparison group_a"), plan.map_one(cmp.group_b, "graph comparison group_b"))
-        };
-        match mapped {
-            (Ok(ga), Ok(gb)) => {
-                cmp.group_a = ga;
-                cmp.group_b = gb;
+        let rs = ctx.result_sheets.iter().find(|r| r.id == cmp.result_sheet_id);
+        match map_comparison_groups((cmp.group_a, cmp.group_b), plan, rs, ctx.source_row_count) {
+            Ok(groups) => {
+                (cmp.group_a, cmp.group_b) = groups;
                 kept_comparisons.push(cmp);
             }
-            (Err(reason), _) | (_, Err(reason)) => {
+            Err(reason) => {
                 warnings.push(format!("Graph `{graph_id}` dropped comparison bracket: {reason}"));
             }
         }
@@ -312,7 +333,19 @@ fn remap_graph_comparisons_and_equations_for_conversion(
 
     let mut kept_annotations = Vec::with_capacity(spec.annotations.len());
     for mut ann in std::mem::take(&mut spec.annotations) {
-        if let curvebook_doc::GraphAnnotation::ModelEquation { ref mut data_set_index, .. } = ann {
+        if let curvebook_doc::GraphAnnotation::ModelEquation { ref result_sheet_id, ref mut data_set_index, .. } = ann {
+            let curve_indexed = plan.target_table_kind == TableKind::MultipleVariables
+                && ctx.result_sheets.iter().find(|r| r.id == *result_sheet_id).is_some_and(|r| {
+                    matches!(
+                        &r.analysis.kind,
+                        AnalysisKind::NonlinearRegression(nl)
+                            if !nl.mv_group_columns.is_empty() || nl.mv_y_columns.len() > 1 || nl.plot_distribution.is_some()
+                    )
+                });
+            if curve_indexed {
+                kept_annotations.push(ann);
+                continue;
+            }
             match plan.map_one(*data_set_index, "graph model equation data_set_index") {
                 Ok(mapped) => {
                     *data_set_index = mapped;
@@ -343,7 +376,7 @@ pub(crate) fn remap_graph_spec_for_conversion(
     warnings: &mut Vec<String>,
     graph_id: &SheetId,
 ) {
-    let GraphRemapContext { converted_bounds, result_sheets, source_row_count } = *ctx;
+    let GraphRemapContext { converted_bounds, .. } = *ctx;
     let has_overrides = !spec.point_overrides.is_empty();
     let mut kept_series = Vec::with_capacity(spec.series.len());
     let mut series_remaps: Vec<SeriesOverrideRemap> = if has_overrides { Vec::with_capacity(spec.series.len()) } else { Vec::new() };
@@ -396,7 +429,7 @@ pub(crate) fn remap_graph_spec_for_conversion(
     }
 
     if spec.primary_source_sheet_id == *target_sheet_id {
-        remap_graph_comparisons_and_equations_for_conversion(spec, plan, result_sheets, source_row_count, warnings, graph_id);
+        remap_graph_comparisons_and_equations_for_conversion(spec, plan, ctx, warnings, graph_id);
     }
 
     if spec.primary_source_sheet_id == *target_sheet_id
@@ -453,6 +486,60 @@ pub(crate) fn remap_graph_spec_for_conversion(
                     warnings.push(format!("Graph `{graph_id}` reset multivariate size channel to constant: {reason}"));
                     mv.size = SizeChannelMapping::Constant { radius_pt: 5.0 };
                 }
+            }
+        }
+    }
+}
+
+/// Keep `GraphAnnotation::EmbeddedResultTable::selected_rows` pointing at the same named rows
+/// when an upstream result tab regenerates with shifted or reordered rows (`F39`).
+pub(crate) fn remap_embedded_result_table_rows(
+    doc: &mut curvebook_doc::ProjectDocument,
+    result_sheet_id: &SheetId,
+    old_tabs: &[curvebook_doc::ResultTab],
+    new_tabs: &[curvebook_doc::ResultTab],
+) {
+    fn find_tab<'a>(tabs: &'a [curvebook_doc::ResultTab], tab_id: Option<&str>) -> Option<&'a curvebook_doc::ResultTab> {
+        match tab_id {
+            Some(id) => tabs.iter().find(|t| t.id == id),
+            None => tabs.first(),
+        }
+    }
+    for gs in &mut doc.graph_sheets {
+        for ann in &mut gs.spec.annotations {
+            let curvebook_doc::GraphAnnotation::EmbeddedResultTable { result_sheet_id: ann_res, tab_id, selected_rows: Some(rows), .. } = ann else {
+                continue;
+            };
+            if ann_res != result_sheet_id || rows.is_empty() {
+                continue;
+            }
+            let (Some(old_tab), Some(new_tab)) = (find_tab(old_tabs, tab_id.as_deref()), find_tab(new_tabs, tab_id.as_deref())) else {
+                continue;
+            };
+            if old_tab.row_labels == new_tab.row_labels {
+                continue;
+            }
+            let mut mapped = Vec::with_capacity(rows.len());
+            let mut all_unique_and_matched = true;
+            for &r in rows.iter() {
+                let Some(lbl) = old_tab.row_labels.get(r).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                    all_unique_and_matched = false;
+                    break;
+                };
+                if old_tab.row_labels.iter().filter(|s| s.trim() == lbl).count() != 1 {
+                    all_unique_and_matched = false;
+                    break;
+                }
+                let matches: Vec<usize> = new_tab.row_labels.iter().enumerate().filter(|(_, s)| s.trim() == lbl).map(|(i, _)| i).collect();
+                if let [new_r] = matches.as_slice() {
+                    mapped.push(*new_r);
+                } else {
+                    all_unique_and_matched = false;
+                    break;
+                }
+            }
+            if all_unique_and_matched {
+                *rows = mapped;
             }
         }
     }

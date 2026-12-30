@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
 
+use curvebook_format::registry::{DESC_PLATE_MAP, FormatDescriptor, FormatKind, FormatRegistry};
 use curvebook_platform::write_atomic;
 
 use super::markdown::{for_each_fenced_line, parse_code_span_len};
@@ -42,21 +43,50 @@ const DISCOVERABILITY_KEY_PAGES: &[LandingPageSpec] = &[
         label: "Full reference compilation (llms-full.txt)",
         description: "Single-file plain-Markdown compilation of the CurveBook summary, quick facts, and all hand-written reference guides.",
     },
+    LandingPageSpec {
+        rel_path: "releases.xml",
+        label: "Releases Atom feed (releases.xml)",
+        description: "RFC 4287 Atom syndication feed of CurveBook releases and highlights.",
+    },
 ];
 
-const QUICK_FACTS: &[(&str, &str)] = &[
-    ("Licence", "Dual-licensed under MIT OR Apache-2.0"),
-    ("Platforms", "macOS, Windows, Linux (plus FreeBSD preview)"),
-    ("Implementation", "Pure Rust, independently implemented from peer-reviewed scientific literature"),
-    ("Privacy & network", "Offline-first, zero telemetry, no outbound network connections, no auto-updater"),
-    ("Formats read", "`.curvebook`, `.curvebook.d/`, `.cbtemplate`, `.cbplate`, `.pzfx`, `.prism`, `.csv`/`.tsv`, `.xlsx`"),
-    (
-        "Formats written",
-        "`.curvebook`, `.curvebook.d/`, `.cbtemplate`, `.cbplate`, `.pzfx` (data-only), `.csv`/`.tsv`, `.json`, `SVG`, `PDF`, `PNG`, `TIFF`, `EMF`, `.docx`, `.pptx`",
-    ),
-    ("Interfaces", "Desktop GUI (`curvebook`), headless CLI (`curvebook-cli`), local stdio MCP server (`curvebook-cli mcp`)"),
-    ("Source code", GITHUB_REPO_URL),
-];
+fn format_descriptor_token(d: &FormatDescriptor, is_export: bool) -> String {
+    let ext = d.extensions.first().copied().unwrap_or(d.id);
+    match d.kind {
+        FormatKind::ProjectDir => format!("`.{ext}/`"),
+        FormatKind::ForeignProject if is_export => format!("`.{ext}` (data-only)"),
+        FormatKind::FigureVector | FormatKind::FigureRaster if matches!(ext, "svg" | "pdf" | "png" | "jpg" | "tiff" | "emf") => {
+            format!("`{}`", ext.to_ascii_uppercase())
+        }
+        _ => format!("`.{ext}`"),
+    }
+}
+
+fn format_registry_summary(is_export: bool) -> String {
+    let reg = FormatRegistry::default_registry();
+    let list = if is_export { reg.supported_export_formats() } else { reg.supported_import_formats() };
+    let mut seen = BTreeSet::new();
+    let mut tokens = Vec::new();
+    for d in list.into_iter().chain(std::iter::once(DESC_PLATE_MAP)) {
+        if seen.insert(d.id) {
+            tokens.push(format_descriptor_token(&d, is_export));
+        }
+    }
+    tokens.join(", ")
+}
+
+fn build_quick_facts() -> Vec<(&'static str, String)> {
+    vec![
+        ("Licence", String::from("Dual-licensed under MIT OR Apache-2.0")),
+        ("Platforms", String::from("macOS, Windows, Linux (plus FreeBSD preview)")),
+        ("Implementation", String::from("Pure Rust, independently implemented from peer-reviewed scientific literature")),
+        ("Privacy & network", String::from("Offline-first, zero telemetry, no outbound network connections, no auto-updater")),
+        ("Formats read", format_registry_summary(false)),
+        ("Formats written", format_registry_summary(true)),
+        ("Interfaces", String::from("Desktop GUI (`curvebook`), headless CLI (`curvebook-cli`), local stdio MCP server (`curvebook-cli mcp`)")),
+        ("Source code", String::from(GITHUB_REPO_URL)),
+    ]
+}
 
 pub fn build_llms_txt(_root: &Path) -> Result<String, String> {
     let mut out = String::with_capacity(6144);
@@ -85,10 +115,11 @@ pub fn build_llms_txt(_root: &Path) -> Result<String, String> {
 }
 
 pub fn build_agents_md(_root: &Path) -> Result<String, String> {
+    let core_tools_list = curvebook_mcp::list_tools().into_iter().map(|t| format!("`{}`", t.name)).collect::<Vec<_>>().join(", ");
     let mut out = String::with_capacity(6144);
     let _ = writeln!(
         out,
-        "# CurveBook — Agent Setup Guide\n\n> {SITE_SUMMARY}\n\nUse this checklist to install `curvebook-cli` and connect CurveBook's local stdio MCP server (`curvebook-cli mcp`) on behalf of a user. CurveBook runs entirely offline with zero telemetry.\n\n## 1. Check if `curvebook-cli` is already installed\n\n```sh\ncommand -v curvebook-cli && curvebook-cli --version\n```\n\nIf it is not on `PATH`, check the default OS locations before installing:\n\n- **macOS:** `/Applications/CurveBook.app/Contents/MacOS/curvebook-cli`\n- **Windows:** `%LocalAppData%\\Programs\\CurveBook\\curvebook-cli.exe`\n- **Linux:** `~/.local/bin/curvebook-cli` (after running `./install.sh`) or `./curvebook-<version>-linux-<arch>/bin/curvebook-cli` (extracted archive)\n\n## 2. Install CurveBook\n\nAll desktop packages include `curvebook-cli` and the local MCP server. Releases and SHA-256 checksums are published at {GITHUB_RELEASES_URL}.\n\n### macOS (macOS 11+, Apple Silicon & Intel)\n\nHomebrew cask installs the signed app and symlinks `curvebook-cli` onto `PATH`:\n\n```sh\nbrew install --cask hausergroup/tap/curvebook\n```\n\nWithout Homebrew, download `curvebook-<version>-macos-universal.dmg` from {GITHUB_RELEASES_URL}, copy `CurveBook.app` into `/Applications`, and invoke `/Applications/CurveBook.app/Contents/MacOS/curvebook-cli`.\n\n### Windows (Windows 10 & 11)\n\nInstall the signed package from the Microsoft Store (recommended): {MICROSOFT_STORE_URL}\n\nSigned standalone `.msi` installers (`x64` and `arm64`) are also available on GitHub Releases ({GITHUB_RELEASES_URL}). For per-user installs, the CLI path is:\n\n```text\nC:\\Users\\<USERNAME>\\AppData\\Local\\Programs\\CurveBook\\curvebook-cli.exe\n```\n\n### Linux (x86_64 & aarch64)\n\nDownload `curvebook-<version>-linux-x86_64.tar.gz` (or `aarch64`) from {GITHUB_RELEASES_URL} and extract:\n\n```sh\ntar -xzf curvebook-<version>-linux-x86_64.tar.gz\n./curvebook-<version>-linux-x86_64/bin/curvebook-cli --version\n```\n\nTo install both `curvebook` and `curvebook-cli` into `~/.local/bin` with desktop menu integration (no `sudo` required), run:\n\n```sh\n./curvebook-<version>-linux-x86_64/install.sh\n```\n\n### FreeBSD (x86_64, CLI & MCP only)\n\n```sh\ntar -xzf curvebook-<version>-freebsd-x86_64.tar.gz\n./bin/curvebook-cli --version\n```\n\n## 3. Choose the MCP attachment mode\n\n| Mode | Command | Notes |\n| --- | --- | --- |\n| Headless stdio (recommended) | `<curvebook-cli> mcp --workdir <data-dir>` | Confines all reads, saves, exports, and external links to `<data-dir>`. |\n| Live-attach stdio | `<curvebook-cli> mcp --control-port <port>` | Attaches to a running desktop window started with `curvebook --control <port> --window`. |\n\nRules:\n- Always pass `--workdir <data-dir>` in headless mode using an absolute path to the user's research data directory.\n- Never combine `--workdir` with `--control-port` (or `CURVEBOOK_CONTROL_PORT`); the server exits with code 2.\n- Never pass a raw bearer token on the command line; live-attach reads the per-port token file automatically or accepts `--control-token-file <path>` / `CURVEBOOK_CONTROL_TOKEN`.\n\n## 4. Register CurveBook in the MCP client\n\nReplace `<curvebook-cli>` with `curvebook-cli` (if on `PATH`) or the full OS path from Step 1, and `<data-dir>` with the user's absolute data folder path.\n\n### Claude Code\n\n```sh\nclaude mcp add curvebook -- <curvebook-cli> mcp --workdir <data-dir>\n```\n\n### Claude Desktop\n\n- **One-click:** Download the platform `.mcpb` bundle from {GITHUB_RELEASES_URL} and install via **Settings > Extensions > Advanced > Install Extension**.\n- **Manual (`claude_desktop_config.json`):** Use the JSON block below, then fully quit and reopen Claude Desktop.\n\n### Generic JSON MCP clients (`mcp.json`)\n\n```json\n{{\n  \"mcpServers\": {{\n    \"curvebook\": {{\n      \"command\": \"<curvebook-cli>\",\n      \"args\": [\"mcp\", \"--workdir\", \"<data-dir>\"]\n    }}\n  }}\n}}\n```\n\nOn Windows JSON, escape backslashes (`\\\\`) and expand `%LocalAppData%` to the real user path.\n\n### Codex CLI / ChatGPT desktop (`~/.codex/config.toml`)\n\n```sh\ncodex mcp add curvebook -- <curvebook-cli> mcp --workdir <data-dir>\n```\n\nOr add to `~/.codex/config.toml` (Windows: `%USERPROFILE%\\.codex\\config.toml`):\n\n```toml\n[mcp_servers.curvebook]\ncommand = \"<curvebook-cli>\"\nargs = [\"mcp\", \"--workdir\", \"<data-dir>\"]\n```\n\n### VS Code (`.vscode/mcp.json`)\n\n```json\n{{\n  \"servers\": {{\n    \"curvebook\": {{\n      \"type\": \"stdio\",\n      \"command\": \"<curvebook-cli>\",\n      \"args\": [\"mcp\", \"--workdir\", \"<data-dir>\"]\n    }}\n  }}\n}}\n```\n\n## 5. Verify the installation\n\n1. Check the CLI binary and command catalog:\n   ```sh\n   <curvebook-cli> --version\n   <curvebook-cli> commands --json\n   ```\n2. After registering the MCP server and restarting the client, call `inspect_project` (read-only) to confirm the connection.\n3. Core tools (`create_project`, `inspect_project`, `open_file`, `save_file`, `export_file`, `render_preview`, `list_commands`, `run_command`, `run_command_batch`, `list_toolsets`, `enable_toolset`) are available immediately. Use `list_commands` + `run_command`/`run_command_batch` by default, or call `list_toolsets` and `enable_toolset` to load domain command-group toolsets or the `gui` toolset on demand.\n\n## Further Documentation\n\n- [Documentation index (llms.txt)]({llms_url})\n- [Full plain-Markdown manual (llms-full.txt)]({llms_full_url})\n- [Agent usage skill (skill.md)]({skill_url})\n- [Machine-readable MCP server card]({server_card_url})\n- [MCP server reference]({mcp_ref_url})\n- [MCP tools, resources, and prompts registry]({mcp_reg_url})\n- [CLI reference]({cli_ref_url})\n- [Beginner MCP guide]({mcp_guide_url})\n- [Install guide]({install_url})\n- [Troubleshooting]({troubleshoot_url})",
+        "# CurveBook — Agent Setup Guide\n\n> {SITE_SUMMARY}\n\nUse this checklist to install `curvebook-cli` and connect CurveBook's local stdio MCP server (`curvebook-cli mcp`) on behalf of a user. CurveBook runs entirely offline with zero telemetry.\n\n## 1. Check if `curvebook-cli` is already installed\n\n```sh\ncommand -v curvebook-cli && curvebook-cli --version\n```\n\nIf it is not on `PATH`, check the default OS locations before installing:\n\n- **macOS:** `/Applications/CurveBook.app/Contents/MacOS/curvebook-cli`\n- **Windows:** `%LocalAppData%\\Programs\\CurveBook\\curvebook-cli.exe`\n- **Linux:** `~/.local/bin/curvebook-cli` (after running `./install.sh`) or `./curvebook-<version>-linux-<arch>/bin/curvebook-cli` (extracted archive)\n\n## 2. Install CurveBook\n\nAll desktop packages include `curvebook-cli` and the local MCP server. Releases and SHA-256 checksums are published at {GITHUB_RELEASES_URL}.\n\n### macOS (macOS 11+, Apple Silicon & Intel)\n\nHomebrew cask installs the signed app and symlinks `curvebook-cli` onto `PATH`:\n\n```sh\nbrew install --cask hausergroup/tap/curvebook\n```\n\nWithout Homebrew, download `curvebook-<version>-macos-universal.dmg` from {GITHUB_RELEASES_URL}, copy `CurveBook.app` into `/Applications`, and invoke `/Applications/CurveBook.app/Contents/MacOS/curvebook-cli`.\n\n### Windows (Windows 10 & 11)\n\nInstall the signed package from the Microsoft Store (recommended): {MICROSOFT_STORE_URL}\n\nSigned standalone `.msi` installers (`x64` and `arm64`) are also available on GitHub Releases ({GITHUB_RELEASES_URL}). For per-user installs, the CLI path is:\n\n```text\nC:\\Users\\<USERNAME>\\AppData\\Local\\Programs\\CurveBook\\curvebook-cli.exe\n```\n\n### Linux (x86_64 & aarch64)\n\nDownload `curvebook-<version>-linux-x86_64.tar.gz` (or `aarch64`) from {GITHUB_RELEASES_URL} and extract:\n\n```sh\ntar -xzf curvebook-<version>-linux-x86_64.tar.gz\n./curvebook-<version>-linux-x86_64/bin/curvebook-cli --version\n```\n\nTo install both `curvebook` and `curvebook-cli` into `~/.local/bin` with desktop menu integration (no `sudo` required), run:\n\n```sh\n./curvebook-<version>-linux-x86_64/install.sh\n```\n\n### FreeBSD (x86_64, CLI & MCP only)\n\n```sh\ntar -xzf curvebook-<version>-freebsd-x86_64.tar.gz\n./bin/curvebook-cli --version\n```\n\n## 3. Choose the MCP attachment mode\n\n| Mode | Command | Notes |\n| --- | --- | --- |\n| Headless stdio (recommended) | `<curvebook-cli> mcp --workdir <data-dir>` | Confines all reads, saves, exports, and external links to `<data-dir>`. |\n| Live-attach stdio | `<curvebook-cli> mcp --control-port <port>` | Attaches to a running desktop window started with `curvebook --control <port> --window`. |\n\nRules:\n- Always pass `--workdir <data-dir>` in headless mode using an absolute path to the user's research data directory.\n- Never combine `--workdir` with `--control-port` (or `CURVEBOOK_CONTROL_PORT`); the server exits with code 2.\n- Never pass a raw bearer token on the command line; live-attach reads the per-port token file automatically or accepts `--control-token-file <path>` / `CURVEBOOK_CONTROL_TOKEN`.\n\n## 4. Register CurveBook in the MCP client\n\nReplace `<curvebook-cli>` with `curvebook-cli` (if on `PATH`) or the full OS path from Step 1, and `<data-dir>` with the user's absolute data folder path.\n\n### Claude Code\n\n```sh\nclaude mcp add curvebook -- <curvebook-cli> mcp --workdir <data-dir>\n```\n\n### Claude Desktop\n\n- **One-click:** Download the platform `.mcpb` bundle from {GITHUB_RELEASES_URL} and install via **Settings > Extensions > Advanced > Install Extension**.\n- **Manual (`claude_desktop_config.json`):** Use the JSON block below, then fully quit and reopen Claude Desktop.\n\n### Generic JSON MCP clients (`mcp.json`)\n\n```json\n{{\n  \"mcpServers\": {{\n    \"curvebook\": {{\n      \"command\": \"<curvebook-cli>\",\n      \"args\": [\"mcp\", \"--workdir\", \"<data-dir>\"]\n    }}\n  }}\n}}\n```\n\nOn Windows JSON, escape backslashes (`\\\\`) and expand `%LocalAppData%` to the real user path.\n\n### Codex CLI / ChatGPT desktop (`~/.codex/config.toml`)\n\n```sh\ncodex mcp add curvebook -- <curvebook-cli> mcp --workdir <data-dir>\n```\n\nOr add to `~/.codex/config.toml` (Windows: `%USERPROFILE%\\.codex\\config.toml`):\n\n```toml\n[mcp_servers.curvebook]\ncommand = \"<curvebook-cli>\"\nargs = [\"mcp\", \"--workdir\", \"<data-dir>\"]\n```\n\n### VS Code (`.vscode/mcp.json`)\n\n```json\n{{\n  \"servers\": {{\n    \"curvebook\": {{\n      \"type\": \"stdio\",\n      \"command\": \"<curvebook-cli>\",\n      \"args\": [\"mcp\", \"--workdir\", \"<data-dir>\"]\n    }}\n  }}\n}}\n```\n\n## 5. Verify the installation\n\n1. Check the CLI binary and command catalog:\n   ```sh\n   <curvebook-cli> --version\n   <curvebook-cli> commands --json\n   ```\n2. After registering the MCP server and restarting the client, call `inspect_project` (read-only) to confirm the connection.\n3. Core tools ({core_tools_list}) are available immediately. Use `list_commands` + `run_command`/`run_command_batch` by default, or call `list_toolsets` and `enable_toolset` to load domain command-group toolsets or the `gui` toolset on demand.\n\n## Further Documentation\n\n- [Documentation index (llms.txt)]({llms_url})\n- [Full plain-Markdown manual (llms-full.txt)]({llms_full_url})\n- [Agent usage skill (skill.md)]({skill_url})\n- [Machine-readable MCP server card]({server_card_url})\n- [MCP server reference]({mcp_ref_url})\n- [MCP tools, resources, and prompts registry]({mcp_reg_url})\n- [CLI reference]({cli_ref_url})\n- [Beginner MCP guide]({mcp_guide_url})\n- [Install guide]({install_url})\n- [Troubleshooting]({troubleshoot_url})",
         llms_url = published_url("llms.txt"),
         llms_full_url = published_url("llms-full.txt"),
         skill_url = published_url("skill.md"),
@@ -111,7 +142,7 @@ pub fn build_llms_full_txt(root: &Path) -> Result<String, String> {
         manual_canonical_url("index.html"),
         published_url("llms.txt")
     );
-    for &(k, v) in QUICK_FACTS {
+    for (k, v) in build_quick_facts() {
         let _ = writeln!(out, "| {k} | {v} |");
     }
     for g in MANUAL_GUIDES {
@@ -444,6 +475,7 @@ mod tests {
             txt.contains(SITE_SUMMARY)
                 && txt.contains("## Quick Setup (CLI & MCP)")
                 && txt.contains("https://curvebook.org/agents.md")
+                && txt.contains("https://curvebook.org/releases.xml")
                 && txt.contains("brew install --cask hausergroup/tap/curvebook")
                 && txt.contains("https://curvebook.org/manual/latest/index.html")
                 && !txt.contains("ROADMAP.md")
@@ -455,6 +487,7 @@ mod tests {
                 && agents.contains("claude mcp add curvebook")
                 && agents.contains("codex mcp add curvebook")
                 && agents.contains("inspect_project")
+                && agents.contains("`audit_project`")
                 && agents.contains("https://curvebook.org/llms.txt")
                 && !agents.contains("ROADMAP.md")
         );
@@ -483,7 +516,12 @@ mod tests {
         assert!(!card_raw.contains("ROADMAP.md"));
         let full = build_llms_full_txt(root.path()).unwrap();
         assert_eq!(full, build_llms_full_txt(root.path()).unwrap());
-        assert!(!full.contains('\r') && full.contains("See arr[0], doc, r, st, , and [Keep](get-started.md)."));
+        assert!(
+            !full.contains('\r')
+                && full.contains("`.prism` (data-only)")
+                && full.contains("`JPG`")
+                && full.contains("See arr[0], doc, r, st, , and [Keep](get-started.md).")
+        );
         for bad in ["ROADMAP.md", "STATUS.md", "audit/", "SECRET_ROADMAP"] {
             assert!(!full.contains(bad), "leaked `{bad}`");
         }

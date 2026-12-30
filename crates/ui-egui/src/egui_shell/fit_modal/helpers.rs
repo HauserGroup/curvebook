@@ -4,11 +4,11 @@ use curvebook_doc::{
     AnalysisKind, AnalysisSpec, FitMethod, NonlinearFitSpec, ParameterRule, ParameterScope, ProjectDocument, SheetId, TableArchetype,
     WeightingScheme, WeightingSource,
 };
-use curvebook_fit::{DataPoint, extract_datasets_from_sheet_multi};
+use curvebook_fit::{DataPoint, extract_datasets_from_sheet_multi, summarize_active_constraints};
 
 use crate::dialogs_canvas::EditAnalysisParametersState;
 use crate::grid_view::{format_localized_draft_f64, localize_decimal_str, parse_localized_number_input};
-use crate::i18n::LocalePreset;
+use crate::i18n::{LocalePreset, tr};
 
 use super::super::form_ctx::edit_analysis_draft;
 use super::super::{FitUserEquationIntent, PendingUiIntents, UiIntent};
@@ -150,6 +150,7 @@ fn sync_localized_fit_drafts(effective_nl: &NonlinearFitSpec, preset: &LocalePre
     for rule in &effective_nl.parameter_rules {
         if let ParameterScope::Constant(val) = rule.scope {
             state.constant_drafts.insert(rule.name.clone(), format_fit_number(val, preset));
+            state.remembered_constants.insert(rule.name.clone(), val);
         }
         if let Some(init) = rule.initial_override {
             state.initial_override_drafts.insert(rule.name.clone(), format_fit_number(init, preset));
@@ -166,20 +167,15 @@ fn sync_localized_fit_drafts(effective_nl: &NonlinearFitSpec, preset: &LocalePre
 pub(super) fn sync_fit_modal_state(sync_ctx: FitSyncCtx<'_>, state: &mut FitModalEguiState, intents: &mut PendingUiIntents) {
     let FitSyncCtx { result_sheet_id, doc, ep, spec, nl, preset } = sync_ctx;
     let is_create_mode = doc.result_sheet(result_sheet_id).is_none();
-    let sheet_changed = state.open_session_sheet_id.as_deref() != Some(result_sheet_id.as_str());
+    let session_changed =
+        state.open_session_sheet_id.as_deref() != Some(result_sheet_id.as_str()) || state.last_open_session_seq != ep.open_session_seq;
     let sep_changed = state.open_session_decimal_sep != Some(preset.decimal_separator);
-    if sheet_changed {
+    if session_changed {
+        super::reset_session_drafts(state);
         state.open_session_sheet_id = Some(result_sheet_id.as_str().to_owned());
+        state.last_open_session_seq = ep.open_session_seq;
         state.open_session_decimal_sep = Some(preset.decimal_separator);
         state.open_generation = state.open_generation.wrapping_add(1);
-        state.show_method_reference = false;
-        state.method_reference_focus = None;
-        state.model_search.clear();
-        state.compare_search.clear();
-        state.active_category_filter = None;
-        state.last_scrolled_equation_id = None;
-        state.hook_search_draft.clear();
-        state.inline_hook_options_cache = None;
         state.active_tab = FitModalTab::from_slug(&ep.active_tab).unwrap_or(FitModalTab::Model);
         state.custom_dsl_enabled = nl.custom_dsl.is_some();
         state.last_builtin_equation_id =
@@ -188,9 +184,9 @@ pub(super) fn sync_fit_modal_state(sync_ctx: FitSyncCtx<'_>, state: &mut FitModa
         state.weight_advanced_open = !is_create_mode && super::range_weight::count_weight_advanced_modifications(nl) > 0;
         state.custom_equation_draft =
             nl.custom_dsl.clone().unwrap_or_else(|| String::from("Y = Bottom + (Top - Bottom) / (1 + 10^((LogEC50 - X) * HillSlope))"));
-        state.user_equations_loaded = false;
-        state.user_eq_status_message = None;
-        state.user_eq_error_message = None;
+        if let FitMethod::RoutOutlierElimination { fdr_q_percent } = nl.method {
+            state.remembered_rout_fdr_q_percent = Some(fdr_q_percent);
+        }
         intents.push(UiIntent::FitUserEquation(FitUserEquationIntent::List));
         sync_localized_fit_drafts(nl, preset, state);
     } else if sep_changed {
@@ -433,6 +429,8 @@ pub(super) fn clear_fit_parameter_drafts(state: &mut FitModalEguiState) {
     state.lower_bound_drafts.clear();
     state.upper_bound_drafts.clear();
     state.constant_drafts.clear();
+    state.remembered_constants.clear();
+    state.remembered_comparison = super::RememberedFitComparison::default();
     state.relational_margin_drafts.clear();
     state.inline_hook_param = None;
 }
@@ -562,6 +560,51 @@ pub(super) fn prune_fit_stale_parameter_refs(fit: &mut NonlinearFitSpec, cache: 
         fit.comparison = None;
         fit.comparison_method = None;
         fit.comparison_question = None;
+    }
+}
+
+pub(super) fn count_tab_modifications(tab: FitModalTab, spec: &AnalysisSpec, nl: &NonlinearFitSpec) -> usize {
+    match tab {
+        FitModalTab::Data | FitModalTab::Model => 0,
+        FitModalTab::Compare => {
+            usize::from(nl.effective_comparison().is_some()) + usize::from(nl.parameter_contrasts.is_some()) + usize::from(nl.prefer_well_defined_fit)
+        }
+        FitModalTab::Constrain => summarize_active_constraints(nl).count,
+        FitModalTab::InitialValues => nl.parameter_rules.iter().filter(|r| r.initial_override.is_some()).count(),
+        FitModalTab::Range => {
+            usize::from(nl.x_range_filter.is_some())
+                + usize::from(nl.y_range_filter.is_some())
+                + usize::from(nl.plot_function_only)
+                + usize::from(nl.max_iters != NonlinearFitSpec::DEFAULT_MAX_ITERS)
+        }
+        FitModalTab::Weight => {
+            usize::from(!matches!(nl.method, FitMethod::LeastSquares))
+                + usize::from(nl.weighting != WeightingScheme::None)
+                + super::range_weight::count_weight_advanced_modifications(nl)
+        }
+        FitModalTab::Output => {
+            usize::from(!nl.profile_likelihood_ci)
+                + usize::from((spec.confidence_level.percent() - 95.0).abs() > 0.05)
+                + usize::from(!nl.confidence_bands)
+                + usize::from(nl.prediction_bands)
+                + usize::from(nl.interpolate_unknowns)
+                + usize::from(nl.normality_of_residuals)
+                + usize::from(!nl.emit_residuals_tab)
+                + super::output::count_output_advanced_modifications(spec, nl)
+        }
+    }
+}
+
+pub(super) fn format_active_constraints_banner_clause(nl: &NonlinearFitSpec, locale: &str, preset: &LocalePreset) -> Option<String> {
+    let summary = summarize_active_constraints(nl);
+    if summary.is_empty() {
+        return None;
+    }
+    let compact = localize_decimal_str(summary.compact_clause_list(2), preset);
+    if summary.count == 1 {
+        Some(tr(locale, "fit.banner.constraints_one").replace("{summary}", &compact))
+    } else {
+        Some(tr(locale, "fit.banner.constraints_many").replace("{n}", &summary.count.to_string()).replace("{summary}", &compact))
     }
 }
 

@@ -872,6 +872,53 @@ fn quick_anova_button_follows_the_matched_design_of_the_table() {
 }
 
 #[test]
+fn clean_small_n_welch_anova_omits_inconclusive_banner_and_keeps_interpret_cards() {
+    let mut app = UiApp::from_session(Session::from_document(ProjectDocument::new("Clean n=5 Welch ANOVA").unwrap()));
+    app.execute_command("sheet.createData", json!({ "sheet_id": "c5", "title": "Groups", "kind": "column", "cols": 3, "rows": 5 })).unwrap();
+    let clean_groups: [[f64; 5]; 3] = [[10.0, 11.0, 12.0, 13.0, 14.0], [20.0, 21.0, 22.0, 23.0, 24.0], [30.0, 31.0, 32.0, 33.0, 34.0]];
+    for (c, vals) in clean_groups.iter().enumerate() {
+        for (r, &v) in vals.iter().enumerate() {
+            app.execute_command("table.setCell", json!({ "sheet_id": "c5", "col": c, "row": r, "value": v })).unwrap();
+        }
+    }
+    app.execute_command("analysis.run", json!({ "sheet_id": "res-welch-5", "source_sheet_id": "c5", "kind": "one_way_anova" })).unwrap();
+    app.execute_command("sheet.select", json!({ "sheet_id": "res-welch-5" })).unwrap();
+
+    // SP10.1 / SP7.3: Clean n = 5 Welch ANOVA must NOT raise an inconclusive Shapiro-Wilk bottom banner,
+    // while retaining the full diagnostic cards inside the Interpret drawer.
+    let rs = app.document().result_sheet(&SheetId::new("res-welch-5")).unwrap();
+    assert!(
+        AssumptionDiagnosticBanner::from_result(rs).is_none(),
+        "clean n=5 Welch ANOVA must not raise a bottom diagnostic banner, got {:?}",
+        AssumptionDiagnosticBanner::from_result(rs)
+    );
+    assert!(rs.checklist.iter().any(|c| c.assumption == "Group normality (Shapiro-Wilk)" && c.status == ChecklistStatus::Info));
+    assert!(rs.checklist.iter().any(|c| c.assumption == "Homogeneity of variances (Brown-Forsythe)" && c.status == ChecklistStatus::Info));
+    assert!(rs.checklist.iter().any(|c| c.assumption == "Small-sample note (n <= 5)" && c.status == ChecklistStatus::Info));
+    assert!(rs.checklist.iter().any(|c| c.assumption == "Uncheckable assumptions" && c.status == ChecklistStatus::Info));
+
+    // Even with Interpret collapsed to rail, CenterStage must render no diagnostic bottom banner.
+    app.egui_views.trailing_collapsed_rail = true;
+    let h = crate::human_wf_common::EguiWfHarness::from_app(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+    assert!(h.driver.frame_meta().find_by_widget_id("result.diagnostic_banner").is_none());
+
+    // Genuine normality warning on strongly skewed data still raises the assumption banner.
+    let mut skewed_app = UiApp::from_session(Session::from_document(ProjectDocument::new("Skewed ANOVA").unwrap()));
+    skewed_app.execute_command("sheet.createData", json!({ "sheet_id": "cs", "title": "Skewed", "kind": "column", "cols": 3, "rows": 6 })).unwrap();
+    let skewed_groups: [[f64; 6]; 3] =
+        [[1.0, 1.01, 1.02, 1.03, 1.04, 250.0], [10.0, 11.0, 12.0, 13.0, 14.0, 15.0], [20.0, 21.0, 22.0, 23.0, 24.0, 25.0]];
+    for (c, vals) in skewed_groups.iter().enumerate() {
+        for (r, &v) in vals.iter().enumerate() {
+            skewed_app.execute_command("table.setCell", json!({ "sheet_id": "cs", "col": c, "row": r, "value": v })).unwrap();
+        }
+    }
+    skewed_app.execute_command("analysis.run", json!({ "sheet_id": "res-skew", "source_sheet_id": "cs", "kind": "one_way_anova" })).unwrap();
+    let skewed_rs = skewed_app.document().result_sheet(&SheetId::new("res-skew")).unwrap();
+    let banner = AssumptionDiagnosticBanner::from_result(skewed_rs).expect("skewed ANOVA must still raise Warn banner");
+    assert_eq!(banner.severity, ChecklistStatus::Warn);
+}
+
+#[test]
 fn quick_analyze_two_col_welch_and_row_tests_and_rm_gg_why_default_gui() {
     use curvebook_doc::{GroupedTable, SubcolumnMode, TwoGroupMethod};
 
@@ -982,4 +1029,152 @@ fn a_dispatched_canvas_pan_moves_the_figure_on_screen_and_stays_with_its_sheet()
     h.app_mut().execute_command("sheet.select", json!({ "sheet_id": "layout-1" })).unwrap();
     h.driver.run_settled();
     assert_eq!(h.app().egui_views.canvas_view.pan_pt, [0.0, 0.0], "the other sheet keeps its own position");
+}
+
+#[test]
+fn anova_and_survival_polish_visual_and_accesskit_audit() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_ui_egui::egui_shell::inspect_bridge::build_ui_tree_snapshot_from_egui;
+    use curvebook_ui_egui::egui_shell::rasterizer::EguiScreenshotRegions;
+    use curvebook_ui_egui::inspect::UiTreeSnapshot;
+    use egui::{Pos2, RawInput, Rect, Vec2, ViewportId, ViewportInfo};
+    use std::path::PathBuf;
+
+    let capture_and_inspect =
+        |app: &UiApp, trailing_collapsed: bool, scope: Option<&str>, stem: &str| -> Result<UiTreeSnapshot, Box<dyn std::error::Error>> {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            ctx.set_fonts(curvebook_ui_egui::egui_shell::driver::build_driver_font_definitions());
+            let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+            tokens.apply_theme_to_ctx(&ctx);
+            ctx.all_styles_mut(|style| {
+                style.visuals.text_cursor.blink = false;
+                style.scroll_animation = egui::style::ScrollAnimation::none();
+                style.animation_time = 0.0;
+            });
+            let mut rasterizer = EguiSoftwareRasterizer::new();
+            let mut views = EguiShellViewState { trailing_collapsed_rail: trailing_collapsed, launcher_open: false, ..Default::default() };
+            let mut meta = FrameInspectMeta::new();
+            let (w_pt, h_pt) = (1440.0_f32, 900.0_f32);
+            let mut last_out: Option<egui::FullOutput> = None;
+            for step_idx in 0..3 {
+                if let Some(mut prev) = last_out.take() {
+                    rasterizer.consume_textures_set(&mut prev.textures_delta);
+                    rasterizer.consume_textures_free(&mut prev.textures_delta);
+                }
+                let raw = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(w_pt, h_pt))),
+                    time: Some((step_idx + 1) as f64 / 60.0),
+                    viewports: [(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(1.0), ..Default::default() })].into_iter().collect(),
+                    ..Default::default()
+                };
+                let mut intents = PendingUiIntents::default();
+                meta = FrameInspectMeta::new();
+                let out = ctx.run_ui(raw, |ui| {
+                    let _ = render_egui_shell_frame(ui, app, &mut views, &mut meta, &mut intents);
+                });
+                last_out = Some(out);
+            }
+            let metrics = ViewportMetrics::new(f64::from(w_pt), f64::from(h_pt), 1.0);
+            let ak_update = last_out.as_ref().and_then(|o| o.platform_output.accesskit_update.as_ref());
+            let snap = build_ui_tree_snapshot_from_egui(app, &meta, ak_update, scope, true, metrics);
+            if let Ok(dir) = std::env::var("CB_STATS_POLISH_SHOT_DIR") {
+                let dir_path = PathBuf::from(dir);
+                std::fs::create_dir_all(&dir_path)?;
+                std::fs::write(dir_path.join(format!("{stem}.inspect.json")), serde_json::to_string_pretty(&snap)?)?;
+                let mut out = last_out.take().ok_or("missing frame output")?;
+                let target = RenderTargetSpec { width_px: w_pt as u32, height_px: h_pt as u32, dpi: 96 };
+                let (png, _, _) = rasterizer
+                    .render_egui_screenshot_png(
+                        &ctx,
+                        &mut out,
+                        target,
+                        ScreenshotRegionTarget::FullWindow,
+                        EguiScreenshotRegions::default(),
+                        tokens.surface_bg,
+                    )
+                    .map_err(|e| e.to_string())?;
+                std::fs::write(dir_path.join(format!("{stem}.png")), png)?;
+                out.textures_delta.clear();
+            } else if let Some(mut out) = last_out.take() {
+                out.textures_delta.clear();
+            }
+            Ok(snap)
+        };
+
+    // 1. Clean n = 5 Welch ANOVA result sheet: zero bottom banner, Title Case + en-dash tabs, Interpret drawer intact.
+    let mut app = UiApp::from_session(Session::from_document(ProjectDocument::new("ANOVA & Survival Polish").unwrap()));
+    app.host_draws_menu_bar = false;
+    app.nav.welcome.open = false;
+    app.egui_views.launcher_open = false;
+    app.execute_command("sheet.createData", json!({ "sheet_id": "col-5", "title": "Treatment Groups", "kind": "column", "cols": 3, "rows": 5 }))?;
+    app.execute_command("table.setTitles", json!({ "sheet_id": "col-5", "titles": ["Control", "Low Dose", "High Dose"] }))?;
+    for (c, vals) in [[10.0, 11.2, 12.1, 13.0, 13.8], [18.5, 19.7, 20.4, 21.6, 22.3], [28.0, 29.5, 30.8, 32.1, 33.4]].into_iter().enumerate() {
+        for (r, v) in vals.into_iter().enumerate() {
+            app.execute_command("table.setCell", json!({ "sheet_id": "col-5", "col": c, "row": r, "value": v }))?;
+        }
+    }
+    app.execute_command("analysis.run", json!({ "sheet_id": "res-anova-5", "source_sheet_id": "col-5", "kind": "one_way_anova" }))?;
+    app.execute_command("sheet.select", json!({ "sheet_id": "res-anova-5" }))?;
+    app.sync_views();
+
+    let anova_snap = capture_and_inspect(&app, false, Some("all"), "after_anova_n5_result_1440x900")?;
+    assert!(anova_snap.result_diagnostic_banner.is_none(), "F8c: clean n=5 Welch ANOVA must not report a diagnostic banner");
+    assert!(anova_snap.find_widget("result.diagnostic_banner").is_none());
+    let anova_rs = app.document().result_sheet(&SheetId::new("res-anova-5")).ok_or("missing res-anova-5")?;
+    let anova_titles: Vec<&str> = anova_rs.tabs.iter().map(|t| t.title.as_str()).collect();
+    // Option A (#667): omnibus eta²/omega² Effect Sizes tab is omitted under Welch's ANOVA.
+    assert!(!anova_titles.contains(&"Effect Sizes"), "unexpected `Effect Sizes` tab under Welch ANOVA: {anova_titles:?}");
+    assert!(anova_titles.contains(&"Test for Homogeneity of Variances"), "tabs={anova_titles:?}");
+    assert!(anova_titles.contains(&"Multiple Comparisons (Games\u{2013}Howell)"), "tabs={anova_titles:?}");
+
+    // 2. One-Way ANOVA modal Tab 1: Multiple Comparisons dropdown present, zero duplicate Tukey/Dunn radios.
+    let doc_snap = app.document().clone();
+    assert!(app.canvas_dialogs.open_edit_parameters(&doc_snap, &SheetId::new("res-anova-5")));
+    app.sync_views();
+    let modal_snap = capture_and_inspect(&app, false, Some("dialog"), "after_anova_modal_design_tab_1440x900")?;
+    assert!(modal_snap.find_widget("edit.multiplicity_method").is_some(), "Tab 1 must render Multiple Comparisons dropdown");
+    assert!(modal_snap.find_widget("edit.post_hoc.tukey").is_none(), "F8f: Tab 1 must not duplicate Tukey HSD radio");
+    assert!(modal_snap.find_widget("edit.post_hoc.dunn").is_none(), "F8f: Tab 1 must not duplicate Dunn radio");
+    app.canvas_dialogs.close_dialog();
+
+    // 3. Survival Kaplan–Meier result sheet (n = 5 events per cohort): Title Case + en-dash tabs, zero bottom banner,
+    //    with `Small-sample note (n <= 5)` kept calmly inside Interpret.
+    app.execute_command("sheet.createData", json!({ "sheet_id": "surv-2", "title": "Survival Cohort", "kind": "survival", "cols": 2, "rows": 10 }))?;
+    app.execute_command("table.setTitles", json!({ "sheet_id": "surv-2", "titles": ["Vehicle", "Treatment"] }))?;
+    for (r, (t, a, b)) in [
+        (2.0, Some(1.0), None),
+        (4.0, Some(1.0), None),
+        (6.0, Some(1.0), None),
+        (8.0, Some(1.0), None),
+        (10.0, Some(1.0), None),
+        (5.0, None, Some(1.0)),
+        (9.0, None, Some(1.0)),
+        (13.0, None, Some(1.0)),
+        (17.0, None, Some(1.0)),
+        (21.0, None, Some(1.0)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        app.execute_command("table.setXCells", json!({ "sheet_id": "surv-2", "row": r, "value": t }))?;
+        if let Some(v) = a {
+            app.execute_command("table.setCell", json!({ "sheet_id": "surv-2", "col": 0, "row": r, "value": v }))?;
+        }
+        if let Some(v) = b {
+            app.execute_command("table.setCell", json!({ "sheet_id": "surv-2", "col": 1, "row": r, "value": v }))?;
+        }
+    }
+    app.execute_command("analysis.run", json!({ "sheet_id": "res-km-2", "source_sheet_id": "surv-2", "kind": "survival" }))?;
+    app.execute_command("sheet.select", json!({ "sheet_id": "res-km-2" }))?;
+    app.sync_views();
+
+    let surv_snap = capture_and_inspect(&app, false, Some("all"), "after_survival_km_result_1440x900")?;
+    assert!(surv_snap.result_diagnostic_banner.is_none());
+    let surv_rs = app.document().result_sheet(&SheetId::new("res-km-2")).ok_or("missing res-km-2")?;
+    let surv_titles: Vec<&str> = surv_rs.tabs.iter().map(|t| t.title.as_str()).collect();
+    assert!(surv_titles.contains(&"Kaplan\u{2013}Meier Cohort Summary"), "tabs={surv_titles:?}");
+    assert!(surv_titles.contains(&"Survival Schedule & Number at Risk"), "tabs={surv_titles:?}");
+    assert!(surv_titles.contains(&"Comparison of Survival Curves"), "tabs={surv_titles:?}");
+    assert!(surv_titles.contains(&"Hazard Ratio"), "tabs={surv_titles:?}");
+    Ok(())
 }

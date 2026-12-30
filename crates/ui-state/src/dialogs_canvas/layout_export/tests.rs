@@ -219,3 +219,24 @@ fn equalize_scaling_names_panels_by_their_printed_letters() {
     // `second` is drawn to the left of `first`, so the page prints A on it.
     assert_eq!(letters, [("first", "B"), ("second", "A")]);
 }
+
+#[test]
+fn export_pptx_and_docx_seed_for_doc_reset_draft_options() {
+    let (session, _) = feature_rich_layout_session();
+    let doc = session.document();
+
+    let mut pptx = ExportPptxState {
+        slide_size: PptxSlideSizeChoice::Standard4x3,
+        include_titles: false,
+        vector_mode: OoxmlVectorMode::Png,
+        ..ExportPptxState::default()
+    };
+    pptx.seed_for_doc(doc, &[]);
+    assert_eq!(pptx.slide_size, PptxSlideSizeChoice::Widescreen16x9);
+    assert!(pptx.include_titles);
+    assert_eq!(pptx.vector_mode, OoxmlVectorMode::Svg);
+
+    let mut docx = ExportDocxState { vector_mode: OoxmlVectorMode::Emf, ..ExportDocxState::default() };
+    docx.seed_for_doc(doc);
+    assert_eq!(docx.vector_mode, OoxmlVectorMode::Svg);
+}

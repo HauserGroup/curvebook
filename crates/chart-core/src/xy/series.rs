@@ -297,10 +297,15 @@ pub fn compile_xy_graph_with_options_and_typography(
     Ok(())
 }
 
-fn xy_series_shows_in_legend(spec: &SeriesSpec, data: &ExtractedXySeries) -> bool {
+fn xy_series_shows_in_legend(graph_spec: &GraphSpec, spec: &SeriesSpec, data: &ExtractedXySeries) -> bool {
     let draws_anything = spec.show_raw_data || data.fitted_overlay.is_some() || data.direct_distribution.is_some();
     let explicit_empty = spec.legend_label.as_ref().is_some_and(|s| s.trim().is_empty());
-    draws_anything && !explicit_empty && !data.label.trim().is_empty()
+    let lone_default_placeholder = !matches!(graph_spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1)
+        && graph_spec.series.len() == 1
+        && graph_spec.legend.position_pt.is_none()
+        && spec.legend_label.is_none()
+        && matches!(data.label.trim(), "" | "A");
+    draws_anything && !explicit_empty && !lone_default_placeholder && !data.label.trim().is_empty()
 }
 
 fn collect_xy_direct_label_candidates(
@@ -313,7 +318,7 @@ fn collect_xy_direct_label_candidates(
 ) -> Option<Vec<crate::scales::direct_labels::DirectLabelCandidate>> {
     let mut candidates = Vec::new();
     for (series_spec, data) in spec.series.iter().zip(extracted.iter()) {
-        if !xy_series_shows_in_legend(series_spec, data) {
+        if !xy_series_shows_in_legend(spec, series_spec, data) {
             continue;
         }
         let has_line = series_spec.show_raw_data && matches!(series_spec.gdo, GraphicalDataObject::ScatterAndLine { line: Some(_), .. });
@@ -376,7 +381,7 @@ fn collect_xy_direct_label_candidates(
 
 fn collect_xy_legend_labels(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> Vec<String> {
     let mut labels: Vec<String> =
-        spec.series.iter().zip(extracted.iter()).filter(|(s, d)| xy_series_shows_in_legend(s, d)).map(|(_, d)| d.label.clone()).collect();
+        spec.series.iter().zip(extracted.iter()).filter(|(s, d)| xy_series_shows_in_legend(spec, s, d)).map(|(_, d)| d.label.clone()).collect();
     for d in extracted {
         let auto_shades = d
             .fitted_overlay
@@ -394,12 +399,45 @@ fn collect_xy_legend_labels(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -
     labels
 }
 
+fn xy_overlay_band_swatch(fitted_overlay: Option<&FittedOverlayData>, curve_color: Rgba8, legacy_v1: bool) -> (Option<Rgba8>, Option<LineDashStyle>) {
+    if legacy_v1 {
+        return (None, None);
+    }
+    let Some(ov) = fitted_overlay.filter(|ov| ov.curve.converged && ov.distribution.is_none()) else {
+        return (None, None);
+    };
+    let has_ci = ov.spec.show_confidence_band
+        && ov
+            .curve
+            .points
+            .iter()
+            .filter(|p| p.x.is_finite() && p.y.is_finite() && p.ci_lower.is_some_and(f64::is_finite) && p.ci_upper.is_some_and(f64::is_finite))
+            .count()
+            >= 2;
+    let has_pred = ov.spec.show_prediction_band
+        && ov
+            .curve
+            .points
+            .iter()
+            .filter(|p| p.x.is_finite() && p.y.is_finite() && p.pred_lower.is_some_and(f64::is_finite) && p.pred_upper.is_some_and(f64::is_finite))
+            .count()
+            >= 2;
+    if !has_ci && !has_pred {
+        return (None, None);
+    }
+    if ov.spec.shaded_ribbon {
+        (Some(curve_color.with_alpha(if has_ci { 68 } else { 38 })), None)
+    } else {
+        (Some(curve_color.with_alpha(28)), Some(if has_ci { LineDashStyle::Dashed } else { LineDashStyle::Dotted }))
+    }
+}
+
 fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries], style: &crate::ResolvedFigureStyle) -> Vec<crate::scales::LegendEntry> {
     let mut legend_items = Vec::new();
     let legacy_v1 = matches!(spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let series_count = spec.series.len();
     for (idx, (series_spec, data)) in spec.series.iter().zip(extracted.iter()).enumerate() {
-        if !xy_series_shows_in_legend(series_spec, data) {
+        if !xy_series_shows_in_legend(spec, series_spec, data) {
             continue;
         }
         let dist_meta =
@@ -429,18 +467,30 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries], styl
             };
             raw.map(|m| style.resolve_marker_style(m, Some(slot_idx), series_spec.style_overrides))
         };
+        let has_raw_line = series_spec.show_raw_data && matches!(series_spec.gdo, GraphicalDataObject::ScatterAndLine { line: Some(_), .. });
+        let has_converged_fit = data.fitted_overlay.as_ref().is_some_and(|ov| ov.curve.converged);
+        let fit_is_ambiguous = data.fitted_overlay.as_ref().is_some_and(|ov| ov.curve.converged && ov.curve.ambiguous);
         let line_color = if is_shade_series || is_discrete_pmf_bar {
             None
-        } else {
+        } else if has_raw_line {
             match &series_spec.gdo {
                 GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => Some(l.color),
-                _ if data.fitted_overlay.as_ref().is_some_and(|ov| ov.curve.converged) || data.direct_distribution.is_some() => Some(curve_color),
-                _ => None,
+                _ => Some(curve_color),
             }
+        } else if has_converged_fit || data.direct_distribution.is_some() {
+            Some(curve_color)
+        } else {
+            None
         };
-        let raw_line_dash = match &series_spec.gdo {
-            GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => l.dash_style,
-            _ => LineDashStyle::Solid,
+        let raw_line_dash = if has_raw_line {
+            match &series_spec.gdo {
+                GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => l.dash_style,
+                _ => LineDashStyle::Solid,
+            }
+        } else if fit_is_ambiguous {
+            LineDashStyle::Dashed
+        } else {
+            LineDashStyle::Solid
         };
         let line_dash = crate::hatching::resolve_line_dash_style(raw_line_dash, spec.palette, slot_idx, series_count, legacy_v1);
         let swatch_fill = if let Some(sc) = shade_swatch_color {
@@ -465,20 +515,7 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries], styl
         } else {
             crate::hatching::resolve_fill_pattern(series_spec.fill_pattern, spec.palette, slot_idx, series_count, legacy_v1)
         };
-        let (band_color, band_border_dash) = if !legacy_v1
-            && let Some(ov) = data.fitted_overlay.as_ref()
-            && (ov.spec.show_confidence_band || ov.spec.show_prediction_band)
-        {
-            if ov.spec.shaded_ribbon {
-                let alpha = if ov.spec.show_confidence_band { 68 } else { 38 };
-                (Some(curve_color.with_alpha(alpha)), None)
-            } else {
-                let dash = if ov.spec.show_confidence_band { LineDashStyle::Dashed } else { LineDashStyle::Dotted };
-                (Some(curve_color.with_alpha(28)), Some(dash))
-            }
-        } else {
-            (None, None)
-        };
+        let (band_color, band_border_dash) = xy_overlay_band_swatch(data.fitted_overlay.as_ref(), curve_color, legacy_v1);
         let entry = if let Some(fill) = swatch_fill {
             crate::scales::LegendEntry {
                 label: data.label.clone(),
@@ -592,6 +629,8 @@ fn extract_all_xy_series(graph: &GraphSheet, doc: &ProjectDocument, warnings: &m
             }
             if !ov.curve.converged {
                 label_tags.push("Not converged");
+            } else if ov.curve.ambiguous {
+                label_tags.push("Ambiguous");
             }
         }
         let label = if label_tags.is_empty() { base_label } else { format!("{base_label} [{}]", label_tags.join(", ")) };
@@ -782,15 +821,29 @@ fn collect_xy_domain_values(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -
     let mut x_vals = Vec::new();
     let mut y_vals = Vec::new();
     let mut y2_vals = Vec::new();
+    let x_has_log_segment = spec.x_axis.segments.iter().any(|s| is_log_like(s.scale));
     for (s_spec, item) in spec.series.iter().zip(extracted.iter()) {
         let target_y = if s_spec.bind_to_right_y2 { &mut y2_vals } else { &mut y_vals };
         let dx = series_data_x_offset(s_spec);
+        let mut series_min_pos_raw_x = f64::INFINITY;
         if s_spec.show_raw_data {
             for pt in &item.points {
-                x_vals.push(pt.x_center + dx);
+                let xc = pt.x_center + dx;
+                x_vals.push(xc);
+                if xc.is_finite() && xc > 0.0 {
+                    series_min_pos_raw_x = series_min_pos_raw_x.min(xc);
+                }
                 if item.has_x_err {
-                    x_vals.push(pt.x_lo + dx);
-                    x_vals.push(pt.x_hi + dx);
+                    let xl = pt.x_lo + dx;
+                    let xh = pt.x_hi + dx;
+                    x_vals.push(xl);
+                    x_vals.push(xh);
+                    if xl.is_finite() && xl > 0.0 {
+                        series_min_pos_raw_x = series_min_pos_raw_x.min(xl);
+                    }
+                    if xh.is_finite() && xh > 0.0 {
+                        series_min_pos_raw_x = series_min_pos_raw_x.min(xh);
+                    }
                 }
                 target_y.push(pt.y_center);
                 if item.has_y_err {
@@ -799,16 +852,28 @@ fn collect_xy_domain_values(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -
                 }
             }
             for &(rx, ry, _, _) in &item.replicates {
-                x_vals.push(rx + dx);
+                let x = rx + dx;
+                x_vals.push(x);
+                if x.is_finite() && x > 0.0 {
+                    series_min_pos_raw_x = series_min_pos_raw_x.min(x);
+                }
                 target_y.push(ry);
             }
             for point in &item.rout_outliers {
-                x_vals.push(point.x + dx);
+                let x = point.x + dx;
+                x_vals.push(x);
+                if x.is_finite() && x > 0.0 {
+                    series_min_pos_raw_x = series_min_pos_raw_x.min(x);
+                }
                 target_y.push(point.y);
             }
             if crate::should_draw_excluded_points(spec) {
                 for &(ex, ey) in &item.excluded_points {
-                    x_vals.push(ex + dx);
+                    let x = ex + dx;
+                    x_vals.push(x);
+                    if x.is_finite() && x > 0.0 {
+                        series_min_pos_raw_x = series_min_pos_raw_x.min(x);
+                    }
                     target_y.push(ey);
                 }
             }
@@ -818,7 +883,12 @@ fn collect_xy_domain_values(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -
                 target_y.push(0.0);
             }
             for cp in &ov.curve.points {
-                x_vals.push(cp.x + dx);
+                let cx = cp.x + dx;
+                // Do not let synthetic curve-bridge samples in (0, min_pos_raw_x) push a log X
+                // axis below the smallest measured positive dose (`R33.21`).
+                if !(x_has_log_segment && series_min_pos_raw_x.is_finite() && cx > 0.0 && cx < series_min_pos_raw_x) {
+                    x_vals.push(cx);
+                }
                 target_y.push(cp.y);
                 if ov.spec.show_confidence_band {
                     if let Some(lo) = cp.ci_lower {
@@ -1552,6 +1622,7 @@ fn classify_axis_miss(axis: &SegmentedAxis, val: f64) -> AxisMissKind {
 struct XyHiddenTracker {
     out_of_range_count: usize,
     break_gap_count: usize,
+    omitted_zero_x_on_log_count: usize,
     domain_rejections: Vec<(&'static str, &'static str, AxisScale, usize)>,
 }
 
@@ -1571,6 +1642,9 @@ impl XyHiddenTracker {
         let mut recorded_domain = false;
         if let Some(AxisMissKind::DomainRejected(code, scale)) = x_miss {
             self.record_domain_rejection(code, "X", scale);
+            if code == "non_positive_on_log_axis" && x_val == 0.0 && !x_axis.segments.iter().any(|s| s.zero_dose_anchor) {
+                self.omitted_zero_x_on_log_count += 1;
+            }
             recorded_domain = true;
         }
         if let Some(AxisMissKind::DomainRejected(code, scale)) = y_miss {
@@ -1589,10 +1663,14 @@ impl XyHiddenTracker {
 
     fn emit_warnings(&self, series_label: &str, warnings: &mut Vec<ChartWarning>) {
         for &(code, axis_label, scale, count) in &self.domain_rejections {
-            warnings.push(ChartWarning::new(
-                code,
-                format!("omitted {count} {axis_label} coordinate(s) in '{series_label}' outside {scale:?} axis domain"),
-            ));
+            let mut msg = format!("omitted {count} {axis_label} coordinate(s) in '{series_label}' outside {scale:?} axis domain");
+            if code == "non_positive_on_log_axis" && axis_label == "X" && self.omitted_zero_x_on_log_count > 0 {
+                msg.push_str(&format!(
+                    " ({} exact X = 0 value(s) omitted; enable a broken zero-dose axis to display dose 0)",
+                    self.omitted_zero_x_on_log_count
+                ));
+            }
+            warnings.push(ChartWarning::new(code, msg));
         }
         if self.break_gap_count > 0 {
             warnings.push(ChartWarning::new(

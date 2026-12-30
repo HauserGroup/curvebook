@@ -8,8 +8,8 @@
 use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, BlandAltmanSpec, Cell, ChecklistStatus, CurveSamplePoint, DataSheet, FittedCurveOverlay, LognormalRowTestMode,
-    MultipleRowTestsSpec, ObservationAccounting, PairwiseComparisonRecord, ResultCell, ResultSheet, ResultTabKind, TableArchetype, VariableRole,
-    XColumnMode,
+    MultipleRowTestsSpec, MultiplicityMethod, ObservationAccounting, PairwiseComparisonRecord, ResultCell, ResultSheet, ResultTabKind,
+    TableArchetype, VariableRole, XColumnMode,
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::sum::SummaryMoments;
@@ -77,8 +77,12 @@ pub fn run_bland_altman_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ba: &Bl
         });
     }
     res.tabs.push(coord_tab.build());
+    let overlay_ds_index = match &sheet.archetype {
+        TableArchetype::Xy(xy) if ba.xy_compare_x_vs_y.unwrap_or(xy.data_sets.len() == 1) => ba.effective_xy_y_column(),
+        _ => ba.column_a,
+    };
     res.fitted_curves.push(FittedCurveOverlay {
-        data_set_index: ba.column_a,
+        data_set_index: overlay_ds_index,
         equation_id: String::from("BlandAltman"),
         converged: true,
         ambiguous: false,
@@ -110,6 +114,28 @@ pub fn run_bland_altman_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ba: &Bl
     }
     sanitize_result_sheet_floats(&mut res)?;
     Ok(res)
+}
+
+/// Return `(threshold_label, min_adjusted_row_label, volcano_explanation)` matching the
+/// executed multiplicity mode for [`run_multiple_row_t_tests_analysis`].
+const fn multiple_row_multiplicity_labels(method: MultiplicityMethod, is_fdr: bool) -> (&'static str, Option<&'static str>, &'static str) {
+    if method.is_unadjusted() {
+        ("Significance level (alpha)", None, "Per-row test statistics and unadjusted P values are available for Volcano plotting.")
+    } else if matches!(method, MultiplicityMethod::TwoStageBkyFdr) {
+        (
+            "Desired FDR (Q)",
+            Some("Minimum BKY decision value"),
+            "Per-row test statistics and two-stage BKY decision values are available for Volcano plotting.",
+        )
+    } else if is_fdr {
+        ("Desired FDR (Q)", Some("Minimum FDR q value"), "Per-row test statistics and FDR q values are available for Volcano plotting.")
+    } else {
+        (
+            "Significance level (alpha)",
+            Some("Minimum adjusted P"),
+            "Per-row test statistics and multiplicity-adjusted P values are available for Volcano plotting.",
+        )
+    }
 }
 
 /// Execute [`MultipleRowTestsSpec`] row-by-row across two groups and emit a complete [`ResultSheet`]
@@ -206,6 +232,8 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
         }
     };
 
+    let (threshold_label, min_adj_label, hyp_base) = multiple_row_multiplicity_labels(mr.multiplicity.method, is_fdr);
+    let min_raw_alpha = if min_adj_label.is_none() { threshold } else { conf.alpha() };
     let pair_desc = format!("{lbl_a} vs. {lbl_b}");
     let mut summary_tab = KvTabBuilder::new("multiple-row-summary", "Multiple Row t-Tests Summary", ResultTabKind::MainSummary, pair_desc.clone())
         .count("Rows tested", entries.len())
@@ -216,9 +244,11 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
         .count("Significant discoveries", discoveries)
         .text("Test family", variant_label)
         .text("Multiplicity method", format!("{:?}", mr.multiplicity.method))
-        .num("Significance / FDR threshold", threshold)
-        .p("Minimum raw P", min_raw_p, p_fmt, conf.alpha())
-        .p("Minimum adjusted P / q", min_adj_p, p_fmt, threshold);
+        .num(threshold_label, threshold)
+        .p("Minimum raw P", min_raw_p, p_fmt, min_raw_alpha);
+    if let Some(lbl) = min_adj_label {
+        summary_tab = summary_tab.p(lbl, min_adj_p, p_fmt, threshold);
+    }
     if let Some(ref detail) = skipped_detail {
         summary_tab.push_text("Excluded rows", detail.clone());
         summary_tab.push_footnote(format!("Excluded from multiplicity family (only the {} tested rows enter adjustment): {detail}", entries.len()));
@@ -278,7 +308,7 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
                     num_cell(log2_fc),
                     num_cell(e.statistic),
                     num_cell(e.df),
-                    p_cell_at_alpha(e.raw_p, p_fmt, conf.alpha()),
+                    p_cell_at_alpha(e.raw_p, p_fmt, min_raw_alpha),
                     p_cell_at_alpha(e.adjusted_p_or_q, p_fmt, threshold),
                     ResultCell::Boolean(e.significant),
                 ],
@@ -292,7 +322,7 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
                     num_cell(e.difference),
                     num_cell(e.statistic),
                     num_cell(e.df),
-                    p_cell_at_alpha(e.raw_p, p_fmt, conf.alpha()),
+                    p_cell_at_alpha(e.raw_p, p_fmt, min_raw_alpha),
                     p_cell_at_alpha(e.adjusted_p_or_q, p_fmt, threshold),
                     ResultCell::Boolean(e.significant),
                 ],
@@ -323,13 +353,19 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
     if let Some(ref detail) = skipped_detail {
         cmp_tab.push_footnote(format!("Multiplicity family includes the {} tested rows only. Excluded rows: {detail}", entries.len()));
     }
-    cmp_tab.push_footnote(crate::multiplicity::format_sp8_6_family_footnote(
-        &mr.multiplicity,
+    let mut sp8_6_spec = mr.multiplicity.clone();
+    sp8_6_spec.control_column = None;
+    let sp8_6_note = crate::multiplicity::format_sp8_6_family_footnote_with_overrides(
+        &sp8_6_spec,
         entries.len(),
         conf,
+        Some(threshold),
+        None,
         is_lognormal_mode,
         Some(if is_lognormal_mode { curvebook_doc::IntervalCoverage::Marginal } else { curvebook_doc::IntervalCoverage::Omitted }),
-    ));
+    )
+    .replacen("Family: all pairwise comparisons", "Family: row-wise comparisons", 1);
+    cmp_tab.push_footnote(sp8_6_note);
     let dep_note = crate::multiplicity::positive_dependence_note(mr.multiplicity.method.into());
     if let Some(note) = dep_note {
         cmp_tab.push_footnote(note);
@@ -341,7 +377,7 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
     push_scalar(&mut res, "Threshold", None, threshold);
     push_scalar(&mut res, "MinRawP", None, min_raw_p);
     push_scalar(&mut res, "MinAdjustedP", None, min_adj_p);
-    let mut hyp_explanation = String::from("Per-row test statistics and multiplicity-adjusted P/q values are available for Volcano plotting.");
+    let mut hyp_explanation = String::from(hyp_base);
     if let Some(note) = dep_note {
         hyp_explanation.push(' ');
         hyp_explanation.push_str(note);
@@ -386,6 +422,9 @@ struct BlandAltmanExtractedPairs {
 fn extract_bland_altman_pairs(sheet: &DataSheet, ba: &BlandAltmanSpec) -> Result<BlandAltmanExtractedPairs, StatsError> {
     match &sheet.archetype {
         TableArchetype::Column(col) => {
+            if let Some(y_col) = ba.xy_y_column {
+                return Err(StatsError::InvalidParameter { name: "xy_y_column", value: y_col as f64 });
+            }
             if col.subcolumn_mode.is_pre_summarized() {
                 return Err(StatsError::RequiresRawReplicates);
             }
@@ -407,6 +446,9 @@ fn extract_bland_altman_pairs(sheet: &DataSheet, ba: &BlandAltmanSpec) -> Result
             })
         }
         TableArchetype::MultipleVariables(mv) => {
+            if let Some(y_col) = ba.xy_y_column {
+                return Err(StatsError::InvalidParameter { name: "xy_y_column", value: y_col as f64 });
+            }
             if ba.column_a == ba.column_b {
                 return Err(StatsError::InvalidParameter { name: "column_b", value: ba.column_b as f64 });
             }
@@ -436,14 +478,24 @@ fn extract_bland_altman_pairs(sheet: &DataSheet, ba: &BlandAltmanSpec) -> Result
             }
             let compare_x_vs_y = ba.xy_compare_x_vs_y.unwrap_or(xy.data_sets.len() == 1);
             if compare_x_vs_y {
-                // X vs Y[0] mode: require canonical indices (0, 1) regardless of additional Y datasets.
+                // X vs Y[xy_y_column.unwrap_or(0)] mode: require canonical (0, 1) pair indices while
+                // allowing `xy_y_column` to target any Y data set in the XY table.
                 if ba.column_a != 0 {
                     return Err(StatsError::MissingColumn { index: ba.column_a });
                 }
                 if ba.column_b != 1 {
                     return Err(StatsError::MissingColumn { index: ba.column_b });
                 }
-                let ds = xy.data_sets.first().ok_or(StatsError::EmptyInput)?;
+                let y_col = ba.effective_xy_y_column();
+                let ds = xy.data_sets.get(y_col).ok_or(StatsError::MissingColumn { index: y_col })?;
+                let y_col_name = || {
+                    let title = ds.title.trim();
+                    if title.is_empty() { format!("Column {}", y_col + 1) } else { title.to_owned() }
+                };
+                let x_col_name = || {
+                    let title = xy.x_title.trim();
+                    if title.is_empty() { String::from("X") } else { title.to_owned() }
+                };
                 let is_gen = matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. });
                 let active_end = (0..xy.row_count()).rfind(|&r| {
                     let x_cell = xy.materialized_x_cell_at(r);
@@ -451,10 +503,16 @@ fn extract_bland_altman_pairs(sheet: &DataSheet, ba: &BlandAltmanSpec) -> Result
                     x_active || ds.cells.get(r).is_some_and(|subs| subs.iter().any(|c| !c.is_empty() || c.excluded))
                 });
                 let Some(end_row) = active_end else {
-                    return Err(StatsError::EmptyInput);
+                    return Err(if xy.row_count() == 0 {
+                        StatsError::EmptyInput
+                    } else {
+                        StatsError::ReferenceLevelWithoutData { level: y_col_name() }
+                    });
                 };
                 let mut xs = Vec::new();
                 let mut ys = Vec::new();
+                let mut x_has_active_num = false;
+                let mut y_has_active_num = false;
                 let mut non_numeric_cells = 0_usize;
                 let mut excluded_cells = 0_usize;
                 let mut skipped_incomplete_rows = 0_usize;
@@ -468,6 +526,9 @@ fn extract_bland_altman_pairs(sheet: &DataSheet, ba: &BlandAltmanSpec) -> Result
                         non_numeric_cells += 1;
                     }
                     let x_opt = xy.x_summary_at(r)?;
+                    if x_opt.is_some() {
+                        x_has_active_num = true;
+                    }
                     let x_has_entry = is_gen || !x_cell.is_empty() || x_cell.excluded;
                     for cy in ds.cells.get(r).map(Vec::as_slice).unwrap_or(&[]) {
                         if cy.excluded {
@@ -476,7 +537,11 @@ fn extract_bland_altman_pairs(sheet: &DataSheet, ba: &BlandAltmanSpec) -> Result
                         if is_ignored_non_numeric_cell(cy) {
                             non_numeric_cells += 1;
                         }
-                        if let (Some(x), Some(y)) = (x_opt, cy.active_number()) {
+                        let y_opt = cy.active_number();
+                        if y_opt.is_some() {
+                            y_has_active_num = true;
+                        }
+                        if let (Some(x), Some(y)) = (x_opt, y_opt) {
                             xs.push(x);
                             ys.push(y);
                         } else if x_has_entry || !cy.is_empty() || cy.excluded {
@@ -486,6 +551,12 @@ fn extract_bland_altman_pairs(sheet: &DataSheet, ba: &BlandAltmanSpec) -> Result
                     }
                 }
                 if xs.is_empty() {
+                    if !y_has_active_num {
+                        return Err(StatsError::ReferenceLevelWithoutData { level: y_col_name() });
+                    }
+                    if !x_has_active_num {
+                        return Err(StatsError::ReferenceLevelWithoutData { level: x_col_name() });
+                    }
                     return Err(StatsError::EmptyInput);
                 }
                 Ok(BlandAltmanExtractedPairs {
@@ -499,6 +570,9 @@ fn extract_bland_altman_pairs(sheet: &DataSheet, ba: &BlandAltmanSpec) -> Result
                     excluded_cells,
                 })
             } else {
+                if let Some(y_col) = ba.xy_y_column {
+                    return Err(StatsError::InvalidParameter { name: "xy_y_column", value: y_col as f64 });
+                }
                 let dsa = xy.data_sets.get(ba.column_a).ok_or(StatsError::MissingColumn { index: ba.column_a })?;
                 let dsb = xy.data_sets.get(ba.column_b).ok_or(StatsError::MissingColumn { index: ba.column_b })?;
                 if dsa.subcolumn_count() != dsb.subcolumn_count() {
@@ -918,4 +992,71 @@ fn run_single_row_comparison(ra: &[f64], rb: &[f64], mr: &MultipleRowTestsSpec, 
         df: out.df,
         p_val: out.p_value,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{GroupedTable, MultiplicitySpec, SubcolumnMode};
+
+    #[test]
+    fn multiple_row_summary_labels_match_executed_multiplicity_mode() {
+        let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 2).unwrap();
+        grp.row_titles = vec![String::from("Gene1"), String::from("Gene2")];
+        grp.data_sets[0].title = String::from("Ctrl");
+        grp.data_sets[1].title = String::from("Drug");
+        for (r, vals) in [(0, ([10.0, 10.5, 11.0], [15.0, 15.5, 16.0])), (1, ([20.0, 20.5, 21.0], [21.0, 21.5, 22.0]))] {
+            for s in 0..3 {
+                grp.data_sets[0].cells[r][s] = Cell::number(vals.0[s]);
+                grp.data_sets[1].cells[r][s] = Cell::number(vals.1[s]);
+            }
+        }
+        let sheet = DataSheet::new("mr-1", "MR", TableArchetype::Grouped(grp)).unwrap();
+
+        for (method, expected_row, expected_threshold, ban_adjusted) in [
+            (MultiplicityMethod::None, None, "Significance level (alpha)", true),
+            (MultiplicityMethod::FisherLsd, None, "Significance level (alpha)", true),
+            (MultiplicityMethod::HolmBonferroni, Some("Minimum adjusted P"), "Significance level (alpha)", false),
+            (MultiplicityMethod::BenjaminiHochbergFdr, Some("Minimum FDR q value"), "Desired FDR (Q)", false),
+            (MultiplicityMethod::TwoStageBkyFdr, Some("Minimum BKY decision value"), "Desired FDR (Q)", false),
+        ] {
+            let mr = MultipleRowTestsSpec {
+                multiplicity: MultiplicitySpec { method, threshold: 0.05, ..MultiplicitySpec::default() },
+                ..MultipleRowTestsSpec::default()
+            };
+            let spec = AnalysisSpec::new("res-mr", "mr-1", AnalysisKind::MultipleRowTTests(mr.clone())).unwrap();
+            let res = run_multiple_row_t_tests_analysis(&sheet, &spec, &mr).unwrap();
+            let sum = res.tabs.iter().find(|t| t.id == "multiple-row-summary").unwrap();
+            assert!(sum.row_labels.iter().any(|l| l == expected_threshold), "{method:?}: {:?}", sum.row_labels);
+            if let Some(lbl) = expected_row {
+                assert!(sum.row_labels.iter().any(|l| l == lbl), "{method:?} missing {lbl}: {:?}", sum.row_labels);
+            }
+            if ban_adjusted {
+                assert!(
+                    sum.row_labels.iter().all(|l| !l.to_ascii_lowercase().contains("adjusted") && !l.to_ascii_lowercase().contains("fdr")),
+                    "{method:?} summary leaked adjusted/FDR row label: {:?}",
+                    sum.row_labels
+                );
+                let hyp = res.checklist.iter().find(|c| c.assumption == "Multiple row hypothesis testing").unwrap();
+                assert!(hyp.explanation.contains("unadjusted P values"), "{method:?}: {}", hyp.explanation);
+            }
+        }
+
+        // F36: SP8.6 footnote uses executed threshold (not 99% confidence alpha = 0.01) and clears ignored control_column.
+        let mr_99 = MultipleRowTestsSpec {
+            multiplicity: MultiplicitySpec {
+                method: MultiplicityMethod::HolmBonferroni,
+                threshold: 0.05,
+                control_column: Some(0),
+                ..MultiplicitySpec::default()
+            },
+            ..MultipleRowTestsSpec::default()
+        };
+        let mut spec_99 = AnalysisSpec::new("res-mr-99", "mr-1", AnalysisKind::MultipleRowTTests(mr_99.clone())).unwrap();
+        spec_99.confidence_level = ConfidenceLevel::PERCENT_99;
+        let res_99 = run_multiple_row_t_tests_analysis(&sheet, &spec_99, &mr_99).unwrap();
+        let cmp = res_99.tabs.iter().find(|t| t.id == "multiple-row-comparisons").unwrap();
+        assert!(cmp.footnotes.iter().any(|f| f.contains("alpha = 0.0500")), "{:?}", cmp.footnotes);
+        assert!(cmp.footnotes.iter().all(|f| !f.contains("treatment vs. control") && !f.contains("alpha = 0.0100")), "{:?}", cmp.footnotes);
+    }
 }

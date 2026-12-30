@@ -2,14 +2,17 @@
 
 mod cells;
 pub mod convert;
+mod delete_rows_cols;
 mod exclude_clear;
 pub mod import;
 mod multivariate;
+mod reverse_fill;
 mod schema;
 pub mod simulate;
 mod sort_rows;
 mod structure;
 pub mod subcolumn_mode;
+pub mod table_options;
 #[cfg(test)]
 mod tests;
 mod titles;
@@ -24,6 +27,8 @@ pub(crate) use cells::{
     fast_set_cell_outcome_with_recalc, prepare_fast_set_cell_typed,
 };
 pub use convert::ConvertArchetypeParams;
+pub use delete_rows_cols::{DeleteColumnsParams, DeleteRowsParams};
+pub(crate) use delete_rows_cols::{exec_delete_columns, exec_delete_rows};
 pub use exclude_clear::{
     ClearCellsParams, ExcludeCellCoordItem, ExcludeCellsParams, ExcludeCellsWithReasonParams, ExclusionAuditReportParams, FlatRangeBounds,
     TupleOrObjCoord,
@@ -40,6 +45,8 @@ pub use multivariate::{
 pub(crate) use multivariate::{
     exec_recode_levels, exec_set_calculated_variable, exec_set_categorical_order, exec_set_variable_role, exec_unlink_calculated_variable,
 };
+pub use reverse_fill::{FillSeriesParams, FillSeriesProgression, FillSeriesTarget, ReverseRowsParams, compute_fill_series_values};
+pub(crate) use reverse_fill::{exec_fill_series, exec_reverse_rows};
 pub use schema::{BaselineInput, CellPayloadFields, CellRangeInput, ColRef, ColumnEqualsFilterSchema, CoordInput, FlexibleCoordInput};
 pub(super) use schema::{ImportFilterSchema, validate_project_cell_budget, validate_project_cell_budget_after_change};
 use schema::{
@@ -55,6 +62,10 @@ pub use structure::{DuplicateColumnParams, InsertColumnParams, InsertRowsParams}
 pub(crate) use structure::{exec_duplicate_column, exec_insert_column, exec_insert_rows};
 use structure::{remap_after_insert_rows, validate_outbound_live_links_on_insert_rows};
 pub use subcolumn_mode::SetSubcolumnModeParams;
+pub use table_options::{
+    ColumnDesignHintInput, SetColumnDesignHintParams, SetGroupedStructureParams, SetRowTitlesExpandedParams, SetXyModeParams,
+    ThreeWayColumnGroupingInput,
+};
 pub use titles::{SetDisplayDecimalsParams, SetRowTitlesParams, SetSubcolumnTitlesParams, SetTitlesParams};
 pub(crate) use titles::{
     collect_downstream_mv_formulas, collect_downstream_mv_role_names, exec_set_display_decimals, exec_set_group_titles, exec_set_row_titles,

@@ -16,6 +16,8 @@ pub struct PrintDialogState {
     pub last_status: Option<String>,
     #[serde(default)]
     pub submit_to_os: bool,
+    #[serde(skip)]
+    pub open_session_seq: u64,
 }
 
 impl Default for PrintDialogState {
@@ -28,6 +30,7 @@ impl Default for PrintDialogState {
             last_spool_bytes: 0,
             last_status: None,
             submit_to_os: false,
+            open_session_seq: 0,
         }
     }
 }
@@ -36,6 +39,7 @@ impl PrintDialogState {
     /// Initialize dialog settings targeting `active_sheet` (falling back to the first graph or
     /// layout sheet in `doc`) and refresh discovered OS print queues.
     pub fn open_for_document(&mut self, doc: &ProjectDocument, active_sheet: Option<&SheetId>, discovered_printers: Vec<String>) {
+        self.open_session_seq = self.open_session_seq.wrapping_add(1);
         let resolved_id = active_sheet
             .filter(|id| doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some())
             .cloned()

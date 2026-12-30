@@ -153,14 +153,21 @@ pub(crate) fn engine_command_ui_enabled(doc: &curvebook_doc::ProjectDocument, co
         | "table.clearCells"
         | "table.excludeCells"
         | "table.excludeCellsWithReason"
-        | "table.duplicateColumn" => doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen),
+        | "table.duplicateColumn"
+        | "table.fillSeries" => doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen),
+        "table.deleteRows" => {
+            doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen && ds.archetype.row_count() >= 1)
+        }
+        "table.deleteColumns" => {
+            doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen && ds.archetype.column_count() >= 2)
+        }
         "sheet.freeze" => doc
             .active_sheet_id
             .as_ref()
             .is_some_and(|id| doc.data_sheet(id).is_some_and(|ds| !ds.frozen) || doc.result_sheet(id).is_some_and(|rs| !rs.frozen)),
         "sheet.unfreeze" => doc.active_sheet_id.as_ref().is_some_and(|id| doc.is_sheet_frozen(id)),
         "sheet.setColorTag" => doc.active_sheet_id.as_ref().is_some_and(|id| doc.sheet_section(id).is_some()),
-        "table.sortRows" => {
+        "table.sortRows" | "table.reverseRows" => {
             doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| sort_rows_disabled_reason_for_sheet(ds).is_none())
         }
         "sheet.addFloatingNote" => can_add_floating_note(doc),
@@ -195,7 +202,17 @@ pub fn command_tooltip(app: &UiApp, command_id: &str) -> Option<CommandTooltip> 
         });
     }
     UI_COMMANDS.iter().find(|spec| spec.id == command_id).map(|spec| {
-        let shortcut = app.shortcuts.active_combo(spec.id).unwrap_or(spec.shortcut).to_owned();
+        let shortcut = app
+            .shortcuts
+            .active_combo(spec.id)
+            .filter(|s| !s.is_empty())
+            .or_else(|| match spec.id {
+                "ui.select.row" => app.shortcuts.active_combo("table.selectRow"),
+                "ui.select.column" => app.shortcuts.active_combo("table.selectCol"),
+                _ => None,
+            })
+            .unwrap_or(spec.shortcut)
+            .to_owned();
         let (_bucket, menu_path) = ui_command_menu_info(spec.id);
         CommandTooltip {
             command_id: spec.id,
@@ -229,10 +246,10 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.inspector.toggle" => ("menu.view", "View/Inspector"),
         "ui.inspector.open" => ("menu.change", "Change/Format Graph"),
         "ui.inspector.openAxes" => ("menu.change", "Change/Format Axes"),
-        "ui.family.toggle" => ("menu.family", "Family/Show Family Pane"),
-        "ui.family.selectInNavigator" => ("menu.family", "Family/Select Family in Navigator"),
-        "ui.family.goToSource" => ("menu.family", "Family/Go to Source Data"),
-        "ui.family.goToDownstream" => ("menu.family", "Family/Go to Downstream"),
+        "ui.family.toggle" => ("menu.family", "Linked Sheets/Show Linked Sheets"),
+        "ui.family.selectInNavigator" => ("menu.family", "Linked Sheets/Select Linked Sheets in Navigator"),
+        "ui.family.goToSource" => ("menu.family", "Linked Sheets/Go to Source Data"),
+        "ui.family.goToDownstream" => ("menu.family", "Linked Sheets/Go to Downstream"),
         "ui.palette.open" => ("menu.view", "View/Command Palette"),
         "ui.sheet.find" => ("menu.edit", "Edit/Find in Sheet"),
         "ui.zoom.in" => ("menu.view", "View/Zoom/Zoom In"),
@@ -294,6 +311,9 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.table.sortRowsAsc" => ("menu.edit", "Edit/Sort Rows/Sort Rows Ascending"),
         "ui.table.sortRowsDesc" => ("menu.edit", "Edit/Sort Rows/Sort Rows Descending"),
         "ui.table.sortByRowTitles" => ("menu.edit", "Edit/Sort Rows/Sort by Row Titles"),
+        "ui.table.reverseRows" => ("menu.edit", "Edit/Sort Rows/Reverse Row Order"),
+        "ui.table.deleteRows" => ("menu.edit", "Edit/Delete Rows"),
+        "ui.table.deleteColumns" => ("menu.edit", "Edit/Delete Column(s)"),
         "ui.table.simulateDistributions" => ("menu.insert", "Insert/Simulate Distributions"),
         "ui.table.openFormulaBar" => ("menu.insert", "Insert/Calculated Variable"),
         "ui.grid.excludeWithReason" => ("menu.edit", "Edit/Exclusions/Exclude with Reason"),
@@ -306,17 +326,24 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.image.format.open" => ("menu.change", "Change/Format Image"),
         "ui.clipboard.copyForSlides" => ("menu.edit", "Edit/Copy for Slides & Documents"),
         "ui.table.clear" => ("menu.edit", "Edit/Clear"),
+        "ui.select.all" => ("menu.edit", "Edit/Select/Select All"),
+        "ui.select.row" => ("menu.edit", "Edit/Select/Select Row"),
+        "ui.select.column" => ("menu.edit", "Edit/Select/Select Column"),
+        "ui.select.xColumn" => ("menu.edit", "Edit/Select/Select X Column"),
+        "ui.select.excludedCells" => ("menu.edit", "Edit/Select/Select Excluded Cells"),
         "ui.links.refreshExternal" => ("menu.edit", "Edit/Linked Data/Refresh External Links"),
         "ui.links.authorizeExternal" => ("menu.edit", "Edit/Linked Data/Authorize External Links"),
         "ui.links.relinkExternal" => ("menu.edit", "Edit/Linked Data/Relink External Source"),
         "ui.links.unlinkRegion" => ("menu.edit", "Edit/Linked Data/Unlink Region"),
         "ui.sheet.rename.open" => ("menu.edit", "Edit/Rename Sheet"),
-        "ui.sheet.reorder.open" => ("menu.family", "Family/Reorder Sheets"),
+        "ui.sheet.reorder.open" => ("menu.family", "Linked Sheets/Reorder Sheets"),
         "ui.table.insertColumnOrRows.open" => ("menu.insert", "Insert/Insert Column or Rows"),
+        "ui.table.fillSeries.open" => ("menu.insert", "Insert/Data Table/Fill Series"),
         "ui.graph.linkConstant.open" => ("menu.insert", "Insert/Insert Object/Link Constant"),
         "ui.graph.compactLetterDisplay" => ("menu.insert", "Insert/Compact Letter Display"),
         "ui.table.decimalFormat.open" => ("menu.change", "Change/Decimal Format"),
         "ui.table.recodeLevels.open" => ("menu.change", "Change/Recode Levels"),
+        "ui.info.create" => ("menu.insert", "Insert/New Info Sheet"),
         "ui.info.removeConstant" => ("menu.change", "Change/Remove Constant"),
         "ui.graph.goToSourceData" => ("menu.change", "Change/Go to Source Data"),
         "ui.layout.bringToFront" => ("menu.arrange", "Arrange/Order/Bring to Front"),
@@ -398,8 +425,14 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
             doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen && !ds.linked_regions.is_empty())
         }
         "ui.table.openFormulaBar" => doc.data_sheets.iter().any(|ds| matches!(ds.archetype, curvebook_doc::TableArchetype::MultipleVariables(_))),
-        "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles" => {
+        "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles" | "ui.table.reverseRows" => {
             doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| sort_rows_disabled_reason_for_sheet(ds).is_none())
+        }
+        "ui.table.deleteRows" => {
+            doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen && ds.archetype.row_count() >= 1)
+        }
+        "ui.table.deleteColumns" => {
+            doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen && ds.archetype.column_count() >= 2)
         }
         "ui.table.convertArchetype.open"
         | "ui.table.randomSampleRows"
@@ -415,8 +448,19 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
         "ui.layout.bringToFront" | "ui.layout.bringForward" | "ui.layout.sendBackward" | "ui.layout.sendToBack" => {
             doc.active_sheet_id.as_ref().and_then(|id| doc.layout_sheet(id)).is_some_and(|ls| ls.spec.items.len() >= 2)
         }
-        "ui.table.clear" | "ui.grid.excludeWithReason" | "ui.table.insertColumnOrRows.open" => {
+        "ui.table.clear" | "ui.grid.excludeWithReason" | "ui.table.insertColumnOrRows.open" | "ui.table.fillSeries.open" => {
             doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen)
+        }
+        "ui.select.all" | "ui.select.row" | "ui.select.column" => doc
+            .active_sheet_id
+            .as_ref()
+            .and_then(|id| doc.data_sheet(id))
+            .is_some_and(|ds| ds.archetype.row_count() > 0 && ds.archetype.column_count() > 0),
+        "ui.select.xColumn" => doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| {
+            matches!(ds.archetype, curvebook_doc::TableArchetype::Xy(_) | curvebook_doc::TableArchetype::Survival(_)) && ds.archetype.row_count() > 0
+        }),
+        "ui.select.excludedCells" => {
+            doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| ds.archetype.excluded_cell_count() > 0)
         }
         "ui.table.decimalFormat.open" => doc.active_sheet_id.as_ref().is_some_and(|id| {
             doc.data_sheet(id).is_some_and(|ds| !ds.frozen && !matches!(ds.archetype, curvebook_doc::TableArchetype::Nested(_)))
@@ -433,6 +477,7 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
                 || doc.graph_sheets.len() >= 2
                 || doc.layout_sheets.len() >= 2
         }
+        "ui.info.create" => true,
         "ui.info.removeConstant" => doc.active_sheet_id.as_ref().and_then(|id| doc.info_sheet(id)).is_some_and(|info| !info.constants.is_empty()),
         "ui.analyze.quick" => ui_command_enabled_for_doc(doc, "ui.analyze.open"),
         "ui.text.setFont"
@@ -604,15 +649,27 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         | "table.excludeCells"
         | "table.excludeCellsWithReason"
         | "table.duplicateColumn"
+        | "table.fillSeries"
         | "ui.grid.excludeWithReason"
         | "ui.table.clear"
-        | "ui.table.insertColumnOrRows.open" => {
+        | "ui.table.insertColumnOrRows.open"
+        | "ui.table.fillSeries.open" => {
             if doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| ds.frozen) {
                 i18n::tr(loc, "tooltip.disabled.sheet_frozen")
             } else {
                 i18n::tr(loc, "tooltip.disabled.need_unfrozen_data")
             }
         }
+        "table.deleteRows" | "ui.table.deleteRows" => match doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)) {
+            Some(ds) if ds.frozen => i18n::tr(loc, "tooltip.disabled.sheet_frozen"),
+            Some(_) => i18n::tr(loc, "tooltip.disabled.need_rows"),
+            None => i18n::tr(loc, "tooltip.disabled.need_unfrozen_data"),
+        },
+        "table.deleteColumns" | "ui.table.deleteColumns" => match doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)) {
+            Some(ds) if ds.frozen => i18n::tr(loc, "tooltip.disabled.sheet_frozen"),
+            Some(_) => i18n::tr(loc, "tooltip.disabled.need_multiple_cols"),
+            None => i18n::tr(loc, "tooltip.disabled.need_unfrozen_data"),
+        },
         "sheet.addFloatingNote" => {
             if doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| ds.frozen) {
                 i18n::tr(loc, "tooltip.disabled.sheet_frozen")
@@ -627,8 +684,35 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
                 i18n::tr(loc, "tooltip.disabled.need_sheet")
             }
         }
+        "sheet.freeze" => match doc.active_sheet_id.as_ref() {
+            Some(id) if doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some() => "Graph and layout sheets cannot be frozen",
+            Some(id) if doc.info_sheet(id).is_some() => "Info sheets cannot be frozen",
+            Some(id) if doc.is_sheet_frozen(id) => i18n::tr(loc, "tooltip.disabled.sheet_frozen"),
+            _ => "Select a data or result sheet to freeze",
+        },
+        "sheet.unfreeze" => "Active sheet is not frozen",
         "sheet.setColorTag" => i18n::tr(loc, "tooltip.disabled.need_sheet"),
-        "table.sortRows" | "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles" => sort_rows_disabled_reason_tr(doc, loc),
+        "table.sortRows"
+        | "table.reverseRows"
+        | "ui.table.sortRowsAsc"
+        | "ui.table.sortRowsDesc"
+        | "ui.table.sortByRowTitles"
+        | "ui.table.reverseRows" => sort_rows_disabled_reason_tr(doc, loc),
+        "ui.select.all" | "ui.select.row" | "ui.select.column" => match doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)) {
+            None => i18n::tr(loc, "tooltip.disabled.need_data_table"),
+            Some(_) => i18n::tr(loc, "tooltip.disabled.table_empty"),
+        },
+        "ui.select.xColumn" => match doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)) {
+            None => i18n::tr(loc, "tooltip.disabled.need_data_table"),
+            Some(ds) if !matches!(ds.archetype, curvebook_doc::TableArchetype::Xy(_) | curvebook_doc::TableArchetype::Survival(_)) => {
+                i18n::tr(loc, "tooltip.disabled.need_xy_or_survival")
+            }
+            Some(_) => i18n::tr(loc, "tooltip.disabled.table_empty"),
+        },
+        "ui.select.excludedCells" => match doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)) {
+            None => i18n::tr(loc, "tooltip.disabled.need_data_table"),
+            Some(_) => i18n::tr(loc, "tooltip.disabled.no_excluded_cells"),
+        },
         "ui.analyze.open" | "ui.analyze.quick" => i18n::tr(loc, "nav.disabled_need_data"),
         "ui.embeddedTable.format.open" => i18n::tr(loc, "tooltip.disabled.need_embedded_table"),
         "ui.image.format.open" => i18n::tr(loc, "tooltip.disabled.need_embedded_image"),
@@ -819,7 +903,7 @@ mod tests {
                 assert!(seen.insert(item.command_id), "duplicate menu command {}", item.command_id);
             }
         }
-        assert!(seen.len() >= 60 && seen.len() <= 145, "expected curated menu size, got {}", seen.len());
+        assert!(seen.len() >= 60 && seen.len() <= 155, "expected curated menu size, got {}", seen.len());
         Ok(())
     }
 

@@ -3,6 +3,7 @@
 mod apply_pipeline;
 mod clone_family;
 mod create_delete;
+mod create_validate;
 mod floating_notes;
 mod order_extract;
 #[cfg(test)]

@@ -1641,7 +1641,7 @@ fn aud_10_import_wizard_policy_atomicity_unstack_and_transform_modals() -> TestR
     let mut dr_rb = make_commit_driver(app_rb);
     let op0 = dr_rb.state().views.transform_modals.baseline.op;
     assert_eq!(op0, curvebook_doc::BaselineOperation::Difference);
-    dr_rb.click_widget_id("edit.transform.baseline_operation")?;
+    dr_rb.click_widget_id("edit.transform.baseline_operation.ratio")?;
     assert_eq!(dr_rb.state().views.transform_modals.baseline.op, curvebook_doc::BaselineOperation::Ratio);
     let (mut app_ex, sid_ex) = seed_column_app(&[("Ctrl", &[1.0, 2.0])], ColumnDesignHint::UnpairedReplicates);
     let ex = &mut app_ex.canvas_dialogs.exclude_with_reason;

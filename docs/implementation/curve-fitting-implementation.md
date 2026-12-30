@@ -60,7 +60,24 @@ The global Jacobian stacks dataset blocks into one dense matrix whose shared col
      1. Run one unweighted ($w_i = 1$) Levenberg–Marquardt fit from $\theta_0$ so inaccurate starting values do not blow up initial weights.
      2. Evaluate $\hat{y}_i^{(m)} = f(x_i; \hat{\theta}^{(m)})$ across all active observations and form fixed weights $w_i^{(m)} = 1 / |\hat{y}_i^{(m)}|^k$ ($k = 2$ for $1/Y^2$, $k = 1$ for $1/|Y|$, or arbitrary $k$; return `FitStatus::ImpossibleWeights` if $\hat{y}_i^{(m)} = 0$).
      3. Re-optimize $\theta^{(m+1)} = \arg\min_\theta \sum_i w_i^{(m)} (y_i - f(x_i; \theta))^2$ holding $w_i^{(m)}$ fixed during the inner LM loop, then refresh $w_i^{(m+1)}$ from $\hat{y}_i^{(m+1)}$ until relative change in weighted $\text{SS}$ stabilizes within convergence tolerance.
-   - Pre-summarized `(Mean_i, SD_i, n_i)` rows expand sufficient statistics ($n_i \bar{y}_i$, $(n_i - 1) s_i^2$) identically under curve-based weights so results match raw replicate entry exactly. When pure `RobustCauchy` or Stage 1 of `ROUT` is combined with unequal weights, optimization runs unweighted (preventing extreme outliers from receiving inflated weights) and applies the chosen weights to Stage 2 outlier testing, Stage 2 WLS refits, residual tables, and outlier counts.
+   - Pre-summarized `(Mean_i, SD_i, n_i)` rows expand sufficient statistics ($n_i \bar{y}_i$, $(n_i - 1) s_i^2$) identically under curve-based weights so results match raw replicate entry exactly. Pure `RobustCauchy` fits and `ROUT` use the chosen weights in every stage: the Stage 1 robust fit, the RSDR and Stage 2 outlier test, the Stage 2 WLS refit, residual tables, and outlier counts.
+   - **Departure from Motulsky & Brown (2006): the Stage 1 robust fit is weighted.** The paper ("Unequal weighting", Eqs. 19–22) always runs the robust fit unweighted and applies weights only to the outlier test and the refit, because in its simulations outliers with very low $Y$ gained extra weight and pulled the curve. CurveBook instead minimizes the base-weighted Lorentzian merit of §1.1:
+     - *`ObservedY`:* $w_i$ from the observed response is fixed throughout Stage 1.
+     - *`PredictedY`:* `fit_cauchy_predicted_y_irls` starts from an unweighted robust fit, then alternates refreshing $w_i = 1/|\hat{y}_i|^k$ from the robust curve and refitting (at most 25 passes), so a low outlier cannot raise its own weight.
+     - *Why:* when $Y$ spans orders of magnitude with constant %CV, the largest responses dominate an unweighted Stage 1 fit. Its small absolute error at low $Y$ becomes a large relative residual, which flags good points and hides real outliers. `rv37_heteroscedastic_inverse_y2_rout_and_robust_cauchy_use_weighted_residuals` guards this case.
+     - *Evidence:* a one-off comparison on 2026-12-29 (not kept in the repository) of this solver against the paper's unweighted Stage 1. Each cell simulates 600 datasets with Gaussian 10 % CV scatter, $1/Y^2$ weights, and $Q = 1\%$; low outliers are 0.05 × and high outliers 3 × the true mean. The line has 18 points; the 4PL has 8 doses in triplicate.
+
+       | Design | Outliers | Weights from | ≥ 1 good point flagged: weighted / unweighted Stage 1 | All outliers found: weighted / unweighted Stage 1 |
+       |---|---|---|---|---|
+       | Line, $Y$ 7–2,005 | none | `PredictedY` | 2.2 % / 15.8 % | — |
+       | Line, $Y$ 7–2,005 | 1 low | `PredictedY` | 2.0 % / 23.2 % | 99 % / 78 % |
+       | Line, $Y$ 7–2,005 | 1 high | `ObservedY` | 4.8 % / 8.7 % | 95 % / 47 % |
+       | Line, $Y$ 7–2,005 | 3 low | `PredictedY` | 4.5 % / 28.0 % | 95 % / 44 % |
+       | 4PL, $Y$ 20–100 | 1 low | `PredictedY` | 2.7 % / 3.0 % | 100 % / 100 % |
+       | 4PL, $Y$ 20–100 | 3 low | `PredictedY` | 2.5 % / 2.2 % | 100 % / 100 % |
+       | 4PL, $Y$ 20–100 | 3 low | `ObservedY` | 11.2 % / 2.0 % | 53 % / 100 % |
+
+     - *Known cost:* the paper's concern holds for `ObservedY` (the default), as the last row shows; 65 of those 600 weighted fits also returned no usable fit. With three low outliers, unweighted Stage 1 also found all of them more often under `ObservedY` for the line (98 % vs. 84 %) and for a 4PL with $Y$ 2–100 (98 % vs. 91 %). Under `PredictedY`, weighted Stage 1 was clearly better in the two wide-range designs and similar for the 4PL with $Y$ 20–100, where it flagged slightly more good points when there were no outliers (4.5 % vs. 2.5 %). The comparison covers three designs at one noise level, so it supports the direction of the choice, not exact rates.
 2. **Outlier count-only mode & analyzable `"Cleaned data"` tab (Motulsky & Brown 2006):**
    - Extend outlier configuration beyond binary elimination with `OutlierHandling::{None, IdentifyAndCountOnly, Eliminate}` ($Q = 0\%$ disables ROUT) and `emit_cleaned_data_tab: bool`:
      - `IdentifyAndCountOnly`: runs Stage 1 Cauchy IRLS + BH top-$30\%$ FDR detection at threshold $Q$, emits the `Outliers` result tab and per-dataset outlier count without removing flagged points from the least-squares fit.

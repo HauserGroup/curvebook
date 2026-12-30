@@ -1,7 +1,10 @@
 //! Public state and schema types for graph & page-layout configuration modals.
 
 use curvebook_chart::ChartScene;
-use curvebook_doc::{ErrorBarMetric, GraphKind, GraphSpec, SheetId, SummaryMeasure, SurvivalDisplayMetric};
+use curvebook_doc::{
+    ColorChannelMapping, ErrorBarMetric, GraphKind, GraphSpec, MultivariatePlotMode, SheetId, SizeChannelMapping, SummaryMeasure,
+    SurvivalDisplayMetric,
+};
 
 use crate::dialogs_canvas::{ActiveDialog, GraphTypeOption};
 
@@ -110,6 +113,13 @@ pub struct GraphModalEguiState {
     pub pts_border_spinner: ScrubUnitFieldState,
     pub page_callout_draft: String,
     pub(super) page_layout_last_sheet_id: Option<String>,
+    pub(super) last_modal_session_key: Option<(ActiveDialog, u64)>,
+    pub(super) bubble_saved_cat_summary: Option<MultivariatePlotMode>,
+    pub(super) bubble_saved_color_uniform: Option<ColorChannelMapping>,
+    pub(super) bubble_saved_color_cat: Option<ColorChannelMapping>,
+    pub(super) bubble_saved_color_cont: Option<ColorChannelMapping>,
+    pub(super) bubble_saved_size_const: Option<SizeChannelMapping>,
+    pub(super) bubble_saved_size_var: Option<SizeChannelMapping>,
 }
 
 impl Default for GraphModalEguiState {
@@ -129,6 +139,13 @@ impl Default for GraphModalEguiState {
             pts_border_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
             page_callout_draft: String::new(),
             page_layout_last_sheet_id: None,
+            last_modal_session_key: None,
+            bubble_saved_cat_summary: None,
+            bubble_saved_color_uniform: None,
+            bubble_saved_color_cat: None,
+            bubble_saved_color_cont: None,
+            bubble_saved_size_const: None,
+            bubble_saved_size_var: None,
         }
     }
 }
@@ -136,7 +153,10 @@ impl Default for GraphModalEguiState {
 fn reset_scrub_spinner(spinner: &mut ScrubUnitFieldState) {
     spinner.editing = false;
     spinner.dragging = false;
+    spinner.stepping = false;
     spinner.draft_text.clear();
+    spinner.opened_draft_text.clear();
+    spinner.last_committed_value = None;
 }
 
 impl GraphModalEguiState {
@@ -149,6 +169,15 @@ impl GraphModalEguiState {
             || self.eq_font_spinner.editing
             || self.pts_size_spinner.editing
             || self.pts_border_spinner.editing
+    }
+
+    pub(super) fn clear_bubble_toggle_memory(&mut self) {
+        self.bubble_saved_cat_summary = None;
+        self.bubble_saved_color_uniform = None;
+        self.bubble_saved_color_cat = None;
+        self.bubble_saved_color_cont = None;
+        self.bubble_saved_size_const = None;
+        self.bubble_saved_size_var = None;
     }
 
     pub(super) fn reset_all_spinners(&mut self) {

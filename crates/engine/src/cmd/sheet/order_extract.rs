@@ -59,9 +59,9 @@ fn parse_optional_color_tag(raw: Option<&Value>) -> Result<Option<Rgba8>, Engine
                 parse_color_string(trimmed).map(Some).map_err(|err| bad_input_ptr("/color", err.message))
             }
         }
-        Value::Object(_) => serde_json::from_value::<Rgba8>(val.clone())
+        Value::Object(_) => crate::cmd::params::deserialize_strict::<Rgba8>(val, "/color")
             .map(Some)
-            .map_err(|err| bad_input_ptr("/color", format!("invalid `color` Rgba8 object: {err}"))),
+            .map_err(|err| bad_input_ptr("/color", format!("invalid `color` Rgba8 object: {}", err.message))),
         _ => Err(bad_input_ptr("/color", "`color` must be null, a color string (`#RRGGBB`), or an `{ r, g, b, a }` object")),
     }
 }
@@ -291,19 +291,44 @@ fn move_item_to_index<T>(items: &mut Vec<T>, id: &SheetId, target_index: usize, 
 }
 
 pub(crate) fn exec_sheet_reorder(ctx: &mut Ctx<'_>, parsed: ReorderSheetParams) -> Result<CommandOutcome, EngineError> {
-    let section_raw = parsed.folder.as_deref().or(parsed.section.as_deref());
+    let section_folder = match (parsed.folder.as_deref(), parsed.section.as_deref()) {
+        (Some(f), Some(s)) => {
+            let pf = parse_sheet_folder_str(f)?;
+            let ps = parse_sheet_folder_str(s)?;
+            if pf != ps {
+                return Err(bad_input_ptr("/section", format!("conflicting `folder` (`{f}`) and `section` (`{s}`)")));
+            }
+            Some(pf)
+        }
+        (Some(f), None) => Some(parse_sheet_folder_str(f)?),
+        (None, Some(s)) => Some(parse_sheet_folder_str(s)?),
+        (None, None) => None,
+    };
     let prev_first_info = ctx.session.doc.info_sheets.first().map(|i| i.id.clone());
 
     let mut outcome = if let Some(ref order_strs) = parsed.order {
-        let raw_folder = section_raw.ok_or_else(|| bad_input("`sheet.reorder` with `order` requires `section` or `folder`"))?;
-        let folder = parse_sheet_folder_str(raw_folder)?;
+        for (present, ptr, name) in [
+            (parsed.sheet_id.is_some(), "/sheet_id", "sheet_id"),
+            (parsed.from_index.is_some(), "/from_index", "from_index"),
+            (parsed.to_index.is_some(), "/to_index", "to_index"),
+            (parsed.index.is_some(), "/index", "index"),
+        ] {
+            if present {
+                return Err(bad_input_ptr(ptr, format!("`{name}` cannot be combined with explicit `order`")));
+            }
+        }
+        let folder = section_folder.ok_or_else(|| bad_input("`sheet.reorder` with `order` requires `section` or `folder`"))?;
         let ordered = reorder_by_explicit_order(&mut ctx.session.doc, folder, order_strs)?;
         let section = folder.section();
         let ordered_strs: Vec<&str> = ordered.iter().map(SheetId::as_str).collect();
         CommandOutcome::mutated("sheet.reorder", "reordered section sheets", json!({ "section": format!("{section:?}"), "order": ordered_strs }))
-    } else if parsed.sheet_id.is_none() && (parsed.folder.is_some() || parsed.from_index.is_some()) {
-        let raw_folder = section_raw.ok_or_else(|| bad_input("`sheet.reorder` missing `folder`"))?;
-        let folder = parse_sheet_folder_str(raw_folder)?;
+    } else if parsed.sheet_id.is_none() && (section_folder.is_some() || parsed.from_index.is_some()) {
+        if let (Some(ti), Some(ix)) = (parsed.to_index, parsed.index)
+            && ti != ix
+        {
+            return Err(bad_input_ptr("/index", format!("conflicting `to_index` ({ti}) and `index` ({ix})")));
+        }
+        let folder = section_folder.ok_or_else(|| bad_input("`sheet.reorder` missing `folder`"))?;
         let from_index = parsed.from_index.ok_or_else(|| bad_input("`sheet.reorder` requires `from_index`"))?;
         let to_index = parsed.to_index.or(parsed.index).ok_or_else(|| bad_input("`sheet.reorder` requires `to_index`"))?;
         ctx.session.doc.reorder_sheet(folder, from_index, to_index)?;
@@ -313,6 +338,14 @@ pub(crate) fn exec_sheet_reorder(ctx: &mut Ctx<'_>, parsed: ReorderSheetParams) 
             json!({ "folder": format!("{folder:?}"), "from_index": from_index, "to_index": to_index }),
         )
     } else {
+        if parsed.from_index.is_some() {
+            return Err(bad_input_ptr("/from_index", "`from_index` cannot be combined with `sheet_id`"));
+        }
+        if let (Some(ix), Some(ti)) = (parsed.index, parsed.to_index)
+            && ix != ti
+        {
+            return Err(bad_input_ptr("/to_index", format!("conflicting `index` ({ix}) and `to_index` ({ti})")));
+        }
         let raw_sheet =
             parsed.sheet_id.as_deref().ok_or_else(|| bad_input("`sheet.reorder` requires `sheet_id` or (`folder`, `from_index`, `to_index`)"))?;
         let id = parse_sheet_id(raw_sheet)?;
@@ -323,8 +356,8 @@ pub(crate) fn exec_sheet_reorder(ctx: &mut Ctx<'_>, parsed: ReorderSheetParams) 
             .sheet_section(&id)
             .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("sheet `{}` not found", id.as_str())))?;
 
-        if let Some(raw_folder) = section_raw {
-            let expected_section = parse_sheet_folder_str(raw_folder)?.section();
+        if let Some(folder) = section_folder {
+            let expected_section = folder.section();
             if expected_section != section {
                 return Err(bad_input(format!("sheet `{}` belongs to `{section:?}`, not `{expected_section:?}`", id.as_str())));
             }
@@ -661,6 +694,12 @@ pub(crate) fn exec_sheet_clear_origin(ctx: &mut Ctx<'_>, parsed: ClearOriginPara
     }
 
     let (cleared_ids, cleared_label): (Vec<String>, Option<String>) = if let Some(ref raw_label) = parsed.source_label {
+        if parsed.all_from_same_source.is_some() {
+            return Err(bad_input_ptr(
+                "/all_from_same_source",
+                "`all_from_same_source` applies only when targeting by `sheet_id`, not `source_label`",
+            ));
+        }
         let label = raw_label.trim();
         if label.is_empty() {
             return Err(bad_input_ptr("/source_label", "sheet.clearOrigin `source_label` must not be empty"));

@@ -8,6 +8,29 @@ use crate::prelude::*;
 
 use curvebook_ui_egui::dialogs_canvas::AnalyzeDialogState;
 
+fn scroll_modal_to_widget(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str) {
+    let is_vis = |drv: &EguiHumanPathDriver<'_, ShellTestState>| {
+        drv.frame_meta().find_by_widget_id(wid).is_some_and(|e| e.clipped_rect.is_positive() && e.clipped_rect.height() >= 8.0)
+    };
+    if is_vis(driver) {
+        return;
+    }
+    let anchor = driver
+        .frame_meta()
+        .find_by_widget_id("edit.desc.normality_only")
+        .or_else(|| driver.frame_meta().find_by_widget_id("edit.desc.more_metrics_toggle"))
+        .map_or(egui::pos2(640.0, 380.0), |n| n.clipped_rect.center());
+    for dy in [-200.0_f32, 200.0_f32] {
+        for _ in 0..14 {
+            let _ = driver.wheel_at(anchor, egui::vec2(0.0, dy));
+            driver.run_settled();
+            if is_vis(driver) {
+                return;
+            }
+        }
+    }
+}
+
 #[test]
 fn descriptive_modal_custom_upper_percentile_round_trip() {
     let (doc, _) = seed_column_doc(
@@ -30,11 +53,13 @@ fn descriptive_modal_custom_upper_percentile_round_trip() {
     let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
     let mut driver = make_shell_driver_with_state(ShellTestState::new(app).with_commit_all().with_merge_passes(), ViewportMetrics::default(), tokens);
 
+    scroll_modal_to_widget(&mut driver, "edit.desc.custom_pct_toggle");
     assert!(driver.frame_meta().find_by_widget_id("edit.desc.custom_pct_toggle").is_some());
     assert!(driver.frame_meta().find_by_widget_id("edit.desc.custom_pct").is_none());
 
     driver.click_widget_id("edit.desc.custom_pct_toggle").unwrap();
     driver.run_settled();
+    scroll_modal_to_widget(&mut driver, "edit.desc.custom_pct");
     assert!(driver.frame_meta().find_by_widget_id("edit.desc.custom_pct").is_some());
 
     for invalid in ["40", "100"] {
@@ -66,7 +91,9 @@ fn descriptive_modal_custom_upper_percentile_round_trip() {
     let doc2 = driver.state().app.document().clone();
     assert!(driver.state_mut().app.canvas_dialogs.open_edit_parameters(&doc2, &res_id));
     driver.run_settled();
+    scroll_modal_to_widget(&mut driver, "edit.desc.custom_pct");
     assert!(driver.frame_meta().find_by_widget_id("edit.desc.custom_pct").is_some());
+    scroll_modal_to_widget(&mut driver, "edit.desc.custom_pct_toggle");
     driver.click_widget_id("edit.desc.custom_pct_toggle").unwrap();
     driver.run_settled();
     assert!(driver.frame_meta().find_by_widget_id("edit.desc.custom_pct").is_none());
@@ -327,4 +354,348 @@ fn standalone_normality_lognormality_and_dual_qq_ui_round_trip() {
     driver.click_widget_id("modal.ok").unwrap();
     driver.run_settled();
     assert_eq!(driver.state().app.document().graph_sheet(&gid).unwrap().spec.kind, GraphKind::Diagnostic(DiagnosticPlotKind::LognormalQqPlot));
+}
+
+#[test]
+fn gui_descriptive_default_omits_normality_and_km_defaults_holm_for_three_cohorts() {
+    use curvebook_doc::{Cell, DataSheet, MultiplicityMethod, ResultStatus, SurvivalAnalysisSpec, SurvivalTable, TableArchetype};
+
+    // 1. GUI Descriptive Statistics defaults run_normality_battery = false (no normality tab).
+    let (doc, col_id) = seed_column_doc(
+        "GUI Descriptive Default",
+        "col-def",
+        "Assay",
+        ColumnDesignHint::UnpairedReplicates,
+        &[("Ctrl", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("Drug", &[2.0, 3.0, 4.0, 5.0, 6.0])],
+    )
+    .unwrap();
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    app.sync_views();
+    let snap = app.document().clone();
+    assert!(app.canvas_dialogs.open_analyze_dialog(&snap, &col_id));
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut driver = make_shell_driver_with_state(ShellTestState::new(app).with_commit_all().with_merge_passes(), ViewportMetrics::default(), tokens);
+    driver.click_widget_id("analyze.entry.stats.descriptive").unwrap();
+    driver.click_widget_id("modal.ok").unwrap();
+    driver.run_settled();
+    driver.click_widget_id("modal.ok").unwrap();
+    driver.run_settled();
+    let rs_desc = driver.state().app.document().result_sheets.last().expect("created descriptive result");
+    assert_eq!(rs_desc.status, ResultStatus::UpToDate);
+    assert!(matches!(&rs_desc.analysis.kind, AnalysisKind::DescriptiveStats(d) if !d.run_normality_battery));
+    assert!(rs_desc.tabs.iter().all(|t| t.id != "normality" && t.id != "normal-qq"));
+
+    // 2. GUI Kaplan-Meier: 3-cohort Survival table defaults to HolmBonferroni; unchecking 1 cohort drops to None.
+    let mut s3 = SurvivalTable::new(3, 9).unwrap();
+    s3.cohorts[0].title = String::from("Ctrl");
+    s3.cohorts[1].title = String::from("Low");
+    s3.cohorts[2].title = String::from("High");
+    for (r, (t, c, ev)) in
+        [(2.0, 0, 1.0), (5.0, 0, 1.0), (8.0, 0, 0.0), (3.0, 1, 1.0), (6.0, 1, 1.0), (9.0, 1, 0.0), (4.0, 2, 1.0), (8.0, 2, 1.0), (12.0, 2, 0.0)]
+            .into_iter()
+            .enumerate()
+    {
+        s3.times[r] = Cell::number(t);
+        s3.cohorts[c].cells[r][0] = Cell::number(ev);
+    }
+    let mut s2 = SurvivalTable::new(2, 6).unwrap();
+    s2.cohorts[0].title = String::from("Ctrl");
+    s2.cohorts[1].title = String::from("Drug");
+    for (r, (t, c, ev)) in [(2.0, 0, 1.0), (5.0, 0, 1.0), (8.0, 0, 0.0), (3.0, 1, 1.0), (7.0, 1, 1.0), (10.0, 1, 0.0)].into_iter().enumerate() {
+        s2.times[r] = Cell::number(t);
+        s2.cohorts[c].cells[r][0] = Cell::number(ev);
+    }
+    let mut surv_doc = curvebook_doc::ProjectDocument::default();
+    let s3_id = SheetId::new("surv-3");
+    let s2_id = SheetId::new("surv-2");
+    surv_doc.add_data_sheet(DataSheet::new(s3_id.clone(), "Surv3", TableArchetype::Survival(s3)).unwrap()).unwrap();
+    surv_doc.add_data_sheet(DataSheet::new(s2_id.clone(), "Surv2", TableArchetype::Survival(s2)).unwrap()).unwrap();
+
+    // 3-cohort KM -> HolmBonferroni by default.
+    let mut surv_app = UiApp::from_session(Session::from_document(surv_doc));
+    surv_app.sync_views();
+    let snap3 = surv_app.document().clone();
+    assert!(surv_app.canvas_dialogs.open_analyze_dialog(&snap3, &s3_id));
+    let tokens2 = Tokens::from_theme_spec(&surv_app.theme, &surv_app.locale);
+    let mut km_driver =
+        make_shell_driver_with_state(ShellTestState::new(surv_app).with_commit_all().with_merge_passes(), ViewportMetrics::default(), tokens2);
+    km_driver.click_widget_id("analyze.entry.stats.survival_km").unwrap();
+    km_driver.click_widget_id("modal.ok").unwrap();
+    km_driver.run_settled();
+    km_driver.click_widget_id("modal.ok").unwrap();
+    km_driver.run_settled();
+    let rs_km3 = km_driver.state().app.document().result_sheets.last().expect("km3 result");
+    assert!(matches!(
+        &rs_km3.analysis.kind,
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) if multiplicity.method == MultiplicityMethod::HolmBonferroni
+    ));
+
+    // 3-cohort KM with 1 cohort unchecked in Analyze dialog -> drops default to None.
+    let snap3b = km_driver.state().app.document().clone();
+    assert!(km_driver.state_mut().app.canvas_dialogs.open_analyze_dialog(&snap3b, &s3_id));
+    km_driver.run_settled();
+    km_driver.click_widget_id("analyze.entry.stats.survival_km").unwrap();
+    km_driver.click_widget_id("analyze.dataset.2").unwrap();
+    km_driver.run_settled();
+    assert_eq!(km_driver.state().app.canvas_dialogs.analyze.km_multiplicity_method, MultiplicityMethod::None);
+    km_driver.click_widget_id("modal.ok").unwrap();
+    km_driver.run_settled();
+    // Duplicate prompt -> Create new
+    if matches!(km_driver.state().app.canvas_dialogs.active_dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::DuplicateAnalysisPrompt { .. }) {
+        km_driver.click_widget_id("modal.ok").unwrap();
+        km_driver.run_settled();
+    }
+    km_driver.click_widget_id("modal.ok").unwrap();
+    km_driver.run_settled();
+    let rs_km3_sub = km_driver.state().app.document().result_sheets.last().expect("km3 sub2 result");
+    assert!(matches!(
+        &rs_km3_sub.analysis.kind,
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) if multiplicity.method == MultiplicityMethod::None
+    ));
+
+    // 2-cohort KM -> None by default.
+    let snap2 = km_driver.state().app.document().clone();
+    assert!(km_driver.state_mut().app.canvas_dialogs.open_analyze_dialog(&snap2, &s2_id));
+    km_driver.run_settled();
+    km_driver.click_widget_id("analyze.entry.stats.survival_km").unwrap();
+    km_driver.click_widget_id("modal.ok").unwrap();
+    km_driver.run_settled();
+    km_driver.click_widget_id("modal.ok").unwrap();
+    km_driver.run_settled();
+    let rs_km2 = km_driver.state().app.document().result_sheets.last().expect("km2 result");
+    assert!(matches!(
+        &rs_km2.analysis.kind,
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) if multiplicity.method == MultiplicityMethod::None
+    ));
+}
+
+#[test]
+fn gui_mv_km_cohort_switch_updates_pending_default_and_preserves_explicit_or_saved() {
+    use curvebook_doc::{MultipleVariablesTable, MultiplicityMethod, SurvivalAnalysisSpec, VariableRole};
+
+    // MV table with Time, Status, Sex (2 levels -> None), and Arm (4 levels -> HolmBonferroni).
+    let mut mv = MultipleVariablesTable::new(4, 12).unwrap();
+    mv.variables[0].title = String::from("Time");
+    mv.variables[1].title = String::from("Status");
+    mv.variables[2].title = String::from("Sex");
+    mv.variables[3].title = String::from("Arm");
+    mv.variables[2].lock_role(VariableRole::Categorical);
+    mv.variables[3].lock_role(VariableRole::Categorical);
+    let sex_levels = ["F", "M"];
+    let arm_levels = ["A", "B", "C", "D"];
+    for r in 0..12 {
+        mv.variables[0].cells[r] = Cell::number((r + 1) as f64 * 2.0);
+        mv.variables[1].cells[r] = Cell::number(if r % 4 == 3 { 0.0 } else { 1.0 });
+        mv.variables[2].cells[r] = Cell::text(sex_levels[r % 2]);
+        mv.variables[3].cells[r] = Cell::text(arm_levels[r % 4]);
+    }
+    let mut doc = ProjectDocument::default();
+    let mv_id = SheetId::try_new("mv-km-cohort-switch").unwrap();
+    doc.add_data_sheet(DataSheet::new(mv_id.clone(), "MV Survival", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+
+    let draft_km_mult = |app: &UiApp| -> MultiplicityMethod {
+        match &app.canvas_dialogs.edit_params.draft.as_ref().expect("draft").kind {
+            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => multiplicity.method,
+            other => panic!("expected KM draft, got {other:?}"),
+        }
+    };
+
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    app.sync_views();
+    let snap = app.document().clone();
+    assert!(app.canvas_dialogs.open_analyze_dialog(&snap, &mv_id));
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut driver = make_shell_driver_with_state(ShellTestState::new(app).with_commit_all().with_merge_passes(), ViewportMetrics::default(), tokens);
+
+    // 1. Open new KM dialog (`pending_create = true`): defaults to `None` for 2-level `Sex`.
+    driver.state_mut().app.canvas_dialogs.analyze.search_query = String::from("Kaplan");
+    driver.run_settled();
+    driver.click_widget_id("analyze.entry.stats.survival_km").unwrap();
+    driver.click_widget_id("modal.ok").unwrap();
+    driver.run_settled();
+    assert!(driver.state().app.canvas_dialogs.edit_params.pending_create);
+    assert_eq!(draft_km_mult(&driver.state().app), MultiplicityMethod::None);
+
+    // 2. Switch Cohort to `Arm` (col 3, 4 levels) on Data tab -> updates to HolmBonferroni.
+    driver.click_widget_id("edit.tab.data").unwrap();
+    driver.run_settled();
+    driver.click_widget_id("edit.km.group.3").unwrap();
+    driver.run_settled();
+    assert_eq!(draft_km_mult(&driver.state().app), MultiplicityMethod::HolmBonferroni);
+
+    // 3. Switch Cohort back to `Sex` (col 2, 2 levels) -> drops back to None.
+    driver.click_widget_id("edit.km.group.2").unwrap();
+    driver.run_settled();
+    assert_eq!(draft_km_mult(&driver.state().app), MultiplicityMethod::None);
+
+    // 4. Explicit user choice `None` (even when already `None`) is preserved when switching to `Arm`.
+    driver.click_widget_id("edit.tab.multiple_comparisons").unwrap();
+    driver.run_settled();
+    driver.click_widget_id("edit.post_hoc.none").unwrap();
+    driver.run_settled();
+    assert!(driver.state().app.canvas_dialogs.edit_params.km_multiplicity_explicit);
+    assert_eq!(draft_km_mult(&driver.state().app), MultiplicityMethod::None);
+    driver.click_widget_id("edit.tab.data").unwrap();
+    driver.run_settled();
+    driver.click_widget_id("edit.km.group.3").unwrap();
+    driver.run_settled();
+    assert_eq!(draft_km_mult(&driver.state().app), MultiplicityMethod::None, "explicit None must survive Cohort switch to 4-level Arm");
+
+    // 5. Commit saved KM analysis with `Sex` + `None` (explicitly choose Sex then OK).
+    driver.click_widget_id("edit.km.group.2").unwrap();
+    driver.run_settled();
+    driver.click_widget_id("modal.ok").unwrap();
+    driver.run_settled();
+    let saved_rs_id = driver.state().app.document().result_sheets.last().expect("saved km").id.clone();
+
+    // 6. Re-open existing saved KM analysis (`!pending_create`): switching Cohort to `Arm` MUST NOT shift multiplicity (SP4.3).
+    let snap_saved = driver.state().app.document().clone();
+    assert!(driver.state_mut().app.canvas_dialogs.open_edit_parameters(&snap_saved, &saved_rs_id));
+    driver.run_settled();
+    assert!(!driver.state().app.canvas_dialogs.edit_params.pending_create);
+    assert_eq!(draft_km_mult(&driver.state().app), MultiplicityMethod::None);
+    driver.click_widget_id("edit.tab.data").unwrap();
+    driver.run_settled();
+    driver.click_widget_id("edit.km.group.3").unwrap();
+    driver.run_settled();
+    assert_eq!(draft_km_mult(&driver.state().app), MultiplicityMethod::None, "saved KM analysis must not shift multiplicity on Cohort edit (SP4.3)");
+}
+
+#[test]
+fn descriptive_gui_and_headless_produce_identical_shorter_default_table() {
+    let (doc, sid) = seed_column_doc(
+        "Descriptive Parity",
+        "col-par",
+        "Assay",
+        ColumnDesignHint::UnpairedReplicates,
+        &[("Control", &[2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0])],
+    )
+    .unwrap();
+
+    // 1. Headless CLI/MCP path (`Session::execute` with `kind: "descriptive"`).
+    let mut headless = Session::from_document(doc.clone());
+    let out = headless.execute("stats.run", json!({ "source_sheet_id": "col-par", "kind": "descriptive" })).unwrap();
+    let headless_id = SheetId::try_new(out.payload["sheet_id"].as_str().unwrap()).unwrap();
+    let headless_tab = headless.document().result_sheet(&headless_id).unwrap().tabs.iter().find(|t| t.id == "desc-summary").unwrap().clone();
+
+    // 2. GUI path via `AnalyzeDialogState` -> `analysis.run`.
+    let mut dlg = AnalyzeDialogState::default();
+    dlg.open_for_data_sheet(doc.data_sheet(&sid).unwrap());
+    dlg.select_catalog_entry("stats.descriptive");
+    let intent = dlg.build_create_new_intent().expect("gui analysis.run intent");
+    let mut gui_sess = Session::from_document(doc);
+    let gui_out = gui_sess.execute(&intent.command_id, intent.params).unwrap();
+    let gui_id = SheetId::try_new(gui_out.payload["sheet_id"].as_str().unwrap()).unwrap();
+    let gui_tab = gui_sess.document().result_sheet(&gui_id).unwrap().tabs.iter().find(|t| t.id == "desc-summary").unwrap().clone();
+
+    assert_eq!(gui_tab.row_labels, headless_tab.row_labels);
+    assert_eq!(gui_tab.rows, headless_tab.rows);
+    for expected in ["Minimum", "Median", "Mean", "Coefficient of variation (%)"] {
+        assert!(gui_tab.row_labels.iter().any(|l| l == expected), "missing `{expected}`");
+    }
+    for hidden in ["Geometric mean", "Harmonic mean", "Quadratic mean (RMS)", "Skewness", "Sum"] {
+        assert!(!gui_tab.row_labels.iter().any(|l| l == hidden), "unexpected specialist row `{hidden}`");
+    }
+}
+
+#[test]
+fn descriptive_more_statistics_disclosure_staging_badge_and_hidden_error_guard() {
+    let (doc, _) = seed_column_doc(
+        "Descriptive Staging",
+        "col-stg",
+        "Staging Data",
+        ColumnDesignHint::UnpairedReplicates,
+        &[("Assay", &[2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0])],
+    )
+    .unwrap();
+    let mut session = Session::from_document(doc);
+    let _ = session.execute("stats.run", json!({ "sheet_id": "res-stg", "source_sheet_id": "col-stg", "kind": "descriptive" })).unwrap();
+    let res_id = SheetId::try_new("res-stg").unwrap();
+
+    let mut app = UiApp::from_session(session);
+    app.sync_views();
+    let snap = app.document().clone();
+    assert!(app.canvas_dialogs.open_edit_parameters(&snap, &res_id));
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut driver = make_shell_driver_with_state(ShellTestState::new(app).with_commit_all().with_merge_passes(), ViewportMetrics::default(), tokens);
+
+    // 1. Fresh new analysis opens with the 5 core metrics visible and `More statistics` collapsed.
+    for core_wid in [
+        "edit.desc.metric.min_max_range",
+        "edit.desc.metric.quartiles",
+        "edit.desc.metric.mean_sd_sem",
+        "edit.desc.metric.ci_of_mean",
+        "edit.desc.metric.cv_percent",
+    ] {
+        assert!(driver.frame_meta().find_by_widget_id(core_wid).is_some(), "missing core widget `{core_wid}`");
+    }
+    assert!(driver.frame_meta().find_by_widget_id("edit.desc.more_metrics_toggle").is_some());
+    assert!(!driver.state().views.stats_modals.desc_more_metrics_open);
+    assert!(driver.frame_meta().find_by_widget_id("edit.desc.metric.harmonic_mean").is_none());
+    assert!(driver.frame_meta().find_by_widget_id("edit.desc.custom_pct_toggle").is_none());
+
+    // 2. Toggling `More statistics` open and closed never mutates the analysis draft (Pitfall 36).
+    let draft_before = driver.state().app.canvas_dialogs.edit_params.draft.clone();
+    driver.click_widget_id("edit.desc.more_metrics_toggle").unwrap();
+    driver.run_settled();
+    assert!(driver.state().views.stats_modals.desc_more_metrics_open);
+    assert_eq!(driver.state().app.canvas_dialogs.edit_params.draft, draft_before);
+    driver.click_widget_id("edit.desc.more_metrics_toggle").unwrap();
+    driver.run_settled();
+    assert!(!driver.state().views.stats_modals.desc_more_metrics_open);
+    assert_eq!(driver.state().app.canvas_dialogs.edit_params.draft, draft_before);
+
+    // 3. Enabling a specialist metric and collapsing shows `(1 modified)` badge.
+    scroll_modal_to_widget(&mut driver, "edit.desc.more_metrics_toggle");
+    driver.click_widget_id("edit.desc.more_metrics_toggle").unwrap();
+    driver.run_settled();
+    scroll_modal_to_widget(&mut driver, "edit.desc.metric.sum");
+    driver.click_widget_id("edit.desc.metric.sum").unwrap();
+    driver.run_settled();
+    scroll_modal_to_widget(&mut driver, "edit.desc.more_metrics_toggle");
+    driver.click_widget_id("edit.desc.more_metrics_toggle").unwrap();
+    driver.run_settled();
+    assert!(!driver.state().views.stats_modals.desc_more_metrics_open);
+    let badge_lbl = driver.frame_meta().find_by_widget_id("edit.desc.more_metrics_toggle").unwrap().label.clone();
+    assert!(badge_lbl.contains("(1 modified)"), "expected modified badge, got `{badge_lbl}`");
+
+    // 4. Hidden-error guard: invalid trim % forces `More statistics` open and blocks collapsing until fixed.
+    driver.click_widget_id("edit.desc.more_metrics_toggle").unwrap();
+    driver.run_settled();
+    scroll_modal_to_widget(&mut driver, "edit.desc.metric.trimmed_mean");
+    driver.click_widget_id("edit.desc.metric.trimmed_mean").unwrap();
+    driver.run_settled();
+    scroll_modal_to_widget(&mut driver, "edit.desc.trim_percent");
+    set_textbox(&mut driver, "edit.desc.trim_percent", "75").unwrap();
+    assert!(driver.state().views.stats_modals.numeric_field_errors.contains_key("edit.desc.trim_percent"));
+    scroll_modal_to_widget(&mut driver, "edit.desc.more_metrics_toggle");
+    driver.click_widget_id("edit.desc.more_metrics_toggle").unwrap();
+    driver.run_settled();
+    assert!(driver.state().views.stats_modals.desc_more_metrics_open, "invalid trim % must keep More statistics open");
+    // Even if forced closed programmatically, next frame re-opens it immediately.
+    driver.state_mut().views.stats_modals.desc_more_metrics_open = false;
+    driver.run_settled();
+    assert!(driver.state().views.stats_modals.desc_more_metrics_open, "hidden trim % error must force More statistics open");
+
+    // Fixing trim % allows collapsing again.
+    scroll_modal_to_widget(&mut driver, "edit.desc.trim_percent");
+    set_textbox(&mut driver, "edit.desc.trim_percent", "10").unwrap();
+    assert!(!driver.state().views.stats_modals.numeric_field_errors.contains_key("edit.desc.trim_percent"));
+    scroll_modal_to_widget(&mut driver, "edit.desc.more_metrics_toggle");
+    driver.click_widget_id("edit.desc.more_metrics_toggle").unwrap();
+    driver.run_settled();
+    assert!(!driver.state().views.stats_modals.desc_more_metrics_open, "fixed error should allow collapsing");
+
+    // 5. Same hidden-error guard for custom upper percentile.
+    driver.click_widget_id("edit.desc.more_metrics_toggle").unwrap();
+    driver.run_settled();
+    scroll_modal_to_widget(&mut driver, "edit.desc.custom_pct_toggle");
+    driver.click_widget_id("edit.desc.custom_pct_toggle").unwrap();
+    driver.run_settled();
+    scroll_modal_to_widget(&mut driver, "edit.desc.custom_pct");
+    set_textbox(&mut driver, "edit.desc.custom_pct", "100").unwrap();
+    assert!(driver.state().views.stats_modals.numeric_field_errors.contains_key("edit.desc.custom_pct"));
+    driver.state_mut().views.stats_modals.desc_more_metrics_open = false;
+    driver.run_settled();
+    assert!(driver.state().views.stats_modals.desc_more_metrics_open, "hidden custom percentile error must force More statistics open");
 }

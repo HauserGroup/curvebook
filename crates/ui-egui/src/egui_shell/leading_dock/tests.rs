@@ -1,4 +1,5 @@
 use super::*;
+use crate::egui_shell::test_harness::EguiUnitHarness;
 use crate::egui_shell::tokens::{Tokens, color32_to_rgba8};
 use crate::theme::UiThemeMode;
 use curvebook_doc::ProjectDocument;
@@ -76,32 +77,13 @@ fn r20_21_navigator_family_multi_source_tooltips_and_actionable_disabled_reasons
     doc.active_sheet_id = Some(gs.id.clone());
 
     let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
-    app.execute_command("sheet.select", json!({ "sheet_id": "g-multi" })).expect("select");
+    app.execute_command("sheet.select", json!({ "sheet_id": "ds-alpha", "mode": "navigator" })).expect("scope ds-alpha");
+    app.execute_command("sheet.select", json!({ "sheet_id": "g-multi", "mode": "family" })).expect("select g-multi");
     app.family_open = true;
     app.sync_views();
-    let tokens = Tokens::default();
-    let ctx = egui::Context::default();
-    ctx.all_styles_mut(|s| tokens.configure_style(s));
-    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let h = EguiUnitHarness::new(1280.0, 720.0).with_fonts();
 
     let mut state = LeadingDockEguiState::default();
-
-    fn collect_shape_texts(shapes: &[egui::epaint::ClippedShape], out: &mut Vec<String>) {
-        for cs in shapes {
-            collect_rec(&cs.shape, out);
-        }
-    }
-    fn collect_rec(s: &egui::epaint::Shape, out: &mut Vec<String>) {
-        match s {
-            egui::epaint::Shape::Text(t) => out.push(t.galley.text().to_owned()),
-            egui::epaint::Shape::Vec(v) => {
-                for c in v {
-                    collect_rec(c, out);
-                }
-            }
-            _ => {}
-        }
-    }
 
     let run_pass = |st: &mut LeadingDockEguiState,
                     events: Vec<egui::Event>,
@@ -109,53 +91,36 @@ fn r20_21_navigator_family_multi_source_tooltips_and_actionable_disabled_reasons
                     enabled: bool,
                     rail: bool|
      -> (Vec<String>, FrameInspectMeta, Rect, Rect) {
-        let mut n_rect = Rect::NOTHING;
-        let mut f_rect = Rect::NOTHING;
-        let mut meta = FrameInspectMeta::new();
-        let mut out = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
-                time: Some(time),
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                meta.begin_pass(ui.ctx());
-                let mut intents = PendingUiIntents::new();
-                let layout = tokens.metrics.solve_shell_layout(crate::egui_shell::layout::ShellLayoutInput {
-                    viewport_w_pt: 1280.0,
-                    viewport_h_pt: 720.0,
-                    empty_workspace: false,
-                    navigator_open: true,
-                    inspector_open: true,
-                    family_open: true,
-                    leading_user_collapsed: rail,
-                    trailing_user_collapsed: false,
-                    leading_width_override_pt: None,
-                    trailing_width_override_pt: None,
-                    host_draws_menu_bar: false,
-                    is_rtl: false,
-                });
-                let _ = render_leading_dock(
-                    ui,
-                    &app,
-                    st,
-                    LeadingDockContext { tokens: &tokens, layout, enabled, focused: true },
-                    &mut meta,
-                    &mut intents,
-                );
-                if let Some(n) = meta.find_by_widget_id("nav.sheet.g-multi") {
-                    n_rect = n.clipped_rect;
-                }
-                if let Some(f) = meta.find_by_widget_id("family.node.g-multi") {
-                    f_rect = f.clipped_rect;
-                }
-            },
-        );
-        out.textures_delta.clear();
-        let mut texts = Vec::new();
-        collect_shape_texts(&out.shapes, &mut texts);
-        (texts, meta, n_rect, f_rect)
+        let res = h.run_with_input(h.raw_input_at(time, events), |ui, tokens, meta, intents| {
+            let layout = tokens.metrics.solve_shell_layout(crate::egui_shell::layout::ShellLayoutInput {
+                viewport_w_pt: 1280.0,
+                viewport_h_pt: 720.0,
+                empty_workspace: false,
+                navigator_open: true,
+                inspector_open: true,
+                family_open: true,
+                leading_user_collapsed: rail,
+                trailing_user_collapsed: false,
+                leading_width_override_pt: None,
+                trailing_width_override_pt: None,
+                host_draws_menu_bar: false,
+                is_rtl: false,
+            });
+            let _ = render_leading_dock(
+                ui,
+                &app,
+                st,
+                LeadingDockContext { tokens, layout, enabled, focused: true, family_focused: false },
+                meta,
+                intents,
+            );
+            let n_rect = meta.find_by_widget_id("nav.sheet.g-multi").map_or(Rect::NOTHING, |n| n.clipped_rect);
+            let f_rect = meta.find_by_widget_id("family.node.g-multi").map_or(Rect::NOTHING, |f| f.clipped_rect);
+            (n_rect, f_rect)
+        });
+        let texts = res.texts();
+        let (n_rect, f_rect) = res.value;
+        (texts, res.meta, n_rect, f_rect)
     };
 
     // Collapsed rail with modal active (`enabled=false`) must expose actionable disabled reasons, never "unavailable" / "modal active".
@@ -199,17 +164,10 @@ fn r29_7_navigator_group_headers_render_as_section_larger_than_small() {
     let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
     app.sync_views();
 
-    let tokens = Tokens::default();
-    let ctx = egui::Context::default();
-    ctx.all_styles_mut(|s| tokens.configure_style(s));
-    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let h = EguiUnitHarness::new(1280.0, 720.0).with_fonts();
     let mut state = LeadingDockEguiState::default();
 
-    let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))), ..Default::default() };
-    let mut out = ctx.run_ui(raw, |ui| {
-        let mut meta = FrameInspectMeta::new();
-        meta.begin_pass(ui.ctx());
-        let mut intents = PendingUiIntents::new();
+    let out = h.run(|ui, tokens, meta, intents| {
         let layout = tokens.metrics.solve_shell_layout(crate::egui_shell::layout::ShellLayoutInput {
             viewport_w_pt: 1280.0,
             viewport_h_pt: 720.0,
@@ -228,12 +186,12 @@ fn r29_7_navigator_group_headers_render_as_section_larger_than_small() {
             ui,
             &app,
             &mut state,
-            LeadingDockContext { tokens: &tokens, layout, enabled: true, focused: true },
-            &mut meta,
-            &mut intents,
+            LeadingDockContext { tokens, layout, enabled: true, focused: true, family_focused: false },
+            meta,
+            intents,
         );
     });
-    out.textures_delta.clear();
+    let tokens = &h.tokens;
 
     fn find_galley_font_size(shape: &egui::Shape, needle: &str) -> Option<(f32, egui::FontFamily)> {
         match shape {
@@ -390,70 +348,42 @@ fn localize_nav_subtitle_translates_german_graph_kinds_and_preserves_english() {
 }
 
 #[test]
-fn solve_family_pane_height_handles_standalone_auto_overflow_pinned_and_focus_modes() {
-    let mut state = LeadingDockEguiState::default();
+fn solve_nav_split_heights_respects_default_bounds_minimums_and_short_docks() {
     let inner_h = 732.0;
     let splitter_h = 4.0;
+    let avail = inner_h - splitter_h;
 
-    // 1. Standalone single-sheet stays comfortable (~72 pt) without cramping the bottom edge.
-    let solo = state::solve_family_pane_height(inner_h, splitter_h, 240.0, 72.0, 1, &state);
-    assert!((solo - 72.0).abs() <= 0.5, "solo={solo}");
+    // 1. Default 0.68 split allocates 68% of dock height to Navigator and remainder to Linked sheets.
+    let (nav_def, fam_def) = state::solve_nav_split_heights(inner_h, splitter_h, crate::workspace_prefs::DEFAULT_NAV_SPLIT_FRACTION);
+    assert!((nav_def - inner_h * 0.68).abs() <= 0.5, "nav_def={nav_def}");
+    assert!((nav_def + fam_def - avail).abs() <= 0.01, "sum={} vs avail={avail}", nav_def + fam_def);
 
-    // 2. Both panes fit -> Family gets exact natural height (8-sheet example: 260 pt).
-    let fit8 = state::solve_family_pane_height(inner_h, splitter_h, 468.0, 260.0, 8, &state);
-    assert!((fit8 - 260.0).abs() <= 0.5, "fit8={fit8}");
+    // 2. Clamps out-of-bounds fractions into 0.30..=0.85 and falls back to 0.68 on NaN.
+    let (nav_lo, fam_lo) = state::solve_nav_split_heights(inner_h, splitter_h, 0.10);
+    assert!((nav_lo - inner_h * 0.30).abs() <= 0.5, "nav_lo={nav_lo}");
+    assert!((nav_lo + fam_lo - avail).abs() <= 0.01);
 
-    // 3. Large Navigator + small 2-sheet Family -> Family stays compact without dead whitespace.
-    let small_on_big = state::solve_family_pane_height(inner_h, splitter_h, 1000.0, 104.0, 2, &state);
-    assert!((small_on_big - 104.0).abs() <= 0.5, "small_on_big={small_on_big}");
+    let (nav_hi, fam_hi) = state::solve_nav_split_heights(inner_h, splitter_h, 0.99);
+    assert!((nav_hi - inner_h * 0.85).abs() <= 0.5, "nav_hi={nav_hi}");
+    assert!((nav_hi + fam_hi - avail).abs() <= 0.01);
 
-    // 4. Both panes overflow -> balanced ~55 / 45 split (42%..=48% for Family).
-    let both_full = state::solve_family_pane_height(inner_h, splitter_h, 900.0, 500.0, 15, &state);
-    assert!(both_full >= inner_h * 0.42 && both_full <= inner_h * 0.48 + 0.5, "both_full={both_full}");
+    let (nav_nan, _) = state::solve_nav_split_heights(inner_h, splitter_h, f32::NAN);
+    assert!((nav_nan - nav_def).abs() <= 0.01);
 
-    // 5. User-pinned splitter ratio honored.
-    state.family_split_user_pinned = true;
-    state.nav_split_fraction = 0.40;
-    let pinned = state::solve_family_pane_height(inner_h, splitter_h, 468.0, 260.0, 8, &state);
-    assert!((pinned - inner_h * 0.60).abs() <= 0.5, "pinned={pinned}");
+    // 3. Small window temporarily enforces 140 pt Navigator and 96 pt Linked sheets minimums without mutating saved fraction.
+    let small_h = 280.0;
+    let small_avail = small_h - splitter_h;
+    let (nav_min, fam_after_nav_min) = state::solve_nav_split_heights(small_h, splitter_h, 0.30);
+    assert!((nav_min - 140.0).abs() <= 0.01, "expected 140 pt Navigator floor, got {nav_min}");
+    assert!((nav_min + fam_after_nav_min - small_avail).abs() <= 0.01);
 
-    // 6. Focus-expanded mode allocates ~70% height.
-    state.family_focused_expanded = true;
-    let focused = state::solve_family_pane_height(inner_h, splitter_h, 468.0, 260.0, 8, &state);
-    assert!((focused - inner_h * 0.70).abs() <= 0.5, "focused={focused}");
-}
+    let (nav_after_fam_min, fam_min) = state::solve_nav_split_heights(small_h, splitter_h, 0.85);
+    assert!((fam_min - 96.0).abs() <= 0.01, "expected 96 pt Linked sheets floor, got {fam_min}");
+    assert!((nav_after_fam_min + fam_min - small_avail).abs() <= 0.01);
 
-#[test]
-fn cb_1294_nested_height_reads_is_two_line_from_visible_nodes_without_scanning_all_entries() {
-    let mut app = crate::UiApp::new();
-    app.nav.nesting_mode = crate::workspace_nav::NavigatorNestingMode::NestedResultsUnderData;
-    app.nav.all_entries.clear();
-    let state = LeadingDockEguiState::default();
-    let tokens = Tokens::default();
-
-    let single_nodes = vec![VisibleNavNode {
-        node: NavigatorTreeNode::Sheet(curvebook_doc::SheetId::new("orphan-sheet")),
-        parent: None,
-        can_collapse: false,
-        collapsed: false,
-        first_child: None,
-        is_two_line: false,
-    }];
-    let two_line_nodes = vec![VisibleNavNode {
-        node: NavigatorTreeNode::Sheet(curvebook_doc::SheetId::new("orphan-sheet")),
-        parent: None,
-        can_collapse: false,
-        collapsed: false,
-        first_child: None,
-        is_two_line: true,
-    }];
-
-    let h_single = state::estimate_navigator_needed_height(&app, &state, &single_nodes, &tokens);
-    let h_two = state::estimate_navigator_needed_height(&app, &state, &two_line_nodes, &tokens);
-    assert!(
-        (h_two - h_single - tokens.metrics.space_lg).abs() <= 1.0,
-        "two-line VisibleNavNode must add space_lg without consulting app.nav.all_entries: single={h_single}, two={h_two}"
-    );
+    // 4. Very short dock below 140 + 96 pt shares proportionally without overflow.
+    let (tiny_nav, tiny_fam) = state::solve_nav_split_heights(224.0, splitter_h, 0.68);
+    assert!(tiny_nav > 0.0 && tiny_fam > 0.0 && (tiny_nav + tiny_fam - 220.0).abs() <= 0.01);
 }
 
 #[test]
@@ -480,45 +410,38 @@ fn cb_1327_family_row_skips_tooltip_popup_when_unhovered_and_builds_hover_summar
     assert!(summary.contains("Sources (2): Alpha, Beta"), "expected graph hover summary: {summary}");
 
     let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc));
-    let _ = app.execute_command("sheet.select", json!({ "sheet_id": "g-multi" }));
+    let _ = app.execute_command("sheet.select", json!({ "sheet_id": "ds-1", "mode": "navigator" }));
+    let _ = app.execute_command("sheet.select", json!({ "sheet_id": "g-multi", "mode": "family" }));
     app.family_open = true;
     app.sync_views();
-    let ctx = egui::Context::default();
-    let tokens = Tokens::default();
-    ctx.all_styles_mut(|s| tokens.configure_style(s));
-    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let h = EguiUnitHarness::new(1280.0, 720.0).with_fonts();
 
     let mut state = LeadingDockEguiState::default();
-    let mut meta = FrameInspectMeta::new();
-    let mut intents = PendingUiIntents::new();
-    let mut out =
-        ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))), ..Default::default() }, |ui| {
-            meta.begin_pass(ui.ctx());
-            let layout = tokens.metrics.solve_shell_layout(crate::egui_shell::layout::ShellLayoutInput {
-                viewport_w_pt: 1280.0,
-                viewport_h_pt: 720.0,
-                empty_workspace: false,
-                navigator_open: true,
-                inspector_open: true,
-                family_open: true,
-                leading_user_collapsed: false,
-                trailing_user_collapsed: false,
-                leading_width_override_pt: None,
-                trailing_width_override_pt: None,
-                host_draws_menu_bar: false,
-                is_rtl: false,
-            });
-            let _ = render_leading_dock(
-                ui,
-                &app,
-                &mut state,
-                LeadingDockContext { tokens: &tokens, layout, enabled: true, focused: true },
-                &mut meta,
-                &mut intents,
-            );
+    let res = h.run(|ui, tokens, meta, intents| {
+        let layout = tokens.metrics.solve_shell_layout(crate::egui_shell::layout::ShellLayoutInput {
+            viewport_w_pt: 1280.0,
+            viewport_h_pt: 720.0,
+            empty_workspace: false,
+            navigator_open: true,
+            inspector_open: true,
+            family_open: true,
+            leading_user_collapsed: false,
+            trailing_user_collapsed: false,
+            leading_width_override_pt: None,
+            trailing_width_override_pt: None,
+            host_draws_menu_bar: false,
+            is_rtl: false,
         });
-    out.textures_delta.clear();
-    let fam = meta.find_by_widget_id("family.node.g-multi");
+        let _ = render_leading_dock(
+            ui,
+            &app,
+            &mut state,
+            LeadingDockContext { tokens, layout, enabled: true, focused: true, family_focused: false },
+            meta,
+            intents,
+        );
+    });
+    let fam = res.meta.find_by_widget_id("family.node.g-multi");
     assert!(
         fam.is_some_and(|e| e.label.contains("Combined Graph (current, 2 upstream sources)")),
         "expected full family AccessKit label when unhovered"
@@ -600,31 +523,28 @@ fn cb_1889_navigator_keyboard_ignores_hover_without_focus() -> Result<(), Box<dy
     app.nav.active_pane = crate::workspace_nav::ActiveWorkspacePane::MainCanvasOrGrid;
     let mut state = LeadingDockEguiState { nav_pointer_hovered: true, ..Default::default() };
     let nodes = state::collect_visible_nav_nodes(None, &app, &state);
-    let tokens = Tokens::default();
-    let layout = tokens.metrics.solve_shell_layout(crate::egui_shell::ShellLayoutInput {
-        viewport_w_pt: 1280.0,
-        viewport_h_pt: 800.0,
-        empty_workspace: false,
-        navigator_open: true,
-        inspector_open: false,
-        family_open: false,
-        leading_user_collapsed: false,
-        trailing_user_collapsed: false,
-        leading_width_override_pt: None,
-        trailing_width_override_pt: None,
-        host_draws_menu_bar: false,
-        is_rtl: false,
-    });
-    let dock_ctx = LeadingDockContext { tokens: &tokens, layout, enabled: true, focused: false };
-    let mut intents = PendingUiIntents::default();
-    let ctx = egui::Context::default();
-    let mut raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))), ..Default::default() };
+    let h = EguiUnitHarness::new(600.0, 400.0);
+    let mut raw = h.raw_input();
     raw.events.push(egui::Event::Key { key: Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
-    let mut out = ctx.run_ui(raw, |ui| {
-        state::handle_navigator_keyboard(ui, &app, &mut state, &dock_ctx, &nodes, &mut intents);
+    let res = h.run_with_input(raw, |ui, tokens, _, intents| {
+        let layout = tokens.metrics.solve_shell_layout(crate::egui_shell::ShellLayoutInput {
+            viewport_w_pt: 1280.0,
+            viewport_h_pt: 800.0,
+            empty_workspace: false,
+            navigator_open: true,
+            inspector_open: false,
+            family_open: false,
+            leading_user_collapsed: false,
+            trailing_user_collapsed: false,
+            leading_width_override_pt: None,
+            trailing_width_override_pt: None,
+            host_draws_menu_bar: false,
+            is_rtl: false,
+        });
+        let dock_ctx = LeadingDockContext { tokens, layout, enabled: true, focused: false, family_focused: false };
+        state::handle_navigator_keyboard(ui, &app, &mut state, &dock_ctx, &nodes, intents);
     });
-    out.textures_delta.clear();
-    assert!(intents.is_empty(), "CB-1889: ArrowDown while hovered (unfocused) must not steal keyboard navigation from data grid");
+    assert!(res.intents.is_empty(), "CB-1889: ArrowDown while hovered (unfocused) must not steal keyboard navigation from data grid");
     Ok(())
 }
 

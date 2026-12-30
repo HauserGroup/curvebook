@@ -19,18 +19,23 @@ pub use summary_matrix::*;
 mod assumptions;
 mod biostats;
 mod biostats_anova;
+mod biostats_auc;
+mod biostats_multivariate;
 mod formula;
 mod hook_parser;
 mod level_numbering;
 mod multiplicity;
 mod power;
 mod regression;
+mod survival_defaults;
 mod transforms;
 mod validate;
 
 pub use assumptions::*;
 pub use biostats::*;
 pub use biostats_anova::*;
+pub use biostats_auc::*;
+pub use biostats_multivariate::*;
 pub use formula::*;
 pub use hook_parser::*;
 pub use level_numbering::*;
@@ -612,6 +617,7 @@ impl AnalysisKind {
     #[must_use]
     pub fn multiplicity_spec(&self) -> Option<&MultiplicitySpec> {
         match self {
+            Self::TwoGroupComparison(s) if s.method.is_one_sample() => Some(&s.multiplicity),
             Self::OneWayAnova(s) => Some(&s.multiplicity),
             Self::FactorialAnova(s) => Some(&s.multiplicity),
             Self::Ancova(s) => Some(&s.multiplicity),
@@ -682,7 +688,8 @@ pub struct AnalysisSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub study_intent: Option<StudyIntent>,
     /// Groups counted by the level numbers in `kind` (control, selected pairs, preselected cells) of an
-    /// analysis on a Multiple Variables table; empty when `kind` stores no such number.
+    /// analysis on a Multiple Variables table, or by a text that quotes one of its values; empty when there
+    /// is no such number.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub level_numbering: Vec<LevelNumbering>,
     /// Concrete statistical, regression, or transformation payload.
@@ -974,7 +981,7 @@ mod linear_spec_tests {
 
     #[test]
     fn linear_regression_spec_backward_compat_and_deming_error_spec() {
-        assert_eq!(CURRENT_SCHEMA_VERSION, 16);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 17);
 
         let levene_default: LeveneTestSpec = serde_json::from_str("{}").unwrap();
         assert_eq!(levene_default.center, LeveneCenter::Median);

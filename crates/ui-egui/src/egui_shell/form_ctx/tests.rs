@@ -448,3 +448,43 @@ fn numeric_errors_and_stepper_names_follow_the_interface_language() {
     assert_ne!(expected, "Decrease Alfa");
     assert_eq!(find_ak_node(&out, dec.accesskit_id).and_then(|n| n.label()), Some(expected.as_str()));
 }
+
+#[test]
+fn method_disclosure_names_active_choice_when_closed_and_plain_label_when_open() {
+    let run_header = |locale: &str, label: &str, open: bool, active_choice: Option<&str>| -> (String, Option<String>, Option<bool>, bool) {
+        let tokens = Tokens::from_theme_spec(&crate::theme::UiThemeSpec::default(), locale);
+        let ctx = test_ctx_with_a11y(&tokens);
+        let mut meta = FrameInspectMeta::default();
+        let mut out = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(560.0, 120.0))), ..Default::default() },
+            |ui| {
+                let mut form = FormCtx::modal(ui, &tokens, &mut meta);
+                let _ = form.modal_method_disclosure_with_tooltip("test.more_methods", label, open, active_choice, "Show more");
+            },
+        );
+        let entry = meta.find_by_widget_id("test.more_methods").expect("method disclosure entry");
+        let ak = find_ak_node(&out, entry.accesskit_id).expect("method disclosure AccessKit node");
+        assert_eq!(ak.role(), AkRole::DisclosureTriangle);
+        let res = (entry.label.clone(), ak.label().map(str::to_owned), ak.is_expanded(), entry.ellipsized);
+        out.textures_delta.clear();
+        res
+    };
+
+    let (lbl, ak_lbl, exp, elided) = run_header("en", "More methods", false, Some("Barnard's exact test"));
+    assert_eq!(lbl, "More methods: Barnard's exact test");
+    assert_eq!(ak_lbl.as_deref(), Some("More methods: Barnard's exact test"));
+    assert_eq!(exp, Some(false));
+    assert!(!elided);
+
+    let (lbl_open, ak_open, exp_open, _) = run_header("en", "More methods", true, Some("Barnard's exact test"));
+    assert_eq!(lbl_open, "More methods");
+    assert_eq!(ak_open.as_deref(), Some("More methods"));
+    assert_eq!(exp_open, Some(true));
+
+    let (lbl_none, _, _, _) = run_header("en", "More methods", false, None);
+    assert_eq!(lbl_none, "More methods");
+
+    let (lbl_de, _, _, elided_de) = run_header("de", "Weitere Methoden", false, Some("Barnard's exact test"));
+    assert_eq!(lbl_de, "Weitere Methoden: Barnard's exact test");
+    assert!(!elided_de);
+}

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use curvebook_ui_egui::control_io::host_routing::{HostPrefFingerprint, capture_pref_fingerprint};
-use curvebook_ui_egui::dialogs_canvas::ExportFigureState;
+use curvebook_ui_egui::dialogs_canvas::{ExportFigureState, ImportWizardSavedPreset};
 use curvebook_ui_egui::interaction::ViewportMetrics;
 use curvebook_ui_egui::menus::{CuratedMenuNode, curated_menu_bar};
 use curvebook_ui_egui::theme::UiThemeMode;
@@ -24,6 +24,8 @@ pub struct DesktopPrefFingerprint {
     pub bool_prefs: Vec<(&'static str, bool)>,
     /// Sticky Export Figure default; control-plane exports update it without a GUI intent.
     pub export_figure_default: Option<ExportFigureState>,
+    /// Saved Import Wizard default preset (`R34.8`).
+    pub import_wizard_preset: Option<ImportWizardSavedPreset>,
 }
 
 /// Capture the current desktop preference fingerprint for `app`.
@@ -33,6 +35,7 @@ pub fn capture_desktop_pref_fingerprint(app: &UiApp) -> DesktopPrefFingerprint {
         host: capture_pref_fingerprint(app),
         bool_prefs: BOOL_PREF_SPECS.iter().map(|spec| (spec.key, (spec.get)(app))).collect(),
         export_figure_default: app.saved_export_figure_default().cloned(),
+        import_wizard_preset: app.saved_import_wizard_preset().cloned(),
     }
 }
 

@@ -51,7 +51,6 @@ pub(in crate::egui_shell::welcome_hub) fn build_empty_create_params(
             }
             WelcomeArchetypeChoice::Grouped => {
                 map.insert(String::from("subcolumn_mode"), json!(subcolumn_mode_from_index(schema.y_subcolumn_kind.max(1), schema.subcols)));
-                map.insert(String::from("replicates"), json!(schema.subcols.clamp_or_lo(1, 256)));
                 map.insert(String::from("row_factor_title"), json!(schema.row_factor_title));
                 map.insert(String::from("column_factor_title"), json!(schema.column_factor_title));
             }

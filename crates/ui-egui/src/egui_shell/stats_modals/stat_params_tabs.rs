@@ -7,7 +7,7 @@ use egui::Ui;
 use crate::UiApp;
 use crate::dialogs_canvas::EditAnalysisParametersState;
 use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, StepperRowSpec, edit_analysis_draft};
-use crate::egui_shell::stat_anova_modal::{column_titles_for_draft, multiplicity_hover_help};
+use crate::egui_shell::stat_anova_modal::{column_titles_for_draft, multiplicity_hover_help, post_hoc_banner_name};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
 use crate::i18n::tr;
 use crate::modal_predicates::{ControlEnablement, r1b_post_hoc_option_enabled, r4_two_group_diagnostics};
@@ -189,6 +189,9 @@ pub(super) fn render_stat_diagnostics_tab(
                         if let AnalysisKind::LinearRegression(l) = kind {
                             if is_conf {
                                 l.confidence_bands = !lin.confidence_bands;
+                                if !l.confidence_bands {
+                                    l.working_hotelling_bands = false;
+                                }
                             } else {
                                 l.prediction_bands = !lin.prediction_bands;
                             }
@@ -229,7 +232,7 @@ pub(super) fn render_stat_diagnostics_tab(
 
 /// Return `true` when `method` lives inside `stat_params`'s collapsed "More methods" disclosure (`I5.6`).
 #[must_use]
-pub(super) const fn is_secondary_stat_post_hoc_method(method: MultiplicityMethod) -> bool {
+pub(in super::super) const fn is_secondary_stat_post_hoc_method(method: MultiplicityMethod) -> bool {
     !matches!(
         method,
         MultiplicityMethod::TukeyHsd
@@ -241,12 +244,44 @@ pub(super) const fn is_secondary_stat_post_hoc_method(method: MultiplicityMethod
     )
 }
 
+fn km_multiplicity_slug(method: MultiplicityMethod) -> Option<&'static str> {
+    match method {
+        MultiplicityMethod::None => Some("none"),
+        MultiplicityMethod::TukeyHsd => Some("tukey"),
+        MultiplicityMethod::Sidak => Some("sidak"),
+        MultiplicityMethod::Bonferroni => Some("bonferroni"),
+        MultiplicityMethod::HolmBonferroni => Some("holm_bonferroni"),
+        MultiplicityMethod::Hochberg => Some("hochberg"),
+        MultiplicityMethod::Hommel => Some("hommel"),
+        MultiplicityMethod::HolmSidak => Some("holm_sidak"),
+        MultiplicityMethod::DunnettT3 => Some("dunnett_t3"),
+        MultiplicityMethod::GamesHowell => Some("games_howell"),
+        MultiplicityMethod::TamhaneT2 => Some("tamhane_t2"),
+        MultiplicityMethod::DunnRankSum => Some("dunn"),
+        MultiplicityMethod::LinearTrend => Some("linear_trend"),
+        MultiplicityMethod::BenjaminiHochbergFdr => Some("bh"),
+        MultiplicityMethod::BenjaminiYekutieliFdr => Some("by"),
+        MultiplicityMethod::TwoStageBkyFdr => Some("bky"),
+        MultiplicityMethod::NewmanKeuls => Some("newman_keuls"),
+        MultiplicityMethod::Duncan => Some("duncan"),
+        MultiplicityMethod::FisherLsd => Some("fisher_lsd"),
+        MultiplicityMethod::Scheffe => Some("scheffe"),
+        MultiplicityMethod::Dunnett { .. } => Some("dunnett"),
+    }
+}
+
 fn apply_stat_multiplicity_method(
     spec: &curvebook_doc::AnalysisSpec,
     method: MultiplicityMethod,
     control_factor: Option<usize>,
     intents: &mut PendingUiIntents,
 ) {
+    if matches!(spec.kind, AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { .. }))
+        && let Some(slug) = km_multiplicity_slug(method)
+    {
+        intents.push(UiIntent::StatParams(crate::egui_shell::StatParamsIntent::SetMultiplicityMethod { slug: String::from(slug) }));
+        return;
+    }
     let clear_pairs = !curvebook_doc::MultiplicitySpec::supports_selected_pairs(method);
     let clear_ctrl = matches!(method, MultiplicityMethod::Dunnett { .. }) || !curvebook_doc::MultiplicitySpec::supports_control_column(method);
     edit_analysis_draft(spec, intents, |kind| {
@@ -294,7 +329,11 @@ pub(in super::super) fn factorial_control_levels(
 ///
 /// The numbers and names come from the numbering that the analysis itself uses, so the name shown
 /// is the group that is compared.
-pub(in super::super) fn dunnett_control_options(doc: &ProjectDocument, spec: &curvebook_doc::AnalysisSpec) -> (String, Vec<(usize, String)>) {
+pub(in super::super) fn dunnett_control_options(
+    doc: &ProjectDocument,
+    spec: &curvebook_doc::AnalysisSpec,
+    locale: &str,
+) -> (String, Vec<(usize, String)>) {
     let source_ds = spec.source_sheet_id.as_ref().and_then(|src| super::super::helpers::resolve_source_data_sheet(doc, src));
     let numbering = source_ds.and_then(|ds| match (&spec.kind, &ds.archetype) {
         (AnalysisKind::Ancova(anc), TableArchetype::MultipleVariables(_)) => curvebook_stats::anova::ancova_level_numbering(ds, spec, anc),
@@ -318,6 +357,11 @@ pub(in super::super) fn dunnett_control_options(doc: &ProjectDocument, spec: &cu
                     TableArchetype::MultipleVariables(mv) => {
                         fac.multifactor_columns.get(factor).and_then(|&c| mv.variables.get(c)).map(|v| format!("Dunnett Control Level ({})", v.title))
                     }
+                    TableArchetype::Grouped(_) if fac.three_way => {
+                        let factors = crate::egui_shell::stats_modals::factorial_question::factorial_factor_metadata(doc, spec, fac, locale);
+                        factors.iter().find(|(idx, _, _)| *idx == factor).map(|(_, lbl, _)| format!("Control Level ({lbl})"))
+                    }
+                    TableArchetype::Grouped(_) if factor == 0 => Some(format!("Control Level ({})", tr(locale, "stat_params.fac.row_factor"))),
                     _ => None,
                 };
                 return (title.unwrap_or_else(|| String::from("Dunnett Control Level")), levels.into_iter().nth(factor).unwrap_or_default());
@@ -360,7 +404,9 @@ pub(super) fn render_stat_multiplicity_tab(
         _ => MultiplicityMethod::None,
     };
     let is_row_t = matches!(spec.kind, AnalysisKind::MultipleRowTTests(_));
-    let (ctrl_card_title, ctrl_options) = dunnett_control_options(app.document(), spec);
+    let locale = tokens.locale;
+    let m = tokens.metrics;
+    let (ctrl_card_title, ctrl_options) = dunnett_control_options(app.document(), spec, locale);
     let (control_factor, factor_levels) = match &spec.kind {
         AnalysisKind::FactorialAnova(f) => factorial_control_levels(app.document(), spec, f),
         _ => (None, Vec::new()),
@@ -374,8 +420,15 @@ pub(super) fn render_stat_multiplicity_tab(
             if ctrl_options.iter().any(|(idx, _)| *idx == cand) { cand } else { ctrl_options.first().map_or(0, |(idx, _)| *idx) }
         }
     };
-    let locale = tokens.locale;
-    let m = tokens.metrics;
+    if matches!(spec.kind, AnalysisKind::FactorialAnova(_)) {
+        super::super::factorial_question::render_factorial_posthoc_question_controls(ui, app.document(), spec, state, tokens, meta, intents);
+        if cur == MultiplicityMethod::None {
+            state.numeric_field_errors.remove("edit.fac.preselected_pairs");
+            state.numeric_field_errors.remove("edit.fac.comparison_family_mode");
+            ui.add(egui::Label::new(egui::RichText::new(tr(locale, "stat_params.fac.optin_hint")).small().color(tokens.text_muted)).wrap());
+            return;
+        }
+    }
     let gate = |method: MultiplicityMethod| {
         if is_row_t
             && matches!(
@@ -417,12 +470,12 @@ pub(super) fn render_stat_multiplicity_tab(
         }
 
         form.ui.add_space(m.space_xs);
-        let secondary_modified = usize::from(is_secondary_stat_post_hoc_method(cur));
-        if form.modal_disclosure_with_tooltip(
+        let active_secondary = is_secondary_stat_post_hoc_method(cur).then(|| post_hoc_banner_name(locale, cur));
+        if form.modal_method_disclosure_with_tooltip(
             "edit.post_hoc.more_toggle",
             tr(locale, "stat_params.post_hoc.more_methods"),
             state.stat_more_post_hoc_open,
-            secondary_modified,
+            active_secondary,
             "Show additional FWER, step-up, simultaneous contrast, and adaptive FDR multiplicity methods.",
         ) {
             state.stat_more_post_hoc_open = !state.stat_more_post_hoc_open;
@@ -474,7 +527,14 @@ pub(super) fn render_stat_multiplicity_tab(
         }
     });
 
-    if let MultiplicityMethod::Dunnett { control_column } = cur
+    let active_ctrl_col = match &spec.kind {
+        AnalysisKind::Ancova(a) => a.multiplicity.effective_control_column(),
+        AnalysisKind::FactorialAnova(f) => f.multiplicity.effective_control_column(),
+        AnalysisKind::NestedComparison(n) => n.multiplicity.effective_control_column(),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => multiplicity.effective_control_column(),
+        _ => None,
+    };
+    if let Some(control_column) = active_ctrl_col
         && !ctrl_options.is_empty()
     {
         ui.add_space(m.space_lg);
@@ -507,16 +567,25 @@ pub(super) fn render_stat_multiplicity_tab(
                     .iter()
                     .map(|(ci, lbl)| SegmentItem::new(format!("edit.post_hoc.control_col.{ci}"), lbl.as_str(), *ci, control_column == *ci)),
             ) {
-                let updated = MultiplicityMethod::Dunnett { control_column: ci };
-                edit_analysis_draft(spec, intents, |kind| match kind {
-                    AnalysisKind::Ancova(a) => a.multiplicity.method = updated,
-                    AnalysisKind::FactorialAnova(f) => {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::FactorialAnova(f) = kind {
                         f.control_factor = control_factor;
-                        f.multiplicity.method = updated;
                     }
-                    AnalysisKind::NestedComparison(n) => n.multiplicity.method = updated,
-                    AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => multiplicity.method = updated,
-                    _ => {}
+                    let mult_opt = match kind {
+                        AnalysisKind::Ancova(a) => Some(&mut a.multiplicity),
+                        AnalysisKind::FactorialAnova(f) => Some(&mut f.multiplicity),
+                        AnalysisKind::NestedComparison(n) => Some(&mut n.multiplicity),
+                        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => Some(multiplicity),
+                        _ => None,
+                    };
+                    if let Some(mult) = mult_opt {
+                        if let MultiplicityMethod::Dunnett { ref mut control_column } = mult.method {
+                            *control_column = ci;
+                            mult.control_column = None;
+                        } else {
+                            mult.control_column = Some(ci);
+                        }
+                    }
                 });
             }
         });

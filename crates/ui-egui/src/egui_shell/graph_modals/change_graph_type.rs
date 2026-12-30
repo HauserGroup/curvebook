@@ -5,7 +5,8 @@
 use curvebook_chart::{ChartScene, compile_graph};
 #[cfg(test)]
 use curvebook_chart::{Path2D, PathCmd, PointPt};
-use curvebook_doc::{ColumnDesignHint, ErrorBarMetric, GraphKind, GraphSheet, SummaryMeasure, SurvivalDisplayMetric, TableKind};
+use curvebook_doc::{ColumnDesignHint, ErrorBarMetric, GraphSheet, SummaryMeasure, SurvivalDisplayMetric, TableKind};
+use curvebook_engine::cmd::graph_presets::find_graph_preset;
 use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
 use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -26,6 +27,22 @@ use super::state::{CachedPreviewScenePolys, GraphModalEguiState, GraphTypeFamily
 
 #[cfg(test)]
 pub(super) const MAX_EAR_CLIP_VERTICES: usize = 512;
+
+fn option_matches_selected(opt_id: &str, selected_id: &str) -> bool {
+    opt_id == selected_id
+        || (opt_id == "parts.donut" && matches!(selected_id, "parts.pie" | "parts.stacked_bar"))
+        || (opt_id == "hist.bars" && matches!(selected_id, "hist.curve" | "hist.step"))
+}
+
+fn option_for_compatibility_hint(selected_id: &str) -> Option<GraphTypeOption> {
+    let mapped = match selected_id {
+        "diag.param_corr_heatmap" => "diag.heatmap",
+        "diag.homoscedasticity" | "diag.actual_vs_predicted" | "diag.residual_vs_row" => "diag.residual",
+        "diag.gap_statistic" => "diag.dendrogram",
+        other => other,
+    };
+    GRAPH_TYPE_OPTIONS.iter().find(|o| option_matches_selected(o.id, mapped)).copied()
+}
 
 pub(super) fn render_change_graph_type_body(ui: &mut Ui, state: &mut GraphModalEguiState, gctx: &mut GraphModalCtx<'_>) {
     let mut draft = gctx.app.canvas_dialogs.change_graph_type.clone();
@@ -89,9 +106,7 @@ pub(super) fn render_change_graph_type_body(ui: &mut Ui, state: &mut GraphModalE
     for row_chunk in base_options.chunks(cols) {
         ui.horizontal(|ui| {
             for &opt in row_chunk {
-                let selected = draft.selected_option_id == opt.id
-                    || (opt.id == "parts.donut" && draft.selected_option_id == "parts.pie")
-                    || (opt.id == "hist.bars" && matches!(draft.selected_option_id.as_str(), "hist.curve" | "hist.step"));
+                let selected = option_matches_selected(opt.id, draft.selected_option_id.as_str());
                 let compatible = draft.source_table_kind.is_none_or(|k| opt.compatible_tables.contains(&k));
                 let resp = render_graph_type_card(ui, gctx, opt, card_w, selected, compatible);
                 if resp.clicked() && !selected {
@@ -108,20 +123,21 @@ pub(super) fn render_change_graph_type_body(ui: &mut Ui, state: &mut GraphModalE
     ui.add_space(6.0);
 
     let vis_clip = if gctx.meta.viewport_rect.is_positive() { ui.clip_rect().intersect(gctx.meta.viewport_rect) } else { ui.clip_rect() };
-    let active_opt = GRAPH_TYPE_OPTIONS
-        .iter()
-        .find(|o| {
-            o.id == draft.selected_option_id
-                || (o.id == "parts.donut" && draft.selected_option_id == "parts.pie")
-                || (o.id == "hist.bars" && matches!(draft.selected_option_id.as_str(), "hist.curve" | "hist.step"))
-        })
-        .copied();
-    let supports_summary = active_opt.is_some_and(|o| matches!(o.graph_kind, GraphKind::Column | GraphKind::Grouped | GraphKind::Xy));
-    if supports_summary {
+    let active_opt = option_for_compatibility_hint(draft.selected_option_id.as_str());
+    let active_preset = find_graph_preset(draft.selected_option_id.as_str());
+    let keeps_type = draft.initial_option_id.as_deref() == Some(draft.selected_option_id.as_str());
+    // Keep summary visible on `col.before_after` to preserve the paired-column modal workflow contract.
+    let show_summary = active_preset.is_some_and(|p| p.supports_summary_measure || p.id == "col.before_after");
+    let show_error_bars = active_preset.is_some_and(|p| {
+        let kind = p.resolve_kind(draft.initial_graph_kind.filter(|_| keeps_type), draft.source_table_kind);
+        let arr = draft.initial_grouped_arrangement.filter(|_| keeps_type).or(p.grouped_arrangement);
+        p.supports_error_bars_for(kind, arr)
+    });
+    if show_summary || show_error_bars {
         if ui.cursor().top() < vis_clip.bottom() {
-            render_cgt_summary_and_error_bars(ui, gctx, &mut draft, &mut dirty);
+            render_cgt_summary_and_error_bars(ui, gctx, &mut draft, &mut dirty, show_summary, show_error_bars);
         } else {
-            ui.allocate_space(Vec2::new(gctx.body_w, 56.0));
+            ui.allocate_space(Vec2::new(gctx.body_w, if show_summary && show_error_bars { 56.0 } else { 28.0 }));
         }
         ui.add_space(6.0);
     }
@@ -130,7 +146,7 @@ pub(super) fn render_change_graph_type_body(ui: &mut Ui, state: &mut GraphModalE
         ui.horizontal_wrapped(|ui| {
             ui.set_max_width(gctx.body_w);
             ui.strong("Parts Style:");
-            for (opt_id, lbl) in [("parts.donut", "Donut"), ("parts.pie", "Pie")] {
+            for (opt_id, lbl) in [("parts.donut", "Donut"), ("parts.pie", "Pie"), ("parts.stacked_bar", "Stacked Bar")] {
                 if record_button(
                     ui,
                     gctx.meta,
@@ -180,7 +196,7 @@ pub(super) fn render_change_graph_type_body(ui: &mut Ui, state: &mut GraphModalE
         ui.add_space(6.0);
     }
 
-    let is_survival = draft.selected_option_id.starts_with("survival.") || draft.source_table_kind == Some(TableKind::Survival);
+    let is_survival = draft.selected_option_id.starts_with("survival.");
     if is_survival {
         if ui.cursor().top() < vis_clip.bottom() {
             render_cgt_survival_options(ui, gctx, &mut draft, &mut dirty);
@@ -216,90 +232,103 @@ pub(super) fn render_change_graph_type_body(ui: &mut Ui, state: &mut GraphModalE
     }
 }
 
-fn render_cgt_summary_and_error_bars(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft: &mut ChangeGraphTypeState, dirty: &mut bool) {
-    ui.horizontal_wrapped(|ui| {
-        ui.set_max_width(gctx.body_w);
-        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
-            .strong_label_with_tooltip(tr(gctx.locale, "w5.graph_type.summary"), tr(gctx.locale, "tooltip.graph.cgt.summary"));
-        for (slug, lbl, val, tip_key) in [
-            ("mean", "Mean", SummaryMeasure::Mean, "tooltip.graph.cgt.sum_mean"),
-            ("median", "Median", SummaryMeasure::Median, "tooltip.graph.cgt.sum_median"),
-            ("geomean", "Geom. Mean", SummaryMeasure::GeometricMean, "tooltip.graph.cgt.sum_geomean"),
-        ] {
+fn render_cgt_summary_and_error_bars(
+    ui: &mut Ui,
+    gctx: &mut GraphModalCtx<'_>,
+    draft: &mut ChangeGraphTypeState,
+    dirty: &mut bool,
+    show_summary: bool,
+    show_error_bars: bool,
+) {
+    if show_summary {
+        ui.horizontal_wrapped(|ui| {
+            ui.set_max_width(gctx.body_w);
+            FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+                .strong_label_with_tooltip(tr(gctx.locale, "w5.graph_type.summary"), tr(gctx.locale, "tooltip.graph.cgt.summary"));
+            for (slug, lbl, val, tip_key) in [
+                ("mean", "Mean", SummaryMeasure::Mean, "tooltip.graph.cgt.sum_mean"),
+                ("median", "Median", SummaryMeasure::Median, "tooltip.graph.cgt.sum_median"),
+                ("geomean", "Geom. Mean", SummaryMeasure::GeometricMean, "tooltip.graph.cgt.sum_geomean"),
+            ] {
+                if FormCtx::modal(ui, gctx.tokens, gctx.meta)
+                    .modal_button_with_tooltip(
+                        ModalButtonSpec {
+                            widget_id: &format!("graph_type.sum.{slug}"),
+                            label: lbl,
+                            command_id: None,
+                            selected: draft.summary_measure == val,
+                            enabled: true,
+                            disabled_reason: None,
+                            primary: false,
+                            ranked: true,
+                        },
+                        tr(gctx.locale, tip_key),
+                    )
+                    .clicked()
+                {
+                    draft.summary_measure = val;
+                    *dirty = true;
+                }
+            }
+        });
+    }
+    if show_summary && show_error_bars {
+        ui.add_space(4.0);
+    }
+    if show_error_bars {
+        ui.horizontal_wrapped(|ui| {
+            ui.set_max_width(gctx.body_w);
+            FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+                .strong_label_with_tooltip(tr(gctx.locale, "w5.graph_type.error_bars"), tr(gctx.locale, "tooltip.graph.cgt.error_bars"));
+            let active_eb = draft.effective_error_bar_metric();
             if FormCtx::modal(ui, gctx.tokens, gctx.meta)
                 .modal_button_with_tooltip(
                     ModalButtonSpec {
-                        widget_id: &format!("graph_type.sum.{slug}"),
-                        label: lbl,
+                        widget_id: "graph_type.eb.none",
+                        label: "None",
                         command_id: None,
-                        selected: draft.summary_measure == val,
+                        selected: active_eb.is_none(),
                         enabled: true,
                         disabled_reason: None,
                         primary: false,
                         ranked: true,
                     },
-                    tr(gctx.locale, tip_key),
+                    "Do not display error bars on data series.",
                 )
                 .clicked()
             {
-                draft.summary_measure = val;
+                draft.choose_error_bar(None);
                 *dirty = true;
             }
-        }
-    });
-    ui.add_space(4.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.set_max_width(gctx.body_w);
-        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
-            .strong_label_with_tooltip(tr(gctx.locale, "w5.graph_type.error_bars"), tr(gctx.locale, "tooltip.graph.cgt.error_bars"));
-        let active_eb = draft.effective_error_bar_metric();
-        if FormCtx::modal(ui, gctx.tokens, gctx.meta)
-            .modal_button_with_tooltip(
-                ModalButtonSpec {
-                    widget_id: "graph_type.eb.none",
-                    label: "None",
-                    command_id: None,
-                    selected: active_eb.is_none(),
-                    enabled: true,
-                    disabled_reason: None,
-                    primary: false,
-                    ranked: true,
-                },
-                "Do not display error bars on data series.",
-            )
-            .clicked()
-        {
-            draft.choose_error_bar(None);
-            *dirty = true;
-        }
-        for (slug, lbl, metric, tip_key) in [
-            ("sd", "SD", ErrorBarMetric::Sd, "tooltip.graph.cgt.eb_sd"),
-            ("sem", "SEM", ErrorBarMetric::Sem, "tooltip.graph.cgt.eb_sem"),
-            ("ci95", "95% CI", ErrorBarMetric::ConfidenceInterval95, "tooltip.graph.cgt.eb_ci95"),
-            ("iqr", "IQR", ErrorBarMetric::InterquartileRange, "tooltip.graph.cgt.eb_iqr"),
-            ("range", "Range", ErrorBarMetric::Range, "tooltip.graph.cgt.eb_range"),
-        ] {
-            if FormCtx::modal(ui, gctx.tokens, gctx.meta)
-                .modal_button_with_tooltip(
-                    ModalButtonSpec {
-                        widget_id: &format!("graph_type.eb.{slug}"),
-                        label: lbl,
-                        command_id: None,
-                        selected: active_eb == Some(metric),
-                        enabled: true,
-                        disabled_reason: None,
-                        primary: false,
-                        ranked: true,
-                    },
-                    tr(gctx.locale, tip_key),
-                )
-                .clicked()
-            {
-                draft.choose_error_bar(Some(metric));
-                *dirty = true;
+            for (slug, lbl, metric, tip_key) in [
+                ("sd", "SD", ErrorBarMetric::Sd, "tooltip.graph.cgt.eb_sd"),
+                ("sem", "SEM", ErrorBarMetric::Sem, "tooltip.graph.cgt.eb_sem"),
+                ("ci95", "95% CI", ErrorBarMetric::ConfidenceInterval95, "tooltip.graph.cgt.eb_ci95"),
+                ("iqr", "IQR", ErrorBarMetric::InterquartileRange, "tooltip.graph.cgt.eb_iqr"),
+                ("range", "Range", ErrorBarMetric::Range, "tooltip.graph.cgt.eb_range"),
+            ] {
+                if FormCtx::modal(ui, gctx.tokens, gctx.meta)
+                    .modal_button_with_tooltip(
+                        ModalButtonSpec {
+                            widget_id: &format!("graph_type.eb.{slug}"),
+                            label: lbl,
+                            command_id: None,
+                            selected: active_eb == Some(metric),
+                            enabled: true,
+                            disabled_reason: None,
+                            primary: false,
+                            ranked: true,
+                        },
+                        tr(gctx.locale, tip_key),
+                    )
+                    .clicked()
+                {
+                    draft.choose_error_bar(Some(metric));
+                    *dirty = true;
+                }
             }
-        }
-    });
+        });
+    }
 }
 
 fn render_cgt_survival_options(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft: &mut ChangeGraphTypeState, dirty: &mut bool) {

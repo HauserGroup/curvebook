@@ -7,7 +7,7 @@ use curvebook_doc::{
     HistogramMultiSeriesMode, HistogramSpec, MAX_VOLCANO_AUTO_LABELS, MAX_VOLCANO_PINNED_LABEL_BYTES, MAX_VOLCANO_PINNED_LABELS,
     PairwiseComparisonRecord, ProjectDocument, RectPt, TickLabelFormat, VolcanoLabelMode, VolcanoLabelRank, VolcanoNsRenderMode, VolcanoSpec,
 };
-use curvebook_math::{LogitDomain, SafeClamp};
+use curvebook_math::LogitDomain;
 use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, Rgba8};
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -52,6 +52,13 @@ pub(super) fn parse_annotation_shorthand(doc: &ProjectDocument, params: &Value) 
     match kind.as_str() {
         "text" | "text_box" | "textbox" => {
             ensure_annotation_keys(obj, &["kind", "text", "bounds_pt", "x_pt", "y_pt", "width_pt", "height_pt", "bordered"], &kind)?;
+            if obj.get("bounds_pt").is_some_and(|v| !v.is_null()) {
+                for key in ["x_pt", "y_pt", "width_pt", "height_pt"] {
+                    if obj.get(key).is_some_and(|v| !v.is_null()) {
+                        return Err(bad_input_ptr(&format!("/{key}"), format!("`{key}` cannot be combined with `bounds_pt`")));
+                    }
+                }
+            }
             let markdown = opt_ann_str(obj, "text")?.ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "missing `text`"))?.to_owned();
             let bounds_pt = parse_rect_pt(
                 obj.get("bounds_pt").filter(|v| !v.is_null()),
@@ -187,10 +194,15 @@ fn parse_pair_f64(val: Option<&Value>, def: (f64, f64)) -> Result<(f64, f64), En
         let y = y_v.as_f64().ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "point y must be f64"))?;
         return Ok((x, y));
     }
-    if let Some(obj) = v.as_object()
-        && let (Some(x), Some(y)) = (obj.get("x").and_then(Value::as_f64), obj.get("y").and_then(Value::as_f64))
-    {
-        return Ok((x, y));
+    if let Some(obj) = v.as_object() {
+        for key in obj.keys() {
+            if key != "x" && key != "y" {
+                return Err(bad_input(format!("unknown field `{key}` in `(x, y)` point object")));
+            }
+        }
+        if let (Some(x), Some(y)) = (obj.get("x").and_then(Value::as_f64), obj.get("y").and_then(Value::as_f64)) {
+            return Ok((x, y));
+        }
     }
     Err(EngineError::with_code(ErrorCode::BadInput, "invalid `(x, y)` point"))
 }
@@ -408,7 +420,10 @@ pub(super) fn parse_heatmap_label_spec(val: &Value, mut out: HeatmapLabelSpec) -
     let patch: HeatmapLabelPatch = deserialize_patch(val, "`heatmap_labels`")?;
     apply_opt!(patch.annotate_cells => out.annotate_cells);
     if let Some(gap) = patch.cell_gap_pt {
-        out.cell_gap_pt = gap.clamp_or_lo(0.0, 12.0);
+        if !gap.is_finite() || !(0.0..=12.0).contains(&gap) {
+            return Err(bad_input_ptr("/heatmap_labels/cell_gap_pt", "heatmap `cell_gap_pt` must be finite and in [0.0, 12.0]"));
+        }
+        out.cell_gap_pt = gap;
     }
     if let Some(ref rv) = patch.row_labels {
         out.row_labels = parse_serde_enum(rv, "heatmap `row_labels`")?;
@@ -482,7 +497,12 @@ pub(super) fn parse_histogram_spec(val: &Value, mut out: HistogramSpec) -> Resul
             out.cumulative = out.output_mode.is_cumulative();
         }
         (Some(cum), true) => {
-            out.output_mode = out.output_mode.with_cumulative(cum);
+            if cum != out.output_mode.is_cumulative() {
+                return Err(bad_input_ptr(
+                    "/histogram/cumulative",
+                    format!("conflicting histogram `cumulative: {cum}` and `output_mode: {:?}`", out.output_mode),
+                ));
+            }
             out.cumulative = cum;
         }
         (None, false) => {}

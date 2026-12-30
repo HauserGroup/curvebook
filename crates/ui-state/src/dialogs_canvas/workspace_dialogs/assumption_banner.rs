@@ -37,6 +37,12 @@ pub(crate) fn is_inconclusive_info_item(item: &ChecklistItem) -> bool {
     if matches!(item.assumption.as_str(), "Uncheckable assumptions" | "Small-sample note (n <= 5)") {
         return false;
     }
+    // Routine non-rejecting assumption checks (SP7.3) use `ChecklistStatus::Info` with a low-power
+    // disclaimer so they never claim confirmation; per SP10.1 those universal caveats belong in the
+    // Interpret details drawer rather than popping a bottom banner on every clean result.
+    if item.explanation.trim_start().to_ascii_lowercase().starts_with("no violation detected") {
+        return false;
+    }
     let combined = format!("{} {}", item.assumption, item.explanation).to_ascii_lowercase();
     [
         "small",
@@ -293,16 +299,24 @@ impl AssumptionDiagnosticBanner {
     ) -> Option<Self> {
         let conv_item = flagged_items.iter().copied().find(|c| c.assumption == "Solver convergence");
         let ident_item = flagged_items.iter().copied().find(|c| c.assumption.starts_with("Parameter identifiability"));
+        let boundary_item = flagged_items.iter().copied().find(|c| c.assumption == "Constraint boundary reached");
         let other_items: Vec<&curvebook_doc::ChecklistItem> = flagged_items
             .iter()
             .copied()
-            .filter(|c| c.assumption != "Solver convergence" && !c.assumption.starts_with("Parameter identifiability"))
+            .filter(|c| {
+                c.assumption != "Solver convergence"
+                    && !c.assumption.starts_with("Parameter identifiability")
+                    && c.assumption != "Constraint boundary reached"
+            })
             .collect();
 
         if conv_item.is_some() || rs.fitted_curves.iter().any(|c| !c.converged) {
             let mut extras = Vec::new();
             if let Some(id_item) = ident_item {
                 extras.push(id_item);
+            }
+            if let Some(b_item) = boundary_item {
+                extras.push(b_item);
             }
             extras.extend(other_items.iter().copied());
             return Some(Self::build_nl_banner(
@@ -325,7 +339,43 @@ impl AssumptionDiagnosticBanner {
                 || ["ambiguous", "unbounded", "redundant", "unstable"].iter().any(|kw| contains_ascii_ci(&item.explanation, kw))
         });
 
+        let has_non_boundary_ambig = ident_is_ambiguous || result_sheet_has_non_boundary_ambiguous_nl_cells(rs, boundary_item);
+
+        if let Some(b_item) = boundary_item
+            && !has_non_boundary_ambig
+        {
+            let has_open_ci = result_sheet_has_open_ci_cells(rs);
+            let params = b_item.diagnostic_metric.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("parameter");
+            let headline = if has_open_ci {
+                crate::i18n::tr_or_fallback(
+                    locale,
+                    "results.banner.boundary_hit_ci",
+                    "Constraint boundary reached ({params}): profile-likelihood CI is bounded by an active constraint.",
+                )
+                .replace("{params}", params)
+            } else {
+                crate::i18n::tr_or_fallback(
+                    locale,
+                    "results.banner.boundary_hit_estimate",
+                    "Constraint boundary reached ({params}): parameter estimate is pinned at an active constraint.",
+                )
+                .replace("{params}", params)
+            };
+            return Some(Self::build_nl_banner(
+                rs,
+                locale,
+                flagged_items,
+                detail_tab_ids,
+                NlBannerInput { headline, primary: Some(b_item), fallback_note: None, extras: &other_items, default_severity: ChecklistStatus::Warn },
+            ));
+        }
+
         if ident_is_ambiguous || result_sheet_has_ambiguous_nl_cells(rs) {
+            let mut extras = Vec::new();
+            if let Some(b_item) = boundary_item {
+                extras.push(b_item);
+            }
+            extras.extend(other_items.iter().copied());
             let fallback_note = crate::i18n::tr_or_fallback(
                 locale,
                 "results.banner.ambiguous_summary",
@@ -341,7 +391,7 @@ impl AssumptionDiagnosticBanner {
                     headline: format_nl_ambiguity_headline(rs, ident_item, locale),
                     primary: ident_item,
                     fallback_note: Some(fallback_note),
-                    extras: &other_items,
+                    extras: &extras,
                     default_severity: ChecklistStatus::Warn,
                 },
             ));
@@ -389,6 +439,53 @@ fn is_ambiguous_nl_cell(cell: &curvebook_doc::ResultCell) -> bool {
 
 pub(crate) fn result_sheet_has_ambiguous_nl_cells(rs: &ResultSheet) -> bool {
     rs.tabs.iter().any(|tab| tab.rows.iter().any(|row| row.iter().any(is_ambiguous_nl_cell)))
+}
+
+fn result_sheet_has_open_ci_cells(rs: &ResultSheet) -> bool {
+    rs.tabs.iter().any(|tab| {
+        tab.rows.iter().any(|row| {
+            row.iter().any(|cell| {
+                matches!(
+                    cell,
+                    curvebook_doc::ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Open, .. }
+                        | curvebook_doc::ResultCell::ConfidenceInterval { upper: curvebook_doc::CiBound::Open, .. }
+                )
+            })
+        })
+    })
+}
+
+fn result_sheet_has_non_boundary_ambiguous_nl_cells(rs: &ResultSheet, boundary_item: Option<&curvebook_doc::ChecklistItem>) -> bool {
+    let hit_labels: Vec<&str> = boundary_item
+        .and_then(|item| item.diagnostic_metric.as_deref())
+        .map(|s| s.split(',').map(str::trim).filter(|p| !p.is_empty()).collect())
+        .unwrap_or_default();
+    for tab in &rs.tabs {
+        for (r_idx, row) in tab.rows.iter().enumerate() {
+            let row_label = tab.row_labels.get(r_idx).map(String::as_str).unwrap_or("");
+            let row_is_boundary_hit = hit_labels.contains(&row_label);
+            for cell in row {
+                match cell {
+                    curvebook_doc::ResultCell::Text(s)
+                        if s.contains("???")
+                            || contains_ascii_ci(s, "ambiguous")
+                            || contains_ascii_ci(s, "unstable")
+                            || contains_ascii_ci(s, "very wide") =>
+                    {
+                        return true;
+                    }
+                    curvebook_doc::ResultCell::ConfidenceInterval { lower, upper }
+                        if (matches!(lower, curvebook_doc::CiBound::Open) || matches!(upper, curvebook_doc::CiBound::Open))
+                            && !row_is_boundary_hit =>
+                    {
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    false
 }
 
 fn is_generic_metric_col_header(hdr: &str) -> bool {
@@ -712,6 +809,31 @@ mod tests {
         assert!(!is_flagged_checklist_item(&uncheckable));
         assert!(!is_inconclusive_info_item(&small_n));
         assert!(!is_flagged_checklist_item(&small_n));
+
+        // Non-rejecting SP7.3 Info items with a low-power disclaimer stay in the Interpret drawer
+        // rather than triggering a bottom result-sheet banner (SP10.1 / F8c).
+        let clean_sw = ChecklistItem {
+            assumption: String::from("Group normality (Shapiro-Wilk)"),
+            status: ChecklistStatus::Info,
+            diagnostic_metric: Some(String::from("min Shapiro-Wilk W = 0.9612, p = 0.81")),
+            explanation: String::from("No violation detected by Shapiro-Wilk among the groups tested. Small samples can give this check low power."),
+            remediation: None,
+        };
+        let clean_bf = ChecklistItem {
+            assumption: String::from("Homogeneity of variances (Brown-Forsythe)"),
+            status: ChecklistStatus::Info,
+            diagnostic_metric: Some(String::from("F = 0.120, P = 0.89")),
+            explanation: String::from("No violation detected by the Brown-Forsythe variance test. Small samples can give this check low power."),
+            remediation: None,
+        };
+        assert!(!is_inconclusive_info_item(&clean_sw));
+        assert!(!is_flagged_checklist_item(&clean_sw));
+        assert!(!is_inconclusive_info_item(&clean_bf));
+        assert!(!is_flagged_checklist_item(&clean_bf));
+
+        // Genuine assumption warnings/violations still raise a banner.
+        let warn_sw = ChecklistItem { status: ChecklistStatus::Warn, ..clean_sw };
+        assert!(is_flagged_checklist_item(&warn_sw));
     }
 
     #[test]
@@ -762,5 +884,51 @@ mod tests {
             remediation: None,
         };
         assert!(is_inconclusive_info_item(&real_ties));
+    }
+
+    #[test]
+    fn boundary_hit_nl_banner_distinguishes_active_constraint_from_unidentifiability() {
+        use curvebook_doc::{AnalysisKind, AnalysisSpec, CiBound, NonlinearFitSpec, ResultCell, ResultSheet, ResultTab, ResultTabKind};
+        let spec = AnalysisSpec::new(
+            "res-nl-bound",
+            "XY",
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))),
+        )
+        .expect("nl spec");
+        let mut rs = ResultSheet::new(spec).expect("result sheet");
+        let num = |value: f64| ResultCell::Number { value, prefix: None, units: None };
+        rs.tabs.push(ResultTab {
+            id: String::from("nonlinear_parameters"),
+            title: String::from("Best-Fit Values & Confidence Intervals"),
+            kind: ResultTabKind::ParametersAndConfidenceIntervals,
+            column_headers: vec![String::from("Best-fit value"), String::from("95% Confidence Interval")],
+            row_labels: vec![String::from("Bottom"), String::from("Top")],
+            rows: vec![
+                vec![num(5.0), ResultCell::ConfidenceInterval { lower: CiBound::Open, upper: CiBound::Finite(6.04) }],
+                vec![num(98.2), ResultCell::ConfidenceInterval { lower: CiBound::Finite(96.5), upper: CiBound::Finite(99.9) }],
+            ],
+            footnotes: Vec::new(),
+        });
+        rs.checklist.push(ChecklistItem {
+            assumption: String::from("Constraint boundary reached"),
+            status: ChecklistStatus::Warn,
+            diagnostic_metric: Some(String::from("Bottom")),
+            explanation: String::from("Bottom (lower bound) converged onto its configured bound. Active constraints: Bottom >= 5."),
+            remediation: None,
+        });
+
+        let en = AssumptionDiagnosticBanner::from_result_localized(&rs, "en").expect("boundary banner en");
+        assert_eq!(en.severity, ChecklistStatus::Warn);
+        assert!(en.summary.contains("Constraint boundary reached (Bottom)"), "expected boundary-hit banner, got: {}", en.summary);
+        assert!(!en.summary.contains("Ambiguous / unbounded fit"), "must not show generic ambiguity copy: {}", en.summary);
+
+        let de = AssumptionDiagnosticBanner::from_result_localized(&rs, "de").expect("boundary banner de");
+        assert!(de.summary.contains("Beschränkungsgrenze erreicht (Bottom)"), "expected German boundary banner, got: {}", de.summary);
+
+        // If another unconstrained parameter ALSO has an open CI, genuine ambiguity must still surface.
+        rs.tabs[0].rows[1][1] = ResultCell::ConfidenceInterval { lower: CiBound::Finite(96.5), upper: CiBound::Open };
+        let amb = AssumptionDiagnosticBanner::from_result_localized(&rs, "en").expect("mixed ambiguity banner");
+        assert!(amb.summary.contains("Ambiguous / unbounded fit"), "unconstrained open CI must still surface ambiguity: {}", amb.summary);
+        assert!(amb.summary.contains("Constraint boundary reached"), "boundary note should remain in extras: {}", amb.summary);
     }
 }

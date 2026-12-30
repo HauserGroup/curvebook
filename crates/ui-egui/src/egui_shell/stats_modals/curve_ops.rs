@@ -1,6 +1,9 @@
 //! Spline / LOWESS, Area Under Curve (AUC), and Curve Calculus design controls.
 
-use curvebook_doc::{AnalysisKind, AnalysisSpec, AucBaseline, CurveCalculusOp, LowessPreset, SheetId, SplineLowessMethod, SplineLowessSpec};
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, AucBaseline, AucReplicateMode, CurveCalculusOp, GraphKind, LowessPreset, SheetId, SplineLowessMethod,
+    SplineLowessSpec, SubcolumnMode, TableArchetype,
+};
 use curvebook_math::SafeClamp;
 use egui::Ui;
 
@@ -16,6 +19,7 @@ use super::linear_regression::{
     NumericBounds, NumericInputSpec, OptionalNumericInputSpec, render_linear_numeric_input, render_numeric_field_errors,
     render_optional_numeric_input,
 };
+use super::mv_design::linked_graph_create_enablement;
 
 pub(super) fn render_curve_calculus_design(
     ui: &mut Ui,
@@ -65,9 +69,31 @@ pub(super) fn render_curve_calculus_design(
         |op| std::mem::discriminant(&cc.operation) == std::mem::discriminant(op),
     ) && std::mem::discriminant(&cc.operation) != std::mem::discriminant(&default_op)
     {
+        match cc.operation {
+            CurveCalculusOp::SmoothSavitzkyGolay { window, order } => state.toggle_memory.cc_sg = Some((window, order)),
+            CurveCalculusOp::SmoothMovingAverage { window } => state.toggle_memory.cc_ma = Some(window),
+            CurveCalculusOp::SmoothLowess { span, robustness_iters } => state.toggle_memory.cc_lowess = Some((span, robustness_iters)),
+            CurveCalculusOp::CumulativeIntegral { baseline } => state.toggle_memory.cc_integral_baseline = Some(baseline),
+            CurveCalculusOp::FirstDerivative | CurveCalculusOp::SecondDerivative => {}
+        }
+        let next_op = match default_op {
+            CurveCalculusOp::SmoothSavitzkyGolay { .. } => {
+                let (window, order) = state.toggle_memory.cc_sg.unwrap_or((5, 2));
+                CurveCalculusOp::SmoothSavitzkyGolay { window, order }
+            }
+            CurveCalculusOp::SmoothMovingAverage { .. } => CurveCalculusOp::SmoothMovingAverage { window: state.toggle_memory.cc_ma.unwrap_or(5) },
+            CurveCalculusOp::SmoothLowess { .. } => {
+                let (span, robustness_iters) = state.toggle_memory.cc_lowess.unwrap_or((0.3, 2));
+                CurveCalculusOp::SmoothLowess { span, robustness_iters }
+            }
+            CurveCalculusOp::CumulativeIntegral { .. } => {
+                CurveCalculusOp::CumulativeIntegral { baseline: state.toggle_memory.cc_integral_baseline.unwrap_or(0.0) }
+            }
+            other => other,
+        };
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::CurveCalculus(c) = kind {
-                c.operation = default_op;
+                c.operation = next_op;
             }
         });
     }
@@ -135,7 +161,7 @@ pub(super) fn render_curve_calculus_design(
                     widget_id: "edit.curve_calc.lowess_span",
                     label: tr(locale, "curve_calc.lowess_span"),
                     current: span,
-                    bounds: NumericBounds::ClosedRange(0.05, 1.0),
+                    bounds: NumericBounds::LeftOpenRange(0.0, 1.0),
                 },
             ) {
                 edit_analysis_draft(spec, intents, |kind| {
@@ -181,11 +207,12 @@ pub(super) fn render_curve_calculus_design(
     render_numeric_field_errors(&mut form, state, &["edit.curve_calc.lowess_span", "edit.curve_calc.baseline"]);
 
     form.ui.add_space(4.0);
+    let cc_graph_en = linked_graph_create_enablement(doc, &app.canvas_dialogs.edit_params, GraphKind::Xy);
     if form.modal_checkbox(
         "edit.curve_calc.create_graph",
         tr(locale, "curve_calc.create_graph"),
         app.canvas_dialogs.edit_params.mv_corr.curve_calculus_create_graph,
-        &ControlEnablement::enabled(),
+        &cc_graph_en,
     ) {
         intents.push(UiIntent::StatParams(StatParamsIntent::ToggleCurveCalculusGraph));
     }
@@ -210,6 +237,15 @@ pub(super) fn render_spline_lowess_design(ui: &mut Ui, rcx: &mut crate::egui_she
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::FitSplineLowess(s) = kind {
                 s.method = method;
+                if method != SplineLowessMethod::SmoothingSpline {
+                    s.smoothing_knots = None;
+                    s.smoothing_df = None;
+                }
+                if method != SplineLowessMethod::Lowess {
+                    s.lowess_fraction = None;
+                    s.lowess_preset = curvebook_doc::LowessPreset::default();
+                    s.lowess_robustness_iters = SplineLowessSpec::DEFAULT_LOWESS_ROBUSTNESS_ITERS;
+                }
             }
         });
     }
@@ -345,16 +381,15 @@ pub(super) fn render_area_under_curve_design(
             RadioItem::new("edit.auc.baseline.first_point", tr(locale, "auc.baseline.first_point"), false),
         ],
         |&v| is_fixed == v,
-    ) {
+    ) && pick_fixed != is_fixed
+    {
+        if let AucBaseline::Fixed { value } = auc.baseline {
+            state.toggle_memory.auc_fixed_baseline = Some(value);
+        }
+        let restored = state.toggle_memory.auc_fixed_baseline.unwrap_or(0.0);
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::AreaUnderCurve(a) = kind {
-                if pick_fixed {
-                    if !matches!(a.baseline, AucBaseline::Fixed { .. }) {
-                        a.baseline = AucBaseline::Fixed { value: 0.0 };
-                    }
-                } else {
-                    a.baseline = AucBaseline::FirstPoint;
-                }
+                a.baseline = if pick_fixed { AucBaseline::Fixed { value: restored } } else { AucBaseline::FirstPoint };
             }
         });
     }
@@ -432,21 +467,60 @@ pub(super) fn render_area_under_curve_design(
     form.ui.add_space(6.0);
     form.section_title_with_tooltip(
         tr(locale, "auc.section.se_peaks"),
-        "Compute standard error of the AUC across replicates and detect individual peaks above the baseline threshold.",
+        "Choose how replicate Y subcolumns are aggregated for AUC standard errors and configure peak detection filters.",
     );
-    if form.modal_checkbox(
-        "edit.auc.independent_time_points",
-        tr(locale, "auc.independent_time_points"),
-        auc.independent_time_points,
-        &ControlEnablement::enabled(),
-    ) {
-        edit_analysis_draft(spec, intents, |kind| {
-            if let AnalysisKind::AreaUnderCurve(a) = kind {
-                a.independent_time_points = !auc.independent_time_points;
-            }
-        });
+    let has_y_replicates = spec.source_sheet_id.as_ref().and_then(|src| super::helpers::resolve_source_data_sheet(doc, src)).is_some_and(
+        |ds| matches!(&ds.archetype, TableArchetype::Xy(xy) if matches!(xy.y_subcolumn_mode, SubcolumnMode::RawReplicates(k) if k >= 2)),
+    );
+    let eff_mode = auc.effective_replicate_mode();
+    if has_y_replicates || eff_mode == AucReplicateMode::PerSubject {
+        let per_subj_en = if has_y_replicates {
+            ControlEnablement::enabled()
+        } else {
+            ControlEnablement::disabled(tr(locale, "auc.replicate_mode.per_subject_disabled"))
+        };
+        if let Some(chosen) = form.radio_grid(
+            [
+                RadioItem::new("edit.auc.replicate_mode.row_mean", tr(locale, "auc.replicate_mode.row_mean"), AucReplicateMode::RowMeanOnly)
+                    .with_tooltip(tr(locale, "auc.replicate_mode.row_mean.hint")),
+                RadioItem::new("edit.auc.replicate_mode.bailer", tr(locale, "auc.replicate_mode.bailer"), AucReplicateMode::IndependentCohortsBailer)
+                    .with_tooltip(tr(locale, "auc.replicate_mode.bailer.hint")),
+                RadioItem::new("edit.auc.replicate_mode.per_subject", tr(locale, "auc.replicate_mode.per_subject"), AucReplicateMode::PerSubject)
+                    .with_enablement(per_subj_en)
+                    .with_tooltip(tr(locale, "auc.replicate_mode.per_subject.hint")),
+            ],
+            |&mode| eff_mode == mode,
+        ) {
+            edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::AreaUnderCurve(a) = kind {
+                    a.set_replicate_mode(chosen);
+                }
+            });
+        }
+        let hint_key = match eff_mode {
+            AucReplicateMode::RowMeanOnly => "auc.replicate_mode.row_mean.hint",
+            AucReplicateMode::IndependentCohortsBailer => "auc.replicate_mode.bailer.hint",
+            AucReplicateMode::PerSubject => "auc.replicate_mode.per_subject.hint",
+        };
+        form.ui.add(egui::Label::new(egui::RichText::new(tr(locale, hint_key)).small().color(form.tokens.text_muted)).wrap());
+    } else {
+        let bailer_on = eff_mode == AucReplicateMode::IndependentCohortsBailer;
+        if form.modal_checkbox(
+            "edit.auc.independent_time_points",
+            tr(locale, "auc.independent_time_points"),
+            bailer_on,
+            &ControlEnablement::enabled(),
+        ) {
+            edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::AreaUnderCurve(a) = kind {
+                    let next = if bailer_on { AucReplicateMode::RowMeanOnly } else { AucReplicateMode::IndependentCohortsBailer };
+                    a.set_replicate_mode(next);
+                }
+            });
+        }
+        form.ui
+            .add(egui::Label::new(egui::RichText::new(tr(locale, "auc.independent_time_points.hint")).small().color(form.tokens.text_muted)).wrap());
     }
-    form.ui.label(egui::RichText::new(tr(locale, "auc.independent_time_points.hint")).small().color(form.tokens.text_muted));
 
     form.ui.add_space(4.0);
     form.horizontal_wrapped(|row| {

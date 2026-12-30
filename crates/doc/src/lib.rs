@@ -84,34 +84,37 @@ pub mod warned;
 pub use analysis::{
     ALL_ANALYSIS_DESCRIPTORS, ALL_STATISTICAL_DEFAULT_RATIONALES, AnalysisDomainKind, AnalysisKind, AnalysisKindDescriptor, AnalysisKindId,
     AnalysisRecomputeStrategy, AnalysisSpec, AnalysisUiCategory, AncovaSpec, AreaUnderCurveSpec, AsymmetricCiTransformPolicy, AucBaseline,
-    BaselineKind, BaselineOperation, BayesFactorSpec, BlandAltmanSpec, BootstrapCiMethod, BootstrapCiSpec, ClusterDirection, ClusterDistance,
-    ClusterLinkage, CmhSpec, ColumnSimulationSpec, ColumnTitleHookError, ColumnTitleNumericHook, CompetingRisksSpec, ContingencyMethod,
-    ContingencySimDesign, ContingencySimulationSpec, ContingencySpec, ConvergenceStrictness, CorrelationMethod, CorrelationPowerMethod,
-    CovariateProfile, CoxTieMethod, CurveCalculusOp, CurveCalculusSpec, CurveContrastAdjustment, CurveContrastFamily, CurveParameterContrastSpec,
-    DEFAULT_TRIM_PROPORTION, DemingErrorSpec, DerivedColumnFormula, DescriptiveMetricVisibility, DescriptiveSpec, DiagnosticCiMethod,
-    DistributionTailShade, EquivalenceBoundsUnit, EquivalenceSpec, ErrorPropagationMode, ExtractColumnRef, ExtractRoleBindings, FactorialAnovaSpec,
-    FactorialComparisonFamilyMode, FitFlagRules, FitMethod, FormulaTerm, FractionDenominator, FractionOfTotalSpec, FrequencyBinningRule,
-    FrequencyDistributionSpec, FrequencyOutputMode, GlmDispersionMode, GlmFamily, GlmSpec, GlmWeightSpec, IdentifiabilityMode, ImportedSnapshotSpec,
-    IntervalCoverage, KMeansAlgorithm, KappaWeighting, LeveneCenter, LeveneTestSpec, LinearRegressionSpec, LognormalRowTestMode, LowessPreset,
-    ManovaSpec, MathTransformPreset, MixedModelDfMethod, ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, ModelFormulaSpec,
-    MonteCarloHitOp, MonteCarloHitRule, MonteCarloSpec, MonteCarloTrackedScalar, MultipleRowTestsSpec, MultiplicityErrorRate, MultiplicityMethod,
-    MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, NonlinearFitSpec, NormalizeAnchor, OneWayAnovaSpec, OneWayMethod, OutlierHandling,
-    OutlierSpec, PValueFormat, PValueStackMethod, PValueStackSpec, PairedTrimmedEstimand, ParameterRule, ParameterScope, PassingBablokSpec,
-    PcaRetentionRule, PharmacologyTransformPreset, PowerAnalysisSpec, PowerEffectSpec, PowerOneSidedDirection, PowerSolveTarget, PowerTailMode,
-    PowerTestFamily, ProportionCiMethod, QuantileEstimator, RegressionCiMethod, RelationalConstraint, RelationalConstraintOp, RemlZeroVariancePolicy,
-    RepeatedMeasuresDesign, ReplicateFitMode, ResidualCovariance, RmSphericityCorrection, RocCiMethod, RocSpec, RowStatisticsSpec, RowSummaryKind,
-    SUMMARY_CAPABLE_TABLE_KINDS, SUMMARY_MODE_MATRIX, SUMMARY_SUBCOLUMN_MODES, SimpleLogisticSpec, SimulationMode, SimulationNoise,
-    SplineLowessMethod, SplineLowessSpec, StatisticalDefaultRationale, StudyIntent, SubcolumnAggregation, SumOfSquaresType, SummaryModeMatrixRow,
-    SummaryModeProcedure, SummaryModeRefusalReason, SummaryModeRowCells, SummaryModeSemantics, SummaryModeSupport, SurvivalAnalysisSpec,
-    SurvivalOtherValuePolicy, SurvivalPowerMethod, TestAssumptionsSpec, TheoreticalDistributionFamily, TheoreticalDistributionSpec,
-    TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, TwoProportionsMethod, WeightingScheme, WeightingSource, all_analysis_descriptors,
-    default_analysis_kind_id_for_table, default_rationales_for_graph, default_rationales_for_kind, default_rationales_for_result,
-    descriptor_by_serde_variant, descriptor_by_shorthand, descriptor_by_slug, descriptor_by_ui_catalog_id, descriptor_for_id, descriptor_for_kind,
-    parse_column_title_numeric_hook, parse_column_title_numeric_hook_with_unit, resolve_analysis_descriptor, resolve_column_title_hooks,
-    result_used_mixed_effects_reml, statistical_default_rationale, summary_mode_matrix_rows, summary_mode_row_for_spec, summary_mode_support,
-    test_assumptions_for_kind, test_assumptions_for_result,
+    AucReplicateMode, BaselineKind, BaselineOperation, BayesFactorSpec, BlandAltmanSpec, BootstrapCiMethod, BootstrapCiSpec, ClusterDirection,
+    ClusterDistance, ClusterLinkage, CmhSpec, ColumnSimulationSpec, ColumnTitleHookError, ColumnTitleNumericHook, CompetingRisksSpec,
+    ContingencyMethod, ContingencySimDesign, ContingencySimulationSpec, ContingencySpec, ConvergenceStrictness, CorrelationMethod,
+    CorrelationPowerMethod, CovariateProfile, CoxTieMethod, CurveCalculusOp, CurveCalculusSpec, CurveContrastAdjustment, CurveContrastFamily,
+    CurveParameterContrastSpec, DEFAULT_TRIM_PROPORTION, DemingErrorSpec, DerivedColumnFormula, DescriptiveMetricVisibility, DescriptiveSpec,
+    DiagnosticCiMethod, DistributionTailShade, EquivalenceBoundsUnit, EquivalenceSpec, ErrorPropagationMode, ExtractColumnRef, ExtractRoleBindings,
+    FactorialAnovaSpec, FactorialComparisonFamilyMode, FitFlagRules, FitMethod, FormulaTerm, FractionDenominator, FractionOfTotalSpec,
+    FrequencyBinningRule, FrequencyDistributionSpec, FrequencyOutputMode, GlmDispersionMode, GlmFamily, GlmSpec, GlmWeightSpec, IdentifiabilityMode,
+    ImportedSnapshotSpec, IntervalCoverage, KMeansAlgorithm, KappaWeighting, LeveneCenter, LeveneTestSpec, LinearRegressionSpec,
+    LognormalRowTestMode, LowessPreset, ManovaSpec, MathTransformPreset, MixedModelDfMethod, ModelComparisonMethod, ModelComparisonQuestion,
+    ModelComparisonSpec, ModelFormulaSpec, MonteCarloHitOp, MonteCarloHitRule, MonteCarloSpec, MonteCarloTrackedScalar, MultipleRowTestsSpec,
+    MultiplicityErrorRate, MultiplicityMethod, MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, NonlinearFitSpec, NormalizeAnchor,
+    OneWayAnovaSpec, OneWayMethod, OutlierHandling, OutlierSpec, PValueFormat, PValueStackMethod, PValueStackSpec, PairedTrimmedEstimand,
+    ParameterRule, ParameterScope, PassingBablokSpec, PcaRetentionRule, PharmacologyTransformPreset, PowerAnalysisSpec, PowerEffectSpec,
+    PowerOneSidedDirection, PowerSolveTarget, PowerTailMode, PowerTestFamily, ProportionCiMethod, QuantileEstimator, RegressionCiMethod,
+    RelationalConstraint, RelationalConstraintOp, RemlZeroVariancePolicy, RepeatedMeasuresDesign, ReplicateFitMode, ResidualCovariance,
+    RmSphericityCorrection, RocCiMethod, RocSpec, RowStatisticsSpec, RowSummaryKind, SUMMARY_CAPABLE_TABLE_KINDS, SUMMARY_MODE_MATRIX,
+    SUMMARY_SUBCOLUMN_MODES, SimpleLogisticSpec, SimulationMode, SimulationNoise, SplineLowessMethod, SplineLowessSpec, StatisticalDefaultRationale,
+    StudyIntent, SubcolumnAggregation, SumOfSquaresType, SummaryModeMatrixRow, SummaryModeProcedure, SummaryModeRefusalReason, SummaryModeRowCells,
+    SummaryModeSemantics, SummaryModeSupport, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, SurvivalPowerMethod, TestAssumptionsSpec,
+    TheoreticalDistributionFamily, TheoreticalDistributionSpec, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, TwoProportionsMethod,
+    WeightingScheme, WeightingSource, all_analysis_descriptors, default_analysis_kind_id_for_table, default_rationales_for_graph,
+    default_rationales_for_kind, default_rationales_for_result, descriptor_by_serde_variant, descriptor_by_shorthand, descriptor_by_slug,
+    descriptor_by_ui_catalog_id, descriptor_for_id, descriptor_for_kind, parse_column_title_numeric_hook, parse_column_title_numeric_hook_with_unit,
+    resolve_analysis_descriptor, resolve_column_title_hooks, result_used_mixed_effects_reml, statistical_default_rationale, summary_mode_matrix_rows,
+    summary_mode_row_for_spec, summary_mode_support, test_assumptions_for_kind, test_assumptions_for_result,
 };
-pub use analysis::{LevelNumbering, has_level_references, resolve_level_references, settle_level_references};
+pub use analysis::{
+    LevelNumbering, has_level_references, has_spec_level_references, nl_selected_data_sets_are_curves, resolve_level_references,
+    settle_level_references, settle_spec_level_references,
+};
 pub use archetypes::{
     CategoricalLevelSummary, CellCoord, ColumnDesignHint, ColumnTable, ContingencyTable, DataSetColumn, GroupedTable, LevelOrderKind, LevelOrderSpec,
     MAX_CALCULATED_FORMULA_BYTES, MultipleVariablesTable, NestedGroupColumn, NestedTable, PartsOfWholeTable, SequenceProgression, SliceFraction,
@@ -120,8 +123,8 @@ pub use archetypes::{
 };
 pub use cell::{
     Cell, CellParseMode, CellValue, ExplicitErrorBounds, ReplicateStacking, ResolvedNumberSeparators, SubcolumnMode, SubcolumnRole, SummarizedPoint,
-    infer_number_separators, parse_import_number, parse_numeric_text_cell, resolve_delimited_number_separators, strip_asterisk_exclusion,
-    strip_thousands_grouping,
+    infer_number_separators, is_leading_zero_integer_token, parse_import_number, parse_numeric_text_cell, resolve_delimited_number_separators,
+    strip_asterisk_exclusion, strip_thousands_grouping,
 };
 pub use citation::{CURVEBOOK_CITATION, SoftwareAuthor, SoftwareCitation};
 pub use delimited::{
@@ -184,8 +187,9 @@ pub use project::{
 };
 pub use project_checks::MAX_LINKED_REGIONS_PER_SHEET;
 pub use remap::{
-    pin_unscoped_info_hooks_in_document, remap_analysis_kind_references, remap_document_sheet_ids, remap_document_sheet_references,
-    remap_graph_spec_references, remap_inline_hook_tokens, remap_layout_spec_references,
+    pin_unscoped_info_hooks_in_document, quoted_data_set_numbers, remap_analysis_kind_references, remap_document_sheet_ids,
+    remap_document_sheet_references, remap_graph_spec_references, remap_inline_hook_tokens, remap_layout_spec_references,
+    renumber_result_model_equations, renumber_result_quotes, renumber_scalar_reference,
 };
 pub use result::{
     ChecklistItem, ChecklistStatus, CiBound, ComparisonCell, CurveSamplePoint, ErrorCategory, ErrorCode, FittedCurveOverlay,

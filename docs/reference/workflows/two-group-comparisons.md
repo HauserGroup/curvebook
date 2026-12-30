@@ -5,17 +5,17 @@
 
 ## Goal {#goal}
 
-Compare two independent groups with unequal variances using Welch's *t*-test and standardized effect sizes. Along the way you will test outlier sensitivity with Mann–Whitney *U* and see how to switch to a paired test for matched subjects.
+Compare two independent cohorts with unequal spread using Welch's *t*-test and standardized effect sizes. You will then test how a single outlier affects Welch's *t*-test versus the nonparametric Mann–Whitney *U* test, and see how to switch to a paired design for matched subjects.
 
-**You need:** CurveBook installed and the basics from [Your first curve fit](../desktop-gui.md).
+**Time:** about 8 minutes. **You need:** CurveBook installed and the basics from [Your first curve fit](../desktop-gui.md).
 
-> **Open the matching built-in project:** On **Welcome to CurveBook**, click **Sample Data**, then **Open Example**, and choose **Two-Group Welch t-Test**. Pick **Starter Data Only** to run the steps yourself, or **Finished Example** to inspect the completed results and graph right away.
+> **Open the built-in project:** On **Welcome to CurveBook**, click **Open Example** and choose **Two-Group Welch t-Test**. Pick **Starter Data Only** to run the steps yourself, or **Finished Example** to inspect the completed results and graph right away.
 
 ---
 
 ## Example dataset {#dataset}
 
-Synthetic biomarker measurements (ng/mL, *n* = 8 per cohort; notice the wider spread in **Treated**):
+Synthetic biomarker measurements (ng/mL, *n* = 8 per cohort). Notice the wider spread in **Treated** compared with **Control**:
 
 | Control | Treated |
 |---:|---:|
@@ -28,7 +28,7 @@ Synthetic biomarker measurements (ng/mL, *n* = 8 per cohort; notice the wider sp
 | 13.2 | 17.8 |
 | 12.7 | 20.6 |
 
-![Two-group Control and Treated biomarker table with eight replicates per cohort](../../images/workflows/wf-two-group-comparison-table.png)
+![CurveBook desktop window showing the Control and Treated biomarker table with eight replicates per cohort and Project Navigator](../../images/workflows/wf-two-group-comparison-table.png)
 
 ---
 
@@ -38,52 +38,57 @@ Synthetic biomarker measurements (ng/mL, *n* = 8 per cohort; notice the wider sp
 
 <!-- Verified GUI path (step 1): human_wf_07_12::wf07_human_unpaired_student_and_welch_t_test_with_predicates -->
 
-1. On **Welcome to CurveBook**, click **Sample Data**, then **Open Example**, and choose **Two-Group Welch t-Test**.
-2. Choose **Starter Data Only** and click **Open Starter Data**. (Or create a two-column **Column** table and paste the values above.)
+1. On **Welcome to CurveBook**, click **Open Example** and choose **Two-Group Welch t-Test**.
+2. Select **Starter Data Only** and click **Open Starter Data**.
 
-**You should see:** the **Biomarker Two-Group Assay** table with **Control** and **Treated** columns.
+**You should see:** the **Biomarker Two-Group Assay** table with eight values in **Control** and eight in **Treated**.
 
-### 2. Run an unpaired Welch's t-test with effect sizes {#tg-welch}
+### 2. Run Welch's t-test with effect sizes {#tg-welch}
 
 <!-- Verified GUI path (step 2): human_wf_07_12::wf07_human_unpaired_student_and_welch_t_test_with_predicates -->
 
-Because **Treated** has visibly wider spread than **Control**, Welch's *t*-test avoids assuming equal population variances.
+Because **Treated** has wider variance than **Control**, Welch's *t*-test avoids assuming equal population variances. CurveBook selects it by default.
 
 1. Click **Analyze** (`Cmd/Ctrl+Shift+A`), select **Two-Group and One-Sample Tests**, and click **OK**.
-2. CurveBook runs **Welch's t** with **Effect sizes (Cohen's d)** enabled by default.
-3. *(Optional)* Choose **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Shift+R`) to confirm **Welch's t** and **Effect sizes (Cohen's d)** are selected, or switch to **Unpaired Student t (equal variances)**.
+2. CurveBook runs **Welch's t** with **Effect sizes (Cohen's d)** enabled automatically.
+3. *(Optional)* Choose **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Shift+R`) to inspect the active settings or switch to **Unpaired Student t (equal variances)**.
 
 **You should see:** Welch *t* = −6.90, two-tailed *P* < 0.0001, mean difference −7.15 ng/mL, Cohen's *d* = −3.45, and Hedges' *g* = −3.26.
 
-### 3. Check outlier sensitivity with Mann–Whitney U {#tg-outlier}
+### 3. Test outlier sensitivity with Mann–Whitney U {#tg-outlier}
 
 <!-- Verified GUI path (step 3): human_wf_07_12::wf09_human_mann_whitney_and_wilcoxon_rank_invariance -->
 
-1. Return to **Biomarker Two-Group Assay** and change the largest **Treated** value (24.5) to `60.0`. Notice the Welch *t*-test *P* value shifts immediately.
-2. Open the results sheet, choose **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Shift+R`), switch to **Mann–Whitney U**, and click **OK**.
-3. Change `60.0` to `90.0` and notice the Mann–Whitney *P* value stays unchanged because rank tests depend only on ordering. Press `Cmd/Ctrl+Z` to restore `24.5`.
+A single extreme value can pull a mean-based *t*-test while leaving a rank test unchanged.
 
-### 4. Inspect the column comparison graph {#tg-graph}
+1. Open **Biomarker Two-Group Assay** and change the largest **Treated** value (24.5) to `60.0`. Notice the Welch *t*-test *P* value shifts immediately.
+2. Open the results sheet, choose **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Shift+R`), select **Mann–Whitney U**, and click **OK**.
+3. Change `60.0` to `90.0` in the table. **You should see:** the Mann–Whitney *P* value stays identical because rank order did not change.
+4. Press `Cmd/Ctrl+Z` to restore `24.5`.
+
+### 4. Inspect the comparison graph {#tg-graph}
 
 <!-- Verified GUI path (step 4): human_wf_07_12::wf08_human_paired_t_test_equal_n_and_before_after_graph -->
 
-1. Select the linked graph in the Navigator. New column graphs default to **Scatter Dot Plot + Crossbar** with 95% CI error bars so every observation is visible.
-2. If your journal requests bars, choose **Bar with Individual Points** from the graph-type gallery so individual points stay visible alongside the summary.
-3. For matched subject pairs, switch the analysis to **Paired Student t** and the graph type to **Before-After**.
+1. Click the linked graph in the **Project Navigator**. New column graphs default to **Scatter Dot Plot + Crossbar** with 95% CI error bars so every observation stays visible.
+2. If a journal requests bars, pick **Bar with Individual Points** from the graph-type gallery so individual measurements remain visible alongside the summary.
+3. For matched before-and-after subjects, switch the analysis to **Paired Student t** and the graph type to **Before-After**.
 
-![Column bar-with-points graph comparing Control and Treated biomarker levels](../../images/workflows/wf-two-group-comparison-figure.png)
+**You should see:** both cohorts plotted with individual points and 95% confidence intervals.
+
+![CurveBook desktop window showing the Control versus Treated biomarker graph and Project Navigator](../../images/workflows/wf-two-group-comparison-figure.png)
 
 ---
 
 ## Reading the results & exporting {#reading-results}
 
-- **Welch vs. Student's *t*:** Welch's *t*-test adjusts degrees of freedom for unequal variances and is a safer default for two independent groups.
-- **Effect sizes:** Report Hedges' *g* alongside the mean difference and 95% confidence interval, especially for small sample sizes.
-- **Exporting:** Choose **File › Export › Results (CSV)…** or **File › Export › Methods Report…** from the results sheet, and **File › Export › Figure…** from the graph.
+- **Welch vs. Student's *t*:** Welch's *t*-test adjusts degrees of freedom for unequal variances and performs reliably even when variances happen to match.
+- **Effect sizes:** Report Hedges' *g* alongside the mean difference and 95% confidence interval, especially when sample sizes are small.
+- **Exporting:** From the results sheet, choose **File › Export › Results (CSV)…** or **File › Export › Methods Report…**. From the graph, choose **File › Export › Figure…**.
 
 ---
 
 ## What you learned & where next {#next}
 
-- You ran Welch's *t*-test with Hedges' *g* effect sizes, tested rank invariance with Mann–Whitney *U*, and plotted individual replicates alongside group summaries.
-- Next: compare three or more arms in [One-way ANOVA with Tukey](one-way-anova-tukey-export.md), or review test assumptions in [Statistical analyses reference](../analyses.md).
+- You ran Welch's *t*-test with Hedges' *g* effect sizes, verified rank invariance under outliers with Mann–Whitney *U*, and plotted individual points alongside group summaries.
+- Next: compare three or more treatment arms in [One-way ANOVA with Tukey](one-way-anova-tukey-export.md), or review test assumptions in [Statistical analyses reference](../analyses.md).

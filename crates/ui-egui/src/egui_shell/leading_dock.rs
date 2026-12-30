@@ -1,11 +1,12 @@
 //! Leading Dock: collapsible Project Navigator (`240 pt -> 36 pt` rail, `Cmd/Ctrl+Shift+N`) +
-//! Scoped Family Lineage Tree (`~65% / ~35%` split, `Cmd/Ctrl+Shift+F`, `>= 450 ms` hover preview)
-//! (`docs/planning/gui-layout-spec.md` §4, `R15.3`).
+//! Scoped Linked Sheets pane (`68% / 32%` steady user-controlled split, `Cmd/Ctrl+Shift+L`)
+//! (`docs/implementation/gui-layout-spec.md` §4, `R15.3`).
 
 mod context_menu;
 mod drag_drop;
-mod family_info_cue;
+mod family_keyboard;
 mod family_pane;
+mod family_summary;
 mod section_headers;
 mod state;
 #[cfg(test)]
@@ -30,20 +31,22 @@ use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiInten
 use crate::inspect::ZLayer;
 use crate::menus::format_shortcut_for_platform;
 use crate::tr;
-use crate::workspace_nav::NavigatorNestingMode;
+use crate::workspace_nav::{ActiveWorkspacePane, NavigatorNestingMode};
 
 pub(super) use context_menu::build_delete_confirm_state;
 pub(crate) use context_menu::render_navigator_delete_confirm_modal;
-pub use state::{NavigatorContextMenuState, NavigatorDeleteConfirmState, NavigatorKindChip, NavigatorTreeNode, collect_visible_sheet_ids};
+pub use state::{
+    FamilyFocusTarget, NavigatorContextMenuState, NavigatorDeleteConfirmState, NavigatorKindChip, NavigatorTreeNode, collect_visible_sheet_ids,
+};
 pub use tree_rows::data_sheet_table_kind_icon;
 
 use context_menu::render_navigator_context_menu;
 use drag_drop::finalize_drag_state;
-use family_pane::{estimate_family_needed_height, render_family_collapsed_strip, render_family_pane, update_family_hover_preview_timer};
+use family_keyboard::begin_family_inline_rename;
+use family_pane::{render_family_collapsed_strip, render_family_pane};
 use state::{
-    FamilyHoverPreviewInput, NavFrameSignals, NavigatorTreeCtx, RailIconButtonSpec, RailIconKind, VisibleNavNode, begin_inline_rename,
-    clear_inline_rename, collect_visible_nav_nodes, estimate_navigator_needed_height, handle_navigator_keyboard, is_sheet_frozen,
-    solve_family_pane_height, sync_navigator_selection,
+    NavFrameSignals, NavigatorTreeCtx, RailIconButtonSpec, RailIconKind, VisibleNavNode, begin_inline_rename, clear_inline_rename,
+    collect_visible_nav_nodes, handle_navigator_keyboard, is_sheet_frozen, solve_nav_split_heights, sync_navigator_selection,
 };
 use tree_rows::{render_clipped_label, render_folder_navigator_tree, render_nested_navigator_tree};
 
@@ -54,8 +57,6 @@ pub struct LeadingDockEguiState {
     pub last_synced_query: String,
     pub kind_chip: NavigatorKindChip,
     pub nav_split_fraction: f32,
-    pub family_split_user_pinned: bool,
-    pub family_focused_expanded: bool,
     pub selected_sheet_ids: BTreeSet<SheetId>,
     pub selection_anchor_sheet_id: Option<SheetId>,
     pub last_synced_active_sheet_id: Option<SheetId>,
@@ -63,17 +64,21 @@ pub struct LeadingDockEguiState {
     pub focus_cursor_parent: Option<NavigatorTreeNode>,
     pub keyboard_focus_sync_pending: bool,
     pub last_focused_tree_item_id: Option<egui::Id>,
+    pub family_focus_cursor: Option<FamilyFocusTarget>,
+    pub family_keyboard_focus_sync_pending: bool,
+    pub last_focused_family_item_id: Option<egui::Id>,
+    pub family_scroll_to_sheet: Option<SheetId>,
     pub renaming_sheet_id: Option<SheetId>,
     pub rename_draft: String,
     pub rename_initial_title: String,
     pub rename_just_started: bool,
+    pub rename_reveal_pending: bool,
+    pub rename_return_pane: Option<ActiveWorkspacePane>,
+    pub rename_return_family_target: Option<FamilyFocusTarget>,
     pub dragging_sheet_id: Option<SheetId>,
-    pub hover_preview_sheet_id: Option<SheetId>,
-    /// Monotonic `egui` frame clock (`ctx.input(|i| i.time)`) when hover started (`>= 0.45 s` triggers preview).
-    pub hover_started_sec: Option<f64>,
-    pub hover_preview_active: bool,
     pub nav_pointer_hovered: bool,
     pub scroll_to_sheet: Option<SheetId>,
+    pub scroll_to_sheet_retries: u8,
     pub scroll_to_section: Option<SheetSection>,
     pub context_menu: Option<NavigatorContextMenuState>,
     pub delete_confirm: Option<NavigatorDeleteConfirmState>,
@@ -85,9 +90,7 @@ impl Default for LeadingDockEguiState {
             search_draft: String::new(),
             last_synced_query: String::new(),
             kind_chip: NavigatorKindChip::All,
-            nav_split_fraction: 0.65,
-            family_split_user_pinned: false,
-            family_focused_expanded: false,
+            nav_split_fraction: crate::workspace_prefs::DEFAULT_NAV_SPLIT_FRACTION,
             selected_sheet_ids: BTreeSet::new(),
             selection_anchor_sheet_id: None,
             last_synced_active_sheet_id: None,
@@ -95,20 +98,39 @@ impl Default for LeadingDockEguiState {
             focus_cursor_parent: None,
             keyboard_focus_sync_pending: false,
             last_focused_tree_item_id: None,
+            family_focus_cursor: None,
+            family_keyboard_focus_sync_pending: false,
+            last_focused_family_item_id: None,
+            family_scroll_to_sheet: None,
             renaming_sheet_id: None,
             rename_draft: String::new(),
             rename_initial_title: String::new(),
             rename_just_started: false,
+            rename_reveal_pending: false,
+            rename_return_pane: None,
+            rename_return_family_target: None,
             dragging_sheet_id: None,
-            hover_preview_sheet_id: None,
-            hover_started_sec: None,
-            hover_preview_active: false,
             nav_pointer_hovered: false,
             scroll_to_sheet: None,
+            scroll_to_sheet_retries: 0,
             scroll_to_section: None,
             context_menu: None,
             delete_confirm: None,
         }
+    }
+}
+
+impl LeadingDockEguiState {
+    /// Request scrolling the Navigator tree until `sheet_id` is fully inside the viewport.
+    pub fn request_scroll_to_sheet(&mut self, sheet_id: SheetId) {
+        self.scroll_to_sheet = Some(sheet_id);
+        self.scroll_to_sheet_retries = 0;
+    }
+
+    /// Clear any pending Navigator scroll-to-sheet request and reset its retry budget.
+    pub fn clear_scroll_to_sheet(&mut self) {
+        self.scroll_to_sheet = None;
+        self.scroll_to_sheet_retries = 0;
     }
 }
 
@@ -119,6 +141,7 @@ pub struct LeadingDockContext<'a> {
     pub layout: ResponsiveShellLayout,
     pub enabled: bool,
     pub focused: bool,
+    pub family_focused: bool,
 }
 
 /// Per-frame geometry report emitted by [`render_leading_dock`].
@@ -128,7 +151,6 @@ pub struct LeadingDockFrameReport {
     pub navigator_rect_pt: Option<Rect>,
     pub family_rect_pt: Option<Rect>,
     pub splitter_rect_pt: Option<Rect>,
-    pub hover_preview_rect_pt: Option<Rect>,
 }
 
 /// Render the Leading Dock (`240 pt -> 36 pt` collapsed rail) containing `Navigator` and `Family`.
@@ -149,7 +171,15 @@ pub fn render_leading_dock(
         ui.ctx().memory_mut(|m| m.surrender_focus(id));
         state.last_focused_tree_item_id = None;
     }
-    sync_navigator_selection(app, state, intents);
+    if !ctx_in.family_focused
+        && !state.family_keyboard_focus_sync_pending
+        && let Some(id) = state.last_focused_family_item_id
+        && ui.ctx().memory(|m| m.has_focus(id))
+    {
+        ui.ctx().memory_mut(|m| m.surrender_focus(id));
+        state.last_focused_family_item_id = None;
+    }
+    sync_navigator_selection(ui.ctx(), app, state, intents);
     if ctx_in.enabled {
         handle_leading_dock_shortcuts(ui, app, state, &ctx_in, intents);
     }
@@ -169,7 +199,6 @@ pub fn render_leading_dock(
         })
         .inner_margin(if ctx_in.layout.leading_collapsed_to_rail { egui::Margin::same(4) } else { egui::Margin::ZERO });
 
-    let mut hovered_family_this_frame = None;
     let panel_builder =
         if ctx_in.layout.rtl_mirrored { egui::Panel::right("egui_shell.leading_dock") } else { egui::Panel::left("egui_shell.leading_dock") };
     let panel_resp = panel_builder.exact_size(w).resizable(false).frame(dock_frame).show(ui, |ui| {
@@ -186,7 +215,6 @@ pub fn render_leading_dock(
         let mut signals = NavFrameSignals::default();
         let full_rect = ui.available_rect_before_wrap();
         let inner_h = full_rect.height().max(120.0);
-        state.nav_split_fraction = state.nav_split_fraction.clamp_or_lo(0.30, 0.85);
         if state.last_synced_query != app.nav.search_query {
             state.search_draft = app.nav.search_query.clone();
             state.last_synced_query = app.nav.search_query.clone();
@@ -195,16 +223,13 @@ pub fn render_leading_dock(
 
         let show_family_body = ctx_in.layout.family_visible && app.family_open && inner_h >= 220.0;
         let family_bar_h =
-            tokens.metrics.stroke_thin_pt + tokens.metrics.space_xs * 2.0 + tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs;
+            tokens.metrics.stroke_thin_pt + tokens.metrics.space_xxs * 2.0 + tokens.metrics.min_hit_target_pt + tokens.metrics.space_xs;
         let splitter_h = if show_family_body { tokens.metrics.splitter_visual_w } else { 0.0 };
-        let family_h = if show_family_body {
-            let nav_needed_h = estimate_navigator_needed_height(app, state, &visible_nodes, tokens);
-            let family_needed_h = estimate_family_needed_height(app, tokens);
-            solve_family_pane_height(inner_h, splitter_h, nav_needed_h, family_needed_h, app.nav.family_nodes.len(), state)
+        let (nav_h, family_h) = if show_family_body {
+            solve_nav_split_heights(inner_h, splitter_h, state.nav_split_fraction)
         } else {
-            family_bar_h
+            ((inner_h - family_bar_h).max(60.0), family_bar_h)
         };
-        let nav_h = (inner_h - family_h - splitter_h).max(60.0);
 
         let nav_rect = Rect::from_min_size(full_rect.min, Vec2::new(full_rect.width(), nav_h));
         report.navigator_rect_pt = Some(nav_rect);
@@ -221,7 +246,7 @@ pub fn render_leading_dock(
             let split_sense = if ctx_in.enabled { Sense::click_and_drag() } else { Sense::hover() };
             let split_resp = ui.interact(split_hit, ui.scope_id().with("nav_family_splitter"), split_sense);
             let split_enabled = ctx_in.enabled;
-            split_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Splitter, split_enabled, "Navigator / Family Split"));
+            split_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Splitter, split_enabled, "Navigator / Linked sheets split"));
             if ctx_in.enabled && (split_resp.hovered() || split_resp.dragged()) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
             }
@@ -236,30 +261,28 @@ pub fn render_leading_dock(
             );
             if ctx_in.enabled {
                 if split_resp.double_clicked() {
-                    state.family_split_user_pinned = false;
-                    state.family_focused_expanded = false;
+                    intents.push(UiIntent::SyncNavSplitFraction { fraction: crate::workspace_prefs::DEFAULT_NAV_SPLIT_FRACTION });
                 } else if split_resp.dragged()
+                    && split_resp.drag_delta().y.abs() > 0.01
                     && let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos())
                 {
-                    let frac = ((pos.y - full_rect.top()) / inner_h.max(1.0)).clamp_or_lo(0.30, 0.85);
-                    state.nav_split_fraction = frac;
-                    state.family_split_user_pinned = true;
-                    state.family_focused_expanded = false;
+                    let frac = crate::workspace_prefs::clamp_nav_split_fraction((pos.y - full_rect.top() - splitter_h * 0.5) / inner_h.max(1.0));
+                    intents.push(UiIntent::SyncNavSplitFraction { fraction: frac });
                 }
             }
             let effective_frac = (nav_h / inner_h.max(1.0)).clamp_or_lo(0.0, 1.0);
+            let saved_frac = crate::workspace_prefs::clamp_nav_split_fraction(state.nav_split_fraction);
             meta.record_response(
                 ui,
                 &split_resp,
                 FrameInspectEntryInput {
                     widget_id: "nav.splitter",
                     role: "separator",
-                    label: "Navigator / Family Split",
+                    label: "Navigator / Linked sheets split",
                     command_id: None,
                     value: Some(json!({
                         "fraction": effective_frac,
-                        "user_pinned": state.family_split_user_pinned,
-                        "focused_expanded": state.family_focused_expanded,
+                        "saved_fraction": saved_frac,
                     })),
                     enabled: ctx_in.enabled,
                     disabled_reason: None,
@@ -273,42 +296,26 @@ pub fn render_leading_dock(
             report.family_rect_pt = Some(fam_rect);
             let mut fam_ui = ui.new_child(egui::UiBuilder::new().max_rect(fam_rect).layout(Layout::top_down(Align::Min)));
             fam_ui.set_clip_rect(fam_rect);
-            render_family_pane(&mut fam_ui, app, state, &ctx_in, &mut signals, meta, intents);
+            render_family_pane(&mut fam_ui, app, state, &ctx_in, meta, intents);
         } else {
             let fam_bar_rect = Rect::from_min_size(Pos2::new(full_rect.left(), nav_rect.bottom()), Vec2::new(full_rect.width(), family_bar_h));
             report.family_rect_pt = Some(fam_bar_rect);
             let mut fam_bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(fam_bar_rect).layout(Layout::top_down(Align::Min)));
             fam_bar_ui.set_clip_rect(fam_bar_rect);
-            render_family_collapsed_strip(&mut fam_bar_ui, app, state, &ctx_in, meta, intents);
+            render_family_collapsed_strip(&mut fam_bar_ui, app, &ctx_in, meta, intents);
         }
 
         // Advance parent UI cursor cleanly over allocated dock body.
         let _ = ui.allocate_rect(full_rect, Sense::hover());
 
         finalize_drag_state(ui, app, ctx_in.enabled, state, &signals, intents);
-        hovered_family_this_frame = signals.any_row_hovered_family;
     });
 
     report.dock_rect_pt = Some(panel_resp.response.rect);
     if ctx_in.layout.leading_collapsed_to_rail {
         report.navigator_rect_pt = Some(panel_resp.response.rect);
-    } else {
-        update_family_hover_preview_timer(
-            ui,
-            app,
-            state,
-            FamilyHoverPreviewInput {
-                hovered_family: hovered_family_this_frame,
-                tokens,
-                dock_rect: panel_resp.response.rect,
-                rtl_mirrored: ctx_in.layout.rtl_mirrored,
-            },
-            meta,
-            &mut report,
-        );
-        if ctx_in.layout.leading_visible && ctx_in.layout.leading_splitter_w_pt > 0.5 {
-            render_leading_dock_splitter(ui, app, ctx_in, meta, intents);
-        }
+    } else if ctx_in.layout.leading_visible && ctx_in.layout.leading_splitter_w_pt > 0.5 {
+        render_leading_dock_splitter(ui, app, ctx_in, meta, intents);
     }
     if !ctx_in.enabled {
         state.context_menu = None;
@@ -334,34 +341,55 @@ fn handle_leading_dock_shortcuts(
 
     let on_result_sheet = crate::interaction::resolve_result_sheet_for_shortcut(app, true).is_some();
     let tree_item_has_focus = state.last_focused_tree_item_id.is_some_and(|id| ui.ctx().memory(|m| m.has_focus(id)));
-    let can_rename = !ctx_in.layout.leading_collapsed_to_rail && (ctx_in.focused || tree_item_has_focus) && state.renaming_sheet_id.is_none();
+    let family_item_has_focus = state.last_focused_family_item_id.is_some_and(|id| ui.ctx().memory(|m| m.has_focus(id)));
+    let nav_rename_target = if !ctx_in.layout.leading_collapsed_to_rail && (ctx_in.focused || tree_item_has_focus) {
+        match state.focus_cursor.as_ref() {
+            Some(NavigatorTreeNode::Sheet(id)) => Some(id.clone()),
+            _ => app.document().active_sheet_id.clone(),
+        }
+    } else {
+        None
+    };
+    let family_rename_target = if !ctx_in.layout.leading_collapsed_to_rail && (ctx_in.family_focused || family_item_has_focus) {
+        match state.family_focus_cursor.as_ref() {
+            Some(FamilyFocusTarget::Row(id)) => Some(id.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let rename_from_family = family_rename_target.is_some();
+    let rename_target = family_rename_target.or(nav_rename_target).filter(|id| !is_sheet_frozen(app.document(), id));
+    let can_rename = rename_target.is_some() && state.renaming_sheet_id.is_none();
 
+    let mut trigger_rename = false;
     while let Some(m) = consume_matching_shortcut(ui.ctx(), app, on_result_sheet, |cmd| match cmd {
         "ui.navigator.toggle" | "ui.family.toggle" => true,
-        "sheet.rename" => can_rename && app.document().active_sheet_id.as_ref().is_some_and(|id| !is_sheet_frozen(app.document(), id)),
+        "sheet.rename" => can_rename,
         _ => false,
     }) {
         match m.command_id.as_str() {
             "ui.navigator.toggle" => intents.push(UiIntent::ToggleLeadingCollapsedRail),
             "ui.family.toggle" => intents.push_ui("ui.family.toggle", json!({})),
-            "sheet.rename" => {
-                if let Some(active_id) = app.document().active_sheet_id.clone() {
-                    begin_inline_rename(app, state, active_id);
-                }
-            }
+            "sheet.rename" => trigger_rename = true,
             _ => {}
         }
     }
 
     let f2_fallback_allowed = can_rename
-        && app.document().active_sheet_id.as_ref().is_some_and(|id| !is_sheet_frozen(app.document(), id))
+        && !trigger_rename
         && app.shortcuts.active_combo("sheet.rename").is_none_or(str::is_empty)
         && !has_registered_shortcut(app, on_result_sheet, Key::F2, Modifiers::NONE);
-    if f2_fallback_allowed
-        && crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::F2)
-        && let Some(active_id) = app.document().active_sheet_id.clone()
-    {
-        begin_inline_rename(app, state, active_id);
+    if f2_fallback_allowed && crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::F2) {
+        trigger_rename = true;
+    }
+    if trigger_rename && let Some(target_id) = rename_target {
+        if rename_from_family {
+            begin_family_inline_rename(ui, app, state, target_id, intents);
+        } else {
+            begin_inline_rename(app, state, target_id);
+            state.rename_return_pane = Some(ActiveWorkspacePane::Navigator);
+        }
     }
 }
 
@@ -451,7 +479,7 @@ fn rail_command_tooltip(app: &UiApp, command_id: Option<&str>) -> (Option<String
     let sc = app.shortcuts.active_combo(cid).filter(|combo| !combo.trim().is_empty()).map(format_shortcut_for_platform);
     let summary = match cid {
         "ui.navigator.toggle" => Some("Expand or collapse the Project Navigator pane"),
-        "ui.family.toggle" => Some("Toggle the active sheet's Family lineage pane"),
+        "ui.family.toggle" => Some("Show or hide the Linked sheets pane"),
         _ => None,
     };
     (sc, summary)
@@ -772,7 +800,8 @@ fn render_navigator_pane(
             NavigatorTreeNode::Section(_) => None,
         })
         .collect();
-    if let Some(renaming_id) = state.renaming_sheet_id.as_ref()
+    if !state.rename_reveal_pending
+        && let Some(renaming_id) = state.renaming_sheet_id.as_ref()
         && !visible_ids.iter().any(|id| id == renaming_id)
     {
         clear_inline_rename(state);

@@ -27,6 +27,9 @@ use crate::cmd::helpers::{
 use crate::{CommandOutcome, EngineError, ErrorCode};
 
 fn resolve_mv_variable_index(mv: &MultipleVariablesTable, col_ref: Option<&ColRef>, fallback_title: Option<&str>) -> Result<usize, EngineError> {
+    if col_ref.is_some() && fallback_title.is_some() {
+        return Err(crate::cmd::helpers::bad_input_ptr("/title", "cannot specify both `col` and `title`; supply only one variable selector"));
+    }
     match col_ref {
         Some(ColRef::Index(idx)) => Ok(*idx),
         Some(ColRef::Title(title)) => {
@@ -104,6 +107,12 @@ pub(crate) fn exec_set_variable_role(ctx: &mut Ctx<'_>, p: SetVariableRoleParams
                         "Set a calculated formula via `table.setCalculatedVariable`, or choose `continuous`, `categorical`, `label`, or `auto`.",
                     ));
             }
+            if p.decimal_separator.is_some() && matches!(parsed_role, VariableRole::Categorical | VariableRole::Label) {
+                return Err(crate::cmd::helpers::bad_input_ptr(
+                    "/decimal_separator",
+                    format!("`decimal_separator` applies only to `continuous` or `auto` roles, not `{}`", p.role),
+                ));
+            }
             Some(parsed_role)
         };
         let mv = ds_mv_table_mut(ds)?;
@@ -120,7 +129,9 @@ pub(crate) fn exec_set_variable_role(ctx: &mut Ctx<'_>, p: SetVariableRoleParams
             if matches!(prev_role, VariableRole::Categorical | VariableRole::Label) {
                 let all_non_empty_numeric = var.cells.iter().filter(|c| !c.is_empty()).all(|c| match &c.value {
                     CellValue::Number(_) => true,
-                    CellValue::Text(raw) => parse_numeric_text_cell(raw, dec, thousands).is_some(),
+                    CellValue::Text(raw) => {
+                        !curvebook_doc::is_leading_zero_integer_token(raw, true) && parse_numeric_text_cell(raw, dec, thousands).is_some()
+                    }
                     CellValue::Empty => true,
                 });
                 if all_non_empty_numeric {
@@ -236,41 +247,63 @@ pub(crate) fn exec_recode_levels(ctx: &mut Ctx<'_>, p: RecodeLevelsParams) -> Re
             for gs in &mut doc.graph_sheets {
                 gs.spec.recode_variable_levels(id, col_idx, &pairs);
             }
-            for rs in &mut doc.result_sheets {
-                if rs.analysis.source_sheet_id.as_ref() == Some(id)
-                    && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, .. }) =
+            let mut updated_reference_levels = 0_usize;
+            for (sheet_id, column) in super::convert::columns_showing_variable(doc, id, col_idx) {
+                let sheet_titles: Vec<String> = crate::dag::resolve_source_table(doc, &sheet_id)
+                    .ok()
+                    .and_then(|ds| match &ds.archetype {
+                        TableArchetype::MultipleVariables(m) => Some(m.variables.iter().map(|v| v.title.clone()).collect()),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| col_titles.clone());
+                for rs in doc.result_sheets.iter_mut().filter(|rs| rs.analysis.source_sheet_id.as_ref() == Some(&sheet_id)) {
+                    rs.analysis.level_numbering.iter_mut().for_each(|n| n.rename_levels(column, &pairs));
+                    if let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, .. }) =
                         &mut rs.analysis.kind
-                {
-                    if let Some(f) = filter_formula.as_mut()
-                        && let Some(rewritten) = curvebook_transform::formula::rewrite_formula_recoded_level_literals(
-                            f,
-                            &col_titles,
-                            col_idx,
-                            &observed_levels_before,
-                            &pairs,
-                        )
                     {
-                        *f = rewritten;
-                        updated_formula_literals += 1;
-                    }
-                    for dc in derived_columns {
-                        if let Some(rewritten) = curvebook_transform::formula::rewrite_formula_recoded_level_literals(
-                            &dc.formula,
-                            &col_titles,
-                            col_idx,
-                            &observed_levels_before,
-                            &pairs,
-                        ) {
-                            dc.formula = rewritten;
+                        if let Some(f) = filter_formula.as_mut()
+                            && let Some(rewritten) = curvebook_transform::formula::rewrite_formula_recoded_level_literals(
+                                f,
+                                &sheet_titles,
+                                column,
+                                &observed_levels_before,
+                                &pairs,
+                            )
+                        {
+                            *f = rewritten;
                             updated_formula_literals += 1;
+                        }
+                        for dc in derived_columns {
+                            if let Some(rewritten) = curvebook_transform::formula::rewrite_formula_recoded_level_literals(
+                                &dc.formula,
+                                &sheet_titles,
+                                column,
+                                &observed_levels_before,
+                                &pairs,
+                            ) {
+                                dc.formula = rewritten;
+                                updated_formula_literals += 1;
+                            }
                         }
                     }
                 }
-            }
-            let mut updated_reference_levels = 0_usize;
-            for (sheet_id, column) in super::convert::columns_showing_variable(doc, id, col_idx) {
-                for rs in doc.result_sheets.iter_mut().filter(|rs| rs.analysis.source_sheet_id.as_ref() == Some(&sheet_id)) {
-                    rs.analysis.level_numbering.iter_mut().for_each(|n| n.rename_levels(column, &pairs));
+                for ds_other in &mut doc.data_sheets {
+                    for region in &mut ds_other.linked_regions {
+                        if let curvebook_doc::LinkSource::InternalSheet { sheet_id: ref src_id, .. } = region.spec.source
+                            && *src_id == sheet_id
+                            && let Some(pred) = region.spec.filter.exclude_row_predicate.as_mut()
+                            && let Some(rewritten) = curvebook_transform::formula::rewrite_formula_recoded_level_literals(
+                                pred,
+                                &sheet_titles,
+                                column,
+                                &observed_levels_before,
+                                &pairs,
+                            )
+                        {
+                            *pred = rewritten;
+                            updated_formula_literals += 1;
+                        }
+                    }
                 }
                 updated_reference_levels += recode_analysis_reference_levels(&mut doc.result_sheets, &sheet_id, column, &pairs);
             }
@@ -376,7 +409,16 @@ pub struct SetCategoricalOrderParams {
 
 fn parse_level_order_from_params(p: &SetCategoricalOrderParams) -> Result<LevelOrderSpec, EngineError> {
     if let Some(spec_val) = &p.order_spec {
-        if let Ok(parsed) = serde_json::from_value::<LevelOrderSpec>(spec_val.clone()) {
+        if p.levels.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/levels", "`levels` cannot be combined with `order_spec`"));
+        }
+        if p.order.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/order", "`order` cannot be combined with `order_spec`"));
+        }
+        if p.reversed.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/reversed", "`reversed` cannot be combined with `order_spec`"));
+        }
+        if let Ok(parsed) = crate::cmd::params::deserialize_strict::<LevelOrderSpec>(spec_val, "/order_spec") {
             return Ok(parsed);
         }
         #[derive(Deserialize)]
@@ -386,7 +428,8 @@ fn parse_level_order_from_params(p: &SetCategoricalOrderParams) -> Result<LevelO
             order: Option<OrderParamValue>,
             reversed: Option<bool>,
         }
-        let nested: NestedOrderSpec = serde_json::from_value(spec_val.clone()).map_err(|err| bad_input(format!("invalid `order_spec`: {err}")))?;
+        let nested: NestedOrderSpec = crate::cmd::params::deserialize_strict(spec_val, "/order_spec")
+            .map_err(|err| crate::cmd::helpers::bad_input_ptr("/order_spec", format!("invalid `order_spec`: {}", err.message)))?;
         return resolve_level_order_fields(nested.levels.as_deref(), nested.order.as_ref(), nested.reversed.unwrap_or(false));
     }
     resolve_level_order_fields(p.levels.as_deref(), p.order.as_ref(), p.reversed.unwrap_or(false))
@@ -394,6 +437,21 @@ fn parse_level_order_from_params(p: &SetCategoricalOrderParams) -> Result<LevelO
 
 fn resolve_level_order_fields(levels: Option<&[String]>, order: Option<&OrderParamValue>, reversed: bool) -> Result<LevelOrderSpec, EngineError> {
     if let Some(arr) = levels {
+        match order {
+            None => {}
+            Some(OrderParamValue::Kind(kind_str)) => {
+                let norm: String = kind_str.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
+                if norm != "explicit" {
+                    return Err(crate::cmd::helpers::bad_input_ptr(
+                        "/levels",
+                        format!("`levels` cannot be combined with `order: \"{kind_str}\"` (use `order: \"explicit\"` or omit `order`)"),
+                    ));
+                }
+            }
+            Some(OrderParamValue::Explicit(_)) => {
+                return Err(crate::cmd::helpers::bad_input_ptr("/levels", "cannot specify both `levels` and an explicit array in `order`"));
+            }
+        }
         return Ok(LevelOrderSpec { order: LevelOrderKind::Explicit(arr.to_vec()), reversed });
     }
     if let Some(OrderParamValue::Explicit(arr)) = order {

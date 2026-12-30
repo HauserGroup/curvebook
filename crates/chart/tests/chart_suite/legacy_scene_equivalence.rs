@@ -137,6 +137,7 @@ fn assert_scene_near(name: &str, expected: &ChartScene, actual: &ChartScene) {
 fn stamp_v11_graph(gs: &mut GraphSheet) {
     gs.spec.canvas_size_pt = SizePt::new(360.0, 260.0);
     gs.spec.figure_style = FigureStyle::legacy_v1();
+    gs.spec.set_palette(PaletteId::OkabeIto);
     if gs.spec.title.is_empty() {
         gs.spec.title = gs.title.clone();
     }

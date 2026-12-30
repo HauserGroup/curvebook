@@ -195,7 +195,7 @@ pub(super) fn execute_grid_clipboard_paste_with_transpose(
         return Ok(UiIntentOutcome::Ui { command_id: String::from("table.setXCells"), result: Some(res) });
     }
     let anchor = start_coord.or_else(|| app.grid.paste_anchor_for_sheet(&ds_id)).unwrap_or(curvebook_tools::GridCellCoord::new(0, 0, 0));
-    let paste_params = crate::grid_view::build_grid_paste_params(&ds_id, &clip, anchor, &app.locale_preset);
+    let paste_params = crate::grid_view::build_grid_paste_params_with_transpose(&ds_id, &clip, anchor, &app.locale_preset, transpose);
     let cmd_id = if transpose { "table.pasteTranspose" } else { "table.paste" };
     let outcome = app.execute_session_ui_cmd(cmd_id, paste_params)?;
     Ok(UiIntentOutcome::Engine { command_id: String::from(cmd_id), outcome })

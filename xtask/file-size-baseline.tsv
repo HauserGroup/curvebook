@@ -6,8 +6,6 @@ apps/curvebook/src/desktop_host/file_ops.rs	1365
 apps/curvebook/src/desktop_host/runtime.rs	1412
 apps/curvebook/src/desktop_host/runtime_events.rs	1493
 apps/curvebook/src/gui_window/tests.rs	1803
-apps/curvebook/src/live_control/ui_dispatch.rs	1222
-apps/curvebook/tests/desktop_suite/recovery_wiring.rs	1582
 crates/chart-core/src/column_grouped/brackets_cld.rs	1336
 crates/chart-core/src/column_grouped/items.rs	1406
 crates/chart-core/src/column_grouped/mod.rs	2033
@@ -21,7 +19,6 @@ crates/chart/tests/chart_suite/survival_diagnostics_and_multivariate.rs	2107
 crates/chart/tests/chart_suite/xy_col.rs	3724
 crates/doc/src/param_spellings.rs	1590
 crates/doc/src/project.rs	1486
-crates/doc/src/schema.rs	1433
 crates/engine/src/examples.rs	1477
 crates/engine/src/lib.rs	1633
 crates/engine/tests/core_suite/dag_and_links.rs	2538
@@ -89,7 +86,6 @@ crates/ui-egui/src/egui_shell/inspect_bridge/input.rs	1610
 crates/ui-egui/src/egui_shell/intents/mod.rs	1690
 crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/advanced_mv_heatmap.rs	1280
 crates/ui-egui/src/egui_shell/trailing_studio/mod.rs	1750
-crates/ui-egui/src/egui_shell/welcome_hub/mod.rs	1210
 crates/ui-egui/tests/human_wf_suite/human_wf_01_06.rs	1861
 crates/ui-egui/tests/human_wf_suite/human_wf_59_65.rs	1636
 crates/ui-egui/tests/human_wf_suite/human_wf_import_export.rs	2502

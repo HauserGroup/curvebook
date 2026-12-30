@@ -55,8 +55,7 @@ Before writing code or opening a pull request, read [AGENTS.md](AGENTS.md) and [
    git checkout -b feature/R0.10-atomic-platform-writes
    ```
 3. **Regenerate derived files when touching source registries/schemas:**
-   - UI commands (`UI_COMMANDS`) -> `cargo xtask ui-commands`
-   - Engine / UI command catalog -> `cargo xtask commands`
+   - Engine command catalog -> `cargo xtask commands`
    - Persisted schemas -> `cargo xtask schemas`
    - Windows icons -> `cargo xtask ico`
 4. **Pull request title & merge policy:** **All merges into `main` must be squash merges** (GitHub squash PRs or local integrator `git merge --squash`; no merge commits on `main`). Use a plain-English PR title **ending with `(R<m>.<n>)`**, for example:
@@ -71,7 +70,6 @@ Before writing code or opening a pull request, read [AGENTS.md](AGENTS.md) and [
    cargo xtask assets
    cargo xtask brands
    cargo xtask cleanroom
-   cargo xtask ui-commands --check
    cargo xtask secrets
    cargo xtask licenses
    cargo xtask telemetry
@@ -138,7 +136,7 @@ When folders are reorganized, update this table and the slice list in [`audit_re
 
 ## 5. AI Coding Agents
 
-AI assistants working in this repository must read [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md) (which pulls in [docs/pitfalls.md](docs/pitfalls.md)) before making edits, respect non-overlapping crate ownership (`CARGO_TARGET_DIR` isolation for parallel agents), and never invent unimplemented abstractions in docs or skip failed checks.
+AI assistants working in this repository must read [AGENTS.md](AGENTS.md) and [docs/pitfalls.md](docs/pitfalls.md) before making edits, respect non-overlapping crate ownership (`CARGO_TARGET_DIR` isolation for parallel agents), and never invent unimplemented abstractions in docs or skip failed checks.
 
 ---
 

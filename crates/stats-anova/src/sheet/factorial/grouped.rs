@@ -126,7 +126,7 @@ pub(crate) fn build_rm_sphericity_tab(
         RepeatedMeasuresDesign::None => return Ok(None),
     };
 
-    let mut tab = TabBuilder::new("rm-sphericity", "Repeated-measures sphericity", ResultTabKind::Diagnostics).headers([
+    let mut tab = TabBuilder::new("rm-sphericity", "Repeated-Measures Sphericity", ResultTabKind::Diagnostics).headers([
         "Mauchly W",
         "Mauchly chi2",
         "df",
@@ -306,7 +306,7 @@ pub(super) fn push_rm_three_way_sphericity_outputs(
     p_fmt: PValueFormat,
     alpha: f64,
 ) -> Result<Option<ResultTab>, StatsError> {
-    let mut tab = TabBuilder::new("rm-sphericity", "Repeated-measures sphericity (three-way)", ResultTabKind::Diagnostics).headers([
+    let mut tab = TabBuilder::new("rm-sphericity", "Repeated-Measures Sphericity (Three-Way)", ResultTabKind::Diagnostics).headers([
         "Mauchly W",
         "Mauchly chi2",
         "df",

@@ -42,7 +42,7 @@ Notable representation options across families:
 
 ## Series styling, error bars and overrides {#series-styling}
 
-- **Series styling:** From **Change › Format Graph** (`Cmd/Ctrl+Shift+I`), control each dataset's visibility, label, RGBA color and opacity, secondary Y-axis assignment, marker shape (circle, square, triangle, diamond, cross), fill (solid, open, translucent), size, line dash style, and summary measure (mean, median, geometric mean). You can apply changes to one dataset or all datasets at once.
+- **Series styling:** From **Change › Format Graph** (`Cmd/Ctrl+Shift+I`), control each dataset's visibility, label, RGBA color and opacity, secondary Y-axis assignment, marker shape (circle, square, triangle, diamond, cross), fill (solid, open, translucent), size, line dash style, and summary measure (mean, median, geometric mean). You can apply changes to one dataset or all datasets at once. Switching between point-based graph types (scatter, scatter with line, aligned dots, raincloud, or before–after), re-showing hidden markers, or switching a series from bars to points preserves each series' distinct marker shape instead of resetting every series to a circle.
 - **Positioning and overlays:** Show individual replicate trajectories, nudge series horizontally in data units (included in automatic axis bounds) or in points, and adjust bar width and border thickness. Raw data points and fitted curves have independent visibility toggles so a fit to a filtered subset can be drawn without duplicate markers.
 - **Error bars:** New graphs default to a two-sided **95% CI** error bar. In the default group-graph view (bar with replicates or dot plot), the default 95% CI bar is omitted automatically when $n \le 3$ so small groups show individual points and a center mark without an error bar (explicitly chosen error bars and legacy saved figures are preserved). Six error-bar metrics are available, each with configurable direction (both, upper only, lower only), end caps, and stroke patterns:
   - **95% CI (default):** Two-sided 95% Student-*t* confidence interval around the mean.
@@ -58,7 +58,7 @@ Notable representation options across families:
 
 ## Axis scales, broken axes and frames {#axes-and-scales}
 
-### The seven axis scales {#axis-scales}
+### Axis scales {#axis-scales}
 
 Set the scale independently on the X axis, primary Y axis, and secondary right Y axis (**Change › Format Axes**):
 
@@ -68,11 +68,13 @@ Set the scale independently on the X axis, primary Y axis, and secondary right Y
 | **Log10** | $\log_{10}(x)$ | Strictly positive $x > 0$. |
 | **Log2** | $\log_2(x)$ | Strictly positive $x > 0$. |
 | **Ln** | $\ln(x)$ | Strictly positive $x > 0$. |
+| **Symlog10** | $\operatorname{sgn}(x)\,\log_{10}(1 + |x| / \text{linthresh})$ | All finite real numbers (finite $\text{linthresh} > 0$). |
+| **Asinh** | $\operatorname{asinh}(x / \text{scale})$ | All finite real numbers (finite $\text{scale} > 0$). |
 | **Logit** | $\ln\!\left(\frac{p}{1 - p}\right)$ (0–1 or 0–100%) | Open interior $0 < p < 1$ (or $0 < p < 100$). |
 | **Probit** | $\Phi^{-1}(u / 100)$ | Open percentage interior $u \in (0, 100)$. |
 | **Reciprocal** | $1 / x$ (optional direction reversal) | Non-zero $x \ne 0$. |
 
-Points outside a non-linear scale's domain and non-finite values are skipped and noted in scale diagnostics rather than causing an error. Each axis segment generates up to 256 ticks. Tick labels support decimal, unsigned absolute decimal (for population pyramids), power-of-ten superscript, scientific E, antilog, engineering SI, or categorical formats, with configurable tick direction (outside, inside, both, none) and label visibility.
+**Symlog10** and **Asinh** provide bi-symmetric logarithmic scaling across positive, zero, and negative values (for example signed fold changes or background-subtracted assays); **Symlog10** is shared with continuous colorbar symlog scaling. Points outside a non-linear scale's domain and non-finite values are skipped and noted in scale diagnostics rather than causing an error. Each axis segment generates up to 256 ticks. Tick labels support decimal, unsigned absolute decimal (for population pyramids), power-of-ten superscript, scientific E, antilog, engineering SI, or categorical formats, with configurable tick direction (outside, inside, both, none) and label visibility.
 
 ### Discontinuous and broken axes {#broken-axes}
 
@@ -101,7 +103,10 @@ Any axis can be split into 1 to 3 contiguous range segments, each with its own `
 
 ## Color palettes, colormaps and CVD preview {#palettes-and-cvd}
 
-- **Qualitative scientific palettes:** Okabe–Ito (default 8-color palette safe for color-vision deficiency), Paul Tol Bright, Paul Tol Muted, Paul Tol High Contrast, Paul Tol Vibrant, ColorBrewer Set2, ColorBrewer Dark2, and Monochrome Print. Switch palettes from **Palette** on the toolbar or the **Data** tab of the Graph Inspector.
+- **Curvebook (default for new graphs):** Indigo, coral, forest, honey, sky, plum, teal, and olive. The colors are adapted from Paul Tol's Muted scheme and were chosen in simulations to stay distinct with color-vision deficiency.
+- **Curvebook bright:** A vivid set in matching order, for slides and posters.
+- **Dark outlines:** Both Curvebook palettes draw a dark outline around points, and a thin dark edge along solid lines in light colors such as honey and sky, so they stay visible on white paper. Dashed lines have no edge. Graphs you already saved keep their palette.
+- **Other qualitative palettes:** Okabe–Ito, Paul Tol Bright, Paul Tol Muted, Paul Tol High Contrast, Paul Tol Vibrant, ColorBrewer Set2, ColorBrewer Dark2, and Monochrome Print. Switch palettes from **Palette** on the toolbar or the **Data** tab of the Graph Inspector.
 - **Continuous colormaps:** Viridis, Cividis, Plasma, Batlow, Lipari, Bam, Berlin, Diverging Blue–Red, PuOr, and Grayscale, interpolated perceptually in Oklab (custom ramps accept up to 256 stops; discrete sampling up to 4,096 samples).
 - **Live CVD and grayscale preview:** **View › Color Vision Preview** applies the Machado (2009) deuteranopia, protanopia, and tritanopia matrices and a grayscale print preview on screen without altering stored figure colors or exports.
 
@@ -156,3 +161,25 @@ Every CurveBook release bundles **Liberation Sans 2.1.5** (Regular, Bold, Italic
 - **Repertoire and fallback order:** Liberation Sans covers Latin, full Greek, Cyrillic, punctuation, arrows, and standard scientific/mathematical symbols. For characters outside that repertoire (such as CJK or right-to-left scripts), exports search in order: (1) the bundled export font (or `--ttf-font <path>` for PDF exports), (2) runtime `CURVEBOOK_FONTS_DIR` for uncovered characters only, (3) host operating-system fonts for uncovered characters only, and (4) built-in vector stroke outlines. Any runtime or host font fallback is recorded on the export result.
 - **PDF-only font override:** `--ttf-font <path>` applies to PDF exports only; SVG/raster exports and the interactive canvas preview continue to use the default export font.
 - **Viewer font substitution in editable SVG, EMF, `.pptx`, and `.docx`:** Editable SVG (without outlined text or embedded fonts), Windows EMF, and `.pptx`/`.docx` exports using editable SVG or EMF emit identical markup on every platform, but on-screen rendering depends on fonts installed in the viewer or office suite. Font-embedded SVG is portable within the covered Liberation Sans repertoire; uncovered characters may trigger viewer substitution and record a fallback warning. When exact cross-platform visual parity is required for arbitrary scripts, export to **PDF**, **outlined SVG**, or **PNG/TIFF**.
+
+---
+
+## Graph and export defaults {#graph-export-defaults}
+
+New graphs and exports start with the defaults below. Saved figures preserve their stored representation, palette, and styling when reopened:
+
+| Setting | Default | Notes |
+|---|---|---|
+| Group graph representation (Column, Grouped, Nested) | Individual points (beeswarm) + mean crossbar + 95% CI | Nested tables plot unit means + 95% CI; Contingency keeps count bars; paired Column defaults to before–after lines. |
+| Small-group error bar rule | Omit default 95% CI bar at $n \le 3$ | Shows points and center mark only; user-chosen error bars are always drawn. |
+| Color palette | **Curvebook** | Dark ink marker outlines and thin dark edges on solid light-colored lines. |
+| Standalone canvas size | 252 × 180 pt (3.5 × 2.5 in; 88.9 × 63.5 mm) | Solid opaque background fill. |
+| Axis frame, scale, and ticks | Open L frame, Linear scale, 1.0 pt spine, outward ticks, decimal labels | `Log10` segments enable `2..9 × 10^k` minor ticks automatically. |
+| Error bar metric | Two-sided 95% Student-*t* CI | SD, SEM, IQR, Range, and explicit subcolumns remain one choice away. |
+| Pairwise comparison brackets | Exact numeric *P*/*q* values | Significance stars (`*`–`****` / `ns`) are opt-in. |
+| Page layout width preset | Double-column (174 mm) | Configurable in **Change › Canvas Preset** or the Layout Composer inspector. |
+| PDF export | PDF 1.7, sRGB, embedded Liberation Sans 2.1.5 | Selectable text (outlining off by default); `--ttf-font` overrides PDF font only. |
+| SVG export | SVG 1.1, opaque background, coordinate precision 3 | Same default across desktop, CLI, batch, MCP `export_file`, and live-control `doc.export`; outlined text off by default. |
+| Raster export (PNG / TIFF / JPEG) | 300 DPI, Deflate TIFF compression, JPEG quality 92, opaque color, strict pixel limits | Same default across desktop, CLI, batch, MCP `export_file`, and live-control `doc.export`; `render_preview` and live-control `render.preview` default to 144 DPI with capped preview dimensions. |
+| PowerPoint (`.pptx`) export | 16:9 widescreen, editable SVG + 300 DPI PNG fallback | PNG-only and `.emf` modes available in **File › Export › PowerPoint (.pptx)…**. |
+| Print preflight thresholds | Warn if text < 5.0 pt, stroke < 0.25 pt, or text exceeds canvas/clip bounds | Non-blocking warnings in **File › Export › Check Before Export**. |

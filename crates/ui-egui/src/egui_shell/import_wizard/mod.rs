@@ -12,7 +12,7 @@ use curvebook_math::SafeClamp;
 use egui::{Align, Context, Key, Layout, Modifiers, RichText, Ui, Vec2};
 
 use crate::UiApp;
-use crate::dialogs_canvas::ActiveDialog;
+pub use crate::dialogs_canvas::{ActiveDialog, ImportThousandsSeparator, ImportWizardSavedPreset, WizardBlockReshape, WizardColumnSplitMode};
 use crate::grid_view::{ImportReshapeMode, ImportWizardStage};
 use crate::i18n::tr;
 use crate::import_state::{ImportState, canonical_encoding_id, encoding_display_label};
@@ -78,25 +78,6 @@ impl ImportWizardStep {
     }
 }
 
-/// Plate or block reshape mode offered in Stage 4 (`Placement & Plate/Block Reshape`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum WizardBlockReshape {
-    #[default]
-    None,
-    RowWrapBlock,
-    Plate96,
-    Plate384,
-}
-
-/// Column split / row-match mode in Stage 3 of `ImportWizard` (`R17.7`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum WizardColumnSplitMode {
-    #[default]
-    None,
-    SplitByColumn,
-    MatchColumnValue,
-}
-
 /// Sub-tab inside the `ImportReshape` microplate dialog (`R17.7`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum PlateSubTab {
@@ -130,33 +111,6 @@ pub enum PlateDilutionScale {
     #[default]
     Linear,
     Multiplicative,
-}
-
-/// User-saved default preset for the 5-stage `Import & Paste Special` wizard.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImportWizardSavedPreset {
-    pub delimiter: char,
-    pub decimal_separator: char,
-    pub propagate_title_header: bool,
-    pub parse_asterisk_exclusions: bool,
-    pub encoding_name: String,
-    pub missing_tokens_draft: String,
-    pub filter_predicate_draft: String,
-    pub placement_mode: curvebook_doc::PlacementMode,
-    pub transpose: bool,
-    pub skip_contiguous_blanks: bool,
-    pub block_reshape: WizardBlockReshape,
-    pub plate_values_per_row_draft: String,
-    pub plate_rows_per_dataset_draft: String,
-    pub record_in_info_sheet: bool,
-    pub extract_info_metadata: bool,
-    pub add_floating_note: bool,
-    pub xlsx_skip_rows_draft: String,
-    pub xlsx_fill_merged_cells: bool,
-    pub split_filter_mode: WizardColumnSplitMode,
-    pub split_filter_col_draft: String,
-    pub row_match_equals_draft: String,
-    pub row_match_drop_column: bool,
 }
 
 /// Prepared metadata carried from `import_wizard` into atomic commit (`AUD-10-21`).
@@ -197,9 +151,26 @@ pub struct ImportWizardPipelineDraft {
     pub initialized_for_open: bool,
     pub initialized_open_seq: Option<u64>,
     pub unstack_value_column: Option<usize>,
+    pub saved_clipboard_header_rows: Option<(usize, bool)>,
+    pub saved_internal_data_source: Option<curvebook_doc::SheetId>,
+    pub saved_internal_result_source: Option<(Option<curvebook_doc::SheetId>, Option<String>)>,
+    pub saved_nonzero_header_rows: Option<usize>,
+    pub saved_unstack_group_column: Option<usize>,
+    pub saved_row_wrap_drafts: Option<(String, String)>,
     pub unstack_error: Option<String>,
     pub parse_error: Option<String>,
     pub pending_commit: Option<PendingImportWizardCommit>,
+}
+
+impl ImportWizardPipelineDraft {
+    pub(super) fn clear_toggle_memory(&mut self) {
+        self.saved_clipboard_header_rows = None;
+        self.saved_internal_data_source = None;
+        self.saved_internal_result_source = None;
+        self.saved_nonzero_header_rows = None;
+        self.saved_unstack_group_column = None;
+        self.saved_row_wrap_drafts = None;
+    }
 }
 
 /// Parsed-role memo for the plate layout grid (`CB-1055`): reparses the JSON role list only when it changes.
@@ -269,6 +240,17 @@ pub struct ImportWizardEguiState {
     pub plate: PlateReshapeDraft,
     pub tidy: TidyReshapeDraft,
     pub reshape_initialized_for_open: bool,
+    pub reshape_last_frame: Option<u64>,
+    pub reshape_session_seq: u64,
+    pub reshape_last_app_seq: Option<u64>,
+}
+
+/// Clear transient `ImportReshape` initialization flags and advance the session sequence so
+/// programmatic cancel/commit followed by a zero-idle-frame reopen re-syncs all reshape drafts.
+pub(crate) fn reset_import_reshape_session(state: &mut ImportWizardEguiState) {
+    state.reshape_initialized_for_open = false;
+    state.reshape_last_frame = None;
+    state.reshape_session_seq = state.reshape_session_seq.wrapping_add(1);
 }
 
 pub(super) struct ImportModalCtx<'a, 'm> {
@@ -310,18 +292,30 @@ pub fn render_import_or_convert_modal(
     }
     if !is_reshape {
         state.reshape_initialized_for_open = false;
+        state.reshape_last_frame = None;
     }
     if !is_wizard && !is_reshape && !is_convert {
         return ModalCaptureReport::default();
     }
-    if is_reshape && !state.reshape_initialized_for_open {
-        sync_reshape_drafts_from_app(app, state);
-        state.reshape_initialized_for_open = true;
+    let frame_nr = ctx.cumulative_frame_nr();
+    if is_reshape {
+        let app_seq = app.egui_views.import_wizard.reshape_session_seq;
+        let reopened_after_gap = state.reshape_last_frame.is_some_and(|prev| frame_nr > prev.saturating_add(1));
+        if !state.reshape_initialized_for_open || reopened_after_gap || state.reshape_last_app_seq != Some(app_seq) {
+            sync_reshape_drafts_from_app(app, state);
+            state.reshape_initialized_for_open = true;
+            state.reshape_last_app_seq = Some(app_seq);
+        }
+        state.reshape_last_frame = Some(frame_nr);
     }
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         if is_wizard {
             intents.push(UiIntent::CloseImportWizard);
         } else {
+            if is_reshape {
+                state.reshape_initialized_for_open = false;
+                state.reshape_last_frame = None;
+            }
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
         }
     }
@@ -409,6 +403,10 @@ pub fn render_import_or_convert_modal(
                         wizard_stages::commit_wizard_import(&mut modal_cx);
                     }
                 } else {
+                    if is_reshape {
+                        modal_cx.state.reshape_initialized_for_open = false;
+                        modal_cx.state.reshape_last_frame = None;
+                    }
                     modal_cx.intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
                 }
             }
@@ -419,8 +417,9 @@ pub fn render_import_or_convert_modal(
         },
     );
 
-    if !is_wizard {
-        let _ = super::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, out.backdrop_clicked, shared.3);
+    if !is_wizard && super::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, out.backdrop_clicked, shared.3) && is_reshape {
+        shared.0.reshape_initialized_for_open = false;
+        shared.0.reshape_last_frame = None;
     }
     out.capture
 }
@@ -446,6 +445,7 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
     let w = &mut state.wizard;
     w.active_step = ImportWizardStep::from_backend_stage(wiz.stage);
     w.preset_saved_feedback = false;
+    w.clear_toggle_memory();
     w.unstack_error = None;
     w.parse_error = None;
     if wiz.raw_text.len() > LARGE_SOURCE_EDIT_THRESHOLD_BYTES {
@@ -459,7 +459,9 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
     w.col_end_draft = wiz.filter.col_window.and_then(|(_, b)| (b < usize::MAX / 4).then(|| b.to_string())).unwrap_or_default();
     w.decimate_draft = wiz.filter.decimate_every_k.map_or_else(String::new, |k| k.to_string());
 
-    if let Some(preset) = w.saved_preset.clone() {
+    let active_preset = app.saved_import_wizard_preset().cloned().or_else(|| w.saved_preset.clone());
+    w.saved_preset.clone_from(&active_preset);
+    if let Some(preset) = active_preset {
         wiz.encoding = canonical_encoding_id(&preset.encoding_name).to_owned();
         w.encoding_name = encoding_display_label(&wiz.encoding).to_owned();
         w.missing_tokens_draft = preset.missing_tokens_draft;
@@ -476,12 +478,16 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
         w.row_match_drop_column = preset.row_match_drop_column;
         wiz.choose_delimiter(preset.delimiter);
         wiz.choose_decimal_separator(preset.decimal_separator);
+        if !wiz.choose_thousands_separator(preset.thousands_separator) {
+            wiz.thousands_separator = ImportThousandsSeparator::None;
+        }
         wiz.choose_header_rows(usize::from(preset.propagate_title_header));
         wiz.filter.missing_sentinels = wizard_stages::parse_missing_sentinels(&w.missing_tokens_draft);
         wiz.filter.parse_asterisk_exclusions = preset.parse_asterisk_exclusions;
         wiz.placement.mode = preset.placement_mode;
         wiz.placement.transpose = preset.transpose;
         wiz.placement.skip_contiguous_blanks = preset.skip_contiguous_blanks;
+        wiz.placement.reshape = wizard_stages::wizard_block_reshape_to_import_reshape_mode(w);
         wiz.record_in_info_sheet = preset.record_in_info_sheet;
         wiz.extract_preamble_info = preset.extract_info_metadata;
         wiz.skip_rows = w.xlsx_skip_rows_draft.trim().parse::<usize>().unwrap_or(0);
@@ -546,18 +552,14 @@ fn sync_reshape_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) 
     p.sel_focus = Some((0, 0));
     p.dragging = false;
     p.assign_role = PlateAssignRoleKind::Treatment;
-    if p.group_draft.is_empty() {
-        p.group_draft = String::from("Sample");
-    }
-    if p.const_x_draft.is_empty() {
-        p.const_x_draft = String::from("0");
-    }
-    if p.dilution_start_draft.is_empty() {
-        p.dilution_start_draft = String::from("-6");
-    }
-    if p.dilution_step_draft.is_empty() {
-        p.dilution_step_draft = String::from("-1");
-    }
+    p.group_draft = String::from("Sample");
+    p.const_x_draft = String::from("0");
+    p.dilution_axis = PlateDilutionAxis::default();
+    p.dilution_scale = PlateDilutionScale::default();
+    p.dilution_start_draft = String::from("-6");
+    p.dilution_step_draft = String::from("-1");
+    p.label_grid_draft.clear();
+    p.x_grid_draft.clear();
     p.blank_labels_draft = ir.plate_blank_labels.join(", ");
     p.pos_ctrl_labels_draft = ir.plate_positive_control_labels.join(", ");
     p.cbplate_path_draft = ir.plate_template_path.clone();
@@ -602,6 +604,10 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, is_wizard:
                 if is_wizard {
                     wizard_stages::commit_wizard_import(cx);
                 } else {
+                    if is_reshape {
+                        cx.state.reshape_initialized_for_open = false;
+                        cx.state.reshape_last_frame = None;
+                    }
                     cx.intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
                 }
             }
@@ -666,6 +672,10 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, is_wizard:
                     cx.intents.push(UiIntent::CloseImportWizard);
                     cx.wiz_dirty = false;
                 } else {
+                    if is_reshape {
+                        cx.state.reshape_initialized_for_open = false;
+                        cx.state.reshape_last_frame = None;
+                    }
                     cx.intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
                 }
             }

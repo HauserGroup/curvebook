@@ -15,8 +15,9 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, widgets};
 use crate::i18n::tr;
 
 use super::helpers::{
-    StudioButtonSpec, StudioChipSpec, StudioCtx, StudioSegmentedOption, StudioSwitchPatchSpec, effective_disabled_reason, studio_chip,
-    studio_disclosure_button_with_tooltip, studio_full_button, studio_segmented_patch_row, studio_subheader_with_tooltip, studio_switch_patch_row,
+    StudioButtonSpec, StudioChipSpec, StudioCtx, StudioDropdownOption, StudioMenuPatchSpec, StudioSegmentedOption, StudioSwitchPatchSpec,
+    effective_disabled_reason, studio_chip, studio_disclosure_button_with_tooltip, studio_full_button, studio_menu_patch_row,
+    studio_segmented_patch_row, studio_subheader_with_tooltip, studio_switch_patch_row,
 };
 use super::{
     LayoutPanelSizeDraft, PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState, layout_item_bounds_mut_ref,
@@ -204,78 +205,56 @@ pub(super) fn render_page_layout_composer_studio(
         ctx_in.enabled,
     );
     if state.layout.section_page_open {
-        studio_subheader_with_tooltip(
-            ui,
-            tokens,
-            tr(locale, "inspector.layout.journal_presets"),
-            tr(locale, "tooltip.studio.layout.journal_presets"),
-        );
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
-            let is_85 = (spec.width - 85.0).abs() < 0.5;
-            let is_114 = (spec.width - 114.0).abs() < 0.5;
-            let is_174 = (spec.width - 174.0).abs() < 0.5;
+        let page_pt = spec.page_size_pt();
+        let short_mm = (page_pt.width.min(page_pt.height) * 25.4 / 72.0).abs();
+        let long_mm = (page_pt.width.max(page_pt.height) * 25.4 / 72.0).abs();
+        let is_85 = spec.unit == curvebook_doc::PhysicalUnit::Millimeters && (spec.width - 85.0).abs() < 0.5 && (spec.height - 85.0).abs() < 0.5;
+        let is_114 = spec.unit == curvebook_doc::PhysicalUnit::Millimeters && (spec.width - 114.0).abs() < 0.5 && (spec.height - 90.0).abs() < 0.5;
+        let is_174 = spec.unit == curvebook_doc::PhysicalUnit::Millimeters && (spec.width - 174.0).abs() < 0.5 && (spec.height - 120.0).abs() < 0.5;
+        let is_a4 = (short_mm - 210.0).abs() < 1.0 && (long_mm - 297.0).abs() < 1.0;
+        let is_letter = (short_mm - 215.9).abs() < 1.0 && (long_mm - 279.4).abs() < 1.0;
 
-            for (wid, lbl, tip, max_w, selected, pick_one, payload) in [
-                (
-                    "inspector.layout.preset.85mm",
-                    "85 mm",
-                    tr(locale, "studio.tip.layout_preset_1col"),
-                    68.0,
-                    is_85,
-                    true,
-                    json!({ "sheet_id": ls.id.as_str(), "preset": "85mm" }),
-                ),
-                (
-                    "inspector.layout.preset.114mm",
-                    "114 mm",
-                    tr(locale, "studio.tip.layout_preset_15col"),
-                    68.0,
-                    is_114,
-                    true,
-                    json!({ "sheet_id": ls.id.as_str(), "width": 114.0, "height": 90.0, "unit": "mm" }),
-                ),
-                (
-                    "inspector.layout.preset.174mm",
-                    "174 mm",
-                    tr(locale, "studio.tip.layout_preset_2col"),
-                    68.0,
-                    is_174,
-                    true,
-                    json!({ "sheet_id": ls.id.as_str(), "preset": "174mm" }),
-                ),
-                (
-                    "inspector.layout.preset.a4",
-                    "A4",
-                    tr(locale, "studio.tip.layout_preset_a4"),
-                    48.0,
-                    false,
-                    false,
-                    json!({ "sheet_id": ls.id.as_str(), "preset": "a4_portrait" }),
-                ),
-                (
-                    "inspector.layout.preset.letter",
-                    tr(locale, "inspector.layout.preset_letter"),
-                    tr(locale, "studio.tip.layout_preset_letter"),
-                    92.0,
-                    false,
-                    false,
-                    json!({ "sheet_id": ls.id.as_str(), "preset": "letter_portrait" }),
-                ),
-            ] {
-                if studio_chip(
-                    ui,
-                    tokens,
-                    meta,
-                    &StudioChipSpec::new(wid, lbl, tip, max_w, ctx_in.enabled)
-                        .with_selected(selected)
-                        .with_pick_one(pick_one)
-                        .with_command_id(Some("layout.setSpec")),
-                ) {
-                    intents.push_engine("layout.setSpec", payload);
-                }
-            }
-        });
+        let letter_lbl = tr(locale, "inspector.layout.preset_letter");
+        let preset_opts = [
+            StudioDropdownOption::new("inspector.layout.preset.85mm", "85 mm", is_85, 0u8),
+            StudioDropdownOption::new("inspector.layout.preset.114mm", "114 mm", is_114, 1u8),
+            StudioDropdownOption::new("inspector.layout.preset.174mm", "174 mm", is_174, 2u8),
+            StudioDropdownOption::new("inspector.layout.preset.a4", "A4", is_a4, 3u8),
+            StudioDropdownOption::new("inspector.layout.preset.letter", letter_lbl, is_letter, 4u8),
+        ];
+        let cur_preset_lbl = preset_opts.iter().find(|opt| opt.selected).map_or_else(|| tr(locale, "export.journal_width.custom"), |opt| opt.label);
+        let presets_lbl = tr(locale, "inspector.layout.journal_presets");
+        studio_menu_patch_row(
+            ui,
+            &mut StudioCtx::new(tokens, meta),
+            &mut state.layout.preset_menu_open,
+            &StudioMenuPatchSpec {
+                popup_tag: (),
+                popup_id: egui::Id::unique(("inspector.layout.preset", ls.id.as_str())),
+                popup_widget_id: "popup.inspector.layout.preset",
+                popup_title: presets_lbl,
+                widget_id: "inspector.layout.preset",
+                label: presets_lbl,
+                value_text: cur_preset_lbl,
+                is_mixed: false,
+                tooltip: tr(locale, "tooltip.studio.layout.journal_presets"),
+                swatch: None,
+                enabled: ctx_in.enabled,
+                command_id: Some("layout.setSpec"),
+            },
+            &preset_opts,
+            None,
+            |picked| {
+                let payload = match picked {
+                    0 => json!({ "sheet_id": ls.id.as_str(), "preset": "85mm" }),
+                    1 => json!({ "sheet_id": ls.id.as_str(), "width": 114.0, "height": 90.0, "unit": "mm" }),
+                    2 => json!({ "sheet_id": ls.id.as_str(), "preset": "174mm" }),
+                    3 => json!({ "sheet_id": ls.id.as_str(), "preset": "a4_portrait" }),
+                    _ => json!({ "sheet_id": ls.id.as_str(), "preset": "letter_portrait" }),
+                };
+                intents.push_engine("layout.setSpec", payload);
+            },
+        );
 
         studio_subheader_with_tooltip(
             ui,
@@ -473,7 +452,14 @@ pub(super) fn render_page_layout_composer_studio(
                 ctx_in.enabled,
             )
             .with_tooltip(tr(locale, "studio.tip.layout_align_origins")),
-            |next| intents.push_engine("layout.alignOrigins", json!({ "sheet_id": ls.id.as_str(), "align": next, "normalize_bounds": true })),
+            |next| {
+                let payload = if next {
+                    json!({ "sheet_id": ls.id.as_str(), "align": true, "normalize_bounds": true })
+                } else {
+                    json!({ "sheet_id": ls.id.as_str(), "align": false })
+                };
+                intents.push_engine("layout.alignOrigins", payload);
+            },
         );
 
         let badge_modes = [
@@ -551,26 +537,12 @@ pub(super) fn render_page_layout_composer_studio(
         grid::render_layout_media_controls(ui, app, ls, ctx_in, meta, intents);
     }
 
-    // R27.3: Toolbar owns Page Layout Composer and Export Figure for the active layout sheet;
-    // keep inspector copies only when pinned to a different layout sheet.
+    // R27.3: Toolbar owns Export Figure for the active layout sheet;
+    // keep inspector copy only when pinned to a different layout sheet.
     if app.document().active_sheet_id.as_ref() != Some(&ls.id) {
         ui.add_space(tokens.metrics.space_lg);
         widgets::divider(ui);
         ui.add_space(tokens.metrics.space_xs);
-        if studio_full_button(
-            ui,
-            tokens,
-            meta,
-            &StudioButtonSpec::new(
-                "inspector.layout.more_composer",
-                tr(locale, "cmd.ui.layout.composer.open"),
-                tr(locale, "studio.tip.layout_composer"),
-                ctx_in.enabled,
-            )
-            .with_command_id(Some("ui.layout.composer.open")),
-        ) {
-            intents.push_ui("ui.layout.composer.open", json!({ "sheet_id": ls.id.as_str() }));
-        }
         if studio_full_button(
             ui,
             tokens,
@@ -1093,12 +1065,14 @@ fn render_selected_panel_bounds_controls(
 
     // Preview live during drag/edit and commit a single `layout.setSpec` on drag release, Enter, or
     // focus loss so multi-frame drags produce 1 undo entry and 1 recovery checkpoint (`GAP-07-06`).
-    let w_clamped = w_pt.clamp_or_lo(24.0, 2000.0);
-    let h_clamped = h_pt.clamp_or_lo(24.0, 2000.0);
+    // Never clamp untouched saved panel bounds (< 24 pt or > 2000 pt) on unedited focus/blur;
+    // `render_panel_dim_drag_row` already clamps `*value` on every actual drag, step, or typed edit.
     let w_dragging = enabled && w_sized.as_ref().is_some_and(|r| r.dragged);
     let h_dragging = enabled && h_sized.as_ref().is_some_and(|r| r.dragged);
     let w_editing = enabled && w_sized.as_ref().is_some_and(|r| r.editing);
     let h_editing = enabled && h_sized.as_ref().is_some_and(|r| r.editing);
+    let w_changed = enabled && w_sized.as_ref().is_some_and(|r| r.changed);
+    let h_changed = enabled && h_sized.as_ref().is_some_and(|r| r.changed);
     let was_dragging_w = matching_draft.as_ref().is_some_and(|d| d.dragging_w);
     let was_dragging_h = matching_draft.as_ref().is_some_and(|d| d.dragging_h);
     let was_editing_w = matching_draft.as_ref().is_some_and(|d| d.editing_w);
@@ -1116,8 +1090,8 @@ fn render_selected_panel_bounds_controls(
             || (was_editing_h && !h_editing));
     let w_cancelled = enabled && w_sized.as_ref().is_some_and(|r| r.cancelled);
     let h_cancelled = enabled && h_sized.as_ref().is_some_and(|r| r.cancelled);
-    let instant_w = enabled && w_sized.as_ref().is_some_and(|r| r.changed) && !w_dragging && !w_editing;
-    let instant_h = enabled && h_sized.as_ref().is_some_and(|r| r.changed) && !h_dragging && !h_editing;
+    let instant_w = w_changed && !w_dragging && !w_editing;
+    let instant_h = h_changed && !h_dragging && !h_editing;
 
     let escape_cancelled =
         (w_finished || h_finished) && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Escape);
@@ -1127,16 +1101,8 @@ fn render_selected_panel_bounds_controls(
             state.layout.panel_size_draft = None;
         }
     } else if w_dragging || h_dragging || w_editing || h_editing {
-        let next_w = if w_dragging || w_editing || w_sized.as_ref().is_some_and(|r| r.changed) {
-            w_clamped
-        } else {
-            matching_draft.as_ref().map_or(bounds.width, |d| d.width_pt)
-        };
-        let next_h = if h_dragging || h_editing || h_sized.as_ref().is_some_and(|r| r.changed) {
-            h_clamped
-        } else {
-            matching_draft.as_ref().map_or(bounds.height, |d| d.height_pt)
-        };
+        let next_w = if w_dragging || w_editing || w_changed { w_pt } else { matching_draft.as_ref().map_or(bounds.width, |d| d.width_pt) };
+        let next_h = if h_dragging || h_editing || h_changed { h_pt } else { matching_draft.as_ref().map_or(bounds.height, |d| d.height_pt) };
         set_studio_panel_size_preview(ui.ctx(), Some((ls.id.clone(), target_panel_idx, next_w, next_h)));
         if !will_discard {
             state.layout.panel_size_draft = Some(LayoutPanelSizeDraft {
@@ -1152,8 +1118,20 @@ fn render_selected_panel_bounds_controls(
             });
         }
     } else if w_finished || h_finished || instant_w || instant_h {
-        let commit_w = if w_finished || instant_w { w_clamped } else { matching_draft.as_ref().map_or(bounds.width, |d| d.width_pt) };
-        let commit_h = if h_finished || instant_h { h_clamped } else { matching_draft.as_ref().map_or(bounds.height, |d| d.height_pt) };
+        let commit_w = if (w_finished && (w_changed || was_dragging_w)) || instant_w {
+            w_pt
+        } else if w_finished {
+            bounds.width
+        } else {
+            matching_draft.as_ref().map_or(bounds.width, |d| d.width_pt)
+        };
+        let commit_h = if (h_finished && (h_changed || was_dragging_h)) || instant_h {
+            h_pt
+        } else if h_finished {
+            bounds.height
+        } else {
+            matching_draft.as_ref().map_or(bounds.height, |d| d.height_pt)
+        };
         set_studio_panel_size_preview(ui.ctx(), None);
         if !will_discard {
             state.layout.panel_size_draft = None;

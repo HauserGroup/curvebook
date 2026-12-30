@@ -1272,3 +1272,122 @@ fn diagnostic_2x2_clopper_pearson_cis_match_r_4_6_1_oracle_and_edge_cases() {
         ],
     );
 }
+
+#[test]
+fn contingency_percentages_as_counts_warning_and_decimal_rejection() {
+    use curvebook_doc::{
+        Cell, ChecklistStatus, ContingencyMethod, ContingencySpec, ContingencyTable, DataSheet, DocError, TableArchetype, TableKind,
+    };
+    use curvebook_stats_core::error::StatsError;
+
+    // 1. Positive (rows total 100 — e.g. genuine n = 100 per arm or entered row percentages):
+    // analysis SUCCEEDS non-blocking and emits dismissible Warn phrased as a question.
+    let sh_row = contingency_sheet("pct-rows", &[&[30, 70], &[55, 45]]);
+    let rs_row = run_kind(&sh_row, AnalysisKind::Contingency(ContingencySpec { method: ContingencyMethod::FisherExact, ..Default::default() }))
+        .expect("genuine n = 100 per row must still succeed");
+    assert!(rs_row.lookup_scalar("Fisher's exact P", None).is_some());
+    let warn_row =
+        rs_row.checklist.iter().find(|c| c.assumption == "Possible percentages entered as counts").expect("expected row-percentage warning");
+    assert_eq!(warn_row.status, ChecklistStatus::Warn);
+    assert_eq!(warn_row.diagnostic_metric.as_deref(), Some("row totals: 100, 100"));
+    assert_eq!(
+        warn_row.explanation,
+        "Every row totals ~100 — are these raw counts rather than percentages? Contingency tests require raw counts, not percentages."
+    );
+
+    // 2. Positive (rounded row totals in 99..=101): also triggers row warning.
+    let sh_round = contingency_sheet("pct-round", &[&[33, 66], &[51, 50]]);
+    let rs_round = run_kind(&sh_round, AnalysisKind::Contingency(ContingencySpec::default())).unwrap();
+    assert!(rs_round.checklist.iter().any(|c| c.assumption == "Possible percentages entered as counts" && c.status == ChecklistStatus::Warn));
+
+    // 3. Positive (columns total 100, rows do not): column variant.
+    let sh_col = contingency_sheet("pct-cols", &[&[40, 65], &[60, 35]]);
+    let rs_col = run_kind(&sh_col, AnalysisKind::Contingency(ContingencySpec::default())).unwrap();
+    let warn_col = rs_col.checklist.iter().find(|c| c.assumption == "Possible percentages entered as counts").expect("expected column warning");
+    assert_eq!(warn_col.diagnostic_metric.as_deref(), Some("column totals: 100, 100"));
+    assert_eq!(
+        warn_col.explanation,
+        "Every column totals ~100 — are these raw counts rather than percentages? Contingency tests require raw counts, not percentages."
+    );
+
+    // 4. Positive (both rows and columns total 100): row-and-column variant.
+    let sh_both = contingency_sheet("pct-both", &[&[40, 60], &[60, 40]]);
+    let rs_both = run_kind(&sh_both, AnalysisKind::Contingency(ContingencySpec::default())).unwrap();
+    let warn_both = rs_both.checklist.iter().find(|c| c.assumption == "Possible percentages entered as counts").expect("expected both warning");
+    assert_eq!(warn_both.diagnostic_metric.as_deref(), Some("row totals: 100, 100; column totals: 100, 100"));
+    assert_eq!(
+        warn_both.explanation,
+        "Every row and column totals ~100 — are these raw counts rather than percentages? Contingency tests require raw counts, not percentages."
+    );
+
+    // 5. Negative: ordinary raw counts and mixed totals (one row 100, another 50) emit NO warning.
+    for (id, rows) in [("raw-ok", [&[12_u64, 28][..], &[25, 15][..]]), ("mixed-ok", [&[40_u64, 60][..], &[20, 30][..]])] {
+        let sh = contingency_sheet(id, &rows);
+        let rs = run_kind(&sh, AnalysisKind::Contingency(ContingencySpec::default())).unwrap();
+        assert!(rs.checklist.iter().all(|c| c.assumption != "Possible percentages entered as counts"), "{id}: must not warn");
+    }
+
+    // 6. Decimal values rejected with clear percentages/decimals explanation.
+    let mut ct_dec = ContingencyTable::new(2, 2).unwrap();
+    ct_dec.data_sets[0].cells[0][0] = Cell::number(34.5);
+    ct_dec.data_sets[1].cells[0][0] = Cell::number(65.5);
+    ct_dec.data_sets[0].cells[1][0] = Cell::number(50.0);
+    ct_dec.data_sets[1].cells[1][0] = Cell::number(50.0);
+    let sh_dec = DataSheet::new("pct-dec", "pct-dec", TableArchetype::Contingency(ct_dec)).unwrap();
+    let err = run_kind(&sh_dec, AnalysisKind::Contingency(ContingencySpec::default())).expect_err("decimal counts must be rejected");
+    match err {
+        StatsError::Doc(DocError::InvalidCellValue { archetype: TableKind::Contingency, row: 0, col: 0, reason }) => {
+            assert!(reason.contains("whole-number raw counts") && reason.contains("percentages") && reason.contains("decimals"), "reason={reason}");
+        }
+        other => panic!("expected DocError::InvalidCellValue for Contingency, got {other:?}"),
+    }
+}
+
+#[test]
+fn cochran_armitage_skips_all_blank_columns_and_preserves_explicit_zeros() {
+    use curvebook_doc::{Cell, CellValue, ContingencyTable, DataSheet, TableArchetype};
+
+    // Baseline 2x3 ordered table: Low=(20, 0), Mid=(5, 15), High=(5, 15).
+    let base_sh = contingency_sheet("ca-2x3-base", &[&[20, 5, 5], &[0, 15, 15]]);
+    let base_rs = run_kind(&base_sh, ct_kind(ContingencyMethod::CochranArmitageTrend)).unwrap();
+    let base_z = scalar(&base_rs, "Cochran-Armitage Z");
+    let base_p = scalar(&base_rs, "Cochran-Armitage P");
+
+    // (a) Inserting a completely blank column in the middle keeps z and P identical and emits a named warning/note.
+    let mut with_blank = ContingencyTable::new(4, 2).unwrap();
+    for (c, title) in ["Low", "BlankMid", "Mid", "High"].into_iter().enumerate() {
+        with_blank.data_sets[c].title = title.to_owned();
+    }
+    for (c, (r0, r1)) in [(0, (20.0, 0.0)), (2, (5.0, 15.0)), (3, (5.0, 15.0))] {
+        with_blank.data_sets[c].cells[0][0] = Cell::number(r0);
+        with_blank.data_sets[c].cells[1][0] = Cell::number(r1);
+    }
+    let blank_sh = DataSheet::new("ca-blank-mid", "CA Blank", TableArchetype::Contingency(with_blank.clone())).unwrap();
+    let blank_rs = run_kind(&blank_sh, ct_kind(ContingencyMethod::CochranArmitageTrend)).unwrap();
+    assert_close(scalar(&blank_rs, "Cochran-Armitage Z"), base_z, 1e-12, "all-blank column keeps Z");
+    assert_close(scalar(&blank_rs, "Cochran-Armitage P"), base_p, 1e-12, "all-blank column keeps P");
+    let warn = blank_rs.checklist.iter().find(|c| c.assumption == "Blank columns skipped").expect("expected skipped-blank-columns checklist note");
+    assert_eq!(warn.status, ChecklistStatus::Warn);
+    assert!(warn.explanation.contains("BlankMid"), "explanation={}", warn.explanation);
+    assert!(tab_by_id(&blank_rs, "contingency-main").footnotes.iter().any(|f| f.contains("BlankMid")));
+
+    // All-excluded column is also skipped as having no active counts and named explicitly.
+    let mut with_excl = with_blank;
+    with_excl.data_sets[1].title = String::from("ExcludedMid");
+    with_excl.data_sets[1].cells[0][0] = Cell { value: CellValue::Number(9.0), excluded: true };
+    with_excl.data_sets[1].cells[1][0] = Cell { value: CellValue::Number(4.0), excluded: true };
+    let excl_sh = DataSheet::new("ca-excl-mid", "CA Excl", TableArchetype::Contingency(with_excl)).unwrap();
+    let excl_rs = run_kind(&excl_sh, ct_kind(ContingencyMethod::CochranArmitageTrend)).unwrap();
+    assert_close(scalar(&excl_rs, "Cochran-Armitage P"), base_p, 1e-12, "all-excluded column keeps P");
+    assert!(excl_rs.checklist.iter().any(|c| c.assumption == "Blank columns skipped" && c.explanation.contains("ExcludedMid")));
+
+    // (b) Explicit `0` counts keep their ordinal slot (matching the 1, 3, 4 gap score oracle, distinct from base).
+    let explicit_zero_sh = contingency_sheet("ca-explicit-zero", &[&[20, 0, 5, 5], &[0, 0, 15, 15]]);
+    let zero_rs = run_kind(&explicit_zero_sh, ct_kind(ContingencyMethod::CochranArmitageTrend)).unwrap();
+    let zero_z = scalar(&zero_rs, "Cochran-Armitage Z");
+    let (oracle_gap_z, oracle_gap_p) = cochran_armitage_trend(&[vec![20, 0, 5, 5], vec![0, 0, 15, 15]]).unwrap();
+    assert_close(zero_z, oracle_gap_z, 1e-12, "explicit zero column retains ordinal slot Z");
+    assert_close(scalar(&zero_rs, "Cochran-Armitage P"), oracle_gap_p, 1e-12, "explicit zero column retains ordinal slot P");
+    assert!((zero_z - base_z).abs() > 1e-3, "explicit 0 slot must shift ordinal score relative to 3-level table");
+    assert!(zero_rs.checklist.iter().all(|c| c.assumption != "Blank columns skipped"));
+}

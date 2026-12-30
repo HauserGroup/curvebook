@@ -8,7 +8,7 @@ runs:
       run: |
         set -o pipefail
         set +e
-        cargo nextest run --release --locked --profile release-perf \
+        cargo nextest run --cargo-profile release-perf --locked --profile release-perf \
           -p curvebook-fit --test perf_96_and_fit_parity \
           -p curvebook-stats --test stats_perf \
           -p curvebook-tools --test spike_s1_grid_perf \

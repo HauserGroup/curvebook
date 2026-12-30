@@ -166,11 +166,43 @@ pub const MIN_INSPECTOR_WIDTH_PT: f32 = egui_shell::layout::pane_spec(egui_shell
 /// Maximum right Format Inspector dock width in logical points (`1.0x`).
 pub const MAX_INSPECTOR_WIDTH_PT: f32 = egui_shell::layout::pane_spec(egui_shell::layout::SidePaneId::Inspector).max_w_pt;
 
+/// Default Navigator / Linked sheets vertical split fraction (`68%` of dock height for Navigator).
+pub const DEFAULT_NAV_SPLIT_FRACTION: f32 = 0.68;
+
+/// Minimum Navigator / Linked sheets vertical split fraction (`30%`).
+pub const MIN_NAV_SPLIT_FRACTION: f32 = 0.30;
+
+/// Maximum Navigator / Linked sheets vertical split fraction (`85%`).
+pub const MAX_NAV_SPLIT_FRACTION: f32 = 0.85;
+
+/// Clamp a Navigator / Linked sheets vertical split fraction into
+/// `[MIN_NAV_SPLIT_FRACTION, MAX_NAV_SPLIT_FRACTION]`, falling back to
+/// [`DEFAULT_NAV_SPLIT_FRACTION`] for non-finite inputs.
+#[must_use]
+pub fn clamp_nav_split_fraction(fraction: f32) -> f32 {
+    if !fraction.is_finite() {
+        return DEFAULT_NAV_SPLIT_FRACTION;
+    }
+    fraction.clamp_or_lo(MIN_NAV_SPLIT_FRACTION, MAX_NAV_SPLIT_FRACTION)
+}
+
+/// Clamp an optional persisted split fraction to canonical bounds, quantize to `0.001`,
+/// and omit values matching [`DEFAULT_NAV_SPLIT_FRACTION`].
+#[must_use]
+pub fn normalize_nav_split_fraction_opt(fraction_opt: Option<f32>) -> Option<f32> {
+    let raw = fraction_opt?;
+    if !raw.is_finite() || raw <= 0.0 {
+        return None;
+    }
+    let clamped = (clamp_nav_split_fraction(raw) * 1000.0).round() / 1000.0;
+    if (clamped - DEFAULT_NAV_SPLIT_FRACTION).abs() < 0.0005 { None } else { Some(clamped) }
+}
+
 const fn default_true() -> bool {
     true
 }
 
-/// Persisted desktop workspace pane visibility and width settings (`preferences.json`, `R10.41`).
+/// Persisted desktop workspace pane visibility, width, and split settings (`preferences.json`, `R10.41`).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WorkspaceLayoutPreferences {
     #[serde(default = "default_true")]
@@ -187,6 +219,8 @@ pub struct WorkspaceLayoutPreferences {
     pub leading_width_pt: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trailing_width_pt: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nav_split_fraction: Option<f32>,
 }
 
 impl Default for WorkspaceLayoutPreferences {
@@ -202,13 +236,30 @@ impl Default for WorkspaceLayoutPreferences {
             trailing_collapsed_rail: insp.default_collapsed_rail,
             leading_width_pt: None,
             trailing_width_pt: None,
+            nav_split_fraction: None,
         }
     }
 }
 
-/// Bit-exact `Eq` snapshot of [`WorkspaceLayoutPreferences`] for host preference change detection.
+/// Bit-exact `Eq` snapshot of [`WorkspaceLayoutPreferences`] for host preference change detection
+/// and dirty-save tracking (includes `nav_split_bits` so dragging the divider persists to disk).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkspaceLayoutFingerprint {
+    pub navigator_open: bool,
+    pub family_open: bool,
+    pub inspector_open: bool,
+    pub leading_collapsed_rail: bool,
+    pub trailing_collapsed_rail: bool,
+    pub leading_width_bits: Option<u32>,
+    pub trailing_width_bits: Option<u32>,
+    pub nav_split_bits: Option<u32>,
+}
+
+/// Bit-exact `Eq` snapshot for matching an active [`WorkspacePreset`] (excludes
+/// `nav_split_fraction` so dragging the Navigator / Linked sheets divider does not clear
+/// the active preset checkmark).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkspacePresetFingerprint {
     pub navigator_open: bool,
     pub family_open: bool,
     pub inspector_open: bool,
@@ -219,7 +270,7 @@ pub struct WorkspaceLayoutFingerprint {
 }
 
 impl WorkspaceLayoutPreferences {
-    /// Clamp finite widths to canonical bounds, quantize to `0.1 pt`, and clear near-default widths.
+    /// Clamp finite widths and split fraction to canonical bounds and clear near-default values.
     #[must_use]
     pub fn normalized(self) -> Self {
         let nav = egui_shell::layout::pane_spec(egui_shell::layout::SidePaneId::Navigator);
@@ -232,14 +283,38 @@ impl WorkspaceLayoutPreferences {
             trailing_collapsed_rail: self.trailing_collapsed_rail,
             leading_width_pt: nav.normalize_width_opt(self.leading_width_pt),
             trailing_width_pt: insp.normalize_width_opt(self.trailing_width_pt),
+            nav_split_fraction: normalize_nav_split_fraction_opt(self.nav_split_fraction),
         }
     }
 
-    /// Return a bit-exact `Eq` fingerprint after canonical normalization.
+    /// Return the effective Navigator / Linked sheets split fraction (`0.68` when unset).
+    #[must_use]
+    pub fn effective_nav_split_fraction(self) -> f32 {
+        normalize_nav_split_fraction_opt(self.nav_split_fraction).unwrap_or(DEFAULT_NAV_SPLIT_FRACTION)
+    }
+
+    /// Return a bit-exact `Eq` fingerprint for dirty-save detection after canonical normalization.
     #[must_use]
     pub fn fingerprint(self) -> WorkspaceLayoutFingerprint {
         let norm = self.normalized();
         WorkspaceLayoutFingerprint {
+            navigator_open: norm.navigator_open,
+            family_open: norm.family_open,
+            inspector_open: norm.inspector_open,
+            leading_collapsed_rail: norm.leading_collapsed_rail,
+            trailing_collapsed_rail: norm.trailing_collapsed_rail,
+            leading_width_bits: norm.leading_width_pt.map(f32::to_bits),
+            trailing_width_bits: norm.trailing_width_pt.map(f32::to_bits),
+            nav_split_bits: norm.nav_split_fraction.map(f32::to_bits),
+        }
+    }
+
+    /// Return a bit-exact `Eq` fingerprint for active [`WorkspacePreset`] identification
+    /// (excluding `nav_split_fraction`).
+    #[must_use]
+    pub fn preset_fingerprint(self) -> WorkspacePresetFingerprint {
+        let norm = self.normalized();
+        WorkspacePresetFingerprint {
             navigator_open: norm.navigator_open,
             family_open: norm.family_open,
             inspector_open: norm.inspector_open,
@@ -290,7 +365,7 @@ impl WorkspacePreset {
         }
     }
 
-    /// Pane visibility, collapsed-rail, and width settings for this preset.
+    /// Pane visibility, collapsed-rail, width, and vertical split settings for this preset.
     #[must_use]
     pub fn preferences(self) -> WorkspaceLayoutPreferences {
         match self {
@@ -303,6 +378,7 @@ impl WorkspacePreset {
                 trailing_collapsed_rail: false,
                 leading_width_pt: Some(220.0),
                 trailing_width_pt: None,
+                nav_split_fraction: Some(self.nav_split_fraction()),
             }
             .normalized(),
             Self::Modeling => WorkspaceLayoutPreferences {
@@ -313,6 +389,7 @@ impl WorkspacePreset {
                 trailing_collapsed_rail: false,
                 leading_width_pt: None,
                 trailing_width_pt: Some(300.0),
+                nav_split_fraction: Some(self.nav_split_fraction()),
             }
             .normalized(),
             Self::Publication => WorkspaceLayoutPreferences {
@@ -323,6 +400,7 @@ impl WorkspacePreset {
                 trailing_collapsed_rail: false,
                 leading_width_pt: None,
                 trailing_width_pt: Some(320.0),
+                nav_split_fraction: Some(self.nav_split_fraction()),
             }
             .normalized(),
             Self::Compact => WorkspaceLayoutPreferences {
@@ -333,26 +411,28 @@ impl WorkspacePreset {
                 trailing_collapsed_rail: true,
                 leading_width_pt: None,
                 trailing_width_pt: None,
+                nav_split_fraction: Some(self.nav_split_fraction()),
             }
             .normalized(),
         }
     }
 
-    /// Default Navigator / Family vertical split fraction for this preset.
+    /// Default Navigator / Linked sheets vertical split fraction for this preset.
     #[must_use]
     pub const fn nav_split_fraction(self) -> f32 {
         match self {
             Self::DataPrep => 0.65,
             Self::Modeling => 0.60,
-            Self::Default | Self::Publication | Self::Compact => 0.62,
+            Self::Default | Self::Publication | Self::Compact => DEFAULT_NAV_SPLIT_FRACTION,
         }
     }
 
-    /// Identify which preset (if any) matches `prefs` exactly.
+    /// Identify which preset (if any) matches `prefs` (ignoring `nav_split_fraction` so
+    /// dragging the divider keeps the active preset checkmark intact).
     #[must_use]
     pub fn from_preferences(prefs: WorkspaceLayoutPreferences) -> Option<Self> {
-        let fp = prefs.fingerprint();
-        Self::ALL.into_iter().find(|preset| preset.preferences().fingerprint() == fp)
+        let fp = prefs.preset_fingerprint();
+        Self::ALL.into_iter().find(|preset| preset.preferences().preset_fingerprint() == fp)
     }
 
     /// Return the next preset in cyclic order (`Default -> DataPrep -> Modeling -> Publication -> Compact -> Default`).
@@ -385,7 +465,7 @@ pub fn extract_workspace_layout_from_preferences_extra(
     let Some(obj) = val.as_object() else {
         return Err(String::from("`workspace_layout` preference must be a JSON object"));
     };
-    for key in ["leading_width_pt", "trailing_width_pt"] {
+    for key in ["leading_width_pt", "trailing_width_pt", "nav_split_fraction"] {
         if let Some(w_val) = obj.get(key)
             && !w_val.is_null()
         {
@@ -590,7 +670,7 @@ pub fn write_descriptive_default_to_preferences_extra(
     };
     let mut normalized = spec.clone();
     normalized.save_as_default = false;
-    if normalized == curvebook_doc::DescriptiveSpec::default() {
+    if normalized == curvebook_doc::DescriptiveSpec::for_new_analysis() {
         extra.remove("descriptive_stats_default");
         return;
     }
@@ -632,6 +712,73 @@ pub fn write_export_figure_default_to_preferences_extra(
     }
     if let Ok(val) = serde_json::to_value(state) {
         extra.insert(String::from("export_figure_default"), val);
+    }
+}
+
+const MAX_IMPORT_PRESET_FIELD_BYTES: usize = 4_096;
+
+/// Extract persisted [`dialogs_canvas::ImportWizardSavedPreset`] from a `PreferencesFile.extra` map (`R34.8`).
+///
+/// # Errors
+/// Returns an error if a present `"import_wizard_preset"` entry is malformed, contains invalid
+/// separator characters, sets `thousands_separator` equal to `decimal_separator`, or exceeds
+/// safe field-length bounds.
+pub fn extract_import_wizard_preset_from_preferences_extra(
+    extra: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<dialogs_canvas::ImportWizardSavedPreset>, String> {
+    let Some(val) = extra.get("import_wizard_preset") else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    if !val.is_object() {
+        return Err(String::from("`import_wizard_preset` preference must be a JSON object"));
+    }
+    let preset: dialogs_canvas::ImportWizardSavedPreset =
+        serde_json::from_value(val.clone()).map_err(|err| format!("`import_wizard_preset` preference is invalid: {err}"))?;
+    if preset.delimiter == '\0' || (preset.delimiter.is_control() && preset.delimiter != '\t') {
+        return Err(String::from("`import_wizard_preset.delimiter` must be a printable character or tab"));
+    }
+    if !matches!(preset.decimal_separator, '.' | ',') {
+        return Err(format!("`import_wizard_preset.decimal_separator` (`{}`) must be `.` or `,`", preset.decimal_separator));
+    }
+    if preset.thousands_separator.conflicts_with_decimal(preset.decimal_separator) {
+        return Err(String::from("`import_wizard_preset.thousands_separator` cannot match `decimal_separator`"));
+    }
+    for (field, text) in [
+        ("encoding_name", preset.encoding_name.as_str()),
+        ("missing_tokens_draft", preset.missing_tokens_draft.as_str()),
+        ("filter_predicate_draft", preset.filter_predicate_draft.as_str()),
+        ("plate_values_per_row_draft", preset.plate_values_per_row_draft.as_str()),
+        ("plate_rows_per_dataset_draft", preset.plate_rows_per_dataset_draft.as_str()),
+        ("xlsx_skip_rows_draft", preset.xlsx_skip_rows_draft.as_str()),
+        ("split_filter_col_draft", preset.split_filter_col_draft.as_str()),
+        ("row_match_equals_draft", preset.row_match_equals_draft.as_str()),
+    ] {
+        if text.len() > MAX_IMPORT_PRESET_FIELD_BYTES || text.contains('\0') {
+            return Err(format!("`import_wizard_preset.{field}` exceeds length limit or contains NUL"));
+        }
+    }
+    Ok(Some(preset))
+}
+
+/// Store or clear the user's persisted [`dialogs_canvas::ImportWizardSavedPreset`] inside a
+/// `PreferencesFile.extra` map (`R34.8`).
+pub fn write_import_wizard_preset_to_preferences_extra(
+    extra: &mut serde_json::Map<String, serde_json::Value>,
+    preset: Option<&dialogs_canvas::ImportWizardSavedPreset>,
+) {
+    let Some(preset) = preset else {
+        extra.remove("import_wizard_preset");
+        return;
+    };
+    let mut clean = preset.clone();
+    if clean.thousands_separator.conflicts_with_decimal(clean.decimal_separator) {
+        clean.thousands_separator = dialogs_canvas::ImportThousandsSeparator::None;
+    }
+    if let Ok(val) = serde_json::to_value(&clean) {
+        extra.insert(String::from("import_wizard_preset"), val);
     }
 }
 
@@ -870,5 +1017,72 @@ mod compact_toolbar_tests {
     fn legacy_workspace_prefs_defaults_trailing_collapsed_rail_to_true() {
         let prefs: super::WorkspaceLayoutPreferences = serde_json::from_str("{}").expect("empty JSON deserializes");
         assert!(prefs.trailing_collapsed_rail, "legacy preferences omitting trailing_collapsed_rail must default to true");
+        assert_eq!(prefs.nav_split_fraction, None);
+        assert!((prefs.effective_nav_split_fraction() - super::DEFAULT_NAV_SPLIT_FRACTION).abs() < 1e-6);
+    }
+
+    #[test]
+    fn nav_split_fraction_validation_clamping_presets_and_fingerprint_separation() {
+        // 1. Preset defaults: Default/Publication/Compact = 0.68, DataPrep = 0.65, Modeling = 0.60.
+        assert!((super::WorkspacePreset::Default.nav_split_fraction() - 0.68).abs() < 1e-6);
+        assert!((super::WorkspacePreset::Publication.nav_split_fraction() - 0.68).abs() < 1e-6);
+        assert!((super::WorkspacePreset::Compact.nav_split_fraction() - 0.68).abs() < 1e-6);
+        assert!((super::WorkspacePreset::DataPrep.nav_split_fraction() - 0.65).abs() < 1e-6);
+        assert!((super::WorkspacePreset::Modeling.nav_split_fraction() - 0.60).abs() < 1e-6);
+
+        // 2. Clamping and default omission.
+        assert_eq!(super::normalize_nav_split_fraction_opt(Some(0.68)), None);
+        assert_eq!(super::normalize_nav_split_fraction_opt(Some(0.10)), Some(0.30));
+        assert_eq!(super::normalize_nav_split_fraction_opt(Some(0.99)), Some(0.85));
+        assert_eq!(super::normalize_nav_split_fraction_opt(Some(f32::NAN)), None);
+        assert_eq!(super::normalize_nav_split_fraction_opt(Some(-0.2)), None);
+
+        // 3. Extraction validates finite positive numbers and clamps out-of-range values.
+        let mut extra = serde_json::Map::new();
+        extra.insert(String::from("workspace_layout"), serde_json::json!({ "family_open": true }));
+        let legacy = super::extract_workspace_layout_from_preferences_extra(&extra).expect("legacy object loads").expect("present");
+        assert_eq!(legacy.nav_split_fraction, None);
+        assert!((legacy.effective_nav_split_fraction() - 0.68).abs() < 1e-6);
+
+        extra.insert(String::from("workspace_layout"), serde_json::json!({ "nav_split_fraction": 0.95 }));
+        let clamped = super::extract_workspace_layout_from_preferences_extra(&extra).expect("clamps upper bound").expect("present");
+        assert_eq!(clamped.nav_split_fraction, Some(0.85));
+
+        extra.insert(String::from("workspace_layout"), serde_json::json!({ "nav_split_fraction": -0.5 }));
+        assert!(super::extract_workspace_layout_from_preferences_extra(&extra).is_err());
+
+        extra.insert(String::from("workspace_layout"), serde_json::json!({ "nav_split_fraction": "bad" }));
+        assert!(super::extract_workspace_layout_from_preferences_extra(&extra).is_err());
+
+        // 4. Dirty-save fingerprint includes nav_split_fraction, while preset fingerprint excludes it.
+        let base = super::WorkspacePreset::Default.preferences();
+        let dragged = super::WorkspaceLayoutPreferences { nav_split_fraction: Some(0.45), ..base }.normalized();
+        assert_ne!(base.fingerprint(), dragged.fingerprint(), "dragging divider must dirty save fingerprint");
+        assert_eq!(base.preset_fingerprint(), dragged.preset_fingerprint(), "dragging divider must not change preset matching fingerprint");
+        assert_eq!(
+            super::WorkspacePreset::from_preferences(dragged),
+            Some(super::WorkspacePreset::Default),
+            "active preset checkmark must remain Default after divider drag"
+        );
+
+        let modeling_base = super::WorkspacePreset::Modeling.preferences();
+        let modeling_dragged = super::WorkspaceLayoutPreferences { nav_split_fraction: Some(0.77), ..modeling_base }.normalized();
+        assert_ne!(modeling_base.fingerprint(), modeling_dragged.fingerprint());
+        assert_eq!(super::WorkspacePreset::from_preferences(modeling_dragged), Some(super::WorkspacePreset::Modeling));
+    }
+
+    #[test]
+    fn descriptive_default_all_twelve_groups_survives_preferences_round_trip() {
+        let mut extra = serde_json::Map::new();
+        let all_twelve = curvebook_doc::DescriptiveSpec::default();
+        super::write_descriptive_default_to_preferences_extra(&mut extra, Some(&all_twelve));
+        assert!(extra.contains_key("descriptive_stats_default"), "saving all 12 groups must persist instead of being discarded");
+        assert_eq!(super::extract_descriptive_default_from_preferences_extra(&extra), Ok(Some(all_twelve)));
+
+        // Saving the built-in new-analysis default clears the preference override cleanly.
+        let new_default = curvebook_doc::DescriptiveSpec::for_new_analysis();
+        super::write_descriptive_default_to_preferences_extra(&mut extra, Some(&new_default));
+        assert!(!extra.contains_key("descriptive_stats_default"));
+        assert_eq!(super::extract_descriptive_default_from_preferences_extra(&extra), Ok(None));
     }
 }

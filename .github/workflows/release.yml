@@ -221,6 +221,28 @@ jobs:
           path: sbom/curvebook-*.cdx.json
           if-no-files-found: error
 
+  release-performance:
+    name: Release performance budget gates
+    needs: [git-sources]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-setup
+        timeout-minutes: 10
+        with:
+          cache-key: ci-release
+          save-cache: ${{ github.event_name != 'schedule' && 'true' || 'false' }}
+          reclaim-disk: 'true'
+          install-gui-libs: 'true'
+          install-nextest: 'true'
+      - name: Run release throughput and CLI perf budget gates
+        uses: ./.github/actions/run-release-perf
+      - name: Run 1M-cell Column Go/No-Go release benchmark
+        run: cargo test --profile release-perf --locked -p curvebook-ui-egui --test anova_and_1m_perf r15_2_gonogo_1m_column_matched_benchmark_release -- --ignored --exact --nocapture
+
   linux:
     name: Linux (${{ matrix.arch }})
     needs: [git-sources, credits, licenses]
@@ -256,22 +278,6 @@ jobs:
         timeout-minutes: 5
         with:
           save-if: ${{ github.event_name != 'schedule' }}
-      - name: Install pinned cargo-nextest for release perf gates
-        if: matrix.arch == 'x86_64'
-        uses: ./.github/actions/ci-setup
-        timeout-minutes: 10
-        with:
-          restore-cache: 'false'
-          save-cache: 'false'
-          install-gui-libs: 'false'
-          install-linker: 'false'
-          install-nextest: 'true'
-      - name: Run 1M-cell Column Go/No-Go release benchmark
-        if: matrix.arch == 'x86_64'
-        run: cargo test --release --locked -p curvebook-ui-egui --test anova_and_1m_perf r15_2_gonogo_1m_column_matched_benchmark_release -- --ignored --exact --nocapture
-      - name: Run release throughput and CLI perf budget gates
-        if: matrix.arch == 'x86_64'
-        uses: ./.github/actions/run-release-perf
       - name: Build Linux release tarball
         env:
           CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
@@ -1158,6 +1164,7 @@ jobs:
       needs.git-sources.result == 'success' &&
       needs.git-sources.outputs.allow_publish == 'true' &&
       (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) &&
+      needs.release-performance.result == 'success' &&
       needs.linux.result == 'success' &&
       needs.macos.result == 'success' &&
       needs.windows-x64.result == 'success' &&
@@ -1168,7 +1175,7 @@ jobs:
       needs.smoke-windows.result == 'success' &&
       ((needs.git-sources.outputs.allow_signing == 'true' && needs.macos-sign.result == 'success' && needs.windows-sign.result == 'success') ||
        (needs.git-sources.outputs.allow_signing != 'true' && needs.macos-sign.result == 'skipped' && needs.windows-sign.result == 'skipped'))
-    needs: [git-sources, linux, macos, macos-sign, windows-x64, windows-arm64, windows-sign, freebsd, smoke-linux, smoke-macos, smoke-windows]
+    needs: [git-sources, release-performance, linux, macos, macos-sign, windows-x64, windows-arm64, windows-sign, freebsd, smoke-linux, smoke-macos, smoke-windows]
     environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 30

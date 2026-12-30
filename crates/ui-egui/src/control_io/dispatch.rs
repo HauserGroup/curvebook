@@ -13,7 +13,8 @@ use crate::menus::ui_commands::UI_COMMANDS;
 use super::export_clipboard::{handle_doc_export, handle_render_pdf, handle_render_preview, handle_render_svg};
 use super::host_routing;
 use super::params::{
-    extract_command_id, extract_nested_params, opt_bool_param, opt_non_empty_str_param, require_params_object_or_null, resolve_sheet_id_param,
+    bad_input_pointer_err, extract_command_descriptor, has_non_null_key, opt_bool_param, opt_non_empty_str_param, reject_unknown_keys,
+    resolve_sheet_id_param,
 };
 use super::transport::MAX_CONTROL_LINE_BYTES;
 use super::ui_commands::{
@@ -120,6 +121,9 @@ fn dispatch_request_inner(
 ) -> (ControlResponse, ControlLoopAction) {
     let ControlRequest { id, method, params } = req;
     if method == "app.quit" {
+        if let Err(err) = reject_unknown_keys(&params, "app.quit", &[]) {
+            return (ControlResponse::err_with_detail(id, err.into()), ControlLoopAction::Continue);
+        }
         return (ControlResponse::ok(id, json!({ "quit": true })), ControlLoopAction::Quit);
     }
 
@@ -219,19 +223,26 @@ fn dispatch_command_by_id(
     }
     match command_id {
         "ping" => {
+            reject_unknown_keys(&params, "ping", &[])?;
             return Ok(json!({
                 "pong": true,
                 "bundled_fonts": crate::bundled_fonts_enabled(),
                 "version": env!("CARGO_PKG_VERSION"),
             }));
         }
-        "command.list" => return Ok(handle_command_list(app)),
+        "command.list" => {
+            reject_unknown_keys(&params, "command.list", &[])?;
+            return Ok(handle_command_list(app));
+        }
         "doc.inspect" => return handle_doc_inspect(app.session().document(), app.session().is_dirty(), app.session().file_path(), &params),
         "doc.export" => return app.session().with_file_hooks(|| handle_doc_export(app, &params)),
         "render.svg" => return app.session().with_file_hooks(|| handle_render_svg(app, &params)),
         "render.pdf" => return app.session().with_file_hooks(|| handle_render_pdf(app, &params)),
         "render.preview" => return app.session().with_file_hooks(|| handle_render_preview(app, &params)),
-        "ui.state" | "state.snapshot" => return Ok(handle_ui_state(app)),
+        "ui.state" | "state.snapshot" => {
+            reject_unknown_keys(&params, command_id, &[])?;
+            return Ok(handle_ui_state(app));
+        }
         _ => {}
     }
     let seq_before = app.mutation_seq();
@@ -293,8 +304,7 @@ fn handle_command_list(app: &UiApp) -> Value {
 }
 
 fn handle_command_run(app: &mut UiApp, params: &Value, recorded: Option<&mut Vec<ControlRecordedStep>>) -> Result<Value, ControlCallError> {
-    let command_id = extract_command_id(params)?;
-    let cmd_params = extract_nested_params(params);
+    let (command_id, cmd_params) = extract_command_descriptor(params, "command.run")?;
     if command_id == "app.quit" {
         return Err(ControlCallError::from("use top-level method 'app.quit' to shut down the control server"));
     }
@@ -503,11 +513,11 @@ fn try_execute_pure_engine_atomic_batch(
     }
     let mut steps = Vec::with_capacity(items.len());
     for item in items {
-        let cmd_id = extract_command_id(item).ok()?;
+        let (cmd_id, nested_params) = extract_command_descriptor(item, "command.batch").ok()?;
         if !is_pure_engine_batch_step(&cmd_id) {
             return None;
         }
-        steps.push(BatchCommandStep::new(cmd_id, extract_nested_params(item)));
+        steps.push(BatchCommandStep::new(cmd_id, nested_params));
     }
     let any_mutating = steps.iter().any(|s| !super::host_routing::is_command_read_only(&s.command_id, Some(&s.params)));
     let owned_baseline_for_frame_overflow = (outer_baseline.is_none() && any_mutating).then(|| app.session.clone());
@@ -625,11 +635,13 @@ fn handle_command_batch(
     mut rolled_back: Option<&mut bool>,
     outer_rollback: Option<&crate::UiAppRollbackSnapshot>,
 ) -> Result<Value, ControlCallError> {
+    reject_unknown_keys(params, "command.batch", &["commands", "atomic"])?;
     let Some(items) = params.get("commands").and_then(Value::as_array) else {
-        return Err(ControlCallError::from("command.batch requires a 'commands' array"));
+        return Err(EngineError::with_code(ErrorCode::BadInput, "command.batch requires a 'commands' array").into());
     };
-    let atomic =
-        opt_bool_param(params, &["atomic"]).map_err(|_| ControlCallError::from("command.batch 'atomic' must be a boolean"))?.unwrap_or(false);
+    let atomic = opt_bool_param(params, &["atomic"])
+        .map_err(|_| bad_input_pointer_err("/atomic", "command.batch 'atomic' must be a boolean"))?
+        .unwrap_or(false);
     if items.len() > MAX_CONTROL_BATCH_STEPS {
         if atomic && let Some(flag) = rolled_back {
             *flag = true;
@@ -689,8 +701,8 @@ fn handle_command_batch(
 
     let mut results = Vec::with_capacity(items.len());
     for (idx, item) in items.iter().enumerate() {
-        let cmd_id = match extract_command_id(item) {
-            Ok(id) => id,
+        let (cmd_id, cmd_params) = match extract_command_descriptor(item, "command.batch") {
+            Ok(pair) => pair,
             Err(err) => {
                 let did_rollback = rollback_or_commit_partial_batch(app, rollback, outer_rollback, recorded, batch_steps, rolled_back);
                 let detail = build_batch_failure_detail(BatchFailureMeta {
@@ -699,13 +711,12 @@ fn handle_command_batch(
                     completed_steps: results.len(),
                     rolled_back: did_rollback,
                     persisted_fs_steps: &persisted_fs_steps,
-                    cause: Some(json!({ "code": "BAD_INPUT", "reason": err })),
+                    cause: Some(engine_error_detail(&err)),
                     completed_results: (!did_rollback && !results.is_empty()).then_some(results.as_slice()),
                 });
                 return Err(ControlCallError { message: format!("batch step {idx}: {err} (rolled_back={did_rollback})"), detail: Some(detail) });
             }
         };
-        let cmd_params = extract_nested_params(item);
         if rollback.active {
             let read_only = super::host_routing::is_command_read_only(&cmd_id, Some(&cmd_params));
             let base_cmd = cmd_id.split(':').next().unwrap_or(cmd_id.as_str());
@@ -842,13 +853,16 @@ fn handle_command_batch(
 }
 
 fn handle_engine_execute(app: &mut UiApp, params: &Value, recorded: Option<&mut Vec<ControlRecordedStep>>) -> Result<Value, ControlCallError> {
-    require_params_object_or_null(params, "engine.execute")?;
+    reject_unknown_keys(params, "engine.execute", &["command_id", "command", "params"])?;
+    if has_non_null_key(params, "command_id") && has_non_null_key(params, "command") {
+        return Err(bad_input_pointer_err("/command", "engine.execute cannot specify both `command_id` and `command`").into());
+    }
     let cmd_id = opt_non_empty_str_param(params, &["command_id", "command"])?
-        .ok_or_else(|| ControlCallError::from("engine.execute requires non-empty 'command_id'"))?;
+        .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "engine.execute requires non-empty 'command_id'"))?;
     let cmd_params = match params.get("params") {
         None | Some(Value::Null) => Value::Null,
         Some(other @ Value::Object(_)) => other.clone(),
-        Some(_) => return Err(ControlCallError::from("engine.execute 'params' must be a JSON object or null")),
+        Some(_) => return Err(bad_input_pointer_err("/params", "engine.execute 'params' must be a JSON object or null").into()),
     };
     let outcome = app.execute_control_command(cmd_id, cmd_params.clone())?;
     if let Some(steps) = recorded {
@@ -874,6 +888,7 @@ fn handle_ui_state(app: &mut UiApp) -> Value {
         "trailing_collapsed_rail": layout_prefs.trailing_collapsed_rail,
         "leading_width_pt": layout_prefs.leading_width_pt,
         "trailing_width_pt": layout_prefs.trailing_width_pt,
+        "nav_split_fraction": layout_prefs.nav_split_fraction,
         "gallery_open": app.nav.gallery.open,
         "active_pane": active_pane_name(app.nav.active_pane),
         "rulers_visible": app.canvas_dialogs.rulers_visible,
@@ -900,28 +915,49 @@ fn handle_ui_state(app: &mut UiApp) -> Value {
     })
 }
 
-fn handle_doc_inspect(doc: &ProjectDocument, dirty: bool, file_path: Option<&std::path::Path>, params: &Value) -> Result<Value, ControlCallError> {
-    require_params_object_or_null(params, "doc.inspect")?;
-    let inventory_only = opt_bool_param(params, &["inventory_only"])?.unwrap_or(false);
-    if inventory_only {
-        let data_sheets: Vec<Value> = doc.data_sheets.iter().map(|s| json!({ "id": s.id, "title": s.title })).collect();
-        let info_sheets: Vec<Value> = doc.info_sheets.iter().map(|s| json!({ "id": s.id, "title": s.title })).collect();
-        let result_sheets: Vec<Value> = doc.result_sheets.iter().map(|s| json!({ "id": s.id, "title": s.title() })).collect();
-        let graph_sheets: Vec<Value> = doc.graph_sheets.iter().map(|s| json!({ "id": s.id, "title": s.title })).collect();
-        let layout_sheets: Vec<Value> = doc.layout_sheets.iter().map(|s| json!({ "id": s.id, "title": s.title })).collect();
-        return Ok(json!({
-            "inventory_only": true,
-            "active_sheet_id": doc.active_sheet_id,
-            "dirty": dirty,
-            "data_sheets": data_sheets,
-            "info_sheets": info_sheets,
-            "result_sheets": result_sheets,
-            "graph_sheets": graph_sheets,
-            "layout_sheets": layout_sheets,
-        }));
+fn build_doc_inspect_inventory(doc: &ProjectDocument, dirty: bool) -> Value {
+    let data_sheets: Vec<Value> = doc.data_sheets.iter().map(|s| json!({ "id": s.id, "title": s.title })).collect();
+    let info_sheets: Vec<Value> = doc.info_sheets.iter().map(|s| json!({ "id": s.id, "title": s.title })).collect();
+    let result_sheets: Vec<Value> = doc.result_sheets.iter().map(|s| json!({ "id": s.id, "title": s.title() })).collect();
+    let graph_sheets: Vec<Value> = doc.graph_sheets.iter().map(|s| json!({ "id": s.id, "title": s.title })).collect();
+    let layout_sheets: Vec<Value> = doc.layout_sheets.iter().map(|s| json!({ "id": s.id, "title": s.title })).collect();
+    json!({
+        "inventory_only": true,
+        "active_sheet_id": doc.active_sheet_id,
+        "dirty": dirty,
+        "data_sheets": data_sheets,
+        "info_sheets": info_sheets,
+        "result_sheets": result_sheets,
+        "graph_sheets": graph_sheets,
+        "layout_sheets": layout_sheets,
+    })
+}
+
+fn validate_doc_inspect_inventory_exclusivity(
+    params: &Value,
+    sheet_id: Option<&SheetId>,
+    include_cells_opt: Option<bool>,
+) -> Result<(), ControlCallError> {
+    if sheet_id.is_some() {
+        let ptr = if has_non_null_key(params, "sheet_id") { "/sheet_id" } else { "/sheetId" };
+        return Err(bad_input_pointer_err(ptr, "doc.inspect cannot combine `inventory_only: true` with `sheet_id`").into());
     }
-    let include_cells = opt_bool_param(params, &["include_cells"])?.unwrap_or(false);
+    if include_cells_opt == Some(true) {
+        return Err(bad_input_pointer_err("/include_cells", "doc.inspect cannot combine `inventory_only: true` with `include_cells: true`").into());
+    }
+    Ok(())
+}
+
+fn handle_doc_inspect(doc: &ProjectDocument, dirty: bool, file_path: Option<&std::path::Path>, params: &Value) -> Result<Value, ControlCallError> {
+    reject_unknown_keys(params, "doc.inspect", &["inventory_only", "include_cells", "sheet_id", "sheetId"])?;
+    let inventory_only = opt_bool_param(params, &["inventory_only"])?.unwrap_or(false);
+    let include_cells_opt = opt_bool_param(params, &["include_cells"])?;
     let sheet_id = resolve_sheet_id_param(params)?;
+    if inventory_only {
+        validate_doc_inspect_inventory_exclusivity(params, sheet_id.as_ref(), include_cells_opt)?;
+        return Ok(build_doc_inspect_inventory(doc, dirty));
+    }
+    let include_cells = include_cells_opt.unwrap_or(false);
     let mut val = inspect_document_control_json(doc, dirty, file_path, sheet_id.as_ref(), include_cells)?;
     let Some(obj) = val.as_object_mut() else {
         return Ok(val);

@@ -3,7 +3,7 @@
 // skipped when the bundle has not been built; in CI a missing bundle is a failure.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -21,8 +21,19 @@ const GOLDEN = {
   rout: ['manual/latest/analyses/column.html', 'manual/latest/analyses.html', 'manual/latest/fitting.html'],
   'pzfx csv': ['manual/latest/workflows/convert-pzfx-files-to-csv.html'],
   dunnett: ['manual/latest/analyses/column.html', 'manual/latest/analyses/grouped.html', 'manual/latest/analyses.html', 'manual/latest/workflows/one-way-anova-tukey-export.html'],
-  sidak: ['manual/latest/analyses/column.html', 'manual/latest/analyses/grouped.html', 'manual/latest/analyses.html']
+  sidak: ['manual/latest/analyses/column.html', 'manual/latest/analyses/grouped.html', 'manual/latest/analyses.html'],
+  'xlsx-fill-merged': ['manual/latest/registry/cli.html', 'manual/latest/automation/cli.html', 'manual/latest/tables.html'],
+  'convert xlsx-fill-merged': ['manual/latest/registry/cli.html'],
+  'project.audit': ['manual/latest/registry/commands.html', 'manual/latest/registry/mcp-tools.html'],
+  'curvebook bright': ['manual/latest/registry/graphs.html'],
+  shortcuts: ['manual/latest/registry/shortcuts.html', 'manual/latest/settings.html'],
+  symlog10: ['manual/latest/registry/graphs.html'],
+  'ui.navigator.toggle': ['manual/latest/registry/commands.html', 'manual/latest/registry/shortcuts.html']
 }
+
+// Keep the serialized MiniSearch index well inside Cloudflare Worker upload and start-up budgets
+// even as registry pages grow (raw `<pre>` JSON Schema dumps would push this well past 3.5 MB).
+const MAX_INDEX_DATA_BYTES = 2_500_000
 
 async function topPages (fetch, q) {
   const res = await fetch(new Request(`https://search.curvebook.org/search?q=${encodeURIComponent(q)}`))
@@ -62,4 +73,17 @@ test('no competitor names in anything the Worker can serve', { skip }, () => {
     assert.equal(hit, null, `${word} appears in the search output near: ${hit ? served.slice(Math.max(0, hit.index - 60), hit.index + 60) : ''}`)
   }
   assert.ok(!served.includes('cite-popover') && !served.includes('switching-title'))
+})
+
+test('index-data.mjs stays within bundle size budget and skips registry <pre> dumps', { skip }, () => {
+  const indexDataPath = join(outDir, 'bundle', 'index-data.mjs')
+  const { size } = statSync(indexDataPath)
+  assert.ok(size > 0 && size < MAX_INDEX_DATA_BYTES, `index-data.mjs is ${size} bytes (budget < ${MAX_INDEX_DATA_BYTES})`)
+  const sections = JSON.parse(readFileSync(join(outDir, 'sections.json'), 'utf8'))
+  const registry = sections.filter((s) => s.kind === 'page' && s.url.startsWith('https://curvebook.org/manual/latest/registry/'))
+  assert.ok(registry.length > 0, 'expected indexed sections from manual/latest/registry/')
+  assert.ok(
+    registry.every((s) => !s.body.includes('"$schema"')),
+    'raw JSON Schema <pre> dumps must not be indexed from manual/latest/registry/'
+  )
 })

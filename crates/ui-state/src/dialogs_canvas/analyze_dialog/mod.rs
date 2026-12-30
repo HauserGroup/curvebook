@@ -272,9 +272,9 @@ pub struct AnalyzeDialogState {
     pub descriptive_aggregation: SubcolumnAggregation,
     #[serde(default)]
     pub descriptive_custom_upper_percentile: Option<f64>,
-    #[serde(default = "default_true_flag")]
-    pub descriptive_run_normality_battery: bool,
     #[serde(default)]
+    pub descriptive_run_normality_battery: bool,
+    #[serde(default = "default_descriptive_visible_metrics")]
     pub descriptive_visible_metrics: curvebook_doc::DescriptiveMetricVisibility,
     #[serde(default)]
     pub descriptive_significant_digits: Option<u8>,
@@ -303,6 +303,9 @@ pub struct AnalyzeDialogState {
     pub response_before_pcr: Option<ResponseChoice>,
     #[serde(skip)]
     pub force_create_new_once: bool,
+    /// Monotonic counter incremented on every open so the UI reliably re-arms initial search focus.
+    #[serde(skip)]
+    pub open_generation: u64,
     #[serde(default)]
     pub collapsed_categories: Vec<String>,
     #[serde(default)]
@@ -336,7 +339,7 @@ const fn default_transform_y() -> Option<MathTransformPreset> {
 }
 
 const fn default_transform_target_archetype() -> TableKind {
-    TableKind::Column
+    TableKind::Xy
 }
 
 fn default_baseline_columns() -> Vec<usize> {
@@ -349,6 +352,10 @@ const fn default_baseline_operation() -> BaselineOperation {
 
 const fn default_imputation_m() -> usize {
     5
+}
+
+const fn default_descriptive_visible_metrics() -> curvebook_doc::DescriptiveMetricVisibility {
+    curvebook_doc::DescriptiveMetricVisibility::default_for_new_analysis()
 }
 
 const fn default_sample_size() -> usize {
@@ -392,7 +399,7 @@ impl Default for AnalyzeDialogState {
             factorial_multiplicity: MultiplicityMethod::None,
             cluster_distance: ClusterDistance::Euclidean,
             cluster_linkage: ClusterLinkage::Ward,
-            cluster_k_means_k: Some(3),
+            cluster_k_means_k: None,
             cluster_k_sweep_max: None,
             pca_standardize: true,
             corr_spearman_rank: false,
@@ -425,8 +432,8 @@ impl Default for AnalyzeDialogState {
             sample_proportional: true,
             descriptive_aggregation: SubcolumnAggregation::RowMeans,
             descriptive_custom_upper_percentile: None,
-            descriptive_run_normality_battery: true,
-            descriptive_visible_metrics: curvebook_doc::DescriptiveMetricVisibility::default(),
+            descriptive_run_normality_battery: false,
+            descriptive_visible_metrics: curvebook_doc::DescriptiveMetricVisibility::default_for_new_analysis(),
             descriptive_significant_digits: None,
             descriptive_save_as_default: false,
             pvalue_stack_method: PValueStackMethod::default(),
@@ -440,6 +447,7 @@ impl Default for AnalyzeDialogState {
             explicit_response_column: None,
             response_before_pcr: None,
             force_create_new_once: false,
+            open_generation: 0,
             collapsed_categories: Vec::new(),
             duplicate_choice: DuplicateChoice::CreateNew,
             duplicate_target_id: None,

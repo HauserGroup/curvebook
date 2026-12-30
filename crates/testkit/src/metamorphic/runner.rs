@@ -641,7 +641,7 @@ pub struct CoherenceViolation {
 }
 
 impl CoherenceViolation {
-    fn new(code: &'static str, detail: impl Into<String>) -> Self {
+    pub(super) fn new(code: &'static str, detail: impl Into<String>) -> Self {
         Self { code, detail: detail.into() }
     }
 }
@@ -944,50 +944,12 @@ fn check_correlation_diagonal_sanity(sheet: &ResultSheet, violations: &mut Vec<C
     }
 }
 
-/// Check `methods_report` honesty for `Failed` (`CB-112`) and `Imported` (`CB-113`) result sheets.
+/// Check full `honest-methods` compliance across `sheet` and `report_text`
+/// (status/staleness, table headers/labels/footnotes, multiplicity & comparison count `m`,
+/// executed method & fallbacks, ignored formulas/options, effect sizes, alpha/CI/sidedness/sphericity/pairing).
 #[must_use]
 pub fn check_methods_report_honesty(sheet: &ResultSheet, report_text: &str) -> Vec<CoherenceViolation> {
-    let mut violations = Vec::new();
-    let lower = report_text.to_ascii_lowercase();
-
-    if matches!(sheet.status, ResultStatus::Failed { .. }) {
-        let discloses_failure = lower.contains("failed") || lower.contains("did not complete") || lower.contains("could not");
-        if !discloses_failure {
-            violations.push(CoherenceViolation::new(
-                "methods_report_dishonest",
-                format!("methods_report for Failed sheet `{}` does not disclose failure (CB-112)", sheet.id.as_str()),
-            ));
-        }
-        if lower.contains("was performed") || lower.contains("were computed") {
-            violations.push(CoherenceViolation::new(
-                "methods_report_dishonest",
-                format!("methods_report for Failed sheet `{}` falsely claims analysis was performed/computed (CB-112)", sheet.id.as_str()),
-            ));
-        }
-    }
-
-    let is_imported = sheet.provenance.is_imported()
-        || matches!(sheet.status, ResultStatus::Imported | ResultStatus::ImportedStale)
-        || matches!(sheet.analysis.kind, AnalysisKind::ImportedSnapshot(_));
-    if is_imported {
-        let discloses_imported = lower.contains("imported") || lower.contains("snapshot");
-        if !discloses_imported {
-            violations.push(CoherenceViolation::new(
-                "methods_report_dishonest",
-                format!("methods_report for Imported sheet `{}` does not disclose imported provenance (CB-113)", sheet.id.as_str()),
-            ));
-        }
-        let falsely_claims_computed =
-            lower.contains("was performed in curvebook") || (lower.contains("computed by curvebook") && !lower.contains("not computed by curvebook"));
-        if falsely_claims_computed {
-            violations.push(CoherenceViolation::new(
-                "methods_report_dishonest",
-                format!("methods_report for Imported sheet `{}` falsely claims CurveBook performed it (CB-113)", sheet.id.as_str()),
-            ));
-        }
-    }
-
-    violations
+    super::methods_honesty::check_methods_report_honesty(sheet, report_text)
 }
 
 /// Verify that a `Failed` [`ResultSheet`] carries the expected typed [`ErrorCode`] (`CB-104`, `CB-178`).

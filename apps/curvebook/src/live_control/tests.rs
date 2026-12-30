@@ -1025,3 +1025,70 @@ fn live_control_mutual_challenge_response_and_single_use_replay_rejection() -> R
     let _ = responder.join();
     Ok(())
 }
+
+#[test]
+fn live_ui_screenshot_and_inspect_enforce_strict_params_and_preserve_flat_viewport() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::ErrorCode;
+    use curvebook_ui_egui::egui_shell::GeometryStamp;
+    use curvebook_ui_egui::interaction::ViewportMetrics;
+
+    use crate::desktop_host::{DesktopHostConfig, DesktopHostEvent, DesktopHostRuntime};
+    use crate::gui_window::CurveBookNativeApp;
+
+    let initial_vp = ViewportMetrics::new(1024.0, 640.0, 1.0);
+    let mut runtime = DesktopHostRuntime::new(DesktopHostConfig {
+        in_window_menus: true,
+        new_instance: true,
+        recovery_root: None,
+        initial_viewport: initial_vp,
+        ..DesktopHostConfig::default()
+    });
+    let outcome = runtime.dispatch(DesktopHostEvent::WindowOpened { initial_file: None, viewport: initial_vp })?;
+    let win_id = outcome.window_id.ok_or("missing opened window id")?;
+    let mut app = CurveBookNativeApp::new(runtime, win_id, None);
+    let ctx = eframe::egui::Context::default();
+    let stamp = GeometryStamp { frame_seq: 1, pass_nr: 1, physical_width_px: 1024, physical_height_px: 640, scale_bps: 10_000, settled: true };
+
+    // 1. Live `ui.screenshot` rejects unknown keys, duplicate region/target, dpi+scale_factor, out-of-range scale_factor, and NUL path.
+    for (params, expected_ptr, label) in [
+        (json!({ "__unknown_live_probe__": true }), "/__unknown_live_probe__", "unknown key"),
+        (json!({ "region": "canvas", "target": "full_window" }), "/target", "region+target"),
+        (json!({ "dpi": 144, "scale_factor": 2.0 }), "/scale_factor", "dpi+scale_factor"),
+        (json!({ "scale_factor": 99.0 }), "/scale_factor", "out-of-range scale_factor"),
+        (json!({ "path": "bad\0shot.png" }), "/path", "NUL byte path"),
+    ] {
+        let err = app.handle_live_ui_screenshot(&json!("shot-err"), stamp, &params).err().ok_or(format!("expected {label} to fail"))?;
+        assert_eq!(err.code, ErrorCode::BadInput, "{label}: expected BadInput, got {err:?}");
+        assert_eq!(
+            err.details.as_ref().and_then(|d| d.get("pointer")).and_then(Value::as_str),
+            Some(expected_ptr),
+            "{label}: unexpected error details {:?}",
+            err.details
+        );
+    }
+
+    // 2. Live `ui.inspect` preserves flat viewport overrides (`width`/`height`/`dpi`), falls back to live stamp when omitted,
+    //    and enforces aligned MCP bounds (`width >= 160`).
+    let flat_wh_params = json!({ "width": 1440.0, "height": 900.0 });
+    let flat_wh = super::ui_dispatch::resolve_live_inspect_params(stamp, &flat_wh_params)?;
+    assert!((flat_wh.metrics.logical_width - 1440.0).abs() < 1e-6);
+    assert!((flat_wh.metrics.logical_height - 900.0).abs() < 1e-6);
+    assert!((flat_wh.metrics.scale_factor - 1.0).abs() < 1e-6);
+
+    let flat_dpi_params = json!({ "dpi": 192 });
+    let flat_dpi = super::ui_dispatch::resolve_live_inspect_params(stamp, &flat_dpi_params)?;
+    assert!((flat_dpi.metrics.scale_factor - 2.0).abs() < 1e-6);
+
+    let omitted_params = json!({ "scope": "canvas" });
+    let omitted = super::ui_dispatch::resolve_live_inspect_params(stamp, &omitted_params)?;
+    assert!((omitted.metrics.logical_width - 1024.0).abs() < 1e-6);
+    assert!((omitted.metrics.logical_height - 640.0).abs() < 1e-6);
+    assert!((omitted.metrics.scale_factor - 1.0).abs() < 1e-6);
+
+    let _snap = app.handle_live_ui_inspect(&ctx, stamp, &json!({ "width": 1440.0, "height": 900.0 }))?;
+    let low_w = app.handle_live_ui_inspect(&ctx, stamp, &json!({ "width": 159.0 })).err().ok_or("expected width=159 to fail")?;
+    assert_eq!(low_w.code, ErrorCode::BadInput);
+    assert_eq!(low_w.details.as_ref().and_then(|d| d.get("pointer")).and_then(Value::as_str), Some("/width"));
+
+    Ok(())
+}

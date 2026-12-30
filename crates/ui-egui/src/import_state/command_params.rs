@@ -1,10 +1,45 @@
 //! Engine command parameter builders and live-link specification synthesis for [`ImportState`].
 
-use curvebook_doc::{ColumnEqualsFilter, ImportLinkSpec, InternalLinkKind, LinkBorderColor, LinkSource, ProjectDocument, SheetId};
+use curvebook_doc::{
+    CellCoord, ColumnEqualsFilter, ImportFilterSpec, ImportLinkSpec, InternalLinkKind, LinkBorderColor, LinkSource, PlacementMode, ProjectDocument,
+    SheetId,
+};
 use curvebook_tools::ToolCommandIntent;
 use serde_json::{Value, json};
 
 use super::{ImportOriginKind, ImportState, SpreadsheetImportDestination};
+
+/// Insert `start_row` / `start_col` / `start_subcol` placement anchor fields compatible with engine
+/// `PlacementFields::to_placement_spec` (omitting `start_row` for `AppendRows` and `start_col` for
+/// `AppendColumns`).
+pub(crate) fn insert_placement_anchor_fields(map: &mut serde_json::Map<String, Value>, mode: PlacementMode, anchor: CellCoord) {
+    if mode != PlacementMode::AppendRows {
+        map.insert(String::from("start_row"), json!(anchor.row));
+    }
+    if mode != PlacementMode::AppendColumns {
+        map.insert(String::from("start_col"), json!(anchor.col));
+    }
+    map.insert(String::from("start_subcol"), json!(anchor.subcol));
+}
+
+/// Return explicit user-visible warnings naming any non-live filter fields that engine commands
+/// (`table.importCsv` / `table.paste`) cannot apply directly.
+pub(super) fn ignored_non_live_filter_warnings(filter: &ImportFilterSpec) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let sentinels: Vec<&str> = filter.missing_sentinels.iter().map(String::as_str).filter(|s| !s.trim().is_empty()).collect();
+    if !sentinels.is_empty() {
+        warnings.push(format!(
+            "Non-live import command does not accept custom filter.missing_sentinels ({}); use a live link or pre-processed preview to apply them.",
+            sentinels.join(", ")
+        ));
+    }
+    if let Some(pat) = filter.filter_pattern.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        warnings.push(format!(
+            "Non-live import command does not accept filter.filter_pattern (`{pat}`); use a live link or pre-processed preview to apply it."
+        ));
+    }
+    warnings
+}
 
 impl ImportState {
     /// Build the [`LinkSource`] corresponding to Stage 1 settings.
@@ -125,7 +160,9 @@ impl ImportState {
         obj.insert(String::from("has_header"), json!(self.has_header_row()));
         obj.insert(String::from("header_rows"), json!(self.header_rows));
         obj.insert(String::from("has_row_titles"), json!(self.has_row_titles));
-        obj.insert(String::from("include_hidden"), json!(if self.open { true } else { self.include_hidden_sheets }));
+        if self.xlsx_target_mode == super::XlsxTargetMode::WorksheetRange && !obj.contains_key("sheets") {
+            obj.insert(String::from("include_hidden"), json!(if self.open { true } else { self.include_hidden_sheets }));
+        }
         if let Some(kind) = self.target_kind {
             obj.insert(String::from("archetype"), json!(kind.as_wire_name()));
         }
@@ -140,14 +177,14 @@ impl ImportState {
         } else if let Some(rm) = self.effective_row_match() {
             obj.insert(String::from("row_match"), json!({ "column": rm.column, "equals": rm.equals, "drop_column": rm.drop_column }));
         }
-        if self.extract_preamble_info {
+        if self.extract_preamble_info && self.skip_rows > 0 {
             obj.insert(String::from("extract_preamble_info"), json!(true));
         }
         let use_live_link = self.is_live_link && self.supports_live_link();
         if use_live_link {
             obj.insert(String::from("link"), json!(true));
         }
-        if use_live_link || self.record_source_constants {
+        if (use_live_link || self.record_source_constants) && obj.contains_key("path") {
             obj.insert(String::from("record_source_constants"), json!(self.record_source_constants));
         }
         Some(Value::Object(obj))
@@ -185,6 +222,11 @@ impl ImportState {
         map.insert(String::from("title"), json!(default_title));
         map.insert(String::from("delimiter"), json!(delim));
         map.insert(String::from("decimal_separator"), json!(dec));
+        if !self.thousands_separator.conflicts_with_decimal(self.decimal_separator)
+            && let Some(ts) = self.thousands_separator.wire_param()
+        {
+            map.insert(String::from("thousands_separator"), json!(ts));
+        }
         map.insert(String::from("has_header"), json!(self.has_header_row()));
         map.insert(String::from("header_rows"), json!(header_rows));
         map.insert(String::from("has_row_titles"), json!(self.has_row_titles));
@@ -229,20 +271,22 @@ impl ImportState {
         let mut paste_filter = self.filter.clone();
         paste_filter.missing_sentinels.clear();
         paste_filter.filter_pattern = None;
-        ToolCommandIntent {
-            command_id: String::from("table.paste"),
-            params: json!({
-                "sheet_id": target_sheet_id.as_str(),
-                "text": self.raw_text,
-                "delimiter": delimiter,
-                "decimal_separator": decimal_separator,
-                "anchor": self.placement.anchor,
-                "mode": self.placement.mode,
-                "transpose": self.placement.transpose,
-                "propagate_title_header": self.has_header_row(),
-                "skip_contiguous_blanks": self.placement.skip_contiguous_blanks,
-                "filter": paste_filter,
-            }),
+        let mut params = serde_json::Map::new();
+        params.insert(String::from("sheet_id"), json!(target_sheet_id.as_str()));
+        params.insert(String::from("text"), json!(self.raw_text));
+        params.insert(String::from("delimiter"), json!(delimiter));
+        params.insert(String::from("decimal_separator"), json!(decimal_separator));
+        if !self.thousands_separator.conflicts_with_decimal(self.decimal_separator)
+            && let Some(ts) = self.thousands_separator.wire_param()
+        {
+            params.insert(String::from("thousands_separator"), json!(ts));
         }
+        insert_placement_anchor_fields(&mut params, self.placement.mode, self.placement.anchor);
+        params.insert(String::from("mode"), json!(self.placement.mode));
+        params.insert(String::from("transpose"), json!(self.placement.transpose));
+        params.insert(String::from("propagate_title_header"), json!(self.has_header_row()));
+        params.insert(String::from("skip_contiguous_blanks"), json!(self.placement.skip_contiguous_blanks));
+        params.insert(String::from("filter"), json!(paste_filter));
+        ToolCommandIntent { command_id: String::from("table.paste"), params: Value::Object(params) }
     }
 }

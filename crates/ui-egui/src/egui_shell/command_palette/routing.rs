@@ -101,6 +101,10 @@ fn resolve_palette_dialog_engine_route(doc: &ProjectDocument, command_id: &str) 
         })),
         "table.pasteTranspose" => Some(PaletteCommandRoute::DirectIntent(UiIntent::GridPasteTransposeFromClipboard { start_coord: None })),
         "table.sortRows" => Some(PaletteCommandRoute::UiCommand { command_id: String::from("ui.table.sortRowsAsc"), params: json!({}) }),
+        "table.reverseRows" => Some(PaletteCommandRoute::UiCommand { command_id: String::from("ui.table.reverseRows"), params: json!({}) }),
+        "table.deleteRows" => Some(PaletteCommandRoute::UiCommand { command_id: String::from("ui.table.deleteRows"), params: json!({}) }),
+        "table.deleteColumns" => Some(PaletteCommandRoute::UiCommand { command_id: String::from("ui.table.deleteColumns"), params: json!({}) }),
+        "table.fillSeries" => Some(PaletteCommandRoute::UiCommand { command_id: String::from("ui.table.fillSeries.open"), params: json!({}) }),
         "table.pasteLink" => Some(PaletteCommandRoute::DirectIntent(UiIntent::OpenImportWizard {
             origin: ImportOriginKind::Clipboard,
             is_live_link: true,
@@ -122,6 +126,12 @@ fn resolve_palette_dialog_engine_route(doc: &ProjectDocument, command_id: &str) 
 fn resolve_palette_sheet_engine_route(doc: &ProjectDocument, command_id: &str) -> Option<PaletteCommandRoute> {
     if command_id == "sheet.delete" {
         return doc.active_sheet_id.clone().map(|sheet_id| PaletteCommandRoute::DirectIntent(UiIntent::RequestDeleteSheet { sheet_id }));
+    }
+    if command_id == "info.create" {
+        return Some(PaletteCommandRoute::EngineCommand {
+            command_id: String::from("info.create"),
+            params: crate::control_io::host_routing::default_info_create_params(doc),
+        });
     }
     if let Ok(Some(params)) = build_shared_sheet_engine_params(doc, command_id, false) {
         return Some(PaletteCommandRoute::EngineCommand { command_id: command_id.to_owned(), params });
@@ -147,6 +157,7 @@ fn is_palette_hidden_engine_command(command_id: &str) -> bool {
             | "table.setGroupTitles"
             | "table.setTitles"
             | "table.setSubcolumnTitles"
+            | "info.linkToDataSheet"
             | "info.setNote"
             | "info.setConstant"
             | "info.removeConstant"

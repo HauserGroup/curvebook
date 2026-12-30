@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use crate::UiApp;
 use crate::control_io::ControlCallError;
 use crate::control_io::params::{
-    opt_bool_param, opt_non_empty_str_param, opt_usize_param, resolve_sheet_id_param, resolve_target_data_id, resolve_target_result_sheet_id,
+    bad_input_pointer_err, has_non_null_key, opt_bool_param, opt_finite_f64_param, opt_non_empty_str_param, opt_usize_param, resolve_sheet_id_param,
+    resolve_target_data_id, resolve_target_result_sheet_id,
 };
 use crate::dialogs_canvas::{ActiveInspector, AssumptionDiagnosticBanner, SplitWorkspaceState};
 use crate::egui_shell::canvas_view::CanvasViewEguiState;
@@ -68,16 +69,26 @@ pub(super) fn dispatch_ui_result_apply_remediation(app: &UiApp, params: &Value) 
     .into())
 }
 
-pub(super) fn dispatch_ui_result_inspect_diagnostics(app: &mut UiApp, params: &Value, from_ui: bool) -> Result<Value, String> {
+pub(super) fn dispatch_ui_result_inspect_diagnostics(app: &mut UiApp, params: &Value, from_ui: bool) -> Result<Value, ControlCallError> {
+    let requested_tab = opt_non_empty_str_param(params, &["tab_id"]).map_err(|m| bad_input_pointer_err("/tab_id", m))?;
+    let requested_tab_index = opt_usize_param(params, &["tab_index"]).map_err(|m| bad_input_pointer_err("/tab_index", m))?;
+    let preserve_tab_opt = opt_bool_param(params, &["preserve_tab"]).map_err(|m| bad_input_pointer_err("/preserve_tab", m))?;
+    if requested_tab.is_some() && requested_tab_index.is_some() {
+        return Err(bad_input_pointer_err("/tab_index", "ui.result.inspectDiagnostics cannot combine `tab_id` with `tab_index`").into());
+    }
+    if requested_tab.is_some() && preserve_tab_opt.is_some() {
+        return Err(bad_input_pointer_err("/preserve_tab", "ui.result.inspectDiagnostics cannot combine `tab_id` with `preserve_tab`").into());
+    }
+    if requested_tab_index.is_some() && preserve_tab_opt.is_some() {
+        return Err(bad_input_pointer_err("/preserve_tab", "ui.result.inspectDiagnostics cannot combine `tab_index` with `preserve_tab`").into());
+    }
+    let preserve_tab = preserve_tab_opt == Some(true);
     let (rs_id, detail_tab_ids, active_tab_id, banner) = {
         let doc = app.session.document();
         let rs_id = resolve_target_result_sheet_id(doc, params)?;
         let rs = doc.result_sheet(&rs_id).ok_or_else(|| format!("result sheet `{}` not found", rs_id.as_str()))?;
         app.shell.canvas_dialogs.result_view.sync_with_result(rs);
         let banner = AssumptionDiagnosticBanner::from_result(rs);
-
-        let requested_tab = opt_non_empty_str_param(params, &["tab_id"])?;
-        let requested_tab_index = opt_usize_param(params, &["tab_index"])?;
         let mut detail_tab_ids: Vec<String> = banner.as_ref().map(|b| b.detail_tab_ids.clone()).unwrap_or_else(|| {
             rs.tabs
                 .iter()
@@ -100,14 +111,14 @@ pub(super) fn dispatch_ui_result_inspect_diagnostics(app: &mut UiApp, params: &V
 
         if let Some(tab_id) = requested_tab {
             if !app.shell.canvas_dialogs.result_view.select_tab_by_id(rs, tab_id) {
-                return Err(format!("result sheet `{}` has no tab `{tab_id}`", rs_id.as_str()));
+                return Err(format!("result sheet `{}` has no tab `{tab_id}`", rs_id.as_str()).into());
             }
         } else if let Some(idx) = requested_tab_index {
             if idx >= rs.tabs.len() {
-                return Err(format!("tab_index {idx} out of range (sheet has {} tabs)", rs.tabs.len()));
+                return Err(bad_input_pointer_err("/tab_index", format!("tab_index {idx} out of range (sheet has {} tabs)", rs.tabs.len())).into());
             }
             app.shell.canvas_dialogs.result_view.select_tab(idx, rs.tabs.len());
-        } else if let Some(first_detail) = detail_tab_ids.first() {
+        } else if !preserve_tab && let Some(first_detail) = detail_tab_ids.first() {
             let _ = app.shell.canvas_dialogs.result_view.select_tab_by_id(rs, first_detail);
         }
         let active_tab_id = app.shell.canvas_dialogs.result_view.active_tab(rs).map(|t| t.id.clone());
@@ -122,7 +133,7 @@ pub(super) fn dispatch_ui_result_inspect_diagnostics(app: &mut UiApp, params: &V
                 app.shell.split.sync_pin_invariants(app.session.document());
             } else {
                 let prev_active = app.document().active_sheet_id.clone();
-                app.execute_session_ui_cmd("sheet.select", json!({ "sheet_id": rs_id.as_str() })).map_err(|err| err.to_string())?;
+                app.execute_session_ui_cmd("sheet.select", json!({ "sheet_id": rs_id.as_str() }))?;
                 app.sync_split_after_sheet_select(prev_active.as_ref());
             }
         }
@@ -345,20 +356,32 @@ fn parse_hex_color_arg(raw: &str) -> Option<curvebook_palette::Rgba8> {
     }
 }
 
-fn build_text_style_patch(cmd_id: &str, params: &Value) -> Result<curvebook_text::TextBoxStylePatch, String> {
+fn build_text_style_patch(cmd_id: &str, params: &Value) -> Result<curvebook_text::TextBoxStylePatch, EngineError> {
     let mut patch = curvebook_text::TextBoxStylePatch::default();
     match cmd_id {
         "ui.text.setFont" => {
-            let font = params.get("font_family").or_else(|| params.get("font")).and_then(Value::as_str).unwrap_or("ChartSans");
+            if has_non_null_key(params, "font_family") && has_non_null_key(params, "font") {
+                return Err(bad_input_pointer_err("/font", "ui.text.setFont cannot specify both `font_family` and `font`"));
+            }
+            let font = opt_non_empty_str_param(params, &["font_family", "font"])
+                .map_err(|m| bad_input_pointer_err("/font_family", m))?
+                .unwrap_or("ChartSans");
             patch.font_family = Some(font.to_owned());
         }
         "ui.text.setSize" => {
-            let pt =
-                params.get("font_size_pt").or_else(|| params.get("size_pt")).or_else(|| params.get("size")).and_then(Value::as_f64).unwrap_or(10.0);
-            if !pt.is_finite() || pt <= 0.0 {
-                return Err(String::from("`font_size_pt` must be a finite positive number"));
+            let size_keys = ["font_size_pt", "size_pt", "size"];
+            let present: Vec<&str> = size_keys.iter().copied().filter(|k| has_non_null_key(params, k)).collect();
+            if present.len() > 1 {
+                return Err(bad_input_pointer_err(
+                    format!("/{}", present[1]),
+                    format!("ui.text.setSize cannot combine `{}` with `{}`", present[0], present[1]),
+                ));
             }
-            patch.font_size_pt = Some(curvebook_math::SafeClamp::clamp_or_lo(pt, 4.0, 96.0));
+            let pt = opt_finite_f64_param(params, &size_keys).map_err(|m| bad_input_pointer_err("/font_size_pt", m))?.unwrap_or(10.0);
+            if !(4.0..=96.0).contains(&pt) {
+                return Err(bad_input_pointer_err("/font_size_pt", format!("`font_size_pt` ({pt}) must be within 4.0..=96.0")));
+            }
+            patch.font_size_pt = Some(pt);
         }
         "ui.text.larger" => patch.delta_size_pt = Some(2.0),
         "ui.text.smaller" => patch.delta_size_pt = Some(-2.0),
@@ -366,17 +389,17 @@ fn build_text_style_patch(cmd_id: &str, params: &Value) -> Result<curvebook_text
         "ui.text.toggleItalic" => patch.toggle_italic = true,
         "ui.text.toggleUnderline" => patch.toggle_underline = true,
         "ui.text.setColor" => {
-            let raw = params.get("color").and_then(Value::as_str).unwrap_or("#000000");
-            let rgba = parse_hex_color_arg(raw).ok_or_else(|| String::from("`color` must be #RRGGBB or #RRGGBBAA"))?;
+            let raw = opt_non_empty_str_param(params, &["color"]).map_err(|m| bad_input_pointer_err("/color", m))?.unwrap_or("#000000");
+            let rgba = parse_hex_color_arg(raw).ok_or_else(|| bad_input_pointer_err("/color", "`color` must be #RRGGBB or #RRGGBBAA"))?;
             patch.color = Some(rgba);
         }
         "ui.text.setAlign" => {
-            let raw = params.get("align").and_then(Value::as_str).unwrap_or("left");
+            let raw = opt_non_empty_str_param(params, &["align"]).map_err(|m| bad_input_pointer_err("/align", m))?.unwrap_or("left");
             patch.align = Some(match raw.to_ascii_lowercase().as_str() {
                 "center" => curvebook_text::TextBoxAlign::Center,
                 "right" => curvebook_text::TextBoxAlign::Right,
                 "left" => curvebook_text::TextBoxAlign::Left,
-                _ => return Err(String::from("`align` must be left, center, or right")),
+                _ => return Err(bad_input_pointer_err("/align", "`align` must be left, center, or right")),
             });
         }
         _ => {}
@@ -384,16 +407,21 @@ fn build_text_style_patch(cmd_id: &str, params: &Value) -> Result<curvebook_text
     Ok(patch)
 }
 
-pub(super) fn dispatch_ui_text_style(app: &mut UiApp, cmd_id: &str, params: &Value) -> Result<Value, String> {
+pub(super) fn dispatch_ui_text_style(app: &mut UiApp, cmd_id: &str, params: &Value) -> Result<Value, ControlCallError> {
+    let _ = opt_usize_param(params, &["annotation_index"]).map_err(|m| bad_input_pointer_err("/annotation_index", m))?;
+    if has_non_null_key(params, "item_index") && has_non_null_key(params, "panel_index") {
+        return Err(bad_input_pointer_err("/panel_index", format!("{cmd_id} cannot specify both `item_index` and `panel_index`")).into());
+    }
+    let _ = opt_usize_param(params, &["item_index", "panel_index"]).map_err(|m| bad_input_pointer_err("/item_index", m))?;
+    let patch = build_text_style_patch(cmd_id, params)?;
     let has_explicit = resolve_sheet_id_param(params)?.is_some();
     let Some(target) = resolve_selected_text_target(app, params) else {
         return if has_explicit {
-            Err(String::from("target text box or layout callout not found"))
+            Err(ControlCallError::from("target text box or layout callout not found"))
         } else {
             Ok(json!({ "applied": false, "reason": "select a graph text box or layout callout first" }))
         };
     };
-    let patch = build_text_style_patch(cmd_id, params)?;
     match target {
         SelectedTextTarget::InlineSession { sheet_id, secondary } => {
             let base_size_pt = app
@@ -425,39 +453,35 @@ pub(super) fn dispatch_ui_text_style(app: &mut UiApp, cmd_id: &str, params: &Val
             let (mut annotations, base_pt) = {
                 let doc = app.session.document();
                 let Some(gs) = doc.graph_sheet(&sheet_id) else {
-                    return Err(String::from("graph sheet not found"));
+                    return Err("graph sheet not found".into());
                 };
                 let style = curvebook_chart::resolve_figure_style(doc, &gs.spec);
                 (gs.spec.annotations.clone(), style.annotation_pt)
             };
             let Some(curvebook_doc::GraphAnnotation::TextBox { markdown, .. }) = annotations.get_mut(ann_index) else {
-                return Err(String::from("annotation is not a TextBox"));
+                return Err("annotation is not a TextBox".into());
             };
             let (next_md, _) = curvebook_text::apply_text_box_style_patch(markdown, base_pt, &patch);
             *markdown = next_md;
-            let out = app
-                .execute_command("graph.setSpec", json!({ "sheet_id": sheet_id.as_str(), "spec": { "annotations": annotations } }))
-                .map_err(|e| e.message().to_owned())?;
+            let out = app.execute_command("graph.setSpec", json!({ "sheet_id": sheet_id.as_str(), "spec": { "annotations": annotations } }))?;
             Ok(out.payload)
         }
         SelectedTextTarget::LayoutCallout { sheet_id, item_index } => {
             let mut items = {
                 let Some(ls) = app.session.document().layout_sheet(&sheet_id) else {
-                    return Err(String::from("layout sheet not found"));
+                    return Err("layout sheet not found".into());
                 };
                 ls.spec.items.clone()
             };
             let Some(curvebook_doc::LayoutItem::TextCallout { markdown, font_size_pt, .. }) = items.get_mut(item_index) else {
-                return Err(String::from("layout item is not a TextCallout"));
+                return Err("layout item is not a TextCallout".into());
             };
             let (next_md, resolved_pt) = curvebook_text::apply_text_box_style_patch(markdown, *font_size_pt, &patch);
             *markdown = next_md;
             if let Some(pt) = resolved_pt {
                 *font_size_pt = pt;
             }
-            let out = app
-                .execute_command("layout.setSpec", json!({ "sheet_id": sheet_id.as_str(), "spec": { "items": items } }))
-                .map_err(|e| e.message().to_owned())?;
+            let out = app.execute_command("layout.setSpec", json!({ "sheet_id": sheet_id.as_str(), "spec": { "items": items } }))?;
             Ok(out.payload)
         }
     }
@@ -500,18 +524,21 @@ fn quick_analysis_preset_for_sheet(ds: &curvebook_doc::DataSheet) -> &'static st
     }
 }
 
-pub(super) fn dispatch_ui_analyze_quick(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+pub(super) fn dispatch_ui_analyze_quick(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    if has_non_null_key(params, "preset") && has_non_null_key(params, "kind") {
+        return Err(bad_input_pointer_err("/kind", "ui.analyze.quick cannot specify both `preset` and `kind`").into());
+    }
     let has_explicit = resolve_sheet_id_param(params)?.is_some();
     let (ds_id, preset) = {
         let doc = app.session.document();
         let ds_id = match resolve_target_data_id(doc, params) {
             Ok(id) => id,
             Err(msg) => {
-                return if has_explicit { Err(msg) } else { Ok(json!({ "applied": false, "reason": msg })) };
+                return if has_explicit { Err(msg.into()) } else { Ok(json!({ "applied": false, "reason": msg })) };
             }
         };
         let Some(ds) = doc.data_sheet(&ds_id) else {
-            return Err(format!("data sheet `{}` not found", ds_id.as_str()));
+            return Err(format!("data sheet `{}` not found", ds_id.as_str()).into());
         };
         let preset = match opt_non_empty_str_param(params, &["preset", "kind"])? {
             Some(raw) => raw.to_owned(),
@@ -519,8 +546,7 @@ pub(super) fn dispatch_ui_analyze_quick(app: &mut UiApp, params: &Value) -> Resu
         };
         (ds_id, preset)
     };
-    let out =
-        app.execute_command("analysis.run", json!({ "source_sheet_id": ds_id.as_str(), "kind": preset })).map_err(|e| e.message().to_owned())?;
+    let out = app.execute_command("analysis.run", json!({ "source_sheet_id": ds_id.as_str(), "kind": preset }))?;
     Ok(out.payload)
 }
 

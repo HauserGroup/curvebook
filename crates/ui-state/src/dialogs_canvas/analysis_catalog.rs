@@ -403,6 +403,99 @@ pub fn catalog_item_by_id(id: &str) -> Option<&'static AnalysisCatalogItem> {
     ANALYSIS_CATALOG.iter().find(|item| item.id == id)
 }
 
+/// Return whether an MV table has both a candidate status column and a distinct candidate time
+/// column (matching Engine `persist_mv_km_defaults` before inferring `mv_group_column`).
+fn mv_table_can_infer_km_time_and_status(sheet: &curvebook_doc::DataSheet, selected_data_sets: &[usize]) -> bool {
+    let curvebook_doc::TableArchetype::MultipleVariables(mv) = &sheet.archetype else {
+        return true;
+    };
+    let n_vars = mv.variables.len();
+    let pool: Vec<usize> =
+        if selected_data_sets.is_empty() { (0..n_vars).collect() } else { selected_data_sets.iter().copied().filter(|&i| i < n_vars).collect() };
+    let is_status_candidate = |i: usize| {
+        mv.variables.get(i).is_some_and(|v| {
+            let mut has_num = false;
+            for cell in &v.cells {
+                if let Some(x) = cell.active_number() {
+                    if !x.is_finite() || (x != 0.0 && x != 1.0) {
+                        return false;
+                    }
+                    has_num = true;
+                }
+            }
+            has_num
+        })
+    };
+    let status_candidates: Vec<usize> = pool.iter().copied().filter(|&i| is_status_candidate(i)).collect();
+    let status_col = status_candidates
+        .iter()
+        .copied()
+        .find(|&i| {
+            mv.variables.get(i).is_some_and(|v| {
+                let lower = v.title.to_ascii_lowercase();
+                ["status", "event", "censor", "death"].iter().any(|h| lower.contains(h))
+            })
+        })
+        .or_else(|| status_candidates.first().copied());
+    let Some(status_idx) = status_col else {
+        return false;
+    };
+    pool.iter().copied().any(|i| {
+        i != status_idx
+            && mv.variables.get(i).is_some_and(|v| {
+                v.role != curvebook_doc::VariableRole::Categorical && v.cells.iter().filter_map(|c| c.active_number()).any(|x| x >= 0.0)
+            })
+    })
+}
+
+/// Default pairwise multiplicity method for a new Kaplan–Meier analysis on `sheet`:
+/// [`curvebook_doc::MultiplicityMethod::HolmBonferroni`] when `>= 3` cohorts are analyzed (`SP8.4`),
+/// and [`curvebook_doc::MultiplicityMethod::None`] for 1 or 2 cohorts.
+#[must_use]
+pub fn default_km_multiplicity_for_sheet(
+    sheet: &curvebook_doc::DataSheet,
+    selected_data_sets: &[usize],
+    mv_group_column: Option<usize>,
+    mv_group_columns: &[usize],
+) -> curvebook_doc::MultiplicityMethod {
+    let infer_mv_group = mv_group_column.is_none() && mv_group_columns.is_empty() && mv_table_can_infer_km_time_and_status(sheet, selected_data_sets);
+    SurvivalAnalysisSpec::default_km_multiplicity_method(sheet, selected_data_sets, mv_group_column, mv_group_columns, infer_mv_group)
+}
+
+/// Default [`AnalysisKind`] for catalog entry `id` opened on `sheet` with `selected_data_sets`.
+///
+/// Extends [`default_analysis_kind_for_table`] with sheet-dependent defaults such as
+/// Holm–Bonferroni pairwise multiplicity for Kaplan–Meier survival analyses with `>= 3` cohorts
+/// (`SP8.4`), while leaving 1- or 2-cohort survival analyses unadjusted (`None`).
+#[must_use]
+pub fn default_analysis_kind_for_sheet(id: &str, sheet: &curvebook_doc::DataSheet, selected_data_sets: &[usize]) -> Option<AnalysisKind> {
+    let is_matched = matches!(&sheet.archetype, curvebook_doc::TableArchetype::Column(col) if col.is_matched());
+    let mut kind = default_analysis_kind_for_table(id, Some(sheet.kind()), is_matched)?;
+    if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, mv_group_column, mv_group_columns, .. }) = &mut kind {
+        multiplicity.method = default_km_multiplicity_for_sheet(sheet, selected_data_sets, *mv_group_column, mv_group_columns);
+    }
+    if id == "fit.nonlinear"
+        && let AnalysisKind::NonlinearRegression(fit) = &mut kind
+    {
+        let xs: Vec<f64> = match &sheet.archetype {
+            curvebook_doc::TableArchetype::Xy(xy) => {
+                (0..xy.row_count()).filter_map(|r| xy.x_summary_at(r).ok().flatten()).filter(|x| x.is_finite()).collect()
+            }
+            curvebook_doc::TableArchetype::MultipleVariables(mv) => mv
+                .variables
+                .iter()
+                .find(|v| !matches!(v.role, curvebook_doc::VariableRole::Label | curvebook_doc::VariableRole::Categorical))
+                .map(|v| v.cells.iter().filter_map(|c| c.active_number()).filter(|x| x.is_finite()).collect())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        if !xs.is_empty() {
+            fit.equation_id = String::from(curvebook_fit::suggested_default_dose_response_equation(&xs));
+        }
+    }
+    Some(kind)
+}
+
 /// Default [`AnalysisKind`] for catalog entry `id` opened on a `table_kind` source.
 ///
 /// Matches [`default_analysis_kind_for_id`] except where the table decides the method: matched
@@ -448,7 +541,7 @@ pub fn default_analysis_kind_for_id(id: &str) -> Option<AnalysisKind> {
         "transform.prune" => Some(AnalysisKind::Transform(TransformAnalysisSpec::PruneRows { every_k_rows: 2, average_window: false })),
         "transform.select" => Some(AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
             filter_formula: None,
-            target_archetype: TableKind::Column,
+            target_archetype: TableKind::Xy,
             derived_columns: Vec::new(),
             complete_rows_only: false,
             subject_column: None,
@@ -459,18 +552,13 @@ pub fn default_analysis_kind_for_id(id: &str) -> Option<AnalysisKind> {
         })),
         "transform.simulate" => Some(AnalysisKind::Transform(TransformAnalysisSpec::Simulate {
             seed: 42,
-            row_count: 24,
+            row_count: 13,
             replicates: 3,
             x_min: -9.0,
             x_max: -3.0,
             equation_id: String::from("log_agonist_vs_response_4pl"),
-            parameters: vec![
-                (String::from("Bottom"), 0.0),
-                (String::from("Top"), 100.0),
-                (String::from("LogEC50"), -6.0),
-                (String::from("HillSlope"), 1.0),
-            ],
-            noise: curvebook_doc::SimulationNoise::Gaussian { sd: 4.0 },
+            parameters: Vec::new(),
+            noise: curvebook_doc::SimulationNoise::None,
             simulation_mode: None,
         })),
         "transform.random_sample" => Some(AnalysisKind::Transform(TransformAnalysisSpec::RandomSample {
@@ -483,7 +571,7 @@ pub fn default_analysis_kind_for_id(id: &str) -> Option<AnalysisKind> {
         "transform.curve_calculus" => Some(AnalysisKind::CurveCalculus(CurveCalculusSpec::default())),
         "transform.row_statistics" => Some(AnalysisKind::RowStatistics(RowStatisticsSpec::default())),
         "transform.fraction_of_total" => Some(AnalysisKind::FractionOfTotal(FractionOfTotalSpec::default())),
-        "stats.descriptive" => Some(AnalysisKind::DescriptiveStats(DescriptiveSpec::default())),
+        "stats.descriptive" => Some(AnalysisKind::DescriptiveStats(DescriptiveSpec::for_new_analysis())),
         "stats.normality" => Some(AnalysisKind::DescriptiveStats(DescriptiveSpec {
             run_normality_battery: true,
             normality_only: true,
@@ -544,7 +632,7 @@ pub fn default_analysis_kind_for_id(id: &str) -> Option<AnalysisKind> {
         })),
         "stats.pca" | "stats.pcr" | "pca" | "pcr" => Some(AnalysisKind::Multivariate(MultivariateSpec::Pca {
             standardize: true,
-            parallel_analysis_seed: Some(7),
+            parallel_analysis_seed: Some(42),
             pcr_outcome_column: None,
             retention_rule: Default::default(),
             emit_extra_matrices: false,
@@ -553,7 +641,7 @@ pub fn default_analysis_kind_for_id(id: &str) -> Option<AnalysisKind> {
             Some(AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None }))
         }
         "stats.clustering" => Some(AnalysisKind::Multivariate(MultivariateSpec::Clustering {
-            k_means_k: Some(3),
+            k_means_k: None,
             distance: curvebook_doc::ClusterDistance::default(),
             linkage: curvebook_doc::ClusterLinkage::default(),
             k_sweep_max: None,
@@ -584,6 +672,10 @@ pub fn default_analysis_kind_for_id(id: &str) -> Option<AnalysisKind> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "analysis_catalog_parity_tests.rs"]
+mod analysis_catalog_parity_tests;
 
 #[cfg(test)]
 mod tests {
@@ -620,5 +712,45 @@ mod tests {
             let hit_ids: Vec<&str> = az.ordered_matching_entries().into_iter().map(|item| item.id).collect();
             assert!(hit_ids.contains(&expected_id), "query `{query}` on {tk:?} must match `{expected_id}`, got {hit_ids:?}");
         }
+    }
+
+    #[test]
+    fn transform_simulate_and_fit_nonlinear_sheet_defaults_match_engine() {
+        assert_eq!(
+            default_analysis_kind_for_id("transform.simulate"),
+            Some(AnalysisKind::Transform(TransformAnalysisSpec::Simulate {
+                seed: 42,
+                row_count: 13,
+                replicates: 3,
+                x_min: -9.0,
+                x_max: -3.0,
+                equation_id: String::from("log_agonist_vs_response_4pl"),
+                parameters: Vec::new(),
+                noise: curvebook_doc::SimulationNoise::None,
+                simulation_mode: None,
+            }))
+        );
+
+        let mut raw_xy = curvebook_doc::XyTable::new(curvebook_doc::SubcolumnMode::Single, 1, 4).expect("xy");
+        for (row, x) in [0.001, 0.01, 0.1, 1.0].into_iter().enumerate() {
+            raw_xy.x_cells[row][0] = curvebook_doc::Cell::number(x);
+            raw_xy.data_sets[0].cells[row][0] = curvebook_doc::Cell::number(10.0 * (row as f64 + 1.0));
+        }
+        let raw_sheet = curvebook_doc::DataSheet::new("xy-raw", "Raw Conc", curvebook_doc::TableArchetype::Xy(raw_xy)).expect("sheet");
+        let Some(AnalysisKind::NonlinearRegression(raw_fit)) = default_analysis_kind_for_sheet("fit.nonlinear", &raw_sheet, &[]) else {
+            panic!("expected nonlinear regression for raw XY");
+        };
+        assert_eq!(raw_fit.equation_id, "agonist_vs_response_4pl");
+
+        let mut log_xy = curvebook_doc::XyTable::new(curvebook_doc::SubcolumnMode::Single, 1, 4).expect("xy");
+        for (row, x) in [-9.0, -7.0, -5.0, -3.0].into_iter().enumerate() {
+            log_xy.x_cells[row][0] = curvebook_doc::Cell::number(x);
+            log_xy.data_sets[0].cells[row][0] = curvebook_doc::Cell::number(10.0 * (row as f64 + 1.0));
+        }
+        let log_sheet = curvebook_doc::DataSheet::new("xy-log", "Log Conc", curvebook_doc::TableArchetype::Xy(log_xy)).expect("sheet");
+        let Some(AnalysisKind::NonlinearRegression(log_fit)) = default_analysis_kind_for_sheet("fit.nonlinear", &log_sheet, &[]) else {
+            panic!("expected nonlinear regression for log XY");
+        };
+        assert_eq!(log_fit.equation_id, "log_agonist_vs_response_4pl");
     }
 }

@@ -126,17 +126,23 @@ pub(super) fn build_datasheets_from_worksheet(
     let data_row_abs_lo = row_lo.saturating_add(data_start_rel);
     let raw_data_rows = ws.cells.take_dense_window(data_row_abs_lo, data_row_count, col_lo, total_cols);
     let has_errors = !ws.error_cell_coords.is_empty();
+    let has_leading_zeros = !ws.leading_zero_raw.is_empty();
     let data_rows: Vec<XlsxDataRow> = raw_data_rows
         .into_iter()
         .enumerate()
         .map(|(r_rel, cells)| {
+            let r_abs = data_row_abs_lo.saturating_add(r_rel);
             let error_cols = if has_errors {
-                let r_abs = data_row_abs_lo.saturating_add(r_rel);
                 (0..cells.len()).map(|c_rel| ws.error_cell_coords.contains(&(r_abs, col_lo.saturating_add(c_rel)))).collect()
             } else {
                 Vec::new()
             };
-            XlsxDataRow { cells, error_cols }
+            let leading_zero_raw = if has_leading_zeros {
+                (0..cells.len()).map(|c_rel| ws.leading_zero_raw.get(&(r_abs, col_lo.saturating_add(c_rel))).cloned()).collect()
+            } else {
+                Vec::new()
+            };
+            XlsxDataRow { cells, error_cols, leading_zero_raw }
         })
         .collect();
 
@@ -147,7 +153,7 @@ pub(super) fn build_datasheets_from_worksheet(
             data_rows,
             &TabularSplitSpec { disc_col, raw_disc_col: disc_col, total_cols, step: 1, source_label: &sheet_info.name, context_desc: &ws_context },
             warnings,
-            |row, col| row.cells.get(col).map(cell_as_label).unwrap_or_default(),
+            |row, col| row.cell_label(col),
             |row| row.cells.iter().all(|c| cell_as_label(c).is_empty()),
             |row, col| row.remove_col(col),
         )?;
@@ -168,7 +174,7 @@ pub(super) fn build_datasheets_from_worksheet(
             headers,
             data_rows,
             &TabularMatchFilterSpec { filter: rm, rel_col: rm.column, total_cols, step: 1, context_desc: &ws_context },
-            |row, col| row.cells.get(col).map(cell_as_label).unwrap_or_default(),
+            |row, col| row.cell_label(col),
             |row, col| row.remove_col(col),
         )?
     } else {
@@ -183,11 +189,20 @@ pub(super) fn build_datasheets_from_worksheet(
 struct XlsxDataRow {
     cells: Vec<Cell>,
     error_cols: Vec<bool>,
+    leading_zero_raw: Vec<Option<String>>,
 }
 
 impl XlsxDataRow {
     fn is_error_col(&self, col: usize) -> bool {
         self.error_cols.get(col).copied().unwrap_or(false)
+    }
+
+    fn leading_zero_text(&self, col: usize) -> Option<&str> {
+        self.leading_zero_raw.get(col).and_then(Option::as_deref)
+    }
+
+    fn cell_label(&self, col: usize) -> String {
+        self.leading_zero_text(col).map_or_else(|| self.cells.get(col).map(cell_as_label).unwrap_or_default(), |s| s.trim().to_owned())
     }
 
     fn remove_col(&mut self, col: usize) {
@@ -196,6 +211,9 @@ impl XlsxDataRow {
         }
         if col < self.error_cols.len() {
             self.error_cols.remove(col);
+        }
+        if col < self.leading_zero_raw.len() {
+            self.leading_zero_raw.remove(col);
         }
     }
 }
@@ -214,13 +232,22 @@ fn finalize_xlsx_datasheet(
     if !target_kind.allows_subcolumn_mode(subcolumn_mode) {
         return Err(FormatError::Doc(DocError::IncompatibleSubcolumnMode { archetype: target_kind, mode: subcolumn_mode }));
     }
-    let plain_rows: Vec<Vec<Cell>> = data_rows.into_iter().map(|r| r.cells).collect();
-    assemble_datasheet(
+    let any_leading_zero = data_rows.iter().any(|r| r.leading_zero_raw.iter().any(Option::is_some));
+    let mut plain_rows: Vec<Vec<Cell>> = Vec::with_capacity(data_rows.len());
+    let mut leading_zero_rows: Vec<Vec<Option<String>>> = if any_leading_zero { Vec::with_capacity(data_rows.len()) } else { Vec::new() };
+    for row in data_rows {
+        plain_rows.push(row.cells);
+        if any_leading_zero {
+            leading_zero_rows.push(row.leading_zero_raw);
+        }
+    }
+    assemble_datasheet_with_leading_zeros(
         sheet_id,
         title,
         AssembleDatasheetSpec { target_kind, subcolumn_mode, has_row_titles: opts.has_row_titles, raw_col_count: total_cols },
         headers,
         plain_rows,
+        leading_zero_rows,
     )
 }
 
@@ -268,7 +295,11 @@ pub(super) fn extract_xlsx_headers_window(
                 && let Some(row_vec) = raw_rows.get_mut(r_rel)
                 && let Some(slot) = row_vec.get_mut(c_rel)
             {
-                let text = format_xlsx_header_cell_text(cell, header_date_kinds.get(&(r_abs, c_abs)).copied());
+                let text = ws
+                    .leading_zero_raw
+                    .get(&(r_abs, c_abs))
+                    .map(|s| bounded_header_str(s))
+                    .unwrap_or_else(|| format_xlsx_header_cell_text(cell, header_date_kinds.get(&(r_abs, c_abs)).copied()));
                 reserve_text_bytes(cumulative_text_bytes, text.len(), "workbook headers")?;
                 *slot = text;
             }
@@ -290,9 +321,12 @@ pub(super) fn extract_xlsx_headers_window(
             return Err(FormatError::ZipBomb { reason: String::from("overlapping worksheet header mergeCell ranges exceed grid area") });
         }
         let anchor_val = ws
-            .cells
+            .leading_zero_raw
             .get(&(merge.r1, merge.c1))
-            .map(|c| format_xlsx_header_cell_text(c, header_date_kinds.get(&(merge.r1, merge.c1)).copied()))
+            .map(|s| bounded_header_str(s))
+            .or_else(|| {
+                ws.cells.get(&(merge.r1, merge.c1)).map(|c| format_xlsx_header_cell_text(c, header_date_kinds.get(&(merge.r1, merge.c1)).copied()))
+            })
             .unwrap_or_default();
         if anchor_val.trim().is_empty() {
             continue;
@@ -337,19 +371,21 @@ fn format_xlsx_header_cell_text(cell: &Cell, date_kind: Option<XlsxDateFormatKin
     bounded_header_text(cell)
 }
 
+fn bounded_header_str(s: &str) -> String {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        String::new()
+    } else if s.len() <= MAX_TITLE_BYTES {
+        s.to_owned()
+    } else {
+        truncate_utf8_to_bytes(trimmed, MAX_TITLE_BYTES).to_owned()
+    }
+}
+
 fn bounded_header_text(cell: &Cell) -> String {
     match &cell.value {
         CellValue::Empty => String::new(),
-        CellValue::Text(s) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                String::new()
-            } else if s.len() <= MAX_TITLE_BYTES {
-                s.clone()
-            } else {
-                truncate_utf8_to_bytes(trimmed, MAX_TITLE_BYTES).to_owned()
-            }
-        }
+        CellValue::Text(s) => bounded_header_str(s),
         CellValue::Number(v) => v.to_string(),
     }
 }
@@ -369,8 +405,9 @@ fn infer_xlsx_table_kind(data_rows: &[XlsxDataRow], total_cols: usize, opts: &Xl
         return TableKind::Column;
     }
 
-    let is_non_error_text =
-        |row: &XlsxDataRow, col: usize| -> bool { !row.is_error_col(col) && row.cells.get(col).is_some_and(|cell| cell.active_text().is_some()) };
+    let is_non_error_text = |row: &XlsxDataRow, col: usize| -> bool {
+        !row.is_error_col(col) && (row.leading_zero_text(col).is_some() || row.cells.get(col).is_some_and(|cell| cell.active_text().is_some()))
+    };
     let has_text_col0 = data_rows.iter().any(|row| is_non_error_text(row, col_offset));
     let has_text_later = data_rows.iter().any(|row| (col_offset + 1..total_cols).any(|c| is_non_error_text(row, c)));
 
@@ -399,8 +436,15 @@ pub(super) struct AssembleDatasheetSpec {
 struct XlsxGridSource<'a> {
     headers: &'a [String],
     data_rows: RefCell<Vec<Vec<Cell>>>,
+    leading_zero_rows: Vec<Vec<Option<String>>>,
     row_count: usize,
     raw_col_count: usize,
+}
+
+impl XlsxGridSource<'_> {
+    fn leading_zero_text(&self, row: usize, col: usize) -> Option<&str> {
+        self.leading_zero_rows.get(row).and_then(|r| r.get(col)).and_then(Option::as_deref)
+    }
 }
 
 impl TabularGridSource for XlsxGridSource<'_> {
@@ -432,7 +476,22 @@ impl TabularGridSource for XlsxGridSource<'_> {
         self.data_rows.borrow_mut().get_mut(row).and_then(|rec| rec.get_mut(col)).map(|slot| std::mem::replace(slot, Cell::empty()))
     }
 
+    fn has_leading_zero_integer_token(&self, row: usize, col: usize) -> bool {
+        self.leading_zero_text(row, col).is_some()
+    }
+
+    fn supports_literal_text_reparse(&self) -> bool {
+        !self.leading_zero_rows.is_empty()
+    }
+
+    fn cell_at_literal_text(&self, row: usize, col: usize) -> Option<Cell> {
+        self.leading_zero_text(row, col).map(|s| Cell::text(s.to_owned()))
+    }
+
     fn label_at(&self, row: usize, col: usize) -> Option<String> {
+        if let Some(lz) = self.leading_zero_text(row, col) {
+            return Some(lz.trim().to_owned());
+        }
         self.data_rows.borrow().get(row).and_then(|rec| rec.get(col)).map(cell_as_label)
     }
 
@@ -455,9 +514,20 @@ pub(super) fn assemble_datasheet(
     headers: &[String],
     data_rows: Vec<Vec<Cell>>,
 ) -> Result<DataSheet, FormatError> {
+    assemble_datasheet_with_leading_zeros(sheet_id, title, spec, headers, data_rows, Vec::new())
+}
+
+fn assemble_datasheet_with_leading_zeros(
+    sheet_id: SheetId,
+    title: String,
+    spec: AssembleDatasheetSpec,
+    headers: &[String],
+    data_rows: Vec<Vec<Cell>>,
+    leading_zero_rows: Vec<Vec<Option<String>>>,
+) -> Result<DataSheet, FormatError> {
     let AssembleDatasheetSpec { target_kind, subcolumn_mode, has_row_titles: has_row_titles_flag, raw_col_count } = spec;
     let row_count = data_rows.len();
-    let src = XlsxGridSource { headers, data_rows: RefCell::new(data_rows), row_count, raw_col_count };
+    let src = XlsxGridSource { headers, data_rows: RefCell::new(data_rows), leading_zero_rows, row_count, raw_col_count };
     assemble_tabular_datasheet(sheet_id, title, target_kind, subcolumn_mode, None, has_row_titles_flag, &src)
 }
 

@@ -1155,3 +1155,217 @@ fn requested_decimal_comma_is_not_also_detected_as_the_column_delimiter() {
     assert_eq!(grid, [[n(1.0), n(5.0)], [n(2.0), n(5.0)]]);
     assert!(warnings.contains(clash), "{warnings}");
 }
+
+#[test]
+fn csv_import_replace_preserves_dropped_exclusion_and_decimal_comma_warnings() {
+    // Repro A (F20): replacing an existing MultipleVariables sheet drops the CoercedValue warning
+    // about trailing-asterisk exclusions imported as active literal text.
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "mv-rep", "kind": "multiple_variables", "cols": 1, "rows": 2 }));
+    let rep_mv = ok_cmd(
+        &mut s,
+        "table.importCsv",
+        json!({
+            "sheet_id": "mv-rep",
+            "replace": true,
+            "archetype": "multiple_variables",
+            "has_header": true,
+            "csv": "Reading\n5.1\n5.3*\nn/d*\n"
+        }),
+    );
+    assert!(
+        rep_mv.warnings.iter().any(|w| w.contains("trailing-asterisk") && w.contains("2")),
+        "expected dropped asterisk exclusion warning on replace: true import, got: {:?}",
+        rep_mv.warnings
+    );
+    let mv_arch = &s.document().data_sheet(&SheetId::new("mv-rep")).unwrap().archetype;
+    assert_eq!(mv_arch.data_cell(CellCoord::new(1, 0, 0)), Some(&Cell::text("5.3*")));
+    assert_eq!(mv_arch.data_cell(CellCoord::new(2, 0, 0)), Some(&Cell::text("n/d*")));
+
+    // Repro B (F20): replacing an existing sheet with delimiter="," and decimal_separator=","
+    // skips decimal-comma-split detection and emits no warning.
+    let mut s2 = Session::new();
+    ok_cmd(&mut s2, "sheet.createData", json!({ "sheet_id": "col-rep", "kind": "column", "cols": 2, "rows": 1 }));
+    let rep_dec = ok_cmd(
+        &mut s2,
+        "table.importCsv",
+        json!({
+            "sheet_id": "col-rep",
+            "replace": true,
+            "archetype": "column",
+            "has_header": true,
+            "delimiter": ",",
+            "decimal_separator": ",",
+            "csv": "A,B\n1,5,2,5\n"
+        }),
+    );
+    assert!(
+        rep_dec.warnings.iter().any(|w| w.contains("comma is both the column delimiter and the decimal separator")),
+        "expected decimal-comma clash warning on replace: true import, got: {:?}",
+        rep_dec.warnings
+    );
+    assert_eq!(s2.document().data_sheet(&SheetId::new("col-rep")).unwrap().archetype.column_count(), 4);
+}
+
+#[test]
+fn csv_import_convert_x_time_unit_preserves_unrelated_coerced_value_warnings() {
+    // Use 3 header columns with 4 unquoted numeric fragments per row so format-core emits the
+    // decimal-comma-split CoercedValue warning alongside the elapsed-time X warning (note:
+    // 2-column "Time,Y\n0:01,1,5\n" is currently missed by format-core's
+    // detect_decimal_comma_split_columns because 0:01 is non-numeric so 2 fragments !> 2 headers).
+    let csv = "Time,Y,Z\n0:01,1,5,2,5\n2024-01-05,3,5,4,5\n";
+
+    // New-sheet path (F21).
+    let mut s = Session::new();
+    let out = ok_cmd(
+        &mut s,
+        "table.importCsv",
+        json!({
+            "sheet_id": "xy-new",
+            "archetype": "xy",
+            "has_header": true,
+            "convert_x_time_unit": "seconds",
+            "delimiter": ",",
+            "decimal_separator": ",",
+            "csv": csv
+        }),
+    );
+    assert!(
+        out.warnings.iter().all(|w| !w.contains("elapsed-time")),
+        "converted elapsed-time warning should still be suppressed: {:?}",
+        out.warnings
+    );
+    assert_eq!(
+        out.warnings.iter().filter(|w| w.contains("date text")).count(),
+        1,
+        "remaining date-text warning should be emitted exactly once: {:?}",
+        out.warnings
+    );
+    assert!(
+        out.warnings.iter().any(|w| w.contains("comma is both the column delimiter and the decimal separator")),
+        "expected decimal-comma clash warning to survive convert_x_time_unit (new sheet), got: {:?}",
+        out.warnings
+    );
+
+    // Replace existing sheet path without filter (F20 + F21).
+    let mut s2 = Session::new();
+    ok_cmd(&mut s2, "sheet.createData", json!({ "sheet_id": "xy-rep", "kind": "xy", "cols": 1, "rows": 1 }));
+    let rep_out = ok_cmd(
+        &mut s2,
+        "table.importCsv",
+        json!({
+            "sheet_id": "xy-rep",
+            "replace": true,
+            "archetype": "xy",
+            "has_header": true,
+            "convert_x_time_unit": "seconds",
+            "delimiter": ",",
+            "decimal_separator": ",",
+            "csv": csv
+        }),
+    );
+    assert!(
+        rep_out.warnings.iter().all(|w| !w.contains("elapsed-time")),
+        "converted elapsed-time warning should still be suppressed on replace: {:?}",
+        rep_out.warnings
+    );
+    assert_eq!(
+        rep_out.warnings.iter().filter(|w| w.contains("date text")).count(),
+        1,
+        "remaining date-text warning should be emitted exactly once on replace: {:?}",
+        rep_out.warnings
+    );
+    assert!(
+        rep_out.warnings.iter().any(|w| w.contains("comma is both the column delimiter and the decimal separator")),
+        "expected decimal-comma clash warning to survive convert_x_time_unit (replace), got: {:?}",
+        rep_out.warnings
+    );
+}
+
+#[test]
+fn csv_mv_untyped_leading_zero_ids_preserved_while_explicit_continuous_and_zeros_stay_numeric() {
+    // 1. Untyped MV CSV (new, replace: true, replace: false, and live-linked replace: true):
+    //    leading-zero IDs (including signed `+0042`/`-0042` and trailing-asterisk `0042*`) infer
+    //    Categorical and preserve Text, while `0`, `-0`, `0.5`, `0,5`, and `0e3` stay numeric.
+    let dir = TempWorkspace::new("f35-mv-lz");
+    let linked_path = dir.workdir.join("mv_ids.csv");
+    let eu_csv = "BatchID;Reading;Zeros\n00123;12,5;0\n0007;25,0;-0\n-0042;30,0;0,5\n0042*;37,5*;0e3\n";
+    std::fs::write(&linked_path, eu_csv).unwrap();
+
+    for (label, precreate, replace, link) in [
+        ("new", false, false, false),
+        ("replace_true", true, true, false),
+        ("replace_false", true, false, false),
+        ("replace_true_link", true, true, true),
+    ] {
+        let mut s = Session::new().with_path_policy(ExternalPathPolicy::workdir(&dir.workdir).unwrap());
+        if precreate {
+            ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "mv-lz", "kind": "multiple_variables", "cols": 1, "rows": 1 }));
+        }
+        let mut params = json!({
+            "sheet_id": "mv-lz",
+            "has_header": true,
+            "delimiter": ";",
+            "decimal_separator": ",",
+            "replace": replace,
+            "link": link,
+        });
+        if !precreate || replace {
+            params["archetype"] = json!("multiple_variables");
+        }
+        if link {
+            params["path"] = json!(linked_path.display().to_string());
+        } else {
+            params["csv"] = json!(eu_csv);
+        }
+        let out = ok_cmd(&mut s, "table.importCsv", params);
+        assert!(
+            out.warnings.iter().any(|w| w.contains("BatchID") && w.contains("1 trailing-asterisk")),
+            "{label}: expected trailing-asterisk warning for 0042*, got {:?}",
+            out.warnings
+        );
+        let check = |session: &Session, phase: &str| {
+            let TableArchetype::MultipleVariables(mv) = &ds(session, "mv-lz").archetype else { panic!("expected MultipleVariables") };
+            assert_eq!((mv.variables[0].role, mv.variables[0].role_inferred), (VariableRole::Categorical, true), "{label}/{phase}");
+            assert_eq!(
+                mv.variables[0].cells.iter().cloned().collect::<Vec<_>>(),
+                vec![Cell::text("00123"), Cell::text("0007"), Cell::text("-0042"), Cell::text("0042*")],
+                "{label}/{phase} BatchID cells"
+            );
+            assert_eq!(mv.variables[1].role, VariableRole::Continuous, "{label}/{phase}");
+            assert_eq!(mv.variables[1].cells[3], Cell::excluded_number(37.5), "{label}/{phase}");
+            assert_eq!(mv.variables[2].role, VariableRole::Continuous, "{label}/{phase} Zeros must remain Continuous");
+            assert_eq!(
+                mv.variables[2].cells.iter().map(|c| c.active_number()).collect::<Vec<_>>(),
+                vec![Some(0.0), Some(-0.0), Some(0.5), Some(0.0)],
+                "{label}/{phase} Zeros numeric values"
+            );
+        };
+        check(&s, "import");
+        if link {
+            ok_cmd(&mut s, "project.recalculate", json!({ "include_external_links": true }));
+            check(&s, "refresh");
+        }
+    }
+
+    // 2. Explicit locked `Continuous` MV column still parses `"007"` as `Number(7.0)` on `replace: false`,
+    //    and `table.setVariableRole { role: "auto" }` does not coerce leading-zero text back to numbers.
+    let mut s = mv_session();
+    ok_cmd(&mut s, "table.setVariableRole", json!({ "sheet_id": "mv", "col": 0, "role": "continuous" }));
+    ok_cmd(&mut s, "table.importCsv", json!({ "sheet_id": "mv", "replace": false, "has_header": true, "csv": "Code\n007\n0042\n" }));
+    let var = first_variable(&s);
+    assert_eq!((var.role, var.role_inferred), (VariableRole::Continuous, false));
+    assert_eq!([cell_num(&s, "mv", 0, 0, 0), cell_num(&s, "mv", 1, 0, 0)], [Some(7.0), Some(42.0)]);
+
+    // Switching an inferred leading-zero column via `role: "auto"` keeps Text; explicit `"continuous"` converts.
+    let mut s2 = Session::new();
+    ok_cmd(&mut s2, "table.importCsv", json!({ "sheet_id": "mv", "archetype": "multiple_variables", "has_header": true, "csv": "ID\n007\n0042\n" }));
+    ok_cmd(&mut s2, "table.setCell", json!({ "sheet_id": "mv", "row": 1, "col": 0, "value": "0099" }));
+    assert_eq!(first_variable(&s2).cells[1], Cell::text("0099"));
+    ok_cmd(&mut s2, "table.setVariableRole", json!({ "sheet_id": "mv", "col": 0, "role": "auto" }));
+    assert_eq!(first_variable(&s2).role, VariableRole::Categorical);
+    assert_eq!(first_variable(&s2).cells[0], Cell::text("007"));
+    ok_cmd(&mut s2, "table.setVariableRole", json!({ "sheet_id": "mv", "col": 0, "role": "continuous" }));
+    assert_eq!(first_variable(&s2).role, VariableRole::Continuous);
+    assert_eq!([cell_num(&s2, "mv", 0, 0, 0), cell_num(&s2, "mv", 1, 0, 0)], [Some(7.0), Some(99.0)]);
+}

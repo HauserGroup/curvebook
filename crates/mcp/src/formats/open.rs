@@ -65,6 +65,7 @@ pub(crate) fn handle_open_file(state: &mut McpServerState, args: &Map<String, Va
         Err(err) => return Err(ToolCallError::InvalidParams(err.message().to_owned())),
     };
     let format_id = importer.descriptor().id;
+    validate_open_file_format_options(format_id, list_sheets_only, append, args)?;
     let import_opts = build_import_options(&resolved_path, format_id, args)?;
 
     if list_sheets_only && format_id != "xlsx" {
@@ -318,6 +319,54 @@ fn build_csv_import_params(
     Ok(Value::Object(map))
 }
 
+fn validate_open_file_format_options(format_id: &str, list_sheets_only: bool, append: bool, args: &Map<String, Value>) -> Result<(), ToolCallError> {
+    let has_arg = |key: &str| args.get(key).is_some_and(|v| !v.is_null());
+
+    if format_id != "xlsx" {
+        for key in ["sheets", "sheet_indices", "has_header", "header_rows", "has_row_titles"] {
+            if has_arg(key) {
+                let hint = if matches!(format_id, "csv" | "tsv") && matches!(key, "has_header" | "header_rows" | "has_row_titles") {
+                    "; use `run_command` (`table.importCsv`) for custom CSV/TSV header or row-title options"
+                } else {
+                    ""
+                };
+                return Err(ToolCallError::InvalidParams(format!("`{key}` is only supported for `.xlsx` workbooks (got `{format_id}`){hint}")));
+            }
+        }
+    }
+
+    if !matches!(format_id, "csv" | "tsv") {
+        for key in ["delimiter", "sheet_id"] {
+            if has_arg(key) {
+                return Err(ToolCallError::InvalidParams(format!("`{key}` is only supported for `.csv` and `.tsv` imports (got `{format_id}`)")));
+            }
+        }
+    }
+
+    if !matches!(format_id, "csv" | "tsv" | "xlsx") {
+        for key in ["target_kind", "subcolumn_mode"] {
+            if has_arg(key) {
+                return Err(ToolCallError::InvalidParams(format!(
+                    "`{key}` is only supported for `.csv`, `.tsv`, and `.xlsx` imports (got `{format_id}`)"
+                )));
+            }
+        }
+    }
+
+    if list_sheets_only && format_id == "xlsx" {
+        if append {
+            return Err(ToolCallError::InvalidParams(String::from("`append` is not supported when `list_sheets` is true")));
+        }
+        for key in ["sheets", "sheet_indices", "target_kind", "subcolumn_mode", "has_header", "header_rows", "has_row_titles"] {
+            if has_arg(key) {
+                return Err(ToolCallError::InvalidParams(format!("`{key}` is not supported when `list_sheets` is true")));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 fn build_import_options(path: &Path, format_id: &str, args: &Map<String, Value>) -> Result<ImportOptions, ToolCallError> {
     let explicit_kind = optional_non_empty_str(args, "target_kind")?.map(|raw| parse_table_kind(&raw)).transpose()?;
     let target_kind = explicit_kind.unwrap_or(TableKind::Xy);
@@ -338,15 +387,32 @@ fn build_import_options(path: &Path, format_id: &str, args: &Map<String, Value>)
     let xlsx_opts = if format_id == "xlsx" {
         let sheet_names = parse_optional_string_array(args, "sheets")?;
         let sheet_indices = parse_optional_usize_array(args, "sheet_indices")?;
-        let has_header = optional_bool(args, "has_header")?.unwrap_or(true);
-        let header_rows = match args.get("header_rows") {
-            None | Some(Value::Null) => usize::from(has_header),
-            Some(v) => usize::try_from(
-                v.as_u64()
-                    .filter(|&n| n <= 16)
-                    .ok_or_else(|| ToolCallError::InvalidParams(String::from("`header_rows` must be an integer in 0..=16")))?,
-            )
-            .map_err(|_| ToolCallError::InvalidParams(String::from("`header_rows` out of range")))?,
+        let explicit_has_header = optional_bool(args, "has_header")?;
+        let explicit_header_rows = match args.get("header_rows") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                usize::try_from(
+                    v.as_u64()
+                        .filter(|&n| n <= 16)
+                        .ok_or_else(|| ToolCallError::InvalidParams(String::from("`header_rows` must be an integer in 0..=16")))?,
+                )
+                .map_err(|_| ToolCallError::InvalidParams(String::from("`header_rows` out of range")))?,
+            ),
+        };
+        let (has_header, header_rows) = match (explicit_has_header, explicit_header_rows) {
+            (Some(false), Some(n @ 1..)) => {
+                return Err(ToolCallError::InvalidParams(format!(
+                    "conflicting `has_header: false` and `header_rows: {n}`; set `header_rows: 0` or omit `header_rows` when `has_header` is false"
+                )));
+            }
+            (Some(true), Some(0)) => {
+                return Err(ToolCallError::InvalidParams(String::from(
+                    "conflicting `has_header: true` and `header_rows: 0`; set `has_header: false` or `header_rows >= 1`",
+                )));
+            }
+            (Some(false), None | Some(0)) | (None, Some(0)) => (false, 0),
+            (None | Some(true), Some(n)) => (true, n),
+            (None | Some(true), None) => (true, 1),
         };
         let has_row_titles = optional_bool(args, "has_row_titles")?.unwrap_or(false);
         Some(XlsxImportOptions {

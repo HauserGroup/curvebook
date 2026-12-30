@@ -6,20 +6,21 @@ use curvebook_doc::{
 };
 
 use super::super::{
-    ReportBlock, TextRun, code, column_title_at, format_exact_float, math_pm, multiplicity_adjustment_clause, para, plain, push_code_list,
-    push_labeled_code,
+    ReportBlock, TextRun, clean_alpha_cutoff, code, column_title_at, format_exact_float, math_pm, multiplicity_adjustment_clause, para, plain,
+    push_code_list, push_labeled_code,
 };
 
 pub(crate) fn describe_bland_altman(s: &BlandAltmanSpec, source_ds: Option<&DataSheet>, conf_percent: f64) -> Vec<ReportBlock> {
     let (col_a, col_b) = match source_ds.map(|ds| &ds.archetype) {
         Some(TableArchetype::Xy(xy)) if s.xy_compare_x_vs_y.unwrap_or(xy.data_sets.len() == 1) => {
             let a = if xy.x_title.trim().is_empty() { String::from("X") } else { xy.x_title.clone() };
+            let y_col = s.effective_xy_y_column();
             let b = xy
                 .data_sets
-                .first()
+                .get(y_col)
                 .map(|c| c.title.as_str())
                 .filter(|t| !t.trim().is_empty())
-                .map_or_else(|| String::from("Column 1"), str::to_owned);
+                .map_or_else(|| format!("Column {}", y_col + 1), str::to_owned);
             (a, b)
         }
         _ => (column_title_at(source_ds, s.column_a), column_title_at(source_ds, s.column_b)),
@@ -70,8 +71,13 @@ pub(crate) fn describe_pvalue_stack(s: &PValueStackSpec, source_ds: Option<&Data
     } else {
         runs.push(plain("across the selected P-value column(s)"));
     }
+    let output_noun = match s.method {
+        PValueStackMethod::TwoStageBky => "Threshold-dependent two-stage BKY discovery decision values (not threshold-independent FDR q-values)",
+        PValueStackMethod::BenjaminiHochberg | PValueStackMethod::BenjaminiYekutieli => "FDR q-values",
+        _ => "Adjusted P values",
+    };
     runs.push(plain(format!(
-        " were evaluated for statistical discovery using the {} procedure ({citation}) to control the {control} at {threshold_sym} = {}. Adjusted P values (or FDR q-values) and boolean discovery indicators preserve the original input row order and rank mapping.",
+        " were evaluated for statistical discovery using the {} procedure ({citation}) to control the {control} at {threshold_sym} = {}. {output_noun} and boolean discovery indicators preserve the original input row order and rank mapping.",
         s.method.label(),
         format_exact_float(s.threshold)
     )));
@@ -92,7 +98,7 @@ pub(crate) fn describe_levene_test(s: &LeveneTestSpec) -> Vec<ReportBlock> {
 
 pub(crate) fn describe_manova(s: &ManovaSpec, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     let mut runs = vec![plain(
-        "Joint differences in group mean vectors across multiple numeric responses were evaluated using one-way multivariate analysis of variance (MANOVA), computing Hypothesis (H) and Error (E) SSCP matrices and all four classical multivariate test criteria—Pillai's trace (Pillai 1955), Wilks' Lambda with Rao's F approximation (Wilks 1932; Rao 1951), Hotelling-Lawley trace, and Roy's largest root (Rencher 2002)—alongside follow-up univariate one-way ANOVA F tests for each response.",
+        "Joint differences in group mean vectors across multiple numeric responses were evaluated using one-way multivariate analysis of variance (MANOVA), computing Hypothesis (H) and Error (E) SSCP matrices and all four classical multivariate test criteria—Pillai's trace (Pillai 1955), Wilks' Lambda with Rao's F approximation (Wilks 1932; Rao 1951), Hotelling-Lawley trace, and Roy's largest root (Rencher 2002)—alongside follow-up univariate one-way ANOVA F tests and eta-squared effect sizes for each response.",
     )];
     if let Some(g_col) = s.group_column {
         push_labeled_code(&mut runs, " Grouping variable: ", column_title_at(source_ds, g_col), ".");
@@ -103,6 +109,14 @@ pub(crate) fn describe_manova(s: &ManovaSpec, source_ds: Option<&DataSheet>) -> 
         runs.push(plain("."));
     }
     para(runs)
+}
+
+/// Return a copy of `mult` whose `threshold` reflects the executed significance cutoff:
+/// FDR procedures retain `mult.threshold` (`Q`), while FWER and unadjusted procedures use
+/// `1 - confidence`, matching `MultiplicitySpec::effective_significance_alpha`.
+pub(super) fn effective_multiplicity_spec(mult: &MultiplicitySpec, res: &ResultSheet) -> MultiplicitySpec {
+    let eff_alpha = clean_alpha_cutoff(mult.effective_significance_alpha(res.analysis.confidence_level.alpha()));
+    MultiplicitySpec { threshold: eff_alpha, ..mult.clone() }
 }
 
 pub(super) fn result_has_posthoc_ci(res: &ResultSheet) -> bool {
@@ -252,4 +266,27 @@ pub(crate) fn describe_dunn_multiplicity_runs(mult: &MultiplicitySpec, source_ds
         ));
     }
     runs
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, BlandAltmanSpec, DataSheet, ProjectDocument, ResultSheet, SheetId, SubcolumnMode, TableArchetype, XyTable,
+    };
+
+    use crate::{ReportFormat, generate_methods_report};
+
+    #[test]
+    fn bland_altman_xy_y_column_names_target_y_in_prose_and_selected_columns() -> Result<(), Box<dyn std::error::Error>> {
+        let mut doc = ProjectDocument::new("BaXyCol")?;
+        let mut xy = XyTable::new(SubcolumnMode::Single, 3, 2)?;
+        (xy.data_sets[0].title, xy.data_sets[2].title) = ("Y0".into(), "TargetY".into());
+        doc.add_data_sheet(DataSheet::new("xy-1", "XY", TableArchetype::Xy(xy))?)?;
+        let ba_kind = AnalysisKind::BlandAltman(BlandAltmanSpec { xy_compare_x_vs_y: Some(true), xy_y_column: Some(2), ..Default::default() });
+        doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new("ba-1", "xy-1", ba_kind)?)?)?;
+        let ba_txt = generate_methods_report(&doc, &SheetId::new("ba-1"), ReportFormat::PlainText)?;
+        assert!(ba_txt.contains("Method agreement between X and TargetY"), "{ba_txt}");
+        assert!(ba_txt.contains("Selected columns analyzed: TargetY"), "{ba_txt}");
+        Ok(())
+    }
 }

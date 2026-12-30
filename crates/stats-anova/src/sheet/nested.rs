@@ -66,7 +66,15 @@ pub fn run_nested_analysis(sheet: &DataSheet, spec: &AnalysisSpec, nested_spec: 
     let p_fmt = spec.p_value_format;
     let alpha = spec.confidence_level.alpha();
 
-    let selected_groups = try_resolve_selected_indices(&spec.selected_data_sets, nested.groups.len())?;
+    let mut selected_groups = try_resolve_selected_indices(&spec.selected_data_sets, nested.groups.len())?;
+    if spec.selected_data_sets.is_empty() {
+        selected_groups.retain(|&g_idx| {
+            nested
+                .groups
+                .get(g_idx)
+                .is_some_and(|g| (0..g.biological_unit_count()).any(|b_idx| !nested.active_technical_replicates(g_idx, b_idx).is_empty()))
+        });
+    }
     let (res, reml_core, reml_converged, reml_at_boundary) =
         nested_one_way_anova_with_reml_status(nested, &selected_groups, nested_spec.two_group_t_test, nested_spec.df_method)?;
     let mut ignored_non_numeric = Vec::new();
@@ -113,7 +121,7 @@ pub fn run_nested_analysis(sheet: &DataSheet, spec: &AnalysisSpec, nested_spec: 
         None
     };
 
-    let title = if nested_spec.two_group_t_test { "Nested t test" } else { "Nested one-way ANOVA" };
+    let title = if nested_spec.two_group_t_test { "Nested t-Test" } else { "Nested One-Way ANOVA" };
     let df_lbl = match nested_spec.df_method {
         MixedModelDfMethod::KenwardRoger => "Kenward-Roger",
         MixedModelDfMethod::Satterthwaite => "Satterthwaite",
@@ -158,7 +166,7 @@ pub fn run_nested_analysis(sheet: &DataSheet, spec: &AnalysisSpec, nested_spec: 
         let contrast_lbl =
             format!("{} - {}", res.group_labels.first().map_or("Group 1", String::as_str), res.group_labels.get(1).map_or("Group 2", String::as_str));
         out.tabs.push(
-            TabBuilder::new("nested-t-summary", "Nested t test summary", ResultTabKind::ParametersAndConfidenceIntervals)
+            TabBuilder::new("nested-t-summary", "Nested t-Test Summary", ResultTabKind::ParametersAndConfidenceIntervals)
                 .headers(["Mean difference", "SE of difference", "t", "df", "P value", &format!("{pct}% CI")])
                 .row(
                     contrast_lbl,
@@ -178,7 +186,7 @@ pub fn run_nested_analysis(sheet: &DataSheet, spec: &AnalysisSpec, nested_spec: 
     // Variance components tab (scale-invariant percentages).
     let tot_var = res.variance_subclusters + res.variance_error;
     let pct_of_tot = |v: f64| if tot_var > 0.0 { 100.0 * v / tot_var } else { 0.0 };
-    let mut vc_tab = TabBuilder::new("variance-components", "Variance components (REML)", ResultTabKind::ParametersAndConfidenceIntervals)
+    let mut vc_tab = TabBuilder::new("variance-components", "Variance Components (REML)", ResultTabKind::ParametersAndConfidenceIntervals)
         .headers(["Variance component", "SD", "% of total", "Kenward-Roger df", "Satterthwaite df"])
         .row(
             "Subclusters (biological units)",
@@ -325,7 +333,7 @@ pub(crate) fn append_nested_multiplicity(
             push_scalar(out, "Linear trend F", None, f_tr);
             push_scalar(out, "Linear trend P", None, p_tr);
             out.tabs.push(
-                TabBuilder::new("linear-trend", "Test for linear trend", ResultTabKind::MultipleComparisons)
+                TabBuilder::new("linear-trend", "Test for Linear Trend", ResultTabKind::MultipleComparisons)
                     .headers(["Slope", "SE", "DFd", "R squared", "F", "P value"])
                     .row(
                         "Linear trend",
@@ -377,7 +385,7 @@ pub(crate) fn append_nested_multiplicity(
             n_slices: 1,
             pairs,
         })?;
-        push_pairwise_outputs_with_footnote(out, &details, "multiple-comparisons", "Nested multiple comparisons", p_fmt, confidence, fam_note);
+        push_pairwise_outputs_with_footnote(out, &details, "multiple-comparisons", "Nested Multiple Comparisons", p_fmt, confidence, fam_note);
     }
     Ok(())
 }

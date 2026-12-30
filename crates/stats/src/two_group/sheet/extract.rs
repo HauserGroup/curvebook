@@ -22,8 +22,11 @@ pub(super) fn resolve_mv_one_sample_selection(sheet: &DataSheet, selected: &[usi
     match &sheet.archetype {
         TableArchetype::Column(col_tab) => {
             let indices = try_resolve_selected_indices(selected, col_tab.data_sets.len())?;
-            if !selected.is_empty() && indices.len() != 1 {
-                return Err(StatsError::InvalidParameter { name: "selected_data_sets", value: indices.len() as f64 });
+            if !selected.is_empty() {
+                if indices.is_empty() {
+                    return Err(StatsError::EmptyInput);
+                }
+                return Ok(indices);
             }
             let &first_idx = indices.first().ok_or(StatsError::EmptyInput)?;
             Ok(vec![first_idx])
@@ -37,8 +40,11 @@ pub(super) fn resolve_mv_one_sample_selection(sheet: &DataSheet, selected: &[usi
                 return Ok(vec![r_col]);
             }
             let numeric_indices: Vec<usize> = indices.into_iter().filter(|&i| is_mv_numeric_response_candidate(&mv.variables[i])).collect();
-            if !selected.is_empty() && numeric_indices.len() != 1 {
-                return Err(StatsError::InvalidParameter { name: "selected_data_sets", value: numeric_indices.len() as f64 });
+            if !selected.is_empty() {
+                if numeric_indices.is_empty() {
+                    return Err(StatsError::InvalidParameter { name: "selected_data_sets", value: 0.0 });
+                }
+                return Ok(numeric_indices);
             }
             let &first_idx = numeric_indices.first().ok_or(StatsError::EmptyInput)?;
             Ok(vec![first_idx])

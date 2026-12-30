@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::result_builder::append_observation_accounting_checklist;
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, ChecklistItem, ChecklistStatus, CurveParameterContrastSpec, DataSheet, ErrorCode, FitMethod, ModelComparisonQuestion,
-    NonlinearFitSpec, ObservationAccounting, OutlierHandling, ParameterScope, ReplicateFitMode, ResultScalarEntry, ResultSheet, ResultStatus,
-    SourceCellId,
+    AnalysisKind, AnalysisSpec, ChecklistItem, ChecklistStatus, CurveContrastFamily, CurveParameterContrastSpec, DataSheet, ErrorCode, FitMethod,
+    ModelComparisonQuestion, NonlinearFitSpec, ObservationAccounting, OutlierHandling, ParameterScope, ReplicateFitMode, ResultScalarEntry,
+    ResultSheet, ResultStatus, SourceCellId,
 };
 use curvebook_math::PValueFormat;
 
@@ -18,7 +18,10 @@ use super::aux_tabs::{
     append_cleaned_data_tab_and_analyzable_sheet, append_comparison_tab, append_nonlinear_covariance_tab, append_nonlinear_interpolated_tab,
     append_nonlinear_outliers_tab, append_nonlinear_residuals_tab, append_parameter_contrasts_tab, append_parameter_summary_tab_and_data,
 };
-use super::checklist::{append_midpoint_extrapolation_checks, append_nonlinear_checklist, expand_row_outlier_subcolumns};
+use super::checklist::{
+    append_effective_dose_definition_check, append_midpoint_extrapolation_checks, append_nonlinear_checklist, append_sebaugh_plateau_checks,
+    expand_row_outlier_subcolumns,
+};
 use super::scale_checks::{append_log_x_scale_warning_check, detect_log_x_scale_mismatch_datasets};
 use super::tabs::{append_nonlinear_gof_tab, append_nonlinear_parameter_tab, nonlinear_uses_weighted_objective, validate_fit_flag_rules};
 use crate::distribution_plot::{evaluate_theoretical_distribution, populate_distribution_plot_result};
@@ -34,6 +37,169 @@ use curvebook_fit_models::types::{
     DatasetSeries, HookContext, collapse_datasets_to_row_means, collapse_datasets_to_row_means_preserving_n, enforce_summary_mode_matrix,
     extract_fit_data, filter_datasets_by_range,
 };
+
+/// Name of the control group of `contrasts` when none of `datasets` is its curve.
+fn absent_control_group(
+    spec: &AnalysisSpec,
+    nl_spec: &NonlinearFitSpec,
+    sheet: &DataSheet,
+    contrasts: &CurveParameterContrastSpec,
+    datasets: &[DatasetSeries],
+) -> Option<String> {
+    let CurveContrastFamily::VsControl { control_dataset_index } = contrasts.family else {
+        return None;
+    };
+    if datasets.iter().any(|d| d.data_set_index == control_dataset_index) {
+        return None;
+    }
+    if let Some(label) = spec.level_numbering.first().and_then(|n| n.label(control_dataset_index))
+        && !label.trim().is_empty()
+    {
+        return Some(label);
+    }
+    match &sheet.archetype {
+        curvebook_doc::TableArchetype::Xy(xy) => {
+            if let Some(col) = xy.data_sets.get(control_dataset_index) {
+                let title = col.title.trim();
+                return Some(if title.is_empty() { format!("Column {}", control_dataset_index + 1) } else { title.to_owned() });
+            }
+        }
+        curvebook_doc::TableArchetype::Grouped(g) => {
+            if let Some(col) = g.data_sets.get(control_dataset_index) {
+                let title = col.title.trim();
+                return Some(if title.is_empty() { format!("Column {}", control_dataset_index + 1) } else { title.to_owned() });
+            }
+        }
+        curvebook_doc::TableArchetype::MultipleVariables(mv) if nl_spec.mv_group_columns.is_empty() => {
+            let y_cols = nl_spec.effective_mv_y_columns();
+            if let Some(&col_idx) = y_cols.get(control_dataset_index)
+                && let Some(var) = mv.variables.get(col_idx)
+            {
+                let title = var.title.trim();
+                return Some(if title.is_empty() { format!("Column {}", col_idx + 1) } else { title.to_owned() });
+            }
+        }
+        _ => {}
+    }
+    Some(format!("dataset {}", control_dataset_index + 1))
+}
+
+fn record_excluded_control_contrast_warning(result: &mut ResultSheet, group: &str) {
+    let explanation = format!(
+        "Pairwise parameter contrasts against control group `{group}` were omitted because `{group}` has no active observations in this analysis (excluded or empty); the fitted curves for the remaining group(s) remain valid."
+    );
+    let footnote = format!("Warning: {explanation}");
+    for tab in result.tabs.iter_mut() {
+        if matches!(tab.id.as_str(), "nonlinear_parameters" | "nonlinear_gof") {
+            tab.footnotes.push(footnote.clone());
+        }
+    }
+    result.checklist.push(ChecklistItem {
+        assumption: "Parameter contrasts (excluded control)".to_owned(),
+        status: ChecklistStatus::Warn,
+        diagnostic_metric: Some(format!("Control `{group}` excluded; contrasts omitted")),
+        explanation,
+        remediation: None,
+    });
+}
+
+struct ContrastRunCtx<'a> {
+    spec: &'a AnalysisSpec,
+    nl_spec: &'a NonlinearFitSpec,
+    sheet: &'a DataSheet,
+    model: &'a dyn ParametricModel,
+    datasets: &'a [DatasetSeries],
+    hooks: &'a HookContext<'a>,
+    config: &'a SolverConfig,
+    effective_comp: Option<&'a (curvebook_doc::ModelComparisonMethod, ModelComparisonQuestion)>,
+    cancelled: Option<&'a AtomicBool>,
+}
+
+fn compute_and_append_parameter_contrasts(
+    result: &mut ResultSheet,
+    ctx: &ContrastRunCtx<'_>,
+) -> Result<Option<CurveParameterContrastReport>, FitError> {
+    let is_curve_comparison = matches!(
+        ctx.effective_comp,
+        Some((_, ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { .. } | ModelComparisonQuestion::SingleGlobalCurveVsSeparate))
+    );
+    if let Some(group) =
+        ctx.nl_spec.parameter_contrasts.as_ref().and_then(|c| absent_control_group(ctx.spec, ctx.nl_spec, ctx.sheet, c, ctx.datasets))
+    {
+        record_excluded_control_contrast_warning(result, &group);
+        return Ok(None);
+    }
+    if ctx.datasets.len() < 2 || (ctx.nl_spec.parameter_contrasts.is_none() && !is_curve_comparison) {
+        return Ok(None);
+    }
+    let contrast_spec = ctx.nl_spec.parameter_contrasts.clone().unwrap_or_else(|| CurveParameterContrastSpec {
+        prefer_profile_ci: ctx.nl_spec.profile_likelihood_ci,
+        ..CurveParameterContrastSpec::default()
+    });
+    let (contrast_cfg, target_params): (SolverConfig, Option<&[String]>) = match ctx.effective_comp {
+        Some((_, ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params })) => {
+            let mut cfg = ctx.config.clone();
+            let param_names = ctx.model.param_names();
+            let shared_indices: Vec<usize> = shared_params.iter().filter_map(|sp| find_param_index(param_names, sp)).collect();
+            for rule in &mut cfg.parameter_rules {
+                if find_param_index(param_names, &rule.name).is_some_and(|idx| shared_indices.contains(&idx))
+                    && matches!(rule.scope, ParameterScope::SharedGlobal)
+                {
+                    rule.scope = ParameterScope::Local;
+                }
+            }
+            (cfg, Some(shared_params.as_slice()))
+        }
+        Some((_, ModelComparisonQuestion::SingleGlobalCurveVsSeparate)) => {
+            let mut cfg = ctx.config.clone();
+            for rule in &mut cfg.parameter_rules {
+                if matches!(rule.scope, ParameterScope::SharedGlobal) {
+                    rule.scope = ParameterScope::Local;
+                }
+            }
+            (cfg, None)
+        }
+        _ => (ctx.config.clone(), None),
+    };
+    match compute_curve_parameter_contrasts_cancellable(
+        ctx.model,
+        ctx.datasets,
+        ctx.hooks,
+        &contrast_cfg,
+        &contrast_spec,
+        target_params,
+        ctx.cancelled,
+    ) {
+        Ok(report) => {
+            append_parameter_contrasts_tab(result, &report, ctx.spec.p_value_format);
+            Ok(Some(report))
+        }
+        Err(FitError::Cancelled) => Err(FitError::Cancelled),
+        Err(FitError::InvalidParameter { name: "parameter_contrasts", reason }) => {
+            if ctx.nl_spec.parameter_contrasts.is_some() {
+                if let Some(group) = absent_control_group(ctx.spec, ctx.nl_spec, ctx.sheet, &contrast_spec, ctx.datasets) {
+                    record_excluded_control_contrast_warning(result, &group);
+                } else {
+                    result.checklist.push(ChecklistItem {
+                        assumption: "Parameter contrasts".to_owned(),
+                        status: ChecklistStatus::Violated,
+                        diagnostic_metric: None,
+                        explanation: format!("Skipped parameter contrasts: {reason}"),
+                        remediation: None,
+                    });
+                }
+            }
+            Ok(None)
+        }
+        Err(err) => {
+            if ctx.nl_spec.parameter_contrasts.is_some() {
+                Err(err)
+            } else {
+                Ok(None)
+            }
+        }
+    }
+}
 
 /// Resolve a model from [`NonlinearFitSpec`] (`custom_dsl` first if present, else `equation_id`
 /// built-in library).
@@ -227,66 +393,20 @@ pub fn execute_nonlinear_analysis_cancellable(
     }
 
     let effective_comp = nl_spec.effective_comparison();
-    let is_curve_comparison = matches!(
-        &effective_comp,
-        Some((_, ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { .. } | ModelComparisonQuestion::SingleGlobalCurveVsSeparate))
-    );
-    let mut contrast_report: Option<CurveParameterContrastReport> = None;
-    if datasets.len() >= 2 && (nl_spec.parameter_contrasts.is_some() || is_curve_comparison) {
-        let contrast_spec = nl_spec.parameter_contrasts.clone().unwrap_or_else(|| CurveParameterContrastSpec {
-            prefer_profile_ci: nl_spec.profile_likelihood_ci,
-            ..CurveParameterContrastSpec::default()
-        });
-        let (contrast_cfg, target_params): (SolverConfig, Option<&[String]>) = match &effective_comp {
-            Some((_, ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params })) => {
-                let mut cfg = config.clone();
-                let param_names = model.param_names();
-                let shared_indices: Vec<usize> = shared_params.iter().filter_map(|sp| find_param_index(param_names, sp)).collect();
-                for rule in &mut cfg.parameter_rules {
-                    if find_param_index(param_names, &rule.name).is_some_and(|idx| shared_indices.contains(&idx))
-                        && matches!(rule.scope, ParameterScope::SharedGlobal)
-                    {
-                        rule.scope = ParameterScope::Local;
-                    }
-                }
-                (cfg, Some(shared_params.as_slice()))
-            }
-            Some((_, ModelComparisonQuestion::SingleGlobalCurveVsSeparate)) => {
-                let mut cfg = config.clone();
-                for rule in &mut cfg.parameter_rules {
-                    if matches!(rule.scope, ParameterScope::SharedGlobal) {
-                        rule.scope = ParameterScope::Local;
-                    }
-                }
-                (cfg, None)
-            }
-            _ => (config.clone(), None),
-        };
-        match compute_curve_parameter_contrasts_cancellable(model.as_ref(), &datasets, hooks, &contrast_cfg, &contrast_spec, target_params, cancelled)
-        {
-            Ok(report) => {
-                append_parameter_contrasts_tab(&mut result, &report, spec.p_value_format);
-                contrast_report = Some(report);
-            }
-            Err(FitError::Cancelled) => return Err(FitError::Cancelled),
-            Err(FitError::InvalidParameter { name: "parameter_contrasts", reason }) => {
-                if nl_spec.parameter_contrasts.is_some() {
-                    result.checklist.push(ChecklistItem {
-                        assumption: "Parameter contrasts".to_owned(),
-                        status: ChecklistStatus::Violated,
-                        diagnostic_metric: None,
-                        explanation: format!("Skipped parameter contrasts: {reason}"),
-                        remediation: None,
-                    });
-                }
-            }
-            Err(err) => {
-                if nl_spec.parameter_contrasts.is_some() {
-                    return Err(err);
-                }
-            }
-        }
-    }
+    let contrast_report = compute_and_append_parameter_contrasts(
+        &mut result,
+        &ContrastRunCtx {
+            spec,
+            nl_spec,
+            sheet,
+            model: model.as_ref(),
+            datasets: &datasets,
+            hooks,
+            config: &config,
+            effective_comp: effective_comp.as_ref(),
+            cancelled,
+        },
+    )?;
 
     if let Some((comp_method, comp_question)) = effective_comp {
         if matches!(fit.status, FitStatus::Converged | FitStatus::Ambiguous) {
@@ -544,5 +664,7 @@ fn populate_nonlinear_result_sheet(
     if nl_spec.custom_dsl.is_none() && !nl_spec.plot_function_only {
         append_log_x_scale_warning_check(result, &fit.equation_id, datasets, nl_spec.x_range_filter, nl_spec.y_range_filter);
         append_midpoint_extrapolation_checks(result, fit);
+        append_sebaugh_plateau_checks(result, fit, datasets, nl_spec);
+        append_effective_dose_definition_check(result, fit);
     }
 }

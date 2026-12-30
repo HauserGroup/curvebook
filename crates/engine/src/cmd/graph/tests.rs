@@ -291,3 +291,94 @@ fn add_comparison_brackets_clear_existing_preserves_other_result_sheets() {
     assert!(brackets.iter().any(|b| b.result_sheet_id == SheetId::new("res1") && b.group_a == 1 && b.group_b == 2));
     assert!(!brackets.iter().any(|b| b.result_sheet_id == SheetId::new("res1") && b.group_a == 0 && b.group_b == 1));
 }
+
+#[test]
+fn graph_create_auto_attaches_latest_xy_regression_overlay_and_preserves_explicit_option_id() {
+    let mut doc = ProjectDocument::new("XY Auto Overlay").unwrap();
+    let mut table = XyTable::new(SubcolumnMode::Single, 2, 6).unwrap();
+    table.data_sets[0].title = String::from("Series 1");
+    table.data_sets[1].title = String::from("Series 2");
+    for (row, x) in [1.0, 2.0, 3.0, 4.0, 5.0, 6.0].iter().enumerate() {
+        table.x_cells[row][0] = Cell::number(*x);
+        table.data_sets[0].cells[row][0] = Cell::number(2.0 * x + 1.0);
+        table.data_sets[1].cells[row][0] = Cell::number(0.5 * x + 4.0);
+    }
+    doc.add_data_sheet(DataSheet::new("xy-fit", "Calibration", TableArchetype::Xy(table)).unwrap()).unwrap();
+    let mut session = Session::from_document(doc);
+
+    // Run two compatible XY fits so the latest UpToDate fit is selected automatically.
+    let lin_kind = curvebook_doc::AnalysisKind::LinearRegression(curvebook_doc::LinearRegressionSpec::default());
+    session
+        .execute(
+            "analysis.run",
+            json!({
+                "sheet_id": "fit-1",
+                "source_sheet_id": "xy-fit",
+                "kind": lin_kind,
+            }),
+        )
+        .unwrap();
+    session
+        .execute(
+            "analysis.run",
+            json!({
+                "sheet_id": "fit-2",
+                "source_sheet_id": "xy-fit",
+                "kind": lin_kind,
+            }),
+        )
+        .unwrap();
+
+    // 1. Default `graph.create` (no `option_id`) attaches the latest fit overlay and clears straight connecting lines.
+    session.execute("graph.create", json!({ "sheet_id": "g-auto", "data_sheet_id": "xy-fit" })).unwrap();
+    let g_auto = session.document().graph_sheet(&SheetId::new("g-auto")).unwrap();
+    assert_eq!(g_auto.spec.series.len(), 2);
+    for s in &g_auto.spec.series {
+        let ov = s.regression_overlay.as_ref().expect("XY graph created after fit should auto-attach regression overlay");
+        assert_eq!(ov.result_sheet_id, SheetId::new("fit-2"));
+        assert!(
+            matches!(s.gdo, curvebook_doc::GraphicalDataObject::ScatterAndLine { line: None, .. }),
+            "auto-attached fit should clear straight connecting line: {:?}",
+            s.gdo
+        );
+    }
+
+    // 2. `one_per_data_set: true` with no `option_id` also attaches the latest fit to each per-series graph.
+    let multi = session.execute("graph.create", json!({ "sheet_id": "g-one", "data_sheet_id": "xy-fit", "one_per_data_set": true })).unwrap();
+    let ids = multi.payload["sheet_ids"].as_array().unwrap();
+    assert_eq!(ids.len(), 2);
+    for id_val in ids {
+        let g = session.document().graph_sheet(&SheetId::new(id_val.as_str().unwrap())).unwrap();
+        assert_eq!(g.spec.series.len(), 1);
+        let s = &g.spec.series[0];
+        assert_eq!(s.regression_overlay.as_ref().map(|ov| ov.result_sheet_id.as_str()), Some("fit-2"));
+        assert!(matches!(s.gdo, curvebook_doc::GraphicalDataObject::ScatterAndLine { line: None, .. }));
+    }
+
+    // 3. Explicit `option_id: "xy.scatter_line"` preserves the requested connecting-line preset without attaching a fit.
+    session.execute("graph.create", json!({ "sheet_id": "g-explicit", "data_sheet_id": "xy-fit", "option_id": "xy.scatter_line" })).unwrap();
+    let g_explicit = session.document().graph_sheet(&SheetId::new("g-explicit")).unwrap();
+    for s in &g_explicit.spec.series {
+        assert!(s.regression_overlay.is_none(), "explicit option_id must not auto-attach fit overlay");
+        assert!(matches!(s.gdo, curvebook_doc::GraphicalDataObject::ScatterAndLine { line: Some(_), .. }));
+    }
+
+    // 4. Built-in `DoseResponse4pl` example already attaches its 4PL fit with scatter-only markers and named columns.
+    let example = crate::examples::build_example_session_with_mode(
+        crate::examples::ExampleProjectId::DoseResponse4pl,
+        crate::examples::ExampleOpenMode::CompleteProject,
+    )
+    .unwrap();
+    let ex_data = example.document().data_sheet(&SheetId::new("data-1")).unwrap();
+    let TableArchetype::Xy(ex_xy) = &ex_data.archetype else {
+        panic!("expected XY table in DoseResponse4pl example");
+    };
+    let titles: Vec<&str> = ex_xy.data_sets.iter().map(|ds| ds.title.as_str()).collect();
+    assert_eq!(titles, vec!["Compound A", "Compound B"]);
+    let ex_graph = example.document().graph_sheet(&SheetId::new("graph-1")).unwrap();
+    assert_eq!(ex_graph.spec.series.len(), 2);
+    for s in &ex_graph.spec.series {
+        assert!(s.regression_overlay.is_some(), "DoseResponse4pl example graph must attach 4PL fit overlay");
+        assert!(matches!(s.gdo, curvebook_doc::GraphicalDataObject::ScatterAndLine { line: None, marker: Some(_), .. }));
+    }
+}

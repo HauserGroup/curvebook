@@ -50,7 +50,7 @@ pub(super) fn render_stage1_design(
         ("chi_square", "Chi-Square Goodness / Contingency", PowerTestFamily::ChiSquare, false),
         ("simple_linear", "Simple Linear Regression Slope", PowerTestFamily::SimpleLinearRegression, false),
     ] {
-        if form.modal_radio(&format!("power.family.{key}"), lbl, pw.family == fam, &en) {
+        if form.modal_radio(&format!("power.family.{key}"), lbl, pw.family == fam, &en) && pw.family != fam {
             let mut next = pw.clone();
             next.survival_log_rank = is_surv;
             next.set_family(fam);
@@ -170,17 +170,19 @@ pub(super) fn render_stage2_effect(
             SegmentItem::new("power.effect_mode.pilot", "Pilot Data Inputs", false, pw.effect_mode != PowerEffectInputMode::Standardized),
             SegmentItem::new("power.effect_mode.direct", "Direct Standardized Effect", true, pw.effect_mode == PowerEffectInputMode::Standardized),
         ])
+        && use_direct != (pw.effect_mode == PowerEffectInputMode::Standardized)
     {
         edit_power_state(pw, intents, |next| {
             if use_direct {
+                next.remember_pilot_mode(next.effect_mode);
                 next.effect_mode = PowerEffectInputMode::Standardized;
             } else {
-                next.effect_mode = match next.family {
+                next.effect_mode = next.remembered_pilot_mode().unwrap_or(match next.family {
                     PowerTestFamily::TwoProportions => PowerEffectInputMode::Proportions,
                     PowerTestFamily::LogRankSurvival => PowerEffectInputMode::HazardRatio,
                     PowerTestFamily::SimpleLinearRegression => PowerEffectInputMode::RegressionSlope,
                     _ => PowerEffectInputMode::MeansAndSd,
-                };
+                });
                 if next.effect_mode == PowerEffectInputMode::MeansAndSd
                     && matches!(next.family, PowerTestFamily::TwoSampleUnpairedT | PowerTestFamily::TwoSamplePairedT | PowerTestFamily::OneSampleT)
                     && let (Some(m1), Some(md)) = (next.pilot_mean1, next.mean_diff)

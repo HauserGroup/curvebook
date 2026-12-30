@@ -16,8 +16,8 @@ use super::super::{
 };
 use super::paired::{EstimationStatsTuple, extract_two_groups_from_sheet, retain_positive_lognormal_observations, summarize_paired_estimation};
 use super::shared::{
-    BootstrapQuery, EffectMode, ObsPoint, effective_paired_lines, group_geom_mean_ci, group_mean_ci, group_median_ci, resolve_bootstrap_distribution,
-    unpaired_diff_ci,
+    BootstrapQuery, EffectMode, ObsPoint, effective_paired_lines, group_geom_mean_ci, group_mean_ci, group_median_ci, linked_trimmed_bootstrap,
+    resolve_bootstrap_distribution, unpaired_diff_ci,
 };
 use crate::column_grouped::{HalfViolinSpec, emit_half_violin_polygon};
 use crate::markers::emit_marker;
@@ -537,7 +537,13 @@ fn render_floating_difference_axis(
         emit_marker(&mut scene.primitives, PointPt::new(effect_x, y_eff_pt), &eff_marker, Some(eff_clip));
     }
 
-    let ci_suffix = if data.diff_ci.is_some() { format!(", {:.0}% CI", data.confidence.percent().round()) } else { String::new() };
+    let ci_suffix = if data.diff_ci.is_some() {
+        let pct_raw = format!("{:.2}", data.confidence.percent());
+        let pct = curvebook_math::format::trim_decimal_trailing_zeros(&pct_raw);
+        format!(", {pct}% CI")
+    } else {
+        String::new()
+    };
     let (prefix, op) = match data.effect_mode {
         EffectMode::GeometricMeanRatio => ("Ratio", "/"),
         EffectMode::SampleMedianDiff | EffectMode::HodgesLehmannMedianDiff => ("\u{0394} med", "\u{2212}"),
@@ -621,25 +627,6 @@ fn summarize_unpaired_estimation(
             let (d, ci_opt) = unpaired_diff_ci(&vals_b, &vals_a, confidence, welch)?;
             Some((ma, loa, hia, mb, lob, hib, d, ci_opt))
         }
-    }
-}
-
-fn linked_trimmed_bootstrap(result: &ResultSheet, label_a: &str, label_b: &str, col_a: usize, col_b: usize) -> Option<(f64, (f64, f64))> {
-    let [pair] = result.pairwise_comparisons.as_slice() else { return None };
-    let same_groups = |first: &str, second: &str, first_col: usize, second_col: usize| {
-        pair.label_a == first && pair.label_b == second && (col_a == col_b || (pair.group_a == first_col && pair.group_b == second_col))
-    };
-    let scalar = |key| result.lookup_scalar(key, None);
-    let est = scalar("BootstrapTrimmedDiffEstimate")?;
-    let lo = scalar("BootstrapTrimmedDiffLower")?;
-    let hi = scalar("BootstrapTrimmedDiffUpper")?;
-    // The analysis stores A − B, while the plot displays its second group minus its first.
-    if same_groups(label_a, label_b, col_a, col_b) {
-        Some((-est, (-hi, -lo)))
-    } else if same_groups(label_b, label_a, col_b, col_a) {
-        Some((est, (lo, hi)))
-    } else {
-        None
     }
 }
 

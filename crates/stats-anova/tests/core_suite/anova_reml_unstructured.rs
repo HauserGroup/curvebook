@@ -767,8 +767,8 @@ fn unstructured_reml_rank_deficient_fallback_caps_df_and_drops_reml_labels() {
     )
     .unwrap();
     let rm_tab = tab_by_id(&rs, "rm-one-way-anova");
-    assert!(rm_tab.title.contains("Shrinkage fallback"), "title must disclose shrinkage fallback: {}", rm_tab.title);
-    assert!(!rm_tab.title.contains("Mixed-effects REML"), "title must not claim Mixed-effects REML: {}", rm_tab.title);
+    assert!(rm_tab.title.contains("Shrinkage Fallback"), "title must disclose shrinkage fallback: {}", rm_tab.title);
+    assert!(!rm_tab.title.contains("Mixed-Effects REML"), "title must not claim Mixed-Effects REML: {}", rm_tab.title);
     assert!(
         rs.scalars.iter().all(|s| s.key != "REML AIC" && s.key != "Kenward-Roger df"),
         "must omit REML AIC/KR scalars on fallback: {:?}",

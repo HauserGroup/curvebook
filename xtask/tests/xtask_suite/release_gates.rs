@@ -653,7 +653,7 @@ fn r028_r026_r810_r811_release_workflow_gates_enforced() {
         "environment: release",
         "name: macos-unsigned-binaries",
         "name: windows-unsigned-${{ matrix.arch }}",
-        "needs: [git-sources, linux, macos, macos-sign, windows-x64, windows-arm64, windows-sign, freebsd, smoke-linux, smoke-macos, smoke-windows]",
+        "needs: [git-sources, release-performance, linux, macos, macos-sign, windows-x64, windows-arm64, windows-sign, freebsd, smoke-linux, smoke-macos, smoke-windows]",
         "name: scan-report-linux-${{ matrix.arch }}",
         "name: scan-report-macos-universal",
         "name: scan-report-windows-${{ matrix.arch }}",

@@ -4,8 +4,8 @@
 //! - Sequence ordering, asterisk exclusions, rich-text escapes, shared info warnings, and floating notes.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
-use curvebook_doc::{CellValue, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, XColumnMode};
-use curvebook_format_core::{ImportWarningKind, save_project_bytes};
+use curvebook_doc::{Cell, CellValue, DataSheet, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, XColumnMode, XyTable};
+use curvebook_format_core::{ImportWarning, ImportWarningKind, save_project_bytes};
 use curvebook_format_pzfx::{
     PzfxDroppedKind, PzfxExportWarningKind, compare_pzfx_data_layer, export_pzfx_bytes, import_pzfx_bytes, import_pzfx_str,
     lookup_pzfx_feature_coverage, preflight_pzfx_export,
@@ -621,4 +621,95 @@ fn dotted_numbers_in_a_date_column_without_display_dates_are_reported() {
     assert!(import("time", "").is_empty());
     let blank = r#"<XAdvancedColumn Version="1" Subcolumns="1"><Subcolumn><d/><d/><d/></Subcolumn></XAdvancedColumn>"#;
     assert_eq!(import("date", blank).len(), 1, "blank display dates settle nothing");
+}
+
+#[test]
+fn untitled_external_low_high_asymmetric_errors_warn_to_verify_direction() {
+    let has_direction_warning = |warnings: &[ImportWarning], source: &str, col_label: &str| {
+        warnings.iter().any(|w| {
+            w.kind == ImportWarningKind::MissingMetadata
+                && w.source == source
+                && w.message.contains(col_label)
+                && w.message.contains("verify asymmetric error bars")
+        })
+    };
+
+    // 1. External untitled 3-subcolumn Y `low-high` with unequal errors warns while keeping [-Error, +Error].
+    let xml_untitled = pzfx_tables(concat!(
+        "<Table ID=\"T1\" TableType=\"OneWay\" YFormat=\"low-high\">",
+        "<Title>Asym</Title>",
+        "<YColumn Subcolumns=\"3\"><Title>Drug</Title>",
+        "<Subcolumn><d>10</d></Subcolumn><Subcolumn><d>1</d></Subcolumn><Subcolumn><d>3</d></Subcolumn>",
+        "</YColumn></Table>",
+    ));
+    let rep_untitled = import_pzfx_str(&xml_untitled).unwrap();
+    assert!(has_direction_warning(&rep_untitled.warnings, "T1", "Drug"), "{:?}", rep_untitled.warnings);
+    let TableArchetype::Column(col) = &rep_untitled.document.data_sheets[0].archetype else { panic!("expected Column") };
+    assert_eq!(col.data_sets[0].cells[0][0].active_number(), Some(10.0));
+    assert_eq!(col.data_sets[0].cells[0][1].active_number(), Some(1.0));
+    assert_eq!(col.data_sets[0].cells[0][2].active_number(), Some(3.0));
+
+    // 2. External untitled `low-high` with symmetric errors (or empty error cells) does not emit a noisy warning.
+    let xml_sym = pzfx_tables(concat!(
+        "<Table ID=\"T2\" TableType=\"OneWay\" YFormat=\"low-high\">",
+        "<Title>Sym</Title>",
+        "<YColumn Subcolumns=\"3\"><Title>Ctrl</Title>",
+        "<Subcolumn><d>10</d><d>20</d></Subcolumn><Subcolumn><d>2</d><d/></Subcolumn><Subcolumn><d>2</d><d/></Subcolumn>",
+        "</YColumn></Table>",
+    ));
+    let rep_sym = import_pzfx_str(&xml_sym).unwrap();
+    assert!(!has_direction_warning(&rep_sym.warnings, "T2", "Ctrl"), "{:?}", rep_sym.warnings);
+
+    // 3. Explicit +/- subcolumn titles (either inline or via <SubColumnTitles>) suppress the ambiguity warning.
+    let xml_titled = pzfx_tables(concat!(
+        "<Table ID=\"T3\" TableType=\"OneWay\" YFormat=\"low-high\">",
+        "<Title>Titled</Title>",
+        "<SubColumnTitles OwnSet=\"0\"><Subcolumn><d>Mean</d></Subcolumn><Subcolumn><d>-Error</d></Subcolumn><Subcolumn><d>+Error</d></Subcolumn></SubColumnTitles>",
+        "<YColumn Subcolumns=\"3\"><Title>Labeled</Title>",
+        "<Subcolumn><d>10</d></Subcolumn><Subcolumn><d>1</d></Subcolumn><Subcolumn><d>3</d></Subcolumn>",
+        "</YColumn></Table>",
+    ));
+    let rep_titled = import_pzfx_str(&xml_titled).unwrap();
+    assert!(!has_direction_warning(&rep_titled.warnings, "T3", "Labeled"), "{:?}", rep_titled.warnings);
+
+    // 4. Reversed titled (+Error, -Error) reorders and emits only the reorder warning, not the untitled ambiguity warning.
+    let xml_rev = pzfx_tables(concat!(
+        "<Table ID=\"T4\" TableType=\"OneWay\" YFormat=\"low-high\">",
+        "<Title>Rev</Title>",
+        "<SubColumnTitles OwnSet=\"0\"><Subcolumn><d>Mean</d></Subcolumn><Subcolumn><d>+Error</d></Subcolumn><Subcolumn><d>-Error</d></Subcolumn></SubColumnTitles>",
+        "<YColumn Subcolumns=\"3\"><Title>Swapped</Title>",
+        "<Subcolumn><d>10</d></Subcolumn><Subcolumn><d>3</d></Subcolumn><Subcolumn><d>1</d></Subcolumn>",
+        "</YColumn></Table>",
+    ));
+    let rep_rev = import_pzfx_str(&xml_rev).unwrap();
+    assert!(rep_rev.warnings.iter().any(|w| w.message.contains("reordered asymmetric error subcolumns")), "{:?}", rep_rev.warnings);
+    assert!(!has_direction_warning(&rep_rev.warnings, "T4", "Swapped"), "{:?}", rep_rev.warnings);
+
+    // 5. External untitled 3-subcolumn X `XFormat="error" XEVFormat="low-high"` (`MeanLowHigh`) with unequal errors also warns.
+    let xml_x = pzfx_tables(concat!(
+        "<Table ID=\"TX\" TableType=\"XY\" XFormat=\"error\" XEVFormat=\"low-high\" YFormat=\"replicates\" Replicates=\"1\">",
+        "<Title>AsymX</Title>",
+        "<XColumn Subcolumns=\"3\"><Title>Dose</Title>",
+        "<Subcolumn><d>5</d></Subcolumn><Subcolumn><d>0.5</d></Subcolumn><Subcolumn><d>1.5</d></Subcolumn>",
+        "</XColumn>",
+        "<YColumn Subcolumns=\"1\"><Title>Y</Title><Subcolumn><d>1</d></Subcolumn></YColumn>",
+        "</Table>",
+    ));
+    let rep_x = import_pzfx_str(&xml_x).unwrap();
+    assert!(has_direction_warning(&rep_x.warnings, "TX", "Dose"), "{:?}", rep_x.warnings);
+
+    // 6. CurveBook's own `.pzfx` exports know their [-Error, +Error] order and do not warn on reopen.
+    let mut doc = ProjectDocument::new("Own LowHigh").unwrap();
+    let mut xy =
+        XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanLowHigh }, SubcolumnMode::MeanLowHigh, 1, 1).unwrap();
+    xy.x_cells[0][0] = Cell::number(5.0);
+    xy.x_cells[0][1] = Cell::number(0.5);
+    xy.x_cells[0][2] = Cell::number(1.5);
+    xy.data_sets[0].cells[0][0] = Cell::number(10.0);
+    xy.data_sets[0].cells[0][1] = Cell::number(1.0);
+    xy.data_sets[0].cells[0][2] = Cell::number(3.0);
+    doc.add_data_sheet(DataSheet::new("own1", "Own", TableArchetype::Xy(xy)).unwrap()).unwrap();
+    let exported = export_pzfx_bytes(&doc).unwrap();
+    let reopened = import_pzfx_bytes(&exported.bytes).unwrap();
+    assert!(!reopened.warnings.iter().any(|w| w.message.contains("verify asymmetric error bars")), "{:?}", reopened.warnings);
 }

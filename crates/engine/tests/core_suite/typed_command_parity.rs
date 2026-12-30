@@ -1,6 +1,11 @@
 //! Wire-vs-typed parity tests for `R16.22` Stage 1 (`EngineCommand`, single execution path,
 //! single typed `ExternalPathPolicy`, canonical `to_wire_json()` replay, and deliberate
 //! error precedence).
+//!
+//! Generative `same-everywhere` registry-driven parity guards (explicit vs omitted defaults,
+//! shorthand vs full-object transforms/analyses, `selected_data_sets` effectivity, multi-caller
+//! & alias parity, and unknown/inapplicable option refusal) live in the companion submodules
+//! `same_everywhere_guard.rs` and `same_everywhere_guard_pass2.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use crate::prelude::*;
@@ -294,6 +299,9 @@ fn canonical_to_wire_json_replay_omitted_vs_null_and_open_maps_parity() {
         ("analysis.updateParams", json!({ "sheet_id": "r1", "confidence_percent": 99.0 })),
         ("analysis.updateParams", json!({ "sheet_id": "r1", "title": null })),
         // Pure in-memory post-checkpoint edits replayed from canonical WAL `to_wire_json()` entries:
+        ("info.create", json!({ "sheet_id": "info-parity", "title": "Parity Info", "linked_data_sheet_id": "d1", "select": false })),
+        ("info.linkToDataSheet", json!({ "data_sheet_id": "d1", "info_sheet_id": null })),
+        ("info.linkToDataSheet", json!({ "data_sheet_id": "d1", "info_sheet_id": "info-parity" })),
         ("graph.setAxes", json!({ "sheet_id": "g1", "x_axis": { "title": "Final Groups" } })),
         ("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 12.5 })),
     ];
@@ -329,7 +337,7 @@ fn canonical_to_wire_json_replay_omitted_vs_null_and_open_maps_parity() {
     let web_json = journal.abandon().to_web_storage_json().expect("serialize WAL");
     let restored = MemoryJournalBackend::from_web_storage_json(&web_json).expect("restore WAL");
     let (replayed_session, _j2, report) = Session::open_with_recovery(restored, "typed-replay", 5_000, 7_000).expect("replay WAL");
-    assert_eq!(report.recovered_commands.len(), 2, "expected 2 post-checkpoint WAL commands replayed");
+    assert_eq!(report.recovered_commands.len(), 5, "expected 5 post-checkpoint WAL commands replayed");
 
     let wire_doc = serde_json::to_value(wire_session.document()).unwrap();
     let typed_doc = serde_json::to_value(typed_session.document()).unwrap();
@@ -340,4 +348,109 @@ fn canonical_to_wire_json_replay_omitted_vs_null_and_open_maps_parity() {
     // Verify y2_axis was cleared by explicit null and custom title was cleared by explicit null.
     assert!(typed_session.document().graph_sheet(&SheetId::new("g1")).unwrap().spec.y2_axis.is_none());
     assert!(typed_session.document().result_sheet(&SheetId::new("r1")).unwrap().analysis.custom_title.is_none());
+}
+
+#[test]
+fn typed_wire_parity_for_table_delete_reverse_and_fill_series() {
+    let steps: Vec<(&str, Value)> = vec![
+        ("sheet.createData", json!({ "sheet_id": "xy1", "title": "Dose", "kind": "Xy", "rows": 3, "cols": 3 })),
+        (
+            "table.fillSeries",
+            json!({
+                "sheet_id": "xy1",
+                "target": { "kind": "x_column" },
+                "start_row": 0,
+                "count": 5,
+                "start_value": 1.0,
+                "step": 2.0,
+                "progression": "geometric"
+            }),
+        ),
+        (
+            "table.fillSeries",
+            json!({
+                "sheet_id": "xy1",
+                "target": { "kind": "row_titles" },
+                "start_row": 0,
+                "count": 5,
+                "start_value": 1.0,
+                "step": 1.0,
+                "progression": "arithmetic",
+                "prefix": "Dose ",
+                "suffix": " uM"
+            }),
+        ),
+        ("table.reverseRows", json!({ "sheet_id": "xy1", "start_row": 1, "end_row": 4 })),
+        ("table.deleteRows", json!({ "sheet_id": "xy1", "rows": [3, 1] })),
+        ("table.deleteColumns", json!({ "sheet_id": "xy1", "cols": [1] })),
+    ];
+
+    let mut wire = Session::new();
+    let (mut typed, mut journal, _) = Session::open_with_recovery(MemoryJournalBackend::new(), "r348-typed", 5_000, 1_000).expect("open WAL");
+    for (cmd_id, params) in &steps {
+        wire.execute(cmd_id, params.clone()).unwrap_or_else(|e| panic!("wire `{cmd_id}` failed: {e:?}"));
+        let cmd = EngineCommand::decode_wire(cmd_id, params.clone()).unwrap_or_else(|e| panic!("decode `{cmd_id}` failed: {e:?}"));
+        typed.execute_typed_and_record(&mut journal, cmd).unwrap_or_else(|e| panic!("typed `{cmd_id}` failed: {e:?}"));
+    }
+
+    let web_json = journal.abandon().to_web_storage_json().expect("serialize WAL");
+    let restored = MemoryJournalBackend::from_web_storage_json(&web_json).expect("restore WAL");
+    let (replayed, _, _) = Session::open_with_recovery(restored, "r348-replay", 5_000, 7_000).expect("replay WAL");
+
+    let wire_doc = serde_json::to_value(wire.document()).unwrap();
+    assert_eq!(serde_json::to_value(typed.document()).unwrap(), wire_doc);
+    assert_eq!(serde_json::to_value(replayed.document()).unwrap(), wire_doc);
+}
+
+#[test]
+fn table_structure_setters_wire_vs_typed_and_double_option_null_parity() {
+    let steps: Vec<(&str, Value)> = vec![
+        ("sheet.createData", json!({ "sheet_id": "col-p", "title": "Col Parity", "kind": "Column", "rows": 3, "cols": 2 })),
+        ("sheet.createData", json!({ "sheet_id": "xy-p", "title": "XY Parity", "kind": "XY", "rows": 4, "cols": 1 })),
+        ("sheet.createData", json!({ "sheet_id": "grp-p", "title": "Grouped Parity", "kind": "Grouped", "rows": 3, "cols": 4, "replicates": 2 })),
+        ("table.setRowTitlesExpanded", json!({ "sheet_id": "xy-p", "expanded": true })),
+        ("table.setColumnDesignHint", json!({ "sheet_id": "col-p", "design_hint": "PairedRepeatedMeasures" })),
+        (
+            "table.setXyMode",
+            json!({ "sheet_id": "xy-p", "x_mode": { "GeneratedSequence": { "start": 1.0, "step": 2.0, "progression": "Geometric" } } }),
+        ),
+        ("table.setXyMode", json!({ "sheet_id": "xy-p", "x_mode": "numbers", "materialize_sequence": true })),
+        (
+            "table.setGroupedStructure",
+            json!({
+                "sheet_id": "grp-p",
+                "three_way_grouping": { "factor_1_name": "Drug", "factor_1_levels": ["Veh", "Tx"], "factor_2_name": "Sex", "factor_2_levels": ["F", "M"] },
+                "row_numeric_spacing": [0.0, 15.0, 60.0]
+            }),
+        ),
+        // Omitting `three_way_grouping` preserves it while explicit `null` clears `row_numeric_spacing`.
+        ("table.setGroupedStructure", json!({ "sheet_id": "grp-p", "row_numeric_spacing": null })),
+        // Explicit `null` clears `three_way_grouping`.
+        ("table.setGroupedStructure", json!({ "sheet_id": "grp-p", "three_way_grouping": null })),
+    ];
+
+    let mut wire_session = Session::new();
+    let mut typed_session = Session::new();
+    for (cmd_id, params) in &steps {
+        wire_session.execute(cmd_id, params.clone()).unwrap_or_else(|e| panic!("wire `{cmd_id}` failed: {e:?}"));
+        let cmd = EngineCommand::decode_wire(cmd_id, params.clone()).unwrap_or_else(|e| panic!("decode `{cmd_id}` failed: {e:?}"));
+        let canonical = cmd.to_wire_json().expect("to_wire_json");
+        if *cmd_id == "table.setGroupedStructure" {
+            if params.get("row_numeric_spacing") == Some(&Value::Null) {
+                assert_eq!(canonical.get("row_numeric_spacing"), Some(&Value::Null));
+                assert!(canonical.get("three_way_grouping").is_none());
+            }
+            if params.get("three_way_grouping") == Some(&Value::Null) {
+                assert_eq!(canonical.get("three_way_grouping"), Some(&Value::Null));
+                assert!(canonical.get("row_numeric_spacing").is_none());
+            }
+        }
+        typed_session.execute_typed(cmd).unwrap_or_else(|e| panic!("typed `{cmd_id}` failed: {e:?}"));
+    }
+
+    assert_eq!(
+        serde_json::to_value(typed_session.document()).unwrap(),
+        serde_json::to_value(wire_session.document()).unwrap(),
+        "table-structure setters must match bit-for-bit between wire and typed paths"
+    );
 }

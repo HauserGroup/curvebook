@@ -14,7 +14,28 @@ use super::super::form_ctx::{FormCtx, RadioItem, SegmentItem};
 use super::super::stats_modals::fit_compare_definition;
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
 use super::helpers::{edit_fit_draft, format_fit_number, parse_fit_number, resolve_fit_source_sheet, uses_predicted_y_irls};
-use super::{FitModalEguiState, builtin_catalog};
+use super::{FitModalEguiState, RememberedFitComparison, builtin_catalog};
+
+fn remember_active_comparison(nl: &NonlinearFitSpec, alt_id: &str, mem: &mut RememberedFitComparison) {
+    if let Some((_, q)) = nl.effective_comparison() {
+        mem.comparison_question = Some(q.clone());
+        match &q {
+            ModelComparisonQuestion::AlternativeEquation { alternative_equation_id } => {
+                mem.alt_equation_id = Some(alternative_equation_id.clone());
+            }
+            ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params } => {
+                mem.shared_params = Some(shared_params.clone());
+            }
+            ModelComparisonQuestion::ParameterEqualsTheoretical { param, theoretical_value } => {
+                mem.theoretical = Some((param.clone(), *theoretical_value));
+            }
+            ModelComparisonQuestion::SingleGlobalCurveVsSeparate => {}
+        }
+        if mem.alt_equation_id.is_none() && !alt_id.is_empty() {
+            mem.alt_equation_id = Some(alt_id.to_owned());
+        }
+    }
+}
 
 fn is_nested_alternative(nl: &NonlinearFitSpec, alt_id: &str) -> bool {
     nl.custom_dsl.is_none() && builtin_nesting_relation(&nl.equation_id, alt_id).is_some()
@@ -53,13 +74,23 @@ pub(super) struct FitCompareTabCtx<'a> {
     pub(super) locale_preset: &'a LocalePreset,
 }
 
-fn fit_dataset_entries_for_contrasts(doc: Option<&ProjectDocument>, spec: &curvebook_doc::AnalysisSpec) -> Vec<(usize, String)> {
+fn fit_dataset_entries_for_contrasts(
+    doc: Option<&ProjectDocument>,
+    spec: &curvebook_doc::AnalysisSpec,
+    nl: &NonlinearFitSpec,
+) -> Vec<(usize, String)> {
     let Some(doc) = doc else {
         return Vec::new();
     };
     let Some(sheet) = resolve_fit_source_sheet(doc, spec) else {
         return Vec::new();
     };
+    if matches!(sheet.archetype, TableArchetype::MultipleVariables(_)) {
+        let y_cols = nl.effective_mv_y_columns();
+        return curvebook_fit::extract_datasets_from_sheet_multi(sheet, &spec.selected_data_sets, &nl.mv_group_columns, &nl.mv_x_columns, &y_cols)
+            .map(|datasets| datasets.into_iter().map(|ds| (ds.data_set_index, ds.label)).collect())
+            .unwrap_or_default();
+    }
     let all_titles: Vec<String> = match &sheet.archetype {
         TableArchetype::Xy(xy) => xy.data_sets.iter().map(|ds| ds.title.clone()).collect(),
         TableArchetype::Grouped(gr) => gr.data_sets.iter().map(|ds| ds.title.clone()).collect(),
@@ -147,10 +178,34 @@ pub(super) fn render_fit_compare_tab(
             .with_definition(fit_compare_definition(locale, ModelComparisonMethod::LikelihoodRatioTest)),
         ],
         |&m| eff_method == m,
-    ) {
-        edit_fit_draft(spec, intents, |fit| {
-            if let Some(next_method) = comp {
-                let next_alt = default_alt_equation_id(fit, next_method, &alt_id);
+    ) && comp != eff_method
+    {
+        if let Some(next_method) = comp {
+            let toggling_back = eff_method.is_none();
+            let seed_alt = if toggling_back { state.remembered_comparison.alt_equation_id.as_deref().unwrap_or(&alt_id) } else { alt_id.as_str() };
+            let next_alt = default_alt_equation_id(nl, next_method, seed_alt);
+            let restored_q = if toggling_back {
+                match state.remembered_comparison.comparison_question.as_ref() {
+                    Some(ModelComparisonQuestion::AlternativeEquation { .. }) => {
+                        Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: next_alt.clone() })
+                    }
+                    Some(ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params }) => {
+                        let valid: Vec<String> = shared_params.iter().filter(|p| param_names.iter().any(|cand| cand == *p)).cloned().collect();
+                        (!valid.is_empty()).then_some(ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params: valid })
+                    }
+                    Some(ModelComparisonQuestion::ParameterEqualsTheoretical { param, theoretical_value })
+                        if param_names.iter().any(|cand| cand == param) =>
+                    {
+                        state.compare_theoretical_draft = format_fit_number(*theoretical_value, locale_preset);
+                        Some(ModelComparisonQuestion::ParameterEqualsTheoretical { param: param.clone(), theoretical_value: *theoretical_value })
+                    }
+                    Some(ModelComparisonQuestion::SingleGlobalCurveVsSeparate) => Some(ModelComparisonQuestion::SingleGlobalCurveVsSeparate),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            edit_fit_draft(spec, intents, |fit| {
                 let next_cmp = match next_method {
                     ModelComparisonMethod::ExtraSumOfSquaresF => {
                         ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: next_alt.clone() }
@@ -160,17 +215,32 @@ pub(super) fn render_fit_compare_tab(
                         ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: next_alt.clone() }
                     }
                 };
-                fit.comparison = Some(next_cmp);
                 fit.comparison_method = Some(next_method);
-                if matches!(fit.comparison_question, Some(ModelComparisonQuestion::AlternativeEquation { .. })) {
-                    fit.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: next_alt });
+                if toggling_back {
+                    if let Some(q) = restored_q {
+                        fit.comparison = None;
+                        fit.comparison_question = Some(q);
+                    } else {
+                        fit.comparison = Some(next_cmp);
+                        fit.comparison_question = None;
+                    }
+                } else if fit.comparison_question.is_some() {
+                    fit.comparison = None;
+                    if matches!(fit.comparison_question, Some(ModelComparisonQuestion::AlternativeEquation { .. })) {
+                        fit.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: next_alt });
+                    }
+                } else {
+                    fit.comparison = Some(next_cmp);
                 }
-            } else {
+            });
+        } else {
+            remember_active_comparison(nl, &alt_id, &mut state.remembered_comparison);
+            edit_fit_draft(spec, intents, |fit| {
                 fit.comparison = None;
                 fit.comparison_question = None;
                 fit.comparison_method = None;
-            }
-        });
+            });
+        }
     }
 
     let en = ControlEnablement::enabled();
@@ -200,24 +270,46 @@ pub(super) fn render_fit_compare_tab(
                 RadioItem::new("fit.cmp.q.theoretical", tr(locale, "fit.cmp.q.theoretical"), 3u8).with_enablement(cmp_en.clone()),
             ],
             |&tag| tag == active_tag,
-        ) {
+        ) && picked != active_tag
+        {
+            remember_active_comparison(nl, &alt_id, &mut state.remembered_comparison);
             let next_method = eff_method.unwrap_or(ModelComparisonMethod::ExtraSumOfSquaresF);
-            let next_alt = default_alt_equation_id(nl, next_method, &alt_id);
             let next_q = match picked {
-                0 => ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: next_alt },
-                1 => ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params: vec![first_param.clone()] },
+                0 => {
+                    let seed_alt = state.remembered_comparison.alt_equation_id.as_deref().unwrap_or(&alt_id);
+                    let next_alt = default_alt_equation_id(nl, next_method, seed_alt);
+                    ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: next_alt }
+                }
+                1 => {
+                    let shared_params = state
+                        .remembered_comparison
+                        .shared_params
+                        .as_ref()
+                        .map(|saved| saved.iter().filter(|p| param_names.iter().any(|cand| cand == *p)).cloned().collect::<Vec<_>>())
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or_else(|| vec![first_param.clone()]);
+                    ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params }
+                }
                 2 => ModelComparisonQuestion::SingleGlobalCurveVsSeparate,
                 _ => {
-                    state.compare_theoretical_draft = format_fit_number(1.0, locale_preset);
-                    ModelComparisonQuestion::ParameterEqualsTheoretical { param: first_param.clone(), theoretical_value: 1.0 }
+                    let (param, val) = state
+                        .remembered_comparison
+                        .theoretical
+                        .as_ref()
+                        .filter(|(p, _)| param_names.iter().any(|cand| cand == p))
+                        .map_or_else(|| (first_param.clone(), 1.0), |(p, v)| (p.clone(), *v));
+                    state.compare_theoretical_draft = format_fit_number(val, locale_preset);
+                    ModelComparisonQuestion::ParameterEqualsTheoretical { param, theoretical_value: val }
                 }
             };
             edit_fit_draft(spec, intents, |fit| {
+                let eff_m = fit
+                    .comparison_method
+                    .or_else(|| fit.comparison.as_ref().map(ModelComparisonSpec::method))
+                    .unwrap_or(ModelComparisonMethod::ExtraSumOfSquaresF);
+                fit.comparison = None;
+                fit.comparison_method = Some(eff_m);
                 fit.comparison_question = Some(next_q);
-                if fit.comparison_method.is_none() {
-                    fit.comparison_method =
-                        Some(fit.comparison.as_ref().map_or(ModelComparisonMethod::ExtraSumOfSquaresF, ModelComparisonSpec::method));
-                }
             });
         }
     }
@@ -242,31 +334,40 @@ pub(super) fn render_fit_compare_tab(
         }
     }
 
-    render_parameter_contrasts_section(&mut form, tab_ctx, intents);
+    render_parameter_contrasts_section(&mut form, tab_ctx, state, intents);
 }
 
-fn render_parameter_contrasts_section(form: &mut FormCtx<'_>, tab_ctx: &FitCompareTabCtx<'_>, intents: &mut PendingUiIntents) {
+fn render_parameter_contrasts_section(
+    form: &mut FormCtx<'_>,
+    tab_ctx: &FitCompareTabCtx<'_>,
+    state: &mut FitModalEguiState,
+    intents: &mut PendingUiIntents,
+) {
     let FitCompareTabCtx { doc, spec, nl, locale, .. } = *tab_ctx;
     form.ui.add_space(form.tokens.metrics.space_md);
     crate::egui_shell::ui_kit::settings_row_divider(form.ui, form.tokens);
     form.ui.add_space(form.tokens.metrics.space_xs);
     form.section_title_with_tooltip(tr(locale, "fit.cmp.contrast.heading"), tr(locale, "fit.cmp.contrast.heading_tooltip"));
 
-    let dataset_entries = fit_dataset_entries_for_contrasts(doc, spec);
+    let dataset_entries = fit_dataset_entries_for_contrasts(doc, spec, nl);
     let dataset_count = dataset_entries.len();
     let base_gate = if doc.is_some() { r_fit_parameter_contrasts(dataset_count) } else { ControlEnablement::enabled() };
     let enabled_gate = if !base_gate.enabled { ControlEnablement::disabled(tr(locale, "fit.cmp.contrast.need_two_datasets")) } else { base_gate };
     let is_active = nl.parameter_contrasts.is_some();
 
     if form.modal_checkbox("fit.cmp.contrast.enable", tr(locale, "fit.cmp.contrast.enable"), is_active && enabled_gate.enabled, &enabled_gate) {
-        edit_fit_draft(spec, intents, |fit| {
-            if fit.parameter_contrasts.is_some() {
-                fit.parameter_contrasts = None;
-            } else {
-                fit.parameter_contrasts =
-                    Some(CurveParameterContrastSpec { prefer_profile_ci: fit.profile_likelihood_ci, ..CurveParameterContrastSpec::default() });
-            }
-        });
+        if let Some(prev) = nl.parameter_contrasts.clone() {
+            state.remembered_parameter_contrasts = Some(prev);
+            edit_fit_draft(spec, intents, |fit| fit.parameter_contrasts = None);
+        } else {
+            let remembered = state.remembered_parameter_contrasts.clone();
+            edit_fit_draft(spec, intents, |fit| {
+                fit.parameter_contrasts = Some(remembered.unwrap_or_else(|| CurveParameterContrastSpec {
+                    prefer_profile_ci: fit.profile_likelihood_ci,
+                    ..CurveParameterContrastSpec::default()
+                }));
+            });
+        }
     }
 
     let Some(ref pc) = nl.parameter_contrasts else {
@@ -437,6 +538,12 @@ fn render_param_invariance_section(
             }
             if !next_shared.is_empty() {
                 edit_fit_draft(spec, intents, |fit| {
+                    let eff_m = fit
+                        .comparison_method
+                        .or_else(|| fit.comparison.as_ref().map(ModelComparisonSpec::method))
+                        .unwrap_or(ModelComparisonMethod::ExtraSumOfSquaresF);
+                    fit.comparison = None;
+                    fit.comparison_method = Some(eff_m);
                     fit.comparison_question = Some(ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params: next_shared });
                 });
             }
@@ -466,6 +573,12 @@ fn render_param_theoretical_section(
         )
     {
         edit_fit_draft(spec, intents, |fit| {
+            let eff_m = fit
+                .comparison_method
+                .or_else(|| fit.comparison.as_ref().map(ModelComparisonSpec::method))
+                .unwrap_or(ModelComparisonMethod::ExtraSumOfSquaresF);
+            fit.comparison = None;
+            fit.comparison_method = Some(eff_m);
             fit.comparison_question = Some(ModelComparisonQuestion::ParameterEqualsTheoretical { param: picked_param, theoretical_value });
         });
     }
@@ -498,6 +611,12 @@ fn render_param_theoretical_section(
             if let Some(parsed) = parse_fit_number(trimmed, locale_preset) {
                 let param_clone = param.to_owned();
                 edit_fit_draft(spec, intents, |fit| {
+                    let eff_m = fit
+                        .comparison_method
+                        .or_else(|| fit.comparison.as_ref().map(ModelComparisonSpec::method))
+                        .unwrap_or(ModelComparisonMethod::ExtraSumOfSquaresF);
+                    fit.comparison = None;
+                    fit.comparison_method = Some(eff_m);
                     fit.comparison_question =
                         Some(ModelComparisonQuestion::ParameterEqualsTheoretical { param: param_clone, theoretical_value: parsed });
                 });
@@ -617,10 +736,12 @@ fn render_alternative_equation_picker(
                 ModelComparisonMethod::LikelihoodRatioTest => ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: entry.id.clone() },
             };
             edit_fit_draft(spec, intents, |fit| {
-                fit.comparison = Some(updated);
                 fit.comparison_method = Some(active_method);
-                if matches!(fit.comparison_question, Some(ModelComparisonQuestion::AlternativeEquation { .. })) {
+                if fit.comparison_question.is_some() {
+                    fit.comparison = None;
                     fit.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: entry.id.clone() });
+                } else {
+                    fit.comparison = Some(updated);
                 }
             });
         }
@@ -734,7 +855,7 @@ mod tests {
             AnalysisSpec::new(SheetId::new("res-fit"), SheetId::new("xy-1"), AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
         spec.selected_data_sets = vec![1, 2, 3];
 
-        let entries = fit_dataset_entries_for_contrasts(Some(&doc), &spec);
+        let entries = fit_dataset_entries_for_contrasts(Some(&doc), &spec, &nl);
         assert_eq!(entries, vec![(1, String::from("Ctrl1")), (2, String::from("Drug2")), (3, String::from("Drug3"))]);
         assert_eq!(resolve_contrast_control_column(CurveContrastFamily::AllPairs, &entries), 1);
         assert_eq!(resolve_contrast_control_column(CurveContrastFamily::VsControl { control_dataset_index: 0 }, &entries), 1);

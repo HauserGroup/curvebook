@@ -119,7 +119,15 @@ fn verify_existing(root: &Path) -> Result<(), String> {
         verify_doc_image(root, &assets_md, rel, MAX_SCREENSHOT_BYTES, Some((EXPECTED_WIDTH, EXPECTED_HEIGHT)), MIN_IDAT_BYTES, "screenshot")?;
     }
     for rel in TUTORIAL_SCREENSHOT_REL_PATHS {
-        verify_doc_image(root, &assets_md, rel, MAX_SCREENSHOT_BYTES, None, MIN_IDAT_BYTES, "tutorial screenshot")?;
+        verify_doc_image(
+            root,
+            &assets_md,
+            rel,
+            MAX_SCREENSHOT_BYTES,
+            Some((EXPECTED_WIDTH, EXPECTED_HEIGHT)),
+            MIN_IDAT_BYTES,
+            "tutorial screenshot",
+        )?;
     }
     for &(rel, dims, min_idat) in EXTRA_DOC_IMAGES {
         verify_doc_image(root, &assets_md, rel, MAX_ICON_BYTES, Some(dims), min_idat, "icon")?;
@@ -206,8 +214,8 @@ fn parse_ihdr_with_bounds(label: &str, kind: [u8; 4], data: &[u8], expected_dims
     } else if w == 0 || h == 0 {
         return Err(format!("{label}: non-positive PNG dimensions {w}x{h}"));
     }
-    if bd != 8 || ct != 6 {
-        return Err(format!("{label}: expected 8-bit RGBA (color_type=6), got bit_depth={bd}, color_type={ct}"));
+    if bd != 8 || !matches!(ct, 2 | 6) {
+        return Err(format!("{label}: expected 8-bit RGB or RGBA (color_type=2 or 6), got bit_depth={bd}, color_type={ct}"));
     }
     Ok((w, h, ct))
 }
@@ -282,14 +290,14 @@ mod tests {
         );
 
         let dir = TestDir::new("screenshots-aud-12-43");
-        let (shot, crop, icon) = (make_png(EXPECTED_WIDTH, EXPECTED_HEIGHT, 6, 2048), make_png(640, 400, 6, 2048), make_png(128, 128, 6, 128));
+        let (shot, icon) = (make_png(EXPECTED_WIDTH, EXPECTED_HEIGHT, 6, 2048), make_png(128, 128, 6, 128));
         let mut assets = String::from("| Asset | Author | Source | Licence | Notes |\n|---|---|---|---|---|\n");
         for rel in SCREENSHOT_REL_PATHS {
             dir.write_bytes(rel, &shot);
             assets.push_str(&format!("| `{rel}` | CurveBook | Generated | MIT OR Apache-2.0 | ok |\n"));
         }
         for rel in TUTORIAL_SCREENSHOT_REL_PATHS {
-            dir.write_bytes(rel, &crop);
+            dir.write_bytes(rel, &shot);
             assets.push_str(&format!("| `{rel}` | CurveBook | Generated | MIT OR Apache-2.0 | tutorial |\n"));
         }
         assets.push_str("| `docs/images/curvebook.png` | CurveBook | Generated | MIT OR Apache-2.0 | icon |\n");

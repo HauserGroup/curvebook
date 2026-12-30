@@ -476,7 +476,13 @@ fn parse_grid_template(val: &Value) -> Result<(u8, u8), EngineError> {
     };
     let rows = parse_u8_count(rows_v, "`grid_template[0]`", "/grid_template/0")?;
     let cols = parse_u8_count(cols_v, "`grid_template[1]`", "/grid_template/1")?;
-    Ok((rows.max(1), cols.max(1)))
+    if rows == 0 {
+        return Err(bad_input_ptr("/grid_template/0", "`grid_template[0]` must be at least 1"));
+    }
+    if cols == 0 {
+        return Err(bad_input_ptr("/grid_template/1", "`grid_template[1]` must be at least 1"));
+    }
+    Ok((rows, cols))
 }
 
 fn parse_u8_count(val: &Value, label: &str, pointer: &str) -> Result<u8, EngineError> {

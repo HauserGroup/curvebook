@@ -1,6 +1,6 @@
 # CurveBook Design Philosophy (User Experience)
 
-> **Adopted internal specification.** These principles guide user-experience decisions in CurveBook; concrete binding visual and interaction rules live in [`design-language.md`](design-language.md) and [`interface-design.md`](interface-design.md). [§5 Known deviations](#5-known-deviations) records current gaps tracked under [`R36`](ROADMAP.md#design-philosophy-implementation-r36) and [`R10.65`](ROADMAP.md#r1065-gui-polish-backlog-from-the-screenshot-loop).
+> **Adopted internal specification.** These principles guide user-experience decisions in CurveBook; concrete binding visual and interaction rules live in [`design-language.md`](design-language.md) and [`interface-design.md`](interface-design.md). [§5 Known deviations](#5-known-deviations) records remaining gaps tracked under [`R36`](ROADMAP.md#design-philosophy-follow-ups-r36).
 
 **Scope.** This document governs the **user experience**: navigation, command discovery, dialogs, feedback, slip prevention, visual hierarchy of chrome, returning/sharing workflows, accessibility, and in-place explanation. Its opening thesis and §§1–2 serve as adopted shared framing alongside the [Statistical Philosophy](statistical-philosophy.md) (method selection, reporting, provenance) and the [Visualisation Philosophy](visualisation-philosophy.md) (data encodings and graph defaults). §3 defines CurveBook's UX principles.
 
@@ -78,6 +78,17 @@ Give every command a predictable home based on what it acts on and how often it 
 - **DP2.3 Search in the scientist's words.** No single label matches most first-try queries: index rich aliases and plain-language descriptions alongside canonical names, disambiguate results with canonical name + brief description ([Furnas, Landauer, Gomez and Dumais, 1987](design-philosophy-sources.md#furnas-landauer-gomez--dumais-1987-the-vocabulary-problem-in-human-system-communication)), and in non-English locales match both local vocabulary and canonical English statistical terms ([Guo, 2018](design-philosophy-sources.md#guo-2018-non-native-english-speakers-learning-computer-programming)).
 - **DP2.4 Stage specialist depth and support growth without clutter.** Tuck specialist methods behind clean progressive disclosure rather than deleting them or leaving faded/blocked "training-wheels" controls visible, while keeping named scent (collapsed `Advanced` sections, browsable menus, search) to offset the awareness cost of hiding features ([Findlater and McGrenere, 2007](design-philosophy-sources.md#findlater--mcgrenere-2007-evaluating-reduced-functionality-interfaces), [McGrenere and Moore, 2000](design-philosophy-sources.md#mcgrenere--moore-2000-are-we-all-in-the-same-bloat)). Reserve memorable shortcuts for frequent commands rather than expecting passive menu labels or push tips to teach them, and support revisitation and strategic batching (recent commands, reusable styles and templates) ([Grossman, Dragicevic and Balakrishnan, 2007](design-philosophy-sources.md#grossman-dragicevic--balakrishnan-2007-strategies-for-accelerating-on-line-learning-of-hotkeys), [Cockburn et al., 2014](design-philosophy-sources.md#cockburn-gutwin-scarr--malacria-2014-supporting-novice-to-expert-transitions)).
 
+##### DP2.5 Grow capability without growing complexity
+
+Every release should make more work possible without making familiar work harder. Before adding a capability, ask **can we add it without increasing the effort required of a scientist who never uses it?** If the answer is no, explain who benefits, how often the need arises and what would go wrong if we left it out. Use the [U13 complexity review](interface-design.md#114-complexity-review-u13) to weigh that benefit against the extra effort.
+
+1. **Treat attention as a finite resource.** Review the whole workspace. For each new control, prompt or warning, consider what the scientist must scan, decide or dismiss. Give frequent actions and consequential information priority.
+2. **Prefer sound defaults over extra settings.** Derive mechanical choices from reliable context. Ask for study-design facts only the scientist knows. Add a preference when reasonable users have recurring, materially different needs. Keep consequential choices visible, explainable and reproducible (§2).
+3. **Keep routine work short and specialist work within reach.** Give the common task a clear path to a defensible result. Make specialist options easy to find, adjust and automate within the same workflow. Show when settings inside a collapsed group or inactive tab have changed.
+4. **Ask when the answer matters.** Defer reversible choices until the scientist has enough context to decide. Show warnings when their conditions apply. Keep assumptions, exclusions and risks to data integrity visible in time to act, with diagnostic detail and provenance close at hand.
+5. **Revisit existing workflows.** As features accumulate, look for redundant controls, repeated decisions and avoidable interruptions. Consolidate overlapping actions and retire superseded steps. Removing a recurring obstacle can be as valuable as adding a capability.
+6. **Preserve productive familiarity.** A dense, well-organised toolbar can save repeated searches. Keep familiar vocabulary, command groups and learned locations stable (`DP1`, `DP2.2`). Improve labels and visual hierarchy before moving or hiding commands. Where a change requires relearning, explain the gain in scientific integrity, accessibility, efficiency or comprehension. Express familiar workflows in [CurveBook's own visual language](design-language.md).
+
 ---
 
 ### Visual Craft
@@ -134,21 +145,16 @@ Technical conformance (contrast, target sizes, AccessKit names, roles and states
 | Localization, catalogs and locale number formatting | [`localization.md`](localization.md) |
 | Familiar placement and clean-room limits | [`clean-room.md`](clean-room.md) |
 | Evidence ledger, resolved decisions (#1–#7), own choices | [`design-philosophy-sources.md`](design-philosophy-sources.md) |
-| Phased implementation scope and deferred backlog | [`design-philosophy-scope.md`](design-philosophy-scope.md) and [`ROADMAP.md` (`R36`)](ROADMAP.md#design-philosophy-implementation-r36) |
-| Concrete visual and chrome polish backlog | [`gui-polish-inbox.md`](gui-polish-inbox.md) ([`R10.65`](ROADMAP.md#r1065-gui-polish-backlog-from-the-screenshot-loop)) |
+| Phased implementation scope and deferred backlog | [`design-philosophy-scope.md`](design-philosophy-scope.md) and [`ROADMAP.md` (`R36`)](ROADMAP.md#design-philosophy-follow-ups-r36) |
 
 ---
 
 ## 5. Known deviations
 
-Known gaps between these principles (and their binding spec rules) and current code:
+Known gaps between these principles (and their binding spec rules) and current code (`DPD1`–`DPD5` were closed across `R36.1` and `R10.65`, including `#508`, `#513`, `#515`, `#603`, `#718`, `#719`, and `#721`):
 
 | ID | Principle / Rule | Gap | Closed by |
 |---|---|---|---|
-| `DPD2` | `DP3`, `DP4.1`, `V4.9` | `platform_scroll_style_for` paints `foreground_color = true`, leaves `scroll_bar_hover_thickness` unused, lacks subtle macOS overflow cues, and is overridden by four panes (`leading_dock.rs`, `trailing_studio/mod.rs` leaking `inactive.bg_fill = border`, `data_grid/multi_archetype/body.rs`, `results_view.rs`). | `R36.1`, `R10.65` (#5.1, #5.2) |
-| `DPD3` | `DP2.1`, `DP3`, `V4.11`, `V7.4` | Graph Inspector `Data` tab duplicates `All Color Palettes` in `Advanced`, disconnects local `CVD Swatch Preview` from the canvas, buries `Series Display` / `Opacity` in `Advanced`, and misaligns two-column rows by ~35–44 pt (`studio_two_col_widths` 62% vs. `render_scrub_unit_field` 44%). | `R10.65` (#1.1–#1.6, #6.2) |
-| `DPD4` | `DP1`, `DP3`, `DP4`, `DP7` | Project Navigator styles `Family` identically to the five sheet-type folders, draws misleading single-chain `L`-connectors for multi-source DAGs, highlights double selection, repeats category icons on child rows, swaps Material/Phosphor icon families on selection with unverified contrast on `active_bg` in the collapsed rail and kind filter, and forces two-line truncating rows on every Result and Graph sheet. | `R10.65` (#2.1–#2.8, #4.3) |
-| `DPD5` | `DP4.1`, `DP4.4`, `V2.6`, `V7.3`, `I4.8` | Command Palette and several popups omit `.fade_in(false)` / `.animated(false)`; mouse clicks paint full-pane focus rings (`trailing_studio` in all themes, `center_stage` in high contrast); `canvas_view` and frozen grid headers intercept wheel scroll over `FloatingNote` overlays without checking `layer_id_at`. | `R36.1`, `R10.65` |
 | `DPD6` | `DP2.2`, `V7.7`, Decision #3 | Top toolbar emits flat sequential groups, shifting `Export`/`Pane` on sheet switches and `Undo`/`Analyze` on collapse; collapsed group pickers lack dropdown chevrons. | `R36.2` |
 | `DPD8` | `DP1`, `DP2.1`, `DP2.2`, Decision #5 | Long menus lack named section headers; narrow-width overflow nests submenus 3 levels deep; `Change`/`Insert`/`Edit` mix unrelated tasks; `record_menu_popup_response` reports hardcoded `"modal dialog is active"` to `ui.inspect`; `Cut`/`Copy`/`Save As` bypass `ShortcutRegistry` and `Ctrl+Alt+<letter>` clashes with European `AltGr`. | `R36.4` |
 | `DPD9` | `DP3`, `DP4.4`, `DP5`, `V7.4`, `I5.6`–`I5.9` | `FormCtx` allows unbounded wrapping clouds (11–15 options across `two_group`, `stat_params`, `fit_modal`, `stat_anova_modal`); specialist options are not staged below the default path; `sheet.delete` pops a routine modal on zero-dependent leaf sheets with `Enter` confirming delete; `write_conflict` mis-styles `Overwrite` and `Save As`. | `R36.5` |

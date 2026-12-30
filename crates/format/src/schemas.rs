@@ -30,6 +30,12 @@ const MAX_BATCH_COMMANDS: u64 = 2_000;
 const MAX_BATCH_EXPORTS: u64 = 500;
 const MIN_BATCH_RASTER_DPI: i64 = 18;
 const MAX_BATCH_RASTER_DPI: i64 = 2_400;
+/// Default raster export resolution in DPI (matches `curvebook_engine::services::DEFAULT_EXPORT_DPI`).
+const DEFAULT_BATCH_EXPORT_DPI: i64 = 300;
+/// Default JPEG quality factor (matches `curvebook_render::DEFAULT_JPEG_QUALITY`).
+const DEFAULT_BATCH_JPEG_QUALITY: i64 = 92;
+/// Default SVG coordinate decimal precision (matches `curvebook_svg::SvgExportOptions::default().precision`).
+const DEFAULT_BATCH_SVG_PRECISION: i64 = 3;
 /// Same limit as [`curvebook_doc::MAX_SUBCOLUMNS`].
 const MAX_BATCH_INPUT_REPLICATES: i64 = 512;
 /// Maximum batch raster export width/height in pixels (`CB-1365`).
@@ -38,6 +44,24 @@ const MAX_BATCH_INPUT_REPLICATES: i64 = 512;
 /// `curvebook_render::MAX_RASTER_DIM_PX`), because `curvebook-format` and `curvebook-render` are
 /// sibling Layer 3 crates in `xtask/src/layers/deps.rs` and `format` cannot depend on `render`.
 const MAX_BATCH_RASTER_DIM_PX: i64 = MAX_IMAGE_DIM_PX as i64;
+
+/// UI preferences bounds and defaults (matching `curvebook_ui_egui::workspace_prefs` and `curvebook_ui_kit::layout`).
+const MIN_PREF_UI_SCALE: f64 = 0.75;
+const MAX_PREF_UI_SCALE: f64 = 3.0;
+const DEFAULT_PREF_UI_SCALE: f64 = 1.0;
+const MIN_PREF_DISPLAY_PPI: f64 = 48.0;
+const MAX_PREF_DISPLAY_PPI: f64 = 600.0;
+const MIN_PREF_NAVIGATOR_WIDTH_PT: f64 = 180.0;
+const MAX_PREF_NAVIGATOR_WIDTH_PT: f64 = 380.0;
+const DEFAULT_PREF_NAVIGATOR_WIDTH_PT: f64 = 240.0;
+const MIN_PREF_INSPECTOR_WIDTH_PT: f64 = 220.0;
+const MAX_PREF_INSPECTOR_WIDTH_PT: f64 = 420.0;
+const DEFAULT_PREF_INSPECTOR_WIDTH_PT: f64 = 280.0;
+const MIN_PREF_NAV_SPLIT_FRACTION: f64 = 0.30;
+const MAX_PREF_NAV_SPLIT_FRACTION: f64 = 0.85;
+const DEFAULT_PREF_NAV_SPLIT_FRACTION: f64 = 0.68;
+const MAX_PREF_RECENT_FILES: u64 = 10;
+const MAX_PREF_RECENT_FOLDERS: u64 = 6;
 
 /// Draft 2020-12 JSON Schema for native archive `manifest.json` (`ArchiveManifest`).
 pub fn archive_manifest_schema() -> serde_json::Value {
@@ -69,13 +93,23 @@ pub fn archive_manifest_schema() -> serde_json::Value {
 
     let node = object_schema(
         vec![
-            ("format", const_string_schema("curvebook-archive")),
-            ("schema_version", integer_schema().with_minimum_i64(0).with_maximum_i64(i64::from(CURRENT_SCHEMA_VERSION))),
+            ("format", const_string_schema("curvebook-archive").with_default_str("curvebook-archive")),
+            (
+                "schema_version",
+                integer_schema()
+                    .with_minimum_i64(0)
+                    .with_maximum_i64(i64::from(CURRENT_SCHEMA_VERSION))
+                    .with_default_i64(i64::from(CURRENT_SCHEMA_VERSION)),
+            ),
             ("kind", enum_schema(&["Project", "Template"])),
             ("title", string_schema().with_max_length(MAX_TITLE_BYTES as u64)),
             ("document_crc32", integer_schema().with_minimum_i64(0).with_maximum_i64(i64::from(u32::MAX))),
             ("sheets", SchemaNode { max_items: Some(MAX_SHEETS_PER_PROJECT as u64), ..array_schema(ref_schema("SheetManifestEntry")) }),
-            ("assets", SchemaNode { max_items: Some(MAX_PROJECT_IMAGE_ASSETS as u64), ..array_schema(ref_schema("AssetManifestEntry")) }),
+            (
+                "assets",
+                SchemaNode { max_items: Some(MAX_PROJECT_IMAGE_ASSETS as u64), ..array_schema(ref_schema("AssetManifestEntry")) }
+                    .with_description("Optional list of content-addressed raster image assets (defaults to empty array when omitted)."),
+            ),
         ],
         &["format", "schema_version", "kind", "title", "document_crc32", "sheets"],
         false,
@@ -213,6 +247,7 @@ pub const BATCH_MANIFEST_EXPORT_KEYS: &[&str] = &[
     "svg_outline_text",
     "pdf_outline_text",
     "tidy",
+    "strict",
 ];
 
 const BATCH_EXPORT_FORMATS: &[&str] = &[
@@ -254,24 +289,39 @@ fn batch_export_property_schema(key: &str) -> Option<SchemaNode> {
             Some(nullable_schema(string_schema().with_min_length(1).with_max_length(MAX_MANIFEST_PATH_CHARS)))
         }
         "format" => Some(nullable_enum_schema(BATCH_EXPORT_FORMATS)),
-        "dpi" => Some(nullable_schema(integer_schema().with_minimum_i64(MIN_BATCH_RASTER_DPI).with_maximum_i64(MAX_BATCH_RASTER_DPI))),
-        "pretty" | "experimental" | "transparent_bg" | "grayscale" | "svg_outline_text" | "pdf_outline_text" | "tidy" => {
-            Some(nullable_schema(bool_schema()))
+        "dpi" => Some(
+            nullable_schema(integer_schema().with_minimum_i64(MIN_BATCH_RASTER_DPI).with_maximum_i64(MAX_BATCH_RASTER_DPI))
+                .with_default_i64(DEFAULT_BATCH_EXPORT_DPI),
+        ),
+        "pretty" => Some(nullable_schema(bool_schema()).with_default_bool(true)),
+        "experimental" | "transparent_bg" | "grayscale" | "svg_outline_text" | "pdf_outline_text" => {
+            Some(nullable_schema(bool_schema()).with_default_bool(false))
         }
+        "tidy" => Some(nullable_schema(bool_schema()).with_description(
+            "Export result sheets as a single tidy CSV/TSV dataframe (defaults to true when tab_index is unset, false when tab_index is set).",
+        )),
+        "strict" => Some(nullable_schema(bool_schema()).with_default_bool(false).with_description(
+            "Refuse the export before writing any bytes when degradation warnings (font fallback, omitted curves, missing images, stale results, or lost content) occur.",
+        )),
         "tab_index" | "tabIndex" => Some(nullable_schema(integer_schema().with_minimum_i64(0))),
-        "pdf_version" | "pdfVersion" => Some(nullable_enum_schema(&["1.4", "1.7"])),
-        "jpeg_quality" => Some(nullable_schema(integer_schema().with_minimum_i64(1).with_maximum_i64(100))),
-        "tiff_compression" => Some(nullable_enum_schema(&["none", "deflate", "lzw"])),
+        "pdf_version" => Some(nullable_enum_schema(&["1.4", "1.7"]).with_default_str("1.7")),
+        "pdfVersion" => Some(nullable_enum_schema(&["1.4", "1.7"])),
+        "jpeg_quality" => {
+            Some(nullable_schema(integer_schema().with_minimum_i64(1).with_maximum_i64(100)).with_default_i64(DEFAULT_BATCH_JPEG_QUALITY))
+        }
+        "tiff_compression" => Some(nullable_enum_schema(&["none", "deflate", "lzw"]).with_default_str("deflate")),
         "width_px" | "height_px" => Some(nullable_schema(integer_schema().with_minimum_i64(1).with_maximum_i64(MAX_BATCH_RASTER_DIM_PX))),
-        "pdf_color_space" => Some(nullable_enum_schema(&["srgb", "rgb", "cmyk", "grayscale", "gray"])),
-        "svg_precision" => Some(nullable_schema(integer_schema().with_minimum_i64(1).with_maximum_i64(8))),
+        "pdf_color_space" => Some(nullable_enum_schema(&["srgb", "rgb", "cmyk", "grayscale", "gray"]).with_default_str("srgb")),
+        "svg_precision" => {
+            Some(nullable_schema(integer_schema().with_minimum_i64(1).with_maximum_i64(8)).with_default_i64(DEFAULT_BATCH_SVG_PRECISION))
+        }
         _ => None,
     }
 }
 
 fn batch_root_property_schema(key: &str) -> Option<SchemaNode> {
     match key {
-        "schema" => Some(const_string_schema(BATCH_SCHEMA_V1)),
+        "schema" => Some(const_string_schema(BATCH_SCHEMA_V1).with_default_str(BATCH_SCHEMA_V1)),
         "template" | "project" => Some(nullable_schema(string_schema().with_min_length(1).with_max_length(MAX_MANIFEST_PATH_CHARS))),
         "inputs" => Some(nullable_schema(SchemaNode { max_items: Some(MAX_BATCH_INPUTS), ..array_schema(ref_schema("BatchInput")) })),
         "commands" => Some(nullable_schema(SchemaNode { max_items: Some(MAX_BATCH_COMMANDS), ..array_schema(ref_schema("BatchCommand")) })),
@@ -286,6 +336,16 @@ pub fn batch_v1_schema() -> serde_json::Value {
         .iter()
         .map(|&key| match key {
             "replicates" => (key, nullable_schema(integer_schema().with_minimum_i64(1).with_maximum_i64(MAX_BATCH_INPUT_REPLICATES))),
+            "delimiter" => (
+                key,
+                nullable_schema(string_schema().with_min_length(1).with_max_length(MAX_MANIFEST_PATH_CHARS)).with_default_str("auto"),
+            ),
+            "kind" => (
+                key,
+                nullable_schema(string_schema().with_min_length(1).with_max_length(MAX_MANIFEST_PATH_CHARS)).with_description(
+                    "Table archetype for newly created sheets (defaults to `xy` when creating a new sheet; preserves existing archetype when replacing a template sheet).",
+                ),
+            ),
             _ => (key, nullable_schema(string_schema().with_min_length(1).with_max_length(MAX_MANIFEST_PATH_CHARS))),
         })
         .collect();
@@ -351,22 +411,141 @@ pub fn batch_v1_schema() -> serde_json::Value {
     value
 }
 
+/// Canonical top-level property keys declared in [`preferences_schema`] (`preferences.json`).
+pub const PREFERENCES_SCHEMA_KEYS: &[&str] = &[
+    "version",
+    "locale",
+    "theme",
+    "shortcuts",
+    "shortcuts_reset",
+    "workspace_layout",
+    "ui_scale",
+    "compact_toolbar",
+    "alt_selects_menu_bar",
+    "display_ppi_override",
+    "recent_items",
+    "descriptive_stats_default",
+    "export_figure_default",
+    "import_wizard_preset",
+];
+
+fn preferences_property_schema(key: &str) -> Option<SchemaNode> {
+    match key {
+        "version" => Some(
+            integer_schema()
+                .with_minimum_i64(0)
+                .with_maximum_i64(i64::from(CURRENT_PREFERENCES_VERSION))
+                .with_default_i64(i64::from(CURRENT_PREFERENCES_VERSION))
+                .with_description("Preferences schema version (0 for legacy unversioned files, migrated to 1 on load)."),
+        ),
+        "locale" => Some(
+            nullable_schema(string_schema())
+                .with_default_str("en")
+                .with_description("BCP-47 UI locale code override (for example `en`, `de`, `pt-BR`, `ja`)."),
+        ),
+        "theme" => Some(
+            nullable_schema(string_schema())
+                .with_default_str("light")
+                .with_description("Desktop UI theme override (`light`, `dark`, or `high-contrast`)."),
+        ),
+        "shortcuts" => Some(
+            nullable_schema(map_schema(string_schema()))
+                .with_description("Custom keyboard shortcut bindings keyed by command ID; merges on top of built-in defaults."),
+        ),
+        "shortcuts_reset" => Some(
+            nullable_schema(bool_schema())
+                .with_default_bool(false)
+                .with_description("Recorded as true once all custom shortcuts are cleared so a standalone `shortcuts.json` is not re-imported."),
+        ),
+        "workspace_layout" => Some(nullable_schema(ref_schema("WorkspaceLayoutPreferences")).with_description(
+            "Persisted desktop side-pane visibility, collapsed-rail state, dock widths, and navigator split fraction; omitted when at defaults.",
+        )),
+        "ui_scale" => Some(
+            nullable_schema(number_schema().with_minimum_f64(MIN_PREF_UI_SCALE).with_maximum_f64(MAX_PREF_UI_SCALE))
+                .with_default_f64(DEFAULT_PREF_UI_SCALE)
+                .with_description("Interface zoom scale factor (0.75 to 3.0; omitted when at default 1.0)."),
+        ),
+        "compact_toolbar" => {
+            Some(nullable_schema(bool_schema()).with_default_bool(false).with_description("Use compact toolbar height (omitted when false)."))
+        }
+        "alt_selects_menu_bar" => Some(
+            nullable_schema(bool_schema())
+                .with_default_bool(false)
+                .with_description("Allow a lone Alt press to focus the in-window menu bar (omitted when false)."),
+        ),
+        "display_ppi_override" => Some(
+            nullable_schema(number_schema().with_minimum_f64(MIN_PREF_DISPLAY_PPI).with_maximum_f64(MAX_PREF_DISPLAY_PPI))
+                .with_description("Optional manual display calibration override in pixels per inch (48 to 600 PPI; unset by default)."),
+        ),
+        "recent_items" => Some(
+            nullable_schema(ref_schema("RecentItemsPreferences"))
+                .with_description("Recently opened or saved file and folder paths shown in Open a File; omitted when empty."),
+        ),
+        "descriptive_stats_default" => {
+            Some(nullable_object_schema().with_description(
+                "Optional saved Descriptive Statistics dialog defaults (`DescriptiveSpec`); omitted when matching built-in defaults.",
+            ))
+        }
+        "export_figure_default" => {
+            Some(nullable_object_schema().with_description("Optional saved Export Figure dialog defaults; omitted when matching built-in defaults."))
+        }
+        "import_wizard_preset" => Some(nullable_object_schema().with_description(
+            "Optional saved Import Wizard format/filter/reshape preset (format settings only, never file paths or data); omitted when matching built-in defaults.",
+        )),
+        _ => None,
+    }
+}
+
 /// Draft 2020-12 JSON Schema for persisted user preferences (`preferences.json`).
 pub fn preferences_schema() -> serde_json::Value {
-    let node = object_schema(
+    let workspace_layout_def = object_schema(
         vec![
-            ("version", integer_schema().with_minimum_i64(0).with_maximum_i64(i64::from(CURRENT_PREFERENCES_VERSION))),
-            ("locale", nullable_schema(string_schema())),
-            ("theme", nullable_schema(string_schema())),
-            ("shortcuts", nullable_schema(map_schema(string_schema()))),
+            ("navigator_open", bool_schema().with_default_bool(true)),
+            ("family_open", bool_schema().with_default_bool(true)),
+            ("inspector_open", bool_schema().with_default_bool(true)),
+            ("leading_collapsed_rail", bool_schema().with_default_bool(false)),
+            ("trailing_collapsed_rail", bool_schema().with_default_bool(true)),
+            (
+                "leading_width_pt",
+                nullable_schema(number_schema().with_minimum_f64(MIN_PREF_NAVIGATOR_WIDTH_PT).with_maximum_f64(MAX_PREF_NAVIGATOR_WIDTH_PT))
+                    .with_default_f64(DEFAULT_PREF_NAVIGATOR_WIDTH_PT),
+            ),
+            (
+                "trailing_width_pt",
+                nullable_schema(number_schema().with_minimum_f64(MIN_PREF_INSPECTOR_WIDTH_PT).with_maximum_f64(MAX_PREF_INSPECTOR_WIDTH_PT))
+                    .with_default_f64(DEFAULT_PREF_INSPECTOR_WIDTH_PT),
+            ),
+            (
+                "nav_split_fraction",
+                nullable_schema(number_schema().with_minimum_f64(MIN_PREF_NAV_SPLIT_FRACTION).with_maximum_f64(MAX_PREF_NAV_SPLIT_FRACTION))
+                    .with_default_f64(DEFAULT_PREF_NAV_SPLIT_FRACTION),
+            ),
         ],
         &[],
         true,
     )
-    .with_schema_uri(DRAFT_2020_12_SCHEMA_URI)
-    .with_id(PREFERENCES_SCHEMA_ID)
-    .with_title("PreferencesFile")
-    .with_description("Draft 2020-12 schema for versioned user preferences files with forward-compatible extension fields.");
+    .with_title("WorkspaceLayoutPreferences");
+
+    let recent_path = string_schema().with_min_length(1).with_max_length(MAX_MANIFEST_PATH_CHARS);
+    let recent_items_def = object_schema(
+        vec![
+            ("files", SchemaNode { max_items: Some(MAX_PREF_RECENT_FILES), ..array_schema(recent_path.clone()) }),
+            ("folders", SchemaNode { max_items: Some(MAX_PREF_RECENT_FOLDERS), ..array_schema(recent_path) }),
+        ],
+        &[],
+        true,
+    )
+    .with_title("RecentItemsPreferences");
+
+    let props: Vec<(&str, SchemaNode)> =
+        PREFERENCES_SCHEMA_KEYS.iter().filter_map(|&key| preferences_property_schema(key).map(|schema| (key, schema))).collect();
+    let node = object_schema(props, &[], true)
+        .with_schema_uri(DRAFT_2020_12_SCHEMA_URI)
+        .with_id(PREFERENCES_SCHEMA_ID)
+        .with_title("PreferencesFile")
+        .with_description("Draft 2020-12 schema for versioned user preferences files with forward-compatible extension fields.")
+        .with_def("WorkspaceLayoutPreferences", workspace_layout_def)
+        .with_def("RecentItemsPreferences", recent_items_def);
 
     to_json_value(&node)
 }
@@ -376,7 +555,12 @@ pub fn preferences_schema() -> serde_json::Value {
 pub fn journal_record_schema() -> serde_json::Value {
     let op_record = object_schema(
         vec![
-            ("format_version", integer_schema().with_minimum_i64(1).with_maximum_i64(i64::from(CURRENT_JOURNAL_VERSION))),
+            (
+                "format_version",
+                integer_schema().with_minimum_i64(1).with_maximum_i64(i64::from(CURRENT_JOURNAL_VERSION)).with_default_i64(1).with_description(
+                    "Persisted journal record schema version (legacy entries omitting this field default to 1; current writers emit 2).",
+                ),
+            ),
             ("seq", integer_schema().with_minimum_i64(1)),
             ("crc32", integer_schema().with_minimum_i64(0).with_maximum_i64(i64::from(u32::MAX))),
             ("command_json", SchemaNode::default()),
@@ -388,12 +572,18 @@ pub fn journal_record_schema() -> serde_json::Value {
 
     let lock_lease = object_schema(
         vec![
-            ("format_version", integer_schema().with_minimum_i64(1).with_maximum_i64(i64::from(CURRENT_LOCK_VERSION))),
+            (
+                "format_version",
+                integer_schema()
+                    .with_minimum_i64(1)
+                    .with_maximum_i64(i64::from(CURRENT_LOCK_VERSION))
+                    .with_default_i64(i64::from(CURRENT_LOCK_VERSION)),
+            ),
             ("owner_id", string_schema().with_min_length(1)),
             ("acquired_epoch_ms", integer_schema().with_minimum_i64(0)),
             ("ttl_ms", integer_schema().with_minimum_i64(0)),
-            ("host_id", nullable_schema(string_schema().with_min_length(1))),
-            ("document_path", nullable_schema(string_schema().with_min_length(1))),
+            ("host_id", nullable_schema(string_schema().with_min_length(1)).with_default_null()),
+            ("document_path", nullable_schema(string_schema().with_min_length(1)).with_default_null()),
         ],
         &["owner_id", "acquired_epoch_ms", "ttl_ms"],
         false,
@@ -436,7 +626,13 @@ pub fn plate_map_schema() -> serde_json::Value {
 
     let node = object_schema(
         vec![
-            ("format_version", integer_schema().with_minimum_i64(1).with_maximum_i64(i64::from(CURRENT_PLATE_MAP_VERSION))),
+            (
+                "format_version",
+                integer_schema()
+                    .with_minimum_i64(1)
+                    .with_maximum_i64(i64::from(CURRENT_PLATE_MAP_VERSION))
+                    .with_default_i64(i64::from(CURRENT_PLATE_MAP_VERSION)),
+            ),
             ("name", string_schema().with_min_length(1).with_max_length(MAX_TITLE_BYTES as u64)),
             ("geometry", enum_schema(&["Wells96", "Wells384"])),
             ("x_title", string_schema().with_max_length(MAX_TITLE_BYTES as u64)),
@@ -470,9 +666,11 @@ pub fn all_persisted_schemas() -> Vec<(&'static str, serde_json::Value)> {
 mod tests {
     use std::collections::BTreeSet;
 
+    use serde_json::json;
+
     use super::{
-        BATCH_MANIFEST_COMMAND_KEYS, BATCH_MANIFEST_EXPORT_KEYS, BATCH_MANIFEST_INPUT_KEYS, BATCH_MANIFEST_ROOT_KEYS, batch_v1_schema,
-        journal_record_schema,
+        BATCH_MANIFEST_COMMAND_KEYS, BATCH_MANIFEST_EXPORT_KEYS, BATCH_MANIFEST_INPUT_KEYS, BATCH_MANIFEST_ROOT_KEYS, PREFERENCES_SCHEMA_KEYS,
+        archive_manifest_schema, batch_v1_schema, journal_record_schema, plate_map_schema, preferences_schema,
     };
 
     #[test]
@@ -488,6 +686,62 @@ mod tests {
             let actual: BTreeSet<&str> = defs[def_name]["properties"].as_object().unwrap().keys().map(String::as_str).collect();
             assert_eq!(actual, expected.iter().copied().collect(), "mismatch in {def_name} properties");
         }
+    }
+
+    #[test]
+    fn preferences_key_inventory_matches_schema_properties() {
+        let schema = preferences_schema();
+        assert_eq!(schema["additionalProperties"], json!(true));
+        let props = schema["properties"].as_object().unwrap();
+        let actual: BTreeSet<&str> = props.keys().map(String::as_str).collect();
+        assert_eq!(actual, PREFERENCES_SCHEMA_KEYS.iter().copied().collect());
+        assert_eq!(PREFERENCES_SCHEMA_KEYS.len(), 14);
+
+        assert_eq!(props["version"]["default"], json!(1));
+        assert_eq!(props["locale"]["default"], json!("en"));
+        assert_eq!(props["theme"]["default"], json!("light"));
+        assert_eq!(props["shortcuts_reset"]["default"], json!(false));
+        assert_eq!(props["ui_scale"]["minimum"], json!(0.75));
+        assert_eq!(props["ui_scale"]["maximum"], json!(3.0));
+        assert_eq!(props["ui_scale"]["default"], json!(1.0));
+        assert_eq!(props["compact_toolbar"]["default"], json!(false));
+        assert_eq!(props["alt_selects_menu_bar"]["default"], json!(false));
+        assert_eq!(props["display_ppi_override"]["minimum"], json!(48.0));
+        assert_eq!(props["display_ppi_override"]["maximum"], json!(600.0));
+    }
+
+    #[test]
+    fn persisted_schemas_carry_verified_default_annotations() {
+        let batch = batch_v1_schema();
+        assert_eq!(batch["properties"]["schema"]["default"], json!("curvebook.batch.v1"));
+        assert_eq!(batch["$defs"]["BatchInput"]["properties"]["delimiter"]["default"], json!("auto"));
+        let exp = &batch["$defs"]["BatchExport"]["properties"];
+        assert_eq!(exp["dpi"]["default"], json!(300));
+        assert_eq!(exp["pretty"]["default"], json!(true));
+        assert_eq!(exp["experimental"]["default"], json!(false));
+        assert_eq!(exp["transparent_bg"]["default"], json!(false));
+        assert_eq!(exp["grayscale"]["default"], json!(false));
+        assert_eq!(exp["jpeg_quality"]["default"], json!(92));
+        assert_eq!(exp["tiff_compression"]["default"], json!("deflate"));
+        assert_eq!(exp["pdf_version"]["default"], json!("1.7"));
+        assert_eq!(exp["pdf_color_space"]["default"], json!("srgb"));
+        assert_eq!(exp["svg_precision"]["default"], json!(3));
+        assert_eq!(exp["svg_outline_text"]["default"], json!(false));
+        assert_eq!(exp["pdf_outline_text"]["default"], json!(false));
+        assert_eq!(exp["strict"]["default"], json!(false));
+
+        let archive = archive_manifest_schema();
+        assert_eq!(archive["properties"]["format"]["default"], json!("curvebook-archive"));
+        assert_eq!(archive["properties"]["schema_version"]["default"], json!(curvebook_doc::CURRENT_SCHEMA_VERSION));
+
+        let journal = journal_record_schema();
+        assert_eq!(journal["$defs"]["JournalOpRecord"]["properties"]["format_version"]["default"], json!(1));
+        assert_eq!(journal["$defs"]["JournalLockLease"]["properties"]["format_version"]["default"], json!(1));
+        assert_eq!(journal["$defs"]["JournalLockLease"]["properties"]["host_id"]["default"], serde_json::Value::Null);
+        assert_eq!(journal["$defs"]["JournalLockLease"]["properties"]["document_path"]["default"], serde_json::Value::Null);
+
+        let plate = plate_map_schema();
+        assert_eq!(plate["properties"]["format_version"]["default"], json!(1));
     }
 
     #[test]

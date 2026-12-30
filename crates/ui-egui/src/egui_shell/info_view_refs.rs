@@ -371,6 +371,228 @@ pub(super) fn render_formatted_markdown_preview(ui: &mut egui::Ui, markdown: &st
     }
 }
 
+pub(super) fn render_paired_data_table_row(
+    ui: &mut egui::Ui,
+    doc: &ProjectDocument,
+    info: &InfoSheet,
+    tokens: &crate::egui_shell::Tokens,
+    enabled: bool,
+    meta: &mut crate::egui_shell::FrameInspectMeta,
+    intents: &mut crate::egui_shell::PendingUiIntents,
+) {
+    use crate::egui_shell::ui_kit::elided_galley;
+    use crate::egui_shell::{FrameInspectEntryInput, UiIntent, widgets};
+    use crate::i18n::tr_or_fallback;
+    use crate::inspect::ZLayer;
+    use egui::{CornerRadius, FontId, Pos2, RichText, Sense, Vec2};
+    use serde_json::{Value, json};
+
+    let locale = tokens.locale;
+    let label_text = tr_or_fallback(locale, "info.paired_table.label", "Paired Data Table");
+    let none_label = tr_or_fallback(locale, "info.paired_table.none", "None (Standalone)");
+    let no_tables_label = tr_or_fallback(locale, "info.paired_table.no_tables", "No Data Tables");
+    let frozen_label = tr_or_fallback(locale, "nav.frozen_badge", "Frozen");
+
+    let paired_sheets: Vec<&curvebook_doc::DataSheet> = doc.data_sheets.iter().filter(|ds| ds.info_sheet_id.as_ref() == Some(&info.id)).collect();
+    let display_text = if doc.data_sheets.is_empty() {
+        no_tables_label.to_owned()
+    } else if paired_sheets.is_empty() {
+        none_label.to_owned()
+    } else if paired_sheets.len() == 1 {
+        paired_sheets[0].title.clone()
+    } else {
+        format!("{} (+{})", paired_sheets[0].title, paired_sheets.len() - 1)
+    };
+
+    let dd_enabled = enabled && !doc.data_sheets.is_empty();
+    let dd_disabled_reason = if !enabled {
+        Some("modal dialog is active")
+    } else if doc.data_sheets.is_empty() {
+        Some(tr_or_fallback(locale, "nav.disabled_need_data", "Create a Data table first"))
+    } else {
+        None
+    };
+
+    let min_h = tokens.metrics.min_hit_target_pt;
+    let row_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
+    let mut picked: Option<Option<SheetId>> = None;
+
+    let render_dropdown = |ui: &mut egui::Ui, meta: &mut crate::egui_shell::FrameInspectMeta, picked: &mut Option<Option<SheetId>>, dd_w: f32| {
+        let a11y = format!("{label_text}: {display_text}");
+        let dd = widgets::dropdown(("info.paired_data_table", info.id.as_str()), RichText::new(&display_text).size(tokens.metrics.font_ui_small_pt))
+            .width(dd_w)
+            .height(min_h)
+            .emphasized_border(true)
+            .enabled(dd_enabled)
+            .disabled_reason(dd_disabled_reason.map(str::to_owned))
+            .accessible_name(a11y)
+            .show_ui(ui, |popup_ui| {
+                let row_w = popup_ui.available_width().max(dd_w - 8.0);
+                let pad_x = tokens.metrics.space_md;
+
+                let all_paired_frozen = !paired_sheets.is_empty() && paired_sheets.iter().all(|ds| ds.frozen);
+                let none_selected = paired_sheets.is_empty();
+                let none_enabled = !all_paired_frozen;
+                let (none_rect, none_resp) =
+                    popup_ui.allocate_exact_size(Vec2::new(row_w, min_h), if none_enabled { Sense::click() } else { Sense::hover() });
+                if none_enabled {
+                    widgets::paint_hover_row(
+                        popup_ui,
+                        none_rect,
+                        CornerRadius::same(tokens.metrics.radius_md),
+                        none_resp.hovered(),
+                        none_selected,
+                        tokens,
+                    );
+                }
+                let none_fg = if !none_enabled {
+                    tokens.text_disabled
+                } else if none_selected {
+                    tokens.selected_accent_text()
+                } else {
+                    tokens.text_primary
+                };
+                let text_x = none_rect.left() + pad_x;
+                let max_w = (none_rect.right() - pad_x - text_x).max(20.0);
+                let (galley, elided) = elided_galley(popup_ui.painter(), none_label, row_font.clone(), none_fg, max_w, false);
+                popup_ui.painter().with_clip_rect(none_rect.shrink(tokens.metrics.space_xxs)).galley(
+                    Pos2::new(text_x, none_rect.center().y - galley.size().y * 0.5),
+                    galley,
+                    none_fg,
+                );
+                let none_a11y = none_label.to_owned();
+                none_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::MenuItem, none_enabled, none_selected, none_a11y.clone()));
+                meta.record_response(
+                    popup_ui,
+                    &none_resp,
+                    FrameInspectEntryInput {
+                        widget_id: "info.paired_table.opt.none",
+                        role: "menuitem",
+                        label: none_label,
+                        command_id: Some("info.linkToDataSheet"),
+                        value: Some(json!(none_selected)),
+                        enabled: none_enabled,
+                        disabled_reason: (!none_enabled).then_some(frozen_label),
+                        z_layer: ZLayer::DropdownMenu,
+                        ellipsized: elided,
+                        full_label: elided.then_some(none_label),
+                    },
+                );
+                if none_resp.clicked() && none_enabled {
+                    *picked = Some(None);
+                }
+
+                for (idx, ds) in doc.data_sheets.iter().enumerate() {
+                    let is_selected = ds.info_sheet_id.as_ref() == Some(&info.id);
+                    let opt_enabled = !ds.frozen;
+                    let opt_wid = format!("info.paired_table.opt.{idx}");
+                    let (row_rect, row_resp) =
+                        popup_ui.allocate_exact_size(Vec2::new(row_w, min_h), if opt_enabled { Sense::click() } else { Sense::hover() });
+                    if opt_enabled {
+                        widgets::paint_hover_row(
+                            popup_ui,
+                            row_rect,
+                            CornerRadius::same(tokens.metrics.radius_md),
+                            row_resp.hovered(),
+                            is_selected,
+                            tokens,
+                        );
+                    }
+                    let fg = if !opt_enabled {
+                        tokens.text_disabled
+                    } else if is_selected {
+                        tokens.selected_accent_text()
+                    } else {
+                        tokens.text_primary
+                    };
+                    let rx = row_rect.left() + pad_x;
+                    let rw = (row_rect.right() - pad_x - rx).max(20.0);
+                    let (lbl_galley, lbl_elided) = elided_galley(popup_ui.painter(), &ds.title, row_font.clone(), fg, rw, false);
+                    popup_ui.painter().with_clip_rect(row_rect.shrink(tokens.metrics.space_xxs)).galley(
+                        Pos2::new(rx, row_rect.center().y - lbl_galley.size().y * 0.5),
+                        lbl_galley,
+                        fg,
+                    );
+                    let item_a11y = ds.title.clone();
+                    row_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::MenuItem, opt_enabled, is_selected, item_a11y.clone()));
+                    meta.record_response(
+                        popup_ui,
+                        &row_resp,
+                        FrameInspectEntryInput {
+                            widget_id: &opt_wid,
+                            role: "menuitem",
+                            label: &ds.title,
+                            command_id: Some("info.linkToDataSheet"),
+                            value: Some(json!(is_selected)),
+                            enabled: opt_enabled,
+                            disabled_reason: (!opt_enabled).then_some(frozen_label),
+                            z_layer: ZLayer::DropdownMenu,
+                            ellipsized: lbl_elided,
+                            full_label: lbl_elided.then_some(ds.title.as_str()),
+                        },
+                    );
+                    if row_resp.clicked() && opt_enabled {
+                        *picked = Some(Some(ds.id.clone()));
+                    }
+                }
+            });
+        meta.record_response(
+            ui,
+            &dd.response,
+            FrameInspectEntryInput {
+                widget_id: "info.paired_data_table",
+                role: "combobox",
+                label: label_text,
+                command_id: Some("info.linkToDataSheet"),
+                value: Some(json!(display_text)),
+                enabled: dd_enabled,
+                disabled_reason: dd_disabled_reason,
+                z_layer: ZLayer::Workspace,
+                ellipsized: false,
+                full_label: None,
+            },
+        );
+    };
+
+    let avail_w = ui.available_width();
+    if avail_w < 240.0 {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = tokens.metrics.space_xxs;
+            ui.add(egui::Label::new(RichText::new(label_text).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted)).truncate());
+            render_dropdown(ui, meta, &mut picked, avail_w.max(48.0));
+        });
+    } else {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = tokens.metrics.space_sm;
+            ui.label(RichText::new(label_text).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
+            let dd_w = ui.available_width().max(48.0);
+            render_dropdown(ui, meta, &mut picked, dd_w);
+        });
+    }
+
+    if let Some(target_ds_opt) = picked {
+        let mut commands: Vec<(String, Value)> = Vec::new();
+        for existing in &paired_sheets {
+            if !existing.frozen && target_ds_opt.as_ref() != Some(&existing.id) {
+                commands.push((String::from("info.linkToDataSheet"), json!({ "data_sheet_id": existing.id.as_str(), "info_sheet_id": Value::Null })));
+            }
+        }
+        if let Some(target_ds_id) = target_ds_opt
+            && doc.data_sheet(&target_ds_id).is_some_and(|ds| ds.info_sheet_id.as_ref() != Some(&info.id))
+        {
+            commands
+                .push((String::from("info.linkToDataSheet"), json!({ "data_sheet_id": target_ds_id.as_str(), "info_sheet_id": info.id.as_str() })));
+        }
+        if commands.len() == 1 {
+            if let Some((cmd_id, params)) = commands.pop() {
+                intents.push_engine(cmd_id, params);
+            }
+        } else if commands.len() > 1 {
+            intents.push(UiIntent::EngineCommandGroup { commands });
+        }
+    }
+}
+
 pub(super) fn render_file_and_linked_sources_summary(
     ui: &mut egui::Ui,
     app: &crate::UiApp,

@@ -355,3 +355,41 @@ fn edge_05_tied_predictors_replicates_and_n3_deming_duplicate_points() {
     assert_approx_eq(param_val(&nl_rep, "K"), 0.5, 1e-6, 1e-6, "nl K");
     assert!(nl_rep.lack_of_fit.is_some());
 }
+
+#[test]
+fn curve_overlay_with_exact_zero_dose_samples_positive_decades_logarithmically() {
+    let model = get_builtin_model("agonist_vs_response_4pl").unwrap();
+    // Concentration-scale 4PL with exact X = 0 vehicle plus 6 decades [1e-9 .. 1e-4].
+    let bottom = 5.0_f64;
+    let top = 100.0_f64;
+    let ec50 = 1e-6_f64;
+    let hill = 1.2_f64;
+    let xs = [0.0, 1e-9, 1e-8, 1e-7, 3e-7, 1e-6, 3e-6, 1e-5, 1e-4];
+    let ys: Vec<f64> = xs.iter().map(|&x| if x == 0.0 { bottom } else { bottom + (top - bottom) / (1.0 + (ec50 / x).powf(hill)) }).collect();
+    let ds = [series_xy(0, "DoseResponse", &xs, &ys)];
+    let fit = fit_default(model.as_ref(), &ds);
+    assert_eq!(fit.status, FitStatus::Converged);
+
+    let overlay = fit.datasets[0].curve_overlay.as_ref().expect("fitted curve overlay");
+    assert!(overlay.converged);
+    assert!(overlay.points.len() >= 100, "expected dense curve samples, got {}", overlay.points.len());
+    assert_eq!(overlay.points[0].x, 0.0, "must emit exact x = 0.0 sample");
+    assert_approx_eq(overlay.points[0].y, bottom, 1e-4, 1e-4, "y(0) matches bottom plateau");
+
+    // Verify strict monotonicity across all emitted sample x coordinates.
+    for pair in overlay.points.windows(2) {
+        assert!(pair[1].x > pair[0].x, "curve overlay x must be strictly increasing: {} vs {}", pair[0].x, pair[1].x);
+    }
+
+    // Verify linear bridge samples exist strictly inside (0, min_pos_x * 0.5).
+    let bridge_count = overlay.points.iter().filter(|p| p.x > 0.0 && p.x < 0.5e-9).count();
+    assert!(bridge_count >= 1, "expected smooth linear bridge samples in (0, min_pos_x * 0.5)");
+
+    // Verify dense log-spaced coverage across every positive decade [1e-9 .. 1e-4].
+    for exp in -9..-4 {
+        let lo = 10.0_f64.powi(exp);
+        let hi = 10.0_f64.powi(exp + 1);
+        let in_decade = overlay.points.iter().filter(|p| p.x >= lo && p.x <= hi).count();
+        assert!(in_decade >= 20, "expected >= 20 log-spaced samples in decade [1e{exp}, 1e{}], got {in_decade}", exp + 1);
+    }
+}

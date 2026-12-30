@@ -3,6 +3,9 @@
 mod column_roles;
 mod compare_groups;
 mod descriptive;
+mod key_gates;
+#[cfg(test)]
+mod key_gates_tests;
 mod regression_fit;
 mod spec_build;
 mod survival_multivariate;
@@ -10,8 +13,8 @@ mod survival_multivariate;
 mod tests;
 
 use curvebook_doc::{
-    AnalysisKind, DocError, ErrorCode, FitMethod, FrequencyDistributionSpec, GraphSheet, MAX_SHEETS_PER_PROJECT, MultivariateSpec, ProjectDocument,
-    ResultSheet, ResultStatus, SheetId, StudyIntent,
+    AnalysisKind, DocError, ErrorCode, FitMethod, FrequencyDistributionSpec, GraphSheet, MAX_SHEETS_PER_PROJECT, ProjectDocument, ResultSheet,
+    ResultStatus, SheetId, StudyIntent,
 };
 #[cfg(test)]
 use curvebook_doc::{MultiplicityMethod, XyTable};
@@ -39,14 +42,15 @@ use column_roles::{
     NamedColumns, assign_columns_from_selection, clear_unexplicit_mv_columns_on_selection_change, highest_stored_mv_column,
     keep_columns_within_selection,
 };
+use key_gates::{clear_stale_dependent_fields_on_update, validate_contradictory_params, validate_map_keys_for_kind};
 use spec_build::{
-    KeyValidationMode, apply_bool_opt_checked, apply_enum_field, apply_opt_enum_field, apply_usize_field, is_mv_numeric_var, opt_bool_checked,
-    opt_f64_checked, opt_str_checked,
+    apply_bool_opt_checked, apply_enum_field, apply_opt_enum_field, apply_usize_field, is_mv_numeric_var, opt_bool_checked, opt_f64_checked,
+    opt_str_checked,
 };
 use spec_build::{
     apply_kind_patch_and_overrides, apply_metadata_updates, build_analysis_spec, extract_clean_patch_map, has_explicit_alpha_param,
-    kind_multiplicity_threshold, kind_object_has_multiplicity_threshold, reject_extra_keys_without_creation, resolve_kind_shorthand,
-    sync_multiplicity_and_confidence, validate_confidence_percent, validate_map_keys_for_kind,
+    has_explicit_multiplicity_param, kind_multiplicity_threshold, kind_object_has_multiplicity_threshold, reject_extra_keys_without_creation,
+    resolve_kind_shorthand, sync_multiplicity_and_confidence, validate_and_resolve_spec_for_sheet_with_km_default, validate_confidence_percent,
 };
 #[cfg(test)]
 use spec_build::{domain_prefix, validate_domain_and_compat};
@@ -194,11 +198,8 @@ pub(crate) fn analysis_kind_schema(_gen: &mut schemars::SchemaGenerator) -> sche
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct AnalyzeRunParams {
-    #[allow(dead_code)]
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
+#[serde(deny_unknown_fields)]
+pub struct AnalyzeRunParams {}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RunAnalysisParams {
@@ -757,21 +758,37 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
     let explicit_col = combined.get("column").is_some_and(|v| !v.is_null())
         || cleaned_patch_val.as_ref().and_then(Value::as_object).is_some_and(|m| m.get("column").is_some_and(|c| !c.is_null()));
 
+    let effective_params = match &cleaned_patch_map {
+        Some(patch_map) => {
+            let mut merged = combined.clone();
+            if let Value::Object(ref mut obj) = merged {
+                for (k, v) in patch_map {
+                    obj.insert(k.clone(), v.clone());
+                }
+            }
+            merged
+        }
+        None => combined.clone(),
+    };
     let kind_replaced = parsed.kind.is_some();
     let mut next_kind = if let Some(ref kind_val) = parsed.kind {
         if kind_val.is_object() {
             deserialize_strict(kind_val, "/kind")?
         } else {
             let name = kind_val.as_str().ok_or_else(|| bad_input("`kind` must be string or object"))?.trim().to_ascii_lowercase();
-            resolve_kind_shorthand(&name, &combined, Some(source_ds_initial), &path_policy)?
+            resolve_kind_shorthand(&name, &effective_params, Some(source_ds_initial), &path_policy)?
         }
     } else {
         updated.kind.clone()
     };
-    apply_kind_patch_and_overrides(&mut next_kind, &combined)?;
-    if let Some(ref patch_val) = cleaned_patch_val {
-        apply_kind_patch_and_overrides(&mut next_kind, patch_val)?;
+    validate_contradictory_params(&next_kind, &parsed.extra)?;
+    if let Some(ref patch_map) = cleaned_patch_map {
+        validate_contradictory_params(&next_kind, patch_map)?;
     }
+    if let Value::Object(ref eff_map) = effective_params {
+        validate_contradictory_params(&next_kind, eff_map)?;
+    }
+    apply_kind_patch_and_overrides(&mut next_kind, &effective_params)?;
     let kind_is_explicit_object = parsed.kind.as_ref().is_some_and(Value::is_object);
     if !kind_is_explicit_object {
         let is_given = |key: &str| {
@@ -783,6 +800,12 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
             reml: is_given("mixed_effects_reml"),
         };
         compare_groups::apply_factorial_rm_defaults(&mut next_kind, Some(&updated.kind), given);
+    }
+    if !kind_is_explicit_object
+        && !kind_replaced
+        && let Value::Object(ref eff_map) = effective_params
+    {
+        clear_stale_dependent_fields_on_update(&mut next_kind, eff_map);
     }
     regression_fit::reconcile_updated_nonlinear_equation_id(&mut next_kind, explicit_eq_id_patch, explicit_custom_dsl_patch, &path_policy);
     // CB-1685: clear inherited auto-populated MV columns when `selected_data_sets` changes on a partial update,
@@ -805,6 +828,18 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
             updated.selected_data_sets.clear();
         }
     }
+    if let AnalysisKind::BlandAltman(ref mut ba) = updated.kind {
+        let named = NamedColumns::new(&combined, cleaned_patch_val.as_ref());
+        if ba.xy_compare_x_vs_y == Some(false) && !named.has_in_kind("xy_y_column") {
+            ba.xy_y_column = None;
+        } else if ba.xy_compare_x_vs_y == Some(true) && !named.has_in_kind("column_a") && !named.has_in_kind("column_b") {
+            ba.column_a = 0;
+            ba.column_b = 1;
+        }
+    }
+    if kind_replaced && !kind_is_explicit_object {
+        compare_groups::apply_new_one_sample_multiplicity_default(&mut updated, source_ds_initial, &effective_params);
+    }
     let kind_has_threshold = kind_object_has_multiplicity_threshold(&combined);
     let kind_threshold_changed = kind_has_threshold
         && kind_multiplicity_threshold(&updated.kind).is_some_and(|next| prev_mult_threshold.is_none_or(|prev| (next - prev).abs() > 1e-12));
@@ -822,18 +857,9 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
     };
     sync_multiplicity_and_confidence(&mut updated, eff_explicit_conf, eff_explicit_alpha)?;
 
-    validate_map_keys_for_kind(&updated.kind, &parsed.extra, KeyValidationMode::UpdateParamsTopLevel, "parameter")?;
+    validate_map_keys_for_kind(&updated.kind, source_kind, &parsed.extra, "parameter")?;
     if let Some(ref patch_map) = cleaned_patch_map {
-        validate_map_keys_for_kind(&updated.kind, patch_map, KeyValidationMode::UpdateParamsNested, "parameter in `params`")?;
-    }
-    if matches!(updated.kind, AnalysisKind::LinearRegression(_))
-        && let Some(rules_val) = parsed.extra.get("parameter_rules")
-    {
-        let _ = regression_fit::parse_parameter_rules(rules_val)?;
-    }
-    if matches!(updated.kind, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { .. })) {
-        let _ = opt_bool_checked(&combined, "correlation_all_pairs")?;
-        let _ = opt_bool_checked(&combined, "correlation_heatmap")?;
+        validate_map_keys_for_kind(&updated.kind, source_kind, patch_map, "parameter in `params`")?;
     }
 
     if !updated.kind.descriptor().user_creatable {
@@ -849,7 +875,16 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
         )
         .with_remediation("Choose an analysis kind compatible with the source table archetype."));
     }
-    validate_and_resolve_spec_for_sheet(source_ds_initial, &mut updated, (kind_replaced || explicit_sel).then_some(explicit_empty_selection))?;
+    let apply_km_mult_default = kind_replaced
+        && !kind_is_explicit_object
+        && !has_explicit_multiplicity_param(&combined)
+        && !cleaned_patch_val.as_ref().is_some_and(has_explicit_multiplicity_param);
+    validate_and_resolve_spec_for_sheet_with_km_default(
+        source_ds_initial,
+        &mut updated,
+        (kind_replaced || explicit_sel).then_some(explicit_empty_selection),
+        apply_km_mult_default,
+    )?;
 
     if let Some(res) = doc.result_sheet_mut(&id) {
         res.analysis = updated;
@@ -920,6 +955,10 @@ pub(crate) fn exec_analysis_retarget_data(ctx: &mut Ctx<'_>, parsed: RetargetDat
     let mut updated = existing_rs.analysis.clone();
     let source_changed = updated.source_sheet_id.as_ref() != Some(&new_source);
 
+    if parsed.clear_selected_data_sets == Some(true) && parsed.selected_data_sets.is_some() {
+        return Err(bad_input("cannot combine `clear_selected_data_sets: true` with `selected_data_sets`")
+            .with_remediation("Pass `clear_selected_data_sets: true` to clear the selection, or pass `selected_data_sets` to set a new selection."));
+    }
     let next_selected = if parsed.clear_selected_data_sets == Some(true) {
         Vec::new()
     } else if let Some(ref vals) = parsed.selected_data_sets {
@@ -937,6 +976,7 @@ pub(crate) fn exec_analysis_retarget_data(ctx: &mut Ctx<'_>, parsed: RetargetDat
     updated.retarget_source(new_source.clone(), new_table_kind, next_selected)?;
     if source_changed && let AnalysisKind::BlandAltman(ref mut ba) = updated.kind {
         ba.xy_compare_x_vs_y = None;
+        ba.xy_y_column = None;
     }
     let new_source_ds = require_analyzable_data_sheet(doc, &new_source)?;
     let mut reset_notice = None;

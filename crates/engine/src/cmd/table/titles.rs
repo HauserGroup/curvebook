@@ -193,26 +193,100 @@ pub struct SetRowTitlesParams {
     pub title: Option<String>,
 }
 
+fn row_title_at(arch: &TableArchetype, row: usize) -> String {
+    let slice: &[String] = match arch {
+        TableArchetype::Xy(t) => &t.row_titles,
+        TableArchetype::Column(t) => &t.row_titles,
+        TableArchetype::Grouped(t) => &t.row_titles,
+        TableArchetype::Contingency(t) => &t.row_titles,
+        TableArchetype::Survival(t) => &t.row_titles,
+        TableArchetype::PartsOfWhole(t) => &t.slice_labels,
+        TableArchetype::MultipleVariables(t) => &t.row_titles,
+        TableArchetype::Nested(t) => &t.row_titles,
+    };
+    slice.get(row).cloned().unwrap_or_default()
+}
+
+fn propagate_volcano_pinned_label_renames(doc: &mut ProjectDocument, sheet_id: &SheetId, renames: &[(String, String)]) {
+    let active_renames: Vec<(&str, &str)> = renames
+        .iter()
+        .filter_map(|(old, new)| {
+            let o = old.trim();
+            let n = new.trim();
+            (!o.is_empty() && !n.is_empty() && o != n).then_some((o, n))
+        })
+        .collect();
+    if active_renames.is_empty() {
+        return;
+    }
+    let matching_results: BTreeSet<SheetId> =
+        doc.result_sheets.iter().filter(|rs| rs.analysis.source_sheet_id.as_ref() == Some(sheet_id)).map(|rs| rs.id.clone()).collect();
+    for gs in &mut doc.graph_sheets {
+        if gs.spec.volcano.pinned_labels.is_empty() {
+            continue;
+        }
+        let targets_sheet = gs.spec.primary_source_sheet_id == *sheet_id || matching_results.contains(&gs.spec.primary_source_sheet_id);
+        if !targets_sheet {
+            continue;
+        }
+        for pinned in &mut gs.spec.volcano.pinned_labels {
+            let trimmed = pinned.trim();
+            if let Some((_, new_name)) = active_renames
+                .iter()
+                .find(|(old_name, _)| *old_name == trimmed)
+                .or_else(|| active_renames.iter().find(|(old_name, _)| old_name.eq_ignore_ascii_case(trimmed)))
+                && new_name.len() <= curvebook_doc::MAX_VOLCANO_PINNED_LABEL_BYTES
+            {
+                *pinned = (*new_name).to_owned();
+            }
+        }
+    }
+}
+
 pub(crate) fn exec_set_row_titles(ctx: &mut Ctx<'_>, p: SetRowTitlesParams) -> Result<CommandOutcome, EngineError> {
+    if p.titles.is_some() {
+        if p.row.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/row", "`row` cannot be combined with batch `titles`"));
+        }
+        if p.title.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/title", "`title` cannot be combined with batch `titles`"));
+        }
+    } else if p.row.is_some() && p.start_row.is_some() {
+        return Err(crate::cmd::helpers::bad_input_ptr("/start_row", "`start_row` applies only with batch `titles`, not single `row`"));
+    }
     if let Some(ref title) = p.title {
         validate_title(title)?;
     }
-    let (id, updated, recalc) = mutate_data_sheet_and_recalc(ctx, &p.sheet_id, false, |ds| {
-        let mut updated = 0usize;
-        if let Some(titles) = p.titles {
-            let start_row = p.start_row.unwrap_or(0);
-            validate_row_title_batch(&ds.archetype, start_row, &titles)?;
-            for (offset, title) in titles.into_iter().enumerate() {
-                set_row_title(&mut ds.archetype, start_row.saturating_add(offset), title)?;
-                updated = updated.saturating_add(1);
+    let raw_id = p.sheet_id.clone();
+    let (id, updated, recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
+        let mut renames: Vec<(String, String)> = Vec::new();
+        let updated = {
+            let ds = require_unfrozen_data_sheet_mut(doc, id)?;
+            let mut updated = 0usize;
+            if let Some(titles) = p.titles {
+                let start_row = p.start_row.unwrap_or(0);
+                validate_row_title_batch(&ds.archetype, start_row, &titles)?;
+                for (offset, title) in titles.into_iter().enumerate() {
+                    let row = start_row.saturating_add(offset);
+                    let old_t = row_title_at(&ds.archetype, row);
+                    let new_t = title.clone().unwrap_or_default();
+                    set_row_title(&mut ds.archetype, row, title)?;
+                    renames.push((old_t, new_t));
+                    updated = updated.saturating_add(1);
+                }
+            } else {
+                let row = p.row.ok_or_else(|| {
+                    bad_input("table.setRowTitles requires `titles` or `row`").with_remediation("Supply a `titles` array or a single `row` index.")
+                })?;
+                let old_t = row_title_at(&ds.archetype, row);
+                let new_t = p.title.clone().unwrap_or_default();
+                set_row_title(&mut ds.archetype, row, p.title)?;
+                renames.push((old_t, new_t));
+                updated = 1;
             }
-        } else {
-            let row = p.row.ok_or_else(|| {
-                bad_input("table.setRowTitles requires `titles` or `row`").with_remediation("Supply a `titles` array or a single `row` index.")
-            })?;
-            set_row_title(&mut ds.archetype, row, p.title)?;
-            updated = 1;
-        }
+            updated
+        };
+        propagate_volcano_pinned_label_renames(doc, id, &renames);
         Ok(updated)
     })?;
     Ok(recalc.outcome(
@@ -545,8 +619,25 @@ pub(super) fn propagate_mv_variable_renames(doc: &mut ProjectDocument, sheet_id:
             }
         }
     }
+    let mut mv_chain: Vec<SheetId> = vec![sheet_id.clone()];
+    let mut cursor = 0;
+    while let Some(curr) = mv_chain.get(cursor).cloned() {
+        cursor += 1;
+        for rs in &doc.result_sheets {
+            if rs.analysis.source_sheet_id.as_ref() == Some(&curr)
+                && matches!(
+                    &rs.analysis.kind,
+                    AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { roles, .. })
+                        if roles.as_ref().is_none_or(curvebook_doc::ExtractRoleBindings::is_empty)
+                )
+                && !mv_chain.contains(&rs.id)
+            {
+                mv_chain.push(rs.id.clone());
+            }
+        }
+    }
     for rs in &mut doc.result_sheets {
-        if rs.analysis.source_sheet_id.as_ref() == Some(sheet_id)
+        if rs.analysis.source_sheet_id.as_ref().is_some_and(|src| mv_chain.contains(src))
             && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, roles, .. }) =
                 &mut rs.analysis.kind
         {
@@ -580,6 +671,17 @@ pub(super) fn propagate_mv_variable_renames(doc: &mut ProjectDocument, sheet_id:
             }
         }
     }
+    for ds_other in &mut doc.data_sheets {
+        for region in &mut ds_other.linked_regions {
+            if let curvebook_doc::LinkSource::InternalSheet { sheet_id: ref src_id, .. } = region.spec.source
+                && mv_chain.contains(src_id)
+                && let Some(pred) = region.spec.filter.exclude_row_predicate.as_mut()
+                && let Some(rewritten) = rewrite_mv_formula_with_case_aliases(pred, old_titles, &renames, &identity_titles)
+            {
+                *pred = rewritten;
+            }
+        }
+    }
 }
 
 fn exec_set_titles_with_id(command_id: &str, ctx: &mut Ctx<'_>, p: SetTitlesParams) -> Result<CommandOutcome, EngineError> {
@@ -587,6 +689,20 @@ fn exec_set_titles_with_id(command_id: &str, ctx: &mut Ctx<'_>, p: SetTitlesPara
         return Err(bad_input(format!("cannot combine `titles` with single `title` in `{command_id}`"))
             .with_remediation("Supply either `titles` (with optional `start_col`) or single `title` with `col`, not both.")
             .with_details(json!({ "pointer": "/titles" })));
+    }
+    if p.titles.is_some() && p.col.is_some() {
+        return Err(crate::cmd::helpers::bad_input_ptr("/col", "`col` applies only with single `title`, not batch `titles`"));
+    }
+    if p.title.is_some() && p.start_col.is_some() {
+        return Err(crate::cmd::helpers::bad_input_ptr("/start_col", "`start_col` applies only with batch `titles`, not single `title`"));
+    }
+    if p.titles.is_none() && p.title.is_none() {
+        if p.col.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/col", "`col` requires `title`"));
+        }
+        if p.start_col.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/start_col", "`start_col` requires `titles`"));
+        }
     }
     if p.title.is_some() && p.col.is_none() {
         return Err(bad_input("missing required `col` for single `title` update")
@@ -611,8 +727,9 @@ fn exec_set_titles_with_id(command_id: &str, ctx: &mut Ctx<'_>, p: SetTitlesPara
     let (id, updated, recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
         let downstream_formulas = collect_downstream_mv_formulas(doc, id);
         let downstream_role_names = collect_downstream_mv_role_names(doc, id);
-        let (old_mv_titles, updated): (Option<Vec<String>>, usize) = {
+        let (old_mv_titles, row_renames, updated): (Option<Vec<String>>, Vec<(String, String)>, usize) = {
             let ds = require_unfrozen_data_sheet_mut(doc, id)?;
+            let mut row_renames: Vec<(String, String)> = Vec::new();
             let old: Option<Vec<String>> = match &ds.archetype {
                 TableArchetype::MultipleVariables(mv) => Some(mv.variables.iter().map(|v| v.title.clone()).collect()),
                 _ => None,
@@ -682,17 +799,23 @@ fn exec_set_titles_with_id(command_id: &str, ctx: &mut Ctx<'_>, p: SetTitlesPara
             }
             if let Some(row_titles) = p.row_titles {
                 for (idx, title) in row_titles.into_iter().enumerate() {
+                    let old_t = row_title_at(&ds.archetype, idx);
+                    let new_t = title.clone().unwrap_or_default();
                     set_row_title(&mut ds.archetype, idx, title)?;
+                    row_renames.push((old_t, new_t));
                     updated = updated.saturating_add(1);
                 }
             }
             if updated == 0 {
                 return Err(bad_input(format!("{command_id} applied zero title updates")));
             }
-            (old, updated)
+            (old, row_renames, updated)
         };
         if let Some(old_titles) = old_mv_titles.as_deref() {
             propagate_mv_variable_renames(doc, id, old_titles);
+        }
+        if !row_renames.is_empty() {
+            propagate_volcano_pinned_label_renames(doc, id, &row_renames);
         }
         Ok(updated)
     })?;
@@ -734,6 +857,16 @@ pub struct SetSubcolumnTitlesParams {
 }
 
 pub(crate) fn exec_set_subcolumn_titles(ctx: &mut Ctx<'_>, p: SetSubcolumnTitlesParams) -> Result<CommandOutcome, EngineError> {
+    if p.titles.is_some() {
+        if p.subcol.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/subcol", "`subcol` cannot be combined with batch `titles`"));
+        }
+        if p.title.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/title", "`title` cannot be combined with batch `titles`"));
+        }
+    } else if p.start_subcol.is_some() {
+        return Err(crate::cmd::helpers::bad_input_ptr("/start_subcol", "`start_subcol` applies only with batch `titles`, not single `subcol`"));
+    }
     if let Some(ref title) = p.title {
         validate_title(title)?;
     }
@@ -819,8 +952,8 @@ pub(crate) fn exec_set_display_decimals(ctx: &mut Ctx<'_>, p: SetDisplayDecimals
     let col = p.col;
     let x_column = p.x_column;
     let (id, updated, recalc) = mutate_data_sheet_and_recalc(ctx, &raw_id, false, |ds| {
-        if x_column == Some(true) && !matches!(ds.archetype, TableArchetype::Xy(_)) {
-            return Err(bad_input("`x_column: true` is only supported on XY tables")
+        if x_column.is_some() && !matches!(ds.archetype, TableArchetype::Xy(_)) {
+            return Err(bad_input("`x_column` is only supported on XY tables")
                 .with_remediation("Omit `x_column` or select an XY data table.")
                 .with_details(json!({ "pointer": "/x_column" })));
         }

@@ -9,20 +9,21 @@ use curvebook_doc::{
 };
 
 use crate::EngineError;
-use crate::cmd::helpers::{remap_point_overrides_on_permute_rows, shift_point_overrides_on_insert_rows};
+use crate::cmd::helpers::{remap_point_overrides_on_delete_rows, remap_point_overrides_on_permute_rows, shift_point_overrides_on_insert_rows};
 
 /// Mapping of zero-based row indices across a structural row edit (`table.insertRows`,
-/// `table.sortRows`, or `PlacementMode::InsertRows` paste/import).
+/// `table.deleteRows`, `table.sortRows`, `table.reverseRows`, or `PlacementMode::InsertRows` paste/import).
 #[derive(Debug, Clone)]
 pub(crate) enum RowMap {
     Insert { start_row: usize, count: usize, old_rows: usize },
     Permute { inv_perm: Vec<usize> },
+    Delete { deleted_rows_sorted: Vec<usize>, old_rows: usize },
 }
 
 impl RowMap {
     pub(crate) const fn old_row_count(&self) -> usize {
         match self {
-            Self::Insert { old_rows, .. } => *old_rows,
+            Self::Insert { old_rows, .. } | Self::Delete { old_rows, .. } => *old_rows,
             Self::Permute { inv_perm } => inv_perm.len(),
         }
     }
@@ -31,6 +32,7 @@ impl RowMap {
         match self {
             Self::Insert { count, old_rows, .. } => old_rows.saturating_add(*count),
             Self::Permute { inv_perm } => inv_perm.len(),
+            Self::Delete { deleted_rows_sorted, old_rows } => old_rows.saturating_sub(deleted_rows_sorted.len()),
         }
     }
 
@@ -44,6 +46,10 @@ impl RowMap {
                 }
             }
             Self::Permute { inv_perm } => inv_perm.get(old_row).copied(),
+            Self::Delete { deleted_rows_sorted, .. } => match deleted_rows_sorted.binary_search(&old_row) {
+                Ok(_) => None,
+                Err(before) => Some(old_row.saturating_sub(before)),
+            },
         }
     }
 
@@ -72,6 +78,13 @@ impl RowMap {
                     max_new = max_new.max(mapped);
                 }
                 if max_new.saturating_sub(min_new) == end_row.saturating_sub(start_row) { Some((min_new, max_new)) } else { None }
+            }
+            Self::Delete { deleted_rows_sorted, .. } => {
+                let before_start = deleted_rows_sorted.partition_point(|&r| r < start_row);
+                if deleted_rows_sorted.get(before_start).is_some_and(|&r| r <= end_row) {
+                    return None;
+                }
+                Some((start_row.saturating_sub(before_start), end_row.saturating_sub(before_start)))
             }
         }
     }
@@ -104,24 +117,60 @@ pub(super) fn resolve_factorial_multiplicity_target_factor(
     radices.iter().enumerate().find_map(|(f_idx, &len)| (len >= 2 && indices.iter().all(|&i| i < len)).then_some(f_idx))
 }
 
-fn remap_multiplicity_indices(mult: &mut MultiplicitySpec, map_idx: impl Fn(usize) -> Option<usize>) {
-    if let MultiplicityMethod::Dunnett { control_column } = &mut mult.method
-        && let Some(mapped) = map_idx(*control_column)
-    {
-        *control_column = mapped;
-    }
-    if let Some(ref mut ctrl) = mult.control_column
-        && let Some(mapped) = map_idx(*ctrl)
-    {
-        *ctrl = mapped;
-    }
-    if let Some(ref mut pairs) = mult.selected_pairs {
-        for (a, b) in pairs.iter_mut() {
-            if let Some(na) = map_idx(*a) {
-                *a = na;
+fn remap_multiplicity_indices(
+    mult: &mut MultiplicitySpec,
+    map_idx: impl Fn(usize) -> Option<usize>,
+    is_delete: bool,
+    sheet_title: &str,
+    warnings: &mut Vec<String>,
+) {
+    if let MultiplicityMethod::Dunnett { control_column } = &mut mult.method {
+        match map_idx(*control_column) {
+            Some(mapped) => *control_column = mapped,
+            None if is_delete => {
+                let old = *control_column;
+                *control_column = 0;
+                warnings.push(format!("Result sheet `{sheet_title}`: Dunnett control row {old} was deleted; reset to row 0"));
             }
-            if let Some(nb) = map_idx(*b) {
+            None => {}
+        }
+    }
+    if let Some(ctrl) = mult.control_column {
+        match map_idx(ctrl) {
+            Some(mapped) => mult.control_column = Some(mapped),
+            None if is_delete => {
+                mult.control_column = None;
+                warnings.push(format!("Result sheet `{sheet_title}`: cleared deleted control row {ctrl} from multiplicity settings"));
+            }
+            None => {}
+        }
+    }
+    if let Some(pairs) = &mut mult.selected_pairs {
+        if is_delete {
+            let before_len = pairs.len();
+            pairs.retain_mut(|(a, b)| {
+                let (Some(na), Some(nb)) = (map_idx(*a), map_idx(*b)) else { return false };
+                *a = na;
                 *b = nb;
+                true
+            });
+            if pairs.len() < before_len {
+                warnings.push(format!(
+                    "Result sheet `{sheet_title}`: dropped {} multiplicity pair(s) referencing deleted row(s)",
+                    before_len - pairs.len()
+                ));
+            }
+            if pairs.is_empty() {
+                mult.selected_pairs = None;
+            }
+        } else {
+            for (a, b) in pairs.iter_mut() {
+                if let Some(na) = map_idx(*a) {
+                    *a = na;
+                }
+                if let Some(nb) = map_idx(*b) {
+                    *b = nb;
+                }
             }
         }
     }
@@ -200,17 +249,49 @@ pub(crate) fn validate_row_edit_preserves_analysis_windows(
 /// Move the table cells named by brackets and results on `target_sheet_id` with their rows.
 ///
 /// A frozen result keeps its numbers but still names cells of the live table, so it moves too.
-fn remap_compared_cells_for_row_edit(doc: &mut ProjectDocument, target_sheet_id: &SheetId, row_map: &RowMap) {
-    let move_cell = |cell: &mut ComparedCell| {
-        if let Some(row) = row_map.map_row(cell.row) {
-            cell.row = row;
-        }
-    };
+/// When rows are deleted, brackets or compared cells referencing a deleted row are dropped.
+fn remap_compared_cells_for_row_edit(doc: &mut ProjectDocument, target_sheet_id: &SheetId, row_map: &RowMap, warnings: &mut Vec<String>) {
+    let is_delete = matches!(row_map, RowMap::Delete { .. });
     for gs in doc.graph_sheets.iter_mut().filter(|gs| gs.spec.primary_source_sheet_id == *target_sheet_id) {
-        gs.spec.comparisons.iter_mut().filter_map(|b| b.cells.as_mut()).flatten().for_each(move_cell);
+        if is_delete {
+            let before = gs.spec.comparisons.len();
+            gs.spec.comparisons.retain_mut(|b| {
+                let Some(cells) = b.cells.as_mut() else { return true };
+                for cell in cells.iter_mut() {
+                    let Some(row) = row_map.map_row(cell.row) else { return false };
+                    cell.row = row;
+                }
+                true
+            });
+            if gs.spec.comparisons.len() < before {
+                warnings.push(format!(
+                    "Graph `{}` dropped {} comparison bracket(s) referencing deleted row(s)",
+                    gs.id,
+                    before - gs.spec.comparisons.len()
+                ));
+            }
+        } else {
+            gs.spec.comparisons.iter_mut().filter_map(|b| b.cells.as_mut()).flatten().for_each(|cell: &mut ComparedCell| {
+                if let Some(row) = row_map.map_row(cell.row) {
+                    cell.row = row;
+                }
+            });
+        }
     }
     for rs in doc.result_sheets.iter_mut().filter(|rs| rs.analysis.source_sheet_id.as_ref() == Some(target_sheet_id)) {
-        rs.comparison_cells.iter_mut().for_each(|c| move_cell(&mut c.cell));
+        if is_delete {
+            rs.comparison_cells.retain_mut(|c| {
+                let Some(row) = row_map.map_row(c.cell.row) else { return false };
+                c.cell.row = row;
+                true
+            });
+        } else {
+            rs.comparison_cells.iter_mut().for_each(|c| {
+                if let Some(row) = row_map.map_row(c.cell.row) {
+                    c.cell.row = row;
+                }
+            });
+        }
     }
 }
 
@@ -241,6 +322,17 @@ impl PreselectedCells {
     /// left alone. A cell that is gone gets a number that no table has, so the analysis fails instead of
     /// comparing another cell.
     pub(crate) fn follow_size_change(before_edit: Option<Self>, doc: &mut ProjectDocument, root_sheet_id: &SheetId) {
+        Self::follow_size_change_impl(before_edit, doc, root_sheet_id, false);
+    }
+
+    /// Renumber pairs after `table.importCsv`; when `replaced` is true, two-way `preselected_pairs`
+    /// were already remapped by unique column title (`F25`), so only `three_way` row-width changes
+    /// are adjusted here.
+    pub(crate) fn follow_size_change_after_import(before_edit: Option<Self>, doc: &mut ProjectDocument, root_sheet_id: &SheetId, replaced: bool) {
+        Self::follow_size_change_impl(before_edit, doc, root_sheet_id, replaced);
+    }
+
+    fn follow_size_change_impl(before_edit: Option<Self>, doc: &mut ProjectDocument, root_sheet_id: &SheetId, only_three_way: bool) {
         let Some(Self { shape, pairs }) = before_edit else {
             return;
         };
@@ -251,6 +343,9 @@ impl PreselectedCells {
             let Some(AnalysisKind::FactorialAnova(spec)) = doc.result_sheets.iter_mut().find(|rs| rs.id == id).map(|rs| &mut rs.analysis.kind) else {
                 continue;
             };
+            if only_three_way && !spec.three_way {
+                continue;
+            }
             let (old_width, new_width) = if spec.three_way { (shape.0, new_shape.0) } else { (shape.1, new_shape.1) };
             if spec.preselected_pairs != before || new_width == old_width {
                 continue;
@@ -285,9 +380,104 @@ fn follows_shape_of(doc: &ProjectDocument, rs: &ResultSheet, root_sheet_id: &She
 }
 
 fn remap_eliminated_outlier_rows(rs: &mut ResultSheet, sheet_id: &SheetId, row_map: &RowMap) {
-    for outlier in rs.eliminated_outliers.iter_mut().filter(|o| o.sheet_id == *sheet_id) {
-        if let Some(new_row) = row_map.map_row(outlier.row) {
+    if matches!(row_map, RowMap::Delete { .. }) {
+        rs.eliminated_outliers.retain_mut(|outlier| {
+            if outlier.sheet_id != *sheet_id {
+                return true;
+            }
+            let Some(new_row) = row_map.map_row(outlier.row) else { return false };
             outlier.row = new_row;
+            true
+        });
+    } else {
+        for outlier in rs.eliminated_outliers.iter_mut().filter(|o| o.sheet_id == *sheet_id) {
+            if let Some(new_row) = row_map.map_row(outlier.row) {
+                outlier.row = new_row;
+            }
+        }
+    }
+}
+
+fn remap_grouped_preselected_pairs_for_row_edit(
+    preselected_pairs: &mut Vec<(usize, usize)>,
+    map_flat: impl Fn(usize) -> Option<usize>,
+    is_delete: bool,
+    rs_title: &str,
+    warnings: &mut Vec<String>,
+) {
+    if is_delete {
+        let before = preselected_pairs.len();
+        preselected_pairs.retain_mut(|(a, b)| {
+            let (Some(na), Some(nb)) = (map_flat(*a), map_flat(*b)) else {
+                return false;
+            };
+            *a = na;
+            *b = nb;
+            true
+        });
+        if preselected_pairs.len() < before {
+            warnings.push(format!(
+                "Result sheet `{rs_title}`: dropped {} preselected cell pair(s) referencing deleted row(s)",
+                before - preselected_pairs.len()
+            ));
+        }
+    } else {
+        for (a, b) in preselected_pairs {
+            if let Some(na) = map_flat(*a) {
+                *a = na;
+            }
+            if let Some(nb) = map_flat(*b) {
+                *b = nb;
+            }
+        }
+    }
+}
+
+fn remap_factorial_anova_for_row_edit(
+    spec: &mut curvebook_doc::FactorialAnovaSpec,
+    curr_cols: usize,
+    row_map: &RowMap,
+    rs_title: &str,
+    warnings: &mut Vec<String>,
+) {
+    let is_mv = !spec.multifactor_columns.is_empty() || spec.response_column.is_some();
+    if is_mv {
+        return;
+    }
+    let old_rows = row_map.old_row_count();
+    let new_rows = row_map.new_row_count();
+    let is_delete = matches!(row_map, RowMap::Delete { .. });
+    if !spec.three_way {
+        let radices = [old_rows, curr_cols];
+        let target_f = resolve_factorial_multiplicity_target_factor(&spec.multiplicity, spec.control_factor, &radices);
+        if target_f == Some(0) {
+            remap_multiplicity_indices(&mut spec.multiplicity, |r| row_map.map_row(r), is_delete, rs_title, warnings);
+        } else if target_f == Some(1) && spec.control_factor.is_none() && old_rows < 2 && new_rows >= 2 {
+            spec.control_factor = Some(1);
+        }
+        if !spec.preselected_pairs.is_empty() && curr_cols > 0 {
+            remap_grouped_preselected_pairs_for_row_edit(
+                &mut spec.preselected_pairs,
+                |flat| row_map.map_row(flat / curr_cols).and_then(|nr| nr.checked_mul(curr_cols)?.checked_add(flat % curr_cols)),
+                is_delete,
+                rs_title,
+                warnings,
+            );
+        }
+    } else {
+        let radices = [2, 2, old_rows];
+        let target_f = resolve_factorial_multiplicity_target_factor(&spec.multiplicity, spec.control_factor, &radices);
+        if target_f == Some(2) {
+            remap_multiplicity_indices(&mut spec.multiplicity, |r| row_map.map_row(r), is_delete, rs_title, warnings);
+        }
+        if !spec.preselected_pairs.is_empty() && old_rows > 0 {
+            remap_grouped_preselected_pairs_for_row_edit(
+                &mut spec.preselected_pairs,
+                |flat| row_map.map_row(flat % old_rows).and_then(|nr| (flat / old_rows).checked_mul(new_rows)?.checked_add(nr)),
+                is_delete,
+                rs_title,
+                warnings,
+            );
         }
     }
 }
@@ -303,12 +493,12 @@ pub(crate) fn remap_dependents_for_row_edit(
     warnings: &mut Vec<String>,
 ) -> Result<(), EngineError> {
     validate_row_edit_preserves_analysis_windows(doc, root_sheet_id, row_map)?;
-    let Some((root_kind, root_cols)) = doc.data_sheet(root_sheet_id).map(|ds| (ds.kind(), ds.archetype.column_count())) else {
+    let Some((root_kind, root_cols)) = doc.resolve_source_data_sheet(root_sheet_id).map(|ds| (ds.kind(), ds.archetype.column_count())) else {
         return Ok(());
     };
 
-    let old_rows = row_map.old_row_count();
     let new_rows = row_map.new_row_count();
+    let is_delete = matches!(row_map, RowMap::Delete { .. });
     let mut visited: HashSet<SheetId> = HashSet::from([root_sheet_id.clone()]);
     let mut queue: VecDeque<(SheetId, TableKind, usize)> = VecDeque::from([(root_sheet_id.clone(), root_kind, root_cols)]);
 
@@ -316,12 +506,14 @@ pub(crate) fn remap_dependents_for_row_edit(
         match row_map {
             RowMap::Insert { start_row, count, .. } => shift_point_overrides_on_insert_rows(doc, &curr_id, *start_row, *count),
             RowMap::Permute { inv_perm } => remap_point_overrides_on_permute_rows(doc, &curr_id, inv_perm),
+            RowMap::Delete { deleted_rows_sorted, .. } => remap_point_overrides_on_delete_rows(doc, &curr_id, deleted_rows_sorted),
         }
         if curr_kind == TableKind::Grouped {
-            remap_compared_cells_for_row_edit(doc, &curr_id, row_map);
+            remap_compared_cells_for_row_edit(doc, &curr_id, row_map, warnings);
         }
 
         let mut next_transforms: Vec<(SheetId, TableKind, usize)> = Vec::new();
+        let mut transposed_children: Vec<(SheetId, TableKind, super::SourceRemapMeta)> = Vec::new();
         let mut non_preserving_children: Vec<SheetId> = Vec::new();
         for rs in &mut doc.result_sheets {
             if rs.is_imported() {
@@ -331,6 +523,7 @@ pub(crate) fn remap_dependents_for_row_edit(
             if rs.analysis.source_sheet_id.as_ref() != Some(&curr_id) {
                 continue;
             }
+            let rs_title = rs.analysis.effective_title().to_owned();
 
             match &mut rs.analysis.kind {
                 AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline { baseline_kind, .. }) => {
@@ -342,58 +535,20 @@ pub(crate) fn remap_dependents_for_row_edit(
                     }
                 }
                 AnalysisKind::FactorialAnova(spec) => {
-                    let is_mv = !spec.multifactor_columns.is_empty() || spec.response_column.is_some();
-                    if !is_mv && curr_kind == TableKind::Grouped {
-                        if !spec.three_way {
-                            let radices = [old_rows, curr_cols];
-                            let target_f = resolve_factorial_multiplicity_target_factor(&spec.multiplicity, spec.control_factor, &radices);
-                            if target_f == Some(0) {
-                                remap_multiplicity_indices(&mut spec.multiplicity, |r| row_map.map_row(r));
-                            } else if target_f == Some(1) && spec.control_factor.is_none() && old_rows < 2 && new_rows >= 2 {
-                                spec.control_factor = Some(1);
-                            }
-                            if !spec.preselected_pairs.is_empty() && curr_cols > 0 {
-                                for (a, b) in &mut spec.preselected_pairs {
-                                    if let Some(na) =
-                                        row_map.map_row(*a / curr_cols).and_then(|nr| nr.checked_mul(curr_cols)?.checked_add(*a % curr_cols))
-                                    {
-                                        *a = na;
-                                    }
-                                    if let Some(nb) =
-                                        row_map.map_row(*b / curr_cols).and_then(|nr| nr.checked_mul(curr_cols)?.checked_add(*b % curr_cols))
-                                    {
-                                        *b = nb;
-                                    }
-                                }
-                            }
-                        } else {
-                            let radices = [2, 2, old_rows];
-                            let target_f = resolve_factorial_multiplicity_target_factor(&spec.multiplicity, spec.control_factor, &radices);
-                            if target_f == Some(2) {
-                                remap_multiplicity_indices(&mut spec.multiplicity, |r| row_map.map_row(r));
-                            }
-                            if !spec.preselected_pairs.is_empty() && old_rows > 0 {
-                                for (a, b) in &mut spec.preselected_pairs {
-                                    if let Some(na) =
-                                        row_map.map_row(*a % old_rows).and_then(|nr| (*a / old_rows).checked_mul(new_rows)?.checked_add(nr))
-                                    {
-                                        *a = na;
-                                    }
-                                    if let Some(nb) =
-                                        row_map.map_row(*b % old_rows).and_then(|nr| (*b / old_rows).checked_mul(new_rows)?.checked_add(nr))
-                                    {
-                                        *b = nb;
-                                    }
-                                }
-                            }
-                        }
+                    if curr_kind == TableKind::Grouped {
+                        remap_factorial_anova_for_row_edit(spec, curr_cols, row_map, &rs_title, warnings);
                     }
                 }
                 AnalysisKind::Contingency(spec) => {
-                    if let Some(ref mut r) = spec.nnt_treatment_row
-                        && let Some(nr) = row_map.map_row(*r)
-                    {
-                        *r = nr;
+                    if let Some(r) = spec.nnt_treatment_row {
+                        match row_map.map_row(r) {
+                            Some(nr) => spec.nnt_treatment_row = Some(nr),
+                            None if is_delete => {
+                                spec.nnt_treatment_row = None;
+                                warnings.push(format!("Result sheet `{rs_title}`: cleared deleted NNT treatment row {r}"));
+                            }
+                            None => {}
+                        }
                     }
                 }
                 AnalysisKind::Transform(_)
@@ -433,13 +588,10 @@ pub(crate) fn remap_dependents_for_row_edit(
             if rs.frozen {
                 continue;
             }
-            if transform_preserves_row_indices(rs) {
-                let (out_kind, out_cols) = result_sheet_output_shape(rs, curr_kind, curr_cols);
-                next_transforms.push((rs.id.clone(), out_kind, out_cols));
-            } else if rs.analyzable_data.is_some() {
-                non_preserving_children.push(rs.id.clone());
-            }
+            classify_row_edit_child(rs, curr_kind, curr_cols, &mut next_transforms, &mut transposed_children, &mut non_preserving_children);
         }
+
+        remap_transposed_children_for_row_edit(doc, &transposed_children, row_map, new_rows, warnings);
 
         for (child_id, child_kind, child_cols) in next_transforms {
             if visited.insert(child_id.clone()) {
@@ -455,4 +607,61 @@ pub(crate) fn remap_dependents_for_row_edit(
         }
     }
     Ok(())
+}
+
+fn classify_row_edit_child(
+    rs: &ResultSheet,
+    curr_kind: TableKind,
+    curr_cols: usize,
+    next_transforms: &mut Vec<(SheetId, TableKind, usize)>,
+    transposed_children: &mut Vec<(SheetId, TableKind, super::SourceRemapMeta)>,
+    non_preserving_children: &mut Vec<SheetId>,
+) {
+    if transform_preserves_row_indices(rs) {
+        let (out_kind, out_cols) = result_sheet_output_shape(rs, curr_kind, curr_cols);
+        next_transforms.push((rs.id.clone(), out_kind, out_cols));
+    } else if matches!(&rs.analysis.kind, AnalysisKind::Transform(TransformAnalysisSpec::Transpose { .. }))
+        && let Some(ref az) = rs.analyzable_data
+    {
+        transposed_children.push((rs.id.clone(), az.kind(), super::SourceRemapMeta::from_data_sheet(az)));
+    } else if rs.analyzable_data.is_some() {
+        non_preserving_children.push(rs.id.clone());
+    }
+}
+
+fn remap_transposed_children_for_row_edit(
+    doc: &mut ProjectDocument,
+    transposed_children: &[(SheetId, TableKind, super::SourceRemapMeta)],
+    row_map: &RowMap,
+    new_rows: usize,
+    warnings: &mut Vec<String>,
+) {
+    let is_delete = matches!(row_map, RowMap::Delete { .. });
+    for (child_id, child_kind, child_meta) in transposed_children {
+        let cols = match row_map {
+            RowMap::Insert { start_row, count, old_rows } => {
+                (0..*old_rows).map(|r| super::ColMapTarget::Exact(if r >= *start_row { r.saturating_add(*count) } else { r })).collect()
+            }
+            RowMap::Permute { inv_perm } => inv_perm.iter().map(|&new_r| super::ColMapTarget::Exact(new_r)).collect(),
+            RowMap::Delete { deleted_rows_sorted, old_rows } => (0..*old_rows)
+                .map(|r| match deleted_rows_sorted.binary_search(&r) {
+                    Ok(_) => super::ColMapTarget::Unmappable,
+                    Err(before) => super::ColMapTarget::Exact(r.saturating_sub(before)),
+                })
+                .collect(),
+        };
+        let col_plan = super::ConversionColPlan {
+            cols,
+            x_injected_at_col0: false,
+            preserves_cell_shape: true,
+            transposes_row_subcol: false,
+            target_table_kind: *child_kind,
+            converted_col_count: new_rows,
+        };
+        if is_delete {
+            warnings.extend(super::remap_result_and_graph_dependents_for_delete(doc, child_id, &col_plan, child_meta, None));
+        } else {
+            warnings.extend(super::remap_result_and_graph_dependents(doc, child_id, &col_plan, child_meta, None));
+        }
+    }
 }

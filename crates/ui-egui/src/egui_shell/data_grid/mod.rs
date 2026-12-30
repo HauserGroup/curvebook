@@ -10,6 +10,7 @@ mod inline_edit;
 mod linked_regions;
 mod multi_archetype;
 mod mv_roles;
+mod nested_header;
 mod shared;
 pub(crate) mod shortcuts;
 #[cfg(test)]
@@ -30,6 +31,7 @@ use super::{FrameInspectMeta, LayoutMetrics, PendingUiIntents, Tokens};
 pub use headers::column_design_hint_tag;
 pub use inline_edit::{commit_standard_inline_edit, take_active_grid_inline_edit_intents};
 pub use multi_archetype::build_duplicate_column_intent_for_col;
+pub use nested_header::{NestedHierarchyCounts, NestedHierarchyCountsCache, compute_nested_hierarchy_counts};
 pub(in crate::egui_shell) use shared::{
     LinkedRegionIssue, ScrollCellTarget, effective_column_display_decimals, format_cell_into_with_decimals, is_linked_region_broken,
     linked_region_issue, scroll_cell_into_view,
@@ -117,6 +119,9 @@ pub struct ColumnGridEguiState {
     /// Fallback per-sheet column profiling cache used when [`render_data_grid`] is invoked standalone
     /// outside [`super::EguiShellViewState`] (the shell shares `views.column_profiles`).
     pub fallback_column_profiles: super::ColumnProfileCache,
+    /// Revision-cached biological-unit and technical-measurement counts for [`TableArchetype::Nested`]
+    /// (`pitfalls.md` #20).
+    pub nested_counts_cache: NestedHierarchyCountsCache,
 }
 
 impl Default for ColumnGridEguiState {
@@ -139,6 +144,7 @@ impl Default for ColumnGridEguiState {
             active_find_matches: None,
             pending_scroll_target: None,
             fallback_column_profiles: super::ColumnProfileCache::default(),
+            nested_counts_cache: NestedHierarchyCountsCache::default(),
         }
     }
 }
@@ -201,8 +207,10 @@ pub(in crate::egui_shell) fn selected_x_bounds_for_sheet(
             return Some((r0, r1.min(max_row), s0, s1.min(max_sub)));
         }
     }
-    let (xr, xs) = app.grid.active_x_cell_for_sheet(&ds.id)?;
-    (xr <= max_row && xs <= max_sub).then_some((xr, xr, xs, xs))
+    let ((ar, asub), (xr, xs)) = app.grid.active_x_range_for_sheet(&ds.id)?;
+    let (r0, r1) = (ar.min(xr), ar.max(xr));
+    let (s0, s1) = (asub.min(xs), asub.max(xs));
+    (r0 <= max_row && s0 <= max_sub).then_some((r0, r1.min(max_row), s0, s1.min(max_sub)))
 }
 
 /// Per-frame layout/rendering options passed into [`render_column_grid`].

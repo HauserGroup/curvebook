@@ -476,7 +476,7 @@ fn audit_121_issue_11_nearly_flat_3pl_open_upper_logec50_and_top() {
     nl_11.identifiability_mode = Some(curvebook_doc::IdentifiabilityMode::IdentifyAmbiguousFits);
     let rs_11 = exec_nl(&sheet_11, nl_11);
     let ptab = find_tab(&rs_11, "nonlinear_parameters");
-    let ci_col = ptab.column_headers.iter().position(|h| h == "Confidence Interval").unwrap();
+    let ci_col = ptab.column_headers.iter().position(|h| h == "95% Confidence Interval").unwrap();
     for needle in ["LogEC50", "Top"] {
         assert!(
             ptab.row_labels
@@ -537,7 +537,7 @@ mod fit_report_clarity_and_null_diag {
         }
 
         let ptab = find_tab(&rs_indep, "nonlinear_parameters");
-        assert_eq!(ptab.footnotes.len(), 1);
+        assert!(ptab.footnotes.len() == 2 && ptab.footnotes[1].starts_with("Asymptotic SEs omitted"), "{:?}", ptab.footnotes);
         let footnote = &ptab.footnotes[0];
         assert!(footnote.contains("R² = "), "footnote must use Unicode R²: {footnote}");
         assert!(!footnote.contains("R2 ="), "footnote must not use ASCII R2: {footnote}");
@@ -682,7 +682,7 @@ mod fit_report_clarity_and_null_diag {
         nl_df0.profile_likelihood_ci = false;
         let rs_df0 = exec_nl(&sheet_df0, nl_df0);
         let ptab_df0 = find_tab(&rs_df0, "nonlinear_parameters");
-        let ci_col = ptab_df0.column_headers.iter().position(|h| h == "Confidence Interval").unwrap();
+        let ci_col = ptab_df0.column_headers.iter().position(|h| h == "95% Confidence Interval").unwrap();
         for row in &ptab_df0.rows {
             assert_eq!(
                 row[ci_col],
@@ -705,7 +705,7 @@ mod fit_report_clarity_and_null_diag {
             nl_sing.identifiability_mode = Some(mode);
             let rs_sing = exec_nl(&sheet_sing, nl_sing);
             let ptab_sing = find_tab(&rs_sing, "nonlinear_parameters");
-            let ci_col_s = ptab_sing.column_headers.iter().position(|h| h == "Confidence Interval").unwrap();
+            let ci_col_s = ptab_sing.column_headers.iter().position(|h| h == "95% Confidence Interval").unwrap();
             let c_row = tab_row(&rs_sing, "nonlinear_parameters", "C");
             assert_eq!(
                 c_row[ci_col_s],
@@ -724,7 +724,7 @@ mod fit_report_clarity_and_null_diag {
         nl_mixed.summary_parameter = Some("Slope".to_owned());
         let rs_mixed = exec_nl(&sheet_mixed, nl_mixed);
         let ptab_mixed = find_tab(&rs_mixed, "nonlinear_parameters");
-        let ci_col_m = ptab_mixed.column_headers.iter().position(|h| h == "Confidence Interval").unwrap();
+        let ci_col_m = ptab_mixed.column_headers.iter().position(|h| h == "95% Confidence Interval").unwrap();
         let slope_a = tab_row(&rs_mixed, "nonlinear_parameters", "Slope [10]");
         assert!(matches!(slope_a[0], ResultCell::Number { value, .. } if (value - 2.0).abs() < 1e-6));
         assert_eq!(slope_a[ci_col_m], ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable });
@@ -732,7 +732,7 @@ mod fit_report_clarity_and_null_diag {
         assert!(matches!(slope_b[ci_col_m], ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), upper: CiBound::Finite(_) }));
 
         let sum_mixed = find_tab(&rs_mixed, "nonlinear_parameter_summary");
-        let sum_ci_col = sum_mixed.column_headers.iter().position(|h| h == "Confidence Interval").unwrap();
+        let sum_ci_col = sum_mixed.column_headers.iter().position(|h| h == "95% Confidence Interval").unwrap();
         assert_eq!(sum_mixed.rows[0][sum_ci_col], ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable });
         assert!(matches!(sum_mixed.rows[1][sum_ci_col], ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), upper: CiBound::Finite(_) }));
 
@@ -744,7 +744,7 @@ mod fit_report_clarity_and_null_diag {
         nl_mm.identifiability_mode = Some(IdentifiabilityMode::IdentifyAmbiguousFits);
         let rs_mm = exec_nl(&sheet_mm, nl_mm);
         let vmax_row = tab_row(&rs_mm, "nonlinear_parameters", "Vmax");
-        let ci_col_mm = find_tab(&rs_mm, "nonlinear_parameters").column_headers.iter().position(|h| h == "Confidence Interval").unwrap();
+        let ci_col_mm = find_tab(&rs_mm, "nonlinear_parameters").column_headers.iter().position(|h| h == "95% Confidence Interval").unwrap();
         assert!(
             matches!(vmax_row[ci_col_mm], ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), upper: CiBound::Open }),
             "expected finite lower and Open upper profile CI for Vmax, got {:?}",

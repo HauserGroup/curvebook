@@ -1,6 +1,6 @@
 //! Experimental Design and Repeated-Measures / Sphericity tabs for the One-Way ANOVA modal.
 
-use curvebook_doc::{MixedModelDfMethod, MultiplicityMethod, OneWayMethod, ResidualCovariance};
+use curvebook_doc::{MixedModelDfMethod, OneWayMethod, ResidualCovariance};
 use curvebook_math::SafeClamp;
 use egui::{CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use serde_json::json;
@@ -8,14 +8,14 @@ use serde_json::json;
 use crate::i18n::tr;
 use crate::modal_predicates::{
     ControlEnablement, is_reml_mixed_effects_active, r1_paired_or_matched_allowed_for_selection, r1_sphericity_or_reml_control,
-    r1b_post_hoc_option_enabled, r1b_sphericity_correction, r2_assume_gaussian_allowed, r2_one_way_lognormal_allowed_for_method,
-    r2_trimmed_or_robust_raw_allowed, source_table_shape,
+    r1b_sphericity_correction, r2_assume_gaussian_allowed, r2_one_way_lognormal_allowed_for_method, r2_trimmed_or_robust_raw_allowed,
+    source_table_shape,
 };
 
-use super::super::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, edit_analysis_draft};
-use super::super::stats_modals::{AnovaTerm, TrimPercentFieldCtx, anova_term_definition, multiplicity_term_definition, render_trim_percent_input};
+use super::super::form_ctx::{CheckItem, FormCtx, SegmentItem, edit_analysis_draft};
+use super::super::stats_modals::{AnovaTerm, TrimPercentFieldCtx, anova_term_definition, render_trim_percent_input};
 use super::super::{PendingUiIntents, StatParamsIntent, UiIntent};
-use super::helpers::{modal_clipped_text, multiplicity_hover_help, post_hoc_banner_name, render_alpha_stepper, render_multiplicity_dropdown};
+use super::helpers::{modal_clipped_text, render_alpha_stepper, render_multiplicity_dropdown};
 use super::{AnovaModalEguiState, TabRenderCtx};
 
 pub(super) fn render_tab_experimental_design(
@@ -246,20 +246,7 @@ fn render_design_controls_left(
         "Choose which pairs of groups to compare and how to adjust p-values for multiple testing.",
     );
     render_multiplicity_dropdown(form, rc, reml_active, "anova_tab1_mult", intents);
-
-    if let Some((_, wid)) = form.radio_grid(
-        [(MultiplicityMethod::TukeyHsd, "edit.post_hoc.tukey"), (MultiplicityMethod::DunnRankSum, "edit.post_hoc.dunn")].into_iter().map(
-            |(method, wid)| {
-                RadioItem::new(wid, post_hoc_banner_name(rc.locale, method), (method, wid))
-                    .with_enablement(r1b_post_hoc_option_enabled(rc.ep.assume_gaussian, reml_active, method))
-                    .with_tooltip(multiplicity_hover_help(rc.locale, method))
-                    .with_definition(multiplicity_term_definition(rc.locale, method))
-            },
-        ),
-        |(method, _)| rc.anova.multiplicity.method == *method,
-    ) {
-        intents.push(UiIntent::DialogWidgetClick { widget_id: String::from(wid) });
-    }
+    form.ui.add_space(form.tokens.metrics.space_xs);
 
     render_alpha_stepper(form, rc, intents);
 }
@@ -278,7 +265,17 @@ fn render_design_right_pane(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>, reml_
     );
     let source_sheet_id = rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
     let selected_sets = rc.ep.draft.as_ref().map_or(&[][..], |d| d.selected_data_sets.as_slice());
-    super::super::stats_modals::render_dataset_checklist_with_title(form, rc.doc, source_sheet_id, selected_sets, false, intents);
+    let one_sample_explicit =
+        rc.ep.draft.as_ref().is_some_and(|d| matches!(&d.kind, curvebook_doc::AnalysisKind::TwoGroupComparison(tg) if tg.method.is_one_sample()));
+    super::super::stats_modals::render_dataset_checklist_with_title(
+        form,
+        rc.doc,
+        source_sheet_id,
+        selected_sets,
+        false,
+        one_sample_explicit,
+        intents,
+    );
 }
 
 fn draw_experimental_design_schematic(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>, reml_active: bool, intents: &mut PendingUiIntents) {
@@ -383,11 +380,12 @@ pub(super) fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRender
     let is_rm_method = matches!(rc.anova.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. });
     let eff_sphericity = rc.anova.effective_sphericity_correction();
     let gg_checked = is_rm_method && eff_sphericity == curvebook_doc::RmSphericityCorrection::GreenhouseGeisser;
+    let hf_checked = is_rm_method && eff_sphericity == curvebook_doc::RmSphericityCorrection::HuynhFeldt && !reml_active;
     let assume_sph_checked = is_rm_method && eff_sphericity == curvebook_doc::RmSphericityCorrection::None && !reml_active;
 
     form.section_title_with_tooltip(
         "Repeated-Measures Sphericity & Mixed-Effects REML",
-        "Control sphericity correction (Greenhouse\u{2013}Geisser) or REML mixed-effects modeling for repeated measures and missing values.",
+        "Control sphericity correction (Greenhouse\u{2013}Geisser or Huynh\u{2013}Feldt) or REML mixed-effects modeling for repeated measures and missing values.",
     );
     if form.modal_checkbox_with_definition(
         "edit.sphericity.geisser_greenhouse",
@@ -397,6 +395,21 @@ pub(super) fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRender
         anova_term_definition(rc.locale, AnovaTerm::GeisserGreenhouse),
     ) {
         intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.sphericity.geisser_greenhouse") });
+    }
+    if form.modal_radio("edit.sphericity.huynh_feldt", "Apply Huynh\u{2013}Feldt sphericity correction (epsilon)", hf_checked, &sph_en)
+        && !hf_checked
+        && let Some(spec) = rc.ep.draft.as_ref()
+    {
+        edit_analysis_draft(spec, intents, |kind| {
+            if let curvebook_doc::AnalysisKind::OneWayAnova(a) = kind {
+                a.sphericity_correction = Some(curvebook_doc::RmSphericityCorrection::HuynhFeldt);
+                if let OneWayMethod::RepeatedMeasures { geisser_greenhouse } | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse } =
+                    &mut a.method
+                {
+                    *geisser_greenhouse = true;
+                }
+            }
+        });
     }
     if form.modal_radio("edit.rm.assume_sphericity", "Assume sphericity (unadjusted df)", assume_sph_checked, &sph_en) && !assume_sph_checked {
         intents.push(UiIntent::StatParams(StatParamsIntent::SetGeisserGreenhouse { enabled: false }));

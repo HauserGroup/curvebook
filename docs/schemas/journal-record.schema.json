@@ -9,6 +9,7 @@
           "type": "integer"
         },
         "document_path": {
+          "default": null,
           "minLength": 1,
           "type": [
             "string",
@@ -16,11 +17,13 @@
           ]
         },
         "format_version": {
+          "default": 1,
           "maximum": 1,
           "minimum": 1,
           "type": "integer"
         },
         "host_id": {
+          "default": null,
           "minLength": 1,
           "type": [
             "string",
@@ -55,6 +58,8 @@
           "type": "integer"
         },
         "format_version": {
+          "default": 1,
+          "description": "Persisted journal record schema version (legacy entries omitting this field default to 1; current writers emit 2).",
           "maximum": 2,
           "minimum": 1,
           "type": "integer"

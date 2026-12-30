@@ -724,11 +724,29 @@ pub(super) fn handle_multi_keyboard_shortcuts(ui: &mut Ui, mctx: &MultiGridCtx<'
         return;
     }
 
-    // I2.5 / CB-162: Row selection (`table.selectRow`, default `Shift+Space`) and column selection (`table.selectCol`).
+    // I2.5 / CB-162: Select All (`Cmd+A`), row selection (`table.selectRow` / `ui.select.row`, default `Shift+Space`),
+    // and column selection (`table.selectCol` / `ui.select.column`).
     if geom.row_count > 0 && geom.total_flat_cols > 0 {
-        let row_combo = app.shortcuts.active_combo("table.selectRow").unwrap_or("Shift+Space");
+        let select_all_combo = app.shortcuts.active_combo("ui.select.all").filter(|s| !s.is_empty()).unwrap_or("Cmd+A");
+        if pressed_shortcut_matches_combo(ui, select_all_combo) {
+            fstate.aux.clear_x_selection();
+            fstate.intents.push_ui("ui.select.all", json!({ "sheet_id": ds.id.as_str() }));
+            ui.ctx().request_repaint();
+            return;
+        }
+        let row_combo = app
+            .shortcuts
+            .active_combo("ui.select.row")
+            .filter(|s| !s.is_empty())
+            .or_else(|| app.shortcuts.active_combo("table.selectRow"))
+            .unwrap_or("Shift+Space");
         let col_default = if cfg!(target_os = "macos") { "Ctrl+Alt+Space" } else { "Ctrl+Space" };
-        let col_combo = app.shortcuts.active_combo("table.selectCol").unwrap_or(col_default);
+        let col_combo = app
+            .shortcuts
+            .active_combo("ui.select.column")
+            .filter(|s| !s.is_empty())
+            .or_else(|| app.shortcuts.active_combo("table.selectCol"))
+            .unwrap_or(col_default);
         let row_triggered = pressed_shortcut_matches_combo(ui, row_combo);
         let col_triggered = !row_triggered
             && (pressed_shortcut_matches_combo(ui, col_combo)

@@ -422,21 +422,12 @@ fn analysis_wave20_21_paired_sample_cluster_factorial_and_reports() {
 fn da02_05_patch_analysis_kind_fields_handles_schema_nullable_non_option_fields() {
     let dose_xy =
         xy_sheet("xy1", "Dose", "X", &[-9.0, -8.0, -7.0, -6.0, -5.0, -4.0, -3.0, -2.0], &[("Y", &[10.0, 12.0, 22.0, 52.0, 84.0, 96.0, 99.0, 100.0])]);
-    let mut session = session_with(
-        "DA-02-05",
-        vec![
-            dose_xy,
-            col_sheet("pvals", "PValues", &[("P", &[0.001, 0.015, 0.04, 0.2, 0.6])]),
-            make_col_grid("col2", 2, 5, |c, r| 10.0 + (c as f64) * 3.0 + (r as f64) * 0.5),
-        ],
-    );
+    let pvals = col_sheet("pvals", "PValues", &[("P", &[0.001, 0.015, 0.04, 0.2, 0.6])]);
+    let col2 = make_col_grid("col2", 2, 5, |c, r| 10.0 + (c as f64) * 3.0 + (r as f64) * 0.5);
+    let mut session = session_with("DA-02-05", vec![dose_xy, pvals, col2]);
     run_wire_as_typed(
         &mut session,
         &[
-            (
-                "fit.run",
-                json!({ "sheet_id": "fit-null", "source_sheet_id": "xy1", "kind": "4pl", "identify_unstable_parameters": null, "equation_id": null }),
-            ),
             (
                 "stats.pvalueStack",
                 json!({ "sheet_id": "pstack-null", "source_sheet_id": "pvals", "method": "benjamini_hochberg", "threshold": null }),
@@ -449,10 +440,16 @@ fn da02_05_patch_analysis_kind_fields_handles_schema_nullable_non_option_fields(
         ],
     );
     assert!(matches!(rs(&session, "pstack-null").analysis.kind, AnalysisKind::PValueStack(ref ps) if (ps.threshold - 0.05).abs() < 1e-12));
-    assert!(
-        matches!(rs(&session, "desc-1").analysis.kind, AnalysisKind::DescriptiveStats(ref d) if d.hypothetical_value.is_none() && d.custom_upper_percentile.is_none())
+    let desc_kind = &rs(&session, "desc-1").analysis.kind;
+    assert!(matches!(desc_kind, AnalysisKind::DescriptiveStats(d) if d.hypothetical_value.is_none() && d.custom_upper_percentile.is_none()));
+    assert_bad_inputs(
+        &mut session,
+        &[
+            ("fit.run", json!({ "source_sheet_id": "xy1", "kind": "4pl", "identify_unstable_parameters": null })),
+            ("fit.run", json!({ "source_sheet_id": "xy1", "kind": "4pl", "equation_id": null })),
+            ("stats.run", json!({ "source_sheet_id": "col2", "kind": "bland_altman", "column_a": null })),
+        ],
     );
-    assert_bad_input(&mut session, "stats.run", json!({ "source_sheet_id": "col2", "kind": "bland_altman", "column_a": null }));
 }
 
 #[test]
@@ -784,7 +781,6 @@ fn audit_79_rejects_unknown_and_inapplicable_keys_per_kind() {
                 json!({ "sheet_id": "dun-ok", "source_sheet_id": "col3", "kind": "one_way_anova", "multiplicity": "dunnett", "control_column": 0 }),
             ),
             ("fit.run", json!({ "sheet_id": "lin-hook", "source_sheet_id": "xy1", "kind": "linear" })),
-            ("analysis.updateParams", json!({ "sheet_id": "lin-hook", "parameter_rules": bad_hook_rule })),
         ],
     );
     assert_bad_inputs(
@@ -793,6 +789,7 @@ fn audit_79_rejects_unknown_and_inapplicable_keys_per_kind() {
             ("analysis.updateParams", json!({ "sheet_id": "rm-ok", "bogus": 1 })),
             ("analysis.updateParams", json!({ "sheet_id": "rm-ok", "params": { "bogus": 1 } })),
             ("analysis.updateParams", json!({ "sheet_id": "rm-ok", "control_column": 0 })),
+            ("analysis.updateParams", json!({ "sheet_id": "lin-hook", "parameter_rules": bad_hook_rule })),
             ("analysis.updateParams", json!({ "sheet_id": "lin-hook", "parameter_rules": "invalid" })),
             ("analysis.updateParams", json!({ "sheet_id": "lin-hook", "params": { "parameter_rules": bad_hook_rule } })),
         ],
@@ -1420,8 +1417,7 @@ fn cb058_mv_two_group_defaults_and_explicit_count_validation() {
     assert_bad_inputs(
         &mut session,
         &[
-            ("stats.run", json!({ "source_sheet_id": "mv3", "kind": "one_sample_t", "selected_data_sets": [0, 1] })),
-            ("stats.run", json!({ "source_sheet_id": "mv3", "kind": "one_sample_t", "selected_data_sets": [0, 1], "allow_failed": true })),
+            ("stats.run", json!({ "source_sheet_id": "mv3", "kind": "unpaired_t", "selected_data_sets": [0] })),
             ("stats.run", json!({ "source_sheet_id": "mv3", "kind": "unpaired_t", "selected_data_sets": [0, 1, 2] })),
             ("stats.run", json!({ "source_sheet_id": "mv3", "kind": "unpaired_t", "selected_data_sets": [0, 1, 2], "allow_failed": true })),
         ],

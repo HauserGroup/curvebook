@@ -16,6 +16,7 @@ use super::headers::{MultiColHeaderView, is_factor_title_editing, render_multi_c
 use super::inline_edit::{begin_inline_edit, render_multi_inline_editors};
 use super::linked_regions::{render_link_provenance_strip, render_linked_region_guard_popover};
 use super::mv_roles::{active_mv_formula_operands, render_mv_role_menu_popup};
+use super::nested_header::{NestedSummaryStripSpec, render_nested_summary_strip};
 use super::shared::{
     CellTextStyle, ContextMenuState, GridA11yAnchors, GridContextMenuKind, GridDragOutcome, MultiGridAuxState, MultiGridCtx, MultiGridFrameState,
     SelectionFastLookup, any_pointer_click_in, apply_pending_scroll_target, clamp_multi_scroll, compute_multi_geom, compute_multi_scrollbar_rects,
@@ -77,25 +78,44 @@ pub(super) fn render_multi_archetype_grid(
         state.active_link_popover = None;
         state.context_menu = None;
     }
+    let sheet_just_entered = prev_sheet.as_ref() != Some(&ds.id);
+    if sheet_just_entered
+        && !render_ctx.modal_blocked
+        && render_ctx.pane_focused
+        && app.focus_widget_id.as_deref().is_some_and(|w| w.starts_with("grid."))
+        && (app.grid.active_x_cell_for_sheet(&ds.id).is_some() || app.grid.active_cell_for_sheet(&ds.id).is_some())
+    {
+        set_grid_focus_active(ui, true);
+        if !super::super::ui_kit::is_text_edit_focused(ui.ctx()) {
+            ui.ctx().memory_mut(|m| {
+                if let Some(fid) = m.focused() {
+                    m.surrender_focus(fid);
+                }
+            });
+        }
+    }
     let cur_app_y_sel = app.grid.selection_belongs_to(&ds.id).then_some((
         app.grid.active_cell_for_sheet(&ds.id),
         app.grid.anchor_cell_for_sheet(&ds.id),
         app.grid.selected_coords_for_sheet(&ds.id).len(),
     ));
-    let app_x_cell = app.grid.active_x_cell_for_sheet(&ds.id);
-    if app_x_cell != aux.last_app_x_cell {
-        if let Some(cell) = app_x_cell {
-            if aux.selected_x_cell != Some(cell) {
+    let app_x_range = app.grid.active_x_range_for_sheet(&ds.id);
+    if app_x_range != aux.last_app_x_range {
+        if let Some((anchor, cell)) = app_x_range {
+            if anchor != cell {
+                aux.selected_x_anchor = Some(anchor);
+                aux.selected_x_cell = Some(cell);
+            } else if aux.selected_x_cell != Some(cell) {
                 aux.set_single_x(cell);
             }
         } else {
             aux.clear_x_selection();
         }
-        aux.last_app_x_cell = app_x_cell;
+        aux.last_app_x_range = app_x_range;
     }
     if cur_app_y_sel != aux.last_app_y_selection {
         aux.last_app_y_selection = cur_app_y_sel;
-        if app.grid.active_cell_for_sheet(&ds.id).is_some() && app_x_cell.is_none() {
+        if app.grid.active_cell_for_sheet(&ds.id).is_some() && app_x_range.is_none() {
             aux.clear_x_selection();
         }
     }
@@ -128,6 +148,17 @@ pub(super) fn render_multi_archetype_grid(
         tokens.elevation_card,
     );
 
+    if let Some(strip_rect) = geom.nested_summary_rect
+        && let Some(counts) = state.nested_counts_cache.counts_for_sheet(ds, app.mutation_seq())
+    {
+        render_nested_summary_strip(
+            ui,
+            NestedSummaryStripSpec { ds, strip_rect, tokens, locale: tokens.locale, counts, record_meta: state.record_inspect_meta },
+            meta,
+        );
+    }
+
+    let grid_a11y_rect = Rect::from_min_max(pos2(geom.grid_outer_rect.min.x, geom.corner_rect.min.y), geom.grid_outer_rect.max);
     let header_row_count = if geom.h_tier2 > 0.0 { 2 } else { 1 };
     let data_col_offset = 1 + usize::from(geom.row_title_w > 0.0);
     let total_a11y_rows = header_row_count + geom.row_count;
@@ -137,7 +168,7 @@ pub(super) fn render_multi_archetype_grid(
         .scope_builder(
             UiBuilder::new()
                 .id_salt(("data_grid_a11y", render_ctx.pane_salt, ds.id.as_str()))
-                .max_rect(geom.grid_outer_rect)
+                .max_rect(grid_a11y_rect)
                 .accessibility_role(egui::accesskit::Role::Grid)
                 .accessibility_label(&ds.title),
             |grid_ui| {

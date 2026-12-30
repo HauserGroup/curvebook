@@ -370,10 +370,10 @@ fn v5_8_graph_inspector_error_bars_palette_and_apply_style_share_cap_height_and_
             find_y("SD")
         );
         assert!(
-            (find_y("Palette") - find_y("Okabe-Ito")).abs() < 0.01,
-            "{mode:?}@{ppp}x Palette/Okabe-Ito baseline drift: Palette={}, Okabe-Ito={}",
+            (find_y("Palette") - find_y("Curvebook")).abs() < 0.01,
+            "{mode:?}@{ppp}x Palette/Curvebook baseline drift: Palette={}, Curvebook={}",
             find_y("Palette"),
-            find_y("Okabe-Ito")
+            find_y("Curvebook")
         );
 
         for (wid, expected_role) in [

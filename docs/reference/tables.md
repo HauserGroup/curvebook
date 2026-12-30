@@ -23,9 +23,10 @@ Every data table belongs to one of eight strictly typed archetypes:
 
 Additional structural options:
 
-- **XY predictor modes:** The optional $X$ column accepts numeric values, dates, a sequence, or elapsed times, or can be omitted.
+- **XY predictor modes and Welcome staging:** The optional $X$ column accepts numeric values, dates, a sequence, or elapsed times, or can be omitted. On **Welcome › New Data Table**, XY tables present primary X formats (**Numbers**, **Numbers + X Error**) and raw Y replicate entry first, while specialist X formats (**More X formats**: Dates, Elapsed, Sequence) and the six pre-summarized Y error formats (**Summary error formats**) stay in collapsible disclosures (showing the active choice when collapsed). **Parts of Whole** sits under **Additional table types**.
 - **Column designs:** A Column table can hold unpaired replicates, paired or repeated measures, or precomputed error values, with optional row titles.
 - **Multiple Variables columns:** Each variable column holds either entered values or a live `=` calculated formula. CurveBook infers column roles automatically, and you can override roles or categorical level ordering at any time.
+- **Nested two-tier hierarchy headers and live unit-count pill:** Nested tables display a two-tier header placing Tier-1 **Group** headers directly above Tier-2 **Biological Unit** subcolumn headers (with **Technical Replicates** on the row axis). A live summary pill pinned at the top of the table (`n = <units> biological units across <groups> groups · <measurements> technical measurements`, compacting automatically in narrow windows) stays visible while scrolling horizontally and counts only active finite numeric measurements, excluding blank, text, non-finite, and excluded cells so biological *n* stays distinct from technical sub-replicates.
 
 ### Subcolumn modes and pre-summarized entry {#subcolumn-modes}
 
@@ -213,5 +214,22 @@ Every cell imported through microplate mapping remembers its source well ID. Hov
 - **Preserved:** Well origins stay intact across cell exclusions and exclusion-reason audits, and are saved inside `.curvebook` project archives.
 - **Shifted and remapped:** Well origins shift automatically when rows are inserted, and remap one-to-one through table-type conversion, transpose, row/column filtering, random sampling, keeping every *N*-th row, math transforms, normalization, and baseline removal.
 - **Cleared and dropped:** Editing, clearing, or deleting a cell clears its well origin (Undo restores it). Aggregated or formula-derived outputs (bin averages, calculated columns) and `.cbtemplate` templates do not retain well origins.
+
+---
+
+## Table and import defaults {#table-import-defaults}
+
+| Setting | Default | Notes |
+|---|---|---|
+| Welcome screen starting table type | **Column** (unpaired) | Switch to XY, Grouped, Nested, Contingency, Survival, Multiple Variables, or **Additional table types** (**Parts of Whole**). |
+| Default subcolumn mode | Single (`Y`) on XY / Column; raw replicates on Grouped & Nested | Up to 512 replicate subcolumns, or 8 pre-summarized modes. |
+| CSV / TSV import target archetype | Auto-inferred in GUI; `xy` (`single` subcolumn) in headless MCP/CLI when omitted | Override via `target_kind` and `subcolumn_mode`. |
+| CSV / TSV delimiter & decimal detection | Auto-detect from first 10 non-empty lines (`,` + `.` or `;` + `,`, tab for `.tsv`) | Locale sets default export delimiters; stored numbers remain IEEE-754 double precision. |
+| Asterisk-marked cells (`*4.52`) on CSV/TSV import | Imported as excluded cells | Raw value preserved and excluded from calculations. |
+| Missing-value tokens on CSV/TSV import | Empty cell, `NA`, `NaN`, `null`, or `.` | Stored as empty cells without failing import. |
+| `.xlsx` worksheet import | All visible sheets, `has_header = true` (1 header row), `has_row_titles = false`, `skip_rows = 0` | Merged-cell expansion, A1 range slicing, row matching, splitting, and preamble extraction are opt-in. |
+| Random group allocation & row sampling | Fresh unpredictable JS-safe seed (`1..=2^53−1`) recorded in metadata | Supply an explicit seed to reproduce an exact allocation or sample. |
+| Microplate grid dimensions & blank handling | 8×12 (96-well) or 16×24 (384-well); literal labels, empty wells excluded | Optional blank subtraction; treatment wells without a dilution grid default to $X = 0$. |
+| Size safety limits | 64 MiB CSV/TSV, 10,000,000 imported cells | Non-finite numeric inputs are rejected or stored as missing rather than silently coerced. |
 
 For automation parameter schemas, see [CLI automation](automation/cli.md), the [Analysis Kinds Registry](registry/tables.html#analysis-kinds), and the [CLI and MCP command registry](registry/commands.html).

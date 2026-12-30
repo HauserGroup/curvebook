@@ -42,6 +42,41 @@ fn constant_kind_code(val: &ConstantValue) -> u8 {
     }
 }
 
+fn constant_draft_matches_existing(
+    info: &InfoSheet,
+    name_draft: &str,
+    raw_val: &str,
+    units_draft: &str,
+    kind_draft: u8,
+    parsed_num: Option<f64>,
+    locale_preset: &crate::i18n::LocalePreset,
+) -> bool {
+    let trimmed_name = name_draft.trim();
+    let Some(existing) = info.get_constant(trimmed_name) else {
+        return false;
+    };
+    if existing.name != trimmed_name {
+        return false;
+    }
+    let trimmed_units = units_draft.trim();
+    let expected_units = (!trimmed_units.is_empty()).then_some(trimmed_units);
+    if existing.units.as_deref().map(str::trim).filter(|u| !u.is_empty()) != expected_units {
+        return false;
+    }
+    if raw_val.is_empty() {
+        return matches!(existing.value, ConstantValue::Empty);
+    }
+    match (kind_draft, &existing.value) {
+        (0, ConstantValue::Number(v)) => {
+            parsed_num.is_some_and(|n| n == *v)
+                || crate::egui_shell::info_view::format_localized_constant_value(&existing.value, locale_preset).trim() == raw_val
+        }
+        (1, ConstantValue::Text(s)) => s == raw_val,
+        (2, ConstantValue::Date(s)) => s == raw_val,
+        _ => false,
+    }
+}
+
 fn build_info_constant_payload(
     sheet_id: &str,
     name_draft: &str,
@@ -298,6 +333,14 @@ fn render_info_constant_editor_section(
             command_id: Some("info.setConstant"),
             disabled_reason: save_disabled_reason,
         },
+    ) && !constant_draft_matches_existing(
+        info,
+        &state.info.name_draft,
+        raw_val,
+        &state.info.units_draft,
+        state.info.kind_draft,
+        parsed_num,
+        &app.locale_preset,
     ) {
         let payload = build_info_constant_payload(
             info.id.as_str(),

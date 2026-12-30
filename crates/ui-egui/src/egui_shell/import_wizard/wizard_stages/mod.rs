@@ -4,6 +4,8 @@ mod commit;
 mod preview;
 mod source;
 mod steps;
+#[cfg(test)]
+mod tests;
 
 use egui::Ui;
 
@@ -16,7 +18,7 @@ pub(super) use commit::commit_wizard_import;
 pub(super) use preview::clear_wizard_preview_cache;
 #[cfg(any(test, feature = "test-support"))]
 pub(super) use preview::wizard_preview_cache_builds;
-pub(super) use steps::{parse_missing_sentinels, sync_column_split_from_drafts};
+pub(super) use steps::{parse_missing_sentinels, sync_column_split_from_drafts, wizard_block_reshape_to_import_reshape_mode};
 
 pub(super) fn render_five_stage_wizard_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, avail_w: f32, body_h: f32) {
     // Persistent 5-stage horizontal stepper bar (uses scoped FormCtx across nested layout).

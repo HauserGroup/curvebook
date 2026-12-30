@@ -24,11 +24,7 @@ fn build_core_tools() -> Vec<ToolDefinition> {
     }
     group_enum.push(Value::String(String::from("gui")));
 
-    let mut groups_item_enum = Vec::new();
-    if let Value::Array(items) = group_enum_json() {
-        groups_item_enum.extend(items);
-    }
-    groups_item_enum.push(Value::String(String::from("gui")));
+    let groups_item_enum = group_enum.clone();
 
     vec![
         ToolDefinition {
@@ -80,7 +76,7 @@ fn build_core_tools() -> Vec<ToolDefinition> {
                 "type": "object",
                 "properties": {
                     "sheet_id": { "type": "string", "description": "Specific sheet ID to inspect (obtain from an overview call with `sheet_id` omitted); omit for a project overview." },
-                    "include_cells": { "type": "boolean", "description": "Include CSV cell preview, ResultSheet tabs/checklist, or full graph/layout spec when `sheet_id` is set (default: false)." },
+                    "include_cells": { "type": "boolean", "description": "Include CSV cell preview, ResultSheet tabs/checklist, or full graph/layout spec when `sheet_id` is set (valid only when `sheet_id` is provided; default: false)." },
                     "detail": { "type": "string", "enum": ["compact", "standard", "full"], "description": "Response verbosity: 'compact' omits large scalar arrays/specs, 'standard' (default) returns bounded summaries, 'full' includes full specs and null metadata." },
                     "sections": { "type": "array", "items": { "type": "string", "enum": ["data", "info", "analyses", "graphs", "layouts", "variables", "hooks"] }, "description": "Project overview sections to include (valid only when `sheet_id` is omitted; defaults to all sections)." },
                     "tab_id": { "type": "string", "description": "Filter a single ResultSheet inspection to one ResultTab ID (obtain from inspecting that ResultSheet with `include_cells: true`; implies `include_cells: true`)." },
@@ -112,6 +108,49 @@ fn build_core_tools() -> Vec<ToolDefinition> {
             annotations: ToolAnnotations::from_effects(Effects::NONE.with(Effects::IDEMPOTENT)),
         },
         ToolDefinition {
+            name: String::from("audit_project"),
+            title: Some(String::from("Pre-Flight Project Audit")),
+            description: String::from(concat!(
+                "Run read-only pre-flight statistical and data-hygiene audit checks across 14 rules (`AUDIT-01`..`AUDIT-07`, `AUDIT-09`..`AUDIT-15`) on the active project; never mutates project or dirty state. Reuses stored diagnostic checklists, DAG transform ancestry, analysis specs, and cell exclusion records, records uncomputed, stale, failed, or imported sheets as `partial` in `partial_sheets`, and returns `{ project_title, schema_version, audited_result_sheets, partial_sheets, findings, warning_count, info_count, rules_checked, summary }`. Docs: https://curvebook.org/manual/v",
+                env!("CARGO_PKG_VERSION_MAJOR"),
+                ".",
+                env!("CARGO_PKG_VERSION_MINOR"),
+                "/registry/mcp-tools.html#mcp-tool-audit_project.",
+            )),
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+            output_schema: Some(json!({
+                "type": "object",
+                "required": [
+                    "project_title",
+                    "schema_version",
+                    "audited_result_sheets",
+                    "partial_sheets",
+                    "findings",
+                    "warning_count",
+                    "info_count",
+                    "rules_checked",
+                    "summary"
+                ],
+                "properties": {
+                    "project_title": { "type": "string" },
+                    "schema_version": { "type": "integer" },
+                    "audited_result_sheets": { "type": "integer" },
+                    "partial_sheets": { "type": "array", "items": { "type": "object" } },
+                    "findings": { "type": "array", "items": { "type": "object" } },
+                    "warning_count": { "type": "integer" },
+                    "info_count": { "type": "integer" },
+                    "rules_checked": { "type": "array", "items": { "type": "string" } },
+                    "summary": { "type": "string" }
+                },
+                "additionalProperties": true
+            })),
+            annotations: ToolAnnotations::from_effects(Effects::NONE.with(Effects::IDEMPOTENT)),
+        },
+        ToolDefinition {
             name: String::from("open_file"),
             title: Some(String::from("Open or Import File")),
             // Keep relative manual URL here because `xtask brands` rejects `.prism` + `https://` in one string.
@@ -128,7 +167,7 @@ fn build_core_tools() -> Vec<ToolDefinition> {
                 "properties": {
                     "path": { "type": "string", "description": "Filesystem path to open or import (confined to `--workdir` when sandboxed)." },
                     "format": { "type": "string", "enum": ["curvebook", "curvebook.d", "cbtemplate", "prism", "pzfx", "xlsx", "csv", "tsv"], "description": "Optional format override; inferred from the file extension when omitted." },
-                    "target_kind": { "type": "string", "enum": ["xy", "column", "grouped", "contingency", "survival", "parts_of_whole", "multiple_variables", "nested"], "description": "Target table archetype for CSV/TSV/XLSX imports (default: 'xy' for CSV/TSV, auto-inferred for XLSX)." },
+                    "target_kind": { "type": "string", "enum": ["xy", "column", "grouped", "contingency", "survival", "parts_of_whole", "partsofwhole", "multiple_variables", "multiplevariables", "nested"], "description": "Target table archetype for CSV/TSV/XLSX imports (default: 'xy' for CSV/TSV, auto-inferred for XLSX)." },
                     "subcolumn_mode": { "type": "string", "description": "Subcolumn layout for imported tables: 'single' (default), 'replicates:<1..=512>', 'mean_sd', 'mean_sem', 'mean_sd_n', 'mean_sem_n', 'mean_cv_n', 'mean_low_high', 'upper_lower_limits', or 'median_iqr'." },
                     "delimiter": { "type": "string", "description": "Single-character delimiter override for CSV/TSV only (omit to auto-detect comma, tab, semicolon, and European decimal comma)." },
                     "sheet_id": { "type": "string", "description": "Sheet ID to assign for CSV/TSV imports only (defaults to a sanitized filename stem)." },
@@ -418,8 +457,8 @@ fn build_core_tools() -> Vec<ToolDefinition> {
                     "output_path": { "type": "string", "description": "Destination file path confined to `--workdir` (atomically overwrites any existing file; omit to return payload inline)." },
                     "width_px": { "type": "integer", "minimum": 1, "maximum": 8192, "description": "Raster width in pixels for `png`, `tiff`, or `jpg` (1..=8192; auto-sized from canvas and DPI when omitted)." },
                     "height_px": { "type": "integer", "minimum": 1, "maximum": 8192, "description": "Raster height in pixels for `png`, `tiff`, or `jpg` (1..=8192; auto-sized from canvas and DPI when omitted)." },
-                    "dpi": { "type": "integer", "minimum": 18, "maximum": 2400, "description": "Rasterization DPI for `png`, `tiff`, `jpg`, `pptx`, or `docx` (18..=2400, default: 144)." },
-                    "tiff_compression": { "type": "string", "enum": ["none", "deflate", "lzw"], "description": "Compression codec for `tiff` exports (default: 'lzw')." },
+                    "dpi": { "type": "integer", "minimum": 18, "maximum": 2400, "description": "Rasterization DPI for `png`, `tiff`, `jpg`, `pptx`, or `docx` (18..=2400, default: 300)." },
+                    "tiff_compression": { "type": "string", "enum": ["none", "deflate", "lzw"], "description": "Compression codec for `tiff` exports (default: 'deflate')." },
                     "transparent_bg": { "type": "boolean", "description": "Use a transparent canvas background for `svg`, `png`, or `tiff` exports (default: false)." },
                     "grayscale": { "type": "boolean", "description": "Convert raster output (`png`, `tiff`, `jpg`) to grayscale (default: false)." },
                     "jpeg_quality": { "type": "integer", "minimum": 1, "maximum": 100, "description": "JPEG quality (1..=100, default: 92) when `format` is 'jpg'." },
@@ -428,9 +467,9 @@ fn build_core_tools() -> Vec<ToolDefinition> {
                     "pdf_outline_text": { "type": "boolean", "description": "Convert PDF text spans into vector glyph outline paths (default: false)." },
                     "ttf_font": { "type": "string", "description": "Path to a TrueType (`.ttf`) font file for PDF font embedding (confined to `--workdir` when sandboxed)." },
                     "all_graphs": { "type": "boolean", "description": "Export every graph sheet as a multi-page `pdf` (default: false)." },
-                    "svg_precision": { "type": "integer", "minimum": 1, "maximum": 8, "description": "Decimal coordinate precision for `svg` output (1..=8, default: 2)." },
+                    "svg_precision": { "type": "integer", "minimum": 1, "maximum": 8, "description": "Decimal coordinate precision for `svg` output (1..=8, default: 3)." },
                     "svg_outline_text": { "type": "boolean", "description": "Convert SVG text spans into vector glyph outline paths (default: false)." },
-                    "pretty": { "type": "boolean", "description": "Pretty-print `json` exports with indentation (default: true)." },
+                    "pretty": { "type": "boolean", "description": "Pretty-print `svg` or `json` exports with indentation (default: true)." },
                     "tidy": {
                         "type": "boolean",
                         "description": "Export ResultSheet in tidy long format (defaults to true when `tab_id` is omitted, and false when `tab_id` is supplied; passing `tidy: true` with `tab_id` is rejected)."
@@ -510,7 +549,7 @@ fn build_core_tools() -> Vec<ToolDefinition> {
                 "type": "object",
                 "properties": {
                     "group": { "type": "string", "enum": group_enum, "description": "Single `CommandGroup` (from `list_toolsets`), `'gui'`, or `'all'` to toggle; unioned with `groups` if both are set (at least one of `group` or `groups` is required)." },
-                    "groups": { "type": "array", "items": { "type": "string", "enum": groups_item_enum }, "description": "Multiple `CommandGroup` names (or `'gui'`) to toggle; unioned with `group` if both are set (at least one of `group` or `groups` is required)." },
+                    "groups": { "type": "array", "items": { "type": "string", "enum": groups_item_enum }, "description": "Multiple `CommandGroup` names, `'gui'`, or `'all'` to toggle; unioned with `group` if both are set (at least one of `group` or non-empty `groups` is required)." },
                     "enabled": { "type": "boolean", "description": "Enable (`true`, default) or disable (`false`) the requested toolset(s)." }
                 },
                 "additionalProperties": false
@@ -584,6 +623,19 @@ pub(super) fn handle_command_list(state: &McpServerState, args: &Map<String, Val
     let include_schemas = parsed.include_schemas.unwrap_or(full_detail || exact_cmd.is_some());
     let include_ui = parsed.include_ui.unwrap_or(true);
     let ui_only = parsed.ui_only.unwrap_or(false);
+    if ui_only && parsed.include_ui == Some(false) {
+        return Err(ToolCallError::InvalidParams(String::from("cannot combine `ui_only: true` with `include_ui: false`")));
+    }
+    if group_filter.is_some() && ui_only {
+        return Err(ToolCallError::InvalidParams(String::from(
+            "cannot combine `group` with `ui_only: true` (UI commands do not belong to an engine CommandGroup)",
+        )));
+    }
+    if group_filter.is_some() && parsed.include_ui.is_some() {
+        return Err(ToolCallError::InvalidParams(String::from(
+            "cannot combine `group` with `include_ui` (`group` filters engine CommandGroups only)",
+        )));
+    }
     let attached = live_control::is_attached(state);
 
     let matches_exact = |id: &str, mcp_tool: Option<&str>| -> bool {
@@ -657,7 +709,7 @@ pub(super) fn handle_command_list(state: &McpServerState, args: &Map<String, Val
                 m.insert(String::from("ui"), json!(true));
                 m.insert(String::from("requires_live_attach"), json!(true));
                 m.insert(String::from("available"), json!(attached));
-                if include_schemas || full_detail {
+                if include_schemas {
                     m.insert(String::from("params_doc"), json!(spec.params_doc));
                 }
                 if full_detail {

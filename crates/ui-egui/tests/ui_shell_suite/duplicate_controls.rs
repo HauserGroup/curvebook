@@ -281,3 +281,43 @@ fn duplicate_control_gate_passes_across_all_inventoried_workspace_surfaces() -> 
 
     Ok(())
 }
+
+#[test]
+fn page_layout_composer_focuses_inspector_uses_preset_dropdown_and_unicode_ellipsis() -> TestRes {
+    use curvebook_ui_egui::egui_shell::trailing_studio::{StudioContextSurface, resolve_studio_surface};
+    use curvebook_ui_egui::workspace_nav::ActiveWorkspacePane;
+
+    let mut app = ShellFixture::rich_workspace_app();
+    app.execute_command("sheet.select", json!({ "sheet_id": "ls-fig" })).map_err(|e| e.to_string())?;
+    app.nav.inspector_open = false;
+    app.egui_views.trailing_collapsed_rail = true;
+    app.sync_views();
+
+    let mut driver = ShellFixture::driver_at(app, 1440.0, 900.0);
+    assert!(!driver.state().app.has_open_modal());
+
+    // Clicking toolbar.layout_composer opens/focuses the right-hand Page Layout Composer Inspector (no duplicate modal).
+    driver.click_widget_id("toolbar.layout_composer")?;
+    assert!(!driver.state().app.has_open_modal(), "toolbar.layout_composer must not pop a redundant duplicate modal");
+    assert!(driver.state().app.nav.inspector_open && !driver.state().views.trailing_collapsed_rail, "Inspector must open");
+    assert_eq!(driver.state().app.nav.active_pane, ActiveWorkspacePane::Inspector);
+    assert_eq!(resolve_studio_surface(&driver.state().app), StudioContextSurface::PageLayoutComposer);
+
+    // Width & Page Presets uses a single combobox dropdown instead of a wrapping 5-chip cloud (V7.4).
+    let preset_dd = driver.frame_meta().find_by_widget_id("inspector.layout.preset").ok_or("missing inspector.layout.preset dropdown")?;
+    assert_eq!(preset_dd.role, "combobox");
+    assert!(
+        driver.frame_meta().find_by_widget_id("inspector.layout.preset.85mm").is_none(),
+        "preset options must live inside the dropdown popup, not a wrapping chip cloud"
+    );
+    driver.click_widget_id("inspector.layout.preset")?;
+    driver.click_widget_id("inspector.layout.preset.a4")?;
+    let spec_after_a4 = &driver.state().app.document().layout_sheet(&SheetId::new("ls-fig")).ok_or("ls-fig")?.spec;
+    assert!((spec_after_a4.width - 210.0).abs() < 1.0, "expected A4 width 210 mm, got {}", spec_after_a4.width);
+
+    // Equalize Scaling button uses Unicode ellipsis U+2026 (`I6.3`), never ASCII `...`.
+    let eq_btn = driver.frame_meta().find_by_widget_id("inspector.layout.equalize_scaling").ok_or("missing inspector.layout.equalize_scaling")?;
+    assert_eq!(eq_btn.label, "Equalize Scaling\u{2026}");
+    assert!(!eq_btn.label.ends_with("..."));
+    Ok(())
+}

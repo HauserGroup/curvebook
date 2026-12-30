@@ -641,3 +641,335 @@ fn anova_kind_multiplicity_threshold_honored_on_run_and_update_params() {
         .expect_err("conflicting explicit alpha + confidence_percent must error");
     assert_eq!(err.code, ErrorCode::BadInput);
 }
+
+#[test]
+fn descriptive_new_analysis_default_legacy_compat_and_partial_visibility() {
+    use curvebook_doc::{AnalysisSpec, DescriptiveMetricVisibility, DescriptiveSpec};
+
+    let mut session = session_with_col_data();
+
+    // 1. Shorthand new-analysis runs (`descriptive`, `descriptive_stats`, `column_stats`) use the
+    //    shorter 5-group default.
+    for (sheet_id, kind_slug) in [("desc_short_1", "descriptive"), ("desc_short_2", "descriptive_stats"), ("desc_short_3", "column_stats")] {
+        session.execute("stats.run", json!({ "source_sheet_id": "col1", "sheet_id": sheet_id, "kind": kind_slug })).expect("run descriptive");
+        let rs = session.document().result_sheet(&SheetId::new(sheet_id)).expect("result sheet");
+        let AnalysisKind::DescriptiveStats(desc) = &rs.analysis.kind else {
+            panic!("expected DescriptiveStats");
+        };
+        assert_eq!(desc.visible_metrics, DescriptiveMetricVisibility::default_for_new_analysis());
+        let tab = rs.tabs.iter().find(|t| t.id == "desc-summary").expect("desc-summary");
+        for expected in ["Minimum", "Median", "Mean", "Coefficient of variation (%)"] {
+            assert!(tab.row_labels.iter().any(|l| l == expected), "missing default row `{expected}` in {:?}", tab.row_labels);
+        }
+        assert!(tab.row_labels.iter().any(|l| l.contains("CI of Mean")), "missing CI of Mean row");
+        for hidden in ["Geometric mean", "Harmonic mean", "Quadratic mean (RMS)", "Skewness", "Sum"] {
+            assert!(!tab.row_labels.iter().any(|l| l == hidden), "specialist row `{hidden}` should be off by default");
+        }
+        assert!(!tab.row_labels.iter().any(|l| l.contains("CI of SD") || l.contains("CI of Median")));
+    }
+
+    // 2. Old serialized spec omitting `visible_metrics` deserializes and runs with all 12 groups.
+    let legacy_spec = AnalysisSpec::new("desc_legacy", "col1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("legacy spec");
+    let legacy_spec_json = serde_json::to_value(&legacy_spec).expect("serialize legacy spec");
+    assert!(
+        legacy_spec_json.pointer("/kind/DescriptiveStats/visible_metrics").is_none(),
+        "legacy default spec omits visible_metrics on disk: {legacy_spec_json}"
+    );
+    session.execute("analysis.run", json!({ "spec": legacy_spec_json })).expect("run legacy spec");
+    let legacy_rs = session.document().result_sheet(&SheetId::new("desc_legacy")).expect("desc_legacy");
+    assert!(matches!(&legacy_rs.analysis.kind, AnalysisKind::DescriptiveStats(d) if d.visible_metrics == DescriptiveMetricVisibility::all()));
+    let legacy_tab = legacy_rs.tabs.iter().find(|t| t.id == "desc-summary").expect("legacy desc-summary");
+    for expected in
+        ["Minimum", "Median", "Mean", "Coefficient of variation (%)", "Geometric mean", "Harmonic mean", "Quadratic mean (RMS)", "Skewness", "Sum"]
+    {
+        assert!(legacy_tab.row_labels.iter().any(|l| l == expected), "legacy project missing `{expected}`");
+    }
+
+    // 4. Partial JSON `visible_metrics: {"sum": false}` keeps its script meaning: all standard groups except `sum`.
+    session
+        .execute(
+            "stats.run",
+            json!({ "source_sheet_id": "col1", "sheet_id": "desc_partial", "kind": "descriptive", "visible_metrics": { "sum": false } }),
+        )
+        .expect("run partial visible_metrics");
+    let partial_rs = session.document().result_sheet(&SheetId::new("desc_partial")).expect("desc_partial");
+    let AnalysisKind::DescriptiveStats(partial_desc) = &partial_rs.analysis.kind else {
+        panic!("expected DescriptiveStats");
+    };
+    assert_eq!(partial_desc.visible_metrics, DescriptiveMetricVisibility { sum: false, ..DescriptiveMetricVisibility::all() });
+    let partial_tab = partial_rs.tabs.iter().find(|t| t.id == "desc-summary").expect("partial desc-summary");
+    assert!(!partial_tab.row_labels.iter().any(|l| l == "Sum"));
+    assert!(partial_tab.row_labels.iter().any(|l| l == "Geometric mean"));
+    assert!(partial_tab.row_labels.iter().any(|l| l == "Harmonic mean"));
+
+    // 5. Explicit `DescriptiveSpec::for_new_analysis()` matches shorthand execution identically.
+    let mut direct_spec =
+        AnalysisSpec::new("desc_direct", "col1", AnalysisKind::DescriptiveStats(DescriptiveSpec::for_new_analysis())).expect("spec");
+    direct_spec.auto_title = String::from("Descriptive Statistics");
+    session.execute("analysis.run", json!({ "spec": serde_json::to_value(&direct_spec).expect("val") })).expect("run direct");
+    let tab_short = session.document().result_sheet(&SheetId::new("desc_short_1")).unwrap().tabs.iter().find(|t| t.id == "desc-summary").unwrap();
+    let tab_direct = session.document().result_sheet(&SheetId::new("desc_direct")).unwrap().tabs.iter().find(|t| t.id == "desc-summary").unwrap();
+    assert_eq!(tab_short.row_labels, tab_direct.row_labels);
+    assert_eq!(tab_short.rows, tab_direct.rows);
+}
+
+#[test]
+fn method_and_mode_specific_options_are_gated_on_applicable_variants() {
+    let mut doc = ProjectDocument::new("Method/Mode Gating").expect("doc");
+
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 6).expect("col");
+    for (c, vals) in
+        [[10.0, 11.0, 12.0, 13.0, 14.0, 15.0], [12.0, 13.5, 14.0, 15.0, 16.0, 17.5], [18.0, 19.0, 20.5, 21.0, 22.0, 23.0]].iter().enumerate()
+    {
+        for (r, &v) in vals.iter().enumerate() {
+            col.data_sets[c].cells[r][0] = Cell::number(v);
+        }
+    }
+    doc.data_sheets.push(DataSheet::new("col3", "Groups", TableArchetype::Column(col)).expect("col sheet"));
+
+    let mut xy = XyTable::new(curvebook_doc::SubcolumnMode::Single, 1, 5).expect("xy");
+    for (r, (x, y)) in [(1.0, 2.1), (2.0, 4.0), (3.0, 5.9), (4.0, 8.2), (5.0, 9.8)].iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(*x);
+        xy.data_sets[0].cells[r][0] = Cell::number(*y);
+    }
+    doc.data_sheets.push(DataSheet::new("xy1", "XY", TableArchetype::Xy(xy)).expect("xy sheet"));
+
+    let mut s = Session::from_document(doc);
+    s.execute("table.importCsv", json!({ "sheet_id": "surv1", "archetype": "survival", "csv": "Time,A,B\n1,1,0\n2,0,1\n4,1,1\n6,1,0\n" }))
+        .expect("surv1");
+
+    // F8: TwoGroupComparison & OneWayAnova method-specific options refused on incompatible methods.
+    for (label, cmd, params) in [
+        (
+            "unpaired_t + trim_proportion",
+            "stats.run",
+            json!({ "source_sheet_id": "col3", "selected_data_sets": [0, 1], "kind": "unpaired_t", "trim_proportion": 0.1 }),
+        ),
+        (
+            "yuen_t + paired_trimmed_estimand",
+            "stats.run",
+            json!({ "source_sheet_id": "col3", "selected_data_sets": [0, 1], "kind": "yuen_t", "paired_trimmed_estimand": "marginal_trimmed_means" }),
+        ),
+        (
+            "unpaired_t + permutation_p",
+            "stats.run",
+            json!({ "source_sheet_id": "col3", "selected_data_sets": [0, 1], "kind": "unpaired_t", "permutation_p": true }),
+        ),
+        (
+            "unpaired_t + permutation_count",
+            "stats.run",
+            json!({ "source_sheet_id": "col3", "selected_data_sets": [0, 1], "kind": "unpaired_t", "permutation_count": 500 }),
+        ),
+        (
+            "unpaired_t + permutation_seed",
+            "stats.run",
+            json!({ "source_sheet_id": "col3", "selected_data_sets": [0, 1], "kind": "unpaired_t", "permutation_seed": 7 }),
+        ),
+        ("one_way_anova + trim_proportion", "stats.run", json!({ "source_sheet_id": "col3", "kind": "one_way_anova", "trim_proportion": 0.1 })),
+        (
+            "one_way_anova + mixed_effects_reml",
+            "stats.run",
+            json!({ "source_sheet_id": "col3", "kind": "one_way_anova", "mixed_effects_reml": true }),
+        ),
+        ("one_way_anova + df_method", "stats.run", json!({ "source_sheet_id": "col3", "kind": "one_way_anova", "df_method": "satterthwaite" })),
+        (
+            "one_way_anova + residual_covariance",
+            "stats.run",
+            json!({ "source_sheet_id": "col3", "kind": "one_way_anova", "residual_covariance": "ar1" }),
+        ),
+        // F9a: LinearRegression & KaplanMeier mode-specific options refused when mode flag is false.
+        (
+            "linear + deming_error",
+            "fit.run",
+            json!({ "source_sheet_id": "xy1", "kind": "linear", "deming_error": { "VarianceRatio": { "lambda": 2.0 } } }),
+        ),
+        (
+            "linear + deming_error_from_duplicates",
+            "fit.run",
+            json!({ "source_sheet_id": "xy1", "kind": "linear", "deming_error_from_duplicates": true }),
+        ),
+        (
+            "kaplan_meier + rmst_horizon without compute_rmst",
+            "stats.run",
+            json!({ "source_sheet_id": "surv1", "kind": "kaplan_meier", "rmst_horizon": 3.0 }),
+        ),
+    ] {
+        let err = s.execute(cmd, params).expect_err(&format!("{label} must be rejected"));
+        assert_eq!(err.code, ErrorCode::BadInput, "{label}: expected BadInput, got {err}");
+    }
+
+    // Compatible methods/modes still succeed.
+    s.execute("fit.run", json!({ "sheet_id": "lin_dem", "source_sheet_id": "xy1", "kind": "linear", "deming_model_ii": true, "deming_error": { "VarianceRatio": { "lambda": 2.0 } } }))
+        .expect("linear with deming_model_ii=true + deming_error");
+    s.execute(
+        "stats.run",
+        json!({ "sheet_id": "km_rmst", "source_sheet_id": "surv1", "kind": "kaplan_meier", "compute_rmst": true, "rmst_horizon": 3.0 }),
+    )
+    .expect("kaplan_meier with compute_rmst=true + rmst_horizon");
+
+    // Full serialized AnalysisKind object round-trips still succeed (carrying default struct fields).
+    s.execute("stats.run", json!({ "sheet_id": "tg_short", "source_sheet_id": "col3", "selected_data_sets": [0, 1], "kind": "unpaired_t" }))
+        .expect("unpaired_t shorthand");
+    let tg_full = serde_json::to_value(&s.document().result_sheet(&SheetId::new("tg_short")).unwrap().analysis.kind).unwrap();
+    s.execute("analysis.run", json!({ "sheet_id": "tg_full", "source_sheet_id": "col3", "selected_data_sets": [0, 1], "kind": tg_full }))
+        .expect("unpaired_t full-object round-trip");
+}
+
+#[test]
+fn mv_default_columns_persist_for_manova_cmh_and_competing_risks() {
+    // 1. MANOVA persists group_column & response_columns so inserting/filling a new column keeps Pillai's trace identical.
+    let mut s = Session::new();
+    s.execute("sheet.createData", json!({ "sheet_id": "mv", "kind": "multiple_variables", "cols": 4, "rows": 9 })).unwrap();
+    s.execute("table.setTitles", json!({ "sheet_id": "mv", "titles": ["Group", "Y1", "Y2", "Y3"] })).unwrap();
+    let mut edits = Vec::new();
+    for r in 0..9 {
+        let g = ["A", "B", "C"][r % 3];
+        edits.push(json!({ "row": r, "col": 0, "value": g }));
+        edits.push(json!({ "row": r, "col": 1, "value": 10.0 + (r % 3) as f64 * 4.0 + (r / 3) as f64 * 0.7 }));
+        edits.push(json!({ "row": r, "col": 2, "value": 20.0 + (r % 3) as f64 * 3.0 + ((r * 5) % 4) as f64 * 0.4 }));
+        edits.push(json!({ "row": r, "col": 3, "value": 5.0 + (r % 3) as f64 * 2.0 + ((r * 3) % 5) as f64 * 0.6 }));
+    }
+    s.execute("table.setCells", json!({ "sheet_id": "mv", "edits": edits })).unwrap();
+    s.execute("stats.run", json!({ "sheet_id": "man", "source_sheet_id": "mv", "kind": "manova" })).unwrap();
+    let pillai_before = s.document().result_sheet(&SheetId::new("man")).unwrap().lookup_scalar("Pillai's trace", None).unwrap();
+    match &s.document().result_sheet(&SheetId::new("man")).unwrap().analysis.kind {
+        AnalysisKind::Manova(m) => {
+            assert_eq!(m.group_column, Some(0));
+            assert_eq!(m.response_columns, vec![1, 2, 3]);
+        }
+        other => panic!("expected Manova, got {other:?}"),
+    }
+    s.execute("table.insertColumn", json!({ "sheet_id": "mv", "at_col": 0, "title": "Extra" })).unwrap();
+    assert_eq!(s.document().result_sheet(&SheetId::new("man")).unwrap().status, curvebook_doc::ResultStatus::UpToDate);
+    let fill_extra: Vec<_> = (0..9).map(|r| json!({ "row": r, "col": 0, "value": (r * r) as f64 + 100.0 })).collect();
+    s.execute("table.setCells", json!({ "sheet_id": "mv", "edits": fill_extra })).unwrap();
+    let pillai_after = s.document().result_sheet(&SheetId::new("man")).unwrap().lookup_scalar("Pillai's trace", None).unwrap();
+    assert!((pillai_before - pillai_after).abs() < 1e-12, "MANOVA Pillai changed: {pillai_before} vs {pillai_after}");
+
+    // 2. CMH persists exposure/outcome/stratum/count columns so inserting a leading categorical column does not shift exposure.
+    let mut s_cmh = Session::new();
+    s_cmh.execute("sheet.createData", json!({ "sheet_id": "mv", "kind": "multiple_variables", "cols": 4, "rows": 8 })).unwrap();
+    s_cmh.execute("table.setTitles", json!({ "sheet_id": "mv", "titles": ["Exposure", "Outcome", "Stratum", "Count"] })).unwrap();
+    let cmh_rows = [
+        ("E1", "O1", "S1", 10.0),
+        ("E1", "O2", "S1", 5.0),
+        ("E2", "O1", "S1", 4.0),
+        ("E2", "O2", "S1", 12.0),
+        ("E1", "O1", "S2", 8.0),
+        ("E1", "O2", "S2", 6.0),
+        ("E2", "O1", "S2", 3.0),
+        ("E2", "O2", "S2", 11.0),
+    ];
+    let mut cmh_edits = Vec::new();
+    for (r, &(e, o, st, cnt)) in cmh_rows.iter().enumerate() {
+        cmh_edits.push(json!({ "row": r, "col": 0, "value": e }));
+        cmh_edits.push(json!({ "row": r, "col": 1, "value": o }));
+        cmh_edits.push(json!({ "row": r, "col": 2, "value": st }));
+        cmh_edits.push(json!({ "row": r, "col": 3, "value": cnt }));
+    }
+    s_cmh.execute("table.setCells", json!({ "sheet_id": "mv", "edits": cmh_edits })).unwrap();
+    s_cmh.execute("stats.run", json!({ "sheet_id": "cmh", "source_sheet_id": "mv", "kind": "cmh" })).unwrap();
+    let cmh_p_before = s_cmh.document().result_sheet(&SheetId::new("cmh")).unwrap().lookup_scalar("CMH P", None).unwrap();
+    match &s_cmh.document().result_sheet(&SheetId::new("cmh")).unwrap().analysis.kind {
+        AnalysisKind::CochranMantelHaenszel(c) => {
+            assert_eq!((c.exposure_column, c.outcome_column, c.stratum_column, c.count_column), (Some(0), Some(1), Some(2), Some(3)));
+        }
+        other => panic!("expected CMH, got {other:?}"),
+    }
+    s_cmh.execute("table.insertColumn", json!({ "sheet_id": "mv", "at_col": 0, "title": "LeadingText" })).unwrap();
+    let lead_edits: Vec<_> = (0..8).map(|r| json!({ "row": r, "col": 0, "value": if r < 4 { "X1" } else { "X2" } })).collect();
+    s_cmh.execute("table.setCells", json!({ "sheet_id": "mv", "edits": lead_edits })).unwrap();
+    let cmh_p_after = s_cmh.document().result_sheet(&SheetId::new("cmh")).unwrap().lookup_scalar("CMH P", None).unwrap();
+    assert!((cmh_p_before - cmh_p_after).abs() < 1e-12, "CMH P changed: {cmh_p_before} vs {cmh_p_after}");
+
+    // 3. CompetingRisks persists time/status/group columns so inserting a blank first column never fails or switches columns.
+    let mut s_cr = Session::new();
+    s_cr.execute("sheet.createData", json!({ "sheet_id": "mv", "kind": "multiple_variables", "cols": 3, "rows": 8 })).unwrap();
+    s_cr.execute("table.setTitles", json!({ "sheet_id": "mv", "titles": ["Time", "Status", "Arm"] })).unwrap();
+    let cr_rows =
+        [(2.0, 1.0, "A"), (4.0, 2.0, "A"), (6.0, 0.0, "A"), (8.0, 1.0, "A"), (1.0, 2.0, "B"), (3.0, 1.0, "B"), (5.0, 1.0, "B"), (7.0, 0.0, "B")];
+    let mut cr_edits = Vec::new();
+    for (r, &(t, st, arm)) in cr_rows.iter().enumerate() {
+        cr_edits.push(json!({ "row": r, "col": 0, "value": t }));
+        cr_edits.push(json!({ "row": r, "col": 1, "value": st }));
+        cr_edits.push(json!({ "row": r, "col": 2, "value": arm }));
+    }
+    s_cr.execute("table.setCells", json!({ "sheet_id": "mv", "edits": cr_edits })).unwrap();
+    s_cr.execute("stats.run", json!({ "sheet_id": "cr", "source_sheet_id": "mv", "kind": "competing_risks" })).unwrap();
+    let cif_before = s_cr.document().result_sheet(&SheetId::new("cr")).unwrap().lookup_scalar("Final CIF (primary)", Some(0)).unwrap();
+    match &s_cr.document().result_sheet(&SheetId::new("cr")).unwrap().analysis.kind {
+        AnalysisKind::CompetingRisks(cr) => assert_eq!((cr.time_column, cr.status_column, cr.group_column), (Some(0), Some(1), Some(2))),
+        other => panic!("expected CompetingRisks, got {other:?}"),
+    }
+    s_cr.execute("table.insertColumn", json!({ "sheet_id": "mv", "at_col": 0, "title": "Blank" })).unwrap();
+    assert_eq!(s_cr.document().result_sheet(&SheetId::new("cr")).unwrap().status, curvebook_doc::ResultStatus::UpToDate);
+    let cif_after = s_cr.document().result_sheet(&SheetId::new("cr")).unwrap().lookup_scalar("Final CIF (primary)", Some(0)).unwrap();
+    assert!((cif_before - cif_after).abs() < 1e-12);
+}
+
+#[test]
+fn bland_altman_xy_y_column_validation_and_refusals() {
+    let mut s = Session::new();
+    s.execute("sheet.createData", json!({ "sheet_id": "xy2", "kind": "xy", "cols": 2, "rows": 5 })).unwrap();
+    s.execute("table.setXCells", json!({ "sheet_id": "xy2", "start_row": 0, "values": [10.0, 20.0, 30.0, 40.0, 50.0] })).unwrap();
+    s.execute(
+        "table.setCells",
+        json!({
+            "sheet_id": "xy2",
+            "edits": [
+                { "row": 0, "col": 0, "value": 11.0 }, { "row": 1, "col": 0, "value": 21.0 }, { "row": 2, "col": 0, "value": 31.0 }, { "row": 3, "col": 0, "value": 41.0 }, { "row": 4, "col": 0, "value": 51.0 },
+                { "row": 0, "col": 1, "value": 15.0 }, { "row": 1, "col": 1, "value": 25.0 }, { "row": 2, "col": 1, "value": 35.0 }, { "row": 3, "col": 1, "value": 45.0 }, { "row": 4, "col": 1, "value": 55.0 }
+            ]
+        }),
+    )
+    .unwrap();
+    s.execute("sheet.createData", json!({ "sheet_id": "col2", "kind": "column", "cols": 2, "rows": 5 })).unwrap();
+    for r in 0..5 {
+        s.execute("table.setCell", json!({ "sheet_id": "col2", "row": r, "col": 0, "value": r as f64 + 1.0 })).unwrap();
+        s.execute("table.setCell", json!({ "sheet_id": "col2", "row": r, "col": 1, "value": r as f64 + 3.0 })).unwrap();
+    }
+
+    // Valid X vs Y[1] with xy_compare_x_vs_y: true.
+    s.execute(
+        "stats.run",
+        json!({ "sheet_id": "ba-xy-y1", "source_sheet_id": "xy2", "kind": "bland_altman", "xy_compare_x_vs_y": true, "xy_y_column": 1 }),
+    )
+    .unwrap();
+    let bias = s.document().result_sheet(&SheetId::new("ba-xy-y1")).unwrap().lookup_scalar("Bias", None).unwrap();
+    assert!((bias - (-5.0)).abs() < 1e-9, "expected X - Y[1] = -5.0, got {bias}");
+
+    // Refused on non-XY, when xy_compare_x_vs_y == false, or out of range.
+    for (label, params) in [
+        ("non-XY", json!({ "source_sheet_id": "col2", "kind": "bland_altman", "xy_y_column": 0 })),
+        ("Y-vs-Y explicit false", json!({ "source_sheet_id": "xy2", "kind": "bland_altman", "xy_compare_x_vs_y": false, "xy_y_column": 1 })),
+        ("Y-vs-Y implicit 2-col", json!({ "source_sheet_id": "xy2", "kind": "bland_altman", "xy_y_column": 1 })),
+        ("OOB xy_y_column", json!({ "source_sheet_id": "xy2", "kind": "bland_altman", "xy_compare_x_vs_y": true, "xy_y_column": 2 })),
+    ] {
+        let err = s.execute("stats.run", params).expect_err(&format!("{label} must be rejected"));
+        assert_eq!(err.code, ErrorCode::BadInput, "{label}: got {err}");
+    }
+
+    // M2: toggling xy_compare_x_vs_y from false to true on a Y-vs-Y spec with non-default
+    // column_a/column_b normalizes (column_a, column_b) to (0, 1) cleanly.
+    s.execute("sheet.createData", json!({ "sheet_id": "xy3", "kind": "xy", "cols": 3, "rows": 5 })).unwrap();
+    s.execute("table.setXCells", json!({ "sheet_id": "xy3", "start_row": 0, "values": [1.0, 2.0, 3.0, 4.0, 5.0] })).unwrap();
+    let edits3: Vec<_> = (0..5)
+        .flat_map(|r| {
+            [
+                json!({ "row": r, "col": 0, "value": 10.0 + r as f64 }),
+                json!({ "row": r, "col": 1, "value": 20.0 + r as f64 }),
+                json!({ "row": r, "col": 2, "value": 30.0 + r as f64 }),
+            ]
+        })
+        .collect();
+    s.execute("table.setCells", json!({ "sheet_id": "xy3", "edits": edits3 })).unwrap();
+    s.execute(
+        "stats.run",
+        json!({ "sheet_id": "ba-toggle", "source_sheet_id": "xy3", "kind": "bland_altman", "xy_compare_x_vs_y": false, "column_a": 1, "column_b": 2 }),
+    )
+    .unwrap();
+    s.execute("analysis.updateParams", json!({ "sheet_id": "ba-toggle", "params": { "xy_compare_x_vs_y": true, "xy_y_column": 2 } })).unwrap();
+    let toggled = s.document().result_sheet(&SheetId::new("ba-toggle")).unwrap();
+    assert_eq!(toggled.status, curvebook_doc::ResultStatus::UpToDate);
+    assert!((toggled.lookup_scalar("Bias", None).unwrap() - (-29.0)).abs() < 1e-9);
+}

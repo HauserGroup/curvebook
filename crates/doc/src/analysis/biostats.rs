@@ -94,6 +94,33 @@ impl DescriptiveMetricVisibility {
         }
     }
 
+    /// Shorter visibility preset used for brand-new Descriptive Statistics analyses (`R36.14`).
+    ///
+    /// Keeps the five everyday summary groups enabled (`min_max_range`, `quartiles`,
+    /// `mean_sd_sem`, `ci_of_mean`, `cv_percent`) and leaves the seven specialist groups plus
+    /// opt-in `robust_spread` and `trimmed_mean` off. Saved `.curvebook` files omitting
+    /// `visible_metrics` continue to deserialize via [`Default::default`] (`Self::all()`) so
+    /// existing projects keep their full tables (`SP4.3`).
+    #[must_use]
+    pub const fn default_for_new_analysis() -> Self {
+        Self {
+            min_max_range: true,
+            quartiles: true,
+            mean_sd_sem: true,
+            ci_of_mean: true,
+            ci_of_sd: false,
+            ci_of_median: false,
+            cv_percent: true,
+            geometric_mean: false,
+            harmonic_mean: false,
+            quadratic_mean: false,
+            skewness_kurtosis: false,
+            sum: false,
+            robust_spread: false,
+            trimmed_mean: false,
+        }
+    }
+
     /// Count how many of the 12 descriptive metric groups are currently hidden (`false`).
     #[must_use]
     pub const fn hidden_count(&self) -> usize {
@@ -220,6 +247,10 @@ pub struct DescriptiveSpec {
     /// Optional upper percentile `p_hi` in `[50.0, 100.0)` (percentage scale, e.g. `Some(90.0)` for the 10th and 90th Hyndman–Fan Type-6 percentiles matching standard quartiles); `None` reports standard quartiles/extrema only.
     pub custom_upper_percentile: Option<f64>,
     /// When `true`, runs Shapiro–Wilk (`3 <= n <= 5000`; Royston 1995), D'Agostino–Pearson omnibus `K^2` (`n >= 8`), Anderson–Darling `A^2*`, and Lilliefors KS normality & lognormality tests.
+    ///
+    /// Defaults to `false` for new Descriptive Statistics analyses (`SP3.4`, `SP10`); legacy
+    /// `.curvebook` files omitting this field still deserialize as `true` (`SP4.3`).
+    #[serde(default = "default_true")]
     pub run_normality_battery: bool,
     /// Optional null location `mu_0` in data units triggering one-sample Student *t* and Wilcoxon signed-rank tests alongside descriptive moments; `None` omits one-sample hypothesis tests.
     pub hypothetical_value: Option<f64>,
@@ -258,7 +289,7 @@ impl Default for DescriptiveSpec {
         Self {
             aggregation: SubcolumnAggregation::RowMeans,
             custom_upper_percentile: None,
-            run_normality_battery: true,
+            run_normality_battery: false,
             hypothetical_value: None,
             normality_only: false,
             emit_qq_tabs: false,
@@ -270,6 +301,16 @@ impl Default for DescriptiveSpec {
             trim_proportion: DEFAULT_TRIM_PROPORTION,
             include_x_column: false,
         }
+    }
+}
+
+impl DescriptiveSpec {
+    /// Default specification for a brand-new Descriptive Statistics analysis (`R36.14`),
+    /// using [`DescriptiveMetricVisibility::default_for_new_analysis`] while keeping
+    /// [`Default::default`] (`all()` metrics) intact for legacy saved `.curvebook` files (`SP4.3`).
+    #[must_use]
+    pub fn for_new_analysis() -> Self {
+        Self { visible_metrics: DescriptiveMetricVisibility::default_for_new_analysis(), ..Self::default() }
     }
 }
 
@@ -385,6 +426,29 @@ impl TwoGroupMethod {
             | Self::OneSampleWilcoxon { .. }
             | Self::PairedSignTest
             | Self::ShiftFunction => false,
+        }
+    }
+
+    /// Return `true` for one-sample location/ratio tests (`OneSampleT`, `OneSampleWilcoxon`,
+    /// `OneSampleRatioT`) comparing one or more columns against a hypothetical reference constant.
+    #[must_use]
+    pub const fn is_one_sample(self) -> bool {
+        match self {
+            Self::OneSampleT { .. } | Self::OneSampleWilcoxon { .. } | Self::OneSampleRatioT { .. } => true,
+            Self::UnpairedT
+            | Self::WelchT
+            | Self::PairedT
+            | Self::RatioPairedT
+            | Self::LognormalUnpairedT
+            | Self::LognormalWelchT
+            | Self::MannWhitneyU
+            | Self::BrunnerMunzel
+            | Self::WilcoxonSignedRank
+            | Self::KolmogorovSmirnov
+            | Self::PairedSignTest
+            | Self::ShiftFunction
+            | Self::YuenT
+            | Self::PairedYuenT => false,
         }
     }
 }
@@ -538,6 +602,14 @@ pub struct TwoGroupSpec {
     /// Target population estimand for [`TwoGroupMethod::PairedYuenT`] (default [`PairedTrimmedEstimand::WithinPairDifferences`]).
     #[serde(default, skip_serializing_if = "is_default")]
     pub paired_trimmed_estimand: PairedTrimmedEstimand,
+    /// Multiplicity adjustment applied across columns when a one-sample test
+    /// ([`TwoGroupMethod::is_one_sample`]) evaluates `>= 2` columns simultaneously (`SP8.4`, `SP8.6`).
+    ///
+    /// Legacy saved files omitting this field deserialize as [`MultiplicitySpec::default`]
+    /// (`MultiplicityMethod::None`, `SP4.3`). New multi-column one-sample analyses created via the
+    /// desktop modal or engine commands default to [`super::MultiplicityMethod::HolmBonferroni`].
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub multiplicity: MultiplicitySpec,
 }
 
 impl Default for TwoGroupSpec {
@@ -557,6 +629,7 @@ impl Default for TwoGroupSpec {
             bayes_factor: None,
             trim_proportion: DEFAULT_TRIM_PROPORTION,
             paired_trimmed_estimand: PairedTrimmedEstimand::default(),
+            multiplicity: MultiplicitySpec::default(),
         }
     }
 }
@@ -623,14 +696,28 @@ pub struct BlandAltmanSpec {
     /// When `false`, evaluates absolute differences `A - B` vs pair averages `(A + B) / 2`; when `true`, evaluates percentage differences `100 * (A - B) / ((A + B) / 2)`. Limits of agreement are `bias ± z_{1 - alpha/2} * SD_diff` at [`AnalysisSpec::confidence_level`].
     #[serde(default)]
     pub percent_difference: bool,
-    /// Explicit comparison mode on [`TableKind::Xy`] tables: `Some(true)` locks comparison to `X` versus `Y[0]` regardless of whether additional `Y` data sets are added later, `Some(false)` compares `Y[column_a]` versus `Y[column_b]`, and `None` preserves legacy auto-selection (`X` vs `Y[0]` when one `Y` data set exists, `Y[column_a]` vs `Y[column_b]` otherwise).
+    /// Explicit comparison mode on [`TableKind::Xy`] tables: `Some(true)` locks comparison to `X` versus `Y[xy_y_column.unwrap_or(0)]` regardless of whether additional `Y` data sets are added later, `Some(false)` compares `Y[column_a]` versus `Y[column_b]`, and `None` preserves legacy auto-selection (`X` vs `Y[xy_y_column.unwrap_or(0)]` when one `Y` data set exists, `Y[column_a]` vs `Y[column_b]` otherwise).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xy_compare_x_vs_y: Option<bool>,
+    /// Zero-based `Y` data-set index (`XyTable::data_sets`) compared against `X` in XY X-vs-Y mode; defaults to `0` when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xy_y_column: Option<usize>,
+}
+
+impl BlandAltmanSpec {
+    /// Zero-based `Y` data-set index compared against `X` in XY X-vs-Y mode (`0` when `xy_y_column` is `None`).
+    #[must_use]
+    pub const fn effective_xy_y_column(&self) -> usize {
+        match self.xy_y_column {
+            Some(idx) => idx,
+            None => 0,
+        }
+    }
 }
 
 impl Default for BlandAltmanSpec {
     fn default() -> Self {
-        Self { column_a: 0, column_b: 1, percent_difference: false, xy_compare_x_vs_y: None }
+        Self { column_a: 0, column_b: 1, percent_difference: false, xy_compare_x_vs_y: None, xy_y_column: None }
     }
 }
 
@@ -846,63 +933,6 @@ impl LeveneCenter {
         match self {
             Self::Mean => "mean",
             Self::Median => "median",
-        }
-    }
-}
-
-/// Reference baseline policy for [`AreaUnderCurveSpec`] (`R17.7` / `R19.2`).
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "mode", rename_all = "snake_case")]
-pub enum AucBaseline {
-    /// Constant horizontal reference *Y* baseline (default `0.0`).
-    Fixed {
-        /// Finite baseline *Y* value.
-        value: f64,
-    },
-    /// Use each series's *Y* value at the start of its active integration window
-    /// (`x_min`, linearly interpolated if between sampled knots; first finite point when `x_min` is omitted).
-    FirstPoint,
-}
-
-impl Default for AucBaseline {
-    fn default() -> Self {
-        Self::Fixed { value: 0.0 }
-    }
-}
-
-/// Standalone trapezoidal Area Under the Curve (AUC) and peak-detection specification (`R17.7` / `R19.2`).
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct AreaUnderCurveSpec {
-    /// Horizontal reference baseline (default [`AucBaseline::Fixed`] at `0.0`).
-    #[serde(default)]
-    pub baseline: AucBaseline,
-    /// Optional lower *X* integration bound (linearly interpolated when falling between sampled knots).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub x_min: Option<f64>,
-    /// Optional upper *X* integration bound (linearly interpolated when falling between sampled knots).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub x_max: Option<f64>,
-    /// Whether replicate time-point means come from independent cohorts/subjects (Bailer 1988).
-    /// Default `false`: leaves `NetAreaSe` blank on longitudinal / repeated-measures assays.
-    #[serde(default)]
-    pub independent_time_points: bool,
-    /// Minimum peak height above baseline required to retain a peak (default `0.0`).
-    #[serde(default)]
-    pub min_peak_height: f64,
-    /// Minimum fraction of positive area in `[0.0, 1.0]` required to retain a peak (default `0.0`).
-    #[serde(default)]
-    pub min_area_fraction: f64,
-}
-
-impl Default for AreaUnderCurveSpec {
-    fn default() -> Self {
-        Self {
-            baseline: AucBaseline::default(),
-            x_min: None,
-            x_max: None,
-            independent_time_points: false,
-            min_peak_height: 0.0,
-            min_area_fraction: 0.0,
         }
     }
 }

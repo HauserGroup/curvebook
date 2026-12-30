@@ -34,11 +34,12 @@ pub(super) fn render_print_modal(
     let pd = app.canvas_dialogs.print.clone();
 
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
+        state.reset_print_spinners();
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     }
 
     let close_lbl = tr(locale, "btn.close");
-    let wants_kb_before = ctx.egui_wants_keyboard_input();
+    let enter_guard = crate::egui_shell::ui_kit::ModalEnterGuard::capture(ctx);
     let (capture, close_clicked) = show_scrolled_modal_with_close(
         ModalFrameCtx { ctx, tokens, meta },
         ScrolledModalCfg {
@@ -114,7 +115,14 @@ pub(super) fn render_print_modal(
                 let mut next = pd.clone();
                 next.job.crop_marks = crops;
                 if !crops {
+                    if pd.job.bleed_pt > 0.0 {
+                        state.print_saved_bleed_pt = Some(pd.job.bleed_pt);
+                    }
                     next.job.bleed_pt = 0.0;
+                } else if next.job.bleed_pt == 0.0
+                    && let Some(saved) = state.print_saved_bleed_pt.take()
+                {
+                    next.job.bleed_pt = saved;
                 }
                 intents.push(UiIntent::UpdatePrintDialogState(Box::new(next)));
             }
@@ -256,11 +264,9 @@ pub(super) fn render_print_modal(
     );
 
     if close_clicked {
+        state.reset_print_spinners();
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-    } else if !wants_kb_before
-        && !ctx.egui_wants_keyboard_input()
-        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
-    {
+    } else if enter_guard.consume_submit_enter(ctx, true) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
 
@@ -280,6 +286,7 @@ pub(crate) fn commit_print_dialog_ok_action(app: &mut UiApp, act: &str) -> Resul
             if let Some(msg) = app.canvas_dialogs.print.last_status.clone() {
                 app.canvas_dialogs.push_status_notice(msg);
             }
+            app.egui_views.app_modals.reset_print_spinners();
             app.canvas_dialogs.close_dialog();
         }
         Ok(serde_json::json!({
@@ -298,6 +305,7 @@ pub(crate) fn commit_print_dialog_ok_action(app: &mut UiApp, act: &str) -> Resul
             if let Some(msg) = app.canvas_dialogs.print.last_status.clone() {
                 app.canvas_dialogs.push_status_notice(msg);
             }
+            app.egui_views.app_modals.reset_print_spinners();
             app.canvas_dialogs.close_dialog();
         }
         Ok(serde_json::json!({

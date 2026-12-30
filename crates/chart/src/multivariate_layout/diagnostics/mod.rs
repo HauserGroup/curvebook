@@ -56,6 +56,27 @@ pub(super) fn volcano_thresholds(spec: &curvebook_doc::GraphSpec, is_difference_
     (cuts, p_cut)
 }
 
+pub(super) fn volcano_result_neg_log10_threshold(res: &ResultSheet) -> Option<f64> {
+    let raw = match &res.analysis.kind {
+        AnalysisKind::MultipleRowTTests(mr) => mr.multiplicity.threshold,
+        AnalysisKind::PValueStack(ps) => ps.threshold,
+        AnalysisKind::OneWayAnova(s) => {
+            if curvebook_stats::anova::executed_one_way_multiplicity_method(s).is_fdr() {
+                s.multiplicity.threshold
+            } else {
+                res.analysis.confidence_level.alpha()
+            }
+        }
+        AnalysisKind::TwoGroupComparison(s) if s.method.is_one_sample() => {
+            s.multiplicity.effective_significance_alpha(res.analysis.confidence_level.alpha())
+        }
+        kind => kind
+            .multiplicity_spec()
+            .map_or_else(|| res.analysis.confidence_level.alpha(), |m| m.effective_significance_alpha(res.analysis.confidence_level.alpha())),
+    };
+    (raw.is_finite() && raw > 0.0 && raw < 1.0).then(|| -raw.log10())
+}
+
 /// Resolve the active volcano-plot fold-change cutoffs `(lower, upper)` matching the exact
 /// rendering logic (including `(Some(0.0), Some(0.0))` meaning explicit no cutoff; `CB-1808`).
 #[must_use]
@@ -381,8 +402,26 @@ fn is_subcolumn_series_label(label: &str, base_title: &str) -> bool {
             .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
 }
 
+pub(super) fn resolve_diagnostic_dataset_index(graph: &GraphSheet, doc: &ProjectDocument, res: Option<&ResultSheet>) -> usize {
+    if let Some(first) = graph.spec.series.first() {
+        return first.data_set_index;
+    }
+    let resolved_res = res.or_else(|| doc.result_sheet(&graph.spec.primary_source_sheet_id));
+    if let Some(r) = resolved_res {
+        if let Some(&first) = r.analysis.selected_data_sets.first() {
+            return first;
+        }
+        if r.is_computed_readable()
+            && let Some(first) = r.scalars.iter().find_map(|s| s.data_set_index)
+        {
+            return first;
+        }
+    }
+    0
+}
+
 fn resolve_selected_dataset_from_seen(res: &ResultSheet, graph: &GraphSheet, doc: &ProjectDocument, seen: &[String]) -> Option<String> {
-    let ds_idx = graph.spec.series.first().map_or(0, |s| s.data_set_index);
+    let ds_idx = resolve_diagnostic_dataset_index(graph, doc, Some(res));
     let mut fallback_offset = 0usize;
     if let Some(ds) = resolve_analysis_source_data_sheet(res, graph, doc) {
         let desired_title = match &ds.archetype {
@@ -525,7 +564,7 @@ fn extract_filtered_tab_diag_points(
 ) -> Vec<DiagPoint> {
     let target_label = selected_dataset_label_in_tab(res, tab, ds_col, graph, doc);
     let legacy_row_prefix = if ds_col.is_none() { selected_dataset_prefix_in_row_labels(res, tab, graph, doc) } else { None };
-    let ds_idx = graph.spec.series.first().map_or(0, |s| s.data_set_index);
+    let ds_idx = resolve_diagnostic_dataset_index(graph, doc, Some(res));
     let ds_opt = resolve_analysis_source_data_sheet(res, graph, doc);
     let fallback_sheet_id = ds_opt.map(|d| d.id.clone()).unwrap_or_else(|| graph.spec.primary_source_sheet_id.clone());
 

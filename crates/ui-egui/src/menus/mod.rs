@@ -4,7 +4,6 @@ pub mod command_aliases;
 pub mod menu_bar;
 pub mod shortcuts;
 pub mod tooltips;
-mod ui_command_spec;
 pub mod ui_commands;
 
 pub use command_aliases::{COMMAND_ALIASES, CommandAliasSpec, command_aliases, localized_command_synonyms};
@@ -87,6 +86,7 @@ pub fn command_needs_more_input(command_id: &str) -> bool {
             | "ui.table.decimalFormat.open"
             | "ui.table.recodeLevels.open"
             | "ui.table.insertColumnOrRows.open"
+            | "ui.table.fillSeries.open"
             | "ui.graph.linkConstant.open"
             | "ui.graph.pairwise.open"
             | "ui.applyStyleFrom.open"

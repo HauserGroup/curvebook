@@ -21,20 +21,58 @@ pub(super) struct TransformModalCtx<'a> {
     pub(super) intents: &'a mut PendingUiIntents,
 }
 
+/// Re-localize a single floating-point draft string in place when `decimal_separator` changes
+/// mid-session, preserving unsaved valid edits and leaving blank or non-numeric drafts untouched.
+pub(super) fn relocalize_numeric_draft(draft: &mut String, old_preset: &crate::i18n::LocalePreset, new_preset: &crate::i18n::LocalePreset) {
+    let trimmed = draft.trim();
+    if !trimmed.is_empty()
+        && let Some(val) = crate::grid_view::parse_localized_number_input(trimmed, old_preset).filter(|v| v.is_finite())
+    {
+        *draft = crate::grid_view::format_localized_draft_f64(val, new_preset);
+    }
+}
+
 /// Render a `24 pt`-minimum single-line text input with AccessKit labeling (`V4.6`, `I9.2`).
 pub(super) fn modal_text_field(form: &mut FormCtx<'_>, wid: &str, lbl: &str, text: &mut String, hint: Option<&str>, width: f32) -> egui::Response {
+    modal_text_field_with_enablement(form, wid, lbl, text, hint, width, &ControlEnablement::enabled())
+}
+
+/// Render a `24 pt`-minimum single-line text input honoring [`ControlEnablement`] with disabled tooltip
+/// and `FrameInspectMeta` reason (`V4.6`, `I9.2`).
+pub(super) fn modal_text_field_with_enablement(
+    form: &mut FormCtx<'_>,
+    wid: &str,
+    lbl: &str,
+    text: &mut String,
+    hint: Option<&str>,
+    width: f32,
+    enablement: &ControlEnablement,
+) -> egui::Response {
     let min_h = form.tokens.metrics.min_hit_target_pt;
     let mut te = crate::egui_shell::ui_kit::singleline_text_edit(text).desired_width(width).min_size(egui::Vec2::new(width, min_h));
     if let Some(h) = hint {
         te = te.hint_text(h);
     }
-    let r = crate::egui_shell::ui_kit::input_border_scope(form.ui, form.tokens, |ui| ui.add_sized(egui::Vec2::new(width, min_h), te));
+    let raw_resp = crate::egui_shell::ui_kit::input_border_scope(form.ui, form.tokens, |ui| {
+        ui.add_enabled_ui(enablement.enabled, |ui| ui.add_sized(egui::Vec2::new(width, min_h), te)).inner
+    });
+    let r = if let Some(reason) = (!enablement.enabled).then_some(enablement.disabled_reason.as_deref()).flatten() {
+        super::super::ui_kit::show_tooltip(&raw_resp, form.tokens, super::super::ui_kit::TooltipSpec::new(lbl).with_disabled_reason(reason))
+    } else {
+        raw_resp
+    };
     let ak_lbl = lbl.trim().trim_end_matches([':', '：', ' ']);
     if !ak_lbl.is_empty() {
         let owned = ak_lbl.to_owned();
         form.ui.ctx().accesskit_node_builder(r.id, |node| node.set_label(owned));
     }
-    form.record_modal(&r, wid, "textbox", lbl, Some(text.clone()), true);
+    form.record_response(
+        &r,
+        FrameInspectEntryInput::new(wid, "textbox", lbl)
+            .value(Some(json!(text.clone())))
+            .enabled(enablement.enabled)
+            .disabled_reason(enablement.disabled_reason.as_deref()),
+    );
     r
 }
 
@@ -264,9 +302,5 @@ pub(super) fn render_target_archetype_selector(form: &mut FormCtx<'_>, pcx: Targ
     ];
     if let Some(tk) = form.radio_grid(items, |&k| target_kind == k) {
         apply_target(tk, state, draft_spec, intents);
-    }
-    if modal_secondary_btn(form, "edit.transform.target_archetype", "Cycle Target Format", "Target Table Format") {
-        let next_tk = if target_kind == TableKind::Xy { TableKind::Column } else { TableKind::Xy };
-        apply_target(next_tk, state, draft_spec, intents);
     }
 }

@@ -284,10 +284,8 @@ pub fn fit_general_ancova(
         y_vec.push(y);
     }
 
-    if let Some(min_cnt) = group_counts.iter().copied().min()
-        && min_cnt == 0
-    {
-        return Err(StatsError::InsufficientSampleSize { context: "ANCOVA observations per group", required: 1, actual: 0 });
+    if let Some(level) = group_counts.iter().position(|&count| count == 0).and_then(|g| obs.group_levels.get(g)) {
+        return Err(StatsError::ReferenceLevelWithoutData { level: level.clone() });
     }
 
     let nf = n as f64;
@@ -934,7 +932,7 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
     table_rows.push(tot_row);
 
     let mut ancova_tab =
-        build_tab("ancova-table", format!("ANCOVA table ({ss_label})"), ResultTabKind::AnovaTable, table_headers, table_labels, table_rows);
+        build_tab("ancova-table", format!("ANCOVA Table ({ss_label})"), ResultTabKind::AnovaTable, table_headers, table_labels, table_rows);
     let group_eff = compute_anova_effect_sizes_for_n(
         res.group_term.ss,
         res.ss_error,
@@ -972,7 +970,7 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
     let cov_at_desc: Vec<String> = res.covariate_slopes.iter().map(|c| format!("{} = {}", c.name, format_adaptive_scalar(c.grand_mean, 4))).collect();
     let mut adj_tab = build_tab(
         "ancova-adjusted-means",
-        "Covariate-adjusted group means (EMMs)",
+        "Covariate-Adjusted Group Means (EMMs)",
         ResultTabKind::MainSummary,
         vec![String::from("N"), String::from("Unadjusted Mean"), String::from("Adjusted Mean"), String::from("SE"), ci_header.clone()],
         adj_labels,
@@ -999,7 +997,7 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
         .collect();
     out.tabs.push(build_tab(
         "ancova-covariate-slopes",
-        "Common covariate regression slopes",
+        "Common Covariate Regression Slopes",
         ResultTabKind::ParametersAndConfidenceIntervals,
         vec![String::from("Grand Mean"), String::from("Slope (beta)"), String::from("SE"), String::from("t"), String::from("P value"), ci_header],
         slope_labels,
@@ -1036,7 +1034,7 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
         ]);
         let mut h_tab = build_tab(
             "ancova-homogeneity",
-            "Homogeneity of regression slopes (interaction check)",
+            "Homogeneity of Regression Slopes (Interaction Check)",
             ResultTabKind::ModelComparison,
             vec![String::from("SS"), String::from("DF"), String::from("MS"), String::from("F"), String::from("P value")],
             h_labels,
@@ -1077,7 +1075,7 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
     if !res.pairwise_comparisons.is_empty() {
         let mut mc_tab = build_multiplicity_tab_with_spec(
             &res.pairwise_comparisons,
-            "Covariate-adjusted pairwise comparisons (EMMs)",
+            "Covariate-Adjusted Pairwise Comparisons (EMMs)",
             p_fmt,
             spec.confidence_level,
             spec.show_significance_stars,
@@ -1102,7 +1100,7 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
         (0..res.n).map(|i| vec![num_cell(res.observed_y[i]), num_cell(res.fitted[i]), num_cell(res.residuals[i]), opt_num_cell(None)]).collect();
     out.tabs.push(build_tab(
         "ancova-residuals",
-        "ANCOVA fitted values & residuals",
+        "ANCOVA Fitted Values & Residuals",
         ResultTabKind::Residuals,
         vec![format!("Observed ({})", obs.response_name), String::from("Predicted Y"), String::from("Residual"), String::from("Flag")],
         resid_labels,

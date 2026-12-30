@@ -314,9 +314,9 @@ pub(in crate::egui_shell::welcome_hub) fn build_clone_pipeline_params(app: &UiAp
         state.schema.clone_override_replicates = false;
     }
 
+    let supports_keep_x = donor_info.as_ref().is_some_and(|info| matches!(info.kind, TableKind::Xy | TableKind::Survival));
     let mut params = json!({
         "sheet_id": src_id.as_str(),
-        "keep_x_values": state.schema.clone_keep_x,
         "clear_y_values": state.schema.clone_clear_values,
         "clear_column_titles": state.schema.clone_clear_column_titles,
         "clear_row_titles": state.schema.clone_clear_row_titles,
@@ -326,6 +326,9 @@ pub(in crate::egui_shell::welcome_hub) fn build_clone_pipeline_params(app: &UiAp
         "clear_results": !state.schema.clone_rerun_analyses,
     });
     if let Some(map) = params.as_object_mut() {
+        if supports_keep_x && state.schema.clone_clear_values {
+            map.insert(String::from("keep_x_values"), json!(state.schema.clone_keep_x));
+        }
         if state.clone_donor.external
             && let Some(ref dp) = state.clone_donor.path
         {

@@ -171,6 +171,7 @@ fn layout_arrange_wires_protrusion_grid_and_shared_legend() -> TestRes {
 
     scroll_inspector_to(&mut driver, "inspector.layout.col_gutter")?;
     assert!(driver.frame_meta().find_by_widget_id("inspector.layout.col_gutter").is_some());
+    scroll_inspector_to(&mut driver, "inspector.layout.row_gutter")?;
     assert!(driver.frame_meta().find_by_widget_id("inspector.layout.row_gutter").is_some());
 
     scroll_inspector_to(&mut driver, "inspector.layout.protrusion_grid.enabled")?;
@@ -525,4 +526,174 @@ fn canvas_inspector_restores_dismissed_advisories_and_upgrades_legacy_figure_sty
         "Update to Unified Style must upgrade LegacyV1 to UnifiedV1"
     );
     assert_clean_frame(&driver, "canvas_restore_advisories_and_legacy_upgrade")
+}
+
+#[test]
+fn axes_advanced_zero_dose_anchor_toggle_and_accesskit_parity() -> TestRes {
+    use curvebook_doc::BreakOrnament;
+
+    let doses = [0.0_f64, 1e-9, 1e-8, 1e-7, 3e-7, 1e-6, 3e-6, 1e-5, 1e-4];
+    let bottom = 5.0_f64;
+    let top = 98.0_f64;
+    let ec50 = 1e-6_f64;
+    let hill = 1.15_f64;
+    let responses: Vec<f64> = doses
+        .iter()
+        .enumerate()
+        .map(|(i, &x)| {
+            let jitter = if i % 2 == 0 { 0.8 } else { -0.8 };
+            let y = if x == 0.0 { bottom } else { bottom + (top - bottom) / (1.0 + (ec50 / x).powf(hill)) };
+            y + jitter
+        })
+        .collect();
+
+    let (mut app, xy_id) = seed_xy_app(&doses, &responses);
+    exec(
+        &mut app,
+        "analysis.run",
+        json!({
+            "sheet_id": "res-4pl",
+            "source_sheet_id": xy_id.as_str(),
+            "kind": "nonlinear_regression",
+            "equation_id": "agonist_vs_response_4pl"
+        }),
+    )?;
+    exec(
+        &mut app,
+        "graph.create",
+        json!({
+            "sheet_id": "g-zero",
+            "data_sheet_id": xy_id.as_str(),
+            "title": "Agonist 4PL Dose-Response (Exact Dose 0)",
+            "kind": "xy"
+        }),
+    )?;
+    exec(
+        &mut app,
+        "graph.setAxes",
+        json!({
+            "sheet_id": "g-zero",
+            "x_axis": { "title": "Agonist Concentration (M)" },
+            "y_axis": { "title": "Response (%)" }
+        }),
+    )?;
+    exec(
+        &mut app,
+        "graph.setRegressionOverlay",
+        json!({
+            "sheet_id": "g-zero",
+            "result_sheet_id": "res-4pl",
+            "all_series": true,
+            "show_confidence_band": true,
+            "shaded_ribbon": true
+        }),
+    )?;
+    select_sheet_app_synced(&mut app, "g-zero")?;
+    app.egui_views.trailing_collapsed_rail = false;
+    let mut driver = make_sync_driver(app, 1440.0, 860.0);
+
+    // 1. Open Axes tab, target X axis, expand Advanced: toggle is hidden on Linear X axis.
+    driver.click_widget_id("inspector.graph.tab.axes")?;
+    driver.click_widget_id("inspector.graph.axes.target.X")?;
+    scroll_inspector_to(&mut driver, "inspector.graph.axes.advanced_toggle")?;
+    driver.click_widget_id("inspector.graph.axes.advanced_toggle")?;
+    assert!(
+        driver.frame_meta().find_by_widget_id("inspector.graph.axes.zero_dose_anchor").is_none(),
+        "Show 0 on broken axis toggle must stay hidden on linear X axis"
+    );
+
+    // 2. Switch X axis to Log10: toggle becomes visible and unchecked.
+    scroll_inspector_to(&mut driver, "inspector.graph.scale.Log10")?;
+    driver.click_widget_id("inspector.graph.scale.Log10")?;
+    scroll_inspector_to(&mut driver, "inspector.graph.axes.zero_dose_anchor")?;
+    {
+        let toggle = driver
+            .frame_meta()
+            .find_by_widget_id("inspector.graph.axes.zero_dose_anchor")
+            .ok_or("missing zero_dose_anchor toggle on Log10 X axis")?;
+        assert!(toggle.enabled, "zero_dose_anchor toggle must be enabled");
+        assert_eq!(toggle.label, "Show 0 on broken axis");
+        assert_eq!(toggle.value, Some(json!(false)));
+    }
+
+    // 3. Click toggle ON -> creates dynamic zero-dose anchor broken Log10 axis.
+    driver.click_widget_id("inspector.graph.axes.zero_dose_anchor")?;
+    {
+        let gs = driver.state().app.document().graph_sheet(&SheetId::new("g-zero")).ok_or("missing g-zero")?;
+        assert_eq!(gs.spec.x_axis.segments.len(), 2);
+        assert!(gs.spec.x_axis.segments[0].zero_dose_anchor);
+        assert_eq!(gs.spec.x_axis.segments[0].scale, GraphAxisScale::Linear);
+        assert_eq!(gs.spec.x_axis.segments[1].scale, GraphAxisScale::Log10);
+        assert_eq!(gs.spec.x_axis.break_ornament, BreakOrnament::DoubleSlash);
+    }
+    scroll_inspector_to(&mut driver, "inspector.graph.axes.zero_dose_anchor")?;
+    {
+        let toggle =
+            driver.frame_meta().find_by_widget_id("inspector.graph.axes.zero_dose_anchor").ok_or("missing zero_dose_anchor toggle after enable")?;
+        assert_eq!(toggle.value, Some(json!(true)), "toggle value must reflect checked=true");
+        let ak_update = driver.accesskit_tree().ok_or("missing AccessKit tree")?;
+        let ak_node = ak_update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == toggle.accesskit_id)
+            .map(|(_, node)| node)
+            .ok_or("zero_dose_anchor toggle missing from AccessKit tree")?;
+        assert_eq!(ak_node.label(), Some("Show 0 on broken axis"));
+        assert_eq!(ak_node.toggled(), Some(egui::accesskit::Toggled::True));
+    }
+
+    // Paired `ui.inspect` snapshot verification (docs/interface-design.md §9.1).
+    let mut snap_app = driver.state().app.clone();
+    snap_app.egui_views = driver.state().views.clone();
+    let inspect_snap = curvebook_ui_egui::egui_shell::inspect_bridge::inspect_live_egui_snapshot(
+        &snap_app,
+        ViewportMetrics { logical_width: 1440.0, logical_height: 860.0, scale_factor: 1.0 },
+        None,
+        true,
+    );
+    assert_eq!(inspect_snap.active_sheet_kind.as_deref(), Some("graph"));
+    assert_eq!(inspect_snap.active_sheet_id.as_deref(), Some("g-zero"));
+    let inspect_val = serde_json::to_value(&inspect_snap).map_err(|e| e.to_string())?;
+    assert!(find_widget(&inspect_val, "inspector.graph.tab.axes").is_some(), "ui.inspect snapshot must expose inspector.graph.tab.axes");
+    let canvas_nodes = inspect_snap.canvas_elements.as_ref().ok_or("ui.inspect missing canvas_elements")?;
+    assert!(!canvas_nodes.is_empty(), "ui.inspect canvas_elements must be non-empty for rendered broken zero-dose 4PL graph");
+
+    // 4. Selecting segment 1 (zero-dose anchor) disables Scale and Auto/Range with explicit AccessKit disabled_reason.
+    scroll_inspector_to(&mut driver, "inspector.graph.axes.segment.select.0")?;
+    driver.click_widget_id("inspector.graph.axes.segment.select.0")?;
+    scroll_inspector_to(&mut driver, "inspector.graph.axes.auto")?;
+    {
+        let auto_btn = driver.frame_meta().find_by_widget_id("inspector.graph.axes.auto").ok_or("missing auto chip")?;
+        assert!(!auto_btn.enabled, "Auto chip must disable on zero_dose_anchor segment");
+        assert!(
+            auto_btn.disabled_reason.as_deref().is_some_and(|r| !r.trim().is_empty()),
+            "Auto chip must expose non-empty disabled_reason on zero_dose_anchor segment"
+        );
+    }
+
+    // 5. Toggle OFF collapses cleanly back to single Log10 segment.
+    scroll_inspector_to(&mut driver, "inspector.graph.axes.zero_dose_anchor")?;
+    driver.click_widget_id("inspector.graph.axes.zero_dose_anchor")?;
+    {
+        let gs = driver.state().app.document().graph_sheet(&SheetId::new("g-zero")).ok_or("missing g-zero after toggle off")?;
+        assert_eq!(gs.spec.x_axis.segments.len(), 1);
+        assert!(!gs.spec.x_axis.segments[0].zero_dose_anchor);
+        assert_eq!(gs.spec.x_axis.segments[0].scale, GraphAxisScale::Log10);
+    }
+
+    // 6. Re-enable anchor (Segment 2 selected by default) and switch Segment 2 to Linear:
+    //    must cleanly drop the anchor and collapse to a 1-segment Linear axis rather than silently rejecting the click.
+    scroll_inspector_to(&mut driver, "inspector.graph.axes.zero_dose_anchor")?;
+    driver.click_widget_id("inspector.graph.axes.zero_dose_anchor")?;
+    scroll_inspector_to(&mut driver, "inspector.graph.scale.Linear")?;
+    driver.click_widget_id("inspector.graph.scale.Linear")?;
+    {
+        let gs = driver.state().app.document().graph_sheet(&SheetId::new("g-zero")).ok_or("missing g-zero after seg2 linear")?;
+        assert_eq!(gs.spec.x_axis.segments.len(), 1, "switching Segment 2 to Linear must collapse 2-segment zero-dose axis");
+        assert!(!gs.spec.x_axis.segments[0].zero_dose_anchor);
+        assert_eq!(gs.spec.x_axis.segments[0].scale, GraphAxisScale::Linear);
+        assert!((gs.spec.x_axis.segments[0].length_share - 1.0).abs() < 1e-12);
+    }
+
+    assert_clean_frame(&driver, "axes_advanced_zero_dose_anchor_toggle_and_accesskit_parity")
 }

@@ -345,14 +345,28 @@ fn build_edit_menu(app: &UiApp) -> CuratedMenuSection {
     paste_special_children.push(CuratedMenuNode::Separator);
     push_action(&mut paste_special_children, app, "edit.pasteGraphStyle", None);
     nodes.push(submenu_node("menu.edit.paste_special", "menu.edit.paste_special", app, paste_special_children));
-    push_action(&mut nodes, app, "ui.table.clear", None);
+    let mut clear_delete_children = Vec::new();
+    push_action(&mut clear_delete_children, app, "ui.table.clear", None);
+    push_action(&mut clear_delete_children, app, "ui.table.deleteRows", None);
+    push_action(&mut clear_delete_children, app, "ui.table.deleteColumns", None);
+    nodes.push(submenu_node("menu.edit.clear_delete", "menu.edit.clear_delete", app, clear_delete_children));
 
     nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.data_exclusions")));
     push_action(&mut nodes, app, "ui.sheet.find", Some("menu.edit.find_in_sheet"));
+    let mut select_children = Vec::new();
+    push_action(&mut select_children, app, "ui.select.all", None);
+    push_action(&mut select_children, app, "ui.select.row", None);
+    push_action(&mut select_children, app, "ui.select.column", None);
+    select_children.push(CuratedMenuNode::Separator);
+    push_action(&mut select_children, app, "ui.select.xColumn", None);
+    push_action(&mut select_children, app, "ui.select.excludedCells", None);
+    nodes.push(submenu_node("menu.edit.select", "menu.edit.select", app, select_children));
     let mut sort_children = Vec::new();
     push_action(&mut sort_children, app, "ui.table.sortRowsAsc", None);
     push_action(&mut sort_children, app, "ui.table.sortRowsDesc", None);
     push_action(&mut sort_children, app, "ui.table.sortByRowTitles", None);
+    sort_children.push(CuratedMenuNode::Separator);
+    push_action(&mut sort_children, app, "ui.table.reverseRows", None);
     nodes.push(submenu_node("menu.edit.sort_rows", "menu.data.sort_rows", app, sort_children));
     let mut exclusions_children = Vec::new();
     push_action(&mut exclusions_children, app, "table.excludeCells", None);
@@ -398,6 +412,7 @@ fn build_insert_menu(app: &UiApp) -> CuratedMenuSection {
     let mut nodes = Vec::new();
     nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.sheets")));
     push_action(&mut nodes, app, "sheet.createData", Some("menu.insert.new_data_table"));
+    push_action(&mut nodes, app, "ui.info.create", Some("menu.insert.new_info_sheet"));
     push_action(&mut nodes, app, "analysis.add", Some("menu.insert.new_analysis"));
     push_action(&mut nodes, app, "ui.graph.create.open", None);
     push_action(&mut nodes, app, "layout.create", Some("menu.insert.new_layout"));
@@ -410,6 +425,7 @@ fn build_insert_menu(app: &UiApp) -> CuratedMenuSection {
 
     nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.data_table")));
     push_action(&mut nodes, app, "ui.table.insertColumnOrRows.open", None);
+    push_action(&mut nodes, app, "ui.table.fillSeries.open", None);
     push_action(&mut nodes, app, "ui.table.openFormulaBar", Some("menu.insert.calculated_variable"));
     push_action(&mut nodes, app, "ui.table.simulateDistributions", Some("menu.insert.simulate_distributions"));
 
@@ -419,6 +435,7 @@ fn build_insert_menu(app: &UiApp) -> CuratedMenuSection {
     push_action(&mut object_children, app, "graph.addAnnotation", None);
     push_action(&mut object_children, app, "ui.graph.insertModelEquation", None);
     push_action(&mut object_children, app, "ui.graph.linkConstant.open", None);
+    push_action(&mut object_children, app, "ui.graph.compactLetterDisplay", None);
     object_children.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.images")));
     push_action(&mut object_children, app, "graph.insertImage", Some("menu.insert.image_on_graph"));
     push_action(&mut object_children, app, "layout.insertImage", Some("menu.insert.image_on_layout"));
@@ -426,7 +443,6 @@ fn build_insert_menu(app: &UiApp) -> CuratedMenuSection {
     push_action(&mut object_children, app, "sheet.addFloatingNote", Some("menu.insert.floating_note"));
     nodes.push(submenu_node("menu.insert.object", "menu.insert.object", app, object_children));
     push_action(&mut nodes, app, "ui.graph.pairwise.open", Some("menu.graph.pairwise_brackets"));
-    push_action(&mut nodes, app, "ui.graph.compactLetterDisplay", None);
     CuratedMenuSection { menu_key: "menu.insert", title: app.tr("menu.insert"), nodes }
 }
 

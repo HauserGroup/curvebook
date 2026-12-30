@@ -2,7 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use curvebook_doc::{ResultSheet, ResultTab, SheetId, resolve_result_excluded_cell_count};
+use curvebook_doc::{AnalysisKind, ResultSheet, ResultTab, SheetId, resolve_result_excluded_cell_count};
+use curvebook_fit::{ActiveConstraintSummary, summarize_active_constraints};
 use curvebook_math::SafeClamp;
 use egui::{CornerRadius, FontId, Id, Key, Modifiers, Rect, RichText, Sense, Stroke, pos2, vec2};
 use serde_json::json;
@@ -17,7 +18,7 @@ use crate::i18n::tr_or_fallback;
 use crate::inspect::ZLayer;
 use crate::tr;
 
-use super::ghost_action_button;
+use super::inline_action_button;
 use super::state::{HorizontalLineReadout, ResultsViewEguiState};
 
 /// Resolve the ordered, deduplicated source sheets feeding `rs`.
@@ -189,7 +190,7 @@ fn render_result_link_button(
     let mut ellipsized = false;
     ui.scope_builder(egui::UiBuilder::new().max_rect(slot_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
         ui.set_clip_rect(spec.left_rect);
-        let (resp, was_clicked) = ghost_action_button(ui, rcx, spec.widget_id, spec.label, spec.command_id, spec.picker_open, spec.enabled);
+        let (resp, was_clicked) = inline_action_button(ui, rcx, spec.widget_id, spec.label, spec.command_id, spec.picker_open, spec.enabled);
         ellipsized = rcx.meta.entries.last().is_some_and(|e| e.widget_id == spec.widget_id && e.ellipsized);
         resp_opt = Some(resp);
         clicked = was_clicked;
@@ -309,6 +310,75 @@ impl<'a> ExcludedSourcePillLayout<'a> {
     }
 }
 
+struct ActiveConstraintsPillLayout<'a> {
+    sheet_id: &'a str,
+    locale: &'a str,
+    title: &'a str,
+    label: String,
+    font: FontId,
+    natural_w: f32,
+    summary: ActiveConstraintSummary,
+}
+
+impl<'a> ActiveConstraintsPillLayout<'a> {
+    fn prepare(
+        ctx: &egui::Context,
+        tokens: &Tokens,
+        sheet_id: &'a str,
+        locale: &'a str,
+        preset: &crate::i18n::LocalePreset,
+        summary: ActiveConstraintSummary,
+    ) -> Option<Self> {
+        if summary.is_empty() {
+            return None;
+        }
+        let m = tokens.metrics;
+        let title = tr(locale, "results.active_constraints");
+        let compact = crate::grid_view::localize_decimal_str(summary.compact_clause_list(2), preset);
+        let label = format!("{title}: {} ({compact})", summary.count);
+        let font = FontId::proportional(m.font_ui_small_pt);
+        let natural_w = ctx.fonts_mut(|f| f.layout_no_wrap(label.clone(), font.clone(), tokens.text_primary)).size().x + m.space_sm * 2.0;
+        Some(Self { sheet_id, locale, title, label, font, natural_w, summary })
+    }
+
+    fn render(self, ui: &mut egui::Ui, tokens: &Tokens, left_rect: Rect, cursor_x: f32, gap: f32, meta: &mut FrameInspectMeta) -> f32 {
+        let m = tokens.metrics;
+        let rem_for_pill = (left_rect.right() - cursor_x).max(0.0);
+        let pill_w = self.natural_w.min(rem_for_pill);
+        if pill_w < 24.0 {
+            return cursor_x;
+        }
+        let galley = ui.ctx().fonts_mut(|f| f.layout_no_wrap(self.label.clone(), self.font, tokens.text_primary));
+        let pill_h = (galley.size().y + m.space_xs).max(20.0).min((left_rect.height() - 4.0).max(16.0));
+        let pill_rect = Rect::from_min_size(pos2(cursor_x, left_rect.center().y - pill_h * 0.5), vec2(pill_w, pill_h));
+        let pill_resp = ui.interact(pill_rect, Id::unique(("result.active_constraints_indicator", self.sheet_id)), Sense::hover());
+        let pill_a11y = self.label.clone();
+        pill_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, pill_a11y.clone()));
+        paint_status_badge_in_rect(ui.painter(), pill_rect, tokens, StatusBadgeSpec::new(&self.label, StatusBadgeTone::Neutral));
+        let base_tip = tr(self.locale, "results.active_constraints_tooltip");
+        let tip_summary = format!("{base_tip}\n{}", self.summary.clauses.join("\n"));
+        let _ =
+            show_tooltip(&pill_resp, tokens, TooltipSpec { title: self.title, shortcut: None, summary: Some(&tip_summary), disabled_reason: None });
+        meta.record_response(
+            ui,
+            &pill_resp,
+            FrameInspectEntryInput {
+                widget_id: "result.active_constraints_indicator",
+                role: "status",
+                label: &self.label,
+                command_id: None,
+                value: Some(json!({ "count": self.summary.count, "constraints": self.summary.clauses })),
+                enabled: true,
+                disabled_reason: None,
+                z_layer: ZLayer::Workspace,
+                ellipsized: pill_w + 0.5 < self.natural_w,
+                full_label: (pill_w + 0.5 < self.natural_w).then_some(self.label.as_str()),
+            },
+        );
+        pill_rect.right() + gap
+    }
+}
+
 fn render_result_bar_right_action(
     ui: &mut egui::Ui,
     rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
@@ -345,7 +415,7 @@ fn render_result_bar_right_action(
     let right_inner_rect = Rect::from_min_max(pos2((right_rect.right() - right_inner_w).max(right_rect.left()), right_rect.top()), right_rect.max);
     ui.scope_builder(egui::UiBuilder::new().max_rect(right_inner_rect).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
         ui.set_clip_rect(right_rect);
-        let (_, clicked) = ghost_action_button(ui, rcx, widget_id, label, Some(tip_cmd), false, enabled);
+        let (_, clicked) = inline_action_button(ui, rcx, widget_id, label, Some(tip_cmd), false, enabled);
         if clicked {
             if is_engine {
                 rcx.intents.push_engine(cmd_id, payload);
@@ -388,6 +458,10 @@ pub(super) fn render_result_links_and_tab_bar(
             counts
         }
     };
+    let active_constraints = match &rs.analysis.kind {
+        AnalysisKind::NonlinearRegression(nl) => summarize_active_constraints(nl),
+        _ => ActiveConstraintSummary::default(),
+    };
     let bracket_targets = if rs.pairwise_comparisons.is_empty() { Vec::new() } else { resolve_bracket_target_graphs(doc, rs) };
 
     // #22: "View source data" / "View graph" are removed from the sub-bar (already in footer chip & Navigator);
@@ -398,12 +472,12 @@ pub(super) fn render_result_links_and_tab_bar(
         state.brackets_picker_open_sheet = None;
     }
     let can_chain_analyze = rs.analyzable_data.is_some();
-    if bracket_targets.is_empty() && plot_ready_tab.is_none() && !can_chain_analyze && scoped_excluded == 0 {
+    if bracket_targets.is_empty() && plot_ready_tab.is_none() && !can_chain_analyze && scoped_excluded == 0 && active_constraints.is_empty() {
         return;
     }
 
     let m = tokens.metrics;
-    let bar_h = m.min_toolbar_target_pt.max(m.min_hit_target_pt);
+    let bar_h = (m.min_hit_target_pt + m.space_md).max(m.min_toolbar_target_pt);
     let bar_rect = ui.allocate_space(vec2(ui.available_width().max(1.0), bar_h)).1;
     ui.painter().rect_filled(bar_rect, CornerRadius::ZERO, tokens.header_bg);
     ui.painter().line_segment(
@@ -425,7 +499,7 @@ pub(super) fn render_result_links_and_tab_bar(
     let new_graph_lbl = tr_or_fallback(locale, "results.new_graph_from_tab", "New Graph from Tab");
     let analyze_derived_lbl = tr_or_fallback(locale, "menu.analyze.analyze", "Analyze\u{2026}");
 
-    let has_left = !bracket_targets.is_empty() || scoped_excluded > 0;
+    let has_left = !bracket_targets.is_empty() || scoped_excluded > 0 || !active_constraints.is_empty();
     let min_elided_slot = m.min_hit_target_pt + m.space_lg;
     let right_desired = if plot_ready_tab.is_some() {
         measure_ghost_w(ui.ctx(), new_graph_lbl)
@@ -450,12 +524,17 @@ pub(super) fn render_result_links_and_tab_bar(
     if has_left && left_rect.width() >= m.min_hit_target_pt {
         let brackets_open = state.brackets_picker_open_sheet.as_ref() == Some(&rs.id);
         let excluded_pill = ExcludedSourcePillLayout::prepare(ui.ctx(), tokens, rs.id.as_str(), locale, scoped_excluded, whole_source_excluded);
-        let pill_reserve = excluded_pill.as_ref().map_or(0.0, |p| p.natural_w.min((left_rect.width() * 0.45).max(min_elided_slot)) + gap);
+        let constraints_pill = ActiveConstraintsPillLayout::prepare(ui.ctx(), tokens, rs.id.as_str(), locale, &app.locale_preset, active_constraints);
+        let pill_reserve = excluded_pill.as_ref().map_or(0.0, |p| p.natural_w.min((left_rect.width() * 0.45).max(min_elided_slot)) + gap)
+            + constraints_pill.as_ref().map_or(0.0, |p| p.natural_w.min((left_rect.width() * 0.55).max(min_elided_slot)) + gap);
         let buttons_budget = (left_rect.width() - pill_reserve).max(min_elided_slot);
         let brackets_nat = if bracket_targets.is_empty() { 0.0 } else { measure_ghost_w(ui.ctx(), brackets_lbl) };
 
         let mut cursor_x = left_rect.left();
         if let Some(pill) = excluded_pill {
+            cursor_x = pill.render(ui, tokens, left_rect, cursor_x, gap, rcx.meta);
+        }
+        if let Some(pill) = constraints_pill {
             cursor_x = pill.render(ui, tokens, left_rect, cursor_x, gap, rcx.meta);
         }
 

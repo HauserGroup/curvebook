@@ -46,7 +46,14 @@ pub(super) fn apply_analyze_picker_intent(app: &mut UiApp, intent: AnalyzePicker
         AnalyzePickerIntent::SetMvRoleFilter { filter } => {
             app.canvas_dialogs.analyze.role_filter = filter;
         }
-        AnalyzePickerIntent::ToggleMvVar { col } => app.canvas_dialogs.analyze.toggle_variable(col),
+        AnalyzePickerIntent::ToggleMvVar { col } => {
+            app.canvas_dialogs.analyze.toggle_variable(col);
+            if let Some(src_id) = app.canvas_dialogs.analyze.source_sheet_id.clone()
+                && let Some(ds) = app.session.document().resolve_source_data_sheet(&src_id).cloned()
+            {
+                app.canvas_dialogs.analyze.sync_km_default_multiplicity(&ds);
+            }
+        }
         AnalyzePickerIntent::SetOutlierMethod { method } => app.canvas_dialogs.analyze.outlier_method = method,
         AnalyzePickerIntent::StepOutlierParam { delta } => {
             let an = &mut app.canvas_dialogs.analyze;
@@ -104,9 +111,8 @@ pub(super) fn apply_stat_params_intent(app: &mut UiApp, intent: StatParamsIntent
         }
         StatParamsIntent::SetOneWayMethod { method } => set_one_way_method(app, &method)?,
         StatParamsIntent::SelectAllDatasets => {
-            if let Some(spec) = &mut app.canvas_dialogs.edit_params.draft {
-                spec.selected_data_sets.clear();
-            }
+            select_all_datasets(app);
+            app.shell.canvas_dialogs.edit_params.sync_pending_km_default_multiplicity(app.session.document());
         }
         StatParamsIntent::ToggleDataset { idx } => toggle_dataset_index(app, idx),
         StatParamsIntent::ToggleSchematic => handle_schematic_toggle(app)?,
@@ -182,13 +188,51 @@ pub(super) fn apply_stat_params_intent(app: &mut UiApp, intent: StatParamsIntent
     Ok(UiIntentOutcome::ShellUpdated)
 }
 
-fn toggle_dataset_index(app: &mut UiApp, idx: usize) {
-    let total = source_sheet_col_count(app).max(idx + 1);
+fn select_all_datasets(app: &mut UiApp) {
+    let total = source_sheet_col_count(app);
+    let pending_create = app.canvas_dialogs.edit_params.pending_create;
     let Some(spec) = &mut app.canvas_dialogs.edit_params.draft else {
         return;
     };
+    let is_one_sample = matches!(&spec.kind, AnalysisKind::TwoGroupComparison(tg) if tg.method.is_one_sample());
+    if is_one_sample {
+        let prev_explicit_len = spec.selected_data_sets.len();
+        spec.selected_data_sets = (0..total).collect();
+        let alpha = spec.confidence_level.alpha();
+        if pending_create
+            && prev_explicit_len < 2
+            && spec.selected_data_sets.len() >= 2
+            && let AnalysisKind::TwoGroupComparison(tg) = &mut spec.kind
+            && tg.multiplicity.method == MultiplicityMethod::None
+        {
+            tg.multiplicity = curvebook_doc::MultiplicitySpec::holm_default();
+            tg.multiplicity.threshold = alpha;
+        }
+    } else {
+        spec.selected_data_sets.clear();
+    }
+}
+
+fn toggle_dataset_index(app: &mut UiApp, idx: usize) {
+    let total = source_sheet_col_count(app).max(idx + 1);
+    let pending_create = app.canvas_dialogs.edit_params.pending_create;
+    let Some(spec) = &mut app.canvas_dialogs.edit_params.draft else {
+        return;
+    };
+    let is_one_sample = matches!(&spec.kind, AnalysisKind::TwoGroupComparison(tg) if tg.method.is_one_sample());
+    let prev_explicit_len = spec.selected_data_sets.len();
     if spec.selected_data_sets.is_empty() {
-        spec.selected_data_sets = (0..total).filter(|&i| i != idx).collect();
+        if is_one_sample {
+            // Legacy/unselected one-sample drafts treat an empty selection as column 0 only (SP4.3).
+            if idx != 0 {
+                spec.selected_data_sets = vec![0, idx];
+                spec.selected_data_sets.sort_unstable();
+            } else {
+                spec.selected_data_sets = vec![0];
+            }
+        } else {
+            spec.selected_data_sets = (0..total).filter(|&i| i != idx).collect();
+        }
     } else if let Some(pos) = spec.selected_data_sets.iter().position(|&i| i == idx) {
         if spec.selected_data_sets.len() > 1 {
             spec.selected_data_sets.remove(pos);
@@ -196,9 +240,20 @@ fn toggle_dataset_index(app: &mut UiApp, idx: usize) {
     } else {
         spec.selected_data_sets.push(idx);
         spec.selected_data_sets.sort_unstable();
-        if spec.selected_data_sets.len() == total {
+        if !is_one_sample && spec.selected_data_sets.len() == total {
             spec.selected_data_sets.clear();
         }
+    }
+    let alpha = spec.confidence_level.alpha();
+    if pending_create
+        && prev_explicit_len < 2
+        && spec.selected_data_sets.len() >= 2
+        && let AnalysisKind::TwoGroupComparison(tg) = &mut spec.kind
+        && tg.method.is_one_sample()
+        && tg.multiplicity.method == MultiplicityMethod::None
+    {
+        tg.multiplicity = curvebook_doc::MultiplicitySpec::holm_default();
+        tg.multiplicity.threshold = alpha;
     }
     let effective_cols = if spec.selected_data_sets.is_empty() { total } else { spec.selected_data_sets.len() };
     if let AnalysisKind::FactorialAnova(f) = &mut spec.kind
@@ -208,6 +263,7 @@ fn toggle_dataset_index(app: &mut UiApp, idx: usize) {
     {
         f.set_three_way(false, false);
     }
+    app.shell.canvas_dialogs.edit_params.sync_pending_km_default_multiplicity(app.session.document());
 }
 
 fn handle_schematic_toggle(app: &mut UiApp) -> Result<(), EngineError> {
@@ -289,6 +345,10 @@ fn step_multiplicity_threshold(app: &mut UiApp, delta: f64) {
     let mut updated = spec.kind.clone();
     let mut changed = false;
     match &mut updated {
+        AnalysisKind::TwoGroupComparison(t) if t.method.is_one_sample() => {
+            t.multiplicity.threshold = (t.multiplicity.threshold + delta).clamp_or_lo(0.001, 0.50);
+            changed = true;
+        }
         AnalysisKind::OneWayAnova(a) => {
             a.multiplicity.threshold = (a.multiplicity.threshold + delta).clamp_or_lo(0.001, 0.50);
             changed = true;

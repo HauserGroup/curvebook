@@ -65,7 +65,7 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff"] }
 kurbo = { version = "0.13", default-features = false, features = ["std"] }
 proptest = "1"
-quick-xml = { version = "0.42", default-features = false }
+quick-xml = { version = "0.43", default-features = false }
 schemars = "1"
 semver = "1.0"
 rawzip = "0.5"
@@ -172,3 +172,12 @@ debug = true
 lto = "thin"
 # Give LLVM room to compile in parallel without dropping ThinLTO.
 codegen-units = 16
+
+# Release-optimized profile for performance budget gates: keeps `-O3`,
+# `debug_assertions = false`, and thin-local LTO (`lto = false`) while
+# disabling cross-crate ThinLTO so building 8+ perf test binaries on 4-core
+# CI runners finishes in minutes instead of 35-45 minutes. Shipped binaries
+# still use `[profile.release]`.
+[profile.release-perf]
+inherits = "release"
+lto = false

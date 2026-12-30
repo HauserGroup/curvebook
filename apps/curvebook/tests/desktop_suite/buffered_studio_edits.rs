@@ -300,7 +300,7 @@ fn spinner_buffered_edit_stays_pending_on_journal_failure_and_commits_on_recover
     doc.select_in_navigator(&SheetId::from("g-jfail"))?;
 
     let (ctx, mut app, count, win_id, mut sim) = build_idle_app(Some(doc))?;
-    let (backend, handle) = crate::common::ToggleableFailingJournalBackend::new(false);
+    let (backend, handle) = crate::common::InstrumentedJournalBackend::in_memory();
     let (journal, _) = CrashRecoveryJournal::open_or_recover(backend, "r17-11-spinner", 60_000, 1_000)?;
     {
         let win = app.runtime_mut().window_mut(win_id)?;
@@ -428,7 +428,7 @@ fn os_open_files_are_preserved_when_studio_edit_flush_fails_and_open_after_recov
     doc.select_in_navigator(&SheetId::from("g-requeue"))?;
 
     let (ctx, mut app, count, win_id, mut sim) = build_idle_app(Some(doc))?;
-    let (backend, handle) = crate::common::ToggleableFailingJournalBackend::new(false);
+    let (backend, handle) = crate::common::InstrumentedJournalBackend::in_memory();
     let (journal, _) = CrashRecoveryJournal::open_or_recover(backend, "cb1971-owner", 60_000, 1_000)?;
     {
         let win = app.runtime_mut().window_mut(win_id)?;

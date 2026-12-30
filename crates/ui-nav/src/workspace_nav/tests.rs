@@ -305,3 +305,26 @@ fn full_section_reorder_index_adjusts_downward_and_ignores_search_filtering() {
     assert_eq!(full_section_reorder_index(&doc, &SheetId::from("d1"), &SheetId::from("g1")), None);
     assert_eq!(full_section_reorder_index(&doc, &SheetId::from("d1"), &SheetId::from("missing")), None);
 }
+
+#[test]
+fn clone_pipeline_draft_gates_keep_x_values_to_xy_and_survival() {
+    let mut doc = ProjectDocument::new("Clone Keep X").unwrap();
+    let col_ds =
+        DataSheet::new(SheetId::from("col-1"), "Col", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::default(), 2, 2).unwrap())).unwrap();
+    let xy_ds = DataSheet::new(SheetId::from("xy-1"), "XY", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 2, 2).unwrap())).unwrap();
+    doc.data_sheets.push(col_ds);
+    doc.data_sheets.push(xy_ds);
+
+    let mut draft = ClonePipelineDraft { source_sheet_id: Some(SheetId::from("col-1")), ..ClonePipelineDraft::default() };
+    // Default draft (`keep_x_values: true`) omits `keep_x_values` when kind is unknown or non-XY/Survival.
+    assert!(draft.to_command_intent().unwrap().params.get("keep_x_values").is_none());
+    assert!(draft.to_command_intent_for_doc(&doc).unwrap().params.get("keep_x_values").is_none());
+    draft.options.keep_x_values = false;
+    for kind in TableKind::ALL {
+        let intent = draft.to_command_intent_for_kind(kind).unwrap();
+        let expected = matches!(kind, TableKind::Xy | TableKind::Survival);
+        assert_eq!(intent.params.get("keep_x_values").is_some(), expected, "keep_x_values emission mismatch for {kind:?}");
+    }
+    draft.source_sheet_id = Some(SheetId::from("xy-1"));
+    assert_eq!(draft.to_command_intent_for_doc(&doc).unwrap().params.get("keep_x_values"), Some(&serde_json::json!(false)));
+}

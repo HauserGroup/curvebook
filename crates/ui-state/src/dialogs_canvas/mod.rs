@@ -10,6 +10,7 @@ mod edit_params;
 mod graph_layout_dialogs;
 mod graph_overlays;
 mod graph_type;
+mod import_preset;
 mod layout_export;
 mod notices;
 mod print_dialog;
@@ -31,7 +32,8 @@ use crate::power_wizard::PowerWizardState;
 
 pub use analysis_catalog::{
     ADVERTISED_ANALYZE_SEARCH_EXAMPLES, ANALYSIS_CATALOG, AnalysisCatalogItem, AnalysisCategory, analyze_search_matches, catalog_item_by_id,
-    curated_entry_ids_for_table_kind, default_analysis_kind_for_id, default_analysis_kind_for_table, normalize_analyze_search_text,
+    curated_entry_ids_for_table_kind, default_analysis_kind_for_id, default_analysis_kind_for_sheet, default_analysis_kind_for_table,
+    default_km_multiplicity_for_sheet, normalize_analyze_search_text,
 };
 pub use analyze_dialog::{
     AnalyzeDialogState, AnalyzeDuplicateChoice, DoseResponseXScale, DuplicateChoice, VariableCandidate, VariableRoleFilter,
@@ -51,6 +53,7 @@ pub use graph_overlays::{
     graph_supports_pairwise_result, resolve_compatible_pairwise_results,
 };
 pub use graph_type::{ChangeGraphTypeState, GRAPH_TYPE_OPTIONS, GraphTypeOption, ThumbnailGlyphKind, active_graph_type_option_id};
+pub use import_preset::{ImportThousandsSeparator, ImportWizardSavedPreset, WizardBlockReshape, WizardColumnSplitMode};
 pub use layout_export::{
     CsvExportOptionsState, CsvExportTargetKind, DocxMethodsScopeChoice, ExportDocxState, ExportFigureFormat, ExportFigureState, ExportPptxState,
     OoxmlVectorMode, PAGE_PRESETS, PageLayoutComposerState, PptxSlideSizeChoice,
@@ -343,8 +346,12 @@ pub struct CanvasDialogState<P = ()> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_descriptive_default: Option<curvebook_doc::DescriptiveSpec>,
     pub saved_export_figure_default: Option<ExportFigureState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_import_wizard_preset: Option<ImportWizardSavedPreset>,
     #[serde(skip)]
     pub suppress_auto_open_fit_params: bool,
+    #[serde(skip)]
+    pub export_figure_open_seq: u64,
     /// Sheet IDs explicitly zoomed by the user during the current session (`R29.1`).
     /// Skipped during serialization so saved state never opens a sheet outside `Fit`.
     #[serde(skip)]
@@ -403,7 +410,9 @@ impl<P: Default> Default for CanvasDialogState<P> {
             csv_export: CsvExportOptionsState::default(),
             saved_descriptive_default: None,
             saved_export_figure_default: None,
+            saved_import_wizard_preset: None,
             suppress_auto_open_fit_params: false,
+            export_figure_open_seq: 0,
             user_zoomed_sheets: std::collections::BTreeSet::new(),
         }
     }
@@ -590,6 +599,15 @@ impl<P> CanvasDialogState<P> {
         self.figure_export_warning = None;
     }
 
+    /// Clear the current notice when it is an uncopied error notice (used after a valid sheet is
+    /// created/selected or a subsequent user command succeeds, `F8a`). Notices where the user
+    /// clicked Copy remain visible so an unrelated commit does not reset their `Copied` state.
+    pub fn clear_stale_error_notice(&mut self) {
+        if self.notice.as_ref().is_some_and(|n| n.severity == NoticeSeverity::Error && !n.copied) {
+            self.clear_notice();
+        }
+    }
+
     /// Clear the current notice only when its retry-clearing key matches `key` (`R10.58`).
     pub fn clear_notice_if_key(&mut self, key: &NoticeKey) -> bool {
         if self.notice.as_ref().and_then(|n| n.key.as_ref()) == Some(key) {
@@ -728,6 +746,9 @@ impl<P> CanvasDialogState<P> {
     /// Synchronize inspector state when selecting `sheet_id`, optionally auto-opening
     /// [`ActiveDialog::ChangeGraphType`] on first-time visits to uninitialized graphs.
     pub fn on_sheet_selected_with_auto_modal(&mut self, doc: &ProjectDocument, sheet_id: &SheetId, open_uninitialized_graph_chooser: bool) {
+        if doc.sheet_section(sheet_id).is_some() {
+            self.clear_stale_error_notice();
+        }
         if let Some(gs) = doc.graph_sheet(sheet_id) {
             self.pairwise.sync_from_graph(gs, doc);
             self.bubble_plot.sync_from_graph(gs, doc);
@@ -761,10 +782,11 @@ impl<P> CanvasDialogState<P> {
 
     /// Open `Format Selected Points...` dialog targeting `graph_sheet_id` and `points` (`WF-22`).
     pub fn open_format_selected_points(&mut self, doc: &ProjectDocument, graph_sheet_id: &SheetId, points: Vec<(usize, usize)>) -> bool {
-        if doc.graph_sheet(graph_sheet_id).is_none() {
+        let Some(gs) = doc.graph_sheet(graph_sheet_id) else {
             return false;
-        }
+        };
         self.format_points.open_for_graph(graph_sheet_id.clone(), points);
+        self.format_points.seed_from_graph(gs);
         self.active_dialog = ActiveDialog::FormatSelectedPoints { graph_sheet_id: graph_sheet_id.clone() };
         true
     }
@@ -776,10 +798,11 @@ impl<P> CanvasDialogState<P> {
         graph_sheet_id: &SheetId,
         targets: Vec<(usize, usize, Option<usize>)>,
     ) -> bool {
-        if doc.graph_sheet(graph_sheet_id).is_none() {
+        let Some(gs) = doc.graph_sheet(graph_sheet_id) else {
             return false;
-        }
+        };
         self.format_points.open_for_graph_with_subcols(graph_sheet_id.clone(), targets);
+        self.format_points.seed_from_graph(gs);
         self.active_dialog = ActiveDialog::FormatSelectedPoints { graph_sheet_id: graph_sheet_id.clone() };
         true
     }
@@ -872,6 +895,7 @@ impl<P> CanvasDialogState<P> {
 
     /// Open `Export Figure...` dialog targeting `sheet_id` (`WF-48`).
     pub fn open_export_figure(&mut self, sheet_id: &SheetId) {
+        self.export_figure_open_seq = self.export_figure_open_seq.wrapping_add(1);
         self.active_dialog = ActiveDialog::ExportFigure { sheet_id: sheet_id.clone() };
     }
 

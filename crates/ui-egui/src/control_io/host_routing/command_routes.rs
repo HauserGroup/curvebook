@@ -16,7 +16,7 @@ use crate::workspace_nav::WelcomeMode;
 use super::classify::split_variant_command;
 use super::context_params::{
     build_brush_point_params, build_canvas_preset_params, build_shared_sheet_engine_params, build_sort_rows_params, cycling_ui_command_params,
-    shared_engine_to_ui_route,
+    default_info_create_params, shared_engine_to_ui_route,
 };
 use super::sheet_targets::{
     active_data_sheet_id, resolve_any_sheet_id, resolve_data_sheet_id, resolve_graph_sheet_id, resolve_info_sheet_id, resolve_layout_sheet_id,
@@ -194,7 +194,7 @@ fn resolve_project_or_sheet_route(
     base_cmd: &str,
 ) -> Result<Option<HostCommandRoute>, String> {
     let route = match base_cmd {
-        "edit.undo" | "edit.redo" | "file.new" | "project.new" | "project.inspect" | "project.recalculate" | "layout.create" => {
+        "edit.undo" | "edit.redo" | "file.new" | "project.new" | "project.inspect" | "project.audit" | "project.recalculate" | "layout.create" => {
             HostCommandRoute::engine(base_cmd, json!({}))
         }
         "project.open" | "project.merge" | "file.open" | "file.open_unpacked_dir" => {
@@ -249,6 +249,10 @@ fn resolve_table_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str) -> Re
             HostCommandRoute::engine(base_cmd, build_table_context_params(app, doc, base_cmd)?)
         }
         "table.insertRows" | "table.insertColumn" => HostCommandRoute::ui_sheet("ui.table.insertColumnOrRows.open", resolve_data_sheet_id(doc)),
+        "table.fillSeries" => HostCommandRoute::ui_sheet("ui.table.fillSeries.open", resolve_data_sheet_id(doc)),
+        "table.deleteRows" => HostCommandRoute::ui_sheet("ui.table.deleteRows", active_data_sheet_id(doc)),
+        "table.deleteColumns" => HostCommandRoute::ui_sheet("ui.table.deleteColumns", active_data_sheet_id(doc)),
+        "table.reverseRows" => HostCommandRoute::ui_sheet("ui.table.reverseRows", active_data_sheet_id(doc)),
         "table.unlinkCalculatedVariable" => HostCommandRoute::dialog(HostDialogOpener::CommandPalette, resolve_mv_sheet_id(doc), Some(base_cmd)),
         "table.setVariableRole" | "table.recodeLevels" | "table.setCategoricalOrder" => {
             HostCommandRoute::dialog(HostDialogOpener::VariablesDialog, resolve_mv_sheet_id(doc), None)
@@ -272,9 +276,14 @@ fn resolve_table_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str) -> Re
         "table.importPrism" | "table.importPzfx" => {
             HostCommandRoute::dialog(HostDialogOpener::CommandPalette, active_data_sheet_id(doc), Some(base_cmd))
         }
-        "table.setRowTitles" | "table.setGroupTitles" | "table.setTitles" | "table.setSubcolumnTitles" => {
-            HostCommandRoute::dialog(HostDialogOpener::CommandPalette, resolve_data_sheet_id(doc), Some(base_cmd))
-        }
+        "table.setRowTitles"
+        | "table.setGroupTitles"
+        | "table.setTitles"
+        | "table.setSubcolumnTitles"
+        | "table.setRowTitlesExpanded"
+        | "table.setColumnDesignHint"
+        | "table.setXyMode"
+        | "table.setGroupedStructure" => HostCommandRoute::dialog(HostDialogOpener::CommandPalette, resolve_data_sheet_id(doc), Some(base_cmd)),
         "table.setDisplayDecimals" => {
             return required_sheet_engine_route(
                 resolve_data_sheet_id(doc),
@@ -474,6 +483,8 @@ fn resolve_analysis_export_graph_layout_info_route(doc: &ProjectDocument, base_c
             let id = resolve_layout_sheet_id(doc).ok_or_else(|| String::from("no layout sheet available for `layout.removePanel`"))?;
             HostCommandRoute::engine("layout.removePanel", json!({ "sheet_id": id.as_str(), "panel_index": 0 }))
         }
+        "info.create" => HostCommandRoute::engine("info.create", default_info_create_params(doc)),
+        "info.linkToDataSheet" => HostCommandRoute::dialog(HostDialogOpener::CommandPalette, resolve_info_sheet_id(doc), Some(base_cmd)),
         "info.setNote" => HostCommandRoute::dialog(HostDialogOpener::InfoNotesEditor, resolve_info_sheet_id(doc), None),
         "info.setConstant" | "info.removeConstant" => {
             HostCommandRoute::dialog(HostDialogOpener::InfoConstantHookPicker, resolve_info_sheet_id(doc), None)

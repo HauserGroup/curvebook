@@ -268,7 +268,11 @@ pub(in crate::egui_shell::data_grid) fn parse_inline_cell_with_exclusion(app: &U
         trimmed.replace(&preset.minus_sign, "-")
     };
     let cell = curvebook_doc::Cell::parse_import_token_with_thousands(&normalized, preset.decimal_separator, preset.thousands_separator, true);
-    if mode == CellParseMode::InferredText && (cell.excluded || !matches!(cell.value, curvebook_doc::CellValue::Number(_))) {
+    if mode == CellParseMode::InferredText
+        && (cell.excluded
+            || !matches!(cell.value, curvebook_doc::CellValue::Number(_))
+            || curvebook_doc::is_leading_zero_integer_token(&normalized, false))
+    {
         return ParsedInlineCell { value: serde_json::Value::String(draft.to_owned()), excluded: false };
     }
     match cell.value {
@@ -571,5 +575,37 @@ mod tests {
             assert!(!has_path_fill(&shapes, tokens.role_cat), "{mode:?} noted exclusion corner marker must not reuse tokens.role_cat");
         }
         Ok(())
+    }
+
+    #[test]
+    fn inline_edit_inferred_text_preserves_leading_zero_ids_and_numeric_parses_numbers() {
+        use super::{ParsedInlineCell, parse_inline_cell_with_exclusion};
+        use crate::UiApp;
+        use crate::grid_view::parse_grid_scalar_value_with_mode;
+        use curvebook_doc::CellParseMode;
+        use serde_json::json;
+
+        let app = UiApp::new();
+        for tok in ["007", "-0042", "0042*"] {
+            assert_eq!(
+                parse_inline_cell_with_exclusion(&app, tok, CellParseMode::InferredText),
+                ParsedInlineCell { value: json!(tok), excluded: false },
+                "inline InferredText must preserve `{tok}` as text"
+            );
+            assert_eq!(
+                parse_grid_scalar_value_with_mode(tok, &app.locale_preset, CellParseMode::InferredText),
+                json!(tok),
+                "grid scalar InferredText must preserve `{tok}` as text"
+            );
+        }
+        for (tok, expected) in [("7", 7.0), ("0", 0.0), ("0.5", 0.5)] {
+            assert_eq!(
+                parse_inline_cell_with_exclusion(&app, tok, CellParseMode::InferredText),
+                ParsedInlineCell { value: json!(expected), excluded: false }
+            );
+            assert_eq!(parse_grid_scalar_value_with_mode(tok, &app.locale_preset, CellParseMode::InferredText), json!(expected));
+        }
+        assert_eq!(parse_inline_cell_with_exclusion(&app, "007", CellParseMode::Numeric), ParsedInlineCell { value: json!(7.0), excluded: false });
+        assert_eq!(parse_grid_scalar_value_with_mode("007", &app.locale_preset, CellParseMode::Numeric), json!(7.0));
     }
 }

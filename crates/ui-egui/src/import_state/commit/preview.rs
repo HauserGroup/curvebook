@@ -14,14 +14,14 @@ use super::super::{
 use super::extract::{extract_datasheet_grid, extract_resultsheet_grid};
 use super::paste::{effective_delimiter_and_decimal, effective_source_text, effective_text};
 
-pub(super) struct ReshapePreviewGrid {
-    pub(super) headers: Vec<String>,
-    pub(super) row_labels: Vec<String>,
-    pub(super) rows: Vec<Vec<Cell>>,
-    pub(super) validation_error: Option<String>,
+pub(in crate::import_state) struct ReshapePreviewGrid {
+    pub(in crate::import_state) headers: Vec<String>,
+    pub(in crate::import_state) row_labels: Vec<String>,
+    pub(in crate::import_state) rows: Vec<Vec<Cell>>,
+    pub(in crate::import_state) validation_error: Option<String>,
 }
 
-pub(super) fn compute_reshape_preview(app: &UiApp, state: &ImportState) -> ReshapePreviewGrid {
+pub(in crate::import_state) fn compute_reshape_preview(app: &UiApp, state: &ImportState) -> ReshapePreviewGrid {
     let st = &app.grid.import_reshape;
     let (delim, dec) = effective_delimiter_and_decimal(app, state);
 
@@ -49,7 +49,7 @@ pub(super) fn compute_reshape_preview(app: &UiApp, state: &ImportState) -> Resha
         header_rows,
         has_row_titles: state.has_row_titles,
         parse_asterisk_exclusions: state.filter.parse_asterisk_exclusions,
-        missing_sentinels: Vec::new(),
+        missing_sentinels: state.filter.missing_sentinels.clone(),
     };
     let mut records = match parse_delimited_records(&clean, &opts) {
         Ok(r) => r,
@@ -84,10 +84,11 @@ pub(super) fn compute_reshape_preview(app: &UiApp, state: &ImportState) -> Resha
         .target_existing_sheet
         .then(|| state.target_sheet_id.as_ref().or(app.document().active_sheet_id.as_ref()).and_then(|id| app.document().data_sheet(id)))
         .flatten();
-    let use_target_modes = target_ds.is_some()
-        && !state.placement.transpose
-        && state.placement.mode != curvebook_doc::PlacementMode::AppendColumns
-        && state.filter.col_window.is_none();
+    let preview_is_new_mv = !state.target_existing_sheet && app.grid.import_reshape.target_kind == curvebook_doc::TableKind::MultipleVariables;
+    let preview_existing_mv = target_ds.and_then(|ds| match &ds.archetype {
+        curvebook_doc::TableArchetype::MultipleVariables(mv) => Some(mv),
+        _ => None,
+    });
     let mut row_labels = Vec::new();
     let mut raw_data_rows: Vec<Vec<String>> = Vec::with_capacity(records.len());
     let mut grid: Vec<Vec<Cell>> = Vec::with_capacity(records.len());
@@ -99,45 +100,31 @@ pub(super) fn compute_reshape_preview(app: &UiApp, state: &ImportState) -> Resha
         let raw_cols: Vec<String> = iter.collect();
         let cells: Vec<Cell> = raw_cols
             .iter()
-            .enumerate()
-            .map(|(c_idx, tok)| {
-                let mode = if use_target_modes && let Some(ds) = target_ds {
-                    ds.column_parse_mode(state.placement.anchor.col.saturating_add(c_idx))
-                } else {
-                    curvebook_doc::CellParseMode::Numeric
-                };
-                Cell::parse_import_token_with_mode(tok, eff_dec, thousands_sep, state.filter.parse_asterisk_exclusions, mode)
+            .map(|tok| {
+                crate::import_state::preview_eval::parse_preview_cell_with_sentinels(
+                    tok,
+                    eff_dec,
+                    thousands_sep,
+                    state.filter.parse_asterisk_exclusions,
+                    &state.filter.missing_sentinels,
+                    curvebook_doc::CellParseMode::Numeric,
+                )
             })
             .collect();
         raw_data_rows.push(raw_cols);
         grid.push(cells);
     }
-    if !state.target_existing_sheet && app.grid.import_reshape.target_kind == curvebook_doc::TableKind::MultipleVariables {
-        let max_cols = grid.iter().map(Vec::len).max().unwrap_or(0);
-        for c_idx in 0..max_cols {
-            let has_text = grid.iter().any(|row| row.get(c_idx).is_some_and(|c| matches!(c.value, CellValue::Text(_))));
-            if has_text {
-                for (r_idx, row) in grid.iter_mut().enumerate() {
-                    if let Some(slot) = row.get_mut(c_idx)
-                        && let Some(raw_tok) = raw_data_rows.get(r_idx).and_then(|r| r.get(c_idx))
-                    {
-                        *slot = Cell::parse_import_token_with_mode(
-                            raw_tok,
-                            dec,
-                            thousands_sep,
-                            state.filter.parse_asterisk_exclusions,
-                            curvebook_doc::CellParseMode::LiteralText,
-                        );
-                    }
-                }
-            }
-        }
-    }
     if state.has_row_titles && !headers.is_empty() {
         let _ = headers.remove(0);
     }
 
-    match apply_filter_and_placement_to_grid(headers, row_labels, grid, state, &app.locale_preset) {
+    let mv_reparse = (preview_is_new_mv || preview_existing_mv.is_some()).then_some(MvPreviewReparseCtx {
+        is_new_mv: preview_is_new_mv,
+        existing_mv: preview_existing_mv,
+        dec: eff_dec,
+        thousands_sep,
+    });
+    match apply_filter_and_placement_to_grid_with_raw(headers, row_labels, grid, raw_data_rows, mv_reparse, state, &app.locale_preset) {
         Ok((headers, row_labels, rows)) => ReshapePreviewGrid { headers, row_labels, rows, validation_error: None },
         Err(err) => ReshapePreviewGrid { headers: Vec::new(), row_labels: Vec::new(), rows: Vec::new(), validation_error: Some(err) },
     }
@@ -183,15 +170,17 @@ fn restore_tidy_asterisk_cells(grid: &mut [Vec<Cell>], originals: &[String]) {
 fn compute_tidy_pivot_preview(app: &UiApp, state: &ImportState, mut records: Vec<Vec<String>>) -> ReshapePreviewGrid {
     let st = &app.grid.import_reshape;
     let headers = if state.header_rows > 0 {
-        if records.len() < 2 {
+        let hdr_n = state.header_rows.min(records.len());
+        if records.len() <= hdr_n {
             return ReshapePreviewGrid {
                 headers: records.first().cloned().unwrap_or_default(),
                 row_labels: Vec::new(),
                 rows: Vec::new(),
-                validation_error: Some(String::from("Tidy CSV needs a header row and at least 1 data row.")),
+                validation_error: Some(String::from("Tidy CSV needs header row(s) and at least 1 data row.")),
             };
         }
-        records.remove(0)
+        let raw_hdr: Vec<Vec<String>> = records.drain(..hdr_n).collect();
+        if raw_hdr.len() > 1 { collapse_merged_header_rows(&raw_hdr) } else { raw_hdr.into_iter().next().unwrap_or_default() }
     } else {
         let col_count = records.iter().map(Vec::len).max().unwrap_or(0);
         if records.is_empty() || col_count == 0 {
@@ -223,13 +212,27 @@ fn compute_tidy_pivot_preview(app: &UiApp, state: &ImportState, mut records: Vec
         };
     };
 
-    let mapping = curvebook_transform::TidyColumnMapping {
-        x_col: (!x_name.trim().is_empty()).then(|| find_col(&x_name)).flatten(),
-        group_col,
-        replicate_col: (!rep_name.trim().is_empty()).then(|| find_col(&rep_name)).flatten(),
-        value_col,
-        excluded_col: (!excl_name.trim().is_empty()).then(|| find_col(&excl_name)).flatten(),
+    let resolve_opt_col = |label: &str, name: &str| -> Result<Option<usize>, String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        find_col(trimmed).map(Some).ok_or_else(|| format!("{label} column `{trimmed}` not found in headers."))
     };
+    let x_col = match resolve_opt_col("X", &x_name) {
+        Ok(c) => c,
+        Err(msg) => return ReshapePreviewGrid { headers, row_labels: Vec::new(), rows: Vec::new(), validation_error: Some(msg) },
+    };
+    let replicate_col = match resolve_opt_col("Replicate", &rep_name) {
+        Ok(c) => c,
+        Err(msg) => return ReshapePreviewGrid { headers, row_labels: Vec::new(), rows: Vec::new(), validation_error: Some(msg) },
+    };
+    let excluded_col = match resolve_opt_col("Excluded", &excl_name) {
+        Ok(c) => c,
+        Err(msg) => return ReshapePreviewGrid { headers, row_labels: Vec::new(), rows: Vec::new(), validation_error: Some(msg) },
+    };
+
+    let mapping = curvebook_transform::TidyColumnMapping { x_col, group_col, replicate_col, value_col, excluded_col };
     let target = match st.target_kind {
         TableKind::Column => TargetArchetypeKind::Column,
         TableKind::Xy => TargetArchetypeKind::Xy,
@@ -255,9 +258,7 @@ fn compute_tidy_pivot_preview(app: &UiApp, state: &ImportState, mut records: Vec
                 restore_tidy_asterisk_cells(&mut grid, &asterisk_originals);
                 let mut post_state = state.clone();
                 post_state.filter.row_window = None;
-                post_state.filter.col_window = None;
                 post_state.filter.decimate_every_k = None;
-                post_state.filter.unstack_group_column = None;
                 match apply_filter_and_placement_to_grid(hdrs, r_labels, grid, &post_state, &app.locale_preset) {
                     Ok((hdrs, r_labels, rows)) => ReshapePreviewGrid { headers: hdrs, row_labels: r_labels, rows, validation_error: None },
                     Err(err) => ReshapePreviewGrid { headers, row_labels: Vec::new(), rows: Vec::new(), validation_error: Some(err) },
@@ -319,31 +320,210 @@ fn compute_internal_sheet_preview(app: &UiApp, state: &ImportState) -> ReshapePr
 
 pub(crate) type ExtractedGrid = (Vec<String>, Vec<String>, Vec<Vec<Cell>>);
 
+#[derive(Clone, Copy)]
+struct MvPreviewReparseCtx<'a> {
+    is_new_mv: bool,
+    existing_mv: Option<&'a curvebook_doc::MultipleVariablesTable>,
+    dec: char,
+    thousands_sep: Option<char>,
+}
+
+fn mv_preview_dest_policy(ctx: &MvPreviewReparseCtx<'_>, state: &ImportState, dst_col: usize) -> (curvebook_doc::CellParseMode, bool) {
+    if ctx.is_new_mv {
+        return (curvebook_doc::CellParseMode::Numeric, true);
+    }
+    let Some(mv) = ctx.existing_mv else {
+        return (curvebook_doc::CellParseMode::Numeric, false);
+    };
+    if state.placement.mode == curvebook_doc::PlacementMode::AppendColumns {
+        return (curvebook_doc::CellParseMode::Numeric, true);
+    }
+    match mv.variables.get(dst_col) {
+        Some(v) => {
+            let mode = match v.role {
+                curvebook_doc::VariableRole::Categorical if v.role_inferred => curvebook_doc::CellParseMode::InferredText,
+                curvebook_doc::VariableRole::Categorical | curvebook_doc::VariableRole::Label => curvebook_doc::CellParseMode::LiteralText,
+                curvebook_doc::VariableRole::Continuous | curvebook_doc::VariableRole::Calculated => curvebook_doc::CellParseMode::Numeric,
+            };
+            let accepts_lz = v.role_inferred && !matches!(v.source, curvebook_doc::VariableSource::Calculated { .. });
+            (mode, accepts_lz)
+        }
+        None => (curvebook_doc::CellParseMode::Numeric, true),
+    }
+}
+
+fn reparse_mv_preview_grid(grid: &mut [Vec<Cell>], raw_rows: &[Vec<String>], ctx: &MvPreviewReparseCtx<'_>, state: &ImportState) {
+    if raw_rows.is_empty() || state.row_wrap_width > 0 {
+        return;
+    }
+    let parse_asterisk = state.filter.parse_asterisk_exclusions;
+    let start_col = if state.placement.mode == curvebook_doc::PlacementMode::AppendColumns {
+        ctx.existing_mv.map_or(0, |mv| mv.variables.len())
+    } else {
+        state.placement.anchor.col
+    };
+    let parse_tok = |tok: &str, mode: curvebook_doc::CellParseMode| {
+        crate::import_state::preview_eval::parse_preview_cell_with_sentinels(
+            tok,
+            ctx.dec,
+            ctx.thousands_sep,
+            parse_asterisk,
+            &state.filter.missing_sentinels,
+            mode,
+        )
+    };
+
+    if state.placement.transpose {
+        let mut dst_offset = 0_usize;
+        let mut prev_blank = false;
+        for (r_idx, row) in grid.iter_mut().enumerate() {
+            let Some(raw_row) = raw_rows.get(r_idx) else {
+                continue;
+            };
+            let dst_col = start_col.saturating_add(dst_offset);
+            let (mode, accepts_lz) = mv_preview_dest_policy(ctx, state, dst_col);
+            let has_lz = accepts_lz && raw_row.iter().any(|tok| curvebook_doc::is_leading_zero_integer_token(tok, parse_asterisk));
+            let has_text_new = ctx.is_new_mv && row.iter().any(|c| matches!(c.value, CellValue::Text(_)));
+            let full_literal = has_lz || has_text_new || mode == curvebook_doc::CellParseMode::LiteralText;
+            let mut is_blank = false;
+            if state.placement.skip_contiguous_blanks {
+                is_blank = row.iter().all(Cell::is_empty);
+                if is_blank && (full_literal || mode == curvebook_doc::CellParseMode::InferredText) && raw_row.iter().any(|s| !s.trim().is_empty()) {
+                    is_blank = false;
+                }
+                if is_blank && prev_blank {
+                    continue;
+                }
+                prev_blank = is_blank;
+            }
+            if !is_blank {
+                let eff_mode = if full_literal {
+                    Some(curvebook_doc::CellParseMode::LiteralText)
+                } else if mode == curvebook_doc::CellParseMode::InferredText {
+                    Some(curvebook_doc::CellParseMode::InferredText)
+                } else {
+                    None
+                };
+                if let Some(m) = eff_mode {
+                    for (c_idx, slot) in row.iter_mut().enumerate() {
+                        if let Some(raw_tok) = raw_row.get(c_idx) {
+                            *slot = parse_tok(raw_tok, m);
+                        }
+                    }
+                }
+            }
+            dst_offset = dst_offset.saturating_add(1);
+        }
+        return;
+    }
+
+    let max_cols = grid.iter().map(Vec::len).max().unwrap_or(0);
+    for c_idx in 0..max_cols {
+        let dst_col = start_col.saturating_add(c_idx);
+        let (mode, accepts_lz) = mv_preview_dest_policy(ctx, state, dst_col);
+        let has_lz = accepts_lz
+            && raw_rows.iter().any(|row| row.get(c_idx).is_some_and(|tok| curvebook_doc::is_leading_zero_integer_token(tok, parse_asterisk)));
+        let has_text_new = ctx.is_new_mv && grid.iter().any(|row| row.get(c_idx).is_some_and(|c| matches!(c.value, CellValue::Text(_))));
+        let eff_mode = if has_lz || has_text_new || mode == curvebook_doc::CellParseMode::LiteralText {
+            Some(curvebook_doc::CellParseMode::LiteralText)
+        } else if mode == curvebook_doc::CellParseMode::InferredText {
+            Some(curvebook_doc::CellParseMode::InferredText)
+        } else {
+            None
+        };
+        if let Some(m) = eff_mode {
+            for (r_idx, row) in grid.iter_mut().enumerate() {
+                if let Some(slot) = row.get_mut(c_idx)
+                    && let Some(raw_tok) = raw_rows.get(r_idx).and_then(|r| r.get(c_idx))
+                {
+                    *slot = parse_tok(raw_tok, m);
+                }
+            }
+        }
+    }
+}
+
 fn apply_filter_and_placement_to_grid(
-    mut headers: Vec<String>,
-    mut row_labels: Vec<String>,
-    mut grid: Vec<Vec<Cell>>,
+    headers: Vec<String>,
+    row_labels: Vec<String>,
+    grid: Vec<Vec<Cell>>,
     state: &ImportState,
     preset: &LocalePreset,
 ) -> Result<ExtractedGrid, String> {
-    let filter = &state.filter;
+    apply_filter_and_placement_to_grid_with_raw(headers, row_labels, grid, Vec::new(), None, state, preset)
+}
+
+struct PreviewFilterBuffers<'a> {
+    headers: &'a mut Vec<String>,
+    row_labels: &'a mut Vec<String>,
+    grid: &'a mut Vec<Vec<Cell>>,
+    raw_rows: &'a mut Vec<Vec<String>>,
+}
+
+fn apply_preview_row_and_col_filters(bufs: &mut PreviewFilterBuffers<'_>, filter: &ImportFilterSpec) {
     if let Some((r0, r1)) = filter.row_window {
-        if r0 < grid.len() {
-            let end = r1.min(grid.len() - 1);
-            grid = grid.get(r0..=end).map_or_else(Vec::new, <[Vec<Cell>]>::to_vec);
-            if r0 < row_labels.len() {
-                let lbl_end = end.min(row_labels.len() - 1);
-                row_labels = row_labels.get(r0..=lbl_end).map_or_else(Vec::new, <[String]>::to_vec);
+        if r0 < bufs.grid.len() {
+            let end = r1.min(bufs.grid.len() - 1);
+            *bufs.grid = bufs.grid.get(r0..=end).map_or_else(Vec::new, <[Vec<Cell>]>::to_vec);
+            if r0 < bufs.raw_rows.len() {
+                let raw_end = end.min(bufs.raw_rows.len() - 1);
+                *bufs.raw_rows = bufs.raw_rows.get(r0..=raw_end).map_or_else(Vec::new, <[Vec<String>]>::to_vec);
             } else {
-                row_labels.clear();
+                bufs.raw_rows.clear();
+            }
+            if r0 < bufs.row_labels.len() {
+                let lbl_end = end.min(bufs.row_labels.len() - 1);
+                *bufs.row_labels = bufs.row_labels.get(r0..=lbl_end).map_or_else(Vec::new, <[String]>::to_vec);
+            } else {
+                bufs.row_labels.clear();
             }
         } else {
-            grid.clear();
-            row_labels.clear();
+            bufs.grid.clear();
+            bufs.raw_rows.clear();
+            bufs.row_labels.clear();
         }
     }
+    if let Some(rm) = &filter.row_match {
+        let target = rm.equals.trim();
+        let mut kept_rows = Vec::with_capacity(bufs.grid.len());
+        let mut kept_raw = Vec::with_capacity(bufs.raw_rows.len());
+        let mut kept_labels = Vec::with_capacity(bufs.row_labels.len());
+        for (r_idx, mut row) in std::mem::take(bufs.grid).into_iter().enumerate() {
+            let matched = bufs.raw_rows.get(r_idx).and_then(|r| r.get(rm.column)).map(|s| s.trim() == target).unwrap_or_else(|| {
+                row.get(rm.column).is_some_and(|cell| {
+                    let s = match &cell.value {
+                        CellValue::Empty => String::new(),
+                        CellValue::Number(v) => format!("{v}"),
+                        CellValue::Text(t) => t.clone(),
+                    };
+                    s.trim() == target
+                })
+            });
+            if matched {
+                if rm.drop_column && rm.column < row.len() {
+                    row.remove(rm.column);
+                }
+                kept_rows.push(row);
+                if let Some(mut raw_row) = bufs.raw_rows.get(r_idx).cloned() {
+                    if rm.drop_column && rm.column < raw_row.len() {
+                        raw_row.remove(rm.column);
+                    }
+                    kept_raw.push(raw_row);
+                }
+                if let Some(lbl) = bufs.row_labels.get(r_idx) {
+                    kept_labels.push(lbl.clone());
+                }
+            }
+        }
+        if rm.drop_column && rm.column < bufs.headers.len() {
+            bufs.headers.remove(rm.column);
+        }
+        *bufs.grid = kept_rows;
+        *bufs.raw_rows = kept_raw;
+        *bufs.row_labels = kept_labels;
+    }
     if let Some((c0, c1)) = filter.col_window {
-        for row in &mut grid {
+        for row in bufs.grid.iter_mut() {
             if c0 < row.len() {
                 let end = c1.min(row.len() - 1);
                 *row = row.get(c0..=end).map_or_else(Vec::new, <[Cell]>::to_vec);
@@ -351,28 +531,61 @@ fn apply_filter_and_placement_to_grid(
                 row.clear();
             }
         }
-        if c0 < headers.len() {
-            let end = c1.min(headers.len() - 1);
-            headers = headers.get(c0..=end).map_or_else(Vec::new, <[String]>::to_vec);
+        for raw_row in bufs.raw_rows.iter_mut() {
+            if c0 < raw_row.len() {
+                let end = c1.min(raw_row.len() - 1);
+                *raw_row = raw_row.get(c0..=end).map_or_else(Vec::new, <[String]>::to_vec);
+            } else {
+                raw_row.clear();
+            }
+        }
+        if c0 < bufs.headers.len() {
+            let end = c1.min(bufs.headers.len() - 1);
+            *bufs.headers = bufs.headers.get(c0..=end).map_or_else(Vec::new, <[String]>::to_vec);
         } else {
-            headers.clear();
+            bufs.headers.clear();
         }
     }
     if let Some(k) = filter.decimate_every_k
         && k > 1
     {
-        grid = grid.into_iter().step_by(k).collect();
-        if !row_labels.is_empty() {
-            row_labels = row_labels.into_iter().step_by(k).collect();
+        *bufs.grid = std::mem::take(bufs.grid).into_iter().step_by(k).collect();
+        if !bufs.raw_rows.is_empty() {
+            *bufs.raw_rows = std::mem::take(bufs.raw_rows).into_iter().step_by(k).collect();
+        }
+        if !bufs.row_labels.is_empty() {
+            *bufs.row_labels = std::mem::take(bufs.row_labels).into_iter().step_by(k).collect();
         }
     }
+}
+
+fn apply_filter_and_placement_to_grid_with_raw(
+    mut headers: Vec<String>,
+    mut row_labels: Vec<String>,
+    mut grid: Vec<Vec<Cell>>,
+    mut raw_rows: Vec<Vec<String>>,
+    mv_reparse: Option<MvPreviewReparseCtx<'_>>,
+    state: &ImportState,
+    preset: &LocalePreset,
+) -> Result<ExtractedGrid, String> {
+    let filter = &state.filter;
+    apply_preview_row_and_col_filters(
+        &mut PreviewFilterBuffers { headers: &mut headers, row_labels: &mut row_labels, grid: &mut grid, raw_rows: &mut raw_rows },
+        filter,
+    );
     if let Some(gcol) = filter.unstack_group_column
         && !grid.is_empty()
     {
         let (unstacked, new_headers) = unstack_preview_grid(&grid, gcol, preset)?;
         grid = unstacked;
+        raw_rows.clear();
         headers = new_headers;
         row_labels.clear();
+    }
+    if let Some(ref ctx) = mv_reparse
+        && !raw_rows.is_empty()
+    {
+        reparse_mv_preview_grid(&mut grid, &raw_rows, ctx, state);
     }
     if state.placement.skip_contiguous_blanks {
         let mut prev_blank = false;
@@ -394,6 +607,7 @@ fn apply_filter_and_placement_to_grid(
     }
 
     let pat = state.filter_pattern.trim().to_ascii_lowercase();
+    let spec_pat = state.filter.filter_pattern.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase);
     let effective_col_count = grid.iter().map(Vec::len).max().unwrap_or(0).max(headers.len());
     let pred = parse_simple_row_predicate(&state.exclude_predicate, &headers, effective_col_count, preset)?;
     for row in &mut grid {
@@ -402,9 +616,9 @@ fn apply_filter_and_placement_to_grid(
             if row_matches_pred && !cell.is_empty() {
                 cell.excluded = true;
             }
-            if !pat.is_empty() {
+            if !pat.is_empty() || spec_pat.is_some() {
                 let disp = format_cell_display(cell, preset).to_ascii_lowercase();
-                if disp.contains(&pat) {
+                if (!pat.is_empty() && disp.contains(&pat)) || spec_pat.as_deref().is_some_and(|sp| disp.contains(sp)) {
                     cell.excluded = true;
                 }
             }
@@ -427,8 +641,7 @@ fn apply_filter_and_placement_to_grid(
         if flat_len > curvebook_doc::MAX_SHEET_CELLS {
             return Err(format!("wrapped grid ({flat_len} cells) exceeds maximum of {} cells", curvebook_doc::MAX_SHEET_CELLS));
         }
-        let flat: Vec<Cell> = grid.into_iter().flatten().collect();
-        grid = flat.chunks(state.row_wrap_width).map(<[Cell]>::to_vec).collect();
+        grid = curvebook_transform::wrap_grid_rows_preserving_interior_blanks(grid, state.row_wrap_width, Cell::is_empty);
         headers = (0..state.row_wrap_width).map(default_column_label).collect();
         row_labels.clear();
     }
@@ -498,7 +711,7 @@ fn split_row_predicate(raw: &str) -> Option<(&str, &'static str, &str)> {
 
 fn parse_row_predicate_threshold(raw: &str, preset: &LocalePreset) -> Option<f64> {
     // Keep existing formula literals stable where the decimal point is also a locale grouping separator.
-    raw.parse::<f64>().ok().or_else(|| crate::grid_view::parse_localized_number_input(raw, preset)).filter(|v| v.is_finite())
+    curvebook_doc::parse_import_number(raw, '.', None).or_else(|| crate::grid_view::parse_localized_number_input(raw, preset))
 }
 
 pub(super) fn live_row_predicate(raw: &str, preset: &LocalePreset) -> Option<String> {
@@ -601,6 +814,19 @@ mod tests {
             assert_eq!(sheet.linked_regions.len(), 1);
             let linked_mask: Vec<_> = (0..2).map(|row| sheet.cell(CellCoord::new(row, 0, 0)).expect("linked cell").excluded).collect();
             assert_eq!(linked_mask, preview_mask, "{locale} {predicate}");
+        }
+    }
+
+    #[test]
+    fn row_predicate_threshold_rejects_nonzero_scientific_underflow() {
+        let en = LocalePreset::period_comma("en");
+        let de = LocalePreset::comma_semicolon("de");
+        for preset in [&en, &de] {
+            assert_eq!(parse_row_predicate_threshold("1e-999", preset), None);
+            assert_eq!(parse_row_predicate_threshold("-1e-999", preset), None);
+            assert_eq!(parse_row_predicate_threshold("0", preset), Some(0.0));
+            assert_eq!(parse_row_predicate_threshold("0e-999", preset), Some(0.0));
+            assert_eq!(parse_row_predicate_threshold("5e-324", preset), Some(5e-324));
         }
     }
 }

@@ -289,10 +289,11 @@ pub(super) fn seed_r10_40_inspector_app() -> Result<UiApp, String> {
         true,
     );
     app.host_draws_menu_bar = false;
+    let xy_params = json!({ "sheet_id": "g-xy-40", "data_sheet_id": "xy-40", "kind": "xy", "option_id": "xy.scatter_line", "title": "XY Curve" });
     exec_batch(
         &mut app,
         &[
-            ("graph.create", json!({ "sheet_id": "g-xy-40", "data_sheet_id": "xy-40", "kind": "xy", "title": "XY Curve" })),
+            ("graph.create", xy_params),
             ("graph.create", json!({ "sheet_id": "g-col-40", "data_sheet_id": "col-40", "kind": "column", "title": "Column Bars" })),
             ("graph.setSeries", json!({ "sheet_id": "g-col-40", "all_series": true, "gdo": bar_gdo() })),
             ("sheet.select", json!({ "sheet_id": "g-xy-40" })),
@@ -528,10 +529,9 @@ fn studio_resolves_all_seven_context_surfaces_and_commits_each_domain() -> TestR
     driver.state_mut().app.clear_brush();
     select_sheet(&mut driver, "layout-1")?;
     assert_eq!(resolve_studio_surface(&driver.state().app), StudioContextSurface::PageLayoutComposer);
-    for (wid, expected_w) in
-        [("inspector.layout.preset.85mm", 85.0_f64), ("inspector.layout.preset.114mm", 114.0), ("inspector.layout.preset.174mm", 174.0)]
-    {
-        inspector_click(&mut driver, wid)?;
+    for (wid, expected_w) in [("85mm", 85.0_f64), ("114mm", 114.0), ("174mm", 174.0)] {
+        inspector_click(&mut driver, "inspector.layout.preset")?;
+        driver.click_widget_id(&format!("inspector.layout.preset.{wid}"))?;
         let spec = layout_spec(&driver.state().app, "layout-1")?;
         assert!((spec.width - expected_w).abs() < 0.05 && spec.unit == PhysicalUnit::Millimeters, "{wid}: got {} {:?}", spec.width, spec.unit);
     }
@@ -3226,7 +3226,7 @@ fn r27_8_pick_one_reclick_noop_and_no_undo_step() -> TestRes {
     assert_eq!(drv.state().app.mutation_seq(), seq_before, "re-clicking selected Scatter / Line must be a no-op");
     assert_eq!(gs(&drv, "g-xy-40")?.spec.series[0].gdo, gdo_before);
 
-    click_all_inspector(&mut drv, &["inspector.graph.palette", "inspector.graph.palette.OkabeIto"])?;
+    click_all_inspector(&mut drv, &["inspector.graph.palette", "inspector.graph.palette.Curvebook"])?;
     assert_eq!(drv.state().app.mutation_seq(), seq_before, "re-clicking active palette card must not overwrite custom series colors");
     assert_eq!(gs(&drv, "g-xy-40")?.spec.series[0].gdo, gdo_before);
 

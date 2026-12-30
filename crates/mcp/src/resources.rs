@@ -451,6 +451,11 @@ pub(crate) fn validate_sheet_query_for_section(section: &str, query: &ResourceQu
                 "`include_curves` query parameter applies only to ResultSheet (`analyses`) resources, not `{section}`"
             )));
         }
+        if query.detail_explicit {
+            return Err(ResourceError::InvalidUri(format!(
+                "`detail` query parameter applies only to ResultSheet (`analyses`) resources, not `{section}`"
+            )));
+        }
     }
     if !matches!(section, "data" | "analyses") && query.max_rows.is_some() {
         return Err(ResourceError::InvalidUri(format!(
@@ -472,6 +477,11 @@ pub(crate) fn validate_graph_query(query: &ResourceQuery) -> Result<(), Resource
     }
     if query.tab_id.is_some() {
         return Err(ResourceError::InvalidUri(String::from("`tab_id` query parameter does not apply to `graph://` resources")));
+    }
+    if query.format == Some(GraphResourceFormat::Svg) && query.dpi.is_some() {
+        return Err(ResourceError::InvalidUri(String::from(
+            "`dpi` query parameter applies only to raster `format=png` graph resources, not `format=svg`",
+        )));
     }
     Ok(())
 }

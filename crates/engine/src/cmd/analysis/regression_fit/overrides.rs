@@ -64,15 +64,10 @@ fn is_key_allowed_for_transform(tr: &TransformAnalysisSpec, key: &str) -> bool {
     }
 }
 
-pub(in crate::cmd::analysis) fn is_key_allowed_for_regression_fit(
-    kind: &AnalysisKind,
-    key: &str,
-    compat: bool,
-    desc_accepts: &dyn Fn(&str) -> bool,
-) -> bool {
+pub(in crate::cmd::analysis) fn is_key_allowed_for_regression_fit(kind: &AnalysisKind, key: &str, desc_accepts: &dyn Fn(&str) -> bool) -> bool {
     match kind {
         AnalysisKind::Transform(tr) => is_key_allowed_for_transform(tr, key),
-        AnalysisKind::LinearRegression(_) => desc_accepts(key) || key == "deming" || (compat && key == "parameter_rules"),
+        AnalysisKind::LinearRegression(_) => desc_accepts(key) || key == "deming",
         AnalysisKind::NonlinearRegression(nl) => {
             (!matches!(key, "fdr_q_percent" | "alternative_equation_id") && desc_accepts(key))
                 || (matches!(nl.method, FitMethod::RoutOutlierElimination { .. }) && matches!(key, "q_percent" | "fdr_q_percent"))
@@ -83,10 +78,16 @@ pub(in crate::cmd::analysis) fn is_key_allowed_for_regression_fit(
 }
 
 fn active_finite_x_values(ds: &DataSheet) -> Vec<f64> {
-    let TableArchetype::Xy(xy) = &ds.archetype else {
-        return Vec::new();
-    };
-    (0..xy.row_count()).filter_map(|r| xy.x_summary_at(r).ok().flatten()).filter(|x| x.is_finite()).collect()
+    match &ds.archetype {
+        TableArchetype::Xy(xy) => (0..xy.row_count()).filter_map(|r| xy.x_summary_at(r).ok().flatten()).filter(|x| x.is_finite()).collect(),
+        TableArchetype::MultipleVariables(mv) => mv
+            .variables
+            .iter()
+            .find(|v| !matches!(v.role, curvebook_doc::VariableRole::Label | curvebook_doc::VariableRole::Categorical))
+            .map(|v| v.cells.iter().filter_map(|c| c.active_number()).filter(|x| x.is_finite()).collect())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
 }
 
 fn default_dose_response_equation_for_sheet(source_ds: Option<&DataSheet>) -> &'static str {
@@ -191,7 +192,10 @@ pub(in crate::cmd::analysis) fn resolve_transform_shorthand(name: &str, params: 
         "fraction_of_total" | "transform.fraction_of_total" => {
             return Some(AnalysisKind::FractionOfTotal(FractionOfTotalSpec::default()));
         }
-        "curve_calculus" | "smooth_differentiate_integrate" | "differentiate" | "smooth" | "transform.curve_calculus" => {
+        "smooth" => {
+            return Some(AnalysisKind::CurveCalculus(CurveCalculusSpec { operation: CurveCalculusOp::SmoothSavitzkyGolay { window: 5, order: 2 } }));
+        }
+        "curve_calculus" | "smooth_differentiate_integrate" | "differentiate" | "transform.curve_calculus" => {
             return Some(AnalysisKind::CurveCalculus(CurveCalculusSpec::default()));
         }
         _ => return None,
@@ -206,7 +210,9 @@ pub(in crate::cmd::analysis) fn resolve_fit_shorthand(
     path_policy: &ExternalPathPolicy,
 ) -> Result<AnalysisKind, EngineError> {
     if matches!(name, "linear" | "simple_linear" | "linear_regression" | "deming" | "deming_regression") {
-        let deming_model_ii = matches!(name, "deming" | "deming_regression") || opt_bool_checked(params, "deming")?.unwrap_or(false);
+        let deming_model_ii = matches!(name, "deming" | "deming_regression")
+            || opt_bool_checked(params, "deming")?.unwrap_or(false)
+            || opt_bool_checked(params, "deming_model_ii")?.unwrap_or(false);
         return Ok(AnalysisKind::LinearRegression(LinearRegressionSpec { deming_model_ii, ..LinearRegressionSpec::default() }));
     }
 
@@ -292,6 +298,21 @@ pub(in crate::cmd::analysis) fn apply_regression_fit_overrides(kind: &mut Analys
                 && !b_val.is_null()
             {
                 spec.baseline = parse_auc_baseline_value(b_val)?;
+            }
+            let has_indep = norm.get("independent_time_points").is_some_and(|v| !v.is_null());
+            let has_mode = norm.get("replicate_mode").is_some_and(|v| !v.is_null());
+            if has_mode {
+                let mut parsed_mode = curvebook_doc::AucReplicateMode::default();
+                apply_enum_field(norm, "replicate_mode", &mut parsed_mode, "`replicate_mode`")?;
+                if let Some(indep) = crate::cmd::analysis::opt_bool_checked(norm, "independent_time_points")? {
+                    let expected_indep = matches!(parsed_mode, curvebook_doc::AucReplicateMode::IndependentCohortsBailer);
+                    if indep != expected_indep {
+                        return Err(bad_input(format!("`independent_time_points: {indep}` conflicts with `replicate_mode: {parsed_mode:?}`")));
+                    }
+                }
+                spec.set_replicate_mode(parsed_mode);
+            } else if norm.get("replicate_mode").is_some_and(Value::is_null) || has_indep {
+                spec.replicate_mode = None;
             }
         }
         AnalysisKind::CurveCalculus(spec) => {
@@ -491,6 +512,11 @@ fn parse_derived_column_assignment(raw: &str) -> Result<DerivedColumnFormula, En
 }
 
 fn parse_derived_column_object(map: &Map<String, Value>) -> Result<DerivedColumnFormula, EngineError> {
+    for key in map.keys() {
+        if !matches!(key.as_str(), "title" | "formula") {
+            return Err(bad_input(format!("unknown field `{key}` in `derived_columns` entry")));
+        }
+    }
     let title = map
         .get("title")
         .and_then(Value::as_str)

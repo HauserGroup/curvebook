@@ -467,7 +467,41 @@ pub(super) fn emit_authorize_external_links_commit(state: &AuthorizeExternalLink
     }
 }
 
-pub(super) fn emit_relink_external_source_commit(state: &RelinkExternalSourceState, intents: &mut PendingUiIntents) {
+fn relink_source_is_unchanged(state: &RelinkExternalSourceState, doc: &ProjectDocument) -> bool {
+    let Some(reg) = doc.data_sheet(&state.sheet_id).and_then(|ds| ds.linked_regions.iter().find(|r| r.id == state.region_id)) else {
+        return false;
+    };
+    let trimmed_path = state.path_draft.trim();
+    match &reg.spec.source {
+        LinkSource::ExternalDelimitedFile { path, .. } => !state.is_xlsx && path.trim() == trimmed_path,
+        LinkSource::ExternalXlsx { path, target, .. } => {
+            if !state.is_xlsx || path.trim() != trimmed_path {
+                return false;
+            }
+            match (state.target_mode, target) {
+                (XlsxTargetMode::Table, XlsxLinkTarget::Table { table_name, include_totals_row }) => {
+                    state.selected_table.as_deref().map(str::trim) == Some(table_name.trim()) && state.include_totals_row == *include_totals_row
+                }
+                (XlsxTargetMode::DefinedName, XlsxLinkTarget::DefinedName { name, scope_sheet }) => {
+                    state.selected_defined_name.as_deref().map(str::trim) == Some(name.trim())
+                        && state.selected_defined_name_scope.as_deref() == scope_sheet.as_deref()
+                }
+                (XlsxTargetMode::WorksheetRange, XlsxLinkTarget::WorksheetRange { sheet_name, cell_range }) => {
+                    let rng = state.cell_range_draft.trim();
+                    let next_rng = (!rng.is_empty()).then_some(rng);
+                    state.selected_sheet.trim() == sheet_name.trim() && next_rng == cell_range.as_deref().map(str::trim)
+                }
+                _ => false,
+            }
+        }
+        LinkSource::Clipboard | LinkSource::InternalSheet { .. } => false,
+    }
+}
+
+pub(super) fn emit_relink_external_source_commit(state: &RelinkExternalSourceState, doc: &ProjectDocument, intents: &mut PendingUiIntents) {
+    if relink_source_is_unchanged(state, doc) {
+        return;
+    }
     let mut params = serde_json::Map::new();
     params.insert(String::from("sheet_id"), json!(state.sheet_id.as_str()));
     params.insert(String::from("region_id"), json!(state.region_id));

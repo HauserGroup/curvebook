@@ -267,8 +267,8 @@ fn w6_heatmap_commit_intents_and_grouped_superimposed() -> Result<(), String> {
     ep.mv_corr.correlation_heatmap = true;
 
     let primary = ep.commit_intent().ok_or("missing commit_intent")?;
-    assert_eq!(primary.params["correlation_all_pairs"], json!(true));
-    assert_eq!(primary.params["correlation_heatmap"], json!(true));
+    assert!(primary.params.get("correlation_all_pairs").is_none(), "dead UI-only correlation_all_pairs must not be sent to analysis.updateParams");
+    assert!(primary.params.get("correlation_heatmap").is_none(), "dead UI-only correlation_heatmap must not be sent to analysis.updateParams");
 
     let intents = ep.commit_intents(None);
     assert_eq!(intents.len(), 2);
@@ -513,8 +513,10 @@ mod aud09_remediation_tests {
         aspec.selected_data_sets = vec![0, 1, 2, 3];
         let mut cda = ChangeDataAnalyzedState::default();
         cda.open_for_result(&ResultSheet::new(aspec).unwrap(), &rdoc);
-        assert_eq!(cda.selected_data_sets, vec![0, 1]);
-        cda.select_target(&SheetId::new("c1")).unwrap();
+        assert_eq!(cda.selected_target_id, Some(SheetId::new("c1")));
+        assert_eq!(cda.selected_data_sets, vec![0, 1, 2, 3]);
+        cda.select_target(&SheetId::new("c2")).unwrap();
+        assert_eq!(cda.selected_target_id, Some(SheetId::new("c2")));
         assert!(cda.selected_data_sets.is_empty());
 
         let mut lr_app = crate::UiApp::new();

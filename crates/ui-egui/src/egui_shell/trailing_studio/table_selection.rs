@@ -95,28 +95,38 @@ fn selected_data_columns_for_sheet(app: &UiApp, ds: &DataSheet) -> Vec<usize> {
     cols
 }
 
-fn active_sheet_display_decimals(app: &UiApp, ds: &DataSheet, fallback: Option<u8>) -> Option<u8> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DisplayDecimalsSelection {
+    Auto,
+    Fixed(u8),
+    Mixed,
+}
+
+fn active_sheet_display_decimals(app: &UiApp, ds: &DataSheet) -> DisplayDecimalsSelection {
+    let from_opt = |opt: Option<u8>| match opt {
+        Some(d) => DisplayDecimalsSelection::Fixed(d),
+        None => DisplayDecimalsSelection::Auto,
+    };
     if matches!(ds.archetype, TableArchetype::Xy(_)) && app.grid.active_x_cell_for_sheet(&ds.id).is_some() {
-        return crate::egui_shell::data_grid::effective_column_display_decimals(ds, true, 0, fallback);
+        return from_opt(crate::egui_shell::data_grid::effective_column_display_decimals(ds, true, 0, None));
     }
     let selected_cols = selected_data_columns_for_sheet(app, ds);
     if let Some(&first) = selected_cols.first() {
-        let first_val = crate::egui_shell::data_grid::effective_column_display_decimals(ds, false, first, fallback);
-        if selected_cols.iter().skip(1).all(|&c| crate::egui_shell::data_grid::effective_column_display_decimals(ds, false, c, fallback) == first_val)
-        {
-            return first_val;
+        let first_val = crate::egui_shell::data_grid::effective_column_display_decimals(ds, false, first, None);
+        if selected_cols.iter().skip(1).all(|&c| crate::egui_shell::data_grid::effective_column_display_decimals(ds, false, c, None) == first_val) {
+            return from_opt(first_val);
         }
-        return fallback;
+        return DisplayDecimalsSelection::Mixed;
     }
     let n = ds.archetype.column_count();
     if n == 0 {
-        return fallback;
+        return DisplayDecimalsSelection::Auto;
     }
-    let first = crate::egui_shell::data_grid::effective_column_display_decimals(ds, false, 0, fallback);
-    let uniform = (1..n).all(|c| crate::egui_shell::data_grid::effective_column_display_decimals(ds, false, c, fallback) == first)
+    let first = crate::egui_shell::data_grid::effective_column_display_decimals(ds, false, 0, None);
+    let uniform = (1..n).all(|c| crate::egui_shell::data_grid::effective_column_display_decimals(ds, false, c, None) == first)
         && (!matches!(ds.archetype, TableArchetype::Xy(_))
-            || crate::egui_shell::data_grid::effective_column_display_decimals(ds, true, 0, fallback) == first);
-    if uniform { first } else { fallback }
+            || crate::egui_shell::data_grid::effective_column_display_decimals(ds, true, 0, None) == first);
+    if uniform { from_opt(first) } else { DisplayDecimalsSelection::Mixed }
 }
 
 fn find_downstream_graph_for_data(doc: &ProjectDocument, ds_id: &SheetId) -> Option<SheetId> {
@@ -239,6 +249,8 @@ pub(super) fn render_table_selection_studio(
     } else {
         state.pending_subcolumn_confirm = None;
     }
+
+    super::table_options::render_table_structure_options_section(ui, app, ds, state, &ctx_in, meta, intents);
 
     render_table_selection_subset_section(ui, app, ds, state, &ctx_in, meta, intents);
     render_table_linked_regions_and_format_section(ui, doc, ds, &ctx_in, meta, intents);
@@ -447,7 +459,11 @@ fn render_table_display_decimals_section(
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     studio_section_header(ui, tokens, tr(locale, "inspector.table.display_decimals"), None, true);
-    let shown_decimals = active_sheet_display_decimals(app, ds, None);
+    let decimals_sel = active_sheet_display_decimals(app, ds);
+    let shown_decimals = match decimals_sel {
+        DisplayDecimalsSelection::Fixed(d) => Some(d),
+        DisplayDecimalsSelection::Auto | DisplayDecimalsSelection::Mixed => None,
+    };
     state.table_decimals = shown_decimals;
     super::set_studio_table_decimals(ui.ctx(), None);
     let decimals_cmd_id = curvebook_engine::cmd::registry().get("table.setDisplayDecimals").map(|spec| spec.id);
@@ -456,8 +472,12 @@ fn render_table_display_decimals_section(
 
     let mut next_opt: Option<Option<u8>> = None;
     let auto_lbl = tr(locale, "axes.auto");
-    let is_auto = shown_decimals.is_none();
-    let val_text = shown_decimals.map_or_else(|| String::from("\u{2014}"), |d| d.to_string());
+    let is_auto = decimals_sel == DisplayDecimalsSelection::Auto;
+    let val_text = match decimals_sel {
+        DisplayDecimalsSelection::Fixed(d) => d.to_string(),
+        DisplayDecimalsSelection::Auto => String::from("\u{2014}"),
+        DisplayDecimalsSelection::Mixed => tr(locale, "inspector.mixed").to_owned(),
+    };
     let can_dec = dec_enabled && shown_decimals.is_none_or(|d| d > 0);
     let can_inc = dec_enabled && shown_decimals.is_none_or(|d| d < MAX_DISPLAY_DECIMALS);
     let dec_reason = dec_disabled_reason.or_else(|| (shown_decimals == Some(0)).then_some("Minimum 0 decimal places"));

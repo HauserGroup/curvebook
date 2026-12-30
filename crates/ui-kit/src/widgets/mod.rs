@@ -41,8 +41,9 @@ pub use controls::{
 #[allow(unused_imports)]
 pub use controls::{paint_shortcut_pill_right_aligned, paint_status_badge_in_rect};
 pub use focus_shortcuts::{
-    capture_modal_opener_focus, capture_popover_opener, clear_popover_opener, is_text_edit_focused, record_non_modal_focus,
-    restore_modal_opener_focus, restore_modal_opener_focus_on_dismiss, restore_popover_opener, should_suppress_window_shortcut_for_focus,
+    ModalEnterGuard, capture_modal_opener_focus, capture_popover_opener, clear_popover_opener, is_text_edit_focused,
+    mark_modal_enter_passthrough_focus, record_non_modal_focus, restore_modal_opener_focus, restore_modal_opener_focus_on_dismiss,
+    restore_popover_opener, should_suppress_window_shortcut_for_focus,
 };
 #[allow(unused_imports)]
 pub use gallery::{
@@ -84,7 +85,7 @@ pub use buttons::{egui_button, role_colors};
 pub use choices_tabs::{ChoiceRowSpec, choice_row, choice_row_with_definition};
 pub use choices_tabs::{
     MAX_SEGMENTED_OPTIONS, ModalUnderlineTabSpec, SegmentedOption, UnderlineTabSpec, modal_underline_tab_bar, segmented_control,
-    segmented_control_with_rects, underline_tab_bar,
+    segmented_control_with_rects, underline_tab_bar, underline_tab_bar_with_enabled,
 };
 
 use modal_kit::record_visible_viewport_ranked;
@@ -100,8 +101,8 @@ pub use modal_kit::{
 };
 
 pub use surfaces::{
-    PROSE_MAX_WIDTH_PT, apply_muted_scroll_visuals, apply_platform_scroll_style, card_edge_color, float_edge_color, paint_scroll_overflow_cue,
-    show_card_frame, show_elevated_frame, show_float_frame, wrapped_prose,
+    PROSE_MAX_WIDTH_PT, apply_muted_scroll_visuals, apply_platform_scroll_style, card_edge_color, float_edge_color,
+    paint_grid_horizontal_overflow_fade, paint_scroll_overflow_cue, show_card_frame, show_elevated_frame, show_float_frame, wrapped_prose,
 };
 pub use surfaces::{
     card_surface_shapes, nested_corner_radius, paint_card_surface, paint_elevation_shadows, paint_focus_ring_snapped, paint_hline_snapped,

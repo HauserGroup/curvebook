@@ -147,8 +147,7 @@ fn partial_auc_and_bailer_se_match_exact_rational_oracle() {
         x_min: Some(1.0),
         x_max: Some(10.5),
         independent_time_points: true,
-        min_peak_height: 0.0,
-        min_area_fraction: 0.0,
+        ..AreaUnderCurveSpec::default()
     };
     let analysis = auc_spec("kinetic-sd", spec.clone()).unwrap();
     let result = execute_area_under_curve(&sheet, &analysis, &spec).unwrap();
@@ -327,8 +326,7 @@ fn boundary_tolerance_snaps_jitter_and_retains_unavailable_truncated_rows() {
         x_min: Some(30.0),
         x_max: Some(90.0),
         independent_time_points: false,
-        min_peak_height: 0.0,
-        min_area_fraction: 0.0,
+        ..AreaUnderCurveSpec::default()
     };
     let res = run_auc(&sheet, spec.clone());
     res.validate().unwrap();
@@ -426,8 +424,7 @@ fn peaks_under_clipped_window_and_first_point_stay_within_effective_bounds() {
         x_min: Some(3.0),
         x_max: Some(10.0),
         independent_time_points: false,
-        min_peak_height: 0.0,
-        min_area_fraction: 0.0,
+        ..AreaUnderCurveSpec::default()
     };
     let res = run_auc(&sheet, spec.clone());
     let peaks_tab = tab(&res, "auc-peaks");

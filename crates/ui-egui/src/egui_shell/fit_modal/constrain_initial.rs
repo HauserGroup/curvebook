@@ -41,10 +41,13 @@ pub(super) fn render_fit_constrain_tab(
     let mut hook_target: Option<String> = state.inline_hook_param.clone();
     let en = ControlEnablement::enabled();
 
+    let saved_item_y = form.ui.spacing().item_spacing.y;
+    form.ui.spacing_mut().item_spacing.y = 3.0;
     for p in param_names {
         let existing_idx = nl.parameter_rules.iter().position(|r| r.name == *p);
         let rule = existing_idx.map_or_else(|| default_param_rule_for_model(nl, p), |i| nl.parameter_rules[i].clone());
-        form.ui.group(|ui| {
+        egui::Frame::group(form.ui.style()).inner_margin(egui::Margin::symmetric(8, 2)).show(form.ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
             let mut grp = FormCtx::modal(ui, tokens, form.meta);
             grp.horizontal(|hdr| {
                 hdr.ui.label(egui::RichText::new(p).strong().color(tokens.text_strong));
@@ -76,24 +79,49 @@ pub(super) fn render_fit_constrain_tab(
                     state.inline_hook_param.clone_from(&hook_target);
                 }
             });
+            let locale = grp.tokens.locale;
             if let Some(slug) = grp.segmented_row([
-                SegmentItem::new(format!("fit.con.rule.{p}.local"), "No constraint", "local", matches!(rule.scope, ParameterScope::Local)),
-                SegmentItem::new(format!("fit.con.rule.{p}.shared"), "Shared global", "shared", matches!(rule.scope, ParameterScope::SharedGlobal)),
-                SegmentItem::new(format!("fit.con.rule.{p}.fixed"), "Constant", "fixed", matches!(rule.scope, ParameterScope::Constant(_))),
+                SegmentItem::new(
+                    format!("fit.con.rule.{p}.local"),
+                    tr(locale, "fit.constraint.scope_free"),
+                    "local",
+                    matches!(rule.scope, ParameterScope::Local),
+                ),
+                SegmentItem::new(
+                    format!("fit.con.rule.{p}.shared"),
+                    tr(locale, "fit.constraint.scope_shared"),
+                    "shared",
+                    matches!(rule.scope, ParameterScope::SharedGlobal),
+                ),
+                SegmentItem::new(
+                    format!("fit.con.rule.{p}.fixed"),
+                    tr(locale, "fit.constraint.scope_constant"),
+                    "fixed",
+                    matches!(rule.scope, ParameterScope::Constant(_)),
+                ),
                 SegmentItem::new(
                     format!("fit.con.rule.{p}.col_title"),
-                    "Col Title",
+                    tr(locale, "fit.constraint.scope_col_title"),
                     "col_title",
                     matches!(rule.scope, ParameterScope::ColumnTitleConstant),
                 ),
             ]) {
+                if let ParameterScope::Constant(prev) = rule.scope {
+                    state.remembered_constants.insert(p.clone(), prev);
+                }
                 let new_scope = match slug {
                     "shared" => ParameterScope::SharedGlobal,
                     "fixed" => {
                         let cur = match rule.scope {
                             ParameterScope::Constant(v) => v,
-                            _ => 1.0,
+                            _ => state
+                                .remembered_constants
+                                .get(p)
+                                .copied()
+                                .or_else(|| state.constant_drafts.get(p).and_then(|s| parse_fit_number(s, locale_preset)))
+                                .unwrap_or(1.0),
                         };
+                        state.remembered_constants.insert(p.clone(), cur);
                         state.constant_drafts.insert(p.clone(), format_fit_number(cur, locale_preset));
                         ParameterScope::Constant(cur)
                     }
@@ -121,6 +149,7 @@ pub(super) fn render_fit_constrain_tab(
                     if ed.changed() {
                         state.constant_drafts.insert(p.clone(), text.clone());
                         if let Some(parsed) = parse_fit_number(&text, locale_preset) {
+                            state.remembered_constants.insert(p.clone(), parsed);
                             update_param_rule(spec, p, |r| r.scope = ParameterScope::Constant(parsed), intents);
                         }
                     } else if !state.constant_drafts.contains_key(p) {
@@ -230,8 +259,10 @@ pub(super) fn render_fit_constrain_tab(
         });
     }
 
-    form.ui.add_space(tokens.metrics.space_md);
+    form.ui.spacing_mut().item_spacing.y = saved_item_y;
+    form.ui.add_space(tokens.metrics.space_xs);
     render_relational_constraints_section(&mut form, tab_ctx, state, intents);
+    form.ui.add_space(tokens.metrics.space_md);
 }
 
 const ALL_REL_OPS: [RelationalConstraintOp; 4] = [

@@ -224,7 +224,7 @@ fn welcome_hub_creates_all_eight_archetypes_with_conditional_schemas_single_comm
             TableKind::Xy,
         ),
         ("welcome.arch.column", &["welcome.section.col_design"], &["welcome.design.paired"], TableKind::Column),
-        ("welcome.arch.grouped", &[], &["welcome.subcol.mean_sem_n"], TableKind::Grouped),
+        ("welcome.arch.grouped", &[], &["welcome.subcol.summary_toggle", "welcome.subcol.mean_sem_n"], TableKind::Grouped),
         ("welcome.arch.contingency", &[], &[], TableKind::Contingency),
         (
             "welcome.arch.survival",
@@ -422,29 +422,21 @@ fn leading_dock_f2_inline_rename_drag_reorder_and_result_to_data_retarget() -> B
 }
 
 #[test]
-fn family_lineage_active_chain_navigation_and_hover_preview_450ms() -> BoxRes {
+fn family_lineage_active_chain_navigation_and_single_tooltip_no_hover_preview() -> BoxRes {
     let mut driver = ShellFixture::driver_at(create_pipeline_fixture_app()?, 1440.0, 600.0);
-    assert!(driver.state().app.family_open && driver.frame_meta().find_by_widget_id("family.node.data-1").is_some());
+    assert!(driver.state().app.family_open && driver.frame_meta().find_by_widget_id("family.node.data-1").is_none());
     driver.click_widget_id("family.header.toggle")?;
-    assert!(!driver.state().app.family_open && driver.frame_meta().find_by_widget_id("family.node.data-1").is_none());
+    assert!(!driver.state().app.family_open && driver.frame_meta().find_by_widget_id("family.node.res-1").is_none());
     driver.click_widget_id("family.header.toggle")?;
-    assert!(driver.state().app.family_open);
-
-    for wid in ["nav.splitter", "family.node.data-1", "family.node.res-1"] {
+    for wid in ["nav.splitter", "family.scope.target", "family.node.res-1"] {
         assert!(driver.frame_meta().find_by_widget_id(wid).is_some(), "missing `{wid}`");
     }
     driver.click_widget_id("family.node.res-1")?;
     assert_eq!(driver.state().app.document().active_sheet_id, Some(SheetId::from("res-1")));
-
-    let node_pos = widget_center(&driver, "family.node.res-1")?;
-    driver.dispatch_events(vec![Event::PointerMoved(node_pos)]);
-    for _ in 0..10 {
-        driver.dispatch_events(Vec::new());
-    }
-    assert!(driver.frame_meta().find_by_widget_id("family.hover_preview").is_none());
-
+    assert_eq!(driver.state().app.document().family_anchor_sheet_id, Some(SheetId::from("data-1")));
+    assert!(driver.frame_meta().find_by_widget_id("family.scope.use_current").is_some());
     driver.hover_widget_id("family.node.res-1")?;
-    assert!(driver.frame_meta().find_by_widget_id("family.hover_preview").is_some());
+    assert!(driver.frame_meta().find_by_widget_id("family.hover_preview").is_none());
     Ok(())
 }
 
@@ -851,14 +843,20 @@ fn r10_41_navigator_and_family_previews_use_shared_table_kind_labels_including_p
 
     let mut driver = ShellFixture::driver_at(app, 1440.0, 720.0);
     assert_clean_parity(&driver, "parts_of_whole navigator default")?;
-    assert!(driver.state().app.family_open);
-    for (wid, exp) in [("family.node.pow-1", "Parts of Whole table · 4 rows, 1 column"), ("family.node.g-pow", "Graph (Parts of Whole)")] {
+    assert!(driver.state().app.family_open && driver.frame_meta().find_by_widget_id("family.node.pow-1").is_none());
+    for (re_scope, wid, exp) in [
+        (None, "family.node.g-pow", "Graph (Parts of Whole)"),
+        (Some("nav.sheet.g-pow"), "family.node.pow-1", "Parts of Whole table · 4 rows, 1 column"),
+    ] {
+        if let Some(nav_wid) = re_scope {
+            driver.click_widget_id(nav_wid)?;
+        }
         driver.hover_widget_id(wid)?;
-        let preview = driver.frame_meta().find_by_widget_id("family.hover_preview").ok_or_else(|| format!("missing hover preview for {wid}"))?;
-        let summary = preview.value.as_ref().and_then(|v| v.get("summary")).and_then(|s| s.as_str()).unwrap_or("");
-        assert!(summary.contains(exp) && !summary.contains("PartsOfWhole"), "{wid}: got `{summary}`");
+        assert!(driver.frame_meta().find_by_widget_id("family.hover_preview").is_none());
+        let runs = curvebook_ui_egui::egui_shell::driver::extract_rendered_text_runs(driver.clipped_shapes());
+        assert!(runs.iter().any(|r| r.full_text.contains(exp) && !r.full_text.contains("PartsOfWhole")), "{wid}: missing `{exp}`");
     }
-    assert_clean_parity(&driver, "parts_of_whole family hover preview")?;
+    assert_clean_parity(&driver, "parts_of_whole family tooltips")?;
     Ok(())
 }
 

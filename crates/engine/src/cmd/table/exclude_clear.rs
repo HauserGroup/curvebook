@@ -56,11 +56,33 @@ pub struct FlatRangeBounds {
 }
 
 impl FlatRangeBounds {
+    fn has_any_flat_range_bound(&self) -> bool {
+        self.row_start.is_some()
+            || self.row_end.is_some()
+            || self.col_start.is_some()
+            || self.col_end.is_some()
+            || self.subcol_start.is_some()
+            || self.subcol_end.is_some()
+    }
+
+    fn has_any_single_coord(&self) -> bool {
+        self.row.is_some() || self.col.is_some() || self.subcol.is_some()
+    }
+
     fn resolve_range(&self) -> Result<Option<SheetCellRange>, EngineError> {
         if let Some(r) = &self.range {
+            if self.has_any_flat_range_bound() || self.has_any_single_coord() {
+                return Err(bad_input_ptr("/range", "`range` cannot be combined with flat bound or coordinate fields"));
+            }
             return r.resolve().map(Some);
         }
         if self.row_start.is_none() && self.row_end.is_none() && self.col_start.is_none() && self.col_end.is_none() {
+            if self.subcol_start.is_some() || self.subcol_end.is_some() {
+                return Err(bad_input_ptr(
+                    "/subcol_start",
+                    "`subcol_start`/`subcol_end` require range bounds (`row_start`/`row_end`/`col_start`/`col_end`)",
+                ));
+            }
             return Ok(None);
         }
         let r0 = self.row_start.or(self.row).unwrap_or(0);
@@ -103,7 +125,13 @@ pub struct ExcludeCellsParams {
 
 fn resolve_x_coord(input: &CoordInput) -> Result<(usize, usize), EngineError> {
     if let Some(inner) = &input.coord {
+        if input.row.is_some() || input.col.is_some() || input.subcol.is_some() {
+            return Err(bad_input_ptr("/coord", "`coord` cannot be combined with top-level `row`, `col`, or `subcol`"));
+        }
         return resolve_x_coord(inner);
+    }
+    if input.col.is_some_and(|c| c != 0) {
+        return Err(bad_input_ptr("/col", "`col` must be omitted or 0 when `target` is `x`"));
     }
     let row = input.row.ok_or_else(|| bad_input("missing required X cell `row`"))?;
     Ok((row, input.subcol.unwrap_or(0)))
@@ -120,6 +148,11 @@ pub(crate) fn exec_exclude_cells(ctx: &mut Ctx<'_>, p: ExcludeCellsParams) -> Re
         }
     };
     let range_opt = p.bounds.resolve_range()?;
+    let has_single = p.coord.is_some() || (range_opt.is_none() && p.bounds.has_any_single_coord());
+    let mode_count = usize::from(range_opt.is_some()) + usize::from(p.cells.is_some()) + usize::from(has_single);
+    if mode_count > 1 {
+        return Err(bad_input("`table.excludeCells` accepts only one target selector (`range`, `cells`, or `coord`/`row`/`col`)"));
+    }
     let raw_id = p.sheet_id.clone();
 
     let (id, updated, recalc) = mutate_data_sheet_and_recalc(ctx, &raw_id, false, |ds| {
@@ -250,6 +283,11 @@ fn expand_exclusion_range(range: SheetCellRange, arch: &TableArchetype) -> Resul
 }
 
 fn resolve_exclusion_targets(p: &ExcludeCellsWithReasonParams, arch: &TableArchetype) -> Result<Vec<CellCoord>, EngineError> {
+    let has_single = p.coord.coord.is_some() || p.coord.row.is_some() || p.coord.col.is_some() || p.coord.subcol.is_some();
+    let mode_count = usize::from(p.coords.is_some()) + usize::from(p.range.is_some()) + usize::from(has_single);
+    if mode_count > 1 {
+        return Err(bad_input("`table.excludeCellsWithReason` accepts only one of `coords`, `range`, or `coord`/`row`/`col`"));
+    }
     if let Some(arr) = &p.coords {
         if arr.is_empty() {
             return Err(EngineError::with_code(ErrorCode::BadInput, "table.excludeCellsWithReason `coords` cannot be empty"));
@@ -517,11 +555,29 @@ fn clear_all_cells_in_sheet(ds: &mut DataSheet, clear_x: bool) -> Result<usize, 
 }
 
 pub(crate) fn exec_clear_cells(ctx: &mut Ctx<'_>, p: ClearCellsParams) -> Result<CommandOutcome, EngineError> {
+    let unlink = p.unlink.unwrap_or(false);
+    if !unlink && p.region_id.is_some() {
+        return Err(bad_input_ptr("/region_id", "`region_id` requires `unlink: true`"));
+    }
+    let all = p.all.unwrap_or(false);
+    if !all && p.clear_x.is_some() {
+        return Err(bad_input_ptr("/clear_x", "`clear_x` applies only when `all` is `true`"));
+    }
     let range_opt = p.bounds.resolve_range()?;
+    let has_single = p.coord.is_some() || (range_opt.is_none() && p.bounds.has_any_single_coord());
+    if all {
+        if range_opt.is_some() || p.cells.is_some() || has_single {
+            return Err(bad_input_ptr("/all", "`all: true` cannot be combined with cell or range target selectors"));
+        }
+    } else {
+        let mode_count = usize::from(range_opt.is_some()) + usize::from(p.cells.is_some()) + usize::from(has_single);
+        if mode_count > 1 {
+            return Err(bad_input("`table.clearCells` accepts only one target selector (`all`, `range`, `cells`, or `coord`/`row`/`col`)"));
+        }
+    }
     let raw_id = p.sheet_id.clone();
 
     let (id, cleared, recalc) = mutate_data_sheet_and_recalc(ctx, &raw_id, true, |ds| {
-        let unlink = p.unlink.unwrap_or(false);
         let target_region_id = p.region_id.as_deref();
         if unlink
             && let Some(rid) = target_region_id
@@ -531,7 +587,10 @@ pub(crate) fn exec_clear_cells(ctx: &mut Ctx<'_>, p: ClearCellsParams) -> Result
         }
         let check_remaining_links = !unlink || target_region_id.is_some();
         let skip_region_id = if unlink { target_region_id } else { None };
-        let cleared = if p.all.unwrap_or(false) {
+        let cleared = if all {
+            if p.clear_x.is_some() && !matches!(ds.archetype, TableArchetype::Xy(_) | TableArchetype::Survival(_)) {
+                return Err(bad_input_ptr("/clear_x", format!("`clear_x` applies only to XY and Survival tables, not {:?}", ds.kind())));
+            }
             if check_remaining_links && let Some(region) = ds.linked_regions.iter().find(|r| skip_region_id != Some(r.id.as_str())) {
                 return Err(linked_region_conflict_error(&ds.id, region, "clear", None));
             }

@@ -280,7 +280,7 @@ pub(super) const ADVANCED_ANALYSIS_DESCRIPTORS: [AnalysisKindDescriptor; 17] = [
         canonical_shorthand: "auc",
         shorthands: &["auc", "area_under_curve", "transform.auc"],
         accepts_equation_id_shorthand: false,
-        canonical_param_keys: &["baseline", "x_min", "x_max", "independent_time_points", "min_peak_height", "min_area_fraction"],
+        canonical_param_keys: &["baseline", "x_min", "x_max", "independent_time_points", "replicate_mode", "min_peak_height", "min_area_fraction"],
         supports_multiplicity: false,
         supports_info_hooks: false,
         auto_selects_mv_numeric_columns: false,

@@ -51,6 +51,7 @@ impl PowerWizardState {
     /// Stop treating the current state as an edit of a saved spec.
     pub fn forget_loaded_spec(&mut self) {
         self.loaded = None;
+        self.ui_memory.standalone_open_seq = self.ui_memory.standalone_open_seq.wrapping_add(1);
     }
 
     fn keep_unedited_fields(&self, built: PowerAnalysisSpec) -> PowerAnalysisSpec {
@@ -183,6 +184,7 @@ impl PowerWizardState {
             self.effect_mode = PowerEffectInputMode::HazardRatio;
         }
         self.load_effect(spec);
+        self.ui_memory.last_pilot_mode = (self.effect_mode != PowerEffectInputMode::Standardized).then_some((self.family, self.effect_mode));
         self.survival_event_prob_set = self.survival_event_prob.is_some() || self.survival_event_prob_group2.is_some();
         if let (Some(hr), Some(p1), Some(p2)) = (self.effective_hazard_ratio(), self.survival_event_prob, self.survival_event_prob_group2)
             && self.survival_log_rank

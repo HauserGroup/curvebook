@@ -181,6 +181,10 @@ pub struct CheckpointRefParams {
 }
 
 fn find_checkpoint_index(doc: &ProjectDocument, command_id: &str, params: &CheckpointRefParams) -> Result<usize, EngineError> {
+    if params.id.is_some() && params.name.is_some() {
+        return Err(crate::cmd::helpers::bad_input_ptr("/name", format!("`{command_id}` accepts either `id` or `name`, not both"))
+            .with_remediation("Provide only one of `id` or `name`."));
+    }
     if let Some(id) = params.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         return doc
             .checkpoints

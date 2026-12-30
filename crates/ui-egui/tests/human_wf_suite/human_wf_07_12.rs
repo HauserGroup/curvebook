@@ -635,22 +635,18 @@ fn wf10_human_one_way_anova_welch_dunnett_tukey_and_brackets() -> TestRes {
     let res_id = run.run_analyze_entry("One-way", "analyze.entry.stats.one_way_anova")?;
     run.select_sheet(&res_id)?;
 
-    // R27.2: With Interpret expanded on Assumptions, the warning is shown in Interpret (not duplicated in the bottom banner).
-    // Collapsing Interpret surfaces the bottom banner, and clicking `Inspect Details` switches non-mutatingly.
-    let banner_while_interpret_open = run.frame_meta().find_by_widget_id("result.diagnostic_banner").is_some();
-    if banner_while_interpret_open {
-        return Err(String::from("R27.2: expected bottom banner suppressed while Interpret Assumptions shows the warning"));
-    }
+    // SP4.2 / SP10.1 (F8c): Default Welch's ANOVA handles unequal group variances on Gaussian data
+    // without raising an inconclusive Shapiro-Wilk or variance bottom banner, even when Interpret is collapsed.
+    assert!(
+        run.frame_meta().find_by_widget_id("result.diagnostic_banner").is_none(),
+        "SP10.1: default Welch ANOVA on Gaussian heteroscedastic data must not show bottom banner"
+    );
     run.click("inspector.collapse_rail")?;
-    let _ = run
-        .frame_meta()
-        .find_by_widget_id("result.diagnostic_banner")
-        .ok_or_else(|| String::from("expected result.diagnostic_banner on heteroscedastic One-Way ANOVA when Interpret collapsed"))?;
-    let rs_before_diag = run.document().result_sheets.len();
-    run.click("result.diagnostic_banner.inspect")?;
-    if run.document().result_sheets.len() != rs_before_diag {
-        return Err(String::from("diagnostic banner Inspect Details must not create sibling ResultSheets"));
-    }
+    assert!(
+        run.frame_meta().find_by_widget_id("result.diagnostic_banner").is_none(),
+        "SP10.1: default Welch ANOVA must not raise an inconclusive Shapiro-Wilk banner when Interpret is collapsed"
+    );
+    run.click("inspector.expand_rail")?;
 
     // Rule R3: enable compare_against_control -> unlocks control_column -> test Dunnett vs col 1 ("Low") then cycle to col 0 ("Vehicle").
     run.open_cmd_t()?;
@@ -743,6 +739,24 @@ fn wf10_human_one_way_anova_welch_dunnett_tukey_and_brackets() -> TestRes {
     run.click("edit.compare_against_control")?;
     run.click("edit.post_hoc.tukey")?;
     run.commit_modal_ok()?;
+
+    // R27.2: Ordinary ANOVA assumes equal variances, so heteroscedastic data raises a genuine variance warning.
+    // With Interpret expanded on Assumptions, the bottom banner is suppressed; collapsing Interpret surfaces it,
+    // and clicking `Inspect Details` switches non-mutatingly without creating sibling ResultSheets (`QOL-7`).
+    assert!(
+        run.frame_meta().find_by_widget_id("result.diagnostic_banner").is_none(),
+        "R27.2: expected bottom banner suppressed while Interpret Assumptions shows the warning"
+    );
+    run.click("inspector.collapse_rail")?;
+    let _ = run
+        .frame_meta()
+        .find_by_widget_id("result.diagnostic_banner")
+        .ok_or_else(|| String::from("expected result.diagnostic_banner on heteroscedastic Ordinary One-Way ANOVA when Interpret collapsed"))?;
+    let rs_before_diag = run.document().result_sheets.len();
+    run.click("result.diagnostic_banner.inspect")?;
+    if run.document().result_sheets.len() != rs_before_diag {
+        return Err(String::from("diagnostic banner Inspect Details must not create sibling ResultSheets"));
+    }
 
     // One-click Add Brackets to Graph from ANOVA ResultSheet link bar adds significant brackets & switches to graph.
     run.click("result.add_brackets_to_graph")?;
@@ -979,6 +993,7 @@ fn wf12_human_two_way_anova_interaction_and_grouped_guard() -> TestRes {
     run.open_cmd_t()?;
     run.click("edit.fac.ss_type_i")?;
     run.click("edit.tab.multiple_comparisons")?;
+    run.click("edit.fac.question.all_pairs")?;
     run.click("edit.post_hoc.more_toggle")?;
     run.click("edit.post_hoc.sidak")?;
     run.commit_modal_ok()?;

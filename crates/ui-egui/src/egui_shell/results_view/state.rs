@@ -103,6 +103,7 @@ pub struct CachedResultTableLayout {
     pub col_x_offsets: Vec<f32>,
     pub total_w: f32,
     pub natural_table_width_pt: f32,
+    pub preferred_table_width_pt: f32,
 }
 
 /// High-water observed numeric/CI column widths for a specific `(sheet, tab, formatting)` tuple (`R27.5`).
@@ -147,9 +148,12 @@ pub struct ResultsViewEguiState {
     pub collapsed_sections_rev: u64,
     pub tab_strip_scroll_x: f32,
     pub tab_overflow_open: bool,
-    /// Last `(sheet_id, active_tab_index)` scrolled into view in the horizontal tab strip.
+    /// Last `(sheet_id, active_tab_index, quantized_view_width)` scrolled into view in the horizontal tab strip.
     #[doc(hidden)]
-    pub last_scrolled_tab: Option<(SheetId, usize)>,
+    pub last_scrolled_tab: Option<(SheetId, usize, u32)>,
+    /// Bounded retry counter for converging `ScrollArea` horizontal offset on stale first-frame content size (`V9.4`).
+    #[doc(hidden)]
+    pub tab_strip_scroll_retries: u8,
     pub active_find_matches: Option<Arc<ResultsFindHighlight>>,
     pub pending_scroll_to_match: Option<(SheetId, usize, ResultFindMatchKind, usize, usize)>,
     /// Per-sheet active tab index so split-pane secondary `ResultSheet` views switch tabs independently.
@@ -353,6 +357,7 @@ impl ResultsViewEguiState {
 pub struct ResultsViewFrameReport {
     pub header_rect_pt: Option<Rect>,
     pub body_rect_pt: Option<Rect>,
+    pub card_rect_pt: Option<Rect>,
     pub scrollbar_rect_pt: Option<Rect>,
     pub active_tab_index: usize,
     pub active_tab_category: Option<ResultTabCategory>,

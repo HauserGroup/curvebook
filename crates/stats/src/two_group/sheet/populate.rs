@@ -99,32 +99,32 @@ pub(super) fn populate_unpaired_t_sheet_impl(
     let suffix = if is_lognormal { " (ln scale)" } else { "" };
     let alt_label = unpaired_t_alt_label(out.alternative, is_lognormal);
     let ci_lbl = ci_prefix(pct, out.alternative);
-    let mut tab = KvTabBuilder::new("two-group", out.method_label, ResultTabKind::MainSummary, format!("{lbl_a} vs. {lbl_b}"))
-        .p("P value", out.p_value, p_fmt, alpha)
-        .text("Hypothesis alternative", alt_label)
-        .num("t statistic", out.t_statistic)
-        .num("df", out.df)
-        .num(if is_lognormal { format!("Mean of ln({lbl_a})") } else { format!("Mean ({lbl_a})") }, out.mean_a)
-        .num(if is_lognormal { format!("Mean of ln({lbl_b})") } else { format!("Mean ({lbl_b})") }, out.mean_b)
-        .num(if is_lognormal { "Difference of ln means (ln A - ln B)" } else { "Difference between means (A - B)" }, out.difference)
-        .num(if is_lognormal { "SE of ln difference" } else { "SE of difference" }, out.se_difference)
-        .ci(if is_lognormal { format!("{ci_lbl} CI of ln difference") } else { format!("{ci_lbl} CI of difference") }, out.ci.0, out.ci.1)
-        .num(if is_lognormal { "F-test to compare ln variances (F)" } else { "F-test to compare variances (F)" }, out.f_test.f_statistic)
-        .p(format!("F-test P value{suffix}"), out.f_test.p_value, p_fmt, alpha);
+    let mut tab = KvTabBuilder::new("two-group", out.method_label, ResultTabKind::MainSummary, format!("{lbl_a} vs. {lbl_b}"));
     if let Some(gmr) = out.geometric_mean_ratio {
         tab.push_num("Geometric mean ratio (A / B)", gmr).push_opt_ci(format!("{ci_lbl} CI of geometric ratio"), out.geometric_mean_ratio_ci);
     }
+    tab.push_num(if is_lognormal { "Difference of ln means (ln A - ln B)" } else { "Difference between means (A - B)" }, out.difference)
+        .push_num(if is_lognormal { "SE of ln difference" } else { "SE of difference" }, out.se_difference)
+        .push_ci(if is_lognormal { format!("{ci_lbl} CI of ln difference") } else { format!("{ci_lbl} CI of difference") }, out.ci.0, out.ci.1)
+        .push_num(if is_lognormal { format!("Mean of ln({lbl_a})") } else { format!("Mean ({lbl_a})") }, out.mean_a)
+        .push_num(if is_lognormal { format!("Mean of ln({lbl_b})") } else { format!("Mean ({lbl_b})") }, out.mean_b);
     if include_es {
         let std_grp = if is_lognormal { format!("ln({lbl_a})") } else { lbl_a.to_owned() };
-        tab.push_num(format!("Cohen's d_s (pooled SD){suffix}"), out.effect_sizes.cohens_d)
-            .push_opt_ci(format!("{pct}% CI of Cohen's d_s (pooled SD){suffix}"), out.effect_sizes.cohens_d_ci)
-            .push_num(format!("Hedges' g_s (pooled SD){suffix}"), out.effect_sizes.hedges_g)
+        tab.push_num(format!("Hedges' g_s (pooled SD){suffix}"), out.effect_sizes.hedges_g)
             .push_opt_ci(format!("{pct}% CI of Hedges' g_s (pooled SD){suffix}"), out.effect_sizes.hedges_g_ci)
+            .push_num(format!("Cohen's d_s (pooled SD){suffix}"), out.effect_sizes.cohens_d)
+            .push_opt_ci(format!("{pct}% CI of Cohen's d_s (pooled SD){suffix}"), out.effect_sizes.cohens_d_ci)
             .push_opt_num(format!("Glass's Delta (group A SD){suffix}"), out.effect_sizes.glass_delta)
             .push_opt_ci(format!("{pct}% CI of Glass's Delta (group A SD){suffix}"), out.effect_sizes.glass_delta_ci)
             .push_text("Glass's Delta standardizing group", std_grp)
             .push_num(format!("R squared (descriptive){suffix}"), out.effect_sizes.r_squared);
     }
+    tab.push_num("t statistic", out.t_statistic)
+        .push_num("df", out.df)
+        .push_p("P value", out.p_value, p_fmt, alpha)
+        .push_text("Hypothesis alternative", alt_label)
+        .push_num(if is_lognormal { "F-test to compare ln variances (F)" } else { "F-test to compare variances (F)" }, out.f_test.f_statistic)
+        .push_p(format!("F-test P value{suffix}"), out.f_test.p_value, p_fmt, alpha);
     if out.alternative != AlternativeHypothesis::TwoSided {
         tab.push_footnote(alternative_footnote(alt_label, if is_lognormal { "0 (and geometric ratio 1)" } else { "0" }));
     }
@@ -275,27 +275,32 @@ pub(super) fn populate_paired_t_sheet(res: &mut ResultSheet, pair: GroupPairMeta
     let is_ratio = out.geometric_mean_ratio.is_some();
     let alt_label = paired_t_alt_label(out.alternative, is_ratio);
     let ci_lbl = ci_prefix(pct, out.alternative);
-    let mut tab = KvTabBuilder::new("paired-t", out.method_label, ResultTabKind::MainSummary, format!("{lbl_a} vs. {lbl_b}"))
-        .p("P value", out.p_value, p_fmt, alpha)
-        .text("Hypothesis alternative", alt_label)
-        .num("t statistic", out.t_statistic)
-        .num("df", out.df)
-        .count("Number of pairs", out.n_pairs)
-        .num("Mean of differences (A - B)", out.mean_of_differences)
-        .num("SD of differences", out.sd_of_differences)
-        .ci(format!("{ci_lbl} CI of difference"), out.ci.0, out.ci.1)
-        .opt_num("Pairing correlation (r)", out.pairing_r)
-        .cell("Pairing effectiveness P", out.pairing_p.map_or(ResultCell::Empty, |p| p_cell_at_alpha(p, p_fmt, alpha)));
+    let mut tab = KvTabBuilder::new("paired-t", out.method_label, ResultTabKind::MainSummary, format!("{lbl_a} vs. {lbl_b}"));
     if let Some(gmr) = out.geometric_mean_ratio {
         tab.push_num("Geometric mean of ratios (A / B)", gmr).push_opt_ci(format!("{ci_lbl} CI of ratio"), out.geometric_mean_ratio_ci);
     }
+    let (mean_diff_lbl, ci_diff_lbl, sd_diff_lbl, pair_r_lbl) = if is_ratio {
+        ("Mean of log ratios (ln(A / B))", format!("{ci_lbl} CI of log ratio"), "SD of log ratios", "Pairing correlation (r, ln scale)")
+    } else {
+        ("Mean of differences (A - B)", format!("{ci_lbl} CI of difference"), "SD of differences", "Pairing correlation (r)")
+    };
+    tab.push_num(mean_diff_lbl, out.mean_of_differences)
+        .push_ci(ci_diff_lbl, out.ci.0, out.ci.1)
+        .push_num(sd_diff_lbl, out.sd_of_differences)
+        .push_count("Number of pairs", out.n_pairs);
     if include_es {
         let suffix = if is_ratio { " (ln scale)" } else { "" };
-        tab.push_num(format!("Cohen's d_z (SD of differences){suffix}"), out.cohens_dz)
-            .push_opt_ci(format!("{pct}% CI of Cohen's d_z (SD of differences){suffix}"), out.cohens_dz_ci)
-            .push_opt_num(format!("Hedges' g_z (SD of differences){suffix}"), out.hedges_gz)
-            .push_opt_ci(format!("{pct}% CI of Hedges' g_z (SD of differences){suffix}"), out.hedges_gz_ci);
+        tab.push_opt_num(format!("Hedges' g_z (SD of differences){suffix}"), out.hedges_gz)
+            .push_opt_ci(format!("{pct}% CI of Hedges' g_z (SD of differences){suffix}"), out.hedges_gz_ci)
+            .push_num(format!("Cohen's d_z (SD of differences){suffix}"), out.cohens_dz)
+            .push_opt_ci(format!("{pct}% CI of Cohen's d_z (SD of differences){suffix}"), out.cohens_dz_ci);
     }
+    tab.push_num("t statistic", out.t_statistic)
+        .push_num("df", out.df)
+        .push_p("P value", out.p_value, p_fmt, alpha)
+        .push_text("Hypothesis alternative", alt_label)
+        .push_opt_num(pair_r_lbl, out.pairing_r)
+        .push_cell("Pairing effectiveness P", out.pairing_p.map_or(ResultCell::Empty, |p| p_cell_at_alpha(p, p_fmt, alpha)));
     if out.alternative != AlternativeHypothesis::TwoSided {
         tab.push_footnote(alternative_footnote(alt_label, if is_ratio { "0 (and ratio 1)" } else { "0" }));
     }
@@ -410,16 +415,16 @@ pub(super) fn populate_one_sample_t_sheet_impl(
     let alt_label = one_sample_t_alt_label(out.alternative, false);
     let ci_lbl = ci_prefix(conf.percent(), out.alternative);
     let mut tab = KvTabBuilder::new("one-sample-t", "One-sample t test", ResultTabKind::MainSummary, label)
-        .num("Hypothetical mean", out.hypothetical_mean)
-        .num("Sample mean", out.sample_mean)
         .num("Discrepancy", out.discrepancy)
+        .ci(format!("{ci_lbl} CI of discrepancy"), out.ci.0, out.ci.1)
+        .num("Sample mean", out.sample_mean)
+        .num("Hypothetical mean", out.hypothetical_mean)
+        .opt_num("Hedges' g (sample SD)", out.hedges_g)
+        .opt_ci(format!("{}% CI of Hedges' g (sample SD)", conf.percent()), out.hedges_g_ci)
         .num("t statistic", out.t_statistic)
         .num("df", out.df)
         .p("P value", out.p_value, p_fmt, conf.alpha())
-        .text("Hypothesis alternative", alt_label)
-        .ci(format!("{ci_lbl} CI of discrepancy"), out.ci.0, out.ci.1)
-        .opt_num("Hedges' g (sample SD)", out.hedges_g)
-        .opt_ci(format!("{}% CI of Hedges' g (sample SD)", conf.percent()), out.hedges_g_ci);
+        .text("Hypothesis alternative", alt_label);
     if out.alternative != AlternativeHypothesis::TwoSided {
         tab.push_footnote(alternative_footnote(alt_label, "0"));
     }
@@ -470,21 +475,21 @@ pub(super) fn populate_one_sample_ratio_t_sheet(
     let alt_label = one_sample_t_alt_label(alternative, true);
     let ci_lbl = ci_prefix(pct, alternative);
     let mut tab = KvTabBuilder::new("one-sample-ratio-t", "One-sample ratio t test", ResultTabKind::MainSummary, label)
-        .num("Hypothetical geometric mean", out.hypothetical_geo_mean)
-        .num("Geometric mean", out.geometric_mean)
-        .num("Geometric SD factor", out.geometric_sd_factor)
-        .ci(format!("{ci_lbl} CI of geometric mean"), out.geometric_mean_ci.0, out.geometric_mean_ci.1)
         .num("Geometric mean ratio (GM / Hypothetical)", out.ratio_gm_over_hypothetical)
         .ci(format!("{ci_lbl} CI of ratio"), out.ratio_ci.0, out.ratio_ci.1)
-        .num("Mean of ln(Y)", out.mean_ln)
+        .num("Geometric mean", out.geometric_mean)
+        .ci(format!("{ci_lbl} CI of geometric mean"), out.geometric_mean_ci.0, out.geometric_mean_ci.1)
+        .num("Geometric SD factor", out.geometric_sd_factor)
+        .num("Hypothetical geometric mean", out.hypothetical_geo_mean)
         .num("Discrepancy (ln scale)", out.discrepancy_ln)
         .ci(format!("{ci_lbl} CI of ln discrepancy"), out.ci_ln.0, out.ci_ln.1)
+        .num("Mean of ln(Y)", out.mean_ln)
+        .opt_num("Hedges' g (sample SD, ln scale)", out.hedges_g)
+        .opt_ci(format!("{pct}% CI of Hedges' g (sample SD, ln scale)"), out.hedges_g_ci)
         .num("t statistic", out.t_statistic)
         .num("df", out.df)
         .p("P value", out.p_value, p_fmt, conf.alpha())
         .text("Hypothesis alternative", alt_label)
-        .opt_num("Hedges' g (sample SD, ln scale)", out.hedges_g)
-        .opt_ci(format!("{pct}% CI of Hedges' g (sample SD, ln scale)"), out.hedges_g_ci)
         .footnote("One-sample ratio t-test evaluates Student's t on ln(Y) against ln(hypothetical geometric mean) and back-transforms the geometric mean, ratio, and asymmetric confidence intervals.");
     if alternative != AlternativeHypothesis::TwoSided {
         tab.push_footnote(alternative_footnote(alt_label, "0 (and ratio 1)"));
@@ -530,17 +535,17 @@ pub(super) fn populate_unpaired_yuen_sheet(res: &mut ResultSheet, pair: GroupPai
 
     let ci_lbl = ci_prefix(pct, out.alternative);
     let mut tab = KvTabBuilder::new("yuen-t", "Yuen's trimmed-mean t test", ResultTabKind::MainSummary, format!("{lbl_a} vs. {lbl_b}"))
-        .p("P value", out.p_value, p_fmt, alpha)
-        .text("Hypothesis alternative", alt_label)
-        .text("Target estimand", "Difference of population trimmed means (mu_t,A - mu_t,B)")
-        .num("Yuen t statistic", out.t_statistic)
-        .num("Welch-type degrees of freedom (df)", out.df)
-        .num("Trimming proportion per tail", out.trim_proportion)
-        .num(format!("Trimmed mean ({lbl_a})"), out.trimmed_mean_a)
-        .num(format!("Trimmed mean ({lbl_b})"), out.trimmed_mean_b)
         .num("Difference of trimmed means (A - B)", out.difference)
         .num("SE of trimmed-mean difference", out.se_difference)
         .ci(format!("{ci_lbl} CI of trimmed-mean difference"), out.ci.0, out.ci.1)
+        .num(format!("Trimmed mean ({lbl_a})"), out.trimmed_mean_a)
+        .num(format!("Trimmed mean ({lbl_b})"), out.trimmed_mean_b)
+        .num("Yuen t statistic", out.t_statistic)
+        .num("Welch-type degrees of freedom (df)", out.df)
+        .p("P value", out.p_value, p_fmt, alpha)
+        .text("Hypothesis alternative", alt_label)
+        .text("Target estimand", "Difference of population trimmed means (mu_t,A - mu_t,B)")
+        .num("Trimming proportion per tail", out.trim_proportion)
         .num(format!("Winsorized SD ({lbl_a})"), out.winsorized_sd_a)
         .num(format!("Winsorized SD ({lbl_b})"), out.winsorized_sd_b)
         .num(format!("Values trimmed per tail ({lbl_a})"), out.trimmed_per_tail_a as f64)
@@ -629,21 +634,21 @@ pub(super) fn populate_paired_yuen_sheet(res: &mut ResultSheet, pair: GroupPairM
 
     let ci_lbl = ci_prefix(pct, out.alternative);
     let mut tab = KvTabBuilder::new("paired-yuen-t", "Paired Yuen trimmed-mean t test", ResultTabKind::MainSummary, format!("{lbl_a} vs. {lbl_b}"))
-        .p("P value", out.p_value, p_fmt, alpha)
-        .text("Hypothesis alternative", alt_label)
-        .text("Target estimand", estimand_label)
-        .num("Paired Yuen t statistic", out.t_statistic)
-        .num("Degrees of freedom (df)", out.df)
-        .num("Trimming proportion per tail", out.trim_proportion)
         .num("Trimmed-mean contrast estimate", out.estimate)
         .num("SE of estimate", out.se_estimate)
         .ci(format!("{ci_lbl} CI of trimmed-mean contrast"), out.ci.0, out.ci.1)
         .num(format!("Marginal trimmed mean ({lbl_a})"), out.trimmed_mean_a)
         .num(format!("Marginal trimmed mean ({lbl_b})"), out.trimmed_mean_b)
+        .num("Number of pairs (n)", out.n_pairs as f64)
+        .num("Effective pairs after trimming (h)", out.effective_n as f64)
+        .num("Paired Yuen t statistic", out.t_statistic)
+        .num("Degrees of freedom (df)", out.df)
+        .p("P value", out.p_value, p_fmt, alpha)
+        .text("Hypothesis alternative", alt_label)
+        .text("Target estimand", estimand_label)
+        .num("Trimming proportion per tail", out.trim_proportion)
         .num("Winsorized SD of paired contrast", out.winsorized_sd_diff)
         .num("Values trimmed per tail", out.trimmed_per_tail as f64)
-        .num("Effective pairs after trimming (h)", out.effective_n as f64)
-        .num("Number of pairs (n)", out.n_pairs as f64)
         .footnote(format!(
             "Paired Yuen trimmed-mean t test (Wilcox 2017, §5.9) targets the {estimand_label} (not arithmetic means) with {trim_pct:.1}% trimmed from each tail ({} trimmed per tail out of {} pairs, effective h = {}, df = {}).",
             out.trimmed_per_tail, out.n_pairs, out.effective_n, out.df

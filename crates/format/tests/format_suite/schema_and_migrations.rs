@@ -134,6 +134,7 @@ fn build_v8_plate_project() -> Result<ProjectDocument, FormatError> {
         x_min: Some(0.0),
         x_max: Some(60.0),
         independent_time_points: false,
+        replicate_mode: None,
         min_peak_height: 0.25,
         min_area_fraction: 0.05,
     };
@@ -1641,7 +1642,7 @@ fn schema_v11_to_v12_migration_stamps_legacy_v1_preserves_elements_and_refuses_v
     use curvebook_chart::compile_graph;
     use curvebook_doc::{FigureStyle, FigureStyleProfile, FigureTypeRoles};
 
-    assert_eq!(CURRENT_SCHEMA_VERSION, 16);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 17);
 
     // 1. Build a representative v11 project with per-element values and compile before migration.
     let mut doc = base_image_project();

@@ -293,6 +293,11 @@ fn append_spec_markdown(out: &mut String, spec: &CommandSpec) {
     let _ = writeln!(out, "- **Parameters:** {params_line}\n");
 }
 
+fn format_schema_default_code(value: &Value) -> String {
+    let raw = value.to_string();
+    if raw.contains('`') { format!("`` {raw} ``") } else { format!("`{raw}`") }
+}
+
 fn summarize_schema_properties(schema: &Value) -> String {
     let required: BTreeSet<&str> =
         schema.get("required").and_then(Value::as_array).map(|arr| arr.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
@@ -317,7 +322,12 @@ fn summarize_schema_properties(schema: &Value) -> String {
                 })
                 .unwrap_or_else(|| String::from("any"));
             let req = if required.contains(name.as_str()) { "*" } else { "" };
-            format!("`{name}{req}` ({ty})")
+            if let Some(default_val) = prop_schema.get("default") {
+                let default_code = format_schema_default_code(default_val);
+                format!("`{name}{req}` ({ty}, default {default_code})")
+            } else {
+                format!("`{name}{req}` ({ty})")
+            }
         })
         .collect();
     parts.join(", ")
@@ -446,5 +456,24 @@ mod tests {
         assert!(md.contains("MUTATES_DOCUMENT | IDEMPOTENT"));
         assert!(md.contains("`sheet_id*` (string)"));
         assert!(md.contains("Beginner note:"));
+    }
+
+    #[test]
+    fn summarize_schema_properties_surfaces_default_values() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "sheet_id": { "type": "string" },
+                "dpi": { "type": "integer", "default": 300 },
+                "pretty": { "type": ["boolean", "null"], "default": true },
+                "locale": { "type": "string", "default": "en" }
+            },
+            "required": ["sheet_id"]
+        });
+        let summary = summarize_schema_properties(&schema);
+        assert_eq!(
+            summary,
+            "`dpi` (integer, default `300`), `locale` (string, default `\"en\"`), `pretty` (boolean|null, default `true`), `sheet_id*` (string)"
+        );
     }
 }

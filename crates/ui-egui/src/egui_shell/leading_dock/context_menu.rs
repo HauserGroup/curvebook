@@ -14,10 +14,13 @@ use crate::inspect::ZLayer;
 use crate::tr;
 
 use super::LeadingDockEguiState;
+use super::family_keyboard::{begin_family_inline_rename, reveal_sheet_in_navigator};
 use super::state::{NavigatorContextMenuState, NavigatorDeleteConfirmState, begin_inline_rename, is_sheet_frozen};
 
 #[derive(Clone, Copy)]
 enum NavCtxAction {
+    ShowLinksHere,
+    RevealInNav,
     CompareSplit,
     Rename,
     Duplicate,
@@ -27,6 +30,7 @@ enum NavCtxAction {
     ClearOriginSource,
     Analyze,
     NewGraph,
+    NewInfo,
     ConvertArchetype,
     EditParams,
     Rerun,
@@ -110,7 +114,12 @@ fn push_nav_section_ctx_entries<'a>(
             );
             push(ActionMenuItem::menu_item("nav.ctx.print", tr(locale, "cmd.ui.print.open")).command_id(Some("ui.print.open")), NavCtxAction::Print);
         }
-        SheetSection::Info => {}
+        SheetSection::Info => {
+            push(
+                ActionMenuItem::menu_item("nav.ctx.new_info", tr(locale, "menu.insert.new_info_sheet")).command_id(Some("info.create")),
+                NavCtxAction::NewInfo,
+            );
+        }
     }
 }
 
@@ -368,7 +377,42 @@ pub(super) fn render_navigator_context_menu(
     let active_tag = doc.sheet_color_tag(&menu.sheet_id).flatten();
     let single_swatches = build_highlight_swatches(Some(active_tag));
 
-    let mut entries = vec![
+    let mut entries = Vec::new();
+    let mut actions = Vec::new();
+
+    if menu.from_linked_sheets {
+        entries.push(ActionMenuEntry::Item(
+            ActionMenuItem::menu_item("nav.ctx.show_links_here", tr(locale, "nav.family.show_links_here")).command_id(Some("sheet.select")),
+        ));
+        actions.push(Some(NavCtxAction::ShowLinksHere));
+        entries
+            .push(ActionMenuEntry::Item(ActionMenuItem::menu_item("nav.ctx.reveal_in_nav", tr(locale, "nav.family.reveal_in_nav")).command_id(None)));
+        actions.push(Some(NavCtxAction::RevealInNav));
+        entries.push(ActionMenuEntry::Separator);
+        actions.push(None);
+
+        let active_id = doc.active_sheet_id.as_ref().filter(|id| doc_sheet_title(doc, id).is_some());
+        let is_open_sheet = active_id == Some(&menu.sheet_id);
+        let can_compare = active_id.is_some() && !is_open_sheet;
+        let compare_disabled_reason = if is_open_sheet {
+            Some("This sheet is already open. Choose another sheet to compare.")
+        } else if active_id.is_none() {
+            Some("Open another sheet to compare in Split View.")
+        } else {
+            None
+        };
+        entries.push(ActionMenuEntry::Item(
+            ActionMenuItem::menu_item("nav.ctx.compare_split", tr(locale, "nav.ctx.compare_split"))
+                .command_id(Some("ui.split.toggle"))
+                .enabled(can_compare)
+                .disabled_reason(compare_disabled_reason),
+        ));
+        actions.push(Some(NavCtxAction::CompareSplit));
+        entries.push(ActionMenuEntry::Separator);
+        actions.push(None);
+    }
+
+    entries.extend([
         ActionMenuEntry::Item(
             ActionMenuItem::menu_item("nav.ctx.rename", tr(locale, "cmd.sheet.rename"))
                 .command_id(Some("sheet.rename"))
@@ -388,8 +432,8 @@ pub(super) fn render_navigator_context_menu(
         ActionMenuEntry::Separator,
         ActionMenuEntry::Header(tr(locale, "cmd.sheet.setColorTag")),
         ActionMenuEntry::SwatchRow(&single_swatches),
-    ];
-    let mut actions = vec![
+    ]);
+    actions.extend([
         Some(NavCtxAction::Rename),
         Some(NavCtxAction::Duplicate),
         Some(NavCtxAction::DuplicateFamily),
@@ -397,7 +441,7 @@ pub(super) fn render_navigator_context_menu(
         None,
         None,
         None,
-    ];
+    ]);
 
     if menu.origin_source_label.is_some() {
         entries.push(ActionMenuEntry::Separator);
@@ -412,11 +456,9 @@ pub(super) fn render_navigator_context_menu(
         actions.push(Some(NavCtxAction::ClearOriginSource));
     }
 
-    if !matches!(menu.section, SheetSection::Info) {
-        entries.push(ActionMenuEntry::Separator);
-        actions.push(None);
-        push_nav_section_ctx_entries(locale, &menu, frozen_reason, &mut entries, &mut actions);
-    }
+    entries.push(ActionMenuEntry::Separator);
+    actions.push(None);
+    push_nav_section_ctx_entries(locale, &menu, frozen_reason, &mut entries, &mut actions);
 
     entries.push(ActionMenuEntry::Separator);
     actions.push(None);
@@ -445,7 +487,20 @@ pub(super) fn render_navigator_context_menu(
         && let Some(Some(action)) = actions.get(hit)
     {
         match action {
-            NavCtxAction::Rename => begin_inline_rename(app, state, menu.sheet_id.clone()),
+            NavCtxAction::ShowLinksHere => intents.push_engine("sheet.select", json!({ "sheet_id": sid, "mode": "navigator" })),
+            NavCtxAction::RevealInNav => reveal_sheet_in_navigator(ui, app, state, menu.sheet_id.clone(), intents),
+            NavCtxAction::CompareSplit => {
+                if let Some(open_id) = doc.active_sheet_id.as_ref().filter(|id| *id != &menu.sheet_id && doc_sheet_title(doc, id).is_some()) {
+                    intents.push_ui("ui.split.toggle", json!({ "enabled": true, "primary_sheet_id": open_id.as_str(), "secondary_sheet_id": sid }));
+                }
+            }
+            NavCtxAction::Rename => {
+                if menu.from_linked_sheets {
+                    begin_family_inline_rename(ui, app, state, menu.sheet_id.clone(), intents);
+                } else {
+                    begin_inline_rename(app, state, menu.sheet_id.clone());
+                }
+            }
             NavCtxAction::Duplicate => intents.push_engine("sheet.duplicate", json!({ "sheet_id": sid })),
             NavCtxAction::DuplicateFamily => intents.push_engine("sheet.duplicateFamily", json!({ "sheet_id": sid })),
             NavCtxAction::ToggleFreeze => intents.push_engine(freeze_cmd, json!({ "sheet_id": sid })),
@@ -455,6 +510,9 @@ pub(super) fn render_navigator_context_menu(
             }
             NavCtxAction::Analyze => intents.push_ui("ui.analyze.open", json!({ "sheet_id": sid })),
             NavCtxAction::NewGraph => intents.push_engine("graph.create", json!({ "data_sheet_id": sid })),
+            NavCtxAction::NewInfo => {
+                intents.push_engine("info.create", crate::control_io::host_routing::default_info_create_params(doc));
+            }
             NavCtxAction::ConvertArchetype => intents.push_ui("ui.table.convertArchetype.open", json!({ "sheet_id": sid })),
             NavCtxAction::EditParams => intents.push_ui("ui.editParams.open", json!({ "sheet_id": sid })),
             NavCtxAction::Rerun => intents.push_engine("analysis.run", json!({ "sheet_id": sid, "allow_failed": true })),
@@ -474,11 +532,11 @@ pub(super) fn render_navigator_context_menu(
                     }
                 }
             }
-            NavCtxAction::CompareSplit | NavCtxAction::ExportBatchPdf | NavCtxAction::ExportPptx => {}
+            NavCtxAction::ExportBatchPdf | NavCtxAction::ExportPptx => {}
         }
         state.context_menu = None;
     } else if out.dismissed {
-        if state.selected_sheet_ids.len() == 1 && app.document().active_sheet_id.as_ref() != Some(&menu.sheet_id) {
+        if !menu.from_linked_sheets && state.selected_sheet_ids.len() == 1 && app.document().active_sheet_id.as_ref() != Some(&menu.sheet_id) {
             state.selected_sheet_ids.clear();
         }
         state.context_menu = None;

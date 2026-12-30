@@ -116,7 +116,7 @@ fn append_welch_dunnett_vs_control(
         out,
         &details,
         "multiple-comparisons",
-        "Multiple comparisons (Welch Dunnett vs. control)",
+        "Multiple Comparisons (Welch Dunnett vs. Control)",
         p_fmt,
         confidence,
         Some(String::from("Unequal-variance Welch t comparisons versus control column with heteroscedastic Dunnett loadings and Satterthwaite df.")),
@@ -165,7 +165,7 @@ fn append_welch_linear_trend(out: &mut ResultSheet, inputs: &[GroupComparisonInp
     push_scalar(out, "Linear trend F", None, f_stat);
     push_scalar(out, "Linear trend P", None, p_val);
     out.tabs.push(
-        TabBuilder::new("linear-trend", "Test for linear trend (Welch)", ResultTabKind::MultipleComparisons)
+        TabBuilder::new("linear-trend", "Test for Linear Trend (Welch)", ResultTabKind::MultipleComparisons)
             .headers(["Contrast", "SE", "DFd", "F", "P value"])
             .row("Linear trend", [num_cell(est), num_cell(se), num_cell(df), num_cell(f_stat), p_cell_at_alpha(p_val, p_fmt, alpha)])
             .footnote("Heteroscedastic linear-trend contrast using per-group variances and Welch-Satterthwaite denominator df.")
@@ -191,9 +191,9 @@ pub(super) fn append_welch_multiplicity(
         }),
         MultiplicityProcedure::GamesHowell | MultiplicityProcedure::TamhaneT2 | MultiplicityProcedure::DunnettT3 => {
             let title = match proc_req {
-                MultiplicityProcedure::GamesHowell => "Multiple comparisons (Games-Howell)",
-                MultiplicityProcedure::TamhaneT2 => "Multiple comparisons (Tamhane's T2)",
-                _ => "Multiple comparisons (Dunnett's T3)",
+                MultiplicityProcedure::GamesHowell => "Multiple Comparisons (Games\u{2013}Howell)",
+                MultiplicityProcedure::TamhaneT2 => "Multiple Comparisons (Tamhane's T2)",
+                _ => "Multiple Comparisons (Dunnett's T3)",
             };
             let details = compare_groups_pairwise_with_confidence(inputs, base.ms_within, base.df_within, mult, confidence)?;
             push_pairwise_outputs(out, &details, title, p_fmt, confidence);
@@ -210,7 +210,7 @@ pub(super) fn append_welch_multiplicity(
                 out,
                 &details,
                 "multiple-comparisons",
-                "Multiple comparisons (Games-Howell fallback)",
+                "Multiple Comparisons (Games\u{2013}Howell Fallback)",
                 p_fmt,
                 confidence,
                 Some(note.clone()),
@@ -244,7 +244,7 @@ pub(super) fn append_welch_multiplicity(
                 out,
                 &details,
                 "multiple-comparisons",
-                "Multiple comparisons (Welch Scheffe)",
+                "Multiple Comparisons (Welch Scheff\u{00e9})",
                 p_fmt,
                 confidence,
                 Some(String::from(
@@ -308,7 +308,7 @@ pub(super) fn append_welch_multiplicity(
                 out,
                 &details,
                 "multiple-comparisons",
-                "Multiple comparisons (Welch t tests)",
+                "Multiple Comparisons (Welch t-Tests)",
                 p_fmt,
                 confidence,
                 Some(String::from(
@@ -356,7 +356,7 @@ pub(super) fn append_rm_subject_linear_trend(
     push_scalar(out, "Linear trend F", None, f_stat);
     push_scalar(out, "Linear trend P", None, p_val);
     out.tabs.push(
-        TabBuilder::new("linear-trend", "Test for linear trend (paired contrast)", ResultTabKind::MultipleComparisons)
+        TabBuilder::new("linear-trend", "Test for Linear Trend (Paired Contrast)", ResultTabKind::MultipleComparisons)
             .headers(["Slope", "SE", "DFd", "R squared", "F", "P value"])
             .row(
                 "Linear trend",
@@ -495,7 +495,7 @@ pub(super) fn append_rm_non_sphericity_family_multiplicity(
         out,
         &details,
         "multiple-comparisons",
-        "Multiple comparisons (paired contrasts)",
+        "Multiple Comparisons (Paired Contrasts)",
         p_fmt,
         confidence,
         Some(note),
@@ -563,7 +563,7 @@ pub(super) fn append_rm_paired_contrast_multiplicity(
         out,
         &details,
         "multiple-comparisons",
-        "Multiple comparisons (paired contrasts)",
+        "Multiple Comparisons (Paired Contrasts)",
         p_fmt,
         confidence,
         Some(String::from("Paired-difference t tests across matched subjects without assuming sphericity (df = n - 1).")),
@@ -713,7 +713,7 @@ pub(super) fn append_friedman_multiplicity(
         out,
         &details,
         "multiple-comparisons",
-        "Multiple comparisons (Dunn's test for Friedman)",
+        "Multiple Comparisons (Dunn's Test for Friedman)",
         p_fmt,
         confidence,
         Some(String::from("Dunn's nonparametric pairwise rank comparisons on within-block Friedman mean ranks with tie-corrected SE.")),
@@ -867,7 +867,7 @@ pub(super) fn append_trimmed_means_multiplicity(
     let sig_alpha = mult.effective_significance_alpha(confidence.alpha());
     let (title, details) = if exec_proc == MultiplicityProcedure::Scheffe {
         (
-            "Multiple comparisons (Yuen trimmed-mean Scheffe)",
+            "Multiple Comparisons (Yuen Trimmed-Mean Scheff\u{00e9})",
             crate::posthoc::eval_scheffe_contrast_entries(
                 &entries,
                 1,
@@ -879,9 +879,9 @@ pub(super) fn append_trimmed_means_multiplicity(
         )
     } else {
         let tab_title = if mapped_to_t3 {
-            "Multiple comparisons (Yuen trimmed-mean Dunnett's T3 fallback)"
+            "Multiple Comparisons (Yuen Trimmed-Mean Dunnett's T3 Fallback)"
         } else {
-            "Multiple comparisons (Yuen trimmed-mean t tests)"
+            "Multiple Comparisons (Yuen Trimmed-Mean t-Tests)"
         };
         (tab_title, compare_independent_contrast_family(&entries, exec_proc, sig_alpha, confidence.alpha(), mult.report_confidence_intervals)?)
     };

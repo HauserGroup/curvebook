@@ -357,14 +357,18 @@ impl SummaryMoments {
     /// Returns [`MathError::EmptyInput`] if `values.is_empty()` or [`MathError::DomainError`] if any
     /// element is `NaN` or infinite.
     pub fn from_slice(values: &[f64]) -> Result<Self, MathError> {
-        if values.is_empty() {
+        let Some(&first) = values.first() else {
             return Err(MathError::EmptyInput);
-        }
+        };
         let mut sum_acc = NeumaierSum::new();
         let mut max_abs = 0.0_f64;
+        let mut all_equal = true;
         for &x in values {
             if !x.is_finite() {
                 return Err(MathError::DomainError { name: "x", value: x });
+            }
+            if x != first {
+                all_equal = false;
             }
             max_abs = max_abs.max(x.abs());
             sum_acc.add(x);
@@ -372,6 +376,11 @@ impl SummaryMoments {
         let count = values.len();
         let n_f = count as f64;
         let total = sum_acc.total();
+        if all_equal {
+            // Exact constant-slice fast path (`pitfalls.md` #19): avoids IEEE-754 rounding dust
+            // such as `3 * 0.1 / 3 != 0.1` producing spurious non-zero sample variance.
+            return Ok(Self { count, sum: total, mean: crate::normalize_zero(first), css: 0.0, scaled_css: None });
+        }
         let mean = if total.is_finite() {
             total / n_f
         } else {
@@ -949,5 +958,19 @@ mod tests {
         assert!(matches!(scaled_pooled_sd(&[(5.0, f64::NAN)]), Err(MathError::InvalidParameter { name: "sd", .. })));
         assert!(matches!(scaled_pooled_sd(&[(5.0, f64::INFINITY)]), Err(MathError::InvalidParameter { name: "sd", .. })));
         assert!(matches!(scaled_pooled_sd(&[(0.0, f64::NAN), (5.0, 1.0)]), Err(MathError::InvalidParameter { name: "sd", .. })));
+    }
+
+    #[test]
+    fn summary_moments_exact_zero_variance_on_non_dyadic_constants() {
+        for &c in &[0.1_f64, 0.2, 0.3, 1.0, 100.0, -0.1, 0.0] {
+            for n in [2_usize, 3, 7, 13] {
+                let vals = vec![c; n];
+                let m = SummaryMoments::from_slice(&vals).unwrap();
+                assert_eq!(m.mean, c, "constant {c} (n={n}) mean must be exact");
+                assert_eq!(m.css, 0.0, "constant {c} (n={n}) css must be exact 0.0");
+                assert_eq!(m.sample_variance().unwrap(), 0.0, "constant {c} (n={n}) sample_variance must be 0.0");
+                assert_eq!(m.sample_sd().unwrap(), 0.0, "constant {c} (n={n}) sample_sd must be 0.0");
+            }
+        }
     }
 }

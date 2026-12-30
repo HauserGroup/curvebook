@@ -214,7 +214,15 @@ pub struct PairwiseComparisonsState {
     #[serde(default)]
     pub cld_offset_pt: f64,
     #[serde(default)]
+    pub cld_offset_explicit: bool,
+    #[serde(default)]
     pub cld_color: Rgba8,
+    #[serde(default)]
+    pub synced_cld: Option<CompactLetterDisplaySpec>,
+    #[serde(default)]
+    pub synced_display_mode: Option<PairwiseDisplayMode>,
+    #[serde(skip)]
+    pub open_session_seq: u64,
 }
 
 impl Default for PairwiseComparisonsState {
@@ -238,7 +246,11 @@ impl Default for PairwiseComparisonsState {
             cld_alpha_override: None,
             cld_font_size_pt: 9.5,
             cld_offset_pt: 6.0,
+            cld_offset_explicit: false,
             cld_color: Rgba8::BLACK,
+            synced_cld: None,
+            synced_display_mode: None,
+            open_session_seq: 0,
         }
     }
 }
@@ -247,6 +259,7 @@ impl PairwiseComparisonsState {
     /// Synchronize brackets, CLD settings, and discover upstream [`curvebook_doc::ResultSheet`]s carrying pairwise comparisons.
     pub fn sync_from_graph(&mut self, graph: &GraphSheet, doc: &ProjectDocument) {
         let defaults = Self::default();
+        self.open_session_seq = self.open_session_seq.wrapping_add(1);
         self.graph_sheet_id = Some(graph.id.clone());
         self.brackets = graph.spec.comparisons.clone();
         self.brackets_dirty = false;
@@ -263,18 +276,20 @@ impl PairwiseComparisonsState {
         }
         self.available_result_ids = resolve_compatible_pairwise_results(doc, graph);
         self.display_mode = graph.spec.pairwise_display_mode;
+        self.synced_display_mode = Some(graph.spec.pairwise_display_mode);
+        self.synced_cld = graph.spec.compact_letter_display.clone();
         if let Some(cld) = &graph.spec.compact_letter_display {
             self.had_cld_on_graph = true;
-            self.cld_enabled = true;
+            self.cld_enabled = graph.spec.pairwise_display_mode != PairwiseDisplayMode::BracketsOnly;
             self.cld_ordering = cld.ordering;
             self.cld_uppercase = cld.uppercase;
             self.cld_alpha_override = cld.alpha_override;
             self.cld_font_size_pt = cld.font_size_pt;
+            self.cld_offset_explicit = cld.offset_pt.is_some();
             self.cld_offset_pt = cld.offset_pt.unwrap_or(defaults.cld_offset_pt);
             self.cld_color = cld.color;
-            if self.available_result_ids.contains(&cld.result_sheet_id) {
-                self.selected_result_sheet_id = Some(cld.result_sheet_id.clone());
-            }
+            // Always preserve the saved CLD source result id even when currently failed/unavailable.
+            self.selected_result_sheet_id = Some(cld.result_sheet_id.clone());
         } else {
             self.had_cld_on_graph = false;
             self.cld_enabled = false;
@@ -282,6 +297,7 @@ impl PairwiseComparisonsState {
             self.cld_uppercase = defaults.cld_uppercase;
             self.cld_alpha_override = defaults.cld_alpha_override;
             self.cld_font_size_pt = defaults.cld_font_size_pt;
+            self.cld_offset_explicit = false;
             self.cld_offset_pt = defaults.cld_offset_pt;
             self.cld_color = defaults.cld_color;
             if let Some(first_bracket_res) = self.brackets.first().map(|b| &b.result_sheet_id)
@@ -290,7 +306,8 @@ impl PairwiseComparisonsState {
                 self.selected_result_sheet_id = Some(first_bracket_res.clone());
             }
         }
-        if self.selected_result_sheet_id.as_ref().is_none_or(|id| !self.available_result_ids.contains(id)) {
+        let keeps_saved_cld_src = self.synced_cld.as_ref().is_some_and(|c| self.selected_result_sheet_id.as_ref() == Some(&c.result_sheet_id));
+        if !keeps_saved_cld_src && self.selected_result_sheet_id.as_ref().is_none_or(|id| !self.available_result_ids.contains(id)) {
             self.selected_result_sheet_id = self.available_result_ids.first().cloned();
         }
     }
@@ -361,34 +378,46 @@ impl PairwiseComparisonsState {
         self.cld_enabled = self.display_mode != PairwiseDisplayMode::BracketsOnly;
     }
 
+    fn effective_cld_spec(&self) -> Option<CompactLetterDisplaySpec> {
+        if !self.cld_enabled {
+            return None;
+        }
+        self.selected_result_sheet_id.as_ref().map(|res_id| CompactLetterDisplaySpec {
+            result_sheet_id: res_id.clone(),
+            alpha_override: self.cld_alpha_override,
+            ordering: self.cld_ordering,
+            uppercase: self.cld_uppercase,
+            font_size_pt: self.cld_font_size_pt,
+            offset_pt: self.cld_offset_explicit.then_some(self.cld_offset_pt),
+            color: self.cld_color,
+        })
+    }
+
+    fn is_cld_unchanged(&self) -> bool {
+        self.synced_display_mode == Some(self.display_mode)
+            && (self.effective_cld_spec() == self.synced_cld || (!self.cld_enabled && self.display_mode == PairwiseDisplayMode::BracketsOnly))
+    }
+
     /// Apply current bracket and CLD settings back onto `spec`.
     pub fn apply_to_spec(&self, spec: &mut GraphSpec) {
         spec.comparisons = self.brackets.clone();
         spec.pairwise_display_mode = self.display_mode;
-        spec.compact_letter_display = if self.cld_enabled {
-            self.selected_result_sheet_id.as_ref().map(|res_id| CompactLetterDisplaySpec {
-                result_sheet_id: res_id.clone(),
-                alpha_override: self.cld_alpha_override,
-                ordering: self.cld_ordering,
-                uppercase: self.cld_uppercase,
-                font_size_pt: self.cld_font_size_pt,
-                offset_pt: Some(self.cld_offset_pt),
-                color: self.cld_color,
-            })
-        } else {
-            None
-        };
+        spec.compact_letter_display = self.effective_cld_spec();
     }
 
     fn effective_brackets(&self) -> Vec<PairwiseBracketSpec> {
-        let style_changed = self.synced_brackets.first().is_some_and(|first| {
-            first.style != self.bracket_style || first.label_mode != self.label_mode || first.hide_if_non_significant != self.hide_non_significant
-        });
         let mut out = self.brackets.clone();
-        if style_changed || self.synced_brackets.is_empty() {
-            for b in &mut out {
+        let (sc, lc, hc) = self.synced_brackets.first().map_or((true, true, true), |f| {
+            (f.style != self.bracket_style, f.label_mode != self.label_mode, f.hide_if_non_significant != self.hide_non_significant)
+        });
+        for b in &mut out {
+            if sc {
                 b.style = self.bracket_style;
+            }
+            if lc {
                 b.label_mode = self.label_mode.clone();
+            }
+            if hc {
                 b.hide_if_non_significant = self.hide_non_significant;
             }
         }
@@ -399,6 +428,9 @@ impl PairwiseComparisonsState {
     fn brackets_commit_intent(&self) -> Option<ToolCommandIntent> {
         let id = self.graph_sheet_id.as_ref()?;
         let effective = self.effective_brackets();
+        if effective == self.synced_brackets {
+            return None;
+        }
         if effective.is_empty() {
             if self.had_brackets_on_graph || !self.synced_brackets.is_empty() {
                 return Some(ToolCommandIntent::new(
@@ -433,7 +465,6 @@ impl PairwiseComparisonsState {
                     "style": style_str,
                     "label_mode": self.label_mode,
                     "hide_if_non_significant": self.hide_non_significant,
-                    "significant_only": self.hide_non_significant,
                     "stroke_width_pt": first.stroke_width_pt,
                     "font_size_pt": first.font_size_pt,
                     "bracket_step_pt": first.bracket_step_pt,
@@ -455,6 +486,9 @@ impl PairwiseComparisonsState {
     #[must_use]
     pub fn cld_commit_intent(&self) -> Option<ToolCommandIntent> {
         let id = self.graph_sheet_id.as_ref()?;
+        if self.is_cld_unchanged() {
+            return None;
+        }
         if !self.cld_enabled && !self.had_cld_on_graph && self.display_mode == PairwiseDisplayMode::BracketsOnly {
             return None;
         }
@@ -465,24 +499,25 @@ impl PairwiseComparisonsState {
                 json!({
                     "sheet_id": id.as_str(),
                     "enabled": false,
-                    "pairwise_display_mode": mode_str,
+                    "pairwise_display_mode": "brackets_only",
                 }),
             ));
         }
         let res_id = self.selected_result_sheet_id.as_ref()?;
-        let payload = json!({
-            "sheet_id": id.as_str(),
-            "enabled": true,
-            "result_sheet_id": res_id.as_str(),
-            "pairwise_display_mode": mode_str,
-            "ordering": cld_ordering_str(self.cld_ordering),
-            "uppercase": self.cld_uppercase,
-            "alpha_override": self.cld_alpha_override,
-            "font_size_pt": self.cld_font_size_pt,
-            "offset_pt": self.cld_offset_pt,
-            "color": [self.cld_color.r, self.cld_color.g, self.cld_color.b, self.cld_color.a],
-        });
-        Some(ToolCommandIntent::new("graph.setCompactLetterDisplay", payload))
+        let mut payload = serde_json::Map::new();
+        payload.insert(String::from("sheet_id"), json!(id.as_str()));
+        payload.insert(String::from("enabled"), json!(true));
+        payload.insert(String::from("result_sheet_id"), json!(res_id.as_str()));
+        payload.insert(String::from("pairwise_display_mode"), json!(mode_str));
+        payload.insert(String::from("ordering"), json!(cld_ordering_str(self.cld_ordering)));
+        payload.insert(String::from("uppercase"), json!(self.cld_uppercase));
+        payload.insert(String::from("alpha_override"), json!(self.cld_alpha_override));
+        payload.insert(String::from("font_size_pt"), json!(self.cld_font_size_pt));
+        if self.cld_offset_explicit {
+            payload.insert(String::from("offset_pt"), json!(self.cld_offset_pt));
+        }
+        payload.insert(String::from("color"), json!([self.cld_color.r, self.cld_color.g, self.cld_color.b, self.cld_color.a]));
+        Some(ToolCommandIntent::new("graph.setCompactLetterDisplay", serde_json::Value::Object(payload)))
     }
 
     /// Emit primary intent (`graph.addComparisonBrackets` when brackets exist, else `graph.setCompactLetterDisplay`).
@@ -522,6 +557,14 @@ pub struct BubblePlotInspectorState {
     pub available_columns: Vec<VariableCandidate>,
     #[serde(default)]
     pub x_level_order_override: Option<curvebook_doc::LevelOrderSpec>,
+    #[serde(skip)]
+    pub open_session_seq: u64,
+    #[serde(skip)]
+    pub synced_multivariate: Option<Option<MultivariateGraphEncoding>>,
+    #[serde(skip)]
+    pub synced_was_mv_kind: bool,
+    #[serde(skip)]
+    pub edited: bool,
 }
 
 impl Default for BubblePlotInspectorState {
@@ -538,6 +581,10 @@ impl Default for BubblePlotInspectorState {
             show_confidence_ellipses: false,
             available_columns: Vec::new(),
             x_level_order_override: None,
+            open_session_seq: 0,
+            synced_multivariate: None,
+            synced_was_mv_kind: false,
+            edited: false,
         }
     }
 }
@@ -545,8 +592,17 @@ impl Default for BubblePlotInspectorState {
 impl BubblePlotInspectorState {
     /// Load 5-channel encodings and typed source columns for `graph`.
     pub fn sync_from_graph(&mut self, graph: &GraphSheet, doc: &ProjectDocument) {
+        let next_seq = self.open_session_seq.wrapping_add(1);
         let available_columns = doc.resolve_source_data_sheet(&graph.spec.primary_source_sheet_id).map_or_else(Vec::new, collect_variable_candidates);
-        *self = Self { graph_sheet_id: Some(graph.id.clone()), available_columns, ..Self::default() };
+        *self = Self {
+            graph_sheet_id: Some(graph.id.clone()),
+            available_columns,
+            open_session_seq: next_seq,
+            synced_multivariate: Some(graph.spec.multivariate.clone()),
+            synced_was_mv_kind: graph.spec.kind == GraphKind::MultipleVariables,
+            edited: false,
+            ..Self::default()
+        };
         if let Some(mv) = &graph.spec.multivariate {
             self.plot_mode = mv.plot_mode.clone();
             self.x_column = mv.x_column;
@@ -560,14 +616,27 @@ impl BubblePlotInspectorState {
         }
     }
 
+    /// True when the dialog opened on a `MultipleVariables` graph and confirming produces no change.
+    #[must_use]
+    pub fn is_unchanged(&self) -> bool {
+        self.synced_was_mv_kind
+            && match &self.synced_multivariate {
+                Some(None) => !self.edited || self.to_encoding() == Self::default().to_encoding(),
+                Some(Some(orig)) => self.to_encoding() == *orig,
+                None => false,
+            }
+    }
+
     /// Assign categorical column color channel.
     pub fn set_color_categorical(&mut self, column: usize, palette: PaletteId) {
         self.color_channel = ColorChannelMapping::Categorical { column, palette, level_order_override: None };
+        self.edited = true;
     }
 
     /// Assign continuous colormap ramp color channel.
     pub fn set_color_continuous(&mut self, column: usize, colormap: ColormapId, domain_clamp: Option<(f64, f64)>) {
         self.color_channel = ColorChannelMapping::continuous(column, ColorRamp::Named { id: colormap, reversed: false }, domain_clamp);
+        self.edited = true;
     }
 
     /// Assign variable bubble radius channel.
@@ -575,6 +644,7 @@ impl BubblePlotInspectorState {
         let min_r = if min_radius_pt.is_finite() { min_radius_pt.clamp_or_lo(1.0, 24.0) } else { 2.5 };
         let max_r = if max_radius_pt.is_finite() { max_radius_pt.clamp_or_lo(min_r, 36.0) } else { 14.0 };
         self.size_channel = SizeChannelMapping::Variable { column, min_radius_pt: min_r, max_radius_pt: max_r };
+        self.edited = true;
     }
 
     /// Materialize the 5-channel [`MultivariateGraphEncoding`].
@@ -838,6 +908,10 @@ pub struct InsertModelEquationDialogState {
     pub bordered: bool,
     pub bounds_pt: RectPt,
     pub update_existing: bool,
+    #[serde(skip)]
+    pub open_session_seq: u64,
+    #[serde(skip)]
+    pub synced_existing: Option<(SheetId, usize, EquationDisplayMode, f64, bool, RectPt)>,
 }
 
 impl Default for InsertModelEquationDialogState {
@@ -852,6 +926,8 @@ impl Default for InsertModelEquationDialogState {
             bordered: false,
             bounds_pt: RectPt::new(24.0, 24.0, 210.0, 42.0),
             update_existing: false,
+            open_session_seq: 0,
+            synced_existing: None,
         }
     }
 }
@@ -859,6 +935,7 @@ impl Default for InsertModelEquationDialogState {
 impl InsertModelEquationDialogState {
     /// Discover equation-bearing regression result sheets and prefill existing annotation state.
     pub fn open_for_graph(&mut self, graph: &GraphSheet, doc: &ProjectDocument) {
+        self.open_session_seq = self.open_session_seq.wrapping_add(1);
         self.graph_sheet_id = Some(graph.id.clone());
         self.available_result_ids = doc
             .result_sheets
@@ -884,6 +961,7 @@ impl InsertModelEquationDialogState {
             self.font_size_pt = *font_size_pt;
             self.bordered = *bordered;
             self.update_existing = true;
+            self.synced_existing = Some((result_sheet_id.clone(), *data_set_index, *mode, *font_size_pt, *bordered, *bounds_pt));
         } else {
             let defaults = Self::default();
             self.data_set_index = defaults.data_set_index;
@@ -892,10 +970,21 @@ impl InsertModelEquationDialogState {
             self.font_size_pt = defaults.font_size_pt;
             self.bordered = defaults.bordered;
             self.update_existing = false;
+            self.synced_existing = None;
             if self.result_sheet_id.as_ref().is_none_or(|id| !self.available_result_ids.contains(id)) {
                 self.result_sheet_id = self.available_result_ids.first().cloned();
             }
         }
+    }
+
+    /// True when updating an already-present equation annotation whose fields are unchanged.
+    #[must_use]
+    pub fn is_unchanged_existing(&self) -> bool {
+        self.update_existing
+            && self.synced_existing.as_ref().is_some_and(|(rid, ds, m, sz, b, r)| {
+                self.result_sheet_id.as_ref() == Some(rid)
+                    && (self.data_set_index, self.mode, self.font_size_pt, self.bordered, self.bounds_pt) == (*ds, *m, *sz, *b, *r)
+            })
     }
 
     /// Toggle draft display mode between `Substituted` (fitted parameters) and `Symbolic` (formula).

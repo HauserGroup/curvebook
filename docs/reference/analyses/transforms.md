@@ -14,10 +14,10 @@ Use transforms to apply mathematical functions, normalize scales, remove baselin
 
 Supported operations include:
 
-- **Math transforms:** Standard functions (`log10`, `ln`, `log2`, `exp10`, `exp`, reciprocal, square, square root, logit, probit, angular $\arcsin\sqrt{u}$) plus classic pharmacology and enzyme-kinetics presets (Lineweaver–Burk, Eadie–Hofstee, Hanes–Woolf, and Scatchard). Lineweaver–Burk ($1/X$ vs. $1/Y$) guards zero values, reports double-reciprocal OLS diagnostics for apparent $V_{\max}$ and $K_m$, and warns about reciprocal error distortion (recommending nonlinear Michaelis–Menten regression for parameter estimation).
+- **Math transforms:** Standard functions (`log10`, `ln`, `log2`, `exp10`, `exp`, reciprocal, square, square root, logit, probit, angular $\arcsin\sqrt{u}$, concentration to $\log_{10}[\text{M}]$ and $-\log_{10}[\text{M}]$) plus classic pharmacology and enzyme-kinetics presets (Lineweaver–Burk, Eadie–Hofstee, Hanes–Woolf, Scatchard, and Hill). Lineweaver–Burk ($1/X$ vs. $1/Y$) guards zero values, reports double-reciprocal OLS diagnostics for apparent $V_{\max}$ and $K_m$, and warns about reciprocal error distortion (recommending nonlinear Michaelis–Menten regression for parameter estimation).
 - **Normalize:** Rescales data between `0%` and `100%` (or `0` and `1`) using column min/max/sum, first/last row, fixed constants, control-column means, or scalars linked from another result.
 - **Remove baseline:** Subtracts, divides by, or computes percent/fractional change relative to row-wise baseline columns, baseline-column means, a constant, a row-range mean, a linear trend between first and last rows, an OLS linear trend against $X$, or paired alternating columns.
-- **Reshape & sample:** Transpose rows and columns, prune every $k$ rows (with optional window averaging), filter and derive columns by formula, simulate synthetic XY curves, column samples, or $2 \times 2$ contingency tables from a seed, or draw reproducible (optionally stratified) random samples.
+- **Reshape & sample:** Transpose rows and columns, prune every $k$ rows (with optional window averaging), filter and derive columns by formula, simulate synthetic XY curves, column samples, or $2 \times 2$ contingency tables from a deterministic seed, or draw random (optionally stratified) row samples (drawing a fresh unpredictable recorded seed by default unless you supply one).
 
 Curve utilities (AUC, Savitzky–Golay and LOWESS smoothing, numerical derivatives, and cumulative integrals) are documented under [Transforms and reshaping](../tables.md#transforms-and-reshaping) and [XY regression, curves & calibration](xy-regression.md).
 
@@ -30,6 +30,16 @@ Each run produces a linked derived data table that feeds downstream analyses and
 - **Error propagation on pre-summarized tables:** On [pre-summarized subcolumns](../tables.md#subcolumn-modes) (Mean/SD/N, Mean/SEM/N, Mean/%CV/N, Mean/Low/High, Median/IQR, Upper/Lower Limits), replicate-endpoints propagation (default) maps $[\text{mean} - \text{SD}, \text{mean} + \text{SD}]$ through $g$ and halves the width. First-order delta-method propagation scales spread by $|g'(\text{mean})|$ and swaps asymmetric lower/upper error bounds when $g' < 0$. Exclusion notes are preserved.
 - **Domain guards:** When a domain guard blanks an endpoint or derivative (such as $\ln(u)$ at $u \le 0$, or a transformed mean of zero in Mean/%CV/N), the transform completes and records a warning in the checklist.
 - **Anchor and seed validation:** Equal normalization anchors fail with an invalid-input error. Random sampling fills stratified quotas reproducibly from the recorded seed.
+
+### Defaults {#transform-defaults}
+
+| Operation | Setting | Default |
+|---|---|---|
+| **Math transform** | Error propagation & shorthand fallback | `error_propagation = replicate_endpoints`, `asymmetric_ci_policy = default`, `interchange_xy = false`; omitting all transform keys applies `log10` to *Y* |
+| **Normalize** | Output scale & scope | Percentage scale (`0%–100%`) when enabled; configurable anchors (`zero_anchor`, `hundred_anchor`) and `per_data_set` |
+| **Remove baseline** | Baseline source & retention | Row-wise across `baseline_columns`, `retain_unselected_columns = false` |
+| **Random sample** | Seed & stratified allocation | Fresh unpredictable recorded JS-safe seed when omitted; `proportional_allocation = true` when stratified |
+| **Simulate** | Target archetype | XY parametric curve with deterministic recorded seed |
 
 ### References & verification
 
@@ -73,6 +83,13 @@ See [Analysis Registry: `row-statistics`](../registry/tables.html#analysis-kind-
 - **Non-positive values:** In rows containing zero or negative values, geometric summaries are left blank with an explanatory diagnostic note.
 - **Pre-summarized subcolumns:** Min/max/range, custom-percentile, and geometric summaries require raw replicates and are left blank on pre-summarized inputs.
 
+### Defaults {#row-statistics-defaults}
+
+| Setting | Default |
+|---|---|
+| Summary family | Mean and SD (`summary = mean_sd`) |
+| Custom upper percentile (`median_percentiles`) | `90.0` (10th and 90th percentiles) |
+
 ### References & verification
 
 - **References:** Hyndman & Fan (1996) Type-6 and Type-7 quantile estimators; Kirkwood (1979) geometric SD factor.
@@ -106,6 +123,13 @@ See [Analysis Registry: `fraction-of-total`](../registry/tables.html#analysis-ki
 
 - **Zero totals:** A denominator summing to zero is handled cleanly without producing `NaN`.
 - **Binomial CI requirements:** Confidence intervals require unaveraged non-negative integer counts across the denominator basis ($0 \le k \le n, n \ge 1$). Fractional, negative, pre-summarized, or multi-replicate averaged cells leave CI columns blank with an explanatory footnote rather than failing.
+
+### Defaults {#fraction-of-total-defaults}
+
+| Setting | Default |
+|---|---|
+| Denominator | Column total (`denominator = column_total`) |
+| Output scale & CIs | Percentages (`output_percent = true`), no binomial CI (`ci_method = none`) |
 
 ### References & verification
 
@@ -151,6 +175,13 @@ See [Analysis Registry: `monte-carlo-simulation`](../registry/tables.html#analys
 - **Upstream linkage:** The analysis verifies that the downstream result sheet and tracked scalars are linked to the upstream simulated table.
 - **Failed or flagged iterations:** Iterations that fail or are excluded as flagged fits are recorded in the overview without halting the study.
 - **Cancellation:** Long runs stop promptly if you cancel them.
+
+### Defaults {#monte-carlo-defaults}
+
+| Setting | Default |
+|---|---|
+| Seed & iterations | `seed = 42`, `iterations = 1,000` (hard cap `100,000`) |
+| Tracked scalars & flagged fits | Auto-tracks up to 8 finite scalars when `tracked_scalars` is empty; `exclude_flagged_fits = false` |
 
 ### References & verification
 

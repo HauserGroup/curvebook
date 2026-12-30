@@ -44,7 +44,7 @@ pub(super) use helpers::{LengthSpinnerSpec, render_length_spinner_pt};
 pub use state::{GraphModalEguiState, GraphTypeFamily, is_graph_modal_active};
 
 /// Reset all transient graph-modal drafts, spinners, and preview caches on dialog close.
-pub(super) fn reset_graph_modal_on_close(state: &mut GraphModalEguiState) {
+pub(crate) fn reset_graph_modal_on_close(state: &mut GraphModalEguiState) {
     reset_all_graph_modal_transient_state(state);
 }
 
@@ -58,6 +58,22 @@ fn evaluate_graph_modal_button(app: &UiApp, _state: &GraphModalEguiState, action
 }
 
 fn sync_transient_sheet_state(app: &UiApp, state: &mut GraphModalEguiState) {
+    let open_seq = match &app.canvas_dialogs.active_dialog {
+        ActiveDialog::PairwiseComparisons { .. } => app.canvas_dialogs.pairwise.open_session_seq,
+        ActiveDialog::BubblePlotInspector { .. } => app.canvas_dialogs.bubble_plot.open_session_seq,
+        ActiveDialog::FormatSelectedPoints { .. } => app.canvas_dialogs.format_points.open_session_seq,
+        ActiveDialog::InsertModelEquation { .. } => app.canvas_dialogs.insert_model_equation.open_session_seq,
+        ActiveDialog::EqualizeScaling { .. } => app.canvas_dialogs.equalize_scaling.open_session_seq,
+        ActiveDialog::FormatImage { .. } => app.canvas_dialogs.format_image.open_session_seq,
+        ActiveDialog::FormatEmbeddedTable { .. } => app.canvas_dialogs.format_embedded_table.open_session_seq,
+        _ => 0,
+    };
+    let modal_key = (app.canvas_dialogs.active_dialog.clone(), open_seq);
+    if state.last_modal_session_key.as_ref() != Some(&modal_key) {
+        state.reset_all_spinners();
+        state.clear_bubble_toggle_memory();
+        state.last_modal_session_key = Some(modal_key);
+    }
     if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::PageLayoutComposer { .. }) {
         let cur_id = app.canvas_dialogs.page_layout.layout_sheet_id.as_ref().map(|s| s.as_str().to_owned());
         if state.page_layout_last_sheet_id != cur_id {
@@ -89,7 +105,7 @@ fn handle_post_modal_keys(
     gctx: &mut GraphModalCtx<'_>,
     state: &mut GraphModalEguiState,
     spinner_editing_before: bool,
-    wants_kb_before: bool,
+    enter_guard: super::ui_kit::ModalEnterGuard,
 ) {
     if !spinner_editing_before && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::Escape) {
         reset_graph_modal_on_close(state);
@@ -98,11 +114,7 @@ fn handle_post_modal_keys(
         return;
     }
 
-    if !wants_kb_before
-        && !ctx.egui_wants_keyboard_input()
-        && evaluate_graph_modal_button(gctx.app, state, "ok").0
-        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::Enter)
-    {
+    if enter_guard.consume_submit_enter(ctx, evaluate_graph_modal_button(gctx.app, state, "ok").0) {
         let _ = super::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         gctx.intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
@@ -142,7 +154,7 @@ pub fn render_graph_modal(
     let body_w = (inner_w - 28.0).max(200.0);
 
     let spinner_editing_before = state.any_spinner_editing();
-    let wants_kb_before = ctx.egui_wants_keyboard_input();
+    let enter_guard = super::ui_kit::ModalEnterGuard::capture(ctx);
     let footer_h = if inner_w < 460.0 { 68.0 } else { 42.0 };
     let body_h = (max_h - 46.0 - footer_h).max(110.0);
 
@@ -179,7 +191,7 @@ pub fn render_graph_modal(
         let _ = super::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
     }
     let mut gctx = GraphModalCtx { app, tokens, locale, meta, intents, body_w };
-    handle_post_modal_keys(ctx, &mut gctx, state, spinner_editing_before, wants_kb_before);
+    handle_post_modal_keys(ctx, &mut gctx, state, spinner_editing_before, enter_guard);
     out.capture
 }
 

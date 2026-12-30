@@ -249,7 +249,7 @@ pub(crate) fn build_live_overview_summary(
         root.insert(String::from("layouts"), normalize_live_layouts(src, full_detail));
     }
     if want("variables")
-        && let Some(vars) = build_live_variables_value(src, &exported_analyses, &raw_results, detail)
+        && let Some(vars) = build_live_variables_value(src, &exported_analyses, &raw_results, detail, max_scalars)
         && !(compact_detail && sections.is_none() && vars.as_object().is_some_and(|o| o.get("info_constants").is_none()) && raw_results.is_empty())
     {
         root.insert(String::from("variables"), vars);
@@ -658,6 +658,7 @@ fn build_live_variables_value(
     exported_analyses: &[ExportedResultSheet],
     raw_results: &[Value],
     detail: InspectDetail,
+    max_scalars: usize,
 ) -> Option<Value> {
     let full_detail = detail == InspectDetail::Full;
     let compact_detail = detail == InspectDetail::Compact;
@@ -685,10 +686,12 @@ fn build_live_variables_value(
     }
     let mut result_scalars = Vec::new();
     let mut total_result_scalars = 0_usize;
+    let mut result_scalars_truncated = false;
     for rs in exported_analyses {
         total_result_scalars += rs.scalars.len();
         if !compact_detail {
-            for s in &rs.scalars {
+            result_scalars_truncated |= rs.scalars.len() > max_scalars;
+            for s in rs.scalars.iter().take(max_scalars) {
                 let mut m = Map::new();
                 m.insert(String::from("result_sheet_id"), json!(rs.id));
                 m.insert(String::from("key"), json!(s.key));
@@ -710,8 +713,9 @@ fn build_live_variables_value(
             } else if let Some(arr) = entry.get("scalars").and_then(Value::as_array) {
                 total_result_scalars += arr.len();
                 if !compact_detail {
+                    result_scalars_truncated |= arr.len() > max_scalars;
                     let rid = entry.get("id").and_then(Value::as_str).unwrap_or("");
-                    for s in arr {
+                    for s in arr.iter().take(max_scalars) {
                         let mut m = Map::new();
                         m.insert(String::from("result_sheet_id"), json!(rid));
                         if let Some(k) = s.get("key") {
@@ -734,6 +738,10 @@ fn build_live_variables_value(
         vars.insert(String::from("result_scalars_count"), json!(total_result_scalars));
     } else {
         vars.insert(String::from("result_scalars"), Value::Array(result_scalars));
+        if result_scalars_truncated {
+            vars.insert(String::from("result_scalars_count"), json!(total_result_scalars));
+            vars.insert(String::from("result_scalars_truncated"), json!(true));
+        }
     }
     Some(Value::Object(vars))
 }

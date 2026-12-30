@@ -781,7 +781,20 @@ fn show_dropdown_inner<R>(ui: &mut Ui, cfg: DropdownInnerCfg, add_contents: impl
     let icon_gap = 4.0_f32;
     let text_max_w = (button_w - pad_x * 2.0 - icon_size - icon_gap).max(8.0);
 
-    let galley = selected_text.into_galley(ui, Some(egui::TextWrapMode::Truncate), text_max_w, egui::TextStyle::Button);
+    let galley = if !row_enabled {
+        let mut job = std::sync::Arc::unwrap_or_clone(selected_text.into_layout_job(
+            ui.style(),
+            egui::FontSelection::Style(egui::TextStyle::Button),
+            egui::Align::LEFT,
+        ));
+        for sec in &mut job.sections {
+            sec.format.color = t.text_disabled;
+        }
+        job.wrap = egui::text::TextWrapping { max_width: text_max_w, max_rows: 1, break_anywhere: false, overflow_character: Some('…') };
+        ui.painter().layout_job(job)
+    } else {
+        selected_text.into_galley(ui, Some(egui::TextWrapMode::Truncate), text_max_w, egui::TextStyle::Button)
+    };
     let ellipsized = galley.elided;
     let full_text = galley.text().to_owned();
     let pad_y = ui.spacing().button_padding.y.max(2.0);
@@ -821,7 +834,8 @@ fn show_dropdown_inner<R>(ui: &mut Ui, cfg: DropdownInnerCfg, add_contents: impl
         }
     }
 
-    if ui.is_rect_visible(rect) {
+    let rect_visible = ui.is_rect_visible(rect);
+    if rect_visible {
         paint_dropdown_trigger(
             ui,
             &t,
@@ -837,6 +851,9 @@ fn show_dropdown_inner<R>(ui: &mut Ui, cfg: DropdownInnerCfg, add_contents: impl
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::ComboBox, row_enabled, accessible.clone()));
     ui.ctx().accesskit_node_builder(resp.id, |node| {
         node.set_expanded(is_open);
+        if !rect_visible {
+            node.set_hidden();
+        }
         if !row_enabled && let Some(reason) = disabled_reason.map(str::trim).filter(|s| !s.is_empty()) {
             node.set_description(reason.to_owned());
         }

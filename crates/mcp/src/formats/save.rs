@@ -315,13 +315,17 @@ pub(crate) fn handle_save_file(state: &mut McpServerState, args: &Map<String, Va
     if let Some(cancelled) = check_not_cancelled(state, "save_file") {
         return Ok(cancelled);
     }
-    reject_unknown_args("save_file", args, &["path", "format", "experimental", "overwrite"])?;
+    reject_unknown_args("save_file", args, &["path", "format", "overwrite"])?;
     let explicit_format = optional_non_empty_str(args, "format")?.map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase());
-    let experimental = optional_bool(args, "experimental")?.unwrap_or(false);
-    let overwrite = optional_bool(args, "overwrite")?.unwrap_or(false);
+    let overwrite = optional_bool(args, "overwrite")?;
     let explicit_path = optional_non_empty_str(args, "path")?;
 
     if let Some(foreign_fmt) = detect_foreign_export_format(explicit_format.as_deref(), explicit_path.as_deref().map(Path::new)) {
+        if overwrite.is_some() {
+            return Err(ToolCallError::InvalidParams(format!(
+                "`overwrite` is only supported for native `.curvebook` and `.curvebook.d` project saves (got `{foreign_fmt}`)"
+            )));
+        }
         let Some(raw_path) = explicit_path else {
             return Err(ToolCallError::InvalidParams(String::from("save_file requires an explicit \"path\" when exporting .pzfx or .prism files")));
         };
@@ -332,7 +336,7 @@ pub(crate) fn handle_save_file(state: &mut McpServerState, args: &Map<String, Va
         if let Some(fmt) = explicit_format.as_deref() {
             validate_extension_matches_format("save_file", &resolved_path, fmt)?;
         }
-        return handle_foreign_project_export(state, foreign_fmt, Some(&resolved_path), experimental, true);
+        return handle_foreign_project_export(state, foreign_fmt, Some(&resolved_path), false, true);
     }
 
     if let Some(port) = state.control_port() {
@@ -437,7 +441,7 @@ fn prepare_native_save_command(
     state: &McpServerState,
     raw_path: &str,
     explicit_format: Option<&str>,
-    overwrite: bool,
+    overwrite: Option<bool>,
     cached_live_file_path: Option<&Path>,
 ) -> Result<NativeSavePrep, ToolCallError> {
     let policy = state.effective_path_policy();
@@ -458,6 +462,11 @@ fn prepare_native_save_command(
         Err(err) => return Err(ToolCallError::InvalidParams(err.message().to_owned())),
     };
     let format_id = exporter.descriptor().id;
+    if format_id == "cbtemplate" && overwrite.is_some() {
+        return Err(ToolCallError::InvalidParams(String::from(
+            "`overwrite` is only supported for native `.curvebook` and `.curvebook.d` project saves (got `cbtemplate`)",
+        )));
+    }
     if format_id == "cbtemplate"
         && let Err(err_res) = guard_non_project_write_target(state, &resolved_path, format_id, cached_live_file_path)
     {
@@ -477,7 +486,7 @@ fn prepare_native_save_command(
         obj.insert(String::from("unpacked"), json!(true));
     }
     if cmd_id == "project.save"
-        && overwrite
+        && overwrite == Some(true)
         && let Some(obj) = cmd_params.as_object_mut()
     {
         obj.insert(String::from("overwrite"), json!(true));

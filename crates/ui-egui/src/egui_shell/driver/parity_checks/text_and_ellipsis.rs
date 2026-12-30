@@ -404,7 +404,7 @@ pub fn is_user_content_widget(widget_id: &str) -> bool {
         "nav.sheet.",
         "nav.item.",
         "nav.row.",
-        "family.info_cue",
+        "family.scope.target",
         "status.sheet",
         "status.banner_notice",
         "status.figure_export_warning",
@@ -419,10 +419,12 @@ pub fn is_user_content_widget(widget_id: &str) -> bool {
         "grid.col_hdr.",
         "grid.col_title.",
         "grid.link_badge.",
-        "toolbar.graph_type.card.",
         "inspector.graph.overlay.attach.",
+        "inspector.info.ref.",
         "inspector.mv.insert_var.",
         "info.const.",
+        "info.paired_data_table",
+        "info.paired_table.opt.",
     ];
     USER_CONTENT_PREFIXES.iter().any(|p| widget_id.starts_with(p))
 }

@@ -34,7 +34,6 @@ on:
       - "!docs/localization.md"
       - "!docs/documentation-design.md"
       - "!docs/gui-workflows.md"
-      - "!docs/gui-polish-inbox.md"
       - "!docs/file-formats.md"
       - "!docs/licences.md"
       - "xtask/src/docs_site/**"
@@ -88,44 +87,110 @@ jobs:
         timeout-minutes: 10
         with:
           install-gui-libs: 'false'
-      - name: Resolve latest release tag
-        id: release-tag
+      - name: Resolve active release tags per minor series
+        id: release-tags
         run: |
-          RELEASE_TAG="$(git -c versionsort.suffix=- tag -l 'v*' --sort=-v:refname | head -n 1)"
-          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-      - name: Restore cached release manual snapshot
+          set -euo pipefail
+          MAX_MINORS=8
+          declare -A SEEN_MINORS=()
+          SELECTED_TAGS=()
+          SELECTED_MINORS=()
+          KEY_INPUT=""
+          while IFS= read -r tag; do
+            [[ -n "$tag" ]] || continue
+            if [[ "$tag" =~ ^v([0-9]+)\.([0-9]+)\.[0-9]+(-.*)?$ ]]; then
+              minor="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+              if [[ -z "${SEEN_MINORS[$minor]:-}" ]]; then
+                SEEN_MINORS["$minor"]=1
+                sha="$(git rev-parse --verify "${tag}^{commit}")"
+                SELECTED_TAGS+=("$tag")
+                SELECTED_MINORS+=("$minor")
+                KEY_INPUT+="${minor}=${tag}@${sha}"$'\n'
+                if (( ${#SELECTED_TAGS[@]} >= MAX_MINORS )); then
+                  break
+                fi
+              fi
+            fi
+          done < <(git -c versionsort.suffix=- tag -l 'v*' --sort=-v:refname)
+          TAGS_STR="${SELECTED_TAGS[*]:-}"
+          MINORS_STR="${SELECTED_MINORS[*]:-}"
+          if [[ -n "$KEY_INPUT" ]]; then
+            CACHE_KEY="$(printf '%s' "$KEY_INPUT" | sha256sum | cut -c1-16)"
+          else
+            CACHE_KEY=""
+          fi
+          {
+            echo "tags=$TAGS_STR"
+            echo "minors=$MINORS_STR"
+            echo "cache_key=$CACHE_KEY"
+          } >> "$GITHUB_OUTPUT"
+      - name: Restore cached release manual snapshots
         id: release-manual-cache
-        if: steps.release-tag.outputs.tag != ''
+        if: steps.release-tags.outputs.cache_key != ''
         timeout-minutes: 5
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/docs-manual
-          key: pages-release-manual-${{ steps.release-tag.outputs.tag }}
-      - name: Build published release manual snapshot
-        if: steps.release-tag.outputs.tag != '' && steps.release-manual-cache.outputs.cache-hit != 'true'
+          key: pages-release-manual-${{ steps.release-tags.outputs.cache_key }}
+          restore-keys: |
+            pages-release-manual-
+      - name: Build missing published release manual snapshots
+        if: steps.release-tags.outputs.tags != '' && steps.release-manual-cache.outputs.cache-hit != 'true'
         env:
-          RELEASE_TAG: ${{ steps.release-tag.outputs.tag }}
+          RELEASE_TAGS: ${{ steps.release-tags.outputs.tags }}
+          RELEASE_MINORS: ${{ steps.release-tags.outputs.minors }}
         run: |
-          git worktree add --detach target/release-tag-src "$RELEASE_TAG"
+          set -euo pipefail
           MANUAL_DIR="$(pwd)/target/docs-manual"
           RELEASE_TARGET_DIR="$(pwd)/target/release-tag-target"
-          (cd target/release-tag-src && CARGO_TARGET_DIR="$RELEASE_TARGET_DIR" cargo run --locked -p xtask --features docs-site -- docs-site --release "$RELEASE_TAG" --manual-dir "$MANUAL_DIR")
-          git worktree remove --force target/release-tag-src
+          mkdir -p "$MANUAL_DIR"
+          declare -A KEEP_MINORS=()
+          read -ra RELEASE_MINORS_ARR <<< "$RELEASE_MINORS"
+          for m in "${RELEASE_MINORS_ARR[@]}"; do
+            KEEP_MINORS["$m"]=1
+          done
+          for existing in "$MANUAL_DIR"/v*; do
+            [[ -d "$existing" ]] || continue
+            base="$(basename "$existing")"
+            if [[ -z "${KEEP_MINORS[$base]:-}" ]]; then
+              rm -rf "$existing"
+            fi
+          done
+          read -ra RELEASE_TAGS_ARR <<< "$RELEASE_TAGS"
+          for RELEASE_TAG in "${RELEASE_TAGS_ARR[@]}"; do
+            if [[ "$RELEASE_TAG" =~ ^v([0-9]+)\.([0-9]+)\.[0-9]+(-.*)?$ ]]; then
+              MINOR_DIR="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+            else
+              continue
+            fi
+            TAG_SHA="$(git rev-parse --verify "${RELEASE_TAG}^{commit}")"
+            CLEAN_VER="${RELEASE_TAG#v}"
+            MANIFEST_PATH="$MANUAL_DIR/$MINOR_DIR/manifest.json"
+            if [[ -f "$MANIFEST_PATH" ]] && python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); sys.exit(0 if d.get("commit") == sys.argv[2] and d.get("version") == sys.argv[3] else 1)' "$MANIFEST_PATH" "$TAG_SHA" "$CLEAN_VER"; then
+              echo "Reusing cached manual snapshot $MINOR_DIR ($RELEASE_TAG)"
+              continue
+            fi
+            git worktree remove --force target/release-tag-src 2>/dev/null || true
+            rm -rf target/release-tag-src
+            git worktree add --detach target/release-tag-src "$RELEASE_TAG"
+            (cd target/release-tag-src && CARGO_TARGET_DIR="$RELEASE_TARGET_DIR" cargo run --locked -p xtask --features docs-site -- docs-site --release "$RELEASE_TAG" --manual-dir "$MANUAL_DIR")
+            git worktree remove --force target/release-tag-src
+          done
           rm -rf "$RELEASE_TARGET_DIR"
-      - name: Save cached release manual snapshot
-        if: steps.release-tag.outputs.tag != '' && steps.release-manual-cache.outputs.cache-hit != 'true'
+      - name: Save cached release manual snapshots
+        if: steps.release-tags.outputs.cache_key != '' && steps.release-manual-cache.outputs.cache-hit != 'true'
         timeout-minutes: 5
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/docs-manual
-          key: pages-release-manual-${{ steps.release-tag.outputs.tag }}
+          key: pages-release-manual-${{ steps.release-tags.outputs.cache_key }}
       - name: Render workflow tutorial screenshots
         run: cargo run --locked -p curvebook-ui-egui --example doc_screenshots -- --workflows-only target/docs-manual/images/workflows
       - name: Build and verify manual HTML
         run: cargo run --locked -p xtask --features docs-site -- docs-site --build-manual target/docs-manual --check
       - name: Stage only the published files
         run: cargo run --locked -p xtask --features docs-site -- pages-stage --manual-dir target/docs-manual _site
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: _site
 

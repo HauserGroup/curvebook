@@ -133,8 +133,6 @@ fn direct_command_execution_supports_schema_typed_flags_and_atomic_save() -> Tes
         "--cols",
         "2",
         "--auto-graph",
-        "--variables",
-        "Concentration,Response",
         "--x-mode",
         "numbers",
         "--workdir",

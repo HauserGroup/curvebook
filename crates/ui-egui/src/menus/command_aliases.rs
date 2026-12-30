@@ -1,7 +1,7 @@
 //! Canonical English scientific search aliases for Engine (`cmd::registry()`) and UI (`UI_COMMANDS`)
 //! commands (`docs/design-philosophy.md` DP2.3, `docs/interface-design.md` I4.3, Decision #7, `R36.6`).
 //!
-//! Kept in a sibling module to [`super::ui_commands`] so `crates/mcp/src/ui_catalog.rs` stays slim
+//! Kept in a sibling module to [`super::ui_commands`] so `curvebook-ui-nav::ui_commands` stays slim
 //! while every alias target ID is validated against the live registries in unit tests.
 //! Paired localized synonyms live as `syn.<id>` rows in `crates/ui-egui/locales/catalog.tsv`.
 
@@ -216,7 +216,7 @@ pub const COMMAND_ALIASES: &[CommandAliasSpec] = &[
     },
     CommandAliasSpec { command_id: "sheet.delete", aliases: &["remove sheet", "delete table", "delete graph"] },
     CommandAliasSpec { command_id: "sheet.duplicate", aliases: &["copy sheet", "clone sheet"] },
-    CommandAliasSpec { command_id: "sheet.duplicateFamily", aliases: &["copy family", "clone linked sheets"] },
+    CommandAliasSpec { command_id: "sheet.duplicateFamily", aliases: &["family", "duplicate family", "copy family", "clone linked sheets"] },
     CommandAliasSpec { command_id: "ui.clonePipeline.open", aliases: &["clone workflow", "duplicate pipeline", "repeat experiment"] },
     CommandAliasSpec { command_id: "ui.applyPipeline.open", aliases: &["apply workflow", "batch analyze", "reuse pipeline"] },
     CommandAliasSpec { command_id: "sheet.freeze", aliases: &["lock table", "lock result", "read-only", "protect raw data", "freeze snapshot"] },
@@ -224,6 +224,11 @@ pub const COMMAND_ALIASES: &[CommandAliasSpec] = &[
     CommandAliasSpec { command_id: "sheet.setColorTag", aliases: &["highlight sheet", "color tag", "sheet color", "clear tag"] },
     CommandAliasSpec { command_id: "sheet.addFloatingNote", aliases: &["sticky note", "comment", "memo", "annotation note"] },
     CommandAliasSpec { command_id: "ui.sheet.find", aliases: &["find", "search cells", "find in table", "find and replace"] },
+    CommandAliasSpec { command_id: "ui.select.all", aliases: &["select all", "highlight table", "all cells"] },
+    CommandAliasSpec { command_id: "ui.select.row", aliases: &["select row", "highlight row", "entire row"] },
+    CommandAliasSpec { command_id: "ui.select.column", aliases: &["select column", "highlight column", "entire column"] },
+    CommandAliasSpec { command_id: "ui.select.xColumn", aliases: &["select X", "select time column", "X column", "elapsed time"] },
+    CommandAliasSpec { command_id: "ui.select.excludedCells", aliases: &["select excluded", "find excluded", "outliers", "masked cells"] },
     CommandAliasSpec { command_id: "ui.sheet.rename.open", aliases: &["rename", "change title"] },
     CommandAliasSpec { command_id: "ui.sheet.reorder.open", aliases: &["move sheet", "sort sheets", "arrange navigator"] },
     CommandAliasSpec { command_id: "table.paste", aliases: &["paste special", "clipboard import", "paste values"] },
@@ -239,6 +244,13 @@ pub const COMMAND_ALIASES: &[CommandAliasSpec] = &[
     CommandAliasSpec { command_id: "ui.table.sortRowsAsc", aliases: &["sort ascending", "order rows", "A to Z", "smallest to largest"] },
     CommandAliasSpec { command_id: "ui.table.sortRowsDesc", aliases: &["sort descending", "reverse order", "Z to A", "largest to smallest"] },
     CommandAliasSpec { command_id: "ui.table.sortByRowTitles", aliases: &["sort labels", "alphabetical rows"] },
+    CommandAliasSpec { command_id: "ui.table.reverseRows", aliases: &["reverse rows", "flip order", "invert rows", "upside down"] },
+    CommandAliasSpec { command_id: "ui.table.deleteRows", aliases: &["remove rows", "drop rows", "delete row"] },
+    CommandAliasSpec { command_id: "ui.table.deleteColumns", aliases: &["remove column", "drop column", "delete col", "delete columns"] },
+    CommandAliasSpec {
+        command_id: "ui.table.fillSeries.open",
+        aliases: &["fill series", "sequence", "linear series", "geometric series", "autofill", "dose series"],
+    },
     CommandAliasSpec { command_id: "ui.table.randomizeGroups", aliases: &["randomization", "ARRIVE", "block randomization", "assign arms"] },
     CommandAliasSpec { command_id: "ui.table.randomSampleRows", aliases: &["subsample", "stratified sample", "random rows"] },
     CommandAliasSpec { command_id: "ui.table.simulateDistributions", aliases: &["Monte Carlo", "random numbers", "Gaussian", "Poisson", "Binomial"] },
@@ -309,6 +321,11 @@ pub const COMMAND_ALIASES: &[CommandAliasSpec] = &[
     CommandAliasSpec { command_id: "graph.linkAxes", aliases: &["sync axes", "shared axis range", "match scale"] },
     CommandAliasSpec { command_id: "ui.layout.composer.open", aliases: &["page layout", "multi-panel", "figure panel", "journal width"] },
     CommandAliasSpec { command_id: "layout.create", aliases: &["new layout", "multi-panel figure", "combine graphs"] },
+    CommandAliasSpec {
+        command_id: "ui.info.create",
+        aliases: &["new info", "info sheet", "experiment metadata", "constants sheet", "protocol notes"],
+    },
+    CommandAliasSpec { command_id: "info.create", aliases: &["new info", "info sheet", "experiment metadata", "constants sheet", "protocol notes"] },
     CommandAliasSpec { command_id: "ui.layout.equalizeScaling.open", aliases: &["match panel scale", "equalize plot size"] },
     CommandAliasSpec { command_id: "layout.alignOrigins", aliases: &["align axes", "align panels", "plot origins"] },
     CommandAliasSpec { command_id: "ui.canvas.applyPreset", aliases: &["journal size", "single column", "double column", "16:9 slide", "poster"] },
@@ -320,7 +337,13 @@ pub const COMMAND_ALIASES: &[CommandAliasSpec] = &[
     CommandAliasSpec { command_id: "ui.palette.open", aliases: &["command palette", "quick search", "jump to", "find command"] },
     CommandAliasSpec { command_id: "ui.navigator.toggle", aliases: &["sidebar", "sheet list", "project tree", "navigator"] },
     CommandAliasSpec { command_id: "ui.inspector.toggle", aliases: &["inspector", "right panel", "properties", "format drawer"] },
-    CommandAliasSpec { command_id: "ui.family.toggle", aliases: &["lineage", "linked sheets", "dependencies", "family strip"] },
+    CommandAliasSpec {
+        command_id: "ui.family.toggle",
+        aliases: &["family", "family pane", "family strip", "lineage", "linked sheets", "dependencies"],
+    },
+    CommandAliasSpec { command_id: "ui.family.selectInNavigator", aliases: &["family", "select family", "lineage", "linked sheets"] },
+    CommandAliasSpec { command_id: "ui.family.goToSource", aliases: &["family", "source table", "upstream", "linked sheets"] },
+    CommandAliasSpec { command_id: "ui.family.goToDownstream", aliases: &["family", "downstream", "derived sheets", "linked sheets"] },
     CommandAliasSpec { command_id: "ui.split.toggle", aliases: &["split view", "side by side", "compare sheets", "two panes"] },
     CommandAliasSpec { command_id: "ui.gallery.toggle", aliases: &["thumbnails", "sheet gallery", "overview grid"] },
     CommandAliasSpec { command_id: "ui.rulers.toggle", aliases: &["rulers", "millimeters", "inches", "points"] },

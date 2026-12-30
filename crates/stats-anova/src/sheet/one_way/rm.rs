@@ -32,11 +32,30 @@ use crate::reml::reml_response;
 use crate::run_blocked::{RunBlockInput, run_blocked_comparison};
 use curvebook_stats_core::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, append_small_sample_note,
-    append_uncheckable_assumptions, checklist_item, ci_cell, count_cell, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar,
-    record_omitted_row_reason, sanitize_result_sheet_floats, try_resolve_selected_indices,
+    append_uncheckable_assumptions, append_zero_variance_groups_warning, checklist_item, ci_cell, count_cell, detect_zero_variance_slices, num_cell,
+    opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason, sanitize_result_sheet_floats, try_resolve_selected_indices,
 };
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::multiplicity::GroupComparisonInput;
+
+fn maybe_push_condition_geometric_means(out: &mut ResultSheet, col_tab: &curvebook_doc::ColumnTable, indices: &[usize], scan: &RmOneWayScan) {
+    let mut cond_inputs = Vec::with_capacity(indices.len());
+    for (pos, &col_idx) in indices.iter().enumerate() {
+        let vals: Vec<f64> = scan.y_vec.iter().zip(scan.cond_ids.iter()).filter(|&(_, &c)| c == pos).map(|(&y, _)| y).collect();
+        if let Ok(m) = SummaryMoments::from_slice(&vals) {
+            cond_inputs.push(GroupComparisonInput {
+                index: col_idx,
+                label: col_tab.data_sets[col_idx].title.clone(),
+                n: vals.len() as f64,
+                mean: m.mean,
+                sd: m.sample_sd().unwrap_or(0.0),
+            });
+        }
+    }
+    if !cond_inputs.is_empty() {
+        out.tabs.push(build_lognormal_group_summary_tab("condition-geometric-means", "Condition Geometric Means", &cond_inputs));
+    }
+}
 
 pub(crate) fn run_rm_one_way_reml(
     col_tab: &curvebook_doc::ColumnTable,
@@ -126,22 +145,7 @@ pub(crate) fn run_rm_one_way_reml(
         },
     );
     if is_lognormal {
-        let mut cond_inputs = Vec::with_capacity(k);
-        for (pos, &col_idx) in indices.iter().enumerate() {
-            let vals: Vec<f64> = scan.y_vec.iter().zip(scan.cond_ids.iter()).filter(|&(_, &c)| c == pos).map(|(&y, _)| y).collect();
-            if let Ok(m) = SummaryMoments::from_slice(&vals) {
-                cond_inputs.push(GroupComparisonInput {
-                    index: col_idx,
-                    label: col_tab.data_sets[col_idx].title.clone(),
-                    n: vals.len() as f64,
-                    mean: m.mean,
-                    sd: m.sample_sd().unwrap_or(0.0),
-                });
-            }
-        }
-        if !cond_inputs.is_empty() {
-            out.tabs.push(build_lognormal_group_summary_tab("condition-geometric-means", "Condition geometric means", &cond_inputs));
-        }
+        maybe_push_condition_geometric_means(out, col_tab, indices, scan);
     }
 
     if let Some(level) = constant {
@@ -198,7 +202,7 @@ pub(crate) fn run_rm_one_way_reml(
                 push_scalar(out, "Linear trend F", None, f_tr);
                 push_scalar(out, "Linear trend P", None, p_tr);
                 out.tabs.push(
-                    TabBuilder::new("linear-trend", "Test for linear trend", ResultTabKind::MultipleComparisons)
+                    TabBuilder::new("linear-trend", "Test for Linear Trend", ResultTabKind::MultipleComparisons)
                         .headers(["Contrast", "SE", "F", "P value"])
                         .row("Linear trend", [num_cell(est.diff), num_cell(est.se), num_cell(f_tr), p_cell_at_alpha(p_tr, p_fmt, confidence.alpha())])
                         .build(),
@@ -236,7 +240,7 @@ pub(crate) fn run_rm_one_way_reml(
                     n_slices: 1,
                     pairs,
                 })?;
-                push_pairwise_outputs_with_footnote(out, &details, "multiple-comparisons", "Multiple comparisons", p_fmt, confidence, fam_note);
+                push_pairwise_outputs_with_footnote(out, &details, "multiple-comparisons", "Multiple Comparisons", p_fmt, confidence, fam_note);
                 if is_lognormal {
                     augment_pairwise_tabs_with_lognormal_ratios(out, confidence);
                 }
@@ -249,15 +253,29 @@ pub(crate) fn run_rm_one_way_reml(
         MixedModelDfMethod::KenwardRoger => "Kenward-Roger",
         MixedModelDfMethod::Satterthwaite => "Satterthwaite",
     };
-    out.checklist.push(checklist_item(
-        "Mixed-effects REML (repeated measures)",
-        ChecklistStatus::Info,
-        Some(format!(
-            "{} subjects, {} observations, {} incomplete block(s), {} df = {:.2}",
-            n_subjects, n_obs, scan.incomplete_rows, df_lbl, denom_df
-        )),
-        format!("Fitted mixed-effects REML ({model_desc}) with {df_lbl} degrees of freedom across all available repeated measurements without listwise deletion."),
-    ));
+    if is_non_reml_fallback {
+        out.checklist.push(checklist_item(
+            "Repeated-measures estimator",
+            ChecklistStatus::Warn,
+            Some(format!(
+                "Regularized SPD shrinkage fallback ({} subjects, {} observations, {} incomplete block(s), fallback df = {:.2})",
+                n_subjects, n_obs, scan.incomplete_rows, denom_df
+            )),
+            format!(
+                "Unstructured REML was skipped ({model_desc}); used conservative between-subject denominator df = {denom_df:.2} across all available repeated measurements without listwise deletion."
+            ),
+        ));
+    } else {
+        out.checklist.push(checklist_item(
+            "Mixed-effects REML (repeated measures)",
+            ChecklistStatus::Info,
+            Some(format!(
+                "{} subjects, {} observations, {} incomplete block(s), {} df = {:.2}",
+                n_subjects, n_obs, scan.incomplete_rows, df_lbl, denom_df
+            )),
+            format!("Fitted mixed-effects REML ({model_desc}) with {df_lbl} degrees of freedom across all available repeated measurements without listwise deletion."),
+        ));
+    }
     if let Some(corr) = unapplied_sphericity_under_cs {
         let corr_name = match corr {
             RmSphericityCorrection::HuynhFeldt => "Huynh-Feldt",
@@ -287,6 +305,14 @@ pub(crate) fn run_rm_one_way_reml(
             &[(String::from("Selected columns"), scan.non_numeric_cells)],
         );
     }
+    let mut reml_cond_vals: Vec<Vec<f64>> = vec![Vec::new(); k];
+    for (&y, &c) in scan.y_vec.iter().zip(scan.cond_ids.iter()) {
+        if let Some(bucket) = reml_cond_vals.get_mut(c) {
+            bucket.push(if is_lognormal { y.exp() } else { y });
+        }
+    }
+    let zero_var_reml = detect_zero_variance_slices(cond_labels.iter().zip(reml_cond_vals.iter()).map(|(lbl, v)| (lbl.as_str(), v.as_slice())));
+    append_zero_variance_groups_warning(&mut out.checklist, &zero_var_reml);
     append_small_sample_note(&mut out.checklist, &[n_subjects], "subjects");
     append_uncheckable_assumptions(&mut out.checklist, None);
     sanitize_result_sheet_floats(out)?;
@@ -295,6 +321,11 @@ pub(crate) fn run_rm_one_way_reml(
 
 pub(crate) fn scalar_value_or_fallback(scalars: &[curvebook_doc::ResultScalarEntry], key: &str, fallback: f64) -> f64 {
     scalars.iter().find(|s| s.key == key).map_or(fallback, |s| s.value)
+}
+
+/// Whether a data set has at least one number that is not excluded.
+pub(crate) fn data_set_has_value(data_set: &curvebook_doc::DataSetColumn) -> bool {
+    data_set.cells.iter().flatten().any(|cell| cell.active_number().is_some())
 }
 
 pub(crate) fn run_rm_one_way_anova_sheet(
@@ -314,7 +345,12 @@ pub(crate) fn run_rm_one_way_anova_sheet(
     if col_tab.subcolumn_mode.is_pre_summarized() {
         return Err(StatsError::RequiresRawReplicates);
     }
-    let indices = try_resolve_selected_indices(&spec_selected_from_sheet(out), col_tab.data_sets.len())?;
+    let selected = spec_selected_from_sheet(out);
+    let mut indices = try_resolve_selected_indices(&selected, col_tab.data_sets.len())?;
+    if selected.is_empty() {
+        // As in ordinary one-way ANOVA, analysing every data set skips those without a value.
+        indices.retain(|&c| data_set_has_value(&col_tab.data_sets[c]));
+    }
     let mut scan = scan_rm_one_way_column_table(col_tab, &indices);
     let is_lognormal = matches!(anova_spec.method, OneWayMethod::LognormalRepeatedMeasures { .. });
     if is_lognormal {
@@ -370,7 +406,7 @@ pub(crate) fn run_rm_one_way_anova_sheet(
             push_scalar(out, "Huynh-Feldt epsilon", None, rm.sphericity.huynh_feldt_eps);
             push_scalar(out, "Partial eta squared", None, rm.partial_eta_squared);
 
-            let rm_title = if is_lognormal { "Lognormal RM one-way ANOVA" } else { "RM one-way ANOVA" };
+            let rm_title = if is_lognormal { "Lognormal RM One-Way ANOVA" } else { "RM One-Way ANOVA" };
             let mut rm_tab = TabBuilder::new("rm-one-way-anova", rm_title, ResultTabKind::AnovaTable)
                 .headers(["SS", "df", "MS", "F", "P value", "G-G P", "H-F P"])
                 .row(
@@ -443,7 +479,7 @@ pub(crate) fn run_rm_one_way_anova_sheet(
                 });
             }
             if is_lognormal {
-                out.tabs.push(build_lognormal_group_summary_tab("condition-geometric-means", "Condition geometric means", &inputs));
+                out.tabs.push(build_lognormal_group_summary_tab("condition-geometric-means", "Condition Geometric Means", &inputs));
             }
             if anova_spec.multiplicity.method == MultiplicityMethod::None {
                 // CB-1422: `None` computes no pairwise contrasts, matching the REML, Welch and
@@ -516,7 +552,7 @@ pub(crate) fn run_rm_one_way_anova_sheet(
             push_scalar(out, "P value", None, fr.p_value);
             push_scalar(out, "Kendall's W", None, fr.kendalls_w);
             out.tabs.push(
-                TabBuilder::new("friedman", "Friedman test", ResultTabKind::AnovaTable)
+                TabBuilder::new("friedman", "Friedman Test", ResultTabKind::AnovaTable)
                     .headers(["Friedman statistic Q", "df", "P value", "Kendall's W", "Blocks"])
                     .row(
                         "Friedman",
@@ -553,6 +589,16 @@ pub(crate) fn run_rm_one_way_anova_sheet(
     if scan.non_numeric_cells > 0 {
         append_ignored_text_checklist_and_footnote(out, rm_analysis_name, &[(String::from("Selected columns"), scan.non_numeric_cells)]);
     }
+    let cond_slices_raw: Vec<(String, Vec<f64>)> = indices
+        .iter()
+        .enumerate()
+        .map(|(pos, &col_idx)| {
+            let vals: Vec<f64> = blocks.iter().map(|b| if is_lognormal { b[pos].exp() } else { b[pos] }).collect();
+            (col_tab.data_sets[col_idx].title.clone(), vals)
+        })
+        .collect();
+    let zero_var_rm = detect_zero_variance_slices(cond_slices_raw.iter().map(|(lbl, v)| (lbl.as_str(), v.as_slice())));
+    append_zero_variance_groups_warning(&mut out.checklist, &zero_var_rm);
     append_small_sample_note(&mut out.checklist, &[blocks.len()], "subjects");
     append_uncheckable_assumptions(&mut out.checklist, None);
     sanitize_result_sheet_floats(out)?;
@@ -629,7 +675,7 @@ fn run_grouped_run_blocked_anova_sheet(
     push_scalar(out, "Technical replicates summarized", None, rb.technical_replicates_total as f64);
     push_scalar(out, "Partial eta squared", None, rb.anova.partial_eta_squared);
 
-    let mut rm_tab = TabBuilder::new("rm-one-way-anova", "Run-blocked one-way ANOVA", ResultTabKind::AnovaTable)
+    let mut rm_tab = TabBuilder::new("rm-one-way-anova", "Run-Blocked One-Way ANOVA", ResultTabKind::AnovaTable)
         .headers(["SS", "df", "MS", "F", "P value", "G-G P", "H-F P"])
         .row(
             "Condition (within runs)",
@@ -766,7 +812,7 @@ fn run_grouped_run_blocked_anova_sheet(
     for run_lbl in &rb.contributing_runs {
         contrast_headers.push(format!("{run_lbl} diff"));
     }
-    let mut contrast_tab = TabBuilder::new("run-blocked-contrasts", "Within-run contrasts (pooled and per-run)", ResultTabKind::MultipleComparisons)
+    let mut contrast_tab = TabBuilder::new("run-blocked-contrasts", "Within-Run Contrasts (Pooled and Per-Run)", ResultTabKind::MultipleComparisons)
         .headers(contrast_headers);
     for (i, c) in rb.contrasts.iter().enumerate() {
         let adj = adj_details.as_ref().and_then(|ds| ds.get(i));
@@ -916,13 +962,13 @@ fn emit_rm_one_way_reml_anova_summary(out: &mut ResultSheet, trt_term: &crate::r
     }
     let (rm_title, resid_lbl) = if is_non_reml_fallback {
         let t = if is_lognormal {
-            "Lognormal RM one-way ANOVA (Shrinkage fallback; REML not fitted)"
+            "Lognormal RM One-Way ANOVA (Shrinkage Fallback; REML Not Fitted)"
         } else {
-            "RM one-way ANOVA (Shrinkage fallback; REML not fitted)"
+            "RM One-Way ANOVA (Shrinkage Fallback; REML Not Fitted)"
         };
         (t, "Residual (shrinkage fallback)")
     } else {
-        let t = if is_lognormal { "Lognormal RM one-way ANOVA (Mixed-effects REML)" } else { "RM one-way ANOVA (Mixed-effects REML)" };
+        let t = if is_lognormal { "Lognormal RM One-Way ANOVA (Mixed-Effects REML)" } else { "RM One-Way ANOVA (Mixed-Effects REML)" };
         (t, "Residual (REML)")
     };
     let mut rm_tab = TabBuilder::new("rm-one-way-anova", rm_title, ResultTabKind::AnovaTable)

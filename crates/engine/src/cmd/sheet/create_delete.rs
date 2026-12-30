@@ -5,12 +5,14 @@ use std::collections::{HashMap, HashSet};
 use curvebook_doc::{
     AnalysisKind, ColumnDesignHint, ColumnTable, ContingencyTable, DataSheet, DocError, ErrorCode, GraphAnnotation, GraphSheet, GroupedTable,
     HookSource, InfoSheet, LayoutItem, LayoutSheet, MultipleVariablesTable, NestedTable, PartsOfWholeTable, ProjectDocument, ResultSheet, SheetId,
-    SheetSection, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, XColumnMode, XyTable, validate_cell_grid, validate_data_sets,
-    validate_project_cells, validate_rows, validate_sheet_cells, validate_subcolumns, validate_title,
+    SheetSection, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, XyTable, validate_cell_grid, validate_data_sets, validate_project_cells,
+    validate_rows, validate_sheet_cells, validate_subcolumns, validate_title,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use super::create_validate::{parse_column_design_hint, parse_x_mode, validate_column_design_submode_compat, validate_create_data_params};
 
 use crate::cmd::Ctx;
 use crate::cmd::helpers::{
@@ -127,46 +129,6 @@ pub struct CreateDataParams {
     pub graph_sheet_id: Option<String>,
 }
 
-fn parse_column_design_hint(raw: Option<&Value>) -> Result<ColumnDesignHint, EngineError> {
-    let Some(val) = raw else {
-        return Ok(ColumnDesignHint::UnpairedReplicates);
-    };
-    if val.is_null() {
-        return Ok(ColumnDesignHint::UnpairedReplicates);
-    }
-    if let Some(s) = val.as_str() {
-        return match s.trim().to_ascii_lowercase().as_str() {
-            "unpaired" | "unpaired_replicates" | "unpairedreplicates" => Ok(ColumnDesignHint::UnpairedReplicates),
-            "paired" | "repeated" | "paired_repeated_measures" | "pairedrepeatedmeasures" => Ok(ColumnDesignHint::PairedRepeatedMeasures),
-            "precomputed" | "precomputed_error" | "precomputederror" => Ok(ColumnDesignHint::PrecomputedError),
-            other => Err(bad_input(format!("unsupported design_hint `{other}`"))),
-        };
-    }
-    serde_json::from_value::<ColumnDesignHint>(val.clone()).map_err(|err| bad_input(format!("invalid design_hint: {err}")))
-}
-
-fn parse_x_mode(raw: Option<&Value>) -> Result<XColumnMode, EngineError> {
-    let Some(val) = raw else {
-        return Ok(XColumnMode::default());
-    };
-    if val.is_null() {
-        return Ok(XColumnMode::default());
-    }
-    if let Some(s) = val.as_str() {
-        return match s.trim().to_ascii_lowercase().as_str() {
-            "numbers" | "numeric" => Ok(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }),
-            "date" | "time" | "elapsed" | "date_or_elapsed_time" | "dateorelapsedtime" => {
-                Ok(XColumnMode::DateOrElapsedTime { unit_label: String::from("Time") })
-            }
-            "sequence" | "generated" | "generated_sequence" => {
-                Ok(XColumnMode::GeneratedSequence { start: 0.0, step: 1.0, progression: curvebook_doc::SequenceProgression::Arithmetic })
-            }
-            other => Err(bad_input(format!("unsupported x_mode `{other}`"))),
-        };
-    }
-    serde_json::from_value::<XColumnMode>(val.clone()).map_err(|err| bad_input(format!("invalid x_mode: {err}")))
-}
-
 pub(super) fn validate_sheet_and_project_budget(
     existing_cells: usize,
     rows: usize,
@@ -223,6 +185,7 @@ fn validate_create_subcolumn_mode(kind: TableKind, mode: SubcolumnMode) -> Resul
 
 fn build_archetype_from_params(parsed: &CreateDataParams, existing_cells: usize) -> Result<TableArchetype, EngineError> {
     let kind = parse_table_kind(parsed.kind.as_deref().unwrap_or("xy"))?;
+    validate_create_data_params(parsed, kind)?;
     let default_rows = match kind {
         TableKind::Contingency => 2,
         TableKind::PartsOfWhole => 6,
@@ -235,7 +198,8 @@ fn build_archetype_from_params(parsed: &CreateDataParams, existing_cells: usize)
         _ => 2,
     };
     let cols = parsed.cols.unwrap_or(default_cols);
-    let replicates = parsed.replicates.or((kind == TableKind::Nested).then_some(3));
+    let has_explicit_submode = parsed.subcolumn_mode.as_ref().is_some_and(|v| !v.is_null());
+    let replicates = parsed.replicates.or((kind == TableKind::Nested && !has_explicit_submode).then_some(3));
 
     match kind {
         TableKind::Xy => {
@@ -251,8 +215,8 @@ fn build_archetype_from_params(parsed: &CreateDataParams, existing_cells: usize)
             Ok(TableArchetype::Xy(xy))
         }
         TableKind::Column => {
+            let has_explicit_design = parsed.design_hint.as_ref().is_some_and(|v| !v.is_null());
             let mut design = parse_column_design_hint(parsed.design_hint.as_ref())?;
-            let has_explicit_submode = parsed.subcolumn_mode.as_ref().is_some_and(|v| !v.is_null());
             let submode = if has_explicit_submode || replicates.is_some_and(|n| n != 1) {
                 parse_subcolumn_mode(parsed.subcolumn_mode.as_ref(), replicates, Some(TableKind::Column))?
             } else {
@@ -262,11 +226,7 @@ fn build_archetype_from_params(parsed: &CreateDataParams, existing_cells: usize)
                 }
             };
             validate_create_subcolumn_mode(TableKind::Column, submode)?;
-            if submode.is_pre_summarized() {
-                design = ColumnDesignHint::PrecomputedError;
-            } else if design == ColumnDesignHint::PrecomputedError {
-                design = ColumnDesignHint::UnpairedReplicates;
-            }
+            validate_column_design_submode_compat(has_explicit_design, has_explicit_submode, &mut design, submode)?;
             validate_sheet_and_project_budget(existing_cells, rows, cols, submode.subcolumn_count(), 0)?;
             let col = ColumnTable::new_with_subcolumns(design, submode, cols, rows)?;
             Ok(TableArchetype::Column(col))
@@ -1010,7 +970,7 @@ pub(crate) fn exec_sheet_delete(ctx: &mut Ctx<'_>, parsed: DeleteSheetParams) ->
     if parsed.cascade == Some(false) {
         has_live_dependents(&ctx.session.doc, &id, section)?;
     } else if matches!(section, SheetSection::Data | SheetSection::Analyses) {
-        collect_downstream_for_delete(&ctx.session.doc, &id, parsed.cascade == Some(true), &mut to_delete);
+        collect_downstream_for_delete(&ctx.session.doc, &id, true, &mut to_delete);
     }
 
     for ds in &ctx.session.doc.data_sheets {
@@ -1090,18 +1050,17 @@ pub(super) fn prune_deleted_sheets_with_warnings(doc: &mut ProjectDocument, to_d
     doc.legacy_unverified_links.retain(|l| !to_delete.contains(&l.sheet_id));
 
     for ds in &mut doc.data_sheets {
-        if ds.info_sheet_id.as_ref().is_some_and(|iid| to_delete.contains(iid)) {
-            ds.info_sheet_id = None;
-        }
+        ds.info_sheet_id.take_if(|iid| to_delete.contains(iid));
         ds.linked_regions.retain(|r| r.spec.source.upstream_sheet_id().is_none_or(|up| !to_delete.contains(up)));
     }
     sync_info_linked_data_sheets(doc, to_delete);
     for rs in &mut doc.result_sheets {
+        if let Some(ad) = rs.analyzable_data.as_mut() {
+            ad.info_sheet_id.take_if(|iid| to_delete.contains(iid));
+        }
         match &mut rs.analysis.kind {
             AnalysisKind::PowerAnalysis(p) => {
-                if p.info_sheet_id.as_ref().is_some_and(|iid| to_delete.contains(iid)) {
-                    p.info_sheet_id = None;
-                }
+                p.info_sheet_id.take_if(|iid| to_delete.contains(iid));
             }
             AnalysisKind::MonteCarloSimulation(mc) => {
                 if mc.downstream_result_sheet_id.as_ref().is_some_and(|down| to_delete.contains(down)) {
@@ -1192,7 +1151,7 @@ pub(super) fn prune_deleted_sheets_with_warnings(doc: &mut ProjectDocument, to_d
         doc.active_sheet_id = None;
     }
     if doc.family_anchor_sheet_id.as_ref().is_some_and(|sid| to_delete.contains(sid)) {
-        doc.family_anchor_sheet_id = None;
+        doc.family_anchor_sheet_id = doc.active_sheet_id.clone();
     }
     (deleted_ids, warnings)
 }

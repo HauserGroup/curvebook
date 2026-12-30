@@ -63,6 +63,13 @@ pub enum StatsError {
         /// Name of the routine encountering zero variance.
         context: &'static str,
     },
+    /// One or more named analyzed groups have zero sample variance where strict within-group positivity is required (e.g. Welch one-way ANOVA or Welch *t*-test with constant groups).
+    ZeroVarianceGroups {
+        /// Name of the routine encountering zero-variance group(s).
+        context: &'static str,
+        /// Display labels of the analyzed group(s) with zero within-group variance.
+        groups: Vec<String>,
+    },
     /// Referenced dataset, predictor, response, or factor column index is out of bounds for the source table.
     MissingColumn {
         /// Zero-based column/dataset index requested by the caller or spec.
@@ -93,6 +100,20 @@ impl fmt::Display for StatsError {
             Self::InsufficientSampleSize { context, required, actual } => {
                 write!(f, "{context}: requires at least {required} observations, got {actual}")
             }
+            Self::InvalidParameter { name: "three_way_column_count", value } => {
+                let actual = if value.is_finite() && *value >= 0.0 && value.fract() == 0.0 { format!("{value:.0}") } else { format!("{value}") };
+                if *value > 4.0 {
+                    write!(
+                        f,
+                        "grouped three-way ANOVA requires exactly 4 columns (2×2 between-column factors), got {actual}; remove or exclude the extra column(s) or explicitly select 4 columns"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "grouped three-way ANOVA requires exactly 4 columns (2×2 between-column factors), got {actual}; add columns or explicitly select 4 columns"
+                    )
+                }
+            }
             Self::InvalidParameter { name, value } => {
                 write!(f, "invalid parameter `{name}` = {value}")
             }
@@ -112,6 +133,14 @@ impl fmt::Display for StatsError {
             Self::ZeroVariance { context } => {
                 write!(f, "{context}: sample variance is zero")
             }
+            Self::ZeroVarianceGroups { context, groups } => match groups.as_slice() {
+                [] => write!(f, "{context}: sample variance is zero"),
+                [only] => write!(f, "{context}: group \"{only}\" has zero variance (all active observations are identical)"),
+                many => {
+                    let quoted: Vec<String> = many.iter().map(|g| format!("\"{g}\"")).collect();
+                    write!(f, "{context}: groups {} have zero variance (all active observations are identical)", quoted.join(", "))
+                }
+            },
             Self::MissingColumn { index } => {
                 write!(f, "requested column index {index} does not exist")
             }

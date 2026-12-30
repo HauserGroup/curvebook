@@ -80,11 +80,15 @@ impl EditAnalysisParametersState {
 
     /// Clear transient draft and pending-create state when dismissing the modal.
     pub fn clear_session(&mut self) {
+        let seq = self.open_session_seq;
         *self = Self::default();
+        self.open_session_seq = seq;
     }
 
     fn open_from_spec(&mut self, sheet_id: SheetId, spec: AnalysisSpec, pending_create: bool, pending_extract: Option<(SheetId, String)>) {
+        let next_seq = self.open_session_seq.wrapping_add(1);
         *self = Self::default();
+        self.open_session_seq = next_seq;
         self.result_sheet_id = Some(sheet_id);
         self.title_was_custom = spec.custom_title.is_some();
         self.pending_create = pending_create;
@@ -101,7 +105,9 @@ impl EditAnalysisParametersState {
                     self.contingency_odds_ratio_checked = cg.compute_odds_and_risk_ratios;
                     self.contingency_relative_risk_checked = cg.compute_odds_and_risk_ratios;
                 }
-                AnalysisKind::TwoGroupComparison(_) => {}
+                AnalysisKind::TwoGroupComparison(two) => {
+                    self.synced_equivalence_reason = two.equivalence.as_ref().map(|eq| eq.reason.clone());
+                }
                 AnalysisKind::NonlinearRegression(nl) => {
                     self.diag_qq_plot = nl.normality_of_residuals;
                     self.diag_residuals_plot = nl.emit_residuals_tab;
@@ -129,7 +135,8 @@ impl EditAnalysisParametersState {
                     | OneWayMethod::BrownForsytheAndWelch
                     | OneWayMethod::LognormalOrdinary
                     | OneWayMethod::LognormalWelch
-                    | OneWayMethod::LognormalWelchBf => {
+                    | OneWayMethod::LognormalWelchBf
+                    | OneWayMethod::TrimmedMeansAnova => {
                         self.saved_one_way_param_unpaired = spec.method;
                     }
                     OneWayMethod::RepeatedMeasures { geisser_greenhouse } => {
@@ -140,11 +147,25 @@ impl EditAnalysisParametersState {
                         self.saved_rm_geisser_greenhouse = geisser_greenhouse;
                         self.saved_one_way_rm_lognormal = true;
                     }
-                    OneWayMethod::KruskalWallis | OneWayMethod::Friedman | OneWayMethod::TrimmedMeansAnova => {}
+                    OneWayMethod::KruskalWallis | OneWayMethod::Friedman => {}
                 }
                 if spec.multiplicity.method != MultiplicityMethod::DunnRankSum && spec.multiplicity.selected_pairs.is_none() {
                     self.saved_one_way_param_posthoc = spec.multiplicity.method;
                     self.saved_one_way_param_control_column = spec.multiplicity.effective_control_column();
+                }
+            }
+            AnalysisKind::FactorialAnova(spec) => {
+                if spec.has_repeated_measures() {
+                    if spec.repeated_measures != RepeatedMeasuresDesign::None {
+                        self.saved_factorial_rm_design = Some(spec.repeated_measures);
+                    }
+                    if spec.three_way
+                        && let Some(flags) = spec.three_way_rm_factors
+                        && flags.iter().any(|&v| v)
+                    {
+                        self.saved_factorial_three_way_rm_factors = Some(flags);
+                    }
+                    self.saved_factorial_sphericity = Some(spec.sphericity_correction);
                 }
             }
             AnalysisKind::TwoGroupComparison(spec) => self.two_group_memory.remember(spec.method),
@@ -230,6 +251,9 @@ impl EditAnalysisParametersState {
         let Some(spec) = self.draft.as_ref() else {
             return Vec::new();
         };
+        if let Some(cohort_count) = mv_km_cohort_count(doc, spec) {
+            return (0..cohort_count).collect();
+        }
         let (_, total_cols, _) = crate::modal_predicates::source_table_shape(doc, spec.source_sheet_id.as_ref());
         let restrict_by_selected = matches!(
             spec.kind,
@@ -258,6 +282,12 @@ impl EditAnalysisParametersState {
             _ => return None,
         };
         let ctrl = mult.effective_control_column()?;
+        if let Some(cohort_count) = mv_km_cohort_count(doc, spec) {
+            if cohort_count > 0 && ctrl >= cohort_count {
+                return Some(format!("Control cohort {} is out of range for the source table.", ctrl + 1));
+            }
+            return None;
+        }
         if matches!(
             spec.kind,
             AnalysisKind::OneWayAnova(_) | AnalysisKind::NestedComparison(_) | AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { .. })
@@ -272,4 +302,33 @@ impl EditAnalysisParametersState {
         }
         None
     }
+}
+
+fn mv_km_cohort_count(doc: &ProjectDocument, spec: &AnalysisSpec) -> Option<usize> {
+    let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { mv_group_column, mv_group_columns, .. }) = &spec.kind else {
+        return None;
+    };
+    let ds = spec.source_sheet_id.as_ref().and_then(|id| doc.resolve_source_data_sheet(id))?;
+    let curvebook_doc::TableArchetype::MultipleVariables(mv) = &ds.archetype else {
+        return None;
+    };
+    if let Some(numbering) = spec.level_numbering.first()
+        && !numbering.levels.is_empty()
+    {
+        return Some(numbering.levels.len());
+    }
+    let group_cols: Vec<usize> = if !mv_group_columns.is_empty() {
+        mv_group_columns.clone()
+    } else if let Some(gc) = mv_group_column {
+        vec![*gc]
+    } else {
+        return None;
+    };
+    let mut product = 1usize;
+    for col in group_cols {
+        let var = mv.variables.get(col)?;
+        let n = var.ordered_levels().len();
+        product = product.saturating_mul(n.max(1));
+    }
+    Some(product)
 }

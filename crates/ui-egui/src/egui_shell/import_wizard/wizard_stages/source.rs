@@ -3,13 +3,17 @@
 use std::borrow::Cow;
 
 use curvebook_doc::LinkBorderColor;
-use egui::{RichText, Stroke, Ui};
+use egui::{CornerRadius, FontId, Pos2, RichText, Sense, Stroke, Ui, Vec2};
+use serde_json::json;
 
+use crate::dialogs_canvas::ImportThousandsSeparator;
 use crate::egui_shell::form_ctx::FormCtx;
-use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
+use crate::egui_shell::ui_kit::elided_galley;
+use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, Tokens, widgets};
 use crate::grid_view::ImportOriginKind;
 use crate::i18n::tr;
 use crate::import_state::{ImportState, SpreadsheetImportDestination, canonical_encoding_id};
+use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::{ImportModalCtx, ImportWizardPipelineDraft, attach_modal_disabled_tooltip, choice_pill, render_paste_clipboard_button};
@@ -47,26 +51,52 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
             let active = wiz.origin_kind == kind;
             let r = choice_pill(row, tokens, label, active, true);
             FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", label, Some(active.to_string()), true);
-            if r.clicked() {
+            if r.clicked() && wiz.origin_kind != kind {
+                let prev_kind = wiz.origin_kind;
+                match prev_kind {
+                    ImportOriginKind::Clipboard | ImportOriginKind::ExternalDelimitedFile => {
+                        state.saved_clipboard_header_rows = Some((wiz.header_rows, wiz.header_rows_chosen));
+                    }
+                    ImportOriginKind::InternalDataSheet => {
+                        state.saved_internal_data_source.clone_from(&wiz.source_sheet_id);
+                    }
+                    ImportOriginKind::InternalResultSheet => {
+                        state.saved_internal_result_source = Some((wiz.source_sheet_id.clone(), wiz.source_tab_id.clone()));
+                    }
+                    ImportOriginKind::XlsxWorkbook | ImportOriginKind::Reshape => {}
+                }
                 let w = wiz.to_mut();
                 w.origin_kind = kind;
                 if matches!(kind, ImportOriginKind::InternalDataSheet | ImportOriginKind::InternalResultSheet) {
                     w.set_header_rows(0);
                     w.header_rows_chosen = false;
+                } else if let Some((saved_hr, saved_chosen)) = state.saved_clipboard_header_rows {
+                    w.set_header_rows(saved_hr);
+                    w.header_rows_chosen = saved_chosen;
                 } else {
                     w.redetect_header_rows();
                 }
-                if kind == ImportOriginKind::InternalDataSheet && w.source_sheet_id.as_ref().is_none_or(|id| app.document().data_sheet(id).is_none())
-                {
-                    w.source_sheet_id = app.document().data_sheets.first().map(|d| d.id.clone());
-                    w.source_tab_id = None;
-                } else if kind == ImportOriginKind::InternalResultSheet
-                    && w.source_sheet_id.as_ref().is_none_or(|id| app.document().result_sheet(id).is_none())
-                {
-                    let first_rs =
-                        app.document().result_sheets.iter().find(|rs| rs.analyzable_data.is_some() || rs.tabs.iter().any(|t| !t.rows.is_empty()));
-                    w.source_sheet_id = first_rs.map(|rs| rs.id.clone());
-                    w.source_tab_id = first_rs.and_then(|rs| if rs.analyzable_data.is_some() { None } else { rs.tabs.first().map(|t| t.id.clone()) });
+                if kind == ImportOriginKind::InternalDataSheet {
+                    if let Some(saved_id) = state.saved_internal_data_source.as_ref().filter(|id| app.document().data_sheet(id).is_some()) {
+                        w.source_sheet_id = Some(saved_id.clone());
+                        w.source_tab_id = None;
+                    } else if w.source_sheet_id.as_ref().is_none_or(|id| app.document().data_sheet(id).is_none()) {
+                        w.source_sheet_id = app.document().data_sheets.first().map(|d| d.id.clone());
+                        w.source_tab_id = None;
+                    }
+                } else if kind == ImportOriginKind::InternalResultSheet {
+                    if let Some((Some(saved_id), saved_tab)) = state.saved_internal_result_source.as_ref()
+                        && app.document().result_sheet(saved_id).is_some()
+                    {
+                        w.source_sheet_id = Some(saved_id.clone());
+                        w.source_tab_id.clone_from(saved_tab);
+                    } else if w.source_sheet_id.as_ref().is_none_or(|id| app.document().result_sheet(id).is_none()) {
+                        let first_rs =
+                            app.document().result_sheets.iter().find(|rs| rs.analyzable_data.is_some() || rs.tabs.iter().any(|t| !t.rows.is_empty()));
+                        w.source_sheet_id = first_rs.map(|rs| rs.id.clone());
+                        w.source_tab_id =
+                            first_rs.and_then(|rs| if rs.analyzable_data.is_some() { None } else { rs.tabs.first().map(|t| t.id.clone()) });
+                    }
                 }
                 dirty = true;
             }
@@ -364,6 +394,13 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
 
         ui.add_space(4.0);
         ui.horizontal_wrapped(|row| {
+            if render_thousands_separator_selector(row, wiz, tokens, meta) {
+                dirty = true;
+            }
+        });
+
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|row| {
             let hdr = wiz.has_header_row();
             if FormCtx::modal(row, tokens, meta).modal_checkbox_with_tooltip(
                 "import_paste.opt.propagate_headers",
@@ -372,10 +409,16 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                 &ControlEnablement::enabled(),
                 tr(tokens.locale, "tooltip.import.wizard.propagate_headers"),
             ) {
-                wiz.to_mut().choose_header_rows(usize::from(!hdr));
+                if hdr {
+                    state.saved_nonzero_header_rows = Some(wiz.header_rows.max(1));
+                    wiz.to_mut().choose_header_rows(0);
+                } else {
+                    let restore = state.saved_nonzero_header_rows.filter(|&n| n >= 1).unwrap_or(1);
+                    wiz.to_mut().choose_header_rows(restore);
+                }
                 dirty = true;
             }
-            if render_header_rows_selector(row, wiz, tokens, meta) {
+            if render_header_rows_selector(row, wiz, state, tokens, meta) {
                 dirty = true;
             }
             FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
@@ -433,7 +476,109 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
     }
 }
 
-fn render_header_rows_selector(row: &mut Ui, wiz: &mut Cow<'_, ImportState>, tokens: &Tokens, meta: &mut FrameInspectMeta) -> bool {
+fn render_thousands_separator_selector(row: &mut Ui, wiz: &mut Cow<'_, ImportState>, tokens: &Tokens, meta: &mut FrameInspectMeta) -> bool {
+    let locale = tokens.locale;
+    let label = tr(locale, "import.wizard.thousands");
+    FormCtx::modal(row, tokens, &mut FrameInspectMeta::default()).label_with_tooltip(label, tr(locale, "tooltip.import.wizard.thousands"));
+    let current = wiz.thousands_separator;
+    let current_lbl = tr(locale, current.label_key());
+    let dec_sep = wiz.decimal_separator;
+    let conflict_reason = tr(locale, "tooltip.import.disabled.thousands_conflict");
+    let min_h = tokens.metrics.min_hit_target_pt;
+    let width = 124.0_f32;
+    let mut picked: Option<ImportThousandsSeparator> = None;
+    let dd = widgets::dropdown("import_paste.opt.thousands_sep", RichText::new(current_lbl).size(tokens.metrics.font_ui_small_pt))
+        .width(width)
+        .height(min_h)
+        .emphasized_border(true)
+        .accessible_name(format!("{label}: {current_lbl}"))
+        .show_ui(row, |popup_ui| {
+            let row_w = popup_ui.available_width().max(width - 8.0);
+            let row_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
+            for opt in ImportThousandsSeparator::ALL {
+                let opt_lbl = tr(locale, opt.label_key());
+                let is_selected = current == opt;
+                let conflicts = opt.conflicts_with_decimal(dec_sep);
+                let enabled = !conflicts;
+                let (row_rect, row_resp) =
+                    popup_ui.allocate_exact_size(Vec2::new(row_w, min_h), if enabled { Sense::click() } else { Sense::hover() });
+                if enabled {
+                    widgets::paint_hover_row(
+                        popup_ui,
+                        row_rect,
+                        CornerRadius::same(tokens.metrics.radius_md),
+                        row_resp.hovered(),
+                        is_selected,
+                        tokens,
+                    );
+                }
+                let fg = if !enabled {
+                    tokens.text_disabled
+                } else if is_selected {
+                    tokens.selected_accent_text()
+                } else {
+                    tokens.text_primary
+                };
+                let pad_x = tokens.metrics.space_md;
+                let text_x = row_rect.left() + pad_x;
+                let lbl_max_w = (row_rect.right() - pad_x - text_x).max(20.0);
+                let (lbl_galley, elided) = elided_galley(popup_ui.painter(), opt_lbl, row_font.clone(), fg, lbl_max_w, false);
+                popup_ui.painter().with_clip_rect(row_rect.shrink(tokens.metrics.space_xxs)).galley(
+                    Pos2::new(text_x, row_rect.center().y - lbl_galley.size().y * 0.5),
+                    lbl_galley,
+                    fg,
+                );
+                let a11y_item = opt_lbl.to_owned();
+                row_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::MenuItem, enabled, is_selected, a11y_item.clone()));
+                let disabled_reason = conflicts.then_some(conflict_reason);
+                if let Some(reason) = disabled_reason {
+                    attach_modal_disabled_tooltip(&row_resp, tokens, opt_lbl, reason);
+                }
+                meta.record_response(
+                    popup_ui,
+                    &row_resp,
+                    FrameInspectEntryInput {
+                        widget_id: &format!("import_paste.opt.thousands_sep.{}", opt.slug()),
+                        role: "menuitem",
+                        label: opt_lbl,
+                        command_id: None,
+                        value: Some(json!(is_selected)),
+                        enabled,
+                        disabled_reason,
+                        z_layer: ZLayer::ModalDropdown,
+                        ellipsized: elided,
+                        full_label: elided.then_some(opt_lbl),
+                    },
+                );
+                if enabled && row_resp.clicked() {
+                    picked = Some(opt);
+                    popup_ui.close();
+                }
+            }
+        });
+    FormCtx::modal(row, tokens, meta).record_modal(
+        &dd.response,
+        "import_paste.opt.thousands_sep",
+        "combobox",
+        label,
+        Some(current_lbl.to_owned()),
+        true,
+    );
+    if let Some(next) = picked
+        && next != current
+    {
+        return wiz.to_mut().choose_thousands_separator(next);
+    }
+    false
+}
+
+fn render_header_rows_selector(
+    row: &mut Ui,
+    wiz: &mut Cow<'_, ImportState>,
+    state: &mut ImportWizardPipelineDraft,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+) -> bool {
     let mut dirty = false;
     FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
         .label_with_tooltip(tr(tokens.locale, "import_preview.headers"), tr(tokens.locale, "tooltip.import.wizard.header_rows"));
@@ -450,6 +595,11 @@ fn render_header_rows_selector(row: &mut Ui, wiz: &mut Cow<'_, ImportState>, tok
             true,
         );
         if hrn.clicked() {
+            if n == 0 && wiz.header_rows >= 1 {
+                state.saved_nonzero_header_rows = Some(wiz.header_rows);
+            } else if n >= 1 {
+                state.saved_nonzero_header_rows = Some(n);
+            }
             wiz.to_mut().choose_header_rows(n);
             dirty = true;
         }
@@ -555,7 +705,7 @@ fn render_source_xlsx_controls(
     }
 
     ui.horizontal_wrapped(|row| {
-        if render_header_rows_selector(row, wiz, tokens, meta) {
+        if render_header_rows_selector(row, wiz, state, tokens, meta) {
             dirty = true;
         }
         row.separator();

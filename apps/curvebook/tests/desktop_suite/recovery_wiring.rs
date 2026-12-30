@@ -18,8 +18,8 @@ use eframe::egui;
 use serde_json::{Value, json};
 
 use crate::common::{
-    ChildGuard, NativeHarness, TempDirGuard, now_epoch_ms, reserve_ephemeral_port, send_control_lines, send_json_line, tcp_connect_loopback,
-    wait_for_token_file,
+    ChildGuard, InstrumentedJournalBackend, NativeHarness, TempDirGuard, now_epoch_ms, reserve_ephemeral_port, send_control_lines, send_json_line,
+    tcp_connect_loopback, wait_for_token_file,
 };
 
 fn open_recovered_window(
@@ -455,7 +455,7 @@ fn menu_commands_roll_back_state_and_bookkeeping_when_journal_write_fails() -> R
 
     let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: None, ..DesktopHostConfig::default() });
     let wid = rt.open_window(None, ViewportMetrics::default())?;
-    let (backend, handle) = crate::common::ToggleableFailingJournalBackend::new(false);
+    let (backend, handle) = InstrumentedJournalBackend::in_memory();
     let (journal, _) = CrashRecoveryJournal::open_or_recover(backend, "r17-11-menu", 60_000, 1_000)?;
     {
         let win = rt.window_mut(wid)?;
@@ -537,7 +537,7 @@ fn control_requests_roll_back_ui_and_journal_when_journal_write_fails() -> Resul
     let auth = ControlAuth::from_token("test-r17-11-control-rollback-token")?;
     let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: None, ..DesktopHostConfig::default() });
     let wid = rt.open_window(None, ViewportMetrics::default())?;
-    let (backend, handle) = crate::common::ToggleableFailingJournalBackend::new(false);
+    let (backend, handle) = InstrumentedJournalBackend::in_memory();
     let (journal, _) = CrashRecoveryJournal::open_or_recover(backend, "r17-11-ctrl", 60_000, 1_000)?;
     {
         let win = rt.window_mut(wid)?;
@@ -607,93 +607,11 @@ fn control_requests_roll_back_ui_and_journal_when_journal_write_fails() -> Resul
 
 #[test]
 fn desktop_post_publication_clear_journal_failure_preserves_edit_and_matches_recovery() -> Result<(), Box<dyn std::error::Error>> {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    struct ClearFailDirBackend {
-        inner: DirectoryJournalBackend,
-        fail_clear: Arc<AtomicBool>,
-        fail_snapshot: Arc<AtomicBool>,
-    }
-    impl JournalBackend for ClearFailDirBackend {
-        fn acquire_lease(
-            &mut self,
-            lease: &curvebook_format::JournalLockLease,
-            now_epoch_ms: u64,
-        ) -> Result<Option<curvebook_format::JournalLockLease>, curvebook_format::FormatError> {
-            self.inner.acquire_lease(lease, now_epoch_ms)
-        }
-        fn renew_lease(&mut self, lease: &curvebook_format::JournalLockLease, now_epoch_ms: u64) -> Result<(), curvebook_format::FormatError> {
-            self.inner.renew_lease(lease, now_epoch_ms)
-        }
-        fn release_lease(&mut self, owner_id: &str) -> Result<(), curvebook_format::FormatError> {
-            self.inner.release_lease(owner_id)
-        }
-        fn read_lease(&self) -> Result<Option<curvebook_format::JournalLockLease>, curvebook_format::FormatError> {
-            self.inner.read_lease()
-        }
-        fn write_snapshot_atomic(&mut self, bytes: &[u8]) -> Result<(), curvebook_format::FormatError> {
-            if self.fail_snapshot.load(Ordering::Acquire) {
-                return Err(curvebook_format::FormatError::Io(String::from("injected pre-pub snapshot failure")));
-            }
-            self.inner.write_snapshot_atomic(bytes)
-        }
-        fn write_snapshot_with_seq(&mut self, bytes: &[u8], covered_seq: u64) -> Result<(), curvebook_format::FormatError> {
-            if self.fail_snapshot.load(Ordering::Acquire) {
-                return Err(curvebook_format::FormatError::Io(String::from("injected pre-pub snapshot failure")));
-            }
-            self.inner.write_snapshot_with_seq(bytes, covered_seq)
-        }
-        fn write_snapshot_with_seq_outcome(
-            &mut self,
-            bytes: &[u8],
-            covered_seq: u64,
-        ) -> Result<curvebook_format::SnapshotPublishOutcome, curvebook_format::FormatError> {
-            if self.fail_snapshot.load(Ordering::Acquire) {
-                return Err(curvebook_format::FormatError::Io(String::from("injected pre-pub snapshot failure")));
-            }
-            self.inner.write_snapshot_with_seq_outcome(bytes, covered_seq)
-        }
-        fn read_snapshot(&self) -> Result<Option<Vec<u8>>, curvebook_format::FormatError> {
-            self.inner.read_snapshot()
-        }
-        fn read_snapshot_covered_seq(&self) -> Result<Option<u64>, curvebook_format::FormatError> {
-            self.inner.read_snapshot_covered_seq()
-        }
-        fn read_snapshot_covered_seq_for(&self, snapshot_bytes: &[u8]) -> Result<Option<u64>, curvebook_format::FormatError> {
-            self.inner.read_snapshot_covered_seq_for(snapshot_bytes)
-        }
-        fn clear_snapshot_covered_seq(&mut self) -> Result<(), curvebook_format::FormatError> {
-            self.inner.clear_snapshot_covered_seq()
-        }
-        fn append_journal_line(&mut self, ndjson_line: &str) -> Result<(), curvebook_format::FormatError> {
-            self.inner.append_journal_line(ndjson_line)
-        }
-        fn read_journal_bytes(&self) -> Result<Vec<u8>, curvebook_format::FormatError> {
-            self.inner.read_journal_bytes()
-        }
-        fn replace_journal_bytes_atomic(&mut self, bytes: &[u8]) -> Result<(), curvebook_format::FormatError> {
-            self.inner.replace_journal_bytes_atomic(bytes)
-        }
-        fn clear_journal(&mut self) -> Result<(), curvebook_format::FormatError> {
-            if self.fail_clear.load(Ordering::Acquire) {
-                return Err(curvebook_format::FormatError::Io(String::from("injected post-pub clear_journal failure")));
-            }
-            self.inner.clear_journal()
-        }
-    }
-
     let dir = TempDirGuard::new("cb001-desktop-post-pub")?;
     let recovery_dir = dir.child("recovery");
     let viewport = ViewportMetrics::new(1024.0, 640.0, 1.0);
-    let fail_clear = Arc::new(AtomicBool::new(false));
-    let fail_snapshot = Arc::new(AtomicBool::new(false));
 
-    let backend = ClearFailDirBackend {
-        inner: DirectoryJournalBackend::open_dir(&recovery_dir)?,
-        fail_clear: Arc::clone(&fail_clear),
-        fail_snapshot: Arc::clone(&fail_snapshot),
-    };
+    let (backend, handle) = InstrumentedJournalBackend::new(DirectoryJournalBackend::open_dir(&recovery_dir)?);
     let (journal, _) = CrashRecoveryJournal::open_or_recover(backend, "cb001-owner-1", 1_000, 1_000)?;
     let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: None, ..DesktopHostConfig::default() });
     let wid = rt.open_window(None, viewport)?;
@@ -709,18 +627,18 @@ fn desktop_post_publication_clear_journal_failure_preserves_edit_and_matches_rec
     }
 
     // 1. Pre-publication failure must roll back in-memory state (recovery won't recognize it).
-    fail_snapshot.store(true, Ordering::Release);
+    handle.set_fail_snapshot(true);
     {
         let win = rt.window_mut(wid)?;
         assert!(win.execute_and_journal("edit.undo", json!({})).is_err());
         let ds = win.app().document().data_sheet(&SheetId::new("s1")).ok_or("missing s1")?;
         assert_eq!(ds.cell(CellCoord::new(0, 0, 0)).and_then(|c| c.active_number()), Some(20.0));
     }
-    fail_snapshot.store(false, Ordering::Release);
+    handle.set_fail_snapshot(false);
 
     // 2. Post-publication clear_journal failure must preserve the matching edit (`edit.undo` -> 10.0)
     //    and a UI-intent checkpoint (`99.0`) on the desktop window AND match recovery on reopen.
-    fail_clear.store(true, Ordering::Release);
+    handle.set_fail_clear(true);
     {
         let win = rt.window_mut(wid)?;
         win.execute_and_journal("edit.undo", json!({}))?;
@@ -1096,82 +1014,11 @@ fn open_window_isolates_when_primary_recovery_snapshot_is_unreadable() -> Result
 #[test]
 fn desktop_ui_incremental_wal_skips_checkpoints_recovers_rolls_back_and_compacts_on_limit() -> Result<(), Box<dyn std::error::Error>> {
     use curvebook_format::recovery::JournalLimits;
-    use curvebook_format::{FormatError, JournalLockLease, MemoryJournalBackend};
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    };
 
-    #[derive(Clone)]
-    struct SharedCounts {
-        snapshots: Arc<AtomicUsize>,
-        appends: Arc<AtomicUsize>,
-        renews: Arc<AtomicUsize>,
-        fail_append: Arc<AtomicBool>,
-        inner: Arc<curvebook_platform::sync::Mutex<MemoryJournalBackend>>,
-    }
-
-    struct CountingMemBackend(SharedCounts);
-
-    impl JournalBackend for CountingMemBackend {
-        fn acquire_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<Option<JournalLockLease>, FormatError> {
-            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.acquire_lease(lease, now_epoch_ms)
-        }
-        fn renew_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<(), FormatError> {
-            self.0.renews.fetch_add(1, Ordering::AcqRel);
-            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.renew_lease(lease, now_epoch_ms)
-        }
-        fn release_lease(&mut self, owner_id: &str) -> Result<(), FormatError> {
-            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.release_lease(owner_id)
-        }
-        fn read_lease(&self) -> Result<Option<JournalLockLease>, FormatError> {
-            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.read_lease()
-        }
-        fn write_snapshot_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
-            self.0.snapshots.fetch_add(1, Ordering::AcqRel);
-            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.write_snapshot_atomic(bytes)
-        }
-        fn write_snapshot_with_seq(&mut self, bytes: &[u8], covered_seq: u64) -> Result<(), FormatError> {
-            self.0.snapshots.fetch_add(1, Ordering::AcqRel);
-            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.write_snapshot_with_seq(bytes, covered_seq)
-        }
-        fn read_snapshot(&self) -> Result<Option<Vec<u8>>, FormatError> {
-            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.read_snapshot()
-        }
-        fn read_snapshot_covered_seq(&self) -> Result<Option<u64>, FormatError> {
-            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.read_snapshot_covered_seq()
-        }
-        fn clear_snapshot_covered_seq(&mut self) -> Result<(), FormatError> {
-            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.clear_snapshot_covered_seq()
-        }
-        fn append_journal_line(&mut self, ndjson_line: &str) -> Result<(), FormatError> {
-            if self.0.fail_append.load(Ordering::Acquire) {
-                return Err(FormatError::Io(String::from("injected desktop incremental WAL failure")));
-            }
-            self.0.appends.fetch_add(1, Ordering::AcqRel);
-            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.append_journal_line(ndjson_line)
-        }
-        fn read_journal_bytes(&self) -> Result<Vec<u8>, FormatError> {
-            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.read_journal_bytes()
-        }
-        fn replace_journal_bytes_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
-            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.replace_journal_bytes_atomic(bytes)
-        }
-        fn clear_journal(&mut self) -> Result<(), FormatError> {
-            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.clear_journal()
-        }
-    }
-
-    let counts = SharedCounts {
-        snapshots: Arc::new(AtomicUsize::new(0)),
-        appends: Arc::new(AtomicUsize::new(0)),
-        renews: Arc::new(AtomicUsize::new(0)),
-        fail_append: Arc::new(AtomicBool::new(false)),
-        inner: Arc::new(curvebook_platform::sync::Mutex::new(MemoryJournalBackend::new())),
-    };
+    let (backend, handle) = InstrumentedJournalBackend::in_memory();
+    handle.set_fail_append_message("injected desktop incremental WAL failure");
     let limits = JournalLimits { max_records: 3, ..JournalLimits::default() };
-    let (journal, _) =
-        CrashRecoveryJournal::open_or_recover_with_limits(CountingMemBackend(counts.clone()), "r30-15-ui", 300_000, now_epoch_ms(), limits)?;
+    let (journal, _) = CrashRecoveryJournal::open_or_recover_with_limits(backend, "r30-15-ui", 300_000, now_epoch_ms(), limits)?;
 
     let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: None, ..DesktopHostConfig::default() });
     let wid = rt.open_window(None, ViewportMetrics::new(1100.0, 720.0, 1.0))?;
@@ -1184,8 +1031,8 @@ fn desktop_ui_incremental_wal_skips_checkpoints_recovers_rolls_back_and_compacts
         win.attach_recovery_journal(journal);
         let _ = win.checkpoint_recovery_journal()?;
     }
-    assert_eq!(counts.snapshots.load(Ordering::Acquire), 1);
-    counts.renews.store(0, Ordering::Release);
+    assert_eq!(handle.snapshot_count(), 1);
+    handle.reset_renews();
 
     let mut h = NativeHarness::new(CurveBookNativeApp::new(rt, wid, None));
     h.settle(2);
@@ -1195,9 +1042,9 @@ fn desktop_ui_incremental_wal_skips_checkpoints_recovers_rolls_back_and_compacts
     let c1 = h.app.inspect_meta().find_by_widget_id("grid.cell.1.0.0").ok_or("missing cell 1")?.clipped_rect.center();
     h.click_pos(c0);
     h.click_pos(c1);
-    assert_eq!(counts.snapshots.load(Ordering::Acquire), 1);
-    assert_eq!(counts.appends.load(Ordering::Acquire), 0);
-    assert_eq!(counts.renews.load(Ordering::Acquire), 0);
+    assert_eq!(handle.snapshot_count(), 1);
+    assert_eq!(handle.append_count(), 0);
+    assert_eq!(handle.renew_count(), 0);
 
     // 2. Interactive cell edits append incremental WAL records with zero full-project checkpoints.
     for (row, text) in [(0usize, "11.5"), (1usize, "22.5")] {
@@ -1209,14 +1056,14 @@ fn desktop_ui_incremental_wal_skips_checkpoints_recovers_rolls_back_and_compacts
         ]);
         let _ = h.step_events(Vec::new());
     }
-    assert_eq!(counts.snapshots.load(Ordering::Acquire), 1, "interactive cell edits must not checkpoint the full project (R30.15)");
-    assert_eq!(counts.appends.load(Ordering::Acquire), 2, "each cell edit must append one incremental WAL entry");
-    assert_eq!(counts.renews.load(Ordering::Acquire), 0);
+    assert_eq!(handle.snapshot_count(), 1, "interactive cell edits must not checkpoint the full project (R30.15)");
+    assert_eq!(handle.append_count(), 2, "each cell edit must append one incremental WAL entry");
+    assert_eq!(handle.renew_count(), 0);
 
     // 3. Injected journal write failure rolls back cell edit atomically without advancing dirty_commands (`R17.11`).
     let seq_before_fail = h.app.runtime().window(wid)?.app().mutation_seq();
     let dirty_before_fail = h.app.runtime().window(wid)?.dirty_commands().to_vec();
-    counts.fail_append.store(true, Ordering::Release);
+    handle.set_fail_append(true);
     let c2 = h.app.inspect_meta().find_by_widget_id("grid.cell.2.0.0").ok_or("missing cell 2")?.clipped_rect.center();
     h.double_click_pos(c2);
     let _ = h.step_events(vec![
@@ -1234,7 +1081,7 @@ fn desktop_ui_incremental_wal_skips_checkpoints_recovers_rolls_back_and_compacts
     }
 
     // 4. Clearing the fault lets edit #3 append incrementally, and edit #4 exceeds `max_records=3` to auto-compact via checkpoint.
-    counts.fail_append.store(false, Ordering::Release);
+    handle.set_fail_append(false);
     for (row, text) in [(2usize, "33.5"), (3usize, "44.5")] {
         let pos = h.app.inspect_meta().find_by_widget_id(&format!("grid.cell.{row}.0.0")).ok_or("missing cell")?.clipped_rect.center();
         h.double_click_pos(pos);
@@ -1244,12 +1091,12 @@ fn desktop_ui_incremental_wal_skips_checkpoints_recovers_rolls_back_and_compacts
         ]);
         let _ = h.step_events(Vec::new());
     }
-    assert_eq!(counts.appends.load(Ordering::Acquire), 3, "3rd edit appends before limit triggers compaction on 4th");
-    assert_eq!(counts.snapshots.load(Ordering::Acquire), 2, "4th edit exceeding max_records=3 must auto-compact with one checkpoint");
+    assert_eq!(handle.append_count(), 3, "3rd edit appends before limit triggers compaction on 4th");
+    assert_eq!(handle.snapshot_count(), 2, "4th edit exceeding max_records=3 must auto-compact with one checkpoint");
     drop(h);
 
     // 5. Crash recovery reproduces all four committed cell edits cleanly.
-    let backend_snap = counts.inner.lock().map_err(|e| e.to_string())?.clone();
+    let backend_snap = handle.snapshot_backend()?;
     let (recovered, _, _) = Session::open_with_recovery(backend_snap, "r30-15-rec", 300_000, now_epoch_ms().saturating_add(400_000))?;
     let rec_ds = recovered.document().data_sheet(&SheetId::new("s-inc")).ok_or("missing recovered s-inc")?;
     for (row, expected) in [(0, 11.5), (1, 22.5), (2, 33.5), (3, 44.5)] {
@@ -1261,12 +1108,8 @@ fn desktop_ui_incremental_wal_skips_checkpoints_recovers_rolls_back_and_compacts
 #[test]
 fn read_only_control_and_export_all_tables_skip_lease_renewals() -> Result<(), Box<dyn std::error::Error>> {
     use curvebook::desktop_host::{DesktopHostEvent, NativeFileDialogAdapter, NativeFileDialogRequest};
-    use curvebook_format::{FormatError, JournalLockLease, MemoryJournalBackend};
     use std::path::PathBuf;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
+    use std::sync::Arc;
 
     #[derive(Debug)]
     struct FixedDirPicker(PathBuf);
@@ -1276,63 +1119,10 @@ fn read_only_control_and_export_all_tables_skip_lease_renewals() -> Result<(), B
         }
     }
 
-    struct RenewCountingBackend {
-        inner: MemoryJournalBackend,
-        renews: Arc<AtomicUsize>,
-    }
-
-    impl JournalBackend for RenewCountingBackend {
-        fn acquire_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<Option<JournalLockLease>, FormatError> {
-            self.inner.acquire_lease(lease, now_epoch_ms)
-        }
-        fn renew_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<(), FormatError> {
-            self.renews.fetch_add(1, Ordering::AcqRel);
-            self.inner.renew_lease(lease, now_epoch_ms)
-        }
-        fn release_lease(&mut self, owner_id: &str) -> Result<(), FormatError> {
-            self.inner.release_lease(owner_id)
-        }
-        fn read_lease(&self) -> Result<Option<JournalLockLease>, FormatError> {
-            self.inner.read_lease()
-        }
-        fn write_snapshot_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
-            self.inner.write_snapshot_atomic(bytes)
-        }
-        fn write_snapshot_with_seq(&mut self, bytes: &[u8], covered_seq: u64) -> Result<(), FormatError> {
-            self.inner.write_snapshot_with_seq(bytes, covered_seq)
-        }
-        fn read_snapshot(&self) -> Result<Option<Vec<u8>>, FormatError> {
-            self.inner.read_snapshot()
-        }
-        fn read_snapshot_covered_seq(&self) -> Result<Option<u64>, FormatError> {
-            self.inner.read_snapshot_covered_seq()
-        }
-        fn clear_snapshot_covered_seq(&mut self) -> Result<(), FormatError> {
-            self.inner.clear_snapshot_covered_seq()
-        }
-        fn append_journal_line(&mut self, ndjson_line: &str) -> Result<(), FormatError> {
-            self.inner.append_journal_line(ndjson_line)
-        }
-        fn read_journal_bytes(&self) -> Result<Vec<u8>, FormatError> {
-            self.inner.read_journal_bytes()
-        }
-        fn replace_journal_bytes_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
-            self.inner.replace_journal_bytes_atomic(bytes)
-        }
-        fn clear_journal(&mut self) -> Result<(), FormatError> {
-            self.inner.clear_journal()
-        }
-    }
-
     let dir = TempDirGuard::new("cb345-readonly-no-renew")?;
     let export_dir = dir.child("all-tables-out");
-    let renews = Arc::new(AtomicUsize::new(0));
-    let (journal, _) = CrashRecoveryJournal::open_or_recover(
-        RenewCountingBackend { inner: MemoryJournalBackend::new(), renews: Arc::clone(&renews) },
-        "cb345-owner",
-        40,
-        now_epoch_ms(),
-    )?;
+    let (backend, handle) = InstrumentedJournalBackend::in_memory();
+    let (journal, _) = CrashRecoveryJournal::open_or_recover(backend, "cb345-owner", 40, now_epoch_ms())?;
 
     let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: None, ..DesktopHostConfig::default() });
     let wid = rt.open_window(None, ViewportMetrics::default())?;
@@ -1354,7 +1144,7 @@ fn read_only_control_and_export_all_tables_skip_lease_renewals() -> Result<(), B
 
     // Wait past the 10 ms short-TTL renewal interval so any unguarded renewal path WOULD fire.
     std::thread::sleep(Duration::from_millis(15));
-    renews.store(0, Ordering::Release);
+    handle.reset_renews();
 
     // 1. Read-only control commands must not renew the recovery lease (`CB-345`).
     let auth = ControlAuth::from_token("cb345-readonly-control-token")?;
@@ -1368,7 +1158,7 @@ fn read_only_control_and_export_all_tables_skip_lease_renewals() -> Result<(), B
         let (lines, quit) = send_control_lines(win, &auth, &reqs)?;
         assert!(!quit && lines.iter().all(|v| v["ok"] == json!(true)));
     }
-    assert_eq!(renews.load(Ordering::Acquire), 0, "read-only control commands must not renew recovery lease");
+    assert_eq!(handle.renew_count(), 0, "read-only control commands must not renew recovery lease");
 
     // 2. Read-only engine command and multi-table CSV export must not renew the recovery lease (`CB-345`).
     rt.window_mut(wid)?.execute_and_journal("table.exportCsv", json!({ "sheet_id": "t1" }))?;
@@ -1377,7 +1167,7 @@ fn read_only_control_and_export_all_tables_skip_lease_renewals() -> Result<(), B
         .ok_or("missing export outcome")?;
     assert_eq!(export_out.action, "native_file_dialog.completed:ui.export.allTablesCsv");
     assert!(export_dir.join("Table One.csv").is_file() && export_dir.join("Table Two.csv").is_file());
-    assert_eq!(renews.load(Ordering::Acquire), 0, "export_all_tables_to_dir and read-only commands must not renew recovery lease");
+    assert_eq!(handle.renew_count(), 0, "export_all_tables_to_dir and read-only commands must not renew recovery lease");
 
     // 3. Disjoint-borrow clipboard copy still copies the active data table cleanly (`CB-344`).
     let copy_out = rt.dispatch(DesktopHostEvent::ClipboardCopy { window_id: wid })?;
@@ -1387,11 +1177,11 @@ fn read_only_control_and_export_all_tables_skip_lease_renewals() -> Result<(), B
         "expected copied TSV to contain active table cell value, got {:?}",
         rt.clipboard_text()
     );
-    assert_eq!(renews.load(Ordering::Acquire), 0);
+    assert_eq!(handle.renew_count(), 0);
 
     // 4. Once a genuine mutating command runs past the 10 ms interval, the lease renews once.
     rt.window_mut(wid)?.execute_and_journal("table.setCell", json!({ "sheet_id": "t2", "row": 1, "col": 0, "value": 56.5 }))?;
-    assert_eq!(renews.load(Ordering::Acquire), 1, "mutating command past interval must renew recovery lease once");
+    assert_eq!(handle.renew_count(), 1, "mutating command past interval must renew recovery lease once");
     Ok(())
 }
 

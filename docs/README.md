@@ -13,8 +13,8 @@ These pages are published on the documentation site by `cargo xtask docs-site`. 
 | [Example workflows](reference/workflows/dose-response-curve-ec50.md) | Worked guides paired with built-in Welcome Hub examples: [dose–response EC50](reference/workflows/dose-response-curve-ec50.md), [one-way ANOVA & Tukey](reference/workflows/one-way-anova-tukey-export.md), [Kaplan–Meier survival](reference/workflows/kaplan-meier-survival-log-rank.md), [two-group Welch/Mann–Whitney](reference/workflows/two-group-comparisons.md), [two-way ANOVA](reference/workflows/two-way-anova-interaction.md), [tidy qPCR formulas](reference/workflows/qpcr-tidy-calculated-variables.md), [linear regression & live equation](reference/workflows/linear-regression-equation.md), [contingency & ROC](reference/workflows/contingency-and-roc-curve.md), [nested *t*-test](reference/workflows/nested-t-test-pseudoreplication.md), and [publication figure](reference/workflows/make-a-publication-figure.md) |
 | [File conversion](reference/workflows/convert-pzfx-files-to-csv.md) | Converting `.pzfx` and `.prism` files to CSV, TSV, or CurveBook projects |
 | [Beginner's guide (MCP)](mcp-for-beginners.md) | Connecting an AI assistant, a first analysis, and saving work |
-| [Concepts](reference/concepts.md), [tables](reference/tables.md), [analyses](reference/analyses.md), [interpreting results](reference/interpreting-results.md), [curve fitting](reference/fitting.md), [graphs](reference/graphs.md), [files](reference/files.md), [settings](reference/settings.md) | What CurveBook does and how its parts fit together |
-| [Automation: MCP](reference/automation/mcp.md), [CLI](reference/automation/cli.md), [control protocol and batch](reference/automation/control-and-batch.md) | Reference for driving CurveBook from scripts and AI assistants |
+| [Concepts](reference/concepts.md), [defaults & why](reference/defaults.md), [tables](reference/tables.md), [analyses](reference/analyses.md), [interpreting results](reference/interpreting-results.md), [curve fitting](reference/fitting.md), [graphs](reference/graphs.md), [files](reference/files.md), [settings](reference/settings.md) | What CurveBook does, why it chooses its defaults, and how its parts fit together |
+| [Power-user guide](reference/power-users.md), [Automation: MCP](reference/automation/mcp.md), [CLI](reference/automation/cli.md), [control protocol and batch](reference/automation/control-and-batch.md), [batch recipes](reference/automation/batch-recipes.md) | Reference for keyboard-first workflows, pre-flight audits, scripts, batch manifests, and AI assistants |
 | [Troubleshooting & known issues](reference/troubleshooting.md) | Install problems, fonts, MCP connections, error codes, and the current release's known issues |
 | [Privacy & security](reference/privacy-security.md) and [glossary](reference/glossary.md) | Privacy, licences, security, and terms |
 
@@ -35,7 +35,7 @@ Read [AGENTS.md](../AGENTS.md), [known pitfalls](pitfalls.md), [engineering pitf
 | [Design language](design-language.md) | App-chrome visual rules: colour, surfaces, spacing, type, controls, icons, motion, figure colour (`V10.1`–`V10.4`), and visual gates |
 | [Visualisation philosophy](visualisation-philosophy.md) | How figures convey observations, study design, comparisons and uncertainty across outputs (`VP1`–`VP8`) |
 | [Figure design](figure-design.md) | Publication-figure visual rules: shared figure style (`F1`–`F6`), typography, honest defaults, integrity/data-ink, layout pages, and figure review checklist |
-| [Interface & usability design](interface-design.md) | Behaviour: platform conventions, keyboard, focus, dialogs, labels, messages, non-visual accessibility, and usability review (U1–U12) |
+| [Interface & usability design](interface-design.md) | Behaviour: platform conventions, keyboard, focus, dialogs, labels, messages, non-visual accessibility, and usability review (U1–U13) |
 | [Documentation design](documentation-design.md) | User manual: audiences and page types, writing rules, tutorial rules T1–T11, troubleshooting, label sync, and release notes |
 | [Extending CurveBook](extending.md) | Where and how to add commands, analyses, models, formats, cursors, locales, migrations, and assets |
 | [Command IDs](command-ids.md) and [command reference](commands.md) | Naming and replay stability; generated engine command catalog (`cargo xtask commands`) |
@@ -63,7 +63,7 @@ Read [AGENTS.md](../AGENTS.md), [known pitfalls](pitfalls.md), [engineering pitf
 | [Unreleased notes](release/unreleased-notes.md) | Draft scientist-facing release notes for changes since the latest tagged release |
 | [Desktop smoke QA](release/desktop-smoke-qa.md) | Manual desktop walkthrough for each release |
 | [Windows signing](release/windows-signing.md) | Microsoft Store MSIX submission and Certum Cloud Authenticode signing for standalone `.msi` installers |
-| [GitHub Pages site](release/github-pages.md) | Design decisions, preview, checks, and publication for [`index.html`](index.html), [`compare.html`](compare.html), [`faq.html`](faq.html), [`linux.html`](linux.html), [`open-pzfx-files.html`](open-pzfx-files.html), [`privacy.html`](privacy.html), [`pzfx-format-specification.html`](pzfx-format-specification.html), [`releases.html`](releases.html), [`statistical-methods.html`](statistical-methods.html), [`tutorials.html`](tutorials.html), [`verification.html`](verification.html), [`404.html`](404.html), [`site.css`](site.css), and the generated manual |
+| [GitHub Pages site](release/github-pages.md) | Design decisions, preview, checks, and publication for [`index.html`](index.html), [`automation.html`](automation.html), [`compare.html`](compare.html), [`faq.html`](faq.html), [`linux.html`](linux.html), [`open-pzfx-files.html`](open-pzfx-files.html), [`privacy.html`](privacy.html), [`pzfx-format-specification.html`](pzfx-format-specification.html), [`releases.html`](releases.html), [`statistical-methods.html`](statistical-methods.html), [`tutorials.html`](tutorials.html), [`verification.html`](verification.html), [`404.html`](404.html), [`site.css`](site.css), and the generated manual and `releases.xml` Atom feed |
 | [Images](images/) | Clean-room screenshots, attributed in [ASSETS.md](../ASSETS.md) |
 
 ## History
@@ -74,11 +74,11 @@ Historical roadmap milestones, legacy ID mappings, and archived evidence records
 
 | Folder | Holds |
 |---|---|
-| top level | Entry points, gate-checked governance files (`ROADMAP.md`, `STATUS.md`, `gui-workflows.md`), generated `commands.md`, contributor guides the documentation site links to, and the Pages files (`index.html`, `compare.html`, `faq.html`, `linux.html`, `open-pzfx-files.html`, `privacy.html`, `pzfx-format-specification.html`, `releases.html`, `statistical-methods.html`, `tutorials.html`, `verification.html`, `404.html`, `site.css`) |
+| top level | Entry points, gate-checked governance files (`ROADMAP.md`, `STATUS.md`, `gui-workflows.md`), generated `commands.md`, contributor guides the documentation site links to, and the Pages files (`index.html`, `automation.html`, `compare.html`, `faq.html`, `linux.html`, `open-pzfx-files.html`, `privacy.html`, `pzfx-format-specification.html`, `releases.html`, `statistical-methods.html`, `tutorials.html`, `verification.html`, `404.html`, `site.css`) |
 | `reference/` | User documentation rendered to the documentation site |
 | `implementation/` | Domain and desktop GUI layout specifications |
 | `evidence/` | Living capability evidence checklists |
 | `release/` | Release and website procedures |
-| `schemas/`, `images/` | Generated schemas and attributed screenshots (manual HTML and `_root/{sitemap.xml,llms.txt,llms-full.txt,agents.md,skill.md,.well-known/mcp/server-card.json}` are generated in CI into `target/docs-manual/` by `.github/workflows/pages.yml`) |
+| `schemas/`, `images/` | Generated schemas and attributed screenshots (manual HTML and `_root/{sitemap.xml,releases.xml,llms.txt,llms-full.txt,agents.md,skill.md,.well-known/mcp/server-card.json}` are generated in CI into `target/docs-manual/` by `.github/workflows/pages.yml`) |
 
 Add new guides to this index and update every repository link when moving a document. Regenerate command references and schemas through their `cargo xtask` commands.

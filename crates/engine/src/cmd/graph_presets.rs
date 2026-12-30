@@ -9,7 +9,7 @@
 use curvebook_doc::{
     ConnectingLineStyle, DiagnosticPlotKind, ErrorBarMetric, ErrorBarSpec, GraphKind, GraphSpec, GraphicalDataObject, GroupedArrangement,
     HistogramDisplayStyle, LineConnectionKind, PartsOfWholeLayout, ReplicateLineMode, ReplicateOverlayStyle, SmallNErrorBars, SummaryMeasure,
-    SurvivalDisplayMetric, TableKind, WhiskerMethod,
+    SurvivalDisplayMetric, TableKind, WhiskerMethod, default_marker_shape,
 };
 use curvebook_palette::{LineDashStyle, MarkerStyle, Rgba8};
 use serde_json::{Map, Value, json};
@@ -444,6 +444,20 @@ pub mod presets {
         supports_survival_options: false,
     };
 
+    pub const PARTS_STACKED_BAR: GraphPreset = GraphPreset {
+        id: "parts.stacked_bar",
+        aliases: &["stacked_fraction_bar", "parts.stacked_fraction_bar"],
+        graph_kind: GraphKind::PartsOfWhole,
+        compatible_tables: &[TableKind::PartsOfWhole],
+        promotes_contingency: false,
+        grouped_arrangement: None,
+        histogram: None,
+        gdo: GraphPresetGdo::PartsOfWhole { layout: PartsOfWholeLayout::StackedFractionBar, show_center_total: false },
+        error_bars: GraphPresetErrorBars::None,
+        supports_summary_measure: false,
+        supports_survival_options: false,
+    };
+
     pub const MV_BUBBLE: GraphPreset = GraphPreset {
         id: "mv.bubble",
         aliases: &[],
@@ -541,6 +555,7 @@ pub const GRAPH_PRESETS: &[GraphPreset] = &[
     presets::SURVIVAL_KM,
     presets::PARTS_DONUT,
     presets::PARTS_PIE,
+    presets::PARTS_STACKED_BAR,
     presets::MV_BUBBLE,
     presets::DIAG_HEATMAP,
     presets::DIAG_VOLCANO,
@@ -587,10 +602,11 @@ impl GraphPreset {
         effective_arrangement != Some(GroupedArrangement::Stacked)
     }
 
-    /// Build the default [`GraphicalDataObject`] for one series using `color` and `options`.
+    /// Build the default [`GraphicalDataObject`] for the series in zero-based palette slot `slot`, which
+    /// also picks its marker shape (`F2.5`), using `color` and `options`.
     #[must_use]
-    pub fn build_gdo(&self, color: Rgba8, options: &GraphPresetOptions) -> GraphicalDataObject {
-        let marker = MarkerStyle { fill_color: color, stroke_color: color, ..MarkerStyle::default() };
+    pub fn build_gdo(&self, slot: usize, color: Rgba8, options: &GraphPresetOptions) -> GraphicalDataObject {
+        let marker = MarkerStyle { shape: default_marker_shape(slot), fill_color: color, stroke_color: color, ..MarkerStyle::default() };
         let summary = options.summary_measure.unwrap_or(SummaryMeasure::Mean);
         match self.gdo {
             GraphPresetGdo::ScatterPoints => GraphicalDataObject::ScatterAndLine {
@@ -688,7 +704,7 @@ pub fn find_graph_preset(option_id: &str) -> Option<&'static GraphPreset> {
 #[must_use]
 pub const fn default_preset_for_kind(kind: GraphKind) -> &'static GraphPreset {
     match kind {
-        GraphKind::Xy => &presets::XY_SCATTER_LINE,
+        GraphKind::Xy => &presets::XY_SCATTER,
         GraphKind::Column => &presets::COL_ALIGNED_DOT,
         GraphKind::Grouped => &presets::GROUPED_ALIGNED_DOT,
         GraphKind::Contingency => &presets::GROUPED_INTERLEAVED,
@@ -868,6 +884,8 @@ fn apply_graph_preset_inner(
     reset_series_style: bool,
     apply_preset_defaults: bool,
 ) {
+    let was_histogram = spec.kind == GraphKind::Histogram;
+    let prev_cumulative = spec.histogram.cumulative;
     spec.kind = resolved_kind;
 
     let effective_arrangement =
@@ -893,11 +911,14 @@ fn apply_graph_preset_inner(
             options.histogram_cumulative
         };
         if let Some(cum) = cum {
+            let cum_changed = !was_histogram || prev_cumulative != cum;
             spec.histogram.cumulative = cum;
-            spec.histogram.output_mode = spec.histogram.output_mode.with_cumulative(cum);
-            let cur_y = spec.y_axis.title.trim();
-            if cur_y.is_empty() || cur_y == "Y" || super::graph::is_default_frequency_y_title(cur_y) {
-                spec.y_axis.title = spec.histogram.output_mode.label().to_owned();
+            if cum_changed || reset_series_style {
+                spec.histogram.output_mode = spec.histogram.output_mode.with_cumulative(cum);
+                let cur_y = spec.y_axis.title.trim();
+                if cur_y.is_empty() || cur_y == "Y" || super::graph::is_default_frequency_y_title(cur_y) {
+                    spec.y_axis.title = spec.histogram.output_mode.label().to_owned();
+                }
             }
         }
     }
@@ -919,17 +940,17 @@ fn apply_graph_preset_inner(
 
     for (idx, series) in spec.series.iter_mut().enumerate() {
         let color = spec.palette.color_at(idx);
-        series.gdo = preset.build_gdo(color, options);
+        series.gdo = preset.build_gdo(idx, color, options);
         series.y_error_bars = resolved_y_error_bars;
         series.palette_slot = Some(idx);
         series.style_overrides = curvebook_doc::SeriesStyleOverrideFlags::default();
     }
 }
 
-/// Build the default [`GraphicalDataObject`] for a standalone [`GraphKind`] and palette color.
+/// Build the default [`GraphicalDataObject`] for a standalone [`GraphKind`], palette slot, and palette color.
 #[must_use]
-pub fn default_gdo_for_kind(kind: GraphKind, color: Rgba8) -> GraphicalDataObject {
-    default_preset_for_kind(kind).build_gdo(color, &GraphPresetOptions::default())
+pub fn default_gdo_for_kind(kind: GraphKind, slot: usize, color: Rgba8) -> GraphicalDataObject {
+    default_preset_for_kind(kind).build_gdo(slot, color, &GraphPresetOptions::default())
 }
 
 #[cfg(test)]

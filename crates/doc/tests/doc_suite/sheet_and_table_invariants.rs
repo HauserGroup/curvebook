@@ -1186,6 +1186,16 @@ fn doc_hardening_and_scoping_invariants_hold() -> Result<(), Box<dyn std::error:
     assert_eq!(analyzed_column_indices(&col_ds, &one_sample), vec![0]);
     let ba = AnalysisSpec::new("r2", "c1", AnalysisKind::BlandAltman(BlandAltmanSpec { column_a: 1, column_b: 3, ..Default::default() }))?;
     assert_eq!(analyzed_column_indices(&col_ds, &ba), vec![1, 3]);
+    let xy_ds = DataSheet::new("xy1", "XY", TableArchetype::Xy(curvebook_doc::XyTable::new(curvebook_doc::SubcolumnMode::Single, 3, 3)?))?;
+    let ba_xy_default =
+        AnalysisSpec::new("r2-xy0", "xy1", AnalysisKind::BlandAltman(BlandAltmanSpec { xy_compare_x_vs_y: Some(true), ..Default::default() }))?;
+    assert_eq!(analyzed_column_indices(&xy_ds, &ba_xy_default), vec![0]);
+    let ba_xy_col2 = AnalysisSpec::new(
+        "r2-xy2",
+        "xy1",
+        AnalysisKind::BlandAltman(BlandAltmanSpec { xy_compare_x_vs_y: Some(true), xy_y_column: Some(2), ..Default::default() }),
+    )?;
+    assert_eq!(analyzed_column_indices(&xy_ds, &ba_xy_col2), vec![2]);
     assert!(analysis_uses_xy_x(&AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None })));
 
     // 8. pin_unscoped_info_hooks_with_id honors analyzable_data.info_sheet_id and pins derived floating_notes.

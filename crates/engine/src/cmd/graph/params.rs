@@ -185,15 +185,15 @@ pub struct GraphSetAxesParams {
     /// Axis frame preset (`open_l`, `offset`, `plain_boxed`, `dual_y`, `origin_crossing`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_preset: Option<Value>,
-    /// Axis specification fields (title, segments, scale, min, max, tick_format, additional_ticks, etc.).
+    /// Axis specification fields (title, segments, scale, min, max, zero_dose_anchor, tick_format, additional_ticks, etc.).
     #[schemars(with = "Option<Map<String, Value>>")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x_axis: Option<Value>,
-    /// Axis specification fields (title, segments, scale, min, max, tick_format, additional_ticks, etc.).
+    /// Axis specification fields (title, segments, scale, min, max, zero_dose_anchor, tick_format, additional_ticks, etc.).
     #[schemars(with = "Option<Map<String, Value>>")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub y_axis: Option<Value>,
-    /// Axis specification fields (title, segments, scale, min, max, tick_format, additional_ticks, etc.).
+    /// Axis specification fields (title, segments, scale, min, max, zero_dose_anchor, tick_format, additional_ticks, etc.).
     #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<Map<String, Value>>")]
     pub y2_axis: Option<Option<Value>>,

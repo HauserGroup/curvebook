@@ -260,7 +260,10 @@ fn two_buffered_controls_survive_one_shot_journal_failure_and_retry_in_order() -
     use std::cell::Cell as StdCell;
     use std::rc::Rc;
 
-    let app = seed_r10_40_inspector_app()?;
+    let mut app = seed_r10_40_inspector_app()?;
+    // Pass 1 F1 aligned default XY graphs to points-only; enable a connecting line so line_width_pt is active.
+    app.execute_command("graph.setSeries", json!({ "sheet_id": "g-xy-40", "all_series": true, "connecting_line": { "kind": "PointToPoint" } }))?;
+    app.sync_views();
     let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
     let mut state = ShellTestState::new(app).with_merge_passes();
     state.auto_commit = false;

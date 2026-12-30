@@ -46,13 +46,11 @@ fn sync_axis_drafts_from_spec(app: &UiApp, gs: &GraphSheet, target: u8, seg_idx:
         seg.and_then(|s| s.major_tick_interval).map(|v| format_localized_draft_f64(v, &app.locale_preset)).unwrap_or_default();
     gi.axis_major_interval_error = None;
     gi.axis_minor_ticks_draft = seg.map_or(0, |s| {
-        if s.scale == GraphAxisScale::Log10 && s.minor_ticks_per_interval == 0 && s.auto_log_minor_ticks {
-            8
-        } else {
-            s.minor_ticks_per_interval.min(10)
-        }
+        if s.scale == GraphAxisScale::Log10 && s.minor_ticks_per_interval == 0 && s.auto_log_minor_ticks { 8 } else { s.minor_ticks_per_interval }
     });
     gi.axis_minor_ticks_text = gi.axis_minor_ticks_draft.to_string();
+    gi.axis_minor_ticks_opened_text = gi.axis_minor_ticks_text.clone();
+    gi.axis_minor_ticks_edited = false;
     gi.axis_minor_ticks_error = None;
     let share = seg.map_or(1.0, |s| if s.length_share.is_finite() && s.length_share > 0.0 { s.length_share } else { 1.0 });
     gi.axis_length_share_draft = format_localized_draft_f64(share, &app.locale_preset);
@@ -109,6 +107,7 @@ impl AxisEditBatch {
 }
 
 pub(super) fn apply_scale_with_guard(
+    gs_id: &curvebook_doc::SheetId,
     target: u8,
     seg_idx: usize,
     axis_batch: &mut AxisEditBatch,
@@ -123,6 +122,18 @@ pub(super) fn apply_scale_with_guard(
         state.graph_inspector.guard_confirmed = false;
         return;
     }
+    if let Some(prev_seg) = axis_batch.axis.segments.get(seg_idx) {
+        match prev_seg.scale {
+            GraphAxisScale::Symlog10 { linthresh } if !matches!(scale, GraphAxisScale::Symlog10 { .. }) => {
+                state.graph_inspector.saved_axis_symlog_linthresh.insert((gs_id.clone(), target, seg_idx), linthresh);
+            }
+            GraphAxisScale::Asinh { scale: prev_s } if !matches!(scale, GraphAxisScale::Asinh { .. }) => {
+                state.graph_inspector.saved_axis_asinh_scale.insert((gs_id.clone(), target, seg_idx), prev_s);
+            }
+            _ => {}
+        }
+    }
+    let mut collapsed_to_zero = false;
     axis_batch.update_validated(|next_axis| {
         if let Some(seg) = next_axis.segments.get_mut(seg_idx) {
             seg.scale = scale;
@@ -133,7 +144,23 @@ pub(super) fn apply_scale_with_guard(
                 seg.max = None;
             }
         }
+        let is_log = matches!(scale, GraphAxisScale::Log10 | GraphAxisScale::Log2 | GraphAxisScale::Ln);
+        if seg_idx == 1 && !is_log && next_axis.segments.first().is_some_and(|s| s.zero_dose_anchor) {
+            if next_axis.segments.len() == 2 {
+                if let Some(mut main_seg) = next_axis.segments.pop() {
+                    main_seg.length_share = 1.0;
+                    main_seg.zero_dose_anchor = false;
+                    next_axis.segments = vec![main_seg];
+                    collapsed_to_zero = true;
+                }
+            } else if let Some(anchor) = next_axis.segments.first_mut() {
+                anchor.zero_dose_anchor = false;
+            }
+        }
     });
+    if collapsed_to_zero {
+        state.graph_inspector.axes_selected_segment = 0;
+    }
 }
 
 /// Selected axis target bundle shared by controls in the Axes tab.
@@ -158,6 +185,11 @@ pub(super) fn render_axes_tab(
     let gap = tokens.metrics.space_xs;
 
     studio_subheader_with_tooltip(ui, tokens, tr(locale, "inspector.axes.heading"), tr(locale, "tooltip.studio.axes.heading"));
+    if gs.spec.kind == curvebook_doc::GraphKind::PartsOfWhole {
+        ui.add_space(gap);
+        widgets::dim_name(ui, tr(locale, "inspector.axes.parts_of_whole_note"));
+        return;
+    }
     let mut pending_target_switch: Option<u8> = None;
     let target_opts = [
         StudioSegmentedOption::new("inspector.graph.axes.target.X", "X", 0u8),
@@ -278,6 +310,7 @@ pub(super) fn render_axes_tab(
     }
 
     // 2. Common Scale Transform (`Linear`, `Log10`, `Log2`, `Ln`)
+    let cur_seg_is_zero_anchor = axis_batch.axis.segments.get(seg_idx).is_some_and(|s| s.zero_dose_anchor);
     let cur_scale = axis_batch.axis.segments.get(seg_idx).map_or(GraphAxisScale::Linear, |s| s.scale);
     ui.add_space(gap);
     studio_dim_label_with_tooltip(ui, tokens, tr(locale, "axes.scale.heading"), tr(locale, "tooltip.studio.axes.scale"));
@@ -287,14 +320,15 @@ pub(super) fn render_axes_tab(
         StudioSegmentedOption::new("inspector.graph.scale.Log2", "Log2", GraphAxisScale::Log2),
         StudioSegmentedOption::new("inspector.graph.scale.Ln", "Ln", GraphAxisScale::Ln),
     ];
+    let anchor_disabled_reason = (ctx_in.enabled && cur_seg_is_zero_anchor).then_some(tr(locale, "studio.disabled.zero_dose_anchor_auto"));
     studio_segmented_patch_row(
         ui,
         &mut StudioCtx::new(tokens, meta),
         &common_scales,
         Some(cur_scale),
-        (Some(tr(locale, "studio.tip.axis_scale")), None),
-        ctx_in.enabled,
-        |chosen_scale| apply_scale_with_guard(target, seg_idx, &mut axis_batch, chosen_scale, state),
+        (Some(tr(locale, "studio.tip.axis_scale")), anchor_disabled_reason),
+        ctx_in.enabled && !cur_seg_is_zero_anchor,
+        |chosen_scale| apply_scale_with_guard(&gs.id, target, seg_idx, &mut axis_batch, chosen_scale, state),
     );
 
     // 3. Bounds / Range (`Min`, `Max`, `Auto`)

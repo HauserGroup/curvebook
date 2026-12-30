@@ -1850,7 +1850,7 @@ fn oracle_end_to_end_run_analysis_multifactor_mv_and_nested() {
     let res_g3 =
         run_kind(&s_g3, AnalysisKind::FactorialAnova(FactorialAnovaSpec { three_way: true, max_interaction_order: 3, ..Default::default() }))
             .unwrap();
-    assert!(res_g3.tabs.iter().any(|t| t.title == "Three-way ANOVA"));
+    assert!(res_g3.tabs.iter().any(|t| t.title == "Three-Way ANOVA"));
 
     let s_rm =
         grouped_sheet_fill("grm-1", 2, 2, 4, |c, r, s| (s != 3 || r != 1 || c != 1).then_some(5.0 + s as f64 + r as f64 * 2.0 + c as f64 * 3.0));

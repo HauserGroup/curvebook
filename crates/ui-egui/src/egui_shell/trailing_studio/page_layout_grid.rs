@@ -232,10 +232,6 @@ pub(super) fn render_protrusion_grid_and_shared_legend_controls(
         |next| {
             let mut next_sl = spec.shared_legend.clone();
             next_sl.enabled = next;
-            if next {
-                next_sl.merge = true;
-                next_sl.unique = true;
-            }
             intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "shared_legend": next_sl } }));
         },
     );

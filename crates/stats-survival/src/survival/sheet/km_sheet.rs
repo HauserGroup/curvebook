@@ -473,7 +473,7 @@ pub(super) fn append_km_rmst_tab(
         group_results.push(kaplan_meier_rmst_group(km, tau, confidence)?);
     }
 
-    let mut rmst_tab = TabBuilder::new("km-rmst", "Restricted mean survival time (RMST)", ResultTabKind::ParametersAndConfidenceIntervals).headers([
+    let mut rmst_tab = TabBuilder::new("km-rmst", "Restricted Mean Survival Time (RMST)", ResultTabKind::ParametersAndConfidenceIntervals).headers([
         String::from("Estimate"),
         String::from("SE"),
         format!("{}% CI", confidence.percent()),
@@ -611,6 +611,15 @@ fn median_ci_cell(km: &KaplanMeierCohortResult) -> ResultCell {
     }
 }
 
+/// Populate the two-cohort `Hazard ratio` tab with Mantel–Haenszel leading alongside median
+/// survival + CI (`SP1.7`) and Pike O/E log-rank and Peto one-step labelled as secondary
+/// approximations, while preserving all three canonical scalar keys.
+///
+/// References:
+/// - Mantel, N., & Haenszel, W. (1959). *JNCI*, 22(4), 719–748.
+/// - Pike, M. C. (1972). Contribution to discussion of Peto & Peto (1972). *JRSS-A*, 135(2), 201–203.
+/// - Peto, R., & Peto, J. (1972). *JRSS-A*, 135(2), 185–207. `doi:10.2307/2344317`.
+/// - Royston, P., & Parmar, M. K. B. (2013). *BMC Medical Research Methodology*, 13, 152.
 fn push_two_cohort_hr_rows(
     out: &mut ResultSheet,
     hr_tab: &mut TabBuilder,
@@ -628,29 +637,44 @@ fn push_two_cohort_hr_rows(
     if let Some(v) = hr.peto_one_step_hr_opt() {
         push_scalar(out, prefix_label("Hazard ratio (Peto one-step)"), None, v);
     }
-    let med_a = opt_num_cell(km_a.median_survival);
-    let med_a_ci = median_ci_cell(km_a);
-    let med_b = opt_num_cell(km_b.median_survival);
-    let med_b_ci = median_ci_cell(km_b);
-    hr_tab.push_row(
-        prefix_label("Log-rank"),
-        [opt_num_cell(hr.log_rank_hr_opt()), opt_ci_cell(hr.log_rank_ci), med_a.clone(), med_a_ci.clone(), med_b.clone(), med_b_ci.clone()],
-    );
-    hr_tab.push_row(
-        prefix_label("Mantel-Haenszel"),
-        [
-            opt_num_cell(hr.mantel_haenszel_hr_opt()),
-            opt_ci_cell(hr.mantel_haenszel_ci),
-            med_a.clone(),
-            med_a_ci.clone(),
-            med_b.clone(),
-            med_b_ci.clone(),
-        ],
-    );
-    hr_tab.push_row(
-        prefix_label("Peto one-step"),
-        [opt_num_cell(hr.peto_one_step_hr_opt()), opt_ci_cell(hr.peto_one_step_ci), med_a, med_a_ci, med_b, med_b_ci],
-    );
+    let dash = |cell: ResultCell| if matches!(cell, ResultCell::Empty) { ResultCell::Text(String::from("\u{2014}")) } else { cell };
+    let med = [opt_num_cell(km_a.median_survival), median_ci_cell(km_a), opt_num_cell(km_b.median_survival), median_ci_cell(km_b)];
+    for (lbl, val, ci) in [
+        ("Mantel-Haenszel", hr.mantel_haenszel_hr_opt(), hr.mantel_haenszel_ci),
+        ("Log-rank (O/E approx.)", hr.log_rank_hr_opt(), hr.log_rank_ci),
+        ("Peto one-step (approx.)", hr.peto_one_step_hr_opt(), hr.peto_one_step_ci),
+    ] {
+        hr_tab.push_row(
+            prefix_label(lbl),
+            [dash(opt_num_cell(val)), dash(opt_ci_cell(ci)), med[0].clone(), med[1].clone(), med[2].clone(), med[3].clone()],
+        );
+    }
+    if hr.mantel_haenszel_hr_opt().is_none() {
+        hr_tab.push_footnote(prefix_label(
+            "Mantel-Haenszel hazard ratio and confidence interval are omitted because no overlapping at-risk event strata contributed finite risk-set weights across both cohorts.",
+        ));
+    } else if hr.mantel_haenszel_ci.is_none() {
+        hr_tab.push_footnote(prefix_label("Mantel-Haenszel confidence interval is omitted because the stratified variance was zero or non-finite."));
+    }
+    if let (Some(mh), Some(lr)) = (hr.mantel_haenszel_hr_opt(), hr.log_rank_hr_opt())
+        && mh.is_finite()
+        && mh > 0.0
+        && lr.is_finite()
+        && lr > 0.0
+    {
+        let ratio = if mh >= lr { mh / lr } else { lr / mh };
+        if ratio > 1.5 {
+            let ratio_txt = if ratio.is_finite() { format!("{ratio:.2}x") } else { String::from("> 1e308x") };
+            let msg = "Mantel-Haenszel (Mantel & Haenszel 1959) and Pike observed/expected (O/E) log-rank (Pike 1972) hazard ratios differ by more than 1.5-fold because Pike O/E attenuates toward 1 under large hazard ratios or non-proportional hazards; the adjacent median survival columns provide an absolute time-scale summary (Royston & Parmar 2013).";
+            out.checklist.push(checklist_item(
+                prefix_label("Hazard ratio estimator divergence"),
+                ChecklistStatus::Info,
+                Some(format!("Mantel-Haenszel HR = {mh:.3}, Log-rank O/E HR = {lr:.3} (ratio = {ratio_txt})")),
+                msg,
+            ));
+            hr_tab.push_footnote(prefix_label(msg));
+        }
+    }
 }
 
 pub(super) fn append_km_endpoint_comparisons(
@@ -663,26 +687,27 @@ pub(super) fn append_km_endpoint_comparisons(
     let KmComparisonOpts { log_rank_mantel_cox, gehan_breslow_wilcoxon, trend_test, ratio_median_ci, multiplicity } = *opts;
     let KmFormatOpts { p_fmt, confidence } = fmt;
     let mut cmp_tab =
-        TabBuilder::new("curve-comparison", "Comparison of survival curves", ResultTabKind::ModelComparison).headers(["Chi-square", "df", "P value"]);
+        TabBuilder::new("curve-comparison", "Comparison of Survival Curves", ResultTabKind::ModelComparison).headers(["Chi-square", "df", "P value"]);
     let mut cmp_count = 0_usize;
     let mut non_estimable_tests = Vec::new();
 
-    let mut hr_tab = TabBuilder::new("hazard-ratio", "Hazard ratio", ResultTabKind::ParametersAndConfidenceIntervals).headers([
+    let mut hr_tab = TabBuilder::new("hazard-ratio", "Hazard Ratio", ResultTabKind::ParametersAndConfidenceIntervals).headers([
         String::from("Hazard ratio"),
         format!("{}% CI", confidence.percent()),
-        String::from("Median survival (Group A)"),
+        String::from("Median survival (A)"),
         format!("{}% CI (Median A)", confidence.percent()),
-        String::from("Median survival (Group B)"),
+        String::from("Median survival (B)"),
         format!("{}% CI (Median B)", confidence.percent()),
     ]);
     let mut hr_rows = 0_usize;
 
-    let mut mr_tab = TabBuilder::new("km-median-ratio", "Ratio of median survival times", ResultTabKind::ParametersAndConfidenceIntervals)
+    let mut mr_tab = TabBuilder::new("km-median-ratio", "Ratio of Median Survival Times", ResultTabKind::ParametersAndConfidenceIntervals)
         .headers([String::from("Ratio"), format!("{}% CI", confidence.percent())]);
     let mut mr_rows = 0_usize;
 
-    // CB-1427: name the procedure that runs on log-rank P values, not the requested one.
-    let executed_mult = MultiplicitySpec { method: executed_survival_multiplicity_method(multiplicity), ..multiplicity.clone() };
+    // CB-1427: name executed log-rank adjustment and preserve Dunnett's control column.
+    let mut executed_mult = MultiplicitySpec { method: executed_survival_multiplicity_method(multiplicity), ..multiplicity.clone() };
+    executed_mult.control_column = multiplicity.effective_control_column();
     let pw_adj_hdr = curvebook_stats_core::multiplicity::adjusted_p_column_header(Some(executed_mult.method), executed_mult.method.is_fdr());
     let mut pw_headers = vec![
         String::from("Chi-square"),
@@ -698,7 +723,7 @@ pub(super) fn append_km_endpoint_comparisons(
     if out.analysis.show_significance_stars {
         pw_headers.push(String::from("Significant"));
     }
-    let mut pw_tab = TabBuilder::new("survival-pairwise", "Pairwise survival comparisons", ResultTabKind::MultipleComparisons).headers(pw_headers);
+    let mut pw_tab = TabBuilder::new("survival-pairwise", "Pairwise Survival Comparisons", ResultTabKind::MultipleComparisons).headers(pw_headers);
     let mut pw_rows = 0_usize;
     let mut pw_non_estimable = Vec::new();
     let mut pw_notes = Vec::new();
@@ -853,7 +878,7 @@ pub(super) fn append_km_endpoint_comparisons(
     }
     if hr_rows > 0 {
         hr_tab.push_footnote(
-            "Median survival and Brookmeyer-Crowley confidence intervals for each cohort are paired beside the hazard ratio as an absolute time-scale summary (Royston & Parmar 2013).",
+            "Mantel-Haenszel (Mantel & Haenszel 1959) leads as the primary two-cohort hazard ratio alongside median survival and Brookmeyer-Crowley confidence intervals (Royston & Parmar 2013); Log-rank O/E (Pike 1972) and Peto one-step (Peto & Peto 1972) are secondary approximations.",
         );
         out.tabs.push(hr_tab.build());
     }

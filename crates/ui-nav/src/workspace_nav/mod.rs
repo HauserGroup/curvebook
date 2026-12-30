@@ -170,6 +170,12 @@ pub struct FamilyPaneNode {
     pub is_anchor: bool,
     pub is_frozen: bool,
     pub is_dirty: bool,
+    #[serde(default)]
+    pub color_tag: Option<Rgba8>,
+    #[serde(default)]
+    pub link_colors: Vec<LinkBorderColor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<SheetOrigin>,
 }
 
 /// Active keyboard focus pane cycled with `F6` / `Shift+F6`.
@@ -500,7 +506,7 @@ impl WorkspaceNavState {
         if live_from_index == to_index {
             return None;
         }
-        Some(("sheet.reorder", json!({ "sheet_id": sheet_id, "folder": folder, "index": to_index, "to_index": to_index })))
+        Some(("sheet.reorder", json!({ "sheet_id": sheet_id, "folder": folder, "index": to_index })))
     }
 
     /// Toggle visibility of the Project Portfolio Gallery overview.
@@ -829,18 +835,27 @@ impl WorkspaceNavState {
         Ok(())
     }
 
-    /// Enqueue a `sheet.select` intent for a click or double-click inside the Family pane without mutating `doc`:
-    /// - Single-clicking a `Result`, `Graph`, `Layout`, or `Info` keeps `family_anchor_sheet_id` stable.
-    /// - Double-clicking OR choosing a `Data` sheet shifts `family_anchor_sheet_id`.
+    /// Enqueue `sheet.select` intent(s) for clicking a row inside the Linked sheets pane without mutating `doc`:
+    /// - Clicking any row (including `Data` sheets, single- or double-click) keeps `family_anchor_sheet_id` stable
+    ///   by emitting `mode: "family"`.
+    /// - When `family_anchor_sheet_id` is unset/missing while a valid `active_sheet_id` exists, stores that open
+    ///   sheet as the scope first (`mode: "navigator"`) before opening the clicked row (`mode: "family"`).
     #[cfg(any(test, feature = "test-support"))]
-    pub fn click_family_entry(&mut self, doc: &ProjectDocument, sheet_id: &SheetId, double_click: bool) -> Result<(), DocError> {
-        let Some(section) = doc.sheet_section(sheet_id) else {
+    pub fn click_family_entry(&mut self, doc: &ProjectDocument, sheet_id: &SheetId, _double_click: bool) -> Result<(), DocError> {
+        if doc.sheet_section(sheet_id).is_none() {
             return Err(DocError::SheetNotFound { sheet_id: sheet_id.clone() });
-        };
-        let is_data = section == SheetSection::Data;
-        let mode = if double_click || is_data { "navigator" } else { "family" };
+        }
+        if doc.family_anchor_sheet_id.as_ref().is_none_or(|id| doc.sheet_section(id).is_none())
+            && let Some(open_id) = doc.active_sheet_id.as_ref().filter(|id| doc.sheet_section(id).is_some())
+            && open_id != sheet_id
+        {
+            self.pending_intents.push(ToolCommandIntent {
+                command_id: String::from("sheet.select"),
+                params: json!({ "sheet_id": open_id.as_str(), "mode": "navigator" }),
+            });
+        }
         self.pending_intents
-            .push(ToolCommandIntent { command_id: String::from("sheet.select"), params: json!({ "sheet_id": sheet_id.as_str(), "mode": mode }) });
+            .push(ToolCommandIntent { command_id: String::from("sheet.select"), params: json!({ "sheet_id": sheet_id.as_str(), "mode": "family" }) });
         Ok(())
     }
 
@@ -939,43 +954,58 @@ impl WorkspaceNavState {
         self.entries = self.all_entries.iter().filter(|e| matches_search(e, query)).cloned().collect();
         self.folders = build_folders(&self.entries, self.nesting_mode, &self.collapsed_sections);
 
-        self.family_anchor_sheet_id = doc.family_anchor_sheet_id.clone();
-        self.sync_family_pane(doc, &upstream_map, &downstream_map);
+        self.family_anchor_sheet_id = doc
+            .family_anchor_sheet_id
+            .as_ref()
+            .filter(|id| doc.sheet_section(id).is_some())
+            .or_else(|| doc.active_sheet_id.as_ref().filter(|id| doc.sheet_section(id).is_some()))
+            .cloned();
+        self.sync_family_pane(doc, &upstream_map);
         self.sync_gallery(doc);
     }
 
-    fn sync_family_pane(
-        &mut self,
-        doc: &ProjectDocument,
-        upstream_map: &BTreeMap<SheetId, Vec<SheetId>>,
-        downstream_map: &BTreeMap<SheetId, Vec<SheetId>>,
-    ) {
+    fn sync_family_pane(&mut self, doc: &ProjectDocument, upstream_map: &BTreeMap<SheetId, Vec<SheetId>>) {
         self.family_nodes.clear();
         self.family_related_ids.clear();
 
-        let Some(anchor) = &doc.family_anchor_sheet_id else {
+        let Some(scope_id) = self.family_anchor_sheet_id.clone() else {
             return;
         };
-        if doc.sheet_section(anchor).is_none() {
+        if doc.sheet_section(&scope_id).is_none() {
             return;
         }
 
-        let up_dist = bfs_distances(anchor, upstream_map);
-        let down_dist = bfs_distances(anchor, downstream_map);
+        // Locally enrich the adjacency graph with `info.linked_data_sheets` so paired Info sheets
+        // appear symmetrically under Sources of their data tables / downstream sheets and those
+        // sheets appear under Used by of the Info sheet, without mutating `ProjectDocument::upstream_dependencies`.
+        let mut local_upstream = upstream_map.clone();
+        for info in &doc.info_sheets {
+            for data_id in &info.linked_data_sheets {
+                if data_id != &info.id && doc.sheet_section(data_id).is_some() {
+                    let deps = local_upstream.entry(data_id.clone()).or_default();
+                    if !deps.contains(&info.id) {
+                        deps.push(info.id.clone());
+                    }
+                }
+            }
+        }
+        let local_downstream = build_downstream_map(&local_upstream);
+
+        let up_dist = bfs_distances(&scope_id, &local_upstream);
+        let down_dist = bfs_distances(&scope_id, &local_downstream);
 
         for entry in &self.all_entries {
-            let relation_and_dist = if &entry.sheet_id == anchor {
-                Some((FamilyRelation::Anchor, 0))
-            } else if let Some(&d) = up_dist.get(&entry.sheet_id) {
+            if entry.sheet_id == scope_id {
+                continue;
+            }
+            let relation_and_dist = if let Some(&d) = up_dist.get(&entry.sheet_id) {
                 Some((FamilyRelation::Upstream, d))
             } else {
                 down_dist.get(&entry.sheet_id).map(|&d| (FamilyRelation::Downstream, d))
             };
 
             if let Some((relation, hop_distance)) = relation_and_dist {
-                if relation != FamilyRelation::Anchor {
-                    self.family_related_ids.push(entry.sheet_id.clone());
-                }
+                self.family_related_ids.push(entry.sheet_id.clone());
                 self.family_nodes.push(FamilyPaneNode {
                     sheet_id: entry.sheet_id.clone(),
                     section: entry.section,
@@ -985,9 +1015,12 @@ impl WorkspaceNavState {
                     relation,
                     hop_distance,
                     is_active: entry.is_active,
-                    is_anchor: relation == FamilyRelation::Anchor,
+                    is_anchor: false,
                     is_frozen: entry.is_frozen,
                     is_dirty: entry.is_dirty,
+                    color_tag: entry.color_tag,
+                    link_colors: entry.link_colors.clone(),
+                    origin: entry.origin.clone(),
                 });
             }
         }

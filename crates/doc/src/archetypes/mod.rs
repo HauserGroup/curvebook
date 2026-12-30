@@ -482,6 +482,156 @@ impl TableArchetype {
         }
         Ok(())
     }
+
+    /// Delete the strictly ascending, deduplicated row indices in `deleted_rows_sorted` across
+    /// all row-indexed buffers of this archetype.
+    ///
+    /// When an [`XyTable`] uses [`XColumnMode::GeneratedSequence`] and any deleted row shifts a
+    /// surviving row upward, generated X values are materialized into
+    /// `XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }` so `(X, Y)` pairs stay
+    /// intact; returns `Ok(true)` if generated X was materialized.
+    pub fn delete_rows(&mut self, deleted_rows_sorted: &[usize]) -> Result<bool, DocError> {
+        if deleted_rows_sorted.is_empty() {
+            return Ok(false);
+        }
+        let row_count = self.row_count();
+        for (i, &r) in deleted_rows_sorted.iter().enumerate() {
+            if r >= row_count {
+                return Err(DocError::InvalidCellValue { archetype: self.kind(), row: r, col: 0, reason: "row index out of bounds" });
+            }
+            if i > 0 && deleted_rows_sorted.get(i - 1).is_some_and(|&prev| r <= prev) {
+                return Err(DocError::InvalidCellValue {
+                    archetype: self.kind(),
+                    row: r,
+                    col: 0,
+                    reason: "deleted row indices must be strictly ascending",
+                });
+            }
+        }
+        let new_rows = row_count.saturating_sub(deleted_rows_sorted.len());
+        let shifts_surviving = deleted_rows_sorted.first().is_some_and(|&first| first < new_rows);
+        let mut materialized_generated_x = false;
+        if let Self::Xy(t) = self
+            && shifts_surviving
+            && matches!(t.x_mode, XColumnMode::GeneratedSequence { .. })
+        {
+            validate_cell_grid(new_rows, t.data_sets.len(), t.y_subcolumn_mode.subcolumn_count(), 1)?;
+            let mut materialized = Vec::with_capacity(new_rows);
+            for r in 0..row_count {
+                if deleted_rows_sorted.binary_search(&r).is_err() {
+                    materialized.push(vec![t.materialized_x_cell_at(r)]);
+                }
+            }
+            t.x_cells = materialized.into();
+            t.x_mode = XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single };
+            materialized_generated_x = true;
+        }
+        if let Some(cols) = self.data_set_columns_mut() {
+            for ds in cols {
+                remove_sorted_indices(&mut ds.cells, deleted_rows_sorted);
+            }
+        }
+        match self {
+            Self::Xy(t) => {
+                if !materialized_generated_x {
+                    remove_sorted_indices(&mut t.x_cells, deleted_rows_sorted);
+                }
+                remove_sorted_indices(&mut t.row_titles, deleted_rows_sorted);
+            }
+            Self::Column(t) => remove_sorted_indices(&mut t.row_titles, deleted_rows_sorted),
+            Self::Grouped(t) => {
+                remove_sorted_indices(&mut t.row_titles, deleted_rows_sorted);
+                if let Some(spacing) = &mut t.row_numeric_spacing {
+                    remove_sorted_indices(spacing, deleted_rows_sorted);
+                }
+            }
+            Self::Contingency(t) => remove_sorted_indices(&mut t.row_titles, deleted_rows_sorted),
+            Self::Survival(t) => {
+                remove_sorted_indices(&mut t.times, deleted_rows_sorted);
+                remove_sorted_indices(&mut t.row_titles, deleted_rows_sorted);
+            }
+            Self::PartsOfWhole(t) => remove_sorted_indices(&mut t.slice_labels, deleted_rows_sorted),
+            Self::MultipleVariables(mv) => {
+                remove_sorted_indices(&mut mv.row_titles, deleted_rows_sorted);
+                for var in &mut mv.variables {
+                    remove_sorted_indices(&mut var.cells, deleted_rows_sorted);
+                }
+            }
+            Self::Nested(t) => {
+                remove_sorted_indices(&mut t.row_titles, deleted_rows_sorted);
+                for grp in &mut t.groups {
+                    remove_sorted_indices(&mut grp.cells, deleted_rows_sorted);
+                }
+            }
+        }
+        Ok(materialized_generated_x)
+    }
+
+    /// Delete the strictly ascending, deduplicated column indices in `deleted_cols_sorted`.
+    ///
+    /// Enforces that at least one column remains on every archetype. Returns `Ok(true)` if a
+    /// [`GroupedTable::three_way_grouping`] had to be cleared because fewer than 4 columns remain.
+    pub fn delete_columns(&mut self, deleted_cols_sorted: &[usize]) -> Result<bool, DocError> {
+        if deleted_cols_sorted.is_empty() {
+            return Ok(false);
+        }
+        let col_count = self.column_count();
+        for (i, &c) in deleted_cols_sorted.iter().enumerate() {
+            if c >= col_count {
+                return Err(DocError::InvalidCellValue { archetype: self.kind(), row: 0, col: c, reason: "column index out of bounds" });
+            }
+            if i > 0 && deleted_cols_sorted.get(i - 1).is_some_and(|&prev| c <= prev) {
+                return Err(DocError::InvalidCellValue {
+                    archetype: self.kind(),
+                    row: 0,
+                    col: c,
+                    reason: "deleted column indices must be strictly ascending",
+                });
+            }
+        }
+        if deleted_cols_sorted.len() >= col_count {
+            return Err(DocError::InvalidCellValue {
+                archetype: self.kind(),
+                row: 0,
+                col: 0,
+                reason: "a data table must retain at least one column",
+            });
+        }
+        let mut cleared_three_way = false;
+        match self {
+            Self::Xy(t) => remove_sorted_indices(&mut t.data_sets, deleted_cols_sorted),
+            Self::Column(t) => remove_sorted_indices(&mut t.data_sets, deleted_cols_sorted),
+            Self::Grouped(t) => {
+                remove_sorted_indices(&mut t.data_sets, deleted_cols_sorted);
+                if t.three_way_grouping.is_some() && t.data_sets.len() != 4 {
+                    t.three_way_grouping = None;
+                    cleared_three_way = true;
+                }
+            }
+            Self::Contingency(t) => remove_sorted_indices(&mut t.data_sets, deleted_cols_sorted),
+            Self::Survival(t) => remove_sorted_indices(&mut t.cohorts, deleted_cols_sorted),
+            Self::PartsOfWhole(t) => remove_sorted_indices(&mut t.data_sets, deleted_cols_sorted),
+            Self::MultipleVariables(mv) => remove_sorted_indices(&mut mv.variables, deleted_cols_sorted),
+            Self::Nested(t) => remove_sorted_indices(&mut t.groups, deleted_cols_sorted),
+        }
+        Ok(cleared_three_way)
+    }
+}
+
+fn remove_sorted_indices<T>(items: &mut Vec<T>, deleted_sorted: &[usize]) {
+    if items.is_empty() || deleted_sorted.is_empty() {
+        return;
+    }
+    let mut del_pos = 0usize;
+    let mut idx = 0usize;
+    items.retain(|_| {
+        let cur = idx;
+        idx += 1;
+        while deleted_sorted.get(del_pos).is_some_and(|&d| d < cur) {
+            del_pos += 1;
+        }
+        deleted_sorted.get(del_pos) != Some(&cur)
+    });
 }
 
 fn validate_row_permutation(archetype: TableKind, perm: &[usize], row_count: usize) -> Result<(), DocError> {

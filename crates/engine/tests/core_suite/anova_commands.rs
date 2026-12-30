@@ -191,15 +191,24 @@ fn sphericity_setting_never_chooses_the_estimator() {
 #[test]
 fn methods_text_says_welch_effect_sizes_are_classical_estimates() {
     let mut s = column_session(ColumnDesignHint::UnpairedReplicates, 3);
-    for (kind, scale) in [
-        ("welch_anova", "sums of squares, not"),
-        ("brown_forsythe", "sums of squares, not"),
-        ("lognormal_welch_anova", "log-transformed values, not"),
+    for (kind, omission_needle) in [
+        ("welch_anova", "Omnibus eta squared and omega squared are omitted under Welch's ANOVA"),
+        ("brown_forsythe", "Omnibus eta squared and omega squared are omitted under Welch's ANOVA"),
+        ("lognormal_welch_anova", "Omnibus log-scale eta squared and omega squared are omitted under Lognormal Welch's ANOVA"),
     ] {
         run(&mut s, json!({ "kind": kind, "compute_effect_sizes": true }));
-        assert!(rs(&s, "r").tabs.iter().any(|t| t.id == "effect-sizes"), "{kind}");
+        let res = rs(&s, "r");
+        assert!(res.tabs.iter().all(|t| t.id != "effect-sizes"), "{kind} must omit un-intervaled omnibus effect-sizes tab");
+        assert!(
+            res.tabs
+                .iter()
+                .flat_map(|t| &t.footnotes)
+                .any(|f| f.contains(omission_needle) && f.contains("noncentral-F confidence intervals do not apply under heteroscedasticity")),
+            "{kind} missing omission footnote: {:?}",
+            res.tabs.iter().flat_map(|t| &t.footnotes).collect::<Vec<_>>()
+        );
         let text = methods(&s);
-        assert!(text.contains("Eta-squared, omega-squared and Cohen's f are descriptive") && text.contains(scale), "{kind}: {text}");
+        assert!(!text.contains("Cohen's f"), "{kind}: {text}");
         run(&mut s, json!({ "kind": kind, "compute_effect_sizes": false }));
         assert!(!methods(&s).contains("Cohen's f"), "{kind}");
     }

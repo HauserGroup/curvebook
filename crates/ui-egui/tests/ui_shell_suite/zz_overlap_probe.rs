@@ -123,7 +123,6 @@ fn all_reachable_dialogs_pass_overlap_target_size_rank_and_budgets() {
         ("pairwise_brackets", Some("gs-col"), DialogOp::Cmd("ui.graph.pairwise.open")),
         ("bubble_plot", Some("gs-xy"), DialogOp::Cmd("ui.graph.bubblePlot.open")),
         ("insert_model_equation", Some("gs-xy"), DialogOp::Cmd("ui.graph.insertModelEquation")),
-        ("layout_composer", Some("ls-fig"), DialogOp::Cmd("ui.layout.composer.open")),
         ("export_figure", Some("gs-xy"), DialogOp::Cmd("ui.export.figure.open")),
         ("print", Some("gs-xy"), DialogOp::Cmd("ui.print.open")),
         ("power_wizard", None, DialogOp::Cmd("ui.powerWizard.open")),

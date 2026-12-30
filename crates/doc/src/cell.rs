@@ -200,13 +200,20 @@ impl Cell {
                 let trimmed = raw.trim();
                 if trimmed.is_empty() { Self::empty() } else { Self::text(trimmed) }
             }
-            CellParseMode::InferredText => parse_import_number(raw, decimal_separator, thousands_separator).map_or_else(
-                || {
+            CellParseMode::InferredText => {
+                if is_leading_zero_integer_token(raw, false) {
                     let trimmed = raw.trim();
                     if trimmed.is_empty() { Self::empty() } else { Self::text(trimmed) }
-                },
-                Self::number,
-            ),
+                } else {
+                    parse_import_number(raw, decimal_separator, thousands_separator).map_or_else(
+                        || {
+                            let trimmed = raw.trim();
+                            if trimmed.is_empty() { Self::empty() } else { Self::text(trimmed) }
+                        },
+                        Self::number,
+                    )
+                }
+            }
         }
     }
 
@@ -247,6 +254,27 @@ impl Cell {
     }
 }
 
+/// Return `true` when `raw` is a multi-digit leading-zero integer token matching
+/// `^[+-−]?0[0-9]+$` (optionally wrapped in leading/trailing `*` exclusion markers when
+/// `strip_asterisk` is `true`, e.g. `"00123"`, `"0007"`, `"0042"`, `"+0042"`, `"-0042"`,
+/// `"\u{2212}0042"`, `"0042*"`).
+///
+/// Returns `false` for single zero (`"0"`, `"-0"`, `"+0"`), decimals (`"0.5"`, `"0,5"`,
+/// `"0.0"`), scientific notation (`"0e3"`), and ordinary integers (`"42"`).
+#[must_use]
+pub fn is_leading_zero_integer_token(raw: &str, strip_asterisk: bool) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let core = if strip_asterisk { strip_asterisk_exclusion(trimmed).0 } else { trimmed };
+    let Some((_, body)) = split_numeric_sign(core) else {
+        return false;
+    };
+    let bytes = body.as_bytes();
+    bytes.len() >= 2 && bytes.first() == Some(&b'0') && bytes.iter().all(u8::is_ascii_digit)
+}
+
 /// Strip a single optional leading and/or trailing `*` exclusion marker from a trimmed token.
 ///
 /// Supports trailing (`"45.6*"`), leading (`"*45.6"`), and symmetric (`"*45.6*"`) exclusion
@@ -264,6 +292,24 @@ pub fn strip_asterisk_exclusion(raw: &str) -> (&str, bool) {
     }
 }
 
+/// Parse an ASCII decimal or scientific token, rejecting non-finite overflow and nonzero
+/// IEEE-754 underflow (e.g. `"1e-999"`, `"-1e-999"`, `"1e-324"`) while keeping exact zeros
+/// (`"0"`, `"-0.0"`, `"0e-999"`) and representable subnormals (`"5e-324"`).
+fn parse_finite_no_underflow(raw_ascii: &str) -> Option<f64> {
+    let num = raw_ascii.parse::<f64>().ok()?;
+    if !num.is_finite() {
+        return None;
+    }
+    if num == 0.0 {
+        let body = raw_ascii.strip_prefix(['-', '+']).unwrap_or(raw_ascii);
+        let mantissa = body.split(['e', 'E']).next().unwrap_or(body);
+        if mantissa.bytes().any(|b| matches!(b, b'1'..=b'9')) {
+            return None;
+        }
+    }
+    Some(num)
+}
+
 /// Parse a numeric token respecting explicit decimal separator (`.` or `,`), optional thousands
 /// grouping separator, Unicode minus (`\u{2212}`), and scientific notation (`e`/`E`).
 #[must_use]
@@ -275,7 +321,7 @@ pub fn parse_import_number(raw: &str, decimal_separator: char, thousands_separat
 
     let allow_dot = decimal_separator == '.';
     if trimmed.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'e' | b'E') || (allow_dot && b == b'.')) {
-        return trimmed.parse::<f64>().ok().filter(|n| n.is_finite());
+        return parse_finite_no_underflow(trimmed);
     }
 
     let (neg, body) = split_numeric_sign(trimmed)?;
@@ -296,8 +342,7 @@ pub fn parse_import_number(raw: &str, decimal_separator: char, thousands_separat
         assembled.push_str(&exp);
     }
 
-    let num = assembled.parse::<f64>().ok()?;
-    num.is_finite().then_some(num)
+    parse_finite_no_underflow(&assembled)
 }
 
 /// Parse a literal text cell into `(finite_number, starred_exclusion)` without coercing
@@ -916,7 +961,8 @@ pub struct ExplicitErrorBounds {
     pub upper: f64,
 }
 
-/// Visual layout of replicate subcolumns in a `Grouped` table (`docs/implementation/data-tables-and-transforms.md` §2).
+/// Retired legacy-compatibility visual layout enum for [`crate::GroupedTable::replicate_stacking`].
+/// Retained for lossless `v17` `.curvebook` deserialization; not exposed in UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum ReplicateStacking {
     /// Display replicate subcolumns (`Y1 .. Yn`) horizontally side-by-side within each row (`row = factor A level`, `subcolumn = subject/replicate`).
@@ -1024,6 +1070,20 @@ mod parse_import_number_tests {
         // Slow path: Unicode minus & thousands grouping
         assert_eq!(parse_import_number("\u{2212}1,234.5", '.', Some(',')), Some(-1234.5));
         assert_eq!(parse_import_number("- 42.5", '.', None), Some(-42.5));
+
+        // Nonzero scientific underflow must return None (never silently collapse to 0.0)
+        for bad in ["1e-999", "-1e-999", "1.5e-999", "1e-324", "1e-400", "\u{2212}1e-999"] {
+            assert_eq!(parse_import_number(bad, '.', None), None, "expected None for underflow {bad:?}");
+        }
+        assert_eq!(parse_import_number("1,5e-999", ',', Some('.')), None);
+        assert_eq!(parse_import_number("1,0e-999", ',', Some('.')), None);
+
+        // Exact zeros and representable subnormals must remain Some(...)
+        for zero in ["0", "0.0", "-0", "-0.0", "0e5", "0e-999", "0.0E+999"] {
+            assert!(parse_import_number(zero, '.', None).is_some_and(|v| v == 0.0), "expected Some(0.0) for {zero:?}");
+        }
+        assert!(parse_import_number("0,0e999", ',', Some('.')).is_some_and(|v| v == 0.0));
+        assert_eq!(parse_import_number("5e-324", '.', None), Some(5e-324));
     }
 
     #[test]
@@ -1046,5 +1106,24 @@ mod parse_import_number_tests {
         assert_eq!(amb.decimal_separator, ',');
         assert_eq!(amb.thousands_separator, Some('.'));
         assert!(!amb.overrode_comma_decimal_to_dot);
+    }
+
+    #[test]
+    fn leading_zero_integer_token_classification_matches_id_contract() {
+        use super::is_leading_zero_integer_token;
+
+        for yes in ["00123", "0007", "0042", "00", "000", "+0042", "-0042", "\u{2212}0042", "  00123  "] {
+            assert!(is_leading_zero_integer_token(yes, false), "expected true for {yes:?}");
+            assert!(is_leading_zero_integer_token(yes, true), "expected true (strip_asterisk) for {yes:?}");
+        }
+        for starred in ["0042*", "*0042", "*0042*", "+0042*", "-0042*"] {
+            assert!(is_leading_zero_integer_token(starred, true), "expected true (strip_asterisk) for {starred:?}");
+            assert!(!is_leading_zero_integer_token(starred, false), "expected false (!strip_asterisk) for {starred:?}");
+        }
+        for no in ["", "   ", "0", "-0", "+0", "\u{2212}0", "0*", "-0*", "0.5", "0,5", "0.0", "0,0", "0e3", "0E-3", "00.5", "00e3", "7", "42", "123"]
+        {
+            assert!(!is_leading_zero_integer_token(no, false), "expected false for {no:?}");
+            assert!(!is_leading_zero_integer_token(no, true), "expected false (strip_asterisk) for {no:?}");
+        }
     }
 }

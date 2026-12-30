@@ -878,6 +878,7 @@ fn parse_result_cell_token(token: &str) -> ResultCell {
     }
     if let Ok(v) = token.parse::<f64>()
         && v.is_finite()
+        && !crate::schema_richtext::is_nonzero_underflow_token(token, v)
     {
         return ResultCell::Number { value: v, prefix: None, units: None };
     }

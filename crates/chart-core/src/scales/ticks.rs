@@ -131,6 +131,9 @@ pub fn compute_segment_tick_values_with_step(
     auto_log_minor_ticks: bool,
     warnings: &mut Vec<ChartWarning>,
 ) -> (Vec<f64>, Vec<f64>, Option<f64>) {
+    if seg.zero_dose_anchor {
+        return (vec![0.0], Vec::new(), None);
+    }
     let span_pt = (seg.span_end_pt - seg.span_start_pt).abs().max(1.0);
     let target_major = target_major_override.unwrap_or_else(|| super::segments::target_major_ticks_for_span(span_pt));
     match seg.scale {
@@ -213,6 +216,15 @@ pub(crate) fn compute_segment_major_ticks_with_labels(
     warnings: &mut Vec<ChartWarning>,
     typography: &ExportTypography,
 ) -> (Vec<(f64, f64, RichText)>, Vec<f64>) {
+    if seg.zero_dose_anchor {
+        let mapped = seg
+            .mapping()
+            .map_value(0.0, seg.span_start_pt, seg.span_end_pt)
+            .map(|coord_pt| (0.0, coord_pt, RichText::plain("0")))
+            .into_iter()
+            .collect();
+        return (mapped, Vec::new());
+    }
     let SegmentTickLabelSpec { is_horizontal, tick_angle_deg, tick_format, policy, auto_log_minor_ticks } = *spec;
     let (majors, minors, step) = compute_segment_tick_values_with_step(seg, None, auto_log_minor_ticks, warnings);
     let labels = format_segment_major_ticks(&majors, seg.scale, step, tick_format, policy);

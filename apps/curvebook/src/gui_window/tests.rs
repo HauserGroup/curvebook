@@ -399,19 +399,19 @@ fn r10_w5_accesskit_tree_sync_preserves_single_parent_and_focus() -> Result<(), 
 }
 
 #[test]
-fn language_picker_labels_mark_non_english_locales_as_draft() {
-    use curvebook_ui_egui::{LOCALES, i18n::is_draft_translation_locale};
+fn language_picker_labels_format_locales_cleanly_without_draft_suffix() {
+    use curvebook_ui_egui::LOCALES;
     assert_eq!((LOCALES.len(), locale_picker_label("en").as_str()), (17, "English (en)"));
-    assert_eq!((locale_picker_label("es").as_str(), locale_picker_label("da").as_str()), ("Español (es) [Draft]", "Dansk (da) [Draft]"));
+    assert_eq!((locale_picker_label("es").as_str(), locale_picker_label("da").as_str()), ("Español (es)", "Dansk (da)"));
     for &loc in LOCALES.iter().skip(1) {
         let label = locale_picker_label(loc);
         assert!(label.contains(&format!("({loc})")));
-        assert_eq!(label.ends_with(" [Draft]"), is_draft_translation_locale(loc), "unexpected draft marker for {loc}: {label}");
+        assert!(!label.contains("[Draft]"), "unexpected draft marker for {loc}: {label}");
     }
     assert_eq!((BETA_ACTIVE_LOCALES.len(), BETA_ACTIVE_LOCALES.first().copied()), (15, Some("en")));
     for &loc in BETA_ACTIVE_LOCALES.iter().skip(1) {
         assert!(!curvebook_ui_egui::i18n::is_rtl_locale(loc));
-        assert_eq!(locale_picker_label(loc).ends_with(" [Draft]"), is_draft_translation_locale(loc), "unexpected Beta draft marker for {loc}");
+        assert!(!locale_picker_label(loc).contains("[Draft]"), "unexpected draft marker for {loc}");
     }
     for (raw, expected) in [("ar", "en"), ("he", "en"), ("fa", "en"), ("ur", "en"), ("pt", "pt-BR")] {
         assert_eq!(normalize_beta_gui_locale(raw), expected);

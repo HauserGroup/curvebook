@@ -648,3 +648,48 @@ fn plate_blank_toggle_keeps_hand_assigned_roles_and_never_auto_blanks_row_a_cb18
     ensure(!roles_after.iter().any(|r| r.as_str() == Some("Blank")), "default plate initialization must never silently assign Row A as Blank")?;
     Ok(())
 }
+
+/// Inserting a column must not turn a formula draft against another column.
+#[test]
+fn formula_draft_stays_with_its_variable_when_a_column_is_inserted() -> TestRes {
+    use crate::studio_and_footer::click_studio_inspector;
+    let titles = |driver: &EguiHumanPathDriver<'_, ShellTestState>| -> Vec<(String, bool)> {
+        let TableArchetype::MultipleVariables(mv) = &driver.state().app.session().document().data_sheets[0].archetype else {
+            panic!("variables table")
+        };
+        mv.variables.iter().map(|v| (v.title.clone(), matches!(v.source, curvebook_doc::VariableSource::Calculated { .. }))).collect()
+    };
+    // `None` is a new calculated column.
+    for (chip, target) in [("inspector.mv.new_calc_col", None), ("inspector.mv.col.4", Some("Clean")), ("inspector.mv.col.2", Some("Dose"))] {
+        for at in [0, 2, 5] {
+            let mut driver = make_commit_driver(build_integrity_demo_app());
+            driver.run_settled();
+            click_studio_inspector(&mut driver, chip)?;
+            click_studio_inspector(&mut driver, "inspector.mv.formula_input")?;
+            driver.type_text("[Response] * 2")?;
+            let before = titles(&driver);
+            exec(&mut driver.state_mut().app, "table.insertColumn", json!({ "sheet_id": "mv-demo", "at_col": at, "title": "Inserted" }))?;
+            driver.run_settled();
+            click_studio_inspector(&mut driver, "inspector.mv.apply_formula")?;
+            driver.run_settled();
+            let after = titles(&driver);
+            let calculated: Vec<&str> = after.iter().filter(|(_, calc)| *calc).map(|(title, _)| title.as_str()).collect();
+            let case = format!("{chip}, insert at {at}: {after:?}");
+            ensure(calculated.len() == 1, format!("one formula is stored; {case}"))?;
+            match target {
+                Some(title) => ensure(calculated == [title] && after.len() == before.len() + 1, format!("the formula belongs to {title}; {case}"))?,
+                None => {
+                    ensure(after.len() == before.len() + 2, format!("the formula makes a new column; {case}"))?;
+                    ensure(after.last().is_some_and(|(_, calc)| *calc), format!("the new column comes last; {case}"))?;
+                    // The added column is then the selected one.
+                    let selected = driver.state().views.trailing_studio.mv.selected_col;
+                    ensure(selected + 1 == after.len(), format!("column {selected} is selected; {case}"))?;
+                }
+            }
+            for (title, _) in &before {
+                ensure(after.iter().any(|(t, _)| t == title), format!("{title} is still there; {case}"))?;
+            }
+        }
+    }
+    Ok(())
+}

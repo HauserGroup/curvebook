@@ -228,7 +228,7 @@ pub(super) fn parse_plate_well_role(val: &Value) -> Result<PlateWellRole, Engine
             _ => Err(EngineError::with_code(ErrorCode::BadInput, format!("unknown plate well role `{tag}`"))),
         };
     }
-    if let Ok(role) = serde_json::from_value::<PlateWellRole>(val.clone()) {
+    if let Ok(role) = crate::cmd::params::deserialize_strict::<PlateWellRole>(val, "/roles") {
         return Ok(role);
     }
     #[derive(Deserialize)]
@@ -239,15 +239,31 @@ pub(super) fn parse_plate_well_role(val: &Value) -> Result<PlateWellRole, Engine
         dilution_x: Option<f64>,
         replicate: Option<usize>,
     }
-    let obj: RoleObj =
-        serde_json::from_value(val.clone()).map_err(|_| EngineError::with_code(ErrorCode::BadInput, "plate well role must be a string or object"))?;
+    let obj: RoleObj = crate::cmd::params::deserialize_strict(val, "/roles")
+        .map_err(|err| EngineError::with_code(ErrorCode::BadInput, format!("invalid plate well role: {}", err.message)))?;
+    let reject_treatment_fields = |kind: &str| -> Result<(), EngineError> {
+        if obj.group_name.is_some() || obj.dilution_x.is_some() || obj.replicate.is_some() {
+            return Err(EngineError::with_code(
+                ErrorCode::BadInput,
+                format!("plate well role `{kind}` does not accept `group_name`, `dilution_x`, or `replicate`"),
+            ));
+        }
+        Ok(())
+    };
     if let Some(kind) = obj.role.as_deref() {
         match kind.trim().to_ascii_lowercase().as_str() {
-            "blank" => return Ok(PlateWellRole::Blank),
+            "blank" => {
+                reject_treatment_fields(kind)?;
+                return Ok(PlateWellRole::Blank);
+            }
             "positivecontrol" | "positive_control" | "positive-control" | "pos_ctrl" | "positive" => {
+                reject_treatment_fields(kind)?;
                 return Ok(PlateWellRole::PositiveControl);
             }
-            "excluded" | "unused" | "skip" => return Ok(PlateWellRole::Excluded),
+            "excluded" | "unused" | "skip" => {
+                reject_treatment_fields(kind)?;
+                return Ok(PlateWellRole::Excluded);
+            }
             "treatment" => {}
             _ => return Err(EngineError::with_code(ErrorCode::BadInput, format!("unknown plate well role `{kind}`"))),
         }
@@ -267,11 +283,11 @@ fn parse_cbplate_value_to_template(raw: &str) -> Result<PlateMapTemplate, Engine
 
 pub(super) fn parse_plate_template_obj(val: &Value, default_name: &str) -> Result<PlateMapTemplate, EngineError> {
     if val.as_object().is_some_and(|obj| obj.contains_key("format_version")) {
-        let raw = serde_json::to_string(val)
-            .map_err(|err| EngineError::with_code(ErrorCode::BadInput, format!("invalid plate `template` object: {err}")))?;
-        return parse_cbplate_value_to_template(&raw);
+        let file: curvebook_format::PlateMapFile = crate::cmd::params::deserialize_strict(val, "/template")?;
+        file.validate()?;
+        return PlateMapTemplate::from_wells(file.name, file.geometry, file.x_title, file.wells).map_err(EngineError::from);
     }
-    if let Ok(tpl) = serde_json::from_value::<PlateMapTemplate>(val.clone()) {
+    if let Ok(tpl) = crate::cmd::params::deserialize_strict::<PlateMapTemplate>(val, "/template") {
         tpl.validate()?;
         return Ok(tpl);
     }
@@ -283,8 +299,8 @@ pub(super) fn parse_plate_template_obj(val: &Value, default_name: &str) -> Resul
         x_title: Option<String>,
         wells: Vec<Value>,
     }
-    let obj: TplObj = serde_json::from_value(val.clone())
-        .map_err(|err| EngineError::with_code(ErrorCode::BadInput, format!("invalid plate `template` object: {err}")))?;
+    let obj: TplObj = crate::cmd::params::deserialize_strict(val, "/template")
+        .map_err(|err| EngineError::with_code(ErrorCode::BadInput, format!("invalid plate `template` object: {}", err.message)))?;
     let geometry = obj.geometry.resolve()?;
     let wells: Vec<PlateWellRole> = obj.wells.iter().map(parse_plate_well_role).collect::<Result<_, _>>()?;
     PlateMapTemplate::from_wells(obj.name.as_deref().unwrap_or(default_name), geometry, obj.x_title.as_deref().unwrap_or("Concentration"), wells)
@@ -333,6 +349,20 @@ pub(super) fn resolve_plate_template_with_doc(
             ErrorCode::BadInput,
             "cannot combine `template`/`roles` with `label_grid`/`layout_sheet_id` in `table.importPlateMap`",
         ));
+    }
+    if p.template.is_some() && p.roles.is_some() {
+        return Err(crate::cmd::helpers::bad_input_ptr("/roles", "cannot combine `template` with `roles` in `table.importPlateMap`"));
+    }
+    if p.template.is_some() {
+        if p.template_name.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/template_name", "`template_name` cannot be combined with `template`"));
+        }
+        if p.x_title.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/x_title", "`x_title` cannot be combined with `template`"));
+        }
+    }
+    if p.x_title.is_some() && target_kind == TargetArchetypeKind::Column {
+        return Err(crate::cmd::helpers::bad_input_ptr("/x_title", "top-level `x_title` is not applicable when `target_kind` is `Column`"));
     }
     if p.label_grid.is_some() && p.layout_sheet_id.is_some() {
         return Err(EngineError::with_code(ErrorCode::BadInput, "cannot specify both `label_grid` and `layout_sheet_id`"));

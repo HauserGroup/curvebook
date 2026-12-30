@@ -386,7 +386,6 @@ fn preferences_5_categories_beta_locales_and_shortcut_conflict_guard() -> BoxRes
 
     assert_eq!(BETA_ACTIVE_LOCALES.len(), 15);
     assert!(driver.frame_meta().find_by_widget_id("prefs.locale.en").is_some(), "missing en");
-    driver.click_widget_id("prefs.language.draft_toggle")?;
     for &loc in BETA_ACTIVE_LOCALES {
         assert!(!is_rtl_locale(loc) && driver.frame_meta().find_by_widget_id(&format!("prefs.locale.{loc}")).is_some(), "missing {loc}");
     }
@@ -1210,7 +1209,7 @@ fn fa_sec14_12_menus_tooltips_complete_coverage_data_bucket_and_gating() {
         ("ui.table.convertArchetype.open", "Change/"),
         ("ui.table.randomizeGroups", "Change/"),
         ("ui.table.randomSampleRows", "Change/"),
-        ("ui.family.goToSource", "Family/"),
+        ("ui.family.goToSource", "Linked Sheets/"),
         ("ui.workspace.preset", "Window/"),
         ("ui.layout.equalizeScaling.open", "Arrange/"),
     ] {
@@ -1366,10 +1365,7 @@ fn fa_sec18_05_preferences_cancel_and_escape_restore_all_5_categories() -> TestR
         &["prefs.general.nav_nested", "edit.tab.prefs.appearance", "prefs.appearance.theme.dark", "prefs.appearance.cvd.deuteranopia"],
     )?;
     push_intent(&mut driver, UiIntent::SetUiScale(1.5));
-    click_seq(
-        &mut driver,
-        &["edit.tab.prefs.language", "prefs.language.draft_toggle", "prefs.locale.de", "edit.tab.prefs.keyboard_shortcuts", "prefs.shortcuts.search"],
-    )?;
+    click_seq(&mut driver, &["edit.tab.prefs.language", "prefs.locale.de", "edit.tab.prefs.keyboard_shortcuts", "prefs.shortcuts.search"])?;
     driver.type_text("Save")?;
     driver.click_widget_id("prefs.shortcuts.row.project.save")?;
     driver.state_mut().views.app_modals.preferences.shortcut_combo_draft = String::from("Ctrl+Alt+Q");
@@ -3990,11 +3986,14 @@ fn r13_2_format_graph_opacity_overlays_single_undo_survival_row_titles_and_spagh
         ref other => return Err(format!("expected KaplanMeierStep, got {other:?}")),
     }
 
-    // 4. View > Row Titles toggle (`ui.view.rowTitles.toggle`) synced immediately to `data_grid`.
+    // 4. View > Row Titles toggle (`ui.view.rowTitles.toggle`) persists via `table.setRowTitlesExpanded` on unfrozen XY.
+    let xy_id = SheetId::new("xy-1");
+    let xy_rt = |s: &ShellTestState| matches!(s.app.document().data_sheet(&xy_id), Some(d) if matches!(&d.archetype, TableArchetype::Xy(xy) if xy.row_titles_expanded));
     select_sheet_and_settle(&mut drv, "xy-1")?;
     open_menu_dialog(&mut drv, "ui.view.rowTitles.toggle", json!({}))?;
-    assert_eq!(drv.state().app.grid.row_titles_collapsed_override, Some(true));
-    assert!(drv.state().views.column_grid.row_titles_collapsed);
+    assert!(
+        drv.state().app.grid.row_titles_collapsed_override.is_none() && drv.state().views.column_grid.row_titles_collapsed && !xy_rt(drv.state())
+    );
     assert!(drv.frame_meta().find_by_widget_id("grid.row_titles.toggle").is_none());
     let col_hdr_pos = widget_rect(&drv, "grid.col_title.0")?.center();
     drv.dispatch_events(vec![
@@ -4004,8 +4003,9 @@ fn r13_2_format_graph_opacity_overlays_single_undo_survival_row_titles_and_spagh
     ]);
     assert!(drv.frame_meta().find_by_widget_id("grid.col_hdr.toggle_row_titles").is_some());
     drv.click_widget_id("grid.col_hdr.toggle_row_titles")?;
-    assert_eq!(drv.state().app.grid.row_titles_collapsed_override, Some(false));
-    assert!(!drv.state().views.column_grid.row_titles_collapsed);
+    assert!(
+        drv.state().app.grid.row_titles_collapsed_override.is_none() && !drv.state().views.column_grid.row_titles_collapsed && xy_rt(drv.state())
+    );
 
     // 5. Spaghetti trajectory hover HUD (`Rep N`).
     run_cmd(

@@ -812,7 +812,6 @@ fn fit_modal_compare_tab_enforces_nesting_for_f_and_lrt_while_allowing_aicc_for_
         && let AnalysisKind::NonlinearRegression(nl) = &mut d.kind
     {
         nl.comparison = Some(ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: String::from("straight_line") });
-        nl.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("straight_line") });
         nl.comparison_method = Some(ModelComparisonMethod::ExtraSumOfSquaresF);
     }
 
@@ -1223,6 +1222,7 @@ fn aud_10_r9_defaults_spline_viewer_and_contingency_ci_regressions() -> BoxRes {
     let mut acg = app_from_doc(doc_cg);
     open_edit_on(&mut acg, &SheetId::new("res-cont"));
     let mut dcg = make_commit_driver(acg);
+    dcg.click_widget_id("edit.cont.more_methods_toggle")?;
     assert_present(&dcg, &["edit.cont.g2", "edit.cont.barnard", "edit.cont.fleiss_kappa", "edit.cont.exact_binomial"], "contingency variants");
     click_seq(&mut dcg, &["edit.cont.kappa", "edit.cont.kappa.linear"])?;
     assert!(
@@ -2018,6 +2018,7 @@ fn egui_cmd_t_opens_anova_modal_and_predicates_r1_to_r9_behave_cleanly() -> BoxR
     assert!(resolve_one_way_anova_banner(&driver.state().app).contains("Welch's ANOVA"));
     driver.click_widget_id("edit.assume_gaussian")?;
     assert!(resolve_one_way_anova_banner(&driver.state().app).contains("Kruskal\u{2013}Wallis"));
+    driver.click_widget_id("edit.tab.multiple_comparisons")?;
     assert!(!widget_enabled(&driver, "edit.post_hoc.tukey")?);
     driver.hover_widget_id("edit.post_hoc.tukey")?;
     assert!(driver.visible_tooltip_texts().iter().any(|t| t.to_ascii_lowercase().contains("nonparametric") || t.contains("Dunn")));

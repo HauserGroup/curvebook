@@ -5,7 +5,7 @@ mod mutations;
 mod state_sync;
 mod submethod_memory;
 
-use curvebook_doc::{AnalysisSpec, MultiplicityMethod, OneWayMethod, SheetId};
+use curvebook_doc::{AnalysisSpec, MultiplicityMethod, OneWayMethod, RepeatedMeasuresDesign, RmSphericityCorrection, SheetId};
 use serde::{Deserialize, Serialize};
 
 use super::analyze_dialog::{VariableRoleFilter, default_one_way_param_unpaired, default_outlier_alpha, default_outlier_fdr_q};
@@ -66,6 +66,16 @@ pub struct EditAnalysisParametersState {
     pub saved_outlier_grubbs_alpha: f64,
     #[serde(default)]
     pub saved_outlier_grubbs_iterative: bool,
+    #[serde(default)]
+    pub saved_factorial_rm_design: Option<RepeatedMeasuresDesign>,
+    #[serde(default)]
+    pub saved_factorial_three_way_rm_factors: Option<[bool; 3]>,
+    #[serde(default)]
+    pub saved_factorial_sphericity: Option<RmSphericityCorrection>,
+    /// Original `TwoGroupSpec.equivalence.reason` loaded on open so untouched OK/Apply never
+    /// trims or drops a saved whitespace reason.
+    #[serde(skip)]
+    pub synced_equivalence_reason: Option<Option<String>>,
     #[serde(default = "default_schematic_mode")]
     pub schematic_mode: String,
     #[serde(default = "default_true_flag")]
@@ -87,6 +97,15 @@ pub struct EditAnalysisParametersState {
     /// `true` when `EditAnalysisParameters` stages an uncommitted first-run analysis (`analysis.run`).
     #[serde(default)]
     pub pending_create: bool,
+    /// `true` once the user explicitly edits Kaplan–Meier pairwise multiplicity in this modal
+    /// session so subsequent cohort/dataset selection changes preserve their choice.
+    #[serde(default)]
+    pub km_multiplicity_explicit: bool,
+    /// Monotonic counter incremented on every `open_for_result` / `open_for_pending_create` so
+    /// transient egui modal buffers and field errors never leak across cancel/reopen or direct
+    /// sheet-to-sheet switches.
+    #[serde(skip)]
+    pub open_session_seq: u64,
     /// Optional deferred `(source_result_sheet_id, tab_id)` extraction (`sheet.extractResultTab`)
     /// executed atomically before `analysis.run` on commit.
     #[serde(default)]
@@ -125,6 +144,10 @@ impl Default for EditAnalysisParametersState {
             saved_outlier_rout_q: default_outlier_fdr_q(),
             saved_outlier_grubbs_alpha: default_outlier_alpha(),
             saved_outlier_grubbs_iterative: false,
+            saved_factorial_rm_design: None,
+            saved_factorial_three_way_rm_factors: None,
+            saved_factorial_sphericity: None,
+            synced_equivalence_reason: None,
             schematic_mode: default_schematic_mode(),
             diag_qq_plot: true,
             diag_residuals_plot: true,
@@ -135,6 +158,8 @@ impl Default for EditAnalysisParametersState {
             synced_diag_homoscedasticity: None,
             synced_diag_influence: None,
             pending_create: false,
+            km_multiplicity_explicit: false,
+            open_session_seq: 0,
             pending_extract: None,
         }
     }

@@ -15,14 +15,14 @@ Use this analysis to summarize column distributions, test for Gaussian or lognor
 Key options let you choose:
 
 - **Replicate handling:** Collapse replicate subcolumns to row means (default), summarize each subcolumn separately, or pool all active replicates into one grand sample.
-- **Display & defaults:** Toggle individual descriptive statistic groups on or off (`Number of values` and `Excluded values` always remain visible), set displayed significant digits (`1` to `15` or automatic) while keeping stored values in full double precision, and optionally save your configuration as the default for future runs.
-- **Custom percentiles & bootstrap median CI:** Request symmetric Hyndman–Fan Type-6 percentiles $(100 - p_{\text{hi}}, p_{\text{hi}})$ or a deterministic nonparametric bootstrap confidence interval (BCa or percentile) for the sample median on raw observations.
-- **Normality & one-sample tests:** Run the normality and lognormality battery (or run normality tests only), emit Normal and Lognormal Q–Q coordinate tables, and supply a hypothetical value $\mu_0$ for one-sample Student *t* and Wilcoxon signed-rank tests.
+- **Display & defaults:** New Descriptive Statistics analyses display the five everyday summary groups by default — Min/Max/Range, Quartiles/Median/IQR, Mean/SD/SEM, CI of Mean, and %CV (alongside always-visible `Number of values` and `Excluded values`) — and leave the normality test battery off by default so routine descriptive tables do not act as a pretest gate. Additional metrics and options — CI of SD, CI of median, geometric/harmonic/quadratic means, skewness and excess kurtosis, sum, robust spread (MAD, $S_n$, $Q_n$), trimmed mean, custom percentiles, quantile estimator, and bootstrap median CI — are staged under **More statistics** and can be toggled on or saved as your personal default for future runs. Existing saved projects keep their previously saved metric selections and normality settings intact. You can also set displayed significant digits (`1` to `15` or automatic) while keeping stored values in full double precision.
+- **Custom percentiles & bootstrap median CI:** Under **More statistics**, request symmetric Hyndman–Fan Type-6 or Harrell–Davis percentiles $(100 - p_{\text{hi}}, p_{\text{hi}})$ or a deterministic nonparametric bootstrap confidence interval (BCa or percentile) for the sample median on raw observations.
+- **Normality, Q–Q plots & one-sample tests:** Turn on the normality and lognormality battery when needed, or run the standalone **Normality and Lognormality Tests** analysis directly. Standalone normality analyses lead with **Normal & Lognormal Q–Q** coordinates and **Shapiro–Wilk *W*** ($3 \le n \le 5000$) as the primary headline test, with Anderson–Darling $A^{2*}$, D'Agostino–Pearson $K^2$ ($n \ge 8$), and Lilliefors Kolmogorov–Smirnov $D$ ($n \ge 5$) reported as secondary tests. You can also supply a hypothetical value $\mu_0$ for one-sample Student *t* and Wilcoxon signed-rank tests.
 
 ### Reported outputs & interpretation
 
-- **Descriptive Summary:** Sample size $N$, minimum, 25th percentile, median, 75th percentile, maximum, IQR, range, sum, mean, SD, SEM, %CV, confidence intervals of the mean, SD ($\chi^2$ normal-theory), and median (exact discrete binomial order-statistic interval for $n \ge 3$ with its achieved coverage), optional bootstrap median CI and SE (displaying `N/A (<reason>)` with a footnote if degenerate), geometric mean and geometric SD factor with CI (when all values $> 0$), harmonic mean and quadratic mean (RMS) with CIs, skewness ($G_1$), and excess kurtosis ($G_2$).
-- **Diagnostics (Normality):** Shapiro–Wilk $W$ ($3 \le n \le 5000$), D'Agostino–Pearson $K^2$ ($n \ge 8$), Anderson–Darling $A^{2*}$ ($n \ge 8$), and Lilliefors Kolmogorov–Smirnov $D$ ($n \ge 5$) on raw data and, when strictly positive, on $\ln(Y)$, plus the normal-versus-lognormal log-likelihood ratio and relative likelihood.
+- **Descriptive Summary:** By default reports sample size $N$, minimum, 25th percentile, median, 75th percentile, maximum, IQR, range, mean, SD, SEM, confidence interval of the mean, and %CV. Under **More statistics**, you can also include confidence intervals of the SD ($\chi^2$ normal-theory) and median (exact discrete binomial order-statistic interval for $n \ge 3$ with its achieved coverage), optional bootstrap median CI and SE (displaying `N/A (<reason>)` with a footnote if degenerate), geometric mean and geometric SD factor with CI (when all values $> 0$), harmonic mean and quadratic mean (RMS) with CIs, skewness ($G_1$), excess kurtosis ($G_2$), sum, robust spread (unscaled and consistency-scaled MAD, Rousseeuw–Croux $S_n$ and $Q_n$), and symmetric trimmed mean.
+- **Diagnostics (Normality):** Leads with **Shapiro–Wilk *W*** ($3 \le n \le 5000$) as the primary test, followed by Anderson–Darling $A^{2*}$ ($n \ge 8$), D'Agostino–Pearson $K^2$ ($n \ge 8$), and Lilliefors Kolmogorov–Smirnov $D$ ($n \ge 5$) on raw data and, when strictly positive, on $\ln(Y)$, plus the normal-versus-lognormal log-likelihood ratio and relative likelihood. Unavailable cells in small-$n$ normality tables display an em dash (`—`).
 - **Normal & Lognormal Q–Q:** Blom (1958) plotting positions $p_i = (i - 3/8)/(n + 1/4)$ and expected normal ($\bar{x} + s \cdot z_i$) and lognormal coordinates on both the $\ln(Y)$ and original scales for Q–Q plotting.
 - **Summary (One-sample tests):** When $\mu_0$ is set, reports the one-sample *t* test ($t, \text{df}, P$) and Wilcoxon signed-rank test ($W = W^+ - W^-, P$), omitting zero differences ($y_i = \mu_0$).
 
@@ -30,21 +30,31 @@ See [Analysis Registry: `descriptive-stats`](../registry/tables.html#analysis-ki
 
 ### Assumptions, diagnostics & edge cases
 
-- **Checklist diagnostics:** Reports the Shapiro–Wilk result for each column (pass if $P > \alpha$, warning if $P \le \alpha$) and lists ignored non-numeric text cells.
+- **Checklist diagnostics & low-power note ($n < 8$):** Reports the Shapiro–Wilk result for each column (informational when $P > \alpha$, warning when $P \le \alpha$) and lists ignored non-numeric text cells. Whenever any group has $n < 8$ active observations, CurveBook adds a non-blocking informational low-power note explaining that formal normality tests have very low power to detect non-Gaussianity at small sample sizes (and D'Agostino–Pearson requires $n \ge 8$), that a non-rejecting *P* value does not confirm normality, and to inspect Q–Q output alongside study-design context (Rochon et al. 2012; Razali & Wah 2011).
 - **Pre-summarized subcolumns:** On [pre-summarized subcolumns](../tables.md#subcolumn-modes) (Mean/SD/N, Mean/SEM/N, Mean/%CV/N), CurveBook reconstructs the exact pooled mean, SD, SEM, $N$, and CI of the mean. Quantiles, medians, Q–Q plots, bootstrap median CIs, and normality/Wilcoxon tests require raw values and are omitted (requesting bootstrap CIs on pre-summarized tables returns a validation error).
 - **Bootstrap limits:** Requires raw observations with $n \ge 2$, bounded to $n \le 20{,}000$ per column and $B \cdot n \le 10^8$ draws; BCa median intervals use an exact $O(n \log n)$ closed-form jackknife.
 - **Zero variance & empty columns:** Constant columns report constant summaries and omit *t* statistics. Columns with no finite numeric values return an empty-input error.
 
+### Defaults {#descriptive-defaults}
+
+| Setting | Default |
+|---|---|
+| Replicate aggregation | Row means (`row_means`) |
+| Displayed metric groups (new analyses) | 5 core groups: Min/Max/Range, Quartiles/Median/IQR, Mean/SD/SEM, CI of Mean, %CV (all 12 legacy groups preserved on reopened saved files) |
+| Normality battery & Q–Q tabs | `run_normality_battery = false`, `emit_qq_tabs = false` for new Descriptive Statistics (`true` for standalone Normality & Lognormality and legacy saved files) |
+| Quantile estimator & trimming | Hyndman–Fan Type-6 (`hyndman_fan_type6`), `trim_proportion = 0.20` when trimmed mean is enabled |
+| Optional outputs | `custom_upper_percentile`, `hypothetical_value`, and `bootstrap_ci` unset (`bca`, `2,000` resamples, seed `42` when enabled); `include_x_column = false` |
+
 ### References & verification
 
-- **References:** Hyndman & Fan (1996) Type-6 quantiles; Efron (1987), Efron & Tibshirani (1993) & DiCiccio & Efron (1996) (Percentile and BCa bootstrap); Royston (1995) AS R94; D'Agostino, Belanger & D'Agostino (1990); Anscombe & Glynn (1983); Stephens (1986); Lilliefors (1967) & Dallal & Wilkinson (1986); Pratt (1959) & Hollander, Wolfe & Chicken (2014); Kirkwood (1979).
+- **References:** Hyndman & Fan (1996) Type-6 quantiles; Efron (1987), Efron & Tibshirani (1993) & DiCiccio & Efron (1996) (Percentile and BCa bootstrap); Royston (1995) AS R94; D'Agostino, Belanger & D'Agostino (1990); Anscombe & Glynn (1983); Stephens (1986); Lilliefors (1967) & Dallal & Wilkinson (1986); Pratt (1959) & Hollander, Wolfe & Chicken (2014); Kirkwood (1979); Rochon, Gondan & Kieser (2012); Razali & Wah (2011).
 - **Verification:** Verified against NIST StRD Univariate benchmarks, R, SciPy, statsmodels, and high-precision mpmath BCa formulas ([verification overview](../../evidence/overview.md)).
 
 <details>
 <summary>Automation (CLI & JSON options)</summary>
 
 - **Commands:** Run [`analysis.run`](../../commands.md) or `stats.run` with `kind` set to `descriptive_stats` (preferred), `descriptive`, or `column_stats`.
-- **Key options:** `aggregation` (row means, per subcolumn, or pooled grand sample), `custom_upper_percentile` in $[50.0, 100.0)$, `run_normality_battery` (default `true`), `normality_only`, `emit_qq_tabs`, `hypothetical_value`, `visible_metrics`, `significant_digits` (`1..=15`), `save_as_default`, and `bootstrap_ci` (`method`: `bca` or `percentile`, `resamples`: `200..=50_000`, `seed`: `0..=9_007_199_254_740_991`).
+- **Key options:** `aggregation` (row means, per subcolumn, or pooled grand sample), `custom_upper_percentile` in $[50.0, 100.0)$, `run_normality_battery` (default `false` for new Descriptive Statistics; legacy files omitting the field deserialize as `true`), `normality_only`, `emit_qq_tabs`, `hypothetical_value`, `visible_metrics` (omitting `visible_metrics` uses the concise five-group default; passing a partial object defaults omitted standard groups to `true` for backward-compatible scripting), `significant_digits` (`1..=15`), `save_as_default`, and `bootstrap_ci` (`method`: `bca` or `percentile`, `resamples`: `200..=50_000`, `seed`: `0..=9_007_199_254_740_991`).
 - **Full wire schema:** See [Analysis Registry: `descriptive-stats`](../registry/tables.html#analysis-kind-descriptive-stats) and [Control protocol & batch runs](../automation/control-and-batch.md).
 
 </details>
@@ -70,6 +80,13 @@ See [Analysis Registry: `outlier-detection`](../registry/tables.html#analysis-ki
 
 - **Scientific judgment:** Whether to exclude a flagged observation is always an experimental decision based on how the data were collected. The checklist notes Grubbs's normality assumption, summarizes the ROUT screen, and reports the flagged count.
 - **Sample size & zero spread:** Both methods require $n \ge 3$ active values. Grubbs reports zero outliers when $\text{SD} = 0$. ROUT resists masking from multiple extreme outliers and avoids division by zero when the clean core has zero spread. Non-numeric cells are ignored and noted.
+
+### Defaults {#outlier-defaults}
+
+| Setting | Default |
+|---|---|
+| Detection method | **ROUT** (`fdr_q_percent = 1.0`%) |
+| Grubbs ESD (when selected) | `alpha = 0.05`, single-outlier test (`iterative = false`) |
 
 ### References & verification
 
@@ -109,6 +126,14 @@ See [Analysis Registry: `frequency-distribution`](../registry/tables.html#analys
 - **Checklist diagnostics:** Records the active binning rule and bin width, warns on automatic fallbacks for constant data or zero IQR, warns when explicit bounds leave observations in underflow or overflow tails, warns if a Gaussian overlay cannot be drawn ($n < 2$ or zero variance), and lists ignored non-numeric cells.
 - **Underflow in cumulative curves:** When explicit bounds omit lower-tail values, cumulative counts still include values strictly below the first bin edge so cumulative frequency matches the exact empirical CDF.
 - **Input & bin limits:** Rejects pre-summarized subcolumns, non-positive widths, and configurations exceeding `10,000` bins. Constant data or $n = 1$ uses a single unit-width bin $[c - 0.5, c + 0.5]$.
+
+### Defaults {#frequency-defaults}
+
+| Setting | Default |
+|---|---|
+| Binning rule & bounds | **Freedman–Diaconis** (`freedman_diaconis`), automatic first/last bin centers |
+| Output scale & overlay | Raw counts (`counts`), `overlay_gaussian = false` |
+| Replicates & graph | Pool all replicates (`pooled_grand_sample`), `create_histogram_graph = true` |
 
 ### References & verification
 

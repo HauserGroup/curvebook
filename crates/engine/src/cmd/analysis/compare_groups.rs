@@ -88,6 +88,11 @@ fn validate_two_group_spec_semantics(spec: &TwoGroupSpec) -> Result<(), EngineEr
     if !spec.trim_proportion.is_finite() || !(0.0..0.5).contains(&spec.trim_proportion) {
         return Err(bad_input(format!("TwoGroupComparison `trim_proportion` ({}) must be finite and lie in [0.0, 0.5)", spec.trim_proportion)));
     }
+    if spec.method.is_one_sample() {
+        validate_multiplicity_spec_semantics(&spec.multiplicity, false, false)?;
+        curvebook_stats::multiplicity::validate_raw_p_procedure(spec.multiplicity.method.into())
+            .map_err(|e| bad_input(format!("one-sample `multiplicity`: {e}")))?;
+    }
     if let Some(count) = spec.permutation_count
         && !(curvebook_stats::two_group::BRUNNER_MUNZEL_MIN_PERMUTATIONS..=curvebook_stats::two_group::BRUNNER_MUNZEL_MAX_PERMUTATIONS)
             .contains(&count)
@@ -259,14 +264,12 @@ pub(super) fn validate_two_group_selected_columns(source_ds: &DataSheet, spec: &
     if spec.selected_data_sets.is_empty() {
         return Ok(());
     }
-    let is_one_sample =
-        matches!(tg.method, TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::OneSampleRatioT { .. });
+    let is_one_sample = tg.method.is_one_sample();
     match &source_ds.archetype {
         TableArchetype::Column(_) => {
-            let expected = if is_one_sample { 1 } else { 2 };
-            if spec.selected_data_sets.len() != expected {
+            if !is_one_sample && spec.selected_data_sets.len() != 2 {
                 return Err(bad_input(format!(
-                    "`selected_data_sets` for two-group/one-sample test `{:?}` on Column tables must select exactly {expected} column(s) (got {})",
+                    "`selected_data_sets` for two-group/one-sample test `{:?}` on Column tables must select exactly 2 column(s) (got {})",
                     tg.method,
                     spec.selected_data_sets.len()
                 )));
@@ -274,22 +277,51 @@ pub(super) fn validate_two_group_selected_columns(source_ds: &DataSheet, spec: &
         }
         TableArchetype::MultipleVariables(mv) => {
             if is_one_sample {
-                if tg.mv_response_column.is_none() {
-                    let num_count = spec.selected_data_sets.iter().filter(|&&i| mv.variables.get(i).is_some_and(is_mv_numeric_var)).count();
-                    if num_count != 1 {
+                if let Some(resp_col) = tg.mv_response_column {
+                    if spec.selected_data_sets.as_slice() != [resp_col] {
                         return Err(bad_input(format!(
-                            "`selected_data_sets` for `{:?}` on Multiple Variables tables must select exactly 1 numeric column (got {num_count})",
+                            "`selected_data_sets` {:?} conflicts with `mv_response_column` ({resp_col})",
+                            spec.selected_data_sets
+                        )));
+                    }
+                } else {
+                    let num_count = spec.selected_data_sets.iter().filter(|&&i| mv.variables.get(i).is_some_and(is_mv_numeric_var)).count();
+                    if num_count == 0 {
+                        return Err(bad_input(format!(
+                            "`selected_data_sets` for `{:?}` on Multiple Variables tables must select at least 1 numeric column (got 0)",
                             tg.method,
                         )));
                     }
                 }
-            } else if tg.mv_group_column.is_none() && tg.mv_response_column.is_none() {
+            } else if tg.mv_group_column.is_some() || tg.mv_response_column.is_some() {
+                let mut expected: Vec<usize> = Vec::with_capacity(2);
+                if let Some(g) = tg.mv_group_column {
+                    expected.push(g);
+                }
+                if let Some(r) = tg.mv_response_column {
+                    expected.push(r);
+                }
+                let extras = spec.selected_data_sets.iter().any(|c| !expected.contains(c));
+                let missing = expected.iter().any(|c| !spec.selected_data_sets.contains(c));
+                if extras || missing {
+                    return Err(bad_input(format!(
+                        "`selected_data_sets` {:?} does not match the two-group columns (group={:?}, response={:?})",
+                        spec.selected_data_sets, tg.mv_group_column, tg.mv_response_column
+                    )));
+                }
+            } else {
                 let cat_count =
                     spec.selected_data_sets.iter().filter(|&&i| mv.variables.get(i).is_some_and(|v| v.role == VariableRole::Categorical)).count();
                 let num_count = spec.selected_data_sets.iter().filter(|&&i| mv.variables.get(i).is_some_and(is_mv_numeric_var)).count();
                 if cat_count == 0 && num_count != 2 {
                     return Err(bad_input(format!(
                         "`selected_data_sets` for `{:?}` on Multiple Variables tables without a categorical grouping column must select exactly 2 numeric columns (got {num_count})",
+                        tg.method,
+                    )));
+                }
+                if cat_count >= 1 && (cat_count != 1 || num_count != 1) {
+                    return Err(bad_input(format!(
+                        "`selected_data_sets` for `{:?}` on Multiple Variables tables with a categorical grouping column must select 1 categorical and 1 numeric column (got {cat_count} categorical, {num_count} numeric)",
                         tg.method,
                     )));
                 }
@@ -311,12 +343,23 @@ pub(super) fn is_key_allowed_for_multiplicity(mult: &MultiplicitySpec, key: &str
 pub(super) fn is_key_allowed_for_compare_groups(kind: &AnalysisKind, key: &str, desc_accepts: &dyn Fn(&str) -> bool) -> bool {
     match kind {
         AnalysisKind::TwoGroupComparison(tg) => {
-            (!matches!(key, "method" | "hypothetical") && desc_accepts(key))
+            (!matches!(
+                key,
+                "method"
+                    | "hypothetical"
+                    | "multiplicity"
+                    | "alpha"
+                    | "trim_proportion"
+                    | "paired_trimmed_estimand"
+                    | "permutation_p"
+                    | "permutation_count"
+                    | "permutation_seed"
+            ) && desc_accepts(key))
                 || key == "one_tailed"
-                || (matches!(
-                    tg.method,
-                    TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::OneSampleRatioT { .. }
-                ) && key == "hypothetical")
+                || (tg.method.is_one_sample() && matches!(key, "hypothetical" | "multiplicity" | "alpha"))
+                || (matches!(tg.method, TwoGroupMethod::YuenT | TwoGroupMethod::PairedYuenT) && key == "trim_proportion")
+                || (matches!(tg.method, TwoGroupMethod::PairedYuenT) && key == "paired_trimmed_estimand")
+                || (matches!(tg.method, TwoGroupMethod::BrunnerMunzel) && matches!(key, "permutation_p" | "permutation_count" | "permutation_seed"))
         }
         AnalysisKind::Contingency(c) => {
             (!matches!(key, "yates_continuity" | "weighting") && desc_accepts(key))
@@ -328,10 +371,20 @@ pub(super) fn is_key_allowed_for_compare_groups(kind: &AnalysisKind, key: &str, 
         }
         AnalysisKind::OneWayAnova(spec) => {
             (!MULTIPLICITY_GATED_KEYS.contains(&key)
-                && !matches!(key, "method" | "geisser_greenhouse" | "sphericity_correction")
+                && !matches!(
+                    key,
+                    "method"
+                        | "geisser_greenhouse"
+                        | "sphericity_correction"
+                        | "mixed_effects_reml"
+                        | "df_method"
+                        | "residual_covariance"
+                        | "trim_proportion"
+                )
                 && desc_accepts(key))
                 || (matches!(spec.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. })
-                    && matches!(key, "geisser_greenhouse" | "sphericity_correction"))
+                    && matches!(key, "geisser_greenhouse" | "sphericity_correction" | "mixed_effects_reml" | "df_method" | "residual_covariance"))
+                || (matches!(spec.method, OneWayMethod::TrimmedMeansAnova) && key == "trim_proportion")
                 || is_key_allowed_for_multiplicity(&spec.multiplicity, key, true, true)
         }
         AnalysisKind::Ancova(AncovaSpec { multiplicity, .. })
@@ -486,6 +539,9 @@ pub(super) fn apply_compare_groups_overrides(kind: &mut AnalysisKind, norm: &Val
                     _ => {}
                 }
             }
+            if spec.method.is_one_sample() {
+                apply_multiplicity_override(&mut spec.multiplicity, norm, false, false)?;
+            }
         }
         AnalysisKind::MultipleRowTTests(spec) => {
             apply_enum_field(norm, "lognormal_mode", &mut spec.lognormal_mode, "`lognormal_mode`")?;
@@ -549,6 +605,18 @@ pub(super) fn apply_compare_groups_overrides(kind: &mut AnalysisKind, norm: &Val
             apply_enum_field(norm, "sphericity_correction", &mut spec.sphericity_correction, "`sphericity_correction`")?;
             apply_enum_field(norm, "reml_zero_variance_policy", &mut spec.reml_zero_variance_policy, "`reml_zero_variance_policy`")?;
             apply_enum_field(norm, "comparison_family_mode", &mut spec.comparison_family_mode, "`comparison_family_mode`")?;
+            let is_new_shorthand = norm.get("kind").is_some_and(|v| !v.is_object());
+            let has_explicit_mult = norm.get("multiplicity").is_some_and(|v| !v.is_null());
+            let has_explicit_family = norm.get("comparison_family_mode").is_some_and(|v| !v.is_null());
+            let opted_into_question = norm.get("control_column").is_some_and(|v| !v.is_null())
+                || norm.get("selected_pairs").is_some_and(|v| !v.is_null())
+                || norm.get("all_pairs_factor").is_some_and(|v| !v.is_null());
+            if is_new_shorthand && !has_explicit_mult && opted_into_question && spec.multiplicity.method == MultiplicityMethod::None {
+                spec.multiplicity.method = MultiplicityMethod::HolmBonferroni;
+                if !has_explicit_family {
+                    spec.comparison_family_mode = curvebook_doc::FactorialComparisonFamilyMode::TwoFactorFamilies;
+                }
+            }
             apply_multiplicity_override(&mut spec.multiplicity, norm, true, true)?;
         }
         AnalysisKind::Contingency(spec) => apply_contingency_custom_overrides(spec, norm)?,
@@ -780,6 +848,32 @@ pub(super) fn default_factorial_anova(three_way: bool) -> FactorialAnovaSpec {
         ss_type: SumOfSquaresType::TypeIII,
         repeated_measures: RepeatedMeasuresDesign::None,
         ..FactorialAnovaSpec::default()
+    }
+}
+
+/// Apply the new-analysis Holm–Bonferroni multiplicity default (`SP8.4`, `#3.1b`) for newly
+/// created multi-column one-sample analyses without altering explicit choices or saved projects.
+pub(super) fn apply_new_one_sample_multiplicity_default(spec: &mut AnalysisSpec, source_ds: &DataSheet, params: &Value) {
+    let AnalysisKind::TwoGroupComparison(ref mut tg) = spec.kind else {
+        return;
+    };
+    if !tg.method.is_one_sample() || params.get("multiplicity").is_some_and(|v| !v.is_null()) {
+        return;
+    }
+    if tg.multiplicity.method != MultiplicityMethod::None {
+        return;
+    }
+    let selected_count = match &source_ds.archetype {
+        TableArchetype::Column(_) => spec.selected_data_sets.len(),
+        TableArchetype::MultipleVariables(mv) if tg.mv_response_column.is_none() => {
+            spec.selected_data_sets.iter().filter(|&&i| mv.variables.get(i).is_some_and(is_mv_numeric_var)).count()
+        }
+        _ => 0,
+    };
+    if selected_count >= 2 {
+        let prev_threshold = tg.multiplicity.threshold;
+        tg.multiplicity = MultiplicitySpec::holm_default();
+        tg.multiplicity.threshold = if params.get("alpha").is_some_and(|v| !v.is_null()) { prev_threshold } else { spec.confidence_level.alpha() };
     }
 }
 

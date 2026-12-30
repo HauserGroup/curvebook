@@ -2153,7 +2153,7 @@ fn sec09_04_bland_altman_xy_y0_vs_y1_and_x_vs_y0_modes() -> TestResult {
     let ds = DataSheet::new(SheetId::new("ba-xy"), "XY BA", TableArchetype::Xy(xy))?;
 
     // Mode A: default None with 2 Y cols -> Y0 vs Y1 (bias = 0.0).
-    let ba_y01 = BlandAltmanSpec { column_a: 0, column_b: 1, percent_difference: false, xy_compare_x_vs_y: None };
+    let ba_y01 = BlandAltmanSpec { column_a: 0, column_b: 1, percent_difference: false, ..BlandAltmanSpec::default() };
     let an_y01 = AnalysisSpec::new(SheetId::new("res-y01"), ds.id.clone(), AnalysisKind::BlandAltman(ba_y01))?;
     let mut res_y01 = run_bland_altman_analysis(&ds, &an_y01, &ba_y01)?;
     res_y01.fitted_curves.clear();
@@ -2173,7 +2173,7 @@ fn sec09_04_bland_altman_xy_y0_vs_y1_and_x_vs_y0_modes() -> TestResult {
     assert!(x_ticks_y01 < 100.0, "expected averages near 10..40 (Y0 vs Y1), not ~1000..4000 (X vs Y0): max_num={x_ticks_y01}");
 
     // Mode B: explicit xy_compare_x_vs_y = Some(true) -> X vs Y0 (mean diff ~ +2475.0).
-    let ba_xy0 = BlandAltmanSpec { column_a: 0, column_b: 1, percent_difference: false, xy_compare_x_vs_y: Some(true) };
+    let ba_xy0 = BlandAltmanSpec { column_a: 0, column_b: 1, percent_difference: false, xy_compare_x_vs_y: Some(true), xy_y_column: None };
     let an_xy0 = AnalysisSpec::new(SheetId::new("res-xy0"), ds.id.clone(), AnalysisKind::BlandAltman(ba_xy0))?;
     let mut res_xy0 = run_bland_altman_analysis(&ds, &an_xy0, &ba_xy0)?;
     res_xy0.fitted_curves.clear();
@@ -2206,7 +2206,7 @@ fn sec09_04_bland_altman_mv_ignores_graph_multivariate_and_dynamic_loa_captions(
         mv.variables[3].cells[r] = Cell::number(base);
     }
     let ds = DataSheet::new(SheetId::new("mv-ba"), "MV BA", TableArchetype::MultipleVariables(mv))?;
-    let ba_spec = BlandAltmanSpec { column_a: 1, column_b: 2, percent_difference: false, xy_compare_x_vs_y: None };
+    let ba_spec = BlandAltmanSpec { column_a: 1, column_b: 2, percent_difference: false, ..BlandAltmanSpec::default() };
     let mut an_mv = AnalysisSpec::new(SheetId::new("res-mv-ba"), ds.id.clone(), AnalysisKind::BlandAltman(ba_spec))?;
     an_mv.confidence_level = ConfidenceLevel::new(99.0)?;
     let mut res_mv = run_bland_altman_analysis(&ds, &an_mv, &ba_spec)?;
@@ -2235,7 +2235,7 @@ fn sec09_04_bland_altman_mv_ignores_graph_multivariate_and_dynamic_loa_captions(
         col.data_sets[1].cells[r][0] = Cell::number(b);
     }
     let ds_col = DataSheet::new(SheetId::new("col-90"), "Col90", TableArchetype::Column(col))?;
-    let ba_90 = BlandAltmanSpec { column_a: 0, column_b: 1, percent_difference: false, xy_compare_x_vs_y: None };
+    let ba_90 = BlandAltmanSpec { column_a: 0, column_b: 1, percent_difference: false, ..BlandAltmanSpec::default() };
     let mut an_90 = AnalysisSpec::new(SheetId::new("res-90"), ds_col.id.clone(), AnalysisKind::BlandAltman(ba_90))?;
     an_90.confidence_level = ConfidenceLevel::new(90.0)?;
     let res_90 = run_bland_altman_analysis(&ds_col, &an_90, &ba_90)?;

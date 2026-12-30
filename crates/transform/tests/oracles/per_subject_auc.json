@@ -1,0 +1,581 @@
+{
+  "schema_version": 1,
+  "generator": "crates/transform/tests/reference/per_subject_auc_oracles.py",
+  "versions": {
+    "numpy": "2.5.5",
+    "python": "3.13.14",
+    "scipy": "1.18.1"
+  },
+  "notes": "Independent SciPy D1 oracles for per-subject longitudinal trapezoidal AUC (Yeh & Kwan 1978; Matthews et al. 1990), missing-timepoint bridging/omission, partial-window FirstPoint baseline, and downstream Welch t-test.",
+  "cases": [
+    {
+      "id": "per_subject_complete_two_group_pk",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 integrate.trapezoid + stats.t.ppf + stats.ttest_ind(equal_var=False)",
+      "inputs": {
+        "times": [
+          0.0,
+          1.0,
+          2.0,
+          4.0,
+          8.0,
+          12.0
+        ],
+        "control": [
+          [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            4.2,
+            3.8,
+            4.6,
+            3.9
+          ],
+          [
+            7.5,
+            6.9,
+            8.1,
+            7.2
+          ],
+          [
+            6.1,
+            5.5,
+            6.8,
+            5.9
+          ],
+          [
+            3.0,
+            2.6,
+            3.5,
+            2.8
+          ],
+          [
+            1.1,
+            0.9,
+            1.4,
+            1.0
+          ]
+        ],
+        "drug": [
+          [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            6.4,
+            5.9,
+            7.0,
+            6.2
+          ],
+          [
+            11.2,
+            10.4,
+            12.1,
+            10.8
+          ],
+          [
+            9.8,
+            8.9,
+            10.5,
+            9.2
+          ],
+          [
+            5.4,
+            4.8,
+            6.1,
+            5.1
+          ],
+          [
+            2.2,
+            1.9,
+            2.7,
+            2.0
+          ]
+        ]
+      },
+      "settings": {
+        "baseline": 0.0,
+        "confidence": 0.95
+      },
+      "assertions": [
+        {
+          "name": "ctrl_subj_0",
+          "expected": 47.95,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "drug_subj_0",
+          "expected": 78.60000000000001,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ctrl_subj_1",
+          "expected": 42.849999999999994,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "drug_subj_1",
+          "expected": 71.19999999999999,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ctrl_subj_2",
+          "expected": 53.95,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "drug_subj_2",
+          "expected": 86.45000000000002,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ctrl_subj_3",
+          "expected": 45.6,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "drug_subj_3",
+          "expected": 74.4,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ctrl_n",
+          "expected": 4.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ctrl_mean",
+          "expected": 47.5875,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ctrl_sd",
+          "expected": 4.726058082588494,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ctrl_sem",
+          "expected": 2.363029041294247,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ctrl_ci_lo",
+          "expected": 40.06728695825502,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ctrl_ci_hi",
+          "expected": 55.10771304174498,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "drug_n",
+          "expected": 4.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "drug_mean",
+          "expected": 77.66250000000001,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "drug_sd",
+          "expected": 6.595626707650062,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "drug_sem",
+          "expected": 3.297813353825031,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "drug_ci_lo",
+          "expected": 67.16738607660426,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "drug_ci_hi",
+          "expected": 88.15761392339576,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "downstream_welch_t",
+          "expected": -7.4130613057240415,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "downstream_welch_df",
+          "expected": 5.437934705517061,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "downstream_welch_p",
+          "expected": 0.0004857613598279648,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "per_subject_missing_interior_and_endpoint",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 integrate.trapezoid + stats.t.ppf (interior missing bridged, endpoint missing excluded)",
+      "inputs": {
+        "times": [
+          0.0,
+          2.0,
+          5.0,
+          10.0
+        ],
+        "rows": [
+          [
+            1.0,
+            2.0,
+            1.5,
+            2.5
+          ],
+          [
+            5.0,
+            null,
+            4.5,
+            6.0
+          ],
+          [
+            4.0,
+            5.0,
+            3.5,
+            4.0
+          ],
+          [
+            1.0,
+            2.0,
+            0.5,
+            null
+          ]
+        ]
+      },
+      "settings": {
+        "baseline": 0.0,
+        "confidence": 0.95
+      },
+      "assertions": [
+        {
+          "name": "subj_0",
+          "expected": 32.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "subj_1_bridged",
+          "expected": 35.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "subj_2",
+          "expected": 28.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "n_subjects",
+          "expected": 3.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0
+          }
+        },
+        {
+          "name": "omitted_subjects",
+          "expected": 1.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0
+          }
+        },
+        {
+          "name": "bridged_missing",
+          "expected": 1.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0
+          }
+        },
+        {
+          "name": "mean",
+          "expected": 31.666666666666668,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "sd",
+          "expected": 3.5118845842842465,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "sem",
+          "expected": 2.0275875100994067,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_lo",
+          "expected": 22.94266173153154,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_hi",
+          "expected": 40.3906716018018,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "per_subject_partial_window_first_point",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 integrate.trapezoid + numpy.interp + stats.t.ppf (partial window [1.5, 10.0], FirstPoint baseline)",
+      "inputs": {
+        "times": [
+          0.0,
+          1.0,
+          3.0,
+          6.0,
+          12.0
+        ],
+        "rows": [
+          [
+            2.0,
+            1.0,
+            3.0
+          ],
+          [
+            4.0,
+            2.5,
+            5.0
+          ],
+          [
+            8.0,
+            6.5,
+            9.0
+          ],
+          [
+            6.0,
+            5.0,
+            7.0
+          ],
+          [
+            3.0,
+            2.0,
+            4.0
+          ]
+        ]
+      },
+      "settings": {
+        "x_min": 1.5,
+        "x_max": 10.0,
+        "baseline": "first_point",
+        "confidence": 0.95
+      },
+      "assertions": [
+        {
+          "name": "subj_0",
+          "expected": 8.25,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "subj_1",
+          "expected": 11.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "subj_2",
+          "expected": 8.25,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "mean",
+          "expected": 9.166666666666666,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "sd",
+          "expected": 1.5877132402714709,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "sem",
+          "expected": 0.9166666666666667,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_lo",
+          "expected": 5.222568331062993,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_hi",
+          "expected": 13.11076500227034,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    }
+  ]
+}

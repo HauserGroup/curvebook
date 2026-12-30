@@ -4,7 +4,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::prelude::*;
-use curvebook_ui_egui::egui_shell::ui_kit::paint_scroll_overflow_cue_for_platform;
+use curvebook_ui_egui::egui_shell::ui_kit::{
+    ActionMenuAnchor, ActionMenuEntry, ActionMenuItem, ActionMenuSpec, action_menu_popup, paint_grid_horizontal_overflow_fade,
+    paint_scroll_overflow_cue_for_platform,
+};
 use egui::{MouseWheelSource, MouseWheelUnit, PointerButton, TouchPhase};
 
 fn collect_flat_shapes<'a>(shapes: &'a [Shape], out: &mut Vec<&'a Shape>) {
@@ -385,10 +388,11 @@ fn unified_muted_scrollbars_hover_grab_geometry_and_overflow_cue() -> Result<(),
             assert!(mac.fade.strength > 0.0 && mac.fade.size > 0.0, "{mode:?}: macOS overlay scrollbar must signal overflow with fade");
         }
 
-        // Verify `paint_scroll_overflow_cue_for_platform` emits bottom+right cues ONLY when clipped on macOS.
+        // Verify `paint_scroll_overflow_cue_for_platform` emits bottom+right cues ONLY when clipped on macOS
+        // (both 1 pt hairlines and, in Light/Dark, 4-step soft edge fades per edge).
         let ctx = egui::Context::default();
         let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(200.0, 120.0));
-        let paint_cue_lines = |is_macos: bool, content_size: Vec2, offset: Vec2| -> usize {
+        let paint_cue_counts = |is_macos: bool, content_size: Vec2, offset: Vec2| -> (usize, usize) {
             let mut out =
                 ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0))), ..Default::default() }, |ui| {
                     paint_scroll_overflow_cue_for_platform(ui, &tokens, rect, content_size, offset, is_macos);
@@ -397,11 +401,18 @@ fn unified_muted_scrollbars_hover_grab_geometry_and_overflow_cue() -> Result<(),
             let shapes: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
             let mut flat = Vec::new();
             collect_flat_shapes(&shapes, &mut flat);
-            flat.into_iter().filter(|s| matches!(s, Shape::LineSegment { .. })).count()
+            let lines = flat.iter().filter(|s| matches!(s, Shape::LineSegment { .. })).count();
+            let fade_rects = flat.iter().filter(|s| matches!(s, Shape::Rect(r) if r.fill.a() > 0 && rect.expand(0.5).contains_rect(r.rect))).count();
+            (lines, fade_rects)
         };
-        assert_eq!(paint_cue_lines(true, vec2(400.0, 300.0), Vec2::ZERO), 2, "{mode:?}: macOS clipped bottom+right must emit 2 cues");
-        assert_eq!(paint_cue_lines(true, vec2(400.0, 300.0), vec2(200.0, 180.0)), 0, "{mode:?}: scrolled to end emits 0 cues");
-        assert_eq!(paint_cue_lines(false, vec2(400.0, 300.0), Vec2::ZERO), 0, "{mode:?}: desktop visible bars need 0 extra overlay cues");
+        let expected_mac_fades = if mode == UiThemeMode::HighContrast { 0 } else { 8 };
+        assert_eq!(
+            paint_cue_counts(true, vec2(400.0, 300.0), Vec2::ZERO),
+            (2, expected_mac_fades),
+            "{mode:?}: macOS clipped bottom+right must emit 2 hairlines and {expected_mac_fades} fade bands"
+        );
+        assert_eq!(paint_cue_counts(true, vec2(400.0, 300.0), vec2(200.0, 180.0)), (0, 0), "{mode:?}: scrolled to end emits 0 cues");
+        assert_eq!(paint_cue_counts(false, vec2(400.0, 300.0), Vec2::ZERO), (0, 0), "{mode:?}: desktop visible bars need 0 extra overlay cues");
 
         // Unwrapped `ScrollArea`s under `V3.6` (`TRANSPARENT` in Light/Dark; dark `button_bg` in
         // HighContrast) MUST still paint a visible resting thumb when configured via `Tokens`.
@@ -487,6 +498,116 @@ fn unified_muted_scrollbars_hover_grab_geometry_and_overflow_cue() -> Result<(),
             "{mode:?}: global scroll.foreground_color must remain true for unwrapped ScrollAreas"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn wide_grid_horizontal_overflow_fade_and_popup_hover_gutter() -> Result<(), String> {
+    let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(200.0, 120.0));
+    for mode in UiThemeMode::ALL {
+        let tokens = Tokens::for_mode(mode);
+        let ctx = egui::Context::default();
+        let paint_grid_fade = |content_size: Vec2, offset: Vec2| -> (usize, Vec<u8>) {
+            let mut out =
+                ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0))), ..Default::default() }, |ui| {
+                    paint_grid_horizontal_overflow_fade(ui, &tokens, rect, content_size, offset);
+                });
+            out.textures_delta.clear();
+            let shapes: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+            let mut flat = Vec::new();
+            collect_flat_shapes(&shapes, &mut flat);
+            let lines = flat.iter().filter(|s| matches!(s, Shape::LineSegment { .. })).count();
+            let alphas: Vec<u8> = flat
+                .iter()
+                .filter_map(|s| match s {
+                    Shape::Rect(r)
+                        if r.fill.a() > 0
+                            && r.rect.left() >= rect.right() - tokens.metrics.space_lg - 0.5
+                            && r.rect.right() <= rect.right() + 0.5 =>
+                    {
+                        Some(r.fill.a())
+                    }
+                    _ => None,
+                })
+                .collect();
+            (lines, alphas)
+        };
+        let (grid_lines, grid_alphas) = paint_grid_fade(vec2(500.0, 120.0), Vec2::ZERO);
+        if mode == UiThemeMode::HighContrast {
+            assert_eq!(grid_lines, 1, "{mode:?}: HighContrast grid horizontal overflow must emit 1 border hairline");
+            assert!(grid_alphas.is_empty(), "{mode:?}: HighContrast grid overflow must not paint translucent fade bands");
+        } else {
+            assert_eq!(grid_lines, 0, "{mode:?}: Light/Dark grid horizontal overflow emits fade bands without extra hairline");
+            assert_eq!(grid_alphas.len(), 4, "{mode:?}: Light/Dark grid horizontal overflow must emit 4 fade bands");
+            assert!(grid_alphas.windows(2).all(|w| w[0] < w[1]), "{mode:?}: fade bands must intensify toward right edge: {grid_alphas:?}");
+        }
+        assert_eq!(
+            paint_grid_fade(vec2(500.0, 120.0), vec2(300.0, 0.0)),
+            (0, Vec::new()),
+            "{mode:?}: scrolled to right end emits 0 grid fade shapes"
+        );
+        assert_eq!(paint_grid_fade(vec2(180.0, 120.0), Vec2::ZERO), (0, Vec::new()), "{mode:?}: fitting grid emits 0 grid fade shapes");
+    }
+
+    // Verify scrolling `action_menu_popup` reserves the full hover grab gutter (`scrollbar_gutter_pt()`, #5.2).
+    let popup_ctx = egui::Context::default();
+    popup_ctx.set_fonts(build_driver_font_definitions());
+    let tokens = Tokens::for_mode(UiThemeMode::Light);
+    tokens.apply_theme_to_ctx(&popup_ctx);
+    let anchor = Rect::from_min_size(pos2(20.0, 20.0), vec2(120.0, 24.0));
+    let labels: Vec<String> = (0..12).map(|i| format!("Action Option {i:02}")).collect();
+    let measure_popup_width = |area_salt: &str, max_height: Option<f32>| -> Result<f32, String> {
+        let entries: Vec<ActionMenuEntry<'_>> = labels
+            .iter()
+            .enumerate()
+            .map(|(i, lbl)| ActionMenuEntry::Item(ActionMenuItem::menu_item(if i == 0 { "m.first" } else { "m.other" }, lbl)))
+            .collect();
+        let mut meta = FrameInspectMeta::new();
+        let mut out =
+            popup_ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 600.0))), ..Default::default() }, |ui| {
+                let mut spec = ActionMenuSpec::dropdown(egui::Id::unique(area_salt), "m.popup", "Popup", ActionMenuAnchor::Trigger(anchor));
+                if let Some(mh) = max_height {
+                    spec = spec.max_height(mh);
+                }
+                let _ = action_menu_popup(ui.ctx(), &tokens, Some(&mut meta), spec, &entries);
+            });
+        out.textures_delta.clear();
+        Ok(meta.find_by_widget_id("m.popup").ok_or("missing m.popup")?.unclipped_rect.width())
+    };
+    let noscroll_w = measure_popup_width("popup_gutter_noscroll", None)?;
+    let scroll_w = measure_popup_width("popup_gutter_scroll", Some(120.0))?;
+    let reserved = scroll_w - noscroll_w;
+    assert!(
+        reserved >= tokens.metrics.scrollbar_gutter_pt() - 0.5 && reserved <= tokens.metrics.scrollbar_gutter_pt() + 1.0,
+        "scrolling action_menu_popup must reserve full hover grab gutter ({} pt), got {reserved} pt (noscroll={noscroll_w}, scroll={scroll_w})",
+        tokens.metrics.scrollbar_gutter_pt()
+    );
+
+    // Verify a wide data grid with off-screen columns renders right-edge horizontal overflow fade shapes in the live shell.
+    let mut wide_app = ShellFixture::new("Wide Grid").with_column_grid("col-wide", "Wide Table", 16, 12).select_in_navigator("col-wide").into_app();
+    wide_app.egui_views.trailing_collapsed_rail = true;
+    wide_app.sync_views();
+    let grid_ctx = egui::Context::default();
+    grid_ctx.set_fonts(build_driver_font_definitions());
+    let (wide_shapes, _) = settle_shell_raw_frames(&grid_ctx, &mut wide_app, vec2(960.0, 600.0), 0.05);
+    let mut wide_flat = Vec::new();
+    collect_flat_shapes(&wide_shapes, &mut wide_flat);
+    let fade_color_max = Tokens::for_mode(UiThemeMode::Light).elevation_card.key.color;
+    let grid_fade_bands = wide_flat
+        .iter()
+        .filter(|s| {
+            matches!(
+                s,
+                Shape::Rect(r)
+                    if r.fill.a() > 0
+                        && r.fill.a() <= fade_color_max.a()
+                        && r.rect.width() >= 2.0
+                        && r.rect.width() <= 4.0
+                        && r.rect.height() >= 200.0
+            )
+        })
+        .count();
+    assert!(grid_fade_bands >= 4, "wide data grid with off-screen columns must paint 4-step right-edge overflow fade, found {grid_fade_bands}");
     Ok(())
 }
 

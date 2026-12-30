@@ -18,8 +18,8 @@
 //!   assumption checks in Interpret) and linked Column graph with Compact Letter
 //!   Display and significance brackets.
 //! - `specimen-{light,dark,high-contrast}.png`: Design-system widget specimens.
-//! - `tutorial-step{1,3,4,5,6}-*.png`: Focused single-pane / dialog crops for the
-//!   Getting Started tutorial.
+//! - `tutorial-step{1,3,4,5,6}-*.png`: Full-window (1440×900) Light-theme desktop app
+//!   screenshots for the Getting Started tutorial.
 
 use std::error::Error;
 use std::fs;
@@ -750,7 +750,10 @@ fn build_tutorial_step_pngs(ui_scale: f32) -> Result<Vec<NamedPng>, Box<dyn Erro
         welcome_app.egui_views.welcome_hub.schema.subcols = 3;
         welcome_app.egui_views.welcome_hub.schema.title = String::from("Agonist assay");
         welcome_app.sync_views();
-        out.push(("tutorial-step1-new-table.png", render_region_png_bytes(&mut welcome_app, 1080, 660, ui_scale, ScreenshotRegionTarget::Canvas)?));
+        out.push((
+            "tutorial-step1-new-table.png",
+            render_region_png_bytes(&mut welcome_app, WIDTH_PT, HEIGHT_PT, ui_scale, ScreenshotRegionTarget::FullWindow)?,
+        ));
     }
 
     // Build the exact tutorial project (Agonist assay XY table + linked graph).
@@ -758,15 +761,18 @@ fn build_tutorial_step_pngs(ui_scale: f32) -> Result<Vec<NamedPng>, Box<dyn Erro
     doc.add_data_sheet(build_tutorial_agonist_sheet("xy-tutorial")?)?;
     let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
     app.set_theme_mode(UiThemeMode::Light);
-    app.nav.navigator_open = false;
+    app.nav.navigator_open = true;
     app.nav.inspector_open = false;
     app.family_open = false;
     app.split.enabled = false;
-    app.execute_command("graph.create", json!({ "sheet_id": "g-tutorial", "data_sheet_id": "xy-tutorial", "kind": "xy", "title": "Agonist assay" }))?;
+    app.execute_command(
+        "graph.create",
+        json!({ "sheet_id": "g-tutorial", "data_sheet_id": "xy-tutorial", "kind": "xy", "option_id": "xy.scatter", "title": "Agonist assay" }),
+    )?;
     app.execute_command("sheet.select", json!({ "sheet_id": "xy-tutorial" }))?;
     app.sync_views();
 
-    // Step 3: Analyze dialog with Nonlinear Regression (Curve Fit) + Log-transformed selected.
+    // Step 3: Full app window with Analyze Data dialog open over the Agonist assay table.
     {
         let doc_snap = app.document().clone();
         let _ = app.canvas_dialogs.open_analyze_dialog(&doc_snap, &SheetId::new("xy-tutorial"));
@@ -775,7 +781,10 @@ fn build_tutorial_step_pngs(ui_scale: f32) -> Result<Vec<NamedPng>, Box<dyn Erro
         app.canvas_dialogs.analyze.dose_response_x_scale_explicit = true;
         app.canvas_dialogs.analyze.equation_id = String::from("log_agonist_vs_response_4pl");
         app.sync_views();
-        out.push(("tutorial-step3-analyze.png", render_region_png_bytes(&mut app, WIDTH_PT, HEIGHT_PT, ui_scale, ScreenshotRegionTarget::Dialog)?));
+        out.push((
+            "tutorial-step3-analyze.png",
+            render_region_png_bytes(&mut app, WIDTH_PT, HEIGHT_PT, ui_scale, ScreenshotRegionTarget::FullWindow)?,
+        ));
         app.canvas_dialogs.close_dialog();
     }
 
@@ -813,21 +822,35 @@ fn build_tutorial_step_pngs(ui_scale: f32) -> Result<Vec<NamedPng>, Box<dyn Erro
         }),
     )?;
 
-    // Step 4: Data table showing the 7-row agonist dataset with 98.5 struck through.
+    // Step 4: Full app window showing the 7-row agonist table with 98.5 struck through.
+    app.nav.inspector_open = false;
     app.execute_command("sheet.select", json!({ "sheet_id": "xy-tutorial" }))?;
     app.sync_views();
-    out.push(("tutorial-step4-exclude-outlier.png", render_region_png_bytes(&mut app, 760, 380, ui_scale, ScreenshotRegionTarget::Canvas)?));
+    out.push((
+        "tutorial-step4-exclude-outlier.png",
+        render_region_png_bytes(&mut app, WIDTH_PT, HEIGHT_PT, ui_scale, ScreenshotRegionTarget::FullWindow)?,
+    ));
 
-    // Step 5: Linked graph showing the fitted 4PL curve and 95% confidence band.
+    // Step 5: Full app window showing the linked graph with fitted 4PL curve and 95% confidence band.
+    app.nav.inspector_open = true;
     app.execute_command("sheet.select", json!({ "sheet_id": "g-tutorial" }))?;
+    let doc_snap = app.document().clone();
+    app.canvas_dialogs.on_sheet_selected(&doc_snap, &SheetId::new("g-tutorial"));
     app.sync_views();
-    out.push(("tutorial-step5-fitted-graph.png", render_region_png_bytes(&mut app, 880, 540, ui_scale, ScreenshotRegionTarget::Canvas)?));
+    out.push((
+        "tutorial-step5-fitted-graph.png",
+        render_region_png_bytes(&mut app, WIDTH_PT, HEIGHT_PT, ui_scale, ScreenshotRegionTarget::FullWindow)?,
+    ));
 
-    // Step 6: Export Figure dialog with PDF (Vector) selected.
+    // Step 6: Full app window with Export Figure dialog open (PDF Vector selected).
+    app.nav.inspector_open = false;
     app.canvas_dialogs.open_export_figure(&SheetId::new("g-tutorial"));
     app.canvas_dialogs.export_figure.format = ExportFigureFormat::Pdf;
     app.sync_views();
-    out.push(("tutorial-step6-export-pdf.png", render_region_png_bytes(&mut app, WIDTH_PT, HEIGHT_PT, ui_scale, ScreenshotRegionTarget::Dialog)?));
+    out.push((
+        "tutorial-step6-export-pdf.png",
+        render_region_png_bytes(&mut app, WIDTH_PT, HEIGHT_PT, ui_scale, ScreenshotRegionTarget::FullWindow)?,
+    ));
 
     Ok(out)
 }
@@ -841,22 +864,25 @@ fn build_workflow_tutorial_pngs(ui_scale: f32) -> Result<Vec<OwnedNamedPng>, Box
         let final_sheet_id = session.document().active_sheet_id.as_ref().map(|id| id.as_str().to_owned()).unwrap_or_else(|| String::from("graph-1"));
         let mut app = UiApp::from_session(session);
         app.set_theme_mode(UiThemeMode::Light);
-        app.nav.navigator_open = false;
+        app.nav.navigator_open = true;
         app.nav.inspector_open = false;
         app.family_open = false;
         app.split.enabled = false;
         app.egui_views.launcher_open = false;
 
-        // 1. Source data table crop (W12: Light theme, English, focused region).
+        // 1. Source data table in the full desktop app window (W12: Light theme, English, 1440×900).
         app.execute_command("sheet.select", json!({ "sheet_id": "data-1" }))?;
         app.sync_views();
-        let table_png = render_region_png_bytes(&mut app, 780, 380, ui_scale, ScreenshotRegionTarget::Canvas)?;
+        let table_png = render_region_png_bytes(&mut app, WIDTH_PT, HEIGHT_PT, ui_scale, ScreenshotRegionTarget::FullWindow)?;
         out.push((format!("wf-{}-table.png", spec.slug), table_png));
 
-        // 2. Finished graph or multi-panel layout crop.
+        // 2. Finished graph or multi-panel layout in the full desktop app window.
+        app.nav.inspector_open = true;
         app.execute_command("sheet.select", json!({ "sheet_id": final_sheet_id }))?;
+        let doc_snap = app.document().clone();
+        app.canvas_dialogs.on_sheet_selected(&doc_snap, &SheetId::new(&final_sheet_id));
         app.sync_views();
-        let figure_png = render_region_png_bytes(&mut app, 920, 560, ui_scale, ScreenshotRegionTarget::Canvas)?;
+        let figure_png = render_region_png_bytes(&mut app, WIDTH_PT, HEIGHT_PT, ui_scale, ScreenshotRegionTarget::FullWindow)?;
         out.push((format!("wf-{}-figure.png", spec.slug), figure_png));
     }
     Ok(out)

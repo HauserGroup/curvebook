@@ -849,12 +849,7 @@ fn fa_sec21_04_live_report_import_uses_path_for_prism_and_pzfx() {
         }
     });
 
-    let _ = result_payload_json(&call_tool_json(
-        &mut live_state,
-        1,
-        "open_file",
-        json!({ "path": pzfx_path.display().to_string(), "sheet_id": "custom_pzfx", "append": true }),
-    ));
+    let _ = result_payload_json(&call_tool_json(&mut live_state, 1, "open_file", json!({ "path": pzfx_path.display().to_string(), "append": true })));
     let _ = result_payload_json(&call_tool_json(&mut live_state, 2, "open_file", json!({ "path": archive_file.display().to_string() })));
 
     let calls = recorded.lock_or_recover().expect("lock recorded");
@@ -887,6 +882,7 @@ fn fa_sec21_05_reject_unknown_args_on_all_18_builtin_tools() {
     for (idx, (name, args)) in [
         ("create_project", json!({ "unexpected": true })),
         ("inspect_project", json!({ "unexpected": true })),
+        ("audit_project", json!({ "unexpected": true })),
         ("open_file", json!({ "path": sample_csv.display().to_string(), "unexpected": 1 })),
         ("save_file", json!({ "path": "out.curvebook", "unexpected": 1 })),
         ("render_preview", json!({ "target": "document", "unexpected": 1 })),
@@ -1595,7 +1591,7 @@ fn mcp_2_0_stateless_discover_version_error_and_backwards_compat_over_stdio() ->
                 "method": "tools/call",
                 "params": {
                     "name": "doc_inspect",
-                    "arguments": { "include_cells": false },
+                    "arguments": {},
                     "_meta": {
                         "io.modelcontextprotocol/protocolVersion": "2026-07-28"
                     }

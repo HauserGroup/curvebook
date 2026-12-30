@@ -31,10 +31,10 @@ use super::ui_kit::{ModalFrameCtx, ModalScrollMode, ModalShellSpec, show_modal_s
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 pub use helpers::multiplicity_hover_help;
-pub(super) use helpers::{ClippedTextSpec, column_titles_for_draft, render_clipped_text, render_selectable_status_text};
+pub(super) use helpers::{ClippedTextSpec, column_titles_for_draft, post_hoc_banner_name, render_clipped_text, render_selectable_status_text};
 
 use design_tab::{render_tab_experimental_design, render_tab_repeated_measures};
-use helpers::{localized_modal_title, post_hoc_banner_name, tab_label};
+use helpers::{localized_modal_title, tab_label};
 use multiple_comparisons::{is_non_default_secondary_post_hoc_method, render_tab_multiple_comparisons};
 use options_diagnostics::{render_tab_options, render_tab_residuals};
 
@@ -116,6 +116,7 @@ pub struct AnovaModalEguiState {
     pub why_welch_open: bool,
     pub numeric_field_errors: std::collections::BTreeMap<String, String>,
     pub open_generation: u64,
+    pub last_open_session_seq: u64,
 }
 
 impl Default for AnovaModalEguiState {
@@ -132,6 +133,7 @@ impl Default for AnovaModalEguiState {
             why_welch_open: false,
             numeric_field_errors: std::collections::BTreeMap::new(),
             open_generation: 0,
+            last_open_session_seq: 0,
         }
     }
 }
@@ -166,8 +168,11 @@ pub fn resolve_one_way_anova_banner(app: &UiApp) -> String {
                 (_, MixedModelDfMethod::KenwardRoger) => "Mixed-effects REML (Kenward\u{2013}Roger)",
                 (_, MixedModelDfMethod::Satterthwaite) => "Mixed-effects REML (Satterthwaite)",
             },
-            OneWayMethod::RepeatedMeasures { geisser_greenhouse: true } => "Repeated-measures one-way ANOVA + Greenhouse\u{2013}Geisser",
-            OneWayMethod::RepeatedMeasures { geisser_greenhouse: false } => "Repeated-measures one-way ANOVA (Sphericity assumed)",
+            OneWayMethod::RepeatedMeasures { .. } => match a.effective_sphericity_correction() {
+                curvebook_doc::RmSphericityCorrection::GreenhouseGeisser => "Repeated-measures one-way ANOVA + Greenhouse\u{2013}Geisser",
+                curvebook_doc::RmSphericityCorrection::HuynhFeldt => "Repeated-measures one-way ANOVA + Huynh\u{2013}Feldt",
+                curvebook_doc::RmSphericityCorrection::None => "Repeated-measures one-way ANOVA (Sphericity assumed)",
+            },
             OneWayMethod::KruskalWallis => "Kruskal\u{2013}Wallis test",
             OneWayMethod::Friedman => "Friedman test",
             OneWayMethod::LognormalOrdinary => "Lognormal ordinary one-way ANOVA (equal variances)",
@@ -179,11 +184,15 @@ pub fn resolve_one_way_anova_banner(app: &UiApp) -> String {
                 (_, MixedModelDfMethod::KenwardRoger) => "Lognormal mixed-effects REML (Kenward\u{2013}Roger)",
                 (_, MixedModelDfMethod::Satterthwaite) => "Lognormal mixed-effects REML (Satterthwaite)",
             },
-            OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true } => "Lognormal RM one-way ANOVA + Greenhouse\u{2013}Geisser",
-            OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false } => "Lognormal RM one-way ANOVA (Sphericity assumed)",
+            OneWayMethod::LognormalRepeatedMeasures { .. } => match a.effective_sphericity_correction() {
+                curvebook_doc::RmSphericityCorrection::GreenhouseGeisser => "Lognormal RM one-way ANOVA + Greenhouse\u{2013}Geisser",
+                curvebook_doc::RmSphericityCorrection::HuynhFeldt => "Lognormal RM one-way ANOVA + Huynh\u{2013}Feldt",
+                curvebook_doc::RmSphericityCorrection::None => "Lognormal RM one-way ANOVA (Sphericity assumed)",
+            },
             OneWayMethod::TrimmedMeansAnova => "Trimmed-means one-way ANOVA",
         };
-        if matches!(a.method, OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })
+        if matches!(a.method, OneWayMethod::RepeatedMeasures { .. })
+            && a.effective_sphericity_correction() == curvebook_doc::RmSphericityCorrection::GreenhouseGeisser
             && !reml_active
             && a.multiplicity.method == MultiplicityMethod::TukeyHsd
         {
@@ -251,7 +260,7 @@ pub fn render_one_way_anova_modal(
     let title_full = localized_modal_title(locale);
     let prefix = tr(locale, "anova.resolved_prefix");
     let full_banner = format!("{prefix}: {banner}");
-    let wants_kb_before = ctx.egui_wants_keyboard_input();
+    let enter_guard = super::ui_kit::ModalEnterGuard::capture(ctx);
 
     let mut shell_spec = ModalShellSpec::new(Id::unique("anova_modal.dialog"), "modal.dialog", &title_full);
     shell_spec.scroll_id_salt = Some(Id::unique("anova_modal.body_scroll"));
@@ -326,7 +335,7 @@ pub fn render_one_way_anova_modal(
     }
     let mut report = out.capture;
     report.resolved_test_banner = banner;
-    handle_modal_keyboard(ctx, ep, state, intents, !wants_kb_before && ok_enablement.enabled);
+    handle_modal_keyboard(ctx, ep, state, intents, enter_guard, ok_enablement.enabled);
     report
 }
 
@@ -354,8 +363,9 @@ fn sync_modal_state_from_app(ctx: &Context, app: &UiApp, state: &mut AnovaModalE
     let key_last_ep_tab = Id::unique("anova_modal.last_ep_tab");
     let is_create_mode = app.document().result_sheet(result_sheet_id).is_none();
 
-    if state.open_session_sheet_id.as_deref() != Some(result_sheet_id.as_str()) {
+    if state.open_session_sheet_id.as_deref() != Some(result_sheet_id.as_str()) || state.last_open_session_seq != ep.open_session_seq {
         state.open_session_sheet_id = Some(result_sheet_id.as_str().to_owned());
+        state.last_open_session_seq = ep.open_session_seq;
         state.open_generation = state.open_generation.wrapping_add(1);
         state.show_method_reference = false;
         state.method_reference_focus = None;
@@ -395,7 +405,8 @@ fn handle_modal_keyboard(
     ep: &EditAnalysisParametersState,
     state: &mut AnovaModalEguiState,
     intents: &mut PendingUiIntents,
-    enter_allowed: bool,
+    enter_guard: super::ui_kit::ModalEnterGuard,
+    ok_enabled: bool,
 ) {
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         if state.show_method_reference {
@@ -408,7 +419,7 @@ fn handle_modal_keyboard(
         return;
     }
 
-    if enter_allowed && !ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter) {
+    if enter_guard.consume_submit_enter(ctx, ok_enabled) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
         return;
     }

@@ -40,7 +40,7 @@ fn build_archive_zip_from_doc_json(doc_json: &serde_json::Value, schema_version:
 
 #[test]
 fn v14_to_v15_migration_roundtrips_and_v16_is_refused_with_unsupported_schema_version() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 16);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 17);
 
     let mut doc = ProjectDocument::new("V14 Study").unwrap();
     doc.add_data_sheet(col_sheet("ds-1", "Assay", &[1.0, 2.0, 3.0])).unwrap();
@@ -69,12 +69,12 @@ fn v14_to_v15_migration_roundtrips_and_v16_is_refused_with_unsupported_schema_ve
 }
 
 #[test]
-fn v15_to_v16_migration_and_concentration_to_log_m_roundtrip_with_v17_refusal() {
+fn v15_to_v16_migration_and_concentration_to_log_m_roundtrip() {
     use curvebook_doc::{
         AnalysisKind, AnalysisSpec, AsymmetricCiTransformPolicy, ErrorPropagationMode, MathTransformPreset, ResultSheet, TransformAnalysisSpec,
     };
 
-    assert_eq!(CURRENT_SCHEMA_VERSION, 16);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 17);
 
     // 1. Migrate a schema-v15 project archive forward to v16 without loss.
     let mut v15_doc = ProjectDocument::new("V15 Concentration Study").unwrap();
@@ -83,11 +83,11 @@ fn v15_to_v16_migration_and_concentration_to_log_m_roundtrip_with_v17_refusal() 
     v15_json["schema_version"] = json!(15);
 
     let migrated = migrate_document_json(v15_json.clone(), 15).expect("migrate v15 -> v16");
-    assert_eq!(migrated["schema_version"], json!(16));
+    assert_eq!(migrated["schema_version"], json!(17));
 
     let v15_zip = build_archive_zip_from_doc_json(&v15_json, 15);
     let reopened_v15 = open_project_bytes(&v15_zip).expect("open v15 archive");
-    assert_eq!(reopened_v15.schema_version, 16);
+    assert_eq!(reopened_v15.schema_version, 17);
     assert_eq!(reopened_v15.data_sheets.len(), 1);
 
     // 2. Round-trip schema-v16 `MathTransformPreset::ConcentrationToLogM` through archive save/reopen.
@@ -110,7 +110,7 @@ fn v15_to_v16_migration_and_concentration_to_log_m_roundtrip_with_v17_refusal() 
     v16_doc.result_sheets.push(ResultSheet::new(spec).unwrap());
     let bytes = save_project_bytes(&v16_doc).expect("save v16 project");
     let reopened_v16 = open_project_bytes(&bytes).expect("reopen v16 project");
-    assert_eq!(reopened_v16.schema_version, 16);
+    assert_eq!(reopened_v16.schema_version, 17);
     assert!(matches!(
         &reopened_v16.result_sheets[0].analysis.kind,
         AnalysisKind::Transform(TransformAnalysisSpec::Math {
@@ -119,12 +119,32 @@ fn v15_to_v16_migration_and_concentration_to_log_m_roundtrip_with_v17_refusal() 
             ..
         }) if (*molar_unit_factor - 1e-6).abs() < 1e-18 && (*sub - 1e-12).abs() < 1e-24
     ));
+}
 
-    // 3. Reject non-finite `molar_unit_factor` on `ConcentrationToLogM` and refuse schema v17 cleanly.
-    let mut v17_json = v15_json;
-    v17_json["schema_version"] = json!(17);
-    let v17_zip = build_archive_zip_from_doc_json(&v17_json, 17);
-    assert!(matches!(open_project_bytes(&v17_zip), Err(FormatError::UnsupportedSchemaVersion { version: 17, max_supported: 16 })));
+#[test]
+fn v16_graphs_keep_their_palette_and_curvebook_palettes_roundtrip() {
+    use curvebook_doc::{GraphSheet, SheetId};
+    use curvebook_palette::PaletteId;
+
+    let sheet = col_sheet("ds-1", "Response", &[1.0, 2.0]);
+    let mut graph = GraphSheet::new_uninitialized_for_data(SheetId::new("g-1"), &sheet).unwrap();
+    assert_eq!(graph.spec.palette, PaletteId::Curvebook, "new graphs use the house palette");
+    graph.spec.set_palette(PaletteId::OkabeIto);
+    let mut doc = ProjectDocument::new("Palettes").unwrap();
+    doc.add_data_sheet(sheet).unwrap();
+    doc.add_graph_sheet(graph).unwrap();
+
+    let mut v16_json = serde_json::to_value(&doc).unwrap();
+    v16_json["schema_version"] = json!(16);
+    let reopened = open_project_bytes(&build_archive_zip_from_doc_json(&v16_json, 16)).expect("open v16 archive");
+    assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
+    assert_eq!(reopened.graph_sheets[0].spec, doc.graph_sheets[0].spec, "a saved Okabe-Ito graph is unchanged");
+
+    for palette in [PaletteId::Curvebook, PaletteId::CurvebookBright] {
+        doc.graph_sheets[0].spec.set_palette(palette);
+        let reopened = open_project_bytes(&save_project_bytes(&doc).unwrap()).unwrap();
+        assert_eq!(reopened.graph_sheets[0].spec, doc.graph_sheets[0].spec);
+    }
 }
 
 #[test]
@@ -307,4 +327,129 @@ fn additive_schema_projects_with_missing_optional_fields_still_open() {
     }
     let reopened = open_project_bytes(&build_archive_zip_from_doc_json(&raw, 14)).expect("sparse v14 opens");
     assert_eq!(reopened, doc);
+}
+
+#[test]
+fn v15_reopen_preserves_legacy_one_sample_unadjusted_and_auc_replicate_mode() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, AreaUnderCurveSpec, AucReplicateMode, FactorialAnovaSpec, MultiplicityMethod, MultiplicitySpec, ResultSheet,
+        SubcolumnMode, TwoGroupMethod, TwoGroupSpec, XyTable,
+    };
+
+    // 1. Construct a legacy v15 archive whose TwoGroupComparison omits `multiplicity` and whose
+    //    AreaUnderCurve specs omit `replicate_mode`.
+    let mut doc = ProjectDocument::new("Legacy V15 Reopen").unwrap();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap();
+    for c in 0..2 {
+        for r in 0..3 {
+            col.data_sets[c].cells[r][0] = Cell::number((c * 5 + r + 1) as f64);
+        }
+    }
+    doc.add_data_sheet(DataSheet::new("ds-col", "Groups", TableArchetype::Column(col)).unwrap()).unwrap();
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 3).unwrap();
+    for r in 0..3 {
+        xy.set_x_cell(r, Cell::number(r as f64)).unwrap();
+        xy.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64);
+        xy.data_sets[0].cells[r][1] = Cell::number((r + 2) as f64);
+    }
+    doc.add_data_sheet(DataSheet::new("ds-xy", "PK", TableArchetype::Xy(xy)).unwrap()).unwrap();
+
+    let mut os_spec = AnalysisSpec::new(
+        "res-os",
+        "ds-col",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::OneSampleT { hypothetical: 0.0 }, ..TwoGroupSpec::default() }),
+    )
+    .unwrap();
+    os_spec.selected_data_sets = vec![0, 1];
+    doc.add_result_sheet(ResultSheet::new(os_spec).unwrap()).unwrap();
+    doc.add_result_sheet(
+        ResultSheet::new(
+            AnalysisSpec::new(
+                "res-auc-row",
+                "ds-xy",
+                AnalysisKind::AreaUnderCurve(AreaUnderCurveSpec { independent_time_points: false, ..AreaUnderCurveSpec::default() }),
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    doc.add_result_sheet(
+        ResultSheet::new(
+            AnalysisSpec::new(
+                "res-auc-bailer",
+                "ds-xy",
+                AnalysisKind::AreaUnderCurve(AreaUnderCurveSpec { independent_time_points: true, ..AreaUnderCurveSpec::default() }),
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    doc.add_result_sheet(
+        ResultSheet::new(AnalysisSpec::new("res-fac", "ds-col", AnalysisKind::FactorialAnova(FactorialAnovaSpec::default())).unwrap()).unwrap(),
+    )
+    .unwrap();
+
+    let mut v15_json = serde_json::to_value(&doc).unwrap();
+    v15_json["schema_version"] = json!(15);
+    // Explicitly verify legacy JSON omits the new optional fields.
+    assert!(v15_json["result_sheets"][0]["analysis"]["kind"]["TwoGroupComparison"].get("multiplicity").is_none());
+    assert!(v15_json["result_sheets"][1]["analysis"]["kind"]["AreaUnderCurve"].get("replicate_mode").is_none());
+
+    let reopened = open_project_bytes(&build_archive_zip_from_doc_json(&v15_json, 15)).expect("open legacy v15 archive");
+    assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
+    match &reopened.result_sheet(&SheetId::new("res-os")).unwrap().analysis.kind {
+        AnalysisKind::TwoGroupComparison(tg) => assert_eq!(tg.multiplicity.method, MultiplicityMethod::None, "SP4.3: legacy one-sample stays None"),
+        other => panic!("expected TwoGroupComparison, got {other:?}"),
+    }
+    match &reopened.result_sheet(&SheetId::new("res-auc-row")).unwrap().analysis.kind {
+        AnalysisKind::AreaUnderCurve(a) => {
+            assert_eq!(a.replicate_mode, None);
+            assert_eq!(a.effective_replicate_mode(), AucReplicateMode::RowMeanOnly);
+        }
+        other => panic!("expected AreaUnderCurve, got {other:?}"),
+    }
+    match &reopened.result_sheet(&SheetId::new("res-auc-bailer")).unwrap().analysis.kind {
+        AnalysisKind::AreaUnderCurve(a) => {
+            assert_eq!(a.replicate_mode, None);
+            assert_eq!(a.effective_replicate_mode(), AucReplicateMode::IndependentCohortsBailer);
+        }
+        other => panic!("expected AreaUnderCurve, got {other:?}"),
+    }
+    match &reopened.result_sheet(&SheetId::new("res-fac")).unwrap().analysis.kind {
+        AnalysisKind::FactorialAnova(f) => assert_eq!(f.multiplicity.method, MultiplicityMethod::None, "SP4.3: legacy factorial stays None"),
+        other => panic!("expected FactorialAnova, got {other:?}"),
+    }
+
+    // 2. v16 round-trip of Holm multi-column one-sample and PerSubject AUC.
+    let mut v16_doc = ProjectDocument::new("V16 Wave B").unwrap();
+    let mut os_holm = AnalysisSpec::new(
+        "res-os-holm",
+        "ds-col",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::OneSampleT { hypothetical: 1.0 },
+            multiplicity: MultiplicitySpec::holm_default(),
+            ..TwoGroupSpec::default()
+        }),
+    )
+    .unwrap();
+    os_holm.selected_data_sets = vec![0, 1];
+    v16_doc.add_result_sheet(ResultSheet::new(os_holm).unwrap()).unwrap();
+    let mut auc_ps = AreaUnderCurveSpec::default();
+    auc_ps.set_replicate_mode(AucReplicateMode::PerSubject);
+    v16_doc
+        .add_result_sheet(ResultSheet::new(AnalysisSpec::new("res-auc-ps", "ds-xy", AnalysisKind::AreaUnderCurve(auc_ps)).unwrap()).unwrap())
+        .unwrap();
+
+    let saved = save_project_bytes(&v16_doc).expect("save v16 wave B");
+    let loaded = open_project_bytes(&saved).expect("reopen v16 wave B");
+    assert!(matches!(
+        &loaded.result_sheet(&SheetId::new("res-os-holm")).unwrap().analysis.kind,
+        AnalysisKind::TwoGroupComparison(tg) if tg.multiplicity.method == MultiplicityMethod::HolmBonferroni
+    ));
+    assert!(matches!(
+        &loaded.result_sheet(&SheetId::new("res-auc-ps")).unwrap().analysis.kind,
+        AnalysisKind::AreaUnderCurve(a) if a.effective_replicate_mode() == AucReplicateMode::PerSubject
+    ));
 }

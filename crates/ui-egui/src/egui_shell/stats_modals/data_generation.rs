@@ -30,12 +30,33 @@ pub fn render_dialogs_r9_modal(
     intents: &mut PendingUiIntents,
 ) -> StatsModalFrameReport {
     let locale = normalize_locale(&app.locale);
-    match &app.canvas_dialogs.active_dialog {
+    let session_tag = match &app.canvas_dialogs.active_dialog {
+        ActiveDialog::RandomizeGroups => Some("__r9.randomize_groups"),
+        ActiveDialog::RandomSampleRows { .. } => Some("__r9.random_sample_rows"),
+        ActiveDialog::SimulateDistributions => Some("__r9.simulate_distributions"),
+        _ => None,
+    };
+    if let Some(tag) = session_tag
+        && state.open_session_sheet_id.as_deref() != Some(tag)
+    {
+        state.open_session_sheet_id = Some(tag.to_owned());
+        state.open_generation = state.open_generation.wrapping_add(1);
+        state.numeric_field_errors.remove("rand_groups.seed");
+        state.numeric_field_errors.remove("rand_sample.seed");
+    }
+    let report = match &app.canvas_dialogs.active_dialog {
         ActiveDialog::RandomizeGroups => render_randomize_groups_modal(ctx, app, state, locale, tokens, meta, intents),
         ActiveDialog::RandomSampleRows { .. } => render_random_sample_modal(ctx, app, state, locale, tokens, meta, intents),
-        ActiveDialog::SimulateDistributions => render_simulate_dist_modal(ctx, app, locale, tokens, meta, intents),
+        ActiveDialog::SimulateDistributions => render_simulate_dist_modal(ctx, app, state, locale, tokens, meta, intents),
         _ => StatsModalFrameReport::default(),
+    };
+    if intents.intents().iter().any(|i| matches!(i, UiIntent::DialogButtonAction { action } if action == "cancel" || action == "ok")) {
+        state.open_session_sheet_id = None;
+        state.open_generation = state.open_generation.wrapping_add(1);
+        state.numeric_field_errors.remove("rand_groups.seed");
+        state.numeric_field_errors.remove("rand_sample.seed");
     }
+    report
 }
 
 fn weighted_group_sum(groups: &[(String, usize)]) -> usize {
@@ -54,6 +75,7 @@ fn render_r9_footer(
     ui: &mut Ui,
     locale: &str,
     ok_en: &ControlEnablement,
+    state: &mut StatsModalsEguiState,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -65,6 +87,7 @@ fn render_r9_footer(
             meta,
             ModalActionButtonSpec { widget_id: "modal.ok", label: tr(locale, "btn.ok"), primary: true, selected: false, enablement: ok_en },
         ) {
+            state.open_session_sheet_id = None;
             intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
         }
         if render_modal_action_button(
@@ -79,17 +102,24 @@ fn render_r9_footer(
                 enablement: &ControlEnablement::enabled(),
             },
         ) {
+            state.open_session_sheet_id = None;
+            state.numeric_field_errors.remove("rand_groups.seed");
+            state.numeric_field_errors.remove("rand_sample.seed");
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
         }
     });
 }
 
-fn handle_r9_keyboard(ctx: &Context, ok_enabled: bool, intents: &mut PendingUiIntents) {
+fn handle_r9_keyboard(ctx: &Context, ok_enabled: bool, state: &mut StatsModalsEguiState, intents: &mut PendingUiIntents) {
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
+        state.open_session_sheet_id = None;
+        state.numeric_field_errors.remove("rand_groups.seed");
+        state.numeric_field_errors.remove("rand_sample.seed");
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     } else if !ctx.egui_wants_keyboard_input() && ok_enabled && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
     {
+        state.open_session_sheet_id = None;
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
 }
@@ -218,11 +248,11 @@ fn render_randomize_groups_modal(
         },
         |ui, state, meta, intents| {
             let ok_en = effective_r9_ok_enablement(app, state, "rand_groups.seed");
-            render_r9_footer(ui, locale, &ok_en, tokens, meta, intents);
+            render_r9_footer(ui, locale, &ok_en, state, tokens, meta, intents);
         },
     );
     let ok_en = effective_r9_ok_enablement(app, state, "rand_groups.seed");
-    handle_r9_keyboard(ctx, ok_en.enabled, intents);
+    handle_r9_keyboard(ctx, ok_en.enabled, state, intents);
     StatsModalFrameReport::from(capture)
 }
 
@@ -369,17 +399,18 @@ fn render_random_sample_modal(
         },
         |ui, state, meta, intents| {
             let ok_en = effective_r9_ok_enablement(app, state, "rand_sample.seed");
-            render_r9_footer(ui, locale, &ok_en, tokens, meta, intents);
+            render_r9_footer(ui, locale, &ok_en, state, tokens, meta, intents);
         },
     );
     let ok_en = effective_r9_ok_enablement(app, state, "rand_sample.seed");
-    handle_r9_keyboard(ctx, ok_en.enabled, intents);
+    handle_r9_keyboard(ctx, ok_en.enabled, state, intents);
     StatsModalFrameReport::from(capture)
 }
 
 fn render_simulate_dist_modal(
     ctx: &Context,
     app: &UiApp,
+    state: &mut StatsModalsEguiState,
     locale: &str,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
@@ -389,9 +420,8 @@ fn render_simulate_dist_modal(
     let ok_en = evaluate_dialog_button_for_app(app, "ok").unwrap_or_else(ControlEnablement::enabled);
     let col_idx = sd.selected_col_idx.min(sd.columns.len().saturating_sub(1));
 
-    let mut dummy = ();
     let capture = show_analysis_modal(
-        AnalysisModalHost { ctx, tokens, meta, intents, state: &mut dummy },
+        AnalysisModalHost { ctx, tokens, meta, intents, state },
         ModalShellSpec::analysis_dialog(ctx, "dialog.simulate_distributions", tr(locale, "cmd.table.simulateDistributions"), 600.0, 480.0)
             .with_banner(Some("Simulate synthetic probability columns for power/Monte Carlo benchmarks."), "sim_dist.banner")
             .with_footer_reserve(40.0),
@@ -511,8 +541,8 @@ fn render_simulate_dist_modal(
                 }
             }
         },
-        |ui, _state, meta, intents| render_r9_footer(ui, locale, &ok_en, tokens, meta, intents),
+        |ui, state, meta, intents| render_r9_footer(ui, locale, &ok_en, state, tokens, meta, intents),
     );
-    handle_r9_keyboard(ctx, ok_en.enabled, intents);
+    handle_r9_keyboard(ctx, ok_en.enabled, state, intents);
     StatsModalFrameReport::from(capture)
 }

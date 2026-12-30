@@ -124,6 +124,94 @@ pub fn render_egui_shell_frame(
     render_egui_shell_frame_with_host(ui, app, views, meta, intents, false)
 }
 
+fn sync_scrub_owner_scope(
+    ctx: &egui::Context,
+    app: &UiApp,
+    views: &EguiShellViewState,
+    decision: &HybridCoexistenceDecision,
+    host_close_dialog_open: bool,
+) {
+    let modal_surface_key = (std::mem::discriminant(&decision.modal_surface), app.canvas_dialogs.active_dialog.clone());
+    let modal_scope_gen = ctx.data_mut(|d| {
+        let key_id = egui::Id::unique("cb_scrub_modal_surface_key");
+        let gen_id = egui::Id::unique("cb_scrub_modal_scope_gen");
+        let prev = d.get_temp::<(std::mem::Discriminant<HybridModalSurface>, ActiveDialog)>(key_id);
+        let mut generation = d.get_temp::<u64>(gen_id).unwrap_or(0);
+        if prev.as_ref() != Some(&modal_surface_key) {
+            generation = generation.wrapping_add(1);
+            d.insert_temp(key_id, modal_surface_key);
+            d.insert_temp(gen_id, generation);
+        }
+        generation
+    });
+    let dialog_open_seq: (u64, u64, u64) = if views.app_modals.preferences_open || app.egui_views.app_modals.preferences_open {
+        (views.app_modals.preferences.open_session_seq, app.egui_views.app_modals.preferences.open_session_seq, 0)
+    } else {
+        match &app.canvas_dialogs.active_dialog {
+            ActiveDialog::EditAnalysisParameters { .. } => (app.canvas_dialogs.edit_params.open_session_seq, 0, 0),
+            ActiveDialog::PowerAndSampleSize => (app.canvas_dialogs.power_wizard.standalone_open_seq(), 0, 0),
+            ActiveDialog::Print { .. } => (app.canvas_dialogs.print.open_session_seq, 0, 0),
+            ActiveDialog::ExportFigure { .. } => {
+                (app.canvas_dialogs.export_figure_open_seq, views.app_modals.export_session_seq, app.egui_views.app_modals.export_session_seq)
+            }
+            ActiveDialog::EqualizeScaling { .. } => (app.canvas_dialogs.equalize_scaling.open_session_seq, 0, 0),
+            ActiveDialog::PairwiseComparisons { .. } => (app.canvas_dialogs.pairwise.open_session_seq, 0, 0),
+            ActiveDialog::BubblePlotInspector { .. } => (app.canvas_dialogs.bubble_plot.open_session_seq, 0, 0),
+            ActiveDialog::FormatSelectedPoints { .. } => (app.canvas_dialogs.format_points.open_session_seq, 0, 0),
+            ActiveDialog::InsertModelEquation { .. } => (app.canvas_dialogs.insert_model_equation.open_session_seq, 0, 0),
+            ActiveDialog::FormatImage { .. } => (app.canvas_dialogs.format_image.open_session_seq, 0, 0),
+            ActiveDialog::FormatEmbeddedTable { .. } => (app.canvas_dialogs.format_embedded_table.open_session_seq, 0, 0),
+            _ => (0, 0, 0),
+        }
+    };
+    crate::egui_shell::unit_spinners::set_scrub_owner_scope(
+        ctx,
+        (
+            app.document().active_sheet_id.as_ref().map(curvebook_doc::SheetId::as_str),
+            app.active_modal_kind_with_views(views, host_close_dialog_open).map(|kind| format!("{kind:?}")),
+            views.canvas_view.selected_panel_index,
+            views.canvas_view.selected_graph_annotation,
+            modal_scope_gen,
+            dialog_open_seq,
+        ),
+    );
+}
+
+fn reset_inactive_modal_views(app: &UiApp, views: &mut EguiShellViewState, decision: &HybridCoexistenceDecision) {
+    if !matches!(decision.modal_surface, HybridModalSurface::EguiStatParams) {
+        views.stats_modals.open_session_sheet_id = None;
+        views.stats_modals.numeric_field_errors.clear();
+    }
+    if !matches!(decision.modal_surface, HybridModalSurface::EguiFitModal) {
+        views.fit_modal.open_session_sheet_id = None;
+    }
+    if !matches!(decision.modal_surface, HybridModalSurface::EguiPowerStudio)
+        && (views.power_studio.last_edit_result_sheet_id.is_some()
+            || views.power_studio.last_effect_context.is_some()
+            || views.power_studio.narrative_copied
+            || views.power_studio.hover_n.is_some()
+            || !views.power_studio.retrodesign_errors.is_empty()
+            || !views.power_studio.effect_input_errors.is_empty()
+            || views.power_studio.alpha_spinner.editing
+            || views.power_studio.power_spinner.editing)
+    {
+        crate::egui_shell::power_studio::reset_results_transient_state(&mut views.power_studio);
+    }
+    if !matches!(decision.modal_surface, HybridModalSurface::EguiGraphModal) {
+        crate::egui_shell::graph_modals::reset_graph_modal_on_close(&mut views.graph_modals);
+    }
+    if !matches!(app.canvas_dialogs.active_dialog, ActiveDialog::Print { .. }) {
+        views.app_modals.reset_print_spinners();
+    }
+    if !matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ExportFigure { .. }) {
+        views.app_modals.reset_export_figure();
+    }
+    if !matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ImportReshape) {
+        views.import_wizard.reshape_initialized_for_open = false;
+        views.import_wizard.reshape_last_frame = None;
+    }
+}
+
 /// Full native `egui` workspace/dialog frame entry point supporting optional host close modal
 /// arbitration from `CurveBookNativeApp` (`R15.5`).
 pub fn render_egui_shell_frame_with_host(
@@ -154,15 +242,7 @@ pub fn render_egui_shell_frame_with_host(
     }
 
     let decision = HybridCoexistenceArbiter::evaluate_with_views(app, views, host_close_dialog_open);
-    crate::egui_shell::unit_spinners::set_scrub_owner_scope(
-        &ctx,
-        (
-            app.document().active_sheet_id.as_ref().map(curvebook_doc::SheetId::as_str),
-            app.active_modal_kind_with_views(views, host_close_dialog_open).map(|kind| format!("{kind:?}")),
-            views.canvas_view.selected_panel_index,
-            views.canvas_view.selected_graph_annotation,
-        ),
-    );
+    sync_scrub_owner_scope(&ctx, app, views, &decision, host_close_dialog_open);
     let mut report = ShellAboutFrameReport { decision: Some(decision), ..ShellAboutFrameReport::default() };
 
     views.sync_history_with_document(app.document());
@@ -259,7 +339,13 @@ pub fn render_egui_shell_frame_with_host(
         ui,
         app,
         &mut views.leading_dock,
-        LeadingDockContext { tokens: &tokens, layout, enabled, focused: app.nav.active_pane == ActiveWorkspacePane::Navigator },
+        LeadingDockContext {
+            tokens: &tokens,
+            layout,
+            enabled,
+            focused: app.nav.active_pane == ActiveWorkspacePane::Navigator,
+            family_focused: app.nav.active_pane == ActiveWorkspacePane::FamilyStrip,
+        },
         meta,
         intents,
     );
@@ -312,10 +398,7 @@ pub fn render_egui_shell_frame_with_host(
         report.grid_overlay_shown = stage_rep.grid_overlay_shown;
     });
 
-    if !matches!(decision.modal_surface, HybridModalSurface::EguiStatParams | HybridModalSurface::EguiFitModal) {
-        views.stats_modals.open_session_sheet_id = None;
-        views.fit_modal.open_session_sheet_id = None;
-    }
+    reset_inactive_modal_views(app, views, &decision);
 
     let active_sheet_id = app.document().active_sheet_id.as_ref().map(curvebook_doc::SheetId::as_str);
     if matches!(decision.modal_surface, HybridModalSurface::None) {

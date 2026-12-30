@@ -81,7 +81,7 @@ fn r18_2_greedy_hessian_identifiability_and_three_modes_r_oracle() {
     assert_eq!(res_u.status, ResultStatus::UpToDate);
     assert_eq!(
         find_tab(&res_u, "nonlinear_parameters").column_headers,
-        vec!["Best-fit value", "Std. Error", "Confidence Interval", "Dependency", "Hougaard |g1|"]
+        vec!["Best-fit value", "Std. Error", "95% Confidence Interval", "Dependency", "Hougaard |g1|"]
     );
     let (row_a, row_b, row_c) = (
         tab_row(&res_u, "nonlinear_parameters", "A"),
@@ -104,12 +104,12 @@ fn r18_2_greedy_hessian_identifiability_and_three_modes_r_oracle() {
     nl_prof.profile_likelihood_ci = true;
     assert_eq!(
         find_tab(&exec_nl(&sheet, nl_prof.clone()), "nonlinear_parameters").column_headers,
-        vec!["Best-fit value", "Confidence Interval", "Dependency", "Hougaard |g1|"]
+        vec!["Best-fit value", "95% Confidence Interval", "Dependency", "Hougaard |g1|"]
     );
     nl_prof.show_standard_errors = Some(true);
     assert_eq!(
         find_tab(&exec_nl(&sheet, nl_prof), "nonlinear_parameters").column_headers,
-        vec!["Best-fit value", "Std. Error", "Confidence Interval", "Dependency", "Hougaard |g1|"]
+        vec!["Best-fit value", "Std. Error", "95% Confidence Interval", "Dependency", "Hougaard |g1|"]
     );
 
     // 3) IdentifyAmbiguousFits vs ReportAll on rank-deficient dead parameter C*0.

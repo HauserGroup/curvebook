@@ -128,7 +128,9 @@ fn render_specialized_scales_and_categorical(
             matches!(cur_scale, GraphAxisScale::Symlog10 { .. }),
             match cur_scale {
                 GraphAxisScale::Symlog10 { linthresh } => GraphAxisScale::Symlog10 { linthresh },
-                _ => GraphAxisScale::Symlog10 { linthresh: 1.0 },
+                _ => GraphAxisScale::Symlog10 {
+                    linthresh: state.graph_inspector.saved_axis_symlog_linthresh.get(&(gs.id.clone(), target, seg_idx)).copied().unwrap_or(1.0),
+                },
             },
         ),
         StudioDropdownOption::new(
@@ -137,7 +139,9 @@ fn render_specialized_scales_and_categorical(
             matches!(cur_scale, GraphAxisScale::Asinh { .. }),
             match cur_scale {
                 GraphAxisScale::Asinh { scale } => GraphAxisScale::Asinh { scale },
-                _ => GraphAxisScale::Asinh { scale: 1.0 },
+                _ => GraphAxisScale::Asinh {
+                    scale: state.graph_inspector.saved_axis_asinh_scale.get(&(gs.id.clone(), target, seg_idx)).copied().unwrap_or(1.0),
+                },
             },
         ),
     ];
@@ -165,7 +169,7 @@ fn render_specialized_scales_and_categorical(
         |sc| picked_spec_scale = Some(sc),
     );
     if let Some(sc) = picked_spec_scale {
-        apply_scale_with_guard(target, seg_idx, axis_batch, sc, state);
+        apply_scale_with_guard(&gs.id, target, seg_idx, axis_batch, sc, state);
     }
 
     match cur_scale {
@@ -174,13 +178,13 @@ fn render_specialized_scales_and_categorical(
             let symlog_lbl = tr(locale, "inspector.axes.symlog_linthresh");
             let cfg = ScrubUnitFieldConfig {
                 command_id: Some("graph.setAxes"),
-                step_per_pt: 0.5,
+                step_per_pt: (linthresh.abs() * 0.05).clamp_or_lo(1e-12, 0.5),
                 decimals: 3,
                 enabled: ctx_in.enabled,
                 disabled_reason: effective_disabled_reason(ctx_in.enabled, None, locale),
                 allow_unit_switch: false,
                 z_layer: ZLayer::Workspace,
-                ..ScrubUnitFieldConfig::new("inspector.graph.scale.symlog_linthresh", symlog_lbl, 0.001, 1e6)
+                ..ScrubUnitFieldConfig::new("inspector.graph.scale.symlog_linthresh", symlog_lbl, 1e-12_f64.min(linthresh), 1e6_f64.max(linthresh))
             };
             let out = render_scrub_unit_field(ui, linthresh, &mut state.graph_inspector.axis_symlog_linthresh_spinner, cfg, tokens, meta);
             if ctx_in.enabled {
@@ -192,7 +196,10 @@ fn render_specialized_scales_and_categorical(
                     ui_kit::TooltipSpec::new(symlog_lbl).with_summary(tr(locale, "tooltip.studio.axes.symlog_linthresh")),
                 );
             }
-            if let Some(next_val) = out.committed_value.filter(|v| v.is_finite() && *v > 0.0 && (*v - linthresh).abs() > 1e-12) {
+            if let Some(next_val) = out
+                .committed_value
+                .filter(|v| v.is_finite() && *v > 0.0 && (*v - linthresh).abs() > (linthresh.abs().max(v.abs()) * 1e-12).max(f64::MIN_POSITIVE))
+            {
                 axis_batch.update_validated(|next_axis| {
                     if let Some(seg) = next_axis.segments.get_mut(seg_idx) {
                         seg.scale = GraphAxisScale::Symlog10 { linthresh: next_val };
@@ -205,13 +212,13 @@ fn render_specialized_scales_and_categorical(
             let asinh_lbl = tr(locale, "inspector.axes.asinh_scale");
             let cfg = ScrubUnitFieldConfig {
                 command_id: Some("graph.setAxes"),
-                step_per_pt: 0.5,
+                step_per_pt: (scale.abs() * 0.05).clamp_or_lo(1e-12, 0.5),
                 decimals: 3,
                 enabled: ctx_in.enabled,
                 disabled_reason: effective_disabled_reason(ctx_in.enabled, None, locale),
                 allow_unit_switch: false,
                 z_layer: ZLayer::Workspace,
-                ..ScrubUnitFieldConfig::new("inspector.graph.scale.asinh_scale", asinh_lbl, 0.001, 1e6)
+                ..ScrubUnitFieldConfig::new("inspector.graph.scale.asinh_scale", asinh_lbl, 1e-12_f64.min(scale), 1e6_f64.max(scale))
             };
             let out = render_scrub_unit_field(ui, scale, &mut state.graph_inspector.axis_asinh_scale_spinner, cfg, tokens, meta);
             if ctx_in.enabled {
@@ -223,7 +230,10 @@ fn render_specialized_scales_and_categorical(
                     ui_kit::TooltipSpec::new(asinh_lbl).with_summary(tr(locale, "tooltip.studio.axes.asinh_scale")),
                 );
             }
-            if let Some(next_val) = out.committed_value.filter(|v| v.is_finite() && *v > 0.0 && (*v - scale).abs() > 1e-12) {
+            if let Some(next_val) = out
+                .committed_value
+                .filter(|v| v.is_finite() && *v > 0.0 && (*v - scale).abs() > (scale.abs().max(v.abs()) * 1e-12).max(f64::MIN_POSITIVE))
+            {
                 axis_batch.update_validated(|next_axis| {
                     if let Some(seg) = next_axis.segments.get_mut(seg_idx) {
                         seg.scale = GraphAxisScale::Asinh { scale: next_val };
@@ -358,6 +368,89 @@ fn render_broken_axis_segments(
         &format!("{} ({})", tr(locale, "inspector.axes.broken_segments"), axis_batch.axis.segments.len()),
         tr(locale, "tooltip.studio.axes.broken_segments"),
     );
+
+    // One-click "Show 0 on broken axis" toggle for logarithmic X axes (`R33.21`).
+    let has_zero_anchor = axis_batch.axis.segments.first().is_some_and(|s| s.zero_dose_anchor);
+    let x_has_log_scale =
+        axis_batch.axis.segments.iter().any(|s| matches!(s.scale, GraphAxisScale::Log10 | GraphAxisScale::Log2 | GraphAxisScale::Ln));
+    if target == 0 && (x_has_log_scale || has_zero_anchor) {
+        studio_switch_patch_row(
+            ui,
+            tokens,
+            meta,
+            &StudioSwitchPatchSpec::new(
+                "inspector.graph.axes.zero_dose_anchor",
+                tr(locale, "inspector.axes.show_zero_on_broken_axis"),
+                has_zero_anchor,
+                ctx_in.enabled,
+            )
+            .with_tooltip(tr(locale, "tooltip.studio.axes.zero_dose_anchor")),
+            |next| {
+                let mut next_axis = axis_batch.axis.clone();
+                if next {
+                    let is_log = |s: &AxisSegment| matches!(s.scale, GraphAxisScale::Log10 | GraphAxisScale::Log2 | GraphAxisScale::Ln);
+                    let anchor_seg =
+                        AxisSegment { scale: GraphAxisScale::Linear, length_share: 0.12, zero_dose_anchor: true, ..AxisSegment::default() };
+                    if next_axis.segments.len() == 1 {
+                        let mut log_seg = next_axis
+                            .segments
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| AxisSegment { scale: GraphAxisScale::Log10, ..AxisSegment::default() });
+                        log_seg.zero_dose_anchor = false;
+                        log_seg.length_share = 0.88;
+                        next_axis.segments = vec![anchor_seg, log_seg];
+                    } else if next_axis.segments.get(1).is_some_and(is_log) {
+                        if let Some(seg0) = next_axis.segments.first_mut() {
+                            *seg0 = anchor_seg;
+                        }
+                        if next_axis.segments.len() == 2
+                            && let Some(seg1) = next_axis.segments.get_mut(1)
+                        {
+                            seg1.zero_dose_anchor = false;
+                            seg1.length_share = 0.88;
+                        }
+                    } else if let Some(log_pos) = next_axis.segments.iter().position(is_log)
+                        && let Some(found_log) = next_axis.segments.get(log_pos).cloned()
+                    {
+                        let mut log_seg = found_log;
+                        log_seg.zero_dose_anchor = false;
+                        if next_axis.segments.len() == 2
+                            && log_pos == 0
+                            && let Some(mut tail) = next_axis.segments.get(1).cloned()
+                        {
+                            tail.zero_dose_anchor = false;
+                            log_seg.length_share = 0.44;
+                            tail.length_share = 0.44;
+                            next_axis.segments = vec![anchor_seg, log_seg, tail];
+                        } else {
+                            log_seg.length_share = 0.88;
+                            next_axis.segments = vec![anchor_seg, log_seg];
+                        }
+                    }
+                    next_axis.break_ornament = BreakOrnament::DoubleSlash;
+                    if next_axis.validate().is_ok() {
+                        axis_batch.stage(next_axis);
+                        *pending_seg_switch = Some(1);
+                    }
+                } else if next_axis.segments.first().is_some_and(|s| s.zero_dose_anchor) && next_axis.segments.len() >= 2 {
+                    next_axis.segments.remove(0);
+                    if next_axis.segments.len() == 1
+                        && let Some(only) = next_axis.segments.first_mut()
+                    {
+                        only.zero_dose_anchor = false;
+                        only.length_share = 1.0;
+                    }
+                    if next_axis.validate().is_ok() {
+                        axis_batch.stage(next_axis);
+                        *pending_seg_switch = Some(0);
+                    }
+                }
+            },
+        );
+        ui.add_space(gap);
+    }
+
     if axis_batch.axis.segments.len() >= 2 {
         let seg_labels: Vec<(String, String)> = (0..axis_batch.axis.segments.len())
             .map(|idx| (format!("inspector.graph.axes.segment.select.{idx}"), format!("{} {}", tr(locale, "inspector.axes.seg_short"), idx + 1)))
@@ -418,6 +511,11 @@ fn render_broken_axis_segments(
     ) {
         let mut next_axis = axis_batch.axis.clone();
         next_axis.segments.pop();
+        if next_axis.segments.len() == 1
+            && let Some(only) = next_axis.segments.first_mut()
+        {
+            only.zero_dose_anchor = false;
+        }
         let new_max = next_axis.segments.len().saturating_sub(1);
         if state.graph_inspector.axes_selected_segment > new_max {
             state.graph_inspector.axes_selected_segment = new_max;
@@ -666,22 +764,25 @@ fn render_ticks_and_spine_controls(
     ui.add_space(gap);
     studio_dim_label_with_tooltip(ui, tokens, tr(locale, "inspector.axes.minor_ticks_per_interval"), tr(locale, "tooltip.studio.axes.minor_ticks"));
     let raw_minor_ticks = raw_target_axis.segments.get(seg_idx).map_or(0, |s| {
-        if s.scale == GraphAxisScale::Log10 && s.minor_ticks_per_interval == 0 && s.auto_log_minor_ticks {
-            8
-        } else {
-            s.minor_ticks_per_interval.min(10)
-        }
+        if s.scale == GraphAxisScale::Log10 && s.minor_ticks_per_interval == 0 && s.auto_log_minor_ticks { 8 } else { s.minor_ticks_per_interval }
     });
     let commit_minor_ticks = |next_val: u8, state: &mut TrailingStudioEguiState, axis_batch: &mut AxisEditBatch| {
-        state.retain_pending_for_direct_commit("inspector.graph.axes.minor_ticks");
         let mut next_axis = state.overlay_axis(&gs.id, target, &axis_batch.axis);
-        if let Some(seg) = next_axis.segments.get_mut(seg_idx) {
+        let changed_seg = if let Some(seg) = next_axis.segments.get_mut(seg_idx) {
+            let prev_minor = seg.minor_ticks_per_interval;
+            let prev_auto = seg.auto_log_minor_ticks;
             seg.minor_ticks_per_interval = next_val;
             if seg.scale == GraphAxisScale::Log10 && next_val == 0 {
                 seg.auto_log_minor_ticks = false;
             }
+            seg.minor_ticks_per_interval != prev_minor || seg.auto_log_minor_ticks != prev_auto
+        } else {
+            false
+        };
+        if changed_seg {
+            state.retain_pending_for_direct_commit("inspector.graph.axes.minor_ticks");
+            axis_batch.stage(next_axis);
         }
-        axis_batch.stage(next_axis);
     };
     let mut staged_minor_ticks: Option<u8> = None;
     ui.horizontal(|row| {
@@ -705,6 +806,8 @@ fn render_ticks_and_spine_controls(
             let next_v = state.graph_inspector.axis_minor_ticks_draft.saturating_sub(1);
             state.graph_inspector.axis_minor_ticks_draft = next_v;
             state.graph_inspector.axis_minor_ticks_text = next_v.to_string();
+            state.graph_inspector.axis_minor_ticks_opened_text = state.graph_inspector.axis_minor_ticks_text.clone();
+            state.graph_inspector.axis_minor_ticks_edited = false;
             state.graph_inspector.axis_minor_ticks_error = None;
             staged_minor_ticks = Some(next_v);
         }
@@ -723,13 +826,25 @@ fn render_ticks_and_spine_controls(
             },
             None,
         );
+        if m_resp.gained_focus() {
+            state.graph_inspector.axis_minor_ticks_opened_text = state.graph_inspector.axis_minor_ticks_text.clone();
+            state.graph_inspector.axis_minor_ticks_edited = false;
+        }
+        if m_resp.changed() {
+            state.graph_inspector.axis_minor_ticks_edited = true;
+        }
         let m_commit = m_resp.lost_focus() || (enter_pressed && m_resp.has_focus());
-        if m_resp.changed() || m_commit {
+        if m_resp.changed() || (m_commit && state.graph_inspector.axis_minor_ticks_edited) {
             let trimmed = state.graph_inspector.axis_minor_ticks_text.trim();
-            if trimmed.is_empty() {
+            if m_commit && trimmed == state.graph_inspector.axis_minor_ticks_opened_text.trim() {
+                state.graph_inspector.axis_minor_ticks_error = None;
+                state.graph_inspector.axis_minor_ticks_edited = false;
+            } else if trimmed.is_empty() {
                 if m_commit {
                     state.graph_inspector.axis_minor_ticks_draft = 0;
                     state.graph_inspector.axis_minor_ticks_text = String::from("0");
+                    state.graph_inspector.axis_minor_ticks_opened_text = String::from("0");
+                    state.graph_inspector.axis_minor_ticks_edited = false;
                     state.graph_inspector.axis_minor_ticks_error = None;
                     commit_minor_ticks(0, state, axis_batch);
                 } else {
@@ -741,6 +856,8 @@ fn render_ticks_and_spine_controls(
                     state.graph_inspector.axis_minor_ticks_draft = v;
                     state.graph_inspector.axis_minor_ticks_error = None;
                     if m_commit {
+                        state.graph_inspector.axis_minor_ticks_opened_text = state.graph_inspector.axis_minor_ticks_text.clone();
+                        state.graph_inspector.axis_minor_ticks_edited = false;
                         commit_minor_ticks(v, state, axis_batch);
                     }
                 } else {
@@ -769,6 +886,8 @@ fn render_ticks_and_spine_controls(
             let next_v = state.graph_inspector.axis_minor_ticks_draft.saturating_add(1).min(10);
             state.graph_inspector.axis_minor_ticks_draft = next_v;
             state.graph_inspector.axis_minor_ticks_text = next_v.to_string();
+            state.graph_inspector.axis_minor_ticks_opened_text = state.graph_inspector.axis_minor_ticks_text.clone();
+            state.graph_inspector.axis_minor_ticks_edited = false;
             state.graph_inspector.axis_minor_ticks_error = None;
             staged_minor_ticks = Some(next_v);
         }

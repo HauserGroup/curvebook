@@ -4,6 +4,7 @@
 
 ## Action needed
 
+- **Project files now use schema v17** — The new Curvebook palettes, one-sample multiplicity correction, two-way ANOVA single-factor post-hoc targeting, and per-subject AUC settings need a newer project format. Every earlier `.curvebook` file still opens, but CurveBook `0.4.0` and older refuse to open v17 files. Update shared lab installations before sharing project files. See [Files, import and export](https://curvebook.org/manual/latest/files.html).
 - **Project files saved by `0.4.0` use schema v16** — Live links to Excel workbooks, table formatting kept from `.prism` files and `.pzfx` files, file-name placeholders, the log₁₀[M] transform, stable group references, and the small-group error-bar setting are saved in a newer project format. CurveBook `0.4.0` opens every earlier `.curvebook` file, but CurveBook `0.3.0` and older refuse to open v16 files, so they cannot drop these settings without warning. Update shared lab installations, or keep a backup copy before sharing project files with people on `0.3.0`. See [Files, import and export](https://curvebook.org/manual/latest/files.html).
 - **Control tokens you choose yourself must be at least 16 bytes long** — If you set `CURVEBOOK_CONTROL_TOKEN` or use `--control-token-file` with a shorter token, replace it with a longer random one in both the app and the client. Tokens that CurveBook generates are not affected. See [Control and batch](https://curvebook.org/manual/latest/automation/control-and-batch.html).
 - **Some new analyses and graphs start with other settings** — The same steps can now give other *P* values, graphs, or samples than in `0.3.0`. Analyses and graphs that are already saved keep their settings. To repeat earlier work exactly, set the old choice yourself:
@@ -21,6 +22,7 @@
 
 ## Highlights
 
+- **New default colors.** New graphs use the Curvebook palette, with dark outlines that keep light colors visible on white paper. Curvebook bright is a vivid set for slides and posters. Saved graphs keep their colors, and Okabe-Ito is still in the palette menu. See [Graphs and export](https://curvebook.org/manual/latest/graphs.html).
 - **Live links to Excel workbooks.** Link a data table to a named table, a named range, or a cell range in an `.xlsx` file, and refresh it when the workbook changes. CurveBook warns you about formula cells that have no saved value. See [Files, import and export](https://curvebook.org/manual/latest/files.html).
 - **Your own equations, saved for reuse.** Save, copy, and delete your own equations while setting up a nonlinear fit, and add constraints that relate one parameter to another. See [Curve fitting](https://curvebook.org/manual/latest/fitting.html).
 - **Faster figure layout.** Nudge objects with the arrow keys, duplicate them with `Alt`+drag, copy a graph's style and paste it onto another graph, and space layout panels evenly. See [Graphs and export](https://curvebook.org/manual/latest/graphs.html).

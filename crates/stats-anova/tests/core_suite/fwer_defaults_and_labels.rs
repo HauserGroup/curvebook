@@ -538,12 +538,31 @@ fn analysis_defaults_row_tests_one_way_effect_sizes_and_rationales() {
         assert!(OneWayAnovaSpec::for_method(method).compute_effect_sizes, "for_method({method:?}) must enable compute_effect_sizes");
     }
     let sheet = col_sheet("ow-es-default", &[("A", &[10.0, 11.0, 12.0, 10.5]), ("B", &[15.0, 16.0, 14.5, 15.5]), ("C", &[22.0, 21.0, 23.0, 22.5])]);
-    let rs = run_kind(&sheet, AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap();
+    // SP1.1 / SPD7: Default Welch one-way ANOVA omits un-intervaled omnibus eta^2 / omega^2 and
+    // carries effect-size inference via pairwise Games-Howell / Holm-Welch differences + CIs.
+    let rs_welch = run_kind(&sheet, AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap();
     assert!(
-        rs.scalars.iter().any(|s| s.key == "Eta squared") && rs.scalars.iter().any(|s| s.key == "Omega squared"),
-        "default OneWayAnova must compute effect sizes; scalars={:?}",
-        rs.scalars.iter().map(|s| &s.key).collect::<Vec<_>>()
+        rs_welch.lookup_scalar("Eta squared", None).is_none() && rs_welch.lookup_scalar("Omega squared", None).is_none(),
+        "Welch one-way ANOVA must omit un-intervaled omnibus eta^2 / omega^2; scalars={:?}",
+        rs_welch.scalars.iter().map(|s| &s.key).collect::<Vec<_>>()
     );
+    assert!(rs_welch.tabs.iter().all(|t| t.id != "effect-sizes"));
+    let welch_tab = tab_by_id(&rs_welch, "welch-anova");
+    assert!(
+        welch_tab.footnotes.iter().any(|f| f.contains("equal-variance noncentral-F") && f.contains("Games-Howell")),
+        "Welch ANOVA must note why omnibus eta^2/omega^2 are omitted: {:?}",
+        welch_tab.footnotes
+    );
+    // OrdinaryAnova keeps intervaled eta^2 / omega^2 + CIs enabled by default.
+    let rs_ord = run_kind(&sheet, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova))).unwrap();
+    assert!(
+        rs_ord.scalars.iter().any(|s| s.key == "Eta squared") && rs_ord.scalars.iter().any(|s| s.key == "Omega squared"),
+        "OrdinaryAnova default must compute intervaled effect sizes; scalars={:?}",
+        rs_ord.scalars.iter().map(|s| &s.key).collect::<Vec<_>>()
+    );
+    let ord_tab = tab_by_id(&rs_ord, "anova-table");
+    assert!(ord_tab.column_headers.iter().any(|h| h.contains("CI (eta^2)")), "headers={:?}", ord_tab.column_headers);
+    assert!(ord_tab.column_headers.iter().any(|h| h.contains("CI (omega^2)")), "headers={:?}", ord_tab.column_headers);
 
     // 3. Rationale registry includes Greenhouse-Geisser sphericity and MultipleRowTTests Welch.
     let gg_rat = statistical_default_rationale("greenhouse_geisser_sphericity").expect("missing greenhouse_geisser_sphericity rationale");
@@ -660,4 +679,351 @@ fn factor_with_a_single_observed_level_is_left_out_of_post_hoc_comparisons() {
     let dunnett = MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 0 }, ..MultiplicitySpec::default() };
     let err = run(&[1, 2], dunnett, Some(1), FactorialComparisonFamilyMode::Standard).unwrap_err();
     assert!(matches!(err, StatsError::InsufficientSampleSize { context: "control factor levels", required: 2, actual: 1 }), "{err:?}");
+}
+
+#[test]
+fn two_way_simple_effects_interaction_note_covers_all_four_gelman_stern_cases() {
+    use curvebook_doc::{
+        Cell, ChecklistStatus, DataSheet, FactorialAnovaSpec, GroupedTable, MultiplicityMethod, MultiplicitySpec, SubcolumnMode, TableArchetype,
+    };
+
+    fn make_2x2(id: &str, cells: [[&[f64]; 2]; 2]) -> DataSheet {
+        let n_rep = cells[0][0].len();
+        let mut gt = GroupedTable::new(SubcolumnMode::RawReplicates(n_rep), 2, 2).unwrap();
+        gt.row_factor_title = String::from("Condition");
+        gt.column_factor_title = String::from("Treatment");
+        gt.row_titles = vec![String::from("Level1"), String::from("Level2")];
+        gt.data_sets[0].title = String::from("Ctrl");
+        gt.data_sets[1].title = String::from("Drug");
+        for r in 0..2 {
+            for c in 0..2 {
+                for (s, &v) in cells[r][c].iter().enumerate() {
+                    gt.data_sets[c].cells[r][s] = Cell::number(v);
+                }
+            }
+        }
+        DataSheet::new(id, id, TableArchetype::Grouped(gt)).unwrap()
+    }
+
+    let mult = MultiplicitySpec { method: MultiplicityMethod::Sidak, ..MultiplicitySpec::default() };
+
+    // Case 1 (positive): non-significant interaction (p_int >= 0.05) AND split significance for
+    // Drug vs Ctrl across Level1 (significant) vs Level2 (not significant).
+    // With MS_resid = 2.0 (n = 5/cell, SE_diff = 0.8944): Level1 diff = 2.6 (t = 2.91, Sidak P < 0.05),
+    // Level2 diff = 1.2 (t = 1.34, Sidak P > 0.30); diff-of-diffs = 1.4 -> t_int = 1.11, p_int ~ 0.28 >= 0.05.
+    let sh_case1 = make_2x2(
+        "gs-case1",
+        [[&[8.0, 10.0, 12.0, 10.0, 10.0], &[10.6, 12.6, 14.6, 12.6, 12.6]], [&[8.0, 10.0, 12.0, 10.0, 10.0], &[9.2, 11.2, 13.2, 11.2, 11.2]]],
+    );
+    let rs1 = run_kind(&sh_case1, AnalysisKind::FactorialAnova(FactorialAnovaSpec { multiplicity: mult.clone(), ..FactorialAnovaSpec::default() }))
+        .unwrap();
+    let p_int1 = rs1.lookup_scalar("Condition × Treatment: P", None).expect("interaction P");
+    assert!(p_int1 >= 0.05, "Case 1 requires p_int >= 0.05, got {p_int1}");
+    let gs_items1: Vec<_> = rs1.checklist.iter().filter(|c| c.assumption == "Simple effects vs. interaction").collect();
+    assert_eq!(gs_items1.len(), 1, "Case 1 must emit exactly one Gelman & Stern checklist item");
+    assert_eq!(gs_items1[0].status, ChecklistStatus::Info);
+    assert!(
+        gs_items1[0].explanation.starts_with("One slice comparison crossed the P < 0.05 threshold while another did not; the interaction test (P = ")
+            && gs_items1[0].explanation.ends_with(") directly evaluates whether the effect differs across levels (Gelman & Stern, 2006)."),
+        "unexpected wording: {}",
+        gs_items1[0].explanation
+    );
+    assert!(
+        !gs_items1[0].explanation.contains("is significant") && !gs_items1[0].explanation.contains("not significant"),
+        "SP4/SP7.2: generated prose must not declare a level significant/not significant: {}",
+        gs_items1[0].explanation
+    );
+    let simple_b = tab_by_id(&rs1, "multiple-comparisons-simple-b-within-a");
+    assert!(
+        simple_b.footnotes.iter().any(|f| f.contains(&gs_items1[0].explanation)),
+        "simple-effects tab must carry the Gelman & Stern footnote: {:?}",
+        simple_b.footnotes
+    );
+
+    // Case 2 (negative): significant interaction (p_int < 0.05) with split significance -> NO note.
+    let sh_case2 = make_2x2(
+        "gs-case2",
+        [[&[9.0, 10.0, 11.0, 10.0, 10.0], &[24.0, 25.0, 26.0, 25.0, 25.0]], [&[9.0, 10.0, 11.0, 10.0, 10.0], &[9.1, 10.1, 11.1, 10.1, 10.1]]],
+    );
+    let rs2 = run_kind(&sh_case2, AnalysisKind::FactorialAnova(FactorialAnovaSpec { multiplicity: mult.clone(), ..FactorialAnovaSpec::default() }))
+        .unwrap();
+    let p_int2 = rs2.lookup_scalar("Condition × Treatment: P", None).expect("interaction P");
+    assert!(p_int2 < 0.05, "Case 2 requires p_int < 0.05, got {p_int2}");
+    assert!(rs2.checklist.iter().all(|c| c.assumption != "Simple effects vs. interaction"), "Case 2 must not emit note");
+    assert!(
+        tab_by_id(&rs2, "multiple-comparisons-simple-b-within-a").footnotes.iter().all(|f| !f.contains("Gelman & Stern")),
+        "Case 2 tab must not carry note"
+    );
+
+    // Case 3a (negative): non-significant interaction AND both slices significant -> NO note.
+    let sh_case3a = make_2x2(
+        "gs-case3a",
+        [[&[9.0, 10.0, 11.0, 10.0, 10.0], &[19.0, 20.0, 21.0, 20.0, 20.0]], [&[9.0, 10.0, 11.0, 10.0, 10.0], &[18.8, 19.8, 20.8, 19.8, 19.8]]],
+    );
+    let rs3a = run_kind(&sh_case3a, AnalysisKind::FactorialAnova(FactorialAnovaSpec { multiplicity: mult.clone(), ..FactorialAnovaSpec::default() }))
+        .unwrap();
+    assert!(rs3a.lookup_scalar("Condition × Treatment: P", None).unwrap() >= 0.05);
+    assert!(rs3a.checklist.iter().all(|c| c.assumption != "Simple effects vs. interaction"), "Case 3a (both sig) must not emit note");
+
+    // Case 3b (negative): non-significant interaction AND neither slice significant -> NO note.
+    let sh_case3b = make_2x2(
+        "gs-case3b",
+        [[&[8.0, 10.0, 12.0, 10.0, 10.0], &[8.5, 10.5, 12.5, 10.5, 10.5]], [&[8.0, 10.0, 12.0, 10.0, 10.0], &[8.2, 10.2, 12.2, 10.2, 10.2]]],
+    );
+    let rs3b = run_kind(&sh_case3b, AnalysisKind::FactorialAnova(FactorialAnovaSpec { multiplicity: mult.clone(), ..FactorialAnovaSpec::default() }))
+        .unwrap();
+    assert!(rs3b.lookup_scalar("Condition × Treatment: P", None).unwrap() >= 0.05);
+    assert!(rs3b.checklist.iter().all(|c| c.assumption != "Simple effects vs. interaction"), "Case 3b (neither sig) must not emit note");
+
+    // Case 4 (negative): additive model without interaction term (max_interaction_order = 1 -> p_int = None) -> NO note.
+    let rs4 = run_kind(
+        &sh_case1,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec { max_interaction_order: 1, multiplicity: mult, ..FactorialAnovaSpec::default() }),
+    )
+    .unwrap();
+    assert!(rs4.lookup_scalar("Condition × Treatment: P", None).is_none());
+    assert!(rs4.checklist.iter().all(|c| c.assumption != "Simple effects vs. interaction"), "Case 4 (no interaction term) must not emit note");
+}
+
+#[test]
+fn per_slice_families_reports_global_fwer_upper_bound_while_two_factor_and_fdr_do_not() {
+    use curvebook_doc::{
+        Cell, ChecklistStatus, DataSheet, FactorialAnovaSpec, FactorialComparisonFamilyMode, GroupedTable, MultiplicityMethod, MultiplicitySpec,
+        SubcolumnMode, TableArchetype,
+    };
+
+    // 3 rows (Time: T1, T2, T3) x 3 columns (Dose: D0, D1, D2), 3 replicates per cell -> S = 3 slices per factor.
+    let mut gt = GroupedTable::new(SubcolumnMode::RawReplicates(3), 3, 3).unwrap();
+    gt.row_factor_title = String::from("Time");
+    gt.column_factor_title = String::from("Dose");
+    gt.row_titles = vec![String::from("T1"), String::from("T2"), String::from("T3")];
+    gt.data_sets[0].title = String::from("D0");
+    gt.data_sets[1].title = String::from("D1");
+    gt.data_sets[2].title = String::from("D2");
+    for r in 0..3 {
+        for c in 0..3 {
+            for s in 0..3 {
+                gt.data_sets[c].cells[r][s] = Cell::number(10.0 + (r as f64) * 2.0 + (c as f64) * 4.0 + (s as f64) * 0.4);
+            }
+        }
+    }
+    let sh = DataSheet::new("fwer-3x3", "fwer-3x3", TableArchetype::Grouped(gt)).unwrap();
+
+    // 1. Positive: PerSliceFamilies with FWER (TukeyHsd) on 3x3 emits S = 3,
+    // S * alpha = 0.1500, table-wide FWER upper bound <= 0.1500, and Per-Slice Simultaneous CI disclosure.
+    let rs_tukey = run_kind(
+        &sh,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            comparison_family_mode: FactorialComparisonFamilyMode::PerSliceFamilies,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    let bound_items: Vec<_> = rs_tukey.checklist.iter().filter(|c| c.assumption.starts_with("Per-slice family-wise error upper bound")).collect();
+    assert_eq!(bound_items.len(), 2, "TukeyHsd: expected one per-slice FWER bound item per factor");
+    for item in &bound_items {
+        assert_eq!(item.status, ChecklistStatus::Info);
+        let m = item.diagnostic_metric.as_deref().unwrap_or("");
+        assert!(m.contains("S = 3") && m.contains("0.1500") && m.contains("upper bound"), "metric={m}");
+        assert!(
+            item.explanation.contains("3 separate slice families")
+                && item.explanation.contains("S * alpha = 0.1500")
+                && item.explanation.contains("upper bound is <= 0.1500"),
+            "expl={}",
+            item.explanation
+        );
+    }
+    let slice_tab = tab_by_id(&rs_tukey, "multiple-comparisons-per-slice-factor-2");
+    assert!(
+        slice_tab.column_headers.iter().any(|h| h == "95% Per-Slice Simultaneous CI of Diff."),
+        "3x3 PerSliceFamilies Tukey must qualify CI as Per-Slice Simultaneous: {:?}",
+        slice_tab.column_headers
+    );
+    let slice_notes = slice_tab.footnotes.join(" ");
+    assert!(
+        slice_notes.contains("3 separate per-slice families (3 comparison(s) per slice; all 9 comparisons reported)")
+            && slice_notes.contains("simultaneous within each slice family (per-slice 95% coverage, not table-wide across slices)")
+            && slice_notes.contains("S * alpha = 0.1500")
+            && slice_notes.contains("upper bound is <= 0.1500"),
+        "footnotes={slice_notes}"
+    );
+
+    // 1b. PerSliceFamilies on 2x2 (1 comparison per slice): CI header & footnote must say Marginal, not Simultaneous.
+    let mut gt2 = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 2).unwrap();
+    gt2.row_titles = vec![String::from("R1"), String::from("R2")];
+    gt2.data_sets[0].title = String::from("C1");
+    gt2.data_sets[1].title = String::from("C2");
+    for r in 0..2 {
+        for c in 0..2 {
+            for s in 0..3 {
+                gt2.data_sets[c].cells[r][s] = Cell::number(5.0 + (r as f64) + (c as f64) * 3.0 + (s as f64) * 0.2);
+            }
+        }
+    }
+    let sh2 = DataSheet::new("fwer-2x2", "fwer-2x2", TableArchetype::Grouped(gt2)).unwrap();
+    let rs_2x2 = run_kind(
+        &sh2,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            comparison_family_mode: FactorialComparisonFamilyMode::PerSliceFamilies,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Sidak, ..MultiplicitySpec::default() },
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    let tab_2x2 = tab_by_id(&rs_2x2, "multiple-comparisons-per-slice-factor-2");
+    assert!(
+        tab_2x2.column_headers.iter().any(|h| h == "95% Marginal CI of Diff."),
+        "2x2 PerSliceFamilies (1 comparison/slice) must label CI as Marginal: {:?}",
+        tab_2x2.column_headers
+    );
+    let notes_2x2 = tab_2x2.footnotes.join(" ");
+    assert!(
+        notes_2x2.contains("2 separate per-slice families (1 comparison(s) per slice; all 2 comparisons reported)")
+            && notes_2x2.contains("Intervals are marginal")
+            && !notes_2x2.contains("family-wide 95% coverage"),
+        "2x2 PerSliceFamilies footnotes must not contradict per-slice semantics: {notes_2x2}"
+    );
+
+    // 2. Negative: FisherLsd (unadjusted) does NOT control within-slice FWER -> NO FWER upper bound.
+    let rs_lsd = run_kind(
+        &sh,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            comparison_family_mode: FactorialComparisonFamilyMode::PerSliceFamilies,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::FisherLsd, ..MultiplicitySpec::default() },
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    assert!(
+        rs_lsd.checklist.iter().all(|c| !c.assumption.starts_with("Per-slice family-wise error upper bound")),
+        "FisherLsd PerSliceFamilies must not claim an FWER upper bound"
+    );
+
+    // 3. Negative: TwoFactorFamilies adjusts across the factor family -> NO per-slice FWER upper bound.
+    let rs_two = run_kind(
+        &sh,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            comparison_family_mode: FactorialComparisonFamilyMode::TwoFactorFamilies,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    assert!(
+        rs_two.checklist.iter().all(|c| !c.assumption.starts_with("Per-slice family-wise error upper bound")),
+        "TwoFactorFamilies must not emit per-slice FWER upper bound"
+    );
+
+    // 4. Negative: PerSliceFamilies with FDR (BenjaminiHochbergFdr) -> NO per-slice FWER upper bound.
+    let rs_fdr = run_kind(
+        &sh,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            comparison_family_mode: FactorialComparisonFamilyMode::PerSliceFamilies,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::BenjaminiHochbergFdr, ..MultiplicitySpec::default() },
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    assert!(
+        rs_fdr.checklist.iter().all(|c| !c.assumption.starts_with("Per-slice family-wise error upper bound")),
+        "FDR PerSliceFamilies must not emit FWER upper bound"
+    );
+}
+
+#[test]
+fn welch_anova_effect_size_footnote_gates_ci_claim_on_executed_intervals() {
+    use curvebook_doc::{MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod};
+
+    let sheet =
+        col_sheet("ow-welch-ci-note", &[("A", &[10.0, 11.0, 12.0, 10.5]), ("B", &[15.0, 16.0, 14.5, 15.5]), ("C", &[22.0, 21.0, 23.0, 22.5])]);
+    let extract_omission_footnote = |method: MultiplicityMethod, report_ci: bool| -> String {
+        let mut spec = OneWayAnovaSpec::for_method(OneWayMethod::WelchAnova);
+        spec.multiplicity = MultiplicitySpec { method, report_confidence_intervals: report_ci, ..MultiplicitySpec::default() };
+        let rs = run_kind(&sheet, AnalysisKind::OneWayAnova(spec)).unwrap();
+        tab_by_id(&rs, "welch-anova")
+            .footnotes
+            .iter()
+            .find(|f| f.contains("equal-variance noncentral-F"))
+            .cloned()
+            .expect("expected Welch omnibus effect-size omission footnote")
+    };
+
+    // 1. Welch + Games-Howell with report_confidence_intervals: true -> CI claim present.
+    let gh_ci = extract_omission_footnote(MultiplicityMethod::GamesHowell, true);
+    assert!(
+        gh_ci.contains("pairwise Games-Howell mean differences with confidence intervals carry effect-size inference."),
+        "Games-Howell with CIs enabled must note confidence intervals: {gh_ci}"
+    );
+
+    // 2. Welch + Games-Howell with report_confidence_intervals: false -> NO pairwise CI claim.
+    let gh_no_ci = extract_omission_footnote(MultiplicityMethod::GamesHowell, false);
+    assert!(
+        gh_no_ci.contains("pairwise Games-Howell mean differences carry effect-size inference.") && !gh_no_ci.contains("with confidence intervals"),
+        "Games-Howell with report_confidence_intervals=false must not claim CIs: {gh_no_ci}"
+    );
+
+    // 3. Welch + Holm-Bonferroni (omits CIs even when report_confidence_intervals: true) -> NO pairwise CI claim.
+    let holm_note = extract_omission_footnote(MultiplicityMethod::HolmBonferroni, true);
+    assert!(
+        holm_note.contains("pairwise Holm-Welch mean differences carry effect-size inference.") && !holm_note.contains("with confidence intervals"),
+        "Holm-Bonferroni omits CIs and must not claim CIs: {holm_note}"
+    );
+
+    // 4. Welch + Holm-Sidak, BH-FDR, and None -> NO pairwise CI claim.
+    for method in [MultiplicityMethod::HolmSidak, MultiplicityMethod::BenjaminiHochbergFdr, MultiplicityMethod::None] {
+        let note = extract_omission_footnote(method, true);
+        assert!(!note.contains("with confidence intervals"), "{method:?} must not falsely claim pairwise CIs: {note}");
+    }
+}
+
+#[test]
+fn saved_two_way_anova_all_pairs_ignores_leftover_control_factor() {
+    use curvebook_doc::{
+        Cell, DataSheet, FactorialAnovaSpec, FactorialComparisonFamilyMode, GroupedTable, MultiplicityMethod, MultiplicitySpec, SubcolumnMode,
+        TableArchetype,
+    };
+
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 3, 2).unwrap();
+    grp.row_titles = vec!["Low".into(), "High".into()];
+    for c in 0..3 {
+        grp.data_sets[c].title = format!("Col{c}");
+        for r in 0..2 {
+            for s in 0..3 {
+                grp.data_sets[c].cells[r][s] = Cell::number(10.0 + (r as f64) * 4.0 + (c as f64) * 3.0 + (s as f64) * 0.5);
+            }
+        }
+    }
+    let sheet = DataSheet::new("grp-saved-all-pairs", "TwoWay", TableArchetype::Grouped(grp)).unwrap();
+
+    // Legacy saved 2-way ANOVA with Tukey all-pairs and leftover `control_factor: Some(1)` (and `all_pairs_factor: None`)
+    // MUST still compare BOTH factors (identical to `control_factor: None`).
+    let baseline_std = FactorialAnovaSpec {
+        multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+        comparison_family_mode: FactorialComparisonFamilyMode::Standard,
+        control_factor: None,
+        all_pairs_factor: None,
+        ..FactorialAnovaSpec::default()
+    };
+    let legacy_std = FactorialAnovaSpec { control_factor: Some(1), ..baseline_std.clone() };
+    let res_base = run_kind(&sheet, AnalysisKind::FactorialAnova(baseline_std)).unwrap();
+    let res_legacy = run_kind(&sheet, AnalysisKind::FactorialAnova(legacy_std)).unwrap();
+    assert_eq!(res_legacy.pairwise_comparisons.len(), res_base.pairwise_comparisons.len());
+    assert!(
+        res_legacy.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-a")
+            && res_legacy.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-b"),
+        "legacy leftover control_factor on all-pairs must keep both factors' post-hoc tabs"
+    );
+
+    // Explicit `all_pairs_factor: Some(1)` scopes exclusively to factor 1.
+    let scoped_std = FactorialAnovaSpec {
+        multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+        comparison_family_mode: FactorialComparisonFamilyMode::Standard,
+        control_factor: None,
+        all_pairs_factor: Some(1),
+        ..FactorialAnovaSpec::default()
+    };
+    let res_scoped = run_kind(&sheet, AnalysisKind::FactorialAnova(scoped_std)).unwrap();
+    assert!(!res_scoped.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-a"));
+    assert!(res_scoped.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-b"));
 }

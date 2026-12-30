@@ -98,7 +98,26 @@ Live-attach mode uses these flags and environment variables:
 
 ## Core tools and dynamic toolsets
 
-When the server starts in normal mode, `tools/list` immediately offers the core MCP tools: `create_project`, `inspect_project`, `open_file`, `save_file`, `export_file`, `render_preview`, `list_commands`, `run_command`, `run_command_batch`, `list_toolsets`, and `enable_toolset` (legacy names `doc_inspect`, `export`, `command_list`, `command_run`, and `command_batch` remain accepted as backwards-compatible `tools/call` aliases). Each `run_command_batch` call accepts up to 1,000 command steps. Use `list_commands` with `run_command` / `run_command_batch` by default; to load typed per-command engine tools for a command group, or to switch the `gui` toolset on or off, call `list_toolsets` and `enable_toolset`. The server then sends `notifications/tools/list_changed`.
+When the server starts in normal mode, `tools/list` immediately offers the core MCP tools: `create_project`, `inspect_project`, `audit_project`, `open_file`, `save_file`, `export_file`, `render_preview`, `list_commands`, `run_command`, `run_command_batch`, `list_toolsets`, and `enable_toolset` (legacy names `doc_inspect`, `export`, `command_list`, `command_run`, and `command_batch` remain accepted as backwards-compatible `tools/call` aliases). Each `run_command_batch` call accepts up to 1,000 command steps. Use `list_commands` with `run_command` / `run_command_batch` by default; to load typed per-command engine tools for a command group, or to switch the `gui` toolset on or off, call `list_toolsets` and `enable_toolset`. The server then sends `notifications/tools/list_changed`.
+
+`audit_project` runs read-only pre-flight statistical and data-hygiene checks across the active project without mutating document or dirty state. It reuses stored diagnostic checklists, transform ancestry, analysis specifications, and cell exclusion records, lists uncomputed, stale, failed, or non-recomputed imported sheets with `"status": "partial"` in `partial_sheets`, and returns `{ project_title, schema_version, audited_result_sheets, partial_sheets, findings, warning_count, info_count, rules_checked, summary }`.
+
+### Core tool defaults {#core-tool-defaults}
+
+| Tool | Key default parameters |
+|---|---|
+| `create_project` | `title`: `"Untitled Project"`; `discard_unsaved`: `true` (pass `false` to refuse when unsaved edits exist). |
+| `inspect_project` | `include_cells`: `false`; `detail`: `"standard"`; `sections`: all overview sections; `max_rows`: `100`; `max_scalars`: `2048`. |
+| `audit_project` | Takes no parameters (`{}`); read-only and idempotent. |
+| `open_file` | `append`: `false` (replaces active project); `target_kind`: `"xy"` for CSV/TSV, auto-inferred for `.xlsx`; `subcolumn_mode`: `"single"`; `list_sheets`: `false`; `has_header`: `true`; `has_row_titles`: `false`. |
+| `save_file` | `path`: active project's current `file_path`; `format`: inferred from extension; `overwrite`: `false`. |
+| `list_commands` | `detail`: `"compact"`; `include_schemas`: `false` (`true` when `command_id` or `detail: "full"` is set); `include_ui`: `true`; `ui_only`: `false`. |
+| `run_command` | `params`: `{}`. |
+| `run_command_batch` | `atomic`: `false` (keeps earlier in-memory mutations on error; pass `true` to roll back in-memory state on failure). |
+| `render_preview` | `sheet_id`: active or first graph/layout; `dpi`: `144`; pixel dimensions capped to preview limits. |
+| `export_file` | `sheet_id`: active or first matching sheet; `dpi`: `300` (with strict pixel limits); `tiff_compression`: `"deflate"`; `transparent_bg`: `false`; `grayscale`: `false`; `jpeg_quality`: `92`; `pdf_color_space`: `"srgb"`; `pdf_version`: `"1.7"`; `svg_precision`: `3`; `pretty`: `true`; `tidy`: `true` on result sheets when `tab_id` is omitted (`false` on data sheets or when `tab_id` is supplied). |
+| `list_toolsets` | `include_tools`: `true`; `detail`: `"compact"`. |
+| `enable_toolset` | `enabled`: `true`. |
 
 Every tool exposes a human-readable `title` alongside `name` and `description`, and each core tool declares a JSON Schema `outputSchema` describing its `structuredContent` response envelope. Every tool also carries the standard MCP annotations, which CurveBook derives from the effects of the underlying command:
 
@@ -110,14 +129,14 @@ Every tool exposes a human-readable `title` alongside `name` and `description`, 
 An example `tools/call` request for `inspect_project` and its response:
 
 ```json
-{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inspect_project","arguments":{"include_cells":false}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inspect_project","arguments":{}}}
 ```
 
 ```json
-{"id":2,"jsonrpc":"2.0","result":{"content":[{"text":"{\"analyses\":[],\"dirty\":false,\"file_path\":null,\"graphs\":[],\"layouts\":[],\"schema_version\":13,\"sheets\":{\"data\":[],\"info\":[]},\"title\":\"Untitled Project\",\"total_sheet_count\":0,\"variables\":{\"result_scalars\":[]}}","type":"text"}],"isError":false,"structuredContent":{"analyses":[],"dirty":false,"file_path":null,"graphs":[],"layouts":[],"schema_version":13,"sheets":{"data":[],"info":[]},"title":"Untitled Project","total_sheet_count":0,"variables":{"result_scalars":[]}}}}
+{"id":2,"jsonrpc":"2.0","result":{"content":[{"text":"{\"analyses\":[],\"dirty\":false,\"file_path\":null,\"graphs\":[],\"layouts\":[],\"schema_version\":17,\"sheets\":{\"data\":[],\"info\":[]},\"title\":\"Untitled Project\",\"total_sheet_count\":0,\"variables\":{\"result_scalars\":[]}}","type":"text"}],"isError":false,"structuredContent":{"analyses":[],"dirty":false,"file_path":null,"graphs":[],"layouts":[],"schema_version":17,"sheets":{"data":[],"info":[]},"title":"Untitled Project","total_sheet_count":0,"variables":{"result_scalars":[]}}}}
 ```
 
-In `--control-port` live-attach mode, `inspect_project` without a `sheet_id` returns `mode: "live_attach"`, `control_port`, a `snapshot` of the live desktop, and the project summary fields. This response ignores `include_cells`. With a `sheet_id`, `inspect_project` returns the details of that sheet, including optional `include_cells` previews, together with `mode` and `control_port`.
+In `--control-port` live-attach mode, `inspect_project` without a `sheet_id` returns `mode: "live_attach"`, `control_port`, a `snapshot` of the live desktop, and the project summary fields (passing `include_cells` without `sheet_id` is rejected as an invalid parameter). With a `sheet_id`, `inspect_project` returns the details of that sheet, including optional `include_cells` previews, together with `mode` and `control_port`.
 
 The [MCP Tools & Surface Registry](../registry/mcp-tools.html) lists the exact schemas, annotations, and request and response examples for every core tool, every command-group toolset, and every `gui` tool.
 

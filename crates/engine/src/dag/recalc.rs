@@ -395,75 +395,6 @@ pub(crate) fn resolve_source_table<'a>(doc: &'a ProjectDocument, source_id: &She
     res.analyzable_data.as_ref().ok_or_else(|| (ErrorCode::NotFound, format!("upstream result sheet `{source_id}` has no analyzable table")))
 }
 
-pub(super) fn source_traces_to_control_normalisation(doc: &ProjectDocument, source_id: &SheetId) -> bool {
-    use curvebook_doc::{BaselineKind, BaselineOperation, NormalizeAnchor, TransformAnalysisSpec};
-
-    let mut visited: HashSet<&SheetId> = HashSet::new();
-    let mut cursor = Some(source_id);
-    while let Some(sid) = cursor {
-        if !visited.insert(sid) {
-            break;
-        }
-        let Some(up) = doc.result_sheet(sid) else {
-            break;
-        };
-        match &up.analysis.kind {
-            AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, .. })
-                if matches!(zero_anchor, NormalizeAnchor::ControlColumnMean { .. })
-                    || matches!(hundred_anchor, NormalizeAnchor::ControlColumnMean { .. }) =>
-            {
-                return true;
-            }
-            AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
-                baseline_columns,
-                operation: BaselineOperation::Ratio | BaselineOperation::PercentChange | BaselineOperation::FractionalChange,
-                baseline_kind,
-                ..
-            }) => {
-                let uses_control_col = match baseline_kind {
-                    None => !baseline_columns.is_empty(),
-                    Some(BaselineKind::ColumnsRowWise(_) | BaselineKind::ColumnsMean(_) | BaselineKind::PairedEveryOtherColumn) => true,
-                    Some(
-                        BaselineKind::Constant(_)
-                        | BaselineKind::RowRangeMean { .. }
-                        | BaselineKind::FirstAndLastLinear { .. }
-                        | BaselineKind::OlsLinearWithX { .. },
-                    ) => false,
-                };
-                if uses_control_col {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-        cursor = up.analysis.source_sheet_id.as_ref();
-    }
-    false
-}
-
-fn maybe_append_control_normalised_one_sample_note(doc: &ProjectDocument, source_id: &SheetId, spec: &AnalysisSpec, rs: &mut ResultSheet) {
-    use curvebook_doc::{ChecklistItem, ChecklistStatus, TwoGroupMethod};
-
-    let is_one_sample = matches!(
-        &spec.kind,
-        AnalysisKind::TwoGroupComparison(s)
-            if matches!(s.method, TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::OneSampleRatioT { .. })
-    );
-    if !is_one_sample || !source_traces_to_control_normalisation(doc, source_id) {
-        return;
-    }
-    if rs.checklist.iter().any(|c| c.diagnostic_metric.as_deref() == Some("ControlNormalisedOneSample")) {
-        return;
-    }
-    rs.checklist.push(ChecklistItem {
-        assumption: String::from("Control-normalised one-sample test"),
-        status: ChecklistStatus::Info,
-        explanation: String::from("The control's own variation isn't in this test. Comparing with the control directly would include it."),
-        diagnostic_metric: Some(String::from("ControlNormalisedOneSample")),
-        remediation: None,
-    });
-}
-
 pub(super) fn walk_origin_info_sheet_id<'a>(doc: &'a ProjectDocument, start_id: &SheetId) -> Option<&'a SheetId> {
     let mut cursor = start_id;
     let mut seen: HashSet<&SheetId> = HashSet::new();
@@ -673,103 +604,117 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
     }
 
     check_recalc_cancelled(cancelled)?;
-    let output: Result<ResultSheet, (ErrorCode, String)> = match desc.recompute_strategy {
-        AnalysisRecomputeStrategy::PreserveSnapshot => {
-            return Ok(RecomputeOutcome::Unchanged);
-        }
-        AnalysisRecomputeStrategy::Transform => {
-            let primary_info_id = resolve_origin_info_sheet_id(doc, source_ds, &existing.analysis);
-            if let Err(err) = validate_info_constant_hooks(doc, &existing.analysis, primary_info_id) {
-                Err(err)
-            } else {
-                let info_opt = primary_info_id.and_then(|id| doc.info_sheet(id));
-                let has_explicit_info_hook =
-                    existing.analysis.kind.hooked_sources().iter().any(|h| matches!(h, HookSource::InfoConstant { info_sheet_id: Some(_), .. }));
-                let ctx = TransformContext {
-                    info_sheet: info_opt,
-                    info_sheets: if primary_info_id.is_some() || has_explicit_info_hook { &doc.info_sheets } else { &[] },
-                    result_sheets: &doc.result_sheets,
-                    data_sheets: &doc.data_sheets,
-                    selected_data_sets: existing.analysis.selected_data_sets.clone(),
-                    output_id: Some(existing.id.as_str().to_owned()),
-                    output_title: Some(existing.title().to_owned()),
-                };
-                match execute_analysis_transform_cancellable(source_ds, &existing.analysis, &ctx, cancelled) {
+    let output: Result<ResultSheet, (ErrorCode, String)> = if !matches!(desc.recompute_strategy, AnalysisRecomputeStrategy::PreserveSnapshot)
+        && existing.analysis.selected_data_sets.iter().any(|&c| c > curvebook_doc::MAX_DATA_SETS)
+    {
+        Err((
+            ErrorCode::BadInput,
+            format!(
+                "analysis `{}` references column(s) invalidated by an earlier table conversion or edit; update its column settings to recalculate",
+                existing.analysis.effective_title()
+            ),
+        ))
+    } else {
+        match desc.recompute_strategy {
+            AnalysisRecomputeStrategy::PreserveSnapshot => {
+                return Ok(RecomputeOutcome::Unchanged);
+            }
+            AnalysisRecomputeStrategy::Transform => {
+                let primary_info_id = resolve_origin_info_sheet_id(doc, source_ds, &existing.analysis);
+                if let Err(err) = validate_info_constant_hooks(doc, &existing.analysis, primary_info_id) {
+                    Err(err)
+                } else {
+                    let info_opt = primary_info_id.and_then(|id| doc.info_sheet(id));
+                    let has_explicit_info_hook =
+                        existing.analysis.kind.hooked_sources().iter().any(|h| matches!(h, HookSource::InfoConstant { info_sheet_id: Some(_), .. }));
+                    let ctx = TransformContext {
+                        info_sheet: info_opt,
+                        info_sheets: if primary_info_id.is_some() || has_explicit_info_hook { &doc.info_sheets } else { &[] },
+                        result_sheets: &doc.result_sheets,
+                        data_sheets: &doc.data_sheets,
+                        selected_data_sets: existing.analysis.selected_data_sets.clone(),
+                        output_id: Some(existing.id.as_str().to_owned()),
+                        output_title: Some(existing.title().to_owned()),
+                    };
+                    match execute_analysis_transform_cancellable(source_ds, &existing.analysis, &ctx, cancelled) {
+                        Ok(rs) => Ok(rs),
+                        Err(TransformError::Cancelled) => return Err(EngineError::from(TransformError::Cancelled)),
+                        Err(err) => {
+                            let mapped = EngineError::from(err);
+                            Err((mapped.code, mapped.message))
+                        }
+                    }
+                }
+            }
+            AnalysisRecomputeStrategy::Fit => {
+                let primary_info_id = resolve_origin_info_sheet_id(doc, source_ds, &existing.analysis);
+                if let Err(err) = validate_info_constant_hooks(doc, &existing.analysis, primary_info_id) {
+                    Err(err)
+                } else {
+                    let has_explicit_info_hook =
+                        existing.analysis.kind.hooked_sources().iter().any(|h| matches!(h, HookSource::InfoConstant { info_sheet_id: Some(_), .. }));
+                    let hooks = HookContext {
+                        info_sheets: if primary_info_id.is_some() || has_explicit_info_hook { &doc.info_sheets } else { &[] },
+                        result_sheets: &doc.result_sheets,
+                        data_sheets: &doc.data_sheets,
+                        primary_info_sheet_id: primary_info_id,
+                        visited_sheets: HashSet::new(),
+                    };
+                    match curvebook_fit::execute_analysis_cancellable(&existing.analysis, source_ds, &hooks, cancelled) {
+                        Ok(rs) => Ok(rs),
+                        Err(curvebook_fit::FitError::Cancelled) => return Err(EngineError::from(curvebook_fit::FitError::Cancelled)),
+                        Err(err) => {
+                            let mapped = EngineError::from(err);
+                            Err((mapped.code, mapped.message))
+                        }
+                    }
+                }
+            }
+            AnalysisRecomputeStrategy::PowerWithInfoHooks => {
+                if let AnalysisKind::PowerAnalysis(p_spec) = &existing.analysis.kind {
+                    resolve_power_analysis_with_info_hooks(doc, source_ds, existing, p_spec)
+                } else {
+                    Err((ErrorCode::InternalError, format!("descriptor strategy mismatch: `{}` expected PowerAnalysis", desc.slug)))
+                }
+            }
+            AnalysisRecomputeStrategy::Stats => {
+                if !existing.analysis.kind.is_compatible_with(source_ds.kind()) {
+                    Err((
+                        ErrorCode::BadInput,
+                        format!(
+                            "analysis `{}` is incompatible with {} table `{}`",
+                            existing.analysis.effective_title(),
+                            source_ds.kind().label(),
+                            source_ds.id
+                        ),
+                    ))
+                } else {
+                    match curvebook_stats::run_analysis_cancellable(source_ds, &existing.analysis, cancelled) {
+                        Ok(mut rs) => {
+                            super::fingerprint::maybe_append_control_normalisation_notes(doc, source_id, &existing.analysis, &mut rs);
+                            Ok(rs)
+                        }
+                        Err(curvebook_stats::CancellableStatsError::Cancelled) => {
+                            return Err(EngineError::with_code(ErrorCode::Cancelled, "statistical analysis cancelled by caller").with_retryable(true));
+                        }
+                        Err(curvebook_stats::CancellableStatsError::Stats(err)) => {
+                            let mapped = EngineError::from(err);
+                            Err((mapped.code, mapped.message))
+                        }
+                    }
+                }
+            }
+            AnalysisRecomputeStrategy::MonteCarloEngine => {
+                match crate::monte_carlo::execute_monte_carlo_analysis(doc, existing, source_ds, cancelled) {
                     Ok(rs) => Ok(rs),
-                    Err(TransformError::Cancelled) => return Err(EngineError::from(TransformError::Cancelled)),
-                    Err(err) => {
+                    Err(err @ crate::monte_carlo::MonteCarloExecError::Cancelled(_)) => return Err(EngineError::from(err)),
+                    Err(err @ crate::monte_carlo::MonteCarloExecError::Domain(_)) => {
                         let mapped = EngineError::from(err);
                         Err((mapped.code, mapped.message))
                     }
                 }
             }
         }
-        AnalysisRecomputeStrategy::Fit => {
-            let primary_info_id = resolve_origin_info_sheet_id(doc, source_ds, &existing.analysis);
-            if let Err(err) = validate_info_constant_hooks(doc, &existing.analysis, primary_info_id) {
-                Err(err)
-            } else {
-                let has_explicit_info_hook =
-                    existing.analysis.kind.hooked_sources().iter().any(|h| matches!(h, HookSource::InfoConstant { info_sheet_id: Some(_), .. }));
-                let hooks = HookContext {
-                    info_sheets: if primary_info_id.is_some() || has_explicit_info_hook { &doc.info_sheets } else { &[] },
-                    result_sheets: &doc.result_sheets,
-                    data_sheets: &doc.data_sheets,
-                    primary_info_sheet_id: primary_info_id,
-                    visited_sheets: HashSet::new(),
-                };
-                match curvebook_fit::execute_analysis_cancellable(&existing.analysis, source_ds, &hooks, cancelled) {
-                    Ok(rs) => Ok(rs),
-                    Err(curvebook_fit::FitError::Cancelled) => return Err(EngineError::from(curvebook_fit::FitError::Cancelled)),
-                    Err(err) => {
-                        let mapped = EngineError::from(err);
-                        Err((mapped.code, mapped.message))
-                    }
-                }
-            }
-        }
-        AnalysisRecomputeStrategy::PowerWithInfoHooks => {
-            if let AnalysisKind::PowerAnalysis(p_spec) = &existing.analysis.kind {
-                resolve_power_analysis_with_info_hooks(doc, source_ds, existing, p_spec)
-            } else {
-                Err((ErrorCode::InternalError, format!("descriptor strategy mismatch: `{}` expected PowerAnalysis", desc.slug)))
-            }
-        }
-        AnalysisRecomputeStrategy::Stats => {
-            if !existing.analysis.kind.is_compatible_with(source_ds.kind()) {
-                Err((
-                    ErrorCode::BadInput,
-                    format!(
-                        "analysis `{}` is incompatible with {} table `{}`",
-                        existing.analysis.effective_title(),
-                        source_ds.kind().label(),
-                        source_ds.id
-                    ),
-                ))
-            } else {
-                match curvebook_stats::run_analysis_cancellable(source_ds, &existing.analysis, cancelled) {
-                    Ok(mut rs) => {
-                        maybe_append_control_normalised_one_sample_note(doc, source_id, &existing.analysis, &mut rs);
-                        Ok(rs)
-                    }
-                    Err(curvebook_stats::CancellableStatsError::Cancelled) => {
-                        return Err(EngineError::with_code(ErrorCode::Cancelled, "statistical analysis cancelled by caller").with_retryable(true));
-                    }
-                    Err(curvebook_stats::CancellableStatsError::Stats(err)) => {
-                        let mapped = EngineError::from(err);
-                        Err((mapped.code, mapped.message))
-                    }
-                }
-            }
-        }
-        AnalysisRecomputeStrategy::MonteCarloEngine => match crate::monte_carlo::execute_monte_carlo_analysis(doc, existing, source_ds, cancelled) {
-            Ok(rs) => Ok(rs),
-            Err(err @ crate::monte_carlo::MonteCarloExecError::Cancelled(_)) => return Err(EngineError::from(err)),
-            Err(err @ crate::monte_carlo::MonteCarloExecError::Domain(_)) => {
-                let mapped = EngineError::from(err);
-                Err((mapped.code, mapped.message))
-            }
-        },
     };
 
     check_recalc_cancelled(cancelled)?;
@@ -819,6 +764,9 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
                 if let (Some((existing_id, before)), Some(after)) = (before_and_id, &computed.analyzable_data) {
                     crate::cmd::table::convert::remap_pivot_dataset_order(doc, &existing_id, &before, after);
                 }
+            }
+            if let Some(old_tabs) = doc.result_sheets.get(res_idx).map(|r| r.tabs.clone()) {
+                crate::cmd::table::convert::remap_embedded_result_table_rows(doc, &existing_id, &old_tabs, &computed.tabs);
             }
             let Some(target) = doc.result_sheets.get_mut(res_idx) else {
                 return Ok(RecomputeOutcome::Failed);

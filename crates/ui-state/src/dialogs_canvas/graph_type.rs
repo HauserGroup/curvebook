@@ -240,6 +240,10 @@ pub struct ChangeGraphTypeState {
     pub initial_survival_error_display: Option<Option<ErrorBarMetric>>,
     #[serde(default)]
     pub initial_grouped_arrangement: Option<GroupedArrangement>,
+    #[serde(default)]
+    pub initial_graph_kind: Option<GraphKind>,
+    #[serde(default)]
+    pub initial_histogram_display_style: Option<HistogramDisplayStyle>,
     /// The graph opened with no error bar or with the 95% CI the app put there, so an untouched
     /// choice is not passed on as the user's.
     #[serde(default = "default_true_flag")]
@@ -271,6 +275,8 @@ impl Default for ChangeGraphTypeState {
             initial_survival_staircase: None,
             initial_survival_error_display: None,
             initial_grouped_arrangement: None,
+            initial_graph_kind: None,
+            initial_histogram_display_style: None,
             initial_error_bar_is_default: true,
             error_bar_chosen: false,
         }
@@ -318,22 +324,25 @@ pub fn active_graph_type_option_id(gs: &GraphSheet) -> &'static str {
         GraphKind::Survival => "survival.km",
         GraphKind::PartsOfWhole => match first_gdo {
             Some(GraphicalDataObject::PartsOfWhole { layout: PartsOfWholeLayout::Pie, .. }) => "parts.pie",
+            Some(GraphicalDataObject::PartsOfWhole { layout: PartsOfWholeLayout::StackedFractionBar, .. }) => "parts.stacked_bar",
             _ => "parts.donut",
         },
         GraphKind::MultipleVariables => "mv.bubble",
         GraphKind::Diagnostic(diag) => match diag {
-            DiagnosticPlotKind::Heatmap | DiagnosticPlotKind::ParameterCorrelationHeatmap => "diag.heatmap",
+            DiagnosticPlotKind::Heatmap => "diag.heatmap",
+            DiagnosticPlotKind::ParameterCorrelationHeatmap => "diag.param_corr_heatmap",
             DiagnosticPlotKind::Volcano => "diag.volcano",
             DiagnosticPlotKind::BlandAltman => "diag.bland_altman",
             DiagnosticPlotKind::RocCurve => "diag.roc",
             DiagnosticPlotKind::ForestPlot => "diag.forest",
-            DiagnosticPlotKind::ResidualPlot
-            | DiagnosticPlotKind::HomoscedasticityPlot
-            | DiagnosticPlotKind::ActualVsPredictedPlot
-            | DiagnosticPlotKind::ResidualVsRowPlot => "diag.residual",
+            DiagnosticPlotKind::ResidualPlot => "diag.residual",
+            DiagnosticPlotKind::HomoscedasticityPlot => "diag.homoscedasticity",
+            DiagnosticPlotKind::ActualVsPredictedPlot => "diag.actual_vs_predicted",
+            DiagnosticPlotKind::ResidualVsRowPlot => "diag.residual_vs_row",
             DiagnosticPlotKind::NormalQqPlot => "diag.normal_qq",
             DiagnosticPlotKind::LognormalQqPlot => "diag.lognormal_qq",
-            DiagnosticPlotKind::Dendrogram | DiagnosticPlotKind::GapStatisticPlot => "diag.dendrogram",
+            DiagnosticPlotKind::Dendrogram => "diag.dendrogram",
+            DiagnosticPlotKind::GapStatisticPlot => "diag.gap_statistic",
             DiagnosticPlotKind::PcaBiplot => "diag.pca_biplot",
             DiagnosticPlotKind::EstimationPlot => "diag.estimation_plot",
         },
@@ -413,6 +422,11 @@ impl ChangeGraphTypeState {
         self.initial_option_id.as_deref() == Some(self.selected_option_id.as_str())
     }
 
+    fn resolved_kind_for(&self, preset: &GraphPreset, doc: Option<&ProjectDocument>) -> GraphKind {
+        let requested = self.initial_graph_kind.filter(|_| self.keeps_graph_type());
+        preset.resolve_kind(requested, self.effective_source_table_kind(doc))
+    }
+
     /// Series fields to change when the graph type stays, so that everything else on the series is
     /// left alone. `None` when another type was picked or nothing was changed.
     fn in_place_series_patch(&self) -> Option<Map<String, Value>> {
@@ -426,7 +440,7 @@ impl ChangeGraphTypeState {
         }
         let arrangement = self.initial_grouped_arrangement.or(preset.grouped_arrangement);
         let picked_bars = self.error_bar_chosen || self.initial_effective_error_bar() != self.effective_error_bar_metric();
-        if picked_bars && preset.supports_error_bars_for(preset.resolve_kind(None, self.source_table_kind), arrangement) {
+        if picked_bars && preset.supports_error_bars_for(self.resolved_kind_for(preset, None), arrangement) {
             let bars = self.effective_error_bar_metric().map_or(Value::Null, |metric| json!({ "metric": metric }));
             patch.insert(String::from("y_error_bars"), bars);
         }
@@ -446,11 +460,12 @@ impl ChangeGraphTypeState {
             Some(ErrorBarMetric::ConfidenceInterval95) if self.initial_error_bar_is_default && !self.error_bar_chosen => None,
             metric => Some(metric),
         };
-        // Confirming the type a graph already has must not rearrange it.
+        // Confirming the type a graph already has must not rearrange it or overwrite its histogram style.
         let kept_arrangement = self.initial_grouped_arrangement.filter(|_| self.keeps_graph_type() && preset.grouped_arrangement.is_some());
+        let kept_hist_style = self.initial_histogram_display_style.filter(|_| self.keeps_graph_type() && preset.histogram.is_some());
         GraphPresetOptions {
             grouped_arrangement: kept_arrangement.or(preset.grouped_arrangement),
-            histogram_display_style: preset.histogram.map(|h| h.display_style),
+            histogram_display_style: kept_hist_style.or_else(|| preset.histogram.map(|h| h.display_style)),
             histogram_cumulative: preset.histogram.map(|h| h.cumulative),
             summary_measure: (include_series_overrides && preset.supports_summary_measure).then_some(self.summary_measure),
             error_bar_metric: if include_series_overrides && supports_eb { error_bar_metric } else { None },
@@ -486,6 +501,8 @@ impl ChangeGraphTypeState {
             shown_eb.is_none_or(|eb| eb.metric == ErrorBarMetric::ConfidenceInterval95 && eb.small_n != SmallNErrorBars::Show);
         self.error_bar_chosen = false;
         self.initial_grouped_arrangement = Some(graph.spec.grouped_arrangement);
+        self.initial_graph_kind = Some(graph.spec.kind);
+        self.initial_histogram_display_style = (graph.spec.kind == GraphKind::Histogram).then_some(graph.spec.histogram.display_style);
         let existing_eb = shown_eb.map(|eb| eb.metric);
         self.error_bar_enabled = existing_eb.is_some();
         self.error_bar_metric = existing_eb.unwrap_or(ErrorBarMetric::ConfidenceInterval95);
@@ -535,7 +552,7 @@ impl ChangeGraphTypeState {
         let Some(preset) = find_graph_preset(&self.selected_option_id) else {
             return false;
         };
-        let kind = preset.resolve_kind(None, self.source_table_kind);
+        let kind = self.resolved_kind_for(preset, None);
         if let Some(patch) = self.in_place_series_patch() {
             for series in &mut spec.series {
                 self.patch_series_in_place(series, &patch);
@@ -580,7 +597,7 @@ impl ChangeGraphTypeState {
     pub fn commit_intent_for_doc(&self, doc: Option<&ProjectDocument>) -> Option<ToolCommandIntent> {
         let id = self.graph_sheet_id.as_ref()?;
         let preset = find_graph_preset(&self.selected_option_id)?;
-        let kind = preset.resolve_kind(None, self.effective_source_table_kind(doc));
+        let kind = self.resolved_kind_for(preset, doc);
         if let Some(mut params) = self.in_place_series_patch() {
             params.insert(String::from("sheet_id"), Value::String(id.as_str().to_owned()));
             params.insert(String::from("all_series"), Value::Bool(true));

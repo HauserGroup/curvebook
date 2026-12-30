@@ -292,6 +292,7 @@ mod tests {
             major_tick_interval: None,
             minor_ticks_per_interval: 0,
             auto_log_minor_ticks: true,
+            zero_dose_anchor: false,
             legacy_v1_axis_mode: false,
         };
         let mut warnings = Vec::new();
@@ -318,6 +319,7 @@ mod tests {
                 major_tick_interval: None,
                 minor_ticks_per_interval: 0,
                 auto_log_minor_ticks: true,
+                zero_dose_anchor: false,
                 legacy_v1_axis_mode: legacy,
             };
             compute_segment_tick_values(&seg, None, true, &mut Vec::new()).0

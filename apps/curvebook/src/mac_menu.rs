@@ -37,7 +37,7 @@ pub const MACOS_WINDOW_SUBMENU_ITEMS: [&str; 4] = ["Minimize", "Zoom", "Enter Fu
 const MACOS_APP_SUBMENU_OWNED_COMMANDS: [&str; 3] = ["app.about", "app.preferences", "app.quit"];
 
 /// Canonical 10-menu top-level bar titles specified in `docs/implementation/gui-layout-spec.md` §3.1.
-pub const NATIVE_MENU_BAR_TITLES: [&str; 10] = ["File", "Edit", "View", "Insert", "Analyze", "Change", "Arrange", "Family", "Window", "Help"];
+pub const NATIVE_MENU_BAR_TITLES: [&str; 10] = ["File", "Edit", "View", "Insert", "Analyze", "Change", "Arrange", "Linked Sheets", "Window", "Help"];
 
 /// Cross-platform parity snapshot of one menu item's `command_id`, label, shortcut, and enablement.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -908,7 +908,7 @@ mod tests {
         assert_eq!(localized_app_submenu_labels("en").1, "Settings");
         assert_eq!(localized_window_submenu_title("en"), "Window");
 
-        assert_eq!(NATIVE_MENU_BAR_TITLES, ["File", "Edit", "View", "Insert", "Analyze", "Change", "Arrange", "Family", "Window", "Help"]);
+        assert_eq!(NATIVE_MENU_BAR_TITLES, ["File", "Edit", "View", "Insert", "Analyze", "Change", "Arrange", "Linked Sheets", "Window", "Help"]);
         #[cfg(target_os = "macos")]
         {
             use crate::desktop_host::{DesktopHostConfig, DesktopHostRuntime};
@@ -1056,9 +1056,17 @@ mod tests {
             assert!(window_sec.items.iter().any(|i| i.command_id == req), "Window menu missing `{req}`");
         }
         let family_sec = chrome.sections.iter().find(|s| s.menu_key == "menu.family").ok_or("missing menu.family")?;
+        assert_eq!(family_sec.title, "Linked Sheets");
         for req in ["ui.family.toggle", "ui.family.selectInNavigator", "ui.family.goToSource", "ui.family.goToDownstream"] {
-            assert!(family_sec.items.iter().any(|i| i.command_id == req), "Family menu missing `{req}`");
+            assert!(family_sec.items.iter().any(|i| i.command_id == req), "Linked Sheets menu missing `{req}`");
         }
+        let show_ls = family_sec.items.iter().find(|i| i.command_id == "ui.family.toggle").ok_or("missing ui.family.toggle")?;
+        assert_eq!(show_ls.localized_label, "Show Linked Sheets");
+        let sel_ls = family_sec.items.iter().find(|i| i.command_id == "ui.family.selectInNavigator").ok_or("missing ui.family.selectInNavigator")?;
+        assert_eq!(sel_ls.localized_label, "Select Linked Sheets in Navigator");
+        let insert_sec = chrome.sections.iter().find(|s| s.menu_key == "menu.insert").ok_or("missing menu.insert")?;
+        let dup_ls = insert_sec.items.iter().find(|i| i.command_id == "sheet.duplicateFamily").ok_or("missing sheet.duplicateFamily")?;
+        assert_eq!(dup_ls.localized_label, "Duplicate with Linked Sheets");
 
         // Verify desktop command routing resolves toolbar & menu actions cleanly.
         let app = rt.window(wid)?.app();

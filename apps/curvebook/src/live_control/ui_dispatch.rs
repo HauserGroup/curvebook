@@ -7,14 +7,28 @@ use std::sync::atomic::Ordering;
 use curvebook_math::SafeClamp;
 use curvebook_render::RenderTargetSpec;
 use curvebook_ui_egui::egui_shell::{GeometryStamp, UiIntentOutcome, control_bridge};
-use curvebook_ui_egui::{
-    ControlAuth, ControlPostRequestContext, ControlRequest, MAX_CONTROL_LINE_BYTES, ScreenshotRegionTarget, parse_control_request,
-};
+use curvebook_ui_egui::{ControlAuth, ControlPostRequestContext, ControlRequest, MAX_CONTROL_LINE_BYTES, parse_control_request};
 use eframe::egui;
 
 use super::{LiveControlPostHook, LiveControlRequest, LiveScreenshotPayloadInput};
 use crate::desktop_host::{ControlFrameKind, LiveControlFrameOutput, classify_control_frame};
 use crate::gui_window::CurveBookNativeApp;
+
+/// Parse `ui.inspect` parameters for the live desktop host, substituting the live window
+/// [`GeometryStamp`] only when the caller did not pass any nested or flat viewport override.
+pub(crate) fn resolve_live_inspect_params(
+    stamp: GeometryStamp,
+    params: &serde_json::Value,
+) -> Result<control_bridge::ParsedInspectParams<'_>, curvebook_engine::EngineError> {
+    let mut parsed = control_bridge::parse_inspect_params(params)?;
+    if !control_bridge::has_explicit_viewport_override(params) {
+        let scale = f64::from(stamp.scale_factor());
+        let logical_w = (f64::from(stamp.physical_width_px) / scale).max(160.0);
+        let logical_h = (f64::from(stamp.physical_height_px) / scale).max(120.0);
+        parsed.metrics = curvebook_ui_egui::interaction::ViewportMetrics::new(logical_w, logical_h, scale);
+    }
+    Ok(parsed)
+}
 
 pub(crate) struct DeferredLiveRequest {
     pub(super) req: LiveControlRequest,
@@ -530,7 +544,7 @@ impl CurveBookNativeApp {
         }
     }
 
-    fn handle_live_ui_screenshot(
+    pub(crate) fn handle_live_ui_screenshot(
         &mut self,
         request_id: &serde_json::Value,
         stamp: GeometryStamp,
@@ -539,89 +553,16 @@ impl CurveBookNativeApp {
         use curvebook_doc::ErrorCode;
         use curvebook_engine::EngineError;
 
-        let empty_map = serde_json::Map::new();
-        let obj = match params {
-            serde_json::Value::Null => &empty_map,
-            serde_json::Value::Object(map) => map,
-            _ => return Err(EngineError::with_code(ErrorCode::BadInput, "`ui.screenshot` params must be a JSON object")),
-        };
-
-        let region_raw = match obj.get("region").or_else(|| obj.get("target")) {
-            None | Some(serde_json::Value::Null) => "full_window",
-            Some(v) => v
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "`region`/`target` must be a non-empty string"))?,
-        };
-        let region = match region_raw.to_ascii_lowercase().as_str() {
-            "full_window" | "full" | "window" | "workspace" | "viewport" => ScreenshotRegionTarget::FullWindow,
-            "canvas" => ScreenshotRegionTarget::Canvas,
-            "dialog" => ScreenshotRegionTarget::Dialog,
-            other => {
-                return Err(EngineError::with_code(ErrorCode::BadInput, format!("unsupported screenshot region `{other}`")));
-            }
-        };
-
-        let parse_dim = |key: &str, default_val: u32| -> Result<u32, EngineError> {
-            match obj.get(key) {
-                None | Some(serde_json::Value::Null) => Ok(default_val),
-                Some(v) => {
-                    let n = v
-                        .as_u64()
-                        .and_then(|u| u32::try_from(u).ok())
-                        .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, format!("`{key}` must be a positive integer")))?;
-                    if !(64..=4096).contains(&n) {
-                        return Err(EngineError::with_code(ErrorCode::BadInput, format!("`{key}` must be in 64..=4096 (got {n})")));
-                    }
-                    Ok(n)
-                }
-            }
-        };
-        let width_px = parse_dim("width_px", stamp.physical_width_px.clamp_or_lo(64, 4096))?;
-        let height_px = parse_dim("height_px", stamp.physical_height_px.clamp_or_lo(64, 4096))?;
-        let dpi = if let Some(v) = obj.get("dpi").filter(|v| !v.is_null()) {
-            let n = v
-                .as_u64()
-                .and_then(|u| u16::try_from(u).ok())
-                .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "`dpi` must be an integer in 72..=600"))?;
-            if !(72..=600).contains(&n) {
-                return Err(EngineError::with_code(ErrorCode::BadInput, format!("`dpi` must be in 72..=600 (got {n})")));
-            }
-            n
-        } else if let Some(v) = obj.get("scale_factor").filter(|v| !v.is_null()) {
-            let sf = v
-                .as_f64()
-                .filter(|x| x.is_finite())
-                .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "`scale_factor` must be a finite number"))?;
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let computed = (96.0 * sf.clamp_or_lo(0.5, 6.0)).round().clamp_or_lo(72.0, 600.0) as u16;
-            computed
-        } else {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let computed = (96.0 * f64::from(stamp.scale_factor()).clamp_or_lo(0.5, 6.0)).round().clamp_or_lo(72.0, 600.0) as u16;
-            computed
-        };
-
-        let raw_dest_path = match obj.get("path") {
-            None | Some(serde_json::Value::Null) => None,
-            Some(v) => {
-                let s = v
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "`path` must be a non-empty string"))?;
-                if s.contains('\0') {
-                    return Err(EngineError::with_code(ErrorCode::BadInput, "`path` must not contain NUL bytes"));
-                }
-                Some(s.to_owned())
-            }
-        };
+        let default_w = stamp.physical_width_px.clamp_or_lo(64, 4096);
+        let default_h = stamp.physical_height_px.clamp_or_lo(64, 4096);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let default_dpi = (96.0 * f64::from(stamp.scale_factor()).clamp_or_lo(0.5, 6.0)).round().clamp_or_lo(72.0, 600.0) as u16;
+        let parsed = control_bridge::parse_screenshot_params_with_defaults(params, default_w, default_h, default_dpi)?;
 
         let win_id = self.active_window_id();
         let win = self.runtime.window_mut(win_id).map_err(|e| EngineError::with_code(ErrorCode::InternalError, e))?;
 
-        let validated_path = if let Some(raw) = raw_dest_path.as_deref() {
+        let validated_path = if let Some(raw) = parsed.path {
             let validated = win.app().session().validate_host_write_path(raw)?;
             if let Ok(meta) = std::fs::symlink_metadata(&validated)
                 && (meta.file_type().is_symlink() || meta.is_dir())
@@ -636,8 +577,13 @@ impl CurveBookNativeApp {
             None
         };
 
-        let (png, actual_w, actual_h) =
-            win.app_mut().render_egui_shell_screenshot_png(RenderTargetSpec { width_px, height_px, dpi }, region).map_err(|err| {
+        let (png, actual_w, actual_h) = win
+            .app_mut()
+            .render_egui_shell_screenshot_png(
+                RenderTargetSpec { width_px: parsed.width_px, height_px: parsed.height_px, dpi: parsed.dpi },
+                parsed.region,
+            )
+            .map_err(|err| {
                 let msg = err.to_string();
                 if msg.contains("no modal dialog") || msg.contains("unavailable") {
                     EngineError::with_code(ErrorCode::Conflict, msg)
@@ -648,10 +594,10 @@ impl CurveBookNativeApp {
 
         let final_payload = finalize_live_screenshot_payload_with_limit(&LiveScreenshotPayloadInput {
             request_id,
-            region_raw,
+            region_raw: parsed.region_raw,
             width_px: actual_w,
             height_px: actual_h,
-            dpi,
+            dpi: parsed.dpi,
             png: &png,
             validated_path: validated_path.as_deref(),
             max_line_bytes: MAX_CONTROL_LINE_BYTES,
@@ -664,19 +610,13 @@ impl CurveBookNativeApp {
         Ok(final_payload)
     }
 
-    fn handle_live_ui_inspect(
+    pub(crate) fn handle_live_ui_inspect(
         &self,
         ctx: &egui::Context,
         stamp: GeometryStamp,
         params: &serde_json::Value,
     ) -> Result<serde_json::Value, curvebook_engine::EngineError> {
-        let mut parsed_params = control_bridge::parse_inspect_params(params)?;
-        if params.get("metrics").is_none() && params.get("viewport").is_none() {
-            let scale = f64::from(stamp.scale_factor());
-            let logical_w = (f64::from(stamp.physical_width_px) / scale).max(160.0);
-            let logical_h = (f64::from(stamp.physical_height_px) / scale).max(120.0);
-            parsed_params.metrics = curvebook_ui_egui::interaction::ViewportMetrics::new(logical_w, logical_h, scale);
-        }
+        let parsed_params = resolve_live_inspect_params(stamp, params)?;
         let win = self
             .runtime
             .window(self.active_window_id())

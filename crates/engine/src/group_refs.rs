@@ -4,14 +4,19 @@
 //! - Factorial analyses: the factor is stored in `control_factor` the first time it can be resolved.
 //! - Multiple Variables tables: `AnalysisSpec::level_numbering` names the levels behind the numbers,
 //!   and the numbers move to the same names before every calculation.
+//! - Texts and settings that quote a value of a group: the same names keep the quoted number on its group.
 //! - Brackets on Grouped tables: `PairwiseBracketSpec::cells` names the table cells.
 //!
 //! Projects from older versions store bare numbers. They are given the meaning they had there when
 //! the project is opened.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, ComparedCell, DataSheet, ErrorCode, FactorialAnovaSpec, LevelNumbering, MultiplicitySpec, ProjectDocument,
-    ResultSheet, SheetId, SurvivalAnalysisSpec, TableArchetype, TableKind, has_level_references, settle_level_references,
+    AnalysisKind, AnalysisSpec, ComparedCell, CurveContrastFamily, DataSheet, ErrorCode, FactorialAnovaSpec, LevelNumbering, MultiplicitySpec,
+    NonlinearFitSpec, ParameterScope, ProjectDocument, ResultSheet, ResultStatus, SheetId, SurvivalAnalysisSpec, TableArchetype, TableKind,
+    has_spec_level_references, nl_selected_data_sets_are_curves, quoted_data_set_numbers, renumber_result_model_equations, renumber_result_quotes,
+    settle_spec_level_references,
 };
 
 use crate::EngineError;
@@ -29,15 +34,46 @@ fn current_level_numbering(source: &DataSheet, analysis: &AnalysisSpec) -> Optio
         AnalysisKind::Survival(spec @ SurvivalAnalysisSpec::KaplanMeier { .. }) => {
             curvebook_stats::survival::kaplan_meier_level_numbering(source, analysis, spec).map(|n| vec![n])
         }
+        AnalysisKind::NonlinearRegression(spec) => curve_level_numbering(source, spec).map(|n| vec![n]),
+        AnalysisKind::CompetingRisks(spec) => {
+            let levels = curvebook_stats::competing_risks::mv_group_labels(mv, &analysis.selected_data_sets, spec)?;
+            Some(vec![LevelNumbering::single(spec.group_column?, levels)])
+        }
+        AnalysisKind::TwoGroupComparison(spec) => {
+            let column = spec.mv_group_column?;
+            let levels = mv.variables.get(column)?.ordered_levels().into_iter().filter(|l| l.included_count > 0).map(|l| l.level);
+            Some(vec![LevelNumbering::single(column, levels.collect())])
+        }
         _ => None,
     }
+}
+
+/// Groups behind the curves of a fit (one or more response columns); `None` when a curve is not
+/// keyed by group levels.
+fn curve_level_numbering(source: &DataSheet, spec: &NonlinearFitSpec) -> Option<LevelNumbering> {
+    if spec.mv_group_columns.is_empty() {
+        return None;
+    }
+    let responses: Vec<usize> = if spec.mv_y_columns.is_empty() { spec.mv_y_column.into_iter().collect() } else { spec.mv_y_columns.clone() };
+    let keys = curvebook_fit::extract_mv_curve_keys(source, &spec.mv_group_columns, &spec.mv_x_columns, &responses).ok()?;
+    let multi_y = responses.len() > 1;
+    let levels = keys
+        .into_iter()
+        .map(|(y_slot, mut tokens)| {
+            if multi_y {
+                tokens.push(format!("__cb_y_{y_slot}"));
+            }
+            tokens
+        })
+        .collect();
+    Some(LevelNumbering { columns: spec.mv_group_columns.clone(), levels })
 }
 
 /// Store the factor and the level names behind the group numbers of `analysis`, and move the numbers
 /// to the same levels in the current data of `source`.
 pub(crate) fn settle_analysis(source: &DataSheet, analysis: &mut AnalysisSpec) {
-    if !has_level_references(&analysis.kind) {
-        analysis.level_numbering.clear();
+    if !has_spec_level_references(analysis) {
+        // A quoted value may still need the names; `settle_with_quotes` decides.
         return;
     }
     if let AnalysisKind::FactorialAnova(spec) = &mut analysis.kind
@@ -47,27 +83,96 @@ pub(crate) fn settle_analysis(source: &DataSheet, analysis: &mut AnalysisSpec) {
     }
     if matches!(source.archetype, TableArchetype::MultipleVariables(_)) {
         if let Some(current) = current_level_numbering(source, analysis) {
-            analysis.level_numbering = settle_level_references(&mut analysis.kind, &analysis.level_numbering, current);
+            analysis.level_numbering = settle_spec_level_references(analysis, current);
         }
     } else {
         analysis.level_numbering.clear();
     }
 }
 
+/// The values of this analysis are numbered by group, so a quoted number counts levels.
+fn numbers_values_by_group(kind: &AnalysisKind) -> bool {
+    match kind {
+        AnalysisKind::NonlinearRegression(spec) => !spec.mv_group_columns.is_empty(),
+        AnalysisKind::TwoGroupComparison(spec) => spec.mv_group_column.is_some(),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { .. }) | AnalysisKind::CompetingRisks(_) => true,
+        _ => false,
+    }
+}
+
+/// Numbers that texts and settings use to quote values of `rs`, when these count levels in `source`.
+fn quoted_levels(doc: &ProjectDocument, source: &DataSheet, rs: &ResultSheet) -> BTreeSet<usize> {
+    if source.kind() == TableKind::MultipleVariables && numbers_values_by_group(&rs.analysis.kind) {
+        quoted_data_set_numbers(doc, &rs.id)
+    } else {
+        BTreeSet::new()
+    }
+}
+
+/// A recalculation can move numbers in texts, because they quote a value of a group.
+pub(crate) fn has_quoted_levels(doc: &ProjectDocument) -> bool {
+    doc.result_sheets.iter().any(|rs| {
+        !rs.analysis.level_numbering.is_empty() && numbers_values_by_group(&rs.analysis.kind) && !quoted_data_set_numbers(doc, &rs.id).is_empty()
+    })
+}
+
+/// Settle `analysis`, and return the new number of every value in `quoted` whose group has moved.
+///
+/// A quoted group without data keeps its name after the current groups, so the quote never shows the
+/// value of another group.
+fn settle_with_quotes(source: &DataSheet, analysis: &mut AnalysisSpec, quoted: &BTreeSet<usize>) -> BTreeMap<usize, usize> {
+    let stored = analysis.level_numbering.first().cloned();
+    settle_analysis(source, analysis);
+    if !has_spec_level_references(analysis) {
+        if quoted.is_empty() {
+            analysis.level_numbering.clear();
+        } else if let Some(current) = current_level_numbering(source, analysis) {
+            analysis.level_numbering = current;
+        }
+    }
+    let (Some(stored), Some(next)) = (stored, analysis.level_numbering.first_mut()) else {
+        return BTreeMap::new();
+    };
+    if stored.columns != next.columns {
+        return BTreeMap::new();
+    }
+    let mut moved = BTreeMap::new();
+    for &number in quoted {
+        let Some(names) = stored.levels.get(number) else {
+            continue;
+        };
+        let position = next.levels.iter().position(|candidate| candidate == names).unwrap_or_else(|| {
+            next.levels.push(names.clone());
+            next.levels.len().saturating_sub(1)
+        });
+        if position != number {
+            moved.insert(number, position);
+        }
+    }
+    moved
+}
+
 /// Settle the analysis of result `index` before it is calculated.
 pub(crate) fn settle_result(doc: &mut ProjectDocument, index: usize) {
-    let Some(existing) = doc.result_sheets.get(index).map(|rs| &rs.analysis) else {
+    let Some(existing) = doc.result_sheets.get(index) else {
         return;
     };
-    if !has_level_references(&existing.kind) && existing.level_numbering.is_empty() {
+    let Some(Ok(source)) = existing.analysis.source_sheet_id.as_ref().map(|id| resolve_source_table(doc, id)) else {
+        return;
+    };
+    let quoted = quoted_levels(doc, source, existing);
+    if !has_spec_level_references(&existing.analysis) && existing.analysis.level_numbering.is_empty() && quoted.is_empty() {
         return;
     }
-    let mut analysis = existing.clone();
-    if let Some(Ok(source)) = existing.source_sheet_id.as_ref().map(|id| resolve_source_table(doc, id)) {
-        settle_analysis(source, &mut analysis);
-    }
+    let mut analysis = existing.analysis.clone();
+    let id = existing.id.clone();
+    let moved = settle_with_quotes(source, &mut analysis, &quoted);
     if let Some(target) = doc.result_sheets.get_mut(index) {
         target.analysis = analysis;
+    }
+    if !moved.is_empty() {
+        renumber_result_quotes(doc, &id, |number| moved.get(&number).copied().unwrap_or(number));
+        renumber_result_model_equations(doc, &id, |number| moved.get(&number).copied().unwrap_or(number));
     }
 }
 
@@ -81,6 +186,8 @@ pub(crate) struct GivenReferences {
     factor: bool,
     /// Preselected cells.
     cells: bool,
+    /// Curve contrasts, per-curve fixed parameters, or curve-indexed `selected_data_sets`.
+    curves: bool,
 }
 
 impl GivenReferences {
@@ -88,7 +195,12 @@ impl GivenReferences {
     pub(crate) fn from_params(params: &[&serde_json::Value]) -> Self {
         let has = |key: &str| params.iter().any(|p| p.get(key).is_some_and(|v| !v.is_null()));
         let has_spec = params.iter().any(|p| p.get("multiplicity").is_some_and(serde_json::Value::is_object));
-        Self { levels: has("control_column") || has("selected_pairs") || has_spec, factor: has("control_factor"), cells: has("preselected_pairs") }
+        Self {
+            levels: has("control_column") || has("selected_pairs") || has_spec,
+            factor: has("control_factor"),
+            cells: has("preselected_pairs"),
+            curves: has("parameter_contrasts") || has("parameter_rules") || has("selected_data_sets"),
+        }
     }
 }
 
@@ -149,6 +261,25 @@ pub(crate) fn follow_parameter_change(
                     || new_cohorts.is_some_and(|n| cohort_columns(n.first()) != cohort_columns(previous.level_numbering.first())));
             if regrouped && names_same_numbers(before, after) {
                 Err(needs_new_reference("/mv_group_column", "the chosen control group or compared pairs are groups of other columns"))
+            } else {
+                Ok(())
+            }
+        }
+        (AnalysisKind::NonlinearRegression(old), AnalysisKind::NonlinearRegression(new))
+            if source.kind() == TableKind::MultipleVariables && !given.curves =>
+        {
+            let old_y: Vec<usize> = if old.mv_y_columns.is_empty() { old.mv_y_column.into_iter().collect() } else { old.mv_y_columns.clone() };
+            let new_y: Vec<usize> = if new.mv_y_columns.is_empty() { new.mv_y_column.into_iter().collect() } else { new.mv_y_columns.clone() };
+            let regrouped = old.mv_group_columns != new.mv_group_columns || (old_y != new_y && (old_y.len() > 1 || new_y.len() > 1));
+            let has_ctrl = old.parameter_contrasts.as_ref().is_some_and(|c| matches!(c.family, CurveContrastFamily::VsControl { .. }))
+                && old.parameter_contrasts == new.parameter_contrasts;
+            let has_per_ds = old.parameter_rules.iter().any(|r| matches!(r.scope, ParameterScope::PerDatasetConstant(_)))
+                && old.parameter_rules == new.parameter_rules;
+            let has_curve_sel =
+                nl_selected_data_sets_are_curves(old) && !previous.selected_data_sets.is_empty() && previous.selected_data_sets == selected;
+            if regrouped && (has_ctrl || has_per_ds || has_curve_sel) {
+                let ptr = if old.mv_group_columns != new.mv_group_columns { "/mv_group_columns" } else { "/mv_y_columns" };
+                Err(needs_new_reference(ptr, "the chosen control curve or per-curve settings belong to other grouping columns"))
             } else {
                 Ok(())
             }
@@ -226,7 +357,7 @@ fn follow_factorial_change(
 
 /// Return `true` when a stored number of `analysis` still lacks its factor or level names.
 fn is_unsettled(source: &DataSheet, analysis: &AnalysisSpec) -> bool {
-    if !has_level_references(&analysis.kind) {
+    if !has_spec_level_references(analysis) {
         return false;
     }
     let lacks_names = matches!(source.archetype, TableArchetype::MultipleVariables(_)) && analysis.level_numbering.is_empty();
@@ -250,9 +381,12 @@ fn settle(doc: &mut ProjectDocument, from_older_version: bool) {
     for index in 0..doc.result_sheets.len() {
         let settled = doc.result_sheets.get(index).filter(|rs| !rs.is_imported()).and_then(|rs| {
             let source = resolve_source_table(doc, rs.analysis.source_sheet_id.as_ref()?).ok()?;
-            is_unsettled(source, &rs.analysis).then(|| {
+            // The levels in the table are not those of an outdated frozen result.
+            let nameless = rs.analysis.level_numbering.is_empty() && !matches!(rs.status, ResultStatus::FrozenStale);
+            let quoted = if nameless { quoted_levels(doc, source, rs) } else { BTreeSet::new() };
+            (is_unsettled(source, &rs.analysis) || !quoted.is_empty()).then(|| {
                 let mut analysis = rs.analysis.clone();
-                settle_analysis(source, &mut analysis);
+                settle_with_quotes(source, &mut analysis, &quoted);
                 analysis
             })
         });

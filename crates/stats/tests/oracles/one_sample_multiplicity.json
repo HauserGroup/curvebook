@@ -1,0 +1,498 @@
+{
+  "schema_version": 1,
+  "generator": "crates/stats/tests/reference/one_sample_multiplicity_oracles.py",
+  "versions": {
+    "numpy": "2.5.5",
+    "python": "3.13.14",
+    "scipy": "1.18.1",
+    "statsmodels": "0.15.0"
+  },
+  "notes": "Independent SciPy + statsmodels D1 oracles for multi-column one-sample Student t, ratio t, and Wilcoxon signed-rank tests with FWER/FDR multiplicity adjustment (#3.1b).",
+  "cases": [
+    {
+      "id": "one_sample_t_4col_multiplicity",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 ttest_1samp + statsmodels 0.15.0 multipletests (holm, bonferroni, holm-sidak, fdr_bh)",
+      "inputs": {
+        "hypothetical": 10.0,
+        "columns": [
+          [
+            12.4,
+            13.1,
+            11.8,
+            12.9,
+            13.5,
+            12.2
+          ],
+          [
+            10.8,
+            11.4,
+            10.2,
+            11.1,
+            10.6,
+            11.0
+          ],
+          [
+            10.1,
+            9.8,
+            10.4,
+            10.2,
+            9.9,
+            10.3
+          ],
+          [
+            14.2,
+            15.1,
+            13.9,
+            14.8,
+            15.4,
+            14.5
+          ]
+        ]
+      },
+      "settings": {
+        "alternative": "two_sided",
+        "alpha": 0.05
+      },
+      "assertions": [
+        {
+          "name": "t_0",
+          "expected": 10.328159859139927,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "raw_p_0",
+          "expected": 0.00014639555471070747,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "holm_p_0",
+          "expected": 0.0004391866641321224,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "bonf_p_0",
+          "expected": 0.0005855822188428299,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "holm_sidak_p_0",
+          "expected": 0.0004391223722943048,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "bh_q_0",
+          "expected": 0.00029279110942141494,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "t_1",
+          "expected": 4.977090372037525,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "raw_p_1",
+          "expected": 0.004186170933108506,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "holm_p_1",
+          "expected": 0.008372341866217011,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "bonf_p_1",
+          "expected": 0.016744683732434023,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "holm_sidak_p_1",
+          "expected": 0.008354817839135808,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "bh_q_1",
+          "expected": 0.005581561244144675,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "t_2",
+          "expected": 1.233587909487928,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "raw_p_2",
+          "expected": 0.2721791031661819,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "holm_p_2",
+          "expected": 0.2721791031661819,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "bonf_p_2",
+          "expected": 1.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "holm_sidak_p_2",
+          "expected": 0.2721791031661819,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "bh_q_2",
+          "expected": 0.2721791031661819,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "t_3",
+          "expected": 20.29426379194729,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "raw_p_3",
+          "expected": 5.3728565960429e-06,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "holm_p_3",
+          "expected": 2.14914263841716e-05,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "bonf_p_3",
+          "expected": 2.14914263841716e-05,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "holm_sidak_p_3",
+          "expected": 2.1491253179263997e-05,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "bh_q_3",
+          "expected": 2.14914263841716e-05,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "one_sample_ratio_t_3col_holm",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 ttest_1samp(log) + statsmodels 0.15.0 multipletests (holm)",
+      "inputs": {
+        "hypothetical": 1.0,
+        "columns": [
+          [
+            1.45,
+            1.62,
+            1.38,
+            1.55,
+            1.71,
+            1.49
+          ],
+          [
+            1.08,
+            1.19,
+            0.96,
+            1.15,
+            1.11,
+            1.05
+          ],
+          [
+            0.98,
+            1.04,
+            0.95,
+            1.02,
+            1.01,
+            0.99
+          ]
+        ]
+      },
+      "settings": {
+        "alternative": "two_sided",
+        "alpha": 0.05
+      },
+      "assertions": [
+        {
+          "name": "t_0",
+          "expected": 13.428799472201748,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "raw_p_0",
+          "expected": 4.098782873499182e-05,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "holm_p_0",
+          "expected": 0.00012296348620497545,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "t_1",
+          "expected": 2.7206447986775406,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "raw_p_1",
+          "expected": 0.0417428591005764,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "holm_p_1",
+          "expected": 0.0834857182011528,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "t_2",
+          "expected": -0.16003636251415276,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "raw_p_2",
+          "expected": 0.8791168216882789,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "holm_p_2",
+          "expected": 0.8791168216882789,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    },
+    {
+      "id": "one_sample_wilcoxon_3col_holm",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 wilcoxon(method='exact') + statsmodels 0.15.0 multipletests (holm)",
+      "inputs": {
+        "hypothetical": 0.0,
+        "columns": [
+          [
+            1.2,
+            2.5,
+            3.1,
+            0.8,
+            4.4,
+            2.9,
+            1.7,
+            3.6
+          ],
+          [
+            0.4,
+            1.9,
+            -0.3,
+            2.1,
+            1.5,
+            0.9,
+            2.8,
+            1.1
+          ],
+          [
+            -0.7,
+            0.5,
+            -1.2,
+            0.9,
+            -0.2,
+            1.4,
+            -0.6,
+            0.3
+          ]
+        ]
+      },
+      "settings": {
+        "alternative": "two_sided",
+        "alpha": 0.05
+      },
+      "assertions": [
+        {
+          "name": "raw_p_0",
+          "expected": 0.0078125,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "holm_p_0",
+          "expected": 0.0234375,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "raw_p_1",
+          "expected": 0.015625,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "holm_p_1",
+          "expected": 0.03125,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "raw_p_2",
+          "expected": 0.9453125,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "holm_p_2",
+          "expected": 0.9453125,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    }
+  ]
+}

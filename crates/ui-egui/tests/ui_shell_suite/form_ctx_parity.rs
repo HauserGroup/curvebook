@@ -260,8 +260,11 @@ fn one_way_anova_modal_settled_meta_and_accesskit_parity() -> TestRes {
     assert_entry_contract(&driver, "edit.anova.welch", "radio", true, None);
     assert_entry_contract(&driver, "edit.anova.kruskal", "radio", true, None);
     assert_entry_contract(&driver, "edit.multiplicity_method", "combobox", true, None);
-    assert_entry_contract(&driver, "edit.post_hoc.tukey", "radio", true, None);
-    assert_entry_contract(&driver, "edit.post_hoc.dunn", "radio", false, None);
+    assert!(
+        driver.frame_meta().find_by_widget_id("edit.post_hoc.tukey").is_none()
+            && driver.frame_meta().find_by_widget_id("edit.post_hoc.dunn").is_none(),
+        "U10: Tab 1 must not duplicate Tukey HSD / Dunn radios beneath the Multiple Comparisons dropdown"
+    );
     assert_entry_contract(&driver, "edit.alpha.dec", "button", true, None);
     assert_entry_contract(&driver, "edit.alpha.val", "label", true, None);
     assert_entry_contract(&driver, "edit.alpha.inc", "button", true, None);
@@ -287,6 +290,7 @@ fn one_way_anova_modal_settled_meta_and_accesskit_parity() -> TestRes {
     driver.run_settled();
     assert_entry_contract(&driver, "edit.post_hoc.tukey", "radio", true, None);
     assert_entry_contract(&driver, "edit.post_hoc.dunnett", "radio", true, None);
+    assert_entry_contract(&driver, "edit.post_hoc.dunn", "radio", false, None);
     assert_entry_contract(&driver, "edit.post_hoc.more_toggle", "button", true, None);
     driver.click_widget_id("edit.post_hoc.more_toggle")?;
     driver.run_settled();

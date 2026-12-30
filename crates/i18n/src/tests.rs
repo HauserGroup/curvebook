@@ -230,7 +230,7 @@ fn verify_command_catalog_coverage_checks_registered_and_rejects_empty_or_missin
 }
 
 #[test]
-fn empty_draft_cells_fall_back_to_english_and_es_da_are_draft_locales() {
+fn empty_fallback_cells_fall_back_to_english_and_picker_labels_omit_draft_suffix() {
     use super::{is_draft_translation_locale, locale_picker_label, tr_or_fallback};
 
     assert!(!is_draft_translation_locale("en"));
@@ -238,19 +238,19 @@ fn empty_draft_cells_fall_back_to_english_and_es_da_are_draft_locales() {
     assert_eq!(locale_picker_label("en"), "English (en)");
 
     for (tag, expected_label) in
-        [("es", "Español (es) [Draft]"), ("es-ES", "Español (es) [Draft]"), ("da", "Dansk (da) [Draft]"), ("da-DK", "Dansk (da) [Draft]")]
+        [("de", "Deutsch (de)"), ("es", "Español (es)"), ("es-ES", "Español (es)"), ("da", "Dansk (da)"), ("da-DK", "Dansk (da)")]
     {
-        assert!(is_draft_translation_locale(tag), "expected `{tag}` to be a draft locale");
+        assert!(is_draft_translation_locale(tag), "expected `{tag}` to use English fallback");
         assert_eq!(locale_picker_label(tag), expected_label);
+        assert!(!expected_label.contains("[Draft]"));
     }
 
-    for key in ["menu.locale.draft_languages", "prefs.language.draft_languages", "prefs.language.draft_languages_note"] {
-        let en = try_tr("en", key).expect("English entry must exist for English-only key");
-        assert!(!en.is_empty());
-        for &draft_loc in &LOCALES[1..] {
-            assert_eq!(try_tr(draft_loc, key), None, "expected empty draft cell for ({draft_loc}, {key})");
-            assert_eq!(tr(draft_loc, key), en, "tr({draft_loc}, {key}) must fall back to English");
-            assert_eq!(tr_or_fallback(draft_loc, key, "Caller Fallback"), en, "tr_or_fallback({draft_loc}, {key}) must fall back to English");
-        }
+    let key = "prefs.language.machine_translated_note";
+    let en = try_tr("en", key).expect("English entry must exist for English-only key");
+    assert!(!en.is_empty());
+    for &loc in &LOCALES[1..] {
+        assert_eq!(try_tr(loc, key), None, "expected empty cell for ({loc}, {key})");
+        assert_eq!(tr(loc, key), en, "tr({loc}, {key}) must fall back to English");
+        assert_eq!(tr_or_fallback(loc, key, "Caller Fallback"), en, "tr_or_fallback({loc}, {key}) must fall back to English");
     }
 }

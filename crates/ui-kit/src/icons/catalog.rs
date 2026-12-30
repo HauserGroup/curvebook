@@ -20,8 +20,8 @@ pub const TOOLBAR_DISABLED_ALPHA: f32 = 0.35;
 pub const fn toolbar_disabled_alpha(mode: crate::theme::UiThemeMode) -> f32 {
     match mode {
         crate::theme::UiThemeMode::Light => TOOLBAR_DISABLED_ALPHA,
-        crate::theme::UiThemeMode::Dark => 0.60,
-        crate::theme::UiThemeMode::HighContrast => 0.84,
+        crate::theme::UiThemeMode::Dark => 0.52,
+        crate::theme::UiThemeMode::HighContrast => 0.65,
     }
 }
 
@@ -200,6 +200,7 @@ define_icon_registry! {
     InfoCircleDoc => ("info_circle_doc", "material/description.svg", ("material/description-fill.svg"), ("material/description.svg")),
     LayoutMosaic => ("layout_mosaic", "material/dashboard.svg", ("material/dashboard-fill.svg"), ("material/dashboard.svg")),
     LettersAbc => ("letters_abc", "material/abc.svg", None, ("material/abc.svg")),
+    LineStyle => ("line_style", "line_style.svg", None, ("line_style.svg")),
     Link => ("link", "material/link.svg", None, ("material/link.svg")),
     LinkBreak => ("link_break", "material/link_off.svg", None, None),
     ListBullets => ("list_bullets", "material/format_list_bulleted.svg", None, None),
@@ -258,6 +259,7 @@ define_icon_registry! {
     TextItalic => ("text_italic", "material/format_italic.svg", None, ("material/format_italic.svg")),
     TextUnderline => ("text_underline", "material/format_underlined.svg", None, ("material/format_underlined.svg")),
     Textbox => ("textbox", "material/text_fields.svg", None, ("material/text_fields.svg")),
+    TransformArrow => ("transform_arrow", "transform_arrow.svg", None, ("transform_arrow.svg")),
     Trash => ("trash", "material/delete.svg", ("material/delete-fill.svg"), ("material/delete.svg")),
     TreeStructure => ("tree_structure", "material/account_tree.svg", ("material/account_tree-fill.svg"), ("material/account_tree.svg")),
     ViolinPlot => ("violin_plot", "violin_plot.svg", None, None),

@@ -65,16 +65,37 @@ fn gui_tools_route_through_gui_session_host_including_png_screenshot_and_tsv() {
                 check: noop_check,
             },
             ToolCallCase {
-                label: "ui_invoke_menu",
+                label: "ui_invoke_menu_path",
                 tool: "ui_invoke_menu",
-                args: json!({ "path": "Analyze > Column Analyses > One-way ANOVA", "command_id": "stats.run" }),
+                args: json!({ "path": "Analyze > Column Analyses > One-way ANOVA" }),
                 expect: ToolExpect::Ok,
                 check: noop_check,
             },
             ToolCallCase {
-                label: "ui_switch_tab",
+                label: "ui_invoke_menu_command",
+                tool: "ui_invoke_menu",
+                args: json!({ "command_id": "stats.run" }),
+                expect: ToolExpect::Ok,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "ui_switch_tab_label",
                 tool: "ui_switch_tab",
-                args: json!({ "tab": "multiple_comparisons", "sheet_id": "result-1", "widget_id": "dialog_tabs" }),
+                args: json!({ "tab": "multiple_comparisons" }),
+                expect: ToolExpect::Ok,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "ui_switch_tab_sheet",
+                tool: "ui_switch_tab",
+                args: json!({ "sheet_id": "result-1" }),
+                expect: ToolExpect::Ok,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "ui_switch_tab_widget",
+                tool: "ui_switch_tab",
+                args: json!({ "widget_id": "dialog_tabs" }),
                 expect: ToolExpect::Ok,
                 check: noop_check,
             },
@@ -104,7 +125,19 @@ fn gui_tools_route_through_gui_session_host_including_png_screenshot_and_tsv() {
     let methods: Vec<&str> = host_guard.iter().map(|(m, _)| m.as_str()).collect();
     assert_eq!(
         methods,
-        vec!["ui.inspect", "ui.screenshot", "ui.pointer_gesture", "ui.type_text", "ui.press_key", "ui.invoke_menu", "ui.switch_tab", "ui.switch_tab"]
+        vec![
+            "ui.inspect",
+            "ui.screenshot",
+            "ui.pointer_gesture",
+            "ui.type_text",
+            "ui.press_key",
+            "ui.invoke_menu",
+            "ui.invoke_menu",
+            "ui.switch_tab",
+            "ui.switch_tab",
+            "ui.switch_tab",
+            "ui.switch_tab",
+        ]
     );
     assert_eq!(host_guard[2].1["action"], json!("drag"));
     assert_eq!(host_guard[2].1["modifiers"], json!({ "shift": true, "ctrl": false, "alt": false, "meta": true }));
@@ -248,18 +281,18 @@ fn normal_mode_preserves_defaults_and_supports_progressive_gui_toolset() {
     );
 
     let names: Vec<String> = list_tools_for_state(&state).into_iter().map(|t| t.name).collect();
-    assert_eq!(names.len(), 18);
+    assert_eq!(names.len(), 19);
     for expected in GUI_TOOL_NAMES {
         assert!(names.contains(&expected.to_owned()), "missing gui tool {expected}");
     }
 
     let disable_reply = call_ok_json(&mut state, "enable_toolset", json!({ "group": "gui", "enabled": false })).expect("disable gui");
     assert_eq!(disable_reply["enabled_groups"], json!([]));
-    assert_eq!(list_tools_for_state(&state).len(), 11);
+    assert_eq!(list_tools_for_state(&state).len(), 12);
 
     let (host, _) = RecordingGuiHost::new();
     let mut hosted = McpServerState::with_gui_host(Box::new(host));
-    assert_eq!(list_tools_for_state(&hosted).len(), 18);
+    assert_eq!(list_tools_for_state(&hosted).len(), 19);
     run_tool_cases(
         &mut hosted,
         &[

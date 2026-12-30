@@ -52,13 +52,13 @@ fn is_valid_command_id_format(id: &str) -> bool {
 fn registry_matches_command_id_category_effect_and_schema_spec() {
     let built = cmd::build_registry().expect("registry build must succeed with zero duplicates");
     let reg = cmd::registry();
-    assert_eq!(built.len(), 142, "expected 142 registered commands");
-    assert_eq!(reg.len(), 142);
+    assert_eq!(built.len(), 153, "expected 153 registered commands");
+    assert_eq!(reg.len(), 153);
 
     let built_ids: BTreeSet<&str> = built.specs().map(|s| s.id).collect();
     let reg_ids: BTreeSet<&str> = reg.specs().map(|s| s.id).collect();
     assert_eq!(built_ids, reg_ids, "cmd::build_registry() IDs must match cmd::registry() 1:1");
-    assert_eq!(reg_ids.len(), 142, "command IDs must be unique across all 142 commands");
+    assert_eq!(reg_ids.len(), 153, "command IDs must be unique across all 153 commands");
 
     let mut group_total = 0usize;
     for &group in CommandGroup::all() {
@@ -67,15 +67,15 @@ fn registry_matches_command_id_category_effect_and_schema_spec() {
         assert!(!group_specs.is_empty(), "group `{}` has zero commands", group.as_str());
         group_total += group_specs.len();
     }
-    assert_eq!(group_total, 142, "CommandGroup::all() partition must sum to 142");
+    assert_eq!(group_total, 153, "CommandGroup::all() partition must sum to 153");
 
     let markdown = cmd::render_commands_markdown();
     assert!(markdown.starts_with("# CurveBook Command Reference\n"));
 
     for spec in reg.specs() {
         assert!(!spec.label.trim().is_empty() && !spec.summary.trim().is_empty(), "{}", spec.id);
-        if spec.id == "project.inspect" {
-            assert!(spec.menu_path.is_empty(), "headless-only `project.inspect` must not advertise a non-existent menu path");
+        if matches!(spec.id, "project.inspect" | "project.audit") {
+            assert!(spec.menu_path.is_empty(), "headless-only `{}` must not advertise a non-existent menu path", spec.id);
         } else {
             assert!(!spec.menu_path.trim().is_empty(), "{}", spec.id);
         }
@@ -116,11 +116,17 @@ fn bad_params_emit_structured_bad_input_with_rfc6901_pointer() {
     for (cmd_id, params, ptr) in [
         ("sheet.createData", json!({ "title": 123 }), "/title"),
         ("sheet.rename", json!({ "title": "Renamed" }), "/sheet_id"),
+        ("info.create", json!({ "title": 123 }), "/title"),
+        ("info.linkToDataSheet", json!({ "info_sheet_id": "i1" }), "/data_sheet_id"),
         ("info.setNote", json!({ "sheet_id": "d1" }), "/text"),
         ("info.setConstant", json!({ "sheet_id": "d1", "value": 1 }), "/name"),
         ("table.setCells", json!({ "sheet_id": "d1", "edits": [{ "row": "bad", "col": 0, "value": 1.0 }] }), "/edits/0/row"),
         ("table.setCell", json!({ "sheet_id": "d1", "row": -1, "col": 0, "value": 1.0 }), "/row"),
         ("table.sortRows", json!({ "sheet_id": "d1", "by": "invalid" }), "/by"),
+        ("table.setRowTitlesExpanded", json!({ "sheet_id": "d1", "expanded": "yes" }), "/expanded"),
+        ("table.setColumnDesignHint", json!({ "sheet_id": "d1", "design_hint": "PrecomputedError" }), "/design_hint"),
+        ("table.setXyMode", json!({ "sheet_id": "d1", "x_mode": "bogus" }), "/x_mode"),
+        ("table.setGroupedStructure", json!({ "sheet_id": "d1", "row_numeric_spacing": [1.0, 2.0, 3.0] }), "/sheet_id"),
         ("sheet.addFloatingNote", json!({ "sheet_id": "d1", "bounds_pt": "bad" }), "/bounds_pt"),
         ("analysis.updateParams", json!({}), "/sheet_id"),
         ("graph.setKind", json!({ "sheet_id": "g1" }), "/kind"),
@@ -353,6 +359,7 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
         StatsError::IncompatibleTable { analysis: "one_way_anova", actual: TableKind::Xy },
         StatsError::IncompatibleAnalysisSpec { expected: "t_test" },
         StatsError::ZeroVariance { context: "col" },
+        StatsError::ZeroVarianceGroups { context: "welch", groups: vec![String::from("Control")] },
         StatsError::MissingColumn { index: 5 },
         StatsError::ReferenceLevelWithoutData { level: String::from("Vehicle") },
         StatsError::NotConverged { algorithm: "reml" },
@@ -364,6 +371,7 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
             StatsError::EmptyInput
             | StatsError::InsufficientSampleSize { .. }
             | StatsError::ZeroVariance { .. }
+            | StatsError::ZeroVarianceGroups { .. }
             | StatsError::ReferenceLevelWithoutData { .. } => ErrorCode::InsufficientData,
             StatsError::InvalidParameter { .. }
             | StatsError::DimensionMismatch { .. }
@@ -572,7 +580,6 @@ fn registry_schemars_contracts_nullable_open_maps_and_deprecated_aliases() {
 
     // 2. Open parameter maps must preserve `additionalProperties: true`.
     for cmd_id in [
-        "analyze.run",
         "transform.run",
         "stats.run",
         "fit.run",
@@ -594,7 +601,7 @@ fn registry_schemars_contracts_nullable_open_maps_and_deprecated_aliases() {
     }
 
     // 3. Closed parameter structs must enforce `additionalProperties: false`.
-    for cmd_id in ["graph.create", "graph.formatSelectedPoints", "analysis.retargetData", "fit.saveUserEquation"] {
+    for cmd_id in ["analyze.run", "graph.create", "graph.formatSelectedPoints", "analysis.retargetData", "fit.saveUserEquation"] {
         let schema = (reg.get(cmd_id).expect("registered command").input_schema)();
         assert_eq!(schema.get("additionalProperties"), Some(&Value::Bool(false)), "`{cmd_id}` must keep `additionalProperties: false`");
     }
@@ -715,10 +722,14 @@ mod closed_command_schemas {
             assert_eq!(session, before, "`{command_id}` must leave session unchanged on BadInput");
         }
 
-        // Canonical closed commands (`table.setTitles`) and intentional open patch commands (`graph.setAxes`, `analyze.run`) continue to succeed.
+        // Canonical closed commands (`table.setTitles`, `analyze.run`) and intentional open patch commands (`graph.setAxes`) continue to succeed;
+        // `analyze.run` rejects unexpected parameters with BadInput.
+        let analyze_err = session.execute("analyze.run", json!({ "sheet_id": "xy-1" })).expect_err("`analyze.run` must reject unknown params");
+        assert_eq!(analyze_err.code, ErrorCode::BadInput);
+        assert_eq!(pointer_of(&analyze_err), Some("/sheet_id"));
         session.execute("table.setTitles", json!({ "sheet_id": "xy-1", "x_title": "Dose", "titles": ["Resp A", "Resp B"] }))?;
         session.execute("graph.setAxes", json!({ "sheet_id": "g-1", "axis": "x", "min": 0.0, "max": 100.0 }))?;
-        session.execute("analyze.run", json!({ "sheet_id": "xy-1" }))?;
+        session.execute("analyze.run", json!({}))?;
 
         Ok(())
     }
@@ -855,7 +866,6 @@ mod retired_alias_rejection {
                 ("stats.run", json!({ "sheet_id": "rm-anova", "source_sheet_id": "col3", "kind": "rm_one_way_anova", "geisser_greenhouse": true })),
                 ("analysis.updateParams", json!({ "sheet_id": "rm-anova", "geisser_greenhouse": false })),
                 ("stats.run", json!({ "sheet_id": "corr-1", "source_sheet_id": "mv1", "kind": "correlation_matrix" })),
-                ("analysis.updateParams", json!({ "sheet_id": "corr-1", "correlation_all_pairs": true, "correlation_heatmap": false })),
             ],
         );
         assert!(
@@ -872,6 +882,7 @@ mod retired_alias_rejection {
                 ("analysis.updateParams", json!({ "sheet_id": "os-t", "params": { "custom_title": "X" } })),
                 ("analysis.updateParams", json!({ "sheet_id": "os-t", "params": { "selected_columns": [0] } })),
                 ("analysis.updateParams", json!({ "sheet_id": "os-t", "params": { "columns": [0] } })),
+                ("analysis.updateParams", json!({ "sheet_id": "corr-1", "correlation_all_pairs": true, "correlation_heatmap": false })),
                 ("analysis.updateParams", json!({ "sheet_id": "corr-1", "correlation_heatmap": "yes" })),
                 ("analysis.updateParams", json!({ "sheet_id": "corr-1", "params": { "correlation_heatmap": true } })),
             ],
@@ -956,7 +967,7 @@ mod table_schemas_closed {
     #[test]
     fn fa_sec12_07_all_30_table_schemas_closed_and_flatten_commands_reject_unknown_keys() -> TestResult {
         let specs = table::specs();
-        assert_eq!(specs.len(), 38);
+        assert_eq!(specs.len(), 46);
         let ids: BTreeSet<&str> = specs
             .iter()
             .map(|s| {
@@ -964,7 +975,7 @@ mod table_schemas_closed {
                 s.id
             })
             .collect();
-        assert_eq!(ids.len(), 38);
+        assert_eq!(ids.len(), 46);
 
         let mut session = session_with(
             "SEC12-07",
@@ -987,8 +998,14 @@ mod table_schemas_closed {
             ("table.setRowTitles", json!({ "sheet_id": "col1", "row": 0, "title": "R0", "bogus": 1 })),
             ("table.setGroupTitles", json!({ "sheet_id": "col1", "col": 0, "title": "G0", "bogus": 1 })),
             ("table.insertRows", json!({ "sheet_id": "col1", "count": 1, "bogus": 1 })),
+            ("table.deleteRows", json!({ "sheet_id": "col1", "start_row": 0, "bogus": 1 })),
             ("table.insertColumn", json!({ "sheet_id": "col1", "title": "New", "bogus": 1 })),
+            ("table.deleteColumns", json!({ "sheet_id": "col1", "col": 0, "bogus": 1 })),
             ("table.duplicateColumn", json!({ "sheet_id": "col1", "col": 0, "title": "Copy", "bogus": 1 })),
+            (
+                "table.fillSeries",
+                json!({ "sheet_id": "col1", "target": { "kind": "row_titles" }, "start_row": 0, "count": 2, "start_value": 1.0, "step": 1.0, "bogus": 1 }),
+            ),
             ("table.setTitles", json!({ "sheet_id": "col1", "col": 0, "title": "G0", "bogus": 1 })),
             ("table.setSubcolumnTitles", json!({ "sheet_id": "nest1", "subcol": 0, "title": "S0", "bogus": 1 })),
             ("table.setDisplayDecimals", json!({ "sheet_id": "col1", "decimals": 2, "bogus": 1 })),
@@ -999,6 +1016,7 @@ mod table_schemas_closed {
             ("table.paste", json!({ "sheet_id": "col1", "text": "1\n2\n", "bogus": 1 })),
             ("table.pasteTranspose", json!({ "sheet_id": "col1", "text": "1\n2\n", "bogus": 1 })),
             ("table.sortRows", json!({ "sheet_id": "col1", "bogus": 1 })),
+            ("table.reverseRows", json!({ "sheet_id": "col1", "bogus": 1 })),
             ("table.pasteLink", json!({ "target_sheet_id": "col1", "source_sheet_id": "xy1", "bogus": 1 })),
             ("table.relinkSource", json!({ "sheet_id": "col1", "region_id": "r1", "bogus": 1 })),
             ("table.importCsv", json!({ "csv": "1,2\n3,4\n", "bogus": 1 })),
@@ -1014,6 +1032,10 @@ mod table_schemas_closed {
             ("table.simulateXy", json!({ "row_count": 5, "bogus": 1 })),
             ("table.convertArchetype", json!({ "sheet_id": "xy1", "target_kind": "Column", "bogus": 1 })),
             ("table.setSubcolumnMode", json!({ "sheet_id": "xy1", "subcolumn_mode": "raw_replicates", "replicates": 2, "bogus": 1 })),
+            ("table.setRowTitlesExpanded", json!({ "sheet_id": "xy1", "expanded": true, "bogus": 1 })),
+            ("table.setColumnDesignHint", json!({ "sheet_id": "col1", "design_hint": "PairedRepeatedMeasures", "bogus": 1 })),
+            ("table.setXyMode", json!({ "sheet_id": "xy1", "x_mode": "numbers", "bogus": 1 })),
+            ("table.setGroupedStructure", json!({ "sheet_id": "xy1", "row_numeric_spacing": [1.0], "bogus": 1 })),
             ("table.importPlateMap", json!({ "geometry": 96, "values": vec![1.0; 96], "bogus": 1 })),
             ("table.importTidyLong", json!({ "headers": ["G", "V"], "rows": [["A", 1.0]], "group_col": "G", "value_col": "V", "bogus": 1 })),
             ("table.randomizeGroups", json!({ "groups": ["A", "B"], "subject_count": 4, "bogus": 1 })),

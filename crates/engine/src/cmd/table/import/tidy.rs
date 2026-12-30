@@ -99,12 +99,13 @@ pub struct ImportTidyLongParams {
     pub flat_mapping: TidyMappingInput,
 }
 
-pub(super) fn json_scalar_to_string(val: &Value) -> Result<String, EngineError> {
+pub(super) fn json_scalar_to_string(val: &Value, decimal_sep: char) -> Result<String, EngineError> {
     if let Some(s) = val.as_str() {
         return Ok(s.to_owned());
     }
     if val.is_number() {
-        return Ok(val.to_string());
+        let formatted = val.to_string();
+        return Ok(if decimal_sep == ',' { formatted.replace('.', ",") } else { formatted });
     }
     if let Some(b) = val.as_bool() {
         return Ok(b.to_string());
@@ -134,11 +135,28 @@ pub(super) struct TidyInputData {
 }
 
 pub(super) fn extract_tidy_data(p: &ImportTidyLongParams, policy: &ExternalPathPolicy) -> Result<TidyInputData, EngineError> {
+    let source_count = usize::from(p.rows.is_some()) + usize::from(p.csv.is_some()) + usize::from(p.path.is_some());
+    if source_count > 1 {
+        return Err(EngineError::with_code(ErrorCode::BadInput, "table.importTidyLong accepts only one of `rows`, `csv`, or `path`"));
+    }
     let explicit_dec = parse_explicit_tidy_decimal(p.decimal_sep.as_deref())?;
     if let Some(rows_arr) = &p.rows {
+        if p.delimiter.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/delimiter", "`delimiter` applies only to `csv` or `path`, not `rows`"));
+        }
+        if p.normalize_decimal.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/normalize_decimal", "`normalize_decimal` applies only to `csv` or `path`, not `rows`"));
+        }
+        if p.decimal_sep.as_deref().is_some_and(|s| s.trim().eq_ignore_ascii_case("auto")) {
+            return Err(crate::cmd::helpers::bad_input_ptr(
+                "/decimal_sep",
+                "`decimal_sep: \"auto\"` is not supported with 2D `rows`; pass `.` or `,`, or omit it",
+            ));
+        }
+        let decimal_sep = explicit_dec.unwrap_or('.');
         let mut rows = Vec::with_capacity(rows_arr.len());
         for row_val in rows_arr {
-            let parsed_row: Vec<String> = row_val.iter().map(json_scalar_to_string).collect::<Result<_, _>>()?;
+            let parsed_row: Vec<String> = row_val.iter().map(|val| json_scalar_to_string(val, decimal_sep)).collect::<Result<_, _>>()?;
             rows.push(parsed_row);
         }
         let headers = if let Some(h) = &p.headers {
@@ -148,7 +166,10 @@ pub(super) fn extract_tidy_data(p: &ImportTidyLongParams, policy: &ExternalPathP
         } else {
             return Err(EngineError::with_code(ErrorCode::BadInput, "table.importTidyLong requires `headers` when `rows` is empty"));
         };
-        return Ok(TidyInputData { headers, rows, decimal_sep: explicit_dec.unwrap_or('.') });
+        return Ok(TidyInputData { headers, rows, decimal_sep });
+    }
+    if p.headers.is_some() {
+        return Err(crate::cmd::helpers::bad_input_ptr("/headers", "`headers` applies only with `rows`, not `csv` or `path`"));
     }
 
     let text = if let Some(inline) = &p.csv {
@@ -252,3 +273,97 @@ pub(crate) fn exec_import_tidy_long(ctx: &mut Ctx<'_>, p: ImportTidyLongParams) 
 // ---------------------------------------------------------------------------
 // 26–28. table.randomizeGroups, table.randomSampleRows, table.simulateDistributions
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{CellValue, SheetId, TableArchetype};
+    use serde_json::json;
+
+    use crate::Session;
+
+    #[test]
+    fn f34_import_tidy_long_json_numbers_respect_comma_decimal_separator() {
+        let mut session = Session::new();
+        session
+            .execute(
+                "table.importTidyLong",
+                json!({
+                    "sheet_id": "tidy-eu",
+                    "target_kind": "Column",
+                    "decimal_sep": ",",
+                    "headers": ["Group", "Value"],
+                    "rows": [
+                        ["Ctrl", 1.5],
+                        ["Ctrl", 1.234],
+                        ["Ctrl", -2.5e-4],
+                        ["Ctrl", 1e-5],
+                        ["Ctrl", "3,75"]
+                    ],
+                    "group_col": "Group",
+                    "value_col": "Value"
+                }),
+            )
+            .unwrap();
+
+        let ds = session.document().data_sheet(&SheetId::new("tidy-eu")).unwrap();
+        let TableArchetype::Column(col) = &ds.archetype else { panic!("expected Column archetype") };
+        let vals: Vec<&CellValue> = col.data_sets[0].cells.iter().map(|r| &r[0].value).collect();
+        assert_eq!(vals[0], &CellValue::Number(1.5), "JSON 1.5 with decimal_sep=',' must remain 1.5");
+        assert_eq!(vals[1], &CellValue::Number(1.234), "JSON 1.234 with decimal_sep=',' must not become 1234.0");
+        assert_eq!(vals[2], &CellValue::Number(-2.5e-4), "JSON -2.5e-4 with decimal_sep=','");
+        assert_eq!(vals[3], &CellValue::Number(1e-5), "JSON 1e-5 with decimal_sep=','");
+        assert_eq!(vals[4], &CellValue::Number(3.75), "locale string '3,75' with decimal_sep=','");
+
+        // In MultipleVariables, `replicate_col` strictly requires `decimal_sep` (F29 `parse_replicate_number`).
+        // JSON number 1.5 must format as "1,5" under decimal_sep="," instead of becoming Text("1.5").
+        let mut s_mv = Session::new();
+        s_mv.execute(
+            "table.importTidyLong",
+            json!({
+                "sheet_id": "tidy-mv-eu",
+                "target_kind": "MultipleVariables",
+                "decimal_sep": ",",
+                "headers": ["Group", "Rep", "Value"],
+                "rows": [
+                    ["Ctrl", 1.5, 1.5],
+                    ["Ctrl", 2.5, 1.234],
+                    ["Ctrl", "1.5", -2.5e-4]
+                ],
+                "group_col": "Group",
+                "replicate_col": "Rep",
+                "value_col": "Value"
+            }),
+        )
+        .unwrap();
+        let ds_mv = s_mv.document().data_sheet(&SheetId::new("tidy-mv-eu")).unwrap();
+        let TableArchetype::MultipleVariables(mv) = &ds_mv.archetype else { panic!("expected MultipleVariables archetype") };
+        let rep_var = mv.variables.iter().find(|v| v.title == "Rep").expect("Rep variable");
+        assert_eq!(rep_var.cells[0].value, CellValue::Number(1.5), "JSON replicate 1.5 with decimal_sep=','");
+        assert_eq!(rep_var.cells[1].value, CellValue::Number(2.5), "JSON replicate 2.5 with decimal_sep=','");
+        assert_eq!(rep_var.cells[2].value, CellValue::Text(String::from("1.5")), "string replicate '1.5' stays verbatim under decimal_sep=','");
+    }
+
+    #[test]
+    fn f34_import_tidy_long_json_numbers_default_dot_decimal() {
+        let mut session = Session::new();
+        session
+            .execute(
+                "table.importTidyLong",
+                json!({
+                    "sheet_id": "tidy-us",
+                    "target_kind": "Column",
+                    "headers": ["Group", "Value"],
+                    "rows": [["Ctrl", 1.5], ["Ctrl", 1.234], ["Ctrl", -2.5e-4]],
+                    "group_col": "Group",
+                    "value_col": "Value"
+                }),
+            )
+            .unwrap();
+
+        let ds = session.document().data_sheet(&SheetId::new("tidy-us")).unwrap();
+        let TableArchetype::Column(col) = &ds.archetype else { panic!("expected Column archetype") };
+        assert_eq!(col.data_sets[0].cells[0][0].value, CellValue::Number(1.5));
+        assert_eq!(col.data_sets[0].cells[1][0].value, CellValue::Number(1.234));
+        assert_eq!(col.data_sets[0].cells[2][0].value, CellValue::Number(-2.5e-4));
+    }
+}

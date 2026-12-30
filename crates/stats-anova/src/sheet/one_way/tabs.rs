@@ -201,7 +201,7 @@ pub(crate) fn augment_pairwise_tabs_with_lognormal_ratios(out: &mut ResultSheet,
 }
 
 pub(crate) fn build_variance_homogeneity_tab(vt: &VarianceHomogeneityResult, is_summary: bool, p_fmt: PValueFormat, alpha: f64) -> ResultTab {
-    let mut tab = TabBuilder::new("variance-homogeneity", "Test for homogeneity of variances", ResultTabKind::Diagnostics).headers([
+    let mut tab = TabBuilder::new("variance-homogeneity", "Test for Homogeneity of Variances", ResultTabKind::Diagnostics).headers([
         "Statistic",
         "DFn / df",
         "DFd",
@@ -280,7 +280,7 @@ pub(crate) fn build_one_way_tab(res: &OneWayAnovaResult, include_effect: bool, c
         row_resid.extend(vec![ResultCell::Empty; 6]);
         row_total.extend(vec![ResultCell::Empty; 6]);
     }
-    let tab = TabBuilder::new("anova-table", "ANOVA summary", ResultTabKind::AnovaTable)
+    let tab = TabBuilder::new("anova-table", "ANOVA Summary", ResultTabKind::AnovaTable)
         .headers(headers)
         .row("Treatment (between columns)", row_treat)
         .row("Residual (within columns)", row_resid)
@@ -311,7 +311,7 @@ pub(crate) fn append_one_way_multiplicity(
         push_scalar(out, "Linear trend F", None, trend.f_statistic);
         push_scalar(out, "Linear trend P", None, trend.p_value);
         out.tabs.push(
-            TabBuilder::new("linear-trend", "Test for linear trend", ResultTabKind::MultipleComparisons)
+            TabBuilder::new("linear-trend", "Test for Linear Trend", ResultTabKind::MultipleComparisons)
                 .headers(["Slope", "R squared", "F", "P value"])
                 .row(
                     "Linear trend",
@@ -327,6 +327,6 @@ pub(crate) fn append_one_way_multiplicity(
         return Ok(());
     }
     let details = compare_groups_pairwise_with_confidence(inputs, ms_within, df_within, mult, confidence)?;
-    push_pairwise_outputs(out, &details, "Multiple comparisons", p_fmt, confidence);
+    push_pairwise_outputs(out, &details, "Multiple Comparisons", p_fmt, confidence);
     Ok(())
 }

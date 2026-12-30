@@ -2,7 +2,7 @@
 
 Every command executed by `curvebook-engine` (`Session::execute`), bound to UI shortcuts/menus (`UI_COMMANDS`), exposed through `curvebook-mcp`, recorded in crash-recovery journals (`ops.journal`), or scripted in `curvebook.batch.v1` manifests uses a canonical **command ID**.
 
-The authoritative generated list of all current engine commands is maintained at [`docs/commands.md`](commands.md) (generated via `cargo xtask commands` and verified in CI via `cargo xtask commands --check`); UI-only commands are listed in the generated `crates/mcp/src/ui_catalog.rs` (`cargo xtask ui-commands --check`). Never duplicate full command tables manually in prose.
+The authoritative generated list of all current engine commands is maintained at [`docs/commands.md`](commands.md) (generated via `cargo xtask commands` and verified in CI via `cargo xtask commands --check`); UI-only commands are single-sourced in [`crates/ui-nav/src/ui_commands/mod.rs`](../crates/ui-nav/src/ui_commands/mod.rs) (`UI_COMMANDS`, re-exported by `curvebook-ui-egui` and `curvebook-mcp`). Never duplicate full command tables manually in prose.
 
 ---
 

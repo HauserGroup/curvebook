@@ -161,6 +161,9 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
         UiIntent::SetLauncherOpen { open } => {
             app.egui_views.launcher_open = open;
             app.nav.welcome.open = open;
+            if open {
+                app.egui_views.welcome_hub.focus_requested = true;
+            }
         }
         UiIntent::SyncLeadingWidth { width_pt } => {
             let clamped = pane_spec(SidePaneId::Navigator).clamp_width(width_pt);
@@ -169,6 +172,9 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
         UiIntent::SyncTrailingWidth { width_pt } => {
             let clamped = pane_spec(SidePaneId::Inspector).clamp_width(width_pt);
             app.egui_views.trailing_width_pt = Some(clamped);
+        }
+        UiIntent::SyncNavSplitFraction { fraction } => {
+            app.egui_views.leading_dock.nav_split_fraction = crate::workspace_prefs::clamp_nav_split_fraction(fraction);
         }
         UiIntent::ToggleLeadingCollapsedRail => {
             if !app.nav.navigator_open {

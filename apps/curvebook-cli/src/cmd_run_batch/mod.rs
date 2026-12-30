@@ -59,6 +59,7 @@ pub(super) struct ParsedCommand {
 
 pub(super) struct BatchInputSpec {
     pub(super) csv_path: PathBuf,
+    pub(super) is_tsv_hint: bool,
     pub(super) sheet: Option<String>,
     pub(super) kind: Option<String>,
     pub(super) subcolumn_mode: Option<String>,

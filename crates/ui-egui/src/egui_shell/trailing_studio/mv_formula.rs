@@ -358,6 +358,43 @@ fn render_mv_variable_selector(
     });
 }
 
+/// Keep the selection, and with it the draft, on the same variable when columns were added or removed.
+///
+/// "New column" is stored as the number after the last column, so it moves with the column count.
+fn follow_moved_columns(ds: &DataSheet, mv: &MultipleVariablesTable, state: &mut MvFormulaStudioState) {
+    let same_titles = state.synced_titles.iter().eq(mv.variables.iter().map(|v| &v.title));
+    if state.synced_sheet.as_ref() == Some(&ds.id) && same_titles {
+        return;
+    }
+    let titles: Vec<String> = mv.variables.iter().map(|v| v.title.clone()).collect();
+    let before = std::mem::replace(&mut state.synced_titles, titles);
+    let added = state.added_title.take();
+    if state.synced_sheet.as_ref() != Some(&ds.id) || before.is_empty() || before.len() == mv.variables.len() {
+        return;
+    }
+    let now_at = |column: usize| before.get(column).and_then(|title| state.synced_titles.iter().position(|t| t == title));
+    let previous = now_at(state.prev_selected_col);
+    let selected = if state.selected_col == before.len() {
+        // The applied column takes over the selection; otherwise the draft is still for a new one.
+        let last = state.synced_titles.len().saturating_sub(1);
+        let is_added = added.is_some() && state.synced_titles.last() == added.as_ref();
+        Some(if is_added { last } else { state.synced_titles.len() })
+    } else {
+        now_at(state.selected_col)
+    };
+    if let Some(column) = previous {
+        state.prev_selected_col = column;
+    }
+    match selected {
+        Some(column) => {
+            state.selected_col = column;
+            state.synced_col = state.synced_col.map(|_| column);
+        }
+        // The variable is gone, and its draft must not land on another one.
+        None => state.synced_col = None,
+    }
+}
+
 fn sync_mv_formula_drafts(ds: &DataSheet, mv: &MultipleVariablesTable, active_col: usize, state: &mut TrailingStudioEguiState) {
     let col_count = mv.variables.len();
     let current_source = mv.variables.get(active_col).map(|v| &v.source);
@@ -606,6 +643,7 @@ pub(super) fn render_mv_formula_studio(
     let editable = ctx_in.enabled && !ds.frozen;
     let frozen_reason = ds.frozen.then_some(tr(locale, "studio.disabled.sheet_frozen_ro"));
     let col_count = mv.variables.len();
+    follow_moved_columns(ds, mv, &mut state.mv);
     // Allow `state.mv.selected_col == col_count` to represent creating a brand-new calculated column (`AUD-09-18`).
     if state.mv.selected_col > col_count {
         state.mv.selected_col = 0;
@@ -643,9 +681,15 @@ pub(super) fn render_mv_formula_studio(
             tooltip: None,
         },
     ];
-    if let Some(next_sub) =
-        crate::egui_shell::ui_kit::underline_tab_bar(ui, tokens, meta, &tab_specs, state.mv.sub_tab, crate::inspect::ZLayer::Workspace)
-    {
+    if let Some(next_sub) = crate::egui_shell::ui_kit::underline_tab_bar_with_enabled(
+        ui,
+        tokens,
+        meta,
+        &tab_specs,
+        state.mv.sub_tab,
+        ctx_in.enabled,
+        crate::inspect::ZLayer::Workspace,
+    ) {
         state.mv.sub_tab = next_sub;
     }
     ui.add_space(tokens.metrics.space_xxs);
@@ -772,7 +816,7 @@ pub(super) fn render_mv_formula_studio(
             };
             let mut params = json!({
                 "sheet_id": ds.id.as_str(),
-                "title": title,
+                "title": title.as_str(),
                 "formula": state.mv.formula_draft.trim(),
             });
             if !creating_new_col
@@ -783,6 +827,7 @@ pub(super) fn render_mv_formula_studio(
             }
             if creating_new_col {
                 state.mv.saved_new_calc_draft = None;
+                state.mv.added_title = Some(title.clone());
             }
             state.mv.draft_dirty = false;
             intents.push_engine("table.setCalculatedVariable", params);

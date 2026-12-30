@@ -60,11 +60,17 @@ impl ContingencyTable {
         match &cell.value {
             CellValue::Empty => Ok(None),
             CellValue::Number(v) if v.is_finite() && *v >= 0.0 && v.fract() == 0.0 && *v < ((1_u128 << 64) as f64) => Ok(Some(*v as u64)),
+            CellValue::Number(v) if v.is_finite() && *v >= 0.0 && v.fract() != 0.0 => Err(DocError::InvalidCellValue {
+                archetype: TableKind::Contingency,
+                row,
+                col,
+                reason: "contingency tests require whole-number raw counts, not percentages or decimals",
+            }),
             _ => Err(DocError::InvalidCellValue {
                 archetype: TableKind::Contingency,
                 row,
                 col,
-                reason: "contingency table cells must be non-negative integer counts",
+                reason: "contingency tests require non-negative whole-number raw counts, not percentages or decimals",
             }),
         }
     }

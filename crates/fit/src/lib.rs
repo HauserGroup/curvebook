@@ -53,9 +53,9 @@ pub use curvebook_fit_models::{
     EquationCategory, FitError, FitIdentifiability, FitStatus, HookContext, MAX_DSL_PARAMETERS, MultivarExtractionSpec, NESTED_EQUATION_EDGES,
     NestedEquationEdge, NestingRelation, ParameterNote, ParametricModel, UnknownResponse, builtin_equation_formula, builtin_nesting_relation,
     canonical_builtin_equation_id, check_duplicate_definitions, collapse_datasets_to_row_means, diagnose_expression, enforce_summary_mode_matrix,
-    extract_datasets_from_sheet, extract_datasets_from_sheet_multi, extract_datasets_from_sheet_with_options, filter_datasets_by_range,
-    format_linear_regression_equation_tex, format_model_equation_tex, format_model_equation_tex_for_dataset, format_number_sig_figs,
-    format_polynomial_equation_tex, get_builtin_model, integrate_rk45, list_builtin_equations, nested_builtin_partners,
+    extract_datasets_from_sheet, extract_datasets_from_sheet_multi, extract_datasets_from_sheet_with_options, extract_mv_curve_keys,
+    filter_datasets_by_range, format_linear_regression_equation_tex, format_model_equation_tex, format_model_equation_tex_for_dataset,
+    format_number_sig_figs, format_polynomial_equation_tex, get_builtin_model, integrate_rk45, list_builtin_equations, nested_builtin_partners,
 };
 pub use diagnostics::{
     AiccComparisonResult, CovarianceDiagnostics, ExtraSumOfSquaresResult, HomoscedasticityResult, InformationCriteria, LackOfFitResult,
@@ -74,10 +74,11 @@ pub use linear::{
     duplicate_pair_repeatability_sd, interpolate_x_from_y, simple_linear_regression, working_hotelling_multiplier,
 };
 pub use result::{
-    RawXScaleWarning, compare_nonlinear_analysis_vs_horizontal_line, detect_dose_response_x_scale_mismatch, detect_log_x_scale_mismatch,
-    detect_log_x_scale_mismatch_datasets, detect_raw_non_log10_x_scale, execute_analysis, execute_analysis_cancellable, execute_linear_analysis,
-    execute_nonlinear_analysis, execute_nonlinear_analysis_cancellable, is_log_x_equation_id, log_x_counterpart_equation_id,
-    non_log_counterpart_equation_id, resolve_model_from_spec, suggested_default_dose_response_equation,
+    ActiveConstraintSummary, RawXScaleWarning, compare_nonlinear_analysis_vs_horizontal_line, detect_dose_response_x_scale_mismatch,
+    detect_log_x_scale_mismatch, detect_log_x_scale_mismatch_datasets, detect_raw_non_log10_x_scale, execute_analysis, execute_analysis_cancellable,
+    execute_linear_analysis, execute_nonlinear_analysis, execute_nonlinear_analysis_cancellable, format_constraint_number, is_log_x_equation_id,
+    log_x_counterpart_equation_id, non_log_counterpart_equation_id, resolve_model_from_spec, suggested_default_dose_response_equation,
+    summarize_active_constraints,
 };
 pub use solver::{
     ContrastCiMethod, CurveParameterContrastReport, FitFlagOutcome, FittedDatasetResult, FittedParameterSummary, GreedyHessianReduction,

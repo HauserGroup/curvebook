@@ -524,9 +524,16 @@ pub(in crate::egui_shell) fn render_dataset_checklist_with_title(
     source_sheet_id: Option<&SheetId>,
     selected_data_sets: &[usize],
     show_title: bool,
+    one_sample_explicit: bool,
     intents: &mut PendingUiIntents,
 ) {
     let titles = column_titles_for_draft(doc, source_sheet_id);
+    let all_selected = if one_sample_explicit {
+        !titles.is_empty() && selected_data_sets.len() == titles.len() && (0..titles.len()).all(|i| selected_data_sets.contains(&i))
+    } else {
+        selected_data_sets.is_empty()
+            || (!titles.is_empty() && selected_data_sets.len() == titles.len() && (0..titles.len()).all(|i| selected_data_sets.contains(&i)))
+    };
     if show_title {
         if titles.is_empty() {
             return;
@@ -537,15 +544,15 @@ pub(in crate::egui_shell) fn render_dataset_checklist_with_title(
                 "Choose which data columns are included in this analysis. Unchecked columns remain untouched in the source table.",
             );
             row.ui.add_space(row.tokens.metrics.space_md);
-            if row.modal_checkbox("edit.dataset.all", "All Data Sets / Columns", selected_data_sets.is_empty(), &ControlEnablement::enabled()) {
+            if row.modal_checkbox("edit.dataset.all", "All Data Sets / Columns", all_selected, &ControlEnablement::enabled()) {
                 intents.push(UiIntent::StatParams(StatParamsIntent::SelectAllDatasets));
             }
         });
-    } else if form.modal_checkbox("edit.dataset.all", "All Data Sets / Columns", selected_data_sets.is_empty(), &ControlEnablement::enabled()) {
+    } else if form.modal_checkbox("edit.dataset.all", "All Data Sets / Columns", all_selected, &ControlEnablement::enabled()) {
         intents.push(UiIntent::StatParams(StatParamsIntent::SelectAllDatasets));
     }
     let items = titles.iter().enumerate().map(|(idx, col_title)| {
-        let on = selected_data_sets.is_empty() || selected_data_sets.contains(&idx);
+        let on = if selected_data_sets.is_empty() { if one_sample_explicit { idx == 0 } else { true } } else { selected_data_sets.contains(&idx) };
         CheckItem::new(format!("edit.dataset.{idx}"), col_title.as_str(), on, idx)
     });
     form.check_list(items, |idx| {
@@ -562,7 +569,8 @@ pub(super) fn render_dataset_checklist(
     intents: &mut PendingUiIntents,
 ) {
     let mut form = FormCtx::modal(ui, tokens, meta);
-    render_dataset_checklist_with_title(&mut form, doc, spec.source_sheet_id.as_ref(), &spec.selected_data_sets, true, intents);
+    let one_sample_explicit = matches!(&spec.kind, AnalysisKind::TwoGroupComparison(tg) if tg.method.is_one_sample());
+    render_dataset_checklist_with_title(&mut form, doc, spec.source_sheet_id.as_ref(), &spec.selected_data_sets, true, one_sample_explicit, intents);
 }
 
 /// Resolve the source [`DataSheet`] for an analysis, delegating to [`ProjectDocument::resolve_source_data_sheet`]

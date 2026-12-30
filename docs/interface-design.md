@@ -6,7 +6,7 @@ The test for every rule here: can a bench scientist who has never opened CurveBo
 
 ## How to read this spec
 
-- **Rule IDs.** Interaction rules are `I<section>.<n>` (`I5.1`); usability guidelines are `U1`–`U12`. Cite IDs in reviews, code comments, and pull requests. IDs are never reused.
+- **Rule IDs.** Interaction rules are `I<section>.<n>` (`I5.1`); usability guidelines are `U1`–`U13`. Cite IDs in reviews, code comments, and pull requests. IDs are never reused.
 - **Strength.** **MUST** / **MUST NOT** are binding; **SHOULD** means "do this unless the pull request states a reason"; **MAY** is optional (RFC 2119 / RFC 8174).
 - **Rationale.** New or amended rules state their rationale in one line, distinguishing empirical evidence from CurveBook craft convention (see [`design-philosophy.md` §2](design-philosophy.md#2-taking-a-position-and-showing-our-work) and [`design-philosophy-sources.md`](design-philosophy-sources.md#curvebooks-own-choices)).
 - **Check.** Each rule ends with how it is checked: a named **gate**, a named **test**, or **review**.
@@ -76,7 +76,7 @@ Shortcuts resolve through four layers. A higher layer always wins, and a lower l
   - **Menu organization ([`design-philosophy-sources.md` Decision #5](design-philosophy-sources.md#decision-log)):** Menus MUST group commands by scientist task and target object — never mirroring internal crate or storage architecture (`DP1`) — break long menus into small bounded sections with named section headers (`DP2.2`), and stay **at most 2 levels deep** (top-level menu → one submenu level), even under narrow-width overflow (`DP2.1`, `ID14`).
   - **Bilingual command-palette search ([`design-philosophy-sources.md` Decision #7](design-philosophy-sources.md#decision-log)):** Command-palette search MUST index canonical English terms, rich aliases, and localized synonyms (`syn.<id>` in [`catalog.tsv`](../crates/ui-egui/locales/catalog.tsv), see [`localization.md`](localization.md)) across commands, analyses, and equations, and MUST keep both the canonical name and a brief description visible even on ellipsized rows (`DP2.3`).
   *Rationale (empirical):* task-aligned shallow menus with named sections avoid serial-position amnesia and deep-navigation overhead (Grudin, 1989; Larson & Czerwinski, 1998; Uddin & Gutwin, 2021; `DP1`, `DP2.1`–`DP2.2`), and bilingual alias indexing overcomes first-try vocabulary mismatch (Furnas et al., 1987; Guo, 2018; `DP2.3`). *Check: gate `check_region_control_budgets` in `verify_egui_frame_parity`; menu-depth and command-palette alias tests (`R36.4`, `R36.6`); review.*
-- **I4.4 Primary sheet browser and footer fast-switch route.** The Project Navigator is the primary sheet browser. **Family** shows lineage; split-pane headers assign panes; and the bottom status footer hosts a navigation cluster (Navigator toggle, Back/Forward history, Gallery toggle, five sheet-kind buttons with per-kind MRU recall, and a permanent sheet selector) as a fast-switch shortcut route alongside the Navigator (exempted under U10). *Check: review.*
+- **I4.4 Primary sheet browser and footer fast-switch route.** The Project Navigator is the primary sheet browser. **Linked sheets** shows the scoped sheet's sources and downstream sheets; split-pane headers assign panes; and the bottom status footer hosts a navigation cluster (Navigator toggle, Back/Forward history, Gallery toggle, five sheet-kind buttons with per-kind MRU recall, and a permanent sheet selector) as a fast-switch shortcut route alongside the Navigator (exempted under U10). *Check: review.*
 - **I4.5 Prefer Undo to confirmation.** Reversible actions — including deleting a leaf sheet that has zero downstream dependents (`ID15`) — MUST execute immediately and be reversible via Undo without a confirmation dialog. Reserve confirmation dialogs for actions with cascading downstream impact (such as deleting a sheet with downstream dependents) or truly irreversible actions (overwriting a file, discarding unsaved work). Confirmation dialogs MUST name what will be lost, use a named destructive action button (never bare **Yes**/**OK**), and MUST NOT bind bare `Return`/`Enter` to confirm destructive execution (`I5.2`, [`DP4.4`](design-philosophy.md#dp4-immediate-reversible-and-slip-resistant), `ID15`). *Rationale (empirical):* habitual Yes/No dialogs fail to stop slips, whereas immediate Undo plus deliberate friction on irreversible actions prevents accidental data loss (Norman, 1983; `DP4.4`). *Check: review; destructive-action tests (`R36.5`).*
 - **I4.6 Open on the work.** A new project opens with the Project Navigator open and the Trailing Studio (Inspector) collapsed to its rail. The Inspector opens when the user selects something that has settings, or pins it, and the app remembers its last state. Graphs and layouts open at **Fit** in every pane, single or split. *Check: human-path test (`R29.1`, `R29.8`).*
 - **I4.7 Disable, don't hide, within one context.** For a given sheet type, the set of toolbar and Inspector actions MUST stay the same while the selection or state changes. An action that applies to the sheet but not to the current selection (for example **Delete** with nothing selected) is shown disabled, with a tooltip that says why, rather than hidden. Hiding it moves the controls beside it and leaves the user wondering where it went. Switching to another sheet type may change the set (I4.3). *Check: human-path test that changes the selection on one sheet and asserts that the action strip's widget IDs and rectangles are unchanged.*
@@ -201,9 +201,9 @@ These principles explain the rules above. They are rationale, not separate rules
 
 ---
 
-## 11. Usability guidelines (U1–U12)
+## 11. Usability guidelines
 
-Use these twelve guidelines when you design or review a dialog, menu, analysis flow, or message, and to rate the app as a whole.
+Use these guidelines when you design or review a dialog, menu, analysis flow, or message, and to rate the app as a whole.
 
 | ID | Guideline | Check by inspection | Basis |
 |---|---|---|---|
@@ -216,9 +216,10 @@ Use these twelve guidelines when you design or review a dialog, menu, analysis f
 | **U7** | **Messages say what happened and what to do.** | Messages follow I7.1–I7.3. | Nielsen 9; W3C COGA |
 | **U8** | **Recognise, don't recall.** | Options appear where they are needed. Analyses and commands can be found by search. Settings people often need are not hidden under **Advanced**. | Nielsen 6; Shneiderman 8 |
 | **U9** | **Keep common tasks short; offer shortcuts.** | Count the steps for each key task (§11.3) and justify every added step. Frequent actions have shortcuts that menus and the palette show (I2.4). | Nielsen 7; Shneiderman 2; Card, Moran & Newell 1980 |
-| **U10** | **Show only what matters.** | Labels stay short (I6.4). Rare options sit behind progressive disclosure. **One home per action:** no two visible, enabled workspace controls perform the same user action on the same effective target (scoped per pane in split view) with the same outcome-affecting options. **Declared catalogue exemptions:** the menu bar, command palette, keyboard shortcuts, the **captioned-group toolbar band**, and the **footer navigation cluster** (Navigator/Inspector toggles, Back/Forward, Gallery toggle, five kind buttons, and permanent sheet selector) are excluded from this workspace duplicate guard as stable global command and navigation catalogues; however, the toolbar band MUST have zero internal duplicates across its own groups, and strict one-home remains enforced across all workspace surfaces (Project Navigator, Family pane, Trailing Studio, Center Stage, banners, and floating notes). Workspace inventory: [`evidence/user-interface.md`](evidence/user-interface.md#workspace-control-inventory--one-home-per-action-audit-u10-r271a). | Nielsen 8; Sweller et al. 1998; Cockburn et al. 2007 |
+| **U10** | **Show only what matters.** | Labels stay short (I6.4). Rare options sit behind progressive disclosure. **One home per action:** no two visible, enabled workspace controls perform the same user action on the same effective target (scoped per pane in split view) with the same outcome-affecting options. **Declared catalogue exemptions:** the menu bar, command palette, keyboard shortcuts, the **captioned-group toolbar band**, and the **footer navigation cluster** (Navigator/Inspector toggles, Back/Forward, Gallery toggle, five kind buttons, and permanent sheet selector) are excluded from this workspace duplicate guard as stable global command and navigation catalogues; however, the toolbar band MUST have zero internal duplicates across its own groups, and strict one-home remains enforced across all workspace surfaces (Project Navigator, Linked sheets pane, Trailing Studio, Center Stage, banners, and floating notes). Workspace inventory: [`evidence/user-interface.md`](evidence/user-interface.md#workspace-control-inventory--one-home-per-action-audit-u10-r271a). | Nielsen 8; Sweller et al. 1998; Cockburn et al. 2007 |
 | **U11** | **The scientist stays in control.** | Nothing changes the user's source data, chosen method, or files without an explicit action (derived results recompute per I8.3). Analyses never switch method silently. Every dialog can be cancelled. | Nielsen 3; Shneiderman 7; ISO controllability |
 | **U12** | **Help is findable and correct.** | Tooltips, in-app hints, and the manual use the interface's own labels (I6.1). The manual follows [`documentation-design.md`](documentation-design.md). | Nielsen 10; ISO learnability |
+| **U13** | **Keep familiar work easy as capabilities grow.** | Compare a task that uses the change with a familiar task that does not. Use the [complexity review](#114-complexity-review-u13) to identify and justify any extra decisions, interruptions or relearning. | CurveBook design convention ([DP2.5](design-philosophy.md#dp25-grow-capability-without-growing-complexity)) |
 
 ### 11.1 Rating
 
@@ -232,11 +233,11 @@ For each guideline record **Met**, **Partly met** (met on some surfaces or steps
 | 3 | Major; high priority, fix before the next release |
 | 4 | Catastrophic; blocks a key task, fix before merging |
 
-The ratings across U1–U12 form CurveBook's usability profile; do not collapse them into one score. Whole-app profiles are dated and recorded in [`evidence/user-interface.md`](evidence/user-interface.md).
+The ratings across U1–U13 form CurveBook's usability profile; do not collapse them into one score. Whole-app profiles are dated and recorded in [`evidence/user-interface.md`](evidence/user-interface.md).
 
 ### 11.2 Reviewing a change
 
-A pull request that adds or changes a dialog, menu, analysis flow, shortcut, or user-facing message MUST fill in the **Usability** section of the [pull-request template](../.github/pull_request_template.md): which of U1–U12 and which `I` rules (including the §9.1 accessibility failure modes) it affects, how it meets them, and any Cognitive Dimensions (§12) or walkthrough (§13) risk for multi-step or linked-sheet workflows. *Check: review.*
+A pull request that adds or changes a dialog, menu, analysis flow, shortcut, or user-facing message MUST fill in the **Usability** section of the [pull-request template](../.github/pull_request_template.md): which of U1–U13 and which `I` rules (including the §9.1 accessibility failure modes) it affects, how it meets them, and any Cognitive Dimensions (§12) or walkthrough (§13) risk for multi-step or linked-sheet workflows. *Check: review.*
 
 - **Wireframe / bounding-box "squint check" (layout before polish):** Before polishing colour or typography on any new or revised panel, inspector, or dialog, evaluate the surface as plain bounding boxes and verify three structural checks: (1) alignment stops snap cleanly to at most three vertical rails ([`design-language.md` V4.11](design-language.md#4-spacing-metrics-and-target-sizes)), (2) every group has explicit visual boundaries with outer gaps wider than inner gaps (`V4.3`, `V4.10`, `I5.8`), and (3) local density stays balanced with no tight clumps or multi-row wrapping pill clouds (`I5.7`). *Rationale (empirical):* alignment stops, explicit group boundaries, and local-density balance govern visual scanning before colour or typography is applied (Tullis, 1983; Parush, Nadir & Shtub, 1998; Ngo, Teo & Byrne, 2003; `DP3`).
 
@@ -254,11 +255,31 @@ Count every click, key press, and decision from an empty project to the result. 
 
 The recorded baseline lives in [`evidence/user-interface.md`](evidence/user-interface.md#usability-step-count-baseline-u9-r1060-post-overhaul-recount-r277-r2914--visual-review-12).
 
+### 11.4 Complexity review (U13)
+
+Walk through both tasks before and after the change. For example, when adding a fit equation, check how a scientist finds it and whether fitting a familiar curve now takes more searching or setup. Record any added effort and the reason for it in the existing **Usability** review (§11.2). In a whole-app baseline audit, compare paired routine and specialist tasks against the U9 baseline (§11.3); **Transfer** and **Disruption** apply when evaluating a proposed change.
+
+| Question | What to check |
+|---|---|
+| **Necessity** | What scientific or workflow problem does this solve, and what happens if we leave it out? |
+| **Visibility** | Who needs to see it, when and how often? What warrants a permanent place on screen? |
+| **Defaults** | Can a defensible default remove a decision? Which facts must the scientist supply? |
+| **Integration** | Can an existing command, group or workflow accommodate the capability? |
+| **Impact** | What extra scanning, decisions or interruptions face someone who never uses it? |
+| **Simplification** | Which steps or controls can we consolidate or remove? |
+| **Discoverability** | How will a first-time user find it? How will a returning user recognise modified settings in a collapsed group, inactive tab or reopened sheet? |
+| **Familiarity** | Are common commands placed where returning CurveBook users and scientists following familiar bench conventions look first? |
+| **Transfer** | After this change, which existing terms, action sequences and shortcuts are preserved without regression, and which change behaviour? |
+| **Disruption** | What benefit justifies any extra navigation or relearning? |
+| **Scientific integrity** | Can the scientist still see consequential assumptions, exclusions, warnings, constraints and non-default settings in time to act and reconstruct how the result was obtained? |
+
+*Rationale (CurveBook convention).* A smaller toolbar can force repeated searches. Judge the effort of completing each task, including the cost of relearning it. *Check by review.*
+
 ---
 
 ## 12. Cognitive Dimensions check (Green & Petre, 1996)
 
-U1–U12 catch problems on one screen. The Cognitive Dimensions catch structural friction across linked tables, analyses, graphs, and layouts. Check these five whenever a workflow spans several sheets or revises earlier choices:
+The §11 guidelines cover individual screens and the effort of completing familiar tasks. The Cognitive Dimensions catch structural friction across linked tables, analyses, graphs, and layouts. Check these five whenever a workflow spans several sheets or revises earlier choices:
 
 | Dimension | Question for CurveBook |
 |---|---|

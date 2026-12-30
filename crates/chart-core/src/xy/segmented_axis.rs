@@ -278,11 +278,15 @@ pub(crate) fn configure_plot_rect_for_y_ticks(
 
     let left_base: f64 = if has_y_title { 56.0 } else { 42.0 };
     let has_right_y2 = has_y2 || y2_title_len > 0;
-    let right_base: f64 = match (has_right_y2, right_gutter_w) {
-        (true, Some(box_w)) => 48.0 + box_w + 12.0,
-        (true, None) => 56.0,
-        (false, Some(box_w)) => (box_w + 12.0).max(86.0),
-        (false, None) => 20.0,
+    let right_base: f64 = match (has_right_y2, right_legend_w, fit_summary_w_pt) {
+        (true, Some(lw), Some(fw)) => 48.0 + lw.max(fw) + 12.0,
+        (true, Some(lw), None) => 48.0 + lw + 12.0,
+        (true, None, Some(fw)) => 48.0 + fw + 10.0,
+        (true, None, None) => 56.0,
+        (false, Some(lw), Some(fw)) => (lw.max(fw) + 12.0).max(86.0),
+        (false, Some(lw), None) => (lw + 12.0).max(86.0),
+        (false, None, Some(fw)) => fw + 10.0,
+        (false, None, None) => 20.0,
     };
     let title_lines = crate::cartesian::title_line_count(&graph.spec.title);
     let top_base = if has_title { (style.title_pt + 20.0) + (title_lines.saturating_sub(1) as f64) * (style.title_pt * 1.20) } else { 18.0 }

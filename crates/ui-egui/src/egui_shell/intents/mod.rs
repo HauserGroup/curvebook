@@ -246,6 +246,9 @@ pub enum UiIntent {
     SyncTrailingWidth {
         width_pt: f32,
     },
+    SyncNavSplitFraction {
+        fraction: f32,
+    },
     ToggleLeadingCollapsedRail,
     ToggleTrailingCollapsedRail,
     OpenInspector,
@@ -473,6 +476,7 @@ pub enum UiIntent {
     UpdateExportDocxState(Box<ExportDocxState>),
     SaveExportFigureDefault,
     RestoreExportFigureDefaults,
+    SaveImportWizardPreset(Option<Box<crate::dialogs_canvas::ImportWizardSavedPreset>>),
     UpdatePrintDialogState(Box<PrintDialogState>),
     UpdateCreateGraphState(Box<CreateGraphDialogState>),
     UpdateEqualizeScalingState(Box<EqualizeScalingDialogState>),
@@ -775,12 +779,13 @@ impl PendingUiIntents {
     /// Enqueue `table.setVariableRole` with the active locale's decimal separator, so text such as
     /// `2,5` typed under a comma locale is re-read as 2.5 (`CB-1424`).
     pub fn push_variable_role(&mut self, sheet_id: &SheetId, col: usize, role: &str, decimal_separator: char) {
+        let include_sep = matches!(role.trim().to_ascii_lowercase().as_str(), "continuous" | "auto");
         self.push_exec(EngineCommand::TableSetVariableRole(curvebook_engine::cmd::table::SetVariableRoleParams {
             sheet_id: sheet_id.as_str().to_owned(),
             col: Some(curvebook_engine::cmd::table::ColRef::Index(col)),
             title: None,
             role: role.to_owned(),
-            decimal_separator: Some(decimal_separator.to_string()),
+            decimal_separator: include_sep.then(|| decimal_separator.to_string()),
         }));
     }
 
@@ -806,7 +811,9 @@ impl PendingUiIntents {
         let pending = std::mem::take(&mut self.queue);
         let prev_seq = app.mutation_seq();
         let prev_active = app.session.document().active_sheet_id.clone();
+        let prev_notice_id = app.canvas_dialogs.active_notice().map(|n| n.event_id);
         let mut needs_sync = false;
+        let mut ran_command = false;
         let mut results = Vec::with_capacity(pending.len());
         let mut had_error = false;
         for intent in pending {
@@ -814,6 +821,16 @@ impl PendingUiIntents {
             // (e.g. `ExportFigure` / `CsvExportOptions` queuing `[EngineCommand, CloseAllModals]`; `AUD-10-22`).
             if had_error && matches!(intent, UiIntent::SaveExportFigureDefault | UiIntent::CloseAllModals) {
                 continue;
+            }
+            if matches!(
+                intent,
+                UiIntent::Exec(_)
+                    | UiIntent::EngineCommand { .. }
+                    | UiIntent::EngineCommandGroup { .. }
+                    | UiIntent::UiCommand { .. }
+                    | UiIntent::DialogButtonAction { .. }
+            ) {
+                ran_command = true;
             }
             if intent.needs_view_sync() {
                 needs_sync = true;
@@ -827,6 +844,10 @@ impl PendingUiIntents {
         let batch = UiIntentBatchResult { results };
         if let Some(summary) = batch.first_error_summary(&app.locale) {
             app.canvas_dialogs.publish_notice(crate::dialogs_canvas::NoticeSeverity::Error, summary.message, summary.remediation, None);
+        } else if (ran_command || app.mutation_seq() != prev_seq || app.session.document().active_sheet_id != prev_active)
+            && app.canvas_dialogs.active_notice().map(|n| n.event_id) == prev_notice_id
+        {
+            app.canvas_dialogs.clear_stale_error_notice();
         }
         if needs_sync || app.mutation_seq() != prev_seq || app.session.document().active_sheet_id != prev_active {
             app.sync_views();
@@ -1065,6 +1086,7 @@ impl UiIntent {
             | Self::SetLauncherOpen { .. }
             | Self::SyncLeadingWidth { .. }
             | Self::SyncTrailingWidth { .. }
+            | Self::SyncNavSplitFraction { .. }
             | Self::ToggleLeadingCollapsedRail
             | Self::ToggleTrailingCollapsedRail
             | Self::OpenInspector
@@ -1138,6 +1160,7 @@ impl UiIntent {
             | Self::UpdateExportDocxState(_)
             | Self::SaveExportFigureDefault
             | Self::RestoreExportFigureDefaults
+            | Self::SaveImportWizardPreset(_)
             | Self::UpdatePrintDialogState(_)
             | Self::UpdateCreateGraphState(_)
             | Self::UpdateEqualizeScalingState(_)

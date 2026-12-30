@@ -211,6 +211,42 @@ pub(crate) fn exec_graph_format_selected_points(ctx: &mut Ctx<'_>, params: Graph
         None => PointFormatMode::Merge,
     };
 
+    if mode == PointFormatMode::Clear {
+        for (present, ptr, name) in [
+            (params.color.is_some(), "/color", "color"),
+            (params.symbol.is_some(), "/symbol", "symbol"),
+            (params.size_pt.is_some(), "/size_pt", "size_pt"),
+            (params.border_width_pt.is_some(), "/border_width_pt", "border_width_pt"),
+            (params.fill_color.is_some(), "/fill_color", "fill_color"),
+            (params.fill_mode.is_some(), "/fill_mode", "fill_mode"),
+            (params.hidden.is_some(), "/hidden", "hidden"),
+        ] {
+            if present {
+                return Err(bad_input_ptr(ptr, format!("style attribute `{name}` cannot be supplied with `mode: \"clear\"`")));
+            }
+        }
+        if let Some(ref overrides) = params.overrides {
+            for (idx, item) in overrides.iter().enumerate() {
+                for (present, field) in [
+                    (item.color.is_some(), "color"),
+                    (item.symbol.is_some(), "symbol"),
+                    (item.size_pt.is_some(), "size_pt"),
+                    (item.border_width_pt.is_some(), "border_width_pt"),
+                    (item.fill_color.is_some(), "fill_color"),
+                    (item.fill_mode.is_some(), "fill_mode"),
+                    (item.hidden.is_some(), "hidden"),
+                ] {
+                    if present {
+                        return Err(bad_input_ptr(
+                            &format!("/overrides/{idx}/{field}"),
+                            format!("style attribute `{field}` cannot be supplied with `mode: \"clear\"`"),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
     let entries = parse_override_entries(&params)?;
     if mode != PointFormatMode::Clear && entries.is_empty() {
         return Err(EngineError::with_code(

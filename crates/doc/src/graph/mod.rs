@@ -17,6 +17,7 @@ pub use annotations::{
     AnnotationShapeKind, BracketLabelMode, BracketStyle, CldOrdering, CompactLetterDisplaySpec, ComparedCell, EmbeddedTableStyle,
     EquationDisplayMode, GraphAnnotation, LegendMode, LegendSpec, MAX_GRAPH_ANNOTATIONS, PairwiseBracketSpec, PairwiseDisplayMode,
 };
+pub(crate) use axis::axis_segment_schema;
 pub use axis::{
     AdditionalTick, AspectMode, AxisScale, AxisSegment, AxisSpec, AxisThreshold, BreakOrnament, CartesianOrientation, CategoricalTickSource,
     FramePreset, GraphAxisScale, LogitDomain, TickDirection, TickLabelFormat,

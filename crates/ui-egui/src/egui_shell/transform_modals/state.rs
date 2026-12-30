@@ -103,6 +103,7 @@ pub struct TransformValuesDraft {
     pub pharmacology_seeded_x: bool,
     pub standalone_pharmacology_preset: Option<PharmacologyTransformPreset>,
     pub hook_picker_open: bool,
+    pub y_more_open: bool,
 }
 
 impl Default for TransformValuesDraft {
@@ -120,6 +121,7 @@ impl Default for TransformValuesDraft {
             pharmacology_seeded_x: false,
             standalone_pharmacology_preset: None,
             hook_picker_open: false,
+            y_more_open: false,
         }
     }
 }
@@ -246,7 +248,7 @@ impl Default for SimulateDraft {
             replicates_draft: String::from("3"),
             x_min_draft: String::from("-9"),
             x_max_draft: String::from("-3"),
-            equation_id_draft: String::from("hill_4pl"),
+            equation_id_draft: String::from("log_agonist_vs_response_4pl"),
             params_draft: String::new(),
             noise_kind: 0,
             noise_param_draft: String::from("5"),
@@ -266,7 +268,7 @@ pub struct RandomSampleDraft {
 
 impl Default for RandomSampleDraft {
     fn default() -> Self {
-        Self { sample_size_draft: String::from("5"), seed_draft: String::from("42"), stratify_col: None, proportional_allocation: true }
+        Self { sample_size_draft: String::from("10"), seed_draft: String::from("42"), stratify_col: None, proportional_allocation: true }
     }
 }
 
@@ -277,6 +279,106 @@ pub struct ExcludeReasonDraft {
     pub note_draft: String,
     pub synced_tag: String,
     pub session_synced: bool,
+}
+
+/// Snapshot of editable `TransformValues` fields reconciled on `OK` / `Apply`.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct TransformValuesEditSnapshot {
+    pub(super) constant_k_draft: String,
+    pub(super) selected_k_op: Option<ConstantKOp>,
+    pub(super) zero_x_substitute_draft: String,
+    pub(super) interchange_xy: bool,
+}
+
+impl TransformValuesEditSnapshot {
+    pub(super) fn from_state(state: &TransformModalsEguiState) -> Self {
+        Self {
+            constant_k_draft: state.values.constant_k_draft.clone(),
+            selected_k_op: state.values.selected_k_op,
+            zero_x_substitute_draft: state.values.zero_x_substitute_draft.clone(),
+            interchange_xy: state.values.interchange_xy,
+        }
+    }
+}
+
+/// Snapshot of editable `ExtractAndRearrange` fields reconciled on `OK` / `Apply`
+/// (excluding view-only fields and lazily populated preview/fallback caches).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ExtractEditSnapshot {
+    pub(super) target_kind: Option<TableKind>,
+    pub(super) roles: ExtractRoleBindings,
+    pub(super) complete_rows_only: bool,
+    pub(super) row_title_column: Option<usize>,
+    pub(super) include_prefixes: bool,
+    pub(super) grouped_subcol_mode: GroupedSubcolRoleMode,
+    pub(super) standalone_selected_cols: Vec<usize>,
+}
+
+impl ExtractEditSnapshot {
+    pub(super) fn from_state(state: &TransformModalsEguiState) -> Self {
+        Self {
+            target_kind: state.extract.target_kind,
+            roles: state.extract.roles.clone(),
+            complete_rows_only: state.extract.complete_rows_only,
+            row_title_column: state.extract.row_title_column,
+            include_prefixes: state.extract.include_prefixes,
+            grouped_subcol_mode: state.extract.grouped_subcol_mode,
+            standalone_selected_cols: state.standalone_selected_cols.clone(),
+        }
+    }
+}
+
+/// Editable draft baseline captured when an existing transform analysis is hydrated into
+/// [`TransformModalsEguiState`], so untouched `OK` / `Apply` commits never rewrite saved specs.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum SyncedTransformEditBaseline {
+    TransformValues(TransformValuesEditSnapshot),
+    Normalize(NormalizeDraft),
+    RemoveBaseline(RemoveBaselineDraft),
+    Simulate(SimulateDraft),
+    RandomSample(RandomSampleDraft),
+    ExtractAndRearrange(ExtractEditSnapshot),
+}
+
+impl SyncedTransformEditBaseline {
+    pub(super) fn for_kind(kind: TransformModalKind, state: &TransformModalsEguiState) -> Option<Self> {
+        match kind {
+            TransformModalKind::TransformValues => Some(Self::TransformValues(TransformValuesEditSnapshot::from_state(state))),
+            TransformModalKind::Normalize => Some(Self::Normalize(state.normalize.clone())),
+            TransformModalKind::RemoveBaseline => Some(Self::RemoveBaseline(state.baseline.clone())),
+            TransformModalKind::Simulate => Some(Self::Simulate(state.simulate.clone())),
+            TransformModalKind::RandomSample => Some(Self::RandomSample(state.random_sample.clone())),
+            TransformModalKind::ExtractAndRearrange => Some(Self::ExtractAndRearrange(ExtractEditSnapshot::from_state(state))),
+            TransformModalKind::Transpose | TransformModalKind::PruneRows | TransformModalKind::MvFilterAndTransform => None,
+        }
+    }
+
+    pub(super) fn matches_state(&self, kind: TransformModalKind, state: &TransformModalsEguiState) -> bool {
+        Self::for_kind(kind, state).as_ref() == Some(self)
+    }
+
+    pub(super) fn relocalize(&mut self, old_preset: &crate::i18n::LocalePreset, new_preset: &crate::i18n::LocalePreset) {
+        match self {
+            Self::TransformValues(snap) => {
+                super::helpers::relocalize_numeric_draft(&mut snap.constant_k_draft, old_preset, new_preset);
+                super::helpers::relocalize_numeric_draft(&mut snap.zero_x_substitute_draft, old_preset, new_preset);
+            }
+            Self::Normalize(draft) => {
+                super::helpers::relocalize_numeric_draft(&mut draft.zero_custom_draft, old_preset, new_preset);
+                super::helpers::relocalize_numeric_draft(&mut draft.hundred_custom_draft, old_preset, new_preset);
+            }
+            Self::RemoveBaseline(draft) => {
+                super::helpers::relocalize_numeric_draft(&mut draft.constant_draft, old_preset, new_preset);
+            }
+            Self::Simulate(draft) => {
+                super::helpers::relocalize_numeric_draft(&mut draft.x_min_draft, old_preset, new_preset);
+                super::helpers::relocalize_numeric_draft(&mut draft.x_max_draft, old_preset, new_preset);
+                super::helpers::relocalize_numeric_draft(&mut draft.noise_param_draft, old_preset, new_preset);
+                super::simulate::relocalize_simulate_params_draft(&mut draft.params_draft, old_preset, new_preset);
+            }
+            Self::RandomSample(_) | Self::ExtractAndRearrange(_) => {}
+        }
+    }
 }
 
 /// Persistent transient UI state for `render_transform_modal` and `render_exclude_with_reason_modal`.
@@ -290,6 +392,9 @@ pub struct TransformModalsEguiState {
     pub active_tab: usize,
     pub standalone_selected_cols: Vec<usize>,
     pub synced_edit_sheet_id: Option<String>,
+    pub synced_edit_session_seq: u64,
+    pub synced_edit_decimal_sep: Option<char>,
+    pub(super) synced_edit_baseline: Option<SyncedTransformEditBaseline>,
     pub synced_standalone_key: Option<(TransformModalKind, Option<SheetId>)>,
     pub pending_standalone_transform_params: Option<Value>,
     pub values: TransformValuesDraft,

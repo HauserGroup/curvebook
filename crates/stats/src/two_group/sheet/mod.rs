@@ -40,6 +40,7 @@
 
 mod bland_altman;
 mod extract;
+mod one_sample;
 mod populate;
 mod populate_nonparametric;
 mod tost;
@@ -78,13 +79,18 @@ use crate::bootstrap::{
 use crate::column::{one_sample_t_test_with_alternative, summarize_pre_summarized_points};
 use crate::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, append_uncheckable_assumptions,
-    checklist_item, count_cell, enforce_summary_mode_matrix, extract_numeric_columns, extract_paired_values_with_report, init_result_sheet, num_cell,
-    opt_ci_cell, push_scalar, sanitize_result_sheet_floats, try_resolve_selected_indices, unpaired_observation_accounting,
+    append_zero_variance_groups_warning, checklist_item, count_cell, detect_zero_variance_slices, detect_zero_variance_summaries,
+    enforce_summary_mode_matrix, extract_numeric_columns, extract_paired_values_with_report, init_result_sheet, num_cell, opt_ci_cell, push_scalar,
+    sanitize_result_sheet_floats, try_resolve_selected_indices, unpaired_observation_accounting,
 };
 use crate::error::StatsError;
 use crate::lognormal::{lognormal_welch_t_test_with_alternative, one_sample_ratio_t_test_with_alternative, validate_and_ln_transform};
 
 use extract::{MvTwoGroupExtraction, extract_two_group_wide_columns, resolve_mv_one_sample_selection, resolve_mv_two_group_inputs};
+use one_sample::{
+    run_multi_column_one_sample_ratio_t, run_multi_column_one_sample_t, run_multi_column_one_sample_wilcoxon,
+    run_multi_column_presummarized_one_sample_t,
+};
 use populate::{
     append_paired_normality_checklist, append_unpaired_normality_checklist, append_yuen_bootstrap_tab, populate_one_sample_ratio_t_sheet,
     populate_one_sample_t_sheet_impl, populate_paired_t_sheet, populate_paired_yuen_sheet, populate_shift_function_sheet, populate_unpaired_t_sheet,
@@ -338,6 +344,13 @@ fn append_jzs_bayes_factor_outputs(
     Ok(())
 }
 
+fn map_welch_zero_variance(err: StatsError, context: &'static str, lbl_a: &str, lbl_b: &str) -> StatsError {
+    match err {
+        StatsError::ZeroVariance { .. } => StatsError::ZeroVarianceGroups { context, groups: vec![lbl_a.to_owned(), lbl_b.to_owned()] },
+        other => other,
+    }
+}
+
 fn run_lognormal_welch_with_alternative(
     a: &[f64],
     b: &[f64],
@@ -361,8 +374,14 @@ fn run_pre_summarized_two_group(
     match tg.method {
         TwoGroupMethod::OneSampleT { hypothetical } => {
             let indices = try_resolve_selected_indices(&spec.selected_data_sets, col_tab.data_sets.len())?;
-            if !spec.selected_data_sets.is_empty() && indices.len() != 1 {
-                return Err(StatsError::InvalidParameter { name: "selected_data_sets", value: indices.len() as f64 }.into());
+            if !spec.selected_data_sets.is_empty() && indices.len() >= 2 {
+                let mut groups = Vec::with_capacity(indices.len());
+                for &idx in &indices {
+                    let (label, mean, sd, n) = extract_pre_summarized_group(col_tab, idx, conf)?;
+                    groups.push((idx, label, mean, sd, n));
+                }
+                run_multi_column_presummarized_one_sample_t(res, &groups, hypothetical, tg, alternative, bf_prior_r, fmt)?;
+                return Ok(());
             }
             let &first_idx = indices.first().ok_or(StatsError::EmptyInput)?;
             let (label, mean, sd, n) = extract_pre_summarized_group(col_tab, first_idx, conf)?;
@@ -389,12 +408,15 @@ fn run_pre_summarized_two_group(
             let (lbl_b, mean_b, sd_b, n_b) = extract_pre_summarized_group(col_tab, idx_b, conf)?;
             let is_welch = matches!(tg.method, TwoGroupMethod::WelchT);
             let out = if is_welch {
-                welch_t_test_from_summary_with_alternative((mean_a, sd_a, n_a), (mean_b, sd_b, n_b), alternative, conf)?
+                welch_t_test_from_summary_with_alternative((mean_a, sd_a, n_a), (mean_b, sd_b, n_b), alternative, conf)
+                    .map_err(|e| map_welch_zero_variance(e, "Welch's t test", &lbl_a, &lbl_b))?
             } else {
                 unpaired_t_test_from_summary_with_alternative((mean_a, sd_a, n_a), (mean_b, sd_b, n_b), alternative, conf)?
             };
             let pair = GroupPairMeta { idx_a, idx_b, lbl_a: &lbl_a, lbl_b: &lbl_b };
             populate_unpaired_t_sheet_impl(res, pair, &out, tg.compute_effect_sizes, fmt, false);
+            let zero_var = detect_zero_variance_summaries([(lbl_a.as_str(), n_a, mean_a, sd_a), (lbl_b.as_str(), n_b, mean_b, sd_b)]);
+            append_zero_variance_groups_warning(&mut res.checklist, &zero_var);
             if let Some(ref eq) = tg.equivalence {
                 append_tost_or_warn(res, &format!("{lbl_a} vs. {lbl_b}"), tost_from_unpaired_result(&out, is_welch, eq.clone(), conf), fmt);
             }
@@ -457,6 +479,10 @@ fn run_two_group_analysis_inner(
         TwoGroupMethod::OneSampleT { hypothetical } => {
             let sel = resolve_mv_one_sample_selection(sheet, &spec.selected_data_sets, tg.mv_response_column)?;
             let cols = extract_numeric_columns(sheet, &sel)?;
+            if cols.len() >= 2 {
+                run_multi_column_one_sample_t(&mut res, &cols, hypothetical, tg, alternative, bf_prior_r, fmt)?;
+                return Ok(res);
+            }
             let first = cols.first().ok_or(StatsError::EmptyInput)?;
             let out = one_sample_t_test_with_alternative(&first.values, hypothetical, alternative, conf)?;
             populate_one_sample_t_sheet_impl(&mut res, &first.label, Some(&first.values), &out, fmt);
@@ -475,6 +501,10 @@ fn run_two_group_analysis_inner(
         TwoGroupMethod::OneSampleWilcoxon { hypothetical } => {
             let sel = resolve_mv_one_sample_selection(sheet, &spec.selected_data_sets, tg.mv_response_column)?;
             let cols = extract_numeric_columns(sheet, &sel)?;
+            if cols.len() >= 2 {
+                run_multi_column_one_sample_wilcoxon(&mut res, &cols, hypothetical, tg, alternative, fmt)?;
+                return Ok(res);
+            }
             let first = cols.first().ok_or(StatsError::EmptyInput)?;
             let out = crate::column::one_sample_wilcoxon_with_alternative(&first.values, hypothetical, alternative, conf)?;
             populate_one_sample_w_sheet(&mut res, &first.label, &out, fmt);
@@ -487,6 +517,10 @@ fn run_two_group_analysis_inner(
         TwoGroupMethod::OneSampleRatioT { hypothetical } => {
             let sel = resolve_mv_one_sample_selection(sheet, &spec.selected_data_sets, tg.mv_response_column)?;
             let cols = extract_numeric_columns(sheet, &sel)?;
+            if cols.len() >= 2 {
+                run_multi_column_one_sample_ratio_t(&mut res, &cols, hypothetical, tg, alternative, bf_prior_r, fmt)?;
+                return Ok(res);
+            }
             let first = cols.first().ok_or(StatsError::EmptyInput)?;
             let out = one_sample_ratio_t_test_with_alternative(&first.values, hypothetical, alternative, conf)?;
             populate_one_sample_ratio_t_sheet(&mut res, &first.label, &first.values, &out, alternative, fmt);
@@ -536,7 +570,8 @@ fn run_two_group_analysis_inner(
                 append_unpaired_normality_checklist(&mut res.checklist, &lvl_a.values, &lvl_b.values, false, conf.alpha());
             }
             TwoGroupMethod::WelchT => {
-                let out = welch_t_test_with_alternative(&lvl_a.values, &lvl_b.values, alternative, conf)?;
+                let out = welch_t_test_with_alternative(&lvl_a.values, &lvl_b.values, alternative, conf)
+                    .map_err(|e| map_welch_zero_variance(e, "Welch's t test", &lvl_a.label, &lvl_b.label))?;
                 populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
                 if let Some(ref eq) = tg.equivalence {
                     append_tost_or_warn(
@@ -571,7 +606,8 @@ fn run_two_group_analysis_inner(
                 populate_ks_sheet(&mut res, pair, &out, fmt);
             }
             TwoGroupMethod::LognormalWelchT => {
-                let out = run_lognormal_welch_with_alternative(&lvl_a.values, &lvl_b.values, alternative, conf)?;
+                let out = run_lognormal_welch_with_alternative(&lvl_a.values, &lvl_b.values, alternative, conf)
+                    .map_err(|e| map_welch_zero_variance(e, "Lognormal Welch's t test", &lvl_a.label, &lvl_b.label))?;
                 populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
                 append_unpaired_normality_checklist(&mut res.checklist, &lvl_a.values, &lvl_b.values, true, conf.alpha());
             }
@@ -594,6 +630,9 @@ fn run_two_group_analysis_inner(
             | TwoGroupMethod::OneSampleRatioT { .. } => {}
         }
         res.observation_accounting = Some(accounting);
+        let zero_var =
+            detect_zero_variance_slices([(lvl_a.label.as_str(), lvl_a.values.as_slice()), (lvl_b.label.as_str(), lvl_b.values.as_slice())]);
+        append_zero_variance_groups_warning(&mut res.checklist, &zero_var);
         append_listwise_filtered_checklist_and_footnote(&mut res, "Two-group comparison", skipped_missing, lvl_a.values.len() + lvl_b.values.len());
         append_ignored_text_checklist_and_footnote(&mut res, "two-group comparison", &ignored_non_numeric);
         if tg.method != TwoGroupMethod::ShiftFunction
@@ -651,7 +690,8 @@ fn run_two_group_analysis_inner(
             append_ignored_text_checklist_and_footnote(&mut res, "unpaired t test", &unpaired_ignored());
         }
         TwoGroupMethod::WelchT => {
-            let out = welch_t_test_with_alternative(&ca.values, &cb.values, alternative, conf)?;
+            let out = welch_t_test_with_alternative(&ca.values, &cb.values, alternative, conf)
+                .map_err(|e| map_welch_zero_variance(e, "Welch's t test", &ca.label, &cb.label))?;
             populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
             if let Some(ref eq) = tg.equivalence {
                 append_tost_or_warn(
@@ -735,7 +775,8 @@ fn run_two_group_analysis_inner(
             append_ignored_text_checklist_and_footnote(&mut res, "Kolmogorov-Smirnov test", &unpaired_ignored());
         }
         TwoGroupMethod::LognormalWelchT => {
-            let out = run_lognormal_welch_with_alternative(&ca.values, &cb.values, alternative, conf)?;
+            let out = run_lognormal_welch_with_alternative(&ca.values, &cb.values, alternative, conf)
+                .map_err(|e| map_welch_zero_variance(e, "Lognormal Welch's t test", &ca.label, &cb.label))?;
             populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
             append_unpaired_normality_checklist(&mut res.checklist, &ca.values, &cb.values, true, conf.alpha());
             res.observation_accounting = Some(unpaired_accounting());
@@ -763,6 +804,12 @@ fn run_two_group_analysis_inner(
         }
         TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::OneSampleRatioT { .. } => {}
     }
+    let (analyzed_a, analyzed_b) = match &paired_bootstrap_data {
+        Some((px, py)) => (px.as_slice(), py.as_slice()),
+        None => (ca.values.as_slice(), cb.values.as_slice()),
+    };
+    let zero_var = detect_zero_variance_slices([(ca.label.as_str(), analyzed_a), (cb.label.as_str(), analyzed_b)]);
+    append_zero_variance_groups_warning(&mut res.checklist, &zero_var);
     if tg.method != TwoGroupMethod::ShiftFunction
         && let Some(boot_spec) = tg.bootstrap_ci
     {

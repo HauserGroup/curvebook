@@ -959,13 +959,15 @@ fn gap_06_m1_doc_export_transparent_bg_policy_and_path_warnings() -> Result<(), 
         assert_eq!(err_reply["error_detail"]["details"]["pointer"], serde_json::json!("/transparent_bg"), "{fmt}: {err_reply}");
     }
 
-    // 3. Passing `transparent_bg: false` on opaque formats remains accepted (matches default no-op).
+    // 3. Explicit `transparent_bg: false` on opaque formats is also rejected with structured `bad_input` (D8a-1).
     for fmt in ["pdf", "emf"] {
-        let ok_reply: serde_json::Value = serde_json::from_str(&handle_control_line(
+        let err_reply: serde_json::Value = serde_json::from_str(&handle_control_line(
             &mut app,
-            &serde_json::json!({ "id": format!("ok-{fmt}"), "method": "doc.export", "params": { "format": fmt, "sheet_id": graph_id, "transparent_bg": false } }).to_string(),
+            &serde_json::json!({ "id": format!("bad-false-{fmt}"), "method": "doc.export", "params": { "format": fmt, "sheet_id": graph_id, "transparent_bg": false } }).to_string(),
         ))?;
-        assert_eq!(ok_reply["ok"], serde_json::json!(true), "{fmt} with transparent_bg=false failed: {ok_reply}");
+        assert_eq!(err_reply["ok"], serde_json::json!(false), "{fmt} must reject transparent_bg=false: {err_reply}");
+        assert_eq!(err_reply["error_detail"]["code"], serde_json::json!("bad_input"), "{fmt}: {err_reply}");
+        assert_eq!(err_reply["error_detail"]["details"]["pointer"], serde_json::json!("/transparent_bg"), "{fmt}: {err_reply}");
     }
 
     // 4. Direct-to-disk `doc.export` on a graph with a pending (`Dirty`) regression fit emits `exported: true` + `warnings`.
@@ -1264,14 +1266,23 @@ fn workspace_presets_family_navigation_axes_and_ui_diagnostics_routing() -> Resu
         assert_eq!(app.active_workspace_preset(), Some(expected_preset));
     }
 
-    // 2. Family navigation commands move between source and downstream sheets and select the family in Navigator.
+    // 2. Family navigation commands move between source and downstream sheets without changing scope,
+    //    and select the scoped family in Navigator.
     app.execute_command("sheet.select", json!({ "sheet_id": "rs-f" }))?;
     super::dispatch_ui_command_as_ui(&mut app, "ui.family.goToSource", &json!({}))?;
     assert_eq!(app.document().active_sheet_id.as_ref().map(|s| s.as_str()), Some("ds-f"));
+    assert_eq!(app.document().family_anchor_sheet_id.as_ref().map(|s| s.as_str()), Some("rs-f"));
 
     super::dispatch_ui_command_as_ui(&mut app, "ui.family.goToDownstream", &json!({}))?;
     assert_ne!(app.document().active_sheet_id.as_ref().map(|s| s.as_str()), Some("ds-f"));
+    assert_eq!(app.document().family_anchor_sheet_id.as_ref().map(|s| s.as_str()), Some("rs-f"));
 
+    // Scoped on rs-f: family is {ds-f, rs-f} (2 sheets).
+    super::dispatch_ui_command_as_ui(&mut app, "ui.family.selectInNavigator", &json!({}))?;
+    assert_eq!(app.egui_views.leading_dock.selected_sheet_ids.len(), 2);
+
+    // Re-scoping on ds-f includes all 3 sheets ({ds-f, rs-f, gs-f}).
+    app.execute_command("sheet.select", json!({ "sheet_id": "ds-f", "mode": "navigator" }))?;
     super::dispatch_ui_command_as_ui(&mut app, "ui.family.selectInNavigator", &json!({}))?;
     assert_eq!(app.egui_views.leading_dock.selected_sheet_ids.len(), 3);
 

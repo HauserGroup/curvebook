@@ -74,12 +74,12 @@ pub(super) fn render_tab_multiple_comparisons(
         }
 
         card.ui.add_space(m.space_xs);
-        let secondary_modified = usize::from(is_non_default_secondary_post_hoc_method(mult.method));
-        if card.modal_disclosure_with_tooltip(
+        let active_secondary = is_non_default_secondary_post_hoc_method(mult.method).then(|| post_hoc_banner_name(rc.locale, mult.method));
+        if card.modal_method_disclosure_with_tooltip(
             "edit.post_hoc.more_toggle",
             tr(rc.locale, "stat_params.post_hoc.more_methods"),
             state.more_post_hoc_open,
-            secondary_modified,
+            active_secondary,
             "Show additional multiplicity correction methods (Bonferroni, Hochberg, Hommel, \u{0160}\u{00ed}d\u{00e1}k, Scheff\u{00e9}, Fisher LSD, uncorrected, and adaptive FDR).",
         ) {
             state.more_post_hoc_open = !state.more_post_hoc_open;
@@ -91,14 +91,18 @@ pub(super) fn render_tab_multiple_comparisons(
                 Some("Single-step, step-up, range, and simultaneous-contrast familywise error-rate adjustments."),
                 true,
             );
-            let fwer_secondary: [(&str, &str, MultiplicityMethod); 7] = [
+            let fwer_secondary: [(&str, &str, MultiplicityMethod); 11] = [
                 ("edit.post_hoc.bonferroni", "bonferroni", MultiplicityMethod::Bonferroni),
                 ("edit.post_hoc.sidak", "sidak", MultiplicityMethod::Sidak),
                 ("edit.post_hoc.hochberg", "hochberg", MultiplicityMethod::Hochberg),
                 ("edit.post_hoc.hommel", "hommel", MultiplicityMethod::Hommel),
+                ("edit.post_hoc.dunnett_t3", "dunnett_t3", MultiplicityMethod::DunnettT3),
+                ("edit.post_hoc.tamhane_t2", "tamhane_t2", MultiplicityMethod::TamhaneT2),
+                ("edit.post_hoc.newman_keuls", "newman_keuls", MultiplicityMethod::NewmanKeuls),
                 ("edit.post_hoc.duncan", "duncan", MultiplicityMethod::Duncan),
                 ("edit.post_hoc.scheffe", "scheffe", MultiplicityMethod::Scheffe),
                 ("edit.post_hoc.fisher_lsd", "fisher_lsd", MultiplicityMethod::FisherLsd),
+                ("edit.post_hoc.linear_trend", "linear_trend", MultiplicityMethod::LinearTrend),
             ];
             if let Some((_, slug)) = card.radio_two_col(
                 fwer_secondary.into_iter().map(|(wid, slug, method)| {

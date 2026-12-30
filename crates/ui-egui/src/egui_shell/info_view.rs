@@ -21,7 +21,7 @@ mod refs;
 
 pub use refs::{InfoHookReference, InfoSheetRefIndex, count_constant_hook_references};
 pub(crate) use refs::{build_info_sheet_ref_index, is_valid_iso_date, resolve_hook_preview_with_file};
-use refs::{render_file_and_linked_sources_summary, render_formatted_markdown_preview};
+use refs::{render_file_and_linked_sources_summary, render_formatted_markdown_preview, render_paired_data_table_row};
 
 const DEFAULT_SPLIT_RATIO: f32 = 0.38;
 const MIN_SPLIT_RATIO: f32 = 0.24;
@@ -418,6 +418,8 @@ fn render_constants_pane(
         });
 
         ui.add_space(4.0);
+        render_paired_data_table_row(ui, doc, info, tokens, enabled, meta, intents);
+        ui.add_space(4.0);
         // Column header strip
         let hdr_rect = ui.allocate_space(vec2(ui.available_width().max(1.0), 22.0)).1;
         ui.painter().rect_filled(hdr_rect, CornerRadius::same(2), tokens.header_bg);
@@ -776,7 +778,11 @@ fn render_inline_constant_editor(
             if esc_cancel || (cancel_resp.clicked() && enabled) {
                 state.clear_constant_edit_state();
             } else if (save_resp.clicked() || enter_commit) && save_enabled {
-                commit_constant_edit(info, constant, state, locale_preset, intents);
+                if constant_edit_needs_commit(constant, state, locale_preset) {
+                    commit_constant_edit(info, constant, state, locale_preset, intents);
+                } else {
+                    state.clear_constant_edit_state();
+                }
             }
         });
 
@@ -823,17 +829,22 @@ fn render_inline_constant_editor(
         && state.editing_key.is_some()
         && ui.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| !frame_resp.response.rect.contains(p)));
     if outside_click && validate_constant_draft(state.editing_kind, &state.editing_value, locale_preset) {
-        let orig_val = format_localized_constant_value(&constant.value, locale_preset);
-        let orig_units = constant.units.as_deref().unwrap_or("").trim();
-        let orig_kind = InfoConstantKind::from_value(&constant.value);
-        let differs_from_stored =
-            state.editing_value.trim() != orig_val.trim() || state.editing_units.trim() != orig_units || state.editing_kind != orig_kind;
-        if differs_from_stored && !state.constant_draft_is_untouched() {
+        if constant_edit_needs_commit(constant, state, locale_preset) {
             commit_constant_edit(info, constant, state, locale_preset, intents);
         } else {
             state.clear_constant_edit_state();
         }
     }
+}
+
+fn constant_edit_needs_commit(constant: &InfoConstant, state: &InfoViewEguiState, locale_preset: &LocalePreset) -> bool {
+    if state.constant_draft_is_untouched() {
+        return false;
+    }
+    let orig_val = format_localized_constant_value(&constant.value, locale_preset);
+    let orig_units = constant.units.as_deref().unwrap_or("").trim();
+    let orig_kind = InfoConstantKind::from_value(&constant.value);
+    state.editing_value.trim() != orig_val.trim() || state.editing_units.trim() != orig_units || state.editing_kind != orig_kind
 }
 
 fn validate_constant_draft(kind: InfoConstantKind, draft: &str, locale_preset: &LocalePreset) -> bool {

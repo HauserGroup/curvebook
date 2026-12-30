@@ -29,5 +29,6 @@ mod linear_and_deming;
 mod oracles;
 mod pharma_binding_fit;
 mod prop_fit;
+mod sebaugh_and_diagnostics;
 mod solver;
 mod summary_mode_matrix_oracles;

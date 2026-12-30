@@ -581,12 +581,12 @@ fn two_arm_emits_hazard_ratio_tab_with_95ci() {
     assert_eq!(hr_tab.kind, ResultTabKind::ParametersAndConfidenceIntervals);
     assert_eq!(
         hr_tab.column_headers,
-        vec!["Hazard ratio", "95% CI", "Median survival (Group A)", "95% CI (Median A)", "Median survival (Group B)", "95% CI (Median B)"]
+        vec!["Hazard ratio", "95% CI", "Median survival (A)", "95% CI (Median A)", "Median survival (B)", "95% CI (Median B)"]
     );
-    assert_eq!(hr_tab.row_labels, vec!["Log-rank", "Mantel-Haenszel", "Peto one-step"]);
+    assert_eq!(hr_tab.row_labels, vec!["Mantel-Haenszel", "Log-rank (O/E approx.)", "Peto one-step (approx.)"]);
     for (row_idx, (exp_hr, exp_ci)) in [
-        (hr.log_rank_hr, hr.log_rank_ci.unwrap()),
         (hr.mantel_haenszel_hr, hr.mantel_haenszel_ci.unwrap()),
+        (hr.log_rank_hr, hr.log_rank_ci.unwrap()),
         (hr.peto_one_step_hr, hr.peto_one_step_ci.unwrap()),
     ]
     .into_iter()
@@ -612,7 +612,8 @@ fn hundred_percent_censored_arm_produces_flat_survival_and_valid_nar() {
 
     let summary = tab_by_id(&rs, "km-summary");
     assert_eq!(summary.row_labels, vec!["Treated", "All-Censored"]);
-    assert_eq!((cell_num(&summary.rows[1][1]), cell_num(&summary.rows[1][2]), &summary.rows[1][3]), (0.0, 4.0, &ResultCell::Empty));
+    assert_eq!(summary.rows[1][0], ResultCell::Text(String::from("0 / 4")));
+    assert_eq!((cell_num(&summary.rows[1][2]), cell_num(&summary.rows[1][3]), &summary.rows[1][4]), (0.0, 4.0, &ResultCell::Empty));
 
     let cens_curve = rs.fitted_curves.iter().find(|c| c.data_set_index == 1).unwrap();
     assert!(cens_curve.points.iter().all(|p| p.y.is_finite() && (p.y - 1.0).abs() <= EXCLUSION_TOL));
@@ -1307,10 +1308,10 @@ fn survival_hazard_ratio_and_pairwise_tabs_pair_median_survival_and_ci() {
     let hr_tab = tab_by_id(&two_arm, "hazard-ratio");
     assert_eq!(hr_tab.rows.len(), 3);
     for row in &hr_tab.rows {
-        assert_eq!(row[2], km_sum.rows[0][3], "Group A median survival must match km-summary");
-        assert_eq!(row[3], km_sum.rows[0][4], "Group A median 95% CI must match km-summary");
-        assert_eq!(row[4], km_sum.rows[1][3], "Group B median survival must match km-summary");
-        assert_eq!(row[5], km_sum.rows[1][4], "Group B median 95% CI must match km-summary");
+        assert_eq!(row[2], km_sum.rows[0][4], "Group A median survival must match km-summary");
+        assert_eq!(row[3], km_sum.rows[0][5], "Group A median 95% CI must match km-summary");
+        assert_eq!(row[4], km_sum.rows[1][4], "Group B median survival must match km-summary");
+        assert_eq!(row[5], km_sum.rows[1][5], "Group B median 95% CI must match km-summary");
     }
     assert!(hr_tab.footnotes.iter().any(|f| f.contains("Brookmeyer-Crowley") && f.contains("Royston")));
 
@@ -1324,10 +1325,10 @@ fn survival_hazard_ratio_and_pairwise_tabs_pair_median_survival_and_ci() {
     assert_eq!(pw.column_headers[7], "Median survival (B)");
     assert_eq!(pw.column_headers[8], "95% CI (Median B)");
     // First pair is Arm A (0) vs. Arm B (1).
-    assert_eq!(pw.rows[0][5], km3.rows[0][3]);
-    assert_eq!(pw.rows[0][6], km3.rows[0][4]);
-    assert_eq!(pw.rows[0][7], km3.rows[1][3]);
-    assert_eq!(pw.rows[0][8], km3.rows[1][4]);
+    assert_eq!(pw.rows[0][5], km3.rows[0][4]);
+    assert_eq!(pw.rows[0][6], km3.rows[0][5]);
+    assert_eq!(pw.rows[0][7], km3.rows[1][4]);
+    assert_eq!(pw.rows[0][8], km3.rows[1][5]);
 }
 
 #[test]
