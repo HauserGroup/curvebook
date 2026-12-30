@@ -12,18 +12,16 @@ description = "CurveBook scientific graph, error-bar, axis-break and significanc
 workspace = true
 
 [dependencies]
-image = { workspace = true }
-kurbo = { workspace = true }
 curvebook-chart-core = { workspace = true }
 curvebook-doc = { workspace = true }
-curvebook-fit = { workspace = true }
 curvebook-math = { workspace = true }
 curvebook-palette = { workspace = true }
 curvebook-stats = { workspace = true }
 curvebook-text = { workspace = true }
-serde = { workspace = true }
 
 [dev-dependencies]
+curvebook-fit = { workspace = true }
 curvebook-testkit = { workspace = true }
+image = { workspace = true }
 proptest = { workspace = true }
 serde_json = { workspace = true }

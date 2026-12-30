@@ -2,6 +2,9 @@
 xtask = "run --package xtask --"
 xtask-full = "run --package xtask --features docs-site --"
 
+[registry]
+global-min-publish-age = "7 days"
+
 # Apple Silicon Mach-O binaries have a 16 MiB compact unwind table (`__eh_frame`) limit;
 # disabling forced unwind tables avoids hitting that ceiling in large debug/test builds.
 [target.aarch64-apple-darwin]

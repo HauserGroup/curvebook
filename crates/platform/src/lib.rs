@@ -1,7 +1,8 @@
 //! Host platform safety primitives for CurveBook: atomic filesystem writes, bounded
 //! subprocess execution, canonicalized `--workdir` path containment, and checked shared-state locks.
 //!
-//! Layer L0 crate: depends only on `std`, `getrandom`, and `serde_json`.
+//! Layer L0 crate: depends only on `std` and `getrandom` (with optional `cap-std`, `serde_json`,
+//! and `subtle`).
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 #![deny(clippy::indexing_slicing)]

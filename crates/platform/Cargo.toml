@@ -13,14 +13,14 @@ workspace = true
 
 [features]
 default = ["confined-fs", "control-auth"]
-confined-fs = ["dep:cap-std"]
+confined-fs = ["dep:cap-std", "dep:serde_json"]
 control-auth = ["dep:subtle"]
 test-support = []
 
 [dependencies]
 cap-std = { version = "4", optional = true }
 getrandom = { version = "0.4", default-features = false }
-serde_json = { workspace = true }
+serde_json = { workspace = true, optional = true }
 subtle = { workspace = true, optional = true }
 
 # Safe wrappers over the Win32 security API, used to read control-token ACLs in-process instead of
