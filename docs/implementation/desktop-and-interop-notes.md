@@ -23,6 +23,11 @@
 
 - On macOS with AccessKit enabled, some `eframe` builds have hit an AppKit KVO exception (`-[_NSTouchBarFinderObservation invalidate]`) during window teardown when AccessKit restores the content view class. Before adding any exit workaround, test interactive quit (`Cmd+Q`, Dock Quit, close button) on physical macOS with stock `egui 0.38` + AccessKit active; only adopt an explicit mitigation if the teardown crash reproduces on `0.38`.
 
+### 1.4 macOS `CFBundleLocalizations` for Native AppKit System Panels
+
+- **Current state:** [`packaging/macos/Info.plist.in`](../../packaging/macos/Info.plist.in) declares only `CFBundleDevelopmentRegion = en` and no `CFBundleLocalizations` array. Because CurveBook embeds its UI catalog in Rust rather than `.lproj` bundle directories, macOS renders native AppKit panels (**Open**, **Save**, overwrite confirmation, Print) in English even on localized macOS installations.
+- **Improvement:** Add `<key>CFBundleLocalizations</key>` listing CurveBook's shipped locales (plus a parity check keeping it synced with `crates/i18n`).
+
 ---
 
 ## 2. Desktop Host Hardening: GPU Startup, Fonts, Logging, Linux Theme/Chrome, and Shutdown Lifecycle
@@ -49,6 +54,11 @@ CurveBook already implements `Dx12Compiler::Fxc`, Windows Vulkan avoidance, Linu
 
 - **Current state:** [`crates/ui-os/src/os_integration/printing.rs`](../../crates/ui-os/src/os_integration/printing.rs) (`launch_xdg_print_portal_async_with_fallback` and `try_launch_xdg_print_portal_async`) spawns `cb-xdg-print-portal` holding `owned_stage_dir` (`StageDirGuard`, keeping the staged PDF alive until the portal replies), then drops `_join_handle` immediately (`map(|(status, _join_handle)| status)`).
 - **Improvement:** Retain active print-submission worker `JoinHandle`s, hold window close while a print handoff is in flight, and join/drain pending print workers during `eframe::App::on_exit` so quitting immediately after printing cannot terminate CUPS/PowerShell/XDG portal handoff early or leave orphaned staging directories behind.
+
+### 2.5 Windows `SystemRoot` / `WINDIR` Local-Drive Path Validation
+
+- **Current state:** [`crates/platform/src/process.rs`](../../crates/platform/src/process.rs) (`resolve_windows_system_root_from_pairs`) checks only `is_safe_scalar_env_value(val, 260)` (non-empty, length cap, no control characters) before constructing `{root}\System32;...` for `resolve_program_path`, whereas Unix already enforces `is_safe_unix_abs_path` on inherited directory env vars.
+- **Improvement:** Require `SystemRoot` / `WINDIR` to be a rooted local drive path (`X:\...` or `X:/...`) with no `"` and no `..` path segments (rejecting relative or UNC `\\host\share` values and falling back to `C:\Windows`).
 
 ---
 
@@ -144,6 +154,12 @@ CurveBook already implements `Dx12Compiler::Fxc`, Windows Vulkan avoidance, Linu
   - Cascade new windows by `28 pt` from the last focused window on its monitor.
   - On macOS, hide the root window instead of exiting when the last document window closes so the native `NSMenu` bar stays alive.
 
+### 6.7 Grid Input Fixes: `Shift+Space` Shadowing, CJK IME Pre-Activation, and Touch Pan
+
+1. **`Shift+Space` row selection shadowed by type-to-edit:** [`crates/ui-egui/src/egui_shell/data_grid/shortcuts.rs`](../../crates/ui-egui/src/egui_shell/data_grid/shortcuts.rs) runs `handle_multi_clear_and_edit_shortcuts` (which consumes `Event::Text` whenever `!(command || mac_cmd || ctrl || alt)`) **before** `Shift+Space` (`ui.select.row`). Because `winit` emits both `Event::Key(Key::Space, SHIFT)` and `Event::Text(" ")`, type-to-edit intercepts `" "`, starts an inline edit over the active cell, and returns before row selection runs. Dispatch grid shortcuts ahead of type-to-edit, ignore `Event::Text` on frames where a shortcut fired, and cover it with a regression test emitting both `Event::Key` and `Event::Text(" ")`.
+2. **Grid-level CJK IME pre-activation (`PlatformOutput::ime`):** [`crates/ui-egui/src/egui_shell/data_grid/shortcuts.rs`](../../crates/ui-egui/src/egui_shell/data_grid/shortcuts.rs) listens for `Event::Ime(ImeEvent::Commit(_))`, but nothing in `crates/ui-egui/src/` emits `PlatformOutput::ime` (`IMEOutput::new(...)`) while a grid cell is selected before inline edit opens. Because `winit` applies `set_ime_allowed` at the end of each frame from `PlatformOutput::ime`, the first keystroke of a CJK composition (`ja`, `ko`, `zh`) arrives as raw Latin `Event::Text`. Publish `IMEOutput::new(grid_id, generation, IMEPurpose::Normal, cell_rect, cell_rect)` on every frame the grid holds keyboard focus over an editable cell, bumping `generation` on focus gain or active-cell move.
+3. **One-finger touch pan vs. tap-to-select on grids:** `crates/ui-egui/src/` currently has no production `Event::Touch` handling, so on touch laptops a single-finger drag triggers `egui-winit`'s emulated primary-button drag and selects cells instead of panning the table. Handle `Event::Touch` so one-finger drags pan scroll offsets while taps continue to select cells.
+
 ---
 
 ## 7. Automation, CLI Packaging, Testing, and Corpus/Perf Diagnostics
@@ -167,6 +183,10 @@ CurveBook already implements `Dx12Compiler::Fxc`, Windows Vulkan avoidance, Linu
 - **Mismatch-signature grouping in batch corpus checks:** Grouping batch `.pzfx`/`.prism`/`.xlsx` verification mismatches by compact error signature (`expected_kind -> actual_kind` or root-cause tag) makes it easy to spot a single underlying bug across hundreds of corpus files.
 - **Local benchmark baseline diffing:** Extending [`apps/curvebook-cli/src/cmd_bench_perf.rs`](../../apps/curvebook-cli/src/cmd_bench_perf.rs) (or a small wrapper around its JSON output without adding unapproved `xtask` subcommands per [`AGENTS.md`](../../AGENTS.md) §3) to store `<target>/bench/{latest,baseline}.json` — deleting stale `latest.json` at run start, refusing `--save` if any scenario fails, refusing cross-workload/row-count comparisons, and printing per-scenario median `%` deltas — keeps local performance tracking crisp and honest.
 
+### 7.5 No-Install Windows MSI Dialog Visual Preview
+
+- A short Windows PowerShell helper using `msi.dll` (`MsiOpenDatabaseW`, `MsiEnableUIPreview`, `MsiPreviewDialogW`) can render and screenshot authored WiX MSI dialogs on Windows CI without installing the package, catching clipped localized strings or layout regressions alongside CurveBook's existing [`check-install-policy.ps1`](../../packaging/windows/check-install-policy.ps1).
+
 ---
 
 ## 8. Non-Goals and Existing CurveBook Strengths
@@ -176,4 +196,4 @@ Avoid adopting patterns that conflict with CurveBook's invariants or duplicate s
 - **Stay on stock crates.io `egui` / `eframe` / `winit`:** Do not introduce git forks of `egui`/`winit` or external framework git dependencies; preserve CurveBook's registry-only `deny.toml` policy and clean `cargo xtask layers` boundary.
 - **Keep CurveBook's stricter safety and time rules:** Maintain workspace-wide `unwrap_used`/`expect_used`/`panic`/`string_slice` denies and the `no chrono` policy (`AGENTS.md` §1).
 - **Keep CurveBook's stronger typography and vector pipeline:** CurveBook already uses `harfrust`, `unicode-bidi`, `vello_cpu`, and `subsetter` for real complex-script shaping and embedded PDF font subsetting.
-- **Already solved in CurveBook (no rework needed):** HMAC-SHA256 `--control` challenge-response authentication ([`auth_protocol.rs`](../../crates/ui-egui/src/control_io/transport/auth_protocol.rs)), CoW undo snapshots with retained-cell budgets ([`undo.rs`](../../crates/engine/src/undo.rs)), `Session::execute` panic-guard rollback ([`crates/engine/src/lib.rs`](../../crates/engine/src/lib.rs)), `Dx12Compiler::Fxc` + crash-safe GPU startup sentinel ([`gpu_startup.rs`](../../apps/curvebook/src/gui_window/gpu_startup.rs)), hardened rotating `startup.log` with `ConfinedDir`, `0o600` permissions, and quoted-text redaction ([`startup_log.rs`](../../apps/curvebook/src/startup_log.rs)), `SheetId`-tracked inline grid edits across discarded layout passes ([`inline_edit.rs`](../../crates/ui-egui/src/egui_shell/data_grid/inline_edit.rs)), CSV `sep=` import ([`crates/format-core/src/csv/mod.rs`](../../crates/format-core/src/csv/mod.rs)), macOS `hvgl`-only font filtering ([`sfnt_parse.rs`](../../crates/text/src/metrics/sfnt_parse.rs)), Windows MSI install-policy verification ([`check-install-policy.ps1`](../../packaging/windows/check-install-policy.ps1)), and commit-SHA-pinned GitHub Actions in `.github/workflows/`.
+- **Already solved in CurveBook (no rework needed):** HMAC-SHA256 `--control` challenge-response authentication ([`auth_protocol.rs`](../../crates/ui-egui/src/control_io/transport/auth_protocol.rs)), CoW undo snapshots with retained-cell budgets ([`undo.rs`](../../crates/engine/src/undo.rs)), `Session::execute` panic-guard rollback ([`crates/engine/src/lib.rs`](../../crates/engine/src/lib.rs)), `Dx12Compiler::Fxc` + crash-safe GPU startup sentinel ([`gpu_startup.rs`](../../apps/curvebook/src/gui_window/gpu_startup.rs)), native startup-error `rfd::MessageDialog` ([`apps/curvebook/src/main.rs`](../../apps/curvebook/src/main.rs)), pinned system `PATH` subprocess resolution ([`crates/platform/src/process.rs`](../../crates/platform/src/process.rs)), `CURVEBOOK_REQUIRE_WINRES=1` enforcement ([`apps/curvebook/build.rs`](../../apps/curvebook/build.rs)), hardened rotating `startup.log` with `ConfinedDir`, `0o600` permissions, and quoted-text redaction ([`startup_log.rs`](../../apps/curvebook/src/startup_log.rs)), `SheetId`-tracked inline grid edits across discarded layout passes ([`inline_edit.rs`](../../crates/ui-egui/src/egui_shell/data_grid/inline_edit.rs)), locale-aware CJK fallback precedence ([`fonts/mod.rs`](../../crates/ui-egui/src/egui_shell/fonts/mod.rs)), CSV `sep=` import ([`crates/format-core/src/csv/mod.rs`](../../crates/format-core/src/csv/mod.rs)), macOS `hvgl`-only font filtering ([`sfnt_parse.rs`](../../crates/text/src/metrics/sfnt_parse.rs)), Linux AppStream metadata ([`org.curvebook.CurveBook.metainfo.xml.in`](../../packaging/linux/org.curvebook.CurveBook.metainfo.xml.in)), Windows MSI install-policy verification ([`check-install-policy.ps1`](../../packaging/windows/check-install-policy.ps1)), and commit-SHA-pinned GitHub Actions in `.github/workflows/`.
