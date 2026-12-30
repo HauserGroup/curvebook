@@ -437,10 +437,10 @@ mod tests {
         let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(1), 3, 2).expect("grp");
         grp.row_titles =
             vec!["Extremely Long Gene Expression Pathway Row Title Alpha".into(), "Extremely Long Gene Expression Pathway Row Title Beta".into()];
-        for c in 0..3 {
-            grp.data_sets[c].title = format!("ExtremelyLongTreatmentConditionColumnName_{c}");
-            grp.data_sets[c].cells[0][0] = Cell::number((c + 1) as f64);
-            grp.data_sets[c].cells[1][0] = Cell::number((c + 2) as f64);
+        for (c, ds_col) in grp.data_sets.iter_mut().enumerate() {
+            ds_col.title = format!("ExtremelyLongTreatmentConditionColumnName_{c}");
+            ds_col.cells[0][0] = Cell::number((c + 1) as f64);
+            ds_col.cells[1][0] = Cell::number((c + 2) as f64);
         }
         let ds = DataSheet::new(SheetId::new("hm-clip"), "HmClip", TableArchetype::Grouped(grp)).expect("ds");
         let mut doc = ProjectDocument::default();

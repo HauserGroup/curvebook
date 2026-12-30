@@ -367,13 +367,13 @@ pub fn fit_general_ancova(
     let mut fitted = Vec::with_capacity(n);
     let mut residuals = Vec::with_capacity(n);
     let mut sse_sum = NeumaierSum::new();
-    for i in 0..n {
+    for (i, &yi) in y_fit.iter().enumerate().take(n) {
         let mut yhat = NeumaierSum::new();
-        for j in 0..p_add {
-            yhat.add(z_add.get(i, j).unwrap_or(0.0) * theta_s[j]);
+        for (j, &tj) in theta_s.iter().enumerate().take(p_add) {
+            yhat.add(z_add.get(i, j).unwrap_or(0.0) * tj);
         }
         let yh_s = yhat.total();
-        let r_s = y_fit[i] - yh_s;
+        let r_s = yi - yh_s;
         fitted.push(scale_pow2(yh_s, y_exp) + y_shift);
         residuals.push(scale_pow2(r_s, y_exp));
         sse_sum.add(r_s * r_s);

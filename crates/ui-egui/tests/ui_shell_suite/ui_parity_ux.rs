@@ -365,9 +365,9 @@ fn excluded_source_indicator_traces_chained_and_multi_source_pipelines() {
 
     // 1. Chained pipeline: DataSheet (1 excluded cell) -> Transform ResultSheet -> DescriptiveStats ResultSheet.
     let mut tbl1 = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap();
-    for c in 0..2 {
+    for (c, ds) in tbl1.data_sets.iter_mut().enumerate() {
         for r in 0..4 {
-            tbl1.data_sets[c].cells[r][0] = Cell::number(((c + 1) * 10 + r) as f64);
+            ds.cells[r][0] = Cell::number(((c + 1) * 10 + r) as f64);
         }
     }
     tbl1.data_sets[0].cells[0][0] = Cell::excluded_number(10.0);
@@ -853,9 +853,9 @@ fn edit_analysis_params_mode_toggle_off_clears_stale_fields_and_passes_engine_up
 
     let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 4).unwrap();
     for r in 0..4 {
-        for c in 0..2 {
-            for s in 0..3 {
-                grp.data_sets[c].cells[r][s] = Cell::number((10 * (c + 1) + r + s) as f64);
+        for (c, ds) in grp.data_sets.iter_mut().enumerate() {
+            for (s, cell) in ds.cells[r].iter_mut().enumerate() {
+                *cell = Cell::number((10 * (c + 1) + r + s) as f64);
             }
         }
     }

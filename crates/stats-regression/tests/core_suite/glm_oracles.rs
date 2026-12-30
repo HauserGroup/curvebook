@@ -144,8 +144,8 @@ fn assert_glm_wald_params(res: &curvebook_doc::ResultSheet, oracles: &CaseFile, 
     oracles.assert_assertion(case_id, &format!("{ratio}_wald_ci95_lo"), r_lo);
     oracles.assert_assertion(case_id, &format!("{ratio}_wald_ci95_hi"), r_hi);
     if check_wald_lbl {
-        for j in 0..n {
-            assert_eq!(cell_text(&r_tab.rows[j][6]), "Wald");
+        for row in &r_tab.rows[..n] {
+            assert_eq!(cell_text(&row[6]), "Wald");
         }
     }
 }
@@ -448,8 +448,8 @@ fn oracle_logistic_glm_interactions_noint_nested_profile_ci_diagnostics_oos_cuto
     oracles.assert_assertion(cid_red, "beta_profile_ci95_hi", bhis);
     oracles.assert_assertion(cid_red, "or_profile_ci95_lo", olos);
     oracles.assert_assertion(cid_red, "or_profile_ci95_hi", ohis);
-    for j in 0..4 {
-        assert_eq!(cell_text(&rp_tab.rows[j][6]), "Profile likelihood");
+    for row in &rp_tab.rows[..4] {
+        assert_eq!(cell_text(&row[6]), "Profile likelihood");
     }
 
     // 2C. Full interaction + x1^2 + sqrt(x1) + nested deviance LRT.

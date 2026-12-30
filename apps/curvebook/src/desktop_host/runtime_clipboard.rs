@@ -884,8 +884,8 @@ mod tests {
 
         let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 6)?;
         for r in 0..6 {
-            for c in 0..3 {
-                col.data_sets[c].cells[r][0] = Cell::number(((r + 1) * 10 + (c + 1)) as f64);
+            for (c, ds) in col.data_sets.iter_mut().enumerate() {
+                ds.cells[r][0] = Cell::number(((r + 1) * 10 + (c + 1)) as f64);
             }
         }
         let mut doc = ProjectDocument::new("Cut Atomicity")?;

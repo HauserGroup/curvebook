@@ -330,9 +330,9 @@ fn discontiguous_selection_and_sparse_linked_region_overlap_stay_consistent() {
 #[test]
 fn copying_a_large_ctrl_click_selection_keeps_columns_aligned() {
     let mut col = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 6, 1100).unwrap();
-    for c in 0..6 {
+    for (c, ds) in col.data_sets.iter_mut().enumerate() {
         for r in 0..1100 {
-            col.data_sets[c].cells[r][0] = Cell::number((c * 10_000 + r) as f64);
+            ds.cells[r][0] = Cell::number((c * 10_000 + r) as f64);
         }
     }
     let sheet = DataSheet::new("d1", "Large", TableArchetype::Column(col)).unwrap();

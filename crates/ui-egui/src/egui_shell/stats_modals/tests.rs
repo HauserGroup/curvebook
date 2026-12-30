@@ -882,8 +882,8 @@ fn the_grouped_control_picker_names_the_group_that_is_compared() {
     for (col, data_set) in grouped.data_sets.iter_mut().enumerate() {
         data_set.title = format!("Drug {}", col + 1);
         for row in 0..3 {
-            for sub in 0..2 {
-                data_set.cells[row][sub] = Cell::number((3 * row + 2 * col) as f64 + 0.3 * sub as f64 + 0.1 * (row * col) as f64);
+            for (sub, cell) in data_set.cells[row].iter_mut().enumerate() {
+                *cell = Cell::number((3 * row + 2 * col) as f64 + 0.3 * sub as f64 + 0.1 * (row * col) as f64);
             }
         }
     }

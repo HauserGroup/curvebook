@@ -14,11 +14,11 @@ fn build_mice_wells_nested_table() -> TestResult<NestedTable> {
     nested.row_titles = vec![String::from("Well 1"), String::from("Well 2"), String::from("Well 3")];
     nested.groups[0].title = String::from("Control");
     nested.groups[1].title = String::from("Treated");
-    for (g_idx, base) in [(0_usize, 10.0_f64), (1_usize, 20.0_f64)] {
-        nested.groups[g_idx].subcolumn_titles = (1..=4).map(|i| format!("Mouse {i}")).collect();
-        for b in 0..4 {
-            for r in 0..3 {
-                nested.groups[g_idx].cells[r][b] = Cell::number(base + (b as f64) * 2.0 + (r as f64) * 0.2);
+    for (group, base) in nested.groups.iter_mut().zip([10.0_f64, 20.0_f64]) {
+        group.subcolumn_titles = (1..=4).map(|i| format!("Mouse {i}")).collect();
+        for (r, row) in group.cells.iter_mut().enumerate() {
+            for (b, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(base + (b as f64) * 2.0 + (r as f64) * 0.2);
             }
         }
     }
@@ -148,10 +148,11 @@ fn nested_graph_unit_summary_omits_small_n_default_bar_and_95ci() -> TestResult 
     nested.groups[1].title = String::from("Drug");
     nested.groups[0].subcolumn_titles = vec![String::from("Mouse 1"), String::from("Mouse 2"), String::from("Mouse 3")];
     nested.groups[1].subcolumn_titles = vec![String::from("Mouse 4"), String::from("Mouse 5"), String::from("Mouse 6")];
-    for g in 0..2 {
-        for b in 0..3 {
-            nested.groups[g].cells[0][b] = Cell::number(10.0 + (g as f64) * 5.0 + (b as f64));
-            nested.groups[g].cells[1][b] = Cell::number(11.0 + (g as f64) * 5.0 + (b as f64));
+    for (g, group) in nested.groups.iter_mut().enumerate() {
+        for (r, row) in group.cells.iter_mut().enumerate() {
+            for (b, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number((10 + r) as f64 + (g as f64) * 5.0 + (b as f64));
+            }
         }
     }
     let ds = DataSheet::new(SheetId::new("ds-nested-small-n"), "SmallN", TableArchetype::Nested(nested.clone()))?;
@@ -194,9 +195,9 @@ fn nested_graph_unit_summary_omits_small_n_default_bar_and_95ci() -> TestResult 
 #[test]
 fn nested_caption_names_the_drawn_centre_and_the_groups_without_interval() -> TestResult {
     let mut nested = NestedTable::new(2, 4, 1)?;
-    for (g, units) in [4, 3].into_iter().enumerate() {
-        for b in 0..units {
-            nested.groups[g].cells[0][b] = Cell::number(10.0 + b as f64);
+    for (group, units) in nested.groups.iter_mut().zip([4, 3]) {
+        for (b, cell) in group.cells[0].iter_mut().take(units).enumerate() {
+            *cell = Cell::number(10.0 + b as f64);
         }
     }
     let ds = DataSheet::new(SheetId::new("ds-centre"), "Centre", TableArchetype::Nested(nested.clone()))?;

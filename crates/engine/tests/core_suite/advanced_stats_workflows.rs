@@ -330,11 +330,11 @@ fn two_way_anova_opt_in_single_family_holm_workflow() {
 
     let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(4), 3, 2).unwrap();
     grp.row_titles = vec!["Low".into(), "High".into()];
-    for (c, title) in ["Vehicle", "DrugA", "DrugB"].into_iter().enumerate() {
-        grp.data_sets[c].title = title.into();
-        for r in 0..2 {
-            for s_idx in 0..4 {
-                grp.data_sets[c].cells[r][s_idx] = Cell::number(10.0 + (r as f64) * 4.0 + (c as f64) * 3.0 + ((s_idx as f64) - 1.5) * 0.5);
+    for (c, (ds, title)) in grp.data_sets.iter_mut().zip(["Vehicle", "DrugA", "DrugB"]).enumerate() {
+        ds.title = title.into();
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            for (s_idx, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(10.0 + (r as f64) * 4.0 + (c as f64) * 3.0 + ((s_idx as f64) - 1.5) * 0.5);
             }
         }
     }
@@ -448,11 +448,11 @@ fn factorial_anova_methods_report_matches_executed_family_target() {
 
     let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 3, 2).unwrap();
     grp.row_titles = vec!["Low".into(), "High".into()];
-    for (c, title) in ["Vehicle", "DrugA", "DrugB"].into_iter().enumerate() {
-        grp.data_sets[c].title = title.into();
-        for r in 0..2 {
-            for s_idx in 0..3 {
-                grp.data_sets[c].cells[r][s_idx] = Cell::number(8.0 + (r as f64) * 3.0 + (c as f64) * 2.0 + (s_idx as f64) * 0.4);
+    for (c, (ds, title)) in grp.data_sets.iter_mut().zip(["Vehicle", "DrugA", "DrugB"]).enumerate() {
+        ds.title = title.into();
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            for (s_idx, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(8.0 + (r as f64) * 3.0 + (c as f64) * 2.0 + (s_idx as f64) * 0.4);
             }
         }
     }

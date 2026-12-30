@@ -303,10 +303,10 @@ mod export_interop_suite {
 
         // 3. Diagnostic Heatmap
         let mut hm_mv = MultipleVariablesTable::new(4, 5)?;
-        for c in 0..4 {
-            hm_mv.variables[c].title = format!("Gene β{}", c + 1);
-            for r in 0..5 {
-                hm_mv.variables[c].cells[r] = Cell::number(((r * 4 + c) as f64) * 0.25 - 1.5);
+        for (c, var) in hm_mv.variables.iter_mut().enumerate() {
+            var.title = format!("Gene β{}", c + 1);
+            for (r, cell) in var.cells.iter_mut().enumerate() {
+                *cell = Cell::number(((r * 4 + c) as f64) * 0.25 - 1.5);
             }
         }
         let hm_ds = DataSheet::new("d-hm", "Expression Matrix", TableArchetype::MultipleVariables(hm_mv))?;

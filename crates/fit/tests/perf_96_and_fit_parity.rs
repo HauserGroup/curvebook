@@ -26,7 +26,7 @@ fn build_96_curve_xy_sheet() -> (DataSheet, Vec<[f64; 4]>) {
     let mut truth = Vec::with_capacity(n_curves);
     for (r, &lx) in log_concs.iter().enumerate() {
         xy.x_cells[r][0] = Cell::number(lx);
-        for c in 0..n_curves {
+        for (c, ds) in xy.data_sets.iter_mut().enumerate() {
             let (bottom, top, log_ec50, hill) =
                 (5.0 + ((c % 4) as f64), 95.0 + 2.0 * ((c % 5) as f64), -7.2 + 0.015 * (c as f64), 1.0 + 0.08 * ((c % 4) as f64));
             if r == 0 {
@@ -34,7 +34,7 @@ fn build_96_curve_xy_sheet() -> (DataSheet, Vec<[f64; 4]>) {
             }
             let mean_y = bottom + (top - bottom) / (1.0 + 10.0_f64.powf((log_ec50 - lx) * hill));
             for (rep, jit) in [-0.6, 0.0, 0.6].into_iter().enumerate() {
-                xy.data_sets[c].cells[r][rep] = Cell::number(mean_y + jit);
+                ds.cells[r][rep] = Cell::number(mean_y + jit);
             }
         }
     }
@@ -327,9 +327,9 @@ fn residuals_and_covariance_matrix_tabs_emitted_with_qq_and_studentized_columns(
 
     let cov_tab = find_tab_kind(&res_on.tabs, ResultTabKind::CovarianceMatrix).unwrap();
     assert_eq!((cov_tab.column_headers.len(), cov_tab.rows.len()), (4, 4));
-    for r in 0..4 {
-        assert_eq!(cov_tab.rows[r].len(), 4);
-        assert!(matches!(cov_tab.rows[r][r], ResultCell::Number { value, .. } if value > 0.0 && value.is_finite()));
+    for (r, row) in cov_tab.rows.iter().enumerate() {
+        assert_eq!(row.len(), 4);
+        assert!(matches!(row[r], ResultCell::Number { value, .. } if value > 0.0 && value.is_finite()));
     }
 
     let mut nl_off = nl_fast("log_agonist_vs_response_4pl");

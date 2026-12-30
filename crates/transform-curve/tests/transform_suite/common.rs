@@ -32,7 +32,7 @@ pub fn xy_3sub(id: &str, mode: SubcolumnMode, xs: &[f64], cols: &[Xy3Col<'_>]) -
         for (r, vals) in col.triples.iter().enumerate() {
             let ex = col.excl_primary.get(r).copied().unwrap_or(false);
             xy.data_sets[c].cells[r] = vec![
-                vals[0].map_or_else(|| Cell { value: CellValue::Empty, excluded: ex }, |v| Cell { value: CellValue::Number(v), excluded: ex }),
+                vals[0].map_or(Cell { value: CellValue::Empty, excluded: ex }, |v| Cell { value: CellValue::Number(v), excluded: ex }),
                 vals[1].map_or_else(Cell::empty, Cell::number),
                 vals[2].map_or_else(Cell::empty, Cell::number),
             ];

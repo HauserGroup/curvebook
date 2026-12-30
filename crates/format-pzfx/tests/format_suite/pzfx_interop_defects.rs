@@ -473,9 +473,9 @@ fn pzfx_script_numbers_ambiguous_commas_table_subcol_swap_large_roundtrip_prefli
     // 4. CB-1757: Exporting and reopening a 200 x 1000 `.pzfx` table succeeds within the 64 MiB XML DOM budget.
     let mut big_doc = ProjectDocument::new("Big 200x1000").unwrap();
     let mut big_col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 200, 1_000).unwrap();
-    for c in 0..200 {
-        for r in 0..1_000 {
-            big_col.data_sets[c].cells[r][0] = Cell::number(((r + c) % 100) as f64 + 0.5);
+    for (c, ds) in big_col.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            row[0] = Cell::number(((r + c) % 100) as f64 + 0.5);
         }
     }
     big_doc.add_data_sheet(DataSheet::new("big1", "Big", TableArchetype::Column(big_col)).unwrap()).unwrap();

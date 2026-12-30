@@ -548,8 +548,8 @@ fn wf17_human_dose_response_4pl_5pl_interp_and_heatmap_r7() -> TestRes {
         }
     }
     for (u_idx, &uy) in unk_rows.iter().enumerate() {
-        for s in 0..fx4.replicates {
-            ref4_tbl.data_sets[0].cells[base_len + u_idx][s] = Cell::number(uy);
+        for cell in &mut ref4_tbl.data_sets[0].cells[base_len + u_idx] {
+            *cell = Cell::number(uy);
         }
     }
     let ref4 = DataSheet::new("ref-4pl", fx4.title, TableArchetype::Xy(ref4_tbl)).map_err(|e| e.to_string())?;

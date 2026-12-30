@@ -274,11 +274,11 @@ fn two_way_anova_opt_in_holm_question_modal_ui() {
     let mut doc3 = ProjectDocument::new("2-Way Holm UI").unwrap();
     let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 3, 2).unwrap();
     grp.row_titles = vec!["Low".into(), "High".into()];
-    for c in 0..3 {
-        grp.data_sets[c].title = format!("Col{c}");
+    for (c, ds) in grp.data_sets.iter_mut().enumerate() {
+        ds.title = format!("Col{c}");
         for r in 0..2 {
-            for s in 0..3 {
-                grp.data_sets[c].cells[r][s] = Cell::number(5.0 + (c * 2 + r) as f64 + 0.1 * (s as f64));
+            for (s, cell) in ds.cells[r].iter_mut().enumerate() {
+                *cell = Cell::number(5.0 + (c * 2 + r) as f64 + 0.1 * (s as f64));
             }
         }
     }
@@ -389,11 +389,11 @@ fn three_way_grouped_anova_modal_exposes_all_three_target_factors() {
         factor_2_name: String::from("Genotype"),
         factor_2_levels: [String::from("WT"), String::from("KO")],
     });
-    for c in 0..4 {
-        grp.data_sets[c].title = format!("Cell{c}");
+    for (c, ds) in grp.data_sets.iter_mut().enumerate() {
+        ds.title = format!("Cell{c}");
         for r in 0..2 {
-            for s in 0..3 {
-                grp.data_sets[c].cells[r][s] = Cell::number(10.0 + (c * 2 + r) as f64 + 0.2 * (s as f64));
+            for (s, cell) in ds.cells[r].iter_mut().enumerate() {
+                *cell = Cell::number(10.0 + (c * 2 + r) as f64 + 0.2 * (s as f64));
             }
         }
     }

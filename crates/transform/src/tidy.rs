@@ -1097,8 +1097,8 @@ mod tidy_pivot_tests {
                 .collect();
         let sheet = pivot_tidy_long_to_datasheet("Tidy", &strs(&["Group", "Value"]), &rows, &map, K::Column, '.').unwrap();
         assert_eq!(sheet.cell(CellCoord::new(0, 0, 0)).unwrap(), &Cell::number(10.0));
-        for r in 1..=5 {
-            assert_eq!(sheet.cell(CellCoord::new(r, 0, 0)).unwrap(), &Cell { value: CellValue::Empty, excluded: true }, "row {r} ({})", rows[r][1]);
+        for (r, row) in rows.iter().enumerate().take(6).skip(1) {
+            assert_eq!(sheet.cell(CellCoord::new(r, 0, 0)).unwrap(), &Cell { value: CellValue::Empty, excluded: true }, "row {r} ({})", row[1]);
             assert!(sheet.exclusion_note(CellCoord::new(r, 0, 0)).is_some(), "row {r} should have exclusion note");
         }
         assert_eq!(sheet.cell(CellCoord::new(6, 0, 0)).unwrap(), &Cell::empty());

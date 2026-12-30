@@ -551,10 +551,10 @@ fn figure_style_group3_and_group4_roles_produce_measurable_scene_changes() {
     xy.data_sets[1].title = String::from("Treated 10 uM");
     for r in 0..3 {
         xy.set_x_cell(r, Cell::number((r + 1) as f64)).unwrap();
-        for s in 0..2 {
-            for rep in 0..3 {
+        for (s, ds) in xy.data_sets.iter_mut().enumerate() {
+            for (rep, cell) in ds.cells[r].iter_mut().enumerate() {
                 let y = (r + 1) as f64 * (s + 2) as f64 + (rep as f64 - 1.0) * 0.4;
-                xy.data_sets[s].cells[r][rep] = Cell::number(y);
+                *cell = Cell::number(y);
             }
         }
     }

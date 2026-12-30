@@ -1053,9 +1053,9 @@ fn canvas_view_heatmap_colorbar_hover_readout() -> BoxRes {
 #[test]
 fn grid_core_arrow_down_nav_zero_1m_clone_fast() -> BoxRes {
     let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1_000, 1_000)?;
-    for c in 0..4 {
+    for ds in table.data_sets.iter_mut().take(4) {
         for r in 0..20 {
-            table.data_sets[c].cells[r][0] = Cell::number((r + 1) as f64);
+            ds.cells[r][0] = Cell::number((r + 1) as f64);
         }
     }
     let mut app = ShellFixture::default_project()

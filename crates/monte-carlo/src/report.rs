@@ -96,7 +96,7 @@ pub(super) fn build_monte_carlo_result_sheet(input: MonteCarloSummaryInput<'_>) 
     } = input;
     let mut result = ResultSheet::new(existing.analysis.clone()).map_err(|e| MonteCarloExecError::Domain(e.to_string()))?;
 
-    let hit_rate = (counts.retained > 0).then(|| (counts.hits as f64) / (counts.retained as f64));
+    let hit_rate = (counts.retained > 0).then_some((counts.hits as f64) / (counts.retained as f64));
     let hit_rate_pct = hit_rate.map(|r| r * 100.0);
     let alpha = existing.analysis.confidence_level.alpha();
     let hit_ci = if counts.retained > 0 { wilson_score_ci(counts.hits as f64, counts.retained as f64, alpha) } else { None };

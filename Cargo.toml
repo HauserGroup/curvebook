@@ -8,7 +8,7 @@ default-members = ["crates/*", "apps/curvebook", "apps/curvebook-cli", "xtask"]
 version = "0.4.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-rust-version = "1.99.1"
+rust-version = "1.101.0"
 repository = "https://github.com/HauserGroup/curvebook"
 publish = false
 
@@ -116,8 +116,6 @@ unreachable = "deny"
 # `indexing_slicing = "deny"` is enforced at every strict crate root and verified by `cargo xtask layers`,
 # keeping legacy math/UI integration-test helper modules free of `clippy::indexing_slicing` churn.
 string_slice = "deny"
-# Rust 1.100+ expanded `needless_range_loop` on nested matrix/grid loops that pass pinned CI 1.99.1.
-needless_range_loop = "allow"
 imprecise_flops = "warn"
 lossy_float_literal = "warn"
 suspicious_xor_used_as_pow = "warn"

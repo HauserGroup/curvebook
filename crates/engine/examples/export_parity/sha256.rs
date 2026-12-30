@@ -121,12 +121,12 @@ pub fn sha256_hex(input: &[u8]) -> String {
 
 fn compress_block(state: &mut [u32; 8], block: &[u8]) {
     let mut w = [0u32; 64];
-    for i in 0..16 {
+    for (i, word) in w.iter_mut().take(16).enumerate() {
         let b0 = u32::from(block.get(i * 4).copied().unwrap_or(0));
         let b1 = u32::from(block.get(i * 4 + 1).copied().unwrap_or(0));
         let b2 = u32::from(block.get(i * 4 + 2).copied().unwrap_or(0));
         let b3 = u32::from(block.get(i * 4 + 3).copied().unwrap_or(0));
-        w[i] = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3;
+        *word = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3;
     }
     for i in 16..64 {
         let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);

@@ -317,15 +317,14 @@ fn capture_grid_shapes(state: &mut GridHarnessState, width: f32, height: f32) ->
 fn build_column_doc(cols: usize, rows: usize, mode: SubcolumnMode) -> Result<ProjectDocument, String> {
     let mut doc = ProjectDocument::default();
     let mut col = ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, mode, cols, rows).map_err(err_str)?;
-    let subs = mode.subcolumn_count();
-    for c in 0..cols {
-        col.data_sets[c].title = format!("Group {}", c + 1);
+    for (r, title) in col.row_titles.iter_mut().take(rows).enumerate() {
+        *title = format!("Subject {}", r + 1);
+    }
+    for (c, ds) in col.data_sets.iter_mut().enumerate() {
+        ds.title = format!("Group {}", c + 1);
         for r in 0..rows {
-            if c == 0 {
-                col.row_titles[r] = format!("Subject {}", r + 1);
-            }
-            for s in 0..subs {
-                col.data_sets[c].cells[r][s] = Cell::number(((r + 1) as f64) * 1.5 + (c as f64) * 0.25 + (s as f64) * 0.05);
+            for (s, cell) in ds.cells[r].iter_mut().enumerate() {
+                *cell = Cell::number(((r + 1) as f64) * 1.5 + (c as f64) * 0.25 + (s as f64) * 0.05);
             }
         }
     }
@@ -741,9 +740,9 @@ fn aud_07_and_09_grid_selection_linked_subcol_paste_dup_and_discard_regressions(
     assert!(ex_raw.contains("\"ok\":true") && cell_excluded(ds_ex, 0, 0) && cell_excluded(ds_ex, 2, 1) && !cell_excluded(ds_ex, 1, 0));
     let mut gdoc = ProjectDocument::new("LinkSub").map_err(err_str)?;
     let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 3).map_err(err_str)?;
-    for c in 0..2 {
+    for ds in &mut grp.data_sets {
         for r in 0..3 {
-            (grp.data_sets[c].cells[r][0], grp.data_sets[c].cells[r][1]) = (Cell::number((r + 1) as f64), Cell::number((r + 10) as f64));
+            (ds.cells[r][0], ds.cells[r][1]) = (Cell::number((r + 1) as f64), Cell::number((r + 10) as f64));
         }
     }
     let mut gds = DataSheet::new("grp-1", "Grp", TableArchetype::Grouped(grp)).map_err(err_str)?;
@@ -1719,10 +1718,9 @@ fn build_wave_b_xy_doc(x_subcols: SubcolumnMode) -> Result<ProjectDocument, Stri
     xy.x_title = "Conc".into();
     xy.data_sets[0].title = "Group A".into();
     xy.data_sets[1].title = "Group B".into();
-    let x_w = xy.x_cells[0].len();
     for r in 0..4 {
-        for xs in 0..x_w {
-            xy.x_cells[r][xs] = Cell::number((r as f64 + 1.0) * 10.0 + xs as f64);
+        for (xs, cell) in xy.x_cells[r].iter_mut().enumerate() {
+            *cell = Cell::number((r as f64 + 1.0) * 10.0 + xs as f64);
         }
         xy.data_sets[0].cells[r][0] = Cell::number(100.0 + r as f64);
         xy.data_sets[1].cells[r][0] = Cell::number(200.0 + r as f64);

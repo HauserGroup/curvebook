@@ -300,8 +300,8 @@ fn math_non_monotone_interval_subset_asymmetric_ci_and_select_derived_order() {
 
     // 2. CB-1672: AsymmetricEndpoints with partial column selection returns InvalidSpec instead of silently falling back.
     let mut col3 = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanSdN, 3, 1).unwrap();
-    for c in 0..3 {
-        col3.data_sets[c].cells[0] = vec![num(10.0), num(2.0), num(4.0)];
+    for ds in &mut col3.data_sets {
+        ds.cells[0] = vec![num(10.0), num(2.0), num(4.0)];
     }
     let ds_col3 = DataSheet::new("cb1672", "Col3", TableArchetype::Column(col3)).unwrap();
     let log_asym_spec = TransformAnalysisSpec::Math {

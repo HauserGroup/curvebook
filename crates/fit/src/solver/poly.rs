@@ -571,12 +571,9 @@ mod tests {
             assert!(cov.standard_errors[i].is_finite() && cov.standard_errors[i] > 0.0, "se[{i}]={}", cov.standard_errors[i]);
             assert!(cov.symmetric_ci_lower[i].is_finite() && cov.symmetric_ci_upper[i].is_finite());
             assert_eq!(cov.correlation_matrix[i][i], 1.0);
-            for j in 0..4 {
-                assert!(
-                    cov.correlation_matrix[i][j].is_finite() && (-1.0..=1.0).contains(&cov.correlation_matrix[i][j]),
-                    "corr[{i}][{j}]={}",
-                    cov.correlation_matrix[i][j]
-                );
+            assert_eq!(cov.correlation_matrix[i].len(), 4);
+            for (j, &corr) in cov.correlation_matrix[i].iter().enumerate() {
+                assert!(corr.is_finite() && (-1.0..=1.0).contains(&corr), "corr[{i}][{j}]={corr}");
             }
         }
     }

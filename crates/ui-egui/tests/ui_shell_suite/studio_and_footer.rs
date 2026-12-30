@@ -2994,10 +2994,10 @@ fn seed_r13_10_document() -> Result<UiApp, String> {
     let mut app = open_app(
         ShellFixture::new("R13.10 Format Graph Controls")
             .with_grouped("grp-1", "Grouped Assay", SubcolumnMode::RawReplicates(2), &["Vehicle", "Treated"], &["Low Dose", "High Dose"], |grp| {
-                for g in 0..2 {
+                for (g, ds) in grp.data_sets.iter_mut().enumerate() {
                     for r in 0..2 {
-                        for sub in 0..2 {
-                            grp.data_sets[g].cells[r][sub] = Cell::number(10.0 + (g * 5 + r * 3 + sub) as f64);
+                        for (sub, cell) in ds.cells[r].iter_mut().enumerate() {
+                            *cell = Cell::number(10.0 + (g * 5 + r * 3 + sub) as f64);
                         }
                     }
                 }

@@ -1,11 +1,11 @@
 # Development
 
-> **Last updated:** 2026-12-05 · **Change:** added `scripts/setup-dev.sh`, `cargo xtask-full`, optional `.githooks/pre-push.sample`, and local fast-build / worktree hygiene guidance.
+> **Last updated:** 2026-12-30 · **Change:** bumped pinned Rust toolchain and MSRV to `1.101.0`.
 
 ## Prerequisites
 
-- **Rust 1.99.1+** (`edition = "2024"`, resolver = `"3"`), pinned in [`rust-toolchain.toml`](../rust-toolchain.toml) (`profile = "minimal"`, components `rustfmt`, `clippy`).
-  - Run `rustc --version` and `cargo --version` (and `rustup show active-toolchain`) inside the repository to confirm rustup's proxy selects `1.99.1` (or newer) for both the compiler and Cargo.
+- **Rust 1.101.0+** (`edition = "2024"`, resolver = `"3"`), pinned in [`rust-toolchain.toml`](../rust-toolchain.toml) (`profile = "minimal"`, components `rustfmt`, `clippy`).
+  - Run `rustc --version` and `cargo --version` (and `rustup show active-toolchain`) inside the repository to confirm rustup's proxy selects `1.101.0` (or newer) for both the compiler and Cargo.
   - **macOS Homebrew note:** If both Homebrew `rust` and `rustup` are installed, `/opt/homebrew/bin/{cargo,rustc}` link directly to Homebrew's formula and bypass `rust-toolchain.toml` and `+<toolchain>` selection. Prepend `rustup`'s proxy bin directory (`export PATH="/opt/homebrew/opt/rustup/bin:$PATH"`) ahead of `/opt/homebrew/bin` so `rust-toolchain.toml` takes effect.
 - Optional tools:
   - [`cargo-nextest`](https://nexte.st/) — used automatically by `cargo xtask test` and `cargo xtask ci quick` when installed on `PATH` or in `$CARGO_HOME/bin` (`$HOME/.cargo/bin`); falls back to `cargo test`.

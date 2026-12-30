@@ -894,8 +894,8 @@ fn remove_baseline_modal_roundtrips_all_baseline_kinds_ops_retain_and_validation
     let mut xy = XyTable::new(SubcolumnMode::Single, 4, 5).unwrap();
     for r in 0..5 {
         xy.set_x_cell(r, Cell::number(r as f64)).unwrap();
-        for c in 0..4 {
-            xy.data_sets[c].cells[r][0] = Cell::number((r + 1) as f64 * 10.0 + c as f64);
+        for (c, ds) in xy.data_sets.iter_mut().enumerate() {
+            ds.cells[r][0] = Cell::number((r + 1) as f64 * 10.0 + c as f64);
         }
     }
     doc.add_data_sheet(DataSheet::new("xy-1", "XY 4col", TableArchetype::Xy(xy)).unwrap()).unwrap();

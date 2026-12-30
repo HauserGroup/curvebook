@@ -342,7 +342,7 @@ pub(crate) fn fit_rm_two_way_anova_with_posthoc(
                 den_df: Some(e_df),
                 partial_eta_squared: partial_eta_squared(ss, e_ss, ss_total),
                 partial_eta_squared_ci: None,
-                eta_squared: (ss_total > 0.0).then(|| ss / ss_total),
+                eta_squared: (ss_total > 0.0).then_some(ss / ss_total),
             })
         };
 
@@ -727,7 +727,7 @@ pub(crate) fn fit_rm_two_way_split_plot_with_posthoc(
                 den_df: Some(e_df),
                 partial_eta_squared: partial_eta_squared(ss, e_ss, ss_total),
                 partial_eta_squared_ci: None,
-                eta_squared: (ss_total > 0.0).then(|| ss / ss_total),
+                eta_squared: (ss_total > 0.0).then_some(ss / ss_total),
             })
         };
 
@@ -833,7 +833,7 @@ fn compute_three_way_lattice_ss(
     }
 
     let mut ss_mask = [0.0_f64; 16];
-    for mask in 1..16_usize {
+    for (mask, ss_slot) in ss_mask.iter_mut().enumerate().skip(1) {
         let mut acc = 0.0_f64;
         let pc_m = mask.count_ones();
         for (sub, &cv) in c_vals.iter().enumerate().take(mask + 1) {
@@ -842,7 +842,7 @@ fn compute_three_way_lattice_ss(
                 acc += sign * cv;
             }
         }
-        ss_mask[mask] = clamp_ss_roundoff(acc, scaled_max_abs, total_n);
+        *ss_slot = clamp_ss_roundoff(acc, scaled_max_abs, total_n);
     }
     (ss_mask, exp)
 }
@@ -899,7 +899,7 @@ fn compute_three_way_sphericities(
     let n_subj = (g_count * s_count) as f64;
     let g_f = g_count as f64;
     let df_e = n_subj - g_f;
-    for w_sub in 1..16_usize {
+    for (w_sub, sph_slot) in sph_by_wth.iter_mut().enumerate().skip(1) {
         if (w_sub & wth_mask) != w_sub {
             continue;
         }
@@ -912,7 +912,7 @@ fn compute_three_way_sphericities(
             });
         }
         if let Some(m_mat) = m_opt {
-            sph_by_wth[w_sub] = Some(compute_sphericity_from_cov_contrast(&s_pool, &m_mat, df_e, n_subj, g_f)?);
+            *sph_slot = Some(compute_sphericity_from_cov_contrast(&s_pool, &m_mat, df_e, n_subj, g_f)?);
         }
     }
     Ok(sph_by_wth)
@@ -1080,7 +1080,7 @@ pub(crate) fn fit_rm_three_way_anova_with_posthoc(
             den_df: Some(e_df),
             partial_eta_squared: partial_eta_squared(ss_eff, e_ss, ss_total),
             partial_eta_squared_ci: None,
-            eta_squared: (ss_total > 0.0).then(|| ss_eff / ss_total),
+            eta_squared: (ss_total > 0.0).then_some(ss_eff / ss_total),
         });
         term_error_dfs.push(e_df);
         term_error_ss.push(unscale_ss(e_ss));

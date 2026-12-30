@@ -693,11 +693,11 @@ fn survival_multiplicity_plans() {
 #[test]
 fn nested_welch_friedman_and_row_t_multiplicity_plans() {
     let mut nest = NestedTable::new(3, 3, 3).unwrap();
-    for g in 0..3 {
-        nest.groups[g].title = format!("Grp{}", g + 1);
-        for u in 0..3 {
-            for r in 0..3 {
-                nest.groups[g].cells[u][r] = Cell::number(10.0 + (g as f64) * 4.0 + (u as f64) * 0.5 + (r as f64) * 0.1);
+    for (g, group) in nest.groups.iter_mut().enumerate() {
+        group.title = format!("Grp{}", g + 1);
+        for (u, row) in group.cells.iter_mut().enumerate() {
+            for (r, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(10.0 + (g as f64) * 4.0 + (u as f64) * 0.5 + (r as f64) * 0.1);
             }
         }
     }

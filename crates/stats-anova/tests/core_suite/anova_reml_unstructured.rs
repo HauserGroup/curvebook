@@ -355,9 +355,9 @@ fn r34_edge_single_subject_engages_spd_isotropic_fallback() {
 
     // End-to-end 1-subject additive GroupedTable (max_interaction_order = 1 so n - p = 2 > 0) warns cleanly.
     let mut grouped = GroupedTable::new(SubcolumnMode::RawReplicates(1), 3, 2).unwrap();
-    for c in 0..3 {
-        grouped.data_sets[c].cells[0][0] = Cell::number(10.0 + (c as f64) * 2.0);
-        grouped.data_sets[c].cells[1][0] = Cell::number(14.0 + (c as f64) * 2.1);
+    for (c, ds) in grouped.data_sets.iter_mut().enumerate() {
+        ds.cells[0][0] = Cell::number(10.0 + (c as f64) * 2.0);
+        ds.cells[1][0] = Cell::number(14.0 + (c as f64) * 2.1);
     }
     let sheet = DataSheet::new("g-1sub", "OneSubject", TableArchetype::Grouped(grouped)).unwrap();
     let fac_spec = FactorialAnovaSpec {
@@ -503,10 +503,10 @@ fn r34_edge_singular_covariance_estimate_triggers_spd_shrinkage_fallback() {
 #[test]
 fn r34_factorial_dunnett_unmatched_control_column_returns_typed_error() {
     let mut grouped = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 2).unwrap();
-    for r in 0..2 {
-        for c in 0..2 {
-            for s in 0..3 {
-                grouped.data_sets[c].cells[r][s] = Cell::number(10.0 + (r as f64) * 2.0 + (c as f64) * 3.0 + (s as f64) * 0.25);
+    for (c, ds) in grouped.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            for (s, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(10.0 + (r as f64) * 2.0 + (c as f64) * 3.0 + (s as f64) * 0.25);
             }
         }
     }
@@ -532,9 +532,9 @@ fn r34_factorial_dunnett_unmatched_control_column_returns_typed_error() {
 fn r34_aud05_unstructured_caps_and_mcar_indefinite_scatter() {
     // AUD-05-14: Fisher budget / timepoint caps & rank-deficient fallback skip Fisher allocation (contracted Hotelling T^2 verified in r34_oracle_1).
     let mut tab40 = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 40, 50).unwrap();
-    for c in 0..40 {
-        for r in 0..50 {
-            tab40.data_sets[c].cells[r][0] = Cell::number(10.0 + 0.1 * c as f64 + 0.3 * r as f64 + ((r * 7 + c * 13) % 5) as f64 * 0.05);
+    for (c, ds) in tab40.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            row[0] = Cell::number(10.0 + 0.1 * c as f64 + 0.3 * r as f64 + ((r * 7 + c * 13) % 5) as f64 * 0.05);
         }
     }
     assert!(matches!(
@@ -631,12 +631,11 @@ fn r34_aud05_unstructured_caps_and_mcar_indefinite_scatter() {
 fn r34_aud05_trailing_rows_and_bfgs_restart() {
     // AUD-05-58: RowFactorMatched Unstructured ignores untitled blank trailing rows, flags titled or interior empty rows.
     let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(6), 2, 10).unwrap();
-    for r in 0..4 {
-        g.row_titles[r] = format!("Day {}", r + 1);
-        for c in 0..2 {
-            for s in 0..6 {
-                g.data_sets[c].cells[r][s] =
-                    Cell::number(10.0 + 1.5 * r as f64 + 2.0 * c as f64 + 0.8 * s as f64 + (((r * 3 + c * 5 + s) % 4) as f64 - 1.5) * 0.25);
+    for (r, title) in g.row_titles.iter_mut().enumerate().take(4) {
+        *title = format!("Day {}", r + 1);
+        for (c, ds) in g.data_sets.iter_mut().enumerate() {
+            for (s, cell) in ds.cells[r].iter_mut().enumerate() {
+                *cell = Cell::number(10.0 + 1.5 * r as f64 + 2.0 * c as f64 + 0.8 * s as f64 + (((r * 3 + c * 5 + s) % 4) as f64 - 1.5) * 0.25);
             }
         }
     }
@@ -700,15 +699,15 @@ fn three_way_rm_unstructured_reml_warns_on_all_missing_within_subject_row_timepo
     g.row_factor_title = String::from("Week");
     g.row_titles = vec![String::from("Week 1"), String::from("Week 2"), String::from("Week 3"), String::from("Week 4")];
     for r in [0_usize, 1, 3] {
-        for c in 0..4 {
-            for s in 0..5 {
+        for (c, ds) in g.data_sets.iter_mut().enumerate() {
+            for (s, cell) in ds.cells[r].iter_mut().enumerate() {
                 let v = 10.0
                     + 1.8 * (r as f64)
                     + 2.2 * ((c / 2) as f64)
                     + 0.9 * ((c % 2) as f64)
                     + 0.7 * (s as f64)
                     + (((r * 3 + c * 5 + s) % 4) as f64 - 1.5) * 0.25;
-                g.data_sets[c].cells[r][s] = Cell::number(v);
+                *cell = Cell::number(v);
             }
         }
     }
@@ -737,9 +736,9 @@ fn unstructured_reml_rank_deficient_fallback_caps_df_and_drops_reml_labels() {
     let mut c_ids = Vec::new();
     let mut t_ids = Vec::new();
     for s in 0..4_usize {
-        for t in 0..5_usize {
+        for (t, ds) in ct.data_sets.iter_mut().enumerate() {
             let v = 10.0 + (s as f64) * 2.5 + (t as f64) * 1.4 + (((s * 5 + t * 3) % 4) as f64) * 0.2;
-            ct.data_sets[t].cells[s][0] = Cell::number(v);
+            ds.cells[s][0] = Cell::number(v);
             y.push(v);
             c_ids.push(s);
             t_ids.push(t);

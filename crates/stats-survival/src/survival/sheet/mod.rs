@@ -104,14 +104,14 @@ fn extract_survival_table_cohorts_with_accounting(
     }
 
     // Track rows where elapsed time has an entry (or exclusion) but no cohort has any status entry.
-    for row in 0..table.row_count() {
+    for (row, counted_slot) in counted_time_non_num.iter_mut().enumerate() {
         let tc = table.times.get(row);
         let any_cohort_entry = table.cohorts.iter().any(|c| cell_has_entry(c.cells.get(row).and_then(|s| s.first())));
         if !any_cohort_entry && cell_has_entry(tc) {
             let t_excl = tc.is_some_and(|c| c.excluded);
             let t_non_num = tc.is_some_and(is_ignored_non_numeric_cell);
-            if t_non_num && !counted_time_non_num[row] {
-                counted_time_non_num[row] = true;
+            if t_non_num && !*counted_slot {
+                *counted_slot = true;
                 time_non_num += 1;
                 accounting.ignored_non_numeric_cells += 1;
             }

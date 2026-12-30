@@ -49,9 +49,9 @@ fn seed_inspector_project() -> ProjectDocument {
     grp.data_sets[0].title = String::from("WT");
     grp.data_sets[1].title = String::from("KO");
     for r in 0..2 {
-        for c in 0..2 {
-            for sc in 0..2 {
-                grp.data_sets[c].cells[r][sc] = Cell::number(8.0 + (r as f64) * 4.0 + (c as f64) * 6.0 + (sc as f64));
+        for (c, ds) in grp.data_sets.iter_mut().enumerate() {
+            for (sc, cell) in ds.cells[r].iter_mut().enumerate() {
+                *cell = Cell::number(8.0 + (r as f64) * 4.0 + (c as f64) * 6.0 + (sc as f64));
             }
         }
     }

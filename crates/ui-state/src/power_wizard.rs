@@ -662,7 +662,7 @@ impl PowerWizardState {
             (PowerTestFamily::TwoProportions, PowerEffectInputMode::Proportions) => curvebook_stats::power::cohens_h(self.p1?, self.p2?).ok(),
             (PowerTestFamily::SimpleLinearRegression, PowerEffectInputMode::RegressionRSquared) => {
                 let r2 = self.r_squared?;
-                (r2.is_finite() && (0.0..1.0).contains(&r2)).then(|| r2 / (1.0 - r2)).filter(|v| v.is_finite())
+                (r2.is_finite() && (0.0..1.0).contains(&r2)).then_some(r2 / (1.0 - r2)).filter(|v| v.is_finite())
             }
             (PowerTestFamily::SimpleLinearRegression, PowerEffectInputMode::RegressionSlope) => {
                 let beta1 = self.beta1?;

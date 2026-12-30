@@ -104,8 +104,8 @@ fn w1b_three_way_rm_posthoc_strata_factorial_multiplicity_remapping_and_duncan_o
     for a in 0..2 {
         for s in 0..5 {
             for b in 0..2 {
-                for c in 0..3 {
-                    gt3.data_sets[a * 2 + b].cells[c][s] = Cell::number(y_vals[idx]);
+                for row in &mut gt3.data_sets[a * 2 + b].cells {
+                    row[s] = Cell::number(y_vals[idx]);
                     idx += 1;
                 }
             }
@@ -289,11 +289,11 @@ fn w1b_three_way_rm_posthoc_strata_factorial_multiplicity_remapping_and_duncan_o
     // 3. MSC-7 & W2-3: Compaction remapping for control_factor=None, selected_pairs, 3-way active_rows, and PreselectedPairs.
     let mut gt_blank = GroupedTable::new(SubcolumnMode::RawReplicates(3), 3, 3).unwrap();
     gt_blank.row_titles = vec!["BlankR0".into(), "R1".into(), "R2".into()];
-    for c in 0..3 {
-        gt_blank.data_sets[c].title = format!("C{c}");
-        for r in 1..3 {
-            for s in 0..3 {
-                gt_blank.data_sets[c].cells[r][s] = Cell::number(5.0 + 3.0 * (r as f64) + 2.0 * (c as f64) + (s as f64) * 0.2);
+    for (c, ds) in gt_blank.data_sets.iter_mut().enumerate() {
+        ds.title = format!("C{c}");
+        for (r, row) in ds.cells.iter_mut().enumerate().skip(1) {
+            for (s, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(5.0 + 3.0 * (r as f64) + 2.0 * (c as f64) + (s as f64) * 0.2);
             }
         }
     }
@@ -712,8 +712,8 @@ fn cb086_rm_two_way_emits_all_error_strata_and_sums_to_total() {
             }
         }
     }
-    for r in 0..2 {
-        g.row_titles[r] = format!("A{r}");
+    for (r, title) in g.row_titles.iter_mut().enumerate() {
+        *title = format!("A{r}");
     }
     let sheet = DataSheet::new("cb086-rm2", "CB-086 RM2", TableArchetype::Grouped(g)).unwrap();
     for (design, max_interaction_order, expected_strata) in [
@@ -831,10 +831,10 @@ fn cb114_rm_factorial_accounting_counts_matched_blocks() {
         factor_2_name: "Time".into(),
         factor_2_levels: ["T1".into(), "T2".into()],
     });
-    for c in 0..4 {
-        for r in 0..2 {
-            for s in 0..3 {
-                g3.data_sets[c].cells[r][s] = Cell::number(5.0 + (c as f64) * 1.3 + (r as f64) * 2.1 + (s as f64) * 0.6);
+    for (c, ds) in g3.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            for (s, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(5.0 + (c as f64) * 1.3 + (r as f64) * 2.1 + (s as f64) * 0.6);
             }
         }
     }
@@ -863,14 +863,13 @@ fn three_way_rm_anova_populates_error_strata_and_stratum_partial_eta_cis() {
     // 4 subjects x 2 Drug x 2 Dose x 2 Time = 32 observations with strong effects so partial eta^2 is large.
     let s_count = 4_usize;
     let mut subject_data = vec![vec![vec![vec![0.0_f64; 2]; 2]; 2]; s_count];
-    for s in 0..s_count {
-        for a in 0..2 {
-            for b in 0..2 {
-                for c in 0..2 {
+    for (s, subj) in subject_data.iter_mut().enumerate() {
+        for (a, plane) in subj.iter_mut().enumerate() {
+            for (b, row) in plane.iter_mut().enumerate() {
+                for (c, val) in row.iter_mut().enumerate() {
                     let subj_eff = (s as f64 - 1.5) * 2.5;
                     let noise = (((s * 7 + a * 5 + b * 3 + c * 11) % 7) as f64 - 3.0) * 0.15;
-                    subject_data[s][a][b][c] =
-                        10.0 + subj_eff + 4.0 * (a as f64) + 3.0 * (b as f64) + 5.0 * (c as f64) + 1.5 * ((a * c) as f64) + noise;
+                    *val = 10.0 + subj_eff + 4.0 * (a as f64) + 3.0 * (b as f64) + 5.0 * (c as f64) + 1.5 * ((a * c) as f64) + noise;
                 }
             }
         }
@@ -909,9 +908,9 @@ fn three_way_rm_anova_populates_error_strata_and_stratum_partial_eta_cis() {
     for a in 0..2 {
         for b in 0..2 {
             let col = a * 2 + b;
-            for c in 0..2 {
-                for s in 0..s_count {
-                    g3.data_sets[col].cells[c][s] = Cell::number(subject_data[s][a][b][c]);
+            for (c, row) in g3.data_sets[col].cells.iter_mut().enumerate() {
+                for (cell, subj) in row.iter_mut().zip(&subject_data) {
+                    *cell = Cell::number(subj[a][b][c]);
                 }
             }
         }

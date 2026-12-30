@@ -484,9 +484,9 @@ mod tests {
 
                 let n = 600_usize;
                 let mut cyc = MultipleVariablesTable::new(n, 1).unwrap();
-                for i in 0..n {
-                    cyc.variables[i].title = format!("V{i}");
-                    cyc.variables[i].set_calculated_formula(&format!("=[V{}] + 1", (i + n - 1) % n));
+                for (i, var) in cyc.variables.iter_mut().enumerate() {
+                    var.title = format!("V{i}");
+                    var.set_calculated_formula(&format!("=[V{}] + 1", (i + n - 1) % n));
                 }
                 let TransformError::CircularDependency { cycle } = evaluate_calculated_variables(&mut cyc, None).unwrap_err() else {
                     panic!("expected CircularDependency")

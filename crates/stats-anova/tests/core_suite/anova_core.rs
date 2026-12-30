@@ -381,11 +381,11 @@ fn audit_fa_sec06_03_malformed_factorial_three_way_and_zero_residual_rm() {
         factor_2_name: "Sex".into(),
         factor_2_levels: ["F".into(), "M".into()],
     });
-    for c in 0..4 {
-        for r in 0..2 {
-            for s in 0..4 {
+    for (c, ds) in g4.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            for (s, cell) in row.iter_mut().enumerate() {
                 if !(c == 3 && r == 1 && s == 3) {
-                    g4.data_sets[c].cells[r][s] = Cell::number(12.0 + (c as f64) * 2.2 + (r as f64) * 3.1 + (s as f64) * 0.7);
+                    *cell = Cell::number(12.0 + (c as f64) * 2.2 + (r as f64) * 3.1 + (s as f64) * 0.7);
                 }
             }
         }
@@ -624,10 +624,12 @@ fn audit_rv29_30_sphericity_and_nested_reml_guards() {
     // 4. Lecoutre (1991) split-plot HF (RV-29) & n=2 rank-1 1/(k-1) lower bound (RV-30).
     let base: [[f64; 4]; 4] = [[1.0, 2.0, 3.0, 11.0], [2.0, 3.0, 2.0, 15.0], [0.0, 1.0, 4.0, 8.0], [3.0, 2.0, 3.0, 16.0]];
     let mut sp_data = Vec::new();
-    for s in 0..4 {
-        let g1: Vec<f64> = (0..4).map(|t| base[s][t] + 5.0 + 0.5 * (t as f64) + if s % 2 == 0 { 0.3 } else { -0.3 } * (t as f64)).collect();
-        let g2: Vec<f64> = (0..4).map(|t| base[s][t] + 10.0 + (t as f64) + if s < 2 { 0.2 } else { -0.2 } * ((t * t) as f64)).collect();
-        sp_data.push(vec![base[s].to_vec(), g1, g2]);
+    for (s, base_row) in base.iter().enumerate() {
+        let g1: Vec<f64> =
+            base_row.iter().enumerate().map(|(t, &b)| b + 5.0 + 0.5 * (t as f64) + if s % 2 == 0 { 0.3 } else { -0.3 } * (t as f64)).collect();
+        let g2: Vec<f64> =
+            base_row.iter().enumerate().map(|(t, &b)| b + 10.0 + (t as f64) + if s < 2 { 0.2 } else { -0.2 } * ((t * t) as f64)).collect();
+        sp_data.push(vec![base_row.to_vec(), g1, g2]);
     }
     let sph = fit_rm_two_way_anova(&sp_data, "Group", "Time", RepeatedMeasuresDesign::ColumnFactorMatched).unwrap().1.unwrap();
     let exp_lec = (((10.0 * 3.0 * sph.greenhouse_geisser_eps) - 2.0) / (3.0 * (9.0 - 3.0 * sph.greenhouse_geisser_eps)))

@@ -1503,12 +1503,12 @@ fn r1_x2_07_heatmap_pairwise_complete_clustering_and_grouped_and_correlation_mis
     for (i, &lbl) in ["A1", "B0", "A2", "C5"].iter().enumerate() {
         mv.variables[0].cells[i] = Cell::text(lbl);
     }
-    for c in 1..=3 {
-        mv.variables[c].title = format!("F{c}");
-        mv.variables[c].role = VariableRole::Continuous;
-        mv.variables[c].cells[0] = Cell::number(100.0);
-        mv.variables[c].cells[1] = Cell::number(0.0);
-        mv.variables[c].cells[3] = Cell::number(45.0);
+    for (c, var) in mv.variables.iter_mut().enumerate().skip(1) {
+        var.title = format!("F{c}");
+        var.role = VariableRole::Continuous;
+        var.cells[0] = Cell::number(100.0);
+        var.cells[1] = Cell::number(0.0);
+        var.cells[3] = Cell::number(45.0);
     }
     mv.variables[1].cells[2] = Cell::number(100.0);
     mv.variables[2].cells[2] = Cell::empty();
@@ -2061,11 +2061,11 @@ fn forest_plot_log_scale_coordinate_oracle_warnings_and_ref_dedup() {
 fn heatmap_thirteen_gene_label_modes_and_angles() {
     let mut mv = MultipleVariablesTable::new(6, 13).expect("13x6 gene matrix");
     mv.row_titles = (1..=13).map(|i| format!("Gene-{i:02}")).collect();
-    for c in 0..6 {
-        mv.variables[c] = VariableColumn::new(format!("SampleCondition{}", (b'A' + c as u8) as char), 13).expect("var");
-        mv.variables[c].role = VariableRole::Continuous;
-        for r in 0..13 {
-            mv.variables[c].cells[r] = Cell::number(((r * 7 + c * 3) % 19) as f64 - 5.0);
+    for (c, var) in mv.variables.iter_mut().enumerate() {
+        *var = VariableColumn::new(format!("SampleCondition{}", (b'A' + c as u8) as char), 13).expect("var");
+        var.role = VariableRole::Continuous;
+        for (r, cell) in var.cells.iter_mut().enumerate() {
+            *cell = Cell::number(((r * 7 + c * 3) % 19) as f64 - 5.0);
         }
     }
     let ds = DataSheet::new(SheetId::new("hm-13"), "Genes", TableArchetype::MultipleVariables(mv)).expect("ds");
@@ -2332,11 +2332,11 @@ fn sec09_05_pre_summarized_grouped_heatmap_normal_qq_and_residual_extract_subcol
             SubcolumnMode::MedianIqr | SubcolumnMode::UpperLowerLimits => &[9000.0, 1.0],
             _ => &[],
         };
-        for r in 0..4 {
-            for c in 0..2 {
-                gt.data_sets[c].cells[r][0] = Cell::number(expected_means[r]);
+        for ds in &mut gt.data_sets {
+            for (row, &expected_mean) in ds.cells.iter_mut().zip(&expected_means) {
+                row[0] = Cell::number(expected_mean);
                 for (s_off, &trap) in trap_subs.iter().enumerate() {
-                    if let Some(cell) = gt.data_sets[c].cells[r].get_mut(1 + s_off) {
+                    if let Some(cell) = row.get_mut(1 + s_off) {
                         *cell = Cell::number(trap);
                     }
                 }

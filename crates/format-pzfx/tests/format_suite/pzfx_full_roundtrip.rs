@@ -924,8 +924,8 @@ fn pzfx_export_emits_compact_subcolumns_and_trims_sparse_trailing_empty_cells() 
     for r in 0..200 {
         col.data_sets[0].cells[r][0] = Cell::number(r as f64);
     }
-    for c in 1..20 {
-        col.data_sets[c].cells[0][0] = Cell::number(c as f64);
+    for (c, ds) in col.data_sets.iter_mut().enumerate().skip(1) {
+        ds.cells[0][0] = Cell::number(c as f64);
     }
     doc.add_data_sheet(DataSheet::new("t-sparse", "Sparse", TableArchetype::Column(col)).unwrap()).unwrap();
 

@@ -23,17 +23,17 @@ fn make_grouped_four_col_sheet(id: &str, with_grouping: bool) -> Result<DataShee
         });
     }
     let col_names = ["Vehicle:Low", "Vehicle:High", "Compound:Low", "Compound:High"];
-    for c in 0..4 {
-        grp.data_sets[c].title = String::from(col_names[c]);
+    for (c, (ds, name)) in grp.data_sets.iter_mut().zip(col_names).enumerate() {
+        ds.title = String::from(name);
         for r in 0..3 {
-            for s in 0..3 {
+            for (s, cell) in ds.cells[r].iter_mut().enumerate() {
                 let a = (c / 2) as f64;
                 let b = (c % 2) as f64;
                 let t = r as f64;
                 let subj = s as f64;
                 let jitter = (((s * 7 + c * 5 + r * 3) % 5) as f64 - 2.0) * 0.19;
                 let val = 10.0 + 4.2 * a + 2.5 * b + 3.1 * t + 1.3 * a * b + 0.9 * a * t + 0.8 * subj + jitter;
-                grp.data_sets[c].cells[r][s] = Cell::number(val);
+                *cell = Cell::number(val);
             }
         }
     }

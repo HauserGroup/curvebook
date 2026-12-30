@@ -1495,11 +1495,11 @@ fn cb051_cb057_two_group_alternative_wiring_across_shorthand_and_update_params()
 #[test]
 fn cb104_validation_and_dag_preserve_bad_input_and_insufficient_data() {
     let mut sum_grp = GroupedTable::new(SubcolumnMode::MeanSdN, 2, 2).unwrap();
-    for r in 0..2 {
-        for c in 0..2 {
-            sum_grp.data_sets[c].cells[r][0] = Cell::number(10.0 + (r + c) as f64);
-            sum_grp.data_sets[c].cells[r][1] = Cell::number(1.0);
-            sum_grp.data_sets[c].cells[r][2] = Cell::number(3.0);
+    for (c, ds) in sum_grp.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            row[0] = Cell::number(10.0 + (r + c) as f64);
+            row[1] = Cell::number(1.0);
+            row[2] = Cell::number(3.0);
         }
     }
     let grp_ds = DataSheet::new("grp-sum", "Summary Grouped", TableArchetype::Grouped(sum_grp)).unwrap();

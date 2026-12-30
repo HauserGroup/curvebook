@@ -271,8 +271,8 @@ pub(crate) fn ri_precompute_clusters(x: &DenseMatrix, y: &[f64], cluster_ids: &[
         let mut sum_x = vec![NeumaierSum::new(); p];
         for &r in &rows {
             sum_y.add(y[r]);
-            for j in 0..p {
-                sum_x[j].add(x.get(r, j).unwrap_or(0.0));
+            for (j, sx) in sum_x.iter_mut().enumerate() {
+                sx.add(x.get(r, j).unwrap_or(0.0));
             }
         }
         let y_bar = sum_y.total() / m_c;
@@ -283,10 +283,7 @@ pub(crate) fn ri_precompute_clusters(x: &DenseMatrix, y: &[f64], cluster_ids: &[
         let mut within_rows = Vec::with_capacity(rows.len());
         for r in rows {
             let dy = y[r] - y_bar;
-            let mut dx = Vec::with_capacity(p);
-            for j in 0..p {
-                dx.push(x.get(r, j).unwrap_or(0.0) - x_bar[j]);
-            }
+            let dx: Vec<f64> = x_bar.iter().enumerate().map(|(j, &xb)| x.get(r, j).unwrap_or(0.0) - xb).collect();
             for j in 0..p {
                 let dxj = dx[j];
                 xy_within[j] += dxj * dy;
@@ -890,13 +887,13 @@ fn compute_kr_phi_a(phi: &DenseMatrix, w_info_inv: &DenseMatrix, fisher: &OwnedR
     let mut q_weighted_data = checked_dense_vec(p, p)?;
     match &fisher.q_term {
         RemlFisherQ::Grid(q_mats) => {
-            for r in 0..n_vc {
-                for s in 0..n_vc {
+            for (r, q_row) in q_mats.iter().enumerate().take(n_vc) {
+                for (s, q_mat) in q_row.iter().enumerate().take(n_vc) {
                     let wrs = w_info_inv.get(r, s).unwrap_or(0.0);
                     if wrs == 0.0 {
                         continue;
                     }
-                    for (dst, &val) in q_weighted_data.iter_mut().zip(q_mats[r][s].as_slice().iter()) {
+                    for (dst, &val) in q_weighted_data.iter_mut().zip(q_mat.as_slice().iter()) {
                         *dst += wrs * val;
                     }
                 }
@@ -909,16 +906,16 @@ fn compute_kr_phi_a(phi: &DenseMatrix, w_info_inv: &DenseMatrix, fisher: &OwnedR
     }
     // Subtract sum_{r, s} W_{rs} M_r Phi M_s = sum_r M_r Phi (sum_s W_{rs} M_s) in O(n_vc * p^3).
     let mut m_phi_m_sum = checked_dense_vec(p, p)?;
-    for r in 0..n_vc {
+    for (r, m_r) in fisher.m_mats.iter().enumerate() {
         let mut s_r_data = checked_dense_vec(p, p)?;
         let mut any_nz = false;
-        for s in 0..n_vc {
+        for (s, m_s) in fisher.m_mats.iter().enumerate() {
             let wrs = w_info_inv.get(r, s).unwrap_or(0.0);
             if wrs == 0.0 {
                 continue;
             }
             any_nz = true;
-            for (dst, &val) in s_r_data.iter_mut().zip(fisher.m_mats[s].as_slice().iter()) {
+            for (dst, &val) in s_r_data.iter_mut().zip(m_s.as_slice().iter()) {
                 *dst += wrs * val;
             }
         }
@@ -926,7 +923,7 @@ fn compute_kr_phi_a(phi: &DenseMatrix, w_info_inv: &DenseMatrix, fisher: &OwnedR
             continue;
         }
         let s_r = DenseMatrix::from_row_major(p, p, s_r_data)?;
-        let prod = fisher.m_mats[r].matmul(phi)?.matmul(&s_r)?;
+        let prod = m_r.matmul(phi)?.matmul(&s_r)?;
         for (dst, &val) in m_phi_m_sum.iter_mut().zip(prod.as_slice().iter()) {
             *dst += val;
         }

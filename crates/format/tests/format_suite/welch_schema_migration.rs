@@ -94,10 +94,10 @@ fn saved_projects_preserve_legacy_row_test_one_way_and_factorial_rm_specs() -> T
     doc.add_data_sheet(DataSheet::new(SheetId::new("col-1"), "Column", TableArchetype::Column(col))?)?;
 
     let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 3)?;
-    for r in 0..3 {
-        for c in 0..2 {
-            for s in 0..3 {
-                grp.data_sets[c].cells[r][s] = Cell::number(10.0 + (r as f64) * 3.0 + (c as f64) * 2.0 + (s as f64) * 0.5);
+    for (c, ds) in grp.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            for (s, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(10.0 + (r as f64) * 3.0 + (c as f64) * 2.0 + (s as f64) * 0.5);
             }
         }
     }

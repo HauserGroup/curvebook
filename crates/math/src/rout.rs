@@ -292,8 +292,8 @@ mod tests {
         assert_eq!(out.outlier_indices.len(), 30);
         assert!(!out.is_outlier[69]);
         assert_close(out.q_values[69], 1.0, 1e-15, 0.0, "31st furthest untested");
-        for i in 70..100 {
-            assert!(out.is_outlier[i]);
+        for &flag in &out.is_outlier[70..100] {
+            assert!(flag);
         }
 
         // Exact BH step-up q-value verification on N = 20, k_free = 2 (m_test = 6).

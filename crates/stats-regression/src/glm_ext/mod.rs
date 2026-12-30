@@ -315,12 +315,12 @@ fn compute_linear_row_diagnostics(
 
     for (r, (&res, &wr)) in residuals.iter().zip(weights.iter()).enumerate() {
         let mut cx = vec![0.0_f64; p];
-        for j in 0..p {
+        for (j, cx_j) in cx.iter_mut().enumerate() {
             let mut acc = 0.0_f64;
             for k in 0..p {
                 acc += cov_unscaled.get(j, k).unwrap_or(0.0) * x.get(r, k).unwrap_or(0.0);
             }
-            cx[j] = acc;
+            *cx_j = acc;
         }
         let mut quad = 0.0_f64;
         for (j, &cxj) in cx.iter().enumerate() {
@@ -657,10 +657,10 @@ fn standardize_profile_nuisance_weighted(
             scales[c] = sc;
         }
     } else {
-        for c in 0..q {
+        for (c, scale_slot) in scales.iter_mut().enumerate() {
             let col_vals: Vec<f64> = (0..n).map(|r| x_rest.get(r, c).unwrap_or(0.0)).collect();
             let rms_c = curvebook_math::scaled_norm2(&col_vals) / nf.sqrt();
-            scales[c] = if rms_c.is_finite() && rms_c > 0.0 { rms_c } else { 1.0 };
+            *scale_slot = if rms_c.is_finite() && rms_c > 0.0 { rms_c } else { 1.0 };
         }
     }
 
@@ -802,8 +802,8 @@ where
     let mut final_grad = vec![0.0_f64; q];
     for r in 0..n {
         let (score, _) = score_and_weight(y[r], means[r]);
-        for j in 0..q {
-            final_grad[j] += x_rest.get(r, j).unwrap_or(0.0) * score;
+        for (j, grad_j) in final_grad.iter_mut().enumerate() {
+            *grad_j += x_rest.get(r, j).unwrap_or(0.0) * score;
         }
     }
     let final_max_grad = final_grad.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);

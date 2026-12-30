@@ -228,8 +228,8 @@ fn validate_pcr_column_indices(sheet: &DataSheet, selected: &[usize], outcome_co
     }
     let mut pred_indices = Vec::new();
     if selected.is_empty() {
-        for col in 0..raw.cols.len() {
-            if col != outcome_col && !is_excluded_role(col) && raw.cols[col].iter().any(Option::is_some) {
+        for (col, values) in raw.cols.iter().enumerate() {
+            if col != outcome_col && !is_excluded_role(col) && values.iter().any(Option::is_some) {
                 pred_indices.push(col);
             }
         }

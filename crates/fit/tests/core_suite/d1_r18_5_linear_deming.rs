@@ -490,11 +490,11 @@ fn row_means_mode_interpolation_intervals_and_follow_on_note() {
     let mut xy = XyTable::new(SubcolumnMode::RawReplicates(3), 1, 12).unwrap();
     let deltas = [-0.6, 0.0, 0.6];
     let row_noise = [0.25, -0.30, 0.20, -0.15, 0.35, -0.25, 0.15, -0.20, 0.30, -0.35];
-    for r in 0..10 {
+    for (r, &noise) in row_noise.iter().enumerate() {
         let x = (r + 1) as f64;
         xy.set_x_cell(r, Cell::number(x)).unwrap();
         for (s, &d) in deltas.iter().enumerate() {
-            *xy.data_sets[0].cell_mut(r, s).unwrap() = Cell::number(1.0 + 2.0 * x + row_noise[r] + d);
+            *xy.data_sets[0].cell_mut(r, s).unwrap() = Cell::number(1.0 + 2.0 * x + noise + d);
         }
     }
     for (s, &y) in [10.4, 11.0, 11.6].iter().enumerate() {

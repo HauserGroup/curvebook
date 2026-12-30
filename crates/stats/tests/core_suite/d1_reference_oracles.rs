@@ -2254,8 +2254,8 @@ fn issue_76_one_way_selected_pairs_rm_nonparam_welch_and_guards() {
     let res_fried =
         run_ow(&sheet, OneWayMethod::Friedman, mult_spec(MultiplicityMethod::DunnRankSum, false, None, Some(pairs2.clone())), sel.clone()).unwrap();
     assert_eq!(res_fried.pairwise_comparisons.len(), 2);
-    for idx in 0..2 {
-        oracles.assert_assertion(cid, "friedman_dunn_m2", res_fried.pairwise_comparisons[idx].raw_p_or_q);
+    for pw in &res_fried.pairwise_comparisons {
+        oracles.assert_assertion(cid, "friedman_dunn_m2", pw.raw_p_or_q);
     }
 
     let res_t2 =

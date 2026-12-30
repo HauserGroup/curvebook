@@ -298,7 +298,7 @@ proptest! {
         let dir = TempDir::new("prop-tools").expect("temp dir");
         let safe_file = dir.path.join("fuzz_artifact.bin");
         let tools = list_tools();
-        let name = tools.get(tool_idx).map_or_else(|| random_name.as_str(), |t| t.name.as_str());
+        let name = tools.get(tool_idx).map_or(random_name.as_str(), |t| t.name.as_str());
         let safe_args = sanitize_paths_in_tempdir(args, &safe_file);
 
         let mut state = McpServerState::new();

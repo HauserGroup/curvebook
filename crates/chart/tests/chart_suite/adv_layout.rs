@@ -333,10 +333,10 @@ fn all_seven_diagnostic_plot_kinds_compile_rich_geometry() -> TestResult {
 
     // 1. Heatmap (+ Dendrogram + Colorbar) backed by MultipleVariables AND CorrelationMatrix ResultSheet
     let mut hm_mv = MultipleVariablesTable::new(4, 5)?;
-    for c in 0..4 {
-        hm_mv.variables[c].title = format!("Gene{c}");
-        for r in 0..5 {
-            hm_mv.variables[c].cells[r] = Cell::number(((r * 4 + c) as f64) * 0.25 - 1.5);
+    for (c, var) in hm_mv.variables.iter_mut().enumerate() {
+        var.title = format!("Gene{c}");
+        for (r, cell) in var.cells.iter_mut().enumerate() {
+            *cell = Cell::number(((r * 4 + c) as f64) * 0.25 - 1.5);
         }
     }
     let hm_ds = DataSheet::new(SheetId::new("hm-ds"), "Expr", TableArchetype::MultipleVariables(hm_mv))?;
@@ -628,11 +628,11 @@ fn build_labeled_xy_doc(sheet_id: &str, col_titles: &[&str], ys: &[f64]) -> Resu
     for (idx, title) in col_titles.iter().enumerate() {
         xy.data_sets[idx].title = (*title).to_owned();
     }
-    for row in 0..3 {
-        xy.x_cells[row][0] = Cell::number((row + 1) as f64);
-        for col in 0..col_titles.len() {
+    for (row, x_row) in xy.x_cells.iter_mut().enumerate() {
+        x_row[0] = Cell::number((row + 1) as f64);
+        for (col, ds) in xy.data_sets.iter_mut().enumerate() {
             let base = ys.get(col).copied().unwrap_or(1.0);
-            xy.data_sets[col].cells[row][0] = Cell::number(base * ((row + 1) as f64));
+            ds.cells[row][0] = Cell::number(base * ((row + 1) as f64));
         }
     }
     let ds = DataSheet::new(SheetId::new(sheet_id), sheet_id, TableArchetype::Xy(xy))?;

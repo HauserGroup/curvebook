@@ -926,17 +926,17 @@ impl RmThreeWayPostHocModel {
         let [la, lb, lc] = dims3;
         let mut sum = 0.0_f64;
         let mut cnt = 0_usize;
-        for a in 0..la {
-            for b in 0..lb {
-                for c in 0..lc {
+        for (a, plane) in self.cell_means.iter().enumerate().take(la) {
+            for (b, row) in plane.iter().enumerate().take(lb) {
+                for (c, &val) in row.iter().enumerate().take(lc) {
                     if [a, b, c][f_idx] == lvl {
-                        sum += self.cell_means[a][b][c];
+                        sum += val;
                         cnt += 1;
                     }
                 }
             }
         }
-        (cnt > 0).then(|| sum / (cnt as f64))
+        (cnt > 0).then_some(sum / (cnt as f64))
     }
 
     pub(crate) fn predict_cell(&self, cell: &[usize]) -> f64 {

@@ -462,12 +462,11 @@ pub fn seed_two_group_col(id: &str) -> DataSheet {
 
 pub fn seed_xy_sheet(id: &str, title: &str, data_sets: usize, y_sub: SubcolumnMode, rows: usize) -> Result<DataSheet, Box<dyn Error>> {
     let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, y_sub, data_sets, rows)?;
-    let subs = y_sub.subcolumn_count();
-    for r in 0..rows {
-        xy.x_cells[r][0] = Cell::number((r + 1) as f64);
-        for c in 0..data_sets {
-            for s in 0..subs {
-                xy.data_sets[c].cells[r][s] = Cell::number(((c + 1) * 10 + r) as f64 + s as f64 * 0.1);
+    for (r, x_row) in xy.x_cells.iter_mut().enumerate() {
+        x_row[0] = Cell::number((r + 1) as f64);
+        for (c, ds) in xy.data_sets.iter_mut().enumerate() {
+            for (s, cell) in ds.cells[r].iter_mut().enumerate() {
+                *cell = Cell::number(((c + 1) * 10 + r) as f64 + s as f64 * 0.1);
             }
         }
     }

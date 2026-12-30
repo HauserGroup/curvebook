@@ -560,10 +560,10 @@ fn rv95_resources_read_caps_csv_preview_rows_and_bytes_and_surfaces_export_error
     assert!(!preview.contains("249,498"), "tail rows must not be serialized in preview");
 
     let mut wide_xy = XyTable::new(SubcolumnMode::Single, 200, 80).unwrap();
-    for c in 0..200 {
-        wide_xy.data_sets[c].title = format!("Col_{c:03}_LongTitleHeader");
-        for r in 0..80 {
-            wide_xy.data_sets[c].cells[r][0] = Cell::number(1000.123456 + (r as f64) + (c as f64) * 0.01);
+    for (c, ds) in wide_xy.data_sets.iter_mut().enumerate() {
+        ds.title = format!("Col_{c:03}_LongTitleHeader");
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            row[0] = Cell::number(1000.123456 + (r as f64) + (c as f64) * 0.01);
         }
     }
     doc.add_data_sheet(DataSheet::new("xy-wide", "Wide Sheet", TableArchetype::Xy(wide_xy)).unwrap()).unwrap();

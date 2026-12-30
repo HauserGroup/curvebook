@@ -38,7 +38,7 @@ pub(super) fn eval_preset(preset: MathTransformPreset, v: f64) -> Option<f64> {
         MathTransformPreset::Log2 => (v > 0.0).then(|| v.log2()),
         MathTransformPreset::Exp10 => Some(10.0_f64.powf(v)),
         MathTransformPreset::Exp => Some(v.exp()),
-        MathTransformPreset::Reciprocal => (v != 0.0).then(|| 1.0 / v),
+        MathTransformPreset::Reciprocal => (v != 0.0).then_some(1.0 / v),
         MathTransformPreset::Sqrt => (v >= 0.0).then(|| v.sqrt()),
         MathTransformPreset::Square => Some(v * v),
         MathTransformPreset::Logit => (v > 0.0 && v < 1.0).then(|| v.ln() - (-v).ln_1p()),
@@ -97,20 +97,20 @@ pub(super) fn transformed_axis_title(title: &str, preset: MathTransformPreset) -
 
 pub(super) fn eval_preset_derivative(preset: MathTransformPreset, v: f64) -> Option<f64> {
     match preset {
-        MathTransformPreset::Ln => (v > 0.0).then(|| 1.0 / v),
-        MathTransformPreset::Log10 => (v > 0.0).then(|| 1.0 / (v * std::f64::consts::LN_10)),
-        MathTransformPreset::Log2 => (v > 0.0).then(|| 1.0 / (v * std::f64::consts::LN_2)),
+        MathTransformPreset::Ln => (v > 0.0).then_some(1.0 / v),
+        MathTransformPreset::Log10 => (v > 0.0).then_some(1.0 / (v * std::f64::consts::LN_10)),
+        MathTransformPreset::Log2 => (v > 0.0).then_some(1.0 / (v * std::f64::consts::LN_2)),
         MathTransformPreset::Exp10 => Some(10.0_f64.powf(v) * std::f64::consts::LN_10),
         MathTransformPreset::Exp => Some(v.exp()),
-        MathTransformPreset::Reciprocal => (v != 0.0).then(|| -1.0 / (v * v)),
+        MathTransformPreset::Reciprocal => (v != 0.0).then_some(-1.0 / (v * v)),
         MathTransformPreset::Sqrt => (v > 0.0).then(|| 0.5 / v.sqrt()),
         MathTransformPreset::Square => Some(2.0 * v),
-        MathTransformPreset::Logit => (v > 0.0 && v < 1.0).then(|| 1.0 / (v * (1.0 - v))),
+        MathTransformPreset::Logit => (v > 0.0 && v < 1.0).then_some(1.0 / (v * (1.0 - v))),
         MathTransformPreset::Probit => {
             if v > 0.0 && v < 1.0 {
                 let z = dist::norm_ppf(v).ok()?;
                 let pdf = dist::norm_pdf(z);
-                (pdf > 0.0).then(|| 1.0 / pdf)
+                (pdf > 0.0).then_some(1.0 / pdf)
             } else {
                 None
             }
@@ -118,10 +118,10 @@ pub(super) fn eval_preset_derivative(preset: MathTransformPreset, v: f64) -> Opt
         MathTransformPreset::ArcsinSqrt => (v > 0.0 && v < 1.0).then(|| 0.5 / (v * (1.0 - v)).sqrt()),
         MathTransformPreset::LinearScale { slope, .. } => Some(slope),
         MathTransformPreset::ConcentrationToLogM { molar_unit_factor } => {
-            (v > 0.0 && molar_unit_factor > 0.0).then(|| 1.0 / (v * std::f64::consts::LN_10))
+            (v > 0.0 && molar_unit_factor > 0.0).then_some(1.0 / (v * std::f64::consts::LN_10))
         }
         MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor } => {
-            (v > 0.0 && molar_unit_factor > 0.0).then(|| -1.0 / (v * std::f64::consts::LN_10))
+            (v > 0.0 && molar_unit_factor > 0.0).then_some(-1.0 / (v * std::f64::consts::LN_10))
         }
     }
 }
@@ -538,7 +538,7 @@ impl CompiledOp {
             Self::UserExpr(expr) => eval_user_expr(expr, v, x_ctx, is_x_axis, row_idx, info, rng_counter)?,
             Self::HanesWoolfY => {
                 let x = x_ctx?;
-                (x.is_finite() && v != 0.0).then(|| x / v)?
+                (x.is_finite() && v != 0.0).then_some(x / v)?
             }
             Self::HillY { y_max } => {
                 let denom = y_max - v;
@@ -546,7 +546,7 @@ impl CompiledOp {
             }
             Self::DivideByX => {
                 let x = x_ctx?;
-                (x.is_finite() && x != 0.0).then(|| v / x)?
+                (x.is_finite() && x != 0.0).then_some(v / x)?
             }
         };
         out.is_finite().then_some(out)
@@ -572,7 +572,7 @@ impl CompiledOp {
             Self::Antilog(base) => base.powf(v) * base.ln(),
             Self::HanesWoolfY => {
                 let x = x_ctx?;
-                (x.is_finite() && v != 0.0).then(|| -x / (v * v))?
+                (x.is_finite() && v != 0.0).then_some(-x / (v * v))?
             }
             Self::HillY { y_max } => {
                 let denom = y_max - v;
@@ -580,7 +580,7 @@ impl CompiledOp {
             }
             Self::DivideByX => {
                 let x = x_ctx?;
-                (x.is_finite() && x != 0.0).then(|| 1.0 / x)?
+                (x.is_finite() && x != 0.0).then_some(1.0 / x)?
             }
             Self::UserExpr(expr) => {
                 let h = if v != 0.0 { 1e-6 * v.abs() } else { 1e-6 };

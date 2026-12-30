@@ -123,81 +123,6 @@ fn grubbs_critical_value(n: usize, alpha: f64) -> Result<f64, StatsError> {
     Ok(((nf - 1.0) / nf.sqrt()) * (t_crit.abs() / t_crit.hypot((nf - 2.0).sqrt())))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{grubbs_critical_value, grubbs_outliers, rout_outliers};
-
-    #[test]
-    fn grubbs_critical_value_stays_finite_for_stringent_alpha_with_huge_t_crit() {
-        // oracle: Grubbs (1950) asymptotic upper bound (n - 1) / sqrt(n) when t_crit > 1e154
-        let g_crit = grubbs_critical_value(3, 1e-160).expect("stringent alpha g_crit");
-        assert!(g_crit.is_finite(), "g_crit must not overflow to NaN when t_crit > 1e154");
-        let bound = 2.0 / 3.0_f64.sqrt();
-        assert!((g_crit - bound).abs() <= 1e-12, "got {g_crit}, want {bound}");
-    }
-
-    #[test]
-    fn rout_outliers_handles_large_magnitude_without_overflow_and_is_scale_invariant_at_femtomolar() {
-        // valid finite data near 1e308 must not overflow sum(w * x) to +Inf.
-        let huge = [
-            1.0e308 - 2.0e305,
-            1.0e308 - 1.0e305,
-            1.0e308 - 5.0e304,
-            1.0e308,
-            1.0e308 + 5.0e304,
-            1.0e308 + 1.0e305,
-            1.0e308 + 2.0e305,
-            1.0e308 + 5.0e307,
-        ];
-        let huge_res = rout_outliers(&huge, 1.0).expect("ROUT near 1e308");
-        assert!(huge_res.robust_center.is_finite(), "robust_center overflowed: {}", huge_res.robust_center);
-        assert!((huge_res.robust_center - 1.0e308).abs() < 1.0e306);
-        assert_eq!(huge_res.outliers.len(), 1);
-        assert_eq!(huge_res.outliers[0].index, 7);
-
-        // asymmetric sample where Cauchy IRLS moves meaningfully from initial median across multiple iterations.
-        let base = [0.0, 0.1, 0.2, 0.25, 0.3, 0.35, 0.8, 1.2, 1.6, 5.0, 12.0];
-        let base_res = rout_outliers(&base, 1.0).expect("base ROUT");
-        let scale = 1.0e-15_f64;
-        let femtomolar: Vec<f64> = base.iter().map(|&x| x * scale).collect();
-        let femto_res = rout_outliers(&femtomolar, 1.0).expect("femtomolar ROUT");
-        let rescaled_center = femto_res.robust_center / scale;
-        assert!(
-            (rescaled_center - base_res.robust_center).abs() <= 1e-11 * base_res.robust_center.abs(),
-            "ROUT IRLS aborted prematurely on femtomolar data: rescaled={rescaled_center}, base={}",
-            base_res.robust_center
-        );
-        assert_eq!(femto_res.outliers.len(), base_res.outliers.len());
-    }
-
-    #[test]
-    fn iterative_grubbs_preserves_original_order_and_indices() {
-        let data = [10.0, 100.0, 10.2, 9.8, 10.1, 500.0, 9.9, 10.3, 10.0, 9.7];
-        let res = grubbs_outliers(&data, 0.05, true).expect("iterative Grubbs");
-        let flagged: Vec<usize> = res.outliers.iter().map(|o| o.index).collect();
-        assert_eq!(flagged, vec![5, 1]);
-        assert_eq!(res.cleaned_values, vec![10.0, 10.2, 9.8, 10.1, 9.9, 10.3, 10.0, 9.7]);
-    }
-
-    #[test]
-    fn rout_and_grubbs_ignore_one_ulp_rounding_jitter() {
-        let ulp_data = [0.3, 0.3, 0.3, 0.3, 0.3, 0.1_f64 + 0.2_f64];
-        let rout = rout_outliers(&ulp_data, 1.0).expect("ROUT 1-ULP");
-        assert!(rout.outliers.is_empty(), "1-ULP jitter must not be flagged as ROUT outlier: {:?}", rout.outliers);
-        assert_eq!(rout.rsdr, 0.0);
-
-        let grubbs = grubbs_outliers(&ulp_data, 0.05, true).expect("Grubbs 1-ULP");
-        assert!(grubbs.outliers.is_empty(), "1-ULP jitter must not be flagged as Grubbs outlier: {:?}", grubbs.outliers);
-
-        let mut with_real = vec![0.3; 8];
-        with_real.push(0.1_f64 + 0.2_f64);
-        with_real.push(100.0);
-        let rout_real = rout_outliers(&with_real, 1.0).expect("ROUT with real outlier");
-        let flagged: Vec<usize> = rout_real.outliers.iter().map(|o| o.index).collect();
-        assert_eq!(flagged, vec![9], "only the true outlier (100.0) should be flagged, not 1-ULP dust");
-    }
-}
-
 /// Output of the standalone column ROUT outlier test (`K = 1`; Motulsky & Brown 2006).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RoutResult {
@@ -295,4 +220,79 @@ pub fn rout_outliers(values: &[f64], fdr_q_percent: f64) -> Result<RoutResult, S
         .collect();
     let cleaned_values = values.iter().enumerate().filter_map(|(i, &v)| (!core.is_outlier[i]).then_some(v)).collect();
     Ok(RoutResult { n, fdr_q_percent, robust_center: center, rsdr: core.rsdr, outliers, cleaned_values })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{grubbs_critical_value, grubbs_outliers, rout_outliers};
+
+    #[test]
+    fn grubbs_critical_value_stays_finite_for_stringent_alpha_with_huge_t_crit() {
+        // oracle: Grubbs (1950) asymptotic upper bound (n - 1) / sqrt(n) when t_crit > 1e154
+        let g_crit = grubbs_critical_value(3, 1e-160).expect("stringent alpha g_crit");
+        assert!(g_crit.is_finite(), "g_crit must not overflow to NaN when t_crit > 1e154");
+        let bound = 2.0 / 3.0_f64.sqrt();
+        assert!((g_crit - bound).abs() <= 1e-12, "got {g_crit}, want {bound}");
+    }
+
+    #[test]
+    fn rout_outliers_handles_large_magnitude_without_overflow_and_is_scale_invariant_at_femtomolar() {
+        // valid finite data near 1e308 must not overflow sum(w * x) to +Inf.
+        let huge = [
+            1.0e308 - 2.0e305,
+            1.0e308 - 1.0e305,
+            1.0e308 - 5.0e304,
+            1.0e308,
+            1.0e308 + 5.0e304,
+            1.0e308 + 1.0e305,
+            1.0e308 + 2.0e305,
+            1.0e308 + 5.0e307,
+        ];
+        let huge_res = rout_outliers(&huge, 1.0).expect("ROUT near 1e308");
+        assert!(huge_res.robust_center.is_finite(), "robust_center overflowed: {}", huge_res.robust_center);
+        assert!((huge_res.robust_center - 1.0e308).abs() < 1.0e306);
+        assert_eq!(huge_res.outliers.len(), 1);
+        assert_eq!(huge_res.outliers[0].index, 7);
+
+        // asymmetric sample where Cauchy IRLS moves meaningfully from initial median across multiple iterations.
+        let base = [0.0, 0.1, 0.2, 0.25, 0.3, 0.35, 0.8, 1.2, 1.6, 5.0, 12.0];
+        let base_res = rout_outliers(&base, 1.0).expect("base ROUT");
+        let scale = 1.0e-15_f64;
+        let femtomolar: Vec<f64> = base.iter().map(|&x| x * scale).collect();
+        let femto_res = rout_outliers(&femtomolar, 1.0).expect("femtomolar ROUT");
+        let rescaled_center = femto_res.robust_center / scale;
+        assert!(
+            (rescaled_center - base_res.robust_center).abs() <= 1e-11 * base_res.robust_center.abs(),
+            "ROUT IRLS aborted prematurely on femtomolar data: rescaled={rescaled_center}, base={}",
+            base_res.robust_center
+        );
+        assert_eq!(femto_res.outliers.len(), base_res.outliers.len());
+    }
+
+    #[test]
+    fn iterative_grubbs_preserves_original_order_and_indices() {
+        let data = [10.0, 100.0, 10.2, 9.8, 10.1, 500.0, 9.9, 10.3, 10.0, 9.7];
+        let res = grubbs_outliers(&data, 0.05, true).expect("iterative Grubbs");
+        let flagged: Vec<usize> = res.outliers.iter().map(|o| o.index).collect();
+        assert_eq!(flagged, vec![5, 1]);
+        assert_eq!(res.cleaned_values, vec![10.0, 10.2, 9.8, 10.1, 9.9, 10.3, 10.0, 9.7]);
+    }
+
+    #[test]
+    fn rout_and_grubbs_ignore_one_ulp_rounding_jitter() {
+        let ulp_data = [0.3, 0.3, 0.3, 0.3, 0.3, 0.1_f64 + 0.2_f64];
+        let rout = rout_outliers(&ulp_data, 1.0).expect("ROUT 1-ULP");
+        assert!(rout.outliers.is_empty(), "1-ULP jitter must not be flagged as ROUT outlier: {:?}", rout.outliers);
+        assert_eq!(rout.rsdr, 0.0);
+
+        let grubbs = grubbs_outliers(&ulp_data, 0.05, true).expect("Grubbs 1-ULP");
+        assert!(grubbs.outliers.is_empty(), "1-ULP jitter must not be flagged as Grubbs outlier: {:?}", grubbs.outliers);
+
+        let mut with_real = vec![0.3; 8];
+        with_real.push(0.1_f64 + 0.2_f64);
+        with_real.push(100.0);
+        let rout_real = rout_outliers(&with_real, 1.0).expect("ROUT with real outlier");
+        let flagged: Vec<usize> = rout_real.outliers.iter().map(|o| o.index).collect();
+        assert_eq!(flagged, vec![9], "only the true outlier (100.0) should be flagged, not 1-ULP dust");
+    }
 }

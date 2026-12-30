@@ -19,15 +19,15 @@ fn build_48x2_grouped_sheet() -> DataSheet {
     let mut tbl = GroupedTable::new(SubcolumnMode::RawReplicates(n_reps), n_cols, n_rows).unwrap();
     tbl.row_factor_title = String::from("Treatment");
     tbl.column_factor_title = String::from("Condition");
-    for c in 0..n_cols {
-        tbl.data_sets[c].title = format!("Slice {}", c + 1);
+    for (r, row_title) in tbl.row_titles.iter_mut().enumerate() {
+        *row_title = format!("Level {:02}", r + 1);
     }
-    for r in 0..n_rows {
-        tbl.row_titles[r] = format!("Level {:02}", r + 1);
-        for c in 0..n_cols {
+    for (c, ds) in tbl.data_sets.iter_mut().enumerate() {
+        ds.title = format!("Slice {}", c + 1);
+        for (r, row) in ds.cells.iter_mut().enumerate() {
             let base = 10.0 + 0.35 * (r as f64) + 1.8 * (c as f64) + 0.12 * ((r % 7) as f64) * (c as f64);
-            for (s, jit) in [-0.45, 0.05, 0.40].into_iter().enumerate() {
-                tbl.data_sets[c].cells[r][s] = Cell::number(base + jit + 0.03 * ((r + s + c) % 5) as f64);
+            for (s, (cell, jit)) in row.iter_mut().zip([-0.45, 0.05, 0.40]).enumerate() {
+                *cell = Cell::number(base + jit + 0.03 * ((r + s + c) % 5) as f64);
             }
         }
     }

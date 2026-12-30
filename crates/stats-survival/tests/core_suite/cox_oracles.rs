@@ -99,8 +99,8 @@ fn assert_cox_matches_oracle(res: &curvebook_doc::ResultSheet, oracles: &CaseFil
     oracles.assert_assertion(case_id, "hr", hr);
     oracles.assert_assertion(case_id, "se_hr_delta", se_hr);
     oracles.assert_assertion(case_id, "param_corr_matrix", corr);
-    for j in 0..n {
-        assert!(cell_num(&bc_tab.rows[j][6]) >= 1.0, "{label} VIF[{j}] >= 1");
+    for (j, row) in bc_tab.rows[..n].iter().enumerate() {
+        assert!(cell_num(&row[6]) >= 1.0, "{label} VIF[{j}] >= 1");
     }
     if check_wald_ci {
         let (hr_lo, hr_hi): (Vec<f64>, Vec<f64>) = (0..n).map(|j| cell_ci_finite(&ph_tab.rows[j][5])).unzip();
@@ -243,8 +243,8 @@ fn oracle_cox_ph_formula_ties_profile_ci_nested_lrt_profiles_and_cox_snell() {
     oracles.assert_assertion(cid_full, "beta_profile_ci95_hi", bhis);
     oracles.assert_assertion(cid_full, "hr_profile_ci95_lo", hlos);
     oracles.assert_assertion(cid_full, "hr_profile_ci95_hi", hhis);
-    for j in 0..4 {
-        assert_eq!(cell_text(&bc_tab.rows[j][7]), "Profile likelihood");
+    for row in &bc_tab.rows[..4] {
+        assert_eq!(cell_text(&row[7]), "Profile likelihood");
     }
 
     assert_case_scalars(

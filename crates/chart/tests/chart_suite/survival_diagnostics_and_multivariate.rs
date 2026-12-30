@@ -1048,10 +1048,10 @@ fn gap_02_13_heatmap_enforces_rendering_budget_and_warns() -> TestResult {
     let nrows = 4_000;
     let ncols = 10;
     let mut mv = MultipleVariablesTable::new(ncols, nrows)?;
-    for c in 0..ncols {
-        mv.variables[c].title = format!("V{c}");
-        for r in 0..nrows {
-            mv.variables[c].cells[r] = Cell::number(((r + c) % 100) as f64);
+    for (c, var) in mv.variables.iter_mut().enumerate() {
+        var.title = format!("V{c}");
+        for (r, cell) in var.cells.iter_mut().enumerate() {
+            *cell = Cell::number(((r + c) % 100) as f64);
         }
     }
     let ds = DataSheet::new(SheetId::new("hm-huge"), "HugeHM", TableArchetype::MultipleVariables(mv))?;
@@ -1212,10 +1212,10 @@ fn gap_06_03_dirty_results_omitted_with_pending_warning() -> TestResult {
 
     // 6. Dirty Heatmap CorrelationMatrix & Clustering
     let mut hm_mv = MultipleVariablesTable::new(3, 5)?;
-    for c in 0..3 {
-        hm_mv.variables[c].title = format!("M{c}");
-        for r in 0..5 {
-            hm_mv.variables[c].cells[r] = Cell::number((r + 1) as f64 * (c + 1) as f64 + (r % 2) as f64);
+    for (c, var) in hm_mv.variables.iter_mut().enumerate() {
+        var.title = format!("M{c}");
+        for (r, cell) in var.cells.iter_mut().enumerate() {
+            *cell = Cell::number((r + 1) as f64 * (c + 1) as f64 + (r % 2) as f64);
         }
     }
     let ds_hm = DataSheet::new(SheetId::new("hm-dirty"), "HM", TableArchetype::MultipleVariables(hm_mv))?;
@@ -1358,10 +1358,10 @@ fn assert_heatmap_rows_unclustered_in_table_order(scene: &ChartScene, n: usize) 
 /// Deterministic, non-constant pseudo-random `MultipleVariables` matrix `V0..V{ncols-1}` x `nrows`.
 fn pseudo_random_mv_sheet(id: &str, nrows: usize, ncols: usize) -> TestResult<DataSheet> {
     let mut mv = MultipleVariablesTable::new(ncols, nrows)?;
-    for c in 0..ncols {
-        mv.variables[c].title = format!("V{c}");
-        for r in 0..nrows {
-            mv.variables[c].cells[r] = Cell::number(((r * 7_919 + c * 104_729 + r * c * 31) % 1_009) as f64 / 10.0);
+    for (c, var) in mv.variables.iter_mut().enumerate() {
+        var.title = format!("V{c}");
+        for (r, cell) in var.cells.iter_mut().enumerate() {
+            *cell = Cell::number(((r * 7_919 + c * 104_729 + r * c * 31) % 1_009) as f64 / 10.0);
         }
     }
     Ok(DataSheet::new(SheetId::new(id), id, TableArchetype::MultipleVariables(mv))?)
@@ -1495,10 +1495,10 @@ fn delta_correlation_heatmap_keeps_symmetric_axes_and_square_cap() -> TestResult
     // (floor(sqrt(25_000)) = 158), not to a 300 x 83 row-major slab.
     let n_vars = 300;
     let mut big = MultipleVariablesTable::new(n_vars, 5)?;
-    for c in 0..n_vars {
-        big.variables[c].title = format!("W{c}");
-        for r in 0..5 {
-            big.variables[c].cells[r] = Cell::number(((r * (c + 3)) % 11) as f64 + (r as f64) * 0.5);
+    for (c, var) in big.variables.iter_mut().enumerate() {
+        var.title = format!("W{c}");
+        for (r, cell) in var.cells.iter_mut().enumerate() {
+            *cell = Cell::number(((r * (c + 3)) % 11) as f64 + (r as f64) * 0.5);
         }
     }
     let ds_big = DataSheet::new(SheetId::new("corr-300"), "Corr300", TableArchetype::MultipleVariables(big))?;

@@ -124,8 +124,8 @@ proptest! {
         vals in prop::collection::vec((-1000.0_f64..1000.0, any::<bool>()), 64),
     ) {
         let mut tbl = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, cols, rows).unwrap();
-        for c in 0..cols {
-            tbl.data_sets[c].title = format!("Col{c}");
+        for (c, ds) in tbl.data_sets.iter_mut().enumerate() {
+            ds.title = format!("Col{c}");
         }
         for r in 0..rows {
             tbl.row_titles[r] = format!("Row{r}");
@@ -155,13 +155,13 @@ proptest! {
 
         // ContingencyTable transpose involution.
         let mut cont = ContingencyTable::new(cols, rows).unwrap();
-        for c in 0..cols {
-            cont.data_sets[c].title = format!("G{c}");
+        for (c, ds) in cont.data_sets.iter_mut().enumerate() {
+            ds.title = format!("G{c}");
         }
         for r in 0..rows {
             cont.row_titles[r] = format!("R{r}");
-            for c in 0..cols {
-                cont.data_sets[c].cells[r][0] = Cell::number((r * cols + c) as f64);
+            for (c, ds) in cont.data_sets.iter_mut().enumerate() {
+                ds.cells[r][0] = Cell::number((r * cols + c) as f64);
             }
         }
         let c1 = execute_transform(&DataSheet::new("pc", "Cont", TableArchetype::Contingency(cont.clone())).unwrap(), &spec, &ctx).unwrap();
@@ -210,8 +210,8 @@ proptest! {
         for (c, &v) in vals.iter().enumerate() {
             xy.data_sets[0].cells[0][c] = Cell::number(v);
         }
-        for c in 0..width {
-            xy.data_sets[0].cells[1][c] = Cell::number(const_val);
+        for cell in &mut xy.data_sets[0].cells[1] {
+            *cell = Cell::number(const_val);
         }
         xy.data_sets[0].cells[2][0] = Cell::number(const_val);
 
@@ -286,10 +286,14 @@ proptest! {
         let spec = FractionOfTotalSpec { denominator: FractionDenominator::GrandTotal, output_percent: false, ci_method: ProportionCiMethod::Wilson };
         let r1 = execute_analysis_transform(&s1, &AnalysisSpec::new("a1", "f1", AnalysisKind::FractionOfTotal(spec)).unwrap(), &TransformContext::default()).unwrap();
         let r2 = execute_analysis_transform(&s2, &AnalysisSpec::new("a2", "f2", AnalysisKind::FractionOfTotal(spec)).unwrap(), &TransformContext::default()).unwrap();
-        for i in 0..n_rows {
+        prop_assert_eq!(r1.tabs[0].rows.len(), n_rows);
+        prop_assert_eq!(r2.tabs[0].rows.len(), n_rows);
+        for (i, r2_row) in r2.tabs[0].rows.iter().enumerate() {
             let orig_i = (i + shift) % n_rows;
-            for col_cell in 0..r1.tabs[0].rows[orig_i].len() {
-                match (&r1.tabs[0].rows[orig_i][col_cell], &r2.tabs[0].rows[i][col_cell]) {
+            let r1_row = &r1.tabs[0].rows[orig_i];
+            prop_assert_eq!(r1_row.len(), r2_row.len());
+            for (c1, c2) in r1_row.iter().zip(r2_row.iter()) {
+                match (c1, c2) {
                     (ResultCell::Number { value: v1, .. }, ResultCell::Number { value: v2, .. }) => {
                         prop_assert!((v1 - v2).abs() <= 1e-12);
                     }
@@ -321,9 +325,11 @@ proptest! {
         for expr in ["mean(V) OVER G", "min(V) OVER G", "max(V) OVER G", "count(V) OVER G"] {
             let o1 = evaluate_formula_for_sheet(expr, &s1, None).unwrap();
             let o2 = evaluate_formula_for_sheet(expr, &s2, None).unwrap();
-            for i in 0..n {
+            prop_assert_eq!(o1.len(), n);
+            prop_assert_eq!(o2.len(), n);
+            for (i, b_val) in o2.iter().enumerate() {
                 let orig = (i + shift) % n;
-                match (&o1[orig], &o2[i]) {
+                match (&o1[orig], b_val) {
                     (FormulaValue::Number(a), FormulaValue::Number(b)) => {
                         prop_assert!((a - b).abs() <= 1e-10 * a.abs().max(1.0), "{expr}: {a} vs {b}");
                     }

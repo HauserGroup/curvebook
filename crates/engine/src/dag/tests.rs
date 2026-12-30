@@ -856,11 +856,13 @@ fn dag_error_enrichment_names_missing_excluded_and_degenerate_groups_across_anal
     // 4. Grouped table: preselected_pairs OOB/self + F6 three_way_column_count pass-through check.
     let mut gt = GroupedTable::new(SubcolumnMode::RawReplicates(2), 6, 2).unwrap();
     gt.row_titles = vec![String::from("WT"), String::from("KO")];
-    for c in 0..6 {
-        gt.data_sets[c].title = format!("Col{}", c + 1);
-        for r in 0..2 {
-            gt.data_sets[c].cells[r][0] = Cell::number(10.0 + (c + r) as f64);
-            gt.data_sets[c].cells[r][1] = Cell::number(11.0 + (c + r) as f64);
+    assert_eq!(gt.data_sets.len(), 6);
+    for (c, ds) in gt.data_sets.iter_mut().enumerate() {
+        ds.title = format!("Col{}", c + 1);
+        assert_eq!(ds.cells.len(), 2);
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            row[0] = Cell::number(10.0 + (c + r) as f64);
+            row[1] = Cell::number(11.0 + (c + r) as f64);
         }
     }
     doc.add_data_sheet(DataSheet::new("gt-6", "Grouped 6", TableArchetype::Grouped(gt)).unwrap()).unwrap();

@@ -217,8 +217,8 @@ fn build_plate_template_from_grids_validation_zero_based_replicates_and_literal_
 fn extract_plate_grid_from_datasheet_reads_data_cells_only_and_checks_geometry() -> TestResult {
     // 1. MultipleVariables 8x12 text layout sheet with non-empty column & row titles.
     let mut mv = MultipleVariablesTable::new(12, 8)?;
-    for c in 0..12 {
-        mv.variables[c].title = format!("ColHeader{}", c + 1);
+    for (c, var) in mv.variables.iter_mut().enumerate() {
+        var.title = format!("ColHeader{}", c + 1);
     }
     mv.row_titles = (0..8).map(|r| format!("RowHeader{r}")).collect();
     mv.variables[0].cells[0] = Cell::text("Buffer");
@@ -234,10 +234,10 @@ fn extract_plate_grid_from_datasheet_reads_data_cells_only_and_checks_geometry()
     // 2. Numeric 8x12 imported as XY (1 X column + 11 Y columns = 12 data columns total).
     let mut xy = XyTable::new(SubcolumnMode::Single, 11, 8)?;
     xy.x_title = String::from("IgnoreTitle");
-    for r in 0..8 {
-        xy.x_cells[r][0] = Cell::number(-6.0 - (r as f64));
-        for c in 0..11 {
-            xy.data_sets[c].cells[r][0] = Cell::number(-6.0 - (r as f64) - 0.1 * ((c + 1) as f64));
+    for (r, x_row) in xy.x_cells.iter_mut().enumerate() {
+        x_row[0] = Cell::number(-6.0 - (r as f64));
+        for (c, ds) in xy.data_sets.iter_mut().enumerate() {
+            ds.cells[r][0] = Cell::number(-6.0 - (r as f64) - 0.1 * ((c + 1) as f64));
         }
     }
     let (x_geom, x_grid) = extract_plate_x_grid_from_datasheet(&sheet("x-grid-xy", TableArchetype::Xy(xy)))?;

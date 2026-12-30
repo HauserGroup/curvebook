@@ -207,19 +207,16 @@ pub fn doksum_shift_function_cancellable(
     }
 
     let simultaneous_critical_value = if any_positive_se {
-        let mut max_t: Vec<f64> = Vec::with_capacity(b_count);
-        for b in 0..b_count {
-            let mut sup = 0.0_f64;
-            for m in 0..SHIFT_FUNCTION_DECILES.len() {
-                let se = boot_se[m];
-                if se > 0.0 {
-                    let t = (boot_diffs[m][b] - obs_diff[m]).abs() / se;
-                    if t.is_finite() && t > sup {
-                        sup = t;
+        let mut max_t = vec![0.0_f64; b_count];
+        for ((diffs, &obs), &se) in boot_diffs.iter().zip(obs_diff.iter()).zip(boot_se.iter()) {
+            if se > 0.0 {
+                for (sup, &diff_b) in max_t.iter_mut().zip(diffs.iter()) {
+                    let t = (diff_b - obs).abs() / se;
+                    if t.is_finite() && t > *sup {
+                        *sup = t;
                     }
                 }
             }
-            max_t.push(sup);
         }
         max_t.sort_unstable_by(f64::total_cmp);
         let target_p = 1.0 - confidence.alpha();

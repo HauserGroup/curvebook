@@ -120,8 +120,8 @@ fn wave7_r1_incomplete_rm_r1b_reml_and_r4_welch_predicates() {
     let rm_ds = DataSheet::new("rm-inc", "RM Inc", TableArchetype::Column(rm_tab)).unwrap();
 
     let mut unp_tab = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).unwrap();
-    for c in 0..3 {
-        unp_tab.data_sets[c].cells[0][0] = Cell::number(1.0);
+    for ds in &mut unp_tab.data_sets {
+        ds.cells[0][0] = Cell::number(1.0);
     }
     unp_tab.data_sets[0].cells[1][0] = Cell::number(2.0);
     unp_tab.data_sets[1].cells[1][0] = Cell::number(3.0);
@@ -176,9 +176,9 @@ fn lognormal_hypothesis_and_normality_predicates() {
     use curvebook_doc::{ColumnTable, DataSheet, LognormalRowTestMode, MultipleRowTestsSpec, OneWayAnovaSpec};
 
     let mut rm_tab = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 3, 4).unwrap();
-    for c in 0..3 {
+    for (c, ds) in rm_tab.data_sets.iter_mut().enumerate() {
         for r in 0..4 {
-            rm_tab.data_sets[c].cells[r][0] = Cell::number((c + r + 2) as f64);
+            ds.cells[r][0] = Cell::number((c + r + 2) as f64);
         }
     }
     let mut inc_tab = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 3, 4).unwrap();

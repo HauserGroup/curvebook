@@ -143,7 +143,7 @@ pub(crate) const CONSTANT_RESPONSE_NOTE: &str = "The response does not vary, so 
 
 /// Partial eta squared, undefined when the response has no variation at all.
 pub(crate) fn partial_eta_squared(ss_effect: f64, ss_error: f64, ss_total: f64) -> Option<f64> {
-    (ss_total > 0.0).then(|| if ss_effect + ss_error > 0.0 { ss_effect / (ss_effect + ss_error) } else { 0.0 })
+    (ss_total > 0.0).then_some(if ss_effect + ss_error > 0.0 { ss_effect / (ss_effect + ss_error) } else { 0.0 })
 }
 
 pub(crate) fn f_ratio_p(ms_num: f64, ms_den: f64, df1: f64, df2: f64) -> Result<(f64, f64), StatsError> {

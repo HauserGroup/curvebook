@@ -444,7 +444,7 @@ fn build_factorial_term_scaled(
         den_df: None,
         partial_eta_squared: partial_eta_squared(ss_s, ss_resid_s, ss_total_s),
         partial_eta_squared_ci: None,
-        eta_squared: (ss_total_s > 0.0).then(|| ss_s / ss_total_s),
+        eta_squared: (ss_total_s > 0.0).then_some(ss_s / ss_total_s),
     })
 }
 

@@ -208,10 +208,10 @@ fn a_bracket_with_table_cells_is_drawn_over_those_cells() {
     // Both rows have the same title, so labels cannot tell the cells apart.
     let mut table = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 2).expect("grouped table");
     table.row_titles = vec![String::from("Dose"), String::from("Dose")];
-    for col in 0..2 {
-        table.data_sets[col].title = format!("C{}", col + 1);
-        for row in 0..2 {
-            table.data_sets[col].cells[row] = vec![Cell::number(10.0 + col as f64), Cell::number(11.0 + col as f64)];
+    for (col, ds) in table.data_sets.iter_mut().enumerate() {
+        ds.title = format!("C{}", col + 1);
+        for row in ds.cells.iter_mut() {
+            *row = vec![Cell::number(10.0 + col as f64), Cell::number(11.0 + col as f64)];
         }
     }
     let ds_id = SheetId::new("d");

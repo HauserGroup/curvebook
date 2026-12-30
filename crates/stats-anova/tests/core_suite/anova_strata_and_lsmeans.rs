@@ -509,10 +509,9 @@ fn anova_aud05_capacity_dense_allocation_and_mv_factorial_guards() {
         let mut mv = MultipleVariablesTable::new(n_fac + 1, n_rows).unwrap();
         mv.variables[0].lock_role(VariableRole::Continuous);
         mv.variables[0].cells = (0..n_rows).map(|r| Cell::number(1.0 + (r as f64) * 0.5)).collect();
-        for f in 1..=n_fac {
-            mv.variables[f].lock_role(VariableRole::Categorical);
-            mv.variables[f].cells =
-                (0..n_rows).map(|r| Cell::text(format!("L{}", if n_lvls == 2 { (r >> (f % 4)) & 1 } else { (r + f) % n_lvls }))).collect();
+        for (f, var) in mv.variables.iter_mut().enumerate().skip(1) {
+            var.lock_role(VariableRole::Categorical);
+            var.cells = (0..n_rows).map(|r| Cell::text(format!("L{}", if n_lvls == 2 { (r >> (f % 4)) & 1 } else { (r + f) % n_lvls }))).collect();
         }
         let sh = DataSheet::new(id, id, TableArchetype::MultipleVariables(mv)).unwrap();
         let spec = FactorialAnovaSpec {

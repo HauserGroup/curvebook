@@ -192,11 +192,11 @@ pub fn grouped_sheet(id: &str, mode: SubcolumnMode, row_titles: &[&str], cols: &
 /// Build a `Grouped` [`DataSheet`] populated by a `(col, row, subcol) -> Option<f64>` closure.
 pub fn grouped_sheet_fill(id: &str, n_sets: usize, n_rows: usize, subs: usize, fill: impl Fn(usize, usize, usize) -> Option<f64>) -> DataSheet {
     let mut t = GroupedTable::new(SubcolumnMode::RawReplicates(subs), n_sets, n_rows).unwrap();
-    for c in 0..n_sets {
-        for r in 0..n_rows {
-            for s in 0..subs {
+    for (c, ds) in t.data_sets.iter_mut().enumerate().take(n_sets) {
+        for (r, row) in ds.cells.iter_mut().enumerate().take(n_rows) {
+            for (s, cell) in row.iter_mut().enumerate().take(subs) {
                 if let Some(v) = fill(c, r, s) {
-                    t.data_sets[c].cells[r][s] = Cell::number(v);
+                    *cell = Cell::number(v);
                 }
             }
         }

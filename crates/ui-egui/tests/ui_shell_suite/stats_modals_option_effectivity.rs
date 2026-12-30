@@ -101,9 +101,9 @@ fn seed_all_archetypes_doc() -> Result<ProjectDocument, String> {
     grp.data_sets[0].title = String::from("Vehicle");
     grp.data_sets[1].title = String::from("Drug");
     for r in 0..2 {
-        for c in 0..2 {
-            for rep in 0..3 {
-                grp.data_sets[c].cells[r][rep] = Cell::number(10.0 + (r * 6 + c * 4 + rep) as f64);
+        for (c, ds) in grp.data_sets.iter_mut().enumerate() {
+            for (rep, cell) in ds.cells[r].iter_mut().enumerate() {
+                *cell = Cell::number(10.0 + (r * 6 + c * 4 + rep) as f64);
             }
         }
     }
@@ -113,10 +113,10 @@ fn seed_all_archetypes_doc() -> Result<ProjectDocument, String> {
     let mut nested = NestedTable::new(2, 3, 3).map_err(|e| e.to_string())?;
     nested.groups[0].title = String::from("Ctrl");
     nested.groups[1].title = String::from("Drug");
-    for c in 0..2 {
-        for sub in 0..3 {
-            for r in 0..3 {
-                nested.groups[c].cells[r][sub] = Cell::number(10.0 + (c * 5 + sub * 2 + r) as f64);
+    for (c, group) in nested.groups.iter_mut().enumerate() {
+        for r in 0..3 {
+            for (sub, cell) in group.cells[r].iter_mut().enumerate() {
+                *cell = Cell::number(10.0 + (c * 5 + sub * 2 + r) as f64);
             }
         }
     }

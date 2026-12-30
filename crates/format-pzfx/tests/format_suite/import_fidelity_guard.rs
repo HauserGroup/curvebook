@@ -274,11 +274,11 @@ proptest! {
         }
         body.push_str("</Subcolumn></XColumn>");
         let mut y_stars = vec![false; cols * y_subs * rows];
-        for c in 0..cols {
-            let c_ex = if col_flags[c] { " Excluded=\"1\"" } else { "" };
+        for (c, &col_ex) in col_flags.iter().enumerate().take(cols) {
+            let c_ex = if col_ex { " Excluded=\"1\"" } else { "" };
             body.push_str(&format!("<YColumn Subcolumns=\"{y_subs}\"{c_ex}><Title>Y{c}</Title>"));
-            for s in 0..y_subs {
-                let s_ex = if sub_flags[s] { " Excluded=\"1\"" } else { "" };
+            for (s, &sub_ex) in sub_flags.iter().enumerate().take(y_subs) {
+                let s_ex = if sub_ex { " Excluded=\"1\"" } else { "" };
                 body.push_str(&format!("<Subcolumn{s_ex}>"));
                 for r in 0..rows {
                     let idx = (c * y_subs + s) * rows + r;
@@ -314,8 +314,8 @@ proptest! {
         }
         for c in 0..cols {
             prop_assert_eq!(xy.data_sets[c].title.as_str(), format!("Y{c}"));
-            for s in 0..y_subs {
-                let p_ex = col_flags[c] || sub_flags[s];
+            for (s, &sub_ex) in sub_flags.iter().enumerate().take(y_subs) {
+                let p_ex = col_flags[c] || sub_ex;
                 for r in 0..rows {
                     let idx = (c * y_subs + s) * rows + r;
                     check_written_cell(xy.data_sets[c].cell(r, s).unwrap(), &y_pool[idx], p_ex, y_stars[idx], &format!("Y[{c}][{r},{s}]"))?;
@@ -854,9 +854,9 @@ proptest! {
             return Ok(());
         };
         prop_assert_eq!(&xy.x_mode, &XColumnMode::GeneratedSequence { start: s_f, step: step_f, progression: SequenceProgression::Arithmetic });
-        for r in 0..rows {
+        for (r, &y_val) in y_vals.iter().enumerate().take(rows) {
             assert_num_close(xy.x_value_at(r).unwrap(), s_f + step_f * (r as f64), &format!("series X[{r}]"))?;
-            prop_assert_eq!(xy.data_sets[0].cell(r, 0).unwrap().active_number(), Some(f64::from(y_vals[r])));
+            prop_assert_eq!(xy.data_sets[0].cell(r, 0).unwrap().active_number(), Some(f64::from(y_val)));
         }
 
         let token = format!("{day}.{month:02}");
@@ -964,7 +964,12 @@ proptest! {
         prop_assert_eq!(&info.constants[3].value, &ConstantValue::Text(String::from("fallback_val")));
 
         let TableArchetype::Contingency(ref cont) = report.document.data_sheets[0].archetype else { prop_assert!(false, "expected Contingency"); return Ok(()); };
-        for c in 0..2 { for r in 0..rows { prop_assert_eq!(cont.data_sets[c].cell(r, 0).unwrap().active_number(), Some(f64::from(y_int(r, c)))); } }
+        prop_assert_eq!(cont.data_sets.len(), 2);
+        for (c, ds) in cont.data_sets.iter().enumerate() {
+            for r in 0..rows {
+                prop_assert_eq!(ds.cell(r, 0).unwrap().active_number(), Some(f64::from(y_int(r, c))));
+            }
+        }
         let TableArchetype::Survival(ref surv) = report.document.data_sheets[1].archetype else { prop_assert!(false, "expected Survival"); return Ok(()); };
         for (r, &st) in statuses.iter().enumerate() {
             prop_assert_eq!(surv.times[r].active_number(), Some(((r + 1) * 5) as f64));
@@ -1070,11 +1075,10 @@ proptest! {
         let mut body = String::from("<TableSequence>");
         for &idx in &order { body.push_str(&format!("<Ref ID=\"T{idx}\"/>")); }
         body.push_str("</TableSequence>");
-        for idx in 0..count {
+        for (idx, &val) in vals.iter().enumerate().take(count) {
             body.push_str(&format!(
                 "<Table ID=\"T{idx}\" TableType=\"OneWay\"><Title>{shared_title}</Title>\
-                 <YColumn Subcolumns=\"1\"><Title>{shared_title}</Title><Subcolumn><d>{}</d></Subcolumn></YColumn></Table>",
-                vals[idx]
+                 <YColumn Subcolumns=\"1\"><Title>{shared_title}</Title><Subcolumn><d>{val}</d></Subcolumn></YColumn></Table>",
             ));
         }
         let report = import_ok(&wrap_pzfx(&body));

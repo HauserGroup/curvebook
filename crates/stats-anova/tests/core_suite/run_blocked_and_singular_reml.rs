@@ -156,8 +156,8 @@ fn run_blocked_lew2007_matches_r_oracle_and_surfaces_per_run_contrasts_on_sheet(
 fn singular_boundary_reml_fits_flagged_across_one_way_nested_and_factorial_paths() {
     // 1. One-way RM REML with zero subject variance (each subject has identical mean across conditions).
     let mut col = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 3, 4).expect("col");
-    for c in 0..3 {
-        col.data_sets[c].title = format!("C{}", c + 1);
+    for (c, ds) in col.data_sets.iter_mut().enumerate() {
+        ds.title = format!("C{}", c + 1);
     }
     let vals = [[10.0, 20.0, 30.0], [12.0, 18.0, 30.0], [8.0, 22.0, 30.0], [10.0, 20.0, 30.0]];
     for (r, row) in vals.iter().enumerate() {
@@ -255,14 +255,14 @@ fn run_blocked_observation_accounting_separates_cell_exclusions_from_omitted_run
     }
 
     // Day 5: Ctrl has active numbers, Drug has non-numeric text -> omitted_non_numeric = 1.
-    for s in 0..3 {
-        gt.data_sets[0].cells[4][s] = Cell::number(21.0 + s as f64);
+    for (s, cell) in gt.data_sets[0].cells[4].iter_mut().enumerate() {
+        *cell = Cell::number(21.0 + s as f64);
     }
     gt.data_sets[1].cells[4][0] = Cell::text("ND");
 
     // Day 6: Ctrl has active numbers, Drug is blank -> omitted_missing = 1.
-    for s in 0..3 {
-        gt.data_sets[0].cells[5][s] = Cell::number(22.0 + s as f64);
+    for (s, cell) in gt.data_sets[0].cells[5].iter_mut().enumerate() {
+        *cell = Cell::number(22.0 + s as f64);
     }
 
     let sh = DataSheet::new("rb-acct", "RB accounting", TableArchetype::Grouped(gt)).expect("sh");
@@ -381,10 +381,10 @@ fn nested_anova_small_sample_checklist_counts_biological_units_not_technical_rep
 
     // Case A: 2 biological units per group, 8 technical replicates per biological unit -> must warn n = 2 biological units.
     let mut nt_few_bio = NestedTable::new(2, 2, 8).expect("nt_few_bio");
-    for g in 0..2 {
-        for b in 0..2 {
-            for r in 0..8 {
-                nt_few_bio.groups[g].cells[r][b] = Cell::number(10.0 + (g as f64) * 4.0 + (b as f64) * 0.8 + (r as f64) * 0.05);
+    for (g, grp) in nt_few_bio.groups.iter_mut().enumerate() {
+        for (r, row) in grp.cells.iter_mut().enumerate() {
+            for (b, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(10.0 + (g as f64) * 4.0 + (b as f64) * 0.8 + (r as f64) * 0.05);
             }
         }
     }
@@ -400,10 +400,10 @@ fn nested_anova_small_sample_checklist_counts_biological_units_not_technical_rep
 
     // Case B: 6 biological units per group, 2 technical replicates per biological unit -> must NOT warn small sample size.
     let mut nt_many_bio = NestedTable::new(2, 6, 2).expect("nt_many_bio");
-    for g in 0..2 {
-        for b in 0..6 {
-            for r in 0..2 {
-                nt_many_bio.groups[g].cells[r][b] = Cell::number(10.0 + (g as f64) * 4.0 + (b as f64) * 0.6 + (r as f64) * 0.1);
+    for (g, grp) in nt_many_bio.groups.iter_mut().enumerate() {
+        for (r, row) in grp.cells.iter_mut().enumerate() {
+            for (b, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(10.0 + (g as f64) * 4.0 + (b as f64) * 0.6 + (r as f64) * 0.1);
             }
         }
     }
@@ -551,11 +551,11 @@ fn singular_reml_checklist_reflects_drop_and_legacy_fallback_policies() {
 #[test]
 fn nested_anova_table_exposes_denom_df_column_and_hybrid_footnote() {
     let mut nt = NestedTable::new(3, 4, 3).unwrap();
-    for g in 0..3 {
-        for b in 0..4 {
-            for r in 0..3 {
+    for (g, grp) in nt.groups.iter_mut().enumerate() {
+        for (r, row) in grp.cells.iter_mut().enumerate() {
+            for (b, cell) in row.iter_mut().enumerate() {
                 let v = 10.0 + (g as f64) * 3.0 + (b as f64) * 0.9 + (r as f64) * 0.25;
-                nt.groups[g].cells[r][b] = Cell::number(v);
+                *cell = Cell::number(v);
             }
         }
     }
@@ -631,9 +631,11 @@ fn run_blocked_rejects_unselected_oob_or_excluded_control_with_named_error() {
 
     // 3. Control column with every cell excluded names the missing control condition.
     let mut gt_excl = gt;
-    for r in 0..4 {
-        for s in 0..2 {
-            gt_excl.data_sets[1].cells[r][s].excluded = true;
+    assert_eq!(gt_excl.data_sets[1].cells.len(), 4);
+    for row in &mut gt_excl.data_sets[1].cells {
+        assert_eq!(row.len(), 2);
+        for cell in row {
+            cell.excluded = true;
         }
     }
     let sheet_excl = DataSheet::new("rb-excl-ctrl", "RunBlocked Excluded", TableArchetype::Grouped(gt_excl)).expect("sheet_excl");
@@ -738,9 +740,11 @@ fn f60a_run_blocked_honors_selected_pairs_and_names_missing_conditions() {
 
     // 3. Excluded column in `selected_pairs` fails naming the excluded condition (`High`).
     let mut gt_excl = gt;
-    for r in 0..4 {
-        for s in 0..2 {
-            gt_excl.data_sets[2].cells[r][s].excluded = true;
+    assert_eq!(gt_excl.data_sets[2].cells.len(), 4);
+    for row in &mut gt_excl.data_sets[2].cells {
+        assert_eq!(row.len(), 2);
+        for cell in row {
+            cell.excluded = true;
         }
     }
     let sheet_excl = DataSheet::new("rb-f60a-excl", "RunBlocked F60a Excl", TableArchetype::Grouped(gt_excl)).expect("sheet_excl");

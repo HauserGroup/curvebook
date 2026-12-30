@@ -163,10 +163,10 @@ pub(super) fn build_fit_transform_fixture_doc() -> ProjectDocument {
     }
     for (r, &x) in dose_xs.iter().enumerate() {
         xy_dose.x_cells[r][0] = Cell::number(x);
-        for c in 0..3 {
+        for (c, ds) in xy_dose.data_sets.iter_mut().enumerate() {
             let ec50 = 0.05 * (c as f64 + 1.0);
             let y = 5.0 + 90.0 * (x / (ec50 + x)) + (c as f64) * 1.5;
-            xy_dose.data_sets[c].cells[r][0] = Cell::number(y);
+            ds.cells[r][0] = Cell::number(y);
         }
     }
     doc.add_data_sheet(DataSheet::new(SHEET_XY_DOSE_ZERO, "XY Dose Zero", TableArchetype::Xy(xy_dose)).expect("ds")).expect("add");
@@ -208,12 +208,12 @@ pub(super) fn build_fit_transform_fixture_doc() -> ProjectDocument {
     }
     for (r, &x) in lin_xs.iter().enumerate() {
         xy_lin.x_cells[r][0] = Cell::number(x);
-        for c in 0..3 {
+        for (c, ds) in xy_lin.data_sets.iter_mut().enumerate() {
             let vmax = 100.0 + (c as f64) * 20.0;
             let km = 4.0 + (c as f64) * 2.0;
             let y = vmax * x / (km + x);
-            xy_lin.data_sets[c].cells[r][0] = Cell::number(y * 0.98 + 0.5);
-            xy_lin.data_sets[c].cells[r][1] = Cell::number(y * 1.02 - 0.3);
+            ds.cells[r][0] = Cell::number(y * 0.98 + 0.5);
+            ds.cells[r][1] = Cell::number(y * 1.02 - 0.3);
         }
     }
     doc.add_data_sheet(DataSheet::new(SHEET_XY_LINEAR_CONC, "XY Linear Conc", TableArchetype::Xy(xy_lin)).expect("ds")).expect("add");
@@ -261,11 +261,11 @@ pub(super) fn build_fit_transform_fixture_doc() -> ProjectDocument {
     xy_sum.data_sets[1].title = String::from("DrugB");
     for (r, &x) in [0.5, 1.0, 2.0, 5.0, 10.0, 25.0].iter().enumerate() {
         xy_sum.x_cells[r][0] = Cell::number(x);
-        for c in 0..2 {
+        for (c, ds) in xy_sum.data_sets.iter_mut().enumerate() {
             let mean = (80.0 + c as f64 * 15.0) * x / (3.0 + x);
-            xy_sum.data_sets[c].cells[r][0] = Cell::number(mean);
-            xy_sum.data_sets[c].cells[r][1] = Cell::number(1.5 + 0.05 * mean);
-            xy_sum.data_sets[c].cells[r][2] = Cell::number(4.0);
+            ds.cells[r][0] = Cell::number(mean);
+            ds.cells[r][1] = Cell::number(1.5 + 0.05 * mean);
+            ds.cells[r][2] = Cell::number(4.0);
         }
     }
     doc.add_data_sheet(DataSheet::new(SHEET_XY_SUMMARY, "XY Summary", TableArchetype::Xy(xy_sum)).expect("ds")).expect("add");
@@ -319,8 +319,8 @@ pub(super) fn build_fit_transform_fixture_doc() -> ProjectDocument {
     for (c, title) in ["Ctrl", "Low", "Mid", "High"].into_iter().enumerate() {
         grp.data_sets[c].title = String::from(title);
         for r in 0..4 {
-            for s in 0..3 {
-                grp.data_sets[c].cells[r][s] = Cell::number(12.0 + (c * 10 + r * 4 + s * 2) as f64);
+            for (s, cell) in grp.data_sets[c].cells[r].iter_mut().enumerate() {
+                *cell = Cell::number(12.0 + (c * 10 + r * 4 + s * 2) as f64);
             }
         }
     }

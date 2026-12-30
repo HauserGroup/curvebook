@@ -227,7 +227,7 @@ impl MultiVcPlan {
         let mut root_to_block = std::collections::HashMap::<usize, usize>::new();
         let mut blocks: Vec<Vec<usize>> = Vec::new();
         let mut local_pos = vec![(0_usize, 0_usize); n];
-        for i in 0..n {
+        for (i, pos) in local_pos.iter_mut().enumerate() {
             let root = find(&mut parent, i);
             let b_idx = *root_to_block.entry(root).or_insert_with(|| {
                 let idx = blocks.len();
@@ -236,7 +236,7 @@ impl MultiVcPlan {
             });
             let loc = blocks[b_idx].len();
             blocks[b_idx].push(i);
-            local_pos[i] = (b_idx, loc);
+            *pos = (b_idx, loc);
         }
 
         let n_blocks = blocks.len();

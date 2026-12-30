@@ -232,8 +232,8 @@ fn decimal_format_modal_preserves_uniform_and_mixed_decimals_and_results() {
     xy_mixed.data_sets[2].display_decimals = None;
     for r in 0..3 {
         xy_mixed.x_cells[r][0] = Cell::number(r as f64 + 1.0);
-        for c in 0..3 {
-            xy_mixed.data_sets[c].cells[r][0] = Cell::number(2.75391 + (c as f64));
+        for (c, ds) in xy_mixed.data_sets.iter_mut().enumerate() {
+            ds.cells[r][0] = Cell::number(2.75391 + (c as f64));
         }
     }
     doc.add_data_sheet(DataSheet::new("ds-xy-mixed", "XY Mixed Decimals", TableArchetype::Xy(xy_mixed)).unwrap()).unwrap();

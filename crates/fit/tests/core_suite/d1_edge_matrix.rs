@@ -126,9 +126,10 @@ fn edge_02b_shared_global_parameter_and_permutation_invariance() {
     let oracles = edge_oracles();
     assert_approx_eq(gb.estimate, 12.0, 0.2, 0.02, "shared Bottom");
     oracles.assert_case("edge_02b_shared_global_4pl_hill_slope", &[("hill_slope", ActualValue::from(gh.estimate))]);
-    for d in 0..3 {
-        assert_approx_eq(res_g.datasets[d].params[0], gb.estimate, 1e-13, 1e-13, "ds Bottom");
-        assert_approx_eq(res_g.datasets[d].params[3], gh.estimate, 1e-13, 1e-13, "ds Hill");
+    assert_eq!(res_g.datasets.len(), 3);
+    for ds in &res_g.datasets {
+        assert_approx_eq(ds.params[0], gb.estimate, 1e-13, 1e-13, "ds Bottom");
+        assert_approx_eq(ds.params[3], gh.estimate, 1e-13, 1e-13, "ds Hill");
     }
 
     let (mut c2p, mut c0p, mut c1p) = (c2.clone(), c0.clone(), c1.clone());

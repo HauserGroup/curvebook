@@ -52,9 +52,9 @@ pub(super) fn seed_all_table_archetypes_doc() -> ProjectDocument {
     grp.data_sets[0].title = String::from("Placebo");
     grp.data_sets[1].title = String::from("Active");
     for r in 0..2 {
-        for ds_idx in 0..2 {
-            for sc in 0..3 {
-                grp.data_sets[ds_idx].cells[r][sc] = Cell::number(10.0 + (r as f64) * 5.0 + (ds_idx as f64) * 7.0 + (sc as f64));
+        for (ds_idx, ds) in grp.data_sets.iter_mut().enumerate() {
+            for (sc, cell) in ds.cells[r].iter_mut().enumerate() {
+                *cell = Cell::number(10.0 + (r as f64) * 5.0 + (ds_idx as f64) * 7.0 + (sc as f64));
             }
         }
     }
@@ -116,10 +116,10 @@ pub(super) fn seed_all_table_archetypes_doc() -> ProjectDocument {
     let mut nested = NestedTable::new(2, 2, 3).unwrap();
     nested.groups[0].title = String::from("Group A");
     nested.groups[1].title = String::from("Group B");
-    for g in 0..2 {
-        for sub in 0..2 {
-            for r in 0..3 {
-                nested.groups[g].cells[r][sub] = Cell::number(5.0 + (g as f64) * 8.0 + (sub as f64) * 1.5 + (r as f64));
+    for (g, group) in nested.groups.iter_mut().enumerate() {
+        for r in 0..3 {
+            for (sub, cell) in group.cells[r].iter_mut().enumerate() {
+                *cell = Cell::number(5.0 + (g as f64) * 8.0 + (sub as f64) * 1.5 + (r as f64));
             }
         }
     }

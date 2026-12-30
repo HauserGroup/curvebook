@@ -537,11 +537,11 @@ fn seed_option_effectivity_session() -> Result<Session, String> {
     let mut nested = NestedTable::new(2, 3, 3).map_err(|e| e.to_string())?;
     nested.groups[0].title = String::from("Ctrl");
     nested.groups[1].title = String::from("Drug");
-    for c in 0..2 {
-        for sub in 0..3 {
-            for r in 0..3 {
+    for (c, group) in nested.groups.iter_mut().enumerate() {
+        for (r, row) in group.cells.iter_mut().enumerate() {
+            for (sub, cell) in row.iter_mut().enumerate() {
                 let v = 10.0 + (c as f64) * 6.5 + (sub as f64) * 1.2 + (r as f64) * 0.4;
-                nested.groups[c].cells[r][sub] = Cell::number(v);
+                *cell = Cell::number(v);
             }
         }
     }

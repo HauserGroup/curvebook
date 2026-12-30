@@ -196,8 +196,8 @@ fn scheffe_honors_selected_pairs_and_control_column_on_rm_welch_and_factorial() 
     // 3. Factorial ANOVA (2 rows x 3 columns = 6 cells, 4 replicates per cell).
     let mut gt = GroupedTable::new(SubcolumnMode::RawReplicates(4), 3, 2).unwrap();
     gt.row_titles = vec!["R1".into(), "R2".into()];
-    for c in 0..3 {
-        gt.data_sets[c].title = format!("C{}", c + 1);
+    for (c, ds) in gt.data_sets.iter_mut().enumerate() {
+        ds.title = format!("C{}", c + 1);
     }
     let vals_2x3: [[[f64; 4]; 3]; 2] = [
         [[10.0, 10.6, 9.8, 10.4], [12.0, 12.8, 11.7, 12.3], [15.1, 15.9, 14.8, 15.4]],

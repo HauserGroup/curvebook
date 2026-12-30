@@ -95,14 +95,14 @@ fn extract_xy_binary_datasets(sheet: &DataSheet, spec: &AnalysisSpec) -> Result<
         let mut ignored_text_cells = 0_usize;
         let mut acc = ObservationAccounting::new(ObservationAccountingKind::Regression, 0);
 
-        for row in 0..n_rows {
+        for (row, had_y_entry) in row_had_any_y_entry.iter_mut().enumerate() {
             let x_val = xy.x_summary_at(row)?;
             let (x_excl, x_non_num, _) = xy.x_cell_audit_at(row);
             let y_cell = col.cells.get(row).and_then(|r| r.first());
             let y_has_entry = y_cell.is_some_and(|c| c.excluded || !c.is_empty());
             let y_excl = y_cell.is_some_and(|c| c.excluded);
             if y_has_entry {
-                row_had_any_y_entry[row] = true;
+                *had_y_entry = true;
             }
             if y_excl {
                 acc.excluded_cells += 1;

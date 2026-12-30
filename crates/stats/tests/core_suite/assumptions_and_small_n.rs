@@ -85,10 +85,10 @@ fn uncheckable_assumptions_and_small_n_boundary_across_two_group_and_anova() {
     gt.row_titles = vec![String::from("A1"), String::from("A2")];
     gt.data_sets[0].title = String::from("B1");
     gt.data_sets[1].title = String::from("B2");
-    for r in 0..2 {
-        for c in 0..2 {
-            for s in 0..3 {
-                gt.data_sets[c].cells[r][s] = Cell::number(10.0 + (r as f64) * 3.0 + (c as f64) * 2.0 + (s as f64) * 0.5);
+    for (c, ds) in gt.data_sets.iter_mut().enumerate() {
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            for (s, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(10.0 + (r as f64) * 3.0 + (c as f64) * 2.0 + (s as f64) * 0.5);
             }
         }
     }

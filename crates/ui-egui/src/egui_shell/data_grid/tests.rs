@@ -17,10 +17,10 @@ use crate::interaction::ViewportMetrics;
 fn build_column_app(cols: usize, rows: usize) -> UiApp {
     let mut doc = ProjectDocument::default();
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, cols, rows).expect("column table");
-    for c in 0..cols {
-        col.data_sets[c].title = format!("Group {}", c + 1);
+    for (c, ds) in col.data_sets.iter_mut().enumerate() {
+        ds.title = format!("Group {}", c + 1);
         for r in 0..rows {
-            col.data_sets[c].cells[r][0] = Cell::number((r as f64) + (c as f64) * 0.1);
+            ds.cells[r][0] = Cell::number((r as f64) + (c as f64) * 0.1);
         }
     }
     let ds = DataSheet::new("col-1", "Column Test", TableArchetype::Column(col)).expect("data sheet");
@@ -215,10 +215,10 @@ fn build_grouped_app(cols: usize, subs: usize, rows: usize) -> UiApp {
     let mut grp = curvebook_doc::GroupedTable::new(curvebook_doc::SubcolumnMode::RawReplicates(subs), cols, rows).expect("grouped table");
     grp.row_factor_title = String::from("Time");
     grp.column_factor_title = String::from("Treatment");
-    for c in 0..cols {
+    for (c, ds) in grp.data_sets.iter_mut().enumerate() {
         for r in 0..rows {
-            for s in 0..subs {
-                grp.data_sets[c].cells[r][s] = Cell::number((r * 10 + c * 3 + s) as f64);
+            for (s, cell) in ds.cells[r].iter_mut().enumerate() {
+                *cell = Cell::number((r * 10 + c * 3 + s) as f64);
             }
         }
     }

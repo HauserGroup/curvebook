@@ -240,10 +240,10 @@ fn all_eight_advisory_warnings_trigger_and_can_be_dismissed_per_graph() {
     // 7. Box plot with n < 5 (Krzywinski & Altman, 2014).
     let mut doc_box = ProjectDocument::default();
     let mut col_box = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).expect("col box");
-    for c in 0..2 {
-        col_box.data_sets[c].title = format!("G{}", c + 1);
-        for r in 0..3 {
-            col_box.data_sets[c].cells[r][0] = Cell::number(5.0 + (r as f64) + (c as f64));
+    for (c, ds) in col_box.data_sets.iter_mut().enumerate() {
+        ds.title = format!("G{}", c + 1);
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            row[0] = Cell::number(5.0 + (r as f64) + (c as f64));
         }
     }
     let ds_box = DataSheet::new(SheetId::new("data-box"), "Box", TableArchetype::Column(col_box)).expect("ds");
@@ -265,10 +265,10 @@ fn all_eight_advisory_warnings_trigger_and_can_be_dismissed_per_graph() {
     // 8. Bar chart on log / broken value axis.
     let mut doc_bar = ProjectDocument::default();
     let mut col_bar = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 5).expect("col bar");
-    for c in 0..2 {
-        col_bar.data_sets[c].title = format!("B{}", c + 1);
-        for r in 0..5 {
-            col_bar.data_sets[c].cells[r][0] = Cell::number(10.0 + (r as f64) * 5.0);
+    for (c, ds) in col_bar.data_sets.iter_mut().enumerate() {
+        ds.title = format!("B{}", c + 1);
+        for (r, row) in ds.cells.iter_mut().enumerate() {
+            row[0] = Cell::number(10.0 + (r as f64) * 5.0);
         }
     }
     let ds_bar = DataSheet::new(SheetId::new("data-bar"), "Bar", TableArchetype::Column(col_bar)).expect("ds");

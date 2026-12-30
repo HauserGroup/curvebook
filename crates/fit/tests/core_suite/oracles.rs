@@ -366,11 +366,11 @@ fn r017_hyp1f1_and_confluent_u_identities_integer_b_and_large_z() {
 
 fn collect_interp_actuals(tab: &ResultTab) -> Vec<(String, ActualValue)> {
     let mut out = Vec::new();
-    for idx in 0..tab.rows.len() {
-        let (ci_lo, ci_hi) = unwrap_ci_cell(&tab.rows[idx][2], "CI");
-        let (pi_lo, pi_hi) = unwrap_ci_cell(&tab.rows[idx][3], "PI");
-        out.push((format!("r{idx}_y"), ActualValue::from(cell_num(&tab.rows[idx][0]))));
-        out.push((format!("r{idx}_xhat"), ActualValue::from(cell_num(&tab.rows[idx][1]))));
+    for (idx, row) in tab.rows.iter().enumerate() {
+        let (ci_lo, ci_hi) = unwrap_ci_cell(&row[2], "CI");
+        let (pi_lo, pi_hi) = unwrap_ci_cell(&row[3], "PI");
+        out.push((format!("r{idx}_y"), ActualValue::from(cell_num(&row[0]))));
+        out.push((format!("r{idx}_xhat"), ActualValue::from(cell_num(&row[1]))));
         out.push((format!("r{idx}_ci_lo"), ActualValue::from(ci_lo)));
         out.push((format!("r{idx}_ci_hi"), ActualValue::from(ci_hi)));
         out.push((format!("r{idx}_pi_lo"), ActualValue::from(pi_lo)));
