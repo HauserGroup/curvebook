@@ -680,3 +680,281 @@ mod hougaard_skewness_uncertainty {
         assert!(p_c.hougaard_g1_option().is_none());
     }
 }
+
+mod fit_precision_and_band_suppression {
+    use curvebook_doc::{CiBound, FitMethod, IdentifiabilityMode, ModelComparisonSpec, ParameterRule, ParameterScope};
+    use curvebook_fit::{
+        FitIdentifiability, FitStatus, HookContext, HorizontalLineModel, ParameterNote, SolverConfig, compare_models, compute_profile_likelihood_cis,
+        diagnostics::compute_covariance_diagnostics, get_builtin_model,
+    };
+    use curvebook_math::ConfidenceLevel;
+    use curvebook_testkit::oracle::CaseFile;
+
+    use crate::common::{dsl_compile, fit_with, rule_shared, series_xy};
+
+    fn load_precision_oracles() -> CaseFile {
+        CaseFile::from_json_str(
+            "crates/fit/tests/oracles/fit_precision_classification.json",
+            include_str!("../oracles/fit_precision_classification.json"),
+        )
+        .expect("valid fit_precision_classification.json")
+    }
+
+    fn has_any_ci_band(fit: &curvebook_fit::NonlinearFitResult, ds_idx: usize) -> bool {
+        fit.datasets[ds_idx].curve_overlay.as_ref().is_some_and(|ov| ov.points.iter().any(|pt| pt.ci_lower.is_some() || pt.ci_upper.is_some()))
+    }
+
+    fn has_any_pi_band(fit: &curvebook_fit::NonlinearFitResult, ds_idx: usize) -> bool {
+        fit.datasets[ds_idx].curve_overlay.as_ref().is_some_and(|ov| ov.points.iter().any(|pt| pt.pred_lower.is_some() || pt.pred_upper.is_some()))
+    }
+
+    fn assert_exact_fit_uncertainty_suppressed(fit: &curvebook_fit::NonlinearFitResult, tag: &str) {
+        assert_eq!(fit.status, FitStatus::Converged, "{tag}: exact fit status");
+        assert!(fit.df > 0, "{tag}: exact positive-df fit must have df > 0");
+        assert!(fit.aic_c.is_none(), "{tag}: exact fit must omit AICc, got {:?}", fit.aic_c);
+        assert!(fit.bic.is_none(), "{tag}: exact fit must omit BIC, got {:?}", fit.bic);
+        for p in &fit.parameters {
+            assert!(p.se.is_nan(), "{tag}: param {} SE must be NaN on exact fit, got {}", p.name, p.se);
+            assert!(
+                p.symmetric_ci_lower.is_nan() && p.symmetric_ci_upper.is_nan(),
+                "{tag}: param {} symmetric CI must be NaN on exact fit, got ({}, {})",
+                p.name,
+                p.symmetric_ci_lower,
+                p.symmetric_ci_upper
+            );
+            assert_eq!(
+                (p.ci_lower, p.ci_upper),
+                (CiBound::Unavailable, CiBound::Unavailable),
+                "{tag}: param {} profile CI must be Unavailable (never zero-width Finite)",
+                p.name
+            );
+            assert!(p.hougaard_g1.is_nan(), "{tag}: param {} Hougaard g1 must be NaN on exact fit, got {}", p.name, p.hougaard_g1);
+        }
+        for d in 0..fit.datasets.len() {
+            assert!(!has_any_ci_band(fit, d) && !has_any_pi_band(fit, d), "{tag}: dataset {d} must suppress CI/PI bands on exact fit");
+        }
+    }
+
+    #[test]
+    fn r39_30_constant_response_and_shifted_baseline_preserve_inference_across_units() {
+        let oracles = load_precision_oracles();
+        let h_model = HorizontalLineModel;
+        let cfg = SolverConfig {
+            compute_profile_ci: true,
+            compute_bands: true,
+            compute_prediction_bands: true,
+            compute_hougaard: true,
+            ..SolverConfig::default()
+        };
+
+        let c_case_id = "constant_123_unit_invariant";
+        let c_case = oracles.case(c_case_id).unwrap();
+        let xs = c_case.input_f64_vec(&oracles.file, "x").unwrap();
+        let base_y = c_case.input_f64_vec(&oracles.file, "base_y").unwrap();
+        let scales = c_case.input_f64_vec(&oracles.file, "scales").unwrap();
+        for s in scales {
+            let ys: Vec<f64> = base_y.iter().map(|&y| y * s).collect();
+            let fit = fit_with(&h_model, &[series_xy(0, "Const", &xs, &ys)], &cfg);
+            assert_eq!(fit.status, FitStatus::Converged);
+            assert_eq!(fit.df, 2);
+            let p0 = &fit.parameters[0];
+            oracles.assert_assertion(c_case_id, "mean_unit", p0.estimate / s);
+            oracles.assert_assertion(c_case_id, "se_unit", p0.se / s);
+            let (CiBound::Finite(lo), CiBound::Finite(hi)) = (p0.ci_lower, p0.ci_upper) else {
+                panic!("scale={s:e}: expected finite profile CI, got ({:?}, {:?})", p0.ci_lower, p0.ci_upper);
+            };
+            oracles.assert_assertion(c_case_id, "ci_lo_unit", lo / s);
+            oracles.assert_assertion(c_case_id, "ci_hi_unit", hi / s);
+            assert!(has_any_ci_band(&fit, 0) && has_any_pi_band(&fit, 0), "scale={s:e}: must retain bands");
+        }
+
+        for eps_str in ["1e-6", "1e-9", "1e-10"] {
+            let case_id = format!("shifted_constant_1000_eps_{eps_str}");
+            let case = oracles.case(&case_id).unwrap();
+            let baseline = case.input_f64(&oracles.file, "baseline").unwrap();
+            let eps = case.input_f64(&oracles.file, "eps").unwrap();
+            let scales = case.input_f64_vec(&oracles.file, "scales").unwrap();
+            for s in scales {
+                let ys = [(baseline - eps) * s, baseline * s, (baseline + eps) * s];
+                let fit = fit_with(&h_model, &[series_xy(0, "Shift", &xs, &ys)], &cfg);
+                assert_eq!(fit.status, FitStatus::Converged);
+                assert_eq!(fit.df, 2);
+                let p0 = &fit.parameters[0];
+                oracles.assert_assertion(&case_id, "mean_unit", p0.estimate / s);
+                oracles.assert_assertion(&case_id, "se_unit", p0.se / s);
+                assert!(has_any_ci_band(&fit, 0) && has_any_pi_band(&fit, 0), "{case_id} scale={s:e}: must retain bands");
+            }
+        }
+    }
+
+    #[test]
+    fn r39_30_exact_positive_df_nonlinear_fits_suppress_uncertainty_across_units() {
+        let oracles = load_precision_oracles();
+        let cfg = SolverConfig {
+            compute_profile_ci: true,
+            compute_bands: true,
+            compute_prediction_bands: true,
+            compute_hougaard: true,
+            ..SolverConfig::default()
+        };
+
+        for (case_id, model_id, p0_key, p1_key) in [
+            ("mm_exact_positive_df_unit_invariant", "michaelis_menten", "vmax_unit", "km_unit"),
+            ("decay_exact_positive_df_unit_invariant", "one_phase_decay", "y0_unit", "plateau_unit"),
+        ] {
+            let model = get_builtin_model(model_id).unwrap();
+            let case = oracles.case(case_id).unwrap();
+            let xs = case.input_f64_vec(&oracles.file, "x").unwrap();
+            let y_unit = case.input_f64_vec(&oracles.file, "y_unit").unwrap();
+            let scales = case.input_f64_vec(&oracles.file, "scales").unwrap();
+            for s in scales {
+                let ys: Vec<f64> = y_unit.iter().map(|&y| y * s).collect();
+                let fit = fit_with(model.as_ref(), &[series_xy(0, "Exact", &xs, &ys)], &cfg);
+                oracles.assert_assertion(case_id, p0_key, fit.parameters[0].estimate / s);
+                if model_id == "michaelis_menten" {
+                    oracles.assert_assertion(case_id, p1_key, fit.parameters[1].estimate);
+                } else {
+                    oracles.assert_assertion(case_id, p1_key, fit.parameters[1].estimate / s);
+                }
+                assert_exact_fit_uncertainty_suppressed(&fit, &format!("{case_id} scale={s:e}"));
+            }
+        }
+
+        // Exact line fitted with quadratic polynomial (non-constant, positive df = 4).
+        let poly2 = get_builtin_model("polynomial_2").unwrap();
+        let line = get_builtin_model("straight_line").unwrap();
+        let xs = [1.0_f64, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
+        let ys: Vec<f64> = xs.iter().map(|&x| 1.0 + 2.5 * x).collect();
+        let ds = [series_xy(0, "ExactLine", &xs, &ys)];
+        let fit_poly = fit_with(poly2.as_ref(), &ds, &cfg);
+        assert_exact_fit_uncertainty_suppressed(&fit_poly, "poly2_on_exact_line");
+        let aicc_err = compare_models(
+            &fit_poly,
+            line.as_ref(),
+            &ds,
+            &HookContext::default(),
+            &cfg,
+            &ModelComparisonSpec::Aicc { alternative_equation_id: "straight_line".to_owned() },
+        );
+        assert!(aicc_err.is_err(), "AICc comparison on two exact fits must fail cleanly");
+    }
+
+    #[test]
+    fn r39_30_near_exact_noisy_nonlinear_preserves_oracle_inference_across_units() {
+        let oracles = load_precision_oracles();
+        let mm = get_builtin_model("michaelis_menten").unwrap();
+        let cfg = SolverConfig {
+            compute_profile_ci: true,
+            compute_bands: true,
+            compute_prediction_bands: true,
+            compute_hougaard: true,
+            ..SolverConfig::default()
+        };
+
+        for rel_str in ["1e-3", "1e-6", "1e-9", "1e-12"] {
+            let case_id = format!("mm_near_exact_noisy_rel_{rel_str}");
+            let case = oracles.case(&case_id).unwrap();
+            let xs = case.input_f64_vec(&oracles.file, "x").unwrap();
+            let noise = case.input_f64_vec(&oracles.file, "noise").unwrap();
+            let rel = case.input_f64(&oracles.file, "rel").unwrap();
+            let scales = case.input_f64_vec(&oracles.file, "scales").unwrap();
+            for s in scales {
+                let ys: Vec<f64> = xs.iter().zip(&noise).map(|(&x, &e)| s * (50.0 * x / (5.0 + x) + rel * 50.0 * e)).collect();
+                let fit = fit_with(mm.as_ref(), &[series_xy(0, "NearExact", &xs, &ys)], &cfg);
+                assert_eq!(fit.status, FitStatus::Converged);
+                assert_eq!(fit.df, 5);
+                let p_vmax = fit.parameters.iter().find(|p| p.name == "Vmax").unwrap();
+                let p_km = fit.parameters.iter().find(|p| p.name == "Km").unwrap();
+                oracles.assert_assertion(&case_id, "vmax_unit", p_vmax.estimate / s);
+                oracles.assert_assertion(&case_id, "km_unit", p_km.estimate);
+                oracles.assert_assertion(&case_id, "sse_unit", (fit.weighted_ss / s) / s);
+                oracles.assert_assertion(&case_id, "se_vmax_unit", p_vmax.se / s);
+                oracles.assert_assertion(&case_id, "se_km_unit", p_km.se);
+                assert!(fit.aic_c.is_some_and(f64::is_finite), "{case_id} scale={s:e}: must retain AICc");
+                assert!(has_any_ci_band(&fit, 0) && has_any_pi_band(&fit, 0), "{case_id} scale={s:e}: must retain bands");
+            }
+        }
+    }
+
+    #[test]
+    fn r39_30_saturated_underdetermined_robust_unstable_and_bound_active_suppress_bands() {
+        let cfg = SolverConfig {
+            compute_profile_ci: true,
+            compute_bands: true,
+            compute_prediction_bands: true,
+            compute_hougaard: true,
+            ..SolverConfig::default()
+        };
+        let line = get_builtin_model("straight_line").unwrap();
+        let decay = get_builtin_model("one_phase_decay").unwrap();
+
+        // Saturated (df = 0): identifiable estimates retained, no SE/CI/bands/AICc.
+        for s in [1.0_f64, 1e-9] {
+            let fit_sat = fit_with(line.as_ref(), &[series_xy(0, "Sat", &[1.0, 2.0], &[3.0 * s, 5.0 * s])], &cfg);
+            assert_eq!((fit_sat.status, fit_sat.df), (FitStatus::Converged, 0));
+            assert!(fit_sat.aic_c.is_none() && !has_any_ci_band(&fit_sat, 0) && !has_any_pi_band(&fit_sat, 0));
+            assert!(fit_sat.parameters.iter().all(|p| p.se.is_nan() && (p.ci_lower, p.ci_upper) == (CiBound::Open, CiBound::Open)));
+        }
+
+        // Underdetermined (n < k).
+        let err = curvebook_fit::fit_nonlinear(line.as_ref(), &[series_xy(0, "Short", &[1.0], &[2.0])], &HookContext::default(), &cfg);
+        assert!(matches!(err, Err(curvebook_fit::FitError::InsufficientData { required: 2, actual: 1 })));
+
+        // Robust Cauchy (noisy and exact): all parametric inference and bands suppressed.
+        let rcfg = SolverConfig { method: FitMethod::RobustCauchy, ..cfg.clone() };
+        let rfit = fit_with(line.as_ref(), &[series_xy(0, "Rob", &[1.0, 2.0, 3.0, 4.0], &[2.0, 4.1, 5.9, 8.2])], &rcfg);
+        assert!(rfit.is_robust_cauchy() && rfit.aic_c.is_none() && !has_any_ci_band(&rfit, 0) && !has_any_pi_band(&rfit, 0));
+        assert!(rfit.parameters.iter().all(|p| p.se.is_nan()));
+
+        // SC-A4.4 #2: Unstable parameter under IdentifyUnstableParameters suppresses bands on affected dataset.
+        let xs_c: Vec<f64> = (0..12).map(f64::from).collect();
+        let nc = [0.02, -0.015, 0.01, -0.025, 0.015, -0.01, 0.02, -0.02, 0.005, -0.015, 0.025, -0.01];
+        let ys_c: Vec<f64> = xs_c.iter().zip(nc).map(|(&x, e)| 1.5 + 2.5 * x + e).collect();
+        let col = dsl_compile("Y = A*X + B + C*(X + 1 + 0.00001*X*X)\n# Inits: A=2.0, B=1.0, C=0.0");
+        let fit_u = fit_with(
+            &col,
+            &[series_xy(0, "Col", &xs_c, &ys_c)],
+            &SolverConfig { identifiability_mode: Some(IdentifiabilityMode::IdentifyUnstableParameters), ..cfg.clone() },
+        );
+        assert!(matches!(fit_u.identifiability, FitIdentifiability::Ambiguous { .. }));
+        assert!(!has_any_ci_band(&fit_u, 0) && !has_any_pi_band(&fit_u, 0), "SC-A4.4 #2: unstable dataset must suppress CI/PI bands");
+        assert!(fit_u.datasets[0].curve_overlay.as_ref().is_some_and(|ov| !ov.points.is_empty()), "best-fit curve itself must remain plottable");
+
+        // SC-A4.4 #4: Active box-constraint hit suppresses bands on affected dataset only, preserving unaffected dataset bands in global fit.
+        let t_b: Vec<f64> = (0..=8).map(|i| i as f64 * 1.5).collect();
+        let y_bound: Vec<f64> =
+            t_b.iter().enumerate().map(|(i, &ti)| -12.0 + 112.0 * (-0.2 * ti).exp() + if i % 2 == 0 { 0.5 } else { -0.5 }).collect();
+        let y_clean: Vec<f64> =
+            t_b.iter().enumerate().map(|(i, &ti)| 25.0 + 75.0 * (-0.2 * ti).exp() + if i % 2 == 0 { 0.5 } else { -0.5 }).collect();
+        let global_cfg = SolverConfig {
+            parameter_rules: vec![
+                rule_shared("K"),
+                ParameterRule {
+                    name: "Plateau".to_owned(),
+                    scope: ParameterScope::Local,
+                    initial_override: Some(5.0),
+                    lower_bound: Some(0.0),
+                    upper_bound: None,
+                },
+            ],
+            ..cfg
+        };
+        let fit_b = fit_with(decay.as_ref(), &[series_xy(0, "BoundHit", &t_b, &y_bound), series_xy(1, "Clean", &t_b, &y_clean)], &global_cfg);
+        let p_plat0 = fit_b.parameters.iter().find(|p| p.name == "Plateau" && p.dataset_index == Some(0)).unwrap();
+        let p_plat1 = fit_b.parameters.iter().find(|p| p.name == "Plateau" && p.dataset_index == Some(1)).unwrap();
+        assert!(p_plat0.notes.contains(&ParameterNote::HitLowerBound));
+        assert!(!p_plat1.notes.contains(&ParameterNote::HitLowerBound));
+        assert!(!has_any_ci_band(&fit_b, 0) && !has_any_pi_band(&fit_b, 0), "SC-A4.4 #4: bound-active dataset 0 must suppress CI/PI bands");
+        assert!(
+            fit_b.datasets[0].curve_overlay.as_ref().is_some_and(|ov| !ov.points.is_empty()),
+            "bound-active best-fit curve must remain plottable"
+        );
+        assert!(has_any_ci_band(&fit_b, 1) && has_any_pi_band(&fit_b, 1), "SC-A4.4: unaffected dataset 1 in global fit must retain CI/PI bands");
+
+        // Public compute_profile_likelihood_cis (ss_scale = None) must never emit zero-width Finite(t) on exact SS == 0.
+        let j = curvebook_math::linalg::DenseMatrix::from_row_major(3, 1, vec![1.0, 1.0, 1.0]).unwrap();
+        let cov_exact = compute_covariance_diagnostics(&j, 0.0, 2, &[2.0], ConfidenceLevel::DEFAULT_95).unwrap();
+        let cis_exact = compute_profile_likelihood_cis(&[2.0], 0.0, 2, &cov_exact, &[(None, None)], ConfidenceLevel::DEFAULT_95, |_, _, _| None);
+        assert_eq!(cis_exact, vec![(CiBound::Unavailable, CiBound::Unavailable)]);
+    }
+}

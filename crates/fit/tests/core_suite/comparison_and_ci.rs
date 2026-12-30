@@ -1249,8 +1249,8 @@ fn rv41_noisy_1e_minus_16_data_gets_proper_profile_cis_and_exact_fit_stays_zero_
     let cfg = SolverConfig { confidence: ConfidenceLevel::DEFAULT_95, compute_profile_ci: true, ..SolverConfig::default() };
     let fit_exact = fit_with(mm.as_ref(), &[series_xy(0, "ExactTiny", &xs, &ys_exact)], &cfg);
     let km = find_param(&fit_exact, "Km");
-    let (lo, hi) = unwrap_finite_ci((km.ci_lower, km.ci_upper), "exact Km");
-    assert!((hi - lo).abs() <= 1e-12);
+    assert!(km.se.is_nan() && (km.ci_lower, km.ci_upper) == (CiBound::Unavailable, CiBound::Unavailable) && fit_exact.aic_c.is_none());
+    assert!(fit_exact.datasets[0].curve_overlay.as_ref().unwrap().points.iter().all(|pt| pt.ci_lower.is_none() && pt.pred_lower.is_none()));
 }
 
 #[test]

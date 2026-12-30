@@ -714,8 +714,16 @@ fn independent_multi_dataset_branch_indices_predicted_y_comparison_and_gof_parit
     // dataset 0's Hill branch, and never overwrites dataset 0's covariance matrix slot [0][0].
     let op_model = get_builtin_model("operational_model_agonist").unwrap();
     let xs_op = [-9.0, -8.5, -8.0, -7.5, -7.0, -6.5, -6.0, -5.5, -5.0];
-    let ys_full: Vec<f64> = xs_op.iter().map(|&x| op_model.eval(&[x], &[0.0, 100.0, -7.0, -6.0, 0.5, 1.0], 0).unwrap()).collect();
-    let ys_part: Vec<f64> = xs_op.iter().map(|&x| op_model.eval(&[x], &[0.0, 100.0, -7.0, -6.0, 0.3, 1.0], 1).unwrap()).collect();
+    let ys_full: Vec<f64> = xs_op
+        .iter()
+        .enumerate()
+        .map(|(i, &x)| op_model.eval(&[x], &[0.0, 100.0, -7.0, -6.0, 0.5, 1.0], 0).unwrap() + if i % 2 == 0 { 0.05 } else { -0.05 })
+        .collect();
+    let ys_part: Vec<f64> = xs_op
+        .iter()
+        .enumerate()
+        .map(|(i, &x)| op_model.eval(&[x], &[0.0, 100.0, -7.0, -6.0, 0.3, 1.0], 1).unwrap() + if i % 2 == 0 { 0.05 } else { -0.05 })
+        .collect();
     let op_cfg = SolverConfig {
         parameter_rules: vec![common::rule_const("Basal", 0.0), common::rule_const("EffectMax", 100.0), common::rule_const("n", 1.0)],
         ..cfg_fast()

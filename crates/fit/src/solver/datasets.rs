@@ -12,7 +12,6 @@ use curvebook_math::sum::NeumaierSum;
 use crate::diagnostics::{
     CovarianceDiagnostics, RoutDetectionResult, compute_information_criteria, compute_information_criteria_scaled, compute_rsdr,
 };
-use crate::linear::varies_only_by_rounding;
 use crate::solver::assembly::{
     AssembledDatasets, DatasetAssemblyConfig, ParamSummaryInputs, assemble_dataset_results, build_fitted_parameter_summaries,
 };
@@ -22,7 +21,7 @@ use crate::solver::identifiability::Assessment;
 use crate::solver::inference::{
     ResidualDiagnosticsBundle, compute_adj_r_squared, compute_adj_r_squared_with_df, compute_poisson_gof, compute_r_squared_scaled,
     compute_residual_diagnostics, compute_studentized_residuals, compute_weighted_gof_scaled, information_criteria_from_poisson_ll,
-    is_rounding_dust_ss, poisson_information_criteria, poisson_log_likelihood_from_obs, predicted_y_neg_log_weight_sum,
+    is_rounding_dust_residuals, poisson_information_criteria, poisson_log_likelihood_from_obs, predicted_y_neg_log_weight_sum,
     residual_sum_of_squares_scaled, scaled_rms, total_sum_of_squares_scaled,
 };
 use crate::solver::irls::{fit_cauchy_irls, fit_cauchy_predicted_y_irls, fit_poisson_irls, fit_predicted_y_irls};
@@ -52,6 +51,7 @@ struct FinalizedSolvedUnit {
     hougaard: Vec<f64>,
     profile_cis: Vec<(CiBound, CiBound)>,
     identifiability: Assessment,
+    exact_zero_var: bool,
     assembled: AssembledDatasets,
 }
 
@@ -115,6 +115,7 @@ fn finalize_solved_unit(ctx: &FinalizeSolvedUnitCtx<'_>, lm_out: &mut LmRunOutpu
             rel_bound_hits: &rel_bound_hits,
             inference_availability,
             report_all,
+            exact_zero_var: unc.exact_zero_var,
         },
     );
 
@@ -177,6 +178,7 @@ fn finalize_solved_unit(ctx: &FinalizeSolvedUnitCtx<'_>, lm_out: &mut LmRunOutpu
         hougaard,
         profile_cis,
         identifiability: unc.identifiability,
+        exact_zero_var: unc.exact_zero_var,
         assembled,
     })
 }
@@ -244,7 +246,7 @@ pub(in crate::solver) fn fit_single_or_shared(
         None
     } else if is_poisson {
         if !any_pre_summarized { poisson_information_criteria(&obs, &lm_out.y_hat, k_free) } else { None }
-    } else if lm_out.weighted_ss <= 0.0 || (varies_only_by_rounding(obs.iter().map(|o| o.point.y)) && is_rounding_dust_ss(&obs, lm_out.weighted_ss)) {
+    } else if is_rounding_dust_residuals(&obs, &lm_out.weighted_res, &lm_out.y_hat, lm_out.weighted_ss) {
         None
     } else {
         compute_information_criteria_scaled(lm_out.weighted_ss, weight_scale, n_obs, k_free).ok()
@@ -370,6 +372,7 @@ pub(in crate::solver) struct SingleDatasetOutcome {
     pub(in crate::solver) hougaard: Vec<f64>,
     pub(in crate::solver) profile_cis: Vec<(CiBound, CiBound)>,
     pub(in crate::solver) identifiability: Assessment,
+    pub(in crate::solver) exact_zero_var: bool,
     pub(in crate::solver) ds_result: FittedDatasetResult,
     pub(in crate::solver) derived_scalars: Vec<DerivedScalar>,
     pub(in crate::solver) interpolated_x: Vec<InterpolatedUnknown>,
@@ -493,7 +496,19 @@ pub(in crate::solver) fn solve_single_dataset_unit(
         Default::default()
     };
     let (ds_pred_nlw, ds_ic) = if converged_or_ambig {
-        compute_independent_ic(config, &ds_obs, lm_out.weighted_ss, weight_scale, n_d, p_d, poisson_ll)
+        compute_independent_ic(
+            config,
+            &IndependentIcInputs {
+                all_obs: &ds_obs,
+                weighted_res: &lm_out.weighted_res,
+                y_hat: &lm_out.y_hat,
+                weighted_ss: lm_out.weighted_ss,
+                weight_scale,
+                n_obs: n_d,
+                k_free: p_d,
+                all_poisson_ll: poisson_ll,
+            },
+        )
     } else {
         (None, None)
     };
@@ -555,6 +570,7 @@ pub(in crate::solver) fn solve_single_dataset_unit(
         hougaard: out_hougaard,
         profile_cis: out_profile_cis,
         identifiability: unc_identifiability,
+        exact_zero_var: finalized.exact_zero_var,
         ds_result,
         derived_scalars: derived,
         interpolated_x: assembled.interpolated_x,
@@ -733,6 +749,7 @@ fn synthesize_failed_dataset_outcome(
         hougaard: vec![f64::NAN; p_d],
         profile_cis: vec![(CiBound::Unavailable, CiBound::Unavailable); p_d],
         identifiability: Assessment { fit: FitIdentifiability::NotAssessed, unstable: vec![false; p_d] },
+        exact_zero_var: false,
         ds_result,
         derived_scalars: Vec::new(),
         interpolated_x,
@@ -973,6 +990,7 @@ pub(in crate::solver) fn fit_independent_datasets(
     let mut global_profile_cis = vec![(CiBound::Unavailable, CiBound::Unavailable); k_free];
     let mut global_unstable = vec![false; k_free];
     let mut global_rel_bound_hits = vec![false; k_free];
+    let mut global_exact_zero_var = false;
     let mut identifiability = FitIdentifiability::NotAssessed;
     let mut global_cov_mat =
         if is_robust { Vec::new() } else { try_alloc_square_f64_matrix(k_free, 0.0_f64, MAX_FIT_FREE_PARAMETERS, "global covariance")? };
@@ -1031,6 +1049,7 @@ pub(in crate::solver) fn fit_independent_datasets(
         );
 
         if ds_ok {
+            global_exact_zero_var |= sub.exact_zero_var;
             identifiability::include_dataset(&mut identifiability, sub.identifiability.fit, &ds.label);
             total_rank += sub.cov.numerical_rank;
             any_ambiguous |= sub.cov.ambiguous || sub.status == FitStatus::Ambiguous;
@@ -1105,6 +1124,7 @@ pub(in crate::solver) fn fit_independent_datasets(
             rel_bound_hits: &global_rel_bound_hits,
             inference_availability,
             report_all,
+            exact_zero_var: global_exact_zero_var,
         },
     );
 
@@ -1135,7 +1155,20 @@ pub(in crate::solver) fn fit_independent_datasets(
     };
     let rsdr = if n_obs > 0 { compute_independent_rsdr(is_robust, &ds_results, &all_obs, &all_raw_residuals, pool_k) } else { None };
     let (predicted_y_neg_log_weight_sum, ic) = if n_obs > 0 {
-        compute_independent_ic(config, &all_obs, pool_weighted_ss, pool_weight_scale, n_obs, pool_k, all_poisson_ll)
+        let pool_w_res: Vec<f64> = all_obs.iter().zip(all_raw_residuals.iter()).map(|(o, &r)| r * o.sqrt_weight).collect();
+        compute_independent_ic(
+            config,
+            &IndependentIcInputs {
+                all_obs: &all_obs,
+                weighted_res: &pool_w_res,
+                y_hat: &all_y_hat,
+                weighted_ss: pool_weighted_ss,
+                weight_scale: pool_weight_scale,
+                n_obs,
+                k_free: pool_k,
+                all_poisson_ll,
+            },
+        )
     } else {
         (None, None)
     };
@@ -1242,15 +1275,19 @@ fn compute_independent_rsdr(
     Some(compute_rsdr(&abs_res, k_free))
 }
 
-fn compute_independent_ic(
-    config: &SolverConfig,
-    all_obs: &[ObsRecord],
+struct IndependentIcInputs<'a> {
+    all_obs: &'a [ObsRecord],
+    weighted_res: &'a [f64],
+    y_hat: &'a [f64],
     weighted_ss: f64,
     weight_scale: f64,
     n_obs: usize,
     k_free: usize,
     all_poisson_ll: Option<f64>,
-) -> (Option<f64>, Option<crate::diagnostics::InformationCriteria>) {
+}
+
+fn compute_independent_ic(config: &SolverConfig, inputs: &IndependentIcInputs<'_>) -> (Option<f64>, Option<crate::diagnostics::InformationCriteria>) {
+    let &IndependentIcInputs { all_obs, weighted_res, y_hat, weighted_ss, weight_scale, n_obs, k_free, all_poisson_ll } = inputs;
     let is_robust = config.method == FitMethod::RobustCauchy;
     let pred_y_nlw = if !is_robust && config.method != FitMethod::PoissonDeviance && config.uses_predicted_y_weighting() {
         predicted_y_neg_log_weight_sum(all_obs)
@@ -1261,7 +1298,7 @@ fn compute_independent_ic(
         None
     } else if config.method == FitMethod::PoissonDeviance {
         all_poisson_ll.and_then(|ll| information_criteria_from_poisson_ll(ll, n_obs, k_free))
-    } else if weighted_ss <= 0.0 || (varies_only_by_rounding(all_obs.iter().map(|o| o.point.y)) && is_rounding_dust_ss(all_obs, weighted_ss)) {
+    } else if is_rounding_dust_residuals(all_obs, weighted_res, y_hat, weighted_ss) {
         None
     } else if weight_scale != 1.0 {
         compute_information_criteria_scaled(weighted_ss, weight_scale, n_obs, k_free).ok()

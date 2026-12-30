@@ -307,6 +307,7 @@ fn nanomolar_interior_parameters_do_not_trigger_false_bound_hits() {
             rel_bound_hits: &[false, false],
             inference_availability: InferenceAvailability::Available,
             report_all: false,
+            exact_zero_var: false,
         },
     );
     assert!(!summaries[0].notes.contains(&ParameterNote::HitLowerBound), "interior 5e-10 falsely flagged HitLowerBound");
@@ -324,6 +325,7 @@ fn nanomolar_interior_parameters_do_not_trigger_false_bound_hits() {
             rel_bound_hits: &[false, false],
             inference_availability: InferenceAvailability::Available,
             report_all: false,
+            exact_zero_var: false,
         },
     );
     assert!(zero_summaries[0].notes.contains(&ParameterNote::HitLowerBound));

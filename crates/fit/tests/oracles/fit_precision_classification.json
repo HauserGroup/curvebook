@@ -1,0 +1,827 @@
+{
+  "schema_version": 1,
+  "generator": "crates/fit/tests/reference/fit_precision_classification.py",
+  "versions": {
+    "mpmath": "1.4.1",
+    "python": "3.13.14"
+  },
+  "notes": "Independent 80-digit mpmath oracles for SC-A4.6 / R39.30 exact vs near-exact vs constant-response fit uncertainty across measurement units.",
+  "cases": [
+    {
+      "id": "constant_123_unit_invariant",
+      "kind": "exact",
+      "source": "Analytical OLS mean on [1, 2, 3] * scale (Seber & Wild 1989, Ch. 2; Higham 2002, Ch. 3-4)",
+      "inputs": {
+        "x": [
+          1.0,
+          2.0,
+          3.0
+        ],
+        "base_y": [
+          1.0,
+          2.0,
+          3.0
+        ],
+        "scales": [
+          1.0,
+          1e-09,
+          1e-16,
+          1e-160,
+          1e-200,
+          1e+150
+        ]
+      },
+      "settings": {
+        "model": "HorizontalLineModel",
+        "df": 2,
+        "confidence": 0.95
+      },
+      "assertions": [
+        {
+          "name": "mean_unit",
+          "expected": 2,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "sse_unit",
+          "expected": 2,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "se_unit",
+          "expected": 0.57735026918962573,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "ci_lo_unit",
+          "expected": -0.48413771175033105,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-09
+          }
+        },
+        {
+          "name": "ci_hi_unit",
+          "expected": 4.4841377117503312,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-09
+          }
+        },
+        {
+          "name": "rel_rms",
+          "expected": 0.27216552697590868,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "t_crit_df2_95",
+          "expected": 4.3026527297494637,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "is_exact_fit",
+          "expected": false,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
+      ]
+    },
+    {
+      "id": "shifted_constant_1000_eps_1e-6",
+      "kind": "exact",
+      "source": "Analytical OLS mean on 1000 + eps*[-1, 0, 1] (Higham 2002, Ch. 3-4)",
+      "inputs": {
+        "x": [
+          1.0,
+          2.0,
+          3.0
+        ],
+        "baseline": 1000.0,
+        "eps": 1e-06,
+        "scales": [
+          1.0,
+          1e-09
+        ]
+      },
+      "settings": {
+        "model": "HorizontalLineModel",
+        "df": 2,
+        "confidence": 0.95
+      },
+      "assertions": [
+        {
+          "name": "mean_unit",
+          "expected": 1000,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "se_unit",
+          "expected": 5.7735026918962578e-07,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "rel_rms",
+          "expected": 8.1649658011122941e-10,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "is_exact_fit",
+          "expected": false,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
+      ]
+    },
+    {
+      "id": "shifted_constant_1000_eps_1e-9",
+      "kind": "exact",
+      "source": "Analytical OLS mean on 1000 + eps*[-1, 0, 1] (Higham 2002, Ch. 3-4)",
+      "inputs": {
+        "x": [
+          1.0,
+          2.0,
+          3.0
+        ],
+        "baseline": 1000.0,
+        "eps": 1e-09,
+        "scales": [
+          1.0,
+          1e-09
+        ]
+      },
+      "settings": {
+        "model": "HorizontalLineModel",
+        "df": 2,
+        "confidence": 0.95
+      },
+      "assertions": [
+        {
+          "name": "mean_unit",
+          "expected": 1000,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "se_unit",
+          "expected": 5.7735026918962577e-10,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "rel_rms",
+          "expected": 8.1649658092690958e-13,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "is_exact_fit",
+          "expected": false,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
+      ]
+    },
+    {
+      "id": "shifted_constant_1000_eps_1e-10",
+      "kind": "exact",
+      "source": "Analytical OLS mean on 1000 + eps*[-1, 0, 1] (Higham 2002, Ch. 3-4)",
+      "inputs": {
+        "x": [
+          1.0,
+          2.0,
+          3.0
+        ],
+        "baseline": 1000.0,
+        "eps": 1e-10,
+        "scales": [
+          1.0,
+          1e-09
+        ]
+      },
+      "settings": {
+        "model": "HorizontalLineModel",
+        "df": 2,
+        "confidence": 0.95
+      },
+      "assertions": [
+        {
+          "name": "mean_unit",
+          "expected": 1000,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "se_unit",
+          "expected": 5.7735026918962574e-11,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.01
+          }
+        },
+        {
+          "name": "rel_rms",
+          "expected": 8.1649658092764435e-14,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.01
+          }
+        },
+        {
+          "name": "is_exact_fit",
+          "expected": false,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
+      ]
+    },
+    {
+      "id": "mm_exact_positive_df_unit_invariant",
+      "kind": "exact",
+      "source": "Exact noiseless Michaelis-Menten evaluation (Seber & Wild 1989, Ch. 2)",
+      "inputs": {
+        "x": [
+          1.0,
+          2.0,
+          4.0,
+          8.0,
+          16.0,
+          32.0,
+          64.0
+        ],
+        "y_unit": [
+          8.333333333333334,
+          14.285714285714286,
+          22.22222222222222,
+          30.76923076923077,
+          38.095238095238095,
+          43.24324324324324,
+          46.3768115942029
+        ],
+        "scales": [
+          1.0,
+          1e-09,
+          1000000000.0,
+          1e-16,
+          1e-160
+        ]
+      },
+      "settings": {
+        "model": "michaelis_menten",
+        "vmax": 50.0,
+        "km": 5.0,
+        "df": 5
+      },
+      "assertions": [
+        {
+          "name": "vmax_unit",
+          "expected": 50,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "km_unit",
+          "expected": 5,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "is_exact_fit",
+          "expected": true,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rounding_rel_rms_bound",
+          "expected": 1.4210854715202004e-14,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        }
+      ]
+    },
+    {
+      "id": "decay_exact_positive_df_unit_invariant",
+      "kind": "exact",
+      "source": "Exact noiseless one-phase exponential decay evaluation (Seber & Wild 1989, Ch. 2)",
+      "inputs": {
+        "x": [
+          0.0,
+          1.0,
+          2.0,
+          4.0,
+          6.0,
+          8.0,
+          10.0,
+          12.0
+        ],
+        "y_unit": [
+          100.0,
+          76.6736398613546,
+          59.39304724846238,
+          37.10747907209819,
+          24.87689993994279,
+          18.164615796047126,
+          14.480836153107754,
+          12.45913502025633
+        ],
+        "scales": [
+          1.0,
+          1e-09,
+          1000000000.0,
+          1e-16,
+          1e-160
+        ]
+      },
+      "settings": {
+        "model": "one_phase_decay",
+        "y0": 100.0,
+        "plateau": 10.0,
+        "k": 0.3,
+        "df": 5
+      },
+      "assertions": [
+        {
+          "name": "y0_unit",
+          "expected": 100,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "plateau_unit",
+          "expected": 10,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "k_unit",
+          "expected": 0.29999999999999999,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "is_exact_fit",
+          "expected": true,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
+      ]
+    },
+    {
+      "id": "mm_near_exact_noisy_rel_1e-3",
+      "kind": "exact",
+      "source": "80-digit mpmath Gauss-Newton fit on Michaelis-Menten with relative noise (Bates & Watts 1988, Ch. 2)",
+      "inputs": {
+        "x": [
+          1.0,
+          2.0,
+          4.0,
+          8.0,
+          16.0,
+          32.0,
+          64.0
+        ],
+        "noise": [
+          0.5,
+          -0.6,
+          0.8,
+          -0.9,
+          1.0,
+          -0.7,
+          0.4
+        ],
+        "rel": 0.001,
+        "scales": [
+          1.0,
+          1e-09
+        ]
+      },
+      "settings": {
+        "model": "michaelis_menten",
+        "vmax_true": 50.0,
+        "km_true": 5.0,
+        "df": 5,
+        "confidence": 0.95
+      },
+      "assertions": [
+        {
+          "name": "vmax_unit",
+          "expected": 50.0036302046245,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "km_unit",
+          "expected": 4.9997460553970274,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-09
+          }
+        },
+        {
+          "name": "sse_unit",
+          "expected": 0.0092238692454562274,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.001
+          }
+        },
+        {
+          "name": "se_vmax_unit",
+          "expected": 0.041056770864273472,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.001
+          }
+        },
+        {
+          "name": "se_km_unit",
+          "expected": 0.014544067543432135,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.001
+          }
+        },
+        {
+          "name": "rel_rms",
+          "expected": 0.00078238301247590865,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.001
+          }
+        },
+        {
+          "name": "t_crit_df5_95",
+          "expected": 2.5705818356363155,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "is_exact_fit",
+          "expected": false,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
+      ]
+    },
+    {
+      "id": "mm_near_exact_noisy_rel_1e-6",
+      "kind": "exact",
+      "source": "80-digit mpmath Gauss-Newton fit on Michaelis-Menten with relative noise (Bates & Watts 1988, Ch. 2)",
+      "inputs": {
+        "x": [
+          1.0,
+          2.0,
+          4.0,
+          8.0,
+          16.0,
+          32.0,
+          64.0
+        ],
+        "noise": [
+          0.5,
+          -0.6,
+          0.8,
+          -0.9,
+          1.0,
+          -0.7,
+          0.4
+        ],
+        "rel": 1e-06,
+        "scales": [
+          1.0,
+          1e-09
+        ]
+      },
+      "settings": {
+        "model": "michaelis_menten",
+        "vmax_true": 50.0,
+        "km_true": 5.0,
+        "df": 5,
+        "confidence": 0.95
+      },
+      "assertions": [
+        {
+          "name": "vmax_unit",
+          "expected": 50.000003630324642,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "km_unit",
+          "expected": 4.9999997460863863,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-09
+          }
+        },
+        {
+          "name": "sse_unit",
+          "expected": 9.2238693745934719e-09,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.001
+          }
+        },
+        {
+          "name": "se_vmax_unit",
+          "expected": 4.1057632555851228e-05,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.001
+          }
+        },
+        {
+          "name": "se_km_unit",
+          "expected": 1.4545980833877487e-05,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.001
+          }
+        },
+        {
+          "name": "rel_rms",
+          "expected": 7.827200830811764e-07,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.001
+          }
+        },
+        {
+          "name": "t_crit_df5_95",
+          "expected": 2.5705818356363155,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "is_exact_fit",
+          "expected": false,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
+      ]
+    },
+    {
+      "id": "mm_near_exact_noisy_rel_1e-9",
+      "kind": "exact",
+      "source": "80-digit mpmath Gauss-Newton fit on Michaelis-Menten with relative noise (Bates & Watts 1988, Ch. 2)",
+      "inputs": {
+        "x": [
+          1.0,
+          2.0,
+          4.0,
+          8.0,
+          16.0,
+          32.0,
+          64.0
+        ],
+        "noise": [
+          0.5,
+          -0.6,
+          0.8,
+          -0.9,
+          1.0,
+          -0.7,
+          0.4
+        ],
+        "rel": 1e-09,
+        "scales": [
+          1.0,
+          1e-09
+        ]
+      },
+      "settings": {
+        "model": "michaelis_menten",
+        "vmax_true": 50.0,
+        "km_true": 5.0,
+        "df": 5,
+        "confidence": 0.95
+      },
+      "assertions": [
+        {
+          "name": "vmax_unit",
+          "expected": 50.000000003630326,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "km_unit",
+          "expected": 4.9999999997460867,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-09
+          }
+        },
+        {
+          "name": "sse_unit",
+          "expected": 9.2238693747225898e-15,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.001
+          }
+        },
+        {
+          "name": "se_vmax_unit",
+          "expected": 4.1057633417436029e-08,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.001
+          }
+        },
+        {
+          "name": "se_km_unit",
+          "expected": 1.4545982747244238e-08,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.001
+          }
+        },
+        {
+          "name": "rel_rms",
+          "expected": 7.8272042029714237e-10,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.001
+          }
+        },
+        {
+          "name": "t_crit_df5_95",
+          "expected": 2.5705818356363155,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "is_exact_fit",
+          "expected": false,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
+      ]
+    },
+    {
+      "id": "mm_near_exact_noisy_rel_1e-12",
+      "kind": "exact",
+      "source": "80-digit mpmath Gauss-Newton fit on Michaelis-Menten with relative noise (Bates & Watts 1988, Ch. 2)",
+      "inputs": {
+        "x": [
+          1.0,
+          2.0,
+          4.0,
+          8.0,
+          16.0,
+          32.0,
+          64.0
+        ],
+        "noise": [
+          0.5,
+          -0.6,
+          0.8,
+          -0.9,
+          1.0,
+          -0.7,
+          0.4
+        ],
+        "rel": 1e-12,
+        "scales": [
+          1.0,
+          1e-09
+        ]
+      },
+      "settings": {
+        "model": "michaelis_menten",
+        "vmax_true": 50.0,
+        "km_true": 5.0,
+        "df": 5,
+        "confidence": 0.95
+      },
+      "assertions": [
+        {
+          "name": "vmax_unit",
+          "expected": 50.000000000003631,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "km_unit",
+          "expected": 4.999999999999746,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-09
+          }
+        },
+        {
+          "name": "sse_unit",
+          "expected": 9.2238693747227183e-21,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.001
+          }
+        },
+        {
+          "name": "se_vmax_unit",
+          "expected": 4.1057633418297612e-11,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.001
+          }
+        },
+        {
+          "name": "se_km_unit",
+          "expected": 1.4545982749157606e-11,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.001
+          }
+        },
+        {
+          "name": "rel_rms",
+          "expected": 7.8272042063435849e-13,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.001
+          }
+        },
+        {
+          "name": "t_crit_df5_95",
+          "expected": 2.5705818356363155,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "is_exact_fit",
+          "expected": false,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
+      ]
+    }
+  ]
+}

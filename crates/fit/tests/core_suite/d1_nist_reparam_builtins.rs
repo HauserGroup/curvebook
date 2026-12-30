@@ -298,7 +298,9 @@ fn verify_polynomial_lls(model_id: &str, ds: &LinearRegressionDataset, est_tol: 
         if cert_se > 0.0 {
             assert_approx_eq(p.se, cert_se, 1e-7, se_tol, &format!("{}>{model_id} {name} se", ds.name));
         } else {
-            assert!(p.se < 1e-8, "{}>{model_id} {name} expected ~0 SE, got {}", ds.name, p.se);
+            // SC-A4.6: exact zero-residual polynomial fits withhold residual-based SE/CI rather than reporting 0 certainty.
+            assert!(p.se.is_nan(), "{}>{model_id} {name} expected NaN SE on exact fit, got {}", ds.name, p.se);
+            assert_eq!((p.ci_lower, p.ci_upper), (curvebook_doc::CiBound::Unavailable, curvebook_doc::CiBound::Unavailable));
         }
     }
     if ds.certified_ss_res > 0.0 {

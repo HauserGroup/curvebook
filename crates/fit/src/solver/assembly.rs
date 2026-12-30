@@ -29,10 +29,12 @@ pub(in crate::solver) struct ParamSummaryInputs<'a> {
     pub(in crate::solver) rel_bound_hits: &'a [bool],
     pub(in crate::solver) inference_availability: InferenceAvailability,
     pub(in crate::solver) report_all: bool,
+    pub(in crate::solver) exact_zero_var: bool,
 }
 
 pub(in crate::solver) fn build_fitted_parameter_summaries(layout: &ParameterLayout, inputs: &ParamSummaryInputs<'_>) -> Vec<FittedParameterSummary> {
-    let ParamSummaryInputs { theta, cov, hougaard, profile_cis, unstable, rel_bound_hits, inference_availability, report_all } = *inputs;
+    let ParamSummaryInputs { theta, cov, hougaard, profile_cis, unstable, rel_bound_hits, inference_availability, report_all, exact_zero_var } =
+        *inputs;
     let is_robust = inference_availability.is_not_applicable_in_robust_mode();
     let mut parameters = Vec::with_capacity(layout.k_free());
     for (idx, slot) in layout.free_slots.iter().enumerate() {
@@ -55,7 +57,7 @@ pub(in crate::solver) fn build_fitted_parameter_summaries(layout: &ParameterLayo
                 notes.push(ParameterNote::Unstable);
             } else if !is_robust
                 && (cov.dependencies.get(idx).copied().unwrap_or(0.0) > 0.9999
-                    || (cov.ambiguous && !cov.standard_errors.get(idx).copied().unwrap_or(f64::NAN).is_finite()))
+                    || (!exact_zero_var && cov.ambiguous && !cov.standard_errors.get(idx).copied().unwrap_or(f64::NAN).is_finite()))
             {
                 notes.push(ParameterNote::Ambiguous);
             }
@@ -524,6 +526,13 @@ pub(in crate::solver) fn assemble_dataset_results(
         };
 
         let converged_or_ambig = lm_out.status.is_converged_or_ambiguous();
+        let ds_suppress_bands = cfg.parameters.iter().zip(layout.free_slots.iter()).any(|(p, slot)| {
+            slot.ds_local_idx.is_none_or(|local_d| local_d == ds_local_idx)
+                && (p.notes.contains(&ParameterNote::HitLowerBound)
+                    || p.notes.contains(&ParameterNote::HitUpperBound)
+                    || p.notes.contains(&ParameterNote::Unstable)
+                    || p.notes.contains(&ParameterNote::Ambiguous))
+        });
         let curve_overlay = (cfg.solver.curve_overlay_segments > 0).then(|| {
             if converged_or_ambig {
                 build_curve_overlay(&CurveOverlayContext {
@@ -533,7 +542,7 @@ pub(in crate::solver) fn assemble_dataset_results(
                     ds_params: &ds_params,
                     ds,
                     ds_local_idx,
-                    cov_unscaled: if is_robust { None } else { cfg.cov_unscaled },
+                    cov_unscaled: if is_robust || ds_suppress_bands { None } else { cfg.cov_unscaled },
                     sigma: if is_robust { f64::NAN } else { cfg.sigma_w },
                     weight_scale: cfg.weight_scale,
                     t_crit: if is_robust { f64::NAN } else { cfg.t_crit },

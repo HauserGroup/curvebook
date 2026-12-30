@@ -541,7 +541,11 @@ fn r46_3_centered_poly_free_xcenter_is_rank_deficient_and_default_rules_fix_samp
             (res.status, res.k_free, res.covariance.numerical_rank, res.covariance.ambiguous),
             (FitStatus::Converged, deg + 1, deg + 1, false)
         );
-        assert!(res.parameters.iter().all(|p| p.se.is_finite()));
+        assert!(
+            res.parameters
+                .iter()
+                .all(|p| p.se.is_nan() && (p.ci_lower, p.ci_upper) == (curvebook_doc::CiBound::Unavailable, curvebook_doc::CiBound::Unavailable))
+        );
         assert!(res.fixed_constants.iter().any(|(n, v, _)| n == "XCenter" && (*v - true_center).abs() < 1e-12));
         for (k, &expected) in true_coeffs.iter().enumerate().take(deg + 1) {
             assert_approx_eq(dataset_param_val(&res, 0, &format!("B{k}")), expected, 1e-5, 1e-5, &format!("{id} B{k}"));

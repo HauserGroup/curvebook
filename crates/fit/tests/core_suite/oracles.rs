@@ -1212,7 +1212,7 @@ fn r46_7_centered_poly_default_parameter_rules_wiring_oracle() {
             (fit.status, fit.k_free, fit.covariance.numerical_rank, fit.covariance.ambiguous),
             (FitStatus::Converged, deg + 1, deg + 1, false)
         );
-        assert!(fit.parameters.iter().all(|p| p.se.is_finite()));
+        assert!(fit.parameters.iter().all(|p| p.se.is_nan() && (p.ci_lower, p.ci_upper) == (CiBound::Unavailable, CiBound::Unavailable)));
         assert!(fit.fixed_constants.iter().any(|(n, v, _)| n == "XCenter" && (*v - mean_x).abs() < 1e-10));
         for (k, &exp) in coeffs.iter().enumerate().take(deg + 1) {
             assert_approx_eq(param_val(&fit, &format!("B{k}")), exp, 1e-5, 1e-5, &format!("{id} B{k}"));

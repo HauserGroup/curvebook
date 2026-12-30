@@ -575,28 +575,19 @@ where
     if p == 0 || df == 0 || !ss_min.is_finite() || cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
         return vec![(CiBound::Open, CiBound::Open); p];
     }
+    let eps_rel_tol = 64.0 * f64::EPSILON;
     let is_exact_fit = if ss_min <= 0.0 {
         true
     } else if let Some(scale) = ss_scale.filter(|s| s.is_finite() && *s > 0.0) {
-        ss_min <= 1e-28 * scale
+        (ss_min / scale).sqrt() <= eps_rel_tol
     } else {
         let has_nontrivial_rel_se =
             theta_hat.iter().zip(cov_diag.standard_errors.iter()).any(|(&th, &se)| se.is_finite() && se > 1e-14 * th.abs().max(f64::MIN_POSITIVE));
-        let param_sq_scale = theta_hat.iter().map(|&t| t * t).fold(0.0_f64, f64::max).max(1.0);
-        !has_nontrivial_rel_se && ss_min <= 1e-28 * param_sq_scale
+        let param_sq_scale = theta_hat.iter().map(|&t| t * t).fold(0.0_f64, f64::max);
+        !has_nontrivial_rel_se && param_sq_scale > 0.0 && (ss_min / param_sq_scale).sqrt() <= eps_rel_tol
     };
     if is_exact_fit {
-        return theta_hat
-            .iter()
-            .enumerate()
-            .map(|(k, &t)| {
-                if cov_diag.standard_errors.get(k).is_some_and(|s| s.is_finite()) {
-                    (CiBound::Finite(t), CiBound::Finite(t))
-                } else {
-                    (CiBound::Unavailable, CiBound::Unavailable)
-                }
-            })
-            .collect();
+        return vec![(CiBound::Unavailable, CiBound::Unavailable); p];
     }
     let Ok(t_crit) = student_t_two_sided_isf(confidence.alpha(), df as f64) else {
         return vec![(CiBound::Open, CiBound::Open); p];

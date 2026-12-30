@@ -565,6 +565,7 @@ mod tests {
             hougaard: vec![0.0; 4],
             profile_cis: vec![(CiBound::Finite(-2.0), CiBound::Finite(2.0)); 4],
             identifiability: crate::solver::identifiability::Assessment::default(),
+            exact_zero_var: false,
         };
         let cov = ctx.transformed_covariance(&raw_theta, &cov_u, &c_unc).expect("finite transformed covariance");
         for i in 0..4 {
