@@ -38,6 +38,67 @@ pub(crate) struct GroupedFactorialOutcome {
     pub(crate) source_factor_radices: Vec<usize>,
     pub(crate) accounting: ObservationAccounting,
     pub(crate) ignored_non_numeric: Vec<(String, usize)>,
+    /// Per-term `(applied_sphericity_eps, unadjusted_den_df)` aligned with `result.terms` when
+    /// Greenhouse–Geisser or Huynh–Feldt correction is active on a classical RM/mixed fit (`SC-A2.1`).
+    pub(crate) sphericity_term_adjustments: Option<Vec<(Option<f64>, f64)>>,
+}
+
+fn applied_eps(s: &SphericityResult, correction: RmSphericityCorrection) -> Option<f64> {
+    match correction {
+        RmSphericityCorrection::None => None,
+        RmSphericityCorrection::GreenhouseGeisser => Some(s.greenhouse_geisser_eps),
+        RmSphericityCorrection::HuynhFeldt => Some(s.huynh_feldt_eps),
+    }
+}
+
+pub(super) fn term_sphericity_adjustments_two_way(
+    rm_res: &RmTwoWayAnovaResult,
+    correction: RmSphericityCorrection,
+) -> Option<Vec<(Option<f64>, f64)>> {
+    if correction == RmSphericityCorrection::None {
+        return None;
+    }
+    let sph = &rm_res.sphericities;
+    let slots: [Option<&SphericityResult>; 3] = match rm_res.design {
+        RepeatedMeasuresDesign::BothFactorsMatched => [sph.row.as_ref(), sph.column.as_ref(), sph.interaction.as_ref()],
+        RepeatedMeasuresDesign::ColumnFactorMatched => [None, sph.column.as_ref(), sph.column.as_ref()],
+        RepeatedMeasuresDesign::RowFactorMatched => [sph.row.as_ref(), None, sph.row.as_ref()],
+        RepeatedMeasuresDesign::None => return None,
+    };
+    Some(
+        rm_res
+            .anova
+            .terms
+            .iter()
+            .enumerate()
+            .map(|(idx, t)| {
+                let eps = slots.get(idx).and_then(|s| s.as_ref()).and_then(|s| applied_eps(s, correction));
+                let den_df = rm_res.term_error_dfs.get(idx).copied().or(t.den_df).unwrap_or(rm_res.anova.df_residual);
+                (eps, den_df)
+            })
+            .collect(),
+    )
+}
+
+pub(super) fn term_sphericity_adjustments_three_way(
+    rm3: &RmThreeWayAnovaResult,
+    correction: RmSphericityCorrection,
+) -> Option<Vec<(Option<f64>, f64)>> {
+    if correction == RmSphericityCorrection::None {
+        return None;
+    }
+    Some(
+        rm3.anova
+            .terms
+            .iter()
+            .enumerate()
+            .map(|(idx, t)| {
+                let eps = rm3.term_sphericities.get(idx).and_then(Option::as_ref).and_then(|s| applied_eps(s, correction));
+                let den_df = rm3.term_error_dfs.get(idx).copied().or(t.den_df).unwrap_or(rm3.anova.df_residual);
+                (eps, den_df)
+            })
+            .collect(),
+    )
 }
 
 pub(super) fn scan_grouped_cells_audit(grouped: &curvebook_doc::GroupedTable, selected_cols: &[usize]) -> (usize, usize, Vec<(String, usize)>) {
@@ -666,6 +727,7 @@ pub(crate) fn run_grouped_factorial(
                     ObservationAccountingKind::ListwiseAnova,
                     matched_blocks,
                 );
+                let sphericity_term_adjustments = term_sphericity_adjustments_three_way(&rm3, fac_spec.sphericity_correction);
                 return Ok(GroupedFactorialOutcome {
                     result: rm3.anova,
                     observations: data,
@@ -676,6 +738,7 @@ pub(crate) fn run_grouped_factorial(
                     source_factor_radices: super::cells::grouped_cell_radices(grouped, true),
                     accounting,
                     ignored_non_numeric,
+                    sphericity_term_adjustments,
                 });
             }
             let dropped_tp_labels = if rm_flags[2] && fac_spec.residual_covariance != ResidualCovariance::CompoundSymmetry {
@@ -743,6 +806,7 @@ pub(crate) fn run_grouped_factorial(
             source_factor_radices: super::cells::grouped_cell_radices(grouped, true),
             accounting,
             ignored_non_numeric,
+            sphericity_term_adjustments: None,
         });
     }
 
@@ -906,6 +970,7 @@ pub(crate) fn run_grouped_factorial(
             excluded_cells,
             ..ObservationAccounting::new(ObservationAccountingKind::ListwiseAnova, matched_blocks)
         };
+        let sphericity_term_adjustments = term_sphericity_adjustments_two_way(&rm_res, fac_spec.sphericity_correction);
         return Ok(GroupedFactorialOutcome {
             result: rm_res.anova,
             observations: data,
@@ -916,6 +981,7 @@ pub(crate) fn run_grouped_factorial(
             source_factor_radices: super::cells::grouped_cell_radices(grouped, false),
             accounting,
             ignored_non_numeric,
+            sphericity_term_adjustments,
         });
     }
 
@@ -950,6 +1016,7 @@ pub(crate) fn run_grouped_factorial(
         source_factor_radices: super::cells::grouped_cell_radices(grouped, false),
         accounting,
         ignored_non_numeric,
+        sphericity_term_adjustments: None,
     })
 }
 

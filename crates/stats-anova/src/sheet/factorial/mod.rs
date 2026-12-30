@@ -52,6 +52,7 @@ fn build_factorial_main_tab(
     estimator_note: Option<String>,
     p_fmt: curvebook_doc::PValueFormat,
     confidence: ConfidenceLevel,
+    sphericity_terms: Option<&[(Option<f64>, f64)]>,
 ) -> ResultTab {
     let alpha = confidence.alpha();
     let pct = confidence.percent();
@@ -89,8 +90,16 @@ fn build_factorial_main_tab(
                 String::from("Eta squared (total SS, descriptive)"),
             ]);
         }
+        let sph_short = sphericity_terms.and(match fac_spec.sphericity_correction {
+            curvebook_doc::RmSphericityCorrection::GreenhouseGeisser => Some("G-G"),
+            curvebook_doc::RmSphericityCorrection::HuynhFeldt => Some("H-F"),
+            curvebook_doc::RmSphericityCorrection::None => None,
+        });
+        if let Some(short) = sph_short {
+            headers.extend([format!("{short} epsilon"), String::from("df1 adj"), String::from("df2 adj")]);
+        }
         let mut tab = TabBuilder::new("factorial-anova", tab_title, ResultTabKind::AnovaTable).headers(headers);
-        for t in &result.terms {
+        for (idx, t) in result.terms.iter().enumerate() {
             let mut r = vec![
                 num_cell(t.ss),
                 num_cell(t.df),
@@ -103,33 +112,43 @@ fn build_factorial_main_tab(
                 r.push(opt_ci_cell(t.partial_eta_squared_ci));
                 r.push(opt_num_cell(t.eta_squared));
             }
+            if sph_short.is_some()
+                && let Some(&(eps_opt, den_df)) = sphericity_terms.and_then(|s| s.get(idx))
+            {
+                if let Some(eps) = eps_opt {
+                    r.extend([num_cell(eps), num_cell(t.df * eps), num_cell(den_df * eps)]);
+                } else {
+                    r.extend([ResultCell::Empty, num_cell(t.df), num_cell(den_df)]);
+                }
+            }
             tab.push_row(t.name.clone(), r);
         }
+        let pad_extra = usize::from(fac_spec.compute_effect_sizes) * 3 + usize::from(sph_short.is_some()) * 3;
         if result.error_strata.is_empty() {
             let mut r_res =
                 vec![num_cell(result.ss_residual), num_cell(result.df_residual), num_cell(result.ms_residual), ResultCell::Empty, ResultCell::Empty];
-            if fac_spec.compute_effect_sizes {
-                r_res.extend([ResultCell::Empty, ResultCell::Empty, ResultCell::Empty]);
-            }
+            r_res.extend(std::iter::repeat_n(ResultCell::Empty, pad_extra));
             tab.push_row("Residual", r_res);
         } else {
             for stratum in &result.error_strata {
                 let mut r_s = vec![num_cell(stratum.ss), num_cell(stratum.df), num_cell(stratum.ms), ResultCell::Empty, ResultCell::Empty];
-                if fac_spec.compute_effect_sizes {
-                    r_s.extend([ResultCell::Empty, ResultCell::Empty, ResultCell::Empty]);
-                }
+                r_s.extend(std::iter::repeat_n(ResultCell::Empty, pad_extra));
                 tab.push_row(stratum.name.clone(), r_s);
             }
         }
         let mut r_tot = vec![num_cell(result.ss_total), num_cell(result.df_total), ResultCell::Empty, ResultCell::Empty, ResultCell::Empty];
-        if fac_spec.compute_effect_sizes {
-            r_tot.extend([ResultCell::Empty, ResultCell::Empty, ResultCell::Empty]);
-        }
+        r_tot.extend(std::iter::repeat_n(ResultCell::Empty, pad_extra));
         tab.push_row("Total", r_tot);
         if fac_spec.compute_effect_sizes {
             tab.push_footnote(
                 "Partial eta squared = SS_effect / (SS_effect + SS_error) carries exact noncentral-F confidence intervals (Steiger 2004); classical eta squared = SS_effect / SS_total is a descriptive supplement.",
             );
+        }
+        if let Some(short) = sph_short {
+            let corr_name = if short == "G-G" { "Greenhouse-Geisser" } else { "Huynh-Feldt (Lecoutre 1991)" };
+            tab.push_footnote(format!(
+                "{corr_name} sphericity adjustment applied to within-subject terms (Greenhouse & Geisser 1959; Huynh & Feldt 1976): displayed P values use F(df1 adj, df2 adj) with df1 adj = epsilon * df and df2 adj = epsilon * den_df."
+            ));
         }
         tab
     };
@@ -179,6 +198,7 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
         source_factor_radices,
         accounting,
         ignored_non_numeric,
+        sphericity_term_adjustments,
     } = outcome;
 
     if result.terms.iter().any(|t| t.df > 0.0 && t.p_value.is_none()) {
@@ -210,7 +230,8 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
     if !is_reml_table && fac_spec.compute_effect_sizes {
         populate_factorial_partial_eta_cis(&mut result, confidence);
     }
-    let mut main_tab = build_factorial_main_tab(&result, fac_spec, is_reml_table, estimator_note, p_fmt, confidence);
+    let mut main_tab =
+        build_factorial_main_tab(&result, fac_spec, is_reml_table, estimator_note, p_fmt, confidence, sphericity_term_adjustments.as_deref());
     if constant_response(&obs.rows.iter().map(|&(_, y)| y).collect::<Vec<f64>>()).is_some() {
         main_tab.footnotes.push(String::from(CONSTANT_RESPONSE_NOTE));
     }
