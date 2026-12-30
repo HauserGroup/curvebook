@@ -104,6 +104,7 @@ fn finalize_solved_unit(ctx: &FinalizeSolvedUnitCtx<'_>, lm_out: &mut LmRunOutpu
         Some(raw) => (raw.theta.as_slice(), &raw.cov, raw.hougaard.as_slice(), raw.profile_cis.as_slice()),
         None => (lm_out.theta.as_slice(), &unc.cov, unc.hougaard.as_slice(), unc.profile_cis.as_slice()),
     };
+    let exact_zero_var_slots = vec![unc.exact_zero_var; orig_layout.k_free()];
     let parameters = build_fitted_parameter_summaries(
         orig_layout,
         &ParamSummaryInputs {
@@ -115,7 +116,7 @@ fn finalize_solved_unit(ctx: &FinalizeSolvedUnitCtx<'_>, lm_out: &mut LmRunOutpu
             rel_bound_hits: &rel_bound_hits,
             inference_availability,
             report_all,
-            exact_zero_var: unc.exact_zero_var,
+            exact_zero_var_slots: &exact_zero_var_slots,
         },
     );
 
@@ -882,6 +883,7 @@ struct IndependentCovBlock<'a> {
     global_profile_cis: &'a mut [(CiBound, CiBound)],
     global_unstable: &'a mut [bool],
     global_rel_bound_hits: &'a mut [bool],
+    global_exact_zero_var: &'a mut [bool],
     global_cov_mat: &'a mut [Vec<f64>],
     global_corr_mat: &'a mut [Vec<f64>],
 }
@@ -928,6 +930,9 @@ fn scatter_dataset_slots(
                 }
                 if let Some(d) = out.global_rel_bound_hits.get_mut(g_slot) {
                     *d = sub.rel_bound_hits.get(l_slot).copied().unwrap_or(false);
+                }
+                if let Some(d) = out.global_exact_zero_var.get_mut(g_slot) {
+                    *d = sub.exact_zero_var;
                 }
             } else if sub.status == FitStatus::HitMaxIters
                 && sub.identifiability.fit.is_ambiguous()
@@ -990,7 +995,7 @@ pub(in crate::solver) fn fit_independent_datasets(
     let mut global_profile_cis = vec![(CiBound::Unavailable, CiBound::Unavailable); k_free];
     let mut global_unstable = vec![false; k_free];
     let mut global_rel_bound_hits = vec![false; k_free];
-    let mut global_exact_zero_var = false;
+    let mut global_exact_zero_var = vec![false; k_free];
     let mut identifiability = FitIdentifiability::NotAssessed;
     let mut global_cov_mat =
         if is_robust { Vec::new() } else { try_alloc_square_f64_matrix(k_free, 0.0_f64, MAX_FIT_FREE_PARAMETERS, "global covariance")? };
@@ -1043,13 +1048,13 @@ pub(in crate::solver) fn fit_independent_datasets(
                 global_profile_cis: &mut global_profile_cis,
                 global_unstable: &mut global_unstable,
                 global_rel_bound_hits: &mut global_rel_bound_hits,
+                global_exact_zero_var: &mut global_exact_zero_var,
                 global_cov_mat: &mut global_cov_mat,
                 global_corr_mat: &mut global_corr_mat,
             },
         );
 
         if ds_ok {
-            global_exact_zero_var |= sub.exact_zero_var;
             identifiability::include_dataset(&mut identifiability, sub.identifiability.fit, &ds.label);
             total_rank += sub.cov.numerical_rank;
             any_ambiguous |= sub.cov.ambiguous || sub.status == FitStatus::Ambiguous;
@@ -1124,7 +1129,7 @@ pub(in crate::solver) fn fit_independent_datasets(
             rel_bound_hits: &global_rel_bound_hits,
             inference_availability,
             report_all,
-            exact_zero_var: global_exact_zero_var,
+            exact_zero_var_slots: &global_exact_zero_var,
         },
     );
 

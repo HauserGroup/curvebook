@@ -957,4 +957,34 @@ mod fit_precision_and_band_suppression {
         let cis_exact = compute_profile_likelihood_cis(&[2.0], 0.0, 2, &cov_exact, &[(None, None)], ConfidenceLevel::DEFAULT_95, |_, _, _| None);
         assert_eq!(cis_exact, vec![(CiBound::Unavailable, CiBound::Unavailable)]);
     }
+
+    #[test]
+    fn r39_30_independent_exact_and_ambiguous_datasets_isolate_ambiguous_note() {
+        // Dataset 0 is an exact zero-residual fit; Dataset 1 is noisy with a singular Jacobian (duplicate X = 1.0
+        // for a 2-parameter straight line, so residual variance is positive and SE is NaN due to rank deficiency).
+        let line = get_builtin_model("straight_line").unwrap();
+        let ds_exact = series_xy(0, "Exact", &[0.0, 1.0, 2.0, 3.0, 4.0], &[1.0, 3.0, 5.0, 7.0, 9.0]);
+        let ds_ambig = series_xy(1, "Ambiguous", &[1.0, 1.0, 1.0, 1.0, 1.0], &[2.0, 2.3, 1.8, 2.4, 1.9]);
+        let cfg = SolverConfig {
+            compute_profile_ci: false,
+            compute_bands: true,
+            identifiability_mode: Some(IdentifiabilityMode::IdentifyAmbiguousFits),
+            ..SolverConfig::default()
+        };
+        let fit = fit_with(line.as_ref(), &[ds_exact, ds_ambig], &cfg);
+        assert_eq!(fit.status, FitStatus::Ambiguous);
+        assert_eq!(fit.datasets[0].status, FitStatus::Converged);
+        assert_eq!(fit.datasets[1].status, FitStatus::Ambiguous);
+
+        for p in fit.parameters.iter().filter(|p| p.dataset_index == Some(0)) {
+            assert!(p.se.is_nan(), "exact DS0 {} SE must be NaN", p.name);
+            assert_eq!((p.ci_lower, p.ci_upper), (CiBound::Unavailable, CiBound::Unavailable), "exact DS0 {} CI must be Unavailable", p.name);
+            assert!(!p.notes.contains(&ParameterNote::Ambiguous), "exact DS0 {} must not inherit Ambiguous from DS1", p.name);
+        }
+        for p in fit.parameters.iter().filter(|p| p.dataset_index == Some(1)) {
+            assert!(p.se.is_nan(), "ambiguous DS1 {} SE must be NaN", p.name);
+            assert!(p.notes.contains(&ParameterNote::Ambiguous), "ambiguous DS1 {} must retain ParameterNote::Ambiguous", p.name);
+        }
+        assert!(!has_any_ci_band(&fit, 0) && !has_any_ci_band(&fit, 1));
+    }
 }

@@ -29,11 +29,11 @@ pub(in crate::solver) struct ParamSummaryInputs<'a> {
     pub(in crate::solver) rel_bound_hits: &'a [bool],
     pub(in crate::solver) inference_availability: InferenceAvailability,
     pub(in crate::solver) report_all: bool,
-    pub(in crate::solver) exact_zero_var: bool,
+    pub(in crate::solver) exact_zero_var_slots: &'a [bool],
 }
 
 pub(in crate::solver) fn build_fitted_parameter_summaries(layout: &ParameterLayout, inputs: &ParamSummaryInputs<'_>) -> Vec<FittedParameterSummary> {
-    let ParamSummaryInputs { theta, cov, hougaard, profile_cis, unstable, rel_bound_hits, inference_availability, report_all, exact_zero_var } =
+    let ParamSummaryInputs { theta, cov, hougaard, profile_cis, unstable, rel_bound_hits, inference_availability, report_all, exact_zero_var_slots } =
         *inputs;
     let is_robust = inference_availability.is_not_applicable_in_robust_mode();
     let mut parameters = Vec::with_capacity(layout.k_free());
@@ -57,7 +57,9 @@ pub(in crate::solver) fn build_fitted_parameter_summaries(layout: &ParameterLayo
                 notes.push(ParameterNote::Unstable);
             } else if !is_robust
                 && (cov.dependencies.get(idx).copied().unwrap_or(0.0) > 0.9999
-                    || (!exact_zero_var && cov.ambiguous && !cov.standard_errors.get(idx).copied().unwrap_or(f64::NAN).is_finite()))
+                    || (!exact_zero_var_slots.get(idx).copied().unwrap_or(false)
+                        && cov.ambiguous
+                        && !cov.standard_errors.get(idx).copied().unwrap_or(f64::NAN).is_finite()))
             {
                 notes.push(ParameterNote::Ambiguous);
             }

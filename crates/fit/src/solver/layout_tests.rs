@@ -307,7 +307,7 @@ fn nanomolar_interior_parameters_do_not_trigger_false_bound_hits() {
             rel_bound_hits: &[false, false],
             inference_availability: InferenceAvailability::Available,
             report_all: false,
-            exact_zero_var: false,
+            exact_zero_var_slots: &[],
         },
     );
     assert!(!summaries[0].notes.contains(&ParameterNote::HitLowerBound), "interior 5e-10 falsely flagged HitLowerBound");
@@ -325,11 +325,40 @@ fn nanomolar_interior_parameters_do_not_trigger_false_bound_hits() {
             rel_bound_hits: &[false, false],
             inference_availability: InferenceAvailability::Available,
             report_all: false,
-            exact_zero_var: false,
+            exact_zero_var_slots: &[],
         },
     );
     assert!(zero_summaries[0].notes.contains(&ParameterNote::HitLowerBound));
     assert!(zero_summaries[1].notes.contains(&ParameterNote::HitUpperBound));
+
+    // Per-slot exact_zero_var isolation: exact slot 0 must not inherit Ambiguous from global cov.ambiguous,
+    // while noisy ambiguous slot 1 (non-finite SE, dependency <= 0.9999) must retain Ambiguous.
+    let ambig_cov = CovarianceDiagnostics {
+        standard_errors: vec![f64::NAN, f64::NAN],
+        symmetric_ci_lower: vec![f64::NAN, f64::NAN],
+        symmetric_ci_upper: vec![f64::NAN, f64::NAN],
+        covariance_matrix: vec![vec![f64::NAN; 2]; 2],
+        correlation_matrix: vec![vec![f64::NAN; 2]; 2],
+        dependencies: vec![0.0, 0.0],
+        numerical_rank: 0,
+        ambiguous: true,
+    };
+    let isolated = build_fitted_parameter_summaries(
+        &layout,
+        &ParamSummaryInputs {
+            theta: &interior_theta,
+            cov: &ambig_cov,
+            hougaard: &[f64::NAN, f64::NAN],
+            profile_cis: &[(CiBound::Unavailable, CiBound::Unavailable), (CiBound::Open, CiBound::Open)],
+            unstable: &[false, false],
+            rel_bound_hits: &[false, false],
+            inference_availability: InferenceAvailability::Available,
+            report_all: false,
+            exact_zero_var_slots: &[true, false],
+        },
+    );
+    assert!(!isolated[0].notes.contains(&ParameterNote::Ambiguous));
+    assert!(isolated[1].notes.contains(&ParameterNote::Ambiguous));
 
     // Relational lower-bound gap `u >= 0.0` at 5e-10 is interior, while 0.0 is active.
     let rel_model = get_builtin_model("agonist_vs_response_4pl").expect("4pl");
