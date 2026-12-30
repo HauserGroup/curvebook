@@ -20,10 +20,10 @@ use super::schema::{ColRef, ensure_range_outside_linked_regions, parse_explicit_
 use super::titles::{
     collect_downstream_mv_formulas, collect_downstream_mv_role_names, propagate_mv_variable_renames, validate_mv_title_edits_no_formula_collision,
 };
-use crate::cmd::Ctx;
 use crate::cmd::helpers::{
     bad_input, ensure_sheet_not_frozen, parse_sheet_id, require_data_sheet, require_unfrozen_data_sheet_mut, resolve_info_sheet_for_data_sheet,
 };
+use crate::cmd::{Caller, Ctx};
 use crate::{CommandOutcome, EngineError, ErrorCode};
 
 fn resolve_mv_variable_index(mv: &MultipleVariablesTable, col_ref: Option<&ColRef>, fallback_title: Option<&str>) -> Result<usize, EngineError> {
@@ -619,6 +619,9 @@ pub struct SetCalculatedVariableParams {
     pub title: Option<String>,
     /// Formula expression, e.g. `= log10([Dose])` or `log10(ConcRaw)`.
     pub formula: String,
+    /// Explicitly allow replacing manually entered cells when targeting an existing `Entered` column (default `false`).
+    #[serde(default)]
+    pub overwrite_entered: bool,
 }
 
 pub(crate) fn exec_set_calculated_variable(ctx: &mut Ctx<'_>, p: SetCalculatedVariableParams) -> Result<CommandOutcome, EngineError> {
@@ -627,6 +630,8 @@ pub(crate) fn exec_set_calculated_variable(ctx: &mut Ctx<'_>, p: SetCalculatedVa
     }
     let raw_id = p.sheet_id.clone();
     let formula = p.formula.clone();
+    let overwrite_entered = p.overwrite_entered;
+    let is_replay = ctx.caller == Caller::Replay;
     let cancelled = ctx.cancelled;
 
     let (id, col_idx, recalc) = mutate_doc_data_sheet_and_recalc_with_evaluated_formulas(ctx, &raw_id, false, |doc, id| {
@@ -654,6 +659,34 @@ pub(crate) fn exec_set_calculated_variable(ctx: &mut Ctx<'_>, p: SetCalculatedVa
                     .with_remediation("Specify a target column index or a `title` for the calculated variable."));
             }
         };
+        if !created_new
+            && !overwrite_entered
+            && !is_replay
+            && let Some(ds) = doc.data_sheet(id)
+            && let TableArchetype::MultipleVariables(mv) = &ds.archetype
+            && let Some(var) = mv.variables.get(resolved_col_idx)
+            && matches!(var.source, VariableSource::Entered)
+        {
+            let entered_count = var.cells.iter().filter(|c| c.has_entry()).count();
+            if entered_count > 0 {
+                return Err(EngineError::with_code(
+                    ErrorCode::Conflict,
+                    format!(
+                        "column `{}` contains {entered_count} manually entered cell(s); refusing to overwrite with a formula",
+                        var.title
+                    ),
+                )
+                .with_details(json!({
+                    "sheet_id": id.as_str(),
+                    "column": resolved_col_idx,
+                    "title": var.title,
+                    "entered_cell_count": entered_count,
+                }))
+                .with_remediation(
+                    "Create a new calculated column (omit `col` and pass a distinct `title`), or pass `overwrite_entered: true` to replace the entered values (undoable).",
+                ));
+            }
+        }
         let pending_mv_rewrites = if created_new {
             curvebook_doc::validate_data_sets(old_titles.len().saturating_add(1))?;
             let next_slots = cur_slots.saturating_add(row_count);
@@ -728,7 +761,13 @@ pub(crate) fn exec_set_calculated_variable(ctx: &mut Ctx<'_>, p: SetCalculatedVa
                 }
                 return Err(err.into());
             }
+            let was_entered = mv.variables.get(col_idx).is_some_and(|v| matches!(v.source, VariableSource::Entered));
             if let Some(var) = mv.variables.get_mut(col_idx) {
+                if was_entered {
+                    for cell in &mut var.cells {
+                        cell.excluded = false;
+                    }
+                }
                 var.set_calculated_formula(&p.formula);
             }
             ds.plate_well_origins.retain(|o| o.coord.col != col_idx);

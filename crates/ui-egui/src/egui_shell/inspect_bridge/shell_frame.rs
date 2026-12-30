@@ -508,6 +508,16 @@ pub fn render_egui_shell_frame_with_host(
                 intents,
             ));
         }
+        HybridModalSurface::EguiFormulaOverwriteConfirm => {
+            record_modal!(crate::egui_shell::trailing_studio::render_formula_overwrite_confirm_modal(
+                &ctx,
+                app,
+                &mut views.trailing_studio.mv,
+                &tokens,
+                meta,
+                intents,
+            ));
+        }
         HybridModalSurface::EguiProgressModal | HybridModalSurface::None => {}
     }
 

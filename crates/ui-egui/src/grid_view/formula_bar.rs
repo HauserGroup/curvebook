@@ -546,6 +546,27 @@ pub(crate) fn commit_formula_bar(app: &mut crate::UiApp) -> Result<Value, curveb
             || curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::BadInput, "no active MultipleVariables sheet for formula bar"),
         )?;
     let intent = app.grid.formula_bar.commit_intent(&sheet_id).map_err(grid_disabled_err)?;
+    let formula_str = intent.params.get("formula").and_then(Value::as_str).unwrap_or("");
+    let target_col = intent.params.get("col").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok());
+    let target_title = intent.params.get("title").and_then(Value::as_str);
+    if let Some(confirm) = crate::egui_shell::trailing_studio::check_formula_overwrite_target(
+        app.session.document(),
+        &sheet_id,
+        target_col,
+        target_title,
+        formula_str,
+        true,
+    ) {
+        let entered_cell_count = confirm.entered_cell_count;
+        let title = confirm.target_title.clone();
+        app.egui_views.trailing_studio.mv.overwrite_confirm = Some(confirm);
+        return Ok(json!({
+            "committed": false,
+            "confirmation_required": true,
+            "entered_cell_count": entered_cell_count,
+            "title": title,
+        }));
+    }
     let out = app.execute_command(&intent.command_id, intent.params)?;
     cancel_formula_bar(app);
     Ok(json!({

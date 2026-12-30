@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use curvebook_doc::{DataSheet, LevelOrderKind, MultipleVariablesTable, VariableColumn, VariableRole, VariableSource};
 use curvebook_transform::{DependencyTarget, extract_dependencies, parse_formula, validate_no_formula_cycle};
+use curvebook_ui_nav::search_match::matches_filter;
 use egui::{Stroke, Vec2};
 use serde_json::json;
 
@@ -253,7 +254,7 @@ pub(in crate::egui_shell) fn unique_new_calc_title(mv: &MultipleVariablesTable, 
     format!("Calc {}", mv.variables.len() + 1)
 }
 
-fn role_label(locale: &str, role: VariableRole) -> &'static str {
+pub(super) fn role_label(locale: &str, role: VariableRole) -> &'static str {
     match role {
         VariableRole::Continuous => tr(locale, "inspector.mv.continuous"),
         VariableRole::Categorical => tr(locale, "inspector.mv.categorical"),
@@ -516,7 +517,6 @@ fn render_mv_function_reference(
                 .disabled_reason(fn_filter_disabled_reason),
         );
     }
-    let filter_lower = state.mv.fn_filter.trim().to_ascii_lowercase();
     let fn_scroll_h = 3.0 * (SECTION_BTN_H + tokens.metrics.space_xs);
     let fn_inner_max_w = (ui.available_width() - SCROLL_BAR_RESERVE_PT).max(120.0);
     let chip_max_w = fn_inner_max_w.min(132.0);
@@ -541,11 +541,7 @@ fn render_mv_function_reference(
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(tokens.metrics.space_xs, tokens.metrics.space_xs);
                         for (idx, func) in STUDIO_FORMULA_FUNCS.iter().enumerate() {
-                            if !filter_lower.is_empty()
-                                && !func.name.to_ascii_lowercase().contains(&filter_lower)
-                                && !func.signature.to_ascii_lowercase().contains(&filter_lower)
-                                && !func.summary.to_ascii_lowercase().contains(&filter_lower)
-                            {
+                            if !matches_filter(&state.mv.fn_filter, &[func.name, func.signature, func.summary]) {
                                 continue;
                             }
                             matched_any = true;
@@ -561,7 +557,13 @@ fn render_mv_function_reference(
                             );
                             if r {
                                 state.mv.selected_fn = String::from(func.name);
-                                state.mv.formula_draft.push_str(func.insert);
+                                let next_caret = super::mv_formula_confirm::insert_at_caret(
+                                    &mut state.mv.formula_draft,
+                                    state.mv.formula_caret,
+                                    func.insert,
+                                    false,
+                                );
+                                state.mv.formula_caret = Some(next_caret);
                                 state.mv.draft_dirty = true;
                             }
                         }
@@ -758,8 +760,11 @@ pub(super) fn render_mv_formula_studio(
             .or_else(|| mv.variables.first())
             .map_or("Dose", |v| v.title.as_str());
         let formula_hint = format!("= [{placeholder_col}] * 2");
-        let mut formula_edit =
-            crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv.formula_draft).desired_width(ui.available_width()).hint_text(formula_hint);
+        let formula_input_id = ui.make_persistent_id("inspector.mv.formula_input");
+        let mut formula_edit = crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv.formula_draft)
+            .id(formula_input_id)
+            .desired_width(ui.available_width())
+            .hint_text(formula_hint);
         if !editable {
             formula_edit = formula_edit.interactive(false);
         }
@@ -769,6 +774,12 @@ pub(super) fn render_mv_formula_studio(
             tr(locale, "inspector.mv.formula_label"),
             edit_disabled_reason,
         );
+        if f_resp.has_focus()
+            && let Some(te_state) = egui::TextEdit::load_state(ui.ctx(), formula_input_id)
+            && let Some(range) = te_state.cursor.char_range()
+        {
+            state.mv.formula_caret = Some(range.primary.index.into());
+        }
         if f_resp.changed() {
             state.mv.draft_dirty = true;
         }
@@ -847,23 +858,35 @@ pub(super) fn render_mv_formula_studio(
             } else {
                 state.mv.title_draft.trim().to_owned()
             };
-            let mut params = json!({
-                "sheet_id": ds.id.as_str(),
-                "title": title.as_str(),
-                "formula": state.mv.formula_draft.trim(),
-            });
-            if !creating_new_col
-                && active_col < col_count
-                && let Some(obj) = params.as_object_mut()
-            {
-                obj.insert(String::from("col"), json!(active_col));
+            let target_col = (!creating_new_col && active_col < col_count).then_some(active_col);
+            let trimmed_formula = state.mv.formula_draft.trim();
+            if let Some(confirm) = super::mv_formula_confirm::check_formula_overwrite_target(
+                rcx.app.document(),
+                &ds.id,
+                target_col,
+                Some(&title),
+                trimmed_formula,
+                false,
+            ) {
+                state.mv.overwrite_confirm = Some(confirm);
+            } else {
+                let mut params = json!({
+                    "sheet_id": ds.id.as_str(),
+                    "title": title.as_str(),
+                    "formula": trimmed_formula,
+                });
+                if let Some(col_idx) = target_col
+                    && let Some(obj) = params.as_object_mut()
+                {
+                    obj.insert(String::from("col"), json!(col_idx));
+                }
+                if creating_new_col {
+                    state.mv.saved_new_calc_draft = None;
+                    state.mv.added_title = Some(title.clone());
+                }
+                state.mv.draft_dirty = false;
+                intents.push_engine("table.setCalculatedVariable", params);
             }
-            if creating_new_col {
-                state.mv.saved_new_calc_draft = None;
-                state.mv.added_title = Some(title.clone());
-            }
-            state.mv.draft_dirty = false;
-            intents.push_engine("table.setCalculatedVariable", params);
         }
 
         // Offer one-click unlinking on Calculated columns to freeze computed cells into static Entered data.
@@ -924,33 +947,7 @@ pub(super) fn render_mv_formula_studio(
             }
         }
 
-        ui.add_space(tokens.metrics.space_xs);
-        studio_subheader_with_tooltip(ui, tokens, tr(locale, "mv.panel.column_vars"), tr(locale, "tooltip.studio.mv.column_vars"));
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(tokens.metrics.space_xs, tokens.metrics.space_xs);
-            let max_w = (ui.available_width() * 0.48).max(56.0);
-            for (idx, var) in mv.variables.iter().enumerate() {
-                let hl = state.mv.operand_highlights.iter().find(|h| h.variable_index == idx).map(MvOperandHighlight::color32);
-                let wid = format!("inspector.mv.insert_var.{idx}");
-                let r = studio_chip(
-                    ui,
-                    tokens,
-                    meta,
-                    &StudioChipSpec::new(&wid, &format!("[{}]", var.title), tr(locale, "studio.tip.mv_insert_var"), max_w, editable)
-                        .with_operand_highlight(hl)
-                        .with_disabled_reason(frozen_reason),
-                );
-                if r {
-                    if !state.mv.formula_draft.is_empty() && !state.mv.formula_draft.ends_with(['(', ' ', '+', '-', '*', '/']) {
-                        state.mv.formula_draft.push(' ');
-                    }
-                    state.mv.formula_draft.push('[');
-                    state.mv.formula_draft.push_str(&var.title);
-                    state.mv.formula_draft.push(']');
-                    state.mv.draft_dirty = true;
-                }
-            }
-        });
+        super::mv_formula_confirm::render_mv_variable_insertion_list(ui, ds, mv, &mut state.mv, ctx_in, meta);
 
         render_mv_function_reference(ui, ds, state, ctx_in, meta);
     } else {

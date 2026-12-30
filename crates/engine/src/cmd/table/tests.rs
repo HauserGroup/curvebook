@@ -751,3 +751,105 @@ fn set_study_design_propagates_to_new_analyses_only_handles_rename_insert_delete
     assert!(s.document().data_sheet(&SheetId::new("mv-sd")).and_then(|d| d.study_design.as_ref()).is_some());
     Ok(())
 }
+
+#[test]
+fn set_calculated_variable_guards_nonempty_entered_data_and_preserves_replay() -> Result<(), String> {
+    use curvebook_doc::{CellValue, VariableSource};
+
+    let mut s = Session::new();
+    s.execute(
+        "sheet.createData",
+        json!({ "sheet_id": "mv-guard", "kind": "multiple_variables", "cols": 4, "rows": 3, "variables": ["Dose", "Manual", "ExclOnly", "Empty"] }),
+    )
+    .map_err(|e| e.to_string())?;
+    s.execute(
+        "table.setCells",
+        json!({
+            "sheet_id": "mv-guard",
+            "edits": [
+                { "row": 0, "col": 0, "value": 10.0 },
+                { "row": 1, "col": 0, "value": 20.0 },
+                { "row": 2, "col": 0, "value": 30.0 },
+                { "row": 0, "col": 1, "value": 99.0 },
+                { "row": 1, "col": 1, "value": "manual-note" },
+                { "row": 0, "col": 2, "value": 5.0 }
+            ]
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    s.execute(
+        "table.excludeCellsWithReason",
+        json!({ "sheet_id": "mv-guard", "row": 0, "col": 1, "reason_tag": "outlier", "note": "outlier check" }),
+    )
+    .map_err(|e| e.to_string())?;
+    s.execute("table.excludeCells", json!({ "sheet_id": "mv-guard", "row": 0, "col": 2, "excluded": true })).map_err(|e| e.to_string())?;
+
+    // 1. Refuse by `col` index on nonempty Entered column (active + excluded entries counted).
+    let err_idx = s
+        .execute("table.setCalculatedVariable", json!({ "sheet_id": "mv-guard", "col": 1, "formula": "[Dose] * 2" }))
+        .expect_err("must refuse overwriting entered cells by index");
+    assert_eq!(err_idx.code, curvebook_doc::ErrorCode::Conflict);
+    assert!(err_idx.message.contains("Manual") && err_idx.message.contains("2"), "unexpected message: {}", err_idx.message);
+    assert_eq!(err_idx.details.as_ref().and_then(|d| d.get("entered_cell_count")).and_then(|v| v.as_u64()), Some(2));
+
+    // 2. Refuse by matching `title` (when `col` is omitted).
+    let err_title = s
+        .execute("table.setCalculatedVariable", json!({ "sheet_id": "mv-guard", "title": "Manual", "formula": "[Dose] * 2" }))
+        .expect_err("must refuse overwriting entered cells by matching title");
+    assert_eq!(err_title.code, curvebook_doc::ErrorCode::Conflict);
+    assert!(err_title.message.contains("Manual"));
+
+    // 3. Refuse when the only entry is an excluded cell.
+    let err_excl = s
+        .execute("table.setCalculatedVariable", json!({ "sheet_id": "mv-guard", "col": 2, "formula": "[Dose] + 1" }))
+        .expect_err("must refuse overwriting excluded entered cell");
+    assert_eq!(err_excl.code, curvebook_doc::ErrorCode::Conflict);
+    assert_eq!(err_excl.details.as_ref().and_then(|d| d.get("entered_cell_count")).and_then(|v| v.as_u64()), Some(1));
+
+    // 4. Empty Entered column proceeds immediately without `overwrite_entered`.
+    s.execute("table.setCalculatedVariable", json!({ "sheet_id": "mv-guard", "col": 3, "formula": "[Dose] * 2" })).map_err(|e| e.to_string())?;
+    // 5. Already-Calculated column edit proceeds immediately without `overwrite_entered`.
+    s.execute("table.setCalculatedVariable", json!({ "sheet_id": "mv-guard", "col": 3, "formula": "[Dose] * 3" })).map_err(|e| e.to_string())?;
+
+    // 6. Explicit `overwrite_entered: true` replaces values and `edit.undo` restores cells + exclusion notes verbatim.
+    s.execute("table.setCalculatedVariable", json!({ "sheet_id": "mv-guard", "col": 1, "formula": "[Dose] * 2", "overwrite_entered": true }))
+        .map_err(|e| e.to_string())?;
+    {
+        let ds = s.document().data_sheet(&SheetId::new("mv-guard")).ok_or("missing mv-guard")?;
+        let TableArchetype::MultipleVariables(mv) = &ds.archetype else {
+            return Err(String::from("expected MV"));
+        };
+        assert!(matches!(mv.variables[1].source, VariableSource::Calculated { .. }));
+        assert_eq!(mv.variables[1].cells[0].active_number(), Some(20.0));
+        assert!(ds.exclusion_note(CellCoord::new(0, 1, 0)).is_none(), "old entered-cell note must clear on overwrite");
+    }
+    s.execute("edit.undo", json!({})).map_err(|e| e.to_string())?;
+    {
+        let ds = s.document().data_sheet(&SheetId::new("mv-guard")).ok_or("missing mv-guard")?;
+        let TableArchetype::MultipleVariables(mv) = &ds.archetype else {
+            return Err(String::from("expected MV"));
+        };
+        assert_eq!(mv.variables[1].source, VariableSource::Entered);
+        assert!(mv.variables[1].cells[0].excluded && mv.variables[1].cells[0].value == CellValue::Number(99.0));
+        assert_eq!(mv.variables[1].cells[1].value, CellValue::Text(String::from("manual-note")));
+        let note = ds.exclusion_note(CellCoord::new(0, 1, 0)).map(|n| n.note.as_str());
+        assert_eq!(note, Some("outlier check"));
+    }
+
+    // 7. Replaying an older journal record (omitting `overwrite_entered`) succeeds under `Caller::Replay`.
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    s.execute_with_caller(
+        "table.setCalculatedVariable",
+        json!({ "sheet_id": "mv-guard", "col": 1, "formula": "[Dose] + 5" }),
+        crate::cmd::Caller::Replay,
+        &cancel,
+    )
+    .map_err(|e| e.to_string())?;
+    let ds = s.document().data_sheet(&SheetId::new("mv-guard")).ok_or("missing mv-guard")?;
+    let TableArchetype::MultipleVariables(mv) = &ds.archetype else {
+        return Err(String::from("expected MV"));
+    };
+    assert!(matches!(mv.variables[1].source, VariableSource::Calculated { .. }));
+    assert_eq!(mv.variables[1].cells[0].active_number(), Some(15.0));
+    Ok(())
+}

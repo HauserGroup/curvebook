@@ -420,6 +420,9 @@ impl UiApp {
         if views.leading_dock.delete_confirm.is_some() {
             return Some(ActiveModalKind::NavDeleteConfirm);
         }
+        if views.trailing_studio.mv.overwrite_confirm.is_some() {
+            return Some(ActiveModalKind::FormulaOverwriteConfirm);
+        }
         if views.progress_modal.is_some() {
             return Some(ActiveModalKind::ProgressModal);
         }
