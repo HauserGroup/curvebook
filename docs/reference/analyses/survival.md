@@ -27,16 +27,17 @@ Use this analysis to estimate time-to-event survival curves or model hazard rate
   - **Restricted Mean Survival Time (RMST)** (optional): Horizon $\tau$ has no default for new analyses and must be entered by the user ($\tau > 0$); reports per-group RMST with Greenwood-type SE and Wald CI, plus pairwise RMST differences and log-scale delta-method RMST ratios with CIs and *P* values.
 - **Cox PH outputs:**
   - **Parameters and CIs:** $\hat{\beta}_j$, SE, Wald $z$ and *P*, hazard ratio $\exp(\hat{\beta}_j)$ with delta-method SE and Wald or profile-likelihood CI, and omnibus likelihood-ratio $\chi^2$.
-  - **Covariance Matrix:** Parameter covariance and correlation matrices.
+  - **Covariance Matrix:** Parameter correlation matrix.
   - **Baseline Survival** and **Covariate Profile Survival:** $H_0(t)$ and $S_0(t)$ at covariate means, plus predicted survival curves for custom covariate profiles.
-  - **Model Comparison** and **Log-Minus-Log:** Nested likelihood-ratio test and $\ln(−\ln \hat{S}(t))$ diagnostic curves.
-  - **Residuals:** Schoenfeld, martingale, deviance, and optional Cox–Snell residuals, Harrell's $C$-index, and Grambsch–Therneau tests of proportional hazards.
+  - **Model Comparison** and **Log-Minus-Log:** Nested likelihood-ratio test, and a table of $\ln(−\ln \hat{S}(t))$ coordinates for the baseline curve that you can plot.
+  - **Model checks:** Harrell's $C$-index and Grambsch–Therneau tests of proportional hazards, reported as Schoenfeld *P* values (the Schoenfeld residuals themselves are not listed).
+  - **Residuals (automation only):** Cox–Snell, martingale, and deviance residuals when `emit_cox_snell_residuals` is on (off by default).
 
 See [Analysis Registry: `survival`](../registry/tables.html#analysis-kind-survival) for the complete table and scalar catalog.
 
 ### Assumptions, diagnostics & edge cases
 
-- **Proportional hazards & model quality:** The diagnostic checklist reports Grambsch–Therneau Schoenfeld *P* values, low event counts, and Harrell's $C$-index.
+- **Proportional hazards & model quality:** The diagnostic checklist reports the global Grambsch–Therneau Schoenfeld *P* value and Harrell's $C$-index. The Schoenfeld test cannot be estimated with fewer than 3 events. Check the **Events** value yourself, because the Cox checklist does not warn about low event counts in general.
 - **Separation and collinearity:** In Cox PH, monotone likelihood (separation) or collinear predictors trigger a warning and non-converged status. Unstable Wald SEs and CIs are suppressed while the omnibus likelihood-ratio *P* value is retained.
 - **Input validation:** Negative follow-up times and invalid censoring codes fail validation.
 - **Open or unestimable bounds:** When either arm has no events, O/E and Mantel–Haenszel hazard ratios cannot be estimated. When $S(t)$ never falls below the required survival level, the upper Brookmeyer–Crowley median bound remains open.

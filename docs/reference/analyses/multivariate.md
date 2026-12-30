@@ -90,7 +90,7 @@ See [Analysis Registry: `multivariate`](../registry/tables.html#analysis-kind-mu
 |---|---|---|
 | **PCA / PCR** | Scaling, retention & PCR | Standardized correlation matrix (`standardize = true`), Kaiser/parallel retention rule, Horn parallel analysis off, supervised PCR outcome unset (staged under **Advanced**), `emit_extra_matrices = false` |
 | **Correlation Matrix** | Coefficient & multiplicity | **Pearson *r*** (`method = pearson`), Benjamini–Hochberg *q* values across off-diagonal pairs |
-| **Clustering** | Distance, linkage & direction | **Euclidean** distance (`euclidean`), **Ward** linkage (`ward_d2`), cluster **Rows** (`cluster_direction = rows`), hierarchical only (`k_means_k` unset) |
+| **Clustering** | Distance, linkage & direction | **Euclidean** distance (`euclidean`), **Ward** linkage (`ward_d2`), cluster **Rows** (`cluster_direction = rows`), automatic *k*-means cluster count (`k_means_k` unset) |
 | **Clustering (Advanced)** | Specialist controls | `cut_height` and `k_sweep_max` unset (stepper starts at `6` when stepped), **Lloyd** *k*-means (`kmeans_algorithm = lloyd`), `consensus_optimal_k = false`, `emit_anova_tab = false` |
 | **MICE** | Imputations & iterations | Configurable `imputations_m` (`2..=50`), `max_iters` (`1..=100`), deterministic seed |
 

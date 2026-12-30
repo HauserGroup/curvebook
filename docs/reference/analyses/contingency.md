@@ -16,7 +16,7 @@ Supported methods depend on the table type:
 
 - **Contingency tables** support all methods:
   - Pearson's chi-square test (with optional Yates continuity correction for $2 \times 2$ tables) and the likelihood-ratio $G^2$ test.
-  - Fisher's exact test (exact hypergeometric for $2 \times 2$ tables; Freeman–Halton test for $R \times C$ tables by network algorithm or reproducible Monte Carlo).
+  - Fisher's exact test (exact hypergeometric for $2 \times 2$ tables; for $R \times C$ tables, a Freeman–Halton *P* value estimated from 10,000 Monte Carlo tables with a fixed seed, so repeated runs agree).
   - Barnard's unconditional exact $2 \times 2$ test (Suissa–Shuster pooled-variance score ordering maximized over $\pi \in [0, 1]$).
   - Cochran–Armitage test for trend ($2 \times C$ or $R \times 2$ tables) and McNemar's test for paired proportions ($2 \times 2$ tables).
   - Cohen's $\kappa$ for square $k \times k$ tables (unweighted, linear, or quadratic weighting) and Fleiss's $\kappa$ for $N \times k$ multi-rater tables.

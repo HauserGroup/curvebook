@@ -279,8 +279,8 @@ Non-destructive DAG nodes: `Transform Values / Concentrations` (standard/pharmac
 | **Contingency ($\chi^2$ / Fisher)** | `Test & Calculations · Options` | **`R5`:** $2\times 2$ clinical stats disabled on $R\times C > 2\times 2$; Cochran-Armitage trend disabled on $2\times 2$. **`R6`:** Individual CI dropdowns enable only for checked effect sizes. |
 | **Linear Regression & Correlation** | `Model & Comparison · Confidence & Range · Residuals` | **`R7`:** Correlation heatmap enabled only for all-pairs $\ge 2$ cols. **`R8`:** Subcolumn aggregation enabled only when subcolumns $> 1$. Includes `Switch to Nonlinear Regression`. |
 | **GLM & Cox PH** | `Model · Reference Levels · Predictions · Compare · Options · Diagnostics · Residuals · Graphs` | **`R11`:** Poisson disables Gaussian $R$/normality and enables Deviance/Dispersion/Pseudo-$R^2$. **`R12`:** Single-predictor logistic S-curve enabled only for 1 continuous predictor. |
-| **PCA / PCR & Clustering** | `Data · Options · Output · Graphs` | **`R10`:** Checking PCR unlocks Outcome picker and excludes it from predictors. Clustering exposes scaling, distance, linkage / $k_{min}..k_{max}$ sweep + seed. |
-| **Kaplan-Meier Survival** | `[Data] · Model & Options · Multiple Comparisons` | Disables 2-group HR when $\ge 3$ groups; toggles censored ticks, log-log CI bands, and Number-at-Risk table. |
+| **PCA / PCR & Clustering** | `Data · Options · Output · Graphs` | **`R10`:** Checking PCR unlocks Outcome picker and excludes it from predictors. Clustering exposes distance, linkage, direction, dendrogram, $k$ or automatic $k$, and under **Advanced** cut height, $k_{max}$ sweep, algorithm and consensus $k$. Scaling, $k_{min}$ and seed have no control. |
+| **Kaplan-Meier Survival** | `[Data] · Model & Options · Multiple Comparisons` | Disables 2-group HR when $\ge 3$ groups; toggles log-log CIs. The Number-at-Risk table is toggled in the Graph Inspector. Censored ticks have no toggle. |
 
 *(Global **`R9`**: Custom P-value precision spinners enable only when `PValueFormat::Custom` is active.)*
 
@@ -308,7 +308,7 @@ Persistent `36 pt` 4-step bar (`1. Experiment Design -> 2. Effect Size -> 3. Alp
 
 ### 8.14 Publication Export, Print & Preferences Modals
 - **Unified `Export Figure` (`ExportFigure`):** Single entry point from `File › Export › Export Figure` and Graph/Layout toolbars. Controls: `Target Scope`, `Format` (`PDF`, `SVG`, `EMF`, `PNG`, `TIFF`), `Physical Width` (journal presets `85/114/174 mm` or custom), `DPI` (`300`/`600`/`1200`), `Color Space`, `Background`, `TIFF Compression`. Vector formats disable raster-only controls; non-alpha formats disable transparent background.
-- **`Application Preferences`:** Five sidebar categories: `Workspace & Navigation`, `Units & Typography`, `Default Graphs & Palettes`, `Statistical & Regional Defaults`, and `Keyboard Shortcuts` (conflict-checked, persisted in `preferences.json`).
+- **`Application Preferences`:** Four sidebar categories: `General`, `Appearance`, `Language`, and `Keyboard Shortcuts` (conflict-checked, persisted in `preferences.json`).
 
 ---
 

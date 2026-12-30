@@ -65,9 +65,9 @@ Use nonlinear regression to fit built-in pharmacology, kinetics, growth, and dos
 
 Key capabilities include:
 
-- **Fitting objectives & outlier handling:** Ordinary least squares (trust-region Levenberg–Marquardt), Poisson-deviance IRLS, robust Cauchy regression, or ROUT outlier detection (flagging or eliminating outliers at $Q \in (0, 50]\%$, with an optional cleaned-data tab).
-- **Weighting & replicates:** Unweighted, $1/Y^2$, $1/Y$, general power $1/Y^k$, $1/X$, $1/X^2$, or $1/\text{SD}^2$ weighting using observed $Y$ or predicted $Y$ via IRLS. Fit individual replicates or row means.
-- **Constraints & parameter sharing:** Local, shared-global, constant, hooked-constant (linked from another result), per-dataset constant, or column-title constant parameters, plus lower/upper bounds and relational inequality constraints (such as `KFast > KSlow`).
+- **Fitting objectives & outlier handling:** Ordinary least squares (trust-region Levenberg–Marquardt), Poisson-deviance IRLS, robust Cauchy regression, or ROUT outlier detection (flagging or eliminating outliers at $Q = 1\%$, with an optional cleaned-data tab). Automation can set $Q \in (0, 50]\%$.
+- **Weighting & replicates:** Unweighted, $1/Y^2$, $1/Y$, $1/X^2$, or $1/\text{SD}^2$ weighting using observed $Y$ or predicted $Y$ via IRLS, plus general power $1/Y^k$ and $1/X$ through automation only. Fit individual replicates or row means.
+- **Constraints & parameter sharing:** Local, shared-global, constant, hooked-constant (linked from another result), column-title constant, or (automation only) per-dataset constant parameters, plus lower/upper bounds and relational inequality constraints (such as `KFast > KSlow`).
 - **Model comparison & interpolation:** Compare an alternative equation, test parameter invariance across datasets, compare a single global curve against separate curves, or test a parameter against a theoretical value using extra-sum-of-squares *F*, $\text{AIC}_c$, or likelihood-ratio tests. Interpolate unknowns from fitted curves with optional confidence and prediction bands.
 
 ### Reported outputs & interpretation
