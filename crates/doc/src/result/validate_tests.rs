@@ -339,3 +339,29 @@ fn diagnostic_coordinates_bind_by_result_identity_and_track_edges() {
     });
     assert!(cal.diagnostic_coordinates().is_none());
 }
+
+#[test]
+fn fit_precision_classes_roundtrip_and_default_absent_on_legacy_json() {
+    let mut sheet = base_computed_sheet();
+    let legacy_json = serde_json::to_string(&sheet).expect("serialize legacy sheet");
+    assert!(!legacy_json.contains("fit_precision_classes"), "empty fit_precision_classes must be skipped on serialization");
+    let legacy_decoded: ResultSheet = serde_json::from_str(&legacy_json).expect("deserialize legacy sheet");
+    assert!(legacy_decoded.fit_precision_classes.is_empty());
+    assert_eq!(legacy_decoded.fit_precision_for_dataset(0), None, "legacy absent classification must never be synthesized");
+
+    sheet.fit_precision_classes = vec![
+        super::DatasetFitPrecision { data_set_index: 0, precision_class: super::FitPrecisionClass::ExactZeroResidual },
+        super::DatasetFitPrecision { data_set_index: 1, precision_class: super::FitPrecisionClass::SaturatedZeroDf },
+        super::DatasetFitPrecision { data_set_index: 2, precision_class: super::FitPrecisionClass::NearExactNoisy },
+    ];
+    let encoded = serde_json::to_string(&sheet).expect("serialize classified sheet");
+    let decoded: ResultSheet = serde_json::from_str(&encoded).expect("deserialize classified sheet");
+    assert_eq!(decoded.fit_precision_for_dataset(0), Some(super::FitPrecisionClass::ExactZeroResidual));
+    assert_eq!(decoded.fit_precision_for_dataset(1), Some(super::FitPrecisionClass::SaturatedZeroDf));
+    assert_eq!(decoded.fit_precision_for_dataset(2), Some(super::FitPrecisionClass::NearExactNoisy));
+    assert!(!super::FitPrecisionClass::SaturatedZeroDf.is_exact_positive_df());
+    assert!(!super::FitPrecisionClass::SaturatedZeroDf.supports_bands());
+    assert!(!super::FitPrecisionClass::ExactZeroResidual.supports_bands());
+    assert!(super::FitPrecisionClass::NearExactNoisy.supports_bands());
+    assert!(super::FitPrecisionClass::PositiveDf.supports_bands());
+}

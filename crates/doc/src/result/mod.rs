@@ -6,6 +6,7 @@
 mod accounting;
 mod comparison_cells;
 mod error_code;
+mod fit_precision;
 mod membership;
 mod pairwise;
 mod provenance;
@@ -17,6 +18,7 @@ mod validate_tests;
 pub use accounting::{ObservationAccounting, ObservationAccountingKind, PairedObservationAccounting};
 pub use comparison_cells::ComparisonCell;
 pub use error_code::{ErrorCategory, ErrorCode};
+pub use fit_precision::{DatasetFitPrecision, FitPrecisionClass};
 pub use membership::{
     CountingUnit, MembershipDiff, MembershipIdentityState, MembershipMismatch, MembershipResultState, ResolvedMembership, table_is_summary_only,
 };
@@ -544,6 +546,9 @@ pub struct ResultSheet {
     /// Source observations excluded by ROUT when fitting the curves in this result.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub eliminated_outliers: Vec<crate::SourceCellId>,
+    /// Per-dataset fit-precision and band-eligibility classification recorded at source (`SC-A4.6`, `SC-A4.4`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fit_precision_classes: Vec<DatasetFitPrecision>,
     /// Plain-language assumption and data-hygiene diagnostics.
     pub checklist: Vec<ChecklistItem>,
     /// Optional per-cell diagnostic metadata (such as raw iterates behind `"Unstable"` cells).
@@ -592,6 +597,7 @@ impl ResultSheet {
             comparison_cells: Vec::new(),
             fitted_curves: crate::SharedVec::new(),
             eliminated_outliers: Vec::new(),
+            fit_precision_classes: Vec::new(),
             checklist: Vec::new(),
             cell_details: Vec::new(),
             observation_accounting: None,
@@ -640,6 +646,7 @@ impl ResultSheet {
             comparison_cells,
             fitted_curves,
             eliminated_outliers,
+            fit_precision_classes,
             checklist,
             cell_details,
             observation_accounting,
@@ -658,6 +665,7 @@ impl ResultSheet {
         comparison_cells.clear();
         fitted_curves.clear();
         eliminated_outliers.clear();
+        fit_precision_classes.clear();
         checklist.clear();
         cell_details.clear();
         *observation_accounting = None;
@@ -665,6 +673,12 @@ impl ResultSheet {
         *producer_revision = None;
         *residual_definition = None;
         bootstrap_distributions.clear();
+    }
+
+    /// Look up the persisted [`FitPrecisionClass`] for `data_set_index`, or `None` for legacy/non-regression sheets.
+    #[must_use]
+    pub fn fit_precision_for_dataset(&self, data_set_index: usize) -> Option<FitPrecisionClass> {
+        self.fit_precision_classes.iter().find(|entry| entry.data_set_index == data_set_index).map(|entry| entry.precision_class)
     }
 
     /// Look up attached diagnostic metadata for `(tab_id, row, col)` if present in `O(log D)` time.
@@ -1022,6 +1036,8 @@ pub(crate) struct RawResultSheet {
     fitted_curves: Vec<FittedCurveOverlay>,
     #[serde(default)]
     eliminated_outliers: Vec<crate::SourceCellId>,
+    #[serde(default)]
+    fit_precision_classes: Vec<DatasetFitPrecision>,
     checklist: Vec<ChecklistItem>,
     #[serde(default)]
     cell_details: Vec<ResultCellDetail>,
@@ -1056,6 +1072,7 @@ impl ResultSheet {
             comparison_cells: raw.comparison_cells,
             fitted_curves: raw.fitted_curves.into(),
             eliminated_outliers: raw.eliminated_outliers,
+            fit_precision_classes: raw.fit_precision_classes,
             checklist: raw.checklist,
             cell_details: raw.cell_details,
             observation_accounting: raw.observation_accounting,

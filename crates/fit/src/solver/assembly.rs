@@ -678,6 +678,7 @@ pub(in crate::solver) fn assemble_dataset_results(
             failure_reason: None,
             identifiability: FitIdentifiability::NotAssessed,
             ambiguous: cfg.ambiguous || lm_out.status == FitStatus::Ambiguous,
+            exact_zero_var: false,
             iterations: lm_out.iterations,
             n_obs: ds_n,
             k_free: k_eff_d.max(0.0).round() as usize,

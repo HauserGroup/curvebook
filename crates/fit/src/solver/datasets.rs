@@ -9,9 +9,7 @@ use std::sync::atomic::AtomicBool;
 use curvebook_doc::{CiBound, FitMethod, FittedCurveOverlay, IdentifiabilityMode, OutlierHandling, ParameterRule, ParameterScope};
 use curvebook_math::sum::NeumaierSum;
 
-use crate::diagnostics::{
-    CovarianceDiagnostics, RoutDetectionResult, compute_information_criteria, compute_information_criteria_scaled, compute_rsdr,
-};
+use crate::diagnostics::{CovarianceDiagnostics, RoutDetectionResult, compute_information_criteria_scaled, compute_rsdr};
 use crate::solver::assembly::{
     AssembledDatasets, DatasetAssemblyConfig, ParamSummaryInputs, assemble_dataset_results, build_fitted_parameter_summaries,
 };
@@ -20,9 +18,9 @@ use crate::solver::identifiability;
 use crate::solver::identifiability::Assessment;
 use crate::solver::inference::{
     ResidualDiagnosticsBundle, compute_adj_r_squared, compute_adj_r_squared_with_df, compute_poisson_gof, compute_r_squared_scaled,
-    compute_residual_diagnostics, compute_studentized_residuals, compute_weighted_gof_scaled, information_criteria_from_poisson_ll,
-    is_rounding_dust_residuals, poisson_information_criteria, poisson_log_likelihood_from_obs, predicted_y_neg_log_weight_sum,
-    residual_sum_of_squares_scaled, scaled_rms, total_sum_of_squares_scaled,
+    compute_residual_diagnostics, compute_studentized_residuals, compute_weighted_gof_scaled, is_rounding_dust_residuals,
+    poisson_information_criteria, poisson_log_likelihood_from_obs, predicted_y_neg_log_weight_sum, residual_sum_of_squares_scaled, scaled_rms,
+    total_sum_of_squares_scaled,
 };
 use crate::solver::irls::{fit_cauchy_irls, fit_cauchy_predicted_y_irls, fit_poisson_irls, fit_predicted_y_irls};
 use crate::solver::layout::{
@@ -274,6 +272,7 @@ pub(in crate::solver) fn fit_single_or_shared(
     }
     if let [ds0] = ds_results.as_mut_slice() {
         ds0.identifiability = unc_identifiability.fit.clone();
+        ds0.exact_zero_var = finalized.exact_zero_var;
         ds0.k_free = k_free;
         ds0.df = df;
         ds0.weighted_ss = lm_out.weighted_ss;
@@ -298,6 +297,7 @@ pub(in crate::solver) fn fit_single_or_shared(
     } else {
         for (ds_local_idx, ds_res) in ds_results.iter_mut().enumerate() {
             ds_res.identifiability = unc_identifiability.fit.clone();
+            ds_res.exact_zero_var = finalized.exact_zero_var;
             ds_res.likelihood_criteria_availability = likelihood_criteria_availability;
             ds_res.adj_r_squared = compute_adj_r_squared_with_df(ds_res.r_squared, ds_res.n_obs, ds_res.effective_df_or());
             ds_res.rmse = ds_raw_rss_scaled.get(ds_local_idx).copied().map_or(f64::NAN, |rss_s| scaled_rms(rss_s, ds_res.n_obs as f64));
@@ -537,6 +537,7 @@ pub(in crate::solver) fn solve_single_dataset_unit(
     ds_result.failure_reason = failure_reason;
     ds_result.identifiability = unc_identifiability.fit.clone();
     ds_result.ambiguous = converged_or_ambig && (cov.ambiguous || unc_identifiability.fit.is_ambiguous() || lm_out.status == FitStatus::Ambiguous);
+    ds_result.exact_zero_var = finalized.exact_zero_var;
     ds_result.iterations = lm_out.iterations;
     ds_result.n_obs = n_d;
     ds_result.k_free = p_d;
@@ -719,6 +720,7 @@ fn synthesize_failed_dataset_outcome(
         failure_reason: Some(reason),
         identifiability: FitIdentifiability::NotAssessed,
         ambiguous: false,
+        exact_zero_var: false,
         iterations: 0,
         n_obs,
         k_free: p_d,
@@ -1280,39 +1282,6 @@ fn compute_independent_rsdr(
     Some(compute_rsdr(&abs_res, k_free))
 }
 
-struct IndependentIcInputs<'a> {
-    all_obs: &'a [ObsRecord],
-    weighted_res: &'a [f64],
-    y_hat: &'a [f64],
-    weighted_ss: f64,
-    weight_scale: f64,
-    n_obs: usize,
-    k_free: usize,
-    all_poisson_ll: Option<f64>,
-}
-
-fn compute_independent_ic(config: &SolverConfig, inputs: &IndependentIcInputs<'_>) -> (Option<f64>, Option<crate::diagnostics::InformationCriteria>) {
-    let &IndependentIcInputs { all_obs, weighted_res, y_hat, weighted_ss, weight_scale, n_obs, k_free, all_poisson_ll } = inputs;
-    let is_robust = config.method == FitMethod::RobustCauchy;
-    let pred_y_nlw = if !is_robust && config.method != FitMethod::PoissonDeviance && config.uses_predicted_y_weighting() {
-        predicted_y_neg_log_weight_sum(all_obs)
-    } else {
-        None
-    };
-    let ic = if !config.likelihood_criteria_availability().is_available() {
-        None
-    } else if config.method == FitMethod::PoissonDeviance {
-        all_poisson_ll.and_then(|ll| information_criteria_from_poisson_ll(ll, n_obs, k_free))
-    } else if is_rounding_dust_residuals(all_obs, weighted_res, y_hat, weighted_ss) {
-        None
-    } else if weight_scale != 1.0 {
-        compute_information_criteria_scaled(weighted_ss, weight_scale, n_obs, k_free).ok()
-    } else {
-        compute_information_criteria(weighted_ss, n_obs, k_free).ok()
-    };
-    (pred_y_nlw, ic)
-}
-
 fn collect_independent_fixed_constants(
     model: &dyn ParametricModel,
     active_datasets: &[DatasetSeries],
@@ -1362,4 +1331,7 @@ mod datasets_rout;
 mod datasets_scale;
 
 use datasets_rout::{RoutSlotOutcome, run_independent_rout_prefilter};
-use datasets_scale::{recompute_scaled_weighted_ss, scale_obs_weights, tiny_ls_weight_scale, unscale_dataset_weighted_outputs, unscale_lack_of_fit};
+use datasets_scale::{
+    IndependentIcInputs, compute_independent_ic, recompute_scaled_weighted_ss, scale_obs_weights, tiny_ls_weight_scale,
+    unscale_dataset_weighted_outputs, unscale_lack_of_fit,
+};

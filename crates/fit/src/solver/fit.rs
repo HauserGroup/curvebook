@@ -300,6 +300,7 @@ pub(in crate::solver) fn fit_plot_function_only(
             failure_reason: None,
             identifiability: FitIdentifiability::NotAssessed,
             ambiguous: false,
+            exact_zero_var: false,
             iterations: 0,
             n_obs: ds_n,
             k_free: k_eff_d.max(0.0).round() as usize,

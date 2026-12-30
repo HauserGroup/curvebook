@@ -713,6 +713,17 @@ fn result_sheet_schema() -> SchemaNode {
             ("comparison_cells", array_schema(ComparisonCell::schema())),
             ("fitted_curves", array_schema(ref_schema("FittedCurveOverlay"))),
             ("eliminated_outliers", array_schema(ref_schema("SourceCellId"))),
+            (
+                "fit_precision_classes",
+                array_schema(object_schema(
+                    vec![
+                        ("data_set_index", integer_schema()),
+                        ("precision_class", enum_schema_from_names(&crate::FitPrecisionClass::ALL, |c| c.serde_name())),
+                    ],
+                    &["data_set_index", "precision_class"],
+                    true,
+                )),
+            ),
             ("checklist", array_schema(ref_schema(ChecklistItem::schema_name()))),
             ("cell_details", array_schema(ref_schema("ResultCellDetail"))),
             ("observation_accounting", nullable_schema(ref_schema("ObservationAccounting"))),

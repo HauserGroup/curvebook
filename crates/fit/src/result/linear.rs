@@ -94,6 +94,54 @@ fn linear_residual_definition(deming_model_ii: bool) -> curvebook_doc::ResidualD
     curvebook_doc::ResidualDefinition::new(curvebook_doc::ResidualKind::PooledRaw, label)
 }
 
+fn classify_linear_fit_precision(
+    classes: &mut Vec<curvebook_doc::DatasetFitPrecision>,
+    data_set_index: usize,
+    fit: &SimpleLinearResult,
+    has_fixed_point: bool,
+    overlay_points: &mut [CurveSamplePoint],
+) {
+    let k_free = if has_fixed_point { 1_usize } else { 2_usize };
+    let class = if fit.n < k_free {
+        curvebook_doc::FitPrecisionClass::Underdetermined
+    } else if fit.df_residual == 0 {
+        curvebook_doc::FitPrecisionClass::SaturatedZeroDf
+    } else if fit.sy_x == 0.0 {
+        curvebook_doc::FitPrecisionClass::ExactZeroResidual
+    } else if fit.r_squared.is_finite() && fit.r_squared > 1.0 - 1e-6 {
+        curvebook_doc::FitPrecisionClass::NearExactNoisy
+    } else {
+        curvebook_doc::FitPrecisionClass::PositiveDf
+    };
+    if !class.supports_bands() {
+        for pt in overlay_points {
+            pt.ci_lower = None;
+            pt.ci_upper = None;
+            pt.pred_lower = None;
+            pt.pred_upper = None;
+        }
+    }
+    classes.push(curvebook_doc::DatasetFitPrecision { data_set_index, precision_class: class });
+}
+
+fn push_linear_precision_footnote(
+    tab: &mut TabBuilder,
+    classes: &[curvebook_doc::DatasetFitPrecision],
+    fits: &[(usize, String, SimpleLinearResult, Vec<Option<String>>)],
+) {
+    let notes: Vec<String> = classes
+        .iter()
+        .filter_map(|entry| {
+            let reason = entry.precision_class.band_suppression_reason()?;
+            let lbl = fits.iter().find(|(idx, _, _, _)| *idx == entry.data_set_index).map_or("Series", |(_, l, _, _)| l.as_str());
+            Some(format!("{lbl}: {} — {reason}.", entry.precision_class.label()))
+        })
+        .collect();
+    if !notes.is_empty() {
+        tab.push_footnote(format!("Fit precision classification: {}", notes.join(" ")));
+    }
+}
+
 /// Execute linear regression (OLS, origin-forced, ANCOVA line comparison, or Model II Deming)
 /// and populate a [`ResultSheet`].
 pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionSpec, sheet: &DataSheet) -> Result<ResultSheet, FitError> {
@@ -187,11 +235,18 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
             }
         }
         let extend_x = if opts.extend_line_to_x_intercept { fit.x_intercept } else { None };
-        let overlay_points = if fit.bands.is_empty() {
+        let mut overlay_points = if fit.bands.is_empty() {
             build_linear_overlay_points(&ds.points, fit.slope, fit.intercept, &opts, extend_x)?
         } else {
             std::mem::take(&mut fit.bands)
         };
+        classify_linear_fit_precision(
+            &mut result.fit_precision_classes,
+            ds.data_set_index,
+            &fit,
+            lin_spec.effective_fixed_point().is_some(),
+            &mut overlay_points,
+        );
         result.fitted_curves.push(FittedCurveOverlay {
             data_set_index: ds.data_set_index,
             equation_id: if lin_spec.effective_fixed_point() == Some((0.0, 0.0)) {
@@ -270,6 +325,7 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
     // SC-A4.1/SC-A4.2: Always emit observation counts & residual df regardless of X-range filter.
     append_linear_observation_counts(&mut summary_tab, fits.iter().map(|(_, _, f, _, _)| [f.n, f.n_excluded_by_range, f.df_residual]));
     append_linear_summary_footnotes(&mut summary_tab, &fits, &accounting, fixed_pt, lin_spec);
+    push_linear_precision_footnote(&mut summary_tab, &result.fit_precision_classes, &fits);
     result.tabs.push(summary_tab.build());
 
     // Multi-line ANCOVA comparison if >1 dataset (for unconstrained or origin-forced models).

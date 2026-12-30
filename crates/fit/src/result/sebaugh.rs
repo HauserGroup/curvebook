@@ -573,6 +573,7 @@ mod tests {
             failure_reason: None,
             identifiability: FitIdentifiability::Identifiable,
             ambiguous: false,
+            exact_zero_var: false,
             iterations: 5,
             n_obs: 6,
             k_free: 4,

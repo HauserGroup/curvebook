@@ -8,7 +8,8 @@
 use curvebook_doc::{FitMethod, OutlierHandling};
 use curvebook_math::sum::NeumaierSum;
 
-use crate::diagnostics::LackOfFitResult;
+use crate::diagnostics::{InformationCriteria, LackOfFitResult, compute_information_criteria, compute_information_criteria_scaled};
+use crate::solver::inference::{information_criteria_from_poisson_ll, is_rounding_dust_residuals, predicted_y_neg_log_weight_sum};
 use crate::solver::layout::ObsRecord;
 use crate::solver::results::{FittedDatasetResult, SolverConfig};
 
@@ -84,4 +85,37 @@ pub(super) fn recompute_scaled_weighted_ss(obs: &[ObsRecord], raw_residuals: &[f
         acc.add(rec.ss_within);
     }
     acc.total().max(0.0)
+}
+
+pub(super) struct IndependentIcInputs<'a> {
+    pub(super) all_obs: &'a [ObsRecord],
+    pub(super) weighted_res: &'a [f64],
+    pub(super) y_hat: &'a [f64],
+    pub(super) weighted_ss: f64,
+    pub(super) weight_scale: f64,
+    pub(super) n_obs: usize,
+    pub(super) k_free: usize,
+    pub(super) all_poisson_ll: Option<f64>,
+}
+
+pub(super) fn compute_independent_ic(config: &SolverConfig, inputs: &IndependentIcInputs<'_>) -> (Option<f64>, Option<InformationCriteria>) {
+    let &IndependentIcInputs { all_obs, weighted_res, y_hat, weighted_ss, weight_scale, n_obs, k_free, all_poisson_ll } = inputs;
+    let is_robust = config.method == FitMethod::RobustCauchy;
+    let pred_y_nlw = if !is_robust && config.method != FitMethod::PoissonDeviance && config.uses_predicted_y_weighting() {
+        predicted_y_neg_log_weight_sum(all_obs)
+    } else {
+        None
+    };
+    let ic = if !config.likelihood_criteria_availability().is_available() {
+        None
+    } else if config.method == FitMethod::PoissonDeviance {
+        all_poisson_ll.and_then(|ll| information_criteria_from_poisson_ll(ll, n_obs, k_free))
+    } else if is_rounding_dust_residuals(all_obs, weighted_res, y_hat, weighted_ss) {
+        None
+    } else if weight_scale != 1.0 {
+        compute_information_criteria_scaled(weighted_ss, weight_scale, n_obs, k_free).ok()
+    } else {
+        compute_information_criteria(weighted_ss, n_obs, k_free).ok()
+    };
+    (pred_y_nlw, ic)
 }

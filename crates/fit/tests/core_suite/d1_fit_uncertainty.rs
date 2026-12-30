@@ -1035,4 +1035,83 @@ mod fit_precision_and_band_suppression {
             fit_rep.parameters
         );
     }
+
+    #[test]
+    fn persisted_fit_precision_classes_distinguish_exact_saturated_underdetermined_near_exact_and_bound() {
+        use crate::common::{exec_nl, nl_fast, rule_local_bounds, xy_sheet_single};
+        use curvebook_doc::{Cell, DataSheet, FitMethod, FitPrecisionClass, LinearRegressionSpec, SubcolumnMode, TableArchetype, XyTable};
+        use curvebook_fit::execute_analysis;
+
+        // 1. Exact positive-df nonlinear fit -> ExactZeroResidual, bands suppressed.
+        let mut nl_exact = nl_fast("straight_line");
+        nl_exact.confidence_bands = true;
+        nl_exact.prediction_bands = true;
+        let sh_exact = xy_sheet_single("nl-exact", "Exact", "Y", &[0.0, 1.0, 2.0, 3.0], &[1.0, 3.0, 5.0, 7.0]);
+        let res_exact = exec_nl(&sh_exact, nl_exact.clone());
+        assert_eq!(res_exact.fit_precision_for_dataset(0), Some(FitPrecisionClass::ExactZeroResidual));
+        assert!(res_exact.checklist.iter().any(|c| c.assumption == "Fit precision and uncertainty eligibility"));
+        assert!(
+            res_exact.tabs.iter().find(|t| t.id == "nonlinear_parameters").unwrap().footnotes.iter().any(|f| f.contains("exact zero-residual fit"))
+        );
+
+        // 2. Saturated (df = 0) nonlinear fit -> SaturatedZeroDf (never ExactZeroResidual).
+        let sh_sat = xy_sheet_single("nl-sat", "Sat", "Y", &[0.0, 1.0], &[1.0, 3.0]);
+        let res_sat = exec_nl(&sh_sat, nl_exact.clone());
+        assert_eq!(res_sat.fit_precision_for_dataset(0), Some(FitPrecisionClass::SaturatedZeroDf));
+        assert!(!res_sat.fit_precision_for_dataset(0).unwrap().is_exact_positive_df());
+
+        // 3. Near-exact noisy fit -> NearExactNoisy (retains supported SE/CIs/bands!).
+        let sh_near = xy_sheet_single("nl-near", "Near", "Y", &[0.0, 1.0, 2.0, 3.0, 4.0], &[1.0, 3.0 + 1e-6, 5.0 - 1e-6, 7.0 + 1e-6, 9.0]);
+        let res_near = exec_nl(&sh_near, nl_exact.clone());
+        assert_eq!(res_near.fit_precision_for_dataset(0), Some(FitPrecisionClass::NearExactNoisy));
+        assert!(res_near.fit_precision_for_dataset(0).unwrap().supports_bands());
+
+        // 4. Independent exact DS0 + ambiguous DS1 (single unique X = 1.0 with 4 replicates) -> distinct per-dataset classes!
+        let mut xy_pair = XyTable::new(SubcolumnMode::RawReplicates(4), 2, 4).unwrap();
+        xy_pair.data_sets[0].title = String::from("Exact");
+        xy_pair.data_sets[1].title = String::from("Ambiguous");
+        for (r, (x, y)) in [(0.0, 1.0), (1.0, 3.0), (2.0, 5.0), (3.0, 7.0)].into_iter().enumerate() {
+            xy_pair.set_x_cell(r, Cell::number(x)).unwrap();
+            xy_pair.data_sets[0].cells[r][0] = Cell::number(y);
+        }
+        for (s, y) in [2.0, 2.3, 1.8, 2.4].into_iter().enumerate() {
+            xy_pair.data_sets[1].cells[1][s] = Cell::number(y);
+        }
+        let sh_pair = DataSheet::new("nl-pair", "Pair", TableArchetype::Xy(xy_pair)).unwrap();
+        let mut nl_ind = nl_fast("straight_line");
+        nl_ind.identifiability_mode = Some(IdentifiabilityMode::IdentifyAmbiguousFits);
+        let res_pair = exec_nl(&sh_pair, nl_ind);
+        assert_eq!(res_pair.fit_precision_for_dataset(0), Some(FitPrecisionClass::ExactZeroResidual));
+        assert_eq!(res_pair.fit_precision_for_dataset(1), Some(FitPrecisionClass::Ambiguous));
+
+        // 5. Robust Cauchy -> Robust.
+        let mut nl_rob = nl_fast("straight_line");
+        nl_rob.method = FitMethod::RobustCauchy;
+        let res_rob = exec_nl(&sh_exact, nl_rob);
+        assert_eq!(res_rob.fit_precision_for_dataset(0), Some(FitPrecisionClass::Robust));
+
+        // 6. Bound-active -> BoundActive.
+        let mut nl_bnd = nl_fast("straight_line");
+        nl_bnd.parameter_rules = vec![rule_local_bounds("Slope", Some(5.0), Some(5.0), None)];
+        let sh_noisy = xy_sheet_single("nl-bnd", "Bnd", "Y", &[0.0, 1.0, 2.0, 3.0], &[1.0, 3.2, 4.9, 7.1]);
+        let res_bnd = exec_nl(&sh_noisy, nl_bnd);
+        assert_eq!(res_bnd.fit_precision_for_dataset(0), Some(FitPrecisionClass::BoundActive));
+
+        // 7. Ordinary linear exact vs saturated.
+        let lin = LinearRegressionSpec { confidence_bands: true, prediction_bands: true, ..LinearRegressionSpec::default() };
+        let an_lin_exact =
+            curvebook_doc::AnalysisSpec::new("lin-ex", sh_exact.id.clone(), curvebook_doc::AnalysisKind::LinearRegression(lin)).unwrap();
+        let res_lin_exact = execute_analysis(&an_lin_exact, &sh_exact, &HookContext::default()).unwrap();
+        assert_eq!(res_lin_exact.fit_precision_for_dataset(0), Some(FitPrecisionClass::ExactZeroResidual));
+        assert!(res_lin_exact.fitted_curves[0].points.iter().all(|p| p.ci_lower.is_none() && p.pred_lower.is_none()));
+
+        let an_lin_sat = curvebook_doc::AnalysisSpec::new("lin-sat", sh_sat.id.clone(), curvebook_doc::AnalysisKind::LinearRegression(lin)).unwrap();
+        assert!(
+            matches!(
+                execute_analysis(&an_lin_sat, &sh_sat, &HookContext::default()),
+                Err(curvebook_fit::FitError::InsufficientData { required: 3, actual: 2 })
+            ),
+            "ordinary linear regression must refuse df = 0 (n = 2) with InsufficientData rather than fabricating a perfect fit"
+        );
+    }
 }

@@ -19,8 +19,8 @@ use super::aux_tabs::{
     append_nonlinear_outliers_tab, append_nonlinear_residuals_tab, append_parameter_contrasts_tab, append_parameter_summary_tab_and_data,
 };
 use super::checklist::{
-    append_effective_dose_definition_check, append_midpoint_extrapolation_checks, append_nonlinear_checklist, append_sebaugh_plateau_checks,
-    expand_row_outlier_subcolumns,
+    append_effective_dose_definition_check, append_fit_precision_classes_and_disclosure, append_midpoint_extrapolation_checks,
+    append_nonlinear_checklist, append_sebaugh_plateau_checks, expand_row_outlier_subcolumns,
 };
 use super::scale_checks::{append_log_x_scale_warning_check, detect_log_x_scale_mismatch_datasets};
 use super::tabs::{append_nonlinear_gof_tab, append_nonlinear_parameter_tab, nonlinear_uses_weighted_objective, validate_fit_flag_rules};
@@ -661,6 +661,7 @@ fn populate_nonlinear_result_sheet(
     }
 
     append_nonlinear_checklist(result, fit, nl_spec, is_robust);
+    append_fit_precision_classes_and_disclosure(result, fit, is_robust, is_plot_only);
     if let Some(flags) = flag_outcome {
         if flags.flagged {
             result.checklist.push(ChecklistItem {

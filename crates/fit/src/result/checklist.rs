@@ -2,7 +2,10 @@
 //!
 //! Reference: Ratkowsky, D. A. (1990). *Handbook of Nonlinear Regression Models*. Marcel Dekker.
 
-use curvebook_doc::{ChecklistItem, ChecklistStatus, DataSheet, NonlinearFitSpec, OutlierHandling, ResultSheet, TableArchetype, WeightingScheme};
+use curvebook_doc::{
+    ChecklistItem, ChecklistStatus, DataSheet, DatasetFitPrecision, FitPrecisionClass, NonlinearFitSpec, OutlierHandling, ResultSheet,
+    TableArchetype, WeightingScheme,
+};
 use curvebook_math::format_adaptive_scalar;
 
 pub(super) use super::sebaugh::{append_effective_dose_definition_check, append_sebaugh_plateau_checks};
@@ -459,4 +462,87 @@ fn append_residual_diagnostic_checks(result: &mut ResultSheet, fit: &NonlinearFi
             remediation: None,
         });
     }
+}
+
+/// Classify a fitted nonlinear dataset using the R39.30 source checks (`SC-A4.6`, `SC-A4.4`).
+/// Never labels `df == 0` alone as exact or perfect.
+pub(super) fn classify_nonlinear_dataset_precision(
+    fit: &NonlinearFitResult,
+    ds: &FittedDatasetResult,
+    is_robust: bool,
+    is_plot_only: bool,
+) -> Option<FitPrecisionClass> {
+    if is_plot_only || ds.status == FitStatus::NotFitted {
+        return None;
+    }
+    if ds.status == FitStatus::InsufficientData || ds.n_obs < ds.k_free {
+        return Some(FitPrecisionClass::Underdetermined);
+    }
+    if is_robust {
+        return Some(FitPrecisionClass::Robust);
+    }
+    let has_ambig_or_unstable_param = fit.parameters.iter().any(|p| {
+        p.dataset_index.is_none_or(|d| d == ds.data_set_index)
+            && (p.notes.contains(&ParameterNote::Ambiguous) || p.notes.contains(&ParameterNote::Unstable))
+    });
+    if ds.ambiguous || ds.status == FitStatus::Ambiguous || has_ambig_or_unstable_param {
+        return Some(FitPrecisionClass::Ambiguous);
+    }
+    if ds.df == 0 {
+        return Some(FitPrecisionClass::SaturatedZeroDf);
+    }
+    if ds.exact_zero_var {
+        return Some(FitPrecisionClass::ExactZeroResidual);
+    }
+    let has_bound_hit = fit.parameters.iter().any(|p| {
+        p.dataset_index.is_none_or(|d| d == ds.data_set_index)
+            && (p.notes.contains(&ParameterNote::HitLowerBound) || p.notes.contains(&ParameterNote::HitUpperBound))
+    });
+    if has_bound_hit {
+        return Some(FitPrecisionClass::BoundActive);
+    }
+    if ds.status == FitStatus::Converged {
+        if ds.r_squared.is_finite() && ds.r_squared > 1.0 - 1e-6 {
+            return Some(FitPrecisionClass::NearExactNoisy);
+        }
+        return Some(FitPrecisionClass::PositiveDf);
+    }
+    None
+}
+
+/// Persist [`FitPrecisionClass`] per dataset on `result` and emit matching footnotes and an
+/// `Info` checklist disclosure when any dataset is non-standard or suppresses bands.
+pub(super) fn append_fit_precision_classes_and_disclosure(result: &mut ResultSheet, fit: &NonlinearFitResult, is_robust: bool, is_plot_only: bool) {
+    if is_plot_only {
+        return;
+    }
+    let ds_names = dataset_display_names(fit);
+    let mut notes = Vec::new();
+    for ds in &fit.datasets {
+        let Some(class) = classify_nonlinear_dataset_precision(fit, ds, is_robust, is_plot_only) else {
+            continue;
+        };
+        result.fit_precision_classes.push(DatasetFitPrecision { data_set_index: ds.data_set_index, precision_class: class });
+        if let Some(reason) = class.band_suppression_reason() {
+            let name = ds_names.get(&ds.data_set_index).cloned().unwrap_or_else(|| format!("DS{}", ds.data_set_index + 1));
+            notes.push(format!("{name}: {} — {reason}.", class.label()));
+        } else if class == FitPrecisionClass::NearExactNoisy {
+            let name = ds_names.get(&ds.data_set_index).cloned().unwrap_or_else(|| format!("DS{}", ds.data_set_index + 1));
+            notes.push(format!("{name}: {} — small non-zero residual variance preserved supported SE, CIs, and bands.", class.label()));
+        }
+    }
+    if notes.is_empty() {
+        return;
+    }
+    let summary = notes.join(" ");
+    if let Some(tab) = result.tabs.iter_mut().find(|t| t.id == "nonlinear_parameters") {
+        tab.footnotes.push(format!("Fit precision classification: {summary}"));
+    }
+    result.checklist.push(ChecklistItem {
+        assumption: "Fit precision and uncertainty eligibility".to_owned(),
+        status: ChecklistStatus::Info,
+        diagnostic_metric: Some(format!("{} dataset(s) noted", notes.len())),
+        explanation: summary,
+        remediation: None,
+    });
 }

@@ -627,11 +627,36 @@ pub(super) fn describe_nonlinear_regression(
     if !checks.is_empty() {
         extras.push(vec![plain(format!("Diagnostic checks enabled: {}.", checks.join("; ")))]);
     }
+    if let Some(precision_note) = format_fit_precision_note(res, source_ds) {
+        extras.push(vec![plain(precision_note)]);
+    }
     if !extras.is_empty() {
         blocks.push(ReportBlock::Bullets(extras));
     }
 
     blocks
+}
+
+pub(super) fn format_fit_precision_note(res: &ResultSheet, source_ds: Option<&DataSheet>) -> Option<String> {
+    if !res.is_computed_readable() || res.fit_precision_classes.is_empty() {
+        return None;
+    }
+    let notes: Vec<String> = res
+        .fit_precision_classes
+        .iter()
+        .filter_map(|entry| {
+            let ds_lbl = crate::dataset_or_curve_label(res, source_ds, entry.data_set_index);
+            let c = entry.precision_class;
+            if let Some(reason) = c.band_suppression_reason() {
+                Some(format!("{ds_lbl}: {} ({reason})", c.label()))
+            } else if c == curvebook_doc::FitPrecisionClass::NearExactNoisy {
+                Some(format!("{ds_lbl}: {} (supported SE, CIs, and bands retained)", c.label()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    (!notes.is_empty()).then(|| format!("Fit precision and uncertainty eligibility: {}.", notes.join("; ")))
 }
 
 fn describe_weighting_runs(weighting: WeightingScheme, source: WeightingSource) -> Vec<TextRun> {
@@ -1087,6 +1112,28 @@ mod tests {
         assert!(txt_multi.contains("versus control Inhibition"), "12c multi mv_y_columns must name Inhibition: {txt_multi}");
         assert!(txt_multi.contains("Binding = 3, Inhibition = 4"), "12c/12e multi mv_y_columns PerDatasetConstant: {txt_multi}");
         assert!(!txt_multi.contains("Group 1") && !txt_multi.contains("Group 2"), "must not emit raw Group 1/2: {txt_multi}");
+        Ok(())
+    }
+
+    #[test]
+    fn methods_report_discloses_persisted_fit_precision_classes() -> Result<(), Box<dyn std::error::Error>> {
+        let mut doc = ProjectDocument::new("Fit Precision Report")?;
+        let mut xy = curvebook_doc::XyTable::new(curvebook_doc::SubcolumnMode::Single, 2, 4)?;
+        xy.data_sets[0].title = "ExactSeries".into();
+        xy.data_sets[1].title = "SatSeries".into();
+        doc.add_data_sheet(DataSheet::new("xy-fp", "XY", TableArchetype::Xy(xy))?)?;
+        let nl = NonlinearFitSpec::new("straight_line");
+        let mut rs = ResultSheet::new(AnalysisSpec::new("fit-fp", "xy-fp", AnalysisKind::NonlinearRegression(Box::new(nl)))?)?;
+        rs.status = ResultStatus::UpToDate;
+        rs.fit_precision_classes = vec![
+            curvebook_doc::DatasetFitPrecision { data_set_index: 0, precision_class: curvebook_doc::FitPrecisionClass::ExactZeroResidual },
+            curvebook_doc::DatasetFitPrecision { data_set_index: 1, precision_class: curvebook_doc::FitPrecisionClass::SaturatedZeroDf },
+        ];
+        doc.add_result_sheet(rs)?;
+        let txt = generate_methods_report(&doc, &SheetId::new("fit-fp"), ReportFormat::PlainText)?;
+        assert!(txt.contains("ExactSeries: exact zero-residual fit (df > 0)"), "got: {txt}");
+        assert!(txt.contains("SatSeries: saturated fit (df = 0; not labeled exact)"), "got: {txt}");
+        assert!(txt.contains("zero df alone does not imply an exact fit"), "got: {txt}");
         Ok(())
     }
 }
