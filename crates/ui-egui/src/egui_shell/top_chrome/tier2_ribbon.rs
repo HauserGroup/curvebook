@@ -336,6 +336,7 @@ struct RibbonGroupsCacheKey {
     inspector_open: bool,
     gallery_open: bool,
     welcome_open: bool,
+    launcher_open: bool,
     preferences_open: bool,
     family_open: bool,
     split_enabled: bool,
@@ -350,6 +351,9 @@ struct RibbonGroupsCacheKey {
     grid_selected_len: usize,
     grid_active_x: Option<(usize, usize)>,
     info_selected_row: Option<usize>,
+    info_selected_sheet: Option<SheetId>,
+    secondary_info_selected_row: Option<usize>,
+    secondary_info_selected_sheet: Option<SheetId>,
     gallery_selected_len: usize,
 }
 
@@ -383,6 +387,7 @@ impl RibbonGroupsCacheKey {
             inspector_open: app.nav.inspector_open,
             gallery_open: app.nav.gallery.open,
             welcome_open: app.nav.welcome.open,
+            launcher_open: ctx_in.launcher_open || ctx_in.live.launcher_open || app.egui_views.launcher_open,
             preferences_open: app.egui_views.app_modals.preferences_open,
             family_open: app.family_open,
             split_enabled: app.split.enabled,
@@ -397,6 +402,9 @@ impl RibbonGroupsCacheKey {
             grid_selected_len: app.grid.selected_coords.len(),
             grid_active_x: active_id.and_then(|id| app.grid.active_x_cell_for_sheet(id)),
             info_selected_row: app.egui_views.info_view.selected_row,
+            info_selected_sheet: app.egui_views.info_view.selected_sheet_id.clone(),
+            secondary_info_selected_row: app.egui_views.center_stage.secondary_info_view.selected_row,
+            secondary_info_selected_sheet: app.egui_views.center_stage.secondary_info_view.selected_sheet_id.clone(),
             gallery_selected_len: app.nav.selected_gallery_ids().len(),
         }
     }

@@ -218,7 +218,11 @@ fn sync_split_pane_click_focus(
     let panel_h = ctx_in.tokens.metrics.panel_header_h;
     let body_of = |r: Rect| Rect::from_min_max(pos2(r.left(), r.top() + panel_h.min(r.height())), r.max);
     let click_pos = ui
-        .input(|i| (i.pointer.primary_pressed() || i.pointer.primary_clicked()).then(|| i.pointer.interact_pos()).flatten())
+        .input(|i| {
+            (i.pointer.primary_pressed() || i.pointer.primary_clicked() || i.pointer.secondary_pressed() || i.pointer.secondary_clicked())
+                .then(|| i.pointer.interact_pos())
+                .flatten()
+        })
         .filter(|p| !divider_hit_rect.contains(*p) && ui.ctx().layer_id_at(*p).is_none_or(|l| l.order <= ui.layer_id().order))?;
     let slot = if body_of(primary_rect).contains(click_pos) {
         SplitPaneSlot::Primary
@@ -242,6 +246,15 @@ fn sync_split_pane_click_focus(
         intents.push_engine("sheet.select", json!({ "sheet_id": sid.as_str(), "mode": "family" }));
     }
     if slot_changed {
+        let te_id = Id::unique("formula_bar.input");
+        ui.ctx().memory_mut(|m| {
+            if m.focused() == Some(te_id) {
+                m.surrender_focus(te_id);
+            }
+        });
+        if rcx.app.grid.formula_bar.active {
+            intents.push(UiIntent::CancelFormulaBar);
+        }
         ui.ctx().request_repaint();
     }
     Some(slot)
@@ -831,7 +844,7 @@ fn render_split_pane_header(
                         SplitPaneSlot::Secondary => "secondary_sheet_id",
                     };
                     intents.push_ui("ui.split.toggle", json!({ "enabled": true, param_key: cand_id.as_str() }));
-                    if doc.active_sheet_id.as_ref() == sheet_id {
+                    if focused {
                         intents.push_engine("sheet.select", json!({ "sheet_id": cand_id.as_str(), "mode": "family" }));
                     }
                 }

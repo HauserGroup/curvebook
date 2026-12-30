@@ -4,7 +4,7 @@
 
 use curvebook_doc::{SheetId, SheetSection, TableArchetype, XColumnMode};
 use curvebook_ui_egui::control_io::host_routing::resolve_renderable_sheet_id;
-use curvebook_ui_egui::egui_shell::PendingUiIntents;
+use curvebook_ui_egui::egui_shell::{PendingUiIntents, UiIntent};
 use curvebook_ui_egui::grid_view::{parse_grid_scalar_value, plan_x_column_paste};
 use curvebook_ui_egui::interaction::InlineEditorTarget;
 use curvebook_ui_egui::{ClipboardBundle, FIGURE_CLIPBOARD_DPI, GridCellCoord, OsAdapterStatus, UiOsError};
@@ -87,6 +87,33 @@ impl DesktopHostRuntime {
     /// # Errors
     /// Returns [`DesktopHostError`] if `window_id` is unknown or clipboard serialization fails.
     pub fn cut_selection(&mut self, window_id: DesktopWindowId) -> Result<DesktopEventOutcome, DesktopHostError> {
+        {
+            let win = self.window(window_id)?;
+            if !win.app.inline_editor.active {
+                if win.stage_is_blocked_by_modal_or_overlay() {
+                    return Ok(DesktopEventOutcome {
+                        handled: false,
+                        action: String::from("clipboard.cut_blocked_by_overlay"),
+                        window_id: Some(window_id),
+                        command_id: Some(String::from("edit.cut")),
+                        ..Default::default()
+                    });
+                }
+                let active_ds = win.focused_visible_sheet_id().as_ref().and_then(|id| win.app.document().data_sheet(id));
+                let has_cuttable_selection = active_ds.is_some_and(|ds| {
+                    !ds.frozen && !matches!(win.app.grid.clipboard_target(ds), curvebook_ui_egui::grid_view::GridClipboardTarget::WholeSheetFallback)
+                });
+                if !has_cuttable_selection {
+                    return Ok(DesktopEventOutcome {
+                        handled: false,
+                        action: String::from("clipboard.cut_nothing_selected"),
+                        window_id: Some(window_id),
+                        command_id: Some(String::from("edit.cut")),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
         let copy_out = self.handle_clipboard_copy(window_id)?;
         let isolated = self.is_os_clipboard_isolated(window_id);
         let os_clipboard_ok = isolated
@@ -107,13 +134,37 @@ impl DesktopHostRuntime {
             if matches!(win.app.inline_editor.target, Some(InlineEditorTarget::GridCell { .. } | InlineEditorTarget::GridXCell { .. })) {
                 win.app.grid.tool.editing_buffer = Some(win.app.inline_editor.buffer.clone());
             }
-        } else if let Some(sheet_id) = win.app.document().active_sheet_id.clone()
+        } else if let Some(sheet_id) = win.focused_visible_sheet_id()
             && let Some(ds) = win.app.document().data_sheet(&sheet_id).cloned()
             && !ds.frozen
         {
             let target = win.app.grid.clipboard_target(&ds);
             let x_readonly = matches!(&ds.archetype, TableArchetype::Xy(xy) if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }));
-            if !x_readonly && let Some(x_params) = target.clear_x_cell_request(&ds) {
+            let multi_x_clear = (!x_readonly
+                && win.app.grid.active_cell_for_sheet(&sheet_id).is_none()
+                && matches!(ds.archetype, TableArchetype::Xy(_) | TableArchetype::Survival(_)))
+            .then(|| win.app.grid.active_x_range_for_sheet(&sheet_id))
+            .flatten()
+            .filter(|((ar, asub), (br, bsub))| ar != br || asub != bsub)
+            .and_then(|((ar, asub), (br, bsub))| {
+                let max_row = ds.archetype.row_count().checked_sub(1)?;
+                let r0 = ar.min(br);
+                let r1 = ar.max(br).min(max_row);
+                (r0 <= max_row).then(|| {
+                    json!({
+                        "sheet_id": ds.id.as_str(),
+                        "clear_range": {
+                            "row_start": r0,
+                            "row_end": r1,
+                            "subcol_start": asub.min(bsub),
+                            "subcol_end": asub.max(bsub),
+                        },
+                    })
+                })
+            });
+            if let Some(x_range_params) = multi_x_clear {
+                let _ = win.execute_and_journal("table.setXCells", x_range_params)?;
+            } else if !x_readonly && let Some(x_params) = target.clear_x_cell_request(&ds) {
                 let _ = win.execute_and_journal("table.setXCells", x_params)?;
             } else {
                 let clear_reqs = target.clear_cells_requests(&ds);
@@ -231,29 +282,45 @@ impl DesktopHostRuntime {
         let flavors = self.clipboard_adapter.preferred_flavors();
         let target = {
             let win = self.window_mut(window_id)?;
+            if !win.app.inline_editor.active && win.stage_is_blocked_by_modal_or_overlay() {
+                return Ok(DesktopEventOutcome {
+                    handled: false,
+                    action: String::from("clipboard.copy_blocked_by_overlay"),
+                    window_id: Some(window_id),
+                    command_id: Some(String::from("edit.copy")),
+                    ..Default::default()
+                });
+            }
             if win.app.inline_editor.active {
                 CopyTarget::InlineText(win.app.inline_editor.buffer.clone())
-            } else if let Some(tsv) = win.app.prepare_active_data_sheet_clipboard_tsv()? {
-                CopyTarget::TableTsv(tsv)
-            } else if win.app.document().active_sheet_id.as_ref().is_some_and(|id| win.app.document().result_sheet(id).is_some()) {
-                win.app.copy_active_result_selection_tsv().map_or(CopyTarget::NothingSelected, CopyTarget::TableTsv)
-            } else if let Some(sheet_id) = win
-                .app
-                .document()
-                .active_sheet_id
-                .as_ref()
-                .filter(|id| matches!(win.app.document().sheet_section(id), Some(SheetSection::Graphs | SheetSection::Layouts)))
-                .cloned()
-            {
-                CopyTarget::Bundle {
-                    sheet_id: sheet_id.clone(),
-                    bundle: Box::new(
-                        ClipboardBundle::from_sheet_with_flavors(win.app.session(), &sheet_id, FIGURE_CLIPBOARD_DPI, flavors)
-                            .map_err(DesktopHostError::InvalidInput)?,
-                    ),
-                }
             } else {
-                CopyTarget::NothingSelected
+                let focused_sheet_id = win.focused_visible_sheet_id();
+                if let Some(ds) = focused_sheet_id.as_ref().and_then(|id| win.app.document().data_sheet(id)) {
+                    let dec = win.app.locale_preset.decimal_separator;
+                    let sel = win.app.grid.prepare_clipboard_selection(ds, dec).map_err(curvebook_ui_egui::UiError::Clipboard)?;
+                    CopyTarget::TableTsv(sel.tsv)
+                } else if let Some(rs_id) = focused_sheet_id.as_ref().filter(|id| win.app.document().result_sheet(id).is_some()) {
+                    let outcome = curvebook_ui_egui::dialogs_canvas::copy_result_table_to_clipboard(&mut win.app, rs_id.as_str(), false);
+                    outcome
+                        .handled
+                        .then_some(outcome.command_result)
+                        .flatten()
+                        .and_then(|val| val.get("copied_text").and_then(Value::as_str).map(ToOwned::to_owned))
+                        .filter(|s| !s.is_empty())
+                        .map_or(CopyTarget::NothingSelected, CopyTarget::TableTsv)
+                } else if let Some(sheet_id) =
+                    focused_sheet_id.filter(|id| matches!(win.app.document().sheet_section(id), Some(SheetSection::Graphs | SheetSection::Layouts)))
+                {
+                    CopyTarget::Bundle {
+                        sheet_id: sheet_id.clone(),
+                        bundle: Box::new(
+                            ClipboardBundle::from_sheet_with_flavors(win.app.session(), &sheet_id, FIGURE_CLIPBOARD_DPI, flavors)
+                                .map_err(DesktopHostError::InvalidInput)?,
+                        ),
+                    }
+                } else {
+                    CopyTarget::NothingSelected
+                }
             }
         };
 
@@ -295,11 +362,19 @@ impl DesktopHostRuntime {
     /// Returns an error if the window does not exist or vector/raster clipboard generation fails.
     pub fn handle_clipboard_copy_for_slides(&mut self, window_id: DesktopWindowId, dpi: u16) -> Result<DesktopEventOutcome, DesktopHostError> {
         let sheet_id = {
-            let doc = self.window(window_id)?.app.document();
-            doc.active_sheet_id
-                .as_ref()
+            let win = self.window(window_id)?;
+            if win.stage_is_blocked_by_modal_or_overlay() {
+                return Ok(DesktopEventOutcome {
+                    handled: false,
+                    action: String::from("clipboard.copy_blocked_by_overlay"),
+                    window_id: Some(window_id),
+                    command_id: Some(String::from("ui.clipboard.copyForSlides")),
+                    ..Default::default()
+                });
+            }
+            let doc = win.app.document();
+            win.focused_visible_sheet_id()
                 .filter(|id| matches!(doc.sheet_section(id), Some(SheetSection::Graphs | SheetSection::Layouts)))
-                .cloned()
                 .or_else(|| resolve_renderable_sheet_id(doc))
         };
         let Some(sheet_id) = sheet_id else {
@@ -355,15 +430,26 @@ impl DesktopHostRuntime {
     /// path as Cmd/Ctrl+V there), and paste tabular text into a data table otherwise.
     pub(super) fn handle_menu_paste(&mut self, window_id: DesktopWindowId) -> Result<DesktopEventOutcome, DesktopHostError> {
         let win = self.window_mut(window_id)?;
-        let doc = win.app.document();
-        let on_figure = !win.app.inline_editor.active
-            && doc.active_sheet_id.as_ref().is_some_and(|id| doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some());
-        if !on_figure {
-            return self.handle_clipboard_paste(window_id, None);
+        if !win.app.inline_editor.active && win.stage_is_blocked_by_modal_or_overlay() {
+            return Ok(DesktopEventOutcome {
+                handled: false,
+                action: String::from("clipboard.paste_blocked_by_overlay"),
+                window_id: Some(window_id),
+                command_id: Some(String::from("edit.paste")),
+                ..Default::default()
+            });
         }
+        let focused_sheet_id = win.focused_visible_sheet_id();
+        let figure_target = (!win.app.inline_editor.active)
+            .then_some(focused_sheet_id)
+            .flatten()
+            .filter(|id| win.app.document().graph_sheet(id).is_some() || win.app.document().layout_sheet(id).is_some());
+        let Some(target_sheet_id) = figure_target else {
+            return self.handle_clipboard_paste(window_id, None);
+        };
         let seq_before = win.app.mutation_seq();
         let mut intents = PendingUiIntents::default();
-        intents.push_ui("edit.paste", json!({}));
+        intents.push(UiIntent::CanvasPaste { target_sheet_id, anchor_pt: None });
         win.commit_ui_intent_batch(&mut intents)?
             .into_first_error_result()
             .map_err(|err| DesktopHostError::InvalidInput(err.message().to_owned()))?;
@@ -402,6 +488,9 @@ impl DesktopHostRuntime {
         transpose: bool,
     ) -> Result<DesktopEventOutcome, DesktopHostError> {
         let inline_active = !transpose && start_coord.is_none() && self.window(window_id)?.app.inline_editor.active;
+        if !inline_active && self.window(window_id)?.stage_is_blocked_by_modal_or_overlay() {
+            return Ok(DesktopEventOutcome::window_action(false, window_id, "clipboard.paste_blocked_by_overlay"));
+        }
         let (paste_text, os_note) = match text_override {
             Some(explicit) => (explicit, None),
             None => match self.read_paste_text_from_os_or_cache(window_id, inline_active)? {
@@ -430,9 +519,9 @@ impl DesktopHostRuntime {
         }
 
         let win = self.window_mut(window_id)?;
-        // Refuse tabular paste unless the currently active sheet is a DataSheet; never silently
-        // target a hidden first data sheet when viewing a Results, Info, Graph, or Layout sheet (`CB-1963`).
-        let target_sheet_id = win.app.document().active_sheet_id.as_ref().filter(|id| win.app.document().data_sheet(id).is_some()).cloned();
+        // Refuse tabular paste unless the focused visible sheet is a DataSheet; never silently
+        // target a hidden first data sheet or unfocused split pane (`CB-1963`).
+        let target_sheet_id = win.focused_visible_sheet_id().filter(|id| win.app.document().data_sheet(id).is_some());
 
         let Some(sheet_id) = target_sheet_id else {
             return Ok(DesktopEventOutcome {
@@ -444,9 +533,15 @@ impl DesktopHostRuntime {
         };
 
         let clean_paste = paste_text.strip_prefix('\u{FEFF}').unwrap_or(&paste_text).replace('\0', "");
+        let x_anchor = win
+            .app
+            .grid
+            .active_x_range_for_sheet(&sheet_id)
+            .map(|((ar, asub), (br, bsub))| (ar.min(br), asub.min(bsub)))
+            .or_else(|| win.app.grid.active_x_cell_for_sheet(&sheet_id));
         if start_coord.is_none()
             && win.app.grid.active_cell_for_sheet(&sheet_id).is_none()
-            && let Some((xr, xs)) = win.app.grid.active_x_cell_for_sheet(&sheet_id)
+            && let Some((xr, xs)) = x_anchor
         {
             if transpose {
                 return Err(DesktopHostError::InvalidInput(String::from("Paste Transpose is not supported on X/Time columns.")));
@@ -454,7 +549,23 @@ impl DesktopHostRuntime {
             return Self::paste_text_into_active_x_cell(win, window_id, &sheet_id, xr, xs, &clean_paste, os_note);
         }
 
-        let anchor_coord = start_coord.or_else(|| win.app.grid.paste_anchor_for_sheet(&sheet_id)).unwrap_or_else(|| GridCellCoord::new(0, 0, 0));
+        if start_coord.is_none()
+            && (win.app.grid.has_discontiguous_selection_for_sheet(&sheet_id) || win.app.grid.selected_ranges_for_sheet(&sheet_id).len() > 1)
+        {
+            return Err(DesktopHostError::InvalidInput(String::from(
+                "Cannot paste into a discontiguous selection; select a single cell or contiguous range first.",
+            )));
+        }
+
+        let Some(anchor_coord) = start_coord.or_else(|| win.app.grid.paste_anchor_for_sheet(&sheet_id)) else {
+            win.app.canvas_dialogs.publish_notice(
+                curvebook_ui_egui::NoticeSeverity::Warning,
+                String::from("Select a cell before pasting."),
+                None,
+                Some(curvebook_ui_egui::NoticeKey::Operation(String::from("clipboard"))),
+            );
+            return Ok(DesktopEventOutcome::window_action(false, window_id, "clipboard.paste_no_selection"));
+        };
         let anchor = json!({ "row": anchor_coord.row, "col": anchor_coord.col, "subcol": anchor_coord.subcol });
         let dec_char = win.app.locale_preset.decimal_separator;
         let inferred_delim = if dec_char == ',' && !clean_paste.contains('\t') && clean_paste.contains(';') {
@@ -673,10 +784,21 @@ mod tests {
         let ds_a = rt.window(wid)?.app.document().data_sheet(&SheetId::from("ds-a")).ok_or("missing ds-a")?;
         assert_eq!(ds_a.cell(CellCoord::new(0, 0, 0)).and_then(|c| c.active_number()), Some(0.5));
 
-        // CB-1877: select (8, 3, 0) on ds-a, switch to ds-b without selecting on ds-b; paste must go to (0, 0, 0) on ds-b, NOT (8, 3, 0).
+        // CB-1877 / F14a: select (8, 3, 0) on ds-a, switch to ds-b without selecting on ds-b;
+        // paste must be refused without mutating either (0, 0, 0) or (8, 3, 0), and once (0, 0, 0)
+        // is selected on ds-b, paste writes strictly to (0, 0, 0) while leaving (8, 3, 0) empty.
         rt.window_mut(wid)?.app.execute_command("sheet.select", json!({ "sheet_id": "ds-a" }))?;
         rt.window_mut(wid)?.app.grid.select_single_for_sheet(&SheetId::from("ds-a"), GridCellCoord::new(8, 3, 0));
         rt.window_mut(wid)?.app.execute_command("sheet.select", json!({ "sheet_id": "ds-b" }))?;
+        let b_paste_unselected = rt.handle_clipboard_paste(wid, None)?;
+        assert!(!b_paste_unselected.handled, "paste on unselected ds-b must be refused");
+        assert_eq!(b_paste_unselected.action, "clipboard.paste_no_selection");
+        assert_eq!(rt.window(wid)?.app.canvas_dialogs.status_banner.as_deref(), Some("Select a cell before pasting."));
+        let ds_b_unselected = rt.window(wid)?.app.document().data_sheet(&SheetId::from("ds-b")).ok_or("missing ds-b")?;
+        assert!(ds_b_unselected.cell(CellCoord::new(0, 0, 0)).is_some_and(Cell::is_empty));
+        assert!(ds_b_unselected.cell(CellCoord::new(8, 3, 0)).is_some_and(Cell::is_empty));
+
+        rt.window_mut(wid)?.app.grid.select_single_for_sheet(&SheetId::from("ds-b"), GridCellCoord::new(0, 0, 0));
         let b_paste = rt.handle_clipboard_paste(wid, None)?;
         assert!(b_paste.handled);
         let ds_b = rt.window(wid)?.app.document().data_sheet(&SheetId::from("ds-b")).ok_or("missing ds-b")?;
@@ -850,6 +972,103 @@ mod tests {
         assert_eq!(paste_out.action, "clipboard.paste_os_failed");
         let ds = rt.window(wid)?.app.document().data_sheet(&SheetId::from("ds-1")).ok_or("missing")?;
         assert!(ds.cell(CellCoord::new(0, 1, 0)).is_some_and(Cell::is_empty), "stale copy must not overwrite target cell on OS read error");
+        Ok(())
+    }
+
+    #[test]
+    fn x_range_paste_anchors_at_top_left_and_cut_clears_full_x_range() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_doc::{Cell, DataSheet, ProjectDocument, SubcolumnMode, TableArchetype, XyTable};
+        use curvebook_engine::Session;
+
+        for (anchor, active) in [((0, 0), (2, 0)), ((2, 0), (0, 0))] {
+            let mut xy = XyTable::new(SubcolumnMode::Single, 1, 4)?;
+            for r in 0..4 {
+                xy.x_cells[r][0] = Cell::number((r + 1) as f64);
+            }
+            let mut doc = ProjectDocument::new("XY Range")?;
+            doc.add_data_sheet(DataSheet::new("xy-1", "Curve", TableArchetype::Xy(xy))?)?;
+            let sid = SheetId::from("xy-1");
+            doc.active_sheet_id = Some(sid.clone());
+
+            let stub = Arc::new(StubPlatformClipboardAdapter::new());
+            stub.seed_text("91\n92");
+            let vp = ViewportMetrics::new(960.0, 640.0, 1.0);
+            let mut rt =
+                DesktopHostRuntime::new(DesktopHostConfig { clipboard_adapter: Some(stub), initial_viewport: vp, ..DesktopHostConfig::default() });
+            let wid = rt.open_window_with_session(Session::from_document(doc), vp, false)?;
+            rt.window_mut(wid)?.app.grid.select_x_range_for_sheet(&sid, anchor, active, vec![0, 1, 2]);
+            let out = rt.handle_clipboard_paste(wid, None)?;
+            assert!(out.handled);
+            let ds = rt.window(wid)?.app.document().data_sheet(&sid).ok_or("missing")?;
+            let got: Vec<Option<f64>> = (0..4).map(|r| ds.x_or_time_cell(r, 0).and_then(Cell::active_number)).collect();
+            assert_eq!(got, vec![Some(91.0), Some(92.0), Some(3.0), Some(4.0)], "X range {anchor:?}->{active:?} paste must anchor at row 0");
+
+            rt.window_mut(wid)?.app.grid.select_x_range_for_sheet(&sid, anchor, active, vec![0, 1, 2]);
+            let cut = rt.cut_selection(wid)?;
+            assert!(cut.handled);
+            let ds2 = rt.window(wid)?.app.document().data_sheet(&sid).ok_or("missing")?;
+            let after_cut: Vec<Option<f64>> = (0..4).map(|r| ds2.x_or_time_cell(r, 0).and_then(Cell::active_number)).collect();
+            assert_eq!(after_cut, vec![None, None, None, Some(4.0)], "X range {anchor:?}->{active:?} cut must clear rows 0..=2");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn discontiguous_paste_is_refused_and_unselected_cut_or_overlay_leaves_table_and_clipboard_intact() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_doc::{Cell, CellCoord, ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, TableArchetype};
+        use curvebook_engine::Session;
+
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4)?;
+        for r in 0..4 {
+            col.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64 * 10.0);
+        }
+        let mut doc = ProjectDocument::new("Guards")?;
+        let sid = SheetId::from("ds-1");
+        doc.add_data_sheet(DataSheet::new("ds-1", "Table", TableArchetype::Column(col))?)?;
+        doc.active_sheet_id = Some(sid.clone());
+
+        let stub = Arc::new(StubPlatformClipboardAdapter::new());
+        stub.seed_text("SENTINEL");
+        let vp = ViewportMetrics::new(960.0, 640.0, 1.0);
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+            clipboard_adapter: Some(Arc::clone(&stub) as Arc<dyn curvebook_ui_egui::PlatformClipboardAdapter>),
+            initial_viewport: vp,
+            ..DesktopHostConfig::default()
+        });
+        let wid = rt.open_window_with_session(Session::from_document(doc), vp, false)?;
+
+        // F14b: Cut with no selection must not clobber the clipboard or clear cells.
+        let cut_empty = rt.cut_selection(wid)?;
+        assert!(!cut_empty.handled);
+        assert_eq!(curvebook_ui_egui::PlatformClipboardAdapter::read_text(stub.as_ref())?.text.as_deref(), Some("SENTINEL"));
+
+        // F12: Paste into discontiguous selection (0,0) + (2,0) must return Err and leave gap (1,0) untouched.
+        {
+            let win = rt.window_mut(wid)?;
+            let ds = win.app.document().data_sheet(&sid).ok_or("missing")?.clone();
+            win.app.grid.select_single_for_sheet(&sid, GridCellCoord::new(0, 0, 0));
+            win.app.grid.toggle_cmd_selection(&ds, GridCellCoord::new(2, 0, 0));
+        }
+        stub.seed_text("888\n999");
+        assert!(rt.handle_clipboard_paste(wid, None).is_err(), "discontiguous paste must error");
+        let ds = rt.window(wid)?.app.document().data_sheet(&sid).ok_or("missing")?;
+        assert_eq!(ds.cell(CellCoord::new(0, 0, 0)).and_then(Cell::active_number), Some(10.0));
+        assert_eq!(ds.cell(CellCoord::new(1, 0, 0)).and_then(Cell::active_number), Some(20.0));
+        assert_eq!(ds.cell(CellCoord::new(2, 0, 0)).and_then(Cell::active_number), Some(30.0));
+
+        // F5/F6/F25: Blocking modal or stage-hiding overlay blocks paste, cut, copy, and copyForSlides.
+        rt.window_mut(wid)?.app.grid.select_single_for_sheet(&sid, GridCellCoord::new(0, 0, 0));
+        stub.seed_text("COPY_SENTINEL");
+        rt.window_mut(wid)?.app.nav.gallery.open = true;
+        assert!(!rt.handle_clipboard_paste(wid, None)?.handled);
+        assert!(!rt.cut_selection(wid)?.handled);
+        assert!(!rt.handle_clipboard_copy(wid)?.handled);
+        assert!(!rt.handle_clipboard_copy_for_slides(wid, FIGURE_CLIPBOARD_DPI)?.handled);
+        assert_eq!(curvebook_ui_egui::PlatformClipboardAdapter::read_text(stub.as_ref())?.text.as_deref(), Some("COPY_SENTINEL"));
+        assert_eq!(
+            rt.window(wid)?.app.document().data_sheet(&sid).and_then(|d| d.cell(CellCoord::new(0, 0, 0))).and_then(Cell::active_number),
+            Some(10.0)
+        );
         Ok(())
     }
 }

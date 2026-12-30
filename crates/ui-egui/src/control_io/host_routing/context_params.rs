@@ -10,8 +10,9 @@ use crate::egui_shell::data_grid::resolve_grid_selection;
 
 use super::classify::{next_locale_code, next_preview_filter_name, next_supported_locale_code, next_theme_mode_name};
 use super::sheet_targets::{
-    SheetTargetKind, active_data_sheet_id, first_data_sheet_id, resolve_data_sheet_id, resolve_graph_sheet_id, resolve_layout_sheet_id,
-    resolve_renderable_sheet_id, resolve_result_sheet_id, resolve_sheet_target, sheet_id_obj_or_empty,
+    SheetTargetKind, active_data_sheet_id, active_graph_sheet_id, active_layout_sheet_id, active_renderable_sheet_id, active_result_sheet_id,
+    first_data_sheet_id, is_sheet_stage_interactive, is_stage_hidden_by_overlay, resolve_data_sheet_id, resolve_graph_sheet_id,
+    resolve_layout_sheet_id, resolve_renderable_sheet_id, resolve_result_sheet_id, resolve_sheet_target, sheet_id_obj_or_empty,
 };
 
 /// Canonical PascalCase default canvas-preset parameters (`CB-361`).
@@ -97,28 +98,29 @@ pub(crate) fn ui_command_sheet_target(command_id: &str) -> Option<SheetTargetKin
         | "ui.formatPoints.open"
         | "ui.applyStyleFrom.open"
         | "edit.copyGraphStyle"
-        | "edit.pasteGraphStyle"
         | "ui.graph.pairwise.open"
         | "ui.graph.bubblePlot.open"
         | "ui.graph.insertModelEquation" => Some(SheetTargetKind::Graph),
-        "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" | "ui.layout.distribute" => Some(SheetTargetKind::Layout),
-        "ui.editParams.open"
-        | "ui.result.copyMethodsReport"
-        | "ui.result.inspectDiagnostics"
-        | "ui.result.appendClusterColumn"
-        | "ui.export.resultsCsv.open" => Some(SheetTargetKind::Result),
-        "ui.grid.excludeWithReason" | "ui.select.all" | "ui.select.row" | "ui.select.column" | "ui.select.xColumn" | "ui.select.excludedCells" => {
-            Some(SheetTargetKind::ActiveData)
+        "edit.pasteGraphStyle" => Some(SheetTargetKind::ActiveGraph),
+        "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" => Some(SheetTargetKind::Layout),
+        "ui.layout.distribute" => Some(SheetTargetKind::ActiveLayout),
+        "ui.editParams.open" | "ui.result.copyMethodsReport" | "ui.result.inspectDiagnostics" | "ui.export.resultsCsv.open" => {
+            Some(SheetTargetKind::Result)
         }
-        "ui.analyze.open" | "ui.table.convertArchetype.open" | "ui.graph.create.open" | "ui.export.tableCsv.open" => Some(SheetTargetKind::Data),
-        "ui.table.openFormulaBar" => Some(SheetTargetKind::MvOrData),
+        "ui.result.appendClusterColumn" => Some(SheetTargetKind::ActiveResult),
+        "ui.select.all"
+        | "ui.select.row"
+        | "ui.select.column"
+        | "ui.select.xColumn"
+        | "ui.select.excludedCells"
+        | "ui.table.convertArchetype.open" => Some(SheetTargetKind::ActiveData),
+        "ui.analyze.open" | "ui.graph.create.open" | "ui.export.tableCsv.open" => Some(SheetTargetKind::Data),
+        "ui.table.openFormulaBar" => Some(SheetTargetKind::ActiveMv),
         "ui.clonePipeline.open" | "ui.print.open" => Some(SheetTargetKind::Any),
-        "ui.canvas.preflight"
-        | "ui.export.figure.open"
-        | "ui.embeddedTable.format.open"
-        | "ui.image.format.open"
-        | "ui.clipboard.copyForSlides"
-        | "ui.graph.updateFigureStyle" => Some(SheetTargetKind::Renderable),
+        "ui.canvas.preflight" | "ui.export.figure.open" | "ui.embeddedTable.format.open" | "ui.image.format.open" | "ui.clipboard.copyForSlides" => {
+            Some(SheetTargetKind::Renderable)
+        }
+        "ui.graph.updateFigureStyle" => Some(SheetTargetKind::ActiveRenderable),
         _ => None,
     }
 }
@@ -136,27 +138,29 @@ pub(crate) fn shared_engine_to_ui_route(doc: &ProjectDocument, base_cmd: &str, v
         "graph.setSpec" | "graph.setSeries" => Some(inspector_tab_params(doc, "data")),
         "graph.setAxes" | "graph.setAdditionalTicks" => Some(inspector_tab_params(doc, "axes")),
         "graph.addComparisonBrackets" | "graph.setCompactLetterDisplay" => ui_sheet("ui.graph.pairwise.open", SheetTargetKind::Graph),
-        "graph.setRegressionOverlay" | "graph.addAnnotation" => ui_sheet("ui.graph.insertModelEquation", SheetTargetKind::Graph),
+        "graph.setRegressionOverlay" => ui_sheet("ui.graph.insertModelEquation", SheetTargetKind::Graph),
+        "graph.addAnnotation" => ui_sheet("ui.graph.insertModelEquation", SheetTargetKind::ActiveGraph),
         "graph.formatSelectedPoints" => ui_sheet("ui.formatPoints.open", SheetTargetKind::Graph),
-        "graph.applyCanvasPreset" => {
-            Some((String::from("ui.canvas.applyPreset"), build_canvas_preset_params(resolve_graph_sheet_id(doc), variant, "SingleColumn88mm")))
-        }
-        "layout.applyCanvasPreset" => {
-            Some((String::from("ui.canvas.applyPreset"), build_canvas_preset_params(resolve_layout_sheet_id(doc), variant, "DoubleColumn180mm")))
-        }
+        "graph.applyCanvasPreset" => active_graph_sheet_id(doc)
+            .filter(|id| !doc.is_sheet_frozen(id))
+            .map(|id| (String::from("ui.canvas.applyPreset"), build_canvas_preset_params(Some(id), variant, "SingleColumn88mm"))),
+        "layout.applyCanvasPreset" => active_layout_sheet_id(doc)
+            .filter(|id| !doc.is_sheet_frozen(id))
+            .map(|id| (String::from("ui.canvas.applyPreset"), build_canvas_preset_params(Some(id), variant, "DoubleColumn180mm"))),
         "graph.preflightCheck" => ui_sheet("ui.canvas.preflight", SheetTargetKind::Renderable),
-        "layout.setSpec" | "layout.addPanel" => ui_sheet("ui.layout.composer.open", SheetTargetKind::Layout),
-        "table.excludeCellsWithReason" => ui_sheet("ui.grid.excludeWithReason", SheetTargetKind::ActiveData),
+        "layout.setSpec" => ui_sheet("ui.layout.composer.open", SheetTargetKind::Layout),
+        "layout.addPanel" => ui_sheet("ui.layout.composer.open", SheetTargetKind::ActiveLayout),
+        "table.excludeCellsWithReason" => Some((String::from("ui.grid.excludeWithReason"), json!({}))),
         "table.randomizeGroups" => Some((String::from("ui.table.randomizeGroups"), json!({}))),
         "table.randomSampleRows" => {
-            let params = resolve_data_sheet_id(doc).map_or_else(|| json!({}), |id| json!({ "source_sheet_id": id.as_str() }));
+            let params = active_data_sheet_id(doc).map_or_else(|| json!({}), |id| json!({ "source_sheet_id": id.as_str() }));
             Some((String::from("ui.table.randomSampleRows"), params))
         }
         "table.simulateDistributions" => Some((String::from("ui.table.simulateDistributions"), json!({}))),
-        "table.convertArchetype" | "table.setSubcolumnMode" => ui_sheet("ui.table.convertArchetype.open", SheetTargetKind::Data),
+        "table.convertArchetype" | "table.setSubcolumnMode" => ui_sheet("ui.table.convertArchetype.open", SheetTargetKind::ActiveData),
         "table.importPlateMap" => Some((String::from("ui.import.reshape.open"), json!({ "mode": "Plate96" }))),
         "table.importTidyLong" => Some((String::from("ui.import.reshape.open"), json!({ "mode": "TidyLongPivot" }))),
-        "table.setCalculatedVariable" => ui_sheet("ui.table.openFormulaBar", SheetTargetKind::MvOrData),
+        "table.setCalculatedVariable" => ui_sheet("ui.table.openFormulaBar", SheetTargetKind::ActiveMv),
         _ => None,
     }
 }
@@ -173,9 +177,9 @@ fn inspector_tab_params(doc: &ProjectDocument, tab: &str) -> (String, Value) {
 /// `require_target = true`) and Command Palette routing (with `require_target = false`) (`CB-361`).
 pub(crate) fn build_shared_sheet_engine_params(doc: &ProjectDocument, command_id: &str, require_target: bool) -> Result<Option<Value>, String> {
     if command_id == "layout.alignOrigins" {
-        return match resolve_layout_sheet_id(doc) {
+        return match active_layout_sheet_id(doc).filter(|id| !doc.is_sheet_frozen(id)) {
             Some(id) => Ok(Some(json!({ "sheet_id": id.as_str(), "align": true, "normalize_bounds": true }))),
-            None if require_target => Err(String::from("no layout sheet available for `layout.alignOrigins`")),
+            None if require_target => Err(String::from("no active layout sheet available for `layout.alignOrigins`")),
             None => Ok(Some(json!({ "align": true, "normalize_bounds": true }))),
         };
     }
@@ -285,7 +289,7 @@ pub fn build_sort_rows_params(app: &UiApp, command_id: &str, overrides: Option<&
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
-        .or_else(|| active_data_sheet_id(doc).or_else(|| resolve_data_sheet_id(doc)).map(|id| id.as_str().to_owned()));
+        .or_else(|| (!is_stage_hidden_by_overlay(app)).then(|| active_data_sheet_id(doc)).flatten().map(|id| id.as_str().to_owned()));
 
     let target_ds = resolved_sheet_id.as_deref().and_then(|s| SheetId::try_new(s).ok()).and_then(|sid| doc.data_sheet(&sid));
     if let Some(ref sid_str) = resolved_sheet_id {
@@ -342,19 +346,30 @@ pub fn build_sort_rows_params(app: &UiApp, command_id: &str, overrides: Option<&
 /// Build contextual default parameters for menu/toolbar/palette commands (always returns a JSON object, never `Value::Null`).
 #[must_use]
 pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
+    if !is_sheet_stage_interactive(app) && crate::menus::tooltips::command_requires_visible_stage(command_id) {
+        return json!({});
+    }
     let doc = app.document();
     let active_sheet = doc.active_sheet_id.as_ref().map(SheetId::as_str);
     let active_data = first_data_sheet_id(doc);
     let active_graph = resolve_graph_sheet_id(doc);
+    let strict_graph = active_graph_sheet_id(doc);
     let active_layout = resolve_layout_sheet_id(doc);
+    let strict_layout = active_layout_sheet_id(doc);
     let active_render = resolve_renderable_sheet_id(doc);
+    let strict_render = active_renderable_sheet_id(doc);
     let active_result = resolve_result_sheet_id(doc);
+    let strict_result = active_result_sheet_id(doc);
 
     let data_str = active_data.as_ref().map(SheetId::as_str);
     let graph_str = active_graph.as_ref().map(SheetId::as_str);
+    let strict_graph_str = strict_graph.as_ref().map(SheetId::as_str);
     let layout_str = active_layout.as_ref().map(SheetId::as_str);
+    let strict_layout_str = strict_layout.as_ref().map(SheetId::as_str);
     let render_str = active_render.as_ref().map(SheetId::as_str);
+    let strict_render_str = strict_render.as_ref().map(SheetId::as_str);
     let result_str = active_result.as_ref().map(SheetId::as_str);
+    let strict_result_str = strict_result.as_ref().map(SheetId::as_str);
 
     match command_id {
         "sheet.createData" => json!({ "kind": "xy", "title": "Data Table", "auto_family": true }),
@@ -372,30 +387,27 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
         }
         "sheet.extractResultTab" => json!({ "result_sheet_id": result_str }),
         "graph.create" => json!({ "data_sheet_id": data_str, "title": "Graph" }),
-        "graph.initialize"
-        | "graph.preflightCheck"
-        | "graph.setAxes"
-        | "graph.setKind"
-        | "graph.setSpec"
-        | "graph.setSeries"
-        | "graph.restoreAdvisories" => {
+        "graph.initialize" | "graph.preflightCheck" | "graph.setAxes" | "graph.setKind" | "graph.setSpec" | "graph.setSeries" => {
             json!({ "sheet_id": graph_str })
         }
-        "graph.updateFigureStyle" => json!({ "sheet_id": active_render }),
-        "graph.dismissAdvisory" => json!({ "sheet_id": graph_str, "code": "advisory_overplotting" }),
-        "graph.setDirectLabelOffset" => json!({ "sheet_id": graph_str, "series_index": 0, "offset_pt": [0.0, 0.0] }),
-        "graph.linkAxes" => json!({ "axis": "y", "sheet_ids": [graph_str] }),
-        "graph.unlinkAxes" => json!({ "sheet_id": graph_str, "axis": "y" }),
-        "graph.addAnnotation" => json!({ "sheet_id": graph_str, "text": "Annotation", "x_pt": 72.0, "y_pt": 72.0 }),
+        "graph.restoreAdvisories" => sheet_id_obj_or_empty(strict_graph),
+        "graph.updateFigureStyle" => json!({ "sheet_id": strict_render_str }),
+        "graph.dismissAdvisory" => json!({ "sheet_id": strict_graph_str, "code": "advisory_overplotting" }),
+        "graph.setDirectLabelOffset" => json!({ "sheet_id": strict_graph_str, "series_index": 0, "offset_pt": [0.0, 0.0] }),
+        "graph.linkAxes" => json!({ "axis": "y", "sheet_ids": strict_graph_str.into_iter().collect::<Vec<_>>() }),
+        "graph.unlinkAxes" => json!({ "sheet_id": strict_graph_str, "axis": "y" }),
+        "graph.addAnnotation" => json!({ "sheet_id": strict_graph_str, "text": "Annotation", "x_pt": 72.0, "y_pt": 72.0 }),
         "graph.applyStyleFrom" => json!({
             "target_sheet_id": graph_str,
             "source_sheet_id": doc.graph_sheets.first().map(|s| s.id.as_str()),
         }),
-        "graph.applyCanvasPreset" | "ui.canvas.applyPreset" => build_canvas_preset_params(active_render, None, "SingleColumn88mm"),
+        "graph.applyCanvasPreset" => build_canvas_preset_params(strict_graph, None, "SingleColumn88mm"),
+        "ui.canvas.applyPreset" => build_canvas_preset_params(strict_render, None, "SingleColumn88mm"),
         "layout.create" => json!({ "title": "Layout" }),
-        "layout.alignOrigins" => json!({ "sheet_id": layout_str, "align": true, "normalize_bounds": true }),
-        "layout.applyCanvasPreset" => build_canvas_preset_params(active_layout, None, "DoubleColumn180mm"),
-        "layout.addPanel" | "layout.setSpec" => json!({ "sheet_id": layout_str }),
+        "layout.alignOrigins" => json!({ "sheet_id": strict_layout_str, "align": true, "normalize_bounds": true }),
+        "layout.applyCanvasPreset" => build_canvas_preset_params(strict_layout, None, "DoubleColumn180mm"),
+        "layout.addPanel" => json!({ "sheet_id": strict_layout_str }),
+        "layout.setSpec" => json!({ "sheet_id": layout_str }),
         "table.clearCells" | "table.excludeCells" => {
             let sheet_sid = active_data_sheet_id(doc);
             let data_str = sheet_sid.as_ref().map(SheetId::as_str);
@@ -412,10 +424,11 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
                 },
             }
         }
-        "ui.grid.excludeWithReason" | "ui.select.all" | "ui.select.row" | "ui.select.column" | "ui.select.xColumn" | "ui.select.excludedCells" => {
+        "ui.grid.excludeWithReason" => json!({}),
+        "ui.select.all" | "ui.select.row" | "ui.select.column" | "ui.select.xColumn" | "ui.select.excludedCells" => {
             sheet_id_obj_or_empty(active_data_sheet_id(doc))
         }
-        "table.pasteTranspose" => json!({ "sheet_id": active_data_sheet_id(doc).as_ref().map(SheetId::as_str).or(data_str) }),
+        "table.pasteTranspose" => sheet_id_obj_or_empty(active_data_sheet_id(doc)),
         "table.sortRows" | "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles" => {
             build_sort_rows_params(app, command_id, None)
         }
@@ -425,11 +438,10 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
         "analysis.run" | "stats.run" | "fit.run" | "transform.run" | "analysis.add" => {
             json!({ "source_sheet_id": data_str, "kind": "descriptive_stats" })
         }
-        "analysis.exportJson"
-        | "analysis.exportCsv"
-        | "ui.result.copyMethodsReport"
-        | "ui.result.inspectDiagnostics"
-        | "ui.result.appendClusterColumn" => json!({ "sheet_id": result_str }),
+        "analysis.exportJson" | "analysis.exportCsv" | "ui.result.copyMethodsReport" | "ui.result.inspectDiagnostics" => {
+            json!({ "sheet_id": result_str })
+        }
+        "ui.result.appendClusterColumn" => json!({ "sheet_id": strict_result_str }),
         "result.generateReport" => json!({ "result_sheet_id": result_str }),
         "project.createCheckpoint" => json!({ "name": "Checkpoint" }),
         "ui.theme.set" | "ui.locale.set" | "ui.previewFilter.set" | "ui.workspace.preset" => {

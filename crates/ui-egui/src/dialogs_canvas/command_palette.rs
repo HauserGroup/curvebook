@@ -350,9 +350,9 @@ fn format_schema_params_doc(schema: &Value, fallback: &str) -> String {
 
 fn build_default_params(command_id: &str, session: Option<&Session>) -> Value {
     use crate::control_io::host_routing::{
-        build_brush_point_params_for_doc, build_canvas_preset_params, first_data_sheet_id, resolve_any_sheet_id, resolve_graph_sheet_id,
-        resolve_layout_sheet_id, resolve_renderable_sheet_id, resolve_result_sheet_id, resolve_sheet_target, sheet_id_obj_or_empty,
-        ui_command_sheet_target,
+        active_graph_sheet_id, active_layout_sheet_id, active_renderable_sheet_id, build_brush_point_params_for_doc, build_canvas_preset_params,
+        first_data_sheet_id, resolve_any_sheet_id, resolve_graph_sheet_id, resolve_layout_sheet_id, resolve_renderable_sheet_id,
+        resolve_result_sheet_id, resolve_sheet_target, sheet_id_obj_or_empty, ui_command_sheet_target,
     };
 
     let Some(doc) = session.map(Session::document) else {
@@ -363,9 +363,9 @@ fn build_default_params(command_id: &str, session: Option<&Session>) -> Value {
     }
     if matches!(command_id, "ui.canvas.applyPreset" | "graph.applyCanvasPreset" | "layout.applyCanvasPreset") {
         let target = match command_id {
-            "graph.applyCanvasPreset" => resolve_graph_sheet_id(doc),
-            "layout.applyCanvasPreset" => resolve_layout_sheet_id(doc),
-            _ => resolve_renderable_sheet_id(doc),
+            "graph.applyCanvasPreset" => active_graph_sheet_id(doc),
+            "layout.applyCanvasPreset" => active_layout_sheet_id(doc),
+            _ => active_renderable_sheet_id(doc),
         };
         return build_canvas_preset_params(target, None, "SingleColumn88mm");
     }

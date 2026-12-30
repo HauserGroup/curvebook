@@ -189,10 +189,29 @@ pub(crate) fn execute_split_toggle(app: &mut UiApp, req: SplitToggleRequest) -> 
     if let Some(s_id) = secondary_opt {
         app.split.secondary_sheet_id = Some(s_id);
     }
-
-    let doc = app.session.document();
+    use crate::egui_shell::center_stage::SplitPaneSlot;
+    let mut select_primary: Option<SheetId> = None;
     let (primary, secondary) = if app.split.enabled {
+        let doc = app.session.document();
         let (p, s) = app.shell.split.materialize_sheets(doc);
+        if is_swap {
+            app.shell.egui_views.center_stage.focused_split_pane = match app.shell.egui_views.center_stage.focused_split_pane {
+                SplitPaneSlot::Primary => SplitPaneSlot::Secondary,
+                SplitPaneSlot::Secondary => SplitPaneSlot::Primary,
+            };
+        } else {
+            let active = doc.active_sheet_id.as_ref();
+            if active.is_some() && active == s.as_ref() && p != s {
+                app.shell.egui_views.center_stage.focused_split_pane = SplitPaneSlot::Secondary;
+            } else if active.is_some() && active == p.as_ref() {
+                if !was_enabled || p != s {
+                    app.shell.egui_views.center_stage.focused_split_pane = SplitPaneSlot::Primary;
+                }
+            } else {
+                app.shell.egui_views.center_stage.focused_split_pane = SplitPaneSlot::Primary;
+                select_primary = p.clone();
+            }
+        }
         let is_data_graph_pair =
             p.as_ref().is_some_and(|id| doc.data_sheet(id).is_some()) && s.as_ref().is_some_and(|id| doc.graph_sheet(id).is_some());
         if !is_swap && (auto_pin_graph_opt == Some(true) || (!was_enabled && is_data_graph_pair && auto_pin_graph_opt != Some(false))) {
@@ -214,10 +233,21 @@ pub(crate) fn execute_split_toggle(app: &mut UiApp, req: SplitToggleRequest) -> 
         }
         (p, s)
     } else {
+        app.shell.egui_views.center_stage.focused_split_pane = SplitPaneSlot::Primary;
+        let doc = app.session.document();
         app.shell.split.sync_pin_invariants(doc);
         app.split.resolve_sheets(doc)
     };
+    if let Some(primary_id) = select_primary {
+        let _ = app.execute_session_ui_cmd("sheet.select", json!({ "sheet_id": primary_id.as_str() }));
+        let doc = app.session.document();
+        if !is_swap && auto_pin_graph_opt == Some(false) {
+            app.shell.split.inspector_target_sheet_id = doc.active_sheet_id.clone();
+        }
+        app.shell.split.sync_pin_invariants(doc);
+    }
 
+    let doc = app.session.document();
     Ok(SplitToggleOutcome {
         enabled: app.split.enabled,
         ratio: app.split.ratio,

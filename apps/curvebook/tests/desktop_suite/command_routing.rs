@@ -179,6 +179,47 @@ fn registry_sweep_routes_every_engine_and_ui_command_without_null_params() -> Re
     let all_ids = collect_all_desktop_command_ids(&base_app);
     assert!(all_ids.len() >= cmd::registry().len() + UI_COMMANDS.len());
 
+    let target_sheet_for = |cmd_id: &str| match cmd_id {
+        "table.setVariableRole"
+        | "table.recodeLevels"
+        | "table.setCategoricalOrder"
+        | "table.unlinkCalculatedVariable"
+        | "table.setCalculatedVariable"
+        | "ui.table.recodeLevels.open"
+        | "ui.table.openFormulaBar" => "data-mv",
+        "edit.pasteResultTable"
+        | "graph.addAnnotation"
+        | "graph.applyCanvasPreset"
+        | "ui.canvas.applyPreset"
+        | "graph.insertImage"
+        | "graph.updateFigureStyle"
+        | "graph.restoreAdvisories"
+        | "graph.dismissAdvisory"
+        | "graph.setDirectLabelOffset"
+        | "graph.linkAxes"
+        | "graph.unlinkAxes" => "graph-xy",
+        "layout.addPanel"
+        | "layout.alignOrigins"
+        | "layout.applyCanvasPreset"
+        | "layout.distribute"
+        | "layout.equalizeScaling"
+        | "layout.insertImage"
+        | "layout.reorderPanel"
+        | "layout.removePanel" => "layout-1",
+        _ => "data-xy",
+    };
+    let build_app_on = |sheet_id: &str| -> Result<UiApp, Box<dyn std::error::Error>> {
+        let mut app = build_populated_routing_app()?;
+        app.execute_command("sheet.select", json!({ "sheet_id": sheet_id }))?;
+        if sheet_id.starts_with("data-") {
+            app.grid.select_single_for_sheet(&SheetId::new(sheet_id), CellCoord::new(0, 0, 0).into());
+        }
+        Ok(app)
+    };
+    let mv_app = build_app_on("data-mv")?;
+    let graph_app = build_app_on("graph-xy")?;
+    let layout_app = build_app_on("layout-1")?;
+
     let empty_app = UiApp::new();
     for cmd_id in &all_ids {
         if let Ok(DesktopCommandRoute::EngineCommand { params, .. } | DesktopCommandRoute::UiCommand { params, .. }) =
@@ -186,7 +227,13 @@ fn registry_sweep_routes_every_engine_and_ui_command_without_null_params() -> Re
         {
             assert!(!params.is_null(), "`{cmd_id}` resolved to Null on empty doc");
         }
-        match resolve_desktop_command_route(&base_app, None, cmd_id).map_err(|e| format!("`{cmd_id}` route: {e}"))? {
+        let route_app = match target_sheet_for(cmd_id) {
+            "data-mv" => &mv_app,
+            "graph-xy" => &graph_app,
+            "layout-1" => &layout_app,
+            _ => &base_app,
+        };
+        match resolve_desktop_command_route(route_app, None, cmd_id).map_err(|e| format!("`{cmd_id}` route: {e}"))? {
             DesktopCommandRoute::EngineCommand { engine_command_id, params } => {
                 assert!(params.is_object(), "`{cmd_id}` -> `{engine_command_id}` params must be object");
                 let spec = cmd::registry().get(&engine_command_id).ok_or_else(|| format!("unknown `{engine_command_id}`"))?;
@@ -204,8 +251,14 @@ fn registry_sweep_routes_every_engine_and_ui_command_without_null_params() -> Re
     for cmd_id in &all_ids {
         let mut fresh = Session::from_document(base_doc.clone());
         let _ = fresh.execute("table.setCell", json!({ "sheet_id": "data-xy", "row": 0, "col": 0, "value": 10.5 }));
+        let active_sheet = target_sheet_for(cmd_id);
+        if active_sheet != "data-xy" {
+            let _ = fresh.execute("sheet.select", json!({ "sheet_id": active_sheet }));
+        }
         let (mut rt, wid) = spawn_routing_window(fresh)?;
-        rt.window_mut(wid)?.app_mut().grid.select_single_for_sheet(&SheetId::new("data-xy"), CellCoord::new(0, 0, 0).into());
+        if active_sheet.starts_with("data-") {
+            rt.window_mut(wid)?.app_mut().grid.select_single_for_sheet(&SheetId::new(active_sheet), CellCoord::new(0, 0, 0).into());
+        }
         if matches!(cmd_id.as_str(), "edit.paste" | "table.pasteTranspose") {
             rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("edit.copy") })?;
         }
@@ -316,6 +369,7 @@ fn submenu_variants_and_diagnostics_route_and_persist_preferences() -> Result<()
     rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("ui.locale.set:de") })?;
     assert!(rt.window(wid)?.app().locale == "de" && persist_calls.load(Ordering::Relaxed) >= 2);
 
+    rt.window_mut(wid)?.app_mut().execute_command("sheet.select", json!({ "sheet_id": "graph-xy" }))?;
     rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("ui.canvas.applyPreset:DoubleColumn180mm") })?;
     let g_size = rt.window(wid)?.app().document().graph_sheet(&SheetId::new("graph-xy")).ok_or("missing graph-xy")?.spec.canvas_size_pt;
     let exp = FigureCanvasPreset::DoubleColumn180mm.dimensions_pt();

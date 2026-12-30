@@ -593,10 +593,10 @@ mod aud09_remediation_tests {
         cdoc.graph_sheets.push(GraphSheet::new_uninitialized_for_data(SheetId::new("g-1"), &ds).unwrap());
         cdoc.layout_sheets.push(layout);
         cdoc.active_sheet_id = Some(SheetId::new("lay-1"));
-        let sess = curvebook_engine::Session::from_document(cdoc);
-        let intent = CommandPaletteState { query: String::from("graph.applyCanvasPreset"), ..Default::default() }
-            .activate_selected_for_session(Some(&sess))
-            .unwrap();
+        let pal = CommandPaletteState { query: String::from("graph.applyCanvasPreset"), ..Default::default() };
+        assert!(pal.activate_selected_for_session(Some(&curvebook_engine::Session::from_document(cdoc.clone()))).is_none());
+        cdoc.active_sheet_id = Some(SheetId::new("g-1"));
+        let intent = pal.activate_selected_for_session(Some(&curvebook_engine::Session::from_document(cdoc))).unwrap();
         assert_eq!((intent.command_id.as_str(), &intent.params["sheet_id"]), ("graph.applyCanvasPreset", &json!("g-1")));
 
         let cgt = ChangeGraphTypeState {

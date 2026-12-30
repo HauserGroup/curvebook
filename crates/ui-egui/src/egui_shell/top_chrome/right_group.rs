@@ -10,8 +10,8 @@ use serde_json::json;
 use crate::UiApp;
 use crate::dialogs_canvas::{ActiveDialog, SplitWorkspaceState};
 use crate::egui_shell::command_palette::{
-    SEARCH_EMPTY_SUBTITLE, commit_unified_search_item, disabled_reason_for_item, paint_inline_ghost_completion, paint_unified_search_row_content,
-    render_search_empty_state, select_empty_search_quip,
+    SEARCH_EMPTY_SUBTITLE, commit_unified_search_item_with_live, disabled_reason_for_item, paint_inline_ghost_completion,
+    paint_unified_search_row_content, render_search_empty_state, resolve_palette_route, select_empty_search_quip,
 };
 use crate::egui_shell::top_bar_fit::SearchVisibility;
 use crate::egui_shell::ui_kit::{InteractiveChromeSpec, LinkButtonSpec, TooltipSpec, link_button, paint_interactive_chrome_with_focus, show_tooltip};
@@ -23,7 +23,8 @@ use crate::tr;
 
 use super::icons::{CommandPaletteIconSpec, SplitIconSpec, render_command_palette_icon_button, render_split_icon_button};
 use super::{
-    DropdownMenuContainerSpec, Tier1Anchors, Tier1BarInput, Tier1PopupsInput, TopChromeEguiState, modal_reason, record_dropdown_menu_container,
+    DropdownMenuContainerSpec, Tier1Anchors, Tier1BarInput, Tier1PopupsInput, TopChromeEguiState, TopChromeLiveViews, modal_reason,
+    record_dropdown_menu_container,
 };
 
 #[derive(Clone, Copy)]
@@ -56,6 +57,7 @@ pub(super) fn render_unified_right_group(
                         app,
                         tokens,
                         search_recents: ctx_in.search_recents,
+                        live: ctx_in.live,
                         base_label,
                         plat_shortcut: &plat_shortcut,
                         tip_text,
@@ -128,6 +130,7 @@ struct InlineSearchCapsuleSpec<'a> {
     app: &'a UiApp,
     tokens: &'a Tokens,
     search_recents: &'a SearchRecents,
+    live: TopChromeLiveViews,
     base_label: &'a str,
     plat_shortcut: &'a str,
     tip_text: &'a str,
@@ -142,12 +145,12 @@ fn render_inline_search_capsule(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> Rect {
-    let InlineSearchCapsuleSpec { app, tokens, search_recents, base_label, plat_shortcut, tip_text, selected, enabled } = spec;
+    let InlineSearchCapsuleSpec { app, tokens, search_recents, live, base_label, plat_shortcut, tip_text, selected, enabled } = spec;
     let search_input_id = Id::unique("egui_shell.toolbar.search_input");
     let input_focused = ui.ctx().memory(|m| m.focused()) == Some(search_input_id);
 
     if enabled && (state.search_dropdown_open || input_focused) {
-        consume_inline_search_keys(ui.ctx(), app, state, search_recents, search_input_id, intents);
+        consume_inline_search_keys(ui.ctx(), app, live, state, search_recents, search_input_id, intents);
     }
 
     let sc_font_pt = crate::egui_shell::fonts::SHORTCUT_PILL_FONT_PT;
@@ -296,9 +299,29 @@ fn render_inline_search_capsule(
     capsule_resp.response.rect
 }
 
+pub(crate) fn query_inline_search_items(
+    app: &UiApp,
+    live: TopChromeLiveViews,
+    cache: &mut crate::search_engine::UnifiedQueryCache,
+    query: &str,
+    recents: &SearchRecents,
+) -> Vec<crate::search_engine::UnifiedSearchItem> {
+    let mut items = cache.query(app, query, 10, recents).to_vec();
+    for item in &mut items {
+        if let UnifiedSearchAction::RunCommand { command_id, is_ui_command } = &item.action {
+            let live_ok = live.ui_command_enabled(app, command_id);
+            let route_ok = matches!(command_id.as_str(), "sheet.delete" | "ui.info.removeConstant")
+                || resolve_palette_route(app, command_id, *is_ui_command).is_some();
+            item.enabled = command_id != "ui.result.applyRemediation" && live_ok && route_ok;
+        }
+    }
+    items
+}
+
 fn consume_inline_search_keys(
     ctx: &egui::Context,
     app: &UiApp,
+    live: TopChromeLiveViews,
     state: &mut TopChromeEguiState,
     search_recents: &SearchRecents,
     search_input_id: Id,
@@ -309,7 +332,7 @@ fn consume_inline_search_keys(
         ctx.memory_mut(|m| m.surrender_focus(search_input_id));
         return;
     }
-    let items = state.query_cache.query(app, &state.search_query, 10, search_recents).to_vec();
+    let items = query_inline_search_items(app, live, &mut state.query_cache, &state.search_query, search_recents);
     if !items.is_empty() && state.search_selected_index >= items.len() {
         state.search_selected_index = items.len() - 1;
     }
@@ -334,7 +357,7 @@ fn consume_inline_search_keys(
         && let Some(item) = items.get(state.search_selected_index)
         && item.enabled
     {
-        commit_unified_search_item(app, item, intents);
+        commit_unified_search_item_with_live(app, Some(live), item, intents);
         state.search_dropdown_open = false;
         state.search_query.clear();
         ctx.memory_mut(|m| m.surrender_focus(search_input_id));
@@ -349,7 +372,7 @@ pub(super) fn render_inline_search_dropdown(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let items = state.query_cache.query(input.app, &state.search_query, 10, input.search_recents).to_vec();
+    let items = query_inline_search_items(input.app, input.live, &mut state.query_cache, &state.search_query, input.search_recents);
     if items.is_empty() {
         state.search_selected_index = 0;
     } else if state.search_selected_index >= items.len() {
@@ -467,7 +490,7 @@ pub(super) fn render_inline_search_dropdown(
                                 ActionRank::Secondary,
                             );
                             if resp.clicked() && item.enabled {
-                                commit_unified_search_item(input.app, item, intents);
+                                commit_unified_search_item_with_live(input.app, Some(input.live), item, intents);
                                 state.search_dropdown_open = false;
                                 state.search_query.clear();
                             }

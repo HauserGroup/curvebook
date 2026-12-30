@@ -501,7 +501,7 @@ impl CurveBookNativeApp {
                 "ui.pointer_gesture" => self.try_enqueue_live_pointer_gesture(ctx, deferred, parsed, &mut post_hook),
                 "ui.type_text" => self.try_enqueue_live_type_text(ctx, deferred, parsed),
                 "ui.press_key" => self.try_enqueue_live_press_key(ctx, deferred.req, parsed),
-                "ui.switch_tab" => self.try_dispatch_live_switch_tab(deferred, parsed, &mut post_hook),
+                "ui.switch_tab" => self.try_dispatch_live_switch_tab(ctx, deferred, parsed, &mut post_hook),
                 _ => {
                     let res = self.dispatch_single_live_request(
                         &deferred.req.raw_bytes,
@@ -933,7 +933,8 @@ impl CurveBookNativeApp {
             Err(err) => return Self::send_live_engine_err_val(deferred.req, parsed.id, err),
         };
         let clear_first = clear_param.unwrap_or_else(|| widget_id.is_some() && !(is_x_cell_target || is_y_cell_target));
-        let inline_open = win.app().egui_views.column_grid.inline_edit.is_some();
+        let inline_open =
+            win.app().egui_views.column_grid.inline_edit.is_some() || win.app().egui_views.center_stage.secondary_column_grid.inline_edit.is_some();
         let mut batches = click_prefix_batches;
         batches.extend(control_bridge::build_type_text_batches(&text, clear_first, submit, is_x_cell_target, is_y_cell_target, inline_open));
         self.begin_pending_live_action(
@@ -970,6 +971,7 @@ impl CurveBookNativeApp {
 
     fn try_dispatch_live_switch_tab(
         &mut self,
+        ctx: &egui::Context,
         deferred: DeferredLiveRequest,
         parsed: ControlRequest,
         post_hook: &mut Option<LiveControlPostHook>,
@@ -1014,15 +1016,11 @@ impl CurveBookNativeApp {
         let baseline = self.capture_mutation_baseline();
 
         if matches!(tab_params.target, control_bridge::ParsedSwitchTabTarget::Sheet(_))
-            && let Ok(win) = self.runtime.window_mut(win_id)
-            && win.app().inline_editor.active
-            && let Err(err) = win.run_direct_live_mutation("ui.switch_tab", |app| {
-                control_bridge::commit_active_grid_inline_edit(app);
-                Ok(())
-            })
+            && self.runtime.window(win_id).is_ok_and(crate::desktop_host::DesktopWindowSession::has_open_grid_inline_edit)
+            && let Err(msg) = self.flush_pending_grid_inline_edit(Some(ctx), win_id)
         {
             self.invoke_live_post_hook(post_hook, "ui.switch_tab", baseline, false);
-            return Self::send_live_engine_err_val(deferred.req, parsed.id, err);
+            return Self::send_live_engine_error(deferred.req, parsed.id, curvebook_doc::ErrorCode::IoError, msg);
         }
 
         if let control_bridge::ParsedSwitchTabTarget::Tab(tab_id) = tab_params.target {

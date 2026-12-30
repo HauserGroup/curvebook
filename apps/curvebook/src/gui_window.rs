@@ -161,63 +161,81 @@ struct MacMenuFingerprint {
     mutation_seq: u64,
     locale: String,
     shortcuts_revision: u64,
-    in_window_menus: bool,
     active_sheet_id: Option<curvebook_doc::SheetId>,
-    inline_editor_active: bool,
+    focused_sheet_id: Option<curvebook_doc::SheetId>,
+    selection_sheet_id: Option<curvebook_doc::SheetId>,
     undo_depth: usize,
     redo_depth: usize,
-    is_dirty: bool,
-    has_active_grid_cell: bool,
-    has_pending_studio_edit: bool,
     layout_panel_reorder_enabled: bool,
-    text_edit_focused: bool,
-    has_blocking_modal: bool,
+    flags: u32,
 }
 
 #[cfg(any(target_os = "macos", test))]
 impl MacMenuFingerprint {
-    fn layout_panel_reorder_enabled(app: &curvebook_ui_egui::UiApp) -> bool {
-        curvebook_ui_egui::egui_shell::top_chrome::TopChromeLiveViews::from_app_and_views(app, &app.egui_views).layout_panel_reorder_enabled
+    fn pack_flags(
+        win: &crate::desktop_host::DesktopWindowSession,
+        gating: crate::mac_menu::MacMenuGating,
+        focused: Option<&curvebook_doc::SheetId>,
+    ) -> (bool, u32) {
+        let app = win.app();
+        let cs = &app.egui_views.center_stage;
+        let live = curvebook_ui_egui::egui_shell::top_chrome::TopChromeLiveViews::from_app_and_views(app, &app.egui_views);
+        let bits = [
+            win.in_window_menus(),
+            app.inline_editor.active,
+            app.session().is_dirty(),
+            app.grid.tool.active.is_some(),
+            app.egui_views.has_pending_edit(app.document()),
+            gating.text_edit_focused,
+            gating.has_blocking_modal,
+            app.split.enabled,
+            cs.focused_split_pane == curvebook_ui_egui::egui_shell::center_stage::SplitPaneSlot::Secondary,
+            focused.is_some_and(|id| app.grid.active_x_cell_for_sheet(id).is_some())
+                || cs.secondary_column_grid.inline_edit.is_some()
+                || cs.secondary_results_view.selected_cell.is_some(),
+            app.nav.welcome.open,
+            app.nav.gallery.open,
+            app.egui_views.launcher_open,
+            live.info_remove_constant_enabled,
+            app.copied_graph_style.is_some(),
+        ];
+        (live.layout_panel_reorder_enabled, bits.iter().enumerate().fold(0u32, |acc, (i, &b)| acc | (u32::from(b) << i)))
     }
 
     fn capture(win: &crate::desktop_host::DesktopWindowSession, gating: crate::mac_menu::MacMenuGating) -> Self {
         let app = win.app();
+        let focused_sheet_id = win.focused_visible_sheet_id();
+        let (layout_panel_reorder_enabled, flags) = Self::pack_flags(win, gating, focused_sheet_id.as_ref());
         Self {
             window_id: win.id(),
             mutation_seq: app.mutation_seq(),
             locale: app.locale.clone(),
             shortcuts_revision: app.shortcuts.revision(),
-            in_window_menus: win.in_window_menus(),
             active_sheet_id: app.document().active_sheet_id.clone(),
-            inline_editor_active: app.inline_editor.active,
+            focused_sheet_id,
+            selection_sheet_id: app.grid.selection_sheet_id().cloned(),
             undo_depth: app.session().undo_depth(),
             redo_depth: app.session().redo_depth(),
-            is_dirty: app.session().is_dirty(),
-            has_active_grid_cell: app.grid.tool.active.is_some(),
-            has_pending_studio_edit: app.egui_views.has_pending_edit(app.document()),
-            layout_panel_reorder_enabled: Self::layout_panel_reorder_enabled(app),
-            text_edit_focused: gating.text_edit_focused,
-            has_blocking_modal: gating.has_blocking_modal,
+            layout_panel_reorder_enabled,
+            flags,
         }
     }
 
     fn matches_window(&self, win: &crate::desktop_host::DesktopWindowSession, gating: crate::mac_menu::MacMenuGating) -> bool {
         let app = win.app();
+        let focused = win.focused_visible_sheet_id();
+        let (reorder, flags) = Self::pack_flags(win, gating, focused.as_ref());
         self.window_id == win.id()
             && self.mutation_seq == app.mutation_seq()
             && self.locale == app.locale
             && self.shortcuts_revision == app.shortcuts.revision()
-            && self.in_window_menus == win.in_window_menus()
             && self.active_sheet_id.as_ref() == app.document().active_sheet_id.as_ref()
-            && self.inline_editor_active == app.inline_editor.active
+            && self.focused_sheet_id == focused
+            && self.selection_sheet_id.as_ref() == app.grid.selection_sheet_id()
             && self.undo_depth == app.session().undo_depth()
             && self.redo_depth == app.session().redo_depth()
-            && self.is_dirty == app.session().is_dirty()
-            && self.has_active_grid_cell == app.grid.tool.active.is_some()
-            && self.has_pending_studio_edit == app.egui_views.has_pending_edit(app.document())
-            && self.layout_panel_reorder_enabled == Self::layout_panel_reorder_enabled(app)
-            && self.text_edit_focused == gating.text_edit_focused
-            && self.has_blocking_modal == gating.has_blocking_modal
+            && self.layout_panel_reorder_enabled == reorder
+            && self.flags == flags
     }
 }
 

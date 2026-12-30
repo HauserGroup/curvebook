@@ -1698,8 +1698,14 @@ fn r10_32_paste_transpose_via_edit_menu_and_grid_context_menu_with_undo() -> Tes
     let pt_ctx_frozen = driver.frame_meta().find_by_widget_id("grid.ctx.paste_transpose").ok_or("frozen paste_transpose")?;
     assert!(!pt_ctx_frozen.enabled && pt_ctx_frozen.disabled_reason.is_some());
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
-    click_seq(&mut driver, &["menu.edit", "menu.edit.paste_special"])?;
-    assert!(!widget_enabled(&driver, "menu.table.pasteTranspose")?);
+    driver.click_widget_id("menu.edit")?;
+    let paste_sp_frozen = driver.frame_meta().find_by_widget_id("menu.edit.paste_special").ok_or("frozen menu.edit.paste_special")?;
+    assert!(
+        !paste_sp_frozen.enabled && paste_sp_frozen.disabled_reason.as_deref().is_some_and(|r| r.to_lowercase().contains("frozen")),
+        "menu.edit.paste_special must disable on frozen DataSheet with frozen reason, got enabled={} reason={:?}",
+        paste_sp_frozen.enabled,
+        paste_sp_frozen.disabled_reason
+    );
     Ok(())
 }
 

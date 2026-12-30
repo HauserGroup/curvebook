@@ -61,6 +61,8 @@ pub enum GridClipboardTarget {
     Cells(Vec<CellCoord>),
     /// Active single X/Time column cell on an `Xy` or `Survival` table (`CB-827`).
     XCell { row: usize, subcol: usize },
+    /// Active multi-cell X/Time column range on an `Xy` or `Survival` table (`F7`).
+    XRange { row_start: usize, row_end: usize, subcol_start: usize, subcol_end: usize },
     /// No explicit cell selection: copy falls back to whole-sheet TSV, and cut is a no-op.
     WholeSheetFallback,
 }
@@ -77,7 +79,7 @@ impl GridClipboardTarget {
     #[must_use]
     pub fn clear_cells_requests(&self, sheet: &DataSheet) -> Vec<Value> {
         match self {
-            Self::WholeSheetFallback | Self::XCell { .. } => Vec::new(),
+            Self::WholeSheetFallback | Self::XCell { .. } | Self::XRange { .. } => Vec::new(),
             Self::Cells(coords) => {
                 if coords.is_empty() {
                     return Vec::new();
@@ -90,13 +92,22 @@ impl GridClipboardTarget {
         }
     }
 
-    /// Build a `table.setXCells` parameter payload clearing the targeted X/Time cell on Cut (`CB-827`).
+    /// Build a `table.setXCells` parameter payload clearing the targeted X/Time cell or range on Cut (`CB-827`, `F7`).
     #[must_use]
     pub fn clear_x_cell_request(&self, sheet: &DataSheet) -> Option<Value> {
         match self {
             Self::XCell { row, subcol } => Some(json!({
                 "sheet_id": sheet.id.as_str(),
                 "edits": [{ "row": row, "subcol": subcol, "value": Value::Null }],
+            })),
+            Self::XRange { row_start, row_end, subcol_start, subcol_end } => Some(json!({
+                "sheet_id": sheet.id.as_str(),
+                "clear_range": {
+                    "row_start": row_start,
+                    "row_end": row_end,
+                    "subcol_start": subcol_start,
+                    "subcol_end": subcol_end,
+                },
             })),
             _ => None,
         }
@@ -360,7 +371,9 @@ impl GridViewState {
     #[must_use]
     pub fn has_discontiguous_selection_for_sheet(&self, sheet_id: &SheetId) -> bool {
         let coords = self.selected_coords_for_sheet(sheet_id);
-        coords.len() > 1 || (coords.len() == 1 && self.tool.anchor.is_none() && self.tool.active.is_none())
+        self.selected_ranges_for_sheet(sheet_id).len() > 1
+            || coords.len() > 1
+            || (coords.len() == 1 && self.tool.anchor.is_none() && self.tool.active.is_none())
     }
 
     /// Extend a contiguous rectangular / multi-row selection (`Shift+Click` or pointer drag) in `O(1)`
@@ -695,11 +708,19 @@ impl GridViewState {
                 CellCoord::new(end_row, end_col, end_sub),
             ));
         }
-        if let Some((row, subcol)) = self.active_x_cell_for_sheet(&sheet.id)
+        if let Some(((ar, asub), (xr, xs))) = self.active_x_range_for_sheet(&sheet.id)
             && matches!(sheet.archetype, curvebook_doc::TableArchetype::Xy(_) | curvebook_doc::TableArchetype::Survival(_))
-            && row < total_rows
         {
-            return GridClipboardTarget::XCell { row, subcol };
+            let r0 = ar.min(xr);
+            let r1 = ar.max(xr).min(total_rows - 1);
+            if r0 < total_rows {
+                let s0 = asub.min(xs);
+                let s1 = asub.max(xs);
+                if r0 == r1 && s0 == s1 {
+                    return GridClipboardTarget::XCell { row: r0, subcol: s0 };
+                }
+                return GridClipboardTarget::XRange { row_start: r0, row_end: r1, subcol_start: s0, subcol_end: s1 };
+            }
         }
         GridClipboardTarget::WholeSheetFallback
     }
@@ -719,6 +740,20 @@ impl GridViewState {
                 let opts = CsvOptions { decimal_separator, ..CsvOptions::tsv() };
                 crate::grid_view::effective_x_or_time_cell(&sheet.archetype, *row, *subcol)
                     .map_or_else(String::new, |cell| format_cell_token(&cell, &opts))
+            }
+            GridClipboardTarget::XRange { row_start, row_end, subcol_start, subcol_end } => {
+                let opts = CsvOptions { decimal_separator, ..CsvOptions::tsv() };
+                let records: Vec<Vec<String>> = (*row_start..=*row_end)
+                    .map(|r| {
+                        (*subcol_start..=*subcol_end)
+                            .map(|sc| {
+                                crate::grid_view::effective_x_or_time_cell(&sheet.archetype, r, sc)
+                                    .map_or_else(String::new, |cell| format_cell_token(&cell, &opts))
+                            })
+                            .collect()
+                    })
+                    .collect();
+                write_delimited_records(&records, &opts)
             }
             GridClipboardTarget::WholeSheetFallback => ClipboardBundle::tsv_from_datasheet(sheet, decimal_separator)?,
         };

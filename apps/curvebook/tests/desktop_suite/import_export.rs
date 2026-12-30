@@ -811,6 +811,10 @@ fn in_window_menus_and_intents_route_to_native_dialogs_respecting_inline_payload
         ("menu.file", Some("menu.file.import"), "menu.ui.import.data.open"),
         ("menu.insert", Some("menu.insert.object"), "menu.graph.insertImage"),
     ] {
+        if item == "menu.graph.insertImage" {
+            h.ui_app_mut(w1)?.execute_command("sheet.select", json!({ "sheet_id": "gs-1" }))?;
+            h.settle(2);
+        }
         h.open_menu_item(top, sub, item)?;
         if item == "menu.ui.import.data.open" {
             let _ = h.click_widget("modal.ok")?;
@@ -837,6 +841,9 @@ fn in_window_menus_and_intents_route_to_native_dialogs_respecting_inline_payload
         "table.importXlsx",
     ] {
         let fid = h.app.runtime().focused_window_id().ok_or("missing focused window")?;
+        if cmd_id == "layout.insertImage" {
+            h.app.runtime_mut().window_mut(fid)?.app_mut().execute_command("sheet.select", json!({ "sheet_id": "ls-1" }))?;
+        }
         assert!(h.app.runtime_mut().dispatch_native_file_command_with_params(fid, cmd_id, &json!({}))?.is_some(), "`{cmd_id}` must be routed");
     }
     for expected in [&out_csv, &out_json, &out_res_csv, &out_report, &layout_emf] {

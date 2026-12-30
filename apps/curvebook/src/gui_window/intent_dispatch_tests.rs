@@ -627,3 +627,148 @@ fn enter_or_tab_in_a_blocked_edit_leaves_the_selection_on_the_reopened_cell() ->
     }
     Ok(())
 }
+
+#[test]
+fn background_guard_and_mac_menu_fingerprint_and_window_switcher_grid_flush() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{CellCoord, SheetId};
+    use curvebook_ui_egui::egui_shell::center_stage::SplitPaneSlot;
+    use curvebook_ui_egui::egui_shell::data_grid::{GridInlineEditBuffer, GridInlineEditTarget};
+
+    // 1. F29 / reviewer #8a: read-only ui.* commands are allowed during background tasks while ui.table.* mutators are blocked.
+    for allowed in ["ui.clipboard.copyForSlides", "ui.applyPipeline.open", "ui.export.allTablesCsv"] {
+        assert!(!crate::desktop_host::command_may_mutate_for_background_guard(allowed), "`{allowed}` must not be blocked");
+    }
+    for blocked in ["ui.table.clear", "ui.table.deleteRows", "ui.table.sortRowsAsc", "table.pasteTranspose"] {
+        assert!(crate::desktop_host::command_may_mutate_for_background_guard(blocked), "`{blocked}` must be blocked");
+    }
+
+    // 2. F29 / blind-host #8: MacMenuFingerprint detects Welcome Hub, Gallery, Launcher, split focus, and secondary selection.
+    let mut s = Session::new();
+    s.execute("sheet.createData", json!({ "sheet_id": "A", "kind": "column", "cols": 2, "rows": 3, "auto_graph": false }))?;
+    s.execute("sheet.createData", json!({ "sheet_id": "B", "kind": "column", "cols": 2, "rows": 3, "auto_graph": false }))?;
+    s.execute("sheet.select", json!({ "sheet_id": "A" }))?;
+    let (mut app, win1) = native_app_with_session(s)?;
+    let gating = crate::mac_menu::MacMenuGating::default();
+    let base_fp = MacMenuFingerprint::capture(app.runtime.window(win1)?, gating);
+    assert!(base_fp.matches_window(app.runtime.window(win1)?, gating));
+
+    app.runtime.window_mut(win1)?.app_mut().nav.welcome.open = true;
+    assert!(!base_fp.matches_window(app.runtime.window(win1)?, gating), "welcome.open must invalidate fingerprint");
+    app.runtime.window_mut(win1)?.app_mut().nav.welcome.open = false;
+
+    app.runtime.window_mut(win1)?.app_mut().nav.gallery.open = true;
+    assert!(!base_fp.matches_window(app.runtime.window(win1)?, gating), "gallery.open must invalidate fingerprint");
+    app.runtime.window_mut(win1)?.app_mut().nav.gallery.open = false;
+
+    app.runtime.window_mut(win1)?.app_mut().egui_views.launcher_open = true;
+    assert!(!base_fp.matches_window(app.runtime.window(win1)?, gating), "launcher_open must invalidate fingerprint");
+    app.runtime.window_mut(win1)?.app_mut().egui_views.launcher_open = false;
+
+    {
+        let ui = app.runtime.window_mut(win1)?.app_mut();
+        ui.split.enabled = true;
+        ui.split.primary_sheet_id = Some(SheetId::new("A"));
+        ui.split.secondary_sheet_id = Some(SheetId::new("B"));
+    }
+    let split_fp = MacMenuFingerprint::capture(app.runtime.window(win1)?, gating);
+    assert!(!base_fp.matches_window(app.runtime.window(win1)?, gating), "split.enabled must invalidate fingerprint");
+    app.runtime.window_mut(win1)?.app_mut().egui_views.center_stage.focused_split_pane = SplitPaneSlot::Secondary;
+    assert!(!split_fp.matches_window(app.runtime.window(win1)?, gating), "focused_split_pane change must invalidate fingerprint");
+
+    // F36 / reviewer-2 #6: copied_graph_style and Info constant selection invalidate MacMenuFingerprint.
+    let before_style_fp = MacMenuFingerprint::capture(app.runtime.window(win1)?, gating);
+    app.runtime.window_mut(win1)?.app_mut().copied_graph_style = Some(curvebook_doc::GraphStyleSnapshot::default());
+    assert!(!before_style_fp.matches_window(app.runtime.window(win1)?, gating), "copied_graph_style must invalidate fingerprint");
+    app.runtime.window_mut(win1)?.app_mut().copied_graph_style = None;
+
+    {
+        let ui = app.runtime.window_mut(win1)?.app_mut();
+        ui.split.enabled = false;
+        let _ = ui.execute_command("info.create", json!({ "sheet_id": "info-1", "title": "Info 1" }))?;
+        let _ = ui.execute_command("info.setConstant", json!({ "sheet_id": "info-1", "name": "Batch", "value": "A1" }))?;
+        let _ = ui.execute_command("info.create", json!({ "sheet_id": "info-empty", "title": "Empty Info" }))?;
+        let default_keys: Vec<String> =
+            ui.document().info_sheet(&SheetId::new("info-empty")).map(|s| s.constants.iter().map(|c| c.name.clone()).collect()).unwrap_or_default();
+        for name in default_keys {
+            let _ = ui.execute_command("info.removeConstant", json!({ "sheet_id": "info-empty", "name": name }))?;
+        }
+        let _ = ui.execute_command("sheet.select", json!({ "sheet_id": "info-1" }))?;
+        ui.egui_views.info_view.clear_selection();
+    }
+    let fp_info_unselected = MacMenuFingerprint::capture(app.runtime.window(win1)?, gating);
+    {
+        let ui = app.runtime.window_mut(win1)?.app_mut();
+        ui.egui_views.info_view.select_row_for_sheet(&SheetId::new("info-1"), 0);
+    }
+    let fp_info_with_const = MacMenuFingerprint::capture(app.runtime.window(win1)?, gating);
+    assert_ne!(
+        fp_info_unselected.flags, fp_info_with_const.flags,
+        "MacMenuFingerprint.flags must track info_remove_constant_enabled transition false -> true on row select"
+    );
+    {
+        let ui = app.runtime.window_mut(win1)?.app_mut();
+        let _ = ui.execute_command("sheet.select", json!({ "sheet_id": "info-empty" }))?;
+        assert!(ui.document().info_sheet(&SheetId::new("info-empty")).is_some_and(|s| s.constants.is_empty()));
+    }
+    let fp_info_empty = MacMenuFingerprint::capture(app.runtime.window(win1)?, gating);
+    assert_ne!(
+        fp_info_with_const.flags, fp_info_empty.flags,
+        "MacMenuFingerprint.flags must track info_remove_constant_enabled transition true -> false across Info sheets"
+    );
+
+    // F36 / reviewer-2 #5: `ui.split.toggle:two_up` (:variant form) is blocked during a background run with an open grid inline edit.
+    {
+        let ui = app.runtime.window_mut(win1)?.app_mut();
+        let _ = ui.execute_command("sheet.select", json!({ "sheet_id": "A" }))?;
+        ui.egui_views.column_grid.inline_edit = Some(GridInlineEditBuffer {
+            sheet_id: SheetId::new("A"),
+            target: GridInlineEditTarget::Cell(curvebook_ui_egui::GridCellCoord::new(0, 0, 0)),
+            draft: String::from("19.5"),
+            focused_once: true,
+        });
+    }
+    let (bg_task, _bg_keep) = super::super::background_task::test_dummy_active_task(win1);
+    app.background.active = Some(bg_task);
+    let ctx_bg = egui::Context::default();
+    assert!(
+        !app.execute_menu_command_with_params(Some(&ctx_bg), win1, "ui.split.toggle:two_up", &json!({})),
+        "ui.split.toggle:two_up must be blocked during background task with open grid inline edit"
+    );
+    assert!(!app.runtime.window(win1)?.app().split.enabled, "blocked ui.split.toggle:two_up must not enable split view");
+    app.background.active = None;
+    app.runtime.window_mut(win1)?.app_mut().egui_views.column_grid.inline_edit = None;
+
+    // 3. F29 / blind-host #8: window switcher flushes pending grid inline edits to the originating window's table.
+    let mut s2 = Session::new();
+    s2.execute("sheet.createData", json!({ "sheet_id": "W2", "kind": "column", "cols": 1, "rows": 2, "auto_graph": false }))?;
+    let win2 = app.runtime.open_window_with_session(s2, ViewportMetrics::new(1024.0, 720.0, 1.0), false)?;
+    assert!(app.runtime.focus_window(win1)?);
+    app.runtime.window_mut(win1)?.app_mut().egui_views.column_grid.inline_edit = Some(GridInlineEditBuffer {
+        sheet_id: SheetId::new("A"),
+        target: GridInlineEditTarget::Cell(curvebook_ui_egui::GridCellCoord::new(0, 0, 0)),
+        draft: String::from("42.5"),
+        focused_once: true,
+    });
+    let ctx = egui::Context::default();
+    app.apply_window_switcher_action(&ctx, Some(win2), None);
+    assert_eq!(app.runtime.focused_window_id(), Some(win2));
+    let w1_val = app
+        .runtime
+        .window(win1)?
+        .app()
+        .document()
+        .data_sheet(&SheetId::new("A"))
+        .and_then(|ds| ds.cell(CellCoord::new(0, 0, 0)))
+        .and_then(|c| c.active_number());
+    let w2_val = app
+        .runtime
+        .window(win2)?
+        .app()
+        .document()
+        .data_sheet(&SheetId::new("W2"))
+        .and_then(|ds| ds.cell(CellCoord::new(0, 0, 0)))
+        .and_then(|c| c.active_number());
+    assert_eq!(w1_val, Some(42.5), "window switch must flush win1's pending grid inline edit to win1 Table A");
+    assert_eq!(w2_val, None, "window switch must not leak win1's inline edit into win2 Table W2");
+    Ok(())
+}

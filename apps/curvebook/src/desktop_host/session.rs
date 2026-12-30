@@ -86,9 +86,28 @@ pub(crate) fn is_pure_ui_command(ui_command_id: &str) -> bool {
 }
 
 pub(crate) fn command_may_mutate_for_background_guard(command_id: &str) -> bool {
-    command_may_journal(command_id)
-        || matches!(command_id, "project.open" | "project.save" | "project.saveAs" | "file.new" | "edit.cut" | "edit.paste")
-        || command_id.starts_with("table.import")
+    let base = command_id.split(':').next().unwrap_or(command_id);
+    if is_pure_ui_command(base) || matches!(base, "ui.clipboard.copyForSlides" | "ui.applyPipeline.open" | "ui.export.allTablesCsv") {
+        return false;
+    }
+    command_may_journal(base)
+        || matches!(
+            base,
+            "project.open"
+                | "project.save"
+                | "project.saveAs"
+                | "file.new"
+                | "file.open"
+                | "file.save"
+                | "file.save_as"
+                | "edit.cut"
+                | "edit.paste"
+                | "edit.clear"
+                | "edit.pasteGraphStyle"
+                | "table.pasteTranspose"
+        )
+        || base.starts_with("table.import")
+        || base.starts_with("ui.")
 }
 
 pub(crate) fn intent_may_mutate_session_for_host(intent: &UiIntent) -> bool {
@@ -457,6 +476,63 @@ impl DesktopWindowSession {
     /// Mutably borrow the underlying UI application state for this window.
     pub fn app_mut(&mut self) -> &mut UiApp {
         &mut self.app
+    }
+
+    /// Whether a full-stage overlay (`Welcome Hub`, `Launcher`, or `Portfolio Gallery`) currently
+    /// covers the workspace sheet stage so sheet/table commands must not act on a hidden table.
+    #[must_use]
+    pub(crate) fn app_has_stage_hiding_overlay(app: &UiApp) -> bool {
+        app.nav.welcome.open || app.egui_views.launcher_open || app.nav.gallery.open
+    }
+
+    /// Whether this window's workspace sheet stage is currently covered by a full-stage overlay.
+    #[must_use]
+    pub(crate) fn has_stage_hiding_overlay(&self) -> bool {
+        Self::app_has_stage_hiding_overlay(&self.app)
+    }
+
+    /// Whether a blocking modal dialog or full-stage overlay currently obscures the active sheet.
+    #[must_use]
+    pub(crate) fn stage_is_blocked_by_modal_or_overlay(&self) -> bool {
+        self.app.has_open_modal() || self.has_stage_hiding_overlay()
+    }
+
+    /// Resolve the sheet currently displayed in the focused pane (honoring split-view pane focus).
+    #[must_use]
+    pub(crate) fn focused_visible_sheet_id(&self) -> Option<curvebook_doc::SheetId> {
+        let focused_secondary =
+            self.app.egui_views.center_stage.focused_split_pane == curvebook_ui_egui::egui_shell::center_stage::SplitPaneSlot::Secondary;
+        self.app.split.focused_pane_sheet(self.app.document(), focused_secondary)
+    }
+
+    /// Resolve the active unfrozen Graph/Layout sheet for native `graph.insertImage` / `layout.insertImage` (`F35b`).
+    pub(super) fn resolve_insert_image_target(&self, command_id: &str, sheet_hint: Option<&str>) -> Result<curvebook_doc::SheetId, DesktopHostError> {
+        let is_graph = command_id == "graph.insertImage";
+        let kind = if is_graph { super::file_ops::NativeExportTargetKind::Graph } else { super::file_ops::NativeExportTargetKind::Layout };
+        let doc = self.app.document();
+        let id = match sheet_hint.map(str::trim) {
+            Some("") => return Err(DesktopHostError::InvalidInput(format!("sheet_id must not be empty for `{command_id}`"))),
+            Some(hint) => super::file_ops::resolve_native_export_sheet_id_with_hint(doc, kind, Some(hint), command_id)?,
+            None if self.stage_is_blocked_by_modal_or_overlay() => {
+                return Err(DesktopHostError::InvalidInput(format!("cannot run `{command_id}` while an overlay or modal is open")));
+            }
+            None => self
+                .focused_visible_sheet_id()
+                .filter(|id| if is_graph { doc.graph_sheet(id).is_some() } else { doc.layout_sheet(id).is_some() })
+                .ok_or_else(|| DesktopHostError::InvalidInput(format!("no active matching sheet available for `{command_id}`")))?,
+        };
+        if doc.is_sheet_frozen(&id) {
+            return Err(DesktopHostError::InvalidInput(format!("target sheet `{}` is frozen for `{command_id}`", id.as_str())));
+        }
+        Ok(id)
+    }
+
+    /// Whether any grid inline cell/title editor is currently open (legacy or primary/secondary egui).
+    #[must_use]
+    pub(crate) fn has_open_grid_inline_edit(&self) -> bool {
+        self.app.inline_editor.active
+            || self.app.egui_views.column_grid.inline_edit.is_some()
+            || self.app.egui_views.center_stage.secondary_column_grid.inline_edit.is_some()
     }
 
     /// Current HiDPI logical + physical viewport metrics for this window.

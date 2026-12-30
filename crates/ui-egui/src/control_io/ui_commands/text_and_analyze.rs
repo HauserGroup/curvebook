@@ -9,7 +9,7 @@ use crate::UiApp;
 use crate::control_io::ControlCallError;
 use crate::control_io::params::{
     bad_input_pointer_err, has_non_null_key, opt_bool_param, opt_finite_f64_param, opt_non_empty_str_param, opt_usize_param, resolve_sheet_id_param,
-    resolve_target_data_id, resolve_target_result_sheet_id,
+    resolve_target_result_sheet_id,
 };
 use crate::dialogs_canvas::{ActiveInspector, AssumptionDiagnosticBanner, SplitWorkspaceState};
 use crate::egui_shell::canvas_view::CanvasViewEguiState;
@@ -528,14 +528,25 @@ pub(super) fn dispatch_ui_analyze_quick(app: &mut UiApp, params: &Value) -> Resu
     if has_non_null_key(params, "preset") && has_non_null_key(params, "kind") {
         return Err(bad_input_pointer_err("/kind", "ui.analyze.quick cannot specify both `preset` and `kind`").into());
     }
-    let has_explicit = resolve_sheet_id_param(params)?.is_some();
+    let explicit_id = opt_non_empty_str_param(params, &["source_sheet_id", "sheet_id", "sheetId"])?
+        .map(|raw| SheetId::try_new(raw).map_err(|err| err.to_string()))
+        .transpose()?;
+    let has_explicit = explicit_id.is_some();
+    if !has_explicit && !crate::control_io::host_routing::is_sheet_stage_interactive(app) {
+        return Ok(json!({ "applied": false, "reason": "stage is covered by an overlay or modal" }));
+    }
     let (ds_id, preset) = {
         let doc = app.session.document();
-        let ds_id = match resolve_target_data_id(doc, params) {
-            Ok(id) => id,
-            Err(msg) => {
-                return if has_explicit { Err(msg.into()) } else { Ok(json!({ "applied": false, "reason": msg })) };
-            }
+        let ds_id = match explicit_id {
+            Some(id) => id,
+            None => match crate::control_io::host_routing::active_data_sheet_id(doc) {
+                Some(id) => id,
+                None => {
+                    return Ok(
+                        json!({ "applied": false, "reason": crate::menus::tooltips::command_disabled_reason_for_app(app, "ui.analyze.quick") }),
+                    );
+                }
+            },
         };
         let Some(ds) = doc.data_sheet(&ds_id) else {
             return Err(format!("data sheet `{}` not found", ds_id.as_str()).into());

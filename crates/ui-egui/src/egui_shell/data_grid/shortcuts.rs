@@ -15,7 +15,7 @@ use super::inline_edit::begin_inline_edit;
 use super::linked_regions::open_link_popover;
 use super::shared::{
     MultiGridCtx, MultiGridFrameState, MultiGridGeom, format_cell_into, initial_edit_text_for_cell, is_grid_focus_active,
-    pressed_key_event_modifiers, push_select_x_if_needed,
+    pressed_key_event_modifiers, push_select_x_if_needed, push_select_x_range_if_needed,
 };
 
 pub fn is_x_column_readonly(ds: &DataSheet) -> bool {
@@ -256,10 +256,15 @@ fn handle_multi_clipboard_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstate: &m
         if ds.frozen {
             return true;
         }
-        let paste_anchor = app.grid.paste_anchor_for_sheet(&ds.id);
-        if let Some(anchor) = paste_anchor
-            && let Some(reg) = linked_region_for_cell_subcol(ds, anchor.row, anchor.col, anchor.subcol)
-        {
+        if app.grid.has_discontiguous_selection_for_sheet(&ds.id) {
+            fstate.intents.push(UiIntent::GridPasteFromClipboard { start_coord: None });
+            return true;
+        }
+        let Some(anchor) = app.grid.paste_anchor_for_sheet(&ds.id) else {
+            fstate.intents.push(UiIntent::GridPasteFromClipboard { start_coord: None });
+            return true;
+        };
+        if let Some(reg) = linked_region_for_cell_subcol(ds, anchor.row, anchor.col, anchor.subcol) {
             open_link_popover(fstate.state, reg, mctx.locale);
             ui.ctx().request_repaint();
             return true;
@@ -270,12 +275,11 @@ fn handle_multi_clipboard_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstate: &m
             if use_live { None } else { read_x_cached_clipboard_if_fresher(ui, app) }
         });
         if let Some(clip) = x_fallback {
-            let anchor = paste_anchor.unwrap_or(GridCellCoord::new(0, 0, 0));
             let paste_params = crate::grid_view::build_grid_paste_params(&ds.id, &clip, anchor, &app.locale_preset);
             fstate.intents.push_engine("table.paste", paste_params);
             return true;
         }
-        fstate.intents.push(UiIntent::GridPasteFromClipboard { start_coord: paste_anchor });
+        fstate.intents.push(UiIntent::GridPasteFromClipboard { start_coord: Some(anchor) });
         return true;
     }
     false
@@ -555,10 +559,6 @@ fn handle_multi_exclude_shortcut(ui: &Ui, mctx: &MultiGridCtx<'_>, fstate: &mut 
         }
         return true;
     }
-    if e_mods.shift {
-        fstate.intents.push_ui("ui.grid.excludeWithReason", json!({ "sheet_id": ds.id.as_str() }));
-        return true;
-    }
     false
 }
 
@@ -771,7 +771,7 @@ pub(super) fn handle_multi_keyboard_shortcuts(ui: &mut Ui, mctx: &MultiGridCtx<'
             if let Some((_, xs)) = fstate.aux.selected_x_cell {
                 fstate.aux.set_single_x((0, xs));
                 fstate.aux.extend_x_selection((last_row, xs));
-                push_select_x_if_needed(app, &ds.id, 0, xs, fstate.intents);
+                push_select_x_range_if_needed(app, &ds.id, (0, xs), (last_row, xs), fstate.intents);
                 ui.ctx().request_repaint();
                 return;
             } else if let Some(c) = active_for_sheet {
@@ -822,7 +822,8 @@ pub(super) fn handle_multi_keyboard_shortcuts(ui: &mut Ui, mctx: &MultiGridCtx<'
                 } else {
                     fstate.aux.set_single_x((next_row, next_flat));
                 }
-                push_select_x_if_needed(app, &ds.id, next_row, next_flat, fstate.intents);
+                let anchor = fstate.aux.selected_x_anchor.unwrap_or((next_row, next_flat));
+                push_select_x_range_if_needed(app, &ds.id, anchor, (next_row, next_flat), fstate.intents);
                 ui.ctx().request_repaint();
             } else if let Some((nc, ns)) = geom.flat_data_to_coord(next_flat - geom.x_subcols) {
                 fstate.aux.clear_x_selection();

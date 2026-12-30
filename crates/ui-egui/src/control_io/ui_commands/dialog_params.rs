@@ -450,9 +450,13 @@ pub(super) fn dispatch_ui_sheet_reorder_open(app: &mut UiApp) -> Value {
 }
 
 pub(super) fn dispatch_ui_sheet_rename_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
+    let explicit = resolve_sheet_id_param(params).map_err(UiError::InvalidParam)?;
+    if explicit.is_none() && !crate::control_io::host_routing::is_sheet_stage_interactive(app) {
+        return Ok(json!({ "applied": false, "reason": "stage is covered by an overlay or modal" }));
+    }
     let (sheet_id, modal) = {
         let doc = app.session.document();
-        let sheet_id = match resolve_sheet_id_param(params).map_err(UiError::InvalidParam)? {
+        let sheet_id = match explicit {
             Some(id) => id,
             None => match doc.active_sheet_id.clone() {
                 Some(id) => id,
@@ -468,19 +472,21 @@ pub(super) fn dispatch_ui_sheet_rename_open(app: &mut UiApp, params: &Value) -> 
 }
 
 pub(super) fn dispatch_ui_decimal_format_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
+    let explicit = resolve_sheet_id_param(params).map_err(UiError::InvalidParam)?;
+    if explicit.is_none() && !crate::control_io::host_routing::is_sheet_stage_interactive(app) {
+        return Ok(json!({ "applied": false, "reason": "stage is covered by an overlay or modal" }));
+    }
     let (sheet_id, modal) = {
         let doc = app.session.document();
-        let sheet_id = match resolve_sheet_id_param(params).map_err(UiError::InvalidParam)? {
+        let sheet_id = match explicit {
             Some(id) => id,
             None => match doc
                 .active_sheet_id
                 .clone()
-                .filter(|id| doc.data_sheet(id).is_some() || doc.result_sheet(id).is_some())
-                .or_else(|| doc.data_sheets.first().map(|s| s.id.clone()))
-                .or_else(|| doc.result_sheets.first().map(|s| s.id.clone()))
+                .filter(|id| doc.data_sheet(id).is_some_and(|ds| !ds.frozen) || doc.result_sheet(id).is_some_and(|rs| !rs.is_imported()))
             {
                 Some(id) => id,
-                None => return Ok(json!({ "applied": false, "reason": "no data or result sheet available" })),
+                None => return Ok(json!({ "applied": false, "reason": "no active editable data or result sheet" })),
             },
         };
         let preferred_col = opt_usize_param(params, &["col"])
@@ -496,18 +502,21 @@ pub(super) fn dispatch_ui_decimal_format_open(app: &mut UiApp, params: &Value) -
 }
 
 pub(super) fn dispatch_ui_recode_levels_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
+    let explicit = resolve_sheet_id_param(params).map_err(UiError::InvalidParam)?;
+    if explicit.is_none() && !crate::control_io::host_routing::is_sheet_stage_interactive(app) {
+        return Ok(json!({ "applied": false, "reason": "stage is covered by an overlay or modal" }));
+    }
     let (sheet_id, modal) = {
         let doc = app.session.document();
-        let sheet_id = match resolve_sheet_id_param(params).map_err(UiError::InvalidParam)? {
+        let sheet_id = match explicit {
             Some(id) => id,
             None => match doc
                 .active_sheet_id
                 .clone()
-                .filter(|id| doc.data_sheet(id).is_some_and(|ds| matches!(ds.archetype, TableArchetype::MultipleVariables(_))))
-                .or_else(|| doc.data_sheets.iter().find(|ds| matches!(ds.archetype, TableArchetype::MultipleVariables(_))).map(|ds| ds.id.clone()))
+                .filter(|id| doc.data_sheet(id).is_some_and(|ds| !ds.frozen && matches!(ds.archetype, TableArchetype::MultipleVariables(_))))
             {
                 Some(id) => id,
-                None => return Ok(json!({ "applied": false, "reason": "no Multiple Variables table available" })),
+                None => return Ok(json!({ "applied": false, "reason": "no active editable Multiple Variables table" })),
             },
         };
         let preferred_col = opt_usize_param(params, &["col"])
@@ -523,17 +532,18 @@ pub(super) fn dispatch_ui_recode_levels_open(app: &mut UiApp, params: &Value) ->
 }
 
 pub(super) fn dispatch_ui_insert_col_or_rows_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
+    let explicit = resolve_sheet_id_param(params).map_err(UiError::InvalidParam)?;
+    if explicit.is_none() && !crate::control_io::host_routing::is_sheet_stage_interactive(app) {
+        return Ok(json!({ "applied": false, "reason": "stage is covered by an overlay or modal" }));
+    }
     let (sheet_id, modal) = {
         let doc = app.session.document();
-        let sheet_id = match resolve_sheet_id_param(params).map_err(UiError::InvalidParam)? {
+        let sheet_id = match explicit {
             Some(id) => id,
-            None => {
-                match doc.active_sheet_id.clone().filter(|id| doc.data_sheet(id).is_some()).or_else(|| doc.data_sheets.first().map(|s| s.id.clone()))
-                {
-                    Some(id) => id,
-                    None => return Ok(json!({ "applied": false, "reason": "no data sheet available" })),
-                }
-            }
+            None => match doc.active_sheet_id.clone().filter(|id| doc.data_sheet(id).is_some_and(|ds| !ds.frozen)) {
+                Some(id) => id,
+                None => return Ok(json!({ "applied": false, "reason": "no active editable data sheet" })),
+            },
         };
         let default_column = opt_bool_param(params, &["column"]).map_err(|m| UiError::Engine(bad_input_pointer_err("/column", m)))?.unwrap_or(false);
         let active_cell = app.shell.grid.active_cell_for_sheet(&sheet_id);
@@ -548,18 +558,19 @@ pub(super) fn dispatch_ui_insert_col_or_rows_open(app: &mut UiApp, params: &Valu
 }
 
 pub(super) fn dispatch_ui_fill_series_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
+    let explicit = resolve_sheet_id_param(params).map_err(UiError::InvalidParam)?;
+    if explicit.is_none() && !crate::control_io::host_routing::is_sheet_stage_interactive(app) {
+        return Ok(json!({ "applied": false, "reason": "stage is covered by an overlay or modal" }));
+    }
     let locale = app.locale.clone();
     let (sheet_id, modal) = {
         let doc = app.session.document();
-        let sheet_id = match resolve_sheet_id_param(params).map_err(UiError::InvalidParam)? {
+        let sheet_id = match explicit {
             Some(id) => id,
-            None => {
-                match doc.active_sheet_id.clone().filter(|id| doc.data_sheet(id).is_some()).or_else(|| doc.data_sheets.first().map(|s| s.id.clone()))
-                {
-                    Some(id) => id,
-                    None => return Ok(json!({ "applied": false, "reason": "no data sheet available" })),
-                }
-            }
+            None => match doc.active_sheet_id.clone().filter(|id| doc.data_sheet(id).is_some_and(|ds| !ds.frozen)) {
+                Some(id) => id,
+                None => return Ok(json!({ "applied": false, "reason": "no active editable data sheet" })),
+            },
         };
         let ds = doc.data_sheet(&sheet_id).ok_or_else(|| UiError::NotFound(format!("data sheet `{}` not found", sheet_id.as_str())))?;
         let active_cell = app.shell.grid.active_cell_for_sheet(&sheet_id);

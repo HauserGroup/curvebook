@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 
 use curvebook_doc::{
-    AnalysisKind, HookSource, InfoSheet, ParameterScope, ProjectDocument, SheetId, TableArchetype, VariableSource, extract_template_hooks,
+    AnalysisKind, ConstantValue, HookSource, InfoSheet, ParameterScope, ProjectDocument, SheetId, TableArchetype, VariableSource,
+    extract_template_hooks,
 };
 use curvebook_transform::{DependencyTarget, extract_dependencies, parse_formula};
 
@@ -11,6 +12,54 @@ use crate::i18n::LocalePreset;
 
 use super::format_localized_constant_value;
 use crate::egui_shell::trailing_studio::InfoDownstreamRef;
+
+/// Value type selector for inline constant editing (`§8.4`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum InfoConstantKind {
+    #[default]
+    Auto,
+    Text,
+    Number,
+    Date,
+}
+
+impl InfoConstantKind {
+    pub(super) const fn from_value(value: &ConstantValue) -> Self {
+        match value {
+            ConstantValue::Empty => Self::Auto,
+            ConstantValue::Number(_) => Self::Number,
+            ConstantValue::Text(_) => Self::Text,
+            ConstantValue::Date(_) => Self::Date,
+        }
+    }
+
+    pub(super) const fn badge(self) -> &'static str {
+        match self {
+            Self::Auto => "AUTO",
+            Self::Text => "TXT",
+            Self::Number => "NUM",
+            Self::Date => "DATE",
+        }
+    }
+
+    pub(super) const fn as_param(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Text => Some("text"),
+            Self::Number => Some("number"),
+            Self::Date => Some("date"),
+        }
+    }
+
+    pub(super) const fn slug(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Text => "text",
+            Self::Number => "number",
+            Self::Date => "date",
+        }
+    }
+}
 
 /// Downstream document target referencing an [`curvebook_doc::InfoConstant`] via `HookSource::InfoConstant` or `{{info:...}}`.
 #[derive(Debug, Clone, PartialEq, Eq)]

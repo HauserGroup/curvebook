@@ -50,12 +50,7 @@ fn intent_is_blocked_while_background_active(intent: &UiIntent) -> bool {
     }
 }
 
-fn partition_pending_intents(
-    raw_intents: PendingUiIntents,
-    active_is_result: bool,
-    bg_active_on_window: bool,
-    offload_donor_loads: bool,
-) -> PartitionedPendingIntents {
+fn partition_pending_intents(raw_intents: PendingUiIntents, bg_active_on_window: bool, offload_donor_loads: bool) -> PartitionedPendingIntents {
     let mut out = PartitionedPendingIntents::default();
     for intent in raw_intents.intents().iter().cloned() {
         if bg_active_on_window && intent_is_blocked_while_background_active(&intent) {
@@ -119,10 +114,7 @@ fn partition_pending_intents(
                 };
                 out.host_commands.push((String::from("project.open"), params));
             }
-            UiIntent::WorkspaceCopy { .. } if !active_is_result => {
-                out.host_copy = true;
-            }
-            UiIntent::GridCopySelection => {
+            UiIntent::WorkspaceCopy { .. } | UiIntent::GridCopySelection => {
                 out.host_copy = true;
             }
             UiIntent::GridCutSelection => {
@@ -216,7 +208,7 @@ impl CurveBookNativeApp {
         }
     }
 
-    pub(super) fn flush_pending_grid_inline_edit(&mut self, ctx: Option<&egui::Context>, window_id: DesktopWindowId) -> Result<(), String> {
+    pub(crate) fn flush_pending_grid_inline_edit(&mut self, ctx: Option<&egui::Context>, window_id: DesktopWindowId) -> Result<(), String> {
         let Ok(win) = self.runtime.window_mut(window_id) else {
             return Ok(());
         };
@@ -386,10 +378,6 @@ impl CurveBookNativeApp {
             }
         }
         let raw_intents = std::mem::take(&mut self.live.pending_intents);
-        let active_is_result = self.runtime.window(window_id).ok().is_some_and(|w| {
-            let doc = w.app().document();
-            doc.active_sheet_id.as_ref().is_some_and(|id| doc.result_sheet(id).is_some())
-        });
         let offload_donor_loads = self.background.enabled && self.live.pending_live_action.is_none();
         let PartitionedPendingIntents {
             mut remaining_intents,
@@ -402,7 +390,7 @@ impl CurveBookNativeApp {
             host_cut,
             host_paste,
             blocked_by_background,
-        } = partition_pending_intents(raw_intents, active_is_result, bg_active_on_window, offload_donor_loads);
+        } = partition_pending_intents(raw_intents, bg_active_on_window, offload_donor_loads);
         if blocked_by_background {
             let kept = self.restore_blocked_inline_edit_if_needed(window_id, &mut remaining_intents);
             self.notify_background_task_busy_with_edit(window_id, kept);
@@ -607,6 +595,20 @@ impl CurveBookNativeApp {
                 return true;
             }
         }
+        let blocking_modal = self.window_has_blocking_modal(window_id);
+        let stage_obscured =
+            blocking_modal || self.runtime.window(window_id).is_ok_and(crate::desktop_host::DesktopWindowSession::has_stage_hiding_overlay);
+        if (stage_obscured && menu_command_targets_obscured_stage(command_id)) || (blocking_modal && command_id == "edit.select_all") {
+            return false;
+        }
+        let base_cmd = command_id.split(':').next().unwrap_or(command_id);
+        if self.has_active_background_task_on(window_id)
+            && matches!(base_cmd, "sheet.select" | "ui.sheet.select" | "ui.split.toggle")
+            && self.runtime.window(window_id).is_ok_and(crate::desktop_host::DesktopWindowSession::has_open_grid_inline_edit)
+        {
+            self.notify_background_task_busy_with_edit(window_id, true);
+            return false;
+        }
         if self.has_active_background_task_on(window_id)
             && !matches!(
                 command_id,
@@ -618,9 +620,11 @@ impl CurveBookNativeApp {
             self.notify_background_task_busy(window_id);
             return false;
         }
-        // Preferences do not touch the document. During a run, committing an open edit here would
-        // change the document under the run and so discard its result; the edit stays open instead.
-        let keep_edits_open = command_id == "app.preferences" && self.has_active_background_task_on(window_id);
+        // During a background run, committing an open edit here would change the document under the
+        // worker and discard its result; keep edits open for non-mutating menu commands except
+        // explicit window close / app quit.
+        let keep_edits_open =
+            self.has_active_background_task_on(window_id) && !matches!(command_id, "app.quit" | "file.quit" | "window.close" | "file.close");
         if !keep_edits_open && self.flush_open_edits(ctx, window_id).is_err() {
             return false;
         }
@@ -742,7 +746,9 @@ impl CurveBookNativeApp {
     fn apply_clipboard_outcome_status(&mut self, window_id: DesktopWindowId, outcome: &DesktopEventOutcome) {
         let os_status = outcome.command_result.as_ref().and_then(|v| v.get("os_clipboard"));
         let key = NoticeKey::Operation(String::from("clipboard"));
-        if let Some(err) = os_status.and_then(|s| s.get("error")).and_then(serde_json::Value::as_str) {
+        if outcome.action == "clipboard.paste_no_selection" {
+            self.set_window_notice(window_id, NoticeSeverity::Warning, "Select a cell before pasting.", None, Some(key));
+        } else if let Some(err) = os_status.and_then(|s| s.get("error")).and_then(serde_json::Value::as_str) {
             self.set_window_notice(window_id, NoticeSeverity::Error, format!("OS clipboard error: {err}"), None, Some(key));
         } else if os_status.and_then(|s| s.get("available")).and_then(serde_json::Value::as_bool) == Some(false)
             && let Some(detail) = os_status.and_then(|s| s.get("detail")).and_then(serde_json::Value::as_str)
@@ -816,13 +822,19 @@ impl CurveBookNativeApp {
         if typing && (!primary_cmd || modifiers.alt) {
             return false;
         }
-        let (dialog_inactive, inline_active, shortcut_cmd, should_fit_sheet_on_cmd_zero) =
-            self.runtime.window(window_id).ok().map_or((false, false, None, false), |w| {
+        let (modal_inactive, stage_overlay_open, nav_pane_focused, inline_active, shortcut_cmd, should_fit_sheet_on_cmd_zero) =
+            self.runtime.window(window_id).ok().map_or((false, false, false, false, None, false), |w| {
                 let app = w.app();
-                let dialog_ok = !self.lifecycle.close_dialog_open && !app.has_open_modal() && !app.nav.welcome.open;
-                if !dialog_ok {
-                    return (false, app.inline_editor.active, None, false);
+                let grid_edit_open = w.has_open_grid_inline_edit();
+                if self.lifecycle.close_dialog_open || app.has_open_modal() {
+                    return (false, false, false, grid_edit_open, None, false);
                 }
+                let overlay_open = crate::desktop_host::DesktopWindowSession::app_has_stage_hiding_overlay(app);
+                let nav_focused = matches!(
+                    app.nav.active_pane,
+                    curvebook_ui_egui::workspace_nav::ActiveWorkspacePane::Navigator
+                        | curvebook_ui_egui::workspace_nav::ActiveWorkspacePane::FamilyStrip
+                );
                 let cmd = match_routed_desktop_shortcut(app, &key_name, to_key_modifiers(modifiers));
                 let fit_sheet = if cmd.as_deref() == Some("ui.zoom.fitSheet")
                     && (modifiers.command || modifiers.mac_cmd || modifiers.ctrl)
@@ -839,14 +851,18 @@ impl CurveBookNativeApp {
                 } else {
                     true
                 };
-                (true, app.inline_editor.active, cmd, fit_sheet)
+                (true, overlay_open, nav_focused, grid_edit_open, cmd, fit_sheet)
             });
-        if !dialog_inactive {
+        if !modal_inactive {
             return false;
         }
-        if typing || inline_active {
-            let Some(cmd) = shortcut_cmd.or_else(|| fallback_file_shortcut(key, modifiers).map(String::from)).filter(|c| works_while_typing(c))
-            else {
+        // While typing, editing a cell, or viewing a full-stage overlay (`Welcome Hub`, `Launcher`,
+        // or `Portfolio Gallery`), only allow window/file lifecycle shortcuts (and `app.preferences`
+        // / `ui.gallery.toggle` when not typing) so hidden tables cannot be mutated by shortcuts.
+        if typing || inline_active || stage_overlay_open {
+            let allow_cmd =
+                |c: &String| works_while_typing(c) || (!typing && !inline_active && matches!(c.as_str(), "app.preferences" | "ui.gallery.toggle"));
+            let Some(cmd) = shortcut_cmd.or_else(|| fallback_file_shortcut(key, modifiers).map(String::from)).filter(allow_cmd) else {
                 return false;
             };
             self.execute_menu_command(Some(ctx), window_id, &cmd);
@@ -857,6 +873,9 @@ impl CurveBookNativeApp {
 
         // 1. Consult customizable `app.shortcuts` BEFORE hardcoded fallbacks (supporting F-keys and Alt bindings too).
         if let Some(cmd) = shortcut_cmd {
+            if nav_pane_focused && shortcut_targets_unfocused_grid(&cmd) {
+                return false;
+            }
             if cmd == "edit.copy" && curvebook_ui_egui::egui_shell::has_label_text_selection(ctx) {
                 return false;
             }
@@ -895,6 +914,58 @@ impl CurveBookNativeApp {
         }
         false
     }
+}
+
+/// Whether a keyboard shortcut targets data-table cells and must not fire onto an unfocused table
+/// while `ActiveWorkspacePane::Navigator` or `ActiveWorkspacePane::FamilyStrip` holds focus.
+fn shortcut_targets_unfocused_grid(command_id: &str) -> bool {
+    let base = command_id.split(':').next().unwrap_or(command_id);
+    matches!(base, "edit.cut" | "edit.paste" | "edit.clear")
+        || (base.starts_with("table.") && !base.starts_with("table.import") && !base.starts_with("table.export"))
+        || base.starts_with("ui.table.")
+        || base.starts_with("ui.grid.")
+        || base.starts_with("ui.select.")
+}
+
+/// Whether a native menu command targets the workspace data/sheet stage and must therefore be
+/// blocked while a blocking modal dialog or full-stage overlay (`Welcome Hub`, `Launcher`, or
+/// `Portfolio Gallery`) obscures that stage.
+fn menu_command_targets_obscured_stage(command_id: &str) -> bool {
+    let base = command_id.split(':').next().unwrap_or(command_id);
+    matches!(
+        base,
+        "edit.paste"
+            | "edit.cut"
+            | "edit.copy"
+            | "edit.clear"
+            | "edit.undo"
+            | "edit.redo"
+            | "edit.pasteImage"
+            | "edit.pasteResultTable"
+            | "edit.copyGraphStyle"
+            | "edit.pasteGraphStyle"
+            | "edit.copyForSlides"
+            | "ui.clipboard.copyForSlides"
+            | "ui.links.unlinkRegion"
+            | "ui.canvas.applyPreset"
+            | "ui.analyze.quick"
+            | "ui.result.appendClusterColumn"
+            | "ui.info.removeConstant"
+            | "ui.sheet.rename.open"
+            | "sheet.delete"
+            | "sheet.freeze"
+            | "sheet.unfreeze"
+            | "sheet.duplicate"
+            | "sheet.duplicateFamily"
+            | "sheet.addFloatingNote"
+    ) || (base.starts_with("table.") && !base.starts_with("table.import") && !base.starts_with("table.export"))
+        || (base.starts_with("graph.") && !base.starts_with("graph.export"))
+        || (base.starts_with("layout.") && !base.starts_with("layout.export"))
+        || base.starts_with("ui.table.")
+        || base.starts_with("ui.grid.")
+        || base.starts_with("ui.select.")
+        || base.starts_with("ui.graph.")
+        || base.starts_with("ui.layout.")
 }
 
 /// File shortcut used when the customizable shortcuts do not claim the combination.

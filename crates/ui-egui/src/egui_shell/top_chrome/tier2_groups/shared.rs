@@ -97,26 +97,35 @@ fn file_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
 /// - Row 1: `Redo`
 fn undo_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
     let locale = ctx.locale;
+    let stage_visible = !ctx.live.is_stage_hidden(ctx.app);
+    let undo_enabled = ctx.modal_enabled && stage_visible && ctx.can_undo;
+    let redo_enabled = ctx.modal_enabled && stage_visible && ctx.can_redo;
     let mut undo_spec = make_engine_action(
         ctx.app,
-        Tier2ActionInput::new("toolbar.undo", IconId::ArrowUUpLeft, tr(locale, "toolbar.undo"), "edit.undo", ctx.modal_enabled && ctx.can_undo)
-            .disabled_reason((!(ctx.modal_enabled && ctx.can_undo)).then_some(if ctx.modal_enabled {
-                tr(locale, "tooltip.disabled.nothing_undo")
-            } else {
+        Tier2ActionInput::new("toolbar.undo", IconId::ArrowUUpLeft, tr(locale, "toolbar.undo"), "edit.undo", undo_enabled).disabled_reason(
+            (!undo_enabled).then_some(if !ctx.modal_enabled {
                 "modal dialog is active"
-            })),
-        ctx.can_undo,
+            } else if !stage_visible {
+                tr(locale, "toolbar.command_unavailable")
+            } else {
+                tr(locale, "tooltip.disabled.nothing_undo")
+            }),
+        ),
+        stage_visible && ctx.can_undo,
     );
     undo_spec.rank = ActionRank::Overflow;
     let mut redo_spec = make_engine_action(
         ctx.app,
-        Tier2ActionInput::new("toolbar.redo", IconId::ArrowUUpRight, tr(locale, "toolbar.redo"), "edit.redo", ctx.modal_enabled && ctx.can_redo)
-            .disabled_reason((!(ctx.modal_enabled && ctx.can_redo)).then_some(if ctx.modal_enabled {
-                tr(locale, "tooltip.disabled.nothing_redo")
-            } else {
+        Tier2ActionInput::new("toolbar.redo", IconId::ArrowUUpRight, tr(locale, "toolbar.redo"), "edit.redo", redo_enabled).disabled_reason(
+            (!redo_enabled).then_some(if !ctx.modal_enabled {
                 "modal dialog is active"
-            })),
-        ctx.can_redo,
+            } else if !stage_visible {
+                tr(locale, "toolbar.command_unavailable")
+            } else {
+                tr(locale, "tooltip.disabled.nothing_redo")
+            }),
+        ),
+        stage_visible && ctx.can_redo,
     );
     redo_spec.rank = ActionRank::Overflow;
     CaptionedGroupDef::grid(
@@ -134,15 +143,18 @@ fn undo_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
 fn clipboard_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
     let b = &ctx.b;
     let locale = ctx.locale;
+    let stage_visible = !ctx.live.is_stage_hidden(ctx.app);
     let has_sheet = !matches!(ctx.context, Tier2SheetContext::EmptyWorkspace);
-    let need_sheet = (!has_sheet).then_some(tr(locale, "tooltip.disabled.need_sheet"));
-    let is_data = matches!(ctx.context, Tier2SheetContext::DataStructured | Tier2SheetContext::DataMultipleVariables);
-    let clear_reason = (!is_data).then(|| command_disabled_reason_for_app(ctx.app, "ui.table.clear"));
-
+    let copy_enabled = stage_visible && has_sheet;
+    let need_sheet = (!copy_enabled).then_some(tr(locale, "tooltip.disabled.need_sheet"));
     let doc = ctx.app.document();
-    let paste_enabled = doc.active_sheet_id.as_ref().is_some_and(|id| {
-        (doc.data_sheet(id).is_some() || doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some()) && !doc.is_sheet_frozen(id)
-    });
+    let is_data_editable = stage_visible && doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen);
+    let clear_reason = (!is_data_editable).then(|| command_disabled_reason_for_app(ctx.app, "ui.table.clear"));
+
+    let paste_enabled = stage_visible
+        && doc.active_sheet_id.as_ref().is_some_and(|id| {
+            (doc.data_sheet(id).is_some() || doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some()) && !doc.is_sheet_frozen(id)
+        });
     let paste_reason = (!paste_enabled).then(|| command_disabled_reason_for_app(ctx.app, "edit.paste"));
 
     let paste_sp_btn = b
@@ -151,7 +163,7 @@ fn clipboard_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
             IconId::ClipboardText,
             tr(locale, "menu.edit.paste_special"),
             "",
-            UiActOpts::enabled(has_sheet).reason(need_sheet),
+            UiActOpts::enabled(paste_enabled).reason(paste_reason),
         )
         .with_dropdown(vec![
             b.cmd_opt("toolbar.paste_special.default", tr(locale, "menu.edit.paste"), "edit.paste", false, json!({}), None),
@@ -171,7 +183,7 @@ fn clipboard_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
         )
         .split_with(paste_sp_btn);
     let copy_btn =
-        b.ui_act_with("toolbar.copy", IconId::Copy, tr(locale, "menu.edit.copy"), "edit.copy", UiActOpts::enabled(has_sheet).reason(need_sheet));
+        b.ui_act_with("toolbar.copy", IconId::Copy, tr(locale, "menu.edit.copy"), "edit.copy", UiActOpts::enabled(copy_enabled).reason(need_sheet));
 
     let clear_options = b
         .ui_act_with(
@@ -179,7 +191,7 @@ fn clipboard_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
             IconId::MinusCircle,
             tr(locale, "toolbar.clear_options"),
             "",
-            UiActOpts::enabled(is_data && !ctx.active_id_str.is_empty()).reason(clear_reason),
+            UiActOpts::enabled(is_data_editable && !ctx.active_id_str.is_empty()).reason(clear_reason),
         )
         .with_dropdown(vec![
             b.cmd_opt("toolbar.table_clear.values", tr(locale, "toolbar.clear_cells"), "ui.table.clear", false, json!({}), None),
@@ -206,11 +218,17 @@ fn clipboard_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
             IconId::MinusCircle,
             tr(locale, "toolbar.clear_cells"),
             "ui.table.clear",
-            UiActOpts::enabled(is_data && !ctx.active_id_str.is_empty()).reason(clear_reason),
+            UiActOpts::enabled(is_data_editable && !ctx.active_id_str.is_empty()).reason(clear_reason),
         )
         .split_with(clear_options);
-    let cut_btn =
-        b.ui_act_with("toolbar.cut", IconId::Scissors, tr(locale, "menu.edit.cut"), "edit.cut", UiActOpts::enabled(has_sheet).reason(need_sheet));
+    let cut_reason = (!is_data_editable).then(|| command_disabled_reason_for_app(ctx.app, "edit.cut"));
+    let cut_btn = b.ui_act_with(
+        "toolbar.cut",
+        IconId::Scissors,
+        tr(locale, "menu.edit.cut"),
+        "edit.cut",
+        UiActOpts::enabled(is_data_editable).reason(cut_reason),
+    );
 
     CaptionedGroupDef::grid(
         CaptionedGroupId::Clipboard,
@@ -518,6 +536,8 @@ fn help_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
 pub(super) fn size_dropdown_btn(ctx: &GroupBuildCtx<'_>) -> BandItemSpec {
     let b = &ctx.b;
     let locale = ctx.locale;
+    let stage_visible = !ctx.live.is_stage_hidden(ctx.app);
+    let can_resize = stage_visible && ctx.live.ui_command_enabled(ctx.app, "ui.canvas.applyPreset");
     let preset_opts = submenu_variants_for_command("ui.canvas.applyPreset")
         .unwrap_or(&[])
         .iter()
@@ -526,17 +546,24 @@ pub(super) fn size_dropdown_btn(ctx: &GroupBuildCtx<'_>) -> BandItemSpec {
             b.cmd_opt(&format!("toolbar.canvas_size.{var}"), lbl, "ui.canvas.applyPreset", false, json!({}), Some(var))
         })
         .collect();
-    b.ui_act("toolbar.canvas_size", IconId::Ruler, tr(locale, "toolbar.size"), "", true, false).with_dropdown(preset_opts)
+    b.ui_act("toolbar.canvas_size", IconId::Ruler, tr(locale, "toolbar.size"), "", can_resize, false).with_dropdown(preset_opts)
 }
 
 pub(super) fn sort_dropdown_btn(ctx: &GroupBuildCtx<'_>) -> BandItemSpec {
     let b = &ctx.b;
     let locale = ctx.locale;
-    b.ui_act("toolbar.sort", IconId::SortAz, tr(locale, "toolbar.sort"), "", true, false).with_dropdown(vec![
-        b.cmd_opt("toolbar.sort.asc", tr(locale, "cmd.ui.table.sortRowsAsc"), "ui.table.sortRowsAsc", false, json!({}), None),
-        b.cmd_opt("toolbar.sort.desc", tr(locale, "cmd.ui.table.sortRowsDesc"), "ui.table.sortRowsDesc", false, json!({}), None),
-        b.cmd_opt("toolbar.sort.titles", tr(locale, "cmd.ui.table.sortByRowTitles"), "ui.table.sortByRowTitles", false, json!({}), None),
-    ])
+    let stage_visible = !ctx.live.is_stage_hidden(ctx.app);
+    let sort_enabled = stage_visible && !ctx.active_frozen && crate::menus::tooltips::sort_rows_disabled_reason(ctx.app.document()).is_none();
+    let reason = (!sort_enabled).then(|| {
+        if !stage_visible { tr(locale, "toolbar.command_unavailable") } else { command_disabled_reason_for_app(ctx.app, "ui.table.sortRowsAsc") }
+    });
+    b.ui_act_with("toolbar.sort", IconId::SortAz, tr(locale, "toolbar.sort"), "", UiActOpts::enabled(sort_enabled).reason(reason)).with_dropdown(
+        vec![
+            b.cmd_opt("toolbar.sort.asc", tr(locale, "cmd.ui.table.sortRowsAsc"), "ui.table.sortRowsAsc", false, json!({}), None),
+            b.cmd_opt("toolbar.sort.desc", tr(locale, "cmd.ui.table.sortRowsDesc"), "ui.table.sortRowsDesc", false, json!({}), None),
+            b.cmd_opt("toolbar.sort.titles", tr(locale, "cmd.ui.table.sortByRowTitles"), "ui.table.sortByRowTitles", false, json!({}), None),
+        ],
+    )
 }
 
 #[cfg(test)]

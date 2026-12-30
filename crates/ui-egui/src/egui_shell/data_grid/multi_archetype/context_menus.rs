@@ -503,9 +503,13 @@ fn dispatch_row_context_menu_click(ui: &Ui, wid: &str, d: &RowCtxDispatch<'_>, i
                 } else {
                     let _ = copy_x_range_to_clipboard(ui, app, ds, tgt.row, tgt.row, tgt.subcol, tgt.subcol);
                 }
-            } else if let Some((xr0, xr1, xs0, xs1)) = selected_x_bounds {
+            } else if cell_ctx.is_none()
+                && let Some((xr0, xr1, xs0, xs1)) = selected_x_bounds
+            {
                 let _ = copy_x_range_to_clipboard(ui, app, ds, xr0, xr1, xs0, xs1);
             } else {
+                ensure_sheet_selected_for_ctx(app, ds, intents);
+                ensure_data_ctx_cell_selected(app, ds, cell_ctx, intents);
                 clear_x_clipboard_cache(ui);
                 intents.push(UiIntent::GridCopySelection);
             }
@@ -514,9 +518,14 @@ fn dispatch_row_context_menu_click(ui: &Ui, wid: &str, d: &RowCtxDispatch<'_>, i
             if let Some(tgt) = cell_ctx
                 && tgt.is_x
             {
+                let (xr, xs) = match selected_x_bounds {
+                    Some((r0, r1, s0, s1)) if (r0..=r1).contains(&tgt.row) && (s0..=s1).contains(&tgt.subcol) => (r0, s0),
+                    _ => (tgt.row, tgt.subcol),
+                };
                 if let Some(clip) = read_clipboard_text_for_x_paste(ui, app) {
-                    push_x_cell_text_paste_intents(app, ds, tgt.row, tgt.subcol, &clip, intents);
+                    push_x_cell_text_paste_intents(app, ds, xr, xs, &clip, intents);
                 } else {
+                    ensure_sheet_selected_for_ctx(app, ds, intents);
                     intents.push(UiIntent::GridPasteFromClipboard { start_coord: None });
                 }
             } else if cell_ctx.is_none()
@@ -525,14 +534,13 @@ fn dispatch_row_context_menu_click(ui: &Ui, wid: &str, d: &RowCtxDispatch<'_>, i
                 if let Some(clip) = read_clipboard_text_for_x_paste(ui, app) {
                     push_x_cell_text_paste_intents(app, ds, xr0, xs0, &clip, intents);
                 } else {
+                    ensure_sheet_selected_for_ctx(app, ds, intents);
                     intents.push(UiIntent::GridPasteFromClipboard { start_coord: None });
                 }
             } else {
-                let start_coord = cell_ctx
-                    .filter(|t| !t.is_x)
-                    .map(|t| GridCellCoord::new(t.row, t.col, t.subcol))
-                    .or_else(|| app.grid.paste_anchor_for_sheet(&ds.id));
-                if let Some(c) = start_coord
+                ensure_sheet_selected_for_ctx(app, ds, intents);
+                let (linked_coord, start_coord) = resolve_ctx_data_paste_anchor(app, ds, cell_ctx, None);
+                if let Some(c) = linked_coord
                     && let Some(reg) = linked_region_for_cell_subcol(ds, c.row, c.col, c.subcol)
                 {
                     return Some(reg.clone());
@@ -543,12 +551,9 @@ fn dispatch_row_context_menu_click(ui: &Ui, wid: &str, d: &RowCtxDispatch<'_>, i
         "grid.ctx.paste_transpose" => {
             let on_x = cell_ctx.is_some_and(|t| t.is_x) || (cell_ctx.is_none() && selected_x_bounds.is_some());
             if !on_x {
-                let start_coord = cell_ctx
-                    .filter(|t| !t.is_x)
-                    .map(|t| GridCellCoord::new(t.row, t.col, t.subcol))
-                    .or_else(|| app.grid.paste_anchor_for_sheet(&ds.id))
-                    .or(Some(GridCellCoord::new(row, 0, 0)));
-                if let Some(c) = start_coord
+                ensure_sheet_selected_for_ctx(app, ds, intents);
+                let (linked_coord, start_coord) = resolve_ctx_data_paste_anchor(app, ds, cell_ctx, Some(GridCellCoord::new(row, 0, 0)));
+                if let Some(c) = linked_coord
                     && let Some(reg) = linked_region_for_cell_subcol(ds, c.row, c.col, c.subcol)
                 {
                     return Some(reg.clone());
@@ -1012,6 +1017,42 @@ fn handle_grid_ctx_exclude(
     None
 }
 
+fn ensure_sheet_selected_for_ctx(app: &UiApp, ds: &DataSheet, intents: &mut PendingUiIntents) {
+    if app.document().active_sheet_id.as_ref() != Some(&ds.id) {
+        intents.push_engine("sheet.select", json!({ "sheet_id": ds.id.as_str(), "mode": "family" }));
+    }
+}
+
+fn ensure_data_ctx_cell_selected(app: &UiApp, ds: &DataSheet, cell_ctx: Option<ContextCellTarget>, intents: &mut PendingUiIntents) {
+    if let Some(tgt) = cell_ctx.filter(|t| !t.is_x) {
+        let coord = GridCellCoord::new(tgt.row, tgt.col, tgt.subcol);
+        let inside = resolve_grid_selection(app, ds).is_some_and(|sel| sel.contains_coord(coord));
+        if !inside {
+            intents.push(UiIntent::SelectGridCell { sheet_id: Some(ds.id.clone()), coord });
+        }
+    }
+}
+
+/// Resolve `(linked_region_check_coord, intent_start_coord)` for context-menu data paste:
+/// when the right-clicked cell is inside the active selection on `ds`, pass `start_coord: None`
+/// so the executor honors the visible top-left anchor (`F13`) and rejects discontiguous selections
+/// (`F12`); when right-clicked outside the active selection, pass `Some(clicked)` (`CB-1877`).
+fn resolve_ctx_data_paste_anchor(
+    app: &UiApp,
+    ds: &DataSheet,
+    cell_ctx: Option<ContextCellTarget>,
+    fallback: Option<GridCellCoord>,
+) -> (Option<GridCellCoord>, Option<GridCellCoord>) {
+    let clicked = cell_ctx.filter(|t| !t.is_x).map(|t| GridCellCoord::new(t.row, t.col, t.subcol));
+    let clicked_inside = clicked.is_some_and(|c| resolve_grid_selection(app, ds).is_some_and(|sel| sel.contains_coord(c)));
+    if clicked_inside || clicked.is_none() {
+        let anchor = app.grid.paste_anchor_for_sheet(&ds.id).or(fallback);
+        (anchor, if app.grid.selection_belongs_to(&ds.id) { None } else { anchor })
+    } else {
+        (clicked, clicked)
+    }
+}
+
 fn handle_grid_ctx_cut(
     ui: &Ui,
     app: &UiApp,
@@ -1029,8 +1070,10 @@ fn handle_grid_ctx_cut(
         } else {
             Some((tgt.row, tgt.row, tgt.subcol, tgt.subcol))
         }
-    } else {
+    } else if cell_ctx.is_none() {
         selected_x_bounds
+    } else {
+        None
     };
     if let Some((xr0, xr1, xs0, xs1)) = x_target_bounds {
         if copy_x_range_to_clipboard(ui, app, ds, xr0, xr1, xs0, xs1).is_ok() {
@@ -1047,6 +1090,8 @@ fn handle_grid_ctx_cut(
     if let Some(reg) = linked {
         return Some(reg.clone());
     }
+    ensure_sheet_selected_for_ctx(app, ds, intents);
+    ensure_data_ctx_cell_selected(app, ds, cell_ctx, intents);
     clear_x_clipboard_cache(ui);
     intents.push(UiIntent::GridCutSelection);
     None

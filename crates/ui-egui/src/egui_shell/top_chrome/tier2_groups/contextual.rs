@@ -105,6 +105,7 @@ fn sheet_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
     let b = &ctx.b;
     let locale = ctx.locale;
     let doc = ctx.app.document();
+    let stage_visible = !ctx.live.is_stage_hidden(ctx.app);
     let is_data = matches!(ctx.context, Tier2SheetContext::DataStructured | Tier2SheetContext::DataMultipleVariables);
 
     let new_sheet_btn = b.ui_act("toolbar.new_sheet", IconId::StackPlus, tr(locale, "toolbar.group.sheet"), "", true, false).with_dropdown(vec![
@@ -126,7 +127,7 @@ fn sheet_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
         IconId::PencilSimple,
         tr(locale, "toolbar.rename"),
         "ui.sheet.rename.open",
-        !ctx.active_id_str.is_empty(),
+        stage_visible && !ctx.active_id_str.is_empty(),
         false,
     );
     let col2_top = if is_data {
@@ -135,7 +136,7 @@ fn sheet_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
             IconId::SwapVertical,
             tr(locale, "transform.title.transpose"),
             "transform.run",
-            EngActOpts::new(!ctx.active_id_str.is_empty(), json!({ "sheet_id": ctx.active_id_str })),
+            EngActOpts::new(stage_visible && !ctx.active_id_str.is_empty(), json!({ "sheet_id": ctx.active_id_str })),
         )
     } else {
         b.eng_act(
@@ -143,7 +144,7 @@ fn sheet_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
             IconId::CopySimple,
             tr(locale, "cmd.sheet.duplicate"),
             "sheet.duplicate",
-            EngActOpts::new(!ctx.active_id_str.is_empty(), json!({ "sheet_id": ctx.active_id_str })),
+            EngActOpts::new(stage_visible && !ctx.active_id_str.is_empty(), json!({ "sheet_id": ctx.active_id_str })),
         )
     };
 
@@ -152,15 +153,19 @@ fn sheet_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
         IconId::Sticker,
         tr(locale, "toolbar.note"),
         "sheet.addFloatingNote",
-        EngActOpts::new(!ctx.active_id_str.is_empty() && !ctx.active_frozen, json!({ "sheet_id": ctx.active_id_str })),
+        EngActOpts::new(stage_visible && !ctx.active_id_str.is_empty() && !ctx.active_frozen, json!({ "sheet_id": ctx.active_id_str })),
     );
     let freeze_cmd = if ctx.active_frozen { "sheet.unfreeze" } else { "sheet.freeze" };
     let freeze_lbl = if ctx.active_frozen { tr(locale, "toolbar.unfreeze") } else { tr(locale, "toolbar.freeze") };
-    let can_freeze = doc.active_sheet_id.as_ref().is_some_and(|id| doc.data_sheet(id).is_some() || doc.result_sheet(id).is_some());
-    let freeze_reason = (!can_freeze).then_some(match ctx.context {
-        Tier2SheetContext::GraphSheet | Tier2SheetContext::LayoutSheet => "Graph and layout sheets cannot be frozen",
-        Tier2SheetContext::InfoSheet => "Info sheets cannot be frozen",
-        _ => "Select a data or result sheet to freeze",
+    let can_freeze = stage_visible && doc.active_sheet_id.as_ref().is_some_and(|id| doc.data_sheet(id).is_some() || doc.result_sheet(id).is_some());
+    let freeze_reason = (!can_freeze).then_some(if !stage_visible {
+        tr(locale, "toolbar.command_unavailable")
+    } else {
+        match ctx.context {
+            Tier2SheetContext::GraphSheet | Tier2SheetContext::LayoutSheet => "Graph and layout sheets cannot be frozen",
+            Tier2SheetContext::InfoSheet => "Info sheets cannot be frozen",
+            _ => "Select a data or result sheet to freeze",
+        }
     });
     let freeze_btn = b
         .eng_act(
@@ -176,7 +181,7 @@ fn sheet_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
         IconId::Trash,
         tr(locale, "gallery.batch.delete"),
         "sheet.delete",
-        EngActOpts::new(!ctx.active_id_str.is_empty(), json!({ "sheet_id": ctx.active_id_str })),
+        EngActOpts::new(stage_visible && !ctx.active_id_str.is_empty() && !ctx.active_frozen, json!({ "sheet_id": ctx.active_id_str })),
     );
 
     CaptionedGroupDef::grid(
@@ -221,6 +226,7 @@ fn analysis_group(ctx: &GroupBuildCtx<'_>, primary_analyze: bool) -> CaptionedGr
     let app = ctx.app;
     let doc = app.document();
     let locale = ctx.locale;
+    let stage_visible = !ctx.live.is_stage_hidden(app);
     let rs_id = resolve_result_sheet_for_shortcut(app, true);
     let on_result_sheet = rs_id.is_some();
     let rs_is_imported = rs_id.as_ref().and_then(|id| doc.result_sheet(id)).is_some_and(curvebook_doc::ResultSheet::is_imported);
@@ -265,13 +271,13 @@ fn analysis_group(ctx: &GroupBuildCtx<'_>, primary_analyze: bool) -> CaptionedGr
                 IconId::GitFork,
                 tr(locale, "toolbar.data_analyzed"),
                 "analysis.retargetData",
-                ctx.modal_enabled && on_result_sheet && !rs_is_frozen,
+                ctx.modal_enabled && stage_visible && on_result_sheet && !rs_is_frozen,
             ),
         );
         retarget_spec.retarget_sheet_id = rs_id.clone();
         let retarget_btn = BandItemSpec::flat(retarget_spec);
 
-        let recalc_enabled = on_result_sheet && !rs_is_imported && !rs_is_frozen;
+        let recalc_enabled = stage_visible && on_result_sheet && !rs_is_imported && !rs_is_frozen;
         let recalc_opts = b
             .ui_act_with(
                 "toolbar.recalculate.options",
@@ -416,11 +422,18 @@ fn analysis_group(ctx: &GroupBuildCtx<'_>, primary_analyze: bool) -> CaptionedGr
             IconId::Funnel,
             tr(locale, "toolbar.extract_rearrange"),
             "transform.run",
-            EngActOpts::new(!ctx.active_id_str.is_empty(), json!({ "sheet_id": ctx.active_id_str })),
+            EngActOpts::new(stage_visible && !ctx.active_id_str.is_empty(), json!({ "sheet_id": ctx.active_id_str })),
         )
     };
     let normalize_sim_btn = b
-        .ui_act("toolbar.normalize_simulate", IconId::TransformArrow, tr(locale, "toolbar.transform"), "", !ctx.active_id_str.is_empty(), false)
+        .ui_act(
+            "toolbar.normalize_simulate",
+            IconId::TransformArrow,
+            tr(locale, "toolbar.transform"),
+            "",
+            stage_visible && !ctx.active_id_str.is_empty(),
+            false,
+        )
         .with_dropdown(vec![
             b.cmd_opt(
                 "toolbar.normalize_simulate.normalize",
@@ -630,31 +643,36 @@ fn text_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
 fn exclude_dropdown_btn(ctx: &GroupBuildCtx<'_>) -> BandItemSpec {
     let b = &ctx.b;
     let locale = ctx.locale;
-    b.ui_act("toolbar.exclude", IconId::ExcludeCell, tr(locale, "toolbar.exclude"), "", true, false).with_dropdown(vec![
-        b.cmd_opt(
-            "toolbar.exclude.cells",
-            tr(locale, "cmd.table.excludeCells"),
-            "table.excludeCells",
-            true,
-            json!({ "sheet_id": ctx.active_id_str }),
-            None,
-        ),
-        b.cmd_opt("toolbar.exclude.reason", tr(locale, "cmd.ui.grid.excludeWithReason"), "ui.grid.excludeWithReason", false, json!({}), None),
-        b.cmd_opt(
-            "toolbar.exclude.audit",
-            tr(locale, "toolbar.exclude.audit_report"),
-            "table.exclusionAuditReport",
-            true,
-            json!({ "sheet_id": ctx.active_id_str }),
-            None,
-        ),
-    ])
+    let stage_visible = !ctx.live.is_stage_hidden(ctx.app);
+    b.ui_act("toolbar.exclude", IconId::ExcludeCell, tr(locale, "toolbar.exclude"), "", stage_visible && !ctx.active_frozen, false).with_dropdown(
+        vec![
+            b.cmd_opt(
+                "toolbar.exclude.cells",
+                tr(locale, "cmd.table.excludeCells"),
+                "table.excludeCells",
+                true,
+                json!({ "sheet_id": ctx.active_id_str }),
+                None,
+            ),
+            b.cmd_opt("toolbar.exclude.reason", tr(locale, "cmd.ui.grid.excludeWithReason"), "ui.grid.excludeWithReason", false, json!({}), None),
+            b.cmd_opt(
+                "toolbar.exclude.audit",
+                tr(locale, "toolbar.exclude.audit_report"),
+                "table.exclusionAuditReport",
+                true,
+                json!({ "sheet_id": ctx.active_id_str }),
+                None,
+            ),
+        ],
+    )
 }
 
 fn sample_prune_dropdown_btn(ctx: &GroupBuildCtx<'_>) -> BandItemSpec {
     let b = &ctx.b;
     let locale = ctx.locale;
-    b.ui_act("toolbar.sample", IconId::Shuffle, tr(locale, "toolbar.sample"), "", true, false).with_dropdown(vec![
+    let stage_visible = !ctx.live.is_stage_hidden(ctx.app);
+    let active_data = ctx.app.document().active_sheet_id.as_ref().is_some_and(|id| ctx.app.document().data_sheet(id).is_some());
+    b.ui_act("toolbar.sample", IconId::Shuffle, tr(locale, "toolbar.sample"), "", stage_visible && active_data, false).with_dropdown(vec![
         b.cmd_opt(
             "toolbar.sample.prune",
             tr(locale, "toolbar.transform.prune_rows"),
@@ -672,6 +690,7 @@ fn sample_prune_dropdown_btn(ctx: &GroupBuildCtx<'_>) -> BandItemSpec {
 fn build_data_structured_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
     let b = &ctx.b;
     let locale = ctx.locale;
+    let stage_visible = !ctx.live.is_stage_hidden(ctx.app);
     let exclude_btn = exclude_dropdown_btn(ctx);
     let sort_btn = sort_dropdown_btn(ctx);
     let insert_btn = b.ui_act(
@@ -685,8 +704,14 @@ fn build_data_structured_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDe
     let decimal_btn =
         b.ui_act("toolbar.decimal_format", IconId::DecimalZero, tr(locale, "toolbar.decimals"), "ui.table.decimalFormat.open", true, false);
 
-    let convert_btn =
-        b.ui_act("toolbar.convert_archetype", IconId::Swap, tr(locale, "toolbar.convert"), "ui.table.convertArchetype.open", true, false);
+    let convert_btn = b.ui_act(
+        "toolbar.convert_archetype",
+        IconId::Swap,
+        tr(locale, "toolbar.convert"),
+        "ui.table.convertArchetype.open",
+        stage_visible && !ctx.active_frozen,
+        false,
+    );
     let sample_btn = sample_prune_dropdown_btn(ctx);
     let randomize_btn =
         b.ui_act("toolbar.randomize_groups", IconId::Dice, tr(locale, "menu.data.randomize_groups"), "ui.table.randomizeGroups", true, false);
@@ -727,12 +752,13 @@ fn build_data_mv_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
     );
     let fx_btn = b.ui_act("toolbar.formula_bar", IconId::Function, "fx", "ui.table.openFormulaBar", true, false);
     let recode_btn = b.ui_act("toolbar.recode_levels", IconId::Tag, tr(locale, "toolbar.recode"), "ui.table.recodeLevels.open", true, false);
+    let stage_visible = !ctx.live.is_stage_hidden(ctx.app);
     let extract_btn = b.eng_act(
         "toolbar.extract_rearrange",
         IconId::Funnel,
         tr(locale, "toolbar.extract_rearrange"),
         "transform.run",
-        EngActOpts::new(!ctx.active_id_str.is_empty(), json!({ "sheet_id": ctx.active_id_str })),
+        EngActOpts::new(stage_visible && !ctx.active_id_str.is_empty(), json!({ "sheet_id": ctx.active_id_str })),
     );
     let sample_btn = sample_prune_dropdown_btn(ctx);
     let simulate_btn =
@@ -752,6 +778,7 @@ fn build_info_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
     let b = &ctx.b;
     let locale = ctx.locale;
     let doc = ctx.app.document();
+    let stage_visible = !ctx.live.is_stage_hidden(ctx.app);
     let info_opt = doc.active_sheet_id.as_ref().and_then(|id| doc.info_sheet(id));
     let info_id = info_opt.map(|s| s.id.as_str()).unwrap_or_default();
     let const_name = info_opt.map(next_unused_constant_name).unwrap_or_else(|| String::from("Constant 1"));
@@ -760,7 +787,7 @@ fn build_info_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
         IconId::PlusCircle,
         tr(locale, "toolbar.add_constant"),
         "info.setConstant",
-        EngActOpts::new(info_opt.is_some(), json!({ "sheet_id": info_id, "name": const_name, "value": Value::Null })).primary(true),
+        EngActOpts::new(stage_visible && info_opt.is_some(), json!({ "sheet_id": info_id, "name": const_name, "value": Value::Null })).primary(true),
     );
     let remove_const =
         b.ui_act("toolbar.info_remove_constant", IconId::MinusCircle, tr(locale, "toolbar.remove_constant"), "ui.info.removeConstant", true, false);
@@ -782,6 +809,7 @@ fn build_result_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
     let app = ctx.app;
     let doc = app.document();
     let locale = ctx.locale;
+    let stage_visible = !ctx.live.is_stage_hidden(app);
     let rs_id = resolve_result_sheet_for_shortcut(app, true);
     let on_result_sheet = rs_id.is_some();
 
@@ -813,7 +841,7 @@ fn build_result_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
         IconId::Table,
         tr(locale, "toolbar.extract_tab"),
         "sheet.extractResultTab",
-        EngActOpts::new(on_result_sheet, json!({ "result_sheet_id": rs_id.as_ref().map_or("", SheetId::as_str) })),
+        EngActOpts::new(stage_visible && on_result_sheet, json!({ "result_sheet_id": rs_id.as_ref().map_or("", SheetId::as_str) })),
     );
     let decimal_btn =
         b.ui_act("toolbar.decimal_format", IconId::DecimalZero, tr(locale, "toolbar.decimals"), "ui.table.decimalFormat.open", true, false);
@@ -830,17 +858,14 @@ fn build_result_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
     );
     let mut groups = vec![sheet_group(ctx), analysis_group(ctx, false), interpret_group, change_group];
     if is_clustering {
-        let append_cluster = BandItemSpec::flat(make_ui_action(
-            app,
-            Tier2ActionInput::new(
-                "toolbar.append_cluster",
-                IconId::CirclesThreePlus,
-                tr(locale, "cmd.ui.result.appendClusterColumn"),
-                "ui.result.appendClusterColumn",
-                ctx.modal_enabled,
-            )
-            .disabled_reason((!ctx.modal_enabled).then_some("modal dialog is active")),
-        ));
+        let append_cluster = b.ui_act(
+            "toolbar.append_cluster",
+            IconId::CirclesThreePlus,
+            tr(locale, "cmd.ui.result.appendClusterColumn"),
+            "ui.result.appendClusterColumn",
+            true,
+            false,
+        );
         let find_btn = b.ui_act("toolbar.sheet_find", IconId::MagnifyingGlass, tr(locale, "menu.edit.find"), "ui.sheet.find", true, false);
         groups.push(CaptionedGroupDef::grid(
             CaptionedGroupId::Data,
@@ -858,6 +883,8 @@ fn build_graph_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
     let b = &ctx.b;
     let app = ctx.app;
     let locale = ctx.locale;
+    let stage_visible = !ctx.live.is_stage_hidden(app);
+    let can_edit_graph = stage_visible && !ctx.active_id_str.is_empty() && !ctx.active_frozen;
     let mut graph_type_btn =
         b.ui_act("toolbar.graph_type", IconId::ChartLineUp, tr(locale, "toolbar.graph_type"), "ui.changeGraphType.open", true, false);
     graph_type_btn.opens_graph_type_gallery = true;
@@ -865,7 +892,13 @@ fn build_graph_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
     let format_axes_btn = b.ui_act("toolbar.format_axes", IconId::Axes, tr(locale, "toolbar.format_axes"), "ui.inspector.openAxes", true, false);
     let mut palette_btn = BandItemSpec::flat(make_ui_action(
         app,
-        Tier2ActionInput::new("toolbar.graph_palette", IconId::Palette, tr(locale, "inspector.graph.palette"), "", ctx.modal_enabled),
+        Tier2ActionInput::new(
+            "toolbar.graph_palette",
+            IconId::Palette,
+            tr(locale, "inspector.graph.palette"),
+            "",
+            ctx.modal_enabled && can_edit_graph,
+        ),
     ));
     palette_btn.action.rank = ActionRank::Secondary;
     palette_btn.action.tooltip = tr(locale, "studio.tip.palette_choose").to_owned();
@@ -888,18 +921,18 @@ fn build_graph_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
     // Row 0: `Pairwise Brackets ▾`
     // Row 1: `Shapes & Arrows ▾`
     let cld_btn = b.ui_act("toolbar.compact_letter_display", IconId::LettersAbc, "Letters", "ui.graph.compactLetterDisplay", true, false);
-    let pairwise_opts =
-        b.ui_act("toolbar.pairwise.options", IconId::PairwiseBrackets, tr(locale, "toolbar.pairwise_options"), "", true, false).with_dropdown(vec![
+    let pairwise_opts = b
+        .ui_act("toolbar.pairwise.options", IconId::PairwiseBrackets, tr(locale, "toolbar.pairwise_options"), "", stage_visible, false)
+        .with_dropdown(vec![
             b.cmd_opt("toolbar.pairwise.brackets", tr(locale, "toolbar.pairwise"), "ui.graph.pairwise.open", false, json!({}), None),
             band_item_to_dropdown_opt(&cld_btn),
         ]);
     let pairwise_split = b
-        .ui_act("toolbar.pairwise", IconId::PairwiseBrackets, tr(locale, "toolbar.pairwise"), "ui.graph.pairwise.open", true, false)
+        .ui_act("toolbar.pairwise", IconId::PairwiseBrackets, tr(locale, "toolbar.pairwise"), "ui.graph.pairwise.open", stage_visible, false)
         .split_with(pairwise_opts);
 
-    let shape_opts = b
-        .ui_act("toolbar.draw_shape.options", IconId::Shapes, tr(locale, "toolbar.draw_options"), "", !ctx.active_id_str.is_empty(), false)
-        .with_dropdown(vec![
+    let shape_opts =
+        b.ui_act("toolbar.draw_shape.options", IconId::Shapes, tr(locale, "toolbar.draw_options"), "", can_edit_graph, false).with_dropdown(vec![
             b.cmd_opt(
                 "toolbar.draw_shape.arrow",
                 "Arrow",
@@ -933,7 +966,7 @@ fn build_graph_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
             IconId::Shapes,
             tr(locale, "toolbar.group.draw"),
             "graph.addAnnotation",
-            EngActOpts::new(!ctx.active_id_str.is_empty(), json!({ "sheet_id": ctx.active_id_str, "kind": "arrow" })),
+            EngActOpts::new(can_edit_graph, json!({ "sheet_id": ctx.active_id_str, "kind": "arrow" })),
         )
         .split_with(shape_opts);
     let draw_group = CaptionedGroupDef::grid(
@@ -949,18 +982,10 @@ fn build_graph_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
         IconId::Textbox,
         tr(locale, "toolbar.text_box"),
         "graph.addAnnotation",
-        EngActOpts::new(
-            !ctx.active_id_str.is_empty(),
-            json!({ "sheet_id": ctx.active_id_str, "kind": "text", "text": "Annotation", "x_pt": 72.0, "y_pt": 72.0 }),
-        ),
+        EngActOpts::new(can_edit_graph, json!({ "sheet_id": ctx.active_id_str, "kind": "text", "text": "Annotation", "x_pt": 72.0, "y_pt": 72.0 })),
     );
-    let image_btn = b.eng_act(
-        "toolbar.write_image",
-        IconId::Image,
-        tr(locale, "toolbar.image"),
-        "graph.insertImage",
-        EngActOpts::new(!ctx.active_id_str.is_empty(), json!({})),
-    );
+    let image_btn =
+        b.eng_act("toolbar.write_image", IconId::Image, tr(locale, "toolbar.image"), "graph.insertImage", EngActOpts::new(can_edit_graph, json!({})));
     let equation_btn = b.ui_act("toolbar.write_equation", IconId::Sigma, tr(locale, "toolbar.equation"), "ui.graph.insertModelEquation", true, false);
     let link_const_btn = b.ui_act("toolbar.link_constant", IconId::Link, tr(locale, "toolbar.link_const"), "ui.graph.linkConstant.open", true, false);
     let write_group = CaptionedGroupDef::grid(
@@ -991,20 +1016,21 @@ fn build_layout_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
         [vec![composer_btn, size_dropdown_btn(ctx)], vec![eq_btn, format_img_btn]],
     );
 
+    let stage_visible = !ctx.live.is_stage_hidden(ctx.app);
+    let can_edit_layout = stage_visible && !ctx.active_id_str.is_empty() && !ctx.active_frozen;
     let align_btn = b.eng_act(
         "toolbar.layout_align",
         IconId::AlignLeft,
         tr(locale, "toolbar.align"),
         "layout.alignOrigins",
-        EngActOpts::new(!ctx.active_id_str.is_empty(), json!({ "sheet_id": ctx.active_id_str })),
+        EngActOpts::new(can_edit_layout, json!({ "sheet_id": ctx.active_id_str })),
     );
-    let order_btn =
-        b.ui_act("toolbar.layout_order", IconId::Stack, tr(locale, "toolbar.order"), "", !ctx.active_id_str.is_empty(), false).with_dropdown(vec![
-            b.cmd_opt("toolbar.layout_order.front", tr(locale, "cmd.ui.layout.bringToFront"), "ui.layout.bringToFront", false, json!({}), None),
-            b.cmd_opt("toolbar.layout_order.forward", tr(locale, "cmd.ui.layout.bringForward"), "ui.layout.bringForward", false, json!({}), None),
-            b.cmd_opt("toolbar.layout_order.backward", tr(locale, "cmd.ui.layout.sendBackward"), "ui.layout.sendBackward", false, json!({}), None),
-            b.cmd_opt("toolbar.layout_order.back", tr(locale, "cmd.ui.layout.sendToBack"), "ui.layout.sendToBack", false, json!({}), None),
-        ]);
+    let order_btn = b.ui_act("toolbar.layout_order", IconId::Stack, tr(locale, "toolbar.order"), "", can_edit_layout, false).with_dropdown(vec![
+        b.cmd_opt("toolbar.layout_order.front", tr(locale, "cmd.ui.layout.bringToFront"), "ui.layout.bringToFront", false, json!({}), None),
+        b.cmd_opt("toolbar.layout_order.forward", tr(locale, "cmd.ui.layout.bringForward"), "ui.layout.bringForward", false, json!({}), None),
+        b.cmd_opt("toolbar.layout_order.backward", tr(locale, "cmd.ui.layout.sendBackward"), "ui.layout.sendBackward", false, json!({}), None),
+        b.cmd_opt("toolbar.layout_order.back", tr(locale, "cmd.ui.layout.sendToBack"), "ui.layout.sendToBack", false, json!({}), None),
+    ]);
     let arrange_group = CaptionedGroupDef::grid(
         CaptionedGroupId::Arrange,
         "toolbar.group.arrange",
@@ -1018,14 +1044,14 @@ fn build_layout_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
         IconId::Textbox,
         tr(locale, "toolbar.text_box"),
         "layout.addPanel",
-        EngActOpts::new(!ctx.active_id_str.is_empty(), json!({ "sheet_id": ctx.active_id_str, "kind": "text", "markdown": "Annotation" })),
+        EngActOpts::new(can_edit_layout, json!({ "sheet_id": ctx.active_id_str, "kind": "text", "markdown": "Annotation" })),
     );
     let image_btn = b.eng_act(
         "toolbar.write_image",
         IconId::Image,
         tr(locale, "toolbar.image"),
         "layout.insertImage",
-        EngActOpts::new(!ctx.active_id_str.is_empty(), json!({})),
+        EngActOpts::new(can_edit_layout, json!({})),
     );
     let link_const_btn = b.ui_act("toolbar.link_constant", IconId::Link, tr(locale, "toolbar.link_const"), "ui.graph.linkConstant.open", true, false);
     let grid_btn = b

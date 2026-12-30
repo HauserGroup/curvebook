@@ -23,12 +23,13 @@ pub(crate) use context_params::{
 };
 pub use context_params::{build_sort_rows_params, contextual_command_params};
 pub use modal_commit::commit_active_modal_dialog;
-pub(crate) use sheet_targets::resolve_sheet_target;
 pub use sheet_targets::{
-    active_data_sheet_id, first_data_sheet_id, is_renderable_sheet, resolve_any_sheet_id, resolve_data_sheet_id, resolve_graph_sheet_id,
+    active_data_sheet_id, active_graph_sheet_id, active_layout_sheet_id, active_mv_sheet_id, active_renderable_sheet_id, active_result_sheet_id,
+    first_data_sheet_id, is_renderable_sheet, is_stage_hidden_by_overlay, resolve_any_sheet_id, resolve_data_sheet_id, resolve_graph_sheet_id,
     resolve_info_sheet_id, resolve_layout_sheet_id, resolve_mv_sheet_id, resolve_renderable_sheet_id, resolve_result_sheet_id,
     resolve_uninit_or_graph_sheet_id, sheet_id_obj_or_empty,
 };
+pub(crate) use sheet_targets::{is_sheet_stage_interactive, resolve_sheet_target};
 
 #[cfg(test)]
 mod tests {
@@ -108,21 +109,18 @@ mod tests {
             .execute_command("layout.create", json!({ "sheet_id": "l-1", "title": "Main Layout", "preset": "double_column" }))
             .map_err(|e| e.to_string())?;
 
+        let _ = app.execute_command("sheet.select", json!({ "sheet_id": "g-1" })).map_err(|e| e.to_string())?;
         let ctx_graph = contextual_command_params(&app, "graph.applyCanvasPreset");
         assert_eq!(ctx_graph["preset"], json!("SingleColumn88mm"));
         assert_eq!(ctx_graph["resize_mode"], json!("KeepTypographyPt"));
         let _ = app.execute_command("graph.applyCanvasPreset", ctx_graph).map_err(|e| e.to_string())?;
-
-        let ctx_layout = contextual_command_params(&app, "layout.applyCanvasPreset");
-        assert_eq!(ctx_layout["preset"], json!("DoubleColumn180mm"));
-        assert_eq!(ctx_layout["resize_mode"], json!("KeepTypographyPt"));
-        let _ = app.execute_command("layout.applyCanvasPreset", ctx_layout).map_err(|e| e.to_string())?;
 
         let route = resolve_host_command_route(&app, None, "graph.applyCanvasPreset")?;
         assert!(matches!(
             route,
             HostCommandRoute::UiCommand { ref ui_command_id, ref params }
                 if ui_command_id == "ui.canvas.applyPreset"
+                    && params["sheet_id"] == json!("g-1")
                     && params["preset"] == json!("SingleColumn88mm")
                     && params["resize_mode"] == json!("KeepTypographyPt")
         ));
@@ -133,15 +131,23 @@ mod tests {
             palette_route,
             crate::egui_shell::command_palette::PaletteCommandRoute::UiCommand { ref command_id, ref params }
                 if command_id == "ui.canvas.applyPreset"
+                    && params["sheet_id"] == json!("g-1")
                     && params["preset"] == json!("SingleColumn88mm")
                     && params["resize_mode"] == json!("KeepTypographyPt")
         ));
 
+        let _ = app.execute_command("sheet.select", json!({ "sheet_id": "l-1" })).map_err(|e| e.to_string())?;
+        assert!(resolve_host_command_route(&app, None, "graph.applyCanvasPreset").is_err());
+        let ctx_layout = contextual_command_params(&app, "layout.applyCanvasPreset");
+        assert_eq!(ctx_layout["preset"], json!("DoubleColumn180mm"));
+        assert_eq!(ctx_layout["resize_mode"], json!("KeepTypographyPt"));
+        let _ = app.execute_command("layout.applyCanvasPreset", ctx_layout).map_err(|e| e.to_string())?;
         let layout_route = resolve_host_command_route(&app, None, "layout.applyCanvasPreset")?;
         assert!(matches!(
             layout_route,
             HostCommandRoute::UiCommand { ref ui_command_id, ref params }
                 if ui_command_id == "ui.canvas.applyPreset"
+                    && params["sheet_id"] == json!("l-1")
                     && params["preset"] == json!("DoubleColumn180mm")
                     && params["resize_mode"] == json!("KeepTypographyPt")
         ));

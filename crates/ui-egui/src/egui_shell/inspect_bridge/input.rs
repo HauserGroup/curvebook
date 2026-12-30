@@ -750,7 +750,7 @@ pub fn clear_right_click_miss_context_menu(app: &mut UiApp) {
 pub fn is_grid_cell_widget_selected_without_inline_edit(app: &UiApp, wid: &str) -> bool {
     let active_for_sheet = app.document().active_sheet_id.as_ref().and_then(|sid| app.grid.active_cell_for_sheet(sid));
     crate::grid_view::parse_grid_cell_widget_id(wid).is_some_and(|coord| active_for_sheet == Some(coord))
-        && app.egui_views.column_grid.inline_edit.is_none()
+        && !super::shell_frame::has_open_grid_inline_edit(&app.egui_views)
 }
 
 /// Commit any active grid inline editor cleanly before switching sheets, tabs, saving, or quitting (`CB-1831`).
@@ -1005,7 +1005,7 @@ pub fn prepare_grid_type_text_target(
             .and_then(|id| app.document().data_sheet(id))
             .filter(|ds| matches!(ds.archetype, TableArchetype::Xy(_) | TableArchetype::Survival(_)))
             .map(|ds| ds.id.clone())
-        && app.egui_views.column_grid.inline_edit.is_none()
+        && !super::shell_frame::has_open_grid_inline_edit(&app.egui_views)
     {
         // Bind the X-cell selection to the active sheet so a selection left on another sheet
         // (split view) never keeps `active_x_cell` pointing at that sheet (`GAP-07-02`, `R0.36`).
@@ -1133,7 +1133,7 @@ fn dispatch_gui_type_text(app: &mut UiApp, params: &Value) -> Result<Value, Engi
     }
 
     let clear_first = parsed.clear_param.unwrap_or_else(|| parsed.widget_id.is_some() && !(is_x_cell_target || is_y_cell_target));
-    let inline_open = app.egui_views.column_grid.inline_edit.is_some();
+    let inline_open = super::shell_frame::has_open_grid_inline_edit(&app.egui_views);
     let batches = build_type_text_batches(parsed.text, clear_first, parsed.submit, is_x_cell_target, is_y_cell_target, inline_open);
     let (_, _, all_outcomes) =
         if batches.is_empty() { (FrameInspectMeta::default(), None, Vec::new()) } else { step_headless_batches(app, parsed.metrics, batches)? };

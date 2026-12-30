@@ -252,6 +252,12 @@ pub struct InteractionControllerState {
     /// Info-sheet notes widget whose buffered edits have not yet been committed (`CB-1004`).
     #[serde(skip)]
     pub pending_info_notes_commit: Option<String>,
+    /// Originating InfoSheet bound to `pending_info_notes_commit` (`F23`).
+    #[serde(skip)]
+    pub pending_info_notes_sheet_id: Option<SheetId>,
+    /// Originating InfoSheet bound to each info-notes entry in `text_field_buffers` (`F23`).
+    #[serde(skip)]
+    pub info_notes_buffer_sheets: std::collections::HashMap<String, SheetId>,
     #[serde(default)]
     pub last_clipboard_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
