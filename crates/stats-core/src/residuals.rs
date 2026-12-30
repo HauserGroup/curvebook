@@ -14,11 +14,19 @@
 //!   204(1), 86-98. `doi:10.1111/jac.12220`.
 //! - Pinheiro, J. C., & Bates, D. M. (2000). *Mixed-Effects Models in S and S-PLUS*. Springer.
 //! - McCullagh, P., & Nelder, J. A. (1989). *Generalized Linear Models*, 2nd ed. Chapman & Hall.
+//! - Blom, G. (1958). *Statistical Estimates and Transformed Beta-Variables*. Almqvist & Wiksell.
+//! - Wilk, M. B., & Gnanadesikan, R. (1968). Probability plotting methods for the analysis of data.
+//!   *Biometrika*, 55(1), 1-17. `doi:10.1093/biomet/55.1.1`.
+//! - Hullman, J., & Gelman, A. (2021). Designing for interactive exploratory data analysis requires
+//!   theories of graphical inference. *Harvard Data Science Review*, 3(3).
 
-use curvebook_doc::{ChecklistItem, ChecklistStatus, ResidualDefinition, ResidualKind, ResidualNormalityCalibration};
+use curvebook_doc::{
+    ChecklistItem, ChecklistStatus, ResidualDefinition, ResidualDiagnosticRow, ResidualKind, ResidualNormalityCalibration, ResultTab, ResultTabKind,
+};
+use curvebook_math::dist::norm_ppf;
 use curvebook_math::format_adaptive_scalar;
 
-use crate::common::checklist_item;
+use crate::common::{TabBuilder, checklist_item, count_cell, num_cell};
 use crate::error::StatsError;
 use crate::primitives::normality::shapiro_wilk;
 
@@ -235,13 +243,150 @@ pub fn build_residual_normality_checklist(res: &ModelResiduals, alpha: f64) -> C
     }
 }
 
+/// Blom (1958) standard normal plotting quantiles `Phi^{-1}((i + 0.625) / (n + 0.25))` for `i in 0..n`.
+pub fn blom_normal_quantiles(n: usize) -> Result<Vec<f64>, StatsError> {
+    let nf = n as f64;
+    let mut z = Vec::with_capacity(n);
+    for i in 0..n {
+        let p = ((i as f64) + 0.625) / (nf + 0.25);
+        z.push(norm_ppf(p)?);
+    }
+    Ok(z)
+}
+
+/// Build canonical residual diagnostic rows (`SC-A5.2`) in `row_order` with deterministic Blom (1958)
+/// normal quantiles assigned by stable sort `(residual, row_order)` so ties receive distinct positions.
+pub fn build_residual_diagnostic_rows(
+    observed: &[f64],
+    predicted: &[f64],
+    residuals: &[f64],
+    row_order: &[usize],
+) -> Result<Vec<ResidualDiagnosticRow>, StatsError> {
+    let n = observed.len();
+    if predicted.len() != n || residuals.len() != n || row_order.len() != n {
+        let bad = predicted.len().max(residuals.len()).max(row_order.len());
+        return Err(StatsError::DimensionMismatch { expected: n, actual: bad });
+    }
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+    if let Some(&v) = observed.iter().chain(predicted).chain(residuals).find(|v| !v.is_finite()) {
+        return Err(StatsError::InvalidParameter { name: "residual_diagnostic_value", value: v });
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| residuals[a].total_cmp(&residuals[b]).then_with(|| row_order[a].cmp(&row_order[b])));
+    let blom_z = blom_normal_quantiles(n)?;
+    let mut expected_z = vec![0.0_f64; n];
+    for (rank, &orig_idx) in order.iter().enumerate() {
+        expected_z[orig_idx] = blom_z[rank];
+    }
+    Ok((0..n)
+        .map(|i| ResidualDiagnosticRow {
+            observed: observed[i],
+            predicted: predicted[i],
+            residual: residuals[i],
+            abs_residual: residuals[i].abs(),
+            row_order: row_order[i],
+            expected_normal_quantile: expected_z[i],
+        })
+        .collect())
+}
+
+/// Group-aligned observation, prediction, residual, and 1-based row-order vectors (`SC-A5.2`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupResidualTriples {
+    /// Observed response values.
+    pub observed: Vec<f64>,
+    /// Group-mean predicted values.
+    pub predicted: Vec<f64>,
+    /// Raw or group-standardized residuals.
+    pub residuals: Vec<f64>,
+    /// One-based observation order.
+    pub row_order: Vec<usize>,
+}
+
+/// Construct group-aligned `(observed, predicted, residuals, row_order)` vectors with zero invented rows.
+pub fn group_residual_triples(groups: &[&[f64]], standardize: bool) -> Result<GroupResidualTriples, StatsError> {
+    let mut observed = Vec::new();
+    let mut predicted = Vec::new();
+    let mut residuals = Vec::new();
+    let mut row_order = Vec::new();
+    let mut ord = 1_usize;
+    for &g in groups {
+        if g.iter().any(|v| !v.is_finite()) {
+            return Err(StatsError::InvalidParameter { name: "group_residual_value", value: f64::NAN });
+        }
+        if g.is_empty() {
+            continue;
+        }
+        let n = g.len() as f64;
+        let mean = g.iter().sum::<f64>() / n;
+        let sd = if standardize {
+            if g.len() < 2 {
+                return Err(StatsError::InsufficientSampleSize { context: "standardized group residuals", required: 2, actual: g.len() });
+            }
+            let s = (g.iter().map(|&v| (v - mean) * (v - mean)).sum::<f64>() / (n - 1.0)).sqrt();
+            if !s.is_finite() || s <= 0.0 {
+                return Err(StatsError::ZeroVariance { context: "standardized group residuals" });
+            }
+            s
+        } else {
+            1.0
+        };
+        for &v in g {
+            observed.push(v);
+            predicted.push(mean);
+            residuals.push((v - mean) / sd);
+            row_order.push(ord);
+            ord += 1;
+        }
+    }
+    Ok(GroupResidualTriples { observed, predicted, residuals, row_order })
+}
+
+/// Assemble a canonical `ResultTabKind::Residuals` tab (`SC-A5.2`, `SC-A5.3`) from `rows`.
+#[must_use]
+pub fn build_residuals_result_tab(tab_id: &str, title: &str, definition: &ResidualDefinition, rows: &[ResidualDiagnosticRow]) -> ResultTab {
+    let mut tab = TabBuilder::new(tab_id, title, ResultTabKind::Residuals).headers([
+        "Observed",
+        "Predicted",
+        "Residual",
+        "AbsResidual",
+        "RowOrder",
+        "ExpectedNormalQuantile",
+    ]);
+    for row in rows {
+        tab.push_row(
+            format!("Obs {}", row.row_order),
+            [
+                num_cell(row.observed),
+                num_cell(row.predicted),
+                num_cell(row.residual),
+                num_cell(row.abs_residual),
+                count_cell(row.row_order),
+                num_cell(row.expected_normal_quantile),
+            ],
+        );
+    }
+    let line_note = match definition.kind.default_qq_reference_line(rows.len()) {
+        Some(mode) => format!("Default Residual Normal Q-Q reference line: {}.", mode.label()),
+        None => String::from("Default Residual Normal Q-Q reference line omitted (fewer than 3 residuals)."),
+    };
+    tab.push_footnote(format!(
+        "Residual definition: {} ({}). Expected normal quantiles use Blom (1958) plotting positions p_i = (i - 0.375) / (n + 0.25) with deterministic stable sorting for ties. {line_note}",
+        definition.kind.label(),
+        definition.model_label,
+    ));
+    tab.build()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        build_residual_normality_checklist, paired_difference_residuals, pooled_group_residuals, rm_block_conditional_residuals,
-        welch_group_standardized_residuals,
+        blom_normal_quantiles, build_residual_diagnostic_rows, build_residual_normality_checklist, build_residuals_result_tab,
+        paired_difference_residuals, pooled_group_residuals, rm_block_conditional_residuals, welch_group_standardized_residuals,
     };
-    use curvebook_doc::ChecklistStatus;
+    use curvebook_doc::{ChecklistStatus, QqReferenceLineMode, ResidualDefinition, ResidualKind};
 
     // oracle: exact analytical closed-form identity — centered group sums equal 0,
     // standardized group sample variances equal 1, and RM double-centered residuals sum to 0 per row and column.
@@ -285,5 +430,38 @@ mod tests {
         assert!(rm_block_conditional_residuals(&[vec![1.0, 2.0], vec![3.0, 4.0, 5.0]], 3, "RM").omitted_reason.is_some());
         assert!(rm_block_conditional_residuals(&[vec![1.0, f64::NAN, 3.0]], 3, "RM").omitted_reason.is_some());
         assert!(rm_block_conditional_residuals(&[vec![1.0, f64::INFINITY, 3.0]], 3, "RM").omitted_reason.is_some());
+    }
+
+    // oracle: exact analytical Blom (1958) plotting positions p_i = (i - 0.375)/(n + 0.25) -> Phi^-1(p_i),
+    // symmetry z_i + z_{n-1-i} == 0, deterministic tie ordering, and Q-Q reference line omission when n < 3.
+    #[test]
+    fn blom_quantiles_ties_and_qq_reference_line_contract() {
+        let z1 = blom_normal_quantiles(1).unwrap();
+        assert_eq!(z1.len(), 1);
+        assert!(z1[0].abs() < 1e-12);
+
+        let z4 = blom_normal_quantiles(4).unwrap();
+        assert!((z4[0] + z4[3]).abs() < 1e-12 && (z4[1] + z4[2]).abs() < 1e-12);
+        assert!((z4[3] - curvebook_math::dist::norm_ppf(3.625 / 4.25).unwrap()).abs() < 1e-12);
+
+        let obs = [10.0, 12.0, 12.0, 14.0];
+        let pred = [12.0, 12.0, 12.0, 12.0];
+        let res = [-2.0, 0.0, 0.0, 2.0];
+        let ord = [1, 2, 3, 4];
+        let rows = build_residual_diagnostic_rows(&obs, &pred, &res, &ord).unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.iter().map(|r| r.row_order).collect::<Vec<_>>(), vec![1, 2, 3, 4]);
+        assert!(rows[1].expected_normal_quantile < rows[2].expected_normal_quantile, "tied residuals get distinct Blom positions");
+        assert!((rows[0].abs_residual - 2.0).abs() < 1e-12);
+        assert_eq!(ResidualKind::PooledRaw.default_qq_reference_line(2), None);
+        assert_eq!(ResidualKind::PooledRaw.default_qq_reference_line(4), Some(QqReferenceLineMode::QuartileLine));
+        assert_eq!(ResidualKind::GroupStandardized.default_qq_reference_line(4), Some(QqReferenceLineMode::IdentityLine));
+
+        let def_small = ResidualDefinition::new(ResidualKind::PooledRaw, "Small").with_qq_reference_line_for_n(2);
+        assert_eq!(def_small.qq_reference_line, None);
+        let tab_small = build_residuals_result_tab("r-small", "Small", &def_small, &rows[..2]);
+        assert!(tab_small.footnotes.iter().any(|f| f.contains("fewer than 3 residuals")));
+        assert!(build_residual_diagnostic_rows(&obs, &pred[..3], &res, &ord).is_err());
+        assert!(build_residual_diagnostic_rows(&[f64::NAN], &[0.0], &[0.0], &[1]).is_err());
     }
 }

@@ -142,26 +142,32 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
             )?;
             out.tabs.push(build_variance_homogeneity_tab(&res.variance_tests, is_summary, p_fmt, confidence.alpha()));
             append_one_way_checklist(&mut out, &res, &raw_slices_owned, false, confidence.alpha());
-            out.residual_definition = Some(curvebook_doc::ResidualDefinition::new(curvebook_doc::ResidualKind::PooledRaw, "Ordinary one-way ANOVA"));
+            let ord_label = "Ordinary one-way ANOVA";
             if is_summary {
+                out.residual_definition = Some(curvebook_doc::ResidualDefinition::new(curvebook_doc::ResidualKind::PooledRaw, ord_label));
                 out.checklist.push(curvebook_stats_core::residuals::build_residual_normality_checklist(
                     &curvebook_stats_core::residuals::ModelResiduals::omitted(
                         curvebook_doc::ResidualKind::PooledRaw,
-                        "Ordinary one-way ANOVA",
+                        ord_label,
                         curvebook_stats_core::residuals::SUMMARY_ONLY_RESIDUALS_REASON,
                     ),
                     confidence.alpha(),
                 ));
             } else {
                 let refs: Vec<&[f64]> = raw_slices_owned.iter().map(Vec::as_slice).collect();
-                let mres = curvebook_stats_core::residuals::pooled_group_residuals(&refs, false, "Ordinary one-way ANOVA");
+                let t = curvebook_stats_core::residuals::group_residual_triples(&refs, false)?;
+                let def = curvebook_doc::ResidualDefinition::new(curvebook_doc::ResidualKind::PooledRaw, ord_label)
+                    .with_qq_reference_line_for_n(t.observed.len());
+                let rows = curvebook_stats_core::residuals::build_residual_diagnostic_rows(&t.observed, &t.predicted, &t.residuals, &t.row_order)?;
+                out.tabs.push(curvebook_stats_core::residuals::build_residuals_result_tab("anova-residuals", "One-Way ANOVA Residuals", &def, &rows));
+                let mres = curvebook_stats_core::residuals::pooled_group_residuals(&refs, false, ord_label);
+                out.residual_definition = Some(def);
                 out.checklist.push(curvebook_stats_core::residuals::build_residual_normality_checklist(&mres, confidence.alpha()));
             }
         }
         OneWayMethod::WelchAnova | OneWayMethod::BrownForsytheAndWelch => {
             let is_bf = matches!(anova_spec.method, OneWayMethod::BrownForsytheAndWelch);
             let label = if is_bf { "Brown-Forsythe & Welch one-way ANOVA" } else { "Welch unequal-variance one-way ANOVA" };
-            out.residual_definition = Some(curvebook_doc::ResidualDefinition::new(curvebook_doc::ResidualKind::GroupStandardized, label));
             emit_unequal_var_one_way(
                 UnequalVarOneWayCtx {
                     out: &mut out,
@@ -176,6 +182,7 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
                 is_bf,
             )?;
             let refs: Vec<&[f64]> = raw_slices_owned.iter().map(Vec::as_slice).collect();
+            let mut def = curvebook_doc::ResidualDefinition::new(curvebook_doc::ResidualKind::GroupStandardized, label);
             let mres = if is_summary {
                 curvebook_stats_core::residuals::ModelResiduals::omitted(
                     curvebook_doc::ResidualKind::GroupStandardized,
@@ -183,8 +190,20 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
                     curvebook_stats_core::residuals::SUMMARY_ONLY_RESIDUALS_REASON,
                 )
             } else {
+                if let Ok(t) = curvebook_stats_core::residuals::group_residual_triples(&refs, true) {
+                    def = def.with_qq_reference_line_for_n(t.observed.len());
+                    let rows =
+                        curvebook_stats_core::residuals::build_residual_diagnostic_rows(&t.observed, &t.predicted, &t.residuals, &t.row_order)?;
+                    out.tabs.push(curvebook_stats_core::residuals::build_residuals_result_tab(
+                        "anova-residuals",
+                        "Welch ANOVA Standardized Residuals",
+                        &def,
+                        &rows,
+                    ));
+                }
                 curvebook_stats_core::residuals::welch_group_standardized_residuals(&refs, false, label)
             };
+            out.residual_definition = Some(def);
             out.checklist.push(curvebook_stats_core::residuals::build_residual_normality_checklist(&mres, confidence.alpha()));
         }
         OneWayMethod::KruskalWallis => {

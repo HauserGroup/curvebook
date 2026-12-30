@@ -1261,25 +1261,21 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
     }
 
     // 6. Residuals tab for diagnostic plotting (`ResidualPlot`, `NormalQqPlot`, `HomoscedasticityPlot`, `ActualVsPredictedPlot`).
-    let resid_labels: Vec<String> = (1..=res.n).map(|i| format!("Obs {i}")).collect();
-    let resid_rows: Vec<Vec<ResultCell>> =
-        (0..res.n).map(|i| vec![num_cell(res.observed_y[i]), num_cell(res.fitted[i]), num_cell(res.residuals[i]), opt_num_cell(None)]).collect();
-    out.tabs.push(build_tab(
+    let row_order: Vec<usize> = (1..=res.n).collect();
+    let ancova_def = curvebook_doc::ResidualDefinition::new(curvebook_doc::ResidualKind::PooledRaw, "Additive ANCOVA (Y ~ group + covariate)")
+        .with_qq_reference_line_for_n(res.n);
+    let resid_rows = curvebook_stats_core::residuals::build_residual_diagnostic_rows(&res.observed_y, &res.fitted, &res.residuals, &row_order)?;
+    out.tabs.push(curvebook_stats_core::residuals::build_residuals_result_tab(
         "ancova-residuals",
         "ANCOVA Fitted Values & Residuals",
-        ResultTabKind::Residuals,
-        vec![format!("Observed ({})", obs.response_name), String::from("Predicted Y"), String::from("Residual"), String::from("Flag")],
-        resid_labels,
-        resid_rows,
+        &ancova_def,
+        &resid_rows,
     ));
 
     // Model-specific residual definition and diagnostics-only Shapiro-Wilk check (SC-A5.1).
-    let ancova_res_model = curvebook_stats_core::residuals::ModelResiduals {
-        definition: curvebook_doc::ResidualDefinition::new(curvebook_doc::ResidualKind::PooledRaw, "Additive ANCOVA (Y ~ group + covariate)"),
-        values: res.residuals.clone(),
-        omitted_reason: None,
-    };
-    out.residual_definition = Some(ancova_res_model.definition.clone());
+    let ancova_res_model =
+        curvebook_stats_core::residuals::ModelResiduals { definition: ancova_def.clone(), values: res.residuals.clone(), omitted_reason: None };
+    out.residual_definition = Some(ancova_def);
     out.checklist.push(curvebook_stats_core::residuals::build_residual_normality_checklist(&ancova_res_model, alpha));
 
     // Observation accounting & model fit checklist items.

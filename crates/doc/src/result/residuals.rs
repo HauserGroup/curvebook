@@ -81,6 +81,20 @@ impl ResidualKind {
         }
     }
 
+    /// Default Residual Normal Q-Q reference line for `n` residuals (`None` when `n < 3`; `SC-A5.3`).
+    #[must_use]
+    pub const fn default_qq_reference_line(self, n: usize) -> Option<QqReferenceLineMode> {
+        if n < 3 {
+            return None;
+        }
+        Some(match self.default_scale() {
+            ResidualScale::Standardized => QqReferenceLineMode::IdentityLine,
+            ResidualScale::Response | ResidualScale::LogResponse | ResidualScale::WeightedResponse | ResidualScale::Deviance => {
+                QqReferenceLineMode::QuartileLine
+            }
+        })
+    }
+
     /// Short plain-language label describing this residual definition.
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -119,7 +133,44 @@ impl ResidualKind {
     }
 }
 
-/// Model-linked residual metadata descriptor attached to a [`crate::ResultSheet`] (`SC-A5.1`).
+/// Default reference-line semantics for a Residual Normal Q-Q plot (`SC-A5.3`, `F5.4`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum QqReferenceLineMode {
+    /// Line passing through the sample quartiles `(z_Q1, Q1)` and `(z_Q3, Q3)` (default for unstandardized residuals).
+    QuartileLine,
+    /// Unit-slope identity line `y = x` (default for standardized residuals).
+    IdentityLine,
+}
+
+impl QqReferenceLineMode {
+    /// Short plain-language label describing this Q-Q reference line.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::QuartileLine => "Quartile line through (Q1, Q3)",
+            Self::IdentityLine => "Identity line (y = x)",
+        }
+    }
+}
+
+/// Single structured observation row in a canonical `Residuals` diagnostic tab (`SC-A5.2`).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ResidualDiagnosticRow {
+    /// Observed response value in analysis units.
+    pub observed: f64,
+    /// Model-predicted / fitted value in analysis units.
+    pub predicted: f64,
+    /// Model-appropriate residual (see [`ResidualDefinition::kind`]).
+    pub residual: f64,
+    /// Absolute residual magnitude `|residual|`.
+    pub abs_residual: f64,
+    /// One-based deterministic observation order within the analyzed sample.
+    pub row_order: usize,
+    /// Blom (1958) expected standard normal quantile `Phi^-1((i - 0.375) / (n + 0.25))`.
+    pub expected_normal_quantile: f64,
+}
+
+/// Model-linked residual metadata descriptor attached to a [`crate::ResultSheet`] (`SC-A5.1`, `SC-A5.3`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ResidualDefinition {
     /// Statistical residual definition.
@@ -130,12 +181,28 @@ pub struct ResidualDefinition {
     pub model_label: String,
     /// Calibration regime governing Gaussian normality diagnostics.
     pub calibration: ResidualNormalityCalibration,
+    /// Default Residual Normal Q-Q reference-line mode (`None` when `n < 3` or Q-Q line is omitted; `SC-A5.3`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qq_reference_line: Option<QqReferenceLineMode>,
 }
 
 impl ResidualDefinition {
     /// Construct a [`ResidualDefinition`] deriving the canonical scale and calibration regime from `kind`.
     #[must_use]
     pub fn new(kind: ResidualKind, model_label: impl Into<String>) -> Self {
-        Self { kind, scale: kind.default_scale(), model_label: model_label.into(), calibration: kind.normality_calibration() }
+        Self {
+            kind,
+            scale: kind.default_scale(),
+            model_label: model_label.into(),
+            calibration: kind.normality_calibration(),
+            qq_reference_line: None,
+        }
+    }
+
+    /// Populate the default Q-Q reference-line mode for `n` analyzed residuals (`None` when `n < 3`; `SC-A5.3`).
+    #[must_use]
+    pub const fn with_qq_reference_line_for_n(mut self, n: usize) -> Self {
+        self.qq_reference_line = self.kind.default_qq_reference_line(n);
+        self
     }
 }

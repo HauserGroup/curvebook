@@ -42,7 +42,7 @@
 //!   Academic Press. Ch. 3, Ch. 5, Ch. 7.
 
 use curvebook_doc::QuantileEstimator;
-use curvebook_math::dist::{lilliefors_d_from_sorted, lilliefors_p_value, norm_ppf};
+use curvebook_math::dist::{lilliefors_d_from_sorted, lilliefors_p_value};
 use curvebook_math::quantile::quantile_harrell_davis_sorted;
 use curvebook_math::special::inc_beta::reg_beta;
 use curvebook_math::sum::{NeumaierSum, SummaryMoments, lag1_autocorrelation};
@@ -778,13 +778,7 @@ pub(crate) fn normality_battery_with_sorted(values: &[f64], sorted: &[f64], alph
 
 /// Blom (1958) standard normal plotting quantiles `Phi^{-1}((i + 0.625) / (n + 0.25))` for `i in 0..n`.
 pub(crate) fn blom_normal_quantiles(n: usize) -> Result<Vec<f64>, StatsError> {
-    let nf = n as f64;
-    let mut z = Vec::with_capacity(n);
-    for i in 0..n {
-        let p = ((i as f64) + 0.625) / (nf + 0.25);
-        z.push(norm_ppf(p)?);
-    }
-    Ok(z)
+    curvebook_stats_core::residuals::blom_normal_quantiles(n)
 }
 
 /// Pair expected normal quantiles `(mean + sd * z_i, x_(i))` from an already-sorted slice and
