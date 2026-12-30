@@ -6,7 +6,7 @@ This document holds the full clean-room, naming, upstream source-reuse, and refe
 
 ## Independent Implementation & Copyleft Prohibition
 
-1. **Independent implementation and original design.** Never copy, translate, decompile, disassemble, or inspect the binaries, memory, or bundled assets of proprietary commercial statistical, graphing, or curve-fitting applications. Permitted design sources are publicly observable file format behaviour (such as `.pzfx` and `.prism` files read/written by `crates/format`), public scientific specifications, peer-reviewed statistical literature, and the narrowly limited local JPG references defined below. Keep CurveBook's visual design original. The [Attributed VectorCraft source reuse](#attributed-vectorcraft-source-reuse) policy below governs the sole exception to independent implementation.
+1. **Independent implementation and original design.** Never copy, translate, decompile, disassemble, or inspect the binaries, memory, or bundled assets of proprietary commercial statistical, graphing, or curve-fitting applications. Permitted design sources are publicly observable file format behaviour (such as `.pzfx` and `.prism` files read/written by `crates/format`), public scientific specifications, peer-reviewed statistical literature, and the narrowly limited local JPG references defined below. Public vendor documentation may only [identify which capabilities exist](#public-vendor-documentation); it is not a design source. Keep CurveBook's visual design original. The [Attributed VectorCraft source reuse](#attributed-vectorcraft-source-reuse) policy below governs the sole exception to independent implementation.
 2. **No copyleft dependencies or translations.** Never depend on or translate code from `GPL`, `AGPL`, or `LGPL` projects—even permissive-looking ports of GPL codebases (e.g., R, GNU Scientific Library, JASP, PSPP, Veusz, LabPlot, SciDAVis).
 3. **Permissively licensed icon assets.** Curated subsets of general-purpose icon sets under a permissive licence (the Phosphor icons, MIT; the Material Symbols Rounded filled glyphs, Apache-2.0, for the toolbar band) MAY be shipped as tracked SVG assets with its notice in [`ATTRIBUTION.md`](../ATTRIBUTION.md) and rows in [`ASSETS.md`](../ASSETS.md) ([`design-language.md` V8.2](design-language.md#8-iconography-and-glyphs)). Copy whole source files; never trace, redraw, or imitate icons or artwork from competitor products or vendor design systems. Scientific-concept icons stay CurveBook's own.
 
@@ -47,6 +47,16 @@ Write code identifiers, UI labels, comments, examples, and documentation in Curv
 - **Review checks:** A change that relies on the familiarity allowance MUST pass two review questions. *Familiarity:* would someone who knows the reference application find each common command where they would look first? *Distinctiveness:* shown side by side with the frames, could the CurveBook screen be mistaken for the reference application? The answer to the second question MUST be no; where it is yes, change the presentation, not the placement.
 - **Local handling and provenance:** Keep the frames and their provenance notes gitignored and out of source commits, fixtures, generated assets, packages, and distribution. Record source URLs or archive identifiers, observation dates, and the functional requirements inferred in an honest local provenance note. Tracked design records must explain CurveBook's own requirements and design decisions in neutral terms without embedding the frames or linking into the ignored archive. A tracked record MAY say that a surface follows the familiar placement convention, but MUST NOT name the reference application.
 - **Verification:** Do not infer numerical algorithms or reference answers from frames, or use them as visual matching targets, acceptance baselines, or evidence that a workflow works. The familiarity check compares placement only. Review for unintended copying may identify similarities to remove; it must not require visual similarity. Validate numerical behaviour through published scientific references and verified oracles, and validate usability through CurveBook's own requirements and tests. The existing branding, asset-provenance, licence, and human-path evidence gates remain in force.
+
+---
+
+## Public vendor documentation
+
+Public vendor documentation MAY be consulted to identify which capabilities exist, and recorded as neutral facts in a gitignored local ledger. It MUST NOT be used as a source for algorithms, reference values, defaults, wording, layout or visual design. Every capability adopted from the ledger MUST have an independent scientific or user rationale and be implemented from a neutral requirement.
+
+Keep the roles separate: whoever consults the vendor documentation writes the neutral requirement, and a different person or a fresh agent session SHOULD implement from that requirement alone.
+
+The [limited local JPG reference policy](#limited-local-jpg-reference-policy) is separate and unchanged.
 
 ---
 
