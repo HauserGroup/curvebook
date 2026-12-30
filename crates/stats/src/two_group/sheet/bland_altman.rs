@@ -220,7 +220,7 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
             adjusted_p_or_q: adj,
             significant: adj.is_finite() && adj <= threshold,
         });
-        ratio_extras.push((outcome.ratio, outcome.ratio_ci));
+        ratio_extras.push((outcome.ratio, outcome.ratio_ci, outcome.se_diff, outcome.diff_ci));
     }
 
     let discoveries = entries.iter().filter(|e| e.significant).count();
@@ -246,6 +246,8 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
     let min_raw_alpha = if min_adj_label.is_none() { threshold } else { conf.alpha() };
     let pair_desc = format!("{lbl_a} vs. {lbl_b}");
     let mut summary_tab = KvTabBuilder::new("multiple-row-summary", "Multiple Row t-Tests Summary", ResultTabKind::MainSummary, pair_desc.clone())
+        .count("Rows planned", group_a_rows.len())
+        .count("Rows estimable", entries.len())
         .count("Rows tested", entries.len())
         .count("Rows skipped", skipped_rows)
         .count("Rows skipped (nonpositive lognormal value)", skipped_domain_rows.len())
@@ -266,12 +268,13 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
     res.tabs.push(summary_tab.build());
 
     let adj_p_hdr = crate::multiplicity::adjusted_p_column_header(Some(mr.multiplicity.method), is_fdr);
+    let pct = conf.percent();
     let mut cmp_tab = if is_lognormal_mode {
         TabBuilder::new("multiple-row-comparisons", "Multiple Row-Wise Comparisons", ResultTabKind::MultipleComparisons).headers([
             format!("Geo. Mean ({lbl_a})"),
             format!("Geo. Mean ({lbl_b})"),
             String::from("Geo. Mean Ratio (A / B)"),
-            format!("{}% Marginal CI of Ratio", conf.percent()),
+            format!("{pct}% Marginal CI of Ratio"),
             String::from("Log Difference (ln A - ln B)"),
             String::from("log2 Fold Change"),
             String::from("Statistic"),
@@ -279,6 +282,9 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
             String::from("Raw P"),
             String::from(adj_p_hdr),
             String::from("Significant"),
+            String::from("SE of log difference"),
+            format!("{pct}% CI lower (marginal)"),
+            format!("{pct}% CI upper (marginal)"),
         ])
     } else if mr.nonparametric {
         let contrast_hdr = if mr.paired { "Hodges-Lehmann pseudomedian (A - B)" } else { "Hodges-Lehmann shift (A - B)" };
@@ -302,9 +308,12 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
             String::from("Raw P"),
             String::from(adj_p_hdr),
             String::from("Significant"),
+            String::from("SE of difference"),
+            format!("{pct}% CI lower (marginal)"),
+            format!("{pct}% CI upper (marginal)"),
         ])
     };
-    for (e, &(ratio_opt, ratio_ci_opt)) in entries.iter().zip(ratio_extras.iter()) {
+    for (e, &(ratio_opt, ratio_ci_opt, se_opt, diff_ci_opt)) in entries.iter().zip(ratio_extras.iter()) {
         let log2_fc = e.difference / std::f64::consts::LN_2;
         if is_lognormal_mode {
             cmp_tab.push_row(
@@ -316,6 +325,23 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
                     opt_ci_cell(ratio_ci_opt),
                     num_cell(e.difference),
                     num_cell(log2_fc),
+                    num_cell(e.statistic),
+                    num_cell(e.df),
+                    p_cell_at_alpha(e.raw_p, p_fmt, min_raw_alpha),
+                    p_cell_at_alpha(e.adjusted_p_or_q, p_fmt, threshold),
+                    ResultCell::Boolean(e.significant),
+                    opt_num_cell(se_opt),
+                    opt_num_cell(ratio_ci_opt.map(|(lo, _)| lo)),
+                    opt_num_cell(ratio_ci_opt.map(|(_, hi)| hi)),
+                ],
+            );
+        } else if mr.nonparametric {
+            cmp_tab.push_row(
+                e.label.clone(),
+                [
+                    num_cell(e.mean_a),
+                    num_cell(e.mean_b),
+                    num_cell(e.difference),
                     num_cell(e.statistic),
                     num_cell(e.df),
                     p_cell_at_alpha(e.raw_p, p_fmt, min_raw_alpha),
@@ -335,6 +361,9 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
                     p_cell_at_alpha(e.raw_p, p_fmt, min_raw_alpha),
                     p_cell_at_alpha(e.adjusted_p_or_q, p_fmt, threshold),
                     ResultCell::Boolean(e.significant),
+                    opt_num_cell(se_opt),
+                    opt_num_cell(diff_ci_opt.map(|(lo, _)| lo)),
+                    opt_num_cell(diff_ci_opt.map(|(_, hi)| hi)),
                 ],
             );
         }
@@ -365,14 +394,15 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
     }
     let mut sp8_6_spec = mr.multiplicity.clone();
     sp8_6_spec.control_column = None;
+    let has_row_ci = !mr.nonparametric;
     let sp8_6_note = crate::multiplicity::format_sp8_6_family_footnote_with_overrides(
         &sp8_6_spec,
         entries.len(),
         conf,
         Some(threshold),
         None,
-        is_lognormal_mode,
-        Some(if is_lognormal_mode { curvebook_doc::IntervalCoverage::Marginal } else { curvebook_doc::IntervalCoverage::Omitted }),
+        has_row_ci,
+        Some(if has_row_ci { curvebook_doc::IntervalCoverage::Marginal } else { curvebook_doc::IntervalCoverage::Omitted }),
     )
     .replacen("Family: all pairwise comparisons", "Family: row-wise comparisons", 1);
     cmp_tab.push_footnote(sp8_6_note);
@@ -909,9 +939,21 @@ struct SingleRowOutcome {
     diff: f64,
     ratio: Option<f64>,
     ratio_ci: Option<(f64, f64)>,
+    se_diff: Option<f64>,
+    diff_ci: Option<(f64, f64)>,
     stat: f64,
     df: f64,
     p_val: f64,
+}
+
+fn marginal_t_ci(est: f64, se: f64, df: f64, conf: ConfidenceLevel) -> Option<(f64, f64)> {
+    if !est.is_finite() || !se.is_finite() || se <= 0.0 || !df.is_finite() || df <= 0.0 {
+        return None;
+    }
+    let t_crit = curvebook_math::dist::student_t_two_sided_isf(conf.alpha(), df).ok()?;
+    let hw = t_crit * se;
+    let (lo, hi) = (est - hw, est + hw);
+    (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
 }
 
 fn run_single_row_comparison(ra: &[f64], rb: &[f64], mr: &MultipleRowTestsSpec, conf: ConfidenceLevel) -> Result<SingleRowOutcome, StatsError> {
@@ -925,6 +967,8 @@ fn run_single_row_comparison(ra: &[f64], rb: &[f64], mr: &MultipleRowTestsSpec, 
                 diff: out.mean_of_differences,
                 ratio: Some(out.mean_of_differences.exp()),
                 ratio_ci: Some(ratio_ci),
+                se_diff: Some(out.sem_of_differences),
+                diff_ci: None,
                 stat: out.t_statistic,
                 df: out.df,
                 p_val: out.p_value,
@@ -937,6 +981,8 @@ fn run_single_row_comparison(ra: &[f64], rb: &[f64], mr: &MultipleRowTestsSpec, 
             diff: out.difference,
             ratio: Some(out.difference.exp()),
             ratio_ci: Some(ratio_ci),
+            se_diff: Some(out.se),
+            diff_ci: None,
             stat: out.t_statistic,
             df: out.df,
             p_val: out.p_value,
@@ -952,6 +998,8 @@ fn run_single_row_comparison(ra: &[f64], rb: &[f64], mr: &MultipleRowTestsSpec, 
             diff: out.hodges_lehmann_pseudomedian,
             ratio: None,
             ratio_ci: None,
+            se_diff: None,
+            diff_ci: None,
             stat: out.w_stat,
             df: f64::INFINITY,
             p_val: out.p_value,
@@ -961,12 +1009,15 @@ fn run_single_row_comparison(ra: &[f64], rb: &[f64], mr: &MultipleRowTestsSpec, 
         let out = paired_t_test_core(ra, rb, AlternativeHypothesis::TwoSided)?;
         let ma = SummaryMoments::from_slice(ra)?.mean;
         let mb = SummaryMoments::from_slice(rb)?.mean;
+        let diff_ci = marginal_t_ci(out.mean_of_differences, out.sem_of_differences, out.df, conf);
         return Ok(SingleRowOutcome {
             loc_a: ma,
             loc_b: mb,
             diff: out.mean_of_differences,
             ratio: None,
             ratio_ci: None,
+            se_diff: Some(out.sem_of_differences),
+            diff_ci,
             stat: out.t_statistic,
             df: out.df,
             p_val: out.p_value,
@@ -982,6 +1033,8 @@ fn run_single_row_comparison(ra: &[f64], rb: &[f64], mr: &MultipleRowTestsSpec, 
             diff: out.hodges_lehmann_diff,
             ratio: None,
             ratio_ci: None,
+            se_diff: None,
+            diff_ci: None,
             stat: out.u_min,
             df: f64::INFINITY,
             p_val: out.p_value,
@@ -992,12 +1045,15 @@ fn run_single_row_comparison(ra: &[f64], rb: &[f64], mr: &MultipleRowTestsSpec, 
     } else {
         welch_t_test_core(ra, rb, AlternativeHypothesis::TwoSided)?
     };
+    let diff_ci = marginal_t_ci(out.difference, out.se, out.df, conf);
     Ok(SingleRowOutcome {
         loc_a: out.mean_a,
         loc_b: out.mean_b,
         diff: out.difference,
         ratio: None,
         ratio_ci: None,
+        se_diff: Some(out.se),
+        diff_ci,
         stat: out.t_statistic,
         df: out.df,
         p_val: out.p_value,

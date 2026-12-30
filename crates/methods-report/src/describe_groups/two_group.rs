@@ -567,6 +567,30 @@ pub(crate) fn describe_multiple_row_tests(s: &MultipleRowTestsSpec, res: &Result
         (LognormalRowTestMode::None, false, false, false) => "Welch's unpaired t-tests without assuming equal SD",
     };
     let mut runs = vec![plain(format!("Row-wise two-group comparisons were evaluated using {family}. "))];
+    let dir_label = if s.effective_difference_direction().is_reversed() { "B - A" } else { "A - B" };
+    let conf_pct = format_exact_float(res.analysis.confidence_level.percent());
+    if !s.nonparametric {
+        runs.push(plain(format!(
+            "Each eligible row reports its contrast ({dir_label}), standard error (SE), and marginal (single-row unadjusted) {conf_pct}% confidence interval separately from multiplicity-adjusted P or FDR q values (Welch 1947; Benjamini & Hochberg 1995). "
+        )));
+    } else {
+        runs.push(plain(format!("Contrasts are reported in the {dir_label} direction. ")));
+    }
+    if res.is_computed_readable()
+        && let Some(sum_tab) = res.tabs.iter().find(|t| t.id == "multiple-row-summary")
+    {
+        let get_cnt = |lbl: &str| {
+            sum_tab.row_labels.iter().position(|r| r == lbl).and_then(|idx| sum_tab.rows.get(idx)).and_then(|row| row.first()).and_then(|c| match c {
+                ResultCell::Integer(n) => Some(*n),
+                _ => None,
+            })
+        };
+        if let (Some(planned), Some(estimable), Some(tested), Some(skipped)) =
+            (get_cnt("Rows planned"), get_cnt("Rows estimable"), get_cnt("Rows tested"), get_cnt("Rows skipped"))
+        {
+            runs.push(plain(format!("Row counts: {planned} planned, {estimable} estimable, {tested} tested, {skipped} skipped. ")));
+        }
+    }
     runs.extend(describe_non_anova_multiplicity_runs(
         &s.multiplicity,
         "Multiple comparisons across rows used no post-hoc multiplicity correction (unadjusted raw P values).",
@@ -686,5 +710,52 @@ mod direction_reference_tests {
         let rs = ResultSheet::new(spec).unwrap();
         let text = two_group_tail_text(&tg, &rs, Some(&ds));
         assert!(text.contains("mean(Treated) - mean(Vehicle) > 0"), "expected swapped real group names in: {text}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::describe_multiple_row_tests;
+    use crate::{ReportBlock, TextRun};
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, DifferenceDirection, MultipleRowTestsSpec, ResultCell, ResultSheet, ResultStatus, ResultTab, ResultTabKind,
+    };
+
+    #[test]
+    fn multiple_row_report_states_se_marginal_ci_direction_and_counts() -> Result<(), Box<dyn std::error::Error>> {
+        let mr = MultipleRowTestsSpec { difference_direction: Some(DifferenceDirection::SecondMinusFirst), ..Default::default() };
+        let mut spec = AnalysisSpec::new("r-mr", "d-mr", AnalysisKind::MultipleRowTTests(mr.clone()))?;
+        spec.confidence_level = curvebook_math::ConfidenceLevel::new(99.9)?;
+        let mut rs = ResultSheet::new(spec)?;
+        rs.status = ResultStatus::UpToDate;
+        rs.tabs.push(ResultTab {
+            id: String::from("multiple-row-summary"),
+            title: String::from("Summary"),
+            kind: ResultTabKind::MainSummary,
+            column_headers: vec![String::from("Value")],
+            row_labels: ["Rows planned", "Rows estimable", "Rows tested", "Rows skipped"].into_iter().map(String::from).collect(),
+            rows: vec![vec![ResultCell::Integer(10)], vec![ResultCell::Integer(8)], vec![ResultCell::Integer(8)], vec![ResultCell::Integer(2)]],
+            footnotes: Vec::new(),
+        });
+        let txt = describe_multiple_row_tests(&mr, &rs)
+            .iter()
+            .filter_map(|b| match b {
+                ReportBlock::Paragraph(runs) => Some(
+                    runs.iter()
+                        .map(|r| match r {
+                            TextRun::Plain(s) | TextRun::Bold(s) | TextRun::Code(s) => s.as_str(),
+                            TextRun::Math { plain, .. } => plain.as_str(),
+                        })
+                        .collect::<String>(),
+                ),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(txt.contains("B - A"), "{txt}");
+        assert!(txt.contains("standard error (SE)"), "{txt}");
+        assert!(txt.contains("marginal (single-row unadjusted) 99.9%"), "{txt}");
+        assert!(txt.contains("10 planned, 8 estimable, 8 tested, 2 skipped"), "{txt}");
+        Ok(())
     }
 }

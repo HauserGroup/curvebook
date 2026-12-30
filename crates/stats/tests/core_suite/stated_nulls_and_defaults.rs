@@ -267,3 +267,118 @@ fn difference_direction_two_group_and_multiple_row_reverses_twice_and_preserves_
     assert!((r_lo_ba - 1.0 / r_hi_ab).abs() < 1e-12 && (r_hi_ba - 1.0 / r_lo_ab).abs() < 1e-12);
     assert!(t_ab.column_headers[0].contains("Ctrl") && t_ba.column_headers[0].contains("Trt"));
 }
+
+/// D1 R 4.x oracle (`SC-A1.4`, Welch 1947; Benjamini & Hochberg 1995):
+/// validates per-row SE and labelled marginal 99.9% CI across Welch, Student, paired, and
+/// ratio-paired row *t*-tests, reversed direction (`B - A`), and the canonical 10-row fixture with
+/// 2 unestimable rows (`ZeroVarRow`, `ShortRow`) -> 10 planned, 8 estimable, 8 tested, 2 skipped.
+#[test]
+fn sc_a1_4_multiple_row_contrasts_se_marginal_ci_oracle_and_ten_row_fixture() {
+    use crate::common::grouped_sheet;
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, DifferenceDirection, LognormalRowTestMode, MultipleRowTestsSpec, MultiplicityMethod, MultiplicitySpec,
+        ResultCell, SubcolumnMode,
+    };
+    use curvebook_math::ConfidenceLevel;
+    use curvebook_stats::two_group::run_multiple_row_t_tests_analysis;
+
+    let a_row = [10.2, 11.5, 9.8, 12.1, 10.9];
+    let b_row = [7.4, 8.1, 7.9, 9.2, 8.5];
+    let labels = ["R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "ZeroVarRow", "ShortRow"];
+    let rows_a = vec![
+        a_row.as_slice(),
+        &[2.0, 2.5, 2.1, 2.8, 2.4],
+        &[5.0, 5.4, 5.2, 5.6, 5.1],
+        &[8.0, 8.3, 8.1, 8.7, 8.2],
+        &[12.0, 12.4, 12.2, 12.8, 12.1],
+        &[15.0, 15.5, 15.1, 15.9, 15.3],
+        &[20.0, 20.6, 20.2, 20.9, 20.4],
+        &[25.0, 25.5, 25.1, 25.8, 25.2],
+        &[5.0, 5.0, 5.0, 5.0, 5.0],
+        &[3.0],
+    ];
+    let rows_b = vec![
+        b_row.as_slice(),
+        &[1.8, 2.2, 2.0, 2.5, 2.1],
+        &[4.0, 4.3, 4.1, 4.5, 4.2],
+        &[6.5, 6.9, 6.6, 7.0, 6.8],
+        &[10.0, 10.2, 10.1, 10.5, 10.3],
+        &[13.0, 13.4, 13.2, 13.6, 13.1],
+        &[18.0, 18.2, 18.1, 18.5, 18.3],
+        &[22.0, 22.4, 22.2, 22.6, 22.3],
+        &[5.0, 5.0, 5.0, 5.0, 5.0],
+        &[4.0, 5.0, 6.0, 7.0, 8.0],
+    ];
+    let grp10 = grouped_sheet("mr-10", SubcolumnMode::RawReplicates(5), &labels, &[("Ctrl", &rows_a), ("Trt", &rows_b)]);
+
+    let run_mr = |mr: MultipleRowTestsSpec| {
+        let mut spec = AnalysisSpec::new("res-mr10", "mr-10", AnalysisKind::MultipleRowTTests(mr.clone())).unwrap();
+        spec.confidence_level = ConfidenceLevel::new(99.9).unwrap();
+        run_multiple_row_t_tests_analysis(&grp10, &spec, &mr).unwrap()
+    };
+    let cell_f = |c: &ResultCell| match *c {
+        ResultCell::Number { value, .. } => value,
+        ResultCell::PValue { raw, .. } => raw,
+        _ => f64::NAN,
+    };
+    let col = |t: &curvebook_doc::ResultTab, h: &str| {
+        t.column_headers.iter().position(|x| x == h).unwrap_or_else(|| panic!("missing col `{h}` in {:?}", t.column_headers))
+    };
+    let sum_i = |rs: &curvebook_doc::ResultSheet, lbl: &str| -> i64 {
+        let t = tab_by_id(rs, "multiple-row-summary");
+        let r = t.row_labels.iter().position(|x| x == lbl).unwrap();
+        match t.rows[r][0] {
+            ResultCell::Integer(n) => n,
+            ref other => panic!("expected Integer for {lbl}, got {other:?}"),
+        }
+    };
+
+    // 1. Welch unpaired at 99.9% CI + canonical 10-row accounting (10 planned, 8 estimable, 8 tested, 2 skipped).
+    let welch_mr = MultipleRowTestsSpec {
+        assume_equal_sd: false,
+        multiplicity: MultiplicitySpec { method: MultiplicityMethod::BenjaminiHochbergFdr, threshold: 0.05, ..Default::default() },
+        ..Default::default()
+    };
+    let rs_w = run_mr(welch_mr);
+    assert_eq!(
+        (sum_i(&rs_w, "Rows planned"), sum_i(&rs_w, "Rows estimable"), sum_i(&rs_w, "Rows tested"), sum_i(&rs_w, "Rows skipped")),
+        (10, 8, 8, 2)
+    );
+    let tw = tab_by_id(&rs_w, "multiple-row-comparisons");
+    assert_eq!(tw.rows.len(), 8);
+    // oracle: exact closed-form Welch t-test verified against R 4.x t.test(a, b, var.equal=FALSE, conf.level=0.999)
+    assert!((cell_f(&tw.rows[0][col(tw, "SE of difference")]) - 0.516139516023).abs() < 1e-10);
+    assert!((cell_f(&tw.rows[0][col(tw, "99.9% CI lower (marginal)")]) - (-0.050365035061)).abs() < 1e-9);
+    assert!((cell_f(&tw.rows[0][col(tw, "99.9% CI upper (marginal)")]) - 5.410365035061).abs() < 1e-9);
+
+    // 2. Student unpaired at 99.9% CI.
+    let rs_s = run_mr(MultipleRowTestsSpec { assume_equal_sd: true, ..Default::default() });
+    let ts = tab_by_id(&rs_s, "multiple-row-comparisons");
+    // oracle: exact closed-form Student t-test verified against R 4.x t.test(a, b, var.equal=TRUE, conf.level=0.999)
+    assert!((cell_f(&ts.rows[0][col(ts, "SE of difference")]) - 0.516139516023).abs() < 1e-10);
+    assert!((cell_f(&ts.rows[0][col(ts, "99.9% CI lower (marginal)")]) - 0.077983053497).abs() < 1e-9);
+    assert!((cell_f(&ts.rows[0][col(ts, "99.9% CI upper (marginal)")]) - 5.282016946503).abs() < 1e-9);
+
+    // 3. Paired t-test at 99.9% CI + reversed direction sign flip.
+    let rs_p = run_mr(MultipleRowTestsSpec { paired: true, ..Default::default() });
+    let tp = tab_by_id(&rs_p, "multiple-row-comparisons");
+    // oracle: exact closed-form paired t-test verified against R 4.x t.test(a, b, paired=TRUE, conf.level=0.999)
+    assert!((cell_f(&tp.rows[0][col(tp, "SE of difference")]) - 0.251793566240).abs() < 1e-10);
+    assert!((cell_f(&tp.rows[0][col(tp, "99.9% CI lower (marginal)")]) - 0.511981458420).abs() < 1e-9);
+    assert!((cell_f(&tp.rows[0][col(tp, "99.9% CI upper (marginal)")]) - 4.848018541580).abs() < 1e-9);
+
+    let rs_rev =
+        run_mr(MultipleRowTestsSpec { paired: true, difference_direction: Some(DifferenceDirection::SecondMinusFirst), ..Default::default() });
+    let trv = tab_by_id(&rs_rev, "multiple-row-comparisons");
+    // oracle: exact sign-flip identity from R 4.x paired t.test(a, b, paired=TRUE, conf.level=0.999)
+    assert!((cell_f(&trv.rows[0][col(trv, "99.9% CI lower (marginal)")]) + 4.848018541580).abs() < 1e-9);
+    assert!((cell_f(&trv.rows[0][col(trv, "99.9% CI upper (marginal)")]) + 0.511981458420).abs() < 1e-9);
+
+    // 4. Ratio paired t-test at 99.9% CI.
+    let rs_r = run_mr(MultipleRowTestsSpec { lognormal_mode: LognormalRowTestMode::RatioPaired, ..Default::default() });
+    let tr = tab_by_id(&rs_r, "multiple-row-comparisons");
+    // oracle: exact closed-form ratio paired t-test verified against R 4.x t.test(log(a), log(b), paired=TRUE, conf.level=0.999)
+    assert!((cell_f(&tr.rows[0][col(tr, "SE of log difference")]) - 0.024286231822).abs() < 1e-10);
+    assert!((cell_f(&tr.rows[0][col(tr, "99.9% CI lower (marginal)")]) - 1.075526170314).abs() < 1e-9);
+    assert!((cell_f(&tr.rows[0][col(tr, "99.9% CI upper (marginal)")]) - 1.634004193955).abs() < 1e-9);
+}
