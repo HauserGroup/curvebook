@@ -7,6 +7,10 @@
 //!   `doi:10.1098/rsta.1896.0007`.
 //! - Spearman, C. (1904). The proof and measurement of association between two things. *American
 //!   Journal of Psychology*, 15(1), 72-101. `doi:10.2307/1412159`.
+//! - Fisher, R. A. (1921). On the "probable error" of a coefficient of correlation deduced from a
+//!   small sample. *Metron*, 1, 3-32.
+//! - Bonett, D. G., & Wright, T. A. (2000). Sample size requirements for estimating Pearson,
+//!   Kendall and Spearman correlations. *Psychometrika*, 65(1), 23-28. `doi:10.1007/BF02294183`.
 //! - Jolliffe, I. T. (2002). *Principal Component Analysis* (2nd ed.). New York: Springer.
 //! - Arthur, D., & Vassilvitskii, S. (2007). k-means++: The advantages of careful seeding.
 //!   *Proceedings of the 18th Annual ACM-SIAM Symposium on Discrete Algorithms (SODA)*, 1027-1035.
@@ -40,10 +44,11 @@ use super::clustering::{
 };
 use super::correlation::correlation_matrix_with_method_cancellable;
 use super::kmeans_consensus::{kmeans_feature_anova, kmeans_with_algorithm_from_dist};
-use super::types::{KMeansResult, MultipleImputationConfig, MultipleImputationResult};
+use super::types::{CorrelationUndefinedReason, KMeansResult, MultipleImputationConfig, MultipleImputationResult};
 use curvebook_stats_core::common::{
     append_ignored_text_checklist_and_footnote, build_tab, checklist_item, count_cell, enforce_summary_mode_matrix, finite_ci_cell,
-    init_result_sheet, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, unpaired_observation_accounting,
+    init_result_sheet, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, text_cell,
+    unpaired_observation_accounting,
 };
 use curvebook_stats_core::error::{CancellableStatsError, StatsError};
 use curvebook_stats_core::exact_min_p::{
@@ -59,6 +64,136 @@ use clustering::{
 use extract::{extract_complete_matrix_rows_with_accounting, extract_mi_columns, extract_optional_columns_with_accounting};
 use pca_pcr::{PcaBranchOpts, run_pcr_branch, run_unsupervised_pca_branch};
 
+fn build_correlation_ci_tab(
+    res: &super::types::CorrelationMatrixResult,
+    method: CorrelationMethod,
+    confidence: ConfidenceLevel,
+) -> (curvebook_doc::ResultTab, usize, Option<String>) {
+    let p_vars = res.labels.len();
+    let conf_pct = confidence.percent();
+    let coef_sym = match method {
+        CorrelationMethod::Pearson => "r",
+        CorrelationMethod::Spearman => "rho",
+        CorrelationMethod::KendallTauB => "tau_b",
+    };
+    let mut undefined_pairs = 0_usize;
+    let mut insufficient_pairs = 0_usize;
+    let mut constant_pairs = 0_usize;
+    let mut constant_var_names: Vec<String> = Vec::new();
+    let mut constant_complete_only = false;
+    let mut ci_row_labels = Vec::new();
+    let mut ci_rows = Vec::new();
+    let mut pair_idx = 0_usize;
+    for i in 0..p_vars {
+        for j in (i + 1)..p_vars {
+            pair_idx += 1;
+            let r_val = res.r_matrix[i][j];
+            let n_ij = res.n_matrix[i][j];
+            let ci_opt = res.ci_matrix.get(i).and_then(|row| row.get(j)).copied().flatten();
+            let reason_opt = res.undefined_reasons.get(i).and_then(|row| row.get(j)).and_then(Option::as_ref);
+            let (ci_cell, note) = if r_val.is_finite() {
+                match ci_opt {
+                    Some((lo, hi)) => (finite_ci_cell(lo, hi), String::from("Marginal (unadjusted) CI")),
+                    None if method == CorrelationMethod::KendallTauB => {
+                        (ResultCell::Empty, String::from("Not computed (asymptotic CI not available for Kendall's tau-b)"))
+                    }
+                    None if n_ij < 4 => (ResultCell::Empty, String::from("Undefined (n < 4)")),
+                    None if r_val.abs() >= 1.0 - 1e-12 => (ResultCell::Empty, format!("Undefined at |{coef_sym}| = 1 (perfect collinearity)")),
+                    None => (ResultCell::Empty, String::from("Undefined")),
+                }
+            } else {
+                undefined_pairs += 1;
+                let msg = match reason_opt {
+                    Some(CorrelationUndefinedReason::ConstantVariables { variables, across_complete_pairs }) => {
+                        constant_pairs += 1;
+                        constant_complete_only |= *across_complete_pairs;
+                        for v in variables {
+                            if !constant_var_names.contains(v) {
+                                constant_var_names.push(v.clone());
+                            }
+                        }
+                        let suffix = if *across_complete_pairs { " across complete pairs" } else { "" };
+                        if variables.len() >= 2 {
+                            format!("Undefined: {} and {} are constant{suffix}", variables[0], variables[1])
+                        } else if let Some(v) = variables.first() {
+                            format!("Undefined: {v} is constant{suffix}")
+                        } else {
+                            format!("Undefined: zero variance{suffix}")
+                        }
+                    }
+                    Some(CorrelationUndefinedReason::InsufficientPairs { n }) => {
+                        insufficient_pairs += 1;
+                        format!("Undefined (n = {n} < 3 complete pairs)")
+                    }
+                    None => {
+                        insufficient_pairs += 1;
+                        String::from("Undefined (constant column or < 3 complete pairs)")
+                    }
+                };
+                (ResultCell::Empty, msg)
+            };
+            ci_row_labels.push(format!("Pair {pair_idx}"));
+            ci_rows.push(vec![
+                text_cell(res.labels[i].clone()),
+                text_cell(res.labels[j].clone()),
+                if r_val.is_finite() { num_cell(r_val) } else { ResultCell::Empty },
+                count_cell(n_ij),
+                ci_cell,
+                text_cell(note),
+            ]);
+        }
+    }
+    let mut tab_ci = build_tab(
+        "corr-matrix-ci",
+        format!("{conf_pct}% marginal confidence intervals"),
+        ResultTabKind::ParametersAndConfidenceIntervals,
+        vec![
+            String::from("Variable A"),
+            String::from("Variable B"),
+            coef_sym.to_owned(),
+            String::from("n"),
+            format!("{conf_pct}% Marginal CI"),
+            String::from("Note"),
+        ],
+        ci_row_labels,
+        ci_rows,
+    );
+    let ci_method_note = match method {
+        CorrelationMethod::Pearson => {
+            "Marginal (unadjusted) Pearson r confidence intervals use the Fisher (1921) z-transform (n >= 4, |r| < 1); matrix P values separately receive Benjamini-Hochberg FDR adjustment."
+        }
+        CorrelationMethod::Spearman => {
+            "Marginal (unadjusted) Spearman rho confidence intervals use the Bonett & Wright (2000) variance-stabilized Fisher-z transform with midranks for ties (n >= 4, |rho| < 1); matrix P values separately receive Benjamini-Hochberg FDR adjustment."
+        }
+        CorrelationMethod::KendallTauB => {
+            "Confidence intervals are not computed for Kendall's tau-b; matrix P values receive Benjamini-Hochberg FDR adjustment."
+        }
+    };
+    tab_ci.footnotes.push(String::from(ci_method_note));
+    let undefined_summary = if undefined_pairs > 0 {
+        let mut parts = Vec::new();
+        if constant_pairs > 0 {
+            let scope = if constant_complete_only { " (across complete pairs)" } else { "" };
+            parts.push(format!(
+                "{constant_pairs} pair(s) undefined due to constant (zero-variance) variable(s): {}{scope}",
+                constant_var_names.join(", ")
+            ));
+        }
+        if insufficient_pairs > 0 {
+            parts.push(format!("{insufficient_pairs} pair(s) omitted for insufficient complete observations (n < 3)"));
+        }
+        let msg = format!(
+            "{undefined_pairs} variable pair(s) had undefined correlation ({}); omitted from display and excluded from Benjamini-Hochberg FDR adjustment.",
+            parts.join("; ")
+        );
+        tab_ci.footnotes.push(msg.clone());
+        Some(msg)
+    } else {
+        None
+    };
+    (tab_ci, undefined_pairs, undefined_summary)
+}
+
 fn run_correlation_matrix_branch(
     out: &mut ResultSheet,
     sheet: &DataSheet,
@@ -69,7 +204,7 @@ fn run_correlation_matrix_branch(
 ) -> Result<(), CancellableStatsError> {
     let extracted = extract_optional_columns_with_accounting(sheet, &spec.selected_data_sets)?;
     let refs: Vec<(&str, &[Option<f64>])> = extracted.labels.iter().zip(extracted.cols.iter()).map(|(l, v)| (l.as_str(), v.as_slice())).collect();
-    let res = correlation_matrix_with_method_cancellable(&refs, method, cancelled)?;
+    let res = correlation_matrix_with_method_cancellable(&refs, method, spec.confidence_level, cancelled)?;
 
     let tab_title = match method {
         CorrelationMethod::Pearson => "Pearson correlation matrix (r)",
@@ -121,21 +256,11 @@ fn run_correlation_matrix_branch(
         res.n_matrix.iter().map(|row| row.iter().map(|&n| count_cell(n)).collect()).collect(),
     );
     let p_vars = res.labels.len();
-    let mut undefined_pairs = 0_usize;
-    for (i, row) in res.r_matrix.iter().enumerate().take(p_vars) {
-        for &r in row.iter().take(p_vars).skip(i + 1) {
-            if !r.is_finite() {
-                undefined_pairs += 1;
-            }
-        }
-    }
-    if undefined_pairs > 0 {
-        let msg = format!(
-            "{undefined_pairs} variable pair(s) had undefined correlation (constant column or < 3 complete pairs), omitted from display and excluded from Benjamini-Hochberg FDR adjustment."
-        );
+    let (tab_ci, undefined_pairs, undefined_summary) = build_correlation_ci_tab(&res, method, spec.confidence_level);
+    if let Some(ref msg) = undefined_summary {
         tab_r.footnotes.push(msg.clone());
         tab_p.footnotes.push(msg.clone());
-        tab_q.footnotes.push(msg);
+        tab_q.footnotes.push(msg.clone());
     }
     if method == CorrelationMethod::Spearman {
         let mut defined_raw_mins = Vec::new();
@@ -191,19 +316,22 @@ fn run_correlation_matrix_branch(
             out.checklist.push(item);
         }
     }
-    out.tabs.extend([tab_r, tab_p, tab_q, tab_n]);
+    out.tabs.extend([tab_r, tab_p, tab_q, tab_ci, tab_n]);
     out.p_value_method = res.p_value_method;
 
     let min_n = res.n_matrix.iter().flat_map(|r| r.iter()).copied().min().unwrap_or(0);
+    let checklist_expl = if let Some(msg) = undefined_summary {
+        msg
+    } else {
+        String::from(
+            "Upper-triangle P values are adjusted for false discovery rate via Benjamini-Hochberg; reported confidence intervals are marginal (unadjusted).",
+        )
+    };
     out.checklist.push(checklist_item(
         "Pairwise sample sizes & multiplicity",
         if min_n >= 10 && undefined_pairs == 0 { ChecklistStatus::Info } else { ChecklistStatus::Warn },
         Some(format!("min pairwise n = {min_n}, {} variables, {undefined_pairs} undefined pair(s)", res.labels.len())),
-        if undefined_pairs > 0 {
-            "Defined upper-triangle P values are adjusted via Benjamini-Hochberg; undefined pairs (< 3 complete pairs or zero variance) were excluded from the FDR family."
-        } else {
-            "Upper-triangle P values are adjusted for false discovery rate via Benjamini-Hochberg."
-        },
+        checklist_expl,
     ));
     let analyzed_cells: usize = extracted.cols.iter().map(|c| c.iter().filter(|v| v.is_some_and(f64::is_finite)).count()).sum();
     let ignored_total: usize = extracted.ignored_non_numeric.iter().map(|(_, c)| *c).sum();

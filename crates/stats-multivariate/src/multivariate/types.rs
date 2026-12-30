@@ -6,6 +6,10 @@
 //! - Pearson, K. (1896). Mathematical contributions to the theory of evolution. III. Regression,
 //!   heredity, and panmixia. *Philosophical Transactions of the Royal Society A*, 187, 253-318.
 //!   `doi:10.1098/rsta.1896.0007`.
+//! - Fisher, R. A. (1921). On the "probable error" of a coefficient of correlation deduced from a
+//!   small sample. *Metron*, 1, 3-32.
+//! - Bonett, D. G., & Wright, T. A. (2000). Sample size requirements for estimating Pearson,
+//!   Kendall and Spearman correlations. *Psychometrika*, 65(1), 23-28. `doi:10.1007/BF02294183`.
 //! - Spearman, C. (1904). The proof and measurement of association between two things. *American
 //!   Journal of Psychology*, 15(1), 72-101. `doi:10.2307/1412159`.
 //! - Kendall, M. G. (1945). The treatment of ties in ranking problems. *Biometrika*, 33(3), 239-251.
@@ -28,7 +32,24 @@ use serde::{Deserialize, Serialize};
 
 pub use curvebook_stats_core::primitives::correlation::CorrelationPairResult;
 
-/// Correlation matrix output across `p` variables with BH-FDR *q*-values.
+/// Reason a pairwise correlation coefficient could not be estimated (`SC-A1.6`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CorrelationUndefinedReason {
+    /// Fewer than 3 complete finite observation pairs (`n < 3`).
+    InsufficientPairs {
+        /// Number of complete finite `(x, y)` pairs available.
+        n: usize,
+    },
+    /// One or both variables have zero variance (all finite values equal).
+    ConstantVariables {
+        /// Names of the constant variable(s) in this pair.
+        variables: Vec<String>,
+        /// `true` when at least one named variable varies globally and is constant only across complete pairs.
+        across_complete_pairs: bool,
+    },
+}
+
+/// Correlation matrix output across `p` variables with marginal CIs and BH-FDR *q*-values.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CorrelationMatrixResult {
     /// Ordered variable names of length `p`.
@@ -49,6 +70,14 @@ pub struct CorrelationMatrixResult {
     /// Structured runtime *P*-value method across defined pairs for Spearman (`None` for fixed-method Pearson/Kendall or when no pair was defined).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p_value_method: Option<curvebook_doc::RuntimePValueMethod>,
+    /// Symmetric `p x p` marginal (unadjusted) `(1 - alpha)` confidence intervals (Fisher-*z* for Pearson,
+    /// Bonett–Wright for Spearman; `None` on diagonal, for `n < 4`, `|r| = 1`, Kendall `tau_b`, or undefined pairs).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ci_matrix: Vec<Vec<Option<(f64, f64)>>>,
+    /// Symmetric `p x p` explicit reasons for undefined correlations (`SC-A1.6`), separating named
+    /// constant variable(s) from pairs omitted for `< 3` complete observations.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub undefined_reasons: Vec<Vec<Option<CorrelationUndefinedReason>>>,
 }
 
 /// Complete Principal Component Analysis result (Hotelling 1933; Horn 1965 parallel analysis).

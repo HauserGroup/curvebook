@@ -51,7 +51,10 @@ pub use clustering::{
     cut_dendrogram_at_height, hierarchical_clustering, hierarchical_clustering_pairwise_complete, hierarchical_clustering_with_metrics, kmeans_pp,
     kmeans_pp_with_distance, pairwise_distance_matrix, pairwise_distance_value,
 };
-pub use correlation::{correlation_matrix, correlation_matrix_with_method, kendall_tau_b, pearson_correlation, spearman_correlation};
+pub use correlation::{
+    correlation_matrix, correlation_matrix_with_method, correlation_matrix_with_method_and_confidence, kendall_tau_b, pearson_correlation,
+    spearman_correlation, spearman_correlation_with_confidence,
+};
 pub use curvebook_doc::{ClusterDirection, ClusterDistance, ClusterLinkage, KMeansAlgorithm, PcaRetentionRule};
 pub use kmeans_consensus::{
     ConsensusIndexVote, ConsensusOptimalKResult, GapCurvePoint, KMeansFeatureAnovaRow, KMeansValidityIndices, compute_gap_statistic,
@@ -62,6 +65,6 @@ pub use mice::{mice_predictive_mean_matching, mice_predictive_mean_matching_canc
 pub use pca::{PcaExtraMatrices, compute_pca_extra_matrices, pca_analysis, pca_analysis_cancellable, select_pca_retained_components};
 pub use sheet::{KMEANS_DEFAULT_SEED, run_multivariate_analysis, run_multivariate_analysis_cancellable};
 pub use types::{
-    CorrelationMatrixResult, CorrelationPairResult, DendrogramMerge, KMeansResult, LinkageMethod, MultipleImputationConfig, MultipleImputationResult,
-    PcaResult, RubinPooledEstimate,
+    CorrelationMatrixResult, CorrelationPairResult, CorrelationUndefinedReason, DendrogramMerge, KMeansResult, LinkageMethod,
+    MultipleImputationConfig, MultipleImputationResult, PcaResult, RubinPooledEstimate,
 };

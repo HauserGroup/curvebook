@@ -511,7 +511,7 @@ pub(crate) fn describe_multivariate(s: &MultivariateSpec, res: &ResultSheet, sou
             let resolved = CorrelationMethod::resolve(*spearman_rank, *method);
             let corr_kind = match resolved {
                 CorrelationMethod::Pearson => "Pearson product-moment correlation (r)",
-                CorrelationMethod::Spearman => "Spearman rank correlation (rho)",
+                CorrelationMethod::Spearman => "Spearman rank correlation (rho, using midranks for ties)",
                 CorrelationMethod::KendallTauB => "Kendall's tau-b tie-adjusted rank correlation (Kendall 1938, 1945)",
             };
             let p_method_clause = if resolved == CorrelationMethod::Spearman {
@@ -526,8 +526,24 @@ pub(crate) fn describe_multivariate(s: &MultivariateSpec, res: &ResultSheet, sou
             } else {
                 ""
             };
+            let conf_pct = format_exact_float(res.analysis.confidence_level.percent());
+            let ci_clause = match resolved {
+                CorrelationMethod::Pearson => format!(
+                    " Marginal (unadjusted) {conf_pct}% confidence intervals were computed via Fisher's (1921) z-transform and omitted when n < 4 or |r| = 1."
+                ),
+                CorrelationMethod::Spearman => format!(
+                    " Marginal (unadjusted) {conf_pct}% confidence intervals were computed via the Bonett-Wright (2000) variance-stabilized Fisher-z transform and omitted when n < 4 or |rho| = 1."
+                ),
+                CorrelationMethod::KendallTauB => String::from(" Confidence intervals were not computed for Kendall's tau-b."),
+            };
+            let const_note = res
+                .checklist
+                .iter()
+                .find(|c| c.assumption == "Pairwise sample sizes & multiplicity" && c.explanation.contains("undefined correlation"))
+                .map(|c| format!(" {}", c.explanation))
+                .unwrap_or_default();
             vec![ReportBlock::Paragraph(vec![plain(format!(
-                "Pairwise associations were quantified via {corr_kind}{p_method_clause} using pairwise complete observations, with upper-triangle P values adjusted for false discovery rate via the Benjamini-Hochberg procedure."
+                "Pairwise associations were quantified via {corr_kind}{p_method_clause} using pairwise complete observations, with upper-triangle P values adjusted for false discovery rate via the Benjamini-Hochberg procedure.{ci_clause}{const_note}"
             ))])]
         }
         MultivariateSpec::Clustering {
@@ -618,5 +634,63 @@ pub(crate) fn describe_multivariate(s: &MultivariateSpec, res: &ResultSheet, sou
             }
             vec![ReportBlock::Paragraph(runs)]
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::describe_multivariate;
+    use crate::ReportBlock;
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, ChecklistItem, ChecklistStatus, CorrelationMethod, MultivariateSpec, ResultSheet, SheetId};
+    use curvebook_math::ConfidenceLevel;
+
+    fn text_of(blocks: &[ReportBlock]) -> String {
+        blocks
+            .iter()
+            .filter_map(|b| match b {
+                ReportBlock::Paragraph(runs) => Some(
+                    runs.iter()
+                        .map(|r| match r {
+                            crate::TextRun::Plain(s) | crate::TextRun::Bold(s) | crate::TextRun::Code(s) => s.as_str(),
+                            crate::TextRun::Math { plain, .. } => plain.as_str(),
+                        })
+                        .collect::<String>(),
+                ),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn correlation_methods_report_states_ci_method_confidence_ties_and_constants() -> Result<(), Box<dyn std::error::Error>> {
+        let mv_sp = MultivariateSpec::CorrelationMatrix { spearman_rank: true, method: Some(CorrelationMethod::Spearman) };
+        let mut spec = AnalysisSpec::new(SheetId::new("r-sp"), SheetId::new("d"), AnalysisKind::Multivariate(mv_sp.clone()))?;
+        spec.confidence_level = ConfidenceLevel::new(99.9)?;
+        let mut rs = ResultSheet::new(spec)?;
+        rs.checklist.push(ChecklistItem {
+            assumption: String::from("Pairwise sample sizes & multiplicity"),
+            status: ChecklistStatus::Warn,
+            diagnostic_metric: None,
+            explanation: String::from(
+                "1 variable pair(s) had undefined correlation (1 pair(s) undefined due to constant (zero-variance) variable(s): FlatCol); omitted from display and excluded from Benjamini-Hochberg FDR adjustment.",
+            ),
+            remediation: None,
+        });
+        let txt_sp = text_of(&describe_multivariate(&mv_sp, &rs, None));
+        assert!(txt_sp.contains("Bonett-Wright (2000)"), "{txt_sp}");
+        assert!(txt_sp.contains("99.9%"), "{txt_sp}");
+        assert!(txt_sp.contains("midranks for ties"), "{txt_sp}");
+        assert!(txt_sp.contains("Marginal (unadjusted)"), "{txt_sp}");
+        assert!(txt_sp.contains("FlatCol"), "{txt_sp}");
+
+        let mv_p = MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: Some(CorrelationMethod::Pearson) };
+        let spec_p = AnalysisSpec::new(SheetId::new("r-p"), SheetId::new("d"), AnalysisKind::Multivariate(mv_p.clone()))?;
+        let rs_p = ResultSheet::new(spec_p)?;
+        let txt_p = text_of(&describe_multivariate(&mv_p, &rs_p, None));
+        assert!(txt_p.contains("Fisher's (1921) z-transform"), "{txt_p}");
+        assert!(txt_p.contains("|r| = 1"), "{txt_p}");
+        assert!(txt_p.contains("95%"), "{txt_p}");
+        Ok(())
     }
 }

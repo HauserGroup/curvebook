@@ -1170,3 +1170,119 @@ fn pca_and_pcr_collinear_zero_signal_filters_null_space_svd_dust() {
         }
     }
 }
+
+/// Exact analytical verification of Fisher (1921) Pearson CIs, Bonett & Wright (2000) Spearman CIs
+/// (including ties and custom 99.9% confidence level), tiny samples (`n = 3`), perfect collinearity,
+/// pair/matrix parity, and explicit naming of constant variables (`SC-A1.5`, `SC-A1.6`).
+#[test]
+fn correlation_cis_and_named_constants_parity() {
+    use curvebook_doc::{CiBound, CorrelationMethod, ResultCell};
+    use curvebook_math::ConfidenceLevel;
+    use curvebook_math::dist::norm_two_sided_isf;
+    use curvebook_stats_multivariate::multivariate::{
+        CorrelationUndefinedReason, correlation_matrix_with_method_and_confidence, pearson_correlation, run_multivariate_analysis,
+        spearman_correlation_with_confidence,
+    };
+
+    let conf999 = ConfidenceLevel::new(99.9).expect("99.9%");
+    let z999 = norm_two_sided_isf(conf999.alpha()).expect("z_crit");
+
+    let x = [1.0, 2.0, 2.0, 4.0, 5.0, 6.0, 8.0, 9.0];
+    let y = [2.0, 3.0, 5.0, 4.0, 7.0, 8.0, 6.0, 10.0];
+    let p_pair = pearson_correlation(&x, &y, conf999).expect("pearson pair");
+    let (p_lo, p_hi) = p_pair.ci.expect("pearson 99.9% CI");
+    let z_r = p_pair.r.atanh();
+    let se_r = 1.0 / (5.0_f64).sqrt();
+    assert_close(p_lo, (z_r - z999 * se_r).tanh(), 1e-12, "fisher lo");
+    assert_close(p_hi, (z_r + z999 * se_r).tanh(), 1e-12, "fisher hi");
+
+    let s_pair = spearman_correlation_with_confidence(&x, &y, conf999).expect("spearman pair with ties");
+    let (s_lo, s_hi) = s_pair.ci.expect("spearman 99.9% CI");
+    let z_rho = s_pair.r.atanh();
+    let se_bw = ((1.0 + 0.5 * s_pair.r * s_pair.r) / 5.0).sqrt();
+    assert_close(s_lo, (z_rho - z999 * se_bw).tanh(), 1e-12, "bonett-wright lo");
+    assert_close(s_hi, (z_rho + z999 * se_bw).tanh(), 1e-12, "bonett-wright hi");
+
+    // n = 3 and |r| = 1 / |rho| = 1 omit CIs.
+    assert!(pearson_correlation(&[1.0, 2.0, 3.0], &[2.0, 5.0, 4.0], conf999).expect("n=3").ci.is_none());
+    assert!(spearman_correlation_with_confidence(&[1.0, 2.0, 3.0], &[2.0, 5.0, 4.0], conf999).expect("sp n=3").ci.is_none());
+    assert!(pearson_correlation(&[1.0, 2.0, 3.0, 4.0], &[2.0, 4.0, 6.0, 8.0], conf999).expect("|r|=1").ci.is_none());
+    assert!(spearman_correlation_with_confidence(&[1.0, 2.0, 3.0, 4.0], &[2.0, 4.0, 6.0, 8.0], conf999).expect("|rho|=1").ci.is_none());
+
+    // Matrix parity + constant-variable naming (global, both, complete-pair-only, and single non-missing n=1).
+    let xo: Vec<Option<f64>> = x.iter().copied().map(Some).collect();
+    let yo: Vec<Option<f64>> = y.iter().copied().map(Some).collect();
+    let flat: Vec<Option<f64>> = vec![Some(5.0); 8];
+    let pair_only = [Some(1.0), Some(1.0), Some(1.0), Some(1.0), None, None, None, None];
+    let mask_x = [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(9.0), Some(10.0), Some(11.0), Some(12.0)];
+    let single: Vec<Option<f64>> = vec![Some(7.0), None, None, None, None, None, None, None];
+    let cols: Vec<(&str, &[Option<f64>])> =
+        vec![("X", &xo), ("Y", &yo), ("Flat", &flat), ("Single", &single), ("PairConst", &pair_only), ("MaskX", &mask_x)];
+    let mat_s = correlation_matrix_with_method_and_confidence(&cols, CorrelationMethod::Spearman, conf999).expect("matrix");
+    assert_eq!(mat_s.ci_matrix[0][1], s_pair.ci);
+    assert!(
+        matches!(&mat_s.undefined_reasons[0][2], Some(CorrelationUndefinedReason::ConstantVariables { variables, across_complete_pairs: false }) if variables == &vec!["Flat".to_owned()])
+    );
+    assert!(matches!(&mat_s.undefined_reasons[0][3], Some(CorrelationUndefinedReason::InsufficientPairs { n: 1 })));
+    assert!(
+        matches!(&mat_s.undefined_reasons[4][5], Some(CorrelationUndefinedReason::ConstantVariables { variables, across_complete_pairs: false }) if variables == &vec!["PairConst".to_owned()])
+    );
+
+    // Sheet emission check: corr-matrix-ci tab at 99.9% with Marginal label + named constant variable.
+    let mut mv = curvebook_doc::MultipleVariablesTable::new(6, 8).expect("mv");
+    let data = [
+        ("X", [1.0, 2.0, 2.0, 4.0, 5.0, 6.0, 8.0, 9.0]),
+        ("Y", [2.0, 3.0, 5.0, 4.0, 7.0, 8.0, 6.0, 10.0]),
+        ("Perf", [10.0, 20.0, 20.0, 40.0, 50.0, 60.0, 80.0, 90.0]),
+        ("Tiny", [1.0, 3.0, 2.0, f64::NAN, f64::NAN, f64::NAN, f64::NAN, f64::NAN]),
+        ("Flat", [5.0; 8]),
+        ("VaryGlobal", [1.0, 1.0, 1.0, 1.0, 99.0, 99.0, 99.0, 99.0]),
+    ];
+    for (c, (name, vals)) in data.iter().enumerate() {
+        mv.variables[c].title = (*name).to_owned();
+        mv.variables[c].role = curvebook_doc::VariableRole::Continuous;
+        for (r, &v) in vals.iter().enumerate() {
+            if v.is_finite() {
+                mv.variables[c].cells[r] = curvebook_doc::Cell::number(v);
+            }
+        }
+    }
+    // Truncate Tiny's partner overlap for VaryGlobal so VaryGlobal varies globally yet is constant across complete pairs with Tiny.
+    let sheet = curvebook_doc::DataSheet::new("mv-ci", "CorrCI", curvebook_doc::TableArchetype::MultipleVariables(mv)).expect("sheet");
+    let mut spec = curvebook_doc::AnalysisSpec::new(
+        "r-ci",
+        "mv-ci",
+        curvebook_doc::AnalysisKind::Multivariate(curvebook_doc::MultivariateSpec::CorrelationMatrix {
+            spearman_rank: true,
+            method: Some(CorrelationMethod::Spearman),
+        }),
+    )
+    .expect("spec");
+    spec.confidence_level = conf999;
+    let rs = run_multivariate_analysis(
+        &sheet,
+        &spec,
+        &curvebook_doc::MultivariateSpec::CorrelationMatrix { spearman_rank: true, method: Some(CorrelationMethod::Spearman) },
+    )
+    .expect("run");
+    let ci_tab = tab_by_id(&rs, "corr-matrix-ci");
+    assert!(ci_tab.title.contains("99.9%") && ci_tab.title.to_lowercase().contains("marginal"));
+    assert!(
+        matches!(ci_tab.rows[0][4], ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) } if (lo - s_lo).abs() < 1e-12 && (hi - s_hi).abs() < 1e-12)
+    );
+    let notes: Vec<String> = ci_tab
+        .rows
+        .iter()
+        .filter_map(|r| match r.get(5) {
+            Some(ResultCell::Text(s)) => Some(s.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(notes.iter().any(|n| n.contains("Undefined at |rho| = 1")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("Undefined (n < 4)")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("Flat is constant")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("VaryGlobal is constant across complete pairs")), "{notes:?}");
+    let chk = rs.checklist.iter().find(|c| c.assumption == "Pairwise sample sizes & multiplicity").expect("chk");
+    assert!(chk.explanation.contains("Flat"), "{}", chk.explanation);
+    assert!(chk.explanation.contains("across complete pairs"), "{}", chk.explanation);
+}

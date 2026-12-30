@@ -7,9 +7,12 @@
 //! - Pearson, K. (1896). Mathematical contributions to the theory of evolution. III. Regression,
 //!   heredity, and panmixia. *Philosophical Transactions of the Royal Society A*, 187, 253–318.
 //!   `doi:10.1098/rsta.1896.0007`.
+//! - Bonett, D. G., & Wright, T. A. (2000). Sample size requirements for estimating Pearson,
+//!   Kendall and Spearman correlations. *Psychometrika*, 65(1), 23–28. `doi:10.1007/BF02294183`.
 
+use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
-use curvebook_math::dist::student_t_two_sided_p;
+use curvebook_math::dist::{norm_two_sided_isf, student_t_two_sided_p};
 use curvebook_math::special::ln_gamma;
 use curvebook_math::sum::pearson_r;
 use serde::{Deserialize, Serialize};
@@ -120,8 +123,29 @@ fn spearman_two_sided_p(rx: &[f64], ry: &[f64], rho: f64) -> Result<(f64, bool),
     Ok((student_t_two_sided_p(t, df)?, false))
 }
 
-/// Compute Spearman rank-order correlation from precomputed mid-rank vectors `rx` and `ry`.
+/// Bonett & Wright (2000) variance-stabilized Fisher-*z* confidence interval for Spearman *rho*.
+///
+/// Computes `tanh(atanh(rho) ± z_{alpha/2} * sqrt((1 + rho^2 / 2) / (n - 3)))` for `n >= 4` and
+/// `|rho| < 1`. Returns `Ok(None)` when `n < 4`, `rho` is non-finite, or `|rho| == 1`.
+pub fn spearman_bonett_wright_ci(rho: f64, n: usize, confidence: ConfidenceLevel) -> Result<Option<(f64, f64)>, StatsError> {
+    if n < 4 || !rho.is_finite() || rho.abs() >= 1.0 - 1e-12 {
+        return Ok(None);
+    }
+    let z_rho = rho.atanh();
+    let se_z = ((1.0 + 0.5 * rho * rho) / ((n - 3) as f64)).sqrt();
+    let z_crit = norm_two_sided_isf(confidence.alpha())?;
+    Ok(Some(((z_rho - z_crit * se_z).tanh(), (z_rho + z_crit * se_z).tanh())))
+}
+
+/// Compute Spearman rank-order correlation from precomputed mid-rank vectors `rx` and `ry` with
+/// default 95% Bonett & Wright (2000) confidence interval.
 pub fn spearman_from_ranks(rx: &[f64], ry: &[f64]) -> Result<CorrelationPairResult, StatsError> {
+    spearman_from_ranks_with_confidence(rx, ry, ConfidenceLevel::DEFAULT_95)
+}
+
+/// Compute Spearman rank-order correlation from precomputed mid-rank vectors `rx` and `ry` with a
+/// configured Bonett & Wright (2000) `(1 - alpha)` confidence interval (`SC-A1.5`).
+pub fn spearman_from_ranks_with_confidence(rx: &[f64], ry: &[f64], confidence: ConfidenceLevel) -> Result<CorrelationPairResult, StatsError> {
     if rx.len() != ry.len() {
         return Err(StatsError::DimensionMismatch { expected: rx.len(), actual: ry.len() });
     }
@@ -142,10 +166,11 @@ pub fn spearman_from_ranks(rx: &[f64], ry: &[f64]) -> Result<CorrelationPairResu
         rho * (df / (1.0 - rho * rho)).sqrt()
     };
     let (p_val, exact_p_used) = spearman_two_sided_p(rx, ry, rho)?;
+    let ci = spearman_bonett_wright_ci(rho, n, confidence)?;
     Ok(CorrelationPairResult {
         r: rho,
         r_squared: rho * rho,
-        ci: None,
+        ci,
         statistic: t_stat,
         df: Some(df),
         p_value: p_val,
@@ -154,12 +179,19 @@ pub fn spearman_from_ranks(rx: &[f64], ry: &[f64]) -> Result<CorrelationPairResu
     })
 }
 
-/// Spearman rank-order correlation (`O(n log n)` with exact average tie handling).
+/// Spearman rank-order correlation (`O(n log n)` with exact average tie handling) with default 95%
+/// Bonett & Wright (2000) confidence interval.
 ///
 /// Spearman (1904) *rho* computed as the Pearson correlation of mid-ranks. Exact two-sided
 /// permutation *P*-values are evaluated for `n <= 9` (and for `|rho| = 1` at any `n`); larger
 /// samples with `|rho| < 1` use the Student *t* approximation on `n - 2` df.
 pub fn spearman_correlation(x: &[f64], y: &[f64]) -> Result<CorrelationPairResult, StatsError> {
+    spearman_correlation_with_confidence(x, y, ConfidenceLevel::DEFAULT_95)
+}
+
+/// Spearman rank-order correlation with a configured Bonett & Wright (2000) `(1 - alpha)`
+/// confidence interval (`SC-A1.5`).
+pub fn spearman_correlation_with_confidence(x: &[f64], y: &[f64], confidence: ConfidenceLevel) -> Result<CorrelationPairResult, StatsError> {
     if x.len() != y.len() {
         return Err(StatsError::DimensionMismatch { expected: x.len(), actual: y.len() });
     }
@@ -174,7 +206,7 @@ pub fn spearman_correlation(x: &[f64], y: &[f64]) -> Result<CorrelationPairResul
     }
     let rx = rank_with_ties(x)?.ranks;
     let ry = rank_with_ties(y)?.ranks;
-    spearman_from_ranks(&rx, &ry)
+    spearman_from_ranks_with_confidence(&rx, &ry, confidence)
 }
 
 #[cfg(test)]
