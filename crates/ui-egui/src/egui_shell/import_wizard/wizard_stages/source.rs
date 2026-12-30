@@ -134,7 +134,7 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                 match col {
                     LinkBorderColor::Green => (tokens.link_green, "Link source: Analyzable result sheet (green)"),
                     LinkBorderColor::Red => (tokens.link_red, "Link source: Terminal result sheet (red)"),
-                    LinkBorderColor::Blue => (tokens.link_blue, "Link source: Data sheet (blue)"),
+                    LinkBorderColor::Blue => (tokens.text_primary, "Link source: Data sheet (blue)"),
                     LinkBorderColor::Charcoal => (tokens.text_muted, "Link source: External file (charcoal)"),
                 }
             };
