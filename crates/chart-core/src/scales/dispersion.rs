@@ -548,7 +548,181 @@ fn collect_graph_dispersion_cow_labels(graph: &GraphSpec, doc: &ProjectDocument)
     (error_bars, whiskers)
 }
 
-/// Build the concise dispersion/whisker subtitle string for `graph` (`F4.5`),
+/// Per-series active uncertainty encoding summary used to name mixed measures by series (`FD24`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeriesDispersionEntry {
+    /// Zero-based series index within `GraphSpec::series`.
+    pub series_index: usize,
+    /// Display label for the series (legend label, data-set column title, or `"Series <k>"`).
+    pub series_label: String,
+    /// Active Y error-bar label (for example `"SD"`, `"SEM"`, `"95% CI"`), if drawn.
+    pub y_error_bar: Option<Cow<'static, str>>,
+    /// Active X error-bar label (for example `"SEM"`), if drawn.
+    pub x_error_bar: Option<Cow<'static, str>>,
+    /// Active box-plot / raincloud whisker rule label (for example `"Tukey 1.5×IQR"`), if drawn.
+    pub whisker: Option<&'static str>,
+}
+
+impl SeriesDispersionEntry {
+    /// Format the active uncertainty descriptor(s) for this series, or `None` when none are drawn.
+    #[must_use]
+    pub fn format_descriptor(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if let Some(y) = &self.y_error_bar {
+            if self.x_error_bar.is_some() {
+                parts.push(format!("Y {y}"));
+            } else {
+                parts.push(y.as_ref().to_owned());
+            }
+        }
+        if let Some(x) = &self.x_error_bar {
+            parts.push(format!("X {x}"));
+        }
+        if let Some(w) = self.whisker {
+            parts.push(format!("whiskers: {w}"));
+        }
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
+}
+
+fn series_display_name(graph: &GraphSpec, doc: &ProjectDocument, s_idx: usize) -> String {
+    if let Some(series) = graph.series.get(s_idx) {
+        if let Some(lbl) = series.legend_label.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return lbl.to_owned();
+        }
+        if let Some(ds) = crate::resolve_data_sheet_or_upstream(doc, &series.source_sheet_id)
+            && let Some(cols) = ds.archetype.data_set_columns()
+            && let Some(col) = cols.get(series.data_set_index)
+            && !col.title.trim().is_empty()
+        {
+            return col.title.trim().to_owned();
+        }
+    }
+    format!("Series {}", s_idx + 1)
+}
+
+/// Collect active error-bar and whisker labels separately for each series (`FD24`).
+#[must_use]
+pub fn collect_series_dispersion_entries(graph: &GraphSpec, doc: &ProjectDocument) -> Vec<SeriesDispersionEntry> {
+    let mut out = Vec::new();
+    if !matches!(graph.kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped) {
+        return out;
+    }
+    for (s_idx, series) in graph.series.iter().enumerate() {
+        if !series.show_raw_data {
+            continue;
+        }
+        let ds = crate::resolve_data_sheet_or_upstream(doc, &series.source_sheet_id);
+        let subcol_mode = ds.and_then(|d| match &d.archetype {
+            TableArchetype::Xy(t) => Some(t.y_subcolumn_mode),
+            TableArchetype::Column(t) => Some(t.subcolumn_mode),
+            TableArchetype::Grouped(t) => Some(t.subcolumn_mode),
+            _ => None,
+        });
+        let mut y_error_bar = None;
+        let mut x_error_bar = None;
+        let mut whisker = None;
+        match &series.gdo {
+            GraphicalDataObject::BoxAndWhisker { whiskers: method, .. } | GraphicalDataObject::Raincloud { whiskers: method, .. } => {
+                let emits_whiskers = if subcol_mode.is_some_and(SubcolumnMode::is_pre_summarized) {
+                    false
+                } else {
+                    match ds.map(|d| &d.archetype) {
+                        Some(TableArchetype::Nested(nested)) => nested_series_emits_distribution(graph, nested, s_idx),
+                        _ => true,
+                    }
+                };
+                if emits_whiskers {
+                    whisker = Some(whisker_method_label(*method));
+                }
+            }
+            GraphicalDataObject::BarWithReplicates { .. }
+            | GraphicalDataObject::AlignedDotPlot { .. }
+            | GraphicalDataObject::ScatterAndLine { .. } => {
+                let can_draw_y_err = series_can_draw_y_error_bars(graph, doc, s_idx)
+                    && !matches!(series_small_n_omissions(graph, doc, s_idx), (omitted, 0) if !omitted.is_empty());
+                if can_draw_y_err && let Some(eb) = series.y_error_bars {
+                    y_error_bar = Some(Cow::Borrowed(error_bar_metric_label_for_summary(
+                        eb.metric,
+                        subcol_mode,
+                        drawn_summary_measure(&series.gdo, ds.map(|d| &d.archetype), subcol_mode),
+                    )));
+                }
+                let x_subcol_mode = ds.and_then(|d| match &d.archetype {
+                    TableArchetype::Xy(t) => match t.x_mode {
+                        XColumnMode::Numbers { subcolumn_mode, .. } => Some(subcolumn_mode),
+                        _ => None,
+                    },
+                    _ => None,
+                });
+                let can_draw_x_err = series_can_draw_x_error_bars(graph, doc, s_idx)
+                    && !matches!(series_x_small_n_omissions(graph, doc, s_idx), (omitted, 0) if !omitted.is_empty());
+                if can_draw_x_err && let Some(eb) = series.x_error_bars {
+                    x_error_bar = Some(Cow::Borrowed(error_bar_metric_label(eb.metric, x_subcol_mode)));
+                }
+            }
+            GraphicalDataObject::FloatingBar { .. }
+            | GraphicalDataObject::Violin { .. }
+            | GraphicalDataObject::BeforeAfterLines { .. }
+            | GraphicalDataObject::KaplanMeierStep { .. }
+            | GraphicalDataObject::PartsOfWhole { .. } => {}
+        }
+        if y_error_bar.is_some() || x_error_bar.is_some() || whisker.is_some() {
+            out.push(SeriesDispersionEntry {
+                series_index: s_idx,
+                series_label: series_display_name(graph, doc, s_idx),
+                y_error_bar,
+                x_error_bar,
+                whisker,
+            });
+        }
+    }
+    out
+}
+
+/// Format per-series uncertainty labels when series in `graph` use different error-bar or whisker
+/// measures (`FD24`). Returns `None` when zero or one measure is shared uniformly across series so
+/// uniform captions remain compact and unchanged.
+#[must_use]
+pub fn format_per_series_dispersion_detail(graph: &GraphSpec, doc: &ProjectDocument) -> Option<String> {
+    let entries = collect_series_dispersion_entries(graph, doc);
+    if entries.len() < 2 {
+        return None;
+    }
+    let descs: Vec<(&str, String)> = entries.iter().filter_map(|e| e.format_descriptor().map(|d| (e.series_label.as_str(), d))).collect();
+    let (_, first) = descs.first()?;
+    let mixed = descs.iter().any(|(_, d)| d != first);
+    if !mixed {
+        return None;
+    }
+    let parts: Vec<String> = descs.iter().map(|(label, desc)| format!("{label}: {desc}")).collect();
+    Some(parts.join("; "))
+}
+
+/// Build the quiet, dismissible export-preflight notice for saved `LegacyV1` figures that draw
+/// error bars or box-plot whiskers without a figure-level label (`FD25`, `F2.11`).
+///
+/// Never mutates the saved `LegacyV1` scene.
+#[must_use]
+pub fn legacy_unlabelled_dispersion_preflight_issue(graph: &GraphSpec, doc: &ProjectDocument) -> Option<crate::PreflightIssue> {
+    const CODE: &str = "legacy_missing_dispersion_label";
+    if !matches!(graph.figure_style.profile, FigureStyleProfile::LegacyV1) {
+        return None;
+    }
+    if graph.dismissed_advisories.iter().any(|c| c == CODE) {
+        return None;
+    }
+    let label = dispersion_caption_for_graph(graph, doc)?;
+    Some(crate::PreflightIssue {
+        code: String::from(CODE),
+        severity: String::from("info"),
+        message: format!(
+            "Saved LegacyV1 figure carries no on-figure uncertainty label ({label}); preserved unchanged per F2.11. Document it in the caption or upgrade to UnifiedV1."
+        ),
+    })
+}
+
+/// Build the concise dispersion/whisker subtitle string for `graph` (`F4.5`, `FD24`),
 /// or `None` if no active error bars or box-plot whiskers are drawn.
 #[must_use]
 pub fn dispersion_caption_for_graph(graph: &GraphSpec, doc: &ProjectDocument) -> Option<String> {
@@ -559,6 +733,11 @@ pub fn dispersion_caption_for_graph(graph: &GraphSpec, doc: &ProjectDocument) ->
 fn dispersion_caption(graph: &GraphSpec, doc: &ProjectDocument, error_bars: &[Cow<'static, str>], whiskers: &[&str]) -> Option<String> {
     let eb_refs: Vec<&str> = error_bars.iter().map(Cow::as_ref).collect();
     let note = small_n_omission_note(graph, doc, &eb_refs);
+    if (!eb_refs.is_empty() || !whiskers.is_empty())
+        && let Some(per_series) = format_per_series_dispersion_detail(graph, doc)
+    {
+        return Some(format!("Dispersion by series: {per_series}{note}"));
+    }
     match (eb_refs.is_empty(), whiskers.is_empty()) {
         (true, true) => None,
         (false, true) => Some(format!("Error bars: {}{note}", eb_refs.join(", "))),

@@ -35,7 +35,8 @@ pub use colorbar::{
     is_diverging_ramp, sanitize_color_domain,
 };
 pub use dispersion::{
-    collect_graph_dispersion_labels, dispersion_caption_for_graph, error_bar_metric_label, small_n_omission_note, whisker_method_label,
+    SeriesDispersionEntry, collect_graph_dispersion_labels, collect_series_dispersion_entries, dispersion_caption_for_graph, error_bar_metric_label,
+    format_per_series_dispersion_detail, legacy_unlabelled_dispersion_preflight_issue, small_n_omission_note, whisker_method_label,
 };
 pub use legend_merge::merge_and_dedupe_legend_entries;
 pub use mapping::{AxisMapping, ErrorBarMappedPt, ScaleDiagnostics, scale_inverse, scale_transform};

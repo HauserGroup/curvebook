@@ -498,3 +498,61 @@ fn factual_captions_reconcile_10_8_5_unknown_units_unequal_groups_stale_norm_and
     });
     assert!(custom.contains("CUSTOM_UNIT_Y"), "{custom}");
 }
+
+#[test]
+fn mixed_series_dispersion_labels_and_legacy_preflight_notice_cover_fd24_and_fd25() {
+    use curvebook_chart::FigureCaptionFacts;
+    use curvebook_chart::scales::{dispersion_caption_for_graph, legacy_unlabelled_dispersion_preflight_issue};
+    use curvebook_doc::{ErrorBarMetric, ErrorBarSpec, FigureStyleProfile, GraphicalDataObject, WhiskerMethod};
+
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 5).unwrap();
+    col.data_sets[0].title = String::from("Ctrl");
+    col.data_sets[1].title = String::from("Treated");
+    col.data_sets[2].title = String::from("BoxGrp");
+    for r in 0..5 {
+        col.data_sets[0].cells[r][0] = Cell::number(r as f64 + 10.0);
+        col.data_sets[1].cells[r][0] = Cell::number(r as f64 + 20.0);
+        col.data_sets[2].cells[r][0] = Cell::number(r as f64 + 30.0);
+    }
+    let ds = DataSheet::new(SheetId::new("col-fd24"), "Mixed", TableArchetype::Column(col)).unwrap();
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone()).unwrap();
+
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-fd24"), &ds).unwrap();
+    // Explicit override label on series 0 + mixed SD, 95% CI, and Tukey whiskers.
+    gs.spec.series[0].legend_label = Some(String::from("Vehicle (override)"));
+    gs.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
+    gs.spec.series[1].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::ConfidenceInterval95, ..ErrorBarSpec::default() });
+    gs.spec.series[2].gdo = GraphicalDataObject::BoxAndWhisker {
+        whiskers: WhiskerMethod::Tukey1_5Iqr,
+        show_outliers: true,
+        fill_color: curvebook_palette::Rgba8::rgba(120, 140, 180, 180),
+        stroke_color: curvebook_palette::Rgba8::rgb(20, 20, 20),
+        show_all_points: false,
+    };
+
+    let cap = dispersion_caption_for_graph(&gs.spec, &doc).expect("mixed dispersion caption");
+    assert!(cap.contains("Vehicle (override): SD"), "{cap}");
+    assert!(cap.contains("Treated: 95% CI"), "{cap}");
+    assert!(cap.contains("BoxGrp: whiskers: Tukey 1.5"), "{cap}");
+
+    let scene = compile_graph(&gs, &doc).unwrap();
+    let facts_text = FigureCaptionFacts::resolve(&gs, &scene, &doc).render_english();
+    assert!(facts_text.contains("Vehicle (override): SD") && facts_text.contains("Treated: 95% CI"), "{facts_text}");
+
+    // UnifiedV1 emits no legacy missing-label preflight notice.
+    assert!(legacy_unlabelled_dispersion_preflight_issue(&gs.spec, &doc).is_none());
+
+    // LegacyV1 emits a quiet dismissible info notice without mutating the compiled scene.
+    gs.spec.figure_style.profile = FigureStyleProfile::LegacyV1;
+    let legacy_scene_before = compile_graph(&gs, &doc).unwrap();
+    let issue = legacy_unlabelled_dispersion_preflight_issue(&gs.spec, &doc).expect("legacy FD25 preflight notice");
+    assert_eq!(issue.code, "legacy_missing_dispersion_label");
+    assert_eq!(issue.severity, "info");
+    assert!(issue.message.contains("Vehicle (override): SD") && issue.message.contains("Treated: 95% CI"), "{}", issue.message);
+    assert_eq!(compile_graph(&gs, &doc).unwrap().primitives, legacy_scene_before.primitives);
+
+    // Dismissing the advisory silences the preflight notice.
+    gs.spec.dismissed_advisories.push(String::from("legacy_missing_dispersion_label"));
+    assert!(legacy_unlabelled_dispersion_preflight_issue(&gs.spec, &doc).is_none());
+}

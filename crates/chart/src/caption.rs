@@ -90,6 +90,8 @@ pub enum CaptionClause {
         zero_on_log: usize,
         omitted_by_reason: Vec<(DisplayOmissionReason, usize)>,
     },
+    /// Explicit per-series or uniform uncertainty/dispersion rule label (`F4.5`, `FD24`).
+    DispersionRule { label: String },
     /// Cross-layer reconciliation linking recorded rows, analyzed count, exclusion counts, and
     /// display-omission counts (emitted only when counting units match and result is readable).
     OmissionReconciliation {
@@ -267,6 +269,11 @@ impl FigureCaptionFacts {
             });
         }
 
+        // Uncertainty/dispersion rule (names each series when series use different rules, `FD24`).
+        if let Some(disp_label) = curvebook_chart_core::scales::dispersion_caption_for_graph(&graph.spec, doc) {
+            clauses.push(CaptionClause::DispersionRule { label: disp_label });
+        }
+
         // Single-series reconciliation linking recorded rows, analyzed count, and display visibility
         // (never subtracting across incompatible counting units or stale results).
         if let Some(rec) = build_single_series_reconciliation(&memberships, &scene.display_accounting) {
@@ -441,6 +448,7 @@ pub fn render_clause_english(clause: &CaptionClause) -> String {
                 .collect();
             format!("Display ({series_label}, {layer_lbl}): {visible} visible; {} omitted.", reasons.join(", "))
         }
+        CaptionClause::DispersionRule { label } => format!("{label}."),
         CaptionClause::OmissionReconciliation {
             total_recorded,
             analyzed,
