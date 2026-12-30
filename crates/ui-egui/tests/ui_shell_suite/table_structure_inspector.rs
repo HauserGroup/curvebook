@@ -206,3 +206,113 @@ fn frozen_sheet_row_titles_override_clears_on_sheet_switch_without_shadowing_per
     assert!(app.egui_views.column_grid.row_titles_collapsed);
     Ok(())
 }
+
+/// R38.8: Pasting 3 neutral columns and graphing requires zero setup prompt or extra click, while
+/// optional Study Design exposes heading suggestions requiring explicit acceptance + contextual diff
+/// review + undo without mutating existing analyses.
+#[test]
+fn study_design_optional_editor_keeps_ordinary_graphing_uninterrupted_and_requires_acceptance() -> TestRes {
+    use curvebook_doc::StudySourceRef;
+
+    // 1. Ordinary 3-column neutral paste -> graph with zero setup prompt or modal.
+    let mut app_neutral = UiApp::new();
+    app_neutral.nav.welcome.open = false;
+    app_neutral.egui_views.trailing_collapsed_rail = false;
+    exec(
+        &mut app_neutral,
+        "table.importCsv",
+        json!({ "sheet_id": "col-3", "title": "Three Cols", "archetype": "column", "csv": "G1,G2,G3\n2.0,4.1,6.0\n2.3,4.5,6.3\n2.7,4.8,6.7\n" }),
+    )?;
+    exec(&mut app_neutral, "graph.create", json!({ "sheet_id": "g-3", "data_sheet_id": "col-3" }))?;
+    assert!(app_neutral.active_modal_kind().is_none(), "graphing 3 neutral columns must open zero setup modal");
+    assert!(app_neutral.document().data_sheet(&SheetId::new("col-3")).and_then(|d| d.study_design.as_ref()).is_none());
+    assert!(app_neutral.document().graph_sheet(&SheetId::new("g-3")).is_some());
+
+    // 2. Suggestive MV headings show proposals requiring explicit acceptance; IndependentUnit stays Unspecified.
+    let mut app_mv = UiApp::new();
+    app_mv.nav.welcome.open = false;
+    app_mv.egui_views.trailing_collapsed_rail = false;
+    exec(
+        &mut app_mv,
+        "table.importCsv",
+        json!({
+            "sheet_id": "mv-sd",
+            "title": "Study Table",
+            "archetype": "multiple_variables",
+            "csv": "Treatment,Day,Culture,Response\nCtrl,1,C1,10\nDrug,1,C2,15\nCtrl,2,C3,11\nDrug,2,C4,16\n"
+        }),
+    )?;
+    exec(&mut app_mv, "sheet.select", json!({ "sheet_id": "mv-sd" }))?;
+    let mut driver = make_commit_driver(app_mv);
+    driver.state_mut().views.trailing_collapsed_rail = false;
+    driver.run_settled();
+
+    // Collapsed by default — zero clutter before expanding.
+    let scroll_to_mv = |d: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str| -> TestRes {
+        let is_clickable = |drv: &EguiHumanPathDriver<'_, ShellTestState>| {
+            drv.frame_meta()
+                .find_by_widget_id(wid)
+                .is_some_and(|e| e.clipped_rect.is_positive() && e.clipped_rect.width() >= 10.0 && e.clipped_rect.height() >= 10.0)
+        };
+        if is_clickable(d) {
+            return Ok(());
+        }
+        let anchor = ["inspector.mv.sub_tab.formula", "inspector.study_design.toggle", "inspector.study_design.accept.block"]
+            .into_iter()
+            .find_map(|id| d.frame_meta().find_by_widget_id(id).map(|e| e.clipped_rect))
+            .ok_or_else(|| format!("MV Studio not visible while scrolling to `{wid}`"))?;
+        let scroll_pos = pos2(anchor.center().x, 400.0);
+        for (iters, dy) in [(16, -240.0_f32), (16, 240.0)] {
+            for _ in 0..iters {
+                d.wheel_at(scroll_pos, vec2(0.0, dy))?;
+                if is_clickable(d) {
+                    return Ok(());
+                }
+            }
+        }
+        Err(format!("widget `{wid}` not visible in MV Studio after scrolling"))
+    };
+    let click_mv = |d: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str| -> TestRes {
+        scroll_to_mv(d, wid)?;
+        d.click_widget_id(wid)
+    };
+    assert!(driver.frame_meta().find_by_widget_id("inspector.study_design.allocation").is_none());
+
+    click_mv(&mut driver, "inspector.study_design.toggle")?;
+    driver.run_settled();
+    // Scroll suggestions into view (accept.allocation sits right below the toggle).
+    click_mv(&mut driver, "inspector.study_design.accept.allocation")?;
+    driver.run_settled();
+    // Suggestions render for Allocation/Block/Parent, NEVER IndependentUnit.
+    assert!(scroll_to_mv(&mut driver, "inspector.study_design.accept.block").is_ok());
+    assert!(scroll_to_mv(&mut driver, "inspector.study_design.accept.parent").is_ok());
+    assert!(driver.frame_meta().find_by_widget_id("inspector.study_design.accept.independent_unit").is_none());
+    // Accepting Allocation stages into draft only (still not saved until Apply).
+    assert_eq!(driver.state().views.trailing_studio.study_design.draft.allocation, Some(StudySourceRef::Column { col: 0 }));
+    assert!(
+        driver.state().app.document().data_sheet(&SheetId::new("mv-sd")).and_then(|d| d.study_design.as_ref()).is_none(),
+        "accepting a suggestion must stage draft only, never persist study_design silently"
+    );
+
+    // Applying persists through `table.setStudyDesign` with IndependentUnit still Unspecified.
+    click_mv(&mut driver, "inspector.study_design.apply")?;
+    driver.run_settled();
+    {
+        let sd = driver
+            .state()
+            .app
+            .document()
+            .data_sheet(&SheetId::new("mv-sd"))
+            .and_then(|d| d.study_design.as_ref())
+            .ok_or("expected saved study_design after Apply")?;
+        assert_eq!(sd.allocation, Some(StudySourceRef::Column { col: 0 }));
+        assert!(sd.independent_unit.is_none(), "independence must remain Unspecified until declared explicitly");
+        assert!(sd.conflicts(4).is_empty());
+    }
+
+    // Undo restores None cleanly.
+    exec(&mut driver.state_mut().app, "edit.undo", json!({}))?;
+    driver.run_settled();
+    assert!(driver.state().app.document().data_sheet(&SheetId::new("mv-sd")).and_then(|d| d.study_design.as_ref()).is_none());
+    Ok(())
+}

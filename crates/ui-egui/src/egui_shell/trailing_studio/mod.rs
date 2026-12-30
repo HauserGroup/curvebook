@@ -21,6 +21,7 @@ mod metadata_hooks;
 pub(in crate::egui_shell) mod mv_formula;
 mod page_layout;
 mod results_interpret;
+mod study_design_panel;
 mod table_options;
 mod table_selection;
 
@@ -46,6 +47,7 @@ pub(in crate::egui_shell) use graph_inspector::{
 pub use metadata_hooks::collect_info_downstream_references;
 pub use mv_formula::{resolve_formula_operand_highlights, studio_formula_signature};
 pub use page_layout::arrange_layout_grid_items;
+pub use study_design_panel::StudyDesignStudioState;
 pub use table_selection::{build_set_display_decimals_payloads, format_data_sheet_structure_summary};
 
 use drill_back::render_data_point_drill_back_studio;
@@ -438,6 +440,7 @@ pub struct TrailingStudioEguiState {
     pub pending_xy_mode_confirm: Option<PendingXyModeConfirm>,
     pub xy_mode_draft: XyModeStudioDraft,
     pub grouped_structure: GroupedStructureStudioState,
+    pub study_design: StudyDesignStudioState,
     pub mv: MvFormulaStudioState,
     pub info: InfoHooksStudioState,
     pub results: ResultsInterpretStudioState,
@@ -460,6 +463,7 @@ impl Default for TrailingStudioEguiState {
             pending_xy_mode_confirm: None,
             xy_mode_draft: XyModeStudioDraft::default(),
             grouped_structure: GroupedStructureStudioState::default(),
+            study_design: StudyDesignStudioState::default(),
             mv: MvFormulaStudioState::default(),
             info: InfoHooksStudioState::default(),
             results: ResultsInterpretStudioState::default(),

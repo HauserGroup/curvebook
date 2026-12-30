@@ -9,8 +9,13 @@
 #![deny(clippy::indexing_slicing)]
 
 pub mod search_match;
+pub mod study_suggestions;
 pub mod ui_commands;
 pub mod workspace_nav;
 
+pub use study_suggestions::{
+    QuantitySuggestion, StudyDesignDiffEntry, StudySuggestion, diff_study_designs, format_study_column_option, format_study_source_label,
+    suggest_quantity_from_heading, suggest_study_roles,
+};
 pub use ui_commands::{ActionRank, HeadlessReach, UI_COMMANDS, UiCommandSpec};
 pub use workspace_nav::{NavigatorEntry, WorkspaceNavState, full_section_reorder_index};

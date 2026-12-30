@@ -251,6 +251,7 @@ pub(super) fn render_table_selection_studio(
     }
 
     super::table_options::render_table_structure_options_section(ui, app, ds, state, &ctx_in, meta, intents);
+    super::study_design_panel::render_study_design_section(ui, ds, app.mutation_seq(), &mut state.study_design, &ctx_in, meta, intents);
 
     render_table_selection_subset_section(ui, app, ds, state, &ctx_in, meta, intents);
     render_table_linked_regions_and_format_section(ui, doc, ds, &ctx_in, meta, intents);
