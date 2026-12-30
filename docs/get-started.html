@@ -64,16 +64,19 @@
         <div class="hero home-hero">
           <section class="intro" aria-labelledby="onboard-title">
             <h1 id="onboard-title">Get started with CurveBook.</h1>
-            <p class="lead">Install the desktop app below, or jump straight into an ANOVA tutorial, AI agent setup, or opening existing lab files.</p>
-            <div class="action-row platform-grid">
-              <a class="button primary" href="#anova"><span>ANOVA &amp;<br>Welch</span></a>
-              <a class="button secondary" href="#agent"><span>Connect<br>AI agents</span></a>
-              <a class="button secondary" href="open-pzfx-files.html"><span>.prism &amp;<br>.pzfx files</span></a>
+            <p class="lead">Install the desktop app, run your first statistical test, or connect an AI assistant to your local files.</p>
+            <div class="action-row">
+              <a class="button primary" href="#install">Install <span class="button-version">v0.4.0</span></a>
+              <a class="button secondary" href="#anova">First analysis</a>
             </div>
+            <p class="hero-meta">
+              <a href="#agent">Connect an AI assistant</a> ·
+              <a href="open-pzfx-files.html">Open .prism &amp; .pzfx files</a>
+            </p>
           </section>
 
           <figure class="hero-shot figure-plate">
-            <img class="hero-figure-img" src="images/workspace-split-fit.png" width="1440" height="900" fetchpriority="high" alt="CurveBook split workspace showing an XY dose-response table beside a live 4PL curve fit with 95% confidence ribbons and the fitted equation.">
+            <img class="hero-figure-img app-shot" src="images/get-started-panes.png" width="1440" height="900" fetchpriority="high" alt="CurveBook split-pane workspace showing an XY dose-response table on the left beside a live 4PL curve fit on the right, with collapsed side rails and pane switcher headers.">
           </figure>
         </div>
 
@@ -86,20 +89,20 @@
             <article class="platform-card">
               <h3>macOS</h3>
               <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/download/v0.4.0/curvebook-0.4.0-macos-universal.dmg">Download for Mac</a>
-              <p class="platform-meta">Open the <code>.dmg</code> and drag CurveBook to Applications.</p>
+              <p class="platform-meta">Apple Silicon and Intel · drag to Applications</p>
               <p class="platform-alt">Or <button type="button" class="link-button homebrew-trigger" popovertarget="homebrew-popover" aria-haspopup="dialog" aria-controls="homebrew-popover">install with Homebrew</button></p>
             </article>
             <article class="platform-card">
               <h3>Windows</h3>
               <a class="button primary" href="https://apps.microsoft.com/detail/9PJ2H7W5LDWJ">Download for Windows</a>
-              <p class="platform-meta">Microsoft Store installs and updates automatically.</p>
-              <p class="platform-alt">Or signed .msi: <a href="https://github.com/HauserGroup/curvebook/releases/download/v0.4.0/curvebook-0.4.0-windows-x64.msi">x64</a> · <a href="https://github.com/HauserGroup/curvebook/releases/download/v0.4.0/curvebook-0.4.0-windows-arm64.msi">ARM64</a></p>
+              <p class="platform-meta">Microsoft Store · Windows 10 and 11</p>
+              <p class="platform-alt">Or <a href="https://github.com/HauserGroup/curvebook/releases/download/v0.4.0/curvebook-0.4.0-windows-x64.msi">download the .msi installer</a></p>
             </article>
             <article class="platform-card">
               <h3>Linux</h3>
               <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/download/v0.4.0/curvebook-0.4.0-linux-x86_64.tar.gz">Download for Linux</a>
-              <p class="platform-meta">Unpack and run <code>./install.sh</code> (no root needed).</p>
-              <p class="platform-alt">Or <a href="https://github.com/HauserGroup/curvebook/releases/download/v0.4.0/curvebook-0.4.0-linux-aarch64.tar.gz">ARM64</a> · <a href="linux.html">Linux guide</a></p>
+              <p class="platform-meta">Tarball archive · Wayland and X11</p>
+              <p class="platform-alt"><a href="linux.html">Linux install guide</a></p>
             </article>
           </div>
           <div id="homebrew-popover" class="cite-popover homebrew-popover" popover role="dialog" aria-labelledby="homebrew-popover-title" aria-describedby="homebrew-popover-hint">
@@ -111,30 +114,27 @@
             <p id="homebrew-popover-hint" class="cite-hint">Click the command above to select it, then paste it into Terminal. Installs CurveBook and adds curvebook-cli to your PATH.</p>
             <div class="cite-popover-footer">
               <p class="cite-links">
-                <a href="manual/latest/get-started.html#install-macos">macOS install details</a>
+                <a href="manual/latest/get-started.html#install-macos">macOS install guide</a>
                 <a href="https://github.com/HauserGroup/homebrew-tap">Homebrew tap <span aria-hidden="true">↗</span></a>
               </p>
             </div>
           </div>
-          <p class="download-footnote">Checksums, FreeBSD, updating, and citation details live in the <a href="manual/latest/get-started.html">full installation guide</a>.</p>
+          <p class="download-footnote">Also available: <a href="https://github.com/HauserGroup/curvebook/releases/download/v0.4.0/curvebook-0.4.0-windows-arm64.msi">Windows ARM64</a>, <a href="https://github.com/HauserGroup/curvebook/releases/download/v0.4.0/curvebook-0.4.0-linux-aarch64.tar.gz">Linux ARM64</a>, <a href="https://github.com/HauserGroup/curvebook/releases">FreeBSD &amp; checksums <span aria-hidden="true">↗</span></a>, and the <a href="manual/latest/get-started.html">full installation guide</a>.</p>
         </section>
 
         <section id="anova" class="home-section" aria-labelledby="anova-title" tabindex="-1">
           <div class="hero home-hero">
             <div class="intro">
               <h2 id="anova-title">Run your first ANOVA or Welch test</h2>
-              <p class="lead">CurveBook checks variance assumptions automatically and defaults to Welch tests so unequal group spreads do not distort your <em>P</em> values. Open a built-in example or paste your own columns, click <strong>Analyze</strong>, and add live significance brackets or compact letters straight onto the graph.</p>
+              <p class="lead">CurveBook checks variance assumptions automatically and defaults to Welch tests. Paste your columns or open a built-in example, then click <strong>Analyze</strong>. You can add live significance brackets or compact letters straight onto the graph.</p>
               <div class="action-row">
                 <a class="button secondary" href="manual/latest/workflows/one-way-anova-tukey-export.html">One-way &amp; Welch ANOVA</a>
-                <a class="button secondary" href="manual/latest/workflows/two-group-comparisons.html"><span>Two-group Welch <em>t</em>-test</span></a>
+                <a class="button secondary" href="manual/latest/workflows/two-group-comparisons.html"><span>Welch <em>t</em>-test</span></a>
               </div>
-              <p class="hero-meta">
-                Also see <a href="manual/latest/desktop-gui.html">Your first curve fit</a> · <a href="tutorials.html">All tutorials</a>
-              </p>
             </div>
 
             <figure class="hero-shot figure-plate">
-              <img class="hero-figure-img" src="images/workspace-anova-results.png" width="1440" height="900" loading="lazy" alt="CurveBook split workspace showing Welch ANOVA and Games-Howell multiple comparisons beside a column dot plot with significance brackets and compact letters.">
+              <img class="hero-figure-img app-shot" src="images/workspace-anova-results.png" width="1440" height="900" loading="lazy" alt="CurveBook split workspace showing Welch ANOVA and Games-Howell multiple comparisons beside a column dot plot with significance brackets and compact letters.">
             </figure>
           </div>
         </section>
@@ -142,17 +142,17 @@
         <section id="agent" class="home-section release-section" aria-labelledby="agent-title" tabindex="-1">
           <div class="release-card">
             <div class="release-card-head">
-              <h2 id="agent-title">Hook up an AI agent</h2>
+              <h2 id="agent-title">Hook up an AI assistant</h2>
             </div>
-            <p class="release-summary">Every download includes CurveBook’s local MCP server, so Claude, ChatGPT, or coding agents can inspect your tables, run fits and ANOVA, and export figures directly on your computer.</p>
+            <p class="release-summary">Every download includes CurveBook’s local AI server, so Claude, ChatGPT, or coding agents can inspect tables, run fits and ANOVA, and export figures directly on your computer.</p>
             <ul class="release-highlights">
               <li><strong>One-click desktop setup:</strong> install the <code>.mcpb</code> bundle in Claude Desktop or add <code>curvebook-mcp</code> to Cursor, Windsurf, or Codex.</li>
-              <li><strong>Runs locally on your machine:</strong> communicates over local stdio with no cloud sync or telemetry.</li>
-              <li><strong>Separate read &amp; write folders:</strong> let an agent inspect raw lab data while writing outputs only to a folder you choose.</li>
-              <li><strong>Same verified engine:</strong> every agent-run fit and statistical test uses the exact same routines as the desktop app.</li>
+              <li><strong>Runs locally on your machine:</strong> communicates directly with your local files with no cloud sync or telemetry.</li>
+              <li><strong>Separate read &amp; write folders:</strong> let an assistant inspect raw lab data while writing outputs only to a folder you choose.</li>
+              <li><strong>Same verified engine:</strong> every assistant-run fit and statistical test uses the exact same routines as the desktop app.</li>
             </ul>
             <p class="release-more">
-              <a class="release-more-link" href="manual/latest/mcp-for-beginners.html"><span class="release-more-ellipsis" aria-hidden="true">…</span> Read the AI assistant setup guide</a>
+              <a class="read-more-action" href="manual/latest/mcp-for-beginners.html"><span class="read-more-ellipsis" aria-hidden="true">…</span> Read the AI assistant setup guide</a>
             </p>
           </div>
         </section>
