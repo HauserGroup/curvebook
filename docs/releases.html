@@ -114,7 +114,7 @@
         <section id="v0-5-0" class="release-entry is-current" aria-labelledby="v0-5-0-title" tabindex="-1">
           <p class="eyebrow">Current release · 2026-12-30</p>
           <h2 id="v0-5-0-title">CurveBook v0.5.0</h2>
-          <p>CurveBook 0.5.0 brings publication-ready default colors, vehicle (dose 0) controls on broken Log<sub>10</sub> dose–response axes, pre-flight project audits before paper submission, per-subject AUC, focused two-way ANOVA and one-sample multiplicity tools, Info sheets and richer table editing, and a redesigned Linked sheets pane.</p>
+          <p>CurveBook 0.5.0 brings publication-ready default colors, vehicle (dose 0) controls on broken Log<sub>10</sub> dose–response axes, pre-flight project audits before paper submission, per-subject AUC, focused two-way ANOVA and one-sample multiplicity tools, Info sheets and richer table editing, a redesigned Linked sheets pane, and hundreds of bug fixes across statistics, methods reporting, table edits, imports, and dialogs.</p>
 
           <h3>Highlights</h3>
           <ul class="release-highlights">
@@ -161,16 +161,20 @@
           </details>
 
           <details class="release-drawer">
-            <summary>Fixes <span class="drawer-meta">7 items</span></summary>
+            <summary>Fixes — hundreds of bugs across statistics, methods, tables, imports &amp; UI <span class="drawer-meta">10 areas</span></summary>
             <div class="release-drawer-body">
+              <p>This release includes hundreds of bug fixes from systematic audits across statistics, methods reporting, table editing, file import, and dialogs—including:</p>
               <ul>
-                <li><strong>Analyses and graphs follow the right groups when you edit tables:</strong> Reordering, editing, or converting columns keeps ANOVA, Bland–Altman, trend tests, curve fits, multivariate tables, transforms, and linked graphs pointed at the intended groups.</li>
+                <li><strong>No more fabricated significance from constant data or rounding dust:</strong> Identical values that differ only by floating-point rounding (such as <code>0.3</code> vs <code>0.1 + 0.2</code>) or constant columns can no longer produce false <em>P</em> values in normality tests, Friedman, ROC (<code>AUC = 1.0</code>), survival log-rank, linear/nonlinear comparisons, or outlier checks (Grubbs/ROUT), nor zero-width confidence intervals.</li>
+                <li><strong>Methods reports now match what actually ran:</strong> Generated methods text no longer claims a failed analysis was performed, omits staleness notices on frozen sheets, labels unadjusted survival or Kruskal–Wallis <em>P</em> values as Bonferroni-adjusted, or describes ratio-paired <em>t</em>-test results as arithmetic differences <code>(A − B)</code>.</li>
+                <li><strong>Analyses and graphs follow the right groups when you edit tables:</strong> Inserting, reordering, editing, or converting columns keeps ANOVA, Bland–Altman, trend tests, curve fits, multivariate tables, transforms, and linked graphs pointed at the intended groups instead of silently shifting onto a neighbor.</li>
+                <li><strong>Opening a dialog and clicking OK no longer changes settings you never touched:</strong> Confirming an untouched analysis, transform, or graph dialog preserves your existing settings, and toolbar, menu, and shortcut actions always act on the sheet you are looking at rather than a hidden one.</li>
                 <li><strong>Series keep their marker shapes:</strong> Choosing a graph type, showing hidden markers again, or switching a series from bars to points preserves each series’ distinct marker shape instead of resetting every series to a circle. See <a href="manual/latest/graphs.html">Graphs and export</a>.</li>
                 <li><strong>Full keyboard workflow from Welcome to results:</strong> The Welcome screen and newly created data tables take focus automatically so you can paste immediately, searching in <strong>Analyze Data</strong> selects the first matching test with arrow-key navigation, and <code>Enter</code> confirms non-destructive dialogs even when radio buttons, checkboxes, or tabs hold focus.</li>
-                <li><strong>Safer imports and preserved sample IDs:</strong> Untitled <code>.pzfx</code> low–high error columns raise an explicit warning, untyped CSV and Excel imports keep leading zeros in sample IDs (such as <code>00142</code>), and tricky import cases are handled consistently.</li>
+                <li><strong>Safer imports and preserved sample IDs:</strong> Untitled <code>.pzfx</code> low–high error columns raise an explicit warning, untyped CSV and Excel imports keep leading zeros in sample IDs (such as <code>00142</code>), and tricky <code>.pzfx</code>, <code>.prism</code>, and Excel import cases are handled consistently.</li>
                 <li><strong>Clearer screen-reader labels and error banners:</strong> Command Palette entries announce sheet kinds and subtitles, Welcome stepper buttons carry localized accessible labels, disabled controls behind an open dialog explain why they are inactive, and old error banners clear as soon as a valid sheet is created or a later action succeeds.</li>
                 <li><strong>Cleaner ANOVA, Survival, and Clustering dialogs:</strong> Duplicate post-hoc radio controls on the first ANOVA tab and a duplicate checkbox in Clustering/PCA are removed, and ANOVA and Survival result tabs use consistent Title Case.</li>
-                <li><strong>Consistent tables, plots, and methods text:</strong> Unavailable cells in small-<em>n</em> normality tables and undefined two-cohort hazard ratios display an em dash (<code>—</code>) instead of rendering as collapsible headers, two-cohort median and hazard-ratio labels fit without truncation, kernel-density curves and colour-vision previews handle edge cases accurately, and constant columns, small samples, and methods descriptions stay consistent across dialogs, scripts, and AI assistants.</li>
+                <li><strong>Consistent tables, plots, and results across every interface:</strong> Unavailable cells in small-<em>n</em> normality tables and undefined two-cohort hazard ratios display an em dash (<code>—</code>) instead of rendering as collapsible headers, two-cohort median and hazard-ratio labels fit without truncation, kernel-density curves and colour-vision previews handle edge cases accurately, and calculations stay consistent across dialogs, scripts, and AI assistants.</li>
               </ul>
             </div>
           </details>
