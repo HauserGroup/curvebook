@@ -215,7 +215,7 @@ pub(in crate::dsl) fn take_cached_ode_trajectory(
         if let Ok(mut entries) = slot.try_borrow_mut()
             && let Some(pos) = entries.iter().position(|e| e.matches(model_id, ds_idx, t0, y0, params, x_tail))
         {
-            found = Some(entries.remove(pos));
+            found = entries.try_remove(pos);
         }
     });
     found.unwrap_or_else(|| CachedOdeTrajectory::new(model_id, ds_idx, t0, y0, params, x_tail))

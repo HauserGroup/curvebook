@@ -883,9 +883,8 @@ pub(super) fn paint_and_interact_user_guides(ui: &mut egui::Ui, app: &UiApp, inp
         entry.pos_pt = pos_pt;
     } else if let Some(idx) = remove_idx
         && let Some(list) = state.user_guides.get_mut(sheet_id)
-        && idx < list.len()
     {
-        list.remove(idx);
+        let _ = list.try_remove(idx);
     }
 
     if let Some(drag) = state.dragging_user_guide.as_ref()

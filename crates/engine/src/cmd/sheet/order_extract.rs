@@ -285,7 +285,8 @@ fn move_item_to_index<T>(items: &mut Vec<T>, id: &SheetId, target_index: usize, 
     if target_index >= items.len() {
         return Err(bad_input(format!("target index {target_index} out of bounds for {} sheets", items.len())));
     }
-    let item = items.remove(from);
+    let item =
+        items.try_remove(from).ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("sheet `{}` not found in section", id.as_str())))?;
     items.insert(target_index, item);
     Ok(())
 }

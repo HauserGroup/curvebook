@@ -102,7 +102,7 @@ pub(super) fn encode_page_stream<'a, 'b>(
             ScenePrimitive::PopClip => {
                 ctx.close_path_group();
                 if let Some(pos) = open_frames.iter().rposition(|f| matches!(f, OpenPageFrame::Clip)) {
-                    open_frames.remove(pos);
+                    let _ = open_frames.try_remove(pos);
                     ctx.buf.push_str("Q\n");
                 }
             }
@@ -121,7 +121,7 @@ pub(super) fn encode_page_stream<'a, 'b>(
                 if options.version == PdfVersion::Pdf17 && ocg_stack.pop().is_some() {
                     ctx.close_path_group();
                     if let Some(pos) = open_frames.iter().rposition(|f| matches!(f, OpenPageFrame::Ocg)) {
-                        open_frames.remove(pos);
+                        let _ = open_frames.try_remove(pos);
                     }
                     ctx.buf.push_str("EMC\n");
                 }

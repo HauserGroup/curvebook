@@ -130,7 +130,7 @@ fn aud_04_18_and_43_header_validation_propagation_decimal_sep_and_unique_link_id
     csv(&mut lnk, &file_spec, "1\n").unwrap();
     csv(&mut lnk, &file_spec, "2\n").unwrap();
     assert_eq!((lnk.linked_regions[0].id.as_str(), lnk.linked_regions[1].id.as_str()), ("link-1", "link-2"));
-    lnk.linked_regions.remove(0);
+    lnk.linked_regions.try_remove(0);
     csv(&mut lnk, &file_spec, "3\n").unwrap();
     assert!(lnk.linked_regions.len() == 2 && lnk.linked_regions[0].id != lnk.linked_regions[1].id);
 }

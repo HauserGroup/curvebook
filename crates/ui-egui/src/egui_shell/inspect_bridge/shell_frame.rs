@@ -608,7 +608,7 @@ where
             }
         }
         if let Some((idx, m)) = matched {
-            i.events.remove(idx);
+            let _ = i.events.try_remove(idx);
             Some(m)
         } else {
             None

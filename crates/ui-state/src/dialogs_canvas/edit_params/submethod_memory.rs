@@ -140,7 +140,7 @@ pub(in crate::dialogs_canvas) fn check_pcr_target_leakage(col: usize, blocked: b
 /// Toggle `col` inside a sorted `Vec<usize>`, returning `true` if inserted or `false` if removed.
 pub fn toggle_sorted_col(cols: &mut Vec<usize>, col: usize) -> bool {
     if let Some(pos) = cols.iter().position(|&c| c == col) {
-        cols.remove(pos);
+        let _ = cols.try_remove(pos);
         false
     } else {
         cols.push(col);

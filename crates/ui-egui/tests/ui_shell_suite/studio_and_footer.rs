@@ -905,7 +905,7 @@ fn aud_09_08_18_19_20_41_43_46_info_layout_grid_and_trailing_studio() -> TestRes
         if let Some(gs) = gdoc.graph_sheet_mut(&SheetId::new("g-41"))
             && gs.spec.series.len() >= 2
         {
-            gs.spec.series.remove(0);
+            let _ = gs.spec.series.try_remove(0);
         }
         gdoc.active_sheet_id = Some(SheetId::new("g-41"));
         Ok(())
@@ -1927,7 +1927,7 @@ fn fa_sec17_08_drill_back_checks_source_sheet_and_emits_structured_points() -> T
     edit_doc(&mut app, |doc| {
         let gs = doc.graph_sheet_mut(&SheetId::new("g-1")).ok_or("g-1")?;
         if gs.spec.series.len() >= 2 {
-            gs.spec.series.remove(0);
+            let _ = gs.spec.series.try_remove(0);
         }
         Ok(())
     })?;

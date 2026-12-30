@@ -754,7 +754,7 @@ fn f46_xy_default_color_and_survival_km_fallback_follow_palette_slot() {
     });
     let mut gs_xy = GraphSheet::new_uninitialized_for_data(SheetId::new("g-xy-ps"), &ds_xy).expect("gs");
     gs_xy.spec.set_palette(PaletteId::OkabeIto);
-    gs_xy.spec.series.remove(0); // Only data_set_index = 1 remains at idx = 0.
+    gs_xy.spec.series.try_remove(0); // Only data_set_index = 1 remains at idx = 0.
     gs_xy.spec.series[0].palette_slot = Some(4);
     gs_xy.spec.series[0].gdo =
         GraphicalDataObject::ScatterAndLine { marker: None, line: None, replicate_lines: ReplicateLineMode::default(), area_fill: None };
@@ -792,7 +792,7 @@ fn f46_xy_default_color_and_survival_km_fallback_follow_palette_slot() {
     let mut gs_surv = GraphSheet::new_uninitialized_for_data(SheetId::new("g-surv-ps"), &ds_surv).expect("gs");
     gs_surv.spec.kind = GraphKind::Survival;
     gs_surv.spec.set_palette(PaletteId::OkabeIto);
-    gs_surv.spec.series.remove(0); // Only cohort index 1 remains at position 0.
+    gs_surv.spec.series.try_remove(0); // Only cohort index 1 remains at position 0.
     gs_surv.spec.series[0].palette_slot = Some(4);
     gs_surv.spec.series[0].gdo =
         GraphicalDataObject::ScatterAndLine { marker: None, line: None, replicate_lines: ReplicateLineMode::default(), area_fill: None };

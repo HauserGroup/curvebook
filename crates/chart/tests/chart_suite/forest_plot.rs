@@ -156,7 +156,7 @@ fn f24_unlinked_column_roc_and_forest_respect_remapped_series() -> TestResult {
     let ds_roc = DataSheet::new(SheetId::new("col-roc-f24"), "ColRoc", TableArchetype::Column(col_roc))?;
     let mut gs_roc = GraphSheet::new_uninitialized_for_data(SheetId::new("g-roc-f24"), &ds_roc)?;
     gs_roc.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::RocCurve);
-    gs_roc.spec.series.remove(0); // Remapped to [1, 2].
+    gs_roc.spec.series.try_remove(0); // Remapped to [1, 2].
     let mut doc_roc = ProjectDocument::default();
     doc_roc.add_data_sheet(ds_roc)?;
     let sc_roc = compile_graph(&gs_roc, &doc_roc)?;
@@ -175,7 +175,7 @@ fn f24_unlinked_column_roc_and_forest_respect_remapped_series() -> TestResult {
     let ds_cf = DataSheet::new(SheetId::new("col-f-f24"), "ColForest", TableArchetype::Column(col_f))?;
     let mut gs_cf = GraphSheet::new_uninitialized_for_data(SheetId::new("g-cf-f24"), &ds_cf)?;
     gs_cf.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot);
-    gs_cf.spec.series.remove(0); // Remapped to [1, 2, 3].
+    gs_cf.spec.series.try_remove(0); // Remapped to [1, 2, 3].
     let mut doc_cf = ProjectDocument::default();
     doc_cf.add_data_sheet(ds_cf)?;
     let sc_cf = compile_graph(&gs_cf, &doc_cf)?;
@@ -192,7 +192,7 @@ fn f24_unlinked_column_roc_and_forest_respect_remapped_series() -> TestResult {
     let ds_gf = DataSheet::new(SheetId::new("grp-f-f24"), "GrpForest", TableArchetype::Grouped(grp_f))?;
     let mut gs_gf = GraphSheet::new_uninitialized_for_data(SheetId::new("g-gf-f24"), &ds_gf)?;
     gs_gf.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot);
-    gs_gf.spec.series.remove(0); // Remapped to [1].
+    gs_gf.spec.series.try_remove(0); // Remapped to [1].
     let mut doc_gf = ProjectDocument::default();
     doc_gf.add_data_sheet(ds_gf)?;
     let sc_gf = compile_graph(&gs_gf, &doc_gf)?;
@@ -209,7 +209,7 @@ fn f24_unlinked_column_roc_and_forest_respect_remapped_series() -> TestResult {
     let ds_xyf = DataSheet::new(SheetId::new("xy-f-f24"), "XyForest", TableArchetype::Xy(xy_f))?;
     let mut gs_xyf = GraphSheet::new_uninitialized_for_data(SheetId::new("g-xyf-f24"), &ds_xyf)?;
     gs_xyf.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot);
-    gs_xyf.spec.series.remove(0); // Remapped to [1].
+    gs_xyf.spec.series.try_remove(0); // Remapped to [1].
     let mut doc_xyf = ProjectDocument::default();
     doc_xyf.add_data_sheet(ds_xyf)?;
     let sc_xyf = compile_graph(&gs_xyf, &doc_xyf)?;

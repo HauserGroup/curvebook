@@ -422,7 +422,7 @@ pub(super) fn render_factorial_posthoc_question_controls(
                             let pairs = fa.multiplicity.selected_pairs.get_or_insert_with(Vec::new);
                             if let Some(pos) = pairs.iter().position(|&(x, y)| (x == a && y == b) || (x == b && y == a)) {
                                 if pairs.len() > 1 {
-                                    pairs.remove(pos);
+                                    let _ = pairs.try_remove(pos);
                                 }
                             } else {
                                 pairs.push((a, b));

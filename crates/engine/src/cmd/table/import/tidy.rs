@@ -201,7 +201,9 @@ pub(super) fn extract_tidy_data(p: &ImportTidyLongParams, policy: &ExternalPathP
     if records.len() < 2 {
         return Err(EngineError::with_code(ErrorCode::InsufficientData, "tidy CSV input must contain a header row and at least one data row"));
     }
-    let headers = records.remove(0);
+    let Some(headers) = records.try_remove(0) else {
+        return Err(EngineError::with_code(ErrorCode::InsufficientData, "tidy CSV input must contain a header row and at least one data row"));
+    };
     Ok(TidyInputData { headers, rows: records, decimal_sep })
 }
 

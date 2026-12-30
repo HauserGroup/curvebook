@@ -89,10 +89,10 @@ impl<K: Eq + PartialEq> TexCache<K> {
     pub fn insert_with_tag(&mut self, ctx_tag: u64, key: K, handle: TextureHandle) {
         self.sync_context_tag(ctx_tag);
         if let Some(pos) = self.entries.iter().position(|(k, _)| *k == key) {
-            let _ = self.entries.remove(pos);
+            let _ = self.entries.try_remove(pos);
         } else {
             while self.entries.len() >= self.capacity {
-                let _ = self.entries.remove(0);
+                let _ = self.entries.try_remove(0);
             }
         }
         self.entries.push((key, handle));

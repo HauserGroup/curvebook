@@ -340,8 +340,8 @@ pub(super) fn pop_promoted_row_headers(grid: &mut [Vec<Cell>], xlsx_leading_zero
     grid.iter_mut()
         .enumerate()
         .map(|(r_idx, row)| {
-            let lz_cell = xlsx_leading_zero.get_mut(r_idx).and_then(|lz_row| (!lz_row.is_empty()).then(|| lz_row.remove(0)).flatten());
-            let popped = if row.is_empty() { Cell::empty() } else { row.remove(0) };
+            let lz_cell = xlsx_leading_zero.get_mut(r_idx).and_then(|lz_row| lz_row.try_remove(0).flatten());
+            let popped = row.try_remove(0).unwrap_or_else(Cell::empty);
             lz_cell.map_or(popped, Cell::text)
         })
         .collect()

@@ -190,7 +190,7 @@ fn greedy_reduce_equilibrated(
         });
         for dropped in sorted_bad {
             if let Some(pos) = active.iter().position(|&idx| idx == dropped) {
-                active.remove(pos);
+                let _ = active.try_remove(pos);
                 remaining_bad.remove(&dropped);
                 let next_kappa = if active.is_empty() {
                     1.0
@@ -208,8 +208,9 @@ fn greedy_reduce_equilibrated(
     }
 
     while !active.is_empty() && (!current_kappa.is_finite() || current_kappa > threshold) {
-        if active.len() == 1 {
-            let dropped = active.remove(0);
+        if active.len() == 1
+            && let Some(dropped) = active.pop()
+        {
             unstable_indices.push(dropped);
             steps.push((dropped, current_kappa, 1.0));
             current_kappa = 1.0;
@@ -297,7 +298,9 @@ fn greedy_reduce_equilibrated(
             (best_pos, next_kappa)
         };
 
-        let dropped = active.remove(best_pos);
+        let Some(dropped) = active.try_remove(best_pos) else {
+            break;
+        };
         unstable_indices.push(dropped);
         steps.push((dropped, current_kappa, best_kappa));
         current_kappa = best_kappa;

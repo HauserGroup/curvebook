@@ -703,7 +703,7 @@ fn render_analyze_datasets_pane(
                     if is_pca_or_pcr {
                         let mut next = synced_pca_preds.clone();
                         if let Some(pos) = next.iter().position(|&c| c == var.col_index) {
-                            next.remove(pos);
+                            let _ = next.try_remove(pos);
                         } else {
                             next.push(var.col_index);
                             next.sort_unstable();
@@ -766,7 +766,7 @@ fn render_analyze_datasets_pane(
                 next.dedup();
                 if let Some(pos) = next.iter().position(|&c| c == idx) {
                     if next.len() > 1 {
-                        next.remove(pos);
+                        let _ = next.try_remove(pos);
                     }
                 } else {
                     next.push(idx);

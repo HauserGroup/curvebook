@@ -347,9 +347,7 @@ pub fn import_csv_sheets_with_filter(
             |row, col| row.get(col).map(|f| f.text.trim().to_owned()).unwrap_or_default(),
             |row| row.iter().all(|f| f.text.trim().is_empty()),
             |row, col| {
-                if col < row.len() {
-                    row.remove(col);
-                }
+                let _ = row.try_remove(col);
             },
         )?;
         let mut sheets = Vec::with_capacity(blocks.len());
@@ -404,9 +402,7 @@ pub fn import_csv_sheets_with_filter(
             &TabularMatchFilterSpec { filter: rm, rel_col, total_cols, step, context_desc: "delimited input" },
             |row, col| row.get(col).map(|f| f.text.trim().to_owned()).unwrap_or_default(),
             |row, col| {
-                if col < row.len() {
-                    row.remove(col);
-                }
+                let _ = row.try_remove(col);
             },
         )?;
         build_datasheet_from_parsed_csv_with_warnings(base_id.clone(), base_title, &eff_headers, &eff_rows, header_count, &import_ctx, &mut warnings)?

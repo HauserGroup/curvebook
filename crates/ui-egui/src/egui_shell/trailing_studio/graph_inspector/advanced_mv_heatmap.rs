@@ -507,9 +507,12 @@ fn reorder_levels_vec(levels: &mut Vec<String>, selected: &str, op: &str) -> boo
     }
     match op {
         "top" if idx > 0 => {
-            let item = levels.remove(idx);
-            levels.insert(0, item);
-            true
+            if let Some(item) = levels.try_remove(idx) {
+                levels.insert(0, item);
+                true
+            } else {
+                false
+            }
         }
         "up" if idx > 0 => {
             levels.swap(idx, idx - 1);
@@ -520,9 +523,12 @@ fn reorder_levels_vec(levels: &mut Vec<String>, selected: &str, op: &str) -> boo
             true
         }
         "end" if idx + 1 < len => {
-            let item = levels.remove(idx);
-            levels.push(item);
-            true
+            if let Some(item) = levels.try_remove(idx) {
+                levels.push(item);
+                true
+            } else {
+                false
+            }
         }
         _ => false,
     }

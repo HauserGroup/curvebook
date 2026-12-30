@@ -178,7 +178,7 @@ impl PageLayoutComposerState {
             let y = margin + (r as f64) * (cell_h + gutter);
             let badge = self.panel_badges.badge_for(idx);
             let on_page = previous.iter().position(|i| matches!(i, LayoutItem::LiveGraph { graph_sheet_id, .. } if graph_sheet_id == gid));
-            let id = on_page.map_or_else(
+            let id = on_page.and_then(|pos| previous.try_remove(pos)).map_or_else(
                 || {
                     let mut n = idx + 1;
                     while used_ids.contains(&format!("panel-{n}")) {
@@ -186,7 +186,7 @@ impl PageLayoutComposerState {
                     }
                     format!("panel-{n}")
                 },
-                |pos| previous.remove(pos).id().to_owned(),
+                |item| item.id().to_owned(),
             );
             used_ids.insert(id.clone());
             self.items.push(LayoutItem::LiveGraph {
@@ -799,7 +799,7 @@ fn ordered_exportable_result_ids(doc: &curvebook_doc::ProjectDocument) -> Vec<Sh
 
 fn toggle_ordered_sheet_id(selected: &mut Vec<SheetId>, order: Vec<SheetId>, sheet_id: &SheetId) {
     if let Some(pos) = selected.iter().position(|id| id == sheet_id) {
-        selected.remove(pos);
+        let _ = selected.try_remove(pos);
     } else {
         selected.push(sheet_id.clone());
         *selected = resolve_ordered_sheet_ids(selected, order);

@@ -299,7 +299,7 @@ pub(crate) fn exec_sheet_delete_floating_note(ctx: &mut Ctx<'_>, parsed: DeleteF
         EngineError::with_code(ErrorCode::NotFound, format!("floating note `{}` not found on sheet `{}`", parsed.note_id, sheet_id.as_str()))
             .with_details(json!({ "sheet_id": sheet_id.as_str(), "note_id": parsed.note_id }))
     })?;
-    let _ = notes.remove(pos);
+    let _ = notes.try_remove(pos);
     let remaining_notes = notes.len();
 
     Ok(CommandOutcome::mutated(

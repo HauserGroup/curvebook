@@ -182,7 +182,7 @@ pub fn render_change_data_analyzed_modal(
                             let mut next = if cd.selected_data_sets.is_empty() { (0..titles.len()).collect() } else { cd.selected_data_sets.clone() };
                             if let Some(pos) = next.iter().position(|&c| c == ci) {
                                 if next.len() > 1 {
-                                    next.remove(pos);
+                                    let _ = next.try_remove(pos);
                                 }
                             } else {
                                 next.push(ci);

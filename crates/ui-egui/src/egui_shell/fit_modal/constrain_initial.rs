@@ -511,13 +511,9 @@ fn render_relational_constraints_section(
     }
 
     if let Some(rm) = remove_idx {
-        if rm < state.relational_margin_drafts.len() {
-            state.relational_margin_drafts.remove(rm);
-        }
+        let _ = state.relational_margin_drafts.try_remove(rm);
         edit_fit_draft(spec, intents, |fit| {
-            if rm < fit.relational_constraints.len() {
-                fit.relational_constraints.remove(rm);
-            }
+            let _ = fit.relational_constraints.try_remove(rm);
         });
     }
 

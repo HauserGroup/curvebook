@@ -897,7 +897,7 @@ mod tests {
         let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-h"), &ds).expect("gs");
         gs.spec.kind = GraphKind::Histogram;
         gs.spec.set_palette(PaletteId::OkabeIto);
-        gs.spec.series.remove(0); // Only data_set_index = 1 remains.
+        gs.spec.series.try_remove(0); // Only data_set_index = 1 remains.
         gs.spec.series[0].palette_slot = Some(4);
         gs.spec.series[0].gdo =
             GraphicalDataObject::ScatterAndLine { marker: None, line: None, replicate_lines: ReplicateLineMode::default(), area_fill: None };

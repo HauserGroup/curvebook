@@ -567,7 +567,7 @@ pub(crate) fn exec_layout_reorder_panel(ctx: &mut Ctx<'_>, params: LayoutReorder
         let moved_id = moved_item.id().to_owned();
         let mutated = old_idx != new_idx;
         if mutated {
-            let item = candidate_spec.items.remove(old_idx);
+            let item = candidate_spec.items.try_remove(old_idx).ok_or_else(|| bad_input(format!("panel index {old_idx} out of bounds")))?;
             candidate_spec.items.insert(new_idx, item);
         }
         Ok((moved_id, old_idx, new_idx, canonical_action, len, mutated))
@@ -596,7 +596,7 @@ pub(crate) fn exec_layout_remove_panel(ctx: &mut Ctx<'_>, params: LayoutRemovePa
             return Err(EngineError::with_code(ErrorCode::Conflict, format!("layout `{id}` has no panels to remove")));
         }
         let target_idx = resolve_layout_panel_index(&candidate_spec.items, &id, params.panel_index, params.panel_id.as_deref(), "panel_index")?;
-        let removed_item = candidate_spec.items.remove(target_idx);
+        let removed_item = candidate_spec.items.try_remove(target_idx).ok_or_else(|| bad_input(format!("panel index {target_idx} out of bounds")))?;
         let removed_id = removed_item.id().to_owned();
         candidate_spec.keep_own_axis_label_panel_ids.retain(|pid| pid != &removed_id);
         candidate_spec.protrusion_grid.placements.retain(|p| p.item_id != removed_id);

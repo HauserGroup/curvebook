@@ -63,8 +63,7 @@ pub(super) fn render_additional_ticks_and_thresholds(
                 .with_command_id(Some("graph.setAxes")),
             ) {
                 let mut next_axis = axis_batch.axis.clone();
-                if idx < next_axis.additional_ticks.len() {
-                    next_axis.additional_ticks.remove(idx);
+                if next_axis.additional_ticks.try_remove(idx).is_some() {
                     axis_batch.stage(next_axis);
                 }
             }
@@ -92,8 +91,7 @@ pub(super) fn render_additional_ticks_and_thresholds(
                 .with_command_id(Some("graph.setAxes")),
             ) {
                 let mut next_axis = axis_batch.axis.clone();
-                if idx < next_axis.thresholds.len() {
-                    next_axis.thresholds.remove(idx);
+                if next_axis.thresholds.try_remove(idx).is_some() {
                     axis_batch.stage(next_axis);
                 }
             }

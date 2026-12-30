@@ -366,7 +366,7 @@ fn analysis_group(ctx: &GroupBuildCtx<'_>, primary_analyze: bool) -> CaptionedGr
     // Data Analysis (`3×2`, Col 0 paired splits):
     // Row 0: `Analyze ▾` (Purple), quick #1 (e.g. Nonlinear Fit), quick #2 (e.g. Linear Regression / Power)
     // Row 1: `Apply Pipeline / Compare ▾`, `Transform` (or `Clone Pipeline` on MV), `Normalize / Simulate ▾`
-    let mut quick_btns: Vec<BandItemSpec> = if let Some(active_ds) = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)) {
+    let quick_btns: Vec<BandItemSpec> = if let Some(active_ds) = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)) {
         quick_analysis_shortcuts_for_sheet(active_ds, locale)
             .into_iter()
             .map(|(suffix, label, preset, icon)| {
@@ -385,8 +385,9 @@ fn analysis_group(ctx: &GroupBuildCtx<'_>, primary_analyze: bool) -> CaptionedGr
     let power_btn = b.ui_act("toolbar.power_wizard", IconId::Bolt, tr(locale, "cmd.ui.powerWizard.open"), "ui.powerWizard.open", true, false);
     let clone_btn = b.ui_act("toolbar.clone_pipeline", IconId::FlowArrow, tr(locale, "toolbar.clone"), "ui.clonePipeline.open", true, false);
 
-    let col1_top = if !quick_btns.is_empty() { quick_btns.remove(0) } else { clone_btn.clone() };
-    let col2_top = if !quick_btns.is_empty() { quick_btns.remove(0) } else { power_btn };
+    let mut it = quick_btns.into_iter();
+    let col1_top = it.next().unwrap_or_else(|| clone_btn.clone());
+    let col2_top = it.next().unwrap_or(power_btn);
 
     let apply_pipe_opts = b
         .ui_act(

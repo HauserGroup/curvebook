@@ -473,15 +473,12 @@ impl ExportTypography {
 fn append_export_primary_faces(name: &str, bytes: &FontBytes, out: &mut Vec<Arc<LoadedFontFace>>) {
     let start = out.len();
     append_faces_from_bytes(name, bytes, FontSourceTier::Bundled, false, out);
-    let mut idx = start;
-    while idx < out.len() {
-        let exclude = out.get(idx).is_some_and(|f| is_curvebook_symbol_fallback_face(&f.name, &f.meta.family_name));
-        if exclude {
-            out.remove(idx);
-        } else {
-            idx += 1;
-        }
-    }
+    let mut idx = 0;
+    out.retain(|f| {
+        let keep = idx < start || !is_curvebook_symbol_fallback_face(&f.name, &f.meta.family_name);
+        idx += 1;
+        keep
+    });
 }
 
 fn select_primary_slots(faces: &[Arc<LoadedFontFace>]) -> [Option<usize>; 4] {

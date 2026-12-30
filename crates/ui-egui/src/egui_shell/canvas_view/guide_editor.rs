@@ -190,9 +190,7 @@ pub(super) fn render_user_guide_position_popover(ui: &mut egui::Ui, app: &UiApp,
     if let Some(action) = commit_pos {
         ui.memory_mut(|m| m.surrender_focus(edit_id));
         state.editing_user_guide = None;
-        if let Some(list) = state.user_guides.get_mut(input.sheet_id)
-            && guide_idx < list.len()
-        {
+        if let Some(list) = state.user_guides.get_mut(input.sheet_id) {
             match action {
                 Some(next_pt) => {
                     if let Some(entry) = list.get_mut(guide_idx) {
@@ -200,7 +198,7 @@ pub(super) fn render_user_guide_position_popover(ui: &mut egui::Ui, app: &UiApp,
                     }
                 }
                 None => {
-                    list.remove(guide_idx);
+                    let _ = list.try_remove(guide_idx);
                 }
             }
         }

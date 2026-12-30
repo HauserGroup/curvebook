@@ -64,7 +64,7 @@ fn merge_subsets(mut blocks: Vec<(u8, u8)>, factor_count: usize) -> Vec<(u8, u8)
                 }
                 if let Some(long) = blocks.iter().position(|&b| b == (reduced | bit, full)) {
                     blocks[long] = (reduced, full | bit);
-                    blocks.remove(short);
+                    let _ = blocks.try_remove(short);
                     continue 'merge;
                 }
             }

@@ -1086,9 +1086,8 @@ fn needs_operator_thin_space(after: &str) -> bool {
 }
 
 fn trim_edge_spaces(nodes: &mut Vec<MathNode>) {
-    while matches!(nodes.first(), Some(MathNode::Space { .. })) {
-        nodes.remove(0);
-    }
+    let leading = nodes.iter().take_while(|n| matches!(n, MathNode::Space { .. })).count();
+    nodes.drain(..leading);
     while matches!(nodes.last(), Some(MathNode::Space { .. })) {
         nodes.pop();
     }
