@@ -56,7 +56,7 @@ fn parse_optional_color_tag(raw: Option<&Value>) -> Result<Option<Rgba8>, Engine
             if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") || trimmed.eq_ignore_ascii_case("clear") {
                 Ok(None)
             } else {
-                parse_color_string(trimmed).map(Some).map_err(|err| bad_input_ptr("/color", err.message))
+                parse_color_string(trimmed).map(Some).map_err(|err| bad_input_ptr("/color", err.into_message()))
             }
         }
         Value::Object(_) => crate::cmd::params::deserialize_strict::<Rgba8>(val, "/color")

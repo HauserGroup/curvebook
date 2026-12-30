@@ -648,11 +648,12 @@ impl CurveBookNativeApp {
                                         self.clear_window_notice_if_key(task.window_id, &notice_key_for_command(&cmd_id));
                                     }
                                     Some(Err(err)) => {
+                                        let msg = err.to_string();
                                         self.set_window_notice(
                                             task.window_id,
                                             NoticeSeverity::Error,
-                                            err.to_string(),
-                                            err.remediation,
+                                            msg,
+                                            err.into_inner().remediation,
                                             Some(notice_key_for_command(&cmd_id)),
                                         );
                                     }
@@ -671,11 +672,12 @@ impl CurveBookNativeApp {
                         );
                     }
                     BackgroundTaskResult::Failed(err) => {
+                        let msg = err.to_string();
                         self.set_window_notice(
                             task.window_id,
                             NoticeSeverity::Error,
-                            err.to_string(),
-                            err.remediation,
+                            msg,
+                            err.into_inner().remediation,
                             Some(notice_key_for_command(&task.command_id)),
                         );
                     }

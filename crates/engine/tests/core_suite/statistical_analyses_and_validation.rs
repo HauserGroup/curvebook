@@ -1341,7 +1341,7 @@ fn cb041_project_wide_analysis_run_honors_allow_failed() {
     // Default allow_failed = false must return typed InsufficientData error (CB-104) with failed sheet details.
     let err = session.execute("analysis.run", json!({})).unwrap_err();
     assert_eq!(err.code, ErrorCode::InsufficientData);
-    let details = err.details.expect("CB-041 error must carry failed sheet details");
+    let details = err.details.as_ref().expect("CB-041 error must carry failed sheet details");
     assert_eq!(details["failed_count"], json!(1));
     assert_eq!(details["failed_result_sheets"][0]["sheet_id"], json!("res-fail"));
     assert!(details["failed_result_sheets"][0]["message"].as_str().is_some_and(|m| !m.is_empty()));

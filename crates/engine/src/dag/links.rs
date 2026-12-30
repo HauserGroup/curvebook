@@ -541,7 +541,9 @@ fn resolve_refresh_source<'a>(
                     }))
                 }
                 Ok(None) => Ok(RefreshSourceResolution::UnavailableExternal { path: display_path }),
-                Err(err) if err.code == ErrorCode::IoError => Ok(RefreshSourceResolution::Unreadable { path: display_path, detail: err.message }),
+                Err(err) if err.code == ErrorCode::IoError => {
+                    Ok(RefreshSourceResolution::Unreadable { path: display_path, detail: err.into_message() })
+                }
                 Err(err) => Err(err),
             }
         }
@@ -560,7 +562,7 @@ fn resolve_refresh_source<'a>(
                 Ok(Some(bytes)) => bytes,
                 Ok(None) => return Ok(RefreshSourceResolution::UnavailableExternal { path: display_path }),
                 Err(err) if err.code == ErrorCode::IoError => {
-                    return Ok(RefreshSourceResolution::Unreadable { path: display_path, detail: err.message });
+                    return Ok(RefreshSourceResolution::Unreadable { path: display_path, detail: err.into_message() });
                 }
                 Err(err) => return Err(err),
             };

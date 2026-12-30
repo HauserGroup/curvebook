@@ -260,7 +260,8 @@ impl CurveBookNativeApp {
                     }
                     Err(err) => {
                         win.app_mut().egui_views.trailing_studio.restore_failed_flush(now_secs);
-                        result = Err((err.to_string(), err.remediation));
+                        let msg = err.to_string();
+                        result = Err((msg, err.into_inner().remediation));
                         break;
                     }
                 }
@@ -268,7 +269,8 @@ impl CurveBookNativeApp {
             if result.is_ok() {
                 for (cmd_id, params) in win.app_mut().take_pending_nudge_commands() {
                     if let Err(err) = win.execute_and_journal_engine(&cmd_id, params) {
-                        result = Err((err.to_string(), err.remediation));
+                        let msg = err.to_string();
+                        result = Err((msg, err.into_inner().remediation));
                         break;
                     }
                     flushed_any = true;
