@@ -321,26 +321,28 @@ fn render_axis_and_position_group(
         );
     });
 
-    studio_series_spinner_row(
-        ui,
-        &mut StudioEditCtx::new(app, tokens, meta, state, intents),
-        StudioSeriesTarget { sheet_id: &gs.id, series_index: sel_idx, apply_all },
-        &StudioSpinnerRowSpec {
-            widget_id: "inspector.graph.series_offset_x",
-            label: tr(locale, "inspector.graph.series_offset_x"),
-            command_id: Some("graph.setSeries"),
-            field: "series_offset_x",
-            value: series.offset.x_data,
-            min: -1000.0,
-            max: 1000.0,
-            step: 0.05,
-            enabled: ctx_in.enabled,
-            kind: StudioSpinnerKind::Numeric { decimals: 2 },
-        },
-        None,
-        |st| &mut st.graph_inspector.series_offset_x_spinner,
-        |_, x_val, intents| push_series_field(gs, sel_idx, apply_all, "offset", json!({ "x_data": x_val }), intents),
-    );
+    if gs.spec.kind == GraphKind::Xy {
+        studio_series_spinner_row(
+            ui,
+            &mut StudioEditCtx::new(app, tokens, meta, state, intents),
+            StudioSeriesTarget { sheet_id: &gs.id, series_index: sel_idx, apply_all },
+            &StudioSpinnerRowSpec {
+                widget_id: "inspector.graph.series_offset_x",
+                label: tr(locale, "inspector.graph.series_offset_x"),
+                command_id: Some("graph.setSeries"),
+                field: "series_offset_x",
+                value: series.offset.x_data,
+                min: -1000.0,
+                max: 1000.0,
+                step: 0.05,
+                enabled: ctx_in.enabled,
+                kind: StudioSpinnerKind::Numeric { decimals: 2 },
+            },
+            None,
+            |st| &mut st.graph_inspector.series_offset_x_spinner,
+            |_, x_val, intents| push_series_field(gs, sel_idx, apply_all, "offset", json!({ "x_data": x_val }), intents),
+        );
+    }
 
     if gs.spec.series.len() > 1 {
         render_series_reorder_row(ui, gs, state, ctx_in, meta, intents);

@@ -1450,7 +1450,7 @@ fn dsl_compile_enforces_max_dsl_parameters_ceiling_and_preserves_small_fits() {
         ..cfg_fast()
     };
     let plot_res = fit_with(&small_dsl, &ds, &plot_cfg);
-    assert_eq!(plot_res.status, FitStatus::Converged);
+    assert_eq!(plot_res.status, FitStatus::NotFitted);
     assert_eq!(plot_res.k_free, 3);
     assert_eq!(plot_res.covariance.covariance_matrix.len(), 3);
     assert_eq!(plot_res.covariance.correlation_matrix.len(), 3);

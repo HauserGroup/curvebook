@@ -200,17 +200,6 @@ pub(super) fn render_stat_diagnostics_tab(
                 },
             );
         }
-        AnalysisKind::Ancova(_)
-        | AnalysisKind::GeneralizedLinearModel(_)
-        | AnalysisKind::PassingBablok(_)
-        | AnalysisKind::SimpleLogisticRegression(_)
-        | AnalysisKind::BlandAltman(_) => {
-            form.ui.label(
-                egui::RichText::new("Residual QQ plots, assumption checklist, and diagnostic exports are enabled automatically.")
-                    .small()
-                    .color(form.tokens.text_muted),
-            );
-        }
         AnalysisKind::Survival(_) => {
             form.ui.label(
                 egui::RichText::new(

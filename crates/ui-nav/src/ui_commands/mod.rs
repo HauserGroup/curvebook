@@ -464,7 +464,7 @@ const UI_COMMANDS_PRIMARY: &[UiCommandSpec] = &[
         label: "Format Selected Points\u{2026}",
         shortcut: "",
         params_doc: "{\"sheet_id\":\"optional GraphSheetId\",\"points\":\"optional array\"}",
-        summary: "Open the Format Selected Points dialog to override symbol shape, color, size, or row labels.",
+        summary: "Open the Format Selected Points dialog to override symbol shape, color, or size.",
         beginner: "Customize individual highlighted or brushed data points on the active graph without changing the whole series.",
         rank: ActionRank::Overflow,
         headless: HeadlessReach::Engine(&["graph.formatSelectedPoints"]),

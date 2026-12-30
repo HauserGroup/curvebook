@@ -87,8 +87,10 @@ fn push_ranked_column_graph(
 
     let (col_titles, max_rows, edits): (Vec<String>, usize, Vec<serde_json::Value>) = match two_method {
         TwoGroupMethod::WilcoxonSignedRank => {
-            // Rank non-zero absolute paired differences |A - B|, separating positive (W+) vs negative (W-) ranks (CB-1938).
-            let mut entries: Vec<(usize, usize, f64)> = Vec::new();
+            // Rank all paired absolute differences |A - B| including exact zeros (Pratt 1959),
+            // then discard zero-difference ranks and separate positive (W+) vs negative (W-) ranks
+            // so the graphed columns sum to the reported W+ and W- (CB-1938).
+            let mut entries: Vec<(Option<(usize, usize)>, f64)> = Vec::new();
             let mut pos_row = 0usize;
             let mut neg_row = 0usize;
             if let (Some(&col_a), Some(&col_b)) = (analyzed_cols.first(), analyzed_cols.get(1)) {
@@ -99,16 +101,36 @@ fn push_ranked_column_graph(
                         // Same sign convention as the test itself, so the columns sum to the reported W+ and W-.
                         let diff = a - b;
                         if diff > 0.0 {
-                            entries.push((0, pos_row, diff.abs()));
+                            entries.push((Some((0, pos_row)), diff.abs()));
                             pos_row += 1;
                         } else if diff < 0.0 {
-                            entries.push((1, neg_row, diff.abs()));
+                            entries.push((Some((1, neg_row)), diff.abs()));
                             neg_row += 1;
+                        } else {
+                            // Pratt (1959): include zero differences in the ranking pool, then discard their ranks.
+                            entries.push((None, 0.0));
                         }
                     }
                 }
             }
-            let edits = assign_midranks(&mut entries);
+            entries.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let mut edits = Vec::with_capacity(pos_row + neg_row);
+            let mut i = 0usize;
+            while let Some(&(_, val_i)) = entries.get(i) {
+                let mut j = i + 1;
+                while entries.get(j).is_some_and(|e| e.1 == val_i) {
+                    j += 1;
+                }
+                let midrank = ((i + 1) + j) as f64 / 2.0;
+                if let Some(group) = entries.get(i..j) {
+                    for &(target, _) in group {
+                        if let Some((out_col, row_idx)) = target {
+                            edits.push(json!({ "row": row_idx, "col": out_col, "subcol": 0, "value": midrank }));
+                        }
+                    }
+                }
+                i = j;
+            }
             (vec![String::from("Positive |Diff| Ranks (W+)"), String::from("Negative |Diff| Ranks (W-)")], pos_row.max(neg_row), edits)
         }
         TwoGroupMethod::OneSampleWilcoxon { hypothetical } => {
@@ -398,12 +420,20 @@ mod tests {
     fn cb_1938_wilcoxon_graph_ranks_ranks_paired_absolute_differences_not_pooled_values() {
         let mut doc = ProjectDocument::new("Wilcoxon Ranks").expect("doc");
         let mut col = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 2, 4).expect("col");
-        // Differences (A - B, as the test computes them): -10, +2, -5, 0 (zero diff excluded -> 3 non-zero |diffs|: 2, 5, 10 -> ranks 1, 2, 3)
-        for (r, (a, b)) in [(100.0, 110.0), (50.0, 48.0), (10.0, 15.0), (20.0, 20.0)].into_iter().enumerate() {
+        // Differences (A - B, as the test computes them): -10, +2, -5, 0.
+        // Pratt (1959) ranks all 4 |diffs| [0, 2, 5, 10] -> [1, 2, 3, 4], then discards zero's rank 1,
+        // leaving W+ = [2] (sum 2) and W- = [3, 4] (sum 7).
+        let pairs = [(100.0, 110.0), (50.0, 48.0), (10.0, 15.0), (20.0, 20.0)];
+        let a_vals: Vec<f64> = pairs.iter().map(|&(a, _)| a).collect();
+        let b_vals: Vec<f64> = pairs.iter().map(|&(_, b)| b).collect();
+        for (r, (a, b)) in pairs.into_iter().enumerate() {
             col.data_sets[0].cells[r][0] = curvebook_doc::Cell::number(a);
             col.data_sets[1].cells[r][0] = curvebook_doc::Cell::number(b);
         }
         doc.add_data_sheet(DataSheet::new("d-pair", "Paired", TableArchetype::Column(col)).expect("ds")).expect("add ds");
+
+        let test_out = curvebook_stats::two_group::wilcoxon_matched_pairs(&a_vals, &b_vals, true, curvebook_math::ConfidenceLevel::default(), true)
+            .expect("wilcoxon");
 
         let spec = AnalysisSpec::new(
             "res-w",
@@ -421,10 +451,53 @@ mod tests {
         assert_eq!(titles_intent.params["titles"], json!(["Positive |Diff| Ranks (W+)", "Negative |Diff| Ranks (W-)"]));
         let cells_intent = intents.iter().find(|i| i.command_id == "table.setCells").expect("cells intent");
         let edits = cells_intent.params["edits"].as_array().expect("edits array");
-        // Zero difference excluded -> exactly 3 ranked edits: |diff|=2 (col 0, rank 1), |diff|=5 (col 1, rank 2), |diff|=10 (col 1, rank 3).
+        // Pratt (1959): zero difference ranked at 1 and discarded -> |diff|=2 (col 0, rank 2), |diff|=5 (col 1, rank 3), |diff|=10 (col 1, rank 4).
         assert_eq!(edits.len(), 3);
-        assert!(edits.iter().any(|e| e["col"] == 0 && e["value"] == 1.0));
-        assert!(edits.iter().any(|e| e["col"] == 1 && e["value"] == 2.0));
+        assert!(edits.iter().any(|e| e["col"] == 0 && e["value"] == 2.0));
         assert!(edits.iter().any(|e| e["col"] == 1 && e["value"] == 3.0));
+        assert!(edits.iter().any(|e| e["col"] == 1 && e["value"] == 4.0));
+        let w_plus_sum: f64 = edits.iter().filter(|e| e["col"] == 0).filter_map(|e| e["value"].as_f64()).sum();
+        let w_minus_sum: f64 = edits.iter().filter(|e| e["col"] == 1).filter_map(|e| e["value"].as_f64()).sum();
+        assert!((w_plus_sum - test_out.w_plus).abs() < 1e-12, "graphed W+ {w_plus_sum} != test W+ {}", test_out.w_plus);
+        assert!((w_minus_sum - test_out.w_minus).abs() < 1e-12, "graphed W- {w_minus_sum} != test W- {}", test_out.w_minus);
+    }
+
+    #[test]
+    fn wilcoxon_graph_ranks_one_sample_matches_test_with_zero_difference() {
+        let mut doc = ProjectDocument::new("One-Sample Wilcoxon Ranks").expect("doc");
+        let mut col = ColumnTable::new(ColumnDesignHint::default(), 1, 5).expect("col");
+        // Hypothetical = 10.0 -> diffs: 0, +2, -5, +2, -10.
+        // One-sample Wilcoxon uses classic zero-exclusion: non-zero |diffs| [2, 2, 5, 10] -> midranks [1.5, 1.5, 3.0, 4.0].
+        let vals = [10.0, 12.0, 5.0, 12.0, 0.0];
+        for (r, v) in vals.into_iter().enumerate() {
+            col.data_sets[0].cells[r][0] = curvebook_doc::Cell::number(v);
+        }
+        doc.add_data_sheet(DataSheet::new("d-one", "OneSample", TableArchetype::Column(col)).expect("ds")).expect("add ds");
+
+        let test_out =
+            curvebook_stats::column::one_sample_wilcoxon(&vals, 10.0, true, curvebook_math::ConfidenceLevel::default()).expect("one-sample wilcoxon");
+
+        let spec = AnalysisSpec::new(
+            "res-w1",
+            "d-one",
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method: TwoGroupMethod::OneSampleWilcoxon { hypothetical: 10.0 },
+                ..TwoGroupSpec::default()
+            }),
+        )
+        .expect("spec");
+        let rs = ResultSheet::new(spec).expect("rs");
+
+        let mut ep = EditAnalysisParametersState::default();
+        ep.open_for_result(&rs);
+        ep.graph_ranks = true;
+        let intents = ep.commit_intents(Some(&doc));
+        let cells_intent = intents.iter().find(|i| i.command_id == "table.setCells").expect("cells intent");
+        let edits = cells_intent.params["edits"].as_array().expect("edits array");
+        assert_eq!(edits.len(), 4);
+        let w_plus_sum: f64 = edits.iter().filter_map(|e| e["value"].as_f64()).filter(|&v| v > 0.0).sum();
+        let w_minus_sum: f64 = edits.iter().filter_map(|e| e["value"].as_f64()).filter(|&v| v < 0.0).map(f64::abs).sum();
+        assert!((w_plus_sum - test_out.w_plus).abs() < 1e-12, "graphed W+ {w_plus_sum} != test W+ {}", test_out.w_plus);
+        assert!((w_minus_sum - test_out.w_minus).abs() < 1e-12, "graphed W- {w_minus_sum} != test W- {}", test_out.w_minus);
     }
 }

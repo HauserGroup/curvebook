@@ -517,11 +517,11 @@ pub fn execute_nonlinear_analysis_cancellable(
         result.observation_accounting = Some(acc);
     }
 
-    result.status = if fit.status.is_converged_or_ambiguous() || fit.has_partial_independent_convergence() {
+    result.status = if fit.status.is_converged_or_ambiguous() || fit.status == FitStatus::NotFitted || fit.has_partial_independent_convergence() {
         ResultStatus::UpToDate
     } else {
         match fit.status {
-            FitStatus::Converged | FitStatus::Ambiguous => ResultStatus::UpToDate,
+            FitStatus::Converged | FitStatus::Ambiguous | FitStatus::NotFitted => ResultStatus::UpToDate,
             FitStatus::HitMaxIters => ResultStatus::Failed {
                 code: ErrorCode::SolverFailed,
                 message: format!("Nonlinear regression reached the maximum iteration limit ({}) without converging", fit.iterations),
@@ -557,10 +557,12 @@ fn populate_nonlinear_result_sheet(
     append_nonlinear_parameter_tab(result, fit, nl_spec);
     let is_robust = fit.is_robust_cauchy() || nl_spec.method == curvebook_doc::FitMethod::RobustCauchy;
     let weighted_obj = nonlinear_uses_weighted_objective(fit, nl_spec);
-    let flag_outcome =
-        nl_spec.fit_flag_rules.as_ref().filter(|r| !nl_spec.plot_function_only && r.has_any_rule()).map(|rules| evaluate_fit_flags(fit, rules));
+    let is_plot_only = nl_spec.plot_function_only || fit.status == FitStatus::NotFitted;
+    let flag_outcome = nl_spec.fit_flag_rules.as_ref().filter(|r| !is_plot_only && r.has_any_rule()).map(|rules| evaluate_fit_flags(fit, rules));
 
-    append_nonlinear_gof_tab(result, fit, nl_spec, p_fmt, flag_outcome.as_ref());
+    if !is_plot_only {
+        append_nonlinear_gof_tab(result, fit, nl_spec, p_fmt, flag_outcome.as_ref());
+    }
 
     if let Some(target_param) = nl_spec.summary_parameter.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         append_parameter_summary_tab_and_data(result, fit, datasets, target_param, nl_spec.should_show_standard_errors() || is_robust, nl_spec);
@@ -581,7 +583,7 @@ fn populate_nonlinear_result_sheet(
         if let Some(overlay) = &ds_res.curve_overlay {
             result.fitted_curves.push(overlay.clone());
         }
-        if ds_res.is_converged_or_ambiguous()
+        if (ds_res.is_converged_or_ambiguous() || ds_res.status == FitStatus::NotFitted)
             && let Some(derived) = fit.derived_scalars.get(idx)
         {
             for d in derived {
@@ -596,45 +598,52 @@ fn populate_nonlinear_result_sheet(
             }
         }
     }
-    if fit.r_squared.is_finite() {
-        result.scalars.push(ResultScalarEntry { key: "R2".to_owned(), data_set_index: None, value: fit.r_squared, units: None });
-    }
-    if fit.adj_r_squared.is_finite() {
-        result.scalars.push(ResultScalarEntry { key: "AdjR2".to_owned(), data_set_index: None, value: fit.adj_r_squared, units: None });
-    }
-    if fit.rmse.is_finite() {
-        result.scalars.push(ResultScalarEntry { key: "RMSE".to_owned(), data_set_index: None, value: fit.rmse, units: None });
-    }
-    if fit.rss.is_finite() {
-        result.scalars.push(ResultScalarEntry { key: "RSS".to_owned(), data_set_index: None, value: fit.rss, units: None });
-    }
-    if weighted_obj && fit.weighted_ss.is_finite() {
-        result.scalars.push(ResultScalarEntry { key: "Weighted SS".to_owned(), data_set_index: None, value: fit.weighted_ss, units: None });
-    }
-    if weighted_obj
-        && !is_robust
-        && let Some(wr2) = fit.weighted_r_squared.filter(|v| v.is_finite())
-    {
-        result.scalars.push(ResultScalarEntry { key: "WeightedR2".to_owned(), data_set_index: None, value: wr2, units: None });
-    }
-    if let Some(pg) = &fit.poisson_gof {
-        if pg.nll.is_finite() {
-            result.scalars.push(ResultScalarEntry { key: "PoissonNLL".to_owned(), data_set_index: None, value: pg.nll, units: None });
+    if !is_plot_only {
+        if fit.r_squared.is_finite() {
+            result.scalars.push(ResultScalarEntry { key: "R2".to_owned(), data_set_index: None, value: fit.r_squared, units: None });
         }
-        if pg.pseudo_r2_deviance.is_finite() {
-            result.scalars.push(ResultScalarEntry {
-                key: "PoissonPseudoR2".to_owned(),
-                data_set_index: None,
-                value: pg.pseudo_r2_deviance,
-                units: None,
-            });
+        if fit.adj_r_squared.is_finite() {
+            result.scalars.push(ResultScalarEntry { key: "AdjR2".to_owned(), data_set_index: None, value: fit.adj_r_squared, units: None });
         }
-        if pg.dispersion.is_finite() {
-            result.scalars.push(ResultScalarEntry { key: "PoissonDispersion".to_owned(), data_set_index: None, value: pg.dispersion, units: None });
+        if fit.rmse.is_finite() {
+            result.scalars.push(ResultScalarEntry { key: "RMSE".to_owned(), data_set_index: None, value: fit.rmse, units: None });
         }
-    }
-    if is_robust && let Some(rsdr) = fit.rsdr.filter(|v| v.is_finite()) {
-        result.scalars.push(ResultScalarEntry { key: "RSDR".to_owned(), data_set_index: None, value: rsdr, units: None });
+        if fit.rss.is_finite() {
+            result.scalars.push(ResultScalarEntry { key: "RSS".to_owned(), data_set_index: None, value: fit.rss, units: None });
+        }
+        if weighted_obj && fit.weighted_ss.is_finite() {
+            result.scalars.push(ResultScalarEntry { key: "Weighted SS".to_owned(), data_set_index: None, value: fit.weighted_ss, units: None });
+        }
+        if weighted_obj
+            && !is_robust
+            && let Some(wr2) = fit.weighted_r_squared.filter(|v| v.is_finite())
+        {
+            result.scalars.push(ResultScalarEntry { key: "WeightedR2".to_owned(), data_set_index: None, value: wr2, units: None });
+        }
+        if let Some(pg) = &fit.poisson_gof {
+            if pg.nll.is_finite() {
+                result.scalars.push(ResultScalarEntry { key: "PoissonNLL".to_owned(), data_set_index: None, value: pg.nll, units: None });
+            }
+            if pg.pseudo_r2_deviance.is_finite() {
+                result.scalars.push(ResultScalarEntry {
+                    key: "PoissonPseudoR2".to_owned(),
+                    data_set_index: None,
+                    value: pg.pseudo_r2_deviance,
+                    units: None,
+                });
+            }
+            if pg.dispersion.is_finite() {
+                result.scalars.push(ResultScalarEntry {
+                    key: "PoissonDispersion".to_owned(),
+                    data_set_index: None,
+                    value: pg.dispersion,
+                    units: None,
+                });
+            }
+        }
+        if is_robust && let Some(rsdr) = fit.rsdr.filter(|v| v.is_finite()) {
+            result.scalars.push(ResultScalarEntry { key: "RSDR".to_owned(), data_set_index: None, value: rsdr, units: None });
+        }
     }
 
     append_nonlinear_checklist(result, fit, nl_spec, is_robust);

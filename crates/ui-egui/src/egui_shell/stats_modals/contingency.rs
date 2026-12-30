@@ -203,7 +203,7 @@ pub(super) fn render_contingency_design(
         ep.contingency_odds_ratio_checked || ep.contingency_relative_risk_checked || c.compute_odds_and_risk_ratios,
         "Newcombe-Wilson",
     );
-    let diag_ci_en = r6_contingency_ci_selector(rows, cols, c.compute_sensitivity_specificity, "Wilson-Brown");
+    let diag_ci_en = r6_contingency_ci_selector(rows, cols, c.compute_sensitivity_specificity, "Wilson score");
     let readonly_tip = tr(locale, "stats.contingency.ci.read_only_tooltip");
     form.horizontal_wrapped(|row| {
         for (widget_id, label, en) in [
@@ -373,7 +373,7 @@ pub(super) fn render_fraction_of_total_design(
     form.ui.add_space(4.0);
     form.section_title_with_tooltip(
         tr(locale, "fraction_total.section.ci"),
-        "Choose the binomial confidence interval method (e.g., Wilson-Brown or Clopper-Pearson) for each proportion.",
+        "Choose the binomial confidence interval method (e.g., Wilson score or Clopper-Pearson) for each proportion.",
     );
     if let Some(ci) = form.radio_grid(
         [

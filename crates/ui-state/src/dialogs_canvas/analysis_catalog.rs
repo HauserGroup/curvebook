@@ -294,7 +294,7 @@ pub const ANALYSIS_CATALOG: &[AnalysisCatalogItem] = &[
         kind_id: AnalysisKindId::Multivariate,
         label: "Cluster Analysis (K-Means / Hierarchical)",
         keywords: "cluster kmeans hierarchical dendrogram",
-        summary: "Unsupervised observation clustering on standardized numeric variables.",
+        summary: "Unsupervised clustering of observations (raw values) or variables (standardized).",
     },
     AnalysisCatalogItem {
         id: "stats.multiple_row_t_tests",

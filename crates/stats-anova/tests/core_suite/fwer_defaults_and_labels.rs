@@ -377,6 +377,23 @@ fn rank_posthoc_labels_match_executed_correction_and_missing_rm_reports_reml_ass
     }
     let sh_kw = DataSheet::new("kw-labels", "KW Labels", TableArchetype::Column(kw_ct)).unwrap();
 
+    // Kruskal-Wallis with MultiplicityMethod::None must omit post-hoc Dunn comparisons entirely.
+    let rs_kw_none = run_kind(
+        &sh_kw,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::KruskalWallis,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::None, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::for_method(OneWayMethod::KruskalWallis)
+        }),
+    )
+    .unwrap();
+    assert!(
+        rs_kw_none.tabs.iter().all(|t| t.kind != ResultTabKind::MultipleComparisons),
+        "Kruskal-Wallis with MultiplicityMethod::None must not emit Dunn comparisons; tabs={:?}",
+        rs_kw_none.tabs.iter().map(|t| &t.title).collect::<Vec<_>>()
+    );
+    assert!(rs_kw_none.pairwise_comparisons.is_empty(), "Kruskal-Wallis None must emit zero pairwise comparisons");
+
     let rs_kw_lsd = run_kind(
         &sh_kw,
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {

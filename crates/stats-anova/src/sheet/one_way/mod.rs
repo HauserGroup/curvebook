@@ -177,67 +177,71 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
             }
             out.tabs.push(kw_tab.build());
 
-            // Compute global ties for Dunn's post-hoc test.
-            let mut flat = Vec::new();
-            for s in &raw_slices_owned {
-                flat.extend_from_slice(s);
-            }
-            let ranked = rank_with_ties(&flat)?;
-            let labels: Vec<(usize, String)> = group_inputs.iter().map(|g| (g.index, g.label.clone())).collect();
-            let details = compare_dunn_ranks_with_confidence(
-                &labels,
-                &ns,
-                &kw.group_mean_ranks,
-                kw.total_n,
-                ranked.tie_sum_t3_minus_t,
-                &anova_spec.multiplicity,
-                confidence,
-            )?;
-            let has_ctrl = anova_spec.multiplicity.effective_control_column().is_some();
-            let has_selected = anova_spec.multiplicity.selected_pairs.is_some();
-            let (dunn_title, dunn_footnote) = match MultiplicityProcedure::from(anova_spec.multiplicity.method) {
-                MultiplicityProcedure::TukeyKramer
-                | MultiplicityProcedure::NewmanKeuls
-                | MultiplicityProcedure::Duncan
-                | MultiplicityProcedure::Scheffe
-                | MultiplicityProcedure::GamesHowell
-                | MultiplicityProcedure::DunnettT3 => (
-                    "Dunn's Multiple Comparisons (Bonferroni Fallback)",
-                    Some("Parametric FWER post-hoc method mapped to Dunn's rank-sum comparisons with Bonferroni adjustment for Kruskal-Wallis."),
-                ),
-                MultiplicityProcedure::TamhaneT2 => (
-                    "Dunn's Multiple Comparisons (\u{0160}\u{00ed}d\u{00e1}k Fallback)",
-                    Some("Tamhane's T2 mapped to Dunn's rank-sum comparisons with Sidak adjustment for Kruskal-Wallis."),
-                ),
-                MultiplicityProcedure::Dunnett { .. } => (
-                    "Dunn's Comparisons vs. Control (Bonferroni Fallback)",
-                    Some(
-                        "Dunnett vs-control selection mapped to Dunn's rank-sum comparisons vs control with Bonferroni adjustment over k - 1 pairs.",
-                    ),
-                ),
-                MultiplicityProcedure::None | MultiplicityProcedure::FisherLsd if has_ctrl => (
-                    "Dunn's Comparisons vs. Control (Uncorrected)",
-                    Some("Unadjusted Dunn's rank-sum comparisons vs control over k - 1 pairs (no multiplicity correction applied)."),
-                ),
-                MultiplicityProcedure::None | MultiplicityProcedure::FisherLsd if has_selected => (
-                    "Dunn's Selected-Pairs Comparisons (Uncorrected)",
-                    Some("Unadjusted Dunn's rank-sum comparisons across the chosen pairs (no multiplicity correction applied)."),
-                ),
-                MultiplicityProcedure::None | MultiplicityProcedure::FisherLsd => (
-                    "Dunn's Multiple Comparisons (Uncorrected)",
-                    Some("Unadjusted Dunn's rank-sum pairwise z tests (no multiplicity correction applied)."),
-                ),
-                _ if has_ctrl => {
-                    ("Dunn's Comparisons vs. Control", Some("Dunn's rank-sum comparisons against the designated control group over k - 1 pairs."))
+            // Compute global ties for Dunn's post-hoc test when a follow-up procedure is selected.
+            let _family = curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(&anova_spec.multiplicity)?;
+            let proc_req = MultiplicityProcedure::from(anova_spec.multiplicity.method);
+            if proc_req != MultiplicityProcedure::None {
+                let mut flat = Vec::new();
+                for s in &raw_slices_owned {
+                    flat.extend_from_slice(s);
                 }
-                _ if has_selected => ("Dunn's Selected-Pairs Comparisons", Some("Dunn's rank-sum comparisons adjusted across the chosen pairs.")),
-                _ => ("Dunn's Multiple Comparisons", None),
-            };
-            push_pairwise_outputs(&mut out, &details, dunn_title, p_fmt, confidence);
-            if let Some(note) = dunn_footnote
-                && let Some(tab) = out.tabs.last_mut()
-            {
-                tab.footnotes.push(String::from(note));
+                let ranked = rank_with_ties(&flat)?;
+                let labels: Vec<(usize, String)> = group_inputs.iter().map(|g| (g.index, g.label.clone())).collect();
+                let details = compare_dunn_ranks_with_confidence(
+                    &labels,
+                    &ns,
+                    &kw.group_mean_ranks,
+                    kw.total_n,
+                    ranked.tie_sum_t3_minus_t,
+                    &anova_spec.multiplicity,
+                    confidence,
+                )?;
+                let has_ctrl = anova_spec.multiplicity.effective_control_column().is_some();
+                let has_selected = anova_spec.multiplicity.selected_pairs.is_some();
+                let (dunn_title, dunn_footnote) = match proc_req {
+                    MultiplicityProcedure::TukeyKramer
+                    | MultiplicityProcedure::NewmanKeuls
+                    | MultiplicityProcedure::Duncan
+                    | MultiplicityProcedure::Scheffe
+                    | MultiplicityProcedure::GamesHowell
+                    | MultiplicityProcedure::DunnettT3 => (
+                        "Dunn's Multiple Comparisons (Bonferroni Fallback)",
+                        Some("Parametric FWER post-hoc method mapped to Dunn's rank-sum comparisons with Bonferroni adjustment for Kruskal-Wallis."),
+                    ),
+                    MultiplicityProcedure::TamhaneT2 => (
+                        "Dunn's Multiple Comparisons (\u{0160}\u{00ed}d\u{00e1}k Fallback)",
+                        Some("Tamhane's T2 mapped to Dunn's rank-sum comparisons with Sidak adjustment for Kruskal-Wallis."),
+                    ),
+                    MultiplicityProcedure::Dunnett { .. } => (
+                        "Dunn's Comparisons vs. Control (Bonferroni Fallback)",
+                        Some(
+                            "Dunnett vs-control selection mapped to Dunn's rank-sum comparisons vs control with Bonferroni adjustment over k - 1 pairs.",
+                        ),
+                    ),
+                    MultiplicityProcedure::FisherLsd if has_ctrl => (
+                        "Dunn's Comparisons vs. Control (Uncorrected)",
+                        Some("Unadjusted Dunn's rank-sum comparisons vs control over k - 1 pairs (no multiplicity correction applied)."),
+                    ),
+                    MultiplicityProcedure::FisherLsd if has_selected => (
+                        "Dunn's Selected-Pairs Comparisons (Uncorrected)",
+                        Some("Unadjusted Dunn's rank-sum comparisons across the chosen pairs (no multiplicity correction applied)."),
+                    ),
+                    MultiplicityProcedure::FisherLsd => (
+                        "Dunn's Multiple Comparisons (Uncorrected)",
+                        Some("Unadjusted Dunn's rank-sum pairwise z tests (no multiplicity correction applied)."),
+                    ),
+                    _ if has_ctrl => {
+                        ("Dunn's Comparisons vs. Control", Some("Dunn's rank-sum comparisons against the designated control group over k - 1 pairs."))
+                    }
+                    _ if has_selected => ("Dunn's Selected-Pairs Comparisons", Some("Dunn's rank-sum comparisons adjusted across the chosen pairs.")),
+                    _ => ("Dunn's Multiple Comparisons", None),
+                };
+                push_pairwise_outputs(&mut out, &details, dunn_title, p_fmt, confidence);
+                if let Some(note) = dunn_footnote
+                    && let Some(tab) = out.tabs.last_mut()
+                {
+                    tab.footnotes.push(String::from(note));
+                }
             }
             out.checklist.push(checklist_item(
                 "Rank-based omnibus test",

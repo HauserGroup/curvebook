@@ -671,7 +671,7 @@ pub enum ContingencyMethod {
     /// Wilks log-likelihood ratio deviance test `G^2 = 2 * sum O * ln(O / E)` on `(r - 1)(c - 1)` *df*.
     #[serde(alias = "g2", alias = "likelihood_ratio_g2")]
     LikelihoodRatioG2,
-    /// Fisher's exact conditional hypergeometric test (two-sided minimum-likelihood sum on `2 × 2` and Freeman–Halton network generalization on `R × C`; Fisher 1935; Freeman & Halton 1951).
+    /// Fisher's exact conditional hypergeometric test (two-sided minimum-likelihood sum on `2 × 2` and Freeman–Halton 10,000-draw seeded Monte Carlo permutation approximation on `R × C`; Fisher 1935; Freeman & Halton 1951).
     #[serde(alias = "fisher", alias = "fisher_exact")]
     FisherExact,
     /// Barnard's unconditional exact CSM/Boschloo-style supremum test over nuisance proportion `pi in (0, 1)` on `2 × 2` tables (Barnard 1945).

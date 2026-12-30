@@ -115,7 +115,7 @@ fn host_routed_tooltip(app: &UiApp, command_id: &'static str) -> Option<CommandT
             label: i18n::tr("en", "menu.file.save_as"),
             localized_label: Cow::Borrowed(app.tr("menu.file.save_as")),
             shortcut: app.shortcuts.active_combo("file.save_as").unwrap_or_default().to_owned(),
-            summary: "Save a copy of the project to a new path or format.",
+            summary: "Save the active project to a new path or format; subsequent saves write to the new file.",
             beginner: "Choose a new file name or location for the active CurveBook project.",
             menu_path: "File/Save As",
             enabled: true,

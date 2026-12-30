@@ -269,3 +269,122 @@ fn a_bracket_with_table_cells_is_drawn_over_those_cells() {
     // A cell that was not compared is not replaced by another pair.
     assert!(label_of(Some([ComparedCell { row: 0, column: 0 }, ComparedCell { row: 1, column: 1 }])).is_empty());
 }
+
+#[test]
+fn horizontal_pairwise_brackets_render_all_four_styles() {
+    use curvebook_doc::CartesianOrientation;
+
+    let mut doc = ProjectDocument::new("Horizontal Brackets").expect("doc");
+    let mut tbl = ColumnTable::new(ColumnDesignHint::default(), 2, 3).expect("column table");
+    tbl.data_sets[0].title = String::from("Ctrl");
+    tbl.data_sets[1].title = String::from("Drug");
+    for (r, (a, b)) in [(10.0, 25.0), (12.0, 28.0), (11.0, 27.0)].into_iter().enumerate() {
+        tbl.data_sets[0].cells[r][0] = Cell::number(a);
+        tbl.data_sets[1].cells[r][0] = Cell::number(b);
+    }
+    let ds_id = SheetId::new("d-horiz-br");
+    doc.add_data_sheet(DataSheet::new(ds_id.clone(), "Horiz", TableArchetype::Column(tbl)).expect("ds")).expect("add ds");
+
+    let rs_id = SheetId::new("r-horiz-br");
+    let mut rs =
+        ResultSheet::new(AnalysisSpec::new(rs_id.clone(), ds_id.clone(), AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).expect("spec"))
+            .expect("rs");
+    rs.status = ResultStatus::UpToDate;
+    rs.pairwise_comparisons.push(PairwiseComparisonRecord {
+        group_a: 0,
+        group_b: 1,
+        label_a: String::from("Ctrl"),
+        label_b: String::from("Drug"),
+        raw_p_or_q: 0.001,
+        significant: true,
+        is_fdr_q: false,
+        estimate_diff: Some(15.0),
+    });
+    doc.add_result_sheet(rs).expect("add rs");
+
+    let compile_style = |style: BracketStyle| -> Vec<Vec<PathCmd>> {
+        let ds = doc.data_sheet(&ds_id).expect("ds");
+        let mut graph = GraphSheet::new_uninitialized_for_data("g-horiz-br", ds).expect("graph");
+        graph.spec.orientation = CartesianOrientation::Horizontal;
+        graph.spec.comparisons = vec![PairwiseBracketSpec {
+            result_sheet_id: rs_id.clone(),
+            group_a: 0,
+            group_b: 1,
+            style,
+            label_mode: BracketLabelMode::SummaryStars,
+            hide_if_non_significant: false,
+            stroke_width_pt: 1.0, // design-token-exempt: unit test fixture
+            font_size_pt: 8.0,    // design-token-exempt: unit test fixture
+            bracket_step_pt: None,
+            cells: None,
+        }];
+        let scene = compile_graph(&graph, &doc).expect("compile");
+        scene
+            .primitives
+            .into_iter()
+            .filter_map(|p| match p {
+                ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: None } => Some(path.commands),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // FlatLine: straight vertical segment at bar_x (2 commands, no horizontal legs).
+    let flat_paths = compile_style(BracketStyle::FlatLine);
+    assert!(
+        flat_paths.iter().any(|cmds| {
+            cmds.len() == 2
+                && matches!(
+                    (&cmds[0], &cmds[1]),
+                    (PathCmd::MoveTo(p0), PathCmd::LineTo(p1)) if (p0.x - p1.x).abs() < 1e-6 && (p1.y - p0.y).abs() > 5.0
+                )
+        }),
+        "FlatLine horizontal bracket must emit a straight vertical 2-command path, got {flat_paths:?}"
+    );
+
+    // HalfTick: 4-command path with 2.5 pt left-pointing legs.
+    let half_paths = compile_style(BracketStyle::HalfTick);
+    assert!(
+        half_paths.iter().any(|cmds| {
+            cmds.len() == 4
+                && matches!(
+                    (&cmds[0], &cmds[1], &cmds[2], &cmds[3]),
+                    (PathCmd::MoveTo(p0), PathCmd::LineTo(p1), PathCmd::LineTo(p2), PathCmd::LineTo(p3))
+                        if ((p1.x - p0.x) - 2.5).abs() < 1e-6
+                            && (p1.x - p2.x).abs() < 1e-6
+                            && ((p2.x - p3.x) - 2.5).abs() < 1e-6
+                )
+        }),
+        "HalfTick horizontal bracket must emit 2.5 pt legs, got {half_paths:?}"
+    );
+
+    // Square: 4-command path with 4.0 pt left-pointing legs.
+    let sq_paths = compile_style(BracketStyle::Square);
+    assert!(
+        sq_paths.iter().any(|cmds| {
+            cmds.len() == 4
+                && matches!(
+                    (&cmds[0], &cmds[1], &cmds[2], &cmds[3]),
+                    (PathCmd::MoveTo(p0), PathCmd::LineTo(p1), PathCmd::LineTo(p2), PathCmd::LineTo(p3))
+                        if ((p1.x - p0.x) - 4.0).abs() < 1e-6
+                            && (p1.x - p2.x).abs() < 1e-6
+                            && ((p2.x - p3.x) - 4.0).abs() < 1e-6
+                )
+        }),
+        "Square horizontal bracket must emit 4.0 pt legs, got {sq_paths:?}"
+    );
+
+    // CurlyBrace: 3-command path (MoveTo + 2 CubicTo) pointing right at the midpoint.
+    let curly_paths = compile_style(BracketStyle::CurlyBrace);
+    assert!(
+        curly_paths.iter().any(|cmds| {
+            cmds.len() == 3
+                && matches!(
+                    (&cmds[0], &cmds[1], &cmds[2]),
+                    (PathCmd::MoveTo(start), PathCmd::CubicTo { to: mid, .. }, PathCmd::CubicTo { to: end, .. })
+                        if mid.x > start.x + 4.0 && (start.x - end.x).abs() < 1e-6 && (end.y - start.y).abs() > 5.0
+                )
+        }),
+        "CurlyBrace horizontal bracket must emit a 3-command cubic brace pointing right, got {curly_paths:?}"
+    );
+}

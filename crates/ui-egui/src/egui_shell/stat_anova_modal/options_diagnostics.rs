@@ -55,11 +55,13 @@ pub(super) fn render_tab_options(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, _
 
 pub(super) fn render_tab_residuals(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>) {
     let section_title = tr(rc.locale, "stat_params.tab.diagnostics");
-    let qq_label = tr(rc.locale, "stat_params.label.qq_diagnostics");
-    let residuals_label = tr(rc.locale, "stat_params.label.residuals_table");
-    let auto_note = format!("{residuals_label} · {qq_label}");
-    form.section_title_with_tooltip(section_title, &auto_note);
-    modal_clipped_text(form, "edit.diag.auto_note", "status", &auto_note, form.tokens.metrics.font_ui_small_pt, form.tokens.text_muted, true);
+    let auto_note = if rc.ep.assume_gaussian {
+        "Variance homogeneity (Brown–Forsythe / Bartlett) and sphericity diagnostics are reported automatically in the result sheet."
+    } else {
+        "Nonparametric rank-based diagnostics are reported automatically in the result sheet."
+    };
+    form.section_title_with_tooltip(section_title, auto_note);
+    modal_clipped_text(form, "edit.diag.auto_note", "status", auto_note, form.tokens.metrics.font_ui_small_pt, form.tokens.text_muted, true);
 
     form.ui.add_space(4.0);
     let tokens = form.tokens;
@@ -91,7 +93,7 @@ pub(super) fn render_tab_residuals(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>)
         form,
         "edit.diag.tabs_preview",
         "label",
-        "Expected output tabs: Main ANOVA, Multiple Comparisons, Homogeneity / Sphericity, Diagnostics",
+        "Expected output tabs: Main ANOVA, Multiple Comparisons, Homogeneity / Sphericity",
         11.5,
         form.tokens.text_muted,
         true,
@@ -104,7 +106,7 @@ fn draw_residual_qq_schematic(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>) {
     form.ui.painter().rect_filled(rect, CornerRadius::same(6), form.tokens.panel_bg);
     form.ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, form.tokens.border), StrokeKind::Inside);
 
-    let title = if rc.ep.assume_gaussian { "Normal Q-Q & Homoscedasticity Preview" } else { "Rank / Kruskal-Friedman Distribution Preview" };
+    let title = if rc.ep.assume_gaussian { "Homogeneity of Variances Preview" } else { "Rank / Kruskal–Friedman Distribution Preview" };
     form.ui.painter().with_clip_rect(rect.shrink(4.0)).text(
         Pos2::new(rect.left() + 8.0, rect.top() + 5.0),
         Align2::LEFT_TOP,

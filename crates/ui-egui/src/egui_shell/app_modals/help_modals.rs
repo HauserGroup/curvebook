@@ -592,7 +592,7 @@ const MANUAL_CHAPTERS: [ManualChapter; 5] = [
             ),
             (
                 "Chained provenance & defaults",
-                "Every Result sheet tracks source data, exclusions, and diagnostics. Save preferred methods as defaults or chain derived result tables downstream.",
+                "Every Result sheet tracks source data, exclusions, and diagnostics. Save preferred Descriptive Statistics defaults or chain derived result tables downstream.",
             ),
         ],
         tip_keys: &["Analyze"],

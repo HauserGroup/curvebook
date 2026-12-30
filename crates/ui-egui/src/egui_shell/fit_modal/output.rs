@@ -193,7 +193,8 @@ pub(super) fn render_fit_output_tab(
                     .with_enablement(robust_bands_en)
                     .with_tooltip(fit_ci_hover_help(locale, FitCiChoice::PredictionBands)),
                 CheckItem::new("fit.out.interp", "Interpolate unknowns from standard curve", nl.interpolate_unknowns, OutputToggle::Interp),
-                CheckItem::new("fit.out.normality", "Test normality of residuals + Runs test", nl.normality_of_residuals, OutputToggle::Normality),
+                CheckItem::new("fit.out.normality", "Test normality of residuals", nl.normality_of_residuals, OutputToggle::Normality)
+                    .with_tooltip("Run normality tests on fit residuals (the runs test is always reported)."),
                 CheckItem::new("fit.out.residuals_tab", "Emit Residuals diagnostics tab", nl.emit_residuals_tab, OutputToggle::ResidualsTab),
             ],
             |toggle| {

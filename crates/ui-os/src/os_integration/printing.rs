@@ -158,11 +158,12 @@ pub fn open_os_print_preview_dialog_titled_with_launch(
     open_os_print_dialog_impl(spool, title, allow_live_launch, false)
 }
 
-/// Stage a print spool PDF cleanly under `<safe_title>.pdf` and open the native OS print dialog
-/// (falling back to OS PDF preview when a direct native print portal is unavailable).
+/// Stage a print spool PDF cleanly under `<safe_title>.pdf` and open the Linux XDG Print Portal
+/// dialog when available, or open the staged PDF in the OS viewer (`Preview` on macOS, default PDF
+/// app on Windows, `xdg-open` fallback on Linux) for printing.
 ///
 /// Interactive desktop sessions pass `allow_live_launch = true`; headless and test sessions pass
-/// `false` so OS dialogs never spawn unless `CURVEBOOK_ALLOW_OS_GUI_DIALOG` is explicitly set.
+/// `false` so OS dialogs/viewers never spawn unless `CURVEBOOK_ALLOW_OS_GUI_DIALOG` is explicitly set.
 ///
 /// # Errors
 /// Returns an error if `spool` does not contain a valid `%PDF-` payload or if atomic staging fails.
@@ -424,6 +425,9 @@ fn open_os_print_dialog_impl(
         return Ok(status);
     }
 
+    // On macOS and Windows (and Linux when the XDG Print Portal is unavailable), open the staged
+    // PDF in the OS viewer (Preview on macOS, default PDF app on Windows, `xdg-open` on Linux)
+    // so the user can print from there.
     #[cfg(target_os = "macos")]
     let candidate = {
         let path_str = pdf_path.to_string_lossy().into_owned();

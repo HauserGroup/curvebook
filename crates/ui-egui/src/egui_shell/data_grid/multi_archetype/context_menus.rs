@@ -170,7 +170,7 @@ pub(super) fn render_row_context_menu_popup(ui: &mut Ui, mctx: &MultiGridCtx<'_>
         &mut entries,
         &mut entry_wids,
         "grid.ctx.style_points",
-        ActionMenuItem::menu_item("grid.ctx.style_points", "Style Selected Points on Graph")
+        ActionMenuItem::menu_item("grid.ctx.style_points", "Style Point on Graph")
             .command_id(Some("ui.formatPoints.open"))
             .enabled(style_points_available)
             .disabled_reason(if !has_graph {
@@ -185,7 +185,7 @@ pub(super) fn render_row_context_menu_popup(ui: &mut Ui, mctx: &MultiGridCtx<'_>
         &mut entries,
         &mut entry_wids,
         "grid.ctx.show_row_titles",
-        ActionMenuItem::menu_item("grid.ctx.show_row_titles", "Show Row Titles on Graph")
+        ActionMenuItem::menu_item("grid.ctx.show_row_titles", "Add Row Title Annotation to Graph")
             .command_id(Some("graph.addAnnotation"))
             .enabled(has_graph)
             .disabled_reason((!has_graph).then_some("No graph linked to this data table yet.")),
