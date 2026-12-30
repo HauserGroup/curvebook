@@ -929,3 +929,73 @@ fn new_fits_never_report_an_assumption_as_passed() {
         assert!(res.checklist.iter().all(|c| c.status != ChecklistStatus::Pass), "{:?}", res.checklist);
     }
 }
+
+/// D1 R 4.x oracle (`SC-A4.1`, `SC-A4.2`, `SC-A4.3`; Draper & Smith 1998, Ch. 1):
+/// verifies `linear_summary` unconditionally emits `F (DFn, DFd)`, `Equation`, `{pct}% CI Y-intercept`,
+/// and observation counts, handles custom 99.9% confidence level, origin constraint (`DFd = N - 1`,
+/// `"Fixed by constraint"`), user-excluded cells, and exact noiseless fits (`sy_x = 0`).
+#[test]
+fn sc_a4_linear_reporting_df_equation_intercept_ci_and_exclusions_oracle() {
+    let xs = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+    let ys = [2.1, 4.3, 5.8, 8.4, 9.9, 12.2, 99.0];
+    let mut sheet = xy_sheet_single("xy-r3917", "LinR3917", "Obs", &xs, &ys);
+    // Exclude row 6 (y = 99.0) via Cell::excluded so analyzed = 6, excluded_cells = 1.
+    if let curvebook_doc::TableArchetype::Xy(xy) = &mut sheet.archetype {
+        xy.data_sets[0].cells[6][0].excluded = true;
+    }
+
+    let get_row = |res: &curvebook_doc::ResultSheet, lbl: &str| -> curvebook_doc::ResultCell {
+        let tab = find_tab(res, "linear_summary");
+        let idx = tab.row_labels.iter().position(|r| r == lbl).unwrap_or_else(|| panic!("missing row `{lbl}` in {:?}", tab.row_labels));
+        tab.rows[idx][0].clone()
+    };
+
+    // 1. Free intercept at 99.9% confidence level validated against R 4.x lm(y ~ x).
+    let mut spec_free = AnalysisSpec::new("r-lin-free", "xy-r3917", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).unwrap();
+    spec_free.confidence_level = curvebook_math::ConfidenceLevel::new(99.9).unwrap();
+    let res_free = execute_analysis(&spec_free, &sheet, &HookContext::default()).unwrap();
+    // oracle: exact closed-form OLS verified against R 4.x lm(y ~ x), Draper & Smith (1998) Ch. 1
+    assert!((get_row(&res_free, "Slope").as_f64().unwrap() - 1.997142857143).abs() < 1e-10);
+    assert!((get_row(&res_free, "Y-intercept").as_f64().unwrap() - 0.126666666667).abs() < 1e-10);
+    assert!((get_row(&res_free, "SE of Intercept").as_f64().unwrap() - 0.241055878393).abs() < 1e-10);
+    // oracle: exact closed-form F-statistic verified against R 4.x summary(lm(y ~ x)), Draper & Smith (1998) Ch. 1
+    assert!((get_row(&res_free, "F").as_f64().unwrap() - 1041.053267045453).abs() < 1e-8);
+    assert_eq!(get_row(&res_free, "F (DFn, DFd)"), ResultCell::Text(String::from("1, 4")));
+    match get_row(&res_free, "99.9% CI Y-intercept") {
+        ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) } => {
+            // oracle: exact closed-form Student-t CI verified against R 4.x confint(lm(y ~ x), level=0.999), Draper & Smith (1998) Ch. 1
+            assert!((lo - (-1.948897144263)).abs() < 1e-9, "lo={lo}");
+            assert!((hi - 2.202230477597).abs() < 1e-9, "hi={hi}");
+        }
+        other => panic!("expected finite 99.9% CI Y-intercept, got {other:?}"),
+    }
+    assert!(matches!(get_row(&res_free, "Equation"), ResultCell::Text(ref s) if s.starts_with("Y = ") && s.contains("*X + ")));
+    assert_eq!(get_row(&res_free, "Observations analyzed"), ResultCell::Integer(6));
+    assert_eq!(get_row(&res_free, "Excluded by X range"), ResultCell::Integer(0));
+    assert_eq!(get_row(&res_free, "Residual degrees of freedom"), ResultCell::Integer(4));
+    assert_eq!(res_free.observation_accounting.as_ref().unwrap().analyzed, 6);
+    assert_eq!(res_free.observation_accounting.as_ref().unwrap().excluded_cells, 1);
+    assert!(find_tab(&res_free, "linear_summary").footnotes.iter().any(|f| f.contains("1 user-excluded cell(s)")));
+
+    // 2. Origin-forced model: DFd = N - 1 = 5, Equation = Y = b1*X, Y-intercept CI = "Fixed by constraint".
+    let lin_orig = LinearRegressionSpec { force_through_origin: true, ..LinearRegressionSpec::default() };
+    let spec_orig = AnalysisSpec::new("r-lin-orig", "xy-r3917", AnalysisKind::LinearRegression(lin_orig)).unwrap();
+    let res_orig = execute_analysis(&spec_orig, &sheet, &HookContext::default()).unwrap();
+    // oracle: exact closed-form origin-constrained OLS verified against R 4.x lm(y ~ 0 + x), Draper & Smith (1998) Ch. 1
+    assert!((get_row(&res_orig, "Slope").as_f64().unwrap() - 2.026373626374).abs() < 1e-10);
+    assert!((get_row(&res_orig, "F").as_f64().unwrap() - 6516.550402453061).abs() < 1e-7);
+    assert!((get_row(&res_orig, "R squared").as_f64().unwrap() - 0.999233311147).abs() < 1e-10);
+    assert_eq!(get_row(&res_orig, "F (DFn, DFd)"), ResultCell::Text(String::from("1, 5")));
+    assert_eq!(get_row(&res_orig, "95% CI Y-intercept"), ResultCell::Text(String::from("Fixed by constraint")));
+    assert!(matches!(get_row(&res_orig, "Equation"), ResultCell::Text(ref s) if s.starts_with("Y = ") && s.ends_with("*X")));
+
+    // 3. Exact noiseless fit (sy_x == 0, N >= 3): omits SE, CI, F, P with explicit footnote.
+    let exact_sheet = xy_sheet_single("xy-exact", "Exact", "Obs", &[1.0, 2.0, 3.0, 4.0], &[3.0, 5.0, 7.0, 9.0]);
+    let spec_exact = AnalysisSpec::new("r-lin-exact", "xy-exact", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).unwrap();
+    let res_exact = execute_analysis(&spec_exact, &exact_sheet, &HookContext::default()).unwrap();
+    assert_eq!(get_row(&res_exact, "SE of Slope"), ResultCell::Empty);
+    assert_eq!(get_row(&res_exact, "SE of Intercept"), ResultCell::Empty);
+    assert_eq!(get_row(&res_exact, "F"), ResultCell::Empty);
+    assert_eq!(get_row(&res_exact, "P value"), ResultCell::Empty);
+    assert!(find_tab(&res_exact, "linear_summary").footnotes.iter().any(|f| f.contains("Exact fit (zero residual variance)")));
+}

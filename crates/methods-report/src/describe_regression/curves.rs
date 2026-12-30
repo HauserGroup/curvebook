@@ -345,9 +345,44 @@ pub(crate) fn describe_linear_regression(s: &LinearRegressionSpec, res: &ResultS
     } else {
         " and ANCOVA comparison of slopes and intercepts when multiple datasets are present"
     };
+    let conf_pct = format_exact_float(res.analysis.confidence_level.percent());
+    let df_clause = if fixed_pt.is_some() { "DFn = 1, DFd = N - 1" } else { "DFn = 1, DFd = N - 2" };
+    let intercept_ci_clause = if fixed_pt.is_some() {
+        format!(" Confidence intervals are reported at the {conf_pct}% level (Y-intercept CI fixed by constraint).")
+    } else {
+        format!(" Slope and Y-intercept confidence intervals are reported at the {conf_pct}% level.")
+    };
+    let ledger_clause = if res.is_computed_readable() {
+        let mut details = Vec::new();
+        if let Some(tab) = res.tabs.iter().find(|t| t.id == "linear_summary") {
+            let find_text = |lbl: &str| {
+                tab.row_labels.iter().position(|r| r == lbl).and_then(|idx| tab.rows.get(idx)).and_then(|row| row.first()).and_then(|cell| match cell
+                {
+                    curvebook_doc::ResultCell::Text(s) => Some(s.clone()),
+                    _ => None,
+                })
+            };
+            if let Some(eq) = find_text("Equation") {
+                details.push(format!("equation {eq}"));
+            }
+            if let Some(df_txt) = find_text("F (DFn, DFd)") {
+                details.push(format!("slope F df = ({df_txt})"));
+            }
+        }
+        if let Some(acc) = &res.observation_accounting {
+            let omitted = acc.omitted_missing.saturating_add(acc.ignored_non_numeric_cells);
+            details.push(format!(
+                "n = {} analyzed, {} user-excluded, {} omitted/missing, {} excluded by X range",
+                acc.analyzed, acc.excluded_cells, omitted, acc.omitted_out_of_range
+            ));
+        }
+        if details.is_empty() { String::new() } else { format!(" Summary: {}.", details.join("; ")) }
+    } else {
+        String::new()
+    };
     let extra_str = if extras.is_empty() { String::new() } else { format!(" Enabled outputs: {}.", extras.join(", ")) };
     vec![ReportBlock::Paragraph(vec![plain(format!(
-        "Ordinary least-squares simple linear regression was fitted {constraint}, including a runs test for departure from linearity{ancova_clause}.{replicate_mode}{extra_str}{range}{plot_bounds}"
+        "Ordinary least-squares simple linear regression (Draper & Smith 1998) was fitted {constraint} (slope F test {df_clause}), including a runs test for departure from linearity{ancova_clause}.{intercept_ci_clause}{ledger_clause}{replicate_mode}{extra_str}{range}{plot_bounds}"
     ))])]
 }
 
@@ -459,14 +494,14 @@ pub(in crate::describe_regression) fn describe_theoretical_distribution_plot(dis
 
 #[cfg(test)]
 mod tests {
-    use curvebook_doc::{
-        AnalysisKind, AnalysisSpec, AreaUnderCurveSpec, DescriptiveSpec, ProjectDocument, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus,
-        ResultTab, ResultTabKind,
-    };
-
-    use crate::ReportFormat;
+    use super::describe_linear_regression;
     use crate::describe::describe_analysis_kind;
     use crate::render::render_blocks;
+    use crate::{ReportBlock, ReportFormat};
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, AreaUnderCurveSpec, DescriptiveSpec, LinearRegressionSpec, ObservationAccounting, ObservationAccountingKind,
+        ProjectDocument, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind,
+    };
 
     #[test]
     fn methods_report_discloses_undefined_means_and_tied_x_auc() {
@@ -506,5 +541,61 @@ mod tests {
         let auc_text = render_blocks(&describe_analysis_kind(&doc, &auc_an, &auc_res, None), ReportFormat::PlainText);
         assert!(auc_text.contains("Repeated/tied X values were handled by arithmetic mean of Y at each distinct sorted X"), "got: {auc_text}");
         assert!(auc_text.contains("2 duplicate X row(s) averaged"), "got: {auc_text}");
+    }
+
+    fn render_plain(blocks: &[ReportBlock]) -> String {
+        blocks
+            .iter()
+            .filter_map(|b| match b {
+                ReportBlock::Paragraph(runs) => Some(
+                    runs.iter()
+                        .map(|r| match r {
+                            crate::TextRun::Plain(s) | crate::TextRun::Bold(s) | crate::TextRun::Code(s) => s.as_str(),
+                            crate::TextRun::Math { plain, .. } => plain.as_str(),
+                        })
+                        .collect::<String>(),
+                ),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn linear_regression_methods_report_includes_conf_df_equation_and_ledger() -> Result<(), Box<dyn std::error::Error>> {
+        let lin_free = LinearRegressionSpec::default();
+        let mut spec_free = AnalysisSpec::new("r-lin", "d-lin", AnalysisKind::LinearRegression(lin_free))?;
+        spec_free.confidence_level = curvebook_math::ConfidenceLevel::new(99.9)?;
+        let mut rs_free = ResultSheet::new(spec_free)?;
+        rs_free.status = ResultStatus::UpToDate;
+        rs_free.observation_accounting = Some(ObservationAccounting {
+            excluded_cells: 1,
+            omitted_missing: 2,
+            omitted_out_of_range: 1,
+            ..ObservationAccounting::new(ObservationAccountingKind::Unpaired, 6)
+        });
+        rs_free.tabs.push(ResultTab {
+            id: String::from("linear_summary"),
+            title: String::from("Best-Fit Values"),
+            kind: ResultTabKind::MainSummary,
+            column_headers: vec![String::from("A")],
+            row_labels: vec![String::from("F (DFn, DFd)"), String::from("Equation")],
+            rows: vec![vec![ResultCell::Text(String::from("1, 4"))], vec![ResultCell::Text(String::from("Y = 1.99714*X + 0.126667"))]],
+            footnotes: Vec::new(),
+        });
+        let txt = render_plain(&describe_linear_regression(&lin_free, &rs_free));
+        assert!(txt.contains("99.9%"), "{txt}");
+        assert!(txt.contains("DFn = 1, DFd = N - 2"), "{txt}");
+        assert!(txt.contains("Y = 1.99714*X + 0.126667"), "{txt}");
+        assert!(txt.contains("1, 4"), "{txt}");
+        assert!(txt.contains("n = 6 analyzed, 1 user-excluded, 2 omitted/missing, 1 excluded by X range"), "{txt}");
+
+        let lin_orig = LinearRegressionSpec { force_through_origin: true, ..LinearRegressionSpec::default() };
+        let spec_orig = AnalysisSpec::new("r-orig", "d-lin", AnalysisKind::LinearRegression(lin_orig))?;
+        let rs_orig = ResultSheet::new(spec_orig)?;
+        let txt_orig = render_plain(&describe_linear_regression(&lin_orig, &rs_orig));
+        assert!(txt_orig.contains("DFn = 1, DFd = N - 1"), "{txt_orig}");
+        assert!(txt_orig.contains("fixed by constraint"), "{txt_orig}");
+        Ok(())
     }
 }

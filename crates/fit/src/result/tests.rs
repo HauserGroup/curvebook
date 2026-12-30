@@ -280,13 +280,19 @@ fn linear_regression_emits_auc_scalars_and_fit_auc_tab() {
     let spec = AnalysisSpec::new("lin-auc-1", "lin-auc-ds", AnalysisKind::LinearRegression(lin_spec)).unwrap();
     let res = execute_analysis(&spec, &sheet, &HookContext::default()).unwrap();
 
-    // linear_summary must preserve exact 12 R18.5 row labels without inserted AUC rows.
+    // linear_summary preserves R18.5 rows 0..=11 and appends SC-A4.1..3 rows unconditionally without AUC rows.
     let summary = res.tabs.iter().find(|t| t.id == "linear_summary").expect("linear_summary tab");
-    assert_eq!(summary.rows.len(), 12);
+    assert_eq!(summary.rows.len(), 18);
     assert_eq!(summary.row_labels[0], "Slope");
     assert_eq!(summary.row_labels[9], "Runs test P value");
     assert_eq!(summary.row_labels[10], "X-intercept");
     assert_eq!(summary.row_labels[11], "95% CI X-intercept");
+    assert_eq!(summary.row_labels[12], "95% CI Y-intercept");
+    assert_eq!(summary.row_labels[13], "F (DFn, DFd)");
+    assert_eq!(summary.row_labels[14], "Equation");
+    assert_eq!(summary.row_labels[15], "Observations analyzed");
+    assert_eq!(summary.row_labels[16], "Excluded by X range");
+    assert_eq!(summary.row_labels[17], "Residual degrees of freedom");
     assert!(!summary.row_labels.iter().any(|lbl| lbl.contains("AUC")));
 
     // Exact scalar keys per dataset index.

@@ -1,5 +1,6 @@
 //! Linear and Model II Deming regression result-sheet assembly.
 //!
+//! Reference: Draper, N. R., & Smith, H. (1998). *Applied Regression Analysis*, 3rd ed. Wiley.
 //! Reference: Press, W. H., Teukolsky, S. A., Vetterling, W. T. & Flannery, B. P. (2007).
 //! *Numerical Recipes: The Art of Scientific Computing*, 3rd ed. Cambridge University Press.
 //! Reference: Working, H. & Hotelling, H. (1929). Applications of the theory of error to the
@@ -187,6 +188,18 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
         fits.push((ds.data_set_index, ds.label.clone(), fit, x_from_y_labels));
     }
 
+    let fixed_pt = lin_spec.effective_fixed_point();
+    let exact_zero_resid = |f: &SimpleLinearResult| f.df_residual > 0 && f.sy_x.is_finite() && f.sy_x <= 0.0;
+    let infer_f_cell = |f: &SimpleLinearResult| {
+        if exact_zero_resid(f) || f.df_residual == 0 || !f.f_stat.is_finite() { ResultCell::Empty } else { num_cell(f.f_stat) }
+    };
+    let infer_p_cell = |f: &SimpleLinearResult| {
+        if exact_zero_resid(f) || f.df_residual == 0 || !f.p_value.is_finite() {
+            ResultCell::Empty
+        } else {
+            p_cell_opt_stars(f.p_value, p_fmt, alpha, show_stars)
+        }
+    };
     // Main summary tab across datasets.
     let conf_pct = format_percent_label(options.confidence_level.percent());
     let mut summary_tab = TabBuilder::new("linear_summary", "Best-Fit Values", ResultTabKind::MainSummary)
@@ -195,11 +208,14 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
         .row("Y-intercept", fits.iter().map(|(_, _, f, _)| num_cell(f.intercept)))
         .row("SE of Slope", fits.iter().map(|(_, _, f, _)| num_cell(f.se_slope)))
         .row("SE of Intercept", fits.iter().map(|(_, _, f, _)| num_cell(f.se_intercept)))
-        .row(format!("{conf_pct}% CI Slope"), fits.iter().map(|(_, _, f, _)| ci_cell(f.ci_slope.0, f.ci_slope.1)))
+        .row(
+            format!("{conf_pct}% CI Slope"),
+            fits.iter().map(|(_, _, f, _)| linear_ci_cell(f.sy_x, CiBound::Finite(f.ci_slope.0), CiBound::Finite(f.ci_slope.1))),
+        )
         .row("R squared", fits.iter().map(|(_, _, f, _)| num_cell(f.r_squared)))
         .row("Sy.x", fits.iter().map(|(_, _, f, _)| num_cell(f.sy_x)))
-        .row("F", fits.iter().map(|(_, _, f, _)| num_cell(f.f_stat)))
-        .row("P value", fits.iter().map(|(_, _, f, _)| p_cell_opt_stars(f.p_value, p_fmt, alpha, show_stars)))
+        .row("F", fits.iter().map(|(_, _, f, _)| infer_f_cell(f)))
+        .row("P value", fits.iter().map(|(_, _, f, _)| infer_p_cell(f)))
         .row("Runs test P value", fits.iter().map(|(_, _, f, _)| p_cell_opt_stars(f.runs_test.p_too_few_runs, p_fmt, alpha, show_stars)))
         .row("X-intercept", fits.iter().map(|(_, _, f, _)| opt_num_cell(f.x_intercept)))
         .row(
@@ -208,7 +224,19 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
                 let (lo, hi) = f.x_intercept_ci.to_ci_bounds();
                 linear_ci_cell(f.sy_x, lo, hi)
             }),
-        );
+        )
+        .row(
+            format!("{conf_pct}% CI Y-intercept"),
+            fits.iter().map(|(_, _, f, _)| {
+                if fixed_pt.is_some() {
+                    text_cell("Fixed by constraint")
+                } else {
+                    linear_ci_cell(f.sy_x, CiBound::Finite(f.ci_intercept.0), CiBound::Finite(f.ci_intercept.1))
+                }
+            }),
+        )
+        .row("F (DFn, DFd)", fits.iter().map(|(_, _, f, _)| text_cell(format!("1, {}", f.df_residual))))
+        .row("Equation", fits.iter().map(|(_, _, f, _)| text_cell(format_linear_equation(f.slope, f.intercept, fixed_pt))));
     if lin_spec.standard_addition {
         summary_tab.push_row("Unknown concentration (-X-intercept)", fits.iter().map(|(_, _, f, _)| opt_num_cell(f.standard_addition_concentration)));
         summary_tab.push_row(
@@ -219,26 +247,9 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
             }),
         );
     }
-    if x_filter.is_some() {
-        append_linear_observation_counts(&mut summary_tab, fits.iter().map(|(_, _, f, _)| [f.n, f.n_excluded_by_range, f.df_residual]));
-    }
-    if fits.iter().any(|(_, _, f, _)| f.r_squared.is_nan()) {
-        summary_tab.push_footnote(UNDEFINED_R_SQUARED_NOTE);
-    }
-    if lin_spec.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
-        summary_tab.push_footnote("Replicates within each row were collapsed to unweighted row means (1 observation per row).");
-    }
-    if lin_spec.confidence_bands && lin_spec.working_hotelling_bands {
-        if lin_spec.effective_fixed_point().is_some() {
-            summary_tab.push_footnote(
-                "Simultaneous confidence bands under a fixed-point constraint (1 free parameter) use sqrt(F_{1-alpha; 1, n-1}) = t_{1-alpha/2; n-1}.",
-            );
-        } else {
-            summary_tab.push_footnote(
-                "Simultaneous confidence bands use the Working-Hotelling (1929) multiplier sqrt(2 * F_{1-alpha; 2, n-2}) * SE(y_hat(x)).",
-            );
-        }
-    }
+    // SC-A4.1/SC-A4.2: Always emit observation counts & residual df regardless of X-range filter.
+    append_linear_observation_counts(&mut summary_tab, fits.iter().map(|(_, _, f, _)| [f.n, f.n_excluded_by_range, f.df_residual]));
+    append_linear_summary_footnotes(&mut summary_tab, &fits, &accounting, fixed_pt, lin_spec);
     result.tabs.push(summary_tab.build());
 
     // Multi-line ANCOVA comparison if >1 dataset (for unconstrained or origin-forced models).
@@ -344,6 +355,64 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
     result.observation_accounting = Some(accounting);
     result.status = ResultStatus::UpToDate;
     Ok(result)
+}
+
+fn append_linear_summary_footnotes(
+    summary_tab: &mut TabBuilder,
+    fits: &[(usize, String, SimpleLinearResult, Vec<Option<String>>)],
+    accounting: &ObservationAccounting,
+    fixed_pt: Option<(f64, f64)>,
+    lin_spec: &LinearRegressionSpec,
+) {
+    let total_missing = accounting.omitted_missing.saturating_add(accounting.ignored_non_numeric_cells);
+    if accounting.excluded_cells > 0 || total_missing > 0 {
+        summary_tab.push_footnote(format!(
+            "Observation ledger: {} user-excluded cell(s), {} omitted/missing or non-numeric cell(s), {} excluded by X range filter.",
+            accounting.excluded_cells, total_missing, accounting.omitted_out_of_range
+        ));
+    }
+    if fits.iter().any(|(_, _, f, _)| f.df_residual > 0 && f.sy_x.is_finite() && f.sy_x <= 0.0) {
+        summary_tab.push_footnote("Exact fit (zero residual variance): inferential SE, CI, and F-test unavailable.");
+    }
+    if let Some((x0, y0)) = fixed_pt {
+        let label = if x0 == 0.0 && y0 == 0.0 {
+            String::from("Intercept constrained through the origin (0, 0); Y-intercept CI is fixed by constraint.")
+        } else {
+            format!(
+                "Line constrained through fixed point ({}, {}); Y-intercept CI is fixed by constraint.",
+                format_adaptive_scalar(x0, 6),
+                format_adaptive_scalar(y0, 6)
+            )
+        };
+        summary_tab.push_footnote(label);
+    }
+    if fits.iter().any(|(_, _, f, _)| f.r_squared.is_nan()) {
+        summary_tab.push_footnote(UNDEFINED_R_SQUARED_NOTE);
+    }
+    if lin_spec.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
+        summary_tab.push_footnote("Replicates within each row were collapsed to unweighted row means (1 observation per row).");
+    }
+    if lin_spec.confidence_bands && lin_spec.working_hotelling_bands {
+        if fixed_pt.is_some() {
+            summary_tab.push_footnote(
+                "Simultaneous confidence bands under a fixed-point constraint (1 free parameter) use sqrt(F_{1-alpha; 1, n-1}) = t_{1-alpha/2; n-1}.",
+            );
+        } else {
+            summary_tab.push_footnote(
+                "Simultaneous confidence bands use the Working-Hotelling (1929) multiplier sqrt(2 * F_{1-alpha; 2, n-2}) * SE(y_hat(x)).",
+            );
+        }
+    }
+}
+
+fn format_linear_equation(slope: f64, intercept: f64, fixed_pt: Option<(f64, f64)>) -> String {
+    let b1 = format_adaptive_scalar(slope, 6);
+    match fixed_pt {
+        Some((0.0, 0.0)) => format!("Y = {b1}*X"),
+        Some((x0, y0)) => format!("Y - {} = {b1}*(X - {})", format_adaptive_scalar(y0, 6), format_adaptive_scalar(x0, 6)),
+        None if intercept >= 0.0 => format!("Y = {b1}*X + {}", format_adaptive_scalar(intercept, 6)),
+        None => format!("Y = {b1}*X - {}", format_adaptive_scalar(intercept.abs(), 6)),
+    }
 }
 
 /// Omit zero-width or zero-residual confidence/prediction intervals on sheet tabs while keeping
