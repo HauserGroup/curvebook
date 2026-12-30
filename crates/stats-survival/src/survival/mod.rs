@@ -102,12 +102,18 @@ pub struct KaplanMeierStep {
     pub n_censored: usize,
     /// Kaplan–Meier product-limit survival probability $S(t)$ in `[0, 1]`.
     pub survival: f64,
-    /// Greenwood (1926) asymptotic standard error $\mathrm{SE}[S(t)]$ (`0.0` at $S(t) \in \{0, 1\}$).
+    /// Greenwood (1926) asymptotic standard error $\mathrm{SE}[S(t)]$ (`0.0` before any event at
+    /// $S(t) = 1$; also `0.0` at $S(t) = 0$ where the $n_i = d_i$ Greenwood term is indeterminate
+    /// $0 \times \infty$ and omitted from the cumulative sum, so pointwise CIs are `None`).
     pub greenwood_se: f64,
-    /// Lower endpoint of pointwise confidence interval in `[0, 1]` at configured `ConfidenceLevel` (log-log Kalbfleisch–Prentice or linear plain).
-    pub ci_lower: f64,
-    /// Upper endpoint of pointwise confidence interval in `[0, 1]` at configured `ConfidenceLevel`.
-    pub ci_upper: f64,
+    /// Lower endpoint of pointwise confidence interval in `[0, 1]` at configured `ConfidenceLevel`
+    /// (log-log Kalbfleisch–Prentice or linear plain); `None` when undefined or degenerate at
+    /// survival boundaries ($S(t) = 1$ before any event, $S(t) = 0$ after the risk set drops to
+    /// zero, or when bounds collapse within rounding).
+    pub ci_lower: Option<f64>,
+    /// Upper endpoint of pointwise confidence interval in `[0, 1]` at configured `ConfidenceLevel`;
+    /// `None` when undefined or degenerate at survival boundaries.
+    pub ci_upper: Option<f64>,
 }
 
 const fn default_km_confidence() -> ConfidenceLevel {

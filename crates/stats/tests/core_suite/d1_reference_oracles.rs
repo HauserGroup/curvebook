@@ -1579,14 +1579,14 @@ fn oracle_kaplan_meier_greenwood_and_cox_ph() {
     oracles.assert_assertion(cid, "km_median", km_ll.median_survival.unwrap());
     oracles.assert_assertion(cid, "km_s2", ev_steps_ll[0].survival);
     oracles.assert_assertion(cid, "km_se2", ev_steps_ll[0].greenwood_se);
-    oracles.assert_assertion(cid, "km_ll_lo2", ev_steps_ll[0].ci_lower);
-    oracles.assert_assertion(cid, "km_ll_hi2", ev_steps_ll[0].ci_upper);
-    oracles.assert_assertion(cid, "km_pl_lo2", ev_steps_pl[0].ci_lower);
+    oracles.assert_assertion(cid, "km_ll_lo2", ev_steps_ll[0].ci_lower.unwrap());
+    oracles.assert_assertion(cid, "km_ll_hi2", ev_steps_ll[0].ci_upper.unwrap());
+    oracles.assert_assertion(cid, "km_pl_lo2", ev_steps_pl[0].ci_lower.unwrap());
     oracles.assert_assertion(cid, "km_s12", ev_steps_ll[4].survival);
     oracles.assert_assertion(cid, "km_se12", ev_steps_ll[4].greenwood_se);
-    oracles.assert_assertion(cid, "km_ll_lo12", ev_steps_ll[4].ci_lower);
-    oracles.assert_assertion(cid, "km_pl_lo12", ev_steps_pl[4].ci_lower);
-    oracles.assert_assertion(cid, "km_pl_hi12", ev_steps_pl[4].ci_upper);
+    oracles.assert_assertion(cid, "km_ll_lo12", ev_steps_ll[4].ci_lower.unwrap());
+    oracles.assert_assertion(cid, "km_pl_lo12", ev_steps_pl[4].ci_lower.unwrap());
+    oracles.assert_assertion(cid, "km_pl_hi12", ev_steps_pl[4].ci_upper.unwrap());
 
     let cox_times = [4.0, 4.0, 7.0, 9.0, 9.0, 12.0, 15.0, 18.0, 20.0, 22.0, 25.0, 28.0];
     let cox_ev = [true, true, false, true, true, true, false, true, true, false, true, true];

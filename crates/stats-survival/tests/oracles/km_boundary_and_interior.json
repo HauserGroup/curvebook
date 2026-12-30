@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "generator": "crates/stats-survival/tests/reference/km_boundary_and_interior_oracle.R",
+  "notes": "Independent R 4.6.1 survival 3.8.6 survfit oracle for KM interior steps (0 < S < 1); CurveBook deliberately omits CIs at S in {0, 1}.",
+  "cases": [
+    {
+      "id": "km_leading_censor_ties_and_final_zero_ci95",
+      "kind": "tool",
+      "source": "crates/stats-survival/tests/reference/km_boundary_and_interior_oracle.R (R 4.6.1 survival::survfit)",
+      "inputs": {
+        "times": [1, 2, 4, 6, 6, 8, 10, 12, 15, 18, 20],
+        "events": [false, true, true, true, false, true, false, true, true, false, true]
+      },
+      "settings": {
+        "confidence_percent": 95,
+        "interior_step_indices": [1, 2, 3, 4, 5, 6, 7, 8]
+      },
+      "assertions": [
+        { "name": "interior_times", "expected": [2, 4, 6, 8, 10, 12, 15, 18], "comparator": { "kind": "abs", "tol": 1e-13 } },
+        { "name": "interior_survival", "expected": [0.90000000000000002, 0.79999999999999993, 0.69999999999999996, 0.58333333333333337, 0.58333333333333337, 0.4375, 0.29166666666666663, 0.29166666666666663], "comparator": { "kind": "abs", "tol": 1e-13 } },
+        { "name": "interior_greenwood_se", "expected": [0.094868329805051374, 0.12649110640673517, 0.14491376746189435, 0.16101529717988267, 0.16101529717988267, 0.17473938928205818, 0.16657983849371621, 0.16657983849371621], "comparator": { "kind": "abs", "tol": 1e-13 } },
+        { "name": "interior_loglog_lower", "expected": [0.47300927136205051, 0.40869078163340433, 0.32871659327973485, 0.22978651892398377, 0.22978651892398377, 0.11871521791481772, 0.047055014295071439, 0.047055014295071439], "comparator": { "kind": "abs", "tol": 1e-13 } },
+        { "name": "interior_loglog_upper", "expected": [0.98528139336734311, 0.94587264583891162, 0.89194904122484409, 0.82073949717215611, 0.82073949717215611, 0.72564879212367972, 0.60852648324724667, 0.60852648324724667], "comparator": { "kind": "abs", "tol": 1e-13 } },
+        { "name": "interior_plain_lower", "expected": [0.71406149030863164, 0.55208198707817535, 0.4159742349106747, 0.26774914990074966, 0.26774914990074966, 0.09501709032664174, 0, 0], "comparator": { "kind": "abs", "tol": 1e-13 } },
+        { "name": "interior_plain_upper", "expected": [1, 1, 0.98402576508932516, 0.89891751676591714, 0.89891751676591714, 0.77998290967335826, 0.61815715066484933, 0.61815715066484933], "comparator": { "kind": "abs", "tol": 1e-13 } }
+      ]
+    }
+  ]
+}
