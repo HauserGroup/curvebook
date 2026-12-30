@@ -52,6 +52,8 @@ These questions remain open until checked in the product.
 
 These checks guide implementation and review. They do not report test results. Inspect known examples against the source values, rendered marks and generated text. These checks require no participant recruitment and cannot establish how easily readers understand a design. Start with the [three changes to the six-day experiment](visualisation-philosophy.md#what-should-change-when-the-data-change) to check which differences the figure preserves. The [worked examples](visualisation-philosophy.md#5-worked-comparisons) supply cases a–d.
 
+**Evidence to collect.** Repeat the five [everyday tasks](visualisation-philosophy-scope.md#protect-five-everyday-tasks) at baseline, after the common editing and style changes, and at R38.17. Compare action counts, prompts, manual repairs, focus and saved appearance. R10.24 repeats the 10/8/5 explanation and 4 nM lookup on signed builds with VoiceOver, NVDA and Orca respectively on macOS, Windows and Linux. Record build, OS, reader version, input, spoken result, focus return and any unsupported path. Keep application access separate from exported-document support. These runs remain unverified until evidence is attached.
+
 | Requirements | Review or test |
 |---|---|
 | §§1–2 | Make a three-group graph from a table alone. Check that it shows only observations, means, default intervals, axes and labels. Then remove each optional element from a finished figure in turn and list what a reader could no longer tell or would now misread. |

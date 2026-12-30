@@ -43,6 +43,8 @@ Read [AGENTS.md](../AGENTS.md), [known pitfalls](pitfalls.md), [engineering pitf
 | [MCP server internals](mcp.md) and [control protocol specification](control-protocol.md) | Source builds, client presets, and implementation detail behind the published automation reference |
 | [Localization](localization.md) | Catalog entries, locales, fallback, fonts, and translation review |
 | [Licences](licences.md) | Dependency and asset licence policy (contributor credits live in [CONTRIBUTING.md](../CONTRIBUTING.md#6-licensing-attribution--security)) |
+| [Integrated development plan](development-plan.md) | Start here for the release boundary, parallel claims and evidence shared by science, desktop and figures. |
+| [Capability specifications](specs/README.md) | Prospective clean-room capability specifications (`Before 1.0` / `After 1.0` binary scope), U13/DP2.5 admission test, and explicit product boundaries & non-goals (distinct from as-built `implementation/` references and the claimable [`ROADMAP.md`](ROADMAP.md) PR queue) |
 | Implementation specifications | [Data tables and transforms](implementation/data-tables-and-transforms.md), [statistics](implementation/statistics-implementation.md), [curve fitting](implementation/curve-fitting-implementation.md), [graphing and layouts](implementation/graphing-and-layouts.md), [GUI layout specification](implementation/gui-layout-spec.md), and [scripting and automation](implementation/scripting-and-automation.md) |
 
 ## Status & evidence
@@ -77,6 +79,7 @@ Historical roadmap milestones, legacy ID mappings, and archived evidence records
 | top level | Entry points, gate-checked governance files (`ROADMAP.md`, `STATUS.md`, `gui-workflows.md`), generated `commands.md`, contributor guides the documentation site links to, and the Pages files (`index.html`, `automation.html`, `compare.html`, `faq.html`, `linux.html`, `open-pzfx-files.html`, `privacy.html`, `pzfx-format-specification.html`, `releases.html`, `statistical-methods.html`, `tutorials.html`, `verification.html`, `404.html`, `site.css`) |
 | `reference/` | User documentation rendered to the documentation site |
 | `implementation/` | Domain and desktop GUI layout specifications |
+| `specs/` | Prospective clean-room capability specifications (`Before 1.0` / `After 1.0`) and explicit product boundaries / non-goals (distinct from as-built `implementation/` references and claimable `ROADMAP.md` items) |
 | `evidence/` | Living capability evidence checklists |
 | `release/` | Release and website procedures |
 | `schemas/`, `images/` | Generated schemas and attributed screenshots (manual HTML and `_root/{sitemap.xml,releases.xml,llms.txt,llms-full.txt,agents.md,skill.md,.well-known/mcp/server-card.json}` are generated in CI into `target/docs-manual/` by `.github/workflows/pages.yml`) |

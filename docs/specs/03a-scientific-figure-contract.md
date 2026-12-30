@@ -4,7 +4,7 @@
 
 ## Product decisions and boundaries
 
-The [roadmap](../ROADMAP.md#scientific-figures-and-comparisons-r38) separates pre-1.0 requirements from later extensions. Phase 0 proves accounting first. Ship one complete blocked estimation workflow before 1.0. Extend linked previews, diagnostics and related comparisons through 1.x.
+The [roadmap](../ROADMAP.md#scientific-figures-and-comparisons-r38) separates pre-1.0 requirements from later extensions. Phase 0 proves accounting first. Use the blocked example to establish the result route. Before 1.0 apply it to eligible paired and independent tests, and verify family forests, nested displays and linked diagnostic plots under [spec 03](03-scientific-figure-essentials.md). Extend interactive previews and specialist diagnostics through 1.x.
 
 - Graphing an eligible result opens estimation by default. Running an analysis creates no graph. Table graphs remain descriptive and conventional views stay directly accessible.
 - Resolve suggestions from explicit context. A dismissal applies to the relevant graph and condition across redraws and reopening. Suppress optional advice when consequential warnings need attention. Test that dismissal never changes a result, its presentation or a mandatory qualification.
@@ -110,7 +110,7 @@ Use the record ID as X. Count points independently of the visible portion of the
 
 ## 5. Edit captions without losing the science
 
-Start with ordinary readable text. Let an author edit surrounding prose while linked values or clauses update with their sources. Make ownership visible on focus and available to a screen reader. Keep template syntax out of normal editing. Prototype the interaction before choosing a widget or reusing [template hooks](../../crates/chart-core/src/scales/template_hooks.rs).
+Start with ordinary readable text. Let an author edit surrounding prose while linked values or clauses update with their sources. Make ownership visible on focus and available to a screen reader. Keep template syntax out of normal editing. Reuse typed span bindings and stale-source checks for live equations, result values and explicit file tokens. A dynamic file token needs the author’s choice and never enables export metadata. Prototype the interaction before choosing a widget or reusing [template hooks](../../crates/chart-core/src/scales/template_hooks.rs).
 
 | Author action or source change | Expected behaviour |
 |---|---|
@@ -148,7 +148,7 @@ For SVG check whether the title is accompanied by a useful description. For PDF 
 
 1. **Scientific invariance.** Check source and result identities as well as numerical equality before and after palette, typography, size, legend and style-copy changes. Permit changed placement and disclosed aggregation. Test selection, analytical transformation and display-only transformation as distinct operations.
 2. **Durable state.** List facts that cannot be regenerated after reopen. Test identity after duplication, deletion, undo and panel rearrangement. Measure the cost of retaining membership on a large table and avoid copying full source rows per mark.
-3. **Measurement storage.** Compare cell-level qualifiers and sparse bindings for ordinary numeric memory cost, sorting, copying, missing visits with no cell, imputation provenance, text round trips and older readers. Keep expected visits independent of measured values. Follow the [file format rules](../file-formats.md) for migration and newer-file protection.
+3. **Future measurement storage.** Before rc.1 verify that later bounds, visits, imputation and dates can be added without reinterpreting existing cells. Under R38.28–29 compare sparse and cell-level representations for memory use, sorting, copying, text round trips and older readers. Keep expected visits independent of measured values. Follow the [file format rules](../file-formats.md).
 4. **Accessible evidence.** Demonstrate the 10/8/5 reconciliation, then check the signed 4 nM gap in the next workflow with no project open. Record the reader, format and steps. Distinguish a verified gap from an untested path.
 5. **Scope boundary.** If the visibility example needs a missing analysis fact, identify its owner and the smallest change that would supply it. Defer speculative fields, new crates and general APIs until a second workflow demonstrates the need.
 

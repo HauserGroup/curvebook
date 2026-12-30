@@ -1,6 +1,6 @@
 # R38 · From observations to a scientific figure
 
-**Product scope.** The [R38 roadmap](ROADMAP.md#scientific-figures-and-comparisons-r38) assigns implementation and verification. The [Visualisation Philosophy](visualisation-philosophy.md) sets policy. The [issue log](visualisation-philosophy-issues.md) records evidence and outstanding checks. The [scientific figure contract](implementation/scientific-figure-contract.md) describes how to deliver the first examples. These are agreed product decisions. Delivery and verification remain pending unless recorded in the roadmap.
+**Product scope.** The [R38 roadmap](ROADMAP.md#scientific-figures-and-comparisons-r38) assigns implementation and verification. The [Visualisation Philosophy](visualisation-philosophy.md) sets policy. The [issue log](visualisation-philosophy-issues.md) records evidence and outstanding checks. The [scientific figure contract](specs/03a-scientific-figure-contract.md) describes how to deliver the first examples. These are agreed product decisions. Delivery and verification remain pending unless recorded in the roadmap.
 
 ## 1. Product ambition
 
@@ -66,11 +66,11 @@ Keep study design optional and reusable. The scientist may declare allocation, b
 | Methods report | Reproduce the analysis | Retain settings, methods, version and exclusion history. Include display details only for a specified figure when available. |
 | Inspector | Check a decision or change it | Follow sources, inspect defaults, review edited captions and resolve missing information. Keep optional advice quiet and dismissible. |
 
-**One scene per composition.** Keep labels by default across screen and export. An author may choose a previewed composition with a visible caption carrying duplicate labels. The exported scene must match that preview. See the [output contexts](implementation/scientific-figure-contract.md#6-output-contexts-and-the-shared-scene).
+**One scene per composition.** Keep labels by default across screen and export. An author may choose a previewed composition with a visible caption carrying duplicate labels. The exported scene must match that preview. See the [output contexts](specs/03a-scientific-figure-contract.md#6-output-contexts-and-the-shared-scene).
 
 For every addition, identify the misunderstanding it prevents. Remove it in review and try the same reader task again. If the task remains equally accurate, clear and accessible, leave it out. A skipped value needs an explanation even when removing the warning makes the page look cleaner.
 
-## 3. Four workflows in delivery order
+## 3. Four workflows in review order
 
 Use the [worked comparisons](visualisation-philosophy.md#5-worked-comparisons) as shared inputs. Start each check with a question and a known answer. By the end of Phase 2, exercise entry, graph creation, a consequential edit, save and reopen, standalone and captioned export, and recovery through assistive technology. These are acceptance targets, not product test results.
 
@@ -127,7 +127,7 @@ Complete the caption from the selected analysis. Identify interval level and cov
 
 ### Phase 0 · Reconcile ten responses
 
-Run workflow 1 with the [specified inputs](implementation/scientific-figure-contract.md#a-checkable-visibility-fixture). Record existing behaviour and untested paths separately. Resolve only the source selection, counting unit, fit membership, display reasons and caption facts this case needs. Agree the shared-scene rule and the stored form of an author edit. Investigate measurement storage in parallel.
+Run workflow 1 with the [specified inputs](specs/03a-scientific-figure-contract.md#a-checkable-visibility-fixture). Record existing behaviour and untested paths separately. Resolve only the source selection, counting unit, fit membership, display reasons and caption facts this case needs. Agree the shared-scene rule and the stored form of an author edit. Check whether future measurement states can be added safely. Defer their representation to Phase 4.
 
 **Exit when** changing the display scale changes visibility without changing the fit. Reconcile the figure, caption, accessible description, exact values and figure-specific methods account. Save the evidence for VPD7. Probe the dose gap next for VPD2 before adding any new export machinery.
 
@@ -145,13 +145,13 @@ These changes can proceed alongside the first workflow. Preserve saved figures a
 
 ### Phase 2 · Complete the four workflows
 
-Follow visibility with the dose gap, nested cultures and blocked experiment in that order. Deliver the workflows through desktop and headless paths, including generated and edited captions, accessible values, methods reporting, standalone PNG and SVG, and a DOCX with visible caption. Check one document with a screen reader and record the application and version. Include a detached image and an edited caption missing an interval definition. Both must still identify the interval.
+Prove visibility first. Deliver the blocked result and nested display before 1.0. The dose-gap preview and full cross-output review follow in 1.x. Deliver the workflows through desktop and headless paths, including generated and edited captions, accessible values, methods reporting, standalone PNG and SVG, and a DOCX with visible caption. Check one document with a screen reader and record the application and version. Include a detached image and an edited caption missing an interval definition. Both must still identify the interval.
 
 **Exit when** all four workflows pass the review in section 5. Close VPD9 only after exported captions explain manual and filtered selections, including any threshold, and the count remains on the figure. Document unsupported combinations before extending the model.
 
 ### Phase 3 · Extend VP2 to related scientific questions
 
-Use the same route from selection to comparison, supporting values and back. Expand only where the [comparison rules](implementation/scientific-figure-contract.md#comparison-actions-and-their-limits) are met.
+Use the same route from selection to comparison, supporting values and back. Expand only where the [comparison rules](specs/03a-scientific-figure-contract.md#comparison-actions-and-their-limits) are met.
 
 | Scientist asks | Direct action | Evidence of success |
 |---|---|---|
@@ -179,7 +179,7 @@ Show direction at each reported bound. Keep missed visits distinct from unschedu
 
 Support keyboard and screen-reader travel from overview through panel, series and group to observation, back to the same parent and on to the source table. Preserve focus across updates or explain when the selected item disappeared.
 
-Check single-series category shapes against overlapping series, direct labels and legend order at crossings, horizontal alternatives for long labels, and histogram bin width in data units. Test equal physical distance per unit inside unequal-span identity plots. Check each diverging arm, balance, sign recovery, missing values and key reversal. Retain sequential direction. Leave optimal leaf ordering with R24.1. Bring any proposal for universal grid spacing or a new palette direction to [Figure Design](figure-design.md) with print evidence.
+Check single-series category shapes against overlapping series, direct labels and legend order at crossings, horizontal alternatives for long labels, and histogram bin width in data units. Test equal physical distance per unit inside unequal-span identity plots. Check each diverging arm, balance, sign recovery, missing values and key reversal. Retain sequential direction. Track optimal leaf ordering under R40.51. Bring any proposal for universal grid spacing or a new palette direction to [Figure Design](figure-design.md) with print evidence.
 
 ## 5. Review every delivery
 
@@ -210,8 +210,8 @@ Keep numerical tests, visual inspection and actual assistive-technology checks s
 
 ## 6. Release commitments
 
-**Before 1.0**, deliver the scientific figure contract, observation accounting, essential mark corrections, reusable study and quantity declarations, generated and edited captions, accessible descriptions and exact values, and one complete estimation-first result workflow. Verify the first graph at publication size. Settle storage and older-reader implications for study design, captions and detection limits before rc.1 under [R14.9](ROADMAP.md#r149-10-stability-freeze-desktop-triage-and-release-candidate-soak-10-gate).
+**Before 1.0**, deliver the scientific figure contract, observation accounting, essential mark corrections, reusable study and quantity declarations, generated and edited captions, accessible descriptions and exact values, and estimation-first result workflows. Prove the blocked example first, then paired and independent tests, complete comparison families, nested unit displays, diagnostic views and publication controls under [spec 03](specs/03-scientific-figure-essentials.md). Verify the first graph at publication size. Settle storage and older-reader implications for study design and captions, and check future compatibility for detection limits before rc.1 under [R14.9](ROADMAP.md#r149-10-stability-freeze-desktop-triage-and-release-candidate-soak-10-gate).
 
 **Through 1.x**, extend comparison previews, inspector suggestions, nested and specialist workflows, advanced navigation, measurement status, layouts and export formats. The [roadmap](ROADMAP.md#scientific-figures-and-comparisons-r38) defines the release boundary. Phases group related work and can span releases.
 
-R38 owns comparison disclosure (SPD19 / VPD9) and uncertainty labelling (FD24 / FD25). Other R24.1 work stays deferred. The [statistical](statistical-philosophy.md), [figure](figure-design.md) and [interaction](design-philosophy.md) specifications retain their respective rules.
+R38 owns comparison disclosure (SPD19 / VPD9) and uncertainty labelling (FD24 / FD25). The [development plan](development-plan.md) assigns the other figure capabilities and keeps residual R24 work separate. The [statistical](statistical-philosophy.md), [figure](figure-design.md) and [interaction](design-philosophy.md) specifications retain their respective rules.
