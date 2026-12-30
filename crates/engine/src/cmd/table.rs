@@ -11,6 +11,7 @@ mod schema;
 pub mod simulate;
 mod sort_rows;
 mod structure;
+pub mod study_design;
 pub mod subcolumn_mode;
 pub mod table_options;
 #[cfg(test)]
@@ -61,6 +62,8 @@ pub(crate) use sort_rows::exec_sort_rows;
 pub use structure::{DuplicateColumnParams, InsertColumnParams, InsertRowsParams};
 pub(crate) use structure::{exec_duplicate_column, exec_insert_column, exec_insert_rows};
 use structure::{remap_after_insert_rows, validate_outbound_live_links_on_insert_rows};
+pub use study_design::SetStudyDesignParams;
+pub(crate) use study_design::{apply_study_design_defaults_for_new_analysis, exec_set_study_design};
 pub use subcolumn_mode::SetSubcolumnModeParams;
 pub use table_options::{
     ColumnDesignHintInput, SetColumnDesignHintParams, SetGroupedStructureParams, SetRowTitlesExpandedParams, SetXyModeParams,

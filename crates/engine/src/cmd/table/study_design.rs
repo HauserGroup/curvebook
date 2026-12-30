@@ -1,0 +1,108 @@
+//! Engine command `table.setStudyDesign` and new-analysis default propagation (`R38.7`).
+
+use curvebook_doc::{AnalysisKind, AnalysisSpec, ProjectDocument, StudyDeclaration, StudySourceRef, TableArchetype};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::cmd::Ctx;
+use crate::cmd::helpers::{parse_sheet_id, require_unfrozen_data_sheet_mut};
+use crate::{CommandOutcome, EngineError};
+
+/// Parameters for `table.setStudyDesign` (`R38.7`).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetStudyDesignParams {
+    /// Target data sheet identifier.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Reusable study-role and quantity declaration (`null` clears the declaration).
+    #[serde(default)]
+    #[schemars(with = "Option<serde_json::Value>")]
+    pub study_design: Option<StudyDeclaration>,
+}
+
+/// Set or clear the optional reusable [`StudyDeclaration`] on a [`DataSheet`](curvebook_doc::DataSheet).
+///
+/// Changes never rewrite or recalculate existing analyses; compatible defaults are copied into
+/// **new** analyses only.
+pub(crate) fn exec_set_study_design(ctx: &mut Ctx<'_>, p: SetStudyDesignParams) -> Result<CommandOutcome, EngineError> {
+    let sheet_id = parse_sheet_id(&p.sheet_id)?;
+    let normalized = p.study_design.filter(|sd| !sd.is_empty());
+    if let Some(ref sd) = normalized {
+        sd.validate()?;
+    }
+
+    let ds = require_unfrozen_data_sheet_mut(&mut ctx.session.doc, &sheet_id)?;
+    let col_count = ds.archetype.column_count();
+    let conflicts = normalized.as_ref().map_or_else(Vec::new, |sd| sd.conflicts(col_count));
+    if ds.study_design == normalized {
+        return Ok(CommandOutcome::read_only(
+            "table.setStudyDesign",
+            format!("study design of `{}` is unchanged", sheet_id.as_str()),
+            json!({
+                "sheet_id": sheet_id.as_str(),
+                "study_design": ds.study_design,
+                "conflicts": conflicts,
+                "changed": false,
+                "recalculated_sheets": 0_usize,
+            }),
+        ));
+    }
+
+    ds.study_design = normalized;
+    let payload = json!({
+        "sheet_id": sheet_id.as_str(),
+        "study_design": ds.study_design,
+        "conflicts": conflicts,
+        "changed": true,
+        "recalculated_sheets": 0_usize,
+    });
+    Ok(CommandOutcome::mutated("table.setStudyDesign", format!("updated study design on `{}`", sheet_id.as_str()), payload))
+}
+
+/// Copy compatible defaults from the source sheet's [`StudyDeclaration`] into a **new** analysis
+/// specification only when the caller did not supply an explicit binding.
+///
+/// Broken or out-of-range bindings are never copied silently.
+pub(crate) fn apply_study_design_defaults_for_new_analysis(doc: &ProjectDocument, spec: &mut AnalysisSpec, combined: &serde_json::Value) {
+    let Some(ref src_id) = spec.source_sheet_id else {
+        return;
+    };
+    let Some(ds) = doc.data_sheet(src_id) else {
+        return;
+    };
+    let Some(ref sd) = ds.study_design else {
+        return;
+    };
+    let TableArchetype::MultipleVariables(mv) = &ds.archetype else {
+        return;
+    };
+    let col_count = mv.variables.len();
+    let has_explicit =
+        |key: &str| combined.get(key).is_some_and(|v| !v.is_null()) || combined.get("spec").and_then(|s| s.get(key)).is_some_and(|v| !v.is_null());
+    let valid_col = |binding: Option<&StudySourceRef>| match binding {
+        Some(StudySourceRef::Column { col } | StudySourceRef::Level { col, .. }) if *col < col_count => Some(*col),
+        _ => None,
+    };
+
+    match &mut spec.kind {
+        AnalysisKind::TwoGroupComparison(tg) => {
+            if !has_explicit("mv_group_column")
+                && tg.mv_group_column.is_none()
+                && let Some(col) = valid_col(sd.allocation.as_ref())
+            {
+                tg.mv_group_column = Some(col);
+            }
+        }
+        AnalysisKind::CompetingRisks(cr) => {
+            if !has_explicit("group_column")
+                && cr.group_column.is_none()
+                && let Some(col) = valid_col(sd.allocation.as_ref())
+            {
+                cr.group_column = Some(col);
+            }
+        }
+        _ => {}
+    }
+}

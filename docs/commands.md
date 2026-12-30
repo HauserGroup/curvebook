@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 153
+Registered commands: 154
 
 ## Project & Files (`project`)
 
@@ -607,6 +607,14 @@ Registered commands: 153
 - **Summary:** Persist whether the Row Titles stub column is visibly expanded on an XY, Column, Survival, MultipleVariables, or Nested table.
 - **Beginner note:** Shows or hides the Row Titles column in the document so the choice saves with the project.
 - **Parameters:** `expanded*` (boolean), `sheet_id*` (string)
+
+### `table.setStudyDesign` — Set Study Design
+
+- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
+- **Menu:** `Change/Study Design`
+- **Summary:** Set or clear optional reusable study-role and quantity declarations on a data table without rewriting existing analyses.
+- **Beginner note:** Bind allocation, block, parent, replication unit, quantity, reference, and normalization to stable sources for new analyses.
+- **Parameters:** `sheet_id*` (string), `study_design` (any, default `null`)
 
 ### `table.setSubcolumnMode` — Set Subcolumn Mode
 

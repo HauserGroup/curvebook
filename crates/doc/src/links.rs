@@ -71,6 +71,9 @@ pub struct DataSheet {
     /// Optional table- and cell-level formatting metadata preserved from interchange imports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format_metadata: Option<crate::TableFormatMetadata>,
+    /// Optional reusable study-role and quantity declaration (`R38.7`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub study_design: Option<crate::StudyDeclaration>,
 }
 
 #[derive(serde::Deserialize)]
@@ -91,6 +94,8 @@ pub(crate) struct RawDataSheet {
     origin: Option<crate::ids::SheetOrigin>,
     #[serde(default)]
     format_metadata: Option<crate::TableFormatMetadata>,
+    #[serde(default)]
+    study_design: Option<crate::StudyDeclaration>,
 }
 
 impl DataSheet {
@@ -117,6 +122,7 @@ impl DataSheet {
             plate_well_origins: raw.plate_well_origins,
             origin: raw.origin,
             format_metadata: raw.format_metadata,
+            study_design: raw.study_design.filter(|sd| !sd.is_empty()),
         }
     }
 
@@ -160,6 +166,7 @@ impl DataSheet {
             plate_well_origins: Vec::new(),
             origin: None,
             format_metadata: None,
+            study_design: None,
         };
         sheet.validate()?;
         Ok(sheet)
@@ -221,6 +228,9 @@ impl DataSheet {
         if let Some(fmt) = &self.format_metadata {
             fmt.validate(self.archetype.kind(), self.archetype.row_count(), self.archetype.column_count())?;
         }
+        if let Some(sd) = &self.study_design {
+            sd.validate()?;
+        }
         Ok(())
     }
 
@@ -260,6 +270,9 @@ impl DataSheet {
             }
             if let Some(fmt) = &mut self.format_metadata {
                 fmt.validate_with_mode(self.archetype.kind(), self.archetype.row_count(), self.archetype.column_count(), mode, warnings)?;
+            }
+            if let Some(sd) = &mut self.study_design {
+                sd.validate_with_mode(mode, warnings)?;
             }
         }
         self.validate()
@@ -746,6 +759,14 @@ impl DataSheet {
         Ok(materialized_x)
     }
 
+    /// Update column bindings in `study_design` across column insert, delete, or reorder; deleted
+    /// targets become explicit [`StudySourceRef::Broken`](crate::StudySourceRef::Broken) conflicts.
+    pub fn map_study_design_columns(&mut self, map_col: impl FnMut(usize) -> Option<usize>) {
+        if let Some(sd) = &mut self.study_design {
+            sd.map_columns(map_col);
+        }
+    }
+
     /// Delete the strictly ascending, deduplicated column indices in `deleted_cols_sorted` across
     /// both the table archetype and sheet-level column-indexed metadata (`exclusion_notes`,
     /// `plate_well_origins`, `format_metadata`, and `linked_regions`).
@@ -785,6 +806,7 @@ impl DataSheet {
             fmt.map_columns(map_col);
             fmt.fit_to_table(rows, cols);
         });
+        self.map_study_design_columns(map_col);
         for region in &mut self.linked_regions {
             if let Some(nc) = map_col(region.target_range.start.col) {
                 region.target_range.start.col = nc;

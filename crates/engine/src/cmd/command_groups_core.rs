@@ -919,6 +919,18 @@ macro_rules! with_core_engine_commands {
                     effects: Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT),
                     enabled: helpers::has_data_sheet,
                 },
+                TableSetStudyDesign => {
+                    id: "table.setStudyDesign",
+                    params: table::SetStudyDesignParams,
+                    exec: table::exec_set_study_design,
+                    path_access: none,
+                    label: "Set Study Design",
+                    menu_path: "Change/Study Design",
+                    summary: "Set or clear optional reusable study-role and quantity declarations on a data table without rewriting existing analyses.",
+                    beginner: "Bind allocation, block, parent, replication unit, quantity, reference, and normalization to stable sources for new analyses.",
+                    effects: Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT),
+                    enabled: helpers::has_data_sheet,
+                },
                 TableSimulateXy => {
                     id: "table.simulateXy",
                     params: table::SimulateXyParams,

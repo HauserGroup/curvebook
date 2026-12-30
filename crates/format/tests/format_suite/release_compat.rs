@@ -621,3 +621,74 @@ fn storage_contract_migration_future_refusal_and_reopen_preserves_legacy_default
         Err(FormatError::UnsupportedSchemaVersion { version, max_supported }) if version == future_ver && max_supported == CURRENT_SCHEMA_VERSION
     ));
 }
+
+#[test]
+fn study_design_v17_migration_v18_roundtrip_and_future_refusal() {
+    use curvebook_doc::{CURRENT_SCHEMA_VERSION, StudyNormalizationBasis, StudySourceRef};
+
+    // 1. A schema-v17 archive lacking `study_design` migrates cleanly to v18 with `None` (zero overhead).
+    let mut legacy = ProjectDocument::new("V17 Study").unwrap();
+    legacy
+        .add_data_sheet(
+            DataSheet::new("d-legacy", "Legacy", TableArchetype::MultipleVariables(curvebook_doc::MultipleVariablesTable::new(4, 3).unwrap()))
+                .unwrap(),
+        )
+        .unwrap();
+    let legacy_bytes = save_project_bytes(&legacy).unwrap();
+    let v17_bytes = rewrite_archive_doc_json(&legacy_bytes, |raw| {
+        let mut v: Value = serde_json::from_str(raw).unwrap();
+        v["schema_version"] = json!(17);
+        serde_json::to_string(&v).unwrap()
+    });
+    let migrated = open_project_bytes(&v17_bytes).expect("migrate v17 -> v18");
+    assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
+    assert!(migrated.data_sheets[0].study_design.is_none());
+
+    // 2. Round-trip unnamed groups, nested cultures, day blocks, and normalization basis through v18 archive.
+    let mut doc = ProjectDocument::new("Nested Culture Study").unwrap();
+    let mut mv = curvebook_doc::MultipleVariablesTable::new(5, 4).unwrap();
+    mv.variables[0].title = String::new(); // unnamed group column
+    mv.variables[1].title = String::from("Culture");
+    mv.variables[2].title = String::from("Donor");
+    mv.variables[3].title = String::from("DayBlock");
+    mv.variables[4].title = String::from("Viability");
+    let mut ds = DataSheet::new("d-nested", "Assay", TableArchetype::MultipleVariables(mv)).unwrap();
+    ds.study_design = Some(curvebook_doc::StudyDeclaration {
+        allocation: Some(StudySourceRef::Level { col: 0, level_index: Some(0), label: None }),
+        block: Some(StudySourceRef::Column { col: 3 }),
+        parent: Some(StudySourceRef::Column { col: 1 }),
+        independent_unit: Some(StudySourceRef::Column { col: 2 }),
+        quantity_label: Some(String::from("Viability")),
+        units: Some(String::from("%")),
+        reference_group: Some(StudySourceRef::Level { col: 0, level_index: Some(1), label: None }),
+        normalization_basis: Some(StudyNormalizationBasis::Reference { source: StudySourceRef::Level { col: 0, level_index: Some(1), label: None } }),
+    });
+    doc.add_data_sheet(ds).unwrap();
+    let saved = save_project_bytes(&doc).expect("save v18 study_design archive");
+    let reopened = open_project_bytes(&saved).expect("reopen v18 study_design archive");
+    assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
+    assert_eq!(reopened.data_sheets[0].study_design, doc.data_sheets[0].study_design);
+
+    // 3. An older reader refuses `CURRENT_SCHEMA_VERSION + 1`.
+    let future_bytes = rewrite_archive_doc_json(&saved, |raw| {
+        let mut v: Value = serde_json::from_str(raw).unwrap();
+        v["schema_version"] = json!(CURRENT_SCHEMA_VERSION + 1);
+        serde_json::to_string(&v).unwrap()
+    });
+    let zip = ZipArchive::from_bytes(&future_bytes).unwrap();
+    let mut manifest: Value = serde_json::from_str(zip.get_utf8("manifest.json").unwrap().unwrap()).unwrap();
+    manifest["schema_version"] = json!(CURRENT_SCHEMA_VERSION + 1);
+    let mut zw = ZipWriter::new();
+    for (name, payload) in zip.iter() {
+        if name != "manifest.json" {
+            zw.add_file(name, payload.to_vec()).unwrap();
+        }
+    }
+    zw.add_file("manifest.json", serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let future_archive = zw.finish().unwrap();
+    assert!(matches!(
+        open_project_bytes(&future_archive),
+        Err(FormatError::UnsupportedSchemaVersion { version, max_supported })
+            if version == CURRENT_SCHEMA_VERSION + 1 && max_supported == CURRENT_SCHEMA_VERSION
+    ));
+}

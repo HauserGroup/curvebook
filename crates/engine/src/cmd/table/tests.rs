@@ -628,3 +628,126 @@ fn verifier_regressions_delete_ba_poison_broken_dependents_and_mv_xy_subset() ->
     assert!((nl_after.lookup_scalar("Slope", Some(1)).unwrap() - slope_before).abs() < 1e-6);
     Ok(())
 }
+
+#[test]
+fn set_study_design_propagates_to_new_analyses_only_handles_rename_insert_delete_and_undo() -> Result<(), String> {
+    use curvebook_doc::{AnalysisKind, StudyDeclaration, StudyNormalizationBasis, StudyRoleSlot, StudySourceRef};
+
+    let mut s = Session::new();
+    s.execute(
+        "sheet.createData",
+        json!({
+            "sheet_id": "mv-sd",
+            "kind": "multiple_variables",
+            "cols": 4,
+            "rows": 4,
+            "variables": [
+                { "title": "Group", "role": "categorical" },
+                { "title": "Day", "role": "categorical" },
+                { "title": "Culture", "role": "categorical" },
+                { "title": "Response", "role": "continuous" }
+            ]
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    for (r, (g, d, c, y)) in
+        [("Ctrl", "D1", "C1", 10.0), ("Ctrl", "D2", "C2", 12.0), ("Drug", "D1", "C3", 20.0), ("Drug", "D2", "C4", 22.0)].into_iter().enumerate()
+    {
+        s.execute(
+            "table.setCells",
+            json!({
+                "sheet_id": "mv-sd",
+                "edits": [
+                    { "row": r, "col": 0, "value": g },
+                    { "row": r, "col": 1, "value": d },
+                    { "row": r, "col": 2, "value": c },
+                    { "row": r, "col": 3, "value": y }
+                ]
+            }),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    // Create an existing analysis BEFORE setting study_design.
+    s.execute(
+        "stats.run",
+        json!({
+            "sheet_id": "res-existing",
+            "source_sheet_id": "mv-sd",
+            "kind": "unpaired_t",
+            "mv_group_column": 1,
+            "mv_response_column": 3
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+
+    // Set study_design (allocation = col 0, block = col 1, parent = col 2, units = "%", reference = level "Ctrl").
+    let decl = StudyDeclaration {
+        allocation: Some(StudySourceRef::Column { col: 0 }),
+        block: Some(StudySourceRef::Column { col: 1 }),
+        parent: Some(StudySourceRef::Column { col: 2 }),
+        independent_unit: Some(StudySourceRef::Column { col: 2 }),
+        quantity_label: Some(String::from("Response")),
+        units: Some(String::from("%")),
+        reference_group: Some(StudySourceRef::Level { col: 0, level_index: Some(0), label: Some(String::from("Ctrl")) }),
+        normalization_basis: Some(StudyNormalizationBasis::Reference {
+            source: StudySourceRef::Level { col: 0, level_index: Some(0), label: Some(String::from("Ctrl")) },
+        }),
+    };
+    let out = s.execute("table.setStudyDesign", json!({ "sheet_id": "mv-sd", "study_design": decl })).map_err(|e| e.to_string())?;
+    assert_eq!(out.payload["recalculated_sheets"], json!(0));
+    assert_eq!(out.payload["conflicts"], json!([]));
+
+    // Existing analysis MUST NOT be rewritten.
+    let existing = s.document().result_sheet(&SheetId::new("res-existing")).ok_or("missing res-existing")?;
+    assert!(matches!(&existing.analysis.kind, AnalysisKind::TwoGroupComparison(tg) if tg.mv_group_column == Some(1)));
+
+    // New analysis without explicit `mv_group_column` copies compatible default (col 0).
+    s.execute(
+        "stats.run",
+        json!({
+            "sheet_id": "res-new",
+            "source_sheet_id": "mv-sd",
+            "kind": "unpaired_t",
+            "mv_response_column": 3
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    let new_res = s.document().result_sheet(&SheetId::new("res-new")).ok_or("missing res-new")?;
+    assert!(matches!(&new_res.analysis.kind, AnalysisKind::TwoGroupComparison(tg) if tg.mv_group_column == Some(0)));
+
+    // Renaming column title keeps stable column-index binding unchanged; recoding level updates Level::label.
+    s.execute("table.setTitles", json!({ "sheet_id": "mv-sd", "titles": ["Arm", "Day", "Culture", "Response"] })).map_err(|e| e.to_string())?;
+    s.execute("table.recodeLevels", json!({ "sheet_id": "mv-sd", "col": 0, "mappings": { "Ctrl": "Vehicle" } })).map_err(|e| e.to_string())?;
+    {
+        let sd = s.document().data_sheet(&SheetId::new("mv-sd")).and_then(|d| d.study_design.as_ref()).ok_or("missing study_design")?;
+        assert_eq!(sd.allocation, Some(StudySourceRef::Column { col: 0 }));
+        assert_eq!(sd.reference_group, Some(StudySourceRef::Level { col: 0, level_index: Some(0), label: Some(String::from("Vehicle")) }));
+    }
+
+    // Inserting a column at index 0 shifts all bound column indices right by 1 without creating conflicts.
+    s.execute("table.insertColumn", json!({ "sheet_id": "mv-sd", "at_col": 0, "title": "Note" })).map_err(|e| e.to_string())?;
+    {
+        let sd = s.document().data_sheet(&SheetId::new("mv-sd")).and_then(|d| d.study_design.as_ref()).ok_or("missing study_design")?;
+        assert_eq!(sd.allocation, Some(StudySourceRef::Column { col: 1 }));
+        assert_eq!(sd.block, Some(StudySourceRef::Column { col: 2 }));
+        assert!(sd.conflicts(5).is_empty());
+    }
+
+    // Deleting bound block column (now col 2) flags a Broken conflict instead of rebinding silently.
+    s.execute("table.deleteColumns", json!({ "sheet_id": "mv-sd", "cols": [2] })).map_err(|e| e.to_string())?;
+    {
+        let sd = s.document().data_sheet(&SheetId::new("mv-sd")).and_then(|d| d.study_design.as_ref()).ok_or("missing study_design")?;
+        let conflicts = sd.conflicts(4);
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].slot, StudyRoleSlot::Block);
+        assert!(matches!(sd.block, Some(StudySourceRef::Broken { previous_col: Some(2), .. })));
+    }
+
+    // Undo of `table.setStudyDesign` restores previous declaration cleanly.
+    s.execute("table.setStudyDesign", json!({ "sheet_id": "mv-sd", "study_design": null })).map_err(|e| e.to_string())?;
+    assert!(s.document().data_sheet(&SheetId::new("mv-sd")).and_then(|d| d.study_design.as_ref()).is_none());
+    s.execute("edit.undo", json!({})).map_err(|e| e.to_string())?;
+    assert!(s.document().data_sheet(&SheetId::new("mv-sd")).and_then(|d| d.study_design.as_ref()).is_some());
+    Ok(())
+}

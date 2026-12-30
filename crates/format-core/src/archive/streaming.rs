@@ -700,6 +700,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for LegacyDataSheetSeed<'_> {
                 let mut plate_well_origins: Option<Vec<PlateCellOrigin>> = None;
                 let mut origin: Option<Option<curvebook_doc::SheetOrigin>> = None;
                 let mut format_metadata: Option<Option<curvebook_doc::TableFormatMetadata>> = None;
+                let mut study_design: Option<Option<curvebook_doc::StudyDeclaration>> = None;
 
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
@@ -744,6 +745,10 @@ impl<'de> serde::de::DeserializeSeed<'de> for LegacyDataSheetSeed<'_> {
                                 max_total,
                             ))?);
                         }
+                        "study_design" => {
+                            study_design =
+                                Some(map.next_value_seed(BoundedTypedSeed::<Option<curvebook_doc::StudyDeclaration>>::new(self.0, 64, 256))?);
+                        }
                         _ => {
                             self.0.dom_budget.charge(0, key.len().saturating_add(64)).map_err(serde::de::Error::custom)?;
                             let _ = map.next_value_seed(BoundedValueSeed(&mut self.0.dom_budget))?;
@@ -764,6 +769,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for LegacyDataSheetSeed<'_> {
                     plate_well_origins: plate_well_origins.unwrap_or_default(),
                     origin: origin.unwrap_or(None),
                     format_metadata: format_metadata.unwrap_or(None),
+                    study_design: study_design.unwrap_or(None).filter(|sd| !sd.is_empty()),
                 };
                 sheet.validate_with_mode(self.0.validation_mode, &mut self.0.warnings).map_err(serde::de::Error::custom)?;
                 sheet.validate_finite_metadata_with_mode(self.0.validation_mode, &mut self.0.warnings).map_err(serde::de::Error::custom)?;

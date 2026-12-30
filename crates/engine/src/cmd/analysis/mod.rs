@@ -554,9 +554,12 @@ fn exec_analysis_with_domain(
 
     validate_transform_graph_params(command_id, &parsed)?;
     let combined = params_to_combined_value(&parsed);
-    let spec = build_analysis_spec(doc, &path_policy, &parsed, &combined, domain)?;
+    let mut spec = build_analysis_spec(doc, &path_policy, &parsed, &combined, domain)?;
     let sheet_id = spec.id.clone();
     let overwrite = parsed.overwrite.unwrap_or(false);
+    if !overwrite || doc.sheet_section(&sheet_id).is_none() {
+        crate::cmd::table::apply_study_design_defaults_for_new_analysis(doc, &mut spec, &combined);
+    }
     let wants_create_graph = command_id == "transform.run" && parsed.create_graph.unwrap_or(false);
     let explicit_graph_id = if wants_create_graph {
         let candidate_graph_id = parsed.graph_sheet_id.as_deref().map(parse_sheet_id).transpose()?;

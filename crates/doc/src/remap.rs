@@ -218,6 +218,9 @@ pub fn remap_analysis_kind_references(kind: &mut AnalysisKind, remap: &BTreeMap<
 
 fn remap_data_sheet_references(ds: &mut DataSheet, remap: &BTreeMap<SheetId, SheetId>) {
     apply_opt_sheet_remap(&mut ds.info_sheet_id, remap);
+    if let Some(sd) = &mut ds.study_design {
+        sd.remap_sheet_ids(remap);
+    }
     for region in &mut ds.linked_regions {
         if let LinkSource::InternalSheet { ref mut sheet_id, .. } = region.spec.source {
             apply_sheet_remap(sheet_id, remap);
