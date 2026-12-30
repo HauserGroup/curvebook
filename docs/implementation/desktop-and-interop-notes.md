@@ -2,6 +2,23 @@
 
 > **Tier 3 internal engineering notes (unpublished).** Captured `2026-12-30` from a cross-project engineering review of pure-Rust `egui` / `wgpu` desktop spreadsheet architectures. Every recommendation is written as an independent CurveBook requirement against CurveBook's actual files and roadmap items (`R30.9`, `R24.1`, `R24.2`, `R26.17`, `R26.18`, `R31.9`, `R37.5`, and parked post-`1.0` items); any new crates.io dependency must still clear [`docs/licences.md`](../licences.md) and [`deny.toml`](../../deny.toml).
 
+## Quick Index
+
+| Horizon | Item | Target / Roadmap | Section |
+|---|---|---|---|
+| **Quick fix / bug** | `Shift+Space` shadowed by type-to-edit; missing grid-level CJK `IMEOutput` | `data_grid/shortcuts.rs` | [§6.2](#62-grid-input-fixes-shiftspace-shadowing-cjk-ime-pre-activation-and-touch-pan) |
+| **Quick fix / bug** | Reset `TextEditState` on reused inline editor `Id`s | `data_grid/inline_edit.rs` | [§6.1](#61-resetting-texteditstate-on-reused-inline-editor-ids-egui-pitfall) |
+| **Quick fix / bug** | Track & drain async print-worker `JoinHandle`s across `on_exit` | `os_integration/printing.rs` | [§2.4](#24-tracking-print-submission-worker-lifecycle-on-shutdown) |
+| **Quick fix / bug** | Validate Windows `SystemRoot` / `WINDIR` as rooted local drive paths | `crates/platform/src/process.rs` | [§2.5](#25-windows-systemroot--windir-local-drive-path-validation) |
+| **Quick fix / polish** | macOS `set_as_windows_menu_for_nsapp()` + `CFBundleLocalizations` | `mac_menu.rs`, `Info.plist.in` | [§1.2](#12-macos-window-menu-registration-and-main-thread-appkit-test), [§1.4](#14-macos-cfbundlelocalizations-for-native-appkit-system-panels) |
+| **Host & GPU hardening** | Intel Mac `VALIDATION_INDIRECT_CALL`, Windows GL-before-WARP, `skrifa` `has_map()` | `gpu_startup.rs`, `fonts/assembly.rs` | [§2.1](#21-wgpu-startup-and-host-font-validation-hardening) |
+| **Host & Linux UX** | Third-party `log::` -> `startup.log`; Linux `System` theme (`zbus`) & Wayland CSD | `startup_log.rs`, `preferences.rs` | [§2.2](#22-bridging-third-party-log-diagnostics-into-startuplog), [§2.3](#23-linux-os-darklight-theme-following-system-mode-and-gnome-wayland-chrome) |
+| **Data & clipboard** | Magic-byte sniffing, encrypted-`.xlsx` error, conditional `sep=`, HTML paste, `accepted_losses` | `crates/format*`, `data_grid/shortcuts.rs` | [§3.1](#31-magic-byte-content-sniffing-and-encrypted-workbook-detection)–[§3.5](#35-per-document-accepted_losses-memory-for-repeated-non-native-exports) |
+| **Grid & canvas UX** | Reversible Ctrl+wheel zoom ladder; Copy as Markdown & active-row highlight; touch pan; byte-budgeted `Weak<Arc>` caches | `canvas_view.rs`, `tex_cache.rs`, `data_grid/` | [§6.2](#62-grid-input-fixes-shiftspace-shadowing-cjk-ime-pre-activation-and-touch-pan)–[§6.6](#66-byte-budgeted-texture-cache-and-weakarcsheet-derived-layout-invalidation) |
+| **Automation & tooling** | `agent-connection.json` + deferred-frame confinement; CLI completions/man pages; `egui_kittest`; corpus & bench diffs; MSI dialog preview | `curvebook-mcp`, `curvebook-cli`, `packaging/windows` | [§7.1](#71-zero-config-live-mcp-discovery-and-deferred-frame-confinement)–[§7.5](#75-no-install-windows-msi-dialog-visual-preview) |
+| **Roadmap features** | Safe macOS Finder open-file (`R30.9`), paginated table printing (`R24.2`), DSL code editor (`R37.5`), collapsible range picker (`R24.1`/`R26.17`/`R26.18`), `.ods` import | `R30.9`, `R24.2`, `R37.5`, `R24.1`, `R26.17`–`R26.18` | [§1.1](#11-unblocking-r309-under-forbidunsafe_code), [§3.2](#32-pure-rust-ods-opendocument-spreadsheet-import), [§4](#4-paginated-table-printing-r242), [§5.1](#51-pure-function-syntax-highlighted--error-underlined-egui-code-editor-r375), [§6.5](#65-collapsible-range-picker-bar-with-stable-sheetid-home-tracking-r241-r2617-r2618) |
+| **Parked blueprints** | Guarded LaTeX math layout (`ratex-*`) & parser admission gates; stock-`egui` Immediate Viewports multi-window | `R31.9`, [Parked](../ROADMAP.md#parked) | [§5.2](#52-guarded-latex-math-layout-ratex-and-third-party-parser-admission-gates), [§6.7](#67-native-multi-window-blueprint-on-stock-egui-immediate-viewports) |
+
 ---
 
 ## 1. macOS Finder Open-File, Dock Quit, and Native Window Menu
@@ -30,7 +47,7 @@
 
 ---
 
-## 2. Desktop Host Hardening: GPU Startup, Fonts, Logging, Linux Theme/Chrome, and Shutdown Lifecycle
+## 2. Desktop Host Hardening
 
 ### 2.1 `wgpu` Startup and Host-Font Validation Hardening
 
@@ -62,7 +79,7 @@ CurveBook already implements `Dx12Compiler::Fxc`, Windows Vulkan avoidance, Linu
 
 ---
 
-## 3. Data Interchange, Content Sniffing, CSV Export, HTML Paste, and Lossy-Export Memory
+## 3. Data Interchange and Clipboard
 
 ### 3.1 Magic-Byte Content Sniffing and Encrypted-Workbook Detection
 
@@ -122,47 +139,47 @@ CurveBook already implements `Dx12Compiler::Fxc`, Windows Vulkan avoidance, Linu
 
 ---
 
-## 6. Desktop Editor, Grid UX, Caching, and Native Multi-Window Patterns
+## 6. Editor, Grid UX, Caching, and Multi-Window Patterns
 
 ### 6.1 Resetting `TextEditState` on Reused Inline Editor `Id`s (`egui` Pitfall)
 
 - **Current state:** [`crates/ui-egui/src/egui_shell/data_grid/inline_edit.rs`](../../crates/ui-egui/src/egui_shell/data_grid/inline_edit.rs) requests focus on the first frame of a fresh inline cell edit without clearing persisted `egui::text_edit::TextEditState` (there are currently no `TextEditState` resets in `crates/ui-egui/src/`).
 - **Improvement:** On the first frame of a fresh inline cell or text-box edit session, call `egui::text_edit::TextEditState::default().store(ui.ctx(), id)` so a reused editor `Id` can never inherit the previous edit's caret offset, selection range, or `TextEdit`-internal `Ctrl+Z` undo stack.
 
-### 6.2 Reversible Ctrl+Wheel Canvas Zoom Ladder
+### 6.2 Grid Input Fixes: `Shift+Space` Shadowing, CJK IME Pre-Activation, and Touch Pan
+
+1. **`Shift+Space` row selection shadowed by type-to-edit:** [`crates/ui-egui/src/egui_shell/data_grid/shortcuts.rs`](../../crates/ui-egui/src/egui_shell/data_grid/shortcuts.rs) runs `handle_multi_clear_and_edit_shortcuts` (which consumes `Event::Text` whenever `!(command || mac_cmd || ctrl || alt)`) **before** `Shift+Space` (`ui.select.row`). Because `winit` emits both `Event::Key(Key::Space, SHIFT)` and `Event::Text(" ")`, type-to-edit intercepts `" "`, starts an inline edit over the active cell, and returns before row selection runs. Dispatch grid shortcuts ahead of type-to-edit, ignore `Event::Text` on frames where a shortcut fired, and cover it with a regression test emitting both `Event::Key` and `Event::Text(" ")`.
+2. **Grid-level CJK IME pre-activation (`PlatformOutput::ime`):** [`crates/ui-egui/src/egui_shell/data_grid/shortcuts.rs`](../../crates/ui-egui/src/egui_shell/data_grid/shortcuts.rs) listens for `Event::Ime(ImeEvent::Commit(_))`, but nothing in `crates/ui-egui/src/` emits `PlatformOutput::ime` (`IMEOutput::new(...)`) while a grid cell is selected before inline edit opens. Because `winit` applies `set_ime_allowed` at the end of each frame from `PlatformOutput::ime`, the first keystroke of a CJK composition (`ja`, `ko`, `zh`) arrives as raw Latin `Event::Text`. Publish `IMEOutput::new(grid_id, generation, IMEPurpose::Normal, cell_rect, cell_rect)` on every frame the grid holds keyboard focus over an editable cell, bumping `generation` on focus gain or active-cell move.
+3. **One-finger touch pan vs. tap-to-select on grids:** `crates/ui-egui/src/` currently has no production `Event::Touch` handling, so on touch laptops a single-finger drag triggers `egui-winit`'s emulated primary-button drag and selects cells instead of panning the table. Handle `Event::Touch` so one-finger drags pan scroll offsets while taps continue to select cells.
+
+### 6.3 Reversible Ctrl+Wheel Canvas Zoom Ladder
 
 - [`crates/ui-egui/src/egui_shell/canvas_view.rs`](../../crates/ui-egui/src/egui_shell/canvas_view.rs) currently forwards raw `ui.input(|i| i.zoom_delta())` multiplicatively. Because `egui` eases scroll-wheel notches over multiple frames, multiplying rounded zoom factors per frame drifts (a notch in plus a notch out does not return cleanly to `100%`). Accumulating discrete wheel notches against a logarithmic ladder (~4 steps per doubling: `25, 30, 35, 42, 50, 60, 70, 85, 100, 120, 140, 170, 200, ...`, never skipping `100%`) while keeping continuous pinch-zoom separate makes wheel zooming predictable and reversible.
 
-### 6.3 Scientist Table Ergonomics: Copy as Markdown & Active-Row Highlight
+### 6.4 Scientist Table Ergonomics: Copy as Markdown & Active-Row Highlight
 
 - **Copy Selection as Markdown:** CurveBook exports `methods-report` as Markdown, but has no one-step **Copy as Markdown** command on `DataSheet` / `ResultSheet` grid selections — a high-value shortcut for pasting summary tables into pull requests, electronic lab notebooks, Quarto/Markdown manuscripts, and AI chats.
 - **Highlight active row:** An optional subtle full-row highlight band across the active cell's row makes wide `Grouped`, `MultipleVariables`, and multi-column `ResultSheet` tables easier to track across the screen.
 
-### 6.4 Collapsible Range-Picker Bar with Stable `SheetId` Home Tracking (`R24.1`, `R26.17`, `R26.18`)
+### 6.5 Collapsible Range-Picker Bar with Stable `SheetId` Home Tracking (`R24.1`, `R26.17`, `R26.18`)
 
 - For future multi-sheet data/series pickers (compound graphs in `R24.1` and multi-sheet independent-run / pathway pickers in `R26.17` / `R26.18`), let the modal collapse into a compact single-line bar anchored at its top-left corner while the scientist selects ranges across sheets. Track the dialog's home sheet by stable `SheetId` (surviving sheet renames and reorders) and restore the original sheet and selection when the picker confirms or cancels.
 
-### 6.5 Byte-Budgeted Texture Cache and `Weak<Arc<Sheet>>` Derived-Layout Invalidation
+### 6.6 Byte-Budgeted Texture Cache and `Weak<Arc<Sheet>>` Derived-Layout Invalidation
 
 - **Byte-budgeted texture cache with header-only admission and 2-frame guard:** [`crates/ui-egui/src/egui_shell/tex_cache.rs`](../../crates/ui-egui/src/egui_shell/tex_cache.rs) cleanly isolates handles per `egui::Context` via `context_tag`, but evicts solely by fixed entry count (FIFO). For multi-panel `LayoutSheet`s and embedded `ImageAsset` annotations, bound caches by decoded RGBA bytes (for example `64 MiB`), inspect image headers **before** decoding so oversized assets never decode-then-evict every frame, protect entries used in the current or previous frame (`used + 1 < frame`) so visible sets never thrash, and key entries on `Weak<Arc<...>>` so replaced or closed assets prune without per-frame byte hashing.
 - **`Weak<Arc<Sheet>>` `O(1)` derived-layout cache invalidation:** Keying per-sheet UI caches (row/column prefix sums, layout geometry) on `Weak::upgrade()` + `Arc::ptr_eq` invalidates automatically on copy-on-write sheet mutation and drops cleanly when a sheet is deleted.
 
-### 6.6 Native Multi-Window Blueprint on Stock `egui` Immediate Viewports
+### 6.7 Native Multi-Window Blueprint on Stock `egui` Immediate Viewports
 
 - CurveBook currently uses an in-window switcher strip and lists multi-window projects under [Parked](../ROADMAP.md#parked). When revisiting native multi-window projects without leaving stock crates.io `egui`, keep one project in `ViewportId::ROOT` and render additional windows via `ctx.show_viewport_immediate`:
   - Promote a surviving child window into `ViewportId::ROOT` via an `adopt()` handoff when root closes (transferring outer position, inner size, and focus so UI state carries over smoothly).
   - Cascade new windows by `28 pt` from the last focused window on its monitor.
   - On macOS, hide the root window instead of exiting when the last document window closes so the native `NSMenu` bar stays alive.
 
-### 6.7 Grid Input Fixes: `Shift+Space` Shadowing, CJK IME Pre-Activation, and Touch Pan
-
-1. **`Shift+Space` row selection shadowed by type-to-edit:** [`crates/ui-egui/src/egui_shell/data_grid/shortcuts.rs`](../../crates/ui-egui/src/egui_shell/data_grid/shortcuts.rs) runs `handle_multi_clear_and_edit_shortcuts` (which consumes `Event::Text` whenever `!(command || mac_cmd || ctrl || alt)`) **before** `Shift+Space` (`ui.select.row`). Because `winit` emits both `Event::Key(Key::Space, SHIFT)` and `Event::Text(" ")`, type-to-edit intercepts `" "`, starts an inline edit over the active cell, and returns before row selection runs. Dispatch grid shortcuts ahead of type-to-edit, ignore `Event::Text` on frames where a shortcut fired, and cover it with a regression test emitting both `Event::Key` and `Event::Text(" ")`.
-2. **Grid-level CJK IME pre-activation (`PlatformOutput::ime`):** [`crates/ui-egui/src/egui_shell/data_grid/shortcuts.rs`](../../crates/ui-egui/src/egui_shell/data_grid/shortcuts.rs) listens for `Event::Ime(ImeEvent::Commit(_))`, but nothing in `crates/ui-egui/src/` emits `PlatformOutput::ime` (`IMEOutput::new(...)`) while a grid cell is selected before inline edit opens. Because `winit` applies `set_ime_allowed` at the end of each frame from `PlatformOutput::ime`, the first keystroke of a CJK composition (`ja`, `ko`, `zh`) arrives as raw Latin `Event::Text`. Publish `IMEOutput::new(grid_id, generation, IMEPurpose::Normal, cell_rect, cell_rect)` on every frame the grid holds keyboard focus over an editable cell, bumping `generation` on focus gain or active-cell move.
-3. **One-finger touch pan vs. tap-to-select on grids:** `crates/ui-egui/src/` currently has no production `Event::Touch` handling, so on touch laptops a single-finger drag triggers `egui-winit`'s emulated primary-button drag and selects cells instead of panning the table. Handle `Event::Touch` so one-finger drags pan scroll offsets while taps continue to select cells.
-
 ---
 
-## 7. Automation, CLI Packaging, Testing, and Corpus/Perf Diagnostics
+## 7. Automation, CLI Packaging, Testing, and Diagnostics
 
 ### 7.1 Zero-Config Live MCP Discovery and Deferred-Frame Confinement
 
@@ -196,4 +213,7 @@ Avoid adopting patterns that conflict with CurveBook's invariants or duplicate s
 - **Stay on stock crates.io `egui` / `eframe` / `winit`:** Do not introduce git forks of `egui`/`winit` or external framework git dependencies; preserve CurveBook's registry-only `deny.toml` policy and clean `cargo xtask layers` boundary.
 - **Keep CurveBook's stricter safety and time rules:** Maintain workspace-wide `unwrap_used`/`expect_used`/`panic`/`string_slice` denies and the `no chrono` policy (`AGENTS.md` §1).
 - **Keep CurveBook's stronger typography and vector pipeline:** CurveBook already uses `harfrust`, `unicode-bidi`, `vello_cpu`, and `subsetter` for real complex-script shaping and embedded PDF font subsetting.
-- **Already solved in CurveBook (no rework needed):** HMAC-SHA256 `--control` challenge-response authentication ([`auth_protocol.rs`](../../crates/ui-egui/src/control_io/transport/auth_protocol.rs)), CoW undo snapshots with retained-cell budgets ([`undo.rs`](../../crates/engine/src/undo.rs)), `Session::execute` panic-guard rollback ([`crates/engine/src/lib.rs`](../../crates/engine/src/lib.rs)), `Dx12Compiler::Fxc` + crash-safe GPU startup sentinel ([`gpu_startup.rs`](../../apps/curvebook/src/gui_window/gpu_startup.rs)), native startup-error `rfd::MessageDialog` ([`apps/curvebook/src/main.rs`](../../apps/curvebook/src/main.rs)), pinned system `PATH` subprocess resolution ([`crates/platform/src/process.rs`](../../crates/platform/src/process.rs)), `CURVEBOOK_REQUIRE_WINRES=1` enforcement ([`apps/curvebook/build.rs`](../../apps/curvebook/build.rs)), hardened rotating `startup.log` with `ConfinedDir`, `0o600` permissions, and quoted-text redaction ([`startup_log.rs`](../../apps/curvebook/src/startup_log.rs)), `SheetId`-tracked inline grid edits across discarded layout passes ([`inline_edit.rs`](../../crates/ui-egui/src/egui_shell/data_grid/inline_edit.rs)), locale-aware CJK fallback precedence ([`fonts/mod.rs`](../../crates/ui-egui/src/egui_shell/fonts/mod.rs)), CSV `sep=` import ([`crates/format-core/src/csv/mod.rs`](../../crates/format-core/src/csv/mod.rs)), macOS `hvgl`-only font filtering ([`sfnt_parse.rs`](../../crates/text/src/metrics/sfnt_parse.rs)), Linux AppStream metadata ([`org.curvebook.CurveBook.metainfo.xml.in`](../../packaging/linux/org.curvebook.CurveBook.metainfo.xml.in)), Windows MSI install-policy verification ([`check-install-policy.ps1`](../../packaging/windows/check-install-policy.ps1)), and commit-SHA-pinned GitHub Actions in `.github/workflows/`.
+- **Already solved in CurveBook (no rework needed):**
+  - *Runtime, engine & GPU:* HMAC-SHA256 `--control` challenge-response auth ([`auth_protocol.rs`](../../crates/ui-egui/src/control_io/transport/auth_protocol.rs)), CoW undo snapshots with retained-cell budgets ([`undo.rs`](../../crates/engine/src/undo.rs)), `Session::execute` panic-guard rollback ([`crates/engine/src/lib.rs`](../../crates/engine/src/lib.rs)), `Dx12Compiler::Fxc` + crash-safe GPU startup sentinel ([`gpu_startup.rs`](../../apps/curvebook/src/gui_window/gpu_startup.rs)), and native startup-error `rfd::MessageDialog` ([`apps/curvebook/src/main.rs`](../../apps/curvebook/src/main.rs)).
+  - *Host OS & packaging:* pinned system `PATH` subprocess resolution ([`crates/platform/src/process.rs`](../../crates/platform/src/process.rs)), hardened rotating `startup.log` with `ConfinedDir` / `0o600` / redaction ([`startup_log.rs`](../../apps/curvebook/src/startup_log.rs)), `CURVEBOOK_REQUIRE_WINRES=1` enforcement ([`apps/curvebook/build.rs`](../../apps/curvebook/build.rs)), Linux AppStream metadata ([`org.curvebook.CurveBook.metainfo.xml.in`](../../packaging/linux/org.curvebook.CurveBook.metainfo.xml.in)), Windows MSI install-policy verification ([`check-install-policy.ps1`](../../packaging/windows/check-install-policy.ps1)), and commit-SHA-pinned GitHub Actions in `.github/workflows/`.
+  - *Editor, fonts & interop:* `SheetId`-tracked inline grid edits across discarded layout passes ([`inline_edit.rs`](../../crates/ui-egui/src/egui_shell/data_grid/inline_edit.rs)), locale-aware CJK fallback precedence ([`fonts/mod.rs`](../../crates/ui-egui/src/egui_shell/fonts/mod.rs)), macOS `hvgl`-only font filtering ([`sfnt_parse.rs`](../../crates/text/src/metrics/sfnt_parse.rs)), and CSV `sep=` import ([`crates/format-core/src/csv/mod.rs`](../../crates/format-core/src/csv/mod.rs)).
