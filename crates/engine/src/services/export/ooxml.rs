@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 
 use curvebook_chart::{ChartScene, ChartWarning};
-use curvebook_doc::{CiBound, ErrorCode, PValueFormat, ProjectDocument, ResultCell, ResultSheet, ResultStatus, SheetId};
+use curvebook_doc::{
+    CiBound, ErrorCode, PValueFormat, ProjectDocument, ResultCell, ResultSheet, ResultStatus, ResultTabSeContext, SheetId, format_significant_digits,
+    format_with_decimal_places,
+};
 use curvebook_format::{
     DocxDocumentInput, DocxExportOptions, DocxItem, DocxTable, DocxTextRun, OoxmlFigure, OoxmlFigureImage, OoxmlVectorFormat, PptxExportOptions,
     PptxSlide, ensure_result_sheet_csv_exportable, export_docx_bytes, export_pptx_bytes, result_sheet_export_warning,
@@ -185,13 +188,16 @@ fn append_report_blocks_to_docx(blocks: Vec<ReportBlock>, items: &mut Vec<DocxIt
 }
 
 /// Format numbers without ever rounding digits before the decimal point (`CB-1771`).
-fn format_docx_number(value: f64, sig_figs: Option<u8>) -> String {
+fn format_docx_number(value: f64, sig_figs: Option<u8>, se_decimals: Option<usize>) -> String {
     if !value.is_finite() {
         return String::new();
     }
     let clean = if value == 0.0 { 0.0 } else { value };
     if let Some(d) = sig_figs {
-        return curvebook_doc::format_significant_digits(clean, d);
+        return format_significant_digits(clean, d);
+    }
+    if let Some(d) = se_decimals {
+        return format_with_decimal_places(clean, d);
     }
     let abs = clean.abs();
     if clean.fract() == 0.0 && abs < 1e12 {
@@ -208,13 +214,20 @@ fn format_docx_number(value: f64, sig_figs: Option<u8>) -> String {
     }
 }
 
-fn format_docx_result_cell(cell: &ResultCell, p_format: PValueFormat, show_stars: bool, sig_figs: Option<u8>) -> String {
+fn format_docx_result_cell(
+    cell: &ResultCell,
+    p_format: PValueFormat,
+    show_stars: bool,
+    sig_figs: Option<u8>,
+    se_decimals: Option<usize>,
+    is_imported: bool,
+) -> String {
     match cell {
         ResultCell::Empty => String::new(),
         ResultCell::Number { value, prefix, units } => {
             let pre = prefix.as_deref().unwrap_or("");
             let suf = units.as_deref().map_or_else(String::new, |u| format!(" {u}"));
-            format!("{pre}{}{suf}", format_docx_number(*value, sig_figs))
+            format!("{pre}{}{suf}", format_docx_number(*value, sig_figs, se_decimals))
         }
         ResultCell::Integer(n) => n.to_string(),
         ResultCell::ConfidenceInterval { lower, upper } => {
@@ -222,7 +235,7 @@ fn format_docx_result_cell(cell: &ResultCell, p_format: PValueFormat, show_stars
                 String::from("Unavailable")
             } else {
                 let fmt_bound = |bound: &CiBound, is_lower: bool| match bound {
-                    CiBound::Finite(v) => format_docx_number(*v, sig_figs),
+                    CiBound::Finite(v) => format_docx_number(*v, sig_figs, se_decimals),
                     CiBound::Open => String::from(if is_lower { "-\u{221e}" } else { "+\u{221e}" }),
                     CiBound::Unavailable => String::from("Unavailable"),
                 };
@@ -230,10 +243,14 @@ fn format_docx_result_cell(cell: &ResultCell, p_format: PValueFormat, show_stars
             }
         }
         ResultCell::PValue { raw, formatted, stars } => {
-            let base = if formatted.trim().is_empty() {
-                if raw.is_finite() { p_format.format_p(*raw) } else { String::new() }
-            } else {
+            let base = if !is_imported && raw.is_finite() && (0.0..=1.0).contains(raw) {
+                p_format.format_p(*raw)
+            } else if !formatted.trim().is_empty() {
                 formatted.trim().to_owned()
+            } else if raw.is_finite() {
+                p_format.format_p(*raw)
+            } else {
+                String::new()
             };
             if !show_stars {
                 return base;
@@ -255,13 +272,10 @@ fn format_docx_result_cell(cell: &ResultCell, p_format: PValueFormat, show_stars
 /// Convert a [`ResultSheet`] into ordered [`DocxItem`]s including per-tab footnotes below each table (`CB-1688`).
 fn result_sheet_to_docx_items(sheet: &ResultSheet) -> Vec<DocxItem> {
     let p_format = sheet.analysis.p_value_format;
-    let show_stars = sheet.analysis.show_significance_stars
-        || sheet.is_imported()
-        || matches!(sheet.analysis.kind, curvebook_doc::AnalysisKind::ImportedSnapshot(_));
-    let sig_figs = match &sheet.analysis.kind {
-        curvebook_doc::AnalysisKind::NonlinearRegression(nl) => nl.output_significant_digits,
-        _ => None,
-    };
+    let is_imported = sheet.is_imported();
+    let show_stars =
+        sheet.analysis.show_significance_stars || is_imported || matches!(sheet.analysis.kind, curvebook_doc::AnalysisKind::ImportedSnapshot(_));
+    let sig_figs = sheet.analysis.kind.output_significant_digits();
     let multi_tab = sheet.tabs.len() > 1;
     let mut items = Vec::with_capacity(sheet.tabs.len());
     let mut emitted_title = false;
@@ -279,6 +293,7 @@ fn result_sheet_to_docx_items(sheet: &ResultSheet) -> Vec<DocxItem> {
         headers.extend(tab.column_headers.iter().cloned());
         headers.resize_with(total_cols, String::new);
 
+        let se_ctx = ResultTabSeContext::from_tab(tab);
         let mut rows = Vec::with_capacity(tab.rows.len());
         for (r_idx, row) in tab.rows.iter().enumerate() {
             let mut out_row = Vec::with_capacity(total_cols);
@@ -286,7 +301,9 @@ fn result_sheet_to_docx_items(sheet: &ResultSheet) -> Vec<DocxItem> {
                 out_row.push(tab.row_labels.get(r_idx).cloned().unwrap_or_default());
             }
             for c_idx in 0..data_col_count {
-                let cell_text = row.get(c_idx).map_or_else(String::new, |c| format_docx_result_cell(c, p_format, show_stars, sig_figs));
+                let se_decimals = se_ctx.decimals_for_cell(r_idx, c_idx);
+                let cell_text =
+                    row.get(c_idx).map_or_else(String::new, |c| format_docx_result_cell(c, p_format, show_stars, sig_figs, se_decimals, is_imported));
                 out_row.push(cell_text);
             }
             rows.push(out_row);
@@ -661,4 +678,39 @@ pub(super) fn export_docx_artifact_with_typography(
         warnings,
         raster: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, DescriptiveSpec, PValueFormat, ResultCell, ResultSheet, ResultTab, ResultTabKind};
+    use curvebook_format::DocxItem;
+
+    use super::result_sheet_to_docx_items;
+
+    #[test]
+    fn docx_export_shares_sig_figs_se_decimals_and_live_p_format() {
+        let desc = DescriptiveSpec { significant_digits: Some(3), ..DescriptiveSpec::default() };
+        let mut an = AnalysisSpec::new("an-desc", "s1", AnalysisKind::DescriptiveStats(desc)).unwrap();
+        an.p_value_format = PValueFormat::Apa;
+        let mut rs = ResultSheet::new(an).unwrap();
+        rs.tabs.push(ResultTab {
+            id: String::from("desc-summary"),
+            title: String::from("Summary"),
+            kind: ResultTabKind::DescriptiveSummary,
+            column_headers: vec![String::from("Estimate"), String::from("P value")],
+            row_labels: vec![String::from("Group A")],
+            rows: vec![vec![
+                ResultCell::Number { value: 12.3456, prefix: None, units: None },
+                ResultCell::PValue { raw: 0.042, formatted: String::from("0.0420"), stars: String::new() },
+            ]],
+            footnotes: Vec::new(),
+        });
+        let items = result_sheet_to_docx_items(&rs);
+        let DocxItem::ResultTable { tabs, .. } = &items[0] else {
+            panic!("expected ResultTable");
+        };
+        assert_eq!(tabs[0].rows[0], vec!["Group A", "12.3", ".042"]);
+        // Stored full-precision f64 remains untouched.
+        assert_eq!(rs.tabs[0].rows[0][0], ResultCell::Number { value: 12.3456, prefix: None, units: None });
+    }
 }

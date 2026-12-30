@@ -343,7 +343,7 @@ pub(super) fn full_precision_detail_for_cell(cell: &ResultCell, disp_text: &str,
             let rounded_by_text = full_disp != disp_text.trim() && {
                 let core = disp_text.trim().trim_prefix('~');
                 let numeric_head = core.split_whitespace().next().unwrap_or(core);
-                parse_localized_display_number(numeric_head, preset).is_none_or(|parsed| (parsed - *value).abs() > value.abs() * 1e-12 + 1e-15)
+                parse_localized_display_number(numeric_head, preset).is_none_or(|parsed| (parsed - *value).abs() > value.abs() * 1e-12)
             };
             if rounded_by_text {
                 let lbl = tr_or_fallback(locale, "results.cell.full_precision", "Full precision");
@@ -354,7 +354,7 @@ pub(super) fn full_precision_detail_for_cell(cell: &ResultCell, disp_text: &str,
         }
         ResultCell::PValue { raw, .. } if raw.is_finite() => {
             let full_raw = localize_full_precision_scalar(&format_full_precision_scalar(*raw), preset);
-            let same = parse_localized_display_number(disp_text.trim(), preset).is_some_and(|p| (p - *raw).abs() <= raw.abs() * 1e-12 + 1e-15);
+            let same = parse_localized_display_number(disp_text.trim(), preset).is_some_and(|p| (p - *raw).abs() <= raw.abs() * 1e-12);
             if !same && full_raw != disp_text.trim() {
                 let lbl = tr_or_fallback(locale, "results.cell.full_precision", "Full precision");
                 Some(format!("{lbl}: {full_raw}"))
