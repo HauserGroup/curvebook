@@ -53,7 +53,7 @@
     </header>
 
     <main id="main" tabindex="-1">
-      <div class="overview doc-body">
+      <div class="overview doc-body is-prose">
         <nav class="breadcrumbs" aria-label="Breadcrumb" itemscope itemtype="https://schema.org/BreadcrumbList">
           <span itemprop="itemListElement" itemscope itemtype="https://schema.org/ListItem"><a itemprop="item" href="./"><span itemprop="name">Home</span></a><meta itemprop="position" content="1"></span>
           <span aria-hidden="true">/</span>
@@ -65,6 +65,14 @@
           <h1 id="policy-title">Privacy policy</h1>
           <p class="lead">CurveBook runs locally on your computer. It collects no personal data, sends no telemetry or crash reports, makes no outbound network connections, and has no auto-updater.</p>
           <p>This page is the full technical privacy disclosure. It covers on-device storage paths, local control ports, and hosting operators. For a quick overview of CurveBook, start with the <a href="./">home page</a> or the <a href="faq.html">FAQ</a>.</p>
+          <nav class="release-jump" aria-label="On this page">
+            <span class="release-jump-label">On this page</span>
+            <a href="#local-storage">Local storage</a>
+            <a href="#automation">Control and MCP</a>
+            <a href="#operators">Operators and GDPR</a>
+            <a href="#intended-use">Intended use and licence</a>
+            <a href="#changes">Changes and contact</a>
+          </nav>
           <ul>
             <li><strong>Distributions covered:</strong> This policy covers the native desktop installers and archives (macOS, Windows, and Linux), the FreeBSD command-line archive, the Windows MSIX / Microsoft Store channel (<code>JakobSture.CurveBook</code>), and the command-line tool and Model Context Protocol server (<code>curvebook-cli</code> and <code>curvebook-cli mcp</code>).</li>
             <li><strong>No personal or scientific data collection:</strong> CurveBook never collects, transmits, sells, or shares your name, contact details, identifiers, usage activity, or research datasets. CurveBook has no user accounts and no sign-in.</li>
@@ -72,17 +80,6 @@
             <li><strong>No outbound network connections:</strong> CurveBook makes no internet or cloud requests. Automated repository checks reject HTTP client crates, telemetry SDKs, non-loopback network sockets, and external browser requests.</li>
             <li><strong>No built-in updater:</strong> CurveBook never checks for updates in the background. It is updated only when you install a new release yourself, or when you update it through the Microsoft Store or your operating system’s package manager.</li>
           </ul>
-          <nav class="toc" aria-label="On this page">
-            <p class="toc-title">On this page</p>
-            <ul>
-              <li><a href="#summary">Summary</a></li>
-              <li><a href="#local-storage">Local storage</a></li>
-              <li><a href="#automation">Control and MCP</a></li>
-              <li><a href="#operators">Operators and GDPR</a></li>
-              <li><a href="#intended-use">Intended use and licence</a></li>
-              <li><a href="#changes">Changes and contact</a></li>
-            </ul>
-          </nav>
         </section>
 
         <hr>

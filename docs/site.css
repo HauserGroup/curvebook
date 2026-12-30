@@ -74,6 +74,13 @@ h4 code {
   padding: .08em .3em;
   font-size: .86em;
 }
+h1 code,
+h2 code,
+h3 code,
+h4 code {
+  padding: .03em .2em;
+  font-size: .82em;
+}
 .switching-panel code,
 .platform-card code,
 .callout code,
@@ -1105,6 +1112,168 @@ main {
   border-top: 1px dotted var(--border-strong);
 }
 
+/* Releases page: version jump bar, framed release cards, and collapsible drawers */
+.release-jump {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .45rem;
+  margin: 1.25rem 0 1.65rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+}
+.release-jump-label {
+  font-size: .78rem;
+  font-weight: 700;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-right: .35rem;
+}
+.release-jump a {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  padding: .28rem .65rem;
+  font-size: .83rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-decoration: none;
+  color: var(--title);
+  background: var(--paper);
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+}
+.release-jump a:hover {
+  border-color: var(--title);
+  background: var(--surface);
+}
+.release-jump a.is-current {
+  background: var(--title);
+  border-color: var(--title);
+  color: #fff;
+}
+.release-jump a.is-current:hover {
+  background: var(--title-strong, #142a42);
+}
+.release-entry {
+  margin: 0 0 1.35rem;
+  padding: 1.45rem 1.65rem;
+  background: var(--paper);
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  box-shadow: var(--elev-sheet);
+  scroll-margin-top: 1.5rem;
+}
+.release-entry.is-current {
+  border-left: 3px solid var(--title);
+}
+.release-entry > .eyebrow {
+  margin: 0 0 .2rem;
+  font-variant-numeric: tabular-nums;
+}
+.release-entry > h2 {
+  margin: 0 0 .6rem;
+  font-size: clamp(1.25rem, 1.9vw, 1.55rem);
+}
+.release-entry > p:not(.eyebrow) {
+  max-width: 78ch;
+  margin: 0 0 1.1rem;
+}
+.release-entry h3 {
+  margin: 1.1rem 0 .55rem;
+  font-size: .95rem;
+}
+.release-entry .release-highlights {
+  max-width: none;
+  margin: 0 0 1.15rem;
+}
+.release-entry .action-row {
+  margin-top: 1.1rem;
+}
+.release-drawer {
+  margin: .6rem 0;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--canvas);
+}
+.release-drawer.is-notice {
+  border-color: var(--border-strong);
+  border-left: 3px solid var(--accent);
+  background: var(--paper);
+}
+.release-drawer > summary {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  padding: .62rem .9rem;
+  font-size: .9rem;
+  font-weight: 600;
+  color: var(--title);
+  cursor: pointer;
+  list-style: none;
+}
+.release-drawer > summary::-webkit-details-marker { display: none; }
+.release-drawer > summary::before {
+  content: "▸";
+  font-size: .78rem;
+  color: var(--muted);
+  transition: transform .12s ease;
+  flex-shrink: 0;
+}
+.release-drawer[open] > summary::before {
+  transform: rotate(90deg);
+}
+.release-drawer > summary:hover {
+  background: var(--surface);
+}
+.release-drawer.is-notice > summary {
+  color: var(--accent);
+}
+.release-drawer .drawer-meta {
+  margin-left: auto;
+  padding: .1rem .45rem;
+  font-size: .76rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  background: var(--paper);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+.release-drawer.is-notice .drawer-meta {
+  color: var(--accent);
+  border-color: rgba(175, 48, 41, .35);
+}
+.release-drawer-body {
+  padding: .85rem 1.1rem 1rem;
+  border-top: 1px solid var(--border);
+  background: var(--paper);
+}
+.release-drawer-body > :first-child { margin-top: 0; }
+.release-drawer-body > :last-child { margin-bottom: 0; }
+.release-drawer-body p,
+.release-drawer-body ul {
+  max-width: 78ch;
+  font-size: .92rem;
+}
+.release-drawer-body .release-highlights {
+  max-width: none;
+}
+
+.faq-list article {
+  padding: 1.05rem 0;
+  border-top: 1px solid var(--border);
+}
+.faq-list article:first-of-type {
+  padding-top: .25rem;
+  border-top: 0;
+}
+.faq-list article h3 {
+  margin-top: 0;
+}
+
 /* Hairline-bordered homepage feature grid matching .platform-grid.is-instrument */
 .feature-instrument-grid {
   display: grid;
@@ -1525,6 +1694,18 @@ main {
 .doc-body {
   max-width: 100%;
   overflow-wrap: break-word;
+}
+.overview.is-prose {
+  max-width: 840px;
+  margin-inline: auto;
+}
+.overview.is-prose p,
+.overview.is-prose ul,
+.overview.is-prose ol,
+.overview.is-prose dl,
+.overview.is-prose blockquote,
+.overview.is-prose .callout {
+  max-width: 72ch;
 }
 /* Unified 66ch reading measure across direct content, <section>, and <article> wrappers */
 .doc-body p,
@@ -2117,7 +2298,10 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
     gap: 1rem;
   }
   .release-highlights { gap: .6rem; }
-  .release-card { padding: 1.15rem 1.1rem; }
+  .release-card,
+  .release-entry { padding: 1.15rem 1.1rem; }
+  .release-drawer > summary { padding: .65rem .75rem; flex-wrap: wrap; }
+  .release-drawer-body { padding: .75rem .85rem .9rem; }
   .platform-grid.is-instrument,
   .spec-grid,
   .feature-instrument-grid { gap: 1px; }
@@ -2154,6 +2338,8 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
   .switching-links a,
   .site-footer .footer-links a,
   .read-more-action,
+  .release-jump a,
+  .release-drawer > summary,
   .cite-close,
   .cite-bibtex summary {
     min-height: 44px;
@@ -2173,6 +2359,9 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
   .spec-grid,
   .spec-cell,
   .release-card,
+  .release-entry,
+  .release-drawer,
+  .release-jump a,
   .feature-instrument-grid,
   .feature-tile,
   .overview,
@@ -2250,6 +2439,9 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
   .spec-grid,
   .spec-cell,
   .release-card,
+  .release-entry,
+  .release-drawer,
+  .release-jump a,
   .feature-instrument-grid,
   .feature-tile,
   .overview,
