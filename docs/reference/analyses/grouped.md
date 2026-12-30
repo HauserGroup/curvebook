@@ -27,7 +27,7 @@ See [Analysis Registry: `factorial-anova`](../registry/tables.html#analysis-kind
 
 ### Assumptions, diagnostics & edge cases
 
-- **Checklist diagnostics & guardrails:** Reports normality and variance checks on cells and residuals, sphericity $\varepsilon$ against its thresholds, REML boundary and convergence warnings, dropped empty levels, zero-variance cells, and missing-cell notes. Non-rejecting ANOVA assumption checks remain quietly in the **Interpret Result** pane rather than crowding the top of the result sheet, while warnings stay prominent.
+- **Checklist diagnostics & guardrails:** Reports sphericity $\varepsilon$ against its thresholds, REML boundary and convergence warnings, dropped empty levels, zero-variance cells, and missing-cell notes. It does not test the residuals for normality; a Spearman test for unequal variance is available through automation only. Non-rejecting ANOVA assumption checks remain quietly in the **Interpret Result** pane rather than crowding the top of the result sheet, while warnings stay prominent.
 - **Interaction & FWER guardrails:** When simple-effect comparisons cross $\alpha$ in one slice of a two-way design but not another while the omnibus interaction test has $P \ge \alpha$, CurveBook adds a factual note pointing directly to the interaction *P* value (Gelman & Stern 2006). Every post-hoc table states its family size, correction, and error rate controlled, and reports every comparison in the family.
 - **Raw replicates required:** Pre-summarized subcolumns on Grouped tables are rejected because factorial models require raw observations.
 - **Empty levels:** Empty or fully excluded factor levels are dropped before Type III coding.

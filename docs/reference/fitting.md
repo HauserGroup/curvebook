@@ -162,7 +162,7 @@ $$R_j^2 = 1 - \frac{1}{(J^T J)_{jj} \cdot [(J^T J)^{-1}]_{jj}}$$
 
 ### Residual diagnostics, range filters, and threshold alerts
 
-- **Predictor range filter:** Restrict the fit to active rows within $[x_{\text{min}}, x_{\text{max}}]$ (either side may be left open). Curve overlays can be drawn over a separate display range.
+- **Predictor range filter:** Restrict the fit to active rows within $[x_{\text{min}}, x_{\text{max}}]$ (either side may be left open). Linear and simple logistic regression can draw the curve over a separate display range; for nonlinear fits, that range is available through automation only.
 - **Unweighted $R^2$ alert:** Set an optional threshold in $[0, 1]$ to add a checklist warning whenever unweighted $R^2$ falls below it.
 - **Internally studentized residuals:** Computed as $e_i = r_{w,i} / (s_w \sqrt{1 - h_{ii}})$ from tangent-plane leverage $h_{ii} = J_i (J^T J)^{-1} J_i^T$ (Cook & Weisberg 1982) when identifiable and $K_{\text{free}} \le 64$; otherwise plain standardized residuals $r_{w,i} / s_w$ are reported.
 - **Replicates lack-of-fit test:** Partitions residual variance (or deviance) at replicated $X$ values into pure error and lack of fit, reporting *F* and *P* while accounting for weighting, Poisson deviance, and summary moments.
@@ -258,7 +258,7 @@ Every custom equation runs inside strict compile-time and runtime safety limits 
 ### Reusable user equation library and theoretical distribution plotting
 
 - **User equation library:** Save, list, inspect, clone from any built-in model, and delete reusable custom equations (stored atomically in your CurveBook configuration folder). See the [CLI and MCP command registry](registry/commands.html) for automation commands.
-- **Theoretical distribution plotting:** Plot exact theoretical probability curves without fitting data—continuous PDF/CDF curves (Normal, Student *t*, Fisher *F*, Chi-square) with optional lower-tail, upper-tail, two-tailed, or between-bounds shading, and discrete PMF/step-CDF curves (Binomial, Poisson)—with optional parameter hooks from Info or Result sheets.
+- **Theoretical distribution plotting (automation only):** Plot exact theoretical probability curves without fitting data—continuous PDF/CDF curves (Normal, Student *t*, Fisher *F*, Chi-square) with optional lower-tail, upper-tail, two-tailed, or between-bounds shading, and discrete PMF/step-CDF curves (Binomial, Poisson)—with optional parameter hooks from Info or Result sheets.
 
 ## Solver and fitting defaults {#fitting-defaults}
 

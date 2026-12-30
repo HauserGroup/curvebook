@@ -2,7 +2,7 @@
 
 <!-- Audience: Tier 2 Technical Reference (reference) — complete statistical formulas, parameters, assumptions, edge cases, and citations belong here; keep desktop-gui.md and get-started.md concise for beginners. -->
 
-Data transforms, baseline removal, normalization, row summaries, fractions of total, and Monte Carlo simulation — matching the **Transform & Derive** group in **Analyze › Analyze…**. Shared settings (`confidence_level`, `multiplicity`, `selected_data_sets`) are documented in [Statistical analyses reference](../analyses.md).
+Data transforms, baseline removal, normalization, row summaries, and fractions of total — matching the **Transform & Derive** group in **Analyze › Analyze…** — plus Monte Carlo simulation, which is available through automation only. Shared settings (`confidence_level`, `multiplicity`, `selected_data_sets`) are documented in [Statistical analyses reference](../analyses.md).
 
 ---
 
@@ -14,10 +14,10 @@ Use transforms to apply mathematical functions, normalize scales, remove baselin
 
 Supported operations include:
 
-- **Math transforms:** Standard functions (`log10`, `ln`, `log2`, `exp10`, `exp`, reciprocal, square, square root, logit, probit, angular $\arcsin\sqrt{u}$, concentration to $\log_{10}[\text{M}]$ and $-\log_{10}[\text{M}]$) plus classic pharmacology and enzyme-kinetics presets (Lineweaver–Burk, Eadie–Hofstee, Hanes–Woolf, Scatchard, and Hill). Lineweaver–Burk ($1/X$ vs. $1/Y$) guards zero values, reports double-reciprocal OLS diagnostics for apparent $V_{\max}$ and $K_m$, and warns about reciprocal error distortion (recommending nonlinear Michaelis–Menten regression for parameter estimation).
-- **Normalize:** Rescales data between `0%` and `100%` (or `0` and `1`) using column min/max/sum, first/last row, fixed constants, control-column means, or scalars linked from another result.
+- **Math transforms:** Standard functions (`log10`, `ln`, `log2`, `exp10`, `exp`, reciprocal, square, square root, logit, probit, angular $\arcsin\sqrt{u}$, concentration to $\log_{10}[\text{M}]$ and $-\log_{10}[\text{M}]$) plus classic pharmacology and enzyme-kinetics presets (Lineweaver–Burk, Eadie–Hofstee, Hanes–Woolf, Scatchard, and, through automation only, Hill). The dialog offers a subset of the standard functions for each axis; the rest are available through automation. Lineweaver–Burk ($1/X$ vs. $1/Y$) guards zero values, reports double-reciprocal OLS diagnostics for apparent $V_{\max}$ and $K_m$, and warns about reciprocal error distortion (recommending nonlinear Michaelis–Menten regression for parameter estimation).
+- **Normalize:** Rescales data between `0%` and `100%` (or `0` and `1`) using column min/max/sum, first/last row, fixed constants, control-column means, or (automation only) scalars linked from another result.
 - **Remove baseline:** Subtracts, divides by, or computes percent/fractional change relative to row-wise baseline columns, baseline-column means, a constant, a row-range mean, a linear trend between first and last rows, an OLS linear trend against $X$, or paired alternating columns.
-- **Reshape & sample:** Transpose rows and columns, prune every $k$ rows (with optional window averaging), filter and derive columns by formula, simulate synthetic XY curves, column samples, or $2 \times 2$ contingency tables from a deterministic seed, or draw random (optionally stratified) row samples (drawing a fresh unpredictable recorded seed by default unless you supply one).
+- **Reshape & sample:** Transpose rows and columns, prune every $k$ rows (with optional window averaging), filter and derive columns by formula, simulate synthetic XY curves from a deterministic seed (column samples and $2 \times 2$ contingency tables through automation only), or draw random (optionally stratified) row samples (drawing a fresh unpredictable recorded seed by default unless you supply one).
 
 Curve utilities (AUC, Savitzky–Golay and LOWESS smoothing, numerical derivatives, and cumulative integrals) are documented under [Transforms and reshaping](../tables.md#transforms-and-reshaping) and [XY regression, curves & calibration](xy-regression.md).
 
@@ -151,7 +151,7 @@ See [Analysis Registry: `fraction-of-total`](../registry/tables.html#analysis-ki
 
 ### Overview & when to use
 
-Use Monte Carlo simulation to estimate empirical statistical power, confidence-interval coverage, or sampling distributions of fitted parameters by repeating a synthetic experiment up to `100,000` times. Open it from **Analyze › Analyze…** under **Transform & Derive**. It works with every [table archetype](../tables.md#table-archetypes).
+Use Monte Carlo simulation to estimate empirical statistical power, confidence-interval coverage, or sampling distributions of fitted parameters by repeating a synthetic experiment up to `100,000` times. It has no desktop dialog yet; run it with the automation commands below. It works with every [table archetype](../tables.md#table-archetypes).
 
 In each reproducible iteration, CurveBook:
 

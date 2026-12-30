@@ -107,11 +107,11 @@ Clause syntax and evaluation rules:
 
 ## Table transforms, reshaping and simulation {#transforms-and-reshaping}
 
-CurveBook runs transforms as derived operations, so upstream raw data are never overwritten. In the desktop app, reach transforms from **Analyze › Analyze…**, table conversions from **Change › Convert Table Type…**, randomization and sampling from **Change › Randomize Groups…** and **Change › Sample Rows…**, and simulations from **Insert › Simulate Distributions…**. For batch and CLI automation commands, see the [CLI and MCP command registry](registry/commands.html).
+CurveBook runs transforms as derived operations, so upstream raw data are never overwritten. In the desktop app, reach transforms from **Analyze › Analyze…**, table conversions from **Change › Convert Table Type…**, randomization and sampling from **Change › Randomize Groups…** and **Change › Sample Rows…**, random columns from **Insert › Simulate Distributions…**, and simulated XY curves from **Analyze › Analyze…**. Simulated $2 \times 2$ tables and Monte Carlo studies are available through automation only. For batch and CLI automation commands, see the [CLI and MCP command registry](registry/commands.html).
 
 | Transform or operation | Purpose |
 |---|---|
-| Math transforms | Applies element-wise transforms to $X$ or $Y$ (logs, powers, trig, logit/probit, linear scaling, concentration to $-\log\text{M}$, or custom `=` formulas). |
+| Math transforms | Applies element-wise transforms to $X$ or $Y$ (logs, powers, logit/probit, linear scaling, or concentration to $-\log\text{M}$). |
 | Normalize | Scales each dataset to 0%–100% (or 0.0–1.0) using chosen 0% and 100% anchors. |
 | Remove baseline | Subtracts or divides by a baseline (row-wise columns, column means, constant, row-range mean, first-to-last line, OLS trend, or paired controls). |
 | Row statistics & fraction of total | Collapses row replicates into totals, means (SD, SEM, %CV, CI, min–max), medians (quartiles/percentiles), or geometric means; computes proportions with Wilson or Clopper–Pearson CIs. |
@@ -127,8 +127,8 @@ CurveBook runs transforms as derived operations, so upstream raw data are never 
 
 Key options and safeguards:
 
-- **Math transforms:** Built-in presets cover natural log, $\log_{10}$, $\log_2$, $10^x$, $e^x$, reciprocal, square root, square, logit, probit, $\arcsin\sqrt{p}$, linear scaling, concentration to $-\log\text{M}$, and custom `=` formulas (such as `2^-y` for qPCR). Domain errors produce missing cells or typed errors rather than silent `NaN`s.
-- **Normalize:** Both the 0% and 100% anchors can be set to the column minimum, maximum, or sum; the first or last row; a fixed scalar; the mean of a control column; or a linked hook value. Equal anchors ($y_{100} = y_0$) return an error instead of dividing by zero.
+- **Math transforms:** Built-in presets cover natural log, $\log_{10}$, $\log_2$, $10^x$, $e^x$, reciprocal, square root, square, logit, probit, $\arcsin\sqrt{p}$, linear scaling, and concentration to $-\log\text{M}$. For trigonometry or a custom formula (such as `2^-y` for qPCR), use a [calculated variable](#calculated-variables). Domain errors produce missing cells or typed errors rather than silent `NaN`s.
+- **Normalize:** Set the 0% anchor to the column minimum, the first row, a fixed value, or the mean of a control column. Set the 100% anchor to the column maximum or sum, the last row, a fixed value, or the mean of a control column. Automation accepts any of these for either anchor, plus a value linked from another sheet. Equal anchors ($y_{100} = y_0$) return an error instead of dividing by zero.
 - **Remove baseline:** Expresses results as a difference, ratio, percent change, or fractional change. Zero baseline divisors in ratio modes either omit undefined entries or return an error. Excluded cells stay skipped.
 - **Transpose and selection:** Operations enforce cell limits (10,000,000 imported cells) and remap exclusion masks atomically.
 - **Extract & Rearrange with explicit variable roles:** Bind each target role directly to a source variable (unbound columns are ignored, and custom categorical level ordering is preserved):

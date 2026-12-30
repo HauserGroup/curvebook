@@ -76,7 +76,7 @@ Evaluate a 2×2 clinical responder table using Fisher's exact test and exact Bap
 
 ## Reading the results & exporting {#reading-results}
 
-- **Exact 2×2 intervals:** CurveBook computes exact Baptista–Pike odds ratios, Koopman relative risks, and Newcombe–Wilson risk differences—more accurate than Wald intervals on small counts.
+- **2×2 intervals:** CurveBook reports an exact Baptista–Pike interval for the odds ratio, and score intervals for the relative risk (Koopman) and risk difference (Newcombe–Wilson). All three are more accurate than Wald intervals on small counts.
 - **ROC discrimination:** AUC = 0.5 matches chance and 1.0 indicates perfect separation. Youden's *J* picks the cutoff maximizing sensitivity + specificity − 1.
 - **Exporting:** From either results sheet, choose **File › Export › Results (CSV)…** or **File › Export › Methods Report…**. From the ROC graph, choose **File › Export › Figure…**.
 
@@ -84,5 +84,5 @@ Evaluate a 2×2 clinical responder table using Fisher's exact test and exact Bap
 
 ## What you learned & where next {#next}
 
-- You evaluated a 2×2 responder table with Fisher's exact test and exact confidence intervals, and quantified biomarker discrimination with a DeLong ROC curve.
+- You evaluated a 2×2 responder table with Fisher's exact test and small-sample confidence intervals, and quantified biomarker discrimination with a DeLong ROC curve.
 - Next: analyze time-to-event clinical endpoints in [Kaplan–Meier survival with log-rank and number at risk](kaplan-meier-survival-log-rank.md).

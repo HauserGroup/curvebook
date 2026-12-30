@@ -10,25 +10,27 @@ CurveBook compiles every graph and multi-panel page layout into one device-indep
 
 ## Graph families and accepted table types {#graph-families}
 
-CurveBook provides nine graph families. On any graph sheet, switch between compatible representations from the toolbar's graph-type gallery (or **Change › Change Graph Type…** for the full catalog and error-bar options):
+CurveBook provides nine graph families. On any graph sheet, switch between compatible representations from the toolbar's graph-type gallery (or **Change › Change Graph Type…** for more types, the summary measure, and error-bar options):
 
 | Graph family | Accepted sources | Built-in representations |
 |---|---|---|
-| **XY** | XY, Multiple Variables | Scatter points, connecting lines, splines, spaghetti trajectories, error envelopes, fitted curves, and AUC shading. |
+| **XY** | XY, Multiple Variables | Scatter points, connecting lines, splines, spaghetti trajectories, error bars, fitted curves, and AUC shading. |
 | **Column** | Column, Nested | Scatter dot plots with mean crossbar and 95% CI (default), before–after lines (default for paired columns), vertical or horizontal bars with replicate dots, box plots, violin plots, and raincloud plots. |
 | **Grouped** | Grouped, Nested | Interleaved scatter dot plots with mean crossbar and 95% CI (default), plus interleaved, separated, stacked, or superimposed bars, boxes, violins, and points (including population pyramids). |
 | **Contingency** | Contingency | Grouped count bars, stacked count bars, and 100% stacked bars of normalized fractions. |
 | **Parts of Whole** | Parts of Whole | Pie, donut (with optional center total), and 100% horizontal stacked bar. |
-| **Survival** | Survival table or results | Kaplan–Meier steps or polylines, censor ticks, error bands or SEM, median crosshairs, Number at Risk tables, and Cox survival overlays. |
+| **Survival** | Survival table or results | Kaplan–Meier steps or polylines, censor ticks, error bands or SEM, Number at Risk tables, and Cox survival overlays. |
 | **Histogram** | Frequency Distribution results, or Column, XY, Grouped, and Multiple Variables tables | Contiguous bars, XY frequency polygons, stepped outlines, cumulative frequency curves, and fitted Gaussian density/CDF overlays. |
-| **Multiple Variables** | Multiple Variables | Bubble and scatter plots mapping columns to X, Y, color, size, marker symbol, or split panels. |
+| **Multiple Variables** | Multiple Variables | Bubble and scatter plots mapping columns to X, Y, color, size, or point labels, with optional group hulls and ellipses. |
 | **Diagnostic** | Results sheets and specialized inputs | Heatmaps, parameter correlation heatmaps, volcano plots, Bland–Altman, Gardner–Altman and Cumming estimation plots, ROC curves, forest plots, residual and homoscedasticity plots, actual vs. predicted, residual vs. row, gap statistic, normal/lognormal Q–Q plots, hierarchical dendrograms, and PCA biplots. |
+
+These diagnostic graphs are not in the **Change Graph Type** dialog and are created through automation: parameter correlation heatmaps, homoscedasticity, actual vs. predicted, residual vs. row, and gap statistic plots.
 
 Notable representation options across families:
 
-- **XY curves and trajectories:** Connecting lines can run point to point, as a staircase, as a Fritsch–Carlson or Steffen monotonic cubic spline, or as an Akima spline. XY graphs also support before–after connections, longitudinal spaghetti trajectories for individual replicates, and confidence or prediction bands around fitted curves.
+- **XY curves and trajectories:** Connecting lines run point to point. Through automation they can also be a staircase, a Fritsch–Carlson or Steffen monotonic cubic spline, or an Akima spline. XY graphs also support before–after connections, longitudinal spaghetti trajectories for individual replicates, and confidence or prediction bands around fitted curves.
 - **Theoretical distribution overlays:** Plot continuous Normal, Student *t*, Fisher *F*, and $\chi^2$ density curves with shaded tails, or discrete Binomial and Poisson PMF spikes, bars, and step-CDF curves.
-- **Column and Grouped options:** New Column, Grouped, and Nested graphs default to deterministic beeswarm scatter dot plots with a horizontal mean crossbar and 95% CI error bars (omitting default 95% CI error bars at $n \le 3$ so small groups show individual points and the mean mark without noisy intervals; if only some groups are that small, the caption says so, and an error bar you choose yourself is always drawn). Contingency tables keep count bars by default, and paired Column tables default to before–after lines. Both families support horizontal orientation (axis titles, scales, and limits turn with the graph), back-to-back stacked population pyramids, and two- or three-way designs. Bar-with-points, box-and-whisker (Tukey 1.5×IQR, min–max, and 10–90, 5–95, 2.5–97.5, and 1–99 percentiles), violin (full or truncated with raw points), and raincloud representations remain available in **Change › Change Graph Type…**.
+- **Column and Grouped options:** New Column, Grouped, and Nested graphs default to deterministic beeswarm scatter dot plots with a horizontal mean crossbar and 95% CI error bars (omitting default 95% CI error bars at $n \le 3$ so small groups show individual points and the mean mark without noisy intervals; if only some groups are that small, the caption says so, and an error bar you choose yourself is always drawn). Contingency tables keep count bars by default, and paired Column tables default to before–after lines. Both families support horizontal orientation (axis titles, scales, and limits turn with the graph), back-to-back stacked population pyramids, and two- or three-way designs. Bar-with-points, box-and-whisker (Tukey 1.5×IQR), violin (full or truncated with raw points), and raincloud representations remain available in **Change › Change Graph Type…**. Min–max and percentile whiskers (10–90, 5–95, 2.5–97.5, and 1–99) are available through automation only.
 - **Survival metrics:** Display percent survival, percent cumulative events, or fraction survival with Greenwood 95% confidence bands or SEM error bars, plus Cox PH baseline and covariate-profile overlays.
 - **Heatmaps and forest plots:** Heatmaps support continuous color ramps, row/column labels at 0°, 45°, or 90°, and parameter correlation matrices with a −1 to 1 colorbar. Forest plots accept regression estimates or pre-summarized study bounds (**Mean / Lower / Upper** or **Mean / -Err / +Err**), with optional pooled diamonds and reference lines.
 - **Statistical diagnostic plots:**
@@ -42,9 +44,9 @@ Notable representation options across families:
 
 ## Series styling, error bars and overrides {#series-styling}
 
-- **Series styling:** From **Change › Format Graph** (`Cmd/Ctrl+Shift+I`), control each dataset's visibility, label, RGBA color and opacity, secondary Y-axis assignment, marker shape (circle, square, triangle, diamond, cross), fill (solid, open, translucent), size, line dash style, and summary measure (mean, median, geometric mean). You can apply changes to one dataset or all datasets at once. Switching between point-based graph types (scatter, scatter with line, aligned dots, raincloud, or before–after), re-showing hidden markers, or switching a series from bars to points preserves each series' distinct marker shape instead of resetting every series to a circle.
-- **Positioning and overlays:** Show individual replicate trajectories, nudge series horizontally in data units (included in automatic axis bounds) or in points, and adjust bar width and border thickness. Raw data points and fitted curves have independent visibility toggles so a fit to a filtered subset can be drawn without duplicate markers.
-- **Error bars:** New graphs default to a two-sided **95% CI** error bar. In the default group-graph view (bar with replicates or dot plot), the default 95% CI bar is omitted automatically when $n \le 3$ so small groups show individual points and a center mark without an error bar (explicitly chosen error bars and legacy saved figures are preserved). Six error-bar metrics are available, each with configurable direction (both, upper only, lower only), end caps, and stroke patterns:
+- **Series styling:** From **Change › Format Graph** (`Cmd/Ctrl+Shift+I`), control each dataset's visibility, label, color, opacity, secondary Y-axis assignment, marker shape (circle, square, triangle, diamond), marker fill (filled, open, or half-filled), size, and line dash style. Choose the summary measure (mean, median, geometric mean) in **Change › Change Graph Type…**. Cross markers and exact RGBA colors are available through automation only. You can apply changes to one dataset or all datasets at once. Switching between point-based graph types (scatter, scatter with line, aligned dots, raincloud, or before–after), re-showing hidden markers, or switching a series from bars to points preserves each series' distinct marker shape instead of resetting every series to a circle.
+- **Positioning and overlays:** Show individual replicate trajectories, nudge XY series horizontally in data units (included in automatic axis bounds; nudging in points is available through automation only), and adjust bar width and border thickness. Raw data points and fitted curves have independent visibility toggles so a fit to a filtered subset can be drawn without duplicate markers.
+- **Error bars:** New graphs default to a two-sided **95% CI** error bar. In the default group-graph view (bar with replicates or dot plot), the default 95% CI bar is omitted automatically when $n \le 3$ so small groups show individual points and a center mark without an error bar (explicitly chosen error bars and legacy saved figures are preserved). Six error-bar metrics are available, each with configurable direction (both, upper only, lower only) and line thickness (end caps and stroke patterns through automation only):
   - **95% CI (default):** Two-sided 95% Student-*t* confidence interval around the mean.
   - **SD:** $\pm 1\text{ SD}$ ($n - 1$ denominator).
   - **SEM:** $\pm 1\text{ SEM} = \text{SD}/\sqrt{n}$.
@@ -84,7 +86,7 @@ Any axis can be split into 1 to 3 contiguous range segments, each with its own `
 
 - **Frame presets:** Choose Open L (default left and bottom spines), offset Tufte spines trimmed to the data range (default 6 pt offset), a plain four-sided box, dual-Y with a right axis, or axes crossing at `(0, 0)`.
 - **Thresholds and custom ticks:** Add dashed or shaded threshold bands, custom labeled tick marks, and vertical reference gridlines (such as null-effect lines on forest plots).
-- **Canvas size and background:** New standalone graphs default to **252 × 180 pt** (3.5 × 2.5 in; 88.9 × 63.5 mm). Set canvas dimensions and a solid or transparent background fill in the Graph Inspector **Canvas** tab. A transparent fill lets you place axis-free overlays and insets cleanly in multi-panel layouts.
+- **Canvas size and background:** New standalone graphs default to **252 × 180 pt** (3.5 × 2.5 in; 88.9 × 63.5 mm). Choose a size preset and a solid or transparent background fill in the Graph Inspector **Canvas** tab. Exact custom dimensions are available through automation only. A transparent fill lets you place axis-free overlays and insets cleanly in multi-panel layouts.
 
 ---
 
@@ -123,8 +125,8 @@ Any axis can be split into 1 to 3 contiguous range segments, each with its own `
 
 A page layout (**Insert › New Page Layout** or **Arrange › Page Layout Composer**) combines up to 64 panels on one physical page:
 
-- **Physical units and journal presets:** Position panels in points, millimeters, or inches in portrait or landscape orientation. **Change › Canvas Preset** includes single-column (85, 88, 89 mm), 1.5-column (120, 130, 136 mm), double-column (174 mm default, 180, 183 mm), full-page (including US Letter), 16:9 slide, and poster presets. When resizing a layout, choose whether to lock typography and line weights at exact point sizes or scale proportionally.
-- **Arrangement, equalization, Z-order and badges:** Combine live graphs, live result tables, embedded images, shapes, and text headers. Align shared plot origins (**Arrange › Align Plot Origins**), match inner plot scales to within 0.25 pt (**Arrange › Equalize Scaling…**), adjust panel stacking order, place transparent overlays and insets, and add automatic panel badges (`A, B, …` or `a, b, …`).
+- **Physical units and journal presets:** Drag panels into place, or type their width and height in points. Pages can be portrait or landscape. **Change › Canvas Preset** offers 88 mm, 130 mm, 180 mm, full-page portrait, 16:9 slide, and poster presets; more journal widths are available through automation. Applying a preset keeps text and line weights at their exact point sizes. Proportional scaling is available through automation only.
+- **Arrangement, equalization, Z-order and badges:** Combine live graphs, live result tables, embedded images, and text. Align shared plot origins (**Arrange › Align Plot Origins**), match inner plot scales to within 0.25 pt (**Arrange › Equalize Scaling…**), adjust panel stacking order, place transparent overlays and insets, and add automatic panel badges (`A, B, …` or `a, b, …`).
 
 ---
 
@@ -144,14 +146,14 @@ Run **File › Export › Check Before Export** to inspect compiled vector primi
 |---|---|---|
 | **SVG 1.1** | Exact vector paths, embedded fonts or outlined text, and structural validation. | Finite bounds; coordinate precision 0 to 6 (default 3). |
 | **PDF 1.7** | Compressed vectors, sRGB, CMYK, or Grayscale color, multi-page output, trim/bleed boxes, and RTL BiDi text. | 64 pages, 500,000 primitives, and 32 MiB output. |
-| **PNG, TIFF & JPEG** | 4×4 subpixel antialiasing, DPI or pixel sizing, resolution metadata, LZW/Deflate TIFF compression, and JPEG quality control. | 16,384 px per side; 67,108,864 total pixels (8,192 × 8,192). |
+| **PNG, TIFF & JPEG** | 2×2 supersampled antialiasing, DPI or pixel sizing, resolution metadata, LZW/Deflate TIFF compression, and JPEG quality control. | 16,384 px per side; 67,108,864 total pixels (8,192 × 8,192). |
 | **Windows EMF (`.emf`)** | Vector curves and Unicode text using Arial metrics for Windows and Office compatibility. | Finite positive dimensions within the 32-bit EMF byte limit. |
 
 Format-specific notes:
 
 - **SVG:** Supports pretty-printing, optional XML declaration and metadata, outlined text glyphs, and embedding the bundled Liberation Sans TrueType faces directly into the SVG.
 - **PDF 1.7:** Release builds embed bundled **Liberation Sans 2.1.5** TrueType faces (or a custom `--ttf-font` override) so text stays selectable and visually identical across operating systems, with optional outlined glyphs, alpha transparency, sRGB/CMYK/Grayscale color spaces, and physical trim and bleed boxes.
-- **PNG, TIFF & JPEG:** Rasterizes with 4×4 subpixel antialiasing, embeds DPI metadata in PNG and TIFF (uncompressed, LZW, or Deflate), and writes opaque RGB JPEG with configurable quality. Aspect ratio is always preserved; DPI targets exceeding pixel caps return an explicit limit error instead of stretching.
+- **PNG, TIFF & JPEG:** Rasterizes with 2×2 supersampled antialiasing, embeds DPI metadata in PNG and TIFF (uncompressed, LZW, or Deflate), and writes opaque RGB JPEG with configurable quality. Aspect ratio is always preserved; DPI targets exceeding pixel caps return an explicit limit error instead of stretching.
 - **Windows EMF:** Emits little-endian ECMA-234 vector records with cubic Bézier curves and Unicode text mapped to Arial (metrically identical to Liberation Sans), plus an optional raster fallback.
 
 ### Export typography and cross-platform parity {#export-typography}

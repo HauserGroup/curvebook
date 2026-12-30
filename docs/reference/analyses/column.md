@@ -79,7 +79,7 @@ Use this analysis to compare $k \ge 2$ groups, either across independent columns
 
 Available models include:
 
-- **Independent groups:** Welch's one-way ANOVA (default omnibus test for new independent-group analyses, paired with **Games–Howell** all-pairs follow-ups by default), ordinary equal-variance one-way ANOVA (defaulting to **Tukey–Kramer** follow-ups), combined Brown–Forsythe and Welch ANOVA, lognormal Welch or ordinary ANOVA, trimmed-means ANOVA (defaulting to **Holm–Bonferroni** follow-ups), and Kruskal–Wallis rank-sum test (defaulting to **Dunn** follow-ups).
+- **Independent groups:** Welch's one-way ANOVA (default omnibus test for new independent-group analyses, paired with **Games–Howell** all-pairs follow-ups by default), ordinary equal-variance one-way ANOVA (defaulting to **Tukey–Kramer** follow-ups), combined Brown–Forsythe and Welch ANOVA (automation only), lognormal Welch or ordinary ANOVA, trimmed-means ANOVA (defaulting to **Holm–Bonferroni** follow-ups), and Kruskal–Wallis rank-sum test (defaulting to **Dunn** follow-ups).
 - **Repeated measures (matched rows):** Repeated-measures ANOVA with **Greenhouse–Geisser** sphericity correction enabled by default (`geisser_greenhouse: true`) and **Tukey–Kramer** all-pairs follow-ups, REML mixed-effects models (automatic when cells are missing, with Kenward–Roger or Satterthwaite df and compound-symmetry, unstructured, or AR(1) residual covariance), lognormal repeated-measures ANOVA, and Friedman's rank test (defaulting to **Dunn** follow-ups).
 
 Post-hoc multiplicity methods are listed in [Statistical analyses reference](../analyses.md).
@@ -360,7 +360,7 @@ See [Analysis Registry: `power-analysis`](../registry/tables.html#analysis-kind-
 
 ### Assumptions, diagnostics & edge cases
 
-- **Rounding & exactness:** The checklist notes how much rounding continuous $n$ up to integer group sizes raises achieved power, states whether exact or asymptotic distributions were used, and flags out-of-range effect sizes.
+- **Rounding & exactness:** Sample sizes are rounded up to whole subjects, so achieved power is usually slightly above the target. The summary reports both values and the continuous $n$. The checklist states which distribution or approximation was used.
 - **Numerical & input limits:** Uses tail-accurate noncentral $t$, $F$, and $\chi^2$ distributions with Brent–Dekker root finding. One-sided tests are disallowed for one-way ANOVA and chi-square. Solving for sample size fails when the effect is zero or $p_1 = p_2$. $R^2$ must lie in $[0, 1)$ and proportions in $[0, 1]$.
 
 ### Defaults {#power-defaults}

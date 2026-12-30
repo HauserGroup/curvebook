@@ -95,7 +95,9 @@ Before CurveBook overwrites an existing `.curvebook`, `.cbtemplate`, `.curvebook
 
 ---
 
-## WAL crash recovery and autosave {#crash-recovery}
+## WAL crash recovery {#crash-recovery}
+
+CurveBook does not save your project file automatically. The recovery journal only lets you restore unsaved work after a crash, so keep saving with **File › Save**.
 
 Desktop GUI sessions maintain a write-ahead crash recovery journal in the platform recovery directory (or `<portable>/curvebook-data/recovery/`). Setting `CURVEBOOK_NO_PREFS=1` disables the journal. The journal uses these files:
 
