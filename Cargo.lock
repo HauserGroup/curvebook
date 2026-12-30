@@ -1093,6 +1093,7 @@ version = "0.4.0"
 dependencies = [
  "curvebook-doc",
  "curvebook-math",
+ "curvebook-testkit",
  "curvebook-transform",
  "serde",
 ]
@@ -1101,6 +1102,7 @@ dependencies = [
 name = "curvebook-palette"
 version = "0.4.0"
 dependencies = [
+ "curvebook-testkit",
  "serde",
  "serde_json",
 ]

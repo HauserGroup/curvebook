@@ -1,5 +1,6 @@
 #!/usr/bin/env Rscript
-# Independent R 4.6.1 oracle for complete study plans (log-rank, paired t, two proportions).
+# Independent R 4.6.1 oracle for complete study plans (log-rank, paired t, two proportions,
+# and fixed-x conditional slope-t correlation).
 #
 # Log-rank: power is evaluated with `pnorm` on the Schoenfeld (1983) drift and inverted with
 # `uniroot`; the arm 2 event probability comes from an exponential survival model through
@@ -8,6 +9,10 @@
 # in the wrong direction (below 1e-5 of the target here); power and the detectable ratio include it.
 # Paired t and two proportions call `stats::power.t.test` and `stats::power.prop.test` with
 # `strict = TRUE`, R's exact two-sided power.
+# Conditional slope-t correlation (`CorrelationPowerMethod::ConditionalSlopeT`) uses the exact
+# equivalence between a balanced binary-predictor fixed-x regression slope t-test (df = N - 2) and
+# an equal-arm two-sample Student t-test with n_per_arm = N / 2 and Cohen's d = 2*r/sqrt(1 - r^2),
+# evaluated directly via `stats::power.t.test(..., type = "two.sample", strict = TRUE)`.
 #
 # Regenerate from the repository root:
 #   Rscript crates/stats-power/tests/reference/planning_scenarios.R
@@ -29,6 +34,20 @@ logrank_hr <- function(n, p1) root(function(hr) logrank_power(events_at(n, hr, p
 
 paired_n <- power.t.test(delta = 1, sd = sqrt(2^2 + 2^2), sig.level = alpha, power = target, type = "paired", strict = TRUE, tol = 1e-12)$n
 prop_p2 <- power.prop.test(n = 50, p1 = 0.5, sig.level = alpha, power = target, strict = TRUE, tol = 1e-12)$p2
+
+cond_slope_d <- function(r) 2 * r / sqrt(1 - r^2)
+cond_slope_n_two <- 2 * stats::power.t.test(
+  delta = cond_slope_d(0.3), sd = 1, sig.level = alpha, power = target,
+  type = "two.sample", alternative = "two.sided", strict = TRUE, tol = 1e-12
+)$n
+cond_slope_power_two_n82 <- stats::power.t.test(
+  n = 82 / 2, delta = cond_slope_d(0.3), sd = 1, sig.level = alpha,
+  type = "two.sample", alternative = "two.sided", strict = TRUE
+)$power
+cond_slope_n_one <- 2 * stats::power.t.test(
+  delta = cond_slope_d(0.35), sd = 1, sig.level = alpha, power = 0.85,
+  type = "two.sample", alternative = "one.sided", strict = TRUE, tol = 1e-12
+)$n
 
 fmt <- function(x) sprintf("%.17g", x)
 case <- function(id, source, inputs, name, value, tol) {
@@ -52,12 +71,27 @@ cases <- c(
   case(
     "two_proportions_detectable_n50_p05", "R 4.6.1 stats::power.prop.test(n = 50, p1 = 0.5, power = 0.8, strict = TRUE)",
     '"n_per_group": 50, "p1": 0.5', "p2", prop_p2, "1e-7"
+  ),
+  case(
+    "correlation_conditional_slope_t_n_two_sided",
+    "R 4.6.1 2 * stats::power.t.test(delta = 2*r/sqrt(1 - r^2), sd = 1, sig.level = 0.05, power = 0.80, type = two.sample, alternative = two.sided, strict = TRUE, tol = 1e-12)$n",
+    '"r": 0.3, "alpha": 0.05, "target_power": 0.8, "tail": "two_sided"', "continuous_n", cond_slope_n_two, "1e-8"
+  ),
+  case(
+    "correlation_conditional_slope_t_power_two_sided_n82",
+    "R 4.6.1 stats::power.t.test(n = 82/2, delta = 2*r/sqrt(1 - r^2), sd = 1, sig.level = 0.05, type = two.sample, alternative = two.sided, strict = TRUE)$power",
+    '"n": 82, "r": 0.3, "alpha": 0.05, "tail": "two_sided"', "power", cond_slope_power_two_n82, "1e-10"
+  ),
+  case(
+    "correlation_conditional_slope_t_n_one_sided",
+    "R 4.6.1 2 * stats::power.t.test(delta = 2*r/sqrt(1 - r^2), sd = 1, sig.level = 0.05, power = 0.85, type = two.sample, alternative = one.sided, strict = TRUE, tol = 1e-12)$n",
+    '"r": 0.35, "alpha": 0.05, "target_power": 0.85, "tail": "one_sided"', "continuous_n", cond_slope_n_one, "1e-8"
   )
 )
 json <- paste0(
   '{\n  "schema_version": 1,\n',
   '  "generator": "crates/stats-power/tests/reference/planning_scenarios.R",\n',
-  '  "notes": "Two-sided alpha 0.05 and power 0.80 unless solved for.",\n',
+  '  "notes": "Two-sided alpha 0.05 and power 0.80 unless specified in inputs or solved for.",\n',
   '  "versions": { "R": "', as.character(getRversion()), '" },\n',
   '  "cases": [\n', paste(cases, collapse = ",\n"), "\n  ]\n}\n"
 )

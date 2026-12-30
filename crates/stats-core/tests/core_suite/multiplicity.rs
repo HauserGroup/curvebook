@@ -603,6 +603,39 @@ fn sidak_small_alpha_ci_avoids_cancellation_and_dunnett_matches_loadings() {
     }
 }
 
+#[test]
+fn compare_groups_with_procedure_holm_and_duncan_match_r_4_6_1() {
+    use curvebook_math::sum::SummaryMoments;
+
+    let tool_oracles = load_ancova_posthoc_oracles();
+    let case = tool_oracles.case("one_way_anova_duncan_and_holm_4group").unwrap();
+    let raw_groups = [
+        ("A", case.input_f64_vec(&tool_oracles.file, "a").unwrap()),
+        ("B", case.input_f64_vec(&tool_oracles.file, "b").unwrap()),
+        ("C", case.input_f64_vec(&tool_oracles.file, "c").unwrap()),
+        ("D", case.input_f64_vec(&tool_oracles.file, "d").unwrap()),
+    ];
+
+    let mut groups = Vec::with_capacity(raw_groups.len());
+    let mut ss_within = 0.0_f64;
+    let mut total_n = 0_usize;
+    for (idx, (label, vals)) in raw_groups.iter().enumerate() {
+        let m = SummaryMoments::from_slice(vals).unwrap();
+        ss_within += m.css;
+        total_n += vals.len();
+        groups.push(group_input(idx, label, vals.len() as f64, m.mean, m.sample_sd().unwrap()));
+    }
+    let df_error = (total_n - raw_groups.len()) as f64;
+    let mse = ss_within / df_error;
+
+    let holm = compare_groups_with_procedure(&groups, mse, df_error, MultiplicityProcedure::HolmBonferroni, 0.05, true).unwrap();
+    let duncan = compare_groups_with_procedure(&groups, mse, df_error, MultiplicityProcedure::Duncan, 0.05, true).unwrap();
+    let holm_p: Vec<f64> = holm.iter().map(|r| r.adjusted_p_or_q).collect();
+    let duncan_p: Vec<f64> = duncan.iter().map(|r| r.adjusted_p_or_q).collect();
+
+    tool_oracles.assert_case("one_way_anova_duncan_and_holm_4group", &[("holm_p", holm_p.into()), ("duncan_p", duncan_p.into())]);
+}
+
 proptest! {
     #[test]
     fn prop_multiplicity_monotone_and_bounded(

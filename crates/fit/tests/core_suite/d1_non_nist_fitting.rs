@@ -1,4 +1,5 @@
-//! Independent non-NIST equation and result-sheet checks (`reference/non_nist_fits.py`, `reference/d1_extended_fit_oracles.R`).
+//! Independent non-NIST equation and result-sheet checks (`reference/non_nist_fits.py`,
+//! `reference/d1_extended_fit_oracles.R`, `reference/builtin_models_and_weighting_oracles.R`).
 
 use std::f64::consts::{E, FRAC_PI_2, LN_2};
 
@@ -21,6 +22,14 @@ fn load_mpmath_oracles() -> CaseFile {
 fn load_r452_oracles() -> CaseFile {
     CaseFile::from_json_str("crates/fit/tests/oracles/non_nist_fitting.json", include_str!("../oracles/non_nist_fitting.json"))
         .expect("valid non_nist_fitting.json")
+}
+
+fn load_builtin_weighting_oracles() -> CaseFile {
+    CaseFile::from_json_str(
+        "crates/fit/tests/oracles/builtin_models_and_weighting_oracles.json",
+        include_str!("../oracles/builtin_models_and_weighting_oracles.json"),
+    )
+    .expect("valid builtin_models_and_weighting_oracles.json")
 }
 
 #[test]
@@ -302,5 +311,93 @@ fn column_title_constant_converts_mixed_concentration_units_and_rejects_incompat
             "expected ROUT outlier handling warning for {method:?}: {:?}",
             rs.checklist
         );
+    }
+}
+
+#[test]
+fn r_4_6_1_builtin_models_and_inverse_x_weighting_oracles() {
+    use curvebook_doc::FitMethod;
+
+    use crate::common::{rule_per_ds, rule_shared_init, xy_sheet};
+
+    let oracles = load_builtin_weighting_oracles();
+    assert_eq!(oracles.cases.len(), 35, "expected 10 lm + 9 SS*/pnorm + 1 InverseX + 15 rescued Base R/MASS cases");
+
+    for case in &oracles.cases {
+        let model_id = case.setting_str(&oracles.file, "model").unwrap();
+        let xs = case.input_f64_vec(&oracles.file, "x").unwrap();
+        let param_names: Vec<String> =
+            case.setting_value(&oracles.file, "param_names").unwrap().as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()).collect();
+
+        let is_global_two_conc = case.settings.get("global_two_conc").and_then(|v| v.as_bool()) == Some(true);
+        let is_robust_cauchy = case.settings.get("fit_method").and_then(|v| v.as_str()) == Some("robust_cauchy");
+        let is_inverse_x = case.settings.get("weighting").and_then(|v| v.as_str()) == Some("inverse_x");
+
+        let mut nl = nl_fast(model_id);
+        if is_inverse_x {
+            nl.weighting = WeightingScheme::InverseX;
+        }
+        if is_robust_cauchy {
+            nl.method = FitMethod::RobustCauchy;
+        }
+        if case.settings.get("x_center").is_some() {
+            let xc = case.setting_f64(&oracles.file, "x_center").unwrap();
+            nl.parameter_rules.push(rule_const("XCenter", xc));
+        }
+        if let Some(consts) = case.settings.get("constants").and_then(|v| v.as_object()) {
+            for (k, v) in consts {
+                nl.parameter_rules.push(rule_const(k, v.as_f64().unwrap()));
+            }
+        }
+        if let Some(inits) = case.settings.get("init_override").and_then(|v| v.as_object()) {
+            for (k, v) in inits {
+                let init_val = v.as_f64().unwrap();
+                if is_global_two_conc {
+                    nl.parameter_rules.push(rule_shared_init(k, init_val));
+                } else {
+                    nl.parameter_rules.push(rule_local_init(k, init_val));
+                }
+            }
+        }
+
+        let sheet = if is_global_two_conc {
+            let y0 = case.input_f64_vec(&oracles.file, "y_ds0").unwrap();
+            let y1 = case.input_f64_vec(&oracles.file, "y_ds1").unwrap();
+            let concs = case.input_f64_vec(&oracles.file, "ligand_concs").unwrap();
+            nl.parameter_rules.push(rule_per_ds("LigandConc", &[(0, concs[0]), (1, concs[1])]));
+            xy_sheet(&case.id, &case.id, &xs, &[("L1", &y0), ("L2", &y1)])
+        } else {
+            let ys = case.input_f64_vec(&oracles.file, "y").unwrap();
+            xy_sheet_single(&case.id, &case.id, "Y", &xs, &ys)
+        };
+
+        let result = exec_nl(&sheet, nl);
+        assert_eq!(result.status, ResultStatus::UpToDate, "case {} did not converge", case.id);
+
+        let mut owned_actuals: Vec<(String, ActualValue)> = Vec::new();
+        for pname in &param_names {
+            let row = tab_row(&result, "nonlinear_parameters", pname);
+            owned_actuals.push((format!("param.{pname}.est"), ActualValue::from(cell_num(&row[0]))));
+            if !is_robust_cauchy {
+                owned_actuals.push((format!("param.{pname}.se"), ActualValue::from(cell_num(&row[1]))));
+            }
+        }
+        if !is_robust_cauchy {
+            owned_actuals.push((String::from("df"), ActualValue::from(gof_val(&result, "Degrees of Freedom"))));
+            owned_actuals.push((String::from("rss"), ActualValue::from(gof_val(&result, "Sum of Squares (RSS)"))));
+        }
+        if is_inverse_x {
+            owned_actuals.push((String::from("weighted_ss"), ActualValue::from(gof_val(&result, "Weighted Sum of Squares"))));
+            oracles.assert_assertion(&case.id, "weighted_ss", result.lookup_scalar("Weighted SS", None).unwrap());
+        }
+        if case.id == "horizontal_line_cauchy_outlier_mass" {
+            let ys = case.input_f64_vec(&oracles.file, "y").unwrap();
+            let ols_mean = ys.iter().sum::<f64>() / (ys.len() as f64);
+            let cauchy_est = cell_num(&tab_row(&result, "nonlinear_parameters", "Mean")[0]);
+            assert!((cauchy_est - 25.15).abs() < 0.5 && (ols_mean - 25.15).abs() > 6.0);
+        }
+
+        let refs: Vec<(&str, ActualValue)> = owned_actuals.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        oracles.assert_case(&case.id, &refs);
     }
 }

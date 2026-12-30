@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generator": "crates/stats-power/tests/reference/planning_scenarios.R",
-  "notes": "Two-sided alpha 0.05 and power 0.80 unless solved for.",
+  "notes": "Two-sided alpha 0.05 and power 0.80 unless specified in inputs or solved for.",
   "versions": { "R": "4.6.1" },
   "cases": [
     {
@@ -10,7 +10,7 @@
       "source": "R 4.6.1 pnorm power of Schoenfeld (1983), one rejection tail, with qexp/pexp event probabilities, inverted by uniroot",
       "inputs": { "hr": 0.5, "p1": 0.4 },
       "assertions": [
-        { "name": "continuous_n", "expected": 104.48562718656579, "comparator": { "kind": "abs", "tol": 1e-6 } }
+        { "name": "continuous_n", "expected": 104.48562718656584, "comparator": { "kind": "abs", "tol": 1e-6 } }
       ]
     },
     {
@@ -19,7 +19,7 @@
       "source": "R 4.6.1 pnorm power of Schoenfeld (1983), one rejection tail, with qexp/pexp event probabilities, inverted by uniroot",
       "inputs": { "hr": 0.8, "p1": 0.4 },
       "assertions": [
-        { "name": "continuous_n", "expected": 857.31379655974877, "comparator": { "kind": "abs", "tol": 1e-6 } }
+        { "name": "continuous_n", "expected": 857.31379655974888, "comparator": { "kind": "abs", "tol": 1e-6 } }
       ]
     },
     {
@@ -28,7 +28,7 @@
       "source": "R 4.6.1 pnorm power of Schoenfeld (1983), one rejection tail, with qexp/pexp event probabilities, inverted by uniroot",
       "inputs": { "hr": 0.5, "p1": 0.02 },
       "assertions": [
-        { "name": "continuous_n", "expected": 2174.5277274887858, "comparator": { "kind": "abs", "tol": 1e-6 } }
+        { "name": "continuous_n", "expected": 2174.5277274887862, "comparator": { "kind": "abs", "tol": 1e-6 } }
       ]
     },
     {
@@ -55,7 +55,7 @@
       "source": "R 4.6.1 stats::power.t.test(type = paired, strict = TRUE, sd = sqrt(2^2 + 2^2))",
       "inputs": { "mean_diff": 1, "sd": 2, "correlation": 0 },
       "assertions": [
-        { "name": "continuous_n", "expected": 64.737882657904422, "comparator": { "kind": "abs", "tol": 1e-6 } }
+        { "name": "continuous_n", "expected": 64.737882657906397, "comparator": { "kind": "abs", "tol": 1e-6 } }
       ]
     },
     {
@@ -65,6 +65,33 @@
       "inputs": { "n_per_group": 50, "p1": 0.5 },
       "assertions": [
         { "name": "p2", "expected": 0.76683004982892944, "comparator": { "kind": "abs", "tol": 1e-7 } }
+      ]
+    },
+    {
+      "id": "correlation_conditional_slope_t_n_two_sided",
+      "kind": "tool",
+      "source": "R 4.6.1 2 * stats::power.t.test(delta = 2*r/sqrt(1 - r^2), sd = 1, sig.level = 0.05, power = 0.80, type = two.sample, alternative = two.sided, strict = TRUE, tol = 1e-12)$n",
+      "inputs": { "r": 0.3, "alpha": 0.05, "target_power": 0.8, "tail": "two_sided" },
+      "assertions": [
+        { "name": "continuous_n", "expected": 81.326774658579495, "comparator": { "kind": "abs", "tol": 1e-8 } }
+      ]
+    },
+    {
+      "id": "correlation_conditional_slope_t_power_two_sided_n82",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::power.t.test(n = 82/2, delta = 2*r/sqrt(1 - r^2), sd = 1, sig.level = 0.05, type = two.sample, alternative = two.sided, strict = TRUE)$power",
+      "inputs": { "n": 82, "r": 0.3, "alpha": 0.05, "tail": "two_sided" },
+      "assertions": [
+        { "name": "power", "expected": 0.80330453338443708, "comparator": { "kind": "abs", "tol": 1e-10 } }
+      ]
+    },
+    {
+      "id": "correlation_conditional_slope_t_n_one_sided",
+      "kind": "tool",
+      "source": "R 4.6.1 2 * stats::power.t.test(delta = 2*r/sqrt(1 - r^2), sd = 1, sig.level = 0.05, power = 0.85, type = two.sample, alternative = one.sided, strict = TRUE, tol = 1e-12)$n",
+      "inputs": { "r": 0.35, "alpha": 0.05, "target_power": 0.85, "tail": "one_sided" },
+      "assertions": [
+        { "name": "continuous_n", "expected": 52.906832805834576, "comparator": { "kind": "abs", "tol": 1e-8 } }
       ]
     }
   ]

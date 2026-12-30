@@ -1,0 +1,140 @@
+{
+  "schema_version": 1,
+  "generator": "crates/transform/tests/reference/transform_simulate_and_pharma_oracles.R",
+  "versions": {
+    "R": "4.6.1"
+  },
+  "notes": "Noiseless XY curve simulation and pharmacology linearizing OLS recovery D1 oracles generated via Base R 4.6.1 stats::SSfpl, stats::SSmicmen, stats::SSasymp, and stats::lm.",
+  "cases": [
+    {
+      "id": "simulate_xy_noiseless_curves_r_ss",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/transform_simulate_and_pharma_oracles.R (R 4.6.1 stats::SSfpl, stats::SSmicmen, stats::SSasymp)",
+      "inputs": {
+        "x_4pl": [-9, -8, -7, -6, -5, -4, -3],
+        "x_mm": [0, 5, 10, 15, 20, 25],
+        "x_decay": [0, 2, 4, 6, 8, 10]
+      },
+      "settings": {
+        "four_pl_bottom": 10,
+        "four_pl_top": 90,
+        "four_pl_log_ec50": -6,
+        "four_pl_hill_slope": 1.5,
+        "mm_vmax": 120,
+        "mm_km": 5,
+        "decay_y0": 100,
+        "decay_plateau": 15,
+        "decay_k": 0.34999999999999998
+      },
+      "assertions": [
+        {
+          "name": "log_agonist_4pl_y",
+          "expected": [10.002529742130664, 10.079920079920079, 12.45227440253724, 50, 87.547725597462758, 89.920079920079928, 89.997470257869338],
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "michaelis_menten_y",
+          "expected": [0, 60, 80, 90, 96, 100],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "one_phase_decay_y",
+          "expected": [100, 57.209750822269811, 35.960741935036552, 25.408796401503466, 20.168855323143532, 17.566777590897075],
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999998e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "pharmacology_linearizing_recovery_r_ss_lm",
+      "kind": "tool",
+      "source": "crates/transform/tests/reference/transform_simulate_and_pharma_oracles.R (R 4.6.1 stats::SSmicmen, stats::SSfpl, stats::lm)",
+      "inputs": {
+        "s_mm": [0.5, 1, 2, 4, 8, 16, 32],
+        "v_mm": [13.683333333333334, 23.579999999999998, 40.549999999999997, 59.399999999999999, 80.719999999999999, 95.349999999999994, 107.14666666666668],
+        "l_sc": [0.40000000000000002, 0.80000000000000004, 1.5, 3, 6, 12, 25],
+        "b_sc": [11.474137931034484, 20.986060606060605, 31.425000000000001, 46.88363636363637, 59.520000000000003, 70.754827586206886, 76.952727272727273],
+        "c_hill": [0.5, 1, 2, 4, 8, 16, 32],
+        "y_hill": [1.7101662241829607, 4.9802645977335231, 16.52004261401957, 39.591395859258981, 70.422875115703675, 88.728655462280727, 96.781998609873824]
+      },
+      "settings": {
+        "hill_y_max": 100
+      },
+      "assertions": [
+        {
+          "name": "eadie_hofstee.intercept",
+          "expected": 119.55750564323257,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "eadie_hofstee.slope",
+          "expected": -3.948753270820351,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "hanes_woolf.intercept",
+          "expected": 0.033355746256306246,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "hanes_woolf.slope",
+          "expected": 0.0083100504030536402,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "scatchard.intercept",
+          "expected": 33.781318437292988,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "scatchard.slope",
+          "expected": -0.39647961116855712,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "hill.intercept",
+          "expected": -1.2499111913840348,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "hill.slope",
+          "expected": 1.7970045847474383,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999998e-13
+          }
+        }
+      ]
+    }
+  ]
+}

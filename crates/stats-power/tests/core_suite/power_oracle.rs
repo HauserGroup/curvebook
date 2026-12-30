@@ -624,4 +624,46 @@ fn oracle_complete_study_plans() {
         .with_sample_size(50.0)
         .with_effect(PowerEffectSpec::BaselineProportion { p1: 0.5 });
     oracles.assert_case("two_proportions_detectable_n50_p05", &[("p2", solve_power(&proportions).unwrap().implied_p2.unwrap().into())]);
+
+    // CorrelationPowerMethod::ConditionalSlopeT verified against Base R stats::power.t.test
+    // via the exact binary-predictor two-sample equivalence (d = 2*r/sqrt(1 - r^2), N = 2*n_arm).
+    let cond_two_sided =
+        solve_power(&PowerAnalysisRequest::correlation(0.3, 0.05, 0.80).with_correlation_method(CorrelationPowerMethod::ConditionalSlopeT)).unwrap();
+    assert_eq!(cond_two_sided.n_per_group, 82);
+    assert_eq!(cond_two_sided.total_n, 82);
+    assert_eq!(cond_two_sided.actual_df, Some(80.0));
+    oracles.assert_case("correlation_conditional_slope_t_n_two_sided", &[("continuous_n", cond_two_sided.continuous_n.into())]);
+    oracles.assert_case("correlation_conditional_slope_t_power_two_sided_n82", &[("power", cond_two_sided.achieved_power.into())]);
+
+    let cond_power_82 = solve_power(
+        &PowerAnalysisRequest::correlation(0.3, 0.05, 0.80)
+            .with_correlation_method(CorrelationPowerMethod::ConditionalSlopeT)
+            .with_target(PowerSolveTarget::Power)
+            .with_sample_size(82.0),
+    )
+    .unwrap();
+    assert_eq!(cond_power_82.actual_df, Some(80.0));
+    oracles.assert_case("correlation_conditional_slope_t_power_two_sided_n82", &[("power", cond_power_82.achieved_power.into())]);
+
+    let cond_one_sided_gt = solve_power(
+        &PowerAnalysisRequest::correlation(0.35, 0.05, 0.85)
+            .with_correlation_method(CorrelationPowerMethod::ConditionalSlopeT)
+            .with_tail(TailMode::ONE_SIDED_GREATER),
+    )
+    .unwrap();
+    assert_eq!(cond_one_sided_gt.n_per_group, 53);
+    assert_eq!(cond_one_sided_gt.total_n, 53);
+    assert_eq!(cond_one_sided_gt.actual_df, Some(51.0));
+    assert!(cond_one_sided_gt.achieved_power >= 0.85);
+    oracles.assert_case("correlation_conditional_slope_t_n_one_sided", &[("continuous_n", cond_one_sided_gt.continuous_n.into())]);
+
+    let cond_one_sided_lt = solve_power(
+        &PowerAnalysisRequest::correlation(-0.35, 0.05, 0.85)
+            .with_correlation_method(CorrelationPowerMethod::ConditionalSlopeT)
+            .with_tail(TailMode::OneSided(OneSidedDirection::Less)),
+    )
+    .unwrap();
+    assert_eq!(cond_one_sided_lt.n_per_group, 53);
+    assert_eq!(cond_one_sided_lt.actual_df, Some(51.0));
+    oracles.assert_case("correlation_conditional_slope_t_n_one_sided", &[("continuous_n", cond_one_sided_lt.continuous_n.into())]);
 }

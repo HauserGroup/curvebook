@@ -15,6 +15,7 @@ mod d1_hougaard_skewness;
 mod d1_nist_and_pharma_oracles;
 mod d1_nist_reparam_builtins;
 mod d1_non_nist_fitting;
+mod d1_physics_and_cauchy;
 mod d1_r18_1_solver_weighting_rout;
 mod d1_r18_2_identifiability_compare;
 mod d1_r18_3_extended_equations;

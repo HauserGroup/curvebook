@@ -1,0 +1,181 @@
+{
+  "schema_version": 1,
+  "generator": "crates/chart/tests/reference/chart_distribution_and_volcano_oracles.R",
+  "versions": {
+    "R": "4.6.1"
+  },
+  "notes": "Independent Base R 4.6.1 reference oracles for box-and-whisker quartiles/whiskers, violin/raincloud Gaussian KDE profiles, and histogram density/cumulative/Gaussian overlays.",
+  "cases": [
+    {
+      "id": "boxplot_tukey_and_percentile_whiskers_r",
+      "kind": "tool",
+      "source": "crates/chart/tests/reference/chart_distribution_and_volcano_oracles.R :: grDevices::boxplot.stats & stats::quantile(..., type = 6)",
+      "inputs": {
+        "box_x": [2, 18, 21, 23, 25, 25, 27, 29, 30, 31, 32, 34, 35, 39, 39, 41, 43, 72, 88]
+      },
+      "settings": {
+        "quantile_type": 6,
+        "tukey_coef": 1.5
+      },
+      "assertions": [
+        {
+          "name": "tukey_stats",
+          "expected": [18, 25, 31, 39, 43],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "tukey_outliers",
+          "expected": [2, 72, 88],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "p10_90",
+          "expected": [18, 72],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "p05_95",
+          "expected": [2, 88],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "p025_975",
+          "expected": [2, 88],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "p01_99",
+          "expected": [2, 88],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-09
+          }
+        }
+      ]
+    },
+    {
+      "id": "violin_and_raincloud_kde_profile_r_density",
+      "kind": "tool",
+      "source": "crates/chart/tests/reference/chart_distribution_and_volcano_oracles.R :: stats::density(bw = 'nrd0', kernel = 'gaussian', from = min(x), to = max(x), n = 65L)",
+      "inputs": {
+        "kde_x": [9, 9.4000000000000004, 9.8000000000000007, 10, 10.199999999999999, 10.5, 10.9, 11.199999999999999, 18.800000000000001, 19.100000000000001, 19.5, 19.800000000000001, 20, 20.199999999999999, 20.600000000000001, 21]
+      },
+      "settings": {
+        "bw": "nrd0",
+        "kernel": "gaussian",
+        "n_grid": 65,
+        "probe_indices_0based": [0, 8, 16, 24, 32, 40, 48, 56, 64]
+      },
+      "assertions": [
+        {
+          "name": "probe_y",
+          "expected": [9, 10.5, 12, 13.5, 15, 16.5, 18, 19.5, 21],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "probe_norm_density",
+          "expected": [0.9168301904451216, 0.99158141824387702, 0.80244125072915407, 0.5262914075377586, 0.40039264443118111, 0.5262914075377586, 0.80244125072915407, 0.99158141824387702, 0.91683019044512104],
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.00050000000000000001
+          }
+        }
+      ]
+    },
+    {
+      "id": "histogram_density_cumulative_and_gaussian_overlay_r",
+      "kind": "tool",
+      "source": "crates/chart/tests/reference/chart_distribution_and_volcano_oracles.R :: graphics::hist(breaks = c(0, 2, 4, 6, 8), right = FALSE, plot = FALSE) & stats::dnorm/pnorm",
+      "inputs": {
+        "values": [0.40000000000000002, 0.90000000000000002, 1.5, 2.2000000000000002, 2.6000000000000001, 3, 3.2999999999999998, 3.7000000000000002, 3.8999999999999999, 4.0999999999999996, 4.5, 5, 5.4000000000000004, 5.7999999999999998, 6.5, 7.4000000000000004],
+        "breaks": [0, 2, 4, 6, 8]
+      },
+      "settings": {
+        "bin_width": 2,
+        "right": false
+      },
+      "assertions": [
+        {
+          "name": "counts",
+          "expected": [3, 6, 5, 2],
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "mids",
+          "expected": [1, 3, 5, 7],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "density",
+          "expected": [0.09375, 0.1875, 0.15625, 0.0625],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "cumulative_counts",
+          "expected": [3, 9, 14, 16],
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "cumulative_frequency",
+          "expected": [0.1875, 0.5625, 0.875, 1],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "gaussian_density_at_mids",
+          "expected": [0.076233403412670542, 0.18685409444791878, 0.16559073390433027, 0.05305734886461827],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "gaussian_counts_at_mids",
+          "expected": [2.4394689092054573, 5.9793310223334011, 5.2989034849385686, 1.6978351636677846],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "gaussian_cdf_at_upper_edges",
+          "expected": [0.18704014556520823, 0.54766929413385168, 0.87042581125358598, 0.98370253277028452],
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-09
+          }
+        }
+      ]
+    }
+  ]
+}

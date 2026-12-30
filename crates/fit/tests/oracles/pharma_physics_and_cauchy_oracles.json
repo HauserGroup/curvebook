@@ -1,0 +1,998 @@
+{
+  "schema_version": 1,
+  "generator": "crates/fit/tests/reference/pharma_physics_and_cauchy_oracles.py",
+  "versions": {
+    "numpy": "2.5.5",
+    "python": "3.13.14",
+    "scipy": "1.18.1"
+  },
+  "notes": "First-principles physics/ODE/equilibrium receptor-binding fit oracles and black-box SciPy Cauchy robust regression oracles. None of the reference evaluators transcribe CurveBook's closed-form algebraic reductions or RSDR IRLS loop: motulsky_mahan_kinetics integrates the raw 2-state mass-action ODE via scipy.integrate.solve_ivp; one_site_specific_ligand_depletion and one_site_competition_ligand_depletion solve raw multi-species chemical mass-action and conservation laws via scipy.optimize.root; allosteric_modulator_saturation solves the raw 4-state thermodynamic box via numpy.linalg.solve; and FitMethod::RobustCauchy cases solve exact-RSDR symmetric-residual + outlier datasets directly via scipy.optimize.least_squares(..., loss='cauchy', f_scale=c*N/(N-K), method='trf').",
+  "cases": [
+    {
+      "id": "motulsky_mahan_kinetics_ode_fit",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/pharma_physics_and_cauchy_oracles.py §motulsky_mahan_kinetics_ode_fit (scipy.integrate.solve_ivp DOP853 on raw 2-state mass-action ODE + scipy.optimize.least_squares)",
+      "inputs": {
+        "t": [
+          0.0,
+          0.5,
+          1.0,
+          2.0,
+          4.0,
+          7.0,
+          12.0,
+          20.0,
+          35.0,
+          60.0,
+          100.0,
+          160.0
+        ],
+        "i_concs": [
+          2e-08,
+          6e-08
+        ],
+        "y_curves": [
+          [
+            0.0,
+            1.9284,
+            4.0904,
+            8.0269,
+            12.3692,
+            16.0356,
+            17.45,
+            15.8775,
+            14.5265,
+            13.226,
+            12.5281,
+            12.9665
+          ],
+          [
+            0.0,
+            2.517,
+            4.1461,
+            7.0554,
+            9.8302,
+            11.6577,
+            10.5574,
+            8.6612,
+            7.2568,
+            6.444,
+            6.5649,
+            6.717
+          ]
+        ]
+      },
+      "settings": {
+        "model": "motulsky_mahan_kinetics",
+        "kon1": 5000000.0,
+        "koff1": 0.15,
+        "L": 1e-08
+      },
+      "notes": "Two-curve global competitive binding kinetics fit with kinetic overshoot (slow-off competitor displacing faster tracer); Bmax, kon2, and koff2 are shared and fitted while kon1, koff1, L, and per-curve I are fixed.",
+      "assertions": [
+        {
+          "name": "Bmax",
+          "expected": 99.471490201229599,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "kon2",
+          "expected": 2464490.2459239671,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "koff2",
+          "expected": 0.0400375070669945,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 1.2562213941576863,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-06
+          }
+        },
+        {
+          "name": "fitted_ds0",
+          "expected": [
+            0,
+            2.3375229132161963,
+            4.3981701067520387,
+            7.8053224265404717,
+            12.419854389887123,
+            15.834040131872056,
+            17.15072056412577,
+            16.116946632322218,
+            14.146044873281738,
+            13.141504363622792,
+            12.94239200681246,
+            12.929859484666789
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "fitted_ds1",
+          "expected": [
+            0,
+            2.2809925605089627,
+            4.1894230709084734,
+            7.0919183390891112,
+            10.315319265052288,
+            11.644590381639492,
+            10.714483975110204,
+            8.6063050371545007,
+            7.0123060181240522,
+            6.6245506404505479,
+            6.5967117866355718,
+            6.5963333824422161
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 1e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "one_site_specific_ligand_depletion_eq_fit",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/pharma_physics_and_cauchy_oracles.py §one_site_specific_ligand_depletion_eq_fit (scipy.optimize.root hybr on raw 3-species mass-action/conservation equilibrium + scipy.optimize.least_squares)",
+      "inputs": {
+        "x": [
+          1.0,
+          2.5,
+          5.0,
+          10.0,
+          17.5,
+          25.0,
+          35.0,
+          50.0,
+          75.0,
+          110.0,
+          160.0
+        ],
+        "y": [
+          1.1553,
+          2.4015,
+          4.3534,
+          8.1626,
+          13.7783,
+          17.1888,
+          20.4373,
+          22.4958,
+          23.4925,
+          24.2894,
+          24.4343
+        ]
+      },
+      "settings": {
+        "model": "one_site_specific_ligand_depletion",
+        "NS": 0.12
+      },
+      "notes": "Strong ligand-depletion saturation binding (Rt / Kd > 8) with fixed NS = 0.12; Kd and (1 + NS) enter only as their product in specific-only binding so NS is held constant while fitting Rt and Kd.",
+      "assertions": [
+        {
+          "name": "Rt",
+          "expected": 25.124766339657302,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-06
+          }
+        },
+        {
+          "name": "Kd",
+          "expected": 3.0068786461860659,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-06
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 0.29176378154162763,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-07
+          }
+        },
+        {
+          "name": "fitted",
+          "expected": [
+            0.87804547478368233,
+            2.1800274224246876,
+            4.303865579381851,
+            8.3297382265225313,
+            13.554655737500026,
+            17.4058958437809,
+            20.412364371237626,
+            22.393085318908579,
+            23.580380296396147,
+            24.17610326568245,
+            24.515393848401065
+          ],
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-06
+          }
+        }
+      ]
+    },
+    {
+      "id": "one_site_competition_ligand_depletion_eq_fit",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/pharma_physics_and_cauchy_oracles.py §one_site_competition_ligand_depletion_eq_fit (scipy.optimize.root hybr on raw 5-species 2-ligand mass-action/conservation equilibrium + scipy.optimize.least_squares)",
+      "inputs": {
+        "x": [
+          -11.0,
+          -10.5,
+          -10.0,
+          -9.5,
+          -9.0,
+          -8.5,
+          -8.0,
+          -7.5,
+          -7.0,
+          -6.5,
+          -6.0,
+          -5.5,
+          -5.0,
+          -4.5,
+          -4.0
+        ],
+        "hot_concs_nm": [
+          2.5,
+          8.0
+        ],
+        "y_curves": [
+          [
+            2.21192,
+            2.20781,
+            2.25698,
+            2.2162,
+            2.20975,
+            2.15654,
+            2.07105,
+            1.62554,
+            0.99783,
+            0.55667,
+            0.30331,
+            0.22873,
+            0.24555,
+            0.23673,
+            0.22188
+          ],
+          [
+            6.59463,
+            6.5964,
+            6.60724,
+            6.62067,
+            6.46891,
+            6.33728,
+            5.77507,
+            4.53072,
+            2.88571,
+            1.70887,
+            1.0756,
+            0.83141,
+            0.76025,
+            0.75264,
+            0.7669
+          ]
+        ]
+      },
+      "settings": {
+        "model": "one_site_competition_ligand_depletion"
+      },
+      "notes": "Two-curve global competitive binding with depletion of both radioligand and competitor (HotNM = 2.5 nM and 8.0 nM), jointly fitting shared Rt, KdNM, LogKi, and NS.",
+      "assertions": [
+        {
+          "name": "Rt",
+          "expected": 12.068856251746533,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "KdNM",
+          "expected": 1.2144505797110834,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "LogKi",
+          "expected": -8.2437939257230504,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "NS",
+          "expected": 0.10079961580514676,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 0.013422651047416459,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-06
+          }
+        },
+        {
+          "name": "fitted_ds0",
+          "expected": [
+            2.2288652993472504,
+            2.2285420865529657,
+            2.2275171734623354,
+            2.2242478763656908,
+            2.2136277123201289,
+            2.1772877419206482,
+            2.0405761093633457,
+            1.6124841109672621,
+            0.98966229068128486,
+            0.54407065440831526,
+            0.33973129827422677,
+            0.26526773102167739,
+            0.24055418764729389,
+            0.23261552914830039,
+            0.23009251573825157
+          ],
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "fitted_ds1",
+          "expected": [
+            6.6003579690151239,
+            6.5985899385301261,
+            6.5929933235429656,
+            6.5752411596274607,
+            6.5186259641676196,
+            6.336747764142399,
+            5.7793214566294262,
+            4.5238138341491458,
+            2.908254908965052,
+            1.6866337596547443,
+            1.0797014518774373,
+            0.84802485262716432,
+            0.76968708134655928,
+            0.74436095845618799,
+            0.7362951735857054
+          ],
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "allosteric_modulator_saturation_positive_coop",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/pharma_physics_and_cauchy_oracles.py §allosteric_modulator_saturation_box_fit (numpy.linalg.solve on raw 4-state thermodynamic box + scipy.optimize.least_squares)",
+      "inputs": {
+        "x": [
+          0.25,
+          0.5,
+          1.0,
+          2.0,
+          4.0,
+          8.0,
+          16.0,
+          32.0
+        ],
+        "mod_concs": [
+          0.0,
+          4.0,
+          16.0,
+          64.0
+        ],
+        "y_curves": [
+          [
+            14.806,
+            27.099,
+            48.334,
+            84.739,
+            124.08,
+            168.417,
+            200.399,
+            220.495
+          ],
+          [
+            25.089,
+            47.42,
+            78.149,
+            120.645,
+            163.152,
+            196.573,
+            222.334,
+            232.402
+          ],
+          [
+            40.228,
+            67.74,
+            106.48,
+            150.033,
+            189.23,
+            213.077,
+            229.285,
+            239.656
+          ],
+          [
+            49.412,
+            82.962,
+            125.611,
+            163.864,
+            200.913,
+            219.1,
+            234.877,
+            241.522
+          ]
+        ]
+      },
+      "settings": {
+        "model": "allosteric_modulator_saturation",
+        "cooperativity": "positive"
+      },
+      "notes": "Four-curve global allosteric modulator saturation fit with positive cooperativity (alpha > 1); Bmax, Kd, alpha, and Kb are shared across ModConc = [0, 4, 16, 64].",
+      "assertions": [
+        {
+          "name": "Bmax",
+          "expected": 249.21641091898644,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-06
+          }
+        },
+        {
+          "name": "Kd",
+          "expected": 3.9672613737631774,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-06
+          }
+        },
+        {
+          "name": "alpha",
+          "expected": 4.5205042640549076,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "Kb",
+          "expected": 12.343939514071085,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 44.152850158079104,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-07
+          }
+        },
+        {
+          "name": "fitted",
+          "expected": [
+            [
+              14.773592909692235,
+              27.893645576982319,
+              50.171793301503094,
+              83.527901765704385,
+              125.1202385500623,
+              166.59879191098094,
+              199.70002395738038,
+              221.72733883000018
+            ],
+            [
+              26.166128340027733,
+              47.359782578036729,
+              79.593947827240726,
+              120.65385095539114,
+              162.59171281453001,
+              196.79321886825534,
+              219.92394972698895,
+              233.6556903806779
+            ],
+            [
+              39.481953062732849,
+              68.164921357082704,
+              107.0498817895851,
+              149.7676758925125,
+              187.09800160648544,
+              213.73528406083051,
+              230.11619120527229,
+              239.28575278365284
+            ],
+            [
+              49.682516075654981,
+              82.848730614690737,
+              124.35670421547809,
+              165.92056677922457,
+              199.2119727788853,
+              221.42618385857651,
+              234.50082689945597,
+              241.63478110057449
+            ]
+          ],
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-06
+          }
+        }
+      ]
+    },
+    {
+      "id": "allosteric_modulator_saturation_negative_coop",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/pharma_physics_and_cauchy_oracles.py §allosteric_modulator_saturation_box_fit (numpy.linalg.solve on raw 4-state thermodynamic box + scipy.optimize.least_squares)",
+      "inputs": {
+        "x": [
+          0.25,
+          0.5,
+          1.0,
+          2.0,
+          4.0,
+          8.0,
+          16.0,
+          32.0
+        ],
+        "mod_concs": [
+          0.0,
+          4.0,
+          16.0,
+          64.0
+        ],
+        "y_curves": [
+          [
+            27.493,
+            49.404,
+            81.871,
+            124.867,
+            168.132,
+            201.237,
+            221.628,
+            234.051
+          ],
+          [
+            20.948,
+            41.525,
+            70.385,
+            108.974,
+            153.959,
+            189.182,
+            215.843,
+            231.314
+          ],
+          [
+            15.135,
+            29.455,
+            50.846,
+            85.269,
+            129.892,
+            168.635,
+            202.432,
+            223.811
+          ],
+          [
+            11.505,
+            19.092,
+            34.56,
+            61.338,
+            98.907,
+            141.019,
+            180.727,
+            208.836
+          ]
+        ]
+      },
+      "settings": {
+        "model": "allosteric_modulator_saturation",
+        "cooperativity": "negative"
+      },
+      "notes": "Four-curve global allosteric modulator saturation fit with negative cooperativity (0 < alpha < 1); Bmax, Kd, alpha, and Kb are shared across ModConc = [0, 4, 16, 64].",
+      "assertions": [
+        {
+          "name": "Bmax",
+          "expected": 249.97129510406083,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-06
+          }
+        },
+        {
+          "name": "Kd",
+          "expected": 2.0015346077618612,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-06
+          }
+        },
+        {
+          "name": "alpha",
+          "expected": 0.21381029806248852,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "Kb",
+          "expected": 10.571901298382716,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 23.861408224331537,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-07
+          }
+        },
+        {
+          "name": "fitted",
+          "expected": [
+            [
+              27.755657657039624,
+              49.963589216083584,
+              83.281163727929041,
+              124.93771495525051,
+              166.60491786935279,
+              199.94635216085047,
+              222.17776477459094,
+              235.25648285015694
+            ],
+            [
+              22.300081461235411,
+              40.94723664390937,
+              70.367698567087913,
+              109.82056566216505,
+              152.59927764440917,
+              189.50932654757531,
+              215.58125413295758,
+              231.50609049006613
+            ],
+            [
+              15.427144854276923,
+              29.0607840768538,
+              52.068291601129168,
+              86.184585453655728,
+              128.17668046213439,
+              169.46006794977737,
+              201.9884843394062,
+              223.43281558638489
+            ],
+            [
+              9.7591402969985879,
+              18.784898545879194,
+              34.943830347798638,
+              61.31618680533483,
+              98.476729822584289,
+              141.29140606577573,
+              180.53750411544996,
+              209.65515130195033
+            ]
+          ],
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-06
+          }
+        }
+      ]
+    },
+    {
+      "id": "robust_cauchy_linear_exact_rsdr",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/pharma_physics_and_cauchy_oracles.py §robust_cauchy_linear_exact_rsdr (scipy.optimize.least_squares loss='cauchy' f_scale=c*N/(N-K) method='trf')",
+      "inputs": {
+        "x": [
+          -4.0,
+          -4.0,
+          -2.0,
+          -2.0,
+          2.0,
+          2.0,
+          4.0,
+          4.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          -4.0,
+          4.0
+        ],
+        "y": [
+          0.1,
+          -0.1,
+          5.1,
+          4.9,
+          15.1,
+          14.9,
+          20.1,
+          19.9,
+          10.5,
+          9.5,
+          10.5,
+          9.5,
+          10.5,
+          9.5,
+          10.5,
+          9.5,
+          10.5,
+          9.5,
+          10.5,
+          9.5,
+          10.5,
+          9.5,
+          10.5,
+          9.5,
+          -80.0,
+          100.0
+        ]
+      },
+      "settings": {
+        "model": "straight_line",
+        "method": "RobustCauchy",
+        "inlier_abs_residual": 0.5,
+        "k_free": 2
+      },
+      "notes": "Symmetric-residual dataset around y = 10 + 2.5*x: 8 slope-bearing inliers at x = {-4,-2,2,4} (+/-0.1), 16 pivot inliers at x = 0 (+/-0.5), plus 2 odd-symmetric outliers +/-80 at x = +/-4 (N=26, K=2). Odd symmetry keeps the intercept shift identically zero so all 16 pivot residuals stay exact 0.5 at the Cauchy optimum; sorted indices 8..23 are all 0.5, making P_68.27(|r|) = 0.5 analytically (insensitive to quantile rule) and RSDR = 0.5 * 26 / 24 = 13/24 exactly, while the outliers still exert a genuine non-zero Cauchy pull on Slope and severely bias OLS.",
+      "assertions": [
+        {
+          "name": "YIntercept",
+          "expected": 10,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-06
+          }
+        },
+        {
+          "name": "Slope",
+          "expected": 2.5004060097306704,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-06
+          }
+        },
+        {
+          "name": "rsdr",
+          "expected": 0.54166666666666663,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-07
+          }
+        },
+        {
+          "name": "fitted",
+          "expected": [
+            -0.0016240389226815921,
+            -0.0016240389226815921,
+            4.9991879805386592,
+            4.9991879805386592,
+            15.000812019461341,
+            15.000812019461341,
+            20.001624038922682,
+            20.001624038922682,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            -0.0016240389226815921,
+            20.001624038922682
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 1e-06
+          }
+        }
+      ]
+    },
+    {
+      "id": "robust_cauchy_nonlinear_exact_rsdr",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/pharma_physics_and_cauchy_oracles.py §robust_cauchy_nonlinear_exact_rsdr (scipy.optimize.least_squares loss='cauchy' f_scale=c*N/(N-K) method='trf')",
+      "inputs": {
+        "x": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          1.0,
+          2.0,
+          2.0,
+          3.0,
+          3.0,
+          5.0,
+          5.0,
+          9.0,
+          9.0,
+          17.0,
+          17.0,
+          5.0,
+          17.0
+        ],
+        "y": [
+          1.0,
+          -1.0,
+          1.0,
+          -1.0,
+          1.0,
+          -1.0,
+          1.0,
+          -1.0,
+          1.0,
+          -1.0,
+          1.0,
+          -1.0,
+          1.0,
+          -1.0,
+          1.0,
+          -1.0,
+          1.0,
+          -1.0,
+          30.25,
+          29.75,
+          48.25,
+          47.75,
+          60.25,
+          59.75,
+          75.25,
+          74.75,
+          90.25,
+          89.75,
+          102.25,
+          101.75,
+          225.0,
+          302.0
+        ]
+      },
+      "settings": {
+        "model": "michaelis_menten",
+        "method": "RobustCauchy",
+        "inlier_abs_residual": 1.0,
+        "k_free": 2
+      },
+      "notes": "Symmetric-residual nonlinear Michaelis-Menten dataset around 120*X/(3+X): 12 positive-X inliers (+/-0.25), 18 origin replicates (+/-1.0 at X=0 where f(0)=0 identically for all parameters), plus 2 asymmetric positive outliers +150 at X=5 and +200 at X=17 (N=32, K=2). Sorted indices 12..29 are all exact 1.0 at any parameter vector, making P_68.27(|r|) = 1.0 analytically (insensitive to quantile rule) and RSDR = 1.0 * 32 / 30 = 16/15 exactly, while both parameters experience a genuine non-zero Cauchy shift and OLS is severely distorted.",
+      "assertions": [
+        {
+          "name": "Vmax",
+          "expected": 120.00407975319273,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "Km",
+          "expected": 3.0001177919931563,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "rsdr",
+          "expected": 1.0666666666666667,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-07
+          }
+        },
+        {
+          "name": "fitted",
+          "expected": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            30.000136494330022,
+            30.000136494330022,
+            48.000501086337991,
+            48.000501086337991,
+            60.000861939743196,
+            60.000861939743196,
+            75.001445524525707,
+            75.001445524525707,
+            90.002176353582783,
+            90.002176353582783,
+            102.00286703416305,
+            102.00286703416305,
+            75.001445524525707,
+            102.00286703416305
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 1e-05
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,203 @@
+{
+  "schema_version": 1,
+  "generator": null,
+  "versions": {},
+  "notes": "Verbatim primary-source published ROC curve and Youden's J benchmarks from Fawcett (2006, Pattern Recognition Letters 27:861-874, Figs. 3, 4, 6) and Youden (1950, Cancer 3(1):32-35, pp. 33-34) (no generator script; static published values).",
+  "cases": [
+    {
+      "id": "fawcett_2006_fig3_20instance_curve",
+      "kind": "published",
+      "source": "Fawcett, T. (2006). An introduction to ROC analysis. Pattern Recognition Letters, 27(8), 861-874, Fig. 3 (pp. 863-864): 20-instance continuous-score ROC curve; printed optimal point at threshold 0.54 with FPR=0.1 (specificity=0.9), TPR=0.5 (sensitivity=0.5), accuracy=0.70, Youden's J=0.4.",
+      "inputs": {
+        "cases": [0.9, 0.8, 0.6, 0.55, 0.54, 0.51, 0.4, 0.38, 0.34, 0.3],
+        "controls": [0.7, 0.53, 0.52, 0.505, 0.39, 0.37, 0.36, 0.35, 0.33, 0.1]
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "optimal_cutoff",
+          "expected": 0.54,
+          "comparator": { "kind": "abs", "tol": 1e-12 }
+        },
+        {
+          "name": "fpr",
+          "expected": 0.1,
+          "comparator": { "kind": "abs", "tol": 1e-12 }
+        },
+        {
+          "name": "specificity",
+          "expected": 0.9,
+          "comparator": { "kind": "abs", "tol": 1e-12 }
+        },
+        {
+          "name": "sensitivity",
+          "expected": 0.5,
+          "comparator": { "kind": "abs", "tol": 1e-12 }
+        },
+        {
+          "name": "youden_j",
+          "expected": 0.4,
+          "comparator": { "kind": "abs", "tol": 1e-12 }
+        },
+        {
+          "name": "accuracy",
+          "expected": 0.7,
+          "comparator": { "kind": "abs", "tol": 1e-12 }
+        },
+        {
+          "name": "trajectory_fpr",
+          "expected": [0.0, 0.0, 0.0, 0.1, 0.1, 0.1, 0.1, 0.2, 0.3, 0.3, 0.4, 0.4, 0.5, 0.5, 0.6, 0.7, 0.8, 0.8, 0.9, 0.9, 1.0],
+          "comparator": { "kind": "abs", "tol": 1e-12 }
+        },
+        {
+          "name": "trajectory_tpr",
+          "expected": [0.0, 0.1, 0.2, 0.2, 0.3, 0.4, 0.5, 0.5, 0.5, 0.6, 0.6, 0.7, 0.7, 0.8, 0.8, 0.8, 0.8, 0.9, 0.9, 1.0, 1.0],
+          "comparator": { "kind": "abs", "tol": 1e-12 }
+        }
+      ]
+    },
+    {
+      "id": "fawcett_2006_fig4_perfect_separation_tied_top",
+      "kind": "published",
+      "source": "Fawcett, T. (2006). Pattern Recognition Letters, 27(8), 861-874, Fig. 4 (pp. 864-865): 10-instance perfect separation with tied top scores [0.99999, 0.99999]; vertical rise (0,0)->(0,1)->(1,1), AUC=1.0, optimal cutoff=0.99955 with sensitivity=1.0, specificity=1.0, J=1.0.",
+      "inputs": {
+        "cases": [0.99999, 0.99999, 0.99993, 0.99986, 0.99964, 0.99955],
+        "controls": [0.68139, 0.50961, 0.4888, 0.44951]
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "auc",
+          "expected": 1.0,
+          "comparator": { "kind": "abs", "tol": 1e-12 }
+        },
+        {
+          "name": "optimal_cutoff",
+          "expected": 0.99955,
+          "comparator": { "kind": "abs", "tol": 1e-12 }
+        },
+        {
+          "name": "sensitivity",
+          "expected": 1.0,
+          "comparator": { "kind": "abs", "tol": 1e-12 }
+        },
+        {
+          "name": "specificity",
+          "expected": 1.0,
+          "comparator": { "kind": "abs", "tol": 1e-12 }
+        },
+        {
+          "name": "youden_j",
+          "expected": 1.0,
+          "comparator": { "kind": "abs", "tol": 1e-12 }
+        },
+        {
+          "name": "n_operating_points",
+          "expected": 10,
+          "comparator": { "kind": "exact" }
+        }
+      ]
+    },
+    {
+      "id": "fawcett_2006_fig6_tied_score_diagonal_rule",
+      "kind": "published",
+      "source": "Fawcett, T. (2006). Pattern Recognition Letters, 27(8), 861-874, Fig. 6 & Algorithm 1 (pp. 866-867): 6 positives and 4 negatives with identical score emit a single diagonal step (0,0)->(1,1) with midpoint AUC=0.5.",
+      "inputs": {
+        "n_cases": 6,
+        "n_controls": 4,
+        "tied_score": 0.5
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "auc",
+          "expected": 0.5,
+          "comparator": { "kind": "abs", "tol": 1e-12 }
+        },
+        {
+          "name": "n_operating_points",
+          "expected": 2,
+          "comparator": { "kind": "exact" }
+        },
+        {
+          "name": "trajectory_fpr",
+          "expected": [0.0, 1.0],
+          "comparator": { "kind": "abs", "tol": 1e-12 }
+        },
+        {
+          "name": "trajectory_tpr",
+          "expected": [0.0, 1.0],
+          "comparator": { "kind": "abs", "tol": 1e-12 }
+        }
+      ]
+    },
+    {
+      "id": "youden_1950_homburger_cancer_tests",
+      "kind": "published",
+      "source": "Youden, W. J. (1950). Index for rating diagnostic tests. Cancer, 3(1), 32-35, p. 34, col. 2 (Homburger clinical cancer tests): Original (TP=95, FN=6; FP=75, TN=33) printed J=0.246; Modified (TP=40, FN=11; FP=7, TN=23) printed J=0.551.",
+      "inputs": {
+        "original_counts": [95, 6, 75, 33],
+        "modified_counts": [40, 11, 7, 23]
+      },
+      "settings": { "count_order": "tp_fn_fp_tn" },
+      "assertions": [
+        {
+          "name": "original_j",
+          "expected": 0.246,
+          "comparator": { "kind": "abs", "tol": 1e-3 }
+        },
+        {
+          "name": "modified_j",
+          "expected": 0.551,
+          "comparator": { "kind": "abs", "tol": 1e-3 }
+        }
+      ]
+    },
+    {
+      "id": "youden_1950_invariance_fixtures",
+      "kind": "published",
+      "source": "Youden, W. J. (1950). Cancer, 3(1), 32-35, p. 33, items 2-5: worthless test (40,10,8,2 -> J=0.0), one-sided error (50,0,10,40 -> J=0.80), prevalence invariance ((90,10,10,40) vs (9,1,10,40) -> J=0.70), scale invariance ((23,2,1,9) vs (230,20,10,90) -> J=0.82).",
+      "inputs": {
+        "worthless": [40, 10, 8, 2],
+        "one_sided": [50, 0, 10, 40],
+        "prevalence_high": [90, 10, 10, 40],
+        "prevalence_low": [9, 1, 10, 40],
+        "scale_small": [23, 2, 1, 9],
+        "scale_10x": [230, 20, 10, 90]
+      },
+      "settings": { "count_order": "tp_fn_fp_tn" },
+      "assertions": [
+        {
+          "name": "worthless_j",
+          "expected": 0.0,
+          "comparator": { "kind": "abs", "tol": 1e-12 }
+        },
+        {
+          "name": "one_sided_j",
+          "expected": 0.8,
+          "comparator": { "kind": "abs", "tol": 1e-12 }
+        },
+        {
+          "name": "prevalence_high_j",
+          "expected": 0.7,
+          "comparator": { "kind": "abs", "tol": 1e-12 }
+        },
+        {
+          "name": "prevalence_low_j",
+          "expected": 0.7,
+          "comparator": { "kind": "abs", "tol": 1e-12 }
+        },
+        {
+          "name": "scale_small_j",
+          "expected": 0.82,
+          "comparator": { "kind": "abs", "tol": 1e-12 }
+        },
+        {
+          "name": "scale_10x_j",
+          "expected": 0.82,
+          "comparator": { "kind": "abs", "tol": 1e-12 }
+        }
+      ]
+    }
+  ]
+}

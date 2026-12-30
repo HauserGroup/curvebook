@@ -90,6 +90,16 @@ gaussian_range_sf <- function(w, k) {
   cf <- oracle_set_expected(cf, "norm_ppf_0_975", stats::qnorm(as.numeric(inp$p)))
 }
 
+# §rng_poisson_and_normal: stats::dpois(5:15, lambda = 10) and stats::pnorm(c(-2, -1, 0, 1, 2))
+{
+  inp <- oracle_get_inputs(cf, "rng_poisson_and_normal_r")
+  ks <- oracle_as_num_vec(inp$poisson_ks)
+  lambda <- as.numeric(inp$lambda)
+  zs <- oracle_as_num_vec(inp$normal_zs)
+  cf <- oracle_set_expected(cf, "rng_poisson_and_normal_r", stats::dpois(ks, lambda = lambda), "poisson_pmf")
+  cf <- oracle_set_expected(cf, "rng_poisson_and_normal_r", stats::pnorm(zs), "normal_cdf")
+}
+
 cf <- oracle_record_versions(cf)
 oracle_save_case_file(case_path, cf)
 cat(sprintf("Updated R tool cases in %s (R %s)\n", case_path, cf$versions[["R"]]))

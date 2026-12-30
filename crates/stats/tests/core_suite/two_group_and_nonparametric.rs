@@ -1794,52 +1794,41 @@ fn parametric_t_and_tost_ci_pvalue_inversion_duality() {
 #[test]
 fn r26_7_r26_11_kde_oracle_bootstrap_distributions_and_multiple_row_log2fc() {
     use curvebook_doc::{BootstrapCiMethod, BootstrapCiSpec, EstimationEffectSize, LognormalRowTestMode};
-    use curvebook_math::sum::SummaryMoments;
     use curvebook_stats::bootstrap::{
         BootstrapDensityCurve, bootstrap_two_group_effect_distribution, bootstrap_two_group_paired, bootstrap_two_group_unpaired,
         gaussian_kde_profile_sorted,
     };
-    use curvebook_stats::common::quartiles_hinge;
 
-    // 1. Gaussian KDE direct Silverman (1986) oracle & numerical stability.
-    let mut raw = [1.0e12 + 1.0, 1.0e12 + 2.5, 1.0e12 + 3.0, 1.0e12 + 4.5, 1.0e12 + 7.0];
-    raw.sort_by(f64::total_cmp);
-    let curve: BootstrapDensityCurve = gaussian_kde_profile_sorted(&raw, 17, false, None).expect("KDE curve");
-    assert_eq!(curve.points.len(), 17);
-    let peak_d = curve.points.iter().map(|&(_, d)| d).fold(0.0_f64, f64::max);
-    assert_close(peak_d, 1.0, 1e-12, "KDE peak normalized to 1");
-    for w in curve.points.windows(2) {
-        assert!(w[1].0 > w[0].0, "support must be strictly increasing");
-    }
-    // Verify interior grid point density matches direct Silverman rule-of-thumb kernel formula.
-    let centered: Vec<f64> = raw.iter().map(|&v| v - raw[0]).collect();
-    let sd = SummaryMoments::from_slice(&centered).unwrap().sample_sd().unwrap();
-    let (q1, _, q3) = quartiles_hinge(&raw).unwrap();
-    let spread = sd.min((q3 - q1) / 1.34);
-    let h = 0.9 * spread * (raw.len() as f64).powf(-0.2);
-    assert_close(curve.bandwidth, h, 1e-12, "KDE bandwidth h");
-    let eval_at = |x: f64| -> f64 {
-        raw.iter()
-            .map(|&obs| {
-                let z = (x - obs) / h;
-                (-0.5 * z * z).exp()
-            })
-            .sum::<f64>()
+    // 1. Gaussian KDE Silverman (1986) R 4.6.1 `stats::bw.nrd0` + `stats::dnorm` oracle & stability.
+    let kde_oracles = load_oracle("clustering_validity.json", include_str!("../oracles/clustering_validity.json"));
+    let kc = kde_oracles.case("gaussian_kde_silverman_r_bw_nrd0").unwrap();
+    let f = &kde_oracles.file;
+    let in_u = |k| usize::try_from(kc.input_i64(f, k).unwrap()).unwrap();
+    let eval_kde = |mut vals: Vec<f64>, samples: usize| -> (f64, Vec<f64>) {
+        vals.sort_by(f64::total_cmp);
+        let c: BootstrapDensityCurve = gaussian_kde_profile_sorted(&vals, samples, false, None).expect("KDE curve");
+        assert_eq!(c.points.len(), samples);
+        assert_close(c.points.iter().map(|&(_, d)| d).fold(0.0_f64, f64::max), 1.0, 1e-12, "KDE peak normalized to 1");
+        assert!(c.points.windows(2).all(|w| w[1].0 > w[0].0), "support must be strictly increasing");
+        (c.bandwidth, c.points.into_iter().map(|(_, d)| d).collect())
     };
-    let max_raw = curve.points.iter().map(|&(x, _)| eval_at(x)).fold(0.0_f64, f64::max);
-    for &(x, d) in &curve.points {
-        assert_close(d, eval_at(x) / max_raw, 1e-12, "Silverman KDE oracle parity");
-    }
-
-    // Large-N fast-path (n = 6,000 > 5,000) matches direct kernel evaluation closely.
-    let large: Vec<f64> = (0..6_000).map(|i| (i as f64) * 0.01).collect();
-    let fast_curve = gaussian_kde_profile_sorted(&large, 32, false, None).expect("large KDE");
-    let sd_l = SummaryMoments::from_slice(&large).unwrap().sample_sd().unwrap();
-    let (q1_l, _, q3_l) = quartiles_hinge(&large).unwrap();
-    let h_l = 0.9 * sd_l.min((q3_l - q1_l) / 1.34) * (large.len() as f64).powf(-0.2);
-    let direct_l = |x: f64| -> f64 { large.iter().map(|&v| (-0.5 * ((x - v) / h_l).powi(2)).exp()).sum::<f64>() };
-    let max_l = fast_curve.points.iter().map(|&(x, _)| direct_l(x)).fold(0.0_f64, f64::max);
-    assert_close(fast_curve.points[16].1, direct_l(fast_curve.points[16].0) / max_l, 5e-4, "512-bin KDE fast path");
+    let shift_a = kc.input_f64(f, "shift_a").unwrap();
+    let x_a: Vec<f64> = kc.input_f64_vec(f, "offsets_a").unwrap().into_iter().map(|v| shift_a + v).collect();
+    let (bw_a, dens_a) = eval_kde(x_a, in_u("samples_a"));
+    let (bw_b, dens_b) = eval_kde(kc.input_f64_vec(f, "x_b").unwrap(), in_u("samples_b"));
+    let step_c = kc.input_f64(f, "step_c").unwrap();
+    let (bw_c, dens_c) = eval_kde((0..in_u("n_c")).map(|i| (i as f64) * step_c).collect(), in_u("samples_c"));
+    kde_oracles.assert_case(
+        "gaussian_kde_silverman_r_bw_nrd0",
+        &[
+            ("bw_a", bw_a.into()),
+            ("dens_a", dens_a.into()),
+            ("bw_b", bw_b.into()),
+            ("dens_b", dens_b.into()),
+            ("bw_c", bw_c.into()),
+            ("dens_c", dens_c.into()),
+        ],
+    );
 
     // Degenerate KDE cases.
     assert!(gaussian_kde_profile_sorted(&[1.0], 16, false, None).is_none());

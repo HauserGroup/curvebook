@@ -49,6 +49,7 @@ pub(super) const ORACLE_CRATE_DIRS: &[&str] = &[
     "crates/transform-curve",
     "crates/transform-formula",
     "crates/transform",
+    "crates/palette",
     "crates/chart-core",
     "crates/chart",
     "crates/engine",
@@ -116,14 +117,24 @@ pub const ALLOWLIST: &[AllowlistedModule] = &[
     allow("crates/transform/src/ops/prune.rs", "Row decimation, sliding-window aggregation, and min/max envelope downsampling"),
     allow("crates/transform/src/ops/select.rs", "Row/column selection, predicate filtering, and Extract & Rearrange plumbing"),
     allow("crates/transform/src/ops/normalize_baseline.rs", "Linear endpoint normalization and row/column baseline subtraction or ratio plumbing"),
-    allow("crates/transform/src/ops/math.rs", "Cell-wise algebraic preset dispatch and first-order/endpoint spread propagation"),
-    allow("crates/transform/src/simulate.rs", "Synthetic XY table scaffolding evaluating preset curves and DeterministicRng noise"),
 ];
 
 pub const ORACLE_COVERAGE_ALLOWLIST: &[AllowlistedModule] = &[
     allow("crates/math/src/format.rs", "Decimal/significant-figure string formatting primitives verified by exact unit tests"),
     allow("crates/stats-core/src/assumptions.rs", "ResultSheet checklist plumbing for uncheckable study-design assumptions and small-sample notes"),
     allow("crates/stats-core/src/multiplicity_tab.rs", "ResultTab formatting plumbing for pairwise multiplicity tables"),
+    allow(
+        "crates/stats-anova/src/posthoc/families.rs",
+        "Non-numerical one-way multiplicity method resolution and post-hoc ResultTab formatting delegating math to oracle-verified primitives",
+    ),
+    allow(
+        "crates/stats-anova/src/posthoc/factorial_families.rs",
+        "Non-numerical factorial comparison-family support predicate and post-hoc ResultTab dispatch delegating math to oracle-verified primitives",
+    ),
+    allow(
+        "crates/stats-anova/src/sheet/factorial/cells.rs",
+        "Mixed-radix factorial design cell numbering and factor-level metadata lookup for dialog/analysis index parity",
+    ),
     allow(
         "crates/stats-anova/src/sheet/factorial/mod.rs",
         "ResultSheet wrapper delegating factorial/REML computation to oracle-verified stats-anova submodules",
@@ -138,12 +149,20 @@ pub const ORACLE_COVERAGE_ALLOWLIST: &[AllowlistedModule] = &[
         "ResultSheet wrapper delegating numerical computation to oracle-verified categorical submodules via run_analysis",
     ),
     allow(
+        "crates/stats-regression/src/simple_logistic/sheet.rs",
+        "ResultSheet wrapper and sigmoid/ROC overlay builder delegating simple logistic computation to oracle-verified simple_logistic submodules",
+    ),
+    allow(
         "crates/stats-multivariate/src/multivariate/sheet/mod.rs",
         "ResultSheet wrapper delegating numerical computation to oracle-verified multivariate submodules via run_analysis",
     ),
     allow(
         "crates/stats-survival/src/survival/sheet/mod.rs",
         "ResultSheet wrapper delegating numerical computation to oracle-verified survival::{km,cox} submodules via run_analysis",
+    ),
+    allow(
+        "crates/stats/src/column/sheet.rs",
+        "DataSheet extraction and ResultSheet wrapper delegating descriptive, normality, and outlier computation to oracle-verified column submodules",
     ),
     allow(
         "crates/stats/src/two_group/sheet/bland_altman.rs",
@@ -166,8 +185,12 @@ pub const ORACLE_COVERAGE_ALLOWLIST: &[AllowlistedModule] = &[
         "Non-numerical DSL compiler frontend and span/suggestion diagnostics; expression evaluation is exercised by dsl::eval and curve-fit oracles",
     ),
     allow(
-        "crates/monte-carlo/src/lib.rs",
-        "Monte Carlo driver delegating RNG/distribution math to oracle-verified curvebook_math/curvebook_stats_core and tested in sibling src/tests.rs",
+        "crates/fit/src/diagnostics_hougaard.rs",
+        "Private submodule of fit::diagnostics; Hougaard skewness is verified end-to-end against 60-digit mpmath/SciPy oracles in d1_hougaard_skewness.rs",
+    ),
+    allow(
+        "crates/fit/src/result/scale_checks.rs",
+        "Predictor scale-mismatch heuristic predicates and log10(X)/concentration equation counterpart lookup",
     ),
 ];
 
@@ -580,12 +603,18 @@ mod tests {
             "crates/stats/tests/core_suite/loader.rs",
             concat!(
                 "const A: &str = include_str!(\"../oracles/ok.json\");\n",
-                "const C: &str = include_str!(\"../oracles/exact.json\");\n",
-                "#[test] fn uses_tool() { let _ = covered_fn(); }\n",
+                "static C: std::sync::LazyLock<&str> = std::sync::LazyLock::new(|| include_str!(\"../oracles/exact.json\"));\n",
+                "fn load_exact() -> &'static str { &C }\n",
+                "fn shared_fixture() { let _ = helper_covered_fn(); }\n",
+                "#[test] fn uses_tool() { let _ = (A, covered_fn()); }\n",
+                "#[test] fn uses_via_helpers() { let _ = load_exact(); shared_fixture(); }\n",
             ),
         );
         ws.write("crates/stats/src/covered.rs", "//! Zar (2010).\npub fn covered_fn() {}\n");
+        ws.write("crates/stats/src/helper_covered.rs", "//! Zar (2010).\npub fn helper_covered_fn() {}\n");
         ws.write("crates/stats/src/allowed_gap.rs", "//! Zar (2010).\npub fn allowed_fn() {}\n");
+        ws.write("crates/monte-carlo/src/lib.rs", "//! Efron & Tibshirani (1993).\n#[cfg(test)] mod tests;\npub fn mc_driver() {}\n");
+        ws.write("crates/monte-carlo/src/tests.rs", "#[test] fn mc_oracle() { // oracle: analytical identity\n  let _ = mc_driver();\n}\n");
         let cov_allow = [AllowlistedModule { path: "crates/stats/src/allowed_gap.rs", reason: "backed by relation tests" }];
         let ok = check_workspace_with_allowlists(ws.path(), NUMERICAL_SRC_DIRS, &[], &cov_allow).unwrap().1;
         assert!(ok.is_empty(), "expected valid oracle case files & covered/allowlisted D1 modules to pass, got: {ok:?}");
@@ -600,10 +629,23 @@ mod tests {
         );
         ws.write("crates/stats/src/reg_only_mod.rs", "//! Zar (2010).\npub fn reg_only_fn() {}\n");
         ws.write("crates/stats/src/zero_ev_mod.rs", "//! Zar (2010).\npub fn zero_ev_fn() {}\n");
+        ws.write("crates/stats/src/unbacked_in_oracle_file.rs", "//! Zar (2010).\npub fn unbacked_in_oracle_fn() {}\n");
+        ws.write(
+            "crates/stats/tests/core_suite/loader.rs",
+            concat!(
+                "const A: &str = include_str!(\"../oracles/ok.json\");\n",
+                "static C: std::sync::LazyLock<&str> = std::sync::LazyLock::new(|| include_str!(\"../oracles/exact.json\"));\n",
+                "fn load_exact() -> &'static str { &C }\n",
+                "fn shared_fixture() { let _ = helper_covered_fn(); }\n",
+                "#[test] fn uses_tool() { let _ = (A, covered_fn()); }\n",
+                "#[test] fn uses_via_helpers() { let _ = load_exact(); shared_fixture(); }\n",
+                "#[test] fn non_oracle_in_same_file() { shared_fixture(); let _ = unbacked_in_oracle_fn(); }\n",
+            ),
+        );
         ws.write("crates/stats/tests/core_suite/legacy_loader.rs", "const L: &str = include_str!(\"../oracles/legacy.json\");\n");
         ws.write(
             "crates/stats/tests/core_suite/reg_loader.rs",
-            "const R: &str = include_str!(\"../oracles/reg_only.json\");\n#[test] fn uses_reg() { let _ = reg_only_fn(); }\n",
+            "const R: &str = include_str!(\"../oracles/reg_only.json\");\n#[test] fn uses_reg() { let _ = (R, reg_only_fn()); }\n",
         );
         ws.write(
             "crates/math/tests/oracles/ok.json",
@@ -620,6 +662,10 @@ mod tests {
         assert!(hits.iter().any(|h| h.path == "crates/stats/tests/oracles/legacy.json" && h.detail.contains("generator")), "{hits:?}");
         assert!(hits.iter().any(|h| h.path == "crates/stats/src/reg_only_mod.rs" && h.detail.contains("only `regression`")), "{hits:?}");
         assert!(hits.iter().any(|h| h.path == "crates/stats/src/zero_ev_mod.rs" && h.detail.contains("zero oracle evidence")), "{hits:?}");
+        assert!(
+            hits.iter().any(|h| h.path == "crates/stats/src/unbacked_in_oracle_file.rs" && h.detail.contains("zero oracle evidence")),
+            "{hits:?}"
+        );
         assert!(hits.iter().any(|h| h.path == "crates/math/tests/oracles/ok.json" && h.detail.contains("orphan")), "{hits:?}");
         assert!(hits.iter().any(|h| h.path == "crates/fit/tests/oracles/bad_scripts.json" && h.detail.contains("missing_gen.R")), "{hits:?}");
         assert!(hits.iter().any(|h| h.path == "crates/fit/tests/oracles/bad_scripts.json" && h.detail.contains("missing_src.py")), "{hits:?}");

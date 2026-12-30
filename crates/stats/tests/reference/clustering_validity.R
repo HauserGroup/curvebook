@@ -152,11 +152,130 @@ frey_value <- function(i) unname((frey_means[[i + 1]]["b"] - frey_means[[i]]["b"
 frey_k2 <- frey_value(1)
 frey_k3 <- frey_value(2)
 
+# 7. Tibshirani, Walther & Hastie (2001) Gap statistic via bundled cluster::clusGap + cluster::maxSE
+#    on 3 well-separated 2-D clusters with strictly distinct internal spreads and sizes (4, 6, 8)
+#    so optimal k = 1..5 partitions are unique and optimal_k == 3 under firstSEmax.
+gap_c1 <- cbind(
+  c(-0.65, -0.65,  0.65,  0.65),
+  c(-0.65,  0.65, -0.65,  0.65)
+)
+gap_c2 <- cbind(
+  18.0 + c(-1.05, -0.55, -0.55,  0.55,  0.55,  1.05),
+         c( 0.00,  0.70, -0.70,  0.70, -0.70,  0.00)
+)
+gap_c3 <- cbind(
+  c(-1.35, -0.75, -0.75, -0.35,  0.35,  0.75,  0.75,  1.35),
+  44.0 + c( 0.00,  0.90, -0.90,  0.00,  0.00,  0.90, -0.90,  0.00)
+)
+gap_pts <- rbind(gap_c1, gap_c2, gap_c3)
+set.seed(20260401L)
+gap_fit <- cluster::clusGap(
+  gap_pts,
+  FUNcluster = stats::kmeans,
+  K.max = 5L,
+  B = 100L,
+  spaceH0 = "original",
+  nstart = 20L,
+  verbose = FALSE
+)
+gap_opt_k <- as.integer(cluster::maxSE(gap_fit$Tab[, "gap"], gap_fit$Tab[, "SE.sim"], method = "firstSEmax"))
+stopifnot(gap_opt_k == 3L)
+
+# 8. Complete-data MICE OLS equivalence via pure Base R stats::lm + stats::confint.
+mice_idx <- 0:23
+mice_x1 <- 1.0 + mice_idx * 0.5
+mice_x2 <- ((mice_idx * 7L) %% 11L) * 0.3 - 1.2
+mice_eps <- (((mice_idx * 5L) %% 9L) - 4.0) * 0.25
+mice_y <- 2.0 + 1.5 * mice_x1 - 0.8 * mice_x2 + mice_eps
+mice_lm <- stats::lm(y ~ x1 + x2, data = data.frame(x1 = mice_x1, x2 = mice_x2, y = mice_y))
+mice_sum <- summary(mice_lm)
+mice_ci <- stats::confint(mice_lm, level = 0.95)
+mice_lm_p <- unname(mice_sum$coefficients[, "Pr(>|t|)"])
+stopifnot(all(is.finite(mice_lm_p) & mice_lm_p > 0))
+
+# 9. Gaussian KDE Silverman bandwidth & normalized density via Base R stats::bw.nrd0 + stats::dnorm
+#    (cross-checked with stats::density(..., bw = "nrd0")) on three samples where Base R
+#    stats::bw.nrd0 equals CurveBook's Type-6 Silverman bandwidth identically:
+#    (a) shifted 1e12 + offsets where sd < IQR/1.34 (both Type 6 and Type 7),
+#    (b) tight-IQR sample with tied quartile pairs where IQR(type = 6) == IQR(type = 7) < 1.34 * sd,
+#    (c) n = 6,000 uniform grid (step = 0.01) exercising the 512-bin fast path.
+kde_norm_dnorm <- function(x_centered, h, n_grid) {
+  span <- max(x_centered) - min(x_centered)
+  grid <- seq(-2.0 * h, span + 2.0 * h, length.out = n_grid)
+  raw <- vapply(grid, function(g) mean(stats::dnorm(g, mean = x_centered, sd = h)), numeric(1L))
+  raw / max(raw)
+}
+
+kde_offsets_a <- c(0.0, 0.5, 1.0, 5.0, 5.5, 6.0)
+kde_shift_a <- 1.0e12
+kde_x_a <- kde_shift_a + kde_offsets_a
+stopifnot(stats::sd(kde_offsets_a) < stats::IQR(kde_offsets_a, type = 7L) / 1.34)
+stopifnot(stats::sd(kde_offsets_a) < stats::IQR(kde_offsets_a, type = 6L) / 1.34)
+kde_bw_a <- stats::bw.nrd0(kde_x_a)
+stopifnot(abs(kde_bw_a - stats::bw.nrd0(kde_offsets_a)) < 1e-12)
+kde_dens_a <- kde_norm_dnorm(kde_offsets_a, kde_bw_a, 17L)
+
+kde_x_b <- c(-10.0, 0.0, 1.0, 1.0, 1.5, 2.0, 2.5, 3.0, 3.0, 4.0, 14.0)
+stopifnot(abs(stats::IQR(kde_x_b, type = 6L) - stats::IQR(kde_x_b, type = 7L)) < 1e-12)
+stopifnot(stats::IQR(kde_x_b) / 1.34 < stats::sd(kde_x_b))
+kde_bw_b <- stats::bw.nrd0(kde_x_b)
+kde_dens_b <- kde_norm_dnorm(kde_x_b - min(kde_x_b), kde_bw_b, 17L)
+
+kde_n_c <- 6000L
+kde_step_c <- 0.01
+kde_x_c <- (0:(kde_n_c - 1L)) * kde_step_c
+stopifnot(stats::sd(kde_x_c) < stats::IQR(kde_x_c, type = 7L) / 1.34)
+stopifnot(stats::sd(kde_x_c) < stats::IQR(kde_x_c, type = 6L) / 1.34)
+kde_bw_c <- stats::bw.nrd0(kde_x_c)
+kde_grid_c <- seq(min(kde_x_c) - 2.0 * kde_bw_c, max(kde_x_c) + 2.0 * kde_bw_c, length.out = 32L)
+kde_dens_c <- kde_norm_dnorm(kde_x_c, kde_bw_c, 32L)
+kde_fft_c <- stats::density(kde_x_c, bw = "nrd0", n = 4096L, from = min(kde_grid_c), to = max(kde_grid_c))
+kde_fft_interp <- stats::approx(kde_fft_c$x, kde_fft_c$y, xout = kde_grid_c)$y
+kde_fft_interp <- kde_fft_interp / max(kde_fft_interp)
+stopifnot(max(abs(kde_dens_c - kde_fft_interp)) < 1e-5)
+
+# 10. Hand-derived exact rational-fraction fixture for Hartigan (1975), Krzanowski & Lai (1988),
+#     and Frey & van Groenewoud (1972) on a 4-triple 1-D integer lattice (n = 12, p = 1):
+#     T0 = {-1, 0, 1}, T1 = {11, 12, 13}, T2 = {47, 48, 49}, T3 = {147, 148, 149}.
+#     Unique optimal k-means partitions (confirmed below by stats::kmeans(nstart = 50)):
+#       k = 1: {T0,T1,T2,T3} (mean 52) => W_1 = 40616
+#       k = 2: {T0,T1,T2} (mean 20) | {T3} => W_2 = 3752
+#       k = 3: {T0,T1} (mean 6) | {T2} | {T3} => W_3 = 224
+#       k = 4: {T0} | {T1} | {T2} | {T3} => W_4 = 8
+#     Hartigan (1975): H(k) = (W_k / W_{k+1} - 1) * (n - k - 1):
+#       H(2) = (3752/224 - 1) * 9 = 567/4;  H(3) = (224/8 - 1) * 8 = 216.
+#     Krzanowski & Lai (1988) (p = 1, k^(2/p) = k^2):
+#       diff(2) = 40616 - 4*3752 = 25608; diff(3) = 4*3752 - 9*224 = 12992; diff(4) = 9*224 - 16*8 = 1888;
+#       KL(2) = 25608/12992 = 3201/1624;  KL(3) = 12992/1888 = 406/59.
+#     Frey & van Groenewoud (1972): (s_b(k+1) - s_b(k)) / (s_w(k+1) - s_w(k)):
+#       Within-triple sum = 4 (3 pairs); inter-triple sum = 9*|c_b - c_a| (9 pairs):
+#       s_w(2) = 880/39, s_b(2) = 128; s_w(3) = 124/21, s_b(3) = 468/5; s_w(4) = 4/3, s_b(4) = 80;
+#       Frey(2) = (-172/5) / (-1516/91) = 3913/1895;  Frey(3) = (-68/5) / (-32/7) = 119/40.
+hkf_vals <- c(-1, 0, 1, 11, 12, 13, 47, 48, 49, 147, 148, 149)
+hkf_mat <- matrix(hkf_vals, ncol = 1L)
+hkf_parts <- list(
+  rep(c(0L, 0L, 0L, 1L), each = 3L),
+  rep(c(0L, 0L, 1L, 2L), each = 3L),
+  rep(0:3, each = 3L)
+)
+hkf_expected_w <- c(3752, 224, 8)
+for (k in 2:4) {
+  km <- stats::kmeans(hkf_mat, k, nstart = 50L)
+  stopifnot(length(unique(paste(km$cluster, hkf_parts[[k - 1L]]))) == k)
+  stopifnot(abs(km$tot.withinss - hkf_expected_w[[k - 1L]]) < 1e-12)
+}
+hkf_h2 <- 567 / 4
+hkf_h3 <- 216
+hkf_kl2 <- 3201 / 1624
+hkf_kl3 <- 406 / 59
+hkf_frey2 <- 3913 / 1895
+hkf_frey3 <- 119 / 40
+
 cf <- list(
   schema_version = 1L,
   generator = "crates/stats/tests/reference/clustering_validity.R",
   versions = .oracle_empty_object(),
-  notes = "Independent D1 clustering validity oracles (bundled cluster::silhouette, stats::aov 1-D CH identity, exact-symmetry geometric CH/DB fixtures, hand-derived exact Dunn, C-index, McClain-Rao, CH, and DB fixtures, and base-R stats::manova / stats::cor scatter-matrix and point-biserial indices on datasets::iris).",
+  notes = "Independent D1 clustering validity, Gap statistic, complete-data MICE OLS, and Silverman Gaussian KDE oracles (bundled cluster::silhouette, cluster::clusGap, stats::aov, stats::manova, stats::lm, stats::confint, stats::bw.nrd0, stats::dnorm, stats::density, plus exact geometric fixtures).",
   cases = list(
     list(
       id = "silhouette_cluster_pkg_15x2",
@@ -251,6 +370,83 @@ cf <- list(
       assertions = list(
         list(name = "frey_k2", expected = oracle_encode_value(frey_k2), comparator = list(kind = "approx", abs_tol = 1e-9, rel_tol = 1e-9)),
         list(name = "frey_k3", expected = oracle_encode_value(frey_k3), comparator = list(kind = "approx", abs_tol = 1e-9, rel_tol = 1e-9))
+      )
+    ),
+    list(
+      id = "gap_statistic_cluster_clusgap",
+      kind = "tool",
+      source = "crates/stats/tests/reference/clustering_validity.R section 7 (R 4.6.1 cluster::clusGap(FUNcluster = stats::kmeans, K.max = 5L, B = 100L, spaceH0 = 'original', nstart = 20L) + cluster::maxSE(method = 'firstSEmax'))",
+      inputs = list(
+        rows = unname(lapply(seq_len(nrow(gap_pts)), function(i) unname(gap_pts[i, ])))
+      ),
+      settings = list(k_max = 5L, b_refs = 100L),
+      notes = "Three well-separated 2-D clusters with strictly distinct internal spreads and sizes (4, 6, 8) so k = 1..5 optimal partitions are unique, log_w matches to 1e-9, and firstSEmax selects optimal_k == 3.",
+      assertions = list(
+        list(name = "optimal_k", expected = oracle_encode_value(gap_opt_k), comparator = list(kind = "exact")),
+        list(name = "log_w", expected = oracle_encode_value(unname(gap_fit$Tab[, "logW"])), comparator = list(kind = "approx", abs_tol = 1e-9, rel_tol = 1e-9)),
+        list(name = "expected_log_w", expected = oracle_encode_value(unname(gap_fit$Tab[, "E.logW"])), comparator = list(kind = "abs", tol = 0.25)),
+        list(name = "gap", expected = oracle_encode_value(unname(gap_fit$Tab[, "gap"])), comparator = list(kind = "abs", tol = 0.25), allow_zero_compatible_tol = TRUE)
+      )
+    ),
+    list(
+      id = "mice_complete_data_lm_r",
+      kind = "tool",
+      source = "crates/stats/tests/reference/clustering_validity.R section 8 (R 4.6.1 stats::lm(y ~ x1 + x2) + stats::confint)",
+      inputs = list(
+        x1 = unname(mice_x1),
+        x2 = unname(mice_x2),
+        y = unname(mice_y)
+      ),
+      notes = "Complete-data OLS reference verifying zero-missingness MICE pooled regression equivalence with stats::lm and stats::confint.",
+      assertions = list(
+        list(name = "lm_coef", expected = oracle_encode_value(unname(stats::coef(mice_lm))), comparator = list(kind = "approx", abs_tol = 1e-11, rel_tol = 1e-11)),
+        list(name = "lm_se", expected = oracle_encode_value(unname(mice_sum$coefficients[, "Std. Error"])), comparator = list(kind = "approx", abs_tol = 1e-11, rel_tol = 1e-11)),
+        list(name = "lm_t", expected = oracle_encode_value(unname(mice_sum$coefficients[, "t value"])), comparator = list(kind = "approx", abs_tol = 1e-10, rel_tol = 1e-10)),
+        list(name = "lm_df", expected = oracle_encode_value(as.numeric(mice_lm$df.residual)), comparator = list(kind = "approx", abs_tol = 1e-12, rel_tol = 0.0)),
+        list(name = "lm_p", expected = oracle_encode_value(mice_lm_p), comparator = list(kind = "rel", tol = 1e-9)),
+        list(name = "lm_ci_lo", expected = oracle_encode_value(unname(mice_ci[, 1L])), comparator = list(kind = "approx", abs_tol = 1e-10, rel_tol = 1e-10)),
+        list(name = "lm_ci_hi", expected = oracle_encode_value(unname(mice_ci[, 2L])), comparator = list(kind = "approx", abs_tol = 1e-10, rel_tol = 1e-10))
+      )
+    ),
+    list(
+      id = "gaussian_kde_silverman_r_bw_nrd0",
+      kind = "tool",
+      source = "crates/stats/tests/reference/clustering_validity.R section 9 (R 4.6.1 stats::bw.nrd0 + stats::dnorm cross-checked with stats::density(..., bw = 'nrd0'))",
+      inputs = list(
+        offsets_a = kde_offsets_a,
+        shift_a = kde_shift_a,
+        samples_a = 17L,
+        x_b = kde_x_b,
+        samples_b = 17L,
+        n_c = kde_n_c,
+        step_c = kde_step_c,
+        samples_c = 32L
+      ),
+      notes = "Three samples where Base R stats::bw.nrd0 equals CurveBook's Type-6 Silverman bandwidth identically: (a) shifted 1e12 + offsets (sd < IQR/1.34), (b) tight-IQR with tied quartile pairs (IQR type 6 == type 7 < 1.34 * sd), (c) n = 6,000 uniform grid (512-bin fast path).",
+      assertions = list(
+        list(name = "bw_a", expected = oracle_encode_value(kde_bw_a), comparator = list(kind = "approx", abs_tol = 1e-12, rel_tol = 1e-12)),
+        list(name = "dens_a", expected = oracle_encode_value(kde_dens_a), comparator = list(kind = "rel", tol = 1e-11)),
+        list(name = "bw_b", expected = oracle_encode_value(kde_bw_b), comparator = list(kind = "approx", abs_tol = 1e-12, rel_tol = 1e-12)),
+        list(name = "dens_b", expected = oracle_encode_value(kde_dens_b), comparator = list(kind = "rel", tol = 1e-11)),
+        list(name = "bw_c", expected = oracle_encode_value(kde_bw_c), comparator = list(kind = "approx", abs_tol = 1e-12, rel_tol = 1e-12)),
+        list(name = "dens_c", expected = oracle_encode_value(kde_dens_c), comparator = list(kind = "abs", tol = 5e-4))
+      )
+    ),
+    list(
+      id = "validity_indices_exact_hartigan_kl_frey",
+      kind = "exact",
+      source = "Hand-derived exact closed-form rational fractions from published definitions: Hartigan (1975); Krzanowski & Lai (1988); Frey & van Groenewoud (1972). Fixture 10 in crates/stats/tests/reference/clustering_validity.R (4-triple 1-D integer lattice with unique k=2,3,4 partitions confirmed by R 4.6.1 stats::kmeans).",
+      inputs = list(
+        rows = unname(lapply(hkf_vals, function(v) list(v)))
+      ),
+      notes = "T0={-1,0,1}, T1={11,12,13}, T2={47,48,49}, T3={147,148,149} (n=12, p=1): W_1=40616, W_2=3752, W_3=224, W_4=8; H(2)=567/4, H(3)=216; KL(2)=3201/1624, KL(3)=406/59; Frey(2)=3913/1895, Frey(3)=119/40.",
+      assertions = list(
+        exact_assertion("hartigan_k2", hkf_h2),
+        exact_assertion("hartigan_k3", hkf_h3),
+        exact_assertion("kl_k2", hkf_kl2),
+        exact_assertion("kl_k3", hkf_kl3),
+        exact_assertion("frey_k2", hkf_frey2),
+        exact_assertion("frey_k3", hkf_frey3)
       )
     )
   )

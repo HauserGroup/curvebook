@@ -1,0 +1,332 @@
+{
+  "schema_version": 1,
+  "generator": "crates/monte-carlo/tests/reference/monte_carlo_oracles.py",
+  "versions": {
+    "numpy": "2.5.5",
+    "python": "3.13.14",
+    "scipy": "1.18.1",
+    "statsmodels": "0.15.0"
+  },
+  "notes": "Independent NumPy/SciPy/statsmodels reference oracles for Monte Carlo distribution summaries, Wilson score hit-rate CIs, and binomial/multinomial resampling moments.",
+  "cases": [
+    {
+      "id": "mc_summary_and_wilson_hit_ci_statsmodels",
+      "kind": "tool",
+      "source": "crates/monte-carlo/tests/reference/monte_carlo_oracles.py (numpy.quantile(method='weibull'), scipy.stats.sem, statsmodels.stats.proportion.proportion_confint(method='wilson'))",
+      "inputs": {
+        "samples": [
+          11.2,
+          7.2,
+          16.8,
+          9.4,
+          10.0,
+          21.3,
+          8.5,
+          13.1,
+          9.8,
+          14.0,
+          6.4,
+          18.5,
+          10.3,
+          9.1,
+          15.2,
+          11.9,
+          9.9,
+          25.6,
+          10.8,
+          12.4
+        ],
+        "threshold": 10.0
+      },
+      "settings": {
+        "hit_op": "GreaterOrEqual",
+        "quantile_method": "weibull",
+        "confidence_levels": [
+          95.0,
+          99.0
+        ]
+      },
+      "assertions": [
+        {
+          "name": "all_mean",
+          "expected": 12.570000000000002,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "all_sd",
+          "expected": 4.8444325070940426,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "all_sem",
+          "expected": 1.0832480398272011,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "all_median",
+          "expected": 11,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "all_q1",
+          "expected": 9.5,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "all_q3",
+          "expected": 14.899999999999999,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "all_iqr",
+          "expected": 5.3999999999999986,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "all_min",
+          "expected": 6.4000000000000004,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "all_max",
+          "expected": 25.600000000000001,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "all_p025",
+          "expected": 6.4000000000000004,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "all_p975",
+          "expected": 25.600000000000001,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "hits",
+          "expected": 13,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "not_hits",
+          "expected": 7,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "hit_rate",
+          "expected": 0.65000000000000002,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "hit_rate_pct",
+          "expected": 65,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "hits_mean",
+          "expected": 14.700000000000001,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "not_hits_mean",
+          "expected": 8.6142857142857157,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "wilson_95_lower_pct",
+          "expected": 43.285427668523624,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "wilson_95_upper_pct",
+          "expected": 81.880817589891791,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "wilson_99_lower_pct",
+          "expected": 37.166182104731284,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "wilson_99_upper_pct",
+          "expected": 85.360655862306118,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "mc_binomial_btpe_and_multinomial_moments_scipy",
+      "kind": "tool",
+      "source": "crates/monte-carlo/tests/reference/monte_carlo_oracles.py (scipy.stats.binom.stats, scipy.stats.binom.pmf, scipy.stats.multinomial.mean/cov)",
+      "inputs": {
+        "binom_small_n": 20,
+        "binom_small_p": 0.15,
+        "binom_btpe_n": 1000,
+        "binom_btpe_p": 0.37,
+        "multinomial_n": 200,
+        "multinomial_counts": [
+          20,
+          50,
+          90,
+          40
+        ],
+        "multinomial_probs": [
+          0.1,
+          0.25,
+          0.45,
+          0.2
+        ]
+      },
+      "settings": {
+        "binom_draws": 40000,
+        "multinomial_seeds": 20000,
+        "pmf_support": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ]
+      },
+      "assertions": [
+        {
+          "name": "binom_small_mean",
+          "expected": 3,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.05
+          }
+        },
+        {
+          "name": "binom_small_var",
+          "expected": 2.5499999999999998,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.1
+          }
+        },
+        {
+          "name": "binom_small_pmf_0_to_6",
+          "expected": [
+            0.038759531084514354,
+            0.13679834500416826,
+            0.2293384019187529,
+            0.24282889614926756,
+            0.18212167211195066,
+            0.10284517954557217,
+            0.045372873328928906
+          ],
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.01
+          }
+        },
+        {
+          "name": "binom_btpe_mean",
+          "expected": 370,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.5
+          }
+        },
+        {
+          "name": "binom_btpe_var",
+          "expected": 233.09999999999999,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.04
+          }
+        },
+        {
+          "name": "multinomial_means",
+          "expected": [
+            20,
+            50,
+            90,
+            40
+          ],
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.3
+          }
+        },
+        {
+          "name": "multinomial_vars",
+          "expected": [
+            18,
+            37.5,
+            49.5,
+            32
+          ],
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.06
+          }
+        }
+      ]
+    }
+  ]
+}

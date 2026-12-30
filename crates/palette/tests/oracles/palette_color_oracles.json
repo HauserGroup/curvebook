@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "generator": "crates/palette/tests/reference/palette_color_oracles.R",
+  "versions": {
+    "R": "4.6.1"
+  },
+  "notes": "Independent Base R 4.6.1 grDevices::convertColor (sRGB -> D65 XYZ) reference oracle for WCAG 2.1 relative luminance and contrast ratios.",
+  "cases": [
+    {
+      "id": "wcag21_srgb_eotf_and_contrast_r_grdevices",
+      "kind": "tool",
+      "source": "crates/palette/tests/reference/palette_color_oracles.R :: grDevices::convertColor(from = 'sRGB', to = 'XYZ', to.ref.white = 'D65')[, 2]",
+      "inputs": {
+        "gray_u8": [10, 11, 89, 118, 119, 148, 255]
+      },
+      "settings": {
+        "ref_white": "D65",
+        "background_u8": 255
+      },
+      "assertions": [
+        {
+          "name": "relative_luminances",
+          "expected": [0.0030352698354883748, 0.0033465357638991612, 0.099898728247113905, 0.18116424424986025, 0.184474994500441, 0.29613827079832117, 1],
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "contrast_vs_white",
+          "expected": [19.79814571052481, 19.682627652657427, 7.0047292080359345, 4.5422249596052513, 4.4780894535772138, 3.0334698257384742, 1],
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999994e-12
+          }
+        }
+      ]
+    }
+  ]
+}

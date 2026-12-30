@@ -491,3 +491,268 @@ fn oklch_new_never_produces_360_degree_hue() {
     }
     assert_eq!(Oklch::new(0.5, 0.1, -1e-17).h_deg, 0.0);
 }
+
+#[test]
+fn wcag21_srgb_eotf_and_contrast_match_r_grdevices_oracle() {
+    use curvebook_testkit::oracle::{ActualValue, CaseFile};
+
+    let oracles =
+        CaseFile::from_json_str("crates/palette/tests/oracles/palette_color_oracles.json", include_str!("../oracles/palette_color_oracles.json"))
+            .expect("load palette_color_oracles.json");
+    let case_id = "wcag21_srgb_eotf_and_contrast_r_grdevices";
+    let grays = oracles.case(case_id).expect("wcag case").input_usize_vec(&oracles.file, "gray_u8").expect("gray_u8");
+
+    let mut lums = Vec::with_capacity(grays.len());
+    let mut contrasts = Vec::with_capacity(grays.len());
+    for &g in &grays {
+        let v = u8::try_from(g).expect("u8 swatch");
+        let c = Rgba8::rgb(v, v, v);
+        lums.push(c.relative_luminance());
+        contrasts.push(c.contrast_ratio(Rgba8::WHITE));
+    }
+
+    oracles.assert_case(case_id, &[("relative_luminances", ActualValue::from(lums)), ("contrast_vs_white", ActualValue::from(contrasts))]);
+
+    // Exact WCAG 2.1 boundary swatches on white: #595959 (AAA >= 7.0), #767676 (AA >= 4.5),
+    // #777777 (fails AA, passes AA-Large >= 3.0), #949494 (passes AA-Large >= 3.0).
+    assert!(Rgba8::rgb(89, 89, 89).meets_wcag_aaa(Rgba8::WHITE));
+    assert!(!Rgba8::rgb(118, 118, 118).meets_wcag_aaa(Rgba8::WHITE));
+    assert!(Rgba8::rgb(118, 118, 118).meets_wcag_aa(Rgba8::WHITE));
+    assert!(!Rgba8::rgb(119, 119, 119).meets_wcag_aa(Rgba8::WHITE));
+    assert!(Rgba8::rgb(119, 119, 119).meets_wcag_aa_large(Rgba8::WHITE));
+    assert!(Rgba8::rgb(148, 148, 148).meets_wcag_aa_large(Rgba8::WHITE));
+    assert!(!Rgba8::WHITE.meets_wcag_aa_large(Rgba8::WHITE));
+}
+
+#[test]
+fn machado_cvd_white_point_identity_and_achromatopsia_luminance_invariants() {
+    use curvebook_palette::{CvdKind, LinearRgba, OKABE_ITO, simulate_cvd};
+
+    let kinds = [CvdKind::Protanopia, CvdKind::Deuteranopia, CvdKind::Tritanopia, CvdKind::Achromatopsia];
+
+    // 1. White-point preservation: every neutral gray v in 0..=255 stays within <= 1 u8 of itself
+    //    at severities 0.5 and 1.0 across all 4 CVD kinds.
+    for v in 0..=255_u8 {
+        let gray = Rgba8::rgba(v, v, v, 211);
+        for kind in kinds {
+            for severity in [0.5, 1.0] {
+                let sim = simulate_cvd(gray, kind, severity);
+                assert!(
+                    sim.r.abs_diff(v) <= 1 && sim.g.abs_diff(v) <= 1 && sim.b.abs_diff(v) <= 1,
+                    "{kind:?} at severity={severity} shifted gray({v}) to {sim:?}"
+                );
+                assert_eq!(sim.a, 211, "{kind:?} must preserve alpha");
+            }
+        }
+    }
+
+    // 2. Severity 0.0 is the exact identity across representative chromatic and neutral swatches.
+    let swatches = [
+        Rgba8::BLACK,
+        Rgba8::WHITE,
+        Rgba8::rgba(255, 0, 0, 128),
+        Rgba8::rgba(0, 255, 0, 200),
+        Rgba8::rgba(0, 0, 255, 255),
+        Rgba8::rgba(230, 159, 0, 180),
+        Rgba8::rgba(0, 114, 178, 255),
+        Rgba8::rgba(204, 121, 167, 64),
+    ];
+    for &c in swatches.iter().chain(OKABE_ITO.iter()) {
+        for kind in kinds {
+            assert_eq!(simulate_cvd(c, kind, 0.0), c, "{kind:?} at severity=0.0 must be exact identity for {c:?}");
+        }
+        // 3. Achromatopsia(1.0) matches WCAG relative luminance re-encoded to sRGB.
+        let lum = c.relative_luminance();
+        let expected_gray = LinearRgba { r: lum, g: lum, b: lum, a: f64::from(c.a) / 255.0 }.to_rgba8();
+        assert_eq!(
+            simulate_cvd(c, CvdKind::Achromatopsia, 1.0),
+            expected_gray,
+            "Achromatopsia(1.0) must match sRGB-encoded WCAG relative luminance for {c:?}"
+        );
+    }
+}
+
+#[test]
+fn oklab_oklch_cmyk_roundtrip_and_gamut_boundary_invariants() {
+    use curvebook_palette::OKABE_ITO;
+
+    let swatches = [
+        Rgba8::BLACK,
+        Rgba8::WHITE,
+        Rgba8::rgb(255, 0, 0),
+        Rgba8::rgb(0, 255, 0),
+        Rgba8::rgb(0, 0, 255),
+        Rgba8::rgb(255, 255, 0),
+        Rgba8::rgb(0, 255, 255),
+        Rgba8::rgb(255, 0, 255),
+        Rgba8::rgb(10, 10, 10),
+        Rgba8::rgb(11, 11, 11),
+        Rgba8::rgb(118, 118, 118),
+        Rgba8::rgb(148, 148, 148),
+        Rgba8::rgb(37, 99, 235),
+        Rgba8::rgb(217, 119, 6),
+    ];
+
+    for &c in swatches.iter().chain(OKABE_ITO.iter()) {
+        assert_eq!(c.to_oklab().to_rgba8(), c, "Oklab round-trip drifted for {c:?}");
+        assert_eq!(c.to_oklch().to_rgba8(), c, "OkLCH round-trip drifted for {c:?}");
+        assert_eq!(c.to_cmyk().to_srgb(), c, "CMYK round-trip drifted for {c:?}");
+    }
+
+    // Concave sRGB blue slice: max_srgb_chroma(0.452, 264.0) lies strictly on the sRGB gamut boundary,
+    // and at exact sRGB blue's hue (264.052 deg) recovers the outer concave branch (> 0.31).
+    let c_max = Oklch::max_srgb_chroma(0.452, 264.0);
+    assert!(c_max > 0.20, "expected positive blue-slice max chroma, got {c_max}");
+    assert!(Oklch::new(0.452, c_max, 264.0).in_srgb_gamut(), "c_max={c_max} must lie inside sRGB gamut");
+    assert!(!Oklch::new(0.452, c_max + 1e-3, 264.0).in_srgb_gamut(), "c_max + 1e-3 must lie outside sRGB gamut");
+
+    let blue_lch = Rgba8::rgb(0, 0, 255).to_oklch();
+    let c_blue = Oklch::max_srgb_chroma(blue_lch.l, blue_lch.h_deg);
+    assert!(c_blue > 0.31, "expected exact sRGB blue max chroma > 0.31, got {c_blue}");
+    assert!(Oklch::new(blue_lch.l, c_blue, blue_lch.h_deg).in_srgb_gamut());
+    assert!(!Oklch::new(blue_lch.l, c_blue + 1e-3, blue_lch.h_deg).in_srgb_gamut());
+}
+
+#[test]
+fn oklab_and_oklch_match_w3c_css_color_published_vectors() {
+    use curvebook_testkit::oracle::{ActualValue, CaseFile};
+
+    let oracles = CaseFile::from_json_str(
+        "crates/palette/tests/oracles/palette_css_color4_published.json",
+        include_str!("../oracles/palette_css_color4_published.json"),
+    )
+    .expect("load palette_css_color4_published.json");
+
+    let rgb_from = |case_id: &str, key: &str| -> Rgba8 {
+        let ch = oracles.case(case_id).expect("case").input_usize_vec(&oracles.file, key).expect("rgb");
+        assert_eq!(ch.len(), 3);
+        Rgba8::rgb(u8::try_from(ch[0]).unwrap(), u8::try_from(ch[1]).unwrap(), u8::try_from(ch[2]).unwrap())
+    };
+
+    // 1. W3C CSS Color Module Level 4 §9.4: sRGB blue and yellow in OkLCH.
+    let c4_id = "w3c_css_color4_oklch_blue_and_yellow";
+    let blue4 = rgb_from(c4_id, "blue_rgb").to_oklch();
+    let yellow4 = rgb_from(c4_id, "yellow_rgb").to_oklch();
+    oracles.assert_case(
+        c4_id,
+        &[
+            ("blue_oklch_lc", ActualValue::from(vec![blue4.l, blue4.c])),
+            ("blue_oklch_h_deg", ActualValue::from(blue4.h_deg)),
+            ("yellow_oklch_lc", ActualValue::from(vec![yellow4.l, yellow4.c])),
+            ("yellow_oklch_h_deg", ActualValue::from(yellow4.h_deg)),
+        ],
+    );
+
+    // 2. W3C CSS Color Module Level 5 worked examples: white, blue, teal, olive in Oklab & OkLCH.
+    let c5_id = "w3c_css_color5_oklab_oklch_reference_swatches";
+    let white_lch = rgb_from(c5_id, "white_rgb").to_oklch();
+    let blue_lab = rgb_from(c5_id, "blue_rgb").to_oklab();
+    let blue_lch = blue_lab.to_oklch();
+    let teal_lab = rgb_from(c5_id, "teal_rgb").to_oklab();
+    let teal_lch = teal_lab.to_oklch();
+    let olive_lab = rgb_from(c5_id, "olive_rgb").to_oklab();
+    let olive_lch = olive_lab.to_oklch();
+    oracles.assert_case(
+        c5_id,
+        &[
+            ("white_oklch_lc", ActualValue::from(vec![white_lch.l, white_lch.c])),
+            ("blue_oklch_lc", ActualValue::from(vec![blue_lch.l, blue_lch.c])),
+            ("blue_oklch_h_deg", ActualValue::from(blue_lch.h_deg)),
+            ("blue_oklab", ActualValue::from(vec![blue_lab.l, blue_lab.a, blue_lab.b])),
+            ("teal_oklab", ActualValue::from(vec![teal_lab.l, teal_lab.a, teal_lab.b])),
+            ("teal_oklch_lc", ActualValue::from(vec![teal_lch.l, teal_lch.c])),
+            ("teal_oklch_h_deg", ActualValue::from(teal_lch.h_deg)),
+            ("olive_oklab", ActualValue::from(vec![olive_lab.l, olive_lab.a, olive_lab.b])),
+            ("olive_oklch_lc", ActualValue::from(vec![olive_lch.l, olive_lch.c])),
+            ("olive_oklch_h_deg", ActualValue::from(olive_lch.h_deg)),
+        ],
+    );
+
+    // 3. Ottosson (2020) published Table of example XYZ and Oklab pairs (unbounded linear-sRGB bridge
+    //    via exact IEC 61966-2-1 / W3C CSS Color 4 D65 sRGB <-> XYZ matrices).
+    let ott_id = "ottosson_2020_xyz_oklab_example_pairs";
+    let ott_case = oracles.case(ott_id).expect("ottosson case");
+    let xyz_rows = ott_case.input_f64_matrix(&oracles.file, "xyz_rows").expect("xyz_rows");
+    let lab_rows = ott_case.input_f64_matrix(&oracles.file, "oklab_rows").expect("oklab_rows");
+
+    // Exact IEC 61966-2-1 / W3C CSS Color 4 D65 linear-sRGB <-> CIE XYZ matrices.
+    let xyz_to_linear_rgb = |xyz: &[f64]| -> curvebook_palette::LinearRgba {
+        let [x, y, z] = [xyz[0], xyz[1], xyz[2]];
+        curvebook_palette::LinearRgba {
+            r: 3.240_969_941_904_521 * x - 1.537_383_177_570_093_5 * y - 0.498_610_760_293_003_3 * z,
+            g: -0.969_243_636_280_879_8 * x + 1.875_967_501_507_720_6 * y + 0.041_555_057_407_175_61 * z,
+            b: 0.055_630_079_696_993_61 * x - 0.203_976_958_888_976_57 * y + 1.056_971_514_242_878_6 * z,
+            a: 1.0,
+        }
+    };
+    let linear_rgb_to_xyz = |lin: curvebook_palette::LinearRgba| -> Vec<f64> {
+        vec![
+            0.412_390_799_265_959_5 * lin.r + 0.357_584_339_383_878 * lin.g + 0.180_480_788_401_834_3 * lin.b,
+            0.212_639_005_871_510_4 * lin.r + 0.715_168_678_767_756 * lin.g + 0.072_192_315_360_733_7 * lin.b,
+            0.019_330_818_715_591_8 * lin.r + 0.119_194_779_794_625_9 * lin.g + 0.950_532_152_249_660_7 * lin.b,
+        ]
+    };
+
+    let fwd_lab = |row_idx: usize| -> Vec<f64> {
+        let lab = xyz_to_linear_rgb(&xyz_rows[row_idx]).to_oklab();
+        vec![lab.l, lab.a, lab.b]
+    };
+    let inv_xyz = |row_idx: usize| -> Vec<f64> {
+        let r = &lab_rows[row_idx];
+        linear_rgb_to_xyz(Oklab { l: r[0], a: r[1], b: r[2], alpha: 1.0 }.to_linear_rgba())
+    };
+
+    oracles.assert_case(
+        ott_id,
+        &[
+            ("d65_white_oklab", ActualValue::from(fwd_lab(0))),
+            ("xyz_x_oklab", ActualValue::from(fwd_lab(1))),
+            ("xyz_y_oklab", ActualValue::from(fwd_lab(2))),
+            ("xyz_z_oklab", ActualValue::from(fwd_lab(3))),
+            ("d65_white_xyz_inv", ActualValue::from(inv_xyz(0))),
+            ("xyz_x_inv", ActualValue::from(inv_xyz(1))),
+            ("xyz_y_inv", ActualValue::from(inv_xyz(2))),
+            ("xyz_z_inv", ActualValue::from(inv_xyz(3))),
+        ],
+    );
+}
+
+#[test]
+fn machado_2009_cvd_matches_ufrgs_table1_published_oracle() {
+    use curvebook_palette::{CvdKind, simulate_cvd};
+    use curvebook_testkit::oracle::{ActualValue, CaseFile};
+
+    let oracles = CaseFile::from_json_str(
+        "crates/palette/tests/oracles/palette_machado_2009_published.json",
+        include_str!("../oracles/palette_machado_2009_published.json"),
+    )
+    .expect("load palette_machado_2009_published.json");
+
+    let cases = [
+        ("machado_2009_protan_table1", CvdKind::Protanopia),
+        ("machado_2009_deutan_table1", CvdKind::Deuteranopia),
+        ("machado_2009_tritan_table1", CvdKind::Tritanopia),
+    ];
+    let severities = [("sev_0_1", 0.1_f64), ("sev_0_5", 0.5_f64), ("sev_0_9", 0.9_f64), ("sev_1_0", 1.0_f64), ("sev_0_873", 0.873_f64)];
+
+    for (case_id, kind) in cases {
+        let case = oracles.case(case_id).expect("machado case");
+        let swatches_mat = case.input_f64_matrix(&oracles.file, "swatches_rgb").expect("swatches_rgb");
+        let swatches: Vec<Rgba8> = swatches_mat.iter().map(|row| Rgba8::rgb(row[0] as u8, row[1] as u8, row[2] as u8)).collect();
+
+        let actuals: Vec<(&str, ActualValue)> = severities
+            .iter()
+            .map(|&(name, sev)| {
+                let mut flat = Vec::with_capacity(swatches.len() * 3);
+                for &c in &swatches {
+                    let sim = simulate_cvd(c, kind, sev);
+                    flat.push(i64::from(sim.r));
+                    flat.push(i64::from(sim.g));
+                    flat.push(i64::from(sim.b));
+                }
+                (name, ActualValue::from(flat))
+            })
+            .collect();
+        oracles.assert_case(case_id, &actuals);
+    }
+}

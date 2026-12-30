@@ -16,3 +16,6 @@ curvebook-doc = { workspace = true }
 curvebook-math = { workspace = true }
 curvebook-transform = { workspace = true }
 serde = { workspace = true }
+
+[dev-dependencies]
+curvebook-testkit = { workspace = true }

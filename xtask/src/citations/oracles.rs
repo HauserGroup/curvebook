@@ -4,18 +4,30 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::doc_parse::cites_published_reference;
-use super::{CitationViolation, CitationWorkspaceCache, ORACLE_CRATE_DIRS, push_cit};
+use super::{CachedCitFile, CitationViolation, CitationWorkspaceCache, ORACLE_CRATE_DIRS, push_cit};
 use crate::rust_lex::{
-    RustLexer, count_newlines, find_matching_delim, is_cfg_test_only, is_ident_byte, is_word_at, parse_string_literal, skip_ws, split_top_level_delim,
+    RustLexer, count_newlines, find_fn_body_braces, find_matching_delim, is_cfg_test_only, is_ident_byte, is_word_at, parse_string_literal, skip_ws,
+    split_top_level_delim,
 };
 use crate::scan_util::{WordBoundary, contains_bounded_span, is_real_dir, is_regular_file, line_of, read_dir_paths_sorted, rel_slash};
 
 const GENERIC_METHOD_NAMES: &str = "new default from into len is_empty get set clear push pop iter fmt clone eq cmp hash as_slice as_str name id kind value values count size dim rows cols width height with_capacity builder build";
+const ORACLE_BODY_MARKERS: &[&str] =
+    &["CaseFile", "assert_case", "assert_single", "assert_assertion", "assert_named", "load_oracle", "load_reference"];
 
 pub(super) struct FileOracleEvidence {
     rel: String,
+    is_test_only: bool,
     has_non_reg: bool,
     has_reg: bool,
+    non_reg_idents: BTreeSet<String>,
+    reg_idents: BTreeSet<String>,
+}
+
+struct ParsedTestFn {
+    name: String,
+    body_start: usize,
+    body_end: usize,
     idents: BTreeSet<String>,
 }
 
@@ -142,29 +154,319 @@ pub(super) fn check_d1_test_oracles(
                 );
             }
         }
-        if is_d1 {
-            let (mut has_non_reg, mut has_reg) = (
-                has_valid_comment
-                    || no_comments.contains("nist_strd")
-                    || no_comments.contains("nist/GEAR.DAT")
-                    || no_comments.contains("curvebook_testkit::relations")
-                    || rel.ends_with("/relations.rs"),
-                false,
-            );
-            for inc in include_strs {
-                if let Some(resolved) = resolve_repo_rel_path(&rel, inc)
-                    && let Some(kinds) = oracle_kinds.get(&resolved)
-                {
-                    has_non_reg |= kinds.iter().any(|k| matches!(k.as_str(), "certified" | "published" | "tool" | "exact"));
-                    has_reg |= kinds.contains("regression");
-                }
-            }
-            if has_non_reg || has_reg {
-                evidence.push(FileOracleEvidence { rel, has_non_reg, has_reg, idents: collect_idents(blanked) });
-            }
+        if is_d1 && let Some(ev) = build_file_oracle_evidence(rel, whole_file, file, &ranges, has_valid_comment, oracle_kinds) {
+            evidence.push(ev);
         }
     }
     Ok(evidence)
+}
+
+fn classify_oracle_json_path(rel: &str, inc: &str, oracle_kinds: &BTreeMap<String, BTreeSet<String>>) -> (bool, bool) {
+    if let Some(resolved) = resolve_repo_rel_path(rel, inc)
+        && let Some(kinds) = oracle_kinds.get(&resolved)
+    {
+        return (kinds.iter().any(|k| matches!(k.as_str(), "certified" | "published" | "tool" | "exact")), kinds.contains("regression"));
+    }
+    (false, false)
+}
+
+fn classify_inline_include_strs(rel: &str, blanked: &str, no_comments: &str, oracle_kinds: &BTreeMap<String, BTreeSet<String>>) -> (bool, bool) {
+    let (mut non_reg, mut reg) = (false, false);
+    for inc in extract_include_str_paths_from_blanked(blanked, no_comments) {
+        let (nr, r) = classify_oracle_json_path(rel, &inc, oracle_kinds);
+        (non_reg, reg) = (non_reg | nr, reg | r);
+    }
+    (non_reg, reg)
+}
+
+fn read_ident_at(blanked: &str, mut p: usize, limit: usize) -> Option<(&str, usize)> {
+    let bytes = blanked.as_bytes();
+    if bytes.get(p..p + 2) == Some(b"r#") {
+        p += 2;
+    }
+    if p >= limit || !bytes.get(p).is_some_and(|&b| b.is_ascii_alphabetic() || b == b'_') {
+        return None;
+    }
+    let start = p;
+    while p < limit && bytes.get(p).is_some_and(|&b| is_ident_byte(b)) {
+        p += 1;
+    }
+    Some((blanked.get(start..p).unwrap_or(""), p))
+}
+
+fn find_const_init_span(bytes: &[u8], after_colon: usize) -> Option<(usize, usize)> {
+    let (mut q, mut angle, mut eq_pos) = (after_colon, 0usize, None);
+    while let Some(&b) = bytes.get(q) {
+        match b {
+            b'(' | b'[' | b'{' => {
+                let close_b = if b == b'(' {
+                    b')'
+                } else if b == b'[' {
+                    b']'
+                } else {
+                    b'}'
+                };
+                q = find_matching_delim(bytes, q, b, close_b)? + 1;
+                continue;
+            }
+            b'<' if eq_pos.is_none() => angle += 1,
+            b'>' if eq_pos.is_none() && q.checked_sub(1).and_then(|k| bytes.get(k)) != Some(&b'-') => {
+                if angle > 0 {
+                    angle -= 1;
+                } else {
+                    return None;
+                }
+            }
+            b'=' if eq_pos.is_none()
+                && angle == 0
+                && !matches!(q.checked_sub(1).and_then(|k| bytes.get(k)), Some(b'=' | b'!' | b'<' | b'>'))
+                && bytes.get(q + 1) != Some(&b'=') =>
+            {
+                eq_pos = Some(q);
+            }
+            b';' => return eq_pos.map(|eq| (eq, q)),
+            b',' | b')' | b']' | b'}' if eq_pos.is_none() && angle == 0 => return None,
+            _ => {}
+        }
+        q += 1;
+    }
+    None
+}
+
+fn collect_const_oracle_bindings(
+    rel: &str,
+    blanked: &str,
+    no_comments: &str,
+    oracle_kinds: &BTreeMap<String, BTreeSet<String>>,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let bytes = blanked.as_bytes();
+    let (mut non_reg, mut reg, mut i) = (BTreeSet::new(), BTreeSet::new(), 0usize);
+    while i < bytes.len() {
+        if is_word_at(bytes, i, b"fn") && !(i >= 2 && bytes.get(i - 2..i) == Some(b"r#")) {
+            if let Some((_, name_end)) = read_ident_at(blanked, skip_ws(bytes, i + 2), bytes.len())
+                && let Some((_, body_close)) = find_fn_body_braces(bytes, name_end)
+            {
+                i = body_close + 1;
+                continue;
+            }
+            i += 2;
+            continue;
+        }
+        let kw_len = if is_word_at(bytes, i, b"const") {
+            5
+        } else if is_word_at(bytes, i, b"static") && i.checked_sub(1).and_then(|k| bytes.get(k)) != Some(&b'\'') {
+            6
+        } else {
+            i += 1;
+            continue;
+        };
+        let mut p = skip_ws(bytes, i + kw_len);
+        if kw_len == 5 && (is_word_at(bytes, p, b"fn") || is_word_at(bytes, p, b"unsafe") || is_word_at(bytes, p, b"extern")) {
+            i += kw_len;
+            continue;
+        }
+        if kw_len == 6 && is_word_at(bytes, p, b"mut") {
+            p = skip_ws(bytes, p + 3);
+        }
+        let Some((name, name_end)) = read_ident_at(blanked, p, bytes.len()) else {
+            i += kw_len;
+            continue;
+        };
+        let after_name = skip_ws(bytes, name_end);
+        if name == "_" || bytes.get(after_name) != Some(&b':') {
+            i = name_end;
+            continue;
+        }
+        if let Some((eq, semi)) = find_const_init_span(bytes, after_name + 1) {
+            let (init_b, init_nc) = (blanked.get(eq + 1..semi).unwrap_or(""), no_comments.get(eq + 1..semi).unwrap_or(""));
+            for inc in extract_include_str_paths_from_blanked(init_b, init_nc) {
+                let (nr, r) = classify_oracle_json_path(rel, &inc, oracle_kinds);
+                if nr || inc.contains("nist/GEAR.DAT") {
+                    non_reg.insert(name.to_owned());
+                }
+                if r {
+                    reg.insert(name.to_owned());
+                }
+            }
+            i = semi + 1;
+        } else {
+            i = after_name + 1;
+        }
+    }
+    (non_reg, reg)
+}
+
+fn collect_test_fns(blanked: &str, ranges: &[(usize, usize)]) -> Vec<ParsedTestFn> {
+    let bytes = blanked.as_bytes();
+    let mut out = Vec::new();
+    for &(range_start, range_end) in ranges {
+        let mut i = range_start;
+        while i < range_end {
+            if !is_word_at(bytes, i, b"fn") || (i >= 2 && bytes.get(i - 2..i) == Some(b"r#")) {
+                i += 1;
+                continue;
+            }
+            let Some((name, name_end)) = read_ident_at(blanked, skip_ws(bytes, i + 2), range_end) else {
+                i += 2;
+                continue;
+            };
+            if let Some((body_open, body_close)) = find_fn_body_braces(bytes, name_end)
+                && body_close < range_end
+            {
+                let body_end = body_close + 1;
+                let idents = collect_idents(blanked.get(body_open..body_end).unwrap_or(""));
+                out.push(ParsedTestFn { name: name.to_owned(), body_start: body_open, body_end, idents });
+                i = body_end;
+                continue;
+            }
+            i = name_end;
+        }
+    }
+    out
+}
+
+fn build_fn_callees(fns: &[ParsedTestFn]) -> Vec<Vec<usize>> {
+    let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (idx, f) in fns.iter().enumerate() {
+        by_name.entry(f.name.as_str()).or_default().push(idx);
+    }
+    fns.iter()
+        .enumerate()
+        .map(|(caller_idx, f)| {
+            f.idents.iter().filter_map(|id| by_name.get(id.as_str())).flatten().copied().filter(|&callee_idx| callee_idx != caller_idx).collect()
+        })
+        .collect()
+}
+
+/// Phase 1 (upward): callers of oracle-backed helpers become oracle-backed.
+/// Phase 2 (downward): helpers called by oracle-backed tests contribute their D1 target identifiers.
+fn propagate_oracle_reachability(callees: &[Vec<usize>], backed: &mut [bool]) -> Vec<bool> {
+    loop {
+        let mut changed = false;
+        for (caller_idx, edges) in callees.iter().enumerate() {
+            if !backed.get(caller_idx).copied().unwrap_or(false)
+                && edges.iter().any(|&c| backed.get(c).copied().unwrap_or(false))
+                && let Some(slot) = backed.get_mut(caller_idx)
+            {
+                *slot = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut contrib = backed.to_vec();
+    loop {
+        let mut changed = false;
+        for (caller_idx, edges) in callees.iter().enumerate() {
+            if !contrib.get(caller_idx).copied().unwrap_or(false) {
+                continue;
+            }
+            for &callee_idx in edges {
+                if let Some(slot) = contrib.get_mut(callee_idx)
+                    && !*slot
+                {
+                    *slot = true;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    contrib
+}
+
+fn build_range_fallback_evidence(
+    rel: String,
+    whole_file: bool,
+    file: &CachedCitFile,
+    ranges: &[(usize, usize)],
+    has_valid_comment: bool,
+    oracle_kinds: &BTreeMap<String, BTreeSet<String>>,
+) -> Option<FileOracleEvidence> {
+    let (blanked, no_comments) = (file.blanked_ref(), file.no_comments_ref());
+    let (mut has_non_reg, mut has_reg) = (has_valid_comment || rel.ends_with("/relations.rs"), false);
+    let mut range_idents = BTreeSet::new();
+    for &(s, e) in ranges {
+        let (b_slice, nc_slice) = (blanked.get(s..e).unwrap_or(""), no_comments.get(s..e).unwrap_or(""));
+        has_non_reg |= nc_slice.contains("nist_strd") || nc_slice.contains("nist/GEAR.DAT") || nc_slice.contains("curvebook_testkit::relations");
+        let (nr, r) = classify_inline_include_strs(&rel, b_slice, nc_slice, oracle_kinds);
+        (has_non_reg, has_reg) = (has_non_reg | nr, has_reg | r);
+        range_idents.extend(collect_idents(b_slice));
+    }
+    if !has_non_reg && !has_reg {
+        return None;
+    }
+    let non_reg_idents = if has_non_reg { range_idents.clone() } else { BTreeSet::new() };
+    let reg_idents = if has_reg { range_idents } else { BTreeSet::new() };
+    Some(FileOracleEvidence { rel, is_test_only: whole_file, has_non_reg, has_reg, non_reg_idents, reg_idents })
+}
+
+fn build_file_oracle_evidence(
+    rel: String,
+    whole_file: bool,
+    file: &CachedCitFile,
+    ranges: &[(usize, usize)],
+    has_valid_comment: bool,
+    oracle_kinds: &BTreeMap<String, BTreeSet<String>>,
+) -> Option<FileOracleEvidence> {
+    if ranges.is_empty() {
+        return None;
+    }
+    let (raw, blanked, no_comments) = (&file.raw, file.blanked_ref(), file.no_comments_ref());
+    let fns = collect_test_fns(blanked, ranges);
+    if fns.is_empty() {
+        return build_range_fallback_evidence(rel, whole_file, file, ranges, has_valid_comment, oracle_kinds);
+    }
+    let (mut file_has_non_reg_json, mut file_has_reg_json) = (false, false);
+    for inc in file.include_strs_ref() {
+        let (nr, r) = classify_oracle_json_path(&rel, inc, oracle_kinds);
+        (file_has_non_reg_json, file_has_reg_json) = (file_has_non_reg_json | nr, file_has_reg_json | r);
+    }
+    let is_relations_file = rel.ends_with("/relations.rs");
+    let (non_reg_consts, reg_consts) = collect_const_oracle_bindings(&rel, blanked, no_comments, oracle_kinds);
+    let (mut non_reg_backed, mut reg_backed) = (Vec::with_capacity(fns.len()), Vec::with_capacity(fns.len()));
+    for f in &fns {
+        let (body_raw, body_b, body_nc) = (
+            raw.get(f.body_start..f.body_end).unwrap_or(""),
+            blanked.get(f.body_start..f.body_end).unwrap_or(""),
+            no_comments.get(f.body_start..f.body_end).unwrap_or(""),
+        );
+        let (inline_nr, inline_r) = classify_inline_include_strs(&rel, body_b, body_nc, oracle_kinds);
+        let has_marker = ORACLE_BODY_MARKERS.iter().any(|m| f.idents.contains(*m));
+        non_reg_backed.push(
+            is_relations_file
+                || slice_has_valid_oracle_comment(body_raw)
+                || body_nc.contains("nist_strd")
+                || body_nc.contains("nist/GEAR.DAT")
+                || body_nc.contains("curvebook_testkit::relations")
+                || non_reg_consts.iter().any(|c| f.idents.contains(c))
+                || inline_nr
+                || (file_has_non_reg_json && has_marker),
+        );
+        reg_backed.push(reg_consts.iter().any(|c| f.idents.contains(c)) || inline_r || (file_has_reg_json && has_marker));
+    }
+
+    let callees = build_fn_callees(&fns);
+    let non_reg_contrib = propagate_oracle_reachability(&callees, &mut non_reg_backed);
+    let reg_contrib = propagate_oracle_reachability(&callees, &mut reg_backed);
+    let (has_non_reg, has_reg) = (non_reg_backed.iter().any(|&b| b), reg_backed.iter().any(|&b| b));
+    if !has_non_reg && !has_reg {
+        return None;
+    }
+    let (mut non_reg_idents, mut reg_idents) = (BTreeSet::new(), BTreeSet::new());
+    for (idx, f) in fns.iter().enumerate() {
+        if non_reg_contrib.get(idx).copied().unwrap_or(false) {
+            non_reg_idents.extend(f.idents.iter().cloned());
+        }
+        if reg_contrib.get(idx).copied().unwrap_or(false) {
+            reg_idents.extend(f.idents.iter().cloned());
+        }
+    }
+    Some(FileOracleEvidence { rel, is_test_only: whole_file, has_non_reg, has_reg, non_reg_idents, reg_idents })
 }
 
 pub(super) fn check_d1_oracle_coverage(
@@ -178,8 +480,8 @@ pub(super) fn check_d1_oracle_coverage(
         if coverage_allow_map.contains_key(mod_rel.as_str()) {
             continue;
         }
-        let crate_tests_prefix = mod_rel.split_once("/src/").map_or("", |(c, _)| c);
-        let tests_prefix = format!("{crate_tests_prefix}/tests/");
+        let crate_dir = mod_rel.split_once("/src/").map_or("", |(c, _)| c);
+        let crate_prefix = format!("{crate_dir}/");
         let mut targets: Vec<&str> = pub_fns.iter().map(String::as_str).filter(|n| !generic.contains(n)).collect();
         if targets.is_empty() {
             let p = Path::new(mod_rel);
@@ -191,9 +493,16 @@ pub(super) fn check_d1_oracle_coverage(
         }
         let (mut has_non_reg, mut has_reg) = (false, false);
         for ev in evidence {
-            if ev.rel == *mod_rel || (ev.rel.starts_with(&tests_prefix) && targets.iter().any(|t| ev.idents.contains(*t))) {
+            if ev.rel == *mod_rel {
                 has_non_reg |= ev.has_non_reg;
                 has_reg |= ev.has_reg;
+            } else if !crate_dir.is_empty() && ev.is_test_only && ev.rel.starts_with(&crate_prefix) {
+                if targets.iter().any(|t| ev.non_reg_idents.contains(*t)) {
+                    has_non_reg = true;
+                }
+                if targets.iter().any(|t| ev.reg_idents.contains(*t)) {
+                    has_reg = true;
+                }
             }
         }
         if !has_non_reg {
@@ -217,14 +526,14 @@ fn file_loads_reference_oracles(no_comments: &str, include_strs: &[String]) -> b
         || include_strs.iter().any(|p| p.contains("oracles/") || p.contains("reference/") || p.contains("nist"))
 }
 
-fn line_has_valid_oracle_comment(line: &str) -> bool {
-    if !line.contains("//") && !line.contains("/*") {
+fn slice_has_valid_oracle_comment(slice: &str) -> bool {
+    if !slice.contains("//") && !slice.contains("/*") {
         return false;
     }
-    let mut lex = RustLexer::new(line);
+    let mut lex = RustLexer::new(slice);
     while !lex.is_eof() {
         if let Some((_, body)) = lex.try_read_comment() {
-            if oracle_comment_tail(body).is_some_and(oracle_comment_has_valid_source) {
+            if body.lines().any(|sub| oracle_comment_tail(sub).is_some_and(oracle_comment_has_valid_source)) {
                 return true;
             }
         } else if lex.try_skip_char_literal() || lex.try_read_raw_string().is_some() || lex.try_read_quoted_string().is_some() {
@@ -238,7 +547,7 @@ fn line_has_valid_oracle_comment(line: &str) -> bool {
 fn has_oracle_comment_near(raw_lines: &[&str], stmt_line: usize, lit_line: usize) -> bool {
     let start = stmt_line.saturating_sub(4);
     let end = lit_line.min(raw_lines.len());
-    raw_lines.get(start..end).is_some_and(|s| s.iter().any(|line| line_has_valid_oracle_comment(line)))
+    raw_lines.get(start..end).is_some_and(|s| s.iter().any(|line| slice_has_valid_oracle_comment(line)))
 }
 
 fn test_code_ranges(blanked: &str, whole_file: bool) -> Vec<(usize, usize)> {
