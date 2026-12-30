@@ -461,3 +461,161 @@ fn explicit_legacy_default_specs_deserialize_without_consulting_rust_defaults() 
             .unwrap();
     assert_eq!(eb.metric, curvebook_doc::ErrorBarMetric::Sd);
 }
+
+#[test]
+fn pre10_storage_contract_sort_copy_and_memory_footprint() {
+    use std::collections::BTreeMap;
+
+    use curvebook_doc::analysis::AlternativeHypothesis;
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, ConfidenceLevel, ContingencySpec, DataSheet, ErrorBarMetric, ErrorBarSpec,
+        FigureStyleProfile, GraphSheet, GraphSpec, LevelNumbering, MultiplicitySpec, ProjectDocument, ResultSheet, ResultStatus,
+        SeriesStyleOverrideFlags, SheetId, SmallNErrorBars, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, TableArchetype, TransformAnalysisSpec,
+        TwoGroupMethod, TwoGroupSpec, remap_document_sheet_ids, settle_spec_level_references,
+    };
+
+    // ConfidenceLevel boundary refusals (R39.6) and exact decimal round-trip.
+    for invalid in [0.0_f64, 0.009, 99.991, 100.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(ConfidenceLevel::new(invalid).is_err(), "expected refusal for confidence level {invalid}");
+    }
+    for valid in [90.0_f64, 99.9] {
+        let level = ConfidenceLevel::new(valid).unwrap();
+        let json = serde_json::to_string(&level).unwrap();
+        let roundtripped: ConfidenceLevel = serde_json::from_str(&json).unwrap();
+        assert_eq!(roundtripped.percent().to_bits(), valid.to_bits());
+    }
+
+    // Build a 200-row table and measure metadata overhead of linked results/graphs (no row duplication per mark).
+    let mut base_doc = ProjectDocument::new("Storage Contract").unwrap();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 200).unwrap();
+    col.data_sets[0].title = String::from("Control");
+    col.data_sets[1].title = String::from("Treated");
+    for r in 0..200 {
+        col.data_sets[0].cells[r][0] = Cell::number(r as f64);
+        col.data_sets[1].cells[r][0] = Cell::number(r as f64 + 2.5);
+    }
+    col.data_sets[0].cells[0][0] = Cell::excluded_number(0.0);
+    base_doc.add_data_sheet(DataSheet::new("ds-1", "Assay", TableArchetype::Column(col)).unwrap()).unwrap();
+    let base_bytes = serde_json::to_vec(&base_doc).unwrap().len();
+
+    let mut full_doc = base_doc.clone();
+    let mut tg_spec = AnalysisSpec::new(
+        "res-tg",
+        "ds-1",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::WelchT,
+            two_tailed: false,
+            alternative: Some(AlternativeHypothesis::Greater),
+            ..TwoGroupSpec::default()
+        }),
+    )
+    .unwrap();
+    tg_spec.confidence_level = ConfidenceLevel::new(99.9).unwrap();
+    tg_spec.level_numbering = vec![LevelNumbering::single(0, vec![String::from("Control"), String::from("Treated")])];
+    let mut tg_res = ResultSheet::new(tg_spec).unwrap();
+    tg_res.frozen = true;
+    tg_res.status = ResultStatus::FrozenStale;
+    full_doc.result_sheets.push(tg_res);
+    let imp_spec = AnalysisSpec::new(
+        "res-imp",
+        "ds-1",
+        AnalysisKind::ImportedSnapshot(curvebook_doc::ImportedSnapshotSpec { original_kind_label: String::from("Unpaired t test") }),
+    )
+    .unwrap();
+    full_doc.result_sheets.push(ResultSheet::new_imported(imp_spec, "pzfx", "Unpaired t test", "Imported snapshot fixture").unwrap());
+
+    let cont = ContingencySpec { null_proportion: Some(0.25), expected_proportions: Some(vec![0.2, 0.3, 0.5]), ..ContingencySpec::default() };
+    full_doc.result_sheets.push(ResultSheet::new(AnalysisSpec::new("res-cont", "ds-1", AnalysisKind::Contingency(cont)).unwrap()).unwrap());
+
+    let km = SurvivalAnalysisSpec::KaplanMeier {
+        log_rank_mantel_cox: true,
+        gehan_breslow_wilcoxon: false,
+        trend_test: false,
+        asymmetrical_greenwood_ci: true,
+        multiplicity: MultiplicitySpec::default(),
+        mv_time_column: None,
+        mv_status_column: None,
+        mv_group_column: None,
+        event_code: Some(2.0),
+        censored_code: Some(9.0),
+        treat_other_as: SurvivalOtherValuePolicy::Exclude,
+        ratio_median_ci: false,
+        mv_status_columns: Vec::new(),
+        mv_group_columns: Vec::new(),
+        compute_rmst: false,
+        rmst_horizon: None,
+    };
+    full_doc.result_sheets.push(ResultSheet::new(AnalysisSpec::new("res-km", "ds-1", AnalysisKind::Survival(km)).unwrap()).unwrap());
+
+    let sim_spec = AnalysisSpec::new(
+        "res-sim",
+        "ds-1",
+        AnalysisKind::Transform(TransformAnalysisSpec::Simulate {
+            seed: 424_242,
+            row_count: 10,
+            replicates: 3,
+            x_min: 0.0,
+            x_max: 9.0,
+            equation_id: String::from("line"),
+            parameters: vec![(String::from("slope"), 1.0)],
+            noise: curvebook_doc::SimulationNoise::None,
+            simulation_mode: None,
+        }),
+    )
+    .unwrap();
+    full_doc.result_sheets.push(ResultSheet::new(sim_spec).unwrap());
+
+    let mut graph_spec = GraphSpec::default_for_data_sheet(&full_doc.data_sheets[0]);
+    graph_spec.figure_style.profile = FigureStyleProfile::LegacyV1;
+    graph_spec.series[0].style_overrides = SeriesStyleOverrideFlags { marker_shape: true, ..SeriesStyleOverrideFlags::default() };
+    graph_spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, small_n: SmallNErrorBars::Show, ..ErrorBarSpec::default() });
+    full_doc.graph_sheets.push(GraphSheet {
+        id: SheetId::new("graph-1"),
+        title: String::from("Figure"),
+        initialized: true,
+        spec: graph_spec,
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    });
+
+    let full_bytes = serde_json::to_vec(&full_doc).unwrap().len();
+    let metadata_overhead = full_bytes.saturating_sub(base_bytes);
+    assert!(
+        metadata_overhead < base_bytes,
+        "linked results/graph metadata ({metadata_overhead} B) must remain smaller than the 200-row table ({base_bytes} B)"
+    );
+
+    // Rename/reorder level tracking stays bound to renamed level tokens instead of dropping references.
+    let mut numbering = full_doc.result_sheets[0].analysis.level_numbering[0].clone();
+    numbering.rename_levels(0, &[(String::from("Control"), String::from("Vehicle"))]);
+    assert_eq!(numbering.labels(), vec![String::from("Vehicle"), String::from("Treated")]);
+
+    // Sorting/reordering levels moves a stored control reference with its level via `settle_spec_level_references`
+    // instead of silently rebinding to index 0.
+    let mut km_spec = full_doc.result_sheets[3].analysis.clone();
+    if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) = &mut km_spec.kind {
+        multiplicity.control_column = Some(0);
+    }
+    km_spec.level_numbering = vec![LevelNumbering::single(0, vec![String::from("Control"), String::from("Treated")])];
+    let settled = settle_spec_level_references(&mut km_spec, vec![LevelNumbering::single(0, vec![String::from("Treated"), String::from("Control")])]);
+    assert_eq!(settled[0].labels(), vec![String::from("Treated"), String::from("Control")]);
+    assert!(matches!(
+        &km_spec.kind,
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) if multiplicity.control_column == Some(1)
+    ));
+
+    // Copying + remapping sheet IDs rewrites graph and result links cleanly without cross-talk.
+    let mut copied = full_doc.clone();
+    let mut remap = BTreeMap::new();
+    remap.insert(SheetId::new("ds-1"), SheetId::new("ds-copy"));
+    remap.insert(SheetId::new("res-tg"), SheetId::new("res-tg-copy"));
+    remap.insert(SheetId::new("graph-1"), SheetId::new("graph-copy"));
+    remap_document_sheet_ids(&mut copied, &remap);
+    assert_eq!(copied.data_sheets[0].id, SheetId::new("ds-copy"));
+    assert_eq!(copied.result_sheets[0].analysis.source_sheet_id, Some(SheetId::new("ds-copy")));
+    assert_eq!(copied.graph_sheets[0].spec.primary_source_sheet_id, SheetId::new("ds-copy"));
+    assert_eq!(copied.graph_sheets[0].spec.series[0].source_sheet_id, SheetId::new("ds-copy"));
+    assert_eq!(full_doc.data_sheets[0].id, SheetId::new("ds-1"));
+    assert_eq!(full_doc.graph_sheets[0].spec.series[0].source_sheet_id, SheetId::new("ds-1"));
+}
