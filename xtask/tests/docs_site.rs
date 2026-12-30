@@ -426,7 +426,7 @@ fn docs_site_release_snapshot_pages_stage_and_negative_gates() -> Result<(), Str
     run_xtask_fail(sim, &["docs-site", "--check", "--manual-dir", m_str, "--output", &p_str], "must not be committed under docs/")?;
     fs::remove_file(sim.join("docs/llms-full.txt")).map_err(|e| e.to_string())?;
 
-    assert!(!sim.join("docs/get-started.html").exists() && !sim.join("docs/troubleshooting.html").exists());
+    assert!(sim.join("docs/get-started.html").is_file() && !sim.join("docs/troubleshooting.html").exists());
     let manual_index = fs::read_to_string(manual_out.join("index.html")).map_err(|e| e.to_string())?;
     assert!(!manual_index.contains("name=\"robots\""));
     assert!(!manual_index.to_ascii_lowercase().contains("refresh"), "manual/index.html must not redirect");
@@ -447,6 +447,7 @@ fn docs_site_release_snapshot_pages_stage_and_negative_gates() -> Result<(), Str
         "CNAME",
         "robots.txt",
         "index.html",
+        "get-started.html",
         "automation.html",
         "manual/index.html",
         "manual/latest/index.html",
@@ -472,10 +473,7 @@ fn docs_site_release_snapshot_pages_stage_and_negative_gates() -> Result<(), Str
             .contains("href=\"../../index.html\">All versions</a>")
     );
     assert!(
-        !staged.join("get-started.html").exists()
-            && !staged.join("troubleshooting.html").exists()
-            && !staged.join("manual/latest/manifest.json").exists()
-            && !staged.join("ROADMAP.md").exists()
+        !staged.join("troubleshooting.html").exists() && !staged.join("manual/latest/manifest.json").exists() && !staged.join("ROADMAP.md").exists()
     );
     for (rel, html) in collect_html_map(&staged)? {
         assert!(!html.to_ascii_lowercase().contains("http-equiv=\"refresh\""), "staged `{rel}` must not emit meta-refresh");

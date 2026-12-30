@@ -35,6 +35,7 @@ const TIER1_MD_GUIDES: &[(&str, &str)] = &[
 
 const TIER1_HTML_GUIDES: &[(&str, &str)] = &[
     ("docs/index.html", "manual/latest/index.html"),
+    ("docs/get-started.html", "manual/latest/get-started.html"),
     ("docs/open-pzfx-files.html", "docs/pzfx-format-specification.html or docs/reference/files.md"),
     ("docs/tutorials.html", "manual/latest/workflows/dose-response-curve-ec50.html"),
     ("docs/linux.html", "docs/reference/get-started.md"),
