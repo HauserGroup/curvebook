@@ -197,6 +197,37 @@ fn append_chi_square_adequacy(runs: &mut Vec<TextRun>) {
     ]);
 }
 
+fn append_contingency_ci_limit_runs(runs: &mut Vec<TextRun>, res: &ResultSheet) {
+    let mut unavail = Vec::new();
+    let mut has_open = false;
+    for tab_id in ["contingency-ratios", "contingency-mcnemar"] {
+        let Some(tab) = res.tabs.iter().find(|t| t.id == tab_id) else {
+            continue;
+        };
+        for (r_idx, row) in tab.rows.iter().enumerate() {
+            match row.get(1) {
+                Some(ResultCell::Text(txt)) if txt.starts_with("Undefined:") => {
+                    let lbl = tab.row_labels.get(r_idx).map_or("interval", String::as_str);
+                    unavail.push(format!("{lbl} ({txt})"));
+                }
+                Some(
+                    ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Open, .. }
+                    | ResultCell::ConfidenceInterval { upper: curvebook_doc::CiBound::Open, .. },
+                ) => {
+                    has_open = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    if !unavail.is_empty() {
+        runs.push(plain(format!(" Unavailable effect-size confidence intervals: {}.", unavail.join("; "))));
+    }
+    if has_open {
+        runs.push(plain(" One or more 2x2 ratio intervals had an open infinite bound due to a zero cell or perfect separation."));
+    }
+}
+
 pub(super) fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, source_ds: Option<&DataSheet>, res: &ResultSheet) -> Vec<ReportBlock> {
     if matches!(source_ds.map(|ds| &ds.archetype), Some(TableArchetype::PartsOfWhole(_)))
         && matches!(s.method, ContingencyMethod::PearsonChiSquare { .. } | ContingencyMethod::LikelihoodRatioG2)
@@ -332,6 +363,9 @@ pub(super) fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, sou
         } else {
             runs.push(plain(" Auxiliary phi / Cramer's V was omitted because at least one table margin was zero."));
         }
+    }
+    if up_to_date {
+        append_contingency_ci_limit_runs(&mut runs, res);
     }
     if matches!(s.method, ContingencyMethod::PearsonChiSquare { .. } | ContingencyMethod::LikelihoodRatioG2 | ContingencyMethod::CochranArmitageTrend)
     {
@@ -941,6 +975,34 @@ mod tests {
         doc.add_result_sheet(ct_rs)?;
         let txt = generate_methods_report(&doc, &SheetId::new("ca-1"), ReportFormat::PlainText)?;
         assert!(txt.contains("BlankMid"), "{txt}");
+        Ok(())
+    }
+
+    #[test]
+    fn contingency_methods_report_discloses_unavailable_and_open_effect_cis() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_doc::{CiBound, ResultCell, ResultTab, ResultTabKind};
+
+        let mut doc = ProjectDocument::new("ContingencyLimits")?;
+        doc.add_data_sheet(DataSheet::new("ct-1", "CT", TableArchetype::Contingency(ContingencyTable::new(2, 2)?))?)?;
+        let kind = AnalysisKind::Contingency(ContingencySpec { compute_odds_and_risk_ratios: true, ..Default::default() });
+        let mut rs = ResultSheet::new(AnalysisSpec::new("res-1", "ct-1", kind)?)?;
+        rs.status = ResultStatus::UpToDate;
+        rs.tabs.push(ResultTab {
+            id: "contingency-ratios".into(),
+            title: "Effect sizes & diagnostic proportions".into(),
+            kind: ResultTabKind::ParametersAndConfidenceIntervals,
+            column_headers: vec!["Estimate".into(), "95% CI".into()],
+            row_labels: vec!["Odds ratio (Baptista-Pike CI)".into(), "Relative risk (Koopman CI)".into()],
+            rows: vec![
+                vec![ResultCell::Empty, ResultCell::Text("Undefined: zero column margin".into())],
+                vec![ResultCell::Text("∞".into()), ResultCell::ConfidenceInterval { lower: CiBound::Finite(1.2), upper: CiBound::Open }],
+            ],
+            footnotes: Vec::new(),
+        });
+        doc.add_result_sheet(rs)?;
+        let txt = generate_methods_report(&doc, &SheetId::new("res-1"), ReportFormat::PlainText)?;
+        assert!(txt.contains("Odds ratio (Baptista-Pike CI)") && txt.contains("Undefined: zero column margin"), "{txt}");
+        assert!(txt.contains("open infinite bound"), "{txt}");
         Ok(())
     }
 }
