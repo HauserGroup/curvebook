@@ -40,7 +40,7 @@ Sections: [Git & PRs](#git-and-pull-requests) · [Build, CI & supply chain](#bui
 - **Give each test case its own temp dir** (PID + counter/timestamp) and clean it up.
 - **Loopback fixtures read full requests before replying, set blocking before timeouts, and dispatch mock servers by `method`, not call order** (`crates/mcp/tests/`).
 - **Wait for conditions with a deadline, never frame counts or sleeps** (`apps/curvebook/tests/desktop_suite/recovery_wiring.rs`).
-- **Prove no-behaviour-change refactors by comparing output bytes** (deterministic CPU render, `egui` rasterizer, SVG/PDF).
+- **Prove no-behaviour-change render/export refactors by comparing output bytes** (deterministic CPU render, `egui` rasterizer, SVG/PDF).
 - **Test every new guard with a failing violation case** (`xtask/src/layers.rs`, `crates/ui-egui/src/i18n.rs`).
 - **Verify mocked OS/kernel filesystem layouts against real systems** (e.g. real Linux `/sys/class/drm/card0/device/vendor`).
 - **A skipped test is not a pass.** Read test output and PR check conclusions; gates delegating to tests must assert the expected test count ran (`cmd_i18n_report`).
