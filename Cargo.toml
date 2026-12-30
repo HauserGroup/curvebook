@@ -179,6 +179,9 @@ debug = true
 lto = "thin"
 # Give LLVM room to compile in parallel without dropping ThinLTO.
 codegen-units = 16
+# Strip symbol tables from shipped release binaries (cuts Unix/macOS size ~25-40% with zero
+# runtime speed impact; keeps default `opt-level = 3` and `panic = "unwind"` for `guard.rs`).
+strip = "symbols"
 trim-paths = "object"
 
 # Release-optimized profile for performance budget gates: keeps `-O3`,
