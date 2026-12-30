@@ -27,6 +27,7 @@ on:
       - "!docs/command-ids.md"
       - "!docs/design-language.md"
       - "!docs/design-philosophy*.md"
+      - "!docs/visualisation-philosophy*.md"
       - "!docs/figure-design.md"
       - "!docs/statistical-philosophy*.md"
       - "!docs/interface-design.md"

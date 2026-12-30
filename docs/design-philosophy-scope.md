@@ -83,7 +83,7 @@ Parked under [**Parked**](ROADMAP.md#parked) in `ROADMAP.md` so the four waves a
 | Selective Undo UI | Full object- or sheet-scoped selective undo interface with partial history filtering, up-front applicability checks, and live preview (builds on the `R36.12` command-aware Undo metadata foundation) |
 | Multi-panel Layouts | Persistent, tweakable Layout alignment/distribution guides that survive manual optical tweaks, and hackable Layout template substrates propagating grid/typography rules without detaching per-panel overrides |
 | Linked figure styles | Linked cross-panel figure styles and localized per-attribute style reset without discarding geometry or annotation edits (builds on `R24.4`) |
-| Fit visualisations | Residual sparklines in fit results tables with AccessKit text equivalents (routed to the planned Visualisation Philosophy and [`figure-design.md`](figure-design.md)) |
+| Fit visualisations | Residual sparklines in fit results tables with AccessKit text equivalents (routed to [Visualisation Philosophy](visualisation-philosophy.md) and [`figure-design.md`](figure-design.md)) |
 | Analysis history appendix | Optional appendix recording deleted or replaced analyses in methods reports (requires a schema-versioning and shared-file privacy design note before implementation) |
 | Keyboard menu mnemonics | Windows/Linux `Alt` menu-bar access mnemonics (deferred behind `ShortcutRegistry` and Command Palette search) |
 

@@ -2,7 +2,7 @@
 
 > **Adopted internal specification.** These principles guide user-experience decisions in CurveBook; concrete binding visual and interaction rules live in [`design-language.md`](design-language.md) and [`interface-design.md`](interface-design.md). [§5 Known deviations](#5-known-deviations) records current gaps tracked under [`R36`](ROADMAP.md#design-philosophy-implementation-r36) and [`R10.65`](ROADMAP.md#r1065-gui-polish-backlog-from-the-screenshot-loop).
 
-**Scope.** This document governs the **user experience**: navigation, command discovery, dialogs, feedback, slip prevention, visual hierarchy of chrome, returning/sharing workflows, accessibility, and in-place explanation. Its opening thesis and §§1–2 serve as adopted shared framing alongside the [Statistical Philosophy](statistical-philosophy.md) (method selection, reporting, provenance) and for a planned **Visualisation Philosophy** (data encodings and chart defaults; not yet written, so [Figure Design](figure-design.md) governs today); §3 defines CurveBook's UX principles.
+**Scope.** This document governs the **user experience**: navigation, command discovery, dialogs, feedback, slip prevention, visual hierarchy of chrome, returning/sharing workflows, accessibility, and in-place explanation. Its opening thesis and §§1–2 serve as adopted shared framing alongside the [Statistical Philosophy](statistical-philosophy.md) (method selection, reporting, provenance) and the [Visualisation Philosophy](visualisation-philosophy.md) (data encodings and graph defaults). §3 defines CurveBook's UX principles.
 
 ---
 
@@ -127,7 +127,7 @@ Technical conformance (contrast, target sizes, AccessKit names, roles and states
 |---|---|
 | Statistical defaults, reporting and methods | [Statistics implementation](implementation/statistics-implementation.md) and [Statistical Philosophy](statistical-philosophy.md) |
 | Colour, spacing, type, controls, icons | [`design-language.md`](design-language.md) |
-| Graphs, figures and visual encodings | [`figure-design.md`](figure-design.md) *(a separate Visualisation Philosophy is planned, not yet written)* |
+| Graphs, figures and visual encodings | [Visualisation Philosophy](visualisation-philosophy.md) and [Figure Design](figure-design.md) |
 | Behaviour, commands, dialogs, wording, usability review | [`interface-design.md`](interface-design.md) |
 | Shell regions and per-surface layout | [`implementation/gui-layout-spec.md`](implementation/gui-layout-spec.md) |
 | Manual and release notes | [`documentation-design.md`](documentation-design.md) |
