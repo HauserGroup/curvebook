@@ -79,6 +79,7 @@ jobs:
               "docs/release/",
               "docs/pitfalls",
               "docs/design-philosophy",
+              "docs/visualisation-philosophy",
               "docs/statistical-philosophy",
           )
           PAGES_PREFIXES = (

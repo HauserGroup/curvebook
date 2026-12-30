@@ -2,7 +2,7 @@
 
 > **Evidence ledger.** The adopted [Design Philosophy (User Experience)](design-philosophy.md) defines the framing and principles. This companion records their sources, the decision history, CurveBook's own choices, and triaged ideas, following the format of [`statistical-philosophy-sources.md`](statistical-philosophy-sources.md).
 
-**Scope boundary.** These notes cover the **user experience** (desktop interface, navigation, workflows, feedback and accessibility), starting with menu organisation and command discovery. Use the actual tasks of finding, understanding and repeating commands to judge the applicability of a source. Claims about **graphs, figures, plot encodings and chart layouts** belong in a separate **Visualisation Philosophy**; route them to [Figure Design](figure-design.md) under verdict 3 so UX and visualisation do not get muddled.
+**Scope boundary.** These notes cover the **user experience** (desktop interface, navigation, workflows, feedback and accessibility), starting with menu organisation and command discovery. Use the actual tasks of finding, understanding and repeating commands to judge the applicability of a source. Claims about **graphs, figures, plot encodings and chart layouts** belong in [Visualisation Philosophy](visualisation-philosophy.md); route them to [Figure Design](figure-design.md) under verdict 3 so UX and visualisation do not get muddled.
 
 ## Maintaining these files
 
@@ -694,7 +694,7 @@
 
 ## Visualisation Philosophy / Figure Design referrals
 
-The papers below concern how data is visually encoded in graphs and figures, not application UX. They are recorded here only as Verdict 3 referrals to the separate Visualisation Philosophy and [Figure Design](figure-design.md).
+The papers below concern how data is visually encoded in graphs and figures, not application UX. They are recorded here only as Verdict 3 referrals to [Visualisation Philosophy](visualisation-philosophy.md) and [Figure Design](figure-design.md).
 
 | Source | Locator | Routed claim | Target rules |
 |---|---|---|---|
