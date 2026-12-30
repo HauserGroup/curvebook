@@ -94,54 +94,29 @@
           <h1 id="page-title">Releases</h1>
           <p class="lead"><strong>CurveBook</strong> is free, open-source software for biostatistics, curve fitting, and scientific graphs. Everything runs on your own computer with zero telemetry. Because CurveBook never connects to the internet, updates are manual.</p>
           <div class="action-row">
-            <a class="button primary" href="./#downloads">Download latest release <span aria-hidden="true">→</span></a>
-            <a class="button secondary" href="https://github.com/HauserGroup/curvebook/releases">All GitHub Releases and checksums <span aria-hidden="true">↗</span></a>
+            <a class="button primary" href="./#downloads">Download <span class="button-version">v0.4.0</span></a>
+            <a class="button secondary" href="https://github.com/HauserGroup/curvebook/releases">GitHub Releases <span aria-hidden="true">↗</span></a>
             <a class="button secondary" href="releases.xml">Atom feed</a>
           </div>
-          <nav class="toc" aria-label="On this page">
-            <p class="toc-title">On this page</p>
-            <ul>
-              <li><a href="#v0-4-0">v0.4.0 (Current release)</a></li>
-              <li><a href="#v0-3-0">v0.3.0 (Previous release)</a></li>
-              <li><a href="#v0-2-0">v0.2.0 (Earlier release)</a></li>
-              <li><a href="#v0-1-0-beta-5">v0.1.0-beta.5 (Earlier release)</a></li>
-              <li><a href="#v0-1-0-beta-4">v0.1.0-beta.4 (Earlier release)</a></li>
-              <li><a href="#v0-1-0-beta-3">v0.1.0-beta.3 (Earlier release; includes beta.2 hotfix notes)</a></li>
-              <li><a href="#v0-1-0-beta-1">v0.1.0-beta.1 (Earlier release)</a></li>
-            </ul>
+          <nav class="release-jump" aria-label="Jump to release">
+            <span class="release-jump-label">Versions</span>
+            <a class="is-current" href="#v0-4-0">v0.4.0</a>
+            <a href="#v0-3-0">v0.3.0</a>
+            <a href="#v0-2-0">v0.2.0</a>
+            <a href="#v0-1-0-beta-5">v0.1.0-beta.5</a>
+            <a href="#v0-1-0-beta-4">v0.1.0-beta.4</a>
+            <a href="#v0-1-0-beta-3">v0.1.0-beta.3</a>
+            <a href="#v0-1-0-beta-1">v0.1.0-beta.1</a>
           </nav>
         </section>
 
-        <hr>
-
-        <section id="v0-4-0" aria-labelledby="v0-4-0-title" tabindex="-1">
+        <section id="v0-4-0" class="release-entry is-current" aria-labelledby="v0-4-0-title" tabindex="-1">
           <p class="eyebrow">Current release · 2026-12-27</p>
           <h2 id="v0-4-0-title">CurveBook v0.4.0</h2>
           <p>CurveBook 0.4.0 adds live Excel links, reusable custom equations, faster figure layout, and three-way repeated-measures ANOVA in the dialogs, alongside a broad round of statistical, import, and crash-recovery fixes.</p>
 
-          <h3>Action needed</h3>
-          <ul>
-            <li><strong>Project files saved by 0.4.0 use schema v16:</strong> Live links to Excel workbooks, table formatting kept from <code>.prism</code> files and <code>.pzfx</code> files, file-name placeholders, the log<sub>10</sub>[M] transform, stable group references, and the small-group error-bar setting are saved in a newer project format. CurveBook 0.4.0 opens every earlier <code>.curvebook</code> file, while CurveBook 0.3.0 and older refuse to open v16 files so they cannot drop these settings without warning. Update shared lab installations, or keep a backup copy before sharing project files with people on 0.3.0. See <a href="manual/latest/files.html">Files, import and export</a>.</li>
-            <li><strong>Control tokens you choose yourself must be at least 16 bytes long:</strong> If you set <code>CURVEBOOK_CONTROL_TOKEN</code> or use <code>--control-token-file</code> with a shorter token, replace it with a longer random one in both the app and the client. Tokens that CurveBook generates are not affected. See <a href="manual/latest/automation/control-and-batch.html">Control and batch</a>.</li>
-            <li><strong>Some new analyses and graphs start with other settings:</strong> The same steps can now give other <em>P</em> values, graphs, or samples than in 0.3.0. Saved analyses and graphs keep their settings. To repeat earlier work exactly, set the old choice yourself:
-              <ul>
-                <li><strong>Multiple row <em>t</em> tests</strong> use Welch’s test instead of assuming equal SDs. See <a href="manual/latest/analyses.html">Analyses</a>.</li>
-                <li><strong>Factorial repeated-measures ANOVA</strong> applies the Greenhouse–Geisser correction. Choose <strong>Assume sphericity (unadjusted df)</strong> for uncorrected results. See <a href="manual/latest/analyses/grouped.html">Grouped analyses</a>.</li>
-                <li><strong>Matched columns</strong> are compared with repeated-measures ANOVA by the quick ANOVA button, the Analyze dialog, and <code>stats.run</code> without <code>kind</code>. A test you name still runs, with a warning if it ignores the matching. See <a href="manual/latest/analyses/column.html">Column analyses</a>.</li>
-                <li><strong>One-way ANOVA</strong> reports effect sizes. See <a href="manual/latest/analyses/column.html">Column analyses</a>.</li>
-                <li><strong>New graphs of groups</strong> show every point with the mean and its 95% confidence interval. See <a href="manual/latest/graphs.html">Graphs and export</a>.</li>
-                <li><strong>Random allocation and random row samples</strong> draw a new seed each time instead of a fixed one. Scripts that must repeat need an explicit <code>seed</code>.</li>
-                <li><strong>The power wizard</strong> starts without an effect size, so you must enter the effect that matters to you.</li>
-              </ul>
-            </li>
-            <li><strong>A lone <code>1,000</code> in a <code>.pzfx</code> file is read as 1, with a warning:</strong> If nothing else in the file shows which decimal mark it uses, a comma followed by three digits is now a decimal comma. Check the import warnings, and correct the affected cells if the commas separate thousands. See <a href="manual/latest/files.html">Files, import and export</a>.</li>
-            <li><strong>Scripts must say how many replicates a table has:</strong> <code>subcolumn_mode</code> set to <code>raw_replicates</code> without <code>replicates</code> used to turn every replicate column into its own data set. It is now refused. Add <code>"replicates": 3</code> (or your own number); batch manifests accept it on each input. See <a href="manual/latest/automation/control-and-batch.html">Control and batch</a>.</li>
-            <li><strong>Selected columns now decide what is analysed:</strong> Bland–Altman, Passing–Bablok, multiple regression, Cox, ANCOVA, multifactor ANOVA and Cochran–Mantel–Haenszel analyses used to ignore <code>selected_data_sets</code> when it named other columns than the default ones. They now use those columns in the order given, and refuse a selection that does not fit. Check scripts that pass it. See <a href="manual/latest/automation/control-and-batch.html">Control and batch</a>.</li>
-            <li><strong><code>transform.run</code> changes only what you name:</strong> With <code>kind: "math"</code> and only an X transform, Y was also converted to log<sub>10</sub>. Add <code>"y_transform": "log10"</code> if your script relied on that. See <a href="manual/latest/analyses/transforms.html">Transforms</a>.</li>
-          </ul>
-
           <h3>Highlights</h3>
-          <ul>
+          <ul class="release-highlights">
             <li><strong>Live links to Excel workbooks:</strong> Link a data table to a named table, a named range, or a cell range in an <code>.xlsx</code> file, and refresh it when the workbook changes. CurveBook warns you about formula cells that have no saved value. See <a href="manual/latest/files.html">Files, import and export</a>.</li>
             <li><strong>Your own equations, saved for reuse:</strong> Save, copy, and delete your own equations while setting up a nonlinear fit, and add constraints that relate one parameter to another. See <a href="manual/latest/fitting.html">Curve fitting</a>.</li>
             <li><strong>Faster figure layout:</strong> Nudge objects with the arrow keys, duplicate them with <code>Alt</code>+drag, copy a graph’s style and paste it onto another graph, and space layout panels evenly. See <a href="manual/latest/graphs.html">Graphs and export</a>.</li>
@@ -150,59 +125,101 @@
             <li><strong>Unsaved work offered again after a forced exit:</strong> If a separate CurveBook window is forced to close with unsaved changes, the next start lists that work so you can restore or discard it.</li>
           </ul>
 
-          <h3>Improvements</h3>
-          <ul>
-            <li><strong>Concentrations to log<sub>10</sub>[M] in one step:</strong> A new transform converts M, mM, µM, nM, or pM to the log molar values that dose-response fits expect. See <a href="manual/latest/analyses/transforms.html">Transforms</a>.</li>
-            <li><strong>Reuse analyses and styles from other files:</strong> Apply an analysis pipeline or a graph style from a recent project or another <code>.curvebook</code> file. See <a href="manual/latest/graphs.html">Graphs and export</a>.</li>
-            <li><strong>Check a finished study’s design:</strong> The power tools can report how often a significant result would have the wrong sign, and by how much it would exaggerate an effect you assume, with a graph.</li>
-            <li><strong>More intervals for scripts:</strong> Linear regression can draw Working–Hotelling simultaneous bands (<code>working_hotelling_bands</code>), and 2×2 tables can give exact Clopper–Pearson intervals for sensitivity and specificity (<code>diagnostic_ci_method</code>).</li>
-            <li><strong>Scripts see which multiple-comparisons method ran:</strong> The reply to <code>stats.run</code> now includes <code>executed_multiplicity_method</code>, and a warning when it differs from the method you asked for, such as Games–Howell instead of Tukey under Welch’s ANOVA. See <a href="manual/latest/automation/batch-recipes.html">Batch recipes</a>.</li>
-            <li><strong>Clearer MCP tool names:</strong> The core tools have new names. The old names still work.</li>
-            <li><strong>More analysis options in the dialogs:</strong> Survival, factorial ANOVA, principal component, and clustering dialogs now offer settings that previously needed a script. See <a href="manual/latest/analyses.html">Analyses</a>.</li>
-            <li><strong>More detail kept from <code>.prism</code> files and <code>.pzfx</code> files:</strong> Imports keep analysis notes, layouts, number formats, underlined and coloured text, and info-sheet alerts. See <a href="manual/latest/files.html">Files, import and export</a>.</li>
-            <li><strong>Paste onto graphs from the menu:</strong> <strong>Edit › Paste</strong> places a copied picture or result table on the open graph or layout instead of in the data table. See <a href="manual/latest/using-the-app.html">Using the app</a>.</li>
-          </ul>
+          <details class="release-drawer is-notice">
+            <summary>Action needed before upgrading (schema v16, control tokens, updated defaults) <span class="drawer-meta">7 notes</span></summary>
+            <div class="release-drawer-body">
+              <ul>
+                <li><strong>Project files saved by 0.4.0 use schema v16:</strong> Live links to Excel workbooks, table formatting kept from <code>.prism</code> files and <code>.pzfx</code> files, file-name placeholders, the log<sub>10</sub>[M] transform, stable group references, and the small-group error-bar setting are saved in a newer project format. CurveBook 0.4.0 opens every earlier <code>.curvebook</code> file, while CurveBook 0.3.0 and older refuse to open v16 files so they cannot drop these settings without warning. Update shared lab installations, or keep a backup copy before sharing project files with people on 0.3.0. See <a href="manual/latest/files.html">Files, import and export</a>.</li>
+                <li><strong>Control tokens you choose yourself must be at least 16 bytes long:</strong> If you set <code>CURVEBOOK_CONTROL_TOKEN</code> or use <code>--control-token-file</code> with a shorter token, replace it with a longer random one in both the app and the client. Tokens that CurveBook generates are not affected. See <a href="manual/latest/automation/control-and-batch.html">Control and batch</a>.</li>
+                <li><strong>Some new analyses and graphs start with other settings:</strong> The same steps can now give other <em>P</em> values, graphs, or samples than in 0.3.0. Saved analyses and graphs keep their settings. To repeat earlier work exactly, set the old choice yourself:
+                  <ul>
+                    <li><strong>Multiple row <em>t</em> tests</strong> use Welch’s test instead of assuming equal SDs. See <a href="manual/latest/analyses.html">Analyses</a>.</li>
+                    <li><strong>Factorial repeated-measures ANOVA</strong> applies the Greenhouse–Geisser correction. Choose <strong>Assume sphericity (unadjusted df)</strong> for uncorrected results. See <a href="manual/latest/analyses/grouped.html">Grouped analyses</a>.</li>
+                    <li><strong>Matched columns</strong> are compared with repeated-measures ANOVA by the quick ANOVA button, the Analyze dialog, and <code>stats.run</code> without <code>kind</code>. A test you name still runs, with a warning if it ignores the matching. See <a href="manual/latest/analyses/column.html">Column analyses</a>.</li>
+                    <li><strong>One-way ANOVA</strong> reports effect sizes. See <a href="manual/latest/analyses/column.html">Column analyses</a>.</li>
+                    <li><strong>New graphs of groups</strong> show every point with the mean and its 95% confidence interval. See <a href="manual/latest/graphs.html">Graphs and export</a>.</li>
+                    <li><strong>Random allocation and random row samples</strong> draw a new seed each time instead of a fixed one. Scripts that must repeat need an explicit <code>seed</code>.</li>
+                    <li><strong>The power wizard</strong> starts without an effect size, so you must enter the effect that matters to you.</li>
+                  </ul>
+                </li>
+                <li><strong>A lone <code>1,000</code> in a <code>.pzfx</code> file is read as 1, with a warning:</strong> If nothing else in the file shows which decimal mark it uses, a comma followed by three digits is now a decimal comma. Check the import warnings, and correct the affected cells if the commas separate thousands. See <a href="manual/latest/files.html">Files, import and export</a>.</li>
+                <li><strong>Scripts must say how many replicates a table has:</strong> <code>subcolumn_mode</code> set to <code>raw_replicates</code> without <code>replicates</code> used to turn every replicate column into its own data set. It is now refused. Add <code>"replicates": 3</code> (or your own number); batch manifests accept it on each input. See <a href="manual/latest/automation/control-and-batch.html">Control and batch</a>.</li>
+                <li><strong>Selected columns now decide what is analysed:</strong> Bland–Altman, Passing–Bablok, multiple regression, Cox, ANCOVA, multifactor ANOVA and Cochran–Mantel–Haenszel analyses used to ignore <code>selected_data_sets</code> when it named other columns than the default ones. They now use those columns in the order given, and refuse a selection that does not fit. Check scripts that pass it. See <a href="manual/latest/automation/control-and-batch.html">Control and batch</a>.</li>
+                <li><strong><code>transform.run</code> changes only what you name:</strong> With <code>kind: "math"</code> and only an X transform, Y was also converted to log<sub>10</sub>. Add <code>"y_transform": "log10"</code> if your script relied on that. See <a href="manual/latest/analyses/transforms.html">Transforms</a>.</li>
+              </ul>
+            </div>
+          </details>
 
-          <h3>Fixes</h3>
-          <p>Corrected results, by analysis. Recalculate a saved analysis to get the corrected values:</p>
-          <ul>
-            <li><strong>Linear and multiple regression:</strong> A response that never varies no longer gives <em>R</em><sup>2</sup> = 1 and <em>P</em> = 0. Prediction intervals for new rows now use the weights of a weighted fit; before, they were too narrow.</li>
-            <li><strong>Count and logistic regression:</strong> Logistic, Poisson, and negative binomial regression reach the right answer when one X value lies far from the rest. Poisson regression handles a group with only zero counts, and models without an intercept are no longer wrongly reported as separated.</li>
-            <li><strong>Curve fitting:</strong> Fixing or bounding a parameter no longer changes another one whose name differs only in upper or lower case, such as <code>K</code> and <code>k</code>. Constants read from column titles take their units into account. Intervals for interpolated unknowns are no longer too narrow when you fit row means, and setting a start value no longer stops a parameter from being shared.</li>
-            <li><strong>Comparisons with a control:</strong> In curve comparisons and Dunnett’s test, the control you pick is the control that is used. In ANCOVA, factorial ANOVA, and Kaplan–Meier analyses, control groups and chosen pairs stay on the same groups when you sort, add, exclude, or rename data.</li>
-            <li><strong>Repeated-measures ANOVA:</strong> Factorial designs fit exactly the terms in <code>formula</code>; before, the full model was fitted. AR(1) covariance is refused when two factors are repeated, because the result depended on column order. When unstructured covariance cannot be fitted, the results name the fallback that ran and use fewer degrees of freedom.</li>
-            <li><strong>Responses that never vary:</strong> ANOVA and ANCOVA give <em>F</em> = 0 and <em>P</em> = 1, and leave <em>R</em><sup>2</sup> and effect sizes blank with the reason. ANCOVA could give <em>P</em> = 0. Simple linear regression also leaves <em>R</em><sup>2</sup> blank instead of giving 1.</li>
-            <li><strong>Factorial comparisons:</strong> Comparisons no longer fail when one factor has only one level with data.</li>
-            <li><strong>ANOVA explanations:</strong> Ratio-paired row tests are described as paired tests. The methods text says where effect sizes beside Welch’s ANOVA come from, and no longer claims effect sizes for mixed-effects (REML) fits.</li>
-            <li><strong>MANOVA and clustering:</strong> A variable that never varies no longer gives a significant result. <em>k</em>-means keeps the best of several random starts, so some groupings change.</li>
-            <li><strong>Survival:</strong> Two Cox models are compared with a <em>P</em> value only when one contains the other.</li>
-            <li><strong>Method comparison and 2×2 tables:</strong> Passing–Bablok no longer reports bias when its interval is unbounded, and Baptista–Pike odds-ratio intervals are no longer too short in rare tables.</li>
-            <li><strong>Monte Carlo and bootstrap:</strong> Resampling keeps the rows of a principal component analysis together, skips blank rows, and refuses fractions or percentages where counts are needed.</li>
-            <li><strong>Transforms:</strong> Transformed confidence limits always contain the estimate, or are left out with a warning. The delta method leaves an error bar blank, with a warning, where it cannot give one.</li>
-            <li><strong>Labels:</strong> Unadjusted <em>P</em> values after Kruskal–Wallis or Friedman tests are no longer called adjusted.</li>
-            <li><strong>Parameter summaries:</strong> Doses read from column titles, such as <code>10 nM</code> and <code>1 µM</code>, are converted to one unit before they are tabulated or plotted.</li>
-            <li><strong>Survival power:</strong> Sample size and detectable effect for the log-rank test always use the hazard ratio shown. Plans saved with a number of events, or with standard deviations, keep them when you edit them. Detectable effects for two proportions can be calculated.</li>
-          </ul>
-          <p>Other fixes:</p>
-          <ul>
-            <li><strong>Example scripts:</strong> The published recipes for one-way ANOVA, dose-response, and the two-panel figure now run the tests that their guides describe and draw every curve. The MCP prompt for ordinary ANOVA no longer runs Welch’s ANOVA, and the MCP dose-response prompts draw every curve. See <a href="manual/latest/automation/batch-recipes.html">Batch recipes</a>.</li>
-            <li><strong>Random seeds:</strong> If the computer cannot supply a random seed, the randomization and sampling dialogs say so instead of using seed 1.</li>
-            <li><strong>Keyboard and dialogs:</strong> Moving through the Command Palette with <code>Tab</code> no longer skips items, and typing in the shortcut search box no longer changes a shortcut.</li>
-            <li><strong>Saving while you type:</strong> <code>Cmd/Ctrl+S</code> and the other file shortcuts work while a cell is being edited. <strong>Exclude Cells</strong> no longer changes a table that is not shown, and <strong>Manage Variables</strong> no longer rewrites titles you did not touch.</li>
-            <li><strong>Recovered work:</strong> If CurveBook is closed without asking, for example at logout, the next start shows the work as unsaved. On macOS and Linux, other accounts can no longer read recovery files.</li>
-            <li><strong>Folder projects:</strong> A project saved while an old sheet file is locked is reported as saved, with a warning that names the file.</li>
-            <li><strong>Excel superscripts:</strong> A cell such as 10<sup>3</sup> is imported as formatted text with a warning, not as 103.</li>
-            <li><strong><code>.pzfx</code> files:</strong> In a file with decimal commas, <code>1.234</code> is read as 1234, not 1.234. An unclear reading gives a warning that names the column. An error column titled "+Error" is read as the upper error, and date columns with values such as <code>9.10</code> warn that they were read as numbers.</li>
-            <li><strong><code>.prism</code> files:</strong> Replicates or errors in X no longer end up in the Y columns, an error value is no longer taken from the next data set, and text such as <code>NA</code> is kept. Values that cannot be imported or exported are reported, including end dates in survival tables, and a %CV is no longer exported as an SD.</li>
-            <li><strong>Page Layout:</strong> Confirming the dialog no longer removes a shared legend, the spacing grid, or row and column labels. Exports larger than CurveBook can draw are limited, with a note. Text callouts in the grid are drawn in their cell, and <strong>Equalize Scaling</strong> letters panels as they stand on the page.</li>
-            <li><strong>Group graphs:</strong> A 95% confidence interval you ask for is drawn even with three values per group. Turning a graph moves axis titles and scales with their axes. Points that a log axis cannot show are reported.</li>
-            <li><strong>Transform titles:</strong> A converted X column is titled after the new quantity, and very small constants are no longer lost when you confirm a saved transform.</li>
-          </ul>
+          <details class="release-drawer">
+            <summary>Improvements <span class="drawer-meta">9 items</span></summary>
+            <div class="release-drawer-body">
+              <ul>
+                <li><strong>Concentrations to log<sub>10</sub>[M] in one step:</strong> A new transform converts M, mM, µM, nM, or pM to the log molar values that dose-response fits expect. See <a href="manual/latest/analyses/transforms.html">Transforms</a>.</li>
+                <li><strong>Reuse analyses and styles from other files:</strong> Apply an analysis pipeline or a graph style from a recent project or another <code>.curvebook</code> file. See <a href="manual/latest/graphs.html">Graphs and export</a>.</li>
+                <li><strong>Check a finished study’s design:</strong> The power tools can report how often a significant result would have the wrong sign, and by how much it would exaggerate an effect you assume, with a graph.</li>
+                <li><strong>More intervals for scripts:</strong> Linear regression can draw Working–Hotelling simultaneous bands (<code>working_hotelling_bands</code>), and 2×2 tables can give exact Clopper–Pearson intervals for sensitivity and specificity (<code>diagnostic_ci_method</code>).</li>
+                <li><strong>Scripts see which multiple-comparisons method ran:</strong> The reply to <code>stats.run</code> now includes <code>executed_multiplicity_method</code>, and a warning when it differs from the method you asked for, such as Games–Howell instead of Tukey under Welch’s ANOVA. See <a href="manual/latest/automation/batch-recipes.html">Batch recipes</a>.</li>
+                <li><strong>Clearer MCP tool names:</strong> The core tools have new names. The old names still work.</li>
+                <li><strong>More analysis options in the dialogs:</strong> Survival, factorial ANOVA, principal component, and clustering dialogs now offer settings that previously needed a script. See <a href="manual/latest/analyses.html">Analyses</a>.</li>
+                <li><strong>More detail kept from <code>.prism</code> files and <code>.pzfx</code> files:</strong> Imports keep analysis notes, layouts, number formats, underlined and coloured text, and info-sheet alerts. See <a href="manual/latest/files.html">Files, import and export</a>.</li>
+                <li><strong>Paste onto graphs from the menu:</strong> <strong>Edit › Paste</strong> places a copied picture or result table on the open graph or layout instead of in the data table. See <a href="manual/latest/using-the-app.html">Using the app</a>.</li>
+              </ul>
+            </div>
+          </details>
 
-          <h3>Known issues</h3>
-          <ul>
-            <li><strong>FreeBSD scope:</strong> The FreeBSD <code>x86_64</code> archive provides <code>curvebook-cli</code> and the MCP server without the desktop GUI. Workaround: none yet (Tier 2 CLI-only target). See <a href="manual/latest/troubleshooting.html#known-issues">Troubleshooting</a>.</li>
-          </ul>
+          <details class="release-drawer">
+            <summary>Fixes — statistical &amp; numerical results <span class="drawer-meta">16 items</span></summary>
+            <div class="release-drawer-body">
+              <p>Corrected results, by analysis. Recalculate a saved analysis to get the corrected values:</p>
+              <ul>
+                <li><strong>Linear and multiple regression:</strong> A response that never varies no longer gives <em>R</em><sup>2</sup> = 1 and <em>P</em> = 0. Prediction intervals for new rows now use the weights of a weighted fit; before, they were too narrow.</li>
+                <li><strong>Count and logistic regression:</strong> Logistic, Poisson, and negative binomial regression reach the right answer when one X value lies far from the rest. Poisson regression handles a group with only zero counts, and models without an intercept are no longer wrongly reported as separated.</li>
+                <li><strong>Curve fitting:</strong> Fixing or bounding a parameter no longer changes another one whose name differs only in upper or lower case, such as <code>K</code> and <code>k</code>. Constants read from column titles take their units into account. Intervals for interpolated unknowns are no longer too narrow when you fit row means, and setting a start value no longer stops a parameter from being shared.</li>
+                <li><strong>Comparisons with a control:</strong> In curve comparisons and Dunnett’s test, the control you pick is the control that is used. In ANCOVA, factorial ANOVA, and Kaplan–Meier analyses, control groups and chosen pairs stay on the same groups when you sort, add, exclude, or rename data.</li>
+                <li><strong>Repeated-measures ANOVA:</strong> Factorial designs fit exactly the terms in <code>formula</code>; before, the full model was fitted. AR(1) covariance is refused when two factors are repeated, because the result depended on column order. When unstructured covariance cannot be fitted, the results name the fallback that ran and use fewer degrees of freedom.</li>
+                <li><strong>Responses that never vary:</strong> ANOVA and ANCOVA give <em>F</em> = 0 and <em>P</em> = 1, and leave <em>R</em><sup>2</sup> and effect sizes blank with the reason. ANCOVA could give <em>P</em> = 0. Simple linear regression also leaves <em>R</em><sup>2</sup> blank instead of giving 1.</li>
+                <li><strong>Factorial comparisons:</strong> Comparisons no longer fail when one factor has only one level with data.</li>
+                <li><strong>ANOVA explanations:</strong> Ratio-paired row tests are described as paired tests. The methods text says where effect sizes beside Welch’s ANOVA come from, and no longer claims effect sizes for mixed-effects (REML) fits.</li>
+                <li><strong>MANOVA and clustering:</strong> A variable that never varies no longer gives a significant result. <em>k</em>-means keeps the best of several random starts, so some groupings change.</li>
+                <li><strong>Survival:</strong> Two Cox models are compared with a <em>P</em> value only when one contains the other.</li>
+                <li><strong>Method comparison and 2×2 tables:</strong> Passing–Bablok no longer reports bias when its interval is unbounded, and Baptista–Pike odds-ratio intervals are no longer too short in rare tables.</li>
+                <li><strong>Monte Carlo and bootstrap:</strong> Resampling keeps the rows of a principal component analysis together, skips blank rows, and refuses fractions or percentages where counts are needed.</li>
+                <li><strong>Transforms:</strong> Transformed confidence limits always contain the estimate, or are left out with a warning. The delta method leaves an error bar blank, with a warning, where it cannot give one.</li>
+                <li><strong>Labels:</strong> Unadjusted <em>P</em> values after Kruskal–Wallis or Friedman tests are no longer called adjusted.</li>
+                <li><strong>Parameter summaries:</strong> Doses read from column titles, such as <code>10 nM</code> and <code>1 µM</code>, are converted to one unit before they are tabulated or plotted.</li>
+                <li><strong>Survival power:</strong> Sample size and detectable effect for the log-rank test always use the hazard ratio shown. Plans saved with a number of events, or with standard deviations, keep them when you edit them. Detectable effects for two proportions can be calculated.</li>
+              </ul>
+            </div>
+          </details>
+
+          <details class="release-drawer">
+            <summary>Fixes — app, files, layouts &amp; scripts <span class="drawer-meta">12 items</span></summary>
+            <div class="release-drawer-body">
+              <ul>
+                <li><strong>Example scripts:</strong> The published recipes for one-way ANOVA, dose-response, and the two-panel figure now run the tests that their guides describe and draw every curve. The MCP prompt for ordinary ANOVA no longer runs Welch’s ANOVA, and the MCP dose-response prompts draw every curve. See <a href="manual/latest/automation/batch-recipes.html">Batch recipes</a>.</li>
+                <li><strong>Random seeds:</strong> If the computer cannot supply a random seed, the randomization and sampling dialogs say so instead of using seed 1.</li>
+                <li><strong>Keyboard and dialogs:</strong> Moving through the Command Palette with <code>Tab</code> no longer skips items, and typing in the shortcut search box no longer changes a shortcut.</li>
+                <li><strong>Saving while you type:</strong> <code>Cmd/Ctrl+S</code> and the other file shortcuts work while a cell is being edited. <strong>Exclude Cells</strong> no longer changes a table that is not shown, and <strong>Manage Variables</strong> no longer rewrites titles you did not touch.</li>
+                <li><strong>Recovered work:</strong> If CurveBook is closed without asking, for example at logout, the next start shows the work as unsaved. On macOS and Linux, other accounts can no longer read recovery files.</li>
+                <li><strong>Folder projects:</strong> A project saved while an old sheet file is locked is reported as saved, with a warning that names the file.</li>
+                <li><strong>Excel superscripts:</strong> A cell such as 10<sup>3</sup> is imported as formatted text with a warning, not as 103.</li>
+                <li><strong><code>.pzfx</code> files:</strong> In a file with decimal commas, <code>1.234</code> is read as 1234, not 1.234. An unclear reading gives a warning that names the column. An error column titled "+Error" is read as the upper error, and date columns with values such as <code>9.10</code> warn that they were read as numbers.</li>
+                <li><strong><code>.prism</code> files:</strong> Replicates or errors in X no longer end up in the Y columns, an error value is no longer taken from the next data set, and text such as <code>NA</code> is kept. Values that cannot be imported or exported are reported, including end dates in survival tables, and a %CV is no longer exported as an SD.</li>
+                <li><strong>Page Layout:</strong> Confirming the dialog no longer removes a shared legend, the spacing grid, or row and column labels. Exports larger than CurveBook can draw are limited, with a note. Text callouts in the grid are drawn in their cell, and <strong>Equalize Scaling</strong> letters panels as they stand on the page.</li>
+                <li><strong>Group graphs:</strong> A 95% confidence interval you ask for is drawn even with three values per group. Turning a graph moves axis titles and scales with their axes. Points that a log axis cannot show are reported.</li>
+                <li><strong>Transform titles:</strong> A converted X column is titled after the new quantity, and very small constants are no longer lost when you confirm a saved transform.</li>
+              </ul>
+            </div>
+          </details>
+
+          <details class="release-drawer">
+            <summary>Known issues <span class="drawer-meta">1 item</span></summary>
+            <div class="release-drawer-body">
+              <ul>
+                <li><strong>FreeBSD scope:</strong> The FreeBSD <code>x86_64</code> archive provides <code>curvebook-cli</code> and the MCP server without the desktop GUI. Workaround: none yet (Tier 2 CLI-only target). See <a href="manual/latest/troubleshooting.html#known-issues">Troubleshooting</a>.</li>
+              </ul>
+            </div>
+          </details>
 
           <div class="action-row">
             <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/tag/v0.4.0">View v0.4.0 assets on GitHub <span aria-hidden="true">↗</span></a>
@@ -210,285 +227,296 @@
           </div>
         </section>
 
-        <hr>
-
-        <section id="v0-3-0" aria-labelledby="v0-3-0-title" tabindex="-1">
+        <section id="v0-3-0" class="release-entry" aria-labelledby="v0-3-0-title" tabindex="-1">
           <p class="eyebrow">Previous release · 2026-12-21</p>
           <h2 id="v0-3-0-title">CurveBook v0.3.0</h2>
           <p>CurveBook 0.3.0 upgrades publication graphing, desktop ergonomics, rendering performance, and numerical accuracy across the board—adding raincloud plots, bi-symmetric axes, frozen result sheets, a faster canvas and unified toolbar, redesigned Help and About dialogs, and cancellation-free curve-fitting math.</p>
 
-          <h3>Action needed</h3>
-          <ul>
-            <li><strong>Project schema v14:</strong> New figure styling options (raincloud plots, <code>symlog10</code> and <code>asinh</code> axes, aspect-ratio locks, pattern fills, diverging colour-map centring, layout gutters, reverse legend order, frozen result sheets, and linear replicate-fit modes) are saved in schema v14. CurveBook 0.3.0 opens every earlier <code>.curvebook</code> file automatically, while CurveBook 0.2.0 refuses to open v14 files so it cannot drop these settings silently. Update shared lab installations, or keep a backup copy before sharing project files with people on 0.2.0.</li>
-          </ul>
+          <details class="release-drawer">
+            <summary>Read full v0.3.0 release notes</summary>
+            <div class="release-drawer-body">
+              <h3>Action needed</h3>
+              <ul>
+                <li><strong>Project schema v14:</strong> New figure styling options (raincloud plots, <code>symlog10</code> and <code>asinh</code> axes, aspect-ratio locks, pattern fills, diverging colour-map centring, layout gutters, reverse legend order, frozen result sheets, and linear replicate-fit modes) are saved in schema v14. CurveBook 0.3.0 opens every earlier <code>.curvebook</code> file automatically, while CurveBook 0.2.0 refuses to open v14 files so it cannot drop these settings silently. Update shared lab installations, or keep a backup copy before sharing project files with people on 0.2.0.</li>
+              </ul>
 
-          <h3>Highlights</h3>
-          <ul>
-            <li><strong>Expanded publication figures &amp; layouts:</strong> Add raincloud plots, bi-symmetric <code>symlog10</code> and <code>asinh</code> axes, diverging colour-map centring, fill patterns, semantic palette slots, layout gutters, reverse legend order, shared multi-panel legends, and full <strong>Apply Style From</strong> style transfer.</li>
-            <li><strong>Frozen result sheets &amp; sheet colour tags:</strong> Freeze any result sheet to lock its snapshot against upstream edits (showing a clear stale indicator when data changes), and tag sheets with colour badges in the Project Navigator.</li>
-            <li><strong>Faster, sharper desktop workspace:</strong> Zero-copy canvas uploads, smart scrub-unit spinners with preset stops, physical <strong>Actual Print Size</strong> zoom, hold-<code>Space</code> canvas panning, and command-aware Undo labels make everyday editing noticeably snappier.</li>
-            <li><strong>Redesigned dialogs, tooltips &amp; offline Releases link:</strong> Unified Material Symbols toolbar, Command Palette search across analyses and equations, in-situ statistical term definitions, hover tooltips across inspectors and dialogs, redesigned About, Cite, Help &amp; Feedback, and User Manual dialogs, and a zero-telemetry link to this Releases page.</li>
-            <li><strong>Hardened numerical accuracy &amp; typography:</strong> Eliminates catastrophic floating-point cancellation across curve-fitting models and normality calculations, adds cubic-Bezier curve fitting and hit-testing, and upgrades OpenType text shaping and compact deduplicated SVG/PDF exports.</li>
-          </ul>
+              <h3>Highlights</h3>
+              <ul class="release-highlights">
+                <li><strong>Expanded publication figures &amp; layouts:</strong> Add raincloud plots, bi-symmetric <code>symlog10</code> and <code>asinh</code> axes, diverging colour-map centring, fill patterns, semantic palette slots, layout gutters, reverse legend order, shared multi-panel legends, and full <strong>Apply Style From</strong> style transfer.</li>
+                <li><strong>Frozen result sheets &amp; sheet colour tags:</strong> Freeze any result sheet to lock its snapshot against upstream edits (showing a clear stale indicator when data changes), and tag sheets with colour badges in the Project Navigator.</li>
+                <li><strong>Faster, sharper desktop workspace:</strong> Zero-copy canvas uploads, smart scrub-unit spinners with preset stops, physical <strong>Actual Print Size</strong> zoom, hold-<code>Space</code> canvas panning, and command-aware Undo labels make everyday editing noticeably snappier.</li>
+                <li><strong>Redesigned dialogs, tooltips &amp; offline Releases link:</strong> Unified Material Symbols toolbar, Command Palette search across analyses and equations, in-situ statistical term definitions, hover tooltips across inspectors and dialogs, redesigned About, Cite, Help &amp; Feedback, and User Manual dialogs, and a zero-telemetry link to this Releases page.</li>
+                <li><strong>Hardened numerical accuracy &amp; typography:</strong> Eliminates catastrophic floating-point cancellation across curve-fitting models and normality calculations, adds cubic-Bezier curve fitting and hit-testing, and upgrades OpenType text shaping and compact deduplicated SVG/PDF exports.</li>
+              </ul>
 
-          <h3>Improvements</h3>
-          <ul>
-            <li><strong>Data &amp; analysis options:</strong> Choose whether linear regression fits individual replicates or row means, preserve literal text and categorical entries on edit/paste/import, and see clearer “did you mean?” suggestions in the CLI and local AI assistant tools.</li>
-            <li><strong>Resilient desktop &amp; automation workflows:</strong> Strengthened background-worker commits, GPU device-loss recovery, crash-recovery journal flushing, split-root path checks, consistent CLI/batch/MCP command parity, and one-click <strong>Copy environment info</strong> in <strong>Help &amp; Feedback</strong>.</li>
-            <li><strong>Clearer privacy &amp; research-use disclosures:</strong> Updated the website privacy, GDPR, and intended-use notices to explain stateless search handling and CurveBook’s scope as scientific research software.</li>
-          </ul>
+              <h3>Improvements</h3>
+              <ul>
+                <li><strong>Data &amp; analysis options:</strong> Choose whether linear regression fits individual replicates or row means, preserve literal text and categorical entries on edit/paste/import, and see clearer “did you mean?” suggestions in the CLI and local AI assistant tools.</li>
+                <li><strong>Resilient desktop &amp; automation workflows:</strong> Strengthened background-worker commits, GPU device-loss recovery, crash-recovery journal flushing, split-root path checks, consistent CLI/batch/MCP command parity, and one-click <strong>Copy environment info</strong> in <strong>Help &amp; Feedback</strong>.</li>
+                <li><strong>Clearer privacy &amp; research-use disclosures:</strong> Updated the website privacy, GDPR, and intended-use notices to explain stateless search handling and CurveBook’s scope as scientific research software.</li>
+              </ul>
 
-          <h3>Fixes</h3>
-          <ul>
-            <li><strong>Dialogs, banners &amp; copy:</strong> Fixed results ambiguity banner placement, Analyze Data dialog subtitles, leaked internal wording, linear Y-axis auto-range, delimited import reparse ordering, cascade delete, custom <code>--ttf-font</code> persistence, and narrow/high-DPI modal sizing.</li>
-            <li><strong>XY error bars, clustering &amp; figure polish:</strong> XY error bars inherit series colour by default, small-<em>n</em> 95% CI displays align across plot types, custom marker shape cycles follow the selected series, <em>k</em>-means cosine/Pearson validity indices stay accurate on large-magnitude data, frozen result sheets keep column links across conversions, and reopened legacy estimation plots and layout gutters migrate cleanly.</li>
-          </ul>
+              <h3>Fixes</h3>
+              <ul>
+                <li><strong>Dialogs, banners &amp; copy:</strong> Fixed results ambiguity banner placement, Analyze Data dialog subtitles, leaked internal wording, linear Y-axis auto-range, delimited import reparse ordering, cascade delete, custom <code>--ttf-font</code> persistence, and narrow/high-DPI modal sizing.</li>
+                <li><strong>XY error bars, clustering &amp; figure polish:</strong> XY error bars inherit series colour by default, small-<em>n</em> 95% CI displays align across plot types, custom marker shape cycles follow the selected series, <em>k</em>-means cosine/Pearson validity indices stay accurate on large-magnitude data, frozen result sheets keep column links across conversions, and reopened legacy estimation plots and layout gutters migrate cleanly.</li>
+              </ul>
 
-          <h3>Known issues</h3>
-          <ul>
-            <li><strong>FreeBSD scope:</strong> The FreeBSD archive includes the command-line tool and MCP server without the desktop GUI.</li>
-          </ul>
+              <h3>Known issues</h3>
+              <ul>
+                <li><strong>FreeBSD scope:</strong> The FreeBSD archive includes the command-line tool and MCP server without the desktop GUI.</li>
+              </ul>
 
-          <div class="action-row">
-            <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/tag/v0.3.0">View v0.3.0 assets on GitHub <span aria-hidden="true">↗</span></a>
-            <a class="button secondary" href="manual/latest/get-started.html#verifying-downloads">Install and verify downloads <span aria-hidden="true">→</span></a>
-          </div>
-        </section>
-
-        <hr>
-
-        <section id="v0-2-0" aria-labelledby="v0-2-0-title" tabindex="-1">
-          <p class="eyebrow">Earlier release · 2026-12-16</p>
-          <h2 id="v0-2-0-title">CurveBook v0.2.0</h2>
-          <p>CurveBook’s first 0.2 release brings honest statistical defaults and study provenance, higher-fidelity supersampled publication exports with searchable PDF text, cancellable background computations, embedded project thumbnails, split read/write AI-assistant permissions, and major desktop reliability improvements.</p>
-
-          <h3>Action needed</h3>
-          <ul>
-            <li><strong>Project schema v13:</strong> CurveBook 0.2.0 opens all earlier <code>.curvebook</code> files transparently, while older <code>0.1.0-beta.*</code> releases refuse to overwrite v13 files to protect your data. Update shared installations to 0.2.0 or keep a backup copy before sharing v13 files with earlier versions.</li>
-            <li><strong>Updated defaults for new analyses:</strong> New unpaired comparisons default to Welch’s <em>t</em>-test, new follow-up comparisons default to family-wise error rate (FWER) control, new group plots default to points with 95% confidence intervals (omitting bars at <em>n</em> ≤ 3), and equivalence tests and RMST analyses ask for explicit bounds or time horizons. Existing saved analyses keep their recorded parameters unchanged.</li>
-          </ul>
-
-          <h3>Highlights</h3>
-          <ul>
-            <li><strong>Honest statistical defaults &amp; study provenance:</strong> Welch-first unpaired comparisons, FWER-by-default follow-ups, 95% CI point plots, uncertainty-driven rounding with adaptive <em>P</em>-value display, optional study unit/estimand/intent fields, pre-specified ROC cutpoints, per-group exclusion reasons, run-blocked comparisons with singular REML flags, effect-size confidence intervals, and quiet dismissible result notes.</li>
-            <li><strong>Higher-fidelity exports &amp; searchable PDFs:</strong> Publication PNG, TIFF, JPEG, and Office figure exports now use high-precision 2× supersampled rendering with image mipmaps and pixel-snapped small text; PDF 1.7 exports tag outlined text with <code>/ActualText</code> so exported figures stay searchable and copyable; and multi-threaded canvas rendering keeps panning and zooming smooth.</li>
-            <li><strong>Embedded thumbnails &amp; runnable examples:</strong> Extract project previews with <code>curvebook-cli thumbnail</code> (plus Linux file-manager thumbnailer support) without loading full workspaces, and explore ready-to-run <code>.curvebook</code> example projects.</li>
-            <li><strong>Cancellable background tasks:</strong> Long desktop runs execute on a cancellable background worker with a calm Ribbon Trace working indicator, a status-bar notice history tooltip, and an opt-in frame-timing HUD.</li>
-            <li><strong>Split read/write MCP permissions:</strong> Pass repeatable <code>--automation-read-root</code> and <code>--automation-write-root</code> flags to <code>curvebook-cli mcp</code> so AI assistants can read raw data from one folder while writing outputs only to another.</li>
-          </ul>
-
-          <h3>Improvements</h3>
-          <ul>
-            <li><strong>Desktop stability &amp; GPU fallback:</strong> Single-instance file handoff reuses your open window, smarter GPU ranking and software-OpenGL fallback cover Windows, Wayland/DRM Linux, and macOS, a hang watchdog and unread crash-log notice pair with a new Copy Troubleshooting Info command, and Linux adds a dedicated clipboard worker and Flatpak cursor support.</li>
-            <li><strong>Clearer scientist documentation:</strong> Rewritten website, manual start page, analysis pages, and workflow guides in plain scientist language, with descriptive statistics separated from column group comparisons and new format-selection and settings-migration guides.</li>
-          </ul>
-
-          <h3>Fixes</h3>
-          <ul>
-            <li><strong>Interactive Results tables &amp; handles:</strong> Normal desktop sessions now render Results tables, Command Palette rows, graph and layout drag handles, direct labels, and dock resize splitters cleanly instead of clipping them under accessibility gating.</li>
-          </ul>
-
-          <h3>Known issues</h3>
-          <ul>
-            <li><strong>Draft translations:</strong> Interface languages other than English, Spanish, and Danish carry a Draft label until native scientific review finishes.</li>
-            <li><strong>FreeBSD scope:</strong> The FreeBSD archive includes the command-line tool and MCP server without the desktop GUI.</li>
-          </ul>
-
-          <div class="action-row">
-            <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/tag/v0.2.0">View v0.2.0 assets on GitHub <span aria-hidden="true">↗</span></a>
-            <a class="button secondary" href="manual/latest/get-started.html#verifying-downloads">Install and verify downloads <span aria-hidden="true">→</span></a>
-          </div>
-        </section>
-
-        <hr>
-
-        <section id="v0-1-0-beta-5" aria-labelledby="beta-5-title" tabindex="-1">
-          <p class="eyebrow">Earlier release · 2026-12-15</p>
-          <h2 id="beta-5-title">CurveBook Beta v0.1.0-beta.5</h2>
-          <p>Built for real experiments, multi-panel figures, and large datasets: apply a finished analysis and figure onto a new replicate table in one click, lay out publication panels directly on the canvas, keep nested and multivariate plots honest, and enjoy noticeably faster performance across large projects.</p>
-
-          <h3>Highlights</h3>
-          <ul>
-            <li><strong>Reuse an entire workflow on new data in one step:</strong> Apply a table’s full analysis, curve-fit, and graph pipeline straight onto a new populated data table—no rebuilding dialogs or figures for every replicate run.</li>
-            <li><strong>Multi-panel layouts directly on the canvas:</strong> Align panels with smart and ruler guides, resize with 8-handle controls and physical units (<code>mm</code>, <code>cm</code>, <code>in</code>, <code>pt</code>), link axes across panels with shared grid labels and panel badges (A, B, C…), and place labels directly on your curves.</li>
-            <li><strong>In-place canvas text &amp; symbol editing:</strong> Edit titles and annotations directly on the figure with a redesigned inline formatting toolbar and a quick-insert picker for Greek letters and scientific symbols.</li>
-            <li><strong>Honest experimental-unit summaries &amp; plots:</strong> Nested-table graphs summarize at the experimental-unit level rather than drawing misleading error bars from technical replicates, alongside honest bubble-area mapping, visible excluded points, XY data gaps, and pre-export legibility advisories.</li>
-            <li><strong>Faster on large plates, fits &amp; multi-sheet projects:</strong> Faster table editing, statistical analyses, curve fitting, undo/redo, and a smoother vector canvas keep large projects responsive in both the desktop app and CLI.</li>
-            <li><strong>Smaller manuscript PDFs:</strong> PDF exports embed only the characters your figure actually uses from Liberation Sans, keeping vector files compact with full Greek and math symbol support.</li>
-          </ul>
-
-          <h3>Improvements</h3>
-          <ul>
-            <li><strong>Self-explaining controls:</strong> Hover over grayed-out actions or dialog options to see what they do or why an option is unavailable for the current table.</li>
-            <li><strong>Axis font-size controls:</strong> Adjust axis title and tick-label font sizes directly in the Graph Inspector with live preview.</li>
-            <li><strong>Clearer statistical wording:</strong> Non-rejecting assumption checks appear as informational notes rather than “passed” claims, AICc comparisons avoid hypothesis-testing phrasing, and linearising transforms clearly note their caveats.</li>
-            <li><strong>Calmer Light &amp; Dark workspace:</strong> Cleaner inspectors, dialogs, Project Navigator, and Dark mode menus, plus fast fuzzy search across analyses, equations, and commands.</li>
-            <li><strong>Expanded scripted &amp; AI workflows:</strong> Adds trimmed means, robust spread, design analysis, and curve contrasts in <code>curvebook-cli</code> and local AI assistant workflows, alongside updated client compatibility and refined interface translations.</li>
-          </ul>
-
-          <h3>Fixes</h3>
-          <ul>
-            <li><strong>Word &amp; PowerPoint export dialog:</strong> Exporting to <code>.docx</code> or <code>.pptx</code> from the desktop app opens the native Save dialog as expected.</li>
-            <li><strong>No more clipped labels or elements:</strong> Rotated X-axis labels, legends, equations, and annotations stay cleanly inside figure bounds across charts and exports, with live drag previews and margin warnings.</li>
-            <li><strong>Smoother interaction &amp; platform polish:</strong> Dragged annotations follow your cursor continuously, Linux and Windows scrollbars match the active theme, and dense dashed lines, broken axes, and PDF font fallbacks render accurately.</li>
-            <li><strong>Safer tables, fits &amp; reliability:</strong> Generated-X columns, curve-fit initial guesses, notes, and search shortcuts stay in sync; columns mixing numbers and text warn clearly instead of silently converting values; and edge cases across statistical tests, file saving, and all platforms are fixed.</li>
-          </ul>
-
-          <h3>Known issues</h3>
-          <ul>
-            <li><strong>Draft translations:</strong> Interface languages other than English, Spanish, and Danish carry a Draft label until native scientific review finishes.</li>
-            <li><strong>FreeBSD scope:</strong> The FreeBSD archive includes the command-line tool and MCP server without the desktop GUI.</li>
-          </ul>
-
-          <div class="action-row">
-            <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/tag/v0.1.0-beta.5">View v0.1.0-beta.5 assets on GitHub <span aria-hidden="true">↗</span></a>
-            <a class="button secondary" href="manual/latest/get-started.html#verifying-downloads">Install and verify downloads <span aria-hidden="true">→</span></a>
-          </div>
-        </section>
-
-        <hr>
-
-        <section id="v0-1-0-beta-4" aria-labelledby="beta-4-title" tabindex="-1">
-          <p class="eyebrow">Earlier release · 2026-12-11</p>
-          <h2 id="beta-4-title">CurveBook Beta v0.1.0-beta.4</h2>
-          <p>This release adds offline Word and PowerPoint export, unified publication figure styling, cross-platform Liberation Sans export typography with full Unicode PDF support, an upgraded local AI assistant server, signed Windows <code>.msi</code> installers, and self-contained Linux archives.</p>
-
-          <h3>Highlights</h3>
-          <ul>
-            <li><strong>Word (<code>.docx</code>) and PowerPoint (<code>.pptx</code>) export:</strong> Export publication figures, tables, and layouts directly to <code>.docx</code> and <code>.pptx</code> files offline without external office software or converters.</li>
-            <li><strong>Unified figure styling &amp; 4-group Apply Graph Style:</strong> New figures share a consistent publication visual design, and Apply Graph Style lets you copy Typography, Palette &amp; Fills, Geometry &amp; Strokes, and Axes &amp; Grid independently across graphs while preserving existing projects unchanged.</li>
-            <li><strong>Upgraded local AI assistant server:</strong> Built-in guided workflow prompts, rendered figure previews, structured results, and live progress updates for AI assistants.</li>
-            <li><strong>Interactive graph annotation editing:</strong> Move, resize, and edit text inline directly on graph annotations on the canvas.</li>
-            <li><strong>Exact <em>p</em>-values by default:</strong> Analyses and comparison brackets foreground exact <em>p</em>-values, with opt-in significance stars when desired.</li>
-            <li><strong>Actionable error messages &amp; one-click Copy:</strong> Error diagnostics explain concrete next steps with a one-click Copy button on alerts.</li>
-          </ul>
-
-          <h3>Improvements &amp; platform packaging</h3>
-          <ul>
-            <li><strong>Consistent figure typography &amp; Unicode PDFs:</strong> Every release bundles Liberation Sans 2.1.5 with embedded Unicode PDF fonts so Greek letters, math symbols, and figures render identically across macOS, Windows, Linux, and FreeBSD.</li>
-            <li><strong>Signed Windows <code>.msi</code> installers:</strong> Standalone Windows <code>x64</code> and <code>ARM64</code> <code>.msi</code> installers and bundled executables are now digitally signed, alongside the Microsoft Store package.</li>
-            <li><strong>Simpler Linux installs:</strong> Linux ships as self-contained <code>.tar.gz</code> archives (<code>x86_64</code> and <code>aarch64</code>) bundling both the desktop app and command-line tool with local user install and uninstall scripts.</li>
-            <li><strong>Calmer analysis &amp; export dialogs:</strong> Parameter and export dialogs use clean expandable sections so common choices stay front and center.</li>
-            <li><strong>Exact Welch <em>t</em>-test power &amp; expanded verification:</strong> Unequal-variance Welch power calculations use the exact Jan &amp; Shieh (2011) method, backed by expanded independent R and Python reference checks.</li>
-            <li><strong>Faster workflows &amp; stronger safeguards:</strong> Faster project saves and large-project recalculation, crisper default outlines, and stronger safeguards when opening or saving large files.</li>
-          </ul>
-
-          <h3>Fixes</h3>
-          <ul>
-            <li><strong>Windows desktop startup &amp; graphics fallback:</strong> Windows desktop launches default to DirectX 12 to avoid graphics driver crashes on Intel hardware, with clearer messages if graphics setup fails.</li>
-            <li><strong>Model comparisons, Excel caches &amp; save state:</strong> Extra sum-of-squares <em>F</em>-tests and likelihood-ratio tests verify model nesting explicitly, <code>.xlsx</code> imports warn on empty numeric formula caches, and failed batch operations keep your unsaved-changes indicator accurate.</li>
-            <li><strong>macOS Home toolbar group:</strong> The Home toolbar group displays consistently in the macOS window toolbar.</li>
-          </ul>
-
-          <h3>Known issues</h3>
-          <ul>
-            <li><strong>Draft translations:</strong> Interface languages other than English, Spanish, and Danish carry a Draft label until native scientific review finishes.</li>
-            <li><strong>FreeBSD scope:</strong> The FreeBSD archive includes the command-line tool and MCP server without the desktop GUI.</li>
-          </ul>
-
-          <div class="action-row">
-            <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/tag/v0.1.0-beta.4">View v0.1.0-beta.4 assets on GitHub <span aria-hidden="true">↗</span></a>
-            <a class="button secondary" href="manual/latest/get-started.html#verifying-downloads">Install and verify downloads <span aria-hidden="true">→</span></a>
-          </div>
-        </section>
-
-        <hr>
-
-        <section id="v0-1-0-beta-3" aria-labelledby="beta-3-title" tabindex="-1">
-          <p class="eyebrow">Earlier release · 2026-12-08</p>
-          <h2 id="beta-3-title">CurveBook Beta v0.1.0-beta.3 (and v0.1.0-beta.2)</h2>
-          <p>This release brings a calmer desktop workspace, 10 built-in workflow examples with matching tutorials, modern statistical and plotting methods, and native-reviewed Spanish and Danish translations.</p>
-
-          <details>
-            <summary>Read full v0.1.0-beta.3 &amp; beta.2 release notes</summary>
-
-            <h3>Action needed (CLI &amp; MCP automation users)</h3>
-          <ul>
-            <li><strong>Legacy parameter aliases removed:</strong> Live CLI, MCP, and control calls now require canonical parameter names instead of the deprecated aliases that warned in v0.1.0-beta.1. Saved project files, crash-recovery journals, and batch scripts continue to work unchanged.</li>
-          </ul>
-
-          <h3>A calmer, faster desktop workspace</h3>
-          <ul>
-            <li><strong>Redesigned navigation and chrome:</strong> A cleaner menu bar, a captioned toolbar with crisp Material Symbols icons, an optional Compact Toolbar mode, and a structured status bar with live zoom readouts.</li>
-            <li><strong>Cleaner visual scanning:</strong> Modern switches and tick sliders, unified top chrome on macOS, two-color graph thumbnails, and per-plot icons in the Project Navigator.</li>
-            <li><strong>Toolbar galleries:</strong> Inline Graph Type and Palette popover galleries let you switch plot styles and color schemes without leaving the canvas.</li>
-            <li><strong>Sharper graphs and faster plotting:</strong> Graph text now uses native OS system fonts for publication typography. Dense scatter plots render faster, XY clipping is fixed, and split panes auto-fit cleanly.</li>
-            <li><strong>Printing and slide export:</strong> Ordinary Copy on a figure puts a slide-ready bundle on your clipboard. The Print dialog opens your OS print sheet directly, and Export Figure adds clean width and grayscale options.</li>
-          </ul>
-
-          <h3>10 built-in workflow examples &amp; tutorials</h3>
-          <ul>
-            <li><strong>Ready-to-open examples:</strong> Open 10 editable lab projects directly from the Welcome Hub, including 4PL dose-response, Kaplan–Meier survival, ANOVA, and linear regression.</li>
-            <li><strong>Matching walkthroughs:</strong> Every example links to a step-by-step guide on the <a href="tutorials.html">Tutorials</a> page, paired with full-site search across the manual.</li>
-          </ul>
-
-          <h3>New statistical methods &amp; publication graphics</h3>
-          <ul>
-            <li><strong>Bootstrap estimation plots:</strong> Gardner–Altman and Cumming multi-group layouts (shared control, paired, and adjacent pairs) with BCa half-violins.</li>
-            <li><strong>Omics-scale volcano plots:</strong> Scales to 20,000+ points with natural-unit cutoffs, non-overlapping label repulsion, leader lines, pinned labels, and hybrid vector/300-DPI export.</li>
-            <li><strong>Scientific color palettes:</strong> Built-in perceptually uniform Crameri colormaps and ColorBrewer categorical palettes.</li>
-            <li><strong>Equivalence testing (TOST):</strong> Two one-sided tests for one-sample, paired, and unpaired comparisons with raw or standardized bounds and plain-language decisions.</li>
-            <li><strong>Bayes factors for <em>t</em>-tests:</strong> Default JZS Bayes factors with Cauchy prior presets and robustness curves.</li>
-            <li><strong>Bootstrap confidence intervals:</strong> Deterministic percentile and BCa resampling for mean and median differences, Hedges' <em>g</em>, Cliff's delta, and descriptive medians.</li>
-            <li><strong>Counts, rank tests &amp; survival:</strong> Added Negative Binomial (NB2) regression, the Brunner–Munzel unequal-variance rank test with studentized permutation, and restricted mean survival time (RMST) for Kaplan–Meier curves.</li>
-            <li><strong>ROC, mixed models &amp; multiplicity:</strong> Added Newcombe score intervals for ROC AUC, AR(1) residual covariance with AIC/BIC comparison in mixed models, and Hochberg and Hommel <em>p</em>-value adjustments.</li>
-            <li><strong>More desktop analyses:</strong> Two-way repeated-measures ANOVA sphericity, Row Statistics, and Fraction of Total are now available directly through menus and dialogs.</li>
-            <li><strong>Independent verification:</strong> Statistical, fitting, and transform methods were re-verified against pinned independent R and Python reference scripts with expanded null-calibration and invariance checks.</li>
-          </ul>
-
-          <h3>Smoother everyday lab workflows</h3>
-          <ul>
-            <li><strong>Configure before running:</strong> Every Analyze menu item opens its settings dialog first, with hover help explaining multiple-comparison and confidence-interval choices.</li>
-            <li><strong>Connected fits and brackets:</strong> Curve fits draw directly on linked XY graphs with inspector controls. Pairwise significance brackets now live under Annotations with one-click actions.</li>
-            <li><strong>Smarter tables and undo:</strong> Reshape long-format tables with explicit variable roles in Extract &amp; Rearrange, persist live-link import reshapes and missing-value sentinels, edit subcolumn modes in place, and undo repeated inspector tweaks in one step.</li>
-            <li><strong>Excluded-cell visibility:</strong> Excluded source cells are highlighted on result sheets and in the Table Inspector.</li>
-            <li><strong>Safer files and live imports:</strong> Five more imported <code>.prism</code> designs recompute live. Deleting sheets with dependents asks for confirmation, Open a File remembers recent locations, macOS Open With works natively, and unsaved work stays recoverable even if a journal write fails.</li>
-          </ul>
-
-          <h3>Languages, accessibility &amp; ecosystem</h3>
-          <ul>
-            <li><strong>Reviewed translations:</strong> Spanish and Danish completed native-speaker scientific review and are no longer marked Draft. Inspector labels are now translated across locales.</li>
-            <li><strong>Keyboard accessibility:</strong> Improved keyboard navigation in results tables and the Project Navigator tree, clearer per-window notices, and accessible labels on excluded-cell badges.</li>
-            <li><strong>Easier setup &amp; citation:</strong> Install on macOS with Homebrew or on Windows from the <a href="https://apps.microsoft.com/detail/9PJ2H7W5LDWJ">Microsoft Store</a>, connect AI assistants with one-click <code>.mcpb</code> bundles, and copy a ready-made citation with CurveBook's Zenodo DOI from the streamlined About dialog.</li>
-          </ul>
-
-          <h3>Known issues</h3>
-          <ul>
-            <li><strong>Unsigned Windows installers:</strong> Standalone Windows <code>.msi</code> installers cannot be code-signed, so SmartScreen warns and Smart App Control may block them. Use the signed <a href="https://apps.microsoft.com/detail/9PJ2H7W5LDWJ">Microsoft Store</a> app instead. See <a href="manual/latest/troubleshooting.html#known-issues">Troubleshooting</a>.</li>
-            <li><strong>Draft translations:</strong> Interface languages other than English, Spanish, and Danish still carry a Draft label until native scientific review finishes.</li>
-            <li><strong>FreeBSD scope:</strong> The FreeBSD archive includes the command-line tool and MCP server without the desktop GUI.</li>
-          </ul>
-
-          <h3>Hotfix notes (v0.1.0-beta.3 vs v0.1.0-beta.2)</h3>
-          <p><code>v0.1.0-beta.3</code> is a hotfix release on top of <code>v0.1.0-beta.2</code> with two targeted startup fixes:</p>
-          <ul>
-            <li><strong>Linux <code>x86_64</code> AppImage compatibility:</strong> Built on Ubuntu 24.04 (<code>glibc 2.39</code>) instead of Ubuntu 26.04 (<code>glibc 2.43</code>) so the AppImage launches cleanly on Ubuntu 24.04 LTS, Debian 12/13, Fedora, and other mainstream distributions.</li>
-            <li><strong>macOS &amp; desktop startup recovery:</strong> If an unreadable or newer-schema file exists in the crash-recovery folder, CurveBook preserves it untouched, starts normally in an isolated recovery directory, and shows a plain-language warning instead of failing to open.</li>
-          </ul>
-
-            <div class="action-row">
-              <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/tag/v0.1.0-beta.3">View v0.1.0-beta.3 assets on GitHub <span aria-hidden="true">↗</span></a>
-              <a class="button secondary" href="manual/latest/get-started.html#verifying-downloads">Install and verify downloads <span aria-hidden="true">→</span></a>
+              <div class="action-row">
+                <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/tag/v0.3.0">View v0.3.0 assets on GitHub <span aria-hidden="true">↗</span></a>
+                <a class="button secondary" href="manual/latest/get-started.html#verifying-downloads">Install and verify downloads <span aria-hidden="true">→</span></a>
+              </div>
             </div>
           </details>
         </section>
 
-        <hr>
+        <section id="v0-2-0" class="release-entry" aria-labelledby="v0-2-0-title" tabindex="-1">
+          <p class="eyebrow">Earlier release · 2026-12-16</p>
+          <h2 id="v0-2-0-title">CurveBook v0.2.0</h2>
+          <p>CurveBook’s first 0.2 release brings honest statistical defaults and study provenance, higher-fidelity supersampled publication exports with searchable PDF text, cancellable background computations, embedded project thumbnails, split read/write AI-assistant permissions, and major desktop reliability improvements.</p>
 
-        <section id="v0-1-0-beta-1" aria-labelledby="beta-1-title" tabindex="-1">
+          <details class="release-drawer">
+            <summary>Read full v0.2.0 release notes</summary>
+            <div class="release-drawer-body">
+              <h3>Action needed</h3>
+              <ul>
+                <li><strong>Project schema v13:</strong> CurveBook 0.2.0 opens all earlier <code>.curvebook</code> files transparently, while older <code>0.1.0-beta.*</code> releases refuse to overwrite v13 files to protect your data. Update shared installations to 0.2.0 or keep a backup copy before sharing v13 files with earlier versions.</li>
+                <li><strong>Updated defaults for new analyses:</strong> New unpaired comparisons default to Welch’s <em>t</em>-test, new follow-up comparisons default to family-wise error rate (FWER) control, new group plots default to points with 95% confidence intervals (omitting bars at <em>n</em> ≤ 3), and equivalence tests and RMST analyses ask for explicit bounds or time horizons. Existing saved analyses keep their recorded parameters unchanged.</li>
+              </ul>
+
+              <h3>Highlights</h3>
+              <ul class="release-highlights">
+                <li><strong>Honest statistical defaults &amp; study provenance:</strong> Welch-first unpaired comparisons, FWER-by-default follow-ups, 95% CI point plots, uncertainty-driven rounding with adaptive <em>P</em>-value display, optional study unit/estimand/intent fields, pre-specified ROC cutpoints, per-group exclusion reasons, run-blocked comparisons with singular REML flags, effect-size confidence intervals, and quiet dismissible result notes.</li>
+                <li><strong>Higher-fidelity exports &amp; searchable PDFs:</strong> Publication PNG, TIFF, JPEG, and Office figure exports now use high-precision 2× supersampled rendering with image mipmaps and pixel-snapped small text; PDF 1.7 exports tag outlined text with <code>/ActualText</code> so exported figures stay searchable and copyable; and multi-threaded canvas rendering keeps panning and zooming smooth.</li>
+                <li><strong>Embedded thumbnails &amp; runnable examples:</strong> Extract project previews with <code>curvebook-cli thumbnail</code> (plus Linux file-manager thumbnailer support) without loading full workspaces, and explore ready-to-run <code>.curvebook</code> example projects.</li>
+                <li><strong>Cancellable background tasks:</strong> Long desktop runs execute on a cancellable background worker with a calm Ribbon Trace working indicator, a status-bar notice history tooltip, and an opt-in frame-timing HUD.</li>
+                <li><strong>Split read/write MCP permissions:</strong> Pass repeatable <code>--automation-read-root</code> and <code>--automation-write-root</code> flags to <code>curvebook-cli mcp</code> so AI assistants can read raw data from one folder while writing outputs only to another.</li>
+              </ul>
+
+              <h3>Improvements</h3>
+              <ul>
+                <li><strong>Desktop stability &amp; GPU fallback:</strong> Single-instance file handoff reuses your open window, smarter GPU ranking and software-OpenGL fallback cover Windows, Wayland/DRM Linux, and macOS, a hang watchdog and unread crash-log notice pair with a new Copy Troubleshooting Info command, and Linux adds a dedicated clipboard worker and Flatpak cursor support.</li>
+                <li><strong>Clearer scientist documentation:</strong> Rewritten website, manual start page, analysis pages, and workflow guides in plain scientist language, with descriptive statistics separated from column group comparisons and new format-selection and settings-migration guides.</li>
+              </ul>
+
+              <h3>Fixes</h3>
+              <ul>
+                <li><strong>Interactive Results tables &amp; handles:</strong> Normal desktop sessions now render Results tables, Command Palette rows, graph and layout drag handles, direct labels, and dock resize splitters cleanly instead of clipping them under accessibility gating.</li>
+              </ul>
+
+              <h3>Known issues</h3>
+              <ul>
+                <li><strong>Draft translations:</strong> Interface languages other than English, Spanish, and Danish carry a Draft label until native scientific review finishes.</li>
+                <li><strong>FreeBSD scope:</strong> The FreeBSD archive includes the command-line tool and MCP server without the desktop GUI.</li>
+              </ul>
+
+              <div class="action-row">
+                <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/tag/v0.2.0">View v0.2.0 assets on GitHub <span aria-hidden="true">↗</span></a>
+                <a class="button secondary" href="manual/latest/get-started.html#verifying-downloads">Install and verify downloads <span aria-hidden="true">→</span></a>
+              </div>
+            </div>
+          </details>
+        </section>
+
+        <section id="v0-1-0-beta-5" class="release-entry" aria-labelledby="beta-5-title" tabindex="-1">
+          <p class="eyebrow">Earlier release · 2026-12-15</p>
+          <h2 id="beta-5-title">CurveBook Beta v0.1.0-beta.5</h2>
+          <p>Built for real experiments, multi-panel figures, and large datasets: apply a finished analysis and figure onto a new replicate table in one click, lay out publication panels directly on the canvas, keep nested and multivariate plots honest, and enjoy noticeably faster performance across large projects.</p>
+
+          <details class="release-drawer">
+            <summary>Read full v0.1.0-beta.5 release notes</summary>
+            <div class="release-drawer-body">
+              <h3>Highlights</h3>
+              <ul class="release-highlights">
+                <li><strong>Reuse an entire workflow on new data in one step:</strong> Apply a table’s full analysis, curve-fit, and graph pipeline straight onto a new populated data table—no rebuilding dialogs or figures for every replicate run.</li>
+                <li><strong>Multi-panel layouts directly on the canvas:</strong> Align panels with smart and ruler guides, resize with 8-handle controls and physical units (<code>mm</code>, <code>cm</code>, <code>in</code>, <code>pt</code>), link axes across panels with shared grid labels and panel badges (A, B, C…), and place labels directly on your curves.</li>
+                <li><strong>In-place canvas text &amp; symbol editing:</strong> Edit titles and annotations directly on the figure with a redesigned inline formatting toolbar and a quick-insert picker for Greek letters and scientific symbols.</li>
+                <li><strong>Honest experimental-unit summaries &amp; plots:</strong> Nested-table graphs summarize at the experimental-unit level rather than drawing misleading error bars from technical replicates, alongside honest bubble-area mapping, visible excluded points, XY data gaps, and pre-export legibility advisories.</li>
+                <li><strong>Faster on large plates, fits &amp; multi-sheet projects:</strong> Faster table editing, statistical analyses, curve fitting, undo/redo, and a smoother vector canvas keep large projects responsive in both the desktop app and CLI.</li>
+                <li><strong>Smaller manuscript PDFs:</strong> PDF exports embed only the characters your figure actually uses from Liberation Sans, keeping vector files compact with full Greek and math symbol support.</li>
+              </ul>
+
+              <h3>Improvements</h3>
+              <ul>
+                <li><strong>Self-explaining controls:</strong> Hover over grayed-out actions or dialog options to see what they do or why an option is unavailable for the current table.</li>
+                <li><strong>Axis font-size controls:</strong> Adjust axis title and tick-label font sizes directly in the Graph Inspector with live preview.</li>
+                <li><strong>Clearer statistical wording:</strong> Non-rejecting assumption checks appear as informational notes rather than “passed” claims, AICc comparisons avoid hypothesis-testing phrasing, and linearising transforms clearly note their caveats.</li>
+                <li><strong>Calmer Light &amp; Dark workspace:</strong> Cleaner inspectors, dialogs, Project Navigator, and Dark mode menus, plus fast fuzzy search across analyses, equations, and commands.</li>
+                <li><strong>Expanded scripted &amp; AI workflows:</strong> Adds trimmed means, robust spread, design analysis, and curve contrasts in <code>curvebook-cli</code> and local AI assistant workflows, alongside updated client compatibility and refined interface translations.</li>
+              </ul>
+
+              <h3>Fixes</h3>
+              <ul>
+                <li><strong>Word &amp; PowerPoint export dialog:</strong> Exporting to <code>.docx</code> or <code>.pptx</code> from the desktop app opens the native Save dialog as expected.</li>
+                <li><strong>No more clipped labels or elements:</strong> Rotated X-axis labels, legends, equations, and annotations stay cleanly inside figure bounds across charts and exports, with live drag previews and margin warnings.</li>
+                <li><strong>Smoother interaction &amp; platform polish:</strong> Dragged annotations follow your cursor continuously, Linux and Windows scrollbars match the active theme, and dense dashed lines, broken axes, and PDF font fallbacks render accurately.</li>
+                <li><strong>Safer tables, fits &amp; reliability:</strong> Generated-X columns, curve-fit initial guesses, notes, and search shortcuts stay in sync; columns mixing numbers and text warn clearly instead of silently converting values; and edge cases across statistical tests, file saving, and all platforms are fixed.</li>
+              </ul>
+
+              <h3>Known issues</h3>
+              <ul>
+                <li><strong>Draft translations:</strong> Interface languages other than English, Spanish, and Danish carry a Draft label until native scientific review finishes.</li>
+                <li><strong>FreeBSD scope:</strong> The FreeBSD archive includes the command-line tool and MCP server without the desktop GUI.</li>
+              </ul>
+
+              <div class="action-row">
+                <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/tag/v0.1.0-beta.5">View v0.1.0-beta.5 assets on GitHub <span aria-hidden="true">↗</span></a>
+                <a class="button secondary" href="manual/latest/get-started.html#verifying-downloads">Install and verify downloads <span aria-hidden="true">→</span></a>
+              </div>
+            </div>
+          </details>
+        </section>
+
+        <section id="v0-1-0-beta-4" class="release-entry" aria-labelledby="beta-4-title" tabindex="-1">
+          <p class="eyebrow">Earlier release · 2026-12-11</p>
+          <h2 id="beta-4-title">CurveBook Beta v0.1.0-beta.4</h2>
+          <p>This release adds offline Word and PowerPoint export, unified publication figure styling, cross-platform Liberation Sans export typography with full Unicode PDF support, an upgraded local AI assistant server, signed Windows <code>.msi</code> installers, and self-contained Linux archives.</p>
+
+          <details class="release-drawer">
+            <summary>Read full v0.1.0-beta.4 release notes</summary>
+            <div class="release-drawer-body">
+              <h3>Highlights</h3>
+              <ul class="release-highlights">
+                <li><strong>Word (<code>.docx</code>) and PowerPoint (<code>.pptx</code>) export:</strong> Export publication figures, tables, and layouts directly to <code>.docx</code> and <code>.pptx</code> files offline without external office software or converters.</li>
+                <li><strong>Unified figure styling &amp; 4-group Apply Graph Style:</strong> New figures share a consistent publication visual design, and Apply Graph Style lets you copy Typography, Palette &amp; Fills, Geometry &amp; Strokes, and Axes &amp; Grid independently across graphs while preserving existing projects unchanged.</li>
+                <li><strong>Upgraded local AI assistant server:</strong> Built-in guided workflow prompts, rendered figure previews, structured results, and live progress updates for AI assistants.</li>
+                <li><strong>Interactive graph annotation editing:</strong> Move, resize, and edit text inline directly on graph annotations on the canvas.</li>
+                <li><strong>Exact <em>p</em>-values by default:</strong> Analyses and comparison brackets foreground exact <em>p</em>-values, with opt-in significance stars when desired.</li>
+                <li><strong>Actionable error messages &amp; one-click Copy:</strong> Error diagnostics explain concrete next steps with a one-click Copy button on alerts.</li>
+              </ul>
+
+              <h3>Improvements &amp; platform packaging</h3>
+              <ul>
+                <li><strong>Consistent figure typography &amp; Unicode PDFs:</strong> Every release bundles Liberation Sans 2.1.5 with embedded Unicode PDF fonts so Greek letters, math symbols, and figures render identically across macOS, Windows, Linux, and FreeBSD.</li>
+                <li><strong>Signed Windows <code>.msi</code> installers:</strong> Standalone Windows <code>x64</code> and <code>ARM64</code> <code>.msi</code> installers and bundled executables are now digitally signed, alongside the Microsoft Store package.</li>
+                <li><strong>Simpler Linux installs:</strong> Linux ships as self-contained <code>.tar.gz</code> archives (<code>x86_64</code> and <code>aarch64</code>) bundling both the desktop app and command-line tool with local user install and uninstall scripts.</li>
+                <li><strong>Calmer analysis &amp; export dialogs:</strong> Parameter and export dialogs use clean expandable sections so common choices stay front and center.</li>
+                <li><strong>Exact Welch <em>t</em>-test power &amp; expanded verification:</strong> Unequal-variance Welch power calculations use the exact Jan &amp; Shieh (2011) method, backed by expanded independent R and Python reference checks.</li>
+                <li><strong>Faster workflows &amp; stronger safeguards:</strong> Faster project saves and large-project recalculation, crisper default outlines, and stronger safeguards when opening or saving large files.</li>
+              </ul>
+
+              <h3>Fixes</h3>
+              <ul>
+                <li><strong>Windows desktop startup &amp; graphics fallback:</strong> Windows desktop launches default to DirectX 12 to avoid graphics driver crashes on Intel hardware, with clearer messages if graphics setup fails.</li>
+                <li><strong>Model comparisons, Excel caches &amp; save state:</strong> Extra sum-of-squares <em>F</em>-tests and likelihood-ratio tests verify model nesting explicitly, <code>.xlsx</code> imports warn on empty numeric formula caches, and failed batch operations keep your unsaved-changes indicator accurate.</li>
+                <li><strong>macOS Home toolbar group:</strong> The Home toolbar group displays consistently in the macOS window toolbar.</li>
+              </ul>
+
+              <h3>Known issues</h3>
+              <ul>
+                <li><strong>Draft translations:</strong> Interface languages other than English, Spanish, and Danish carry a Draft label until native scientific review finishes.</li>
+                <li><strong>FreeBSD scope:</strong> The FreeBSD archive includes the command-line tool and MCP server without the desktop GUI.</li>
+              </ul>
+
+              <div class="action-row">
+                <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/tag/v0.1.0-beta.4">View v0.1.0-beta.4 assets on GitHub <span aria-hidden="true">↗</span></a>
+                <a class="button secondary" href="manual/latest/get-started.html#verifying-downloads">Install and verify downloads <span aria-hidden="true">→</span></a>
+              </div>
+            </div>
+          </details>
+        </section>
+
+        <section id="v0-1-0-beta-3" class="release-entry" aria-labelledby="beta-3-title" tabindex="-1">
+          <p class="eyebrow">Earlier release · 2026-12-08</p>
+          <h2 id="beta-3-title">CurveBook Beta v0.1.0-beta.3 (and v0.1.0-beta.2)</h2>
+          <p>This release brings a calmer desktop workspace, 10 built-in workflow examples with matching tutorials, modern statistical and plotting methods, and native-reviewed Spanish and Danish translations.</p>
+
+          <details class="release-drawer">
+            <summary>Read full v0.1.0-beta.3 &amp; beta.2 release notes</summary>
+            <div class="release-drawer-body">
+              <h3>Action needed (CLI &amp; MCP automation users)</h3>
+              <ul>
+                <li><strong>Legacy parameter aliases removed:</strong> Live CLI, MCP, and control calls now require canonical parameter names instead of the deprecated aliases that warned in v0.1.0-beta.1. Saved project files, crash-recovery journals, and batch scripts continue to work unchanged.</li>
+              </ul>
+
+              <h3>A calmer, faster desktop workspace</h3>
+              <ul>
+                <li><strong>Redesigned navigation and chrome:</strong> A cleaner menu bar, a captioned toolbar with crisp Material Symbols icons, an optional Compact Toolbar mode, and a structured status bar with live zoom readouts.</li>
+                <li><strong>Cleaner visual scanning:</strong> Modern switches and tick sliders, unified top chrome on macOS, two-color graph thumbnails, and per-plot icons in the Project Navigator.</li>
+                <li><strong>Toolbar galleries:</strong> Inline Graph Type and Palette popover galleries let you switch plot styles and color schemes without leaving the canvas.</li>
+                <li><strong>Sharper graphs and faster plotting:</strong> Graph text now uses native OS system fonts for publication typography. Dense scatter plots render faster, XY clipping is fixed, and split panes auto-fit cleanly.</li>
+                <li><strong>Printing and slide export:</strong> Ordinary Copy on a figure puts a slide-ready bundle on your clipboard. The Print dialog opens your OS print sheet directly, and Export Figure adds clean width and grayscale options.</li>
+              </ul>
+
+              <h3>10 built-in workflow examples &amp; tutorials</h3>
+              <ul>
+                <li><strong>Ready-to-open examples:</strong> Open 10 editable lab projects directly from the Welcome Hub, including 4PL dose-response, Kaplan–Meier survival, ANOVA, and linear regression.</li>
+                <li><strong>Matching walkthroughs:</strong> Every example links to a step-by-step guide on the <a href="tutorials.html">Tutorials</a> page, paired with full-site search across the manual.</li>
+              </ul>
+
+              <h3>New statistical methods &amp; publication graphics</h3>
+              <ul>
+                <li><strong>Bootstrap estimation plots:</strong> Gardner–Altman and Cumming multi-group layouts (shared control, paired, and adjacent pairs) with BCa half-violins.</li>
+                <li><strong>Omics-scale volcano plots:</strong> Scales to 20,000+ points with natural-unit cutoffs, non-overlapping label repulsion, leader lines, pinned labels, and hybrid vector/300-DPI export.</li>
+                <li><strong>Scientific color palettes:</strong> Built-in perceptually uniform Crameri colormaps and ColorBrewer categorical palettes.</li>
+                <li><strong>Equivalence testing (TOST):</strong> Two one-sided tests for one-sample, paired, and unpaired comparisons with raw or standardized bounds and plain-language decisions.</li>
+                <li><strong>Bayes factors for <em>t</em>-tests:</strong> Default JZS Bayes factors with Cauchy prior presets and robustness curves.</li>
+                <li><strong>Bootstrap confidence intervals:</strong> Deterministic percentile and BCa resampling for mean and median differences, Hedges' <em>g</em>, Cliff's delta, and descriptive medians.</li>
+                <li><strong>Counts, rank tests &amp; survival:</strong> Added Negative Binomial (NB2) regression, the Brunner–Munzel unequal-variance rank test with studentized permutation, and restricted mean survival time (RMST) for Kaplan–Meier curves.</li>
+                <li><strong>ROC, mixed models &amp; multiplicity:</strong> Added Newcombe score intervals for ROC AUC, AR(1) residual covariance with AIC/BIC comparison in mixed models, and Hochberg and Hommel <em>p</em>-value adjustments.</li>
+                <li><strong>More desktop analyses:</strong> Two-way repeated-measures ANOVA sphericity, Row Statistics, and Fraction of Total are now available directly through menus and dialogs.</li>
+                <li><strong>Independent verification:</strong> Statistical, fitting, and transform methods were re-verified against pinned independent R and Python reference scripts with expanded null-calibration and invariance checks.</li>
+              </ul>
+
+              <h3>Smoother everyday lab workflows</h3>
+              <ul>
+                <li><strong>Configure before running:</strong> Every Analyze menu item opens its settings dialog first, with hover help explaining multiple-comparison and confidence-interval choices.</li>
+                <li><strong>Connected fits and brackets:</strong> Curve fits draw directly on linked XY graphs with inspector controls. Pairwise significance brackets now live under Annotations with one-click actions.</li>
+                <li><strong>Smarter tables and undo:</strong> Reshape long-format tables with explicit variable roles in Extract &amp; Rearrange, persist live-link import reshapes and missing-value sentinels, edit subcolumn modes in place, and undo repeated inspector tweaks in one step.</li>
+                <li><strong>Excluded-cell visibility:</strong> Excluded source cells are highlighted on result sheets and in the Table Inspector.</li>
+                <li><strong>Safer files and live imports:</strong> Five more imported <code>.prism</code> designs recompute live. Deleting sheets with dependents asks for confirmation, Open a File remembers recent locations, macOS Open With works natively, and unsaved work stays recoverable even if a journal write fails.</li>
+              </ul>
+
+              <h3>Languages, accessibility &amp; ecosystem</h3>
+              <ul>
+                <li><strong>Reviewed translations:</strong> Spanish and Danish completed native-speaker scientific review and are no longer marked Draft. Inspector labels are now translated across locales.</li>
+                <li><strong>Keyboard accessibility:</strong> Improved keyboard navigation in results tables and the Project Navigator tree, clearer per-window notices, and accessible labels on excluded-cell badges.</li>
+                <li><strong>Easier setup &amp; citation:</strong> Install on macOS with Homebrew or on Windows from the <a href="https://apps.microsoft.com/detail/9PJ2H7W5LDWJ">Microsoft Store</a>, connect AI assistants with one-click <code>.mcpb</code> bundles, and copy a ready-made citation with CurveBook's Zenodo DOI from the streamlined About dialog.</li>
+              </ul>
+
+              <h3>Known issues</h3>
+              <ul>
+                <li><strong>Unsigned Windows installers:</strong> Standalone Windows <code>.msi</code> installers cannot be code-signed, so SmartScreen warns and Smart App Control may block them. Use the signed <a href="https://apps.microsoft.com/detail/9PJ2H7W5LDWJ">Microsoft Store</a> app instead. See <a href="manual/latest/troubleshooting.html#known-issues">Troubleshooting</a>.</li>
+                <li><strong>Draft translations:</strong> Interface languages other than English, Spanish, and Danish still carry a Draft label until native scientific review finishes.</li>
+                <li><strong>FreeBSD scope:</strong> The FreeBSD archive includes the command-line tool and MCP server without the desktop GUI.</li>
+              </ul>
+
+              <h3>Hotfix notes (v0.1.0-beta.3 vs v0.1.0-beta.2)</h3>
+              <p><code>v0.1.0-beta.3</code> is a hotfix release on top of <code>v0.1.0-beta.2</code> with two targeted startup fixes:</p>
+              <ul>
+                <li><strong>Linux <code>x86_64</code> AppImage compatibility:</strong> Built on Ubuntu 24.04 (<code>glibc 2.39</code>) instead of Ubuntu 26.04 (<code>glibc 2.43</code>) so the AppImage launches cleanly on Ubuntu 24.04 LTS, Debian 12/13, Fedora, and other mainstream distributions.</li>
+                <li><strong>macOS &amp; desktop startup recovery:</strong> If an unreadable or newer-schema file exists in the crash-recovery folder, CurveBook preserves it untouched, starts normally in an isolated recovery directory, and shows a plain-language warning instead of failing to open.</li>
+              </ul>
+
+              <div class="action-row">
+                <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/tag/v0.1.0-beta.3">View v0.1.0-beta.3 assets on GitHub <span aria-hidden="true">↗</span></a>
+                <a class="button secondary" href="manual/latest/get-started.html#verifying-downloads">Install and verify downloads <span aria-hidden="true">→</span></a>
+              </div>
+            </div>
+          </details>
+        </section>
+
+        <section id="v0-1-0-beta-1" class="release-entry" aria-labelledby="beta-1-title" tabindex="-1">
           <p class="eyebrow">Earlier release · 2026-11-30</p>
           <h2 id="beta-1-title">CurveBook Beta v0.1.0-beta.1</h2>
           <p>The first public Beta of CurveBook for macOS, Windows, and Linux, plus a command-line archive for FreeBSD.</p>
-          <details>
+          <details class="release-drawer">
             <summary>Read full v0.1.0-beta.1 release notes</summary>
-            <ul>
-              <li><strong>Full linked desktop workspace:</strong> Enter data in tables, run statistical analyses, fit curves, build publication graphs and multi-panel layouts, and export SVG, PDF, PNG, TIFF, and EMF files. Edits recalculate downstream results and graphs automatically.</li>
-              <li><strong>Open existing lab files:</strong> Import <code>.pzfx</code> and <code>.prism</code> files with tables, replicates, and exclusions intact. Common analysis designs recalculate live, while other saved results open as read-only snapshots.</li>
-              <li><strong>Curve fitting and biostatistics:</strong> Shipped 170 built-in fit equations plus custom, implicit, and ODE models with fit diagnostics and ROUT outlier marking, alongside <em>t</em>-tests, ANOVA, ANCOVA, mixed models, survival and Cox regression, contingency tables, ROC curves, and PCA.</li>
-              <li><strong>Notarized macOS and verifiable builds:</strong> Signed and notarized universal macOS installer, Windows and Linux desktop packages, SHA-256 checksums, CycloneDX SBOM, and GitHub build attestations.</li>
-              <li><strong>Automation and website:</strong> Bundled command-line tool and MCP server for AI assistants, 14 draft interface languages, and the launch of the online manual.</li>
-            </ul>
-            <p><a href="https://github.com/HauserGroup/curvebook/releases/tag/v0.1.0-beta.1">View v0.1.0-beta.1 on GitHub <span aria-hidden="true">↗</span></a></p>
+            <div class="release-drawer-body">
+              <ul>
+                <li><strong>Full linked desktop workspace:</strong> Enter data in tables, run statistical analyses, fit curves, build publication graphs and multi-panel layouts, and export SVG, PDF, PNG, TIFF, and EMF files. Edits recalculate downstream results and graphs automatically.</li>
+                <li><strong>Open existing lab files:</strong> Import <code>.pzfx</code> and <code>.prism</code> files with tables, replicates, and exclusions intact. Common analysis designs recalculate live, while other saved results open as read-only snapshots.</li>
+                <li><strong>Curve fitting and biostatistics:</strong> Shipped 170 built-in fit equations plus custom, implicit, and ODE models with fit diagnostics and ROUT outlier marking, alongside <em>t</em>-tests, ANOVA, ANCOVA, mixed models, survival and Cox regression, contingency tables, ROC curves, and PCA.</li>
+                <li><strong>Notarized macOS and verifiable builds:</strong> Signed and notarized universal macOS installer, Windows and Linux desktop packages, SHA-256 checksums, CycloneDX SBOM, and GitHub build attestations.</li>
+                <li><strong>Automation and website:</strong> Bundled command-line tool and MCP server for AI assistants, 14 draft interface languages, and the launch of the online manual.</li>
+              </ul>
+              <p><a href="https://github.com/HauserGroup/curvebook/releases/tag/v0.1.0-beta.1">View v0.1.0-beta.1 on GitHub <span aria-hidden="true">↗</span></a></p>
+            </div>
           </details>
         </section>
       </div>

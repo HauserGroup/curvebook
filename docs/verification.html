@@ -53,7 +53,7 @@
     </header>
 
     <main id="main" tabindex="-1">
-      <div class="overview doc-body">
+      <div class="overview doc-body is-prose">
         <nav class="breadcrumbs" aria-label="Breadcrumb" itemscope itemtype="https://schema.org/BreadcrumbList">
           <span itemprop="itemListElement" itemscope itemtype="https://schema.org/ListItem"><a itemprop="item" href="./"><span itemprop="name">Home</span></a><meta itemprop="position" content="1"></span>
           <span aria-hidden="true">/</span>
@@ -63,14 +63,12 @@
         <section id="summary" aria-labelledby="page-title" tabindex="-1">
           <h1 id="page-title">Statistical verification and benchmarks</h1>
           <p class="lead">Every statistical test, curve-fitting routine, and transform in <strong>CurveBook</strong> is implemented from peer-reviewed literature and checked automatically against certified reference benchmarks. Nothing is treated as a black box.</p>
-          <nav class="toc" aria-label="On this page">
-            <p class="toc-title">On this page</p>
-            <ul>
-              <li><a href="#nist-strd">NIST StRD certified datasets</a></li>
-              <li><a href="#oracles">Independent R, Python, and high-precision checks</a></li>
-              <li><a href="#edge-cases">Edge cases and numerical stability</a></li>
-              <li><a href="#audit">Inspect and rerun the checks yourself</a></li>
-            </ul>
+          <nav class="release-jump" aria-label="On this page">
+            <span class="release-jump-label">On this page</span>
+            <a href="#nist-strd">NIST StRD</a>
+            <a href="#oracles">R &amp; Python oracles</a>
+            <a href="#edge-cases">Edge cases</a>
+            <a href="#audit">Inspect &amp; rerun</a>
           </nav>
         </section>
 

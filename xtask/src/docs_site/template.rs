@@ -660,7 +660,7 @@ pub fn render_not_found_page(base_path: &str) -> String {
     write_main_site_header(&mut out, base_path, base_path, &format!("{base_path}manual/latest/index.html"), false);
     let _ = write!(
         out,
-        "    <main id=\"main\" tabindex=\"-1\">\n      <article class=\"overview doc-body\">\n        <p class=\"eyebrow\">HTTP 404</p>\n        <h1 id=\"page-title\" tabindex=\"-1\">Page not found.</h1>\n        <p class=\"lead\">The page you requested does not exist on the CurveBook site, or it moved when documentation URLs were updated.</p>\n        <div class=\"action-row\">\n          <a class=\"button primary\" href=\"{b}\">CurveBook home</a>\n          <a class=\"button secondary\" href=\"{b}manual/latest/get-started.html\">Get started <span aria-hidden=\"true\">→</span></a>\n        </div>\n        <h2>Helpful links</h2>\n        <ul>\n"
+        "    <main id=\"main\" tabindex=\"-1\">\n      <article class=\"overview doc-body is-prose\">\n        <p class=\"eyebrow\">HTTP 404</p>\n        <h1 id=\"page-title\" tabindex=\"-1\">Page not found.</h1>\n        <p class=\"lead\">The page you requested does not exist on the CurveBook site, or it moved when documentation URLs were updated.</p>\n        <div class=\"action-row\">\n          <a class=\"button primary\" href=\"{b}\">CurveBook home</a>\n          <a class=\"button secondary\" href=\"{b}get-started.html\">Get started <span aria-hidden=\"true\">→</span></a>\n        </div>\n        <h2>Helpful links</h2>\n        <ul>\n"
     );
     for (rel, link_html, desc) in [
         ("manual/latest/get-started.html", "Install CurveBook", "installers, checksums, and first run."),

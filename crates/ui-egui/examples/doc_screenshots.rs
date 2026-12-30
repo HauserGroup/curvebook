@@ -13,10 +13,9 @@
 //!   (Navigator + Page Layout Composer open, Family closed) with linked panels `A`
 //!   and `B`, physical millimeter rulers, visual scale bar, and embedded summary table.
 //! - `workspace-anova-results.png`: Light theme Split Workspace (`Results + Graph`
-//!   split demonstration, Navigator + Results Interpret Inspector open, Family closed)
-//!   with multi-tab One-Way ANOVA `ResultSheet` (Tukey multiple comparisons,
-//!   assumption checks in Interpret) and linked Column graph with Compact Letter
-//!   Display and significance brackets.
+//!   split demonstration, collapsed side rails, Family closed) with multi-tab
+//!   One-Way Welch ANOVA `ResultSheet` (Games-Howell multiple comparisons) and
+//!   linked categorical Column graph with Compact Letter Display.
 //! - `specimen-{light,dark,high-contrast}.png`: Design-system widget specimens.
 //! - `tutorial-step{1,3,4,5,6}-*.png`: Full-window (1440×900) Light-theme desktop app
 //!   screenshots for the Getting Started tutorial.
@@ -396,15 +395,15 @@ fn build_split_fit_png(cli: &CliArgs) -> Result<Vec<u8>, Box<dyn Error>> {
 }
 
 fn build_synthetic_anova_sheet(id: &str) -> Result<DataSheet, Box<dyn Error>> {
-    // Clean-room synthetic treatment-response cohorts with heteroscedastic high-dose spread
-    // so Brown-Forsythe emits a real QOL-7 assumption warning alongside Tukey post-hoc groups.
+    // Clean-room synthetic categorical cohorts with heteroscedastic Mutant B spread
+    // so Welch's ANOVA and Games-Howell post-hoc comparisons fire naturally.
     let groups = [
-        ("Vehicle", [11.8_f64, 12.6, 11.2, 12.4, 13.0, 11.5]),
-        ("10 nM", [28.4, 30.8, 27.1, 29.5, 31.2, 28.0]),
-        ("100 nM", [61.2, 65.8, 59.4, 64.1, 66.5, 60.8]),
-        ("1 uM", [58.0, 86.4, 54.2, 88.9, 62.5, 81.0]),
+        ("Control", [19.8_f64, 23.4, 21.1, 24.0, 20.5, 22.8, 21.6, 23.1]),
+        ("Mutant A", [42.1, 48.5, 44.8, 49.2, 43.6, 46.9, 45.2, 47.4]),
+        ("Mutant B", [56.0, 88.2, 62.4, 85.1, 69.5, 79.8, 59.3, 91.4]),
+        ("Rescue", [21.4, 26.8, 23.5, 27.9, 22.2, 25.6, 24.1, 26.3]),
     ];
-    let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, groups.len(), 6)?;
+    let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, groups.len(), 8)?;
     for (col, (label, vals)) in groups.iter().enumerate() {
         let ds = table.data_sets.get_mut(col).ok_or("missing ANOVA dataset")?;
         ds.title = String::from(*label);
@@ -413,7 +412,7 @@ fn build_synthetic_anova_sheet(id: &str) -> Result<DataSheet, Box<dyn Error>> {
             *cell = Cell::number(val);
         }
     }
-    Ok(DataSheet::new(SheetId::new(id), "Treatment Cohorts", TableArchetype::Column(table))?)
+    Ok(DataSheet::new(SheetId::new(id), "Genotype Cohorts", TableArchetype::Column(table))?)
 }
 
 fn build_anova_results_app() -> Result<UiApp, Box<dyn Error>> {
@@ -429,7 +428,7 @@ fn build_anova_results_app() -> Result<UiApp, Box<dyn Error>> {
             "sheet_id": "anova-oneway",
             "source_sheet_id": "col-anova",
             "kind": "one_way_anova",
-            "title": "One-Way ANOVA (Tukey)",
+            "title": "One-Way ANOVA (Welch)",
             "multiplicity": "tukey",
             "compute_effect_sizes": true
         }),
@@ -441,7 +440,7 @@ fn build_anova_results_app() -> Result<UiApp, Box<dyn Error>> {
             "sheet_id": "g-anova",
             "data_sheet_id": "col-anova",
             "kind": "column",
-            "title": "Treatment Response"
+            "title": "Cohort Activity"
         }),
     )?;
     app.execute_command(
@@ -449,8 +448,8 @@ fn build_anova_results_app() -> Result<UiApp, Box<dyn Error>> {
         json!({
             "sheet_id": "g-anova",
             "frame_preset": "open_l",
-            "x_axis": { "title": "Treatment Group" },
-            "y_axis": { "title": "Activation (%)", "min": 0.0, "max": 125.0, "major_tick_interval": 25.0 }
+            "x_axis": { "title": "Genotype" },
+            "y_axis": { "title": "Activity (%)", "min": 0.0, "max": 110.0, "major_tick_interval": 25.0 }
         }),
     )?;
     app.execute_command(
@@ -458,22 +457,10 @@ fn build_anova_results_app() -> Result<UiApp, Box<dyn Error>> {
         json!({
             "sheet_id": "g-anova",
             "spec": {
-                "title": "Activation",
-                "canvas_size_pt": { "width": 336.0, "height": 296.0 },
+                "title": "Activity by Genotype",
+                "canvas_size_pt": { "width": 390.0, "height": 320.0 },
                 "legend": { "visible": false }
             }
-        }),
-    )?;
-    app.execute_command(
-        "graph.addComparisonBrackets",
-        json!({
-            "sheet_id": "g-anova",
-            "result_sheet_id": "anova-oneway",
-            "significant_only": true,
-            "style": "square",
-            "label_mode": "stars",
-            "font_size_pt": 8.0,
-            "bracket_step_pt": 15.0
         }),
     )?;
     app.execute_command(
@@ -482,9 +469,9 @@ fn build_anova_results_app() -> Result<UiApp, Box<dyn Error>> {
             "sheet_id": "g-anova",
             "result_sheet_id": "anova-oneway",
             "enabled": true,
-            "pairwise_display_mode": "brackets_and_compact_letter_display",
-            "font_size_pt": 9.0,
-            "offset_pt": 5.0
+            "pairwise_display_mode": "compact_letter_display_only",
+            "font_size_pt": 9.5,
+            "offset_pt": 6.0
         }),
     )?;
 
@@ -495,11 +482,11 @@ fn build_anova_results_app() -> Result<UiApp, Box<dyn Error>> {
     let posthoc_idx = doc_snap.result_sheet(&anova_id).and_then(|rs| rs.tabs.iter().position(|t| t.id == "multiple-comparisons")).unwrap_or(0);
     app.canvas_dialogs.result_view.active_tab_index = posthoc_idx;
 
-    app.nav.navigator_open = true;
-    app.nav.inspector_open = true;
+    app.nav.navigator_open = false;
+    app.nav.inspector_open = false;
     app.family_open = false;
     app.split.enabled = true;
-    app.split.set_ratio(0.62);
+    app.split.set_ratio(0.54);
     app.split.primary_sheet_id = Some(anova_id);
     app.split.secondary_sheet_id = Some(SheetId::new("g-anova"));
     app.sync_views();

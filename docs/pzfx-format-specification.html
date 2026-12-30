@@ -86,35 +86,35 @@
           <h2 id="archive-container-title"><code>.prism</code> ZIP container layout</h2>
           <p>Every valid <code>.prism</code> archive observed on Zenodo is a standard ZIP archive that uses Deflate compression (method <code>8</code>), UTF-8 entry names, and forward slashes. None of them uses ZIP64. Across 165 deposits, the corpus contains 978 valid v10/v11 archives (960 unique archives after deduplication) and 979 readable ZIP files in total; 4 files have no ZIP end-of-central-directory (EOCD) record, and 686 unique deduplicated archives contain analyses. Entry paths are keyed by opaque sheet and table UIDs that <code>document.json</code> declares:</p>
           <pre><code>study.prism (ZIP, Deflate method 8)
-├── document.json                           # @class="Document", formatVersion, sheets.*, sheetAttributesMap
+├── document.json                         # @class="Document", formatVersion, sheets.*, sheetAttributesMap
 ├── data/
 │   ├── sheets/&lt;sheetUid&gt;/
-│   │   ├── sheet.json                      # @class="DataSheet", table.uid, format, dataFormat, xDataSetFormat, flags
-│   │   └── floating_notes/&lt;noteUid&gt;.json   # optional @class="FloatingNote" sticky notes on data sheets
+│   │   ├── sheet.json                    # @class="DataSheet", table.uid, format, dataFormat, flags
+│   │   └── floating_notes/&lt;noteUid&gt;.json # optional @class="FloatingNote" sticky notes on data sheets
 │   ├── tables/&lt;tableUid&gt;/
-│   │   ├── content.json                    # { $id, numberOfColumns, numberOfRows, version }
-│   │   ├── data.csv                        # headerless RFC-4180 CSV (no headers, no exclusion flags)
-│   │   └── data.dt                         # undocumented 128-bit raw-byte digest of data.csv (keyed, salted, or custom)
-│   └── sets/&lt;setUid&gt;.json                  # @class="DataSet" | "VariableDataSet" | "SubColumnTitlesDataSet"
-├── info/&lt;infoUid&gt;/sheet.json               # experimentDate, constants[], notesText (string or rich-text object)
+│   │   ├── content.json                  # { $id, numberOfColumns, numberOfRows, version }
+│   │   ├── data.csv                      # headerless RFC-4180 CSV (no headers, no exclusion flags)
+│   │   └── data.dt                       # undocumented 128-bit digest of data.csv (keyed/salted)
+│   └── sets/&lt;setUid&gt;.json                # @class="DataSet" | "VariableDataSet" | "SubColumnTitlesDataSet"
+├── info/&lt;infoUid&gt;/sheet.json             # experimentDate, constants[], notesText (string or rich text)
 ├── analyses/&lt;analysisUid&gt;/
-│   ├── sheet.json                          # analysisClass, inputSheets[], resultSheets[], preferredResultSheet
-│   ├── parameters.json                     # { version, content } analysis configuration
-│   ├── parameters.dt                       # undocumented 128-bit raw-byte digest of parameters.json (keyed, salted, or custom)
-│   ├── results.json                        # { version, content } structured raw analysis output
-│   └── result_sheets/&lt;rsUid&gt;.json          # indirection hop: { uid, name, dataSheet: &lt;viewSheetUid&gt; }
+│   ├── sheet.json                        # analysisClass, inputSheets[], resultSheets[], preferredResultSheet
+│   ├── parameters.json                   # { version, content } analysis configuration
+│   ├── parameters.dt                     # undocumented 128-bit digest of parameters.json (keyed/salted)
+│   ├── results.json                      # { version, content } structured raw analysis output
+│   └── result_sheets/&lt;rsUid&gt;.json        # indirection hop: { uid, name, dataSheet: &lt;viewSheetUid&gt; }
 ├── graphs/&lt;graphUid&gt;/
-│   ├── sheet.json                          # sheet metadata only (inputDataSets, floatingNotes, mediaCollection)
-│   ├── data.bin                            # PCFFGRA4 — undocumented binary graph payload
-│   └── preview.png                         # optional raster thumbnail (200 observed across 6,978 graphs)
+│   ├── sheet.json                        # sheet metadata only (inputDataSets, floatingNotes, media)
+│   ├── data.bin                          # PCFFGRA4 — undocumented binary graph payload
+│   └── preview.png                       # optional raster thumbnail (200 observed across 6,978 graphs)
 ├── layouts/&lt;layoutUid&gt;/
-│   ├── sheet.json                          # sheet metadata only (linkedGraphSheets, mediaCollection)
-│   ├── data.bin                            # PCFFGRA4 — undocumented binary layout payload
-│   └── preview.png                         # optional raster thumbnail (3 observed across 592 layouts)
-├── media/&lt;mediaUid&gt;.{pdf,emf,png,svg,wmf}  # embedded raster or vector media
+│   ├── sheet.json                        # sheet metadata only (linkedGraphSheets, mediaCollection)
+│   ├── data.bin                          # PCFFGRA4 — undocumented binary layout payload
+│   └── preview.png                       # optional raster thumbnail (3 observed across 592 layouts)
+├── media/&lt;mediaUid&gt;.{pdf,emf,png,svg,wmf} # embedded raster or vector media
 └── misc/
-    ├── used_fonts.bin                      # PCFF — undocumented binary font table (933 / 960 deduplicated valid archives)
-    └── &lt;uid&gt;.bin                           # opaque binary struct (18 00 00 00 ...) — undocumented auxiliary record</code></pre>
+    ├── used_fonts.bin                    # PCFF — undocumented binary font table (933 / 960 archives)
+    └── &lt;uid&gt;.bin                         # opaque binary struct (18 00 00 00 ...) — auxiliary record</code></pre>
 
           <h3>Observed JSON schema keys</h3>
           <div class="table-wrap">
