@@ -1,7 +1,7 @@
 # Feature Specification 01 — Scientific Correctness & Transparent Reporting
 
 > **Status:** Engineering-ready specification (Tier 3 internal spec).
-> **Scope:** Pillar 1 of CurveBook — statistical correctness, estimation-first uncertainty reporting, assumption & omission transparency, diagnostic plotting, reproducible planning/simulation, and figure–analysis provenance integrity across **100 committed unique capabilities** (**35 Before 1.0 (`Pre-1.0`)** freeze-critical [`17` Release Blockers + `18` Freeze Foundations] + **65 After 1.0 (`1.x`)** committed enhancements).
+> **Scope:** Pillar 1 of CurveBook — statistical correctness, estimation-first uncertainty reporting, assumption & omission transparency, diagnostic data contracts, reproducible planning/simulation, and figure–analysis provenance integrity across **98 committed unique capabilities** (**31 Before 1.0 (`Pre-1.0`)** proposed freeze-critical candidates [`14` Release Blockers + `17` Freeze Foundations] + **67 After 1.0 (`1.x`)** committed enhancements).
 > **Normative language:** **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, and **MAY** follow RFC 2119 / RFC 8174.
 
 ---
@@ -19,9 +19,17 @@ Experimental bench scientists work primarily with small, noisy datasets (*n* = 3
 
 | Release Scope | Capabilities | Focus |
 |---|---:|---|
-| **Before 1.0 (`Pre-1.0`)** — Workstreams A1–A7 | **35** *(17 Blockers, 18 Foundations)* | Freeze-critical correctness bugs (`km.rs:355`, Kruskal–Wallis `None`, apparent vs. external ROC AUC), missing CIs/SEs/dfs, diagnostics-only pooled residuals & diagnostic plots, survival accounting & scaled Schoenfeld residuals, linear/nonlinear fit honesty, unified SE-aware precision, and prospective power wording & seeds. *(Visual figure defaults, live brackets/CLDs, omission banners, and `GraphSheet` freezing are canonically owned by [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md).)* |
-| **After 1.0 (`1.x`)** — Workstreams B1–B8 | **65** | Integrated `SP5.4` manual-exclusion sensitivity comparison (`R26.12`), exact small-sample nonparametric *P*-values, ANOVA/mixed-model means & effect sizes, Deming/GLM/ROC/Cox reporting depth, nonlinear QC & correlation matrices, multivariate scaling/loadings/seeds, additive 2D MDE & nested power tables, diagnostic figure parity, and live-linked result/equation annotations. *(Algebraically redundant `1/HR` reciprocal ratios are declined per [`boundaries-and-non-goals.md` §3.5](boundaries-and-non-goals.md#35-not-an-estimator-proliferation-or-legacy-quirk-museum).)* |
-| **Total** | **100** | Complete Pillar 1 specification implementable standalone without external reference notes. |
+| **Before 1.0 (`Pre-1.0`)** — Workstreams A1–A7 *(Proposed Candidates)* | **31** *(14 Blockers, 17 Foundations)* | Freeze-critical correctness bugs (`km.rs:355`, apparent vs. external logistic ROC AUC), missing CIs/SEs/dfs, model-appropriate residual definitions & `Residuals` tabs, survival accounting, linear/nonlinear fit honesty (`FitStatus::PerfectFit` incl. `df > 0, SSE = 0`), unified SE-aware precision, and prospective power unequal allocation & seeds. *(Diagnostic plot rendering/gallery exposure [`FIG-A5`, `FIG-B15`], visual figure defaults, live brackets/CLDs, omission banners, and `GraphSheet` freezing are canonically owned by [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md).)* |
+| **After 1.0 (`1.x`)** — Workstreams B1–B8 | **67** | Integrated `SP5.4` manual-exclusion sensitivity comparison (`R26.12`), exact small-sample nonparametric *P*-values, ANOVA/mixed-model means & effect sizes, Deming/GLM/ROC/Cox reporting depth (including Cox scaled Schoenfeld residuals table `SC-B6.7` aligned with `03` `FIG-B15`), nonlinear QC & correlation matrices, multivariate scaling/loadings/seeds, additive 2D MDE, nested power tables & `"AchievedPower"` scalar-key/rounding-note cleanup (`SC-B7.11`), diagnostic figure parity, and live-linked result/equation annotations. *(Algebraically redundant `1/HR` reciprocal ratios are declined per [`boundaries-and-non-goals.md` §3.5](boundaries-and-non-goals.md#35-not-an-estimator-proliferation-or-legacy-quirk-museum).)* |
+| **Total** | **98** | Complete Pillar 1 specification implementable standalone without external reference notes. |
+
+### Already Shipped on `main` (Verified)
+
+The following items previously drafted under `Before 1.0` are verified shipped on `main` and have been removed from pending `Before 1.0` counts:
+- **Kruskal–Wallis `MultiplicityMethod::None` skips Dunn post-hoc comparisons** *(formerly `SC-A2.2`)*: shipped in PR `#763` (`40e0aa218`, `crates/stats-anova/src/sheet/one_way/mod.rs`).
+- **`plot_function_only` emits `FitStatus::NotFitted` (never `"Converged"`)** *(formerly `SC-A4.7`)*: shipped in PR `#763` (`40e0aa218`, `crates/fit-models/src/error.rs:26`, `crates/fit/src/solver/fit.rs`).
+- **Core `"Power at n = ..."` wording & `POWER_PLANNING_ONLY_NOTE` (`SPD8`)** *(formerly `SC-A7.1`)*: shipped and tested across `crates/stats-power/src/power/mod.rs:532-558` and desktop Power Studio; only the minor remaining cleanup (retiring the internal `"AchievedPower"` scalar key at `crates/stats-power/src/power/sheet.rs:877` + adding the one-sentence integer-rounding explanation) is tracked under `After 1.0` (`SC-B7.11`).
+- **Contingency `"Wilson-Brown"` -> `"Wilson score"` UI label**: shipped in PR `#763` (`40e0aa218`, `crates/ui-egui/src/egui_shell/stats_modals/contingency.rs:206,376`).
 
 ---
 
@@ -55,49 +63,47 @@ CurveBook **MUST NOT** implement or reintroduce any of the following practices (
 
 ---
 
-## 3. Before 1.0 (`Pre-1.0`) Freeze-Critical Requirements (35 Capabilities)
+## 3. Before 1.0 (`Pre-1.0`) Freeze-Critical Requirements (31 Capabilities)
 
-Every Before 1.0 (`Pre-1.0`) requirement MUST satisfy `AGENTS.md` §1 (`D1` citation + degenerate edge-case handling + independent oracle verification, zero `unsafe`, zero panics) and `SP4.3` (saved projects reopen identically). Strictly binary **Before 1.0** vs. **After 1.0** scope applies with zero calendar or effort estimates; each item below is classified by **Delivery Role** (`Blocker` = active statistical/reporting bug or missing primary uncertainty that blocks `1.0`; `Foundation` = schema, default, or diagnostic foundation frozen before `1.0`), code-verified **Current State** (`missing` / `partial` / `shipped-verify`), and **Roadmap ID** (`R<m>.<n>` or `new`).
+Every Before 1.0 (`Pre-1.0`) requirement MUST satisfy `AGENTS.md` §1 (`D1` citation + degenerate edge-case handling + independent oracle verification, zero `unsafe`, zero panics) and `SP4.3` (saved projects reopen identically). Strictly binary **Before 1.0** vs. **After 1.0** scope applies with zero calendar or effort estimates; each item below is classified by **Delivery Role** (`Blocker` = active statistical/reporting bug or missing primary uncertainty that blocks `1.0`; `Foundation` = schema, default, or diagnostic foundation frozen before `1.0`), code-verified **Current State** (`missing` / `partial`), and **Roadmap ID** (`R<m>.<n>` or `new`).
 
-### Before 1.0 Delivery Inventory (17 Blockers, 18 Foundations)
+### Proposed `Before 1.0` Candidates — Delivery Inventory (14 Blockers, 17 Foundations)
 
-| ID | Workstream | Summary | Delivery Role | Current State | Roadmap ID |
+> **Adoption status:** Entries below are **proposed `Before 1.0` candidates** pending adoption into `R14.9` in a dedicated follow-up [`docs/ROADMAP.md`](../ROADMAP.md) PR (zero calendar or effort estimates).
+
+| ID | Workstream | Summary *(with code-audit pointers where helpful)* | Delivery Role | Current State | Roadmap ID |
 |---|---|---|---|---|---|
 | `SC-A1.1` | A1 | 2×2 interaction contrast with SE, CI, *t*, df, and *P* | `Foundation` | `missing` | `new` |
 | `SC-A1.2` | A1 | Automatic `Group Descriptives` tab across all ANOVA variants | `Foundation` | `missing` | `new` |
 | `SC-A1.3` | A1 | Per-group descriptives & subject-ID pairing integrity in two-group tests | `Blocker` | `partial` | `new` |
-| `SC-A1.4` | A1 | Per-row SE and marginal CI in `MultipleRowTTests` | `Blocker` | `missing` | `new` |
+| `SC-A1.4` | A1 | Per-row SE & marginal CI in `MultipleRowTTests` *(lognormal/ratio CI exists at `bland_altman.rs:261-265`; standard parametric SE & CI missing)* | `Blocker` | `partial` | `new` |
 | `SC-A1.5` | A1 | Pearson & Spearman correlation CIs in pairwise & matrix sheets | `Blocker` | `partial` | `new` |
 | `SC-A1.6` | A1 | Name constant (zero-variance) variables explicitly in correlation | `Foundation` | `missing` | `new` |
 | `SC-A1.7` | A1 | Explicit `SP10.3` explanations for undefined contingency effect-size CIs | `Blocker` | `missing` | `new` |
 | `SC-A1.8` | A1 | Explicit notes for undefined geometric and harmonic means | `Foundation` | `partial` | `new` |
 | `SC-A1.9` | A1 | Explicit factual notice when AUC averages repeated/tied *X* values | `Blocker` | `partial` | `new` |
-| `SC-A1.10` | A1 | Multiple logistic ROC AUC: apparent (in-sample, omit DeLong *P*) vs. external DeLong + constant-prob `None` CI | `Blocker` | `partial` | `new` |
+| `SC-A1.10` | A1 | Logistic ROC AUC: apparent in-sample AUC (omit inferential CI & *P*) vs. external DeLong + constant-prob `None` CI | `Blocker` | `partial` | `new` |
 | `SC-A2.1` | A2 | Consistent Greenhouse–Geisser $\hat{\varepsilon}$ & adjusted df in 2-/3-way RM ANOVA *(see A2 multiplicity note below)* | `Blocker` | `partial` | `R34.7` |
-| `SC-A2.2` | A2 | Fix Kruskal–Wallis `MultiplicityMethod::None` suppressing pairwise table | `Blocker` | `partial` | `new` |
 | `SC-A3.1` | A3 | Application-wide Cole (2015) SE-aware & significant-digit rounding preference | `Foundation` | `partial` | `R14.9` |
 | `SC-A3.2` | A3 | Application-wide unified `PValueFormat` preference across all result sheets | `Foundation` | `partial` | `R14.9` |
 | `SC-A4.1` | A4 | Ordinary linear regression unconditional slope *F* numerator/denominator df | `Blocker` | `partial` | `new` |
 | `SC-A4.2` | A4 | Ordinary linear regression unconditional analyzed/omitted/excluded counts | `Foundation` | `partial` | `new` |
 | `SC-A4.3` | A4 | Ordinary linear regression fitted equation & Y-intercept $(1-\alpha)$ CI | `Blocker` | `partial` | `new` |
-| `SC-A4.4` | A4 | Omit invalid confidence/prediction bands on ambiguous/perfect/robust/constrained fits | `Blocker` | `partial` | `new` |
+| `SC-A4.4` | A4 | Omit invalid confidence/prediction bands on ambiguous/perfect (incl. `df > 0, SSE = 0`)/robust/constrained fits | `Blocker` | `partial` | `new` |
 | `SC-A4.5` | A4 | Back-transformed $K_i$ with asymmetric CI for `one_site_fit_ki` | `Foundation` | `partial` | `new` |
-| `SC-A4.6` | A4 | `FitStatus::PerfectFit` detection & safe omission of undefined SE/CI/comparisons | `Blocker` | `missing` | `new` |
-| `SC-A4.7` | A4 | `FitStatus::PlottedFromInitialValues` (never `"Converged"`) for un-fitted plots | `Blocker` | `missing` | `new` |
-| `SC-A5.1` | A5 | Uniform pooled-residual Shapiro–Wilk diagnostic across *t*-tests & ANOVA | `Blocker` | `partial` | `new` |
-| `SC-A5.2` | A5 | Structured `Residuals` result tab across one-way & factorial ANOVA | `Foundation` | `partial` | `new` |
-| `SC-A5.3` | A5 | Residual Normal Q–Q plot selectable quartile / identity reference lines | `Foundation` | `partial` | `new` |
-| `SC-A5.4` | A5 | Desktop exposure of `ActualVsPredictedPlot` in Graph Chooser & Diagnostics menu | `Foundation` | `partial` | `new` |
-| `SC-A5.5` | A5 | Desktop exposure of `HomoscedasticityPlot` in Graph Chooser & Diagnostics menu | `Foundation` | `partial` | `new` |
-| `SC-A5.6` | A5 | Cox scaled Schoenfeld residuals table & `SchoenfeldResidualsPlot` (core PH diagnostic) | `Foundation` | `partial` | `new` |
-| `SC-A6.1` | A6 | KM Greenwood SE & undefined boundary CI at $S(t) \in \{0, 1\}$ (fix `km.rs:355` blocker) | `Blocker` | `partial` | `new` |
+| `SC-A4.6` | A4 | `FitStatus::PerfectFit` detection & safe omission of undefined SE/CI/comparisons *(zero-df CIs masked at `crates/fit/src/result/tabs.rs:123`; remaining gap: `FitStatus::PerfectFit` + `df > 0, SSE = 0` unavailable SE/CI & comparison suppression)* | `Blocker` | `partial` | `new` |
+| `SC-A5.1` | A5 | Model-appropriate residual definitions & Shapiro–Wilk calibration caveats across *t*-tests, ANOVA, RM/REML & GLMs | `Blocker` | `partial` | `new` |
+| `SC-A5.2` | A5 | Structured `Residuals` result tab computation across one-way & factorial ANOVA *(table/data owned by `01`; plots owned by `03` `FIG-A5`)* | `Foundation` | `partial` | `new` |
+| `SC-A5.3` | A5 | Residual Normal Q–Q Blom quantile & quartile/identity reference-line contract *(rendering owned by `03` `FIG-A5`)* | `Foundation` | `partial` | `new` |
+| `SC-A5.4` | A5 | `ActualVsPredictedPlot` residual/predicted diagnostic data & `ResultSheet` binding contract *(rendering & gallery exposure owned by `03` `FIG-A5`)* | `Foundation` | `partial` | `new` |
+| `SC-A5.5` | A5 | `HomoscedasticityPlot` residual/predicted diagnostic data & `ResultSheet` binding contract *(rendering & gallery exposure owned by `03` `FIG-A5`)* | `Foundation` | `partial` | `new` |
+| `SC-A6.1` | A6 | KM Greenwood SE & deliberate `None` boundary CI at $S(t) \in \{0, 1\}$ *(`survival/sheet/mod.rs:363-395` masks display CIs; `km.rs:355` still emits `(0.0, 0.0)`/`(1.0, 1.0)` on `KaplanMeierStep` & omits `Greenwood SE`)* | `Blocker` | `partial` | `new` |
 | `SC-A6.2` | A6 | KM per-time `Censored` ($c_i$) column alongside `At Risk` and `Events` | `Foundation` | `partial` | `new` |
 | `SC-A6.3` | A6 | Survival table scale & orientation parity (`Fraction`/`Percent` × `Survival`/`Event`) | `Foundation` | `missing` | `new` |
 | `SC-A6.4` | A6 | Custom text & numeric `event_code`/`censored_code` across survival & Cox | `Foundation` | `partial` | `R34.7` |
 | `SC-A6.5` | A6 | Explicit accounting of blank rows & impossible negative survival times ($t < 0$) | `Blocker` | `partial` | `new` |
-| `SC-A7.1` | A7 | `"Power at n = ..."` label (never `"Achieved power"`) + rounding & planning note | `Blocker` | `shipped-verify` | `R14.9` |
-| `SC-A7.2` | A7 | Desktop Power Studio unequal allocation ratio with single pooled SD | `Foundation` | `partial` | `R34.7` |
-| `SC-A7.3` | A7 | Explicit reproducible `seed: u64` across XY, Column & headless-only 2×2 simulations | `Foundation` | `partial` | `R34.6` |
+| `SC-A7.1` | A7 | Desktop Power Studio unequal allocation ratio with single pooled SD | `Foundation` | `partial` | `R34.7` |
+| `SC-A7.2` | A7 | Explicit reproducible `seed: u64` across XY, Column & headless-only 2×2 simulations | `Foundation` | `partial` | `R34.6` |
 
 > **Code-verified cross-cutting Workstream A2 / `R34.7` status notes (not double-counted above):**
 > - **KM Holm default (`SPD15`, tracked under Workstream A2):** `crates/doc/src/analysis/survival_defaults.rs:105` (`SurvivalAnalysisSpec::default_km_multiplicity_method`, wired in `crates/ui-state` and `crates/engine`) **already defaults** Kaplan–Meier ($\ge 3$ cohorts) to `MultiplicityMethod::HolmBonferroni` (`Current State: shipped-verify` — verify & close `SPD15` doc note). Remaining Workstream A2 multiplicity work is narrowed strictly to exposing `BenjaminiYekutieliFdr` in the desktop survival dialog (`R34.7`) and verifying `MultiplicitySpec::default()`.
@@ -165,24 +171,26 @@ Every Before 1.0 (`Pre-1.0`) requirement MUST satisfy `AGENTS.md` §1 (`D1` cita
 - **Citation:** Yeh & Kwan (1978) *J. Pharmacokinet. Biopharm.* 6:79–98; Bailer (1988) *J. Pharmacokinet. Biopharm.* 16:303–309.
 - **Degenerate Edge Cases:** All *X* identical (0 intervals -> `StatsError::InsufficientSampleSize`), single distinct *X* with replicates, unsorted *X* rows, non-finite *X* or *Y*, replicate count $n_j = 1$ at some timepoints (note that within-timepoint variance is unavailable for Bailer SE).
 
-#### SC-A1.10: Apparent (In-Sample) vs. External-Data ROC AUC Inference in Multiple Logistic Regression (`SP1.1`, `SP3.2`, `SP10.3`, `SPD7`)
+#### SC-A1.10: Apparent (In-Sample) vs. External-Data ROC AUC Inference in Logistic Regression (`SP1.1`, `SP3.2`, `SP10.3`, `SPD7`)
 - **Requirement:** Training-sample ROC evaluation of a fitted logistic regression model produces an optimistic *apparent* AUC, and conventional DeLong (1988) inference does not account for parameter estimation / model fitting on the same outcomes (Chen et al., 2013; `SP3.2`). Multiple logistic regression (`GlmSpec` with Binomial logit family, and aligned with `SimpleLogisticRegression`) MUST separate training-sample evaluation from independent/external evaluation strictly:
-  1. **Training-sample (in-sample) evaluation:** Report an explicitly labelled **`Apparent (in-sample) AUC`** together with its interval explicitly tagged as optimistic / in-sample (e.g., `"Apparent (in-sample) 95% CI — optimistic on training data"`), and **MUST OMIT the DeLong `H0: AUC = 0.5` hypothesis-test *P*-value** (matching `SC-B4.9`'s `SP3.2` optimism guard on data-driven cutpoints).
+  1. **Training-sample (in-sample) evaluation:** Report an explicitly labelled **`Apparent (in-sample) AUC`** accompanied by an explicit optimism warning (e.g., `"Apparent (in-sample) AUC — optimistic on training data; evaluate on independent data for valid inference"`), and **MUST OMIT BOTH inferential confidence intervals AND hypothesis-test *P*-values** until a separately validated internal-validation procedure accounting for model fitting is available (matching `SC-B4.9`'s `SP3.2` optimism guard on data-driven cutpoints).
   2. **Independent / external evaluation data (or pre-specified predictor scores not fit on the same outcomes):** Reserve conventional **DeLong (1988) SE, `(1 − α)` CI, and two-sided `H0: AUC = 0.5` hypothesis-test *P*-value** strictly for independent/external evaluation datasets (or fixed pre-specified risk scores not fit on the same outcomes).
-  3. **Internal validation deferred:** Separately validated internal-validation procedures (optimism-corrected bootstrap or cross-validated AUC) are deferred to **`After 1.0` (`1.x` / `Demand-gated`)** rather than approximated by naive in-sample DeLong inference.
+  3. **Internal validation (`Demand-gated`):** Separately validated internal-validation procedures accounting for model fitting (optimism-corrected bootstrap or cross-validated AUC) are classified strictly as **`Demand-gated`** rather than approximated by naive in-sample DeLong inference.
 - **Definition & Formula:** Given $n_1$ event ($Y=1$) predicted probabilities $\{p_i\}$ and $n_0$ non-event ($Y=0$) predicted probabilities $\{q_j\}$:
   $$\widehat{\text{AUC}} = \frac{1}{n_1 n_0}\sum_{i=1}^{n_1}\sum_{j=1}^{n_0}\psi(p_i, q_j), \quad \psi(p, q) = \mathbb{1}(p > q) + \tfrac{1}{2}\mathbb{1}(p = q)$$
-  DeLong structural components $V_{10}(p_i) = \frac{1}{n_0}\sum_j \psi(p_i, q_j)$ and $V_{01}(q_j) = \frac{1}{n_1}\sum_i \psi(p_i, q_j)$ yield $\widehat{\operatorname{Var}}(\widehat{\text{AUC}}) = \frac{S_{10}}{n_1} + \frac{S_{01}}{n_0}$ where $S_{10}, S_{01}$ are sample variances ($n_1 - 1$, $n_0 - 1$). On **independent/external evaluation data**, report $\text{SE} = \sqrt{\widehat{\operatorname{Var}}(\widehat{\text{AUC}})}$, $z = (\widehat{\text{AUC}} - 0.5)/\text{SE}$, $P = \operatorname{erfc}(|z|/\sqrt{2})$, and CI clamped to $[0, 1]$ (with logit-scale CI option in `crates/stats-categorical/src/roc.rs`). On **training-sample evaluation**, emit the apparent AUC and optimism-tagged apparent interval only and omit the `AUC = 0.5` *P*-value.
-- **Citation:** Chen, Samuelson, Pennello, Gallas & Sahiner (2013) *Stat. Med.* 32:4304–4318 (`PMC3733611`, `10.1002/sim.5835`); DeLong, DeLong & Clarke-Pearson (1988) *Biometrics* 44:837–845 (`10.2307/2531595`).
+  DeLong structural components $V_{10}(p_i) = \frac{1}{n_0}\sum_j \psi(p_i, q_j)$ and $V_{01}(q_j) = \frac{1}{n_1}\sum_i \psi(p_i, q_j)$ yield $\widehat{\operatorname{Var}}(\widehat{\text{AUC}}) = \frac{S_{10}}{n_1} + \frac{S_{01}}{n_0}$ where $S_{10}, S_{01}$ are sample variances ($n_1 - 1$, $n_0 - 1$). On **independent/external evaluation data**, report $\text{SE} = \sqrt{\widehat{\operatorname{Var}}(\widehat{\text{AUC}})}$, $z = (\widehat{\text{AUC}} - 0.5)/\text{SE}$, $P = \operatorname{erfc}(|z|/\sqrt{2})$, and CI clamped to $[0, 1]$ (with logit-scale CI option in `crates/stats-categorical/src/roc.rs`). On **training-sample evaluation**, emit the apparent AUC with optimism warning only and omit inferential SE, CI, and `AUC = 0.5` *P*-value.
+- **Citation:** Chen et al. (2013), *BMC Medical Research Methodology* 13:98 (`doi:10.1186/1471-2288-13-98`, PMC3733611); DeLong, DeLong & Clarke-Pearson (1988) *Biometrics* 44:837–845 (`10.2307/2531595`).
 - **Degenerate Edge Cases:**
-  - **Zero-variance constant predicted probabilities** (e.g., intercept-only model or all $\hat{p}_i$ equal): report **`AUC = 0.5`**, mark SE, CI, and (where applicable) *P*-value as **undefined (`None` / omitted)** with a typed `SP10.3` reason (`"Undefined: zero variance in predicted probabilities (constant predictions)"`) — NEVER emit `[0.5, 0.5]` and NEVER divide by zero.
+  - **Zero-variance constant predicted probabilities** (e.g., intercept-only model or all $\hat{p}_i$ equal): report **`AUC = 0.5`**, mark SE, CI, and (where applicable) *P*-value as **undefined (`None` / omitted)** with a typed `SP10.3` reason (`"Undefined: zero variance in predicted probabilities (constant predictions)"`) — NEVER emit a Wilson fallback or `[0.5, 0.5]` and NEVER divide by zero.
   - $n_1 < 2$ or $n_0 < 2$ -> omit SE/CI/*P* with typed `SP10.3` explanation.
   - Perfect separation ($\widehat{\text{AUC}} = 1.0$ or $0.0$, so $S_{10} = S_{01} = 0$) -> report $\widehat{\text{AUC}}$, omit DeLong SE/CI/*P* and emit explicit `"Perfect separation: nonparametric DeLong variance is zero"` note (`SP10.3`).
   - Tied predicted probabilities handled exactly via the $\frac{1}{2}$ kernel.
 
 ---
 
-### Workstream A2 — Sphericity, Multiplicity Defaults & Nonparametric Integrity (2 Capabilities + Cross-Cutting Multiplicity Contracts)
+### Workstream A2 — Sphericity & Multiplicity Defaults (1 Capability + Cross-Cutting Multiplicity Contracts)
+
+*(Kruskal–Wallis `MultiplicityMethod::None` skipping Dunn post-hoc comparisons — formerly `SC-A2.2` — shipped in PR `#763`, `40e0aa218`, `crates/stats-anova/src/sheet/one_way/mod.rs`.)*
 
 #### SC-A2.1: Consistent Greenhouse–Geisser $\hat{\varepsilon}$ and Adjusted df in Two- and Three-Way RM ANOVA (`SP4.4`, `SP8.1`, `SP8.2`)
 - **Requirement:** Two-way and three-way repeated-measures ANOVA MUST report Greenhouse–Geisser $\hat{\varepsilon}$ (and Huynh–Feldt $\tilde{\varepsilon}$ when selected) AND the adjusted numerator and denominator degrees of freedom $(\text{df}_{1,\text{adj}},\, \text{df}_{2,\text{adj}})$ directly in the ANOVA table for every within-subject main effect and within-subject interaction — matching one-way RM ANOVA.
@@ -191,11 +199,6 @@ Every Before 1.0 (`Pre-1.0`) requirement MUST satisfy `AGENTS.md` §1 (`D1` cita
   When $p = 1$ (a 2-level within-subject factor), sphericity holds identically ($\hat{\varepsilon} = 1.0$, $\text{df}_{\text{adj}} = \text{df}$).
 - **Citation:** Greenhouse & Geisser (1959) *Psychometrika* 24:95–112; Huynh & Feldt (1976); Maxwell, Delaney & Kelley (2017), Ch. 11–12.
 - **Degenerate Edge Cases:** $\operatorname{tr}(M^2) = 0$ (zero within-subject variation) -> $\hat{\varepsilon} = 1$ with note; $p = 1$ -> $\hat{\varepsilon} = 1.0$ without division ambiguity; Huynh–Feldt $\tilde{\varepsilon} > 1$ -> clamped to $1.0$; missing subject cells -> reject classical RM or route to REML mixed model with explicit message (`SP3.7`).
-
-#### SC-A2.2: Fix Kruskal–Wallis `None` Multiplicity Bug (`SP8.1`, `SP8.4`, `U11`)
-- **Requirement:** Selecting `MultiplicityMethod::None` (no post-hoc comparisons) after Kruskal–Wallis MUST suppress the pairwise comparison table completely — matching one-way parametric ANOVA and Friedman — rather than printing uncorrected pairwise comparisons. Unadjusted pairwise comparisons remain explicitly selectable only via an explicit unadjusted post-hoc choice (not `"None"`).
-- **Citation:** Kruskal & Wallis (1952) *JASA* 47:583–621; Dunn (1964) *Technometrics* 6:241–252.
-- **Degenerate Edge Cases:** $k = 2$ groups -> omnibus test runs, no post-hoc table when `None`; all ties across groups -> $H = 0$, $P = 1.0$, no post-hoc table when `None`; saved legacy projects with stored `None` preserve their serialized tabs on reopen (`SP4.3`) until explicitly recalculated.
 
 #### Cross-Cutting Multiplicity & Contingency Parameter Contracts Enforced in Pre-1.0 (`SP8.4`, `SP8.6`, `SPD15`, `SPD17`, `R34.7`)
 - **Kaplan–Meier Holm default (`SPD15` — `shipped-verify`):** `crates/doc/src/analysis/survival_defaults.rs:105` (`SurvivalAnalysisSpec::default_km_multiplicity_method`, already wired in `crates/ui-state` and `crates/engine`) **already defaults** new Kaplan–Meier analyses with $\ge 3$ active cohorts to `MultiplicityMethod::HolmBonferroni` (and 1–2 cohorts to `None`), while saved projects keep their stored `multiplicity` (`SP4.3`). Mark the Holm default as **shipped (verify & close the `SPD15` doc note)**, and narrow the remaining implementation work strictly to exposing `BenjaminiYekutieliFdr` in the desktop survival dialog (`R34.7`) and verifying `MultiplicitySpec::default()`.
@@ -220,7 +223,9 @@ Every Before 1.0 (`Pre-1.0`) requirement MUST satisfy `AGENTS.md` §1 (`D1` cita
 
 ---
 
-### Workstream A4 — Linear & Nonlinear Regression Completeness & Honesty (7 Capabilities)
+### Workstream A4 — Linear & Nonlinear Regression Completeness & Honesty (6 Capabilities)
+
+*(Explicit non-fitted status `FitStatus::NotFitted` for `plot_function_only` — formerly `SC-A4.7` — shipped in PR `#763`, `40e0aa218`, `crates/fit-models/src/error.rs:26`, `crates/fit/src/solver/fit.rs`.)*
 
 #### SC-A4.1, SC-A4.2 & SC-A4.3: Ordinary Linear Regression df, Observation Counts, Equation & Y-Intercept CI (`SP1.1`, `SP5.2`, `SP8.1`, `SP8.2`, `SPD7`)
 - **Requirement:** Ordinary linear regression (`crates/fit/src/linear.rs`) MUST unconditionally report in its primary result table — regardless of whether an X range filter is active or any points were omitted:
@@ -231,13 +236,13 @@ Every Before 1.0 (`Pre-1.0`) requirement MUST satisfy `AGENTS.md` §1 (`D1` cita
      $$\text{SE}(\hat{\beta}_0) = s_{y\cdot x}\sqrt{\frac{1}{N} + \frac{\bar{x}^2}{S_{xx}}}, \qquad \text{CI}(\beta_0) = \hat{\beta}_0 \pm t_{\alpha/2,\, N-2}\,\text{SE}(\hat{\beta}_0)$$
      alongside slope SE and CI (omitted with `"Fixed by constraint"` when forced through origin/fixed point).
 - **Citation:** Draper & Smith (1998), *Applied Regression Analysis* (3rd ed.), Ch. 1; NIST StRD `Norris` / `Pontius`.
-- **Degenerate Edge Cases:** $N = 2$ ($\nu_2 = 0$) -> exact line fit, report $\hat{\beta}_0, \hat{\beta}_1$ and omit SE/CI/*F*/*P* with `"Perfect fit (df = 0)"`; $S_{xx} = 0$ (all *X* identical) -> `FitError::DegeneratePredictors`; $s_{y\cdot x} = 0$ with $N \ge 3$ -> report exact fit, `SE = 0`, `F = ∞` / `P < floor` or `"Zero residual variance"` note without NaN.
+- **Degenerate Edge Cases:** $N = 2$ ($\nu_2 = 0$) -> exact line fit, report $\hat{\beta}_0, \hat{\beta}_1$ and omit SE/CI/*F*/*P* with `"Perfect fit (df = 0)"`; $S_{xx} = 0$ (all *X* identical) -> `FitError::DegeneratePredictors`; $s_{y\cdot x} = 0$ with $N \ge 3$ -> exact noiseless fit, report $\hat{\beta}_0, \hat{\beta}_1$ and mark inferential SE/CI/*F*/*P* as unavailable with `"Exact fit (zero residual variance): inferential SE, CI, and F-test unavailable"` (`SP10.3`) without `NaN` or claiming zero-width certainty.
 
 #### SC-A4.4: Omit Invalid Confidence/Prediction Bands on Ambiguous, Perfect, Robust & Constraint-Limited Fits (`SP6.3`, `SP10.3`)
 - **Requirement:** Nonlinear regression (`crates/fit`) and chart curve overlays (`crates/chart`) MUST suppress confidence bands and prediction bands — with an explicit factual reason in the result sheet and caption — whenever any of the following hold:
   1. `FitMethod::RobustCauchy` (least-squares covariance invalid),
   2. `FitStatus::Ambiguous` or any active parameter flagged `Unstable` (singular / ill-conditioned Jacobian, $\kappa(H) > 10/\sqrt{\varepsilon_{\text{mach}}}$ or $\max_k \text{Dependency}_k > 0.9999$),
-  3. `FitStatus::PerfectFit` ($\text{df} \le 0$ or zero residual variance),
+  3. `FitStatus::PerfectFit` — covering **both** zero residual degrees of freedom ($\text{df} \le 0$) **and** exact noiseless fits with $\text{df} > 0$ and zero residual variance ($\text{SSE} = 0$, unified with `SC-A4.6`; NEVER `Converged` with `SE = 0` implying certainty),
   4. Active box-constraint boundary hit (`ParameterNote::HitLowerBound` / `HitUpperBound`) where constrained curvature invalidates symmetric delta-method band covariance.
 - **Citation:** Bates & Watts (1988), Ch. 2; Gottschalk & Dunn (2005); Ritz et al. (2015).
 - **Degenerate Edge Cases:** Global fit where one dataset is constrained/ambiguous -> suppress bands for affected dataset(s) and state which parameters hit bounds or failed identifiability; best-fit curve itself remains plottable (with dashed/flagged styling if ambiguous).
@@ -248,46 +253,38 @@ Every Before 1.0 (`Pre-1.0`) requirement MUST satisfy `AGENTS.md` §1 (`D1` cita
 - **Degenerate Edge Cases:** Open profile-likelihood endpoint -> propagate `CiBound::Open` cleanly to `Ki` bound; $\log K_i < -300$ or $> 300$ -> guard IEEE-754 underflow/overflow without `Inf`/`0` silent corruption; invalid `HotNM <= 0` or `HotKdNM <= 0` -> typed `FitError::InvalidConstant`.
 
 #### SC-A4.6: Perfect Nonlinear Fit Detection & Safe Omission (`SP6.3`, `SP10.3`)
-- **Requirement:** When a nonlinear fit has zero residual degrees of freedom ($N_{\text{active}} = K_{\text{free}}$) or converges with residual $\text{SS} \le \varepsilon_{\text{mach}} \cdot \max(1, \sum w_i y_i^2)$ at $\text{df} = 0$, CurveBook MUST emit `FitStatus::PerfectFit`, display the best-fit parameter estimates, and omit undefined SEs, CIs, covariance/correlation matrices, confidence/prediction bands, and model-comparison *F*/*P*-values with an explicit explanation (`"Perfect fit (0 residual degrees of freedom): parameter standard errors, confidence intervals, and model comparisons are undefined"`).
+- **Requirement:** Whenever a nonlinear fit has zero residual degrees of freedom ($N_{\text{active}} = K_{\text{free}}$) **OR** achieves zero residual variance ($\text{SSE} \le \varepsilon_{\text{mach}} \cdot \max(1, \sum w_i y_i^2)$, exact fit) even when $\text{df} > 0$, CurveBook MUST emit **`FitStatus::PerfectFit`** (NEVER `Converged` with `SE = 0` implying certainty), display the best-fit parameter estimates, and report SEs, CIs, covariance/correlation matrices, confidence/prediction bands (unified with `SC-A4.4`), and model-comparison *F*/*P*/AICc as **unavailable / omitted with an explicit `SP10.3` reason** (e.g., `"Perfect fit (0 residual degrees of freedom): parameter standard errors, confidence intervals, and model comparisons are unavailable"` or `"Perfect fit (zero residual variance, SSE = 0): parameter standard errors, confidence intervals, and model comparisons are unavailable"`). *(Code status: `partial` — zero-df CIs are already marked unavailable at `crates/fit/src/result/tabs.rs:123`; remaining work adds `FitStatus::PerfectFit` in `crates/fit-models/src/error.rs` plus `df > 0, SSE = 0` unavailable SE/CI and comparison suppression.)*
 - **Citation:** Seber & Wild (1989), *Nonlinear Regression*, Ch. 2; Motulsky & Christopoulos (2004).
-- **Degenerate Edge Cases:** $N_{\text{active}} < K_{\text{free}}$ -> `FitStatus::InsufficientData` (underdetermined, distinct from `PerfectFit`); noiseless synthetic data with $\text{df} > 0$ ($\text{SS} = 0$, $\text{df} > 0$) -> report `Converged` with note `"Zero residual sum of squares (exact noiseless fit)"` and `SE = 0` rather than dividing `0/0` in Extra-SS *F* or $\ln(0)$ in AICc.
-
-#### SC-A4.7: Explicit Non-Fitted Status When Curve Is Plotted from Initial Values (`SP6.3`, `SP8.1`)
-- **Requirement:** When the user runs a nonlinear analysis in `"Plot curve from initial values without fitting"` mode, the result sheet MUST report `FitStatus::PlottedFromInitialValues` (display label: `"Not fitted (plotted from initial values)"`) in every summary row and methods report, NEVER `"Converged"`, and MUST omit fitted SEs, CIs, and inferential *P*-values while still allowing SS/residual evaluation at the supplied initial parameters.
-- **Citation:** Gelman & Hennig (2017) (V1 Transparency).
-- **Degenerate Edge Cases:** Non-finite initial evaluation at some *X* -> report `FitStatus::BadInitialValues`; saved legacy projects showing `Converged` reopen unchanged (`SP4.3`) until rerun.
+- **Degenerate Edge Cases:** $N_{\text{active}} < K_{\text{free}}$ -> `FitStatus::InsufficientData` (underdetermined, distinct from `PerfectFit`); noiseless exact fit with $\text{df} > 0$ ($\text{SSE} = 0$) -> emit `FitStatus::PerfectFit` and omit SE/CI/bands/Extra-SS *F*/AICc with explicit `SP10.3` reason (preventing `0/0` in Extra-SS *F*, $\ln(0)$ in AICc, and false `SE = 0` certainty).
 
 ---
 
-### Workstream A5 — Unified Diagnostics-Only Residuals & Assumption Checks (6 Capabilities)
+### Workstream A5 — Unified Diagnostics-Only Residuals & Assumption Data Contracts (5 Capabilities)
 
-#### SC-A5.1: Uniform Pooled-Residual Shapiro–Wilk Diagnostic Across *t*-Tests & ANOVA (`SP3.3`, `SP7.3`, `SP8.3`)
-- **Requirement:** All two-group *t*-tests (unpaired Student, Welch, paired, ratio paired, lognormal) and one-way / factorial / RM / nested ANOVA MUST compute diagnostics-only **Shapiro–Wilk $W$** (Royston 1992, 1995) on **pooled model residuals** $e_i = y_i - \hat{y}_i$ rather than separate per-group normality tests:
-  - Unpaired *t* & one-way ANOVA: $e_{gj} = y_{gj} - \bar{y}_g$ (on $\ln y_{gj}$ for lognormal variants).
-  - Paired *t* / ratio paired *t*: $e_i = d_i - \bar{d}$ (on within-pair log differences for ratio paired).
-  - Factorial / RM / mixed / ANCOVA: cell-mean or fitted-value residuals $e_i = y_i - \hat{y}_i$.
-  - Checklist item status MUST be `ChecklistStatus::Info` (never `Pass`, never prescribing a switch, exclusion, or transformation; `SP3.3`, `SP7.3`). State explicitly that non-rejection does not confirm normality and note small-*n* low power / large-*n* hypersensitivity.
-- **Citation:** Royston (1992) *Stat. Comput.* 2:117–119; Royston (1995) *Appl. Stat.* 44:547–551; Rochon, Gondan & Kieser (2012); Kozak & Piepho (2018) *J. Agron. Crop Sci.* 204:86–98.
-- **Degenerate Edge Cases:** $N_{\text{res}} < 3$ -> omit with `"Requires at least 3 residuals"`; $N_{\text{res}} > 5000$ -> note Royston range limit and emit Q–Q plot / D'Agostino–Pearson diagnostic instead; all residuals identically zero ($W$ undefined) -> `"Zero residual variance: normality test not applicable"`; summary-only `(Mean, SD, n)` input -> `"Raw observations unavailable (summary-only input)"`.
+> **Ownership boundary with `03` (`FIG-A5`):** This specification (`01`, `SC-A5.1`–`SC-A5.5`) owns **computing and emitting model-appropriate residual tables, assumption diagnostics, Blom Q–Q quantiles, reference-line statistical semantics, and `ResultSheet` diagnostic data bindings** in `crates/stats*`, `crates/fit`, and `crates/doc`. [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md) (`FIG-A5`) owns **rendering, visual styling, and desktop Graph Chooser / Diagnostics menu gallery exposure** of the diagnostic plot presets — zero duplicate ownership. *(Cox scaled Schoenfeld residuals — formerly `SC-A5.6` — moved to `After 1.0` as [`SC-B6.7`](#sc-b67-cox-scaled-schoenfeld-residuals-table--time-transform-values-sp17-sp81-spa25) so it aligns cleanly with `03`'s `After 1.0` `FIG-B15`.)*
 
-#### SC-A5.2 & SC-A5.3: Residual Tables & Residual Normal Q–Q Plots Across Regression & ANOVA (`VP4.4`, `F5.4`)
-- **Requirement:** One-way and factorial ANOVA (matching linear/multiple regression, nonlinear regression, and ANCOVA) MUST emit a structured `Residuals` result tab (`Observed`, `Predicted`, `Residual`, `AbsResidual`, `RowOrder`, and `ExpectedNormalQuantile` via Blom plotting positions $p_i = (i - 0.375)/(n + 0.25)$, $z_i = \Phi^{-1}(p_i)$).
-  - Residual normal Q–Q plots across regression and ANOVA MUST support a selectable reference line: **quartile line** through $(Q_1, Q_3)$ (default for unstandardized residuals) or **identity line** $y = x$ (default for standardized residuals), clearly labelled in the legend/caption (`F5.4`).
+#### SC-A5.1: Model-Appropriate Residual Definitions & Shapiro–Wilk Calibration Caveats Across *t*-Tests, ANOVA, RM/REML & GLMs (`SP3.3`, `SP7.3`, `SP8.3`)
+- **Requirement:** Residual diagnostics across two-group *t*-tests, one-way / factorial / RM / nested / REML mixed ANOVA, ANCOVA, and GLMs MUST compute **model-appropriate residuals** rather than naive unstandardized per-group tests or raw response residuals:
+  - *Equal-variance Student *t*, ordinary one-way/factorial ANOVA & ANCOVA:* pooled within-group / cell-mean / fitted residuals $e_i = y_i - \hat{y}_i$ (on $\ln y_i$ for lognormal variants).
+  - *Welch unequal-variance *t*-test & Welch ANOVA:* within-group / group-standardized residuals $e_{gj}^* = (y_{gj} - \bar{y}_g) / s_g$ (preserving group-specific scale rather than pooling heteroscedastic raw residuals as i.i.d.).
+  - *Paired *t* / ratio paired *t*:* within-pair centered differences $e_i = d_i - \bar{d}$ (on within-pair log differences for ratio paired).
+  - *Repeated-measures ANOVA & REML mixed-effects models:* subject-centered / **conditional residuals** $e_{ij} = y_{ij} - \hat{y}_{ij,\text{cond}}$ (distinguished explicitly from marginal residuals $y_{ij} - X_{ij}\hat{\beta}$, which retain within-subject correlation).
+  - *Generalized linear models (logistic, Poisson, NB2):* **deviance and Pearson residuals** (never applying Gaussian Shapiro–Wilk normality tests to binary or count response residuals).
+  - **Shapiro–Wilk calibration caveats & `ChecklistStatus::Info`:** For Gaussian-error models, compute diagnostics-only Shapiro–Wilk $W$ (Royston 1992, 1995) on the model-appropriate residuals with `ChecklistStatus::Info` ONLY (never `Pass`, never `Warn`, never prescribing a switch, exclusion, or transformation; `SP3.3`, `SP7.3`). Both the **details drawer and methods report MUST explicitly document**: (a) that non-rejection does not confirm normality (small-*n* low power / large-*n* hypersensitivity), and (b) the **calibration limitations of ordinary Shapiro–Wilk normality tests when applied to dependent (repeated-measures / REML mixed-model) or heteroscedastic (Welch) residuals**, where residual dependence or variance estimation distorts the null distribution of $W$ so $W$ serves strictly as an informal diagnostic alongside Q–Q inspection.
+- **Citation:** Royston (1992) *Stat. Comput.* 2:117–119; Royston (1995) *Appl. Stat.* 44:547–551; Rochon, Gondan & Kieser (2012); Kozak & Piepho (2018) *J. Agron. Crop Sci.* 204:86–98; Pinheiro & Bates (2000).
+- **Degenerate Edge Cases:** $N_{\text{res}} < 3$ -> omit with `"Requires at least 3 residuals"`; $N_{\text{res}} > 5000$ -> note Royston range limit and emit Q–Q plot / D'Agostino–Pearson diagnostic instead; all residuals identically zero ($W$ undefined) or Welch group $s_g = 0$ -> `"Zero residual variance: standardized residual / normality test not applicable"`; summary-only `(Mean, SD, n)` input -> `"Raw observations unavailable (summary-only input)"`.
+
+#### SC-A5.2 & SC-A5.3: Structured Residual Tables & Residual Normal Q–Q Reference-Line Contract Across Regression & ANOVA (`VP4.4`, `F5.4`)
+- **Requirement:**
+  - **Structured `Residuals` result tab (`SC-A5.2`, computed & emitted by `01` in `crates/stats*` / `crates/fit`):** One-way and factorial ANOVA (matching linear/multiple regression, nonlinear regression, and ANCOVA) MUST emit a structured `Residuals` result tab containing model-appropriate residuals (`Observed`, `Predicted`, `Residual`, `AbsResidual`, `RowOrder`, and `ExpectedNormalQuantile` via Blom plotting positions $p_i = (i - 0.375)/(n + 0.25)$, $z_i = \Phi^{-1}(p_i)$).
+  - **Residual Normal Q–Q reference-line semantics (`SC-A5.3`):** Define the typed `GraphSpec` reference-line mode contract (`QuartileLine` through $(Q_1, Q_3)$ default for unstandardized residuals vs. `IdentityLine` $y = x$ default for standardized residuals) and caption/legend metadata (`F5.4`); visual rendering and desktop presentation are owned by [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md) (`FIG-A5`).
 - **Citation:** Blom (1958); Wilk & Gnanadesikan (1968) *Biometrika* 55:1–17; Hullman & Gelman (2021).
 - **Degenerate Edge Cases:** $n < 3$ -> omit Q–Q reference line; tied residuals -> deterministic stable sort with distinct plotting positions; summary-only ANOVA -> omit residual tab with factual explanation.
 
-#### SC-A5.4 & SC-A5.5: Desktop Exposure of Actual-vs-Predicted & Homoscedasticity Diagnostic Plots (`VP4.4`, `F5.4`)
-- **Requirement:** Expose the existing engine diagnostic plot kinds — `ActualVsPredictedPlot` (with identity reference line $y = x$, `F5.4`) and `HomoscedasticityPlot` ($|\text{residual}|$ vs. predicted $\hat{y}$) — in the desktop Graph Chooser and Result-Sheet `"Plot Diagnostics"` menu across linear regression, multiple regression, nonlinear regression, ANCOVA, and one-way/factorial ANOVA.
+#### SC-A5.4 & SC-A5.5: Actual-vs-Predicted & Homoscedasticity Diagnostic Data & Binding Contracts (`VP4.4`, `F5.4`)
+- **Requirement:** Supply typed `ResultSheet` diagnostic-source bindings and residual/predicted data contracts in `crates/stats*`, `crates/fit`, and `crates/doc` for `ActualVsPredictedPlot` (observed $y$ vs. predicted $\hat{y}$ with identity line $y = x$, `F5.4`) and `HomoscedasticityPlot` ($|\text{residual}|$ vs. predicted $\hat{y}$) across linear regression, multiple regression, nonlinear regression, ANCOVA, and one-way/factorial ANOVA. **Ownership split:** `01` (`SC-A5.4`, `SC-A5.5`) owns computing and emitting the underlying residual/predicted data tables and `ResultSheet` diagnostic bindings; [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md) (`FIG-A5`) owns rendering and desktop Graph Chooser / Result-Sheet `"Plot Diagnostics"` gallery exposure (zero duplicate ownership).
 - **Citation:** Anscombe (1973); Cook & Weisberg (1982); Hullman & Gelman (2021).
-- **Degenerate Edge Cases:** Constant predicted values (intercept-only model) -> render vertical stack at $\hat{y}$ without axis-span collapse; zero-variance residuals -> plot flat zero line cleanly without panicking.
-
-#### SC-A5.6: Cox Scaled Schoenfeld Residuals Table & Time/Order Plot (`SP1.7`, `SP8.1`, `SPA25`)
-- **Requirement:** Cox proportional hazards regression (`crates/stats-survival/src/cox_ext.rs`) MUST emit a `Scaled Schoenfeld Residuals` result tab and linked diagnostic plot (`SchoenfeldResidualsPlot`) per model coefficient $\hat{\beta}_j$ versus event time $t_k$ (default, with selectable Kaplan–Meier time $1 - \hat{S}(t_k)$ or event rank / row order), overlaying a horizontal reference line at $\hat{\beta}_j$ (`F5.4`) and a LOWESS visual guide (`VP4.4`, `VP8.3`).
-- **Definition & Formula:** At each event time $t_k$ ($k = 1, \dots, d$), let $s_k = x_{(k)} - \bar{x}(t_k; \hat{\beta})$ be the raw Schoenfeld residual (for Breslow/Efron ties, sum/average weighted covariate residuals per event) and $\widehat{\operatorname{Cov}}(\hat{\beta}) = \mathcal{I}(\hat{\beta})^{-1}$ the estimated parameter covariance. The scaled Schoenfeld residual vector is:
-  $$s_k^* = \hat{\beta} + d \cdot \widehat{\operatorname{Cov}}(\hat{\beta})\, s_k$$
-  paired with the Grambsch–Therneau (1994) $\chi^2$ score test for non-zero slope of $s_{k,j}^*$ against transformed time.
-- **Citation:** Schoenfeld (1982) *Biometrika* 69:239–241; Grambsch & Therneau (1994) *Biometrika* 81:515–526 (`10.1093/biomet/81.3.515`).
-- **Degenerate Edge Cases:** $d < 2$ events -> omit residual plot and Grambsch–Therneau test with explicit note; singular information matrix / monotone likelihood (separation) -> omit scaled residuals with explicit note (`SP10.3`); tied event times -> emit one residual per event consistent with the selected tie method (`Breslow`, `Efron`, `Exact`).
+- **Degenerate Edge Cases:** Constant predicted values (intercept-only model) -> preserve vertical stack at $\hat{y}$ without degenerate axis metadata; zero-variance residuals -> emit flat zero series cleanly without panicking.
 
 ---
 
@@ -296,7 +293,8 @@ Every Before 1.0 (`Pre-1.0`) requirement MUST satisfy `AGENTS.md` §1 (`D1` cita
 #### SC-A6.1 & SC-A6.2: Kaplan–Meier Per-Time Censored Counts, Greenwood SE & Boundary CI Fix (`SP1.1`, `SP5.2`, `SP8.1`, `SP8.3`, `SP10.3`)
 - **Requirement:** Kaplan–Meier survival result tables (`crates/stats-survival/src/survival/`) MUST include at every distinct event or censoring time $t_i$:
   - `Time`, `At Risk` ($n_i$), `Events` ($d_i$), **`Censored`** ($c_i$), `Survival` ($\hat{S}(t_i)$), **`Greenwood SE`**, and `(1 − α)` asymmetrical $\log(-\log \hat{S}(t_i))$ CI (`Lower CI`, `Upper CI`).
-  - **`Before 1.0` Release Blocker (`crates/stats-survival/src/survival/km.rs:355`):** `km_pointwise_ci` currently returns `(0.0, 0.0)` when `surv <= 0.0` and `(1.0, 1.0)` when `surv >= 1.0`, falsely claiming zero-width certainty at survival boundaries. Whenever $\hat{S}(t) = 0$ (final risk set drops to zero, where Greenwood variance is indeterminate $0 \cdot \infty$) or $\hat{S}(t) = 1$ (no events yet, where Greenwood variance collapses to `0`), the Greenwood / log-log pointwise confidence interval MUST instead be reported as **undefined (`None` / omitted) with an explicit `SP10.3` explanation** — matching competing-risks Aalen–Johansen behavior (`crates/stats-survival/src/competing_risks.rs`) and NEVER claiming `[0, 0]` or `[1, 1]` certainty.
+  - **`Before 1.0` Release Blocker (`crates/stats-survival/src/survival/km.rs:355`, `partial`):** While `crates/stats-survival/src/survival/sheet/mod.rs:363-395` already masks boundary CIs in the displayed number-at-risk sheet, `km_pointwise_ci` at `km.rs:355` still emits raw `(0.0, 0.0)` when `surv <= 0.0` and `(1.0, 1.0)` when `surv >= 1.0` onto `KaplanMeierStep` (falsely claiming zero-width certainty to downstream API/chart callers) and the sheet omits the `Greenwood SE` column altogether. Whenever $\hat{S}(t) = 0$ (final risk set drops to zero, where Greenwood variance is indeterminate $0 \cdot \infty$) or $\hat{S}(t) = 1$ (no events yet, where Greenwood variance collapses to `0`), `km_pointwise_ci` and `KaplanMeierStep` MUST return **undefined (`None` / omitted) with an explicit `SP10.3` explanation** — matching competing-risks Aalen–Johansen (`crates/stats-survival/src/competing_risks.rs`) and NEVER emitting `[0, 0]` or `[1, 1]`.
+  - **Deliberate departure from R `survival::survfit`:** R `survival::survfit` returns `[1, 1]` at $S(t) = 1$ and `NA` only at $S(t) = 0$. CurveBook **deliberately omits pointwise CIs (`None` with an explicit `SP10.3` note) at *both* degenerate zero-variance boundaries $S(t) = 0$ and $S(t) = 1$** (matching Aalen–Johansen and refusing to imply certainty when no events have occurred). Accordingly, the `D1` R `survival::survfit` oracle test is pinned to interior timepoints $0 < S(t) < 1$, paired with dedicated boundary assertions confirming `None` + `SP10.3` note at $S(t) \in \{0, 1\}$.
 - **Definition & Formula:**
   $$\hat{S}(t) = \prod_{t_i \le t}\left(1 - \frac{d_i}{n_i}\right), \qquad \text{SE}_{\text{Greenwood}}(\hat{S}(t)) = \hat{S}(t)\sqrt{\sum_{t_i \le t} \frac{d_i}{n_i(n_i - d_i)}}$$
   with $n_{i+1} = n_i - d_i - c_i$ (standard convention: events at $t_i$ precede censorings tied at $t_i$).
@@ -326,21 +324,16 @@ Every Before 1.0 (`Pre-1.0`) requirement MUST satisfy `AGENTS.md` §1 (`D1` cita
 
 ---
 
-### Workstream A7 — Prospective Power Planning & Reproducible Simulation (3 Capabilities)
+### Workstream A7 — Prospective Power Planning & Reproducible Simulation (2 Capabilities)
 
-*(The purely additive 2D Minimum Detectable Effect [MDE] power grid is assigned to `After 1.0` under Workstream B7 as [`SC-B7.10`](#sc-b710-minimum-detectable-effect-mde-table-across-varying-sample-size-and-power-sp111) so `Before 1.0` stays focused strictly on release blockers and schema/defaults foundations.)*
+*(Core `"Power at n = ..."` wording & `POWER_PLANNING_ONLY_NOTE` [`SPD8`] — formerly `SC-A7.1` — already shipped on `main` [§1]; only the minor remaining cleanup of retiring the `"AchievedPower"` scalar key at `crates/stats-power/src/power/sheet.rs:877` + adding the integer-rounding sentence is tracked under `After 1.0` as [`SC-B7.11`](#sc-b711-retire-legacy-achievedpower-scalar-key--add-integer-rounding-explanation-sp111-spd8-sp102), alongside the purely additive 2D Minimum Detectable Effect [MDE] power grid [`SC-B7.10`](#sc-b710-minimum-detectable-effect-mde-table-across-varying-sample-size-and-power-sp111).)*
 
-#### SC-A7.1: Rename "Achieved Power" to `"Power at n = ..."` with Rounding Explanation (`SP11.1`, `SPD8`, `SP10.2`)
-- **Requirement:** Power Studio and all headless power results (`crates/stats-power/src/power/`) MUST replace the label `"Achieved power"` with `"Power at n = <N>"` (or `"Power at n₁ = <N₁>, n₂ = <N₂>"` for unequal allocation) accompanied by a concise one-sentence factual explanation (`"Sample size is rounded up to the next integer, so prospective power at the planned N slightly exceeds the target power."`) and a standing note stating that power describes the prospective design, never post-hoc evidence from an observed study (`SP11.1`). *(Status: `shipped-verify` — `crates/stats-power/src/power/mod.rs` and `crates/ui-egui/src/egui_shell/power_studio/sidebar.rs` already render `pw.readout.power_at_n` / `pw.readout.power_at_n1_n2`; verify remaining scalar/export labels and close `SPD8`.)*
-- **Citation:** Hoenig & Heisey (2001) *Am. Stat.* 55:19–24; Greenland et al. (2016); Gelman & Carlin (2014).
-- **Degenerate Edge Cases:** Exact integer $N$ where power equals target within $10^{-12}$ -> still label `"Power at n = <N>"`; target power $\le \alpha$ or $\ge 1$ -> typed `StatsError::InvalidParameter`.
-
-#### SC-A7.2: Desktop Unequal Allocation Ratio with Single Pooled SD (`SP11.1`, `DP2.5`)
+#### SC-A7.1: Desktop Unequal Allocation Ratio with Single Pooled SD (`SP11.1`, `DP2.5`)
 - **Requirement:** Expose the existing `curvebook-stats-power` unequal allocation ratio $r = n_2 / n_1 > 0$ (default `1.0`) alongside the single pooled SD ($\sigma$) input in desktop Power Studio for two-sample *t*-tests (Student and Welch) and two-proportion designs, computing $n_1 = \lceil n_1^* \rceil$, $n_2 = \lceil r \cdot n_1^* \rceil$, total $N = n_1 + n_2$, and matching Type S / Type M design-analysis metrics (`SP11.1`).
 - **Citation:** Jan & Shieh (2011) *Br. J. Math. Stat. Psychol.* 64:191–206; Gelman & Carlin (2014).
 - **Degenerate Edge Cases:** $r \le 0$ or non-finite -> validation error; extreme ratio ($r < 0.05$ or $r > 20$) -> ensure $n_1 \ge 2$ and $n_2 \ge 2$ so Welch–Satterthwaite and Student df stay $\ge 2$.
 
-#### SC-A7.3: Explicit Reproducible Seeds Across XY, Column & Headless 2×2 Simulations (`SP8.1`, `SP8.7`)
+#### SC-A7.2: Explicit Reproducible Seeds Across XY, Column & Headless 2×2 Simulations (`SP8.1`, `SP8.7`)
 - **Requirement:** All synthetic-data simulation workflows (XY curve simulation, Column distribution simulation, and 2×2 contingency simulation) MUST expose an explicit integer `seed: u64` input (`1..=2^53−1` JS-safe), record the executed seed in the generated table's lineage/Info metadata and methods report, and reproduce identical datasets across reruns on the same platform (`SP8.1`). Desktop XY and Column prospective power/simulation dialogs keep their explicit seed control; per [`04-1x-compatibility-and-extensibility.md` §2.2.5](04-1x-compatibility-and-extensibility.md#225-power-synthetic-data-simulation--monte-carlo-execution) (`DP2.5`, `U13`), **2×2 contingency table simulation MUST remain headless-only** (`curvebook-engine`, `curvebook-cli`, `curvebook-mcp`, with explicit recorded seed per `SP8.7` and zero desktop simulation dialog exposure). Random group allocation (`table.randomizeGroups`) and row sampling (`table.randomSampleRows`) remain unpredictable-by-default unless a seed is explicitly supplied (`SP8.7`).
 - **Citation:** Percie du Sert et al. (2020); `SP8.1`, `SP8.7`.
 - **Degenerate Edge Cases:** Seed `0` or out-of-JS-safe-range -> normalize/reject with clear range hint; rerun with same seed and same parameters -> bit-identical synthetic values.
@@ -349,22 +342,24 @@ Every Before 1.0 (`Pre-1.0`) requirement MUST satisfy `AGENTS.md` §1 (`D1` cita
 
 ### Cross-Spec Figure & Annotation Dependencies (Owned by `03-scientific-figure-essentials.md`)
 
-Visual figure defaults, live-linked graph annotations, on-figure omission counters, and `GraphSheet` freezing are canonically owned by [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md) and are not double-counted in Pillar 1's totals. Pillar 1 supplies the typed statistical outputs, family metadata, and provenance invariants listed below:
+Visual figure defaults, diagnostic plot rendering & gallery exposure, live-linked graph annotations, on-figure omission counters, and `GraphSheet` freezing are canonically owned by [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md) and are not double-counted in Pillar 1's totals. Pillar 1 supplies the typed statistical outputs, residual tables, family metadata, and provenance invariants listed below:
 
 | Figure / Annotation Capability | Canonical Owner in Spec `03` | Upstream Statistical & Provenance Contract Supplied by Spec `01` |
 |---|---|---|
-| Bar baseline integrity & clipped-baseline warning (`VPD4`) | [`FIG-A10`](03-scientific-figure-essentials.md#33-inference-integrity-fit-boundaries--data-loss-warnings) | Scale/ratio semantics and non-positive domain handling (`SC-A1.8`, `SC-A4.*`). |
+| Bar baseline integrity & clipped-baseline warning (`VPD4`) | [`FIG-A9`](03-scientific-figure-essentials.md#33-inference-integrity-fit-boundaries--data-loss-warnings) | Scale/ratio semantics and non-positive domain handling (`SC-A1.8`, `SC-A4.*`). |
 | Paired differences & estimation plots (`VPD6`) | [`FIG-A3`](03-scientific-figure-essentials.md#31-honest-distribution-nested-paired--multi-comparison-views) | Subject-ID pairing integrity, subtraction direction, and within-pair difference / log-ratio estimates & CIs (`SC-A1.3`). |
 | Multiple-comparisons simultaneous CI forest plot (`VP4.9`) | [`FIG-A4`](03-scientific-figure-essentials.md#31-honest-distribution-nested-paired--multi-comparison-views) | Complete contrast families, `IntervalCoverage` (`Simultaneous` / `Marginal` / `Omitted`), and family size $m$ (Workstream A2). |
+| Unified residual diagnostics plots (`ActualVsPredictedPlot`, `HomoscedasticityPlot`, Residual Normal Q–Q) & desktop gallery exposure (`VP4.4`, `F5.4`) | [`FIG-A5`](03-scientific-figure-essentials.md#31-honest-distribution-nested-paired--multi-comparison-views) | Model-appropriate residual definitions, `Residuals` tab computation, Blom quantiles, Q–Q reference-line contract, and `ResultSheet` diagnostic bindings (`SC-A5.1`–`SC-A5.5`). |
 | Nested scatter & Nested SuperPlot visual hierarchy (`VPD8`) | [`FIG-A1`](03-scientific-figure-essentials.md#31-honest-distribution-nested-paired--multi-comparison-views) | Independent experimental-unit count $n_{\text{units}}$ vs. technical-replicate counts and nested group descriptives (`SC-A1.2`). |
-| Interpolated point overlay & dashed extrapolation cue (`VPD5`) | [`FIG-A8`](03-scientific-figure-essentials.md#33-inference-integrity-fit-boundaries--data-loss-warnings) | Observed predictor span $[X_{\min}, X_{\max}]$, out-of-range midpoint flags, and invalid-band suppression status (`SC-A4.4`, `SC-A4.6`, `SC-A4.7`). |
-| Counted alerts for missing error bars, off-scale points & omitted rows (`VP8.1`, `F4.3`) | [`FIG-A10`](03-scientific-figure-essentials.md#33-inference-integrity-fit-boundaries--data-loss-warnings) | Exact missing, excluded, and invalid-row accounting in `ResultSheet` summaries (`SC-A1.2`, `SC-A1.3`, `SC-A4.2`, `SC-A6.5`). |
-| Live-linked comparison brackets (incl. row *t*-tests & one-sample), CLD/star caption explanations, Remove All & `"k of m"` subset picker (`SP7.4`, `SP8.6`, `SPD6`, `SPD19`) | [`FIG-A9`](03-scientific-figure-essentials.md#33-inference-integrity-fit-boundaries--data-loss-warnings) | Live `ResultSheet` contrast `PairKey`s, numeric *P*/*q* formatting (`SC-A3.1`–`A3.2`), multiplicity metadata, and `curvebook-methods-report` provenance (Workstream A2, `SC-A1.4`). |
+| Interpolated point overlay & dashed extrapolation cue (`VPD5`) | [`FIG-A7`](03-scientific-figure-essentials.md#33-inference-integrity-fit-boundaries--data-loss-warnings) | Observed predictor span $[X_{\min}, X_{\max}]$, out-of-range midpoint flags, invalid-band suppression status (`SC-A4.4`, `SC-A4.6`), and shipped `FitStatus::NotFitted`. |
+| Counted alerts for missing error bars, off-scale points & omitted rows (`VP8.1`, `F4.3`) | [`FIG-A9`](03-scientific-figure-essentials.md#33-inference-integrity-fit-boundaries--data-loss-warnings) | Exact missing, excluded, and invalid-row accounting in `ResultSheet` summaries (`SC-A1.2`, `SC-A1.3`, `SC-A4.2`, `SC-A6.5`). |
+| Live-linked comparison brackets (incl. row *t*-tests & one-sample), CLD/star caption explanations, Remove All & `"k of m"` subset picker (`SP7.4`, `SP8.6`, `SPD6`, `SPD19`) | [`FIG-A8`](03-scientific-figure-essentials.md#33-inference-integrity-fit-boundaries--data-loss-warnings) | Live `ResultSheet` contrast `PairKey`s, numeric *P*/*q* formatting (`SC-A3.1`–`A3.2`), multiplicity metadata, and `curvebook-methods-report` provenance (Workstream A2, `SC-A1.4`). |
+| Cox `SchoenfeldResidualsPlot` rendering & desktop gallery exposure (`SP1.7`, `SPA25`, `VP4.4`) | [`FIG-B15`](03-scientific-figure-essentials.md#43-multivariate-clustering-roc-study-planning--survival-figures-5) *(After 1.0 / `1.x`)* | Cox `Scaled Schoenfeld Residuals` result tab, time-transform values ($t_k$, $1 - \hat{S}(t_k)$, rank), and Grambsch–Therneau test values (`SC-B6.7`, `After 1.0`). |
 | `GraphSheet` freezing against upstream edits (`VP8.2`) | [`FIG-B32`](03-scientific-figure-essentials.md#46-palettes-multi-panel-layouts-graph-freezing-clipboard--monochrome-office-export-6) *(After 1.0 / `1.x`)* | Upstream `DataSheet`/`ResultSheet` revision lineage and provenance snapshot metadata (`SP8.1`). |
 
 ---
 
-## 4. After 1.0 (`1.x`) Committed Enhancements (65 Capabilities)
+## 4. After 1.0 (`1.x`) Committed Enhancements (67 Capabilities)
 
 After 1.0 (`1.x`) capabilities build directly on the Before 1.0 (`Pre-1.0`) data model and adhere to identical `D1`, `SP4.3`, and `DP2.5` standards.
 
@@ -432,9 +427,9 @@ After 1.0 (`1.x`) capabilities build directly on the Before 1.0 (`Pre-1.0`) data
 - **Degenerate Edge Cases:** Any timepoint with $n_j < 2$ -> variance term undefined for that point, omit CI with explicit note; all $s_j = 0$ -> `SE = 0`, omit *t*-CI with `"Zero replicate variance"`; no qualifying peaks -> `Total qualifying peak area = 0.0`.
 
 #### SC-B2.12 & SC-B2.13: Unified Custom Confidence Level for Descriptive & Row Statistics (`SP1.1`, `DP1`, `DP2.5`)
-- **Requirement:** Consolidate confidence-level selection across Column Descriptive Statistics and Row Statistics into one shared control supporting 90% / 95% / 99% presets plus arbitrary custom decimal percent strictly within **`[0.01, 99.99]`** (exclusive of `0%` and `100%`, unified with [`02-everyday-desktop-workflows.md` `EW-A16`](02-everyday-desktop-workflows.md) via a shared validation helper `ConfidenceLevel::from_percent` across `crates/doc`, `crates/stats`, and `crates/fit`), propagating cleanly to mean CIs, geometric/harmonic/RMS CIs, and exact binomial median CIs (reporting actual achieved confidence level).
+- **Requirement:** Consolidate confidence-level selection across Column Descriptive Statistics and Row Statistics into one shared control supporting 90% / 95% / 99% presets plus arbitrary custom decimal percent strictly within **`[0.01, 99.99]`** (exclusive of `0%` and `100%`, unified with [`02-everyday-desktop-workflows.md` `EW-A14`](02-everyday-desktop-workflows.md) via a shared validation helper `ConfidenceLevel::from_percent` across `crates/doc`, `crates/stats`, and `crates/fit`), propagating cleanly to mean CIs, geometric/harmonic/RMS CIs, and exact binomial median CIs (reporting actual achieved confidence level).
 - **Citation:** `crates/math/src/pvalue.rs`; Hyndman & Fan (1996).
-- **Degenerate Edge Cases:** Out-of-range input (`< 0.01`, `> 99.99`, `<= 0`, `>= 100`, `NaN`, `±Inf`) -> inline validation error and blocked submission with zero silent clamping (matching `EW-A16`); exact median CI when $n$ cannot achieve requested level (e.g., 99% at $n = 5$) -> report widest attainable order-statistic interval $[x_{(1)}, x_{(n)}]$ with its exact actual coverage (e.g., `93.75%`) and explicit note.
+- **Degenerate Edge Cases:** Out-of-range input (`< 0.01`, `> 99.99`, `<= 0`, `>= 100`, `NaN`, `±Inf`) -> inline validation error and blocked submission with zero silent clamping (matching `EW-A14`); exact median CI when $n$ cannot achieve requested level (e.g., 99% at $n = 5$) -> report widest attainable order-statistic interval $[x_{(1)}, x_{(n)}]$ with its exact actual coverage (e.g., `93.75%`) and explicit note.
 
 #### SC-B2.14: Exact Unbinned Empirical Cumulative Distribution Function (`SP2.1`)
 - **Requirement:** Add an unbinned `ExactECDF` mode to `FrequencyDistribution` (`crates/stats-categorical/src/frequency.rs`) emitting each distinct sorted observation $x_{(k)}$, multiplicity $c_k$, cumulative count $C_k = \sum_{j \le k} c_j$, exact empirical CDF $\hat{F}_n(x_{(k)}) = C_k / n$, and optional Dvoretzky–Kiefer–Wolfowitz (DKW, Massart 1990) simultaneous $(1-\alpha)$ confidence band $\hat{F}_n(x) \pm \sqrt{\frac{\ln(2/\alpha)}{2n}}$ clamped to $[0, 1]$.
@@ -546,9 +541,9 @@ After 1.0 (`1.x`) capabilities build directly on the Before 1.0 (`Pre-1.0`) data
 
 ---
 
-### Workstream B6 — Survival & Cox Model Enhancements (6 Capabilities)
+### Workstream B6 — Survival & Cox Model Enhancements (7 Capabilities)
 
-*(Boundary note: Per [`boundaries-and-non-goals.md` §3.5](boundaries-and-non-goals.md#35-not-an-estimator-proliferation-or-legacy-quirk-museum), CurveBook declines algebraically redundant reciprocal ratios such as automatic `1/HR` side-by-side columns; scientists obtain the reversed hazard ratio cleanly via explicit reference-group / contrast-direction selection, consistent with `SC-A1.3`, [`EW-A11`](02-everyday-desktop-workflows.md), and survival reference-cohort selection.)*
+*(Boundary note: Per [`boundaries-and-non-goals.md` §3.5](boundaries-and-non-goals.md#35-not-an-estimator-proliferation-or-legacy-quirk-museum), CurveBook declines algebraically redundant reciprocal ratios such as automatic `1/HR` side-by-side columns; scientists obtain the reversed hazard ratio cleanly via explicit reference-group / contrast-direction selection, consistent with `SC-A1.3`, [`EW-A09`](02-everyday-desktop-workflows.md), and survival reference-cohort selection.)*
 
 #### SC-B6.1: Confidence Interval for Harrell's *C* Concordance (`SP1.1`)
 - **Requirement:** Cox proportional hazards regression MUST pair Harrell's *C* concordance index with its standard error and `(1 − α)` confidence interval computed via U-statistic / infinitesimal jackknife variance over comparable risk pairs (matching R `survival::concordance`), clamped to $[0, 1]$.
@@ -572,9 +567,17 @@ After 1.0 (`1.x`) capabilities build directly on the Before 1.0 (`Pre-1.0`) data
 - **Citation:** Cox (1972) *JRSS-B* 34:187–220; Burnham & Anderson (2004).
 - **Degenerate Edge Cases:** Non-nested models selected for LRT -> disallow LRT with factual note and permit AICc comparison only; interaction causing rank deficiency / collinearity -> detect via QR/information rank check and report aliased term cleanly.
 
+#### SC-B6.7: Cox Scaled Schoenfeld Residuals Table & Time-Transform Values (`SP1.7`, `SP8.1`, `SPA25`)
+- **Requirement:** Cox proportional hazards regression (`crates/stats-survival/src/cox_ext.rs` / `cox_sheet.rs`) MUST emit a structured `Scaled Schoenfeld Residuals` result tab per model coefficient $\hat{\beta}_j$ indexed by event time $t_k$, Kaplan–Meier time $1 - \hat{S}(t_k)$, and event rank / row order — paired consistently with the existing Grambsch–Therneau score test. **Ownership split (`After 1.0` alignment):** `01` (`SC-B6.7`) owns computing and emitting the scaled Schoenfeld residual table and time-transform values in `crates/stats-survival`, while [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md) (`FIG-B15`, `After 1.0`) owns rendering and desktop gallery exposure of `SchoenfeldResidualsPlot` (with horizontal $\hat{\beta}_j$ reference line `F5.4` and LOWESS visual guide `VP4.4`, `VP8.3`).
+- **Definition & Formula:** At each event time $t_k$ ($k = 1, \dots, d$), let $s_k = x_{(k)} - \bar{x}(t_k; \hat{\beta})$ be the raw Schoenfeld residual (for Breslow/Efron ties, sum/average weighted covariate residuals per event) and $\widehat{\operatorname{Cov}}(\hat{\beta}) = \mathcal{I}(\hat{\beta})^{-1}$ the estimated parameter covariance. The scaled Schoenfeld residual vector is:
+  $$s_k^* = \hat{\beta} + d \cdot \widehat{\operatorname{Cov}}(\hat{\beta})\, s_k$$
+  paired with the Grambsch–Therneau (1994) $\chi^2$ score test for non-zero slope of $s_{k,j}^*$ against transformed time.
+- **Citation:** Schoenfeld (1982) *Biometrika* 69:239–241; Grambsch & Therneau (1994) *Biometrika* 81:515–526 (`10.1093/biomet/81.3.515`).
+- **Degenerate Edge Cases:** $d < 2$ events -> omit residual table and Grambsch–Therneau test with explicit note; singular information matrix / monotone likelihood (separation) -> omit scaled residuals with explicit note (`SP10.3`); tied event times -> emit one residual per event consistent with the selected tie method (`Breslow`, `Efron`, `Exact`).
+
 ---
 
-### Workstream B7 — Multivariate (PCA & Clustering) & Prospective Power Enhancements (10 Capabilities)
+### Workstream B7 — Multivariate (PCA & Clustering) & Prospective Power Enhancements (11 Capabilities)
 
 #### SC-B7.1, SC-B7.2 & SC-B7.3: PCA Data Summary & Unified Variance-Scaled Loadings vs. Unit-Norm Eigenvectors (`SP5.2`, `SP8.1`, `DP2.5`)
 - **Requirement:**
@@ -605,6 +608,13 @@ After 1.0 (`1.x`) capabilities build directly on the Before 1.0 (`Pre-1.0`) data
 - **Citation:** Lenth (1989, AS 243); Gelman & Carlin (2014).
 - **Degenerate Edge Cases:** $n$ too small for valid df -> mark cell `"Undefined (n too small)"`; $\text{target power} \le \alpha$ -> omit cell with note; non-convergent extreme tail -> bounded bracket check returning typed error, never infinite loop.
 
+#### SC-B7.11: Retire Legacy `"AchievedPower"` Scalar Key & Add Integer-Rounding Explanation (`SP11.1`, `SPD8`, `SP10.2`)
+- **Requirement:** Complete the remaining minor `SPD8` cleanup after core `"Power at n = ..."` / `"Power at n₁ = ..., n₂ = ..."` wording and `POWER_PLANNING_ONLY_NOTE` shipped on `main` (`crates/stats-power/src/power/mod.rs:532-558` and desktop Power Studio):
+  1. Retire/rename the internal `"AchievedPower"` scalar key pushed at `crates/stats-power/src/power/sheet.rs:877` (preserving backward-compatible deserialization/alias if read from legacy projects, `SP4.3`).
+  2. Emit the concise one-sentence integer-rounding factual explanation (`"Sample size is rounded up to the next integer, so prospective power at the planned N slightly exceeds the target power."`) across Power Studio, headless power result sheets, and `crates/i18n/locales/catalog.tsv`.
+- **Citation:** Hoenig & Heisey (2001) *Am. Stat.* 55:19–24; Greenland et al. (2016); Gelman & Carlin (2014).
+- **Degenerate Edge Cases:** Exact integer $N$ where prospective power equals target within $10^{-12}$ -> still label `"Power at n = <N>"`; target power $\le \alpha$ or $\ge 1$ -> typed `StatsError::InvalidParameter`.
+
 ---
 
 ### Workstream B8 — Diagnostic Figures, Interval Parity & Live-Linked Equation/Value Annotations (10 Capabilities)
@@ -624,7 +634,7 @@ After 1.0 (`1.x`) capabilities build directly on the Before 1.0 (`Pre-1.0`) data
   - **Selectable mean CI level on error bars (`SC-B8.6`):** Generalize fixed 95% CI error bars to support selectable confidence levels (`90%`, `95%`, `99%`, or custom `ConfidenceLevel`) automatically updating the `F4.5`/`VP4.1` legend/caption label (e.g., `"Mean with 99% CI"`).
   - **XY median with exact binomial CI (`SC-B8.7`):** Support `Median + Confidence Interval` error bars on XY replicate graphs (using exact binomial order-statistic intervals matching column/grouped graphs, disclosing actual coverage when discrete; `VP4.2`).
 - **Citation:** Tukey (1977); Cumming, Fidler & Vaux (2007); `F4.5`.
-- **Degenerate Edge Cases:** $n < 3$ on XY median+CI -> omit CI bar at that *X* and count under undrawn error-bar notice ([`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md) `FIG-A10`).
+- **Degenerate Edge Cases:** $n < 3$ on XY median+CI -> omit CI bar at that *X* and count under undrawn error-bar notice ([`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md) `FIG-A9`).
 
 #### SC-B8.8, SC-B8.9 & SC-B8.10: Live-Linked Equation Paste, Live-Linked Result Token Paste & Symbolic TeX Copy (`VP8.2`, [`design-philosophy.md` §1.2](../design-philosophy.md#12-cognitive-foundations), `DP1`, `DP4.4`, `DP5`, `DP6`, `SP8.1`, `U13`)
 - **Requirement:**
@@ -645,11 +655,11 @@ All Pillar 1 capabilities MUST adhere strictly to CurveBook's `L0`–`L7` worksp
 | Layer | Crate(s) | Pillar 1 Responsibilities |
 |---|---|---|
 | `L0` | `curvebook-math` | Tail-safe `cdf`/`sf`/`ln_sf`, Neumaier sum, Cole (2015) SE-aware rounding formatter helper, exact noncentral distributions, Brent–Dekker MDE solver, Fisher-*z* / Bonett–Wright helpers. |
-| `L1` | `curvebook-doc` | Typed analysis spec fields (`MultiplicitySpec`, `SurvivalAnalysisSpec` text status codes & table scale/orientation, `RocSpec` pre-specified cutpoint, `ClusteringSpec` scaling/seed/cut-*K*, `AreaUnderCurveSpec` below-baseline toggle, `ErrorBarSpec` arbitrary CI level, `FitStatus::{PerfectFit, PlottedFromInitialValues}`). Update `ALL_ANALYSIS_DESCRIPTORS`, `kind_first_non_finite_float`, and `ALL_STATISTICAL_DEFAULT_RATIONALES`. *(Figure-specific `GraphSheet` freeze and bracket specs live under [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md).)* |
-| `L2` | `curvebook-stats`, `curvebook-stats-core`, `curvebook-stats-anova`, `curvebook-stats-categorical`, `curvebook-stats-power`, `curvebook-stats-regression`, `curvebook-stats-multivariate`, `curvebook-stats-survival` | All statistical computations, pooled-residual Shapiro–Wilk, exact Wilcoxon/Friedman DP, 2×2 interaction contrast, EMMs, cell/marginal means, DeLong ROC in multiple logistic, Harrell's *C* CI, scaled Schoenfeld residuals, Greenwood SE & negative-time accounting, `SP5.4` manual-exclusion sensitivity comparisons (`R26.12`), MDE tables, PCA variance-scaled loadings. |
-| `L2` | `curvebook-fit-models`, `curvebook-fit` | Linear Y-intercept CI / unconditional df/counts/equation, Deming prediction & X-intercept CI, one-site $K_i$, decay $\tau$, `PerfectFit`, `PlottedFromInitialValues`, band suppression, automatic lack-of-fit, back-calculated standards, dataset-scoped parameter usage diagnostics, TeX copy output. |
+| `L1` | `curvebook-doc` | Typed analysis spec fields (`MultiplicitySpec`, `SurvivalAnalysisSpec` text status codes & table scale/orientation, `RocSpec` pre-specified cutpoint, `ClusteringSpec` scaling/seed/cut-*K*, `AreaUnderCurveSpec` below-baseline toggle, `ErrorBarSpec` arbitrary CI level, `FitStatus::PerfectFit`; `FitStatus::NotFitted` already shipped in PR `#763`). Update `ALL_ANALYSIS_DESCRIPTORS`, `kind_first_non_finite_float`, and `ALL_STATISTICAL_DEFAULT_RATIONALES`. *(Figure-specific `GraphSheet` freeze and bracket specs live under [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md).)* |
+| `L2` | `curvebook-stats`, `curvebook-stats-core`, `curvebook-stats-anova`, `curvebook-stats-categorical`, `curvebook-stats-power`, `curvebook-stats-regression`, `curvebook-stats-multivariate`, `curvebook-stats-survival` | All statistical computations, model-appropriate residual definitions & Shapiro–Wilk calibration caveats, exact Wilcoxon/Friedman DP, 2×2 interaction contrast, EMMs, cell/marginal means, apparent (in-sample) vs. external DeLong ROC inference in logistic regression, Harrell's *C* CI, scaled Schoenfeld residual table (`SC-B6.7`), Greenwood SE & negative-time accounting, `SP5.4` manual-exclusion sensitivity comparisons (`R26.12`), MDE tables, PCA variance-scaled loadings. |
+| `L2` | `curvebook-fit-models`, `curvebook-fit` | Linear Y-intercept CI / unconditional df/counts/equation, Deming prediction & X-intercept CI, one-site $K_i$, decay $\tau$, `FitStatus::PerfectFit` (incl. `df > 0, SSE = 0`), band suppression, automatic lack-of-fit, back-calculated standards, dataset-scoped parameter usage diagnostics, TeX copy output. |
 | `L2` | `curvebook-transform-curve`, `curvebook-transform` | AUC tied-*X* warning, below-baseline peaks, qualifying peak area, Nedelman–Bailer CI, nonlinear transform SD/SEM `Omit` policy. |
-| `L2` | `curvebook-chart-core`, `curvebook-chart` | `SchoenfeldResidualsPlot`, `ActualVsPredictedPlot`, `HomoscedasticityPlot`, `ResidualVsRowPlot`, `ParameterCorrelationHeatmap`, PCA scree parallel-analysis overlay, RM all-pairs/log-ratio contrast plots, selectable CI-level and XY median+CI error bars, live equation/value annotations. *(Core figure defaults, SuperPlots, brackets/CLDs, omission banners, and `GraphSheet` freezing are owned by [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md).)* |
+| `L2` | `curvebook-chart-core`, `curvebook-chart` | `ResidualVsRowPlot`, `ParameterCorrelationHeatmap`, PCA scree parallel-analysis overlay, RM all-pairs/log-ratio contrast plots, selectable CI-level and XY median+CI error bars, live equation/value annotations. *(Core figure defaults, SuperPlots, diagnostic plot rendering & gallery exposure for `ActualVsPredictedPlot` / `HomoscedasticityPlot` / `ResidualNormalQq` [`FIG-A5`] and `SchoenfeldResidualsPlot` [`FIG-B15`], brackets/CLDs, omission banners, and `GraphSheet` freezing are owned by [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md).)* |
 | `L3` | `curvebook-format-core`, `curvebook-format`, `curvebook-methods-report` | Forward schema migrations (`MIGRATION_STEPS`, `PREFERENCES_MIGRATION_STEPS`), `preferences.json` display-precision & *P*-value format keys (`preferences_schema()`), ICMJE/ARRIVE methods-report parity (`SP8.1`–`SP8.7`, `SP5.4`, `SPD6`, `SPD12`, `SPD15`, `SPD17`, `SPD19`). |
 | `L5` | `curvebook-engine`, `curvebook-ui-nav` | `Session::execute` / `Session::execute_typed` handlers, DAG invalidation, read-only background `SensitivityComparisonReport` command (`R26.12`), `UI_COMMANDS` entries with verified `HeadlessReach`. |
 | `L6` | `curvebook-ui-egui`, `curvebook-mcp`, `curvebook-i18n` | Staged `FormCtx` dialogs (`DP2.4`, `DP2.5`), Graph Chooser diagnostic entries, copy/paste live tokens & TeX, Power Studio unequal-allocation & MDE views, AccessKit spatial/live-region parity (`I9.1`), and full translations in `crates/i18n/locales/catalog.tsv`. |
@@ -671,8 +681,8 @@ Every user-facing mutation MUST execute through `Session::execute` / `Session::e
 
 ### 5.4 Desktop UX, `DP2.5` Restraint, AccessKit & Localization
 
-- **Zero routine-workflow bloat (`DP2.5`, `U13`):** Automatic reporting improvements (`SC-A1.1`–`A1.10`, `SC-A2.1`, `SC-A4.1`–`A4.7`, `SC-A5.1`, `SC-A6.1`–`A6.2`, `SC-A6.5`, `SC-B3.1`–`B3.5`, `SC-B4.3`–`B4.4`, `SC-B4.8`, `SC-B5.4`) MUST add **zero** controls to primary setup tabs. Specialist controls (`SC-B4.7` CI method, `SC-B6.4`/`B6.6` Cox compare & interactions, `SC-B7.8` column distances, `SC-B7.9` variance-component power) MUST live inside collapsed `Advanced` / secondary sections with an indicator dot whenever a non-default value is active (`DP2.5` #3).
-- **Non-blocking, non-lecturing alerts (`SP10.1`–`SP10.3`):** Routine universal caveats (`SP7.5` small-*n*, `SP8.3` uncheckable assumptions, `SC-B4.4` low EPV) belong in the result details drawer and methods report — never as repetitive result-sheet banners. Data-integrity omission counts remain visually and semantically distinct from dismissible style advisories (per [`03-scientific-figure-essentials.md` `FIG-A10`](03-scientific-figure-essentials.md#33-inference-integrity-fit-boundaries--data-loss-warnings)).
+- **Zero routine-workflow bloat (`DP2.5`, `U13`):** Automatic reporting improvements (`SC-A1.1`–`A1.10`, `SC-A2.1`, `SC-A4.1`–`A4.6`, `SC-A5.1`, `SC-A6.1`–`A6.2`, `SC-A6.5`, `SC-B3.1`–`B3.5`, `SC-B4.3`–`B4.4`, `SC-B4.8`, `SC-B5.4`) MUST add **zero** controls to primary setup tabs. Specialist controls (`SC-B4.7` CI method, `SC-B6.4`/`B6.6` Cox compare & interactions, `SC-B7.8` column distances, `SC-B7.9` variance-component power) MUST live inside collapsed `Advanced` / secondary sections with an indicator dot whenever a non-default value is active (`DP2.5` #3).
+- **Non-blocking, non-lecturing alerts (`SP10.1`–`SP10.3`):** Routine universal caveats (`SP7.5` small-*n*, `SP8.3` uncheckable assumptions, `SC-B4.4` low EPV) belong in the result details drawer and methods report — never as repetitive result-sheet banners. Data-integrity omission counts remain visually and semantically distinct from dismissible style advisories (per [`03-scientific-figure-essentials.md` `FIG-A9`](03-scientific-figure-essentials.md#33-inference-integrity-fit-boundaries--data-loss-warnings)).
 - **Accessibility (`DP7`, `interface-design.md` §9.1):** Every new modal control, diagnostic chooser item, and sensitivity-comparison disclosure MUST use `FormCtx` with unique `AccessKit` labels, roles, states, and keyboard traversal; 2D diagnostic graph overlays MUST project into `ui.inspect` and screen-reader figure descriptions (`VP7.3`) in logical reading order.
 - **Localization:** Every new user-facing string, status label, caption template, and `UI_COMMANDS` entry MUST be added to `crates/i18n/locales/catalog.tsv` across all registered locales (`cargo xtask i18n-report` = 0 missing keys) and absorb 2×–3× translation expansion without truncation or overlap (`DP3`).
 
@@ -690,12 +700,12 @@ Validate all new/updated calculations against independent R (`4.6.x`), SciPy/sta
 |---|---|---|
 | 2×2 interaction contrast, EMMs, cell/marginal means, $\eta^2_G$, trend split | R `stats::aov`, `emmeans::emmeans`, `afex::aov_ez` | Relative $\le 10^{-10}$ (estimates/SE/F/df), absolute $\le 10^{-10}$ (*P*) |
 | Greenhouse–Geisser $\hat{\varepsilon}$ & adjusted df (2-/3-way RM) | R `car::Anova` / `afex` | Relative $\le 10^{-10}$ |
-| Pearson & Spearman CIs; multiple-logistic apparent (in-sample) vs. external DeLong ROC inference | R `cor.test`, Bonett–Wright formula, `pROC::roc` / `ci.auc` (external scores; in-sample *P* omitted; constant-prob `AUC = 0.5` + `None` CI) | Relative $\le 10^{-9}$ |
+| Pearson & Spearman CIs; logistic apparent (in-sample) vs. external DeLong ROC inference | R `cor.test`, Bonett–Wright formula, `pROC::roc` / `ci.auc` (external scores; in-sample inferential CI & *P* omitted; constant-prob `AUC = 0.5` + `None` CI) | Relative $\le 10^{-9}$ |
 | Exact Wilcoxon signed-rank (ties/zeros) & exact Friedman *P* | R `coin::wilcoxsign_test`, `exactRankTests`, `coin::friedman_test` / Odeh tables | Absolute $\le 10^{-12}$ (exact), $\le 10^{-9}$ (asymptotic) |
 | Contingency $\text{LR}_+$/$\text{LR}_-$ Koopman CI, $\phi$/Cramér's *V* CI | Independent Koopman root solver / R `PropCIs` & `DescTools` | Relative $\le 10^{-8}$ |
 | Ordinary linear intercept CI & df; Deming prediction/X-intercept CI | NIST StRD `Norris`/`Pontius`; R `lm`, `mcr::mcreg` (jackknife) | LRE $\ge 10$ (linear), relative $\le 10^{-8}$ (Deming) |
 | Nonlinear $K_i$, $\tau$, lack-of-fit *F*, back-calculation, `PerfectFit` | NIST StRD nonlinear suite; R `drc` / `nls` | LRE $\ge 6.5$ estimates, $\ge 5.0$ SEs, relative $\le 10^{-8}$ derived/LOF |
-| Kaplan–Meier Greenwood SE & undefined $S(t) \in \{0,1\}$ CIs (`km.rs:355` fix), scaled Schoenfeld residuals, Harrell's *C* CI, Cox EPV & AICc | R `survival::survfit`, `coxph`, `cox.zph`, `concordance` | Relative $\le 10^{-9}$ (KM/Schoenfeld/C), $\le 10^{-10}$ (AICc/weights); `None` CI at $S(t) \in \{0, 1\}$ |
+| Kaplan–Meier Greenwood SE & deliberate `None` boundary CI at $S(t) \in \{0,1\}$ (`km.rs:355` fix), scaled Schoenfeld residuals (`SC-B6.7`), Harrell's *C* CI, Cox EPV & AICc | R `survival::survfit` *(pinned strictly to interior $0 < S(t) < 1$ plus dedicated boundary checks verifying deliberate departure from R's `[1, 1]` at $S(t) = 1$: `None` + `SP10.3` at both $S(t) \in \{0, 1\}$)*, `coxph`, `cox.zph`, `concordance` | Relative $\le 10^{-9}$ (KM interior/Schoenfeld/C), $\le 10^{-10}$ (AICc/weights); `None` CI + `SP10.3` note at $S(t) \in \{0, 1\}$ |
 | Prospective MDE grid, unequal allocation, nested variance components | R `pwr`, `TOSTER`, Jan & Shieh (2011) exact quadrature | Relative $\le 10^{-8}$ (MDE/power), exact integer *N* |
 | PCA variance-scaled loadings vs. eigenvectors, ECDF/DKW, AUC Nedelman CI | R `prcomp`, `stats::ecdf`, Bailer/Nedelman analytical oracle | Relative $\le 10^{-10}$ |
 | Cole (2015) SE-aware rounding & `PValueFormat` | Table-driven exact string oracle across boundary half-up/subnormal cases | Exact string match; stored `f64` unchanged bit-for-bit |
@@ -706,14 +716,14 @@ Every numerical module MUST include property and hostile-input tests confirming 
 - `NaN`, `+Inf`, `-Inf`, `-0.0`, empty inputs (`n = 0`), singletons (`n = 1`, `n = 2`),
 - Zero-variance / constant columns, exact ties across all values, zero margins / perfect separation in contingency and logistic/Cox models,
 - Negative survival times, blank rows, unrecognized status codes,
-- Singular Jacobians / active box bounds / zero residual df (`PerfectFit`) / initial-value-only plotting,
+- Singular Jacobians / active box bounds / zero residual df or exact noiseless `df > 0, SSE = 0` (`FitStatus::PerfectFit`),
 - Permutation invariance of unordered group rows, scale invariance of dimensionless statistics ($t, F, r, \rho, \eta^2_G, P$), and bit-identical determinism for fixed-seed simulations/K-means (`SP8.1`, `SP8.7`).
 
 ### 6.3 Reopen-vs-Rerun Compatibility Suite (`SP4.3`, `F2.11`)
 
 Add checked-in pre-change fixture tests verifying:
 1. **Reopen invariance:** Opening a saved project with legacy defaults (e.g., KM `MultiplicityMethod::None`, Student *t*, legacy figure profile, old `ChecklistStatus::Pass`) preserves every stored number, tab, checklist status, and rendered figure unchanged.
-2. **New-analysis defaults:** Creating a fresh analysis/graph on the same data activates Before 1.0 (`Pre-1.0`) / After 1.0 (`1.x`) defaults (KM Holm for $\ge 3$ cohorts, pooled-residual Shapiro–Wilk, Greenwood SE, per-group descriptives, SE-aware display formatting).
+2. **New-analysis defaults:** Creating a fresh analysis/graph on the same data activates Before 1.0 (`Pre-1.0`) / After 1.0 (`1.x`) defaults (KM Holm for $\ge 3$ cohorts, model-appropriate residual Shapiro–Wilk, Greenwood SE, per-group descriptives, SE-aware display formatting).
 3. **Recalculate stability:** Rerunning an unchanged analysis reproduces identical results on the same platform within the release (`SP8.1`).
 
 ### 6.4 Human-Path GUI Workflow & Accessibility Verification

@@ -68,8 +68,8 @@ Capability triage decouples **where and how a capability belongs** (the 6-way ve
 
 | Release Boundary | Delivery Roles | Single-Sourced Scope | Stability Contract |
 |---|---|---:|---|
-| **Before 1.0 (`Pre-1.0`)** | `Release Blocker` (`34`) · `Foundation` (`31`) | **65** spec requirements | Committed before the `1.0` schema and defaults freeze (`R14.9`): freeze-critical scientific correctness closures (`35`: `17` Blockers, `18` Foundations), everyday desktop workflow essentials (`18`: `9` Blockers, `9` Foundations), and publication-figure honesty fundamentals (`12`: `8` Blockers, `4` Foundations). |
-| **After 1.0 (`1.x`)** | `Enhancement` (`178`) | **178** spec requirements | Committed post-`1.0` additive releases (`65` in `01`, `55` in `02`, `33` in `03`, `25` in `04`), delivered without breaking the `1.x` `.curvebook` file-format or saved-default stability contract ([`ROADMAP.md` `R14.9`](../ROADMAP.md#r149-10-stability-freeze-desktop-triage-and-release-candidate-soak-10-gate)). |
+| **Proposed `Before 1.0` Candidates (`Pre-1.0`)** | `Release Blocker` (`30`) · `Foundation` (`26`) | **56** spec requirements | Proposed candidates before the `1.0` schema and defaults freeze (`R14.9`): freeze-critical scientific correctness closures (`31`: `14` Blockers, `17` Foundations), everyday desktop workflow essentials (`14`: `9` Blockers, `5` Foundations), and publication-figure honesty fundamentals (`11`: `7` Blockers, `4` Foundations). *(This PR defines clean-room prospective specifications only without editing `docs/ROADMAP.md`; adopting proposed `Before 1.0` items into `R14.9` and reconciling `R34.6`, `R34.7`, `R24.1`, and `R24.2` happens in a dedicated follow-up `ROADMAP.md` PR.)* |
+| **After 1.0 (`1.x`)** | `Enhancement` (`184`) | **184** spec requirements | Committed post-`1.0` additive releases (`67` in `01`, `59` in `02`, `33` in `03`, `25` in `04`: `CE-B01`–`CE-B25`), delivered without breaking the `1.x` `.curvebook` file-format or saved-default stability contract ([`ROADMAP.md` `R14.9`](../ROADMAP.md#r149-10-stability-freeze-desktop-triage-and-release-candidate-soak-10-gate)). |
 | **Backlog** | Unscheduled | Themes only | Unscheduled `Headless`, `Consolidate`, and `Demand-gated` capability themes documented in [`boundaries-and-non-goals.md` §4](boundaries-and-non-goals.md#4-headless-only-consolidated--demand-gated-backlog). |
 | **Reject (`-`)** | Declined | Explicit boundaries | Permanently declined with documented rationale and clean-room alternatives in [`boundaries-and-non-goals.md` §1–§3](boundaries-and-non-goals.md#1-scientific-integrity-non-goals). |
 
@@ -79,15 +79,15 @@ Decoupling verdict from release boundary keeps architectural placement honest: a
 
 ## 4. Specification Index
 
-Every committed requirement has **exactly one canonical owner** across `01`–`04` (zero cross-spec duplication); secondary specs cross-link to the owning ID rather than restating requirements. Counts below reflect exact auditable 1:1 requirements specified in `01`–`04`.
+Every requirement has **exactly one canonical owner** across `01`–`04` (zero cross-spec duplication); secondary specs cross-link to the owning ID rather than restating requirements. Counts below reflect exact 1:1 auditable requirements specified in `01`–`04`. **Proposed `Before 1.0` Candidates** represent clean-room prospective specifications only (this PR does not edit [`docs/ROADMAP.md`](../ROADMAP.md)); adopting proposed items into `R14.9` and reconciling `R34.6`, `R34.7`, `R24.1`, and `R24.2` happens in a dedicated follow-up `ROADMAP.md` PR.
 
-| Specification | Focus | Before 1.0 (`Pre-1.0`) | After 1.0 (`1.x`) | Total |
+| Specification | Focus | Proposed `Before 1.0` Candidates (`Pre-1.0`) | After 1.0 (`1.x`) | Total |
 |---|---|---:|---:|---:|
-| [`01-scientific-correctness-and-reporting.md`](01-scientific-correctness-and-reporting.md) | Statistical tests, curve fitting, uncertainty reporting, diagnostics, exclusions, and methods provenance | **35** *(17 Blockers, 18 Foundations)* | **65** | **100** |
-| [`02-everyday-desktop-workflows.md`](02-everyday-desktop-workflows.md) | Tables, data entry, transforms, project navigation, analysis setup, and everyday editing flows | **18** *(9 Blockers, 9 Foundations)* | **55** | **73** |
-| [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md) | Graph types, honest visual encodings, axes, annotations, multi-panel layouts, and publication export | **12** *(8 Blockers, 4 Foundations)* | **33** | **45** |
-| [`04-1x-compatibility-and-extensibility.md`](04-1x-compatibility-and-extensibility.md) | `1.0` freeze contract, `.pzfx`/`.prism` & `.xlsx` interop, templates, typed dates, headless-first boundary, and `1.x` extensibility | **0** | **25** | **25** |
-| **Total Single-Sourced Requirements** | **All four implementation specifications (zero cross-spec duplication)** | **65** *(34 Blockers, 31 Foundations)* | **178** | **243** |
+| [`01-scientific-correctness-and-reporting.md`](01-scientific-correctness-and-reporting.md) | Statistical tests, curve fitting, uncertainty reporting, diagnostics, exclusions, and methods provenance (`SC-A*`, `SC-B*`) | **31** *(14 Blockers, 17 Foundations)* | **67** | **98** |
+| [`02-everyday-desktop-workflows.md`](02-everyday-desktop-workflows.md) | Tables, data entry, transforms, project navigation, analysis setup, and everyday editing flows (`EW-A01`–`EW-A14`, `EW-B01`–`EW-B59`) | **14** *(9 Blockers, 5 Foundations)* | **59** | **73** |
+| [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md) | Graph types, honest visual encodings, axes, annotations, multi-panel layouts, and publication export (`FIG-A1`–`FIG-A11`, `FIG-B1`–`FIG-B33`) | **11** *(7 Blockers, 4 Foundations)* | **33** | **44** |
+| [`04-1x-compatibility-and-extensibility.md`](04-1x-compatibility-and-extensibility.md) | `1.0` freeze contract, `.pzfx`/`.prism` & `.xlsx` interop, templates, typed dates, headless-first boundary, and `1.x` extensibility (`CE-B01`–`CE-B25`) | **0** | **25** | **25** |
+| **Total Single-Sourced Requirements** | **All four implementation specifications (zero cross-spec duplication)** | **56** *(30 Release Blockers, 26 Foundations)* | **184** | **240** |
 | [`boundaries-and-non-goals.md`](boundaries-and-non-goals.md) | Scientific integrity non-goals, security/privacy/clean-room boundaries, product-identity boundaries, and unscheduled `Headless` / `Consolidate` / `Demand-gated` backlog themes | — | — | *(Boundaries & Backlog)* |
 
 ### How `docs/specs/` Relates to `docs/implementation/` and `docs/ROADMAP.md`

@@ -2,7 +2,7 @@
 
 > **Normative engineering specification (Tier 3 internal).** This document defines CurveBook's `1.0` stability freeze boundary, the headless-first vs. desktop UI boundary, named analysis template and preference discipline, committed `1.x` extensibility tracks, roadmap reconciliation notes, and schema forward-evolution verification gates. It is written to be implemented directly in a fresh engineering session without external context.
 
-**Scope:** **25** committed unique capabilities (**0 Before 1.0 (`Pre-1.0`)**, **25 After 1.0 (`1.x`)**: `17` Core · `6` Advanced · `2` Consolidate), plus the headless-first preservation boundary and consolidated shared abstractions governing `1.x` extensibility. *(Grayscale `.docx`/`.pptx` export is canonically owned by [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md) and cross-linked from [§4.3.5](#435-colour-mode-selection-for-docx-and-pptx-exports) without double-counting.)*
+**Scope:** **25** committed unique capabilities (**0 Before 1.0 (`Pre-1.0`)**, **25 After 1.0 (`1.x`)**, `CE-B01`–`CE-B25`: `17` Core · `6` Advanced · `2` Consolidate), plus the headless-first preservation boundary and consolidated shared abstractions governing `1.x` extensibility. *(Grayscale `.docx`/`.pptx` export is canonically owned by [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md) and cross-linked from [§4.3.5](#435-colour-mode-selection-for-docx-and-pptx-exports) without double-counting.)*
 
 **Normative language:** The key words **MUST**, **MUST NOT**, **REQUIRED**, **SHOULD**, **SHOULD NOT**, and **MAY** follow RFC 2119 and RFC 8174.
 
@@ -24,23 +24,57 @@ CurveBook operates under a two-phase compatibility contract separating `0.x` sta
 ### 1.1 Before `1.0` vs. After `1.0` Release Boundary & Delivery Roles
 
 > [!IMPORTANT]
-> **No Time-Horizon Estimates (`Before 1.0` vs. `After 1.0` only) & Delivery Role Framing:** These specifications do not estimate calendar time, effort, or release velocity. Every committed capability is classified strictly on a binary release boundary — **Before 1.0** (`Pre-1.0`) or **After 1.0** (`1.x`) — paired with its delivery role:
-> - **Before `1.0` (`Pre-1.0`) consists strictly of `Release Blockers` + `Foundations`:**
+> **No Time-Horizon Estimates (Binary `Before 1.0` vs. `After 1.0` Only) & Delivery Role Framing:** These specifications never estimate calendar time, effort, or release velocity. Every committed capability is classified strictly on a binary release boundary — **Before 1.0** (`Pre-1.0`) or **After 1.0** (`1.x`) — paired with its delivery role:
+> - **Proposed `Before 1.0` Candidates (`Pre-1.0`) consist strictly of `Release Blockers` + `Foundations`:**
 >   - **`Release Blockers`:** Scientific-correctness defects, `SP*`/`VP*` `MUST` closures, non-coercion guarantees (`R36.8`), data-loss/crash fixes, and curated everyday desktop workflow blockers that must not ship broken in `v1.0.0`.
 >   - **`Foundations`:** The `1.0` `.curvebook` schema baseline, statistical and visual default locks (`SP4.2`/`SP4.4`/`SP8.4`, `UnifiedV1`, `F4.1`), and forward-compatibility hooks that cannot shift silently after `1.0` without breaking saved projects (`SP4.3`, `F2.11`).
-> - **After `1.0` (`1.x`) consists of `Enhancements`:** Additive capabilities, extensibility tracks, and `R24.2`-deferred features that build on the frozen `1.0` foundation without altering locked defaults or breaking `1.x` compatibility (all **25** capabilities owned by this specification are `After 1.0` `Enhancements`).
+> - **After `1.0` (`1.x`) consists of `Enhancements`:** Additive capabilities, extensibility tracks, and `R24.2`-deferred features that build on the frozen `1.0` foundation without altering locked defaults or breaking `1.x` compatibility (all **25** capabilities owned by this specification, `CE-B01`–`CE-B25`, are `After 1.0` `Enhancements`).
 >
-> Schedule and duration remain solely the maintainer's decision and never determine whether a capability belongs before or after `1.0`.
+> Release timing remains solely a maintainer decision and never determines whether a capability belongs before or after `1.0`.
 
-`R14.9`'s `1.0` gate is defined strictly by **functional, correctness, schema, and default-behaviour readiness** — never by calendar duration or release-velocity projections. The table below aligns `04` with the reconciled `Before 1.0` (`Release Blockers` + `Foundations`) and `After 1.0` (`Enhancements`) sets across [`01-scientific-correctness-and-reporting.md`](01-scientific-correctness-and-reporting.md), [`02-everyday-desktop-workflows.md`](02-everyday-desktop-workflows.md), and [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md):
+**Prospective Specification Scope (No `ROADMAP.md` Edits in This PR):** `docs/specs/` defines clean-room prospective specifications only and does **NOT** modify [`docs/ROADMAP.md`](../ROADMAP.md) in this PR. The `Before 1.0` scope summarized below represents **Proposed `Before 1.0` Candidates** across `01`–`03`; adopting those proposed `Before 1.0` items into `R14.9` and reconciling `R34.6`, `R34.7`, `R24.1`, and `R24.2` ([§5](#5-roadmap-reconciliation-notes)) will be executed in a dedicated follow-up `ROADMAP.md` PR.
+
+`R14.9`'s `1.0` gate is defined strictly by **functional, correctness, schema, and default-behaviour readiness** — never by calendar or release-velocity projections. The table below aligns `04` with the **Proposed `Before 1.0` Candidates** (`Release Blockers` + `Foundations`) and `After 1.0` (`Enhancements`) sets across [`01-scientific-correctness-and-reporting.md`](01-scientific-correctness-and-reporting.md), [`02-everyday-desktop-workflows.md`](02-everyday-desktop-workflows.md), and [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md):
 
 | Boundary | Delivery Role | Scope | Normative Requirement |
 |---|---|---|---|
-| **Before `1.0`** (`Pre-1.0`) | `Release Blocker` + `Foundation` | Correctness bugs, `SP*`/`VP*` `MUST` closures & default locks (`01`, `03`, `R14.9`) | Close freeze-critical statistical and visual correctness defects, lock the `1.0` `.curvebook` schema baseline, lock statistical defaults (`SP4.2` Welch-first, `SP4.4` Greenhouse–Geisser, `SP8.4` FWER follow-ups), lock visual honesty/figure defaults (`UnifiedV1`, `PaletteId::Curvebook`, `F4.1` points + mean + 95% CI, numeric *P*-value labels, `VPD4`/`VPD5`/`VPD8`/`VP4.4`/`VP4.9`/`VP8.1`/`SP7.4`/`SP8.6` `MUST` closures), and enforce non-coercion guarantees (`R36.8`). |
-| **Before `1.0`** (`Pre-1.0`) | `Release Blocker` | Selected everyday desktop gaps (`02`, `R34.6`–`R34.8`, `R14.9`) | Close the curated everyday desktop workflow gaps committed under `Before 1.0` in [`02-everyday-desktop-workflows.md`](02-everyday-desktop-workflows.md) (core table edits in `R34.8` are landed; triage remaining `R34.6`–`R34.7` items strictly under `DP2.5`/`U13`, excluding headless-only and retired items per [§5](#5-roadmap-reconciliation-notes)). |
-| **Before `1.0`** (`Pre-1.0`) | `Foundation` | `1.0` forward-compatibility hooks | Verify `TableFormatMetadata::{x_zero_date, x_time_display}`, `XColumnMode::DateOrElapsedTime`, `CellParseMode::LiteralText` non-coercion, `PreferencesFile::extra` unknown-field preservation, and `FormatError::UnsupportedSchemaVersion` refusal on `CURRENT + 1`. |
-| **Before `1.0`** (`Pre-1.0`) | `Release Blocker` | Known `1.0` limits & RC readiness (`R10.24`, `R14.9`) | Document `R30.9` (macOS Finder double-click delegate) as a known `1.0` limitation unless a safe upstream `winit`/`eframe` hook lands first; complete `R10.24` cross-OS desktop QA and `R14.9` real-lab RC verification with zero open P0/P1 data-loss, crash, or numerical-correctness defects before tagging `v1.0.0`. |
-| **After `1.0`** (`1.x`) | `Enhancement` | `R24.2`-deferred additive features (`02`, `03`) & committed `1.x` extensibility tracks (`04`, [§3](#3-named-analysis-templates--preference-discipline)–[§4](#4-1x-committed-extensibility-specifications)) | Additive capabilities that do not alter the `1.0` schema or statistical/visual default freeze — including `R24.2`-deferred desktop and CLI features moved cleanly to `After 1.0` in `02`–`03` (`GraphSheet` freezing, shared layout legends & bulk panel resize, custom palette editor with live CVD simulation, direct legend dragging, and multi-file CLI aggregation) alongside this specification's **25** committed `After 1.0` capabilities: typed civil dates & elapsed-time handling (zero `chrono`), named analysis/method templates & shareable lab template library, portable equation-group files, `.xlsx` workbook export, export preflight Minor/Critical severity, graceful damaged-`InfoSheet` native recovery, project-wide link manager, opt-in export provenance metadata, hooked reference lines/extra ticks, tidy 2-factor aggregated heatmaps, and progressive desktop interaction-formula builder. |
+| **Proposed `Before 1.0` Candidates** (`Pre-1.0`) | `Release Blocker` + `Foundation` | Correctness bugs, `SP*`/`VP*` `MUST` closures & default locks (`01`, `03`, proposed for `R14.9`) | Close freeze-critical statistical and visual correctness defects, lock the `1.0` `.curvebook` schema baseline, lock statistical defaults (`SP4.2` Welch-first, `SP4.4` Greenhouse–Geisser, `SP8.4` FWER follow-ups), lock visual honesty/figure defaults (`UnifiedV1`, `PaletteId::Curvebook`, `F4.1` points + mean + 95% CI, numeric *P*-value labels, `VPD4`/`VPD5`/`VPD8`/`VP4.4`/`VP4.9`/`VP8.1`/`SP7.4`/`SP8.6` `MUST` closures), and enforce non-coercion guarantees (`R36.8`). |
+| **Proposed `Before 1.0` Candidates** (`Pre-1.0`) | `Release Blocker` | Selected everyday desktop gaps (`02`, `R34.6`–`R34.8`, proposed for `R14.9`) | Close the curated everyday desktop workflow gaps proposed under `Before 1.0` in [`02-everyday-desktop-workflows.md`](02-everyday-desktop-workflows.md) (core table edits in `R34.8` are landed; triage remaining `R34.6`–`R34.7` items strictly under `DP2.5`/`U13`, excluding headless-only and retired items per [§5](#5-roadmap-reconciliation-notes)). |
+| **Proposed `Before 1.0` Candidates** (`Pre-1.0`) | `Foundation` | `1.0` forward-compatibility hooks | Verify `TableFormatMetadata::{x_zero_date, x_time_display}`, `XColumnMode::DateOrElapsedTime`, `CellParseMode::LiteralText` non-coercion, `PreferencesFile::extra` unknown-field preservation, and `FormatError::UnsupportedSchemaVersion` refusal on `CURRENT + 1`. |
+| **Proposed `Before 1.0` Candidates** (`Pre-1.0`) | `Release Blocker` | Known `1.0` limits & RC readiness (`R10.24`, `R14.9`) | Document `R30.9` (macOS Finder double-click delegate) as a known `1.0` limitation unless a safe upstream `winit`/`eframe` hook lands first; complete `R10.24` cross-OS desktop QA and `R14.9` real-lab RC verification with zero open P0/P1 data-loss, crash, or numerical-correctness defects before tagging `v1.0.0`. |
+| **After `1.0`** (`1.x`) | `Enhancement` | `R24.2`-deferred additive features (`02`, `03`) & committed `1.x` extensibility tracks (`04`, `CE-B01`–`CE-B25`, [§3](#3-named-analysis-templates--preference-discipline)–[§4](#4-1x-committed-extensibility-specifications)) | Additive capabilities that do not alter the `1.0` schema or statistical/visual default freeze — including `R24.2`-deferred desktop and CLI features moved cleanly to `After 1.0` in `02`–`03` (`GraphSheet` freezing, shared layout legends & bulk panel resize, custom palette editor with live CVD simulation, direct legend dragging, and multi-file CLI aggregation) alongside this specification's **25** committed `After 1.0` capabilities (`CE-B01`–`CE-B25`): named analysis/method templates & shareable lab template library, portable equation-group files, typed civil dates & elapsed-time handling (zero `chrono`), progressive desktop interaction-formula builder, `.xlsx` workbook export, export preflight Minor/Critical severity, graceful damaged-`InfoSheet` native recovery, explicit dynamic tokens & opt-in export provenance metadata, hooked reference lines/extra ticks, unified sensitivity comparison framework, unified figure-style cascade, project-wide link manager, and tidy 2-factor aggregated heatmaps. |
+
+### 1.2 Requirement Inventory Table (`After 1.0` / `1.x`: `CE-B01`–`CE-B25`)
+
+All **25** capabilities owned by this specification belong strictly to **After 1.0 (`1.x`)** (`Enhancement`; **0 Before 1.0**, **25 After 1.0**: `17` Core · `6` Advanced · `2` Consolidate). Every ID below maps 1:1 to a tagged normative requirement in [§3](#3-named-analysis-templates--preference-discipline)–[§4](#4-1x-committed-extensibility-specifications).
+
+| ID | Capability | Verdict | Section | Roadmap / Status |
+|---|---|---|---|---|
+| `CE-B01` | `.cbtemplate` template metadata (`TemplateMetadata`: `title`, `category`, `description`, `instructions`, `help_topic`) & mandatory privacy/data stripping (`strip_project_data_for_template`) | `Core` | [§3.2](#32-named-analysis--method-templates-cbtemplate-sheetapplypipeline--optional-cbmethod) | `R24.2` · `partial` |
+| `CE-B02` | Named analysis & method application onto an open `DataSheet` via `.cbtemplate` + `sheet.applyPipeline` (replacing invisible per-analysis `Save as Default`, with archetype validation, role remapping, self-contained provenance & atomic undo) | `Core` | [§3.2](#32-named-analysis--method-templates-cbtemplate-sheetapplypipeline--optional-cbmethod) | `R24.2` · `partial` |
+| `CE-B03` | Consolidate shared example templates & starter `InfoSheet` / default info constants into `.cbtemplate` (retiring hidden starter-info preferences & duplicate example galleries) | `Consolidate` | [§3.2](#32-named-analysis--method-templates-cbtemplate-sheetapplypipeline--optional-cbmethod) | `R24.2` · `missing` |
+| `CE-B04` | Welcome Hub & New File template discovery across Built-in Starters, Personal Templates & bounded read-only Shared Lab Template folders (`preferences.json`) with metadata/instructions preview | `Core` | [§3.2](#32-named-analysis--method-templates-cbtemplate-sheetapplypipeline--optional-cbmethod) | `R24.2` · `missing` |
+| `CE-B05` | Shareable user-defined equation groups (`.cbeqgroup` v1 format, `userEquation.exportGroup` & validated `userEquation.importGroup` with collision policy) | `Advanced` | [§3.3](#33-shareable-user-defined-equation-groups-cbeqgroup) | `R24.2` · `missing` |
+| `CE-B06` | Vetted OS-free pure-Rust civil-date crate (`time` or `jiff`, zero `chrono`) & persisted typed cell/column model (`CivilDate`, `ElapsedDuration`, `InvalidDate { raw }` with `?` glyph & missing accounting, `XColumnMode::CivilDates`/`ElapsedTime`, `VariableRole::Date`/`ElapsedTime`) | `Core` | [§4.1.1–§4.1.2](#411-dependency-licensing--os-free-core-contract) | `new` · `missing` |
+| `CE-B07` | Explicit `DateOrder` (`Iso`, `Dmy`, `Mdy`) parsing with strict non-coercion (`R36.8`), ambiguous-date import warnings & two-digit year safeguards | `Core` | [§4.1.3](#413-parsing--strict-non-coercion-dp4-r368) | `new` · `missing` |
+| `CE-B08` | Direct `HH:MM:SS.sss` / `MM:SS.sss` elapsed-time cell entry & clipboard paste via unified pure-Rust duration parser | `Core` | [§4.1.3](#413-parsing--strict-non-coercion-dp4-r368) | `new` · `partial` |
+| `CE-B09` | Date X origin ($d_0$) & `DateOffsetUnit` (`Days`, `Weeks`, `Years365_25`, `Years365`) coordinate conversion for regression, curve fitting & interpolation with provenance reporting | `Core` | [§4.1.4](#414-fitting-date-arithmetic-transforms--survival-startend-dates) | `new` · `missing` |
+| `CE-B10` | Date-to-Number transform (`ConvertDateToNumber`) & pure-Rust civil-date difference formulas (`DATEDIFF_DAYS`, `DATEDIFF_WEEKS`, `DATEDIFF_YEARS`) | `Core` | [§4.1.4](#414-fitting-date-arithmetic-transforms--survival-startend-dates) | `new` · `missing` |
+| `CE-B11` | Survival start-date and end-date input mode (`SurvivalTimeInputMode::StartEndDates`) with negative-duration (`end < start`) validation diagnostic & exclusion | `Core` | [§4.1.4](#414-fitting-date-arithmetic-transforms--survival-startend-dates) | `new` · `missing` |
+| `CE-B12` | Calendar-date axis formatting (`TickLabelFormat::CalendarDate`) with natural calendar-boundary tick placement & configurable starting date (`origin_date` / `first_tick_date`) | `Core` | [§4.1.5](#415-calendar-date--elapsed-time-axes-f28-f33-f35) | `R24.1` · `missing` |
+| `CE-B13` | Elapsed-time axis formatting (`TickLabelFormat::ElapsedTime`) with sexagesimal base-60 / base-24 tick placement | `Core` | [§4.1.5](#415-calendar-date--elapsed-time-axes-f28-f33-f35) | `R24.1` · `missing` |
+| `CE-B14` | Progressive desktop custom formula & interaction builder under `Advanced` disclosure (Active Terms list, 2-/3-way interaction picker with "Add all 2-way interactions", transform terms `x²`/`x³`/`√x`/`ln`/`log₁₀`, explicit intercept toggle) | `Advanced` | [§4.2](#42-progressive-1x-model-formula--interaction-builder) | `R23.3` · `partial` |
+| `CE-B15` | Structurally nested comparison-model subset picker inside the formula builder (guaranteeing valid nesting for Extra-SS *F* and deviance LRT) | `Advanced` | [§4.2](#42-progressive-1x-model-formula--interaction-builder) | `R23.3` · `missing` |
+| `CE-B16` | Pure-Rust `.xlsx` workbook export (`crates/format-xlsx`, `project.exportXlsx` / `sheet.exportXlsx`, full-precision IEEE-754 cells & formula-injection neutralization) | `Core` | [§4.3.1](#431-pure-rust-xlsx-workbook-export-cratesformat-xlsx) | `new` · `missing` |
+| `CE-B17` | Export compatibility preflight severity classification (`ExportIssueSeverity::{Minor, Critical}`) in preflight UI modals & JSON `ExportReport` | `Core` | [§4.3.2](#432-export-compatibility-preflight-severity-classification-minor-vs-critical) | `new` · `partial` |
+| `CE-B18` | Graceful recovery of native `.curvebook` / `.curvebook.d/` projects with a damaged `InfoSheet` (typed recovery warning, stale-hook cleanup & dirty unsaved-recovery state) | `Core` | [§4.3.3](#433-graceful-recovery-of-native-projects-with-a-damaged-infosheet) | `new` · `missing` |
+| `CE-B19` | Explicit user-authored dynamic file/sheet tokens (`FileConstantKind::SaveDate` `{{file:save_date}}`, `FileConstantKind::SheetName` `{{file:sheet_name}}`) | `Core` | [§4.3.4](#434-export-provenance-metadata--dynamic-tokens) | `new` · `partial` |
+| `CE-B20` | Strictly opt-in export provenance metadata (`ExportProvenanceOptions`, OFF by default for privacy & `VP7.1` byte-determinism; basename-only when enabled) | `Advanced` | [§4.3.4](#434-export-provenance-metadata--dynamic-tokens) | `new` · `missing` |
+| `CE-B21` | Unified reference-line & extra-tick primitive (`AxisAnchorValue::{Fixed, Hooked}`) hooking `AdditionalTick` and `AxisThreshold` coordinates to live `HookSource` results or `InfoSheet` constants | `Advanced` | [§4.4.1](#441-unified-reference-line--extra-tick-primitive) | `R24.1` · `partial` |
+| `CE-B22` | Unified read-only, non-persisted Analysis Sensitivity Comparison framework (`SensitivityComparisonReport`, async cancellable worker & `methods-report` integration backing `R26.12` / `SP5.4`) | `Advanced` | [§4.4.2](#442-unified-analysis-sensitivity-comparison-framework-sp54) | `R26.12` · `missing` |
+| `CE-B23` | Unified Figure-Style Cascade & consolidated graph shape/aspect preference inside reusable `FigureStyle` presets (retiring standalone global graph-shape preferences) | `Consolidate` | [§4.4.3](#443-unified-figure-style-cascade) | `R24.4` · `partial` |
+| `CE-B24` | Unified Project Link Manager (Go to Source, Link Properties, Update Now, Relink, Unlink) with read-only external-file change notification & explicit-only refresh | `Core` | [§4.4.4](#444-unified-project-link-manager--explicit-external-change-notification) | `new` · `partial` |
+| `CE-B25` | Unified 2-factor & grouped heatmap aggregation selector (`HeatmapCellStatistic` including `Count` & `Proportion`) | `Core` | [§4.4.5](#445-unified-2-factor--grouped-heatmap-aggregation-selector) | `R24.1` · `missing` |
 
 ---
 
@@ -136,28 +170,31 @@ Rather than inventing a parallel mechanism, `1.x` consolidates four overlapping 
 
 1. **Project & Method Templates (`.cbtemplate`, existing `ArchiveKind::Template`, + `sheet.applyPipeline`):**
    - Stores complete project structure: empty typed `DataSheet` archetypes (with column/subcolumn structure and titles), starter `InfoSheet`s with default info constants, configured `AnalysisSpec`s, styled `GraphSheet`s, `LayoutSheet`s, and referenced embedded image assets.
-   - **Mandatory privacy & cleanliness stripping (`strip_project_data_for_template`):** MUST strip all data cell values, `exclusion_notes`, `plate_well_origins`, external `linked_regions` (`ExternalDelimitedFile`, `ExternalXlsx`, preventing local path leaks), sheet `origin` badges, cached results (`ResultSheet` tables and `bootstrap_distributions`), and `AnalysisKind::ImportedSnapshot` sheets (pruning dangling graph/layout/active-sheet references). Internal sheet links and formulas stay intact (`docs/file-formats.md` §1).
-   - **Template metadata (`TemplateMetadata`):** Extend `ArchiveManifest` (additive optional field on `ArchiveKind::Template` archives, `serde(default)`) with:
-     - `title: String` (bounded by `MAX_TITLE_BYTES`),
-     - `category: String` (bounded plain-language grouping, e.g., `"Dose–Response"`, `"Assay QC"`, `"Teaching Lab"`),
-     - `description: String` (bounded plain-language summary shown before creating or applying),
-     - `instructions: Option<String>` (bounded usage notes displayed in a non-blocking preview card when opening/applying, max `64 KiB`),
-     - `help_topic: Option<String>` (optional internal manual anchor or plain-language reference citation; MUST NOT trigger network requests per `AGENTS.md` §1).
-   - **Applying a named method template onto an already-open `DataSheet` (primary path):**
+   - **`CE-B01` `[Core]` — Template metadata (`TemplateMetadata`) & mandatory privacy/cleanliness stripping (`strip_project_data_for_template`):**
+     - MUST strip all data cell values, `exclusion_notes`, `plate_well_origins`, external `linked_regions` (`ExternalDelimitedFile`, `ExternalXlsx`, preventing local path leaks), sheet `origin` badges, cached results (`ResultSheet` tables and `bootstrap_distributions`), and `AnalysisKind::ImportedSnapshot` sheets (pruning dangling graph/layout/active-sheet references). Internal sheet links and formulas stay intact (`docs/file-formats.md` §1).
+     - Extend `ArchiveManifest` (additive optional field on `ArchiveKind::Template` archives, `serde(default)`) with `TemplateMetadata`:
+       - `title: String` (bounded by `MAX_TITLE_BYTES`),
+       - `category: String` (bounded plain-language grouping, e.g., `"Dose–Response"`, `"Assay QC"`, `"Teaching Lab"`),
+       - `description: String` (bounded plain-language summary shown before creating or applying),
+       - `instructions: Option<String>` (bounded usage notes displayed in a non-blocking preview card when opening/applying, max `64 KiB`),
+       - `help_topic: Option<String>` (optional internal manual anchor or plain-language reference citation; MUST NOT trigger network requests per `AGENTS.md` §1).
+   - **`CE-B02` `[Core]` — Applying a named method template onto an already-open `DataSheet` (primary path):**
      - Directly replaces invisible per-analysis `Save as Default` by routing desktop **Apply Method / Template to Active Table…** and headless calls through the existing `sheet.applyPipeline` engine command (`donor_path` pointing to a `.cbtemplate`, read-only `.curvebook`, or `.curvebook.d/` donor, with `apply_analyses` / `apply_graphs` / `apply_layouts` flags).
      - Validates target `DataSheet` archetype compatibility (returning a typed `EngineError` with plain-language remediation when incompatible, e.g., applying an XY 4PL template to a Contingency table), remaps column/sheet references cleanly (prompting only when required role bindings such as control group or event column cannot be resolved unambiguously per `SP10.4`), records the applied template's name (optional provenance string) and full concrete `AnalysisSpec` parameters on the resulting `ResultSheet` so the project stays 100% self-contained if the donor file is later moved or deleted (`SP8.1`), and executes atomically as one undoable engine transaction (`DP4.4`).
-   - **Shared example files & starter info sheets:** Labs and built-in starters distribute example templates (optionally with a separate read-only `clone_example` flag when illustrative sample data are intentionally bundled) through the exact same template picker rather than a second parallel gallery. Default info constants and automatic starter `InfoSheet`s for new tables are authored inside templates instead of hidden global preferences.
+   - **`CE-B03` `[Consolidate]` — Shared example files & starter info sheets consolidated into `.cbtemplate`:** Labs and built-in starters distribute example templates (optionally with a separate read-only `clone_example` flag when illustrative sample data are intentionally bundled) through the exact same template picker rather than a second parallel gallery. Default info constants and automatic starter `InfoSheet`s for new tables are authored inside templates instead of hidden global preferences.
 
 2. **Optional Standalone Method Container (`.cbmethod`, deferred unless justified):**
    - A standalone `.cbmethod` file format is **NOT required** to ship named analysis templates and SHOULD be introduced **only if** real single-analysis named-template workflows demonstrate a concrete need for a distinct lightweight single-JSON container beyond `.cbtemplate` + `sheet.applyPipeline` (for example, version-controlled single-analysis parameter snippets without a full `.cbtemplate` archive envelope).
    - If later justified and adopted, `.cbmethod` MUST follow a strict single-file UTF-8 JSON contract (`FormatId = "cbmethod"`, atomic write via `curvebook_platform::fs::write_atomic`, capped at `4 MiB`, `CURRENT_METHOD_TEMPLATE_VERSION = 1`, registered `METHOD_TEMPLATE_MIGRATION_STEPS`, `ValidationMode::Strict` on save, `ValidationMode::Normalize` on load, `FormatError::UnsupportedSchemaVersion` refusal on `format_version > 1` with no overwrite of newer files, schema snapshot in `docs/schemas/method-template.schema.json`), carrying `{ format_version, name, category, description, instructions, target_archetypes, analyses, graph_style }` and executing through the same archetype-validated, self-contained, single-transaction apply semantics as `sheet.applyPipeline`.
 
-3. **Welcome Hub & New File Discovery:**
+3. **`CE-B04` `[Core]` — Welcome Hub & New File Discovery:**
    - Surface three clearly separated sections in Welcome Hub and **File › New from Template…**: **Built-in Starters**, **Personal Templates** (user data dir), and **Shared Lab Templates** (optional user-configured read-only local/network folder paths stored in `preferences.json`).
    - Selecting any template displays its `category`, `description`, and `instructions` before creation/application (`DP5`, `DP6`).
    - Loading shared directories MUST be bounded (capped file count and file size), non-blocking, and strictly local-filesystem only (zero HTTP/remote fetch per `AGENTS.md` §1).
 
 ### 3.3 Shareable User-Defined Equation Groups (`.cbeqgroup`)
+
+> **Requirement:** `CE-B05` `[Advanced]` — Portable equation-group export and validated import (`R24.2`, `DP6`).
 
 `UserEquationLibrary` (`crates/engine/src/services/equation_library.rs`) currently stores local user equations in `UserEquationStoreFile`. In `1.x`, add portable equation-group sharing (`R24.2`, `DP6`):
 
@@ -177,6 +214,8 @@ Rather than inventing a parallel mechanism, `1.x` consolidates four overlapping 
 Longitudinal studies, clinical survival records, and kinetics/physiology time-courses require first-class civil dates and elapsed clock durations across tables, transforms, curve fitting, survival analysis, and axes — **strictly respecting `AGENTS.md` §1's prohibition on `chrono` and hand-rolled leap-year/calendar math.**
 
 #### 4.1.1 Dependency, Licensing & OS-Free Core Contract
+
+> **Requirement:** `CE-B06` `[Core]` (spans §4.1.1–§4.1.2) — Vetted OS-free pure-Rust civil-date crate (zero `chrono`) & persisted typed cell/column model (`CivilDate`, `ElapsedDuration`, `InvalidDate { raw }`, `XColumnMode::CivilDates`/`ElapsedTime`, `VariableRole::Date`/`ElapsedTime`).
 
 1. **`chrono` remains permanently banned:** `deny.toml` MUST keep `{ name = "chrono" }` in `[bans].deny`. Contributors MUST NOT hand-roll Gregorian leap-year, day-of-year, or days-since-epoch formulas in production code.
 2. **Permissive pure-Rust civil-date crate evaluation (binding gate before implementation):**
@@ -214,24 +253,25 @@ Extend `crates/doc/src/cell.rs` and `crates/doc/src/archetypes/xy.rs` in the pla
 
 #### 4.1.3 Parsing & Strict Non-Coercion (`DP4`, `R36.8`)
 
-1. **Zero silent coercion (`R36.8`):**
-   - `CellParseMode::LiteralText` and `CellParseMode::InferredText` (`crates/doc/src/cell.rs`) MUST NEVER coerce strings such as `"MARCH1"`, `"OCT4"`, `"SEPT2"`, `"1-2"`, `"3/4"`, or `"2026-01-02"` into `CellValue::CivilDate` or `CellValue::ElapsedTime`.
-   - Date and elapsed-time parsing MUST activate **only** when:
-     - the target column is explicitly configured as a Civil Date or Elapsed Time column (`CellParseMode::CivilDate(DateOrder)` / `CellParseMode::ElapsedTime`), OR
-     - the scientist explicitly selects Date/Time parsing for a column inside the Import Wizard.
-2. **Explicit `DateOrder` preference & ambiguity warnings:**
-   - Support `DateOrder::{Iso, Dmy, Mdy}` (defaulting to `Iso` `YYYY-MM-DD`, which is unambiguous worldwide).
-   - Unambiguous ISO-8601 `YYYY-MM-DD` (4-digit leading year) MUST parse unambiguously under all `DateOrder` modes.
-   - Numeric slash/dash/dot dates (`DD/MM/YYYY` vs. `MM/DD/YYYY`, e.g., `04/05/2026`) MUST strictly follow the column's or wizard's explicit `DateOrder`. Whenever an import encounters at least one token where both day and month are `<= 12` under `Dmy` or `Mdy`, the importer MUST emit a visible, structured warning naming the column, the applied `DateOrder`, and the count of ambiguous rows (`DP4.4`, `SP5.1`).
-   - Two-digit years (`YY`) MUST NOT be silently guessed into a century; if rejected or converted under an explicit import option, the rule MUST be stated explicitly and flagged in import warnings.
-   - Unrecognised strings in a typed date column MUST become `CellValue::InvalidDate { raw }` (never silently cleared to `Empty` and never silently left as numeric serials).
-3. **Direct `HH:MM:SS.sss` elapsed-time cell entry:**
+1. **`CE-B07` `[Core]` — Zero silent coercion (`R36.8`), explicit `DateOrder` & ambiguity warnings:**
+   - **Zero silent coercion (`R36.8`):**
+     - `CellParseMode::LiteralText` and `CellParseMode::InferredText` (`crates/doc/src/cell.rs`) MUST NEVER coerce strings such as `"MARCH1"`, `"OCT4"`, `"SEPT2"`, `"1-2"`, `"3/4"`, or `"2026-01-02"` into `CellValue::CivilDate` or `CellValue::ElapsedTime`.
+     - Date and elapsed-time parsing MUST activate **only** when:
+       - the target column is explicitly configured as a Civil Date or Elapsed Time column (`CellParseMode::CivilDate(DateOrder)` / `CellParseMode::ElapsedTime`), OR
+       - the scientist explicitly selects Date/Time parsing for a column inside the Import Wizard.
+   - **Explicit `DateOrder` preference & ambiguity warnings:**
+     - Support `DateOrder::{Iso, Dmy, Mdy}` (defaulting to `Iso` `YYYY-MM-DD`, which is unambiguous worldwide).
+     - Unambiguous ISO-8601 `YYYY-MM-DD` (4-digit leading year) MUST parse unambiguously under all `DateOrder` modes.
+     - Numeric slash/dash/dot dates (`DD/MM/YYYY` vs. `MM/DD/YYYY`, e.g., `04/05/2026`) MUST strictly follow the column's or wizard's explicit `DateOrder`. Whenever an import encounters at least one token where both day and month are `<= 12` under `Dmy` or `Mdy`, the importer MUST emit a visible, structured warning naming the column, the applied `DateOrder`, and the count of ambiguous rows (`DP4.4`, `SP5.1`).
+     - Two-digit years (`YY`) MUST NOT be silently guessed into a century; if rejected or converted under an explicit import option, the rule MUST be stated explicitly and flagged in import warnings.
+     - Unrecognised strings in a typed date column MUST become `CellValue::InvalidDate { raw }` (never silently cleared to `Empty` and never silently left as numeric serials).
+2. **`CE-B08` `[Core]` — Direct `HH:MM:SS.sss` elapsed-time cell entry:**
    - Typing or pasting `HH:MM:SS`, `HH:MM:SS.sss`, `MM:SS`, or `MM:SS.sss` (with optional leading `-` sign) directly into an elapsed-time cell MUST invoke the exact same pure-Rust duration parser already used by CSV import (`crates/doc` / `crates/format`), guaranteeing parity between typed entry, clipboard paste, and file import (`DP1`).
    - Non-finite, negative-minute/second components (e.g. `01:-5:00`), or out-of-range subfields (`MM >= 60` when `HH` is present; `SS >= 60`) MUST become `CellValue::InvalidDate { raw }` rather than silently rolling over.
 
 #### 4.1.4 Fitting, Date Arithmetic, Transforms & Survival Start/End Dates
 
-1. **Date X origin & offset units for fitting (`SP6.1`, `SP8.1`):**
+1. **`CE-B09` `[Core]` — Date X origin & offset units for fitting (`SP6.1`, `SP8.1`):**
    - For regression, curve fitting, and interpolation on `XColumnMode::CivilDates`, numeric coordinate conversion MUST compute:
      $$x_{\text{fit}} = \frac{\text{days}(d - d_0)}{u}$$
      where $d_0$ is the explicit `origin: CivilDate` (defaulting to the earliest valid non-excluded date in the column, explicitly recorded on the `ResultSheet` and methods report) and $u$ is determined by `DateOffsetUnit`:
@@ -240,10 +280,10 @@ Extend `crates/doc/src/cell.rs` and `crates/doc/src/archetypes/xy.rs` in the pla
      - `DateOffsetUnit::Years365_25`: $u = 365.25$ (Julian year, default for `Years`),
      - `DateOffsetUnit::Years365`: $u = 365.0$ (common year, opt-in).
    - The origin date $d_0$ and exact divisor $u$ MUST be reported in the `ResultSheet` provenance and `methods-report` output (`SP8.1`).
-2. **Date differences & Date-to-Number transform:**
+2. **`CE-B10` `[Core]` — Date differences & Date-to-Number transform:**
    - Add a `TransformAnalysisSpec::ConvertDateToNumber { origin: CivilDate, unit: DateOffsetUnit }` transform in `crates/doc` + `crates/transform` converting any typed civil-date column into a finite numeric column (`InvalidDate` and `Empty` map to `Empty` with counts reported).
    - Add pure-Rust civil-date difference formulas (`DATEDIFF_DAYS(start, end)`, `DATEDIFF_WEEKS(start, end)`, `DATEDIFF_YEARS(start, end)` — with explicit divisor documentation) in `crates/transform-formula`, computing exact signed differences across ranges without `chrono`.
-3. **Survival start-date and end-date entry:**
+3. **`CE-B11` `[Core]` — Survival start-date and end-date entry:**
    - Extend `SurvivalTable` with an optional `SurvivalTimeInputMode::{ElapsedTime, StartEndDates { unit: DateOffsetUnit }}` mode storing `(start_date, end_date)` civil-date subcolumns and computing exact elapsed duration `days(end_date - start_date) / u` (`Days` default).
    - **Edge cases (`D1`, `SP5.2`):**
      - `end_date == start_date` → elapsed time `0.0` (handled per existing zero-time survival rules).
@@ -254,11 +294,11 @@ Extend `crates/doc/src/cell.rs` and `crates/doc/src/archetypes/xy.rs` in the pla
 
 Consolidates axis date/time number formats and configurable starting date on X axes directly into `AxisSpec` (`crates/doc/src/graph/axis.rs`) and `crates/chart`:
 
-1. **Calendar date axis (`TickLabelFormat::CalendarDate(DateAxisFormat)`):**
+1. **`CE-B12` `[Core]` — Calendar date axis (`TickLabelFormat::CalendarDate(DateAxisFormat)`):**
    - Supported clean display formats: `Iso` (`2026-03-15`), `YearMonth` (`2026-03`), `ShortMonthDay` (`Mar 15`), `ShortMonthYear` (`Mar 2026`), `DayMonthYear` (`15 Mar 2026`), and `YearOnly` (`2026`), locale-aware via `crates/i18n` without host OS date-locale calls.
    - **Calendar-aware tick placement:** Major ticks MUST snap to natural calendar boundaries according to visible span — days (1/2/5/7-day steps), weeks (Monday or configurable start-date anchor), calendar months (1st of every 1/2/3/6 months), or calendar years (Jan 1 of every 1/2/5/10 years) — never evenly spaced `30.4375`-day floating-point ticks that drift across months.
    - **Configurable starting date (`origin_date` / `first_tick_date`):** Consolidated directly into `AxisSegment` / `DateAxisFormat` so longitudinal studies can anchor ticks at Day 0 / study start cleanly.
-2. **Elapsed-time axis (`TickLabelFormat::ElapsedTime(ElapsedTimeAxisFormat)`):**
+2. **`CE-B13` `[Core]` — Elapsed-time axis (`TickLabelFormat::ElapsedTime(ElapsedTimeAxisFormat)`):**
    - Supported formats: `HoursMinutesSeconds` (`HH:MM:SS`), `HoursMinutes` (`HH:MM`), `MinutesSeconds` (`MM:SS`), `Milliseconds` (`SS.sss` / `HH:MM:SS.sss`), and unit-suffixed numeric ticks (`h`, `min`, `s`, `ms`).
    - **Sexagesimal-aware tick placement:** Major ticks MUST choose human-readable base-60 / base-24 intervals (`100 ms`, `500 ms`, `1 s`, `5 s`, `15 s`, `30 s`, `1 min`, `5 min`, `15 min`, `30 min`, `1 h`, `2 h`, `6 h`, `12 h`, `24 h`) rather than decimal-only multiples (`100 s`, `200 s`) when clock formatting is active (`F2.8`, `F3.5`).
 
@@ -275,15 +315,16 @@ Before `v1.0.0-rc.1`:
 `ModelFormulaSpec` (`crates/doc/src/analysis/formula.rs`) already supports `include_intercept: bool` and `FormulaTerm::{Main, Interaction2, Interaction3, Power, Sqrt, Ln, Log10}` across `GlmSpec`, `SurvivalAnalysisSpec::CoxProportionalHazards`, and selective-term `FactorialAnovaSpec`, along with `nested_comparison: Option<ModelFormulaSpec>`.
 
 1. **`1.0` posture (`R23.3`):** Keep `ModelFormulaSpec` headless in `1.0`; desktop GLM, Cox PH, and Factorial ANOVA dialogs continue to keep main-effects and standard interaction-order setup clean and scannable.
-2. **`1.x` progressive desktop builder (behind `Advanced` disclosure):**
+2. **`CE-B14` `[Advanced]` — `1.x` progressive desktop builder (behind `Advanced` disclosure):**
    - Triggered inside a collapsed **Advanced › Custom Formula & Interactions** disclosure (showing a non-default badge whenever `formula.is_some()` or `nested_comparison.is_some()`, per `DP2.5` §3).
    - **Flat, direct interaction design (NO nested legacy tree):**
      - **Active Terms list:** Flat ordered list of active `FormulaTerm` chips/rows showing column names (never raw zero-based column indices in UI copy, per `U2`), with single-click remove and clear-all-to-main-effects reset.
      - **Add Interaction row:** Compact inline selector picking 2 or 3 predictors from `predictor_columns` to append `Interaction2(a, b)` or `Interaction3(a, b, c)` (plus a one-click **"Add all 2-way interactions"** helper, automatically deduplicating symmetric pairs `(a, b) == (b, a)`).
      - **Add Transform term row:** Compact selector picking one continuous predictor + transform (`x²`, `x³`, `√x`, `ln(x)`, `log₁₀(x)`) with inline domain validation (e.g., warning if non-positive values exist before `Ln`/`Log10` or negative values before `Sqrt`).
      - **Intercept toggle:** Explicit checkbox (`include_intercept`, omitted/disabled with reason for Cox PH where baseline hazard absorbs the intercept, per `I4.7`).
-     - **Optional Nested Comparison model:** Secondary compact checkbox subset of the primary model's terms (guaranteeing nesting structurally by construction so the user cannot accidentally specify a non-nested reduced model for Extra-SS *F* or deviance LRT).
-   - **Constraints:** MUST pass the `U13` complexity review and `I5.7`/`I5.8` layout rules (<= 3 alignment rails, zero multi-row wrapping pill clouds, full keyboard & AccessKit support).
+3. **`CE-B15` `[Advanced]` — Optional structurally nested comparison model:**
+   - Secondary compact checkbox subset of the primary model's terms inside the formula builder (guaranteeing nesting structurally by construction so the user cannot accidentally specify a non-nested reduced model for Extra-SS *F* or deviance LRT).
+   - **Constraints (applies to `CE-B14` and `CE-B15`):** MUST pass the `U13` complexity review and `I5.7`/`I5.8` layout rules (<= 3 alignment rails, zero multi-row wrapping pill clouds, full keyboard & AccessKit support).
 
 ---
 
@@ -291,14 +332,18 @@ Before `v1.0.0-rc.1`:
 
 #### 4.3.1 Pure-Rust `.xlsx` Workbook Export (`crates/format-xlsx`)
 
+> **Requirement:** `CE-B16` `[Core]` — Bidirectional pure-Rust `.xlsx` workbook export with formula-injection neutralization.
+
 Complete bidirectional spreadsheet interoperability alongside existing `.csv`/`.tsv`, `.xlsx` import, and `.pzfx` XML:
 
 - **Implementation:** Clean-room pure-Rust ECMA-376 SpreadsheetML writer inside `crates/format-xlsx/src/xlsx/export.rs` reusing CurveBook's deterministic OPC ZIP writer (`crates/format-xlsx/src/ooxml/`), atomic writes (`curvebook_platform::fs::write_atomic`), and `MAX_ARCHIVE_FILE_BYTES` / cell-count bounds.
 - **Mapping:** Exports one or all `DataSheet`s (and optional `ResultSheet`s / `InfoSheet`s) as sanitized, unique <= 31-character worksheet tab names; writes full-precision IEEE-754 numeric cells (`SP1.6`), typed text cells, typed ISO civil-date / elapsed-time cells (when §4.1 lands), and optional sheet note/exclusion annotations.
 - **Security & hygiene:** Prefix/escape spreadsheet formula-triggering leading characters (`=`, `+`, `-`, `@`, `\t`, `\r`) strictly as shared/inline string cells (`t="inlineStr"` / `t="s"`, never `<f>` formula elements) so exported `.xlsx` workbooks cannot execute hostile formula injection in spreadsheet viewers.
-- **Exposure:** Registered in `FormatRegistry`, `project.exportXlsx` / `sheet.exportXlsx` engine commands, `curvebook-cli export`, `curvebook-mcp`, and desktop **File › Export › Excel Workbook (.xlsx)…**.
+- **Exposure:** Registered in `FormatRegistry`, `project.exportXlsx` / `sheet.exportXlsx` engine commands, `curvebook-cli export`, `curvebook-mcp`, and desktop **File › Export › Spreadsheet Workbook (.xlsx)…**.
 
 #### 4.3.2 Export Compatibility Preflight Severity Classification (`Minor` vs. `Critical`)
+
+> **Requirement:** `CE-B17` `[Core]` — Typed `ExportIssueSeverity::{Minor, Critical}` grouping in preflight UI modals and JSON `ExportReport`.
 
 Extend `ExportDroppedGroup` in `crates/format-core/src/export_preflight.rs` with a typed severity enum:
 
@@ -319,6 +364,8 @@ pub enum ExportIssueSeverity {
 
 #### 4.3.3 Graceful Recovery of Native Projects with a Damaged `InfoSheet`
 
+> **Requirement:** `CE-B18` `[Core]` — Graceful recovery of intact native `.curvebook` / `.curvebook.d/` sheets when an `InfoSheet` payload is malformed.
+
 Currently, `.prism` import skips damaged/unreadable info sheets with a warning, whereas native `.curvebook` / `.curvebook.d/` loads refuse the entire project if an `InfoSheet` payload is malformed.
 
 - **Contract (`crates/format-archive` / `crates/format`):**
@@ -330,11 +377,11 @@ Currently, `.prism` import skips damaged/unreadable info sheets with a warning, 
 
 #### 4.3.4 Export Provenance Metadata & Dynamic Tokens
 
-- **Explicit user-authored dynamic tokens:** Extend `FileConstantKind` (`crates/doc/src/ids.rs`) with:
+- **`CE-B19` `[Core]` — Explicit user-authored dynamic tokens:** Extend `FileConstantKind` (`crates/doc/src/ids.rs`) with:
   - `SaveDate` (`{{file:save_date}}` — ISO 8601 UTC/local date supplied at save/export time by `curvebook-platform` or caller; never read from `chrono` inside core crates; stays literal `"{{file:save_date}}"` until saved),
   - `SheetName` (`{{file:sheet_name}}` — title of the currently rendered graph, layout, or exported sheet).
   - These tokens expand only where the author explicitly places them in text or annotations.
-- **Strictly opt-in export provenance metadata (privacy & byte-determinism, `VP7.1`):**
+- **`CE-B20` `[Advanced]` — Strictly opt-in export provenance metadata (privacy & byte-determinism, `VP7.1`):**
   - Add `ExportProvenanceOptions { embed_source_filename: bool, embed_export_timestamp: bool, include_footer_stamp: bool }` with **all fields defaulting to `false` (strictly OFF by default)**.
   - **Default behaviour (MUST NOT leak paths or timestamps):** By default, SVG, PDF, PNG, and Office figure exports MUST emit **zero** source filenames or local filesystem paths and **zero** wall-clock export timestamps into PDF `/Info` / XMP metadata, SVG `<metadata>`, PNG text chunks, or visible footers. Embedding source filenames or timestamps by default risks leaking confidential study identifiers, compound codes, or patient/cohort names from local paths into shared manuscripts AND breaks byte-for-byte deterministic SVG/PDF/PNG exports (`VP7.1`, [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md)).
   - **Per-export explicit opt-in:** Users who want provenance metadata embedded MAY explicitly opt in per export (enabling `embed_source_filename`, `embed_export_timestamp`, and/or `include_footer_stamp`). Even when `embed_source_filename` is explicitly enabled, CurveBook MUST emit the **basename only** (NEVER full local filesystem paths), alongside `CurveBook <version>`, sheet name, and (when `embed_export_timestamp` is opted in) caller/platform-supplied save/export date into PDF `/Info` / XMP metadata, SVG `<metadata>` (Dublin Core / neutral XML), PNG metadata chunks, or `methods-report` headers (`SP8.1`, `DP6`, `VP8.4`).
@@ -351,6 +398,8 @@ Canonically owned by [`03-scientific-figure-essentials.md`](03-scientific-figure
 To prevent parallel overlapping features from fragmenting the codebase or UI (`DP2.5` §5), `1.x` consolidates five cross-cutting domains into single canonical abstractions:
 
 #### 4.4.1 Unified Reference-Line & Extra-Tick Primitive
+
+> **Requirement:** `CE-B21` `[Advanced]` — Unified `AxisAnchorValue::{Fixed, Hooked}` coordinate binding for `AdditionalTick` and `AxisThreshold` (`R24.1`).
 
 Currently, `AxisSpec` carries separate `thresholds: Vec<AxisThreshold>` and `additional_ticks: Vec<AdditionalTick>` with fixed `f64` coordinates (labels accept `HookSource` tokens, while coordinates are static numbers).
 
@@ -370,6 +419,8 @@ Currently, `AxisSpec` carries separate `thresholds: Vec<AxisThreshold>` and `add
 
 #### 4.4.2 Unified Analysis Sensitivity Comparison Framework (`SP5.4`)
 
+> **Requirement:** `CE-B22` `[Advanced]` — Shared read-only, non-persisted `SensitivityComparisonReport` engine/worker framework backing `R26.12` (`SP5.4`; analysis-specific manual-exclusion semantics are canonically specified in [`01-scientific-correctness-and-reporting.md`](01-scientific-correctness-and-reporting.md)).
+
 Establish one shared, **non-persisted (`#[serde(skip)]`, zero `.curvebook` schema change)** sensitivity-comparison architecture in `crates/engine` + `crates/stats` + `crates/fit`:
 
 - **Core design:** A read-only (`Effects::IDEMPOTENT`), cancellable engine command evaluates a primary baseline `ResultSheet` alongside a single well-defined alternative arm holding the model, weighting, and target estimand fixed (`SP5.4`, `SP3.2`):
@@ -379,6 +430,8 @@ Establish one shared, **non-persisted (`#[serde(skip)]`, zero `.curvebook` schem
 
 #### 4.4.3 Unified Figure-Style Cascade
 
+> **Requirement:** `CE-B23` `[Consolidate]` — Consolidate visual figure defaults and default graph shape/aspect preference inside reusable `FigureStyle` presets (`R24.4`).
+
 Consolidate all visual figure defaults under `FigureStyle` (`crates/doc/src/figure_style.rs`) and `GraphStyleSnapshot` (`crates/doc/src/graph_style_patch.rs`):
 
 - **Single inheritance hierarchy:** `Built-in Profile (UnifiedV1 | LegacyV1) -> Named Reusable Figure Style (optional) -> GraphSpec.figure_style -> Explicit Series/Axis/Annotation Overrides` (tracked via `Option<T>` inheritance and `SeriesStyleOverrideFlags` from schema `v14`).
@@ -386,6 +439,8 @@ Consolidate all visual figure defaults under `FigureStyle` (`crates/doc/src/figu
 - **Preservation guarantee:** Applying or updating a figure style is always an explicit, undoable user command (`graph.updateFigureStyle` / `graph.applyStyle`); saved figures never change appearance on reopen (`F2.11`).
 
 #### 4.4.4 Unified Project Link Manager & Explicit External-Change Notification
+
+> **Requirement:** `CE-B24` `[Core]` — Project-wide Link Manager with consolidated link actions and read-only external-change notification (explicit-only refresh).
 
 Consolidate per-region linked-data actions and link-properties inspection into a single **Project Link Manager** (`DP4.4`, `DP6`, `SP5.1`):
 
@@ -404,6 +459,8 @@ Consolidate per-region linked-data actions and link-properties inspection into a
   - CurveBook MUST **NEVER** silently refresh or mutate table data from modified external files without an explicit user-triggered **Update Now** (or explicit CLI/batch `link.refresh` command).
 
 #### 4.4.5 Unified 2-Factor & Grouped Heatmap Aggregation Selector
+
+> **Requirement:** `CE-B25` `[Core]` — Shared `HeatmapCellStatistic` aggregation selector (including `Count` and `Proportion`) across tidy multivariable and grouped-table heatmaps (`R24.1`).
 
 Consolidate tidy multivariable heatmaps (`R24.1`) and grouped-table replicate heatmaps under one shared `HeatmapCellStatistic` enum in `crates/doc`:
 
@@ -440,11 +497,14 @@ pub enum HeatmapCellStatistic {
 
 ## 5. Roadmap Reconciliation Notes
 
-Before editing [`docs/ROADMAP.md`](../ROADMAP.md), maintainers MUST apply the following reconciliations so roadmap checklists match `01`–`04` and CurveBook's adopted philosophies with zero contradiction:
+> [!NOTE]
+> **Follow-Up `ROADMAP.md` PR Required:** `docs/specs/` defines clean-room prospective specifications only and does **NOT** modify [`docs/ROADMAP.md`](../ROADMAP.md) in this PR. Adopting the **Proposed `Before 1.0` Candidates** (`01`–`03`) into `R14.9` and applying the `R34.6`, `R34.7`, `R24.1`, and `R24.2` (plus `R34.5`, `R26.12`, and `Parked`) reconciliations below will be executed in a dedicated follow-up `ROADMAP.md` PR.
 
-| Roadmap ID | Current Tension / Ambiguity | Required Reconciliation Before `ROADMAP.md` Edit |
+When executing that dedicated follow-up [`docs/ROADMAP.md`](../ROADMAP.md) PR, maintainers MUST apply the following reconciliations so roadmap checklists match `01`–`04` and CurveBook's adopted philosophies with zero contradiction:
+
+| Roadmap ID | Current Tension / Ambiguity | Required Reconciliation in Follow-Up `ROADMAP.md` PR |
 |---|---|---|
-| **`R14.9`** *(1.0 stability freeze & desktop triage)* | Refers generically to closing or deferring remaining `R34.6`–`R34.8` items without explicitly referencing the reconciled `Before 1.0` specification set, the headless-first boundary, or the binary no-time-horizon policy. | 1. Clarify that `Before 1.0` (`Pre-1.0`) in [`01-scientific-correctness-and-reporting.md`](01-scientific-correctness-and-reporting.md), [`02-everyday-desktop-workflows.md`](02-everyday-desktop-workflows.md), and [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md) defines the curated functional, correctness (`SP*`/`VP*` `MUST`), schema, and default-lock scope preceding the `1.0` freeze — framed strictly on functional/schema/defaults readiness (`Release Blockers` + `Foundations` Before `1.0`, `Enhancements` After `1.0`) with zero calendar or velocity estimates ([§1.1](#11-before-10-vs-after-10-release-boundary--delivery-roles)).<br>2. Note `R34.8` is done, and explicitly exclude headless-only and retired items (Monte Carlo desktop modal, Hill linearising transform, probit preset, live transform hooks, `NewmanKeuls`, invisible `Save as Default`) from `Before 1.0` desktop triage.<br>3. Confirm all `R24.2`-deferred additive items (`GraphSheet` freezing, shared layout legends & bulk panel resize, custom palette editor, direct legend dragging, multi-file CLI aggregation) and all `25` committed `After 1.0` (`1.x`) tracks in [§3](#3-named-analysis-templates--preference-discipline)–[§4](#4-1x-committed-extensibility-specifications) stay cleanly `After 1.0` (`1.x`). |
+| **`R14.9`** *(1.0 stability freeze & desktop triage)* | Refers generically to closing or deferring remaining `R34.6`–`R34.8` items without explicitly referencing the proposed `Before 1.0` specification set, the headless-first boundary, or the binary no-time-horizon policy. | 1. Adopt the **Proposed `Before 1.0` Candidates** (`Pre-1.0`) from [`01-scientific-correctness-and-reporting.md`](01-scientific-correctness-and-reporting.md), [`02-everyday-desktop-workflows.md`](02-everyday-desktop-workflows.md), and [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md) into `R14.9` as the curated functional, correctness (`SP*`/`VP*` `MUST`), schema, and default-lock scope preceding the `1.0` freeze — framed strictly on functional/schema/defaults readiness (`Release Blockers` + `Foundations` Before `1.0`, `Enhancements` After `1.0`) with zero calendar or velocity estimates ([§1.1](#11-before-10-vs-after-10-release-boundary--delivery-roles)).<br>2. Note `R34.8` is done, and explicitly exclude headless-only and retired items (Monte Carlo desktop modal, Hill linearising transform, probit preset, live transform hooks, `NewmanKeuls`, invisible `Save as Default`) from `Before 1.0` desktop triage.<br>3. Confirm all `R24.2`-deferred additive items (`GraphSheet` freezing, shared layout legends & bulk panel resize, custom palette editor, direct legend dragging, multi-file CLI aggregation) and all `25` committed `After 1.0` (`1.x`) tracks (`CE-B01`–`CE-B25` in [§1.2](#12-requirement-inventory-table-after-10--1x-ce-b01ce-b25), [§3](#3-named-analysis-templates--preference-discipline)–[§4](#4-1x-committed-extensibility-specifications)) stay cleanly `After 1.0` (`1.x`). |
 | **`R24.2`** *(Sheet freezing, figure layouts, lab templates & optional `.cbmethod` container)* | Currently notes *"revisit a standalone `.cbmethod` format only if labs report a gap"*, while `sheet.applyPipeline` (`crates/engine/src/cmd/sheet/apply_pipeline.rs`, `R24.9` / `R34.3`) already accepts an external `.curvebook`, `.cbtemplate`, or `.curvebook.d/` donor file. | 1. **Build on `.cbtemplate` + `sheet.applyPipeline` first; keep `.cbmethod` optional:** Explicitly acknowledge that `sheet.applyPipeline` (`R24.9` / `R34.3`) ALREADY applies live analyses, graphs, and layouts from an external `.curvebook` or `.cbtemplate` donor file onto open `DataSheet`s. Retire invisible machine-local per-analysis `Save as Default` ([§3.1](#31-allowed-preferences-vs-prohibited-invisible-defaults)) in favor of explicit, inspectable named templates built on `.cbtemplate` metadata + `sheet.applyPipeline` first ([§3.2](#32-named-analysis--method-templates-cbtemplate-sheetapplypipeline--optional-cbmethod)), preserving `R24.2`'s cautious stance that a standalone `.cbmethod` container is optional and justified only if single-analysis named templates later prove a concrete gap beyond `.cbtemplate` (`SP8.1`, `DP6`).<br>2. **Additive `R24.2` features remain `After 1.0` (`1.x`):** Confirm `GraphSheet` freezing, shared layout legends, bulk panel resize, custom palette editor, direct legend dragging, and shared lab templates stay in `After 1.0` (`1.x`). |
 | **`R34.7`** *(Statistics & curve-fitting modal completeness)* | Currently asks to (a) expose `NewmanKeuls` in One-Way ANOVA desktop pickers and (b) add persistent `Save as Default` across restarts for ANOVA/Fit modals. | 1. **Remove `NewmanKeuls` from desktop UI exposure:** Newman–Keuls fails to control strong family-wise error rate for $k > 3$ (`SP8.4`). Remove it from `R34.7` and from desktop One-Way/Factorial pickers for new analyses (`crates/ui-egui/src/egui_shell/stat_anova_modal/multiple_comparisons.rs`). **Preserve** `MultiplicityMethod::NewmanKeuls` in `crates/doc`, `crates/stats-anova`, headless engine/CLI/MCP, and reopen/read-only display of already-saved projects (`SP4.3`, `SP8.1`).<br>2. **Remove invisible persistent `Save as Default` from `R34.7`:** Redirect to `After 1.0` (`1.x`) explicit **Named Analysis Templates** built on `.cbtemplate` + `sheet.applyPipeline` (with standalone `.cbmethod` optional) per [§3.1](#31-allowed-preferences-vs-prohibited-invisible-defaults)–[§3.2](#32-named-analysis--method-templates-cbtemplate-sheetapplypipeline--optional-cbmethod).<br>3. Retain legitimate `R34.7` items (arbitrary CI levels `[0.01, 99.99]` including `99.9%`, `DescriptiveSpec::hypothetical_value`, sound multiplicity methods `DunnettT3`/`TamhaneT2`/`LinearTrend`/`BenjaminiYekutieliFdr`, `fit_modal` parameter pickers & ROUT `Q`, `CmhSpec`/`CompetingRisksSpec`/`BlandAltmanSpec` pickers, `D1` numerical completions). |
 | **`R34.6`** *(Transform, simulation & Welcome Hub desktop triage)* | Lists desktop `MonteCarloSimulation` modal, `Contingency2x2` simulation, `PharmacologyTransformPreset::Hill`, `Probit`, and live `HookSource` transform linking alongside everyday transform/Welcome controls. | Keep `MonteCarloSimulation` (and `Contingency2x2` simulation), `PharmacologyTransformPreset::Hill` linearising transform (`SP6.5`, `SPA22` — linearising Hill plots are display-only, never a desktop parameter-fitting workflow), `Probit`, and live `HookSource` transform linking as **Headless-Only** per [§2.2](#22-headless-only-preservation-matrix); retain genuine everyday items (`interchange_xy`, `"Create a new graph"`, `Normalize`/`RemoveBaseline` anchors, Welcome Hub inputs, `ImportReshapeMode::ByColumns`) in `R34.6`. |
