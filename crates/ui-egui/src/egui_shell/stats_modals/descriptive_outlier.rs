@@ -488,7 +488,13 @@ pub(super) fn render_outlier_design(
                     }
                 });
             }
-            if form.modal_checkbox("edit.outlier.iterative", "Iterative outlier removal", *iterative, &ControlEnablement::enabled()) {
+            if form.modal_checkbox_with_tooltip(
+                "edit.outlier.iterative",
+                "Iterative outlier detection (data unchanged)",
+                *iterative,
+                &ControlEnablement::enabled(),
+                "Iteratively flags additional outliers in the result sheet without modifying source data.",
+            ) {
                 edit_analysis_draft(spec, intents, |kind| {
                     if let AnalysisKind::OutlierDetection(OutlierSpec::Grubbs { iterative: it, .. }) = kind {
                         *it = !*it;

@@ -391,7 +391,7 @@ pub(super) fn render_two_group_design(
                 .with_enablement(welch_en),
             CheckItem::new(
                 "edit.two_group.graph_differences",
-                "Graph differences",
+                "Create before–after graph",
                 ep.graph_differences,
                 CoreOption::DialogClick("edit.two_group.graph_differences"),
             )

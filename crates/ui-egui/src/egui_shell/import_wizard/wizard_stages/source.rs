@@ -123,11 +123,20 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
             dirty = true;
         }
         if let Some(col) = wiz.preview_border_color(Some(app.document())) {
-            let (badge_c, status_lbl) = match col {
-                LinkBorderColor::Green => (tokens.link_green, "Link status: Live link (green)"),
-                LinkBorderColor::Red => (tokens.link_red, "Link status: Broken link (red)"),
-                LinkBorderColor::Blue => (tokens.text_primary, "Link status: Linked data (blue)"),
-                LinkBorderColor::Charcoal => (tokens.text_muted, "Link status: Static copy (neutral)"),
+            let missing_internal = match wiz.origin_kind {
+                ImportOriginKind::InternalDataSheet => wiz.source_sheet_id.as_ref().is_none_or(|id| app.document().data_sheet(id).is_none()),
+                ImportOriginKind::InternalResultSheet => wiz.source_sheet_id.as_ref().is_none_or(|id| app.document().result_sheet(id).is_none()),
+                _ => false,
+            };
+            let (badge_c, status_lbl) = if missing_internal {
+                (tokens.link_red, "Link source: Broken link (missing sheet)")
+            } else {
+                match col {
+                    LinkBorderColor::Green => (tokens.link_green, "Link source: Analyzable result sheet (green)"),
+                    LinkBorderColor::Red => (tokens.link_red, "Link source: Terminal result sheet (red)"),
+                    LinkBorderColor::Blue => (tokens.link_blue, "Link source: Data sheet (blue)"),
+                    LinkBorderColor::Charcoal => (tokens.text_muted, "Link source: External file (charcoal)"),
+                }
             };
             row.label(RichText::new(status_lbl).color(badge_c).strong());
         }

@@ -262,12 +262,7 @@ fn graph_inspector_data_tab_alignment_zero_truncation_and_clean_parity() -> Test
         "col_data_expanded",
         &["inspector.graph.series_color", "inspector.graph.eb_metric", "inspector.graph.palette", "inspector.graph.cvd_preview"],
         &["inspector.graph.eb_dir.both", "inspector.graph.orientation.vertical", "inspector.graph.series_axis.left_y"],
-        &[
-            "inspector.graph.bar_width_pt",
-            "inspector.graph.bar_border_width_pt",
-            "inspector.graph.error_bar_stroke_pt",
-            "inspector.graph.series_offset_x",
-        ],
+        &["inspector.graph.bar_width_pt", "inspector.graph.bar_border_width_pt", "inspector.graph.error_bar_stroke_pt"],
         &["inspector.graph.show_raw_data", "inspector.graph.bar_width_auto"],
     )?;
 

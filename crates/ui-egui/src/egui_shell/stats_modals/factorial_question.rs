@@ -8,6 +8,7 @@ use egui::Ui;
 use crate::egui_shell::form_ctx::{FormCtx, RadioItem, edit_analysis_draft};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
 use crate::i18n::tr;
+use crate::modal_predicates::ControlEnablement;
 
 use super::helpers::resolve_source_data_sheet;
 
@@ -378,6 +379,60 @@ pub(super) fn render_factorial_posthoc_question_controls(
             });
         }
     }
+
+    if cur_q == FactorialComparisonQuestion::SelectedPairs && family_uses_target {
+        let target_f = f.control_factor.or(def_factor);
+        let level_info = target_f.and_then(|tf| factors.iter().find(|(i, _, _)| *i == tf).map(|(_, _, lv)| (tf, lv.as_slice())));
+        if let Some((tf, level_labels)) = level_info {
+            let valid = valid_factor_indices(doc, spec, f, tf, level_labels.len());
+            let mut all_pairs: Vec<(usize, usize)> = Vec::new();
+            for (pos_a, &idx_a) in valid.iter().enumerate() {
+                for &idx_b in valid.iter().skip(pos_a + 1) {
+                    all_pairs.push((idx_a, idx_b));
+                }
+            }
+            form.ui.add_space(m.space_sm);
+            form.section_title_with_tooltip("Selected Level Pairs", "Choose which pairs of levels of the target factor to compare.");
+            if all_pairs.is_empty() {
+                form.ui
+                    .label(egui::RichText::new("Need at least 2 levels in the target factor to select pairs.").small().color(form.tokens.text_muted));
+            } else {
+                let chosen = f.multiplicity.selected_pairs.as_deref().unwrap_or(&[]);
+                let mut toggled: Option<(usize, usize)> = None;
+                form.horizontal_wrapped(|row| {
+                    for &(a, b) in &all_pairs {
+                        let is_chosen = chosen.iter().any(|&(x, y)| (x == a && y == b) || (x == b && y == a));
+                        let lbl_a = level_labels.get(a).map(String::as_str).unwrap_or("Level");
+                        let lbl_b = level_labels.get(b).map(String::as_str).unwrap_or("Level");
+                        let chip_lbl = format!("{lbl_a} vs. {lbl_b}");
+                        let wid = format!("edit.fac.selected_pair.{a}.{b}");
+                        let en = if is_chosen && chosen.len() <= 1 {
+                            ControlEnablement::disabled("At least one level pair must remain selected.")
+                        } else {
+                            ControlEnablement::enabled()
+                        };
+                        if row.modal_seg_btn(&wid, &chip_lbl, is_chosen, &en) {
+                            toggled = Some((a, b));
+                        }
+                    }
+                });
+                if let Some((a, b)) = toggled {
+                    edit_analysis_draft(spec, intents, |kind| {
+                        if let AnalysisKind::FactorialAnova(fa) = kind {
+                            let pairs = fa.multiplicity.selected_pairs.get_or_insert_with(Vec::new);
+                            if let Some(pos) = pairs.iter().position(|&(x, y)| (x == a && y == b) || (x == b && y == a)) {
+                                if pairs.len() > 1 {
+                                    pairs.remove(pos);
+                                }
+                            } else {
+                                pairs.push((a, b));
+                            }
+                        }
+                    });
+                }
+            }
+        }
+    }
     ui.add_space(m.space_sm);
 }
 
@@ -492,5 +547,76 @@ mod tests {
         });
         assert_eq!(sel_pairs.control_factor, Some(1));
         assert_eq!(sel_pairs.multiplicity.selected_pairs, Some(vec![(2, 3)]));
+    }
+
+    #[test]
+    fn selected_pairs_picker_renders_and_toggles_level_pairs() {
+        use crate::egui_shell::UiIntent;
+        use curvebook_doc::{GroupedTable, MultiplicitySpec, SubcolumnMode};
+
+        let mut doc = ProjectDocument::new("FacPairs").expect("doc");
+        let grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 3, 2).expect("grp");
+        doc.add_data_sheet(DataSheet::new("g-1", "G", TableArchetype::Grouped(grp)).expect("ds")).expect("add");
+
+        let spec = AnalysisSpec::new(
+            "res-g",
+            "g-1",
+            AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+                control_factor: Some(1),
+                comparison_family_mode: FactorialComparisonFamilyMode::TwoFactorFamilies,
+                multiplicity: MultiplicitySpec {
+                    method: MultiplicityMethod::HolmBonferroni,
+                    threshold: 0.05,
+                    report_confidence_intervals: true,
+                    control_column: None,
+                    selected_pairs: Some(vec![(0, 1)]),
+                },
+                ..FactorialAnovaSpec::default()
+            }),
+        )
+        .expect("spec");
+
+        let ctx = egui::Context::default();
+        let tokens = Tokens::default();
+        let mut state = super::super::StatsModalsEguiState::default();
+        let raw =
+            || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() };
+        let mut meta = FrameInspectMeta::default();
+        let mut out = ctx.run_ui(raw(), |ui| {
+            render_factorial_posthoc_question_controls(ui, &doc, &spec, &mut state, &tokens, &mut meta, &mut PendingUiIntents::default());
+        });
+        out.textures_delta.clear();
+
+        // Only pair (0, 1) is selected so it cannot be deselected (at least one pair required);
+        // pair (0, 2) and (1, 2) are enabled and clickable.
+        let p01 = meta.find_by_widget_id("edit.fac.selected_pair.0.1").expect("pair 0.1");
+        assert!(!p01.enabled, "last remaining selected pair must be disabled from deselection");
+        let p02 = meta.find_by_widget_id("edit.fac.selected_pair.0.2").expect("pair 0.2");
+        assert!(p02.enabled, "unselected pair 0.2 must be enabled");
+        assert!(meta.find_by_widget_id("edit.fac.selected_pair.1.2").is_some(), "pair 1.2 must render");
+
+        let pos = p02.clipped_rect.center();
+        let mut intents = PendingUiIntents::default();
+        for pressed in [true, false] {
+            let mut input = raw();
+            input.events.push(egui::Event::PointerMoved(pos));
+            input.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            let mut out_c = ctx.run_ui(input, |ui| {
+                render_factorial_posthoc_question_controls(ui, &doc, &spec, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut intents);
+            });
+            out_c.textures_delta.clear();
+        }
+        let updated = intents
+            .intents()
+            .iter()
+            .find_map(|i| match i {
+                UiIntent::SetEditParamsDraft { spec } => match &spec.kind {
+                    AnalysisKind::FactorialAnova(fa) => fa.multiplicity.selected_pairs.clone(),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("SetEditParamsDraft on pair 0.2 click");
+        assert_eq!(updated, vec![(0, 1), (0, 2)]);
     }
 }

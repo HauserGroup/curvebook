@@ -48,7 +48,7 @@ pub(super) fn render_factorial_anova_design(
     form.ui.add_space(4.0);
     form.section_title_with_tooltip(
         "Factorial & Sum of Squares Structure",
-        "Choose main-effects vs. interaction terms and Type I/II/III sum-of-squares decomposition for unbalanced designs.",
+        "Choose main-effects vs. interaction terms and Type I or Type III sum-of-squares decomposition for unbalanced designs.",
     );
     if let Some(ss_type) = form.segmented_row([
         SegmentItem::new("edit.fac.ss_type_iii", "Type III SS (Marginal)", SumOfSquaresType::TypeIII, f.ss_type == SumOfSquaresType::TypeIII),
@@ -85,7 +85,7 @@ pub(super) fn render_factorial_anova_design(
     }
     if form.modal_checkbox(
         "edit.compute_effect_sizes",
-        "Report partial eta-squared & omega-squared",
+        "Report eta-squared & partial eta-squared",
         f.compute_effect_sizes,
         &ControlEnablement::enabled(),
     ) {

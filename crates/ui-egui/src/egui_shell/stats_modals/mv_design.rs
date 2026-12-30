@@ -493,7 +493,7 @@ fn render_clustering_design_controls(
     form.ui.add_space(4.0);
     let k_val = k_means_k.unwrap_or(0);
     let k_text = k_val.to_string();
-    let step = form.stepper_row(StepperRowSpec::new("edit.cluster.k_means_k", "K-Means Clusters (0 = hierarchical only)", &k_text));
+    let step = form.stepper_row(StepperRowSpec::new("edit.cluster.k_means_k", "K-Means Clusters (0 = automatic)", &k_text));
     if step != 0 {
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::Multivariate(MultivariateSpec::Clustering { k_means_k: km, .. }) = kind {
