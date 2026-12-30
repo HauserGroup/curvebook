@@ -22,6 +22,8 @@ pub enum FitStatus {
     Diverged,
     /// Dataset contained fewer active observations than required to fit the model.
     InsufficientData,
+    /// Curve was evaluated directly from entered or initial parameters without running a regression fit.
+    NotFitted,
 }
 
 impl FitStatus {

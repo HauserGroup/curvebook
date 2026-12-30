@@ -74,7 +74,7 @@ fn registry_matches_command_id_category_effect_and_schema_spec() {
 
     for spec in reg.specs() {
         assert!(!spec.label.trim().is_empty() && !spec.summary.trim().is_empty(), "{}", spec.id);
-        if matches!(spec.id, "project.inspect" | "project.audit") {
+        if matches!(spec.id, "project.inspect" | "project.audit" | "table.simulateXy") {
             assert!(spec.menu_path.is_empty(), "headless-only `{}` must not advertise a non-existent menu path", spec.id);
         } else {
             assert!(!spec.menu_path.trim().is_empty(), "{}", spec.id);

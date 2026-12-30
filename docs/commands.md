@@ -667,7 +667,6 @@ Registered commands: 153
 ### `table.simulateXy` — Simulate XY Data
 
 - **Effects:** `MUTATES_DOCUMENT`
-- **Menu:** `Insert/Simulate Data`
 - **Summary:** Generate a synthetic XY data sheet from a built-in equation, parameter map, and noise model.
 - **Beginner note:** Create synthetic XY curves with optional Gaussian, relative CV, or Poisson noise.
 - **Parameters:** `auto_info` (boolean|null), `cv_percent` (number|null), `equation_id` (string|null), `graph_sheet_id` (string|null), `noise_kind` (string|null), `noise_sd` (number|null), `parameters` (any), `replicates` (integer|null), `row_count` (integer|null), `seed` (integer|null), `sheet_id` (string|null), `title` (string|null), `x_max` (number|null), `x_min` (number|null)

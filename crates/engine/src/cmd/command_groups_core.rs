@@ -925,7 +925,7 @@ macro_rules! with_core_engine_commands {
                     exec: table::simulate::exec_simulate_xy,
                     path_access: none,
                     label: "Simulate XY Data",
-                    menu_path: "Insert/Simulate Data",
+                    menu_path: "",
                     summary: "Generate a synthetic XY data sheet from a built-in equation, parameter map, and noise model.",
                     beginner: "Create synthetic XY curves with optional Gaussian, relative CV, or Poisson noise.",
                     effects: Effects::MUTATES_DOCUMENT,

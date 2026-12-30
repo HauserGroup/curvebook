@@ -418,8 +418,12 @@ fn append_one_way_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res
             append_welch_posthoc_runs(runs, &eff_mult, res, source_ds, has_ci);
         }
         OneWayMethod::KruskalWallis => {
-            runs.push(plain(" "));
-            runs.extend(describe_dunn_multiplicity_runs(&eff_mult, source_ds, "rank-sum"));
+            if eff_mult.method == MultiplicityMethod::None {
+                runs.push(plain(" Post-hoc pairwise comparisons were not computed for the Kruskal-Wallis test."));
+            } else {
+                runs.push(plain(" "));
+                runs.extend(describe_dunn_multiplicity_runs(&eff_mult, source_ds, "rank-sum"));
+            }
         }
         OneWayMethod::Friedman => {
             if eff_mult.method.is_pairwise_adjustment()

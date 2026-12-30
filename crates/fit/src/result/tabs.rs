@@ -136,12 +136,13 @@ pub(super) fn dataset_failure_short_status(ds: &FittedDatasetResult) -> &'static
         FitStatus::BadInitialValues => "Failed (bad initial values)",
         FitStatus::ImpossibleWeights => "Failed (impossible weights)",
         FitStatus::InsufficientData => "Failed (insufficient data)",
+        FitStatus::NotFitted => "Not fitted",
     }
 }
 
 pub(super) fn dataset_failure_cell_text(ds: &FittedDatasetResult) -> &'static str {
     match ds.status {
-        FitStatus::Converged | FitStatus::Ambiguous => "",
+        FitStatus::Converged | FitStatus::Ambiguous | FitStatus::NotFitted => "",
         FitStatus::HitMaxIters | FitStatus::Diverged => "Not converged",
         FitStatus::BadInitialValues => "Failed (bad initial values)",
         FitStatus::ImpossibleWeights => "Failed (impossible weights)",
@@ -302,7 +303,7 @@ pub(super) fn append_nonlinear_parameter_tab(result: &mut ResultSheet, fit: &Non
     for (row_idx, p) in fit.parameters.iter().enumerate() {
         let mut label = parameter_display_label(fit, &ds_names, &p.name, p.dataset_index);
         let param_ds = p.dataset_index.and_then(|idx| fit.datasets.iter().find(|d| d.data_set_index == idx));
-        let failed_ds = param_ds.filter(|ds| !ds.is_converged_or_ambiguous());
+        let failed_ds = param_ds.filter(|ds| !ds.is_converged_or_ambiguous() && ds.status != FitStatus::NotFitted);
         if let Some(ds) = failed_ds {
             if p.notes.contains(&ParameterNote::Unstable) {
                 label.push_str(" (Unstable)");
@@ -418,7 +419,7 @@ pub(super) fn append_nonlinear_parameter_tab(result: &mut ResultSheet, fit: &Non
     // `AntagConc [DS1]`) with `data_set_index: Some(ds_res.data_set_index)` so TeX substitution
     // and scalar lookups resolve each dataset's constant cleanly.
     for ds_res in &fit.datasets {
-        if !ds_res.is_converged_or_ambiguous() {
+        if !ds_res.is_converged_or_ambiguous() && ds_res.status != FitStatus::NotFitted {
             continue;
         }
         for (pname, &pval) in ds_res.param_names.iter().zip(ds_res.params.iter()) {
@@ -447,6 +448,14 @@ fn build_nonlinear_parameter_footnotes(
     show_se: bool,
     sig_figs: Option<u8>,
 ) -> Vec<String> {
+    if nl_spec.plot_function_only || fit.status == FitStatus::NotFitted {
+        let mut notes = vec![String::from("Status: Not fitted (curve plotted from entered parameters; no regression fit was run)")];
+        let active_constraints = summarize_active_constraints(nl_spec);
+        if !active_constraints.is_empty() {
+            notes.push(format!("Active constraints: {}.", active_constraints.clauses.join("; ")));
+        }
+        return notes;
+    }
     let status_part = if let Some(conv_summary) = dataset_convergence_summary(fit) {
         if fit.has_partial_independent_convergence() {
             format!("Status: Partial convergence ({conv_summary})")

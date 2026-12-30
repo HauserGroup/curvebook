@@ -646,3 +646,39 @@ fn weighting_aware_homoscedasticity_wording_and_rout_post_selection_caveat() {
     assert_eq!(rout_clean.status, ChecklistStatus::Info);
     assert!(!rout_clean.explanation.contains("understate uncertainty"), "0 excluded must not claim post-selection: {}", rout_clean.explanation);
 }
+
+#[test]
+fn plot_function_only_reports_not_fitted_and_omits_fit_statistics() {
+    let sheet = xy_sheet_single("plot-only", "PlotOnly", "Y", &[1.0, 2.0, 4.0, 8.0, 16.0], &[10.0, 18.0, 29.0, 41.0, 52.0]);
+    let mut nl = NonlinearFitSpec::new("michaelis_menten");
+    nl.plot_function_only = true;
+    nl.parameter_rules = vec![rule_const("Vmax", 60.0), rule_const("Km", 5.0)];
+    let res = run_nl(&sheet, nl, &HookContext::default());
+    assert_eq!(res.status, ResultStatus::UpToDate);
+    assert!(!res.fitted_curves.is_empty(), "plotted curve overlay must still be emitted");
+    assert_eq!(res.lookup_scalar("Vmax", None), Some(60.0));
+    assert_eq!(res.lookup_scalar("Km", None), Some(5.0));
+
+    // Parameter tab must state Not fitted (never Converged) and omit R², DF, RSS, Sy.x, Iterations.
+    let param_tab = res.tabs.iter().find(|t| t.id == "nonlinear_parameters").expect("parameters tab");
+    let notes = param_tab.footnotes.join(" ");
+    assert!(notes.contains("Not fitted"), "expected Not fitted status in footnotes: {notes}");
+    assert!(!notes.contains("Converged"), "unfitted curve must not claim Converged: {notes}");
+    for forbidden in ["R\u{00b2} =", "DF =", "RSS =", "Sy.x =", "Iterations ="] {
+        assert!(!notes.contains(forbidden), "unfitted curve must omit {forbidden}: {notes}");
+    }
+
+    // Goodness-of-fit tab and fit-statistic scalars must be omitted when no fit was run.
+    assert!(res.tabs.iter().all(|t| t.id != "nonlinear_gof"), "unfitted curve must not emit Goodness of Fit tab");
+    for forbidden_scalar in ["R2", "AdjR2", "RMSE", "RSS", "Weighted SS"] {
+        assert!(res.lookup_scalar(forbidden_scalar, None).is_none(), "unfitted curve must not emit {forbidden_scalar} scalar");
+    }
+
+    // Solver-level FitStatus must be FitStatus::NotFitted on both fit and per-dataset results.
+    let model = get_builtin_model("straight_line").expect("straight_line");
+    let ds = [crate::common::series_xy(0, "Y", &[1.0, 2.0], &[3.0, 5.0])];
+    let solver_cfg = curvebook_fit::SolverConfig { plot_function_only: true, ..curvebook_fit::SolverConfig::default() };
+    let fit = curvebook_fit::fit_nonlinear(model.as_ref(), &ds, &HookContext::default(), &solver_cfg).expect("plot_function_only");
+    assert_eq!(fit.status, curvebook_fit::FitStatus::NotFitted);
+    assert_eq!(fit.datasets[0].status, curvebook_fit::FitStatus::NotFitted);
+}

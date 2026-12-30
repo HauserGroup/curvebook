@@ -64,7 +64,7 @@ pub(super) fn append_midpoint_extrapolation_checks(result: &mut ResultSheet, fit
 }
 
 fn solver_convergence_item(fit: &NonlinearFitResult) -> Option<ChecklistItem> {
-    if fit.status.is_converged_or_ambiguous() {
+    if fit.status.is_converged_or_ambiguous() || fit.status == FitStatus::NotFitted {
         return None;
     }
     if fit.datasets.len() > 1 {
@@ -111,7 +111,7 @@ fn solver_convergence_item(fit: &NonlinearFitResult) -> Option<ChecklistItem> {
         FitStatus::BadInitialValues => "Initial parameter values failed to evaluate inside the valid model domain.".to_owned(),
         FitStatus::ImpossibleWeights => "Observation weights were non-finite, zero, or incompatible with the data.".to_owned(),
         FitStatus::InsufficientData => "Dataset contained fewer active observations than required to fit the model.".to_owned(),
-        FitStatus::Converged | FitStatus::Ambiguous => return None,
+        FitStatus::Converged | FitStatus::Ambiguous | FitStatus::NotFitted => return None,
     };
     Some(ChecklistItem {
         assumption: "Solver convergence".to_owned(),
@@ -252,6 +252,18 @@ fn parameter_identifiability_checklist_items(fit: &NonlinearFitResult, is_robust
 }
 
 pub(super) fn append_nonlinear_checklist(result: &mut ResultSheet, fit: &NonlinearFitResult, nl_spec: &NonlinearFitSpec, is_robust: bool) {
+    if nl_spec.plot_function_only || fit.status == FitStatus::NotFitted {
+        result.checklist.push(ChecklistItem {
+            assumption: "Curve plotted without fitting".to_owned(),
+            status: ChecklistStatus::Info,
+            diagnostic_metric: Some(String::from("Not fitted")),
+            explanation: String::from(
+                "Curve was evaluated directly from entered or initial parameter values without running a regression fit; goodness-of-fit statistics and parameter inference are omitted.",
+            ),
+            remediation: None,
+        });
+        return;
+    }
     if let Some(conv_item) = solver_convergence_item(fit) {
         result.checklist.push(conv_item);
     }
