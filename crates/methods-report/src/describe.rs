@@ -54,7 +54,7 @@ pub(super) fn describe_analysis_kind(
         AnalysisKind::RocCurve(s) => describe_roc(s, res),
         AnalysisKind::GeneralizedLinearModel(s) => describe_glm(s, res, source_ds),
         AnalysisKind::Multivariate(s) => describe_multivariate(s, res, source_ds),
-        AnalysisKind::LinearRegression(s) => describe_linear_regression(s, res),
+        AnalysisKind::LinearRegression(s) => describe_linear_regression(s, res, source_ds),
         AnalysisKind::NonlinearRegression(s) => describe_nonlinear_regression(doc, s, res, source_ds),
         AnalysisKind::FitSplineLowess(s) => describe_spline_lowess(s, res),
         AnalysisKind::AreaUnderCurve(s) => describe_area_under_curve(s, res, source_ds),

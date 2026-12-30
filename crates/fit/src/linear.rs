@@ -331,9 +331,9 @@ pub struct SimpleLinearResult {
     pub rss: f64,
     /// Total sum of squares ($\sum (y_i - \bar{y})^2$, or $\sum (y_i - Y_0)^2$ when constrained through `(X0, Y0)`).
     pub ss_total: f64,
-    /// Omnibus *F*-statistic $((\text{ss\_total} - \text{rss}) / 1) / (\text{rss} / \text{df\_residual})$ testing zero slope (`f64::INFINITY` on zero residual SS).
+    /// Omnibus *F*-statistic $((\text{ss\_total} - \text{rss}) / 1) / (\text{rss} / \text{df\_residual})$ testing zero slope (`NaN` on exact zero-residual sloped fits; `0.0` when `Y` is constant).
     pub f_stat: f64,
-    /// Upper-tail $F(1, \text{df\_residual})$ *P* value testing $H_0: \text{slope} = 0$ (`0.0` on exact noiseless non-zero slope).
+    /// Upper-tail $F(1, \text{df\_residual})$ *P* value testing $H_0: \text{slope} = 0$ (`NaN` on exact zero-residual sloped fits; `1.0` when `Y` is constant).
     pub p_value: f64,
     /// X-intercept `-intercept / slope` where `y = 0` (`None` when forced through origin `(0, 0)` or `slope == 0`).
     pub x_intercept: Option<f64>,
@@ -544,8 +544,8 @@ fn fit_ols_core(points: &[DataPoint], fixed_point: Option<(f64, f64)>) -> Result
     let rss_scaled = rss_s_acc.total().max(0.0);
     let rss = (rss_scaled / y_scale) / y_scale;
     let sy_x_scaled = (rss_scaled / (df_res as f64)).sqrt();
-    let sy_x = sy_x_scaled / y_scale;
-    let zero_resid_var = rss_scaled == 0.0;
+    let zero_resid_var = is_linear_rounding_dust(&series, &raw_res, y_scale, rss_scaled);
+    let sy_x = if zero_resid_var { 0.0 } else { sy_x_scaled / y_scale };
     let se_slope = if zero_resid_var { f64::NAN } else { apply_axis_scale_ratio(sy_x_scaled * se_slope_scaled_factor, x_scale, y_scale) };
     let se_intercept = if zero_resid_var { f64::NAN } else { (sy_x_scaled * se_intercept_factor) / y_scale };
     if ![slope, intercept, s_xx, s_yy, s_xx_scaled, s_yy_scaled, s_xy_scaled, rss, rss_scaled, sy_x].into_iter().all(f64::is_finite)
@@ -576,6 +576,24 @@ fn fit_ols_core(points: &[DataPoint], fixed_point: Option<(f64, f64)>) -> Result
         raw_res,
         residuals,
     })
+}
+
+fn is_linear_rounding_dust(series: &WeightedXySeries, raw_res: &[f64], y_scale: f64, rss_scaled: f64) -> bool {
+    if !rss_scaled.is_finite() {
+        return false;
+    }
+    if rss_scaled <= 0.0 {
+        return true;
+    }
+    if series.ss_within != 0.0 {
+        return false;
+    }
+    let n_f = series.ys.len().max(1) as f64;
+    let (res_sc, res_ssq) = curvebook_math::sum::scaled_sum_squares(raw_res.iter().zip(series.ns.iter()).map(|(&r, &w)| w.sqrt() * r * y_scale));
+    let (ref_sc, ref_ssq) = curvebook_math::sum::scaled_sum_squares(series.ys.iter().zip(series.ns.iter()).map(|(&y, &w)| w.sqrt() * y * y_scale));
+    let res_rms = if res_sc.is_finite() && res_sc > 0.0 { res_sc * (res_ssq / n_f).sqrt() } else { 0.0 };
+    let ref_rms = if ref_sc.is_finite() && ref_sc > 0.0 { ref_sc * (ref_ssq / n_f).sqrt() } else { 0.0 };
+    ref_rms > 0.0 && res_rms <= 64.0 * f64::EPSILON * ref_rms
 }
 
 pub(crate) fn prepare_linear_points(
@@ -704,14 +722,16 @@ pub(crate) fn fit_linear_points(
     };
     let ms_res = fit.rss_scaled / (fit.df_res as f64);
     let ss_reg = (fit.s_yy_scaled - fit.rss_scaled).max(0.0);
-    let f_stat = if ms_res > 0.0 {
-        ss_reg / ms_res
+    let (f_stat, p_value) = if fit.sy_x == 0.0 && ss_reg > 0.0 {
+        (f64::NAN, f64::NAN)
+    } else if ms_res > 0.0 {
+        let f = ss_reg / ms_res;
+        (f, f_sf(f, 1.0, fit.df_res as f64).unwrap_or(1.0))
     } else if ss_reg > 0.0 {
-        f64::INFINITY
+        (f64::NAN, f64::NAN)
     } else {
-        0.0
+        (0.0, 1.0)
     };
-    let p_value = if f_stat.is_infinite() { 0.0 } else { f_sf(f_stat, 1.0, fit.df_res as f64).unwrap_or(1.0) };
 
     // Sort residuals by X for runs test so sign ordering tracks predictor progression.
     let mut ordered_pairs: Vec<(f64, f64)> = fit.series.xs.iter().copied().zip(fit.raw_res.iter().copied()).collect();

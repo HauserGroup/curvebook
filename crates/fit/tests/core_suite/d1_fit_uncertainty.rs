@@ -1104,6 +1104,35 @@ mod fit_precision_and_band_suppression {
         let res_lin_exact = execute_analysis(&an_lin_exact, &sh_exact, &HookContext::default()).unwrap();
         assert_eq!(res_lin_exact.fit_precision_for_dataset(0), Some(FitPrecisionClass::ExactZeroResidual));
         assert!(res_lin_exact.fitted_curves[0].points.iter().all(|p| p.ci_lower.is_none() && p.pred_lower.is_none()));
+        assert!(
+            res_lin_exact.checklist.iter().any(|c| c.assumption == "Fit precision and uncertainty eligibility"),
+            "linear exact fit must emit Info checklist item matching nonlinear"
+        );
+
+        // Non-dyadic exact decimal linear fit across scales (1e-9, 1.0, 1e9) must classify as ExactZeroResidual
+        // (not NearExactNoisy) and suppress rounding-dust SE, CIs, bands, and F/P.
+        for scale in [1e-9_f64, 1.0, 1e9] {
+            let xs: Vec<f64> = [0.1, 0.2, 0.3, 0.4].into_iter().map(|v| v * scale).collect();
+            let ys: Vec<f64> = [1.2, 1.4, 1.6, 1.8].into_iter().map(|v| v * scale).collect();
+            let sh_dec = xy_sheet_single("lin-dec", "Dec", "Y", &xs, &ys);
+            let an_dec = curvebook_doc::AnalysisSpec::new("an-dec", sh_dec.id.clone(), curvebook_doc::AnalysisKind::LinearRegression(lin)).unwrap();
+            let res_dec = execute_analysis(&an_dec, &sh_dec, &HookContext::default()).unwrap();
+            assert_eq!(
+                res_dec.fit_precision_for_dataset(0),
+                Some(FitPrecisionClass::ExactZeroResidual),
+                "non-dyadic exact decimal line at scale {scale:e} must be ExactZeroResidual"
+            );
+            assert!(res_dec.fitted_curves[0].points.iter().all(|p| p.ci_lower.is_none() && p.pred_lower.is_none()));
+            let summary = res_dec.tabs.iter().find(|t| t.id == "linear_summary").unwrap();
+            for row_name in ["SE of Slope", "SE of Intercept", "F", "P value"] {
+                let r_idx = summary.row_labels.iter().position(|l| l == row_name).unwrap();
+                assert_eq!(
+                    summary.rows[r_idx][0],
+                    curvebook_doc::ResultCell::Empty,
+                    "{row_name} must be unavailable on exact decimal line at scale {scale:e}"
+                );
+            }
+        }
 
         let an_lin_sat = curvebook_doc::AnalysisSpec::new("lin-sat", sh_sat.id.clone(), curvebook_doc::AnalysisKind::LinearRegression(lin)).unwrap();
         assert!(

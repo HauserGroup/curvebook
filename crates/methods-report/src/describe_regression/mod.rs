@@ -1134,6 +1134,18 @@ mod tests {
         assert!(txt.contains("ExactSeries: exact zero-residual fit (df > 0)"), "got: {txt}");
         assert!(txt.contains("SatSeries: saturated fit (df = 0; not labeled exact)"), "got: {txt}");
         assert!(txt.contains("zero df alone does not imply an exact fit"), "got: {txt}");
+
+        let lin_an = AnalysisSpec::new("lin-fp", "xy-fp", AnalysisKind::LinearRegression(curvebook_doc::LinearRegressionSpec::default()))?;
+        let mut lin_rs = ResultSheet::new(lin_an)?;
+        lin_rs.status = ResultStatus::UpToDate;
+        lin_rs.fit_precision_classes =
+            vec![curvebook_doc::DatasetFitPrecision { data_set_index: 1, precision_class: curvebook_doc::FitPrecisionClass::ExactZeroResidual }];
+        doc.add_result_sheet(lin_rs)?;
+        let lin_txt = generate_methods_report(&doc, &SheetId::new("lin-fp"), ReportFormat::PlainText)?;
+        assert!(
+            lin_txt.contains("SatSeries: exact zero-residual fit (df > 0)"),
+            "linear report must use real column title from source_ds: {lin_txt}"
+        );
         Ok(())
     }
 }

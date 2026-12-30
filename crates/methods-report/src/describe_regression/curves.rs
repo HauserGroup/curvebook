@@ -238,7 +238,11 @@ struct DemingRepeatabilityParams {
     lambda: Option<f64>,
 }
 
-pub(crate) fn describe_linear_regression(s: &LinearRegressionSpec, res: &ResultSheet) -> Vec<ReportBlock> {
+pub(crate) fn describe_linear_regression(
+    s: &LinearRegressionSpec,
+    res: &ResultSheet,
+    source_ds: Option<&curvebook_doc::DataSheet>,
+) -> Vec<ReportBlock> {
     let range = s.x_range_filter.filter(|(lo, hi)| lo.is_some() || hi.is_some()).map_or_else(String::new, |(lo, hi)| {
         format!(" The fit included observations within X bounds [{}, {}].", opt_bound_str(lo), opt_bound_str(hi))
     });
@@ -354,7 +358,7 @@ pub(crate) fn describe_linear_regression(s: &LinearRegressionSpec, res: &ResultS
     };
     let ledger_clause = format_linear_summary_clause(res);
     let extra_str = if extras.is_empty() { String::new() } else { format!(" Enabled outputs: {}.", extras.join(", ")) };
-    let precision_str = super::format_fit_precision_note(res, None).map_or_else(String::new, |n| format!(" {n}"));
+    let precision_str = super::format_fit_precision_note(res, source_ds).map_or_else(String::new, |n| format!(" {n}"));
     vec![ReportBlock::Paragraph(vec![plain(format!(
         "Ordinary least-squares simple linear regression (Draper & Smith 1998) was fitted {constraint} (slope F test {df_clause}), including a runs test for departure from linearity{ancova_clause}.{intercept_ci_clause}{ledger_clause}{replicate_mode}{extra_str}{range}{plot_bounds}{precision_str}"
     ))])]

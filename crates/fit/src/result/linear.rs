@@ -126,6 +126,7 @@ fn classify_linear_fit_precision(
 
 fn push_linear_precision_footnote(
     tab: &mut TabBuilder,
+    checklist: &mut Vec<ChecklistItem>,
     classes: &[curvebook_doc::DatasetFitPrecision],
     fits: &[(usize, String, SimpleLinearResult, Vec<Option<String>>)],
 ) {
@@ -138,7 +139,15 @@ fn push_linear_precision_footnote(
         })
         .collect();
     if !notes.is_empty() {
-        tab.push_footnote(format!("Fit precision classification: {}", notes.join(" ")));
+        let summary = notes.join(" ");
+        tab.push_footnote(format!("Fit precision classification: {summary}"));
+        checklist.push(ChecklistItem {
+            assumption: "Fit precision and uncertainty eligibility".to_owned(),
+            status: ChecklistStatus::Info,
+            diagnostic_metric: Some(format!("{} dataset(s) noted", notes.len())),
+            explanation: summary,
+            remediation: None,
+        });
     }
 }
 
@@ -325,7 +334,7 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
     // SC-A4.1/SC-A4.2: Always emit observation counts & residual df regardless of X-range filter.
     append_linear_observation_counts(&mut summary_tab, fits.iter().map(|(_, _, f, _, _)| [f.n, f.n_excluded_by_range, f.df_residual]));
     append_linear_summary_footnotes(&mut summary_tab, &fits, &accounting, fixed_pt, lin_spec);
-    push_linear_precision_footnote(&mut summary_tab, &result.fit_precision_classes, &fits);
+    push_linear_precision_footnote(&mut summary_tab, &mut result.checklist, &result.fit_precision_classes, &fits);
     result.tabs.push(summary_tab.build());
 
     // Multi-line ANCOVA comparison if >1 dataset (for unconstrained or origin-forced models).
