@@ -644,6 +644,33 @@ fn build_canvas_snapshot(
         && let Ok(scene) = app.session().render_sheet_scene(&gs.id)
     {
         let mut seen_ids: HashSet<String> = nodes.iter().map(|n| n.widget_id.clone()).collect();
+        let desc = curvebook_chart::FigureDescription::from_graph(gs, &scene, doc);
+        let desc_id = String::from("canvas.figure_description");
+        if seen_ids.insert(desc_id.clone()) {
+            let exact_preview: Vec<_> = desc.exact_values.iter().take(500).collect();
+            nodes.push(UiWidgetNode {
+                widget_id: desc_id,
+                role: String::from("figure"),
+                label: desc.overview.clone(),
+                command_id: None,
+                value: Some(json!({
+                    "graph_sheet_id": desc.graph_sheet_id,
+                    "title": desc.title,
+                    "is_empty_view": desc.is_empty_view,
+                    "empty_view_reason": desc.empty_view_reason,
+                    "units": { "x": desc.x_unit, "y": desc.y_unit },
+                    "omissions": desc.omissions,
+                    "signed_comparisons": desc.signed_comparisons,
+                    "comparison_unavailable_reason": desc.comparison_unavailable_reason,
+                    "exact_values": exact_preview,
+                    "exact_values_truncated": desc.exact_values.len() > exact_preview.len(),
+                    "caption": desc.caption,
+                })),
+                enabled: true,
+                disabled_reason: None,
+                bounds: include_bounds.then(|| cv.last_paper_rect_pt.and_then(|r| clipped_rect_to_bounds_px(r, meta.scale_factor))).flatten(),
+            });
+        }
         let paper_and_scene =
             cv.last_active_paper_sheet_id.as_ref().filter(|id| *id == &gs.id).and_then(|_| cv.last_paper_rect_pt.zip(cv.last_scene_size_pt));
         for pt in scene.plotted_points.iter().take(500) {

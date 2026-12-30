@@ -556,3 +556,176 @@ fn mixed_series_dispersion_labels_and_legacy_preflight_notice_cover_fd24_and_fd2
     gs.spec.dismissed_advisories.push(String::from("legacy_missing_dispersion_label"));
     assert!(legacy_unlabelled_dispersion_preflight_issue(&gs.spec, &doc).is_none());
 }
+
+#[test]
+fn figure_description_verifies_vpd7_linear_log_restyling_example_c_and_empty_view() {
+    use curvebook_chart::{DisplayOmissionReason, FigureDescription};
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, AxisScale, AxisSpec, LinearRegressionSpec, RegressionOverlaySpec, SizePt};
+    use curvebook_palette::PaletteId;
+
+    // 1. VPD7 on Linear, Log10, and after restyling (palette, size, title).
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 10).unwrap();
+    xy.data_sets[0].title = String::from("Response");
+    for (r, (x, y)) in [(1.0, 4.0), (2.0, 6.0), (3.0, -2.0), (4.0, -1.0), (5.0, 0.0), (6.0, 2.0), (7.0, 4.0), (8.0, 6.0), (9.0, 8.0), (10.0, 10.0)]
+        .into_iter()
+        .enumerate()
+    {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = if r < 2 { Cell::excluded_number(y) } else { Cell::number(y) };
+    }
+    let ds = DataSheet::new(SheetId::new("xy-vpd7"), "Responses", TableArchetype::Xy(xy)).unwrap();
+    let fit_spec = AnalysisSpec::new("fit-vpd7", "xy-vpd7", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).unwrap();
+    let fit_res = curvebook_fit::execute_analysis(&fit_spec, &ds, &Default::default()).unwrap();
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone()).unwrap();
+    doc.add_result_sheet(fit_res).unwrap();
+
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-vpd7"), &ds).unwrap();
+    gs.title = String::from("VPD7 Plot");
+    gs.spec.hide_excluded_points = true;
+    gs.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+        result_sheet_id: SheetId::new("fit-vpd7"),
+        sample_segments: 256,
+        show_confidence_band: false,
+        show_prediction_band: false,
+        shaded_ribbon: false,
+    });
+
+    // Linear display: 8 visible active, 2 hidden excluded, all 10 exact values preserved.
+    let sc_lin = compile_graph(&gs, &doc).unwrap();
+    let d_lin = FigureDescription::from_graph(&gs, &sc_lin, &doc);
+    assert!(!d_lin.is_empty_view);
+    assert_eq!(d_lin.exact_values.len(), 10);
+    assert_eq!(d_lin.exact_values.iter().filter(|v| v.visible).count(), 8);
+    assert_eq!(d_lin.exact_values.iter().filter(|v| v.omission_reason == Some(DisplayOmissionReason::ExcludedHidden)).count(), 2);
+
+    // Log10 display: 5 visible active, 3 non-positive on log axis (1 zero), 2 hidden excluded; exact data unchanged.
+    gs.spec.y_axis = AxisSpec::linear("Response");
+    gs.spec.y_axis.segments[0].scale = AxisScale::Log10;
+    let sc_log = compile_graph(&gs, &doc).unwrap();
+    let d_log = FigureDescription::from_graph(&gs, &sc_log, &doc);
+    assert_eq!(d_log.exact_values.len(), 10);
+    assert_eq!(d_log.exact_values.iter().filter(|v| v.visible).count(), 5);
+    assert_eq!(d_log.exact_values.iter().filter(|v| v.omission_reason == Some(DisplayOmissionReason::NonPositiveOnLogAxis)).count(), 3);
+    assert_eq!(d_log.exact_values.iter().map(|v| (v.x, v.y)).collect::<Vec<_>>(), d_lin.exact_values.iter().map(|v| (v.x, v.y)).collect::<Vec<_>>());
+    assert!(d_log.overview.contains("10 recorded rows; 8 analyzed (2 excluded, hidden from display); 5 visible"), "{}", d_log.overview);
+
+    // Restyling (palette, canvas size) leaves exact values, omissions, and reconciliation invariant.
+    gs.spec.palette = PaletteId::PaulTolMuted;
+    gs.spec.canvas_size_pt = SizePt::new(320.0, 220.0);
+    let sc_restyle = compile_graph(&gs, &doc).unwrap();
+    let d_restyle = FigureDescription::from_graph(&gs, &sc_restyle, &doc);
+    assert_eq!(d_restyle.exact_values, d_log.exact_values);
+    assert_eq!(d_restyle.omissions, d_log.omissions);
+    assert_eq!(d_restyle.caption, d_log.caption);
+
+    // 2. Example c (VPD2) without a fitted model: recover 4 nM, 60%, 35%, +25 pp on Linear & Log10 & restyle.
+    let mut ex_xy = XyTable::new(SubcolumnMode::Single, 2, 5).unwrap();
+    ex_xy.x_title = String::from("Dose (nM)");
+    ex_xy.data_sets[0].title = String::from("Response A (%)");
+    ex_xy.data_sets[1].title = String::from("Response B (%)");
+    for (r, (d, a, b)) in [(1.0, 15.0, 5.0), (2.0, 30.0, 15.0), (4.0, 60.0, 35.0), (8.0, 80.0, 65.0), (16.0, 95.0, 85.0)].into_iter().enumerate() {
+        ex_xy.x_cells[r][0] = Cell::number(d);
+        ex_xy.data_sets[0].cells[r][0] = Cell::number(a);
+        ex_xy.data_sets[1].cells[r][0] = Cell::number(b);
+    }
+    let ex_ds = DataSheet::new(SheetId::new("xy-exc"), "Dose Gap", TableArchetype::Xy(ex_xy)).unwrap();
+    let mut ex_doc = ProjectDocument::default();
+    ex_doc.add_data_sheet(ex_ds.clone()).unwrap();
+    let mut ex_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-exc"), &ex_ds).unwrap();
+    ex_gs.spec.x_axis.title = String::from("Dose (nM)");
+    ex_gs.spec.y_axis.title = String::from("Response (%)");
+    let d_exc_lin = FigureDescription::from_graph(&ex_gs, &compile_graph(&ex_gs, &ex_doc).unwrap(), &ex_doc);
+    let gap_4 = d_exc_lin.signed_comparisons.iter().find(|g| (g.x - 4.0).abs() < 1e-12).expect("gap at 4 nM");
+    assert_eq!((gap_4.value_a, gap_4.value_b, gap_4.signed_diff), (60.0, 35.0, 25.0));
+    assert_eq!(gap_4.x_unit.as_deref(), Some("nM"));
+    assert_eq!(gap_4.diff_unit.as_deref(), Some("percentage points"));
+    assert!(d_exc_lin.overview.contains("+25 percentage points at 4 nM (60% vs 35%)"), "{}", d_exc_lin.overview);
+
+    ex_gs.spec.y_axis.segments[0].scale = AxisScale::Log10;
+    ex_gs.spec.palette = PaletteId::OkabeIto;
+    let d_exc_log = FigureDescription::from_graph(&ex_gs, &compile_graph(&ex_gs, &ex_doc).unwrap(), &ex_doc);
+    assert_eq!(d_exc_log.signed_comparisons, d_exc_lin.signed_comparisons);
+
+    // 3. Unit mismatch and repeated X refuse ambiguous subtraction honestly.
+    let mut mm_xy = XyTable::new(SubcolumnMode::Single, 2, 2).unwrap();
+    mm_xy.data_sets[0].title = String::from("A (%)");
+    mm_xy.data_sets[1].title = String::from("B (mg)");
+    for r in 0..2 {
+        mm_xy.x_cells[r][0] = Cell::number(r as f64 + 1.0);
+        mm_xy.data_sets[0].cells[r][0] = Cell::number(10.0);
+        mm_xy.data_sets[1].cells[r][0] = Cell::number(5.0);
+    }
+    let mm_ds = DataSheet::new(SheetId::new("xy-mm"), "Mismatch", TableArchetype::Xy(mm_xy)).unwrap();
+    let mut mm_doc = ProjectDocument::default();
+    mm_doc.add_data_sheet(mm_ds.clone()).unwrap();
+    let mm_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-mm"), &mm_ds).unwrap();
+    let d_mm = FigureDescription::from_graph(&mm_gs, &compile_graph(&mm_gs, &mm_doc).unwrap(), &mm_doc);
+    assert!(d_mm.signed_comparisons.is_empty());
+    assert!(d_mm.comparison_unavailable_reason.as_deref().is_some_and(|r| r.contains("units differ")));
+
+    // 4. Empty view explains why zero points are drawn while retaining source observations.
+    let mut emp_xy = XyTable::new(SubcolumnMode::Single, 1, 2).unwrap();
+    for r in 0..2 {
+        emp_xy.x_cells[r][0] = Cell::number(r as f64 + 1.0);
+        emp_xy.data_sets[0].cells[r][0] = Cell::excluded_number(r as f64 + 10.0);
+    }
+    let emp_ds = DataSheet::new(SheetId::new("xy-emp"), "All Excluded", TableArchetype::Xy(emp_xy)).unwrap();
+    let mut emp_doc = ProjectDocument::default();
+    emp_doc.add_data_sheet(emp_ds.clone()).unwrap();
+    let mut emp_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-emp"), &emp_ds).unwrap();
+    emp_gs.spec.hide_excluded_points = true;
+    let d_emp = FigureDescription::from_graph(&emp_gs, &compile_graph(&emp_gs, &emp_doc).unwrap(), &emp_doc);
+    assert!(d_emp.is_empty_view);
+    assert!(d_emp.empty_view_reason.as_deref().is_some_and(|r| r.contains("2 source observation(s) remain accessible")));
+    assert_eq!(d_emp.exact_values.len(), 2);
+
+    // 5. LegacyV1 profile never draws excluded points even when hide_excluded_points is false.
+    let mut legacy_gs = emp_gs.clone();
+    legacy_gs.spec.hide_excluded_points = false;
+    legacy_gs.spec.figure_style.profile = curvebook_doc::FigureStyleProfile::LegacyV1;
+    let sc_legacy = compile_graph(&legacy_gs, &emp_doc).unwrap();
+    let d_legacy = FigureDescription::from_graph(&legacy_gs, &sc_legacy, &emp_doc);
+    assert!(d_legacy.is_empty_view, "LegacyV1 all-excluded graph must report empty view");
+    assert!(
+        d_legacy.exact_values.iter().all(|v| !v.visible && v.omission_reason == Some(DisplayOmissionReason::ExcludedHidden)),
+        "LegacyV1 excluded points must be reported as ExcludedHidden: {:?}",
+        d_legacy.exact_values
+    );
+
+    // 6. GeneratedSequence X mode preserves X values and computes signed comparisons without x_cells.
+    let mut gen_xy = XyTable::new(SubcolumnMode::Single, 2, 3).unwrap();
+    gen_xy.x_mode = XColumnMode::GeneratedSequence { start: 1.0, step: 3.0, progression: curvebook_doc::SequenceProgression::Arithmetic };
+    gen_xy.data_sets[0].title = String::from("Response A (%)");
+    gen_xy.data_sets[1].title = String::from("Response B (%)");
+    for (r, (a, b)) in [(15.0, 5.0), (60.0, 35.0), (95.0, 85.0)].into_iter().enumerate() {
+        gen_xy.data_sets[0].cells[r][0] = Cell::number(a);
+        gen_xy.data_sets[1].cells[r][0] = Cell::number(b);
+    }
+    let gen_ds = DataSheet::new(SheetId::new("xy-gen"), "Generated X", TableArchetype::Xy(gen_xy)).unwrap();
+    let mut gen_doc = ProjectDocument::default();
+    gen_doc.add_data_sheet(gen_ds.clone()).unwrap();
+    let mut gen_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-gen"), &gen_ds).unwrap();
+    gen_gs.spec.x_axis.title = String::from("Dose (nM)");
+    gen_gs.spec.y_axis.title = String::from("Response (%)");
+    let d_gen = FigureDescription::from_graph(&gen_gs, &compile_graph(&gen_gs, &gen_doc).unwrap(), &gen_doc);
+    assert_eq!(d_gen.exact_values.len(), 6);
+    assert!(d_gen.exact_values.iter().all(|v| v.visible && v.x.is_some()), "{:?}", d_gen.exact_values);
+    let gen_gap_4 = d_gen.signed_comparisons.iter().find(|g| (g.x - 4.0).abs() < 1e-12).expect("gap at generated X=4");
+    assert_eq!((gen_gap_4.value_a, gen_gap_4.value_b, gen_gap_4.signed_diff), (60.0, 35.0, 25.0));
+
+    // 7. RawReplicates XY exposes every replicate subcolumn rather than dropping subcols 1..k.
+    let mut rep_xy = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 2).unwrap();
+    rep_xy.x_cells[0][0] = Cell::number(1.0);
+    rep_xy.x_cells[1][0] = Cell::number(2.0);
+    rep_xy.data_sets[0].cells[0][0] = Cell::number(10.0);
+    rep_xy.data_sets[0].cells[0][1] = Cell::number(12.0);
+    rep_xy.data_sets[0].cells[1][0] = Cell::number(20.0);
+    rep_xy.data_sets[0].cells[1][1] = Cell::number(22.0);
+    let rep_ds = DataSheet::new(SheetId::new("xy-rep"), "Replicates", TableArchetype::Xy(rep_xy)).unwrap();
+    let mut rep_doc = ProjectDocument::default();
+    rep_doc.add_data_sheet(rep_ds.clone()).unwrap();
+    let rep_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-rep"), &rep_ds).unwrap();
+    let d_rep = FigureDescription::from_graph(&rep_gs, &compile_graph(&rep_gs, &rep_doc).unwrap(), &rep_doc);
+    assert_eq!(d_rep.exact_values.len(), 4, "all replicate subcolumns must be exposed: {:?}", d_rep.exact_values);
+}

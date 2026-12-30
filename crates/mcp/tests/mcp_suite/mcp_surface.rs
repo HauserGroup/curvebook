@@ -1151,3 +1151,75 @@ fn unknown_tool_errors_only_recommend_listed_tools() {
         }
     }
 }
+
+#[test]
+fn doc_inspect_on_graph_exposes_accessible_overview_signed_gap_and_exact_values() {
+    let mut state = McpServerState::new();
+    call_ok_json(
+        &mut state,
+        "run_command",
+        json!({
+            "command_id": "sheet.createData",
+            "params": { "sheet_id": "d-gap", "title": "Dose Gap", "kind": "xy", "rows": 3, "cols": 2, "x_title": "Dose (nM)" }
+        }),
+    )
+    .expect("create data");
+    call_ok_json(
+        &mut state,
+        "run_command",
+        json!({
+            "command_id": "table.setTitles",
+            "params": { "sheet_id": "d-gap", "x_title": "Dose (nM)", "titles": ["Response A (%)", "Response B (%)"] }
+        }),
+    )
+    .expect("set titles");
+    call_ok_json(
+        &mut state,
+        "run_command",
+        json!({ "command_id": "table.setXCells", "params": { "sheet_id": "d-gap", "values": [1.0, 4.0, 16.0] } }),
+    )
+    .expect("set X");
+    call_ok_json(
+        &mut state,
+        "run_command",
+        json!({
+            "command_id": "table.setCells",
+            "params": {
+                "sheet_id": "d-gap",
+                "edits": [
+                    { "row": 0, "col": 0, "value": 15.0 },
+                    { "row": 1, "col": 0, "value": 60.0 },
+                    { "row": 2, "col": 0, "value": 95.0 },
+                    { "row": 0, "col": 1, "value": 5.0 },
+                    { "row": 1, "col": 1, "value": 35.0 },
+                    { "row": 2, "col": 1, "value": 85.0 }
+                ]
+            }
+        }),
+    )
+    .expect("set Y");
+    call_ok_json(
+        &mut state,
+        "run_command",
+        json!({ "command_id": "graph.create", "params": { "sheet_id": "g-gap", "data_sheet_id": "d-gap", "title": "Gap Plot" } }),
+    )
+    .expect("create graph");
+    call_ok_json(
+        &mut state,
+        "run_command",
+        json!({ "command_id": "graph.setAxes", "params": { "sheet_id": "g-gap", "axis": "x", "title": "Dose (nM)" } }),
+    )
+    .expect("set x axis");
+    call_ok_json(
+        &mut state,
+        "run_command",
+        json!({ "command_id": "graph.setAxes", "params": { "sheet_id": "g-gap", "axis": "y", "title": "Response (%)" } }),
+    )
+    .expect("set y axis");
+
+    let inspected = call_ok_json(&mut state, "doc_inspect", json!({ "sheet_id": "g-gap" })).expect("doc_inspect graph");
+    assert_eq!(inspected["is_empty_view"], json!(false));
+    let overview = inspected["accessible_overview"].as_str().expect("accessible_overview");
+    assert!(overview.contains("+25 percentage points at 4 nM (60% vs 35%)"), "{overview}");
+    assert_eq!(inspected["exact_values"].as_array().expect("exact_values").len(), 6);
+}

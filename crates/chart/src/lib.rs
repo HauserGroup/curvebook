@@ -9,6 +9,7 @@
 
 pub mod caption;
 pub mod dirty_bounds;
+pub mod figure_description;
 pub mod multivariate_layout;
 
 pub use caption::{
@@ -16,6 +17,7 @@ pub use caption::{
     render_clause_english,
 };
 pub use dirty_bounds::{DirtySceneRect, scene_dirty_bounds_pt};
+pub use figure_description::{DisplayAccountingSummary, ExactPointValue, FigureDescription, SignedSeriesGap, extract_explicit_unit};
 pub use multivariate_layout::{ResolvedLayoutPanelMetrics, resolve_layout_panel_metrics, resolve_volcano_fc_cutoffs, rotated_cropped_aabb_pt};
 
 pub use curvebook_chart_core::{
