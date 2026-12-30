@@ -123,7 +123,7 @@ Start with ordinary readable text. Let an author edit surrounding prose while li
 
 Bind facts to the result, comparison, panel, group and counting unit. Test unequal group sizes, then change just one group. For overridden facts retain the last reviewed typed value and unit alongside the binding, so the inspector can show “6 complete days → 5 complete days”. Keep a digest alone only where no previous-value display is promised. Identify generated and author-edited spans in the project and inspector. List overridden facts and pending changes in export preflight. Prefer whole clauses where grammar changes with the count.
 
-**Upgrade policy.** Automatic captions may adopt improved wording on reopen. Preserve the underlying choices, author prose, live bindings, optional omissions and last reviewed values. A wording-only change must not trigger a scientific change alert. Keep any existing saved on-figure text and appearance stable under F2.11. Test a locale change and a version upgrade independently.
+**Upgrade policy.** Automatic captions may adopt improved wording on reopen. Preserve the underlying choices, author prose, live bindings, optional omissions and last reviewed values. A wording-only change must not trigger a scientific change alert. Keep author text and valid appearance stable under [F2.11](../figure-design.md#25-saved-projects). When an invalid mark is withheld, omit dependent automatic claims from live output and flag affected author wording for review without rewriting it. Test a locale change and a version upgrade independently.
 
 Review and dismissal have distinct meanings. A dismissed reminder should not certify stale text. Flag subsequent material changes again. An entirely custom paragraph can receive a general source-change notice. Do not claim to verify its scientific interpretation.
 
@@ -142,7 +142,17 @@ If attached text is removed, stale, clipped or incomplete, invalidate the reduce
 
 The [DOCX writer](../../crates/format-xlsx/src/ooxml/docx.rs) accepts caption text. Both it and the [slide writer](../../crates/format-xlsx/src/ooxml/pptx.rs) use a display name for picture descriptions at the reviewed baseline. Verify the full path from selected result to spoken output. A name, metadata field or text sidecar alone does not demonstrate accessible reading order or table access.
 
-For SVG check whether the title is accompanied by a useful description. For PDF verify tagging, reading order and accessible alternatives before promising support. For raster formats provide a companion description and values where needed. For structured exports verify the actual reading environment. Record any unsupported route explicitly. In the application test focus restoration after drilling down and returning. Pair screenshot checks with accessibility inspection under [Interface Design §9](../interface-design.md#9-non-visual-accessibility).
+### Minimum export evidence for R38.14 before 1.0
+
+| Format | Required evidence outside CurveBook |
+|---|---|
+| DOCX | Read the visible caption, meaningful description and associated exact-value table in order with a screen reader. Record the reader, application and versions. |
+| PNG | Keep the detached image interpretable. Verify the associated description, caption and exact values in an accessible companion. |
+| SVG and PDF | Check standalone labels, crop and preview fidelity at 89 mm. Verify accessible recovery through the companion for each format. Record any limits of the file itself. |
+
+Use the same figure revision and an unambiguous figure identifier for each companion. Recover 10/8/5 and the signed 4 nM difference with the project closed. This is an explicit export route. Ordinary graphing and single-image export gain no mandatory setup or unsolicited files.
+
+In 1.x, R38.25 tests SVG descriptions and navigation, R38.26 tests PDF tagging, reading order and alternatives, and R38.27 extends sharing to slides, clipboard and sidecars. Report native support only where verified. In the application test focus restoration after drilling down and returning. Pair screenshot checks with accessibility inspection under [Interface Design §9](../interface-design.md#9-non-visual-accessibility).
 
 ## 7. Decisions to earn through the first implementation
 

@@ -118,6 +118,12 @@ Complete the caption from the selected analysis. Identify interval level and cov
 | Exclude one dish | Retain six recorded days. Show the broken link and remaining observations. A complete-block analysis uses five complete blocks. The mixed model retains 17 dishes across six days. Verify each against its own result. |
 | Undo the exclusion and reopen | Restore the correct result links, counts, generated text and author edits |
 
+**Asymmetric control for interval identity.** Keep example b as the teaching case. For a second run use the same six controls (5, 8, 11, 14, 17, 20) and Drug 1 differences (2, 3, 2, 3, 2, 3). Set Drug 2 minus Control to 1, 7, 3, 5, 2, 9 in day order. Both means remain +2.5 and +4.5. The sample variances of the paired differences are now 0.3 and 9.5.
+
+For R38.37 run two explicitly selected paired *t* analyses at the same confidence level. With six pairs each, check SEs $\sqrt{0.3/6}$ and $\sqrt{9.5/6}$ and the corresponding marginal intervals with five df. Reverse display order and reorder records with IDs intact. An interval swapped between treatments must fail even if the estimates are correct.
+
+For R38.15 repeat the blocked and mixed analyses. Remove only the day-six Drug 2 dish, then reorder days. Verify five complete blocks versus 17 available dishes. The separate paired controls retain six and five pairs respectively. Check each graph, caption and exact-value table against its own result. A pooled error model may give equal interval widths even when the paired variances differ.
+
 ### Separate checks for model support
 
 1. **Extension.** Use example d. Stop the fitted line at eight hours by default. Extend it explicitly to twelve hours and distinguish the prediction of 26 there. Keep the sparse observations visible. Exclude the last input and verify the support boundary follows the refitted data.
@@ -139,13 +145,13 @@ These changes can proceed alongside the first workflow. Preserve saved figures a
 |---|---|
 | Baselines and scales · VPD4 | New linear amount bars and filled areas include zero. Declared log ratios use one. Preserve both endpoints of ranges. Offer dots for log amounts. A manual 10–60 frame clips geometry without redefining zero. Warn and offer restoration without moving the limits. |
 | Fit support · VPD5 | Use the predictor range actually fitted. Dash opt-in extensions or use a boundary tick or label when dashes identify series. Distinguish confidence and prediction bands. Pass both model-support checks. |
-| Comparison families · VPD9 / SPD19 | Keep every result. Never select a subset by default. A subset figure says “3 of 10 comparisons shown”. Capture the rule now and verify its caption in Phase 2. Test filtering, no selected comparisons and unavailable family size. Never guess a denominator. |
+| Comparison families · VPD9 / SPD19 | Keep every result. Never select a subset by default. A subset figure says “3 of 10 comparisons shown”. Repeat with eight estimable of ten planned. Preserve the actual test set when the display changes. Verify the rule and denominator in R38.14 before 1.0. Test filtering, no selected comparisons and unavailable family size. Never guess a denominator. |
 | Uncertainty · FD24 / FD25 | Name each series' measure, level and whisker rule. Distinguish variation from uncertainty. Flag unlabelled saved figures in export preflight without redrawing them. |
 | Known bounds · VP8.7 | Verify that smoothed densities stay inside declared support. Check mass near the boundary and retain the observations. Never impose bounds based on the sample extrema. |
 
 ### Phase 2 · Complete the four workflows
 
-Prove visibility first. Deliver the blocked result and nested display before 1.0. The dose-gap preview and full cross-output review follow in 1.x. Deliver the workflows through desktop and headless paths, including generated and edited captions, accessible values, methods reporting, standalone PNG and SVG, and a DOCX with visible caption. Check one document with a screen reader and record the application and version. Include a detached image and an edited caption missing an interval definition. Both must still identify the interval.
+Prove visibility first. Deliver the blocked result and nested display before 1.0. The dose-gap preview and full cross-output review follow in 1.x. Deliver the workflows through desktop and headless paths, including generated and edited captions, accessible values, methods reporting, standalone PNG and SVG, and a DOCX with visible caption. Before 1.0 check DOCX reading order and the PNG, SVG and PDF companions with a screen reader under the [export contract](specs/03a-scientific-figure-contract.md#minimum-export-evidence-for-r3814-before-10). Record the application and version. Include a detached image and an edited caption missing an interval definition. Both must still identify the interval.
 
 **Exit when** all four workflows pass the review in section 5. Close VPD9 only after exported captions explain manual and filtered selections, including any threshold, and the count remains on the figure. Document unsupported combinations before extending the model.
 
@@ -204,7 +210,7 @@ Record the current workflow before changing it. Compare required actions, interr
 | Example c · VPD2 | Without the project, find the largest observed gap at 4 nM, recover 60% and 35%, and report +25 percentage points. Reverse subtraction and check the sign. Two curves five units apart give a flat +5. |
 | Workflows 1, 3, 4 and model support · VPD1, VPD5–8 | Compare source membership, reported estimates, marks, caption, exact values and methods. Check empty, summary-only, stale and filtered inputs. |
 | Publication review | Inspect 89 mm figures and reduced layouts in colour, greyscale and simulated colour-vision deficiencies. Include dense ties, long translated labels, crossing curves and mixed intervals. Report what cannot be followed. |
-| Compatibility | Reopen prior LegacyV1 and UnifiedV1 graphs and layouts, save and reopen again. Check unchanged appearance and analytical choices under fixed conditions. Exercise explicit upgrades separately. |
+| Compatibility | Reopen prior LegacyV1 and UnifiedV1 graphs and layouts, save and reopen again. Check unchanged valid geometry and analytical choices under fixed conditions. Pair an invalid live mark with an unaffected figure and frozen snapshot under F2.11. Exercise explicit upgrades separately. |
 
 Keep numerical tests, visual inspection and actual assistive-technology checks separate. For each record the input, action, expected answer, observed answer, environment and remaining limits. A scene test cannot establish legibility. An internal review cannot establish ease of use for the wider population.
 
