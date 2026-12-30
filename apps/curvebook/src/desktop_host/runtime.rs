@@ -18,8 +18,8 @@ use serde_json::{Value, json};
 
 use super::file_ops::{
     DEFAULT_TEMPLATE_FILE_NAME, IMPORT_BLOCKED_BY_DIALOG_MESSAGE, ImportModePrompt, InterchangeExportKind, NATIVE_IMAGE_FILE_EXTENSIONS,
-    NATIVE_OPEN_FILE_EXTENSIONS, NATIVE_TEMPLATE_FILE_EXTENSIONS, NativeExportSpec, NativeExportTargetKind, OPEN_BLOCKED_BY_DIALOG_MESSAGE,
-    StartupImportWarnings, execute_native_import_at_path_with_params, export_entry_is_occupied_in_dir, file_dialog_req, has_unpacked_dir_suffix,
+    NATIVE_OPEN_FILE_EXTENSIONS, NATIVE_TEMPLATE_FILE_EXTENSIONS, NativeExportSpec, OPEN_BLOCKED_BY_DIALOG_MESSAGE, StartupImportWarnings,
+    execute_native_import_at_path_with_params, export_entry_is_occupied_in_dir, file_dialog_req, has_unpacked_dir_suffix,
     menu_action_triggers_native_file_dialog, native_export_spec_for_command, open_document_from_files_with_warnings,
     open_import_mode_prompt_if_needed, plan_all_tables_export_names_in_dir, resolve_native_export_sheet_id_with_hint,
     write_staged_export_batch_in_dir,
@@ -646,12 +646,8 @@ impl DesktopHostRuntime {
         params: &Value,
         adapter: &dyn NativeFileDialogAdapter,
     ) -> Result<DesktopEventOutcome, DesktopHostError> {
-        let target_kind = if command_id == "graph.insertImage" { NativeExportTargetKind::Graph } else { NativeExportTargetKind::Layout };
         let sheet_hint = Self::extract_native_export_sheet_hint(params, false)?;
-        let target_sheet_id = {
-            let win = self.window(window_id)?;
-            resolve_native_export_sheet_id_with_hint(win.app().document(), target_kind, sheet_hint, command_id)?
-        };
+        let target_sheet_id = self.window(window_id)?.resolve_insert_image_target(command_id, sheet_hint)?;
         let req = file_dialog_req(command_id, NativeFileDialogKind::OpenFile, "Images (PNG, JPEG, TIFF)", NATIVE_IMAGE_FILE_EXTENSIONS, None);
         match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
             Some(path) => {

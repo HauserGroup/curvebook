@@ -287,14 +287,33 @@ pub fn linked_region_for_cell_subcol(ds: &DataSheet, row: usize, col: usize, sub
     ds.linked_regions.iter().rev().find(|region| region.owns_coord(CellCoord::new(row, col, subcol)))
 }
 
+/// Resolve the visible data sheet targeted by keyboard navigation, clear, or direct typing (`F34`).
+fn resolve_target_data_sheet_id(app: &crate::UiApp) -> Option<curvebook_doc::SheetId> {
+    let doc = app.document();
+    let candidate = if app.split.enabled {
+        let (prim, sec) = app.split.resolve_pane_sheets(doc);
+        let focused = app.focus_widget_id.as_deref().unwrap_or("");
+        let sec_focused = focused.starts_with("secondary.")
+            || focused.starts_with("result.sec.")
+            || app.egui_views.center_stage.focused_split_pane == crate::egui_shell::center_stage::SplitPaneSlot::Secondary;
+        let use_sec = sec_focused || (prim.as_ref() != doc.active_sheet_id.as_ref() && sec.as_ref() == doc.active_sheet_id.as_ref());
+        if use_sec { sec } else { prim }
+    } else {
+        doc.active_sheet_id.clone()
+    };
+    candidate.filter(|id| doc.data_sheet(id).is_some())
+}
+
 /// Block direct typing when the active grid cell sits inside a frozen sheet or [`curvebook_doc::LinkedDataRegion`].
 #[must_use]
 pub fn handle_grid_text_input(app: &crate::UiApp, text: &str) -> crate::interaction::UiEventOutcome {
     if text.is_empty() {
         return crate::interaction::UiEventOutcome::default();
     }
-    let doc = app.document();
-    let Some(ds) = doc.active_sheet_id.as_ref().and_then(|sid| doc.data_sheet(sid)) else {
+    let Some(target_id) = resolve_target_data_sheet_id(app) else {
+        return crate::interaction::UiEventOutcome::default();
+    };
+    let Some(ds) = app.document().data_sheet(&target_id) else {
         return crate::interaction::UiEventOutcome::default();
     };
     if ds.frozen {
@@ -418,7 +437,9 @@ fn prepare_clear_selected_cells(ds: &DataSheet, grid: &GridViewState) -> ClearSe
                 return ClearSelectionPlan::LinkBlocked;
             }
         }
-        GridClipboardTarget::WholeSheetFallback | GridClipboardTarget::XCell { .. } => return ClearSelectionPlan::NothingToClear,
+        GridClipboardTarget::WholeSheetFallback | GridClipboardTarget::XCell { .. } | GridClipboardTarget::XRange { .. } => {
+            return ClearSelectionPlan::NothingToClear;
+        }
     }
     let requests = target.clear_cells_requests(ds);
     if requests.is_empty() {
@@ -451,12 +472,18 @@ fn step_tab_cell(grid: &mut GridViewState, ds: &DataSheet, backward: bool) {
 
 fn apply_grid_nav_event(app: &mut crate::UiApp, event: GridNavEvent) -> Result<crate::interaction::UiEventOutcome, String> {
     let mut outcome = crate::interaction::UiEventOutcome { handled: true, action: String::from("grid_core.nav"), ..Default::default() };
+    let Some(target_id) = resolve_target_data_sheet_id(app) else {
+        return Ok(crate::interaction::UiEventOutcome::default());
+    };
 
     if matches!(event, GridNavEvent::ClearSelection) {
-        // An active X/Time cell is cleared through the same path as `ui.table.clear` (`CB-1026`).
-        let x_active = app.session.document().active_sheet_id.as_ref().is_some_and(|sid| app.grid.active_x_cell_for_sheet(sid).is_some());
+        // An active X/Time cell is cleared through the same path as `ui.table.clear` (`CB-1026`, `F34`).
+        let x_active = app.grid.active_x_cell_for_sheet(&target_id).is_some();
         if x_active {
-            let payload = crate::control_io::ui_commands::table_and_graph::dispatch_ui_table_clear(app, &serde_json::json!({}))?;
+            let payload = crate::control_io::ui_commands::table_and_graph::dispatch_ui_table_clear(
+                app,
+                &serde_json::json!({ "sheet_id": target_id.as_str() }),
+            )?;
             outcome.action = String::from("grid_core.clear_selection");
             outcome.command_result = Some(payload);
             app.shell.grid.refresh_selection_stats(app.session.document());
@@ -464,7 +491,7 @@ fn apply_grid_nav_event(app: &mut crate::UiApp, event: GridNavEvent) -> Result<c
         }
         let prepared = {
             let doc = app.session.document();
-            let Some(ds) = doc.active_sheet_id.as_ref().and_then(|sid| doc.data_sheet(sid)) else {
+            let Some(ds) = doc.data_sheet(&target_id) else {
                 return Ok(crate::interaction::UiEventOutcome::default());
             };
             prepare_clear_selected_cells(ds, &app.grid)
@@ -495,7 +522,7 @@ fn apply_grid_nav_event(app: &mut crate::UiApp, event: GridNavEvent) -> Result<c
     // Borrow `app.session` and `&mut app.grid` as disjoint fields so 1M-cell navigation never clones `DataSheet` or `ProjectDocument`.
     {
         let doc = app.session.document();
-        let Some(ds) = doc.active_sheet_id.as_ref().and_then(|sid| doc.data_sheet(sid)) else {
+        let Some(ds) = doc.data_sheet(&target_id) else {
             return Ok(crate::interaction::UiEventOutcome::default());
         };
         match event {

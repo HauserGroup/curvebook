@@ -137,6 +137,7 @@ pub fn clear_modal_text_buffers(app: &mut UiApp) {
     for spec in TEXT_WIDGET_FIELDS {
         if spec.clear_on_modal_close {
             app.interaction.text_field_buffers.remove(spec.id);
+            app.interaction.info_notes_buffer_sheets.remove(spec.id);
         }
     }
 }
@@ -208,8 +209,16 @@ fn initial_text_for_widget(app: &UiApp, wid: &str) -> String {
 }
 
 pub(super) fn ensure_text_field_buffer(app: &mut UiApp, wid: &str, initial: &str) {
+    let info_notes_sheet = is_info_notes_widget_id(wid).then(|| resolve_info_sheet_for_textbox(app, wid)).flatten();
     if app.interaction.text_field_buffers.contains_key(wid) {
-        return;
+        if !is_info_notes_widget_id(wid) || app.interaction.info_notes_buffer_sheets.get(wid) == info_notes_sheet.as_ref() {
+            return;
+        }
+        if app.interaction.pending_info_notes_commit.as_deref() == Some(wid) {
+            flush_pending_info_notes(app, false);
+        }
+        app.interaction.text_field_buffers.remove(wid);
+        app.interaction.info_notes_buffer_sheets.remove(wid);
     }
     let multiline = is_multiline_text_widget_id(wid);
     let seed = if !initial.is_empty() {
@@ -220,6 +229,9 @@ pub(super) fn ensure_text_field_buffer(app: &mut UiApp, wid: &str, initial: &str
         String::new()
     };
     app.interaction.text_field_buffers.insert(wid.to_owned(), TextFieldEditState::new(&seed, multiline));
+    if let Some(sid) = info_notes_sheet {
+        app.interaction.info_notes_buffer_sheets.insert(wid.to_owned(), sid);
+    }
 }
 
 /// Apply typed text to a Power Wizard effect field with the rule its dialog row uses.
@@ -334,25 +346,41 @@ fn is_valid_point_color_str(raw: &str) -> bool {
 }
 
 /// Buffered edits stay in `text_field_buffers`; the engine command is committed on blur or
-/// before another command runs (`CB-1004`).
+/// before another command runs (`CB-1004`, `F23`).
 fn sync_info_notes_text_field(app: &mut UiApp, fid: &str, _text: &str) {
+    let sheet_id = app.interaction.info_notes_buffer_sheets.get(fid).cloned().or_else(|| resolve_info_sheet_for_textbox(app, fid));
+    if let Some(ref sid) = sheet_id {
+        app.interaction.info_notes_buffer_sheets.insert(fid.to_owned(), sid.clone());
+    }
     app.interaction.pending_info_notes_commit = Some(fid.to_owned());
+    app.interaction.pending_info_notes_sheet_id = sheet_id;
 }
 
 /// Commit pending buffered info-notes edits to the engine, surfacing failures as a notice.
-/// When `keep_if_focused` is set, an edit stays buffered while its widget still has focus.
+/// When `keep_if_focused` is set, an edit stays buffered while its widget still has focus
+/// on the same originating InfoSheet (`F23`).
 pub(crate) fn flush_pending_info_notes(app: &mut UiApp, keep_if_focused: bool) {
     let Some(fid) = app.interaction.pending_info_notes_commit.clone() else {
         return;
     };
-    if keep_if_focused && app.focus_widget_id.as_deref() == Some(fid.as_str()) {
+    let recorded_sheet = app.interaction.pending_info_notes_sheet_id.clone().or_else(|| app.interaction.info_notes_buffer_sheets.get(&fid).cloned());
+    let current_sheet = resolve_info_sheet_for_textbox(app, &fid);
+    let target_changed = recorded_sheet.is_some() && recorded_sheet != current_sheet;
+    if keep_if_focused && !target_changed && app.focus_widget_id.as_deref() == Some(fid.as_str()) {
         return;
     }
     app.interaction.pending_info_notes_commit = None;
-    let Some(text) = app.interaction.text_field_buffers.get(&fid).map(|b| b.text.clone()) else {
+    app.interaction.pending_info_notes_sheet_id = None;
+    let text = if target_changed {
+        app.interaction.info_notes_buffer_sheets.remove(&fid);
+        app.interaction.text_field_buffers.remove(&fid).map(|b| b.text)
+    } else {
+        app.interaction.text_field_buffers.get(&fid).map(|b| b.text.clone())
+    };
+    let Some(text) = text else {
         return;
     };
-    let Some(info_id) = resolve_info_sheet_for_textbox(app, &fid) else {
+    let Some(info_id) = recorded_sheet.or(current_sheet) else {
         return;
     };
     if app.document().info_sheet(&info_id).is_some_and(|s| s.notes_markdown != text) {
@@ -719,8 +747,9 @@ pub(super) fn handle_text_input(app: &mut UiApp, metrics: ViewportMetrics, text:
     if !modal_open
         && !app.nav.welcome.open
         && !app.nav.gallery.open
+        && !app.egui_views.launcher_open
         && app.nav.active_pane == ActiveWorkspacePane::MainCanvasOrGrid
-        && app.document().active_sheet_id.as_ref().is_some_and(|sid| app.document().data_sheet(sid).is_some())
+        && super::keyboard::resolve_data_sheet_for_shortcut(app).is_some()
     {
         let grid_out = crate::grid_view::handle_grid_text_input(app, text);
         if grid_out.handled {
@@ -728,4 +757,58 @@ pub(super) fn handle_text_input(app: &mut UiApp, metrics: ViewportMetrics, text:
         }
     }
     UiEventOutcome { handled: false, action: String::from("text_input_ignored"), ..Default::default() }
+}
+
+#[cfg(test)]
+mod info_notes_isolation_tests {
+    use curvebook_doc::SheetId;
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn f23_buffered_info_notes_commit_only_to_originating_sheet_and_never_bleed() {
+        let mut app = UiApp::new();
+        app.execute_command("info.create", json!({ "sheet_id": "info-1", "title": "Info 1" })).expect("info-1");
+        app.execute_command("info.create", json!({ "sheet_id": "info-2", "title": "Info 2" })).expect("info-2");
+        app.execute_command("info.setNote", json!({ "sheet_id": "info-2", "text": "Original Info 2" })).expect("seed info-2");
+        app.execute_command("sheet.select", json!({ "sheet_id": "info-1" })).expect("select info-1");
+
+        let metrics = ViewportMetrics::new(1280.0, 800.0, 1.0);
+        app.focus_widget_id = Some(String::from("info.notes"));
+        let out1 = handle_text_input(&mut app, metrics, "Draft for Info 1");
+        assert!(out1.handled);
+        assert_eq!(app.interaction.pending_info_notes_sheet_id, Some(SheetId::new("info-1")));
+
+        // Switch active sheet to Info 2 BEFORE flush runs (even if focus_widget_id still says "info.notes").
+        app.execute_command("sheet.select", json!({ "sheet_id": "info-2" })).expect("select info-2");
+        flush_pending_info_notes(&mut app, true);
+
+        assert_eq!(
+            app.document().info_sheet(&SheetId::new("info-1")).map(|s| s.notes_markdown.as_str()),
+            Some("Draft for Info 1"),
+            "F23: pending notes must commit to originating info-1"
+        );
+        assert_eq!(
+            app.document().info_sheet(&SheetId::new("info-2")).map(|s| s.notes_markdown.as_str()),
+            Some("Original Info 2"),
+            "F23: switching to info-2 must NOT overwrite info-2 with info-1's buffered notes"
+        );
+
+        // Next keystroke in info-2 must seed from info-2 ("Original Info 2"), never from info-1.
+        app.focus_widget_id = Some(String::from("info.notes"));
+        let out2 = handle_text_input(&mut app, metrics, " + edit");
+        assert!(out2.handled);
+        flush_pending_info_notes(&mut app, false);
+        assert_eq!(
+            app.document().info_sheet(&SheetId::new("info-2")).map(|s| s.notes_markdown.as_str()),
+            Some("Original Info 2 + edit"),
+            "F23: info-2 must append to its own notes, not info-1's stale buffer"
+        );
+        assert_eq!(
+            app.document().info_sheet(&SheetId::new("info-1")).map(|s| s.notes_markdown.as_str()),
+            Some("Draft for Info 1"),
+            "F23: editing info-2 must leave info-1 untouched"
+        );
+    }
 }

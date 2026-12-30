@@ -442,12 +442,39 @@ impl UiApp {
         }
     }
 
+    /// Reconcile `focused_split_pane` with `doc.active_sheet_id` after destructive sheet
+    /// removal, undo/redo, or project reload so the visually focused pane never diverges (`F30`).
+    fn reconcile_focused_split_pane(&mut self) {
+        use egui_shell::center_stage::SplitPaneSlot;
+        if !self.split.enabled {
+            self.egui_views.center_stage.focused_split_pane = SplitPaneSlot::Primary;
+            return;
+        }
+        let doc = self.session.document();
+        let (primary, secondary) = self.shell.split.resolve_pane_sheets(doc);
+        let active = doc.active_sheet_id.as_ref();
+        if active.is_some() && active == secondary.as_ref() && primary != secondary {
+            self.egui_views.center_stage.focused_split_pane = SplitPaneSlot::Secondary;
+        } else if active.is_some() && active == primary.as_ref() && primary != secondary {
+            self.egui_views.center_stage.focused_split_pane = SplitPaneSlot::Primary;
+        } else if active.is_none() || (active != primary.as_ref() && active != secondary.as_ref()) {
+            self.egui_views.center_stage.focused_split_pane = SplitPaneSlot::Primary;
+            if let Some(primary_id) = primary {
+                let _ = self.session.execute_as_ui("sheet.select", serde_json::json!({ "sheet_id": primary_id.as_str() }));
+                self.shell.split.sync_pin_invariants(self.session.document());
+            }
+        }
+    }
+
     /// Reset transient editor/modal drafts and reconcile split-pane pin invariants after a
     /// project switch, checkpoint restore, or undo/redo history jump.
     pub(crate) fn reset_ephemeral_project_state(&mut self) {
         self.egui_views.info_view.reset_project_drafts();
+        self.egui_views.center_stage.secondary_info_view.reset_project_drafts();
         self.egui_views.column_grid.clear_ephemeral_state();
         self.egui_views.center_stage.secondary_column_grid.clear_ephemeral_state();
+        crate::grid_view::cancel_formula_bar(self);
+        self.interaction.text_field_buffers.remove("formula_bar.input");
         let clear_canvas = |cv: &mut egui_shell::canvas_view::CanvasViewEguiState| {
             cv.inline_text_session = None;
             cv.inline_symbol_popover_open = false;
@@ -476,6 +503,7 @@ impl UiApp {
         egui_shell::fit_modal::reset_session_drafts(&mut self.egui_views.fit_modal);
         self.egui_views.trailing_studio.graph_inspector.clear_saved_toggle_memory();
         self.shell.split.sync_pin_invariants(self.session.document());
+        self.reconcile_focused_split_pane();
     }
 
     /// Arm the quiet, dismissible project-wide reopen stale/change rollup banner (and record
@@ -536,9 +564,23 @@ impl UiApp {
         self.surface_pzfx_export_status(command_id, &outcome);
         self.surface_analysis_failure_status(command_id, &outcome);
         if command_id == "sheet.select" {
+            self.nav.gallery.open = false;
+            self.nav.welcome.open = false;
+            self.egui_views.launcher_open = false;
+            let new_active = self.session.document().active_sheet_id.as_ref();
+            let fb_targets_new = new_active.is_some() && self.grid.formula_bar.target_sheet_id.as_ref() == new_active;
+            if new_active != prev_active.as_ref() && self.grid.formula_bar.active && !fb_targets_new {
+                crate::grid_view::cancel_formula_bar(self);
+                self.interaction.text_field_buffers.remove("formula_bar.input");
+            }
             self.sync_split_after_sheet_select(prev_active.as_ref());
         } else if command_id == "sheet.delete" {
+            if self.grid.formula_bar.active {
+                crate::grid_view::cancel_formula_bar(self);
+                self.interaction.text_field_buffers.remove("formula_bar.input");
+            }
             self.shell.split.sync_pin_invariants(self.session.document());
+            self.reconcile_focused_split_pane();
         }
         let active_changed = self.session.document().active_sheet_id != prev_active;
         let new_rt_expanded = active_sheet_persisted_row_titles_expanded(self.session.document());
@@ -877,5 +919,83 @@ fn active_sheet_persisted_row_titles_expanded(doc: &curvebook_doc::ProjectDocume
         curvebook_doc::TableArchetype::Grouped(_)
         | curvebook_doc::TableArchetype::Contingency(_)
         | curvebook_doc::TableArchetype::PartsOfWhole(_) => Some(true),
+    }
+}
+
+#[cfg(test)]
+mod round3_split_and_ephemeral_tests {
+    use curvebook_doc::SheetId;
+    use serde_json::json;
+
+    use crate::UiApp;
+    use crate::egui_shell::center_stage::SplitPaneSlot;
+
+    #[test]
+    fn f30_f31_f32_delete_undo_reconcile_split_focus_and_reset_formula_and_secondary_info_drafts() {
+        let mut app = UiApp::new();
+        app.execute_command("sheet.createData", json!({ "sheet_id": "ds-a", "kind": "column", "cols": 2, "rows": 3 })).expect("ds-a");
+        app.execute_command("sheet.createData", json!({ "sheet_id": "ds-b", "kind": "column", "cols": 2, "rows": 3 })).expect("ds-b");
+        app.execute_command("sheet.createData", json!({ "sheet_id": "ds-c", "kind": "column", "cols": 2, "rows": 3 })).expect("ds-c");
+        app.execute_command("info.create", json!({ "sheet_id": "info-1", "title": "Info 1" })).expect("info-1");
+        app.execute_command("sheet.select", json!({ "sheet_id": "ds-b" })).expect("select ds-b");
+
+        // Configure Split View `ds-a` (Primary) | `ds-b` (Secondary) with Secondary focused.
+        app.split.enabled = true;
+        app.split.primary_sheet_id = Some(SheetId::new("ds-a"));
+        app.split.secondary_sheet_id = Some(SheetId::new("ds-b"));
+        app.egui_views.center_stage.focused_split_pane = SplitPaneSlot::Secondary;
+
+        // F30a: deleting focused Secondary `ds-b` shifts active_sheet_id to Primary `ds-a`;
+        // focused_split_pane MUST reconcile to Primary (not stay stale on Secondary showing `ds-c`).
+        app.execute_command("sheet.delete", json!({ "sheet_id": "ds-b" })).expect("delete ds-b");
+        let sec_after_del = app.egui_views.center_stage.focused_split_pane == SplitPaneSlot::Secondary;
+        assert_eq!(
+            app.split.focused_pane_sheet(app.document(), sec_after_del),
+            app.document().active_sheet_id,
+            "F30: sheet.delete must keep focused_split_pane aligned with doc.active_sheet_id"
+        );
+
+        // F31 + F32: seed an open formula bar AND dirty secondary_info_view draft/selection,
+        // then simulate undo (which triggers reset_ephemeral_project_state).
+        app.grid.formula_bar.active = true;
+        app.grid.formula_bar.target_sheet_id = Some(SheetId::new("ds-a"));
+        app.grid.formula_bar.input = String::from("= [A] + 1");
+        app.focus_widget_id = Some(String::from("formula_bar.input"));
+        app.egui_views.center_stage.secondary_info_view.notes_draft = Some((SheetId::new("info-1"), String::from("stale draft")));
+        app.egui_views.center_stage.secondary_info_view.notes_dirty = true;
+        app.egui_views.center_stage.secondary_info_view.editing_key = Some(String::from("Batch"));
+        app.egui_views.center_stage.secondary_info_view.select_row_for_sheet(&SheetId::new("info-1"), 0);
+
+        // Put focused_split_pane intentionally out of sync on Secondary before undo (`F30b`).
+        app.egui_views.center_stage.focused_split_pane = SplitPaneSlot::Secondary;
+        app.execute_command("edit.undo", json!({})).expect("undo");
+
+        let sec_after_undo = app.egui_views.center_stage.focused_split_pane == SplitPaneSlot::Secondary;
+        assert_eq!(
+            app.split.focused_pane_sheet(app.document(), sec_after_undo),
+            app.document().active_sheet_id,
+            "F30: edit.undo must reconcile focused_split_pane with doc.active_sheet_id"
+        );
+        assert!(!app.grid.formula_bar.active, "F31: reset_ephemeral_project_state must cancel formula_bar");
+        assert_ne!(app.focus_widget_id.as_deref(), Some("formula_bar.input"), "F31: formula_bar focus must clear");
+        let sec_info = &app.egui_views.center_stage.secondary_info_view;
+        assert!(sec_info.notes_draft.is_none() && !sec_info.notes_dirty, "F32: secondary_info_view notes draft must reset on undo");
+        assert!(sec_info.editing_key.is_none(), "F32: secondary_info_view inline constant edit must reset on undo");
+        assert!(sec_info.selected_row.is_none() && sec_info.selected_sheet_id.is_none(), "F32: secondary_info_view selection must reset on undo");
+
+        // F31: sheet.select to a different sheet AND sheet.delete must also cancel an active formula bar.
+        app.grid.formula_bar.active = true;
+        app.grid.formula_bar.target_sheet_id = Some(SheetId::new("ds-a"));
+        app.focus_widget_id = Some(String::from("formula_bar.input"));
+        app.execute_command("sheet.select", json!({ "sheet_id": "ds-c" })).expect("select ds-c");
+        assert!(!app.grid.formula_bar.active, "F31: sheet.select to another sheet must cancel formula_bar");
+        assert_ne!(app.focus_widget_id.as_deref(), Some("formula_bar.input"));
+
+        app.grid.formula_bar.active = true;
+        app.grid.formula_bar.target_sheet_id = Some(SheetId::new("ds-c"));
+        app.focus_widget_id = Some(String::from("formula_bar.input"));
+        app.execute_command("sheet.delete", json!({ "sheet_id": "ds-c" })).expect("delete ds-c");
+        assert!(!app.grid.formula_bar.active, "F31: sheet.delete must cancel formula_bar");
+        assert_ne!(app.focus_widget_id.as_deref(), Some("formula_bar.input"));
     }
 }

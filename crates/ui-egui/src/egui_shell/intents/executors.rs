@@ -268,6 +268,15 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
             app.focus_widget_id = Some(format!("grid.xcell.{row}.{subcol}"));
             Ok(UiIntentOutcome::ShellUpdated)
         }
+        UiIntent::SelectXRange { sheet_id, anchor, active } => {
+            let max_row = app.document().data_sheet(&sheet_id).map_or(usize::MAX, |ds| ds.archetype.row_count().saturating_sub(1));
+            let r0 = anchor.0.min(active.0).min(max_row);
+            let r1 = anchor.0.max(active.0).min(max_row);
+            let rows: Vec<usize> = (r0..=r1).take(4_096).collect();
+            app.grid.select_x_range_for_sheet(&sheet_id, anchor, active, rows);
+            app.focus_widget_id = Some(format!("grid.xcell.{}.{}", active.0, active.1));
+            Ok(UiIntentOutcome::ShellUpdated)
+        }
         UiIntent::ExtendGridSelection { sheet_id, coord } => {
             let mut grid = std::mem::take(&mut app.grid);
             let target_id = sheet_id.or_else(|| app.document().active_sheet_id.clone());

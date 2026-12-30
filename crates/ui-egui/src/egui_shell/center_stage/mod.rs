@@ -549,7 +549,8 @@ pub fn render_center_stage(
     }
 
     if stage_enabled && let Some((is_data, is_result, match_count)) = sheet_find_sync {
-        let anchor_rect = report.primary_rect_pt.unwrap_or(work_rect);
+        let sec_focused = app.split.enabled && views.center_stage.focused_split_pane == SplitPaneSlot::Secondary;
+        let anchor_rect = if sec_focused { report.secondary_rect_pt.or(report.primary_rect_pt) } else { report.primary_rect_pt }.unwrap_or(work_rect);
         let still_open = render_sheet_find_bar(
             ui.ctx(),
             SheetFindBarContext { anchor_rect, is_data_sheet: is_data, is_result_sheet: is_result, match_count },
@@ -559,8 +560,7 @@ pub fn render_center_stage(
             intents,
         );
         if !still_open {
-            views.column_grid.active_find_matches = None;
-            views.results_view.active_find_matches = None;
+            clear_all_find_matches(views);
         }
     }
 
@@ -591,6 +591,13 @@ fn sync_and_emit_center_stage_live_region(ui: &mut egui::Ui, app: &UiApp, views:
     super::canvas_view::a11y_spatial::emit_polite_live_region(ui, "center_stage_status", crate::tr(&app.locale, "a11y.live_region.status"), live_msg);
 }
 
+fn clear_all_find_matches(views: &mut EguiShellViewState) {
+    views.column_grid.active_find_matches = None;
+    views.results_view.active_find_matches = None;
+    views.center_stage.secondary_column_grid.active_find_matches = None;
+    views.center_stage.secondary_results_view.active_find_matches = None;
+}
+
 fn sync_sheet_find_before_stage(
     ctx: &egui::Context,
     app: &UiApp,
@@ -599,22 +606,32 @@ fn sync_sheet_find_before_stage(
     active_sheet_id: Option<&SheetId>,
     intents: &mut PendingUiIntents,
 ) -> Option<(bool, bool, usize)> {
-    let is_data = matches!(mode, CenterStageMode::ColumnGrid | CenterStageMode::DataGrid);
-    let is_result = mode == CenterStageMode::ResultSheet;
-    if !views.sheet_find.open || (!is_data && !is_result) {
-        views.column_grid.active_find_matches = None;
-        views.results_view.active_find_matches = None;
+    if !views.sheet_find.open || matches!(mode, CenterStageMode::Welcome | CenterStageMode::Gallery) {
+        clear_all_find_matches(views);
         return None;
     }
 
-    let sheet_id = active_sheet_id?;
+    let doc = app.document();
+    let sec_focused = app.split.enabled && views.center_stage.focused_split_pane == SplitPaneSlot::Secondary;
+    let target_sheet_id = if app.split.enabled { app.split.focused_pane_sheet(doc, sec_focused) } else { active_sheet_id.cloned() };
+    let Some(sheet_id) = target_sheet_id.as_ref() else {
+        clear_all_find_matches(views);
+        return None;
+    };
+    let is_data = doc.data_sheet(sheet_id).is_some();
+    let is_result = doc.result_sheet(sheet_id).is_some();
+    if !is_data && !is_result {
+        clear_all_find_matches(views);
+        return None;
+    }
+
     if views.sheet_find.last_sheet_id.as_ref() != Some(sheet_id) {
         views.sheet_find.last_sheet_id = Some(sheet_id.clone());
         views.sheet_find.active_match_index = 0;
         views.sheet_find.pending_scroll_to_active = true;
     }
 
-    let doc = app.document();
+    clear_all_find_matches(views);
     if is_data && let Some(ds) = doc.data_sheet(sheet_id) {
         let _ = set_active_find_locale(sheet_id, &app.locale_preset);
         let req = DataFindRequest {
@@ -631,8 +648,8 @@ fn sync_sheet_find_before_stage(
             ctx.request_repaint();
         }
         views.sheet_find.sync_match_count_with_truncated(found.matches.len(), found.truncated);
-        views.column_grid.active_find_matches = highlight;
-        views.results_view.active_find_matches = None;
+        let target_grid = if sec_focused { &mut views.center_stage.secondary_column_grid } else { &mut views.column_grid };
+        target_grid.active_find_matches = highlight;
         if views.sheet_find.pending_scroll_to_active {
             if let Some(active) = found.matches.get(views.sheet_find.active_match_index) {
                 let target = match active {
@@ -640,7 +657,7 @@ fn sync_sheet_find_before_stage(
                     DataSheetFindMatch::ColumnTitle { col } => DataGridScrollTarget::ColumnTitle { col: *col },
                     DataSheetFindMatch::RowTitle { row } => DataGridScrollTarget::RowTitle { row: *row },
                 };
-                views.column_grid.scroll_to_target(target);
+                target_grid.scroll_to_target(target);
             }
             if scan_complete || !found.matches.is_empty() {
                 views.sheet_find.pending_scroll_to_active = false;
@@ -651,7 +668,8 @@ fn sync_sheet_find_before_stage(
 
     if is_result && let Some(rs) = doc.result_sheet(sheet_id) {
         let _ = set_active_find_locale(sheet_id, &app.locale_preset);
-        let active_tab_idx = views.results_view.active_tab_for_sheet(sheet_id, rs.tabs.len(), app.canvas_dialogs.result_view.active_tab_index);
+        let target_res = if sec_focused { &mut views.center_stage.secondary_results_view } else { &mut views.results_view };
+        let active_tab_idx = target_res.active_tab_for_sheet(sheet_id, rs.tabs.len(), app.canvas_dialogs.result_view.active_tab_index);
         let req = ResultFindRequest {
             mutation_seq: app.mutation_seq(),
             active_tab_idx,
@@ -663,23 +681,22 @@ fn sync_sheet_find_before_stage(
         };
         let (found, highlight) = find_result_sheet_matches_and_highlight(rs, &req);
         views.sheet_find.sync_match_count_with_truncated(found.matches.len(), found.truncated);
-        views.results_view.active_find_matches = highlight;
-        views.column_grid.active_find_matches = None;
+        target_res.active_find_matches = highlight;
         if views.sheet_find.pending_scroll_to_active {
             if let Some(active) = found.matches.get(views.sheet_find.active_match_index) {
                 if active.tab_idx != active_tab_idx {
-                    views.results_view.per_sheet_active_tab.insert(sheet_id.clone(), active.tab_idx);
-                    intents.push(UiIntent::SelectResultTab { index: active.tab_idx, sheet_id: Some(sheet_id.clone()) });
+                    target_res.per_sheet_active_tab.insert(sheet_id.clone(), active.tab_idx);
+                    if !sec_focused {
+                        intents.push(UiIntent::SelectResultTab { index: active.tab_idx, sheet_id: Some(sheet_id.clone()) });
+                    }
                 }
-                views.results_view.scroll_to_match(sheet_id.clone(), active.tab_idx, active.kind, active.row_idx, active.col_idx);
+                target_res.scroll_to_match(sheet_id.clone(), active.tab_idx, active.kind, active.row_idx, active.col_idx);
             }
             views.sheet_find.pending_scroll_to_active = false;
         }
         return Some((false, true, found.matches.len()));
     }
 
-    views.column_grid.active_find_matches = None;
-    views.results_view.active_find_matches = None;
     None
 }
 
@@ -768,7 +785,22 @@ fn handle_f6_split_and_note_focus(
         }
     }
 
-    if found_cycle && split_active {
+    let dismiss_formula_bar = |ui: &egui::Ui, intents: &mut PendingUiIntents| {
+        let te_id = Id::unique("formula_bar.input");
+        ui.ctx().memory_mut(|m| {
+            if m.focused() == Some(te_id) {
+                m.surrender_focus(te_id);
+            }
+        });
+        if app.grid.formula_bar.active {
+            intents.push(UiIntent::CancelFormulaBar);
+        }
+    };
+
+    if found_cycle {
+        views.column_grid.commit_open_edit(app, intents);
+        views.center_stage.secondary_column_grid.commit_open_edit(app, intents);
+        dismiss_formula_bar(ui, intents);
         if !both_panes_visible {
             return;
         }
@@ -795,9 +827,6 @@ fn handle_f6_split_and_note_focus(
     }
 
     // Standalone `render_center_stage` fallback when outer `inspect_bridge` shortcut handler wasn't run.
-    if found_cycle {
-        return;
-    }
     let (f6_pressed, shift_held) = if crate::egui_shell::ui_kit::consume_key_if_ctx(ui.ctx(), true, egui::Modifiers::SHIFT, Key::F6) {
         (true, true)
     } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ui.ctx(), true, egui::Modifiers::NONE, Key::F6) {
@@ -808,9 +837,10 @@ fn handle_f6_split_and_note_focus(
     if !f6_pressed {
         return;
     }
-    // F6 leaves the table, so an open cell or title edit is committed first, as on any other focus change.
+    // F6 leaves the table, so an open cell, title, or formula-bar edit is settled first.
     views.column_grid.commit_open_edit(app, intents);
     views.center_stage.secondary_column_grid.commit_open_edit(app, intents);
+    dismiss_formula_bar(ui, intents);
 
     let has_notes = active_sheet_id.is_some_and(|id| !active_sheet_floating_notes(doc, id).is_empty());
     if ctx_in.focused_pane == ActiveWorkspacePane::MainCanvasOrGrid {
@@ -889,7 +919,14 @@ fn render_single_pane_mode(
         CenterStageMode::ColumnGrid | CenterStageMode::DataGrid => {
             report.handled_natively = true;
             if allow_formula_bar {
-                render_mv_formula_bar_if_active(ui, app, views, FormulaBarPane { sheet_id, tokens: ctx_in.tokens, enabled }, meta, intents);
+                render_mv_formula_bar_if_active(
+                    ui,
+                    app,
+                    views,
+                    FormulaBarPane { sheet_id, tokens: ctx_in.tokens, enabled, pane_focused },
+                    meta,
+                    intents,
+                );
             }
             let (grid_state, pane_salt) = match slot {
                 SplitPaneSlot::Primary => (&mut views.column_grid, "primary"),
@@ -971,6 +1008,7 @@ struct FormulaBarPane<'a> {
     sheet_id: Option<&'a SheetId>,
     tokens: &'a Tokens,
     enabled: bool,
+    pane_focused: bool,
 }
 
 fn render_mv_formula_bar_if_active(
@@ -981,7 +1019,7 @@ fn render_mv_formula_bar_if_active(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let FormulaBarPane { sheet_id: pane_sheet_id, tokens, enabled } = pane;
+    let FormulaBarPane { sheet_id: pane_sheet_id, tokens, enabled, pane_focused } = pane;
     let fb = &app.grid.formula_bar;
     if !fb.active {
         views.center_stage.last_formula_bar_active = false;
@@ -1000,11 +1038,13 @@ fn render_mv_formula_bar_if_active(
     }
     let ds_frozen = ds.frozen;
 
-    let input_enabled = enabled && !ds_frozen;
+    let input_enabled = enabled && pane_focused && !ds_frozen;
     let has_target = fb.target_column.is_some() || !fb.target_title.trim().is_empty();
     let commit_enabled = input_enabled && has_target && fb.is_valid && fb.parse_error.is_none();
     let commit_reason = if !enabled {
         Some("modal dialog is active")
+    } else if !pane_focused {
+        Some("Pane is not focused.")
     } else if ds_frozen {
         Some("Data sheet is frozen (read-only).")
     } else if !has_target {
@@ -1019,6 +1059,9 @@ fn render_mv_formula_bar_if_active(
 
     let te_id = Id::unique("formula_bar.input");
     let was_focused = ui.ctx().memory(|m| m.focused() == Some(te_id));
+    if !pane_focused && was_focused {
+        ui.ctx().memory_mut(|m| m.surrender_focus(te_id));
+    }
     let enter_pressed = input_enabled && was_focused && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Enter);
     let esc_pressed = input_enabled
         && (was_focused || app.focus_widget_id.as_deref() == Some("formula_bar.input"))
@@ -1044,7 +1087,8 @@ fn render_mv_formula_bar_if_active(
                 edit = edit.interactive(false);
             }
             let edit_resp = super::ui_kit::input_border_scope(row, tokens, |ui| ui.add(edit));
-            if (!views.center_stage.last_formula_bar_active || app.focus_widget_id.as_deref() == Some("formula_bar.input"))
+            if pane_focused
+                && (!views.center_stage.last_formula_bar_active || app.focus_widget_id.as_deref() == Some("formula_bar.input"))
                 && input_enabled
                 && row.ctx().memory(|m| m.focused().is_none())
             {
@@ -1068,6 +1112,8 @@ fn render_mv_formula_bar_if_active(
             );
             edit_meta.disabled_reason = if !enabled {
                 Some("modal dialog is active")
+            } else if !pane_focused {
+                Some("Pane is not focused.")
             } else if ds_frozen {
                 Some("Data sheet is frozen (read-only).")
             } else {

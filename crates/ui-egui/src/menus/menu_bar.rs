@@ -94,11 +94,8 @@ fn push_os_adaptive_app_item(
 }
 
 fn host_routed_tooltip(app: &UiApp, command_id: &'static str) -> Option<CommandTooltip> {
-    let doc = app.document();
-    let has_sheet = doc.total_sheet_count() > 0;
-    let active_figure_editable =
-        doc.active_sheet_id.as_ref().is_some_and(|id| (doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some()) && !doc.is_sheet_frozen(id));
-    let active_data_editable = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen);
+    let stage_visible = !crate::control_io::host_routing::is_stage_hidden_by_overlay(app);
+    let clip_enabled = |id: &str| super::tooltips::host_clipboard_command_enabled(app, id, stage_visible).unwrap_or(false);
     match command_id {
         "file.open_unpacked_dir" => Some(CommandTooltip {
             command_id: "file.open_unpacked_dir",
@@ -134,7 +131,7 @@ fn host_routed_tooltip(app: &UiApp, command_id: &'static str) -> Option<CommandT
             summary: "Copy the selected table cells to the clipboard and clear them.",
             beginner: "Cut the current grid cell selection onto the clipboard.",
             menu_path: "Edit/Cut",
-            enabled: active_data_editable,
+            enabled: clip_enabled("edit.cut"),
             read_only: false,
             destructive: false,
             needs_consent: false,
@@ -150,7 +147,7 @@ fn host_routed_tooltip(app: &UiApp, command_id: &'static str) -> Option<CommandT
             summary: "Copy the selected text, cells, result table, or slide-ready graph/layout figure (native vector + 300 DPI bitmap).",
             beginner: "Copy the active selection or figure to paste directly into spreadsheets, slides, or documents. Use Export Figure for explicit SVG files.",
             menu_path: "Edit/Copy",
-            enabled: has_sheet,
+            enabled: clip_enabled("edit.copy"),
             read_only: true,
             destructive: false,
             needs_consent: false,
@@ -163,7 +160,7 @@ fn host_routed_tooltip(app: &UiApp, command_id: &'static str) -> Option<CommandT
             summary: "Paste clipboard values into the active table, or an image or copied result table onto the active figure.",
             beginner: "On a table, paste rows starting at the selected cell. On a graph or layout, place a copied picture or result table.",
             menu_path: "Edit/Paste",
-            enabled: active_data_editable || active_figure_editable,
+            enabled: clip_enabled("edit.paste"),
             read_only: false,
             destructive: false,
             needs_consent: false,

@@ -392,6 +392,7 @@ pub(super) struct MenuBarCacheKey {
     inspector_open: bool,
     gallery_open: bool,
     welcome_open: bool,
+    launcher_open: bool,
     family_open: bool,
     split_enabled: bool,
     split_ratio_bits: u64,
@@ -409,6 +410,9 @@ pub(super) struct MenuBarCacheKey {
     grid_active_x: Option<(usize, usize)>,
     recent_files_len: usize,
     info_selected_row: Option<usize>,
+    info_selected_sheet: Option<curvebook_doc::SheetId>,
+    secondary_info_selected_row: Option<usize>,
+    secondary_info_selected_sheet: Option<curvebook_doc::SheetId>,
     gallery_selected_len: usize,
 }
 
@@ -439,6 +443,7 @@ impl MenuBarCacheKey {
             inspector_open: app.nav.inspector_open,
             gallery_open: app.nav.gallery.open,
             welcome_open: app.nav.welcome.open,
+            launcher_open: live.launcher_open || app.egui_views.launcher_open,
             family_open: app.family_open,
             split_enabled: app.split.enabled,
             split_ratio_bits: app.split.ratio.to_bits(),
@@ -456,6 +461,9 @@ impl MenuBarCacheKey {
             grid_active_x: active_id.and_then(|id| app.grid.active_x_cell_for_sheet(id)),
             recent_files_len: app.recent_items.files.len(),
             info_selected_row: app.egui_views.info_view.selected_row,
+            info_selected_sheet: app.egui_views.info_view.selected_sheet_id.clone(),
+            secondary_info_selected_row: app.egui_views.center_stage.secondary_info_view.selected_row,
+            secondary_info_selected_sheet: app.egui_views.center_stage.secondary_info_view.selected_sheet_id.clone(),
             gallery_selected_len: app.nav.selected_gallery_ids().len(),
         }
     }

@@ -21,7 +21,7 @@ pub(in crate::egui_shell) use geometry::{ScrollCellTarget, scroll_cell_into_view
 
 pub(super) use drag_selection::{
     GridDragOutcome, is_grid_focus_active, is_multi_click_edit, paint_selection_perimeter_overlay, pending_commit_key,
-    prepare_grid_drag_and_autoscroll, pressed_key_event_modifiers, push_select_x_if_needed, set_grid_focus_active,
+    prepare_grid_drag_and_autoscroll, pressed_key_event_modifiers, push_select_x_if_needed, push_select_x_range_if_needed, set_grid_focus_active,
 };
 pub(super) use formatting::{
     CellTextStyle, LinkedEdgePaint, ParsedInlineCell, build_data_cell_tooltip, format_calc_cell_auto_into, format_cell_into,

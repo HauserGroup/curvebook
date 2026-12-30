@@ -88,8 +88,24 @@ pub fn copy_result_table_to_clipboard(app: &mut crate::UiApp, sheet_id: &str, fo
             return crate::interaction::UiEventOutcome::default();
         };
         let rv = &app.canvas_dialogs.result_view;
+        let (primary_pane, secondary_pane) = app.split.resolve_pane_sheets(app.document());
+        let in_primary = app.split.enabled && primary_pane.as_ref() == Some(&rs.id);
+        let in_secondary = app.split.enabled && secondary_pane.as_ref() == Some(&rs.id);
+        let use_secondary = in_secondary
+            && (!in_primary || app.egui_views.center_stage.focused_split_pane == crate::egui_shell::center_stage::SplitPaneSlot::Secondary);
+        let pane_rv = if use_secondary { &app.egui_views.center_stage.secondary_results_view } else { &app.egui_views.results_view };
+        let other_rv = if use_secondary { &app.egui_views.results_view } else { &app.egui_views.center_stage.secondary_results_view };
         let bound_tab = (!force_full && rv.bound_sheet_id.as_deref() == Some(sheet_id)).then_some(rv.bound_tab_idx).flatten();
-        let requested_idx = app.egui_views.results_view.per_sheet_active_tab.get(&rs.id).copied().or(bound_tab).unwrap_or(rv.active_tab_index);
+        let requested_idx = if use_secondary {
+            pane_rv
+                .per_sheet_active_tab
+                .get(&rs.id)
+                .copied()
+                .or_else(|| (app.document().active_sheet_id.as_ref() == Some(&rs.id)).then(|| bound_tab.unwrap_or(rv.active_tab_index)))
+                .unwrap_or(0)
+        } else {
+            pane_rv.per_sheet_active_tab.get(&rs.id).copied().or(bound_tab).unwrap_or(rv.active_tab_index)
+        };
         let fallback_tab = rs.tabs.is_empty().then(|| rs.analyzable_data.as_ref().map(|ds| datasheet_to_copy_tab(ds, &app.locale_preset))).flatten();
         let (resolved_idx, tab_ref) = if let Some(tab) = rs.tabs.get(requested_idx) {
             (requested_idx, Some(tab))
@@ -101,25 +117,14 @@ pub fn copy_result_table_to_clipboard(app: &mut crate::UiApp, sheet_id: &str, fo
         let Some(tab) = tab_ref else {
             return crate::interaction::UiEventOutcome::default();
         };
-        let discontiguous = if force_full {
-            None
-        } else {
-            app.egui_views
-                .center_stage
-                .secondary_results_view
-                .discontiguous_cells_for(&rs.id, resolved_idx)
-                .or_else(|| app.egui_views.results_view.discontiguous_cells_for(&rs.id, resolved_idx))
-        };
-        let sel = if force_full || discontiguous.is_some() || (bound_tab.is_some() && bound_tab != Some(resolved_idx)) {
-            None
-        } else {
-            rv.selection_bounds(sheet_id, resolved_idx)
-        };
-        let collapsed = if app.egui_views.center_stage.secondary_results_view.selected_cell.as_ref().is_some_and(|(sid, _, _, _)| sid == &rs.id) {
-            &app.egui_views.center_stage.secondary_results_view.collapsed_sections
-        } else {
-            &app.egui_views.results_view.collapsed_sections
-        };
+        let discontiguous = if force_full { None } else { pane_rv.discontiguous_cells_for(&rs.id, resolved_idx) };
+        let pane_sel = pane_rv.selected_range(&rs.id, resolved_idx);
+        let rv_sel = (!(bound_tab.is_some() && bound_tab != Some(resolved_idx)))
+            .then(|| rv.selection_bounds(sheet_id, resolved_idx))
+            .flatten()
+            .filter(|sel| !(app.split.enabled && pane_sel.is_none() && other_rv.selected_range(&rs.id, resolved_idx) == Some(*sel)));
+        let sel = if force_full || discontiguous.is_some() { None } else { pane_sel.or(rv_sel) };
+        let collapsed = &pane_rv.collapsed_sections;
         let visible_rows = crate::egui_shell::results_view::ResultVisibleRows::build(&rs.id, tab, collapsed);
         let is_survival_summary =
             matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::Survival(_)) && matches!(tab.kind, curvebook_doc::ResultTabKind::MainSummary);
@@ -487,5 +492,66 @@ mod cb1868_tests {
         assert!(!tsv.contains("1.523e6"), "CB-1868: must not truncate to 4-digit scientific notation:\n{tsv}");
         assert!(tsv.contains("1523456.125") && tsv.contains("1523459.875"), "CI bounds must keep full precision:\n{tsv}");
         assert!(tsv.contains("0.0000123456789") || tsv.contains("1.23456789e-5"), "P value must keep full precision:\n{tsv}");
+    }
+
+    #[test]
+    fn f24_split_same_result_sheet_copy_uses_focused_pane_tab_and_selection() {
+        let mut doc = ProjectDocument::new("F24").unwrap();
+        let mut rs =
+            ResultSheet::new(AnalysisSpec::new("res-1", "ds-1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap()).unwrap();
+        rs.tabs = vec![
+            ResultTab {
+                id: String::from("tab-0"),
+                title: String::from("Primary Tab"),
+                kind: ResultTabKind::MainSummary,
+                column_headers: vec![String::from("Val")],
+                row_labels: vec![String::from("P0"), String::from("P1")],
+                rows: vec![vec![ResultCell::Integer(111)], vec![ResultCell::Integer(222)]],
+                footnotes: Vec::new(),
+            },
+            ResultTab {
+                id: String::from("tab-1"),
+                title: String::from("Secondary Tab"),
+                kind: ResultTabKind::Diagnostics,
+                column_headers: vec![String::from("Val")],
+                row_labels: vec![String::from("S0"), String::from("S1")],
+                rows: vec![vec![ResultCell::Integer(777)], vec![ResultCell::Integer(888)]],
+                footnotes: Vec::new(),
+            },
+        ]
+        .into();
+        let rsid = curvebook_doc::SheetId::new("res-1");
+        doc.result_sheets.push(rs);
+        doc.active_sheet_id = Some(rsid.clone());
+        let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+        app.split.enabled = true;
+        app.split.primary_sheet_id = Some(rsid.clone());
+        app.split.secondary_sheet_id = Some(rsid.clone());
+
+        // Primary pane shows Tab 0 with discontiguous cell (0,0) = 111.
+        app.egui_views.results_view.per_sheet_active_tab.insert(rsid.clone(), 0);
+        app.egui_views.results_view.discontiguous_cells = Some((rsid.clone(), 0, std::collections::BTreeSet::from([(0, 0)])));
+        // Secondary pane shows Tab 1 with discontiguous cell (1,0) = 888.
+        app.egui_views.center_stage.secondary_results_view.per_sheet_active_tab.insert(rsid.clone(), 1);
+        app.egui_views.center_stage.secondary_results_view.discontiguous_cells = Some((rsid.clone(), 1, std::collections::BTreeSet::from([(1, 0)])));
+
+        // Focus Primary -> MUST copy Tab 0's 111, never Secondary's 888.
+        app.egui_views.center_stage.focused_split_pane = crate::egui_shell::center_stage::SplitPaneSlot::Primary;
+        super::copy_result_table_to_clipboard(&mut app, "res-1", false);
+        let prim_tsv = app.interaction.last_copied_result_table.as_ref().expect("prim copy").copied_tsv.clone();
+        assert!(prim_tsv.contains("111") && !prim_tsv.contains("888"), "F24 Primary copy leaked Secondary: {prim_tsv:?}");
+
+        // Focus Secondary -> MUST copy Tab 1's 888, never Primary's 111.
+        app.egui_views.center_stage.focused_split_pane = crate::egui_shell::center_stage::SplitPaneSlot::Secondary;
+        super::copy_result_table_to_clipboard(&mut app, "res-1", false);
+        let sec_tsv = app.interaction.last_copied_result_table.as_ref().expect("sec copy").copied_tsv.clone();
+        assert!(sec_tsv.contains("888") && !sec_tsv.contains("111"), "F24 Secondary copy leaked Primary: {sec_tsv:?}");
+
+        // Close split -> MUST ignore stale secondary_results_view and copy Primary's 111.
+        app.split.enabled = false;
+        app.egui_views.center_stage.focused_split_pane = crate::egui_shell::center_stage::SplitPaneSlot::Primary;
+        super::copy_result_table_to_clipboard(&mut app, "res-1", false);
+        let single_tsv = app.interaction.last_copied_result_table.as_ref().expect("single copy").copied_tsv.clone();
+        assert!(single_tsv.contains("111") && !single_tsv.contains("888"), "F24 single-pane copy leaked stale Secondary: {single_tsv:?}");
     }
 }

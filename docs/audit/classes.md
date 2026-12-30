@@ -11,7 +11,7 @@ States: `open` (no guard yet), `guarded` (guard on `main`), `partial` (guard on 
 | [untouched-dialogs](#untouched-dialogs) | `guarded` | Confirming a dialog without an edit changes nothing |
 | [same-everywhere](#same-everywhere) | `guarded` | The same request gives the same result from every entry point |
 | [honest-methods](#honest-methods) | `guarded` | The methods text describes the calculation that ran |
-| [visible-target](#visible-target) | `open` | A command acts only on the table and cells the user can see are selected |
+| [visible-target](#visible-target) | `guarded` | A command acts only on the table and cells the user can see are selected |
 | [degenerate-data](#degenerate-data) | `guarded` | Data without information never gives a confident answer |
 
 ## table-edits
@@ -85,7 +85,7 @@ With split view, a second table or a results sheet open, paste, exclude, clear a
 | `CB-1819` paste at the wrong end · `CB-1877` paste into unselected cells · `CB-1963` paste over a hidden table | `2b4a344b1` |
 | `CB-2088` F6 writes to the other table · `CB-2117` exclusion on a hidden table | `8d4a55a43` |
 
-**Extend:** `human_wf_suite` in `crates/ui-egui`. Use real key and pointer events; see [pitfall 6](../pitfalls.md#6-treating-semantic-agent-harness-tests-as-proof-of-human-gui-parity).
+**Guard:** `crates/ui-egui/tests/human_wf_suite/visible_target_grid/`, `crates/ui-egui/tests/human_wf_suite/visible_target_split/`, and `apps/curvebook/tests/desktop_suite/visible_target_host.rs` ([run of 2026-12-29](runs/2026-12-29-visible-target.md)). Uses real human-path pointer/keyboard events (`EguiWfHarness`; see [pitfall 6](../pitfalls.md#6-treating-semantic-agent-harness-tests-as-proof-of-human-gui-parity)) and desktop-host native-menu/clipboard/modal/overlay/background-worker guards across single-table, multi-table, split-view (sheet-pair combinations and seeded state-machine fuzzing), X-column ranges, discontiguous selections, pending inline edits, MV formula bar, Info sheets, and Layout/Graph canvases. All 36 verified findings (including maintainer decisions F14a, F26b, F33b, and F35b) are fixed and guarded.
 
 ## degenerate-data
 

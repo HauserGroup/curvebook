@@ -23,8 +23,10 @@ mod routing;
 #[cfg(test)]
 mod tests;
 
-use routing::resolve_palette_route;
-pub(crate) use routing::{PaletteCommandRoute, commit_unified_search_item, resolve_shell_command_route};
+use routing::is_palette_command_listed;
+pub(crate) use routing::{
+    PaletteCommandRoute, commit_unified_search_item, commit_unified_search_item_with_live, resolve_palette_route, resolve_shell_command_route,
+};
 
 /// Ten Monty Python-inspired empty-state quips rotated deterministically per normalized query.
 pub(crate) const SEARCH_EMPTY_QUIPS: [&str; 10] = [
@@ -233,9 +235,12 @@ pub fn filter_palette_commands(app: &UiApp, query: &str, max_rows: usize) -> Vec
     let raw_entries: Vec<CommandPaletteEntry> = palette
         .matches_with_menu_labels(Some(app.session()), &app.shortcuts, &menu_labels, &app.locale)
         .into_iter()
-        .filter(|entry| entry.id == "sheet.delete" || resolve_palette_route(app, entry.id, matches!(entry.origin, CommandOrigin::Ui)).is_some())
+        .filter(|entry| entry.id == "sheet.delete" || is_palette_command_listed(app, entry.id, matches!(entry.origin, CommandOrigin::Ui)))
         .map(|mut entry| {
-            entry.enabled &= entry.id != "ui.result.applyRemediation";
+            let is_ui = matches!(entry.origin, CommandOrigin::Ui);
+            let tooltip_enabled = crate::menus::command_tooltip(app, entry.id).map_or(entry.enabled, |t| t.enabled);
+            let route_ready = entry.id == "sheet.delete" || resolve_palette_route(app, entry.id, is_ui).is_some();
+            entry.enabled = entry.enabled && entry.id != "ui.result.applyRemediation" && tooltip_enabled && route_ready;
             entry
         })
         .collect();
@@ -261,6 +266,19 @@ pub fn filter_palette_commands(app: &UiApp, query: &str, max_rows: usize) -> Vec
     entries.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.id.cmp(b.id)));
     entries.truncate(max_rows.max(1));
     entries
+}
+
+fn query_palette_items(app: &UiApp, cache: &mut UnifiedQueryCache, query: &str, max_rows: usize, recents: &SearchRecents) -> Vec<UnifiedSearchItem> {
+    let cached = cache.query(app, query, max_rows, recents);
+    let mut items = (*cached).clone();
+    for item in &mut items {
+        if let UnifiedSearchAction::RunCommand { command_id, is_ui_command } = &item.action {
+            let tooltip_ok = crate::menus::command_tooltip(app, command_id).map_or(item.enabled, |t| t.enabled);
+            let route_ok = command_id == "sheet.delete" || resolve_palette_route(app, command_id, *is_ui_command).is_some();
+            item.enabled = command_id != "ui.result.applyRemediation" && tooltip_ok && route_ok;
+        }
+    }
+    items
 }
 
 /// Render the unified `Cmd/Ctrl+K` Command Palette overlay (`ZLayer::ModalDialog`) with `100%`
@@ -325,7 +343,7 @@ pub fn render_command_palette(
         state.hovered_index = None;
     }
 
-    let mut items = state.query_cache.query(app, &query, 24, recents);
+    let mut items = query_palette_items(app, &mut state.query_cache, &query, 24, recents);
     report.match_count = items.len();
     clamp_palette_selection(&mut selected_index, state, items.len());
 
@@ -344,7 +362,7 @@ pub fn render_command_palette(
     );
     if key_nav.accepted_ghost {
         push_palette_query_patch(&query, intents);
-        items = state.query_cache.query(app, &query, 24, recents);
+        items = query_palette_items(app, &mut state.query_cache, &query, 24, recents);
         report.match_count = items.len();
         clamp_palette_selection(&mut selected_index, state, items.len());
     }
@@ -391,7 +409,7 @@ pub fn render_command_palette(
             }
             if query != prev_query {
                 push_palette_query_patch(&query, intents);
-                items = state.query_cache.query(app, &query, 24, recents);
+                items = query_palette_items(app, &mut state.query_cache, &query, 24, recents);
                 report.match_count = items.len();
                 selected_index = items.iter().position(|r| r.enabled).unwrap_or(0);
             }
@@ -420,7 +438,7 @@ pub fn render_command_palette(
             state.scope_pill_ids = pill_ids;
             if scope_changed {
                 push_palette_query_patch(&query, intents);
-                items = state.query_cache.query(app, &query, 24, recents);
+                items = query_palette_items(app, &mut state.query_cache, &query, 24, recents);
                 report.match_count = items.len();
                 selected_index = items.iter().position(|r| r.enabled).unwrap_or(0);
                 query_resp.request_focus();

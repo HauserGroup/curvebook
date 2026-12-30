@@ -31,8 +31,8 @@ const CREATE_GRAPH_ID_KEYS: &[&str] = &["data_sheet_id", "source_sheet_id", "she
 #[derive(Clone, Copy)]
 enum SheetDialogTarget {
     None,
-    Data,
-    DataSource,
+    ActiveUnfrozenData,
+    ActiveDataSource,
     Analyzable,
     Graph,
     Layout,
@@ -43,7 +43,7 @@ impl SheetDialogTarget {
     const fn kind_label(self) -> &'static str {
         match self {
             Self::None => "dialog",
-            Self::Data | Self::DataSource => "data sheet",
+            Self::ActiveUnfrozenData | Self::ActiveDataSource => "data sheet",
             Self::Analyzable => "data or analyzable sheet",
             Self::Graph => "graph sheet",
             Self::Layout => "layout sheet",
@@ -54,17 +54,56 @@ impl SheetDialogTarget {
     const fn default_response_id_key(self) -> Option<&'static str> {
         match self {
             Self::None => None,
-            Self::Data | Self::Renderable => Some("sheet_id"),
-            Self::DataSource | Self::Analyzable => Some("source_sheet_id"),
+            Self::ActiveUnfrozenData | Self::Renderable => Some("sheet_id"),
+            Self::ActiveDataSource | Self::Analyzable => Some("source_sheet_id"),
             Self::Graph => Some("graph_sheet_id"),
             Self::Layout => Some("layout_sheet_id"),
         }
     }
 
-    fn resolve(self, doc: &ProjectDocument, params: &Value) -> Result<Option<SheetId>, UiError> {
+    fn resolve(self, app: &UiApp, params: &Value) -> Result<Option<SheetId>, UiError> {
+        let doc = app.session.document();
         match self {
             Self::None => Ok(None),
-            Self::Data | Self::DataSource => resolve_target_data_id(doc, params).map(Some).map_err(UiError::NotFound),
+            Self::ActiveUnfrozenData => {
+                let explicit = opt_non_empty_str_param(params, &["source_sheet_id", "sheet_id", "sheetId"])
+                    .map_err(UiError::InvalidParam)?
+                    .map(|raw| SheetId::try_new(raw).map_err(|err| UiError::InvalidParam(err.to_string())))
+                    .transpose()?;
+                if explicit.is_none() && !crate::control_io::host_routing::is_sheet_stage_interactive(app) {
+                    return Err(UiError::InvalidParam(String::from("stage is covered by an overlay or modal")));
+                }
+                let id = match explicit {
+                    Some(id) => id,
+                    None => crate::control_io::host_routing::active_data_sheet_id(doc)
+                        .ok_or_else(|| UiError::NotFound(String::from("select an unfrozen data table first")))?,
+                };
+                if doc.data_sheet(&id).is_none() {
+                    return Err(UiError::NotFound(format!("data sheet `{}` not found", id.as_str())));
+                }
+                if doc.is_sheet_frozen(&id) {
+                    return Err(UiError::InvalidParam(String::from("sheet is frozen (read-only)")));
+                }
+                Ok(Some(id))
+            }
+            Self::ActiveDataSource => {
+                let explicit = opt_non_empty_str_param(params, &["source_sheet_id", "sheet_id", "sheetId"])
+                    .map_err(UiError::InvalidParam)?
+                    .map(|raw| SheetId::try_new(raw).map_err(|err| UiError::InvalidParam(err.to_string())))
+                    .transpose()?;
+                if explicit.is_none() && !crate::control_io::host_routing::is_sheet_stage_interactive(app) {
+                    return Err(UiError::InvalidParam(String::from("stage is covered by an overlay or modal")));
+                }
+                let id = match explicit {
+                    Some(id) => id,
+                    None => crate::control_io::host_routing::active_data_sheet_id(doc)
+                        .ok_or_else(|| UiError::NotFound(String::from("select a data table first")))?,
+                };
+                if doc.data_sheet(&id).is_none() {
+                    return Err(UiError::NotFound(format!("data sheet `{}` not found", id.as_str())));
+                }
+                Ok(Some(id))
+            }
             Self::Analyzable => resolve_target_sheet_matching(
                 doc,
                 params,
@@ -213,7 +252,7 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
     SheetDialogSpec::sheet(
         "ui.table.convertArchetype.open",
         "ConvertArchetype",
-        SheetDialogTarget::Data,
+        SheetDialogTarget::ActiveUnfrozenData,
         &["sheet_id", "sheetId", "source_sheet_id"],
         |a, d, sid| a.canvas_dialogs.open_convert_archetype(d, sid),
     ),
@@ -264,12 +303,12 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
     SheetDialogSpec::custom(
         "ui.table.randomSampleRows",
         "RandomSampleRows",
-        SheetDialogTarget::DataSource,
+        SheetDialogTarget::ActiveDataSource,
         &["source_sheet_id", "sheet_id", "sheetId", "sample_size", "seed", "stratify_column"],
         |a, d, id, params| {
             let seed = crate::fresh_seed::fresh_random_seed()?;
             let opened = id.is_some() && a.canvas_dialogs.open_random_sample_rows_with_seed(d, id, seed);
-            require_open_ok(opened, SheetDialogTarget::DataSource, id)?;
+            require_open_ok(opened, SheetDialogTarget::ActiveDataSource, id)?;
             if let Some(ds) = id.and_then(|sid| d.data_sheet(sid)) {
                 apply_random_sample_rows_params(a, ds, params)?;
             }
@@ -493,7 +532,7 @@ pub(in crate::control_io) fn lookup_sheet_dialog(command_id: &str) -> Option<&'s
 
 pub(super) fn open_sheet_dialog_spec(app: &mut UiApp, params: &Value, spec: &SheetDialogSpec) -> Result<Value, UiError> {
     reject_unknown_keys(params, spec.command_id, spec.allowed_keys).map_err(UiError::Engine)?;
-    let sheet_id = spec.target.resolve(app.session.document(), params)?;
+    let sheet_id = spec.target.resolve(app, params)?;
     match spec.open {
         DialogOpenAction::Sheet(f) => {
             let doc = app.session.document();

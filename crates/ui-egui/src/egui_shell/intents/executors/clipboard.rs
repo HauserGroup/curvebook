@@ -102,7 +102,14 @@ pub(super) fn execute_canvas_paste(app: &mut UiApp, target_sheet_id: &SheetId, a
     Ok(UiIntentOutcome::ShellUpdated)
 }
 
+fn stage_hidden_or_modal_open(app: &UiApp) -> bool {
+    app.egui_views.launcher_open || app.nav.welcome.open || app.nav.gallery.open || app.has_open_modal()
+}
+
 pub(super) fn execute_workspace_copy(app: &mut UiApp, dpi: u16) -> Result<UiIntentOutcome, EngineError> {
+    if stage_hidden_or_modal_open(app) {
+        return Ok(UiIntentOutcome::ShellUpdated);
+    }
     if let Some(rs_id) = crate::interaction::resolve_result_sheet_for_shortcut(app, false) {
         let outcome = crate::dialogs_canvas::copy_result_table_to_clipboard(app, rs_id.as_str(), false);
         if outcome.handled {
@@ -128,6 +135,9 @@ pub(super) fn execute_workspace_copy(app: &mut UiApp, dpi: u16) -> Result<UiInte
 }
 
 pub(super) fn execute_grid_clipboard_copy(app: &mut UiApp, cut: bool) -> Result<UiIntentOutcome, EngineError> {
+    if stage_hidden_or_modal_open(app) {
+        return Ok(UiIntentOutcome::ShellUpdated);
+    }
     let (plan, clear_reqs, clear_x_req) = {
         let doc = app.session.document();
         let Some(ds_id) = doc.active_sheet_id.as_ref().filter(|id| doc.data_sheet(id).is_some()) else {
@@ -136,10 +146,16 @@ pub(super) fn execute_grid_clipboard_copy(app: &mut UiApp, cut: bool) -> Result<
         let Some(ds) = doc.data_sheet(ds_id) else {
             return Ok(UiIntentOutcome::ShellUpdated);
         };
+        if cut && ds.frozen {
+            return Ok(UiIntentOutcome::ShellUpdated);
+        }
         let plan = app
             .grid
             .prepare_clipboard_selection(ds, app.locale_preset.decimal_separator)
             .map_err(|msg| EngineError::with_code(ErrorCode::Conflict, msg))?;
+        if cut && matches!(plan.target, crate::grid_view::GridClipboardTarget::WholeSheetFallback) {
+            return Ok(UiIntentOutcome::ShellUpdated);
+        }
         let clear_reqs = if cut && !ds.frozen { plan.clear_cells_requests(ds) } else { Vec::new() };
         let clear_x_req =
             if cut && !crate::egui_shell::data_grid::shortcuts::is_x_column_readonly(ds) { plan.clear_x_cell_request(ds) } else { None };
@@ -178,23 +194,38 @@ pub(super) fn execute_grid_clipboard_paste_with_transpose(
     start_coord: Option<curvebook_tools::GridCellCoord>,
     transpose: bool,
 ) -> Result<UiIntentOutcome, EngineError> {
+    if stage_hidden_or_modal_open(app) {
+        return Ok(UiIntentOutcome::ShellUpdated);
+    }
     let Some(ds_id) = app.session.document().active_sheet_id.as_ref().filter(|id| app.session.document().data_sheet(id).is_some()).cloned() else {
         return Ok(UiIntentOutcome::ShellUpdated);
     };
+    if start_coord.is_none() && app.grid.has_discontiguous_selection_for_sheet(&ds_id) {
+        return Err(EngineError::with_code(
+            ErrorCode::Conflict,
+            "Cannot paste into a non-contiguous selection. Select a single cell or contiguous range first.",
+        ));
+    }
     let Some(clip) = app.read_paste_text().map_err(|err| clipboard_read_error(&err))? else {
         return Ok(UiIntentOutcome::ShellUpdated);
     };
-    if start_coord.is_none()
-        && app.grid.active_cell_for_sheet(&ds_id).is_none()
-        && let Some((xr, xs)) = app.grid.active_x_cell_for_sheet(&ds_id)
-    {
-        if transpose {
-            return Err(EngineError::with_code(ErrorCode::Conflict, "Paste Transpose is not supported on X/Time columns."));
+    if start_coord.is_none() && app.grid.active_cell_for_sheet(&ds_id).is_none() {
+        let x_anchor = app
+            .grid
+            .active_x_range_for_sheet(&ds_id)
+            .map(|((ar, asub), (xr, xs))| (ar.min(xr), asub.min(xs)))
+            .or_else(|| app.grid.active_x_cell_for_sheet(&ds_id));
+        if let Some((xr, xs)) = x_anchor {
+            if transpose {
+                return Err(EngineError::with_code(ErrorCode::Conflict, "Paste Transpose is not supported on X/Time columns."));
+            }
+            let res = crate::grid_view::paste_text_into_active_x_cell(app, &ds_id, xr, xs, &clip)?;
+            return Ok(UiIntentOutcome::Ui { command_id: String::from("table.setXCells"), result: Some(res) });
         }
-        let res = crate::grid_view::paste_text_into_active_x_cell(app, &ds_id, xr, xs, &clip)?;
-        return Ok(UiIntentOutcome::Ui { command_id: String::from("table.setXCells"), result: Some(res) });
     }
-    let anchor = start_coord.or_else(|| app.grid.paste_anchor_for_sheet(&ds_id)).unwrap_or(curvebook_tools::GridCellCoord::new(0, 0, 0));
+    let Some(anchor) = start_coord.or_else(|| app.grid.paste_anchor_for_sheet(&ds_id)) else {
+        return Err(EngineError::with_code(ErrorCode::Conflict, "Select a cell before pasting."));
+    };
     let paste_params = crate::grid_view::build_grid_paste_params_with_transpose(&ds_id, &clip, anchor, &app.locale_preset, transpose);
     let cmd_id = if transpose { "table.pasteTranspose" } else { "table.paste" };
     let outcome = app.execute_session_ui_cmd(cmd_id, paste_params)?;
@@ -302,5 +333,99 @@ mod tests {
         assert!(grid_err.to_string().contains("timed out"), "{grid_err}");
         let cell = app.document().data_sheet(&SheetId::new("d1")).and_then(|ds| ds.cell(curvebook_doc::CellCoord::new(0, 0, 0)));
         assert!(cell.is_none_or(curvebook_doc::Cell::is_empty), "stale text must not be pasted");
+    }
+
+    #[test]
+    fn x_range_paste_anchors_top_left_and_x_range_cut_clears_entire_range() {
+        let mut app = UiApp::new();
+        let clip = std::sync::Arc::new(crate::StubPlatformClipboardAdapter::new());
+        app.set_clipboard_adapter(clip.clone());
+        app.execute_command("sheet.createData", serde_json::json!({ "sheet_id": "xy1", "kind": "xy", "cols": 1, "rows": 4 })).expect("create xy");
+        for (r, v) in [10.0, 20.0, 30.0, 40.0].into_iter().enumerate() {
+            app.execute_command("table.setXCells", serde_json::json!({ "sheet_id": "xy1", "row": r, "subcol": 0, "value": v })).expect("set x");
+        }
+        let sid = SheetId::new("xy1");
+        // Forward X selection anchor=(0,0) -> active=(2,0): paste must anchor at top row 0, not trailing row 2.
+        app.grid.select_x_range_for_sheet(&sid, (0, 0), (2, 0), vec![0, 1, 2]);
+        clip.seed_text("77\n88");
+        super::execute_grid_clipboard_paste_with_transpose(&mut app, None, false).expect("paste x range");
+        let ds = app.document().data_sheet(&sid).expect("xy1");
+        assert_eq!(ds.x_or_time_cell(0, 0).and_then(curvebook_doc::Cell::active_number), Some(77.0));
+        assert_eq!(ds.x_or_time_cell(1, 0).and_then(curvebook_doc::Cell::active_number), Some(88.0));
+        assert_eq!(ds.x_or_time_cell(2, 0).and_then(curvebook_doc::Cell::active_number), Some(30.0));
+        assert_eq!(ds.x_or_time_cell(3, 0).and_then(curvebook_doc::Cell::active_number), Some(40.0));
+
+        // Reverse X selection anchor=(2,0) -> active=(1,0): cut must copy & clear BOTH rows 1 and 2, leaving 0 and 3 intact.
+        app.grid.select_x_range_for_sheet(&sid, (2, 0), (1, 0), vec![1, 2]);
+        super::execute_grid_clipboard_copy(&mut app, true).expect("cut x range");
+        let ds_after = app.document().data_sheet(&sid).expect("xy1");
+        assert_eq!(ds_after.x_or_time_cell(0, 0).and_then(curvebook_doc::Cell::active_number), Some(77.0));
+        assert!(ds_after.x_or_time_cell(1, 0).is_none_or(curvebook_doc::Cell::is_empty));
+        assert!(ds_after.x_or_time_cell(2, 0).is_none_or(curvebook_doc::Cell::is_empty));
+        assert_eq!(ds_after.x_or_time_cell(3, 0).and_then(curvebook_doc::Cell::active_number), Some(40.0));
+        let cut_txt = clip.last_text().unwrap_or_default();
+        assert!(cut_txt.contains("88") && cut_txt.contains("30"), "unexpected cut X TSV: {cut_txt:?}");
+    }
+
+    #[test]
+    fn discontiguous_paste_refused_and_unselected_cut_is_noop() {
+        let mut app = UiApp::new();
+        let clip = std::sync::Arc::new(crate::StubPlatformClipboardAdapter::new());
+        app.set_clipboard_adapter(clip.clone());
+        app.execute_command("sheet.createData", serde_json::json!({ "sheet_id": "d1", "kind": "column", "cols": 2, "rows": 4 })).expect("create d1");
+        app.execute_command("table.setCells", serde_json::json!({ "sheet_id": "d1", "rows": [[10.0, 11.0], [20.0, 21.0], [30.0, 31.0]] }))
+            .expect("seed d1");
+        let sid = SheetId::new("d1");
+
+        // Unselected Cut (F14b): must not clobber clipboard or mutate cells.
+        app.grid.clear_selection();
+        clip.seed_text("KEEP_ME");
+        super::execute_grid_clipboard_copy(&mut app, true).expect("cut unselected noop");
+        assert_eq!(clip.last_text().as_deref(), Some("KEEP_ME"));
+        assert_eq!(
+            app.document().data_sheet(&sid).and_then(|d| d.cell(curvebook_doc::CellCoord::new(0, 0, 0))).and_then(curvebook_doc::Cell::active_number),
+            Some(10.0)
+        );
+
+        // Discontiguous paste (F12): must return Conflict and leave unselected gap cell (1,0) untouched.
+        app.grid
+            .set_selected_coords_for_sheet(&sid, vec![curvebook_tools::GridCellCoord::new(0, 0, 0), curvebook_tools::GridCellCoord::new(2, 0, 0)]);
+        clip.seed_text("888\n999");
+        let err = super::execute_grid_clipboard_paste_with_transpose(&mut app, None, false).expect_err("discontiguous paste must conflict");
+        assert_eq!(err.code, curvebook_doc::ErrorCode::Conflict);
+        assert_eq!(
+            app.document().data_sheet(&sid).and_then(|d| d.cell(curvebook_doc::CellCoord::new(1, 0, 0))).and_then(curvebook_doc::Cell::active_number),
+            Some(20.0)
+        );
+    }
+
+    #[test]
+    fn large_table_multi_range_hole_refuses_paste_f18() {
+        let mut doc = ProjectDocument::default();
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 2_500).expect("col");
+        col.data_sets[0].cells[1][0] = curvebook_doc::Cell::number(42.0);
+        doc.add_data_sheet(DataSheet::new("big", "Big", TableArchetype::Column(col)).expect("ds")).expect("add");
+        doc.select_in_navigator(&SheetId::new("big")).expect("select");
+        let mut app = UiApp::from_session(Session::from_document(doc));
+        let clip = std::sync::Arc::new(crate::StubPlatformClipboardAdapter::new());
+        app.set_clipboard_adapter(clip.clone());
+        let sid = SheetId::new("big");
+        let ds = app.document().data_sheet(&sid).expect("big").clone();
+
+        // Select all 5,000 cells (> 4,096) then Cmd+Click (1, 0) to carve a deselected hole via selected_ranges.
+        app.grid.select_single_for_sheet(&sid, curvebook_tools::GridCellCoord::new(0, 0, 0));
+        app.grid.extend_shift_range(&ds, curvebook_tools::GridCellCoord::new(2_499, 1, 0));
+        app.grid.toggle_cmd_selection(&ds, curvebook_tools::GridCellCoord::new(1, 0, 0));
+        assert!(app.grid.selected_ranges_for_sheet(&sid).len() > 1, "expected multi-range hole representation");
+        assert!(app.grid.has_discontiguous_selection_for_sheet(&sid), "F18: multi-range hole must be treated as discontiguous");
+
+        clip.seed_text("901\n902\n903");
+        let err = super::execute_grid_clipboard_paste_with_transpose(&mut app, None, false).expect_err("F18: paste into multi-range hole must fail");
+        assert_eq!(err.code, curvebook_doc::ErrorCode::Conflict);
+        assert_eq!(
+            app.document().data_sheet(&sid).and_then(|d| d.cell(curvebook_doc::CellCoord::new(1, 0, 0))).and_then(curvebook_doc::Cell::active_number),
+            Some(42.0),
+            "F18: deselected hole cell (1,0) must remain untouched"
+        );
     }
 }

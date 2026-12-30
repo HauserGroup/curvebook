@@ -183,14 +183,10 @@ impl ColumnGridEguiState {
     }
 }
 
-/// Resolve the active X/Time selection bounds `(r0, r1, s0, s1)` for `ds` from cached grid aux
-/// state or `app.grid.active_x_cell_for_sheet`, clamped to valid sheet dimensions (`CB-1830`).
+/// Resolve the active X/Time selection bounds `(r0, r1, s0, s1)` for `ds` from the authoritative
+/// `app.grid.active_x_range_for_sheet` state, clamped to valid sheet dimensions (`CB-1830`, `F16`).
 #[must_use]
-pub(in crate::egui_shell) fn selected_x_bounds_for_sheet(
-    ctx: &egui::Context,
-    app: &UiApp,
-    ds: &curvebook_doc::DataSheet,
-) -> Option<(usize, usize, usize, usize)> {
+pub(in crate::egui_shell) fn selected_x_bounds_for_sheet(app: &UiApp, ds: &curvebook_doc::DataSheet) -> Option<(usize, usize, usize, usize)> {
     let max_row = ds.archetype.row_count().checked_sub(1)?;
     let x_subs = match &ds.archetype {
         TableArchetype::Xy(xy) => xy.x_cells.first().map_or(1, Vec::len).max(1),
@@ -198,15 +194,6 @@ pub(in crate::egui_shell) fn selected_x_bounds_for_sheet(
         _ => return None,
     };
     let max_sub = x_subs.saturating_sub(1);
-    for pane_salt in ["primary", "secondary"] {
-        let aux_id = egui::Id::unique(("r15_4_multi_grid_aux", pane_salt, ds.id.as_str()));
-        if let Some((r0, r1, s0, s1)) = ctx.data(|d| d.get_temp::<shared::MultiGridAuxState>(aux_id).and_then(|a| a.selected_x_bounds()))
-            && r0 <= max_row
-            && s0 <= max_sub
-        {
-            return Some((r0, r1.min(max_row), s0, s1.min(max_sub)));
-        }
-    }
     let ((ar, asub), (xr, xs)) = app.grid.active_x_range_for_sheet(&ds.id)?;
     let (r0, r1) = (ar.min(xr), ar.max(xr));
     let (s0, s1) = (asub.min(xs), asub.max(xs));

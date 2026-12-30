@@ -271,6 +271,8 @@ struct UnifiedQueryKey {
     has_pending_studio_edit: bool,
     undo_depth: usize,
     redo_depth: usize,
+    info_remove_constant_enabled: bool,
+    stage_hidden: bool,
 }
 
 impl UnifiedQueryCache {
@@ -281,6 +283,8 @@ impl UnifiedQueryCache {
         let has_pending_studio_edit = app.egui_views.has_pending_edit(doc);
         let undo_depth = app.session().undo_depth();
         let redo_depth = app.session().redo_depth();
+        let info_remove_constant_enabled = crate::menus::ui_command_enabled(app, "ui.info.removeConstant");
+        let stage_hidden = crate::control_io::host_routing::is_stage_hidden_by_overlay(app);
         let fresh = self.key.as_ref().is_some_and(|k| {
             k.max_rows == max_rows
                 && k.mutation_seq == app.mutation_seq()
@@ -292,6 +296,8 @@ impl UnifiedQueryCache {
                 && k.has_pending_studio_edit == has_pending_studio_edit
                 && k.undo_depth == undo_depth
                 && k.redo_depth == redo_depth
+                && k.info_remove_constant_enabled == info_remove_constant_enabled
+                && k.stage_hidden == stage_hidden
         });
         if !fresh {
             self.items = Arc::new(query_unified(app, raw_query, max_rows, recents));
@@ -307,6 +313,8 @@ impl UnifiedQueryCache {
                 has_pending_studio_edit,
                 undo_depth,
                 redo_depth,
+                info_remove_constant_enabled,
+                stage_hidden,
             });
         }
         Arc::clone(&self.items)
@@ -663,15 +671,9 @@ fn recent_action_is_enabled(app: &UiApp, action: &UnifiedSearchAction) -> bool {
         UnifiedSearchAction::EasterEgg(_) => true,
         UnifiedSearchAction::RunCommand { command_id, is_ui_command } => {
             if *is_ui_command {
-                crate::menus::ui_command_enabled_for_doc(doc, command_id)
-            } else if command_id == "edit.undo" {
-                app.session().undo_depth() > 0 || app.egui_views.has_pending_edit(doc)
-            } else if command_id == "edit.redo" {
-                !app.egui_views.has_pending_edit(doc) && app.session().redo_depth() > 0
-            } else if let Some(spec) = curvebook_engine::cmd::registry().get(command_id.as_str()) {
-                (spec.enabled)(app.session()) && crate::menus::tooltips::engine_command_ui_enabled(doc, command_id)
+                crate::menus::ui_command_enabled(app, command_id)
             } else {
-                crate::menus::ui_command_enabled_for_doc(doc, command_id)
+                crate::menus::command_tooltip(app, command_id).map_or_else(|| crate::menus::ui_command_enabled(app, command_id), |t| t.enabled)
             }
         }
     }

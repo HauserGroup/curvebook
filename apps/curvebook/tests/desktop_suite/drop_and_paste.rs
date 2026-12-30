@@ -243,6 +243,7 @@ fn host_clipboard_isolation_xlsx_selection_path_policy_and_multi_file_dnd() -> R
     rt.window_mut(wid)?.execute_and_journal("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 99.0 }))?;
     let copy = rt.dispatch(DesktopHostEvent::ClipboardCopy { window_id: wid })?;
     assert_eq!(copy.command_result.as_ref().and_then(|v| v.pointer("/os_clipboard/available")), Some(&json!(false)));
+    rt.window_mut(wid)?.app_mut().grid.select_single_for_sheet(&SheetId::from("d1"), CellCoord::new(0, 0, 0).into());
     assert!(rt.clipboard_text().is_some() && rt.dispatch(DesktopHostEvent::ClipboardPaste { window_id: wid, text_override: None })?.handled);
 
     let td = TempDirGuard::new("host-dnd-policy")?;

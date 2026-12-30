@@ -143,10 +143,132 @@ pub(crate) fn can_add_floating_note(doc: &curvebook_doc::ProjectDocument) -> boo
     !doc.data_sheet(active_id).is_some_and(|ds| ds.frozen)
 }
 
+/// Whether `command_id` targets the active sheet on the main stage and must be disabled while
+/// Welcome Hub, Launcher, or Portfolio Gallery hides the stage.
+#[must_use]
+pub(crate) fn command_requires_visible_stage(command_id: &str) -> bool {
+    matches!(
+        command_id,
+        "edit.undo"
+            | "edit.redo"
+            | "edit.cut"
+            | "edit.copy"
+            | "edit.paste"
+            | "edit.pasteGraphStyle"
+            | "edit.pasteResultTable"
+            | "edit.pasteImage"
+            | "ui.clipboard.copyForSlides"
+            | "table.paste"
+            | "table.pasteTranspose"
+            | "table.pasteLink"
+            | "table.setCell"
+            | "table.setCells"
+            | "table.setXCells"
+            | "table.clearCells"
+            | "table.excludeCells"
+            | "table.excludeCellsWithReason"
+            | "table.duplicateColumn"
+            | "table.insertRows"
+            | "table.insertColumn"
+            | "table.deleteRows"
+            | "table.deleteColumns"
+            | "table.fillSeries"
+            | "table.sortRows"
+            | "table.reverseRows"
+            | "table.setDisplayDecimals"
+            | "table.convertArchetype"
+            | "table.setSubcolumnMode"
+            | "table.randomSampleRows"
+            | "table.setVariableRole"
+            | "table.recodeLevels"
+            | "table.setCategoricalOrder"
+            | "table.setCalculatedVariable"
+            | "table.unlinkCalculatedVariable"
+            | "transform.run"
+            | "sheet.delete"
+            | "sheet.freeze"
+            | "sheet.unfreeze"
+            | "sheet.duplicate"
+            | "sheet.duplicateFamily"
+            | "sheet.addFloatingNote"
+            | "graph.updateFigureStyle"
+            | "graph.restoreAdvisories"
+            | "graph.dismissAdvisory"
+            | "graph.setDirectLabelOffset"
+            | "graph.linkAxes"
+            | "graph.unlinkAxes"
+            | "graph.applyStyle"
+            | "graph.applyCanvasPreset"
+            | "graph.addAnnotation"
+            | "graph.insertImage"
+            | "layout.alignOrigins"
+            | "layout.removePanel"
+            | "layout.reorderPanel"
+            | "layout.distribute"
+            | "layout.equalizeScaling"
+            | "layout.applyCanvasPreset"
+            | "layout.addPanel"
+            | "layout.insertImage"
+            | "ui.table.clear"
+            | "ui.table.deleteRows"
+            | "ui.table.deleteColumns"
+            | "ui.table.reverseRows"
+            | "ui.table.sortRowsAsc"
+            | "ui.table.sortRowsDesc"
+            | "ui.table.sortByRowTitles"
+            | "ui.grid.excludeWithReason"
+            | "ui.table.insertColumnOrRows.open"
+            | "ui.table.fillSeries.open"
+            | "ui.table.decimalFormat.open"
+            | "ui.table.convertArchetype.open"
+            | "ui.table.randomSampleRows"
+            | "ui.table.recodeLevels.open"
+            | "ui.table.openFormulaBar"
+            | "ui.sheet.rename.open"
+            | "ui.canvas.applyPreset"
+            | "ui.graph.updateFigureStyle"
+            | "ui.graph.compactLetterDisplay"
+            | "ui.layout.distribute"
+            | "ui.layout.bringToFront"
+            | "ui.layout.bringForward"
+            | "ui.layout.sendBackward"
+            | "ui.layout.sendToBack"
+            | "ui.result.appendClusterColumn"
+            | "ui.info.removeConstant"
+            | "ui.analyze.quick"
+            | "ui.select.all"
+            | "ui.select.row"
+            | "ui.select.column"
+            | "ui.select.xColumn"
+            | "ui.select.excludedCells"
+            | "ui.links.unlinkRegion"
+    )
+}
+
+/// Enablement for host-routed clipboard actions (`edit.cut`, `edit.copy`, `edit.paste`), shared
+/// across the menu bar and top-chrome toolbar/dropdowns.
+#[must_use]
+pub(crate) fn host_clipboard_command_enabled(app: &UiApp, command_id: &str, stage_visible: bool) -> Option<bool> {
+    let doc = app.document();
+    let has_sheet = doc.total_sheet_count() > 0;
+    let active_figure_editable =
+        doc.active_sheet_id.as_ref().is_some_and(|id| (doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some()) && !doc.is_sheet_frozen(id));
+    let active_data_editable = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen);
+    match command_id {
+        "edit.cut" => Some(stage_visible && active_data_editable),
+        "edit.copy" => Some(stage_visible && has_sheet),
+        "edit.paste" => Some(stage_visible && (active_data_editable || active_figure_editable)),
+        _ => None,
+    }
+}
+
 pub(crate) fn engine_command_ui_enabled(doc: &curvebook_doc::ProjectDocument, command_id: &str) -> bool {
     match command_id {
         "table.paste"
         | "table.pasteTranspose"
+        | "table.pasteLink"
+        | "table.insertRows"
+        | "table.insertColumn"
         | "table.setCell"
         | "table.setCells"
         | "table.setXCells"
@@ -154,7 +276,56 @@ pub(crate) fn engine_command_ui_enabled(doc: &curvebook_doc::ProjectDocument, co
         | "table.excludeCells"
         | "table.excludeCellsWithReason"
         | "table.duplicateColumn"
-        | "table.fillSeries" => doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen),
+        | "table.fillSeries"
+        | "table.convertArchetype"
+        | "table.setSubcolumnMode" => doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen),
+        "table.randomSampleRows" => doc.active_sheet_id.as_ref().is_some_and(|id| doc.data_sheet(id).is_some()),
+        "graph.restoreAdvisories"
+        | "graph.dismissAdvisory"
+        | "graph.setDirectLabelOffset"
+        | "graph.linkAxes"
+        | "graph.unlinkAxes"
+        | "graph.applyStyle"
+        | "graph.applyCanvasPreset"
+        | "graph.addAnnotation"
+        | "graph.insertImage" => doc.active_sheet_id.as_ref().is_some_and(|id| doc.graph_sheet(id).is_some() && !doc.is_sheet_frozen(id)),
+        "graph.updateFigureStyle" => doc
+            .active_sheet_id
+            .as_ref()
+            .is_some_and(|id| (doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some()) && !doc.is_sheet_frozen(id)),
+        "layout.alignOrigins"
+        | "layout.removePanel"
+        | "layout.reorderPanel"
+        | "layout.distribute"
+        | "layout.equalizeScaling"
+        | "layout.applyCanvasPreset"
+        | "layout.addPanel"
+        | "layout.insertImage" => doc.active_sheet_id.as_ref().is_some_and(|id| doc.layout_sheet(id).is_some() && !doc.is_sheet_frozen(id)),
+        "table.setDisplayDecimals" => doc
+            .active_sheet_id
+            .as_ref()
+            .and_then(|id| doc.data_sheet(id))
+            .is_some_and(|ds| !ds.frozen && !matches!(ds.archetype, curvebook_doc::TableArchetype::Nested(_))),
+        "table.setVariableRole"
+        | "table.recodeLevels"
+        | "table.setCategoricalOrder"
+        | "table.setCalculatedVariable"
+        | "table.unlinkCalculatedVariable" => doc
+            .active_sheet_id
+            .as_ref()
+            .and_then(|id| doc.data_sheet(id))
+            .is_some_and(|ds| !ds.frozen && matches!(ds.archetype, curvebook_doc::TableArchetype::MultipleVariables(_))),
+        "edit.pasteResultTable" => {
+            !doc.result_sheets.is_empty()
+                && doc
+                    .active_sheet_id
+                    .as_ref()
+                    .is_some_and(|id| (doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some()) && !doc.is_sheet_frozen(id))
+        }
+        "edit.pasteImage" => doc
+            .active_sheet_id
+            .as_ref()
+            .is_some_and(|id| (doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some()) && !doc.is_sheet_frozen(id)),
         "table.deleteRows" => {
             doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen && ds.archetype.row_count() >= 1)
         }
@@ -179,14 +350,17 @@ pub(crate) fn engine_command_ui_enabled(doc: &curvebook_doc::ProjectDocument, co
 /// Look up rich tooltip metadata for `command_id` against the current `app` session, shortcuts, and locale.
 #[must_use]
 pub fn command_tooltip(app: &UiApp, command_id: &str) -> Option<CommandTooltip> {
+    let stage_visible = !crate::control_io::host_routing::is_stage_hidden_by_overlay(app);
     if let Some(spec) = cmd::registry().get(command_id) {
         let shortcut = app.shortcuts.active_combo(spec.id).unwrap_or(spec.shortcut).to_owned();
         let has_pending_edit = app.egui_views.has_pending_edit(app.document());
-        let enabled = match spec.id {
-            "edit.undo" => (app.session().undo_depth() > 0 || has_pending_edit) && engine_command_ui_enabled(app.document(), spec.id),
-            "edit.redo" => !has_pending_edit && app.session().redo_depth() > 0 && engine_command_ui_enabled(app.document(), spec.id),
-            _ => (spec.enabled)(&app.session) && engine_command_ui_enabled(app.document(), spec.id),
-        };
+        let stage_ok = stage_visible || !command_requires_visible_stage(spec.id);
+        let enabled = stage_ok
+            && match spec.id {
+                "edit.undo" => (app.session().undo_depth() > 0 || has_pending_edit) && engine_command_ui_enabled(app.document(), spec.id),
+                "edit.redo" => !has_pending_edit && app.session().redo_depth() > 0 && engine_command_ui_enabled(app.document(), spec.id),
+                _ => (spec.enabled)(&app.session) && engine_command_ui_enabled(app.document(), spec.id),
+            };
         return Some(CommandTooltip {
             command_id: spec.id,
             label: spec.label,
@@ -391,13 +565,20 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
         | "ui.graph.bubblePlot.open"
         | "ui.graph.pairwise.open"
         | "ui.applyStyleFrom.open"
-        | "edit.copyGraphStyle"
-        | "edit.pasteGraphStyle" => !doc.graph_sheets.is_empty(),
-        "ui.graph.updateFigureStyle" => !doc.graph_sheets.is_empty() || !doc.layout_sheets.is_empty(),
+        | "edit.copyGraphStyle" => !doc.graph_sheets.is_empty(),
+        "edit.pasteGraphStyle" => doc.active_sheet_id.as_ref().is_some_and(|id| doc.graph_sheet(id).is_some() && !doc.is_sheet_frozen(id)),
+        "ui.graph.updateFigureStyle" | "ui.canvas.applyPreset" => doc
+            .active_sheet_id
+            .as_ref()
+            .is_some_and(|id| (doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some()) && !doc.is_sheet_frozen(id)),
         "ui.applyPipeline.open" => !doc.data_sheets.is_empty(),
         "ui.graph.goToSourceData" => !doc.graph_sheets.is_empty() && (!doc.data_sheets.is_empty() || !doc.result_sheets.is_empty()),
-        "ui.graph.compactLetterDisplay" => doc.graph_sheets.iter().any(|g| {
-            matches!(g.spec.kind, curvebook_doc::GraphKind::Column | curvebook_doc::GraphKind::Grouped | curvebook_doc::GraphKind::MultipleVariables)
+        "ui.graph.compactLetterDisplay" => doc.active_sheet_id.as_ref().and_then(|id| doc.graph_sheet(id)).is_some_and(|g| {
+            !doc.is_sheet_frozen(&g.id)
+                && matches!(
+                    g.spec.kind,
+                    curvebook_doc::GraphKind::Column | curvebook_doc::GraphKind::Grouped | curvebook_doc::GraphKind::MultipleVariables
+                )
         }),
         "ui.graph.linkConstant.open" => !doc.graph_sheets.is_empty() || !doc.layout_sheets.is_empty(),
         "ui.family.selectInNavigator" => doc.total_sheet_count() > 0,
@@ -414,17 +595,21 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
         "ui.result.copyMethodsReport" | "ui.result.applyRemediation" | "ui.result.inspectDiagnostics" | "ui.export.resultsCsv.open" => {
             !doc.result_sheets.is_empty()
         }
-        "ui.result.appendClusterColumn" => doc
-            .result_sheets
-            .iter()
-            .any(|rs| matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::Multivariate(curvebook_doc::MultivariateSpec::Clustering { .. }))),
+        "ui.result.appendClusterColumn" => doc.active_sheet_id.as_ref().and_then(|id| doc.result_sheet(id)).is_some_and(|rs| {
+            matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::Multivariate(curvebook_doc::MultivariateSpec::Clustering { .. }))
+                && rs.analysis.source_sheet_id.as_ref().is_none_or(|src| !doc.is_sheet_frozen(src))
+        }),
         "ui.links.refreshExternal" | "ui.links.authorizeExternal" | "ui.links.relinkExternal" => {
             doc.data_sheets.iter().any(|ds| ds.linked_regions.iter().any(|r| r.spec.source.is_external()))
         }
         "ui.links.unlinkRegion" => {
             doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen && !ds.linked_regions.is_empty())
         }
-        "ui.table.openFormulaBar" => doc.data_sheets.iter().any(|ds| matches!(ds.archetype, curvebook_doc::TableArchetype::MultipleVariables(_))),
+        "ui.table.openFormulaBar" | "ui.table.recodeLevels.open" => doc
+            .active_sheet_id
+            .as_ref()
+            .and_then(|id| doc.data_sheet(id))
+            .is_some_and(|ds| !ds.frozen && matches!(ds.archetype, curvebook_doc::TableArchetype::MultipleVariables(_))),
         "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles" | "ui.table.reverseRows" => {
             doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| sort_rows_disabled_reason_for_sheet(ds).is_none())
         }
@@ -434,9 +619,9 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
         "ui.table.deleteColumns" => {
             doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen && ds.archetype.column_count() >= 2)
         }
-        "ui.table.convertArchetype.open"
-        | "ui.table.randomSampleRows"
-        | "ui.graph.create.open"
+        "ui.table.convertArchetype.open" => doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen),
+        "ui.table.randomSampleRows" => doc.active_sheet_id.as_ref().is_some_and(|id| doc.data_sheet(id).is_some()),
+        "ui.graph.create.open"
         | "ui.brush.point"
         | "ui.view.rowTitles.toggle"
         | "ui.export.tableCsv.open"
@@ -444,7 +629,8 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
         | "ui.export.allTablesCsv" => !doc.data_sheets.is_empty(),
         "ui.sheet.find" => !doc.data_sheets.is_empty() || !doc.result_sheets.is_empty(),
         "ui.zoom.in" | "ui.zoom.out" | "ui.zoom.fitSheet" | "view.zoomActualSize" => doc.total_sheet_count() > 0,
-        "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" | "ui.layout.distribute" => !doc.layout_sheets.is_empty(),
+        "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" => !doc.layout_sheets.is_empty(),
+        "ui.layout.distribute" => doc.active_sheet_id.as_ref().is_some_and(|id| doc.layout_sheet(id).is_some() && !doc.is_sheet_frozen(id)),
         "ui.layout.bringToFront" | "ui.layout.bringForward" | "ui.layout.sendBackward" | "ui.layout.sendToBack" => {
             doc.active_sheet_id.as_ref().and_then(|id| doc.layout_sheet(id)).is_some_and(|ls| ls.spec.items.len() >= 2)
         }
@@ -466,9 +652,6 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
             doc.data_sheet(id).is_some_and(|ds| !ds.frozen && !matches!(ds.archetype, curvebook_doc::TableArchetype::Nested(_)))
                 || doc.result_sheet(id).is_some_and(|rs| !rs.is_imported())
         }),
-        "ui.table.recodeLevels.open" => {
-            doc.data_sheets.iter().any(|ds| !ds.frozen && matches!(ds.archetype, curvebook_doc::TableArchetype::MultipleVariables(_)))
-        }
         "ui.sheet.rename.open" => doc.active_sheet_id.is_some(),
         "ui.sheet.reorder.open" => {
             doc.data_sheets.len() >= 2
@@ -479,7 +662,7 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
         }
         "ui.info.create" => true,
         "ui.info.removeConstant" => doc.active_sheet_id.as_ref().and_then(|id| doc.info_sheet(id)).is_some_and(|info| !info.constants.is_empty()),
-        "ui.analyze.quick" => ui_command_enabled_for_doc(doc, "ui.analyze.open"),
+        "ui.analyze.quick" => doc.active_sheet_id.as_ref().is_some_and(|id| doc.data_sheet(id).is_some()),
         "ui.text.setFont"
         | "ui.text.setSize"
         | "ui.text.larger"
@@ -502,7 +685,7 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
             doc.graph_sheets.iter().any(|g| g.spec.annotations.iter().any(|a| matches!(a, curvebook_doc::GraphAnnotation::EmbeddedImage { .. })))
                 || doc.layout_sheets.iter().any(|l| l.spec.items.iter().any(|it| matches!(it, curvebook_doc::LayoutItem::EmbeddedImage { .. })))
         }
-        "ui.canvas.applyPreset" | "ui.canvas.preflight" | "ui.export.figure.open" | "ui.export.pptx.open" | "ui.clipboard.copyForSlides" => {
+        "ui.canvas.preflight" | "ui.export.figure.open" | "ui.export.pptx.open" | "ui.clipboard.copyForSlides" => {
             !doc.graph_sheets.is_empty() || !doc.layout_sheets.is_empty()
         }
         "ui.export.docx.open" => !doc.graph_sheets.is_empty() || !doc.layout_sheets.is_empty() || !doc.result_sheets.is_empty(),
@@ -534,16 +717,42 @@ pub(crate) fn layout_panel_reorder_enabled_with_views(
         return false;
     }
     let focused_view = if use_secondary { secondary_canvas } else { primary_canvas };
-    focused_view
-        .selection_for_sheet(Some(&layout_id))
-        .0
-        .or_else(|| primary_canvas.selection_for_sheet(Some(&layout_id)).0)
-        .is_some_and(|idx| idx < ls.spec.items.len())
+    focused_view.selection_for_sheet(Some(&layout_id)).0.is_some_and(|idx| idx < ls.spec.items.len())
+}
+
+/// Return whether the focused pane is showing an `InfoSheet` with a visibly selected valid
+/// constant row so `ui.info.removeConstant` removes only that selected constant (`F26b`).
+#[must_use]
+pub(crate) fn info_remove_constant_enabled_with_views(
+    doc: &curvebook_doc::ProjectDocument,
+    split: &crate::dialogs_canvas::SplitWorkspaceState,
+    primary_info: &crate::egui_shell::info_view::InfoViewEguiState,
+    secondary_info: &crate::egui_shell::info_view::InfoViewEguiState,
+    focused_secondary: bool,
+) -> bool {
+    let use_secondary = split.enabled && focused_secondary;
+    let focused_sheet =
+        if use_secondary { split.focused_pane_sheet(doc, true).or_else(|| doc.active_sheet_id.clone()) } else { doc.active_sheet_id.clone() };
+    let Some(info_id) = focused_sheet else {
+        return false;
+    };
+    let Some(info) = doc.info_sheet(&info_id) else {
+        return false;
+    };
+    let focused_view = if use_secondary { secondary_info } else { primary_info };
+    focused_view.selected_row_for_sheet(&info_id).and_then(|r| info.constants.get(r)).is_some()
 }
 
 pub(crate) fn ui_command_enabled(app: &UiApp, id: &str) -> bool {
+    if crate::control_io::host_routing::is_stage_hidden_by_overlay(app) && command_requires_visible_stage(id) {
+        return false;
+    }
     match id {
-        "edit.pasteGraphStyle" => !app.document().graph_sheets.is_empty() && app.copied_graph_style.is_some(),
+        "edit.pasteGraphStyle" => {
+            let doc = app.document();
+            app.copied_graph_style.is_some()
+                && doc.active_sheet_id.as_ref().is_some_and(|sid| doc.graph_sheet(sid).is_some() && !doc.is_sheet_frozen(sid))
+        }
         "ui.editParams.open" => {
             let doc = app.document();
             let target_rs = crate::interaction::resolve_result_sheet_for_shortcut(app, true)
@@ -567,6 +776,16 @@ pub(crate) fn ui_command_enabled(app: &UiApp, id: &str) -> bool {
                 &app.split,
                 &app.egui_views.canvas_view,
                 &app.egui_views.center_stage.secondary_canvas_view,
+                focused_secondary,
+            )
+        }
+        "ui.info.removeConstant" => {
+            let focused_secondary = app.egui_views.center_stage.focused_split_pane == crate::egui_shell::center_stage::SplitPaneSlot::Secondary;
+            info_remove_constant_enabled_with_views(
+                app.document(),
+                &app.split,
+                &app.egui_views.info_view,
+                &app.egui_views.center_stage.secondary_info_view,
                 focused_secondary,
             )
         }
@@ -631,7 +850,19 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
             }
         }
         "ui.result.appendClusterColumn" => i18n::tr(loc, "tooltip.disabled.need_clustering"),
-        "ui.table.openFormulaBar" => i18n::tr(loc, "tooltip.disabled.need_mv"),
+        "ui.table.openFormulaBar"
+        | "ui.table.recodeLevels.open"
+        | "table.setVariableRole"
+        | "table.recodeLevels"
+        | "table.setCategoricalOrder"
+        | "table.setCalculatedVariable"
+        | "table.unlinkCalculatedVariable" => {
+            if doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| ds.frozen) {
+                i18n::tr(loc, "tooltip.disabled.sheet_frozen")
+            } else {
+                i18n::tr(loc, "tooltip.disabled.need_mv")
+            }
+        }
         "edit.paste" => {
             if doc.active_sheet_id.as_ref().is_some_and(|id| doc.is_sheet_frozen(id)) {
                 i18n::tr(loc, "tooltip.disabled.sheet_frozen")
@@ -642,6 +873,10 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         "edit.cut"
         | "table.paste"
         | "table.pasteTranspose"
+        | "table.pasteLink"
+        | "table.insertRows"
+        | "table.insertColumn"
+        | "table.setDisplayDecimals"
         | "table.setCell"
         | "table.setCells"
         | "table.setXCells"
@@ -653,13 +888,18 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         | "ui.grid.excludeWithReason"
         | "ui.table.clear"
         | "ui.table.insertColumnOrRows.open"
-        | "ui.table.fillSeries.open" => {
+        | "ui.table.fillSeries.open"
+        | "table.convertArchetype"
+        | "table.setSubcolumnMode"
+        | "ui.table.convertArchetype.open" => {
             if doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| ds.frozen) {
                 i18n::tr(loc, "tooltip.disabled.sheet_frozen")
             } else {
                 i18n::tr(loc, "tooltip.disabled.need_unfrozen_data")
             }
         }
+        "table.randomSampleRows" | "ui.table.randomSampleRows" => i18n::tr(loc, "tooltip.disabled.need_data_table"),
+        "ui.info.removeConstant" => "Select a constant row to remove.",
         "table.deleteRows" | "ui.table.deleteRows" => match doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)) {
             Some(ds) if ds.frozen => i18n::tr(loc, "tooltip.disabled.sheet_frozen"),
             Some(_) => i18n::tr(loc, "tooltip.disabled.need_rows"),
@@ -753,6 +993,8 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         | "graph.setSeries"
         | "graph.setSpec"
         | "graph.addAnnotation"
+        | "graph.applyCanvasPreset"
+        | "graph.insertImage"
         | "graph.addComparisonBrackets"
         | "graph.setCompactLetterDisplay"
         | "graph.applyStyle"
@@ -772,6 +1014,8 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         | "ui.layout.distribute"
         | "layout.setSpec"
         | "layout.addPanel"
+        | "layout.applyCanvasPreset"
+        | "layout.insertImage"
         | "layout.alignOrigins"
         | "layout.equalizeScaling"
         | "layout.distribute"
@@ -838,155 +1082,5 @@ pub fn menu_bar_tooltips(app: &UiApp) -> Vec<MenuSectionTooltips> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::HashSet;
-
-    use serde_json::json;
-
-    use super::{TOOLBAR_BUTTONS, command_tooltip, menu_bar_tooltips, toolbar_caption_command_id, toolbar_tooltips};
-    use crate::UiApp;
-
-    #[test]
-    fn toolbar_and_menu_tooltips_surface_summary_beginner_and_session_state() -> Result<(), Box<dyn std::error::Error>> {
-        let mut app = UiApp::new();
-        app.locale = String::from("de");
-
-        let toolbar = toolbar_tooltips(&app);
-        assert_eq!(toolbar.len(), TOOLBAR_BUTTONS.len());
-        for entry in &toolbar {
-            let formatted = entry.tooltip.format_tooltip();
-            assert!(formatted.contains(entry.tooltip.summary));
-            assert!(formatted.contains(entry.tooltip.beginner));
-            assert!(!entry.caption.is_empty());
-        }
-
-        // German localized label appears in toolbar tooltip.
-        let save_tip = command_tooltip(&app, "project.save").ok_or("missing project.save tooltip")?;
-        assert_eq!(save_tip.localized_label, "Projekt speichern");
-        assert!(save_tip.format_tooltip().contains("Projekt speichern"));
-        assert!(save_tip.format_inline_tooltip().contains(save_tip.beginner));
-
-        // Compositor quick buttons resolve cleanly.
-        for cap in ["Analyze", "Format", "Commands", "Cmd+K"] {
-            let cmd_id = toolbar_caption_command_id(cap).ok_or("missing caption mapping")?;
-            let tip = command_tooltip(&app, cmd_id).ok_or("missing command tooltip")?;
-            assert!(!tip.summary.is_empty());
-            assert!(!tip.beginner.is_empty());
-        }
-
-        // Session `(spec.enabled)(session)` reflects state changes on graph/data commands.
-        let axes_disabled = command_tooltip(&app, "graph.setAxes").ok_or("missing graph.setAxes tooltip")?;
-        assert!(!axes_disabled.enabled);
-        assert!(axes_disabled.format_tooltip().contains("[unavailable]"));
-
-        app.execute_command("sheet.createData", json!({ "sheet_id": "d1", "kind": "xy", "title": "Assay", "auto_graph": true }))?;
-        let axes_enabled = command_tooltip(&app, "graph.setAxes").ok_or("missing graph.setAxes tooltip")?;
-        assert!(axes_enabled.enabled);
-
-        app.hover_command_id = Some(String::from("analyze.run"));
-        app.canvas_dialogs.open_command_palette();
-        let (frame, w, h) = app.render_egui_shell_screenshot_png(
-            crate::RenderTargetSpec { width_px: 480, height_px: 320, dpi: 96 },
-            crate::inspect::ScreenshotRegionTarget::FullWindow,
-        )?;
-        assert!(w == 480 && h == 320 && frame.len() > 8);
-
-        // Curated 10-menu bar exposes non-duplicate actions with non-empty summary & beginner guidance.
-        let sections = menu_bar_tooltips(&app);
-        assert_eq!(sections.len(), 10);
-        let mut seen = HashSet::new();
-        for sec in &sections {
-            assert!(!sec.title.is_empty());
-            for item in &sec.items {
-                assert!(!item.summary.is_empty(), "empty summary for {}", item.command_id);
-                assert!(!item.beginner.is_empty(), "empty beginner for {}", item.command_id);
-                assert!(seen.insert(item.command_id), "duplicate menu command {}", item.command_id);
-            }
-        }
-        assert!(seen.len() >= 60 && seen.len() <= 155, "expected curated menu size, got {}", seen.len());
-        Ok(())
-    }
-
-    #[test]
-    fn r10_37_curated_menus_and_toolbar_specs() -> Result<(), Box<dyn std::error::Error>> {
-        let mut app = UiApp::new();
-        app.execute_command("sheet.createData", json!({ "sheet_id": "mv1", "kind": "multiple_variables", "title": "Cohort" }))?;
-        app.execute_command("sheet.createData", json!({ "sheet_id": "d1", "kind": "xy", "title": "Assay", "auto_graph": true }))?;
-
-        assert!(TOOLBAR_BUTTONS.iter().any(|b| b.id == "toolbar.export_figure" && b.command_id == "ui.export.figure.open"));
-        assert!(!TOOLBAR_BUTTONS.iter().any(|b| b.id == "toolbar.export_svg"));
-
-        let sections = menu_bar_tooltips(&app);
-        let file = sections.iter().find(|s| s.menu_key == "menu.file").ok_or("missing menu.file")?;
-        assert!(file.items.iter().any(|i| i.command_id == "ui.export.figure.open" && i.localized_label == "Figure\u{2026}"));
-        assert!(file.items.iter().any(|i| i.command_id == "ui.canvas.preflight" && i.localized_label == "Check Before Export"));
-        for removed in ["export.pdf", "export.png", "export.svg", "export.tiff"] {
-            assert!(!file.items.iter().any(|i| i.command_id == removed), "duplicate `{removed}` in File menu");
-        }
-        for kept in [
-            "ui.export.pptx.open",
-            "ui.export.docx.open",
-            "ui.export.tableCsv.open",
-            "ui.export.allTablesCsv.open",
-            "ui.export.resultsCsv.open",
-            "analysis.exportJson",
-            "ui.export.pzfx.open",
-            "ui.export.archive.open",
-            "result.generateReport",
-            "project.saveTemplate",
-        ] {
-            assert!(file.items.iter().any(|i| i.command_id == kept), "missing `{kept}` in File menu");
-        }
-
-        let view = sections.iter().find(|s| s.menu_key == "menu.view").ok_or("missing menu.view")?;
-        let gallery = view.items.iter().find(|i| i.command_id == "ui.gallery.toggle").ok_or("missing View > Gallery")?;
-        assert_eq!(gallery.localized_label, "Gallery");
-
-        let change = sections.iter().find(|s| s.menu_key == "menu.change").ok_or("missing menu.change")?;
-        let rand = change.items.iter().find(|i| i.command_id == "ui.table.randomizeGroups").ok_or("missing Change > Randomize Groups")?;
-        let sample = change.items.iter().find(|i| i.command_id == "ui.table.randomSampleRows").ok_or("missing Change > Sample Rows")?;
-        assert_eq!(rand.localized_label, "Randomize Groups\u{2026}");
-        assert_eq!(sample.localized_label, "Sample Rows\u{2026}");
-        assert!(rand.enabled && sample.enabled);
-        assert!(change.items.iter().any(|i| i.command_id == "ui.graph.bubblePlot.open"));
-        assert!(change.items.iter().any(|i| i.command_id == "ui.inspector.openAxes"));
-
-        let family = sections.iter().find(|s| s.menu_key == "menu.family").ok_or("missing menu.family")?;
-        for req in ["ui.family.toggle", "ui.family.selectInNavigator", "ui.family.goToSource", "ui.family.goToDownstream"] {
-            assert!(family.items.iter().any(|i| i.command_id == req), "missing `{req}` in Family menu");
-        }
-
-        let window = sections.iter().find(|s| s.menu_key == "menu.window").ok_or("missing menu.window")?;
-        for req in ["ui.split.toggle", "ui.workspace.preset", "ui.workspace.reset", "ui.pane.cycle"] {
-            assert!(window.items.iter().any(|i| i.command_id == req), "missing `{req}` in Window menu");
-        }
-
-        let emf_out = crate::control_io::dispatch_ui_command(&mut app, "ui.export.figure.open", &json!({ "format": "emf", "dpi": 600 }))?
-            .ok_or("missing emf export payload")?;
-        assert_eq!(emf_out["format"], "Emf");
-        assert_eq!(app.canvas_dialogs.export_figure.format, crate::dialogs_canvas::ExportFigureFormat::Emf);
-        assert_eq!(app.canvas_dialogs.export_figure.dpi, 600);
-
-        let pdf_out = crate::control_io::dispatch_ui_command(&mut app, "ui.export.figure.open", &json!({ "format": "pdf" }))?
-            .ok_or("missing pdf export payload")?;
-        assert_eq!(pdf_out["format"], "Pdf");
-        assert_eq!(app.canvas_dialogs.export_figure.format, crate::dialogs_canvas::ExportFigureFormat::Pdf);
-        Ok(())
-    }
-
-    #[test]
-    fn cuc_15_cuc_5_localized_disabled_reasons_and_pzfx_modal_guard() {
-        use super::{command_disabled_reason_for_app, i18n};
-        let mut app = UiApp::new();
-        app.set_locale("de");
-        for cmd in ["edit.undo", "edit.redo", "ui.editParams.open", "ui.formatPoints.open", "ui.layout.composer.open", "table.sortRows"] {
-            assert_ne!(command_disabled_reason_for_app(&app, cmd), "", "missing localized reason for {cmd}");
-        }
-        assert_eq!(command_disabled_reason_for_app(&app, "edit.undo"), i18n::tr("de", "tooltip.disabled.nothing_undo"));
-        assert_eq!(command_disabled_reason_for_app(&app, "ui.formatPoints.open"), i18n::tr("de", "tooltip.disabled.need_graph"));
-
-        app.canvas_dialogs.active_dialog = crate::dialogs_canvas::ActiveDialog::About;
-        app.open_pzfx_export_confirm_dialog(curvebook_format::PzfxExportPreflight::default());
-        assert_eq!(app.canvas_dialogs.active_dialog, crate::dialogs_canvas::ActiveDialog::About);
-    }
-}
+#[path = "tooltips_tests.rs"]
+mod tests;

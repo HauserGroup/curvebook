@@ -23,12 +23,12 @@ enum ExcludeReasonTarget {
 }
 
 impl ExcludeReasonTarget {
-    fn resolve(ctx: &Context, app: &UiApp) -> (Option<Self>, usize) {
+    fn resolve(app: &UiApp) -> (Option<Self>, usize) {
         let state = &app.canvas_dialogs.exclude_with_reason;
         if let Some(sheet_id) = state.sheet_id.as_ref()
             && let Some(ds) = app.document().data_sheet(sheet_id)
         {
-            if let Some((r0, r1, s0, s1)) = selected_x_bounds_for_sheet(ctx, app, ds) {
+            if let Some((r0, r1, s0, s1)) = selected_x_bounds_for_sheet(app, ds) {
                 let count = r1.saturating_sub(r0).saturating_add(1).saturating_mul(s1.saturating_sub(s0).saturating_add(1));
                 return (Some(Self::XRange { sheet_id: sheet_id.clone(), r0, r1, s0, s1 }), count);
             }
@@ -148,7 +148,7 @@ pub fn render_exclude_with_reason_modal(
     spec.close_label = Some(tr(tokens.locale, "btn.close"));
     spec.post_header_space = 6.0;
 
-    let (resolved_target, resolved_count) = ExcludeReasonTarget::resolve(ctx, app);
+    let (resolved_target, resolved_count) = ExcludeReasonTarget::resolve(app);
     let mut shared = (state, intents);
     let out = show_modal_shell(
         ModalFrameCtx { ctx, tokens, meta },
@@ -318,8 +318,7 @@ mod tests {
         app.grid.extend_shift_range(&ds, GridCellCoord::new(4_999, 0, 0));
 
         app.canvas_dialogs.exclude_with_reason.sheet_id = Some(sid.clone());
-        let ctx = egui::Context::default();
-        let (target_opt, cell_count) = ExcludeReasonTarget::resolve(&ctx, &app);
+        let (target_opt, cell_count) = ExcludeReasonTarget::resolve(&app);
         let target = target_opt.expect("target");
         assert_eq!(cell_count, 5_000, "exclude reason must not cap at 4096 cells");
         let mut intents = PendingUiIntents::new();
@@ -341,6 +340,20 @@ mod tests {
             x_intents.intents().iter().any(|it| matches!(it, UiIntent::EngineCommand { command_id, params } if command_id == "table.excludeCells" && params["target"] == "x" && params["row_end"] == 1)),
             "expected X exclusion intent, got {:?}",
             x_intents.intents()
+        );
+
+        // F16: when Y-cell is selected in app.grid, ExcludeReasonTarget resolves Y-cell even if
+        // another pane previously cached X-selection aux state for the same XY sheet.
+        xy_app.grid.select_single_for_sheet(&SheetId::new("xy-1"), GridCellCoord::new(2, 0, 0));
+        xy_app.canvas_dialogs.exclude_with_reason.sheet_id = Some(SheetId::new("xy-1"));
+        let (y_target, y_count) = ExcludeReasonTarget::resolve(&xy_app);
+        assert_eq!(y_count, 1);
+        let mut y_intents = PendingUiIntents::new();
+        y_target.expect("y target").push_commit_intents(&xy_app, "Outlier", "y cell", &mut y_intents);
+        assert!(
+            y_intents.intents().iter().any(|it| matches!(it, UiIntent::EngineCommand { command_id, params } if command_id == "table.excludeCellsWithReason" && params["range"]["start"]["row"] == 2)),
+            "F16: expected Y-cell exclusion at row 2, got {:?}",
+            y_intents.intents()
         );
     }
 }

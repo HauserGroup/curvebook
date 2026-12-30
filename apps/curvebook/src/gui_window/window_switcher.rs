@@ -38,11 +38,17 @@ impl CurveBookNativeApp {
         (format!("{base_name}{dirty_mark}{recovered_mark}"), base_name)
     }
 
-    fn apply_window_switcher_action(&mut self, ctx: &egui::Context, switch_target: Option<DesktopWindowId>, close_target: Option<DesktopWindowId>) {
+    pub(super) fn apply_window_switcher_action(
+        &mut self,
+        ctx: &egui::Context,
+        switch_target: Option<DesktopWindowId>,
+        close_target: Option<DesktopWindowId>,
+    ) {
         if let Some(target_id) = switch_target {
             if let Some(prev_id) = self.runtime.focused_window_id()
                 && prev_id != target_id
-                && self.flush_pending_studio_edit(prev_id).is_err()
+                && !self.has_active_background_task_on(prev_id)
+                && self.flush_open_edits(Some(ctx), prev_id).is_err()
             {
                 ctx.request_repaint();
                 return;

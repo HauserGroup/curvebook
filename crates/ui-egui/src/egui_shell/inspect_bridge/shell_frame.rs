@@ -277,11 +277,13 @@ pub fn render_egui_shell_frame_with_host(
         .and_then(|s| s.to_str())
         .unwrap_or_else(|| crate::i18n::tr(&app.locale, "w6.view.shell.filter_project"));
     let has_pending_edit = views.has_pending_edit(app.document());
+    let had_pending_grid_edit = views.column_grid.inline_edit.is_some() || views.center_stage.secondary_column_grid.inline_edit.is_some();
     let live_top_chrome = TopChromeLiveViews::from_app_and_views(app, views);
     let (is_fullscreen, is_maximized) = ctx.input(|i| {
         let vp = i.viewport();
         (vp.fullscreen == Some(true), vp.maximized == Some(true))
     });
+    let mut deferred_pre_stage_intents = PendingUiIntents::new();
     let top_rep = render_top_chrome(
         ui,
         app,
@@ -302,7 +304,7 @@ pub fn render_egui_shell_frame_with_host(
             live: live_top_chrome,
         },
         meta,
-        intents,
+        if had_pending_grid_edit { &mut deferred_pre_stage_intents } else { intents },
     );
     report.tier1_rect_pt = top_rep.tier1_rect_pt;
     report.tier2_rect_pt = top_rep.tier2_rect_pt;
@@ -331,7 +333,7 @@ pub fn render_egui_shell_frame_with_host(
             enabled,
         },
         meta,
-        intents,
+        if had_pending_grid_edit { &mut deferred_pre_stage_intents } else { intents },
     );
     report.footer_rect_pt = foot_rep.footer_rect_pt;
 
@@ -347,7 +349,7 @@ pub fn render_egui_shell_frame_with_host(
             family_focused: app.nav.active_pane == ActiveWorkspacePane::FamilyStrip,
         },
         meta,
-        intents,
+        if had_pending_grid_edit { &mut deferred_pre_stage_intents } else { intents },
     );
     report.leading_dock_rect_pt = lead_rep.dock_rect_pt;
 
@@ -375,7 +377,7 @@ pub fn render_egui_shell_frame_with_host(
             selected_graph_annotation,
         },
         meta,
-        intents,
+        if had_pending_grid_edit { &mut deferred_pre_stage_intents } else { intents },
     );
     report.trailing_dock_rect_pt = trail_rep.dock_rect_pt;
 
@@ -397,12 +399,17 @@ pub fn render_egui_shell_frame_with_host(
         report.center_stage_handled_natively = stage_rep.handled_natively;
         report.grid_overlay_shown = stage_rep.grid_overlay_shown;
     });
+    if !deferred_pre_stage_intents.is_empty() {
+        for it in deferred_pre_stage_intents.intents().iter().cloned() {
+            intents.push(it);
+        }
+    }
 
     reset_inactive_modal_views(app, views, &decision);
 
     let active_sheet_id = app.document().active_sheet_id.as_ref().map(curvebook_doc::SheetId::as_str);
     if matches!(decision.modal_surface, HybridModalSurface::None) {
-        let suppress_restore = views.column_grid.inline_edit.is_some();
+        let suppress_restore = views.column_grid.inline_edit.is_some() || views.center_stage.secondary_column_grid.inline_edit.is_some();
         if crate::egui_shell::ui_kit::restore_modal_opener_focus(&ctx, active_sheet_id, suppress_restore) {
             ctx.request_repaint();
         }
@@ -620,6 +627,10 @@ pub(crate) fn is_inline_canvas_text_editing(views: &EguiShellViewState) -> bool 
         || views.center_stage.secondary_canvas_view.editing_textbox.is_some()
 }
 
+pub(super) const fn has_open_grid_inline_edit(views: &EguiShellViewState) -> bool {
+    views.column_grid.inline_edit.is_some() || views.center_stage.secondary_column_grid.inline_edit.is_some()
+}
+
 fn handle_shell_global_shortcuts(
     ctx: &egui::Context,
     app: &UiApp,
@@ -628,16 +639,20 @@ fn handle_shell_global_shortcuts(
     intents: &mut PendingUiIntents,
 ) {
     let text_edit_focused =
-        crate::egui_shell::ui_kit::is_text_edit_focused(ctx) || views.column_grid.inline_edit.is_some() || is_inline_canvas_text_editing(views);
-    if decision.modal_backdrop_active || text_edit_focused {
+        crate::egui_shell::ui_kit::is_text_edit_focused(ctx) || has_open_grid_inline_edit(views) || is_inline_canvas_text_editing(views);
+    if decision.modal_backdrop_active || app.has_open_modal() || text_edit_focused {
         return;
     }
 
     let on_result_sheet = crate::interaction::resolve_result_sheet_for_shortcut(app, true).is_some();
     let on_sheet_stage = !views.launcher_open && !app.nav.welcome.open && !app.nav.gallery.open;
     let doc = app.document();
+    let allow_empty_welcome_analyze = !app.nav.gallery.open && !views.launcher_open && doc.total_sheet_count() == 0;
     let on_searchable_sheet =
         on_sheet_stage && doc.active_sheet_id.as_ref().is_some_and(|id| doc.data_sheet(id).is_some() || doc.result_sheet(id).is_some());
+    let on_graph_sheet = on_sheet_stage && doc.active_sheet_id.as_ref().is_some_and(|id| doc.graph_sheet(id).is_some());
+    let on_mutable_graph_sheet =
+        on_sheet_stage && doc.active_sheet_id.as_ref().is_some_and(|id| doc.graph_sheet(id).is_some() && !doc.is_sheet_frozen(id));
     let active_canvas_target = on_sheet_stage
         .then(|| doc.active_sheet_id.as_ref().filter(|id| doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some()).cloned())
         .flatten();
@@ -671,12 +686,22 @@ fn handle_shell_global_shortcuts(
             return false;
         }
         match cmd {
-            "ui.editParams.open" => on_result_sheet,
+            "ui.editParams.open" => on_sheet_stage && on_result_sheet,
             "ui.sheet.find" => on_searchable_sheet,
-            "edit.cut" => app.document().active_sheet_id.as_ref().and_then(|id| app.document().data_sheet(id)).is_some(),
+            "ui.analyze.open" => on_sheet_stage || allow_empty_welcome_analyze,
+            "edit.undo" | "edit.redo" | "edit.copy" => on_sheet_stage,
+            "edit.copyGraphStyle" => on_graph_sheet,
+            "edit.pasteGraphStyle" => on_mutable_graph_sheet,
+            "edit.cut" => {
+                on_sheet_stage
+                    && !matches!(app.nav.active_pane, ActiveWorkspacePane::Navigator | ActiveWorkspacePane::FamilyStrip)
+                    && app.document().active_sheet_id.as_ref().and_then(|id| app.document().data_sheet(id)).is_some_and(|ds| !ds.frozen)
+            }
             "edit.paste" | "edit.pasteImage" => active_canvas_target.is_some(),
             "table.paste" | "table.pasteTranspose" => {
-                app.document().active_sheet_id.as_ref().and_then(|id| app.document().data_sheet(id)).is_some_and(|ds| !ds.frozen)
+                on_sheet_stage
+                    && !matches!(app.nav.active_pane, ActiveWorkspacePane::Navigator | ActiveWorkspacePane::FamilyStrip)
+                    && app.document().active_sheet_id.as_ref().and_then(|id| app.document().data_sheet(id)).is_some_and(|ds| !ds.frozen)
             }
             // Let LeadingDock / TrailingStudio / DataGrid own pane toggles, inline rename, and cell exclude/clear.
             "ui.navigator.toggle"
@@ -688,11 +713,11 @@ fn handle_shell_global_shortcuts(
             | "table.clearCells" => false,
             "ui.zoom.in" => {
                 let custom = app.shortcuts.active_combo("ui.zoom.in").is_some_and(|c| c != "Cmd+=");
-                active_canvas_target.is_some() || custom
+                active_canvas_target.is_some() || (on_sheet_stage && custom)
             }
             "ui.zoom.out" => {
                 let custom = app.shortcuts.active_combo("ui.zoom.out").is_some_and(|c| c != "Cmd+-");
-                active_canvas_target.is_some() || custom
+                active_canvas_target.is_some() || (on_sheet_stage && custom)
             }
             "ui.zoom.fitSheet" => {
                 let doc = app.document();
@@ -702,8 +727,9 @@ fn handle_shell_global_shortcuts(
                     || views.canvas_view.pan_pt[0].abs() > 0.001
                     || views.canvas_view.pan_pt[1].abs() > 0.001;
                 let ui_zoomed = (app.ui_scale() - 1.0).abs() > 0.001;
-                doc.total_sheet_count() > 0 && (canvas_moved || !ui_zoomed)
+                on_sheet_stage && doc.total_sheet_count() > 0 && (canvas_moved || !ui_zoomed)
             }
+            other if !on_sheet_stage && (is_stage_mutating_shortcut(other) || crate::menus::tooltips::command_requires_visible_stage(other)) => false,
             _ => true,
         }
     }) {
@@ -745,7 +771,7 @@ fn handle_shell_global_shortcuts(
                 intents.push(UiIntent::OpenImportWizard {
                     origin: crate::ImportOriginKind::Clipboard,
                     is_live_link: false,
-                    target_sheet_id: crate::control_io::host_routing::resolve_data_sheet_id(app.document()),
+                    target_sheet_id: crate::control_io::host_routing::active_data_sheet_id(app.document()),
                 });
             }
             "table.pasteTranspose" => {
@@ -757,24 +783,34 @@ fn handle_shell_global_shortcuts(
             other => {
                 let is_ui = UI_COMMANDS.iter().any(|spec| spec.id == other) || other.starts_with("ui.") || other.starts_with("app.");
                 let empty_params = m.params.is_null() || m.params.as_object().is_some_and(serde_json::Map::is_empty);
-                if empty_params && let Some(route) = crate::egui_shell::command_palette::resolve_shell_command_route(app, other, is_ui) {
-                    match route {
-                        crate::egui_shell::command_palette::PaletteCommandRoute::UiCommand { command_id, params } => {
-                            intents.push_ui(command_id, params);
-                        }
-                        crate::egui_shell::command_palette::PaletteCommandRoute::EngineCommand { command_id, params } => {
-                            intents.push_engine(command_id, params);
-                        }
-                        crate::egui_shell::command_palette::PaletteCommandRoute::DirectIntent(intent) => {
-                            intents.push(intent);
+                // Preserve missing-data feedback banner when Ctrl+Shift+A is pressed on an empty Welcome project (`keyboard_route_and_modal_enter`).
+                if other == "ui.analyze.open" && allow_empty_welcome_analyze {
+                    intents.push_ui("ui.analyze.open", json!({}));
+                    continue;
+                }
+                let zoom_override = matches!(other, "ui.zoom.in" | "ui.zoom.out" | "ui.zoom.fitSheet");
+                if !zoom_override && crate::menus::command_tooltip(app, other).is_some_and(|t| !t.enabled) {
+                    continue;
+                }
+                if empty_params {
+                    if let Some(route) = crate::egui_shell::command_palette::resolve_shell_command_route(app, other, is_ui) {
+                        match route {
+                            crate::egui_shell::command_palette::PaletteCommandRoute::UiCommand { command_id, params } => {
+                                intents.push_ui(command_id, params);
+                            }
+                            crate::egui_shell::command_palette::PaletteCommandRoute::EngineCommand { command_id, params } => {
+                                intents.push_engine(command_id, params);
+                            }
+                            crate::egui_shell::command_palette::PaletteCommandRoute::DirectIntent(intent) => {
+                                intents.push(intent);
+                            }
                         }
                     }
-                } else {
-                    let resolved_params = if empty_params { contextual_command_params(app, other) } else { m.params };
+                } else if on_sheet_stage || !crate::menus::tooltips::command_requires_visible_stage(other) {
                     if is_ui {
-                        intents.push_ui(other, resolved_params);
+                        intents.push_ui(other, m.params);
                     } else if cmd::registry().get(other).is_some() {
-                        intents.push_engine(other, resolved_params);
+                        intents.push_engine(other, m.params);
                     }
                 }
             }
@@ -783,7 +819,8 @@ fn handle_shell_global_shortcuts(
 
     // Standard Windows/Linux Ctrl+Y Redo convenience fallback when `Ctrl+Y`/`Cmd+Y` is not bound
     // to another command and `edit.redo` remains on its default binding (`Cmd+Shift+Z`).
-    let redo_y_allowed = !cfg!(target_os = "macos")
+    let redo_y_allowed = on_sheet_stage
+        && !cfg!(target_os = "macos")
         && app.shortcuts.active_combo("edit.redo") == Some("Cmd+Shift+Z")
         && !has_registered_shortcut(app, on_result_sheet, Key::Y, Modifiers::COMMAND)
         && !has_registered_shortcut(app, on_result_sheet, Key::Y, Modifiers::CTRL);
@@ -796,14 +833,16 @@ fn handle_shell_global_shortcuts(
 
     // Convenience alias for Alt+Cmd+C / Ctrl+Alt+C (Copy Graph Style) and Alt+Cmd+V / Ctrl+Alt+V
     // (Paste Graph Style) when no registered shortcut claims the combo.
-    let copy_style_alt_allowed = !has_registered_shortcut(app, on_result_sheet, Key::C, Modifiers::COMMAND | Modifiers::ALT)
+    let copy_style_alt_allowed = on_graph_sheet
+        && !has_registered_shortcut(app, on_result_sheet, Key::C, Modifiers::COMMAND | Modifiers::ALT)
         && !has_registered_shortcut(app, on_result_sheet, Key::C, Modifiers::CTRL | Modifiers::ALT);
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, copy_style_alt_allowed, Modifiers::COMMAND | Modifiers::ALT, Key::C)
         || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, copy_style_alt_allowed, Modifiers::CTRL | Modifiers::ALT, Key::C)
     {
         intents.push_ui("edit.copyGraphStyle", contextual_command_params(app, "edit.copyGraphStyle"));
     }
-    let paste_style_alt_allowed = !has_registered_shortcut(app, on_result_sheet, Key::V, Modifiers::COMMAND | Modifiers::ALT)
+    let paste_style_alt_allowed = on_mutable_graph_sheet
+        && !has_registered_shortcut(app, on_result_sheet, Key::V, Modifiers::COMMAND | Modifiers::ALT)
         && !has_registered_shortcut(app, on_result_sheet, Key::V, Modifiers::CTRL | Modifiers::ALT);
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, paste_style_alt_allowed, Modifiers::COMMAND | Modifiers::ALT, Key::V)
         || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, paste_style_alt_allowed, Modifiers::CTRL | Modifiers::ALT, Key::V)
@@ -811,11 +850,12 @@ fn handle_shell_global_shortcuts(
         intents.push_ui("edit.pasteGraphStyle", contextual_command_params(app, "edit.pasteGraphStyle"));
     }
 
-    let copy_default_bound = !label_has_selection && !copy_handled && app.shortcuts.active_combo("edit.copy").is_none_or(|c| c == "Cmd+C");
+    let copy_default_bound =
+        on_sheet_stage && !label_has_selection && !copy_handled && app.shortcuts.active_combo("edit.copy").is_none_or(|c| c == "Cmd+C");
     let copy_key_unbound = copy_default_bound
         && !has_registered_shortcut(app, on_result_sheet, Key::C, Modifiers::COMMAND)
         && !has_registered_shortcut(app, on_result_sheet, Key::C, Modifiers::CTRL);
-    if !label_has_selection && consume_clipboard_fallback(ctx, Key::C, copy_default_bound, copy_key_unbound, copy_handled, false) {
+    if on_sheet_stage && !label_has_selection && consume_clipboard_fallback(ctx, Key::C, copy_default_bound, copy_key_unbound, copy_handled, false) {
         intents.push(UiIntent::WorkspaceCopy { dpi: crate::FIGURE_CLIPBOARD_DPI });
     }
 
@@ -828,6 +868,30 @@ fn handle_shell_global_shortcuts(
             intents.push(UiIntent::CanvasPaste { target_sheet_id: target_id, anchor_pt: None });
         }
     }
+}
+
+fn is_stage_mutating_shortcut(cmd: &str) -> bool {
+    cmd.starts_with("table.")
+        || cmd.starts_with("ui.table.")
+        || cmd.starts_with("ui.grid.")
+        || cmd.starts_with("ui.select.")
+        || matches!(
+            cmd,
+            "edit.undo"
+                | "edit.redo"
+                | "edit.cut"
+                | "edit.copy"
+                | "edit.copyGraphStyle"
+                | "edit.paste"
+                | "edit.pasteImage"
+                | "edit.pasteGraphStyle"
+                | "edit.pasteResultTable"
+                | "sheet.delete"
+                | "sheet.duplicate"
+                | "sheet.duplicateFamily"
+                | "sheet.freeze"
+                | "sheet.unfreeze"
+        )
 }
 
 fn consume_clipboard_fallback(ctx: &egui::Context, key: Key, default_bound: bool, key_unbound: bool, already_handled: bool, is_paste: bool) -> bool {
@@ -1004,5 +1068,44 @@ mod shortcut_routing_tests {
             "custom shortcut must supply current sheet_id; got {:?}",
             intents.intents()
         );
+    }
+
+    #[test]
+    fn undo_redo_and_paste_graph_style_shortcuts_respect_overlay_and_sheet_type_f21_f25() {
+        let mut doc = ProjectDocument::default();
+        let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).expect("col");
+        doc.add_data_sheet(DataSheet::new("d1", "Data", TableArchetype::Column(col)).expect("ds")).expect("add");
+        doc.select_in_navigator(&SheetId::new("d1")).expect("select");
+        let mut app = UiApp::from_session(Session::from_document(doc));
+        app.execute_command("table.setCell", serde_json::json!({ "sheet_id": "d1", "row": 0, "col": 0, "subcol": 0, "value": 42.0 })).expect("set");
+
+        let run_key = |app: &UiApp, views: &EguiShellViewState, key: egui::Key, modifiers: egui::Modifiers| {
+            let ctx = egui::Context::default();
+            let mut raw = egui::RawInput::default();
+            raw.events.push(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers });
+            let decision = super::HybridCoexistenceArbiter::evaluate(app, false);
+            let mut intents = PendingUiIntents::new();
+            let mut out = ctx.run_ui(raw, |ui| handle_shell_global_shortcuts(ui.ctx(), app, views, &decision, &mut intents));
+            out.textures_delta.clear();
+            intents
+        };
+
+        // F25: Cmd+Z must NOT fire behind Launcher / Welcome Hub / Gallery overlays.
+        let launcher_views = EguiShellViewState { launcher_open: true, ..Default::default() };
+        assert!(
+            run_key(&app, &launcher_views, egui::Key::Z, egui::Modifiers::COMMAND).is_empty(),
+            "F25: Cmd+Z must be blocked while Welcome Hub launcher is open"
+        );
+        app.nav.gallery.open = true;
+        assert!(
+            run_key(&app, &EguiShellViewState::default(), egui::Key::Z, egui::Modifiers::COMMAND).is_empty(),
+            "F25: Cmd+Z must be blocked while Gallery overlay is open"
+        );
+        app.nav.gallery.open = false;
+
+        // F21: Alt+Cmd+V (Paste Graph Style) must NOT fire when active sheet is a DataSheet.
+        let style_intents =
+            run_key(&app, &EguiShellViewState::default(), egui::Key::V, egui::Modifiers { command: true, alt: true, ..egui::Modifiers::NONE });
+        assert!(style_intents.is_empty(), "F21: Alt+Cmd+V must be ignored on a DataSheet; got {:?}", style_intents.intents());
     }
 }

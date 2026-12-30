@@ -117,13 +117,22 @@ pub(super) fn lookup_ui_command_handler(command_id: &str) -> Option<(Option<&'st
         }
         "ui.graph.updateFigureStyle" => Some((Some(&["sheet_id", "all_graphs"]), |app, p| {
             let mut params = if p.is_object() { p.clone() } else { json!({}) };
-            if let Some(obj) = params.as_object_mut()
-                && !obj.contains_key("all_graphs")
-                && !obj.contains_key("sheet_id")
-                && let Some(active) = app.session.document().active_sheet_id.as_ref()
-                && (app.session.document().graph_sheet(active).is_some() || app.session.document().layout_sheet(active).is_some())
-            {
-                obj.insert(String::from("sheet_id"), json!(active.as_str()));
+            let explicit = params.as_object().is_some_and(|obj| obj.contains_key("all_graphs") || obj.contains_key("sheet_id"));
+            if !explicit {
+                if !super::host_routing::is_sheet_stage_interactive(app) {
+                    return Ok(json!({ "applied": false, "reason": "stage is covered by an overlay or modal" }));
+                }
+                let active_id =
+                    super::host_routing::active_renderable_sheet_id(app.session.document()).filter(|id| !app.session.document().is_sheet_frozen(id));
+                let Some(active) = active_id else {
+                    return Ok(json!({
+                        "applied": false,
+                        "reason": crate::menus::tooltips::command_disabled_reason_for_app(app, "ui.graph.updateFigureStyle"),
+                    }));
+                };
+                if let Some(obj) = params.as_object_mut() {
+                    obj.insert(String::from("sheet_id"), json!(active.as_str()));
+                }
             }
             app.execute_command("graph.updateFigureStyle", params).map(|o| o.payload).map_err(ControlCallError::from)
         })),

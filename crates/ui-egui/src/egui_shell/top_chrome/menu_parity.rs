@@ -69,7 +69,9 @@ pub(super) fn render_tier1_menu_bar(
             }
             let mut built = collect_in_window_menu_sections(app);
             fn apply_live_item_override(app: &UiApp, has_pending_edit: bool, live: super::TopChromeLiveViews, item: &mut InWindowMenuItemParity) {
-                if has_pending_edit && item.command_id == "edit.undo" {
+                if live.is_stage_hidden(app) && crate::menus::tooltips::command_requires_visible_stage(&item.command_id) {
+                    item.enabled = false;
+                } else if has_pending_edit && item.command_id == "edit.undo" {
                     item.enabled = true;
                     item.label = app.tr("menu.edit.undo").to_owned();
                 } else if has_pending_edit && item.command_id == "edit.redo" {
@@ -78,7 +80,11 @@ pub(super) fn render_tier1_menu_bar(
                 } else if item.command_id.starts_with("ui.text.")
                     || matches!(
                         item.command_id.as_str(),
-                        "ui.layout.bringToFront" | "ui.layout.bringForward" | "ui.layout.sendBackward" | "ui.layout.sendToBack"
+                        "ui.layout.bringToFront"
+                            | "ui.layout.bringForward"
+                            | "ui.layout.sendBackward"
+                            | "ui.layout.sendToBack"
+                            | "ui.info.removeConstant"
                     )
                 {
                     item.enabled = effective_menu_item_enabled(&item.command_id, live.ui_command_enabled(app, &item.command_id));
@@ -310,6 +316,11 @@ pub(super) fn render_inline_menu_bar(
     let (primary_pressed, interact_pos) = ui.ctx().input(|i| (i.pointer.primary_pressed(), i.pointer.interact_pos()));
     let pointer_pressed_outside = primary_pressed
         && prev_menu_opener.is_some_and(|op| ui.ctx().read_response(op).is_none_or(|r| interact_pos.is_none_or(|p| !r.rect.contains(p))));
+    if (prev_menu_opener.is_some() || state.active_in_window_menu_opener.is_some())
+        && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Escape)
+    {
+        egui::Popup::close_all(ui.ctx());
+    }
     if let Some(prev_opener) = prev_menu_opener
         && state.active_in_window_menu_opener.is_none()
         && enabled
@@ -1042,13 +1053,18 @@ pub(super) fn push_menu_command_intent(app: &UiApp, command_id: &str, variant: O
                 }
             }
             "ui.canvas.applyPreset" | "graph.applyCanvasPreset" | "layout.applyCanvasPreset" => {
-                let mut params = json!({ "preset": var, "resize_mode": "KeepTypographyPt" });
-                if let Some(sid) = crate::control_io::host_routing::resolve_renderable_sheet_id(app.document())
-                    && let Some(obj) = params.as_object_mut()
-                {
-                    obj.insert(String::from("sheet_id"), json!(sid.as_str()));
+                let doc = app.document();
+                let target = match command_id {
+                    "graph.applyCanvasPreset" => crate::control_io::host_routing::active_graph_sheet_id(doc),
+                    "layout.applyCanvasPreset" => crate::control_io::host_routing::active_layout_sheet_id(doc),
+                    _ => crate::control_io::host_routing::active_renderable_sheet_id(doc),
+                };
+                if let Some(sid) = target.filter(|id| !crate::control_io::host_routing::is_stage_hidden_by_overlay(app) && !doc.is_sheet_frozen(id)) {
+                    intents.push_ui("ui.canvas.applyPreset", json!({ "sheet_id": sid.as_str(), "preset": var, "resize_mode": "KeepTypographyPt" }));
+                } else {
+                    let reason = command_disabled_reason_for_app(app, command_id);
+                    intents.push(UiIntent::PublishNotice { severity: crate::dialogs_canvas::NoticeSeverity::Warning, message: reason.to_owned() });
                 }
-                intents.push_ui("ui.canvas.applyPreset", params);
             }
             "sheet.setColorTag" => {
                 if let Some(sid) = app.document().active_sheet_id.as_ref() {
@@ -1137,5 +1153,29 @@ mod menu_bar_activation_tests {
         let mut bad_intents = crate::egui_shell::PendingUiIntents::new();
         super::push_menu_command_intent(&app, "table.nonexistentCommand", None, &mut bad_intents);
         assert!(bad_intents.intents().iter().any(|it| matches!(it, crate::egui_shell::UiIntent::PublishNotice { .. })));
+
+        // F33: ui.canvas.applyPreset on a DataSheet must not inject a hidden Graph sheet_id.
+        let mut preset_intents = crate::egui_shell::PendingUiIntents::new();
+        super::push_menu_command_intent(&app, "ui.canvas.applyPreset", Some("Slide16x9"), &mut preset_intents);
+        assert!(preset_intents.intents().iter().all(|it| !matches!(it, crate::egui_shell::UiIntent::UiCommand { .. })));
+
+        // F36: TopChromeLiveViews::ui_command_enabled honors has_pending_edit for Undo/Redo and blocks behind Launcher.
+        let mut live = super::super::TopChromeLiveViews::from_app_and_views(&app, &app.egui_views);
+        assert!(!live.ui_command_enabled(&app, "edit.undo"), "empty undo stack without pending edit");
+        live.has_pending_edit = true;
+        assert!(live.ui_command_enabled(&app, "edit.undo"), "pending inline edit enables Undo");
+        assert!(!live.ui_command_enabled(&app, "edit.redo"), "pending inline edit disables Redo");
+        live.launcher_open = true;
+        assert!(!live.ui_command_enabled(&app, "edit.undo"), "Launcher hides stage and disables Undo even with pending edit");
+
+        // F33b: graph/layout.applyCanvasPreset with variant refuse mismatched figure sheets.
+        app.execute_command("graph.create", serde_json::json!({ "sheet_id": "g1", "data_sheet_id": "d1" })).expect("g1");
+        app.execute_command("layout.create", serde_json::json!({ "sheet_id": "l1", "title": "L1" })).expect("l1");
+        for (sheet, bad_cmd) in [("l1", "graph.applyCanvasPreset"), ("g1", "layout.applyCanvasPreset")] {
+            app.execute_command("sheet.select", serde_json::json!({ "sheet_id": sheet })).expect("select");
+            let mut bad = crate::egui_shell::PendingUiIntents::new();
+            super::push_menu_command_intent(&app, bad_cmd, Some("Slide16x9"), &mut bad);
+            assert!(bad.intents().iter().all(|it| !matches!(it, crate::egui_shell::UiIntent::UiCommand { .. })), "{bad_cmd} on {sheet}");
+        }
     }
 }

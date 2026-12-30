@@ -25,6 +25,8 @@ pub use menu_parity::{
     InWindowMenuItemParity, InWindowMenuNode, InWindowMenuSectionParity, collect_in_window_menu_sections, effective_menu_item_enabled,
     flatten_nodes_for_overflow, is_menu_item_visible, max_menu_nesting_depth, submenu_variants_for_command,
 };
+#[cfg(test)]
+pub(crate) use right_group::query_inline_search_items;
 #[allow(unused_imports)]
 pub(crate) use right_group::viewport_command_for_titlebar_double_click;
 
@@ -92,9 +94,12 @@ impl TopChromeEguiState {
 pub struct TopChromeLiveViews {
     pub(crate) text_selection: crate::control_io::ui_commands::SelectedTextToolbarState,
     pub layout_panel_reorder_enabled: bool,
+    pub info_remove_constant_enabled: bool,
+    pub has_pending_edit: bool,
     pub leading_collapsed_rail: bool,
     pub trailing_collapsed_rail: bool,
     pub row_titles_collapsed: bool,
+    pub launcher_open: bool,
     pub active_easter_egg: Option<crate::search_engine::SearchEasterEgg>,
 }
 
@@ -119,16 +124,50 @@ impl TopChromeLiveViews {
                 &views.center_stage.secondary_canvas_view,
                 focused_secondary,
             ),
+            info_remove_constant_enabled: crate::menus::tooltips::info_remove_constant_enabled_with_views(
+                doc,
+                &app.split,
+                &views.info_view,
+                &views.center_stage.secondary_info_view,
+                focused_secondary,
+            ),
+            has_pending_edit: views.has_pending_edit(doc),
             leading_collapsed_rail: views.leading_collapsed_rail,
             trailing_collapsed_rail: views.trailing_collapsed_rail,
             row_titles_collapsed: views.column_grid.row_titles_collapsed,
+            launcher_open: views.launcher_open,
             active_easter_egg: views.active_easter_egg,
         }
     }
 
     #[must_use]
+    pub(super) fn is_stage_hidden(&self, app: &UiApp) -> bool {
+        self.launcher_open || crate::control_io::host_routing::is_stage_hidden_by_overlay(app)
+    }
+
+    #[must_use]
     pub(super) fn ui_command_enabled(&self, app: &UiApp, command_id: &str) -> bool {
+        let stage_visible = !self.is_stage_hidden(app);
+        if !stage_visible && crate::menus::tooltips::command_requires_visible_stage(command_id) {
+            return false;
+        }
+        if let Some(clip_en) = crate::menus::tooltips::host_clipboard_command_enabled(app, command_id, stage_visible) {
+            return clip_en;
+        }
         match command_id {
+            "edit.undo" => {
+                let pending = self.has_pending_edit || app.egui_views.has_pending_edit(app.document());
+                stage_visible
+                    && (app.session().undo_depth() > 0 || pending)
+                    && crate::menus::tooltips::engine_command_ui_enabled(app.document(), command_id)
+            }
+            "edit.redo" => {
+                let pending = self.has_pending_edit || app.egui_views.has_pending_edit(app.document());
+                stage_visible
+                    && !pending
+                    && app.session().redo_depth() > 0
+                    && crate::menus::tooltips::engine_command_ui_enabled(app.document(), command_id)
+            }
             "ui.text.setFont"
             | "ui.text.setSize"
             | "ui.text.larger"
@@ -136,12 +175,19 @@ impl TopChromeLiveViews {
             | "ui.text.toggleBold"
             | "ui.text.toggleItalic"
             | "ui.text.toggleUnderline"
-            | "ui.text.setColor" => self.text_selection.enabled,
-            "ui.text.setAlign" => self.text_selection.align_enabled,
+            | "ui.text.setColor" => stage_visible && self.text_selection.enabled,
+            "ui.text.setAlign" => stage_visible && self.text_selection.align_enabled,
             "ui.layout.bringToFront" | "ui.layout.bringForward" | "ui.layout.sendBackward" | "ui.layout.sendToBack" => {
-                self.layout_panel_reorder_enabled
+                stage_visible && self.layout_panel_reorder_enabled
             }
-            _ => crate::menus::ui_command_enabled(app, command_id),
+            "ui.info.removeConstant" => stage_visible && self.info_remove_constant_enabled,
+            _ => {
+                if let Some(spec) = curvebook_engine::cmd::registry().get(command_id) {
+                    (spec.enabled)(app.session()) && crate::menus::tooltips::engine_command_ui_enabled(app.document(), command_id)
+                } else {
+                    crate::menus::ui_command_enabled(app, command_id)
+                }
+            }
         }
     }
 }
@@ -209,6 +255,7 @@ pub(super) struct Tier1PopupsInput<'a> {
     pub(super) tokens: &'a Tokens,
     pub(super) enabled: bool,
     pub(super) search_recents: &'a SearchRecents,
+    pub(super) live: TopChromeLiveViews,
 }
 
 #[derive(Clone, Copy)]
@@ -407,7 +454,7 @@ pub fn render_top_chrome(
         state.graph_type_hover_option_id = None;
     }
 
-    let popup_ctx = Tier1PopupsInput { app, tokens, enabled, search_recents: ctx_in.search_recents };
+    let popup_ctx = Tier1PopupsInput { app, tokens, enabled, search_recents: ctx_in.search_recents, live: ctx_in.live };
     if !enabled {
         state.split_menu_open = false;
         state.overflow_menu_open = false;

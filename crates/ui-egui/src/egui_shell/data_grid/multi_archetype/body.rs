@@ -425,7 +425,9 @@ fn render_single_multi_x_cell(
                 fstate.aux.set_single_x((row, subcol));
             }
         }
-        super::super::shared::push_select_x_if_needed(app, &ds.id, row, subcol, fstate.intents);
+        let anchor = fstate.aux.selected_x_anchor.unwrap_or((row, subcol));
+        let active = fstate.aux.selected_x_cell.unwrap_or((row, subcol));
+        super::super::shared::push_select_x_range_if_needed(app, &ds.id, anchor, active, fstate.intents);
         fstate.aux.active_role_menu_col = None;
         fstate.state.context_menu = None;
         set_grid_focus_active(body_ui, true);
@@ -448,9 +450,10 @@ fn render_single_multi_x_cell(
         if !fstate.aux.x_contains(row, subcol) {
             fstate.aux.set_single_x((row, subcol));
             super::super::shared::push_select_x_if_needed(app, &ds.id, row, subcol, fstate.intents);
-        } else if app.grid.active_cell_for_sheet(&ds.id).is_some() || app.grid.active_x_cell_for_sheet(&ds.id).is_none() {
-            let (xr, xs) = fstate.aux.selected_x_cell.unwrap_or((row, subcol));
-            super::super::shared::push_select_x_if_needed(app, &ds.id, xr, xs, fstate.intents);
+        } else {
+            let active = fstate.aux.selected_x_cell.unwrap_or((row, subcol));
+            let anchor = fstate.aux.selected_x_anchor.unwrap_or(active);
+            super::super::shared::push_select_x_range_if_needed(app, &ds.id, anchor, active, fstate.intents);
         }
         body_ui.ctx().request_repaint();
         fstate.state.context_menu = Some(ContextMenuState {

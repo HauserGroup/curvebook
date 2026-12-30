@@ -4159,17 +4159,21 @@ fn r31_5_toolbar_wired_controls_and_contextual_text_selection() -> TestRes {
     );
     assert!(check_duplicate_workspace_controls(driver.frame_meta()).is_empty());
 
-    // 3. Info: Remove Constant disabled when empty, enabled + removes when constant exists.
+    // 3. Info: Remove Constant disabled when unselected or empty, enabled + removes when a constant row is selected (`F26b`).
     select_sheet(&mut driver.state_mut().app, &info_id)?;
     driver.run_settled();
     let initial_consts = driver.state().app.document().info_sheet(&SheetId::from(info_id.as_str())).ok_or("missing info")?.constants.len();
+    assert!(!widget_enabled(&driver, "toolbar.info_remove_constant")?, "Remove Constant disabled when no row is selected");
     for _ in 0..initial_consts {
+        driver.click_widget_id("info.const.0")?;
         driver.click_widget_id("toolbar.info_remove_constant")?;
     }
     assert!(!widget_enabled(&driver, "toolbar.info_remove_constant")?, "Remove Constant disabled when empty");
     driver.click_widget_id("toolbar.info_add_constant")?;
     assert_eq!(driver.state().app.document().info_sheet(&SheetId::from(info_id.as_str())).ok_or("missing info")?.constants.len(), 1);
-    assert!(widget_enabled(&driver, "toolbar.info_remove_constant")?, "Remove Constant enabled when constant exists");
+    assert!(!widget_enabled(&driver, "toolbar.info_remove_constant")?, "Remove Constant disabled until constant row is selected");
+    driver.click_widget_id("info.const.0")?;
+    assert!(widget_enabled(&driver, "toolbar.info_remove_constant")?, "Remove Constant enabled when constant row is selected");
     driver.click_widget_id("toolbar.info_remove_constant")?;
     assert_eq!(driver.state().app.document().info_sheet(&SheetId::from(info_id.as_str())).ok_or("missing info")?.constants.len(), 0);
 

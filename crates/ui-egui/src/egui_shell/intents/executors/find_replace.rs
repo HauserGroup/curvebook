@@ -68,16 +68,22 @@ pub(super) fn apply_search_and_find_intent(app: &mut UiApp, intent: UiIntent) ->
             app.focus_widget_id = Some(format!("grid.cell.0.{col}.0"));
         }
         UiIntent::OpenSheetFind => {
-            let doc = app.session.document();
-            let target = doc.active_sheet_id.as_ref().filter(|sid| doc.data_sheet(sid).is_some() || doc.result_sheet(sid).is_some()).cloned();
-            if target.is_some() {
-                app.egui_views.sheet_find.open_for_sheet(target);
+            if !crate::control_io::host_routing::is_stage_hidden_by_overlay(app) {
+                let doc = app.session.document();
+                let sec_focused = app.egui_views.center_stage.focused_split_pane == crate::egui_shell::center_stage::SplitPaneSlot::Secondary;
+                let target =
+                    app.split.focused_pane_sheet(doc, sec_focused).filter(|sid| doc.data_sheet(sid).is_some() || doc.result_sheet(sid).is_some());
+                if target.is_some() {
+                    app.egui_views.sheet_find.open_for_sheet(target);
+                }
             }
         }
         UiIntent::CloseSheetFind => {
             app.egui_views.sheet_find.close();
             app.egui_views.column_grid.active_find_matches = None;
             app.egui_views.results_view.active_find_matches = None;
+            app.egui_views.center_stage.secondary_column_grid.active_find_matches = None;
+            app.egui_views.center_stage.secondary_results_view.active_find_matches = None;
         }
         UiIntent::RecordSearchRecent(item) => {
             app.egui_views.search_recents.record(&item);
@@ -216,10 +222,15 @@ pub(super) fn apply_find_replace_on_active_sheet(
     match_case: bool,
     match_entire_cell: bool,
 ) -> Result<UiIntentOutcome, EngineError> {
-    if find_query.is_empty() {
+    if find_query.is_empty() || crate::control_io::host_routing::is_stage_hidden_by_overlay(app) {
         return Ok(UiIntentOutcome::ShellUpdated);
     }
-    let Some(ds_id) = app.session.document().active_sheet_id.as_ref().filter(|id| app.session.document().data_sheet(id).is_some()).cloned() else {
+    let sec_focused = app.egui_views.center_stage.focused_split_pane == crate::egui_shell::center_stage::SplitPaneSlot::Secondary;
+    let Some(ds_id) = app
+        .split
+        .focused_pane_sheet(app.session.document(), sec_focused)
+        .filter(|id| app.session.document().data_sheet(id).is_some_and(|ds| !replace_all || !ds.frozen))
+    else {
         return Ok(UiIntentOutcome::ShellUpdated);
     };
     let query_lower = find_query.to_lowercase();

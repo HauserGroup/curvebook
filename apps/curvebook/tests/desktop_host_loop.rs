@@ -293,6 +293,7 @@ fn trackpad_magnify_pinch_zoom_inertial_coasting_and_clipboard() -> Result<(), B
     assert!(copied.contains("12.5") || copied.contains("38"));
 
     let _ = rt.window_mut(win)?.app_mut().execute_command("sheet.select", json!({ "sheet_id": "data-col" }))?;
+    rt.window_mut(win)?.app_mut().grid.select_single_for_sheet(&"data-col".into(), CellCoord::new(0, 0, 0).into());
     let paste_out = rt.dispatch(DesktopHostEvent::ClipboardPaste { window_id: win, text_override: Some(String::from("99.5\t101.25")) })?;
     assert!(paste_out.handled && paste_out.command_id.as_deref() == Some("table.paste"));
     let pasted = rt

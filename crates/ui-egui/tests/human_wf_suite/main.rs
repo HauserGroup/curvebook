@@ -28,5 +28,7 @@ mod human_wf_table_structure;
 mod human_wf_user_equations_and_options;
 mod info_sheet_create_pair_wf;
 mod linked_sheets_scope;
+mod visible_target_grid;
+mod visible_target_split;
 mod workflow_run_failure_png;
 mod xlsx_live_link_wf;

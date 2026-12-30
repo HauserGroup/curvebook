@@ -334,7 +334,7 @@ fn step_active_drag_selection(
             outcome.press_selected_x = true;
             if drag.last_emitted_x != Some(pair) {
                 drag.last_emitted_x = Some(pair);
-                push_select_x_if_needed(app, input.sheet_id, row, sx, fstate.intents);
+                push_select_x_range_if_needed(app, input.sheet_id, anchor, (row, sx), fstate.intents);
                 if !ui.ctx().will_discard() {
                     ui.ctx().request_repaint();
                 }
@@ -351,7 +351,7 @@ fn step_active_drag_selection(
             outcome.press_selected_x = true;
             if drag.last_emitted_x != Some(pair) {
                 drag.last_emitted_x = Some(pair);
-                push_select_x_if_needed(app, input.sheet_id, pair.1.0, pair.1.1, fstate.intents);
+                push_select_x_range_if_needed(app, input.sheet_id, pair.0, pair.1, fstate.intents);
                 if !ui.ctx().will_discard() {
                     ui.ctx().request_repaint();
                 }
@@ -525,11 +525,25 @@ pub(in crate::egui_shell::data_grid) fn push_select_x_if_needed(
     subcol: usize,
     intents: &mut PendingUiIntents,
 ) {
-    if app.grid.active_x_cell_for_sheet(sheet_id) != Some((row, subcol))
+    push_select_x_range_if_needed(app, sheet_id, (row, subcol), (row, subcol), intents);
+}
+
+pub(in crate::egui_shell::data_grid) fn push_select_x_range_if_needed(
+    app: &UiApp,
+    sheet_id: &SheetId,
+    anchor: (usize, usize),
+    active: (usize, usize),
+    intents: &mut PendingUiIntents,
+) {
+    if app.grid.active_x_range_for_sheet(sheet_id) != Some((anchor, active))
         || app.grid.active_cell_for_sheet(sheet_id).is_some()
         || !app.grid.selected_coords_for_sheet(sheet_id).is_empty()
     {
-        intents.push(UiIntent::SelectXCell { sheet_id: sheet_id.clone(), row, subcol });
+        if anchor == active {
+            intents.push(UiIntent::SelectXCell { sheet_id: sheet_id.clone(), row: active.0, subcol: active.1 });
+        } else {
+            intents.push(UiIntent::SelectXRange { sheet_id: sheet_id.clone(), anchor, active });
+        }
     }
 }
 

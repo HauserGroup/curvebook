@@ -19,7 +19,7 @@ use crate::inspect::ZLayer;
 #[path = "info_view_refs.rs"]
 mod refs;
 
-pub use refs::{InfoHookReference, InfoSheetRefIndex, count_constant_hook_references};
+pub use refs::{InfoConstantKind, InfoHookReference, InfoSheetRefIndex, count_constant_hook_references};
 pub(crate) use refs::{build_info_sheet_ref_index, is_valid_iso_date, resolve_hook_preview_with_file};
 use refs::{render_file_and_linked_sources_summary, render_formatted_markdown_preview, render_paired_data_table_row};
 
@@ -29,58 +29,11 @@ const MAX_SPLIT_RATIO: f32 = 0.62;
 const DIVIDER_VISUAL_W: f32 = 4.0;
 const DIVIDER_HIT_SLOP_W: f32 = 8.0;
 
-/// Value type selector for inline constant editing (`§8.4`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum InfoConstantKind {
-    #[default]
-    Auto,
-    Text,
-    Number,
-    Date,
-}
-
-impl InfoConstantKind {
-    const fn from_value(value: &ConstantValue) -> Self {
-        match value {
-            ConstantValue::Empty => Self::Auto,
-            ConstantValue::Number(_) => Self::Number,
-            ConstantValue::Text(_) => Self::Text,
-            ConstantValue::Date(_) => Self::Date,
-        }
-    }
-
-    const fn badge(self) -> &'static str {
-        match self {
-            Self::Auto => "AUTO",
-            Self::Text => "TXT",
-            Self::Number => "NUM",
-            Self::Date => "DATE",
-        }
-    }
-
-    const fn as_param(self) -> Option<&'static str> {
-        match self {
-            Self::Auto => None,
-            Self::Text => Some("text"),
-            Self::Number => Some("number"),
-            Self::Date => Some("date"),
-        }
-    }
-
-    const fn slug(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Text => "text",
-            Self::Number => "number",
-            Self::Date => "date",
-        }
-    }
-}
-
 /// Persistent `egui_shell` editor state for `InfoSheet` (`R15.3`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct InfoViewEguiState {
     pub selected_row: Option<usize>,
+    pub selected_sheet_id: Option<SheetId>,
     pub editing_sheet_id: Option<SheetId>,
     pub editing_key: Option<String>,
     pub editing_value: String,
@@ -103,6 +56,7 @@ impl Default for InfoViewEguiState {
     fn default() -> Self {
         Self {
             selected_row: None,
+            selected_sheet_id: None,
             editing_sheet_id: None,
             editing_key: None,
             editing_value: String::new(),
@@ -121,6 +75,21 @@ impl Default for InfoViewEguiState {
 }
 
 impl InfoViewEguiState {
+    pub fn select_row_for_sheet(&mut self, sheet_id: &SheetId, row: usize) {
+        self.selected_row = Some(row);
+        self.selected_sheet_id = Some(sheet_id.clone());
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selected_row = None;
+        self.selected_sheet_id = None;
+    }
+
+    #[must_use]
+    pub fn selected_row_for_sheet(&self, sheet_id: &SheetId) -> Option<usize> {
+        if self.selected_sheet_id.as_ref() == Some(sheet_id) { self.selected_row } else { None }
+    }
+
     /// Flush any uncommitted notes edits for the currently tracked Info sheet before switching or saving.
     pub fn flush_pending_notes(&mut self, doc: &ProjectDocument, intents: &mut PendingUiIntents) {
         if self.notes_dirty
@@ -188,6 +157,7 @@ impl InfoViewEguiState {
     /// Clear transient note and constant-editing drafts when the underlying project or history
     /// changes (`project.new`, `project.open`, `project.restoreCheckpoint`, `edit.undo`, `edit.redo`).
     pub(crate) fn reset_project_drafts(&mut self) {
+        self.clear_selection();
         self.notes_draft = None;
         self.notes_dirty = false;
         self.notes_focus_seen = false;
@@ -404,7 +374,7 @@ fn render_constants_pane(
                     let new_name = next_unused_constant_name(info);
                     intents
                         .push_engine("info.setConstant", json!({ "sheet_id": info.id.as_str(), "name": new_name, "value": serde_json::Value::Null }));
-                    state.selected_row = Some(info.constants.len());
+                    state.select_row_for_sheet(&info.id, info.constants.len());
                     begin_constant_edit(
                         doc,
                         state,
@@ -458,7 +428,7 @@ fn render_constants_pane(
                 for (idx, constant) in info.constants.iter().enumerate() {
                     let norm = constant.name.trim().to_ascii_lowercase();
                     let refs: &[InfoHookReference] = ref_index.as_ref().and_then(|index| index.by_constant.get(&norm)).map_or(&[], Vec::as_slice);
-                    let is_selected = state.selected_row == Some(idx);
+                    let is_selected = state.selected_row_for_sheet(&info.id) == Some(idx);
                     let is_editing = state.editing_sheet_id.as_ref().is_none_or(|sid| sid == &info.id)
                         && state.editing_key.as_deref().is_some_and(|k| k.eq_ignore_ascii_case(&constant.name));
                     if !refs.is_empty() {
@@ -545,7 +515,7 @@ fn render_constants_pane(
                                 flush_dirty_notes_if_needed(doc, &info.id, &draft_text, &mut state.notes_dirty, intents, true);
                                 state.notes_focus_seen = false;
                             }
-                            state.selected_row = Some(idx);
+                            state.select_row_for_sheet(&info.id, idx);
                             intents.push_engine("sheet.select", json!({ "sheet_id": refs[0].target_sheet_id.as_str() }));
                         }
                     } else {
@@ -575,16 +545,16 @@ fn render_constants_pane(
                         },
                     );
                     if row_resp.double_clicked() && enabled {
-                        state.selected_row = Some(idx);
+                        state.select_row_for_sheet(&info.id, idx);
                         intents.push(crate::egui_shell::UiIntent::OpenInspector);
                         begin_constant_edit(doc, state, &info.id, constant, locale_preset, intents);
                     } else if row_resp.clicked() && enabled {
                         state.flush_pending_constant(doc, locale_preset, intents);
                         intents.push(crate::egui_shell::UiIntent::OpenInspector);
-                        if state.selected_row == Some(idx) {
+                        if state.selected_row_for_sheet(&info.id) == Some(idx) {
                             begin_constant_edit(doc, state, &info.id, constant, locale_preset, intents);
                         } else {
-                            state.selected_row = Some(idx);
+                            state.select_row_for_sheet(&info.id, idx);
                         }
                     }
                     if name_elided {
@@ -941,7 +911,7 @@ fn sync_notes_draft_with_sheet(
         state.notes_dirty = false;
         state.notes_focus_seen = false;
         state.clear_constant_edit_state();
-        state.selected_row = None;
+        state.clear_selection();
     } else if !state.notes_dirty
         && let Some((_, text)) = state.notes_draft.as_mut()
         && text != &info.notes_markdown

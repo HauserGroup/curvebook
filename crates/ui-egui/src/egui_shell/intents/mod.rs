@@ -138,6 +138,11 @@ pub enum UiIntent {
         row: usize,
         subcol: usize,
     },
+    SelectXRange {
+        sheet_id: SheetId,
+        anchor: (usize, usize),
+        active: (usize, usize),
+    },
     ExtendGridSelection {
         sheet_id: Option<SheetId>,
         coord: curvebook_tools::GridCellCoord,
@@ -1051,6 +1056,7 @@ impl UiIntent {
             | Self::SetUiScale(_)
             | Self::SelectGridCell { .. }
             | Self::SelectXCell { .. }
+            | Self::SelectXRange { .. }
             | Self::ExtendGridSelection { .. }
             | Self::ToggleGridCell { .. }
             | Self::SetRowTitlesCollapsed { .. }

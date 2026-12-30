@@ -495,3 +495,57 @@ fn analyze_dialog_discoverability_keywords_stay_searchable() {
         assert!(az.ordered_matching_entries().iter().any(|i| i.id == expected_id), "expected `{expected_id}` for `{kw}` on {tk:?}");
     }
 }
+
+#[test]
+fn f26b_recents_and_quick_search_track_info_constant_selection_and_overlays() {
+    use curvebook_doc::{ConstantValue, InfoConstant, InfoSheet, ProjectDocument, SheetId};
+    use curvebook_engine::Session;
+
+    let mut doc = ProjectDocument::new("Info Search").expect("doc");
+    let mut info = InfoSheet::new_preseeded("info-1", "Info 1").expect("info");
+    info.constants = vec![InfoConstant::new("Alpha", ConstantValue::Number(1.0), None).expect("c1")];
+    doc.add_info_sheet(info).expect("add info");
+    doc.select_in_navigator(&SheetId::new("info-1")).expect("select info-1");
+    let mut app = crate::UiApp::from_session(Session::from_document(doc));
+
+    let mut recents = SearchRecents::new();
+    recents.record(&UnifiedSearchItem {
+        kind: UnifiedSearchKind::Command,
+        title: String::from("Remove Constant"),
+        subtitle: String::from("Change / Remove Constant"),
+        category_badge: String::from("Command"),
+        shortcut: String::new(),
+        match_spans: Vec::new(),
+        enabled: true,
+        score: 100,
+        action: UnifiedSearchAction::RunCommand { command_id: String::from("ui.info.removeConstant"), is_ui_command: true },
+        completion_text: String::from("Remove Constant"),
+    });
+
+    let find_enabled = |items: &[UnifiedSearchItem]| {
+        items
+            .iter()
+            .find(|i| matches!(&i.action, UnifiedSearchAction::RunCommand { command_id, .. } if command_id == "ui.info.removeConstant"))
+            .map(|i| i.enabled)
+    };
+
+    let mut cache = UnifiedQueryCache::default();
+    // Unselected Info sheet: both recents query and inline Quick Search must report disabled.
+    assert_eq!(find_enabled(&cache.query(&app, "", 10, &recents)), Some(false));
+    let live_unselected = crate::egui_shell::top_chrome::TopChromeLiveViews::from_app_and_views(&app, &app.egui_views);
+    assert_eq!(find_enabled(&crate::egui_shell::top_chrome::query_inline_search_items(&app, live_unselected, &mut cache, "", &recents)), Some(false));
+
+    // Selecting row 0 must immediately enable in recents and inline Quick Search (even with views moved out).
+    app.egui_views.info_view.select_row_for_sheet(&SheetId::new("info-1"), 0);
+    assert_eq!(find_enabled(&cache.query(&app, "", 10, &recents)), Some(true));
+    let live_selected = crate::egui_shell::top_chrome::TopChromeLiveViews::from_app_and_views(&app, &app.egui_views);
+    let moved_views = std::mem::take(&mut app.egui_views);
+    assert_eq!(find_enabled(&crate::egui_shell::top_chrome::query_inline_search_items(&app, live_selected, &mut cache, "", &recents)), Some(true));
+    app.egui_views = moved_views;
+
+    // Portfolio Gallery overlay disables ui.info.removeConstant even when row 0 is selected.
+    app.nav.gallery.open = true;
+    assert_eq!(find_enabled(&cache.query(&app, "", 10, &recents)), Some(false));
+    let live_overlay = crate::egui_shell::top_chrome::TopChromeLiveViews::from_app_and_views(&app, &app.egui_views);
+    assert_eq!(find_enabled(&crate::egui_shell::top_chrome::query_inline_search_items(&app, live_overlay, &mut cache, "", &recents)), Some(false));
+}

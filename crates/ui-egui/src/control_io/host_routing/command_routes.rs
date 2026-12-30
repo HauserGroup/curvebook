@@ -19,8 +19,10 @@ use super::context_params::{
     default_info_create_params, shared_engine_to_ui_route,
 };
 use super::sheet_targets::{
-    active_data_sheet_id, resolve_any_sheet_id, resolve_data_sheet_id, resolve_graph_sheet_id, resolve_info_sheet_id, resolve_layout_sheet_id,
-    resolve_mv_sheet_id, resolve_renderable_sheet_id, resolve_result_sheet_id, sheet_id_obj_or_empty,
+    active_data_sheet_id, active_graph_sheet_id, active_layout_sheet_id, active_mv_sheet_id, active_renderable_sheet_id, active_result_sheet_id,
+    has_blocking_stage_modal_except_import_wizard, is_sheet_stage_interactive, is_stage_hidden_by_overlay, resolve_any_sheet_id,
+    resolve_data_sheet_id, resolve_graph_sheet_id, resolve_info_sheet_id, resolve_layout_sheet_id, resolve_renderable_sheet_id,
+    resolve_result_sheet_id, sheet_id_obj_or_empty,
 };
 
 /// Interactive dialog, wizard, or inline editor opened directly on [`UiApp`] when a menu/shortcut
@@ -104,10 +106,52 @@ pub fn resolve_host_command_route(app: &UiApp, session_file_path: Option<&Path>,
     if let Some(btn) = TOOLBAR_BUTTONS.iter().find(|b| b.id == base_cmd) {
         return resolve_host_command_route(app, session_file_path, btn.command_id);
     }
+    if !is_sheet_stage_interactive(app) && crate::menus::tooltips::command_requires_visible_stage(base_cmd) && base_cmd != "table.pasteLink" {
+        return Err(crate::menus::tooltips::command_disabled_reason_for_app(app, base_cmd).to_owned());
+    }
     let doc = app.document();
 
     if let Some(route) = resolve_host_or_ui_route(app, doc, base_cmd, variant)? {
         return Ok(route);
+    }
+    match base_cmd {
+        "table.setCalculatedVariable" => {
+            let id = shown_mv_table_for_command(app, doc, base_cmd)?;
+            return Ok(HostCommandRoute::ui_sheet("ui.table.openFormulaBar", Some(id)));
+        }
+        "table.convertArchetype" | "table.setSubcolumnMode" => {
+            let id = shown_table_for_cell_command(app, doc, base_cmd)?;
+            return Ok(HostCommandRoute::ui_sheet("ui.table.convertArchetype.open", Some(id)));
+        }
+        "table.randomSampleRows" => {
+            let id = active_data_sheet_id(doc).ok_or_else(|| crate::menus::tooltips::command_disabled_reason_for_app(app, base_cmd).to_owned())?;
+            return Ok(HostCommandRoute::ui("ui.table.randomSampleRows", json!({ "source_sheet_id": id.as_str() })));
+        }
+        "graph.applyCanvasPreset" => {
+            let id = active_graph_sheet_id(doc)
+                .filter(|id| !doc.is_sheet_frozen(id))
+                .ok_or_else(|| crate::menus::tooltips::command_disabled_reason_for_app(app, base_cmd).to_owned())?;
+            return Ok(HostCommandRoute::ui("ui.canvas.applyPreset", build_canvas_preset_params(Some(id), variant, "SingleColumn88mm")));
+        }
+        "graph.addAnnotation" => {
+            let id = active_graph_sheet_id(doc)
+                .filter(|id| !doc.is_sheet_frozen(id))
+                .ok_or_else(|| crate::menus::tooltips::command_disabled_reason_for_app(app, base_cmd).to_owned())?;
+            return Ok(HostCommandRoute::ui_sheet("ui.graph.insertModelEquation", Some(id)));
+        }
+        "layout.applyCanvasPreset" => {
+            let id = active_layout_sheet_id(doc)
+                .filter(|id| !doc.is_sheet_frozen(id))
+                .ok_or_else(|| crate::menus::tooltips::command_disabled_reason_for_app(app, base_cmd).to_owned())?;
+            return Ok(HostCommandRoute::ui("ui.canvas.applyPreset", build_canvas_preset_params(Some(id), variant, "DoubleColumn180mm")));
+        }
+        "layout.addPanel" => {
+            let id = active_layout_sheet_id(doc)
+                .filter(|id| !doc.is_sheet_frozen(id))
+                .ok_or_else(|| crate::menus::tooltips::command_disabled_reason_for_app(app, base_cmd).to_owned())?;
+            return Ok(HostCommandRoute::ui_sheet("ui.layout.composer.open", Some(id)));
+        }
+        _ => {}
     }
     if let Some((ui_cmd, params)) = shared_engine_to_ui_route(doc, base_cmd, variant) {
         return Ok(HostCommandRoute::UiCommand { ui_command_id: ui_cmd, params });
@@ -147,7 +191,8 @@ fn resolve_host_or_ui_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str, 
         "edit.copy" => HostCommandRoute::host("edit.copy"),
         "ui.clipboard.copyForSlides" => HostCommandRoute::host("ui.clipboard.copyForSlides"),
         "edit.paste" => HostCommandRoute::host("edit.paste"),
-        "edit.copyGraphStyle" | "edit.pasteGraphStyle" => HostCommandRoute::ui_sheet(base_cmd, resolve_graph_sheet_id(doc)),
+        "edit.copyGraphStyle" => HostCommandRoute::ui_sheet(base_cmd, resolve_graph_sheet_id(doc)),
+        "edit.pasteGraphStyle" => HostCommandRoute::ui_sheet(base_cmd, active_graph_sheet_id(doc)),
         "ui.links.refreshExternal" | "ui.links.authorizeExternal" => HostCommandRoute::ui(base_cmd, json!({})),
         "ui.links.relinkExternal" => HostCommandRoute::ui_sheet(base_cmd, resolve_external_linked_sheet_id(doc)),
         "ui.links.unlinkRegion" => HostCommandRoute::ui_sheet(base_cmd, active_data_sheet_id(doc)),
@@ -162,14 +207,24 @@ fn resolve_host_or_ui_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str, 
             _ => HostCommandRoute::ui("ui.split.toggle", json!({})),
         },
         "ui.inspector.openAxes" => HostCommandRoute::ui_sheet("ui.inspector.openAxes", resolve_graph_sheet_id(doc)),
-        "ui.graph.updateFigureStyle" => HostCommandRoute::ui_sheet("ui.graph.updateFigureStyle", resolve_renderable_sheet_id(doc)),
+        "ui.graph.updateFigureStyle" => HostCommandRoute::ui_sheet("ui.graph.updateFigureStyle", active_renderable_sheet_id(doc)),
+        "ui.layout.distribute" => HostCommandRoute::ui_sheet("ui.layout.distribute", active_layout_sheet_id(doc)),
+        "ui.result.appendClusterColumn" => HostCommandRoute::ui_sheet("ui.result.appendClusterColumn", active_result_sheet_id(doc)),
+        "ui.table.convertArchetype.open" => HostCommandRoute::ui_sheet("ui.table.convertArchetype.open", active_data_sheet_id(doc)),
+        "ui.table.randomSampleRows" => HostCommandRoute::ui(
+            "ui.table.randomSampleRows",
+            active_data_sheet_id(doc).map_or_else(|| json!({}), |id| json!({ "source_sheet_id": id.as_str() })),
+        ),
         "ui.canvas.applyPreset" => {
-            HostCommandRoute::ui("ui.canvas.applyPreset", build_canvas_preset_params(resolve_renderable_sheet_id(doc), variant, "SingleColumn88mm"))
+            let id = active_renderable_sheet_id(doc)
+                .filter(|id| !doc.is_sheet_frozen(id))
+                .ok_or_else(|| crate::menus::tooltips::command_disabled_reason_for_app(app, base_cmd).to_owned())?;
+            HostCommandRoute::ui("ui.canvas.applyPreset", build_canvas_preset_params(Some(id), variant, "SingleColumn88mm"))
         }
         "ui.shortcut.set" => HostCommandRoute::dialog(HostDialogOpener::CommandPalette, None, Some("shortcut")),
         "ui.brush.point" => HostCommandRoute::ui("ui.brush.point", build_brush_point_params(app, false)),
         "ui.result.applyRemediation" => HostCommandRoute::ui_sheet("ui.result.inspectDiagnostics", resolve_result_sheet_id(doc)),
-        "ui.table.openFormulaBar" => HostCommandRoute::ui_sheet("ui.table.openFormulaBar", resolve_mv_sheet_id(doc)),
+        "ui.table.openFormulaBar" => HostCommandRoute::ui_sheet("ui.table.openFormulaBar", Some(shown_mv_table_for_command(app, doc, base_cmd)?)),
         "ui.event.dispatch" => HostCommandRoute::ui(
             "ui.event.dispatch",
             json!({
@@ -245,32 +300,52 @@ fn build_sheet_reorder_params(doc: &ProjectDocument) -> Result<Value, String> {
 fn resolve_table_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str) -> Result<Option<HostCommandRoute>, String> {
     let route = match base_cmd {
         "table.exclusionAuditReport" | "table.simulateXy" => HostCommandRoute::engine(base_cmd, json!({})),
-        "table.setCell" | "table.setCells" | "table.setXCells" | "table.clearCells" | "table.excludeCells" | "table.duplicateColumn" => {
+        "table.clearCells" => {
+            let id = shown_table_for_cell_command(app, doc, base_cmd)?;
+            if app.grid.active_x_range_for_sheet(&id).is_some()
+                && doc.data_sheet(&id).is_some_and(|ds| matches!(ds.archetype, TableArchetype::Xy(_) | TableArchetype::Survival(_)))
+            {
+                HostCommandRoute::ui_sheet("ui.table.clear", Some(id))
+            } else {
+                HostCommandRoute::engine(base_cmd, build_table_context_params(app, doc, base_cmd)?)
+            }
+        }
+        "table.setCell" | "table.setCells" | "table.setXCells" | "table.excludeCells" | "table.duplicateColumn" => {
             HostCommandRoute::engine(base_cmd, build_table_context_params(app, doc, base_cmd)?)
         }
-        "table.insertRows" | "table.insertColumn" => HostCommandRoute::ui_sheet("ui.table.insertColumnOrRows.open", resolve_data_sheet_id(doc)),
-        "table.fillSeries" => HostCommandRoute::ui_sheet("ui.table.fillSeries.open", resolve_data_sheet_id(doc)),
-        "table.deleteRows" => HostCommandRoute::ui_sheet("ui.table.deleteRows", active_data_sheet_id(doc)),
-        "table.deleteColumns" => HostCommandRoute::ui_sheet("ui.table.deleteColumns", active_data_sheet_id(doc)),
-        "table.reverseRows" => HostCommandRoute::ui_sheet("ui.table.reverseRows", active_data_sheet_id(doc)),
-        "table.unlinkCalculatedVariable" => HostCommandRoute::dialog(HostDialogOpener::CommandPalette, resolve_mv_sheet_id(doc), Some(base_cmd)),
-        "table.setVariableRole" | "table.recodeLevels" | "table.setCategoricalOrder" => {
-            HostCommandRoute::dialog(HostDialogOpener::VariablesDialog, resolve_mv_sheet_id(doc), None)
+        "table.insertRows" | "table.insertColumn" => {
+            HostCommandRoute::ui_sheet("ui.table.insertColumnOrRows.open", Some(shown_table_for_cell_command(app, doc, base_cmd)?))
         }
-        "table.paste" => HostCommandRoute::dialog(HostDialogOpener::ImportWizardPaste, active_data_sheet_id(doc), None),
+        "table.fillSeries" => HostCommandRoute::ui_sheet("ui.table.fillSeries.open", Some(shown_table_for_cell_command(app, doc, base_cmd)?)),
+        "table.deleteRows" => HostCommandRoute::ui_sheet("ui.table.deleteRows", Some(shown_table_for_cell_command(app, doc, base_cmd)?)),
+        "table.deleteColumns" => HostCommandRoute::ui_sheet("ui.table.deleteColumns", Some(shown_table_for_cell_command(app, doc, base_cmd)?)),
+        "table.reverseRows" => HostCommandRoute::ui_sheet("ui.table.reverseRows", Some(shown_table_for_cell_command(app, doc, base_cmd)?)),
+        "table.unlinkCalculatedVariable" => {
+            let id = shown_mv_table_for_command(app, doc, base_cmd)?;
+            HostCommandRoute::dialog(HostDialogOpener::CommandPalette, Some(id), Some(base_cmd))
+        }
+        "table.setVariableRole" | "table.recodeLevels" | "table.setCategoricalOrder" => {
+            let id = shown_mv_table_for_command(app, doc, base_cmd)?;
+            HostCommandRoute::dialog(HostDialogOpener::VariablesDialog, Some(id), None)
+        }
+        "table.paste" => HostCommandRoute::dialog(HostDialogOpener::ImportWizardPaste, Some(shown_table_for_cell_command(app, doc, base_cmd)?), None),
         "table.sortRows" => {
-            let Some(ds) = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)) else {
-                return Err(String::from("Select a Data table first"));
-            };
-            if ds.frozen {
-                return Err(String::from("Data sheet is frozen (read-only)."));
-            }
-            if ds.archetype.row_count() < 2 {
-                return Err(String::from("At least 2 rows are required to sort."));
+            let id = shown_table_for_cell_command(app, doc, base_cmd)?;
+            let ds = doc.data_sheet(&id).ok_or_else(|| format!("data sheet `{id}` not found"))?;
+            if let Some(reason) = crate::menus::tooltips::sort_rows_disabled_reason_for_sheet(ds) {
+                return Err(reason.to_owned());
             }
             HostCommandRoute::engine("table.sortRows", build_sort_rows_params(app, "table.sortRows", None))
         }
-        "table.pasteLink" => HostCommandRoute::dialog(HostDialogOpener::ImportWizardPasteLink, active_data_sheet_id(doc), None),
+        "table.pasteLink" => {
+            if is_stage_hidden_by_overlay(app)
+                || has_blocking_stage_modal_except_import_wizard(app)
+                || doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| ds.frozen)
+            {
+                return Err(crate::menus::tooltips::command_disabled_reason_for_app(app, base_cmd).to_owned());
+            }
+            HostCommandRoute::dialog(HostDialogOpener::ImportWizardPasteLink, active_data_sheet_id(doc), None)
+        }
         "table.relinkSource" => HostCommandRoute::ui_sheet("ui.links.relinkExternal", resolve_external_linked_sheet_id(doc)),
         "table.importXlsx" | "table.importCsv" => HostCommandRoute::dialog(HostDialogOpener::ImportDataPreview, active_data_sheet_id(doc), None),
         "table.importPrism" | "table.importPzfx" => {
@@ -283,10 +358,14 @@ fn resolve_table_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str) -> Re
         | "table.setRowTitlesExpanded"
         | "table.setColumnDesignHint"
         | "table.setXyMode"
-        | "table.setGroupedStructure" => HostCommandRoute::dialog(HostDialogOpener::CommandPalette, resolve_data_sheet_id(doc), Some(base_cmd)),
+        | "table.setGroupedStructure" => HostCommandRoute::dialog(HostDialogOpener::CommandPalette, active_data_sheet_id(doc), Some(base_cmd)),
         "table.setDisplayDecimals" => {
+            let id = shown_table_for_cell_command(app, doc, base_cmd)?;
+            if doc.data_sheet(&id).is_some_and(|ds| matches!(ds.archetype, TableArchetype::Nested(_))) {
+                return Err(format!("sheet `{id}` does not support `table.setDisplayDecimals`"));
+            }
             return required_sheet_engine_route(
-                resolve_data_sheet_id(doc),
+                Some(id),
                 || String::from("no data sheet available for `table.setDisplayDecimals`"),
                 "table.setDisplayDecimals",
             );
@@ -313,10 +392,23 @@ fn first_editable_col_idx(ds: &curvebook_doc::DataSheet) -> usize {
     0
 }
 
-/// The data table on screen that a cell command acts on. A table that is not shown is never a target, because the
-/// user could not see which cells change.
+/// The data table on screen that a cell command acts on. A table that is not shown — or is hidden
+/// behind Welcome Hub, Launcher, Portfolio Gallery, or an open blocking modal — is never a target.
 fn shown_table_for_cell_command(app: &UiApp, doc: &ProjectDocument, cmd: &str) -> Result<SheetId, String> {
+    if !is_sheet_stage_interactive(app) {
+        return Err(crate::menus::tooltips::command_disabled_reason_for_app(app, cmd).to_owned());
+    }
     active_data_sheet_id(doc)
+        .filter(|id| !doc.is_sheet_frozen(id))
+        .ok_or_else(|| crate::menus::tooltips::command_disabled_reason_for_app(app, cmd).to_owned())
+}
+
+/// The active unfrozen `MultipleVariables` table on screen for MV-only commands.
+fn shown_mv_table_for_command(app: &UiApp, doc: &ProjectDocument, cmd: &str) -> Result<SheetId, String> {
+    if !is_sheet_stage_interactive(app) {
+        return Err(crate::menus::tooltips::command_disabled_reason_for_app(app, cmd).to_owned());
+    }
+    active_mv_sheet_id(doc)
         .filter(|id| !doc.is_sheet_frozen(id))
         .ok_or_else(|| crate::menus::tooltips::command_disabled_reason_for_app(app, cmd).to_owned())
 }
@@ -333,12 +425,26 @@ fn build_table_exclude_cells_params(app: &UiApp, doc: &ProjectDocument) -> Resul
     if total_rows == 0 || total_cols == 0 {
         return Err(format!("data sheet `{id}` has no data cells for `table.excludeCells`"));
     }
-    if let Some((x_row, x_subcol)) = app.grid.active_x_cell_for_sheet(&id)
+    if let Some(((ar, asub), (xr, xsub))) = app.grid.active_x_range_for_sheet(&id)
         && matches!(ds.archetype, TableArchetype::Xy(_) | TableArchetype::Survival(_))
     {
-        let row = x_row.min(total_rows - 1);
-        let cur_excl = ds.x_or_time_cell(row, x_subcol).is_some_and(|c| c.excluded);
-        return Ok(json!({ "sheet_id": id.as_str(), "target": "x", "row": row, "subcol": x_subcol, "excluded": !cur_excl }));
+        let r0 = ar.min(xr).min(total_rows - 1);
+        let r1 = ar.max(xr).min(total_rows - 1);
+        let s0 = asub.min(xsub);
+        let s1 = asub.max(xsub);
+        let cur_excl = ds.x_or_time_cell(r0, s0).is_some_and(|c| c.excluded);
+        if r0 == r1 && s0 == s1 {
+            return Ok(json!({ "sheet_id": id.as_str(), "target": "x", "row": r0, "subcol": s0, "excluded": !cur_excl }));
+        }
+        return Ok(json!({
+            "sheet_id": id.as_str(),
+            "target": "x",
+            "row_start": r0,
+            "row_end": r1,
+            "subcol_start": s0,
+            "subcol_end": s1,
+            "excluded": !cur_excl,
+        }));
     }
     if let Some(selection) = resolve_grid_selection(app, ds)
         && let Some(first) = selection.first_coord()
@@ -380,7 +486,18 @@ pub(crate) fn build_table_context_params(app: &UiApp, doc: &ProjectDocument, cmd
     let subcol = active.subcol.min(max_subcol);
 
     match cmd {
-        "table.duplicateColumn" => Ok(json!({ "sheet_id": id.as_str(), "col": col })),
+        "table.duplicateColumn" => {
+            let selected_col = app
+                .grid
+                .active_cell_for_sheet(&id)
+                .map(|c| c.col)
+                .or_else(|| resolve_grid_selection(app, ds).and_then(|s| s.first_coord()).map(|c| c.col));
+            let Some(sel_col) = selected_col else {
+                return Err(no_cells_selected_reason(app));
+            };
+            let sel_col = if sel_col < total_cols { sel_col } else { fallback_col };
+            Ok(json!({ "sheet_id": id.as_str(), "col": sel_col }))
+        }
         "table.setCell" => {
             let existing = ds.cell(CellCoord::new(row, col, subcol)).map_or(Value::Null, |c| cell_value_to_json(&c.value));
             Ok(json!({ "sheet_id": id.as_str(), "row": row, "col": col, "subcol": subcol, "value": existing }))
@@ -433,54 +550,91 @@ fn resolve_analysis_export_graph_layout_info_route(doc: &ProjectDocument, base_c
                 return Err(String::from("no graph, layout, or result sheet available for `export.docx`"));
             }
         }
-        "graph.applyStyle" => HostCommandRoute::ui_sheet("edit.pasteGraphStyle", resolve_graph_sheet_id(doc)),
+        "graph.applyStyle" => HostCommandRoute::ui_sheet("edit.pasteGraphStyle", active_graph_sheet_id(doc)),
         "graph.applyStyleFrom" => HostCommandRoute::dialog(HostDialogOpener::ApplyStyleFrom, resolve_graph_sheet_id(doc), None),
         "sheet.applyPipeline" => HostCommandRoute::dialog(HostDialogOpener::ApplyPipeline, resolve_data_sheet_id(doc), None),
-        "graph.updateFigureStyle" | "graph.restoreAdvisories" => {
-            let id = resolve_graph_sheet_id(doc).ok_or_else(|| format!("no graph sheet available for `{base_cmd}`"))?;
+        "graph.updateFigureStyle" => {
+            let id = active_renderable_sheet_id(doc)
+                .filter(|id| !doc.is_sheet_frozen(id))
+                .ok_or_else(|| format!("no active editable graph or layout sheet available for `{base_cmd}`"))?;
+            HostCommandRoute::engine(base_cmd, json!({ "sheet_id": id.as_str() }))
+        }
+        "graph.restoreAdvisories" => {
+            let id = active_graph_sheet_id(doc)
+                .filter(|id| !doc.is_sheet_frozen(id))
+                .ok_or_else(|| format!("no active editable graph sheet available for `{base_cmd}`"))?;
             HostCommandRoute::engine(base_cmd, json!({ "sheet_id": id.as_str() }))
         }
         "graph.dismissAdvisory" => {
-            let id = resolve_graph_sheet_id(doc).ok_or_else(|| String::from("no graph sheet available for `graph.dismissAdvisory`"))?;
+            let id = active_graph_sheet_id(doc)
+                .filter(|id| !doc.is_sheet_frozen(id))
+                .ok_or_else(|| String::from("no active editable graph sheet available for `graph.dismissAdvisory`"))?;
             HostCommandRoute::engine("graph.dismissAdvisory", json!({ "sheet_id": id.as_str(), "code": "advisory_overplotting" }))
         }
         "graph.setDirectLabelOffset" => {
-            let id = resolve_graph_sheet_id(doc).ok_or_else(|| String::from("no graph sheet available for `graph.setDirectLabelOffset`"))?;
+            let id = active_graph_sheet_id(doc)
+                .filter(|id| !doc.is_sheet_frozen(id))
+                .ok_or_else(|| String::from("no active editable graph sheet available for `graph.setDirectLabelOffset`"))?;
             HostCommandRoute::engine("graph.setDirectLabelOffset", json!({ "sheet_id": id.as_str(), "series_index": 0, "offset_pt": [0.0, 0.0] }))
         }
         "graph.linkAxes" => {
-            let id = resolve_graph_sheet_id(doc).ok_or_else(|| String::from("no graph sheet available for `graph.linkAxes`"))?;
+            let id = active_graph_sheet_id(doc)
+                .filter(|id| !doc.is_sheet_frozen(id))
+                .ok_or_else(|| String::from("no active editable graph sheet available for `graph.linkAxes`"))?;
             HostCommandRoute::engine("graph.linkAxes", json!({ "axis": "y", "sheet_ids": [id.as_str()] }))
         }
         "graph.unlinkAxes" => {
-            let id = resolve_graph_sheet_id(doc).ok_or_else(|| String::from("no graph sheet available for `graph.unlinkAxes`"))?;
+            let id = active_graph_sheet_id(doc)
+                .filter(|id| !doc.is_sheet_frozen(id))
+                .ok_or_else(|| String::from("no active editable graph sheet available for `graph.unlinkAxes`"))?;
             HostCommandRoute::engine("graph.unlinkAxes", json!({ "sheet_id": id.as_str(), "axis": "y" }))
         }
         "edit.pasteResultTable" => {
             let src = resolve_result_sheet_id(doc).ok_or_else(|| String::from("no result sheet available for `edit.pasteResultTable`"))?;
-            let target =
-                resolve_renderable_sheet_id(doc).ok_or_else(|| String::from("no graph or layout sheet available for `edit.pasteResultTable`"))?;
+            let target = active_renderable_sheet_id(doc)
+                .filter(|id| !doc.is_sheet_frozen(id))
+                .ok_or_else(|| String::from("no active editable graph or layout sheet available for `edit.pasteResultTable`"))?;
             HostCommandRoute::engine("edit.pasteResultTable", json!({ "source_sheet_id": src.as_str(), "target_sheet_id": target.as_str() }))
         }
         "edit.pasteImage" => HostCommandRoute::dialog(HostDialogOpener::CommandPalette, resolve_renderable_sheet_id(doc), Some(base_cmd)),
-        "graph.insertImage" => HostCommandRoute::dialog(HostDialogOpener::CommandPalette, resolve_graph_sheet_id(doc), Some(base_cmd)),
+        "graph.insertImage" => {
+            let target = active_graph_sheet_id(doc).ok_or_else(|| String::from("no active graph sheet available for `graph.insertImage`"))?;
+            if doc.is_sheet_frozen(&target) {
+                return Err(String::from("target graph sheet is frozen for `graph.insertImage`"));
+            }
+            HostCommandRoute::dialog(HostDialogOpener::CommandPalette, Some(target), Some(base_cmd))
+        }
         "graph.updateImage" => HostCommandRoute::ui_sheet("ui.image.format.open", resolve_graph_sheet_id(doc)),
-        "layout.insertImage" => HostCommandRoute::dialog(HostDialogOpener::CommandPalette, resolve_layout_sheet_id(doc), Some(base_cmd)),
+        "layout.insertImage" => {
+            let target = active_layout_sheet_id(doc).ok_or_else(|| String::from("no active layout sheet available for `layout.insertImage`"))?;
+            if doc.is_sheet_frozen(&target) {
+                return Err(String::from("target layout sheet is frozen for `layout.insertImage`"));
+            }
+            HostCommandRoute::dialog(HostDialogOpener::CommandPalette, Some(target), Some(base_cmd))
+        }
         "layout.updateImage" => HostCommandRoute::ui_sheet("ui.image.format.open", resolve_layout_sheet_id(doc)),
         "layout.distribute" => {
-            let id = resolve_layout_sheet_id(doc).ok_or_else(|| String::from("no layout sheet available for `layout.distribute`"))?;
+            let id = active_layout_sheet_id(doc)
+                .filter(|id| !doc.is_sheet_frozen(id))
+                .ok_or_else(|| String::from("no active editable layout sheet available for `layout.distribute`"))?;
             HostCommandRoute::engine("layout.distribute", json!({ "sheet_id": id.as_str(), "axis": "horizontal", "mode": "even_span" }))
         }
         "layout.equalizeScaling" => {
-            let id = resolve_layout_sheet_id(doc).ok_or_else(|| String::from("no layout sheet available for `layout.equalizeScaling`"))?;
+            let id = active_layout_sheet_id(doc)
+                .filter(|id| !doc.is_sheet_frozen(id))
+                .ok_or_else(|| String::from("no active editable layout sheet available for `layout.equalizeScaling`"))?;
             HostCommandRoute::engine("layout.equalizeScaling", json!({ "sheet_id": id.as_str(), "mode": "match_smallest" }))
         }
         "layout.reorderPanel" => {
-            let id = resolve_layout_sheet_id(doc).ok_or_else(|| String::from("no layout sheet available for `layout.reorderPanel`"))?;
+            let id = active_layout_sheet_id(doc)
+                .filter(|id| !doc.is_sheet_frozen(id))
+                .ok_or_else(|| String::from("no active editable layout sheet available for `layout.reorderPanel`"))?;
             HostCommandRoute::engine("layout.reorderPanel", json!({ "sheet_id": id.as_str(), "panel_index": 0, "action": "bring_to_front" }))
         }
         "layout.removePanel" => {
-            let id = resolve_layout_sheet_id(doc).ok_or_else(|| String::from("no layout sheet available for `layout.removePanel`"))?;
+            let id = active_layout_sheet_id(doc)
+                .filter(|id| !doc.is_sheet_frozen(id))
+                .ok_or_else(|| String::from("no active editable layout sheet available for `layout.removePanel`"))?;
             HostCommandRoute::engine("layout.removePanel", json!({ "sheet_id": id.as_str(), "panel_index": 0 }))
         }
         "info.create" => HostCommandRoute::engine("info.create", default_info_create_params(doc)),
@@ -506,17 +660,36 @@ pub fn open_host_dialog(app: &mut UiApp, opener: HostDialogOpener, target_sheet_
         HostDialogOpener::WelcomeOpenProject => open_welcome(app, WelcomeMode::TutorialSample, "TutorialSample"),
         HostDialogOpener::WelcomeFromTemplate => open_welcome(app, WelcomeMode::FromTemplate, "FromTemplate"),
         HostDialogOpener::ImportWizardPaste => {
-            let target = parsed_target.or_else(|| active_data_sheet_id(app.session.document()));
+            if parsed_target.is_none() && !is_sheet_stage_interactive(app) {
+                return Err(crate::menus::tooltips::command_disabled_reason_for_app(app, "table.paste").to_owned());
+            }
+            let doc = app.session.document();
+            let target = parsed_target
+                .or_else(|| active_data_sheet_id(doc))
+                .filter(|id| doc.data_sheet(id).is_some_and(|ds| !ds.frozen))
+                .ok_or_else(|| crate::menus::tooltips::command_disabled_reason_for_app(app, "table.paste").to_owned())?;
             app.shell.grid.import.open = true;
             app.shell.grid.import.is_live_link = false;
             app.shell.grid.import.origin_kind = ImportOriginKind::Clipboard;
-            app.shell.grid.import.target_sheet_id = target;
+            app.shell.grid.import.target_sheet_id = Some(target);
             Ok(json!({ "dialog": "ImportPasteWizard", "is_live_link": false }))
         }
         HostDialogOpener::ImportWizardPasteLink => {
-            let target = parsed_target.or_else(|| active_data_sheet_id(app.session.document()));
+            if is_stage_hidden_by_overlay(app) || has_blocking_stage_modal_except_import_wizard(app) {
+                return Err(crate::menus::tooltips::command_disabled_reason_for_app(app, "table.pasteLink").to_owned());
+            }
+            let doc = app.session.document();
+            let target_is_frozen = parsed_target.as_ref().map_or_else(
+                || doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| ds.frozen),
+                |id| doc.is_sheet_frozen(id),
+            );
+            if target_is_frozen {
+                return Err(crate::menus::tooltips::command_disabled_reason_for_app(app, "table.pasteLink").to_owned());
+            }
+            let target = parsed_target.or_else(|| active_data_sheet_id(doc));
             app.shell.grid.import.open = true;
             app.shell.grid.import.is_live_link = true;
+            app.shell.grid.import.origin_kind = ImportOriginKind::Clipboard;
             app.shell.grid.import.target_sheet_id = target;
             Ok(json!({ "dialog": "ImportPasteWizard", "is_live_link": true }))
         }
@@ -525,10 +698,14 @@ pub fn open_host_dialog(app: &mut UiApp, opener: HostDialogOpener, target_sheet_
             Ok(json!({ "dialog": "ImportDataPreview" }))
         }
         HostDialogOpener::VariablesDialog => {
+            if parsed_target.is_none() && !is_sheet_stage_interactive(app) {
+                return Err(crate::menus::tooltips::command_disabled_reason_for_app(app, "table.setVariableRole").to_owned());
+            }
             let doc = app.session.document();
             let sid = parsed_target
-                .or_else(|| resolve_mv_sheet_id(doc))
-                .ok_or_else(|| String::from("Variables dialog requires a MultipleVariables table"))?;
+                .or_else(|| active_mv_sheet_id(doc))
+                .filter(|id| !doc.is_sheet_frozen(id))
+                .ok_or_else(|| String::from("Variables dialog requires an editable MultipleVariables table"))?;
             let ds = doc.data_sheet(&sid).ok_or_else(|| format!("data sheet `{sid}` not found"))?;
             let TableArchetype::MultipleVariables(mv) = &ds.archetype else {
                 return Err(format!("sheet `{sid}` is not a MultipleVariables table"));
@@ -693,113 +870,5 @@ pub fn match_routed_host_shortcut(app: &UiApp, key: &str, modifiers: KeyModifier
 }
 
 #[cfg(test)]
-mod tests {
-    use curvebook_doc::{Cell, CellCoord, ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, SheetId, TableArchetype};
-    use curvebook_engine::Session;
-    use curvebook_tools::GridCellCoord;
-
-    use super::resolve_host_command_route;
-    use crate::UiApp;
-    use crate::control_io::host_routing::HostCommandRoute;
-
-    #[test]
-    fn native_menu_exclude_cells_honors_discontiguous_selection_cb1876() {
-        let mut doc = ProjectDocument::default();
-        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 4).expect("column table");
-        for r in 0..4 {
-            col.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64);
-        }
-        doc.add_data_sheet(DataSheet::new("d1", "Data 1", TableArchetype::Column(col)).expect("sheet")).expect("add");
-        doc.select_in_navigator(&SheetId::new("d1")).expect("select");
-        let mut app = UiApp::from_session(Session::from_document(doc));
-        app.sync_views();
-
-        app.grid.set_selected_coords_for_sheet(&SheetId::new("d1"), vec![GridCellCoord::new(0, 0, 0), GridCellCoord::new(2, 0, 0)]);
-
-        let route = resolve_host_command_route(&app, None, "table.excludeCells").expect("route");
-        let HostCommandRoute::EngineCommand { engine_command_id, params } = route else {
-            panic!("expected engine command route for table.excludeCells");
-        };
-        assert_eq!(engine_command_id, "table.excludeCells");
-        assert!(params.get("cells").is_some(), "discontiguous selection must emit `cells`, got {params}");
-        assert!(params.get("range").is_none(), "discontiguous selection must not emit bounding `range`");
-
-        app.execute_command(&engine_command_id, params).expect("execute excludeCells");
-        let ds = app.document().data_sheet(&SheetId::new("d1")).expect("d1");
-        assert!(ds.cell(CellCoord::new(0, 0, 0)).is_some_and(|c| c.excluded), "row 0 must be excluded");
-        assert!(!ds.cell(CellCoord::new(1, 0, 0)).is_some_and(|c| c.excluded), "unselected row 1 must NOT be excluded");
-        assert!(ds.cell(CellCoord::new(2, 0, 0)).is_some_and(|c| c.excluded), "row 2 must be excluded");
-    }
-
-    #[test]
-    fn cell_commands_act_only_on_a_table_that_is_shown_and_selected() {
-        use crate::control_io::host_routing::contextual_command_params;
-        use crate::egui_shell::UiIntent;
-        use crate::menus::tooltips::{command_disabled_reason_for_app, command_tooltip};
-        use serde_json::json;
-
-        let mut app = UiApp::new();
-        for (cmd, params) in [
-            ("sheet.createData", json!({ "sheet_id": "d", "kind": "column", "cols": 2, "rows": 3, "auto_graph": false })),
-            ("table.setCell", json!({ "sheet_id": "d", "row": 1, "col": 0, "subcol": 0, "value": 5.0 })),
-            ("graph.create", json!({ "sheet_id": "g", "data_sheet_id": "d" })),
-        ] {
-            app.execute_command(cmd, params).expect("setup");
-        }
-        let d = SheetId::new("d");
-        let commands = ["table.excludeCells", "table.clearCells", "table.duplicateColumn", "table.setCell", "table.setXCells"];
-        let ui_exclude = "ui.grid.excludeWithReason";
-        for selected in [false, true] {
-            if selected {
-                app.grid.select_single_for_sheet(&d, GridCellCoord::new(1, 0, 0));
-            } else {
-                app.grid.clear_selection();
-            }
-            app.execute_command("sheet.select", json!({ "sheet_id": "g" })).expect("show graph");
-            let reason = command_disabled_reason_for_app(&app, "ui.table.clear");
-            for cmd in commands {
-                assert_eq!(command_tooltip(&app, cmd).map(|t| t.enabled), Some(false), "{cmd}");
-                assert_eq!(command_disabled_reason_for_app(&app, cmd), reason, "{cmd}");
-                assert_eq!(resolve_host_command_route(&app, None, cmd), Err(reason.to_owned()), "{cmd}");
-            }
-            for cmd in ["table.excludeCells", "table.clearCells", ui_exclude] {
-                assert!(!contextual_command_params(&app, cmd).to_string().contains("\"d\""), "{cmd}");
-            }
-            assert_eq!(command_tooltip(&app, ui_exclude).map(|t| t.enabled), Some(false));
-            assert_eq!(command_disabled_reason_for_app(&app, ui_exclude), reason);
-            let seq = app.mutation_seq();
-            assert!(crate::dispatch_ui_command(&mut app, ui_exclude, &json!({ "commit": true })).is_err());
-            for (cmd, is_ui) in
-                [("table.excludeCells", false), ("table.clearCells", false), ("table.excludeCellsWithReason", false), (ui_exclude, true)]
-            {
-                let route = crate::egui_shell::command_palette::resolve_shell_command_route(&app, cmd, is_ui);
-                let mut intents = crate::egui_shell::PendingUiIntents::new();
-                match route {
-                    Some(crate::egui_shell::command_palette::PaletteCommandRoute::EngineCommand { command_id, params }) => {
-                        intents.push(UiIntent::EngineCommand { command_id, params });
-                    }
-                    Some(crate::egui_shell::command_palette::PaletteCommandRoute::UiCommand { command_id, params }) => {
-                        intents.push_ui(command_id, params)
-                    }
-                    _ => {}
-                }
-                let _ = intents.commit_all_if_settled(&mut app, false);
-            }
-            assert_eq!(app.mutation_seq(), seq, "nothing may change while the table is hidden");
-            assert!(!matches!(app.canvas_dialogs.active_dialog, crate::ActiveDialog::ExcludeWithReason { .. }));
-
-            app.execute_command("sheet.select", json!({ "sheet_id": "d" })).expect("show table");
-            assert_eq!(command_tooltip(&app, "table.excludeCells").map(|t| t.enabled), Some(true));
-            let route = resolve_host_command_route(&app, None, "table.excludeCells");
-            if selected {
-                let Ok(HostCommandRoute::EngineCommand { engine_command_id, params }) = route else { panic!("{route:?}") };
-                app.execute_command(&engine_command_id, params).expect("exclude");
-                let ds = app.document().data_sheet(&d).expect("d");
-                assert!(ds.cell(CellCoord::new(1, 0, 0)).is_some_and(|c| c.excluded));
-                assert!(!ds.cell(CellCoord::new(0, 0, 0)).is_some_and(|c| c.excluded));
-            } else {
-                assert_eq!(route, Err(super::no_cells_selected_reason(&app)));
-            }
-        }
-    }
-}
+#[path = "command_routes_tests.rs"]
+mod tests;
