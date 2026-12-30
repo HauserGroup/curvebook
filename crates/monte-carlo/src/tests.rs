@@ -839,3 +839,212 @@ fn only_transforms_that_combine_a_row_keep_the_columns_of_a_row_together() {
         assert_eq!(transform_combines_row(&transform), combines, "{transform:?}");
     }
 }
+
+#[test]
+fn monte_carlo_summary_and_wilson_hit_ci_match_statsmodels_oracle() {
+    use curvebook_doc::{CiBound, ResultCell};
+    use curvebook_math::ConfidenceLevel;
+    use curvebook_testkit::oracle::{ActualValue, CaseFile};
+
+    let oracles = CaseFile::from_json_str(
+        "crates/monte-carlo/tests/oracles/monte_carlo_oracles.json",
+        include_str!("../tests/oracles/monte_carlo_oracles.json"),
+    )
+    .expect("load monte_carlo_oracles.json");
+    let case_id = "mc_summary_and_wilson_hit_ci_statsmodels";
+    let case = oracles.case(case_id).expect("summary & wilson case");
+    let samples = case.input_f64_vec(&oracles.file, "samples").expect("samples");
+    let threshold = case.input_f64(&oracles.file, "threshold").expect("threshold");
+
+    let (doc, source_ds, down_id) = fixture_with_downstream();
+    let mc = MonteCarloSpec {
+        seed: 101,
+        iterations: samples.len(),
+        downstream_result_sheet_id: Some(down_id.clone()),
+        tracked_scalars: tracked_mean(1, &down_id),
+        hit_rules: vec![MonteCarloHitRule { scalar_index: 0, op: MonteCarloHitOp::GreaterOrEqual, threshold, upper_threshold: None }],
+        exclude_flagged_fits: false,
+    };
+
+    let run_at_conf = |conf: ConfidenceLevel| -> ResultSheet {
+        let mut existing = mc_result_sheet(&source_ds.id, mc.clone());
+        existing.analysis.confidence_level = conf;
+        let mut idx = 0_usize;
+        run_monte_carlo_with_executor(&doc, &existing, &source_ds, None, |scratch, cid, _cancel| {
+            let val = samples.get(idx).copied().expect("sample index in bounds");
+            idx += 1;
+            if let Some(rs) = scratch.result_sheet_mut(cid) {
+                rs.scalars = vec![ResultScalarEntry { key: String::from("Mean"), data_set_index: Some(0), value: val, units: None }];
+                rs.status = ResultStatus::UpToDate;
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        })
+        .expect("run_monte_carlo_with_executor")
+    };
+
+    let res95 = run_at_conf(ConfidenceLevel::DEFAULT_95);
+    let res99 = run_at_conf(ConfidenceLevel::PERCENT_99);
+    assert_eq!(res95.status, ResultStatus::UpToDate);
+    assert_eq!(res99.status, ResultStatus::UpToDate);
+
+    let all_tab = res95.tabs.iter().find(|t| t.id == "mc-summary-all").expect("mc-summary-all");
+    let all_row = all_tab.rows.first().expect("summary row 0");
+    let cell_f64 = |col: usize| all_row.get(col).and_then(ResultCell::as_f64).expect("finite summary cell");
+    assert_eq!(cell_f64(0), samples.len() as f64);
+
+    let hits_tab = res95.tabs.iter().find(|t| t.id == "mc-summary-hits").expect("mc-summary-hits");
+    let hits_mean = hits_tab.rows.first().and_then(|r| r.get(1)).and_then(ResultCell::as_f64).expect("hits mean");
+    let not_hits_tab = res95.tabs.iter().find(|t| t.id == "mc-summary-not-hits").expect("mc-summary-not-hits");
+    let not_hits_mean = not_hits_tab.rows.first().and_then(|r| r.get(1)).and_then(ResultCell::as_f64).expect("not hits mean");
+
+    let extract_wilson_ci = |sheet: &ResultSheet, expected_label: &str| -> (f64, f64) {
+        let ov = sheet.tabs.iter().find(|t| t.id == "mc-overview").expect("mc-overview");
+        let row_idx = ov.row_labels.iter().position(|l| l == expected_label).expect("wilson CI row");
+        match ov.rows.get(row_idx).and_then(|r| r.first()) {
+            Some(ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) }) => (*lo, *hi),
+            other => panic!("expected finite ConfidenceInterval for `{expected_label}`, got {other:?}"),
+        }
+    };
+    let (lo95, hi95) = extract_wilson_ci(&res95, "95% CI (Wilson) for Hit rate (%)");
+    let (lo99, hi99) = extract_wilson_ci(&res99, "99% CI (Wilson) for Hit rate (%)");
+
+    let hits = res95.lookup_scalar("Hits", None).expect("Hits") as i64;
+    let not_hits = res95.lookup_scalar("NotHits", None).expect("NotHits") as i64;
+    let hit_rate = res95.lookup_scalar("HitRate", None).expect("HitRate");
+    let hit_rate_pct = res95.lookup_scalar("HitRatePercent", None).expect("HitRatePercent");
+
+    oracles.assert_case(
+        case_id,
+        &[
+            ("all_mean", ActualValue::from(cell_f64(1))),
+            ("all_sd", ActualValue::from(cell_f64(2))),
+            ("all_sem", ActualValue::from(cell_f64(3))),
+            ("all_median", ActualValue::from(cell_f64(4))),
+            ("all_q1", ActualValue::from(cell_f64(5))),
+            ("all_q3", ActualValue::from(cell_f64(6))),
+            ("all_iqr", ActualValue::from(cell_f64(7))),
+            ("all_min", ActualValue::from(cell_f64(8))),
+            ("all_max", ActualValue::from(cell_f64(9))),
+            ("all_p025", ActualValue::from(cell_f64(10))),
+            ("all_p975", ActualValue::from(cell_f64(11))),
+            ("hits", ActualValue::from(hits)),
+            ("not_hits", ActualValue::from(not_hits)),
+            ("hit_rate", ActualValue::from(hit_rate)),
+            ("hit_rate_pct", ActualValue::from(hit_rate_pct)),
+            ("hits_mean", ActualValue::from(hits_mean)),
+            ("not_hits_mean", ActualValue::from(not_hits_mean)),
+            ("wilson_95_lower_pct", ActualValue::from(lo95)),
+            ("wilson_95_upper_pct", ActualValue::from(hi95)),
+            ("wilson_99_lower_pct", ActualValue::from(lo99)),
+            ("wilson_99_upper_pct", ActualValue::from(hi99)),
+        ],
+    );
+}
+
+#[test]
+fn monte_carlo_binomial_and_multinomial_resampling_match_scipy_oracle() {
+    use curvebook_testkit::oracle::{ActualValue, CaseFile};
+
+    let oracles = CaseFile::from_json_str(
+        "crates/monte-carlo/tests/oracles/monte_carlo_oracles.json",
+        include_str!("../tests/oracles/monte_carlo_oracles.json"),
+    )
+    .expect("load monte_carlo_oracles.json");
+    let case_id = "mc_binomial_btpe_and_multinomial_moments_scipy";
+    let case = oracles.case(case_id).expect("binomial/multinomial case");
+
+    let small_n = case.input_f64(&oracles.file, "binom_small_n").expect("binom_small_n") as u64;
+    let small_p = case.input_f64(&oracles.file, "binom_small_p").expect("binom_small_p");
+    let btpe_n = case.input_f64(&oracles.file, "binom_btpe_n").expect("binom_btpe_n") as u64;
+    let btpe_p = case.input_f64(&oracles.file, "binom_btpe_p").expect("binom_btpe_p");
+    let mn_n = case.input_f64(&oracles.file, "multinomial_n").expect("multinomial_n");
+    let mn_counts = case.input_f64_vec(&oracles.file, "multinomial_counts").expect("multinomial_counts");
+    let binom_draws = case.setting_value(&oracles.file, "binom_draws").expect("binom_draws").as_u64().expect("u64") as usize;
+    let mn_seeds = case.setting_value(&oracles.file, "multinomial_seeds").expect("multinomial_seeds").as_u64().expect("u64");
+
+    let mut rng = curvebook_math::DeterministicRng::from_seed(202_612);
+
+    // 1. Small-np binomial (n=20, p=0.15): empirical mean, variance, and PMF over k=0..=6.
+    let mut small_mean = 0.0_f64;
+    let mut small_m2 = 0.0_f64;
+    let mut pmf_counts = [0_usize; 7];
+    for i in 1..=binom_draws {
+        let x = crate::resample::sample_binomial(&mut rng, small_n, small_p);
+        assert!(x <= small_n);
+        if let Some(slot) = pmf_counts.get_mut(x as usize) {
+            *slot += 1;
+        }
+        let xf = x as f64;
+        let delta = xf - small_mean;
+        small_mean += delta / (i as f64);
+        small_m2 += delta * (xf - small_mean);
+    }
+    let small_var = small_m2 / ((binom_draws - 1) as f64);
+    let small_pmf: Vec<f64> = pmf_counts.iter().map(|&c| (c as f64) / (binom_draws as f64)).collect();
+
+    // 2. BTPE regime binomial (n=1000, p=0.37): empirical mean and variance over 40,000 draws.
+    let mut btpe_mean = 0.0_f64;
+    let mut btpe_m2 = 0.0_f64;
+    for i in 1..=binom_draws {
+        let x = crate::resample::sample_binomial(&mut rng, btpe_n, btpe_p);
+        assert!(x <= btpe_n);
+        let xf = x as f64;
+        let delta = xf - btpe_mean;
+        btpe_mean += delta / (i as f64);
+        btpe_m2 += delta * (xf - btpe_mean);
+    }
+    let btpe_var = btpe_m2 / ((binom_draws - 1) as f64);
+
+    // 3. Multinomial resampling via `bootstrap_resample_datasheet` on a 4-dataset x 1-row ContingencyTable.
+    let k = mn_counts.len();
+    let mut ct = curvebook_doc::ContingencyTable::new(k, 1).expect("4x1 contingency table");
+    for (col_idx, &cnt) in mn_counts.iter().enumerate() {
+        if let Some(cell) = ct.data_sets.get_mut(col_idx).and_then(|c| c.cells.first_mut()).and_then(|r| r.first_mut()) {
+            *cell = Cell::number(cnt);
+        }
+    }
+    let ct_sheet = DataSheet::new("ct-mn-oracle", "Multinomial Oracle", TableArchetype::Contingency(ct)).expect("sheet");
+    let design = BootstrapDesignContext { column_paired: false, grouped_rm: RepeatedMeasuresDesign::None };
+
+    let mut mn_means = vec![0.0_f64; k];
+    let mut mn_m2 = vec![0.0_f64; k];
+    for seed in 1..=mn_seeds {
+        let boot = crate::resample::bootstrap_resample_datasheet(&ct_sheet, design, seed, None).expect("bootstrap contingency");
+        let TableArchetype::Contingency(res) = &boot.archetype else {
+            panic!("expected Contingency archetype");
+        };
+        let mut total = 0.0_f64;
+        for col_idx in 0..k {
+            let v = res
+                .data_sets
+                .get(col_idx)
+                .and_then(|c| c.cells.first())
+                .and_then(|r| r.first())
+                .and_then(Cell::active_number)
+                .expect("active resampled count");
+            total += v;
+            if let (Some(mean_slot), Some(m2_slot)) = (mn_means.get_mut(col_idx), mn_m2.get_mut(col_idx)) {
+                let delta = v - *mean_slot;
+                *mean_slot += delta / (seed as f64);
+                *m2_slot += delta * (v - *mean_slot);
+            }
+        }
+        assert_eq!(total, mn_n, "multinomial resample must conserve total count for seed {seed}");
+    }
+    let mn_vars: Vec<f64> = mn_m2.into_iter().map(|m2| m2 / ((mn_seeds - 1) as f64)).collect();
+
+    oracles.assert_case(
+        case_id,
+        &[
+            ("binom_small_mean", ActualValue::from(small_mean)),
+            ("binom_small_var", ActualValue::from(small_var)),
+            ("binom_small_pmf_0_to_6", ActualValue::from(small_pmf)),
+            ("binom_btpe_mean", ActualValue::from(btpe_mean)),
+            ("binom_btpe_var", ActualValue::from(btpe_var)),
+            ("multinomial_means", ActualValue::from(mn_means)),
+            ("multinomial_vars", ActualValue::from(mn_vars)),
+        ],
+    );
+}

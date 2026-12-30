@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "generator": null,
+  "versions": {},
+  "notes": "Verbatim primary-source published multiple-imputation pooling benchmarks from van Buuren, S. (2018). Flexible Imputation of Missing Data (2nd ed.), Sections 2.3.7 (https://stefvanbuuren.name/fimd/sec-whyandwhen.html#numerical-example) and 2.4.3 (https://stefvanbuuren.name/fimd/sec-inference.html#numerical-example-1): nhanes dataset, m = 10, dfcom = 23, lm(bmi ~ age). No generator script; static published values.",
+  "cases": [
+    {
+      "id": "fimd_2018_nhanes_age",
+      "kind": "published",
+      "source": "van Buuren, S. (2018). Flexible Imputation of Missing Data (2nd ed.), Sections 2.3.7 and 2.4.3 (nhanes, m = 10, dfcom = 23, lm(bmi ~ age), term = age): qbar = -2.13, ubar = 0.906, b = 0.238 -> t = 1.17, std.error = 1.08, statistic = -1.97, df = 15.1, p.value = 0.067575739870, 95% CI = [-4.43, 0.174], riv = 0.289, lambda = 0.224, fmi = 0.310.",
+      "inputs": {
+        "m": 10,
+        "qbar": -2.13,
+        "ubar": 0.906,
+        "b": 0.238,
+        "df_com": 23.0
+      },
+      "settings": { "confidence_pct": 95.0 },
+      "notes": "Inputs reconstruct exact m = 10 summary moments via s = sqrt(0.9 * b), q = [qbar - s; 5] ++ [qbar + s; 5], u = [ubar; 10]. Tolerances reflect the 3-significant-figure rounding of the printed ubar/b inputs in FIMD §2.3.7.",
+      "assertions": [
+        { "name": "estimate", "expected": -2.13, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "total_variance", "expected": 1.17, "comparator": { "kind": "abs", "tol": 5e-3 } },
+        { "name": "pooled_se", "expected": 1.08, "comparator": { "kind": "abs", "tol": 5e-3 } },
+        { "name": "t_statistic", "expected": -1.97, "comparator": { "kind": "abs", "tol": 5e-3 } },
+        { "name": "df", "expected": 15.1, "comparator": { "kind": "abs", "tol": 5e-2 } },
+        { "name": "p_value", "expected": 0.067575739870, "comparator": { "kind": "abs", "tol": 5e-4 } },
+        { "name": "ci_lo", "expected": -4.43, "comparator": { "kind": "abs", "tol": 1e-2 } },
+        { "name": "ci_hi", "expected": 0.174, "comparator": { "kind": "abs", "tol": 5e-3 } },
+        { "name": "riv", "expected": 0.289, "comparator": { "kind": "abs", "tol": 1e-3 } },
+        { "name": "lambda", "expected": 0.224, "comparator": { "kind": "abs", "tol": 1e-3 } },
+        { "name": "fmi", "expected": 0.310, "comparator": { "kind": "abs", "tol": 1e-3 } }
+      ]
+    },
+    {
+      "id": "fimd_2018_nhanes_intercept",
+      "kind": "published",
+      "source": "van Buuren, S. (2018). Flexible Imputation of Missing Data (2nd ed.), Sections 2.3.7 and 2.4.3 (nhanes, m = 10, dfcom = 23, lm(bmi ~ age), term = (Intercept)): qbar = 30.50, ubar = 3.408, b = 1.454 -> t = 5.01, std.error = 2.24, statistic = 13.63, df = 12.4, 95% CI = [25.65, 35.362], riv = 0.469, lambda = 0.319, fmi = 0.408.",
+      "inputs": {
+        "m": 10,
+        "qbar": 30.50,
+        "ubar": 3.408,
+        "b": 1.454,
+        "df_com": 23.0
+      },
+      "settings": { "confidence_pct": 95.0 },
+      "notes": "Explicitly omits FIMD §2.4.3's printed (Intercept) p.value = 6.94e-10 due to upstream bug amices/mice#171: mice <= 3.4.0 summary.mipo() called max(x$df, 0.001) instead of pmax(x$df, 0.001) (fixed in mice 3.5.0), evaluating (Intercept)'s t-test at age's df = 15.08 instead of 12.42.",
+      "assertions": [
+        { "name": "estimate", "expected": 30.50, "comparator": { "kind": "abs", "tol": 1e-12 } },
+        { "name": "total_variance", "expected": 5.01, "comparator": { "kind": "abs", "tol": 5e-3 } },
+        { "name": "pooled_se", "expected": 2.24, "comparator": { "kind": "abs", "tol": 5e-3 } },
+        { "name": "t_statistic", "expected": 13.63, "comparator": { "kind": "abs", "tol": 5e-3 } },
+        { "name": "df", "expected": 12.4, "comparator": { "kind": "abs", "tol": 5e-2 } },
+        { "name": "ci_lo", "expected": 25.65, "comparator": { "kind": "abs", "tol": 1e-2 } },
+        { "name": "ci_hi", "expected": 35.362, "comparator": { "kind": "abs", "tol": 1e-2 } },
+        { "name": "riv", "expected": 0.469, "comparator": { "kind": "abs", "tol": 1e-3 } },
+        { "name": "lambda", "expected": 0.319, "comparator": { "kind": "abs", "tol": 1e-3 } },
+        { "name": "fmi", "expected": 0.408, "comparator": { "kind": "abs", "tol": 1e-3 } }
+      ]
+    }
+  ]
+}

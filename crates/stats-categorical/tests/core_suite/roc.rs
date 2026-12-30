@@ -476,3 +476,216 @@ fn roc_ulp_jitter_constant_scores_reports_null_auc_and_unit_p() {
         assert!(res.ci.1 > res.ci.0 + 0.05, "{method:?} CI must not collapse to zero width: {:?}", res.ci);
     }
 }
+
+#[test]
+fn roc_youden_j_and_hanley_mcneil_1982_table1_match_oracles() {
+    use curvebook_testkit::oracle::CaseFile;
+
+    let tool_oracles =
+        CaseFile::from_json_str("clustering_kde_roc_oracles.json", include_str!("../../../stats/tests/oracles/clustering_kde_roc_oracles.json"))
+            .unwrap();
+    let pub_oracles =
+        CaseFile::from_json_str("hanley_mcneil_1982_published.json", include_str!("../../../stats/tests/oracles/hanley_mcneil_1982_published.json"))
+            .unwrap();
+
+    // 1. Tied continuous data: SciPy `mannwhitneyu` AUC oracle + exact rational 2x2 Youden's J checks
+    //    at unique optimal cutoff >= 5.0 (TP=7, FN=2, TN=6, FP=2).
+    let c_cont = tool_oracles.case("roc_auc_tied_continuous_scipy").unwrap();
+    let ctrl1 = c_cont.input_f64_vec(&tool_oracles.file, "controls").unwrap();
+    let case1 = c_cont.input_f64_vec(&tool_oracles.file, "cases").unwrap();
+    let res1 = roc_curve_analysis(&ctrl1, &case1, RocCiMethod::DeLong, ConfidenceLevel::DEFAULT_95).unwrap();
+    tool_oracles.assert_case("roc_auc_tied_continuous_scipy", &[("auc", res1.auc.into())]);
+    let opt1 = &res1.optimal_cutoff;
+    assert_close(opt1.cutoff, 5.0, 1e-12, "tied continuous optimal cutoff");
+    assert_close(opt1.sensitivity, 7.0 / 9.0, 1e-12, "tied continuous sensitivity");
+    assert_close(opt1.specificity, 6.0 / 8.0, 1e-12, "tied continuous specificity");
+    assert_close(opt1.youden_j, 19.0 / 36.0, 1e-12, "tied continuous Youden J");
+    assert_close(opt1.ppv, 7.0 / 9.0, 1e-12, "tied continuous PPV");
+    assert_close(opt1.npv, 6.0 / 8.0, 1e-12, "tied continuous NPV");
+    assert_close(opt1.likelihood_ratio_pos.expect("LR+"), 28.0 / 9.0, 1e-12, "tied continuous LR+");
+    assert_close(opt1.likelihood_ratio_neg.expect("LR-"), 8.0 / 27.0, 1e-12, "tied continuous LR-");
+
+    // 2. Hanley & McNeil (1982) Radiology 143(1):29-36, Table I (p. 30) & Table II (p. 31).
+    let c_t12 = pub_oracles.case("hanley_mcneil_1982_table1_table2").unwrap();
+    let normal_counts = c_t12.input_usize_vec(&pub_oracles.file, "normal_counts").unwrap();
+    let abnormal_counts = c_t12.input_usize_vec(&pub_oracles.file, "abnormal_counts").unwrap();
+    let mut ctrl_t1 = Vec::new();
+    let mut case_t1 = Vec::new();
+    for (idx, (&nc, &ac)) in normal_counts.iter().zip(abnormal_counts.iter()).enumerate() {
+        let rating = (idx + 1) as f64;
+        ctrl_t1.extend(std::iter::repeat_n(rating, nc));
+        case_t1.extend(std::iter::repeat_n(rating, ac));
+    }
+    let res_hm = roc_curve_analysis(&ctrl_t1, &case_t1, RocCiMethod::HanleyMcNeil, ConfidenceLevel::DEFAULT_95).unwrap();
+    let res_dl = roc_curve_analysis(&ctrl_t1, &case_t1, RocCiMethod::DeLong, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert_close(res_hm.auc, 2642.0 / 2958.0, 1e-12, "Table I exact AUC 2642/2958");
+    assert_close(res_dl.auc, res_hm.auc, 1e-12, "DeLong and Hanley-McNeil AUC agree");
+    pub_oracles.assert_case(
+        "hanley_mcneil_1982_table1_table2",
+        &[("auc", res_hm.auc.into()), ("se_hanley_mcneil", res_hm.se.into()), ("se_delong_vs_table2", res_dl.se.into())],
+    );
+    // Exact rational 2x2 operating-point check on Table I counts at cutoff >= 4 (TP=44, FN=7, TN=45, FP=13).
+    let opt_t1 = &res_hm.optimal_cutoff;
+    assert_close(opt_t1.cutoff, 4.0, 1e-12, "Table I optimal cutoff");
+    assert_close(opt_t1.sensitivity, 44.0 / 51.0, 1e-12, "Table I sensitivity");
+    assert_close(opt_t1.specificity, 45.0 / 58.0, 1e-12, "Table I specificity");
+    assert_close(opt_t1.youden_j, 1889.0 / 2958.0, 1e-12, "Table I Youden J");
+    assert_close(opt_t1.ppv, 44.0 / 57.0, 1e-12, "Table I PPV");
+    assert_close(opt_t1.npv, 45.0 / 52.0, 1e-12, "Table I NPV");
+    assert_close(opt_t1.likelihood_ratio_pos.expect("LR+"), 2552.0 / 663.0, 1e-12, "Table I LR+");
+    assert_close(opt_t1.likelihood_ratio_neg.expect("LR-"), 406.0 / 2295.0, 1e-12, "Table I LR-");
+
+    // Helper constructing tie-free (controls, cases) with exact concordant pair count U out of n0 * n1.
+    let build_exact_u = |n0: usize, n1: usize, u_pairs: usize| -> (Vec<f64>, Vec<f64>) {
+        let ctrls: Vec<f64> = (1..=n0).map(|i| i as f64).collect();
+        let full = u_pairs / n0;
+        let rem = u_pairs % n0;
+        let mut cases = vec![(n0 + 1) as f64; full];
+        if rem > 0 {
+            cases.push((rem as f64) + 0.5);
+        }
+        cases.resize(n1, 0.0);
+        (ctrls, cases)
+    };
+
+    // 3 & 4. Hanley & McNeil (1982) Section V (p. 33, col. 2): n=40 and n=60 at AUC=0.85.
+    for case_id in ["hanley_mcneil_1982_sec5_n40", "hanley_mcneil_1982_sec5_n60"] {
+        let c = pub_oracles.case(case_id).unwrap();
+        let n0 = usize::try_from(c.input_i64(&pub_oracles.file, "n_controls").unwrap()).unwrap();
+        let n1 = usize::try_from(c.input_i64(&pub_oracles.file, "n_cases").unwrap()).unwrap();
+        let u = usize::try_from(c.input_i64(&pub_oracles.file, "concordant_pairs").unwrap()).unwrap();
+        let (ctrls, cases) = build_exact_u(n0, n1, u);
+        let res = roc_curve_analysis(&ctrls, &cases, RocCiMethod::HanleyMcNeil, ConfidenceLevel::DEFAULT_95).unwrap();
+        pub_oracles.assert_case(case_id, &[("auc", res.auc.into()), ("se", res.se.into())]);
+    }
+
+    // 5. Hanley & McNeil (1982) Footnote 4 (p. 33) & p. 34 (col. 2): n_N=58, n_A=51, theta=0.905.
+    let c_fn4 = pub_oracles.case("hanley_mcneil_1982_fn4_unequal_n").unwrap();
+    let n0 = usize::try_from(c_fn4.input_i64(&pub_oracles.file, "n_controls").unwrap()).unwrap();
+    let n1 = usize::try_from(c_fn4.input_i64(&pub_oracles.file, "n_cases").unwrap()).unwrap();
+    let u = usize::try_from(c_fn4.input_i64(&pub_oracles.file, "concordant_pairs").unwrap()).unwrap();
+    let (ctrls, cases) = build_exact_u(n0, n1, u);
+    let res_fn4 = roc_curve_analysis(&ctrls, &cases, RocCiMethod::HanleyMcNeil, ConfidenceLevel::DEFAULT_95).unwrap();
+    pub_oracles.assert_case(
+        "hanley_mcneil_1982_fn4_unequal_n",
+        &[("se", res_fn4.se.into()), ("ci_lo", res_fn4.ci.0.into()), ("ci_hi", res_fn4.ci.1.into())],
+    );
+}
+
+#[test]
+fn roc_fawcett_2006_and_youden_1950_match_published_oracles() {
+    use curvebook_testkit::oracle::CaseFile;
+
+    let oracles =
+        CaseFile::from_json_str("roc_fawcett_youden_published.json", include_str!("../../../stats/tests/oracles/roc_fawcett_youden_published.json"))
+            .unwrap();
+    let f = &oracles.file;
+
+    // 1. Fawcett (2006) Fig. 3: 20-instance continuous-score ROC curve & step trajectory.
+    let c3 = oracles.case("fawcett_2006_fig3_20instance_curve").unwrap();
+    let cases3 = c3.input_f64_vec(f, "cases").unwrap();
+    let ctrls3 = c3.input_f64_vec(f, "controls").unwrap();
+    let r3 = roc_curve_analysis(&ctrls3, &cases3, RocCiMethod::DeLong, ConfidenceLevel::DEFAULT_95).unwrap();
+    let opt3 = &r3.optimal_cutoff;
+    let tp3 = opt3.sensitivity * (cases3.len() as f64);
+    let tn3 = opt3.specificity * (ctrls3.len() as f64);
+    let acc3 = (tp3 + tn3) / ((cases3.len() + ctrls3.len()) as f64);
+    let traj_fpr3: Vec<f64> = r3.points.iter().map(|p| p.one_minus_specificity).collect();
+    let traj_tpr3: Vec<f64> = r3.points.iter().map(|p| p.sensitivity).collect();
+    oracles.assert_case(
+        "fawcett_2006_fig3_20instance_curve",
+        &[
+            ("optimal_cutoff", opt3.cutoff.into()),
+            ("fpr", opt3.one_minus_specificity.into()),
+            ("specificity", opt3.specificity.into()),
+            ("sensitivity", opt3.sensitivity.into()),
+            ("youden_j", opt3.youden_j.into()),
+            ("accuracy", acc3.into()),
+            ("trajectory_fpr", traj_fpr3.into()),
+            ("trajectory_tpr", traj_tpr3.into()),
+        ],
+    );
+
+    // 2. Fawcett (2006) Fig. 4: perfect separation with tied top scores [0.99999, 0.99999].
+    let c4 = oracles.case("fawcett_2006_fig4_perfect_separation_tied_top").unwrap();
+    let cases4 = c4.input_f64_vec(f, "cases").unwrap();
+    let ctrls4 = c4.input_f64_vec(f, "controls").unwrap();
+    let r4 = roc_curve_analysis(&ctrls4, &cases4, RocCiMethod::DeLong, ConfidenceLevel::DEFAULT_95).unwrap();
+    let opt4 = &r4.optimal_cutoff;
+    // Vertical rise (0,0) -> (0,1) -> (1,1): every point up to cutoff 0.99955 has FPR == 0,
+    // and every point after has TPR == 1.
+    let corner_idx = r4.points.iter().position(|p| (p.cutoff - 0.99955).abs() < 1e-12).expect("corner point");
+    assert!(r4.points[..=corner_idx].iter().all(|p| p.one_minus_specificity == 0.0));
+    assert!(r4.points[corner_idx..].iter().all(|p| p.sensitivity == 1.0));
+    oracles.assert_case(
+        "fawcett_2006_fig4_perfect_separation_tied_top",
+        &[
+            ("auc", r4.auc.into()),
+            ("optimal_cutoff", opt4.cutoff.into()),
+            ("sensitivity", opt4.sensitivity.into()),
+            ("specificity", opt4.specificity.into()),
+            ("youden_j", opt4.youden_j.into()),
+            ("n_operating_points", (r4.points.len() as i64).into()),
+        ],
+    );
+
+    // 3. Fawcett (2006) Fig. 6: tied-score diagonal rule (Algorithm 1).
+    let c6 = oracles.case("fawcett_2006_fig6_tied_score_diagonal_rule").unwrap();
+    let n_cases6 = usize::try_from(c6.input_i64(f, "n_cases").unwrap()).unwrap();
+    let n_ctrls6 = usize::try_from(c6.input_i64(f, "n_controls").unwrap()).unwrap();
+    let score6 = c6.input_f64(f, "tied_score").unwrap();
+    let r6 = roc_curve_analysis(&vec![score6; n_ctrls6], &vec![score6; n_cases6], RocCiMethod::DeLong, ConfidenceLevel::DEFAULT_95).unwrap();
+    let traj_fpr6: Vec<f64> = r6.points.iter().map(|p| p.one_minus_specificity).collect();
+    let traj_tpr6: Vec<f64> = r6.points.iter().map(|p| p.sensitivity).collect();
+    oracles.assert_case(
+        "fawcett_2006_fig6_tied_score_diagonal_rule",
+        &[
+            ("auc", r6.auc.into()),
+            ("n_operating_points", (r6.points.len() as i64).into()),
+            ("trajectory_fpr", traj_fpr6.into()),
+            ("trajectory_tpr", traj_tpr6.into()),
+        ],
+    );
+
+    // Helper encoding binary diagnostic 2x2 table [TP, FN, FP, TN] as 1.0 positive / 0.0 negative
+    // so cutoff t = 1.0 recovers the exact 2x2 operating point.
+    let binary_youden_j = |counts: &[usize]| -> f64 {
+        let [tp, fn_c, fp, tn] = [counts[0], counts[1], counts[2], counts[3]];
+        let mut cases = vec![1.0; tp];
+        cases.extend(std::iter::repeat_n(0.0, fn_c));
+        let mut ctrls = vec![1.0; fp];
+        ctrls.extend(std::iter::repeat_n(0.0, tn));
+        let res = roc_curve_analysis(&ctrls, &cases, RocCiMethod::DeLong, ConfidenceLevel::DEFAULT_95).unwrap();
+        let pt_pos = res.points.iter().find(|p| p.cutoff == 1.0).expect("t = 1.0 operating point");
+        assert_close(res.optimal_cutoff.youden_j, pt_pos.youden_j, 1e-12, "binary table optimal J matches t = 1.0");
+        pt_pos.youden_j
+    };
+
+    // 4. Youden (1950) p. 34 Homburger clinical cancer tests.
+    let c_homb = oracles.case("youden_1950_homburger_cancer_tests").unwrap();
+    let orig_j = binary_youden_j(&c_homb.input_usize_vec(f, "original_counts").unwrap());
+    let mod_j = binary_youden_j(&c_homb.input_usize_vec(f, "modified_counts").unwrap());
+    oracles.assert_case("youden_1950_homburger_cancer_tests", &[("original_j", orig_j.into()), ("modified_j", mod_j.into())]);
+
+    // 5. Youden (1950) p. 33 items 2-5 invariance fixtures.
+    let c_inv = oracles.case("youden_1950_invariance_fixtures").unwrap();
+    let worthless_j = binary_youden_j(&c_inv.input_usize_vec(f, "worthless").unwrap());
+    let one_sided_j = binary_youden_j(&c_inv.input_usize_vec(f, "one_sided").unwrap());
+    let prev_hi_j = binary_youden_j(&c_inv.input_usize_vec(f, "prevalence_high").unwrap());
+    let prev_lo_j = binary_youden_j(&c_inv.input_usize_vec(f, "prevalence_low").unwrap());
+    let scale_sm_j = binary_youden_j(&c_inv.input_usize_vec(f, "scale_small").unwrap());
+    let scale_10_j = binary_youden_j(&c_inv.input_usize_vec(f, "scale_10x").unwrap());
+    assert_close(prev_hi_j, prev_lo_j, 1e-12, "Youden J prevalence invariance");
+    assert_close(scale_sm_j, scale_10_j, 1e-12, "Youden J scale invariance");
+    oracles.assert_case(
+        "youden_1950_invariance_fixtures",
+        &[
+            ("worthless_j", worthless_j.into()),
+            ("one_sided_j", one_sided_j.into()),
+            ("prevalence_high_j", prev_hi_j.into()),
+            ("prevalence_low_j", prev_lo_j.into()),
+            ("scale_small_j", scale_sm_j.into()),
+            ("scale_10x_j", scale_10_j.into()),
+        ],
+    );
+}

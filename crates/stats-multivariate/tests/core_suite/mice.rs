@@ -412,3 +412,140 @@ fn mice_extreme_opposite_scales_y1e160_x1e_minus_150_avoids_scale_product_overfl
     assert_approx_eq(slope_rev.t_statistic, reg_b[1].t_statistic, 1e-6, 1e-6, "reverse-scale t");
     assert_approx_eq(slope_rev.p_value, reg_b[1].p_value, 1e-6, 1e-6, "reverse-scale p");
 }
+
+#[test]
+fn mice_complete_data_matches_r_lm_and_rubin_pooling_matches_statsmodels() {
+    // 1. Complete-data MICE OLS equivalence against R 4.6.1 `stats::lm` + `stats::confint`.
+    let r_oracles =
+        CaseFile::from_json_str("clustering_validity.json", include_str!("../../../stats/tests/oracles/clustering_validity.json")).unwrap();
+    let r_case = r_oracles.case("mice_complete_data_lm_r").unwrap();
+    let x1: Vec<Option<f64>> = r_case.input_f64_vec(&r_oracles.file, "x1").unwrap().into_iter().map(Some).collect();
+    let x2: Vec<Option<f64>> = r_case.input_f64_vec(&r_oracles.file, "x2").unwrap().into_iter().map(Some).collect();
+    let y: Vec<Option<f64>> = r_case.input_f64_vec(&r_oracles.file, "y").unwrap().into_iter().map(Some).collect();
+
+    let labels = vec![String::from("x1"), String::from("x2"), String::from("y")];
+    let cfg = MultipleImputationConfig {
+        imputations_m: 5,
+        max_iters: 5,
+        seed: 42,
+        response_col: Some(2),
+        predictor_cols: vec![0, 1],
+        confidence: ConfidenceLevel::DEFAULT_95,
+    };
+    let mi = mice_predictive_mean_matching(&labels, &[x1, x2, y], &cfg).unwrap();
+    assert_eq!(mi.total_missing, 0);
+    let reg = mi.pooled_regression.as_ref().expect("complete-data pooled regression");
+    assert_eq!(reg.len(), 3);
+    for term in reg {
+        assert_approx_eq(term.between_variance, 0.0, 1e-12, 1e-12, "complete-data B == 0");
+        assert_approx_eq(term.fmi, 0.0, 1e-12, 1e-12, "complete-data FMI == 0");
+    }
+
+    let coefs: Vec<f64> = reg.iter().map(|t| t.estimate).collect();
+    let ses: Vec<f64> = reg.iter().map(|t| t.pooled_se).collect();
+    let ts: Vec<f64> = reg.iter().map(|t| t.t_statistic).collect();
+    let ps: Vec<f64> = reg.iter().map(|t| t.p_value).collect();
+    let ci_lo: Vec<f64> = reg.iter().map(|t| t.ci.0).collect();
+    let ci_hi: Vec<f64> = reg.iter().map(|t| t.ci.1).collect();
+
+    r_oracles.assert_case(
+        "mice_complete_data_lm_r",
+        &[
+            ("lm_coef", coefs.into()),
+            ("lm_se", ses.into()),
+            ("lm_t", ts.into()),
+            ("lm_df", reg[0].df.into()),
+            ("lm_p", ps.into()),
+            ("lm_ci_lo", ci_lo.into()),
+            ("lm_ci_hi", ci_hi.into()),
+        ],
+    );
+
+    // 2. Rubin pooling against statsmodels 0.15.0 `statsmodels.imputation.mice.MICE.fit()`.
+    let py_oracles =
+        CaseFile::from_json_str("clustering_kde_roc_oracles.json", include_str!("../../../stats/tests/oracles/clustering_kde_roc_oracles.json"))
+            .unwrap();
+    let py_case = py_oracles.case("mice_rubin_pooling_statsmodels").unwrap();
+    let estimates = py_case.input_f64_vec(&py_oracles.file, "estimates").unwrap();
+    let bse = py_case.input_f64_vec(&py_oracles.file, "bse").unwrap();
+    let variances: Vec<f64> = bse.iter().map(|s| s * s).collect();
+
+    let pooled = rubin_pool_estimates("x1", &estimates, &variances, None, ConfidenceLevel::DEFAULT_95).unwrap();
+    let lambda_ratio = (pooled.total_variance - pooled.within_variance) / pooled.total_variance;
+    assert_approx_eq(pooled.lambda, lambda_ratio, 1e-12, 1e-12, "Rubin lambda == (T - U_bar) / T");
+
+    py_oracles.assert_case(
+        "mice_rubin_pooling_statsmodels",
+        &[("estimate", pooled.estimate.into()), ("pooled_se", pooled.pooled_se.into()), ("frac_miss_info", lambda_ratio.into())],
+    );
+}
+
+#[test]
+fn rubin_pooling_matches_van_buuren_2018_fimd_and_df_old_asymptotic_limit() {
+    let pub_oracles =
+        CaseFile::from_json_str("mice_fimd_2018_published.json", include_str!("../../../stats/tests/oracles/mice_fimd_2018_published.json")).unwrap();
+    let f = &pub_oracles.file;
+
+    // Reconstruct exact m-imputation arrays matching published (qbar, ubar, b) via s = sqrt(0.9 * b).
+    let run_fimd_case = |case_id: &str| {
+        let c = pub_oracles.case(case_id).unwrap();
+        let m = usize::try_from(c.input_i64(f, "m").unwrap()).unwrap();
+        let qbar = c.input_f64(f, "qbar").unwrap();
+        let ubar = c.input_f64(f, "ubar").unwrap();
+        let b = c.input_f64(f, "b").unwrap();
+        let df_com = c.input_f64(f, "df_com").unwrap();
+        let half = m / 2;
+        let s = (((m - 1) as f64 / (m as f64)) * b).sqrt();
+        let mut q = vec![qbar - s; half];
+        q.extend(std::iter::repeat_n(qbar + s, m - half));
+        let u = vec![ubar; m];
+        (rubin_pool_estimates(case_id, &q, &u, Some(df_com), ConfidenceLevel::DEFAULT_95).unwrap(), q, u)
+    };
+
+    let (age, age_q, age_u) = run_fimd_case("fimd_2018_nhanes_age");
+    pub_oracles.assert_case(
+        "fimd_2018_nhanes_age",
+        &[
+            ("estimate", age.estimate.into()),
+            ("total_variance", age.total_variance.into()),
+            ("pooled_se", age.pooled_se.into()),
+            ("t_statistic", age.t_statistic.into()),
+            ("df", age.df.into()),
+            ("p_value", age.p_value.into()),
+            ("ci_lo", age.ci.0.into()),
+            ("ci_hi", age.ci.1.into()),
+            ("riv", age.riv.into()),
+            ("lambda", age.lambda.into()),
+            ("fmi", age.fmi.into()),
+        ],
+    );
+
+    let (icpt, icpt_q, icpt_u) = run_fimd_case("fimd_2018_nhanes_intercept");
+    pub_oracles.assert_case(
+        "fimd_2018_nhanes_intercept",
+        &[
+            ("estimate", icpt.estimate.into()),
+            ("total_variance", icpt.total_variance.into()),
+            ("pooled_se", icpt.pooled_se.into()),
+            ("t_statistic", icpt.t_statistic.into()),
+            ("df", icpt.df.into()),
+            ("ci_lo", icpt.ci.0.into()),
+            ("ci_hi", icpt.ci.1.into()),
+            ("riv", icpt.riv.into()),
+            ("lambda", icpt.lambda.into()),
+            ("fmi", icpt.fmi.into()),
+        ],
+    );
+
+    // FIMD §2.3.6 exact asymptotic limit: as df_com -> infinity (1e12), Barnard-Rubin pooling
+    // converges to Rubin (1987) df_old (`complete_data_df = None`) on df, fmi, p_value, and CI.
+    for (tag, q, u) in [("age", &age_q, &age_u), ("intercept", &icpt_q, &icpt_u)] {
+        let lim_large = rubin_pool_estimates(tag, q, u, Some(1.0e12), ConfidenceLevel::DEFAULT_95).unwrap();
+        let df_old = rubin_pool_estimates(tag, q, u, None, ConfidenceLevel::DEFAULT_95).unwrap();
+        assert_approx_eq(lim_large.df, df_old.df, 1e-7, 1e-7, &format!("{tag} df_com=1e12 -> df_old"));
+        assert_approx_eq(lim_large.fmi, df_old.fmi, 1e-10, 1e-10, &format!("{tag} df_com=1e12 -> fmi_old"));
+        assert_approx_eq(lim_large.p_value, df_old.p_value, 1e-10, 1e-9, &format!("{tag} df_com=1e12 -> p_old"));
+        assert_approx_eq(lim_large.ci.0, df_old.ci.0, 1e-9, 1e-9, &format!("{tag} df_com=1e12 -> ci_lo_old"));
+        assert_approx_eq(lim_large.ci.1, df_old.ci.1, 1e-9, 1e-9, &format!("{tag} df_com=1e12 -> ci_hi_old"));
+    }
+}

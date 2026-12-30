@@ -1,0 +1,150 @@
+{
+  "schema_version": 1,
+  "generator": null,
+  "versions": {},
+  "notes": "Published Machado, Oliveira & Fernandes (2009) IEEE TVCG 15(6):1291-1298 official UFRGS Table 1 linear-RGB CVD simulation matrices evaluated on sRGB primaries and mixed swatches across severities 0.1, 0.5, 0.9, 1.0, and the authors' 0.873 piecewise-linear interpolation example (0.27*M(0.8) + 0.73*M(0.9)).",
+  "cases": [
+    {
+      "id": "machado_2009_protan_table1",
+      "kind": "published",
+      "source": "Machado, Oliveira & Fernandes (2009), IEEE TVCG 15(6):1291-1298, official UFRGS Table 1 (https://www.inf.ufrgs.br/~oliveira/pubs_files/CVD_Simulation/CVD_Simulation.html): Protanomaly/Protanopia matrices at severities 0.1, 0.5, 0.9, 1.0 and 0.873 interpolation",
+      "inputs": {
+        "swatches_rgb": [
+          [255, 0, 0],
+          [0, 255, 0],
+          [0, 0, 255],
+          [255, 0, 255],
+          [230, 159, 0],
+          [86, 180, 233]
+        ],
+        "swatch_names": ["red", "green", "blue", "magenta", "orange", "sky"]
+      },
+      "settings": {
+        "kind": "Protanopia",
+        "severities": [0.1, 0.5, 0.9, 1.0, 0.873]
+      },
+      "assertions": [
+        {
+          "name": "sev_0_1",
+          "expected": [238, 48, 0, 118, 250, 0, 0, 33, 255, 233, 60, 255, 223, 161, 0, 102, 179, 233],
+          "comparator": { "kind": "exact" }
+        },
+        {
+          "name": "sev_0_5",
+          "expected": [180, 86, 0, 215, 237, 0, 0, 70, 255, 153, 109, 255, 203, 163, 0, 135, 178, 234],
+          "comparator": { "kind": "exact" }
+        },
+        {
+          "name": "sev_0_9",
+          "expected": [125, 94, 0, 254, 230, 0, 0, 86, 255, 25, 125, 255, 188, 163, 0, 152, 179, 235],
+          "comparator": { "kind": "exact" }
+        },
+        {
+          "name": "sev_1_0",
+          "expected": [109, 95, 0, 255, 229, 0, 0, 89, 255, 0, 127, 255, 185, 162, 0, 155, 179, 236],
+          "comparator": { "kind": "exact" }
+        },
+        {
+          "name": "sev_0_873",
+          "expected": [129, 94, 0, 252, 231, 0, 0, 85, 255, 46, 124, 255, 189, 163, 0, 151, 179, 235],
+          "comparator": { "kind": "exact" }
+        }
+      ]
+    },
+    {
+      "id": "machado_2009_deutan_table1",
+      "kind": "published",
+      "source": "Machado, Oliveira & Fernandes (2009), IEEE TVCG 15(6):1291-1298, official UFRGS Table 1 (https://www.inf.ufrgs.br/~oliveira/pubs_files/CVD_Simulation/CVD_Simulation.html): Deuteranomaly/Deuteranopia matrices at severities 0.1, 0.5, 0.9, 1.0 and 0.873 interpolation",
+      "inputs": {
+        "swatches_rgb": [
+          [255, 0, 0],
+          [0, 255, 0],
+          [0, 0, 255],
+          [255, 0, 255],
+          [230, 159, 0],
+          [86, 180, 233]
+        ],
+        "swatch_names": ["red", "green", "blue", "magenta", "orange", "sky"]
+      },
+      "settings": {
+        "kind": "Deuteranopia",
+        "severities": [0.1, 0.5, 0.9, 1.0, 0.873]
+      },
+      "assertions": [
+        {
+          "name": "sev_0_1",
+          "expected": [239, 63, 0, 117, 248, 20, 0, 28, 255, 234, 70, 254, 224, 163, 0, 99, 178, 233],
+          "comparator": { "kind": "exact" }
+        },
+        {
+          "name": "sev_0_5",
+          "expected": [195, 118, 0, 205, 229, 46, 0, 54, 253, 168, 129, 252, 210, 172, 4, 124, 170, 233],
+          "comparator": { "kind": "exact" }
+        },
+        {
+          "name": "sev_0_9",
+          "expected": [168, 140, 0, 234, 216, 57, 0, 61, 252, 117, 151, 250, 203, 178, 14, 133, 165, 232],
+          "comparator": { "kind": "exact" }
+        },
+        {
+          "name": "sev_1_0",
+          "expected": [163, 144, 0, 239, 214, 58, 0, 61, 251, 104, 155, 250, 202, 180, 17, 135, 164, 232],
+          "comparator": { "kind": "exact" }
+        },
+        {
+          "name": "sev_0_873",
+          "expected": [170, 139, 0, 233, 217, 56, 0, 60, 252, 120, 150, 251, 203, 178, 14, 133, 166, 232],
+          "comparator": { "kind": "exact" }
+        }
+      ]
+    },
+    {
+      "id": "machado_2009_tritan_table1",
+      "kind": "published",
+      "source": "Machado, Oliveira & Fernandes (2009), IEEE TVCG 15(6):1291-1298, official UFRGS Table 1 (https://www.inf.ufrgs.br/~oliveira/pubs_files/CVD_Simulation/CVD_Simulation.html): Tritanomaly/Tritanopia matrices at severities 0.1, 0.5, 0.9, 1.0 and 0.873 interpolation",
+      "inputs": {
+        "swatches_rgb": [
+          [255, 0, 0],
+          [0, 255, 0],
+          [0, 0, 255],
+          [255, 0, 255],
+          [230, 159, 0],
+          [86, 180, 233]
+        ],
+        "swatch_names": ["red", "green", "blue", "magenta", "orange", "sky"]
+      },
+      "settings": {
+        "kind": "Tritanopia",
+        "severities": [0.1, 0.5, 0.9, 1.0, 0.873]
+      },
+      "notes": "Severities 0.9 and 0.873 directly regression-guard the corrected TRITAN_MATRICES[9] rows 1 and 2 from official UFRGS Table 1 (magenta shifts by 4 u8 in G at 0.9 and 3 u8 in G at 0.873).",
+      "assertions": [
+        {
+          "name": "sev_0_1",
+          "expected": [247, 40, 23, 86, 251, 66, 0, 32, 248, 244, 53, 249, 227, 160, 44, 94, 180, 230],
+          "comparator": { "kind": "exact" }
+        },
+        {
+          "name": "sev_0_5",
+          "expected": [255, 0, 19, 46, 250, 137, 0, 62, 224, 252, 57, 225, 233, 155, 85, 75, 183, 221],
+          "comparator": { "kind": "exact" }
+        },
+        {
+          "name": "sev_0_9",
+          "expected": [255, 0, 0, 0, 250, 204, 0, 100, 170, 255, 58, 169, 251, 141, 126, 0, 193, 203],
+          "comparator": { "kind": "exact" }
+        },
+        {
+          "name": "sev_1_0",
+          "expected": [255, 0, 15, 0, 247, 217, 0, 107, 150, 255, 74, 151, 251, 140, 135, 0, 194, 198],
+          "comparator": { "kind": "exact" }
+        },
+        {
+          "name": "sev_0_873",
+          "expected": [255, 0, 0, 0, 251, 199, 0, 97, 175, 255, 54, 174, 251, 141, 123, 0, 192, 205],
+          "comparator": { "kind": "exact" }
+        }
+      ]
+    }
+  ]
+}

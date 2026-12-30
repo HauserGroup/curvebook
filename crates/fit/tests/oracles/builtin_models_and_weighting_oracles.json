@@ -1,0 +1,2969 @@
+{
+  "schema_version": 1,
+  "generator": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R",
+  "versions": {
+    "MASS": "7.3.65",
+    "R": "4.6.1"
+  },
+  "notes": "Built-in model, InverseX weighting, and MASS Cauchy location D1 oracles generated via Base R 4.6.1 stats::lm, stats::glm, stats::pnorm, stats::dnorm, stats::pbeta, stats::plogis, stats::SS* self-starting models, and bundled MASS::fitdistr.",
+  "cases": [
+    {
+      "id": "line_through_origin_lm",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::lm(y ~ 0 + x))",
+      "inputs": {
+        "x": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        "y": [3.3199999999999998, 6.2400000000000002, 9.6099999999999994, 12.48, 16.050000000000001, 18.879999999999999, 22.34, 25.190000000000001, 28.440000000000001, 31.350000000000001]
+      },
+      "settings": {
+        "model": "line_through_origin",
+        "param_names": ["Slope"]
+      },
+      "assertions": [
+        {
+          "name": "param.Slope.est",
+          "expected": 3.1569870129870132,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.Slope.se",
+          "expected": 0.0086440753687007446,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "df",
+          "expected": 9,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 0.25890493506493395,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "polynomial_3_lm",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::lm(y ~ poly(x, 3, raw = TRUE)))",
+      "inputs": {
+        "x": [-3, -2.5, -2, -1.5, -1, -0.5, 0, 0.5, 1, 1.5, 2, 2.5, 3],
+        "y": [-7.4199999999999999, -3.1099999999999999, 0.14000000000000001, 2.5099999999999998, 4.0300000000000002, 4.9199999999999999, 5.3799999999999999, 5.6399999999999997, 6.0099999999999998, 6.6200000000000001, 7.8099999999999996, 9.8900000000000006, 13.18]
+      },
+      "settings": {
+        "model": "polynomial_3",
+        "param_names": ["B0", "B1", "B2", "B3"]
+      },
+      "assertions": [
+        {
+          "name": "param.B0.est",
+          "expected": 5.2660839160839172,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B0.se",
+          "expected": 0.056727366650365887,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B1.est",
+          "expected": 0.68866799866799855,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B1.se",
+          "expected": 0.051373786865757921,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B2.est",
+          "expected": -0.28261738261738245,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B2.se",
+          "expected": 0.012128821169118582,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B3.est",
+          "expected": 0.30526806526806521,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B3.se",
+          "expected": 0.0075636488867154511,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "df",
+          "expected": 9,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 0.16566233766233798,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "polynomial_4_lm",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::lm(y ~ poly(x, 4, raw = TRUE)))",
+      "inputs": {
+        "x": [-2.5, -2.1000000000000001, -1.7, -1.2999999999999998, -0.89999999999999991, -0.5, -0.099999999999999645, 0.30000000000000027, 0.70000000000000018, 1.1000000000000001, 1.5, 1.9000000000000004, 2.3000000000000007],
+        "y": [-11.210000000000001, -2.6800000000000002, 2.1499999999999999, 4.5199999999999996, 5.4100000000000001, 5.5599999999999996, 5.4900000000000002, 5.5199999999999996, 5.79, 6.2300000000000004, 6.5099999999999998, 5.9800000000000004, 3.8399999999999999]
+      },
+      "settings": {
+        "model": "polynomial_4",
+        "param_names": ["B0", "B1", "B2", "B3", "B4"]
+      },
+      "assertions": [
+        {
+          "name": "param.B0.est",
+          "expected": 5.459948673655159,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B0.se",
+          "expected": 0.017246907106280084,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B1.est",
+          "expected": 0.020407378696669653,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B1.se",
+          "expected": 0.015780257511823353,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B2.est",
+          "expected": 0.61535388439685312,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B2.se",
+          "expected": 0.016672444261189311,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B3.est",
+          "expected": 0.41822664926984821,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B3.se",
+          "expected": 0.0037493314906429831,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B4.est",
+          "expected": -0.35679078504216361,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B4.se",
+          "expected": 0.0028635992268921783,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "df",
+          "expected": 8,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 0.0086001057765761318,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "centered_poly_1_lm",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::lm(y ~ I(x - 5)))",
+      "inputs": {
+        "x": [3, 3.25, 3.5, 3.75, 4, 4.25, 4.5, 4.75, 5, 5.25, 5.5, 5.75, 6, 6.25, 6.5, 6.75, 7],
+        "y": [18.350000000000001, 17.52, 16.91, 16.079999999999998, 15.44, 14.789999999999999, 14.109999999999999, 13.48, 12.74, 12.02, 11.460000000000001, 10.69, 10.119999999999999, 9.3800000000000008, 8.75, 8.0399999999999991, 7.4100000000000001]
+      },
+      "settings": {
+        "model": "centered_poly_1",
+        "param_names": ["B0", "B1"],
+        "x_center": 5
+      },
+      "assertions": [
+        {
+          "name": "param.B0.est",
+          "expected": 12.781764705882349,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B0.se",
+          "expected": 0.015033475398096146,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B1.est",
+          "expected": -2.7125490196078426,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B1.se",
+          "expected": 0.012274781262006589,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "df",
+          "expected": 15,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 0.057631372549016326,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "centered_poly_3_lm",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::lm(y ~ poly(x - 5, 3, raw = TRUE)))",
+      "inputs": {
+        "x": [3, 3.25, 3.5, 3.75, 4, 4.25, 4.5, 4.75, 5, 5.25, 5.5, 5.75, 6, 6.25, 6.5, 6.75, 7],
+        "y": [13.210000000000001, 13.52, 13.58, 13.44, 13.15, 12.76, 12.31, 11.880000000000001, 11.51, 11.24, 11.119999999999999, 11.210000000000001, 11.56, 12.24, 13.289999999999999, 14.81, 16.84]
+      },
+      "settings": {
+        "model": "centered_poly_3",
+        "param_names": ["B0", "B1", "B2", "B3"],
+        "x_center": 5
+      },
+      "assertions": [
+        {
+          "name": "param.B0.est",
+          "expected": 11.489752321981424,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B0.se",
+          "expected": 0.0083066528732463306,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B1.est",
+          "expected": -1.360949432404541,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B1.se",
+          "expected": 0.011411195371935506,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B2.est",
+          "expected": 0.87624355005159993,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B2.se",
+          "expected": 0.0041371969526354281,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B3.est",
+          "expected": 0.56586171310629507,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B3.se",
+          "expected": 0.0039005866937504422,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "df",
+          "expected": 13,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 0.0067379772961816678,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "centered_poly_4_lm",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::lm(y ~ poly(x - 5, 4, raw = TRUE)))",
+      "inputs": {
+        "x": [3, 3.25, 3.5, 3.75, 4, 4.25, 4.5, 4.75, 5, 5.25, 5.5, 5.75, 6, 6.25, 6.5, 6.75, 7],
+        "y": [7.8200000000000003, 11.48, 13.710000000000001, 14.85, 15.19, 15.01, 14.48, 13.789999999999999, 13.039999999999999, 12.359999999999999, 11.82, 11.49, 11.35, 11.279999999999999, 11.02, 10.210000000000001, 8.3900000000000006]
+      },
+      "settings": {
+        "model": "centered_poly_4",
+        "param_names": ["B0", "B1", "B2", "B3", "B4"],
+        "x_center": 5
+      },
+      "assertions": [
+        {
+          "name": "param.B0.est",
+          "expected": 12.97234103357942,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B0.se",
+          "expected": 0.06785867284244608,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B1.est",
+          "expected": -2.5671534227726207,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B1.se",
+          "expected": 0.074171317371241635,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B2.est",
+          "expected": 0.88668095578312656,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B2.se",
+          "expected": 0.096682497766662212,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B3.est",
+          "expected": 0.69625042999656128,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B3.se",
+          "expected": 0.025353316998474516,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B4.est",
+          "expected": -0.5231213781058992,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B4.se",
+          "expected": 0.024358679062805148,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "df",
+          "expected": 12,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 0.26277082241803207,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "centered_poly_5_lm",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::lm(y ~ poly(x - 5, 5, raw = TRUE)))",
+      "inputs": {
+        "x": [3, 3.25, 3.5, 3.75, 4, 4.25, 4.5, 4.75, 5, 5.25, 5.5, 5.75, 6, 6.25, 6.5, 6.75, 7],
+        "y": [18.920000000000002, 14.109999999999999, 12.640000000000001, 12.92, 13.85, 14.68, 15.09, 14.949999999999999, 14.210000000000001, 13.039999999999999, 11.68, 10.42, 9.5099999999999998, 9.1799999999999997, 9.5199999999999996, 10.380000000000001, 11.15]
+      },
+      "settings": {
+        "model": "centered_poly_5",
+        "param_names": ["B0", "B1", "B2", "B3", "B4", "B5"],
+        "x_center": 5
+      },
+      "assertions": [
+        {
+          "name": "param.B0.est",
+          "expected": 14.198209097404145,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B0.se",
+          "expected": 0.019590918515834183,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B1.est",
+          "expected": -4.0615988727474788,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B1.se",
+          "expected": 0.038244979948803978,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B2.est",
+          "expected": -3.4343772326744442,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B2.se",
+          "expected": 0.02791240760118768,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B3.est",
+          "expected": 2.3885972850678701,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B3.se",
+          "expected": 0.034518774590339758,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B4.est",
+          "expected": 0.91136619830118248,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B4.se",
+          "expected": 0.0070323936010471804,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B5.est",
+          "expected": -0.46398856870683425,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B5.se",
+          "expected": 0.0068903103971916409,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "df",
+          "expected": 11,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 0.020076474557433843,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "centered_poly_6_lm",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::lm(y ~ poly(x - 5, 6, raw = TRUE)))",
+      "inputs": {
+        "x": [3, 3.25, 3.5, 3.75, 4, 4.25, 4.5, 4.75, 5, 5.25, 5.5, 5.75, 6, 6.25, 6.5, 6.75, 7],
+        "y": [26.41, 19.620000000000001, 16.579999999999998, 15.609999999999999, 15.49, 15.380000000000001, 14.890000000000001, 13.92, 12.539999999999999, 10.949999999999999, 9.4800000000000004, 8.4600000000000009, 8.1500000000000004, 8.7100000000000009, 10.220000000000001, 12.68, 16.120000000000001]
+      },
+      "settings": {
+        "model": "centered_poly_6",
+        "param_names": ["B0", "B1", "B2", "B3", "B4", "B5", "B6"],
+        "x_center": 5
+      },
+      "assertions": [
+        {
+          "name": "param.B0.est",
+          "expected": 12.521996852252604,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B0.se",
+          "expected": 0.017683656105665416,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B1.est",
+          "expected": -6.0519977772485491,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B1.se",
+          "expected": 0.029343591757943571,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B2.est",
+          "expected": -1.4783823730747996,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B2.se",
+          "expected": 0.050213209189626247,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B3.est",
+          "expected": 2.8716662697467599,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B3.se",
+          "expected": 0.026484647943842941,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B4.est",
+          "expected": 0.72012959147163413,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B4.se",
+          "expected": 0.031924270351103921,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B5.est",
+          "expected": -0.50100055568786095,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B5.se",
+          "expected": 0.0052866142341127945,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.B6.est",
+          "expected": 0.048951705777657201,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.B6.se",
+          "expected": 0.0052993684486300104,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "df",
+          "expected": 10,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 0.01074415923736274,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "logarithmic_curve_lm",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::lm(y ~ log(x)))",
+      "inputs": {
+        "x": [0.5, 1, 2, 3.5, 5, 8, 12, 20, 35, 60],
+        "y": [2.6099999999999999, 5.1399999999999997, 7.6200000000000001, 9.75, 11.02, 12.779999999999999, 14.210000000000001, 16.079999999999998, 18.140000000000001, 20.109999999999999]
+      },
+      "settings": {
+        "model": "logarithmic_curve",
+        "param_names": ["a", "b"]
+      },
+      "assertions": [
+        {
+          "name": "param.a.est",
+          "expected": 3.6571706672125841,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.a.se",
+          "expected": 0.0057306894816157999,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.b.est",
+          "expected": 5.1367706899519794,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.b.se",
+          "expected": 0.013316674654595764,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "df",
+          "expected": 8,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 0.0056061598811155255,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "semi_log_line_lm",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::lm(y ~ log10(x)))",
+      "inputs": {
+        "x": [0.10000000000000001, 0.29999999999999999, 1, 3, 10, 30, 100, 300, 1000],
+        "y": [10.82, 18.149999999999999, 25.41, 32.079999999999998, 39.649999999999999, 46.289999999999999, 53.719999999999999, 60.409999999999997, 67.849999999999994]
+      },
+      "settings": {
+        "model": "semi_log_line",
+        "param_names": ["Slope", "YIntercept"]
+      },
+      "assertions": [
+        {
+          "name": "param.Slope.est",
+          "expected": 14.190772341009202,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.Slope.se",
+          "expected": 0.042658257349400701,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.YIntercept.est",
+          "expected": 25.32907968820022,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.YIntercept.se",
+          "expected": 0.069397559661004235,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "df",
+          "expected": 7,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 0.19108614346835437,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "dissociation_one_phase_ssasymp",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::nls(y ~ stats::SSasymp(x, NS, Y0, log(Koff)), algorithm = \"port\"))",
+      "inputs": {
+        "x": [0, 1, 2, 4, 6, 10, 15, 25, 40],
+        "y": [120.59999999999999, 101.90337219818356, 88.75601423745826, 65.708986875797024, 51.357530192718606, 31.856383263266579, 22.456578837673725, 15.866444636515439, 15.278391509879551]
+      },
+      "settings": {
+        "model": "dissociation_one_phase",
+        "param_names": ["Y0", "NS", "Koff"]
+      },
+      "assertions": [
+        {
+          "name": "param.Y0.est",
+          "expected": 120.14623320572052,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.Y0.se",
+          "expected": 0.50333968458496858,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.NS.est",
+          "expected": 15.054192515612289,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.NS.se",
+          "expected": 0.43016702087914005,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Koff.est",
+          "expected": 0.18043521245466904,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.Koff.se",
+          "expected": 0.0026869323762861177,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "df",
+          "expected": 6,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 2.4020199684618548,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "log_agonist_vs_response_normalized_sslogis",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::nls(y ~ stats::SSlogis(x, 100, LogEC50, 1 / log(10)), algorithm = \"port\"))",
+      "inputs": {
+        "x": [-9, -8.5, -8, -7.5, -7, -6.5, -6, -5.5, -5, -4.5, -4],
+        "y": [0.65055926672857356, 0.2880683850330289, 3.0503367550335994, 6.6587556117573543, 20.876000891310184, 43.668836623770744, 72.025275104919885, 88.01842302218833, 96.771349611774525, 98.356726474555742, 99.903471438084793]
+      },
+      "settings": {
+        "model": "log_agonist_vs_response_normalized",
+        "param_names": ["LogEC50"]
+      },
+      "assertions": [
+        {
+          "name": "param.LogEC50.est",
+          "expected": -6.3995428861368202,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.LogEC50.se",
+          "expected": 0.0069976619952056831,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "df",
+          "expected": 10,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 3.7583996371426225,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "log_agonist_vs_response_normalized_var_sslogis",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::nls(y ~ stats::SSlogis(x, 100, LogEC50, 1 / (HillSlope * log(10))), algorithm = \"port\"))",
+      "inputs": {
+        "x": [-9, -8.5, -8, -7.5, -7, -6.5, -6, -5.5, -5, -4.5, -4],
+        "y": [-0.2976012246235939, 0.51602988392314908, -0.49296276194319644, 1.5110512634464945, 3.8676781039662407, 24.836082513774841, 67.632183516639387, 94.159324013721402, 98.563722608354027, 100.1435699798906, 99.776563205967577]
+      },
+      "settings": {
+        "model": "log_agonist_vs_response_normalized_var",
+        "param_names": ["LogEC50", "HillSlope"]
+      },
+      "assertions": [
+        {
+          "name": "param.LogEC50.est",
+          "expected": -6.2004901488885418,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.LogEC50.se",
+          "expected": 0.0053431596298271116,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.HillSlope.est",
+          "expected": 1.6442953289658819,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.HillSlope.se",
+          "expected": 0.028453429986350452,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "df",
+          "expected": 9,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 3.2026947443136722,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "log_inhibitor_vs_response_3pl_ssfpl",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::nls(y ~ stats::SSfpl(x, Bottom, Top, LogIC50, -1 / log(10)), algorithm = \"port\"))",
+      "inputs": {
+        "x": [-9, -8.5, -8, -7.5, -7, -6.5, -6, -5.5, -5, -4.5, -4],
+        "y": [94.536714288000283, 92.98585898800242, 92.795891082448492, 88.333222665573075, 80.960322473041927, 61.777219252557742, 40.076567184184, 22.818164865463224, 16.413591124804718, 12.679336303830027, 12.708924056408414]
+      },
+      "settings": {
+        "model": "log_inhibitor_vs_response_3pl",
+        "param_names": ["Bottom", "Top", "LogIC50"]
+      },
+      "assertions": [
+        {
+          "name": "param.Bottom.est",
+          "expected": 12.010979550778361,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.Bottom.se",
+          "expected": 0.38765930420071743,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Top.est",
+          "expected": 94.023221104331839,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.Top.se",
+          "expected": 0.34404302327091363,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.LogIC50.est",
+          "expected": -6.2987331684639525,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.LogIC50.se",
+          "expected": 0.012656843706669025,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "df",
+          "expected": 8,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 3.4809928299023158,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "log_inhibitor_vs_response_normalized_sslogis",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::nls(y ~ stats::SSlogis(x, 100, LogIC50, -1 / log(10)), algorithm = \"port\"))",
+      "inputs": {
+        "x": [-9, -8.5, -8, -7.5, -7, -6.5, -6, -5.5, -5, -4.5, -4],
+        "y": [99.20347143808479, 99.356726474555742, 95.671349611774531, 89.51842302218833, 70.725275104919888, 44.868836623770747, 19.676000891310185, 7.8587556117573545, 1.8503367550335992, 1.1880683850330289, -0.049440733271426507]
+      },
+      "settings": {
+        "model": "log_inhibitor_vs_response_normalized",
+        "param_names": ["LogIC50"]
+      },
+      "assertions": [
+        {
+          "name": "param.LogIC50.est",
+          "expected": -6.6000020428928829,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.LogIC50.se",
+          "expected": 0.0065371478587513852,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "df",
+          "expected": 10,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 3.2799999679898861,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "log_inhibitor_vs_response_normalized_var_sslogis",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::nls(y ~ stats::SSlogis(x, 100, LogIC50, -1 / (HillSlope * log(10))), algorithm = \"port\"))",
+      "inputs": {
+        "x": [-9, -8.5, -8, -7.5, -7, -6.5, -6, -5.5, -5, -4.5, -4],
+        "y": [100.47629188502344, 99.474265748864468, 99.936093262728278, 95.873444871517506, 85.049236692324186, 49.5, 16.250763307675815, 2.826555128482497, 1.1639067372717302, -0.1742657488644708, 0.22370811497656992]
+      },
+      "settings": {
+        "model": "log_inhibitor_vs_response_normalized_var",
+        "param_names": ["LogIC50", "HillSlope"]
+      },
+      "assertions": [
+        {
+          "name": "param.LogIC50.est",
+          "expected": -6.4996682371404617,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.LogIC50.se",
+          "expected": 0.0055545432073893196,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.HillSlope.est",
+          "expected": 1.4620226827939189,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.HillSlope.se",
+          "expected": 0.024432827232130885,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "df",
+          "expected": 9,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 3.1335514602592371,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "one_site_fit_logic50_ssfpl",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::nls(y ~ stats::SSfpl(x, Bottom, Top, LogIC50, -1 / log(10)), algorithm = \"port\"))",
+      "inputs": {
+        "x": [-10, -9.5, -9, -8.5, -8, -7.5, -7, -6.5, -6, -5.5, -5, -4.5],
+        "y": [2850.6646942499215, 2815.9438387679875, 2787.4565732227297, 2622.4189373890536, 2288.1382664221437, 1605.0389717588209, 934.53542506950703, 493.30366001104773, 342.43308885339314, 259.95974794106314, 256.22788767797147, 236.92518605299441]
+      },
+      "settings": {
+        "model": "one_site_fit_logic50",
+        "param_names": ["Bottom", "Top", "LogIC50"]
+      },
+      "assertions": [
+        {
+          "name": "param.Bottom.est",
+          "expected": 240.31119131485011,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.Bottom.se",
+          "expected": 6.0549693905871731,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Top.est",
+          "expected": 2849.9297298679394,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.Top.se",
+          "expected": 6.721979108872592,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.LogIC50.est",
+          "expected": -7.4512667873673184,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.LogIC50.se",
+          "expected": 0.0072053648549120115,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "df",
+          "expected": 9,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 1379.6885075121822,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "probit_line_pnorm",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::nls(y ~ 100 * stats::pnorm(Slope * x + Intercept), algorithm = \"port\"))",
+      "inputs": {
+        "x": [-2.5, -2, -1.5, -1, -0.5, 0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5],
+        "y": [0.57600853912624728, 0.53867055348385751, 3.2114679121649661, 6.0807201268858071, 14.818736416512897, 25.284611080586473, 41.698963713127043, 57.225970943910298, 73.901447095129953, 84.914094362410395, 93.289372828877688, 96.828344018399818, 99.1964019899726]
+      },
+      "settings": {
+        "model": "probit_line",
+        "param_names": ["Slope", "Intercept"]
+      },
+      "assertions": [
+        {
+          "name": "param.Slope.est",
+          "expected": 0.84853454706348663,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.Slope.se",
+          "expected": 0.0077839038682914743,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Intercept.est",
+          "expected": -0.64889419665297787,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.Intercept.se",
+          "expected": 0.0087963985449636441,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "df",
+          "expected": 11,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 3.0701190932478237,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "cumulative_gaussian_pnorm",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::nls(y ~ Bottom + (Top - Bottom) * stats::pnorm((x - Mean) / SD), algorithm = \"port\"))",
+      "inputs": {
+        "x": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        "y": [8.4952745875232676, 7.9841164421484638, 10.511011083647054, 13.203798714045973, 22.924945227045214, 35.496099289480007, 54.420986157088059, 69.238194034787085, 82.129906183760838, 87.730078434536694, 91.463116438523116, 91.439465353651741, 92.153725191085783]
+      },
+      "settings": {
+        "model": "cumulative_gaussian",
+        "param_names": ["Bottom", "Top", "Mean", "SD"]
+      },
+      "assertions": [
+        {
+          "name": "param.Bottom.est",
+          "expected": 8.0741011935681701,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.Bottom.se",
+          "expected": 0.43542062400574372,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Top.est",
+          "expected": 92.043813288890078,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.Top.se",
+          "expected": 0.40545672398647992,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Mean.est",
+          "expected": 5.8043013868433091,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.Mean.se",
+          "expected": 0.030136752757012379,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.SD.est",
+          "expected": 1.8903193067740001,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.SD.se",
+          "expected": 0.041355937696897375,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "df",
+          "expected": 9,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 4.1610586309469957,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "michaelis_menten_inverse_x_ssmicmen",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::nls(y ~ stats::SSmicmen(x, Vmax, Km), weights = 1 / abs(x), algorithm = \"port\"))",
+      "inputs": {
+        "x": [0.5, 1, 2, 4, 8, 16, 32, 64],
+        "y": [9.5666666666666664, 16.423076923076923, 30.133333333333333, 45.415789473684214, 66.385185185185193, 80.360465116279073, 95.666666666666657, 99.294964028776974]
+      },
+      "settings": {
+        "model": "michaelis_menten",
+        "param_names": ["Vmax", "Km"],
+        "weighting": "inverse_x"
+      },
+      "assertions": [
+        {
+          "name": "param.Vmax.est",
+          "expected": 109.42797300610731,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.Vmax.se",
+          "expected": 2.2882712916738179,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Km.est",
+          "expected": 5.4255635069469328,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.Km.se",
+          "expected": 0.20287298587748553,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "df",
+          "expected": 6,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 12.115353356897975,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "weighted_ss",
+          "expected": 1.5360752080012463,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "malthusian_growth_glm_log",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::glm(y ~ x, family = gaussian(link = \"log\")))",
+      "inputs": {
+        "x": [0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5],
+        "y": [2.6499999999999999, 2.9100000000000001, 4.0999999999999996, 4.7699999999999996, 6.4500000000000002, 7.4500000000000002, 10.06, 11.720000000000001, 15.619999999999999, 18.489999999999998, 24.09]
+      },
+      "settings": {
+        "model": "malthusian_growth",
+        "param_names": ["Y0", "k"]
+      },
+      "assertions": [
+        {
+          "name": "param.Y0.est",
+          "expected": 2.502943815599334,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.Y0.se",
+          "expected": 0.096475503201287796,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.k.est",
+          "expected": 0.45082010588398796,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.k.se",
+          "expected": 0.0090082056211893483,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "df",
+          "expected": 9,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 1.1295260331390276,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "log_log_line_glm_log",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::glm(y ~ log(x), family = gaussian(link = \"log\")))",
+      "inputs": {
+        "x": [1, 2, 4, 8, 16, 32, 64, 128],
+        "y": [3.2000000000000002, 5.4000000000000004, 8.9000000000000004, 14.800000000000001, 24.5, 41.200000000000003, 68, 113.5]
+      },
+      "settings": {
+        "model": "log_log_line",
+        "param_names": ["Slope", "LogYIntercept"]
+      },
+      "assertions": [
+        {
+          "name": "param.Slope.est",
+          "expected": 0.73471924703855029,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.Slope.se",
+          "expected": 0.0014417558276335837,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.LogYIntercept.est",
+          "expected": 0.50660952727793529,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "param.LogYIntercept.se",
+          "expected": 0.0028228144756771074,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "df",
+          "expected": 6,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 0.10454645199112869,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "beta_growth_then_decay_pbeta",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::nls(y ~ Ym * stats::pbeta(x / te, shape1 = te / (te - tm), shape2 = 2), algorithm = \"port\"))",
+      "inputs": {
+        "x": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12],
+        "y": [0, 1.3277402395547242, 4.8665631459994962, 14.156133298252859, 24.598221281347044, 40.574756441743297, 55.170960185386811, 72.243597275296963, 85.46501033599192, 96.654183927614511, 99.700000000000003, 100.40000000000001]
+      },
+      "settings": {
+        "model": "beta_growth_then_decay",
+        "param_names": ["Ym", "te", "tm"],
+        "init_override": {
+          "Ym": 98,
+          "te": 10.199999999999999,
+          "tm": 5.7999999999999998
+        }
+      },
+      "assertions": [
+        {
+          "name": "param.Ym.est",
+          "expected": 100.12137388400822,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Ym.se",
+          "expected": 0.40349585091437451,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.te.est",
+          "expected": 9.9949240852350396,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.te.se",
+          "expected": 0.069235754609016639,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.tm.est",
+          "expected": 6.0040371623684274,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.tm.se",
+          "expected": 0.029291705749959599,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "df",
+          "expected": 9,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 3.1364059750063298,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "association_kinetics_two_conc_ssasymporig",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::nls(y ~ stats::SSasympOrig(t, Bmax*(Kon*L)/(Kon*L+Koff), log(Kon*L+Koff)), algorithm = \"port\"))",
+      "inputs": {
+        "x": [0, 1, 2, 4, 8, 12, 20, 30],
+        "y": [0, 7.218719322347126, 11.959693296562687, 22.75210528777523, 34.148467705100821, 42.243624089401763, 48.001196779274501, 50.85737033494685, 0, 18.620329794780648, 34.285985245553078, 52.912995652655184, 73.198105448117758, 78.808481392825513, 83.018623878890637, 82.742883555592442],
+        "y_ds0": [0, 7.218719322347126, 11.959693296562687, 22.75210528777523, 34.148467705100821, 42.243624089401763, 48.001196779274501, 50.85737033494685],
+        "y_ds1": [0, 18.620329794780648, 34.285985245553078, 52.912995652655184, 73.198105448117758, 78.808481392825513, 83.018623878890637, 82.742883555592442],
+        "ligand_concs": [1, 3]
+      },
+      "settings": {
+        "model": "association_kinetics_two_conc",
+        "param_names": ["Bmax", "Kon", "Koff"],
+        "global_two_conc": true,
+        "init_override": {
+          "Bmax": 115,
+          "Kon": 0.050000000000000003,
+          "Koff": 0.089999999999999997
+        }
+      },
+      "assertions": [
+        {
+          "name": "param.Bmax.est",
+          "expected": 119.62722810959893,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Bmax.se",
+          "expected": 1.4200197160737111,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Kon.est",
+          "expected": 0.060072505956193553,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Kon.se",
+          "expected": 0.0009273320049154797,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Koff.est",
+          "expected": 0.079495076576220264,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Koff.se",
+          "expected": 0.0020525656270748592,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "df",
+          "expected": 13,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 3.6235642694003212,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "one_site_total_and_ns_ssmicmen",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::nls(y ~ stats::SSmicmen(x, Bmax, Kd) + NS * x + Background, algorithm = \"port\"))",
+      "inputs": {
+        "x": [0, 0.5, 1, 2, 4, 6, 10, 16, 25, 40, 60, 80],
+        "y": [12.300000000000001, 25.536363636363639, 38.399999999999999, 56.057142857142857, 82.566666666666677, 98.11818181818181, 120.59999999999999, 138.48571428571429, 157.5, 176.63333333333335, 198.86153846153846, 216.87647058823529]
+      },
+      "settings": {
+        "model": "one_site_total_and_ns",
+        "param_names": ["Bmax", "Kd", "NS", "Background"]
+      },
+      "assertions": [
+        {
+          "name": "param.Bmax.est",
+          "expected": 149.84447746608794,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Bmax.se",
+          "expected": 1.3370093912454646,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Kd.est",
+          "expected": 4.9874075604810466,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Kd.se",
+          "expected": 0.12791916278804411,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.NS.est",
+          "expected": 0.79924450006489489,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.NS.se",
+          "expected": 0.019163892423704577,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Background.est",
+          "expected": 12.055445343507676,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Background.se",
+          "expected": 0.49956621469247015,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "df",
+          "expected": 8,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 3.2415269970817397,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "homologous_one_site_competition_ssmicmen",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::nls(y ~ (Hot / L_tot) * stats::SSmicmen(L_tot, Bmax, Kd) + NS, algorithm = \"port\"))",
+      "inputs": {
+        "x": [-1, -0.5, 0, 0.5, 1, 1.5, 2, 2.5, 3],
+        "y": [647.38028169014081, 620.72983509064716, 585, 466.61254767503794, 321.29411764705878, 178.56583218373834, 121.38317757009347, 89.375174476166833, 85.972194637537243]
+      },
+      "settings": {
+        "model": "homologous_one_site_competition",
+        "param_names": ["Bmax", "Kd", "NS"],
+        "constants": {
+          "HotConc": 2
+        },
+        "init_override": {
+          "Bmax": 1900,
+          "Kd": 4.5,
+          "NS": 75
+        }
+      },
+      "assertions": [
+        {
+          "name": "param.Bmax.est",
+          "expected": 1986.0585975315164,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Bmax.se",
+          "expected": 83.644741212415127,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Kd.est",
+          "expected": 4.9544143901583055,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Kd.se",
+          "expected": 0.29219311905994982,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.NS.est",
+          "expected": 80.47895595973425,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.NS.se",
+          "expected": 3.7223429220783455,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "df",
+          "expected": 6,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 214.98032465994496,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "plateau_followed_by_one_phase_decay_ssasymp",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::nls(y ~ stats::SSasymp(pmax(0, x - X0), Plateau, Y0, log(K)), algorithm = \"port\"))",
+      "inputs": {
+        "x": [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 16, 20],
+        "y": [110.40000000000001, 109.5, 110.3, 109.59999999999999, 110.5, 94.148416973074703, 71.697759614847428, 54.201891869458308, 43.506981530735629, 28.358196901341607, 22.28177691825389, 16.397025294564834, 15.618481285371798]
+      },
+      "settings": {
+        "model": "plateau_followed_by_one_phase_decay",
+        "param_names": ["Y0", "X0", "Plateau", "K"],
+        "init_override": {
+          "Y0": 108,
+          "X0": 4.2999999999999998,
+          "Plateau": 16,
+          "K": 0.29999999999999999
+        }
+      },
+      "assertions": [
+        {
+          "name": "param.Y0.est",
+          "expected": 110.0599999990043,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Y0.se",
+          "expected": 0.22925782033630457,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.X0.est",
+          "expected": 4.479653911024327,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.X0.se",
+          "expected": 0.023133059145999071,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Plateau.est",
+          "expected": 14.903482930535533,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Plateau.se",
+          "expected": 0.38318952404320694,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.K.est",
+          "expected": 0.346028989478537,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.K.se",
+          "expected": 0.0058530467829268325,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "df",
+          "expected": 9,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 2.3651616864186082,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "plateau_followed_by_one_phase_association_ssasymp",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::nls(y ~ stats::SSasymp(pmax(0, x - X0), Plateau, Y0, log(K)), algorithm = \"port\"))",
+      "inputs": {
+        "x": [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 16, 20],
+        "y": [14.6, 15.5, 14.699999999999999, 15.4, 14.5, 30.851583026925304, 53.302240385152565, 70.798108130541692, 81.493018469264371, 96.641803098658386, 102.7182230817461, 108.60297470543516, 109.3815187146282]
+      },
+      "settings": {
+        "model": "plateau_followed_by_one_phase_association",
+        "param_names": ["Y0", "X0", "Plateau", "K"],
+        "init_override": {
+          "Y0": 16,
+          "X0": 4.2999999999999998,
+          "Plateau": 108,
+          "K": 0.29999999999999999
+        }
+      },
+      "assertions": [
+        {
+          "name": "param.Y0.est",
+          "expected": 14.939999997886606,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Y0.se",
+          "expected": 0.2292578129847806,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.X0.est",
+          "expected": 4.4796539120201304,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.X0.se",
+          "expected": 0.023133059705716032,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Plateau.est",
+          "expected": 110.09651704154579,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Plateau.se",
+          "expected": 0.38318952929063671,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.K.est",
+          "expected": 0.34602898994486103,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.K.se",
+          "expected": 0.0058530469209318202,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "df",
+          "expected": 9,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 2.3651616864186069,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "sum_of_two_gaussians_dnorm",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::nls(y ~ Amp1*sqrt(2*pi)*SD1*stats::dnorm(...) + Amp2*sqrt(2*pi)*SD2*stats::dnorm(...), algorithm = \"port\"))",
+      "inputs": {
+        "x": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+        "y": [0.44390244174985249, -0.093113990623906684, 2.8515911288476103, 11.226921979622929, 30.585676746790369, 60.695625570241745, 79.832976493695682, 70.390500545813083, 44.000894728762439, 21.736544171652042, 14.965928769225506, 23.799895700954679, 38.603421584796692, 50.659995345114531, 55.05168429719658, 47.115141507885212, 31.271840186224789, 17.52454589469161, 7.8434405781373888, 2.0640128430728701, 1.0040235590964031]
+      },
+      "settings": {
+        "model": "sum_of_two_gaussians",
+        "param_names": ["Amp1", "Mean1", "SD1", "Amp2", "Mean2", "SD2"],
+        "init_override": {
+          "Amp1": 78,
+          "Mean1": 6,
+          "SD1": 1.5,
+          "Amp2": 52,
+          "Mean2": 14,
+          "SD2": 2
+        }
+      },
+      "assertions": [
+        {
+          "name": "param.Amp1.est",
+          "expected": 80.06240823085389,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Amp1.se",
+          "expected": 0.34938953561638131,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Mean1.est",
+          "expected": 6.1991738046987441,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Mean1.se",
+          "expected": 0.0083023471005526372,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.SD1.est",
+          "expected": 1.6009796640621563,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.SD1.se",
+          "expected": 0.0085689927056668783,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Amp2.est",
+          "expected": 55.055370735194749,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Amp2.se",
+          "expected": 0.30722498513618934,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Mean2.est",
+          "expected": 13.800297079885826,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Mean2.se",
+          "expected": 0.013737822397632785,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.SD2.est",
+          "expected": 2.1027758787669639,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.SD2.se",
+          "expected": 0.014449022388939661,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "df",
+          "expected": 15,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 3.4256701305221986,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "bell_shaped_dose_response_plogis",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::nls(y ~ Dip + (Plateau1 - Dip)*stats::plogis(...) + (Plateau2 - Dip)*stats::plogis(...), algorithm = \"port\"))",
+      "inputs": {
+        "x": [-10, -9.5, -9, -8.5, -8, -7.5, -7, -6.5, -6, -5.5, -5, -4.5, -4, -3.5, -3, -2.5, -2],
+        "y": [10.426852023655014, 9.6344277489431587, 10.969559548088826, 12.853164178936149, 24.533958237885692, 51.981165582755388, 81.086384805667166, 91.048250748571931, 93.56001720458471, 89.914176518424284, 80.21612846871885, 57.094637200941669, 35.455930595354026, 23.951107222897207, 21.470082067243712, 19.897387921437264, 20.47492337895212]
+      },
+      "settings": {
+        "model": "bell_shaped_dose_response",
+        "param_names": ["Plateau1", "Plateau2", "Dip", "LogEC50_1", "LogEC50_2", "nH1", "nH2"],
+        "init_override": {
+          "Plateau1": 12,
+          "Plateau2": 22,
+          "Dip": 92,
+          "LogEC50_1": -7.4000000000000004,
+          "LogEC50_2": -4.5999999999999996,
+          "nH1": 1.3,
+          "nH2": 1.1000000000000001
+        }
+      },
+      "assertions": [
+        {
+          "name": "param.Plateau1.est",
+          "expected": 10.015480083435355,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Plateau1.se",
+          "expected": 0.29748468979233617,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Plateau2.est",
+          "expected": 20.017369182751132,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Plateau2.se",
+          "expected": 0.31818682584789271,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Dip.est",
+          "expected": 95.005085001143655,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Dip.se",
+          "expected": 0.4853514308114909,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.LogEC50_1.est",
+          "expected": -7.4979173743135963,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.LogEC50_1.se",
+          "expected": 0.0081303894188050237,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.LogEC50_2.est",
+          "expected": -4.5017134710044608,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.LogEC50_2.se",
+          "expected": 0.010373300658044192,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.nH1.est",
+          "expected": 1.3982530360502654,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.nH1.se",
+          "expected": 0.032637141344732522,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.nH2.est",
+          "expected": 1.1989491453748846,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.nH2.se",
+          "expected": 0.030827384823463873,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "df",
+          "expected": 10,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 2.7568466350242495,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "bell_shaped_single_phase_ssfpl",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::nls(y ~ stats::SSfpl(x, Plateau1, Dip, LogEC50_1, 1 / (nH1 * log(10))), algorithm = \"port\"))",
+      "inputs": {
+        "x": [-10, -9.5, -9, -8.5, -8, -7.5, -7, -6.5, -6, -5.5, -5, -4.5, -4, -3.5, -3, -2.5, -2],
+        "y": [12.300918512351265, 11.604102680661283, 12.518322743724051, 11.781779754732531, 12.664006719965533, 13.200708091253114, 19.186289834438927, 34.856799010412985, 63.928196035150606, 82.836051097833973, 90.355676607692786, 91.209746874777409, 92.189721485557826, 91.575285274120347, 92.494465735110239, 91.698760965895232, 92.299722611481442]
+      },
+      "settings": {
+        "model": "bell_shaped_dose_response",
+        "param_names": ["Plateau1", "Dip", "LogEC50_1", "nH1"],
+        "constants": {
+          "Plateau2": 0,
+          "LogEC50_2": 100,
+          "nH2": 1
+        },
+        "init_override": {
+          "Plateau1": 10,
+          "Dip": 90,
+          "LogEC50_1": -6,
+          "nH1": 1.2
+        }
+      },
+      "assertions": [
+        {
+          "name": "param.Plateau1.est",
+          "expected": 12.042299417773078,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Plateau1.se",
+          "expected": 0.18186066771085604,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Dip.est",
+          "expected": 92.054487897462963,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Dip.se",
+          "expected": 0.17016466700362415,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.LogEC50_1.est",
+          "expected": -6.1992028599792182,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.LogEC50_1.se",
+          "expected": 0.0061859381769481785,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.nH1.est",
+          "expected": 1.2980921140563553,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.nH1.se",
+          "expected": 0.020773368017248751,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "df",
+          "expected": 13,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 2.416440390235385,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "biphasic_dose_response_plogis",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::nls(y ~ Bottom + (Top - Bottom)*(Frac*stats::plogis(...) + (1 - Frac)*stats::plogis(...)), algorithm = \"port\"))",
+      "inputs": {
+        "x": [-11, -10.5, -10, -9.5, -9, -8.5, -8, -7.5, -7, -6.5, -6, -5.5, -5, -4.5, -4, -3.5, -3],
+        "y": [5.3253140651883877, 4.7128330208688798, 5.999594641572167, 6.848726575394168, 13.535086034897354, 27.112890236717828, 42.314256527328979, 47.714136440510792, 50.370646566421435, 51.457490646945232, 56.880653019513986, 67.221634614607453, 84.618828487396399, 96.615320835233234, 102.98771347871885, 103.96793132704219, 105.0916846271146]
+      },
+      "settings": {
+        "model": "biphasic_dose_response",
+        "param_names": ["Bottom", "Top", "Frac", "LogEC50_1", "LogEC50_2", "nH1", "nH2"],
+        "init_override": {
+          "Bottom": 6,
+          "Top": 104,
+          "Frac": 0.45000000000000001,
+          "LogEC50_1": -8.4000000000000004,
+          "LogEC50_2": -5.2999999999999998,
+          "nH1": 1.2,
+          "nH2": 1
+        }
+      },
+      "assertions": [
+        {
+          "name": "param.Bottom.est",
+          "expected": 5.1092208674572408,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Bottom.se",
+          "expected": 0.28183020436009926,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Top.est",
+          "expected": 105.13894595188084,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Top.se",
+          "expected": 0.3524631722109865,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Frac.est",
+          "expected": 0.44829940132641943,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Frac.se",
+          "expected": 0.0053715241571611824,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.LogEC50_1.est",
+          "expected": -8.4984424446283473,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.LogEC50_1.se",
+          "expected": 0.01465320023442257,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.LogEC50_2.est",
+          "expected": -5.1987741636137796,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.LogEC50_2.se",
+          "expected": 0.013991799259282428,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.nH1.est",
+          "expected": 1.3172167762691462,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.nH1.se",
+          "expected": 0.052208998562225682,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.nH2.est",
+          "expected": 1.090130455592518,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.nH2.se",
+          "expected": 0.035345252052526595,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "df",
+          "expected": 10,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 2.3679617157356136,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "biphasic_single_phase_ssfpl",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 stats::nls(y ~ stats::SSfpl(x, Bottom, Top, LogEC50_1, 1 / (nH1 * log(10))), algorithm = \"port\"))",
+      "inputs": {
+        "x": [-11, -10.5, -10, -9.5, -9, -8.5, -8, -7.5, -7, -6.5, -6, -5.5, -5, -4.5, -4, -3.5, -3],
+        "y": [7.7000451068284201, 8.400253653748921, 7.5014263812665956, 8.3080205436115033, 7.7450842553732242, 8.6529415775889174, 8.9041496017646615, 15.664864227963673, 37.747451787518997, 74.829812928637679, 92.158415120750902, 97.301388002032311, 97.520783974634455, 98.36807812127897, 97.494321742173526, 98.298990194721327, 97.699820426749952]
+      },
+      "settings": {
+        "model": "biphasic_dose_response",
+        "param_names": ["Bottom", "Top", "LogEC50_1", "nH1"],
+        "constants": {
+          "Frac": 1,
+          "LogEC50_2": 0,
+          "nH2": 1
+        },
+        "init_override": {
+          "Bottom": 10,
+          "Top": 95,
+          "LogEC50_1": -7,
+          "nH1": 1.3
+        }
+      },
+      "assertions": [
+        {
+          "name": "param.Bottom.est",
+          "expected": 7.9643832478453485,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Bottom.se",
+          "expected": 0.16503177109565698,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.Top.est",
+          "expected": 97.928480644937153,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.Top.se",
+          "expected": 0.17593112066025826,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.LogEC50_1.est",
+          "expected": -6.8010923707083055,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.LogEC50_1.se",
+          "expected": 0.0049992263650594348,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "param.nH1.est",
+          "expected": 1.5057753355146652,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "param.nH1.se",
+          "expected": 0.022293195095574172,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "df",
+          "expected": 13,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rss",
+          "expected": 2.4003551065928632,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "horizontal_line_cauchy_location_mass",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 MASS::fitdistr(y, \"cauchy\"))",
+      "inputs": {
+        "x": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        "y": [-15, 21.5, 23, 23.800000000000001, 24.399999999999999, 24.800000000000001, 25.199999999999999, 25.600000000000001, 26.199999999999999, 27, 28.5, 65]
+      },
+      "settings": {
+        "model": "horizontal_line",
+        "fit_method": "robust_cauchy",
+        "param_names": ["Mean"]
+      },
+      "assertions": [
+        {
+          "name": "param.Mean.est",
+          "expected": 25,
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "horizontal_line_cauchy_outlier_mass",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/builtin_models_and_weighting_oracles.R (R 4.6.1 MASS::fitdistr(y, \"cauchy\"))",
+      "inputs": {
+        "x": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        "y": [23.800000000000001, 24.399999999999999, 24.699999999999999, 25, 25.100000000000001, 25.399999999999999, 25.800000000000001, 26.199999999999999, 26.600000000000001, 95]
+      },
+      "settings": {
+        "model": "horizontal_line",
+        "fit_method": "robust_cauchy",
+        "param_names": ["Mean"]
+      },
+      "assertions": [
+        {
+          "name": "param.Mean.est",
+          "expected": 25.152747482886095,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.02
+          }
+        }
+      ]
+    }
+  ]
+}

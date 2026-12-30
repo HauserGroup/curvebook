@@ -28,6 +28,7 @@ use std::fmt;
 
 const SPECIAL_FILE: &str = "crates/math/tests/oracles/special_and_hypergeom.json";
 const CORE_R461_FILE: &str = "crates/math/tests/oracles/core_distributions.json";
+const MATH_SRC_FILE: &str = "crates/math/tests/oracles/math_src_oracles.json";
 
 fn special_oracles() -> CaseFile {
     CaseFile::from_json_str(SPECIAL_FILE, include_str!("../oracles/special_and_hypergeom.json")).unwrap()
@@ -35,6 +36,10 @@ fn special_oracles() -> CaseFile {
 
 fn core_r461_oracles() -> CaseFile {
     CaseFile::from_json_str(CORE_R461_FILE, include_str!("../oracles/core_distributions.json")).unwrap()
+}
+
+fn math_src_oracles() -> CaseFile {
+    CaseFile::from_json_str(MATH_SRC_FILE, include_str!("../oracles/math_src_oracles.json")).unwrap()
 }
 
 #[test]
@@ -1337,4 +1342,40 @@ fn extreme_scale_regimes_smoke_moments_helpers_and_normality() {
         assert!(sw.statistic.is_finite() && sw.p_value.is_finite(), "scale={scale:e} sw={sw:?}");
         assert!((sw.statistic - unit_sw.statistic).abs() < 1e-10, "scale={scale:e}: W={} vs unit W={}", sw.statistic, unit_sw.statistic);
     }
+}
+
+#[test]
+fn rng_poisson_and_normal_match_r_dpois_and_pnorm() {
+    let cf = math_src_oracles();
+    let case = cf.case("rng_poisson_and_normal_r").unwrap();
+    let lambda = case.input_f64(MATH_SRC_FILE, "lambda").unwrap();
+    let ks = case.input_usize_vec(MATH_SRC_FILE, "poisson_ks").unwrap();
+    let zs = case.input_f64_vec(MATH_SRC_FILE, "normal_zs").unwrap();
+
+    const N_DRAWS: usize = 60_000;
+    let nf = N_DRAWS as f64;
+
+    let mut rng_pois = DeterministicRng::from_seed(0x2026_0421);
+    let mut pois_counts = vec![0_usize; ks.len()];
+    for _ in 0..N_DRAWS {
+        let draw = rng_pois.poisson(lambda).expect("valid Poisson lambda") as usize;
+        if let Some(pos) = ks.iter().position(|&k| k == draw) {
+            pois_counts[pos] += 1;
+        }
+    }
+    let emp_pmf: Vec<f64> = pois_counts.into_iter().map(|c| (c as f64) / nf).collect();
+
+    let mut rng_norm = DeterministicRng::from_seed(0x2026_0422);
+    let mut norm_le = vec![0_usize; zs.len()];
+    for _ in 0..N_DRAWS {
+        let z = rng_norm.standard_normal();
+        for (slot, &thr) in norm_le.iter_mut().zip(zs.iter()) {
+            if z <= thr {
+                *slot += 1;
+            }
+        }
+    }
+    let emp_cdf: Vec<f64> = norm_le.into_iter().map(|c| (c as f64) / nf).collect();
+
+    cf.assert_case("rng_poisson_and_normal_r", &[("poisson_pmf", ActualValue::from(emp_pmf)), ("normal_cdf", ActualValue::from(emp_cdf))]);
 }

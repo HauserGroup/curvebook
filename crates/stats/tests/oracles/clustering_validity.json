@@ -2,10 +2,10 @@
   "schema_version": 1,
   "generator": "crates/stats/tests/reference/clustering_validity.R",
   "versions": {
-    "R": "4.6.1",
-    "cluster": "2.1.8.2"
+    "cluster": "2.1.8.2",
+    "R": "4.6.1"
   },
-  "notes": "Independent D1 clustering validity oracles (bundled cluster::silhouette, stats::aov 1-D CH identity, exact-symmetry geometric CH/DB fixtures, hand-derived exact Dunn, C-index, McClain-Rao, CH, and DB fixtures, and base-R stats::manova / stats::cor scatter-matrix and point-biserial indices on datasets::iris).",
+  "notes": "Independent D1 clustering validity, Gap statistic, complete-data MICE OLS, and Silverman Gaussian KDE oracles (bundled cluster::silhouette, cluster::clusGap, stats::aov, stats::manova, stats::lm, stats::confint, stats::bw.nrd0, stats::dnorm, stats::density, plus exact geometric fixtures).",
   "cases": [
     {
       "id": "silhouette_cluster_pkg_15x2",
@@ -356,7 +356,7 @@
       "assertions": [
         {
           "name": "trace_w",
-          "expected": 89.297399999999996,
+          "expected": 89.297399999999982,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999998e-13,
@@ -365,7 +365,7 @@
         },
         {
           "name": "ball_hall",
-          "expected": 29.765799999999999,
+          "expected": 29.765799999999995,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999998e-13,
@@ -374,7 +374,7 @@
         },
         {
           "name": "calinski_harabasz",
-          "expected": 487.33087637489979,
+          "expected": 487.33087637490019,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999998e-13,
@@ -383,7 +383,7 @@
         },
         {
           "name": "rubin",
-          "expected": 42.664608478845636,
+          "expected": 42.664608478845516,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999998e-13,
@@ -392,7 +392,7 @@
         },
         {
           "name": "friedman",
-          "expected": 32.477320240901022,
+          "expected": 32.477320240901072,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999998e-13,
@@ -401,7 +401,7 @@
         },
         {
           "name": "marriot",
-          "expected": 198871.89533949556,
+          "expected": 198871.89533949521,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999998e-13,
@@ -410,7 +410,7 @@
         },
         {
           "name": "ratkowsky",
-          "expected": 0.49072592715396335,
+          "expected": 0.49072592715396329,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999998e-13,
@@ -419,7 +419,7 @@
         },
         {
           "name": "ptbiserial",
-          "expected": 0.68004959585273794,
+          "expected": 0.68004959585268998,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999998e-13,
@@ -428,7 +428,7 @@
         },
         {
           "name": "mean_within_dist",
-          "expected": 0.9569861178161253,
+          "expected": 0.95698611781612508,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999998e-13,
@@ -437,7 +437,7 @@
         },
         {
           "name": "mean_between_dist",
-          "expected": 3.3225925861856536,
+          "expected": 3.3225925861856527,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999998e-13,
@@ -636,7 +636,7 @@
         },
         {
           "name": "calinski_harabasz",
-          "expected": 502.8215635023588,
+          "expected": 502.82156350235857,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999998e-13,
@@ -645,7 +645,7 @@
         },
         {
           "name": "rubin",
-          "expected": 10.868990764957669,
+          "expected": 10.868990764957806,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999998e-13,
@@ -654,7 +654,7 @@
         },
         {
           "name": "friedman",
-          "expected": 9.8689907649577915,
+          "expected": 9.8689907649578039,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999998e-13,
@@ -663,7 +663,7 @@
         },
         {
           "name": "marriot",
-          "expected": 346952.03530400043,
+          "expected": 346952.03530400107,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999998e-13,
@@ -681,7 +681,7 @@
         },
         {
           "name": "ptbiserial",
-          "expected": 0.8358655030025306,
+          "expected": 0.83586550300244211,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999998e-13,
@@ -690,7 +690,7 @@
         },
         {
           "name": "mean_within_dist",
-          "expected": 1.3154582912998398,
+          "expected": 1.31545829129984,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999998e-13,
@@ -740,6 +740,295 @@
             "kind": "approx",
             "abs_tol": 1.0000000000000001e-09,
             "rel_tol": 1.0000000000000001e-09
+          }
+        }
+      ]
+    },
+    {
+      "id": "gap_statistic_cluster_clusgap",
+      "kind": "tool",
+      "source": "crates/stats/tests/reference/clustering_validity.R section 7 (R 4.6.1 cluster::clusGap(FUNcluster = stats::kmeans, K.max = 5L, B = 100L, spaceH0 = 'original', nstart = 20L) + cluster::maxSE(method = 'firstSEmax'))",
+      "inputs": {
+        "rows": [
+          [-0.65000000000000002, -0.65000000000000002],
+          [-0.65000000000000002, 0.65000000000000002],
+          [0.65000000000000002, -0.65000000000000002],
+          [0.65000000000000002, 0.65000000000000002],
+          [16.949999999999999, 0],
+          [17.449999999999999, 0.69999999999999996],
+          [17.449999999999999, -0.69999999999999996],
+          [18.550000000000001, 0.69999999999999996],
+          [18.550000000000001, -0.69999999999999996],
+          [19.050000000000001, 0],
+          [-1.3500000000000001, 44],
+          [-0.75, 44.899999999999999],
+          [-0.75, 43.100000000000001],
+          [-0.34999999999999998, 44],
+          [0.34999999999999998, 44],
+          [0.75, 44.899999999999999],
+          [0.75, 43.100000000000001],
+          [1.3500000000000001, 44]
+        ]
+      },
+      "settings": {
+        "k_max": 5,
+        "b_refs": 100
+      },
+      "notes": "Three well-separated 2-D clusters with strictly distinct internal spreads and sizes (4, 6, 8) so k = 1..5 optimal partitions are unique, log_w matches to 1e-9, and firstSEmax selects optimal_k == 3.",
+      "assertions": [
+        {
+          "name": "optimal_k",
+          "expected": 3,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "log_w",
+          "expected": [4.7585107144822807, 3.2512173852671835, 1.7165752116858457, 1.5260973971899512, 1.3566209291068561],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "expected_log_w",
+          "expected": [4.319644743424492, 3.7865621128795155, 3.4947993738308667, 3.2408714870596538, 3.0141039228175051],
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.25
+          }
+        },
+        {
+          "name": "gap",
+          "expected": [-0.43886597105778868, 0.53534472761233198, 1.778224162145021, 1.7147740898697026, 1.657482993710649],
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.25
+          },
+          "allow_zero_compatible_tol": true
+        }
+      ]
+    },
+    {
+      "id": "mice_complete_data_lm_r",
+      "kind": "tool",
+      "source": "crates/stats/tests/reference/clustering_validity.R section 8 (R 4.6.1 stats::lm(y ~ x1 + x2) + stats::confint)",
+      "inputs": {
+        "x1": [1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 5.5, 6, 6.5, 7, 7.5, 8, 8.5, 9, 9.5, 10, 10.5, 11, 11.5, 12, 12.5],
+        "x2": [-1.2, 0.90000000000000013, -0.30000000000000004, 1.8, 0.59999999999999987, -0.59999999999999998, 1.4999999999999998, 0.30000000000000004, -0.89999999999999991, 1.2, 0, -1.2, 0.90000000000000013, -0.30000000000000004, 1.8, 0.59999999999999987, -0.59999999999999998, 1.4999999999999998, 0.30000000000000004, -0.89999999999999991, 1.2, 0, -1.2, 0.90000000000000013],
+        "y": [3.46, 3.7799999999999998, 4.4900000000000002, 4.8099999999999996, 5.5200000000000005, 8.4800000000000004, 6.5499999999999998, 9.5099999999999998, 10.220000000000001, 8.2899999999999991, 11.25, 11.960000000000001, 12.279999999999999, 12.99, 13.31, 14.02, 16.98, 15.050000000000001, 15.760000000000002, 18.719999999999999, 16.789999999999999, 19.75, 20.460000000000001, 20.780000000000001]
+      },
+      "notes": "Complete-data OLS reference verifying zero-missingness MICE pooled regression equivalence with stats::lm and stats::confint.",
+      "assertions": [
+        {
+          "name": "lm_coef",
+          "expected": [1.791601731601733, 1.5215584415584416, -0.67950937950937973],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "lm_se",
+          "expected": [0.3070541372937059, 0.040110281758076106, 0.14377420818281914],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "lm_t",
+          "expected": [5.8348073319983165, 37.93437430172326, -4.7262258516168298],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "lm_df",
+          "expected": 21,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 0
+          }
+        },
+        {
+          "name": "lm_p",
+          "expected": [8.6050196643038341e-06, 7.8718770944063714e-21, 0.00011468374137759342],
+          "comparator": {
+            "kind": "rel",
+            "tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "lm_ci_lo",
+          "expected": [1.1530476966048284, 1.4381445442984184, -0.97850421336113014],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "lm_ci_hi",
+          "expected": [2.4301557665986375, 1.6049723388184647, -0.38051454565762938],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "gaussian_kde_silverman_r_bw_nrd0",
+      "kind": "tool",
+      "source": "crates/stats/tests/reference/clustering_validity.R section 9 (R 4.6.1 stats::bw.nrd0 + stats::dnorm cross-checked with stats::density(..., bw = 'nrd0'))",
+      "inputs": {
+        "offsets_a": [0, 0.5, 1, 5, 5.5, 6],
+        "shift_a": 1000000000000,
+        "samples_a": 17,
+        "x_b": [-10, 0, 1, 1, 1.5, 2, 2.5, 3, 3, 4, 14],
+        "samples_b": 17,
+        "n_c": 6000,
+        "step_c": 0.01,
+        "samples_c": 32
+      },
+      "notes": "Three samples where Base R stats::bw.nrd0 equals CurveBook's Type-6 Silverman bandwidth identically: (a) shifted 1e12 + offsets (sd < IQR/1.34), (b) tight-IQR with tied quartile pairs (IQR type 6 == type 7 < 1.34 * sd), (c) n = 6,000 uniform grid (512-bin fast path).",
+      "assertions": [
+        {
+          "name": "bw_a",
+          "expected": 1.7452499006219915,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "dens_a",
+          "expected": [0.082150136928785381, 0.20330587074607101, 0.40963878510273355, 0.67283308538331699, 0.9034075024998095, 1, 0.93780812726698737, 0.80621585471892199, 0.74092636490752495, 0.80621585471892199, 0.93780812726698737, 1, 0.90340750249980972, 0.67283308538331721, 0.4096387851027336, 0.20330587074607101, 0.082150136928785381],
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "bw_b",
+          "expected": 0.83155153524695657,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "dens_b",
+          "expected": [0.028665768840363967, 0.21150600765822059, 0.022976566006751242, 3.6749449254791344e-05, 1.0764160590897992e-08, 0.00018472179157405955, 0.056445799839130027, 0.60181432821309322, 1, 0.60181432821309166, 0.05644579983912959, 0.00018472179157405738, 1.076416059089809e-08, 3.6749449254791209e-05, 0.022976566006751242, 0.21150600765822059, 0.028665768840363887],
+          "comparator": {
+            "kind": "rel",
+            "tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "bw_c",
+          "expected": 2.7365858366383531,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "dens_c",
+          "expected": [0.022848898685478698, 0.122618358843723, 0.37228034324085907, 0.6950994125843033, 0.9109348812053375, 0.98547146840744404, 0.99873148096315012, 0.9999421507218389, 0.99999864224754975, 0.99999998375127386, 0.9999999999014586, 0.99999999999969857, 0.99999999999999956, 1, 1, 1, 1, 1, 1, 0.99999999999999956, 0.99999999999969857, 0.9999999999014586, 0.99999998375127386, 0.99999864224754975, 0.9999421507218389, 0.99873148096315012, 0.98547146840744426, 0.91093488120533783, 0.69509941258430452, 0.37228034324086068, 0.122618358843723, 0.02284889868547875],
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.00050000000000000001
+          }
+        }
+      ]
+    },
+    {
+      "id": "validity_indices_exact_hartigan_kl_frey",
+      "kind": "exact",
+      "source": "Hand-derived exact closed-form rational fractions from published definitions: Hartigan (1975); Krzanowski & Lai (1988); Frey & van Groenewoud (1972). Fixture 10 in crates/stats/tests/reference/clustering_validity.R (4-triple 1-D integer lattice with unique k=2,3,4 partitions confirmed by R 4.6.1 stats::kmeans).",
+      "inputs": {
+        "rows": [
+          [-1],
+          [0],
+          [1],
+          [11],
+          [12],
+          [13],
+          [47],
+          [48],
+          [49],
+          [147],
+          [148],
+          [149]
+        ]
+      },
+      "notes": "T0={-1,0,1}, T1={11,12,13}, T2={47,48,49}, T3={147,148,149} (n=12, p=1): W_1=40616, W_2=3752, W_3=224, W_4=8; H(2)=567/4, H(3)=216; KL(2)=3201/1624, KL(3)=406/59; Frey(2)=3913/1895, Frey(3)=119/40.",
+      "assertions": [
+        {
+          "name": "hartigan_k2",
+          "expected": 141.75,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "hartigan_k3",
+          "expected": 216,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "kl_k2",
+          "expected": 1.9710591133004927,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "kl_k3",
+          "expected": 6.8813559322033901,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "frey_k2",
+          "expected": 2.0649076517150395,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "frey_k3",
+          "expected": 2.9750000000000001,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
           }
         }
       ]

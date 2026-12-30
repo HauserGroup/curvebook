@@ -335,3 +335,92 @@ fn cb_784_volcano_pinned_labels_cap_prevents_unbounded_repulsion() {
     let dup_label_count = sc.primitives.iter().filter(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == "DUP_GENE")).count();
     assert_eq!(dup_label_count, curvebook_doc::MAX_VOLCANO_PINNED_LABELS);
 }
+
+#[test]
+fn volcano_exact_neg_log10_coordinates_threshold_line_and_hit_counts() {
+    use curvebook_palette::LineDashStyle;
+
+    // 10 features with exact powers-of-ten P values (-log10(10^-k) == k):
+    // 2 Up (FC >= 1, P <= 0.05), 2 Down (FC <= -1, P <= 0.05), 6 Below threshold.
+    let rows: [(f64, i32); 10] = [(2.0, 4), (1.5, 2), (-2.5, 5), (-1.2, 3), (0.5, 3), (-0.4, 2), (2.2, 1), (-1.8, 1), (0.1, 0), (-0.2, 1)];
+
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, rows.len()).expect("xy");
+    xy.x_title = String::from("log2 Fold Change");
+    xy.data_sets[0].title = String::from("P value");
+    for (r, &(fc, k)) in rows.iter().enumerate() {
+        xy.row_titles[r] = format!("Feat_{r}");
+        xy.set_x_cell(r, Cell::number(fc)).unwrap();
+        xy.data_sets[0].cells[r][0] = Cell::number(10.0_f64.powi(-k));
+    }
+
+    let ds = DataSheet::new(SheetId::new("xy-volc-exact"), "Exact Volcano", TableArchetype::Xy(xy)).unwrap();
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-volc-exact"), &ds).unwrap();
+    gs.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 260.0);
+    gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Volcano);
+    gs.spec.volcano.p_threshold = Some(0.05);
+    gs.spec.volcano.fc_lower = Some(-1.0);
+    gs.spec.volcano.fc_upper = Some(1.0);
+    gs.spec.volcano.show_hit_counts = true;
+
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds).unwrap();
+    doc.add_graph_sheet(gs.clone()).unwrap();
+
+    let scene = compile_graph(&gs, &doc).expect("compile exact volcano");
+    assert!(scene.warnings.is_empty(), "unexpected warnings: {:?}", scene.warnings);
+    assert_eq!(scene.plotted_points.len(), rows.len());
+
+    let (x_min, x_max) = scene.resolved_x_domain.expect("resolved x domain");
+    let (y_min, y_max) = scene.resolved_y_domain.expect("resolved y domain");
+    let plot = scene.plot_rect_pt;
+    let px_to_x = |px: f64| x_min + ((px - plot.x) / plot.width) * (x_max - x_min);
+    let py_to_y = |py: f64| y_min + ((plot.bottom() - py) / plot.height) * (y_max - y_min);
+
+    for (r, &(fc, k)) in rows.iter().enumerate() {
+        let pt = scene.plotted_points.iter().find(|p| p.source_cell.row == r).unwrap_or_else(|| panic!("missing plotted point for row {r}"));
+        let got_x = px_to_x(pt.center_pt.x);
+        let got_y = py_to_y(pt.center_pt.y);
+        assert!((got_x - fc).abs() < 1e-9, "row {r}: log2FC coordinate {got_x} != {fc}");
+        assert!((got_y - f64::from(k)).abs() < 1e-9, "row {r}: -log10(10^-{k}) coordinate {got_y} != {k}");
+    }
+
+    // Horizontal dashed threshold line at y = -log10(0.05).
+    let horiz_thresh_ys: Vec<f64> = scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, fill: None, stroke: Some(st), clip: Some(_) }
+                if st.dash == LineDashStyle::Dashed && path.commands.len() == 2 =>
+            {
+                if let (PathCmd::MoveTo(p0), PathCmd::LineTo(p1)) = (path.commands[0], path.commands[1])
+                    && (p0.y - p1.y).abs() < 1e-6
+                    && (p1.x - p0.x).abs() > plot.width * 0.9
+                {
+                    Some(py_to_y(p0.y))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(horiz_thresh_ys.len(), 1, "expected 1 horizontal dashed p=0.05 threshold line, got {horiz_thresh_ys:?}");
+    let expected_p_thresh = -0.05_f64.log10();
+    assert!(
+        (horiz_thresh_ys[0] - expected_p_thresh).abs() < 1e-9,
+        "p=0.05 threshold line y={} != -log10(0.05)={expected_p_thresh}",
+        horiz_thresh_ys[0]
+    );
+
+    let texts: Vec<String> = scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) => Some(t.rich.plain_text()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|t| t == "Up (2)"), "expected `Up (2)` in {texts:?}");
+    assert!(texts.iter().any(|t| t == "Down (2)"), "expected `Down (2)` in {texts:?}");
+    assert!(texts.iter().any(|t| t == "Below threshold (6)"), "expected `Below threshold (6)` in {texts:?}");
+}

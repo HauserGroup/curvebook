@@ -565,3 +565,142 @@ fn histogram_keeps_a_cleared_y_title_empty() {
     gs.spec.y_axis.title.clear();
     assert!(!has_counts(&gs), "a cleared Y title must stay cleared");
 }
+
+#[test]
+fn histogram_density_cumulative_and_gaussian_overlay_match_r_oracle() {
+    use curvebook_testkit::oracle::ActualValue;
+
+    let oracles = CaseFile::from_json_str(
+        "crates/chart/tests/oracles/chart_distribution_and_volcano_oracles.json",
+        include_str!("../oracles/chart_distribution_and_volcano_oracles.json"),
+    )
+    .expect("load chart distribution oracles");
+    let case_id = "histogram_density_cumulative_and_gaussian_overlay_r";
+    let vals = oracles.case(case_id).expect("histogram oracle case").input_f64_vec(&oracles.file, "values").expect("values");
+
+    let mut col = ColumnTable::new(ColumnDesignHint::default(), 1, vals.len()).unwrap();
+    col.data_sets[0].title = String::from("Sample");
+    let mut ds = DataSheet::new("col-hist-r", "HistR", TableArchetype::Column(col)).unwrap();
+    for (r, &v) in vals.iter().enumerate() {
+        ds.set_cell(CellCoord::new(r, 0, 0), Cell::number(v)).unwrap();
+    }
+
+    let compile_mode = |mode: FrequencyOutputMode, cumulative: bool| -> (Vec<f64>, Vec<f64>, Vec<(f64, f64)>) {
+        let fd = FrequencyDistributionSpec {
+            binning_rule: FrequencyBinningRule::ExplicitWidth { width: 2.0 },
+            first_bin_center: Some(1.0),
+            last_bin_center: Some(7.0),
+            output_mode: mode,
+            overlay_gaussian: true,
+            ..FrequencyDistributionSpec::default()
+        };
+        let res = run_analysis(&ds, &AnalysisSpec::new("res-hist-r", "col-hist-r", AnalysisKind::FrequencyDistribution(fd)).unwrap())
+            .expect("frequency analysis");
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds.clone()).unwrap();
+        doc.add_result_sheet(res).unwrap();
+
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-hist-r"), &ds).unwrap();
+        gs.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 260.0);
+        gs.initialized = true;
+        gs.spec.kind = GraphKind::Histogram;
+        gs.spec.primary_source_sheet_id = SheetId::new("res-hist-r");
+        gs.spec.histogram = HistogramSpec {
+            display_style: HistogramDisplayStyle::Bars,
+            bin_alignment: HistogramBinAlignment::BinCenters,
+            cumulative,
+            output_mode: mode,
+            show_gaussian_overlay: true,
+            ..HistogramSpec::default()
+        };
+        let scene = compile_graph(&gs, &doc).expect("compile histogram scene");
+        assert!(scene.warnings.is_empty(), "unexpected warnings for {mode:?}: {:?}", scene.warnings);
+        let (x_min, x_max) = scene.resolved_x_domain.expect("resolved x domain");
+        let (y_min, y_max) = scene.resolved_y_domain.expect("resolved y domain");
+        let plot = scene.plot_rect_pt;
+        let px_to_x = |px: f64| x_min + ((px - plot.x) / plot.width) * (x_max - x_min);
+        let py_to_y = |py: f64| y_min + ((plot.bottom() - py) / plot.height) * (y_max - y_min);
+
+        assert_eq!(scene.plotted_points.len(), 4, "expected 4 histogram bins for {mode:?}");
+        let mids: Vec<f64> = scene.plotted_points.iter().map(|pt| px_to_x(pt.center_pt.x)).collect();
+        let heights: Vec<f64> = scene.plotted_points.iter().map(|pt| py_to_y(pt.center_pt.y)).collect();
+
+        let gauss_pts: Vec<(f64, f64)> = scene
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: Some(_) } if path.commands.len() == 201 => Some(
+                    path.commands
+                        .iter()
+                        .filter_map(|c| match *c {
+                            PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) => Some((px_to_x(pt.x), py_to_y(pt.y))),
+                            _ => None,
+                        })
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .expect("201-point Gaussian overlay polyline");
+        (mids, heights, gauss_pts)
+    };
+
+    let (mids, counts_f, gauss_counts) = compile_mode(FrequencyOutputMode::Counts, false);
+    let (_, density, gauss_density) = compile_mode(FrequencyOutputMode::Density, false);
+    let (_, cum_counts_f, _) = compile_mode(FrequencyOutputMode::CumulativeCounts, true);
+    let (_, cum_freq, gauss_cdf) = compile_mode(FrequencyOutputMode::CumulativeFrequency, true);
+
+    let round_exact_ints = |xs: &[f64]| -> Vec<i64> {
+        xs.iter()
+            .map(|&v| {
+                let r = v.round();
+                assert!((v - r).abs() < 1e-9, "expected integer bin count, got {v}");
+                r as i64
+            })
+            .collect()
+    };
+    let sample_at = |pts: &[(f64, f64)], indices: [usize; 4], expected_xs: [f64; 4]| -> Vec<f64> {
+        indices
+            .into_iter()
+            .zip(expected_xs)
+            .map(|(idx, exp_x)| {
+                let (x, y) = pts[idx];
+                assert!((x - exp_x).abs() < 1e-9, "overlay index {idx}: x={x} != {exp_x}");
+                y
+            })
+            .collect()
+    };
+
+    let gauss_density_at_mids = sample_at(&gauss_density, [25, 75, 125, 175], [1.0, 3.0, 5.0, 7.0]);
+    let gauss_counts_at_mids = sample_at(&gauss_counts, [25, 75, 125, 175], [1.0, 3.0, 5.0, 7.0]);
+    let gauss_cdf_at_upper_edges = sample_at(&gauss_cdf, [50, 100, 150, 200], [2.0, 4.0, 6.0, 8.0]);
+
+    oracles.assert_case(
+        case_id,
+        &[
+            ("counts", ActualValue::from(round_exact_ints(&counts_f))),
+            ("mids", ActualValue::from(mids)),
+            ("density", ActualValue::from(density)),
+            ("cumulative_counts", ActualValue::from(round_exact_ints(&cum_counts_f))),
+            ("cumulative_frequency", ActualValue::from(cum_freq)),
+            ("gaussian_density_at_mids", ActualValue::from(gauss_density_at_mids)),
+            ("gaussian_counts_at_mids", ActualValue::from(gauss_counts_at_mids)),
+            ("gaussian_cdf_at_upper_edges", ActualValue::from(gauss_cdf_at_upper_edges)),
+        ],
+    );
+
+    // Direct raw DataSheet binding with width=2 in Density mode matches the same R density oracle.
+    let mut raw_doc = ProjectDocument::default();
+    raw_doc.add_data_sheet(ds.clone()).unwrap();
+    let mut gs_raw = GraphSheet::new_uninitialized_for_data(SheetId::new("g-hist-r-raw"), &ds).unwrap();
+    gs_raw.initialized = true;
+    gs_raw.spec.kind = GraphKind::Histogram;
+    gs_raw.spec.histogram.binning_rule = FrequencyBinningRule::ExplicitWidth { width: 2.0 };
+    gs_raw.spec.histogram.output_mode = FrequencyOutputMode::Density;
+    gs_raw.spec.histogram.cumulative = false;
+    let sc_raw = compile_graph(&gs_raw, &raw_doc).expect("compile raw density histogram");
+    let (ry_min, ry_max) = sc_raw.resolved_y_domain.expect("raw y domain");
+    let rplot = sc_raw.plot_rect_pt;
+    let raw_density: Vec<f64> =
+        sc_raw.plotted_points.iter().map(|pt| ry_min + ((rplot.bottom() - pt.center_pt.y) / rplot.height) * (ry_max - ry_min)).collect();
+    oracles.assert_assertion(case_id, "density", raw_density);
+}

@@ -63,6 +63,34 @@
         "kind": "abs",
         "tol": 1e-14
       }
+    },
+    {
+      "id": "rng_poisson_and_normal_r",
+      "kind": "tool",
+      "source": "crates/math/tests/reference/math_src_oracles.R §rng_poisson_and_normal (R 4.6.1 stats::dpois(5:15, lambda = 10) and stats::pnorm(c(-2, -1, 0, 1, 2)))",
+      "inputs": {
+        "lambda": 10,
+        "poisson_ks": [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+        "normal_zs": [-2, -1, 0, 1, 2]
+      },
+      "assertions": [
+        {
+          "name": "poisson_pmf",
+          "expected": [0.037833274802070709, 0.063055458003451179, 0.090079225719215977, 0.11259903214901998, 0.1251100357211333, 0.1251100357211333, 0.11373639611012118, 0.094780330091767659, 0.072907946224436651, 0.052077104446026187, 0.034718069630684127],
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0080000000000000002
+          }
+        },
+        {
+          "name": "normal_cdf",
+          "expected": [0.022750131948179212, 0.15865525393145705, 0.5, 0.84134474606854293, 0.97724986805182079],
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.01
+          }
+        }
+      ]
     }
   ]
 }

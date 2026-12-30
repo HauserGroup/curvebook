@@ -1,0 +1,178 @@
+{
+  "schema_version": 1,
+  "generator": null,
+  "versions": {},
+  "notes": "Verbatim published Oklab and OkLCH reference vectors from W3C CSS Color Module Level 4, Level 5, and Ottosson (2020) (no generator script; static published standard values).",
+  "cases": [
+    {
+      "id": "w3c_css_color4_oklch_blue_and_yellow",
+      "kind": "published",
+      "source": "W3C CSS Color Module Level 4 (https://www.w3.org/TR/css-color-4/, Section 9.4): sRGB blue oklch(0.452 0.313 264.1) and sRGB yellow oklch(0.968 0.211 109.8)",
+      "inputs": {
+        "blue_rgb": [0, 0, 255],
+        "yellow_rgb": [255, 255, 0]
+      },
+      "settings": {
+        "space": "OkLCH"
+      },
+      "assertions": [
+        {
+          "name": "blue_oklch_lc",
+          "expected": [0.452, 0.313],
+          "comparator": { "kind": "abs", "tol": 1e-3 },
+          "notes": "Published to 3 decimal places in W3C CSS Color 4."
+        },
+        {
+          "name": "blue_oklch_h_deg",
+          "expected": 264.1,
+          "comparator": { "kind": "abs", "tol": 0.1 },
+          "notes": "Published to 1 decimal place in W3C CSS Color 4."
+        },
+        {
+          "name": "yellow_oklch_lc",
+          "expected": [0.968, 0.211],
+          "comparator": { "kind": "abs", "tol": 1e-3 },
+          "notes": "Published to 3 decimal places in W3C CSS Color 4."
+        },
+        {
+          "name": "yellow_oklch_h_deg",
+          "expected": 109.8,
+          "comparator": { "kind": "abs", "tol": 0.1 },
+          "notes": "Published to 1 decimal place in W3C CSS Color 4."
+        }
+      ]
+    },
+    {
+      "id": "w3c_css_color5_oklab_oklch_reference_swatches",
+      "kind": "published",
+      "source": "W3C CSS Color Module Level 5 (https://www.w3.org/TR/css-color-5/, color-mix() worked examples): white oklch(100% 0 none), blue oklch(45.201% 0.31321 264.052) / oklab(45.20% -0.0325 -0.3115), teal (#008080) oklab(54.31% -0.0896 -0.0236) / oklch(54.31% 0.0927 194.8), olive (#808000) oklab(58.07% -0.0428 0.1191) / oklch(58.07% 0.1266 109.8)",
+      "inputs": {
+        "white_rgb": [255, 255, 255],
+        "blue_rgb": [0, 0, 255],
+        "teal_rgb": [0, 128, 128],
+        "olive_rgb": [128, 128, 0]
+      },
+      "settings": {
+        "spaces": ["Oklab", "OkLCH"]
+      },
+      "assertions": [
+        {
+          "name": "white_oklch_lc",
+          "expected": [1.0, 0.0],
+          "comparator": { "kind": "abs", "tol": 1e-6 }
+        },
+        {
+          "name": "blue_oklch_lc",
+          "expected": [0.45201, 0.31321],
+          "comparator": { "kind": "abs", "tol": 5e-4 }
+        },
+        {
+          "name": "blue_oklch_h_deg",
+          "expected": 264.052,
+          "comparator": { "kind": "abs", "tol": 0.05 }
+        },
+        {
+          "name": "blue_oklab",
+          "expected": [0.452, -0.0325, -0.3115],
+          "comparator": { "kind": "abs", "tol": 5e-4 }
+        },
+        {
+          "name": "teal_oklab",
+          "expected": [0.5431, -0.0896, -0.0236],
+          "comparator": { "kind": "abs", "tol": 5e-4 }
+        },
+        {
+          "name": "teal_oklch_lc",
+          "expected": [0.5431, 0.0927],
+          "comparator": { "kind": "abs", "tol": 5e-4 }
+        },
+        {
+          "name": "teal_oklch_h_deg",
+          "expected": 194.8,
+          "comparator": { "kind": "abs", "tol": 0.1 }
+        },
+        {
+          "name": "olive_oklab",
+          "expected": [0.5807, -0.0428, 0.1191],
+          "comparator": { "kind": "abs", "tol": 5e-4 }
+        },
+        {
+          "name": "olive_oklch_lc",
+          "expected": [0.5807, 0.1266],
+          "comparator": { "kind": "abs", "tol": 5e-4 }
+        },
+        {
+          "name": "olive_oklch_h_deg",
+          "expected": 109.8,
+          "comparator": { "kind": "abs", "tol": 0.1 }
+        }
+      ]
+    },
+    {
+      "id": "ottosson_2020_xyz_oklab_example_pairs",
+      "kind": "published",
+      "source": "Ottosson, B. (2020), 'A perceptual color space for image processing' (https://bottosson.github.io/posts/oklab/, 'Table of example XYZ and Oklab pairs'): D65 white (0.950, 1.000, 1.089) <-> (1.000, 0.000, 0.000) and XYZ primaries (1,0,0) <-> (0.450, 1.236, -0.019), (0,1,0) <-> (0.922, -0.671, 0.263), (0,0,1) <-> (0.153, -1.415, -0.449)",
+      "inputs": {
+        "xyz_rows": [
+          [0.950, 1.000, 1.089],
+          [1.000, 0.000, 0.000],
+          [0.000, 1.000, 0.000],
+          [0.000, 0.000, 1.000]
+        ],
+        "oklab_rows": [
+          [1.000, 0.000, 0.000],
+          [0.450, 1.236, -0.019],
+          [0.922, -0.671, 0.263],
+          [0.153, -1.415, -0.449]
+        ]
+      },
+      "settings": {
+        "xyz_white": "D65",
+        "srgb_xyz_standard": "IEC 61966-2-1"
+      },
+      "notes": "Table values are published to 3 decimal places; forward tolerance 1e-3 covers 3-decimal rounding + D65 whitepoint precision, and inverse tolerance 3e-3 accounts for cubic amplification of 3-decimal Oklab rounding at the out-of-gamut XYZ Z primary.",
+      "assertions": [
+        {
+          "name": "d65_white_oklab",
+          "expected": [1.0, 0.0, 0.0],
+          "comparator": { "kind": "abs", "tol": 1e-3 }
+        },
+        {
+          "name": "xyz_x_oklab",
+          "expected": [0.450, 1.236, -0.019],
+          "comparator": { "kind": "abs", "tol": 1e-3 }
+        },
+        {
+          "name": "xyz_y_oklab",
+          "expected": [0.922, -0.671, 0.263],
+          "comparator": { "kind": "abs", "tol": 1e-3 }
+        },
+        {
+          "name": "xyz_z_oklab",
+          "expected": [0.153, -1.415, -0.449],
+          "comparator": { "kind": "abs", "tol": 1e-3 }
+        },
+        {
+          "name": "d65_white_xyz_inv",
+          "expected": [0.950, 1.000, 1.089],
+          "comparator": { "kind": "abs", "tol": 3e-3 }
+        },
+        {
+          "name": "xyz_x_inv",
+          "expected": [1.000, 0.000, 0.000],
+          "comparator": { "kind": "abs", "tol": 3e-3 }
+        },
+        {
+          "name": "xyz_y_inv",
+          "expected": [0.000, 1.000, 0.000],
+          "comparator": { "kind": "abs", "tol": 3e-3 }
+        },
+        {
+          "name": "xyz_z_inv",
+          "expected": [0.000, 0.000, 1.000],
+          "comparator": { "kind": "abs", "tol": 3e-3 }
+        }
+      ]
+    }
+  ]
+}

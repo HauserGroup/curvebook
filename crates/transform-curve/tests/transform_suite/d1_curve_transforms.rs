@@ -365,3 +365,23 @@ fn curve_calculus_validates_parametric_summary_y_and_populates_observation_accou
     assert_eq!(acc_trip.excluded_cells, 1);
     assert_eq!(acc_trip.omitted_excluded, 1);
 }
+
+#[test]
+fn differentiate_and_integrate_xy_match_exact_calculus_oracle() {
+    let cf = CaseFile::from_json_str(
+        "crates/transform/tests/oracles/core_gap_oracles.json",
+        include_str!("../../../transform/tests/oracles/core_gap_oracles.json"),
+    )
+    .unwrap();
+    let case = cf.case("curve_calculus_linear_exact").unwrap();
+    let xs = case.input_f64_vec(&cf.file, "x").unwrap();
+    let ys = case.input_f64_vec(&cf.file, "y").unwrap();
+    let pts: Vec<(f64, f64)> = xs.into_iter().zip(ys).collect();
+
+    let deriv = differentiate_xy(&pts, DerivativeOrder::First).unwrap();
+    assert_eq!(deriv.len(), pts.len());
+    let integral = integrate_xy(&pts, 0.0).unwrap();
+    assert_eq!(integral.len(), pts.len());
+
+    cf.assert_case("curve_calculus_linear_exact", &[("deriv_interior", deriv[2].1.into()), ("cum_int_end", integral[4].1.into())]);
+}

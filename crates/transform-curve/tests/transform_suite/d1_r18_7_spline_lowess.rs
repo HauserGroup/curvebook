@@ -37,6 +37,13 @@ fn d1_natural_cubic_spline_matches_r_4_5_2_splinefun() {
 
     let got: Vec<f64> = xq.into_iter().map(|x| model.eval(x)).collect();
     cf.assert_single("natural_cubic_spline_r452", got);
+
+    let (x_first, y_first) = pts[0];
+    let (x_last, y_last) = pts[pts.len() - 1];
+    let sampled = sample_curve(&model, x_first, x_last, 10).expect("sample 10 natural cubic spline vertices");
+    assert_eq!(sampled.len(), 10);
+    assert!((sampled[0].0 - x_first).abs() < 1e-12 && (sampled[0].1 - y_first).abs() < 1e-12);
+    assert!((sampled[9].0 - x_last).abs() < 1e-12 && (sampled[9].1 - y_last).abs() < 1e-12);
 }
 
 #[test]

@@ -1,6 +1,14 @@
-//! Raincloud GDO renderer (Allen et al., 2019) composing a half-violin density cloud,
-//! a compact quartile box-and-whisker with median rule, and deterministic non-overlapping
-//! replicate points in three disjoint transverse bands (`F4.1`, `F4.2`).
+//! Raincloud GDO renderer composing a half-violin density cloud, a compact quartile
+//! box-and-whisker with median rule, and deterministic non-overlapping replicate points in three
+//! disjoint transverse bands (`F4.1`, `F4.2`).
+//!
+//! # References
+//! - Allen, M., Poggiali, D., Whitaker, K., Marshall, T. R., & Kievit, R. A. (2019). Raincloud
+//!   plots: a multi-platform tool for robust data visualization. *Wellcome Open Research*, 4, 63.
+//!   `doi:10.12688/wellcomeopenres.15191.1`.
+//! - Silverman, B. W. (1986). *Density Estimation for Statistics and Data Analysis*. Chapman & Hall.
+//!   (Gaussian kernel density estimation with rule-of-thumb bandwidth `0.9 * min(s, IQR / 1.34) * n^(-1/5)`, eq. 3.31.)
+//! - Tukey, J. W. (1977). *Exploratory Data Analysis*. Addison-Wesley. (1.5 × IQR box-and-whisker fences.)
 
 use curvebook_doc::{GraphicalDataObject, ReplicateOverlayStyle, SubcolumnMode, WhiskerMethod};
 use curvebook_palette::{FillPattern, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};

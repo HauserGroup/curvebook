@@ -1079,3 +1079,273 @@ fn log_axis_reports_points_at_or_below_zero() {
     assert!(messages[0].starts_with("4 points in 'Below'"), "{messages:?}");
     assert!(messages[1].starts_with("1 point in 'Mixed'"), "{messages:?}");
 }
+
+#[test]
+fn boxplot_tukey_and_percentile_whiskers_match_r_oracle() {
+    use curvebook_testkit::oracle::{ActualValue, CaseFile};
+
+    let oracles = CaseFile::from_json_str(
+        "crates/chart/tests/oracles/chart_distribution_and_volcano_oracles.json",
+        include_str!("../oracles/chart_distribution_and_volcano_oracles.json"),
+    )
+    .expect("load chart distribution oracles");
+    let case_id = "boxplot_tukey_and_percentile_whiskers_r";
+    let box_x = oracles.case(case_id).expect("boxplot case").input_f64_vec(&oracles.file, "box_x").expect("box_x");
+
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, box_x.len()).unwrap();
+    col.data_sets[0].title = String::from("Sample");
+    col.data_sets[0].cells = box_x.iter().map(|&v| vec![Cell::number(v)]).collect();
+    let mut doc = ProjectDocument::new("BoxOracle").unwrap();
+    doc.add_data_sheet(DataSheet::new("col-box-r", "BoxR", TableArchetype::Column(col)).unwrap()).unwrap();
+
+    let extract_box = |whiskers: WhiskerMethod| -> ([f64; 5], Vec<f64>) {
+        let mut spec = GraphSpec::default_for_data_sheet(&doc.data_sheets[0]);
+        spec.series[0].gdo = GraphicalDataObject::BoxAndWhisker {
+            whiskers,
+            fill_color: Rgba8::rgba(120, 170, 220, 200),
+            stroke_color: Rgba8::BLACK,
+            show_outliers: true,
+            show_all_points: false,
+        };
+        spec.series[0].y_error_bars = None;
+        let scene = compile_graph(&graph_of(spec), &doc).expect("compile boxplot");
+        let (y_min, y_max) = scene.resolved_y_domain.expect("resolved y domain");
+        let plot = scene.plot_rect_pt;
+        let py_to_val = |py: f64| y_min + ((plot.bottom() - py) / plot.height) * (y_max - y_min);
+
+        let boxes = filled_bar_rects(&scene);
+        assert_eq!(boxes.len(), 1, "expected 1 IQR box for {whiskers:?}");
+        let (_, box_top_y, _, box_bot_y) = boxes[0];
+        let q3 = py_to_val(box_top_y);
+        let q1 = py_to_val(box_bot_y);
+
+        let median_y = scene
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                ScenePrimitive::Path { path, fill: None, stroke: Some(st), clip: Some(_) }
+                    if (st.width_pt - 1.75).abs() < 1e-6 && path.commands.len() == 2 =>
+                {
+                    if let (PathCmd::MoveTo(p0), PathCmd::LineTo(p1)) = (path.commands[0], path.commands[1])
+                        && (p0.y - p1.y).abs() < 1e-6
+                    {
+                        Some(p0.y)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            })
+            .expect("median rule");
+        let median = py_to_val(median_y);
+
+        let stems = vertical_error_bar_stem_endpoints(&scene);
+        assert_eq!(stems.len(), 2, "expected lower and upper whisker stems for {whiskers:?}");
+        let min_y = stems.iter().map(|s| s.1).fold(f64::INFINITY, f64::min);
+        let max_y = stems.iter().map(|s| s.2).fold(f64::NEG_INFINITY, f64::max);
+        let w_hi = py_to_val(min_y);
+        let w_lo = py_to_val(max_y);
+
+        let mut outliers: Vec<f64> = scene.plotted_points.iter().map(|pt| py_to_val(pt.center_pt.y)).collect();
+        outliers.sort_by(f64::total_cmp);
+        ([w_lo, q1, median, q3, w_hi], outliers)
+    };
+
+    let (tukey_stats, tukey_outliers) = extract_box(WhiskerMethod::Tukey1_5Iqr);
+    let (s10, _) = extract_box(WhiskerMethod::Percentile10To90);
+    let (s05, _) = extract_box(WhiskerMethod::Percentile5To95);
+    let (s025, _) = extract_box(WhiskerMethod::Percentile2_5To97_5);
+    let (s01, _) = extract_box(WhiskerMethod::Percentile1To99);
+
+    oracles.assert_case(
+        case_id,
+        &[
+            ("tukey_stats", ActualValue::from(tukey_stats.as_slice())),
+            ("tukey_outliers", ActualValue::from(tukey_outliers)),
+            ("p10_90", ActualValue::from(vec![s10[0], s10[4]])),
+            ("p05_95", ActualValue::from(vec![s05[0], s05[4]])),
+            ("p025_975", ActualValue::from(vec![s025[0], s025[4]])),
+            ("p01_99", ActualValue::from(vec![s01[0], s01[4]])),
+        ],
+    );
+}
+
+#[test]
+fn boxplot_violin_and_raincloud_kde_profile_matches_r_density() {
+    use curvebook_testkit::oracle::{ActualValue, CaseFile};
+
+    let oracles = CaseFile::from_json_str(
+        "crates/chart/tests/oracles/chart_distribution_and_volcano_oracles.json",
+        include_str!("../oracles/chart_distribution_and_volcano_oracles.json"),
+    )
+    .expect("load chart distribution oracles");
+    let case_id = "violin_and_raincloud_kde_profile_r_density";
+    let case = oracles.case(case_id).expect("kde case");
+    let kde_x = case.input_f64_vec(&oracles.file, "kde_x").expect("kde_x");
+    let probe_indices: Vec<usize> = case
+        .setting_value(&oracles.file, "probe_indices_0based")
+        .expect("probe_indices_0based")
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|v| v.as_u64().expect("u64") as usize)
+        .collect();
+
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, kde_x.len()).unwrap();
+    col.data_sets[0].title = String::from("Bimodal");
+    col.data_sets[0].cells = kde_x.iter().map(|&v| vec![Cell::number(v)]).collect();
+    let mut doc = ProjectDocument::new("KdeOracle").unwrap();
+    doc.add_data_sheet(DataSheet::new("col-kde-r", "KdeR", TableArchetype::Column(col)).unwrap()).unwrap();
+
+    let cloud_fill = Rgba8::rgba(86, 180, 233, 180);
+    let gdos = [
+        (
+            "violin",
+            GraphicalDataObject::Violin {
+                fill_color: cloud_fill,
+                stroke_color: Rgba8::BLACK,
+                clip_to_observed_range: true,
+                show_median_and_quartiles: false,
+                half_violin_with_points: false,
+            },
+        ),
+        (
+            "raincloud",
+            GraphicalDataObject::Raincloud {
+                fill_color: cloud_fill,
+                stroke_color: Rgba8::BLACK,
+                whiskers: WhiskerMethod::Tukey1_5Iqr,
+                clip_to_observed_range: true,
+                point_style: curvebook_doc::ReplicateOverlayStyle::DeterministicBeeswarm,
+                marker: None,
+            },
+        ),
+    ];
+
+    for (label, gdo) in gdos {
+        // 1. LegacyV1 polygonal contour exposes exact 130-vertex (2 x 65) KDE profile.
+        let mut spec_leg = GraphSpec::default_for_data_sheet(&doc.data_sheets[0]);
+        spec_leg.figure_style = curvebook_doc::FigureStyle::legacy_v1();
+        spec_leg.series[0].gdo = gdo.clone();
+        spec_leg.series[0].y_error_bars = None;
+        let sc_leg = compile_graph(&graph_of(spec_leg), &doc).expect("compile legacy KDE");
+        let (y_min, y_max) = sc_leg.resolved_y_domain.expect("y domain");
+        let plot = sc_leg.plot_rect_pt;
+        let py_to_val = |py: f64| y_min + ((plot.bottom() - py) / plot.height) * (y_max - y_min);
+
+        let verts: Vec<curvebook_chart::PointPt> = sc_leg
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                ScenePrimitive::Path { path, fill: Some(f), clip: Some(_), .. } if f.color == cloud_fill && path.commands.len() == 131 => {
+                    let pts: Vec<_> = path
+                        .commands
+                        .iter()
+                        .filter_map(|c| match *c {
+                            PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) => Some(pt),
+                            _ => None,
+                        })
+                        .collect();
+                    (pts.len() == 130).then_some(pts)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{label}: expected 130-vertex LegacyV1 KDE contour"));
+
+        let mut ys = Vec::with_capacity(65);
+        let mut widths = Vec::with_capacity(65);
+        for i in 0..65 {
+            let right = verts[i];
+            let left = verts[129 - i];
+            assert!((right.y - left.y).abs() < 1e-6, "{label}: mismatched left/right y at index {i}");
+            ys.push(py_to_val(right.y));
+            widths.push((right.x - left.x).abs());
+        }
+        let max_w = widths.iter().copied().fold(0.0_f64, f64::max);
+        assert!(max_w > 1.0, "{label}: degenerate KDE width {max_w}");
+        let probe_y: Vec<f64> = probe_indices.iter().map(|&idx| ys[idx]).collect();
+        let probe_norm: Vec<f64> = probe_indices.iter().map(|&idx| widths[idx] / max_w).collect();
+        oracles.assert_case(case_id, &[("probe_y", ActualValue::from(probe_y)), ("probe_norm_density", ActualValue::from(probe_norm))]);
+
+        // 2. UnifiedV1 emits native CubicTo Bezier density contour.
+        let mut spec_uni = GraphSpec::default_for_data_sheet(&doc.data_sheets[0]);
+        spec_uni.series[0].gdo = gdo;
+        spec_uni.series[0].y_error_bars = None;
+        let sc_uni = compile_graph(&graph_of(spec_uni), &doc).expect("compile unified KDE");
+        let has_cubic = sc_uni.primitives.iter().any(|p| {
+            matches!(
+                p,
+                ScenePrimitive::Path { path, fill: Some(f), clip: Some(_), .. }
+                    if f.color == cloud_fill && path.commands.iter().any(|c| matches!(c, PathCmd::CubicTo { .. }))
+            )
+        });
+        assert!(has_cubic, "{label}: UnifiedV1 must emit native CubicTo Bezier contour");
+    }
+}
+
+#[test]
+fn boxplot_tukey_1_5_iqr_fence_rule_on_type6_quartiles_exact() {
+    // n = 5 sample [10, 20, 30, 40, 100]: Type-6 quartiles give Q1 = 15, median = 30, Q3 = 70
+    // (whereas Tukey hinges give Q1 = 20, Q3 = 40 -> upper fence 70, flagging 100 as an outlier).
+    // With Type-6 quartiles: IQR = 55, fences = [-67.5, 152.5], so 100 is inside the upper whisker (0 outliers).
+    // Next, [0, 10, 20, 30, 40, 50, 200] (n = 7): Type-6 Q1 = 10, median = 30, Q3 = 50, IQR = 40,
+    // upper fence = 50 + 60 = 110 -> upper whisker = 50 and 200 is an outlier!
+    let check_case = |vals: &[f64], exp_q1: f64, exp_med: f64, exp_q3: f64, exp_wlo: f64, exp_whi: f64, exp_outs: &[f64]| {
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, vals.len()).unwrap();
+        col.data_sets[0].cells = vals.iter().map(|&v| vec![Cell::number(v)]).collect();
+        let mut doc = ProjectDocument::new("BoxFenceExact").unwrap();
+        doc.add_data_sheet(DataSheet::new("col-fence", "Fence", TableArchetype::Column(col)).unwrap()).unwrap();
+        let mut spec = GraphSpec::default_for_data_sheet(&doc.data_sheets[0]);
+        spec.series[0].gdo = GraphicalDataObject::BoxAndWhisker {
+            whiskers: WhiskerMethod::Tukey1_5Iqr,
+            fill_color: Rgba8::rgba(120, 170, 220, 200),
+            stroke_color: Rgba8::BLACK,
+            show_outliers: true,
+            show_all_points: false,
+        };
+        spec.series[0].y_error_bars = None;
+        let scene = compile_graph(&graph_of(spec), &doc).expect("compile fence box");
+        let (y_min, y_max) = scene.resolved_y_domain.expect("y domain");
+        let plot = scene.plot_rect_pt;
+        let py_to_val = |py: f64| y_min + ((plot.bottom() - py) / plot.height) * (y_max - y_min);
+
+        let (_, box_top_y, _, box_bot_y) = filled_bar_rects(&scene)[0];
+        assert!((py_to_val(box_bot_y) - exp_q1).abs() < 1e-9, "Q1 mismatch");
+        assert!((py_to_val(box_top_y) - exp_q3).abs() < 1e-9, "Q3 mismatch");
+        let med_y = scene
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                ScenePrimitive::Path { path, fill: None, stroke: Some(st), clip: Some(_) }
+                    if (st.width_pt - 1.75).abs() < 1e-6 && path.commands.len() == 2 =>
+                {
+                    if let (PathCmd::MoveTo(p0), PathCmd::LineTo(p1)) = (path.commands[0], path.commands[1])
+                        && (p0.y - p1.y).abs() < 1e-6
+                    {
+                        Some(p0.y)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            })
+            .expect("median line");
+        assert!((py_to_val(med_y) - exp_med).abs() < 1e-9, "median mismatch");
+
+        let stems = vertical_error_bar_stem_endpoints(&scene);
+        let got_whi = stems.iter().map(|s| py_to_val(s.1)).fold(exp_q3, f64::max);
+        let got_wlo = stems.iter().map(|s| py_to_val(s.2)).fold(exp_q1, f64::min);
+        assert!((got_wlo - exp_wlo).abs() < 1e-9, "w_lo={got_wlo} != {exp_wlo}");
+        assert!((got_whi - exp_whi).abs() < 1e-9, "w_hi={got_whi} != {exp_whi}");
+
+        let mut outs: Vec<f64> = scene.plotted_points.iter().map(|pt| py_to_val(pt.center_pt.y)).collect();
+        outs.sort_by(f64::total_cmp);
+        assert_eq!(outs.len(), exp_outs.len(), "outlier count mismatch: {outs:?} vs {exp_outs:?}");
+        for (a, b) in outs.iter().zip(exp_outs) {
+            assert!((a - b).abs() < 1e-9, "outlier {a} != {b}");
+        }
+    };
+
+    check_case(&[10.0, 20.0, 30.0, 40.0, 100.0], 15.0, 30.0, 70.0, 10.0, 100.0, &[]);
+    check_case(&[0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 200.0], 10.0, 30.0, 50.0, 0.0, 50.0, &[200.0]);
+}

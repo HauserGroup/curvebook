@@ -1,11 +1,12 @@
 //! `D1` R 4.5.2 and exact-symmetry oracle tests for clustering validity indices,
 //! silhouette, pairwise-complete hierarchical clustering, and PCA retention rules.
 
-use curvebook_doc::{ClusterDistance, ClusterLinkage, PcaRetentionRule};
+use curvebook_doc::{ClusterDistance, ClusterLinkage, KMeansAlgorithm, PcaRetentionRule};
 use curvebook_math::linalg::matrix::DenseMatrix;
 use curvebook_stats_multivariate::multivariate::{
-    compute_kmeans_validity_indices, compute_mean_silhouette_from_dist, hierarchical_clustering_pairwise_complete, pairwise_distance_matrix,
-    pca_analysis, select_pca_retained_components,
+    compute_gap_statistic, compute_kmeans_validity_indices, compute_mean_silhouette_from_dist, cophenetic_correlation, cophenetic_distance_matrix,
+    hierarchical_clustering_pairwise_complete, hierarchical_clustering_with_metrics, pairwise_distance_matrix, pca_analysis,
+    select_pca_retained_components,
 };
 use curvebook_testkit::assert_approx_eq;
 use curvebook_testkit::oracle::CaseFile;
@@ -16,6 +17,10 @@ fn load_core_gaps_oracles() -> CaseFile {
 
 fn load_clustering_validity_oracles() -> CaseFile {
     CaseFile::from_json_str("clustering_validity.json", include_str!("../../../stats/tests/oracles/clustering_validity.json")).unwrap()
+}
+
+fn load_clustering_kde_roc_oracles() -> CaseFile {
+    CaseFile::from_json_str("clustering_kde_roc_oracles.json", include_str!("../../../stats/tests/oracles/clustering_kde_roc_oracles.json")).unwrap()
 }
 
 #[test]
@@ -468,4 +473,188 @@ fn consensus_kmeans_and_gap_statistic_extreme_scales_1e_minus_305_and_1e200() {
             assert_approx_eq(g, e, 1e-8, 1e-8, &format!("{name} scale={scale:e}"));
         }
     }
+}
+
+#[test]
+fn hclust_remaining_linkages_and_distances_match_scipy() {
+    let oracles = load_clustering_kde_roc_oracles();
+    let case = oracles.case("hclust_remaining_linkages_and_distances_scipy").unwrap();
+    let rows = case.input_f64_matrix(&oracles.file, "rows").unwrap();
+    let n = rows.len();
+
+    let condensed = |dmat: &[Vec<f64>]| -> Vec<f64> {
+        let mut out = Vec::with_capacity(n * (n - 1) / 2);
+        for (i, row) in dmat.iter().enumerate() {
+            for &v in row.iter().skip(i + 1) {
+                out.push(v);
+            }
+        }
+        out
+    };
+
+    let d_euc = pairwise_distance_matrix(&rows, ClusterDistance::Euclidean).unwrap();
+    let d_man = pairwise_distance_matrix(&rows, ClusterDistance::Manhattan).unwrap();
+    let d_cor = pairwise_distance_matrix(&rows, ClusterDistance::Pearson).unwrap();
+    let d_cos = pairwise_distance_matrix(&rows, ClusterDistance::Cosine).unwrap();
+
+    let run_linkage = |dist: ClusterDistance, dmat: &[Vec<f64>], linkage: ClusterLinkage| -> (Vec<f64>, f64) {
+        let merges = hierarchical_clustering_with_metrics(&rows, dist, linkage).unwrap();
+        let heights: Vec<f64> = merges.iter().map(|m| m.distance).collect();
+        let coph_mat = cophenetic_distance_matrix(n, &merges).unwrap();
+        let coph = cophenetic_correlation(dmat, &coph_mat).unwrap();
+        (heights, coph)
+    };
+
+    let (euc_wpgma_h, euc_wpgma_c) = run_linkage(ClusterDistance::Euclidean, &d_euc, ClusterLinkage::Wpgma);
+    let (euc_cent_h, euc_cent_c) = run_linkage(ClusterDistance::Euclidean, &d_euc, ClusterLinkage::Centroid);
+    let (euc_med_h, euc_med_c) = run_linkage(ClusterDistance::Euclidean, &d_euc, ClusterLinkage::Median);
+    let (man_avg_h, man_avg_c) = run_linkage(ClusterDistance::Manhattan, &d_man, ClusterLinkage::Upgma);
+    let (cor_comp_h, cor_comp_c) = run_linkage(ClusterDistance::Pearson, &d_cor, ClusterLinkage::Complete);
+    let (cos_sing_h, cos_sing_c) = run_linkage(ClusterDistance::Cosine, &d_cos, ClusterLinkage::Single);
+
+    oracles.assert_case(
+        "hclust_remaining_linkages_and_distances_scipy",
+        &[
+            ("pdist_cityblock", condensed(&d_man).into()),
+            ("pdist_correlation", condensed(&d_cor).into()),
+            ("pdist_cosine", condensed(&d_cos).into()),
+            ("euc_wpgma_heights", euc_wpgma_h.into()),
+            ("euc_wpgma_coph", euc_wpgma_c.into()),
+            ("euc_centroid_heights", euc_cent_h.into()),
+            ("euc_centroid_coph", euc_cent_c.into()),
+            ("euc_median_heights", euc_med_h.into()),
+            ("euc_median_coph", euc_med_c.into()),
+            ("cityblock_average_heights", man_avg_h.into()),
+            ("cityblock_average_coph", man_avg_c.into()),
+            ("correlation_complete_heights", cor_comp_h.into()),
+            ("correlation_complete_coph", cor_comp_c.into()),
+            ("cosine_single_heights", cos_sing_h.into()),
+            ("cosine_single_coph", cos_sing_c.into()),
+        ],
+    );
+}
+
+#[test]
+fn gap_statistic_matches_r_cluster_clusgap() {
+    let oracles = load_clustering_validity_oracles();
+    let case = oracles.case("gap_statistic_cluster_clusgap").unwrap();
+    let rows = case.input_f64_matrix(&oracles.file, "rows").unwrap();
+    let k_max = usize::try_from(case.setting_value(&oracles.file, "k_max").unwrap().as_u64().unwrap()).unwrap();
+    let b_refs = usize::try_from(case.setting_value(&oracles.file, "b_refs").unwrap().as_u64().unwrap()).unwrap();
+
+    let (curve, optimal_k) = compute_gap_statistic(&rows, k_max, b_refs, KMeansAlgorithm::HartiganWong, 2026_0401).unwrap();
+    assert_eq!(curve.len(), k_max);
+    let log_w: Vec<f64> = curve.iter().map(|pt| pt.log_w).collect();
+    let expected_log_w: Vec<f64> = curve.iter().map(|pt| pt.expected_log_w).collect();
+    let gap: Vec<f64> = curve.iter().map(|pt| pt.gap).collect();
+
+    oracles.assert_case(
+        "gap_statistic_cluster_clusgap",
+        &[("optimal_k", (optimal_k as i64).into()), ("log_w", log_w.into()), ("expected_log_w", expected_log_w.into()), ("gap", gap.into())],
+    );
+}
+
+#[test]
+fn validity_indices_exact_hartigan_kl_frey_match_closed_form_lattice() {
+    use curvebook_stats_multivariate::multivariate::consensus_optimal_k;
+
+    let oracles = load_clustering_validity_oracles();
+    let case = oracles.case("validity_indices_exact_hartigan_kl_frey").unwrap();
+    let rows = case.input_f64_matrix(&oracles.file, "rows").unwrap();
+
+    let cons = consensus_optimal_k(&rows, 2, 3, ClusterDistance::Euclidean, KMeansAlgorithm::HartiganWong, 42).unwrap();
+    let m2 = cons.metrics_by_k.iter().find(|m| m.k == 2).expect("k=2 metrics");
+    let m3 = cons.metrics_by_k.iter().find(|m| m.k == 3).expect("k=3 metrics");
+
+    oracles.assert_case(
+        "validity_indices_exact_hartigan_kl_frey",
+        &[
+            ("hartigan_k2", m2.hartigan.expect("Hartigan k=2").into()),
+            ("hartigan_k3", m3.hartigan.expect("Hartigan k=3").into()),
+            ("kl_k2", m2.krzanowski_lai.expect("KL k=2").into()),
+            ("kl_k3", m3.krzanowski_lai.expect("KL k=3").into()),
+            ("frey_k2", m2.frey.expect("Frey k=2").into()),
+            ("frey_k3", m3.frey.expect("Frey k=3").into()),
+        ],
+    );
+}
+
+#[test]
+fn charrad_2014_iris_complete_matches_published_benchmarks() {
+    let oracles =
+        CaseFile::from_json_str("charrad_2014_iris_published.json", include_str!("../../../stats/tests/oracles/charrad_2014_iris_published.json"))
+            .unwrap();
+    let c = oracles.case("charrad_2014_sec4_2_iris_complete").unwrap();
+    let f = &oracles.file;
+    let pts = c.input_f64_matrix(f, "x").unwrap();
+    let dist = pairwise_distance_matrix(&pts, ClusterDistance::Euclidean).unwrap();
+
+    // Compute raw Euclidean WCSS for k = 1..=11 from the static cutree partitions.
+    let mut parts: Vec<Vec<usize>> = Vec::with_capacity(11);
+    let mut wcss_by_k: Vec<(usize, f64)> = Vec::with_capacity(11);
+    let p = pts[0].len();
+    for k in 1..=11 {
+        let labels = c.input_usize_vec(f, &format!("k{k}")).unwrap();
+        let mut sums = vec![vec![0.0_f64; p]; k];
+        let mut counts = vec![0_usize; k];
+        for (row, &cl) in pts.iter().zip(&labels) {
+            counts[cl] += 1;
+            for (s, &v) in sums[cl].iter_mut().zip(row) {
+                *s += v;
+            }
+        }
+        let mut w = 0.0_f64;
+        for (row, &cl) in pts.iter().zip(&labels) {
+            let cnt = counts[cl] as f64;
+            for (j, &v) in row.iter().enumerate() {
+                let d = v - sums[cl][j] / cnt;
+                w += d * d;
+            }
+        }
+        wcss_by_k.push((k, w));
+        parts.push(labels);
+    }
+
+    // Evaluate validity indices for k = 2..=11 (k = 11 supplies Frey(10)'s neighbor distances).
+    let mut idx_by_k = Vec::with_capacity(10);
+    for k in 2..=11 {
+        idx_by_k.push(compute_kmeans_validity_indices(&pts, &dist, &parts[k - 1], k, &wcss_by_k).unwrap());
+    }
+
+    let kl: Vec<f64> = idx_by_k[..9].iter().map(|v| v.krzanowski_lai.expect("KL")).collect();
+    let frey: Vec<f64> = idx_by_k
+        .windows(2)
+        .map(|w| {
+            let (cb, cw) = (w[0].mean_between_dist.unwrap(), w[0].mean_within_dist.unwrap());
+            let (nb, nw) = (w[1].mean_between_dist.unwrap(), w[1].mean_within_dist.unwrap());
+            (nb - cb) / (nw - cw)
+        })
+        .collect();
+    let trace_w: Vec<f64> = idx_by_k[..9].iter().map(|v| v.trace_w.expect("TraceW")).collect();
+    let ch: Vec<f64> = idx_by_k[..9].iter().map(|v| v.calinski_harabasz.expect("CH")).collect();
+    let bh: Vec<f64> = idx_by_k[..9].iter().map(|v| v.ball_hall.expect("Ball-Hall")).collect();
+    let marriot: Vec<f64> = idx_by_k[..9].iter().map(|v| v.marriot.expect("Marriot")).collect();
+    let dunn: Vec<f64> = idx_by_k[..9].iter().map(|v| v.dunn.expect("Dunn")).collect();
+    let sil_k2_to_k8: Vec<f64> = idx_by_k[..7].iter().map(|v| v.silhouette.expect("Silhouette")).collect();
+
+    oracles.assert_case(
+        "charrad_2014_sec4_2_iris_complete",
+        &[
+            ("kl", kl.into()),
+            ("frey", frey.into()),
+            ("trace_w", trace_w.into()),
+            ("calinski_harabasz", ch.into()),
+            ("ball_hall", bh.into()),
+            ("marriot", marriot.into()),
+            ("dunn", dunn.into()),
+            ("silhouette_k2_to_k8", sil_k2_to_k8.into()),
+        ],
+    );
+
+    // Confirm Rousseeuw (1987) / cluster::silhouette singleton convention s(i)=0 at k=9,10
+    // differs from NbClust 2.0.3's singleton s(i)=1 printed values (0.3258, 0.3095) by exact -1/150.
+    let sil_k9 = idx_by_k[7].silhouette.expect("Silhouette k=9");
+    let sil_k10 = idx_by_k[8].silhouette.expect("Silhouette k=10");
+    assert_approx_eq(sil_k9 + 1.0 / 150.0, 0.3258, 1e-4, 0.0, "k=9 singleton +1/150 NbClust offset");
+    assert_approx_eq(sil_k10 + 1.0 / 150.0, 0.3095, 1e-4, 0.0, "k=10 singleton +1/150 NbClust offset");
 }
