@@ -90,10 +90,12 @@ pub(super) fn factorial_factor_metadata(
                         if t.is_empty() { format!("Column {}", i + 1) } else { t.to_owned() }
                     })
                     .collect();
-                vec![
-                    (0, String::from(tr(locale, "stat_params.fac.row_factor")), row_levels),
-                    (1, String::from(tr(locale, "stat_params.fac.column_factor")), col_levels),
-                ]
+                let row_trimmed = g.row_factor_title.trim();
+                let row_label = if row_trimmed.is_empty() { String::from(tr(locale, "stat_params.fac.row_factor")) } else { row_trimmed.to_owned() };
+                let col_trimmed = g.column_factor_title.trim();
+                let col_label =
+                    if col_trimmed.is_empty() { String::from(tr(locale, "stat_params.fac.column_factor")) } else { col_trimmed.to_owned() };
+                vec![(0, row_label, row_levels), (1, col_label, col_levels)]
             }
         }
         _ => Vec::new(),
@@ -461,6 +463,30 @@ mod tests {
 
         let meta = factorial_factor_metadata(&doc, &spec, &fac, "en");
         assert_eq!(meta, vec![(0, String::from("Drug"), vec![String::from("A"), String::from("B")])]);
+    }
+
+    #[test]
+    fn two_way_grouped_metadata_preserves_custom_row_and_column_factor_names() {
+        use curvebook_doc::{GroupedTable, SubcolumnMode};
+
+        let mut doc = ProjectDocument::new("FacNames").expect("doc");
+        let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 2).expect("grp");
+        grp.row_factor_title = String::from("Dose");
+        grp.column_factor_title = String::from("Genotype");
+        grp.row_titles = vec![String::from("Low"), String::from("High")];
+        grp.data_sets[0].title = String::from("WT");
+        grp.data_sets[1].title = String::from("KO");
+        doc.add_data_sheet(DataSheet::new("g-names", "GN", TableArchetype::Grouped(grp)).expect("ds")).expect("add");
+        let fac = FactorialAnovaSpec::default();
+        let spec = AnalysisSpec::new("res-fn", "g-names", AnalysisKind::FactorialAnova(fac.clone())).expect("spec");
+        let meta = factorial_factor_metadata(&doc, &spec, &fac, "en");
+        assert_eq!(
+            meta,
+            vec![
+                (0, String::from("Dose"), vec![String::from("Low"), String::from("High")]),
+                (1, String::from("Genotype"), vec![String::from("WT"), String::from("KO")]),
+            ]
+        );
     }
 
     #[test]
