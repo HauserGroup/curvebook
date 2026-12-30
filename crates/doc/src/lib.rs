@@ -194,7 +194,7 @@ pub use remap::{
 pub use result::{
     ChecklistItem, ChecklistStatus, CiBound, ComparisonCell, CountingUnit, CurveSamplePoint, ErrorCategory, ErrorCode, FittedCurveOverlay,
     MAX_BOOTSTRAP_DENSITY_POINTS, MAX_RESULT_BOOTSTRAP_DISTRIBUTIONS, MembershipDiff, MembershipIdentityState, MembershipMismatch,
-    MembershipResultState, ObservationAccounting, ObservationAccountingKind, PairedObservationAccounting, PairwiseComparisonRecord, RemediationKind,
+    MembershipResultState, ObservationAccounting, ObservationAccountingKind, PairedObservationAccounting, PairwiseComparisonRecord, ProducerRevision, RemediationKind,
     ResolvedMembership, ResultBootstrapDistribution, ResultCell, ResultCellDetail, ResultProvenance, ResultScalarEntry, ResultSheet, ResultStatus,
     ResultTab, ResultTabKind, ResultTabSeContext, RuntimePValueMethod, analysis_uses_xy_x, analyzed_column_indices, count_excluded_cells_scoped,
     format_ci_bounds_with_se, format_estimate_with_se, format_significant_digits, format_with_decimal_places, resolve_result_excluded_cell_count,

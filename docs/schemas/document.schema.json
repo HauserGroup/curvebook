@@ -2182,6 +2182,31 @@
       "title": "PowerAnalysisSpec",
       "type": "object"
     },
+    "ProducerRevision": {
+      "additionalProperties": false,
+      "properties": {
+        "app_version": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "revision_id": {
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "schema_version": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "app_version",
+        "schema_version"
+      ],
+      "type": "object"
+    },
     "ProjectImageAsset": {
       "additionalProperties": false,
       "properties": {
@@ -2510,6 +2535,16 @@
             "$ref": "#/$defs/PairwiseComparisonRecord"
           },
           "type": "array"
+        },
+        "producer_revision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProducerRevision"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "provenance": {
           "$ref": "#/$defs/ResultProvenance"

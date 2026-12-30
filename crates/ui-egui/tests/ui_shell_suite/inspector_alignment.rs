@@ -722,3 +722,52 @@ fn interpret_panel_uniform_cards_styled_actions_spelled_out_summary_and_unified_
     }
     Ok(())
 }
+
+#[test]
+fn interpret_panel_producer_provenance_uncertainty_f211_separation_and_recalc() -> TestRes {
+    let mut doc = ProjectDocument::new("Provenance Inspector").map_err(|e| e.to_string())?;
+    let mut col = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::default(), 2, 4).map_err(|e| e.to_string())?;
+    for r in 0..4 {
+        col.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64);
+        col.data_sets[1].cells[r][0] = Cell::number((r + 5) as f64);
+    }
+    doc.add_data_sheet(DataSheet::new(SheetId::new("col-p"), "Groups", TableArchetype::Column(col)).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    exec(&mut app, "stats.run", json!({ "sheet_id": "t-leg", "source_sheet_id": "col-p", "kind": "unpaired_t", "selected_data_sets": [0, 1] }))?;
+    let mut doc2 = app.document().clone();
+    // Simulate a legacy result with missing producer_revision.
+    if let Some(rs) = doc2.result_sheet_mut(&SheetId::new("t-leg")) {
+        rs.producer_revision = None;
+    }
+    app = UiApp::from_session(Session::from_document(doc2));
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "t-leg" }))?;
+    let doc_snap = app.document().clone();
+    app.canvas_dialogs.on_sheet_selected(&doc_snap, &SheetId::new("t-leg"));
+    app.nav.welcome.open = false;
+    app.egui_views.launcher_open = false;
+    app.nav.navigator_open = true;
+    app.nav.inspector_open = true;
+    app.egui_views.trailing_collapsed_rail = false;
+    app.sync_views();
+
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut drv = make_shell_driver_with_state(
+        ShellTestState::new(app).with_commit_all().with_merge_passes(),
+        ViewportMetrics::new(1440.0, 1800.0, 1.0),
+        tokens,
+    );
+    drv.run_settled();
+
+    let rev = drv.frame_meta().find_by_widget_id("inspector.results.producer_revision").ok_or("missing producer_revision")?;
+    assert!(rev.label.contains("Unknown build"), "expected unknown build label, got `{}`", rev.label);
+    let unc = drv.frame_meta().find_by_widget_id("inspector.results.producer_uncertainty").ok_or("missing producer_uncertainty")?;
+    assert!(unc.label.contains("cannot confirm"), "expected uncertainty explanation, got `{}`", unc.label);
+    let adv = drv.frame_meta().find_by_widget_id("inspector.results.provenance_advisory.0").ok_or("missing provenance advisory")?;
+    assert!(adv.label.contains("CALC-LEGACY-TWO-GROUP-WELCH-DEFAULT") && adv.label.contains("Uncertain"), "got `{}`", adv.label);
+    let sep = drv.frame_meta().find_by_widget_id("inspector.results.rendering_separation_note").ok_or("missing F2.11 separation note")?;
+    assert!(sep.label.contains("F2.11"), "expected F2.11 separation note, got `{}`", sep.label);
+    let recalc_btn = drv.frame_meta().find_by_widget_id("inspector.results.recalculate").ok_or("missing recalculate button")?;
+    assert!(recalc_btn.enabled, "eligible non-frozen result must enable explicit recalculation");
+    Ok(())
+}

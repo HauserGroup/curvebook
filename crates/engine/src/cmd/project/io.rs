@@ -1074,6 +1074,10 @@ pub(crate) fn exec_project_audit(ctx: &mut Ctx<'_>, _parsed: AuditProjectParams)
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RecalculateParams {
+    /// Optional single result sheet ID to explicitly recalculate (leaving other sheets and their `producer_revision` untouched).
+    #[schemars(length(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_id: Option<String>,
     /// Refresh authorized external delimited-file links before recalculating downstream analyses (default true; unapproved persisted external links remain inert with a warning).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include_external_links: Option<bool>,
@@ -1083,6 +1087,43 @@ pub struct RecalculateParams {
 }
 
 pub(crate) fn exec_project_recalculate(ctx: &mut Ctx<'_>, parsed: RecalculateParams) -> Result<CommandOutcome, EngineError> {
+    if let Some(ref raw_id) = parsed.sheet_id {
+        let target_id = crate::cmd::helpers::parse_sheet_id(raw_id)?;
+        let Some(rs) = ctx.session.doc.result_sheet(&target_id) else {
+            return Err(EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{target_id}` not found")));
+        };
+        if rs.is_imported() {
+            return Err(EngineError::with_code(
+                ErrorCode::BadInput,
+                format!("result sheet `{target_id}` is an imported snapshot and cannot be recalculated"),
+            ));
+        }
+        if rs.frozen {
+            return Err(EngineError::with_code(
+                ErrorCode::Conflict,
+                format!("result sheet `{target_id}` is frozen; unfreeze it before recalculating"),
+            ));
+        }
+        let mut working = ctx.session.doc.clone();
+        let updated = crate::dag::recompute_result_sheet_by_id(&mut working, &target_id, Some(ctx.cancelled))?;
+        let (downstream, _) =
+            crate::dag::recalculate_dirty_with_links_report(&mut working, std::slice::from_ref(&target_id), None, Some(ctx.cancelled), true)?;
+        ctx.session.doc = working;
+        ctx.session.recalc_fingerprints.remove(&target_id);
+        let failed = matches!(ctx.session.doc.result_sheet(&target_id).map(|r| &r.status), Some(curvebook_doc::ResultStatus::Failed { .. }));
+        let recalculated_sheets = usize::from(updated).saturating_add(downstream.updated_result_sheets.len());
+        let producer_revision = ctx.session.doc.result_sheet(&target_id).and_then(|r| r.producer_revision.clone());
+        return Ok(CommandOutcome::mutated(
+            "project.recalculate",
+            if failed { format!("recalculation failed for `{target_id}`") } else { format!("recalculated `{target_id}`") },
+            json!({
+                "sheet_id": target_id.as_str(),
+                "recalculated_sheets": recalculated_sheets,
+                "failed_count": usize::from(failed).saturating_add(downstream.failed_result_sheets.len()),
+                "producer_revision": producer_revision,
+            }),
+        ));
+    }
     if let Some(ref paths) = parsed.authorized_external_paths {
         for raw_path in paths {
             let _ = ctx.session.authorize_external_link_path(Path::new(raw_path))?;

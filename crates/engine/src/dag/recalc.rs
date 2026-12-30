@@ -755,6 +755,7 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
                 computed.eliminated_outliers.clear();
                 computed.observation_accounting = None;
                 computed.p_value_method = None;
+                computed.producer_revision = None;
                 computed.status = ResultStatus::Failed { code, message: message.clone() };
                 let Some(target) = doc.result_sheets.get_mut(res_idx) else {
                     return Ok(RecomputeOutcome::Failed);
@@ -813,6 +814,7 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
             }
             computed.sort_cell_details();
             computed.status = ResultStatus::UpToDate;
+            computed.producer_revision = Some(crate::preflight_audit::current_producer_revision());
             *target = computed;
             if let Some(cache) = ctx.fingerprint_cache.as_deref_mut() {
                 if let Some(fp) = input_fp {

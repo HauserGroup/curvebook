@@ -680,6 +680,18 @@ fn runtime_p_value_method_schema() -> SchemaNode {
     }
 }
 
+fn producer_revision_schema() -> SchemaNode {
+    object_schema(
+        vec![
+            ("app_version", string_schema().with_min_length(1)),
+            ("schema_version", integer_schema().with_minimum_i64(0)),
+            ("revision_id", nullable_schema(string_schema().with_min_length(1))),
+        ],
+        &["app_version", "schema_version"],
+        false,
+    )
+}
+
 fn result_sheet_schema() -> SchemaNode {
     object_schema(
         vec![
@@ -699,6 +711,7 @@ fn result_sheet_schema() -> SchemaNode {
             ("cell_details", array_schema(ref_schema("ResultCellDetail"))),
             ("observation_accounting", nullable_schema(ref_schema("ObservationAccounting"))),
             ("p_value_method", nullable_schema(ref_schema("RuntimePValueMethod"))),
+            ("producer_revision", nullable_schema(ref_schema("ProducerRevision"))),
             (
                 "bootstrap_distributions",
                 array_schema(SchemaNode { schema_type: Some(SchemaTypeSpec::Single(SchemaType::Object)), ..SchemaNode::default() }),
@@ -924,6 +937,7 @@ pub fn project_document_schema() -> SchemaNode {
     .with_def("ObservationAccountingKind", observation_accounting_kind_schema())
     .with_def("ObservationAccounting", observation_accounting_schema())
     .with_def("RuntimePValueMethod", runtime_p_value_method_schema())
+    .with_def("ProducerRevision", producer_revision_schema())
     .with_def("ResultSheet", result_sheet_schema())
     .with_def("GraphSheet", graph_sheet_schema())
     .with_def("LayoutSheet", layout_sheet_schema())

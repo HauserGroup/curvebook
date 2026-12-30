@@ -512,6 +512,10 @@ pub(super) fn render_results_interpret_studio(
         }
     }
 
+    // R39.34: Calculation producer provenance, documented correction advisories (distinct from
+    // F2.11 live-rendering rules), and explicit single-sheet recalculation for eligible results.
+    render_producer_provenance_section(ui, rs, ctx_in, meta, intents);
+
     // R27.2: Only show Parameters in Interpret when the toolbar cannot already edit this same result
     // (for example when Interpret is pinned to a different ResultSheet in split view).
     let toolbar_targets_this_result = crate::interaction::resolve_result_sheet_for_shortcut(app, true).as_ref() == Some(&rs.id);
@@ -544,6 +548,103 @@ pub(super) fn render_results_interpret_studio(
             edit_params_sc.as_deref(),
         ) {
             intents.push_ui("ui.editParams.open", json!({ "result_sheet_id": rs.id.as_str() }));
+        }
+    }
+}
+
+fn record_prov_text(ui: &egui::Ui, meta: &mut FrameInspectMeta, resp: &egui::Response, widget_id: &str, label: &str) {
+    ui.ctx().accesskit_node_builder(resp.id, |node| {
+        node.set_label(label.to_owned());
+    });
+    if !ui.is_rect_visible(resp.rect) {
+        return;
+    }
+    meta.record_response(
+        ui,
+        resp,
+        crate::egui_shell::FrameInspectEntryInput {
+            widget_id,
+            role: "text",
+            label,
+            command_id: None,
+            value: None,
+            enabled: true,
+            disabled_reason: None,
+            z_layer: ZLayer::Workspace,
+            ellipsized: false,
+            full_label: None,
+        },
+    );
+}
+
+fn render_producer_provenance_section(
+    ui: &mut egui::Ui,
+    rs: &ResultSheet,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let tokens = ctx_in.tokens;
+    let small = tokens.metrics.font_ui_small_pt;
+    let assessment = curvebook_engine::assess_result_producer_provenance(rs);
+
+    ui.add_space(6.0);
+    widgets::divider(ui);
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new("Calculation provenance").size(small).strong().color(tokens.text_strong));
+
+    let rev_text = match &assessment.producer_revision {
+        Some(rev) => rev.display_label(),
+        None => String::from("Unknown build (no producer revision recorded)"),
+    };
+    let rev_resp = ui.add(egui::Label::new(egui::RichText::new(&rev_text).size(small).color(tokens.text_muted)).wrap());
+    record_prov_text(ui, meta, &rev_resp, "inspector.results.producer_revision", &rev_text);
+
+    if let Some(note) = &assessment.missing_provenance_note {
+        let note_resp = ui.add(egui::Label::new(egui::RichText::new(note).size(small).color(tokens.text_muted)).wrap());
+        record_prov_text(ui, meta, &note_resp, "inspector.results.producer_uncertainty", note);
+    }
+
+    for (idx, adv) in assessment.advisories.iter().enumerate() {
+        ui.add_space(tokens.metrics.space_xxs);
+        let headline = format!("{} [{}] ({})", adv.category.label(), adv.id, adv.certainty.label());
+        let color =
+            if adv.certainty == curvebook_engine::ProvenanceCertainty::ConfirmedFromProducerRevision { tokens.warning } else { tokens.text_strong };
+        let adv_hdr = ui.add(egui::Label::new(egui::RichText::new(&headline).size(small).strong().color(color)).wrap());
+        let wid = format!("inspector.results.provenance_advisory.{idx}");
+        record_prov_text(ui, meta, &adv_hdr, &wid, &headline);
+        ui.add(egui::Label::new(egui::RichText::new(&adv.summary).size(small).color(tokens.text_muted)).wrap());
+    }
+
+    ui.add_space(tokens.metrics.space_xxs);
+    let sep_resp = ui.add(egui::Label::new(egui::RichText::new(&assessment.rendering_separation_note).size(small).color(tokens.text_muted)).wrap());
+    record_prov_text(ui, meta, &sep_resp, "inspector.results.rendering_separation_note", &assessment.rendering_separation_note);
+
+    if !rs.is_imported() {
+        ui.add_space(tokens.metrics.space_xs);
+        let recalc_enabled = ctx_in.enabled && assessment.recalculate_eligible;
+        let disabled_reason = if !ctx_in.enabled {
+            Some("modal dialog active")
+        } else if rs.frozen {
+            Some("frozen snapshot: unfreeze before recalculating")
+        } else {
+            None
+        };
+        if studio_full_button_with_shortcut(
+            ui,
+            tokens,
+            meta,
+            &StudioButtonSpec::new(
+                "inspector.results.recalculate",
+                "Recalculate result",
+                "Explicitly rerun this analysis with the current CurveBook build and update its producer revision.",
+                recalc_enabled,
+            )
+            .with_command_id(Some("project.recalculate"))
+            .with_disabled_reason(disabled_reason),
+            None,
+        ) {
+            intents.push(UiIntent::EngineCommand { command_id: String::from("project.recalculate"), params: json!({ "sheet_id": rs.id.as_str() }) });
         }
     }
 }
