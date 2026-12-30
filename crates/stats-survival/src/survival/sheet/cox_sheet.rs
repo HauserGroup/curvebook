@@ -463,6 +463,7 @@ pub(super) struct CoxDesignExtraction {
     pub(super) profile_vectors: Vec<(String, Vec<f64>)>,
     pub(super) accounting: ObservationAccounting,
     pub(super) ignored_non_numeric: Vec<(String, usize)>,
+    pub(super) negative_time_rows: usize,
 }
 
 pub(super) fn cell_has_entry(cell: Option<&Cell>) -> bool {
@@ -577,6 +578,7 @@ struct CoxCollectedRows {
     retained_rows: Vec<RetainedCoxRow>,
     accounting: ObservationAccounting,
     ignored_non_numeric: Vec<(String, usize)>,
+    negative_time_rows: usize,
 }
 
 fn collect_cox_complete_rows(mv: &MultipleVariablesTable, spec: &CoxRowCollectSpec<'_>) -> Result<CoxCollectedRows, StatsError> {
@@ -593,6 +595,7 @@ fn collect_cox_complete_rows(mv: &MultipleVariablesTable, spec: &CoxRowCollectSp
     let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Survival, 0);
     let mut time_non_num = 0_usize;
     let mut status_non_num = 0_usize;
+    let mut negative_time_rows = 0_usize;
     let mut pred_non_num = vec![0_usize; pred_cols.len()];
 
     if let Some(end_row) = active_end {
@@ -658,11 +661,26 @@ fn collect_cox_complete_rows(mv: &MultipleVariablesTable, spec: &CoxRowCollectSp
                 record_omitted_row_reason(&mut accounting, row_has_excl, row_has_non_num, false);
                 continue;
             }
+            if !t.is_finite() {
+                time_non_num += 1;
+                record_omitted_row_reason(&mut accounting, row_has_excl, true, false);
+                continue;
+            }
+            if t < 0.0 {
+                negative_time_rows += 1;
+                record_omitted_row_reason(&mut accounting, row_has_excl, row_has_non_num, true);
+                continue;
+            }
             let Some(status) = parse_survival_status_with_policy(st, event_code, censored_code, treat_other_as)? else {
                 record_omitted_row_reason(&mut accounting, row_has_excl, row_has_non_num, true);
                 continue;
             };
-            retained_rows.push(RetainedCoxRow { row_num: r + 1, time: t, event: matches!(status, SurvivalStatus::Event), preds: row_preds });
+            retained_rows.push(RetainedCoxRow {
+                row_num: r + 1,
+                time: curvebook_math::normalize_zero(t),
+                event: matches!(status, SurvivalStatus::Event),
+                preds: row_preds,
+            });
         }
     }
 
@@ -679,7 +697,7 @@ fn collect_cox_complete_rows(mv: &MultipleVariablesTable, spec: &CoxRowCollectSp
         }
     }
     accounting.ignored_non_numeric_cells = time_non_num + status_non_num + pred_non_num.iter().sum::<usize>();
-    Ok(CoxCollectedRows { retained_rows, accounting, ignored_non_numeric })
+    Ok(CoxCollectedRows { retained_rows, accounting, ignored_non_numeric, negative_time_rows })
 }
 
 pub(super) fn build_cox_design_subjects(mv: &MultipleVariablesTable, spec: &CoxDesignSpec<'_>) -> Result<CoxDesignExtraction, StatsError> {
@@ -763,7 +781,7 @@ pub(super) fn build_cox_design_subjects(mv: &MultipleVariablesTable, spec: &CoxD
         }
     }
 
-    let CoxCollectedRows { retained_rows, accounting, ignored_non_numeric } = collect_cox_complete_rows(
+    let CoxCollectedRows { retained_rows, accounting, ignored_non_numeric, negative_time_rows } = collect_cox_complete_rows(
         mv,
         &CoxRowCollectSpec { time_column, status_column, pred_cols: &pred_cols, required_mask: &required_mask, is_cat: &is_cat, status_coding },
     )?;
@@ -780,7 +798,15 @@ pub(super) fn build_cox_design_subjects(mv: &MultipleVariablesTable, spec: &CoxD
 
     let n_obs = retained_rows.len();
     if n_obs == 0 {
-        return Err(StatsError::InsufficientSampleSize { context: "Cox PH regression", required: 3, actual: 0 });
+        return Err(StatsError::InsufficientSampleSize {
+            context: if negative_time_rows > 0 {
+                "Cox PH regression (no valid t >= 0 rows remain after omitting negative-time rows)"
+            } else {
+                "Cox PH regression"
+            },
+            required: 3,
+            actual: 0,
+        });
     }
 
     let AssembledMvPredictors { owned_preds, cont_means, .. } =
@@ -833,6 +859,7 @@ pub(super) fn build_cox_design_subjects(mv: &MultipleVariablesTable, spec: &CoxD
         profile_vectors,
         accounting,
         ignored_non_numeric,
+        negative_time_rows,
     })
 }
 
