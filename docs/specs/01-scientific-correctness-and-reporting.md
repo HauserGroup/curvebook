@@ -1,14 +1,14 @@
 # Feature Specification 01 — Scientific Correctness & Transparent Reporting
 
 > **Status:** Engineering-ready specification (Tier 3 internal spec).
-> **Scope:** Pillar 1 of CurveBook — statistical correctness, estimation-first uncertainty reporting, assumption & omission transparency, diagnostic plotting, reproducible planning/simulation, and figure–analysis provenance integrity across **115 committed unique capabilities** (**50 Pre-1.0** freeze-critical + **65 1.x** committed enhancements).
+> **Scope:** Pillar 1 of CurveBook — statistical correctness, estimation-first uncertainty reporting, assumption & omission transparency, diagnostic plotting, reproducible planning/simulation, and figure–analysis provenance integrity across **101 committed unique capabilities** (**36 Before 1.0 (`Pre-1.0`)** freeze-critical + **65 After 1.0 (`1.x`)** committed enhancements).
 > **Normative language:** **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, and **MAY** follow RFC 2119 / RFC 8174.
 
 ---
 
 ## 1. Overview & Scientific Rationale
 
-Scientific correctness and transparent reporting form Pillar 1 of CurveBook because every downstream convenience — fast data entry, publication layouts, batch automation, and `.pzfx` / `.prism` file interoperability — loses scientific value if an analysis silently drops uncertainty, hides omitted observations, mislabels a spread metric, or alters saved interpretations on reopen.
+Scientific correctness and transparent reporting form Pillar 1 of CurveBook because every downstream convenience — fast data entry, publication layouts, batch automation, and `.pzfx` / `.prism` file interoperability — loses scientific value if an analysis silently drops uncertainty, hides omitted observations, mislabels a spread metric, or alters saved interpretations on reopen. Per the binary release-scope policy in [`README.md`](README.md), every capability in this specification is assigned strictly to **Before 1.0** (`Pre-1.0`) or **After 1.0** (`1.x`).
 
 Experimental bench scientists work primarily with small, noisy datasets (*n* = 3–12 independent units per condition) across paired, blocked, nested, factorial, dose–response, survival, and diagnostic designs. In small-sample science, three failure modes dominate published errors:
 1. **Unreported uncertainty and denominator ambiguity:** reporting point estimates without confidence intervals (CIs) or standard errors (SEs), leaving undefined intervals silently blank, or conflating technical replicates with independent experimental units.
@@ -17,11 +17,11 @@ Experimental bench scientists work primarily with small, noisy datasets (*n* = 3
 
 ### Scope Summary
 
-| Horizon | Capabilities | Focus |
+| Release Scope | Capabilities | Focus |
 |---|---:|---|
-| **Phase A — Pre-1.0** (Workstreams A1–A8) | **50** | Freeze-critical correctness bugs, missing CIs/SEs/dfs, diagnostics-only pooled residuals & diagnostic plots, survival accounting & scaled Schoenfeld residuals, linear/nonlinear fit honesty, unified SE-aware precision, prospective power wording & seeds, and scientifically faithful figure defaults/annotations/freezing. |
-| **Phase B — 1.x** (Workstreams B1–B8) | **65** | Integrated `SP5.4` outlier sensitivity comparison, exact small-sample nonparametric *P*-values, ANOVA/mixed-model means & effect sizes, Deming/GLM/ROC/Cox reporting depth, nonlinear QC & correlation matrices, multivariate scaling/loadings/seeds, diagnostic figure parity, and live-linked result/equation annotations. |
-| **Total** | **115** | Complete Pillar 1 specification implementable standalone without external reference notes. |
+| **Before 1.0 (`Pre-1.0`)** — Workstreams A1–A7 | **36** | Freeze-critical correctness bugs, missing CIs/SEs/dfs, diagnostics-only pooled residuals & diagnostic plots, survival accounting & scaled Schoenfeld residuals, linear/nonlinear fit honesty, unified SE-aware precision, and prospective power wording & seeds. *(Visual figure defaults, live brackets/CLDs, omission banners, and `GraphSheet` freezing are canonically owned by [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md).)* |
+| **After 1.0 (`1.x`)** — Workstreams B1–B8 | **65** | Integrated `SP5.4` manual-exclusion sensitivity comparison (`R26.12`), exact small-sample nonparametric *P*-values, ANOVA/mixed-model means & effect sizes, Deming/GLM/ROC/Cox reporting depth, nonlinear QC & correlation matrices, multivariate scaling/loadings/seeds, diagnostic figure parity, and live-linked result/equation annotations. |
+| **Total** | **101** | Complete Pillar 1 specification implementable standalone without external reference notes. |
 
 ---
 
@@ -55,9 +55,9 @@ CurveBook **MUST NOT** implement or reintroduce any of the following practices (
 
 ---
 
-## 3. Phase A — Pre-1.0 Freeze-Critical Requirements (50 Capabilities)
+## 3. Before 1.0 (`Pre-1.0`) Freeze-Critical Requirements (36 Capabilities)
 
-Every Phase A requirement MUST satisfy `AGENTS.md` §1 (`D1` citation + degenerate edge-case handling + independent oracle verification, zero `unsafe`, zero panics) and `SP4.3` (saved projects reopen identically).
+Every Before 1.0 (`Pre-1.0`) requirement MUST satisfy `AGENTS.md` §1 (`D1` citation + degenerate edge-case handling + independent oracle verification, zero `unsafe`, zero panics) and `SP4.3` (saved projects reopen identically).
 
 ### Workstream A1 — Descriptive & Inferential Uncertainty Completeness (10 Capabilities)
 
@@ -288,84 +288,44 @@ Every Phase A requirement MUST satisfy `AGENTS.md` §1 (`D1` citation + degenera
 - **Citation:** Lenth (1989, AS 243); Gelman & Carlin (2014).
 - **Degenerate Edge Cases:** $n$ too small for valid df -> mark cell `"Undefined (n too small)"`; $\text{target power} \le \alpha$ -> omit cell with note; non-convergent extreme tail -> bounded bracket check returning typed error, never infinite loop.
 
-#### SC-A7.4: Explicit Reproducible Seeds Across XY, Column & 2×2 Simulations (`SP8.1`, `SP8.7`)
-- **Requirement:** All synthetic-data simulation workflows (XY curve simulation, Column distribution simulation, and 2×2 contingency simulation) MUST expose an explicit integer `seed: u64` input (`1..=2^53−1` JS-safe), record the executed seed in the generated table's lineage/Info metadata and methods report, and reproduce identical datasets across reruns on the same platform (`SP8.1`). Desktop XY/column simulations keep their seed field; 2×2 simulation exposes the same seed field headlessly and via desktop simulation dialog (`DP2.4`), while keeping random group allocation (`table.randomizeGroups`) and row sampling (`table.randomSampleRows`) unpredictable-by-default unless a seed is explicitly supplied (`SP8.7`).
+#### SC-A7.4: Explicit Reproducible Seeds Across XY, Column & Headless 2×2 Simulations (`SP8.1`, `SP8.7`)
+- **Requirement:** All synthetic-data simulation workflows (XY curve simulation, Column distribution simulation, and 2×2 contingency simulation) MUST expose an explicit integer `seed: u64` input (`1..=2^53−1` JS-safe), record the executed seed in the generated table's lineage/Info metadata and methods report, and reproduce identical datasets across reruns on the same platform (`SP8.1`). Desktop XY and Column prospective power/simulation dialogs keep their explicit seed control; per [`04-1x-compatibility-and-extensibility.md` §2.2.5](04-1x-compatibility-and-extensibility.md#225-power-synthetic-data-simulation--monte-carlo-execution) (`DP2.5`, `U13`), **2×2 contingency table simulation MUST remain headless-only** (`curvebook-engine`, `curvebook-cli`, `curvebook-mcp`, with explicit recorded seed per `SP8.7` and zero desktop simulation dialog exposure). Random group allocation (`table.randomizeGroups`) and row sampling (`table.randomSampleRows`) remain unpredictable-by-default unless a seed is explicitly supplied (`SP8.7`).
 - **Citation:** Percie du Sert et al. (2020); `SP8.1`, `SP8.7`.
 - **Degenerate Edge Cases:** Seed `0` or out-of-JS-safe-range -> normalize/reject with clear range hint; rerun with same seed and same parameters -> bit-identical synthetic values.
 
 ---
 
-### Workstream A8 — Scientifically Faithful Figures, Annotations, Omission Accounting & Freezing (14 Capabilities)
+### Cross-Spec Figure & Annotation Dependencies (Owned by `03-scientific-figure-essentials.md`)
 
-#### SC-A8.1: Bar Baseline Integrity & Clipped-Baseline Warning (`VP3.1`, `VP3.2`, `VPD4`, `F4.4`, `F5.10`)
-- **Requirement:**
-  - Linear amount bar graphs MUST anchor bars at `0` by default.
-  - Bars declared as positive ratios on a logarithmic axis MUST anchor at `1` (never inferring ratio semantics from log scale alone; `VP3.2`).
-  - Range/interval bars MUST preserve both endpoints without anchoring to `0`.
-  - Whenever an author overrides the baseline or clips the axis range such that `0` (or `1` for declared ratio bars) is hidden, CurveBook MUST emit a dismissible, non-blocking advisory warning naming the clipped baseline and suggesting a dot/point plot (`F5.10`), while preserving the author's chosen range and saved legacy figures (`F2.11`).
-- **Citation:** Correll, Bertini & Franconeri (2020) *IEEE TVCG* 26:124–134; `VP3.1`, `VP3.2`, `F4.4`.
-- **Degenerate Edge Cases:** Negative and positive bars sharing `0` baseline -> extend upward and downward from `0`; log axis with non-positive value -> omit non-positive point from log plot and count in omission notice (`SC-A8.7`).
+Visual figure defaults, live-linked graph annotations, on-figure omission counters, and `GraphSheet` freezing are canonically owned by [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md) and are not double-counted in Pillar 1's totals. Pillar 1 supplies the typed statistical outputs, family metadata, and provenance invariants listed below:
 
-#### SC-A8.2: Paired Differences Plot Against Zero (`VP2.2`, `VP4.3`, `VPD6`)
-- **Requirement:** For paired two-group analyses (paired *t*, ratio paired *t*, Wilcoxon signed-rank, paired sign test), provide a first-class **Paired Differences** plot showing every individual within-pair difference $d_i = y_{i,B} - y_{i,A}$ (or ratio $y_{i,B}/y_{i,A}$ on a log axis with reference line at `1`) directly against the zero/one reference line (`F5.4`), overlaid with the analysis's primary contrast estimate and $(1-\alpha)$ CI (mean difference + CI for paired *t*; geometric mean ratio + asymmetric CI for ratio paired *t*; sample median difference + separately labelled Hodges–Lehmann pseudomedian CI for Wilcoxon per `VP1.3` / `SP8.3`), keeping the existing ranks plot and before–after connected plot one choice away. *(Paired correlation plots are explicitly deferred out of Pre-1.0.)*
-- **Citation:** Ho et al. (2019) *Nature Methods* 16:565–566; Weissgerber et al. (2015).
-- **Degenerate Edge Cases:** $n \le 3$ pairs -> plot individual differences and point estimate, omitting default descriptive error bar unless inferred CI is explicitly attached (`VP4.5`); unmatched observations -> count and note in caption (`VP1.2`).
-
-#### SC-A8.3: Multiple Comparisons Confidence Interval (Contrast Forest) Plot (`VP4.9`, `VP4.7`, `VP4.3`)
-- **Requirement:** Add a first-class **Multiple Comparisons CI Plot** directly consuming any post-hoc comparison result tab (one-way/factorial/RM/mixed ANOVA, Kruskal–Wallis/Friedman where contrasts exist, multiple row *t*-tests) to plot **every contrast** in the family (point estimate + horizontal CI against reference line `0` for differences or `1` for log-scale ratios), stating contrast direction, interval coverage (`Simultaneous` vs. `Marginal`), and numeric adjusted *P*/*q* values.
-- **Citation:** Ho et al. (2019); Gelman & Stern (2006); `VP4.9`.
-- **Degenerate Edge Cases:** Step-down/FDR procedures with `IntervalCoverage::Omitted` -> plot point contrasts with explicit note or marginal CIs clearly labelled `"Unadjusted marginal CI (P-values adjusted by <method>)"`, never falsely claiming simultaneous coverage (`SP8.6`); empty family -> graceful empty-state explanation.
-
-#### SC-A8.4: Nested Scatter & Nested Scatter-with-Bar SuperPlot (`VP1.5`, `VP1.6`, `VPD8`, `F4.1`)
-- **Requirement:** Nested scatter and nested scatter-with-bar graphs MUST render individual technical replicates as quieter, shape/hue-grouped sub-points beneath prominent independent biological-unit summaries (SuperPlot layout), reporting the true independent unit count $n_{\text{units}}$ and total replicate count in the legend/caption (`SPD18`). When only 1 independent unit exists, omit inferential error bars and emit a factual single-unit warning (`SPA7`). When technical replicates per unit exceed readability threshold (e.g., $> 200$ points/unit), allow density/violin underlay while disclosing point aggregation (`VP1.5`, `VP8.4`).
-- **Citation:** Lord et al. (2020) *J. Cell Biol.* 219:e202001064; Lazic, Clarke-Williams & Munafò (2018) *PLoS Biol.* 16:e2005282.
-- **Degenerate Edge Cases:** Unequal technical replicate counts across units -> unit summary equals per-unit mean/median with equal weight per unit; empty subcolumn -> excluded from unit count and reported in omission summary.
-
-#### SC-A8.5: Plot Interpolated & Extrapolated Results onto Source Curve Graph (`VP8.3`, `VP8.6`, `VPD5`)
-- **Requirement:** Provide a desktop and engine workflow to overlay an `Interpolated` result table (from nonlinear, linear, logistic, or spline/LOWESS analysis) onto its source curve graph, visually distinguishing interpolated points from observed data via distinct marker style and legend entry (`VP8.3`), extending the fitted curve past the observed predictor span only via opt-in dashed segment with explicit boundary cue (`VP8.6`, `VPD5`), and marking any extrapolated midpoint (`EC50`/`IC50` outside $[X_{\min}, X_{\max}]$) on the figure.
-- **Citation:** `VP8.3`, `VP8.6`, `SP6.3`.
-- **Degenerate Edge Cases:** Out-of-range unknown `Y` (no root) -> excluded from plot points and counted in omission note; log-X curve with non-positive interpolated value -> omitted from log axis with domain-omission count.
-
-#### SC-A8.6, SC-A8.7 & SC-A8.8: Counted Alerts for Missing Error Bars, Off-Scale Points & Omitted Rows on Graph & Caption (`VP8.1`, `VP8.4`, `F4.3`, `F5.10`, `SP5.2`)
-- **Requirement:** Every compiled `ChartScene` MUST compute exact, non-overlapping omission/clipping counts and surface them across three coordinated surfaces:
-  1. **Integrity warnings (kept strictly distinct from dismissible style advice per `VP7.2` / `F4.3`):** Count and report all off-scale/clipped points, all undrawn error bars (including small-*n* omissions, negative lower bounds clipped on log axes, and undefined SD at $n = 1$), and all rows omitted from plotting due to missing/non-finite `X`, `Y`, `size`, `colour`, or out-of-domain scale values (e.g., $y \le 0$ on log axis).
-  2. **Generated figure caption & standalone export disclosure (`VP8.4`):** Emit factual counts separating missing values, user exclusions, out-of-domain scale values, and clipped points (e.g., `"10 records: 2 user-excluded, 3 non-positive omitted from log axis, 5 plotted"`). When exported without an accompanying caption, preserve essential interval and omission context on the figure (`F4.5`).
-  3. **User control:** Allow toggling optional style advice separately without suppressing data-integrity omission accounting.
-- **Citation:** Song & Szafir (2019); Helsel (2006); `VP8.1`, `VP8.4`, `F4.3`.
-- **Degenerate Edge Cases:** Zero omissions -> emit no clutter banner (`SP10.1`); point excluded from analysis vs. visible on graph -> distinguish `"excluded from analysis"` from `"hidden from graph"` (`VP8`).
-
-#### SC-A8.9, SC-A8.10, SC-A8.11, SC-A8.12 & SC-A8.13: Complete Live-Linked Comparison Brackets, Multiple Row *t*-Test Annotations, Caption Explanations, Remove All & Subset Picker (`VP4.8`, `VP4.9`, `VP8.2`, `VP8.4`, `SP7.4`, `SP8.6`, `DP2.5`, `DP4.4`, `U13`)
-- **Requirement:**
-  1. **Full analysis coverage (`SC-A8.9`, `SC-A8.10`):** Live-linked, auto-updating comparison annotations MUST support two-group tests, one-way/factorial/RM/mixed ANOVA, **multiple row *t*-tests** (annotating per-row group contrasts directly on grouped graphs), and **one-sample tests** (annotating each group against its hypothetical reference line $\mu_0$). Labels MUST default to numeric *P* / adjusted *P* / *q* values (`SP1.5`, `VP4.8`).
-  2. **Mandatory factual caption explanations (`SC-A8.11`, `SPD6`):** Whenever compact letter displays (CLD) or opt-in significance/FDR asterisks appear on a graph, CurveBook MUST generate a factual caption line:
-     - For CLDs (`SP7.4`): *"Groups sharing at least one letter are not significantly different (<test>, <adjustment>, α = <α>). Differing letter sets do not by themselves establish a difference, and shared letters do not prove equality."*
-     - For asterisks / FDR stars (`VP4.8`): name the exact test, multiplicity/FDR adjustment, and threshold (`Q` or `α`) plus the mapping of star levels (never displaying stars without naming what they encode).
-  3. **Remove All brackets (`SC-A8.12`):** Expose a one-action `"Remove all comparison brackets"` control in the desktop graph Inspector and context menu (backed by `graph.addComparisonBrackets` / clear command, undoable in one step per `DP4.4`).
-  4. **Individual comparison show/hide picker with family accounting (`SC-A8.13`, `SPD19`):** Provide a desktop checklist listing every comparison in the linked analysis family so authors can show or hide individual brackets. By default, CurveBook MUST NOT auto-filter to significant pairs only. Whenever fewer than all $m$ family comparisons are drawn ($0 < k < m$), the figure MUST display `"<k> of <m> comparisons shown"` and the generated caption MUST state the selection rule (e.g., `"author-selected subset"` or `"comparisons with adjusted P ≤ 0.05"`).
-- **Citation:** Piepho (2018) *Agron. J.* 110:431–434; Gelman & Loken (2013); `SP7.4`, `SP8.6`, `VP4.8`, `VP4.9`.
-- **Degenerate Edge Cases:** Upstream analysis recalculated with changed group count -> invalidate/rebind live brackets deterministically by group key, never silently pointing to the wrong pair; $k = 0$ shown -> omit subset badge; deleted upstream result sheet -> mark brackets stale/unlinked with clear notice.
-
-#### SC-A8.14: Freeze Graph Sheets Against Upstream Edits (`VP8.2`, `SP8.1`, `DP6`)
-- **Requirement:** Extend `sheet.freeze` / `sheet.unfreeze` (currently working for data and result sheets) to **`GraphSheet`**, snapshotting the compiled graph state and provenance metadata (source sheet IDs, analysis revision, freeze timestamp from platform/caller clock) with a visible `"Frozen"` badge in the Navigator, sheet header, and inspector. While frozen, upstream edits MUST NOT alter the graph's rendered output or exports; unfreezing immediately reconciles the graph with current upstream data/results in one undoable transaction.
-- **Citation:** Rule, Tabard & Hollan (2018); `VP8.2`, `DP6`.
-- **Degenerate Edge Cases:** Upstream sheet deleted while graph is frozen -> frozen graph retains its immutable snapshot and warns on unfreeze that upstream source is missing; freezing a graph already inside a `LayoutSheet` -> layout panel renders the frozen snapshot cleanly.
+| Figure / Annotation Capability | Canonical Owner in Spec `03` | Upstream Statistical & Provenance Contract Supplied by Spec `01` |
+|---|---|---|
+| Bar baseline integrity & clipped-baseline warning (`VPD4`) | [`FIG-A10`](03-scientific-figure-essentials.md#33-inference-integrity-fit-boundaries--data-loss-warnings) | Scale/ratio semantics and non-positive domain handling (`SC-A1.8`, `SC-A4.*`). |
+| Paired differences & estimation plots (`VPD6`) | [`FIG-A3`](03-scientific-figure-essentials.md#31-honest-distribution-nested-paired--multi-comparison-views) | Subject-ID pairing integrity, subtraction direction, and within-pair difference / log-ratio estimates & CIs (`SC-A1.3`). |
+| Multiple-comparisons simultaneous CI forest plot (`VP4.9`) | [`FIG-A4`](03-scientific-figure-essentials.md#31-honest-distribution-nested-paired--multi-comparison-views) | Complete contrast families, `IntervalCoverage` (`Simultaneous` / `Marginal` / `Omitted`), and family size $m$ (Workstream A2). |
+| Nested scatter & Nested SuperPlot visual hierarchy (`VPD8`) | [`FIG-A1`](03-scientific-figure-essentials.md#31-honest-distribution-nested-paired--multi-comparison-views) | Independent experimental-unit count $n_{\text{units}}$ vs. technical-replicate counts and nested group descriptives (`SC-A1.2`). |
+| Interpolated point overlay & dashed extrapolation cue (`VPD5`) | [`FIG-A8`](03-scientific-figure-essentials.md#33-inference-integrity-fit-boundaries--data-loss-warnings) | Observed predictor span $[X_{\min}, X_{\max}]$, out-of-range midpoint flags, and invalid-band suppression status (`SC-A4.4`, `SC-A4.6`, `SC-A4.7`). |
+| Counted alerts for missing error bars, off-scale points & omitted rows (`VP8.1`, `F4.3`) | [`FIG-A10`](03-scientific-figure-essentials.md#33-inference-integrity-fit-boundaries--data-loss-warnings) | Exact missing, excluded, and invalid-row accounting in `ResultSheet` summaries (`SC-A1.2`, `SC-A1.3`, `SC-A4.2`, `SC-A6.5`). |
+| Live-linked comparison brackets (incl. row *t*-tests & one-sample), CLD/star caption explanations, Remove All & `"k of m"` subset picker (`SP7.4`, `SP8.6`, `SPD6`, `SPD19`) | [`FIG-A9`](03-scientific-figure-essentials.md#33-inference-integrity-fit-boundaries--data-loss-warnings) | Live `ResultSheet` contrast `PairKey`s, numeric *P*/*q* formatting (`SC-A3.1`–`A3.2`), multiplicity metadata, and `curvebook-methods-report` provenance (Workstream A2, `SC-A1.4`). |
+| `GraphSheet` freezing against upstream edits (`VP8.2`) | [`FIG-B32`](03-scientific-figure-essentials.md#46-palettes-multi-panel-layouts-graph-freezing-clipboard--monochrome-office-export-6) *(After 1.0 / `1.x`)* | Upstream `DataSheet`/`ResultSheet` revision lineage and provenance snapshot metadata (`SP8.1`). |
 
 ---
 
-## 4. Phase B — 1.x Committed Enhancements (65 Capabilities)
+## 4. After 1.0 (`1.x`) Committed Enhancements (65 Capabilities)
 
-Phase B builds directly on Phase A's data model and adheres to identical `D1`, `SP4.3`, and `DP2.5` standards.
+After 1.0 (`1.x`) capabilities build directly on the Before 1.0 (`Pre-1.0`) data model and adhere to identical `D1`, `SP4.3`, and `DP2.5` standards.
 
-### Workstream B1 — Integrated Outlier Sensitivity (`SP5.4`) & Transform Uncertainty Policy (2 Capabilities)
+### Workstream B1 — Integrated Manual-Exclusion Sensitivity (`SP5.4`) & Transform Uncertainty Policy (2 Capabilities)
 
-#### SC-B1.1: Unified `SP5.4` All-Data vs. Excluded-Data Outlier Sensitivity Comparison (`SP5.1`, `SP5.4`, `SP5.5`, `SPD4`, `SPA13`)
-- **Requirement:** Replace fragmented `"cleaned copy"` habits with a unified, non-destructive **Outlier Sensitivity Comparison** tab available across column tests, one-way/factorial ANOVA, linear regression, and nonlinear curve fitting (including ROUT `Eliminate` and manual cell exclusions):
-  - Raw source data ALWAYS remain intact (`SP5.1`).
-  - Whenever any observation is excluded manually or via a user-triggered outlier rule (ROUT / Grubbs), emit a side-by-side comparison table reporting **All Data** vs. **Excluded Data** estimates, CIs, *n*, and observed shift ($\Delta\text{estimate}$, CI overlap/width change) without judging whether the shift matters scientifically (`SP7.2`).
-  - Flag explicitly whenever the comparison changes the estimand (e.g., comparing mean difference against rank ordering; Steegen et al. 2016).
-  - Keep toggling between all-data and excluded views one click away; optionally allow extracting a lineage-linked excluded view without breaking provenance back to raw data.
-- **Citation:** Aguinis, Gottfredson & Joo (2013); Motulsky & Brown (2006); Steegen et al. (2016).
-- **Degenerate Edge Cases:** Zero flagged/excluded points -> omit sensitivity tab (zero clutter); excluding points leaves insufficient *n* for refit -> display all-data column intact and explain `"Excluded-data fit unavailable (insufficient n)"`; ROUT on weighted fits uses identical weighting on both arms.
+#### SC-B1.1: Unified `SP5.4` Manual-Exclusion Sensitivity Comparison (All-Data vs. Manually Excluded) (`SP5.1`, `SP5.4`, `SP3.2`, `SP7.2`, `R26.12`)
+- **Requirement:** Replace fragmented `"cleaned copy"` habits with a unified, non-destructive **Manual-Exclusion Sensitivity Comparison** backed by the shared read-only, non-persisted (`#[serde(skip)]`, zero `.curvebook` schema change) `SensitivityComparisonReport` framework defined in [`04-1x-compatibility-and-extensibility.md` §4.4.2](04-1x-compatibility-and-extensibility.md#442-unified-analysis-sensitivity-comparison-framework-sp54) and [`docs/ROADMAP.md` `R26.12`](../ROADMAP.md#r2612-exclusion-sensitivity-comparison-manual-exclusions):
+  - **Committed `After 1.0` (`1.x`) scope — manual exclusions only:** Whenever manually excluded cells fall inside an analysis's direct source `DataSheet` scope (across column tests, one-way/factorial ANOVA, linear regression, and nonlinear curve fitting), re-evaluate the identical `AnalysisSpec` with in-scope manual exclusions temporarily restored while holding the model, weighting, and target estimand fixed (`SP5.4`, `SP3.2`). Raw source data ALWAYS remain intact (`SP5.1`).
+  - **Parked scope boundary (`SPD4`):** Automatic ROUT `OutlierHandling::Eliminate` all-points fit comparison (`SPD4`) remains **separately parked** in [`docs/ROADMAP.md`](../ROADMAP.md#parked) and is **not** part of this committed `After 1.0` (`1.x`) deliverable. When a nonlinear fit has active ROUT elimination alongside manual exclusions, this comparison restores manual exclusions only and MUST label the arm accurately as `"Manual exclusions restored (ROUT elimination still active)"`.
+  - **Reporting & non-blocking execution:** Present a side-by-side comparison reporting **All Data (manual exclusions restored)** vs. **Current (manually excluded)** headline estimates, CIs (`SP1.6` precision), and *n* computed asynchronously on a cancellable background worker (`I8.2`) cached by `(result_sheet_id, mutation_seq)` so the draw thread never blocks. Emit one factual sentence in `methods-report` (`PlainText`, `Markdown`, `LaTeX`) reporting both estimates and CIs, noting that data-dependent exclusions remain post-selection (`SP3.2`) and never judging results `"unchanged"` (`SP7.2`).
+  - **Eligibility:** Explicitly reject `FrozenStale`, `Imported`, `ImportedStale`, `Failed`, and chained-analysis sources with humanized diagnostic text rather than fabricating comparisons.
+- **Citation:** Aguinis, Gottfredson & Joo (2013); Steegen et al. (2016); `SP5.4`, `SP3.2`, `SP7.2`.
+- **Degenerate Edge Cases:** Zero in-scope manually excluded cells -> omit sensitivity comparison (zero clutter); restoring or keeping exclusions leaves insufficient *n* for refit -> display available arm intact with humanized failure explanation (`I7.1`); active ROUT fit -> keep ROUT active in both arms and label explicitly per above.
 
 #### SC-B1.2: Transform SD/SEM Omit Policy on Desktop (`SP1.2`, `SP10.3`)
 - **Requirement:** Expose the existing engine `Omit` error-propagation policy alongside `Endpoint` (transforming $\bar{y} \pm s$) and `Delta` (first-order Taylor $|g'(\bar{y})|\, s$) in the desktop Transform modal whenever pre-summarized `(Mean, SD/SEM, n)` columns undergo a nonlinear transformation (e.g., $\log_{10}$, $1/Y$, logit) where linear SD/SEM propagation is invalid or undefined.
@@ -420,9 +380,9 @@ Phase B builds directly on Phase A's data model and adheres to identical `D1`, `
 - **Degenerate Edge Cases:** Any timepoint with $n_j < 2$ -> variance term undefined for that point, omit CI with explicit note; all $s_j = 0$ -> `SE = 0`, omit *t*-CI with `"Zero replicate variance"`; no qualifying peaks -> `Total qualifying peak area = 0.0`.
 
 #### SC-B2.12 & SC-B2.13: Unified Custom Confidence Level for Descriptive & Row Statistics (`SP1.1`, `DP1`, `DP2.5`)
-- **Requirement:** Consolidate confidence-level selection across Column Descriptive Statistics and Row Statistics into one shared control supporting 90% / 95% / 99% presets plus arbitrary custom percent in `[0.01, 99.99]` (`ConfidenceLevel::from_percent`), propagating cleanly to mean CIs, geometric/harmonic/RMS CIs, and exact binomial median CIs (reporting actual achieved confidence level).
+- **Requirement:** Consolidate confidence-level selection across Column Descriptive Statistics and Row Statistics into one shared control supporting 90% / 95% / 99% presets plus arbitrary custom decimal percent strictly within **`[0.01, 99.99]`** (exclusive of `0%` and `100%`, unified with [`02-everyday-desktop-workflows.md` `EW-A16`](02-everyday-desktop-workflows.md) via a shared validation helper `ConfidenceLevel::from_percent` across `crates/doc`, `crates/stats`, and `crates/fit`), propagating cleanly to mean CIs, geometric/harmonic/RMS CIs, and exact binomial median CIs (reporting actual achieved confidence level).
 - **Citation:** `crates/math/src/pvalue.rs`; Hyndman & Fan (1996).
-- **Degenerate Edge Cases:** Out-of-range input (`<= 0` or `>= 100`, `NaN`) -> inline validation error; exact median CI when $n$ cannot achieve requested level (e.g., 99% at $n = 5$) -> report widest attainable order-statistic interval $[x_{(1)}, x_{(n)}]$ with its exact actual coverage (e.g., `93.75%`) and explicit note.
+- **Degenerate Edge Cases:** Out-of-range input (`< 0.01`, `> 99.99`, `<= 0`, `>= 100`, `NaN`, `±Inf`) -> inline validation error and blocked submission with zero silent clamping (matching `EW-A16`); exact median CI when $n$ cannot achieve requested level (e.g., 99% at $n = 5$) -> report widest attainable order-statistic interval $[x_{(1)}, x_{(n)}]$ with its exact actual coverage (e.g., `93.75%`) and explicit note.
 
 #### SC-B2.14: Exact Unbinned Empirical Cumulative Distribution Function (`SP2.1`)
 - **Requirement:** Add an unbinned `ExactECDF` mode to `FrequencyDistribution` (`crates/stats-categorical/src/frequency.rs`) emitting each distinct sorted observation $x_{(k)}$, multiplicity $c_k$, cumulative count $C_k = \sum_{j \le k} c_j$, exact empirical CDF $\hat{F}_n(x_{(k)}) = C_k / n$, and optional Dvoretzky–Kiefer–Wolfowitz (DKW, Massart 1990) simultaneous $(1-\alpha)$ confidence band $\hat{F}_n(x) \pm \sqrt{\frac{\ln(2/\alpha)}{2n}}$ clamped to $[0, 1]$.
@@ -451,7 +411,7 @@ Phase B builds directly on Phase A's data model and adheres to identical `D1`, `
 
 #### SC-B3.4 & SC-B3.5: Factorial Cell/Row/Column/Grand Means & Unbalanced Least-Squares Marginal Means (`SP1.1`, `SP1.2`, `SP5.2`, `SP8.1`)
 - **Requirement:**
-  - **Factorial means table (`SC-B3.4`):** Two-way (and three-way) ANOVA MUST emit a `Cell & Marginal Means` tab containing every cell mean (with SD and *n*), row marginal means, column marginal means, and the grand mean — working identically for both raw-replicate tables and pre-summarized `(Mean, SD, n)` summary-data two-way ANOVA tables (where sufficient statistics $(n_{ij}, \bar{y}_{ij}, s_{ij})$ yield exact cell/marginal means, pooled $\text{SS}_{\text{err}} = \sum (n_{ij} - 1) s_{ij}^2$, and Type I/III ANOVA without requiring raw points, while marking raw-only diagnostics as unavailable).
+  - **Factorial means table (`SC-B3.4`):** Two-way (and three-way) ANOVA MUST emit a `Cell & Marginal Means` tab containing every cell mean (with SD and *n*), row marginal means, column marginal means, and the grand mean — serving as the canonical `After 1.0` (`1.x`) requirement for both raw-replicate tables and pre-summarized `(Mean, SD, n)` summary-data two-way ANOVA tables (cross-linked from [`02-everyday-desktop-workflows.md`](02-everyday-desktop-workflows.md)), where sufficient statistics $(n_{ij}, \bar{y}_{ij}, s_{ij})$ yield exact cell/marginal means, pooled $\text{SS}_{\text{err}} = \sum (n_{ij} - 1) s_{ij}^2$, and Type I/III ANOVA without requiring raw points while marking raw-only diagnostics as unavailable.
   - **Unbalanced EMMs (`SC-B3.5`):** Whenever cell sample sizes are unequal (unbalanced factorial ANOVA), tabulate **Least-Squares Estimated Marginal Means (EMMs)** with SEs and `(1 − α)` CIs in columns explicitly labelled apart from **Raw (observed) Means** (`"Raw Mean (weighted by n)"` vs. `"Least-Squares Marginal Mean (equal cell weights)"`).
 - **Citation:** Searle, Speed & Milliken (1980) *Am. Stat.* 34:216–221; Maxwell, Delaney & Kelley (2017).
 - **Degenerate Edge Cases:** Missing cell ($n_{ij} = 0$) in unbalanced design -> mark affected EMM as `"Non-estimable (empty cell)"` rather than extrapolating silently.
@@ -595,7 +555,7 @@ Phase B builds directly on Phase A's data model and adheres to identical `D1`, `
 - **Requirement:**
   - **Parameter correlation heatmap (`SC-B8.1`):** Expose existing engine `ParameterCorrelationHeatmap` in desktop Graph Chooser using a diverging colour map centred strictly at `0` over `[-1, +1]` (`F4.13`), with optional numeric cell labels.
   - **PCA scree + Horn parallel analysis (`SC-B8.2`):** Overlay Horn (1965) parallel-analysis null eigenvalues (mean and 95th percentile from recorded deterministic seed) as a visually distinct reference series (`VP8.3`) on the PCA scree plot so the retention crossing is directly visible.
-  - **Repeated-measures difference & log-ratio contrast plots (`SC-B8.3`):** Extend `SC-A8.2` and `SC-A8.3` to plot all-pairs repeated-measures differences against `0` and multiplicative log-ratio designs against `1` (log axis, `VP3.2`) with matching within-subject CIs.
+  - **Repeated-measures difference & log-ratio contrast plots (`SC-B8.3`):** Extend the paired-difference and multi-comparison CI contrast views (canonically specified in [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md) `FIG-A3` and `FIG-A4`) to plot all-pairs repeated-measures differences against `0` and multiplicative log-ratio designs against `1` (log axis, `VP3.2`) with matching within-subject CIs.
   - **Residual vs. row order (`SC-B8.4`):** Expose existing engine `ResidualVsRowPlot` in the desktop diagnostic chooser across regression and ANOVA to reveal serial drift and run-order autocorrelation.
 - **Citation:** Horn (1965); Crameri, Shephard & Heron (2020); `F4.13`, `F5.4`.
 - **Degenerate Edge Cases:** Single-parameter model -> correlation heatmap trivial `1×1`, note in UI; non-positive values in ratio design -> block log-ratio plot with explicit domain message.
@@ -606,7 +566,7 @@ Phase B builds directly on Phase A's data model and adheres to identical `D1`, `
   - **Selectable mean CI level on error bars (`SC-B8.6`):** Generalize fixed 95% CI error bars to support selectable confidence levels (`90%`, `95%`, `99%`, or custom `ConfidenceLevel`) automatically updating the `F4.5`/`VP4.1` legend/caption label (e.g., `"Mean with 99% CI"`).
   - **XY median with exact binomial CI (`SC-B8.7`):** Support `Median + Confidence Interval` error bars on XY replicate graphs (using exact binomial order-statistic intervals matching column/grouped graphs, disclosing actual coverage when discrete; `VP4.2`).
 - **Citation:** Tukey (1977); Cumming, Fidler & Vaux (2007); `F4.5`.
-- **Degenerate Edge Cases:** $n < 3$ on XY median+CI -> omit CI bar at that *X* and count under undrawn error-bar notice (`SC-A8.6`).
+- **Degenerate Edge Cases:** $n < 3$ on XY median+CI -> omit CI bar at that *X* and count under undrawn error-bar notice ([`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md) `FIG-A10`).
 
 #### SC-B8.8, SC-B8.9 & SC-B8.10: Live-Linked Equation Paste, Live-Linked Result Token Paste & Symbolic TeX Copy (`VP8.2`, `DP1.2`, `DP4.4`, `DP5`, `DP6`, `SP8.1`, `U13`)
 - **Requirement:**
@@ -627,35 +587,35 @@ All Pillar 1 capabilities MUST adhere strictly to CurveBook's `L0`–`L7` worksp
 | Layer | Crate(s) | Pillar 1 Responsibilities |
 |---|---|---|
 | `L0` | `curvebook-math` | Tail-safe `cdf`/`sf`/`ln_sf`, Neumaier sum, Cole (2015) SE-aware rounding formatter helper, exact noncentral distributions, Brent–Dekker MDE solver, Fisher-*z* / Bonett–Wright helpers. |
-| `L1` | `curvebook-doc` | Typed analysis spec fields (`MultiplicitySpec`, `SurvivalAnalysisSpec` text status codes & table scale/orientation, `RocSpec` pre-specified cutpoint, `ClusteringSpec` scaling/seed/cut-*K*, `AreaUnderCurveSpec` below-baseline toggle, `GraphSheet` freeze state, `ErrorBarSpec` arbitrary CI level, `ComparisonBracketSpec` subset filter & selection rule, `FitStatus::{PerfectFit, PlottedFromInitialValues}`). Update `ALL_ANALYSIS_DESCRIPTORS`, `kind_first_non_finite_float`, and `ALL_STATISTICAL_DEFAULT_RATIONALES`. |
-| `L2` | `curvebook-stats`, `curvebook-stats-core`, `curvebook-stats-anova`, `curvebook-stats-categorical`, `curvebook-stats-power`, `curvebook-stats-regression`, `curvebook-stats-multivariate`, `curvebook-stats-survival` | All statistical computations, pooled-residual Shapiro–Wilk, exact Wilcoxon/Friedman DP, 2×2 interaction contrast, EMMs, cell/marginal means, DeLong ROC in multiple logistic, Harrell's *C* CI, scaled Schoenfeld residuals, Greenwood SE & negative-time accounting, `SP5.4` sensitivity comparisons, MDE tables, PCA variance-scaled loadings. |
+| `L1` | `curvebook-doc` | Typed analysis spec fields (`MultiplicitySpec`, `SurvivalAnalysisSpec` text status codes & table scale/orientation, `RocSpec` pre-specified cutpoint, `ClusteringSpec` scaling/seed/cut-*K*, `AreaUnderCurveSpec` below-baseline toggle, `ErrorBarSpec` arbitrary CI level, `FitStatus::{PerfectFit, PlottedFromInitialValues}`). Update `ALL_ANALYSIS_DESCRIPTORS`, `kind_first_non_finite_float`, and `ALL_STATISTICAL_DEFAULT_RATIONALES`. *(Figure-specific `GraphSheet` freeze and bracket specs live under [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md).)* |
+| `L2` | `curvebook-stats`, `curvebook-stats-core`, `curvebook-stats-anova`, `curvebook-stats-categorical`, `curvebook-stats-power`, `curvebook-stats-regression`, `curvebook-stats-multivariate`, `curvebook-stats-survival` | All statistical computations, pooled-residual Shapiro–Wilk, exact Wilcoxon/Friedman DP, 2×2 interaction contrast, EMMs, cell/marginal means, DeLong ROC in multiple logistic, Harrell's *C* CI, scaled Schoenfeld residuals, Greenwood SE & negative-time accounting, `SP5.4` manual-exclusion sensitivity comparisons (`R26.12`), MDE tables, PCA variance-scaled loadings. |
 | `L2` | `curvebook-fit-models`, `curvebook-fit` | Linear Y-intercept CI / unconditional df/counts/equation, Deming prediction & X-intercept CI, one-site $K_i$, decay $\tau$, `PerfectFit`, `PlottedFromInitialValues`, band suppression, automatic lack-of-fit, back-calculated standards, dataset-scoped parameter usage diagnostics, TeX copy output. |
 | `L2` | `curvebook-transform-curve`, `curvebook-transform` | AUC tied-*X* warning, below-baseline peaks, qualifying peak area, Nedelman–Bailer CI, nonlinear transform SD/SEM `Omit` policy. |
-| `L2` | `curvebook-chart-core`, `curvebook-chart` | `PairedDifferencesPlot`, `MultipleComparisonsCiPlot`, `SuperPlot` nested scatter, `SchoenfeldResidualsPlot`, `ActualVsPredictedPlot`, `HomoscedasticityPlot`, `ResidualVsRowPlot`, `ParameterCorrelationHeatmap`, PCA scree parallel-analysis overlay, bar baseline anchoring & `VPD4` warning, omission/clipping counters, live brackets (`"k of m"`), CLD/FDR caption generation, interpolated-point overlays & dashed extrapolation boundaries. |
+| `L2` | `curvebook-chart-core`, `curvebook-chart` | `SchoenfeldResidualsPlot`, `ActualVsPredictedPlot`, `HomoscedasticityPlot`, `ResidualVsRowPlot`, `ParameterCorrelationHeatmap`, PCA scree parallel-analysis overlay, RM all-pairs/log-ratio contrast plots, selectable CI-level and XY median+CI error bars, live equation/value annotations. *(Core figure defaults, SuperPlots, brackets/CLDs, omission banners, and `GraphSheet` freezing are owned by [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md).)* |
 | `L3` | `curvebook-format-core`, `curvebook-format`, `curvebook-methods-report` | Forward schema migrations (`MIGRATION_STEPS`, `PREFERENCES_MIGRATION_STEPS`), `preferences.json` display-precision & *P*-value format keys (`preferences_schema()`), ICMJE/ARRIVE methods-report parity (`SP8.1`–`SP8.7`, `SP5.4`, `SPD6`, `SPD12`, `SPD15`, `SPD17`, `SPD19`). |
-| `L5` | `curvebook-engine`, `curvebook-ui-nav` | `Session::execute` / `Session::execute_typed` handlers, DAG invalidation & `GraphSheet` freeze/unfreeze (`sheet.freeze`, `sheet.unfreeze`), `UI_COMMANDS` entries with verified `HeadlessReach`. |
-| `L6` | `curvebook-ui-egui`, `curvebook-mcp`, `curvebook-i18n` | Staged `FormCtx` dialogs (`DP2.4`, `DP2.5`), Graph Chooser diagnostic entries, individual comparison picker & Remove All action, copy/paste live tokens & TeX, Power Studio unequal-allocation & MDE views, AccessKit spatial/live-region parity (`I9.1`), and full translations in `crates/i18n/locales/catalog.tsv`. |
+| `L5` | `curvebook-engine`, `curvebook-ui-nav` | `Session::execute` / `Session::execute_typed` handlers, DAG invalidation, read-only background `SensitivityComparisonReport` command (`R26.12`), `UI_COMMANDS` entries with verified `HeadlessReach`. |
+| `L6` | `curvebook-ui-egui`, `curvebook-mcp`, `curvebook-i18n` | Staged `FormCtx` dialogs (`DP2.4`, `DP2.5`), Graph Chooser diagnostic entries, copy/paste live tokens & TeX, Power Studio unequal-allocation & MDE views, AccessKit spatial/live-region parity (`I9.1`), and full translations in `crates/i18n/locales/catalog.tsv`. |
 
 ### 5.2 Headless Engine Seams & Command Contracts
 
 Every user-facing mutation MUST execute through `Session::execute` / `Session::execute_typed` using existing canonical command seams (no parallel wrappers, no direct UI mutation of `Project`):
 - **Analysis execution & updates:** `analysis.add`, `analysis.run`, `analysis.updateParams`, `stats.run`, `fit.run`, `transform.run` — extended strictly via typed backward-compatible serde fields (`#[serde(default)]`) on existing spec structs so wire JSON schemas stay additive.
-- **Graph annotations & diagnostics:** `graph.setKind`, `graph.setSpec`, `graph.setAxes`, `graph.setSeries`, `graph.setRegressionOverlay`, `graph.addComparisonBrackets` (extending params with `clear_all: bool`, `selected_pairs: Option<Vec<PairKey>>`, `selection_rule: Option<String>`), `graph.addAnnotation` (supporting live-linked `ResultToken` and `FittedEquation` payloads), `graph.setCompactLetterDisplay`, `graph.dismissAdvisory`, `graph.preflightCheck`.
-- **Freezing & reporting:** `sheet.freeze`, `sheet.unfreeze` (accepting `GraphSheet` IDs alongside data/result sheets), `result.generateReport`.
-- **UI commands (`UI_COMMANDS` in `crates/ui-nav/src/ui_commands/mod.rs`):** Every new desktop action (e.g., Remove All comparison brackets, Copy fitted equation, Copy TeX source, Freeze/Unfreeze active graph) MUST declare accurate `HeadlessReach` (`Engine(&[...])`, `Partial(&[...])`, or `NeedsWindow` for clipboard copy) verified by `crates/mcp` registry parity tests.
+- **Diagnostic graphs & live result annotations:** `graph.setKind`, `graph.setSpec`, `graph.setSeries`, `graph.setRegressionOverlay`, `graph.addAnnotation` (supporting live-linked `ResultToken` and `FittedEquation` payloads). *(Comparison brackets, CLDs, advisories, and `GraphSheet` freezing seams are specified in [`03-scientific-figure-essentials.md` §5.2](03-scientific-figure-essentials.md#52-headless-first-engine-seams-sessionexecute).)*
+- **Reporting & sensitivity:** `result.generateReport`, and the read-only non-persisted manual-exclusion sensitivity command (`R26.12`, [`04-1x-compatibility-and-extensibility.md` §4.4.2](04-1x-compatibility-and-extensibility.md#442-unified-analysis-sensitivity-comparison-framework-sp54)).
+- **UI commands (`UI_COMMANDS` in `crates/ui-nav/src/ui_commands/mod.rs`):** Every new desktop action (e.g., Copy fitted equation, Copy TeX source, Paste live result token) MUST declare accurate `HeadlessReach` (`Engine(&[...])`, `Partial(&[...])`, or `NeedsWindow` for clipboard copy) verified by `crates/mcp` registry parity tests.
 - **Regeneration gates:** Any spec/command/preference schema change MUST regenerate `docs/commands.md` (`cargo xtask commands`) and `docs/schemas/*.schema.json` (`cargo xtask schemas`).
 
 ### 5.3 Schema Migration & Saved-Project Preservation (`SP4.3`, `F2.11`)
 
-- All newly added fields on persisted `AnalysisKind` specs, `ResultSheet` tabs, `GraphSpec`, and `WorkspacePreferences` MUST use `#[serde(default)]` representing the **legacy behavior** when deserializing pre-migration files, while constructor helpers (`::new_default(...)`) populate the new Phase A/B defaults for newly created items.
-- Bump `CURRENT_SCHEMA_VERSION` / `CURRENT_PREFERENCES_VERSION` and append deterministic `VersionStep` entries to `MIGRATION_STEPS` (`crates/format-core/src/archive/migration.rs`) or `PREFERENCES_MIGRATION_STEPS` (`crates/format/src/versioned.rs`) whenever a persisted structural shape changes (e.g., `GraphSheet` frozen snapshot payload, `WorkspacePreferences` precision defaults).
+- All newly added fields on persisted `AnalysisKind` specs, `ResultSheet` tabs, `GraphSpec`, and `WorkspacePreferences` MUST use `#[serde(default)]` representing the **legacy behavior** when deserializing pre-migration files, while constructor helpers (`::new_default(...)`) populate the new Before 1.0 (`Pre-1.0`) / After 1.0 (`1.x`) defaults for newly created items.
+- Bump `CURRENT_SCHEMA_VERSION` / `CURRENT_PREFERENCES_VERSION` and append deterministic `VersionStep` entries to `MIGRATION_STEPS` (`crates/format-core/src/archive/migration.rs`) or `PREFERENCES_MIGRATION_STEPS` (`crates/format/src/versioned.rs`) whenever a persisted structural shape changes (e.g., `WorkspacePreferences` precision defaults or new persisted `AnalysisSpec` fields).
 - Opening a file written by a newer unsupported schema version MUST fail safely with a typed `FormatError` without overwriting disk state (`docs/file-formats.md`).
 
 ### 5.4 Desktop UX, `DP2.5` Restraint, AccessKit & Localization
 
 - **Zero routine-workflow bloat (`DP2.5`, `U13`):** Automatic reporting improvements (`SC-A1.1`–`A1.10`, `SC-A2.1`, `SC-A4.1`–`A4.7`, `SC-A5.1`, `SC-A6.1`–`A6.2`, `SC-A6.5`, `SC-B3.1`–`B3.5`, `SC-B4.3`–`B4.4`, `SC-B4.8`, `SC-B5.4`) MUST add **zero** controls to primary setup tabs. Specialist controls (`SC-B4.7` CI method, `SC-B6.5`/`B6.7` Cox compare & interactions, `SC-B7.8` column distances, `SC-B7.9` variance-component power) MUST live inside collapsed `Advanced` / secondary sections with an indicator dot whenever a non-default value is active (`DP2.5` #3).
-- **Non-blocking, non-lecturing alerts (`SP10.1`–`SP10.3`):** Routine universal caveats (`SP7.5` small-*n*, `SP8.3` uncheckable assumptions, `SC-B4.4` low EPV) belong in the result details drawer and methods report — never as repetitive result-sheet banners. Data-integrity omission counts (`SC-A8.6`–`A8.8`) remain visually and semantically distinct from dismissible style advisories (`SC-A8.1`).
-- **Accessibility (`DP7`, `interface-design.md` §9.1):** Every new modal control, diagnostic chooser item, comparison-subset checkbox, and frozen-graph badge MUST use `FormCtx` with unique `AccessKit` labels, roles, states, and keyboard traversal; 2D graph overlays (brackets, omission counts, extrapolated curve cues) MUST project into `ui.inspect` and screen-reader figure descriptions (`VP7.3`) in logical reading order.
+- **Non-blocking, non-lecturing alerts (`SP10.1`–`SP10.3`):** Routine universal caveats (`SP7.5` small-*n*, `SP8.3` uncheckable assumptions, `SC-B4.4` low EPV) belong in the result details drawer and methods report — never as repetitive result-sheet banners. Data-integrity omission counts remain visually and semantically distinct from dismissible style advisories (per [`03-scientific-figure-essentials.md` `FIG-A10`](03-scientific-figure-essentials.md#33-inference-integrity-fit-boundaries--data-loss-warnings)).
+- **Accessibility (`DP7`, `interface-design.md` §9.1):** Every new modal control, diagnostic chooser item, and sensitivity-comparison disclosure MUST use `FormCtx` with unique `AccessKit` labels, roles, states, and keyboard traversal; 2D diagnostic graph overlays MUST project into `ui.inspect` and screen-reader figure descriptions (`VP7.3`) in logical reading order.
 - **Localization:** Every new user-facing string, status label, caption template, and `UI_COMMANDS` entry MUST be added to `crates/i18n/locales/catalog.tsv` across all registered locales (`cargo xtask i18n-report` = 0 missing keys) and absorb 2×–3× translation expansion without truncation or overlap (`DP3`).
 
 ---
@@ -694,13 +654,13 @@ Every numerical module MUST include property and hostile-input tests confirming 
 ### 6.3 Reopen-vs-Rerun Compatibility Suite (`SP4.3`, `F2.11`)
 
 Add checked-in pre-change fixture tests verifying:
-1. **Reopen invariance:** Opening a saved project with legacy defaults (e.g., KM `MultiplicityMethod::None`, Student *t*, legacy figure profile, old `ChecklistStatus::Pass`, pre-freeze graphs) preserves every stored number, tab, checklist status, and rendered figure unchanged.
-2. **New-analysis defaults:** Creating a fresh analysis/graph on the same data activates Phase A/B defaults (KM Holm for $\ge 3$ cohorts, pooled-residual Shapiro–Wilk, Greenwood SE, per-group descriptives, bar-at-zero baseline, SE-aware display formatting).
+1. **Reopen invariance:** Opening a saved project with legacy defaults (e.g., KM `MultiplicityMethod::None`, Student *t*, legacy figure profile, old `ChecklistStatus::Pass`) preserves every stored number, tab, checklist status, and rendered figure unchanged.
+2. **New-analysis defaults:** Creating a fresh analysis/graph on the same data activates Before 1.0 (`Pre-1.0`) / After 1.0 (`1.x`) defaults (KM Holm for $\ge 3$ cohorts, pooled-residual Shapiro–Wilk, Greenwood SE, per-group descriptives, SE-aware display formatting).
 3. **Recalculate stability:** Rerunning an unchanged analysis reproduces identical results on the same platform within the release (`SP8.1`).
 
 ### 6.4 Human-Path GUI Workflow & Accessibility Verification
 
-For every desktop-facing capability (diagnostic graph chooser, comparison-bracket subset picker & Remove All, graph freezing, Power Studio unequal allocation & MDE table, Cox staged compare/interactions, live-linked equation/value paste, TeX copy, unified precision preferences, box/error-bar controls):
+For every desktop-facing capability (diagnostic graph chooser, Power Studio unequal allocation & MDE table, Cox staged compare/interactions, manual-exclusion sensitivity disclosure, live-linked equation/value paste, TeX copy, unified precision preferences, box/error-bar controls):
 - Add five-stage `WorkflowRun` tests (`Create -> Enter -> Configure -> Verify -> LiveEdit`) in `crates/ui-egui/tests/human_wf_suite/` comparing GUI outputs against a fresh headless `Session` (`docs/extending.md#writing-a-workflow-test`), enforcing zero shortcut bypasses, `< 50 ms` input-to-paint latency, and cross-locale (`en` + Beta locales) zero-overlap layout invariants.
-- Whenever capturing `ui_screenshot` / `ui.screenshot` to verify figure overlays, omission badges, frozen badges, or staged modals, pair it with `ui_inspect` / `ui.inspect` on the exact same state and verify all `docs/interface-design.md` §9.1 accessibility checks.
+- Whenever capturing `ui_screenshot` / `ui.screenshot` to verify diagnostic figure overlays or staged modals, pair it with `ui_inspect` / `ui.inspect` on the exact same state and verify all `docs/interface-design.md` §9.1 accessibility checks.
 - Run workspace hygiene gates before PR: `cargo xtask ci quick` (`--transitive` for `curvebook-doc`/`curvebook-engine` changes), `cargo xtask commands --check`, `cargo xtask schemas --check`, `cargo xtask i18n-report`, `cargo xtask citations`, `cargo xtask brands`, and `cargo xtask cleanroom`.

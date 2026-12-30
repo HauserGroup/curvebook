@@ -1,7 +1,7 @@
 # Scientific Figure Essentials
 
 > **Status:** Adopted engineering specification (Pillar 3 — Exceptional Scientific Figures).
-> **Scope:** 99 committed unique capabilities (**12 Pre-1.0 freeze-critical**, **87 1.x enhancements**), plus the pre-1.0 scientific-integrity and style-system closures required before the `1.0` schema and defaults freeze.
+> **Scope:** **45** committed requirements — **12 Before 1.0 (`Pre-1.0`)** freeze-critical requirements (`FIG-A1`–`FIG-A12`) and **33 After 1.0 (`1.x`)** committed enhancements (`FIG-B1`–`FIG-B33`), aligned with [`ROADMAP.md` `R14.9`](../ROADMAP.md#r149-10-stability-freeze-desktop-triage-and-release-candidate-soak-10-gate) and [`R24.2`](../ROADMAP.md#r242-sheet-freezing-figure-layouts-printing--lab-preferences-post-beta).
 > **Normative language:** **MUST**, **SHOULD**, and **MAY** follow RFC 2119 and RFC 8174.
 > **Governing companions:** [Visualisation Philosophy](../visualisation-philosophy.md) (`VP1`–`VP8`), [Figure Design](../figure-design.md) (`F1`–`F6`), [Statistical Philosophy](../statistical-philosophy.md) (`SP1`–`SP11`), [Design Philosophy](../design-philosophy.md) (`DP1`–`DP7`), [Interface Design](../interface-design.md) (`I1`–`I9`, `U1`–`U13`), [Graphing & Layouts Implementation](../implementation/graphing-and-layouts.md), and [Clean-Room Policy](../clean-room.md).
 
@@ -13,12 +13,15 @@ CurveBook's third competitive pillar is **publication-ready scientific figures b
 
 CurveBook deliberately separates **scientifically linked figure authoring** from **bespoke graphic illustration**. Scientists who need arbitrary illustration artwork (freeform schematics, custom vector icons, artistic layering, or decorative page layouts) SHOULD export clean, editable SVG or PDF from CurveBook — with selectable text or outlined glyphs and exact physical width scaling — and finish bespoke artwork in a dedicated vector illustration editor or external vector graphics tool. Keeping that boundary sharp lets CurveBook deliver high-craft scientific figures without inheriting illustration-suite complexity (`DP2.5`, `U13`).
 
+In accordance with [`README.md`](README.md), this specification uses a strictly binary **Before 1.0 (`Pre-1.0`)** vs. **After 1.0 (`1.x`)** release-boundary classification governed solely by scientific-integrity, schema-freeze, and `R14.9`/`R24.2` readiness criteria, without calendar dates, duration estimates, or velocity assumptions.
+
 ### Scope Summary
 
 | Phase | Committed Scope | Primary Objective |
 |---|---|---|
-| **Phase A — Pre-1.0 Freeze-Critical** | **12** committed Pre-1.0 capabilities + pre-1.0 visual-integrity & figure-style freeze closures | Lock honest scientific defaults (`VPD4`, `VPD5`, `VPD8`, `VP4.4`, `VP4.9`, `VP8.1`, `SP7.4`, `SP8.6`), unified `FigureStyle` (`FD1`/`FD2`), accessible custom palettes, direct legend manipulation, consistent multi-panel sizing, sheet freezing, and crop-to-content / editable vector export before `1.0` schema freeze. |
-| **Phase B — 1.x Committed Enhancements** | **87** committed `1.x` capabilities | Deliver unified reference guides and scale bars, complete categorical/paired/multivariate/clustering/ROC/survival/Cox visual coverage, clustered heatmap essentials (`F4.14`/`FD22`), live scientific annotations and embedded tables, multi-panel assembly ergonomics, and monochrome Office export without bloating the desktop chrome. |
+| **Phase A — Before 1.0 (`Pre-1.0`)** | **12** requirements (`FIG-A1`–`FIG-A12`) | Lock honest scientific defaults (`VPD4`, `VPD5`, `VPD8`, `VP4.4`, `VP4.9`, `VP8.1`, `SP7.4`, `SP8.6`), unified `FigureStyle` (`FD1`/`FD2`), built-in accessible palette baseline, bulk dataset formatting & override reset, and crop-to-content / editable vector export before the `1.0` schema and defaults freeze (`R14.9`). |
+| **Phase B — After 1.0 (`1.x`)** | **33** requirements (`FIG-B1`–`FIG-B33`) | Deliver unified reference guides and scale bars, complete categorical/paired/multivariate/clustering/ROC/survival/Cox visual coverage, clustered heatmap essentials (`F4.14`/`FD22`), live scientific annotations and embedded tables, `R24.2`-deferred UI & layout polish (direct legend dragging, custom palette editor with live CVD simulation, shared layout legends & bulk panel resize, `GraphSheet` freezing), and monochrome Office export without bloating the desktop chrome. |
+| **Total** | **45** requirements | Complete Pillar 3 figure specification (`12` Before 1.0 + `33` After 1.0). |
 
 ---
 
@@ -44,9 +47,9 @@ CurveBook deliberately separates **scientifically linked figure authoring** from
 
 ---
 
-## 3. Phase A — Pre-1.0 Freeze-Critical Requirements
+## 3. Phase A — Before 1.0 (`Pre-1.0`) Freeze-Critical Requirements (12)
 
-Phase A locks every schema field, default representation, honesty warning, style abstraction, and vector export contract required before `v1.0.0-rc.1`.
+Phase A locks every schema field, default representation, honesty warning, style baseline, and vector export contract required before the `1.0` schema and defaults freeze ([`ROADMAP.md` `R14.9`](../ROADMAP.md#r149-10-stability-freeze-desktop-triage-and-release-candidate-soak-10-gate)). Additive UI/layout polish items deferred under [`R24.2`](../ROADMAP.md#r242-sheet-freezing-figure-layouts-printing--lab-preferences-post-beta) (direct legend dragging, custom palette editor with live CVD simulation, shared layout legends & bulk panel resize, and `GraphSheet` freezing) are canonically specified in Phase B (`After 1.0` / `1.x`).
 
 ### 3.1 Honest Distribution, Nested, Paired & Multi-Comparison Views
 
@@ -81,161 +84,159 @@ Phase A locks every schema field, default representation, honesty warning, style
   - Newly fitted curves MUST span only the observed predictor range `[x_min_fit, x_max_fit]` by default (`VP8.6`).
   - When the author opts to extend a curve beyond the fitted range, the extrapolated segment MUST be visually distinguished at the exact data boundary — using a dashed extension by default (or an explicit boundary tick + label when dashing already encodes series identity) while keeping the curve's standard stroke width and opacity (`VP8.6`, `VPD5`).
   - Extrapolated derived midpoints (such as an `EC50`/`IC50` outside the observed concentration span) MUST display a distinct on-figure marker/cue paired with a caption/result note (`SP6.3`, `VPD5`).
-- **FIG-A9 — Live-linked comparison brackets & CLD provenance (`SP8.6`, `VP4.8`, `VP4.9`, `SP7.4`, `F4.6`).**
-  - Statistical comparison brackets MUST remain live-linked to a `ResultSheet`, reporting numeric *P* or *q* values and adjustment names by default (`VP4.8`; stars remain opt-in).
-  - CurveBook MUST NOT auto-select a subset of comparisons by default (`SP8.6`, `VP4.9`). Whenever the author displays a subset of a comparison family on a figure (for example, showing only selected pairs or significant pairs), the compiled figure MUST display an explicit on-figure family count — `"k of m comparisons shown"` (localized via `catalog.tsv`) — and the generated caption MUST state the exact selection rule (`SP8.6`, `VP4.9`, `VP8.4`).
+- **FIG-A9 — Live-linked comparison brackets (`k of m`, subset picker, Remove All) & CLD provenance (`SP8.6`, `VP4.8`, `VP4.9`, `SP7.4`, `F4.6`).**
+  - Statistical comparison brackets MUST remain live-linked to a `ResultSheet`, reporting numeric *P* or *q* values and adjustment names by default (`VP4.8`; stars remain opt-in), with a desktop comparison subset picker and a one-click undoable **Remove All** action for clearing generated comparison brackets cleanly.
+  - CurveBook MUST NOT auto-select a subset of comparisons by default (`SP8.6`, `VP4.9`). Whenever the author displays a subset of a comparison family on a figure (for example, showing only selected pairs or significant pairs via the subset picker), the compiled figure MUST display an explicit on-figure family count — `"k of m comparisons shown"` (localized via `catalog.tsv`) — and the generated caption MUST state the exact selection rule (`SP8.6`, `VP4.9`, `VP8.4`).
   - Any figure carrying a Compact Letter Display MUST emit the `SP7.4` caption statement naming the test and $\alpha$ and clarifying that groups sharing at least one letter do not differ significantly under that test (never implying that differing overlapping letter sets such as `ab` vs. `bc` denote a difference or that a shared letter proves equality).
 - **FIG-A10 — Explicit warnings for undrawn/off-scale data and non-zero bar baselines (`VP8.1`, `VPD4`, `VP3.1`, `F4.3`, `F4.4`, `F5.10`).**
   - Points omitted from rendering due to scale domain (non-positive values on log/reciprocal scales), axis breaks, or manual axis-range clipping MUST emit a structured `ChartWarning` with exact counts and cause, visually distinct from optional styling advisories (`VP7.2`, `VP8.1`, `F4.3`).
   - New linear amount bars MUST include zero by default; ratio bars explicitly flagged as ratios MUST anchor at `1` (`VP3.2`, `F4.4`). If a user sets a manual axis range that hides the baseline of a magnitude bar, CurveBook MUST emit a dismissible `VPD4` advisory warning naming the clipped baseline and suggesting dot/strip plots while preserving the author's chosen range (`VP3.1`, `F5.10`).
 
-### 3.4 Accessible Palettes, Unified Figure Style & Bulk Dataset Editing
+### 3.4 Unified Figure Style, Bulk Dataset Editing & Publication Export
 
-- **FIG-A11 — Unified accessible palette menu, recent schemes, and saved custom colour schemes (`VP5.1`, `VP5.2`, `F4.7`, `F4.10`, `DP2.4`).**
-  - The desktop colour-scheme selector MUST present visual colour swatches, recently used schemes, built-in scientific palettes, and user-defined named colour schemes in one unified menu.
-  - Users MUST be able to define, save, rename, and delete custom colour schemes and reusable figure styles persisted in user/project configuration (`F2.7`).
-  - Custom colour-scheme creation MUST run live built-in checks for greyscale luminance separation and simulated CVD discriminability (Deuteranopia, Protanopia, Tritanopia via `crates/palette/src/cvd.rs`), surfacing clear non-blocking contrast/distinguishability readouts before saving (`VP5.2`, `F4.7`).
-- **FIG-A12 — Unified `FigureStyle`, bulk dataset editing, and override reset (`F2.1`–`F2.7`, `F6.1`, `FD1`, `FD2`).**
-  - Every graph MUST store a complete `FigureStyle` value resolved through the `F2.7` cascade, closing `FD1`, and `graph.applyStyleFrom` MUST support all four independent style-copy groups (`Colour`, `Frame and axes`, `Error bars and legend`, `Marks and annotations`) per `F6.1` (`FD2`).
-  - The Graph Inspector MUST support bulk editing across all or multiple selected datasets on a graph (e.g., symbol size, error-bar metric, fill opacity, connecting-line toggle) in one atomic undoable command, paired with explicit **"Reset overrides"** actions at series and graph scope that restore inherited `FigureStyle` defaults and report the count of preserved/cleared overrides (`F2.7`, `F6.1`).
-
-### 3.5 Legend Repositioning, Layout Consistency, Freezing & Publication Export
-
-- **FIG-A13 — Direct legend repositioning (`VP6.3`, `DP1.2`, `U13`).**
-  - Users MUST be able to drag a figure legend directly on the graph canvas to any unobstructed position (stored as normalized or scene-point coordinates relative to the plot frame, undoable via `Session::execute`) in addition to corner presets, with keyboard arrow-nudge parity (`DP7`, `I9.1`).
-- **FIG-A14 — Shared legends, bulk same-size/same-scale layout panels, and alignment (`VP6.1`, `F6.3`, `DP3`, `U13`).**
-  - Multi-panel layouts MUST support a shared layout-level legend reconciled against `F6.4` visual vocabulary (`shared_legend.rs`).
-  - Selecting two or more panels on a `LayoutSheet` MUST support a single undoable bulk operation to match panel plot-area size, equalize inner axis scale (`layout.equalizeScaling`), and align plot-area origins (`layout.alignOrigins`) cleanly across rows and columns (`F6.3`).
-- **FIG-A15 — Graph-sheet freezing (`VP8.2`, `DP6`).**
-  - Graph sheets MUST support freeze/unfreeze (`sheet.freeze` / `sheet.unfreeze`, matching `DataSheet`/`ResultSheet` semantics) capturing a reproducible snapshot of the compiled data/style state so a finalised publication panel cannot drift silently during exploratory edits, with a clear visual frozen badge and one-click unfreeze to resume live updates.
-- **FIG-A16 — Crop-to-content export, text-as-outlines desktop toggle, and vector width scaling (`VP7.1`, `VP8.2`, `DP2.5`, `DP3`, `U13`).**
+- **FIG-A11 — Unified `FigureStyle`, built-in accessible palette baseline, bulk dataset formatting (`Select Datasets…`), and override reset (`F2.1`–`F2.7`, `F4.7`, `F4.10`, `F6.1`, `FD1`, `FD2`, `VP5.1`).**
+  - Every graph MUST store a complete `FigureStyle` value resolved through the `F2.7` cascade (closing `FD1`), defaulting to CurveBook's built-in perceptually uniform, CVD- and greyscale-safe colour palettes (`VP5.1`, `F4.7`, `F4.10`), and `graph.applyStyleFrom` MUST support all four independent style-copy groups (`Colour`, `Frame and axes`, `Error bars and legend`, `Marks and annotations`) per `F6.1` (`FD2`). *(User-created custom colour schemes and the live CVD simulation editor ship `After 1.0` in `FIG-B28`.)*
+  - The Graph Inspector MUST support bulk dataset formatting across all datasets or an explicit user-chosen subset (`Select Datasets…` — e.g., symbol size, error-bar metric, fill opacity, connecting-line toggle) in one atomic undoable command, paired with explicit **"Reset overrides"** actions at point, series, and graph scope that restore inherited `FigureStyle` defaults and report the count of preserved/cleared overrides (`F2.7`, `F6.1`).
+- **FIG-A12 — Publication export: crop-to-content, text-as-outlines desktop toggle, and vector width scaling (`VP7.1`, `VP8.2`, `DP2.5`, `DP3`, `U13`).**
   - All graph and layout exports (SVG, PDF, PNG, TIFF, JPEG, EMF, PPTX, DOCX) MUST support a reliable **Crop to content** option computed from the exact compiled `ChartScene` ink bounding box (plus configurable minimal margin from the `F2.6` scale), eliminating manual post-export trimming.
   - The desktop SVG and PDF export dialogs MUST expose the existing engine **Text mode** toggle (**Editable text** vs. **Convert text to outlines**, plus font embedding for SVG where supported), preserving clean round-trip workflows into a dedicated vector illustration editor while keeping `EPS` export rejected.
   - Vector exports (SVG and PDF) MUST support **Exported width: actual size or scaled physical width** (mm/cm/in/pt, preserving aspect ratio and running `F2.3`/`F2.4` preflight at the final exported width) matching existing bitmap width scaling and NEVER mutating the source `GraphSpec` or `LayoutSheet` (`VP8.2`).
 
 ---
 
-## 4. Phase B — 1.x Committed Enhancements
+## 4. Phase B — After 1.0 (`1.x`) Committed Enhancements (33)
 
-Phase B delivers all 87 committed `1.x` figure capabilities organized into six cohesive subsystems designed around shared primitives rather than ad-hoc per-dialog toggles (`DP2.5`).
+Phase B delivers all **33** committed `After 1.0` (`1.x`) figure requirements (`FIG-B1`–`FIG-B33`), organized into six cohesive subsystems designed around shared primitives rather than ad-hoc per-dialog toggles (`DP2.5`), and absorbing the `R24.2`-deferred palette, legend, multi-panel layout, and graph-freezing enhancements.
 
-### 4.1 Unified Reference Guides, Axes & Scale Bars
+### 4.1 Unified Reference Guides, Axes & Scale Bars (6)
 
-1. **Unified reference-line, extra-tick & shaded-band primitive (`VP6.2`, `F2.2`, `F5.6`, `DP2.5`).**
-   - Consolidate extra axis ticks, reference lines, and shaded reference bands into a single axis-guide primitive (`AdditionalTick` / `AxisThreshold` unified model) specifying: axis (`X`, `Y`, `Y2`), scalar value or `[min, max]` band range, optional tick mark + text label, optional guide line or translucent band fill, and draw order (`BehindData` default per `F5.6`, or `OverData` opt-in).
-   - Reference strokes MUST inherit the `F2.2` `reference` role (`0.75 pt`, dashed, neutral ink) by default without exposing per-tick decorative colour/thickness/dash micro-pickers.
-2. **Opt-in subtle major & minor gridlines (`VP6.2`, `F2.2`, `F5.5`, `F5.6`).**
-   - Provide clean axis toggles for major and minor gridlines (strictly off by default per `F5.5`), rendered behind data marks using the `F2.2` `grid` stroke role (`0.5 pt`, dotted, 20%–25% black on white paper) without decorative colour or stroke-style pickers.
-3. **XY 1:1 line of identity (`VP6.2`, `VP3.4`).**
-   - Any XY graph MUST allow enabling a live 1:1 identity reference line ($y = x$, clipped to the shared positive/finite domain on linear or log scales) using the `F2.2` `reference` stroke role.
-4. **Independent axis visibility & L-shaped scale bars (`F2.2`, `F2.8`, `F6.6`, `VP3.4`, `VP8.4`, `DP2.4`).**
-   - Support independent show/hide for `X`, left `Y`, and right `Y2` axis spines, ticks, and tick numbering (enabling right-Y-only panels, linked grid edges per `F6.6`, and clean trace layouts).
-   - Provide a **Scale bar** axis mode that hides Cartesian spines/ticks and draws an L-shaped (or single-axis) scientific scale bar for electrophysiology, microscopy, and time-series traces, with explicit data-unit lengths, style options (line weight from `F2.2`, optional end caps), unit text labels, direct drag repositioning, and delete/undo via `Session::execute`.
-5. **Axis direction, exact geometry & tick precision (`VP2.3`, `VP3.4`, `F2.8`, `F3.3`, `F3.5`, `F6.2`, `F6.3`).**
-   - **Reversed axes:** Any continuous axis (`Linear`, `Log10`, `Log2`, `Ln`, `Logit`, `Probit`, `Reciprocal`) MUST support direction reversal (`reversed: bool`, e.g., ocean depth, PCR $C_t$ values, descending concentrations), keeping ticks, data, error bars, bands, and guides aligned without mutating data.
-   - **Exact plotted axis lengths:** Allow setting exact physical `X` and `Y` plotted axis lengths (mm/cm/in/pt) independently of outer label margins, guaranteeing identical data-frame geometry across panels (`VP3.4`, `F6.2`, `F6.3`).
-   - **First tick & tick decimals:** Add an explicit **First tick** anchor alongside major tick interval (`F3.5`) and an explicit **Decimal places** override (`Auto` vs. fixed `0..=6`) applied uniformly across all ticks on an axis (`F3.3`).
-6. **Independent category ordering with identity-bound colours (`VP2.3`, `VP6.1`, `F5.10`, `F6.4`).**
-   - Column and grouped graphs MUST allow reordering categories at the graph level independently of source table column/row order (`VP2.3`, matching existing multivariable level ordering).
-   - Category/series colours MUST bind to level identity (column/level key) rather than positional slot index so reordering categories never causes silent colour swaps (`VP6.1`, `F6.4`).
+- **FIG-B1 — Unified reference-line, extra-tick & shaded-band primitive (`VP6.2`, `F2.2`, `F5.6`, `DP2.5`).**
+  - Consolidate extra axis ticks, reference lines, and shaded reference bands into a single axis-guide primitive (`AdditionalTick` / `AxisThreshold` unified model) specifying: axis (`X`, `Y`, `Y2`), scalar value or `[min, max]` band range, optional tick mark + text label, optional guide line or translucent band fill, and draw order (`BehindData` default per `F5.6`, or `OverData` opt-in).
+  - Reference strokes MUST inherit the `F2.2` `reference` role (`0.75 pt`, dashed, neutral ink) by default without exposing per-tick decorative colour/thickness/dash micro-pickers.
+- **FIG-B2 — Opt-in subtle major & minor gridlines (`VP6.2`, `F2.2`, `F5.5`, `F5.6`).**
+  - Provide clean axis toggles for major and minor gridlines (strictly off by default per `F5.5`), rendered behind data marks using the `F2.2` `grid` stroke role (`0.5 pt`, dotted, 20%–25% black on white paper) without decorative colour or stroke-style pickers.
+- **FIG-B3 — XY 1:1 line of identity (`VP6.2`, `VP3.4`).**
+  - Any XY graph MUST allow enabling a live 1:1 identity reference line ($y = x$, clipped to the shared positive/finite domain on linear or log scales) using the `F2.2` `reference` stroke role.
+- **FIG-B4 — Independent axis visibility & L-shaped scale bars (`F2.2`, `F2.8`, `F6.6`, `VP3.4`, `VP8.4`, `DP2.4`).**
+  - Support independent show/hide for `X`, left `Y`, and right `Y2` axis spines, ticks, and tick numbering (enabling right-Y-only panels, linked grid edges per `F6.6`, and clean trace layouts).
+  - Provide a **Scale bar** axis mode that hides Cartesian spines/ticks and draws an L-shaped (or single-axis) scientific scale bar for electrophysiology, microscopy, and time-series traces, with explicit data-unit lengths, style options (line weight from `F2.2`, optional end caps), unit text labels, direct drag repositioning, and delete/undo via `Session::execute`.
+- **FIG-B5 — Axis direction, exact geometry & tick precision (`VP2.3`, `VP3.4`, `F2.8`, `F3.3`, `F3.5`, `F6.2`, `F6.3`).**
+  - **Reversed axes:** Any continuous axis (`Linear`, `Log10`, `Log2`, `Ln`, `Logit`, `Probit`, `Reciprocal`) MUST support direction reversal (`reversed: bool`, e.g., ocean depth, PCR $C_t$ values, descending concentrations), keeping ticks, data, error bars, bands, and guides aligned without mutating data.
+  - **Exact plotted axis lengths:** Allow setting exact physical `X` and `Y` plotted axis lengths (mm/cm/in/pt) independently of outer label margins, guaranteeing identical data-frame geometry across panels (`VP3.4`, `F6.2`, `F6.3`).
+  - **First tick & tick decimals:** Add an explicit **First tick** anchor alongside major tick interval (`F3.5`) and an explicit **Decimal places** override (`Auto` vs. fixed `0..=6`) applied uniformly across all ticks on an axis (`F3.3`).
+- **FIG-B6 — Independent category ordering with identity-bound colours (`VP2.3`, `VP6.1`, `F5.10`, `F6.4`).**
+  - Column and grouped graphs MUST allow reordering categories at the graph level independently of source table column/row order (`VP2.3`, matching existing multivariable level ordering).
+  - Category/series colours MUST bind to level identity (column/level key) rather than positional slot index so reordering categories never causes silent colour swaps (`VP6.1`, `F6.4`).
 
-### 4.2 Categorical, Paired, XY, Regression & Agreement Visuals
+### 4.2 Categorical, Paired, XY, Regression & Agreement Visuals (5)
 
-1. **Complete tidy (`MultipleVariables`) categorical graphs (`VP1.1`, `VP1.2`, `VP2.4`, `VP5.1`, `F4.1`, `DP1`).**
-   - Expose **violin plots** (existing engine GDO), summary symbols, and **subject-linked before–after strip plots** (connecting paired/repeated observations by subject ID, explicitly omitting dynamite bars per `F4.1`) directly from `MultipleVariables` tables in desktop categorical graph creation and Inspector.
-   - Decouple the **colour grouping factor** from the **X-axis grouping factor** in multivariable summary mode so two-factor tidy summaries match scatter-mode flexibility (`VP2.4`, `VP5.1`).
-   - Extend vertical/horizontal orientation rotation (`CartesianOrientation::Horizontal`) to **contingency** and **multivariable categorical** graphs so long category labels stay horizontal (`VP6.3`, `F3.4`).
-2. **Floating range/interval bars (`VP3.1`, `F4.4`, `F4.5`).**
-   - Expose the existing engine floating range-bar GDO spanning explicit `[min, max]` (or `[lower, upper]`) endpoints in the desktop graph chooser and Inspector, with mandatory endpoint/range labelling in legend/caption (`F4.5`). This GDO is strictly an interval representation and MUST NOT be used to draw baseline-truncated magnitude bars.
-3. **XY horizontal error bars, band styles & continuous symbol fills (`VP4.1`, `VP4.2`, `F2.2`, `F4.5`, `F4.10`, `F4.12`, `F4.13`, `F5.6`).**
-   - Expose existing engine **horizontal X error bars** on XY graphs in the desktop Inspector.
-   - Expose a clean **band rendering mode** (**Shaded area**, **Dashed boundary lines**, or **Solid boundary lines**) in desktop for linear regression, nonlinear regression, survival, and XY data-error bands (rendered behind data curves per `F5.6`).
-   - Expose CurveBook's full built-in perceptually uniform sequential and diverging continuous colour maps on multivariable scatter and bubble plots (preserving the `F4.12` dark symbol outline at light ramp ends).
-4. **Paired differences, nested estimation & Bland–Altman ratio mode (`SP1.3`, `SP1.4`, `SP2.2`, `SP2.3`, `SP3.1`).**
-   - Paired *t*-tests and Wilcoxon paired analyses MUST generate a first-class **paired differences or log-ratios** result table and companion estimation graph directly from the analysis without requiring manual column-math transforms.
-   - Extend the **Estimation Plot** (mean difference with confidence interval) to accept **Nested** tables and nested *t*-tests consistently with Column and Multiple Variables tables.
-   - Add **Ratio vs. Average** mode to Bland–Altman agreement plots alongside additive difference and percent difference, with reference line at `1.0` and geometric/multiplicative limits of agreement (`SP1.3`, `SP3.1`).
-5. **Nonlinear model comparison overlay, drawn X range, nested residuals & transform graph creation (`SP6.3`, `SP6.4`, `SP6.6`, `SP3.7`, `DP1`, `DP2.5`, `DP4.3`).**
-   - When comparing two nonlinear models (AICc or Extra-SS *F*), the companion graph MUST overlay **both compared models** clearly distinguished by stroke/colour and labelled by model name rather than drawing only the first model or hiding the non-preferred candidate based on a $P$ threshold (`DP4.3`, `SP6.4`).
-   - Expose **drawn fitted curve Start X and End X** fields in desktop nonlinear regression formatting (matching linear regression), automatically triggering `FIG-A8` (`VP8.6`) dashed extrapolation cues whenever the drawn range extends beyond observed predictor values.
-   - Extract residuals from **nested one-way ANOVA** and **nested *t*-tests** and feed them directly into the unified residual diagnostics plots (`FIG-A5`).
-   - Wire one unified **"Create a new graph of results"** option across Transform dialogs (including Transform, Remove Baseline, Column Math, and Transpose) rather than per-dialog ad-hoc actions (`DP1`, `DP2.5`).
+- **FIG-B7 — Complete tidy (`MultipleVariables`) categorical graphs (`VP1.1`, `VP1.2`, `VP2.4`, `VP5.1`, `F4.1`, `DP1`).**
+  - Expose **violin plots** (existing engine GDO), summary symbols, and **subject-linked before–after strip plots** (connecting paired/repeated observations by subject ID, explicitly omitting dynamite bars per `F4.1`) directly from `MultipleVariables` tables in desktop categorical graph creation and Inspector.
+  - Decouple the **colour grouping factor** from the **X-axis grouping factor** in multivariable summary mode so two-factor tidy summaries match scatter-mode flexibility (`VP2.4`, `VP5.1`).
+  - Extend vertical/horizontal orientation rotation (`CartesianOrientation::Horizontal`) to **contingency** and **multivariable categorical** graphs so long category labels stay horizontal (`VP6.3`, `F3.4`).
+- **FIG-B8 — Floating range/interval bars (`VP3.1`, `F4.4`, `F4.5`).**
+  - Expose the existing engine floating range-bar GDO spanning explicit `[min, max]` (or `[lower, upper]`) endpoints in the desktop graph chooser and Inspector, with mandatory endpoint/range labelling in legend/caption (`F4.5`). This GDO is strictly an interval representation and MUST NOT be used to draw baseline-truncated magnitude bars.
+- **FIG-B9 — XY horizontal error bars, band styles & continuous symbol fills (`VP4.1`, `VP4.2`, `F2.2`, `F4.5`, `F4.10`, `F4.12`, `F4.13`, `F5.6`).**
+  - Expose existing engine **horizontal X error bars** on XY graphs in the desktop Inspector.
+  - Expose a clean **band rendering mode** (**Shaded area**, **Dashed boundary lines**, or **Solid boundary lines**) in desktop for linear regression, nonlinear regression, survival, and XY data-error bands (rendered behind data curves per `F5.6`).
+  - Expose CurveBook's full built-in perceptually uniform sequential and diverging continuous colour maps on multivariable scatter and bubble plots (preserving the `F4.12` dark symbol outline at light ramp ends).
+- **FIG-B10 — Paired differences, nested estimation & Bland–Altman ratio mode (`SP1.3`, `SP1.4`, `SP2.2`, `SP2.3`, `SP3.1`).**
+  - Paired *t*-tests and Wilcoxon paired analyses MUST generate a first-class **paired differences or log-ratios** result table and companion estimation graph directly from the analysis without requiring manual column-math transforms.
+  - Extend the **Estimation Plot** (mean difference with confidence interval) to accept **Nested** tables and nested *t*-tests consistently with Column and Multiple Variables tables.
+  - Add **Ratio vs. Average** mode to Bland–Altman agreement plots alongside additive difference and percent difference, with reference line at `1.0` and geometric/multiplicative limits of agreement (`SP1.3`, `SP3.1`).
+- **FIG-B11 — Nonlinear model comparison overlay, drawn X range & nested residuals (`SP6.3`, `SP6.4`, `SP6.6`, `SP3.7`, `DP2.5`, `DP4.3`).**
+  - When comparing two nonlinear models (AICc or Extra-SS *F*), the companion graph MUST overlay **both compared models** clearly distinguished by stroke/colour and labelled by model name rather than drawing only the first model or hiding the non-preferred candidate based on a $P$ threshold (`DP4.3`, `SP6.4`).
+  - Expose **drawn fitted curve Start X and End X** fields in desktop nonlinear regression formatting (matching linear regression), automatically triggering `FIG-A8` (`VP8.6`) dashed extrapolation cues whenever the drawn range extends beyond observed predictor values.
+  - Extract residuals from **nested one-way ANOVA** and **nested *t*-tests** and feed them directly into the unified residual diagnostics plots (`FIG-A5`).
+  - *Cross-spec link:* Unified `"Create a new graph of results"` across Transform dialogs is canonically specified in [`02-everyday-desktop-workflows.md`](02-everyday-desktop-workflows.md) (`EW-B03`).
 
-### 4.3 Multivariate, Clustering, ROC & Survival Figures
+### 4.3 Multivariate, Clustering, ROC & Survival Figures (4)
 
-1. **Automatic volcano and ROC companion graphs & multi-curve ROC overlay (`U5`, `SP2.1`, `VP2.1`, `F4.7`, `F5.4`).**
-   - Running **Multiple *t*-tests** MUST automatically create (or offer pre-checked by default) its companion **Volcano plot** (`U5`).
-   - Running **ROC curve analysis** MUST automatically create its companion **ROC graph** (`U5`).
-   - ROC graphs MUST support **overlaying multiple ROC curves** from multiple columns or analyses on one shared frame with the 1:1 chance diagonal (`F5.4`), distinct colour + dash/marker encoding (`F4.7`), and per-curve AUC + CI entries in the legend/table.
-2. **Unified PCA figure suite (`VP2.4`, `VP4.4`, `VP5.1`, `F2.12`, `F4.12`, `F5.4`, `DP2.5`, `U13`).**
-   - Consolidate PCA visual outputs into one coherent family (avoiding redundant auto-generated graphs):
-     - **Scree & proportion-of-variance plot:** eigenvalues with Kaiser $= 1$ reference line, toggled or paired with individual and cumulative proportion-of-variance bars/curve and cumulative threshold line.
-     - **Standalone PC scores plot:** user-selectable pair `(PC_i, PC_j)` for any valid components (not limited to PC1/PC2), with optional row-title point labels and **point fill colour mapped from any chosen categorical or continuous variable** (defaulting to explicit user selection rather than silently hardcoding the first categorical column).
-     - **Standalone PC loadings plot:** variable loading vectors drawn with `F2.12` shared arrows and repelled `F3.7` labels, separated cleanly from score clouds (`VP2.4`).
-     - **Biplot:** shares the exact same grouping/colouring and labelling controls as the standalone scores plot (`DP2.5`).
-3. **Clustering $k$-selection & observation diagnostic plots (`VP1.1`, `VP4.4`, `F5.4`, `SP2.1`, `DP2.5`).**
-   - Provide the full visual cluster-count toolkit directly from clustering analyses and the desktop graph chooser:
-     - **Elbow plot** (within-cluster sum of squares vs. $k$),
-     - **Average silhouette plot** (mean silhouette width vs. $k$),
-     - **Gap statistic plot** vs. $k$ with $1$-SE error bars and optimal $k^*$ marker (exposing existing engine chart in desktop),
-     - **Per-observation silhouette plot** for hierarchical or $k$-means clustering (rows or columns), sorted by cluster and silhouette score with an average-silhouette reference line so poorly assigned observations stand out immediately (`VP1.1`).
-4. **Survival & Cox proportional-hazards figure suite (`SP1.1`, `SP1.7`, `SP2.1`, `SP5.2`, `SP6.6`, `SP8.1`, `SP8.3`, `SPA25`, `VP4.6`, `VP6.2`, `VP8.1`, `VP8.2`, `DP2.4`, `DP2.5`).**
-   - **Censor & event marks:** Expose the existing engine switch for survival **censor tick marks** (on by default per `VP8.1`) in the Graph Inspector, plus an optional mode showing symbols at all event/censored points.
-   - **Survival uncertainty bars:** Support **error bars** (SE or 95% CI, symmetrical or asymmetrical, keeping asymmetric log-log CI as the sound default) at time points in addition to shaded/dashed bands.
-   - **Number-at-risk cumulative censored counts:** Add an opt-in row per arm in the axis-aligned Number-at-Risk table displaying **cumulative censored counts** at each major X tick (`SP5.2`, `SP8.3`).
-   - **Median-survival drop line:** Provide an opt-in live-linked reference line at 50% survival with vertical drop line(s) down to each arm's median survival time on the X axis (`SP1.7`, `VP6.2`, `VP8.2`).
-   - **Cox covariate-profile survival curves:** Wire existing engine covariate-profile adjusted survival curves into the desktop Cox modal so hazard ratios pair directly with absolute survival curves (`SP1.7`).
-   - **Cox per-level log-minus-log ($\ln(-\ln \hat{S}(t))$) diagnostic plot:** Plot separate curves per categorical covariate level/stratum against $\ln(t)$ (or $t$) to inspect proportional-hazards parallelism visually alongside scaled Schoenfeld residuals (`SPA25`, `SP8.3`).
-   - **Unified Cox residual diagnostics view:** Consolidate **martingale**, **deviance** (against linear predictor and against hazard ratio), **scaled Schoenfeld** (against time / transformed time with smooth trend and $0$ reference), and **Cox–Snell** cumulative-hazard residual plots into one unified Cox diagnostic graph family (`SP6.6`, `SP8.1`, `DP2.5`).
+- **FIG-B12 — Automatic volcano and ROC companion graphs & multi-curve ROC overlay (`U5`, `SP2.1`, `VP2.1`, `F4.7`, `F5.4`).**
+  - Running **Multiple *t*-tests** MUST automatically create (or offer pre-checked by default) its companion **Volcano plot** (`U5`).
+  - Running **ROC curve analysis** MUST automatically create its companion **ROC graph** (`U5`).
+  - ROC graphs MUST support **overlaying multiple ROC curves** from multiple columns or analyses on one shared frame with the 1:1 chance diagonal (`F5.4`), distinct colour + dash/marker encoding (`F4.7`), and per-curve AUC + CI entries in the legend/table.
+- **FIG-B13 — Unified PCA figure suite (`VP2.4`, `VP4.4`, `VP5.1`, `F2.12`, `F4.12`, `F5.4`, `DP2.5`, `U13`).**
+  - Consolidate PCA visual outputs into one coherent family (avoiding redundant auto-generated graphs):
+    - **Scree & proportion-of-variance plot:** eigenvalues with Kaiser $= 1$ reference line, toggled or paired with individual and cumulative proportion-of-variance bars/curve and cumulative threshold line.
+    - **Standalone PC scores plot:** user-selectable pair `(PC_i, PC_j)` for any valid components (not limited to PC1/PC2), with optional row-title point labels and **point fill colour mapped from any chosen categorical or continuous variable** (defaulting to explicit user selection rather than silently hardcoding the first categorical column).
+    - **Standalone PC loadings plot:** variable loading vectors drawn with `F2.12` shared arrows and repelled `F3.7` labels, separated cleanly from score clouds (`VP2.4`).
+    - **Biplot:** shares the exact same grouping/colouring and labelling controls as the standalone scores plot (`DP2.5`).
+- **FIG-B14 — Clustering $k$-selection & observation diagnostic plots (`VP1.1`, `VP4.4`, `F5.4`, `SP2.1`, `DP2.5`).**
+  - Provide the full visual cluster-count toolkit directly from clustering analyses and the desktop graph chooser:
+    - **Elbow plot** (within-cluster sum of squares vs. $k$),
+    - **Average silhouette plot** (mean silhouette width vs. $k$),
+    - **Gap statistic plot** vs. $k$ with $1$-SE error bars and optimal $k^*$ marker (exposing existing engine chart in desktop),
+    - **Per-observation silhouette plot** for hierarchical or $k$-means clustering (rows or columns), sorted by cluster and silhouette score with an average-silhouette reference line so poorly assigned observations stand out immediately (`VP1.1`).
+- **FIG-B15 — Survival & Cox proportional-hazards figure suite (`SP1.1`, `SP1.7`, `SP2.1`, `SP5.2`, `SP6.6`, `SP8.1`, `SP8.3`, `SPA25`, `VP4.6`, `VP6.2`, `VP8.1`, `VP8.2`, `DP2.4`, `DP2.5`).**
+  - **Censor & event marks:** Expose the existing engine switch for survival **censor tick marks** (on by default per `VP8.1`) in the Graph Inspector, plus an optional mode showing symbols at all event/censored points.
+  - **Survival uncertainty bars:** Support **error bars** (SE or 95% CI, symmetrical or asymmetrical, keeping asymmetric log-log CI as the sound default) at time points in addition to shaded/dashed bands.
+  - **Number-at-risk cumulative censored counts:** Add an opt-in row per arm in the axis-aligned Number-at-Risk table displaying **cumulative censored counts** at each major X tick (`SP5.2`, `SP8.3`).
+  - **Median-survival drop line:** Provide an opt-in live-linked reference line at 50% survival with vertical drop line(s) down to each arm's median survival time on the X axis (`SP1.7`, `VP6.2`, `VP8.2`).
+  - **Cox covariate-profile survival curves:** Wire existing engine covariate-profile adjusted survival curves into the desktop Cox modal so hazard ratios pair directly with absolute survival curves (`SP1.7`).
+  - **Cox per-level log-minus-log ($\ln(-\ln \hat{S}(t))$) diagnostic plot:** Plot separate curves per categorical covariate level/stratum against $\ln(t)$ (or $t$) to inspect proportional-hazards parallelism visually alongside scaled Schoenfeld residuals (`SPA25`, `SP8.3`).
+  - **Unified Cox residual diagnostics view:** Consolidate **martingale**, **deviance** (against linear predictor and against hazard ratio), **scaled Schoenfeld** (against time / transformed time with smooth trend and $0$ reference), and **Cox–Snell** cumulative-hazard residual plots into one unified Cox diagnostic graph family (`SP6.6`, `SP8.1`, `DP2.5`).
 
-### 4.4 Heatmap Essentials
+### 4.4 Heatmap Essentials (6)
 
-1. **Clustered heatmaps with Bar-Joseph optimal leaf ordering & attached row/column dendrograms (`F4.14`, `FD22`, `VP2.3`, `DP2.5`).**
-   - Implement exact **Bar-Joseph, Gifford & Jaakkola (2001)** optimal leaf ordering (`crates/stats` / `crates/stats-*`) with deterministic tie-breaking (`F4.2`) so adjacent leaves minimize summed pairwise distance while preserving exact tree topology.
-   - Support attaching **both row and column dendrograms** to heatmaps (including distance-matrix heatmaps created directly from hierarchical clustering/distance tables), sharing the identical optimal leaf order between dendrogram and matrix cells. Saved legacy heatmaps keep their prior order under `F2.11`.
-2. **Cluster gaps (`F4.14`, `FD22`, `F2.6`).**
-   - When a cut height or cluster partition is active on rows or columns, separate resulting clusters with a clean **`4 pt` gap** (or **`2 pt`** when cell width/height is below `4 pt`, staying on the `F2.6` spacing scale), plus optional uniform inter-cell/row/column set gaps. Gaps shift cell coordinates only and never alter values or colours.
-3. **Square-cell lock (`VP3.4`, `F6.2`).**
-   - Support `Auto`, `Rectangular`, and **`Square`** cell-aspect modes on heatmaps (defaulting to `Square` on symmetric correlation and distance matrices) so matrix geometry stays distortion-free.
-4. **3-stop diverging colour map (`F4.10`, `F4.11`, `F4.13`).**
-   - Support 3-stop diverging gradients (`low`, `mid`, `high`) with an explicit numeric midpoint (default `0.0` for signed/z-score/correlation/log-FC data) and symmetric `center ± half_width` mapping (`F4.13`), labelling the centre tick on the colour bar and raising the `F5.10` advisory for one-sided data.
-5. **Unambiguous missing/excluded cell marker (`VP5.1`, `VP8.1`, `F4.3`).**
-   - Render blank, missing, or user-excluded heatmap cells with a crisp **`'×'` cross marker** (in contrast-checked neutral ink over paper fill) so missing/excluded cells are never confused with zero or extreme colour values.
-6. **Heatmap titles, label thinning & non-destructive orientation (`VP2.3`, `VP6.3`, `VP8.4`, `F2.8`, `F3.5`, `DP4.3`).**
-   - Render **X and Y axis titles** alongside the overall heatmap title using `FigureStyle` `axis_title` / `title` roles.
-   - Support row and column label **placement** (left/right, top/bottom, automatically avoiding edges occupied by attached dendrograms), **label source**, **every-$N$th thinning**, and **start index** (`F3.5`).
-   - Support graph-level **reverse rows**, **reverse columns**, and **transpose** without mutating the underlying `DataSheet` (`DP4.3`).
+- **FIG-B16 — Clustered heatmaps with Bar-Joseph optimal leaf ordering & attached row/column dendrograms (`F4.14`, `FD22`, `VP2.3`, `DP2.5`).**
+  - Implement exact **Bar-Joseph, Gifford & Jaakkola (2001)** optimal leaf ordering (`curvebook-stats-multivariate` / `curvebook-stats`) with deterministic tie-breaking (`F4.2`) so adjacent leaves minimize summed pairwise distance while preserving exact tree topology.
+  - Support attaching **both row and column dendrograms** to heatmaps (including distance-matrix heatmaps created directly from hierarchical clustering/distance tables), sharing the identical optimal leaf order between dendrogram and matrix cells. Saved legacy heatmaps keep their prior order under `F2.11`.
+- **FIG-B17 — Cluster gaps (`F4.14`, `FD22`, `F2.6`).**
+  - When a cut height or cluster partition is active on rows or columns, separate resulting clusters with a clean **`4 pt` gap** (or **`2 pt`** when cell width/height is below `4 pt`, staying on the `F2.6` spacing scale), plus optional uniform inter-cell/row/column set gaps. Gaps shift cell coordinates only and never alter values or colours.
+- **FIG-B18 — Square-cell lock (`VP3.4`, `F6.2`).**
+  - Support `Auto`, `Rectangular`, and **`Square`** cell-aspect modes on heatmaps (defaulting to `Square` on symmetric correlation and distance matrices) so matrix geometry stays distortion-free.
+- **FIG-B19 — 3-stop diverging colour map (`F4.10`, `F4.11`, `F4.13`).**
+  - Support 3-stop diverging gradients (`low`, `mid`, `high`) with an explicit numeric midpoint (default `0.0` for signed/z-score/correlation/log-FC data) and symmetric `center ± half_width` mapping (`F4.13`), labelling the centre tick on the colour bar and raising the `F5.10` advisory for one-sided data.
+- **FIG-B20 — Unambiguous missing/excluded cell marker (`VP5.1`, `VP8.1`, `F4.3`).**
+  - Render blank, missing, or user-excluded heatmap cells with a crisp **`'×'` cross marker** (in contrast-checked neutral ink over paper fill) so missing/excluded cells are never confused with zero or extreme colour values.
+- **FIG-B21 — Heatmap titles, label thinning & non-destructive orientation (`VP2.3`, `VP6.3`, `VP8.4`, `F2.8`, `F3.5`, `DP4.3`).**
+  - Render **X and Y axis titles** alongside the overall heatmap title using `FigureStyle` `axis_title` / `title` roles.
+  - Support row and column label **placement** (left/right, top/bottom, automatically avoiding edges occupied by attached dendrograms), **label source**, **every-$N$th thinning**, and **start index** (`F3.5`).
+  - Support graph-level **reverse rows**, **reverse columns**, and **transpose** without mutating the underlying `DataSheet` (`DP4.3`).
 
-### 4.5 Live Annotations, Labels, Legends & Embedded Tables
+### 4.5 Live Annotations, Labels, Legends & Embedded Tables (6)
 
-1. **Opt-in bar/point value labels & row-title labels (`VP1.1`, `VP6.3`, `VP8.1`, `VP8.4`, `F3.6`, `F3.7`).**
-   - Support opt-in live-linked **bar and summary-point value labels** displaying mean, median, or sample size $n$ (formatted per `F3.3` with `F3.6` automatic black/white contrast over coloured fills and collision-aware offset).
-   - Support **row-title point labels** on ordinary XY and column graphs using the shared `F3.7` repelled label placer (`label_layout.rs`) with `F2.2` `leader` lines (no arrowheads per `F5.12`), plus **per-point selective show/hide** of row-title labels so scientists can call out specific observations or outliers without crowding.
-2. **Compact letter display placement outside plot area (`SP7.4`, `VP4.8`, `VP6.3`).**
-   - Support placing compact letters either above data marks or in a dedicated aligned row outside the top plot boundary so letters never collide with dense scatter or violin distributions.
-3. **XY confidence ellipses, convex hulls & automatic legend entries (`VP1.1`, `VP4.1`, `VP4.2`, `VP6.3`, `VP8.2`, `VP8.4`, `DP2.4`).**
-   - Extend live-linked **confidence ellipses** (overall or per group, explicitly naming confidence level and interval type — e.g. 95% confidence ellipse for mean vs. 95% data/prediction ellipse — per `VP4.1`/`VP4.2`) and **convex hulls** (overall or per group) from multivariable plots to ordinary XY scatter graphs.
-   - Automatically generate legend entries identifying every active confidence ellipse and convex hull (`VP4.1`, `VP8.4`).
-4. **Legend & colourbar polish (`VP4.1`, `VP5.1`, `VP6.3`, `VP8.4`, `DP2.5`, `U13`).**
-   - Add an optional **legend title** (with one-click reset to default) alongside existing reverse-order control.
-   - Expose **per-series show/hide in legend** in the desktop Inspector (wiring existing engine support).
-   - Add **orientation** (vertical/horizontal), **tick interval**, **start value**, and tick-mark controls to continuous colourbar legends.
-5. **Paragraph word wrapping & live embedded tables (`VP1.4`, `VP6.3`, `VP8.2`, `VP8.4`, `DP2.5`, `DP3`, `DP6`, `U13`).**
-   - Graph text boxes and layout callouts MUST support **word wrapping** to the box width (computing wrapped lines deterministically in `curvebook-text` so screen, SVG, PDF, and raster match identically per `F1.2`) rather than clipping beyond box bounds.
-   - Complete desktop UI support for **live-linked embedded `DataSheet`, `ResultSheet`, and `InfoSheet` tables** on both graphs and layouts, refreshing automatically whenever upstream cells or notes change.
+- **FIG-B22 — Opt-in bar/point value labels & row-title labels (`VP1.1`, `VP6.3`, `VP8.1`, `VP8.4`, `F3.6`, `F3.7`).**
+  - Support opt-in live-linked **bar and summary-point value labels** displaying mean, median, or sample size $n$ (formatted per `F3.3` with `F3.6` automatic black/white contrast over coloured fills and collision-aware offset).
+  - Support **row-title point labels** on ordinary XY and column graphs using the shared `F3.7` repelled label placer (`label_layout.rs`) with `F2.2` `leader` lines (no arrowheads per `F5.12`), plus **per-point selective show/hide** of row-title labels so scientists can call out specific observations or outliers without crowding.
+- **FIG-B23 — Compact letter display placement outside plot area (`SP7.4`, `VP4.8`, `VP6.3`).**
+  - Support placing compact letters either above data marks or in a dedicated aligned row outside the top plot boundary so letters never collide with dense scatter or violin distributions.
+- **FIG-B24 — XY confidence ellipses, convex hulls & automatic legend entries (`VP1.1`, `VP4.1`, `VP4.2`, `VP6.3`, `VP8.2`, `VP8.4`, `DP2.4`).**
+  - Extend live-linked **confidence ellipses** (overall or per group, explicitly naming confidence level and interval type — e.g. 95% confidence ellipse for mean vs. 95% data/prediction ellipse — per `VP4.1`/`VP4.2`) and **convex hulls** (overall or per group) from multivariable plots to ordinary XY scatter graphs.
+  - Automatically generate legend entries identifying every active confidence ellipse and convex hull (`VP4.1`, `VP8.4`).
+- **FIG-B25 — Direct legend repositioning (`VP6.3`, `DP1.2`, `DP7`, `I9.1`, `U13`, `R24.2`).**
+  - Users MUST be able to drag a figure legend directly on the graph canvas to any unobstructed position (stored as normalized or scene-point coordinates relative to the plot frame, undoable via `Session::execute`) in addition to corner presets, with keyboard arrow-nudge parity (`DP7`, `I9.1`).
+- **FIG-B26 — Legend & colourbar polish (`VP4.1`, `VP5.1`, `VP6.3`, `VP8.4`, `DP2.5`, `U13`).**
+  - Add an optional **legend title** (with one-click reset to default) alongside existing reverse-order control.
+  - Expose **per-series show/hide in legend** in the desktop Inspector (wiring existing engine support).
+  - Add **orientation** (vertical/horizontal), **tick interval**, **start value**, and tick-mark controls to continuous colourbar legends.
+- **FIG-B27 — Paragraph word wrapping & live embedded tables (`VP1.4`, `VP6.3`, `VP8.2`, `VP8.4`, `DP2.5`, `DP3`, `DP6`, `U13`).**
+  - Graph text boxes and layout callouts MUST support **word wrapping** to the box width (computing wrapped lines deterministically in `curvebook-text` so screen, SVG, PDF, and raster match identically per `F1.2`) rather than clipping beyond box bounds.
+  - Complete desktop UI support for **live-linked embedded `DataSheet`, `ResultSheet`, and `InfoSheet` tables** on both graphs and layouts, refreshing automatically whenever upstream cells or notes change.
 
-### 4.6 Multi-Panel Layouts, Named Figure Styles, Clipboard & Monochrome Office Export
+### 4.6 Palettes, Multi-Panel Layouts, Graph Freezing, Clipboard & Monochrome Office Export (6)
 
-1. **Named reusable figure styles & templates (`DP2.4`, `DP2.5`, `VP7.1`, `U13`).**
-   - Consolidate default colour schemes, typography/font sizes, symbol sizes, stroke profiles, and graph physical units into explicit **named reusable figure styles and project templates** (selectable on creation or via `Apply Graph Style`) rather than scattered global preferences.
-2. **Low-friction layout assembly (`VP6.1`, `DP1.2`, `DP2.5`, `DP4.1`, `DP4.4`, `U13`).**
-   - Support **dragging graphs directly from the Project Navigator** onto a layout canvas (with snap-to-slot and undo).
-   - Support **double-clicking an occupied layout slot** (in addition to empty placeholders) to swap its assigned graph without deleting the panel or losing its position/size.
-   - Support **duplicating a layout sheet and reassigning its panels** to a target graph family in one guided flow (preserving layout geometry, badges, and shared styling).
-   - **Auto-size newly placed layout graphs** to match the inner plot scale of existing panels on that layout by default (`VP6.1`).
-3. **Clipboard format selection & grayscale Office export (`DP1.2`, `VP5.2`, `VP7.1`, `F4.7`, `U13`).**
-   - Allow choosing **vector or bitmap** clipboard copy (and transparent vs. white paper background) when copying graphs or layouts.
-   - Add an explicit **Grayscale** colour-space export option to **`.docx`** and **`.pptx`** exports (matching existing PDF/SVG/raster grayscale export support) so scientists submitting monochrome figures or verifying greyscale legibility (`VP5.2`, `F4.7`) get deterministic luminance-converted figures inside Word and PowerPoint documents.
+- **FIG-B28 — Custom palette editor with live CVD simulation, recent schemes & saved colour schemes (`VP5.1`, `VP5.2`, `F4.7`, `F4.10`, `DP2.4`, `R24.2`).**
+  - Extend the desktop colour-scheme selector to present visual colour swatches, recently used schemes, built-in scientific palettes, and user-defined named colour schemes in one unified menu.
+  - Users MUST be able to define, save, rename, and delete custom colour schemes persisted in user/project configuration (`F2.7`).
+  - Custom colour-scheme creation MUST run live built-in checks for greyscale luminance separation and simulated CVD discriminability (Deuteranopia, Protanopia, Tritanopia via `crates/palette/src/cvd.rs`), surfacing clear non-blocking contrast/distinguishability readouts before saving (`VP5.2`, `F4.7`).
+- **FIG-B29 — Named reusable figure styles & templates (`DP2.4`, `DP2.5`, `VP7.1`, `U13`).**
+  - Consolidate default colour schemes, typography/font sizes, symbol sizes, stroke profiles, and graph physical units into explicit **named reusable figure styles and project templates** (selectable on creation or via `Apply Graph Style`) rather than scattered global preferences.
+- **FIG-B30 — Shared layout legends, bulk same-size/same-scale layout panels & origin alignment (`VP6.1`, `F6.3`, `F6.4`, `DP3`, `U13`, `R24.2`).**
+  - Multi-panel layouts MUST support a shared layout-level legend reconciled against `F6.4` visual vocabulary (`shared_legend.rs`).
+  - Selecting two or more panels on a `LayoutSheet` MUST support a single undoable bulk operation to match panel plot-area size, equalize inner axis scale (`layout.equalizeScaling`), and align plot-area origins (`layout.alignOrigins`) cleanly across rows and columns (`F6.3`).
+- **FIG-B31 — Low-friction layout assembly (`VP6.1`, `DP1.2`, `DP2.5`, `DP4.1`, `DP4.4`, `U13`).**
+  - Support **dragging graphs directly from the Project Navigator** onto a layout canvas (with snap-to-slot and undo).
+  - Support **double-clicking an occupied layout slot** (in addition to empty placeholders) to swap its assigned graph without deleting the panel or losing its position/size.
+  - Support **duplicating a layout sheet and reassigning its panels** to a target graph family in one guided flow (preserving layout geometry, badges, and shared styling).
+  - **Auto-size newly placed layout graphs** to match the inner plot scale of existing panels on that layout by default (`VP6.1`).
+- **FIG-B32 — `GraphSheet` freezing (`sheet.freeze` / `sheet.unfreeze`) (`VP8.2`, `DP6`, `R24.2`).**
+  - Canonically owned here in Pillar 3 (cross-linked from [`01-scientific-correctness-and-reporting.md`](01-scientific-correctness-and-reporting.md)): extend `sheet.freeze` / `sheet.unfreeze` (matching `DataSheet`/`ResultSheet` semantics) to **`GraphSheet`**, snapshotting the compiled graph data/style state and provenance metadata (source sheet IDs, analysis revision, and freeze timestamp from the platform/caller clock — never `chrono`) with a visible `"Frozen"` badge in the Navigator, sheet header, and Graph Inspector.
+  - While frozen, upstream edits MUST NOT alter the graph's rendered output or exports so a finalised publication panel cannot drift silently during exploratory edits; one-click unfreeze reconciles the graph with current upstream data/results in one undoable transaction.
+- **FIG-B33 — Clipboard format selection & grayscale/monochrome `.docx`/`.pptx` export (`DP1.2`, `VP5.2`, `VP7.1`, `F2.5`, `F4.7`, `U13`).**
+  - Allow choosing **vector or bitmap** clipboard copy (and transparent vs. white paper background) when copying graphs or layouts.
+  - Canonically owned here in Pillar 3 (cross-linked from [`04-1x-compatibility-and-extensibility.md`](04-1x-compatibility-and-extensibility.md)): add explicit colour-mode selection (`ExportColorMode`: `Color`, `Grayscale`, `BlackAndWhite`) to **`.docx`** and **`.pptx`** exports (matching PDF/SVG/raster grayscale support), applying deterministic ITU-R BT.709 / sRGB luminance conversion for `Grayscale` and high-contrast monochrome ink with distinct dash/marker preservation (`VP5.2`, `F2.5`) for `BlackAndWhite` across both embedded SVG and fallback 300 DPI PNG / EMF figure payloads.
 
 ---
 
@@ -243,23 +244,24 @@ Phase B delivers all 87 committed `1.x` figure capabilities organized into six c
 
 ### 5.1 Crate Ownership & Pure-Core Boundaries
 
-All production crates MUST remain pure Rust (`edition = "2024"`, `#![forbid(unsafe_code)]`, zero panicking paths in shipped code, zero `chrono`, OS-free core):
+All production crates MUST remain pure Rust (`edition = "2024"`, `#![forbid(unsafe_code)]`, zero panicking paths in shipped code, zero `chrono`, OS-free computation core) and MUST follow the exact `L0`–`L7` workspace layering enforced by `cargo xtask layers` ([`docs/architecture.md`](../architecture.md)):
 
 | Layer | Crate(s) | Responsibilities for This Spec |
 |---|---|---|
-| **L0** | `crates/palette` | Built-in & user custom colour schemes, OKLab lightness monotonicity/balance checks (`F4.10`), Machado et al. (2009) CVD simulation (`cvd.rs`), greyscale luminance transforms, 3-stop diverging interpolation. |
-| **L1** | `crates/doc` | Versioned `.curvebook` schema (`CURRENT_SCHEMA_VERSION = 17` today; bump on additive/breaking persisted fields with explicit migrations), `FigureStyle` & `LegacyV1`/`Unified` profiles (`F2.11`), `GraphSpec`, `AxisSpec` (scale bars, reversed axes, first tick, decimal places, exact axis length, unified guides), `SeriesSpec` (level-identity colours, bands, horizontal error bars, value/row-title labels), `HeatmapLabelSpec` & layout fields, `LayoutSheet` shared legend/auto-scale metadata, named custom palette/style definitions. |
-| **L1** | `crates/stats`, `crates/stats-*`, `crates/fit` | ANOVA/*t*-test/nested residual extraction, regression `X` + weighted residual tables, Bar-Joseph (2001) optimal leaf ordering (`D1` oracle), silhouette/elbow/gap diagnostics, paired differences/log-ratios tables, Cox martingale/deviance/scaled Schoenfeld/Cox–Snell residuals & per-level log-minus-log coordinates, power-vs-effect-size curves. |
-| **L2** | `crates/text`, `crates/chart-core`, `crates/chart` | Deterministic word wrapping (`crates/text`), single `ChartScene` compilation (`F1.2`), `FigureStyle` token resolution (`figure_style.rs`), `VPD4`/`VPD5`/`VPD8`/`F4.3`/`F5.10` warnings (`advisory.rs`), `SP8.6`/`VP4.9` `"k of m comparisons shown"` bracket footer & `SP7.4` CLD caption hooks, crop-to-content bounds calculation, `F2.3`/`F2.4` `scene_preflight.rs` at final scaled width, optimal-leaf-ordered clustered heatmaps with `F2.6` cluster gaps & `'×'` missing markers, PCA/clustering/Cox/ROC/SuperPlot/scale-bar scene compilers. |
-| **L3** | `crates/render`, `crates/svg`, `crates/pdf`, `crates/format` | `F2.10` crisp raster stroke snapping, vector width scaling without mutating `GraphSpec`/`LayoutSheet`, editable `<text>` vs. outlined paths (`svg`/`pdf`), grayscale `.docx`/`.pptx` figure emission, clipboard vector/bitmap export. |
-| **L4** | `crates/engine` | All document/graph/layout/export mutations routed exclusively through `Session::execute`; atomic undo/redo; `graph.*`, `layout.*`, `export.*`, `sheet.freeze`/`sheet.unfreeze`, `style.*` / `palette.*` commands registered in `crates/engine/src/cmd/mod.rs` and synced to `docs/commands.md` via `cargo xtask commands`. |
-| **L5** | `crates/ui-nav`, `crates/ui-egui` | Single-sourced `UI_COMMANDS` with verified `HeadlessReach` (`crates/ui-nav/src/ui_commands/mod.rs`); desktop graph chooser (`graph_modals/`), Trailing Studio Inspector (`trailing_studio/graph_inspector/`), canvas direct manipulation (`canvas_view/`), spatial AccessKit navigation (`canvas_view/a11y_spatial.rs`), and localized labels/aliases (`crates/i18n/locales/catalog.tsv`). |
+| **L0** | `curvebook-math`, `curvebook-palette`, `curvebook-platform` | Pure numerical primitives (`curvebook-math`); built-in & user custom colour schemes, OKLab lightness monotonicity/balance checks (`F4.10`), Machado et al. (2009) CVD simulation (`cvd.rs`), greyscale luminance transforms, and 3-stop diverging interpolation (`curvebook-palette`); atomic temp-file + sync + rename persistence for custom palettes/styles and exports (`curvebook-platform`). |
+| **L1** | `curvebook-doc` | Versioned `.curvebook` schema (`CURRENT_SCHEMA_VERSION = 17` today; bump on additive/breaking persisted fields with explicit migrations), `FigureStyle` & `LegacyV1`/`Unified` profiles (`F2.11`), `GraphSpec`, `AxisSpec` (scale bars, reversed axes, first tick, decimal places, exact axis length, unified guides), `SeriesSpec` (level-identity colours, bands, horizontal error bars, value/row-title labels), `HeatmapLabelSpec` & layout fields, `LayoutSheet` shared legend/auto-scale metadata, `GraphSheet` freeze snapshot metadata, and named custom palette/style definitions. |
+| **L2** | `curvebook-stats*`, `curvebook-fit*`, `curvebook-transform*`, `curvebook-text`, `curvebook-chart-core`, `curvebook-chart` | ANOVA/*t*-test/nested residual extraction, regression `X` + weighted residual tables, Bar-Joseph (2001) optimal leaf ordering (`D1` oracle), silhouette/elbow/gap diagnostics, paired differences/log-ratios tables, Cox martingale/deviance/scaled Schoenfeld/Cox–Snell residuals & per-level log-minus-log coordinates, power-vs-effect-size curves (`curvebook-stats*`, `curvebook-fit*`, `curvebook-transform*`); deterministic word wrapping (`curvebook-text`); single `ChartScene` compilation (`F1.2`), `FigureStyle` token resolution (`figure_style.rs`), `VPD4`/`VPD5`/`VPD8`/`F4.3`/`F5.10` warnings (`advisory.rs`), `SP8.6`/`VP4.9` `"k of m comparisons shown"` bracket footer & `SP7.4` CLD caption hooks, crop-to-content bounds, `F2.3`/`F2.4` `scene_preflight.rs` at final scaled width, clustered heatmaps with `F2.6` cluster gaps & `'×'` missing markers, and PCA/clustering/Cox/ROC/SuperPlot/scale-bar scene compilers (`curvebook-chart-core`, `curvebook-chart`). |
+| **L3** | `curvebook-render`, `curvebook-svg`, `curvebook-pdf`, `curvebook-format-*`, `curvebook-methods-report` | `F2.10` crisp raster stroke snapping (`curvebook-render`), vector width scaling without mutating `GraphSpec`/`LayoutSheet`, editable `<text>` vs. outlined paths (`curvebook-svg`, `curvebook-pdf`), schema migrations and `ExportColorMode` (`Color`/`Grayscale`/`BlackAndWhite`) `.docx`/`.pptx` figure emission (`curvebook-format-*`), and deterministic figure/caption provenance statements for `SP7.4`, `SP8.6`, `VPD5`, and `VPD8` (`curvebook-methods-report`). |
+| **L4** | `curvebook-tools`, `curvebook-i18n` | Interactive graph object dragging, direct legend/scale-bar manipulation, significance-bracket drawing, and layout alignment guides (`curvebook-tools`); localized command labels, search aliases, `"k of m comparisons shown"`, warnings, and caption templates in `crates/i18n/locales/catalog.tsv` (`curvebook-i18n`). |
+| **L5** | `curvebook-engine`, `curvebook-ui-nav` | All document/graph/layout/export mutations routed exclusively through `Session::execute`, atomic undo/redo, `graph.*`/`layout.*`/`export.*`/`sheet.freeze`/`sheet.unfreeze`/`style.*`/`palette.*` commands in `crates/engine/src/cmd/mod.rs` synced to `docs/commands.md` (`curvebook-engine`); single-sourced `UI_COMMANDS` with verified `HeadlessReach` and Navigator/Family drag sources (`curvebook-ui-nav`). |
+| **L6** | `curvebook-ui-egui`, `curvebook-ui-os`, `curvebook-mcp` | Desktop graph chooser (`graph_modals/`), Trailing Studio Inspector (`trailing_studio/graph_inspector/`), canvas direct manipulation (`canvas_view/`), and spatial AccessKit navigation (`canvas_view/a11y_spatial.rs`) (`curvebook-ui-egui`); native vector/bitmap clipboard bundles and font discovery (`curvebook-ui-os`); headless SVG/PDF/PNG figure rendering and `ui_catalog` (`curvebook-mcp`). |
+| **L7** | `curvebook`, `curvebook-cli` | Native desktop application host wiring export/print/clipboard dialogs (`curvebook`); headless batch figure rendering and export CLI (`curvebook-cli`). |
 
 ### 5.2 Headless-First Engine Seams (`Session::execute`)
 
 UI layers MUST NEVER mutate `ProjectDocument`, `GraphSpec`, or `LayoutSheet` directly. Extend existing canonical engine command seams rather than proliferating narrow one-off commands:
 - **Graph & Style Seams:** `graph.setSpec`, `graph.setAxes`, `graph.setAdditionalTicks` (extended for unified reference lines/bands & draw order), `graph.setSeries` (bulk series updates + override reset), `graph.setRegressionOverlay` (drawn X range, dual-model comparison overlay, extrapolation cue), `graph.addComparisonBrackets` (enforcing `SP8.6` subset count metadata), `graph.setCompactLetterDisplay` (above-data vs. outside-plot row + `SP7.4` caption), `graph.addAnnotation` (wrapped text, scale bars, ellipses/hulls, embedded tables), `graph.applyStyle`, `graph.applyStyleFrom` (4-group `StyleCopyGroups`), `graph.updateFigureStyle` (`LegacyV1` → `Unified`), `graph.formatSelectedPoints` (per-point row-title label show/hide), `graph.preflightCheck`.
-- **Layout, Sheet & Export Seams:** `layout.addPanel` (auto-matching existing panel scale by default + Navigator drag target), `layout.setSpec` (slot graph swap, bulk same-size/same-scale, shared legend), `layout.equalizeScaling`, `layout.alignOrigins`, `sheet.duplicate` / `sheet.duplicateFamily` (layout duplicate + family reassignment), `sheet.freeze` / `sheet.unfreeze`, `export.svg` / `export.pdf` / `export.png` / `export.tiff` / `export.jpg` / `export.docx` / `export.pptx` (crop-to-content, vector width scaling, `outline_text`, `color_space: Grayscale`).
+- **Layout, Sheet & Export Seams:** `layout.addPanel` (auto-matching existing panel scale by default + Navigator drag target), `layout.setSpec` (slot graph swap, bulk same-size/same-scale, shared legend), `layout.equalizeScaling`, `layout.alignOrigins`, `sheet.duplicate` / `sheet.duplicateFamily` (layout duplicate + family reassignment), `sheet.freeze` / `sheet.unfreeze`, `export.svg` / `export.pdf` / `export.png` / `export.tiff` / `export.jpg` / `export.docx` / `export.pptx` (crop-to-content, vector width scaling, `outline_text`, `ExportColorMode`: `Color` / `Grayscale` / `BlackAndWhite`).
 - **Custom Palettes & Named Styles:** Typed project/user style commands (`palette.saveCustom`, `palette.deleteCustom`, `style.saveNamed`, `style.deleteNamed`) returning structured `EngineError` / `DocError` values with atomic persistence via `curvebook-platform`.
 
 ### 5.3 Schema Versioning & `F2.11` Legacy Preservation
@@ -283,7 +285,7 @@ Every implemented capability in Phase A and Phase B MUST satisfy the correspondi
 
 | Verification Layer | Required Coverage & Acceptance Criteria |
 |---|---|
-| **Deterministic Scene & Export Parity** | Unit and integration tests in `crates/chart/tests/chart_suite/`, `crates/svg`, `crates/pdf`, `crates/render`, and `export_parity.rs` confirming: byte/structure-stable SVG & PDF output (both editable `<text>` and `outline_text: true`), exact `Crop to content` ink bounds, vector width scaling leaving source `GraphSpec`/`LayoutSheet` unmodified, `F2.3`/`F2.4` preflight evaluated at final scaled export size (`≥ 5 pt` text, `≥ 0.25 pt` stroke), `F2.10` raster stroke pixel snapping, and grayscale `.docx`/`.pptx` colour-space verification. |
+| **Deterministic Scene & Export Parity** | Unit and integration tests in `crates/chart/tests/chart_suite/`, `crates/svg`, `crates/pdf`, `crates/render`, `crates/format-xlsx`, and `export_parity.rs` confirming: byte/structure-stable SVG & PDF output (both editable `<text>` and `outline_text: true`), exact `Crop to content` ink bounds, vector width scaling leaving source `GraphSpec`/`LayoutSheet` unmodified, `F2.3`/`F2.4` preflight evaluated at final scaled export size (`≥ 5 pt` text, `≥ 0.25 pt` stroke), `F2.10` raster stroke pixel snapping, and deterministic pixel/SVG luminance verification across `Color`, `Grayscale`, and `BlackAndWhite` `.docx`/`.pptx` exports (`FIG-B33`). |
 | **Palette, CVD & Greyscale Checks** | `crates/palette` tests verifying strict OKLab lightness monotonicity on all built-in sequential maps, mirrored-stop OKLab lightness balance (`≤ 0.05`) on built-in diverging maps (`F4.10`), symmetric `F4.13` diverging centring (`center ± half_width`, zero-half-width fallback, one-sided `F5.10` advisory), `F4.15` ink edge contrast, and Machado et al. (2009) CVD + greyscale discriminability readouts for custom colour schemes (`VP5.2`, `F4.7`). |
 | **`D1` Statistical & Numerical Oracles** | Independent oracle suites in `crates/stats` / `crates/fit`: **Bar-Joseph (2001) optimal leaf ordering** validated against SciPy `scipy.cluster.hierarchy.optimal_leaf_ordering` on committed datasets plus edge cases (`0`, `1`, `2` leaves, tied distances, `NaN`/`±Inf` rejection, deterministic tie-breaking); elbow WCSS, per-observation & average silhouette scores, and gap statistic validated against reference implementations; ANOVA/nested/weighted regression residuals, paired log-ratios, Bland–Altman ratios, Cox martingale/deviance/scaled Schoenfeld/Cox–Snell residuals, per-level log-minus-log coordinates, and XY confidence ellipses validated against R/SciPy oracles with documented tolerances and hostile-input (`NaN`, `±Inf`, empty, zero-variance, singular) coverage. |
 | **Integrity & Philosophy Regression Tests** | Chart and engine suite tests proving: `VPD8` nested SuperPlot renders sub-unit observations beneath prominent unit summaries with independent $n$; `VPD4` clipped bar baseline raises a dismissible warning while genuine `[min, max]` range bars do not; `VPD5` extrapolated curve segments change style at the exact observed boundary and flag out-of-range midpoints; `SP8.6`/`VP4.9` subset brackets always emit `"k of m comparisons shown"` + caption selection rule; `SP7.4` CLD caption includes test name, $\alpha$, and non-difference rule; `VP8.1`/`F4.3` off-scale/undrawn points emit structured counts; heatmap `'×'` missing markers, `F2.6` cluster gaps, and level-identity colour binding survive category reordering. |

@@ -4,7 +4,7 @@
 > **Companion index:** [`README.md`](README.md) · **Other specs:** [`01-scientific-correctness-and-reporting.md`](01-scientific-correctness-and-reporting.md), [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md), [`04-1x-compatibility-and-extensibility.md`](04-1x-compatibility-and-extensibility.md), [`boundaries-and-non-goals.md`](boundaries-and-non-goals.md).
 > **Normative keywords:** **MUST**, **MUST NOT**, **REQUIRED**, **SHOULD**, **SHOULD NOT**, and **MAY** are interpreted as in RFC 2119 / RFC 8174.
 
-This document specifies the **78 committed capabilities** (`25` Pre-1.0, `53` 1.x) that make day-to-day bench analysis, table preparation, transforms, formulas, project organization, desktop ergonomics, and headless batch extraction fast, transparent, and slip-resistant in CurveBook. A fresh contributor or agent session MUST be able to design, implement, and verify every requirement below directly from this specification and CurveBook's governing architecture docs without consulting any external source.
+This document specifies the **73 committed capabilities** (`22` Before 1.0 / `Pre-1.0`, `51` After 1.0 / `1.x`) that make day-to-day bench analysis, table preparation, transforms, formulas, project organization, desktop ergonomics, and headless batch extraction fast, transparent, and slip-resistant in CurveBook. A fresh contributor or agent session MUST be able to design, implement, and verify every requirement below directly from this specification and CurveBook's governing architecture docs without consulting any external source.
 
 ---
 
@@ -12,28 +12,38 @@ This document specifies the **78 committed capabilities** (`25` Pre-1.0, `53` 1.
 
 Experimental scientists spend most of their time shuttling between raw instrument exports, table cleanup, derived columns, routine hypothesis tests or curve fits, iterative graph edits, and multi-plate batch summaries (`docs/design-philosophy.md` §1.1). Even when the underlying statistical engine is mathematically sound, small workflow snags—fixed-width grid columns, hidden file extensions, silent overwrites of entered data, missing dialog controls for engine-supported options, or repetitive per-series formatting—erode trust and waste bench time.
 
+Following [`README.md`](README.md)'s binary **`Before 1.0` (`Pre-1.0`) vs. `After 1.0` (`1.x`)** release policy, this specification classifies every committed capability strictly by whether it is required before the `1.0` stability freeze (`R14.9`) or ships additively after `1.0`, without calendar dates, durations, or velocity estimates.
+
 This specification directly advances three of CurveBook's five competitive pillars:
 
 - **Pillar 2 — Effortless everyday analysis:** Shorten the Gulfs of Execution and Evaluation (`DP1.2`) across table editing, import preview, formula entry, analysis setup, and graph curation so common tasks finish in fewer steps without hiding consequential statistical assumptions.
 - **Pillar 4 — Reproducibility:** Keep every data edit, sentinel exclusion, normalization anchor, seed draw, checkpoint copy, and multi-file batch aggregation recorded, deterministic on recalculate, and traceable back to source sheets (`SP5.1`, `SP8.1`, `SP8.7`).
 - **Pillar 5 — Interoperability & ownership:** Give scientists clean, full-precision CSV/TSV/JSON import and export controls, non-destructive `Save a Copy` and `Save Selected Families` archiving, and scriptable headless CLI extraction without proprietary lock-in (`SP1.6`, `DP6`).
 
-### 1.1 Exact Committed Scope (`78` Capabilities)
+### 1.1 Exact Committed Scope (`73` Capabilities)
 
-| Phase | Horizon | Breakdown by Decision Class | Total |
-|---|---|---|---:|
-| **Phase A** | **Pre-1.0** (freeze-critical before `v1.0.0-rc.1` / `R14.9`) | `22` Core · `3` Headless | **25** |
-| **Phase B** | **1.x** (committed post-1.0 stable-schema releases) | `45` Core · `6` Advanced · `2` Consolidate | **53** |
-| **Total** | **Committed in this specification** | `67` Core · `6` Advanced · `3` Headless · `2` Consolidate | **78** |
+| Phase | Release Label | Enumerated IDs | Breakdown by Decision Class | Total |
+|---|---|---|---|---:|
+| **Phase A** | **Before 1.0 (`Pre-1.0`)** (freeze-critical before `v1.0.0-rc.1` / `R14.9`) | `EW-A01`–`EW-A22` | `20` Core · `2` Headless | **22** |
+| **Phase B** | **After 1.0 (`1.x`)** (committed post-`1.0` stable-schema releases) | `EW-B01`–`EW-B51` | `42` Core · `6` Advanced · `1` Headless · `2` Consolidate | **51** |
+| **Total** | **Committed in this specification** | `73` items | `62` Core · `6` Advanced · `3` Headless · `2` Consolidate | **73** |
 
-### 1.2 Coordination with Companion Specifications
+### 1.2 Coordination & Cross-Spec Dependencies
 
 To keep every requirement single-sourced and avoid contradictory contracts across specifications:
 
 - **Statistical methods, PCA/clustering algorithms, prospective power essentials, ECDF/AUC, and numerical reporting** belong to [`01-scientific-correctness-and-reporting.md`](01-scientific-correctness-and-reporting.md); this specification covers only the everyday desktop workflow controls, dialog parity (`R34.6`/`R34.7`), and non-destructive simulation re-seeding assigned here.
-- **Figure design language, plot encodings, publication styling, and page layouts** belong to [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md); this specification covers direct everyday graph editing ergonomics (bulk dataset selection, point-override reset, dataset add/replace/reorder, canvas context menus, multi-line titles, heatmap hover tooltips, tidy two-factor auto-graphs, and multi-table series plotting).
-- **Pure-Rust `.xlsx` export, external-file change notifications with explicit refresh, and broader 1.x format/plugin extensibility** belong to [`04-1x-compatibility-and-extensibility.md`](04-1x-compatibility-and-extensibility.md).
+- **Figure design language, plot encodings, publication styling, and page layouts** belong to [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md); this specification covers direct everyday graph editing ergonomics (dataset add/replace/reorder, canvas context menus, multi-line titles, heatmap hover tooltips, tidy two-factor auto-graphs, and multi-table series plotting).
+- **Pure-Rust `.xlsx` export, external-file change notifications with explicit refresh, and broader `1.x` format/plugin extensibility** belong to [`04-1x-compatibility-and-extensibility.md`](04-1x-compatibility-and-extensibility.md).
 - **Explicit non-goals and demand-gated backlog** live in [`boundaries-and-non-goals.md`](boundaries-and-non-goals.md).
+
+**Cross-Spec Dependencies (single-sourced ownership):**
+
+- **Bulk dataset formatting (`Select Datasets…`) & whole-graph point-override reset:** Canonically owned by [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md) (`FIG-A11`, `Before 1.0`); graph canvas context menus in `EW-B48` delegate directly to that command.
+- **Two-way ANOVA from pre-summarized `Mean`/`SD`/`SEM`/`n` tables:** Canonically owned by [`01-scientific-correctness-and-reporting.md`](01-scientific-correctness-and-reporting.md) (`SC-B3.4`, `After 1.0`).
+- **Unified confidence-level validation (`[0.01, 99.99]`):** Shared validation helper coordinated between `EW-A16` (this spec, `Before 1.0`) and [`01-scientific-correctness-and-reporting.md`](01-scientific-correctness-and-reporting.md) (`SC-B2.12`).
+- **`"Create a new graph of the results"` in Transform dialogs (`EW-B03`):** Canonically owned in this specification (`After 1.0` / `1.x`); [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md) cross-links here.
+- **In-window multi-project document tabs & tab-strip lifecycle (`Close Project` / tab switching):** `crates/ui-egui` does not ship an in-window multi-project tab strip today, and multi-project in-window document tabs are parked post-`1.0` in [`boundaries-and-non-goals.md`](boundaries-and-non-goals.md) (`Demand-gated`).
 
 ---
 
@@ -67,9 +77,9 @@ CurveBook is an **experimental dataset & analysis pipeline**, NOT:
 
 ---
 
-## 3. Phase A — Pre-1.0 Freeze-Critical Requirements (`25` Capabilities)
+## 3. Phase A — Before 1.0 (`Pre-1.0`) Freeze-Critical Requirements (`22` Capabilities)
 
-Phase A capabilities close everyday desktop and headless automation gaps required before the `v1.0.0-rc.1` stability freeze (`R14.9`). Every Pre-1.0 requirement that affects persisted documents MUST settle its schema representation before schema freeze.
+Phase A capabilities close everyday desktop and headless automation gaps required before the `v1.0.0-rc.1` stability freeze (`R14.9`). Every `Before 1.0` (`Pre-1.0`) requirement that affects persisted documents MUST settle its schema representation before schema freeze.
 
 ### A1. Data Table Ergonomics & Interpolation Identity (`3` Core)
 
@@ -165,8 +175,8 @@ Phase A capabilities close everyday desktop and headless automation gaps require
 - **Semantics & persistence:** Choosing the opposite subtraction direction MUST negate the reported mean/median difference, reverse and negate its CI endpoints (or invert ratio and ratio-CI bounds for ratio tests), keep two-sided *P* values unchanged, flip one-sided tail interpretation consistently with the named direction, and state the exact contrast (`"Treatment − Control"`) prominently in the result sheet, estimation plot, and methods report (`SP1.4`, `SP8.1`). Legacy saved analyses without an explicit direction field MUST default to their historical ordering (`SP4.3`).
 
 #### `EW-A16` — Shared decimal confidence-level input across statistics and curve-fitting dialogs `[Core]`
-- **Requirement:** All statistical test, descriptive, ANOVA, survival, regression, and nonlinear curve-fitting dialogs MUST use one shared `ConfidenceLevelControl` widget accepting arbitrary finite decimal percentages strictly in `(0.0, 100.0)` (for example `90`, `95`, `99`, `99.5`, `99.9`), accompanied by compact one-click preset chips (`90%`, `95%`, `99%`), removing fixed-choice dropdown limits and ANOVA's `<= 99.5%` UI cap (`R34.7`/`R14.9`, `DP1`).
-- **Validation:** Out-of-range (`<= 0`, `>= 100`), `NaN`, or non-numeric entries MUST display an inline validation error and disable submission rather than silently clamping. Stored precision MUST pass unmodified to `AnalysisSpec::confidence_percent`.
+- **Requirement:** All statistical test, descriptive, ANOVA, survival, regression, and nonlinear curve-fitting dialogs MUST use one shared `ConfidenceLevelControl` widget accepting arbitrary finite decimal percentages in **`[0.01, 99.99]`** (exclusive of `0%` and `100%`, enforced via a shared validation helper matching [`01-scientific-correctness-and-reporting.md`](01-scientific-correctness-and-reporting.md) `SC-B2.12`; for example `90`, `95`, `99`, `99.5`, `99.9`), accompanied by compact one-click preset chips (`90%`, `95%`, `99%`), removing fixed-choice dropdown limits and ANOVA's `<= 99.5%` UI cap (`R34.7`/`R14.9`, `DP1`).
+- **Validation:** Out-of-range (`< 0.01`, `> 99.99`, including `0` and `100`), `NaN`, or non-numeric entries MUST display an inline validation error and disable submission rather than silently clamping. Stored precision MUST pass unmodified to `AnalysisSpec::confidence_percent`.
 
 #### `EW-A17` — Editable null proportion ($p_0$) in desktop one-sample exact binomial test dialog `[Core]`
 - **Requirement:** The desktop one-sample proportion / exact binomial test dialog (`stats_modals/contingency.rs` or `two_group.rs`) MUST expose an editable **Expected / Null Proportion ($p_0$)** numeric input (accepting either a proportion in `(0, 1)` or percentage in `(0, 100)%` with an explicit unit indicator, default `0.5` / `50%`) wired directly to the engine's existing `null_proportion` field (`R34.7`/`R14.9`).
@@ -195,32 +205,15 @@ Phase A capabilities close everyday desktop and headless automation gaps require
   - **Lower values indicate positive / abnormal**.
 - **Anti-p-hacking invariant (`SP3.2`, `SP5.1`, `SP10.4`):** CurveBook MUST NEVER auto-flip direction based on observed AUC `< 0.5`. If observed AUC `< 0.5` under the user's pre-specified direction, CurveBook MUST report the exact observed AUC and its CI faithfully and MAY display one non-blocking diagnostic note stating that lower values tended to occur in the positive group under the chosen direction, without altering the result or automatically re-running.
 
-### A5. Fast Everyday Graph Dataset & Point Editing (`2` Core)
+### A5. Headless CLI Subset Extraction (`2` Headless)
 
-#### `EW-A21` — One-action whole-graph reset of individual point formatting overrides `[Core]`
-- **Requirement:** Provide a direct **Reset All Point Formatting** action (graph Inspector series/points section, graph context menu, Command Palette, and headless engine command) that clears every individual point-level formatting override across the entire active `GraphSheet` in one undoable transaction, restoring clean `F2.7` dataset-style cascade inheritance (`DP4.4`, `U13`).
-- **Enablement & feedback:** When a graph has zero individual point overrides, the control MUST appear disabled with an explicit `disabled_reason` (`"No individual point overrides on this graph"`, `I4.7`, `I9.3`). When executed, announce via `Live::Polite` how many point overrides were cleared (`I9.6`).
-
-#### `EW-A22` — Select a subset of data sets to format together (`Select Datasets…`) `[Core]`
-- **Requirement:** In the graph series Inspector (`trailing_studio/graph_inspector/`), extend the existing target scope (`Single Dataset` / `All Datasets`) with a compact **Selected Subset…** target picker (`Select Datasets…` popover with checkboxes, search for wide graphs, and `"N of M selected"` pill) (`DP2.4`, `DP2.5`, `U13`).
-- **Batch application:** Adjusting shared properties (color/palette slot, marker shape/size, line style/width, error-bar visibility/style, fill) while a subset is targeted MUST apply atomically to all selected series in a single undoable `Session::execute` command, displaying an explicit `"Mixed"` indicator whenever targeted series currently differ on a property without overwriting untouched properties.
-
-### A6. Headless CLI Batch Extraction & Multi-File Aggregation (`3` Headless)
-
-#### `EW-A23` — CLI batch command to aggregate results across multiple files or analyses into one provenance-preserving table `[Headless]`
-- **Requirement:** Provide a headless CLI subcommand and batch-manifest step (`curvebook-cli aggregate` / engine command `project.aggregateResults`) that reads selected `ResultSheet` tabs, named rows/metrics, or hooked scalar keys across:
-  - multiple `.curvebook` / `.curvebook.d/` files under `--workdir`, or
-  - multiple matching analyses within a single project,
-  and emits a single tidy `MultipleVariables` (or `Column`) `DataSheet` inside an output `.curvebook` project and/or delimited `.csv`/`.tsv`/`.json` file (`DP1.2`, `SP8.1`, `U13`).
-- **Provenance & determinism:** Every aggregated row MUST include explicit provenance columns (`source_file` as basename-only relative to `--workdir`, `analysis_title`, `analysis_kind`, `result_tab`, and `result_status`). Files MUST process in deterministic canonical path order; stale or failed analyses MUST be flagged explicitly in `result_status` rather than silently omitted; paths MUST obey `WorkdirGuard` confinement (`CliError::PathEscape`, exit code `2`).
-
-#### `EW-A24` — CLI result export with row and column subset extraction (CSV, TSV, JSON) `[Headless]`
+#### `EW-A21` — CLI result export with row and column subset extraction (CSV, TSV, JSON) `[Headless]`
 - **Requirement:** Extend `analysis.exportCsv`, `analysis.exportJson`, `curvebook-cli export`, and `curvebook.batch.v1` `exports[]` to accept optional deterministic subset selectors:
   - `rows`: 0-based index list/ranges (e.g. `[0, 2..=5]`) or exact/glob row-label match list;
   - `columns`: 0-based index list/ranges or exact column-header match list.
 - **Precision & format boundary:** Exported numeric values MUST preserve full stored IEEE-754 precision (`SP1.6`). Legacy HTML and XML result-table export formats are explicitly **omitted** (use CSV, TSV, JSON, or `.docx` native tables). Invalid/out-of-range indices or unmatched column names MUST fail cleanly with a typed `EngineError` / `CliError` (exit code `1` or `2`), never silently writing empty files.
 
-#### `EW-A25` — CLI delimited-text table export with cell, row, and column range selection plus optional transpose `[Headless]`
+#### `EW-A22` — CLI delimited-text table export with cell, row, and column range selection plus optional transpose `[Headless]`
 - **Requirement:** Extend `table.exportCsv`, `curvebook-cli export`, and `curvebook.batch.v1` `exports[]` with optional subset and orientation parameters:
   - `row_range` (`start..=end`), `col_range` (`start..=end`, or explicit column titles), or `cell_range` (`r0:c0..=r1:c1`),
   - `transpose: bool` (default `false`; swaps rows and columns on export without mutating the source `DataSheet`),
@@ -229,9 +222,9 @@ Phase A capabilities close everyday desktop and headless automation gaps require
 
 ---
 
-## 4. Phase B — 1.x Committed Enhancements (`53` Capabilities)
+## 4. Phase B — After 1.0 (`1.x`) Committed Enhancements (`51` Capabilities)
 
-Phase B capabilities ship across `1.x` releases while upholding the `1.x` stability contract (`R14.9`: backward-compatible reads, additive-only optional fields when schema changes are unavoidable, zero silent shifts on saved analyses). Each capability carries its decision class (`[Core]`, `[Advanced]`, or `[Consolidate]`).
+Phase B capabilities ship across `After 1.0` (`1.x`) releases while upholding the `1.x` stability contract (`R14.9`: backward-compatible reads, additive-only optional fields when schema changes are unavoidable, zero silent shifts on saved analyses). Each capability carries its decision class (`[Core]`, `[Advanced]`, `[Headless]`, or `[Consolidate]`).
 
 ### B1. Everyday Transforms, Formulas & Table Structure Completions (`16`: `14` Core + `2` Consolidate)
 
@@ -287,45 +280,41 @@ Phase B capabilities ship across `1.x` releases while upholding the `1.x` stabil
 - **Requirement:** Expose `SubcolumnMode::MeanSd` and `SubcolumnMode::MeanSem` directly on the Welcome Hub / New Table creation screen (`welcome_hub/`, `R34.6`) alongside `Mean + SD + N` and `Mean + SEM + N` for plotting pre-averaged literature figures (`DP2.5`).
 - **Statistical guardrail (`SP1.1`, `SP1.2`):** Whenever a user invokes an inferential CI or hypothesis test that depends on sample size $n$ on a `MeanSd`/`MeanSem` table lacking $n$, CurveBook MUST refuse inference with a clear, actionable `StatsError` explaining that `n` is required and offering one-step conversion to `Mean + SD + N` / `Mean + SEM + N`.
 
-### B2. Desktop Workspace, Shell, Navigation & Project Organization (`14`: `13` Core + `1` Advanced)
+### B2. Desktop Workspace, Shell, Navigation & Project Organization (`12`: `11` Core + `1` Advanced)
 
-#### `EW-B17` — Close Project while keeping the application window open (with shortcuts) `[Core]`
-- **Requirement:** Provide **File › Close Project** (`ui.closeProject` / `project.close`) bound to standard platform shortcuts (`Cmd+W` on macOS, `Ctrl+W` on Windows/Linux) that closes the active project tab (with standard unsaved-changes Save/Discard/Cancel prompt if dirty) while keeping the desktop window open—switching to the next open project tab or returning cleanly to the Welcome Hub when the last project closes (`DP1`, `DP2.2`, `U13`).
+> **Scope note:** In-window multi-project document tabs (and associated tab-strip switching / tab-close shortcuts) are NOT implemented in `crates/ui-egui` today and remain parked post-`1.0` in [`boundaries-and-non-goals.md`](boundaries-and-non-goals.md) (`Demand-gated`).
 
-#### `EW-B18` — Dark mode following OS system appearance automatically `[Core]`
+#### `EW-B17` — Dark mode following OS system appearance automatically `[Core]`
 - **Requirement:** Add `ThemePreference::System` alongside `Light` and `Dark` in `preferences.json` and `apps/curvebook` (`eframe` / OS theme event listener), dynamically re-deriving OKLab/OKLCH chrome tokens (`curvebook-ui-kit::theme`) when the OS switches polarity while keeping figure paper surfaces white (`DP3`, `DP7`, `DP2.5`).
 
-#### `EW-B19` — Remember last window geometry across sessions `[Core]`
+#### `EW-B18` — Remember last window geometry across sessions `[Core]`
 - **Requirement:** Persist the last non-minimized window logical size (and maximized state, plus clamped position when supported by the windowing backend) in `preferences.json` (`DP1`, `DP2.5`). On startup, clamp restored dimensions strictly within the active monitor's available work area (minimum `1024×680` or display work area if smaller) so windows never open off-screen after monitor disconnects.
 
-#### `EW-B20` — Optional default export folder in saved export defaults `[Core]`
+#### `EW-B19` — Optional default export folder in saved export defaults `[Core]`
 - **Requirement:** Extend existing saved export defaults in `preferences.json` with an optional `default_export_dir: Option<PathBuf>` (`DP2.5`, `U13`). Native export dialogs MUST initialize in `default_export_dir` when set and still existing on disk, falling back silently to the active project directory (or user documents directory for unsaved projects) if the folder was moved or removed.
 
-#### `EW-B21` — In-place variable renaming for all columns in the side Inspector panel `[Core]`
+#### `EW-B20` — In-place variable renaming for all columns in the side Inspector panel `[Core]`
 - **Requirement:** Allow renaming every `MultipleVariables` column (`Continuous`, `Categorical`, `Label`, and `Calculated`) in place inside the side Inspector (`trailing_studio/`) via `table.setTitles`, matching the existing calculated-variable rename field (`DP1`, `DP4.1`, `U13`). Renaming MUST reject duplicate/empty titles inline and update formula/analysis references deterministically.
 
-#### `EW-B22` — Keyboard tab switching and clean multi-project tab management `[Core]`
-- **Requirement:** Enhance the existing multi-project tab strip with standard keyboard navigation (`Ctrl+Tab` / `Ctrl+Shift+Tab`, `Cmd+Shift+]` / `Cmd+Shift+[` on macOS, `Ctrl/Cmd+1..9` for direct tab selection), accessible close buttons with dirty-state dot indicators, and drag/keyboard tab reordering within the window (`DP2.2`, `DP4.1`, `DP7`, `U13`). Explicitly exclude floating/detachable dock-window sprawl.
-
-#### `EW-B23` — Consistent variable-type icons and badges across all analysis variable dropdowns `[Core]`
+#### `EW-B21` — Consistent variable-type icons and badges across all analysis variable dropdowns `[Core]`
 - **Requirement:** Render the unified variable-role glyph and short accessible role label (`Continuous`, `Categorical`, `Label`, `Calculated`) in every analysis variable dropdown/combo box across statistics, ANOVA, survival, regression, multivariate, and fit dialogs, matching the model list (`DP1`, `DP3`, `DP4.4`, `I9.2`).
 
-#### `EW-B24` — Export command in Navigator context menu on every sheet kind `[Core]`
+#### `EW-B22` — Export command in Navigator context menu on every sheet kind `[Core]`
 - **Requirement:** Add **Export…** to the Navigator right-click context menu (`leading_dock/context_menu.rs`) for `DataSheet` (CSV/TSV), `ResultSheet` (CSV/TSV/JSON/Methods Report), and `InfoSheet` (Markdown/Plain Text), matching existing `GraphSheet` and `LayoutSheet` export menu items (`DP1`, `DP2.1`, `U13`).
 
-#### `EW-B25` — Open a saved checkpoint as a separate copy `[Advanced]`
-- **Requirement:** In the Checkpoints / Version History surface, add **Open as Separate Copy** (`project.restoreCheckpointAsCopy`) alongside existing **Restore in Place** and **Delete Checkpoint** actions (`DP4.4`, `DP6`, `U13`). Opening as a copy MUST materialize the checkpoint snapshot into a new unsaved project tab (or prompt to save as a new `.curvebook` path) without altering the current working project's sheets, undo stack, or bound file path.
+#### `EW-B23` — Open a saved checkpoint as a separate copy `[Advanced]`
+- **Requirement:** In the Checkpoints / Version History surface, add **Open as Separate Copy** (`project.restoreCheckpointAsCopy`) alongside existing **Restore in Place** and **Delete Checkpoint** actions (`DP4.4`, `DP6`, `U13`). Opening as a copy MUST materialize the checkpoint snapshot into a new unsaved project window/session (or prompt to save as a new `.curvebook` path) without altering the current working project's sheets, undo stack, or bound file path.
 
-#### `EW-B26` — Batch rename multiple sheets with prefix, suffix, or sequential numbering `[Core]`
+#### `EW-B24` — Batch rename multiple sheets with prefix, suffix, or sequential numbering `[Core]`
 - **Requirement:** When two or more sheets are selected in the Navigator, expose **Rename Selected Sheets…** (`sheet.batchRename`) offering `Add Prefix`, `Add Suffix`, or `Numbered Name` (`<base> 1`, `<base> 2`, … with configurable start index) plus a live before/after preview list (`DP2.4`, `DP4.1`, `U13`). The entire batch rename MUST execute as one atomic, undoable engine transaction with duplicate-title disambiguation.
 
-#### `EW-B27` — Optional preference to reopen previously open projects at launch `[Core]`
-- **Requirement:** Add an opt-in preference `reopen_previous_projects: bool` (default `false`) in `preferences.json` (`DP6`, `DP1`, `DP2.5`). When enabled, clean shutdown records the canonical paths of open saved projects; next launch reopens existing readable files in tab order while surfacing a single non-blocking notice listing any missing/moved paths. Unsaved crash-recovery journals MUST continue to take precedence over normal reopen.
+#### `EW-B25` — Optional preference to reopen previously open projects at launch `[Core]`
+- **Requirement:** Add an opt-in preference `reopen_previous_projects: bool` (default `false`) in `preferences.json` (`DP6`, `DP1`, `DP2.5`). When enabled, clean shutdown records the canonical path(s) of open saved projects; next launch reopens existing readable files in prior session order while surfacing a single non-blocking notice listing any missing/moved paths. Unsaved crash-recovery journals MUST continue to take precedence over normal reopen.
 
-#### `EW-B28` — Save selected sheet families as a new project file `[Core]`
+#### `EW-B26` — Save selected sheet families as a new project file `[Core]`
 - **Requirement:** Provide **Save Selected Families As…** (`project.saveSelectedFamilies`, reachable from File menu and Navigator multi-select context menu) that computes the closed transitive sheet family for the selected sheet(s)—including upstream data sheets, paired info sheets, derived results, graphs, layouts, and referenced embedded image assets—prunes unreferenced assets and dangling references, validates under `ValidationMode::Strict`, and writes a standalone `.curvebook` archive atomically without modifying the open project (`DP6`, `DP4.4`, `U13`).
 
-#### `EW-B29` — Project-wide search across highlight colour, Info notes, and graph text `[Core]`
+#### `EW-B27` — Project-wide search across highlight colour, Info notes, and graph text `[Core]`
 - **Requirement:** Expand `sheet_find_bar.rs` and `curvebook-ui-nav::search_match` so project-wide search indexes and matches:
   1. Sheet highlight colour tag names (localized + canonical English),
   2. `InfoSheet` constant names, values, units, and rich-text note bodies,
@@ -333,109 +322,114 @@ Phase B capabilities ship across `1.x` releases while upholding the `1.x` stabil
   4. `GraphSheet` titles, axis titles, legend titles, and text annotations,
   alongside existing sheet title, ID, kind, and subtitle matching, displaying a short match-context snippet (`DP2.3`, `DP6`, `U13`).
 
-#### `EW-B30` — Subtle visual badge marking analyzable / graphable result tables `[Core]`
+#### `EW-B28` — Subtle visual badge marking analyzable / graphable result tables `[Core]`
 - **Requirement:** Render a restrained, consistent badge (paired icon + tooltip `"Analyzable table — can be graphed or analysed further"` + AccessKit description, `DP3`, `I9.2`) on Navigator rows and Results headers for `ResultSheet`s with `analyzable_data.is_some()` (and never on `ResultProvenance::Imported` snapshots), making chainable transform/summary outputs immediately distinguishable from terminal test summaries (`DP1.2`, `DP3`, `DP6`).
 
-### B3. Analysis Setup Guidance, Controls & Specialist Parameters (`16`: `11` Core + `5` Advanced)
+### B3. Analysis Setup Guidance, Controls & Specialist Parameters (`15`: `10` Core + `5` Advanced)
 
-#### `EW-B31` — Factorial repeated-measures design preview graphic `[Core]`
+#### `EW-B29` — Factorial repeated-measures design preview graphic `[Core]`
 - **Requirement:** Extend the one-way repeated-measures schematic preview to two-way and three-way ANOVA dialogs (`stat_anova_modal/`), dynamically reflecting which factor(s) are matched/repeated across rows or columns vs. independent groups so scientists verify experimental-unit matching visually before running (`DP5`, `U6`, `SP3.1`). Provide a plain-language AccessKit description summarizing the active matching structure (`I9.2`).
 
-#### `EW-B32` — Hide or lock sphericity controls when a within-subject factor has only two levels `[Core]`
+#### `EW-B30` — Hide or lock sphericity controls when a within-subject factor has only two levels `[Core]`
 - **Requirement:** In one-way and factorial repeated-measures ANOVA dialogs, inspect the active within-subject factor level count(s); whenever a within-subject factor has exactly `2` levels (where sphericity holds mathematically, $\hat{\varepsilon} = 1$), hide or lock its sphericity correction control and show one concise muted note (`"Sphericity holds automatically for 2 levels (ε = 1)"`) (`SP4.4`, `DP2.5`, `U6`). Re-enable dynamically if the table grows to $\ge 3$ levels.
 
-#### `EW-B33` — Two-way ANOVA directly from pre-summarized `Mean`, `SD`/`SEM`, and `n` tables `[Core]`
-- **Requirement:** Extend `crates/stats-anova` (`TwoWayAnova`) to run ordinary (non-repeated-measures) two-way ANOVA and post-hoc multiple comparisons directly on `Grouped` tables using `MeanSdN` or `MeanSemN` subcolumns (`U2`, `SP1.1`, `DP2.5`).
-- **Mathematical & error rules:** Reconstruct within-cell sum of squares rigorously from $(M_{rc}, \text{SD}_{rc}, n_{rc})$ ($\text{SS}_{\text{within}} = \sum (n_{rc} - 1)\text{SD}_{rc}^2$, $\text{SD} = \text{SEM}\sqrt{n}$) using Type III / unweighted-means or exact balanced/unbalanced cell-means ANOVA matching raw-data ANOVA to machine tolerance (`D1` oracle required). Refuse repeated-measures/mixed models, non-positive or missing $n_{rc} < 1$, negative SD/SEM, or total error $\text{df} = 0$ with typed `StatsError` diagnostics.
-
-#### `EW-B34` — Compact paired-vs-unpaired schematic preview in two-group test dialog `[Core]`
+#### `EW-B31` — Compact paired-vs-unpaired schematic preview in two-group test dialog `[Core]`
 - **Requirement:** Add a compact vector schematic in `stats_modals/two_group.rs` contrasting **Unpaired** (independent dot clouds) vs **Paired** (subject-connected before–after pairs) that updates immediately as the user toggles design type, paired with an AccessKit textual summary (`DP5`, `SP3.1`, `U6`, `I9.2`).
 
-#### `EW-B35` — Correlation pair selection modes (`All pairs`, `Each vs. Control`, `Each vs. X`) `[Core]`
+#### `EW-B32` — Correlation pair selection modes (`All pairs`, `Each vs. Control`, `Each vs. X`) `[Core]`
 - **Requirement:** Extend `CorrelationSpec` (`crates/stats-multivariate`) and the correlation dialog with an explicit `pair_mode` selector:
   - `AllPairs` *(default)*,
   - `EachAgainstControl { control_column }`, or
   - `EachAgainstX` (on `Xy` tables).
 - **Multiplicity integrity (`SP8.4`):** Adjusted *P* / *q* values MUST adjust strictly over the exact number of requested pairs (never over unrequested pairs), and the result sheet MUST state the selected pair mode and exact family size (`SP8.6`).
 
-#### `EW-B36` — Correlation matrix missing-value handling: `Pairwise` or `Listwise` `[Advanced]`
+#### `EW-B33` — Correlation matrix missing-value handling: `Pairwise` or `Listwise` `[Advanced]`
 - **Requirement:** Add `MissingHandling::{Pairwise, Listwise}` under **Advanced** options in correlation matrix setup (`crates/stats-multivariate`, `SP5.2`, `DP2.4`).
 - **Behavior:** `Pairwise` *(default)* uses all complete pairs per cell and reports per-pair $N$. `Listwise` restricts all correlations to rows complete across every selected variable, guaranteeing a common $N$ and positive-semidefinite correlation matrix, and reports total rows vs. complete-case rows explicitly (`SP5.2`).
 
-#### `EW-B37` — Multifactor control comparisons against a single reference control cell `[Core]`
+#### `EW-B34` — Multifactor control comparisons against a single reference control cell `[Core]`
 - **Requirement:** Extend factorial ANOVA control comparisons (`FactorialAnovaSpec`) to accept either a factor level OR a single `(RowLevel, ColLevel)` reference cell (persisted with stable `level_numbering` references per schema v16+) for Dunnett and Holm-against-control comparisons (`SP8.4`, `U5`). Report the exact reference cell label and family size (`SP8.6`).
 
-#### `EW-B38` — Reuse preselected-pair chip selector with counter in Nested ANOVA `[Core]`
+#### `EW-B35` — Reuse preselected-pair chip selector with counter in Nested ANOVA `[Core]`
 - **Requirement:** Wire the existing preselected-pair chip selector with live comparison counter (`N pairs selected`) from One-Way ANOVA into Nested ANOVA post-hoc setup (`stats_modals/nested_row_t.rs` / `stat_anova_modal/`), enabling pre-specified contrasts consistently across ANOVA dialogs (`SP8.4`, `DP1`, `U3`).
 
-#### `EW-B39` — Factorial simple effects: restrict to chosen conditioning levels `[Advanced]`
+#### `EW-B36` — Factorial simple effects: restrict to chosen conditioning levels `[Advanced]`
 - **Requirement:** Allow users running factorial simple-effects comparisons to select a specific subset of conditioning levels of the other factor(s) (under **Advanced** / simple-effects scope) rather than computing every combination (`SP8.4`, `DP2.4`). Multiplicity adjustment and family-size reporting MUST match the exact selected simple-effects family (`SP8.6`).
 
-#### `EW-B40` — Uncorrected Fisher's LSD in factorial ANOVA (behind FWER defaults, labelled) `[Advanced]`
+#### `EW-B37` — Uncorrected Fisher's LSD in factorial ANOVA (behind FWER defaults, labelled) `[Advanced]`
 - **Requirement:** Expose the engine's existing unadjusted Fisher's LSD option in the factorial ANOVA post-hoc selector (`stat_params_tabs.rs`) grouped clearly below FWER defaults (`Tukey HSD`, `Dunnett`, `Holm–Šídák`, `Holm–Bonferroni`; `SP8.4`, `R34.7`).
 - **Transparency (`SP8.6`, `SPD17`):** Results MUST explicitly label Fisher's LSD as unadjusted, label confidence intervals as **marginal (individual)** rather than simultaneous, and report the expected number of false positives under the universal null ($m \cdot \alpha$).
 
-#### `EW-B41` — Equation picker: concise description, usage tip, and shape preview graph `[Core]`
+#### `EW-B38` — Equation picker: concise description, usage tip, and shape preview graph `[Core]`
 - **Requirement:** Enrich built-in model metadata in `curvebook-fit-models` and the desktop equation picker (`fit_modal/model_data.rs`) so selecting any equation displays:
   1. Concise plain-language model description (`1–2` sentences),
   2. Practical usage tip (assumptions / parameter interpretation / when to prefer), and
   3. Deterministic shape preview curve rendered from canonical representative parameters (`DP5`, `U8`, `DP4.3`).
 - **i18n & zero-bloat:** Descriptions and tips MUST be externalized through `catalog.tsv` (with English canonical fallback); preview rendering MUST stay lightweight and cached per equation ID.
 
-#### `EW-B42` — Nonlinear fit: in-dialog prompt for blank required-constant constraints `[Core]`
+#### `EW-B39` — Nonlinear fit: in-dialog prompt for blank required-constant constraints `[Core]`
 - **Requirement:** Whenever a selected built-in or user equation declares a required constant parameter (e.g., radioligand concentration `HotNM` or known `Km`) whose value is still blank, the Nonlinear Fit dialog (`fit_modal/constrain_initial.rs`) MUST highlight that parameter row inline with a clear prompt (`"Required constant — enter a value or hook an Info constant"`) and keep the primary **Run Fit** button disabled with an explicit `disabled_reason` until supplied (`SP10.4`, `U6`, `I4.7`).
 
-#### `EW-B43` — Nonlinear fit variable picker: search and Continuous/Categorical type filter `[Core]`
+#### `EW-B40` — Nonlinear fit variable picker: search and Continuous/Categorical type filter `[Core]`
 - **Requirement:** Add a live search box and compact type filter chips (`All`, `Continuous`, `Categorical`) to the fit variable picker (`fit_modal/model_data.rs`), preserving selected assignments across filter changes (`DP2.3`, `U8`).
 
-#### `EW-B44` — Nonlinear fit: expose ROUT `Q` aggressiveness under Advanced outlier settings `[Advanced]`
+#### `EW-B41` — Nonlinear fit: expose ROUT `Q` aggressiveness under Advanced outlier settings `[Advanced]`
 - **Requirement:** Expose the engine's existing ROUT `fdr_q_percent` parameter (validated in `(0.0, 100.0)`, default `1.0%`) inside **Advanced › Outlier Identification** (`fit_modal/range_weight.rs`, `R34.7`, `DP2.4`), paired with the `SP5.5` caveat noting false-flag rates on clean Gaussian data and displaying a non-default indicator whenever `Q != 1%` (`DP2.5`).
 
-#### `EW-B45` — Nonlinear fit: expose `1/X` weighting alongside `1/X²` `[Advanced]`
+#### `EW-B42` — Nonlinear fit: expose `1/X` weighting alongside `1/X²` `[Advanced]`
 - **Requirement:** Expose the engine's existing `WeightingScheme::InverseX` alongside `InverseXSquared`, `InverseY`, and `InverseYSquared` in `fit_modal/range_weight.rs` (standard in bioanalytical calibration curves; `R34.7`, `DP2.4`), guarding `X == 0` rows cleanly per existing fit weighting rules.
 
-#### `EW-B46` — Explicit `Re-simulate with New Seed` action for simulations `[Core]`
+#### `EW-B43` — Explicit `Re-simulate with New Seed` action for simulations `[Core]`
 - **Requirement:** Provide a dedicated **Re-simulate with New Seed** command (`analysis.resimulateNewSeed`, exposed as a results-toolbar button, menu entry, and keyboard shortcut on simulation `ResultSheet`s) that draws a fresh unpredictable JS-safe seed (`1..=2^53−1`), writes it into the simulation spec in an undoable transaction, and recomputes (`SP8.7`, `DP4.1`).
 - **Determinism boundary (`SP8.1`):** Standard **Recalculate All** (`project.recalculate`) MUST continue to reuse the stored seed deterministically and MUST NEVER draw a fresh seed silently.
 
 ### B4. Everyday Graph Editing, Multi-Table Plotting & Canvas Ergonomics (`7` Core)
 
-#### `EW-B47` — Multi-line editable axis and graph titles directly on canvas `[Core]`
+#### `EW-B44` — Multi-line editable axis and graph titles directly on canvas `[Core]`
 - **Requirement:** Inline canvas editing of graph titles and axis titles (`canvas_view/`) MUST support explicit line breaks (`Shift+Enter` inserts `\n`, `Enter` or `Cmd/Ctrl+Enter` commits depending on single/multi-line convention documented consistently with text boxes; `Escape` cancels) and update compiled chart typography layout cleanly (`curvebook-chart-core`, `curvebook-text`) so multi-line scientific quantities and units never collide with tick labels (`F3.2`, `DP1`, `DP2.5`).
 
-#### `EW-B48` — Automatically propagate predictor variable name to X-axis title on multivariable graphs `[Core]`
+#### `EW-B45` — Automatically propagate predictor variable name to X-axis title on multivariable graphs `[Core]`
 - **Requirement:** When creating a new `MultipleVariables` graph or binding/changing its X predictor column while the X-axis title has not been manually customized by the user, CurveBook MUST automatically populate the X-axis title from the bound predictor column's title (matching XY and Grouped tables; `F3.2`, `VP6.3`, `DP2.5`). Once manually edited by the user, automatic propagation MUST NOT overwrite the custom title.
 
-#### `EW-B49` — Add, remove, replace, and reorder graph data sets directly in desktop `[Core]`
+#### `EW-B46` — Add, remove, replace, and reorder graph data sets directly in desktop `[Core]`
 - **Requirement:** In the graph Inspector (`trailing_studio/graph_inspector/`) and Format Graph dialog, provide complete desktop series management independent of source table order:
-  - **Add Data Set…** (from the same or another compatible table, see `EW-B53`),
+  - **Add Data Set…** (from the same or another compatible table, see `EW-B50`),
   - **Replace Data Set…** (swapping the underlying series binding while preserving existing visual styling overrides),
   - **Remove Data Set**, and
   - **Reorder** via drag-and-drop handle plus keyboard `Move Up` / `Move Down` buttons (`DP2.5`, `U13`, `VP2.4`, `I9.1`).
 - **Single source of truth:** All mutations dispatch via `graph.setSpec` / `graph.setSeries` without mutating source `DataSheet`s.
 
-#### `EW-B50` — Hover tooltips showing row, column, and exact cell value on heatmaps `[Core]`
+#### `EW-B47` — Hover tooltips showing row, column, and exact cell value on heatmaps `[Core]`
 - **Requirement:** On heatmap graphs (`canvas_view/`), hovering the pointer over a rendered heatmap cell MUST display a crisp, non-occluding tooltip showing:
   1. Row label,
   2. Column label, and
   3. Exact formatted cell value (or `"Missing"` / `"Excluded"` status) (`VP1.4`, `DP1.2`, `DP2.5`).
 - **Performance & accessibility:** Hit-testing MUST resolve in $O(1)$ grid math from compiled heatmap scene bounds without re-compiling the chart per mouse move; keyboard focus traversal SHOULD expose cell readouts cleanly.
 
-#### `EW-B51` — Object-targeted right-click context menus on graph canvases `[Core]`
+#### `EW-B48` — Object-targeted right-click context menus on graph canvases `[Core]`
 - **Requirement:** Right-clicking on a rendered graph canvas (`canvas_view/`) MUST hit-test the object under the pointer and surface a concise, object-targeted context menu (`DP1.2`, `DP2.1`, `U13`) covering:
   - **Axis / tick region:** Format Axis…, Switch Scale (Linear / Log10), Add/Remove Axis Break;
   - **Graph or axis title:** Edit Title, Reset to Auto Title;
   - **Legend:** Legend Position, Reverse Legend Order, Hide Legend;
-  - **Data set / point:** Format Data Set…, Format This Point…, Reset All Point Formatting (`EW-A21`), Go to Source Data Table (`drill_back`);
+  - **Data set / point:** Format Data Set…, Format This Point…, Reset All Point Formatting (canonically specified in [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md) `FIG-A11`), Go to Source Data Table (`drill_back`);
   - **Empty plot background:** Existing graph-level actions (Copy Graph, Apply Style From…, Export Figure…).
 - **No chrome bloat:** Every context-menu entry MUST delegate to an existing registered `UI_COMMANDS` / `Session::execute` command (single source of truth).
 
-#### `EW-B52` — Auto-built two-factor grouped summary graph directly from tidy `MultipleVariables` data `[Core]`
+#### `EW-B49` — Auto-built two-factor grouped summary graph directly from tidy `MultipleVariables` data `[Core]`
 - **Requirement:** Extend `MultivariatePlotMode::CategoricalSummary` and automatic graph initialization (`crates/chart`, `crates/doc`, `graph_modals/`) to accept a primary categorical X variable **plus** an optional second categorical grouping factor (`group_by` / hue sub-cluster within each X category), automatically drawing grouped beeswarm points + mean/95% CI crossbars (per `SP2.2`, `VP1.1`, `VP2.4`, `DP1.1`) directly from tidy long-format data without manual wide-table pivoting.
 
-#### `EW-B53` — Expose multi-table data series plotting in desktop `[Core]`
-- **Requirement:** Expose the engine's existing multi-table `SeriesSource` support in the desktop **Add Data Set to Graph…** picker (`EW-B49`), listing compatible `DataSheet`s and analyzable `ResultSheet`s across the open project with clear sheet-name disambiguation (`"Plate 1 · Drug A"` vs `"Plate 2 · Drug A"`) (`VP8.2`, `DP6`, `DP2.5`).
+#### `EW-B50` — Expose multi-table data series plotting in desktop `[Core]`
+- **Requirement:** Expose the engine's existing multi-table `SeriesSource` support in the desktop **Add Data Set to Graph…** picker (`EW-B46`), listing compatible `DataSheet`s and analyzable `ResultSheet`s across the open project with clear sheet-name disambiguation (`"Plate 1 · Drug A"` vs `"Plate 2 · Drug A"`) (`VP8.2`, `DP6`, `DP2.5`).
 - **Dependency tracking:** Adding a series from another sheet MUST register the cross-sheet edge in `curvebook-engine`'s DAG so upstream edits invalidate the graph and the Navigator Family pane displays every contributing source table (`DP6`, Cognitive Dimension *Hidden dependencies*).
+
+### B5. Headless CLI Batch Aggregation (`1` Headless)
+
+#### `EW-B51` — CLI batch command to aggregate results across multiple files or analyses into one provenance-preserving table `[Headless]`
+- **Requirement:** Provide an additive `After 1.0` (`1.x`) headless CLI subcommand and batch-manifest step (`curvebook-cli aggregate` / engine command `project.aggregateResults`) that reads selected `ResultSheet` tabs, named rows/metrics, or hooked scalar keys across:
+  - multiple `.curvebook` / `.curvebook.d/` files under `--workdir`, or
+  - multiple matching analyses within a single project,
+  and emits a single tidy `MultipleVariables` (or `Column`) `DataSheet` inside an output `.curvebook` project and/or delimited `.csv`/`.tsv`/`.json` file (`DP1.2`, `SP8.1`, `U13`).
+- **Provenance & determinism:** Every aggregated row MUST include explicit provenance columns (`source_file` as basename-only relative to `--workdir`, `analysis_title`, `analysis_kind`, `result_tab`, and `result_status`). Files MUST process in deterministic canonical path order; stale or failed analyses MUST be flagged explicitly in `result_status` rather than silently omitted; paths MUST obey `WorkdirGuard` confinement (`CliError::PathEscape`, exit code `2`).
 
 ---
 
@@ -447,44 +441,44 @@ Every capability MUST obey CurveBook's strict layered architecture (`docs/archit
 
 | Layer | Crate(s) | Owned Responsibilities for This Specification |
 |---|---|---|
-| **L0** | `curvebook-platform` | Atomic writes (`write_atomic`) for `Save a Copy`, `Save Selected Families`, `preferences.json`, and CSV/TSV/JSON exports; `WorkdirGuard` path confinement for CLI `aggregate` and subset exports. |
+| **L0** | `curvebook-platform` | Atomic writes (`write_atomic`) for `Save a Copy`, `Save Selected Families`, `preferences.json`, and CSV/TSV/JSON exports; `WorkdirGuard` path confinement for CLI `aggregate` (`EW-B51`) and subset exports (`EW-A21`, `EW-A22`). |
 | **L1** | `curvebook-doc` | Additive fields on `TwoGroupSpec` (`difference_direction`, `subject_variable`), `RocSpec` (`abnormal_direction`), `CorrelationSpec` (`pair_mode`, `missing_handling`), `FactorialAnovaSpec` (control cell, simple-effects conditioning subset), `ImportFilterSpec` (`excluded_sentinels`), `MathTransformPreset` (`Exp2`, `Power`), `NormalizeAnchor::OwnColumnMean`, `MultivariateGraphEncoding` (2nd categorical factor), and optional grid column-width metadata. |
 | **L2** | `curvebook-transform`, `curvebook-transform-formula`, `curvebook-transform-curve` | Formula parser byte/char error spans (`EW-A11`), `Exp2`/`Power`/`OwnColumnMean` transforms (`EW-B01`–`EW-B08`), row-title carry-through on interpolation & Extract (`EW-A03`, `EW-B09`), complete-rows filter (`EW-B11`). |
-| **L2** | `curvebook-stats-anova`, `curvebook-stats-categorical`, `curvebook-stats-multivariate`, `curvebook-stats` | Two-way ANOVA from `MeanSdN`/`MeanSemN` (`EW-B33`), uniform subtraction-direction handling (`EW-A15`), tidy Subject-ID pairing (`EW-A18`), ROC pre-specified direction (`EW-A20`), correlation pair modes & listwise handling (`EW-B35`, `EW-B36`), factorial control cell & simple-effects conditioning (`EW-B37`, `EW-B39`). |
-| **L2** | `curvebook-fit-models`, `curvebook-fit` | Built-in equation descriptions, usage tips, and representative preview parameter sets (`EW-B41`); required-constant metadata query (`EW-B42`); DSL error offset spans (`EW-A11`). |
-| **L2** | `curvebook-chart-core`, `curvebook-chart` | Multi-line title shaping/layout (`EW-B47`), heatmap cell spatial index for $O(1)$ hover hit-testing (`EW-B50`), two-factor tidy categorical summary compilation (`EW-B52`), deterministic equation shape-preview scene (`EW-B41`). |
-| **L3** | `curvebook-format-core`, `curvebook-format` | `table.exportCsv` excluded-value modes, header toggle, range slicing, and transpose (`EW-A08`, `EW-A09`, `EW-A25`); `analysis.exportCsv`/`exportJson` row/column subsetting (`EW-A24`); versioned `preferences.json` fields (`ThemePreference::System`, window geometry, `default_export_dir`, `reopen_previous_projects`) and schema migrations (`MIGRATION_STEPS`, `PREFERENCES_MIGRATION_STEPS`). |
-| **L5** | `curvebook-engine` | `Session::execute` commands, undo transactions, DAG edges for multi-table graphs (`EW-B53`), `project.saveCopy`, `project.saveSelectedFamilies`, `project.restoreCheckpointAsCopy`, `project.aggregateResults`, `sheet.batchRename`, `analysis.resimulateNewSeed`, `graph.resetAllPointFormatting`, and updated parameter schemas (`docs/commands.md`). |
-| **L5** | `curvebook-ui-nav` | `UI_COMMANDS` registry with verified `HeadlessReach`, expanded project-wide search index (`EW-B29`), shared variable/function search matching (`EW-A12`, `EW-A14`, `EW-B43`). |
-| **L6** | `curvebook-ui-os`, `curvebook-ui-kit`, `curvebook-ui-egui`, `curvebook-mcp` | Native `.txt` file-picker filters (`EW-A04`), OS appearance listener (`EW-B18`), data-grid column resize/auto-fit (`EW-A01`, `EW-A02`), Import Preview type badges & sentinels (`EW-A05`, `EW-A06`), formula overwrite modal/caret/autocomplete (`EW-A10`–`EW-A12`, `EW-B12`), shared analysis widgets (`ConfidenceLevelControl`, subtraction direction, role badges, design schematics, `EW-A13`–`EW-A20`, `EW-B31`–`EW-B45`), graph context menus/tooltips/subset formatting/series manager (`EW-A21`, `EW-A22`, `EW-B47`–`EW-B53`), Navigator badges & batch rename (`EW-B24`–`EW-B30`), and MCP tool parity. |
-| **L7** | `apps/curvebook`, `apps/curvebook-cli` | Window geometry persistence (`EW-B19`), multi-project tab shortcuts & Close Project (`EW-B17`, `EW-B22`), reopen-at-launch (`EW-B27`), CLI `aggregate` & subset export flags (`EW-A23`–`EW-A25`). |
+| **L2** | `curvebook-stats-anova`, `curvebook-stats-categorical`, `curvebook-stats-multivariate`, `curvebook-stats` | Uniform subtraction-direction handling (`EW-A15`), shared `[0.01, 99.99]` confidence-level validation helper (`EW-A16`), tidy Subject-ID pairing (`EW-A18`), ROC pre-specified direction (`EW-A20`), correlation pair modes & listwise handling (`EW-B32`, `EW-B33`), factorial control cell & simple-effects conditioning (`EW-B34`, `EW-B36`). |
+| **L2** | `curvebook-fit-models`, `curvebook-fit` | Built-in equation descriptions, usage tips, and representative preview parameter sets (`EW-B38`); required-constant metadata query (`EW-B39`); DSL error offset spans (`EW-A11`). |
+| **L2** | `curvebook-chart-core`, `curvebook-chart` | Multi-line title shaping/layout (`EW-B44`), heatmap cell spatial index for $O(1)$ hover hit-testing (`EW-B47`), two-factor tidy categorical summary compilation (`EW-B49`), deterministic equation shape-preview scene (`EW-B38`). |
+| **L3** | `curvebook-format-core`, `curvebook-format` | `table.exportCsv` excluded-value modes, header toggle, range slicing, and transpose (`EW-A08`, `EW-A09`, `EW-A22`); `analysis.exportCsv`/`exportJson` row/column subsetting (`EW-A21`); versioned `preferences.json` fields (`ThemePreference::System`, window geometry, `default_export_dir`, `reopen_previous_projects`) and schema migrations (`MIGRATION_STEPS`, `PREFERENCES_MIGRATION_STEPS`). |
+| **L5** | `curvebook-engine` | `Session::execute` commands, undo transactions, DAG edges for multi-table graphs (`EW-B50`), `project.saveCopy`, `project.saveSelectedFamilies`, `project.restoreCheckpointAsCopy`, `project.aggregateResults`, `sheet.batchRename`, `analysis.resimulateNewSeed`, and updated parameter schemas (`docs/commands.md`). |
+| **L5** | `curvebook-ui-nav` | `UI_COMMANDS` registry with verified `HeadlessReach`, expanded project-wide search index (`EW-B27`), shared variable/function search matching (`EW-A12`, `EW-A14`, `EW-B40`). |
+| **L6** | `curvebook-ui-os`, `curvebook-ui-kit`, `curvebook-ui-egui`, `curvebook-mcp` | Native `.txt` file-picker filters (`EW-A04`), OS appearance listener (`EW-B17`), data-grid column resize/auto-fit (`EW-A01`, `EW-A02`), Import Preview type badges & sentinels (`EW-A05`, `EW-A06`), formula overwrite modal/caret/autocomplete (`EW-A10`–`EW-A12`, `EW-B12`), shared analysis widgets (`ConfidenceLevelControl`, subtraction direction, role badges, design schematics, `EW-A13`–`EW-A20`, `EW-B29`–`EW-B42`), graph context menus/tooltips/series manager (`EW-B44`–`EW-B50`), Navigator badges & batch rename (`EW-B22`–`EW-B28`), and MCP tool parity. |
+| **L7** | `apps/curvebook`, `apps/curvebook-cli` | Window geometry persistence (`EW-B18`), reopen-at-launch (`EW-B25`), CLI subset export flags (`EW-A21`, `EW-A22`) & CLI `aggregate` (`EW-B51`). |
 
 ### 5.2 Headless Engine Command & `HeadlessReach` Contract
 
-All document, analysis, transform, and graph mutations MUST route through `Session::execute` (`crates/engine/src/cmd/mod.rs`) and regenerate `docs/commands.md` via `cargo xtask commands`. UI commands in `crates/ui-nav/src/ui_commands/mod.rs` MUST declare accurate `HeadlessReach`:
+All document, analysis, transform, and graph mutations MUST route through `Session::execute` (`crates/engine/src/cmd/mod.rs`) and regenerate `docs/commands.md` via `cargo xtask commands`. Every front-end UI command registered in `crates/ui-nav/src/ui_commands/mod.rs` MUST declare an exact `HeadlessReach` variant from `crates/ui-nav/src/ui_commands/types.rs` (`HeadlessReach::Engine(&[...])`, `HeadlessReach::Partial(&[...])`, `HeadlessReach::NeedsWindow`, `HeadlessReach::NeedsOsService`, or `HeadlessReach::EngineGap`, with shipped engine-backed commands never left as `HeadlessReach::EngineGap` and OS-service actions such as native clipboard/print/browser launches classified as `HeadlessReach::NeedsOsService`):
 
-| Command ID | Status | Scope / Key Parameters | `HeadlessReach` |
+| Command ID | Release Status | Scope / Key Parameters | `HeadlessReach` (`crates/ui-nav/src/ui_commands/types.rs`) |
 |---|---|---|---|
-| `project.saveCopy` | **New (Phase A)** | `{ path, format?: "curvebook" \| "curvebook.d" }` — atomic snapshot without rebinding active path (`EW-A07`) | Direct engine/CLI/MCP |
-| `project.aggregateResults` | **New (Phase A)** | `{ sources[], sheet_title, tab, metrics?, rows?, columns?, workdir_relative }` — multi-file / multi-analysis aggregation (`EW-A23`) | Direct engine/CLI/MCP |
-| `table.exportCsv` | **Extended (Phase A)** | Add `excluded_mode: "marked" \| "blank" \| "plain_value"`, `include_column_titles: bool`, `row_range?`, `col_range?`, `cell_range?`, `transpose: bool` (`EW-A08`, `EW-A09`, `EW-A25`) | Direct engine/CLI/MCP |
-| `analysis.exportCsv` / `analysis.exportJson` | **Extended (Phase A)** | Add `rows?` (indices/ranges/labels), `columns?` (indices/ranges/headers) (`EW-A24`) | Direct engine/CLI/MCP |
-| `table.importCsv` / `table.paste` | **Extended (Phase A)** | Add `excluded_sentinels: Vec<String>` alongside `missing_sentinels`, explicit per-column `column_roles?` overrides (`EW-A05`, `EW-A06`) | Direct engine/CLI/MCP |
-| `table.setCalculatedVariable` | **Extended (Phase A)** | Add `overwrite_entered: bool` guard against unintentional entered-data overwrite (`EW-A10`) | Direct engine/CLI/MCP |
-| `graph.resetAllPointFormatting` | **New (Phase A)** | `{ sheet_id }` — clears all per-point overrides on a graph in one undo step (`EW-A21`) | Direct engine/CLI/MCP |
-| `graph.setSeries` | **Extended (Phase A/B)** | Accept `series_indices: Vec<usize>` batch patch (`EW-A22`) and add/remove/replace/reorder operations (`EW-B49`, `EW-B53`) | Direct engine/CLI/MCP |
-| `project.restoreCheckpointAsCopy` | **New (Phase B)** | `{ checkpoint_id, target_path? }` — opens checkpoint snapshot cleanly without mutating live project (`EW-B25`) | Direct engine/CLI/MCP |
-| `project.saveSelectedFamilies` | **New (Phase B)** | `{ sheet_ids[], path }` — closed-family subset export (`EW-B28`) | Direct engine/CLI/MCP |
-| `sheet.batchRename` | **New (Phase B)** | `{ sheet_ids[], mode: "prefix" \| "suffix" \| "numbered", text, start_index? }` (`EW-B26`) | Direct engine/CLI/MCP |
-| `analysis.resimulateNewSeed` | **New (Phase B)** | `{ sheet_id }` — draws fresh JS-safe seed, records it, recomputes (`EW-B46`) | Direct engine/CLI/MCP |
-| `table.setSubcolumnTitles` | **Extended (Phase B)** | Add `shared_across_datasets: bool` across `Xy`, `Column`, `Grouped`, `Nested` (`EW-B14`) | Direct engine/CLI/MCP |
-| `table.setScientificFormat` | **New (Phase B)** | `{ sheet_id, target: "x" \| "columns" \| "ranges", enabled: bool }` — display-only scientific notation (`EW-B15`) | Direct engine/CLI/MCP |
-| `ui.closeProject`, `ui.autoFitColumns`, `ui.nextProjectTab`, `ui.prevProjectTab` | **UI-only (Phase A/B)** | View/window lifecycle actions with no document-model mutation (`EW-A02`, `EW-B17`, `EW-B22`) | `UiOnly` (explicitly documented rationale) |
+| `project.saveCopy` | **New (Before 1.0)** | `{ path, format?: "curvebook" \| "curvebook.d" }` — atomic snapshot without rebinding active path (`EW-A07`) | `HeadlessReach::Engine(&["project.saveCopy"])` |
+| `table.exportCsv` | **Extended (Before 1.0)** | Add `excluded_mode: "marked" \| "blank" \| "plain_value"`, `include_column_titles: bool`, `row_range?`, `col_range?`, `cell_range?`, `transpose: bool` (`EW-A08`, `EW-A09`, `EW-A22`) | `HeadlessReach::Engine(&["table.exportCsv"])` |
+| `analysis.exportCsv` / `analysis.exportJson` | **Extended (Before 1.0)** | Add `rows?` (indices/ranges/labels), `columns?` (indices/ranges/headers) (`EW-A21`) | `HeadlessReach::Engine(&["analysis.exportCsv", "analysis.exportJson"])` |
+| `table.importCsv` / `table.paste` | **Extended (Before 1.0)** | Add `excluded_sentinels: Vec<String>` alongside `missing_sentinels`, explicit per-column `column_roles?` overrides (`EW-A04`, `EW-A05`, `EW-A06`) | `HeadlessReach::Engine(&["table.importCsv", "table.paste"])` |
+| `table.setCalculatedVariable` | **Extended (Before 1.0)** | Add `overwrite_entered: bool` guard against unintentional entered-data overwrite (`EW-A10`) | `HeadlessReach::Engine(&["table.setCalculatedVariable"])` |
+| `ui.autoFitColumns` | **New (Before 1.0)** | Viewport column-width auto-fit with no semantic document-model mutation (`EW-A02`) | `HeadlessReach::NeedsWindow` |
+| `graph.setSeries` | **Extended (After 1.0)** | Add/remove/replace/reorder operations and cross-sheet `SeriesSource` bindings (`EW-B46`, `EW-B50`) | `HeadlessReach::Engine(&["graph.setSeries"])` |
+| `project.restoreCheckpointAsCopy` | **New (After 1.0)** | `{ checkpoint_id, target_path? }` — opens checkpoint snapshot cleanly without mutating live project (`EW-B23`) | `HeadlessReach::Engine(&["project.restoreCheckpointAsCopy"])` |
+| `project.saveSelectedFamilies` | **New (After 1.0)** | `{ sheet_ids[], path }` — closed-family subset export (`EW-B26`) | `HeadlessReach::Engine(&["project.saveSelectedFamilies"])` |
+| `sheet.batchRename` | **New (After 1.0)** | `{ sheet_ids[], mode: "prefix" \| "suffix" \| "numbered", text, start_index? }` (`EW-B24`) | `HeadlessReach::Engine(&["sheet.batchRename"])` |
+| `analysis.resimulateNewSeed` | **New (After 1.0)** | `{ sheet_id }` — draws fresh JS-safe seed, records it, recomputes (`EW-B43`) | `HeadlessReach::Engine(&["analysis.resimulateNewSeed"])` |
+| `table.setSubcolumnTitles` | **Extended (After 1.0)** | Add `shared_across_datasets: bool` across `Xy`, `Column`, `Grouped`, `Nested` (`EW-B14`) | `HeadlessReach::Engine(&["table.setSubcolumnTitles"])` |
+| `table.setScientificFormat` | **New (After 1.0)** | `{ sheet_id, target: "x" \| "columns" \| "ranges", enabled: bool }` — display-only scientific notation (`EW-B15`) | `HeadlessReach::Engine(&["table.setScientificFormat"])` |
+| `project.aggregateResults` | **New (After 1.0)** | `{ sources[], sheet_title, tab, metrics?, rows?, columns?, workdir_relative }` — multi-file / multi-analysis aggregation (`EW-B51`) | `HeadlessReach::Engine(&["project.aggregateResults"])` |
+| `ui.navigator.exportSheet` | **New (After 1.0)** | Sheet-kind export launcher from Navigator context menu orchestrating native file dialog + engine export (`EW-B22`) | `HeadlessReach::Partial(&["table.exportCsv", "analysis.exportCsv", "analysis.exportJson", "result.generateReport"])` |
 
 ### 5.3 Schema, Preferences & Migration Discipline
 
-1. **Pre-1.0 schema consolidation:** Phase A persisted fields (`TwoGroupSpec::{difference_direction, subject_variable}`, `RocSpec::abnormal_direction`, `ImportFilterSpec::excluded_sentinels`) MUST land in a single clean `VersionStep` before the `v1.0.0-rc.1` freeze (`R14.9`), with `serde(default)` backwards-compatible migration preserving historical behavior on reopened older files (`SP4.3`).
-2. **1.x additive stability:** Phase B persisted fields (`MathTransformPreset::{Exp2, Power}`, `NormalizeAnchor::OwnColumnMean`, `CorrelationSpec::{pair_mode, missing_handling}`, `FactorialAnovaSpec` control-cell & simple-effects conditioning, two-factor `CategoricalSummary`) MUST use additive optional serialization so existing `1.0` files open identically without mutation; whenever a new serialized variant requires a schema bump, increment `CURRENT_SCHEMA_VERSION`, append to `MIGRATION_STEPS`, add compat fixtures, and regenerate `docs/schemas/*.schema.json` via `cargo xtask schemas`.
+1. **Before 1.0 (`Pre-1.0`) schema consolidation:** Phase A persisted fields (`TwoGroupSpec::{difference_direction, subject_variable}`, `RocSpec::abnormal_direction`, `ImportFilterSpec::excluded_sentinels`) MUST land in a single clean `VersionStep` before the `v1.0.0-rc.1` freeze (`R14.9`), with `serde(default)` backwards-compatible migration preserving historical behavior on reopened older files (`SP4.3`).
+2. **After 1.0 (`1.x`) additive stability:** Phase B persisted fields (`MathTransformPreset::{Exp2, Power}`, `NormalizeAnchor::OwnColumnMean`, `CorrelationSpec::{pair_mode, missing_handling}`, `FactorialAnovaSpec` control-cell & simple-effects conditioning, two-factor `CategoricalSummary`) MUST use additive optional serialization so existing `1.0` files open identically without mutation; whenever a new serialized variant requires a schema bump, increment `CURRENT_SCHEMA_VERSION`, append to `MIGRATION_STEPS`, add compat fixtures, and regenerate `docs/schemas/*.schema.json` via `cargo xtask schemas`.
 3. **Versioned `preferences.json`:** New desktop preferences (`ThemePreference::System`, window geometry, `default_export_dir`, `reopen_previous_projects`) MUST serialize under `PreferencesFile` with `serde(default)` and preserved unknown fields, written exclusively via `curvebook_platform::fs::write_atomic`, and MUST refuse overwriting any `preferences.json` with `format_version > CURRENT_PREFERENCES_VERSION`.
 4. **Validation modes:** Live mutations and saves MUST enforce `ValidationMode::Strict`; project loads and external imports MUST use `ValidationMode::Normalize` ("truncate and warn, never reject" for non-structural metadata).
 
@@ -492,10 +486,10 @@ All document, analysis, transform, and graph mutations MUST route through `Sessi
 
 - **Zero hardcoded UI strings:** Every new label, badge tooltip, warning message, equation description/tip, and `disabled_reason` MUST be added to `crates/i18n/locales/catalog.tsv` (and verified via `cargo xtask ci quick`), preserving room for 2×–3× translation expansion (`DP3`).
 - **Accessibility checklist (`I9.1`–`I9.6`):**
-  - Every role badge (`EW-B23`), analyzable-table badge (`EW-B30`), and schematic preview (`EW-B31`, `EW-B34`) MUST pair graphics with explicit AccessKit labels (`I9.2`).
-  - Disabled controls (e.g., `Reset All Point Formatting` with zero overrides, `Run Fit` with blank required constant) MUST expose `disabled_reason` (`I9.3`).
-  - Formula overwrite modal, `Select Datasets…` popover, autocomplete list, and batch-rename dialog MUST trap focus properly and restore focus on `Escape` (`I9.1`).
-  - Caret-to-error jumps (`EW-A11`), whole-graph point resets (`EW-A21`), and new-seed re-simulations (`EW-B46`) MUST emit `Live::Polite` status announcements (`I9.4`, `I9.6`).
+  - Every role badge (`EW-B21`), analyzable-table badge (`EW-B28`), and schematic preview (`EW-B29`, `EW-B31`) MUST pair graphics with explicit AccessKit labels (`I9.2`).
+  - Disabled controls (e.g., `Run Fit` with blank required constant, `EW-B39`) MUST expose `disabled_reason` (`I9.3`).
+  - Formula overwrite modal, autocomplete list, and batch-rename dialog MUST trap focus properly and restore focus on `Escape` (`I9.1`).
+  - Caret-to-error jumps (`EW-A11`) and new-seed re-simulations (`EW-B43`) MUST emit `Live::Polite` status announcements (`I9.4`, `I9.6`).
 
 ---
 
@@ -510,16 +504,15 @@ Every calculation introduced or extended in L2 crates MUST cite a textbook/peer-
 | Capability | Oracle Verification Target | Tolerance & Edge Cases |
 |---|---|---|
 | **Subtraction direction (`EW-A15`)** | R `t.test` / `wilcox.test` / `emmeans` contrasting `B - A` vs `A - B` | `<= 1e-12` relative agreement; exact sign reversal on difference and reversed CI bounds; ratio inversion `1/r` on ratio tests. |
-| **Decimal confidence levels (`EW-A16`)** | R `t.test(..., conf.level = 0.999)` / `confint` at `90%, 95%, 99.5%, 99.9%` | `<= 1e-10` relative agreement across all test and curve-fit families; rejection of `<= 0` and `>= 100`. |
+| **Decimal confidence levels (`EW-A16`)** | R `t.test(..., conf.level = 0.999)` / `confint` at `90%, 95%, 99.5%, 99.9%` | `<= 1e-10` relative agreement across all test and curve-fit families; rejection of `< 0.01` and `> 99.99` (including `0` and `100`) via the shared validation helper matching `01` `SC-B2.12`. |
 | **Exact binomial $p_0$ (`EW-A17`) & GoF (`EW-A19`)** | R `binom.test(x, n, p = p0)` and `chisq.test(obs, p = exp_prop)` | `<= 1e-12` agreement; non-uniform $p_0 \in \{0.1, 0.25, 0.75\}$ and unequal expected counts/percentages. |
 | **Tidy Subject-ID pairing (`EW-A18`)** | R `t.test(y ~ g, paired = TRUE)` on shuffled longitudinal data | Identical statistic/CI regardless of row permutation; explicit error on duplicate `(subject, group)`; exact dropped-incomplete-subject count. |
 | **ROC pre-specified direction (`EW-A20`)** | R `pROC::roc(..., direction = "<" / ">")` | `<= 1e-12` AUC & DeLong/Newcombe CI agreement; verified non-flipping when observed AUC `< 0.5`. |
-| **Two-way ANOVA from Mean/SD/SEM/n (`EW-B33`)** | R `aov` / `car::Anova(..., type = 3)` on reconstructed raw replicate data matching exact cell $(M, \text{SD}, n)$ | `<= 1e-10` agreement on $F$, $\text{df}$, $\text{SS}$, *P*, and post-hoc contrasts; verified refusal on $n_i < 1$, negative SD, or RM mode. |
-| **Correlation pair modes & listwise (`EW-B35`, `EW-B36`)** | R `cor(..., use = "pairwise.complete.obs" / "complete.obs")` + `p.adjust` | `<= 1e-12` agreement; listwise matrix verified positive-semidefinite; multiplicity family size equals exact selected pair count. |
-| **Factorial control cell, simple effects & Fisher LSD (`EW-B37`, `EW-B39`, `EW-B40`)** | R `emmeans` (`trt.vs.ctrl`, simple effects subset, `adjust = "none"`) | `<= 1e-10` agreement; Fisher LSD verified to report marginal CIs and exact $m \cdot \alpha$ expected false positives. |
+| **Correlation pair modes & listwise (`EW-B32`, `EW-B33`)** | R `cor(..., use = "pairwise.complete.obs" / "complete.obs")` + `p.adjust` | `<= 1e-12` agreement; listwise matrix verified positive-semidefinite; multiplicity family size equals exact selected pair count. |
+| **Factorial control cell, simple effects & Fisher LSD (`EW-B34`, `EW-B36`, `EW-B37`)** | R `emmeans` (`trt.vs.ctrl`, simple effects subset, `adjust = "none"`) | `<= 1e-10` agreement; Fisher LSD verified to report marginal CIs and exact $m \cdot \alpha$ expected false positives. |
 | **Transforms (`Exp2`, `Power K`, `OwnColumnMean`, `EW-B01`–`EW-B08`)** | Exact analytical / Python `numpy` reference including error propagation | `<= 1e-12` values; domain errors produce `Empty` + warning; `OwnColumnMean` records per-column divisor & `SPA18` caveat. |
-| **ROUT `Q` & `1/X` weighting (`EW-B44`, `EW-B45`)** | Existing `crates/fit` pinned oracles across $Q \in \{0.1\%, 1\%, 5\%\}$ and $w_i = 1/X_i$ | Matches headless engine results bit-for-bit; verified refusal/handling at $X = 0$. |
-| **Re-simulate with new seed (`EW-B46`)** | Deterministic seed replay test | `project.recalculate` produces bit-identical output; `analysis.resimulateNewSeed` changes seed (`1..=2^53−1`), persists it, and replays identically after save/reopen. |
+| **ROUT `Q` & `1/X` weighting (`EW-B41`, `EW-B42`)** | Existing `crates/fit` pinned oracles across $Q \in \{0.1\%, 1\%, 5\%\}$ and $w_i = 1/X_i$ | Matches headless engine results bit-for-bit; verified refusal/handling at $X = 0$. |
+| **Re-simulate with new seed (`EW-B43`)** | Deterministic seed replay test | `project.recalculate` produces bit-identical output; `analysis.resimulateNewSeed` changes seed (`1..=2^53−1`), persists it, and replays identically after save/reopen. |
 
 ### 6.2 Hostile-Input `proptest!`, Persistence & Sandbox Verification
 
@@ -530,13 +523,13 @@ Every calculation introduced or extended in L2 crates MUST cite a textbook/peer-
   - Verify `project.saveCopy` leaves active path, dirty state, and recovery journal completely unchanged (`EW-A07`).
   - Verify refusal (`FormatError::UnsupportedSchemaVersion`) when targeting any file with `version > CURRENT`.
   - Verify round-trip `open -> save -> reopen` compat fixtures for all new `VersionStep` migrations.
-- **CLI sandbox & determinism (`apps/curvebook-cli`):** Verify `curvebook-cli aggregate` and subset `export` reject `..` traversal and escaping symlinks outside `--workdir` with `CliError::PathEscape` (exit code `2`), emit bit-identical CSV/TSV/JSON across repeated runs, and preserve full IEEE-754 precision (`SP1.6`).
+- **CLI sandbox & determinism (`apps/curvebook-cli`):** Verify `curvebook-cli aggregate` (`EW-B51`) and subset `export` (`EW-A21`, `EW-A22`) reject `..` traversal and escaping symlinks outside `--workdir` with `CliError::PathEscape` (exit code `2`), emit bit-identical CSV/TSV/JSON across repeated runs, and preserve full IEEE-754 precision (`SP1.6`).
 
 ### 6.3 Five-Stage Human-Path GUI Workflows (`WorkflowRun`), AccessKit & Localization
 
 Every new or changed desktop surface MUST add or extend tests inside its crate's canonical integration suite (`tests/*_suite/main.rs`) covering real human-path interactions (`WorkflowRun` — never `--control` or direct command shortcuts alone):
 
 1. **Grid & Import workflows:** Drag-resizing single and multi-selected columns, double-click & whole-table auto-fit, `.txt` import preview type override + missing/excluded sentinel mapping, and CSV export with `Blank` / `PlainValue` / no-header options.
-2. **Formula & Analysis workflows:** Overwrite-entered-column warning (testing both **Create New Column** and **Overwrite** + Undo), syntax-error caret jump on Unicode formulas, variable search + autocomplete keyboard selection, decimal confidence level (`99.9%`), subtraction direction flip, tidy Subject-ID paired test, two-way ANOVA column factor name, goodness-of-fit expected counts, ROC direction non-flipping, and required-constant prompt blocking submission until resolved.
-3. **Graph & Project workflows:** `Select Datasets…` subset formatting + `Reset All Point Formatting`, heatmap hover tooltip readout, object-targeted canvas context menus, multi-line canvas title editing, multi-table series addition + Family pane lineage verification, `Save a Copy`, `Save Selected Families`, batch sheet rename, project-wide search on colour tags/Info notes/graph text, and `Close Project` preserving the window.
+2. **Formula & Analysis workflows:** Overwrite-entered-column warning (testing both **Create New Column** and **Overwrite** + Undo), syntax-error caret jump on Unicode formulas, variable search + autocomplete keyboard selection, decimal confidence level (`99.9%` within `[0.01, 99.99]`), subtraction direction flip, tidy Subject-ID paired test, two-way ANOVA column factor name, goodness-of-fit expected counts, ROC direction non-flipping, and required-constant prompt blocking submission until resolved.
+3. **Graph & Project workflows:** Heatmap hover tooltip readout, object-targeted canvas context menus, multi-line canvas title editing, multi-table series addition + Family pane lineage verification, `Save a Copy`, `Save Selected Families`, batch sheet rename, and project-wide search on colour tags/Info notes/graph text.
 4. **AccessKit & cross-locale verification:** Capture `ui_screenshot` paired with `ui_inspect` on every modified modal/panel/canvas to verify `I9.1`–`I9.6` roles, labels, focus trapping, `disabled_reason`, and `Live::Polite` announcements, and run cross-locale (`en` vs `de`) geometry checks to ensure zero clipping, overflow, or alignment drift (`R36.9`).
