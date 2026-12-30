@@ -244,7 +244,13 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
         out.tabs.push(int_tab);
     }
 
-    if !is_reml_table && !obs.rows.is_empty() {
+    let is_saturated_fixed_effects = !is_reml_table
+        && !obs.rows.is_empty()
+        && !fac_spec.has_repeated_measures()
+        && result.error_strata.is_empty()
+        && fac_spec.formula.is_none()
+        && fac_spec.max_interaction_order >= obs.factor_levels.len();
+    if is_saturated_fixed_effects {
         append_factorial_residuals(&mut out, &obs.rows, fac_spec.three_way);
     }
 
