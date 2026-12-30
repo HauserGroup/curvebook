@@ -6,7 +6,7 @@
 //! Catches `CB-2110`, `CB-2112`, and all zero-variance / rounding-dust siblings across the engine.
 
 use super::{
-    AuditOpts, ExpectedFinding, MvCol, Report, ViolationKind, audit_result_sheet, create_column_nums, create_column_sheet, create_contingency_sheet,
+    AuditOpts, MvCol, Report, ViolationKind, audit_result_sheet, create_column_nums, create_column_sheet, create_contingency_sheet,
     create_grouped_replicates, create_mv_sheet, create_nested_sheet, create_pow_sheet, create_survival_sheet, create_three_way_grouped_session,
     create_xy_single, create_xy_subcols, new_session, run_allow_failed,
 };
@@ -404,14 +404,7 @@ fn constant_response_two_group_and_multiple_row_tests() {
         }
     }
 
-    const EXPECTED: &[ExpectedFinding] = &[ExpectedFinding {
-        id: "F5b",
-        kind: ViolationKind::FalseSignificance,
-        case: "multiple_row_t_tests/paired/ulp_zero_paired_diff",
-        expected_count: 10,
-        pinned_by: "crates/engine/tests/core_suite/statistical_analyses_and_validation.rs:581-610",
-    }];
-    report.finish_with_expected("constant_response_two_group_and_multiple_row_tests", EXPECTED);
+    report.finish("constant_response_two_group_and_multiple_row_tests");
 }
 
 // ---------------------------------------------------------------------------

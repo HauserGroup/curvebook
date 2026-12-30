@@ -444,6 +444,53 @@ fn audit_nonlinear_lof_wls_poly_homo_and_deming(report: &mut Report) {
             report.push(ViolationKind::ScaleEquivarianceFailure, case_dem, format!("Deming Sy.x underflowed/missing at 1e-165: {syx:?}"));
         }
     }
+
+    // Overdetermined noiseless nonlinear exact fit (`n_distinct_x = 5 > p_free = 2`, `sigma == 0`)
+    // must omit zero-width `[x, x]` parameter and inverse-interpolated CIs/PIs.
+    create_xy_subcols(
+        &mut s,
+        "xy-nl-exact5",
+        "single",
+        None,
+        &[1.0, 2.0, 3.0, 4.0, 5.0, f64::NAN],
+        &[&[&[Some(2.0)], &[Some(4.0)], &[Some(6.0)], &[Some(8.0)], &[Some(10.0)], &[Some(5.0)]]],
+    );
+    let case_ex5 = "diag/fit/nonlinear_overdetermined_noiseless_exact_fit";
+    if let Some(sheet) = require_sheet(
+        run_allow_failed(
+            &mut s,
+            "fit.run",
+            json!({
+                "source_sheet_id": "xy-nl-exact5",
+                "sheet_id": "rex5",
+                "kind": "nonlinear",
+                "equation_id": "straight_line",
+                "profile_likelihood_ci": false,
+                "interpolate_unknowns": true
+            }),
+            case_ex5,
+            report,
+        ),
+        case_ex5,
+        report,
+    ) {
+        audit_result_sheet(&sheet, case_ex5, AuditOpts::basic_hygiene(), report);
+        for (tab_id, row_pat, col_pat) in [
+            ("nonlinear_parameters", "slope", "confidence interval"),
+            ("nonlinear_interpolated", "", "mean-response ci"),
+            ("nonlinear_interpolated", "", "calibration"),
+        ] {
+            if let Some(cell) = require_tab_cell(&sheet, tab_id, row_pat, col_pat, case_ex5, report)
+                && matches!(cell, ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), upper: CiBound::Finite(_) })
+            {
+                report.push(
+                    ViolationKind::InferentialZeroWidthCi,
+                    case_ex5,
+                    format!("noiseless exact fit tab `{tab_id}` col `{col_pat}` emitted finite zero-width CI {cell:?}"),
+                );
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

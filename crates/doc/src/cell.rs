@@ -1042,7 +1042,7 @@ impl SummarizedPoint {
         let sd_sq = sd * sd;
         let ss_within = df_within * sd_sq;
         if !sd.is_finite() || !sd_sq.is_finite() || !df_within.is_finite() || !ss_within.is_finite() || ss_within < 0.0 {
-            return Err(SummaryPointError::NegativeSpread { spread });
+            return Err(SummaryPointError::SpreadOverflow { spread });
         }
         Ok(Some(Self { mean, sd, n, ss_within, df_within }))
     }

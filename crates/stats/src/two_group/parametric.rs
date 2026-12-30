@@ -800,10 +800,9 @@ pub(crate) fn paired_t_test_core(a: &[f64], b: &[f64], alternative: AlternativeH
         return Err(StatsError::DimensionMismatch { expected: a.len(), actual: b.len() });
     }
     let diffs: Vec<f64> = a.iter().zip(b.iter()).map(|(&x, &y)| x - y).collect();
-    // Note: rounding-dust zero-variance filtering on paired differences is intentionally deferred
-    // here (used only by MultipleRowTTests paired parametric) because existing engine test
-    // `audit_7_paired_multiple_row_tests_return_bad_input` (`statistical_analyses_and_validation.rs:581`)
-    // relies on 1-ULP rounding dust in row 1 of `col4`.
+    if a.len() >= 2 && paired_diffs_vary_only_by_rounding(a, b, &diffs) {
+        return Err(StatsError::ZeroVariance { context: "paired t-test differences" });
+    }
     paired_t_test_core_from_diffs(&diffs, "paired t-test differences", alternative)
 }
 

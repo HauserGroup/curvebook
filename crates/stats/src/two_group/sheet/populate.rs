@@ -119,12 +119,20 @@ pub(super) fn populate_unpaired_t_sheet_impl(
             .push_text("Glass's Delta standardizing group", std_grp)
             .push_num(format!("R squared (descriptive){suffix}"), out.effect_sizes.r_squared);
     }
+    let f_label = if is_lognormal { "F-test to compare ln variances (F)" } else { "F-test to compare variances (F)" };
     tab.push_num("t statistic", out.t_statistic)
         .push_num("df", out.df)
         .push_p("P value", out.p_value, p_fmt, alpha)
-        .push_text("Hypothesis alternative", alt_label)
-        .push_num(if is_lognormal { "F-test to compare ln variances (F)" } else { "F-test to compare variances (F)" }, out.f_test.f_statistic)
-        .push_p(format!("F-test P value{suffix}"), out.f_test.p_value, p_fmt, alpha);
+        .push_text("Hypothesis alternative", alt_label);
+    if out.f_test.f_statistic.is_finite() && out.f_test.p_value.is_finite() {
+        tab.push_num(f_label, out.f_test.f_statistic).push_p(format!("F-test P value{suffix}"), out.f_test.p_value, p_fmt, alpha);
+    } else {
+        tab.push_cell(f_label, ResultCell::Empty)
+            .push_cell(format!("F-test P value{suffix}"), ResultCell::Empty)
+            .push_footnote(
+                "Variance F-test is not computable because at least one group has zero variance; refer to Levene's median test in the assumptions checklist.",
+            );
+    }
     if out.alternative != AlternativeHypothesis::TwoSided {
         tab.push_footnote(alternative_footnote(alt_label, if is_lognormal { "0 (and geometric ratio 1)" } else { "0" }));
     }
@@ -172,35 +180,46 @@ fn append_unpaired_checklist(checklist: &mut Vec<ChecklistItem>, out: &UnpairedT
     append_small_sample_note(checklist, &[out.n_a, out.n_b], "per group");
     let assumes_equal_var = !matches!(out.method_label, "Welch's t test" | "Lognormal Welch's t test");
     let levene_opt = if has_raw_replicates { out.levene_median.as_ref() } else { None };
-    let f_rejects = out.f_test.p_value <= alpha;
-    let (diagnostic, statistic, p_value) = match levene_opt {
+    let f_valid = out.f_test.f_statistic.is_finite() && out.f_test.p_value.is_finite();
+    let f_rejects = f_valid && out.f_test.p_value <= alpha;
+    let chosen = match levene_opt {
         Some(levene) if levene.f_statistic.is_finite() && (!assumes_equal_var || !f_rejects) => {
-            ("Levene (median) test", levene.f_statistic, levene.p_value)
+            Some(("Levene (median) test", levene.f_statistic, levene.p_value))
         }
-        _ => ("Variance F-test", out.f_test.f_statistic, out.f_test.p_value),
+        _ if f_valid => Some(("Variance F-test", out.f_test.f_statistic, out.f_test.p_value)),
+        _ => None,
     };
-    let (status, explanation) = match (p_value <= alpha, assumes_equal_var) {
-        (true, true) => (
-            ChecklistStatus::Warn,
-            format!(
-                "{diagnostic} suggests unequal group variances. The reported pooled-variance P value and confidence interval rely on equal variances."
+    if let Some((diagnostic, statistic, p_value)) = chosen {
+        let (status, explanation) = match (p_value <= alpha, assumes_equal_var) {
+            (true, true) => (
+                ChecklistStatus::Warn,
+                format!(
+                    "{diagnostic} suggests unequal group variances. The reported pooled-variance P value and confidence interval rely on equal variances."
+                ),
             ),
-        ),
-        (true, false) => {
-            (ChecklistStatus::Info, format!("{diagnostic} suggests unequal group variances. The Welch calculation allows unequal variances."))
-        }
-        (false, _) => (
+            (true, false) => {
+                (ChecklistStatus::Info, format!("{diagnostic} suggests unequal group variances. The Welch calculation allows unequal variances."))
+            }
+            (false, _) => (
+                ChecklistStatus::Info,
+                format!("No violation detected by the {diagnostic} at the chosen alpha. Small samples can give this check low power."),
+            ),
+        };
+        let p_clause = curvebook_stats_core::common::format_checklist_p_clause("p", p_value);
+        checklist.push(checklist_item(
+            "Variance homogeneity check",
+            status,
+            Some(format!("{diagnostic}: F = {}, {p_clause}", curvebook_math::format_adaptive_scalar(statistic, 4))),
+            explanation,
+        ));
+    } else {
+        checklist.push(checklist_item(
+            "Variance homogeneity check",
             ChecklistStatus::Info,
-            format!("No violation detected by the {diagnostic} at the chosen alpha. Small samples can give this check low power."),
-        ),
-    };
-    let p_clause = curvebook_stats_core::common::format_checklist_p_clause("p", p_value);
-    checklist.push(checklist_item(
-        "Variance homogeneity check",
-        status,
-        Some(format!("{diagnostic}: F = {}, {p_clause}", curvebook_math::format_adaptive_scalar(statistic, 4))),
-        explanation,
-    ));
+            Some(String::from("Variance F-test: not computable (zero-variance group)")),
+            "Variance F-test is not computable because at least one group has zero variance.",
+        ));
+    }
     if !has_raw_replicates {
         checklist.push(checklist_item(
             "Pre-summarized input mode",

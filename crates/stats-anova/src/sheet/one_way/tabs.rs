@@ -236,16 +236,32 @@ pub(crate) fn build_variance_homogeneity_tab(vt: &VarianceHomogeneityResult, is_
                 ],
             );
         }
-        tab.push_row(
-            "Bartlett",
-            [
-                num_cell(vt.bartlett_chi2),
-                num_cell(vt.bartlett_df),
-                ResultCell::Empty,
-                p_cell_at_alpha(vt.bartlett_p, p_fmt, alpha),
-                status(vt.bartlett_p),
-            ],
-        );
+        if vt.bartlett_chi2.is_finite() && vt.bartlett_p.is_finite() {
+            tab.push_row(
+                "Bartlett",
+                [
+                    num_cell(vt.bartlett_chi2),
+                    num_cell(vt.bartlett_df),
+                    ResultCell::Empty,
+                    p_cell_at_alpha(vt.bartlett_p, p_fmt, alpha),
+                    status(vt.bartlett_p),
+                ],
+            );
+        } else {
+            tab.push_row(
+                "Bartlett",
+                [
+                    ResultCell::Empty,
+                    num_cell(vt.bartlett_df),
+                    ResultCell::Empty,
+                    ResultCell::Empty,
+                    text_cell("Not computable (zero within-group variance)"),
+                ],
+            );
+            tab.push_footnote(
+                "Bartlett's test requires positive variance in every group (ln(s^2) is undefined when a group has zero variance); use Brown-Forsythe / Levene's median test instead.",
+            );
+        }
     } else {
         let unavail_status = if is_summary { "Not computable from summary statistics" } else { "Not computable (group n < 2)" };
         tab.push_row(

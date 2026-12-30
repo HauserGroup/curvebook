@@ -175,8 +175,13 @@ pub enum SummaryPointError {
         /// Invalid sample size `N` read from the third subcolumn.
         n: f64,
     },
-    /// Entered spread (`SD`, `SEM`, or `%CV`) is negative or overflows moment reconstruction.
+    /// Entered spread (`SD`, `SEM`, or `%CV`) is negative or non-finite.
     NegativeSpread {
+        /// Offending spread value read from the second subcolumn.
+        spread: f64,
+    },
+    /// Entered spread (`SD`, `SEM`, or `%CV`) overflows `sd` or `ss_within` moment reconstruction.
+    SpreadOverflow {
         /// Offending spread value read from the second subcolumn.
         spread: f64,
     },
@@ -194,6 +199,7 @@ impl fmt::Display for SummaryPointError {
                 write!(f, "pre-summarized sample size N must be an integer >= 1 and <= {}, got {n}", u32::MAX)
             }
             Self::NegativeSpread { spread } => write!(f, "pre-summarized spread must be >= 0, got {spread}"),
+            Self::SpreadOverflow { spread } => write!(f, "pre-summarized spread {spread} overflows moment reconstruction"),
         }
     }
 }

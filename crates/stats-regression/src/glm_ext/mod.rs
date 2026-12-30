@@ -237,26 +237,6 @@ pub(crate) fn drop_matrix_column(x: &DenseMatrix, drop_col: usize) -> Result<Den
     drop_matrix_columns(x, drop_col, drop_col.saturating_add(1))
 }
 
-/// Assemble symmetric weighted Fisher information matrix `X^T diag(weights) X`.
-pub(crate) fn accumulate_weighted_xtx(x: &DenseMatrix, weights: &[f64]) -> Result<DenseMatrix, StatsError> {
-    let p = x.ncols();
-    let mut info = vec![0.0_f64; p * p];
-    for (r, &wr) in weights.iter().enumerate() {
-        for j in 0..p {
-            let xrj = x.get(r, j).unwrap_or(0.0);
-            for k in j..p {
-                info[j * p + k] += wr * xrj * x.get(r, k).unwrap_or(0.0);
-            }
-        }
-    }
-    for j in 0..p {
-        for k in 0..j {
-            info[j * p + k] = info[k * p + j];
-        }
-    }
-    Ok(DenseMatrix::from_row_major(p, p, info)?)
-}
-
 /// Assemble GLM score gradient `X^T s` and symmetric Fisher information `X^T diag(w) X` using
 /// a per-row `(y_r, mu_r) -> (score, weight)` closure, optionally applying an L2 ridge penalty
 /// `(lambda, beta, penalize_from)` on coordinates `penalize_from..p`.

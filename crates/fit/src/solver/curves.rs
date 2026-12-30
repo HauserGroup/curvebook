@@ -790,7 +790,7 @@ pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: 
         && let Some(cov_u) = cov_unscaled
         && t_crit.is_finite()
         && sigma.is_finite()
-        && (sigma > 0.0 || !x_saturated_or_const)
+        && sigma > 0.0
     {
         let band_lo = scan_lo.min(x_hat - xb.span);
         let band_hi = scan_hi.max(x_hat + xb.span);
@@ -860,7 +860,7 @@ pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: 
             (CiBound::Open, CiBound::Open)
         };
         (band_crossing_interval_tabulated(&scan_ctx, mean_lo_val, mean_hi_val, &mut eval_mean_se), pred_bounds)
-    } else if inference_availability.is_available() && x_saturated_or_const && (cov_unscaled.is_none() || (sigma.is_finite() && sigma <= 0.0)) {
+    } else if inference_availability.is_available() && (x_saturated_or_const || (sigma.is_finite() && sigma <= 0.0)) {
         ((CiBound::Unavailable, CiBound::Unavailable), (CiBound::Unavailable, CiBound::Unavailable))
     } else {
         ((CiBound::Open, CiBound::Open), (CiBound::Open, CiBound::Open))

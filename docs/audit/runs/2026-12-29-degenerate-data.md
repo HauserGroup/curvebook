@@ -1,8 +1,8 @@
 # 2026-12-29 · degenerate-data
 
-**Now:** step 6 of 6 (handover complete) · updated 2026-12-30 00:31 CET · deadline 2026-12-30 04:44 CET
-**So far:** guard proven (4 of 4 known bugs caught: `CB-2110`, `CB-2031`, `CB-2109`, `CB-2112`) · 61 findings verified (42 P1, 19 P2: F1–F60 + F5b), 58 fixed across 3 closure waves, 3 left with strict expected failures (F5b, F15, F22-GUM) pending maintainer calls · all 14/14 local gates green (4,323+ tests verified, 0 failed, 0 clippy warnings)
-**Decisions for you:** 1. F15 separated logistic GLM ridge Wald CIs (`regression.rs:396-397, 1194-1227`); 2. F5b paired parametric `MultipleRowTTests` 1-ULP fixture (`statistical_analyses_and_validation.rs:581-610`); 3. F22-GUM `FirstOrderDeltaMethod` domain-boundary & one-sided `UpperLowerLimits` D1 GUM §5.1.2 oracles (`d1_normalization.rs:390-396, 539-575`); 4. Overdetermined noiseless nonlinear CIs (`crates/fit/src/result/tests.rs:754, 798`); 5. `SummarizedPoint::reconstruct` `SpreadOverflow` error variant (`cell.rs:970-975`, `analysis_and_format_invariants.rs:128-136`); 6. Pinned struct/omnibus `(+Inf, 0.0)` and exact-fit zero-width CI tests (details below)
+**Now:** step 6 of 6 (handover + maintainer decisions resolved; PR #748 ready for review) · updated 2026-12-30 11:15 CET · deadline 2026-12-30 04:44 CET
+**So far:** guard proven (4 of 4 known bugs caught: `CB-2110`, `CB-2031`, `CB-2109`, `CB-2112`) · all 61 findings resolved (42 P1, 19 P2: F1–F60 + F5b; 0 strict expected failures remaining) · `degenerate-data` graduated to `guarded` in `docs/audit/classes.md`
+**Decisions for you:** none (all 6 decisions settled via `/grill-me` on 2026-12-30 and folded directly into PR #748)
 
 ## Log
 - 20:44 Started (`degenerate-data`, 8-hour budget, deadline `2026-12-30 04:44 CET`). Open `bugfix/run-*` PR cap explicitly waived by maintainer (`#744`, `#745`, `#746`, `#747` open).
@@ -24,6 +24,13 @@
 - 00:11 `guard-builder` finished with **14/14 gates PASS** (`4,323` tests passed, `0` failed, `0` ignored across 62 test binaries; `degenerate_data_guard` `15/15` in `1.09s`; 19-crate `clippy --all-targets -D warnings` `0` warnings). Committed and pushed `fc9da7f94`; ran targeted Pass-3 independent diff review on `2c29d35d0..fc9da7f94`.
 - 00:21 Pass-3 diff reviewer found **0 blocking** issues, verified all Pass-2 review fixes + `F54`–`F60` sound, and noted 2 polish items (`ordinary_one_way_anova_slices` `±1.5e308` `max_dev` guard matching its siblings, and making the engine subnormal 10-group ANOVA guard non-constant within groups) plus the already-pinned overdetermined noiseless nonlinear `interpolate_x_from_y` (`crates/fit/src/result/tests.rs:798`).
 - 00:31 Applied both polish fixes, re-verified **12/12 gates PASS** (`degenerate_data_guard` `15/15` in `1.57s`, `curvebook-engine` `880/880`, `curvebook-stats-anova` `154/154`, `clippy` `0` warnings, all `xtask` gates clean), and committed `600b6c434`. Updating `docs/audit/classes.md`, finalizing this run file, updating draft PR #748, and cleaning `/tmp` build directories.
+- 2026-12-30 11:15 Maintainer resolved all 6 decisions via `/grill-me` and approved rebasing onto `origin/main` (`a1371c443`), folding all 6 decisions into PR #748, graduating `degenerate-data` to `guarded` (0 strict expected failures), force-pushing (`--force-with-lease`), and marking PR #748 Ready for Review:
+  1. **F15 (fixed):** Suppressed ridge-damped Wald covariance/SE/Z/P/CI on separated `multiple_logistic_regression` (matching `simple_logistic` & Poisson `CB-1585`), updated `W4-1` and fixed the accidentally separated `regression.rs:1194` fixture; retired `F15` xfail.
+  2. **F5b (fixed):** Enabled `paired_diffs_vary_only_by_rounding` in `paired_t_test_core`, fixed the accidental constant-diff `col4` fixture in `audit_7_paired_multiple_row_tests_return_bad_input`; retired `F5b` xfail.
+  3. **F22-GUM (resolved):** Confirmed D1 GUM §5.1.2 linearization (`FirstOrderDeltaMethod`) and `#55` partial-OOD `UpperLowerLimits` blanking+warning; updated `degenerate_data_guard` to verify those D1 contracts directly while keeping `ReplicateEndpoints` domain-crossing blanking checks; retired all 29 `F22-GUM` xfails.
+  4. **Overdetermined noiseless nonlinear CIs (fixed):** Required `sigma > 0.0` in `interpolate_x_from_y` (`curves.rs`) and `lo < hi` in `nonlinear_param_ci_cell` (`tabs.rs`); updated `build_partial_decay_fixture` assertions (`result/tests.rs:754, 798`) without modifying `result_synthetic_regression.json`, and added live guard test.
+  5. **`SummaryPointError::SpreadOverflow` (fixed):** Added `SummaryPointError::SpreadOverflow { spread }` in `curvebook-doc`, mapped in `chart-core` and `engine`, and asserted in `analysis_and_format_invariants.rs`.
+  6. **Bartlett & Unpaired-t Variance F-test sheets (fixed):** Updated `ResultSheet`/checklist rendering (`stats-anova/src/sheet/one_way/tabs.rs`, `stats/src/two_group/sheet/populate.rs`) to show blank / `"Not computable"` and let Levene stand when a group has `SD = 0` (leaving low-level math structs untouched), and added live guard checks.
 
 ## Findings
 

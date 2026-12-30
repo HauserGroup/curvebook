@@ -204,6 +204,11 @@ impl From<SummaryPointError> for EngineError {
             SummaryPointError::NegativeSpread { spread } => {
                 (ErrorCode::BadInput, Some(json!({ "spread": spread })), Some("Use non-negative spread values."))
             }
+            SummaryPointError::SpreadOverflow { spread } => (
+                ErrorCode::BadInput,
+                Some(json!({ "spread": spread })),
+                Some("Use finite spread values whose squared variance stays within f64 range."),
+            ),
         };
         build_mapped_error(code, msg, details, remediation, false)
     }

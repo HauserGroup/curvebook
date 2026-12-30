@@ -19,9 +19,7 @@ use super::irls_linalg::{
     WeightedFisherSpec, active_max_eta_jump, invert_weighted_fisher_info, solve_weighted_newton_step, standardize_glm_design_robust,
 };
 use super::{GlmFitOpts, GlmTermEstimate, MultipleLogisticResult};
-use crate::glm_ext::{
-    HosmerLemeshowBin, accumulate_weighted_xtx, compute_glm_sandwich_cov, compute_hosmer_lemeshow_bins, profile_ci_logistic_cancellable,
-};
+use crate::glm_ext::{HosmerLemeshowBin, compute_glm_sandwich_cov, compute_hosmer_lemeshow_bins, profile_ci_logistic_cancellable};
 use curvebook_stats_categorical::roc::{RocCiMethod, RocResult, roc_curve_analysis};
 use curvebook_stats_core::error::{CancellableStatsError, StatsError};
 use curvebook_stats_core::primitives::regression::compute_vifs;
@@ -589,7 +587,6 @@ pub(super) fn multiple_logistic_regression_with_options(
         let ll0 = -nf * std::f64::consts::LN_2;
         (ll0, -2.0 * ll0, 0.25)
     };
-    let diag_null_z = fisher_null_diagonal(&z_mat, w_null);
     let init_b0 = if has_const_intercept { (p_bar / (1.0 - p_bar)).ln() } else { 0.0 };
     let irls = logistic_irls_loop(
         &LogisticIrlsDesign {
@@ -611,7 +608,8 @@ pub(super) fn multiple_logistic_regression_with_options(
     // Recompute unpenalized log-likelihood & Fisher information covariance matrix I(theta)^{-1}
     // (McCullagh & Nelder 1989, §2.5 & §4.3; Albert & Anderson 1984). Non-separated fits invert
     // via active-weight-centered SVD on `u_mat` so distant-X rows never cause cancellation;
-    // separated fits fall back to `z_mat`.
+    // separated fits have no finite unpenalized MLE, so Wald covariance and SEs are unavailable
+    // (NaN), matching `simple_logistic` and Poisson boundary separation (`CB-1585`).
     let (ll_unpen, probs_final, cov_canonical, cov_effective, se_canonical, se_effective) = if !separation_detected {
         let ev = eval_logistic_ll(&u_mat, y_binary, &irls.beta_fit, 0.0, usize::from(has_const_intercept));
         let need_zw = dispersion_mode == GlmDispersionMode::RobustSandwich;
@@ -642,29 +640,8 @@ pub(super) fn multiple_logistic_regression_with_options(
         (ev.ll, ev.probs, cov_can, cov_eff, se_can, se_eff)
     } else {
         let ev = eval_logistic_ll(&z_mat, y_binary, &irls.beta_fit, 0.0, usize::from(has_const_intercept));
-        let info_z_mat = accumulate_weighted_xtx(&z_mat, &ev.weights)?;
-        match invert_glm_fisher_information(&info_z_mat, &diag_null_z, false) {
-            Ok(cov_z) => {
-                let cov_can = transform_cov_from_standardized(&cov_z, &means, &scales, has_const_intercept)?;
-                let (cov_z_eff, cov_eff) = if dispersion_mode == GlmDispersionMode::RobustSandwich {
-                    let score_res: Vec<f64> = y_binary.iter().zip(ev.probs.iter()).map(|(&y, &pr)| y - pr).collect();
-                    let hc1 = nf / ((n - p).max(1) as f64);
-                    let cov_z_sand = compute_glm_sandwich_cov(&z_mat, &score_res, &cov_z, hc1)?;
-                    let cov_eff = transform_cov_from_standardized(&cov_z_sand, &means, &scales, has_const_intercept)?;
-                    (cov_z_sand, cov_eff)
-                } else {
-                    (cov_z.clone(), cov_can.clone())
-                };
-                let se_eff = se_from_standardized_cov(&cov_z_eff, &means, &scales, has_const_intercept);
-                let se_can = se_from_standardized_cov(&cov_z, &means, &scales, has_const_intercept);
-                (ev.ll, ev.probs, cov_can, cov_eff, se_can, se_eff)
-            }
-            Err(StatsError::Math(curvebook_math::MathError::SingularMatrix { .. })) => {
-                let nan_cov = DenseMatrix::from_row_major(p, p, vec![f64::NAN; p * p])?;
-                (ev.ll, ev.probs, nan_cov.clone(), nan_cov, vec![f64::NAN; p], vec![f64::NAN; p])
-            }
-            Err(err) => return Err(err),
-        }
+        let nan_cov = DenseMatrix::from_row_major(p, p, vec![f64::NAN; p * p])?;
+        (ev.ll, ev.probs, nan_cov.clone(), nan_cov, vec![f64::NAN; p], vec![f64::NAN; p])
     };
 
     let z_crit = norm_two_sided_isf(confidence.alpha())?;
@@ -826,45 +803,6 @@ fn hosmer_lemeshow_test(y: &[f64], probs: &[f64], g_groups: usize) -> Result<(f6
     let df = (actual_bins - 2) as f64;
     let p_val = chi2_sf(chi2, df)?;
     Ok((chi2, df, p_val, bins))
-}
-
-pub(super) fn fisher_null_diagonal(x: &DenseMatrix, w_null: f64) -> Vec<f64> {
-    let n = x.nrows();
-    let p = x.ncols();
-    let mut diag = vec![0.0_f64; p];
-    for (j, slot) in diag.iter_mut().enumerate() {
-        let mut ss = NeumaierSum::new();
-        for r in 0..n {
-            let xrj = x.get(r, j).unwrap_or(0.0);
-            ss.add(xrj * xrj);
-        }
-        *slot = w_null * ss.total();
-    }
-    diag
-}
-
-/// Invert the observed/expected GLM Fisher information matrix `I(beta) = X^T W X` (McCullagh &
-/// Nelder 1989, §2.5), returning [`curvebook_math::MathError::SingularMatrix`] whenever `I(beta)`
-/// is rank-deficient or, for a fit that did not converge, suffers Fisher-weight collapse relative to
-/// the intercept-only baseline. A converged maximum can have little information per predictor when
-/// one row dominates its variance, so only its pivots are checked.
-pub(super) fn invert_glm_fisher_information(info_mat: &DenseMatrix, diag_null: &[f64], converged: bool) -> Result<DenseMatrix, StatsError> {
-    let diag_floor_ratio = if converged { 0.0 } else { 1e-8 };
-    let p = info_mat.nrows();
-    if let Ok(chol) = cholesky(info_mat) {
-        let well_conditioned = (0..p).all(|j| {
-            let dn = diag_null.get(j).copied().unwrap_or(0.0);
-            let dc = info_mat.get(j, j).unwrap_or(0.0);
-            let piv = chol.l().get(j, j).unwrap_or(0.0);
-            let piv_sq = piv * piv;
-            dn.is_finite() && dn > 0.0 && dc.is_finite() && dc > diag_floor_ratio * dn && piv.is_finite() && piv_sq > 1e-10 * dc
-        });
-        if well_conditioned && let Ok(inv) = chol.inverse() {
-            return Ok(inv);
-        }
-    }
-    let eff_rank = svd(info_mat).map(|s| s.rank().min(p.saturating_sub(1))).unwrap_or(0);
-    Err(StatsError::Math(curvebook_math::MathError::SingularMatrix { rank: eff_rank, expected_rank: p }))
 }
 
 #[cfg(test)]

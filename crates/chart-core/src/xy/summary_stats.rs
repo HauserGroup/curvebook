@@ -193,6 +193,7 @@ fn summarize_pre_summarized(
                 let can_use_direct_spread = !matches!(
                     err,
                     curvebook_doc::SummaryPointError::NegativeSpread { .. }
+                        | curvebook_doc::SummaryPointError::SpreadOverflow { .. }
                         | curvebook_doc::SummaryPointError::SampleSizeBelowOne { .. }
                         | curvebook_doc::SummaryPointError::MissingSpread
                 ) && matches!(

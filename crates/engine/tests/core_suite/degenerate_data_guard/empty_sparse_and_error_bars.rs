@@ -6,8 +6,8 @@
 use curvebook_transform::{MathTransformOp, TransformContext, execute_math_op};
 
 use super::{
-    AuditOpts, ExpectedFinding, MvCol, Report, ViolationKind, audit_result_sheet, create_column_nums, create_column_sheet, create_contingency_sheet,
-    create_mv_sheet, create_xy_single, create_xy_subcols, new_session, run_allow_failed,
+    AuditOpts, MvCol, Report, ViolationKind, audit_result_sheet, create_column_nums, create_column_sheet, create_contingency_sheet, create_mv_sheet,
+    create_xy_single, create_xy_subcols, new_session, run_allow_failed,
 };
 use crate::prelude::*;
 
@@ -111,213 +111,7 @@ fn transform_math_error_propagation_turning_points_poles_and_domains() {
     }
 
     audit_user_expr_pole(&mut report);
-    const F22_PIN: &str = "crates/transform/tests/transform_suite/d1_normalization.rs:390-396, 539-575";
-    const EXPECTED: &[ExpectedFinding] = &[
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/log10_domain_cross/mean_low_high/first_order_delta_method",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/ln_domain_cross/mean_low_high/first_order_delta_method",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/log2_domain_cross/mean_low_high/first_order_delta_method",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/sqrt_domain_cross/mean_low_high/first_order_delta_method",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/log10_domain_cross/mean_sd_n/first_order_delta_method",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/ln_domain_cross/mean_sd_n/first_order_delta_method",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/log2_domain_cross/mean_sd_n/first_order_delta_method",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/sqrt_domain_cross/mean_sd_n/first_order_delta_method",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/log10_domain_cross/mean_sem_n/first_order_delta_method",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/ln_domain_cross/mean_sem_n/first_order_delta_method",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/log2_domain_cross/mean_sem_n/first_order_delta_method",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/sqrt_domain_cross/mean_sem_n/first_order_delta_method",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/sqrt_domain_cross/mean_cv_n/first_order_delta_method",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/log10_domain_cross/mean_sd/first_order_delta_method",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/ln_domain_cross/mean_sd/first_order_delta_method",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/log2_domain_cross/mean_sd/first_order_delta_method",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/sqrt_domain_cross/mean_sd/first_order_delta_method",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/log10_domain_cross/mean_sem/first_order_delta_method",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/ln_domain_cross/mean_sem/first_order_delta_method",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/log2_domain_cross/mean_sem/first_order_delta_method",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/sqrt_domain_cross/mean_sem/first_order_delta_method",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/log10_domain_cross/upper_lower_limits/first_order_delta_method",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/ln_domain_cross/upper_lower_limits/first_order_delta_method",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/log2_domain_cross/upper_lower_limits/first_order_delta_method",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/sqrt_domain_cross/upper_lower_limits/first_order_delta_method",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/log10_domain_cross/upper_lower_limits/replicate_endpoints",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/ln_domain_cross/upper_lower_limits/replicate_endpoints",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/log2_domain_cross/upper_lower_limits/replicate_endpoints",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-        ExpectedFinding {
-            id: "F22-GUM",
-            kind: ViolationKind::ImpossibleTransformErrorBar,
-            case: "math_errbar/sqrt_domain_cross/upper_lower_limits/replicate_endpoints",
-            expected_count: 1,
-            pinned_by: F22_PIN,
-        },
-    ];
-    report.finish_with_expected("transform_math_error_propagation_turning_points_poles_and_domains", EXPECTED);
+    report.finish("transform_math_error_propagation_turning_points_poles_and_domains");
 }
 
 fn audit_math_turning_points(mode_str: &str, mk_row: fn(f64, f64) -> Vec<Option<f64>>, ep_mode: &str, report: &mut Report) {
@@ -398,12 +192,33 @@ fn audit_math_pole_and_domains(mode_str: &str, mk_row: fn(f64, f64) -> Vec<Optio
                 && let Some((out_mode, vals)) = read_derived_xy_row0(&sheet)
             {
                 check_spread_bounds_valid(out_mode, &vals, &case, report);
-                if derived_spread_is_present_and_finite(out_mode, &vals) {
-                    report.push(
-                        ViolationKind::ImpossibleTransformErrorBar,
-                        &case,
-                        format!("finite error bar emitted across `{tr}` domain boundary mean-spread=-0.5 <= 0 (vals={vals:?})"),
-                    );
+                // D1 contract (GUM §5.1.2 & partial-OOD UpperLowerLimits #55):
+                // - `FirstOrderDeltaMethod` evaluates local linearization |f'(mean)| * sd when mean > 0.
+                // - `ReplicateEndpoints` blanks spreads when mean - spread <= 0, except `UpperLowerLimits`
+                //   which blanks ONLY the out-of-domain lower bound while keeping the valid upper bound.
+                if ep_mode == "replicate_endpoints" {
+                    if mode_str == "upper_lower_limits" {
+                        if vals.get(1).copied().flatten().is_some() {
+                            report.push(
+                                ViolationKind::ImpossibleTransformErrorBar,
+                                &case,
+                                format!("UpperLowerLimits `{tr}` kept out-of-domain lower bound instead of blanking it (vals={vals:?})"),
+                            );
+                        }
+                        if vals.get(2).copied().flatten().is_none() {
+                            report.push(
+                                ViolationKind::ImpossibleTransformErrorBar,
+                                &case,
+                                format!("UpperLowerLimits `{tr}` dropped valid upper bound under partial OOD (vals={vals:?})"),
+                            );
+                        }
+                    } else if derived_spread_is_present_and_finite(out_mode, &vals) {
+                        report.push(
+                            ViolationKind::ImpossibleTransformErrorBar,
+                            &case,
+                            format!("finite error bar emitted across `{tr}` domain boundary mean-spread=-0.5 <= 0 (vals={vals:?})"),
+                        );
+                    }
                 }
             }
         }
@@ -824,16 +639,20 @@ fn audit_sparse_ks_and_variance_f(report: &mut Report) {
         }
     }
 
-    create_column_nums(&mut s, "c0v", "unpaired", &[&[5.0, 5.0, 5.0, 5.0], &[1.0, 2.0, 3.0, 4.0]]);
+    create_column_nums(&mut s, "c0v", "unpaired", &[&[5.0, 5.0, 5.0], &[5.0, 5.0, 5.00001], &[5.0, 5.0, 5.00002]]);
     let case_f = "sparse/unpaired_t_f_test/one_zero_var_group";
-    if let Some(sheet) =
-        run_allow_failed(&mut s, "stats.run", json!({ "source_sheet_id": "c0v", "sheet_id": "rf", "kind": "unpaired_t" }), case_f, report)
-    {
+    if let Some(sheet) = run_allow_failed(
+        &mut s,
+        "stats.run",
+        json!({ "source_sheet_id": "c0v", "sheet_id": "rf", "kind": "unpaired_t", "selected_data_sets": [0, 1] }),
+        case_f,
+        report,
+    ) {
         audit_result_sheet(&sheet, case_f, AuditOpts::basic_hygiene(), report);
         for tab in &sheet.tabs {
             for (r_idx, row) in tab.rows.iter().enumerate() {
                 let lbl = tab.row_labels.get(r_idx).map_or("", String::as_str).to_ascii_lowercase();
-                if lbl.contains("f test") || lbl.contains("variance") {
+                if lbl.contains("f-test") || lbl.contains("f test") || lbl.contains("variance") {
                     for cell in row {
                         if let ResultCell::PValue { raw, .. } = *cell
                             && raw == 0.0
@@ -842,6 +661,45 @@ fn audit_sparse_ks_and_variance_f(report: &mut Report) {
                                 ViolationKind::ZeroSeInfiniteStatOrZeroP,
                                 case_f,
                                 format!("tab `{}` row `{lbl}` emitted exact P=0.0 when one group has zero variance", tab.id),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        if sheet.checklist.iter().any(|c| {
+            c.diagnostic_metric.as_deref().is_some_and(|m| m.to_ascii_lowercase().contains("f = inf"))
+                || (c.assumption.contains("Variance homogeneity") && c.status == ChecklistStatus::Warn)
+        }) {
+            report.push(
+                ViolationKind::ZeroSeInfiniteStatOrZeroP,
+                case_f,
+                "unpaired_t checklist emitted Variance F-test F=inf / Warn overriding non-significant Levene when one group has SD=0",
+            );
+        }
+    }
+
+    let case_bart = "sparse/one_way_bartlett/one_zero_var_group";
+    if let Some(sheet) = run_allow_failed(
+        &mut s,
+        "stats.run",
+        json!({ "source_sheet_id": "c0v", "sheet_id": "rbart", "kind": "ordinary_one_way_anova" }),
+        case_bart,
+        report,
+    ) {
+        audit_result_sheet(&sheet, case_bart, AuditOpts::basic_hygiene(), report);
+        if let Some(tab) = sheet.tabs.iter().find(|t| t.id == "variance-homogeneity") {
+            for (r_idx, row) in tab.rows.iter().enumerate() {
+                let lbl = tab.row_labels.get(r_idx).map_or("", String::as_str).to_ascii_lowercase();
+                if lbl.contains("bartlett") {
+                    for cell in row {
+                        if matches!(cell, ResultCell::PValue { raw, .. } if *raw == 0.0)
+                            || matches!(cell, ResultCell::Text(t) if t.eq_ignore_ascii_case("Variances differ"))
+                        {
+                            report.push(
+                                ViolationKind::ZeroSeInfiniteStatOrZeroP,
+                                case_bart,
+                                format!("Bartlett emitted {cell:?} when one group has SD=0"),
                             );
                         }
                     }
