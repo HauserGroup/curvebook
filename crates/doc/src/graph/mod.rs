@@ -5,6 +5,7 @@
 
 mod annotations;
 mod axis;
+mod caption;
 mod series;
 mod sheet;
 mod spec;
@@ -21,6 +22,9 @@ pub(crate) use axis::axis_segment_schema;
 pub use axis::{
     AdditionalTick, AspectMode, AxisScale, AxisSegment, AxisSpec, AxisThreshold, BreakOrnament, CartesianOrientation, CategoricalTickSource,
     FramePreset, GraphAxisScale, LogitDomain, TickDirection, TickLabelFormat,
+};
+pub use caption::{
+    CaptionAxisSlot, CaptionBindingTarget, CaptionSpan, CaptionSpanKind, CaptionSpanReviewState, FigureCaptionSpec, MAX_CAPTION_SPANS,
 };
 pub use curvebook_palette::FillPattern;
 pub use series::{

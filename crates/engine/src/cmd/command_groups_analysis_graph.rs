@@ -521,6 +521,18 @@ macro_rules! with_analysis_graph_engine_commands {
                     effects: READ_ONLY_IDEMPOTENT,
                     enabled: helpers::has_graph_or_layout,
                 },
+                GraphEditCaption => {
+                    id: "graph.editCaption",
+                    params: graph::GraphEditCaptionParams,
+                    exec: graph::exec_graph_edit_caption,
+                    path_access: none,
+                    label: "Edit Live Figure Caption",
+                    menu_path: "Change/Figure Caption",
+                    summary: "Edit author prose, override factual clauses while preserving source bindings and review state, remove/restore optional placeholders, sync, or reset a live figure caption.",
+                    beginner: "Lets authors customize figure caption prose without losing live source updates or review alerts.",
+                    effects: MUTATE_IDEMPOTENT,
+                    enabled: helpers::has_graph_sheet,
+                },
                 GraphFormatSelectedPoints => {
                     id: "graph.formatSelectedPoints",
                     params: graph::GraphFormatSelectedPointsParams,

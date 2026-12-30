@@ -382,3 +382,148 @@ fn graph_create_auto_attaches_latest_xy_regression_overlay_and_preserves_explici
         assert!(matches!(s.gdo, curvebook_doc::GraphicalDataObject::ScatterAndLine { line: None, marker: Some(_), .. }));
     }
 }
+
+#[test]
+fn live_caption_edits_preserve_prose_flag_changes_poison_lost_links_and_roundtrip() {
+    use curvebook_doc::{CaptionBindingTarget, CaptionSpanKind, CaptionSpanReviewState, Cell, ColumnDesignHint, ColumnTable, DataSheet};
+
+    // Build a 2-group column table: Group A has 3 rows, Group B has 6 rows ("six complete days").
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 6).unwrap();
+    col.data_sets[0].title = String::from("Control");
+    col.data_sets[1].title = String::from("Treated");
+    for r in 0..3 {
+        col.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64);
+    }
+    for r in 0..6 {
+        col.data_sets[1].cells[r][0] = Cell::number((r + 10) as f64);
+    }
+    let mut doc = ProjectDocument::new("Live Caption Test").unwrap();
+    doc.add_data_sheet(DataSheet::new(SheetId::new("col-cap"), "Days", TableArchetype::Column(col)).unwrap()).unwrap();
+    let mut session = Session::from_document(doc);
+    session.execute("graph.create", json!({ "data_sheet_id": "col-cap", "sheet_id": "g-cap" })).unwrap();
+    // Set log Y scale so `axis_scale:Y` is a required qualification that cannot be silently removed.
+    session.execute("graph.setAxes", json!({ "sheet_id": "g-cap", "axis": "y", "scale": "log10" })).unwrap();
+
+    // 1. Initialize automatic live caption spans and insert verbatim author prose.
+    session.execute("graph.editCaption", json!({ "sheet_id": "g-cap", "action": "init_auto" })).unwrap();
+    session
+        .execute(
+            "graph.editCaption",
+            json!({ "sheet_id": "g-cap", "action": "insert_prose", "span_id": "prose:note", "text": "Measured at room temperature.", "insert_index": 0 }),
+        )
+        .unwrap();
+
+    // 2. Override group_count:1 ("six complete days" = 6 complete days) while leaving group_count:0 linked.
+    session
+        .execute(
+            "graph.editCaption",
+            json!({
+                "sheet_id": "g-cap",
+                "action": "override_fact",
+                "span_id": "group_count:1",
+                "text": "six complete days",
+                "reviewed_value": "6",
+                "unit": "complete days"
+            }),
+        )
+        .unwrap();
+
+    // 3. Remove optional unit_unknown:Y placeholder (permitted; retained in inspector/preflight);
+    //    attempting to remove required axis_scale:Y restores it instead.
+    session.execute("graph.editCaption", json!({ "sheet_id": "g-cap", "action": "remove_placeholder", "span_id": "unit_unknown:Y" })).unwrap();
+    let req_out =
+        session.execute("graph.editCaption", json!({ "sheet_id": "g-cap", "action": "remove_placeholder", "span_id": "axis_scale:Y" })).unwrap();
+    assert_eq!(req_out.payload["restored_required_qualification"], json!(true));
+
+    // 4. Change ONLY group 1 from 6 to 5 observations -> group 0 stays untouched; group 1 flags PendingReview (6 -> 5).
+    session.execute("table.clearCells", json!({ "sheet_id": "col-cap", "row": 5, "col": 1 })).unwrap();
+    session.execute("graph.editCaption", json!({ "sheet_id": "g-cap", "action": "sync" })).unwrap();
+
+    let pf = session.execute("graph.preflightCheck", json!({ "sheet_id": "g-cap" })).unwrap();
+    let issues = pf.payload["issues"].as_array().unwrap();
+    assert!(
+        issues
+            .iter()
+            .any(|i| i["code"] == "caption_review_pending" && i["message"].as_str().unwrap().contains("6 complete days \u{2192} 5 complete days")),
+        "expected 6 -> 5 review pending issue, got {issues:?}"
+    );
+    assert!(issues.iter().any(|i| i["code"] == "caption_optional_placeholder_removed"), "expected removed optional disclosure, got {issues:?}");
+    assert_eq!(pf.payload["caption_review"]["pending_review_count"], json!(1));
+
+    let gs = session.document().graph_sheet(&SheetId::new("g-cap")).unwrap();
+    let cap = gs.spec.caption.as_ref().unwrap();
+    let g0 = cap.spans.iter().find(|s| s.id == "group_count:0").unwrap();
+    assert!(matches!(&g0.kind, CaptionSpanKind::LinkedClause { last_value: Some(v), .. } if v.contains("Control (n = 3)")));
+    let g1 = cap.spans.iter().find(|s| s.id == "group_count:1").unwrap();
+    assert!(matches!(
+        &g1.kind,
+        CaptionSpanKind::OverriddenFact {
+            literal_text,
+            review_state: CaptionSpanReviewState::PendingReview { previous_value, current_value, .. },
+            ..
+        } if literal_text == "six complete days" && previous_value == "6 complete days" && current_value == "5 complete days"
+    ));
+
+    // 5. Dismiss reminder at 5 (NOT certified as current) -> preflight flags caption_dismissed_stale;
+    //    changing again from 5 -> 4 re-flags PendingReview!
+    session.execute("graph.editCaption", json!({ "sheet_id": "g-cap", "action": "dismiss_review", "span_id": "group_count:1" })).unwrap();
+    let pf_dis = session.execute("graph.preflightCheck", json!({ "sheet_id": "g-cap" })).unwrap();
+    assert!(pf_dis.payload["issues"].as_array().unwrap().iter().any(|i| i["code"] == "caption_dismissed_stale"));
+
+    session.execute("table.clearCells", json!({ "sheet_id": "col-cap", "row": 4, "col": 1 })).unwrap();
+    session.execute("graph.editCaption", json!({ "sheet_id": "g-cap", "action": "sync" })).unwrap();
+    let g1_re = session.document().graph_sheet(&SheetId::new("g-cap")).unwrap().spec.caption.as_ref().unwrap();
+    assert!(matches!(
+        &g1_re.spans.iter().find(|s| s.id == "group_count:1").unwrap().kind,
+        CaptionSpanKind::OverriddenFact { review_state: CaptionSpanReviewState::PendingReview { current_value, .. }, .. } if current_value == "4 complete days"
+    ));
+
+    // 6. Locale switch keeps author prose untouched while generated clauses localize cleanly.
+    let localized = g1_re.render_with_resolver(&|key, _| match key {
+        "group_count:0" => Some(String::from("Kontrolle (n = 3)")),
+        "axis_scale:Y" => Some(String::from("Y-Achse: log10")),
+        _ => None,
+    });
+    assert!(localized.contains("Measured at room temperature."), "author prose must stay untranslated: {localized}");
+    assert!(localized.contains("Kontrolle (n = 3)"), "linked clause must localize: {localized}");
+    assert!(localized.contains("six complete days"), "overridden literal text must stay verbatim: {localized}");
+    assert!(!localized.contains("units are not recorded"), "removed optional placeholder must stay omitted: {localized}");
+
+    // 7. Reopen (JSON round-trip) preserves ownership, bindings, prose, and review state identically.
+    let raw_json = serde_json::to_string(session.document().graph_sheet(&SheetId::new("g-cap")).unwrap()).unwrap();
+    let reopened: curvebook_doc::GraphSheet = serde_json::from_str(&raw_json).unwrap();
+    assert_eq!(reopened.spec.caption, session.document().graph_sheet(&SheetId::new("g-cap")).unwrap().spec.caption);
+
+    // 8. Losing group 1 poisons its link to Broken + SourceMissing (NEVER relabels group 0).
+    let mut poisoned_cap = reopened.spec.caption.clone().unwrap();
+    assert!(poisoned_cap.poison_missing_group("group_count:1", "group deleted"));
+    let lost = poisoned_cap.spans.iter().find(|s| s.id == "group_count:1").unwrap();
+    assert!(matches!(lost.binding(), Some(CaptionBindingTarget::Broken { former_group_index: Some(1), .. })));
+    assert!(matches!(&lost.kind, CaptionSpanKind::OverriddenFact { review_state: CaptionSpanReviewState::SourceMissing { .. }, .. }));
+
+    // 9. Mark reviewed accepts 4 as current; undo restores previous state; reset clears back to automatic.
+    session.execute("graph.editCaption", json!({ "sheet_id": "g-cap", "action": "mark_reviewed", "span_id": "group_count:1" })).unwrap();
+    assert!(matches!(
+        &session.document().graph_sheet(&SheetId::new("g-cap")).unwrap().spec.caption.as_ref().unwrap().spans.iter().find(|s| s.id == "group_count:1").unwrap().kind,
+        CaptionSpanKind::OverriddenFact { review_state: CaptionSpanReviewState::Current, last_reviewed_value, .. } if last_reviewed_value == "4"
+    ));
+    session.undo().unwrap();
+    assert!(matches!(
+        &session
+            .document()
+            .graph_sheet(&SheetId::new("g-cap"))
+            .unwrap()
+            .spec
+            .caption
+            .as_ref()
+            .unwrap()
+            .spans
+            .iter()
+            .find(|s| s.id == "group_count:1")
+            .unwrap()
+            .kind,
+        CaptionSpanKind::OverriddenFact { review_state: CaptionSpanReviewState::PendingReview { .. }, .. }
+    ));
+    session.execute("graph.editCaption", json!({ "sheet_id": "g-cap", "action": "reset" })).unwrap();
+    assert!(session.document().graph_sheet(&SheetId::new("g-cap")).unwrap().spec.caption.is_none());
+}

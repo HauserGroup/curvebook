@@ -367,11 +367,16 @@ pub(crate) fn exec_graph_preflight_check(ctx: &mut Ctx<'_>, params: PreflightChe
     let doc = ctx.session.document();
     let scene = compile_scene_for_sheet(doc, &id)?;
     let mut issues = preflight_check_scene(&scene);
-    if let Some(gs) = doc.graph_sheet(&id)
-        && let Some(legacy_issue) = curvebook_chart::scales::legacy_unlabelled_dispersion_preflight_issue(&gs.spec, doc)
-    {
-        issues.push(legacy_issue);
-    }
+    let caption_review = if let Some(gs) = doc.graph_sheet(&id) {
+        if let Some(legacy_issue) = curvebook_chart::scales::legacy_unlabelled_dispersion_preflight_issue(&gs.spec, doc) {
+            issues.push(legacy_issue);
+        }
+        let (cap_issues, cap_summary) = crate::cmd::graph::caption_preflight_issues(doc, gs);
+        issues.extend(cap_issues);
+        cap_summary
+    } else {
+        json!({ "mode": "layout", "overridden_count": 0, "pending_review_count": 0, "missing_source_count": 0 })
+    };
     let passed = issues.iter().all(|i| i.severity != "warn" && i.severity != "error");
     Ok(CommandOutcome::read_only(
         "graph.preflightCheck",
@@ -383,6 +388,7 @@ pub(crate) fn exec_graph_preflight_check(ctx: &mut Ctx<'_>, params: PreflightChe
             "passed": passed,
             "issue_count": issues.len(),
             "issues": issues,
+            "caption_review": caption_review,
         }),
     ))
 }

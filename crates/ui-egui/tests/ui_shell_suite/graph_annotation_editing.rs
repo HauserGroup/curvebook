@@ -867,3 +867,103 @@ fn direct_series_label_canvas_drag_persists_offset_and_supports_undo() -> TestRe
     ensure(undone_offset.is_none(), format!("expected undo to clear direct_label_offset_pt, got {undone_offset:?}"))?;
     Ok(())
 }
+
+#[test]
+fn live_caption_inspector_accesskit_ownership_review_and_locale_switch() -> TestRes {
+    let (mut app, ds_id) = seed_xy_app(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[10.0, 12.0, 14.0, 16.0, 18.0, 20.0]);
+    exec(&mut app, "graph.create", json!({ "data_sheet_id": ds_id.as_str(), "sheet_id": "gs-xy" }))?;
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "gs-xy" }))?;
+    app.nav.inspector_open = true;
+    app.egui_views.trailing_collapsed_rail = false;
+    app.nav.welcome.open = false;
+    app.egui_views.launcher_open = false;
+    app.host_draws_menu_bar = false;
+    app.sync_views();
+
+    let mut driver = make_commit_driver(app);
+    driver.run_settled();
+
+    // Open Graph Inspector `Annotations` tab and click "Customize live caption".
+    driver.click_widget_id("inspector.graph.tab.annotations")?;
+    ensure(has_widget(&driver, "inspector.graph.caption.init"), "expected Customize live caption button on Annotations tab")?;
+    driver.click_widget_id("inspector.graph.caption.init")?;
+    ensure(driver.state().last_intent_error.is_none(), format!("init_auto error: {:?}", driver.state().last_intent_error))?;
+    ensure(has_widget(&driver, "inspector.graph.caption.span.0"), "expected rendered caption span 0 after init_auto")?;
+    ensure(has_widget(&driver, "inspector.graph.caption.sync"), "expected Sync button after init_auto")?;
+    ensure(has_widget(&driver, "inspector.graph.caption.reset"), "expected Reset button after init_auto")?;
+
+    // Insert verbatim author prose, override `group_count:0` ("six complete days" = 6 complete days),
+    // then clear one row via the engine and sync so the inspector shows `6 complete days → 5 complete days`.
+    exec(
+        &mut driver.state_mut().app,
+        "graph.editCaption",
+        json!({
+            "sheet_id": "gs-xy",
+            "action": "insert_prose",
+            "span_id": "prose:note",
+            "text": "Room temperature assay.",
+            "insert_index": 0
+        }),
+    )?;
+    exec(
+        &mut driver.state_mut().app,
+        "graph.editCaption",
+        json!({
+            "sheet_id": "gs-xy",
+            "action": "override_fact",
+            "span_id": "group_count:0",
+            "text": "six complete days",
+            "reviewed_value": "6",
+            "unit": "complete days"
+        }),
+    )?;
+    exec(&mut driver.state_mut().app, "table.clearCells", json!({ "sheet_id": ds_id.as_str(), "row": 5, "col": 0 }))?;
+    exec(&mut driver.state_mut().app, "graph.editCaption", json!({ "sheet_id": "gs-xy", "action": "sync" }))?;
+    sync_app_to_driver(&mut driver);
+    driver.run_settled();
+
+    let prose_entry = driver.frame_meta().find_by_widget_id("inspector.graph.caption.span.0").expect("prose span");
+    ensure(
+        prose_entry.label.contains("Author prose") && prose_entry.label.contains("Room temperature assay."),
+        format!("unexpected prose label: {}", prose_entry.label),
+    )?;
+    let pending_entry = driver
+        .frame_meta()
+        .entries
+        .iter()
+        .find(|e| e.widget_id.starts_with("inspector.graph.caption.span.") && e.label.contains("Needs review"))
+        .expect("pending review span");
+    ensure(
+        pending_entry.label.contains("six complete days") && pending_entry.label.contains("6 complete days \u{2192} 5 complete days"),
+        format!("unexpected pending review label: {}", pending_entry.label),
+    )?;
+    ensure(
+        driver.frame_meta().entries.iter().any(|e| e.widget_id.starts_with("inspector.graph.caption.review.")),
+        "expected Mark reviewed button for pending review span",
+    )?;
+    ensure(
+        driver.frame_meta().entries.iter().any(|e| e.widget_id.starts_with("inspector.graph.caption.dismiss.")),
+        "expected Dismiss reminder button for pending review span",
+    )?;
+
+    // Switch locale to German (`de`): UI ownership badge translates while author prose stays verbatim.
+    driver.state_mut().app.set_locale("de");
+    let mut de_tokens = curvebook_ui_kit::Tokens::for_mode(curvebook_ui_kit::UiThemeMode::Light);
+    de_tokens.locale = "de";
+    driver.set_tokens(de_tokens);
+    sync_app_to_driver(&mut driver);
+    driver.run_settled();
+    let de_prose = driver.frame_meta().find_by_widget_id("inspector.graph.caption.span.0").expect("de prose span");
+    ensure(
+        de_prose.label.contains("Autorentext") && de_prose.label.contains("Room temperature assay."),
+        format!("German locale must translate badge only, never author prose: {}", de_prose.label),
+    )?;
+    let de_pending = driver
+        .frame_meta()
+        .entries
+        .iter()
+        .find(|e| e.widget_id.starts_with("inspector.graph.caption.span.") && e.label.contains("Prüfung nötig"))
+        .expect("German pending review span");
+    ensure(de_pending.label.contains("six complete days"), format!("German locale must keep literal wording: {}", de_pending.label))?;
+    Ok(())
+}
