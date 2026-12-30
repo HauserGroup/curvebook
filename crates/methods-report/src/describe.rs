@@ -517,8 +517,32 @@ fn describe_descriptive(s: &DescriptiveSpec, res: &ResultSheet, source_ds: Optio
     } else {
         "mean, SD, SEM, median, IQR, range, and confidence intervals"
     };
+    let gm_clause = if res.is_computed_readable()
+        && let Some(tab) = res.tabs.iter().find(|t| t.id == "desc-summary")
+    {
+        let notes: Vec<String> = [("Geometric mean", "zero or negative values"), ("Harmonic mean", "zero or non-positive values")]
+            .into_iter()
+            .filter_map(|(row_name, reason)| {
+                let r_idx = tab.row_labels.iter().position(|l| l == row_name)?;
+                let row = tab.rows.get(r_idx)?;
+                let cols: Vec<&str> = row
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(c, cell)| {
+                        matches!(cell, curvebook_doc::ResultCell::Text(t) if t.starts_with("Undefined:"))
+                            .then(|| tab.column_headers.get(c).map(String::as_str))
+                            .flatten()
+                    })
+                    .collect();
+                (!cols.is_empty()).then(|| format!("{row_name} was undefined for {} ({reason}; arithmetic mean not substituted)", cols.join(", ")))
+            })
+            .collect();
+        if notes.is_empty() { String::new() } else { format!(" {}.", notes.join("; ")) }
+    } else {
+        String::new()
+    };
     plain_para(format!(
-        "Descriptive statistics ({core_metrics_summary}) summarized {agg}.{xy_x_note}{quant_note}{pct_note}{robust_spread_note}{trimmed_note}{norm}{qq_note}{hypo}{boot_note}{sig_note}{vis_note}"
+        "Descriptive statistics ({core_metrics_summary}) summarized {agg}.{xy_x_note}{quant_note}{pct_note}{robust_spread_note}{trimmed_note}{gm_clause}{norm}{qq_note}{hypo}{boot_note}{sig_note}{vis_note}"
     ))
 }
 

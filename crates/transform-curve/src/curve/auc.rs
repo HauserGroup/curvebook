@@ -16,6 +16,10 @@ use curvebook_doc::{
 };
 use curvebook_math::{SafeClamp, normalize_zero, sum};
 
+pub(super) use super::auc_ties::count_non_numeric_x_rows;
+use super::auc_ties::{
+    TiedXSummary, build_missing_se_checklist_item, build_tied_x_checklist_item, format_tied_x_footnote, push_tied_x_scalar, tied_x_from_active_rows,
+};
 use super::{CurvePoint, compute_xy_observation_accounting, pool_parametric_auc_group, prepare_sorted_points};
 use curvebook_transform_core::{TransformError, bounded_suffixed_str};
 
@@ -238,7 +242,7 @@ pub fn execute_area_under_curve(source: &DataSheet, analysis: &AnalysisSpec, spe
                     succeeded += 1;
                     let bridged_interior_rows =
                         count_bridged_interior_rows(xy, &extracted.active_rows, &orig_knot_xs, internal.first_contrib_idx, internal.last_contrib_idx);
-                    Ok(EvaluatedSeriesAuc { result: internal.result, bridged_interior_rows })
+                    Ok(EvaluatedSeriesAuc { result: internal.result, bridged_interior_rows, tied_x: extracted.tied_x })
                 }
                 Err(reason) => Err(reason),
             }
@@ -279,6 +283,7 @@ pub fn execute_area_under_curve(source: &DataSheet, analysis: &AnalysisSpec, spe
 struct ExtractedSheetAucSeries {
     knots: Vec<CurvePoint>,
     active_rows: Vec<bool>,
+    tied_x: TiedXSummary,
 }
 
 fn collect_sheet_auc_series(xy: &XyTable, data_set: usize) -> Result<ExtractedSheetAucSeries, TransformError> {
@@ -308,9 +313,10 @@ fn collect_sheet_auc_series(xy: &XyTable, data_set: usize) -> Result<ExtractedSh
     } else {
         collect_replicate_auc_points(xy, ds, &mut active_rows)?
     };
+    let tied_x = tied_x_from_active_rows(xy, &active_rows);
     let sorted = prepare_sorted_points(&raw)?;
     let knots = collapse_tied_auc_points(&sorted)?;
-    Ok(ExtractedSheetAucSeries { knots, active_rows })
+    Ok(ExtractedSheetAucSeries { knots, active_rows, tied_x })
 }
 
 fn collect_parametric_auc_points(xy: &XyTable, data_set: usize, active_rows: &mut [bool]) -> Result<Vec<(f64, f64, Option<f64>)>, TransformError> {
@@ -765,29 +771,13 @@ fn finish_peak(pk: ActivePeak, end_x: f64, baseline: f64) -> PeakSummary {
 struct EvaluatedSeriesAuc {
     result: WindowedAucResult,
     bridged_interior_rows: usize,
+    tied_x: TiedXSummary,
 }
 
 struct SeriesAucOutcome {
     ds_idx: usize,
     title: String,
     outcome: Result<EvaluatedSeriesAuc, String>,
-}
-
-pub(super) fn count_non_numeric_x_rows(xy: &XyTable) -> usize {
-    if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }) {
-        return 0;
-    }
-    let mut count = 0_usize;
-    for row in 0..xy.row_count() {
-        let Some(subcells) = xy.x_cells.get(row) else {
-            continue;
-        };
-        let has_non_numeric_text = subcells.iter().any(|cell| !cell.excluded && cell.active_text().is_some());
-        if has_non_numeric_text && xy.x_summary_at(row).ok().flatten().is_none() {
-            count += 1;
-        }
-    }
-    count
 }
 
 fn row_raw_finite_x(xy: &XyTable, row: usize) -> Option<f64> {
@@ -927,6 +917,15 @@ fn build_auc_summary_tab(outcomes: &[SeriesAucOutcome], spec: &AreaUnderCurveSpe
         "Net Area SE is blank because replicate_mode is RowMeanOnly (Bailer 1988 requires independent time-point cohorts)."
     };
 
+    let mut footnotes = vec![format!("Linear trapezoidal integration (Yeh & Kwan 1978). {baseline_note}"), String::from(se_note)];
+    let (tied_excess, tied_series) = outcomes
+        .iter()
+        .filter_map(|o| o.outcome.as_ref().ok().filter(|e| !e.tied_x.is_empty()))
+        .fold((0_usize, 0_usize), |(tot, cnt), e| (tot.saturating_add(e.tied_x.excess_observations), cnt.saturating_add(1)));
+    if tied_excess > 0 {
+        footnotes.push(format_tied_x_footnote(tied_excess, tied_series, spec));
+    }
+
     ResultTab {
         id: String::from("auc-summary"),
         title: String::from("Area under the curve"),
@@ -934,7 +933,7 @@ fn build_auc_summary_tab(outcomes: &[SeriesAucOutcome], spec: &AreaUnderCurveSpe
         column_headers,
         row_labels,
         rows,
-        footnotes: vec![format!("Linear trapezoidal integration (Yeh & Kwan 1978). {baseline_note}"), String::from(se_note)],
+        footnotes,
     }
 }
 
@@ -1012,6 +1011,7 @@ fn push_auc_scalars(scalars: &mut Vec<ResultScalarEntry>, outcomes: &[SeriesAucO
         {
             scalars.push(ResultScalarEntry { key: String::from("NetAreaSe"), data_set_index: Some(entry.ds_idx), value: se, units: None });
         }
+        push_tied_x_scalar(scalars, entry.ds_idx, &eval.tied_x);
     }
 }
 
@@ -1103,6 +1103,16 @@ fn build_auc_checklist(outcomes: &[SeriesAucOutcome], spec: &AreaUnderCurveSpec,
 
     push_unavailable_series_checklist_item(&mut items, outcomes);
     push_bridged_rows_checklist_item(&mut items, outcomes);
+    let tied: Vec<(&str, &TiedXSummary)> = outcomes
+        .iter()
+        .filter_map(|e| {
+            let tx = &e.outcome.as_ref().ok()?.tied_x;
+            (!tx.is_empty()).then_some((e.title.as_str(), tx))
+        })
+        .collect();
+    if let Some(item) = build_tied_x_checklist_item(&tied, spec) {
+        items.push(item);
+    }
 
     if non_numeric_x_rows > 0 {
         items.push(ChecklistItem {
@@ -1127,33 +1137,9 @@ fn push_missing_se_checklist_item(items: &mut Vec<ChecklistItem>, outcomes: &[Se
             (!eval.result.missing_se_x.is_empty()).then_some((entry.title.as_str(), eval.result.missing_se_x.as_slice()))
         })
         .collect();
-    if affected.is_empty() {
-        return;
+    if let Some(item) = build_missing_se_checklist_item(&affected) {
+        items.push(item);
     }
-
-    const MAX_LISTED_SERIES: usize = 12;
-    const MAX_LISTED_KNOTS: usize = 8;
-    let mut parts = Vec::with_capacity(affected.len().min(MAX_LISTED_SERIES));
-    for &(title, xs) in affected.iter().take(MAX_LISTED_SERIES) {
-        let mut x_strs: Vec<String> = xs.iter().take(MAX_LISTED_KNOTS).map(|&x| format_compact_f64(x)).collect();
-        if xs.len() > MAX_LISTED_KNOTS {
-            x_strs.push(format!("... ({} knots total)", xs.len()));
-        }
-        parts.push(format!("{title} (X = {})", x_strs.join(", ")));
-    }
-    let overflow =
-        if affected.len() > MAX_LISTED_SERIES { format!("; ... and {} more series", affected.len() - MAX_LISTED_SERIES) } else { String::new() };
-    let summary = format!("{}{overflow}", parts.join("; "));
-    items.push(ChecklistItem {
-        assumption: String::from("Point SE availability (n = 1 knots)"),
-        status: ChecklistStatus::Info,
-        diagnostic_metric: Some(summary.clone()),
-        explanation: format!(
-            "Net Area SE was left blank for {} series because at least one contributing knot lacked a finite point SE (for example n = 1 replicate or non-parametric summary): {summary}.",
-            affected.len()
-        ),
-        remediation: None,
-    });
 }
 
 fn push_window_comparability_checklist_item(items: &mut Vec<ChecklistItem>, outcomes: &[SeriesAucOutcome]) {
