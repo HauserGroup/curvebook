@@ -167,13 +167,13 @@ pub(super) fn render_multiplicity_dropdown(
 }
 
 pub(super) fn render_alpha_stepper(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>, intents: &mut PendingUiIntents) {
-    let alpha = (1.0 - rc.conf_pct / 100.0).clamp_or_lo(0.001, 0.50);
+    let alpha = (1.0 - rc.conf_pct / 100.0).clamp_or_lo(0.0001, 0.9899);
     let alpha_label = tr(rc.locale, "stat_params.label.alpha");
-    let alpha_txt = crate::grid_view::localize_decimal_str(format!("{alpha:.3}"), rc.locale_preset);
+    let alpha_txt = crate::grid_view::localize_decimal_str(format!("{alpha:.4}"), rc.locale_preset);
     let step = form.stepper_row(StepperRowSpec::new("edit.alpha", alpha_label, &alpha_txt));
     if step != 0 {
-        let next_alpha = (alpha + 0.01 * f64::from(step)).clamp_or_lo(0.005, 0.50);
-        let next_conf = ((1.0 - next_alpha) * 100.0).clamp_or_lo(50.0, 99.5);
+        let next_alpha = (alpha + 0.01 * f64::from(step)).clamp_or_lo(0.0001, 0.9899);
+        let next_conf = ((1.0 - next_alpha) * 100.0).clamp_or_lo(1.01, 99.99);
         if let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(next_conf) {
             intents.push(UiIntent::SetEditParamsConfidence { level });
         }

@@ -159,27 +159,27 @@ pub(super) fn render_fit_output_tab(
             edit_fit_draft(spec, intents, |fit| fit.profile_likelihood_ci = use_profile);
         }
 
-        let conf_pct = spec.confidence_level.percent();
-        if let Some(pct) = form.radio_grid(
-            [
-                RadioItem::new("fit.conf.90", "90% CI", 90.0_f64).with_tooltip(fit_ci_hover_help(locale, FitCiChoice::Confidence90)),
-                RadioItem::new("fit.conf.95", "95% CI", 95.0).with_tooltip(fit_ci_hover_help(locale, FitCiChoice::Confidence95)),
-                RadioItem::new("fit.conf.99", "99% CI", 99.0).with_tooltip(fit_ci_hover_help(locale, FitCiChoice::Confidence99)),
-            ],
-            |&p| (conf_pct - p).abs() < 0.05,
-        ) && let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(pct)
-        {
+        if let Some(level) = super::super::ui_kit::render_confidence_level_control(
+            &mut form,
+            &super::super::ui_kit::ConfidenceLevelControlSpec {
+                prefix: "fit.conf",
+                current: spec.confidence_level,
+                decimal_separator: tab_ctx.locale_preset.decimal_separator,
+                preset_labels: ["90% CI", "95% CI", "99% CI"],
+                preset_tooltips: [
+                    Some(fit_ci_hover_help(locale, FitCiChoice::Confidence90)),
+                    Some(fit_ci_hover_help(locale, FitCiChoice::Confidence95)),
+                    Some(fit_ci_hover_help(locale, FitCiChoice::Confidence99)),
+                ],
+            },
+        ) {
             intents.push(UiIntent::SetEditParamsConfidence { level });
         }
     });
 
     ui.add_space(m.space_md);
     let ci_pct = spec.confidence_level.percent();
-    let ci_pct_label = if (ci_pct - ci_pct.round()).abs() < 1e-6 {
-        format!("{ci_pct:.0}")
-    } else {
-        crate::grid_view::localize_decimal_str(format!("{ci_pct:.1}"), tab_ctx.locale_preset)
-    };
+    let ci_pct_label = curvebook_ui_kit::format_confidence_percent(ci_pct, tab_ctx.locale_preset.decimal_separator);
     let conf_bands_label = format!("Plot {ci_pct_label}% confidence bands");
     let pred_bands_label = format!("Plot {ci_pct_label}% prediction bands");
     super::super::ui_kit::settings_card(ui, tokens, Some("Diagnostics, Interpolation & Output Tabs"), |ui| {

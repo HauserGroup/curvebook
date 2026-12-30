@@ -1475,12 +1475,17 @@ fn dataset_display_title(ds: &DataSetColumn, col_idx: usize) -> String {
 
 fn format_confidence_pct(ci_alpha: f64) -> String {
     let pct = (1.0 - ci_alpha) * 100.0;
+    if !pct.is_finite() {
+        return format!("{pct}%");
+    }
     if (pct - pct.round()).abs() < 1e-9 {
         #[allow(clippy::cast_possible_truncation)]
         let whole = pct.round() as i64;
         format!("{whole}%")
     } else {
-        format!("{pct:.1}%")
+        let rounded = (pct * 10_000.0).round() / 10_000.0;
+        let s = format!("{rounded:.4}");
+        format!("{}%", s.trim_end_matches('0').trim_end_matches('.'))
     }
 }
 

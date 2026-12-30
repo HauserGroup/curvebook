@@ -394,3 +394,53 @@ fn roc_prespecified_cutpoint_input_updates_draft_in_dot_and_comma_locales() -> T
     }
     Ok(())
 }
+
+/// R39.6 (`EW-A14`): Shared decimal ConfidenceLevelControl works identically in `en` (`dot_comma`)
+/// and `de` (`comma_semicolon`) locales, preserves preset radio AccessKit roles, rejects invalid
+/// input inline without clamping/mutating, and leaves untouched saved 99.9% specs intact.
+#[test]
+fn shared_confidence_level_control_round_trips_both_locales_and_rejects_invalid() -> TestRes {
+    let mut session = Session::new();
+    session
+        .execute("table.importCsv", json!({ "sheet_id": "ds-ci", "archetype": "column", "csv": "Ctrl,Drug\n10,15\n11,16\n12,17\n13,18\n" }))
+        .map_err(|e| e.to_string())?;
+    session
+        .execute("stats.run", json!({ "sheet_id": "res-ci", "source_sheet_id": "ds-ci", "kind": "unpaired_t", "confidence_percent": 99.9 }))
+        .map_err(|e| e.to_string())?;
+
+    for (locale, valid_in, expected_pct, invalid_in) in [("en", "99.99", 99.99, "100"), ("de", "99,99", 99.99, "0")] {
+        let mut app = UiApp::from_session(session.clone());
+        app.locale = String::from(locale);
+        app.locale_preset = LocalePreset::for_locale(locale);
+        app.sync_views();
+        let mut driver = make_sync_driver(app, 1280.0, 900.0);
+        open_edit_params_driver(&mut driver, &SheetId::new("res-ci"))?;
+        driver.click_widget_id("edit.tab.options")?;
+        driver.run_settled();
+
+        // Untouched dialog keeps saved 99.9% intact.
+        let saved_pct = driver.state().app.canvas_dialogs.edit_params.draft.as_ref().expect("draft").confidence_level.percent();
+        assert!((saved_pct - 99.9).abs() < 1e-12, "untouched dialog must preserve 99.9% in {locale}");
+        assert_eq!(driver.frame_meta().find_by_widget_id("edit.conf.95").map(|n| n.role.as_str()), Some("radio"));
+        assert_eq!(driver.frame_meta().find_by_widget_id("edit.conf.input").map(|n| n.role.as_str()), Some("textbox"));
+
+        // Invalid input shows inline error and leaves draft unchanged (zero clamping).
+        driver.click_widget_id("edit.conf.input")?;
+        driver.press_key("a", KeyModifiers { ctrl: true, ..Default::default() })?;
+        driver.type_text(invalid_in)?;
+        driver.run_settled();
+        assert!(driver.frame_meta().find_by_widget_id("edit.conf.error").is_some(), "missing inline error for `{invalid_in}` in {locale}");
+        let after_invalid = driver.state().app.canvas_dialogs.edit_params.draft.as_ref().expect("draft").confidence_level.percent();
+        assert!((after_invalid - 99.9).abs() < 1e-12, "invalid `{invalid_in}` must not mutate saved level in {locale}");
+
+        // Valid boundary limit updates draft cleanly and clears error.
+        driver.click_widget_id("edit.conf.input")?;
+        driver.press_key("a", KeyModifiers { ctrl: true, ..Default::default() })?;
+        driver.type_text(valid_in)?;
+        driver.run_settled();
+        assert!(driver.frame_meta().find_by_widget_id("edit.conf.error").is_none(), "error must clear after valid `{valid_in}` in {locale}");
+        let after_valid = driver.state().app.canvas_dialogs.edit_params.draft.as_ref().expect("draft").confidence_level.percent();
+        assert!((after_valid - expected_pct).abs() < 1e-12, "expected {expected_pct} for `{valid_in}` in {locale}, got {after_valid}");
+    }
+    Ok(())
+}
