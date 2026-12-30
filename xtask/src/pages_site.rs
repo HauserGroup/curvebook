@@ -23,8 +23,13 @@ const fn landing(rel_path: &'static str, label: &'static str, description: &'sta
     LandingPageSpec { rel_path, label, description }
 }
 
-const LANDING_PAGE_SPECS_ARRAY: [LandingPageSpec; 12] = [
+const LANDING_PAGE_SPECS_ARRAY: [LandingPageSpec; 13] = [
     landing("index.html", "CurveBook home", "Overview, feature summary with links into the manual, and Beta release downloads."),
+    landing(
+        "get-started.html",
+        "Get started with CurveBook",
+        "Install CurveBook on macOS, Windows, or Linux, run your first ANOVA or Welch test, and connect Claude or ChatGPT to your local workspace.",
+    ),
     landing(
         "open-pzfx-files.html",
         "Open .pzfx and .prism files",
@@ -81,8 +86,8 @@ const LANDING_PAGE_SPECS_ARRAY: [LandingPageSpec; 12] = [
 #[cfg_attr(not(feature = "docs-site"), allow(dead_code))]
 pub const LANDING_PAGE_SPECS: &[LandingPageSpec] = &LANDING_PAGE_SPECS_ARRAY;
 
-const LANDING_PAGES_ARRAY: [&str; 12] = {
-    let [p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11] = &LANDING_PAGE_SPECS_ARRAY;
+const LANDING_PAGES_ARRAY: [&str; 13] = {
+    let [p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12] = &LANDING_PAGE_SPECS_ARRAY;
     [
         p0.rel_path,
         p1.rel_path,
@@ -96,6 +101,7 @@ const LANDING_PAGES_ARRAY: [&str; 12] = {
         p9.rel_path,
         p10.rel_path,
         p11.rel_path,
+        p12.rel_path,
     ]
 };
 
@@ -526,6 +532,7 @@ mod tests {
                 "<a href=\"open-pzfx-files.html\">b</a><a href=\"manual/latest/files.html\">f</a><link rel=\"stylesheet\" href=\"site.css\">",
             ),
             ("docs/tutorials.html", "<a href=\"index.html\">h</a><a href=\"manual/latest/index.html\">m</a>"),
+            ("docs/get-started.html", "<a href=\"index.html\">h</a><a href=\"manual/latest/get-started.html\">gs</a>"),
             ("docs/releases.html", "<a href=\"index.html\">h</a><a href=\"manual/latest/get-started.html\">gs</a>"),
             ("docs/linux.html", "<a href=\"index.html\">h</a><a href=\"manual/latest/get-started.html\">gs</a>"),
             ("docs/faq.html", "<a href=\"index.html\">h</a><a href=\"manual/latest/index.html\">m</a>"),
@@ -573,16 +580,17 @@ mod tests {
         let root = seed("stage");
         let files = check_publish_set(root.path()).unwrap();
         assert!(
-            files.len() == 33
+            files.len() == 34
                 && files.iter().any(|f| f == "releases.xml")
                 && files.iter().any(|f| f == "automation.html")
+                && files.iter().any(|f| f == "get-started.html")
                 && files.iter().any(|f| f == "agents.md")
                 && files.iter().any(|f| f == "skill.md")
                 && files.iter().any(|f| f == ".well-known/mcp/server-card.json")
                 && !files.iter().any(|f| f.ends_with("manifest.json") || (f.ends_with(".md") && f != "agents.md" && f != "skill.md"))
         );
         let out = root.join("_site");
-        assert_eq!(stage(root.path(), &out).unwrap(), 35);
+        assert_eq!(stage(root.path(), &out).unwrap(), 36);
         assert_eq!(std::fs::read_to_string(out.join("CNAME")).unwrap(), "curvebook.org\n");
         let robots = std::fs::read_to_string(out.join("robots.txt")).unwrap();
         assert!(
@@ -601,7 +609,7 @@ mod tests {
         std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
         std::fs::rename(root.join("target/docs-manual"), &moved).unwrap();
         assert!(check_publish_set(root.path()).unwrap_err().contains("--build-manual"));
-        assert_eq!(check_publish_set_with_manual(root.path(), Some(&moved)).unwrap().len(), 33);
+        assert_eq!(check_publish_set_with_manual(root.path(), Some(&moved)).unwrap().len(), 34);
         assert_eq!(
             parse_args(&["--manual-dir=x", "--check"].map(String::from)).unwrap(),
             StageCli { manual_dir: Some(PathBuf::from("x")), action: StageAction::Check }

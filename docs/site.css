@@ -781,6 +781,9 @@ main {
   align-items: center;
   padding: 0 0 1.75rem;
 }
+.home-section .home-hero {
+  padding-bottom: 0;
+}
 .home-hero .lead {
   max-width: 54ch;
   font-size: 1.04rem;
@@ -802,6 +805,9 @@ main {
   display: block;
   width: 100%;
   height: auto;
+}
+.figure-plate .app-shot {
+  border: 1px solid var(--border);
 }
 .figure-plate figcaption {
   margin-top: .65rem;
