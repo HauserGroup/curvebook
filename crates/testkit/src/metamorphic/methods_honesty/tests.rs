@@ -226,7 +226,8 @@ fn runtime_p_value_method_and_fallbacks_are_enforced() {
     assert!(check_methods_report_honesty(&fisher, good_fisher).is_empty(), "{:?}", check_methods_report_honesty(&fisher, good_fisher));
 
     // 3. ROC Wilson CI fallback + ExactMannWhitneyRank
-    let mut roc = make_sheet("r-roc-fb", AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None }));
+    let mut roc =
+        make_sheet("r-roc-fb", AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None, ..RocSpec::default() }));
     roc.p_value_method = Some(RuntimePValueMethod::ExactMannWhitneyRank);
     roc.tabs.push(ResultTab {
         id: "roc-summary".to_owned(),
@@ -786,7 +787,10 @@ fn surgical_false_positive_negative_controls_preserve_real_detections() {
     let honest_lin = "Ordinary least-squares simple linear regression was fitted with free Y-intercept.";
     assert!(check_methods_report_honesty(&lin, honest_lin).is_empty(), "{:?}", check_methods_report_honesty(&lin, honest_lin));
 
-    let mut roc = make_sheet("r-roc-auc", AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None }));
+    let mut roc = make_sheet(
+        "r-roc-auc",
+        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None, ..RocSpec::default() }),
+    );
     roc.tabs.push(ResultTab {
         id: "roc-summary".to_owned(),
         title: "ROC Summary".to_owned(),

@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::super::helpers::{bad_input, parse_serde_enum};
 use super::compare_groups::{apply_multiplicity_override, is_key_allowed_for_multiplicity};
-use super::{apply_enum_field, norm_alnum_lower, parse_usize_json_value};
+use super::{apply_enum_field, apply_opt_enum_field, norm_alnum_lower, parse_usize_json_value};
 use crate::EngineError;
 
 pub(super) fn default_multivariate_numeric_columns(mv: &curvebook_doc::MultipleVariablesTable) -> Vec<usize> {
@@ -778,6 +778,8 @@ pub(super) fn apply_survival_multivariate_overrides(kind: &mut AnalysisKind, nor
         },
         AnalysisKind::RocCurve(spec) => {
             apply_enum_field(norm, "ci_method", &mut spec.ci_method, "ROC `ci_method`")?;
+            apply_enum_field(norm, "abnormal_direction", &mut spec.abnormal_direction, "ROC `abnormal_direction`")?;
+            apply_opt_enum_field(norm, "evaluation_scope", &mut spec.evaluation_scope, "ROC `evaluation_scope`")?;
             if let Some(raw) = norm.get("prespecified_cutpoint") {
                 if raw.is_null() {
                     spec.prespecified_cutpoint = None;

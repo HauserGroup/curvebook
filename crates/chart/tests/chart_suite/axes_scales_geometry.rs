@@ -186,7 +186,7 @@ fn aspect_mode_shrinks_plot_box_cleanly_for_biplot_roc_avp_and_xy() -> TestResul
     }
     let roc_ds = DataSheet::new(SheetId::new("roc-ds"), "ROC", TableArchetype::Column(roc_col))?;
     doc.add_data_sheet(roc_ds.clone())?;
-    let roc_cfg = RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None };
+    let roc_cfg = RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None, ..RocSpec::default() };
     let mut roc_spec = AnalysisSpec::new(SheetId::new("roc-res"), roc_ds.id.clone(), AnalysisKind::RocCurve(roc_cfg))?;
     roc_spec.selected_data_sets = vec![0, 1];
     let _ = roc_curve_analysis(&[0.0, 1.0, 2.0, 3.0], &[5.0, 6.0, 7.0, 8.0], RocCiMethod::DeLong, ConfidenceLevel::DEFAULT_95)?;

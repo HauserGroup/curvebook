@@ -388,7 +388,7 @@ fn roc_prespecified_cutpoint_input_updates_draft_in_dot_and_comma_locales() -> T
         let draft = driver.state().app.canvas_dialogs.edit_params.draft.as_ref().expect("ROC draft spec");
         assert_eq!(
             draft.kind,
-            AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: Some(4.5) }),
+            AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: Some(4.5), ..RocSpec::default() }),
             "locale {locale} failed to parse `{text_in}` into RocSpec.prespecified_cutpoint"
         );
     }

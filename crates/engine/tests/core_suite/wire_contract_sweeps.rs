@@ -1113,8 +1113,8 @@ fn analysis_spec_option_effectivity_sweep() -> Result<(), String> {
         (
             "RocSpec::ci_method",
             "col-2g",
-            AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None }),
-            AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil, prespecified_cutpoint: None }),
+            AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None, ..RocSpec::default() }),
+            AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil, prespecified_cutpoint: None, ..RocSpec::default() }),
         ),
         // GlmSpec
         (

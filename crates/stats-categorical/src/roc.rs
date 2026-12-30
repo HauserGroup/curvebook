@@ -27,6 +27,9 @@
 //!   Methodology*, 13, 98. `doi:10.1186/1471-2288-13-98`.
 
 pub use curvebook_doc::RocCiMethod;
+#[path = "roc_oriented.rs"]
+mod roc_oriented;
+
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, ChecklistStatus, CurveSamplePoint, DataSheet, FittedCurveOverlay, ResultSheet, ResultTabKind, RocSpec,
     TableArchetype, VariableRole,
@@ -905,31 +908,42 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
     }
     let controls = &cols[0];
     let cases = &cols[1];
-    let res = roc_curve_analysis(&controls.values, &cases.values, roc_spec.ci_method, confidence)?;
-    let prespecified_eval = match roc_spec.prespecified_cutpoint {
-        Some(c) => Some(evaluate_roc_prespecified_cutpoint(&controls.values, &cases.values, c, confidence)?),
-        None => None,
-    };
+    let lower_is_pos = matches!(roc_spec.abnormal_direction, curvebook_doc::RocAbnormalDirection::LowerIsPositive);
+    let roc_oriented::OrientedRocOutcome { auc, n_controls, n_cases, optimal_cutoff, points, infer, omit_reason, prespecified_eval } =
+        roc_oriented::eval_oriented_roc(&controls.values, &cases.values, roc_spec, confidence)?;
 
-    push_scalar(&mut out, "Area under ROC curve (AUC)", None, res.auc);
-    push_scalar(&mut out, "AUC Std. Error", None, res.se);
-    push_scalar(&mut out, "P value (vs. 0.5)", None, res.p_value_vs_05);
+    push_scalar(&mut out, "Area under ROC curve (AUC)", None, auc);
+    if let Some(inf) = &infer {
+        push_scalar(&mut out, "AUC Std. Error", None, inf.se);
+        push_scalar(&mut out, "P value (vs. 0.5)", None, inf.p_val);
+    }
     if let Some(ev) = prespecified_eval {
         push_scalar(&mut out, "Pre-specified cutpoint", None, ev.cutpoint);
         push_scalar(&mut out, "Pre-specified sensitivity", None, ev.sensitivity);
         push_scalar(&mut out, "Pre-specified specificity", None, ev.specificity);
     }
-    push_scalar(&mut out, "Optimal cutoff (Youden J)", None, res.optimal_cutoff.cutoff);
-    push_scalar(&mut out, "Max Youden J", None, res.optimal_cutoff.youden_j);
+    push_scalar(&mut out, "Optimal cutoff (Youden J)", None, optimal_cutoff.cutoff);
+    push_scalar(&mut out, "Max Youden J", None, optimal_cutoff.youden_j);
 
-    let wilson_ci_fallback = !matches!(roc_spec.ci_method, RocCiMethod::Newcombe) && (res.n_controls < 2 || res.n_cases < 2 || res.se <= 0.0);
-    let ci_method_label = if wilson_ci_fallback {
+    let wilson_ci_fallback =
+        infer.as_ref().is_some_and(|i| !matches!(roc_spec.ci_method, RocCiMethod::Newcombe) && (n_controls < 2 || n_cases < 2 || i.se <= 0.0));
+    let ci_method_label = if let Some(reason) = omit_reason {
+        reason
+    } else if wilson_ci_fallback {
         "Wilson score"
     } else {
         match roc_spec.ci_method {
             RocCiMethod::DeLong => "DeLong (1988)",
             RocCiMethod::HanleyMcNeil => "Hanley-McNeil (1982)",
             RocCiMethod::Newcombe => "Newcombe (2006) score",
+        }
+    };
+    let dir_note = if lower_is_pos { "lower values indicate positive/abnormal" } else { "higher values indicate positive/abnormal" };
+    let (se_cell, ci_bounds_cell, p_val_cell, p_label) = match &infer {
+        Some(i) => (num_cell(i.se), ci_cell(i.ci.0, i.ci.1), p_cell_at_alpha(i.p_val, p_fmt, confidence.alpha()), i.p_method.label()),
+        None => {
+            let r = omit_reason.unwrap_or("Undefined: inference omitted");
+            (text_cell(r), text_cell(r), text_cell(r), "Omitted")
         }
     };
     let summary_headers = vec![
@@ -945,16 +959,16 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
         String::from("P-value method"),
     ];
     let summary_row = vec![
-        num_cell(res.auc),
-        num_cell(res.se),
-        ci_cell(res.ci.0, res.ci.1),
-        p_cell_at_alpha(res.p_value_vs_05, p_fmt, confidence.alpha()),
-        num_cell(res.optimal_cutoff.cutoff),
-        num_cell(res.optimal_cutoff.sensitivity),
-        num_cell(res.optimal_cutoff.specificity),
-        num_cell(res.optimal_cutoff.youden_j),
+        num_cell(auc),
+        se_cell,
+        ci_bounds_cell,
+        p_val_cell,
+        num_cell(optimal_cutoff.cutoff),
+        num_cell(optimal_cutoff.sensitivity),
+        num_cell(optimal_cutoff.specificity),
+        num_cell(optimal_cutoff.youden_j),
         text_cell(ci_method_label),
-        text_cell(res.p_value_method.label()),
+        text_cell(p_label),
     ];
     let mut summary_tab = build_tab(
         "roc-summary",
@@ -964,19 +978,21 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
         vec![format!("{} vs. {}", cases.label, controls.label)],
         vec![summary_row],
     );
-    summary_tab.footnotes.push(format!("CI estimator: {ci_method_label}; P value (vs. 0.5): {}.", res.p_value_method.label()));
-    summary_tab.footnotes.push(String::from(
-        "Inferential SE, CI, and P value assume scores come from independent or external observations not fitted to these outcomes.",
-    ));
-    if res.p_value_method == RocPValueMethod::ExactMannWhitneyRankTest
-        && let Some(p_min) =
-            exact_min_p::exact_min_p_mann_whitney(res.n_controls, res.n_cases, curvebook_doc::analysis::AlternativeHypothesis::TwoSided)
+    summary_tab.footnotes.push(format!("CI estimator: {ci_method_label}; P value (vs. 0.5): {p_label}; prespecified direction: {dir_note}."));
+    if infer.is_some() {
+        summary_tab.footnotes.push(String::from(
+            "Inferential SE, CI, and P value assume scores come from independent or external observations not fitted to these outcomes.",
+        ));
+    }
+    if let Some(inf) = &infer
+        && inf.p_method == RocPValueMethod::ExactMannWhitneyRankTest
+        && let Some(p_min) = exact_min_p::exact_min_p_mann_whitney(n_controls, n_cases, curvebook_doc::analysis::AlternativeHypothesis::TwoSided)
         && let Some((footnote, item)) = exact_min_p::build_unreachable_alpha_note(p_min, confidence.alpha())
     {
         summary_tab.footnotes.push(footnote);
         out.checklist.push(item);
     }
-    let min_group_n = res.n_controls.min(res.n_cases);
+    let min_group_n = n_controls.min(n_cases);
     if min_group_n <= ROC_YOUDEN_OPTIMISM_MIN_N {
         summary_tab.footnotes.push(format!(
             "Optimal cutoff (Youden J) is data-driven (exploratory / post-selection); with min(n_cases, n_controls) = {min_group_n} <= {ROC_YOUDEN_OPTIMISM_MIN_N}, in-sample sensitivity and specificity are subject to optimism bias (Ewald 2006)."
@@ -994,7 +1010,7 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
             "Pre-specified cutpoint performance",
             ResultTabKind::MainSummary,
             vec![
-                String::from("Cutpoint (>= positive)"),
+                format!("Cutpoint ({} positive)", if lower_is_pos { "<=" } else { ">=" }),
                 String::from("Sensitivity"),
                 format!("Sensitivity {pct}% CI (Wilson)"),
                 String::from("Specificity"),
@@ -1011,17 +1027,18 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
                 num_cell(ev.specificity),
                 ci_cell(ev.specificity_ci.0, ev.specificity_ci.1),
                 num_cell(ev.youden_j),
-                text_cell(format!("{} / {}", ev.tp, res.n_cases)),
-                text_cell(format!("{} / {}", ev.tn, res.n_controls)),
+                text_cell(format!("{} / {}", ev.tp, n_cases)),
+                text_cell(format!("{} / {}", ev.tn, n_controls)),
             ]],
         );
         pre_tab.footnotes.push(format!(
-            "Confirmatory classification at pre-specified cutpoint >= {}; sensitivity and specificity confidence intervals use Wilson (1927) score bounds.",
+            "Confirmatory classification at pre-specified cutpoint {} {}; sensitivity and specificity confidence intervals use Wilson (1927) score bounds.",
+            if lower_is_pos { "<=" } else { ">=" },
             ev.cutpoint
         ));
         out.tabs.push(pre_tab);
     }
-    out.p_value_method = Some(match res.p_value_method {
+    out.p_value_method = infer.as_ref().map(|i| match i.p_method {
         RocPValueMethod::DeLongZTest => curvebook_doc::RuntimePValueMethod::DeLongZ,
         RocPValueMethod::HanleyMcNeilZTest => curvebook_doc::RuntimePValueMethod::HanleyMcNeilZ,
         RocPValueMethod::NewcombeScoreTest => curvebook_doc::RuntimePValueMethod::NewcombeScore,
@@ -1039,10 +1056,10 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
         String::from("NPV"),
         String::from("LR+"),
     ];
-    let mut coord_labels = Vec::with_capacity(res.points.len());
-    let mut coord_rows = Vec::with_capacity(res.points.len());
-    let mut curve_pts = Vec::with_capacity(res.points.len());
-    for (idx, pt) in res.points.iter().enumerate() {
+    let mut coord_labels = Vec::with_capacity(points.len());
+    let mut coord_rows = Vec::with_capacity(points.len());
+    let mut curve_pts = Vec::with_capacity(points.len());
+    for (idx, pt) in points.iter().enumerate() {
         coord_labels.push(format!("Pt {}", idx + 1));
         coord_rows.push(vec![
             num_cell(pt.cutoff),
@@ -1081,37 +1098,33 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
 
     out.checklist.push(checklist_item(
         "ROC discrimination direction",
-        if res.auc >= 0.5 { ChecklistStatus::Info } else { ChecklistStatus::Warn },
-        Some(format!("AUC = {:.4} ({} controls, {} cases)", res.auc, res.n_controls, res.n_cases)),
-        if res.auc >= 0.5 {
-            match roc_spec.ci_method {
-                RocCiMethod::DeLong => "DeLong SE computed assuming higher values correspond to the positive (case) group.",
-                RocCiMethod::HanleyMcNeil => "Hanley-McNeil SE computed assuming higher values correspond to the positive (case) group.",
-                RocCiMethod::Newcombe => "Newcombe (2006) score CI computed assuming higher values correspond to the positive (case) group.",
-            }
+        if auc >= 0.5 { ChecklistStatus::Info } else { ChecklistStatus::Warn },
+        Some(format!("AUC = {:.4} ({n_controls} controls, {n_cases} cases)", auc)),
+        if auc >= 0.5 {
+            format!("Prespecified direction: {dir_note}. Direction was not flipped automatically.")
         } else {
-            "AUC < 0.5 indicates lower values occur in the positive group or discrimination is below chance."
+            format!("Observed AUC < 0.5 under prespecified direction ({dir_note}); lower discrimination than chance was reported faithfully without auto-flipping.")
         },
     ));
-    let p_clause = curvebook_stats_core::common::format_p_clause_from_str("P", &p_fmt.format_p(res.p_value_vs_05));
-    out.checklist.push(checklist_item(
-        "ROC significance test",
-        ChecklistStatus::Info,
-        Some(format!("{} ({p_clause})", res.p_value_method.label())),
-        match res.p_value_method {
-            RocPValueMethod::DeLongZTest => "Significance test against H0: AUC = 0.5 used the two-sided DeLong (1988) z-test.",
-            RocPValueMethod::HanleyMcNeilZTest => "Significance test against H0: AUC = 0.5 used the two-sided Hanley-McNeil (1982) z-test.",
-            RocPValueMethod::NewcombeScoreTest => {
-                "Significance test against H0: AUC = 0.5 inverted the Newcombe (2006) score variance evaluated at the null AUC = 0.5 so the P value agrees with the score CI."
-            }
-            RocPValueMethod::ExactMannWhitneyRankTest => {
-                "Significance test against H0: AUC = 0.5 used the exact two-sided Mann-Whitney rank test."
-            }
-            RocPValueMethod::AsymptoticMannWhitneyRankTest => {
-                "Significance test against H0: AUC = 0.5 used the tie-corrected asymptotic Mann-Whitney rank test."
-            }
-        },
-    ));
+    if let Some(inf) = &infer {
+        let p_clause = curvebook_stats_core::common::format_p_clause_from_str("P", &p_fmt.format_p(inf.p_val));
+        out.checklist.push(checklist_item(
+            "ROC significance test",
+            ChecklistStatus::Info,
+            Some(format!("{} ({p_clause})", inf.p_method.label())),
+            match inf.p_method {
+                RocPValueMethod::DeLongZTest => "Significance test against H0: AUC = 0.5 used the two-sided DeLong (1988) z-test.",
+                RocPValueMethod::HanleyMcNeilZTest => "Significance test against H0: AUC = 0.5 used the two-sided Hanley-McNeil (1982) z-test.",
+                RocPValueMethod::NewcombeScoreTest => {
+                    "Significance test against H0: AUC = 0.5 inverted the Newcombe (2006) score variance evaluated at the null AUC = 0.5 so the P value agrees with the score CI."
+                }
+                RocPValueMethod::ExactMannWhitneyRankTest => "Significance test against H0: AUC = 0.5 used the exact two-sided Mann-Whitney rank test.",
+                RocPValueMethod::AsymptoticMannWhitneyRankTest => "Significance test against H0: AUC = 0.5 used the tie-corrected asymptotic Mann-Whitney rank test.",
+            },
+        ));
+    } else if let Some(reason) = omit_reason {
+        out.checklist.push(checklist_item("ROC inference omitted", ChecklistStatus::Info, Some(String::from("AUC only")), reason));
+    }
     if min_group_n <= ROC_YOUDEN_OPTIMISM_MIN_N {
         out.checklist.push(checklist_item(
             "Youden J cutpoint (exploratory)",
@@ -1123,11 +1136,11 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
         out.checklist.push(checklist_item(
             "Youden J cutpoint (exploratory)",
             ChecklistStatus::Info,
-            Some(format!("cutoff = {}", format_adaptive_scalar(res.optimal_cutoff.cutoff, 4))),
+            Some(format!("cutoff = {}", format_adaptive_scalar(optimal_cutoff.cutoff, 4))),
             "The maximum Youden J cutpoint is data-driven (exploratory / post-selection) rather than externally pre-specified.",
         ));
     }
-    if res.n_controls < 2 || res.n_cases < 2 {
+    if infer.is_some() && (n_controls < 2 || n_cases < 2) {
         let note = match roc_spec.ci_method {
             RocCiMethod::Newcombe => {
                 "Single-subject group prevents DeLong variance estimation and normal Wald inference; Newcombe (2006) score CI and exact Mann-Whitney rank test P value are reported."
@@ -1139,12 +1152,12 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
         out.checklist.push(checklist_item(
             "ROC small-sample inference",
             ChecklistStatus::Warn,
-            Some(format!("{} controls, {} cases", res.n_controls, res.n_cases)),
+            Some(format!("{n_controls} controls, {n_cases} cases")),
             note,
         ));
     }
 
-    let analyzed_total = res.n_controls.saturating_add(res.n_cases);
+    let analyzed_total = n_controls.saturating_add(n_cases);
     let ignored_total = controls.non_numeric_count.saturating_add(cases.non_numeric_count);
     let excluded_total = controls.excluded_count.saturating_add(cases.excluded_count);
     if excluded_total > 0 {

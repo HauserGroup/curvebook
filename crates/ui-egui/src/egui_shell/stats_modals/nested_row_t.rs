@@ -184,6 +184,57 @@ pub(super) fn render_misc_stats_design(
                     }
                 });
             }
+            form.section_title_with_tooltip(
+                "Prespecified Abnormal Test Direction",
+                "Choose whether higher or lower score values indicate the positive/abnormal group. CurveBook never auto-flips when AUC < 0.5.",
+            );
+            if let Some(dir) = form.radio_grid(
+                [
+                    RadioItem::new(
+                        "edit.roc.direction.higher",
+                        "Higher values indicate positive / abnormal",
+                        curvebook_doc::RocAbnormalDirection::HigherIsPositive,
+                    ),
+                    RadioItem::new(
+                        "edit.roc.direction.lower",
+                        "Lower values indicate positive / abnormal",
+                        curvebook_doc::RocAbnormalDirection::LowerIsPositive,
+                    ),
+                ],
+                |&d| r.abnormal_direction == d,
+            ) {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::RocCurve(rc) = kind {
+                        rc.abnormal_direction = dir;
+                    }
+                });
+            }
+            form.section_title_with_tooltip(
+                "Evaluation Scope",
+                "Apparent in-sample scores omit inferential AUC SE, CI, and P values to avoid optimism bias; external validation reports them.",
+            );
+            let eff_scope = r.evaluation_scope.unwrap_or(curvebook_doc::RocEvaluationScope::ExternalValidation);
+            if let Some(scope) = form.radio_grid(
+                [
+                    RadioItem::new(
+                        "edit.roc.scope.external",
+                        "External / independent validation (report CI & P)",
+                        curvebook_doc::RocEvaluationScope::ExternalValidation,
+                    ),
+                    RadioItem::new(
+                        "edit.roc.scope.apparent",
+                        "Apparent / in-sample predictions (omit CI & P)",
+                        curvebook_doc::RocEvaluationScope::ApparentInSample,
+                    ),
+                ],
+                |&s| eff_scope == s,
+            ) {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::RocCurve(rc) = kind {
+                        rc.evaluation_scope = Some(scope);
+                    }
+                });
+            }
             form.section_title_with_tooltip(tr(locale, "roc.prespecified_cutpoint.section"), tr(locale, "roc.prespecified_cutpoint.tooltip"));
             let session_tag = state.open_session_sheet_id.as_deref().unwrap_or("");
             let draft_id = egui::Id::unique(("roc_prespecified_cutpoint", session_tag, state.open_generation));

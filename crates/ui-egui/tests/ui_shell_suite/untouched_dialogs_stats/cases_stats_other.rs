@@ -215,13 +215,13 @@ pub(super) fn build_other_stats_cases() -> Vec<StatsDialogCase> {
         case(
             "roc_hanley_cutpoint",
             DS_COL_ROC,
-            AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil, prespecified_cutpoint: Some(7.75) }),
+            AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil, prespecified_cutpoint: Some(7.75), ..RocSpec::default() }),
             SpecMeta::non_default_a(),
         ),
         case(
             "roc_newcombe_small_cutpoint",
             DS_COL_ROC,
-            AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::Newcombe, prespecified_cutpoint: Some(1e-9) }),
+            AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::Newcombe, prespecified_cutpoint: Some(1e-9), ..RocSpec::default() }),
             SpecMeta::non_default_b(),
         ),
         // ------------------------------------------------------------------

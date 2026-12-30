@@ -977,6 +977,8 @@ const CUSTOM_HANDLED_PATCH_KEYS: &[&str] = &[
     "summary",
     "denominator",
     "ci_method",
+    "abnormal_direction",
+    "evaluation_scope",
     "diagnostic_ci_method",
     "lognormal_mode",
     "sphericity_correction",

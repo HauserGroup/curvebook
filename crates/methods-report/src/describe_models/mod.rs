@@ -968,9 +968,23 @@ pub(super) fn describe_roc(s: &RocSpec, res: &ResultSheet) -> Vec<ReportBlock> {
         }
         _ => String::new(),
     };
+    let is_lower = matches!(s.abnormal_direction, curvebook_doc::RocAbnormalDirection::LowerIsPositive);
+    let dir_clause = if is_lower {
+        " Prespecified direction: lower score values indicate the positive/abnormal group."
+    } else {
+        " Prespecified direction: higher score values indicate the positive/abnormal group."
+    };
+    let scope_clause = match s.evaluation_scope {
+        Some(curvebook_doc::RocEvaluationScope::ApparentInSample) => {
+            " Evaluation scope: apparent in-sample scores (inferential AUC SE, CI, and P value omitted to avoid optimism bias)."
+        }
+        Some(curvebook_doc::RocEvaluationScope::ExternalValidation) => " Evaluation scope: external/independent validation scores.",
+        None => "",
+    };
+    let op_str = if is_lower { "<=" } else { ">=" };
     let prespec_clause = match s.prespecified_cutpoint {
         Some(c) => format!(
-            " Sensitivity and specificity with Wilson (1927) score confidence intervals were evaluated at the pre-specified cutpoint >= {}.",
+            " Sensitivity and specificity with Wilson (1927) score confidence intervals were evaluated at the pre-specified cutpoint {op_str} {}.",
             format_exact_float(c)
         ),
         None => String::new(),
@@ -982,8 +996,13 @@ pub(super) fn describe_roc(s: &RocSpec, res: &ResultSheet) -> Vec<ReportBlock> {
     } else {
         ""
     };
+    let omitted_clause = if res.is_computed_readable() && p_clause.is_empty() && scope_clause.is_empty() {
+        " Inferential AUC SE, CI, and P value were omitted (see summary table reason)."
+    } else {
+        ""
+    };
     vec![ReportBlock::Paragraph(vec![plain(format!(
-        "Diagnostic discrimination was quantified via Receiver Operating Characteristic (ROC) curve analysis, computing sensitivity, specificity, an exploratory (post-selection) Youden's J cutpoint, and area under the curve (AUC) with confidence intervals via {ci_method}{p_clause}.{prespec_clause}{optimism_clause}"
+        "Diagnostic discrimination was quantified via Receiver Operating Characteristic (ROC) curve analysis, computing sensitivity, specificity, an exploratory (post-selection) Youden's J cutpoint, and area under the curve (AUC) with confidence intervals via {ci_method}{p_clause}.{dir_clause}{scope_clause}{omitted_clause}{prespec_clause}{optimism_clause}"
     ))])]
 }
 

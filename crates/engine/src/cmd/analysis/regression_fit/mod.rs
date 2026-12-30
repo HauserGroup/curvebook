@@ -126,8 +126,12 @@ pub(crate) struct TransformRunSchema {
     output_percent: Option<bool>,
     /// Binomial proportion CI method (`none`, `wilson`, `clopper_pearson`) or ROC AUC CI method (`DeLong`, `HanleyMcNeil`, `Newcombe`).
     ci_method: Option<String>,
-    /// Optional pre-specified ROC classification cutpoint (`value >= cutpoint` classified as positive) for confirmatory sensitivity/specificity with Wilson score CIs (`roc`).
+    /// Optional pre-specified ROC classification cutpoint (`value >= cutpoint` for `HigherIsPositive`, `value <= cutpoint` for `LowerIsPositive`) for confirmatory sensitivity/specificity with Wilson score CIs (`roc`).
     prespecified_cutpoint: Option<f64>,
+    /// Prespecified ROC abnormal direction (`HigherIsPositive` default or `LowerIsPositive`).
+    abnormal_direction: Option<String>,
+    /// ROC evaluation provenance (`ExternalValidation` default on standalone tables or `ApparentInSample` omitting inferential CI and P).
+    evaluation_scope: Option<String>,
     /// Baseline operation or CurveCalculusOp (`first_derivative`, `second_derivative`, `CumulativeIntegral`, `SmoothSavitzkyGolay`, `SmoothMovingAverage`, `SmoothLowess`).
     operation: Option<Value>,
     /// Simulation target mode (`XyCurve`, `Contingency2x2`, or `Column`).
