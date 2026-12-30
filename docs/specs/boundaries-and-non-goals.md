@@ -2,18 +2,18 @@
 
 Not every omitted capability is a "permanent non-goal." CurveBook separates what it refuses to build—and what it deliberately defers—into **four distinct categories** with different grounds and different revision bars:
 
-| Category | Count | Basis | Revision Bar |
-|---|---:|---|---|
-| **1. [Scientific Integrity Non-Goals](#1-scientific-integrity-non-goals-55-capabilities)** | 55 | [`SP1`–`SP11`](../statistical-philosophy.md), [`VP1`–`VP8`](../visualisation-philosophy.md), [`F1`–`F6`](../figure-design.md) | **Hard scientific boundary.** Revisited only if peer-reviewed statistical or perceptual consensus changes. |
-| **2. [Security, Privacy & Clean-Room Boundaries](#2-security-privacy--clean-room-boundaries-5-capabilities)** | 5 | [`AGENTS.md` §1](../../AGENTS.md#1-hard-rules-must), [`clean-room.md`](../clean-room.md) | **Non-negotiable policy boundary.** Protects user privacy, local-only execution, and clean-room legal standing. |
-| **3. [Product-Identity Boundaries](#3-product-identity-boundaries-151-capabilities)** | 151 | [`DP2.5`](../design-philosophy.md#dp25-grow-capability-without-growing-complexity), [`U13`](../interface-design.md#114-complexity-review-u13), [`DP3`](../design-philosophy.md#dp3-the-work-carries-the-weight) | **Deliberate scope discipline.** Protects everyday speed and clarity; every boundary states what CurveBook provides instead. |
-| **4. [Headless-Only, Consolidated & Demand-Gated Backlog](#4-headless-only-consolidated--demand-gated-backlog)** | Unscheduled *(backlog)* | [`DP2.4`](../design-philosophy.md#dp2-a-known-place-for-everything), [`U10`](../interface-design.md#11-usability-guidelines), [`U13`](../interface-design.md#114-complexity-review-u13) | **Not rejected.** Kept off desktop chrome, folded into existing controls, or parked until real user demand passes the U13 admission test. |
+| Category | Disposition | Basis | Revision Bar |
+|---|---|---|---|
+| **1. [Scientific Integrity Non-Goals](#1-scientific-integrity-non-goals)** | `Reject` *(scientific-integrity)* | [`SP1`–`SP11`](../statistical-philosophy.md), [`VP1`–`VP8`](../visualisation-philosophy.md), [`F1`–`F6`](../figure-design.md) | **Hard scientific boundary.** Revisited only if peer-reviewed statistical or perceptual consensus changes. |
+| **2. [Security, Privacy & Clean-Room Boundaries](#2-security-privacy--clean-room-boundaries)** | `Reject` *(security-cleanroom)* | [`AGENTS.md` §1](../../AGENTS.md#1-hard-rules-must), [`clean-room.md`](../clean-room.md) | **Non-negotiable policy boundary.** Protects user privacy, local-only execution, and clean-room legal standing. |
+| **3. [Product-Identity Boundaries](#3-product-identity-boundaries)** | `Reject` *(product-identity)* | [`DP2.5`](../design-philosophy.md#dp25-grow-capability-without-growing-complexity), [`U13`](../interface-design.md#114-complexity-review-u13), [`DP3`](../design-philosophy.md#dp3-the-work-carries-the-weight) | **Deliberate scope discipline.** Protects everyday speed and clarity; every boundary states what CurveBook provides instead. |
+| **4. [Headless-Only, Consolidated & Demand-Gated Backlog](#4-headless-only-consolidated--demand-gated-backlog)** | `Backlog` *(unscheduled)* | [`DP2.4`](../design-philosophy.md#dp2-a-known-place-for-everything), [`U10`](../interface-design.md#11-usability-guidelines), [`U13`](../interface-design.md#114-complexity-review-u13) | **Not rejected.** Kept off desktop chrome, folded into existing controls, or parked until real user demand passes the U13 admission test. |
 
-Total declined here: **211** capabilities (`55` scientific-integrity + `5` security/clean-room + `151` product-identity), alongside unscheduled `Headless`, `Consolidate`, and `Demand-gated` backlog themes, complementing the **244** single-sourced committed requirements (**70 Before 1.0** / **174 After 1.0**, plus `92` architectural `Headless`/`Consolidate` seams in [`04`](04-1x-compatibility-and-extensibility.md)) in [`01`–`04`](README.md#4-specification-index). All committed capabilities follow [`README.md`](README.md)'s strictly binary **Before 1.0** (`Pre-1.0`) vs. **After 1.0** (`1.x`) release boundary with zero calendar or effort estimates.
+These three permanently declined boundary tiers—together with the unscheduled `Headless`, `Consolidate`, and `Demand-gated` backlog themes in §4—complement the **243** single-sourced committed requirements (**65 Before 1.0** [`34` Blockers, `31` Foundations] / **178 After 1.0**) specified in [`01`–`04`](README.md#4-specification-index). All committed capabilities follow [`README.md`](README.md)'s strictly binary **Before 1.0** (`Pre-1.0`) vs. **After 1.0** (`1.x`) release boundary with zero calendar or effort estimates.
 
 ---
 
-## 1. Scientific Integrity Non-Goals (55 Capabilities)
+## 1. Scientific Integrity Non-Goals
 
 These capabilities are declined because they actively mislead readers, corrupt data-to-result traceability, distort visual magnitudes, or encourage invalid inference under CurveBook's [Statistical Philosophy](../statistical-philosophy.md) and [Visualisation Philosophy](../visualisation-philosophy.md).
 
@@ -71,9 +71,9 @@ These capabilities are declined because they actively mislead readers, corrupt d
 
 ---
 
-## 2. Security, Privacy & Clean-Room Boundaries (5 Capabilities)
+## 2. Security, Privacy & Clean-Room Boundaries
 
-Under [`AGENTS.md` §1](../../AGENTS.md#1-hard-rules-must) and [`clean-room.md`](../clean-room.md), CurveBook is a local-first, zero-telemetry, zero-egress, pure-Rust application. Five directly classified capabilities are permanently refused on security and privacy grounds:
+Under [`AGENTS.md` §1](../../AGENTS.md#1-hard-rules-must) and [`clean-room.md`](../clean-room.md), CurveBook is a local-first, zero-telemetry, zero-egress, pure-Rust application. The following classes of network, telemetry, and external-driver capability are permanently refused on security and privacy grounds:
 
 1. **Background automatic update checks and extended diagnostic upload (`app-settings`):** CurveBook never phones home, checks for updates silently, or transmits diagnostic telemetry. Offline startup and crash logs remain strictly local.
 2. **In-app "Check for Updates" network polling (`app-settings`):** CurveBook contains no HTTP client crates and makes no outbound update requests; the Help menu opens the public releases page in the user's own browser when explicitly clicked.
@@ -83,17 +83,17 @@ Under [`AGENTS.md` §1](../../AGENTS.md#1-hard-rules-must) and [`clean-room.md`]
 
 ### Cross-Cutting Architectural & Clean-Room Boundaries
 
-Three closely related boundaries intersect security, portability, and clean-room rules (counted under their primary classification in §1 or §3 above, not double-counted in the 5):
+Three closely related boundaries intersect security, portability, and clean-room rules (classified primarily under §1 or §3):
 
-- **No live OS Office driving or OLE/COM/AppleScript embedding (counted in §3):** CurveBook never embeds live-linked graphs inside external presentation apps, never embeds live spreadsheet workbooks or external OLE equation editors on graphs/layouts, never paste-links via OLE/COM, never drives external spreadsheets from macros, and never automates Microsoft Office or AppleScript live. *Instead:* CurveBook exports clean, standalone, cross-platform `.docx`, `.pptx`, SVG, and PDF files and supports native math markup.
-- **No reverse-engineered legacy binary `.pzf` project formats (counted in §3):** Obsolete proprietary binary `.pzf` files are refused cleanly with conversion guidance, and CurveBook never writes lossy legacy binary project formats. Clean-room interoperability covers documented `.pzfx files` and `.prism files` only.
-- **No unattended silent file-watchers mutating open projects (counted in §1):** External data changes trigger a visible notice and refresh only when the scientist confirms.
+- **No live OS Office driving or OLE/COM/AppleScript embedding (primarily §3):** CurveBook never embeds live-linked graphs inside external presentation apps, never embeds live spreadsheet workbooks or external OLE equation editors on graphs/layouts, never paste-links via OLE/COM, never drives external spreadsheets from macros, and never automates Microsoft Office or AppleScript live. *Instead:* CurveBook exports clean, standalone, cross-platform `.docx`, `.pptx`, SVG, and PDF files and supports native math markup.
+- **No reverse-engineered legacy binary `.pzf` project formats (primarily §3):** Obsolete proprietary binary `.pzf` files are refused cleanly with conversion guidance, and CurveBook never writes lossy legacy binary project formats. Clean-room interoperability covers documented `.pzfx files` and `.prism files` only.
+- **No unattended silent file-watchers mutating open projects (primarily §1):** External data changes trigger a visible notice and refresh only when the scientist confirms.
 
 ---
 
-## 3. Product-Identity Boundaries (151 Capabilities)
+## 3. Product-Identity Boundaries
 
-CurveBook is a scientific analysis and figure instrument—designed like a drafting table holding white paper and calibrated tools (`DP1.3`, `DP2.5`, `U13`). Saying "no" to these 151 capabilities prevents CurveBook from bloating into six adjacent product categories, while preserving crisp boundaries for every real scientific need.
+CurveBook is a scientific analysis and figure instrument—designed like a drafting table holding white paper and calibrated tools ([`docs/design-philosophy.md` §1.3](../design-philosophy.md#13-the-feel-of-curvebook-drafting-table-and-calibrated-instrument), `DP2.5`, `U13`). Holding these product-identity boundaries prevents CurveBook from bloating into six adjacent product categories, while preserving crisp boundaries for every real scientific need.
 
 ### 3.1 Not a Dedicated Vector Illustration Editor
 
@@ -125,7 +125,7 @@ CurveBook is a scientific analysis and figure instrument—designed like a draft
 - **What CurveBook declines:**
   - *Competing residual normality batteries:* four-test normality menus (Anderson–Darling, D'Agostino–Pearson, Kolmogorov–Smirnov alongside Shapiro–Wilk) in ANOVA, multiple regression, and nonlinear fitting.
   - *Inferior or redundant CI and test menus:* Woolf logit odds-ratio CI, Katz approximate relative-risk CI, their `+0.5` zero-cell adjustments, Wilson/Brown hybrid proportion CI, a third proportion CI menu, Newcombe–Wilson continuity-correction sub-variants, Clopper–Pearson ROC cutoffs alongside Wilson, design-based REML denominator df alongside Kenward–Roger and Satterthwaite, user-selected CI methods for transformed equation parameters, and legacy-package log-rank / trend test compatibility toggles.
-  - *Algebraically redundant outputs & niche wrappers:* reporting Cohen's *f* beside $\eta^2_p$, predictor $R^2$ beside VIF ($R^2 = 1 - 1/\text{VIF}$), reciprocal parameters ($1/\text{RR}$, $1/\text{slope}$), separate detached SE blocks, 10th-order built-in polynomials, duplicate Hill enzyme parameterizations, standalone stripped-down standard-curve interpolation wrappers, binary single-star *P* styles, hyper-specific adjacent-row three-way comparison presets, per-group heterogeneous box-whisker definitions, mixed stacked/interleaved bar arrangements on one axis, and competing ad-hoc dendrogram subtree sorts.
+  - *Algebraically redundant outputs & niche wrappers:* reporting Cohen's *f* beside $\eta^2_p$, predictor $R^2$ beside VIF ($R^2 = 1 - 1/\text{VIF}$), reciprocal parameters (`1/HR`, `1/RR`, `1/slope` — reversed hazard ratios come from explicit reference-group / contrast-direction selection per `SC-A1.2`, while `1/OR` remains only for already-shipped `R34.15` backward compatibility), separate detached SE blocks, 10th-order built-in polynomials, duplicate Hill enzyme parameterizations, standalone stripped-down standard-curve interpolation wrappers, binary single-star *P* styles, hyper-specific adjacent-row three-way comparison presets, per-group heterogeneous box-whisker definitions, mixed stacked/interleaved bar arrangements on one axis, and competing ad-hoc dendrogram subtree sorts.
 - **CurveBook's crisp boundary:** CurveBook offers one cited, oracle-verified default estimator per quantity alongside well-justified modern alternatives (e.g., pooled Shapiro–Wilk + Q–Q plot for residuals; Wilson score + Clopper–Pearson for proportions; Koopman/Baptista–Pike score/exact intervals handling zero cells natively; Kenward–Roger + Satterthwaite for REML; optimal leaf ordering for dendrograms; user equation DSL for custom parameterizations; command search routing standard-curve interpolation directly to Nonlinear Regression).
 
 ### 3.6 Not an Invisible Preference Maze or Nagging Modal Workflow
@@ -139,7 +139,7 @@ CurveBook is a scientific analysis and figure instrument—designed like a draft
 
 ## 4. Headless-Only, Consolidated & Demand-Gated Backlog
 
-Unlike the **211** declined capabilities above, unscheduled backlog themes are **not** rejected on scientific, security, or product-identity grounds. They fall into three distinct staging buckets outside the **Before 1.0** (`Pre-1.0`) and **After 1.0** (`1.x`) committed specifications:
+Unlike the permanently declined boundaries in §1–§3 above, unscheduled backlog themes are **not** rejected on scientific, security, or product-identity grounds. They fall into three distinct staging buckets outside the **Before 1.0** (`Pre-1.0`) and **After 1.0** (`1.x`) committed specifications:
 
 ### 4.1 Headless-Only (Engine, CLI, MCP & Interop Seams)
 
@@ -172,6 +172,6 @@ Scientifically sound capabilities outside current **Before 1.0** (`Pre-1.0`) and
 A `Demand-gated` (or backlog `Headless`/`Consolidate`) item can be promoted into [`docs/specs/01`–`04`](README.md#4-specification-index) only when it clears four sequential gates:
 
 1. **Demonstrated real-world demand:** Recurring need reported across independent scientific workflows—not a one-off checkbox request.
-2. **Zero integrity or policy conflict:** Verified compatible with every rule in [§1 Scientific Integrity](#1-scientific-integrity-non-goals-55-capabilities) and [§2 Security, Privacy & Clean-Room](#2-security-privacy--clean-room-boundaries-5-capabilities).
+2. **Zero integrity or policy conflict:** Verified compatible with every rule in [§1 Scientific Integrity](#1-scientific-integrity-non-goals) and [§2 Security, Privacy & Clean-Room](#2-security-privacy--clean-room-boundaries).
 3. **Passes the U13 / DP2.5 admission test:** Explicitly passes all 9 admission questions (plus **Transfer** and **Disruption** if modifying an existing surface) in [`README.md` §2](README.md#2-the-u13--dp25-admission-test), demonstrating that neither visible nor hidden complexity degrades everyday bench workflows.
 4. **Neutral specification & roadmap claim:** Authored as a self-contained clean-room requirement in the owning specification (`01`–`04`) and tracked as a scoped `R<m>.<n>` item in [`../ROADMAP.md`](../ROADMAP.md) using the canonical extension seams in [`../extending.md`](../extending.md).

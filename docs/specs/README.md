@@ -3,7 +3,11 @@
 Tracked, clean-room product specifications for **CurveBook**. These documents define CurveBook's committed capabilities (**Before 1.0** / `Pre-1.0` and **After 1.0** / `1.x`), explicit product boundaries, and backlog triage in neutral scientific and user-workflow terms.
 
 > [!IMPORTANT]
-> **No time-horizon or calendar estimates.** These specifications classify committed capabilities strictly on a binary release boundary: **Before 1.0** (`Pre-1.0`) or **After 1.0** (`1.x`). They never estimate calendar time, effort, or release velocity — whether **Before 1.0** takes a week or many months is solely a maintainer decision and never determines whether a capability belongs before or after `1.0`.
+> **No Time-Horizon Estimates (Binary `Before 1.0` vs. `After 1.0` Only).** These specifications classify committed capabilities strictly on a binary release boundary: **Before 1.0** (`Pre-1.0`) or **After 1.0** (`1.x`). They never estimate calendar time, effort, or release velocity — whether **Before 1.0** takes a week or many months is solely a maintainer decision and never determines whether a capability belongs before or after `1.0`.
+>
+> **Delivery Roles:**
+> - **Before 1.0 (`Pre-1.0`)** splits into **`Release Blocker`** (active scientific-correctness bugs, `SP*`/`VP*` `MUST` closures, missing primary uncertainty, data-loss/crash prevention, non-coercion guarantees, and curated everyday workflow blockers that must not ship broken in `v1.0.0`) and **`Foundation`** (schema contracts, statistical/visual default locks, shared dialog/parser plumbing, and forward-compatibility hooks that must settle before the `1.0` freeze so saved projects never shift silently).
+> - **After 1.0 (`1.x`)** consists of **`Enhancement`** (additive capabilities, reporting depth, figure polish, `R24.2`-deferred features, and `1.x` extensibility tracks shipped without breaking the frozen `1.0` schema or default contract).
 
 Every specification in this directory is anchored to CurveBook's adopted philosophies — [Statistical Philosophy](../statistical-philosophy.md) (`SP1`–`SP11`), [Visualisation Philosophy](../visualisation-philosophy.md) (`VP1`–`VP8`), [Figure Design](../figure-design.md) (`F1`–`F6`), [Design Philosophy](../design-philosophy.md) (`DP1`–`DP7`), [Interface & Usability Design](../interface-design.md) (`I1`–`I9`, `U1`–`U13`), and [`AGENTS.md` §1](../../AGENTS.md#1-hard-rules-must) — so contributors and fresh agent sessions can implement features directly without consulting any external product material.
 
@@ -58,16 +62,16 @@ Capability triage decouples **where and how a capability belongs** (the 6-way ve
 | **`Headless`** | Engine, `curvebook-cli`, MCP, or `.pzfx`/`.prism` interoperability capability deliberately kept off desktop chrome to preserve UI restraint (committed in [`02`](02-everyday-desktop-workflows.md), preserved via architectural seams in [`04`](04-1x-compatibility-and-extensibility.md#22-headless-only-preservation-matrix), and tracked in [`boundaries-and-non-goals.md` §4.1](boundaries-and-non-goals.md#41-headless-only-engine-cli-mcp--interop-seams)). |
 | **`Consolidate`** | Overlapping setting, redundant dialog, or scattered micro-control absorbed into a single existing surface, Inspector section, figure style, or analysis dialog (governed in [`04`](04-1x-compatibility-and-extensibility.md) and [`boundaries-and-non-goals.md` §4.2](boundaries-and-non-goals.md#42-consolidated-absorbed-into-unified-surfaces)). |
 | **`Demand-gated`** | Valid, scientifically sound capability outside current **Before 1.0** and **After 1.0** commitments; parked in `Backlog` until real user demand passes the 9-question U13 admission test ([`boundaries-and-non-goals.md` §4.3](boundaries-and-non-goals.md#43-demand-gated-parked-until-demand-clears-u13), including multi-project in-window document tabs). |
-| **`Reject`** | Explicitly declined (`211` capabilities across three distinct categories — `55` `scientific-integrity`, `5` `security-cleanroom`, and `151` `product-identity`) with no release assignment (`-`). |
+| **`Reject`** | Explicitly declined across three distinct categories (`scientific-integrity`, `security-cleanroom`, and `product-identity`) with no release assignment (`-`) in [`boundaries-and-non-goals.md` §1–§3](boundaries-and-non-goals.md#1-scientific-integrity-non-goals). |
 
-### Binary Release Boundaries (Decoupled from Verdict)
+### Binary Release Boundaries & Delivery Roles (Decoupled from Verdict)
 
-| Release Boundary | Single-Sourced Scope | Stability Contract |
-|---|---:|---|
-| **Before 1.0 (`Pre-1.0`)** | **70** spec requirements | Committed before the `1.0` schema and defaults freeze (`R14.9`): freeze-critical scientific correctness closures (`36`), everyday desktop workflow essentials (`22`), and publication-figure honesty fundamentals (`12`). |
-| **After 1.0 (`1.x`)** | **174** spec requirements *(+ `92` architectural `Headless`/`Consolidate` seams in `04`)* | Committed post-`1.0` additive releases (`65` in `01`, `51` in `02`, `33` in `03`, `25` in `04`), delivered without breaking the `1.x` `.curvebook` file-format or saved-default stability contract ([`ROADMAP.md` `R14.9`](../ROADMAP.md#r149-10-stability-freeze-desktop-triage-and-release-candidate-soak-10-gate)). |
-| **Backlog** | Unscheduled themes | Unscheduled `Headless`, `Consolidate`, and `Demand-gated` capability themes documented in [`boundaries-and-non-goals.md` §4](boundaries-and-non-goals.md#4-headless-only-consolidated--demand-gated-backlog). |
-| **Reject (`-`)** | **211** declined capabilities | Permanently declined with documented rationale and clean-room alternatives in [`boundaries-and-non-goals.md` §1–§3](boundaries-and-non-goals.md#1-scientific-integrity-non-goals-55-capabilities). |
+| Release Boundary | Delivery Roles | Single-Sourced Scope | Stability Contract |
+|---|---|---:|---|
+| **Before 1.0 (`Pre-1.0`)** | `Release Blocker` (`34`) · `Foundation` (`31`) | **65** spec requirements | Committed before the `1.0` schema and defaults freeze (`R14.9`): freeze-critical scientific correctness closures (`35`: `17` Blockers, `18` Foundations), everyday desktop workflow essentials (`18`: `9` Blockers, `9` Foundations), and publication-figure honesty fundamentals (`12`: `8` Blockers, `4` Foundations). |
+| **After 1.0 (`1.x`)** | `Enhancement` (`178`) | **178** spec requirements | Committed post-`1.0` additive releases (`65` in `01`, `55` in `02`, `33` in `03`, `25` in `04`), delivered without breaking the `1.x` `.curvebook` file-format or saved-default stability contract ([`ROADMAP.md` `R14.9`](../ROADMAP.md#r149-10-stability-freeze-desktop-triage-and-release-candidate-soak-10-gate)). |
+| **Backlog** | Unscheduled | Themes only | Unscheduled `Headless`, `Consolidate`, and `Demand-gated` capability themes documented in [`boundaries-and-non-goals.md` §4](boundaries-and-non-goals.md#4-headless-only-consolidated--demand-gated-backlog). |
+| **Reject (`-`)** | Declined | Explicit boundaries | Permanently declined with documented rationale and clean-room alternatives in [`boundaries-and-non-goals.md` §1–§3](boundaries-and-non-goals.md#1-scientific-integrity-non-goals). |
 
 Decoupling verdict from release boundary keeps architectural placement honest: a capability can be committed **Before 1.0** or **After 1.0** as `Headless` (for example, CLI batch extraction or format round-trip fidelity) or `Consolidate` (for example, merging overlapping options into one Inspector control) without forcing new desktop chrome.
 
@@ -75,16 +79,22 @@ Decoupling verdict from release boundary keeps architectural placement honest: a
 
 ## 4. Specification Index
 
-Every committed requirement has **exactly one canonical owner** across `01`–`04` (zero cross-spec duplication); secondary specs cross-link to the owning ID rather than restating requirements.
+Every committed requirement has **exactly one canonical owner** across `01`–`04` (zero cross-spec duplication); secondary specs cross-link to the owning ID rather than restating requirements. Counts below reflect exact auditable 1:1 requirements specified in `01`–`04`.
 
 | Specification | Focus | Before 1.0 (`Pre-1.0`) | After 1.0 (`1.x`) | Total |
 |---|---|---:|---:|---:|
-| [`01-scientific-correctness-and-reporting.md`](01-scientific-correctness-and-reporting.md) | Statistical tests, curve fitting, uncertainty reporting, diagnostics, exclusions, and methods provenance | 36 | 65 | 101 |
-| [`02-everyday-desktop-workflows.md`](02-everyday-desktop-workflows.md) | Tables, data entry, transforms, project navigation, analysis setup, and everyday editing flows | 22 | 51 | 73 |
-| [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md) | Graph types, honest visual encodings, axes, annotations, multi-panel layouts, and publication export | 12 | 33 | 45 |
-| [`04-1x-compatibility-and-extensibility.md`](04-1x-compatibility-and-extensibility.md) | `1.0` freeze contract, `.pzfx`/`.prism` & `.xlsx` interop, templates, typed dates, headless-first boundary, and `1.x` extensibility *(plus `92` architectural `Headless`/`Consolidate` seams)* | 0 | 25 | 25 |
-| **Total Single-Sourced Spec Requirements** | **All four implementation specifications (zero cross-spec duplication)** | **70** | **174** | **244** |
-| [`boundaries-and-non-goals.md`](boundaries-and-non-goals.md) | Scientific integrity non-goals (`55`), security/clean-room boundaries (`5`), product-identity boundaries (`151`) = **`211` `Reject`**, plus unscheduled `Headless` / `Consolidate` / `Demand-gated` backlog themes | — | — | *(211 Reject + Backlog)* |
+| [`01-scientific-correctness-and-reporting.md`](01-scientific-correctness-and-reporting.md) | Statistical tests, curve fitting, uncertainty reporting, diagnostics, exclusions, and methods provenance | **35** *(17 Blockers, 18 Foundations)* | **65** | **100** |
+| [`02-everyday-desktop-workflows.md`](02-everyday-desktop-workflows.md) | Tables, data entry, transforms, project navigation, analysis setup, and everyday editing flows | **18** *(9 Blockers, 9 Foundations)* | **55** | **73** |
+| [`03-scientific-figure-essentials.md`](03-scientific-figure-essentials.md) | Graph types, honest visual encodings, axes, annotations, multi-panel layouts, and publication export | **12** *(8 Blockers, 4 Foundations)* | **33** | **45** |
+| [`04-1x-compatibility-and-extensibility.md`](04-1x-compatibility-and-extensibility.md) | `1.0` freeze contract, `.pzfx`/`.prism` & `.xlsx` interop, templates, typed dates, headless-first boundary, and `1.x` extensibility | **0** | **25** | **25** |
+| **Total Single-Sourced Requirements** | **All four implementation specifications (zero cross-spec duplication)** | **65** *(34 Blockers, 31 Foundations)* | **178** | **243** |
+| [`boundaries-and-non-goals.md`](boundaries-and-non-goals.md) | Scientific integrity non-goals, security/privacy/clean-room boundaries, product-identity boundaries, and unscheduled `Headless` / `Consolidate` / `Demand-gated` backlog themes | — | — | *(Boundaries & Backlog)* |
+
+### How `docs/specs/` Relates to `docs/implementation/` and `docs/ROADMAP.md`
+
+- **`docs/specs/`** holds **prospective** design specifications and explicit product boundaries for committed `Before 1.0` and `After 1.0` capabilities (plus non-goals and backlog graduation rules).
+- **`docs/implementation/`** holds the living **as-built** architecture and implementation reference for shipped code — once a capability from `docs/specs/` lands, its durable behavior moves into `docs/implementation/` and [`docs/STATUS.md`](../STATUS.md).
+- **`docs/ROADMAP.md`** holds the active **claimable PR queue** (`R<m>.<n>`), tracking branch claims, execution order, and release-gate completion.
 
 ---
 
