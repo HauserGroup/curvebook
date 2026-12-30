@@ -193,8 +193,8 @@ impl ImportState {
             let mut filtered = Vec::with_capacity(grid.len());
             for (r_idx, mut row) in grid.into_iter().enumerate() {
                 if r_idx < header_n {
-                    if rm.drop_column && rm.column < row.len() {
-                        row.remove(rm.column);
+                    if rm.drop_column {
+                        let _ = row.try_remove(rm.column);
                     }
                     filtered.push(row);
                     continue;
@@ -208,8 +208,8 @@ impl ImportState {
                     s.trim() == target
                 });
                 if matched {
-                    if rm.drop_column && rm.column < row.len() {
-                        row.remove(rm.column);
+                    if rm.drop_column {
+                        let _ = row.try_remove(rm.column);
                     }
                     filtered.push(row);
                 }

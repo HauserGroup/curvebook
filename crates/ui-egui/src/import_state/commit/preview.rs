@@ -114,8 +114,8 @@ pub(in crate::import_state) fn compute_reshape_preview(app: &UiApp, state: &Impo
         raw_data_rows.push(raw_cols);
         grid.push(cells);
     }
-    if state.has_row_titles && !headers.is_empty() {
-        let _ = headers.remove(0);
+    if state.has_row_titles {
+        let _ = headers.try_remove(0);
     }
 
     let mv_reparse = (preview_is_new_mv || preview_existing_mv.is_some()).then_some(MvPreviewReparseCtx {
@@ -500,13 +500,13 @@ fn apply_preview_row_and_col_filters(bufs: &mut PreviewFilterBuffers<'_>, filter
                 })
             });
             if matched {
-                if rm.drop_column && rm.column < row.len() {
-                    row.remove(rm.column);
+                if rm.drop_column {
+                    let _ = row.try_remove(rm.column);
                 }
                 kept_rows.push(row);
                 if let Some(mut raw_row) = bufs.raw_rows.get(r_idx).cloned() {
-                    if rm.drop_column && rm.column < raw_row.len() {
-                        raw_row.remove(rm.column);
+                    if rm.drop_column {
+                        let _ = raw_row.try_remove(rm.column);
                     }
                     kept_raw.push(raw_row);
                 }
@@ -515,8 +515,8 @@ fn apply_preview_row_and_col_filters(bufs: &mut PreviewFilterBuffers<'_>, filter
                 }
             }
         }
-        if rm.drop_column && rm.column < bufs.headers.len() {
-            bufs.headers.remove(rm.column);
+        if rm.drop_column {
+            let _ = bufs.headers.try_remove(rm.column);
         }
         *bufs.grid = kept_rows;
         *bufs.raw_rows = kept_raw;

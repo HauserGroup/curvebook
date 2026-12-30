@@ -371,10 +371,9 @@ fn xy_primary_y_per_row(xy: &curvebook_doc::XyTable, col: usize) -> Vec<Option<f
 
 fn retain_single_xy_dataset(out: &mut DataSheet, keep_col: usize) {
     if let TableArchetype::Xy(xy) = &mut out.archetype
-        && keep_col < xy.data_sets.len()
         && xy.data_sets.len() > 1
+        && let Some(chosen) = xy.data_sets.try_remove(keep_col)
     {
-        let chosen = xy.data_sets.swap_remove(keep_col);
         xy.data_sets = vec![chosen];
         out.exclusion_notes.retain_mut(|note| {
             if note.coord.col == keep_col {

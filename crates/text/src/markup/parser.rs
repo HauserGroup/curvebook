@@ -381,7 +381,7 @@ fn pop_script_tag(state: &mut StyleState, target: SpanScript) {
     if state.script_stack.last().copied() == Some(target) {
         let _ = state.script_stack.pop();
     } else if let Some(pos) = state.script_stack.iter().rposition(|&s| s == target) {
-        let _ = state.script_stack.remove(pos);
+        let _ = state.script_stack.try_remove(pos);
     }
 }
 

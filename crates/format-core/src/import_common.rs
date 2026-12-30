@@ -343,9 +343,7 @@ pub fn split_tabular_rows_by_column<H, R>(
             reason: format!("`split_by_column` {raw_disc_col} produced no non-empty blocks in {context_desc}"),
         });
     }
-    if disc_col < headers.len() {
-        headers.remove(disc_col);
-    }
+    let _ = headers.try_remove(disc_col);
     let blocks = block_order
         .into_iter()
         .map(|label| {
@@ -394,9 +392,7 @@ pub fn filter_tabular_rows_by_match<H, R>(
     }
     let decimated: Vec<R> = kept.into_iter().step_by(step).collect();
     let cols_out = if rm.drop_column {
-        if rel_col < headers.len() {
-            headers.remove(rel_col);
-        }
+        let _ = headers.try_remove(rel_col);
         total_cols.saturating_sub(1)
     } else {
         total_cols

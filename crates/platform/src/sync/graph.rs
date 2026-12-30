@@ -335,7 +335,9 @@ impl LockGraph {
         let Some(pos) = stack.iter().rposition(|w| w.lock_id == lock_id) else {
             return false;
         };
-        let removed = stack.remove(pos);
+        let Some(removed) = stack.try_remove(pos) else {
+            return false;
+        };
         if stack.is_empty() {
             self.waiting_on.remove(&tid);
         }

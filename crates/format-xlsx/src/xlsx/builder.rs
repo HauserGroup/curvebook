@@ -206,15 +206,9 @@ impl XlsxDataRow {
     }
 
     fn remove_col(&mut self, col: usize) {
-        if col < self.cells.len() {
-            self.cells.remove(col);
-        }
-        if col < self.error_cols.len() {
-            self.error_cols.remove(col);
-        }
-        if col < self.leading_zero_raw.len() {
-            self.leading_zero_raw.remove(col);
-        }
+        let _ = self.cells.try_remove(col);
+        let _ = self.error_cols.try_remove(col);
+        let _ = self.leading_zero_raw.try_remove(col);
     }
 }
 

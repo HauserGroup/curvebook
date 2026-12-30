@@ -80,7 +80,7 @@ fn render_fit_mv_mapping_grid(
                             fit.mv_y_columns.push(prev);
                         }
                         if let Some(p) = fit.mv_y_columns.iter().position(|&c| c == idx) {
-                            fit.mv_y_columns.remove(p);
+                            let _ = fit.mv_y_columns.try_remove(p);
                         } else {
                             fit.mv_y_columns.push(idx);
                             fit.mv_y_columns.sort_unstable();
@@ -96,7 +96,7 @@ fn render_fit_mv_mapping_grid(
                 if row.modal_seg_btn(&format!("fit.mv.x.{idx}"), "X", nl.mv_x_columns.contains(&idx), &en) {
                     edit_fit_mv_mapping(spec, intents, |fit| {
                         if let Some(p) = fit.mv_x_columns.iter().position(|&c| c == idx) {
-                            fit.mv_x_columns.remove(p);
+                            let _ = fit.mv_x_columns.try_remove(p);
                         } else {
                             fit.mv_x_columns.push(idx);
                             fit.mv_x_columns.sort_unstable();
@@ -113,7 +113,7 @@ fn render_fit_mv_mapping_grid(
                 if row.modal_seg_btn(&format!("fit.mv.group.{idx}"), "Grp", nl.mv_group_columns.contains(&idx), &en) {
                     edit_fit_mv_mapping(spec, intents, |fit| {
                         if let Some(p) = fit.mv_group_columns.iter().position(|&c| c == idx) {
-                            fit.mv_group_columns.remove(p);
+                            let _ = fit.mv_group_columns.try_remove(p);
                         } else {
                             fit.mv_group_columns.push(idx);
                             fit.mv_group_columns.sort_unstable();

@@ -434,7 +434,7 @@ fn render_broken_axis_segments(
                         *pending_seg_switch = Some(1);
                     }
                 } else if next_axis.segments.first().is_some_and(|s| s.zero_dose_anchor) && next_axis.segments.len() >= 2 {
-                    next_axis.segments.remove(0);
+                    let _ = next_axis.segments.try_remove(0);
                     if next_axis.segments.len() == 1
                         && let Some(only) = next_axis.segments.first_mut()
                     {

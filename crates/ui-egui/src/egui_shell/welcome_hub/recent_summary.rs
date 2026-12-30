@@ -253,7 +253,7 @@ impl RecentProbeWorkerHandle {
                     if let Ok(mut guard) = results_bg.write_or_recover() {
                         guard.in_flight.remove(&key);
                         if guard.completed.len() >= MAX_CACHED_ENTRIES {
-                            guard.completed.remove(0);
+                            let _ = guard.completed.try_remove(0);
                         }
                         guard.completed.push(outcome);
                     }

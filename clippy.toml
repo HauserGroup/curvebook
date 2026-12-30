@@ -31,6 +31,7 @@ disallowed-methods = [
   { path = "egui::InputState::consume_key", reason = "background widgets render before modals and steal Escape/Enter if enabled is unchecked; use ui_kit::consume_key_if(ui, enabled, mods, key) instead" },
   { path = "std::time::Duration::from_secs_f32", reason = "panics on NaN/Inf/negative; use `Duration::try_from_secs_f32`" },
   { path = "std::time::Duration::from_secs_f64", reason = "panics on NaN/Inf/negative; use `Duration::try_from_secs_f64`" },
+  { path = "alloc::vec::Vec::remove", reason = "panics if index >= len; use `Vec::try_remove`" },
 ]
 disallowed-macros = [
   { path = "egui::hex_color", reason = "use `Tokens` design tokens instead of hardcoded hex colour macros", allow-invalid = true },

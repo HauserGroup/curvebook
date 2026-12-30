@@ -145,7 +145,7 @@ impl ColumnGridEguiState {
         if self.inline_edit.is_none()
             && let Some(pos) = self.kept_edits.iter().position(|e| Some(&e.sheet_id) == shown)
         {
-            self.inline_edit = Some(self.kept_edits.remove(pos));
+            self.inline_edit = self.kept_edits.try_remove(pos);
         }
     }
 

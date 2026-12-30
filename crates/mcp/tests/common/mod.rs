@@ -80,7 +80,7 @@ pub fn run_cl_rpc(state: &mut McpServerState, req: &Value) -> Result<Value, Stri
     if replies.len() != 1 {
         return Err(format!("expected 1 response for request {req}, got {}", replies.len()));
     }
-    Ok(replies.remove(0))
+    replies.pop().ok_or_else(|| format!("expected 1 response for request {req}, got 0"))
 }
 
 pub fn rpc_roundtrip(state: &mut McpServerState, id: i64, method: &str, params: Value) -> Result<Value, String> {

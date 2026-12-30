@@ -234,9 +234,8 @@ fn parse_plate_text_matrix(raw: &str, decimal_separator: char) -> Result<Vec<Vec
     let mut lines: Vec<&str> = normalized.split('\n').collect();
     // Strip only leading/trailing completely empty lines without delimiters so empty corner wells
     // (leading/trailing tabs) and interior empty rows are preserved (`CB-1835`).
-    while lines.first().is_some_and(|l| l.is_empty()) {
-        lines.remove(0);
-    }
+    let leading = lines.iter().take_while(|l| l.is_empty()).count();
+    lines.drain(..leading);
     while lines.last().is_some_and(|l| l.is_empty()) {
         lines.pop();
     }

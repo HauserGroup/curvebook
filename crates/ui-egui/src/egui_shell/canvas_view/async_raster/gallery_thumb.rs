@@ -114,29 +114,29 @@ impl GalleryThumbLruCache {
         if meta.width_px != width_px || meta.height_px != height_px {
             return None;
         }
-        let item = self.entries.remove(pos);
+        let item = self.entries.try_remove(pos)?;
         let out = item.1.clone();
         self.entries.push(item);
         Some(out)
     }
 
     fn take_existing_handle(&mut self, sheet_id: &SheetId) -> Option<egui::TextureHandle> {
-        self.entries.iter().position(|(sid, _, _)| sid == sheet_id).and_then(|pos| self.entries.remove(pos).2)
+        self.entries.iter().position(|(sid, _, _)| sid == sheet_id).and_then(|pos| self.entries.try_remove(pos)).and_then(|(_, _, h)| h)
     }
 
     fn insert_handle(&mut self, sheet_id: SheetId, meta: GalleryThumbSlotMeta, tex: egui::TextureHandle) {
         if let Some(pos) = self.entries.iter().position(|(sid, _, _)| sid == &sheet_id) {
-            self.entries.remove(pos);
+            let _ = self.entries.try_remove(pos);
         }
         self.entries.push((sheet_id, meta, Some(tex)));
         while self.entries.len() > MAX_GALLERY_THUMB_CACHE {
-            self.entries.remove(0);
+            let _ = self.entries.try_remove(0);
         }
     }
 
     fn mark_failed(&mut self, req_key: &RasterRequestKey, has_warnings: bool, scene_size_pt: (f64, f64)) {
         let sheet_id = &req_key.sheet_id;
-        let existing = self.entries.iter().position(|(sid, _, _)| sid == sheet_id).map(|pos| self.entries.remove(pos));
+        let existing = self.entries.iter().position(|(sid, _, _)| sid == sheet_id).and_then(|pos| self.entries.try_remove(pos));
         let (prev_tex_id, prev_handle) = existing.map_or((egui::TextureId::default(), None), |(_, m, h)| (m.tex_id, h));
         let meta = GalleryThumbSlotMeta {
             content_rev: req_key.mutation_seq,
@@ -150,7 +150,7 @@ impl GalleryThumbLruCache {
         };
         self.entries.push((sheet_id.clone(), meta, prev_handle));
         while self.entries.len() > MAX_GALLERY_THUMB_CACHE {
-            self.entries.remove(0);
+            let _ = self.entries.try_remove(0);
         }
     }
 }

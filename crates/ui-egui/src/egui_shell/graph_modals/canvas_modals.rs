@@ -551,7 +551,7 @@ pub(super) fn render_equalize_scaling_body(ui: &mut Ui, gctx: &mut GraphModalCtx
                     .clicked()
                     {
                         if let Some(pos) = draft.selected_panel_ids.iter().position(|id| id == pid) {
-                            draft.selected_panel_ids.remove(pos);
+                            let _ = draft.selected_panel_ids.try_remove(pos);
                         } else {
                             draft.selected_panel_ids.push(pid.clone());
                         }

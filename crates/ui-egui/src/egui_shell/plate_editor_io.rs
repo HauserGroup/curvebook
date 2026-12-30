@@ -60,8 +60,9 @@ fn mv_numeric_column_titles(ds: &curvebook_doc::DataSheet) -> (bool, Vec<String>
             .filter(|v| !v.title.trim().eq_ignore_ascii_case("Series") && !v.title.trim().eq_ignore_ascii_case("Status"))
             .map(|v| v.title.clone())
             .collect();
-        if let Some(pos) = cols.iter().position(|c| preferred.iter().any(|p| p.eq_ignore_ascii_case(c.trim()))) {
-            let chosen = cols.remove(pos);
+        if let Some(pos) = cols.iter().position(|c| preferred.iter().any(|p| p.eq_ignore_ascii_case(c.trim())))
+            && let Some(chosen) = cols.try_remove(pos)
+        {
             cols.insert(0, chosen);
         }
         (true, cols)

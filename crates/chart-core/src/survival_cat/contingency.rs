@@ -451,7 +451,7 @@ mod tests {
         gs.spec.kind = GraphKind::Contingency;
         gs.spec.figure_style.profile = FigureStyleProfile::UnifiedV1;
         gs.spec.set_palette(PaletteId::OkabeIto);
-        gs.spec.series.remove(0); // Only data_set_index = 1 remains at position 0.
+        gs.spec.series.try_remove(0); // Only data_set_index = 1 remains at position 0.
         gs.spec.series[0].palette_slot = Some(4);
         gs.spec.series[0].fill_pattern = FillPattern::Solid;
         gs.spec.series[0].gdo =

@@ -988,7 +988,9 @@ pub(super) fn refresh_data_sheet_links(
 
     // Move target out temporarily so `working` can be read immutably without cloning the target
     // sheet (self-links are rejected by cycle checks). Always restore `target` before returning.
-    let mut target = working.data_sheets.remove(ds_idx);
+    let Some(mut target) = working.data_sheets.try_remove(ds_idx) else {
+        return Ok((0, false));
+    };
     let has_dependents = crate::cmd::table::convert::sheet_has_downstream_dependents(working, &target.id);
     let before_snapshot = has_dependents.then(|| target.clone());
     let legacy_ids: HashSet<String> =

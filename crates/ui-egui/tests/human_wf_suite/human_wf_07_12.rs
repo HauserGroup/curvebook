@@ -73,12 +73,12 @@ fn graph_id_set(doc: &ProjectDocument) -> BTreeSet<SheetId> {
 }
 
 fn diff_new_graph_for_source(doc: &ProjectDocument, before: &BTreeSet<SheetId>, source_id: &SheetId) -> Result<SheetId, String> {
-    let mut matches: Vec<&GraphSheet> =
+    let matches: Vec<&GraphSheet> =
         doc.graph_sheets.iter().filter(|g| !before.contains(&g.id) && &g.spec.primary_source_sheet_id == source_id).collect();
     if matches.len() != 1 {
         return Err(format!("expected exactly 1 newly created GraphSheet for source `{}`, found {}", source_id.as_str(), matches.len()));
     }
-    Ok(matches.remove(0).id.clone())
+    matches.first().map(|g| g.id.clone()).ok_or_else(|| format!("missing newly created GraphSheet for source `{}`", source_id.as_str()))
 }
 
 fn find_graph_for_source(doc: &ProjectDocument, source_id: &SheetId) -> Result<SheetId, String> {

@@ -249,7 +249,12 @@ pub(crate) fn exec_project_restore_checkpoint(ctx: &mut Ctx<'_>, parsed: Checkpo
 
 pub(crate) fn exec_project_delete_checkpoint(ctx: &mut Ctx<'_>, parsed: CheckpointRefParams) -> Result<CommandOutcome, EngineError> {
     let idx = find_checkpoint_index(&ctx.session.doc, "project.deleteCheckpoint", &parsed)?;
-    let removed = ctx.session.doc.checkpoints.remove(idx);
+    let removed = ctx
+        .session
+        .doc
+        .checkpoints
+        .try_remove(idx)
+        .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("checkpoint index {idx} out of bounds")))?;
 
     Ok(CommandOutcome::mutated(
         "project.deleteCheckpoint",

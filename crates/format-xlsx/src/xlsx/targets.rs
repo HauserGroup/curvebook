@@ -483,21 +483,15 @@ pub fn extract_xlsx_typed_grid(bytes: &[u8], target: &XlsxLinkTarget, opts: &Xls
 
     let mut row_titles = Vec::new();
     if opts.has_row_titles && total_cols > 0 {
-        if !headers.is_empty() {
-            headers.remove(0);
-        }
+        let _ = headers.try_remove(0);
         row_titles.reserve(data_rows.len());
         for (r_rel, row) in data_rows.iter_mut().enumerate() {
-            let lz_title = lz_data_rows.get_mut(r_rel).and_then(|lz_row| (!lz_row.is_empty()).then(|| lz_row.remove(0)).flatten());
+            let lz_title = lz_data_rows.get_mut(r_rel).and_then(|lz_row| lz_row.try_remove(0).flatten());
             let label = if let Some(lz) = lz_title {
-                if !row.is_empty() {
-                    let _ = row.remove(0);
-                }
+                let _ = row.try_remove(0);
                 lz.trim().to_owned()
-            } else if row.is_empty() {
-                String::new()
             } else {
-                cell_as_label(&row.remove(0))
+                row.try_remove(0).map_or_else(String::new, |c| cell_as_label(&c))
             };
             row_titles.push(label);
         }

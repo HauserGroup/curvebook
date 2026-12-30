@@ -912,7 +912,7 @@ pub(super) fn triangulate_polygon_ear_clip(pts: &[Pos2]) -> (Vec<Pos2>, Vec<[u32
             }
         }
         if let Some(pos) = clipped_pos {
-            remaining.remove(pos);
+            let _ = remaining.try_remove(pos);
             continue;
         }
         // Fallback for collinear or near-degenerate edges: prune a collinear vertex safely.
@@ -923,7 +923,7 @@ pub(super) fn triangulate_polygon_ear_clip(pts: &[Pos2]) -> (Vec<Pos2>, Vec<[u32
             cross2(verts[prev], verts[curr], verts[next]).abs() <= 1e-5
         });
         if let Some(pos) = collinear {
-            remaining.remove(pos);
+            let _ = remaining.try_remove(pos);
         } else {
             break;
         }

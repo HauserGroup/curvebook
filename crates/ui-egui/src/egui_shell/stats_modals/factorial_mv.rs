@@ -520,10 +520,8 @@ pub(super) fn render_factorial_comparison_family_controls(
 
             if let Some(rm) = remove_idx {
                 edit_analysis_draft(spec, intents, |kind| {
-                    if let AnalysisKind::FactorialAnova(fa) = kind
-                        && rm < fa.preselected_pairs.len()
-                    {
-                        fa.preselected_pairs.remove(rm);
+                    if let AnalysisKind::FactorialAnova(fa) = kind {
+                        let _ = fa.preselected_pairs.try_remove(rm);
                     }
                 });
             }

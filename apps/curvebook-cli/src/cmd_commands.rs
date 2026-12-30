@@ -522,7 +522,7 @@ fn inspect_union_branches(branches: &[Value]) -> (PropKind, bool) {
 fn collapse_options(mut options: Vec<PropKind>, nullable: bool) -> (PropKind, bool) {
     match options.len() {
         0 => (PropKind::AnyJson, nullable),
-        1 => (options.remove(0), nullable),
+        1 => (options.pop().unwrap_or(PropKind::AnyJson), nullable),
         _ => (PropKind::Multi { options, allow_null: nullable }, nullable),
     }
 }

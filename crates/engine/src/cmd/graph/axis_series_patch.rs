@@ -193,10 +193,10 @@ pub(super) fn apply_axis_updates(axis: &mut AxisSpec, val: &Value) -> Result<(),
         && patch.segment.scale.is_none()
         && axis.segments.len() == 2
         && axis.segments.first().is_some_and(|s| s.zero_dose_anchor)
+        && let Some(mut log_seg) = axis.segments.pop()
     {
         // Convenient one-step shorthand: disabling `zero_dose_anchor: false` collapses a
         // zero-dose-anchor broken axis back to its single logarithmic segment.
-        let mut log_seg = axis.segments.remove(1);
         log_seg.zero_dose_anchor = false;
         log_seg.length_share = 1.0;
         patch.segment.apply(&mut log_seg, false)?;

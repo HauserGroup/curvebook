@@ -156,12 +156,10 @@ pub(super) fn render_mv_filter_transform_body(form: &mut FormCtx<'_>, cx: &mut T
                         if rem_clicked {
                             if from_edit {
                                 let mut next_d = derived.clone();
-                                if idx < next_d.len() {
-                                    next_d.remove(idx);
-                                }
+                                let _ = next_d.try_remove(idx);
                                 push_select_transform_draft(&mut draft_spec, &filter_formula, target_arch, next_d, intents);
-                            } else if idx < state.mv_filter.derived_cols.len() {
-                                state.mv_filter.derived_cols.remove(idx);
+                            } else {
+                                let _ = state.mv_filter.derived_cols.try_remove(idx);
                             }
                         }
                     });
@@ -317,7 +315,7 @@ pub(super) fn render_mv_filter_transform_body(form: &mut FormCtx<'_>, cx: &mut T
             {
                 // The formula is what filters the rows. Keep it in step unless the user has edited it.
                 rebuild_synth |= filter_formula.trim() == formula_from_rules(&state.mv_filter.filter_rows, ds).trim();
-                state.mv_filter.filter_rows.remove(rm);
+                let _ = state.mv_filter.filter_rows.try_remove(rm);
             }
             if rebuild_synth {
                 let synth = formula_from_rules(&state.mv_filter.filter_rows, ds);

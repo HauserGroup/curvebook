@@ -82,7 +82,7 @@ impl BuildSlotGuard {
                 let Some((_slot, lock_path, file)) = busy.get(idx) else { continue };
                 match file.try_lock() {
                     Ok(()) => {
-                        let (slot, _, file) = busy.swap_remove(idx);
+                        let Some((slot, _, file)) = busy.try_remove(idx) else { continue };
                         return finish_slot_guard(base_dir, slot, file);
                     }
                     Err(TryLockError::WouldBlock) => continue,

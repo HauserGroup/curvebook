@@ -400,7 +400,9 @@ impl GridViewState {
             if total_cells <= 1 {
                 return;
             }
-            let hit = self.selected_ranges.remove(hit_idx);
+            let Some(hit) = self.selected_ranges.try_remove(hit_idx) else {
+                return;
+            };
             let split = subtract_cell_from_range(&sheet.archetype, hit, cell);
             self.selected_ranges.extend(split);
             self.selected_ranges.sort_by_key(|r| (r.start.row, r.start.col, r.start.subcol));

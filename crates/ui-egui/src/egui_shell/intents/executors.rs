@@ -140,10 +140,9 @@ fn execute_remove_graph_annotation(app: &mut UiApp, sheet_id: SheetId, removed_i
         .spec
         .annotations
         .clone();
-    if removed_idx >= next_annots.len() {
-        return Err(EngineError::with_code(ErrorCode::BadInput, format!("annotation index {removed_idx} out of range")));
-    }
-    next_annots.remove(removed_idx);
+    let _ = next_annots
+        .try_remove(removed_idx)
+        .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, format!("annotation index {removed_idx} out of range")))?;
     let outcome =
         app.execute_session_ui_cmd("graph.setSpec", serde_json::json!({ "sheet_id": sheet_id.as_str(), "spec": { "annotations": next_annots } }))?;
     app.egui_views.canvas_view.on_graph_annotation_removed(&sheet_id, removed_idx);

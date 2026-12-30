@@ -294,8 +294,10 @@ pub fn apply_import_link_pipeline(
         }
         shaped = transpose_cell_grid(&shaped);
         // Delimited horizontal tables carry series titles in column 0, which becomes row 0 after transpose.
-        if promote_post_transpose_header && header_row.is_empty() && !shaped.is_empty() {
-            let parsed_hdr = shaped.remove(0);
+        if promote_post_transpose_header
+            && header_row.is_empty()
+            && let Some(parsed_hdr) = shaped.try_remove(0)
+        {
             header_row = if !row_headers.is_empty() { std::mem::take(&mut row_headers) } else { parsed_hdr };
         } else if has_internal_row_titles {
             header_row = std::mem::take(&mut row_headers);
@@ -775,11 +777,13 @@ fn apply_stage2_filter(
         filter.col_window,
     )?;
 
-    if ctx.promote_first_row_header && header_row.is_empty() && !grid.is_empty() {
-        let mut parsed_hdr = grid.remove(0);
-        let lz_hdr = if !xlsx_leading_zero.is_empty() { Some(xlsx_leading_zero.remove(0)) } else { None };
-        *header_row = if !raw_fields.is_empty() {
-            raw_fields.remove(0).into_iter().map(|(raw, _)| headers::raw_header_token_to_cell(&raw)).collect()
+    if ctx.promote_first_row_header
+        && header_row.is_empty()
+        && let Some(mut parsed_hdr) = grid.try_remove(0)
+    {
+        let lz_hdr = xlsx_leading_zero.try_remove(0);
+        *header_row = if let Some(raw_hdr) = raw_fields.try_remove(0) {
+            raw_hdr.into_iter().map(|(raw, _)| headers::raw_header_token_to_cell(&raw)).collect()
         } else {
             if let Some(lz_row) = lz_hdr {
                 for (cell, lz) in parsed_hdr.iter_mut().zip(lz_row) {
@@ -790,9 +794,7 @@ fn apply_stage2_filter(
             }
             parsed_hdr
         };
-        if !row_headers.is_empty() {
-            let _ = row_headers.remove(0);
-        }
+        let _ = row_headers.try_remove(0);
     }
 
     if let Some(ref row_match) = filter.row_match {
@@ -812,9 +814,7 @@ fn apply_stage2_filter(
         (grid, raw_fields, xlsx_leading_zero) = apply_stage2_row_match(grid, raw_fields, xlsx_leading_zero, row_match, header_row, row_headers)?;
         if prepended_row_titles {
             *row_headers = pop_promoted_row_headers(&mut grid, &mut xlsx_leading_zero);
-            if !header_row.is_empty() {
-                header_row.remove(0);
-            }
+            let _ = header_row.try_remove(0);
         }
     }
 
@@ -932,19 +932,19 @@ fn apply_stage2_row_match(
         if !matches {
             continue;
         }
-        if row_match.drop_column && row_match.column < row.len() {
-            row.remove(row_match.column);
+        if row_match.drop_column {
+            let _ = row.try_remove(row_match.column);
         }
         kept.push(row);
         if let Some(mut raw_row) = raw_row_opt {
-            if row_match.drop_column && row_match.column < raw_row.len() {
-                raw_row.remove(row_match.column);
+            if row_match.drop_column {
+                let _ = raw_row.try_remove(row_match.column);
             }
             kept_raw.push(raw_row);
         }
         if let Some(mut lz_row) = lz_row_opt {
-            if row_match.drop_column && row_match.column < lz_row.len() {
-                lz_row.remove(row_match.column);
+            if row_match.drop_column {
+                let _ = lz_row.try_remove(row_match.column);
             }
             kept_lz.push(lz_row);
         }
@@ -955,8 +955,8 @@ fn apply_stage2_row_match(
     if has_row_headers {
         *row_headers = kept_row_headers;
     }
-    if row_match.drop_column && row_match.column < header_row.len() {
-        header_row.remove(row_match.column);
+    if row_match.drop_column {
+        let _ = header_row.try_remove(row_match.column);
     }
     Ok((kept, if has_raw { kept_raw } else { Vec::new() }, if has_lz { kept_lz } else { Vec::new() }))
 }

@@ -1102,7 +1102,7 @@ fn f26_column_and_grouped_default_color_and_legend_follow_palette_slot() {
     let grp_ds = DataSheet::new(SheetId::new("grp-slot"), "GrpSlot", TableArchetype::Grouped(grp)).expect("ds");
     let mut grp_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-grp-slot"), &grp_ds).expect("gs");
     grp_gs.spec.set_palette(PaletteId::OkabeIto);
-    grp_gs.spec.series.remove(0); // Only cols 1 and 2 remain.
+    grp_gs.spec.series.try_remove(0); // Only cols 1 and 2 remain.
     grp_gs.spec.series[0].palette_slot = Some(0);
     grp_gs.spec.series[1].palette_slot = Some(3);
     // Use ScatterAndLine with marker: None so entry_from_gdo falls back to `palette_color`.
@@ -1126,7 +1126,7 @@ fn f26_column_and_grouped_default_color_and_legend_follow_palette_slot() {
     let col_ds = DataSheet::new(SheetId::new("col-slot"), "ColSlot", TableArchetype::Column(col)).expect("ds");
     let mut col_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-col-slot"), &col_ds).expect("gs");
     col_gs.spec.set_palette(PaletteId::OkabeIto);
-    col_gs.spec.series.remove(0); // Remaining series at positions idx=0,1 map to data_set_index 1,2.
+    col_gs.spec.series.try_remove(0); // Remaining series at positions idx=0,1 map to data_set_index 1,2.
     col_gs.spec.series[0].palette_slot = Some(4);
     col_gs.spec.series[1].palette_slot = Some(2);
     for s in &mut col_gs.spec.series {

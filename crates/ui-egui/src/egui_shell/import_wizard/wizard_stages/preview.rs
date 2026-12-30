@@ -598,16 +598,12 @@ fn apply_wizard_grid_transforms(
             let mut next = Vec::new();
             for (idx, mut row) in std::mem::take(grid).into_iter().enumerate() {
                 if idx < body_start {
-                    if scol < row.len() {
-                        row.remove(scol);
-                    }
+                    let _ = row.try_remove(scol);
                     next.push(row);
                 } else {
                     let lbl = row.get(scol).map(|c| format_cell_display(c, &app.locale_preset)).unwrap_or_default();
                     if lbl.trim() == target_lbl {
-                        if scol < row.len() {
-                            row.remove(scol);
-                        }
+                        let _ = row.try_remove(scol);
                         next.push(row);
                     }
                 }
@@ -620,15 +616,15 @@ fn apply_wizard_grid_transforms(
         let mut next = Vec::new();
         for (idx, mut row) in std::mem::take(grid).into_iter().enumerate() {
             if idx < body_start {
-                if rm.drop_column && rm.column < row.len() {
-                    row.remove(rm.column);
+                if rm.drop_column {
+                    let _ = row.try_remove(rm.column);
                 }
                 next.push(row);
             } else {
                 let val = row.get(rm.column).map(|c| format_cell_display(c, &app.locale_preset)).unwrap_or_default();
                 if val.trim() == target {
-                    if rm.drop_column && rm.column < row.len() {
-                        row.remove(rm.column);
+                    if rm.drop_column {
+                        let _ = row.try_remove(rm.column);
                     }
                     next.push(row);
                 }

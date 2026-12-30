@@ -250,7 +250,7 @@ fn toggle_dataset_index(app: &mut UiApp, idx: usize) {
         }
     } else if let Some(pos) = spec.selected_data_sets.iter().position(|&i| i == idx) {
         if spec.selected_data_sets.len() > 1 {
-            spec.selected_data_sets.remove(pos);
+            let _ = spec.selected_data_sets.try_remove(pos);
         }
     } else {
         spec.selected_data_sets.push(idx);

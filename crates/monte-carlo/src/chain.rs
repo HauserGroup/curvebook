@@ -150,8 +150,7 @@ fn topo_sort_chain(doc: &ProjectDocument, chain_set: &HashSet<SheetId>) -> Resul
     let mut ready: Vec<SheetId> = in_deg.iter().filter(|&(_, &d)| d == 0).map(|(id, _)| id.clone()).collect();
     ready.sort();
     let mut ordered = Vec::with_capacity(chain_set.len());
-    while let Some(next) = ready.first().cloned() {
-        ready.remove(0);
+    while let Some(next) = ready.try_remove(0) {
         ordered.push(next.clone());
         if let Some(children) = adj.get(&next) {
             for ch in children {

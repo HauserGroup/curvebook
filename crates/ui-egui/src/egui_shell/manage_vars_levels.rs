@@ -191,9 +191,8 @@ pub(super) fn render_levels_inspector(
             record_mv_btn(bar, &r, tokens, meta, MvBtnMeta { wid, label: lbl, enabled: en, disabled_reason: reason });
             if r.clicked()
                 && let Some(i) = sel_idx
-                && i < explicit_names.len()
+                && let Some(item) = explicit_names.try_remove(i)
             {
-                let item = explicit_names.remove(i);
                 explicit_names.insert(target_pos.min(explicit_names.len()), item);
                 intents.push(UiIntent::ApplyManageVarOrder {
                     sheet_id: ds.id.clone(),
@@ -415,11 +414,10 @@ pub(super) fn render_levels_inspector(
     }
 
     if let Some((src, dst)) = commit_reorder
-        && src < explicit_names.len()
         && dst < explicit_names.len()
         && src != dst
+        && let Some(moved) = explicit_names.try_remove(src)
     {
-        let moved = explicit_names.remove(src);
         explicit_names.insert(dst.min(explicit_names.len()), moved);
         intents.push(UiIntent::ApplyManageVarOrder {
             sheet_id: ds.id.clone(),

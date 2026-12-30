@@ -133,9 +133,8 @@ pub(crate) fn parse_plate_values_text_with_locale(raw: &str, preset: &LocalePres
     let mut lines: Vec<&str> = normalized.split('\n').collect();
     // Strip only leading/trailing completely empty lines (without delimiters) caused by outer
     // newlines; preserve leading/trailing tabs (empty corner wells) and interior empty rows (`CB-1835`).
-    while lines.first().is_some_and(|l| l.is_empty()) {
-        lines.remove(0);
-    }
+    let leading = lines.iter().take_while(|l| l.is_empty()).count();
+    lines.drain(..leading);
     while lines.last().is_some_and(|l| l.is_empty()) {
         lines.pop();
     }

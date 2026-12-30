@@ -1086,7 +1086,7 @@ mod tests {
         let ds = DataSheet::new(SheetId::new("c-slot"), "CSlot", TableArchetype::Column(col)).expect("ds");
         let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-slot"), &ds).expect("gs");
         gs.spec.set_palette(PaletteId::OkabeIto);
-        gs.spec.series.remove(0);
+        gs.spec.series.try_remove(0);
         gs.spec.series[0].palette_slot = Some(4);
         gs.spec.series[1].palette_slot = Some(2);
         for s in &mut gs.spec.series {

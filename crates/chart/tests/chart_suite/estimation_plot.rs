@@ -1043,7 +1043,7 @@ fn f24_estimation_plots_respect_mv_cols_selected_cols_series_and_dunnett_control
     let ds_col4 = DataSheet::new(SheetId::new("col4-f24"), "Col4", TableArchetype::Column(col4)).expect("ds");
     let mut gs_col4 = GraphSheet::new_uninitialized_for_data(SheetId::new("g-col4"), &ds_col4).expect("gs");
     gs_col4.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
-    gs_col4.spec.series.remove(0); // Simulates series remapped to [1, 2, 3] after insertColumn(0).
+    gs_col4.spec.series.try_remove(0); // Simulates series remapped to [1, 2, 3] after insertColumn(0).
     let mut doc_col4 = ProjectDocument::default();
     doc_col4.add_data_sheet(ds_col4).expect("add ds");
     let sc_col4 = compile_graph(&gs_col4, &doc_col4).expect("compile col4 cumming");
@@ -1062,7 +1062,7 @@ fn f24_estimation_plots_respect_mv_cols_selected_cols_series_and_dunnett_control
     let mut gs_grp3 = GraphSheet::new_uninitialized_for_data(SheetId::new("g-grp3"), &ds_grp3).expect("gs");
     gs_grp3.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
     gs_grp3.spec.orientation = CartesianOrientation::Horizontal;
-    gs_grp3.spec.series.remove(0); // Remapped to [1, 2].
+    gs_grp3.spec.series.try_remove(0); // Remapped to [1, 2].
     let mut doc_grp3 = ProjectDocument::default();
     doc_grp3.add_data_sheet(ds_grp3.clone()).expect("add ds");
     let sc_grp3 = compile_graph(&gs_grp3, &doc_grp3).expect("compile grp3 cumming");
@@ -1073,7 +1073,7 @@ fn f24_estimation_plots_respect_mv_cols_selected_cols_series_and_dunnett_control
     // Grouped Gardner-Altman with 2-group linked spec empty preferred_cols fallback uses remapped series [1, 2].
     let mut gs_grp_ga = GraphSheet::new_uninitialized_for_data(SheetId::new("g-grp-ga"), &ds_grp3).expect("gs");
     gs_grp_ga.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
-    gs_grp_ga.spec.series.remove(0); // [1, 2]
+    gs_grp_ga.spec.series.try_remove(0); // [1, 2]
     let mut res_2g = ResultSheet::new(
         AnalysisSpec::new(SheetId::new("res-grp-2g"), ds_grp3.id.clone(), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).expect("spec"),
     )
@@ -1145,7 +1145,7 @@ fn f46_estimation_plot_keeps_gardner_altman_on_insert_aligns_linked_two_group_an
     let ds3 = DataSheet::new(SheetId::new("col3-f46"), "Col3F46", TableArchetype::Column(col3)).expect("ds");
     let mut gs_ga = GraphSheet::new_uninitialized_for_data(SheetId::new("g-ga-f46"), &ds3).expect("gs");
     gs_ga.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
-    gs_ga.spec.series.remove(0); // Remapped to [1, 2].
+    gs_ga.spec.series.try_remove(0); // Remapped to [1, 2].
     let mut doc = ProjectDocument::default();
     doc.add_data_sheet(ds3.clone()).expect("add ds");
     let sc_ga = compile_graph(&gs_ga, &doc).expect("compile unlinked vertical ga");
@@ -1295,7 +1295,7 @@ fn f61_one_way_anova_estimation_stays_on_mv_numeric_cols_and_honors_series_witho
     gs_tukey.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
     gs_tukey.spec.primary_source_sheet_id = res_tukey.id.clone();
     gs_tukey.spec.estimation.comparison_mode = EstimationComparisonMode::SharedControl;
-    gs_tukey.spec.series.remove(0); // Remapped after insertColumn(0): series now references [1, 2, 3].
+    gs_tukey.spec.series.try_remove(0); // Remapped after insertColumn(0): series now references [1, 2, 3].
     let mut doc_col = ProjectDocument::default();
     doc_col.add_data_sheet(ds_col).expect("add ds");
     doc_col.add_result_sheet(res_tukey).expect("add res");
@@ -1393,7 +1393,7 @@ fn f67_gardner_altman_linked_one_way_anova_on_mv_stays_on_numeric_columns_after_
     let mut gs0 = GraphSheet::new_uninitialized_for_data(SheetId::new("g-f67-0"), &ds0).expect("gs0");
     gs0.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
     gs0.spec.primary_source_sheet_id = res0.id.clone();
-    gs0.spec.series.remove(0); // Remapped series -> [1, 2].
+    gs0.spec.series.try_remove(0); // Remapped series -> [1, 2].
     let mut doc0 = ProjectDocument::default();
     doc0.add_data_sheet(ds0).expect("add ds0");
     doc0.add_result_sheet(res0).expect("add res0");

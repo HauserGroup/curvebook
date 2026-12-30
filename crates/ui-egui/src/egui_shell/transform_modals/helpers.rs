@@ -193,7 +193,7 @@ pub(super) fn modal_secondary_btn(form: &mut FormCtx<'_>, wid: &str, btn_lbl: &s
 pub(super) fn toggle_col_nonempty(cols: &mut Vec<usize>, col: usize) {
     if let Some(pos) = cols.iter().position(|&x| x == col) {
         if cols.len() > 1 {
-            cols.remove(pos);
+            let _ = cols.try_remove(pos);
         }
     } else {
         cols.push(col);

@@ -442,7 +442,7 @@ fn f24_unlinked_xy_volcano_and_column_bland_altman_respect_remapped_series() {
     let ds_xy = DataSheet::new(SheetId::new("xy-volc-f24"), "VolcF24", TableArchetype::Xy(xy)).unwrap();
     let mut gs_volc = GraphSheet::new_uninitialized_for_data(SheetId::new("g-volc-f24"), &ds_xy).unwrap();
     gs_volc.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Volcano);
-    gs_volc.spec.series.remove(0); // Remapped to [1].
+    gs_volc.spec.series.try_remove(0); // Remapped to [1].
     let mut doc_v = ProjectDocument::default();
     doc_v.add_data_sheet(ds_xy).unwrap();
     let sc_v = compile_graph(&gs_volc, &doc_v).expect("compile remapped xy volcano");
@@ -464,7 +464,7 @@ fn f24_unlinked_xy_volcano_and_column_bland_altman_respect_remapped_series() {
     let ds_ba = DataSheet::new(SheetId::new("col-ba-f24"), "BaF24", TableArchetype::Column(col)).unwrap();
     let mut gs_ba = GraphSheet::new_uninitialized_for_data(SheetId::new("g-ba-f24"), &ds_ba).unwrap();
     gs_ba.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::BlandAltman);
-    gs_ba.spec.series.remove(0); // Remapped to [1, 2].
+    gs_ba.spec.series.try_remove(0); // Remapped to [1, 2].
     let mut doc_ba = ProjectDocument::default();
     doc_ba.add_data_sheet(ds_ba).unwrap();
     let sc_ba = compile_graph(&gs_ba, &doc_ba).expect("compile remapped ba");
@@ -495,7 +495,7 @@ fn f46_unlinked_mv_volcano_xy_gap_statistic_and_frozen_stale_bland_altman() {
     let mut gs_mv = GraphSheet::new_uninitialized_for_data(SheetId::new("g-mv-volc-f46"), &ds_mv).unwrap();
     gs_mv.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Volcano);
     gs_mv.spec.multivariate = None;
-    gs_mv.spec.series.remove(0); // Remapped to [1, 2].
+    gs_mv.spec.series.try_remove(0); // Remapped to [1, 2].
     let mut doc_mv = ProjectDocument::default();
     doc_mv.add_data_sheet(ds_mv).unwrap();
     let sc_mv = compile_graph(&gs_mv, &doc_mv).expect("compile mv volcano");
@@ -519,7 +519,7 @@ fn f46_unlinked_mv_volcano_xy_gap_statistic_and_frozen_stale_bland_altman() {
     let ds_gap = DataSheet::new(SheetId::new("xy-gap-f46"), "GapF46", TableArchetype::Xy(xy_gap)).unwrap();
     let mut gs_gap = GraphSheet::new_uninitialized_for_data(SheetId::new("g-gap-f46"), &ds_gap).unwrap();
     gs_gap.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::GapStatisticPlot);
-    gs_gap.spec.series.remove(0); // Remapped to [1, 2].
+    gs_gap.spec.series.try_remove(0); // Remapped to [1, 2].
     let mut doc_gap = ProjectDocument::default();
     doc_gap.add_data_sheet(ds_gap).unwrap();
     let sc_gap = compile_graph(&gs_gap, &doc_gap).expect("compile gap");

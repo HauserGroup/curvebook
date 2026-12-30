@@ -663,8 +663,7 @@ pub fn diagnose_expression(input: &str) -> Result<(), DslDiagnostic> {
             }
             Expr::Call { name, args } => {
                 if name != "__curve_y" && name != "__curve_x" {
-                    let span =
-                        call_spans.get_mut(name.as_str()).and_then(|v| if v.is_empty() { None } else { Some(v.remove(0)) }).unwrap_or_default();
+                    let span = call_spans.get_mut(name.as_str()).and_then(|v| v.try_remove(0)).unwrap_or_default();
                     resolve_builtin_fn_diagnostic(name, args.len(), span)?;
                 }
                 for arg in args.iter().rev() {

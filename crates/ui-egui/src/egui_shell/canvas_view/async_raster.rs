@@ -125,11 +125,12 @@ pub(super) struct RasterWorkerResults {
 impl RasterWorkerResults {
     fn store_completed(&mut self, slot_key: (String, SheetId), req_key: RasterRequestKey, rendered: Option<egui::ColorImage>, render_ms: f64) {
         if let Some(pos) = self.completed.iter().position(|(sk, _, _, _)| *sk == slot_key) {
-            self.completed.remove(pos);
+            let _ = self.completed.try_remove(pos);
         }
         self.completed.push((slot_key, req_key, rendered, render_ms));
-        if self.completed.len() > MAX_WORKER_RESULTS {
-            let (slot, request, _, _) = self.completed.remove(0);
+        if self.completed.len() > MAX_WORKER_RESULTS
+            && let Some((slot, request, _, _)) = self.completed.try_remove(0)
+        {
             self.last_submitted.retain(|(sk, rk)| *sk != slot || *rk != request);
         }
     }
@@ -230,8 +231,9 @@ impl AsyncRasterWorkerHandle {
         let Ok(mut guard) = self.owner.results.write_or_recover() else {
             return AsyncRasterPoll::Unavailable;
         };
-        if let Some(pos) = guard.completed.iter().position(|(sk, rk, _, _)| *sk == slot_key && *rk == req_key) {
-            let (_, _, img, render_ms) = guard.completed.remove(pos);
+        if let Some(pos) = guard.completed.iter().position(|(sk, rk, _, _)| *sk == slot_key && *rk == req_key)
+            && let Some((_, _, img, render_ms)) = guard.completed.try_remove(pos)
+        {
             guard.last_submitted.retain(|(sk, rk)| !(*sk == slot_key && *rk == req_key));
             return AsyncRasterPoll::Ready(img, render_ms);
         }
@@ -254,11 +256,11 @@ impl AsyncRasterWorkerHandle {
             };
             if tx.send(request).is_ok() {
                 if let Some(pos) = guard.last_submitted.iter().position(|(sk, _)| *sk == slot_key) {
-                    guard.last_submitted.remove(pos);
+                    let _ = guard.last_submitted.try_remove(pos);
                 }
                 guard.last_submitted.push((slot_key, req_key));
                 while guard.last_submitted.len() > MAX_WORKER_RESULTS {
-                    guard.last_submitted.remove(0);
+                    let _ = guard.last_submitted.try_remove(0);
                 }
                 guard.submitted_count = guard.submitted_count.saturating_add(1);
                 return AsyncRasterPoll::InFlight;
@@ -289,11 +291,12 @@ pub(super) fn touch_kept_slot<'a>(
         return None;
     }
     if let Some(pos) = kept_by_slot.iter().position(|(sk, _)| sk == slot_key) {
-        let entry = kept_by_slot.remove(pos);
-        kept_by_slot.push(entry);
+        if let Some(entry) = kept_by_slot.try_remove(pos) {
+            kept_by_slot.push(entry);
+        }
     } else {
         while kept_by_slot.len() >= cap {
-            kept_by_slot.remove(0);
+            let _ = kept_by_slot.try_remove(0);
         }
         kept_by_slot.push((slot_key.clone(), None));
     }
@@ -319,7 +322,9 @@ pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results:
             pending.push(first);
         }
         coalesce_pending_raster_jobs(rx, &mut pending);
-        let job = pending.remove(0);
+        let Some(job) = pending.try_remove(0) else {
+            continue;
+        };
         let _job_guard = job.job_guard;
         let wake_guard = std::mem::DropGuard::new(job.ctx_wake.clone(), |ctx| ctx.request_repaint());
         if let Ok(guard) = results.read_or_recover()
@@ -716,7 +721,7 @@ impl CompiledSceneLruCache {
         if self.entries[pos].1.content_rev != content_rev {
             return None;
         }
-        let mut item = self.entries.remove(pos);
+        let mut item = self.entries.try_remove(pos)?;
         if promote_non_gallery {
             item.1.gallery_only = false;
         }
@@ -726,8 +731,9 @@ impl CompiledSceneLruCache {
     }
 
     fn insert(&mut self, sheet_id: SheetId, slot: CachedSceneSlot) {
-        if let Some(pos) = self.entries.iter().position(|(sid, _)| *sid == sheet_id) {
-            let old = self.entries.remove(pos);
+        if let Some(pos) = self.entries.iter().position(|(sid, _)| *sid == sheet_id)
+            && let Some(old) = self.entries.try_remove(pos)
+        {
             self.total_bytes = self.total_bytes.saturating_sub(old.1.estimated_bytes);
         }
         self.total_bytes = self.total_bytes.saturating_add(slot.estimated_bytes);
@@ -736,8 +742,9 @@ impl CompiledSceneLruCache {
     }
 
     fn evict_gallery_only(&mut self, sheet_id: &SheetId) {
-        if let Some(pos) = self.entries.iter().position(|(sid, slot)| sid == sheet_id && slot.gallery_only) {
-            let old = self.entries.remove(pos);
+        if let Some(pos) = self.entries.iter().position(|(sid, slot)| sid == sheet_id && slot.gallery_only)
+            && let Some(old) = self.entries.try_remove(pos)
+        {
             self.total_bytes = self.total_bytes.saturating_sub(old.1.estimated_bytes);
         }
     }
@@ -746,7 +753,9 @@ impl CompiledSceneLruCache {
         while self.entries.len() > MAX_COMPILED_SCENE_CACHE || (self.total_bytes > MAX_COMPILED_SCENE_CACHE_BYTES && self.entries.len() > 1) {
             // Prefer evicting gallery-only entries before active canvas scenes (`CB-1207`).
             let evict_idx = self.entries.iter().take(self.entries.len().saturating_sub(1)).position(|(_, slot)| slot.gallery_only).unwrap_or(0);
-            let old = self.entries.remove(evict_idx);
+            let Some(old) = self.entries.try_remove(evict_idx) else {
+                break;
+            };
             self.total_bytes = self.total_bytes.saturating_sub(old.1.estimated_bytes);
         }
     }
