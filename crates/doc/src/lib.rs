@@ -90,7 +90,7 @@ pub use analysis::{
     ContingencyMethod, ContingencySimDesign, ContingencySimulationSpec, ContingencySpec, ConvergenceStrictness, CorrelationMethod,
     CorrelationPowerMethod, CovariateProfile, CoxTieMethod, CurveCalculusOp, CurveCalculusSpec, CurveContrastAdjustment, CurveContrastFamily,
     CurveParameterContrastSpec, DEFAULT_TRIM_PROPORTION, DemingErrorSpec, DerivedColumnFormula, DescriptiveMetricVisibility, DescriptiveSpec,
-    DiagnosticCiMethod, DifferenceDirection, DistributionTailShade, EquivalenceBoundsUnit, EquivalenceSpec, ErrorPropagationMode, ExtractColumnRef,
+    DiagnosticCiMethod, DifferenceDirection, DistributionTailShade, EquivalenceBoundsUnit, EquivalenceSpec, ErrorPropagationMode, ExpectedInputMode, ExtractColumnRef,
     ExtractRoleBindings, FactorialAnovaSpec, FactorialComparisonFamilyMode, FitFlagRules, FitMethod, FormulaTerm, FractionDenominator,
     FractionOfTotalSpec, FrequencyBinningRule, FrequencyDistributionSpec, FrequencyOutputMode, GlmDispersionMode, GlmFamily, GlmSpec, GlmWeightSpec,
     IdentifiabilityMode, ImportedSnapshotSpec, IntervalCoverage, KMeansAlgorithm, KappaWeighting, LeveneCenter, LeveneTestSpec, LinearRegressionSpec,

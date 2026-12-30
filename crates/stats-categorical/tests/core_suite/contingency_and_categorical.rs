@@ -1129,6 +1129,7 @@ fn fisher_rxc_cell_cap_fallback_binomial_sterne_large_n_and_mcnemar_titles() {
         diagnostic_ci_method: curvebook_doc::DiagnosticCiMethod::Wilson,
         compute_phi_and_cramers_v: true,
         expected_proportions: None,
+        expected_input_mode: None,
         null_proportion: None,
         nnt_treatment_row: None,
         nnt_outcome_column: None,

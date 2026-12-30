@@ -1,10 +1,10 @@
 //! Two-group tests, one-way/factorial/nested ANOVA, ANCOVA, multiplicity, and contingency commands.
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AncovaSpec, CmhSpec, ContingencyMethod, ContingencySpec, DataSheet, FactorialAnovaSpec, KappaWeighting, LeveneCenter,
-    LeveneTestSpec, MultipleRowTestsSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, NestedAnalysisSpec, OneWayAnovaSpec,
-    OneWayMethod, RepeatedMeasuresDesign, ResultSheet, RmSphericityCorrection, SumOfSquaresType, SurvivalAnalysisSpec, TableArchetype,
-    TwoGroupMethod, TwoGroupSpec, VariableRole,
+    AnalysisKind, AnalysisSpec, AncovaSpec, CmhSpec, ContingencyMethod, ContingencySpec, DataSheet, ExpectedInputMode, FactorialAnovaSpec,
+    KappaWeighting, LeveneCenter, LeveneTestSpec, MultipleRowTestsSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec,
+    NestedAnalysisSpec, OneWayAnovaSpec, OneWayMethod, RepeatedMeasuresDesign, ResultSheet, RmSphericityCorrection, SumOfSquaresType,
+    SurvivalAnalysisSpec, TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole,
 };
 use serde_json::Value;
 
@@ -648,6 +648,7 @@ fn apply_contingency_custom_overrides(spec: &mut ContingencySpec, norm: &Value) 
     if let Some(ep_val) = norm.get("expected_proportions") {
         spec.expected_proportions = parse_opt_expected_proportions(ep_val)?;
     }
+    apply_opt_enum_field(norm, "expected_input_mode", &mut spec.expected_input_mode, "`expected_input_mode`")?;
     apply_enum_field(norm, "diagnostic_ci_method", &mut spec.diagnostic_ci_method, "`diagnostic_ci_method`")?;
     Ok(())
 }
@@ -662,6 +663,15 @@ fn validate_contingency_spec_semantics(spec: &ContingencySpec) -> Result<(), Eng
         && (props.is_empty() || props.iter().any(|p| !p.is_finite() || *p <= 0.0))
     {
         return Err(bad_input("`expected_proportions` must be a non-empty list of finite positive numbers"));
+    }
+    match (spec.expected_input_mode, spec.expected_proportions.is_some()) {
+        (Some(ExpectedInputMode::Equal), true) => {
+            return Err(bad_input("`expected_proportions` cannot be supplied when `expected_input_mode` is `Equal`"));
+        }
+        (Some(ExpectedInputMode::Proportions | ExpectedInputMode::Counts), false) => {
+            return Err(bad_input("`expected_proportions` is required when `expected_input_mode` is `Proportions` or `Counts`"));
+        }
+        _ => {}
     }
     validate_contingency_nnt_indices(spec)
 }

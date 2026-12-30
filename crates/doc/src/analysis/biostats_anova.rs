@@ -740,6 +740,20 @@ pub enum DiagnosticCiMethod {
     ClopperPearson,
 }
 
+/// Input representation chosen when specifying expected category weights for one-way goodness-of-fit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ExpectedInputMode {
+    /// Uniform equal expected proportions (`1 / k`).
+    #[serde(alias = "equal", alias = "uniform")]
+    Equal,
+    /// Relative expected proportions or percentages (strictly positive and finite; normalized internally to sum to `1.0`).
+    #[serde(alias = "proportions", alias = "percentages")]
+    Proportions,
+    /// Expected category counts (strictly positive and finite; converted to proportions with entered counts retained for reporting).
+    #[serde(alias = "counts")]
+    Counts,
+}
+
 /// Categorical contingency, goodness-of-fit, diagnostic accuracy, or kappa specification.
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct ContingencySpec {
@@ -757,6 +771,9 @@ pub struct ContingencySpec {
     /// Optional non-negative expected category weights for one-way goodness-of-fit on [`TableKind::PartsOfWhole`] tables (normalized internally to sum to `1.0`); `None` tests discrete uniform `1 / k` proportions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_proportions: Option<Vec<f64>>,
+    /// Input mode used when entering [`Self::expected_proportions`] (`Equal`, `Proportions`, or `Counts`); `None` preserves legacy behavior (`Equal` when `expected_proportions` is `None`, normalized weights otherwise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_input_mode: Option<ExpectedInputMode>,
     /// Hypothesized success probability `p_0 in (0, 1)` for [`ContingencyMethod::ExactBinomial`]; `None` defaults to `0.5`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub null_proportion: Option<f64>,

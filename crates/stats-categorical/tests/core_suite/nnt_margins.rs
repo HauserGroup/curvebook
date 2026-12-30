@@ -153,3 +153,63 @@ fn sparse_and_zero_cell_2x2_tables_explain_unavailable_and_unbounded_effect_cis(
     let rt_sep = tab_by_id(&sep, "contingency-ratios");
     assert!(rt_sep.footnotes.iter().any(|f| f.contains("perfect separation") && f.contains("∞")));
 }
+
+#[test]
+fn gof_expected_input_modes_equivalence_validation_and_counts_reporting() {
+    use crate::common::{assert_close, parts_sheet, scalar};
+    use curvebook_doc::{AnalysisSpec, ExpectedInputMode, SheetId};
+
+    let sheet = parts_sheet("pow-m", &[("A", 315.0), ("B", 101.0), ("C", 108.0), ("D", 32.0)]);
+    let run_gof = |mode: Option<ExpectedInputMode>, props: Option<Vec<f64>>| {
+        run_kind(
+            &sheet,
+            AnalysisKind::Contingency(ContingencySpec {
+                method: ContingencyMethod::PearsonChiSquare { yates_continuity: false },
+                expected_input_mode: mode,
+                expected_proportions: props,
+                ..Default::default()
+            }),
+        )
+    };
+    let r_prop = run_gof(Some(ExpectedInputMode::Proportions), Some(vec![56.25, 18.75, 18.75, 6.25])).unwrap();
+    let r_frac = run_gof(Some(ExpectedInputMode::Proportions), Some(vec![0.5625, 0.1875, 0.1875, 0.0625])).unwrap();
+    let r_cnt = run_gof(Some(ExpectedInputMode::Counts), Some(vec![312.75, 104.25, 104.25, 34.75])).unwrap();
+    for key in ["Goodness-of-fit chi-square", "Likelihood-ratio G-squared", "P value"] {
+        assert_close(scalar(&r_prop, key), scalar(&r_frac, key), 1e-12, "pct vs frac");
+        assert_close(scalar(&r_prop, key), scalar(&r_cnt, key), 1e-12, "pct vs counts");
+    }
+    assert_close(scalar(&r_cnt, "Entered expected counts sum"), 556.0, 1e-12, "counts sum");
+    assert!(tab_by_id(&r_cnt, "parts-gof-categories").footnotes.iter().any(|f| f.contains("312.75") && f.contains("matches observed total")));
+    assert!(run_gof(Some(ExpectedInputMode::Equal), None).is_ok());
+
+    for (mode, props) in [
+        (Some(ExpectedInputMode::Equal), Some(vec![1.0, 1.0, 1.0, 1.0])),
+        (Some(ExpectedInputMode::Proportions), None),
+        (Some(ExpectedInputMode::Counts), None),
+        (Some(ExpectedInputMode::Proportions), Some(vec![1.0, 1.0, 1.0, 0.0])),
+        (Some(ExpectedInputMode::Counts), Some(vec![10.0, 10.0, 0.0, 10.0])),
+        (Some(ExpectedInputMode::Proportions), Some(vec![1.0, -1.0, 1.0, 1.0])),
+        (Some(ExpectedInputMode::Counts), Some(vec![10.0, 10.0])),
+    ] {
+        assert!(run_gof(mode, props.clone()).is_err(), "expected error for {mode:?} / {props:?}");
+    }
+    assert!(
+        AnalysisSpec::new(
+            SheetId::new("r-gof-inf"),
+            SheetId::new("pow-m"),
+            AnalysisKind::Contingency(ContingencySpec {
+                expected_input_mode: Some(ExpectedInputMode::Counts),
+                expected_proportions: Some(vec![10.0, f64::INFINITY, 10.0, 10.0]),
+                ..Default::default()
+            }),
+        )
+        .is_err()
+    );
+
+    let r_bin = run_kind(
+        &parts_sheet("b2", &[("Yes", 7.0), ("No", 3.0)]),
+        AnalysisKind::Contingency(ContingencySpec { method: ContingencyMethod::ExactBinomial, null_proportion: Some(0.25), ..Default::default() }),
+    )
+    .unwrap();
+    assert!(tab_by_id(&r_bin, "exact-binomial-main").footnotes.iter().any(|f| f.contains("H0: p = 0.25")));
+}

@@ -3,9 +3,9 @@
 mod multivariate;
 
 use curvebook_doc::{
-    AnalysisSpec, CmhSpec, CompetingRisksSpec, ContingencyMethod, ContingencySpec, CoxTieMethod, DataSheet, FormulaTerm, KappaWeighting,
-    ModelFormulaSpec, MultiplicityMethod, MultiplicitySpec, PassingBablokSpec, RegressionCiMethod, ResultCell, ResultSheet, ResultTab, RocCiMethod,
-    RocSpec, RuntimePValueMethod, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, TableArchetype,
+    AnalysisSpec, CmhSpec, CompetingRisksSpec, ContingencyMethod, ContingencySpec, CoxTieMethod, DataSheet, ExpectedInputMode, FormulaTerm,
+    KappaWeighting, ModelFormulaSpec, MultiplicityMethod, MultiplicitySpec, PassingBablokSpec, RegressionCiMethod, ResultCell, ResultSheet,
+    ResultTab, RocCiMethod, RocSpec, RuntimePValueMethod, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, TableArchetype,
 };
 
 pub(super) use self::multivariate::{describe_glm, describe_multivariate};
@@ -228,23 +228,39 @@ fn append_contingency_ci_limit_runs(runs: &mut Vec<TextRun>, res: &ResultSheet) 
     }
 }
 
+fn describe_parts_of_whole_gof(s: &ContingencySpec) -> Vec<ReportBlock> {
+    let gof_name = match s.method {
+        ContingencyMethod::LikelihoodRatioG2 => "one-way likelihood-ratio G-squared goodness-of-fit test",
+        _ => "one-way chi-square goodness-of-fit test",
+    };
+    let mut runs = vec![plain(format!("Part-of-whole frequencies were evaluated using a {gof_name}."))];
+    if let Some(props) = &s.expected_proportions {
+        let formatted: Vec<String> = props.iter().map(|&p| format_exact_float(p)).collect();
+        let sum_str = format_exact_float(props.iter().sum::<f64>());
+        let clause = match s.expected_input_mode {
+            Some(ExpectedInputMode::Counts) => format!(
+                " Expected counts were specified directly ({}; sum = {sum_str}), normalized to proportions summing to 1.0.",
+                formatted.join(", ")
+            ),
+            Some(ExpectedInputMode::Proportions) => format!(
+                " Expected proportions or percentages were specified explicitly ({}; sum = {sum_str}, normalized to unit sum).",
+                formatted.join(", ")
+            ),
+            _ => format!(" Expected counts were parameterized from custom ratios ({}, normalized to unit sum).", formatted.join(", ")),
+        };
+        runs.push(plain(clause));
+    } else {
+        runs.push(plain(" Uniform equal expected proportions were assumed across slices."));
+    }
+    append_chi_square_adequacy(&mut runs);
+    para(runs)
+}
+
 pub(super) fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, source_ds: Option<&DataSheet>, res: &ResultSheet) -> Vec<ReportBlock> {
     if matches!(source_ds.map(|ds| &ds.archetype), Some(TableArchetype::PartsOfWhole(_)))
         && matches!(s.method, ContingencyMethod::PearsonChiSquare { .. } | ContingencyMethod::LikelihoodRatioG2)
     {
-        let gof_name = match s.method {
-            ContingencyMethod::LikelihoodRatioG2 => "one-way likelihood-ratio G-squared goodness-of-fit test",
-            _ => "one-way chi-square goodness-of-fit test",
-        };
-        let mut runs = vec![plain(format!("Part-of-whole frequencies were evaluated using a {gof_name}."))];
-        if let Some(props) = &s.expected_proportions {
-            let formatted: Vec<String> = props.iter().map(|&p| format_exact_float(p)).collect();
-            runs.push(plain(format!(" Expected counts were parameterized from custom ratios ({}, normalized to unit sum).", formatted.join(", "))));
-        } else {
-            runs.push(plain(" Uniform equal expected proportions were assumed across slices."));
-        }
-        append_chi_square_adequacy(&mut runs);
-        return para(runs);
+        return describe_parts_of_whole_gof(s);
     }
 
     let is_2x2 = contingency_table_is_2x2(s, spec, source_ds, res);
@@ -267,7 +283,7 @@ pub(super) fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, sou
         ContingencyMethod::ExactBinomial => {
             let p0 = format_exact_float(s.null_proportion.unwrap_or(0.5));
             return plain_para(format!(
-                "Binary successes versus total trials were compared against the null proportion p0 = {p0} using an exact one-sample binomial test (reporting Sterne and doubled-tail two-sided P values alongside one-sided lower/upper exact tail probabilities), with exact Clopper-Pearson, Wilson score, and Agresti-Coull binomial proportion confidence intervals."
+                "Binary successes versus total trials were compared against the null proportion p0 = {p0} (H0: p = {p0}) using an exact one-sample binomial test (reporting Sterne and doubled-tail two-sided P values alongside one-sided lower/upper exact tail probabilities), with exact Clopper-Pearson, Wilson score, and Agresti-Coull binomial proportion confidence intervals."
             ));
         }
         ContingencyMethod::PearsonChiSquare { yates_continuity: true } if is_2x2 => {
