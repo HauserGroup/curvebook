@@ -343,3 +343,163 @@ fn graph_set_axes_wires_zero_dose_anchor_segments_shorthand_and_validation() {
         .expect_err("explicit bounds on zero_dose_anchor must fail");
     assert_eq!(err_bounds.code, ErrorCode::BadInput);
 }
+
+#[test]
+fn visibility_fixture_10_8_5_reconciles_fit_display_and_freeze_baseline() {
+    use curvebook_chart::compile_graph;
+
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 10).unwrap();
+    xy.data_sets[0].title = String::from("Response");
+    for (r, (x, y)) in [(1.0, 4.0), (2.0, 6.0), (3.0, -2.0), (4.0, -1.0), (5.0, 0.0), (6.0, 2.0), (7.0, 4.0), (8.0, 6.0), (9.0, 8.0), (10.0, 10.0)]
+        .into_iter()
+        .enumerate()
+    {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let mut doc = ProjectDocument::new("Visibility 10-8-5").unwrap();
+    doc.add_data_sheet(DataSheet::new(SheetId::new("vis"), "Responses", TableArchetype::Xy(xy)).unwrap()).unwrap();
+    let mut s = Session::from_document(doc);
+
+    // Exclude record IDs 1 and 2 (rows 0 and 1).
+    ok_cmd(&mut s, "table.excludeCells", json!({ "sheet_id": "vis", "cells": [{ "row": 0, "col": 0 }, { "row": 1, "col": 0 }], "excluded": true }));
+
+    // Fit straight line to the 8 active responses (IDs 3..10).
+    let fit_spec = AnalysisSpec::new("fit-vis", "vis", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).unwrap();
+    ok_cmd(&mut s, "fit.run", json!({ "spec": fit_spec }));
+    let res = rs(&s, "fit-vis");
+    let acct = res.observation_accounting().expect("linear regression accounting");
+    assert_eq!(acct.kind, ObservationAccountingKind::Regression);
+    assert_eq!(acct.analyzed, 8);
+    assert_eq!(acct.omitted_excluded, 2);
+    assert_eq!(acct.rows_omitted(), 2);
+
+    let slope = res.lookup_scalar("Slope", Some(0)).expect("slope scalar");
+    let intercept = res.lookup_scalar("YIntercept", Some(0)).expect("intercept scalar");
+    let r2 = res.lookup_scalar("R2", Some(0)).or_else(|| res.lookup_scalar("R squared", Some(0))).expect("R2 scalar");
+    assert!((slope - 149.0 / 84.0).abs() < 1e-12, "slope={slope}");
+    assert!((intercept - (-685.0 / 84.0)).abs() < 1e-12, "intercept={intercept}");
+    assert!((r2 - (1.0 - (1.7261904761904763 / 133.875))).abs() < 1e-10, "r2={r2}");
+
+    // Create default UnifiedV1 graph and check all four (scale, hide_excluded_points) combinations.
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "g-vis", "data_sheet_id": "vis", "initialized": true }));
+    let mut log_y = AxisSpec::linear("Response");
+    log_y.segments[0].scale = GraphAxisScale::Log10;
+    let lin_y = AxisSpec::linear("Response");
+
+    // Baseline finding (`crates/chart-core/src/xy/series.rs:1210`): excluded points emit visual
+    // `ScenePrimitive::Path` markers when `hide_excluded_points = false`, but do NOT push entries
+    // into `scene.plotted_points` (which tracks only active points: 5 on Log10, 8 on Linear).
+    for (y_axis, expected_active_pts, expect_log_warn) in [(&log_y, 5usize, true), (&lin_y, 8usize, false)] {
+        ok_cmd(&mut s, "graph.setAxes", json!({ "sheet_id": "g-vis", "y_axis": y_axis }));
+        ok_cmd(&mut s, "graph.setSpec", json!({ "sheet_id": "g-vis", "spec": { "hide_excluded_points": true } }));
+        let scene_hidden = compile_graph(s.document().graph_sheet(&SheetId::new("g-vis")).unwrap(), s.document()).unwrap();
+        ok_cmd(&mut s, "graph.setSpec", json!({ "sheet_id": "g-vis", "spec": { "hide_excluded_points": false } }));
+        let scene_shown = compile_graph(s.document().graph_sheet(&SheetId::new("g-vis")).unwrap(), s.document()).unwrap();
+
+        for (label, sc) in [("hidden", &scene_hidden), ("shown", &scene_shown)] {
+            assert_eq!(
+                sc.plotted_points.len(),
+                expected_active_pts,
+                "scale={:?}, excluded={label}: plotted_points={}",
+                y_axis.segments[0].scale,
+                sc.plotted_points.len()
+            );
+            assert_eq!(
+                sc.warnings.iter().any(|w| w.code == "non_positive_on_log_axis"),
+                expect_log_warn,
+                "scale={:?}, warnings={:?}",
+                y_axis.segments[0].scale,
+                sc.warnings
+            );
+        }
+        let excluded_marker_count = |sc: &curvebook_chart::ChartScene| {
+            sc.primitives
+                .iter()
+                .filter(|p| matches!(p, curvebook_chart::ScenePrimitive::Path { stroke: Some(st), .. } if st.color == curvebook_chart::EXCLUDED_POINT_STROKE_COLOR))
+                .count()
+        };
+        assert_eq!(
+            excluded_marker_count(&scene_hidden),
+            0,
+            "scale={:?}: hidden excluded points must emit 0 excluded markers",
+            y_axis.segments[0].scale
+        );
+        assert_eq!(
+            excluded_marker_count(&scene_shown),
+            2,
+            "scale={:?}: showing excluded points must draw 2 open grey markers without adding plotted_points metadata",
+            y_axis.segments[0].scale
+        );
+        // Switching display scale/visibility must never alter the fitted count or parameters.
+        let r_after = rs(&s, "fit-vis");
+        assert_eq!(r_after.observation_accounting().map(|a| a.analyzed), Some(8));
+        assert!((r_after.lookup_scalar("Slope", Some(0)).unwrap() - 149.0 / 84.0).abs() < 1e-12);
+    }
+
+    // Back to (Log10, hide_excluded=true) and probe standalone SVG export (VPD7 baseline).
+    ok_cmd(&mut s, "graph.setAxes", json!({ "sheet_id": "g-vis", "y_axis": log_y }));
+    ok_cmd(&mut s, "graph.setSpec", json!({ "sheet_id": "g-vis", "spec": { "hide_excluded_points": true } }));
+    let svg_out = ok_cmd(&mut s, "graph.exportSvg", json!({ "sheet_id": "g-vis" }));
+    let svg = svg_out.payload["svg"].as_str().unwrap_or_default();
+    assert!(svg.contains("<svg"), "expected valid SVG output");
+    // Documented VPD7 baseline gap: standalone SVG lacks `<desc>` and does not carry 10/8/5 reconciliation.
+    assert!(!svg.contains("<desc>"), "record when VPD7 adds SVG <desc>");
+
+    // F2.11 baseline: `sheet.freeze` supports DataSheet and ResultSheet, but refuses GraphSheet.
+    let err_freeze_graph = s.execute("sheet.freeze", json!({ "sheet_id": "g-vis" })).expect_err("GraphSheet freeze not yet supported");
+    assert_eq!(err_freeze_graph.code, ErrorCode::BadInput);
+    ok_cmd(&mut s, "sheet.freeze", json!({ "sheet_id": "fit-vis" }));
+    assert!(rs(&s, "fit-vis").frozen);
+    ok_cmd(&mut s, "sheet.freeze", json!({ "sheet_id": "vis" }));
+    assert!(s.document().data_sheet(&SheetId::new("vis")).unwrap().frozen);
+}
+
+#[test]
+fn example_c_vpd2_dose_gap_export_probe() {
+    use curvebook_format::ZipArchive;
+
+    let doses = [1.0, 2.0, 4.0, 8.0, 16.0];
+    let resp_a = [15.0, 30.0, 60.0, 80.0, 95.0];
+    let resp_b = [5.0, 15.0, 35.0, 65.0, 85.0];
+    let gaps: Vec<f64> = resp_a.iter().zip(&resp_b).map(|(a, b)| a - b).collect();
+    assert_eq!(gaps, vec![10.0, 15.0, 25.0, 15.0, 10.0]);
+    let (max_idx, &max_gap) = gaps.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap();
+    assert_eq!(doses[max_idx], 4.0);
+    assert_eq!(max_gap, 25.0);
+    assert_eq!(resp_b[max_idx] - resp_a[max_idx], -25.0);
+
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, doses.len()).unwrap();
+    xy.data_sets[0].title = String::from("Response A");
+    xy.data_sets[1].title = String::from("Response B");
+    for r in 0..doses.len() {
+        xy.x_cells[r][0] = Cell::number(doses[r]);
+        xy.data_sets[0].cells[r][0] = Cell::number(resp_a[r]);
+        xy.data_sets[1].cells[r][0] = Cell::number(resp_b[r]);
+    }
+    let mut doc = ProjectDocument::new("Example c").unwrap();
+    doc.add_data_sheet(DataSheet::new(SheetId::new("ex-c"), "Dose Response", TableArchetype::Xy(xy)).unwrap()).unwrap();
+    let mut s = Session::from_document(doc);
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "g-c", "data_sheet_id": "ex-c", "initialized": true, "title": "Dose Response Gap" }));
+
+    // Standalone SVG baseline: contains `<title>` only, no `<desc>` or exact difference summary.
+    let svg_out = ok_cmd(&mut s, "graph.exportSvg", json!({ "sheet_id": "g-c" }));
+    let svg = svg_out.payload["svg"].as_str().unwrap_or_default();
+    assert!(svg.contains("<title>"), "SVG must contain title");
+    assert!(!svg.contains("<desc>"), "record when VPD2 adds SVG <desc>");
+
+    // DOCX baseline: `wp:docPr` / `pic:cNvPr` descr equals display name (sheet title), not generated prose.
+    let docx_out = ok_cmd(&mut s, "export.docx", json!({ "figure_sheet_ids": ["g-c"], "dpi": 72 }));
+    let docx_bytes = decode_base64(docx_out.payload["base64"].as_str().unwrap());
+    let docx_zip = ZipArchive::from_bytes(&docx_bytes).unwrap();
+    let doc_xml = std::str::from_utf8(docx_zip.get("word/document.xml").unwrap()).unwrap();
+    assert!(doc_xml.contains("descr=\"Dose Response Gap\""), "DOCX descr baseline is sheet title only");
+    assert!(!doc_xml.contains("25 percentage"), "record when VPD2 adds generated contrast prose to DOCX");
+
+    // PPTX baseline: `p:cNvPr` descr equals display name (sheet title), not generated prose.
+    let pptx_out = ok_cmd(&mut s, "export.pptx", json!({ "sheet_ids": ["g-c"], "dpi": 72 }));
+    let pptx_bytes = decode_base64(pptx_out.payload["base64"].as_str().unwrap());
+    let pptx_zip = ZipArchive::from_bytes(&pptx_bytes).unwrap();
+    let slide_xml = std::str::from_utf8(pptx_zip.get("ppt/slides/slide1.xml").unwrap()).unwrap();
+    assert!(slide_xml.contains("descr=\"Dose Response Gap\""), "PPTX descr baseline is sheet title only");
+}
