@@ -2,9 +2,20 @@
 
 General Rust, tooling, persistence, and process rules mapped to CurveBook seams and gates. Always-on CurveBook rules live in [docs/pitfalls.md](pitfalls.md); read the relevant section below for your task.
 
-Sections: [Git & PRs](#git-and-pull-requests) · [Build, CI & supply chain](#build-ci-and-supply-chain) · [Testing](#testing) · [Errors](#errors-and-failure-reporting) · [Files & atomic writes](#files-persistence-and-atomic-writes) · [Bounded input](#bounded-input-and-honest-truncation) · [Child processes & OS](#child-processes-and-os-integration) · [Concurrency](#concurrency-and-shared-state) · [Numerics](#numerics) · [Platform-specific](#platform-specific-code) · [Registries & naming](#registries-naming-and-single-sources-of-truth) · [MCP & control](#mcp-and-control-surfaces) · [UI & rendering](#ui-and-rendering) · [Shell & agent tooling](#shell-and-agent-tooling)
+Sections: [Rust](#rust) · [Git & PRs](#git-and-pull-requests) · [Build, CI & supply chain](#build-ci-and-supply-chain) · [Testing](#testing) · [Errors](#errors-and-failure-reporting) · [Files & atomic writes](#files-persistence-and-atomic-writes) · [Bounded input](#bounded-input-and-honest-truncation) · [Child processes & OS](#child-processes-and-os-integration) · [Concurrency](#concurrency-and-shared-state) · [Numerics](#numerics) · [Platform-specific](#platform-specific-code) · [Registries & naming](#registries-naming-and-single-sources-of-truth) · [MCP & control](#mcp-and-control-surfaces) · [UI & rendering](#ui-and-rendering) · [Shell & agent tooling](#shell-and-agent-tooling)
 
 ---
+
+## Rust
+
+- **Sort floats with `f64::total_cmp`, never `partial_cmp(...).unwrap_or(Ordering::Equal)`.** Rust's `sort_by` checks strict weak ordering at runtime and panics when `NaN` breaks transitivity; filter non-finite values first or use `total_cmp`.
+- **Avoid lossy `as` casts at boundaries.** `-1.0_f64 as usize == 0`, `f64::NAN as usize == 0`, `f64::INFINITY as usize == usize::MAX`, and `u64::MAX as f64` rounds up to `2^64`. Use `TryFrom` for integer narrowing and explicit finite + range checks (`v.is_finite() && v >= 0.0 && v < bound`) before casting floats to integers.
+- **Never depend on `HashMap` / `HashSet` iteration order.** Random per-process SipHash seeds make emitted rows, methods prose, SVG/PDF elements, warnings, and hashes non-deterministic; use `BTreeMap` / `BTreeSet` or sort explicitly whenever order is visible or hashed.
+- **Use checked/saturating arithmetic and `.get()` instead of `slice[i]`, `len - 1`, or `rows * cols`.** Unchecked math panics in debug builds and silently wraps in release; use `.get()`/`.first()`/`.last()`, `.checked_sub`/`.saturating_sub`, and `.checked_mul` for dimensions and index math.
+- **Never combine `#[serde(flatten)]` with `#[serde(deny_unknown_fields)]` on the same struct.** Serde breaks unknown-key validation when both appear together; also remember `#[serde(default)]` fires only on *omitted* keys, not explicit `null` (use `de_present_opt` for patch semantics).
+- **Use character/boundary-aware string helpers instead of byte slicing.** Truncate or slice text containing scientific symbols (`μ`, `±`, `Δ`, `–`) or non-ASCII locales via `.chars().take(n)`, `.floor_char_boundary(n)`, or `.split_at_checked(...)` (`clippy::string_slice` denies `&s[..n]` in `src/`).
+- **Prefer exhaustive matching and struct destructuring over `_ =>` and `..`** on internal domain enums and structs so adding a variant or field surfaces every handler at compile time ([pitfalls.md #18](pitfalls.md#18-schema-evolution-omissions-in-archetype-conversion-hook-sanitization-and-analysis-scope-helpers)).
+- **Account for Edition 2024 temporary drop scopes.** Temporaries in `if let` scrutinees drop *before* the `else` branch, and block tail-expression temporaries drop before locals—useful for lock lifetimes, and worth checking on RAII guards.
 
 ## Git and pull requests
 
