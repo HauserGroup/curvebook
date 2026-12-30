@@ -92,6 +92,9 @@ pub enum CaptionClause {
     },
     /// Explicit per-series or uniform uncertainty/dispersion rule label (`F4.5`, `FD24`).
     DispersionRule { label: String },
+    /// Nested hierarchy summary separating unit and observation counts and distinguishing declared
+    /// independence from grouping-only layout (`FIG-A1`, `R38.35`).
+    NestedSummary { label: String },
     /// Cross-layer reconciliation linking recorded rows, analyzed count, exclusion counts, and
     /// display-omission counts (emitted only when counting units match and result is readable).
     OmissionReconciliation {
@@ -267,6 +270,14 @@ impl FigureCaptionFacts {
                 zero_on_log: entry.zero_on_log_count,
                 omitted_by_reason: entry.omitted_by_reason.clone(),
             });
+        }
+
+        // Nested hierarchy summary (separates unit vs observation counts; never infers independence).
+        if let Some(ds) = source_ds
+            && let TableArchetype::Nested(nested) = &ds.archetype
+            && let Some(summary) = crate::nested_graph_unit_summary_for_sheet(graph, ds, nested)
+        {
+            clauses.push(CaptionClause::NestedSummary { label: summary });
         }
 
         // Uncertainty/dispersion rule (names each series when series use different rules, `FD24`).
@@ -449,6 +460,7 @@ pub fn render_clause_english(clause: &CaptionClause) -> String {
             format!("Display ({series_label}, {layer_lbl}): {visible} visible; {} omitted.", reasons.join(", "))
         }
         CaptionClause::DispersionRule { label } => format!("{label}."),
+        CaptionClause::NestedSummary { label } => format!("Nested summary: {label}."),
         CaptionClause::OmissionReconciliation {
             total_recorded,
             analyzed,

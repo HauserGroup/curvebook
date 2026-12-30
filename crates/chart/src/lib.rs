@@ -31,9 +31,9 @@ pub use curvebook_chart_core::{
     build_marker_path_with_mode, coalesce_table_borders, detect_inlay_overlaps, emit_marker, emit_marker_with_mode, evaluate_fit_summary_placement,
     excluded_point_marker_style, extract_fit_summary_entries, fit_summary_column_widths, infer_nested_replicate_noun, infer_nested_unit_noun,
     legacy_figure_style_for_family, marker_effective_radius, measure_fit_summary_card, merge_and_dedupe_legend_entries, nested_graph_unit_summary,
-    pluralize_nested_noun, preflight_check_scene, preflight_check_scene_for_raster, render_fit_summary_card, resolve_data_sheet,
-    resolve_data_sheet_or_upstream, resolve_data_sheet_or_upstream_with_warnings, resolve_figure_style, resolve_layout_figure_style,
-    select_point_override, shrink_auto_columns,
+    nested_graph_unit_summary_for_sheet, pluralize_nested_noun, preflight_check_scene, preflight_check_scene_for_raster, render_fit_summary_card,
+    resolve_data_sheet, resolve_data_sheet_or_upstream, resolve_data_sheet_or_upstream_with_warnings, resolve_figure_style,
+    resolve_layout_figure_style, select_point_override, shrink_auto_columns,
 };
 pub(crate) use curvebook_chart_core::{PointOverrideIndex, clamp_f64_safe, hatching, override_series_index_for_col, should_draw_excluded_points};
 pub use curvebook_chart_core::{
