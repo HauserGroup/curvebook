@@ -78,6 +78,7 @@ Use ROUT for automatic outlier screening followed by standard parametric inferen
 | **Hit maximum iterations** | Iteration cap reached before strict stopping tolerances were met. |
 | **Stalled** | Trust-region step cannot reduce the objective further. |
 | **Diverged** | Objective became non-finite or exceeded numerical limits. |
+| **Not fitted** | Curve plotted from entered parameters without running a regression (`plot_function_only`); fit statistics ($R^2$, DF, RSS) are omitted. |
 
 ## Weighting schemes and replicate summary moments {#weighting-and-moments}
 
