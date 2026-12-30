@@ -1290,3 +1290,34 @@ fn f59d_mv_two_group_honors_pinned_level_numbering_and_rejects_missing_or_extra_
     let err_extra = curvebook_stats::run_analysis(&sh_extra, &spec).expect_err("3rd active group must fail");
     assert!(matches!(err_extra, StatsError::DimensionMismatch { expected: 2, actual: 3 }), "{err_extra:?}");
 }
+
+#[test]
+fn resolved_membership_incomplete_pairs_preserves_precedence_and_honest_identities() {
+    use curvebook_doc::{
+        AnalysisSpec, CountingUnit, MembershipIdentityState, MembershipResultState, ObservationAccountingKind, ProjectDocument, ResolvedMembership,
+    };
+
+    let ds = curvebook_testkit::paired_omission_column_sheet("paired-mem").unwrap();
+    let spec = AnalysisSpec::new(
+        "res-paired-mem",
+        "paired-mem",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::PairedT, ..TwoGroupSpec::default() }),
+    )
+    .unwrap();
+    let res = curvebook_stats::run_analysis(&ds, &spec).unwrap();
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds).unwrap();
+    doc.add_result_sheet(res.clone()).unwrap();
+
+    let mem = ResolvedMembership::resolve_for_result(&res, &doc);
+    assert_eq!(mem.counting_unit, CountingUnit::CompletePairs);
+    assert_eq!(mem.result_state, MembershipResultState::Current);
+    assert_eq!(mem.identities, MembershipIdentityState::Unavailable);
+    let acc = mem.accounting.expect("paired accounting");
+    assert_eq!(acc.kind, ObservationAccountingKind::Paired);
+    assert_eq!(acc.analyzed, 4);
+    assert_eq!(acc.omitted_excluded, 1);
+    assert_eq!(acc.omitted_non_numeric, 1);
+    assert_eq!(acc.omitted_missing, 1);
+    assert_eq!(acc.rows_omitted(), 3);
+}

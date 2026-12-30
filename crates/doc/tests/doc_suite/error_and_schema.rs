@@ -619,3 +619,101 @@ fn pre10_storage_contract_sort_copy_and_memory_footprint() {
     assert_eq!(full_doc.data_sheets[0].id, SheetId::new("ds-1"));
     assert_eq!(full_doc.graph_sheets[0].spec.series[0].source_sheet_id, SheetId::new("ds-1"));
 }
+
+#[test]
+fn resolved_membership_tracks_units_states_and_refuses_unlike_reconciliation() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, CountingUnit, DataSheet, LinearRegressionSpec, MembershipIdentityState,
+        MembershipMismatch, MembershipResultState, ObservationAccounting, ObservationAccountingKind, ProjectDocument, ResolvedMembership,
+        ResultSheet, ResultStatus, SheetId, SubcolumnMode, TableArchetype, TwoGroupMethod, TwoGroupSpec, XyTable,
+    };
+
+    let mut doc = ProjectDocument::default();
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 5).unwrap();
+    for r in 0..5 {
+        xy.x_cells[r][0] = Cell::number((r + 1) as f64);
+        xy.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64 * 2.0);
+        xy.data_sets[1].cells[r][0] = Cell::number((r + 1) as f64 * 3.0);
+    }
+    let xy_ds = DataSheet::new(SheetId::new("xy-m"), "XY", TableArchetype::Xy(xy)).unwrap();
+    let col_ds = DataSheet::new(
+        SheetId::new("col-m"),
+        "Pairs",
+        TableArchetype::Column(ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 2, 5).unwrap()),
+    )
+    .unwrap();
+    doc.add_data_sheet(xy_ds.clone()).unwrap();
+    doc.add_data_sheet(col_ds).unwrap();
+
+    // Compatible regression membership pair on the same selection.
+    let mut spec_a = AnalysisSpec::new("fit-a", "xy-m", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).unwrap();
+    spec_a.selected_data_sets = vec![0];
+    let mut res_a = ResultSheet::new(spec_a).unwrap();
+    res_a.status = ResultStatus::UpToDate;
+    res_a.observation_accounting =
+        Some(ObservationAccounting { omitted_excluded: 1, ..ObservationAccounting::new(ObservationAccountingKind::Regression, 4) });
+
+    let mut spec_b = AnalysisSpec::new("fit-b", "xy-m", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).unwrap();
+    spec_b.selected_data_sets = vec![0];
+    let mut res_b = ResultSheet::new(spec_b).unwrap();
+    res_b.status = ResultStatus::UpToDate;
+    res_b.observation_accounting =
+        Some(ObservationAccounting { omitted_out_of_range: 2, ..ObservationAccounting::new(ObservationAccountingKind::Regression, 3) });
+
+    let m_a = ResolvedMembership::resolve_for_result(&res_a, &doc);
+    let m_b = ResolvedMembership::resolve_for_result(&res_b, &doc);
+    assert_eq!(m_a.counting_unit, CountingUnit::FittedObservations);
+    assert_eq!(m_a.result_state, MembershipResultState::Current);
+    assert_eq!(m_a.recorded_rows, Some(5));
+    assert_eq!(m_a.identities, MembershipIdentityState::Unavailable);
+    let diff = m_a.reconcile_counts(&m_b).unwrap();
+    assert_eq!(diff.analyzed_delta, 1);
+    assert_eq!(diff.omitted_delta, -1);
+
+    // Different column selection refuses subtraction.
+    let mut spec_other_col = AnalysisSpec::new("fit-c1", "xy-m", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).unwrap();
+    spec_other_col.selected_data_sets = vec![1];
+    let mut res_other_col = ResultSheet::new(spec_other_col).unwrap();
+    res_other_col.status = ResultStatus::UpToDate;
+    res_other_col.observation_accounting = Some(ObservationAccounting::new(ObservationAccountingKind::Regression, 5));
+    let m_other_col = ResolvedMembership::resolve_for_result(&res_other_col, &doc);
+    assert!(matches!(m_a.reconcile_counts(&m_other_col), Err(MembershipMismatch::PopulationMismatch { .. })));
+
+    // Different counting units (CompletePairs vs FittedObservations) refuse subtraction.
+    let spec_pair = AnalysisSpec::new(
+        "pair-m",
+        "col-m",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::PairedT, ..TwoGroupSpec::default() }),
+    )
+    .unwrap();
+    let mut res_pair = ResultSheet::new(spec_pair).unwrap();
+    res_pair.status = ResultStatus::UpToDate;
+    res_pair.observation_accounting = Some(ObservationAccounting::new(ObservationAccountingKind::Paired, 4));
+    let m_pair = ResolvedMembership::resolve_for_result(&res_pair, &doc);
+    assert!(matches!(m_a.reconcile_counts(&m_pair), Err(MembershipMismatch::UnitMismatch { .. })));
+
+    // Stale, failed, and frozen snapshot states.
+    res_a.status = ResultStatus::Dirty;
+    let m_stale = ResolvedMembership::resolve_for_result(&res_a, &doc);
+    assert_eq!(m_stale.result_state, MembershipResultState::Stale);
+    assert_eq!(m_stale.accounting, None);
+    assert!(matches!(
+        m_stale.reconcile_counts(&m_b),
+        Err(MembershipMismatch::AccountingUnavailable { side: "lhs", state: MembershipResultState::Stale })
+    ));
+
+    res_a.status = ResultStatus::Failed { code: curvebook_doc::ErrorCode::SolverFailed, message: String::from("failed") };
+    let m_failed = ResolvedMembership::resolve_for_result(&res_a, &doc);
+    assert_eq!(m_failed.result_state, MembershipResultState::Failed);
+    assert_eq!(m_failed.accounting, None);
+
+    res_b.frozen = true;
+    let m_frozen = ResolvedMembership::resolve_for_result(&res_b, &doc);
+    assert_eq!(m_frozen.result_state, MembershipResultState::FrozenSnapshot);
+    assert_eq!(m_frozen.accounting.map(|a| a.analyzed), Some(3));
+
+    // Unlinked raw selection.
+    let m_raw = ResolvedMembership::resolve_unlinked_data(&xy_ds, vec![0], CountingUnit::Observations);
+    assert_eq!(m_raw.result_state, MembershipResultState::Unlinked);
+    assert_eq!(m_raw.accounting, None);
+}
