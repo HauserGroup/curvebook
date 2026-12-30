@@ -809,7 +809,7 @@ mod sheet_delete_confirm_tests {
 
     #[test]
     fn sync_journal_document_path_updates_cached_identity_and_recovery_lease() -> Result<(), String> {
-        use curvebook_format::{DirectoryJournalBackend, JournalBackend};
+        use curvebook_format::{DirectoryJournalBackend, JournalBackend, canonicalize_document_path_string};
 
         let temp_dir = std::env::temp_dir().join(format!("cb_sync_journal_doc_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp_dir);
@@ -830,7 +830,8 @@ mod sheet_delete_confirm_tests {
         assert_eq!(win.cached_file_path.as_deref(), Some(doc_path.as_path()));
         let backend = DirectoryJournalBackend::open_dir(&recovery_dir).map_err(|e| e.to_string())?;
         let lease = backend.read_lease().map_err(|e| e.to_string())?.ok_or("expected active lease")?;
-        assert_eq!(lease.document_path.as_deref(), Some(doc_path.to_string_lossy().as_ref()));
+        let expected_doc_path = canonicalize_document_path_string(&doc_path);
+        assert_eq!(lease.document_path.as_deref(), Some(expected_doc_path.as_str()));
 
         let _ = rt.close_clean_windows_force();
         let _ = std::fs::remove_dir_all(&temp_dir);
