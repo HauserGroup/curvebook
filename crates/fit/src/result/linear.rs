@@ -89,11 +89,17 @@ fn record_linear_fit_scalars_and_checklist(result: &mut ResultSheet, data_set_in
     }
 }
 
+fn linear_residual_definition(deming_model_ii: bool) -> curvebook_doc::ResidualDefinition {
+    let label = if deming_model_ii { "Deming Model II linear regression" } else { "Ordinary linear regression" };
+    curvebook_doc::ResidualDefinition::new(curvebook_doc::ResidualKind::PooledRaw, label)
+}
+
 /// Execute linear regression (OLS, origin-forced, ANCOVA line comparison, or Model II Deming)
 /// and populate a [`ResultSheet`].
 pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionSpec, sheet: &DataSheet) -> Result<ResultSheet, FitError> {
     enforce_summary_mode_matrix(sheet, &AnalysisKind::LinearRegression(*lin_spec))?;
     let mut result = ResultSheet::new(spec.clone())?;
+    result.residual_definition = Some(linear_residual_definition(lin_spec.deming_model_ii));
     let ExtractedFitData { mut datasets, mut accounting, ignored_non_numeric, .. } =
         extract_fit_data(sheet, &spec.selected_data_sets, &[], &[], &[], lin_spec.interpolate_unknowns)?;
     let p_fmt = spec.p_value_format;

@@ -468,9 +468,28 @@ fn run_two_group_analysis_inner(
     let p_fmt = spec.p_value_format;
     let fmt = SheetFormatCtx { conf, p_fmt };
 
+    let res_kind = match tg.method {
+        TwoGroupMethod::UnpairedT => Some((curvebook_doc::ResidualKind::PooledRaw, "Unpaired Student's t-test")),
+        TwoGroupMethod::WelchT => Some((curvebook_doc::ResidualKind::GroupStandardized, "Welch unequal-variance t-test")),
+        TwoGroupMethod::LognormalUnpairedT => Some((curvebook_doc::ResidualKind::PooledLog, "Lognormal unpaired t-test")),
+        TwoGroupMethod::LognormalWelchT => Some((curvebook_doc::ResidualKind::GroupStandardized, "Lognormal Welch t-test")),
+        TwoGroupMethod::PairedT => Some((curvebook_doc::ResidualKind::PairedCenteredDifference, "Paired t-test")),
+        TwoGroupMethod::RatioPairedT => Some((curvebook_doc::ResidualKind::PairedCenteredLogDifference, "Ratio paired t-test")),
+        _ => None,
+    };
+    if let Some((rk, lbl)) = res_kind {
+        res.residual_definition = Some(curvebook_doc::ResidualDefinition::new(rk, lbl));
+    }
+
     if let TableArchetype::Column(col_tab) = &sheet.archetype
         && col_tab.subcolumn_mode.is_pre_summarized()
     {
+        if let Some((rk, lbl)) = res_kind {
+            res.checklist.push(curvebook_stats_core::residuals::build_residual_normality_checklist(
+                &curvebook_stats_core::residuals::ModelResiduals::omitted(rk, lbl, curvebook_stats_core::residuals::SUMMARY_ONLY_RESIDUALS_REASON),
+                conf.alpha(),
+            ));
+        }
         run_pre_summarized_two_group(col_tab, spec, tg, alternative, bf_prior_r, fmt, &mut res)?;
         return Ok(res);
     }

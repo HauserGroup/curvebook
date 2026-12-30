@@ -381,6 +381,14 @@ pub fn execute_nonlinear_analysis_cancellable(
         });
     }
     populate_nonlinear_result_sheet(&mut result, &fit, &datasets, nl_spec, spec.p_value_format, super::interp_labels::source_row_titles(sheet));
+    let nl_res_kind = if config.method == curvebook_doc::FitMethod::PoissonDeviance {
+        curvebook_doc::ResidualKind::GlmDeviance
+    } else if !matches!(nl_spec.weighting, curvebook_doc::WeightingScheme::None) {
+        curvebook_doc::ResidualKind::Weighted
+    } else {
+        curvebook_doc::ResidualKind::PooledRaw
+    };
+    result.residual_definition = Some(curvebook_doc::ResidualDefinition::new(nl_res_kind, format!("Nonlinear regression ({})", nl_spec.equation_id)));
     if let Some(rout) = &fit.rout {
         let mut outlier_cells: Vec<SourceCellId> = Vec::new();
         for point in rout.audit.iter().filter(|point| point.is_outlier) {
