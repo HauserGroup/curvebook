@@ -329,7 +329,7 @@ fn one_way_anova_modal_settled_meta_and_accesskit_parity() -> TestRes {
     driver.click_widget_id("edit.tab.diagnostics")?;
     driver.run_settled();
     assert_entry_contract(&driver, "edit.diag.auto_note", "status", true, None);
-    assert_entry_contract(&driver, "edit.diag.schematic", "image", true, None);
+    assert_entry_contract(&driver, "edit.diag.schematic", "status", true, None);
     assert_entry_contract(&driver, "edit.diag.tabs_preview", "label", true, None);
     Ok(())
 }

@@ -85,6 +85,8 @@ fn linked_missing_stale_failed_or_unrelated_residuals_never_substitute_raw_or_si
             DiagnosticPlotKind::NormalQqPlot,
             DiagnosticPlotKind::LognormalQqPlot,
             DiagnosticPlotKind::ResidualPlot,
+            DiagnosticPlotKind::HomoscedasticityPlot,
+            DiagnosticPlotKind::ActualVsPredictedPlot,
             DiagnosticPlotKind::ResidualVsRowPlot,
         ] {
             let gs = linked_diag_graph(&format!("g-{tag}"), &ds, res_id, kind);
@@ -154,5 +156,41 @@ fn raw_normal_and_lognormal_qq_positive_controls_pin_source_and_axes() -> TestRe
     let sc_desc_qq = compile_graph(&g_desc_qq, &doc)?;
     assert_eq!(sc_desc_qq.plotted_points.len(), 6);
     assert!(plain_texts(&sc_desc_qq).iter().any(|t| t == "Sample Quantiles"));
+    Ok(())
+}
+
+#[test]
+fn linked_diagnostic_coordinates_drive_all_four_residual_plots_and_qq_identity_line() -> TestResult {
+    let ds = xy_sheet("xy-diag-all4");
+    let fit_ok = fit_result("fit-diag-all4", &ds, true);
+    let coords = fit_ok.diagnostic_coordinates().expect("fit emits DiagnosticCoordinateSet");
+    assert_eq!(coords.rows.len(), 6);
+
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+    doc.add_result_sheet(fit_ok.clone())?;
+
+    for (kind, expected_count) in [
+        (DiagnosticPlotKind::NormalQqPlot, coords.normal_qq_points().len()),
+        (DiagnosticPlotKind::ResidualPlot, coords.signed_residual_points().len()),
+        (DiagnosticPlotKind::HomoscedasticityPlot, coords.homoscedasticity_points().len()),
+        (DiagnosticPlotKind::ActualVsPredictedPlot, coords.actual_vs_predicted_points().len()),
+    ] {
+        let gs = linked_diag_graph(&format!("g-all4-{kind:?}"), &ds, &fit_ok.id, kind);
+        let scene = compile_graph(&gs, &doc)?;
+        assert_eq!(scene.plotted_points.len(), expected_count, "{kind:?} must plot exact DiagnosticCoordinateSet count");
+    }
+
+    // Verify standardized residual definitions trigger the y=x identity reference line on Normal Q-Q.
+    let mut std_res = fit_ok;
+    std_res.id = SheetId::new("fit-diag-std");
+    std_res.residual_definition =
+        Some(curvebook_doc::ResidualDefinition::new(curvebook_doc::ResidualKind::GroupStandardized, "Welch test").with_qq_reference_line_for_n(6));
+    assert_eq!(std_res.diagnostic_coordinates().and_then(|c| c.qq_reference_line), Some(curvebook_doc::QqReferenceLineMode::IdentityLine));
+    doc.add_result_sheet(std_res.clone())?;
+    let g_std = linked_diag_graph("g-std-qq", &ds, &std_res.id, DiagnosticPlotKind::NormalQqPlot);
+    let sc_std = compile_graph(&g_std, &doc)?;
+    assert_eq!(sc_std.plotted_points.len(), 6);
+    assert!(sc_std.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { stroke: Some(_), .. })), "expected y=x dashed reference line");
     Ok(())
 }

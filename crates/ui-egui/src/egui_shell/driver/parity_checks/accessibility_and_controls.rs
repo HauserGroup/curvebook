@@ -649,7 +649,16 @@ fn duplicate_control_option_key(entry: &FrameInspectNodeMeta, command_id: &str) 
         return String::from("manage_vars");
     }
     if command_id == "graph.create"
-        && matches!(entry.widget_id.as_str(), "result.create_pca_biplot" | "result.create_dendrogram" | "result.graph_result")
+        && matches!(
+            entry.widget_id.as_str(),
+            "result.create_pca_biplot"
+                | "result.create_dendrogram"
+                | "result.graph_result"
+                | "result.create_diag_normal_qq"
+                | "result.create_diag_residuals"
+                | "result.create_diag_abs_residuals"
+                | "result.create_diag_actual_vs_pred"
+        )
     {
         return entry.widget_id.clone();
     }

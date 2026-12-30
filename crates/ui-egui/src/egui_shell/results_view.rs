@@ -55,6 +55,48 @@ use table_layout::collect_bounded_sample_rows;
 use table_layout::{TableLayoutInput, estimate_result_table_preferred_width_pt};
 use table_paint::{cached_result_visible_rows, render_focused_cell_full_value_readout, render_result_tab_table};
 
+/// Available linked residual diagnostic plot actions for an up-to-date result sheet (`R38.39`).
+///
+/// Never exposes actions when the result is stale (`Dirty`), failed, or lacks finite linked
+/// coordinates in [`ResultSheet::diagnostic_coordinates`].
+fn available_residual_diagnostic_actions(rs: &ResultSheet) -> Vec<(&'static str, &'static str, &'static str, curvebook_doc::DiagnosticPlotKind)> {
+    if !matches!(rs.status, ResultStatus::UpToDate) {
+        return Vec::new();
+    }
+    let Some(coords) = rs.diagnostic_coordinates() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if coords.normal_qq_points().len() >= 3 {
+        out.push(("result.create_diag_normal_qq", "results.create_diag_normal_qq", "Normal Q–Q", curvebook_doc::DiagnosticPlotKind::NormalQqPlot));
+    }
+    if !coords.signed_residual_points().is_empty() {
+        out.push((
+            "result.create_diag_residuals",
+            "results.create_diag_residuals",
+            "Residuals vs Predicted",
+            curvebook_doc::DiagnosticPlotKind::ResidualPlot,
+        ));
+    }
+    if !coords.homoscedasticity_points().is_empty() {
+        out.push((
+            "result.create_diag_abs_residuals",
+            "results.create_diag_abs_residuals",
+            "|Residual| vs Predicted",
+            curvebook_doc::DiagnosticPlotKind::HomoscedasticityPlot,
+        ));
+    }
+    if !coords.actual_vs_predicted_points().is_empty() {
+        out.push((
+            "result.create_diag_actual_vs_pred",
+            "results.create_diag_actual_vs_pred",
+            "Actual vs Predicted",
+            curvebook_doc::DiagnosticPlotKind::ActualVsPredictedPlot,
+        ));
+    }
+    out
+}
+
 /// Recognizable resting inline text action button (`V3.6`, `V4.6`, §7 Inline / Banner action).
 pub(super) fn inline_action_button(
     ui: &mut egui::Ui,
@@ -523,13 +565,17 @@ pub(super) fn render_results_view_for_sheet_with_options(
     } else {
         None
     };
+    let residual_diag_actions = available_residual_diagnostic_actions(rs);
+    let residual_diag_lbl = tr_or_fallback(&app.locale, "results.create_residual_diagnostics", "Diagnostics");
+    let residual_diag_w = if !residual_diag_actions.is_empty() { measure_action_w(ui.ctx(), residual_diag_lbl) } else { 0.0 };
     let gap = tokens.metrics.space_xs;
     let diag_w = diag_graph_btn.map_or(0.0, |(_, lbl, _)| measure_action_w(ui.ctx(), lbl));
-    let has_right_actions = show_pane_edit_params || diag_graph_btn.is_some();
+    let action_count = usize::from(show_pane_edit_params) + usize::from(diag_graph_btn.is_some()) + usize::from(!residual_diag_actions.is_empty());
+    let has_right_actions = action_count > 0;
     let divider_pad = 10.0_f32;
     let right_group_w = if has_right_actions {
-        let both_gap = if show_pane_edit_params && diag_graph_btn.is_some() { gap } else { 0.0 };
-        (edit_w + diag_w + both_gap).min((hdr_inner.width() * 0.62).max(120.0))
+        let total_gaps = (action_count.saturating_sub(1) as f32) * gap;
+        (edit_w + diag_w + residual_diag_w + total_gaps).min((hdr_inner.width() * 0.62).max(120.0))
     } else {
         0.0
     };
@@ -595,6 +641,37 @@ pub(super) fn render_results_view_for_sheet_with_options(
                             "kind": curvebook_doc::GraphKind::Diagnostic(diag_kind),
                             "initialized": true,
                         }),
+                    });
+                }
+            }
+            if !residual_diag_actions.is_empty() {
+                let (menu_resp, _) = inline_action_button(ui, rcx, "result.create_residual_diagnostics", residual_diag_lbl, None, false, enabled);
+                if enabled {
+                    egui::Popup::menu(&menu_resp).show(|ui| {
+                        ui.set_min_width(180.0);
+                        for (wid, key, fallback, diag_kind) in &residual_diag_actions {
+                            let item_lbl = tr_or_fallback(&app.locale, key, fallback);
+                            let btn = ui.add(egui::Button::new(item_lbl).frame(false));
+                            btn.widget_info({
+                                let ak = item_lbl.to_owned();
+                                move || egui::WidgetInfo::labeled(egui::Role::MenuItem, true, ak.clone())
+                            });
+                            let mut entry =
+                                crate::egui_shell::FrameInspectEntryInput::new(wid, "menuitem", item_lbl).command_id(Some("graph.create"));
+                            entry.z_layer = ZLayer::DropdownMenu;
+                            rcx.meta.record_response(ui, &btn, entry);
+                            if btn.clicked() {
+                                rcx.intents.push(UiIntent::EngineCommand {
+                                    command_id: String::from("graph.create"),
+                                    params: json!({
+                                        "data_sheet_id": rs.id.as_str(),
+                                        "kind": curvebook_doc::GraphKind::Diagnostic(*diag_kind),
+                                        "initialized": true,
+                                    }),
+                                });
+                                ui.close();
+                            }
+                        }
                     });
                 }
             }

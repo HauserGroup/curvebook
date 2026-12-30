@@ -624,6 +624,18 @@ fn extract_filtered_tab_diag_points(
 
     let source_col = match &res.analysis.kind {
         AnalysisKind::GeneralizedLinearModel(glm) => glm.response_column,
+        AnalysisKind::FactorialAnova(fac) => fac
+            .response_column
+            .or_else(|| {
+                resolve_analysis_source_data_sheet(res, graph, doc).and_then(|ds| match &ds.archetype {
+                    TableArchetype::MultipleVariables(mv) => mv
+                        .variables
+                        .iter()
+                        .position(|v| matches!(v.role, curvebook_doc::VariableRole::Continuous | curvebook_doc::VariableRole::Calculated)),
+                    _ => None,
+                })
+            })
+            .unwrap_or(ds_idx),
         _ => ds_idx,
     };
     let (resolved_sources, series_label) = if let Some(ds) = ds_opt {
@@ -680,4 +692,137 @@ fn extract_residuals_tab_points(res: &ResultSheet, tab: &ResultTab, graph: &Grap
             _ => None,
         },
     })
+}
+
+/// Extract result-bound [`DiagPoint`]s directly from [`ResultSheet::diagnostic_coordinates`]
+/// (`R39.22`, `R38.39`), preserving dataset filtering and `SourceCellId` provenance with zero
+/// raw-table fallback.
+fn extract_diagnostic_coordinate_points(
+    res: &ResultSheet,
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    pick: impl Fn(&curvebook_doc::DiagnosticCoordinateRow) -> Option<(f64, f64)>,
+) -> Option<(curvebook_doc::DiagnosticCoordinateSet, Vec<DiagPoint>)> {
+    let coords = res.diagnostic_coordinates()?;
+    let tab = res.tabs.iter().find(|t| t.id == coords.tab_id)?;
+    let ds_col = find_dataset_col(&tab.column_headers);
+    let target_label = selected_dataset_label_in_tab(res, tab, ds_col, graph, doc);
+    let legacy_row_prefix = if ds_col.is_none() { selected_dataset_prefix_in_row_labels(res, tab, graph, doc) } else { None };
+    let ds_idx = resolve_diagnostic_dataset_index(graph, doc, Some(res));
+    let source_col = match &res.analysis.kind {
+        AnalysisKind::GeneralizedLinearModel(glm) => glm.response_column,
+        AnalysisKind::FactorialAnova(fac) => fac
+            .response_column
+            .or_else(|| {
+                resolve_analysis_source_data_sheet(res, graph, doc).and_then(|ds| match &ds.archetype {
+                    TableArchetype::MultipleVariables(mv) => mv
+                        .variables
+                        .iter()
+                        .position(|v| matches!(v.role, curvebook_doc::VariableRole::Continuous | curvebook_doc::VariableRole::Calculated)),
+                    _ => None,
+                })
+            })
+            .unwrap_or(ds_idx),
+        _ => ds_idx,
+    };
+    let fallback_sheet_id = coords.source_sheet_id.clone().unwrap_or_else(|| res.id.clone());
+    let ds_opt = resolve_analysis_source_data_sheet(res, graph, doc);
+    let (resolved_sources, ds_label) = if let Some(ds) = ds_opt {
+        let (all_rep_sources, lbl) = collect_ds_active_point_sources(ds, source_col, true);
+        let (row_sources, lbl_row) = collect_ds_active_point_sources(ds, source_col, false);
+        (Some((all_rep_sources, row_sources)), if lbl.is_empty() { lbl_row } else { lbl })
+    } else {
+        (None, String::new())
+    };
+    let one_way_group_labels: Option<Vec<String>> = match (&res.analysis.kind, ds_opt) {
+        (AnalysisKind::OneWayAnova(_), Some(ds)) if ds_col.is_none() && legacy_row_prefix.is_none() => {
+            let cols: Vec<usize> = match &ds.archetype {
+                TableArchetype::MultipleVariables(mv) => {
+                    if res.analysis.selected_data_sets.is_empty() {
+                        mv.variables
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, v)| !matches!(v.role, curvebook_doc::VariableRole::Categorical | curvebook_doc::VariableRole::Label))
+                            .map(|(i, _)| i)
+                            .collect()
+                    } else {
+                        res.analysis.selected_data_sets.iter().copied().filter(|&c| c < mv.variables.len()).collect()
+                    }
+                }
+                TableArchetype::Column(col) => {
+                    if res.analysis.selected_data_sets.is_empty() {
+                        (0..col.data_sets.len()).collect()
+                    } else {
+                        res.analysis.selected_data_sets.iter().copied().filter(|&c| c < col.data_sets.len()).collect()
+                    }
+                }
+                _ => Vec::new(),
+            };
+            let mut labels = Vec::new();
+            for c in cols {
+                let (vals, lbl) = collect_ds_active_values_with_sources(ds, c);
+                for _ in vals {
+                    labels.push(lbl.clone());
+                }
+            }
+            (labels.len() == coords.rows.len()).then_some(labels)
+        }
+        _ => None,
+    };
+    let filtered: Vec<(usize, &curvebook_doc::DiagnosticCoordinateRow, f64, f64)> = coords
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| match &target_label {
+            Some(want) => row.data_set_label.as_deref().is_none_or(|got| got == want.as_str()),
+            None => true,
+        })
+        .filter(|(_, row)| match legacy_row_prefix.as_deref() {
+            Some(prefix) => matches!(row_label_dataset_prefix(&row.row_label), Some((p, _)) if p == prefix),
+            None => true,
+        })
+        .filter_map(|(idx, row)| {
+            let (x, y) = pick(row)?;
+            (x.is_finite() && y.is_finite()).then_some((idx, row, x, y))
+        })
+        .collect();
+    if filtered.is_empty() {
+        return Some((coords, Vec::new()));
+    }
+    let matched_sources = resolved_sources.as_ref().and_then(|(all_rep, row_only)| {
+        if all_rep.len() == filtered.len() {
+            Some(all_rep.as_slice())
+        } else if row_only.len() == filtered.len() {
+            Some(row_only.as_slice())
+        } else {
+            None
+        }
+    });
+    let default_label =
+        if !ds_label.is_empty() { ds_label } else { target_label.clone().or(legacy_row_prefix.clone()).unwrap_or_else(|| graph.spec.title.clone()) };
+    let filtered_by_dataset = target_label.is_some() || legacy_row_prefix.is_some();
+    let pts = filtered
+        .into_iter()
+        .enumerate()
+        .map(|(k, (tab_row_idx, row, x, y))| {
+            let fallback_row = if filtered_by_dataset {
+                row_label_dataset_prefix(&row.row_label).map_or(row.row_order.saturating_sub(1), |(_, idx)| idx)
+            } else {
+                tab_row_idx
+            };
+            let source = matched_sources.and_then(|v| v.get(k)).cloned().unwrap_or(SourceCellId {
+                sheet_id: fallback_sheet_id.clone(),
+                row: fallback_row,
+                col: source_col,
+                subcol: 0,
+            });
+            let series_label = row
+                .data_set_label
+                .clone()
+                .or_else(|| one_way_group_labels.as_ref().and_then(|v| v.get(tab_row_idx).cloned()))
+                .unwrap_or_else(|| default_label.clone());
+            DiagPoint { x, y, label: Some(row.row_label.clone()), source, series_label }
+        })
+        .collect();
+    Some((coords, pts))
 }

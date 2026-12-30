@@ -1,7 +1,7 @@
 //! Options and Residuals / Diagnostics tabs for the One-Way ANOVA modal.
 
 use curvebook_math::SafeClamp;
-use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use egui::{CornerRadius, Stroke, Vec2};
 
 use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
@@ -98,7 +98,7 @@ pub(super) fn render_tab_residuals(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>)
     });
 
     form.ui.add_space(6.0);
-    draw_residual_qq_schematic(form, &rc);
+    render_residual_diagnostics_summary(form, &rc);
 
     form.ui.add_space(6.0);
     modal_clipped_text(
@@ -112,30 +112,24 @@ pub(super) fn render_tab_residuals(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>)
     );
 }
 
-fn draw_residual_qq_schematic(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>) {
+fn render_residual_diagnostics_summary(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>) {
+    let summary = if rc.ep.assume_gaussian {
+        "Linked diagnostic plots (Normal Q-Q, Residuals vs Predicted, |Residual| vs Predicted, Actual vs Predicted) are opened from the result sheet after running the analysis."
+    } else {
+        "Nonparametric rank-based diagnostics are reported in the result sheet after running the analysis; Gaussian residual Q-Q plots are not fabricated ahead of time."
+    };
     let w = form.ui.available_width().clamp_or_lo(140.0, 340.0);
-    let (rect, resp) = form.ui.allocate_exact_size(Vec2::new(w, 72.0), Sense::hover());
-    form.ui.painter().rect_filled(rect, CornerRadius::same(6), form.tokens.panel_bg);
-    form.ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, form.tokens.border), StrokeKind::Inside);
-
-    let title = if rc.ep.assume_gaussian { "Homogeneity of Variances Preview" } else { "Rank / Kruskal–Friedman Distribution Preview" };
-    form.ui.painter().with_clip_rect(rect.shrink(4.0)).text(
-        Pos2::new(rect.left() + 8.0, rect.top() + 5.0),
-        Align2::LEFT_TOP,
-        title,
-        FontId::proportional(form.tokens.metrics.font_ui_small_pt),
-        form.tokens.text_muted,
-    );
-
-    let plot = Rect::from_min_max(Pos2::new(rect.left() + 14.0, rect.top() + 22.0), Pos2::new(rect.right() - 14.0, rect.bottom() - 8.0));
-    form.ui.painter().line_segment([plot.left_bottom(), plot.right_top()], Stroke::new(1.2, form.tokens.accent));
-    for (idx, frac) in [0.15_f32, 0.30, 0.45, 0.60, 0.75, 0.90].iter().enumerate() {
-        let px = plot.left() + plot.width() * *frac;
-        let jitter = if idx % 2 == 0 { -2.5 } else { 2.5 };
-        let py = plot.bottom() - plot.height() * *frac + jitter;
-        form.ui.painter().circle_filled(Pos2::new(px, py.clamp_or_lo(plot.top() + 3.0, plot.bottom() - 3.0)), 2.8, form.tokens.accent);
-    }
-    let ak_title = title.to_owned();
-    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Image, true, ak_title.clone()));
-    form.record_visible(&resp, crate::egui_shell::FrameInspectEntryInput::new("edit.diag.schematic", "image", title));
+    let resp = egui::Frame::new()
+        .fill(form.tokens.panel_bg)
+        .stroke(Stroke::new(1.0, form.tokens.border))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::same(8))
+        .show(form.ui, |ui| {
+            ui.set_min_width((w - 16.0).max(80.0));
+            ui.add(egui::Label::new(egui::RichText::new(summary).size(form.tokens.metrics.font_ui_small_pt).color(form.tokens.text_muted)).wrap());
+        })
+        .response;
+    let ak_summary = summary.to_owned();
+    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, ak_summary.clone()));
+    form.record_visible(&resp, crate::egui_shell::FrameInspectEntryInput::new("edit.diag.schematic", "status", summary));
 }

@@ -16,9 +16,10 @@ use super::scatter_common::{
     emit_empty_diagnostic, emit_segmented_line_pairs, format_diag_p_eq, layout_diag_xy_frame, proportional_axis_pad,
 };
 use super::{
-    DiagPoint, GLM_DIAG_TAB_IDS, active_mv_xy_pairs_with_sources, active_xy_pairs_with_sources, collect_ds_active_values_with_sources,
-    extract_residuals_cols, extract_residuals_tab_points, find_matching_result_where_checked, find_preferred_diag_tab, has_blocked_matching_result,
-    is_ds_pre_summarized, ols_diag_points, resolve_analysis_source_data_sheet, resolve_source_data_sheet_checked, result_cell_num,
+    DiagPoint, GLM_DIAG_TAB_IDS, active_mv_xy_pairs_with_sources, active_xy_pairs_with_sources, blocks_raw_fallback_for_linked_result,
+    collect_ds_active_values_with_sources, extract_diagnostic_coordinate_points, extract_residuals_cols, extract_residuals_tab_points,
+    find_matching_result_where_checked, find_preferred_diag_tab, has_blocked_matching_result, is_ds_pre_summarized, ols_diag_points,
+    resolve_analysis_source_data_sheet, resolve_source_data_sheet_checked, result_cell_num, warn_linked_result_without_diagnostic,
     warn_pre_summarized_summary_only,
 };
 use crate::scene::{ChartError, ChartScene, ChartWarning, SourceCellId};
@@ -212,6 +213,15 @@ fn extract_homoscedasticity_points(graph: &GraphSheet, doc: &ProjectDocument, wa
             let (_, x_col, y_col, _) = extract_residuals_cols(&tab.column_headers);
             let x_hdr = x_col.and_then(|c| tab.column_headers.get(c)).cloned().unwrap_or_else(|| String::from("Predicted Value"));
             let y_hdr = y_col.and_then(|c| tab.column_headers.get(c)).map(|h| format!("|{h}|")).unwrap_or_else(|| String::from("|Residual|"));
+            if !GLM_DIAG_TAB_IDS.contains(&tab.id.as_str())
+                && let Some((_, coord_pts)) = extract_diagnostic_coordinate_points(res, graph, doc, |r| {
+                    let y = r.abs_residual?;
+                    (y >= 0.0).then_some((r.predicted?, y))
+                })
+                && !coord_pts.is_empty()
+            {
+                return HomoscedasticityExtracted { points: coord_pts, x_label: x_hdr, y_label: y_hdr, stat_badge: badge };
+            }
             let pts: Vec<DiagPoint> = extract_residuals_tab_points(res, tab, graph, doc)
                 .into_iter()
                 .map(|mut p| {
@@ -265,7 +275,14 @@ fn extract_homoscedasticity_points(graph: &GraphSheet, doc: &ProjectDocument, wa
         }
     }
 
-    if has_blocked_matching_result(graph, doc, is_homoscedasticity_result) || doc.result_sheet(&graph.spec.primary_source_sheet_id).is_some() {
+    if has_blocked_matching_result(graph, doc, is_homoscedasticity_result) {
+        return default_out(Vec::new(), "Predicted Value", "|Residual|", None);
+    }
+    if blocks_raw_fallback_for_linked_result(graph, doc) {
+        warn_linked_result_without_diagnostic(graph, doc, "homoscedasticity", warnings);
+        return default_out(Vec::new(), "Predicted Value", "|Residual|", None);
+    }
+    if doc.result_sheet(&graph.spec.primary_source_sheet_id).is_some() {
         return default_out(Vec::new(), "Predicted Value", "|Residual|", None);
     }
 

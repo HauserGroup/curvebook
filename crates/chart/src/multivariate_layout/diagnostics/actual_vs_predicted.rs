@@ -12,9 +12,10 @@ use super::scatter_common::{
     emit_mapped_polyline, emit_segmented_line_pairs, format_diag_p_eq, layout_diag_xy_frame, proportional_axis_pad,
 };
 use super::{
-    DiagPoint, GLM_DIAG_TAB_IDS, active_mv_xy_pairs_with_sources, active_xy_pairs_with_sources, extract_filtered_tab_diag_points,
-    extract_residuals_cols, find_header_col, find_matching_result_where_checked, find_preferred_diag_tab, has_blocked_matching_result,
-    ols_diag_points, resolve_source_data_sheet_checked, result_cell_num,
+    DiagPoint, GLM_DIAG_TAB_IDS, active_mv_xy_pairs_with_sources, active_xy_pairs_with_sources, blocks_raw_fallback_for_linked_result,
+    extract_diagnostic_coordinate_points, extract_filtered_tab_diag_points, extract_residuals_cols, find_header_col,
+    find_matching_result_where_checked, find_preferred_diag_tab, has_blocked_matching_result, ols_diag_points, resolve_source_data_sheet_checked,
+    result_cell_num, warn_linked_result_without_diagnostic,
 };
 use crate::markers::{MarkerSizingMode, emit_marker};
 use crate::scales::{LegendEntry, LegendPlacement, render_legend_with_placement};
@@ -292,7 +293,19 @@ fn extract_actual_vs_pred(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
         );
 
         let (points, x_hdr, y_hdr) = match row_tab {
-            Some(tab) => extract_actual_pred_tab_points(res, tab, graph, doc),
+            Some(tab) => {
+                if !GLM_DIAG_TAB_IDS.contains(&tab.id.as_str())
+                    && let Some((_, coord_pts)) = extract_diagnostic_coordinate_points(res, graph, doc, |r| Some((r.predicted?, r.actual?)))
+                    && !coord_pts.is_empty()
+                {
+                    let (_, x_col, _, obs_col) = extract_residuals_cols(&tab.column_headers);
+                    let x_hdr = x_col.and_then(|c| tab.column_headers.get(c)).cloned().unwrap_or_else(|| String::from("Predicted Value"));
+                    let y_hdr = obs_col.and_then(|c| tab.column_headers.get(c)).cloned().unwrap_or_else(|| String::from("Observed Value"));
+                    (coord_pts, x_hdr, y_hdr)
+                } else {
+                    extract_actual_pred_tab_points(res, tab, graph, doc)
+                }
+            }
             None => (
                 Vec::new(),
                 if !calibration_bins.is_empty() { String::from("Expected Rate") } else { String::from("Predicted Value") },
@@ -304,6 +317,10 @@ fn extract_actual_vs_pred(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
     }
 
     if has_blocked_matching_result(graph, doc, is_actual_pred_result) {
+        return empty;
+    }
+    if blocks_raw_fallback_for_linked_result(graph, doc) {
+        warn_linked_result_without_diagnostic(graph, doc, "actual-vs-predicted", warnings);
         return empty;
     }
 
