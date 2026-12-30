@@ -266,6 +266,7 @@ fn parse_plate_text_matrix(raw: &str, decimal_separator: char) -> Result<Vec<Vec
         parse_asterisk_exclusions: false,
         missing_sentinels: Vec::new(),
         excluded_sentinels: Vec::new(),
+        ..curvebook_format::CsvOptions::csv()
     };
     let joined = lines.join("\n");
     let records = curvebook_format::parse_delimited_records(&joined, &opts)

@@ -4,7 +4,7 @@ use egui::{Context, Key};
 use serde_json::{Value, json};
 
 use crate::UiApp;
-use crate::dialogs_canvas::CsvExportTargetKind;
+use crate::dialogs_canvas::{CsvExcludedExportMode, CsvExportTargetKind};
 use crate::i18n::{normalize_locale, tr};
 
 use super::super::form_ctx::{FormCtx, RadioItem};
@@ -134,9 +134,22 @@ pub(super) fn render_export_all_tables_existing_files_modal(
 // 10. CSV Export Options Modal (R10.29)
 // ============================================================================
 
+fn count_target_excluded_cells(doc: &curvebook_doc::ProjectDocument, target: &CsvExportTargetKind) -> usize {
+    match target {
+        CsvExportTargetKind::ResultSheet { .. } => 0,
+        CsvExportTargetKind::DataTable { sheet_id } => doc.data_sheet(sheet_id).map_or(0, curvebook_format::count_excluded_cells),
+        CsvExportTargetKind::DataTables { sheet_ids } => {
+            sheet_ids.iter().filter_map(|id| doc.data_sheet(id)).map(curvebook_format::count_excluded_cells).sum()
+        }
+        CsvExportTargetKind::AllDataTables => doc.data_sheets.iter().map(curvebook_format::count_excluded_cells).sum(),
+    }
+}
+
 fn emit_csv_export_intent(target: &CsvExportTargetKind, opts: &crate::dialogs_canvas::CsvExportOptionsState, intents: &mut PendingUiIntents) {
     let delimiter = opts.normalized_delimiter().to_string();
     let decimal_separator = opts.normalized_decimal_separator().to_string();
+    let excluded_mode = opts.excluded_mode.as_str();
+    let include_column_titles = opts.include_column_titles;
     match target {
         CsvExportTargetKind::ResultSheet { sheet_id } => {
             let mut params = serde_json::Map::new();
@@ -155,6 +168,8 @@ fn emit_csv_export_intent(target: &CsvExportTargetKind, opts: &crate::dialogs_ca
                     "sheet_id": sheet_id.as_str(),
                     "delimiter": delimiter,
                     "decimal_separator": decimal_separator,
+                    "excluded_mode": excluded_mode,
+                    "include_column_titles": include_column_titles,
                 }),
             });
         }
@@ -166,6 +181,8 @@ fn emit_csv_export_intent(target: &CsvExportTargetKind, opts: &crate::dialogs_ca
                         "sheet_id": sheet_id.as_str(),
                         "delimiter": delimiter,
                         "decimal_separator": decimal_separator,
+                        "excluded_mode": excluded_mode,
+                        "include_column_titles": include_column_titles,
                     }),
                 });
             }
@@ -176,6 +193,8 @@ fn emit_csv_export_intent(target: &CsvExportTargetKind, opts: &crate::dialogs_ca
                 params: json!({
                     "delimiter": delimiter,
                     "decimal_separator": decimal_separator,
+                    "excluded_mode": excluded_mode,
+                    "include_column_titles": include_column_titles,
                 }),
             });
         }
@@ -204,6 +223,8 @@ pub(super) fn render_csv_export_options_modal(
     let (inner_w, max_h, body_w) = modal_bounds(ctx, 480.0);
 
     let opts = app.canvas_dialogs.csv_export.clone();
+    let affected_excluded_cells = count_target_excluded_cells(doc, target);
+    let is_data_table_target = !matches!(target, CsvExportTargetKind::ResultSheet { .. });
     let changed = false;
     let enter_guard = crate::egui_shell::ui_kit::ModalEnterGuard::capture(ctx);
 
@@ -317,6 +338,67 @@ pub(super) fn render_csv_export_options_modal(
                     if next_dec == ',' && opts.normalized_delimiter() == ',' {
                         opts.delimiter = ';';
                     }
+                    *changed = true;
+                }
+            }
+
+            if is_data_table_target {
+                ui.add_space(8.0);
+                FormCtx::modal(ui, tokens, meta).section_title_with_tooltip(
+                    "Excluded values",
+                    "Choose how excluded cells are written: Marked keeps `*` / `[excluded]:...`, Blank emits empty fields, and Plain value emits raw values without flags.",
+                );
+                ui.add_space(4.0);
+                {
+                    let mut fctx = FormCtx::modal(ui, tokens, meta);
+                    let excluded_items = [
+                        RadioItem::new("csv_export.excluded_mode.marked", "Marked (*)", CsvExcludedExportMode::Marked),
+                        RadioItem::new("csv_export.excluded_mode.blank", "Blank", CsvExcludedExportMode::Blank),
+                        RadioItem::new("csv_export.excluded_mode.plain_value", "Plain value", CsvExcludedExportMode::PlainValue),
+                    ];
+                    let current_mode = opts.excluded_mode;
+                    if let Some(next_mode) = fctx.radio_grid(excluded_items, |m| *m == current_mode)
+                        && next_mode != current_mode
+                    {
+                        opts.excluded_mode = next_mode;
+                        *changed = true;
+                    }
+                }
+                if opts.excluded_mode.omits_exclusion_flags() && affected_excluded_cells > 0 {
+                    ui.add_space(4.0);
+                    let mode_lbl = if opts.excluded_mode == CsvExcludedExportMode::Blank { "blank fields" } else { "plain values" };
+                    let noun = if affected_excluded_cells == 1 { "cell" } else { "cells" };
+                    let notice = format!(
+                        "{affected_excluded_cells} excluded {noun} will be exported as {mode_lbl}; exclusion flags are not embedded in this file."
+                    );
+                    let notice_resp = ui
+                        .horizontal(|row| {
+                            let icon_sz = tokens.metrics.font_ui_body_pt;
+                            let (ir, _) = row.allocate_exact_size(egui::Vec2::splat(icon_sz), egui::Sense::hover());
+                            crate::egui_shell::icons::paint_icon_at(
+                                row.painter(),
+                                ir.center(),
+                                icon_sz,
+                                crate::egui_shell::icons::IconId::WarningTriangle,
+                                crate::egui_shell::icons::IconWeight::Regular,
+                                tokens.warning,
+                            );
+                            row.add(egui::Label::new(egui::RichText::new(&notice).small().color(tokens.warning)).wrap())
+                        })
+                        .inner;
+                    FormCtx::modal(ui, tokens, meta).record_text(&notice_resp, "csv_export.excluded_notice", &notice);
+                }
+
+                ui.add_space(8.0);
+                let mut fctx = FormCtx::modal(ui, tokens, meta);
+                if fctx.modal_checkbox_with_tooltip(
+                    "csv_export.include_column_titles",
+                    "Include column header titles",
+                    opts.include_column_titles,
+                    &crate::modal_predicates::ControlEnablement::enabled(),
+                    "When unchecked, omits the header row so only data rows are exported.",
+                ) {
+                    opts.include_column_titles = !opts.include_column_titles;
                     *changed = true;
                 }
             }

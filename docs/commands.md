@@ -389,7 +389,7 @@ Registered commands: 154
 - **Menu:** `File/Export/Table CSV`
 - **Summary:** Export a data or result sheet to CSV/TSV text and optionally write atomically to disk.
 - **Beginner note:** Save a data or result table as CSV or TSV without changing the project.
-- **Parameters:** `decimal_separator` (string|null), `delimiter` (string|null), `neutralize_formulas` (boolean|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string)
+- **Parameters:** `decimal_separator` (string|null), `delimiter` (string|null), `excluded_mode` (any), `include_column_titles` (boolean|null), `neutralize_formulas` (boolean|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string)
 
 ### `table.fillSeries` — Fill Series…
 

@@ -311,6 +311,8 @@ pub(super) fn handle_doc_export(app: &UiApp, params: &Value) -> Result<Value, Co
         ttf_font: opt_ttf_font.is_some(),
         all_graphs: all_graphs_opt.is_some(),
         csv_delimiter: csv_delim_opt.is_some(),
+        excluded_mode: false,
+        include_column_titles: false,
         tidy: tidy_opt.is_some(),
         tab_id: tab_id.is_some(),
         tab_index: false,

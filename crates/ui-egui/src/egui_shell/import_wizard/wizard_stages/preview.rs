@@ -351,6 +351,7 @@ fn wizard_csv_options(delim: char, decimal_sep: char, thousands_sep: Option<char
         parse_asterisk_exclusions: false,
         missing_sentinels: Vec::new(),
         excluded_sentinels,
+        ..CsvOptions::csv()
     }
 }
 

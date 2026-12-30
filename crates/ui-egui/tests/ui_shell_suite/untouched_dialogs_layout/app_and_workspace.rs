@@ -1364,3 +1364,65 @@ fn info_view_relink_and_convert_archetype_round2_guards() {
 
     assert_zero_failures("info_relink_convert_round2", &failures);
 }
+
+#[test]
+fn csv_export_dialog_excluded_mode_header_toggle_and_notice() {
+    use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, DataSetColumn, DataSheet, SubcolumnMode, TableArchetype};
+    use curvebook_ui_egui::dialogs_canvas::CsvExcludedExportMode;
+
+    let mut doc = ProjectDocument::new("CSV Export R39.3").unwrap();
+    let mut ds_a = DataSetColumn::new("Response", 2, 1).unwrap();
+    ds_a.cells = vec![vec![Cell::number(1.0)], vec![Cell::excluded_number(2.5)]].into();
+    let mut ds_b = DataSetColumn::new("Notes", 2, 1).unwrap();
+    ds_b.cells = vec![vec![Cell::text("ok")], vec![Cell::excluded_text("QC")]].into();
+    doc.data_sheets.push(
+        DataSheet::new(
+            SheetId::new("ds-mix"),
+            "Mix",
+            TableArchetype::Column(ColumnTable {
+                subcolumn_mode: SubcolumnMode::Single,
+                data_sets: vec![ds_a, ds_b],
+                row_titles: Vec::new(),
+                row_titles_expanded: false,
+                design_hint: ColumnDesignHint::default(),
+            }),
+        )
+        .unwrap(),
+    );
+    doc.active_sheet_id = Some(SheetId::new("ds-mix"));
+
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    ui_cmd(&mut app, "ui.export.tableCsv.open", json!({ "sheet_id": "ds-mix" })).expect("open csv export dialog");
+    app.sync_views();
+    let mut driver = make_guard_driver(app);
+    driver.run_settled();
+
+    // Default: Marked selected, column titles included, no lossy notice.
+    assert_eq!(driver.state().app.canvas_dialogs.csv_export.excluded_mode, CsvExcludedExportMode::Marked);
+    assert!(driver.state().app.canvas_dialogs.csv_export.include_column_titles);
+    assert!(driver.frame_meta().find_by_widget_id("csv_export.excluded_notice").is_none());
+    assert!(driver.frame_meta().find_by_widget_id("csv_export.excluded_mode.marked").is_some_and(|e| e.role == "radio"));
+    assert!(driver.frame_meta().find_by_widget_id("csv_export.include_column_titles").is_some_and(|e| e.role == "checkbox"));
+
+    // Select Blank -> non-blocking notice reports 2 excluded cells and Export button remains enabled.
+    scroll_modal_until_visible(&mut driver, "csv_export.excluded_mode.blank");
+    assert!(driver.click_widget_id("csv_export.excluded_mode.blank").is_ok());
+    driver.run_settled();
+    let blank_notice = driver.frame_meta().find_by_widget_id("csv_export.excluded_notice").cloned().expect("blank notice");
+    assert!(blank_notice.label.contains("2 excluded cells") && blank_notice.label.contains("blank fields"), "got {}", blank_notice.label);
+    assert!(driver.frame_meta().find_by_widget_id("modal.ok").is_some_and(|e| e.enabled));
+
+    // Select Plain value -> notice updates to plain values.
+    scroll_modal_until_visible(&mut driver, "csv_export.excluded_mode.plain_value");
+    assert!(driver.click_widget_id("csv_export.excluded_mode.plain_value").is_ok());
+    driver.run_settled();
+    let plain_notice = driver.frame_meta().find_by_widget_id("csv_export.excluded_notice").cloned().expect("plain notice");
+    assert!(plain_notice.label.contains("2 excluded cells") && plain_notice.label.contains("plain values"), "got {}", plain_notice.label);
+
+    // Toggle off column header titles and confirm state updates.
+    scroll_modal_until_visible(&mut driver, "csv_export.include_column_titles");
+    assert!(driver.click_widget_id("csv_export.include_column_titles").is_ok());
+    driver.run_settled();
+    assert_eq!(driver.state().app.canvas_dialogs.csv_export.excluded_mode, CsvExcludedExportMode::PlainValue);
+    assert!(!driver.state().app.canvas_dialogs.csv_export.include_column_titles);
+}

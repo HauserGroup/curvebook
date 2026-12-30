@@ -1,11 +1,118 @@
 use curvebook_doc::{
-    DataSetColumn, DataSheet, MultipleVariablesTable, NestedTable, PartsOfWholeTable, SubcolumnMode, SurvivalTable, TableArchetype, XColumnMode,
-    XyTable,
+    Cell, CellValue, DataSetColumn, DataSheet, MultipleVariablesTable, NestedTable, PartsOfWholeTable, SubcolumnMode, SurvivalTable, TableArchetype,
+    XColumnMode, XyTable,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::error::FormatError;
 
 use super::{CountingCsvSink, CsvOptions, CsvSink, CsvStreamWriter};
+
+/// Representation of excluded cells when exporting delimited CSV/TSV text (`EW-A04`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExcludedExportMode {
+    /// Default backwards-compatible mode: trailing `*` for numbers and `[excluded]:...` for text.
+    #[default]
+    Marked,
+    /// Emit excluded cells as empty delimited fields for clean downstream import without markers.
+    Blank,
+    /// Emit excluded cells as raw full-precision underlying numbers or text without markers.
+    #[serde(alias = "plain")]
+    PlainValue,
+}
+
+impl ExcludedExportMode {
+    /// Canonical lowercase snake_case wire label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Marked => "marked",
+            Self::Blank => "blank",
+            Self::PlainValue => "plain_value",
+        }
+    }
+
+    /// Parse a CLI/wire string into an [`ExcludedExportMode`].
+    #[must_use]
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "marked" => Some(Self::Marked),
+            "blank" => Some(Self::Blank),
+            "plain_value" | "plain-value" | "plain" | "plainvalue" => Some(Self::PlainValue),
+            _ => None,
+        }
+    }
+
+    /// Return `true` when `self` is the default [`Self::Marked`] variant.
+    #[must_use]
+    pub const fn is_marked(&self) -> bool {
+        matches!(self, Self::Marked)
+    }
+
+    /// Return `true` when `self` omits exclusion markers (`Blank` or `PlainValue`).
+    #[must_use]
+    pub const fn omits_exclusion_flags(&self) -> bool {
+        !self.is_marked()
+    }
+}
+
+pub(super) const fn default_true() -> bool {
+    true
+}
+
+pub(super) const fn is_true(v: &bool) -> bool {
+    *v
+}
+
+/// Count cells marked `excluded = true` across a [`DataSheet`].
+#[must_use]
+pub fn count_excluded_cells(sheet: &DataSheet) -> usize {
+    fn count_grid(grid: &[Vec<Cell>]) -> usize {
+        grid.iter().flat_map(|row| row.iter()).filter(|c| c.excluded).count()
+    }
+    fn count_dataset_slice(data_sets: &[DataSetColumn]) -> usize {
+        data_sets.iter().map(|ds| count_grid(&ds.cells)).sum()
+    }
+    match &sheet.archetype {
+        TableArchetype::Xy(t) => {
+            let x_count = if matches!(t.x_mode, XColumnMode::GeneratedSequence { .. }) { 0 } else { count_grid(&t.x_cells) };
+            x_count.saturating_add(count_dataset_slice(&t.data_sets))
+        }
+        TableArchetype::Column(t) => count_dataset_slice(&t.data_sets),
+        TableArchetype::Grouped(t) => count_dataset_slice(&t.data_sets),
+        TableArchetype::Contingency(t) => count_dataset_slice(&t.data_sets),
+        TableArchetype::Survival(t) => t.times.iter().filter(|c| c.excluded).count().saturating_add(count_dataset_slice(&t.cohorts)),
+        TableArchetype::PartsOfWhole(t) => count_dataset_slice(&t.data_sets),
+        TableArchetype::MultipleVariables(t) => t.variables.iter().flat_map(|v| v.cells.iter()).filter(|c| c.excluded).count(),
+        TableArchetype::Nested(t) => t.groups.iter().map(|g| count_grid(&g.cells)).sum(),
+    }
+}
+
+/// Format a [`Cell`] back to an unquoted delimited field string.
+#[must_use]
+pub fn format_cell_token(cell: &Cell, opts: &CsvOptions) -> String {
+    if cell.excluded && opts.excluded_mode == ExcludedExportMode::Blank {
+        return String::new();
+    }
+    let mut out = match &cell.value {
+        CellValue::Empty => String::new(),
+        CellValue::Number(v) if v.is_finite() => {
+            let clean = if *v == 0.0 { 0.0 } else { *v };
+            let mut s = format!("{clean}");
+            if opts.decimal_separator == ',' {
+                s = s.replace('.', ",");
+            }
+            s
+        }
+        CellValue::Number(_) => String::new(),
+        CellValue::Text(s) => s.clone(),
+    };
+    if cell.excluded && opts.excluded_mode == ExcludedExportMode::Marked && opts.parse_asterisk_exclusions {
+        out.push('*');
+    }
+    out
+}
 
 /// Export a [`DataSheet`] into RFC-4180 CSV/TSV text, preserving headers, titles, and `*` exclusions.
 pub fn export_datasheet_to_csv(sheet: &DataSheet, opts: &CsvOptions) -> Result<String, FormatError> {
@@ -122,35 +229,37 @@ fn write_xy_csv<W: CsvSink>(writer: &mut CsvStreamWriter<'_, W>, t: &XyTable) {
     let is_gen_seq = matches!(t.x_mode, XColumnMode::GeneratedSequence { .. });
     let row_count = t.row_count();
 
-    writer.start_row();
-    if include_row_titles {
-        writer.write_header("Row Title");
-    }
-    if is_gen_seq {
-        writer.write_header(&t.x_title);
-    } else {
-        let x_subs = t.x_mode.subcolumn_count();
-        match t.x_mode {
-            XColumnMode::Numbers { subcolumn_mode } if subcolumn_mode.is_pre_summarized() => {
-                let sub_labels = subcolumn_mode.subcolumn_labels();
-                for s in 0..x_subs {
-                    let suffix = sub_labels.get(s).map(String::as_str).unwrap_or("X");
-                    writer.write_header_with_suffix(&t.x_title, suffix);
+    if writer.include_column_titles() {
+        writer.start_row();
+        if include_row_titles {
+            writer.write_header("Row Title");
+        }
+        if is_gen_seq {
+            writer.write_header(&t.x_title);
+        } else {
+            let x_subs = t.x_mode.subcolumn_count();
+            match t.x_mode {
+                XColumnMode::Numbers { subcolumn_mode } if subcolumn_mode.is_pre_summarized() => {
+                    let sub_labels = subcolumn_mode.subcolumn_labels();
+                    for s in 0..x_subs {
+                        let suffix = sub_labels.get(s).map(String::as_str).unwrap_or("X");
+                        writer.write_header_with_suffix(&t.x_title, suffix);
+                    }
                 }
-            }
-            _ => {
-                for s in 0..x_subs {
-                    if s == 0 {
-                        writer.write_header(&t.x_title);
-                    } else {
-                        let raw = format!("{}:{}", t.x_title, s + 1);
-                        writer.write_header(&raw);
+                _ => {
+                    for s in 0..x_subs {
+                        if s == 0 {
+                            writer.write_header(&t.x_title);
+                        } else {
+                            let raw = format!("{}:{}", t.x_title, s + 1);
+                            writer.write_header(&raw);
+                        }
                     }
                 }
             }
         }
+        write_dataset_headers(writer, &t.data_sets, t.y_subcolumn_mode);
     }
-    write_dataset_headers(writer, &t.data_sets, t.y_subcolumn_mode);
 
     for r in 0..row_count {
         writer.start_row();
@@ -188,11 +297,13 @@ struct DatasetCsvExportSpec<'a> {
 fn write_dataset_table_csv<W: CsvSink>(writer: &mut CsvStreamWriter<'_, W>, spec: &DatasetCsvExportSpec<'_>) {
     let DatasetCsvExportSpec { row_title_header, include_row_titles, row_titles, data_sets, mode, row_count } = *spec;
 
-    writer.start_row();
-    if include_row_titles {
-        writer.write_header(row_title_header);
+    if writer.include_column_titles() {
+        writer.start_row();
+        if include_row_titles {
+            writer.write_header(row_title_header);
+        }
+        write_dataset_headers(writer, data_sets, mode);
     }
-    write_dataset_headers(writer, data_sets, mode);
 
     for r in 0..row_count {
         writer.start_row();
@@ -207,12 +318,14 @@ fn write_survival_csv<W: CsvSink>(writer: &mut CsvStreamWriter<'_, W>, t: &Survi
     let include_row_titles = t.row_titles_expanded || t.row_titles.iter().any(|s| !s.is_empty());
     let row_count = t.row_count();
 
-    writer.start_row();
-    if include_row_titles {
-        writer.write_header("Row Title");
+    if writer.include_column_titles() {
+        writer.start_row();
+        if include_row_titles {
+            writer.write_header("Row Title");
+        }
+        writer.write_header(&t.time_title);
+        write_dataset_headers(writer, &t.cohorts, SubcolumnMode::Single);
     }
-    writer.write_header(&t.time_title);
-    write_dataset_headers(writer, &t.cohorts, SubcolumnMode::Single);
 
     for r in 0..row_count {
         writer.start_row();
@@ -230,9 +343,11 @@ fn write_survival_csv<W: CsvSink>(writer: &mut CsvStreamWriter<'_, W>, t: &Survi
 fn write_parts_of_whole_csv<W: CsvSink>(writer: &mut CsvStreamWriter<'_, W>, t: &PartsOfWholeTable) {
     let row_count = t.row_count();
 
-    writer.start_row();
-    writer.write_header("Slice");
-    write_dataset_headers(writer, &t.data_sets, SubcolumnMode::Single);
+    if writer.include_column_titles() {
+        writer.start_row();
+        writer.write_header("Slice");
+        write_dataset_headers(writer, &t.data_sets, SubcolumnMode::Single);
+    }
 
     for r in 0..row_count {
         writer.start_row();
@@ -245,12 +360,14 @@ fn write_multivar_csv<W: CsvSink>(writer: &mut CsvStreamWriter<'_, W>, t: &Multi
     let include_row_titles = t.row_titles_expanded || t.row_titles.iter().any(|s| !s.is_empty());
     let row_count = t.row_count();
 
-    writer.start_row();
-    if include_row_titles {
-        writer.write_header("Row Title");
-    }
-    for var in &t.variables {
-        writer.write_header(&var.title);
+    if writer.include_column_titles() {
+        writer.start_row();
+        if include_row_titles {
+            writer.write_header("Row Title");
+        }
+        for var in &t.variables {
+            writer.write_header(&var.title);
+        }
     }
 
     for r in 0..row_count {
@@ -298,13 +415,15 @@ fn write_nested_csv<W: CsvSink>(writer: &mut CsvStreamWriter<'_, W>, t: &NestedT
     let include_row_titles = t.row_titles_expanded || t.row_titles.iter().any(|s| !s.is_empty());
     let row_count = t.row_count();
 
-    writer.start_row();
-    if include_row_titles {
-        writer.write_header("Row Title");
-    }
-    for g in &t.groups {
-        for (s_idx, sub_title) in g.subcolumn_titles.iter().enumerate() {
-            write_nested_subcolumn_header(writer, &g.title, sub_title, s_idx);
+    if writer.include_column_titles() {
+        writer.start_row();
+        if include_row_titles {
+            writer.write_header("Row Title");
+        }
+        for g in &t.groups {
+            for (s_idx, sub_title) in g.subcolumn_titles.iter().enumerate() {
+                write_nested_subcolumn_header(writer, &g.title, sub_title, s_idx);
+            }
         }
     }
 

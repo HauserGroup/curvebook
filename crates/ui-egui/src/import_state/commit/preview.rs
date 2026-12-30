@@ -51,6 +51,7 @@ pub(in crate::import_state) fn compute_reshape_preview(app: &UiApp, state: &Impo
         parse_asterisk_exclusions: state.filter.parse_asterisk_exclusions,
         missing_sentinels: state.filter.missing_sentinels.clone(),
         excluded_sentinels: state.filter.excluded_sentinels.clone(),
+        ..CsvOptions::csv()
     };
     let mut records = match parse_delimited_records(&clean, &opts) {
         Ok(r) => r,

@@ -426,6 +426,30 @@ pub(super) struct PendingAllTablesExport {
     pub(super) dir: PathBuf,
     pub(super) delimiter: String,
     pub(super) decimal_separator: String,
+    pub(super) excluded_mode: Option<String>,
+    pub(super) include_column_titles: Option<bool>,
+}
+
+impl PendingAllTablesExport {
+    pub(super) fn from_params(dir: PathBuf, params: &serde_json::Value, default_decimal: String) -> Self {
+        Self {
+            dir,
+            delimiter: params.get("delimiter").and_then(serde_json::Value::as_str).unwrap_or(",").to_owned(),
+            decimal_separator: params.get("decimal_separator").and_then(serde_json::Value::as_str).map_or(default_decimal, ToOwned::to_owned),
+            excluded_mode: params.get("excluded_mode").and_then(serde_json::Value::as_str).map(ToOwned::to_owned),
+            include_column_titles: params.get("include_column_titles").and_then(serde_json::Value::as_bool),
+        }
+    }
+
+    pub(super) fn parse_excluded_mode(&self) -> Result<Option<curvebook_engine::cmd::table::CsvExcludedMode>, String> {
+        match self.excluded_mode.as_deref() {
+            None => Ok(None),
+            Some("marked") => Ok(Some(curvebook_engine::cmd::table::CsvExcludedMode::Marked)),
+            Some("blank") => Ok(Some(curvebook_engine::cmd::table::CsvExcludedMode::Blank)),
+            Some("plain_value" | "plain") => Ok(Some(curvebook_engine::cmd::table::CsvExcludedMode::PlainValue)),
+            Some(other) => Err(format!("unknown `excluded_mode` `{other}`; expected `marked`, `blank`, or `plain_value`")),
+        }
+    }
 }
 
 /// How Export All Data Tables treats a planned file name that already exists in the folder.

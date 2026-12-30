@@ -15,7 +15,7 @@ pub use curvebook_engine::services::{LoadedProject, is_unpacked_project_path, pd
 pub(crate) use curvebook_engine::services::{MAX_RASTER_DPI, MIN_RASTER_DPI};
 use curvebook_engine::{ExternalPathPolicy, WriteGuardContext, WriteTargetKind};
 use curvebook_format::registry::{DESC_PRISM, FormatRegistry};
-use curvebook_format::{XlsxImportOptions, export_prism_bytes, export_pzfx_bytes};
+use curvebook_format::{CsvOptions, ExcludedExportMode, XlsxImportOptions, count_excluded_cells, export_prism_bytes, export_pzfx_bytes};
 use curvebook_pdf::{PdfColorSpace, PdfVersion};
 use curvebook_render::{MAX_RASTER_DIM_PX, TiffCompression};
 use serde_json::json;
@@ -68,6 +68,8 @@ pub struct AdvancedExportOptions {
     pub svg_outline_text: bool,
     pub pdf_outline_text: bool,
     pub tidy: Option<bool>,
+    pub excluded_mode: Option<ExcludedExportMode>,
+    pub include_column_titles: Option<bool>,
     pub strict: bool,
     /// Caller explicitly provided `--pdf-version` / `pdf_version` (even if equal to default `1.7`).
     pub pdf_version_explicit: bool,
@@ -98,6 +100,10 @@ pub struct ExportOutcomeSummary {
     pub format: &'static str,
     pub sheet_id: Option<String>,
     pub bytes_written: usize,
+    /// Excluded-value serialization mode used for `csv`/`tsv` exports.
+    pub excluded_mode: Option<&'static str>,
+    /// Number of excluded cells present in the exported data sheet (`0` for non-data exports).
+    pub excluded_cells_count: usize,
     /// Figure warnings as `code: message` lines (for example a fitted curve omitted because its fit
     /// failed or is pending recalculation). Callers are responsible for printing them.
     pub warnings: Vec<String>,
@@ -263,33 +269,26 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
         if parsed.json {
             let mut combined_warnings = loaded.warnings;
             combined_warnings.extend(summary.export_warnings);
-            let payload = if format == ExportFormat::Document(DocumentExportFormat::Pdf) {
-                json!({
-                    "ok": true,
-                    "input": parsed.input_path,
-                    "input_format": loaded.format_tag,
-                    "output": summary.out_path,
-                    "format": summary.format,
-                    "sheet_id": summary.sheet_id,
-                    "bytes_written": summary.bytes_written,
-                    "pdf_version": pdf_version_str(parsed.pdf_version),
-                    "ttf_font_embedded": font_bytes.is_some(),
-                    "warnings": combined_warnings,
-                    "figure_warnings": summary.warnings,
-                })
-            } else {
-                json!({
-                    "ok": true,
-                    "input": parsed.input_path,
-                    "input_format": loaded.format_tag,
-                    "output": summary.out_path,
-                    "format": summary.format,
-                    "sheet_id": summary.sheet_id,
-                    "bytes_written": summary.bytes_written,
-                    "warnings": combined_warnings,
-                    "figure_warnings": summary.warnings,
-                })
-            };
+            let mut payload = json!({
+                "ok": true,
+                "input": parsed.input_path,
+                "input_format": loaded.format_tag,
+                "output": summary.out_path,
+                "format": summary.format,
+                "sheet_id": summary.sheet_id,
+                "bytes_written": summary.bytes_written,
+                "warnings": combined_warnings,
+                "figure_warnings": summary.warnings,
+            });
+            if let Some(obj) = payload.as_object_mut() {
+                if format == ExportFormat::Document(DocumentExportFormat::Pdf) {
+                    obj.insert(String::from("pdf_version"), json!(pdf_version_str(parsed.pdf_version)));
+                    obj.insert(String::from("ttf_font_embedded"), json!(font_bytes.is_some()));
+                } else if matches!(format, ExportFormat::Document(DocumentExportFormat::Csv | DocumentExportFormat::Tsv)) {
+                    obj.insert(String::from("excluded_mode"), json!(summary.excluded_mode));
+                    obj.insert(String::from("excluded_cells_count"), json!(summary.excluded_cells_count));
+                }
+            }
             crate::error::print_json_pretty(&payload)?;
         } else {
             for warning in &loaded.warnings {
@@ -619,6 +618,8 @@ pub(crate) fn validate_cli_export_option_applicability(input: CliExportApplicabi
         ttf_font: has_ttf_font,
         all_graphs: false,
         csv_delimiter: false,
+        excluded_mode: advanced.excluded_mode.is_some(),
+        include_column_titles: advanced.include_column_titles.is_some(),
         tidy: advanced.tidy.is_some(),
         tab_id: false,
         tab_index: tab_index.is_some(),
@@ -720,6 +721,8 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
                 format: req.format.as_str(),
                 sheet_id: None,
                 bytes_written,
+                excluded_mode: None,
+                excluded_cells_count: 0,
                 warnings: Vec::new(),
                 export_warnings: Vec::new(),
             });
@@ -752,6 +755,8 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
                 format: req.format.as_str(),
                 sheet_id: None,
                 bytes_written: bytes.len(),
+                excluded_mode: None,
+                excluded_cells_count: 0,
                 warnings: Vec::new(),
                 export_warnings,
             });
@@ -795,11 +800,18 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
         let out_str = req.out_path.to_string_lossy();
         let _ = policy.write_guarded_bytes(&out_str, &artifact.bytes, WriteTargetKind::Export(req.format.as_str()), &WriteGuardContext::default())?;
 
+        let is_delimited = matches!(req.format, ExportFormat::Document(DocumentExportFormat::Csv | DocumentExportFormat::Tsv));
+        let excluded_mode = is_delimited.then(|| req.advanced.excluded_mode.unwrap_or(ExcludedExportMode::Marked).as_str());
+        let excluded_cells_count =
+            if is_delimited { sheet_id.as_deref().and_then(|sid| req.doc.data_sheet(&SheetId::new(sid))).map_or(0, count_excluded_cells) } else { 0 };
+
         Ok(ExportOutcomeSummary {
             out_path: req.out_path.to_string_lossy().into_owned(),
             format: req.format.as_str(),
             sheet_id,
             bytes_written: artifact.bytes.len(),
+            excluded_mode,
+            excluded_cells_count,
             warnings,
             export_warnings: Vec::new(),
         })
@@ -846,6 +858,16 @@ fn build_cli_export_request(req: &ExportRequest<'_>) -> Result<(ExportArtifactRe
             let id = resolve_tabular_sheet_by_name_or_id(req.doc, req.sheet)?;
             let label = id.as_str().to_owned();
             spec.tidy = req.advanced.tidy.unwrap_or_else(|| req.tab_index.is_none() && req.doc.result_sheet(&id).is_some());
+            if req.advanced.excluded_mode.is_some() || req.advanced.include_column_titles.is_some() {
+                let mut opts = if doc_format == DocumentExportFormat::Tsv { CsvOptions::tsv() } else { CsvOptions::csv() };
+                if let Some(mode) = req.advanced.excluded_mode {
+                    opts.excluded_mode = mode;
+                }
+                if let Some(include_titles) = req.advanced.include_column_titles {
+                    opts.include_column_titles = include_titles;
+                }
+                spec.csv_options = Some(opts);
+            }
             spec.sheet_id = Some(id);
             Some(label)
         }
@@ -1069,6 +1091,14 @@ fn try_take_advanced_export_flag(cursor: &mut crate::FlagCursor<'_>, advanced: &
         set_flag_once(&mut advanced.tidy, true, "--tidy / --no-tidy")?;
     } else if cursor.take_bool("--no-tidy") {
         set_flag_once(&mut advanced.tidy, false, "--tidy / --no-tidy")?;
+    } else if cursor.take_bool("--include-column-titles") {
+        set_flag_once(&mut advanced.include_column_titles, true, "--include-column-titles / --no-column-titles")?;
+    } else if cursor.take_bool("--no-column-titles") {
+        set_flag_once(&mut advanced.include_column_titles, false, "--include-column-titles / --no-column-titles")?;
+    } else if let Some(val) = cursor.take_value("--excluded-mode", "--excluded-mode requires `marked`, `blank`, or `plain_value`")? {
+        let mode = ExcludedExportMode::parse_str(val)
+            .ok_or_else(|| CliError::Usage(format!("invalid --excluded-mode `{val}` (expected `marked`, `blank`, or `plain_value`)")))?;
+        set_flag_once(&mut advanced.excluded_mode, mode, "--excluded-mode")?;
     } else if cursor.take_bool("--strict") {
         advanced.strict = true;
     } else if let Some(val) = cursor.take_value("--jpeg-quality", "--jpeg-quality requires an integer in 1..=100")? {

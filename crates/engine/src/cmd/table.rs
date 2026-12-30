@@ -20,8 +20,8 @@ mod titles;
 
 use cells::ensure_mv_edit_preserves_calculated;
 pub use cells::{
-    CellEditItem, ExportCsvParams, PasteParams, PasteTransposeParams, PasteTransposePlacementFields, PlacementFields, SetCellParams, SetCellsParams,
-    SetXCellsParams, XCellEditItem, XClearRangeParams,
+    CellEditItem, CsvExcludedMode, ExportCsvParams, PasteParams, PasteTransposeParams, PasteTransposePlacementFields, PlacementFields, SetCellParams,
+    SetCellsParams, SetXCellsParams, XCellEditItem, XClearRangeParams,
 };
 pub(crate) use cells::{
     FastSetCellPrep, exec_export_csv, exec_paste, exec_paste_transpose, exec_set_cell, exec_set_cells, exec_set_x_cells, fast_set_cell_outcome,

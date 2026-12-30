@@ -59,6 +59,8 @@ pub struct PendingAllTablesExport {
     pub dir: PathBuf,
     pub delimiter: String,
     pub decimal_separator: String,
+    pub excluded_mode: Option<String>,
+    pub include_column_titles: Option<bool>,
 }
 
 impl WfShellState {
@@ -748,16 +750,21 @@ fn export_all_tables_to_dir(
     }
     let mut outcomes = Vec::with_capacity(planned.len());
     for (sheet_id, file_path) in planned {
-        let out = commit_single_engine_command(
-            app,
-            "table.exportCsv",
-            json!({
-                "sheet_id": sheet_id.as_str(),
-                "path": file_path.to_string_lossy(),
-                "delimiter": batch.delimiter,
-                "decimal_separator": batch.decimal_separator,
-            }),
-        )?;
+        let mut export_params = json!({
+            "sheet_id": sheet_id.as_str(),
+            "path": file_path.to_string_lossy(),
+            "delimiter": batch.delimiter,
+            "decimal_separator": batch.decimal_separator,
+        });
+        if let Some(obj) = export_params.as_object_mut() {
+            if let Some(mode) = &batch.excluded_mode {
+                obj.insert(String::from("excluded_mode"), json!(mode));
+            }
+            if let Some(include_titles) = batch.include_column_titles {
+                obj.insert(String::from("include_column_titles"), json!(include_titles));
+            }
+        }
+        let out = commit_single_engine_command(app, "table.exportCsv", export_params)?;
         outcomes.push(out);
     }
     Ok(outcomes)
@@ -816,7 +823,7 @@ fn build_host_export_params(command: &str, target_sheet_id: &SheetId, path: &Pat
     }
 
     let allowed: &[&str] = match command {
-        "table.exportCsv" => &["delimiter", "decimal_separator"],
+        "table.exportCsv" => &["delimiter", "decimal_separator", "excluded_mode", "include_column_titles"],
         "analysis.exportJson" => &["pretty"],
         "analysis.exportCsv" => &["tab_id", "tab_index", "delimiter", "decimal_separator"],
         _ => &[],
@@ -1014,7 +1021,14 @@ fn execute_intercepted_host_file_command(
             let delimiter = params.get("delimiter").and_then(Value::as_str).unwrap_or(",").to_owned();
             let default_decimal = app.locale_preset.decimal_separator.to_string();
             let decimal_separator = params.get("decimal_separator").and_then(Value::as_str).map_or(default_decimal, ToOwned::to_owned);
-            export_all_tables_to_dir(app, pending_all_tables_export, PendingAllTablesExport { dir, delimiter, decimal_separator }, None)
+            let excluded_mode = params.get("excluded_mode").and_then(Value::as_str).map(ToOwned::to_owned);
+            let include_column_titles = params.get("include_column_titles").and_then(Value::as_bool);
+            export_all_tables_to_dir(
+                app,
+                pending_all_tables_export,
+                PendingAllTablesExport { dir, delimiter, decimal_separator, excluded_mode, include_column_titles },
+                None,
+            )
         }
         "ui.export.pzfx.open" => {
             let preflight = curvebook_format::preflight_pzfx_export(app.document());

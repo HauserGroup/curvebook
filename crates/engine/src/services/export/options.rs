@@ -54,6 +54,10 @@ pub struct ExportOptionApplicability {
     pub all_graphs: bool,
     /// Caller explicitly supplied `csv_delimiter`.
     pub csv_delimiter: bool,
+    /// Caller explicitly supplied `excluded_mode`.
+    pub excluded_mode: bool,
+    /// Caller explicitly supplied `include_column_titles`.
+    pub include_column_titles: bool,
     /// Caller explicitly supplied `tidy`.
     pub tidy: bool,
     /// Caller explicitly supplied `tab_id`.
@@ -91,7 +95,7 @@ impl ExportOptionApplicability {
         let is_pretty_capable = matches!(format, Some(DocumentExportFormat::Svg | DocumentExportFormat::Json));
         let is_transparent_capable = matches!(format, Some(DocumentExportFormat::Svg | DocumentExportFormat::Png | DocumentExportFormat::Tiff));
 
-        let checks: [(&str, bool, bool, &str); 19] = [
+        let checks: [(&str, bool, bool, &str); 21] = [
             ("transparent_bg", self.transparent_bg, is_transparent_capable, "`svg`, `png`, and `tiff`"),
             ("grayscale", self.grayscale, is_raster, "`png`, `tiff`, and `jpg`"),
             ("jpeg_quality", self.jpeg_quality, is_jpg, "`jpg`"),
@@ -107,6 +111,8 @@ impl ExportOptionApplicability {
             ("ttf_font", self.ttf_font, is_pdf, "`pdf`"),
             ("all_graphs", self.all_graphs, is_pdf, "`pdf`"),
             ("csv_delimiter", self.csv_delimiter, is_delimited, "`csv` and `tsv`"),
+            ("excluded_mode", self.excluded_mode, is_delimited, "`csv` and `tsv`"),
+            ("include_column_titles", self.include_column_titles, is_delimited, "`csv` and `tsv`"),
             ("tidy", self.tidy, is_delimited, "`csv` and `tsv`"),
             ("tab_id", self.tab_id, is_delimited, "`csv` and `tsv`"),
             ("tab_index", self.tab_index, is_delimited, "`csv` and `tsv`"),
