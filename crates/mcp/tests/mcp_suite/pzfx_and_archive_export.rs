@@ -21,6 +21,12 @@ use super::common::{ExportFixture, TempDir, ToolCallCase, ToolExpect, call_ok_js
 #[test]
 fn mcp_save_file_narrows_schema_to_native_and_export_file_exposes_interchange_formats() {
     let tools = list_tools();
+    let open_def = tools.iter().find(|t| t.name == "open_file").expect("missing tool open_file");
+    assert_eq!(
+        open_def.input_schema.pointer("/properties/format/enum"),
+        Some(&json!(["curvebook", "curvebook.d", "cbtemplate", DESC_PRISM.id, "pzfx", "xlsx", "csv", "tsv"]))
+    );
+
     let save_def = tools.iter().find(|t| t.name == "save_file").expect("missing tool save_file");
     let save_enums: Vec<&str> =
         save_def.input_schema.pointer("/properties/format/enum").and_then(Value::as_array).unwrap().iter().filter_map(Value::as_str).collect();
