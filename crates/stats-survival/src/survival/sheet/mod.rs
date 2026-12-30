@@ -318,6 +318,7 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             }
 
             let indices: Vec<usize> = cohorts.iter().map(|(idx, _, _, _)| *idx).collect();
+            validate_km_multiplicity_targets(&indices, multiplicity)?;
             let mut cohort_obs = Vec::with_capacity(cohorts.len());
             let mut km_results = Vec::with_capacity(cohorts.len());
             let mut endpoint_tags = Vec::with_capacity(cohorts.len());
@@ -592,6 +593,32 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
 
     sanitize_result_sheet_floats(&mut out)?;
     Ok(out)
+}
+
+/// Validate explicit `control_column` / `selected_pairs` references against surviving active
+/// cohorts before dispatching to the 1-, 2-, or 3+-cohort comparison paths (`F58`).
+fn validate_km_multiplicity_targets(indices: &[usize], multiplicity: &curvebook_doc::MultiplicitySpec) -> Result<(), StatsError> {
+    match curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(multiplicity)? {
+        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::AllPairs => Ok(()),
+        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::ControlVsAll(ctrl) => {
+            if indices.contains(&ctrl) {
+                Ok(())
+            } else {
+                Err(StatsError::InvalidParameter { name: "control_column", value: ctrl as f64 })
+            }
+        }
+        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::SelectedPairs(pairs) => {
+            for &(a, b) in pairs {
+                if !indices.contains(&a) {
+                    return Err(StatsError::InvalidParameter { name: "selected_pairs", value: a as f64 });
+                }
+                if !indices.contains(&b) {
+                    return Err(StatsError::InvalidParameter { name: "selected_pairs", value: b as f64 });
+                }
+            }
+            Ok(())
+        }
+    }
 }
 
 /// Disclose Kaplan–Meier cohorts left out because none of their cells are included.

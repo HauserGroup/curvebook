@@ -574,3 +574,196 @@ fn nested_anova_table_exposes_denom_df_column_and_hybrid_footnote() {
         tab.footnotes
     );
 }
+
+#[test]
+fn run_blocked_rejects_unselected_oob_or_excluded_control_with_named_error() {
+    let mut gt = GroupedTable::new(SubcolumnMode::RawReplicates(2), 3, 4).expect("grouped table");
+    gt.data_sets[0].title = String::from("Vehicle");
+    gt.data_sets[1].title = String::from("LowDose");
+    gt.data_sets[2].title = String::from("HighDose");
+    for r in 0..4 {
+        gt.row_titles[r] = format!("Run {}", r + 1);
+        for s in 0..2 {
+            let jitter = if s == 0 { -0.2 } else { 0.2 };
+            gt.data_sets[0].cells[r][s] = Cell::number(10.0 + (r as f64) + jitter);
+            gt.data_sets[1].cells[r][s] = Cell::number(13.0 + (r as f64) + jitter);
+            gt.data_sets[2].cells[r][s] = Cell::number(18.0 + (r as f64) + jitter);
+        }
+    }
+    let sheet = DataSheet::new("rb-ctrl-f2", "RunBlocked F2", TableArchetype::Grouped(gt.clone())).expect("sheet");
+
+    // 1. Control column unselected from `selected_data_sets` must NOT silently fall back to column 0.
+    let anova_spec = OneWayAnovaSpec {
+        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+        multiplicity: curvebook_doc::MultiplicitySpec {
+            method: curvebook_doc::MultiplicityMethod::Dunnett { control_column: 0 },
+            control_column: Some(0),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut spec = curvebook_doc::AnalysisSpec::new("rb-unselected-ctrl", "rb-ctrl-f2", AnalysisKind::OneWayAnova(anova_spec.clone())).expect("spec");
+    spec.selected_data_sets = vec![1, 2];
+    let err = curvebook_stats_anova::run_one_way_anova(&sheet, &spec, &anova_spec).expect_err("unselected control must fail");
+    assert!(
+        matches!(err, StatsError::ReferenceLevelWithoutData { ref level } if level == "Vehicle"),
+        "expected ReferenceLevelWithoutData(\"Vehicle\"), got {err:?}"
+    );
+
+    // 2. Out-of-bounds control column fails with InvalidParameter(control_column).
+    let err_oob = run_kind(
+        &sheet,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+            multiplicity: curvebook_doc::MultiplicitySpec {
+                method: curvebook_doc::MultiplicityMethod::HolmBonferroni,
+                control_column: Some(9),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+    )
+    .expect_err("OOB control must fail");
+    assert!(
+        matches!(err_oob, StatsError::InvalidParameter { name: "control_column", value } if (value - 9.0).abs() < 1e-12),
+        "expected InvalidParameter(control_column = 9), got {err_oob:?}"
+    );
+
+    // 3. Control column with every cell excluded names the missing control condition.
+    let mut gt_excl = gt;
+    for r in 0..4 {
+        for s in 0..2 {
+            gt_excl.data_sets[1].cells[r][s].excluded = true;
+        }
+    }
+    let sheet_excl = DataSheet::new("rb-excl-ctrl", "RunBlocked Excluded", TableArchetype::Grouped(gt_excl)).expect("sheet_excl");
+    let err_excl = run_kind(
+        &sheet_excl,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+            multiplicity: curvebook_doc::MultiplicitySpec {
+                method: curvebook_doc::MultiplicityMethod::Dunnett { control_column: 1 },
+                control_column: Some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+    )
+    .expect_err("excluded control must fail");
+    assert!(
+        matches!(err_excl, StatsError::ReferenceLevelWithoutData { ref level } if level == "LowDose"),
+        "expected ReferenceLevelWithoutData(\"LowDose\"), got {err_excl:?}"
+    );
+
+    // 4. RM one-way REML with an all-excluded column names that condition.
+    let mut col = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 3, 4).expect("col");
+    col.data_sets[0].title = String::from("Baseline");
+    col.data_sets[1].title = String::from("EmptyArm");
+    col.data_sets[2].title = String::from("Final");
+    for r in 0..4 {
+        col.data_sets[0].cells[r][0] = Cell::number(10.0 + r as f64);
+        col.data_sets[1].cells[r][0] = Cell::number(12.0 + r as f64);
+        col.data_sets[1].cells[r][0].excluded = true;
+        col.data_sets[2].cells[r][0] = Cell::number(15.0 + r as f64);
+    }
+    let col_sheet = DataSheet::new("rm-reml-empty-arm", "RM REML Empty Arm", TableArchetype::Column(col)).expect("col_sheet");
+    let reml_anova =
+        OneWayAnovaSpec { mixed_effects_reml: true, ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false }) };
+    let mut reml_spec =
+        curvebook_doc::AnalysisSpec::new("rm-reml-empty-res", "rm-reml-empty-arm", AnalysisKind::OneWayAnova(reml_anova.clone())).expect("reml spec");
+    reml_spec.selected_data_sets = vec![0, 1, 2];
+    let err_reml = curvebook_stats_anova::run_one_way_anova(&col_sheet, &reml_spec, &reml_anova)
+        .expect_err("RM REML with explicitly selected all-excluded arm must fail");
+    assert!(
+        matches!(err_reml, StatsError::ReferenceLevelWithoutData { ref level } if level == "EmptyArm"),
+        "expected ReferenceLevelWithoutData(\"EmptyArm\"), got {err_reml:?}"
+    );
+}
+
+#[test]
+fn f60a_run_blocked_honors_selected_pairs_and_names_missing_conditions() {
+    let mut gt = GroupedTable::new(SubcolumnMode::RawReplicates(2), 3, 4).expect("grouped table");
+    gt.data_sets[0].title = String::from("Ctrl");
+    gt.data_sets[1].title = String::from("Low");
+    gt.data_sets[2].title = String::from("High");
+    for r in 0..4 {
+        gt.row_titles[r] = format!("Run {}", r + 1);
+        let run_var = if r % 2 == 0 { -0.1 } else { 0.1 };
+        for s in 0..2 {
+            let jitter = if s == 0 { -0.2 } else { 0.2 };
+            gt.data_sets[0].cells[r][s] = Cell::number(10.0 + (r as f64) + jitter);
+            gt.data_sets[1].cells[r][s] = Cell::number(14.0 + (r as f64) + run_var + jitter);
+            gt.data_sets[2].cells[r][s] = Cell::number(20.0 + (r as f64) + jitter);
+        }
+    }
+    let sheet = DataSheet::new("rb-f60a", "RunBlocked F60a", TableArchetype::Grouped(gt.clone())).expect("sheet");
+
+    // 1. Selected pair [[1, 2]] compares `Low` vs `High` (diff = -6.0), NOT vs `Ctrl`.
+    let rs = run_kind(
+        &sheet,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+            multiplicity: curvebook_doc::MultiplicitySpec {
+                method: curvebook_doc::MultiplicityMethod::Bonferroni,
+                selected_pairs: Some(vec![(1, 2)]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+    )
+    .expect("selected_pairs run-blocked result");
+    assert_eq!(rs.pairwise_comparisons.len(), 1);
+    let pw = &rs.pairwise_comparisons[0];
+    assert_eq!((pw.group_a, pw.group_b), (1, 2));
+    assert_eq!((pw.label_a.as_str(), pw.label_b.as_str()), ("Low", "High"));
+    assert!((pw.estimate_diff.expect("diff") - (-6.0)).abs() < 1e-10, "expected Low - High = -6.0, got {:?}", pw.estimate_diff);
+    let tab = tab_by_id(&rs, "run-blocked-contrasts");
+    assert_eq!(tab.row_labels, vec!["Low - High"]);
+    assert!(tab.footnotes.iter().any(|f| f.contains("selected within-run contrast")), "footnotes={:?}", tab.footnotes);
+
+    // 2. Unselected column in `selected_pairs` fails naming the missing condition (`High`).
+    let anova_unsel = OneWayAnovaSpec {
+        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+        multiplicity: curvebook_doc::MultiplicitySpec {
+            method: curvebook_doc::MultiplicityMethod::Bonferroni,
+            selected_pairs: Some(vec![(0, 2)]),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut spec_unsel = curvebook_doc::AnalysisSpec::new("rb-f60a-unsel", "rb-f60a", AnalysisKind::OneWayAnova(anova_unsel.clone())).expect("spec");
+    spec_unsel.selected_data_sets = vec![0, 1];
+    let err_unsel = curvebook_stats_anova::run_one_way_anova(&sheet, &spec_unsel, &anova_unsel).expect_err("unselected pair member must fail");
+    assert!(matches!(err_unsel, StatsError::ReferenceLevelWithoutData { ref level } if level == "High"), "{err_unsel:?}");
+
+    // 3. Excluded column in `selected_pairs` fails naming the excluded condition (`High`).
+    let mut gt_excl = gt;
+    for r in 0..4 {
+        for s in 0..2 {
+            gt_excl.data_sets[2].cells[r][s].excluded = true;
+        }
+    }
+    let sheet_excl = DataSheet::new("rb-f60a-excl", "RunBlocked F60a Excl", TableArchetype::Grouped(gt_excl)).expect("sheet_excl");
+    let err_excl = run_kind(&sheet_excl, AnalysisKind::OneWayAnova(anova_unsel)).expect_err("excluded pair member must fail");
+    assert!(matches!(err_excl, StatsError::ReferenceLevelWithoutData { ref level } if level == "High"), "{err_excl:?}");
+
+    // 4. Poisoned/OOB column in `selected_pairs` fails with InvalidParameter(selected_pairs).
+    let poison = curvebook_doc::MAX_DATA_SETS + 1;
+    let err_poison = run_kind(
+        &sheet,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+            multiplicity: curvebook_doc::MultiplicitySpec {
+                method: curvebook_doc::MultiplicityMethod::Bonferroni,
+                selected_pairs: Some(vec![(0, poison)]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+    )
+    .expect_err("poisoned pair member must fail");
+    assert!(
+        matches!(err_poison, StatsError::InvalidParameter { name: "selected_pairs", value } if (value - poison as f64).abs() < 1e-12),
+        "{err_poison:?}"
+    );
+}

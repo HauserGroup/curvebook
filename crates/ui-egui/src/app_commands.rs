@@ -778,6 +778,10 @@ impl UiApp {
     pub fn sync_views(&mut self) {
         self.grid.import.path_policy = self.session.path_policy().clone();
         let doc = self.session.document();
+        self.shell.grid.formula_bar.sync_with_document(doc);
+        if !self.shell.grid.formula_bar.active && self.shell.focus_widget_id.as_deref() == Some("formula_bar.input") {
+            self.shell.focus_widget_id = None;
+        }
         self.shell.nav.sync_from_document(doc);
         self.shell.split.sync_pin_invariants(doc);
         let qs_key: QuickStatsSyncKey = (

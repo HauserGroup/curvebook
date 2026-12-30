@@ -1236,3 +1236,57 @@ fn non_rejecting_statistical_checklists_emit_info_not_pass() {
         );
     }
 }
+
+#[test]
+fn f59d_mv_two_group_honors_pinned_level_numbering_and_rejects_missing_or_extra_levels() {
+    use curvebook_doc::{AnalysisSpec, LevelNumbering, LevelOrderKind, LevelOrderSpec, MultipleVariablesTable, SheetId, TableArchetype};
+
+    let mut mv = MultipleVariablesTable::new(2, 6).unwrap();
+    mv.variables[0].title = String::from("Group");
+    mv.variables[0].lock_role(VariableRole::Categorical);
+    mv.variables[0].level_order = LevelOrderSpec { order: LevelOrderKind::Alphabetical, reversed: false };
+    mv.variables[1].title = String::from("Response");
+    for (r, (g, y)) in [("Alpha", 10.0), ("Alpha", 11.0), ("Alpha", 12.0), ("Zeta", 20.0), ("Zeta", 21.0), ("Zeta", 22.0)].into_iter().enumerate() {
+        mv.variables[0].cells[r] = Cell::text(g);
+        mv.variables[1].cells[r] = Cell::number(y);
+    }
+    let sheet = DataSheet::new(SheetId::new("mv-tg-pin"), "MV TG Pin", TableArchetype::MultipleVariables(mv.clone())).unwrap();
+    let tg = TwoGroupSpec { method: TwoGroupMethod::UnpairedT, mv_group_column: Some(0), mv_response_column: Some(1), ..Default::default() };
+
+    // Alphabetical order would place Alpha first (A - B = 11 - 21 = -10, t < 0). Pinning [Zeta, Alpha] flips to +10 (t > 0).
+    let unpinned_spec = AnalysisSpec::new(SheetId::new("res-tg-u"), sheet.id.clone(), AnalysisKind::TwoGroupComparison(tg.clone())).unwrap();
+    let unpinned_t =
+        curvebook_stats::run_analysis(&sheet, &unpinned_spec).expect("unpinned MV two-group").lookup_scalar("t", None).expect("t scalar");
+    assert!(unpinned_t < 0.0, "expected negative t for Alpha - Zeta, got {unpinned_t}");
+    let mut spec = AnalysisSpec::new(SheetId::new("res-tg"), sheet.id.clone(), AnalysisKind::TwoGroupComparison(tg)).unwrap();
+    spec.level_numbering = vec![LevelNumbering::single(0, vec![String::from("Zeta"), String::from("Alpha")])];
+    let res = curvebook_stats::run_analysis(&sheet, &spec).expect("pinned MV two-group must succeed");
+    assert_eq!(res.tabs[0].column_headers, vec![String::from("Zeta vs. Alpha")]);
+    let pinned_t = res.lookup_scalar("t", None).expect("t scalar");
+    assert_close(pinned_t, -unpinned_t, 1e-12, "pinned [Zeta, Alpha] t statistic");
+
+    // Excluding all rows of pinned level `Zeta` returns `InvalidParameter { name: "mv_group_level", value: 0.0 }`.
+    let mut mv_miss = mv.clone();
+    for r in 3..6 {
+        mv_miss.variables[0].cells[r].excluded = true;
+    }
+    let sh_miss = DataSheet::new(SheetId::new("mv-tg-miss"), "MV TG Miss", TableArchetype::MultipleVariables(mv_miss)).unwrap();
+    let err_miss = curvebook_stats::run_analysis(&sh_miss, &spec).expect_err("missing pinned level must fail");
+    assert!(matches!(err_miss, StatsError::InvalidParameter { name: "mv_group_level", value } if value == 0.0), "{err_miss:?}");
+
+    // Excluding all RESPONSE cells for pinned level `Zeta` also fails with `mv_group_level`.
+    let mut mv_resp_miss = mv.clone();
+    for r in 3..6 {
+        mv_resp_miss.variables[1].cells[r].excluded = true;
+    }
+    let sh_resp_miss = DataSheet::new(SheetId::new("mv-tg-rmiss"), "MV TG RMiss", TableArchetype::MultipleVariables(mv_resp_miss)).unwrap();
+    let err_rmiss = curvebook_stats::run_analysis(&sh_resp_miss, &spec).expect_err("0 active response obs for pinned level must fail");
+    assert!(matches!(err_rmiss, StatsError::InvalidParameter { name: "mv_group_level", value } if value == 0.0), "{err_rmiss:?}");
+
+    // Adding a 3rd active group level alongside both pinned levels fails with `DimensionMismatch { expected: 2, actual: 3 }`.
+    let mut mv_extra = mv;
+    mv_extra.variables[0].cells[5] = Cell::text("Gamma");
+    let sh_extra = DataSheet::new(SheetId::new("mv-tg-extra"), "MV TG Extra", TableArchetype::MultipleVariables(mv_extra)).unwrap();
+    let err_extra = curvebook_stats::run_analysis(&sh_extra, &spec).expect_err("3rd active group must fail");
+    assert!(matches!(err_extra, StatsError::DimensionMismatch { expected: 2, actual: 3 }), "{err_extra:?}");
+}

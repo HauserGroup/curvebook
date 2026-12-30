@@ -243,6 +243,24 @@ pub(in crate::egui_shell) fn column_titles_for_draft(doc: &ProjectDocument, src_
     }
 }
 
+/// Column titles indexed from `X = 0`, `Y0 = 1`, ... on `XyTable` (matching `PassingBablok` and
+/// `Multivariate` analyses); identical to [`column_titles_for_draft`] on all other archetypes.
+pub(in crate::egui_shell) fn xy_with_x_column_titles(doc: &ProjectDocument, src_id: Option<&SheetId>) -> Vec<String> {
+    if let Some(ds) = src_id.and_then(|id| doc.resolve_source_data_sheet(id))
+        && let TableArchetype::Xy(xy) = &ds.archetype
+    {
+        let mut titles = Vec::with_capacity(1 + xy.data_sets.len());
+        let x_title = xy.x_title.trim();
+        titles.push(if x_title.is_empty() { String::from("X") } else { x_title.to_owned() });
+        for (i, col) in xy.data_sets.iter().enumerate() {
+            let t = col.title.trim();
+            titles.push(if t.is_empty() { format!("Y{}", i + 1) } else { t.to_owned() });
+        }
+        return titles;
+    }
+    column_titles_for_draft(doc, src_id)
+}
+
 pub(super) fn tab_label(locale: &str, tab: AnovaModalTab) -> &str {
     match tab {
         AnovaModalTab::ExperimentalDesign => tr(locale, "stat_params.tab.experimental_design"),

@@ -1,5 +1,6 @@
 //! Reactive `Data -> Analysis -> Graph -> Layout` topological DAG and deterministic recalculation.
 
+mod error_context;
 mod fingerprint;
 mod links;
 mod normalisation;

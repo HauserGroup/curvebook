@@ -3,10 +3,13 @@
 mod col_plan;
 mod impact;
 mod remap_analysis;
+mod remap_cross_archetype;
 mod remap_delete_col;
 mod remap_graph;
 mod remap_results;
 mod remap_rows;
+#[cfg(test)]
+mod tests;
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
@@ -22,13 +25,16 @@ use serde_json::json;
 use self::col_plan::ColMapTarget;
 pub(crate) use self::col_plan::ConversionColPlan;
 use self::impact::{ConversionImpact, build_enriched_conversion_preview, plan_conversion_impacts, preserve_mappable_incoming_links};
-use self::remap_analysis::{POISON_COL_SENTINEL, analysis_references_sheet, poison_analysis_spec_oob};
-pub(crate) use self::remap_analysis::{SourceRemapMeta, remap_analysis_spec_for_conversion};
+pub(crate) use self::remap_analysis::{POISON_COL_SENTINEL, SourceRemapMeta, remap_analysis_spec_for_conversion};
+use self::remap_analysis::{analysis_references_sheet, poison_analysis_spec_oob};
 use self::remap_delete_col::remap_analysis_spec_for_delete_columns;
 use self::remap_graph::{ConvertedSheetBounds, graph_references_sheet};
-pub(crate) use self::remap_graph::{GraphRemapContext, remap_embedded_result_table_rows, remap_graph_spec_for_conversion};
+pub(crate) use self::remap_graph::{
+    GraphRemapContext, graph_references_sheet_or_results, remap_embedded_result_table_rows, remap_graph_spec_for_conversion,
+    remap_layout_live_tables_for_col_plan,
+};
 use self::remap_results::{moved_number, numbers_values_by_column, renumber_frozen_result};
-pub(crate) use self::remap_rows::{PreselectedCells, RowMap, remap_dependents_for_row_edit};
+pub(crate) use self::remap_rows::{PreselectedCells, RowMap, remap_dependents_for_row_edit, remap_dependents_for_row_edit_with_source};
 use super::super::Ctx;
 use super::super::helpers::{bad_input, ensure_sheet_not_frozen, parse_sheet_id};
 use super::super::project::recalculate_dirty_with_links_and_warnings;
@@ -417,6 +423,7 @@ pub(crate) fn derive_transform_output_col_plan(
         x_injected_at_col0: injected_col0_at_out,
         preserves_cell_shape: parent_plan.preserves_cell_shape && !injected_col0_at_out,
         transposes_row_subcol: parent_plan.transposes_row_subcol,
+        drop_stale_annotations_on_unmappable: parent_plan.drop_stale_annotations_on_unmappable,
         target_table_kind: output_kind,
         converted_col_count: new_out_sources.len(),
     })
@@ -424,7 +431,22 @@ pub(crate) fn derive_transform_output_col_plan(
 
 pub(crate) fn sheet_has_downstream_dependents(doc: &ProjectDocument, sheet_id: &SheetId) -> bool {
     doc.result_sheets.iter().any(|rs| !rs.is_imported() && analysis_references_sheet(&rs.analysis, sheet_id))
-        || doc.graph_sheets.iter().any(|gs| graph_references_sheet(&gs.spec, sheet_id))
+        || doc.graph_sheets.iter().any(|gs| graph_references_sheet_or_results(&gs.spec, sheet_id, &doc.result_sheets))
+        || doc.layout_sheets.iter().any(|ls| {
+            ls.spec
+                .items
+                .iter()
+                .any(|item| matches!(item, curvebook_doc::LayoutItem::LiveTable { source_sheet_id, .. } if source_sheet_id == sheet_id))
+        })
+        || doc.data_sheets.iter().any(|other| {
+            other.id != *sheet_id
+                && other.linked_regions.iter().any(|region| {
+                    matches!(
+                        &region.spec.source,
+                        LinkSource::InternalSheet { sheet_id: src_id, kind: InternalLinkKind::DataSheet, .. } if src_id == sheet_id
+                    )
+                })
+        })
 }
 
 pub(super) fn remap_result_and_graph_dependents(
@@ -585,10 +607,12 @@ fn remap_result_and_graph_dependents_impl(
         let graph_ctx =
             GraphRemapContext { converted_bounds: curr_bounds.as_ref(), result_sheets: &doc.result_sheets, source_row_count: curr_meta.row_count };
         for gs in &mut doc.graph_sheets {
-            if graph_references_sheet(&gs.spec, &curr_id) {
+            if graph_references_sheet_or_results(&gs.spec, &curr_id, graph_ctx.result_sheets) {
                 remap_graph_spec_for_conversion(&mut gs.spec, &curr_id, &curr_plan, &graph_ctx, &mut warnings, &gs.id);
             }
         }
+        let sheet_override = if curr_id == *target_sheet_id { converted_sheet_override } else { None };
+        remap_layout_live_tables_for_col_plan(doc, &curr_id, &curr_plan, &curr_meta, sheet_override, &mut warnings);
 
         for (child_id, child_plan, child_meta, child_bounds) in next_children {
             if visited.insert(child_id.clone()) {
@@ -700,6 +724,7 @@ fn dataset_title_col_plan(before: &DataSheet, after: &DataSheet) -> Option<Conve
         x_injected_at_col0: false,
         preserves_cell_shape: true,
         transposes_row_subcol: false,
+        drop_stale_annotations_on_unmappable: false,
         target_table_kind: after.kind(),
         converted_col_count: new.len(),
     })
@@ -752,7 +777,11 @@ pub(crate) fn remap_dependents_of_unfrozen_result(doc: &mut ProjectDocument, id:
 }
 
 /// Carry positional analysis and graph references across a permutation or column/row change of a
-/// pivot or refreshed linked table.
+/// pivot or refreshed linked table (`F26`/`F33`).
+///
+/// Note that during pivot recalculation (`dag/recalc.rs`), `analyzable_data` is temporarily taken
+/// off `id` before this hook runs, so we pass `after`'s shape and `before`'s row titles explicitly
+/// to [`remap_dependents_for_row_edit_with_source`].
 pub(crate) fn remap_pivot_dataset_order(doc: &mut ProjectDocument, id: &SheetId, before: &DataSheet, after: &DataSheet) {
     if !same_dataset_titles(before, after)
         && let Some(plan) = dataset_title_col_plan(before, after)
@@ -760,36 +789,228 @@ pub(crate) fn remap_pivot_dataset_order(doc: &mut ProjectDocument, id: &SheetId,
         let source_meta = SourceRemapMeta::from_data_sheet(before);
         let _ = remap_result_and_graph_dependents(doc, id, &plan, &source_meta, Some(after));
     }
-    if let Some(row_map) = row_title_row_map(before, after) {
+    if let Some(row_map) = row_title_replace_row_map(before, after) {
         let mut warnings = Vec::new();
-        let _ = remap_dependents_for_row_edit(doc, id, &row_map, &mut warnings);
+        let root_meta = (after.kind(), after.archetype.column_count(), sheet_row_titles(&before.archetype).to_vec());
+        let _ = remap_dependents_for_row_edit_with_source(doc, id, Some(root_meta), &row_map, &mut warnings);
     }
 }
 
-/// Remap downstream analyses and graphs when `table.importCsv` (`replace: true`) replaces an
-/// existing `DataSheet` with a new sheet of the same [`TableKind`] (`F25`).
+/// Build a `RowMap::Permute`, `RowMap::Delete`, or `RowMap::Insert` matching unique non-empty row
+/// titles from `before` to `after` (used by `table.importCsv { replace: true }` `F14` and pivot
+/// row-factor edits `F33`).
+fn row_title_replace_row_map(before: &DataSheet, after: &DataSheet) -> Option<RowMap> {
+    if let Some(perm) = row_title_row_map(before, after) {
+        return Some(perm);
+    }
+    let old_n = before.archetype.row_count();
+    let new_n = after.archetype.row_count();
+    if old_n == 0 || new_n == 0 || new_n == old_n {
+        return None;
+    }
+    let old_t = sheet_row_titles(&before.archetype);
+    let new_t = sheet_row_titles(&after.archetype);
+    let (Some(old_slice), Some(new_slice)) = (old_t.get(..old_n), new_t.get(..new_n)) else {
+        return None;
+    };
+    if new_n > old_n {
+        let mut new_idx: BTreeMap<&str, usize> = BTreeMap::new();
+        for (idx, t) in new_slice.iter().enumerate() {
+            let trimmed = t.trim();
+            if trimmed.is_empty() || new_idx.insert(trimmed, idx).is_some() {
+                return None;
+            }
+        }
+        let mut mapped = Vec::with_capacity(old_n);
+        let mut seen_old = HashSet::with_capacity(old_n);
+        for t in old_slice {
+            let trimmed = t.trim();
+            if trimmed.is_empty() || !seen_old.insert(trimmed) {
+                return None;
+            }
+            mapped.push(*new_idx.get(trimmed)?);
+        }
+        let count = new_n - old_n;
+        let start_row = mapped.iter().enumerate().find_map(|(old_r, &new_r)| (new_r != old_r).then_some(old_r)).unwrap_or(old_n);
+        let is_contiguous_insert =
+            mapped.iter().enumerate().all(|(old_r, &new_r)| if old_r < start_row { new_r == old_r } else { new_r == old_r + count });
+        return is_contiguous_insert.then_some(RowMap::Insert { start_row, count, old_rows: old_n });
+    }
+    let mut old_idx: BTreeMap<&str, usize> = BTreeMap::new();
+    for (idx, t) in old_slice.iter().enumerate() {
+        let trimmed = t.trim();
+        if trimmed.is_empty() || old_idx.insert(trimmed, idx).is_some() {
+            return None;
+        }
+    }
+    let mut kept_old_indices = Vec::with_capacity(new_n);
+    let mut seen_new = HashSet::with_capacity(new_n);
+    for t in new_slice {
+        let trimmed = t.trim();
+        if trimmed.is_empty() || !seen_new.insert(trimmed) {
+            return None;
+        }
+        let &oi = old_idx.get(trimmed)?;
+        if kept_old_indices.last().is_some_and(|&prev| oi <= prev) {
+            return None;
+        }
+        kept_old_indices.push(oi);
+    }
+    let deleted_rows_sorted: Vec<usize> = (0..old_n).filter(|r| kept_old_indices.binary_search(r).is_err()).collect();
+    (!deleted_rows_sorted.is_empty()).then_some(RowMap::Delete { deleted_rows_sorted, old_rows: old_n })
+}
+
+/// Reject `table.importCsv { replace: true }` when a frozen downstream `DataSheet` has an outbound
+/// live link targeting `id` that would break or shift under the replacement (`F14`).
+pub(crate) fn validate_outbound_links_before_replace_import(
+    doc: &ProjectDocument,
+    id: &SheetId,
+    before: &DataSheet,
+    after: &DataSheet,
+) -> Result<(), EngineError> {
+    let same_kind = before.kind() == after.kind();
+    let plan_opt = same_kind.then(|| ConversionColPlan::between_same_kind_sheets(before, after).0);
+    ensure_no_frozen_downstream_link_matching(doc, id, |_, region| {
+        let LinkSource::InternalSheet { sheet_id: src_id, kind: InternalLinkKind::DataSheet, range, .. } = &region.spec.source else {
+            return false;
+        };
+        if src_id != id {
+            return false;
+        }
+        match plan_opt.as_ref() {
+            None => true,
+            Some(plan) => match plan.map_source_range(*range) {
+                Ok(mapped) => mapped != *range,
+                Err(_) => true,
+            },
+        }
+    })
+}
+
+fn update_outbound_live_links_after_replace_import(
+    doc: &mut ProjectDocument,
+    id: &SheetId,
+    plan_opt: Option<&ConversionColPlan>,
+    warnings: &mut Vec<String>,
+) {
+    for other in &mut doc.data_sheets {
+        if other.id == *id {
+            continue;
+        }
+        let other_id = other.id.clone();
+        other.linked_regions.retain_mut(|region| {
+            let LinkSource::InternalSheet { sheet_id: src_id, kind: InternalLinkKind::DataSheet, range, .. } = &mut region.spec.source else {
+                return true;
+            };
+            if src_id != id {
+                return true;
+            }
+            let Some(plan) = plan_opt else {
+                warnings.push(format!("Detached live link `{}` on `{other_id}` because replacing `{id}` changed its table archetype", region.id));
+                return false;
+            };
+            if is_identity_col_plan(plan) {
+                return true;
+            }
+            match plan.map_source_range(*range) {
+                Ok(mapped) => {
+                    *range = mapped;
+                    true
+                }
+                Err(reason) => {
+                    warnings.push(format!("Detached live link `{}` on `{other_id}` after replacing `{id}`: {reason}", region.id));
+                    false
+                }
+            }
+        });
+    }
+}
+
+/// Remap downstream analyses, graphs, layouts, and outbound live links when `table.importCsv`
+/// (`replace: true`) replaces an existing `DataSheet` (`F25`, `F14`).
 ///
-/// Matches columns by unique title first via [`ConversionColPlan::between_same_kind_sheets`],
-/// falls back to positional matching only when titles do not match, and returns explicit warnings
-/// whenever positional fallback or column-count changes occur.
+/// For same-kind replacements, matches columns by unique title first via
+/// [`ConversionColPlan::between_same_kind_sheets`] (preserving `#747` F25 positional fallback),
+/// remaps row-title permutations/deletions via `remap_dependents_for_row_edit`, and updates
+/// outbound live links. For archetype-changing replacements, invalidates/remaps dependent
+/// analyses, graphs, layouts, and detaches incompatible outbound live links with clear warnings.
 pub(crate) fn remap_dependents_after_replace_import(doc: &mut ProjectDocument, id: &SheetId, before: &DataSheet, after: &DataSheet) -> Vec<String> {
     if !sheet_has_downstream_dependents(doc, id) {
         return Vec::new();
     }
     if before.kind() != after.kind() {
-        return vec![format!(
-            "Replacing `{}` changed its table archetype from {} to {}; check dependent analyses and graphs",
+        let mut warnings = vec![format!(
+            "Replacing `{}` changed its table archetype from {} to {}; dependent analyses, graphs, and live links were invalidated or detached",
             id.as_str(),
             before.kind().label(),
             after.kind().label()
         )];
+        update_outbound_live_links_after_replace_import(doc, id, None, &mut warnings);
+        let plan = ConversionColPlan {
+            cols: vec![ColMapTarget::Unmappable; before.archetype.column_count()],
+            x_injected_at_col0: false,
+            preserves_cell_shape: false,
+            transposes_row_subcol: false,
+            drop_stale_annotations_on_unmappable: true,
+            target_table_kind: after.kind(),
+            converted_col_count: after.archetype.column_count(),
+        };
+        let source_meta = SourceRemapMeta::from_data_sheet(before);
+        warnings.extend(remap_result_and_graph_dependents(doc, id, &plan, &source_meta, Some(after)));
+        return warnings;
     }
     let (plan, mut warnings) = ConversionColPlan::between_same_kind_sheets(before, after);
+    update_outbound_live_links_after_replace_import(doc, id, Some(&plan), &mut warnings);
     if !is_identity_col_plan(&plan) {
         let source_meta = SourceRemapMeta::from_data_sheet(before);
         warnings.extend(remap_result_and_graph_dependents(doc, id, &plan, &source_meta, Some(after)));
     }
+    if let Some(row_map) = row_title_replace_row_map(before, after)
+        && let Err(err) = remap_dependents_for_row_edit(doc, id, &row_map, &mut warnings)
+    {
+        warnings.push(format!("Replacing `{}` changed row order in a way that could not preserve all baseline windows: {err}", id.as_str()));
+    }
     warnings
+}
+
+/// Remap downstream dependents when one or more columns are appended to `target_sheet_id`
+/// (e.g. `PlacementMode::AppendColumns` on `table.importCsv`, `F14`).
+pub(crate) fn remap_dependents_on_append_columns(
+    doc: &mut ProjectDocument,
+    target_sheet_id: &SheetId,
+    table_kind: TableKind,
+    old_cols: usize,
+    new_cols: usize,
+    source_meta: &SourceRemapMeta,
+) -> Vec<String> {
+    if new_cols <= old_cols {
+        return Vec::new();
+    }
+    let has_unselected_row_t = !matches!(table_kind, TableKind::Grouped | TableKind::Xy)
+        && doc
+            .result_sheets
+            .iter()
+            .any(|rs| !rs.frozen && rs.analysis.selected_data_sets.is_empty() && matches!(rs.analysis.kind, AnalysisKind::MultipleRowTTests(_)));
+    let has_xy_default_ba = table_kind == TableKind::Xy
+        && old_cols == 1
+        && doc
+            .result_sheets
+            .iter()
+            .any(|rs| !rs.frozen && matches!(&rs.analysis.kind, AnalysisKind::BlandAltman(ba) if ba.xy_compare_x_vs_y.is_none()));
+    if table_kind != TableKind::Grouped && !has_unselected_row_t && !has_xy_default_ba {
+        return Vec::new();
+    }
+    let cols = (0..old_cols).map(ColMapTarget::Exact).collect();
+    let plan = ConversionColPlan {
+        cols,
+        x_injected_at_col0: false,
+        preserves_cell_shape: true,
+        transposes_row_subcol: false,
+        drop_stale_annotations_on_unmappable: false,
+        target_table_kind: table_kind,
+        converted_col_count: new_cols,
+    };
+    remap_result_and_graph_dependents(doc, target_sheet_id, &plan, source_meta, None)
 }
 
 /// Remap downstream analyses and graphs when a linked `DataSheet`'s columns or row titles shifted
@@ -818,7 +1039,14 @@ pub(crate) fn remap_dependents_on_insert_column(
             .result_sheets
             .iter()
             .any(|rs| !rs.frozen && rs.analysis.selected_data_sets.is_empty() && matches!(rs.analysis.kind, AnalysisKind::MultipleRowTTests(_)));
-    if insert_idx > existing_cols || (insert_idx == existing_cols && table_kind != TableKind::Grouped && !has_unselected_row_t) {
+    let has_xy_default_ba = table_kind == TableKind::Xy
+        && existing_cols == 1
+        && doc
+            .result_sheets
+            .iter()
+            .any(|rs| !rs.frozen && matches!(&rs.analysis.kind, AnalysisKind::BlandAltman(ba) if ba.xy_compare_x_vs_y.is_none()));
+    if insert_idx > existing_cols || (insert_idx == existing_cols && table_kind != TableKind::Grouped && !has_unselected_row_t && !has_xy_default_ba)
+    {
         return Vec::new();
     }
     let cols = (0..existing_cols).map(|c| ColMapTarget::Exact(if c >= insert_idx { c.saturating_add(1) } else { c })).collect();
@@ -827,6 +1055,7 @@ pub(crate) fn remap_dependents_on_insert_column(
         x_injected_at_col0: false,
         preserves_cell_shape: true,
         transposes_row_subcol: false,
+        drop_stale_annotations_on_unmappable: false,
         target_table_kind: table_kind,
         converted_col_count: existing_cols.saturating_add(1),
     };
@@ -862,6 +1091,7 @@ pub(crate) fn remap_dependents_on_delete_column(
         x_injected_at_col0: false,
         preserves_cell_shape: true,
         transposes_row_subcol: false,
+        drop_stale_annotations_on_unmappable: false,
         target_table_kind: table_kind,
         converted_col_count: remaining_cols,
     };

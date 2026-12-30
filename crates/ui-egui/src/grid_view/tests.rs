@@ -349,3 +349,142 @@ fn copying_a_large_ctrl_click_selection_keeps_columns_aligned() {
     assert_eq!(lines[2], "\t10002\t20002\t30002\t");
     assert_eq!(lines[5], "5\t10005\t20005\t30005\t50005");
 }
+
+#[test]
+fn formula_bar_tracks_insert_rename_and_invalidates_deleted_column() {
+    use crate::UiApp;
+    use crate::grid_view::commit_formula_bar;
+    use curvebook_engine::Session;
+    use serde_json::json;
+
+    let mut mv = MultipleVariablesTable::new(2, 3).unwrap();
+    mv.variables[0].title = String::from("Dose");
+    mv.variables[1].title = String::from("Calc");
+    for r in 0..3 {
+        mv.variables[0].cells[r] = Cell::number((r + 1) as f64);
+    }
+    let ds = DataSheet::new("mv-fb", "MV", TableArchetype::MultipleVariables(mv)).unwrap();
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds).unwrap();
+    doc.active_sheet_id = Some("mv-fb".into());
+    let mut app = UiApp::from_session(Session::from_document(doc));
+
+    // 1. Open formula bar on col 1 ("Calc"), then insert a leading column at col 0 -> follows to col 2.
+    {
+        let doc_ref = app.session.document();
+        let sheet = doc_ref.data_sheet(&"mv-fb".into()).unwrap();
+        app.shell.grid.formula_bar.open_for_column(sheet, 1, Some(doc_ref));
+        app.shell.grid.formula_bar.set_input("= Dose * 2", None, doc_ref);
+    }
+    app.execute_command("table.insertColumn", json!({ "sheet_id": "mv-fb", "at_col": 0, "title": "Batch" })).expect("insert col 0");
+    assert!(app.grid.formula_bar.active);
+    assert_eq!(app.grid.formula_bar.target_column, Some(2));
+    assert_eq!(app.grid.formula_bar.target_title, "Calc");
+    commit_formula_bar(&mut app).expect("commit after insertColumn");
+    let TableArchetype::MultipleVariables(mv1) = &app.document().data_sheet(&"mv-fb".into()).unwrap().archetype else {
+        panic!("expected MV");
+    };
+    assert!(matches!(mv1.variables[1].source, curvebook_doc::VariableSource::Entered), "Dose (col 1) must stay untouched");
+    assert!(matches!(mv1.variables[2].source, curvebook_doc::VariableSource::Calculated { .. }), "Calc (col 2) must receive formula");
+    assert_eq!(mv1.variables[2].cells[0].active_number(), Some(2.0));
+
+    // 2. Open on col 2 ("Calc"), rename col 2 -> "Scaled", commit -> must keep renamed title "Scaled".
+    {
+        let doc_ref = app.session.document();
+        let sheet = doc_ref.data_sheet(&"mv-fb".into()).unwrap();
+        app.shell.grid.formula_bar.open_for_column(sheet, 2, Some(doc_ref));
+        app.shell.grid.formula_bar.set_input("= Dose * 3", None, doc_ref);
+    }
+    app.execute_command("table.setTitles", json!({ "sheet_id": "mv-fb", "col": 2, "title": "Scaled" })).expect("rename col 2");
+    assert_eq!(app.grid.formula_bar.target_title, "Scaled");
+    commit_formula_bar(&mut app).expect("commit after rename");
+    let TableArchetype::MultipleVariables(mv2) = &app.document().data_sheet(&"mv-fb".into()).unwrap().archetype else {
+        panic!("expected MV");
+    };
+    assert_eq!(mv2.variables[2].title, "Scaled");
+    assert_eq!(mv2.variables[2].cells[0].active_number(), Some(3.0));
+
+    // 3. Open on col 2 ("Scaled"), delete col 2 -> formula bar invalidates and commit fails safely.
+    {
+        let doc_ref = app.session.document();
+        let sheet = doc_ref.data_sheet(&"mv-fb".into()).unwrap();
+        app.shell.grid.formula_bar.open_for_column(sheet, 2, Some(doc_ref));
+        app.shell.grid.formula_bar.set_input("= Dose * 4", None, doc_ref);
+    }
+    app.execute_command("table.deleteColumns", json!({ "sheet_id": "mv-fb", "cols": [2] })).expect("delete col 2");
+    assert!(!app.grid.formula_bar.active, "deleting targeted column must cancel formula bar");
+    assert!(commit_formula_bar(&mut app).is_err());
+}
+
+#[test]
+fn formula_bar_handles_unbound_sheet_duplicate_titles_and_name_input_edits() {
+    use crate::UiApp;
+    use crate::interaction::{UiInputEvent, ViewportMetrics, dispatch_ui_event};
+    use curvebook_doc::{SubcolumnMode, XyTable};
+    use curvebook_engine::Session;
+    use serde_json::json;
+
+    // 1. Unbound formula bar (target_sheet_id == None) must NOT be cancelled on XY sheet sync.
+    let xy = XyTable::new(SubcolumnMode::Single, 2, 3).unwrap();
+    let mut xy_doc = ProjectDocument::default();
+    xy_doc.add_data_sheet(DataSheet::new("xy-1", "XY", TableArchetype::Xy(xy)).unwrap()).unwrap();
+    xy_doc.active_sheet_id = Some("xy-1".into());
+    let mut xy_app = UiApp::from_session(Session::from_document(xy_doc));
+    let doc_snap = xy_app.document().clone();
+    xy_app.grid.formula_bar.active = true;
+    xy_app.grid.formula_bar.set_input("=ME", None, &doc_snap);
+    xy_app.grid.formula_bar.sync_with_document(&doc_snap);
+    assert!(xy_app.grid.formula_bar.active && xy_app.grid.formula_bar.input == "=ME");
+
+    // 2. Duplicate titles ["X", "X"] targeting col 1 -> deleting col 1 must cancel instead of retargeting col 0.
+    let mut mv_dup = MultipleVariablesTable::new(2, 2).unwrap();
+    mv_dup.variables[0].title = String::from("X");
+    mv_dup.variables[1].title = String::from("X");
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(DataSheet::new("mv-dup", "Dup", TableArchetype::MultipleVariables(mv_dup)).unwrap()).unwrap();
+    doc.active_sheet_id = Some("mv-dup".into());
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    {
+        let d = app.session.document();
+        let sheet = d.data_sheet(&"mv-dup".into()).unwrap();
+        app.shell.grid.formula_bar.open_for_column(sheet, 1, Some(d));
+    }
+    app.execute_command("table.deleteColumns", json!({ "sheet_id": "mv-dup", "cols": [1] })).expect("delete dup col 1");
+    assert!(!app.grid.formula_bar.active, "duplicate title deletion must cancel instead of jumping to col 0");
+
+    // 3. Untitled columns ["", ""] targeting col 1 -> deleting col 1 must cancel instead of retargeting col 0.
+    let mut mv_empty = MultipleVariablesTable::new(2, 2).unwrap();
+    mv_empty.variables[0].title.clear();
+    mv_empty.variables[1].title.clear();
+    let mut empty_doc = ProjectDocument::default();
+    empty_doc.add_data_sheet(DataSheet::new("mv-empty", "Empty", TableArchetype::MultipleVariables(mv_empty)).unwrap()).unwrap();
+    empty_doc.active_sheet_id = Some("mv-empty".into());
+    let mut empty_app = UiApp::from_session(Session::from_document(empty_doc));
+    {
+        let d = empty_app.session.document();
+        let sheet = d.data_sheet(&"mv-empty".into()).unwrap();
+        empty_app.shell.grid.formula_bar.open_for_column(sheet, 1, Some(d));
+    }
+    empty_app.execute_command("table.deleteColumns", json!({ "sheet_id": "mv-empty", "cols": [1] })).expect("delete untitled col 1");
+    assert!(!empty_app.grid.formula_bar.active, "untitled column deletion must cancel instead of jumping to col 0");
+
+    // 4. Typing into "mv_formula.name.input" marks target_title_edited = true so external renames keep user title.
+    let mut mv_name = MultipleVariablesTable::new(2, 2).unwrap();
+    mv_name.variables[0].title = String::from("Dose");
+    mv_name.variables[1].title = String::from("Calc");
+    let mut name_doc = ProjectDocument::default();
+    name_doc.add_data_sheet(DataSheet::new("mv-name", "MV", TableArchetype::MultipleVariables(mv_name)).unwrap()).unwrap();
+    name_doc.active_sheet_id = Some("mv-name".into());
+    let mut name_app = UiApp::from_session(Session::from_document(name_doc));
+    {
+        let d = name_app.session.document();
+        let sheet = d.data_sheet(&"mv-name".into()).unwrap();
+        name_app.shell.grid.formula_bar.open_for_column(sheet, 1, Some(d));
+    }
+    name_app.focus_widget_id = Some(String::from("mv_formula.name.input"));
+    dispatch_ui_event(&mut name_app, UiInputEvent::TextInput { text: String::from("MyCustom") }, ViewportMetrics::default()).expect("type name");
+    assert!(name_app.grid.formula_bar.target_title_edited);
+    assert_eq!(name_app.grid.formula_bar.target_title, "MyCustom");
+    name_app.execute_command("table.setTitles", json!({ "sheet_id": "mv-name", "col": 1, "title": "ExternalRename" })).expect("external rename");
+    assert_eq!(name_app.grid.formula_bar.target_title, "MyCustom", "external rename must not overwrite a title edited via mv_formula.name.input");
+}

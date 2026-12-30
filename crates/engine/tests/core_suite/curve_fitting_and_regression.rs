@@ -953,7 +953,7 @@ fn nonlinear_methods_report_separates_fixed_parameters_from_bounds() {
         assert!(
             fixed_sentence.contains("Bottom fixed at 0")
                 && fixed_sentence.contains("Top fixed to info constant 'MaxResp' from 'Assay Info'")
-                && fixed_sentence.contains("LogEC50 fixed per dataset (DS1 = -6)")
+                && fixed_sentence.contains("LogEC50 fixed per dataset (A = -6)")
                 && !fixed_sentence.contains("HillSlope"),
             "fixed sentence unexpected:\n{fixed_sentence}"
         );

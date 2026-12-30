@@ -473,7 +473,10 @@ pub(super) fn validate_selected_data_sets_for_sheet(source_ds: &DataSheet, spec:
     {
         return regression_fit::validate_nl_mv_group_selection(source_ds, mv, nl, &spec.selected_data_sets);
     }
-    let col_count = source_ds.archetype.column_count();
+    let col_count = match (&source_ds.archetype, &spec.kind) {
+        (TableArchetype::Xy(_), AnalysisKind::Multivariate(_)) => source_ds.archetype.column_count().saturating_add(1),
+        _ => source_ds.archetype.column_count(),
+    };
     for &idx in &spec.selected_data_sets {
         if idx >= col_count {
             return Err(bad_input(format!(
@@ -1105,4 +1108,42 @@ pub(super) fn apply_usize_field(params: &Value, key: &str, target: &mut usize) -
     }
     *target = parse_usize_json_value(v, key)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod xy_multivariate_selection_tests {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, Cell, DataSheet, MultivariateSpec, SubcolumnMode, TableArchetype, XyTable};
+
+    use super::validate_selected_data_sets_for_sheet;
+
+    #[test]
+    fn f34_xy_multivariate_selected_data_sets_allows_last_y_column_with_x_at_zero() {
+        let mut xy = XyTable::new(SubcolumnMode::Single, 2, 4).unwrap();
+        for r in 0..4 {
+            xy.x_cells[r][0] = Cell::number((r + 1) as f64);
+            xy.data_sets[0].cells[r][0] = Cell::number(10.0 + r as f64);
+            xy.data_sets[1].cells[r][0] = Cell::number(20.0 + (r as f64) * 2.0);
+        }
+        let ds = DataSheet::new("xy-mv-sel", "XY MV", TableArchetype::Xy(xy)).unwrap();
+        let mut spec = AnalysisSpec::new(
+            "res-pca",
+            "xy-mv-sel",
+            AnalysisKind::Multivariate(MultivariateSpec::Pca {
+                standardize: true,
+                parallel_analysis_seed: None,
+                pcr_outcome_column: None,
+                retention_rule: Default::default(),
+                emit_extra_matrices: false,
+            }),
+        )
+        .unwrap();
+        // XY table has 2 Y columns -> Multivariate indices are 0 = X, 1 = Y0, 2 = Y1.
+        spec.selected_data_sets = vec![0, 1, 2];
+        validate_selected_data_sets_for_sheet(&ds, &spec).expect("last Y column index 2 must be valid for XY Multivariate");
+
+        // Index 3 is out of range (only 1 + 2 = 3 variables exist).
+        spec.selected_data_sets = vec![0, 3];
+        let err = validate_selected_data_sets_for_sheet(&ds, &spec).expect_err("index 3 must be rejected");
+        assert!(err.message.contains("out of range"), "unexpected err: {}", err.message);
+    }
 }

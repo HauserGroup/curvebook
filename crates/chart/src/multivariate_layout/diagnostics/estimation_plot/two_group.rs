@@ -14,7 +14,9 @@ use super::super::scatter_common::{diag_circle_marker, emit_empty_diagnostic, em
 use super::super::{
     find_matching_result_where_checked, has_blocked_matching_result, resolve_analysis_source_data_sheet, resolve_source_data_sheet_checked,
 };
-use super::paired::{EstimationStatsTuple, extract_two_groups_from_sheet, retain_positive_lognormal_observations, summarize_paired_estimation};
+use super::paired::{
+    EstimationStatsTuple, TwoGroupExtractOpts, extract_two_groups_from_sheet, retain_positive_lognormal_observations, summarize_paired_estimation,
+};
 use super::shared::{
     BootstrapQuery, EffectMode, ObsPoint, effective_paired_lines, group_geom_mean_ci, group_mean_ci, group_median_ci, linked_trimmed_bootstrap,
     resolve_bootstrap_distribution, sanitize_ci_bounds, unpaired_diff_ci,
@@ -649,86 +651,150 @@ fn summarize_unpaired_estimation(
     }
 }
 
-fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> Option<EstimationData> {
-    let mut confidence = ConfidenceLevel::DEFAULT_95;
-    let mut linked_method: Option<TwoGroupMethod> = None;
-    let mut linked_boot_spec: Option<BootstrapCiSpec> = None;
-    let mut linked_res_opt: Option<&ResultSheet> = None;
-    let mut stat_paired: Option<bool> = None;
-    let mut welch = false;
-    let mut effect_mode = EffectMode::ArithmeticMeanDiff;
-    let mut trim_proportion = 0.20_f64;
-    let mut paired_trimmed_estimand = PairedTrimmedEstimand::default();
-    let mut preferred_cols: Option<(usize, usize)> = None;
-    let mut mv_group_col: Option<usize> = None;
-    let mut mv_resp_col: Option<usize> = None;
-    let mut source_ds: Option<&DataSheet> = None;
+struct TwoGroupLinkContext<'a> {
+    confidence: ConfidenceLevel,
+    linked_method: Option<TwoGroupMethod>,
+    linked_boot_spec: Option<BootstrapCiSpec>,
+    linked_res_opt: Option<&'a ResultSheet>,
+    stat_paired: Option<bool>,
+    welch: bool,
+    effect_mode: EffectMode,
+    trim_proportion: f64,
+    paired_trimmed_estimand: PairedTrimmedEstimand,
+    preferred_cols: Option<(usize, usize)>,
+    mv_group_col: Option<usize>,
+    mv_resp_col: Option<usize>,
+    linked_control_col: Option<usize>,
+    is_one_way_anova: bool,
+    source_ds: Option<&'a DataSheet>,
+}
 
-    let want_paired_lines = effective_paired_lines(graph);
-    let comp_mode = graph.spec.estimation.comparison_mode;
+fn resolve_two_group_link_context<'a>(
+    graph: &GraphSheet,
+    doc: &'a ProjectDocument,
+    want_paired_lines: bool,
+    comp_mode: EstimationComparisonMode,
+    warnings: &mut Vec<ChartWarning>,
+) -> Option<TwoGroupLinkContext<'a>> {
+    let mut ctx = TwoGroupLinkContext {
+        confidence: ConfidenceLevel::DEFAULT_95,
+        linked_method: None,
+        linked_boot_spec: None,
+        linked_res_opt: None,
+        stat_paired: None,
+        welch: false,
+        effect_mode: EffectMode::ArithmeticMeanDiff,
+        trim_proportion: 0.20,
+        paired_trimmed_estimand: PairedTrimmedEstimand::default(),
+        preferred_cols: None,
+        mv_group_col: None,
+        mv_resp_col: None,
+        linked_control_col: None,
+        is_one_way_anova: false,
+        source_ds: None,
+    };
 
-    if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, |r| matches!(r.analysis.kind, AnalysisKind::TwoGroupComparison(_)))
-        && let AnalysisKind::TwoGroupComparison(tg) = &res.analysis.kind
-    {
-        linked_res_opt = Some(res);
-        confidence = res.analysis.confidence_level;
-        linked_method = Some(tg.method);
-        linked_boot_spec = tg.bootstrap_ci;
-        trim_proportion = tg.trim_proportion;
-        paired_trimmed_estimand = tg.paired_trimmed_estimand;
-        let method_paired = tg.method.is_paired();
-        stat_paired = Some(method_paired);
-        if !method_paired && (want_paired_lines || comp_mode == EstimationComparisonMode::PairedRepeated) {
-            warnings.push(ChartWarning::new(
-                "paired_lines_ignored_for_unpaired_test",
-                format!("paired slope lines ignored because linked {:?} analysis is unpaired", tg.method),
-            ));
-        }
-        welch = matches!(tg.method, TwoGroupMethod::WelchT | TwoGroupMethod::LognormalWelchT);
-        effect_mode = match tg.method {
-            TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT | TwoGroupMethod::RatioPairedT => EffectMode::GeometricMeanRatio,
-            TwoGroupMethod::PairedSignTest | TwoGroupMethod::ShiftFunction => EffectMode::SampleMedianDiff,
-            TwoGroupMethod::MannWhitneyU | TwoGroupMethod::BrunnerMunzel | TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::KolmogorovSmirnov => {
-                EffectMode::HodgesLehmannMedianDiff
+    if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, |r| {
+        matches!(r.analysis.kind, AnalysisKind::TwoGroupComparison(_) | AnalysisKind::OneWayAnova(_))
+    }) {
+        ctx.confidence = res.analysis.confidence_level;
+        match &res.analysis.kind {
+            AnalysisKind::TwoGroupComparison(tg) => {
+                ctx.linked_res_opt = Some(res);
+                ctx.linked_method = Some(tg.method);
+                ctx.linked_boot_spec = tg.bootstrap_ci;
+                ctx.trim_proportion = tg.trim_proportion;
+                ctx.paired_trimmed_estimand = tg.paired_trimmed_estimand;
+                let method_paired = tg.method.is_paired();
+                ctx.stat_paired = Some(method_paired);
+                if !method_paired && (want_paired_lines || comp_mode == EstimationComparisonMode::PairedRepeated) {
+                    warnings.push(ChartWarning::new(
+                        "paired_lines_ignored_for_unpaired_test",
+                        format!("paired slope lines ignored because linked {:?} analysis is unpaired", tg.method),
+                    ));
+                }
+                ctx.welch = matches!(tg.method, TwoGroupMethod::WelchT | TwoGroupMethod::LognormalWelchT);
+                ctx.effect_mode = match tg.method {
+                    TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT | TwoGroupMethod::RatioPairedT => {
+                        EffectMode::GeometricMeanRatio
+                    }
+                    TwoGroupMethod::PairedSignTest | TwoGroupMethod::ShiftFunction => EffectMode::SampleMedianDiff,
+                    TwoGroupMethod::MannWhitneyU
+                    | TwoGroupMethod::BrunnerMunzel
+                    | TwoGroupMethod::WilcoxonSignedRank
+                    | TwoGroupMethod::KolmogorovSmirnov => EffectMode::HodgesLehmannMedianDiff,
+                    TwoGroupMethod::YuenT | TwoGroupMethod::PairedYuenT => EffectMode::TrimmedMeanDiff,
+                    TwoGroupMethod::UnpairedT
+                    | TwoGroupMethod::WelchT
+                    | TwoGroupMethod::PairedT
+                    | TwoGroupMethod::OneSampleT { .. }
+                    | TwoGroupMethod::OneSampleWilcoxon { .. }
+                    | TwoGroupMethod::OneSampleRatioT { .. } => EffectMode::ArithmeticMeanDiff,
+                };
+                if matches!(tg.method, TwoGroupMethod::KolmogorovSmirnov) {
+                    warnings.push(ChartWarning::notice(
+                        "estimation_plot_ks_median_shift",
+                        "Kolmogorov-Smirnov tests distributional equality; floating difference axis displays Hodges-Lehmann median shift",
+                    ));
+                }
+                ctx.mv_group_col = tg.mv_group_column;
+                ctx.mv_resp_col = tg.mv_response_column;
+                if let [a, b, ..] = res.analysis.selected_data_sets.as_slice() {
+                    ctx.preferred_cols = Some((*a, *b));
+                }
             }
-            TwoGroupMethod::YuenT | TwoGroupMethod::PairedYuenT => EffectMode::TrimmedMeanDiff,
-            TwoGroupMethod::UnpairedT
-            | TwoGroupMethod::WelchT
-            | TwoGroupMethod::PairedT
-            | TwoGroupMethod::OneSampleT { .. }
-            | TwoGroupMethod::OneSampleWilcoxon { .. }
-            | TwoGroupMethod::OneSampleRatioT { .. } => EffectMode::ArithmeticMeanDiff,
-        };
-        if matches!(tg.method, TwoGroupMethod::KolmogorovSmirnov) {
-            warnings.push(ChartWarning::notice(
-                "estimation_plot_ks_median_shift",
-                "Kolmogorov-Smirnov tests distributional equality; floating difference axis displays Hodges-Lehmann median shift",
-            ));
+            AnalysisKind::OneWayAnova(anova) => {
+                ctx.is_one_way_anova = true;
+                ctx.linked_control_col = anova.multiplicity.effective_control_column();
+                if let [a, b, ..] = res.analysis.selected_data_sets.as_slice() {
+                    ctx.preferred_cols = Some((*a, *b));
+                }
+            }
+            _ => {}
         }
-        mv_group_col = tg.mv_group_column;
-        mv_resp_col = tg.mv_response_column;
-        if let [a, b, ..] = res.analysis.selected_data_sets.as_slice() {
-            preferred_cols = Some((*a, *b));
-        }
-        source_ds = resolve_analysis_source_data_sheet(res, graph, doc);
-    } else if has_blocked_matching_result(graph, doc, |r| matches!(r.analysis.kind, AnalysisKind::TwoGroupComparison(_))) {
+        ctx.source_ds = resolve_analysis_source_data_sheet(res, graph, doc);
+    } else if has_blocked_matching_result(graph, doc, |r| {
+        matches!(r.analysis.kind, AnalysisKind::TwoGroupComparison(_) | AnalysisKind::OneWayAnova(_))
+    }) {
         return None;
     }
 
-    if graph.spec.estimation.effect_size == EstimationEffectSize::MedianDifference && effect_mode == EffectMode::ArithmeticMeanDiff {
-        effect_mode = EffectMode::SampleMedianDiff;
+    if graph.spec.estimation.effect_size == EstimationEffectSize::MedianDifference && ctx.effect_mode == EffectMode::ArithmeticMeanDiff {
+        ctx.effect_mode = EffectMode::SampleMedianDiff;
     }
+    Some(ctx)
+}
 
-    let is_paired = stat_paired.unwrap_or(match comp_mode {
+fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> Option<EstimationData> {
+    let want_paired_lines = effective_paired_lines(graph);
+    let comp_mode = graph.spec.estimation.comparison_mode;
+    let ctx = resolve_two_group_link_context(graph, doc, want_paired_lines, comp_mode, warnings)?;
+    let confidence = ctx.confidence;
+    let linked_method = ctx.linked_method;
+    let linked_boot_spec = ctx.linked_boot_spec;
+    let linked_res_opt = ctx.linked_res_opt;
+    let welch = ctx.welch;
+    let mut effect_mode = ctx.effect_mode;
+    let trim_proportion = ctx.trim_proportion;
+    let paired_trimmed_estimand = ctx.paired_trimmed_estimand;
+
+    let is_paired = ctx.stat_paired.unwrap_or(match comp_mode {
         EstimationComparisonMode::PairedRepeated => true,
         EstimationComparisonMode::Auto => want_paired_lines,
         EstimationComparisonMode::SharedControl | EstimationComparisonMode::AdjacentPairs => false,
     });
     let draw_paired_lines = is_paired && (want_paired_lines || comp_mode == EstimationComparisonMode::PairedRepeated);
 
-    let ds = source_ds.or_else(|| resolve_source_data_sheet_checked(graph, doc, warnings))?;
-    let (label_a, mut obs_a, label_b, mut obs_b, mut paired_links) =
-        extract_two_groups_from_sheet(ds, graph, preferred_cols, mv_group_col, mv_resp_col, is_paired, warnings)?;
+    let ds = ctx.source_ds.or_else(|| resolve_source_data_sheet_checked(graph, doc, warnings))?;
+    let extract_opts = TwoGroupExtractOpts {
+        preferred_cols: ctx.preferred_cols,
+        mv_group_col: ctx.mv_group_col,
+        mv_resp_col: ctx.mv_resp_col,
+        linked_control_col: ctx.linked_control_col,
+        is_one_way_anova: ctx.is_one_way_anova,
+        paired: is_paired,
+    };
+    let (label_a, mut obs_a, label_b, mut obs_b, mut paired_links) = extract_two_groups_from_sheet(ds, graph, &extract_opts, warnings)?;
 
     if effect_mode == EffectMode::GeometricMeanRatio {
         retain_positive_lognormal_observations(&mut obs_a, &mut obs_b, &mut paired_links, is_paired, warnings);
@@ -778,7 +844,7 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
             };
             let (ctrl_col, test_col) = match (obs_a.first(), obs_b.first()) {
                 (Some(oa), Some(ob)) if oa.source.col != ob.source.col => (Some(oa.source.col), Some(ob.source.col)),
-                _ => preferred_cols.map_or((Some(0), Some(1)), |(a, b)| (Some(a), Some(b))),
+                _ => ctx.preferred_cols.map_or((Some(0), Some(1)), |(a, b)| (Some(a), Some(b))),
             };
             let query = BootstrapQuery {
                 linked_res: linked_res_opt,

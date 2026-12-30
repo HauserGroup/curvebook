@@ -189,11 +189,11 @@ fn extract_from_frequency_result(graph: &GraphSheet, res: &ResultSheet, fd: &Fre
         let summary_label = summary_tab.and_then(|st| st.row_labels.get(s_idx)).cloned();
         let spec_label = series_spec.and_then(|s| s.legend_label.clone());
         let label = spec_label.or(summary_label).unwrap_or_else(|| format!("Series {}", dsi + 1));
-        let fallback = graph.spec.palette.color_at(palette_idx);
+        let slot_idx = series_spec.and_then(|sp| sp.palette_slot).unwrap_or(palette_idx);
+        let fallback = graph.spec.palette.color_at(slot_idx);
         let (color, border_color) = series_spec.map_or((fallback, Rgba8::BLACK), |sp| gdo_colors(&sp.gdo, fallback));
         let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
         let explicit_pat = series_spec.map_or(FillPattern::Solid, |sp| sp.fill_pattern);
-        let slot_idx = series_spec.and_then(|sp| sp.palette_slot).unwrap_or(palette_idx);
         let fill_pattern = crate::hatching::resolve_fill_pattern(explicit_pat, graph.spec.palette, slot_idx, series_count, legacy_v1);
 
         let gaussian = if show_gauss {
@@ -254,11 +254,11 @@ fn extract_from_raw_data_sheet(graph: &GraphSheet, sheet: &DataSheet, warnings: 
     let mut out_series = Vec::with_capacity(series_count);
     for (s_pos, s) in dist.series.into_iter().enumerate() {
         let dsi = s.data_set_index;
-        let fallback = graph.spec.palette.color_at(dsi);
-        let (color, border_color) = series_colors_for_dataset(graph, dsi, fallback);
         let sp_opt = series_spec_for_dataset(graph, dsi);
-        let explicit_pat = sp_opt.map_or(FillPattern::Solid, |sp| sp.fill_pattern);
         let slot_idx = sp_opt.and_then(|sp| sp.palette_slot).unwrap_or(s_pos);
+        let fallback = graph.spec.palette.color_at(slot_idx);
+        let (color, border_color) = series_colors_for_dataset(graph, dsi, fallback);
+        let explicit_pat = sp_opt.map_or(FillPattern::Solid, |sp| sp.fill_pattern);
         let fill_pattern = crate::hatching::resolve_fill_pattern(explicit_pat, graph.spec.palette, slot_idx, series_count, legacy_v1);
         let label = sp_opt.and_then(|sp| sp.legend_label.clone()).unwrap_or(s.label);
         let bins = s
@@ -870,4 +870,69 @@ fn collect_histogram_excluded_values(graph: &GraphSheet, doc: &ProjectDocument, 
         _ => {}
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, FrequencyDistributionSpec, GraphKind, GraphSheet,
+        GraphicalDataObject, ReplicateLineMode, ResultCell, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId, TableArchetype,
+    };
+    use curvebook_palette::PaletteId;
+
+    use super::{extract_from_frequency_result, extract_from_raw_data_sheet};
+
+    #[test]
+    fn f46_histogram_fallback_colors_respect_palette_slot() {
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 5).expect("col");
+        for c in 0..2 {
+            col.data_sets[c].title = format!("G{c}");
+            for r in 0..5 {
+                col.data_sets[c].cells[r][0] = Cell::number((r + c + 1) as f64);
+            }
+        }
+        let ds = DataSheet::new(SheetId::new("h-ds"), "HistDs", TableArchetype::Column(col)).expect("ds");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-h"), &ds).expect("gs");
+        gs.spec.kind = GraphKind::Histogram;
+        gs.spec.set_palette(PaletteId::OkabeIto);
+        gs.spec.series.remove(0); // Only data_set_index = 1 remains.
+        gs.spec.series[0].palette_slot = Some(4);
+        gs.spec.series[0].gdo =
+            GraphicalDataObject::ScatterAndLine { marker: None, line: None, replicate_lines: ReplicateLineMode::default(), area_fill: None };
+
+        let mut warnings = Vec::new();
+        let raw = extract_from_raw_data_sheet(&gs, &ds, &mut warnings).expect("raw hist");
+        assert_eq!(raw.series.len(), 1);
+        assert_eq!(raw.series[0].color, gs.spec.palette.color_at(4), "raw histogram must use palette_slot 4");
+
+        let fd_spec = FrequencyDistributionSpec::default();
+        let mut spec = AnalysisSpec::new("res-h", "h-ds", AnalysisKind::FrequencyDistribution(fd_spec.clone())).expect("spec");
+        spec.selected_data_sets = vec![1];
+        let mut rs = ResultSheet::new(spec).expect("rs");
+        rs.status = ResultStatus::UpToDate;
+        let num = |v: f64| ResultCell::Number { value: v, prefix: None, units: None };
+        rs.tabs.push(ResultTab {
+            id: "freq-detail".into(),
+            title: "Detail".into(),
+            kind: ResultTabKind::MainSummary,
+            column_headers: vec![
+                "Bin Low".into(),
+                "Bin High".into(),
+                "Bin Center".into(),
+                "Count".into(),
+                "Rel".into(),
+                "Pct".into(),
+                "Dens".into(),
+                "CumC".into(),
+                "CumF".into(),
+                "CumP".into(),
+            ],
+            row_labels: vec!["Bin 1".into()],
+            rows: vec![vec![num(0.0), num(2.0), num(1.0), num(5.0), num(1.0), num(100.0), num(0.5), num(5.0), num(1.0), num(100.0)]],
+            footnotes: Vec::new(),
+        });
+        let from_res = extract_from_frequency_result(&gs, &rs, &fd_spec).expect("res hist");
+        assert_eq!(from_res.series.len(), 1);
+        assert_eq!(from_res.series[0].color, gs.spec.palette.color_at(4), "result histogram must use palette_slot 4");
+    }
 }

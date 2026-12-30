@@ -18,7 +18,10 @@ use serde_json::{Value, json};
 
 use crate::{CommandOutcome, EngineError, ErrorCode, ExternalPathPolicy, dag};
 
-use super::super::convert::{PreselectedCells, remap_dependents_after_replace_import};
+use super::super::convert::{
+    PreselectedCells, SourceRemapMeta, remap_dependents_after_replace_import, remap_dependents_on_append_columns,
+    validate_outbound_links_before_replace_import,
+};
 use super::super::{
     ImportFilterSchema, PlacementFields, ensure_insert_rows_does_not_split_linked_regions, ensure_mv_edit_preserves_calculated,
     ensure_range_outside_linked_regions, parse_import_filter_val, parse_table_kind, remap_after_insert_rows, resolve_decimal_char, resolve_delimiter,
@@ -338,6 +341,9 @@ fn import_replace_linked_csv(
     imported.prune_stale_cell_metadata();
     validate_project_cell_budget_after_change(doc, Some(id), imported.archetype.allocated_cell_slots())?;
     let previous_ds = doc.data_sheet(id).cloned();
+    if let Some(before) = previous_ds.as_ref() {
+        validate_outbound_links_before_replace_import(doc, id, before, &imported)?;
+    }
     if let (Some(iid), Some(updated_info)) = (info_id, info_copy)
         && let Some(slot) = doc.info_sheet_mut(iid)
     {
@@ -408,6 +414,10 @@ pub(super) fn import_into_existing_sheet(
             apply_xy_temporal_x_handling(&mut imported, convert_unit, &mut warnings)?;
         }
         validate_project_cell_budget_after_change(doc, Some(id), imported.archetype.allocated_cell_slots())?;
+        let previous_ds = doc.data_sheet(id).cloned();
+        if let Some(before) = previous_ds.as_ref() {
+            validate_outbound_links_before_replace_import(doc, id, before, &imported)?;
+        }
         let new_info_id = if let Some(mut info) = created_info {
             let next_count = doc.total_sheet_count().saturating_add(1);
             if next_count > MAX_SHEETS_PER_PROJECT {
@@ -426,7 +436,6 @@ pub(super) fn import_into_existing_sheet(
             imported.info_sheet_id = info_id;
             None
         };
-        let previous_ds = doc.data_sheet(id).cloned();
         let after_for_remap = previous_ds.is_some().then(|| imported.clone());
         if let Some(slot) = doc.data_sheet_mut(id) {
             *slot = imported;
@@ -470,6 +479,8 @@ pub(super) fn import_into_existing_sheet(
         )
     });
     let pre_import_snapshot = doc.data_sheets.get(target_idx).cloned();
+    let pre_insert_entry_orders = (link_spec.placement.mode == PlacementMode::InsertRows && link_spec.placement.anchor.row < existing_rows_before)
+        .then(|| super::super::sort_rows::capture_mv_entry_order_snapshot(doc, id, 1));
     let payload = OwnedSourcePayload::Delimited { text, delimiter, decimal_separator, source_digest: source_digest.clone() };
     let report = apply_pipeline_with_split_info(doc, target_idx, info_idx, &link_spec, &payload, &opts)?;
     let record_constants = p.record_source_constants.unwrap_or(keep_link);
@@ -526,10 +537,48 @@ pub(super) fn import_into_existing_sheet(
         }
         apply_xy_temporal_x_handling(target_ds, convert_unit, &mut placement_warnings)?;
     }
-    if link_spec.placement.mode == PlacementMode::InsertRows && link_spec.placement.anchor.row < existing_rows_before && report.rows_placed > 0 {
-        placement_warnings.extend(remap_after_insert_rows(doc, id, link_spec.placement.anchor.row, report.rows_placed, existing_rows_before)?);
-    }
+    remap_after_csv_placement(
+        doc,
+        id,
+        pre_import_snapshot.as_ref(),
+        &link_spec.placement,
+        report.rows_placed,
+        pre_insert_entry_orders,
+        &mut placement_warnings,
+    )?;
     Ok((info_idx.and(info_id), placement_warnings))
+}
+
+fn remap_after_csv_placement(
+    doc: &mut ProjectDocument,
+    id: &SheetId,
+    pre_import_snapshot: Option<&DataSheet>,
+    placement: &ImportPlacementSpec,
+    rows_placed: usize,
+    pre_insert_entry_orders: Option<super::super::sort_rows::MvEntryOrderSnapshot>,
+    placement_warnings: &mut Vec<String>,
+) -> Result<(), EngineError> {
+    // Lock unselected `MultipleRowTTests` and remap Grouped flat cell indices whenever non-replace
+    // CSV placement grows the table's column count under any `PlacementMode` (`F14`, `F41`).
+    if let Some(prev_ds) = pre_import_snapshot {
+        let old_cols = prev_ds.archetype.column_count();
+        let new_cols = doc.data_sheet(id).map_or(old_cols, |d| d.archetype.column_count());
+        if new_cols > old_cols {
+            let source_meta = SourceRemapMeta::from_data_sheet(prev_ds);
+            placement_warnings.extend(remap_dependents_on_append_columns(doc, id, prev_ds.kind(), old_cols, new_cols, &source_meta));
+        }
+    }
+    let existing_rows_before = pre_import_snapshot.map_or(0, |d| d.archetype.row_count());
+    let appended_rows = doc.data_sheet(id).map_or(0, |d| d.archetype.row_count()).saturating_sub(existing_rows_before);
+    if placement.mode == PlacementMode::InsertRows && placement.anchor.row < existing_rows_before && rows_placed > 0 {
+        if let Some(snap) = pre_insert_entry_orders {
+            let _ = super::super::sort_rows::apply_mv_entry_order_snapshot(doc, id, snap);
+        }
+        placement_warnings.extend(remap_after_insert_rows(doc, id, placement.anchor.row, rows_placed, existing_rows_before)?);
+    } else if placement.mode == PlacementMode::AppendRows && appended_rows > 0 {
+        placement_warnings.extend(remap_after_insert_rows(doc, id, existing_rows_before, appended_rows, existing_rows_before)?);
+    }
+    Ok(())
 }
 
 fn validate_csv_mode_applicability(p: &ImportCsvParams, filter: &ImportFilterSpec, targets_existing: bool) -> Result<(), EngineError> {

@@ -74,6 +74,43 @@ pub(super) struct FitCompareTabCtx<'a> {
     pub(super) locale_preset: &'a LocalePreset,
 }
 
+fn format_mv_curve_numbering_label(mv: &curvebook_doc::MultipleVariablesTable, y_cols: &[usize], tokens: &[String]) -> String {
+    if let Some(last) = tokens.last()
+        && let Some(y_slot_str) = last.strip_prefix("__cb_y_")
+        && let Ok(y_slot) = y_slot_str.parse::<usize>()
+    {
+        let group_label = tokens.get(..tokens.len().saturating_sub(1)).map_or_else(String::new, |head| head.join(" / "));
+        let y_title = y_cols.get(y_slot).and_then(|&col| mv.variables.get(col)).map(|v| v.title.trim()).filter(|t| !t.is_empty());
+        return match (y_title, group_label.is_empty()) {
+            (Some(yt), false) => format!("{yt}: {group_label}"),
+            (Some(yt), true) => yt.to_owned(),
+            (None, false) => group_label,
+            (None, true) => format!("Curve {}", y_slot + 1),
+        };
+    }
+    tokens.join(" / ")
+}
+
+fn level_numbering_matches_y_cols(numbering: &curvebook_doc::LevelNumbering, y_cols: &[usize]) -> bool {
+    if numbering.levels.is_empty() {
+        return false;
+    }
+    if y_cols.len() <= 1 {
+        return numbering.levels.iter().all(|tokens| !tokens.last().is_some_and(|t| t.starts_with("__cb_y_")));
+    }
+    let mut seen_slots = vec![false; y_cols.len()];
+    for tokens in &numbering.levels {
+        let Some(slot) = tokens.last().and_then(|t| t.strip_prefix("__cb_y_")).and_then(|s| s.parse::<usize>().ok()) else {
+            return false;
+        };
+        let Some(flag) = seen_slots.get_mut(slot) else {
+            return false;
+        };
+        *flag = true;
+    }
+    seen_slots.into_iter().all(std::convert::identity)
+}
+
 fn fit_dataset_entries_for_contrasts(
     doc: Option<&ProjectDocument>,
     spec: &curvebook_doc::AnalysisSpec,
@@ -85,8 +122,24 @@ fn fit_dataset_entries_for_contrasts(
     let Some(sheet) = resolve_fit_source_sheet(doc, spec) else {
         return Vec::new();
     };
-    if matches!(sheet.archetype, TableArchetype::MultipleVariables(_)) {
+    if let TableArchetype::MultipleVariables(mv) = &sheet.archetype {
         let y_cols = nl.effective_mv_y_columns();
+        if !nl.mv_group_columns.is_empty()
+            && let Some(numbering) =
+                spec.level_numbering.first().filter(|n| n.columns == nl.mv_group_columns && level_numbering_matches_y_cols(n, &y_cols))
+        {
+            let filter_by_sel = curvebook_doc::nl_selected_data_sets_are_curves(nl) && !spec.selected_data_sets.is_empty();
+            let entries: Vec<(usize, String)> = numbering
+                .levels
+                .iter()
+                .enumerate()
+                .filter(|(idx, _)| !filter_by_sel || spec.selected_data_sets.contains(idx))
+                .map(|(idx, tokens)| (idx, format_mv_curve_numbering_label(mv, &y_cols, tokens)))
+                .collect();
+            if !entries.is_empty() {
+                return entries;
+            }
+        }
         return curvebook_fit::extract_datasets_from_sheet_multi(sheet, &spec.selected_data_sets, &nl.mv_group_columns, &nl.mv_x_columns, &y_cols)
             .map(|datasets| datasets.into_iter().map(|ds| (ds.data_set_index, ds.label)).collect())
             .unwrap_or_default();
@@ -938,5 +991,112 @@ mod tests {
             _ => None,
         });
         assert_eq!(updated_family, Some(CurveContrastFamily::VsControl { control_dataset_index: 1 }));
+    }
+
+    #[test]
+    fn mv_contrast_entries_follow_spec_level_numbering_after_reorder_and_exclusion() {
+        use super::{fit_dataset_entries_for_contrasts, resolve_contrast_control_column};
+        use curvebook_doc::{
+            AnalysisKind, AnalysisSpec, Cell, CurveContrastFamily, DataSheet, LevelNumbering, LevelOrderKind, LevelOrderSpec, MultipleVariablesTable,
+            ProjectDocument, SheetId, TableArchetype, VariableRole,
+        };
+
+        let mut doc = ProjectDocument::new("MvContrasts").unwrap();
+        let mut mv = MultipleVariablesTable::new(3, 6).unwrap();
+        mv.variables[0].title = String::from("Dose");
+        mv.variables[1].title = String::from("Response");
+        mv.variables[2].title = String::from("Group");
+        mv.variables[2].role = VariableRole::Categorical;
+        // Reorder table level_order AND exclude all rows of control group "WT" (simulating Dirty/FrozenStale).
+        mv.variables[2].level_order = LevelOrderSpec {
+            order: LevelOrderKind::Explicit(vec![String::from("DrugB"), String::from("DrugA"), String::from("WT")]),
+            reversed: false,
+        };
+        for (r, (x, y, grp, excluded)) in [
+            (1.0, 10.0, "WT", true),
+            (2.0, 20.0, "WT", true),
+            (1.0, 30.0, "DrugA", false),
+            (2.0, 40.0, "DrugA", false),
+            (1.0, 50.0, "DrugB", false),
+            (2.0, 60.0, "DrugB", false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            mv.variables[0].cells[r] = Cell::number(x);
+            let mut yc = Cell::number(y);
+            yc.excluded = excluded;
+            mv.variables[1].cells[r] = yc;
+            mv.variables[2].cells[r] = Cell::text(grp);
+        }
+        doc.data_sheets.push(DataSheet::new("mv-1", "Assay", TableArchetype::MultipleVariables(mv)).unwrap());
+
+        let mut nl = NonlinearFitSpec::new("straight_line");
+        nl.mv_x_columns = vec![0];
+        nl.mv_y_column = Some(1);
+        nl.mv_group_columns = vec![2];
+        let mut spec =
+            AnalysisSpec::new(SheetId::new("res-fit"), SheetId::new("mv-1"), AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
+        spec.level_numbering = vec![LevelNumbering::single(2, vec![String::from("WT"), String::from("DrugA"), String::from("DrugB")])];
+
+        let entries = fit_dataset_entries_for_contrasts(Some(&doc), &spec, &nl);
+        assert_eq!(entries, vec![(0, String::from("WT")), (1, String::from("DrugA")), (2, String::from("DrugB"))]);
+        assert_eq!(resolve_contrast_control_column(CurveContrastFamily::VsControl { control_dataset_index: 0 }, &entries), 0);
+    }
+
+    #[test]
+    fn mv_contrast_entries_reject_stale_level_numbering_when_y_cardinality_changes() {
+        use super::fit_dataset_entries_for_contrasts;
+        use curvebook_doc::{
+            AnalysisKind, AnalysisSpec, Cell, DataSheet, LevelNumbering, MultipleVariablesTable, ProjectDocument, SheetId, TableArchetype,
+            VariableRole,
+        };
+
+        let mut doc = ProjectDocument::new("MvMultiY").unwrap();
+        let mut mv = MultipleVariablesTable::new(4, 4).unwrap();
+        mv.variables[0].title = String::from("Dose");
+        mv.variables[1].title = String::from("RespA");
+        mv.variables[2].title = String::from("RespB");
+        mv.variables[3].title = String::from("Group");
+        mv.variables[3].role = VariableRole::Categorical;
+        for (r, (x, y1, y2, g)) in
+            [(1.0, 10.0, 5.0, "WT"), (2.0, 20.0, 15.0, "WT"), (1.0, 30.0, 25.0, "KO"), (2.0, 40.0, 35.0, "KO")].into_iter().enumerate()
+        {
+            mv.variables[0].cells[r] = Cell::number(x);
+            mv.variables[1].cells[r] = Cell::number(y1);
+            mv.variables[2].cells[r] = Cell::number(y2);
+            mv.variables[3].cells[r] = Cell::text(g);
+        }
+        doc.data_sheets.push(DataSheet::new("mv-1", "Assay", TableArchetype::MultipleVariables(mv)).unwrap());
+
+        // 1. Stale 4-curve multi-Y level_numbering when draft was switched to single Y=1.
+        let mut nl_single = NonlinearFitSpec::new("straight_line");
+        nl_single.mv_x_columns = vec![0];
+        nl_single.mv_y_column = Some(1);
+        nl_single.mv_group_columns = vec![3];
+        let mut spec_single =
+            AnalysisSpec::new(SheetId::new("res-fit"), SheetId::new("mv-1"), AnalysisKind::NonlinearRegression(Box::new(nl_single.clone()))).unwrap();
+        spec_single.level_numbering = vec![LevelNumbering {
+            columns: vec![3],
+            levels: vec![
+                vec![String::from("WT"), String::from("__cb_y_0")],
+                vec![String::from("KO"), String::from("__cb_y_0")],
+                vec![String::from("WT"), String::from("__cb_y_1")],
+                vec![String::from("KO"), String::from("__cb_y_1")],
+            ],
+        }];
+        let entries_single = fit_dataset_entries_for_contrasts(Some(&doc), &spec_single, &nl_single);
+        assert_eq!(entries_single.len(), 2, "single-Y draft must not expose phantom multi-Y contrast entries");
+
+        // 2. Stale 2-curve single-Y level_numbering when draft was switched to multi-Y [1, 2].
+        let mut nl_multi = NonlinearFitSpec::new("straight_line");
+        nl_multi.mv_x_columns = vec![0];
+        nl_multi.mv_y_columns = vec![1, 2];
+        nl_multi.mv_group_columns = vec![3];
+        let mut spec_multi =
+            AnalysisSpec::new(SheetId::new("res-fit"), SheetId::new("mv-1"), AnalysisKind::NonlinearRegression(Box::new(nl_multi.clone()))).unwrap();
+        spec_multi.level_numbering = vec![LevelNumbering::single(3, vec![String::from("WT"), String::from("KO")])];
+        let entries_multi = fit_dataset_entries_for_contrasts(Some(&doc), &spec_multi, &nl_multi);
+        assert_eq!(entries_multi.len(), 4, "multi-Y draft must not hide new Y curves behind stale single-Y numbering");
     }
 }

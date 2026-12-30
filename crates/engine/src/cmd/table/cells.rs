@@ -1,11 +1,14 @@
 //! Data-table cell mutation, X-cell mutation, paste/transpose, and CSV export commands.
 
+mod export_csv;
+pub use export_csv::ExportCsvParams;
+pub(crate) use export_csv::exec_export_csv;
+
 use curvebook_doc::{
-    Cell, CellCoord, CellParseMode, CellValue, DataSheet, DocError, ImportLinkSpec, ImportPlacementSpec, LinkSource, MAX_PROJECT_CELLS,
-    MAX_SHEET_CELLS, PlacementMode, ProjectDocument, SheetCellRange, SheetId, TableArchetype, TableKind, VariableSource, XColumnMode,
-    validate_project_cells,
+    AnalysisKind, Cell, CellCoord, CellParseMode, CellValue, DataSheet, DocError, GraphAnnotation, ImportLinkSpec, ImportPlacementSpec, LayoutItem,
+    LinkSource, MAX_PROJECT_CELLS, MAX_SHEET_CELLS, PlacementMode, ProjectDocument, SheetCellRange, SheetId, TableArchetype, TableKind,
+    VariableSource, XColumnMode, validate_project_cells,
 };
-use curvebook_format::{CsvOptions, export_datasheet_to_csv_with_neutralization, try_export_result_sheet_tidy_csv_with_warnings_and_neutralization};
 use curvebook_transform::{ImportPipelineOptions, ImportPipelineReport, ImportSourcePayload, apply_import_link_pipeline};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -14,14 +17,14 @@ use serde_json::{Value, json};
 use super::schema::{
     CellPayloadFields, CellValueSchema, CoordInput, FlexibleCoordInput, ImportFilterSchema, ensure_coord_outside_linked_regions,
     ensure_coords_outside_linked_regions, ensure_insert_rows_does_not_split_linked_regions, ensure_range_outside_linked_regions,
-    parse_cell_from_grid_value_with_mode, parse_cell_value_with_mode, parse_delimiter_char, parse_explicit_decimal_opt, parse_import_filter_val,
-    parse_placement_mode, resolve_decimal_char, resolve_delimiter,
+    parse_cell_from_grid_value_with_mode, parse_cell_value_with_mode, parse_explicit_decimal_opt, parse_import_filter_val, parse_placement_mode,
+    resolve_decimal_char, resolve_delimiter,
 };
 use super::structure::{remap_after_insert_rows, validate_outbound_live_links_on_insert_rows};
 use crate::cmd::Ctx;
 use crate::cmd::helpers::{
-    bad_input, check_mcp_inline_return_budget, column_subcolumn_count, ensure_sheet_not_frozen, parse_sheet_id, prune_shortened_series_overrides,
-    require_unfrozen_data_sheet_mut, snapshot_active_series_lengths, x_subcolumn_count,
+    bad_input, column_subcolumn_count, ensure_sheet_not_frozen, parse_sheet_id, prune_shortened_series_overrides, require_unfrozen_data_sheet_mut,
+    snapshot_active_series_lengths, x_subcolumn_count,
 };
 use crate::cmd::project::RecalcSummary;
 use crate::{CommandOutcome, EngineError, ErrorCode};
@@ -191,9 +194,27 @@ pub(crate) fn prepare_fast_set_cell_typed(doc: &ProjectDocument, p: &SetCellPara
         .result_sheets
         .iter()
         .any(|res| matches!(res.status, curvebook_doc::ResultStatus::Dirty) || doc.upstream_dependencies(&res.id).contains(&sheet_id));
-    // Recalculation can prune `point_overrides` on any downstream graph (e.g. a filtered transform
-    // whose row count shrinks), and `SingleCellDelta` does not snapshot/restore graph sheets (`CB-1645`).
-    if has_dependents && doc.graph_sheets.iter().any(|gs| !gs.spec.point_overrides.is_empty()) {
+    // Recalculation can prune `point_overrides` or remap `EmbeddedResultTable`/`LiveTable`
+    // row/column selections on downstream graphs/layouts (`CB-1645`, `F36`), and
+    // `SingleCellDelta` does not snapshot/restore `graph_sheets` or `layout_sheets`.
+    let has_selected_embedded_or_live_tables = doc.graph_sheets.iter().any(|gs| {
+        gs.spec.annotations.iter().any(|ann| {
+            matches!(
+                ann,
+                GraphAnnotation::EmbeddedResultTable { selected_rows, selected_cols, .. }
+                    if selected_rows.is_some() || selected_cols.is_some()
+            )
+        })
+    }) || doc.layout_sheets.iter().any(|ls| {
+        ls.spec.items.iter().any(|item| {
+            matches!(
+                item,
+                LayoutItem::LiveTable { selected_rows, selected_cols, .. }
+                    if selected_rows.is_some() || selected_cols.is_some()
+            )
+        })
+    });
+    if has_dependents && (has_selected_embedded_or_live_tables || doc.graph_sheets.iter().any(|gs| !gs.spec.point_overrides.is_empty())) {
         return Ok(None);
     }
     // Pivot `SelectAndTransform` recalculations can mutate `doc.graph_sheets` via
@@ -333,9 +354,10 @@ fn mutate_doc_data_sheet_and_recalc_inner<T>(
     let before_active = prune_overrides.then(|| snapshot_active_series_lengths(doc, &id));
     let _ = require_unfrozen_data_sheet_mut(doc, &id)?;
     let preselected = super::convert::PreselectedCells::capture(doc, &id);
+    let term_links = super::structure::snapshot_terminal_result_links(doc, &id);
     let out = f(doc, &id)?;
     super::convert::PreselectedCells::follow_size_change(preselected, doc, &id);
-    let (report, refreshed_links) = if formulas_already_evaluated {
+    let (mut report, mut refreshed_links) = if formulas_already_evaluated {
         crate::dag::recalculate_dirty_with_links_report_evaluated_seed_cached(
             doc,
             std::slice::from_ref(&id),
@@ -348,6 +370,7 @@ fn mutate_doc_data_sheet_and_recalc_inner<T>(
     } else {
         crate::dag::recalculate_dirty_with_links_report_cached(doc, std::slice::from_ref(&id), None, Some(ctx.cancelled), true, fingerprints)?
     };
+    super::structure::reconcile_terminal_result_links_after_recalc(doc, &term_links, ctx.cancelled, fingerprints, &mut report, &mut refreshed_links)?;
     let link_warnings = report.warning_messages();
     let failed = crate::dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
     let recalc = RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets: failed };
@@ -985,6 +1008,22 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
         } else {
             Ok(())
         };
+        let (table_kind, source_meta, old_mv_snapshot) = doc.data_sheet(id).map_or_else(
+            || (TableKind::Column, super::convert::SourceRemapMeta::default(), None),
+            |d| {
+                let mv_snap = match &d.archetype {
+                    TableArchetype::MultipleVariables(mv)
+                        if spec.placement.propagate_title_header || spec.placement.mode == PlacementMode::AppendColumns =>
+                    {
+                        Some((mv.clone(), mv.variables.iter().map(|v| v.title.clone()).collect::<Vec<_>>()))
+                    }
+                    _ => None,
+                };
+                (d.kind(), super::convert::SourceRemapMeta::from_data_sheet(d), mv_snap)
+            },
+        );
+        let pre_insert_entry_orders = (spec.placement.mode == PlacementMode::InsertRows && spec.placement.anchor.row < existing_rows_before)
+            .then(|| super::sort_rows::capture_mv_entry_order_snapshot(doc, id, 1));
         let ds = require_unfrozen_data_sheet_mut(doc, id)?;
         let prev_ds_for_rollback = outbound_insert_check.is_err().then(|| ds.clone());
         let old_cols = ds.archetype.column_count();
@@ -1022,15 +1061,74 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
 
         ds.linked_regions.truncate(existing_links);
         let new_cols = ds.archetype.column_count();
-        if spec.placement.mode == PlacementMode::AppendColumns && new_cols > old_cols {
-            super::structure::extend_matching_graph_series(doc, id, old_cols, new_cols, None);
+        let appended_rows = ds.archetype.row_count().saturating_sub(existing_rows_before);
+        let dropped_subcol_headers = if spec.placement.transpose && spec.placement.propagate_title_header && report.cols_placed > 0 {
+            super::structure::count_dropped_transposed_subcol_headers(
+                &ds.archetype,
+                report.target_range.start.col,
+                report.target_range.start.subcol,
+                report.cols_placed,
+            )
+        } else {
+            0
+        };
+        let new_mv_titles = match &ds.archetype {
+            TableArchetype::MultipleVariables(mv) => Some(mv.variables.iter().map(|v| v.title.clone()).collect::<Vec<_>>()),
+            _ => None,
+        };
+        if let (Some((old_mv, old_titles)), Some(new_titles)) = (old_mv_snapshot, new_mv_titles)
+            && old_titles != new_titles
+        {
+            let downstream_formulas = super::titles::collect_downstream_mv_formulas(doc, id);
+            let downstream_roles = super::titles::collect_downstream_mv_role_names(doc, id);
+            super::titles::validate_mv_title_edits_no_formula_collision(&old_mv, &downstream_formulas, &downstream_roles, &old_titles, &new_titles)?;
+            if spec.placement.propagate_title_header {
+                super::titles::propagate_mv_variable_renames(doc, id, &old_titles);
+            }
         }
-        let remap_warnings =
+        let mut remap_warnings =
             if spec.placement.mode == PlacementMode::InsertRows && spec.placement.anchor.row < existing_rows_before && report.rows_placed > 0 {
+                if let Some(snap) = pre_insert_entry_orders {
+                    let _ = super::sort_rows::apply_mv_entry_order_snapshot(doc, id, snap);
+                }
                 remap_after_insert_rows(doc, id, spec.placement.anchor.row, report.rows_placed, existing_rows_before)?
+            } else if spec.placement.mode == PlacementMode::AppendRows && appended_rows > 0 {
+                remap_after_insert_rows(doc, id, existing_rows_before, appended_rows, existing_rows_before)?
             } else {
                 Vec::new()
             };
+        if new_cols > old_cols {
+            // Preserve pre-existing `audit_7` contract on `Overwrite` odd-column expansion of
+            // unselected paired `MultipleRowTTests` (fails with `BadInput` rather than silently
+            // shifting `mid`), while locking all other column-expanding pastes (`F41`).
+            let preserve_odd_paired_ids: Vec<SheetId> = if spec.placement.mode == PlacementMode::Overwrite && new_cols % 2 == 1 {
+                doc.result_sheets
+                    .iter()
+                    .filter(|rs| {
+                        !rs.frozen
+                            && rs.analysis.selected_data_sets.is_empty()
+                            && matches!(&rs.analysis.kind, AnalysisKind::MultipleRowTTests(s) if s.paired)
+                    })
+                    .map(|rs| rs.id.clone())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            remap_warnings.extend(super::convert::remap_dependents_on_append_columns(doc, id, table_kind, old_cols, new_cols, &source_meta));
+            for rs_id in preserve_odd_paired_ids {
+                if let Some(rs) = doc.result_sheet_mut(&rs_id) {
+                    rs.analysis.selected_data_sets.clear();
+                }
+            }
+            if spec.placement.mode == PlacementMode::AppendColumns {
+                super::structure::extend_matching_graph_series(doc, id, old_cols, new_cols, None);
+            }
+        }
+        if dropped_subcol_headers > 0 {
+            remap_warnings.push(format!(
+                "transposed paste with `propagate_title_header: true` ignored {dropped_subcol_headers} header cell(s) landing on non-zero replicate subcolumn(s) of `{id}`"
+            ));
+        }
         Ok((report, remap_warnings))
     })?;
     let payload = if force_transposed {
@@ -1072,72 +1170,4 @@ pub(crate) fn exec_paste_transpose(ctx: &mut Ctx<'_>, p: PasteTransposeParams) -
         placement: p.placement.into_transposed_placement(),
     };
     run_paste_common(ctx, "table.pasteTranspose", paste_params, true)
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ExportCsvParams {
-    /// Data or Result sheet identifier to export.
-    #[schemars(length(min = 1))]
-    pub sheet_id: String,
-    /// Optional output file path.
-    #[schemars(length(min = 1))]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-    /// Delimiter character (`,`, `\\t`/`tab`, `;`, or 1 char).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delimiter: Option<String>,
-    /// Explicit decimal separator (`.`, `,`, `dot`, `comma`, or `period`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub decimal_separator: Option<String>,
-    /// Prefix formula-like text (`=`, `+`, `-`, `@`, `\t`, `\r`) with `'` for spreadsheet safety (default `true`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub neutralize_formulas: Option<bool>,
-    /// Whether to return the exported CSV text inline in the result payload (defaults to `true` when `path` is omitted, `false` when `path` is provided).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub return_bytes: Option<bool>,
-}
-
-pub(crate) fn exec_export_csv(ctx: &mut Ctx<'_>, p: ExportCsvParams) -> Result<CommandOutcome, EngineError> {
-    let id = parse_sheet_id(&p.sheet_id)?;
-    let mut csv_opts = CsvOptions::csv();
-    if let Some(delim) = p.delimiter.as_deref() {
-        csv_opts.delimiter = parse_delimiter_char(delim)?;
-    }
-    if let Some(dec) = parse_explicit_decimal_opt(p.decimal_separator.as_deref())? {
-        csv_opts.decimal_separator = dec;
-    }
-    let neutralize_formulas = p.neutralize_formulas.unwrap_or(true);
-    let return_bytes = p.return_bytes.unwrap_or(p.path.is_none());
-
-    let doc = ctx.session.document();
-    let (csv_text, warnings) = if let Some(ds) = doc.data_sheet(&id) {
-        (export_datasheet_to_csv_with_neutralization(ds, &csv_opts, neutralize_formulas)?, Vec::new())
-    } else if let Some(res) = doc.result_sheet(&id) {
-        let (text, mut warns) = try_export_result_sheet_tidy_csv_with_warnings_and_neutralization(res, &csv_opts, neutralize_formulas)?;
-        if let Some(w) = crate::services::pending_result_sheet_warning(res) {
-            warns.push(format!("{}: {}", w.code, w.message));
-        }
-        (text, warns)
-    } else {
-        return Err(EngineError::with_code(ErrorCode::NotFound, format!("data or result sheet `{id}` not found"))
-            .with_remediation("Provide an existing data or result sheet ID."));
-    };
-
-    check_mcp_inline_return_budget(ctx.caller, return_bytes, "table.exportCsv", csv_text.len())?;
-
-    if let Some(path) = p.path.as_deref() {
-        let _ = ctx.session.write_guarded_export(path, csv_text.as_bytes(), "csv")?;
-    }
-    let mut payload = json!({
-        "sheet_id": id.as_str(),
-        "path": p.path,
-        "byte_len": csv_text.len(),
-    });
-    if return_bytes && let Some(obj) = payload.as_object_mut() {
-        obj.insert(String::from("csv"), json!(csv_text));
-    }
-    let mut outcome = CommandOutcome::read_only("table.exportCsv", "exported CSV", payload);
-    outcome.warnings = warnings;
-    Ok(outcome)
 }

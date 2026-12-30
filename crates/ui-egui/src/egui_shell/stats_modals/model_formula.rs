@@ -412,63 +412,70 @@ pub(super) fn render_stat_mv_data_tab(
                         SegmentItem::new(format!("edit.km.status.{idx}"), "Status", KmRole::Status, *mv_status_column == Some(idx)),
                         SegmentItem::new(format!("edit.km.group.{idx}"), "Cohort", KmRole::Group, is_group),
                     ]) {
-                        edit_analysis_draft(spec, intents, |kind| {
-                            if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
-                                mv_time_column: tc,
-                                mv_status_column: sc,
-                                mv_group_column: gc,
-                                mv_group_columns: gcs,
-                                ..
-                            }) = kind
-                            {
-                                match role {
-                                    KmRole::Time => {
-                                        *tc = Some(idx);
-                                        if *sc == Some(idx) {
-                                            *sc = None;
-                                        }
-                                        if *gc == Some(idx) {
-                                            *gc = None;
-                                        }
-                                        gcs.retain(|&c| c != idx);
+                        let mut next = spec.clone();
+                        if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+                            multiplicity,
+                            mv_time_column: tc,
+                            mv_status_column: sc,
+                            mv_group_column: gc,
+                            mv_group_columns: gcs,
+                            ..
+                        }) = &mut next.kind
+                        {
+                            let prev_group = (*gc, gcs.clone());
+                            match role {
+                                KmRole::Time => {
+                                    *tc = Some(idx);
+                                    if *sc == Some(idx) {
+                                        *sc = None;
                                     }
-                                    KmRole::Status => {
-                                        *sc = Some(idx);
-                                        if *tc == Some(idx) {
-                                            *tc = None;
-                                        }
-                                        if *gc == Some(idx) {
-                                            *gc = None;
-                                        }
-                                        gcs.retain(|&c| c != idx);
+                                    if *gc == Some(idx) {
+                                        *gc = None;
                                     }
-                                    KmRole::Group => {
-                                        if !gcs.is_empty() {
-                                            let added = toggle_sorted_col(gcs, idx);
-                                            *gc = None;
-                                            if added {
-                                                if *tc == Some(idx) {
-                                                    *tc = None;
-                                                }
-                                                if *sc == Some(idx) {
-                                                    *sc = None;
-                                                }
+                                    gcs.retain(|&c| c != idx);
+                                }
+                                KmRole::Status => {
+                                    *sc = Some(idx);
+                                    if *tc == Some(idx) {
+                                        *tc = None;
+                                    }
+                                    if *gc == Some(idx) {
+                                        *gc = None;
+                                    }
+                                    gcs.retain(|&c| c != idx);
+                                }
+                                KmRole::Group => {
+                                    if !gcs.is_empty() {
+                                        let added = toggle_sorted_col(gcs, idx);
+                                        *gc = None;
+                                        if added {
+                                            if *tc == Some(idx) {
+                                                *tc = None;
                                             }
-                                        } else {
-                                            *gc = if *gc == Some(idx) { None } else { Some(idx) };
-                                            if *gc == Some(idx) {
-                                                if *tc == Some(idx) {
-                                                    *tc = None;
-                                                }
-                                                if *sc == Some(idx) {
-                                                    *sc = None;
-                                                }
+                                            if *sc == Some(idx) {
+                                                *sc = None;
+                                            }
+                                        }
+                                    } else {
+                                        *gc = if *gc == Some(idx) { None } else { Some(idx) };
+                                        if *gc == Some(idx) {
+                                            if *tc == Some(idx) {
+                                                *tc = None;
+                                            }
+                                            if *sc == Some(idx) {
+                                                *sc = None;
                                             }
                                         }
                                     }
                                 }
                             }
-                        });
+                            if *gc != prev_group.0 || *gcs != prev_group.1 {
+                                // The control and pairs were levels of the previous cohort column(s).
+                                super::reset_level_numbers(multiplicity);
+                                next.level_numbering.clear();
+                            }
+                        }
+                        intents.push(crate::egui_shell::UiIntent::SetEditParamsDraft { spec: Box::new(next) });
                     }
                 });
             }
@@ -784,5 +791,111 @@ fn render_survival_status_coding(
             | AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { treat_other_as: dst, .. }) => *dst = policy,
             _ => {}
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::egui_shell::UiIntent;
+    use curvebook_doc::{
+        AnalysisSpec, DataSheet, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, ProjectDocument, TableArchetype, VariableRole,
+    };
+
+    #[test]
+    fn mv_km_cohort_column_change_resets_multiplicity_level_numbers() {
+        let mut doc = ProjectDocument::new("KmCohort").expect("doc");
+        let mut mv = MultipleVariablesTable::new(4, 3).expect("mv");
+        mv.variables[0].title = String::from("Time");
+        mv.variables[1].title = String::from("Status");
+        mv.variables[2].title = String::from("ArmA");
+        mv.variables[2].role = VariableRole::Categorical;
+        mv.variables[3].title = String::from("ArmB");
+        mv.variables[3].role = VariableRole::Categorical;
+        doc.add_data_sheet(DataSheet::new("mv-1", "MV", TableArchetype::MultipleVariables(mv)).expect("ds")).expect("add");
+
+        let mut spec = AnalysisSpec::new(
+            "res-km",
+            "mv-1",
+            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+                log_rank_mantel_cox: true,
+                gehan_breslow_wilcoxon: false,
+                trend_test: false,
+                asymmetrical_greenwood_ci: true,
+                multiplicity: MultiplicitySpec {
+                    method: MultiplicityMethod::Dunnett { control_column: 1 },
+                    threshold: 0.05,
+                    report_confidence_intervals: true,
+                    control_column: Some(1),
+                    selected_pairs: Some(vec![(0, 1)]),
+                },
+                mv_time_column: Some(0),
+                mv_status_column: Some(1),
+                mv_group_column: Some(2),
+                event_code: None,
+                censored_code: None,
+                treat_other_as: Default::default(),
+                ratio_median_ci: false,
+                mv_status_columns: Vec::new(),
+                mv_group_columns: Vec::new(),
+                compute_rmst: false,
+                rmst_horizon: None,
+            }),
+        )
+        .expect("km spec");
+        spec.level_numbering = vec![curvebook_doc::LevelNumbering::single(2, vec![String::from("Ctrl"), String::from("Drug")])];
+
+        let ctx = egui::Context::default();
+        let tokens = Tokens::default();
+        let raw =
+            || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() };
+        let mut meta = FrameInspectMeta::default();
+        let mut out = ctx.run_ui(raw(), |ui| {
+            render_stat_mv_data_tab(ui, &doc, &spec, &tokens, &mut meta, &mut PendingUiIntents::default());
+        });
+        out.textures_delta.clear();
+
+        let click_widget = |wid: &str| {
+            let pos = meta.find_by_widget_id(wid).expect(wid).clipped_rect.center();
+            let mut click_intents = PendingUiIntents::default();
+            for pressed in [true, false] {
+                let mut input = raw();
+                input.events.push(egui::Event::PointerMoved(pos));
+                input.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                let mut out_c = ctx.run_ui(input, |ui| {
+                    render_stat_mv_data_tab(ui, &doc, &spec, &tokens, &mut FrameInspectMeta::default(), &mut click_intents);
+                });
+                out_c.textures_delta.clear();
+            }
+            click_intents
+                .intents()
+                .iter()
+                .find_map(|i| match i {
+                    UiIntent::SetEditParamsDraft { spec } => Some(spec.as_ref().clone()),
+                    _ => None,
+                })
+                .expect("SetEditParamsDraft on cohort click")
+        };
+
+        let updated = click_widget("edit.km.group.3");
+        let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, mv_group_column, .. }) = &updated.kind else {
+            panic!("expected KM");
+        };
+        assert_eq!(*mv_group_column, Some(3));
+        assert_eq!(multiplicity.effective_control_column(), Some(0), "changing KM cohort column must reset control_column back to level 0");
+        assert_eq!(multiplicity.selected_pairs, None, "changing KM cohort column must clear selected_pairs");
+        assert!(updated.level_numbering.is_empty(), "changing KM cohort column must clear stale level_numbering");
+
+        let cleared = click_widget("edit.km.group.2");
+        let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { mv_group_column, .. }) = &cleared.kind else {
+            panic!("expected KM");
+        };
+        assert_eq!(*mv_group_column, None);
+        assert!(cleared.level_numbering.is_empty(), "removing KM cohort column must clear stale level_numbering");
     }
 }

@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{CommandOutcome, EngineError, ErrorCode, ExternalPathPolicy, dag};
 
-use super::super::convert::PreselectedCells;
+use super::super::convert::{PreselectedCells, SourceRemapMeta, remap_dependents_on_append_columns};
 use super::super::{
     BaselineInput, CellRangeInput, ImportFilterSchema, PlacementFields, ensure_insert_rows_does_not_split_linked_regions,
     ensure_mv_edit_preserves_calculated, ensure_range_outside_linked_regions, parse_import_filter_val, remap_after_insert_rows,
@@ -585,6 +585,8 @@ pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<C
 
     // `Session::execute` rolls back the full document on any error (`CB-1648`).
     let preselected = PreselectedCells::capture(doc, &target_id);
+    let pre_insert_entry_orders = (spec.placement.mode == PlacementMode::InsertRows && spec.placement.anchor.row < existing_rows_before)
+        .then(|| super::super::sort_rows::capture_mv_entry_order_snapshot(doc, &target_id, 1));
     let report = apply_pipeline_with_split_info(doc, target_idx, info_idx, &spec, &payload, &opts)?;
     if let Some(old_ds) = prev_ds.as_ref()
         && report.rows_placed > 0
@@ -637,7 +639,26 @@ pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<C
 
     let mut extra_warnings = report.warnings;
     if spec.placement.mode == PlacementMode::InsertRows && spec.placement.anchor.row < existing_rows_before && report.rows_placed > 0 {
+        if let Some(snap) = pre_insert_entry_orders {
+            let _ = super::super::sort_rows::apply_mv_entry_order_snapshot(doc, &target_id, snap);
+        }
         extra_warnings.extend(remap_after_insert_rows(doc, &target_id, spec.placement.anchor.row, report.rows_placed, existing_rows_before)?);
+    } else if spec.placement.mode == PlacementMode::AppendRows {
+        let appended_rows = doc.data_sheets.get(target_idx).map_or(0, |d| d.archetype.row_count()).saturating_sub(existing_rows_before);
+        if appended_rows > 0 {
+            extra_warnings.extend(remap_after_insert_rows(doc, &target_id, existing_rows_before, appended_rows, existing_rows_before)?);
+        }
+    }
+    if let Some(old_ds) = prev_ds.as_ref() {
+        let old_cols = old_ds.archetype.column_count();
+        let new_cols = doc.data_sheets.get(target_idx).map_or(old_cols, |d| d.archetype.column_count());
+        if new_cols > old_cols {
+            let source_meta = SourceRemapMeta::from_data_sheet(old_ds);
+            extra_warnings.extend(remap_dependents_on_append_columns(doc, &target_id, old_ds.kind(), old_cols, new_cols, &source_meta));
+            if spec.placement.mode == PlacementMode::AppendColumns {
+                super::super::structure::extend_matching_graph_series(doc, &target_id, old_cols, new_cols, None);
+            }
+        }
     }
 
     PreselectedCells::follow_size_change(preselected, doc, &target_id);
@@ -683,6 +704,211 @@ pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<C
     }
     outcome.warnings = link_warnings;
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod f36_f41_tests {
+    use curvebook_doc::{EmbeddedTableStyle, GraphAnnotation, LayoutItem, RectPt, SheetId};
+    use serde_json::json;
+
+    use crate::Session;
+
+    #[test]
+    fn f36_set_cell_fast_path_bails_and_undo_restores_embedded_and_live_table_selected_rows() {
+        let mut s = Session::new();
+        s.execute(
+            "table.importCsv",
+            json!({ "sheet_id": "mv", "archetype": "multiple_variables", "csv": "Grp,Cov,Y\nA,1,10\nA,2,12\nA,3,14\nB,1,30\nB,2,33\nB,3,36\n" }),
+        )
+        .unwrap();
+        s.execute(
+            "stats.run",
+            json!({ "sheet_id": "r1", "source_sheet_id": "mv", "kind": "ancova", "group_column": 0, "covariate_columns": [1], "response_column": 2 }),
+        )
+        .unwrap();
+        s.execute("graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "mv", "kind": "multiple_variables" })).unwrap();
+        s.execute("layout.create", json!({ "sheet_id": "l1", "title": "L1" })).unwrap();
+        let tab_id = s
+            .document()
+            .result_sheet(&SheetId::new("r1"))
+            .unwrap()
+            .tabs
+            .iter()
+            .find(|t| t.row_labels == ["A", "B"])
+            .expect("adjusted means tab with [A, B]")
+            .id
+            .clone();
+        let b_row = 1_usize;
+
+        let mut doc = s.document().clone();
+        doc.graph_sheet_mut(&SheetId::new("g1")).unwrap().spec.annotations.push(GraphAnnotation::EmbeddedResultTable {
+            result_sheet_id: SheetId::new("r1"),
+            tab_id: Some(tab_id.clone()),
+            bounds_pt: RectPt::new(10.0, 10.0, 120.0, 60.0),
+            selected_rows: Some(vec![b_row]),
+            selected_cols: None,
+            style: EmbeddedTableStyle::default(),
+        });
+        doc.layout_sheet_mut(&SheetId::new("l1")).unwrap().spec.items.push(LayoutItem::LiveTable {
+            id: String::from("lt-1"),
+            source_sheet_id: SheetId::new("r1"),
+            tab_id: Some(tab_id.clone()),
+            bounds_pt: RectPt::new(10.0, 10.0, 120.0, 60.0),
+            selected_rows: Some(vec![b_row]),
+            selected_cols: None,
+            style: EmbeddedTableStyle::default(),
+        });
+        let mut s = Session::from_document(doc);
+
+        // Flip EntryOrder from [A, B] -> [B, A] via table.setCell (would take SingleCellDelta without F36).
+        s.execute("table.setCell", json!({ "sheet_id": "mv", "row": 0, "col": 0, "value": "B" })).unwrap();
+        let g_rows = |sess: &Session| -> Vec<usize> {
+            let GraphAnnotation::EmbeddedResultTable { selected_rows: Some(r), .. } =
+                &sess.document().graph_sheet(&SheetId::new("g1")).unwrap().spec.annotations[0]
+            else {
+                panic!("expected EmbeddedResultTable");
+            };
+            r.clone()
+        };
+        let l_rows = |sess: &Session| -> Vec<usize> {
+            let LayoutItem::LiveTable { selected_rows: Some(r), .. } = &sess.document().layout_sheet(&SheetId::new("l1")).unwrap().spec.items[0]
+            else {
+                panic!("expected LiveTable");
+            };
+            r.clone()
+        };
+        let b_row_after = s
+            .document()
+            .result_sheet(&SheetId::new("r1"))
+            .unwrap()
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .unwrap()
+            .row_labels
+            .iter()
+            .position(|l| l == "B")
+            .unwrap();
+        assert_ne!(b_row_after, b_row, "row `B` index must actually move on EntryOrder flip");
+        assert_eq!(g_rows(&s), vec![b_row_after]);
+        assert_eq!(l_rows(&s), vec![b_row_after]);
+
+        // Undo must restore both selected_rows back to original `b_row`!
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(g_rows(&s), vec![b_row], "undo must restore EmbeddedResultTable::selected_rows");
+        assert_eq!(l_rows(&s), vec![b_row], "undo must restore LiveTable::selected_rows");
+    }
+
+    #[test]
+    fn f41_paste_overwrite_append_multi_subcol_and_paste_link_lock_multiple_row_t_tests() {
+        // 1. Overwrite expanding 4 -> 6 cols locks unselected MultipleRowTTests to [0, 1, 2, 3].
+        let mut s = Session::new();
+        s.execute("table.importCsv", json!({ "sheet_id": "c4", "archetype": "column", "csv": "C1,C2,D1,D2\n1,2,10,11\n2,3,11,12\n3,4,12,13\n" }))
+            .unwrap();
+        s.execute("stats.run", json!({ "sheet_id": "mr", "source_sheet_id": "c4", "kind": "multiple_row_t_tests" })).unwrap();
+        s.execute(
+            "table.paste",
+            json!({ "sheet_id": "c4", "rows": [[1.0, 2.0, 10.0, 11.0, 50.0, 51.0], [2.0, 3.0, 11.0, 12.0, 52.0, 53.0], [3.0, 4.0, 12.0, 13.0, 54.0, 55.0]] }),
+        )
+        .unwrap();
+        assert_eq!(s.document().result_sheet(&SheetId::new("mr")).unwrap().analysis.selected_data_sets, vec![0, 1, 2, 3]);
+
+        // 2. AppendColumns >= 2 cols on a multi-subcolumn Grouped table preserves LiveTable::selected_cols.
+        let mut sg = Session::new();
+        sg.execute("sheet.createData", json!({ "sheet_id": "g2", "kind": "grouped", "cols": 2, "rows": 2, "replicates": 2 })).unwrap();
+        sg.execute("layout.create", json!({ "sheet_id": "lg", "title": "LG" })).unwrap();
+        let mut docg = sg.document().clone();
+        docg.layout_sheet_mut(&SheetId::new("lg")).unwrap().spec.items.push(LayoutItem::LiveTable {
+            id: String::from("lt-g"),
+            source_sheet_id: SheetId::new("g2"),
+            tab_id: None,
+            bounds_pt: RectPt::new(10.0, 10.0, 120.0, 60.0),
+            selected_rows: None,
+            selected_cols: Some(vec![2, 3]),
+            style: EmbeddedTableStyle::default(),
+        });
+        let mut sg = Session::from_document(docg);
+        sg.execute("table.paste", json!({ "sheet_id": "g2", "mode": "append_columns", "rows": [[1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]] }))
+            .unwrap();
+        let LayoutItem::LiveTable { selected_cols: Some(cols), .. } = &sg.document().layout_sheet(&SheetId::new("lg")).unwrap().spec.items[0] else {
+            panic!("expected LiveTable");
+        };
+        assert_eq!(cols, &vec![2, 3], "multi-col AppendColumns must preserve multi-subcol LiveTable::selected_cols");
+
+        // 3. pasteLink expanding columns locks unselected MultipleRowTTests and live-link refresh expansion locks too.
+        let mut sl = Session::new();
+        sl.execute("table.importCsv", json!({ "sheet_id": "src", "archetype": "column", "csv": "E1,E2\n50,51\n52,53\n54,55\n" })).unwrap();
+        sl.execute("table.importCsv", json!({ "sheet_id": "dst", "archetype": "column", "csv": "C1,C2,D1,D2\n1,2,10,11\n2,3,11,12\n3,4,12,13\n" }))
+            .unwrap();
+        sl.execute("stats.run", json!({ "sheet_id": "mr-l", "source_sheet_id": "dst", "kind": "multiple_row_t_tests" })).unwrap();
+        sl.execute("table.pasteLink", json!({ "source_sheet_id": "src", "target_sheet_id": "dst", "mode": "append_columns" })).unwrap();
+        assert_eq!(sl.document().result_sheet(&SheetId::new("mr-l")).unwrap().analysis.selected_data_sets, vec![0, 1, 2, 3]);
+
+        // 4. Live-link refresh growing target columns (unstacked MV link) locks unselected MultipleRowTTests on recalc.
+        let mut sr = Session::new();
+        sr.execute(
+            "table.importCsv",
+            json!({
+                "sheet_id": "src2",
+                "archetype": "multiple_variables",
+                "csv": "Grp,Val\nC1,1\nC1,2\nC1,3\nC1,4\nC2,2\nC2,3\nC2,4\nC2,5\nD1,10\nD1,11\nD1,12\nD2,11\nD2,12\nD2,13\n"
+            }),
+        )
+        .unwrap();
+        sr.execute("sheet.createData", json!({ "sheet_id": "dst2", "kind": "column", "cols": 4, "rows": 4 })).unwrap();
+        sr.execute(
+            "table.pasteLink",
+            json!({
+                "source_sheet_id": "src2",
+                "target_sheet_id": "dst2",
+                "filter": { "unstack_group_column": 0 }
+            }),
+        )
+        .unwrap();
+        sr.execute("stats.run", json!({ "sheet_id": "mr-r", "source_sheet_id": "dst2", "kind": "multiple_row_t_tests" })).unwrap();
+        // Reassign two existing rows within the linked source range to new groups E1 and E2 -> dst2 widens 4 -> 6 cols on refresh.
+        sr.execute(
+            "table.setCells",
+            json!({ "sheet_id": "src2", "edits": [{ "row": 3, "col": 0, "value": "E1" }, { "row": 7, "col": 0, "value": "E2" }] }),
+        )
+        .unwrap();
+        assert_eq!(sr.document().data_sheet(&SheetId::new("dst2")).unwrap().archetype.column_count(), 6);
+        assert_eq!(sr.document().result_sheet(&SheetId::new("mr-r")).unwrap().analysis.selected_data_sets, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn f66_paste_link_insert_rows_pins_mv_entry_order() {
+        use curvebook_doc::{LevelOrderKind, TableArchetype};
+
+        let mut s = Session::new();
+        s.execute("table.importCsv", json!({ "sheet_id": "src", "archetype": "multiple_variables", "csv": "Treatment,Y\nDrug,25\n" })).unwrap();
+        s.execute(
+            "table.importCsv",
+            json!({ "sheet_id": "dst", "archetype": "multiple_variables", "csv": "Treatment,Y\nControl,10\nDrug,20\nControl,12\nDrug,22\n" }),
+        )
+        .unwrap();
+        s.execute("table.pasteLink", json!({ "source_sheet_id": "src", "target_sheet_id": "dst", "mode": "insert_rows", "start_row": 0 })).unwrap();
+        let TableArchetype::MultipleVariables(mv) = &s.document().data_sheet(&SheetId::new("dst")).unwrap().archetype else {
+            panic!("expected MV");
+        };
+        assert_eq!(mv.variables[0].level_order.order, LevelOrderKind::Explicit(vec![String::from("Control"), String::from("Drug")]));
+    }
+
+    #[test]
+    fn f63_paste_link_append_rows_guards_last_row_anchor() {
+        use crate::ErrorCode;
+
+        let mut s = Session::new();
+        s.execute("table.importCsv", json!({ "sheet_id": "src", "archetype": "column", "csv": "A\n999\n" })).unwrap();
+        s.execute("table.importCsv", json!({ "sheet_id": "dst", "archetype": "column", "csv": "A\n10\n50\n100\n" })).unwrap();
+        s.execute(
+            "transform.run",
+            json!({ "sheet_id": "n1", "source_sheet_id": "dst", "kind": "normalize", "zero_anchor": "first_row", "hundred_anchor": "last_row" }),
+        )
+        .unwrap();
+        let err = s.execute("table.pasteLink", json!({ "source_sheet_id": "src", "target_sheet_id": "dst", "mode": "append_rows" })).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict, "pasteLink AppendRows must reject shifting LastRow anchor: {err:?}");
+    }
 }
 
 // ---------------------------------------------------------------------------

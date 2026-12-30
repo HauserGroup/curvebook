@@ -11,7 +11,7 @@ use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::{ControlEnablement, r4_row_t_lognormal_mode};
 
 use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, StepperRowSpec, edit_analysis_draft};
-use crate::egui_shell::stat_anova_modal::column_titles_for_draft;
+use crate::egui_shell::stat_anova_modal::{column_titles_for_draft, xy_with_x_column_titles};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
 
 use super::StatsModalsEguiState;
@@ -534,17 +534,5 @@ fn render_row_t_design(
 }
 
 fn passing_bablok_column_titles(doc: &ProjectDocument, source_id: Option<&curvebook_doc::SheetId>) -> Vec<String> {
-    if let Some(ds) = source_id.and_then(|id| doc.resolve_source_data_sheet(id))
-        && let curvebook_doc::TableArchetype::Xy(xy) = &ds.archetype
-    {
-        let mut titles = Vec::with_capacity(1 + xy.data_sets.len());
-        let x_title = xy.x_title.trim();
-        titles.push(if x_title.is_empty() { String::from("X") } else { x_title.to_owned() });
-        for (i, col) in xy.data_sets.iter().enumerate() {
-            let t = col.title.trim();
-            titles.push(if t.is_empty() { format!("Y{}", i + 1) } else { t.to_owned() });
-        }
-        return titles;
-    }
-    column_titles_for_draft(doc, source_id)
+    xy_with_x_column_titles(doc, source_id)
 }

@@ -1,0 +1,665 @@
+use std::collections::BTreeMap;
+
+use curvebook_doc::{
+    AnalysisKind, BootstrapCiSpec, DataSheet, EstimationComparisonMode, EstimationEffectSize, GraphSheet, PairedTrimmedEstimand, ProjectDocument,
+    ResultSheet, TableArchetype, TwoGroupMethod, VariableRole,
+};
+use curvebook_math::sum::SummaryMoments;
+use curvebook_math::{ConfidenceLevel, sorted_finite, varies_only_by_rounding};
+use curvebook_palette::Rgba8;
+use curvebook_stats::bootstrap::{BootstrapDensityCurve, two_group_cliffs_delta_stat};
+use curvebook_stats::column::summarize_trimmed_mean;
+use curvebook_stats::common::quartiles_hinge;
+use curvebook_stats::two_group::{
+    lognormal_unpaired_t_test, lognormal_welch_t_test, mann_whitney_u, paired_sign_test, ratio_paired_t_test, wilcoxon_matched_pairs,
+};
+
+use super::super::super::multivariate::{cell_token, column_categorical_levels};
+use super::super::{
+    collect_ds_active_values_with_sources, find_matching_result_where_checked, has_blocked_matching_result, resolve_analysis_source_data_sheet,
+    resolve_source_data_sheet_checked,
+};
+use super::shared::{
+    BootstrapQuery, ObsPoint, TrimmedContrastQuery, effective_paired_lines, resolve_bootstrap_distribution, resolve_trimmed_contrast,
+    sanitize_ci_bounds,
+};
+use crate::scene::{ChartWarning, SourceCellId};
+
+pub(super) struct CummingGroup {
+    pub(super) label: String,
+    pub(super) col_index: usize,
+    pub(super) obs: Vec<ObsPoint>,
+    pub(super) center: f64,
+    pub(super) spread_lo: f64,
+    pub(super) spread_hi: f64,
+    pub(super) x_pos: f64,
+    pub(super) color: Rgba8,
+}
+
+pub(super) struct CummingContrast {
+    /// Index into `groups` beneath which this contrast's half-violin & CI whisker sits.
+    pub(super) plot_group_idx: usize,
+    pub(super) estimate: f64,
+    pub(super) ci: Option<(f64, f64)>,
+    pub(super) density: Option<BootstrapDensityCurve>,
+    pub(super) color: Rgba8,
+}
+
+pub(super) struct CummingData {
+    pub(super) groups: Vec<CummingGroup>,
+    pub(super) contrasts: Vec<CummingContrast>,
+    pub(super) control_group_idx: usize,
+    /// Paired line polylines (list of `(group_idx, value)` segments for each matched subject).
+    pub(super) paired_trajectories: Vec<Vec<(usize, f64)>>,
+    pub(super) effect: EstimationEffectSize,
+    pub(super) is_lognormal: bool,
+    pub(super) is_hodges_lehmann: bool,
+    pub(super) is_trimmed: bool,
+    pub(super) is_adjacent: bool,
+    pub(super) paired: bool,
+    pub(super) draw_paired_lines: bool,
+    pub(super) x_bounds: (f64, f64),
+    pub(super) cat_coords: Vec<(f64, String)>,
+}
+
+struct CummingLinkContext<'a> {
+    confidence: ConfidenceLevel,
+    linked_boot_spec: Option<BootstrapCiSpec>,
+    linked_res_opt: Option<&'a ResultSheet>,
+    has_linked_analysis: bool,
+    is_one_way_anova: bool,
+    linked_method: Option<TwoGroupMethod>,
+    linked_two_group_paired: Option<bool>,
+    is_lognormal: bool,
+    is_hodges_lehmann: bool,
+    is_sample_median: bool,
+    is_trimmed: bool,
+    trim_proportion: f64,
+    paired_trimmed_estimand: PairedTrimmedEstimand,
+    selected_cols: Option<Vec<usize>>,
+    mv_group_col: Option<usize>,
+    mv_resp_col: Option<usize>,
+    linked_control_col: Option<usize>,
+    source_ds: Option<&'a DataSheet>,
+}
+
+fn summarize_group_center_spread(vals: &[f64], use_median: bool, ctx: &CummingLinkContext<'_>) -> (f64, f64, f64) {
+    if ctx.is_lognormal {
+        let pos: Vec<f64> = vals.iter().copied().filter(|&v| v.is_finite() && v > 0.0).collect();
+        if !pos.is_empty() {
+            let ln_vals: Vec<f64> = pos.iter().map(|v| v.ln()).collect();
+            if let Ok(m) = SummaryMoments::from_slice(&ln_vals) {
+                let gm = m.mean.exp();
+                if varies_only_by_rounding(&pos) || !gm.is_finite() {
+                    return (gm, gm, gm);
+                }
+                let sd = m.sample_sd().unwrap_or(0.0);
+                let (lo, hi) = ((m.mean - sd).exp(), (m.mean + sd).exp());
+                return if lo.is_finite() && hi.is_finite() && lo < hi { (gm, lo, hi) } else { (gm, gm, gm) };
+            }
+        }
+    }
+    if ctx.is_trimmed
+        && let Ok(tm) = summarize_trimmed_mean(vals, ctx.trim_proportion, ctx.confidence)
+    {
+        let (lo, hi) = if varies_only_by_rounding(vals) {
+            (tm.trimmed_mean, tm.trimmed_mean)
+        } else {
+            tm.trimmed_mean_ci.unwrap_or((tm.trimmed_mean, tm.trimmed_mean))
+        };
+        return (tm.trimmed_mean, lo, hi);
+    }
+    if use_median {
+        let sorted = sorted_finite(vals);
+        if let Some((q1, med, q3)) = quartiles_hinge(&sorted) {
+            return if varies_only_by_rounding(&sorted) { (med, med, med) } else { (med, q1, q3) };
+        }
+    }
+    if let Ok(m) = SummaryMoments::from_slice(vals) {
+        if varies_only_by_rounding(vals) {
+            return (m.mean, m.mean, m.mean);
+        }
+        let sd = m.sample_sd().unwrap_or(0.0);
+        let (lo, hi) = (m.mean - sd, m.mean + sd);
+        return if sd.is_finite() && lo.is_finite() && hi.is_finite() && lo < hi { (m.mean, lo, hi) } else { (m.mean, m.mean, m.mean) };
+    }
+    (0.0, 0.0, 0.0)
+}
+
+fn resolve_cumming_link_context<'a>(
+    graph: &GraphSheet,
+    doc: &'a ProjectDocument,
+    warnings: &mut Vec<ChartWarning>,
+) -> Option<CummingLinkContext<'a>> {
+    let mut ctx = CummingLinkContext {
+        confidence: ConfidenceLevel::DEFAULT_95,
+        linked_boot_spec: None,
+        linked_res_opt: None,
+        has_linked_analysis: false,
+        is_one_way_anova: false,
+        linked_method: None,
+        linked_two_group_paired: None,
+        is_lognormal: false,
+        is_hodges_lehmann: false,
+        is_sample_median: false,
+        is_trimmed: false,
+        trim_proportion: 0.20,
+        paired_trimmed_estimand: PairedTrimmedEstimand::WithinPairDifferences,
+        selected_cols: None,
+        mv_group_col: None,
+        mv_resp_col: None,
+        linked_control_col: None,
+        source_ds: None,
+    };
+    if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, |r| {
+        matches!(r.analysis.kind, AnalysisKind::TwoGroupComparison(_) | AnalysisKind::OneWayAnova(_))
+    }) {
+        ctx.has_linked_analysis = true;
+        ctx.confidence = res.analysis.confidence_level;
+        match &res.analysis.kind {
+            AnalysisKind::TwoGroupComparison(tg) => {
+                ctx.linked_res_opt = Some(res);
+                ctx.linked_method = Some(tg.method);
+                ctx.linked_boot_spec = tg.bootstrap_ci;
+                ctx.linked_two_group_paired = Some(tg.method.is_paired());
+                ctx.trim_proportion = tg.trim_proportion;
+                ctx.paired_trimmed_estimand = tg.paired_trimmed_estimand;
+                ctx.mv_group_col = tg.mv_group_column;
+                ctx.mv_resp_col = tg.mv_response_column;
+                if graph.spec.estimation.effect_size == EstimationEffectSize::MeanDifference {
+                    ctx.is_lognormal =
+                        matches!(tg.method, TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT | TwoGroupMethod::RatioPairedT);
+                    ctx.is_sample_median = matches!(tg.method, TwoGroupMethod::PairedSignTest | TwoGroupMethod::ShiftFunction);
+                    ctx.is_trimmed = matches!(tg.method, TwoGroupMethod::YuenT | TwoGroupMethod::PairedYuenT);
+                    ctx.is_hodges_lehmann = tg.bootstrap_ci.is_none()
+                        && matches!(
+                            tg.method,
+                            TwoGroupMethod::MannWhitneyU
+                                | TwoGroupMethod::BrunnerMunzel
+                                | TwoGroupMethod::WilcoxonSignedRank
+                                | TwoGroupMethod::KolmogorovSmirnov
+                        );
+                }
+                if let [a, b, ..] = res.analysis.selected_data_sets.as_slice() {
+                    ctx.selected_cols = Some(vec![*a, *b]);
+                }
+            }
+            AnalysisKind::OneWayAnova(anova) => {
+                ctx.is_one_way_anova = true;
+                ctx.linked_control_col = anova.multiplicity.effective_control_column();
+                if !res.analysis.selected_data_sets.is_empty() {
+                    ctx.selected_cols = Some(res.analysis.selected_data_sets.clone());
+                }
+            }
+            _ => {}
+        }
+        ctx.source_ds = resolve_analysis_source_data_sheet(res, graph, doc);
+    } else if has_blocked_matching_result(graph, doc, |r| {
+        matches!(r.analysis.kind, AnalysisKind::TwoGroupComparison(_) | AnalysisKind::OneWayAnova(_))
+    }) {
+        return None;
+    }
+    Some(ctx)
+}
+
+fn cumming_col_indices(graph: &GraphSheet, ds: &DataSheet, ctx: &CummingLinkContext<'_>, limit: usize) -> Vec<usize> {
+    if let Some(sel) = ctx.selected_cols.as_deref() {
+        return sel.iter().copied().filter(|&i| i < limit).collect();
+    }
+    let is_two_group = ctx.linked_res_opt.is_some();
+    let use_series = !ctx.has_linked_analysis || is_two_group || (ctx.is_one_way_anova && ctx.linked_control_col.is_none());
+    if use_series {
+        let has_own = graph.spec.series.iter().any(|s| s.source_sheet_id == ds.id);
+        let mut from_series = Vec::new();
+        for s in &graph.spec.series {
+            if (!has_own || s.source_sheet_id == ds.id) && s.data_set_index < limit && !from_series.contains(&s.data_set_index) {
+                from_series.push(s.data_set_index);
+            }
+        }
+        if from_series.len() >= 2 {
+            if is_two_group {
+                from_series.truncate(2);
+            }
+            return from_series;
+        }
+        if is_two_group {
+            return (0..limit.min(2)).collect();
+        }
+    }
+    (0..limit).collect()
+}
+
+fn collect_cumming_raw_groups(graph: &GraphSheet, ds: &DataSheet, ctx: &CummingLinkContext<'_>) -> Option<Vec<(usize, String, Vec<ObsPoint>)>> {
+    let mut raw_groups: Vec<(usize, String, Vec<ObsPoint>)> = Vec::new();
+    match &ds.archetype {
+        TableArchetype::Column(col) if col.data_sets.len() >= 2 => {
+            for ci in cumming_col_indices(graph, ds, ctx, col.data_sets.len()) {
+                let (vals, lbl) = collect_ds_active_values_with_sources(ds, ci);
+                let obs: Vec<ObsPoint> = vals.into_iter().map(|(value, source)| ObsPoint { value, source }).collect();
+                if obs.len() >= 2 {
+                    raw_groups.push((ci, lbl, obs));
+                }
+            }
+        }
+        TableArchetype::Grouped(g) if g.data_sets.len() >= 2 => {
+            for ci in cumming_col_indices(graph, ds, ctx, g.data_sets.len()) {
+                let (vals, lbl) = collect_ds_active_values_with_sources(ds, ci);
+                let obs: Vec<ObsPoint> = vals.into_iter().map(|(value, source)| ObsPoint { value, source }).collect();
+                if obs.len() >= 2 {
+                    raw_groups.push((ci, lbl, obs));
+                }
+            }
+        }
+        TableArchetype::MultipleVariables(mv) if mv.variables.len() >= 2 => {
+            let cat_idx = if ctx.is_one_way_anova {
+                None
+            } else {
+                ctx.mv_group_col
+                    .filter(|&i| i < mv.variables.len())
+                    .or_else(|| {
+                        graph
+                            .spec
+                            .multivariate
+                            .as_ref()
+                            .map(|m| m.x_column)
+                            .filter(|&i| mv.variables.get(i).is_some_and(|v| v.role == VariableRole::Categorical))
+                    })
+                    .or_else(|| mv.variables.iter().position(|v| v.role == VariableRole::Categorical))
+            };
+            if let Some(ci) = cat_idx {
+                let ri = ctx
+                    .mv_resp_col
+                    .filter(|&i| i < mv.variables.len() && i != ci)
+                    .or_else(|| graph.spec.multivariate.as_ref().map(|m| m.y_column).filter(|&i| i < mv.variables.len() && i != ci))
+                    .or_else(|| {
+                        mv.variables
+                            .iter()
+                            .enumerate()
+                            .position(|(i, v)| i != ci && matches!(v.role, VariableRole::Continuous | VariableRole::Calculated))
+                    })?;
+                let cat_var = mv.variables.get(ci)?;
+                let resp_var = mv.variables.get(ri)?;
+                for (lvl_idx, lvl) in column_categorical_levels(cat_var, None).into_iter().enumerate() {
+                    let mut obs = Vec::new();
+                    for r in 0..mv.row_count() {
+                        if cell_token(cat_var, r).as_deref() == Some(lvl.as_str())
+                            && let Some(val) = resp_var.cells.get(r).and_then(|c| c.active_number()).filter(|v| v.is_finite())
+                        {
+                            obs.push(ObsPoint { value: val, source: SourceCellId { sheet_id: ds.id.clone(), row: r, col: ri, subcol: 0 } });
+                        }
+                    }
+                    if obs.len() >= 2 {
+                        raw_groups.push((lvl_idx, lvl, obs));
+                    }
+                }
+            } else {
+                for vi in cumming_col_indices(graph, ds, ctx, mv.variables.len()) {
+                    if ctx.is_one_way_anova && mv.variables.get(vi).is_some_and(|v| matches!(v.role, VariableRole::Categorical | VariableRole::Label))
+                    {
+                        continue;
+                    }
+                    let (vals, lbl) = collect_ds_active_values_with_sources(ds, vi);
+                    let obs: Vec<ObsPoint> = vals.into_iter().map(|(value, source)| ObsPoint { value, source }).collect();
+                    if obs.len() >= 2 {
+                        raw_groups.push((vi, lbl, obs));
+                    }
+                }
+            }
+        }
+        _ => return None,
+    }
+    Some(raw_groups)
+}
+
+fn build_cumming_contrasts(
+    groups: &[CummingGroup],
+    contrast_pairs: &[(usize, usize, usize)],
+    is_paired: bool,
+    effective_effect: EstimationEffectSize,
+    ctx: &CummingLinkContext<'_>,
+    boot_spec: BootstrapCiSpec,
+    warnings: &mut Vec<ChartWarning>,
+) -> Vec<CummingContrast> {
+    let use_median = matches!(effective_effect, EstimationEffectSize::MedianDifference | EstimationEffectSize::CliffsDelta);
+    let mut contrasts = Vec::with_capacity(contrast_pairs.len());
+    for &(ctrl_idx, test_idx, plot_idx) in contrast_pairs {
+        let (Some(ctrl_group), Some(test_group), Some(plot_group)) = (groups.get(ctrl_idx), groups.get(test_idx), groups.get(plot_idx)) else {
+            continue;
+        };
+        let (vals_test, vals_ctrl): (Vec<f64>, Vec<f64>) = if is_paired {
+            let mut ctrl_by_row: BTreeMap<usize, f64> = BTreeMap::new();
+            for o in &ctrl_group.obs {
+                ctrl_by_row.insert(o.source.row, o.value);
+            }
+            let (mut vt, mut vc) = (Vec::new(), Vec::new());
+            for o in &test_group.obs {
+                if let Some(&cv) = ctrl_by_row.get(&o.source.row) {
+                    vt.push(o.value);
+                    vc.push(cv);
+                }
+            }
+            (vt, vc)
+        } else {
+            (test_group.obs.iter().map(|o| o.value).collect(), ctrl_group.obs.iter().map(|o| o.value).collect())
+        };
+
+        if vals_test.len() < 2 || vals_ctrl.len() < 2 {
+            warnings.push(ChartWarning::new(
+                "estimation_bootstrap_degenerate",
+                format!("insufficient matched observations for contrast {} vs {}", test_group.label, ctrl_group.label),
+            ));
+            continue;
+        }
+
+        if ctx.is_lognormal && ctx.linked_res_opt.is_some() && ctx.linked_boot_spec.is_none() {
+            let ratio_res = match ctx.linked_method {
+                Some(TwoGroupMethod::LognormalWelchT) => lognormal_welch_t_test(&vals_test, &vals_ctrl, true, ctx.confidence)
+                    .ok()
+                    .map(|r| (r.geometric_mean_ratio, r.geometric_mean_ratio_ci)),
+                Some(TwoGroupMethod::RatioPairedT) => ratio_paired_t_test(&vals_test, &vals_ctrl, true, ctx.confidence)
+                    .ok()
+                    .map(|r| (r.geometric_mean_ratio, r.geometric_mean_ratio_ci)),
+                _ => lognormal_unpaired_t_test(&vals_test, &vals_ctrl, true, ctx.confidence)
+                    .ok()
+                    .map(|r| (r.geometric_mean_ratio, r.geometric_mean_ratio_ci)),
+            };
+            if let Some((Some(est), ci_opt)) = ratio_res {
+                contrasts.push(CummingContrast {
+                    plot_group_idx: plot_idx,
+                    estimate: est,
+                    ci: sanitize_ci_bounds(ci_opt, true),
+                    density: None,
+                    color: plot_group.color,
+                });
+                continue;
+            }
+        }
+
+        if ctx.is_hodges_lehmann
+            && ctx.linked_res_opt.is_some()
+            && ctx.linked_boot_spec.is_none()
+            && effective_effect == EstimationEffectSize::MeanDifference
+        {
+            let hl_res = match ctx.linked_method {
+                Some(TwoGroupMethod::WilcoxonSignedRank) => wilcoxon_matched_pairs(&vals_test, &vals_ctrl, true, ctx.confidence, false)
+                    .ok()
+                    .map(|r| (r.hodges_lehmann_pseudomedian, r.hodges_lehmann_ci)),
+                Some(TwoGroupMethod::MannWhitneyU | TwoGroupMethod::BrunnerMunzel | TwoGroupMethod::KolmogorovSmirnov) => {
+                    if is_paired {
+                        wilcoxon_matched_pairs(&vals_test, &vals_ctrl, true, ctx.confidence, false)
+                            .ok()
+                            .map(|r| (r.hodges_lehmann_pseudomedian, r.hodges_lehmann_ci))
+                    } else {
+                        mann_whitney_u(&vals_test, &vals_ctrl, true, ctx.confidence).ok().map(|r| (r.hodges_lehmann_diff, r.hodges_lehmann_ci))
+                    }
+                }
+                _ => None,
+            };
+            if let Some((est, ci_opt)) = hl_res {
+                contrasts.push(CummingContrast {
+                    plot_group_idx: plot_idx,
+                    estimate: est,
+                    ci: sanitize_ci_bounds(ci_opt, false),
+                    density: None,
+                    color: plot_group.color,
+                });
+                continue;
+            }
+        }
+
+        if ctx.is_trimmed && ctx.linked_res_opt.is_some() && effective_effect == EstimationEffectSize::MeanDifference {
+            let (est, ci) = resolve_trimmed_contrast(
+                &TrimmedContrastQuery {
+                    ctrl_label: &ctrl_group.label,
+                    test_label: &test_group.label,
+                    ctrl_col: ctrl_group.col_index,
+                    test_col: test_group.col_index,
+                    ctrl_center: ctrl_group.center,
+                    test_center: test_group.center,
+                    vals_test: &vals_test,
+                    vals_ctrl: &vals_ctrl,
+                    is_paired,
+                    trim_proportion: ctx.trim_proportion,
+                    paired_estimand: ctx.paired_trimmed_estimand,
+                    confidence: ctx.confidence,
+                    use_bootstrap: ctx.linked_boot_spec.is_some(),
+                    linked_res: (groups.len() == 2).then_some(ctx.linked_res_opt).flatten(),
+                },
+                warnings,
+            );
+            contrasts.push(CummingContrast {
+                plot_group_idx: plot_idx,
+                estimate: est,
+                ci: sanitize_ci_bounds(ci, false),
+                density: None,
+                color: plot_group.color,
+            });
+            continue;
+        }
+
+        if ctx.is_sample_median
+            && ctx.linked_method == Some(TwoGroupMethod::PairedSignTest)
+            && ctx.linked_res_opt.is_some()
+            && ctx.linked_boot_spec.is_none()
+            && let Ok(res) = paired_sign_test(&vals_test, &vals_ctrl, true, ctx.confidence)
+        {
+            contrasts.push(CummingContrast {
+                plot_group_idx: plot_idx,
+                estimate: res.median_difference,
+                ci: sanitize_ci_bounds(res.ci, false),
+                density: None,
+                color: plot_group.color,
+            });
+            continue;
+        }
+
+        let use_linked_res = if groups.len() == 2 { ctx.linked_res_opt } else { None };
+        let query = BootstrapQuery {
+            linked_res: use_linked_res,
+            ctrl_col: Some(ctrl_group.col_index),
+            test_col: Some(test_group.col_index),
+            a: &vals_test,
+            b: &vals_ctrl,
+            paired: is_paired,
+            effect: effective_effect,
+            is_lognormal: ctx.is_lognormal,
+            confidence: ctx.confidence,
+            spec: boot_spec,
+        };
+        match resolve_bootstrap_distribution(&query) {
+            Ok(dist) => contrasts.push(CummingContrast {
+                plot_group_idx: plot_idx,
+                estimate: dist.ci.estimate,
+                ci: sanitize_ci_bounds(Some((dist.ci.lower, dist.ci.upper)), ctx.is_lognormal),
+                density: dist.density,
+                color: plot_group.color,
+            }),
+            Err(reason) => {
+                warnings.push(ChartWarning::new(
+                    "estimation_bootstrap_degenerate",
+                    format!("bootstrap CI unavailable for {} vs {}: {reason}", test_group.label, ctrl_group.label),
+                ));
+                let fallback_est = if effective_effect == EstimationEffectSize::CliffsDelta {
+                    two_group_cliffs_delta_stat(&vals_test, &vals_ctrl).unwrap_or(f64::NAN)
+                } else if ctx.is_lognormal {
+                    let lt = SummaryMoments::from_slice(&vals_test.iter().map(|v| v.ln()).collect::<Vec<_>>()).map(|m| m.mean).unwrap_or(0.0);
+                    let lc = SummaryMoments::from_slice(&vals_ctrl.iter().map(|v| v.ln()).collect::<Vec<_>>()).map(|m| m.mean).unwrap_or(0.0);
+                    (lt - lc).exp()
+                } else if use_median {
+                    test_group.center - ctrl_group.center
+                } else {
+                    let mt = SummaryMoments::from_slice(&vals_test).map(|m| m.mean).unwrap_or(0.0);
+                    let mc = SummaryMoments::from_slice(&vals_ctrl).map(|m| m.mean).unwrap_or(0.0);
+                    mt - mc
+                };
+                if fallback_est.is_finite() && effective_effect != EstimationEffectSize::HedgesG {
+                    contrasts.push(CummingContrast {
+                        plot_group_idx: plot_idx,
+                        estimate: fallback_est,
+                        ci: None,
+                        density: None,
+                        color: plot_group.color,
+                    });
+                }
+            }
+        }
+    }
+    contrasts
+}
+
+pub(super) fn extract_cumming_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> Option<CummingData> {
+    let est_spec = &graph.spec.estimation;
+    let ctx = resolve_cumming_link_context(graph, doc, warnings)?;
+    let ds = ctx.source_ds.or_else(|| resolve_source_data_sheet_checked(graph, doc, warnings))?;
+    let mut raw_groups = collect_cumming_raw_groups(graph, ds, &ctx)?;
+    if ctx.is_lognormal {
+        let mut dropped = 0_usize;
+        for (_, _, obs) in &mut raw_groups {
+            let orig = obs.len();
+            obs.retain(|o| o.value > 0.0);
+            dropped += orig.saturating_sub(obs.len());
+        }
+        if dropped > 0 {
+            warnings.push(ChartWarning::new(
+                "non_positive_lognormal_value",
+                format!("excluded {dropped} non-positive observation(s) from ratio/lognormal estimation plot"),
+            ));
+        }
+        raw_groups.retain(|(_, _, obs)| obs.len() >= 2);
+    }
+
+    let mode = est_spec.comparison_mode;
+    let is_adjacent = mode == EstimationComparisonMode::AdjacentPairs;
+    if !is_adjacent
+        && let Some(cc) = ctx.linked_control_col
+        && !raw_groups.iter().any(|(ci, _, _)| *ci == cc)
+    {
+        let ctrl_name = ds.archetype.column_title(cc).filter(|t| !t.trim().is_empty()).map_or_else(|| format!("column {}", cc + 1), str::to_owned);
+        warnings.push(ChartWarning::new(
+            "estimation_missing_control_group",
+            format!("linked control group '{ctrl_name}' has fewer than 2 finite observations; omitted estimation contrasts"),
+        ));
+        return None;
+    }
+    if raw_groups.len() < 2 {
+        return None;
+    }
+    if is_adjacent && raw_groups.len() % 2 == 1 {
+        warnings.push(ChartWarning::new("estimation_adjacent_trailing_column", "adjacent-pairs mode ignored trailing unpaired column"));
+        raw_groups.pop();
+    }
+    if raw_groups.len() < 2 {
+        return None;
+    }
+
+    let want_paired_lines = effective_paired_lines(graph);
+    let is_paired = match ctx.linked_two_group_paired {
+        Some(linked_paired) => {
+            if !linked_paired && (want_paired_lines || mode == EstimationComparisonMode::PairedRepeated) {
+                warnings.push(ChartWarning::new(
+                    "paired_lines_ignored_for_unpaired_test",
+                    format!(
+                        "paired slope lines ignored because linked {:?} analysis is unpaired",
+                        ctx.linked_method.unwrap_or(TwoGroupMethod::UnpairedT)
+                    ),
+                ));
+            }
+            linked_paired
+        }
+        None => match mode {
+            EstimationComparisonMode::PairedRepeated => true,
+            EstimationComparisonMode::Auto => want_paired_lines,
+            EstimationComparisonMode::SharedControl | EstimationComparisonMode::AdjacentPairs => false,
+        },
+    };
+    let draw_paired_lines = is_paired && (want_paired_lines || mode == EstimationComparisonMode::PairedRepeated);
+
+    let use_median =
+        matches!(est_spec.effect_size, EstimationEffectSize::MedianDifference | EstimationEffectSize::CliffsDelta) || ctx.is_sample_median;
+    let mut x_positions: Vec<f64> = Vec::with_capacity(raw_groups.len());
+    let mut cur_x = 0.0_f64;
+    for idx in 0..raw_groups.len() {
+        if idx > 0 {
+            cur_x += if is_adjacent && idx % 2 == 0 { 1.45 } else { 1.0 };
+        }
+        x_positions.push(cur_x);
+    }
+
+    let mut groups: Vec<CummingGroup> = Vec::with_capacity(raw_groups.len());
+    let mut cat_coords: Vec<(f64, String)> = Vec::with_capacity(raw_groups.len());
+    for (idx, ((col_index, label, obs), &x_pos)) in raw_groups.into_iter().zip(&x_positions).enumerate() {
+        let vals: Vec<f64> = obs.iter().map(|o| o.value).collect();
+        let (center, spread_lo, spread_hi) = summarize_group_center_spread(&vals, use_median, &ctx);
+        let color = if is_adjacent { graph.spec.palette.color_at(idx / 2) } else { graph.spec.palette.color_at(idx) };
+        cat_coords.push((x_pos, label.clone()));
+        groups.push(CummingGroup { label, col_index, obs, center, spread_lo, spread_hi, x_pos, color });
+    }
+    let x_bounds = (-0.55, x_positions.last().copied().unwrap_or(1.0) + 0.55);
+
+    let control_group_idx = if is_adjacent {
+        0
+    } else if let Some(cc) = ctx.linked_control_col {
+        groups.iter().position(|g| g.col_index == cc)?
+    } else {
+        0
+    };
+    let contrast_pairs: Vec<(usize, usize, usize)> = if is_adjacent {
+        (0..(groups.len() / 2)).map(|m| (2 * m, 2 * m + 1, 2 * m + 1)).collect()
+    } else {
+        (0..groups.len()).filter(|&j| j != control_group_idx).map(|j| (control_group_idx, j, j)).collect()
+    };
+
+    let mut paired_trajectories: Vec<Vec<(usize, f64)>> = Vec::new();
+    if is_paired {
+        let mut by_row: BTreeMap<usize, Vec<(usize, f64)>> = BTreeMap::new();
+        for (gi, g) in groups.iter().enumerate() {
+            for o in &g.obs {
+                by_row.entry(o.source.row).or_default().push((gi, o.value));
+            }
+        }
+        for (_, mut segs) in by_row {
+            if segs.len() >= 2 {
+                segs.sort_by_key(|&(gi, _)| gi);
+                paired_trajectories.push(segs);
+            }
+        }
+    }
+
+    let mut effective_effect = if ctx.is_sample_median { EstimationEffectSize::MedianDifference } else { est_spec.effect_size };
+    if is_paired && effective_effect == EstimationEffectSize::CliffsDelta {
+        warnings.push(ChartWarning::new(
+            "cliffs_delta_unpaired_only",
+            "Cliff's delta requires an unpaired comparison; falling back to paired median difference",
+        ));
+        effective_effect = EstimationEffectSize::MedianDifference;
+    }
+
+    let contrasts = build_cumming_contrasts(
+        &groups,
+        &contrast_pairs,
+        is_paired,
+        effective_effect,
+        &ctx,
+        ctx.linked_boot_spec.unwrap_or(est_spec.bootstrap),
+        warnings,
+    );
+    if contrasts.is_empty() {
+        return None;
+    }
+
+    Some(CummingData {
+        groups,
+        contrasts,
+        control_group_idx,
+        paired_trajectories,
+        effect: effective_effect,
+        is_lognormal: ctx.is_lognormal,
+        is_hodges_lehmann: ctx.is_hodges_lehmann,
+        is_trimmed: ctx.is_trimmed,
+        is_adjacent,
+        paired: is_paired,
+        draw_paired_lines,
+        x_bounds,
+        cat_coords,
+    })
+}

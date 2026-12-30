@@ -719,3 +719,94 @@ fn figure_style_group3_and_group4_roles_produce_measurable_scene_changes() {
         "spacing.xl_pt override must widen stacked comparison bracket vertical step ({step_wide:.2} vs {step_base:.2})"
     );
 }
+
+#[test]
+fn f46_xy_default_color_and_survival_km_fallback_follow_palette_slot() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, CurveSamplePoint, DataSheet, FittedCurveOverlay, GraphKind, GraphSheet, GraphicalDataObject,
+        NonlinearFitSpec, ProjectDocument, RegressionOverlaySpec, ReplicateLineMode, ResultSheet, ResultStatus, SheetId, SubcolumnMode,
+        SurvivalTable, TableArchetype, XyTable,
+    };
+    use curvebook_palette::PaletteId;
+
+    // 1. XY series default_color (inherited by fitted curve overlay) uses palette_slot.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 3).expect("xy");
+    for r in 0..3 {
+        xy.set_x_cell(r, Cell::number((r + 1) as f64)).expect("x");
+        xy.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64);
+        xy.data_sets[1].cells[r][0] = Cell::number((r + 2) as f64);
+    }
+    let ds_xy = DataSheet::new(SheetId::new("xy-ps"), "XyPs", TableArchetype::Xy(xy)).expect("ds");
+    let mut rs_fit = ResultSheet::new(
+        AnalysisSpec::new("res-xy-ps", "xy-ps", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("straight_line")))).expect("spec"),
+    )
+    .expect("rs");
+    rs_fit.status = ResultStatus::UpToDate;
+    rs_fit.fitted_curves.push(FittedCurveOverlay {
+        data_set_index: 1,
+        equation_id: "straight_line".into(),
+        converged: true,
+        ambiguous: false,
+        points: vec![
+            CurveSamplePoint { x: 1.0, y: 2.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None },
+            CurveSamplePoint { x: 3.0, y: 4.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None },
+        ],
+    });
+    let mut gs_xy = GraphSheet::new_uninitialized_for_data(SheetId::new("g-xy-ps"), &ds_xy).expect("gs");
+    gs_xy.spec.set_palette(PaletteId::OkabeIto);
+    gs_xy.spec.series.remove(0); // Only data_set_index = 1 remains at idx = 0.
+    gs_xy.spec.series[0].palette_slot = Some(4);
+    gs_xy.spec.series[0].gdo =
+        GraphicalDataObject::ScatterAndLine { marker: None, line: None, replicate_lines: ReplicateLineMode::default(), area_fill: None };
+    gs_xy.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+        result_sheet_id: rs_fit.id.clone(),
+        sample_segments: 256,
+        show_confidence_band: false,
+        show_prediction_band: false,
+        shaded_ribbon: false,
+    });
+    let mut doc_xy = ProjectDocument::default();
+    doc_xy.add_data_sheet(ds_xy).expect("add ds");
+    doc_xy.add_result_sheet(rs_fit).expect("add rs");
+    let sc_xy = curvebook_chart::compile_graph(&gs_xy, &doc_xy).expect("compile xy");
+    let want_xy = gs_xy.spec.palette.color_at(4);
+    let wrong_xy = gs_xy.spec.palette.color_at(0);
+    assert!(
+        sc_xy.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { stroke: Some(st), .. } if st.color == want_xy)),
+        "XY default_color must render palette_slot 4 ({want_xy:?})"
+    );
+    assert!(
+        !sc_xy.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { stroke: Some(st), .. } if st.color == wrong_xy)),
+        "XY default_color must not use raw idx 0 ({wrong_xy:?})"
+    );
+
+    // 2. Survival km_series_style fallback uses palette_slot when GDO is non-KaplanMeierStep.
+    let mut surv = SurvivalTable::new(2, 3).expect("surv");
+    surv.cohorts[0].title = "Inserted".into();
+    surv.cohorts[1].title = "CohortB".into();
+    for (r, t) in [1.0, 2.0, 3.0].into_iter().enumerate() {
+        surv.times[r] = Cell::number(t);
+        surv.cohorts[1].cells[r][0] = Cell::number(1.0);
+    }
+    let ds_surv = DataSheet::new(SheetId::new("surv-ps"), "SurvPs", TableArchetype::Survival(surv)).expect("ds");
+    let mut gs_surv = GraphSheet::new_uninitialized_for_data(SheetId::new("g-surv-ps"), &ds_surv).expect("gs");
+    gs_surv.spec.kind = GraphKind::Survival;
+    gs_surv.spec.set_palette(PaletteId::OkabeIto);
+    gs_surv.spec.series.remove(0); // Only cohort index 1 remains at position 0.
+    gs_surv.spec.series[0].palette_slot = Some(4);
+    gs_surv.spec.series[0].gdo =
+        GraphicalDataObject::ScatterAndLine { marker: None, line: None, replicate_lines: ReplicateLineMode::default(), area_fill: None };
+    let mut doc_surv = ProjectDocument::default();
+    doc_surv.add_data_sheet(ds_surv).expect("add ds");
+    let sc_surv = curvebook_chart::compile_graph(&gs_surv, &doc_surv).expect("compile surv");
+    let want_surv = gs_surv.spec.palette.color_at(4);
+    let wrong_surv = gs_surv.spec.palette.color_at(0);
+    assert!(
+        sc_surv.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { stroke: Some(st), .. } if st.color == want_surv)),
+        "Survival KM fallback color must use palette_slot 4 ({want_surv:?})"
+    );
+    assert!(
+        !sc_surv.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { stroke: Some(st), .. } if st.color == wrong_surv)),
+        "Survival KM fallback color must not use fallback_idx 0 ({wrong_surv:?})"
+    );
+}

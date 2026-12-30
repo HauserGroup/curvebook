@@ -294,8 +294,7 @@ fn append_factorial_posthoc_runs(
     } else if let Some(ctrl_idx) = s.multiplicity.effective_control_column() {
         append_grouped_factorial_control_clause(runs, s, ctrl_idx, res, source_ds);
     } else if let Some(pairs) = s.multiplicity.selected_pairs.as_deref() {
-        let is_three_way =
-            s.three_way || matches!(source_ds.map(|ds| &ds.archetype), Some(TableArchetype::Grouped(g)) if g.three_way_grouping.is_some());
+        let is_three_way = s.three_way;
         let factor_desc = match (is_three_way, s.control_factor) {
             (false, Some(0)) | (true, Some(2)) => "row-factor",
             (false, Some(1)) => "column-factor",
@@ -422,7 +421,7 @@ fn append_grouped_factorial_control_clause(
 }
 
 fn append_grouped_factorial_all_pairs_target_clause(runs: &mut Vec<TextRun>, s: &FactorialAnovaSpec, target_f: usize, source_ds: Option<&DataSheet>) {
-    let is_three_way = s.three_way || matches!(source_ds.map(|ds| &ds.archetype), Some(TableArchetype::Grouped(g)) if g.three_way_grouping.is_some());
+    let is_three_way = s.three_way;
     let prefix = if s.comparison_family_mode == FactorialComparisonFamilyMode::Standard {
         " All-pairwise marginal-mean comparisons targeted"
     } else {
@@ -557,4 +556,82 @@ pub(crate) fn describe_nested(s: &NestedAnalysisSpec, res: &ResultSheet, source_
         runs.extend(describe_posthoc_with_dunnett_fallback(&eff_mult, res, result_has_posthoc_ci(res)));
     }
     vec![ReportBlock::Paragraph(runs)]
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, DataSheet, FactorialAnovaSpec, GroupedTable, MultiplicityMethod, MultiplicitySpec, ProjectDocument, ResultSheet,
+        SheetId, SubcolumnMode, TableArchetype, ThreeWayColumnGrouping,
+    };
+
+    use crate::{ReportFormat, generate_methods_report};
+
+    #[test]
+    fn f45_two_way_factorial_ignores_three_way_grouping_on_grouped_sheet() -> Result<(), Box<dyn std::error::Error>> {
+        let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 4, 2)?;
+        grp.three_way_grouping = Some(ThreeWayColumnGrouping {
+            factor_1_name: "Drug".into(),
+            factor_2_name: "Dose".into(),
+            factor_1_levels: ["A".into(), "B".into()],
+            factor_2_levels: ["Low".into(), "High".into()],
+        });
+        let mut doc = ProjectDocument::new("TwoWayWithThreeWayMeta")?;
+        doc.add_data_sheet(DataSheet::new("g-1", "G1", TableArchetype::Grouped(grp))?)?;
+
+        let all_pairs_spec = AnalysisSpec::new(
+            "fac-ap",
+            "g-1",
+            AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+                three_way: false,
+                all_pairs_factor: Some(0),
+                multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+                ..FactorialAnovaSpec::default()
+            }),
+        )?;
+        doc.add_result_sheet(ResultSheet::new(all_pairs_spec)?)?;
+        let ap_txt = generate_methods_report(&doc, &SheetId::new("fac-ap"), ReportFormat::PlainText)?;
+        assert!(ap_txt.contains("targeted the row factor (factor 1)."), "2-way all_pairs_factor=0 must name row factor, not 3-way Drug: {ap_txt}");
+        assert!(!ap_txt.contains("targeted Drug"), "{ap_txt}");
+
+        let all_pairs_col_spec = AnalysisSpec::new(
+            "fac-ap-col",
+            "g-1",
+            AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+                three_way: false,
+                all_pairs_factor: Some(1),
+                multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+                ..FactorialAnovaSpec::default()
+            }),
+        )?;
+        doc.add_result_sheet(ResultSheet::new(all_pairs_col_spec)?)?;
+        let ap_col_txt = generate_methods_report(&doc, &SheetId::new("fac-ap-col"), ReportFormat::PlainText)?;
+        assert!(
+            ap_col_txt.contains("targeted the column factor (factor 2)."),
+            "2-way all_pairs_factor=1 must name column factor, not 3-way Dose: {ap_col_txt}"
+        );
+        assert!(!ap_col_txt.contains("targeted Dose"), "{ap_col_txt}");
+
+        for (ctrl_factor, expected) in [(0, "selected row-factor pair(s)"), (1, "selected column-factor pair(s)")] {
+            let id = format!("fac-sp-{ctrl_factor}");
+            let sp_spec = AnalysisSpec::new(
+                id.as_str(),
+                "g-1",
+                AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+                    three_way: false,
+                    control_factor: Some(ctrl_factor),
+                    multiplicity: MultiplicitySpec {
+                        method: MultiplicityMethod::Bonferroni,
+                        selected_pairs: Some(vec![(0, 1)]),
+                        ..MultiplicitySpec::default()
+                    },
+                    ..FactorialAnovaSpec::default()
+                }),
+            )?;
+            doc.add_result_sheet(ResultSheet::new(sp_spec)?)?;
+            let sp_txt = generate_methods_report(&doc, &SheetId::new(id), ReportFormat::PlainText)?;
+            assert!(sp_txt.contains(expected), "2-way selected_pairs control_factor={ctrl_factor} must say '{expected}': {sp_txt}");
+        }
+        Ok(())
+    }
 }

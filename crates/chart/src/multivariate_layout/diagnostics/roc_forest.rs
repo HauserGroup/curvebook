@@ -169,6 +169,17 @@ fn compute_roc_from_samples(controls: &[f64], cases: &[f64], warnings: &mut Vec<
     }
 }
 
+fn series_cols_for_sheet(graph: &GraphSheet, sheet_id: &curvebook_doc::SheetId, limit: usize) -> Vec<usize> {
+    let has_own = graph.spec.series.iter().any(|s| s.source_sheet_id == *sheet_id);
+    let mut out = Vec::new();
+    for s in &graph.spec.series {
+        if (!has_own || s.source_sheet_id == *sheet_id) && s.data_set_index < limit && !out.contains(&s.data_set_index) {
+            out.push(s.data_set_index);
+        }
+    }
+    out
+}
+
 fn extract_roc_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> Option<(Vec<(f64, f64)>, f64)> {
     let ds_idx = graph.spec.series.first().map_or(0, |s| s.data_set_index);
     let roc_res =
@@ -210,13 +221,23 @@ fn extract_roc_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Ve
     let ds = resolve_source_data_sheet_checked(graph, doc, warnings)?;
     match &ds.archetype {
         TableArchetype::Column(col) if col.data_sets.len() >= 2 => {
-            let controls: Vec<f64> = col.data_sets.first()?.cells.iter().filter_map(|s| s.first().and_then(|c| c.active_number())).collect();
-            let cases: Vec<f64> = col.data_sets.get(1)?.cells.iter().filter_map(|s| s.first().and_then(|c| c.active_number())).collect();
+            let s_cols = series_cols_for_sheet(graph, &ds.id, col.data_sets.len());
+            let (c0, c1) = match s_cols.as_slice() {
+                [a, b, ..] => (*a, *b),
+                _ => (0, 1),
+            };
+            let controls: Vec<f64> = col.data_sets.get(c0)?.cells.iter().filter_map(|s| s.first().and_then(|c| c.active_number())).collect();
+            let cases: Vec<f64> = col.data_sets.get(c1)?.cells.iter().filter_map(|s| s.first().and_then(|c| c.active_number())).collect();
             compute_roc_from_samples(&controls, &cases, warnings)
         }
         TableArchetype::MultipleVariables(mv) if mv.variables.len() >= 2 => {
-            let xi = graph.spec.multivariate.as_ref().map_or(0, |m| m.x_column);
-            let yi = graph.spec.multivariate.as_ref().map_or(1, |m| m.y_column);
+            let (xi, yi) = graph.spec.multivariate.as_ref().map_or_else(
+                || match series_cols_for_sheet(graph, &ds.id, mv.variables.len()).as_slice() {
+                    [a, b, ..] => (*a, *b),
+                    _ => (0, 1),
+                },
+                |m| (m.x_column, m.y_column),
+            );
             let (Some(c0), Some(c1)) = (mv.variables.get(xi), mv.variables.get(yi)) else { return None };
             if c0.role == VariableRole::Categorical || c1.role == VariableRole::Categorical {
                 let (cat_col, score_col) = if c0.role == VariableRole::Categorical { (c0, c1) } else { (c1, c0) };
@@ -928,13 +949,20 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
     let mut sink = ForestEntrySink { entries: Vec::new(), warnings, omitted_zero_width_ci: false };
     match &ds.archetype {
         TableArchetype::MultipleVariables(mv) if mv.variables.len() >= 3 => {
-            let num_cols: Vec<usize> = mv
-                .variables
-                .iter()
-                .enumerate()
-                .filter(|(_, v)| v.role != VariableRole::Label && v.role != VariableRole::Categorical)
-                .map(|(i, _)| i)
+            let series_num_cols: Vec<usize> = series_cols_for_sheet(graph, &ds.id, mv.variables.len())
+                .into_iter()
+                .filter(|&i| mv.variables.get(i).is_some_and(|v| v.role != VariableRole::Label && v.role != VariableRole::Categorical))
                 .collect();
+            let num_cols: Vec<usize> = if series_num_cols.len() >= 3 {
+                series_num_cols
+            } else {
+                mv.variables
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, v)| v.role != VariableRole::Label && v.role != VariableRole::Categorical)
+                    .map(|(i, _)| i)
+                    .collect()
+            };
             let lbl_col = graph
                 .spec
                 .multivariate
@@ -961,19 +989,26 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
             }
         }
         TableArchetype::Grouped(grouped) if matches!(grouped.subcolumn_mode, SubcolumnMode::MeanLowHigh | SubcolumnMode::UpperLowerLimits) => {
-            let Some(ds_col) = grouped.data_sets.first() else { return empty };
+            let col_idx = series_cols_for_sheet(graph, &ds.id, grouped.data_sets.len()).first().copied().unwrap_or(0);
+            let Some(ds_col) = grouped.data_sets.get(col_idx) else { return empty };
             extract_subcolumn_forest_entries(grouped.subcolumn_mode, &ds_col.cells, &grouped.row_titles, &mut sink);
         }
         TableArchetype::Column(col) if matches!(col.subcolumn_mode, SubcolumnMode::MeanLowHigh | SubcolumnMode::UpperLowerLimits) => {
-            let Some(ds_col) = col.data_sets.first() else { return empty };
+            let col_idx = series_cols_for_sheet(graph, &ds.id, col.data_sets.len()).first().copied().unwrap_or(0);
+            let Some(ds_col) = col.data_sets.get(col_idx) else { return empty };
             extract_subcolumn_forest_entries(col.subcolumn_mode, &ds_col.cells, &col.row_titles, &mut sink);
         }
         TableArchetype::Column(col) if col.data_sets.len() >= 3 => {
+            let s_cols = series_cols_for_sheet(graph, &ds.id, col.data_sets.len());
+            let (c0, c1, c2) = match s_cols.as_slice() {
+                [a, b, c, ..] => (*a, *b, *c),
+                _ => (0, 1, 2),
+            };
             for r in 0..col.row_count() {
                 if let (Some(est), Some(s1), Some(s2)) = (
-                    col.data_sets.first().and_then(|d| d.cells.get(r)).and_then(|c| c.first()).and_then(|c| c.active_number()),
-                    col.data_sets.get(1).and_then(|d| d.cells.get(r)).and_then(|c| c.first()).and_then(|c| c.active_number()),
-                    col.data_sets.get(2).and_then(|d| d.cells.get(r)).and_then(|c| c.first()).and_then(|c| c.active_number()),
+                    col.data_sets.get(c0).and_then(|d| d.cells.get(r)).and_then(|c| c.first()).and_then(|c| c.active_number()),
+                    col.data_sets.get(c1).and_then(|d| d.cells.get(r)).and_then(|c| c.first()).and_then(|c| c.active_number()),
+                    col.data_sets.get(c2).and_then(|d| d.cells.get(r)).and_then(|c| c.first()).and_then(|c| c.active_number()),
                 ) {
                     let label = col.row_titles.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("Study {}", r + 1));
                     let is_pooled = is_explicit_pooled_label(&label);
@@ -982,7 +1017,8 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
             }
         }
         TableArchetype::Xy(xy) if matches!(xy.y_subcolumn_mode, SubcolumnMode::MeanLowHigh | SubcolumnMode::UpperLowerLimits) => {
-            let Some(ds_col) = xy.data_sets.first() else { return empty };
+            let col_idx = series_cols_for_sheet(graph, &ds.id, xy.data_sets.len()).first().copied().unwrap_or(0);
+            let Some(ds_col) = xy.data_sets.get(col_idx) else { return empty };
             extract_subcolumn_forest_entries(xy.y_subcolumn_mode, &ds_col.cells, &xy.row_titles, &mut sink);
         }
         _ => {}

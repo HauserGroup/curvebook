@@ -300,33 +300,43 @@ fn opt_ratio_cell(val: Option<f64>) -> ResultCell {
     }
 }
 
+struct TwoByTwoOrientation<'a> {
+    kept_rows: [usize; 2],
+    kept_cols: [usize; 2],
+    selected_cols: &'a [usize],
+    row0_label: &'a str,
+    row1_label: &'a str,
+    col0_label: &'a str,
+}
+
 fn append_2x2_ratios_tab(
     out: &mut ResultSheet,
     counts: &[Vec<u64>],
     cont_spec: &ContingencySpec,
     confidence: ConfidenceLevel,
-    row0_label: &str,
-    row1_label: &str,
-    col0_label: &str,
+    orient: TwoByTwoOrientation<'_>,
 ) -> Result<(), StatsError> {
-    if let Some(r) = cont_spec.nnt_treatment_row
-        && r > 1
-    {
-        return Err(StatsError::InvalidParameter { name: "nnt_treatment_row", value: r as f64 });
-    }
-    if let Some(c) = cont_spec.nnt_outcome_column
-        && c > 1
-    {
-        return Err(StatsError::InvalidParameter { name: "nnt_outcome_column", value: c as f64 });
-    }
+    let mapped_t_row = match cont_spec.nnt_treatment_row {
+        Some(r) => Some(
+            orient.kept_rows.iter().position(|&kept| kept == r).ok_or(StatsError::InvalidParameter { name: "nnt_treatment_row", value: r as f64 })?,
+        ),
+        None => None,
+    };
+    let mapped_o_col = match cont_spec.nnt_outcome_column {
+        Some(c) => Some(orient.kept_cols.iter().position(|&kept| kept == c).ok_or_else(|| {
+            let err_col = orient.selected_cols.get(c).copied().unwrap_or(c);
+            StatsError::InvalidParameter { name: "nnt_outcome_column", value: err_col as f64 }
+        })?),
+        None => None,
+    };
     let r2x2 = analyze_2x2_ratios(counts[0][0], counts[0][1], counts[1][0], counts[1][1], confidence)?;
     let (rd_lo, rd_hi) = r2x2.rd_newcombe_ci.unwrap_or((r2x2.risk_difference, r2x2.risk_difference));
     let (nnt_val, nnt_pt_label, nnt_ci_label, nnt_ci_bounds, nnt_basis) = format_2x2_nnt_with_orientation(
         r2x2.risk_difference,
         rd_lo,
         rd_hi,
-        (cont_spec.nnt_treatment_row, cont_spec.nnt_outcome_column, cont_spec.nnt_outcome_is_adverse),
-        (row0_label, row1_label, col0_label),
+        (mapped_t_row, mapped_o_col, cont_spec.nnt_outcome_is_adverse),
+        (orient.row0_label, orient.row1_label, orient.col0_label),
     );
     let mut tab = TabBuilder::new("contingency-ratios", "Effect sizes & diagnostic proportions", ResultTabKind::ParametersAndConfidenceIntervals)
         .headers([String::from("Estimate"), format!("{}% CI", confidence.percent())]);
@@ -534,9 +544,18 @@ fn run_contingency_analysis_inner(
     if reduced.n_rows == 2 && reduced.n_cols == 2 && (cont_spec.compute_odds_and_risk_ratios || cont_spec.compute_sensitivity_specificity) {
         let orig_r0 = filtered.non_blank_rows[reduced.active_rows[0]];
         let orig_r1 = filtered.non_blank_rows[reduced.active_rows[1]];
-        let orig_c0 = selected_cols[filtered.non_blank_cols[reduced.active_cols[0]]];
-        let (row0_lbl, row1_lbl, col0_lbl) = resolve_2x2_orientation_labels(table, orig_r0, orig_r1, orig_c0);
-        append_2x2_ratios_tab(&mut out, &reduced.counts, cont_spec, confidence, &row0_lbl, &row1_lbl, &col0_lbl)?;
+        let sel_c0 = filtered.non_blank_cols[reduced.active_cols[0]];
+        let sel_c1 = filtered.non_blank_cols[reduced.active_cols[1]];
+        let (row0_lbl, row1_lbl, col0_lbl) = resolve_2x2_orientation_labels(table, orig_r0, orig_r1, selected_cols[sel_c0]);
+        let orient = TwoByTwoOrientation {
+            kept_rows: [orig_r0, orig_r1],
+            kept_cols: [sel_c0, sel_c1],
+            selected_cols: &selected_cols,
+            row0_label: &row0_lbl,
+            row1_label: &row1_lbl,
+            col0_label: &col0_lbl,
+        };
+        append_2x2_ratios_tab(&mut out, &reduced.counts, cont_spec, confidence, orient)?;
     }
 
     append_contingency_percentage_tabs(&mut out, &extracted.counts, &row_labels, &col_labels)?;
@@ -663,7 +682,15 @@ fn run_mcnemar_sheet(
     if (cont_spec.compute_odds_and_risk_ratios || cont_spec.compute_sensitivity_specificity) && r_sums[0] > 0 && r_sums[1] > 0 {
         let c0_idx = selected_cols.first().copied().unwrap_or(0);
         let (row0_lbl, row1_lbl, col0_lbl) = resolve_2x2_orientation_labels(table, 0, 1, c0_idx);
-        append_2x2_ratios_tab(&mut out, counts, cont_spec, confidence, &row0_lbl, &row1_lbl, &col0_lbl)?;
+        let orient = TwoByTwoOrientation {
+            kept_rows: [0, 1],
+            kept_cols: [0, 1],
+            selected_cols,
+            row0_label: &row0_lbl,
+            row1_label: &row1_lbl,
+            col0_label: &col0_lbl,
+        };
+        append_2x2_ratios_tab(&mut out, counts, cont_spec, confidence, orient)?;
     }
 
     if let Some(res) = &aux_res {

@@ -940,8 +940,13 @@ fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
     if let Some(ds) = resolve_source_data_sheet_checked(graph, doc, warnings) {
         match &ds.archetype {
             TableArchetype::MultipleVariables(mv) => {
-                let x_idx = graph.spec.multivariate.as_ref().map_or(0, |m| m.x_column);
-                let y_idx = graph.spec.multivariate.as_ref().map_or(1, |m| m.y_column);
+                let (x_idx, y_idx) = graph.spec.multivariate.as_ref().map_or_else(
+                    || match series_cols_for_sheet(graph, &ds.id, mv.variables.len()).as_slice() {
+                        [a, b, ..] => (*a, *b),
+                        _ => (0, 1),
+                    },
+                    |m| (m.x_column, m.y_column),
+                );
                 let lbl_idx = graph.spec.multivariate.as_ref().and_then(|m| m.label_column);
                 if let (Some(xc), Some(yc)) = (mv.variables.get(x_idx), mv.variables.get(y_idx)) {
                     let mut raw = Vec::with_capacity(mv.row_count());
@@ -974,14 +979,15 @@ fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                 }
             }
             TableArchetype::Xy(xy) => {
-                let mut pts: Vec<VolcanoPoint> = active_xy_pairs_with_sources(&ds.id, xy, 0)
+                let ds_idx = series_cols_for_sheet(graph, &ds.id, xy.data_sets.len()).first().copied().unwrap_or(0);
+                let mut pts: Vec<VolcanoPoint> = active_xy_pairs_with_sources(&ds.id, xy, ds_idx)
                     .into_iter()
                     .map(|(x, y, source, series_label)| {
                         let label = xy.row_titles.get(source.row).filter(|s| !s.trim().is_empty()).cloned();
                         VolcanoPoint { diag: DiagPoint { x, y, label, source, series_label }, significant: None, p_zero_capped: false }
                     })
                     .collect();
-                let y_hdr = xy.data_sets.first().map_or("", |d| d.title.as_str()).to_owned();
+                let y_hdr = xy.data_sets.get(ds_idx).map_or("", |d| d.title.as_str()).to_owned();
                 let y_metric = apply_volcano_raw_y_transform(&y_hdr, &mut pts, warnings);
                 let x_low = xy.x_title.to_ascii_lowercase();
                 let is_diff = x_low.contains("diff") && !x_low.contains("log2") && !x_low.contains("fold");
@@ -1133,6 +1139,24 @@ fn is_nonparametric_bland_altman(res: &ResultSheet) -> bool {
         || res.tabs.iter().any(|tab| is_np_text(&tab.title) || tab.row_labels.iter().any(|lbl| is_np_text(lbl)))
 }
 
+fn collect_ba_pairs(
+    sheet_id: &curvebook_doc::SheetId,
+    row_count: usize,
+    col_a: usize,
+    series_label: String,
+    pair_at: impl Fn(usize) -> Option<(f64, f64)>,
+) -> BlandAltmanExtractedPairs {
+    let (mut sources, mut a, mut b) = (Vec::new(), Vec::new(), Vec::new());
+    for r in 0..row_count {
+        if let Some((x, y)) = pair_at(r) {
+            sources.push(SourceCellId { sheet_id: sheet_id.clone(), row: r, col: col_a, subcol: 0 });
+            a.push(x);
+            b.push(y);
+        }
+    }
+    BlandAltmanExtractedPairs { sources, a, b, series_label }
+}
+
 fn extract_bland_altman_pairs_from_ds(
     ds: &DataSheet,
     col_a: usize,
@@ -1143,86 +1167,48 @@ fn extract_bland_altman_pairs_from_ds(
     graph: &GraphSheet,
 ) -> Option<BlandAltmanExtractedPairs> {
     match &ds.archetype {
-        TableArchetype::Column(col) if col.data_sets.len() >= 2 => {
-            if col_a == col_b {
-                return None;
-            }
-            let mut sources = Vec::new();
-            let mut va = Vec::new();
-            let mut vb = Vec::new();
+        TableArchetype::Column(col) if col.data_sets.len() >= 2 && col_a != col_b => {
             let label = col.data_sets.get(col_a).map_or_else(|| String::from("Method A"), |d| d.title.clone());
-            for r in 0..col.row_count() {
-                if let (Some(x), Some(y)) = (
-                    col.data_sets.get(col_a).and_then(|d| d.cells.get(r)).and_then(|s| s.first()).and_then(|c| c.active_number()),
-                    col.data_sets.get(col_b).and_then(|d| d.cells.get(r)).and_then(|s| s.first()).and_then(|c| c.active_number()),
-                ) {
-                    sources.push(SourceCellId { sheet_id: ds.id.clone(), row: r, col: col_a, subcol: 0 });
-                    va.push(x);
-                    vb.push(y);
-                }
-            }
-            Some(BlandAltmanExtractedPairs { sources, a: va, b: vb, series_label: label })
+            Some(collect_ba_pairs(&ds.id, col.row_count(), col_a, label, |r| {
+                Some((
+                    col.data_sets.get(col_a)?.cells.get(r)?.first()?.active_number()?,
+                    col.data_sets.get(col_b)?.cells.get(r)?.first()?.active_number()?,
+                ))
+            }))
         }
         TableArchetype::MultipleVariables(mv) if mv.variables.len() >= 2 => {
-            let (xi, yi) = if from_analysis {
-                (col_a, col_b)
-            } else {
-                (graph.spec.multivariate.as_ref().map_or(col_a, |m| m.x_column), graph.spec.multivariate.as_ref().map_or(col_b, |m| m.y_column))
-            };
+            let (xi, yi) =
+                if from_analysis { (col_a, col_b) } else { graph.spec.multivariate.as_ref().map_or((col_a, col_b), |m| (m.x_column, m.y_column)) };
             if xi == yi {
                 return None;
             }
             let label = mv.variables.get(xi).map_or_else(|| String::from("Method A"), |v| v.title.clone());
-            let mut sources = Vec::new();
-            let mut va = Vec::new();
-            let mut vb = Vec::new();
-            for r in 0..mv.row_count() {
-                if let (Some(x), Some(y)) = (
-                    mv.variables.get(xi).and_then(|v| v.cells.get(r)).and_then(|c| c.active_number()),
-                    mv.variables.get(yi).and_then(|v| v.cells.get(r)).and_then(|c| c.active_number()),
-                ) {
-                    sources.push(SourceCellId { sheet_id: ds.id.clone(), row: r, col: xi, subcol: 0 });
-                    va.push(x);
-                    vb.push(y);
-                }
-            }
-            Some(BlandAltmanExtractedPairs { sources, a: va, b: vb, series_label: label })
+            Some(collect_ba_pairs(&ds.id, mv.row_count(), xi, label, |r| {
+                Some((mv.variables.get(xi)?.cells.get(r)?.active_number()?, mv.variables.get(yi)?.cells.get(r)?.active_number()?))
+            }))
         }
         TableArchetype::Xy(xy) => {
-            let compare_x_vs_y = xy_compare_x_vs_y.unwrap_or(xy.data_sets.len() == 1);
-            if compare_x_vs_y {
+            if xy_compare_x_vs_y.unwrap_or(xy.data_sets.len() == 1) {
                 let target_col = xy_y_column.unwrap_or(if col_a < xy.data_sets.len() { col_a } else { 0 });
                 let label = xy.data_sets.get(target_col)?.title.clone();
                 let pairs = active_xy_pairs_with_sources(&ds.id, xy, target_col);
-                let mut sources = Vec::with_capacity(pairs.len());
-                let mut va = Vec::with_capacity(pairs.len());
-                let mut vb = Vec::with_capacity(pairs.len());
+                let (mut sources, mut a, mut b) = (Vec::with_capacity(pairs.len()), Vec::with_capacity(pairs.len()), Vec::with_capacity(pairs.len()));
                 for (x, y, src, _) in pairs {
                     sources.push(src);
-                    va.push(x);
-                    vb.push(y);
+                    a.push(x);
+                    b.push(y);
                 }
-                Some(BlandAltmanExtractedPairs { sources, a: va, b: vb, series_label: label })
+                Some(BlandAltmanExtractedPairs { sources, a, b, series_label: label })
+            } else if col_a != col_b {
+                let (ds_a, ds_b) = (xy.data_sets.get(col_a)?, xy.data_sets.get(col_b)?);
+                Some(collect_ba_pairs(&ds.id, xy.row_count(), col_a, ds_a.title.clone(), |r| {
+                    Some((
+                        ds_a.cells.get(r)?.first()?.active_number().filter(|v| v.is_finite())?,
+                        ds_b.cells.get(r)?.first()?.active_number().filter(|v| v.is_finite())?,
+                    ))
+                }))
             } else {
-                if col_a == col_b {
-                    return None;
-                }
-                let ds_a = xy.data_sets.get(col_a)?;
-                let ds_b = xy.data_sets.get(col_b)?;
-                let mut sources = Vec::new();
-                let mut va = Vec::new();
-                let mut vb = Vec::new();
-                for r in 0..xy.row_count() {
-                    if let (Some(x), Some(y)) = (
-                        ds_a.cells.get(r).and_then(|s| s.first()).and_then(|c| c.active_number()).filter(|v| v.is_finite()),
-                        ds_b.cells.get(r).and_then(|s| s.first()).and_then(|c| c.active_number()).filter(|v| v.is_finite()),
-                    ) {
-                        sources.push(SourceCellId { sheet_id: ds.id.clone(), row: r, col: col_a, subcol: 0 });
-                        va.push(x);
-                        vb.push(y);
-                    }
-                }
-                Some(BlandAltmanExtractedPairs { sources, a: va, b: vb, series_label: ds_a.title.clone() })
+                None
             }
         }
         _ => None,
@@ -1261,7 +1247,8 @@ fn extract_bland_altman_from_result(res: &ResultSheet, graph: &GraphSheet, doc: 
         .or_else(|| find_tab_row_value(res, |l| l.contains("upper") && l.contains("loa")));
     let mut sd_bias_opt = find_scalar_ci(res, |k| k == "sdbias" || k == "sd_bias").or_else(|| find_tab_row_value(res, |l| l.contains("sd of bias")));
 
-    let ds_opt = resolve_analysis_source_data_sheet(res, graph, doc);
+    let is_up_to_date = res.is_computed_up_to_date();
+    let ds_opt = is_up_to_date.then(|| resolve_analysis_source_data_sheet(res, graph, doc)).flatten();
     let ds_pairs = ds_opt.and_then(|ds| extract_bland_altman_pairs_from_ds(ds, col_a, col_b, xy_compare_x_vs_y, xy_y_column, true, graph));
     if (raw_pts.is_empty() || bias_opt.is_none() || loa_lo_opt.is_none() || loa_hi_opt.is_none())
         && let Some(ref extracted) = ds_pairs
@@ -1275,7 +1262,6 @@ fn extract_bland_altman_from_result(res: &ResultSheet, graph: &GraphSheet, doc: 
         loa_hi_opt = loa_hi_opt.or(Some(ba.loa_upper));
         sd_bias_opt = sd_bias_opt.or(Some(ba.sd_bias));
     }
-
     if raw_pts.len() < 2 {
         let _ = title_pct_diff;
         return None;
@@ -1286,12 +1272,14 @@ fn extract_bland_altman_from_result(res: &ResultSheet, graph: &GraphSheet, doc: 
     let sd_fallback = sample_sd(&diffs).unwrap_or(0.0);
     let sd_bias = sd_bias_opt.unwrap_or(sd_fallback);
     let z_expected = norm_two_sided_isf(res.analysis.confidence_level.alpha()).unwrap_or(1.959_963_984_540_054);
-    let loa_lo = loa_lo_opt.unwrap_or(bias - z_expected * sd_bias);
-    let loa_hi = loa_hi_opt.unwrap_or(bias + z_expected * sd_bias);
-    let force_nonparametric = is_nonparametric_bland_altman(res);
+    let (loa_lo, loa_hi) = (loa_lo_opt.unwrap_or(bias - z_expected * sd_bias), loa_hi_opt.unwrap_or(bias + z_expected * sd_bias));
     let (loa_hi_label, loa_lo_label) =
-        format_bland_altman_loa_labels(bias, loa_lo, loa_hi, sd_bias_opt.or(Some(sd_fallback)), z_expected, force_nonparametric);
-    let fallback_id = res.analysis.source_sheet_id.clone().unwrap_or_else(|| graph.spec.primary_source_sheet_id.clone());
+        format_bland_altman_loa_labels(bias, loa_lo, loa_hi, sd_bias_opt.or(Some(sd_fallback)), z_expected, is_nonparametric_bland_altman(res));
+    let fallback_id = if is_up_to_date {
+        res.analysis.source_sheet_id.clone().unwrap_or_else(|| graph.spec.primary_source_sheet_id.clone())
+    } else {
+        res.id.clone()
+    };
     let (matched_sources, series_label) = match ds_pairs {
         Some(extracted) if extracted.sources.len() == raw_pts.len() => (Some(extracted.sources), extracted.series_label),
         Some(extracted) => (None, extracted.series_label),
@@ -1304,13 +1292,24 @@ fn extract_bland_altman_from_result(res: &ResultSheet, graph: &GraphSheet, doc: 
             let source = matched_sources.as_ref().and_then(|v| v.get(idx)).cloned().unwrap_or(SourceCellId {
                 sheet_id: fallback_id.clone(),
                 row: idx,
-                col: col_a,
+                col: if is_up_to_date { col_a } else { 0 },
                 subcol: 0,
             });
             DiagPoint { x, y, label: None, source, series_label: series_label.clone() }
         })
         .collect();
     Some(BlandAltmanData { points, bias, loa_lo, loa_hi, loa_lo_label, loa_hi_label, percent_difference: spec_pct })
+}
+
+fn series_cols_for_sheet(graph: &GraphSheet, sheet_id: &curvebook_doc::SheetId, limit: usize) -> Vec<usize> {
+    let has_own = graph.spec.series.iter().any(|s| s.source_sheet_id == *sheet_id);
+    let mut out = Vec::new();
+    for s in &graph.spec.series {
+        if (!has_own || s.source_sheet_id == *sheet_id) && s.data_set_index < limit && !out.contains(&s.data_set_index) {
+            out.push(s.data_set_index);
+        }
+    }
+    out
 }
 
 fn extract_bland_altman_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> Option<BlandAltmanData> {
@@ -1327,23 +1326,29 @@ fn extract_bland_altman_data(graph: &GraphSheet, doc: &ProjectDocument, warnings
 
     let z_default = norm_two_sided_isf(ConfidenceLevel::DEFAULT_95.alpha()).unwrap_or(1.959_963_984_540_054);
     let ds = resolve_source_data_sheet_checked(graph, doc, warnings)?;
+    let s_cols = series_cols_for_sheet(graph, &ds.id, ds.archetype.column_count());
+    let (ba_a, ba_b) = match s_cols.as_slice() {
+        [a, b, ..] => (*a, *b),
+        [a] => (*a, usize::from(*a == 0)),
+        [] => (0, 1),
+    };
     if let TableArchetype::Xy(xy) = &ds.archetype
-        && xy.data_sets.len() == 1
+        && (xy.data_sets.len() == 1 || s_cols.len() == 1)
         && graph.spec.y_axis.title.to_ascii_lowercase().contains("diff")
     {
-        let pairs = active_xy_pairs_with_sources(&ds.id, xy, 0);
+        let pairs = active_xy_pairs_with_sources(&ds.id, xy, ba_a);
         if pairs.len() >= 2 {
             let diffs: Vec<f64> = pairs.iter().map(|p| p.1).collect();
             let bias = diffs.iter().sum::<f64>() / (diffs.len() as f64);
             let sd = sample_sd(&diffs).unwrap_or(0.0);
-            let loa_lo = bias - z_default * sd;
-            let loa_hi = bias + z_default * sd;
+            let (loa_lo, loa_hi) = (bias - z_default * sd, bias + z_default * sd);
             let (loa_hi_label, loa_lo_label) = format_bland_altman_loa_labels(bias, loa_lo, loa_hi, Some(sd), z_default, false);
             let points = pairs.into_iter().map(|(x, y, source, series_label)| DiagPoint { x, y, label: None, source, series_label }).collect();
             return Some(BlandAltmanData { points, bias, loa_lo, loa_hi, loa_lo_label, loa_hi_label, percent_difference: title_pct_diff });
         }
     }
-    let extracted = extract_bland_altman_pairs_from_ds(ds, 0, 1, None, None, false, graph)?;
+    let xy_one = matches!(&ds.archetype, TableArchetype::Xy(_)) && s_cols.len() == 1;
+    let extracted = extract_bland_altman_pairs_from_ds(ds, ba_a, ba_b, xy_one.then_some(true), xy_one.then_some(ba_a), false, graph)?;
     let ba = bland_altman(&extracted.a, &extracted.b, title_pct_diff, ConfidenceLevel::DEFAULT_95).ok()?;
     let (loa_hi_label, loa_lo_label) = format_bland_altman_loa_labels(ba.bias, ba.loa_lower, ba.loa_upper, Some(ba.sd_bias), z_default, false);
     let points = ba
@@ -1352,13 +1357,6 @@ fn extract_bland_altman_data(graph: &GraphSheet, doc: &ProjectDocument, warnings
         .zip(extracted.sources)
         .map(|((x, y), source)| DiagPoint { x, y, label: None, source, series_label: extracted.series_label.clone() })
         .collect();
-    Some(BlandAltmanData {
-        points,
-        bias: ba.bias,
-        loa_lo: ba.loa_lower,
-        loa_hi: ba.loa_upper,
-        loa_lo_label,
-        loa_hi_label,
-        percent_difference: title_pct_diff,
-    })
+    let (bias, loa_lo, loa_hi) = (ba.bias, ba.loa_lower, ba.loa_upper);
+    Some(BlandAltmanData { points, bias, loa_lo, loa_hi, loa_lo_label, loa_hi_label, percent_difference: title_pct_diff })
 }

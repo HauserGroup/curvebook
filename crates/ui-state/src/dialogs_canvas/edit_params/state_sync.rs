@@ -93,7 +93,7 @@ impl EditAnalysisParametersState {
         self.title_was_custom = spec.custom_title.is_some();
         self.pending_create = pending_create;
         self.pending_extract = pending_extract;
-        self.control_column = spec.selected_data_sets.first().copied().unwrap_or(0);
+        self.control_column = if uses_level_indexed_multiplicity(&spec) { 0 } else { spec.selected_data_sets.first().copied().unwrap_or(0) };
         if let AnalysisKind::Multivariate(MultivariateSpec::Pca { pcr_outcome_column, .. }) = &spec.kind {
             self.mv_corr.sync_from_pca(&spec.selected_data_sets, *pcr_outcome_column);
         }
@@ -236,6 +236,7 @@ impl EditAnalysisParametersState {
         } else {
             self.compare_against_control = false;
             if let Some(spec) = &self.draft
+                && !uses_level_indexed_multiplicity(spec)
                 && !spec.selected_data_sets.is_empty()
                 && !spec.selected_data_sets.contains(&self.control_column)
                 && let Some(&first) = spec.selected_data_sets.first()
@@ -245,14 +246,14 @@ impl EditAnalysisParametersState {
         }
     }
 
-    /// Return the zero-based column indices eligible for group-column control selection (`CB-099`).
+    /// Return the zero-based group/level/column indices eligible for control and planned-pair selection (`CB-099`).
     #[must_use]
     pub fn effective_analyzed_columns(&self, doc: &ProjectDocument) -> Vec<usize> {
         let Some(spec) = self.draft.as_ref() else {
             return Vec::new();
         };
-        if let Some(cohort_count) = mv_km_cohort_count(doc, spec) {
-            return (0..cohort_count).collect();
+        if let Some(indices) = multiplicity_group_indices(doc, spec) {
+            return indices;
         }
         let (_, total_cols, _) = crate::modal_predicates::source_table_shape(doc, spec.source_sheet_id.as_ref());
         let restrict_by_selected = matches!(
@@ -269,7 +270,7 @@ impl EditAnalysisParametersState {
     }
 
     /// Validate that any active Dunnett / control-column multiplicity setting points to an analyzed
-    /// column on the source table (`CB-099`).
+    /// column or factor level on the source table (`CB-099`).
     #[must_use]
     pub fn dunnett_control_error(&self, doc: &ProjectDocument) -> Option<String> {
         let spec = self.draft.as_ref()?;
@@ -282,9 +283,14 @@ impl EditAnalysisParametersState {
             _ => return None,
         };
         let ctrl = mult.effective_control_column()?;
-        if let Some(cohort_count) = mv_km_cohort_count(doc, spec) {
-            if cohort_count > 0 && ctrl >= cohort_count {
-                return Some(format!("Control cohort {} is out of range for the source table.", ctrl + 1));
+        if let Some(valid) = multiplicity_group_indices(doc, spec) {
+            if !valid.is_empty() && !valid.contains(&ctrl) {
+                return Some(match &spec.kind {
+                    AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { .. }) => {
+                        format!("Control cohort {} is out of range for the source table.", ctrl + 1)
+                    }
+                    _ => format!("Control level {} is out of range for the analyzed factor.", ctrl + 1),
+                });
             }
             return None;
         }
@@ -304,6 +310,74 @@ impl EditAnalysisParametersState {
     }
 }
 
+/// Whether `spec`'s `multiplicity.control_column` and `selected_pairs` index factor levels or
+/// selection-ordered groups rather than raw table columns in `spec.selected_data_sets`.
+fn uses_level_indexed_multiplicity(spec: &AnalysisSpec) -> bool {
+    match &spec.kind {
+        AnalysisKind::Ancova(_) => true,
+        AnalysisKind::FactorialAnova(fac) => {
+            !fac.multifactor_columns.is_empty() || fac.three_way || fac.control_factor.or(fac.all_pairs_factor) == Some(0)
+        }
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { mv_group_column, mv_group_columns, .. }) => {
+            mv_group_column.is_some() || !mv_group_columns.is_empty() || !spec.level_numbering.is_empty()
+        }
+        _ => false,
+    }
+}
+
+fn multiplicity_group_indices(doc: &ProjectDocument, spec: &AnalysisSpec) -> Option<Vec<usize>> {
+    if let Some(cohort_count) = mv_km_cohort_count(doc, spec) {
+        return Some((0..cohort_count).collect());
+    }
+    let ds = spec.source_sheet_id.as_ref().and_then(|id| doc.resolve_source_data_sheet(id))?;
+    match (&spec.kind, &ds.archetype) {
+        (AnalysisKind::Ancova(anc), curvebook_doc::TableArchetype::MultipleVariables(mv)) => {
+            if let Some(numbering) = spec.level_numbering.first().filter(|n| n.columns == [anc.group_column] && !n.levels.is_empty()) {
+                return Some((0..numbering.levels.len()).collect());
+            }
+            let n = mv.variables.get(anc.group_column).map_or(0, |v| v.ordered_levels().len());
+            Some((0..n).collect())
+        }
+        (AnalysisKind::Ancova(_), curvebook_doc::TableArchetype::Xy(xy)) => {
+            let count = if spec.selected_data_sets.is_empty() {
+                xy.data_sets.len()
+            } else {
+                spec.selected_data_sets.iter().filter(|&&c| c < xy.data_sets.len()).count()
+            };
+            Some((0..count).collect())
+        }
+        (AnalysisKind::FactorialAnova(fac), curvebook_doc::TableArchetype::MultipleVariables(mv)) if !fac.multifactor_columns.is_empty() => {
+            let factor = fac.control_factor.or(fac.all_pairs_factor).filter(|&f| f < fac.multifactor_columns.len()).unwrap_or(0);
+            let col = *fac.multifactor_columns.get(factor)?;
+            if let Some(numbering) = spec.level_numbering.iter().find(|n| n.columns == [col] && !n.levels.is_empty()) {
+                return Some((0..numbering.levels.len()).collect());
+            }
+            let n = mv.variables.get(col).map_or(0, |v| v.ordered_levels_with(&v.level_order).len());
+            Some((0..n).collect())
+        }
+        (AnalysisKind::FactorialAnova(fac), curvebook_doc::TableArchetype::Grouped(g)) => {
+            if fac.three_way {
+                let factor = fac.control_factor.or(fac.all_pairs_factor).filter(|&f| f < 3).unwrap_or(0);
+                let count = if factor == 2 { g.row_count() } else { 2 };
+                Some((0..count).collect())
+            } else {
+                let factor = fac.control_factor.or(fac.all_pairs_factor).filter(|&f| f < 2).unwrap_or(1);
+                if factor == 0 {
+                    Some((0..g.row_count()).collect())
+                } else if spec.selected_data_sets.is_empty() {
+                    Some((0..g.data_sets.len()).collect())
+                } else {
+                    let mut cols: Vec<usize> = spec.selected_data_sets.iter().copied().filter(|&c| c < g.data_sets.len()).collect();
+                    cols.sort_unstable();
+                    cols.dedup();
+                    Some(cols)
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
 fn mv_km_cohort_count(doc: &ProjectDocument, spec: &AnalysisSpec) -> Option<usize> {
     let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { mv_group_column, mv_group_columns, .. }) = &spec.kind else {
         return None;
@@ -312,11 +386,6 @@ fn mv_km_cohort_count(doc: &ProjectDocument, spec: &AnalysisSpec) -> Option<usiz
     let curvebook_doc::TableArchetype::MultipleVariables(mv) = &ds.archetype else {
         return None;
     };
-    if let Some(numbering) = spec.level_numbering.first()
-        && !numbering.levels.is_empty()
-    {
-        return Some(numbering.levels.len());
-    }
     let group_cols: Vec<usize> = if !mv_group_columns.is_empty() {
         mv_group_columns.clone()
     } else if let Some(gc) = mv_group_column {
@@ -324,6 +393,12 @@ fn mv_km_cohort_count(doc: &ProjectDocument, spec: &AnalysisSpec) -> Option<usiz
     } else {
         return None;
     };
+    if let Some(numbering) = spec.level_numbering.first()
+        && numbering.columns == group_cols
+        && !numbering.levels.is_empty()
+    {
+        return Some(numbering.levels.len());
+    }
     let mut product = 1usize;
     for col in group_cols {
         let var = mv.variables.get(col)?;
@@ -331,4 +406,108 @@ fn mv_km_cohort_count(doc: &ProjectDocument, spec: &AnalysisSpec) -> Option<usiz
         product = product.saturating_mul(n.max(1));
     }
     Some(product)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{
+        AncovaSpec, Cell, DataSheet, FactorialAnovaSpec, GroupedTable, MultipleVariablesTable, SubcolumnMode, TableArchetype, VariableRole, XyTable,
+    };
+
+    #[test]
+    fn level_indexed_multiplicity_never_seeds_or_validates_as_table_columns() {
+        let mut doc = ProjectDocument::new("LevelIdx").expect("doc");
+        let mut mv = MultipleVariablesTable::new(5, 4).expect("mv");
+        mv.variables[0].title = String::from("Batch");
+        mv.variables[1].title = String::from("Group");
+        mv.variables[1].role = VariableRole::Categorical;
+        mv.variables[2].title = String::from("Cov");
+        mv.variables[3].title = String::from("Y");
+        mv.variables[4].title = String::from("Extra");
+        for (r, lvl) in ["WT", "WT", "KO", "KO"].into_iter().enumerate() {
+            mv.variables[1].cells[r] = Cell::text(lvl);
+            mv.variables[2].cells[r] = Cell::number((r + 1) as f64);
+            mv.variables[3].cells[r] = Cell::number((r + 10) as f64);
+        }
+        doc.add_data_sheet(DataSheet::new("mv-1", "MV", TableArchetype::MultipleVariables(mv)).expect("ds")).expect("add");
+
+        // 1. MV ANCOVA: selected_data_sets = [2, 3, 4], group_column = 1 (2 levels: WT, KO).
+        let mut anc_spec = AnalysisSpec::new(
+            "res-anc",
+            "mv-1",
+            AnalysisKind::Ancova(AncovaSpec { response_column: 3, group_column: 1, covariate_columns: vec![2], ..AncovaSpec::default() }),
+        )
+        .expect("anc spec");
+        anc_spec.selected_data_sets = vec![2, 3, 4];
+        let mut ep = EditAnalysisParametersState::default();
+        ep.open_for_pending_create(anc_spec, None);
+        assert_eq!(ep.control_column, 0, "MV ANCOVA must not seed control_column from selected_data_sets[0]");
+        assert_eq!(ep.effective_analyzed_columns(&doc), vec![0, 1]);
+        ep.set_compare_against_control(true);
+        assert_eq!(ep.dunnett_control_error(&doc), None);
+        ep.set_control_column(2);
+        assert!(ep.dunnett_control_error(&doc).is_some(), "out-of-range ANCOVA level index must report error");
+
+        // 2. MV Factorial ANOVA: 2-level factor with non-zero selected_data_sets.
+        let mut fac_spec = AnalysisSpec::new(
+            "res-fac",
+            "mv-1",
+            AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+                response_column: Some(3),
+                multifactor_columns: vec![1],
+                ..FactorialAnovaSpec::default()
+            }),
+        )
+        .expect("fac spec");
+        fac_spec.selected_data_sets = vec![2, 3];
+        ep.open_for_pending_create(fac_spec, None);
+        assert_eq!(ep.control_column, 0);
+        assert_eq!(ep.effective_analyzed_columns(&doc), vec![0, 1]);
+        ep.set_compare_against_control(true);
+        assert_eq!(ep.dunnett_control_error(&doc), None);
+        ep.set_control_column(2);
+        assert!(ep.dunnett_control_error(&doc).is_some());
+
+        // 3. Grouped 2-way row-factor Factorial ANOVA: 2 rows, 4 columns, selected_data_sets = [2, 3].
+        let grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 4, 2).expect("grp");
+        doc.add_data_sheet(DataSheet::new("g-1", "G", TableArchetype::Grouped(grp)).expect("ds")).expect("add");
+        let mut grp_fac = AnalysisSpec::new(
+            "res-gfac",
+            "g-1",
+            AnalysisKind::FactorialAnova(FactorialAnovaSpec { control_factor: Some(0), ..FactorialAnovaSpec::default() }),
+        )
+        .expect("gfac");
+        grp_fac.selected_data_sets = vec![2, 3];
+        ep.open_for_pending_create(grp_fac, None);
+        assert_eq!(ep.control_column, 0);
+        assert_eq!(ep.effective_analyzed_columns(&doc), vec![0, 1]);
+
+        // 4. XY ANCOVA with subset selected_data_sets = [1, 3] -> groups are 0..2, not [1, 3].
+        let xy = XyTable::new(SubcolumnMode::Single, 4, 3).expect("xy");
+        doc.add_data_sheet(DataSheet::new("xy-1", "XY", TableArchetype::Xy(xy)).expect("ds")).expect("add");
+        let mut xy_anc = AnalysisSpec::new("res-xyanc", "xy-1", AnalysisKind::Ancova(AncovaSpec::default())).expect("xyanc");
+        xy_anc.selected_data_sets = vec![1, 3];
+        ep.open_for_pending_create(xy_anc, None);
+        assert_eq!(ep.control_column, 0);
+        assert_eq!(ep.effective_analyzed_columns(&doc), vec![0, 1]);
+
+        // 5. Grouped 2-way with control_factor = Some(1) and stale all_pairs_factor = Some(0) on
+        // selected_data_sets = [2, 3]: control_factor takes precedence (column factor), so
+        // open_from_spec must seed from selected_data_sets ([2, 3]) matching validation.
+        let mut grp_col_fac = AnalysisSpec::new(
+            "res-gfac-col",
+            "g-1",
+            AnalysisKind::FactorialAnova(FactorialAnovaSpec { control_factor: Some(1), all_pairs_factor: Some(0), ..FactorialAnovaSpec::default() }),
+        )
+        .expect("gfac col");
+        grp_col_fac.selected_data_sets = vec![2, 3];
+        ep.open_for_pending_create(grp_col_fac, None);
+        assert_eq!(ep.control_column, 2, "column-factor Grouped 2-way must seed control_column from selected_data_sets[0]");
+        assert_eq!(ep.effective_analyzed_columns(&doc), vec![2, 3]);
+        ep.set_compare_against_control(true);
+        assert_eq!(ep.dunnett_control_error(&doc), None);
+        ep.set_control_column(0);
+        assert!(ep.dunnett_control_error(&doc).is_some(), "unselected column 0 must fail validation");
+    }
 }

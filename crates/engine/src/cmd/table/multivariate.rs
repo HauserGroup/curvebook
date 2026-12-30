@@ -244,11 +244,11 @@ pub(crate) fn exec_recode_levels(ctx: &mut Ctx<'_>, p: RecodeLevelsParams) -> Re
                     updated_formula_literals += 1;
                 }
             }
-            for gs in &mut doc.graph_sheets {
-                gs.spec.recode_variable_levels(id, col_idx, &pairs);
-            }
             let mut updated_reference_levels = 0_usize;
             for (sheet_id, column) in super::convert::columns_showing_variable(doc, id, col_idx) {
+                for gs in &mut doc.graph_sheets {
+                    gs.spec.recode_variable_levels(&sheet_id, column, &pairs);
+                }
                 let sheet_titles: Vec<String> = crate::dag::resolve_source_table(doc, &sheet_id)
                     .ok()
                     .and_then(|ds| match &ds.archetype {
@@ -289,19 +289,37 @@ pub(crate) fn exec_recode_levels(ctx: &mut Ctx<'_>, p: RecodeLevelsParams) -> Re
                 }
                 for ds_other in &mut doc.data_sheets {
                     for region in &mut ds_other.linked_regions {
-                        if let curvebook_doc::LinkSource::InternalSheet { sheet_id: ref src_id, .. } = region.spec.source
+                        if let curvebook_doc::LinkSource::InternalSheet { sheet_id: ref src_id, kind, range, .. } = region.spec.source
                             && *src_id == sheet_id
-                            && let Some(pred) = region.spec.filter.exclude_row_predicate.as_mut()
-                            && let Some(rewritten) = curvebook_transform::formula::rewrite_formula_recoded_level_literals(
-                                pred,
-                                &sheet_titles,
-                                column,
-                                &observed_levels_before,
-                                &pairs,
-                            )
                         {
-                            *pred = rewritten;
-                            updated_formula_literals += 1;
+                            if let Some(pred) = region.spec.filter.exclude_row_predicate.as_mut()
+                                && let Some(rewritten) = curvebook_transform::formula::rewrite_formula_recoded_level_literals(
+                                    pred,
+                                    &sheet_titles,
+                                    column,
+                                    &observed_levels_before,
+                                    &pairs,
+                                )
+                            {
+                                *pred = rewritten;
+                                updated_formula_literals += 1;
+                            }
+                            if matches!(kind, curvebook_doc::InternalLinkKind::DataSheet | curvebook_doc::InternalLinkKind::AnalyzableResultSheet)
+                                && let Some(row_match) = region.spec.filter.row_match.as_mut()
+                            {
+                                let range_start = range.start.col.min(range.end.col);
+                                let win_start = region.spec.filter.col_window.map_or(0, |(s, _)| s);
+                                if range_start.saturating_add(win_start).saturating_add(row_match.column) == column {
+                                    let needle = row_match.equals.trim();
+                                    for (from, to) in &pairs {
+                                        if (row_match.equals == *from || needle == from.trim()) && from != to {
+                                            let canonical = to.trim();
+                                            row_match.equals = if canonical.is_empty() { to.clone() } else { canonical.to_owned() };
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -820,4 +838,71 @@ pub(crate) fn exec_unlink_calculated_variable(ctx: &mut Ctx<'_>, p: UnlinkCalcul
             "role": format!("{final_role:?}"),
         }),
     ))
+}
+
+#[cfg(test)]
+mod f18_tests {
+    use curvebook_doc::{
+        CellCoord, CellValue, ColorChannelMapping, LevelOrderKind, LevelOrderSpec, MultivariateGraphEncoding, MultivariatePlotMode, SheetId,
+        SizeChannelMapping,
+    };
+    use serde_json::json;
+
+    use crate::Session;
+
+    #[test]
+    fn f18_recode_levels_updates_live_link_row_match_and_derived_mv_graph_encodings() {
+        let mut s = Session::new();
+        s.execute(
+            "table.importCsv",
+            json!({ "sheet_id": "mv1", "archetype": "multiple_variables", "csv": "Group,X,Y\nCtrl,1,10\nCtrl,2,12\nDrug,3,30\nDrug,4,32\n" }),
+        )
+        .unwrap();
+        s.execute("sheet.createData", json!({ "sheet_id": "d2", "kind": "column", "cols": 2, "rows": 4 })).unwrap();
+        s.execute(
+            "table.pasteLink",
+            json!({
+                "source_sheet_id": "mv1",
+                "target_sheet_id": "d2",
+                "filter": { "row_match": { "column": 0, "equals": "Ctrl", "drop_column": true } }
+            }),
+        )
+        .unwrap();
+        assert_eq!(s.document().data_sheet(&SheetId::new("d2")).unwrap().cell(CellCoord::new(0, 1, 0)).unwrap().value, CellValue::Number(10.0));
+
+        // Derived MV transform + MV graph with categorical level-order override on the derived sheet.
+        s.execute("transform.run", json!({ "sheet_id": "tr1", "source_sheet_id": "mv1", "kind": "prune_rows", "every_k_rows": 1 })).unwrap();
+        s.execute("graph.create", json!({ "sheet_id": "gmv", "data_sheet_id": "tr1", "kind": "multiple_variables" })).unwrap();
+        let mut doc = s.document().clone();
+        doc.graph_sheet_mut(&SheetId::new("gmv")).unwrap().spec.multivariate = Some(MultivariateGraphEncoding {
+            plot_mode: MultivariatePlotMode::BubbleScatter,
+            x_column: 1,
+            y_column: 2,
+            color: ColorChannelMapping::Categorical {
+                column: 0,
+                level_order_override: Some(LevelOrderSpec {
+                    order: LevelOrderKind::Explicit(vec![String::from("Ctrl"), String::from("Drug")]),
+                    reversed: false,
+                }),
+                palette: curvebook_palette::PaletteId::OkabeIto,
+            },
+            size: SizeChannelMapping::Constant { radius_pt: 5.0 },
+            label_column: None,
+            x_level_order_override: None,
+            show_convex_hulls: false,
+            show_confidence_ellipses: false,
+        });
+        let mut s = Session::from_document(doc);
+
+        s.execute("table.recodeLevels", json!({ "sheet_id": "mv1", "col": 0, "mappings": { "Ctrl": "Vehicle" } })).unwrap();
+        let d2 = s.document().data_sheet(&SheetId::new("d2")).unwrap();
+        assert_eq!(d2.linked_regions[0].spec.filter.row_match.as_ref().unwrap().equals, "Vehicle");
+        assert_eq!(d2.cell(CellCoord::new(0, 1, 0)).unwrap().value, CellValue::Number(10.0), "live link must still keep recoded rows");
+
+        let mv_spec = s.document().graph_sheet(&SheetId::new("gmv")).unwrap().spec.multivariate.as_ref().unwrap();
+        let ColorChannelMapping::Categorical { level_order_override: Some(spec), .. } = &mv_spec.color else {
+            panic!("expected categorical color override");
+        };
+        assert_eq!(spec.order, LevelOrderKind::Explicit(vec![String::from("Vehicle"), String::from("Drug")]));
+    }
 }

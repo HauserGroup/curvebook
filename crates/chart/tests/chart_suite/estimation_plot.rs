@@ -951,3 +951,457 @@ fn linked_yuen_plot_uses_studentized_trimmed_estimates_and_intervals() {
         }
     }
 }
+
+#[test]
+fn f24_estimation_plots_respect_mv_cols_selected_cols_series_and_dunnett_control() {
+    use curvebook_doc::{
+        CartesianOrientation, EstimationComparisonMode, EstimationEffectSize, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod,
+        ResultSheet, ResultStatus,
+    };
+
+    let scene_texts = |scene: &curvebook_chart::ChartScene| -> Vec<String> {
+        scene.primitives.iter().filter_map(|p| if let ScenePrimitive::Text(t) = p { Some(t.rich.plain_text()) } else { None }).collect()
+    };
+
+    // 1. Linked MV TwoGroupComparison in Cumming layout (HedgesG) preserves mv_group_column / mv_response_column.
+    let mut mv = MultipleVariablesTable::new(4, 8).expect("mv");
+    mv.variables[0].title = "ExtraCat".into();
+    mv.variables[0].lock_role(VariableRole::Categorical);
+    mv.variables[1].title = "ExtraNum".into();
+    mv.variables[2].title = "Cohort".into();
+    mv.variables[2].lock_role(VariableRole::Categorical);
+    mv.variables[3].title = "Response".into();
+    for r in 0..8 {
+        mv.variables[0].cells[r] = Cell::text(if r < 4 { "WrongA" } else { "WrongB" });
+        mv.variables[1].cells[r] = Cell::number(900.0 + r as f64);
+        mv.variables[2].cells[r] = Cell::text(if r < 4 { "Ctrl" } else { "Drug" });
+        mv.variables[3].cells[r] = Cell::number(if r < 4 { 10.0 + r as f64 } else { 20.0 + (r - 4) as f64 });
+    }
+    let ds_mv = DataSheet::new(SheetId::new("mv-f24"), "MvF24", TableArchetype::MultipleVariables(mv)).expect("ds");
+    let tg_spec = AnalysisSpec::new(
+        SheetId::new("res-mv-f24"),
+        ds_mv.id.clone(),
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::UnpairedT,
+            mv_group_column: Some(2),
+            mv_response_column: Some(3),
+            ..TwoGroupSpec::default()
+        }),
+    )
+    .expect("spec");
+    let mut res_mv = ResultSheet::new(tg_spec).expect("res");
+    res_mv.status = ResultStatus::UpToDate;
+    let mut gs_mv = GraphSheet::new_uninitialized_for_data(SheetId::new("g-mv-f24"), &ds_mv).expect("gs");
+    gs_mv.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    gs_mv.spec.primary_source_sheet_id = res_mv.id.clone();
+    gs_mv.spec.estimation.effect_size = EstimationEffectSize::HedgesG;
+    let mut doc_mv = ProjectDocument::default();
+    doc_mv.add_data_sheet(ds_mv).expect("add ds");
+    doc_mv.add_result_sheet(res_mv).expect("add res");
+    let sc_mv = compile_graph(&gs_mv, &doc_mv).expect("compile mv cumming");
+    let mv_texts = scene_texts(&sc_mv);
+    assert!(mv_texts.iter().any(|t| t == "Ctrl") && mv_texts.iter().any(|t| t == "Drug"), "expected Cohort levels: {mv_texts:?}");
+    assert!(!mv_texts.iter().any(|t| t == "WrongA" || t == "WrongB"), "must not read ExtraCat col 0: {mv_texts:?}");
+    assert!(sc_mv.plotted_points.iter().all(|p| p.source_cell.col == 3), "points must read mv_response_column=3");
+
+    // 2. Ungrouped MV Cumming respects selected_data_sets.
+    let mut mv_num = MultipleVariablesTable::new(3, 5).expect("mv_num");
+    mv_num.variables[0].title = "Ignored".into();
+    mv_num.variables[1].title = "Alpha".into();
+    mv_num.variables[2].title = "Beta".into();
+    for r in 0..5 {
+        mv_num.variables[0].cells[r] = Cell::number(500.0 + r as f64);
+        mv_num.variables[1].cells[r] = Cell::number(10.0 + r as f64);
+        mv_num.variables[2].cells[r] = Cell::number(16.0 + r as f64);
+    }
+    let ds_mv_num = DataSheet::new(SheetId::new("mv-num-f24"), "MvNum", TableArchetype::MultipleVariables(mv_num)).expect("ds");
+    let mut tg_num_spec =
+        AnalysisSpec::new(SheetId::new("res-mv-num"), ds_mv_num.id.clone(), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).expect("spec");
+    tg_num_spec.selected_data_sets = vec![1, 2];
+    let mut res_mv_num = ResultSheet::new(tg_num_spec).expect("res");
+    res_mv_num.status = ResultStatus::UpToDate;
+    let mut gs_mv_num = GraphSheet::new_uninitialized_for_data(SheetId::new("g-mv-num"), &ds_mv_num).expect("gs");
+    gs_mv_num.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    gs_mv_num.spec.primary_source_sheet_id = res_mv_num.id.clone();
+    gs_mv_num.spec.estimation.effect_size = EstimationEffectSize::HedgesG;
+    let mut doc_mv_num = ProjectDocument::default();
+    doc_mv_num.add_data_sheet(ds_mv_num).expect("add ds");
+    doc_mv_num.add_result_sheet(res_mv_num).expect("add res");
+    let sc_mv_num = compile_graph(&gs_mv_num, &doc_mv_num).expect("compile ungrouped mv");
+    let mv_num_texts = scene_texts(&sc_mv_num);
+    assert!(mv_num_texts.iter().any(|t| t == "Alpha") && mv_num_texts.iter().any(|t| t == "Beta"), "{mv_num_texts:?}");
+    assert!(!mv_num_texts.iter().any(|t| t == "Ignored"), "ungrouped MV must honor selected_data_sets: {mv_num_texts:?}");
+
+    // 3. Unlinked Column Cumming & Grouped Gardner-Altman respect remapped graph.spec.series.
+    let mut col4 = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 4, 4).expect("col4");
+    for (c, (title, base)) in [("Inserted", 900.0), ("G1", 10.0), ("G2", 14.0), ("G3", 18.0)].into_iter().enumerate() {
+        col4.data_sets[c].title = title.into();
+        for r in 0..4 {
+            col4.data_sets[c].cells[r][0] = Cell::number(base + r as f64);
+        }
+    }
+    let ds_col4 = DataSheet::new(SheetId::new("col4-f24"), "Col4", TableArchetype::Column(col4)).expect("ds");
+    let mut gs_col4 = GraphSheet::new_uninitialized_for_data(SheetId::new("g-col4"), &ds_col4).expect("gs");
+    gs_col4.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    gs_col4.spec.series.remove(0); // Simulates series remapped to [1, 2, 3] after insertColumn(0).
+    let mut doc_col4 = ProjectDocument::default();
+    doc_col4.add_data_sheet(ds_col4).expect("add ds");
+    let sc_col4 = compile_graph(&gs_col4, &doc_col4).expect("compile col4 cumming");
+    let col4_texts = scene_texts(&sc_col4);
+    assert!(col4_texts.iter().any(|t| t == "G1") && col4_texts.iter().any(|t| t == "G3"), "{col4_texts:?}");
+    assert!(!col4_texts.iter().any(|t| t == "Inserted"), "unlinked Column Cumming must respect series: {col4_texts:?}");
+
+    let mut grp3 = GroupedTable::new(SubcolumnMode::RawReplicates(1), 3, 4).expect("grp3");
+    for (c, (title, base)) in [("Inserted", 500.0), ("Ctrl", 10.0), ("Trt", 16.0)].into_iter().enumerate() {
+        grp3.data_sets[c].title = title.into();
+        for r in 0..4 {
+            grp3.data_sets[c].cells[r][0] = Cell::number(base + r as f64);
+        }
+    }
+    let ds_grp3 = DataSheet::new(SheetId::new("grp3-f24"), "Grp3", TableArchetype::Grouped(grp3)).expect("ds");
+    let mut gs_grp3 = GraphSheet::new_uninitialized_for_data(SheetId::new("g-grp3"), &ds_grp3).expect("gs");
+    gs_grp3.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    gs_grp3.spec.orientation = CartesianOrientation::Horizontal;
+    gs_grp3.spec.series.remove(0); // Remapped to [1, 2].
+    let mut doc_grp3 = ProjectDocument::default();
+    doc_grp3.add_data_sheet(ds_grp3.clone()).expect("add ds");
+    let sc_grp3 = compile_graph(&gs_grp3, &doc_grp3).expect("compile grp3 cumming");
+    let grp3_texts = scene_texts(&sc_grp3);
+    assert!(grp3_texts.iter().any(|t| t == "Ctrl") && grp3_texts.iter().any(|t| t == "Trt"), "{grp3_texts:?}");
+    assert!(!grp3_texts.iter().any(|t| t == "Inserted"), "unlinked Grouped Cumming must respect series: {grp3_texts:?}");
+
+    // Grouped Gardner-Altman with 2-group linked spec empty preferred_cols fallback uses remapped series [1, 2].
+    let mut gs_grp_ga = GraphSheet::new_uninitialized_for_data(SheetId::new("g-grp-ga"), &ds_grp3).expect("gs");
+    gs_grp_ga.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    gs_grp_ga.spec.series.remove(0); // [1, 2]
+    let mut res_2g = ResultSheet::new(
+        AnalysisSpec::new(SheetId::new("res-grp-2g"), ds_grp3.id.clone(), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).expect("spec"),
+    )
+    .expect("res");
+    res_2g.status = ResultStatus::UpToDate;
+    gs_grp_ga.spec.primary_source_sheet_id = res_2g.id.clone();
+    doc_grp3.add_result_sheet(res_2g).expect("add res");
+    let sc_grp_ga = compile_graph(&gs_grp_ga, &doc_grp3).expect("compile grp ga");
+    let grp_ga_texts = scene_texts(&sc_grp_ga);
+    assert!(grp_ga_texts.iter().any(|t| t == "Ctrl") && grp_ga_texts.iter().any(|t| t == "Trt"), "{grp_ga_texts:?}");
+    assert!(!grp_ga_texts.iter().any(|t| t == "Inserted"), "Grouped Gardner-Altman must respect series: {grp_ga_texts:?}");
+
+    // 4. SharedControl Cumming respects OneWayAnova Dunnett { control_column: 1 } after insertColumn(0).
+    let mut anova_col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 4, 4).expect("anova_col");
+    for (c, (title, base)) in [("Extra", 30.0), ("Ctrl", 10.0), ("DrugA", 15.0), ("DrugB", 22.0)].into_iter().enumerate() {
+        anova_col.data_sets[c].title = title.into();
+        for r in 0..4 {
+            anova_col.data_sets[c].cells[r][0] = Cell::number(base + r as f64);
+        }
+    }
+    let ds_anova = DataSheet::new(SheetId::new("col-dunnett"), "Dunnett", TableArchetype::Column(anova_col)).expect("ds");
+    let anova_spec = AnalysisSpec::new(
+        SheetId::new("res-dunnett"),
+        ds_anova.id.clone(),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::OrdinaryAnova,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 1 }, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::default()
+        }),
+    )
+    .expect("spec");
+    let mut res_anova = ResultSheet::new(anova_spec).expect("res");
+    res_anova.status = ResultStatus::UpToDate;
+    let mut gs_anova = GraphSheet::new_uninitialized_for_data(SheetId::new("g-dunnett"), &ds_anova).expect("gs");
+    gs_anova.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    gs_anova.spec.primary_source_sheet_id = res_anova.id.clone();
+    gs_anova.spec.estimation.comparison_mode = EstimationComparisonMode::SharedControl;
+    let mut doc_anova = ProjectDocument::default();
+    doc_anova.add_data_sheet(ds_anova).expect("add ds");
+    doc_anova.add_result_sheet(res_anova).expect("add res");
+    let sc_anova = compile_graph(&gs_anova, &doc_anova).expect("compile dunnett cumming");
+    let anova_texts = scene_texts(&sc_anova);
+    assert!(
+        anova_texts.iter().any(|t| t.contains("(vs. Ctrl)")),
+        "SharedControl Cumming must label Dunnett control_column=1 (Ctrl): {anova_texts:?}"
+    );
+    assert!(!anova_texts.iter().any(|t| t.contains("(vs. Extra)")), "must not hardcode control index 0: {anova_texts:?}");
+}
+
+#[test]
+fn f46_estimation_plot_keeps_gardner_altman_on_insert_aligns_linked_two_group_and_guards_missing_control() {
+    use curvebook_doc::{
+        EstimationComparisonMode, EstimationEffectSize, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, ResultSheet,
+        ResultStatus,
+    };
+
+    let scene_texts = |scene: &curvebook_chart::ChartScene| -> Vec<String> {
+        scene.primitives.iter().filter_map(|p| if let ScenePrimitive::Text(t) = p { Some(t.rich.plain_text()) } else { None }).collect()
+    };
+
+    // 1. Unlinked vertical 2-group Gardner-Altman keeps 2-group Gardner-Altman layout after insertColumn(0) remaps series to [1, 2].
+    let mut col3 = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 5).expect("col3");
+    for (c, (title, base)) in [("Inserted", 900.0), ("Control", 10.0), ("Treated", 15.0)].into_iter().enumerate() {
+        col3.data_sets[c].title = title.into();
+        for r in 0..5 {
+            col3.data_sets[c].cells[r][0] = Cell::number(base + r as f64);
+        }
+    }
+    let ds3 = DataSheet::new(SheetId::new("col3-f46"), "Col3F46", TableArchetype::Column(col3)).expect("ds");
+    let mut gs_ga = GraphSheet::new_uninitialized_for_data(SheetId::new("g-ga-f46"), &ds3).expect("gs");
+    gs_ga.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    gs_ga.spec.series.remove(0); // Remapped to [1, 2].
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds3.clone()).expect("add ds");
+    let sc_ga = compile_graph(&gs_ga, &doc).expect("compile unlinked vertical ga");
+    let ga_texts = scene_texts(&sc_ga);
+    assert!(
+        ga_texts.iter().any(|t| t.contains("\u{0394} = 5 (Treated \u{2212} Control, 95% CI)")),
+        "remapped 2-series vertical plot must stay Gardner-Altman, not flip to Cumming: {ga_texts:?}"
+    );
+    assert!(!ga_texts.iter().any(|t| t == "Inserted"), "must not plot inserted col 0: {ga_texts:?}");
+
+    // 2. Linked TwoGroupComparison with empty selected_data_sets and series=[1, 2] plots [1, 2] in Cumming (HedgesG) just like Gardner-Altman.
+    let mut res_2g = ResultSheet::new(
+        AnalysisSpec::new(SheetId::new("res-2g-f46"), ds3.id.clone(), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).expect("spec"),
+    )
+    .expect("res");
+    res_2g.status = ResultStatus::UpToDate;
+    doc.add_result_sheet(res_2g.clone()).expect("add res");
+    let mut gs_hg = gs_ga.clone();
+    gs_hg.id = SheetId::new("g-hg-f46");
+    gs_hg.spec.primary_source_sheet_id = res_2g.id.clone();
+    gs_hg.spec.estimation.effect_size = EstimationEffectSize::HedgesG;
+    let sc_hg = compile_graph(&gs_hg, &doc).expect("compile linked 2g hedges g");
+    let hg_texts = scene_texts(&sc_hg);
+    assert!(hg_texts.iter().any(|t| t == "Control") && hg_texts.iter().any(|t| t == "Treated"), "{hg_texts:?}");
+    assert!(!hg_texts.iter().any(|t| t == "Inserted"), "linked TwoGroupComparison Cumming must honor series=[1,2]: {hg_texts:?}");
+
+    // 3. SharedControl Cumming with OneWayAnova Dunnett { control_column: 1 } where Control has n=1 must warn & omit contrasts instead of rebinding to col 0.
+    let mut col_ctrl = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 3).expect("col_ctrl");
+    for (c, (title, base)) in [("DrugA", 10.0), ("Control", 20.0), ("DrugB", 30.0)].into_iter().enumerate() {
+        col_ctrl.data_sets[c].title = title.into();
+        for r in 0..3 {
+            col_ctrl.data_sets[c].cells[r][0] = Cell::number(base + r as f64);
+        }
+    }
+    col_ctrl.data_sets[1].cells[1][0].excluded = true;
+    col_ctrl.data_sets[1].cells[2][0].excluded = true; // Control now has n=1.
+    let ds_ctrl = DataSheet::new(SheetId::new("col-ctrl-n1"), "CtrlN1", TableArchetype::Column(col_ctrl)).expect("ds");
+    let anova_spec = AnalysisSpec::new(
+        SheetId::new("res-dunnett-n1"),
+        ds_ctrl.id.clone(),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::OrdinaryAnova,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 1 }, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::default()
+        }),
+    )
+    .expect("spec");
+    let mut res_ctrl = ResultSheet::new(anova_spec).expect("res");
+    res_ctrl.status = ResultStatus::UpToDate;
+    let mut gs_ctrl = GraphSheet::new_uninitialized_for_data(SheetId::new("g-ctrl-n1"), &ds_ctrl).expect("gs");
+    gs_ctrl.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    gs_ctrl.spec.primary_source_sheet_id = res_ctrl.id.clone();
+    gs_ctrl.spec.estimation.comparison_mode = EstimationComparisonMode::SharedControl;
+    let mut doc_ctrl = ProjectDocument::default();
+    doc_ctrl.add_data_sheet(ds_ctrl).expect("add ds");
+    doc_ctrl.add_result_sheet(res_ctrl).expect("add res");
+    let sc_ctrl = compile_graph(&gs_ctrl, &doc_ctrl).expect("compile missing control");
+    assert!(
+        sc_ctrl.warnings.iter().any(|w| w.code == "estimation_missing_control_group" && w.message.contains("Control")),
+        "expected estimation_missing_control_group naming Control, got {:?}",
+        sc_ctrl.warnings
+    );
+    assert!(sc_ctrl.plotted_points.is_empty(), "must not silently plot DrugB - DrugA when Dunnett Control dropped out");
+}
+
+#[test]
+fn f61_one_way_anova_estimation_stays_on_mv_numeric_cols_and_honors_series_without_control_col() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, EstimationComparisonMode, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec,
+        OneWayMethod, ResultSheet, ResultStatus, VariableRole,
+    };
+
+    // (a) MV table with 3 numeric columns ["Ctrl", "Low", "High"] + inserted categorical col 3 "Batch"
+    //     linked to OneWayAnova (Dunnett control_column=0) must stay on numeric columns, never switch to Batch!
+    let mut mv = MultipleVariablesTable::new(4, 6).expect("mv");
+    mv.variables[0].title = "Ctrl".into();
+    mv.variables[1].title = "Low".into();
+    mv.variables[2].title = "High".into();
+    mv.variables[3].title = "Batch".into();
+    mv.variables[3].lock_role(VariableRole::Categorical);
+    let batches = ["B1", "B1", "B2", "B2", "B3", "B3"];
+    for (r, b) in batches.into_iter().enumerate() {
+        mv.variables[0].cells[r] = Cell::number(10.0 + r as f64);
+        mv.variables[1].cells[r] = Cell::number(15.0 + r as f64);
+        mv.variables[2].cells[r] = Cell::number(22.0 + r as f64);
+        mv.variables[3].cells[r] = Cell::text(b);
+    }
+    let ds_mv = DataSheet::new(SheetId::new("mv-f61"), "MvF61", TableArchetype::MultipleVariables(mv)).expect("ds");
+    let mut res_mv = ResultSheet::new(
+        AnalysisSpec::new(
+            SheetId::new("res-mv-f61"),
+            ds_mv.id.clone(),
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                method: OneWayMethod::OrdinaryAnova,
+                multiplicity: MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 0 }, ..MultiplicitySpec::default() },
+                ..OneWayAnovaSpec::default()
+            }),
+        )
+        .expect("spec"),
+    )
+    .expect("res");
+    res_mv.status = ResultStatus::UpToDate;
+    let mut gs_mv = GraphSheet::new_uninitialized_for_data(SheetId::new("g-mv-f61"), &ds_mv).expect("gs");
+    gs_mv.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    gs_mv.spec.primary_source_sheet_id = res_mv.id.clone();
+    gs_mv.spec.estimation.comparison_mode = EstimationComparisonMode::SharedControl;
+    let mut doc_mv = ProjectDocument::default();
+    doc_mv.add_data_sheet(ds_mv).expect("add ds");
+    doc_mv.add_result_sheet(res_mv).expect("add res");
+    let sc_mv = compile_graph(&gs_mv, &doc_mv).expect("compile mv one-way estimation");
+    let mv_texts = crate::common::scene_texts(&sc_mv);
+    assert!(
+        mv_texts.iter().any(|t| t == "Ctrl") && mv_texts.iter().any(|t| t == "Low") && mv_texts.iter().any(|t| t == "High"),
+        "OneWayAnova MV estimation plot must keep numeric columns Ctrl/Low/High: {mv_texts:?}"
+    );
+    assert!(
+        !mv_texts.iter().any(|t| matches!(t.as_str(), "B1" | "B2" | "B3")),
+        "OneWayAnova MV estimation plot must not switch to inserted categorical column Batch: {mv_texts:?}"
+    );
+
+    // (b) Column table ["New", "Ctrl", "Low", "High"] (after insertColumn(0)) linked to OneWayAnova(TukeyHsd)
+    //     with selected_data_sets=[] and graph.spec.series=[1, 2, 3] must keep ["Ctrl", "Low", "High"]
+    //     and keep "Ctrl" as shared control (not "New").
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 4, 4).expect("col");
+    for (c, (title, base)) in [("New", 100.0), ("Ctrl", 10.0), ("Low", 15.0), ("High", 25.0)].into_iter().enumerate() {
+        col.data_sets[c].title = title.into();
+        for r in 0..4 {
+            col.data_sets[c].cells[r][0] = Cell::number(base + r as f64);
+        }
+    }
+    let ds_col = DataSheet::new(SheetId::new("col-f61"), "ColF61", TableArchetype::Column(col)).expect("ds");
+    let mut res_tukey = ResultSheet::new(
+        AnalysisSpec::new(
+            SheetId::new("res-tukey-f61"),
+            ds_col.id.clone(),
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                method: OneWayMethod::OrdinaryAnova,
+                multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+                ..OneWayAnovaSpec::default()
+            }),
+        )
+        .expect("spec"),
+    )
+    .expect("res");
+    res_tukey.status = ResultStatus::UpToDate;
+    let mut gs_tukey = GraphSheet::new_uninitialized_for_data(SheetId::new("g-tukey-f61"), &ds_col).expect("gs");
+    gs_tukey.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    gs_tukey.spec.primary_source_sheet_id = res_tukey.id.clone();
+    gs_tukey.spec.estimation.comparison_mode = EstimationComparisonMode::SharedControl;
+    gs_tukey.spec.series.remove(0); // Remapped after insertColumn(0): series now references [1, 2, 3].
+    let mut doc_col = ProjectDocument::default();
+    doc_col.add_data_sheet(ds_col).expect("add ds");
+    doc_col.add_result_sheet(res_tukey).expect("add res");
+    let sc_tukey = compile_graph(&gs_tukey, &doc_col).expect("compile tukey estimation");
+    let tukey_texts = crate::common::scene_texts(&sc_tukey);
+    assert!(
+        tukey_texts.iter().any(|t| t == "Ctrl") && tukey_texts.iter().any(|t| t == "Low") && tukey_texts.iter().any(|t| t == "High"),
+        "OneWayAnova(TukeyHsd) estimation plot must keep series groups Ctrl/Low/High: {tukey_texts:?}"
+    );
+    assert!(
+        !tukey_texts.iter().any(|t| t == "New"),
+        "OneWayAnova(TukeyHsd) estimation plot must not shift shared control onto inserted col 0 'New': {tukey_texts:?}"
+    );
+}
+
+#[test]
+fn f67_gardner_altman_linked_one_way_anova_on_mv_stays_on_numeric_columns_after_categorical_insert() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, ResultSheet,
+        ResultStatus, VariableRole,
+    };
+
+    // 2-numeric-col MV table ["Ctrl", "Drug"] + inserted Categorical col 2 "Batch" (3 levels)
+    // linked to OneWayAnova and rendered as Gardner-Altman must plot "Ctrl" vs "Drug", never "B1" vs "B2".
+    let mut mv = MultipleVariablesTable::new(3, 6).expect("mv");
+    mv.variables[0].title = "Ctrl".into();
+    mv.variables[1].title = "Drug".into();
+    mv.variables[2].title = "Batch".into();
+    mv.variables[2].lock_role(VariableRole::Categorical);
+    for (r, b) in ["B1", "B1", "B2", "B2", "B3", "B3"].into_iter().enumerate() {
+        mv.variables[0].cells[r] = Cell::number(10.0 + r as f64);
+        mv.variables[1].cells[r] = Cell::number(16.0 + r as f64);
+        mv.variables[2].cells[r] = Cell::text(b);
+    }
+    let ds = DataSheet::new(SheetId::new("mv-f67"), "MvF67", TableArchetype::MultipleVariables(mv)).expect("ds");
+    let mut res = ResultSheet::new(
+        AnalysisSpec::new(
+            SheetId::new("res-f67"),
+            ds.id.clone(),
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                method: OneWayMethod::OrdinaryAnova,
+                multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+                ..OneWayAnovaSpec::default()
+            }),
+        )
+        .expect("spec"),
+    )
+    .expect("res");
+    res.status = ResultStatus::UpToDate;
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-f67"), &ds).expect("gs");
+    gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    gs.spec.primary_source_sheet_id = res.id.clone();
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds).expect("add ds");
+    doc.add_result_sheet(res).expect("add res");
+
+    let sc = compile_graph(&gs, &doc).expect("compile 2-group mv one-way gardner-altman");
+    let texts = crate::common::scene_texts(&sc);
+    assert!(
+        texts.iter().any(|t| t == "Ctrl") && texts.iter().any(|t| t == "Drug"),
+        "Gardner-Altman linked to OneWayAnova on MV must keep Ctrl/Drug: {texts:?}"
+    );
+    assert!(texts.iter().any(|t| t.contains("Drug \u{2212} Ctrl")), "Gardner-Altman delta caption must compare Drug - Ctrl: {texts:?}");
+    assert!(
+        !texts.iter().any(|t| matches!(t.as_str(), "B1" | "B2" | "B3")),
+        "Gardner-Altman linked to OneWayAnova on MV must not hijack Batch levels: {texts:?}"
+    );
+
+    // Also check inserting Categorical "Batch" at col 0 (["Batch", "Ctrl", "Drug"]) with series remapped to [1, 2].
+    let mut mv0 = MultipleVariablesTable::new(3, 6).expect("mv0");
+    mv0.variables[0].title = "Batch".into();
+    mv0.variables[0].lock_role(VariableRole::Categorical);
+    mv0.variables[1].title = "Ctrl".into();
+    mv0.variables[2].title = "Drug".into();
+    for (r, b) in ["B1", "B1", "B2", "B2", "B3", "B3"].into_iter().enumerate() {
+        mv0.variables[0].cells[r] = Cell::text(b);
+        mv0.variables[1].cells[r] = Cell::number(10.0 + r as f64);
+        mv0.variables[2].cells[r] = Cell::number(16.0 + r as f64);
+    }
+    let ds0 = DataSheet::new(SheetId::new("mv-f67-0"), "MvF67Col0", TableArchetype::MultipleVariables(mv0)).expect("ds0");
+    let mut res0 = ResultSheet::new(
+        AnalysisSpec::new(
+            SheetId::new("res-f67-0"),
+            ds0.id.clone(),
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                method: OneWayMethod::OrdinaryAnova,
+                multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+                ..OneWayAnovaSpec::default()
+            }),
+        )
+        .expect("spec0"),
+    )
+    .expect("res0");
+    res0.status = ResultStatus::UpToDate;
+    let mut gs0 = GraphSheet::new_uninitialized_for_data(SheetId::new("g-f67-0"), &ds0).expect("gs0");
+    gs0.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    gs0.spec.primary_source_sheet_id = res0.id.clone();
+    gs0.spec.series.remove(0); // Remapped series -> [1, 2].
+    let mut doc0 = ProjectDocument::default();
+    doc0.add_data_sheet(ds0).expect("add ds0");
+    doc0.add_result_sheet(res0).expect("add res0");
+    let sc0 = compile_graph(&gs0, &doc0).expect("compile col0-batch gardner-altman");
+    let texts0 = crate::common::scene_texts(&sc0);
+    assert!(
+        texts0.iter().any(|t| t == "Ctrl") && texts0.iter().any(|t| t == "Drug") && texts0.iter().any(|t| t.contains("Drug \u{2212} Ctrl")),
+        "col-0 Batch insert must still keep Ctrl/Drug in Gardner-Altman: {texts0:?}"
+    );
+    assert!(!texts0.iter().any(|t| matches!(t.as_str(), "B1" | "B2" | "B3")), "must not hijack Batch: {texts0:?}");
+}

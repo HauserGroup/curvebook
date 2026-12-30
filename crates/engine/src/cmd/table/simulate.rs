@@ -3,7 +3,10 @@
 
 use std::collections::BTreeMap;
 
-use curvebook_doc::{ConstantValue, GraphSheet, InfoSheet, ProjectDocument, SheetId, SimulationNoise, validate_rows};
+use curvebook_doc::{
+    ConstantValue, DataSheet, GraphAnnotation, GraphSheet, InfoSheet, InternalLinkKind, LinkSource, ProjectDocument, SheetId, SimulationNoise,
+    validate_rows,
+};
 use curvebook_transform::{
     AllocationScheme, DistributionSimulationConfig, GroupAllocationWeight, RowSampleConfig, SimulatedColumnSpec, SimulatedDistribution,
     SubjectRandomizationConfig, XySimulationSpec, random_sample_rows_with_population, randomize_subjects_to_groups, simulate_distribution_columns,
@@ -165,6 +168,116 @@ fn resolve_simulation_noise(noise_kind: Option<&str>, noise_sd: Option<f64>, cv_
     }
 }
 
+fn detach_incompatible_links_and_remap_on_simulate_overwrite(
+    doc: &mut ProjectDocument,
+    id: &SheetId,
+    before_ds: &DataSheet,
+    simulated: &DataSheet,
+    warnings: &mut Vec<String>,
+) -> Result<(), EngineError> {
+    super::convert::ensure_no_frozen_downstream_link_matching(
+        doc,
+        id,
+        |_, region| matches!(&region.spec.source, LinkSource::InternalSheet { sheet_id, .. } if *sheet_id == *id),
+    )?;
+
+    if !before_ds.linked_regions.is_empty() {
+        let detached: Vec<&str> = before_ds.linked_regions.iter().map(|r| r.id.as_str()).collect();
+        warnings.push(format!(
+            "overwriting `{}` with simulated XY data detached {} incoming live linked region(s): [{}]",
+            id.as_str(),
+            detached.len(),
+            detached.join(", ")
+        ));
+    }
+    doc.legacy_unverified_links.retain(|l| l.sheet_id != *id);
+
+    let kind_changed = before_ds.kind() != simulated.kind();
+    let old_cols = before_ds.archetype.column_count();
+    let new_cols = simulated.archetype.column_count();
+    let new_rows = simulated.archetype.row_count();
+    let new_k = super::super::helpers::column_subcolumn_count(&simulated.archetype, 0);
+
+    for other in &mut doc.data_sheets {
+        if other.id == *id {
+            continue;
+        }
+        let other_id = other.id.clone();
+        other.linked_regions.retain(|region| {
+            let LinkSource::InternalSheet { sheet_id, kind: InternalLinkKind::DataSheet, range, .. } = &region.spec.source else {
+                return true;
+            };
+            if *sheet_id != *id {
+                return true;
+            }
+            let min_col = range.start.col.min(range.end.col);
+            let max_col = range.start.col.max(range.end.col);
+            let hits_col = (max_col < 1_000_000 && max_col >= new_cols) || (max_col >= 1_000_000 && old_cols != new_cols);
+            let old_k = super::super::helpers::column_subcolumn_count(&before_ds.archetype, min_col);
+            let max_sub = range.start.subcol.max(range.end.subcol);
+            let hits_sub = old_k != new_k && (max_sub >= new_k || min_col < max_col || (new_k > old_k && max_sub >= old_k));
+            let max_row = range.start.row.max(range.end.row);
+            let hits_row = max_row < 1_000_000 && max_row >= new_rows;
+            if kind_changed || hits_col || hits_sub || hits_row {
+                warnings.push(format!(
+                    "overwriting `{}` with simulated XY data detached incompatible outbound live link `{}` on sheet `{}`",
+                    id.as_str(),
+                    region.id,
+                    other_id.as_str()
+                ));
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    for rs in &mut doc.result_sheets {
+        rs.eliminated_outliers.retain(|o| o.sheet_id != *id);
+    }
+    for gs in &mut doc.graph_sheets {
+        gs.spec.point_overrides.retain(|ov| {
+            if !gs.spec.series.is_empty() {
+                gs.spec.series.get(ov.series_index).is_none_or(|s| s.source_sheet_id != *id)
+            } else {
+                gs.spec.primary_source_sheet_id != *id
+            }
+        });
+    }
+
+    warnings.extend(super::convert::remap_dependents_after_replace_import(doc, id, before_ds, simulated));
+    if kind_changed {
+        for gs in &mut doc.graph_sheets {
+            let gid = gs.id.clone();
+            let before_series = gs.spec.series.len();
+            gs.spec.series.retain(|s| s.source_sheet_id != *id || s.data_set_index < new_cols);
+            if gs.spec.series.len() < before_series {
+                warnings.push(format!(
+                    "Graph `{}` dropped {} out-of-bounds series binding(s) after overwriting `{}` with simulated XY data",
+                    gid.as_str(),
+                    before_series - gs.spec.series.len(),
+                    id.as_str()
+                ));
+            }
+            if gs.spec.primary_source_sheet_id == *id {
+                if gs.spec.multivariate.take().is_some() {
+                    warnings.push(format!("Graph `{}` cleared multivariate encoding after overwriting `{}` as XY", gid.as_str(), id.as_str()));
+                }
+                if !gs.spec.comparisons.is_empty() {
+                    gs.spec.comparisons.clear();
+                    warnings.push(format!("Graph `{}` cleared comparison brackets after overwriting `{}` as XY", gid.as_str(), id.as_str()));
+                }
+                gs.spec.annotations.retain(|ann| match ann {
+                    GraphAnnotation::ModelEquation { data_set_index, .. } => *data_set_index < new_cols,
+                    _ => true,
+                });
+            }
+        }
+    }
+    super::super::helpers::prune_out_of_bounds_point_overrides(doc);
+    Ok(())
+}
+
 pub(crate) fn exec_simulate_xy(ctx: &mut Ctx<'_>, p: SimulateXyParams) -> Result<CommandOutcome, EngineError> {
     let sim_params = resolve_simulation_parameters(p.parameters)?;
     let noise = resolve_simulation_noise(p.noise_kind.as_deref(), p.noise_sd, p.cv_percent)?;
@@ -211,16 +324,21 @@ pub(crate) fn exec_simulate_xy(ctx: &mut Ctx<'_>, p: SimulateXyParams) -> Result
         &XySimulationSpec { row_count, replicates, x_min, x_max, equation_id, parameters: &sim_params, noise },
     )?;
     let mut simulated = report.sheet;
+    let mut overwrite_warnings = Vec::new();
 
     if overwriting {
         validate_project_cell_budget_after_change(doc, Some(&id), simulated.archetype.allocated_cell_slots())?;
-        let existing_info = doc.data_sheet(&id).and_then(|d| d.info_sheet_id.clone());
-        let slot = require_unfrozen_data_sheet_mut(doc, &id)?;
-        if let Some(info_id) = existing_info {
+        let before_ds = doc
+            .data_sheet(&id)
+            .cloned()
+            .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("data sheet `{}` not found", id.as_str())))?;
+        if let Some(info_id) = before_ds.info_sheet_id.clone() {
             simulated.info_sheet_id = Some(info_id);
         }
+        let simulated_for_remap = simulated.clone();
+        let slot = require_unfrozen_data_sheet_mut(doc, &id)?;
         *slot = simulated;
-        super::super::helpers::prune_out_of_bounds_point_overrides(doc);
+        detach_incompatible_links_and_remap_on_simulate_overwrite(doc, &id, &before_ds, &simulated_for_remap, &mut overwrite_warnings)?;
     } else {
         validate_project_cell_budget_after_change(doc, None, simulated.archetype.allocated_cell_slots())?;
         let new_graph = p
@@ -245,6 +363,8 @@ pub(crate) fn exec_simulate_xy(ctx: &mut Ctx<'_>, p: SimulateXyParams) -> Result
 
     let (recalc, link_warnings) =
         recalculate_dirty_with_links_and_warnings(doc, std::slice::from_ref(&id), None, Some(ctx.cancelled), &mut session.recalc_fingerprints)?;
+    let mut all_warnings = report.warnings;
+    all_warnings.extend(overwrite_warnings);
     let mut outcome = CommandOutcome::mutated(
         "table.simulateXy",
         "simulated XY data sheet",
@@ -255,11 +375,11 @@ pub(crate) fn exec_simulate_xy(ctx: &mut Ctx<'_>, p: SimulateXyParams) -> Result
             "replicates": replicates,
             "skipped_rows": report.skipped_rows,
             "skipped_observations": report.skipped_observations,
-            "warnings": report.warnings,
+            "warnings": &all_warnings,
             "recalculated_sheets": recalc.recalculated_sheets,
         }),
     )
-    .with_warnings(report.warnings);
+    .with_warnings(all_warnings);
     recalc.attach_to_outcome(&mut outcome, link_warnings);
     Ok(outcome)
 }
@@ -897,4 +1017,39 @@ pub(crate) fn exec_simulate_distributions(ctx: &mut Ctx<'_>, p: SimulateDistribu
     );
     recalc.attach_to_outcome(&mut outcome, link_warnings);
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod f21_tests {
+    use curvebook_doc::{ResultStatus, SheetId};
+    use serde_json::json;
+
+    use crate::Session;
+
+    #[test]
+    fn f21_simulate_xy_overwrite_detaches_outbound_links_and_invalidates_removed_control() {
+        let mut s = Session::new();
+        s.execute(
+            "table.importCsv",
+            json!({ "sheet_id": "d1", "archetype": "xy", "csv": "X,A,B,C\n0,10,12,14\n1,20,25,30\n2,50,55,60\n3,80,85,90\n4,95,97,99\n" }),
+        )
+        .unwrap();
+        s.execute(
+            "fit.run",
+            json!({
+                "sheet_id": "fit1",
+                "source_sheet_id": "d1",
+                "kind": "straight_line",
+                "parameter_contrasts": { "family": { "VsControl": { "control_dataset_index": 2 } }, "adjustment": "Holm" }
+            }),
+        )
+        .unwrap();
+        s.execute("sheet.createData", json!({ "sheet_id": "d2", "kind": "xy", "cols": 3, "rows": 5 })).unwrap();
+        s.execute("table.pasteLink", json!({ "source_sheet_id": "d1", "target_sheet_id": "d2", "link_id": "out-xy" })).unwrap();
+
+        let out = s.execute("table.simulateXy", json!({ "sheet_id": "d1", "replicates": 1, "row_count": 6 })).unwrap();
+        assert!(out.warnings.iter().any(|w| w.contains("out-xy")), "expected detached outbound link warning, got {:?}", out.warnings);
+        assert!(s.document().data_sheet(&SheetId::new("d2")).unwrap().linked_regions.is_empty());
+        assert!(matches!(s.document().result_sheet(&SheetId::new("fit1")).unwrap().status, ResultStatus::Failed { .. }));
+    }
 }

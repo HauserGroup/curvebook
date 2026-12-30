@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::super::convert::PreselectedCells;
+use super::super::convert::{PreselectedCells, SourceRemapMeta, remap_dependents_on_append_columns};
 use crate::cmd::Ctx;
 use crate::cmd::helpers::{
     ensure_sheet_not_frozen, parse_sheet_id, prune_shortened_series_overrides, require_data_sheet, snapshot_active_series_lengths,
@@ -359,8 +359,15 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
 
     // `Session::execute` rolls back the full document on any error (`CB-1648`).
     let preselected = PreselectedCells::capture(doc, &sheet_id);
+    let old_col_info = doc.data_sheets.get(ds_idx).map(|d| (d.kind(), d.archetype.column_count(), SourceRemapMeta::from_data_sheet(d)));
+    let new_cols = staged_ds.archetype.column_count();
     if let Some(slot) = doc.data_sheets.get_mut(ds_idx) {
         *slot = staged_ds;
+    }
+    if let Some((table_kind, old_cols, source_meta)) = old_col_info
+        && new_cols > old_cols
+    {
+        source_warnings.extend(remap_dependents_on_append_columns(doc, &sheet_id, table_kind, old_cols, new_cols, &source_meta));
     }
     PreselectedCells::follow_size_change(preselected, doc, &sheet_id);
     validate_project_cell_budget(doc)?;

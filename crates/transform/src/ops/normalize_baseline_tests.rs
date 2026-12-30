@@ -101,12 +101,30 @@ fn aud04_31_linear_baseline_overflow_safe_and_non_finite_baseline_guards() {
 
 #[test]
 fn aud04_36_normalize_first_and_last_row_anchors_scan_non_empty_rows() {
+    // Unexcluded blank padding rows are still scanned past for ragged/padded tables.
     let c0 = vec![Cell::empty(), Cell::number(10.0), Cell::number(20.0), Cell::number(30.0), Cell::empty(), Cell::empty()];
-    let c1 = vec![Cell::excluded_number(999.0), Cell::number(100.0), Cell::number(200.0), Cell::empty(), Cell::empty(), Cell::empty()];
-    let out_col = th::into_col(norm(&th::col_sheet("first-last", &[c0, c1]), Na::FirstRow, Na::LastRow, true, true).unwrap().data_sheet);
-    for (c, r, exp) in [(0, 1, 0.0), (0, 2, 50.0), (0, 3, 100.0), (1, 1, 0.0), (1, 2, 100.0)] {
-        th::assert_close(th::num(&out_col.data_sets[c].cells[r][0]), exp, 1e-12);
+    let out_col =
+        th::into_col(norm(&th::col_sheet("first-last", std::slice::from_ref(&c0)), Na::FirstRow, Na::LastRow, true, true).unwrap().data_sheet);
+    for (r, exp) in [(1, 0.0), (2, 50.0), (3, 100.0)] {
+        th::assert_close(th::num(&out_col.data_sets[0].cells[r][0]), exp, 1e-12);
     }
+
+    // F44b (Decision #4): Excluding the first non-blank boundary row hard-fails naming row 1 and the column.
+    let c1 = vec![Cell::excluded_number(999.0), Cell::number(100.0), Cell::number(200.0), Cell::empty(), Cell::empty(), Cell::empty()];
+    let err = norm(&th::col_sheet("first-last-excl", &[c0, c1]), Na::FirstRow, Na::LastRow, true, true)
+        .expect_err("excluded first boundary row must hard-fail");
+    let msg = err.to_string();
+    assert!(msg.contains("row 1") && msg.contains("column 2") && msg.contains("excluded"), "expected row 1 and column 2 in error, got: {msg}");
+
+    // F44b (Decision #4): LastRow also hard-fails when the last non-blank row (even before trailing blanks) is excluded.
+    let c_last = vec![Cell::number(10.0), Cell::number(20.0), Cell::excluded_number(30.0), Cell::empty()];
+    let last_err = norm(&th::col_sheet("last-excl", &[c_last]), Na::FirstRow, Na::LastRow, true, true)
+        .expect_err("excluded last non-blank boundary row must hard-fail");
+    let last_msg = last_err.to_string();
+    assert!(
+        last_msg.contains("row 3") && last_msg.contains("column 1") && last_msg.contains("excluded"),
+        "expected row 3 and column 1 in error, got: {last_msg}"
+    );
 }
 
 #[test]

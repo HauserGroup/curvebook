@@ -636,3 +636,190 @@ fn baseline_first_and_last_linear_affine_invariance_unbalanced_and_equal_anchor(
     assert!(overlap_diff.warnings.is_empty());
     assert_col_vals(&overlap_diff.data_sheet, 0, &[None, None, Some(0.0), None, None], &[], LINEAR_TOL, "overlapping identical anchor row");
 }
+
+#[test]
+fn normalize_and_remove_baseline_name_missing_or_empty_control_columns_and_rows() {
+    let ctx = TransformContext::default();
+    let sheet = col_sheet("named-norm", &[("Vehicle", &[excl(10.0), excl(12.0)]), ("Drug", &[num(20.0), num(24.0)])]);
+
+    let norm_err = execute_normalize(&sheet, &NormalizeAnchor::FixedValue(0.0), &NormalizeAnchor::ControlColumnMean { column: 0 }, true, false, &ctx)
+        .expect_err("excluded control column must fail");
+    let norm_msg = norm_err.to_string();
+    assert!(norm_msg.contains("Vehicle") && norm_msg.contains("column 1"), "expected named control column in error, got: {norm_msg}");
+
+    let oob_norm_err =
+        execute_normalize(&sheet, &NormalizeAnchor::FixedValue(0.0), &NormalizeAnchor::ControlColumnMean { column: 4 }, true, false, &ctx)
+            .expect_err("out-of-bounds control column must fail");
+    let oob_norm_msg = oob_norm_err.to_string();
+    assert!(oob_norm_msg.contains("column 5") && oob_norm_msg.contains("2 column(s)"), "expected 1-based OOB message, got: {oob_norm_msg}");
+
+    let base_err = execute_remove_baseline_kind(&sheet, &BaselineKind::ColumnsMean(vec![0]), BaselineOperation::Difference, &ctx)
+        .expect_err("excluded baseline column must fail");
+    let base_msg = base_err.to_string();
+    assert!(base_msg.contains("Vehicle") && base_msg.contains("column 1"), "expected named baseline column in error, got: {base_msg}");
+
+    let row_sheet =
+        grouped_sheet("named-row-norm", SubcolumnMode::RawReplicates(1), &["BaselineT0", "EndT1"], &[("DoseA", &[&[empty()], &[empty()]])]);
+    let row_err = execute_normalize(&row_sheet, &NormalizeAnchor::FirstRow, &NormalizeAnchor::FixedValue(100.0), true, false, &ctx)
+        .expect_err("empty first row must fail");
+    let row_msg = row_err.to_string();
+    assert!(row_msg.contains("BaselineT0"), "expected named first row in error, got: {row_msg}");
+}
+
+#[test]
+fn f44_first_last_row_range_poisoned_sentinels_and_wf29_categorical_baseline() {
+    let ctx = TransformContext::default();
+
+    // 1. F44b (Decision #4): Excluding row 0 (FirstRow) or last row (LastRow) hard-fails
+    //    returning TransformError naming the excluded boundary row (title + 1-based row number)
+    //    and column instead of scanning past it.
+    let mut rows_sheet = grouped_sheet(
+        "f44-boundary-rows",
+        SubcolumnMode::RawReplicates(1),
+        &["0 min", "5 min", "10 min"],
+        &[("Signal", &[&[excl(10.0)], &[num(20.0)], &[num(30.0)]])],
+    );
+    let first_err = execute_normalize(&rows_sheet, &NormalizeAnchor::FirstRow, &NormalizeAnchor::FixedValue(100.0), true, false, &ctx)
+        .expect_err("F44b: excluded FirstRow boundary must hard-fail");
+    let first_msg = first_err.to_string();
+    assert!(
+        first_msg.contains("0 min") && first_msg.contains("row 1") && first_msg.contains("Signal"),
+        "expected error naming excluded `0 min`, row 1, and `Signal`, got: {first_msg}"
+    );
+
+    if let curvebook_doc::TableArchetype::Grouped(ref mut g) = rows_sheet.archetype {
+        g.data_sets[0].cells[0][0].excluded = false;
+        g.data_sets[0].cells[2][0].excluded = true;
+    }
+    let last_err = execute_normalize(&rows_sheet, &NormalizeAnchor::FixedValue(0.0), &NormalizeAnchor::LastRow, true, false, &ctx)
+        .expect_err("F44b: excluded LastRow boundary must hard-fail");
+    let last_msg = last_err.to_string();
+    assert!(
+        last_msg.contains("10 min") && last_msg.contains("row 3") && last_msg.contains("Signal"),
+        "expected error naming excluded `10 min`, row 3, and `Signal`, got: {last_msg}"
+    );
+
+    let all_excl_rows =
+        grouped_sheet("f44-all-excl-rows", SubcolumnMode::RawReplicates(1), &["0 min", "5 min"], &[("Signal", &[&[excl(10.0)], &[excl(20.0)]])]);
+    let all_excl_err = execute_normalize(&all_excl_rows, &NormalizeAnchor::FirstRow, &NormalizeAnchor::FixedValue(100.0), true, false, &ctx)
+        .expect_err("all-excluded rows must fail naming boundary row");
+    assert!(all_excl_err.to_string().contains("0 min"), "expected `0 min` in error, got: {all_excl_err}");
+
+    // 2. `#293` #14: RowRangeMean uses 1-based row numbers and fails when all window cells are excluded.
+    let rr_oob =
+        execute_remove_baseline_kind(&rows_sheet, &BaselineKind::RowRangeMean { start_row: 0, end_row: 9 }, BaselineOperation::Difference, &ctx)
+            .expect_err("OOB RowRangeMean must fail");
+    assert!(rr_oob.to_string().contains("1..=10"), "expected 1-based range in OOB error, got: {rr_oob}");
+
+    let rr_excl =
+        execute_remove_baseline_kind(&rows_sheet, &BaselineKind::RowRangeMean { start_row: 2, end_row: 2 }, BaselineOperation::Difference, &ctx)
+            .expect_err("all-excluded RowRangeMean must fail");
+    assert!(rr_excl.to_string().contains("3..=3") && rr_excl.to_string().contains("excluded"), "got: {rr_excl}");
+
+    // 3. `#293` #14: Poisoned sentinel (> MAX_DATA_SETS) prints clean deleted-column error without raw 1026.
+    let poison = curvebook_doc::MAX_DATA_SETS + 1;
+    let p_norm =
+        execute_normalize(&rows_sheet, &NormalizeAnchor::FixedValue(0.0), &NormalizeAnchor::ControlColumnMean { column: poison }, true, false, &ctx)
+            .expect_err("poisoned ControlColumnMean must fail");
+    assert!(p_norm.to_string().contains("deleted or invalidated") && !p_norm.to_string().contains("1026"), "got: {p_norm}");
+
+    let p_base = execute_remove_baseline_kind(&rows_sheet, &BaselineKind::ColumnsRowWise(vec![poison]), BaselineOperation::Difference, &ctx)
+        .expect_err("poisoned baseline column must fail");
+    assert!(p_base.to_string().contains("deleted or invalidated") && !p_base.to_string().contains("1026"), "got: {p_base}");
+
+    // 4. `wf29` regression guard: unexcluded categorical text col 0 on MV table keeps RemoveBaseline succeeding.
+    let mut mv = curvebook_doc::MultipleVariablesTable::new(2, 3).unwrap();
+    mv.variables[0].title = String::from("Condition");
+    mv.variables[0].lock_role(curvebook_doc::VariableRole::Categorical);
+    mv.variables[1].title = String::from("Response");
+    for r in 0..3 {
+        mv.variables[0].cells[r] = Cell::text("Ctrl");
+        mv.variables[1].cells[r] = num(10.0 + r as f64);
+    }
+    let mv_sheet = DataSheet::new("wf29-mv", "WF29 MV", curvebook_doc::TableArchetype::MultipleVariables(mv)).unwrap();
+    execute_remove_baseline_kind(&mv_sheet, &BaselineKind::ColumnsRowWise(vec![0]), BaselineOperation::Difference, &ctx)
+        .expect("unexcluded categorical text baseline column must not hard-fail wf29");
+}
+
+#[test]
+fn f51_remove_baseline_fails_naming_cleared_and_excluded_baselines_across_kinds() {
+    let ctx = TransformContext::default();
+
+    // 1. ColumnsRowWise: clearing all cells of a numeric Column baseline (blank, not excluded) fails naming it.
+    let cleared = col_sheet("f51-cleared", &[("Control", &[empty(), empty(), empty()]), ("Treated", &[num(10.0), num(12.0), num(14.0)])]);
+    let err_clr = execute_remove_baseline_kind(&cleared, &BaselineKind::ColumnsRowWise(vec![0]), BaselineOperation::Difference, &ctx)
+        .expect_err("cleared numeric baseline column must fail");
+    assert!(err_clr.to_string().contains("Control"), "cleared ColumnsRowWise: {err_clr}");
+
+    // 2. RowRangeMean: excluding baseline rows of ONLY col 0 (`Alpha`) while col 1 (`Beta`) stays active fails naming `Alpha` and `1..=2`.
+    let rr_partial = col_sheet(
+        "f51-rr-partial",
+        &[("Alpha", &[excl(1.0), excl(2.0), num(10.0), num(12.0)]), ("Beta", &[num(5.0), num(6.0), num(20.0), num(22.0)])],
+    );
+    let err_rr =
+        execute_remove_baseline_kind(&rr_partial, &BaselineKind::RowRangeMean { start_row: 0, end_row: 1 }, BaselineOperation::Difference, &ctx)
+            .expect_err("per-column excluded RowRangeMean must fail");
+    assert!(err_rr.to_string().contains("Alpha") && err_rr.to_string().contains("1..=2"), "per-column RowRangeMean: {err_rr}");
+
+    // 3. PairedEveryOtherColumn: excluding even baseline col 0 (`BlankA`) fails naming `BlankA` and `SampleA`.
+    let paired = col_sheet("f51-paired", &[("BlankA", &[excl(2.0), excl(3.0), excl(4.0)]), ("SampleA", &[num(10.0), num(12.0), num(15.0)])]);
+    let err_pair = execute_remove_baseline_kind(&paired, &BaselineKind::PairedEveryOtherColumn, BaselineOperation::Difference, &ctx)
+        .expect_err("excluded paired baseline column must fail");
+    assert!(err_pair.to_string().contains("BlankA") && err_pair.to_string().contains("SampleA"), "paired: {err_pair}");
+
+    // 4. FirstAndLastLinear: excluding first `k` rows across all selected columns fails naming excluded rows & column.
+    let fl = col_sheet("f51-fl", &[("Signal", &[excl(1.0), excl(2.0), num(10.0), num(12.0), num(14.0)])]);
+    let err_fl = execute_remove_baseline_kind(&fl, &BaselineKind::FirstAndLastLinear { first_k: 2, last_k: 2 }, BaselineOperation::Difference, &ctx)
+        .expect_err("excluded FirstAndLastLinear leading window must fail");
+    assert!(err_fl.to_string().contains("Signal") && err_fl.to_string().contains("excluded"), "FirstAndLastLinear: {err_fl}");
+
+    // 5. OlsLinearWithX: excluding first `k` rows of col 0 (`CurveA`) fails naming `CurveA` instead of fitting only last_k.
+    let mut xy = curvebook_doc::XyTable::new(SubcolumnMode::Single, 1, 5).unwrap();
+    xy.data_sets[0].title = String::from("CurveA");
+    for r in 0..5 {
+        xy.x_cells[r][0] = num((r + 1) as f64);
+        xy.data_sets[0].cells[r][0] = if r < 2 { excl(10.0 + r as f64) } else { num(20.0 + r as f64) };
+    }
+    let xy_sheet = DataSheet::new("f51-ols", "OLS", curvebook_doc::TableArchetype::Xy(xy)).unwrap();
+    let err_ols =
+        execute_remove_baseline_kind(&xy_sheet, &BaselineKind::OlsLinearWithX { first_k: 2, last_k: 2 }, BaselineOperation::Difference, &ctx)
+            .expect_err("excluded OlsLinearWithX leading window must fail");
+    assert!(err_ols.to_string().contains("CurveA") && err_ols.to_string().contains("excluded"), "OlsLinearWithX: {err_ols}");
+}
+
+#[test]
+fn f63_multi_col_baselines_and_multi_col_first_last_linear_fail_on_excluded_col() {
+    let ctx = TransformContext::default();
+
+    // 1. Multi-column ColumnsRowWise & ColumnsMean: excluding or clearing `BlankA` while `BlankB` stays active must fail naming `BlankA`.
+    let excl_a = col_sheet(
+        "f63-excl-a",
+        &[
+            ("BlankA", &[excl(1.0), excl(2.0), excl(3.0)]),
+            ("BlankB", &[num(2.0), num(3.0), num(4.0)]),
+            ("Sample", &[num(10.0), num(12.0), num(14.0)]),
+        ],
+    );
+    let err_rw = execute_remove_baseline_kind(&excl_a, &BaselineKind::ColumnsRowWise(vec![0, 1]), BaselineOperation::Difference, &ctx)
+        .expect_err("excluded BlankA in multi-col ColumnsRowWise must fail");
+    assert!(err_rw.to_string().contains("BlankA"), "multi-col ColumnsRowWise: {err_rw}");
+    let err_mean = execute_remove_baseline_kind(&excl_a, &BaselineKind::ColumnsMean(vec![0, 1]), BaselineOperation::Difference, &ctx)
+        .expect_err("excluded BlankA in multi-col ColumnsMean must fail");
+    assert!(err_mean.to_string().contains("BlankA"), "multi-col ColumnsMean: {err_mean}");
+
+    let cleared_a = col_sheet(
+        "f63-clr-a",
+        &[("BlankA", &[empty(), empty(), empty()]), ("BlankB", &[num(2.0), num(3.0), num(4.0)]), ("Sample", &[num(10.0), num(12.0), num(14.0)])],
+    );
+    let err_rw_clr = execute_remove_baseline_kind(&cleared_a, &BaselineKind::ColumnsRowWise(vec![0, 1]), BaselineOperation::Difference, &ctx)
+        .expect_err("cleared BlankA in multi-col ColumnsRowWise must fail");
+    assert!(err_rw_clr.to_string().contains("BlankA"), "cleared multi-col ColumnsRowWise: {err_rw_clr}");
+
+    // 2. Multi-column FirstAndLastLinear: excluding all rows of ColA's leading window (while ColB stays active) must fail naming `ColA`.
+    let fl_multi =
+        col_sheet("f63-fl-multi", &[("ColA", &[excl(1.0), num(10.0), num(12.0), num(14.0)]), ("ColB", &[num(2.0), num(20.0), num(22.0), num(24.0)])]);
+    let err_fl =
+        execute_remove_baseline_kind(&fl_multi, &BaselineKind::FirstAndLastLinear { first_k: 1, last_k: 1 }, BaselineOperation::Difference, &ctx)
+            .expect_err("multi-col FirstAndLastLinear with ColA leading window excluded must fail");
+    assert!(err_fl.to_string().contains("ColA") && err_fl.to_string().contains("excluded"), "multi-col FirstAndLastLinear: {err_fl}");
+}

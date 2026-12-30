@@ -232,22 +232,44 @@ fn delete_columns_enforces_invariants_remaps_dependents_and_warns_on_mv_calc() {
     let del_out = ok_cmd(&mut s, "table.deleteColumns", json!({ "sheet_id": "c-dep", "cols": [1] }));
     assert_eq!(del_out.payload["cols_deleted"], json!(1));
     assert_eq!(del_out.payload["column_count"], json!(3));
-    assert!(del_out.warnings.iter().any(|w| w.contains("selected_data_sets")), "expected warning for selected_data_sets: {:?}", del_out.warnings);
-    assert!(del_out.warnings.iter().any(|w| w.contains("ColumnTitleValue")), "expected warning for ColumnTitleValue hook: {:?}", del_out.warnings);
+    assert!(
+        del_out.warnings.iter().any(|w| w.contains("selected_data_sets") && w.contains("`20`")),
+        "expected warning naming `20` for selected_data_sets: {:?}",
+        del_out.warnings
+    );
+    assert!(
+        del_out.warnings.iter().any(|w| w.contains("Dunnett control_column") && w.contains("`20`")),
+        "expected warning naming `20` for Dunnett control_column: {:?}",
+        del_out.warnings
+    );
+    assert!(
+        del_out.warnings.iter().any(|w| w.contains("selected_pairs") && w.contains("`20`")),
+        "expected warning naming `20` for selected_pairs: {:?}",
+        del_out.warnings
+    );
+    assert!(
+        del_out.warnings.iter().any(|w| w.contains("ColumnTitleValue") && w.contains("`20`")),
+        "expected warning naming `20` for ColumnTitleValue hook: {:?}",
+        del_out.warnings
+    );
 
-    // Zero dangling indices across ANOVA, Normalize, and Graph!
+    // Deleted references poison cleanly so ANOVA and Normalize fail instead of silently rebinding (`F4b`),
+    // while surviving Graph series shift downward cleanly.
+    let poison = curvebook_doc::MAX_DATA_SETS + 1;
     let anova = s.document().result_sheet(&SheetId::new("r-anova")).unwrap();
-    assert_eq!(anova.analysis.selected_data_sets, vec![0, 1, 2]);
+    assert!(matches!(anova.status, ResultStatus::Failed { .. }), "expected r-anova Failed, got {:?}", anova.status);
+    assert_eq!(anova.analysis.selected_data_sets, vec![0, poison, 1, 2]);
     let AnalysisKind::OneWayAnova(aspec) = &anova.analysis.kind else { panic!("expected anova") };
-    assert_eq!(aspec.multiplicity.control_column, None);
-    assert_eq!(aspec.multiplicity.method, MultiplicityMethod::Dunnett { control_column: 0 });
-    assert_eq!(aspec.multiplicity.selected_pairs, Some(vec![(0, 2), (1, 2)]));
+    assert_eq!(aspec.multiplicity.control_column, Some(poison));
+    assert_eq!(aspec.multiplicity.method, MultiplicityMethod::Dunnett { control_column: poison });
+    assert_eq!(aspec.multiplicity.selected_pairs, Some(vec![(0, poison), (0, 2), (1, 2)]));
 
     let norm = s.document().result_sheet(&SheetId::new("r-norm")).unwrap();
+    assert!(matches!(norm.status, ResultStatus::Failed { .. }), "expected r-norm Failed, got {:?}", norm.status);
     let AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, .. }) = &norm.analysis.kind else {
         panic!("expected normalize");
     };
-    assert_eq!(*zero_anchor, NormalizeAnchor::ColumnMin);
+    assert_eq!(*zero_anchor, NormalizeAnchor::Hooked(HookSource::ColumnTitleValue { data_sheet_id: SheetId::new("c-dep"), data_set_index: poison }));
     assert_eq!(*hundred_anchor, NormalizeAnchor::Hooked(HookSource::ColumnTitleValue { data_sheet_id: SheetId::new("c-dep"), data_set_index: 2 }));
 
     let graph = s.document().graph_sheet(&SheetId::new("g-dep")).unwrap();

@@ -1,5 +1,7 @@
 //! Structural table commands: inserting and duplicating rows and columns.
 
+use std::sync::atomic::AtomicBool;
+
 use curvebook_doc::{
     AnalysisKind, Cell, DataSetColumn, DataSheet, DocError, ExtractColumnRef, GraphKind, GraphSpec, InternalLinkKind, LinkSource, MAX_PROJECT_CELLS,
     MAX_SHEET_CELLS, MultipleVariablesTable, ProjectDocument, SheetId, TableArchetype, TableKind, TransformAnalysisSpec, VariableColumn,
@@ -231,6 +233,7 @@ fn remap_after_insert_columns(
     insert_idx: usize,
     existing_cols: usize,
     source_meta: &convert::SourceRemapMeta,
+    pre_src_titles: Option<&[String]>,
 ) -> Result<Vec<String>, EngineError> {
     if insert_idx >= existing_cols {
         return Ok(Vec::new());
@@ -265,32 +268,48 @@ fn remap_after_insert_columns(
             }
         }
     }
-    shift_outbound_live_links_on_insert_column(doc, target_sheet_id, insert_idx);
+    shift_outbound_live_links_on_insert_column(doc, target_sheet_id, insert_idx, pre_src_titles);
     Ok(convert::remap_dependents_on_insert_column(doc, target_sheet_id, table_kind, insert_idx, existing_cols, source_meta))
 }
 
-pub(super) fn result_link_dataset_col_offset(
+pub(super) fn dataset_titles_for_result_link(ds: &DataSheet) -> Option<Vec<String>> {
+    match &ds.archetype {
+        TableArchetype::Column(t) => Some(t.data_sets.iter().map(|d| d.title.trim().to_owned()).collect()),
+        TableArchetype::Grouped(t) => Some(t.data_sets.iter().map(|d| d.title.trim().to_owned()).collect()),
+        TableArchetype::Xy(t) => Some(t.data_sets.iter().map(|d| d.title.trim().to_owned()).collect()),
+        TableArchetype::Contingency(t) => Some(t.data_sets.iter().map(|d| d.title.trim().to_owned()).collect()),
+        _ => None,
+    }
+}
+
+pub(super) enum ResultLinkColLayout {
+    Direct { offset: usize },
+    TerminalTabCols(Vec<Option<usize>>),
+}
+
+pub(super) fn result_link_dataset_col_layout(
     doc: &ProjectDocument,
     source_sheet_id: &SheetId,
+    pre_src_titles: Option<&[String]>,
     target_result_id: &SheetId,
     kind: InternalLinkKind,
     tab_id: Option<&str>,
-) -> Option<usize> {
+) -> Option<ResultLinkColLayout> {
     let rs = doc.result_sheet(target_result_id)?;
     if rs.frozen || rs.analysis.source_sheet_id.as_ref() != Some(source_sheet_id) {
         return None;
     }
     match kind {
         InternalLinkKind::DataSheet => None,
-        InternalLinkKind::AnalyzableResultSheet => rs.analyzable_data.as_ref().map(|_| 0),
+        InternalLinkKind::AnalyzableResultSheet => rs.analyzable_data.as_ref().map(|_| ResultLinkColLayout::Direct { offset: 0 }),
         InternalLinkKind::TerminalResultSheet => {
-            let src_ds = doc.data_sheet(source_sheet_id)?;
-            let src_titles: Vec<&str> = match &src_ds.archetype {
-                TableArchetype::Column(t) => t.data_sets.iter().map(|d| d.title.trim()).collect(),
-                TableArchetype::Grouped(t) => t.data_sets.iter().map(|d| d.title.trim()).collect(),
-                TableArchetype::Xy(t) => t.data_sets.iter().map(|d| d.title.trim()).collect(),
-                TableArchetype::Contingency(t) => t.data_sets.iter().map(|d| d.title.trim()).collect(),
-                _ => return None,
+            let owned_fallback;
+            let src_titles: &[String] = match pre_src_titles {
+                Some(titles) => titles,
+                None => {
+                    owned_fallback = doc.data_sheet(source_sheet_id).and_then(dataset_titles_for_result_link)?;
+                    &owned_fallback
+                }
             };
             if src_titles.is_empty() || !rs.analysis.selected_data_sets.is_empty() {
                 return None;
@@ -299,15 +318,48 @@ pub(super) fn result_link_dataset_col_offset(
                 Some(tid) => rs.tabs.iter().find(|t| t.id == tid)?,
                 None => rs.tabs.first()?,
             };
-            // Match source dataset titles against tab column headers (offset 0 or 1 for leading label col).
+            // Fast path: every source dataset title appears contiguously at offset 0 or 1.
             for offset in [0_usize, 1] {
                 if tab.column_headers.len() >= offset + src_titles.len()
                     && src_titles
                         .iter()
                         .enumerate()
-                        .all(|(i, &st)| !st.is_empty() && tab.column_headers.get(offset + i).is_some_and(|h| h.trim() == st))
+                        .all(|(i, st)| !st.is_empty() && tab.column_headers.get(offset + i).is_some_and(|h| h.trim() == st.as_str()))
                 {
-                    return Some(offset);
+                    return Some(ResultLinkColLayout::TerminalTabCols((0..src_titles.len()).map(|i| Some(offset + i)).collect()));
+                }
+            }
+            // Subsequence path: empty source columns are omitted from terminal result tabs.
+            let all_unique = src_titles.iter().all(|s| !s.is_empty())
+                && src_titles.iter().enumerate().all(|(i, s)| src_titles.get(i + 1..).is_none_or(|rest| rest.iter().all(|o| o != s)));
+            if !all_unique {
+                return None;
+            }
+            for offset in [0_usize, 1] {
+                let Some(tail) = tab.column_headers.get(offset..) else {
+                    continue;
+                };
+                if tail.is_empty() || tail.len() > src_titles.len() {
+                    continue;
+                }
+                let mut map = vec![None; src_titles.len()];
+                let mut cursor = 0_usize;
+                let mut matched_all = true;
+                for (tab_rel, hdr) in tail.iter().enumerate() {
+                    let h = hdr.trim();
+                    if let Some(rel_src) = src_titles.get(cursor..).and_then(|rest| rest.iter().position(|s| s == h))
+                        && let Some(slot) = map.get_mut(cursor.saturating_add(rel_src))
+                    {
+                        let src_col = cursor.saturating_add(rel_src);
+                        *slot = Some(offset.saturating_add(tab_rel));
+                        cursor = src_col.saturating_add(1);
+                    } else {
+                        matched_all = false;
+                        break;
+                    }
+                }
+                if matched_all {
+                    return Some(ResultLinkColLayout::TerminalTabCols(map));
                 }
             }
             None
@@ -315,15 +367,206 @@ pub(super) fn result_link_dataset_col_offset(
     }
 }
 
-fn validate_outbound_live_links_on_insert_column(doc: &ProjectDocument, source_sheet_id: &SheetId, insert_idx: usize) -> Result<(), EngineError> {
+pub(super) struct TerminalResultLinkSnapshot {
+    target_ds_id: SheetId,
+    region_id: String,
+    source_rs_id: SheetId,
+    tab_id: Option<String>,
+    old_headers: Vec<String>,
+}
+
+pub(super) fn snapshot_terminal_result_links(doc: &ProjectDocument, source_ds_id: &SheetId) -> Vec<TerminalResultLinkSnapshot> {
+    let Some(src_titles) = doc.data_sheet(source_ds_id).and_then(dataset_titles_for_result_link) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for other in &doc.data_sheets {
+        if other.frozen {
+            continue;
+        }
+        for region in &other.linked_regions {
+            let LinkSource::InternalSheet { sheet_id, kind: InternalLinkKind::TerminalResultSheet, tab_id, range } = &region.spec.source else {
+                continue;
+            };
+            let Some(rs) = doc.result_sheet(sheet_id) else {
+                continue;
+            };
+            if rs.frozen || rs.analysis.source_sheet_id.as_ref() != Some(source_ds_id) || !rs.analysis.selected_data_sets.is_empty() {
+                continue;
+            }
+            let tab = match tab_id.as_deref() {
+                Some(tid) => rs.tabs.iter().find(|t| t.id == tid),
+                None => rs.tabs.first(),
+            };
+            let Some(tab) = tab else {
+                continue;
+            };
+            let min_col = range.start.col.min(range.end.col);
+            let max_col = range.start.col.max(range.end.col);
+            let Some(slice) = tab.column_headers.get(min_col..=max_col) else {
+                continue;
+            };
+            let old_headers: Vec<String> = slice.iter().map(|h| h.trim().to_owned()).collect();
+            let valid = !old_headers.is_empty()
+                && old_headers.iter().all(|h| {
+                    !h.is_empty()
+                        && src_titles.iter().any(|st| st == h)
+                        && tab.column_headers.iter().filter(|cand| cand.trim() == h.as_str()).count() == 1
+                });
+            if valid {
+                out.push(TerminalResultLinkSnapshot {
+                    target_ds_id: other.id.clone(),
+                    region_id: region.id.clone(),
+                    source_rs_id: sheet_id.clone(),
+                    tab_id: tab_id.clone(),
+                    old_headers,
+                });
+            }
+        }
+    }
+    out
+}
+
+pub(super) fn reconcile_terminal_result_links_after_recalc(
+    doc: &mut ProjectDocument,
+    snapshots: &[TerminalResultLinkSnapshot],
+    cancelled: &AtomicBool,
+    fingerprints: &mut crate::dag::RecalcFingerprintCache,
+    report: &mut crate::dag::RecalcReport,
+    refreshed_links: &mut usize,
+) -> Result<(), EngineError> {
+    if snapshots.is_empty() {
+        return Ok(());
+    }
+    let mut updates: Vec<(usize, usize, usize, usize, SheetId)> = Vec::new();
+    for snap in snapshots {
+        let Some(ds_idx) = doc.data_sheets.iter().position(|d| d.id == snap.target_ds_id && !d.frozen) else {
+            continue;
+        };
+        let Some(ds) = doc.data_sheets.get(ds_idx) else {
+            continue;
+        };
+        let Some(reg_idx) = ds.linked_regions.iter().position(|r| r.id == snap.region_id) else {
+            continue;
+        };
+        let Some(region) = ds.linked_regions.get(reg_idx) else {
+            continue;
+        };
+        let LinkSource::InternalSheet { sheet_id, kind: InternalLinkKind::TerminalResultSheet, range, .. } = &region.spec.source else {
+            continue;
+        };
+        if *sheet_id != snap.source_rs_id {
+            continue;
+        }
+        let Some(rs) = doc.result_sheet(&snap.source_rs_id) else {
+            continue;
+        };
+        let tab = match snap.tab_id.as_deref() {
+            Some(tid) => rs.tabs.iter().find(|t| t.id == tid),
+            None => rs.tabs.first(),
+        };
+        let Some(tab) = tab else {
+            continue;
+        };
+        let min_col = range.start.col.min(range.end.col);
+        let max_col = range.start.col.max(range.end.col);
+        let cur_matches = tab
+            .column_headers
+            .get(min_col..=max_col)
+            .is_some_and(|sl| sl.len() == snap.old_headers.len() && sl.iter().zip(&snap.old_headers).all(|(a, b)| a.trim() == b.as_str()));
+        if cur_matches {
+            continue;
+        }
+        let span = snap.old_headers.len();
+        let matches: Vec<usize> = tab
+            .column_headers
+            .windows(span)
+            .enumerate()
+            .filter_map(|(pos, win)| win.iter().zip(&snap.old_headers).all(|(a, b)| a.trim() == b.as_str()).then_some(pos))
+            .collect();
+        if let [new_min] = matches.as_slice() {
+            let new_max = new_min.saturating_add(span.saturating_sub(1));
+            let (ns, ne) = if range.start.col <= range.end.col { (*new_min, new_max) } else { (new_max, *new_min) };
+            updates.push((ds_idx, reg_idx, ns, ne, snap.source_rs_id.clone()));
+        }
+    }
+    if updates.is_empty() {
+        return Ok(());
+    }
+    let mut dirty_results: Vec<SheetId> = Vec::new();
+    for (ds_idx, reg_idx, ns, ne, rs_id) in updates {
+        if let Some(other) = doc.data_sheets.get_mut(ds_idx)
+            && let Some(region) = other.linked_regions.get_mut(reg_idx)
+            && let LinkSource::InternalSheet { range, .. } = &mut region.spec.source
+        {
+            range.start.col = ns;
+            range.end.col = ne;
+            if !dirty_results.contains(&rs_id) {
+                dirty_results.push(rs_id);
+            }
+        }
+    }
+    if !dirty_results.is_empty() {
+        let (extra_report, extra_links) =
+            crate::dag::recalculate_dirty_with_links_report_cached(doc, &dirty_results, None, Some(cancelled), true, fingerprints)?;
+        *refreshed_links = refreshed_links.saturating_add(extra_links);
+        for id in extra_report.updated_data_sheets {
+            if !report.updated_data_sheets.contains(&id) {
+                report.updated_data_sheets.push(id);
+            }
+        }
+        for id in extra_report.updated_result_sheets {
+            if !report.updated_result_sheets.contains(&id) {
+                report.updated_result_sheets.push(id);
+            }
+        }
+        report.link_warnings.extend(extra_report.link_warnings);
+        report.link_deltas.extend(extra_report.link_deltas);
+    }
+    Ok(())
+}
+
+pub(super) fn count_dropped_transposed_subcol_headers(arch: &TableArchetype, start_col: usize, start_sub: usize, cols_placed: usize) -> usize {
+    let sub_count = |c: usize| match arch {
+        TableArchetype::Xy(t) => t.y_subcolumn_mode.subcolumn_count().max(1),
+        TableArchetype::Column(t) => t.subcolumn_mode.subcolumn_count().max(1),
+        TableArchetype::Grouped(t) => t.subcolumn_mode.subcolumn_count().max(1),
+        TableArchetype::Nested(t) => t.groups.get(c).map_or(1, |g| g.biological_unit_count().max(1)),
+        _ => 1,
+    };
+    let (mut col, mut sub, mut dropped) = (start_col, start_sub, 0_usize);
+    for offset in 0..cols_placed {
+        if offset > 0 {
+            sub += 1;
+            if sub >= sub_count(col) {
+                col += 1;
+                sub = 0;
+            }
+        }
+        dropped += usize::from(sub != 0);
+    }
+    dropped
+}
+
+fn validate_outbound_live_links_on_insert_column(
+    doc: &ProjectDocument,
+    source_sheet_id: &SheetId,
+    insert_idx: usize,
+    pre_src_titles: Option<&[String]>,
+) -> Result<(), EngineError> {
     for other in &doc.data_sheets {
         for region in &other.linked_regions {
             if let LinkSource::InternalSheet { sheet_id, kind, tab_id, range } = &region.spec.source {
                 let effective_insert = if *kind == InternalLinkKind::DataSheet && *sheet_id == *source_sheet_id {
                     Some(insert_idx)
                 } else {
-                    result_link_dataset_col_offset(doc, source_sheet_id, sheet_id, *kind, tab_id.as_deref())
-                        .map(|offset| insert_idx.saturating_add(offset))
+                    match result_link_dataset_col_layout(doc, source_sheet_id, pre_src_titles, sheet_id, *kind, tab_id.as_deref()) {
+                        Some(ResultLinkColLayout::Direct { offset }) => Some(insert_idx.saturating_add(offset)),
+                        Some(ResultLinkColLayout::TerminalTabCols(map)) => {
+                            map.get(insert_idx..).and_then(|tail| tail.iter().copied().flatten().next())
+                        }
+                        None => None,
+                    }
                 };
                 let Some(eff_idx) = effective_insert else {
                     continue;
@@ -346,16 +589,25 @@ fn validate_outbound_live_links_on_insert_column(doc: &ProjectDocument, source_s
     Ok(())
 }
 
-fn shift_outbound_live_links_on_insert_column(doc: &mut ProjectDocument, source_sheet_id: &SheetId, insert_idx: usize) {
+fn shift_outbound_live_links_on_insert_column(
+    doc: &mut ProjectDocument,
+    source_sheet_id: &SheetId,
+    insert_idx: usize,
+    pre_src_titles: Option<&[String]>,
+) {
     let mut shifts: Vec<(usize, usize, usize)> = Vec::new();
     for (ds_i, other) in doc.data_sheets.iter().enumerate() {
         for (reg_i, region) in other.linked_regions.iter().enumerate() {
             if let LinkSource::InternalSheet { sheet_id, kind, tab_id, range } = &region.spec.source {
+                // `DataSheet` and `AnalyzableResultSheet` immediately gain the empty inserted column;
+                // `TerminalResultSheet` tabs omit empty columns until populated and are reconciled post-recalc.
                 let effective_insert = if *kind == InternalLinkKind::DataSheet && *sheet_id == *source_sheet_id {
                     Some(insert_idx)
                 } else {
-                    result_link_dataset_col_offset(doc, source_sheet_id, sheet_id, *kind, tab_id.as_deref())
-                        .map(|offset| insert_idx.saturating_add(offset))
+                    match result_link_dataset_col_layout(doc, source_sheet_id, pre_src_titles, sheet_id, *kind, tab_id.as_deref()) {
+                        Some(ResultLinkColLayout::Direct { offset }) => Some(insert_idx.saturating_add(offset)),
+                        Some(ResultLinkColLayout::TerminalTabCols(_)) | None => None,
+                    }
                 };
                 if let Some(eff_idx) = effective_insert
                     && range.start.col.min(range.end.col) >= eff_idx
@@ -554,6 +806,7 @@ pub(crate) fn exec_insert_rows(ctx: &mut Ctx<'_>, p: InsertRowsParams) -> Result
         };
         if start_row < existing_rows {
             validate_outbound_live_links_on_insert_rows(doc, id, start_row)?;
+            let _ = super::sort_rows::pin_mv_entry_order_before_row_edit(doc, id, 1);
         }
 
         let ds = require_unfrozen_data_sheet_mut(doc, id)?;
@@ -601,6 +854,7 @@ pub(crate) fn exec_insert_column(ctx: &mut Ctx<'_>, p: InsertColumnParams) -> Re
         mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
             let cur_slots = doc.data_sheet(id).map_or(0, |d| d.archetype.allocated_cell_slots());
             let source_meta = doc.data_sheet(id).map_or_else(convert::SourceRemapMeta::default, convert::SourceRemapMeta::from_data_sheet);
+            let pre_src_titles = doc.data_sheet(id).and_then(dataset_titles_for_result_link);
             let other_cells = doc.total_allocated_cells()?.saturating_sub(cur_slots);
             let (table_kind, existing_cols, insert_idx, next_cols, row_count, title) = {
                 let ds = require_unfrozen_data_sheet_mut(doc, id)?;
@@ -655,7 +909,7 @@ pub(crate) fn exec_insert_column(ctx: &mut Ctx<'_>, p: InsertColumnParams) -> Re
                 (table_kind, existing_cols, insert_idx, next_cols, row_count, title)
             };
             if insert_idx < existing_cols {
-                validate_outbound_live_links_on_insert_column(doc, id, insert_idx)?;
+                validate_outbound_live_links_on_insert_column(doc, id, insert_idx, pre_src_titles.as_deref())?;
             }
             let pending_mv_rewrites = if let Some(ds) = doc.data_sheet(id)
                 && let TableArchetype::MultipleVariables(ref mv) = ds.archetype
@@ -710,7 +964,7 @@ pub(crate) fn exec_insert_column(ctx: &mut Ctx<'_>, p: InsertColumnParams) -> Re
             }
 
             let remap_warnings = if insert_idx < existing_cols {
-                remap_after_insert_columns(doc, id, table_kind, insert_idx, existing_cols, &source_meta)?
+                remap_after_insert_columns(doc, id, table_kind, insert_idx, existing_cols, &source_meta, pre_src_titles.as_deref())?
             } else {
                 let warnings = convert::remap_dependents_on_insert_column(doc, id, table_kind, insert_idx, existing_cols, &source_meta);
                 extend_matching_graph_series(doc, id, existing_cols, next_cols, None);

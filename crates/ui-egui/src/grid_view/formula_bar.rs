@@ -79,6 +79,10 @@ pub struct FormulaBarState {
     pub target_sheet_id: Option<SheetId>,
     pub target_column: Option<usize>,
     pub target_title: String,
+    #[serde(default)]
+    pub synced_titles: Vec<String>,
+    #[serde(default)]
+    pub target_title_edited: bool,
     pub input: String,
     pub cursor_byte: usize,
     pub completions: Vec<FormulaAutocompleteItem>,
@@ -94,16 +98,22 @@ impl FormulaBarState {
         self.target_sheet_id = Some(sheet.id.clone());
         self.target_column = Some(col_idx);
         self.selected_completion = 0;
+        self.target_title_edited = false;
 
-        if let TableArchetype::MultipleVariables(mv) = &sheet.archetype
-            && let Some(var) = mv.variables.get(col_idx)
-        {
-            self.target_title = var.title.clone();
-            self.input = match &var.source {
-                VariableSource::Calculated { formula } => format!("= {formula}"),
-                VariableSource::Entered => String::from("="),
-            };
+        if let TableArchetype::MultipleVariables(mv) = &sheet.archetype {
+            self.synced_titles = mv.variables.iter().map(|v| v.title.clone()).collect();
+            if let Some(var) = mv.variables.get(col_idx) {
+                self.target_title = var.title.clone();
+                self.input = match &var.source {
+                    VariableSource::Calculated { formula } => format!("= {formula}"),
+                    VariableSource::Entered => String::from("="),
+                };
+            } else {
+                self.target_title = default_column_label(col_idx);
+                self.input = String::from("=");
+            }
         } else {
+            self.synced_titles.clear();
             self.target_title = default_column_label(col_idx);
             self.input = String::from("=");
         }
@@ -118,9 +128,88 @@ impl FormulaBarState {
         self.target_column = None;
         self.selected_completion = 0;
         self.target_title = title.into();
+        self.target_title_edited = true;
+        self.synced_titles = match &sheet.archetype {
+            TableArchetype::MultipleVariables(mv) => mv.variables.iter().map(|v| v.title.clone()).collect(),
+            _ => Vec::new(),
+        };
         self.input = String::from("=");
         self.cursor_byte = self.input.len();
         self.refresh_validation_and_completions(doc, Some(sheet));
+    }
+
+    /// Reconcile `target_column` and `target_title` after table edits (`insertColumn`,
+    /// `deleteColumns`, `setTitles`, sheet removal/conversion) so committing never lands on the
+    /// wrong column or overwrites a renamed column title.
+    pub fn sync_with_document(&mut self, doc: &ProjectDocument) {
+        if !self.active {
+            return;
+        }
+        let Some(sheet_id) = self.target_sheet_id.as_ref() else {
+            return;
+        };
+        let Some(sheet) = doc.data_sheet(sheet_id) else {
+            self.cancel();
+            return;
+        };
+        let TableArchetype::MultipleVariables(mv) = &sheet.archetype else {
+            self.cancel();
+            return;
+        };
+        let curr_titles: Vec<String> = mv.variables.iter().map(|v| v.title.clone()).collect();
+        if self.synced_titles == curr_titles {
+            if self.target_column.is_some_and(|c| c >= curr_titles.len()) {
+                self.cancel();
+            }
+            return;
+        }
+        let before = std::mem::replace(&mut self.synced_titles, curr_titles);
+        let Some(col) = self.target_column else {
+            self.refresh_validation_and_completions(Some(doc), Some(sheet));
+            return;
+        };
+        if before.is_empty() {
+            if col >= self.synced_titles.len() {
+                self.cancel();
+            } else {
+                self.refresh_validation_and_completions(Some(doc), Some(sheet));
+            }
+            return;
+        }
+        let Some(old_title) = before.get(col) else {
+            self.cancel();
+            return;
+        };
+        let unique_in_before = !old_title.trim().is_empty() && before.iter().filter(|t| *t == old_title).count() == 1;
+        let unique_new_pos = || {
+            if !unique_in_before {
+                return None;
+            }
+            let mut matches = self.synced_titles.iter().enumerate().filter_map(|(i, t)| (t == old_title).then_some(i));
+            let first = matches.next()?;
+            matches.next().is_none().then_some(first)
+        };
+        if before.len() != self.synced_titles.len() {
+            if let Some(new_col) = unique_new_pos() {
+                self.target_column = Some(new_col);
+                self.refresh_validation_and_completions(Some(doc), Some(sheet));
+            } else {
+                self.cancel();
+            }
+            return;
+        }
+        let Some(curr_title_at_col) = self.synced_titles.get(col) else {
+            self.cancel();
+            return;
+        };
+        if curr_title_at_col != old_title {
+            if let Some(moved_col) = unique_new_pos() {
+                self.target_column = Some(moved_col);
+            } else if !self.target_title_edited || self.target_title == *old_title {
+                self.target_title = curr_title_at_col.clone();
+            }
+        }
+        self.refresh_validation_and_completions(Some(doc), Some(sheet));
     }
 
     /// Update the edited formula buffer and cursor offset (safe for arbitrary UTF-8 positions).
@@ -217,6 +306,8 @@ impl FormulaBarState {
         self.target_sheet_id = None;
         self.target_column = None;
         self.target_title.clear();
+        self.synced_titles.clear();
+        self.target_title_edited = false;
         self.input.clear();
         self.cursor_byte = 0;
         self.completions.clear();
@@ -435,7 +526,12 @@ fn validate_formula_syntax(body: &str) -> Result<(), String> {
 }
 
 pub(crate) fn commit_formula_bar(app: &mut crate::UiApp) -> Result<Value, curvebook_engine::EngineError> {
+    let doc_snapshot = app.session.document();
+    app.shell.grid.formula_bar.sync_with_document(doc_snapshot);
     if !app.grid.formula_bar.active {
+        if app.focus_widget_id.as_deref() == Some("formula_bar.input") {
+            app.focus_widget_id = None;
+        }
         return Err(grid_disabled_err("formula bar is not active"));
     }
     if let Some(err) = app.grid.formula_bar.parse_error.clone() {

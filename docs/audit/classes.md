@@ -6,7 +6,7 @@ States: `open` (no guard yet), `guarded` (guard on `main`), `partial` (guard on 
 
 | Class | State | Rule |
 |---|---|---|
-| [table-edits](#table-edits) | `partial` | Editing a table's layout never changes which groups an analysis or graph compares |
+| [table-edits](#table-edits) | `guarded` | Editing a table's layout never changes which groups an analysis or graph compares |
 | [import-fidelity](#import-fidelity) | `guarded` | Every value in a file is imported unchanged, or the user is told |
 | [untouched-dialogs](#untouched-dialogs) | `guarded` | Confirming a dialog without an edit changes nothing |
 | [same-everywhere](#same-everywhere) | `guarded` | The same request gives the same result from every entry point |
@@ -23,9 +23,9 @@ After a sort, an inserted or appended row, an inserted column, a level reorder, 
 | `CB-1640` sorting or inserting rows · `CB-1641` inserting a column in a grouped table · `CB-1642` the same through a transformed copy · `CB-1643` reordering levels | `2b4a344b1` |
 | `CB-2106` ANCOVA control · `CB-2107` control that switches between row and column · `CB-2118` brackets in grouped bars | `a15b25938` |
 
-**Guard:** `crates/engine/tests/core_suite/table_edit_invariants.rs` and `table_edit_invariants_decisions.rs` ([run of 2026-12-28](runs/2026-12-28-table-edits.md)). It applies every single layout edit, then random sequences, to tables that carry many analyses, compares everything by name, and guards the 2026-12-29 maintainer decisions (F5, F6, Cochran–Armitage blank-column handling, F13, F23, F24, F25). Add a new analysis or setting to one of its tables. `group_references.rs` in the same folder has fixed cases.
+**Guard:** `crates/engine/tests/core_suite/table_edit_invariants/` (7 modular files, 90 tests across `mod.rs`, `worlds_groups.rs`, `worlds_xy_mv.rs`, `structure_edits.rs`, `workflows_and_hooks.rs`, `named_errors.rs`, `pipeline_and_reshape.rs`) + `table_edit_invariants_decisions.rs` + `group_references.rs` (107 tests total, ~28s, zero `#[should_panic]` tripwires; [run of 2026-12-28](runs/2026-12-28-table-edits.md), [run of 2026-12-29](runs/2026-12-29-table-edits.md)). Covers all 33/33 `AnalysisKind` and 8/8 `TransformAnalysisSpec` variants (compile-time exhaustive match), every `R34.8` layout edit and random edit sequence, named missing/excluded-group error checks (closing 2026-12-28 `F14`), templates, merged projects, duplicated families, `sheet.applyPipeline`, page layouts (`LiveTable` / `EmbeddedResultTable`), Monte Carlo MV tracking, Contingency NNT, all 2026-12-29/30 maintainer decisions (`F5`, `F6`, Cochran–Armitage blank-column handling, `F13`, `F23`, `F24`, `F25`, `F32`, plus `F25/12e`, `F4b`, `F7b`, `F44b`, `F59d`), and companion tests across `chart`, `chart-core`, `methods-report`, `doc`, `fit`, `monte-carlo`, `transform`, `stats*`, `ui-state`, and `ui-egui`. Add any new analysis, edit, or layout surface to one of those tables.
 
-**Known gaps:** raw index in excluded-control error messages (F14). Partial-row live links on sort stay range-based with an explicit warning (F32, confirmed 2026-12-29). Templates, merged projects and duplicated families were probed once and were right, but the guard does not cover them.
+**Intentional allowances (confirmed 2026-12-29):** Partial-row live links on sort stay range-based with an explicit warning (`F32`).
 
 ## import-fidelity
 

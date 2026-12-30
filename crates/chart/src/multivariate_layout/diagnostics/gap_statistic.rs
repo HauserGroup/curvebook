@@ -286,9 +286,21 @@ fn extract_gap_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Ve
             GapExtracted { points: Vec::new(), optimal_k: None }
         }
         TableArchetype::Xy(xy) => {
+            let has_own = graph.spec.series.iter().any(|s| s.source_sheet_id == ds.id);
+            let mut s_cols = Vec::new();
+            for s in &graph.spec.series {
+                if (!has_own || s.source_sheet_id == ds.id) && s.data_set_index < xy.data_sets.len() && !s_cols.contains(&s.data_set_index) {
+                    s_cols.push(s.data_set_index);
+                }
+            }
+            let (gap_idx, se_idx) = match s_cols.as_slice() {
+                [g, se, ..] => (*g, Some(*se)),
+                [g] => (*g, None),
+                [] => (0, Some(1)),
+            };
             let mut points = Vec::new();
-            let gap_ds = xy.data_sets.first();
-            let se_ds = xy.data_sets.get(1);
+            let gap_ds = xy.data_sets.get(gap_idx);
+            let se_ds = se_idx.and_then(|i| xy.data_sets.get(i));
             if let Some(gds) = gap_ds {
                 for r in 0..xy.row_count() {
                     let Some(k) = xy.x_summary_at(r).ok().flatten().filter(|v| v.is_finite()) else { continue };

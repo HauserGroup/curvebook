@@ -424,3 +424,146 @@ fn volcano_exact_neg_log10_coordinates_threshold_line_and_hit_counts() {
     assert!(texts.iter().any(|t| t == "Down (2)"), "expected `Down (2)` in {texts:?}");
     assert!(texts.iter().any(|t| t == "Below threshold (6)"), "expected `Below threshold (6)` in {texts:?}");
 }
+
+#[test]
+fn f24_unlinked_xy_volcano_and_column_bland_altman_respect_remapped_series() {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable};
+
+    // 1. Unlinked XY Volcano with remapped series [1] reads Y1 (P value) instead of inserted Y0.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 3).unwrap();
+    xy.x_title = "log2FC".into();
+    xy.data_sets[0].title = "Inserted".into();
+    xy.data_sets[1].title = "P value".into();
+    for (r, (fc, p_val)) in [(2.5, 0.001), (0.1, 0.8), (-2.2, 0.002)].into_iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(fc)).unwrap();
+        xy.data_sets[0].cells[r][0] = Cell::number(0.95);
+        xy.data_sets[1].cells[r][0] = Cell::number(p_val);
+    }
+    let ds_xy = DataSheet::new(SheetId::new("xy-volc-f24"), "VolcF24", TableArchetype::Xy(xy)).unwrap();
+    let mut gs_volc = GraphSheet::new_uninitialized_for_data(SheetId::new("g-volc-f24"), &ds_xy).unwrap();
+    gs_volc.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Volcano);
+    gs_volc.spec.series.remove(0); // Remapped to [1].
+    let mut doc_v = ProjectDocument::default();
+    doc_v.add_data_sheet(ds_xy).unwrap();
+    let sc_v = compile_graph(&gs_volc, &doc_v).expect("compile remapped xy volcano");
+    assert!(sc_v.plotted_points.iter().all(|p| p.source_cell.col == 1), "XY Volcano must plot remapped series col 1");
+    let v_texts: Vec<String> =
+        sc_v.primitives.iter().filter_map(|p| if let ScenePrimitive::Text(t) = p { Some(t.rich.plain_text()) } else { None }).collect();
+    assert!(v_texts.iter().any(|t| t == "Up (1)") && v_texts.iter().any(|t| t == "Down (1)"), "expected Up (1) and Down (1) from Y1: {v_texts:?}");
+
+    // 2. Unlinked Column Bland-Altman with remapped series [1, 2] compares MethodA vs MethodB, not Inserted col 0.
+    let mut col = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 3, 4).unwrap();
+    col.data_sets[0].title = "Inserted".into();
+    col.data_sets[1].title = "MethodA".into();
+    col.data_sets[2].title = "MethodB".into();
+    for r in 0..4 {
+        col.data_sets[0].cells[r][0] = Cell::number(1000.0 + r as f64);
+        col.data_sets[1].cells[r][0] = Cell::number(10.0 + r as f64);
+        col.data_sets[2].cells[r][0] = Cell::number(12.0 + r as f64);
+    }
+    let ds_ba = DataSheet::new(SheetId::new("col-ba-f24"), "BaF24", TableArchetype::Column(col)).unwrap();
+    let mut gs_ba = GraphSheet::new_uninitialized_for_data(SheetId::new("g-ba-f24"), &ds_ba).unwrap();
+    gs_ba.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::BlandAltman);
+    gs_ba.spec.series.remove(0); // Remapped to [1, 2].
+    let mut doc_ba = ProjectDocument::default();
+    doc_ba.add_data_sheet(ds_ba).unwrap();
+    let sc_ba = compile_graph(&gs_ba, &doc_ba).expect("compile remapped ba");
+    assert!(sc_ba.plotted_points.iter().all(|p| p.source_cell.col == 1), "Bland-Altman must plot remapped series col 1");
+    let ba_texts: Vec<String> =
+        sc_ba.primitives.iter().filter_map(|p| if let ScenePrimitive::Text(t) = p { Some(t.rich.plain_text()) } else { None }).collect();
+    assert!(ba_texts.iter().any(|t| t == "Bias: -2.00"), "Bland-Altman must compute Bias=-2.00 for cols [1,2], got {ba_texts:?}");
+}
+
+#[test]
+fn f46_unlinked_mv_volcano_xy_gap_statistic_and_frozen_stale_bland_altman() {
+    use curvebook_doc::{
+        BlandAltmanSpec, ColumnDesignHint, ColumnTable, CurveSamplePoint, FittedCurveOverlay, MultipleVariablesTable, ResultScalarEntry, ResultSheet,
+        ResultStatus,
+    };
+
+    // 1. Unlinked MV Volcano with multivariate=None respects remapped series [1, 2].
+    let mut mv = MultipleVariablesTable::new(3, 3).unwrap();
+    mv.variables[0].title = "Inserted".into();
+    mv.variables[1].title = "log2FC".into();
+    mv.variables[2].title = "P value".into();
+    for (r, (fc, p_val)) in [(2.5, 0.001), (0.1, 0.8), (-2.2, 0.002)].into_iter().enumerate() {
+        mv.variables[0].cells[r] = Cell::number(0.0);
+        mv.variables[1].cells[r] = Cell::number(fc);
+        mv.variables[2].cells[r] = Cell::number(p_val);
+    }
+    let ds_mv = DataSheet::new(SheetId::new("mv-volc-f46"), "MvVolcF46", TableArchetype::MultipleVariables(mv)).unwrap();
+    let mut gs_mv = GraphSheet::new_uninitialized_for_data(SheetId::new("g-mv-volc-f46"), &ds_mv).unwrap();
+    gs_mv.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Volcano);
+    gs_mv.spec.multivariate = None;
+    gs_mv.spec.series.remove(0); // Remapped to [1, 2].
+    let mut doc_mv = ProjectDocument::default();
+    doc_mv.add_data_sheet(ds_mv).unwrap();
+    let sc_mv = compile_graph(&gs_mv, &doc_mv).expect("compile mv volcano");
+    assert!(sc_mv.plotted_points.iter().all(|p| p.source_cell.col == 2), "MV Volcano must read remapped series [1, 2]");
+    let mv_texts: Vec<String> =
+        sc_mv.primitives.iter().filter_map(|p| if let ScenePrimitive::Text(t) = p { Some(t.rich.plain_text()) } else { None }).collect();
+    assert!(mv_texts.iter().any(|t| t == "Up (1)") && mv_texts.iter().any(|t| t == "Down (1)"), "{mv_texts:?}");
+
+    // 2. Unlinked XY Gap Statistic respects remapped series [1, 2].
+    let mut xy_gap = XyTable::new(SubcolumnMode::Single, 3, 4).unwrap();
+    xy_gap.x_title = "k".into();
+    xy_gap.data_sets[0].title = "Inserted".into();
+    xy_gap.data_sets[1].title = "Gap(k)".into();
+    xy_gap.data_sets[2].title = "SE".into();
+    for (r, (k, gap, se)) in [(1.0, 0.2, 0.05), (2.0, 0.6, 0.04), (3.0, 0.55, 0.05), (4.0, 0.4, 0.06)].into_iter().enumerate() {
+        xy_gap.set_x_cell(r, Cell::number(k)).unwrap();
+        xy_gap.data_sets[0].cells[r][0] = Cell::number(99.0);
+        xy_gap.data_sets[1].cells[r][0] = Cell::number(gap);
+        xy_gap.data_sets[2].cells[r][0] = Cell::number(se);
+    }
+    let ds_gap = DataSheet::new(SheetId::new("xy-gap-f46"), "GapF46", TableArchetype::Xy(xy_gap)).unwrap();
+    let mut gs_gap = GraphSheet::new_uninitialized_for_data(SheetId::new("g-gap-f46"), &ds_gap).unwrap();
+    gs_gap.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::GapStatisticPlot);
+    gs_gap.spec.series.remove(0); // Remapped to [1, 2].
+    let mut doc_gap = ProjectDocument::default();
+    doc_gap.add_data_sheet(ds_gap).unwrap();
+    let sc_gap = compile_graph(&gs_gap, &doc_gap).expect("compile gap");
+    let (_, gap_y_hi) = sc_gap.resolved_y_domain.expect("gap y domain");
+    assert!(gap_y_hi < 5.0, "XY Gap Statistic must read remapped series [1, 2], not col 0=99: y_hi={gap_y_hi}");
+
+    // 3. FrozenStale Bland-Altman result does not attach live DataSheet SourceCellIds onto frozen points.
+    let mut col = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 2, 3).unwrap();
+    for r in 0..3 {
+        col.data_sets[0].cells[r][0] = Cell::number(100.0 + r as f64);
+        col.data_sets[1].cells[r][0] = Cell::number(50.0 + r as f64);
+    }
+    let ds_ba = DataSheet::new(SheetId::new("col-ba-fs"), "BaFs", TableArchetype::Column(col)).unwrap();
+    let mut res_ba = ResultSheet::new(
+        AnalysisSpec::new(SheetId::new("res-ba-fs"), ds_ba.id.clone(), AnalysisKind::BlandAltman(BlandAltmanSpec::default())).unwrap(),
+    )
+    .unwrap();
+    res_ba.frozen = true;
+    res_ba.status = ResultStatus::FrozenStale;
+    res_ba.fitted_curves.push(FittedCurveOverlay {
+        data_set_index: 0,
+        equation_id: "BlandAltman".into(),
+        converged: true,
+        ambiguous: false,
+        points: vec![
+            CurveSamplePoint { x: 10.0, y: 1.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None },
+            CurveSamplePoint { x: 12.0, y: 2.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None },
+            CurveSamplePoint { x: 14.0, y: 3.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None },
+        ],
+    });
+    res_ba.scalars.push(ResultScalarEntry { key: "Bias".into(), value: 2.0, units: None, data_set_index: None });
+    res_ba.scalars.push(ResultScalarEntry { key: "LoALower".into(), value: 0.04, units: None, data_set_index: None });
+    res_ba.scalars.push(ResultScalarEntry { key: "LoAUpper".into(), value: 3.96, units: None, data_set_index: None });
+    let mut gs_ba = GraphSheet::new_uninitialized_for_data(SheetId::new("g-ba-fs"), &ds_ba).unwrap();
+    gs_ba.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::BlandAltman);
+    gs_ba.spec.primary_source_sheet_id = res_ba.id.clone();
+    let mut doc_ba = ProjectDocument::default();
+    doc_ba.add_data_sheet(ds_ba).unwrap();
+    doc_ba.add_result_sheet(res_ba.clone()).unwrap();
+    let sc_ba = compile_graph(&gs_ba, &doc_ba).expect("compile frozen stale ba");
+    assert_eq!(sc_ba.plotted_points.len(), 3);
+    assert!(
+        sc_ba.plotted_points.iter().all(|p| p.source_cell.sheet_id == res_ba.id),
+        "FrozenStale Bland-Altman must not attach live DataSheet SourceCellIds: {:?}",
+        sc_ba.plotted_points
+    );
+}

@@ -4,10 +4,11 @@
 use std::collections::{HashSet, VecDeque};
 
 use curvebook_doc::{
-    AnalysisKind, BaselineKind, ComparedCell, ErrorCode, MAX_SHEET_CELLS, MultiplicityMethod, MultiplicitySpec, ProjectDocument, ResultSheet,
-    SheetId, TableKind, TransformAnalysisSpec,
+    AnalysisKind, BaselineKind, ErrorCode, FactorialComparisonFamilyMode, LayoutItem, MAX_SHEET_CELLS, MultiplicityMethod, MultiplicitySpec,
+    NormalizeAnchor, ProjectDocument, ResultSheet, SheetId, TableArchetype, TableKind, TransformAnalysisSpec,
 };
 
+use super::remap_analysis::POISON_COL_SENTINEL;
 use crate::EngineError;
 use crate::cmd::helpers::{remap_point_overrides_on_delete_rows, remap_point_overrides_on_permute_rows, shift_point_overrides_on_insert_rows};
 
@@ -117,10 +118,19 @@ pub(super) fn resolve_factorial_multiplicity_target_factor(
     radices.iter().enumerate().find_map(|(f_idx, &len)| (len >= 2 && indices.iter().all(|&i| i < len)).then_some(f_idx))
 }
 
+fn row_label_desc(row_titles: &[String], row: usize) -> String {
+    let one_based = row.saturating_add(1);
+    match row_titles.get(row).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        Some(title) => format!("row `{title}` (row {one_based})"),
+        None => format!("row {one_based}"),
+    }
+}
+
 fn remap_multiplicity_indices(
     mult: &mut MultiplicitySpec,
     map_idx: impl Fn(usize) -> Option<usize>,
     is_delete: bool,
+    row_titles: &[String],
     sheet_title: &str,
     warnings: &mut Vec<String>,
 ) {
@@ -129,8 +139,11 @@ fn remap_multiplicity_indices(
             Some(mapped) => *control_column = mapped,
             None if is_delete => {
                 let old = *control_column;
-                *control_column = 0;
-                warnings.push(format!("Result sheet `{sheet_title}`: Dunnett control row {old} was deleted; reset to row 0"));
+                *control_column = POISON_COL_SENTINEL;
+                warnings.push(format!(
+                    "Result sheet `{sheet_title}`: Dunnett control {} was deleted; update comparison settings to recalculate",
+                    row_label_desc(row_titles, old)
+                ));
             }
             None => {}
         }
@@ -139,29 +152,36 @@ fn remap_multiplicity_indices(
         match map_idx(ctrl) {
             Some(mapped) => mult.control_column = Some(mapped),
             None if is_delete => {
-                mult.control_column = None;
-                warnings.push(format!("Result sheet `{sheet_title}`: cleared deleted control row {ctrl} from multiplicity settings"));
+                mult.control_column = Some(POISON_COL_SENTINEL);
+                warnings.push(format!(
+                    "Result sheet `{sheet_title}`: control {} was deleted; update comparison settings to recalculate",
+                    row_label_desc(row_titles, ctrl)
+                ));
             }
             None => {}
         }
     }
     if let Some(pairs) = &mut mult.selected_pairs {
         if is_delete {
-            let before_len = pairs.len();
-            pairs.retain_mut(|(a, b)| {
-                let (Some(na), Some(nb)) = (map_idx(*a), map_idx(*b)) else { return false };
-                *a = na;
-                *b = nb;
-                true
-            });
-            if pairs.len() < before_len {
-                warnings.push(format!(
-                    "Result sheet `{sheet_title}`: dropped {} multiplicity pair(s) referencing deleted row(s)",
-                    before_len - pairs.len()
-                ));
+            let mut deleted = Vec::new();
+            for (a, b) in pairs.iter_mut() {
+                match map_idx(*a) {
+                    Some(na) => *a = na,
+                    None => {
+                        deleted.push(row_label_desc(row_titles, *a));
+                        *a = POISON_COL_SENTINEL;
+                    }
+                }
+                match map_idx(*b) {
+                    Some(nb) => *b = nb,
+                    None => {
+                        deleted.push(row_label_desc(row_titles, *b));
+                        *b = POISON_COL_SENTINEL;
+                    }
+                }
             }
-            if pairs.is_empty() {
-                mult.selected_pairs = None;
+            if !deleted.is_empty() {
+                warnings.push(format!("Result sheet `{sheet_title}`: deleted {} referenced by multiplicity selected_pairs", deleted.join(", ")));
             }
         } else {
             for (a, b) in pairs.iter_mut() {
@@ -204,10 +224,143 @@ fn sheet_has_downstream_dependents_with_row_state(doc: &ProjectDocument, sheet_i
         !gs.spec.point_overrides.is_empty()
             && (gs.spec.primary_source_sheet_id == *sheet_id || gs.spec.series.iter().any(|s| s.source_sheet_id == *sheet_id))
     }) || doc.result_sheets.iter().any(|rs| !rs.is_imported() && !rs.frozen && rs.analysis.source_sheet_id.as_ref() == Some(sheet_id))
+        || doc.layout_sheets.iter().any(|ls| {
+            ls.spec.items.iter().any(|item| {
+                matches!(item, LayoutItem::LiveTable { source_sheet_id, selected_rows: Some(rows), .. } if source_sheet_id == sheet_id && !rows.is_empty())
+            })
+        })
 }
 
-/// Verify that a row edit on `root_sheet_id` does not break any contiguous `RowRangeMean` baseline
-/// window on directly or transitively dependent analyses (`CB-1640`).
+/// Remap `LayoutItem::LiveTable::selected_rows` bound directly to data sheet (or genuinely
+/// tab-less analyzable result sheet with `tab_id: None`) `target_sheet_id` across structural row
+/// edits (`F9`, `F35`, `F50`).
+pub(crate) fn remap_layout_live_tables_for_row_edit(
+    doc: &mut ProjectDocument,
+    target_sheet_id: &SheetId,
+    has_source_override: bool,
+    row_map: &RowMap,
+    warnings: &mut Vec<String>,
+) {
+    let is_data_sheet = doc.data_sheet(target_sheet_id).is_some();
+    let targets_data_rows = is_data_sheet
+        || doc
+            .result_sheet(target_sheet_id)
+            .is_some_and(|rs| rs.tabs.is_empty() && rs.scalars.is_empty() && (has_source_override || rs.analyzable_data.is_some()));
+    if !targets_data_rows {
+        return;
+    }
+    let is_delete = matches!(row_map, RowMap::Delete { .. });
+    for ls in &mut doc.layout_sheets {
+        let lid = ls.id.clone();
+        for item in &mut ls.spec.items {
+            let LayoutItem::LiveTable { id: item_id, source_sheet_id, tab_id, selected_rows: Some(rows), .. } = item else {
+                continue;
+            };
+            if source_sheet_id != target_sheet_id || rows.is_empty() || (!is_data_sheet && tab_id.is_some()) {
+                continue;
+            }
+            let before = rows.len();
+            let mut mapped = Vec::with_capacity(before);
+            for &r in rows.iter() {
+                if let Some(nr) = row_map.map_row(r) {
+                    mapped.push(nr);
+                }
+            }
+            if is_delete && mapped.len() < before {
+                warnings.push(format!(
+                    "Layout `{lid}` live table `{item_id}` dropped {} row selection(s) referencing deleted row(s) of `{target_sheet_id}`",
+                    before - mapped.len()
+                ));
+            }
+            *rows = mapped;
+        }
+    }
+}
+
+fn table_row_is_blank_for_baseline(arch: &TableArchetype, r: usize) -> bool {
+    let ds_row_blank = |ds: &curvebook_doc::DataSetColumn| ds.cells.get(r).is_none_or(|row| row.iter().all(curvebook_doc::Cell::is_empty));
+    match arch {
+        TableArchetype::Xy(t) => {
+            t.x_cells.get(r).is_none_or(|row| row.iter().all(curvebook_doc::Cell::is_empty)) && t.data_sets.iter().all(ds_row_blank)
+        }
+        TableArchetype::Column(t) => t.data_sets.iter().all(ds_row_blank),
+        TableArchetype::Grouped(t) => t.data_sets.iter().all(ds_row_blank),
+        TableArchetype::Contingency(t) => t.data_sets.iter().all(ds_row_blank),
+        TableArchetype::MultipleVariables(t) => t.variables.iter().all(|v| v.cells.get(r).is_none_or(curvebook_doc::Cell::is_empty)),
+        TableArchetype::Survival(t) => t.times.get(r).is_none_or(curvebook_doc::Cell::is_empty) && t.cohorts.iter().all(ds_row_blank),
+        TableArchetype::PartsOfWhole(t) => t.data_sets.iter().all(ds_row_blank),
+        TableArchetype::Nested(t) => t.groups.iter().all(|g| g.cells.get(r).is_none_or(|row| row.iter().all(curvebook_doc::Cell::is_empty))),
+    }
+}
+
+fn boundary_baseline_window_broken(
+    doc: &ProjectDocument,
+    root_sheet_id: &SheetId,
+    sheet_id: &SheetId,
+    row_map: &RowMap,
+    first_k: usize,
+    last_k: usize,
+) -> bool {
+    if first_k == 0 && last_k == 0 {
+        return false;
+    }
+    if let RowMap::Insert { start_row, count, .. } = *row_map {
+        let Some(arch) = doc.resolve_source_data_sheet(root_sheet_id).map(|ds| &ds.archetype) else {
+            return false;
+        };
+        let inserted_end = start_row.saturating_add(count).min(arch.row_count());
+        if (start_row..inserted_end).all(|r| table_row_is_blank_for_baseline(arch, r)) {
+            return false;
+        }
+        let after: Vec<usize> = (0..arch.row_count()).filter(|&r| !table_row_is_blank_for_baseline(arch, r)).collect();
+        let before: Vec<usize> = after.iter().copied().filter(|&r| r < start_row || r >= inserted_end).collect();
+        if before.is_empty() {
+            return false;
+        }
+        let fk = first_k.min(before.len());
+        let lk = last_k.min(before.len());
+        let first_changed = fk > 0 && after.get(..fk) != before.get(..fk);
+        let last_changed = lk > 0 && after.get(after.len().saturating_sub(lk)..) != before.get(before.len().saturating_sub(lk)..);
+        return first_changed || last_changed;
+    }
+    let Some(arch) = doc.resolve_source_data_sheet(sheet_id).map(|ds| &ds.archetype) else {
+        return false;
+    };
+    let old_rows = row_map.old_row_count().min(arch.row_count());
+    let non_blank: Vec<usize> = (0..old_rows).filter(|&r| !table_row_is_blank_for_baseline(arch, r)).collect();
+    let total = non_blank.len();
+    if total == 0 {
+        return false;
+    }
+    let fk = first_k.min(total);
+    let lk = last_k.min(total);
+    let (Some(first_win), Some(last_win)) = (non_blank.get(..fk), non_blank.get(total.saturating_sub(lk)..)) else {
+        return false;
+    };
+    match row_map {
+        RowMap::Insert { .. } => false,
+        RowMap::Delete { .. } => first_win.iter().chain(last_win).any(|&r| row_map.map_row(r).is_none()),
+        RowMap::Permute { .. } => {
+            let mut new_non_blank: Vec<usize> = non_blank.iter().filter_map(|&r| row_map.map_row(r)).collect();
+            new_non_blank.sort_unstable();
+            if new_non_blank.len() != total {
+                return true;
+            }
+            let (Some(new_first), Some(new_last)) = (new_non_blank.get(..fk), new_non_blank.get(total.saturating_sub(lk)..)) else {
+                return true;
+            };
+            let mut mapped_first: Vec<usize> = first_win.iter().filter_map(|&r| row_map.map_row(r)).collect();
+            mapped_first.sort_unstable();
+            let mut mapped_last: Vec<usize> = last_win.iter().filter_map(|&r| row_map.map_row(r)).collect();
+            mapped_last.sort_unstable();
+            (fk > 0 && mapped_first.as_slice() != new_first) || (lk > 0 && mapped_last.as_slice() != new_last)
+        }
+    }
+}
+
+/// Verify that a row edit on `root_sheet_id` does not break any contiguous `RowRangeMean`,
+/// boundary (`FirstAndLastLinear`, `OlsLinearWithX`) baseline window, or `Normalize`
+/// `FirstRow`/`LastRow` anchor on directly or transitively dependent analyses (`CB-1640`, `F51`, `F63`).
 pub(crate) fn validate_row_edit_preserves_analysis_windows(
     doc: &ProjectDocument,
     root_sheet_id: &SheetId,
@@ -223,20 +376,57 @@ pub(crate) fn validate_row_edit_preserves_analysis_windows(
             if rs.is_imported() || rs.analysis.source_sheet_id.as_ref() != Some(&curr_id) {
                 continue;
             }
-            if let AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
-                baseline_kind: Some(BaselineKind::RowRangeMean { start_row, end_row }),
-                ..
-            }) = &rs.analysis.kind
-                && row_map.map_contiguous_range(*start_row, *end_row).is_none()
-            {
-                return Err(EngineError::with_code(
-                    ErrorCode::Conflict,
-                    format!(
-                        "row edit on `{root_sheet_id}` would split baseline removal window rows {start_row}..={end_row} on result sheet `{}`",
-                        rs.id
-                    ),
-                )
-                .with_remediation("Update or remove the RowRangeMean baseline analysis before reordering or splitting its baseline rows."));
+            if let AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline { baseline_kind: Some(bk), .. }) = &rs.analysis.kind {
+                match bk {
+                    BaselineKind::RowRangeMean { start_row, end_row } if row_map.map_contiguous_range(*start_row, *end_row).is_none() => {
+                        return Err(EngineError::with_code(
+                            ErrorCode::Conflict,
+                            format!(
+                                "row edit on `{root_sheet_id}` would split baseline removal window rows {start_row}..={end_row} on result sheet `{}`",
+                                rs.id
+                            ),
+                        )
+                        .with_remediation("Update or remove the RowRangeMean baseline analysis before reordering or splitting its baseline rows."));
+                    }
+                    BaselineKind::FirstAndLastLinear { first_k, last_k }
+                        if boundary_baseline_window_broken(doc, root_sheet_id, &curr_id, row_map, *first_k, *last_k) =>
+                    {
+                        return Err(EngineError::with_code(
+                            ErrorCode::Conflict,
+                            format!(
+                                "row edit on `{root_sheet_id}` would change FirstAndLastLinear baseline boundary rows (first {first_k}, last {last_k}) on result sheet `{}`",
+                                rs.id
+                            ),
+                        )
+                        .with_remediation("Update or remove the FirstAndLastLinear baseline analysis before reordering or deleting its boundary rows."));
+                    }
+                    BaselineKind::OlsLinearWithX { first_k, last_k }
+                        if boundary_baseline_window_broken(doc, root_sheet_id, &curr_id, row_map, *first_k, *last_k) =>
+                    {
+                        return Err(EngineError::with_code(
+                            ErrorCode::Conflict,
+                            format!(
+                                "row edit on `{root_sheet_id}` would change OlsLinearWithX baseline boundary rows (first {first_k}, last {last_k}) on result sheet `{}`",
+                                rs.id
+                            ),
+                        )
+                        .with_remediation("Update or remove the OlsLinearWithX baseline analysis before reordering or deleting its boundary rows."));
+                    }
+                    _ => {}
+                }
+            }
+            if let AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, .. }) = &rs.analysis.kind {
+                let first_k = usize::from(matches!(zero_anchor, NormalizeAnchor::FirstRow) || matches!(hundred_anchor, NormalizeAnchor::FirstRow));
+                let last_k = usize::from(matches!(zero_anchor, NormalizeAnchor::LastRow) || matches!(hundred_anchor, NormalizeAnchor::LastRow));
+                if (first_k > 0 || last_k > 0) && boundary_baseline_window_broken(doc, root_sheet_id, &curr_id, row_map, first_k, last_k) {
+                    return Err(EngineError::with_code(
+                        ErrorCode::Conflict,
+                        format!("row edit on `{root_sheet_id}` would change Normalize FirstRow/LastRow anchor row on result sheet `{}`", rs.id),
+                    )
+                    .with_remediation(
+                        "Update or remove the FirstRow/LastRow Normalize analysis before reordering, inserting, or deleting its anchor rows.",
+                    ));
+                }
             }
             if !rs.frozen && transform_preserves_row_indices(rs) && visited.insert(rs.id.clone()) {
                 queue.push_back(rs.id.clone());
@@ -246,21 +436,129 @@ pub(crate) fn validate_row_edit_preserves_analysis_windows(
     Ok(())
 }
 
-/// Move the table cells named by brackets and results on `target_sheet_id` with their rows.
+/// Map one categorical `group_a`/`group_b` index of a Grouped comparison bracket (`cells: None`)
+/// across a row edit (`F49`, `F52`, `F65`), matching the marginal-mean, simple-effect, and subsetted
+/// cell indexing emitted by `stats-anova` (`factorial_families.rs` & `remap_graph.rs`).
+fn map_grouped_bracket_group_for_row_edit(idx: usize, rs: Option<&ResultSheet>, curr_cols: usize, row_map: &RowMap) -> Option<usize> {
+    let old_rows = row_map.old_row_count();
+    let new_rows = row_map.new_row_count();
+    let n_cols = rs.and_then(|r| (!r.analysis.selected_data_sets.is_empty()).then_some(r.analysis.selected_data_sets.len())).unwrap_or(curr_cols);
+    let map_simple_row_within_col = |offset: usize, base_old: usize, base_new: usize| -> Option<usize> {
+        let rel = offset.checked_sub(base_old)?;
+        let slice = rel.checked_div(old_rows)?;
+        let row = rel.checked_rem(old_rows)?;
+        if slice >= n_cols {
+            return None;
+        }
+        let nr = row_map.map_row(row)?;
+        base_new.checked_add(slice.checked_mul(new_rows)?)?.checked_add(nr)
+    };
+    let map_simple_col_within_row = |offset: usize, base_old: usize, base_new: usize| -> Option<usize> {
+        let rel = offset.checked_sub(base_old)?;
+        let row = rel.checked_div(n_cols)?;
+        let col = rel.checked_rem(n_cols)?;
+        if row >= old_rows {
+            return None;
+        }
+        let nr = row_map.map_row(row)?;
+        base_new.checked_add(nr.checked_mul(n_cols)?)?.checked_add(col)
+    };
+    match rs.map(|r| &r.analysis.kind) {
+        Some(AnalysisKind::FactorialAnova(fac)) if fac.multifactor_columns.is_empty() && fac.response_column.is_none() => {
+            if !fac.three_way {
+                if fac.comparison_family_mode == FactorialComparisonFamilyMode::Standard {
+                    let target_f = resolve_factorial_multiplicity_target_factor(&fac.multiplicity, fac.control_factor, &[old_rows, n_cols])
+                        .or(fac.all_pairs_factor);
+                    match target_f {
+                        Some(1) if idx < n_cols => Some(idx),
+                        Some(1) => map_simple_col_within_row(idx, n_cols, n_cols),
+                        Some(0) if idx < old_rows => row_map.map_row(idx),
+                        Some(0) => map_simple_row_within_col(idx, old_rows, new_rows),
+                        _ if idx < old_rows => row_map.map_row(idx),
+                        _ if idx < old_rows.saturating_add(n_cols) => new_rows.checked_add(idx.saturating_sub(old_rows)),
+                        _ => {
+                            let base_a_old = old_rows.saturating_add(n_cols);
+                            let base_a_new = new_rows.saturating_add(n_cols);
+                            let base_b_old = base_a_old.saturating_add(n_cols.saturating_mul(old_rows));
+                            let base_b_new = base_a_new.saturating_add(n_cols.saturating_mul(new_rows));
+                            if idx < base_b_old {
+                                map_simple_row_within_col(idx, base_a_old, base_a_new)
+                            } else {
+                                map_simple_col_within_row(idx, base_b_old, base_b_new)
+                            }
+                        }
+                    }
+                } else if let (Some(row), Some(col)) = (idx.checked_div(n_cols), idx.checked_rem(n_cols)) {
+                    row_map.map_row(row).and_then(|nr| nr.checked_mul(n_cols)?.checked_add(col))
+                } else {
+                    Some(idx)
+                }
+            } else if fac.comparison_family_mode == FactorialComparisonFamilyMode::Standard {
+                let target_f =
+                    resolve_factorial_multiplicity_target_factor(&fac.multiplicity, fac.control_factor, &[2, 2, old_rows]).or(fac.all_pairs_factor);
+                match target_f {
+                    Some(0 | 1) => Some(idx),
+                    Some(2) if idx < old_rows => row_map.map_row(idx),
+                    Some(2) => None,
+                    _ if idx < 4 => Some(idx),
+                    _ if idx < 4_usize.saturating_add(old_rows) => row_map.map_row(idx - 4).and_then(|nr| nr.checked_add(4)),
+                    _ => (old_rows == new_rows).then_some(idx),
+                }
+            } else if let (Some(col), Some(row)) = (idx.checked_div(old_rows), idx.checked_rem(old_rows)) {
+                row_map.map_row(row).and_then(|nr| col.checked_mul(new_rows)?.checked_add(nr))
+            } else {
+                Some(idx)
+            }
+        }
+        None if idx < old_rows => row_map.map_row(idx),
+        _ => Some(idx),
+    }
+}
+
+/// Move the table cells and row-factor group indices named by brackets and results on
+/// `target_sheet_id` with their rows (`F8`, `F49`).
 ///
-/// A frozen result keeps its numbers but still names cells of the live table, so it moves too.
-/// When rows are deleted, brackets or compared cells referencing a deleted row are dropped.
-fn remap_compared_cells_for_row_edit(doc: &mut ProjectDocument, target_sheet_id: &SheetId, row_map: &RowMap, warnings: &mut Vec<String>) {
+/// A frozen result keeps its numbers but still names cells/rows of the live table, so it moves too.
+/// Matches each bracket by its `result_sheet_id`'s `source_sheet_id` (not only the graph's
+/// `primary_source_sheet_id`, `F8`). When rows are deleted, brackets or compared cells referencing
+/// a deleted row are dropped.
+fn remap_compared_cells_for_row_edit(
+    doc: &mut ProjectDocument,
+    target_sheet_id: &SheetId,
+    curr_cols: usize,
+    row_map: &RowMap,
+    warnings: &mut Vec<String>,
+) {
     let is_delete = matches!(row_map, RowMap::Delete { .. });
-    for gs in doc.graph_sheets.iter_mut().filter(|gs| gs.spec.primary_source_sheet_id == *target_sheet_id) {
+    let owned_results: HashSet<SheetId> =
+        doc.result_sheets.iter().filter(|rs| rs.analysis.source_sheet_id.as_ref() == Some(target_sheet_id)).map(|rs| rs.id.clone()).collect();
+    let known_results: HashSet<SheetId> = doc.result_sheets.iter().map(|rs| rs.id.clone()).collect();
+    let result_sheets = &doc.result_sheets;
+    for gs in &mut doc.graph_sheets {
+        let primary_matches = gs.spec.primary_source_sheet_id == *target_sheet_id;
+        let bracket_belongs = |res_id: &SheetId| owned_results.contains(res_id) || (primary_matches && !known_results.contains(res_id));
         if is_delete {
             let before = gs.spec.comparisons.len();
             gs.spec.comparisons.retain_mut(|b| {
-                let Some(cells) = b.cells.as_mut() else { return true };
-                for cell in cells.iter_mut() {
-                    let Some(row) = row_map.map_row(cell.row) else { return false };
-                    cell.row = row;
+                if !bracket_belongs(&b.result_sheet_id) {
+                    return true;
                 }
+                if let Some(cells) = b.cells.as_mut() {
+                    for cell in cells.iter_mut() {
+                        let Some(row) = row_map.map_row(cell.row) else { return false };
+                        cell.row = row;
+                    }
+                    return true;
+                }
+                let rs = result_sheets.iter().find(|r| r.id == b.result_sheet_id);
+                let (Some(ga), Some(gb)) = (
+                    map_grouped_bracket_group_for_row_edit(b.group_a, rs, curr_cols, row_map),
+                    map_grouped_bracket_group_for_row_edit(b.group_b, rs, curr_cols, row_map),
+                ) else {
+                    return false;
+                };
+                b.group_a = ga;
+                b.group_b = gb;
                 true
             });
             if gs.spec.comparisons.len() < before {
@@ -271,11 +569,26 @@ fn remap_compared_cells_for_row_edit(doc: &mut ProjectDocument, target_sheet_id:
                 ));
             }
         } else {
-            gs.spec.comparisons.iter_mut().filter_map(|b| b.cells.as_mut()).flatten().for_each(|cell: &mut ComparedCell| {
-                if let Some(row) = row_map.map_row(cell.row) {
-                    cell.row = row;
+            for b in &mut gs.spec.comparisons {
+                if !bracket_belongs(&b.result_sheet_id) {
+                    continue;
                 }
-            });
+                if let Some(cells) = b.cells.as_mut() {
+                    for cell in cells.iter_mut() {
+                        if let Some(row) = row_map.map_row(cell.row) {
+                            cell.row = row;
+                        }
+                    }
+                } else {
+                    let rs = result_sheets.iter().find(|r| r.id == b.result_sheet_id);
+                    if let Some(ga) = map_grouped_bracket_group_for_row_edit(b.group_a, rs, curr_cols, row_map) {
+                        b.group_a = ga;
+                    }
+                    if let Some(gb) = map_grouped_bracket_group_for_row_edit(b.group_b, rs, curr_cols, row_map) {
+                        b.group_b = gb;
+                    }
+                }
+            }
         }
     }
     for rs in doc.result_sheets.iter_mut().filter(|rs| rs.analysis.source_sheet_id.as_ref() == Some(target_sheet_id)) {
@@ -291,6 +604,14 @@ fn remap_compared_cells_for_row_edit(doc: &mut ProjectDocument, target_sheet_id:
                     c.cell.row = row;
                 }
             });
+        }
+        if rs.frozen && rs.comparison_cells.is_empty() && !rs.pairwise_comparisons.is_empty() {
+            let mut pairs = std::mem::take(&mut rs.pairwise_comparisons);
+            for pair in &mut pairs {
+                pair.group_a = map_grouped_bracket_group_for_row_edit(pair.group_a, Some(rs), curr_cols, row_map).unwrap_or(POISON_COL_SENTINEL);
+                pair.group_b = map_grouped_bracket_group_for_row_edit(pair.group_b, Some(rs), curr_cols, row_map).unwrap_or(POISON_COL_SENTINEL);
+            }
+            rs.pairwise_comparisons = pairs;
         }
     }
 }
@@ -399,26 +720,33 @@ fn remap_eliminated_outlier_rows(rs: &mut ResultSheet, sheet_id: &SheetId, row_m
 }
 
 fn remap_grouped_preselected_pairs_for_row_edit(
-    preselected_pairs: &mut Vec<(usize, usize)>,
+    preselected_pairs: &mut [(usize, usize)],
     map_flat: impl Fn(usize) -> Option<usize>,
     is_delete: bool,
     rs_title: &str,
     warnings: &mut Vec<String>,
 ) {
     if is_delete {
-        let before = preselected_pairs.len();
-        preselected_pairs.retain_mut(|(a, b)| {
-            let (Some(na), Some(nb)) = (map_flat(*a), map_flat(*b)) else {
-                return false;
-            };
-            *a = na;
-            *b = nb;
-            true
-        });
-        if preselected_pairs.len() < before {
+        let mut invalidated = 0_usize;
+        for (a, b) in preselected_pairs {
+            match map_flat(*a) {
+                Some(na) => *a = na,
+                None => {
+                    *a = MAX_SHEET_CELLS;
+                    invalidated = invalidated.saturating_add(1);
+                }
+            }
+            match map_flat(*b) {
+                Some(nb) => *b = nb,
+                None => {
+                    *b = MAX_SHEET_CELLS;
+                    invalidated = invalidated.saturating_add(1);
+                }
+            }
+        }
+        if invalidated > 0 {
             warnings.push(format!(
-                "Result sheet `{rs_title}`: dropped {} preselected cell pair(s) referencing deleted row(s)",
-                before - preselected_pairs.len()
+                "Result sheet `{rs_title}`: {invalidated} preselected cell reference(s) pointed to deleted row(s); update preselected pairs to recalculate"
             ));
         }
     } else {
@@ -437,6 +765,7 @@ fn remap_factorial_anova_for_row_edit(
     spec: &mut curvebook_doc::FactorialAnovaSpec,
     curr_cols: usize,
     row_map: &RowMap,
+    row_titles: &[String],
     rs_title: &str,
     warnings: &mut Vec<String>,
 ) {
@@ -451,7 +780,7 @@ fn remap_factorial_anova_for_row_edit(
         let radices = [old_rows, curr_cols];
         let target_f = resolve_factorial_multiplicity_target_factor(&spec.multiplicity, spec.control_factor, &radices);
         if target_f == Some(0) {
-            remap_multiplicity_indices(&mut spec.multiplicity, |r| row_map.map_row(r), is_delete, rs_title, warnings);
+            remap_multiplicity_indices(&mut spec.multiplicity, |r| row_map.map_row(r), is_delete, row_titles, rs_title, warnings);
         } else if target_f == Some(1) && spec.control_factor.is_none() && old_rows < 2 && new_rows >= 2 {
             spec.control_factor = Some(1);
         }
@@ -468,7 +797,7 @@ fn remap_factorial_anova_for_row_edit(
         let radices = [2, 2, old_rows];
         let target_f = resolve_factorial_multiplicity_target_factor(&spec.multiplicity, spec.control_factor, &radices);
         if target_f == Some(2) {
-            remap_multiplicity_indices(&mut spec.multiplicity, |r| row_map.map_row(r), is_delete, rs_title, warnings);
+            remap_multiplicity_indices(&mut spec.multiplicity, |r| row_map.map_row(r), is_delete, row_titles, rs_title, warnings);
         }
         if !spec.preselected_pairs.is_empty() && old_rows > 0 {
             remap_grouped_preselected_pairs_for_row_edit(
@@ -483,17 +812,33 @@ fn remap_factorial_anova_for_row_edit(
 }
 
 /// Remap row-indexed analysis settings (`RemoveBaseline::RowRangeMean`, Grouped `FactorialAnova`
-/// row multiplicity & `preselected_pairs`, `Contingency::nnt_treatment_row`, `eliminated_outliers`)
-/// and graph point overrides / Grouped comparison brackets across direct and row-preserving
-/// downstream transform chains (`CB-1640`, `CB-1642`).
+/// row multiplicity & `preselected_pairs`, `Contingency::nnt_treatment_row`, `eliminated_outliers`),
+/// layout `LiveTable` row selections, and graph point overrides / Grouped comparison brackets
+/// across direct and row-preserving downstream transform chains (`CB-1640`, `CB-1642`, `F6`, `F8`, `F9`).
 pub(crate) fn remap_dependents_for_row_edit(
     doc: &mut ProjectDocument,
     root_sheet_id: &SheetId,
     row_map: &RowMap,
     warnings: &mut Vec<String>,
 ) -> Result<(), EngineError> {
+    remap_dependents_for_row_edit_with_source(doc, root_sheet_id, None, row_map, warnings)
+}
+
+/// Variant of [`remap_dependents_for_row_edit`] accepting explicit `(kind, col_count, row_titles)`
+/// metadata for `root_sheet_id` when its `analyzable_data` is temporarily detached during pivot
+/// recalculation (`F33`).
+pub(crate) fn remap_dependents_for_row_edit_with_source(
+    doc: &mut ProjectDocument,
+    root_sheet_id: &SheetId,
+    root_meta: Option<(TableKind, usize, Vec<String>)>,
+    row_map: &RowMap,
+    warnings: &mut Vec<String>,
+) -> Result<(), EngineError> {
     validate_row_edit_preserves_analysis_windows(doc, root_sheet_id, row_map)?;
-    let Some((root_kind, root_cols)) = doc.resolve_source_data_sheet(root_sheet_id).map(|ds| (ds.kind(), ds.archetype.column_count())) else {
+    let has_root_override = root_meta.is_some();
+    let Some((root_kind, root_cols, root_row_titles)) = root_meta.or_else(|| {
+        doc.resolve_source_data_sheet(root_sheet_id).map(|ds| (ds.kind(), ds.archetype.column_count(), ds.archetype.row_titles().to_vec()))
+    }) else {
         return Ok(());
     };
 
@@ -503,13 +848,20 @@ pub(crate) fn remap_dependents_for_row_edit(
     let mut queue: VecDeque<(SheetId, TableKind, usize)> = VecDeque::from([(root_sheet_id.clone(), root_kind, root_cols)]);
 
     while let Some((curr_id, curr_kind, curr_cols)) = queue.pop_front() {
+        let is_root = curr_id == *root_sheet_id;
+        let curr_row_titles: Vec<String> = if is_root {
+            root_row_titles.clone()
+        } else {
+            doc.resolve_source_data_sheet(&curr_id).map(|ds| ds.archetype.row_titles().to_vec()).unwrap_or_default()
+        };
         match row_map {
             RowMap::Insert { start_row, count, .. } => shift_point_overrides_on_insert_rows(doc, &curr_id, *start_row, *count),
             RowMap::Permute { inv_perm } => remap_point_overrides_on_permute_rows(doc, &curr_id, inv_perm),
             RowMap::Delete { deleted_rows_sorted, .. } => remap_point_overrides_on_delete_rows(doc, &curr_id, deleted_rows_sorted),
         }
+        remap_layout_live_tables_for_row_edit(doc, &curr_id, is_root && has_root_override, row_map, warnings);
         if curr_kind == TableKind::Grouped {
-            remap_compared_cells_for_row_edit(doc, &curr_id, row_map, warnings);
+            remap_compared_cells_for_row_edit(doc, &curr_id, curr_cols, row_map, warnings);
         }
 
         let mut next_transforms: Vec<(SheetId, TableKind, usize)> = Vec::new();
@@ -536,16 +888,26 @@ pub(crate) fn remap_dependents_for_row_edit(
                 }
                 AnalysisKind::FactorialAnova(spec) => {
                     if curr_kind == TableKind::Grouped {
-                        remap_factorial_anova_for_row_edit(spec, curr_cols, row_map, &rs_title, warnings);
+                        let n_cols = if rs.analysis.selected_data_sets.is_empty() { curr_cols } else { rs.analysis.selected_data_sets.len() };
+                        remap_factorial_anova_for_row_edit(spec, n_cols, row_map, &curr_row_titles, &rs_title, warnings);
                     }
                 }
                 AnalysisKind::Contingency(spec) => {
-                    if let Some(r) = spec.nnt_treatment_row {
+                    let nnt_active = spec.nnt_treatment_row.is_some() || spec.nnt_outcome_column.is_some() || spec.nnt_outcome_is_adverse.is_some();
+                    if nnt_active {
+                        let r = spec.nnt_treatment_row.unwrap_or(0);
                         match row_map.map_row(r) {
-                            Some(nr) => spec.nnt_treatment_row = Some(nr),
+                            Some(nr) => {
+                                if spec.nnt_treatment_row.is_some() || nr != 0 {
+                                    spec.nnt_treatment_row = Some(nr);
+                                }
+                            }
                             None if is_delete => {
-                                spec.nnt_treatment_row = None;
-                                warnings.push(format!("Result sheet `{rs_title}`: cleared deleted NNT treatment row {r}"));
+                                spec.nnt_treatment_row = Some(POISON_COL_SENTINEL);
+                                warnings.push(format!(
+                                    "Result sheet `{rs_title}`: NNT treatment {} was deleted; update NNT settings to recalculate",
+                                    row_label_desc(&curr_row_titles, r)
+                                ));
                             }
                             None => {}
                         }
@@ -655,6 +1017,7 @@ fn remap_transposed_children_for_row_edit(
             x_injected_at_col0: false,
             preserves_cell_shape: true,
             transposes_row_subcol: false,
+            drop_stale_annotations_on_unmappable: false,
             target_table_kind: *child_kind,
             converted_col_count: new_rows,
         };

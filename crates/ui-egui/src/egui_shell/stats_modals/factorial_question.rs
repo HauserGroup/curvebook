@@ -46,7 +46,12 @@ pub(super) fn factorial_factor_metadata(
             .enumerate()
             .filter_map(|(f_idx, &col_idx)| {
                 let v = mv.variables.get(col_idx)?;
-                let levels: Vec<String> = v.ordered_levels_with(&v.level_order).into_iter().map(|s| s.level).collect();
+                let levels: Vec<String> = spec
+                    .level_numbering
+                    .iter()
+                    .find(|n| n.columns == [col_idx] && !n.levels.is_empty())
+                    .map(curvebook_doc::LevelNumbering::labels)
+                    .unwrap_or_else(|| v.ordered_levels_with(&v.level_order).into_iter().map(|s| s.level).collect());
                 Some((f_idx, v.title.clone(), levels))
             })
             .collect(),
@@ -91,6 +96,48 @@ pub(super) fn factorial_factor_metadata(
             }
         }
         _ => Vec::new(),
+    }
+}
+
+fn valid_factor_indices(doc: &ProjectDocument, spec: &AnalysisSpec, f: &FactorialAnovaSpec, factor_idx: usize, n_levels: usize) -> Vec<usize> {
+    let is_grouped_two_way_col_factor = factor_idx == 1
+        && !f.three_way
+        && f.multifactor_columns.is_empty()
+        && spec
+            .source_sheet_id
+            .as_ref()
+            .and_then(|src| resolve_source_data_sheet(doc, src))
+            .is_some_and(|ds| matches!(ds.archetype, TableArchetype::Grouped(_)));
+    if is_grouped_two_way_col_factor && !spec.selected_data_sets.is_empty() {
+        let mut cols: Vec<usize> = spec.selected_data_sets.iter().copied().filter(|&c| c < n_levels).collect();
+        cols.sort_unstable();
+        cols.dedup();
+        return cols;
+    }
+    (0..n_levels).collect()
+}
+
+fn sanitize_multiplicity_for_valid_indices(mult: &mut curvebook_doc::MultiplicitySpec, valid: &[usize]) {
+    let Some(&first) = valid.first() else {
+        return;
+    };
+    if let MultiplicityMethod::Dunnett { ref mut control_column } = mult.method
+        && !valid.contains(control_column)
+    {
+        *control_column = first;
+    }
+    if let Some(ref mut ctrl) = mult.control_column
+        && !valid.contains(ctrl)
+    {
+        *ctrl = first;
+    }
+    if let Some(ref mut pairs) = mult.selected_pairs
+        && let (Some(&a0), Some(&b0)) = (valid.first(), valid.get(1))
+    {
+        pairs.retain(|&(a, b)| a != b && valid.contains(&a) && valid.contains(&b));
+        if pairs.is_empty() {
+            pairs.push((a0, b0));
+        }
     }
 }
 
@@ -214,6 +261,11 @@ pub(super) fn render_factorial_posthoc_question_controls(
                             fa.comparison_family_mode = prev.family_mode;
                             fa.control_factor = prev.control_factor.or(fa.control_factor).or(fa.all_pairs_factor).or(def_factor);
                             fa.all_pairs_factor = None;
+                            if let Some(tf) = fa.control_factor {
+                                let n_levels = factors.iter().find(|(i, _, _)| *i == tf).map_or(0, |(_, _, lv)| lv.len());
+                                let valid = valid_factor_indices(doc, spec, fa, tf, n_levels);
+                                sanitize_multiplicity_for_valid_indices(&mut fa.multiplicity, &valid);
+                            }
                             return;
                         }
                         fa.control_factor = fa.control_factor.or(fa.all_pairs_factor).or(def_factor);
@@ -228,6 +280,11 @@ pub(super) fn render_factorial_posthoc_question_controls(
                             fa.multiplicity.control_column = Some(0);
                         }
                         fa.multiplicity.selected_pairs = None;
+                        if let Some(tf) = fa.control_factor {
+                            let n_levels = factors.iter().find(|(i, _, _)| *i == tf).map_or(0, |(_, _, lv)| lv.len());
+                            let valid = valid_factor_indices(doc, spec, fa, tf, n_levels);
+                            sanitize_multiplicity_for_valid_indices(&mut fa.multiplicity, &valid);
+                        }
                         if was_none
                             || !matches!(
                                 fa.comparison_family_mode,
@@ -251,6 +308,11 @@ pub(super) fn render_factorial_posthoc_question_controls(
                             fa.comparison_family_mode = prev.family_mode;
                             fa.control_factor = prev.control_factor.or(fa.control_factor).or(fa.all_pairs_factor).or(def_factor);
                             fa.all_pairs_factor = None;
+                            if let Some(tf) = fa.control_factor {
+                                let n_levels = factors.iter().find(|(i, _, _)| *i == tf).map_or(0, |(_, _, lv)| lv.len());
+                                let valid = valid_factor_indices(doc, spec, fa, tf, n_levels);
+                                sanitize_multiplicity_for_valid_indices(&mut fa.multiplicity, &valid);
+                            }
                             return;
                         }
                         fa.control_factor = fa.control_factor.or(fa.all_pairs_factor).or(def_factor);
@@ -262,6 +324,11 @@ pub(super) fn render_factorial_posthoc_question_controls(
                         fa.multiplicity.control_column = None;
                         if fa.multiplicity.selected_pairs.as_ref().is_none_or(Vec::is_empty) {
                             fa.multiplicity.selected_pairs = Some(vec![(0, 1)]);
+                        }
+                        if let Some(tf) = fa.control_factor {
+                            let n_levels = factors.iter().find(|(i, _, _)| *i == tf).map_or(0, |(_, _, lv)| lv.len());
+                            let valid = valid_factor_indices(doc, spec, fa, tf, n_levels);
+                            sanitize_multiplicity_for_valid_indices(&mut fa.multiplicity, &valid);
                         }
                         if was_none
                             || !matches!(
@@ -296,6 +363,7 @@ pub(super) fn render_factorial_posthoc_question_controls(
             |&cand| active_f == Some(cand),
         ) {
             let n_levels = factors.iter().find(|(i, _, _)| *i == picked_f).map_or(0, |(_, _, lv)| lv.len());
+            let valid = valid_factor_indices(doc, spec, f, picked_f, n_levels);
             edit_analysis_draft(spec, intents, |kind| {
                 if let AnalysisKind::FactorialAnova(fa) = kind {
                     if cur_q == FactorialComparisonQuestion::AllPairs {
@@ -305,29 +373,124 @@ pub(super) fn render_factorial_posthoc_question_controls(
                         fa.control_factor = Some(picked_f);
                         fa.all_pairs_factor = None;
                     }
-                    if let MultiplicityMethod::Dunnett { ref mut control_column } = fa.multiplicity.method
-                        && n_levels > 0
-                        && *control_column >= n_levels
-                    {
-                        *control_column = 0;
-                    }
-                    if let Some(ref mut ctrl) = fa.multiplicity.control_column
-                        && n_levels > 0
-                        && *ctrl >= n_levels
-                    {
-                        *ctrl = 0;
-                    }
-                    if let Some(ref mut pairs) = fa.multiplicity.selected_pairs
-                        && n_levels >= 2
-                    {
-                        pairs.retain(|&(a, b)| a != b && a < n_levels && b < n_levels);
-                        if pairs.is_empty() {
-                            pairs.push((0, 1));
-                        }
-                    }
+                    sanitize_multiplicity_for_valid_indices(&mut fa.multiplicity, &valid);
                 }
             });
         }
     }
     ui.add_space(m.space_sm);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{Cell, DataSheet, LevelNumbering, LevelOrderKind, LevelOrderSpec, MultipleVariablesTable, VariableRole};
+
+    #[test]
+    fn factorial_factor_metadata_prefers_spec_level_numbering_over_reordered_table() {
+        let mut doc = ProjectDocument::new("FacMeta").expect("doc");
+        let mut mv = MultipleVariablesTable::new(2, 4).expect("mv");
+        mv.variables[0].title = String::from("Drug");
+        mv.variables[0].role = VariableRole::Categorical;
+        mv.variables[0].level_order = LevelOrderSpec { order: LevelOrderKind::Explicit(vec![String::from("B"), String::from("A")]), reversed: false };
+        mv.variables[1].title = String::from("Y");
+        for (r, lvl) in ["A", "A", "B", "B"].into_iter().enumerate() {
+            mv.variables[0].cells[r] = Cell::text(lvl);
+            mv.variables[1].cells[r] = Cell::number((r + 1) as f64);
+        }
+        doc.add_data_sheet(DataSheet::new("mv-1", "MV", TableArchetype::MultipleVariables(mv)).expect("ds")).expect("add");
+
+        let fac = FactorialAnovaSpec { response_column: Some(1), multifactor_columns: vec![0], ..FactorialAnovaSpec::default() };
+        let mut spec = AnalysisSpec::new("res-f", "mv-1", AnalysisKind::FactorialAnova(fac.clone())).expect("spec");
+        spec.level_numbering = vec![LevelNumbering::single(0, vec![String::from("A"), String::from("B")])];
+
+        let meta = factorial_factor_metadata(&doc, &spec, &fac, "en");
+        assert_eq!(meta, vec![(0, String::from("Drug"), vec![String::from("A"), String::from("B")])]);
+    }
+
+    #[test]
+    fn switching_grouped_target_factor_to_columns_clamps_control_and_pairs_to_selected_datasets() {
+        use crate::egui_shell::UiIntent;
+        use curvebook_doc::{GroupedTable, MultiplicitySpec, SubcolumnMode};
+
+        let mut doc = ProjectDocument::new("GrpSwitch").expect("doc");
+        let grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 4, 2).expect("grp");
+        doc.add_data_sheet(DataSheet::new("g-1", "G", TableArchetype::Grouped(grp)).expect("ds")).expect("add");
+
+        let click_col_factor = |fac: FactorialAnovaSpec| {
+            let mut spec = AnalysisSpec::new("res-g", "g-1", AnalysisKind::FactorialAnova(fac)).expect("spec");
+            spec.selected_data_sets = vec![2, 3];
+            let ctx = egui::Context::default();
+            let tokens = Tokens::default();
+            let mut state = super::super::StatsModalsEguiState::default();
+            let raw =
+                || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() };
+            let mut meta = FrameInspectMeta::default();
+            let mut out = ctx.run_ui(raw(), |ui| {
+                render_factorial_posthoc_question_controls(ui, &doc, &spec, &mut state, &tokens, &mut meta, &mut PendingUiIntents::default());
+            });
+            out.textures_delta.clear();
+
+            let pos = meta.find_by_widget_id("edit.fac.target_factor.1").expect("target_factor.1").clipped_rect.center();
+            let mut intents = PendingUiIntents::default();
+            for pressed in [true, false] {
+                let mut input = raw();
+                input.events.push(egui::Event::PointerMoved(pos));
+                input.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                let mut out_c = ctx.run_ui(input, |ui| {
+                    render_factorial_posthoc_question_controls(ui, &doc, &spec, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut intents);
+                });
+                out_c.textures_delta.clear();
+            }
+            intents
+                .intents()
+                .iter()
+                .find_map(|i| match i {
+                    UiIntent::SetEditParamsDraft { spec } => match &spec.kind {
+                        AnalysisKind::FactorialAnova(fa) => Some(fa.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .expect("SetEditParamsDraft on target_factor click")
+        };
+
+        // VsControl switching row (0) -> col (1) with selected_data_sets = [2, 3]: control 0 clamps to 2.
+        let vs_ctrl = click_col_factor(FactorialAnovaSpec {
+            control_factor: Some(0),
+            comparison_family_mode: FactorialComparisonFamilyMode::TwoFactorFamilies,
+            multiplicity: MultiplicitySpec {
+                method: MultiplicityMethod::Dunnett { control_column: 0 },
+                threshold: 0.05,
+                report_confidence_intervals: true,
+                control_column: Some(0),
+                selected_pairs: None,
+            },
+            ..FactorialAnovaSpec::default()
+        });
+        assert_eq!(vs_ctrl.control_factor, Some(1));
+        assert_eq!(vs_ctrl.multiplicity.effective_control_column(), Some(2));
+        assert_eq!(vs_ctrl.multiplicity.control_column, Some(2));
+
+        // SelectedPairs switching row (0) -> col (1) with selected_data_sets = [2, 3]: (0, 1) clamps to (2, 3).
+        let sel_pairs = click_col_factor(FactorialAnovaSpec {
+            control_factor: Some(0),
+            comparison_family_mode: FactorialComparisonFamilyMode::TwoFactorFamilies,
+            multiplicity: MultiplicitySpec {
+                method: MultiplicityMethod::HolmBonferroni,
+                threshold: 0.05,
+                report_confidence_intervals: true,
+                control_column: None,
+                selected_pairs: Some(vec![(0, 1)]),
+            },
+            ..FactorialAnovaSpec::default()
+        });
+        assert_eq!(sel_pairs.control_factor, Some(1));
+        assert_eq!(sel_pairs.multiplicity.selected_pairs, Some(vec![(2, 3)]));
+    }
 }

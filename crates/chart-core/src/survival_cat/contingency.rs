@@ -300,8 +300,8 @@ fn extract_contingency_matrix(graph: &GraphSheet, doc: &ProjectDocument, warning
                 let series_labels: Vec<String> = (0..nrows)
                     .map(|r| cont.row_titles.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("Row {}", r + 1)))
                     .collect();
-                let series_colors = (0..nrows).map(|r| series_color_or_palette(graph, r)).collect();
-                let series_patterns = (0..nrows).map(|r| series_pattern_or_palette(graph, r, nrows)).collect();
+                let series_colors = (0..nrows).map(|r| series_color_or_palette(graph, r, true)).collect();
+                let series_patterns = (0..nrows).map(|r| series_pattern_or_palette(graph, r, nrows, true)).collect();
                 let mut counts = vec![vec![None; nrows]; ncols];
                 for (c, col_counts) in counts.iter_mut().enumerate() {
                     for (r, slot) in col_counts.iter_mut().enumerate() {
@@ -324,8 +324,8 @@ fn extract_contingency_matrix(graph: &GraphSheet, doc: &ProjectDocument, warning
                             .unwrap_or_else(|| cont.data_sets.get(c).map_or_else(|| format!("Series {c}"), |d| d.title.clone()))
                     })
                     .collect();
-                let series_colors = (0..ncols).map(|c| series_color_or_palette(graph, c)).collect();
-                let series_patterns = (0..ncols).map(|c| series_pattern_or_palette(graph, c, ncols)).collect();
+                let series_colors = (0..ncols).map(|c| series_color_or_palette(graph, c, false)).collect();
+                let series_patterns = (0..ncols).map(|c| series_pattern_or_palette(graph, c, ncols, false)).collect();
                 let mut counts = vec![vec![None; ncols]; nrows];
                 for (r, row_counts) in counts.iter_mut().enumerate() {
                     for (c, slot) in row_counts.iter_mut().enumerate() {
@@ -344,8 +344,8 @@ fn extract_contingency_matrix(graph: &GraphSheet, doc: &ProjectDocument, warning
             let category_labels =
                 (0..nrows).map(|r| col.row_titles.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("Row {}", r + 1))).collect();
             let series_labels = col.data_sets.iter().map(|d| d.title.clone()).collect();
-            let series_colors = (0..ncols).map(|c| series_color_or_palette(graph, c)).collect();
-            let series_patterns = (0..ncols).map(|c| series_pattern_or_palette(graph, c, ncols)).collect();
+            let series_colors = (0..ncols).map(|c| series_color_or_palette(graph, c, false)).collect();
+            let series_patterns = (0..ncols).map(|c| series_pattern_or_palette(graph, c, ncols, false)).collect();
             let mut counts = vec![vec![None; ncols]; nrows];
             for (r, row_counts) in counts.iter_mut().enumerate() {
                 for (cell_out, ds_col) in row_counts.iter_mut().zip(&col.data_sets) {
@@ -358,27 +358,29 @@ fn extract_contingency_matrix(graph: &GraphSheet, doc: &ProjectDocument, warning
     }
 }
 
-fn series_pattern_or_palette(graph: &GraphSheet, idx: usize, total: usize) -> FillPattern {
-    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let explicit = graph
-        .spec
-        .series
-        .iter()
-        .find(|s| s.data_set_index == idx)
-        .or_else(|| graph.spec.series.get(idx))
-        .map_or(FillPattern::Solid, |s| s.fill_pattern);
-    crate::hatching::resolve_fill_pattern(explicit, graph.spec.palette, idx, total, legacy_v1)
+fn lookup_contingency_series(graph: &GraphSheet, idx: usize, allow_positional_fallback: bool) -> Option<&curvebook_doc::SeriesSpec> {
+    graph.spec.series.iter().find(|s| s.data_set_index == idx).or_else(|| allow_positional_fallback.then(|| graph.spec.series.get(idx)).flatten())
 }
 
-fn series_color_or_palette(graph: &GraphSheet, idx: usize) -> Rgba8 {
-    if let Some(s) = graph.spec.series.iter().find(|s| s.data_set_index == idx).or_else(|| graph.spec.series.get(idx)) {
+fn series_pattern_or_palette(graph: &GraphSheet, idx: usize, total: usize, allow_positional_fallback: bool) -> FillPattern {
+    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let series = lookup_contingency_series(graph, idx, allow_positional_fallback);
+    let explicit = series.map_or(FillPattern::Solid, |s| s.fill_pattern);
+    let slot = series.and_then(|s| s.palette_slot).unwrap_or(idx);
+    crate::hatching::resolve_fill_pattern(explicit, graph.spec.palette, slot, total, legacy_v1)
+}
+
+fn series_color_or_palette(graph: &GraphSheet, idx: usize, allow_positional_fallback: bool) -> Rgba8 {
+    let series = lookup_contingency_series(graph, idx, allow_positional_fallback);
+    if let Some(s) = series {
         match s.gdo {
             GraphicalDataObject::BarWithReplicates { fill_color, .. } | GraphicalDataObject::FloatingBar { fill_color, .. } => return fill_color,
             GraphicalDataObject::ScatterAndLine { marker: Some(m), .. } => return m.fill_color,
             _ => {}
         }
     }
-    graph.spec.palette.color_at(idx)
+    let slot = series.and_then(|s| s.palette_slot).unwrap_or(idx);
+    graph.spec.palette.color_at(slot)
 }
 
 #[cfg(test)]
@@ -429,5 +431,47 @@ mod tests {
             .filter(|p| matches!(p, crate::ScenePrimitive::Path { fill: Some(_), stroke: Some(_), clip: Some(_), .. }))
             .count();
         assert_eq!(bar_rects, 3, "invalid cell must be omitted rather than drawn as a zero bar (expected 3 valid bars, got {bar_rects})");
+    }
+
+    #[test]
+    fn f57_contingency_series_color_and_pattern_respect_palette_slot() {
+        use curvebook_doc::{
+            Cell, ContingencyTable, DataSheet, FigureStyleProfile, FillPattern, GraphKind, GraphSheet, GraphicalDataObject, ReplicateLineMode,
+            SheetId, TableArchetype,
+        };
+        use curvebook_palette::PaletteId;
+
+        use super::{series_color_or_palette, series_pattern_or_palette};
+
+        let mut cont = ContingencyTable::new(2, 2).expect("cont");
+        cont.data_sets[0].cells[0][0] = Cell::number(5.0);
+        cont.data_sets[1].cells[0][0] = Cell::number(7.0);
+        let ds = DataSheet::new(SheetId::new("cont-f57"), "ContF57", TableArchetype::Contingency(cont)).expect("ds");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-f57"), &ds).expect("gs");
+        gs.spec.kind = GraphKind::Contingency;
+        gs.spec.figure_style.profile = FigureStyleProfile::UnifiedV1;
+        gs.spec.set_palette(PaletteId::OkabeIto);
+        gs.spec.series.remove(0); // Only data_set_index = 1 remains at position 0.
+        gs.spec.series[0].palette_slot = Some(4);
+        gs.spec.series[0].fill_pattern = FillPattern::Solid;
+        gs.spec.series[0].gdo =
+            GraphicalDataObject::ScatterAndLine { marker: None, line: None, replicate_lines: ReplicateLineMode::default(), area_fill: None };
+
+        assert_eq!(
+            series_color_or_palette(&gs, 1, false),
+            gs.spec.palette.color_at(4),
+            "contingency series with data_set_index=1 must use palette_slot 4, not 1"
+        );
+        assert_eq!(
+            series_color_or_palette(&gs, 0, false),
+            gs.spec.palette.color_at(0),
+            "unmatched column 0 must not steal data_set_index=1's palette_slot 4"
+        );
+
+        gs.spec.set_palette(PaletteId::MonochromePrint);
+        let want_pat = crate::hatching::resolve_fill_pattern(FillPattern::Solid, gs.spec.palette, 4, 2, false);
+        let wrong_pat = crate::hatching::resolve_fill_pattern(FillPattern::Solid, gs.spec.palette, 1, 2, false);
+        assert_ne!(want_pat, wrong_pat, "MonochromePrint slot 4 and slot 1 should resolve distinct hatch patterns");
+        assert_eq!(series_pattern_or_palette(&gs, 1, 2, false), want_pat, "contingency hatching must use palette_slot 4, not 1");
     }
 }

@@ -303,6 +303,8 @@ fn render_mv_variable_selector(
                     VariableSource::Calculated { formula } => formula.clone(),
                     VariableSource::Entered => String::new(),
                 };
+                state.mv.recode_from.clear();
+                state.mv.recode_to.clear();
             }
         }
         let new_col_lbl = format!("+ {}", tr(tokens.locale, "toolbar.new"));
@@ -361,7 +363,7 @@ fn render_mv_variable_selector(
 /// Keep the selection, and with it the draft, on the same variable when columns were added or removed.
 ///
 /// "New column" is stored as the number after the last column, so it moves with the column count.
-fn follow_moved_columns(ds: &DataSheet, mv: &MultipleVariablesTable, state: &mut MvFormulaStudioState) {
+pub(super) fn follow_moved_columns(ds: &DataSheet, mv: &MultipleVariablesTable, state: &mut MvFormulaStudioState) {
     let same_titles = state.synced_titles.iter().eq(mv.variables.iter().map(|v| &v.title));
     if state.synced_sheet.as_ref() == Some(&ds.id) && same_titles {
         return;
@@ -369,18 +371,40 @@ fn follow_moved_columns(ds: &DataSheet, mv: &MultipleVariablesTable, state: &mut
     let titles: Vec<String> = mv.variables.iter().map(|v| v.title.clone()).collect();
     let before = std::mem::replace(&mut state.synced_titles, titles);
     let added = state.added_title.take();
-    if state.synced_sheet.as_ref() != Some(&ds.id) || before.is_empty() || before.len() == mv.variables.len() {
+    if state.synced_sheet.as_ref() != Some(&ds.id) || before.is_empty() {
         return;
     }
-    let now_at = |column: usize| before.get(column).and_then(|title| state.synced_titles.iter().position(|t| t == title));
-    let previous = now_at(state.prev_selected_col);
+    let unique_moved_pos = |column: usize| -> Option<usize> {
+        let title = before.get(column)?;
+        if title.trim().is_empty() || before.iter().filter(|t| *t == title).count() != 1 {
+            return None;
+        }
+        let mut matches = state.synced_titles.iter().enumerate().filter_map(|(i, t)| (t == title).then_some(i));
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    };
+    if before.len() == mv.variables.len() {
+        if let (Some(old_title), Some(new_title)) = (before.get(state.selected_col), state.synced_titles.get(state.selected_col))
+            && old_title != new_title
+        {
+            if let Some(first) = unique_moved_pos(state.selected_col) {
+                state.selected_col = first;
+                state.synced_col = state.synced_col.map(|_| first);
+            } else if state.title_draft == *old_title {
+                state.title_draft = new_title.clone();
+            }
+            state.eval_cache = None;
+        }
+        return;
+    }
+    let previous = unique_moved_pos(state.prev_selected_col);
     let selected = if state.selected_col == before.len() {
         // The applied column takes over the selection; otherwise the draft is still for a new one.
         let last = state.synced_titles.len().saturating_sub(1);
         let is_added = added.is_some() && state.synced_titles.last() == added.as_ref();
         Some(if is_added { last } else { state.synced_titles.len() })
     } else {
-        now_at(state.selected_col)
+        unique_moved_pos(state.selected_col)
     };
     if let Some(column) = previous {
         state.prev_selected_col = column;
@@ -390,12 +414,17 @@ fn follow_moved_columns(ds: &DataSheet, mv: &MultipleVariablesTable, state: &mut
             state.selected_col = column;
             state.synced_col = state.synced_col.map(|_| column);
         }
-        // The variable is gone, and its draft must not land on another one.
-        None => state.synced_col = None,
+        // The variable is gone or ambiguous by title, and its draft must not land on another one.
+        None => {
+            state.synced_col = None;
+            state.draft_dirty = false;
+            state.formula_draft.clear();
+            state.eval_cache = None;
+        }
     }
 }
 
-fn sync_mv_formula_drafts(ds: &DataSheet, mv: &MultipleVariablesTable, active_col: usize, state: &mut TrailingStudioEguiState) {
+pub(super) fn sync_mv_formula_drafts(ds: &DataSheet, mv: &MultipleVariablesTable, active_col: usize, state: &mut TrailingStudioEguiState) {
     let col_count = mv.variables.len();
     let current_source = mv.variables.get(active_col).map(|v| &v.source);
     let sheet_or_col_changed = state.mv.synced_sheet.as_ref() != Some(&ds.id) || state.mv.synced_col != Some(active_col);
@@ -405,6 +434,10 @@ fn sync_mv_formula_drafts(ds: &DataSheet, mv: &MultipleVariablesTable, active_co
         (None, Some(VariableSource::Entered)) | (None, None) => false,
     };
     if sheet_or_col_changed || (source_changed && !state.mv.draft_dirty) {
+        if sheet_or_col_changed {
+            state.mv.recode_from.clear();
+            state.mv.recode_to.clear();
+        }
         state.mv.synced_sheet = Some(ds.id.clone());
         state.mv.synced_col = Some(active_col);
         state.mv.synced_source = current_source.cloned();

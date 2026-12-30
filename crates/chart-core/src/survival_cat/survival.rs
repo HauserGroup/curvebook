@@ -334,8 +334,8 @@ pub(super) fn extract_km_cohorts(spec: &GraphSpec, doc: &ProjectDocument, warnin
 }
 
 fn km_series_style(spec: &GraphSpec, data_set_idx: usize, fallback_idx: usize) -> KmResolvedStyle {
-    let default_col = spec.palette.color_at(fallback_idx);
     let series = spec.series.iter().find(|s| s.data_set_index == data_set_idx).or_else(|| spec.series.get(fallback_idx));
+    let default_col = spec.palette.color_at(series.and_then(|s| s.palette_slot).unwrap_or(fallback_idx));
     if let Some(s) = series {
         if let GraphicalDataObject::KaplanMeierStep {
             line_color,

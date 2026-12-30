@@ -1,11 +1,12 @@
 //! Apply an existing data table's downstream analysis, graph, and optional layout pipeline
 //! onto one or more already-populated data tables (`sheet.applyPipeline`, `R24.9`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use curvebook_doc::{
-    AxisSpec, DataSheet, ErrorCode, GraphSheet, HookSource, LayoutItem, LayoutSheet, LinkSource, MAX_SHEETS_PER_PROJECT, ProjectDocument,
-    RegressionOverlaySpec, ResultSheet, SheetId, TableArchetype,
+    AnalysisKind, AnalysisSpec, AxisSpec, DataSheet, DescriptiveSpec, ErrorCode, GraphSheet, HookSource, LayoutItem, LayoutSheet, LinkSource,
+    MAX_SHEETS_PER_PROJECT, ProjectDocument, RegressionOverlaySpec, ResultSheet, SheetId, SurvivalAnalysisSpec, TableArchetype, TableKind,
+    TwoGroupMethod,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -23,8 +24,9 @@ use crate::cmd::project::{
     collect_all_sheet_ids, collect_slice_referenced_sheet_ids, plan_external_donor_isolation_remap, recalculate_dirty_with_links_and_warnings,
 };
 use crate::cmd::table::convert::{
-    ConversionColPlan, GraphRemapContext, SourceRemapMeta, derive_transform_output_col_plan, predicted_transform_output_kind,
-    remap_analysis_spec_for_conversion, remap_graph_spec_for_conversion,
+    ConversionColPlan, GraphRemapContext, POISON_COL_SENTINEL, RowMap, SourceRemapMeta, derive_transform_output_col_plan,
+    graph_references_sheet_or_results, predicted_transform_output_kind, remap_analysis_spec_for_conversion,
+    remap_dependents_for_row_edit_with_source, remap_graph_spec_for_conversion, remap_layout_live_tables_for_col_plan,
 };
 use crate::{CommandOutcome, EngineError};
 
@@ -306,18 +308,333 @@ struct AppliedResultsContext<'a> {
     donor_meta: &'a SourceRemapMeta,
 }
 
+struct ReconciledPipelinePlans {
+    sheet_plans: Vec<(SheetId, ConversionColPlan, SourceRemapMeta)>,
+    renumbered_results: Vec<(SheetId, Vec<usize>, bool, BTreeSet<String>)>,
+}
+
+fn extract_plan_col_mapping(plan: &ConversionColPlan, sheet_id: &SheetId, meta: &SourceRemapMeta) -> Vec<usize> {
+    let mut scratch_warnings = Vec::new();
+    (0..plan.cols.len())
+        .map(|c| {
+            let Ok(mut probe) =
+                AnalysisSpec::new(SheetId::new("__probe"), sheet_id.clone(), AnalysisKind::DescriptiveStats(DescriptiveSpec::default()))
+            else {
+                return POISON_COL_SENTINEL;
+            };
+            probe.selected_data_sets = vec![c];
+            match remap_analysis_spec_for_conversion(&mut probe, sheet_id, plan, meta, &mut scratch_warnings) {
+                Ok(()) => probe.selected_data_sets.first().copied().unwrap_or(POISON_COL_SENTINEL),
+                Err(_) => POISON_COL_SENTINEL,
+            }
+        })
+        .collect()
+}
+
+fn plan_mapping_is_identity(mapping: &[usize], converted_col_count: usize) -> bool {
+    mapping.len() == converted_col_count && mapping.iter().enumerate().all(|(i, &m)| i == m)
+}
+
+fn result_numbers_values_by_column(spec: &AnalysisSpec, plan: &ConversionColPlan, meta: &SourceRemapMeta) -> bool {
+    let is_variables_table = plan.target_table_kind == TableKind::MultipleVariables;
+    match &spec.kind {
+        AnalysisKind::NonlinearRegression(fit) => fit.plot_distribution.is_none() && !is_variables_table,
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { .. }) => false,
+        AnalysisKind::Survival(_) | AnalysisKind::CompetingRisks(_) => !is_variables_table,
+        AnalysisKind::TwoGroupComparison(two) if is_variables_table => {
+            let is_one_sample = matches!(
+                two.method,
+                TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::OneSampleRatioT { .. }
+            );
+            if is_one_sample {
+                return true;
+            }
+            let is_numeric = |column: &usize| meta.mv_numeric_cols.contains(column);
+            let all: Vec<usize> = (0..plan.cols.len()).collect();
+            let analysed = if spec.selected_data_sets.is_empty() { &all } else { &spec.selected_data_sets };
+            two.mv_group_column.is_none() && two.mv_response_column.is_none() && analysed.iter().all(is_numeric)
+        }
+        _ => true,
+    }
+}
+
+fn archetype_row_titles(arch: &TableArchetype) -> &[String] {
+    match arch {
+        TableArchetype::Grouped(t) => &t.row_titles,
+        TableArchetype::Contingency(t) => &t.row_titles,
+        TableArchetype::Xy(t) => &t.row_titles,
+        TableArchetype::Column(t) => &t.row_titles,
+        TableArchetype::Survival(t) => &t.row_titles,
+        TableArchetype::PartsOfWhole(t) => &t.slice_labels,
+        TableArchetype::MultipleVariables(t) => &t.row_titles,
+        TableArchetype::Nested(t) => &t.row_titles,
+    }
+}
+
+fn display_row_label(raw: &str, index: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() { format!("row {index}") } else { trimmed.to_owned() }
+}
+
+/// Build an ordered sequence of [`RowMap`] steps reconciling row-title reordering and row-count
+/// differences between same-kind `Grouped` or `Contingency` donor and target tables (`F13`).
+fn plan_same_kind_row_maps(donor_ds: &DataSheet, target_ds: &DataSheet) -> (Vec<RowMap>, Vec<String>) {
+    if !matches!(donor_ds.kind(), TableKind::Grouped | TableKind::Contingency) || donor_ds.kind() != target_ds.kind() {
+        return (Vec::new(), Vec::new());
+    }
+    let donor_rows = donor_ds.archetype.row_count();
+    let target_rows = target_ds.archetype.row_count();
+    if donor_rows == 0 {
+        return (Vec::new(), Vec::new());
+    }
+
+    let d_titles = archetype_row_titles(&donor_ds.archetype);
+    let t_titles = archetype_row_titles(&target_ds.archetype);
+    let donor_row_title = |r: usize| d_titles.get(r).map_or("", String::as_str);
+    let target_row_title = |r: usize| t_titles.get(r).map_or("", String::as_str);
+    let norm = |raw: &str| {
+        let trimmed = raw.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_lowercase())
+    };
+
+    let mut donor_counts: HashMap<String, usize> = HashMap::new();
+    for r in 0..donor_rows {
+        if let Some(key) = norm(donor_row_title(r)) {
+            *donor_counts.entry(key).or_insert(0) += 1;
+        }
+    }
+    let mut target_counts: HashMap<String, usize> = HashMap::new();
+    for r in 0..target_rows {
+        if let Some(key) = norm(target_row_title(r)) {
+            *target_counts.entry(key).or_insert(0) += 1;
+        }
+    }
+
+    let mut matched: Vec<Option<usize>> = vec![None; donor_rows];
+    let mut used_target: HashSet<usize> = HashSet::new();
+
+    // Pass 1: unique trimmed case-insensitive row-title match.
+    for (dr, slot) in matched.iter_mut().enumerate() {
+        let Some(key) = norm(donor_row_title(dr)) else {
+            continue;
+        };
+        if donor_counts.get(&key).copied().unwrap_or(0) == 1
+            && target_counts.get(&key).copied().unwrap_or(0) == 1
+            && let Some(tr) =
+                (0..target_rows).find(|&idx| !used_target.contains(&idx) && norm(target_row_title(idx)).as_deref() == Some(key.as_str()))
+        {
+            *slot = Some(tr);
+            used_target.insert(tr);
+        }
+    }
+
+    // Pass 2: positional fallback for unmatched donor rows whose positional target index is free.
+    let mut fallback_pairs: Vec<(usize, String, String)> = Vec::new();
+    for (dr, slot) in matched.iter_mut().enumerate() {
+        if slot.is_some() {
+            continue;
+        }
+        if dr < target_rows && !used_target.contains(&dr) {
+            *slot = Some(dr);
+            used_target.insert(dr);
+            let d_raw = donor_row_title(dr);
+            let t_raw = target_row_title(dr);
+            if norm(d_raw).is_some() || norm(t_raw).is_some() {
+                fallback_pairs.push((dr, display_row_label(d_raw, dr), display_row_label(t_raw, dr)));
+            }
+        }
+    }
+
+    let mut warnings = Vec::new();
+    if !fallback_pairs.is_empty() {
+        let mapped: Vec<String> = fallback_pairs.into_iter().map(|(idx, src, dst)| format!("`{src}` -> `{dst}` (row {idx})")).collect();
+        warnings.push(format!(
+            "{} table `{}`: fell back to positional row matching because source row title(s) had no unique match in target: {}",
+            target_ds.kind().label(),
+            target_ds.id.as_str(),
+            mapped.join(", ")
+        ));
+    }
+
+    let unmatched_donor: Vec<String> =
+        matched.iter().enumerate().filter(|(_, m)| m.is_none()).map(|(dr, _)| display_row_label(donor_row_title(dr), dr)).collect();
+    let added_target: Vec<String> =
+        (0..target_rows).filter(|tr| !used_target.contains(tr)).map(|tr| display_row_label(target_row_title(tr), tr)).collect();
+    if donor_rows != target_rows || !unmatched_donor.is_empty() {
+        let mut details = Vec::new();
+        if !added_target.is_empty() {
+            let listed: Vec<String> = added_target.into_iter().map(|t| format!("`{t}`")).collect();
+            details.push(format!("added: {}", listed.join(", ")));
+        }
+        if !unmatched_donor.is_empty() {
+            let listed: Vec<String> = unmatched_donor.into_iter().map(|t| format!("`{t}`")).collect();
+            details.push(format!("unmatched: {}", listed.join(", ")));
+        }
+        let suffix = if details.is_empty() { String::new() } else { format!(" ({})", details.join("; ")) };
+        warnings.push(format!(
+            "{} table `{}`: row count changed from {donor_rows} to {target_rows}{suffix}",
+            target_ds.kind().label(),
+            target_ds.id.as_str()
+        ));
+    }
+
+    let mut steps: Vec<RowMap> = Vec::new();
+    let deleted_rows_sorted: Vec<usize> = matched.iter().enumerate().filter_map(|(dr, m)| m.is_none().then_some(dr)).collect();
+    if !deleted_rows_sorted.is_empty() {
+        steps.push(RowMap::Delete { deleted_rows_sorted, old_rows: donor_rows });
+    }
+    let surviving: Vec<usize> = matched.into_iter().flatten().collect();
+    let surviving_count = surviving.len();
+    if surviving_count < target_rows {
+        steps.push(RowMap::Insert { start_row: surviving_count, count: target_rows - surviving_count, old_rows: surviving_count });
+    }
+    if target_rows > 0 {
+        let mut inv_perm = Vec::with_capacity(target_rows);
+        inv_perm.extend_from_slice(&surviving);
+        for tr in 0..target_rows {
+            if !used_target.contains(&tr) {
+                inv_perm.push(tr);
+            }
+        }
+        if inv_perm.len() == target_rows && inv_perm.iter().enumerate().any(|(i, &dst)| i != dst) {
+            steps.push(RowMap::Permute { inv_perm });
+        }
+    }
+    (steps, warnings)
+}
+
+/// Apply `row_maps` strictly to the newly created `(result_ids, graph_ids, layout_ids)` for
+/// `target_ds` so pre-existing sheets on `target_ds` are never disturbed (`F13`, `F35`, `F50`).
+fn apply_row_maps_to_created_sheets(
+    doc: &mut ProjectDocument,
+    donor_ds: &DataSheet,
+    target_ds: &DataSheet,
+    created: (&[String], &[String], &[String]),
+    tabless_transform_data: &HashMap<SheetId, DataSheet>,
+    row_maps: &[RowMap],
+    warnings: &mut Vec<String>,
+) -> Result<(), EngineError> {
+    let (result_ids, graph_ids, layout_ids) = created;
+    if row_maps.is_empty() || (result_ids.is_empty() && graph_ids.is_empty() && layout_ids.is_empty()) {
+        return Ok(());
+    }
+    let mut scoped = ProjectDocument::new("scoped-row-remap")?;
+    scoped.data_sheets.push(target_ds.clone());
+    let mut seeded_tabless: HashSet<SheetId> = HashSet::new();
+    for rid in result_ids.iter().map(|s| SheetId::new(s.as_str())) {
+        if let Some(rs) = doc.result_sheet(&rid) {
+            let mut cloned = rs.clone();
+            if cloned.analyzable_data.is_none()
+                && let Some(donor_data) = tabless_transform_data.get(&rid)
+            {
+                cloned.analyzable_data = Some(donor_data.clone());
+                seeded_tabless.insert(rid);
+            }
+            scoped.result_sheets.push(cloned);
+        }
+    }
+    for gid in graph_ids.iter().map(|s| SheetId::new(s.as_str())) {
+        if let Some(gs) = doc.graph_sheet(&gid) {
+            scoped.graph_sheets.push(gs.clone());
+        }
+    }
+    for lid in layout_ids.iter().map(|s| SheetId::new(s.as_str())) {
+        if let Some(ls) = doc.layout_sheet(&lid) {
+            scoped.layout_sheets.push(ls.clone());
+        }
+    }
+    let donor_row_titles = archetype_row_titles(&donor_ds.archetype).to_vec();
+    for row_map in row_maps {
+        let root_meta =
+            matches!(row_map, RowMap::Delete { .. }).then(|| (target_ds.kind(), target_ds.archetype.column_count(), donor_row_titles.clone()));
+        remap_dependents_for_row_edit_with_source(&mut scoped, &target_ds.id, root_meta, row_map, warnings)?;
+    }
+    for mut rs in scoped.result_sheets {
+        if seeded_tabless.contains(&rs.id) {
+            rs.analyzable_data = None;
+        }
+        if let Some(slot) = doc.result_sheet_mut(&rs.id) {
+            *slot = rs;
+        }
+    }
+    for gs in scoped.graph_sheets {
+        if let Some(slot) = doc.graph_sheet_mut(&gs.id) {
+            *slot = gs;
+        }
+    }
+    for ls in scoped.layout_sheets {
+        if let Some(slot) = doc.layout_sheet_mut(&ls.id) {
+            *slot = ls;
+        }
+    }
+    Ok(())
+}
+
+/// Remap `LayoutItem::LiveTable::selected_cols` on newly created `layout_ids` across all
+/// reconciled source and genuinely tab-less transform column plans (`F35`, `F50`).
+fn reconcile_applied_layouts(
+    doc: &mut ProjectDocument,
+    target_ds: &DataSheet,
+    result_ids: &[String],
+    layout_ids: &[String],
+    reconciled: &ReconciledPipelinePlans,
+    tabless_transform_data: &HashMap<SheetId, DataSheet>,
+    warnings: &mut Vec<String>,
+) -> Result<(), EngineError> {
+    if layout_ids.is_empty() || reconciled.sheet_plans.is_empty() {
+        return Ok(());
+    }
+    let mut scoped = ProjectDocument::new("scoped-layout-col-remap")?;
+    scoped.data_sheets.push(target_ds.clone());
+    for rid in result_ids.iter().map(|s| SheetId::new(s.as_str())) {
+        if let Some(rs) = doc.result_sheet(&rid) {
+            let mut cloned = rs.clone();
+            if cloned.analyzable_data.is_none()
+                && let Some(donor_data) = tabless_transform_data.get(&rid)
+            {
+                cloned.analyzable_data = Some(donor_data.clone());
+            }
+            scoped.result_sheets.push(cloned);
+        }
+    }
+    for lid in layout_ids.iter().map(|s| SheetId::new(s.as_str())) {
+        if let Some(ls) = doc.layout_sheet(&lid) {
+            scoped.layout_sheets.push(ls.clone());
+        }
+    }
+    for (plan_sheet_id, plan, meta) in &reconciled.sheet_plans {
+        let override_ds = if *plan_sheet_id == target_ds.id || plan.target_table_kind == target_ds.kind() {
+            Some(target_ds)
+        } else {
+            tabless_transform_data.get(plan_sheet_id)
+        };
+        remap_layout_live_tables_for_col_plan(&mut scoped, plan_sheet_id, plan, meta, override_ds, warnings);
+    }
+    for ls in scoped.layout_sheets {
+        if let Some(slot) = doc.layout_sheet_mut(&ls.id) {
+            *slot = ls;
+        }
+    }
+    Ok(())
+}
+
 fn reconcile_applied_results(
     doc: &mut ProjectDocument,
     result_ids: &[String],
     ctx: &AppliedResultsContext<'_>,
+    defer_target_validation: bool,
     all_dirty_seeds: &mut Vec<SheetId>,
     warnings: &mut Vec<String>,
-) -> Result<(), EngineError> {
+) -> Result<ReconciledPipelinePlans, EngineError> {
     let target_data_id = &ctx.target_ds.id;
     let reverse_result_map: HashMap<SheetId, &ResultSheet> =
         ctx.donor_results.iter().filter_map(|dr| ctx.id_map.get(&dr.id).map(|new_id| (new_id.clone(), dr))).collect();
-    let mut sheet_plans: HashMap<SheetId, (ConversionColPlan, SourceRemapMeta)> =
+    let mut sheet_plans_map: HashMap<SheetId, (ConversionColPlan, SourceRemapMeta)> =
         HashMap::from([(target_data_id.clone(), (ctx.col_plan.clone(), ctx.donor_meta.clone()))]);
+    let mut sheet_plans_order: Vec<(SheetId, ConversionColPlan, SourceRemapMeta)> =
+        vec![(target_data_id.clone(), ctx.col_plan.clone(), ctx.donor_meta.clone())];
+    let mut plan_mappings: HashMap<SheetId, Vec<usize>> = HashMap::new();
+    let mut renumbered_results: Vec<(SheetId, Vec<usize>, bool, BTreeSet<String>)> = Vec::new();
 
     for created_res_str in result_ids {
         let created_res_id = SheetId::new(created_res_str.as_str());
@@ -331,7 +648,7 @@ fn reconcile_applied_results(
 
         let old_spec_snapshot = updated_spec.clone();
         if let Some(src_id) = updated_spec.source_sheet_id.clone()
-            && let Some((src_plan, src_meta)) = sheet_plans.get(&src_id).cloned()
+            && let Some((src_plan, src_meta)) = sheet_plans_map.get(&src_id).cloned()
         {
             if let Err(reason) = remap_analysis_spec_for_conversion(&mut updated_spec, &src_id, &src_plan, &src_meta, warnings) {
                 return Err(bad_input(format!(
@@ -341,16 +658,29 @@ fn reconcile_applied_results(
                 ))
                 .with_remediation("Check that the target table contains all columns referenced by the donor analysis."));
             }
-            if src_id == *target_data_id {
+            if src_id == *target_data_id && !defer_target_validation {
                 validate_and_resolve_spec_for_sheet(ctx.target_ds, &mut updated_spec, None)?;
             }
+            let src_mapping = plan_mappings.entry(src_id.clone()).or_insert_with(|| extract_plan_col_mapping(&src_plan, &src_id, &src_meta)).clone();
+            let has_analyzable = reverse_result_map.get(&created_res_id).is_some_and(|dr| dr.analyzable_data.is_some())
+                || matches!(updated_spec.kind, AnalysisKind::Transform(_));
+            if !plan_mapping_is_identity(&src_mapping, src_plan.converted_col_count)
+                && result_numbers_values_by_column(&old_spec_snapshot, &src_plan, &src_meta)
+            {
+                let per_dataset_keys = reverse_result_map
+                    .get(&created_res_id)
+                    .map(|dr| curvebook_doc::remap::per_dataset_only_scalar_keys_for_result(dr))
+                    .unwrap_or_default();
+                renumbered_results.push((created_res_id.clone(), src_mapping, !has_analyzable, per_dataset_keys));
+            }
             if let Some(donor_rs) = reverse_result_map.get(&created_res_id)
-                && let Some(ref az) = donor_rs.analyzable_data
+                && has_analyzable
             {
                 let out_kind = predicted_transform_output_kind(&updated_spec, src_plan.target_table_kind);
-                let out_meta = SourceRemapMeta::from_data_sheet(az);
+                let out_meta = donor_rs.analyzable_data.as_ref().map_or_else(|| src_meta.clone(), SourceRemapMeta::from_data_sheet);
                 if let Some(derived_plan) = derive_transform_output_col_plan(&old_spec_snapshot, &updated_spec, &src_plan, &src_meta, out_kind) {
-                    sheet_plans.insert(created_res_id.clone(), (derived_plan, out_meta));
+                    sheet_plans_map.insert(created_res_id.clone(), (derived_plan.clone(), out_meta.clone()));
+                    sheet_plans_order.push((created_res_id.clone(), derived_plan, out_meta));
                 }
             }
         }
@@ -372,7 +702,110 @@ fn reconcile_applied_results(
         }
         all_dirty_seeds.push(created_res_id);
     }
-    Ok(())
+    Ok(ReconciledPipelinePlans { sheet_plans: sheet_plans_order, renumbered_results })
+}
+
+struct AppliedGraphsContext<'a> {
+    donor_ds: &'a DataSheet,
+    donor_cols: usize,
+    donor_graphs: &'a [GraphSheet],
+    donor_graph_templates: &'a HashMap<SheetId, (bool, Option<RegressionOverlaySpec>, Option<curvebook_doc::SeriesSpec>)>,
+    target_ds: &'a DataSheet,
+    id_map: &'a BTreeMap<SheetId, SheetId>,
+    reconciled: &'a ReconciledPipelinePlans,
+    reset_manual_axis_limits: bool,
+}
+
+fn reconcile_applied_graphs(
+    doc: &mut ProjectDocument,
+    graph_ids: &[String],
+    ctx: &AppliedGraphsContext<'_>,
+    all_dirty_seeds: &mut Vec<SheetId>,
+    warnings: &mut Vec<String>,
+) {
+    let target_data_id = &ctx.target_ds.id;
+    let target_cols = ctx.target_ds.archetype.column_count();
+    let reverse_graph_map: HashMap<SheetId, SheetId> =
+        ctx.donor_graphs.iter().filter_map(|dg| ctx.id_map.get(&dg.id).map(|new_id| (new_id.clone(), dg.id.clone()))).collect();
+
+    for created_graph_str in graph_ids {
+        let created_graph_id = SheetId::new(created_graph_str.as_str());
+        let donor_graph_id = reverse_graph_map.get(&created_graph_id).cloned();
+        let template_info = donor_graph_id.as_ref().and_then(|dgid| ctx.donor_graph_templates.get(dgid));
+
+        let mut graph_hooks = Vec::new();
+        let result_sheets = &doc.result_sheets;
+        if let Some(gs) = doc.graph_sheets.iter_mut().find(|g| g.id == created_graph_id) {
+            gs.spec.point_overrides.clear();
+            for (plan_sheet_id, plan, meta) in &ctx.reconciled.sheet_plans {
+                if graph_references_sheet_or_results(&gs.spec, plan_sheet_id, result_sheets) {
+                    let graph_ctx = GraphRemapContext { converted_bounds: None, result_sheets, source_row_count: meta.row_count };
+                    remap_graph_spec_for_conversion(&mut gs.spec, plan_sheet_id, plan, &graph_ctx, warnings, &created_graph_id);
+                }
+            }
+            for (res_id, col_mapping, is_non_transform, _) in &ctx.reconciled.renumbered_results {
+                if !*is_non_transform {
+                    continue;
+                }
+                for s in &mut gs.spec.series {
+                    if s.source_sheet_id == *res_id
+                        && let Some(&mapped) = col_mapping.get(s.data_set_index)
+                    {
+                        s.data_set_index = mapped;
+                    }
+                }
+            }
+
+            // Extend series when the target structured table has more datasets than the donor.
+            if !matches!(ctx.target_ds.archetype, TableArchetype::MultipleVariables(_))
+                && target_cols > ctx.donor_cols
+                && let Some((true, uniform_ov, sample_series)) = template_info
+            {
+                let remapped_ov = uniform_ov.as_ref().map(|ov| {
+                    let mut cloned_ov = ov.clone();
+                    if let Some(mapped_res) = ctx.id_map.get(&cloned_ov.result_sheet_id) {
+                        cloned_ov.result_sheet_id = mapped_res.clone();
+                    }
+                    cloned_ov
+                });
+                for extra_col in 0..target_cols {
+                    if gs.spec.series.iter().any(|s| s.source_sheet_id == *target_data_id && s.data_set_index == extra_col) {
+                        continue;
+                    }
+                    let mut extra = default_series_like(&gs.spec, extra_col);
+                    extra.source_sheet_id = target_data_id.clone();
+                    if let Some(sample) = sample_series {
+                        extra.y_error_bars = sample.y_error_bars;
+                        extra.x_error_bars = sample.x_error_bars;
+                        extra.show_raw_data = sample.show_raw_data;
+                    }
+                    if let Some(ref ov) = remapped_ov {
+                        extra.regression_overlay = Some(ov.clone());
+                    }
+                    gs.spec.series.push(extra);
+                }
+            }
+
+            if ctx.reset_manual_axis_limits {
+                reset_axis_manual_limits(&mut gs.spec.x_axis, "X", &created_graph_id, warnings);
+                reset_axis_manual_limits(&mut gs.spec.y_axis, "Y", &created_graph_id, warnings);
+                if let Some(ref mut y2) = gs.spec.y2_axis {
+                    reset_axis_manual_limits(y2, "Y2", &created_graph_id, warnings);
+                }
+            }
+            graph_hooks = gs.spec.inline_hooks();
+        }
+
+        warn_missing_info_hooks(
+            &graph_hooks,
+            &format!("Graph `{}`", created_graph_id.as_str()),
+            ctx.donor_ds.info_sheet_id.as_ref(),
+            ctx.target_ds.info_sheet_id.as_ref(),
+            doc,
+            warnings,
+        );
+        all_dirty_seeds.push(created_graph_id);
+    }
 }
 
 struct ApplyPipelineFlags {
@@ -415,7 +848,18 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
         resolve_apply_pipeline_flags(&parsed)?;
 
     let external_donor = match parsed.donor_path.as_deref() {
-        Some(donor_path) => Some(ctx.session.path_policy.open_donor_document_via_policy(donor_path)?),
+        Some(donor_path) => {
+            let (mut ext_doc, ext_warnings) = ctx.session.path_policy.open_donor_document_via_policy(donor_path)?;
+            if ext_doc.info_sheets.is_empty() && !ctx.session.doc.info_sheets.is_empty() {
+                let mut reserved = collect_all_sheet_ids(&ctx.session.doc);
+                reserved.extend(collect_all_sheet_ids(&ext_doc));
+                let sentinel = crate::cmd::project::next_collision_free_sheet_id(&SheetId::new("unresolved-info"), &mut reserved)?;
+                curvebook_doc::remap::pin_unscoped_info_hooks_with_id(&mut ext_doc, &sentinel);
+            } else {
+                curvebook_doc::pin_unscoped_info_hooks_in_document(&mut ext_doc);
+            }
+            Some((ext_doc, ext_warnings))
+        }
         None => None,
     };
 
@@ -504,7 +948,6 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
 
     for target_ds in &target_sheets {
         let target_data_id = target_ds.id.clone();
-        let target_cols = target_ds.archetype.column_count();
         let title_naming = match clean_prefix {
             Some(p) => TitleNaming::Prefix(p),
             None => TitleNaming::Suffix(&target_ds.title),
@@ -534,6 +977,8 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
         let (col_plan, plan_warnings) = ConversionColPlan::between_same_kind_sheets(&donor_ds, target_ds);
         let donor_meta = SourceRemapMeta::from_data_sheet(&donor_ds);
         warnings.extend(plan_warnings);
+        let (row_maps, row_plan_warnings) = plan_same_kind_row_maps(&donor_ds, target_ds);
+        warnings.extend(row_plan_warnings);
 
         let id_prefix = target_data_id.as_str();
         let result_ids = if apply_analyses && !donor_results.is_empty() {
@@ -543,7 +988,7 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
             Vec::new()
         };
 
-        reconcile_applied_results(
+        let reconciled = reconcile_applied_results(
             doc,
             &result_ids,
             &AppliedResultsContext {
@@ -554,86 +999,69 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
                 col_plan: &col_plan,
                 donor_meta: &donor_meta,
             },
+            !row_maps.is_empty(),
             &mut all_dirty_seeds,
             &mut warnings,
         )?;
 
-        // Track donor_graph_id -> new_graph_id so we can inspect series template metadata.
         let graph_ids = if apply_graphs && !donor_graphs.is_empty() {
             clone_downstream_graphs_from_slice(doc, &donor_graphs, &mut id_map, isolation_map.as_ref(), &mut reserved, id_prefix, title_naming)?
         } else {
             Vec::new()
         };
 
-        let reverse_graph_map: HashMap<SheetId, SheetId> =
-            donor_graphs.iter().filter_map(|dg| id_map.get(&dg.id).map(|new_id| (new_id.clone(), dg.id.clone()))).collect();
+        reconcile_applied_graphs(
+            doc,
+            &graph_ids,
+            &AppliedGraphsContext {
+                donor_ds: &donor_ds,
+                donor_cols,
+                donor_graphs: &donor_graphs,
+                donor_graph_templates: &donor_graph_templates,
+                target_ds,
+                id_map: &id_map,
+                reconciled: &reconciled,
+                reset_manual_axis_limits,
+            },
+            &mut all_dirty_seeds,
+            &mut warnings,
+        );
 
-        for created_graph_str in &graph_ids {
-            let created_graph_id = SheetId::new(created_graph_str.as_str());
-            let donor_graph_id = reverse_graph_map.get(&created_graph_id).cloned();
-            let template_info = donor_graph_id.as_ref().and_then(|dgid| donor_graph_templates.get(dgid));
+        let layout_ids = if apply_layouts && !donor_layouts.is_empty() {
+            clone_downstream_layouts_from_slice(doc, &donor_layouts, &id_map, isolation_map.as_ref(), &mut reserved, id_prefix, title_naming)?
+        } else {
+            Vec::new()
+        };
 
-            let mut graph_hooks = Vec::new();
-            let doc_results_snapshot = if doc.graph_sheet(&created_graph_id).is_some_and(|g| !g.spec.comparisons.is_empty()) {
-                doc.result_sheets.clone()
-            } else {
-                Vec::new()
-            };
-            if let Some(gs) = doc.graph_sheet_mut(&created_graph_id) {
-                gs.spec.point_overrides.clear();
-                let graph_ctx =
-                    GraphRemapContext { converted_bounds: None, result_sheets: &doc_results_snapshot, source_row_count: donor_meta.row_count };
-                remap_graph_spec_for_conversion(&mut gs.spec, &target_data_id, &col_plan, &graph_ctx, &mut warnings, &created_graph_id);
+        let tabless_transform_data: HashMap<SheetId, DataSheet> = donor_results
+            .iter()
+            .filter(|dr| dr.tabs.is_empty() && dr.scalars.is_empty())
+            .filter_map(|dr| {
+                let new_id = id_map.get(&dr.id)?.clone();
+                Some((new_id, dr.analyzable_data.clone()?))
+            })
+            .collect();
 
-                // Extend series when the target structured table has more datasets than the donor.
-                if !matches!(target_ds.archetype, TableArchetype::MultipleVariables(_))
-                    && target_cols > donor_cols
-                    && let Some((true, uniform_ov, sample_series)) = template_info
-                {
-                    let remapped_ov = uniform_ov.as_ref().map(|ov| {
-                        let mut cloned_ov = ov.clone();
-                        if let Some(mapped_res) = id_map.get(&cloned_ov.result_sheet_id) {
-                            cloned_ov.result_sheet_id = mapped_res.clone();
-                        }
-                        cloned_ov
-                    });
-                    for extra_col in 0..target_cols {
-                        if gs.spec.series.iter().any(|s| s.source_sheet_id == target_data_id && s.data_set_index == extra_col) {
-                            continue;
-                        }
-                        let mut extra = default_series_like(&gs.spec, extra_col);
-                        extra.source_sheet_id = target_data_id.clone();
-                        if let Some(sample) = sample_series {
-                            extra.y_error_bars = sample.y_error_bars;
-                            extra.x_error_bars = sample.x_error_bars;
-                            extra.show_raw_data = sample.show_raw_data;
-                        }
-                        if let Some(ref ov) = remapped_ov {
-                            extra.regression_overlay = Some(ov.clone());
-                        }
-                        gs.spec.series.push(extra);
-                    }
-                }
+        reconcile_applied_layouts(doc, target_ds, &result_ids, &layout_ids, &reconciled, &tabless_transform_data, &mut warnings)?;
 
-                if reset_manual_axis_limits {
-                    reset_axis_manual_limits(&mut gs.spec.x_axis, "X", &created_graph_id, &mut warnings);
-                    reset_axis_manual_limits(&mut gs.spec.y_axis, "Y", &created_graph_id, &mut warnings);
-                    if let Some(ref mut y2) = gs.spec.y2_axis {
-                        reset_axis_manual_limits(y2, "Y2", &created_graph_id, &mut warnings);
-                    }
-                }
-                graph_hooks = gs.spec.inline_hooks();
-            }
-
-            warn_missing_info_hooks(
-                &graph_hooks,
-                &format!("Graph `{}`", created_graph_id.as_str()),
-                donor_ds.info_sheet_id.as_ref(),
-                target_ds.info_sheet_id.as_ref(),
+        if !row_maps.is_empty() {
+            apply_row_maps_to_created_sheets(
                 doc,
+                &donor_ds,
+                target_ds,
+                (&result_ids, &graph_ids, &layout_ids),
+                &tabless_transform_data,
+                &row_maps,
                 &mut warnings,
-            );
-            all_dirty_seeds.push(created_graph_id);
+            )?;
+            for created_res_str in &result_ids {
+                let created_res_id = SheetId::new(created_res_str.as_str());
+                if let Some(rs) = doc.result_sheet_mut(&created_res_id)
+                    && rs.analysis.source_sheet_id.as_ref() == Some(&target_data_id)
+                {
+                    validate_and_resolve_spec_for_sheet(target_ds, &mut rs.analysis, None)?;
+                }
+            }
         }
 
         let replaced_graph_ids = if replace_uninitialized_graphs && !graph_ids.is_empty() {
@@ -643,11 +1071,11 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
             Vec::new()
         };
 
-        let layout_ids = if apply_layouts && !donor_layouts.is_empty() {
-            clone_downstream_layouts_from_slice(doc, &donor_layouts, &id_map, isolation_map.as_ref(), &mut reserved, id_prefix, title_naming)?
-        } else {
-            Vec::new()
-        };
+        for (res_id, col_mapping, _, per_dataset_keys) in &reconciled.renumbered_results {
+            curvebook_doc::remap::renumber_result_quotes_with_keys(doc, res_id, per_dataset_keys, |number| {
+                col_mapping.get(number).copied().unwrap_or(number)
+            });
+        }
 
         all_created_results.extend(result_ids.iter().cloned());
         all_created_graphs.extend(graph_ids.iter().cloned());
@@ -691,4 +1119,58 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
     outcome.warnings.extend(warnings);
     recalc.attach_to_outcome(&mut outcome, link_warnings);
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod f13_tests {
+    use curvebook_doc::{AnalysisKind, MultiplicityMethod, ResultStatus, SheetId};
+    use serde_json::json;
+
+    use crate::Session;
+
+    #[test]
+    fn f13_apply_pipeline_renumbers_result_quotes_remaps_grouped_rows_and_transform_graphs() {
+        // 1. Renumbers `{{result:r1:0:Mean}}` and remaps graphs plotted on derived transform ResultSheets.
+        let mut s = Session::new();
+        s.execute("table.importCsv", json!({ "sheet_id": "d1", "archetype": "column", "csv": "A,B\n10,100\n12,102\n14,104\n" })).unwrap();
+        s.execute("stats.run", json!({ "sheet_id": "r1", "source_sheet_id": "d1", "kind": "descriptive_stats" })).unwrap();
+        s.execute("transform.run", json!({ "sheet_id": "tx1", "source_sheet_id": "d1", "kind": "normalize" })).unwrap();
+        s.execute("graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "tx1", "kind": "column", "title": "A={{result:r1:0:Mean}}" })).unwrap();
+        // Plot only column 0 ("A") on the derived transform graph.
+        let mut doc = s.document().clone();
+        doc.graph_sheet_mut(&SheetId::new("g1")).unwrap().spec.series.truncate(1);
+        let mut s = Session::from_document(doc);
+
+        s.execute("table.importCsv", json!({ "sheet_id": "d2", "archetype": "column", "csv": "B,A\n200,20\n202,22\n204,24\n" })).unwrap();
+        let out = s.execute("sheet.applyPipeline", json!({ "donor_sheet_id": "d1", "sheet_id": "d2" })).unwrap();
+        let new_r1 = out.payload["result_sheet_ids"][0].as_str().unwrap();
+        let new_g1 = SheetId::new(out.payload["graph_sheet_ids"][0].as_str().unwrap());
+        let gs = s.document().graph_sheet(&new_g1).unwrap();
+        assert_eq!(gs.spec.title, format!("A={{{{result:{new_r1}:1:Mean}}}}"), "result quote must renumber 0 -> 1 for reordered A");
+        assert_eq!(gs.spec.series[0].data_set_index, 1, "derived transform graph series must remap 0 -> 1 for reordered A");
+
+        // 2. Grouped target with reordered rows + extra row remaps FactorialAnova row Dunnett control.
+        let mut sg = Session::new();
+        sg.execute(
+            "table.importCsv",
+            json!({ "sheet_id": "gd1", "archetype": "grouped", "replicates": 2, "has_row_titles": true, "csv": ",T1,T1,T2,T2\nCtrl,1,2,3,4\nHigh,10,12,14,16\n" }),
+        )
+        .unwrap();
+        sg.execute(
+            "stats.run",
+            json!({ "sheet_id": "fa1", "source_sheet_id": "gd1", "kind": "factorial_anova", "control_factor": 0, "multiplicity": "dunnett", "control_column": 0 }),
+        )
+        .unwrap();
+        sg.execute(
+            "table.importCsv",
+            json!({ "sheet_id": "gd2", "archetype": "grouped", "replicates": 2, "has_row_titles": true, "csv": ",T1,T1,T2,T2\nHigh,10,12,14,16\nMid,5,6,7,8\nCtrl,1,2,3,4\n" }),
+        )
+        .unwrap();
+        let gout = sg.execute("sheet.applyPipeline", json!({ "donor_sheet_id": "gd1", "sheet_id": "gd2" })).unwrap();
+        let new_fa = SheetId::new(gout.payload["result_sheet_ids"][0].as_str().unwrap());
+        let rs = sg.document().result_sheet(&new_fa).unwrap();
+        assert_eq!(rs.status, ResultStatus::UpToDate);
+        let AnalysisKind::FactorialAnova(spec) = &rs.analysis.kind else { panic!("expected FactorialAnova") };
+        assert_eq!(spec.multiplicity.method, MultiplicityMethod::Dunnett { control_column: 2 }, "Ctrl moved from row 0 to row 2");
+    }
 }

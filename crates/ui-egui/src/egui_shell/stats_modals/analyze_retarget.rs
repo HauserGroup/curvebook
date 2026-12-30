@@ -8,7 +8,7 @@ use crate::dialogs_canvas::{ActiveDialog, DuplicateChoice, subcolumn_mode_label}
 use crate::egui_shell::AnalyzePickerIntent;
 use crate::egui_shell::form_ctx::{FormCtx, RadioItem};
 use crate::egui_shell::inspect_bridge::ModalCaptureReport;
-use crate::egui_shell::stat_anova_modal::{ClippedTextSpec, column_titles_for_draft, render_clipped_text};
+use crate::egui_shell::stat_anova_modal::{ClippedTextSpec, column_titles_for_draft, render_clipped_text, xy_with_x_column_titles};
 use crate::egui_shell::ui_kit::ModalShellSpec;
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::i18n::{normalize_locale, table_kind_label, tr};
@@ -153,7 +153,13 @@ pub fn render_change_data_analyzed_modal(
             }
 
             if let Some(target_id) = &cd.selected_target_id {
-                let titles = column_titles_for_draft(doc, Some(target_id));
+                let is_mv_analysis = cd
+                    .result_sheet_id
+                    .as_ref()
+                    .and_then(|rid| doc.result_sheet(rid))
+                    .is_some_and(|rs| matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::Multivariate(_)));
+                let titles =
+                    if is_mv_analysis { xy_with_x_column_titles(doc, Some(target_id)) } else { column_titles_for_draft(doc, Some(target_id)) };
                 if !titles.is_empty() {
                     let en = ControlEnablement::enabled();
                     form.ui.add_space(8.0);

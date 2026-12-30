@@ -12,7 +12,9 @@
 
 use std::sync::atomic::AtomicBool;
 
-use curvebook_doc::{Cell, DataSetColumn, DataSheet, MultipleVariablesTable, RepeatedMeasuresDesign, TableArchetype};
+use curvebook_doc::{
+    Cell, DataSetColumn, DataSheet, LevelOrderKind, LevelOrderSpec, MultipleVariablesTable, RepeatedMeasuresDesign, TableArchetype, VariableRole,
+};
 use curvebook_math::{DeterministicRng, SafeClamp};
 
 use super::{BootstrapDesignContext, MonteCarloExecError, check_cancelled};
@@ -385,7 +387,24 @@ fn resample_survival_table(rng: &mut DeterministicRng, surv: &mut curvebook_doc:
     Ok(())
 }
 
+/// Pin row-order- and frequency-dependent categorical level orderings on a
+/// [`MultipleVariablesTable`] to their baseline explicit level sequence so bootstrap row draws
+/// never reorder group indices (`F3`).
+pub(super) fn pin_mv_categorical_level_orders(mv: &mut MultipleVariablesTable) {
+    for var in &mut mv.variables {
+        if var.role == VariableRole::Categorical
+            && matches!(var.level_order.order, LevelOrderKind::EntryOrder | LevelOrderKind::FrequencyDescending | LevelOrderKind::FrequencyAscending)
+        {
+            let levels: Vec<String> = var.ordered_levels().into_iter().map(|s| s.level).collect();
+            if !levels.is_empty() {
+                var.level_order = LevelOrderSpec { order: LevelOrderKind::Explicit(levels), reversed: false };
+            }
+        }
+    }
+}
+
 fn resample_mv_table(rng: &mut DeterministicRng, mv: &mut MultipleVariablesTable) -> Result<(), String> {
+    pin_mv_categorical_level_orders(mv);
     let n = mv.row_count();
     if n == 0 {
         return Err(String::from("cannot bootstrap empty MultipleVariables table"));

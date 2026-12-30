@@ -3,8 +3,8 @@
 use std::cmp::Ordering;
 
 use curvebook_doc::{
-    Cell, CellCoord, CellValue, DataSheet, LevelOrderKind, SubcolumnMode, TableArchetype, VariableRole, VariableSource, XColumnMode,
-    validate_project_cells,
+    Cell, CellCoord, CellValue, ColorChannelMapping, DataSheet, LevelOrderKind, LevelOrderSpec, ProjectDocument, SheetId, SubcolumnMode,
+    TableArchetype, VariableRole, VariableSource, XColumnMode, validate_project_cells,
 };
 use curvebook_transform::evaluate_data_sheet_calculated_variables_cancellable;
 use schemars::JsonSchema;
@@ -444,6 +444,117 @@ fn compute_sort_permutation(
     (perm, changed)
 }
 
+/// Pre-edit `EntryOrder` snapshot for a `MultipleVariables` table and any MV graphs referencing it.
+pub(super) struct MvEntryOrderSnapshot {
+    var_levels: Vec<(usize, String, Vec<String>)>,
+    graph_levels: Vec<(SheetId, usize, Vec<String>)>,
+}
+
+pub(super) fn mv_var_uses_categorical_order(var: &curvebook_doc::VariableColumn) -> bool {
+    if var.role == VariableRole::Categorical {
+        return true;
+    }
+    let mut has_text = false;
+    let mut has_num = false;
+    for cell in &var.cells {
+        if !cell.excluded {
+            match &cell.value {
+                CellValue::Text(s) if !s.trim().is_empty() => has_text = true,
+                CellValue::Number(v) if v.is_finite() => has_num = true,
+                _ => {}
+            }
+        }
+    }
+    has_text && !has_num
+}
+
+/// Capture pre-mutation `EntryOrder` levels for `MultipleVariables` categorical/text columns and
+/// any `GraphSpec::multivariate` overrides referencing root or derived MV sheets (`F48`, `F59b`).
+pub(super) fn capture_mv_entry_order_snapshot(doc: &ProjectDocument, sheet_id: &SheetId, min_levels: usize) -> MvEntryOrderSnapshot {
+    let Some(TableArchetype::MultipleVariables(mv)) = doc.data_sheet(sheet_id).map(|ds| &ds.archetype) else {
+        return MvEntryOrderSnapshot { var_levels: Vec::new(), graph_levels: Vec::new() };
+    };
+    let entry_spec = LevelOrderSpec { order: LevelOrderKind::EntryOrder, reversed: false };
+    let mut var_levels = Vec::new();
+    let mut graph_levels = Vec::new();
+    for (col_idx, var) in mv.variables.iter().enumerate() {
+        if mv_var_uses_categorical_order(var) && var.level_order.order == LevelOrderKind::EntryOrder {
+            let pre_levels: Vec<String> = var.ordered_levels_with(&entry_spec).into_iter().map(|s| s.level).collect();
+            if pre_levels.len() >= min_levels {
+                var_levels.push((col_idx, var.title.clone(), pre_levels));
+            }
+        }
+        for (shown_sheet_id, shown_col) in super::convert::columns_showing_variable(doc, sheet_id, col_idx) {
+            let mv_opt = doc
+                .data_sheet(&shown_sheet_id)
+                .or_else(|| doc.result_sheet(&shown_sheet_id).and_then(|rs| rs.analyzable_data.as_ref()))
+                .and_then(|ds| match &ds.archetype {
+                    TableArchetype::MultipleVariables(m) => Some(m),
+                    _ => None,
+                });
+            if let Some(m) = mv_opt
+                && let Some(shown_var) = m.variables.get(shown_col)
+            {
+                let pre_levels: Vec<String> = shown_var.ordered_levels_with(&entry_spec).into_iter().map(|s| s.level).collect();
+                if pre_levels.len() >= min_levels {
+                    graph_levels.push((shown_sheet_id, shown_col, pre_levels));
+                }
+            }
+        }
+    }
+    MvEntryOrderSnapshot { var_levels, graph_levels }
+}
+
+fn apply_mv_graph_entry_order_levels(doc: &mut ProjectDocument, graph_levels: &[(SheetId, usize, Vec<String>)]) {
+    if graph_levels.is_empty() {
+        return;
+    }
+    for gs in &mut doc.graph_sheets {
+        let Some(enc) = gs.spec.multivariate.as_mut() else {
+            continue;
+        };
+        let src_id = &gs.spec.primary_source_sheet_id;
+        if let Some(x_ord) = enc.x_level_order_override.as_mut()
+            && x_ord.order == LevelOrderKind::EntryOrder
+            && let Some((_, _, levels)) = graph_levels.iter().find(|(sid, c, _)| sid == src_id && *c == enc.x_column)
+        {
+            x_ord.order = LevelOrderKind::Explicit(levels.clone());
+        }
+        if let ColorChannelMapping::Categorical { column, level_order_override: Some(c_ord), .. } = &mut enc.color
+            && c_ord.order == LevelOrderKind::EntryOrder
+            && let Some((_, _, levels)) = graph_levels.iter().find(|(sid, c, _)| sid == src_id && *c == *column)
+        {
+            c_ord.order = LevelOrderKind::Explicit(levels.clone());
+        }
+    }
+}
+
+/// Apply a captured `MvEntryOrderSnapshot` onto `sheet_id` and dependent MV graphs (`F59b`).
+pub(super) fn apply_mv_entry_order_snapshot(doc: &mut ProjectDocument, sheet_id: &SheetId, snap: MvEntryOrderSnapshot) -> Vec<String> {
+    let mut pinned = Vec::new();
+    if !snap.var_levels.is_empty()
+        && let Some(ds) = doc.data_sheet_mut(sheet_id)
+        && let TableArchetype::MultipleVariables(mv) = &mut ds.archetype
+    {
+        for (col_idx, title, levels) in snap.var_levels {
+            if let Some(var) = mv.variables.get_mut(col_idx)
+                && var.level_order.order == LevelOrderKind::EntryOrder
+            {
+                var.level_order.order = LevelOrderKind::Explicit(levels);
+                pinned.push(title);
+            }
+        }
+    }
+    apply_mv_graph_entry_order_levels(doc, &snap.graph_levels);
+    pinned
+}
+
+/// Pin `EntryOrder` categorical/text variables and MV graph overrides before a row edit (`F59b`).
+pub(super) fn pin_mv_entry_order_before_row_edit(doc: &mut ProjectDocument, sheet_id: &SheetId, min_levels: usize) -> Vec<String> {
+    let snap = capture_mv_entry_order_snapshot(doc, sheet_id, min_levels);
+    apply_mv_entry_order_snapshot(doc, sheet_id, snap)
+}
+
 pub(crate) fn exec_sort_rows(ctx: &mut Ctx<'_>, p: SortRowsParams) -> Result<CommandOutcome, EngineError> {
     let target = parse_sort_target(p.by.as_deref())?;
     let direction = parse_sort_direction(p.direction.as_deref())?;
@@ -551,20 +662,10 @@ pub(crate) fn exec_sort_rows(ctx: &mut Ctx<'_>, p: SortRowsParams) -> Result<Com
             }
         }
         remap_dependents_for_row_edit(doc, id, &row_map, &mut remap_warnings)?;
+        pinned_entry_order_cols = pin_mv_entry_order_before_row_edit(doc, id, 2);
         {
             let ds = require_unfrozen_data_sheet_mut(doc, id)?;
             materialized_generated_x = matches!(&ds.archetype, TableArchetype::Xy(xy) if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }));
-            if let TableArchetype::MultipleVariables(mv) = &mut ds.archetype {
-                for var in &mut mv.variables {
-                    if var.role == VariableRole::Categorical && var.level_order.order == LevelOrderKind::EntryOrder {
-                        let pre_levels: Vec<String> = var.ordered_levels_with(&var.level_order).into_iter().map(|s| s.level).collect();
-                        if pre_levels.len() > 1 {
-                            var.level_order.order = LevelOrderKind::Explicit(pre_levels);
-                            pinned_entry_order_cols.push(var.title.clone());
-                        }
-                    }
-                }
-            }
             ds.permute_rows(&perm)?;
         }
         Ok(())
@@ -593,4 +694,169 @@ pub(crate) fn exec_sort_rows(ctx: &mut Ctx<'_>, p: SortRowsParams) -> Result<Com
         }),
         warnings,
     ))
+}
+
+#[cfg(test)]
+mod f48_tests {
+    use curvebook_doc::{
+        ColorChannelMapping, LevelOrderKind, LevelOrderSpec, MultivariateGraphEncoding, MultivariatePlotMode, SheetId, SizeChannelMapping,
+    };
+    use serde_json::json;
+
+    use crate::Session;
+
+    #[test]
+    fn f48_sort_and_reverse_rows_pin_mv_graph_entry_order_overrides() {
+        let build = || {
+            let mut s = Session::new();
+            s.execute(
+                "table.importCsv",
+                json!({ "sheet_id": "mv", "archetype": "multiple_variables", "csv": "Grp,X,Y\nVehicle,1,100\nDrugA,2,10\nDrugB,3,50\n" }),
+            )
+            .unwrap();
+            s.execute("graph.create", json!({ "sheet_id": "gmv", "data_sheet_id": "mv", "kind": "multiple_variables" })).unwrap();
+            let mut doc = s.document().clone();
+            doc.graph_sheet_mut(&SheetId::new("gmv")).unwrap().spec.multivariate = Some(MultivariateGraphEncoding {
+                plot_mode: MultivariatePlotMode::BubbleScatter,
+                x_column: 0,
+                y_column: 2,
+                color: ColorChannelMapping::Categorical {
+                    column: 0,
+                    level_order_override: Some(LevelOrderSpec { order: LevelOrderKind::EntryOrder, reversed: true }),
+                    palette: curvebook_palette::PaletteId::OkabeIto,
+                },
+                size: SizeChannelMapping::Constant { radius_pt: 5.0 },
+                label_column: None,
+                x_level_order_override: Some(LevelOrderSpec { order: LevelOrderKind::EntryOrder, reversed: false }),
+                show_convex_hulls: false,
+                show_confidence_ellipses: false,
+            });
+            Session::from_document(doc)
+        };
+
+        let expected = LevelOrderKind::Explicit(vec![String::from("Vehicle"), String::from("DrugA"), String::from("DrugB")]);
+
+        // 1. table.sortRows pins both x_level_order_override and categorical color level_order_override (preserving reversed flag).
+        let mut s_sort = build();
+        s_sort.execute("table.sortRows", json!({ "sheet_id": "mv", "col": 2, "direction": "asc" })).unwrap();
+        let enc_sort = s_sort.document().graph_sheet(&SheetId::new("gmv")).unwrap().spec.multivariate.as_ref().unwrap();
+        assert_eq!(enc_sort.x_level_order_override.as_ref().unwrap().order, expected);
+        let ColorChannelMapping::Categorical { level_order_override: Some(c_sort), .. } = &enc_sort.color else {
+            panic!("expected categorical color");
+        };
+        assert_eq!(c_sort.order, expected);
+        assert!(c_sort.reversed, "reversed flag must be preserved without double-reversal");
+
+        // 2. table.reverseRows pins both overrides identically.
+        let mut s_rev = build();
+        s_rev.execute("table.reverseRows", json!({ "sheet_id": "mv" })).unwrap();
+        let enc_rev = s_rev.document().graph_sheet(&SheetId::new("gmv")).unwrap().spec.multivariate.as_ref().unwrap();
+        assert_eq!(enc_rev.x_level_order_override.as_ref().unwrap().order, expected);
+        let ColorChannelMapping::Categorical { level_order_override: Some(c_rev), .. } = &enc_rev.color else {
+            panic!("expected categorical color");
+        };
+        assert_eq!(c_rev.order, expected);
+        assert!(c_rev.reversed);
+    }
+
+    #[test]
+    fn f59_row_edits_pin_entry_order_and_glm_cox_pin_default_reference_levels() {
+        use curvebook_doc::{AnalysisKind, ResultStatus, SurvivalAnalysisSpec, TableArchetype};
+
+        let expected = LevelOrderKind::Explicit(vec![String::from("Control"), String::from("Drug")]);
+
+        // 1. deleteRows, insertRows, and paste(InsertRows) pin MV EntryOrder -> Explicit.
+        for mode in ["delete_rows", "insert_rows", "paste_insert_rows"] {
+            let mut s = Session::new();
+            s.execute(
+                "table.importCsv",
+                json!({ "sheet_id": "mv", "archetype": "multiple_variables", "csv": "Treatment,Y\nControl,1\nDrug,10\nControl,2\nDrug,11\n" }),
+            )
+            .unwrap();
+            match mode {
+                "delete_rows" => {
+                    s.execute("table.deleteRows", json!({ "sheet_id": "mv", "rows": [0] })).unwrap();
+                }
+                "insert_rows" => {
+                    s.execute("table.insertRows", json!({ "sheet_id": "mv", "at_row": 0, "count": 1 })).unwrap();
+                    s.execute(
+                        "table.setCells",
+                        json!({ "sheet_id": "mv", "edits": [{ "row": 0, "col": 0, "value": "Drug" }, { "row": 0, "col": 1, "value": 9.0 }] }),
+                    )
+                    .unwrap();
+                }
+                _ => {
+                    s.execute("table.paste", json!({ "sheet_id": "mv", "mode": "insert_rows", "start_row": 0, "rows": [["Drug", 9.0]] })).unwrap();
+                }
+            }
+            let TableArchetype::MultipleVariables(mv) = &s.document().data_sheet(&SheetId::new("mv")).unwrap().archetype else {
+                panic!("expected MV");
+            };
+            assert_eq!(mv.variables[0].level_order.order, expected, "{mode} must pin EntryOrder to Explicit([Control, Drug])");
+        }
+
+        // 2. Empty MV categorical column stays EntryOrder on insertRows / deleteRows.
+        let mut se = Session::new();
+        se.execute(
+            "sheet.createData",
+            json!({ "sheet_id": "mv-e", "kind": "multiple_variables", "rows": 2, "variables": [{ "title": "Grp", "role": "categorical" }] }),
+        )
+        .unwrap();
+        se.execute("table.insertRows", json!({ "sheet_id": "mv-e", "at_row": 0, "count": 1 })).unwrap();
+        let TableArchetype::MultipleVariables(mve) = &se.document().data_sheet(&SheetId::new("mv-e")).unwrap().archetype else {
+            panic!("expected MV");
+        };
+        assert_eq!(mve.variables[0].level_order.order, LevelOrderKind::EntryOrder);
+
+        // 3. GLM & CoxPH pin default reference_levels on first run, survive setCategoricalOrder & deleteRows, and fail naming Control when Control is all-excluded.
+        let mut sg = Session::new();
+        sg.execute(
+            "table.importCsv",
+            json!({
+                "sheet_id": "mvg",
+                "archetype": "multiple_variables",
+                "csv": "Treatment,Y,Time,Status\nControl,1,5,1\nDrug,10,8,1\nControl,2,6,1\nDrug,12,9,0\nControl,3,7,1\nDrug,11,10,1\n"
+            }),
+        )
+        .unwrap();
+        sg.execute("stats.run", json!({ "sheet_id": "glm1", "source_sheet_id": "mvg", "kind": "glm", "family": "linear", "response_column": 1, "predictor_columns": [0] }))
+            .unwrap();
+        sg.execute(
+            "stats.run",
+            json!({ "sheet_id": "cox1", "source_sheet_id": "mvg", "kind": "cox_ph", "time_column": 2, "status_column": 3, "predictor_columns": [0] }),
+        )
+        .unwrap();
+        let AnalysisKind::GeneralizedLinearModel(glm_spec) = &sg.document().result_sheet(&SheetId::new("glm1")).unwrap().analysis.kind else {
+            panic!("expected GLM");
+        };
+        assert_eq!(glm_spec.reference_levels, vec![(0, String::from("Control"))]);
+        let AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { reference_levels, .. }) =
+            &sg.document().result_sheet(&SheetId::new("cox1")).unwrap().analysis.kind
+        else {
+            panic!("expected CoxPH");
+        };
+        assert_eq!(reference_levels, &vec![(0, String::from("Control"))]);
+
+        // Reordering levels via setCategoricalOrder keeps baseline pinned to Control.
+        sg.execute("table.setCategoricalOrder", json!({ "sheet_id": "mvg", "col": 0, "levels": ["Drug", "Control"] })).unwrap();
+        let glm_rs = sg.document().result_sheet(&SheetId::new("glm1")).unwrap();
+        assert_eq!(glm_rs.status, ResultStatus::UpToDate);
+        let AnalysisKind::GeneralizedLinearModel(glm_spec2) = &glm_rs.analysis.kind else { panic!("expected GLM") };
+        assert_eq!(glm_spec2.reference_levels, vec![(0, String::from("Control"))]);
+
+        // Excluding all Control rows fails naming Control instead of silently promoting Drug.
+        sg.execute(
+            "table.excludeCells",
+            json!({ "sheet_id": "mvg", "cells": [{ "row": 0, "col": 0 }, { "row": 2, "col": 0 }, { "row": 4, "col": 0 }], "excluded": true }),
+        )
+        .unwrap();
+        match &sg.document().result_sheet(&SheetId::new("glm1")).unwrap().status {
+            ResultStatus::Failed { message, .. } => assert!(message.contains("Control"), "expected Control in error, got {message}"),
+            other => panic!("expected Failed on all-excluded Control, got {other:?}"),
+        }
+        match &sg.document().result_sheet(&SheetId::new("cox1")).unwrap().status {
+            ResultStatus::Failed { message, .. } => assert!(message.contains("Control"), "expected Control in error, got {message}"),
+            other => panic!("expected Failed on all-excluded Control, got {other:?}"),
+        }
+    }
 }

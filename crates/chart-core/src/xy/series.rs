@@ -574,7 +574,7 @@ fn extract_all_xy_series(graph: &GraphSheet, doc: &ProjectDocument, warnings: &m
     let palette = graph.spec.palette;
     let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     for (idx, series_spec) in graph.spec.series.iter().enumerate() {
-        let color = palette.color_at(idx);
+        let color = palette.color_at(series_spec.palette_slot.unwrap_or(idx));
         let sheet_opt = resolve_data_sheet(doc, &series_spec.source_sheet_id);
         if sheet_opt.is_none() && series_spec.source_sheet_id != graph.spec.primary_source_sheet_id {
             push_unresolved_source_warning(doc, &series_spec.source_sheet_id, false, warnings);

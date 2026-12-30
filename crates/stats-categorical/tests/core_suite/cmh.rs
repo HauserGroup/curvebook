@@ -206,3 +206,75 @@ fn cmh_citardauq_mv_column_selection_and_accounting_regressions() {
         AnalysisSpec::new(SheetId::new("res-cmh-2cat"), ds_2cat.id.clone(), AnalysisKind::CochranMantelHaenszel(CmhSpec::default())).unwrap();
     assert!(matches!(run_analysis(&ds_2cat, &spec_2cat), Err(StatsError::IncompatibleAnalysisSpec { .. })));
 }
+
+#[test]
+fn f59d_cmh_mv_honors_pinned_exposure_and_outcome_polarity_and_rejects_missing_levels() {
+    use curvebook_doc::{LevelNumbering, LevelOrderKind, LevelOrderSpec};
+
+    // Build a 2-stratum MV CMH table with distinct OR != 1 so polarity flips invert OR -> 1/OR.
+    let rows: &[(&str, &str, &str, f64)] = &[
+        ("Exposed", "Event", "S1", 20.0),
+        ("Exposed", "NoEvent", "S1", 5.0),
+        ("Unexposed", "Event", "S1", 6.0),
+        ("Unexposed", "NoEvent", "S1", 18.0),
+        ("Exposed", "Event", "S2", 15.0),
+        ("Exposed", "NoEvent", "S2", 4.0),
+        ("Unexposed", "Event", "S2", 5.0),
+        ("Unexposed", "NoEvent", "S2", 16.0),
+    ];
+    let mut mv = MultipleVariablesTable::new(4, rows.len()).unwrap();
+    mv.variables[0].title = String::from("Exposure");
+    mv.variables[0].lock_role(VariableRole::Categorical);
+    mv.variables[1].title = String::from("Outcome");
+    mv.variables[1].lock_role(VariableRole::Categorical);
+    mv.variables[2].title = String::from("Stratum");
+    mv.variables[2].lock_role(VariableRole::Categorical);
+    mv.variables[3].title = String::from("Count");
+    for (r, &(e, o, s, c)) in rows.iter().enumerate() {
+        mv.variables[0].cells[r] = Cell::text(e);
+        mv.variables[1].cells[r] = Cell::text(o);
+        mv.variables[2].cells[r] = Cell::text(s);
+        mv.variables[3].cells[r] = Cell::number(c);
+    }
+    let cmh_spec =
+        CmhSpec { exposure_column: Some(0), outcome_column: Some(1), stratum_column: Some(2), count_column: Some(3), continuity_correction: true };
+    let ds_base = DataSheet::new(SheetId::new("mv-cmh-pin"), "CMH Pin", TableArchetype::MultipleVariables(mv.clone())).unwrap();
+    let mut spec = AnalysisSpec::new(SheetId::new("res-cmh-pin"), ds_base.id.clone(), AnalysisKind::CochranMantelHaenszel(cmh_spec)).unwrap();
+    spec.level_numbering = vec![
+        LevelNumbering::single(0, vec![String::from("Exposed"), String::from("Unexposed")]),
+        LevelNumbering::single(1, vec![String::from("Event"), String::from("NoEvent")]),
+    ];
+    let base_res = run_analysis(&ds_base, &spec).expect("baseline CMH");
+    let base_or = base_res.lookup_scalar("Common OR (Mantel-Haenszel)", None).expect("base OR");
+    assert!(base_or > 5.0, "expected OR > 5, got {base_or}");
+
+    // Reverse Exposure's column level_order; pinned level_numbering must keep the EXACT same OR!
+    let mut mv_reord = mv.clone();
+    mv_reord.variables[0].level_order = LevelOrderSpec { order: LevelOrderKind::Alphabetical, reversed: true };
+    let ds_reord = DataSheet::new(SheetId::new("mv-cmh-pin"), "CMH Pin", TableArchetype::MultipleVariables(mv_reord)).unwrap();
+    let reord_res = run_analysis(&ds_reord, &spec).expect("reordered CMH with pinning");
+    let reord_or = reord_res.lookup_scalar("Common OR (Mantel-Haenszel)", None).expect("reord OR");
+    assert!((reord_or - base_or).abs() < 1e-12, "pinned CMH OR must stay {base_or}, got {reord_or}");
+
+    // Excluding all `Exposed` rows fails with `InvalidParameter { name: "exposure_level", value: 0.0 }`.
+    let mut mv_no_exp = mv.clone();
+    for (r, &(e, _, _, _)) in rows.iter().enumerate() {
+        if e == "Exposed" {
+            mv_no_exp.variables[0].cells[r].excluded = true;
+        }
+    }
+    let ds_no_exp = DataSheet::new(SheetId::new("mv-cmh-pin"), "CMH Pin", TableArchetype::MultipleVariables(mv_no_exp)).unwrap();
+    let exp_err = run_analysis(&ds_no_exp, &spec).expect_err("missing pinned exposure level must fail");
+    assert!(matches!(exp_err, StatsError::InvalidParameter { name: "exposure_level", value } if value == 0.0), "{exp_err:?}");
+
+    // Excluding all `Event` rows fails with `InvalidParameter { name: "outcome_level", value: 1.0 }`.
+    let mut mv_no_out = mv;
+    for (r, &(_, o, _, _)) in rows.iter().enumerate() {
+        if o == "Event" {
+            mv_no_out.variables[1].cells[r].excluded = true;
+        }
+    }
+    let ds_no_out = DataSheet::new(SheetId::new("mv-cmh-pin"), "CMH Pin", TableArchetype::MultipleVariables(mv_no_out)).unwrap();
+    let out_err = run_analysis(&ds_no_out, &spec).expect_err("missing pinned outcome level must fail");
+    assert!(matches!(out_err, StatsError::InvalidParameter { name: "outcome_level", value } if value == 1.0), "{out_err:?}");
+}

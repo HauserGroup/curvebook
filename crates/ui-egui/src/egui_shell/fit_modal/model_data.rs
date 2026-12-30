@@ -25,6 +25,19 @@ struct FitMvGridCtx<'a> {
     id_salt: &'a str,
 }
 
+fn edit_fit_mv_mapping(spec: &curvebook_doc::AnalysisSpec, intents: &mut PendingUiIntents, mutate: impl FnOnce(&mut NonlinearFitSpec)) {
+    let mut next = spec.clone();
+    if let curvebook_doc::AnalysisKind::NonlinearRegression(fit) = &mut next.kind {
+        let prev_y = (fit.mv_y_column, fit.mv_y_columns.clone());
+        let prev_g = fit.mv_group_columns.clone();
+        mutate(fit);
+        if (fit.mv_y_column, &fit.mv_y_columns) != (prev_y.0, &prev_y.1) || fit.mv_group_columns != prev_g {
+            next.level_numbering.clear();
+        }
+    }
+    intents.push(crate::egui_shell::UiIntent::SetEditParamsDraft { spec: Box::new(next) });
+}
+
 fn render_fit_mv_mapping_grid(
     ui: &mut Ui,
     grid_ctx: &FitMvGridCtx<'_>,
@@ -53,14 +66,14 @@ fn render_fit_mv_mapping_grid(
                 row.ui.label(&var.title);
                 let eff_y = nl.effective_mv_y_columns();
                 if row.modal_seg_btn(&format!("fit.mv.y.{idx}"), "Y", nl.mv_y_column == Some(idx), &en) {
-                    edit_fit_draft(spec, intents, |fit| {
+                    edit_fit_mv_mapping(spec, intents, |fit| {
                         fit.mv_y_column = Some(idx);
                         fit.mv_y_columns.clear();
                         fit.mv_x_columns.retain(|&c| c != idx);
                     });
                 }
                 if row.modal_seg_btn(&format!("fit.mv.y_multi.{idx}"), "+Y", eff_y.contains(&idx) && nl.mv_y_columns.contains(&idx), &en) {
-                    edit_fit_draft(spec, intents, |fit| {
+                    edit_fit_mv_mapping(spec, intents, |fit| {
                         if fit.mv_y_columns.is_empty()
                             && let Some(prev) = fit.mv_y_column
                         {
@@ -81,7 +94,7 @@ fn render_fit_mv_mapping_grid(
                     });
                 }
                 if row.modal_seg_btn(&format!("fit.mv.x.{idx}"), "X", nl.mv_x_columns.contains(&idx), &en) {
-                    edit_fit_draft(spec, intents, |fit| {
+                    edit_fit_mv_mapping(spec, intents, |fit| {
                         if let Some(p) = fit.mv_x_columns.iter().position(|&c| c == idx) {
                             fit.mv_x_columns.remove(p);
                         } else {
@@ -98,7 +111,7 @@ fn render_fit_mv_mapping_grid(
                     });
                 }
                 if row.modal_seg_btn(&format!("fit.mv.group.{idx}"), "Grp", nl.mv_group_columns.contains(&idx), &en) {
-                    edit_fit_draft(spec, intents, |fit| {
+                    edit_fit_mv_mapping(spec, intents, |fit| {
                         if let Some(p) = fit.mv_group_columns.iter().position(|&c| c == idx) {
                             fit.mv_group_columns.remove(p);
                         } else {
@@ -548,5 +561,79 @@ fn eq_category_label(cat: EquationCategory, locale: &str) -> &'static str {
         EquationCategory::Radiobiology => tr(locale, "fit.eq.cat.radiobiology"),
         EquationCategory::NistBenchmark => tr(locale, "fit.eq.cat.nist_strd"),
         EquationCategory::UserDefined => tr(locale, "fit.eq.cat.user_defined"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::egui_shell::UiIntent;
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, DataSheet, LevelNumbering, MultipleVariablesTable, SheetId, VariableRole};
+
+    #[test]
+    fn mv_y_column_change_clears_stale_level_numbering() {
+        let mut doc = ProjectDocument::new("FitMvY").expect("doc");
+        let mut mv = MultipleVariablesTable::new(4, 2).expect("mv");
+        mv.variables[0].title = String::from("Dose");
+        mv.variables[1].title = String::from("RespA");
+        mv.variables[2].title = String::from("RespB");
+        mv.variables[3].title = String::from("Group");
+        mv.variables[3].role = VariableRole::Categorical;
+        doc.add_data_sheet(DataSheet::new("mv-1", "Assay", TableArchetype::MultipleVariables(mv)).expect("ds")).expect("add");
+
+        let mut nl = NonlinearFitSpec::new("straight_line");
+        nl.mv_x_columns = vec![0];
+        nl.mv_y_columns = vec![1, 2];
+        nl.mv_group_columns = vec![3];
+        let mut spec =
+            AnalysisSpec::new(SheetId::new("res-fit"), SheetId::new("mv-1"), AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).expect("spec");
+        spec.level_numbering = vec![LevelNumbering {
+            columns: vec![3],
+            levels: vec![
+                vec![String::from("WT"), String::from("__cb_y_0")],
+                vec![String::from("KO"), String::from("__cb_y_0")],
+                vec![String::from("WT"), String::from("__cb_y_1")],
+                vec![String::from("KO"), String::from("__cb_y_1")],
+            ],
+        }];
+
+        let ctx = egui::Context::default();
+        let tokens = Tokens::default();
+        let raw =
+            || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() };
+        let mut meta = FrameInspectMeta::default();
+        for _ in 0..2 {
+            meta = FrameInspectMeta::default();
+            let mut out = ctx.run_ui(raw(), |ui| {
+                render_fit_data_tab(ui, &doc, &spec, &nl, &tokens, &mut meta, &mut PendingUiIntents::default());
+            });
+            out.textures_delta.clear();
+        }
+
+        let pos = meta.find_by_widget_id("fit.mv.y.1").expect("fit.mv.y.1").clipped_rect.center();
+        let mut click_intents = PendingUiIntents::default();
+        for pressed in [true, false] {
+            let mut input = raw();
+            input.events.push(egui::Event::PointerMoved(pos));
+            input.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            let mut out_c = ctx.run_ui(input, |ui| {
+                render_fit_data_tab(ui, &doc, &spec, &nl, &tokens, &mut FrameInspectMeta::default(), &mut click_intents);
+            });
+            out_c.textures_delta.clear();
+        }
+        let updated = click_intents
+            .intents()
+            .iter()
+            .find_map(|i| match i {
+                UiIntent::SetEditParamsDraft { spec } => Some(spec.as_ref()),
+                _ => None,
+            })
+            .expect("SetEditParamsDraft on Y change");
+        let AnalysisKind::NonlinearRegression(updated_nl) = &updated.kind else {
+            panic!("expected nonlinear regression");
+        };
+        assert_eq!(updated_nl.mv_y_column, Some(1));
+        assert!(updated_nl.mv_y_columns.is_empty());
+        assert!(updated.level_numbering.is_empty(), "changing mv_y_column/mv_y_columns must clear stale level_numbering");
     }
 }

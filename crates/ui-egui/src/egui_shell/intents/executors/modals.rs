@@ -503,7 +503,7 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
             }
         }
         UiIntent::SelectRetargetSource { target_data_sheet_id } => {
-            app.canvas_dialogs.change_data.selected_target_id = Some(target_data_sheet_id);
+            app.canvas_dialogs.change_data.select_target(&target_data_sheet_id).map_err(EngineError::new)?;
         }
         UiIntent::SelectHookConstant { index } => {
             app.canvas_dialogs.hook_picker.selected_index = index;
@@ -896,5 +896,50 @@ fn save_before_transition(
         app.egui_views.app_modals.pending_unsaved_action = Some(action);
         app.egui_views.app_modals.pending_unsaved_context = Some(prompt_ctx);
         Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, ColumnDesignHint, ColumnTable, DataSheet, MultivariateSpec, ProjectDocument, ResultSheet, SheetId, SubcolumnMode,
+        TableArchetype, XyTable,
+    };
+    use curvebook_engine::Session;
+
+    #[test]
+    fn select_retarget_source_clears_stale_selected_data_sets_and_rejects_unknown() {
+        let mut doc = ProjectDocument::new("Retarget").expect("doc");
+        let xy = XyTable::new(SubcolumnMode::Single, 2, 3).expect("xy");
+        doc.add_data_sheet(DataSheet::new("xy-1", "XY", TableArchetype::Xy(xy)).expect("xy ds")).expect("add xy");
+        let col = ColumnTable::new(ColumnDesignHint::default(), 2, 3).expect("col");
+        doc.add_data_sheet(DataSheet::new("col-1", "Col", TableArchetype::Column(col)).expect("col ds")).expect("add col");
+
+        let mut spec = AnalysisSpec::new(
+            "res-corr",
+            "xy-1",
+            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None }),
+        )
+        .expect("spec");
+        spec.selected_data_sets = vec![0, 2];
+        doc.add_result_sheet(ResultSheet::new(spec).expect("rs")).expect("add rs");
+
+        let mut app = UiApp::from_session(Session::from_document(doc));
+        let doc_snap = app.document().clone();
+        assert!(app.canvas_dialogs.open_change_data_analyzed(&doc_snap, &SheetId::from("res-corr")));
+        assert_eq!(app.canvas_dialogs.change_data.selected_target_id, Some(SheetId::from("xy-1")));
+        assert_eq!(app.canvas_dialogs.change_data.selected_data_sets, vec![0, 2]);
+
+        apply_modal_state_intent(&mut app, UiIntent::SelectRetargetSource { target_data_sheet_id: SheetId::from("col-1") }).expect("switch to col-1");
+        assert_eq!(app.canvas_dialogs.change_data.selected_target_id, Some(SheetId::from("col-1")));
+        assert!(
+            app.canvas_dialogs.change_data.selected_data_sets.is_empty(),
+            "switching retarget source must clear stale/wrong-base selected_data_sets"
+        );
+        assert!(
+            apply_modal_state_intent(&mut app, UiIntent::SelectRetargetSource { target_data_sheet_id: SheetId::from("missing-sheet") }).is_err(),
+            "unknown retarget sheet must fail via select_target"
+        );
     }
 }

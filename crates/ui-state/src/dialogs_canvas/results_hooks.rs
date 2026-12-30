@@ -52,7 +52,10 @@ impl ChangeDataAnalyzedState {
             .or_else(|| self.candidates.iter().find(|c| c.compatible))
             .map(|c| c.sheet_id.clone());
         if let Some(target_ds) = self.selected_target_id.as_ref().and_then(|id| doc.data_sheet(id)) {
-            let col_count = target_ds.archetype.column_count();
+            let col_count = match (&result.analysis.kind, &target_ds.archetype) {
+                (AnalysisKind::Multivariate(_), TableArchetype::Xy(xy)) => 1 + xy.data_sets.len(),
+                _ => target_ds.archetype.column_count(),
+            };
             self.selected_data_sets.retain(|&col| col < col_count);
         }
     }
@@ -514,7 +517,12 @@ impl ConstantHookPickerState {
         let numeric_only = self.target_kind == HookTargetKind::AnalysisParameter;
         collect_info_hooks(doc, numeric_only, &mut self.options);
         collect_result_hooks(doc, Some(&target_sheet_id), &mut self.options);
-        collect_column_title_hooks(doc, preset, &mut self.options);
+        // `HookSource::ColumnTitleValue` is only supported on analysis parameters (where engine
+        // remaps the typed `HookSource`); text annotations/callouts only expand `{{info:...}}`
+        // and `{{result:...}}`, never `{{col:...}}`.
+        if self.target_kind == HookTargetKind::AnalysisParameter {
+            collect_column_title_hooks(doc, preset, &mut self.options);
+        }
         self.selected_index = (!self.options.is_empty()).then_some(0);
     }
 
@@ -631,6 +639,105 @@ fn collect_info_hooks(doc: &ProjectDocument, numeric_only: bool, out: &mut Vec<A
     out.extend(deferred_empty);
 }
 
+fn format_mv_curve_numbering_label(mv: &curvebook_doc::MultipleVariablesTable, y_cols: &[usize], tokens: &[String]) -> Option<String> {
+    if let Some(last) = tokens.last()
+        && let Some(y_slot_str) = last.strip_prefix("__cb_y_")
+        && let Ok(y_slot) = y_slot_str.parse::<usize>()
+    {
+        let group_label = tokens.get(..tokens.len().saturating_sub(1)).map_or_else(String::new, |head| head.join(" / "));
+        let y_title = y_cols.get(y_slot).and_then(|&col| mv.variables.get(col)).map(|v| v.title.trim()).filter(|t| !t.is_empty());
+        return match (y_title, group_label.is_empty()) {
+            (Some(yt), false) => Some(format!("{yt}: {group_label}")),
+            (Some(yt), true) => Some(yt.to_owned()),
+            (None, false) => Some(group_label),
+            (None, true) => None,
+        };
+    }
+    let joined = tokens.join(" / ");
+    (!joined.trim().is_empty()).then_some(joined)
+}
+
+fn result_scalar_dataset_label(res: &ResultSheet, source_ds: Option<&DataSheet>, ds: usize) -> Option<String> {
+    if let Some(numbering) = res.analysis.level_numbering.first().filter(|n| !n.levels.is_empty()) {
+        if let Some(tokens) = numbering.levels.get(ds) {
+            if let (AnalysisKind::NonlinearRegression(nl), Some(TableArchetype::MultipleVariables(mv))) =
+                (&res.analysis.kind, source_ds.map(|s| &s.archetype))
+            {
+                let y_cols = nl.effective_mv_y_columns();
+                if let Some(lbl) = format_mv_curve_numbering_label(mv, &y_cols, tokens) {
+                    return Some(lbl);
+                }
+            }
+            if let Some(lbl) = numbering.label(ds)
+                && !lbl.trim().is_empty()
+            {
+                return Some(lbl);
+            }
+        }
+        return None;
+    }
+    if let Some(sheet) = source_ds {
+        match (&res.analysis.kind, &sheet.archetype) {
+            (AnalysisKind::NonlinearRegression(nl), TableArchetype::MultipleVariables(mv)) => {
+                if !nl.mv_group_columns.is_empty() {
+                    return None;
+                }
+                let y_cols = nl.effective_mv_y_columns();
+                return y_cols.get(ds).and_then(|&col| mv.variables.get(col)).map(|v| v.title.trim()).filter(|t| !t.is_empty()).map(str::to_owned);
+            }
+            (
+                AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier { mv_group_column, mv_group_columns, .. }),
+                TableArchetype::MultipleVariables(_),
+            ) if mv_group_column.is_some() || !mv_group_columns.is_empty() => {
+                return res
+                    .tabs
+                    .iter()
+                    .find(|t| t.kind == curvebook_doc::ResultTabKind::MainSummary)
+                    .and_then(|t| t.row_labels.get(ds))
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+            }
+            (AnalysisKind::CompetingRisks(cr), TableArchetype::MultipleVariables(_)) if cr.group_column.is_some() => {
+                return res
+                    .tabs
+                    .iter()
+                    .find(|t| t.kind == curvebook_doc::ResultTabKind::MainSummary)
+                    .and_then(|t| t.row_labels.get(ds))
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+            }
+            (AnalysisKind::TwoGroupComparison(tg), TableArchetype::MultipleVariables(mv)) if tg.mv_group_column.is_some() => {
+                return tg
+                    .mv_group_column
+                    .and_then(|gc| mv.variables.get(gc))
+                    .and_then(|v| v.ordered_levels().into_iter().nth(ds))
+                    .map(|s| s.level)
+                    .filter(|t| !t.trim().is_empty());
+            }
+            (AnalysisKind::Ancova(anc), TableArchetype::MultipleVariables(mv)) => {
+                return mv
+                    .variables
+                    .get(anc.group_column)
+                    .and_then(|v| v.ordered_levels().into_iter().nth(ds))
+                    .map(|s| s.level)
+                    .filter(|t| !t.trim().is_empty());
+            }
+            (AnalysisKind::Multivariate(_), TableArchetype::Xy(xy)) => {
+                return if ds == 0 {
+                    let t = xy.x_title.trim();
+                    Some(if t.is_empty() { String::from("X") } else { t.to_owned() })
+                } else {
+                    xy.data_sets.get(ds - 1).map(|c| c.title.trim()).filter(|t| !t.is_empty()).map(str::to_owned)
+                };
+            }
+            _ => {}
+        }
+    }
+    source_ds.and_then(|sheet| data_column_title(sheet, ds)).map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned)
+}
+
 fn collect_result_hooks(doc: &ProjectDocument, exclude_sheet_id: Option<&SheetId>, out: &mut Vec<AvailableHookOption>) {
     for res in &doc.result_sheets {
         if exclude_sheet_id.is_some_and(|ex| ex == &res.id) {
@@ -641,12 +748,9 @@ fn collect_result_hooks(doc: &ProjectDocument, exclude_sheet_id: Option<&SheetId
             if !scalar.value.is_finite() {
                 continue;
             }
-            let ds_suffix = scalar.data_set_index.map_or(String::new(), |ds| {
-                let title = source_ds.and_then(|sheet| data_column_title(sheet, ds)).map(str::trim).filter(|t| !t.is_empty());
-                match title {
-                    Some(name) => format!(" [{name}]"),
-                    None => format!(" [Data set {}]", ds + 1),
-                }
+            let ds_suffix = scalar.data_set_index.map_or(String::new(), |ds| match result_scalar_dataset_label(res, source_ds, ds) {
+                Some(name) => format!(" [{name}]"),
+                None => format!(" [Data set {}]", ds + 1),
             });
             let token = match scalar.data_set_index {
                 Some(ds) => format!("{{{{result:{}:{ds}:{}}}}}", res.id.as_str(), scalar.key),
@@ -773,5 +877,75 @@ mod tests {
         // Template tokens remain 0-based for stable hook resolution.
         assert!(picker.options.iter().any(|o| o.template_token == "{{result:res-1:0:Mean}}"));
         assert!(picker.options.iter().any(|o| o.template_token == "{{result:res-1:1:Mean}}"));
+    }
+
+    #[test]
+    fn mv_result_hooks_use_curve_and_level_labels_and_omit_col_tokens_on_text_targets() {
+        use curvebook_doc::{
+            GraphSheet, JournalWidthPreset, LayoutSheet, LayoutSpec, LevelNumbering, MultipleVariablesTable, NonlinearFitSpec, VariableRole,
+        };
+
+        let mut doc = ProjectDocument::new("MvHooks").expect("doc");
+        let mut mv = MultipleVariablesTable::new(4, 3).expect("mv");
+        mv.variables[0].title = String::from("0.5");
+        mv.variables[1].title = String::from("ResponseA");
+        mv.variables[2].title = String::from("ResponseB");
+        mv.variables[3].title = String::from("Treatment");
+        mv.variables[3].role = VariableRole::Categorical;
+        let ds = DataSheet::new("mv-1", "Assay", TableArchetype::MultipleVariables(mv)).expect("ds");
+        doc.add_data_sheet(ds.clone()).expect("add ds");
+
+        // Grouped MV nonlinear fit with level_numbering ["WT", "KO"].
+        let mut nl_grp = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+        nl_grp.mv_x_columns = vec![0];
+        nl_grp.mv_y_column = Some(1);
+        nl_grp.mv_group_columns = vec![3];
+        let mut spec_grp = AnalysisSpec::new("res-grp", "mv-1", AnalysisKind::NonlinearRegression(Box::new(nl_grp))).expect("spec");
+        spec_grp.level_numbering = vec![LevelNumbering::single(3, vec![String::from("WT"), String::from("KO")])];
+        let mut rs_grp = ResultSheet::new(spec_grp).expect("rs");
+        rs_grp.scalars.push(ResultScalarEntry { key: String::from("LogEC50"), data_set_index: Some(0), value: -6.5, units: None });
+        rs_grp.scalars.push(ResultScalarEntry { key: String::from("LogEC50"), data_set_index: Some(1), value: -5.2, units: None });
+        doc.add_result_sheet(rs_grp).expect("add rs_grp");
+
+        // Multi-Y MV nonlinear fit (no group columns): curves 0 and 1 are ResponseA and ResponseB.
+        let mut nl_multi = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+        nl_multi.mv_x_columns = vec![0];
+        nl_multi.mv_y_columns = vec![1, 2];
+        let spec_multi = AnalysisSpec::new("res-multi", "mv-1", AnalysisKind::NonlinearRegression(Box::new(nl_multi))).expect("spec");
+        let mut rs_multi = ResultSheet::new(spec_multi).expect("rs");
+        rs_multi.scalars.push(ResultScalarEntry { key: String::from("Top"), data_set_index: Some(0), value: 100.0, units: None });
+        rs_multi.scalars.push(ResultScalarEntry { key: String::from("Top"), data_set_index: Some(1), value: 80.0, units: None });
+        doc.add_result_sheet(rs_multi).expect("add rs_multi");
+
+        let gs = GraphSheet::new_uninitialized_for_data("g-1", &ds).expect("gs");
+        doc.add_graph_sheet(gs).expect("add gs");
+        let layout = LayoutSheet::new("l-1", "Fig", LayoutSpec::from_preset(JournalWidthPreset::SingleColumn85Mm)).expect("layout");
+        doc.add_layout_sheet(layout).expect("add layout");
+
+        let mut picker = ConstantHookPickerState::default();
+        picker.open_for_document(SheetId::new("g-1"), None, &doc);
+        let labels: Vec<&str> = picker.options.iter().map(|o| o.label.as_str()).collect();
+        assert!(labels.iter().any(|l| l.contains("LogEC50 [WT]")), "expected [WT] from level_numbering, got {labels:?}");
+        assert!(labels.iter().any(|l| l.contains("LogEC50 [KO]")), "expected [KO] from level_numbering, got {labels:?}");
+        assert!(!labels.iter().any(|l| l.contains("LogEC50 [0.5]")), "must not mislabel MV curve 0 as column 0: {labels:?}");
+        assert!(labels.iter().any(|l| l.contains("Top [ResponseA]")), "expected [ResponseA], got {labels:?}");
+        assert!(labels.iter().any(|l| l.contains("Top [ResponseB]")), "expected [ResponseB], got {labels:?}");
+        assert!(
+            !picker.options.iter().any(|o| matches!(o.source, HookSource::ColumnTitleValue { .. }) || o.template_token.starts_with("{{col:")),
+            "GraphTextBox must not emit unexpanded {{{{col:...}}}} tokens"
+        );
+
+        picker.open_for_document(SheetId::new("l-1"), None, &doc);
+        assert!(
+            !picker.options.iter().any(|o| matches!(o.source, HookSource::ColumnTitleValue { .. }) || o.template_token.starts_with("{{col:")),
+            "LayoutTextCallout must not emit unexpanded {{{{col:...}}}} tokens"
+        );
+
+        // AnalysisParameter targets still surface numeric ColumnTitleValue hooks.
+        picker.open_for_document(SheetId::new("res-grp"), Some(String::from("Bottom")), &doc);
+        assert!(
+            picker.options.iter().any(|o| matches!(o.source, HookSource::ColumnTitleValue { data_set_index: 0, .. })),
+            "AnalysisParameter must retain ColumnTitleValue hook options"
+        );
     }
 }

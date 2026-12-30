@@ -1,8 +1,8 @@
 //! Row-reversal (`table.reverseRows`) and numeric/row-title series fill (`table.fillSeries`) commands.
 
 use curvebook_doc::{
-    Cell, CellCoord, DocError, InternalLinkKind, LevelOrderKind, LinkSource, MAX_SHEET_CELLS, ProjectDocument, TableArchetype, VariableRole,
-    VariableSource, XColumnMode, validate_project_cells, validate_rows, validate_title,
+    Cell, CellCoord, DocError, InternalLinkKind, LinkSource, MAX_SHEET_CELLS, ProjectDocument, TableArchetype, VariableSource, XColumnMode,
+    validate_project_cells, validate_rows, validate_title,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -230,20 +230,10 @@ pub(crate) fn exec_reverse_rows(ctx: &mut Ctx<'_>, p: ReverseRowsParams) -> Resu
         }
         let row_map = RowMap::Permute { inv_perm: inv_perm.clone() };
         remap_dependents_for_row_edit(doc, id, &row_map, &mut remap_warnings)?;
+        pinned_entry_order_cols = super::sort_rows::pin_mv_entry_order_before_row_edit(doc, id, 2);
         {
             let ds = require_unfrozen_data_sheet_mut(doc, id)?;
             materialized_generated_x = matches!(&ds.archetype, TableArchetype::Xy(xy) if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }));
-            if let TableArchetype::MultipleVariables(mv) = &mut ds.archetype {
-                for var in &mut mv.variables {
-                    if var.role == VariableRole::Categorical && var.level_order.order == LevelOrderKind::EntryOrder {
-                        let pre_levels: Vec<String> = var.ordered_levels_with(&var.level_order).into_iter().map(|s| s.level).collect();
-                        if pre_levels.len() > 1 {
-                            var.level_order.order = LevelOrderKind::Explicit(pre_levels);
-                            pinned_entry_order_cols.push(var.title.clone());
-                        }
-                    }
-                }
-            }
             ds.permute_rows(&perm)?;
             ds.validate()?;
         }
@@ -460,6 +450,7 @@ pub(crate) fn exec_fill_series(ctx: &mut Ctx<'_>, p: FillSeriesParams) -> Result
             grow_archetype_rows(ds, end_row)?;
         }
 
+        let mut row_renames: Vec<(String, String)> = Vec::new();
         match &target {
             FillSeriesTarget::XColumn { subcol } => {
                 let sc = subcol.unwrap_or(0);
@@ -478,6 +469,15 @@ pub(crate) fn exec_fill_series(ctx: &mut Ctx<'_>, p: FillSeriesParams) -> Result
                         *cell = Cell::number(v);
                     }
                 }
+                if !ds.plate_well_origins.is_empty() {
+                    ds.plate_well_origins
+                        .retain(|o| !(o.coord.col == *col && o.coord.subcol == sc && o.coord.row >= start_row && o.coord.row < end_row));
+                }
+                if let TableArchetype::MultipleVariables(mv) = &mut ds.archetype
+                    && let Some(var) = mv.variables.get_mut(*col)
+                {
+                    var.refresh_inferred_role();
+                }
             }
             FillSeriesTarget::RowTitles => {
                 let total_rows = ds.archetype.row_count();
@@ -488,6 +488,7 @@ pub(crate) fn exec_fill_series(ctx: &mut Ctx<'_>, p: FillSeriesParams) -> Result
                 for (offset, label) in row_title_strings.iter().enumerate() {
                     let row = start_row + offset;
                     if let Some(slot) = titles.get_mut(row) {
+                        row_renames.push((slot.clone(), label.clone()));
                         *slot = label.clone();
                     }
                 }
@@ -495,8 +496,13 @@ pub(crate) fn exec_fill_series(ctx: &mut Ctx<'_>, p: FillSeriesParams) -> Result
         }
 
         ds.prune_stale_exclusion_notes();
+        ds.prune_stale_cell_metadata();
         ds.validate()?;
-        Ok(ds.archetype.row_count())
+        let row_count_after = ds.archetype.row_count();
+        if !row_renames.is_empty() {
+            super::titles::propagate_volcano_pinned_label_renames(doc, id, &row_renames);
+        }
+        Ok(row_count_after)
     })?;
 
     Ok(recalc.outcome(
@@ -511,4 +517,105 @@ pub(crate) fn exec_fill_series(ctx: &mut Ctx<'_>, p: FillSeriesParams) -> Result
             "last_value": last_value,
         }),
     ))
+}
+
+#[cfg(test)]
+mod f19_f22_tests {
+    use curvebook_doc::{CellCoord, PlateCellOrigin, SheetId, TableArchetype, VariableRole};
+    use serde_json::json;
+
+    use crate::Session;
+
+    #[test]
+    fn f19_f22_fill_series_propagates_volcano_labels_through_transforms_and_refreshes_mv_role() {
+        // 1. RowTitles fillSeries propagates Volcano pinned labels through a Normalize -> MultipleRowTTests chain.
+        let mut s = Session::new();
+        s.execute(
+            "table.importCsv",
+            json!({ "sheet_id": "d1", "archetype": "column", "has_row_titles": true, "csv": ",A,B,C,D\nGene1,1,3,10,14\nGene2,4,2,25,20\nGene3,9,8,40,35\n" }),
+        )
+        .unwrap();
+        s.execute("transform.run", json!({ "sheet_id": "norm1", "source_sheet_id": "d1", "kind": "normalize" })).unwrap();
+        s.execute("stats.run", json!({ "sheet_id": "mr1", "source_sheet_id": "norm1", "kind": "multiple_row_t_tests" })).unwrap();
+        s.execute("graph.create", json!({ "sheet_id": "gv", "data_sheet_id": "mr1", "kind": "volcano" })).unwrap();
+        let mut doc = s.document().clone();
+        doc.graph_sheet_mut(&SheetId::new("gv")).unwrap().spec.volcano.pinned_labels = vec![String::from("Gene1")];
+        let mut s = Session::from_document(doc);
+
+        s.execute(
+            "table.fillSeries",
+            json!({ "sheet_id": "d1", "target": { "kind": "row_titles" }, "start_row": 0, "count": 2, "start_value": 1.0, "step": 1.0, "prefix": "Hit_" }),
+        )
+        .unwrap();
+        assert_eq!(s.document().graph_sheet(&SheetId::new("gv")).unwrap().spec.volcano.pinned_labels, vec![String::from("Hit_1")]);
+
+        // 2. DataColumn fillSeries refreshes inferred MV variable role and prunes overwritten plate_well_origins.
+        let mut smv = Session::new();
+        smv.execute("sheet.createData", json!({ "sheet_id": "mv", "kind": "multiple_variables", "cols": 1, "rows": 2 })).unwrap();
+        smv.execute(
+            "table.setCells",
+            json!({ "sheet_id": "mv", "edits": [{ "row": 0, "col": 0, "value": "A" }, { "row": 1, "col": 0, "value": "B" }] }),
+        )
+        .unwrap();
+        let mut doc_mv = smv.document().clone();
+        doc_mv
+            .data_sheet_mut(&SheetId::new("mv"))
+            .unwrap()
+            .plate_well_origins
+            .push(PlateCellOrigin { coord: CellCoord::new(0, 0, 0), well: String::from("A1") });
+        let mut smv = Session::from_document(doc_mv);
+        let TableArchetype::MultipleVariables(before_mv) = &smv.document().data_sheet(&SheetId::new("mv")).unwrap().archetype else {
+            panic!("expected MV");
+        };
+        assert_eq!(before_mv.variables[0].role, VariableRole::Categorical);
+
+        smv.execute(
+            "table.fillSeries",
+            json!({ "sheet_id": "mv", "target": { "kind": "data_column", "col": 0 }, "start_row": 0, "count": 2, "start_value": 10.0, "step": 5.0 }),
+        )
+        .unwrap();
+        let ds_mv = smv.document().data_sheet(&SheetId::new("mv")).unwrap();
+        let TableArchetype::MultipleVariables(after_mv) = &ds_mv.archetype else {
+            panic!("expected MV");
+        };
+        assert_eq!(after_mv.variables[0].role, VariableRole::Continuous);
+        assert!(ds_mv.plate_well_origins.is_empty());
+    }
+
+    #[test]
+    fn f66_reverse_rows_pins_text_only_mv_column_entry_order() {
+        use curvebook_doc::LevelOrderKind;
+
+        let mut s = Session::new();
+        s.execute(
+            "sheet.createData",
+            json!({
+                "sheet_id": "mv-lbl",
+                "kind": "multiple_variables",
+                "rows": 3,
+                "variables": [{ "title": "Outcome", "role": "label" }, { "title": "X", "role": "continuous" }]
+            }),
+        )
+        .unwrap();
+        s.execute(
+            "table.setCells",
+            json!({
+                "sheet_id": "mv-lbl",
+                "edits": [
+                    { "row": 0, "col": 0, "value": "No" },
+                    { "row": 1, "col": 0, "value": "Yes" },
+                    { "row": 2, "col": 0, "value": "No" },
+                    { "row": 0, "col": 1, "value": 1.0 },
+                    { "row": 1, "col": 1, "value": 2.0 },
+                    { "row": 2, "col": 1, "value": 3.0 }
+                ]
+            }),
+        )
+        .unwrap();
+        s.execute("table.reverseRows", json!({ "sheet_id": "mv-lbl" })).unwrap();
+        let TableArchetype::MultipleVariables(mv) = &s.document().data_sheet(&SheetId::new("mv-lbl")).unwrap().archetype else {
+            panic!("expected MV");
+        };
+        assert_eq!(mv.variables[0].level_order.order, LevelOrderKind::Explicit(vec![String::from("No"), String::from("Yes")]));
+    }
 }

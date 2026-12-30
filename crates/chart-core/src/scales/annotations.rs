@@ -156,8 +156,8 @@ pub fn legend_entries_from_graph_spec(graph: &GraphSpec, doc: &ProjectDocument) 
             })
             .unwrap_or_else(|| format!("Series {}", idx + 1));
 
-        let mut entry = entry_from_gdo(label, &series.gdo, graph.palette.color_at(idx));
         let slot_idx = series.palette_slot.unwrap_or(idx);
+        let mut entry = entry_from_gdo(label, &series.gdo, graph.palette.color_at(slot_idx));
         if entry.is_box_swatch {
             entry.fill_pattern = crate::hatching::resolve_fill_pattern(series.fill_pattern, graph.palette, slot_idx, series_count, legacy_v1);
         } else if let Some(dash) = entry.dash_style
@@ -1067,3 +1067,36 @@ fn render_textbox_annotation(
 }
 
 use super::shapes::{LineOrArrowParams, render_line_or_arrow_annotation, render_shape_annotation};
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{
+        ColumnDesignHint, ColumnTable, DataSheet, GraphSheet, GraphicalDataObject, ProjectDocument, ReplicateLineMode, SheetId, TableArchetype,
+    };
+    use curvebook_palette::PaletteId;
+
+    use super::legend_entries_from_graph_spec;
+
+    #[test]
+    fn f46_legend_entries_from_graph_spec_respects_palette_slot() {
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 2).expect("col");
+        for (c, t) in ["Inserted", "Alpha", "Beta"].into_iter().enumerate() {
+            col.data_sets[c].title = t.into();
+        }
+        let ds = DataSheet::new(SheetId::new("c-slot"), "CSlot", TableArchetype::Column(col)).expect("ds");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-slot"), &ds).expect("gs");
+        gs.spec.set_palette(PaletteId::OkabeIto);
+        gs.spec.series.remove(0);
+        gs.spec.series[0].palette_slot = Some(4);
+        gs.spec.series[1].palette_slot = Some(2);
+        for s in &mut gs.spec.series {
+            s.gdo = GraphicalDataObject::ScatterAndLine { marker: None, line: None, replicate_lines: ReplicateLineMode::default(), area_fill: None };
+        }
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds).expect("add ds");
+        let entries = legend_entries_from_graph_spec(&gs.spec, &doc);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].swatch_color, gs.spec.palette.color_at(4));
+        assert_eq!(entries[1].swatch_color, gs.spec.palette.color_at(2));
+    }
+}

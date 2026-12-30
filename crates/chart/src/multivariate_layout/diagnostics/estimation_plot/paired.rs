@@ -222,29 +222,54 @@ fn pair_mv_groups(
     (matched_a, matched_b, links)
 }
 
+fn series_col_pair(graph: &GraphSheet, ds: &DataSheet, limit: usize) -> Option<(usize, usize)> {
+    let has_own = graph.spec.series.iter().any(|s| s.source_sheet_id == ds.id);
+    let mut first: Option<usize> = None;
+    for s in &graph.spec.series {
+        if (!has_own || s.source_sheet_id == ds.id) && s.data_set_index < limit {
+            match first {
+                None => first = Some(s.data_set_index),
+                Some(a) if a != s.data_set_index => return Some((a, s.data_set_index)),
+                Some(_) => {}
+            }
+        }
+    }
+    None
+}
+
+pub(super) struct TwoGroupExtractOpts {
+    pub(super) preferred_cols: Option<(usize, usize)>,
+    pub(super) mv_group_col: Option<usize>,
+    pub(super) mv_resp_col: Option<usize>,
+    pub(super) linked_control_col: Option<usize>,
+    pub(super) is_one_way_anova: bool,
+    pub(super) paired: bool,
+}
+
+fn orient_pair_for_control((a, b): (usize, usize), control_col: Option<usize>) -> (usize, usize) {
+    if control_col == Some(b) && a != b { (b, a) } else { (a, b) }
+}
+
 pub(super) fn extract_two_groups_from_sheet(
     ds: &DataSheet,
     graph: &GraphSheet,
-    preferred_cols: Option<(usize, usize)>,
-    mv_group_col: Option<usize>,
-    mv_resp_col: Option<usize>,
-    paired: bool,
+    opts: &TwoGroupExtractOpts,
     warnings: &mut Vec<ChartWarning>,
 ) -> Option<ExtractedTwoGroups> {
+    let preferred_cols = opts.preferred_cols;
+    let mv_group_col = opts.mv_group_col;
+    let mv_resp_col = opts.mv_resp_col;
+    let paired = opts.paired;
+    let is_one_way_anova = opts.is_one_way_anova;
     match &ds.archetype {
         TableArchetype::Column(col) if col.data_sets.len() >= 2 => {
-            let (ca, cb) = preferred_cols
-                .filter(|&(a, b)| a < col.data_sets.len() && b < col.data_sets.len() && a != b)
-                .or_else(|| {
-                    if let [s0, s1, ..] = graph.spec.series.as_slice() {
-                        let a = s0.data_set_index;
-                        let b = s1.data_set_index;
-                        (a < col.data_sets.len() && b < col.data_sets.len() && a != b).then_some((a, b))
-                    } else {
-                        None
-                    }
-                })
-                .unwrap_or((0, 1));
+            let (ca, cb) = orient_pair_for_control(
+                preferred_cols
+                    .filter(|&(a, b)| a < col.data_sets.len() && b < col.data_sets.len() && a != b)
+                    .or_else(|| series_col_pair(graph, ds, col.data_sets.len()))
+                    .unwrap_or((0, 1)),
+                opts.linked_control_col,
+            );
             if paired {
                 let (Some(ds_a), Some(ds_b)) = (col.data_sets.get(ca), col.data_sets.get(cb)) else {
                     return None;
@@ -262,7 +287,13 @@ pub(super) fn extract_two_groups_from_sheet(
             }
         }
         TableArchetype::Grouped(g) if g.data_sets.len() >= 2 => {
-            let (ca, cb) = preferred_cols.filter(|&(a, b)| a < g.data_sets.len() && b < g.data_sets.len() && a != b).unwrap_or((0, 1));
+            let (ca, cb) = orient_pair_for_control(
+                preferred_cols
+                    .filter(|&(a, b)| a < g.data_sets.len() && b < g.data_sets.len() && a != b)
+                    .or_else(|| series_col_pair(graph, ds, g.data_sets.len()))
+                    .unwrap_or((0, 1)),
+                opts.linked_control_col,
+            );
             if paired {
                 let (Some(ds_a), Some(ds_b)) = (g.data_sets.get(ca), g.data_sets.get(cb)) else {
                     return None;
@@ -295,17 +326,21 @@ pub(super) fn extract_two_groups_from_sheet(
             }
         }
         TableArchetype::MultipleVariables(mv) if mv.variables.len() >= 2 => {
-            let cat_idx = mv_group_col
-                .filter(|&i| i < mv.variables.len())
-                .or_else(|| {
-                    graph
-                        .spec
-                        .multivariate
-                        .as_ref()
-                        .map(|m| m.x_column)
-                        .filter(|&i| mv.variables.get(i).is_some_and(|v| v.role == VariableRole::Categorical))
-                })
-                .or_else(|| mv.variables.iter().position(|v| v.role == VariableRole::Categorical));
+            let cat_idx = if is_one_way_anova {
+                None
+            } else {
+                mv_group_col
+                    .filter(|&i| i < mv.variables.len())
+                    .or_else(|| {
+                        graph
+                            .spec
+                            .multivariate
+                            .as_ref()
+                            .map(|m| m.x_column)
+                            .filter(|&i| mv.variables.get(i).is_some_and(|v| v.role == VariableRole::Categorical))
+                    })
+                    .or_else(|| mv.variables.iter().position(|v| v.role == VariableRole::Categorical))
+            };
             if let Some(ci) = cat_idx {
                 let ri = mv_resp_col
                     .filter(|&i| i < mv.variables.len() && i != ci)
@@ -348,7 +383,40 @@ pub(super) fn extract_two_groups_from_sheet(
                 let obs_b = raw_b.into_iter().map(|(pt, _)| pt).collect();
                 return Some((la, obs_a, lb, obs_b, Vec::new()));
             }
-            let (ca, cb) = preferred_cols.filter(|&(a, b)| a < mv.variables.len() && b < mv.variables.len() && a != b).unwrap_or((0, 1));
+            let is_allowed_mv_col = |i: usize| {
+                mv.variables.get(i).is_some_and(|v| !is_one_way_anova || !matches!(v.role, VariableRole::Categorical | VariableRole::Label))
+            };
+            let mv_series_pair = || -> Option<(usize, usize)> {
+                let has_own = graph.spec.series.iter().any(|s| s.source_sheet_id == ds.id);
+                let mut first: Option<usize> = None;
+                for s in &graph.spec.series {
+                    if (!has_own || s.source_sheet_id == ds.id) && is_allowed_mv_col(s.data_set_index) {
+                        match first {
+                            None => first = Some(s.data_set_index),
+                            Some(a) if a != s.data_set_index => return Some((a, s.data_set_index)),
+                            Some(_) => {}
+                        }
+                    }
+                }
+                None
+            };
+            let mv_numeric_fallback = || -> Option<(usize, usize)> {
+                let mut it = (0..mv.variables.len()).filter(|&i| is_allowed_mv_col(i));
+                Some((it.next()?, it.next()?))
+            };
+            let (ca, cb) = orient_pair_for_control(
+                preferred_cols
+                    .filter(|&(a, b)| is_allowed_mv_col(a) && is_allowed_mv_col(b) && a != b)
+                    .or_else(|| {
+                        (!is_one_way_anova)
+                            .then(|| graph.spec.multivariate.as_ref().map(|m| (m.x_column, m.y_column)))
+                            .flatten()
+                            .filter(|&(a, b)| is_allowed_mv_col(a) && is_allowed_mv_col(b) && a != b)
+                    })
+                    .or_else(mv_series_pair)
+                    .or_else(mv_numeric_fallback)?,
+                opts.linked_control_col,
+            );
             if paired {
                 let (Some(var_a), Some(var_b)) = (mv.variables.get(ca), mv.variables.get(cb)) else {
                     return None;

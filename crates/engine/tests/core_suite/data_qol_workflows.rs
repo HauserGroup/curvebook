@@ -360,7 +360,7 @@ fn qol3_exclude_cells_with_reason_recalculates_and_audit_report() {
     }
     let mut s_rm = Session::from_document(doc);
     ok_cmd(&mut s_rm, "table.convertArchetype", json!({ "sheet_id": "xy-1", "target_kind": "MultipleVariables", "allow_lossy": true }));
-    assert!(matches!(rs(&s_rm, "res-pca").analysis.kind, AnalysisKind::Multivariate(MultivariateSpec::Pca { pcr_outcome_column: Some(1), .. })));
+    assert!(matches!(rs(&s_rm, "res-pca").analysis.kind, AnalysisKind::Multivariate(MultivariateSpec::Pca { pcr_outcome_column: Some(0), .. })));
     assert!(matches!(
         rs(&s_rm, "res-samp").analysis.kind,
         AnalysisKind::Transform(TransformAnalysisSpec::RandomSample { stratify_column: Some(1), .. })

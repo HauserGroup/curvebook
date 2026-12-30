@@ -16,6 +16,7 @@
 //!   *P* values: data analysis with estimation graphics. *Nature Methods* 16(7):565–566.
 //!   `doi:10.1038/s41592-019-0470-3`
 
+mod cumming_data;
 mod multi_group;
 mod paired;
 mod shared;
@@ -67,28 +68,82 @@ fn count_candidate_groups(graph: &GraphSheet, doc: &ProjectDocument) -> usize {
             return res.analysis.selected_data_sets.len();
         }
         if let Some(ds) = resolve_analysis_source_data_sheet(res, graph, doc) {
-            return count_ds_groups(ds, graph);
+            let use_series = matches!(&res.analysis.kind, AnalysisKind::OneWayAnova(a) if a.multiplicity.effective_control_column().is_none());
+            return count_ds_groups(ds, graph, use_series, true);
         }
     }
     if let Some(ds) = resolve_source_data_sheet_checked(graph, doc, &mut dummy) {
-        return count_ds_groups(ds, graph);
+        return count_ds_groups(ds, graph, true, false);
     }
     2
 }
 
-fn count_ds_groups(ds: &DataSheet, graph: &GraphSheet) -> usize {
+fn series_distinct_col_count(graph: &GraphSheet, ds: &DataSheet, limit: usize) -> Option<usize> {
+    let has_own = graph.spec.series.iter().any(|s| s.source_sheet_id == ds.id);
+    let mut seen = Vec::new();
+    for s in &graph.spec.series {
+        if (!has_own || s.source_sheet_id == ds.id) && s.data_set_index < limit && !seen.contains(&s.data_set_index) {
+            seen.push(s.data_set_index);
+        }
+    }
+    (seen.len() >= 2).then_some(seen.len())
+}
+
+fn count_ds_groups(ds: &DataSheet, graph: &GraphSheet, use_series: bool, is_one_way_anova: bool) -> usize {
     match &ds.archetype {
-        TableArchetype::Column(col) => col.data_sets.len(),
-        TableArchetype::Grouped(g) => g.data_sets.len(),
+        TableArchetype::Column(col) => {
+            if use_series {
+                series_distinct_col_count(graph, ds, col.data_sets.len()).unwrap_or(col.data_sets.len())
+            } else {
+                col.data_sets.len()
+            }
+        }
+        TableArchetype::Grouped(g) => {
+            if use_series {
+                series_distinct_col_count(graph, ds, g.data_sets.len()).unwrap_or(g.data_sets.len())
+            } else {
+                g.data_sets.len()
+            }
+        }
         TableArchetype::MultipleVariables(mv) => {
-            let cat_idx = graph
-                .spec
-                .multivariate
-                .as_ref()
-                .map(|m| m.x_column)
-                .filter(|&i| mv.variables.get(i).is_some_and(|v| v.role == VariableRole::Categorical))
-                .or_else(|| mv.variables.iter().position(|v| v.role == VariableRole::Categorical));
-            if let Some(var) = cat_idx.and_then(|ci| mv.variables.get(ci)) { column_categorical_levels(var, None).len() } else { mv.variables.len() }
+            if !is_one_way_anova {
+                let cat_idx = graph
+                    .spec
+                    .multivariate
+                    .as_ref()
+                    .map(|m| m.x_column)
+                    .filter(|&i| mv.variables.get(i).is_some_and(|v| v.role == VariableRole::Categorical))
+                    .or_else(|| mv.variables.iter().position(|v| v.role == VariableRole::Categorical));
+                if let Some(var) = cat_idx.and_then(|ci| mv.variables.get(ci)) {
+                    return column_categorical_levels(var, None).len();
+                }
+            }
+            let numeric_fallback = || {
+                if is_one_way_anova {
+                    mv.variables.iter().filter(|v| !matches!(v.role, VariableRole::Categorical | VariableRole::Label)).count()
+                } else {
+                    mv.variables.len()
+                }
+            };
+            if use_series {
+                if is_one_way_anova {
+                    let has_own = graph.spec.series.iter().any(|s| s.source_sheet_id == ds.id);
+                    let mut seen = Vec::new();
+                    for s in &graph.spec.series {
+                        if (!has_own || s.source_sheet_id == ds.id)
+                            && mv.variables.get(s.data_set_index).is_some_and(|v| !matches!(v.role, VariableRole::Categorical | VariableRole::Label))
+                            && !seen.contains(&s.data_set_index)
+                        {
+                            seen.push(s.data_set_index);
+                        }
+                    }
+                    if seen.len() >= 2 { seen.len() } else { numeric_fallback() }
+                } else {
+                    series_distinct_col_count(graph, ds, mv.variables.len()).unwrap_or_else(numeric_fallback)
+                }
+            } else {
+                numeric_fallback()
+            }
         }
         _ => 2,
     }

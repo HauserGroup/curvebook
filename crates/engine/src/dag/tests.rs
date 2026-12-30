@@ -649,3 +649,373 @@ fn binary_streaming_fingerprint_covers_all_archetypes_and_fails_closed_on_non_fi
     let rs_p = ResultSheet::new(AnalysisSpec::new("res-p", "p1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap()).unwrap();
     assert!(compute_result_input_fingerprint(&doc, &SheetId::new("p1"), &pow_ds, &rs_p, AnalysisRecomputeStrategy::Stats).is_some());
 }
+
+#[test]
+fn dag_error_enrichment_names_missing_excluded_and_degenerate_groups_across_analyses() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, CmhSpec, ColumnDesignHint, ColumnTable, CovariateProfile, CurveContrastAdjustment, CurveContrastFamily,
+        CurveParameterContrastSpec, DataSheet, FactorialAnovaSpec, FactorialComparisonFamilyMode, GlmFamily, GlmSpec, GroupedTable, LevelOrderKind,
+        LevelOrderSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, NonlinearFitSpec, NormalizeAnchor, OneWayAnovaSpec,
+        OneWayMethod, ProjectDocument, ResultSheet, ResultStatus, RocCiMethod, RocSpec, SubcolumnMode, SurvivalAnalysisSpec, TableArchetype,
+        TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, VariableRole,
+    };
+
+    fn failed_message(doc: &ProjectDocument, res_id: &str) -> String {
+        match &doc.result_sheet(&SheetId::new(res_id)).unwrap().status {
+            ResultStatus::Failed { message, .. } => message.clone(),
+            other => panic!("expected Failed for {res_id}, got {other:?}"),
+        }
+    }
+
+    // 1. One-way ANOVA: excluded control_column, singleton group_n = 1, and unselected selected_pairs.
+    let mut doc = ProjectDocument::new("F14-Enrichment").unwrap();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).unwrap();
+    col.data_sets[0].title = String::from("Vehicle");
+    col.data_sets[1].title = String::from("LowDose");
+    col.data_sets[2].title = String::from("HighDose");
+    for r in 0..4 {
+        col.data_sets[0].cells[r][0] = Cell::number(10.0 + r as f64);
+        col.data_sets[0].cells[r][0].excluded = true; // Vehicle completely excluded!
+        col.data_sets[1].cells[r][0] = Cell::number(15.0 + r as f64);
+        col.data_sets[2].cells[r][0] = Cell::number(25.0 + r as f64);
+    }
+    doc.add_data_sheet(DataSheet::new("col-ctrl", "Dose Table", TableArchetype::Column(col)).unwrap()).unwrap();
+    let mut anova_ctrl = OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova);
+    anova_ctrl.multiplicity =
+        MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 0 }, control_column: Some(0), ..Default::default() };
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new("res-anova-ctrl", "col-ctrl", AnalysisKind::OneWayAnova(anova_ctrl)).unwrap()).unwrap())
+        .unwrap();
+
+    // Selected pair referencing excluded Vehicle.
+    let mut anova_pair = OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova);
+    anova_pair.multiplicity = MultiplicitySpec { method: MultiplicityMethod::Bonferroni, selected_pairs: Some(vec![(0, 2)]), ..Default::default() };
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new("res-anova-pair", "col-ctrl", AnalysisKind::OneWayAnova(anova_pair)).unwrap()).unwrap())
+        .unwrap();
+
+    // Normalize against excluded Vehicle control column.
+    let norm_spec = AnalysisSpec::new(
+        "res-norm-ctrl",
+        "col-ctrl",
+        AnalysisKind::Transform(TransformAnalysisSpec::Normalize {
+            zero_anchor: NormalizeAnchor::FixedValue(0.0),
+            hundred_anchor: NormalizeAnchor::ControlColumnMean { column: 0 },
+            output_percent: true,
+            per_data_set: false,
+        }),
+    )
+    .unwrap();
+    doc.add_result_sheet(ResultSheet::new(norm_spec).unwrap()).unwrap();
+
+    // 2. Singleton group (n = 1) in Welch one-way ANOVA + ROC DeLong singleton group.
+    let mut col_sing = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).unwrap();
+    col_sing.data_sets[0].title = String::from("Ctrl");
+    col_sing.data_sets[1].title = String::from("SingletonArm");
+    col_sing.data_sets[2].title = String::from("Treated");
+    for r in 0..4 {
+        col_sing.data_sets[0].cells[r][0] = Cell::number(10.0 + r as f64);
+        col_sing.data_sets[2].cells[r][0] = Cell::number(20.0 + r as f64);
+    }
+    col_sing.data_sets[1].cells[0][0] = Cell::number(14.0);
+    doc.add_data_sheet(DataSheet::new("col-sing", "Singleton Table", TableArchetype::Column(col_sing)).unwrap()).unwrap();
+    doc.add_result_sheet(
+        ResultSheet::new(
+            AnalysisSpec::new("res-welch-sing", "col-sing", AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::WelchAnova)))
+                .unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut roc_spec = AnalysisSpec::new(
+        "res-roc-sing",
+        "col-sing",
+        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None }),
+    )
+    .unwrap();
+    roc_spec.selected_data_sets = vec![0, 1];
+    doc.add_result_sheet(ResultSheet::new(roc_spec).unwrap()).unwrap();
+
+    // 3. Multivariate table with excluded level "Vehicle" for GLM reference_levels, Cox covariate_profile_level,
+    //    Two-Group MV, CMH exposure_levels_must_be_2, and NonlinearRegression VsControl.
+    let mut mv = MultipleVariablesTable::new(6, 6).unwrap();
+    mv.variables[0].title = String::from("Treatment");
+    mv.variables[0].lock_role(VariableRole::Categorical);
+    mv.variables[0].level_order = LevelOrderSpec { order: LevelOrderKind::EntryOrder, reversed: false };
+    mv.variables[1].title = String::from("Response");
+    mv.variables[2].title = String::from("Time");
+    mv.variables[3].title = String::from("Status");
+    mv.variables[4].title = String::from("OutcomeCat");
+    mv.variables[4].lock_role(VariableRole::Categorical);
+    mv.variables[5].title = String::from("Stratum");
+    mv.variables[5].lock_role(VariableRole::Categorical);
+    for r in 0..6 {
+        let trt = if r < 3 { "Vehicle" } else { "Drug" };
+        let mut trt_cell = Cell::text(trt);
+        if r < 3 {
+            trt_cell.excluded = true; // Exclude entire Vehicle level!
+        }
+        mv.variables[0].cells[r] = trt_cell;
+        mv.variables[1].cells[r] = Cell::number(10.0 + (r as f64) * 2.5);
+        mv.variables[2].cells[r] = Cell::number(5.0 + (r as f64) * 3.0);
+        mv.variables[3].cells[r] = Cell::number(if r % 2 == 0 { 1.0 } else { 0.0 });
+        mv.variables[4].cells[r] = Cell::text(if r % 2 == 0 { "Yes" } else { "No" });
+        mv.variables[5].cells[r] = Cell::text("S1");
+    }
+    doc.add_data_sheet(DataSheet::new("mv-excl", "MV Excluded", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+
+    // GLM with reference_levels targeting missing Vehicle.
+    let glm_spec = GlmSpec {
+        family: GlmFamily::Linear,
+        response_column: 1,
+        predictor_columns: vec![0],
+        reference_levels: vec![(0, String::from("Vehicle"))],
+        ..Default::default()
+    };
+    doc.add_result_sheet(
+        ResultSheet::new(AnalysisSpec::new("res-glm-ref", "mv-excl", AnalysisKind::GeneralizedLinearModel(glm_spec)).unwrap()).unwrap(),
+    )
+    .unwrap();
+
+    // Cox PH with covariate_profile referencing missing Vehicle.
+    let cox_spec = SurvivalAnalysisSpec::CoxProportionalHazards {
+        time_column: 2,
+        status_column: 3,
+        predictor_columns: vec![0],
+        reference_levels: Vec::new(),
+        tie_method: curvebook_doc::CoxTieMethod::Efron,
+        formula: None,
+        covariate_profiles: vec![CovariateProfile {
+            label: String::from("BaselineProfile"),
+            numeric_values: Vec::new(),
+            categorical_values: vec![(0, String::from("Vehicle"))],
+        }],
+        nested_comparison: None,
+        emit_cox_snell_residuals: false,
+        ci_method: curvebook_doc::RegressionCiMethod::Wald,
+        event_code: None,
+        censored_code: None,
+        treat_other_as: Default::default(),
+    };
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new("res-cox-prof", "mv-excl", AnalysisKind::Survival(cox_spec)).unwrap()).unwrap()).unwrap();
+
+    // Two-group MV with Treatment collapsed to only Drug (Vehicle excluded).
+    let tg_spec = TwoGroupSpec { method: TwoGroupMethod::WelchT, mv_group_column: Some(0), mv_response_column: Some(1), ..Default::default() };
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new("res-tg-mv", "mv-excl", AnalysisKind::TwoGroupComparison(tg_spec)).unwrap()).unwrap())
+        .unwrap();
+
+    // CMH with exposure_column = Treatment (only 1 active level left!).
+    let cmh_spec = CmhSpec { exposure_column: Some(0), outcome_column: Some(4), stratum_column: Some(5), ..Default::default() };
+    doc.add_result_sheet(
+        ResultSheet::new(AnalysisSpec::new("res-cmh-mv", "mv-excl", AnalysisKind::CochranMantelHaenszel(cmh_spec)).unwrap()).unwrap(),
+    )
+    .unwrap();
+
+    // NonlinearRegression on MV: (a) VsControl emits warning naming excluded Vehicle;
+    // (b) explicitly selecting ONLY excluded Vehicle curve fails naming Vehicle.
+    let mut nl_spec = NonlinearFitSpec::new("straight_line");
+    nl_spec.mv_group_columns = vec![0];
+    nl_spec.mv_x_columns = vec![2];
+    nl_spec.mv_y_columns = vec![1];
+    nl_spec.parameter_contrasts = Some(CurveParameterContrastSpec {
+        family: CurveContrastFamily::VsControl { control_dataset_index: 1 },
+        adjustment: CurveContrastAdjustment::Holm,
+        prefer_profile_ci: true,
+    });
+    let mut nl_analysis = AnalysisSpec::new("res-nl-ctrl", "mv-excl", AnalysisKind::NonlinearRegression(Box::new(nl_spec.clone()))).unwrap();
+    nl_analysis.level_numbering = vec![curvebook_doc::LevelNumbering::single(0, vec![String::from("Drug"), String::from("Vehicle")])];
+    doc.add_result_sheet(ResultSheet::new(nl_analysis).unwrap()).unwrap();
+
+    nl_spec.parameter_contrasts = None;
+    let mut nl_sel_analysis = AnalysisSpec::new("res-nl-sel", "mv-excl", AnalysisKind::NonlinearRegression(Box::new(nl_spec))).unwrap();
+    nl_sel_analysis.selected_data_sets = vec![1];
+    nl_sel_analysis.level_numbering = vec![curvebook_doc::LevelNumbering::single(0, vec![String::from("Drug"), String::from("Vehicle")])];
+    doc.add_result_sheet(ResultSheet::new(nl_sel_analysis).unwrap()).unwrap();
+
+    // Kaplan-Meier on MV with excluded Vehicle control cohort.
+    let km_spec = SurvivalAnalysisSpec::KaplanMeier {
+        log_rank_mantel_cox: true,
+        gehan_breslow_wilcoxon: false,
+        trend_test: false,
+        asymmetrical_greenwood_ci: true,
+        multiplicity: MultiplicitySpec { method: MultiplicityMethod::Bonferroni, control_column: Some(1), ..Default::default() },
+        mv_time_column: Some(2),
+        mv_status_column: Some(3),
+        mv_group_column: Some(0),
+        event_code: None,
+        censored_code: None,
+        treat_other_as: Default::default(),
+        ratio_median_ci: false,
+        mv_status_columns: Vec::new(),
+        mv_group_columns: Vec::new(),
+        compute_rmst: false,
+        rmst_horizon: None,
+    };
+    let mut km_analysis = AnalysisSpec::new("res-km-ctrl", "mv-excl", AnalysisKind::Survival(km_spec)).unwrap();
+    km_analysis.level_numbering = vec![curvebook_doc::LevelNumbering::single(0, vec![String::from("Drug"), String::from("Vehicle")])];
+    doc.add_result_sheet(ResultSheet::new(km_analysis).unwrap()).unwrap();
+
+    // 4. Grouped table: preselected_pairs OOB/self + F6 three_way_column_count pass-through check.
+    let mut gt = GroupedTable::new(SubcolumnMode::RawReplicates(2), 6, 2).unwrap();
+    gt.row_titles = vec![String::from("WT"), String::from("KO")];
+    for c in 0..6 {
+        gt.data_sets[c].title = format!("Col{}", c + 1);
+        for r in 0..2 {
+            gt.data_sets[c].cells[r][0] = Cell::number(10.0 + (c + r) as f64);
+            gt.data_sets[c].cells[r][1] = Cell::number(11.0 + (c + r) as f64);
+        }
+    }
+    doc.add_data_sheet(DataSheet::new("gt-6", "Grouped 6", TableArchetype::Grouped(gt)).unwrap()).unwrap();
+    let fac_3w = FactorialAnovaSpec { three_way: true, ..Default::default() };
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new("res-fac-f6", "gt-6", AnalysisKind::FactorialAnova(fac_3w)).unwrap()).unwrap()).unwrap();
+
+    let fac_pre = FactorialAnovaSpec {
+        comparison_family_mode: FactorialComparisonFamilyMode::PreselectedPairs,
+        preselected_pairs: vec![(0, 0)],
+        multiplicity: MultiplicitySpec { method: MultiplicityMethod::Bonferroni, ..Default::default() },
+        ..Default::default()
+    };
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new("res-fac-pre", "gt-6", AnalysisKind::FactorialAnova(fac_pre)).unwrap()).unwrap())
+        .unwrap();
+
+    recalculate_project(&mut doc).unwrap();
+
+    let msg_ctrl = failed_message(&doc, "res-anova-ctrl");
+    assert!(msg_ctrl.contains("Vehicle") && msg_ctrl.contains("control_column"), "anova ctrl: {msg_ctrl}");
+
+    let msg_pair = failed_message(&doc, "res-anova-pair");
+    assert!(msg_pair.contains("Vehicle") && msg_pair.contains("HighDose") && msg_pair.contains("selected_pairs"), "anova pair: {msg_pair}");
+
+    let msg_norm = failed_message(&doc, "res-norm-ctrl");
+    assert!(msg_norm.contains("Vehicle"), "norm ctrl: {msg_norm}");
+
+    let msg_welch = failed_message(&doc, "res-welch-sing");
+    assert!(msg_welch.contains("SingletonArm") && msg_welch.contains("group_n"), "welch singleton: {msg_welch}");
+
+    let msg_roc = failed_message(&doc, "res-roc-sing");
+    assert!(msg_roc.contains("SingletonArm") && msg_roc.contains("DeLong"), "roc singleton: {msg_roc}");
+
+    let msg_glm = failed_message(&doc, "res-glm-ref");
+    assert!(msg_glm.contains("Treatment") && msg_glm.contains("Vehicle"), "glm ref: {msg_glm}");
+
+    let msg_cox = failed_message(&doc, "res-cox-prof");
+    assert!(msg_cox.contains("Treatment") && msg_cox.contains("Vehicle"), "cox profile/collapsed: {msg_cox}");
+
+    let msg_tg = failed_message(&doc, "res-tg-mv");
+    assert!(msg_tg.contains("Treatment") && msg_tg.contains("Vehicle"), "two-group mv: {msg_tg}");
+
+    let msg_cmh = failed_message(&doc, "res-cmh-mv");
+    assert!(msg_cmh.contains("Treatment") && msg_cmh.contains("Vehicle") && msg_cmh.contains("exposure_levels_must_be_2"), "cmh mv: {msg_cmh}");
+
+    let nl_ctrl_rs = doc.result_sheet(&SheetId::new("res-nl-ctrl")).unwrap();
+    assert!(
+        nl_ctrl_rs.checklist.iter().any(|c| c.explanation.contains("Vehicle")),
+        "nl vs-control warning must name Vehicle: {:?}",
+        nl_ctrl_rs.checklist
+    );
+
+    let msg_nl_sel = failed_message(&doc, "res-nl-sel");
+    assert!(msg_nl_sel.contains("Vehicle") && msg_nl_sel.contains("selected_data_sets"), "nl selected curve: {msg_nl_sel}");
+
+    let km_rs = doc.result_sheet(&SheetId::new("res-km-ctrl")).unwrap();
+    if let ResultStatus::Failed { message, .. } = &km_rs.status {
+        assert!(message.contains("Vehicle"), "km excluded control must name Vehicle: {message}");
+    }
+
+    // F6 invariant: exact message preserved and MUST NOT expose `three_way_column_count`.
+    let msg_f6 = failed_message(&doc, "res-fac-f6");
+    assert!(
+        msg_f6.contains("grouped three-way ANOVA requires exactly 4 columns") && !msg_f6.contains("three_way_column_count"),
+        "F6 message must stay clean: {msg_f6}"
+    );
+
+    let msg_pre = failed_message(&doc, "res-fac-pre");
+    assert!(msg_pre.contains("WT") && msg_pre.contains("Col1") && msg_pre.contains("preselected_pairs"), "preselected_pairs: {msg_pre}");
+}
+
+#[test]
+fn end_to_end_monte_carlo_mv_nonlinear_fit_preserves_entry_order_group_identity() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, DataSheet, LevelOrderKind, LevelOrderSpec, MonteCarloSpec, MonteCarloTrackedScalar, MultipleVariablesTable,
+        NonlinearFitSpec, ProjectDocument, ResultSheet, ResultStatus, TableArchetype, VariableRole,
+    };
+
+    let mut doc = ProjectDocument::new("MC-MV-Fit-F3").unwrap();
+    // Two cleanly separated linear curves in an MV table with EntryOrder:
+    //   Vehicle (index 0): y = 2 * x + 10
+    //   Drug    (index 1): y = 20 * x + 100
+    // 4 rows per group (8 rows total): enough to fit cleanly on most bootstrap draws, yet small
+    // enough that row 0 flips to "Drug" in ~50% of draws and one group occasionally drops to < 2 distinct X.
+    let mut mv = MultipleVariablesTable::new(3, 8).unwrap();
+    mv.variables[0].title = String::from("Group");
+    mv.variables[0].lock_role(VariableRole::Categorical);
+    mv.variables[0].level_order = LevelOrderSpec { order: LevelOrderKind::EntryOrder, reversed: false };
+    mv.variables[1].title = String::from("X");
+    mv.variables[2].title = String::from("Y");
+    let rows = [
+        ("Vehicle", 1.0, 12.0),
+        ("Vehicle", 2.0, 14.0),
+        ("Vehicle", 3.0, 16.0),
+        ("Vehicle", 4.0, 18.0),
+        ("Drug", 1.0, 120.0),
+        ("Drug", 2.0, 140.0),
+        ("Drug", 3.0, 160.0),
+        ("Drug", 4.0, 180.0),
+    ];
+    for (r, (g, x, y)) in rows.into_iter().enumerate() {
+        mv.variables[0].cells[r] = Cell::text(g);
+        mv.variables[1].cells[r] = Cell::number(x);
+        mv.variables[2].cells[r] = Cell::number(y);
+    }
+    doc.add_data_sheet(DataSheet::new("mv-nl", "MV NL", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+
+    let mut nl = NonlinearFitSpec::new("straight_line");
+    nl.mv_group_columns = vec![0];
+    nl.mv_x_columns = vec![1];
+    nl.mv_y_columns = vec![2];
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new("res-nl", "mv-nl", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap()).unwrap())
+        .unwrap();
+    recalculate_project(&mut doc).unwrap();
+
+    let nl_res = doc.result_sheet(&SheetId::new("res-nl")).unwrap();
+    assert_eq!(nl_res.status, ResultStatus::UpToDate);
+    let slope_key =
+        nl_res.scalars.iter().find(|s| s.data_set_index == Some(0) && (s.value - 2.0).abs() < 1e-6).expect("Vehicle slope = 2").key.clone();
+    let drug_slope = nl_res.lookup_scalar(&slope_key, Some(1)).expect("Drug slope");
+    assert!((drug_slope - 20.0).abs() < 1e-6, "expected Drug slope 20, got {drug_slope}");
+
+    let mc = MonteCarloSpec {
+        seed: 42,
+        iterations: 25,
+        downstream_result_sheet_id: Some(SheetId::new("res-nl")),
+        tracked_scalars: vec![
+            MonteCarloTrackedScalar {
+                label: String::from("Vehicle Slope"),
+                result_sheet_id: Some(SheetId::new("res-nl")),
+                parameter_key: slope_key.clone(),
+                data_set_index: Some(0),
+            },
+            MonteCarloTrackedScalar {
+                label: String::from("Drug Slope"),
+                result_sheet_id: Some(SheetId::new("res-nl")),
+                parameter_key: slope_key,
+                data_set_index: Some(1),
+            },
+        ],
+        hit_rules: Vec::new(),
+        exclude_flagged_fits: false,
+    };
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new("res-mc", "mv-nl", AnalysisKind::MonteCarloSimulation(mc)).unwrap()).unwrap()).unwrap();
+    recalculate_project(&mut doc).unwrap();
+
+    let mc_res = doc.result_sheet(&SheetId::new("res-mc")).unwrap();
+    assert_eq!(mc_res.status, ResultStatus::UpToDate);
+    let retained = mc_res.lookup_scalar("RetainedIterations", None).unwrap_or(0.0);
+    assert!(retained >= 5.0, "expected retained iterations, got {retained}");
+    // Because both curves are exact noiseless lines, EVERY retained draw must keep Vehicle at 2.0
+    // and Drug at 20.0 — any EntryOrder flip or dropout shift would contaminate the mean/min/max!
+    let veh_mean = mc_res.lookup_scalar("Vehicle Slope (All Mean)", None).expect("veh mean");
+    let veh_sd = mc_res.lookup_scalar("Vehicle Slope (All SD)", None).unwrap_or(0.0);
+    let drug_mean = mc_res.lookup_scalar("Drug Slope (All Mean)", None).expect("drug mean");
+    let drug_sd = mc_res.lookup_scalar("Drug Slope (All SD)", None).unwrap_or(0.0);
+    assert!((veh_mean - 2.0).abs() < 1e-4 && veh_sd < 1e-4, "Vehicle contaminated: mean={veh_mean}, sd={veh_sd}");
+    assert!((drug_mean - 20.0).abs() < 1e-4 && drug_sd < 1e-4, "Drug contaminated: mean={drug_mean}, sd={drug_sd}");
+}
