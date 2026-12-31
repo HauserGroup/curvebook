@@ -380,6 +380,7 @@ pub fn open_document_from_files_with_warnings(files: &[PathBuf]) -> Result<(Sess
     if merged_delimited && primary_had_project {
         session
             .execute_typed(curvebook_engine::EngineCommand::ProjectRecalculate(curvebook_engine::cmd::project::RecalculateParams {
+                sheet_id: None,
                 include_external_links: Some(false),
                 authorized_external_paths: None,
             }))

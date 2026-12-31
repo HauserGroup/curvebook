@@ -7,6 +7,7 @@ mod accounting;
 mod comparison_cells;
 mod error_code;
 mod membership;
+mod provenance;
 mod scope;
 #[cfg(test)]
 mod validate_tests;
@@ -17,6 +18,7 @@ pub use error_code::{ErrorCategory, ErrorCode};
 pub use membership::{
     CountingUnit, MembershipDiff, MembershipIdentityState, MembershipMismatch, MembershipResultState, ResolvedMembership, table_is_summary_only,
 };
+pub use provenance::ProducerRevision;
 pub use scope::{analysis_uses_xy_x, analyzed_column_indices, count_excluded_cells_scoped, resolve_result_excluded_cell_count};
 
 use curvebook_palette::Rgba8;
@@ -570,6 +572,11 @@ pub struct ResultSheet {
     /// can vary or fall back at runtime; `None` for fixed-method analyses or when not computed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p_value_method: Option<RuntimePValueMethod>,
+    /// Build provenance recorded **only** on successful native calculation (`R39.34`).
+    ///
+    /// Preserved verbatim across open/save when unknown (`None`), imported, or frozen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub producer_revision: Option<ProducerRevision>,
     /// Pre-evaluated bootstrap sampling distributions cached for instant estimation-plot rendering (`R26.7`).
     #[serde(default, skip_serializing_if = "crate::SharedVec::is_empty")]
     pub bootstrap_distributions: crate::SharedVec<ResultBootstrapDistribution>,
@@ -601,6 +608,7 @@ impl ResultSheet {
             cell_details: Vec::new(),
             observation_accounting: None,
             p_value_method: None,
+            producer_revision: None,
             bootstrap_distributions: crate::SharedVec::new(),
             floating_notes: Vec::new(),
             color_tag: None,
@@ -647,6 +655,7 @@ impl ResultSheet {
             cell_details,
             observation_accounting,
             p_value_method,
+            producer_revision,
             bootstrap_distributions,
             floating_notes: _,
             color_tag: _,
@@ -663,6 +672,7 @@ impl ResultSheet {
         cell_details.clear();
         *observation_accounting = None;
         *p_value_method = None;
+        *producer_revision = None;
         bootstrap_distributions.clear();
     }
 
@@ -746,10 +756,16 @@ impl ResultSheet {
         self.id.validate_non_empty_bounded()?;
         self.analysis.validate_structural()?;
         self.provenance.validate()?;
+        if let Some(rev) = &self.producer_revision {
+            rev.validate()?;
+        }
         if let Some(origin) = &self.origin {
             origin.validate()?;
         }
         if self.provenance.is_imported() {
+            if self.producer_revision.is_some() {
+                return Err(DocError::InvalidResultSheet { reason: "imported result sheet cannot carry native producer_revision" });
+            }
             if self.analyzable_data.is_some() {
                 return Err(DocError::InvalidResultSheet { reason: "imported result sheet cannot populate analyzable_data" });
             }
@@ -1023,6 +1039,8 @@ pub(crate) struct RawResultSheet {
     #[serde(default)]
     p_value_method: Option<RuntimePValueMethod>,
     #[serde(default)]
+    producer_revision: Option<ProducerRevision>,
+    #[serde(default)]
     bootstrap_distributions: Vec<ResultBootstrapDistribution>,
     floating_notes: Vec<FloatingNote>,
     color_tag: Option<Rgba8>,
@@ -1049,6 +1067,7 @@ impl ResultSheet {
             cell_details: raw.cell_details,
             observation_accounting: raw.observation_accounting,
             p_value_method: raw.p_value_method,
+            producer_revision: raw.producer_revision,
             bootstrap_distributions: raw.bootstrap_distributions.into(),
             floating_notes: raw.floating_notes,
             color_tag: raw.color_tag,

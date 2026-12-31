@@ -617,6 +617,7 @@ pub fn strip_project_data_for_template(doc: &ProjectDocument) -> Result<ProjectD
         res.cell_details.clear();
         res.observation_accounting = None;
         res.p_value_method = None;
+        res.producer_revision = None;
         res.origin = None;
     }
     let mut dropped_graph_ids: HashSet<SheetId> = HashSet::new();

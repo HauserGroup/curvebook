@@ -888,6 +888,7 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
 
     if let Some(res) = doc.result_sheet_mut(&id) {
         res.analysis = updated;
+        res.producer_revision = Some(crate::preflight_audit::current_producer_revision());
     }
     let mut summary =
         recalculate_and_summarize_result(doc, &id, parsed.allow_failed.unwrap_or(false), ctx.cancelled, &mut session.recalc_fingerprints)?;
@@ -998,6 +999,7 @@ pub(crate) fn exec_analysis_retarget_data(ctx: &mut Ctx<'_>, parsed: RetargetDat
     validate_and_resolve_spec_for_sheet(new_source_ds, &mut updated, (source_changed || selection_changed).then_some(explicit_empty_retarget))?;
     if let Some(res) = doc.result_sheet_mut(&id) {
         res.analysis = updated;
+        res.producer_revision = Some(crate::preflight_audit::current_producer_revision());
     }
     let summary = recalculate_and_summarize_result(doc, &id, parsed.allow_failed.unwrap_or(false), ctx.cancelled, &mut session.recalc_fingerprints)?;
     let mut outcome = CommandOutcome::mutated("analysis.retargetData", format!("retargeted analysis `{id}` to `{new_source}`"), summary.payload);

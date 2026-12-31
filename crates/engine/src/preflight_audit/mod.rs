@@ -11,9 +11,14 @@
 //! establishes statistical validity.
 
 mod format;
+mod provenance;
 mod rules;
 
 pub use format::{render_audit_report_markdown, render_audit_report_text};
+pub use provenance::{
+    CalculationCorrectionAdvisory, CalculationCorrectionRule, CorrectionCategory, DOCUMENTED_CALCULATION_CORRECTIONS, ProducerProvenanceAssessment,
+    ProvenanceCertainty, assess_result_producer_provenance, current_producer_revision,
+};
 
 use curvebook_doc::{ProjectDocument, ResultProvenance, ResultSheet, ResultStatus};
 use serde::{Deserialize, Serialize};
@@ -21,7 +26,7 @@ use serde::{Deserialize, Serialize};
 /// Stable ordered list of pre-flight audit rule identifiers evaluated by [`audit_project`].
 pub const ALL_AUDIT_RULES: &[&str] = &[
     "AUDIT-01", "AUDIT-02", "AUDIT-03", "AUDIT-04", "AUDIT-05", "AUDIT-06", "AUDIT-07", "AUDIT-09", "AUDIT-10", "AUDIT-11", "AUDIT-12", "AUDIT-13",
-    "AUDIT-14", "AUDIT-15",
+    "AUDIT-14", "AUDIT-15", "AUDIT-16",
 ];
 
 /// Severity level of a pre-flight [`AuditFinding`].

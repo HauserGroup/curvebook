@@ -38,6 +38,7 @@ pub(super) fn audit_computed_result_sheet(doc: &ProjectDocument, res: &ResultShe
     check_ambiguous_curve_fit(res, findings);
     check_extrapolated_midpoint(res, findings);
     check_fixed_zero_hundred_plateaus(doc, res, source_ds, findings);
+    check_calculation_provenance_advisories(res, findings);
 }
 
 fn push_result_finding(findings: &mut Vec<AuditFinding>, rule_id: &str, severity: AuditSeverity, res: &ResultSheet, summary: &str, evidence: String) {
@@ -1009,4 +1010,31 @@ fn check_fixed_zero_hundred_plateaus(doc: &ProjectDocument, res: &ResultSheet, s
         "Curve fit fixes lower and upper plateaus at 0% and 100% on normalised data; fixing noisy endpoints removes plateau uncertainty and can bias midpoint and slope intervals.",
         evidence,
     );
+}
+
+// ============================================================================
+// AUDIT-16: Historical calculation provenance advisories (R39.34)
+// ============================================================================
+
+fn check_calculation_provenance_advisories(res: &ResultSheet, findings: &mut Vec<AuditFinding>) {
+    let assessment = super::assess_result_producer_provenance(res);
+    let producer_label = assessment
+        .producer_revision
+        .as_ref()
+        .map_or_else(|| String::from("missing producer_revision"), curvebook_doc::ProducerRevision::display_label);
+    for adv in assessment.advisories {
+        let evidence = format!(
+            "{} | {} | {} | {} | {} (distinct from F2.11 live-rendering rules)",
+            adv.id,
+            adv.affected_range,
+            adv.certainty.label(),
+            producer_label,
+            adv.method_description
+        );
+        let severity = match adv.certainty {
+            super::ProvenanceCertainty::ConfirmedFromProducerRevision => AuditSeverity::Warn,
+            super::ProvenanceCertainty::UncertainMissingProvenance => AuditSeverity::Info,
+        };
+        push_result_finding(findings, "AUDIT-16", severity, res, &adv.summary, evidence);
+    }
 }

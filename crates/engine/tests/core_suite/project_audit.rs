@@ -556,3 +556,134 @@ fn audit_12_is_not_suppressed_by_roc_sensitivity_tab_or_companion_roc_sheet() {
         "exclusion-sensitivity tab on t-main must not suppress AUDIT-12 on unrelated roc-main"
     );
 }
+
+#[test]
+fn calculation_provenance_mixed_version_preservation_advisories_and_explicit_recalc() {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, ImportedSnapshotSpec, ProducerRevision, ResultSheet, ResultStatus};
+    use curvebook_engine::{CorrectionCategory, ProvenanceCertainty, assess_result_producer_provenance, current_producer_revision};
+
+    let current = current_producer_revision();
+    let old_rev = ProducerRevision::new("0.4.0", 12, Some(String::from("legacy12")));
+    let mut s = create_three_group_column_session();
+
+    // 1. Unaffected result computed by current build (`welch_anova` has no schema < v17 advisory).
+    s.execute(
+        "stats.run",
+        json!({ "sheet_id": "same-build-unaffected", "source_sheet_id": "col3", "kind": "welch_anova", "multiplicity": "games_howell" }),
+    )
+    .expect("welch");
+    assert_eq!(
+        s.document().result_sheet(&SheetId::new("same-build-unaffected")).unwrap().producer_revision.as_ref(),
+        Some(&current),
+        "successful native calculation must record current producer_revision"
+    );
+
+    // 2. Old-build unpaired Student t-test (`schema_version = 12`, affected by `CALC-LEGACY-TWO-GROUP-WELCH-DEFAULT`).
+    s.execute("stats.run", json!({ "sheet_id": "old-unpaired", "source_sheet_id": "col3", "kind": "unpaired_t", "selected_data_sets": [0, 1] }))
+        .expect("old unpaired_t");
+    // 3. Unknown-provenance Ordinary ANOVA (`producer_revision = None`).
+    s.execute("stats.run", json!({ "sheet_id": "missing-prov", "source_sheet_id": "col3", "kind": "ordinary_anova" })).expect("ordinary anova");
+    // 4. Frozen old-build Ordinary ANOVA (`frozen = true`, old producer_revision preserved).
+    s.execute("stats.run", json!({ "sheet_id": "frozen-old", "source_sheet_id": "col3", "kind": "ordinary_anova" })).expect("frozen anova");
+    s.execute("sheet.freeze", json!({ "sheet_id": "frozen-old" })).expect("freeze");
+
+    // Stamp simulated mixed-version history and capture original scalars before save/reopen.
+    let mut doc = s.document().clone();
+    doc.result_sheet_mut(&SheetId::new("old-unpaired")).unwrap().producer_revision = Some(old_rev.clone());
+    doc.result_sheet_mut(&SheetId::new("missing-prov")).unwrap().producer_revision = None;
+    doc.result_sheet_mut(&SheetId::new("frozen-old")).unwrap().producer_revision = Some(old_rev.clone());
+    let imp_spec = AnalysisSpec::new(
+        "imported-snap",
+        "col3",
+        AnalysisKind::ImportedSnapshot(ImportedSnapshotSpec { original_kind_label: String::from("External ANOVA") }),
+    )
+    .expect("imported spec");
+    doc.result_sheets.push(ResultSheet::new_imported(imp_spec, "pzfx", "External ANOVA", "snapshot").expect("imported sheet"));
+    let old_scalars_before = doc.result_sheet(&SheetId::new("old-unpaired")).unwrap().scalars.clone();
+    let missing_scalars_before = doc.result_sheet(&SheetId::new("missing-prov")).unwrap().scalars.clone();
+
+    // Round-trip through `.curvebook` archive bytes twice (newer binary saving MUST NOT fill or overwrite!).
+    let bytes_1 = curvebook_format::save_project_bytes(&doc).expect("save 1");
+    let (_, reopened_1) = curvebook_format::open_archive_bytes(&bytes_1).expect("open 1");
+    let bytes_2 = curvebook_format::save_project_bytes(&reopened_1).expect("save 2");
+    let (_, reopened_2) = curvebook_format::open_archive_bytes(&bytes_2).expect("open 2");
+
+    assert_eq!(reopened_2.result_sheet(&SheetId::new("old-unpaired")).unwrap().producer_revision.as_ref(), Some(&old_rev));
+    assert_eq!(reopened_2.result_sheet(&SheetId::new("missing-prov")).unwrap().producer_revision, None);
+    assert_eq!(reopened_2.result_sheet(&SheetId::new("frozen-old")).unwrap().producer_revision.as_ref(), Some(&old_rev));
+    assert_eq!(reopened_2.result_sheet(&SheetId::new("imported-snap")).unwrap().producer_revision, None);
+    assert_eq!(reopened_2.result_sheet(&SheetId::new("same-build-unaffected")).unwrap().producer_revision.as_ref(), Some(&current));
+    assert_eq!(reopened_2.result_sheet(&SheetId::new("old-unpaired")).unwrap().scalars, old_scalars_before);
+    assert_eq!(reopened_2.result_sheet(&SheetId::new("missing-prov")).unwrap().scalars, missing_scalars_before);
+
+    // Assessments & preflight AUDIT-16 distinguish confirmed vs uncertain vs unaffected vs F2.11 rendering.
+    let a_old = assess_result_producer_provenance(reopened_2.result_sheet(&SheetId::new("old-unpaired")).unwrap());
+    assert!(a_old.recalculate_eligible);
+    assert!(a_old.rendering_separation_note.contains("live-rendering") && !a_old.rendering_separation_note.contains("F2.11"));
+    assert_eq!(a_old.advisories.len(), 1);
+    assert_eq!(a_old.advisories[0].id, "CALC-LEGACY-TWO-GROUP-WELCH-DEFAULT");
+    assert_eq!(a_old.advisories[0].category, CorrectionCategory::HistoricalCalculation);
+    assert_eq!(a_old.advisories[0].certainty, ProvenanceCertainty::ConfirmedFromProducerRevision);
+
+    let a_missing = assess_result_producer_provenance(reopened_2.result_sheet(&SheetId::new("missing-prov")).unwrap());
+    assert!(a_missing.missing_provenance_note.as_deref().is_some_and(|n| n.contains("cannot confirm")));
+    assert_eq!(a_missing.advisories[0].certainty, ProvenanceCertainty::UncertainMissingProvenance);
+
+    let a_clean = assess_result_producer_provenance(reopened_2.result_sheet(&SheetId::new("same-build-unaffected")).unwrap());
+    assert!(a_clean.advisories.is_empty(), "same-build unaffected result must emit 0 advisories: {:?}", a_clean.advisories);
+
+    let a_frozen = assess_result_producer_provenance(reopened_2.result_sheet(&SheetId::new("frozen-old")).unwrap());
+    assert!(!a_frozen.recalculate_eligible);
+    let a_imp = assess_result_producer_provenance(reopened_2.result_sheet(&SheetId::new("imported-snap")).unwrap());
+    assert!(!a_imp.recalculate_eligible && a_imp.advisories.is_empty());
+
+    let audit = audit_project(&reopened_2);
+    assert!(audit.findings.iter().any(|f| f.rule_id == "AUDIT-16" && f.sheet_id == "old-unpaired" && f.severity == AuditSeverity::Warn));
+    assert!(audit.findings.iter().any(|f| f.rule_id == "AUDIT-16" && f.sheet_id == "missing-prov" && f.severity == AuditSeverity::Info));
+    assert!(!audit.findings.iter().any(|f| f.rule_id == "AUDIT-16" && f.sheet_id == "same-build-unaffected"));
+
+    // Explicit bare recalculation updates unaffected old sheets, but preserves the historical
+    // calculation notice on unchanged legacy `UnpairedT` until settings are explicitly reviewed.
+    let mut sess = Session::from_document(reopened_2);
+    assert!(sess.execute("project.recalculate", json!({ "sheet_id": "frozen-old" })).is_err());
+    assert!(sess.execute("project.recalculate", json!({ "sheet_id": "imported-snap" })).is_err());
+    sess.execute("project.recalculate", json!({ "sheet_id": "old-unpaired" })).expect("recalc old-unpaired");
+    assert_eq!(sess.document().result_sheet(&SheetId::new("old-unpaired")).unwrap().producer_revision.as_ref(), Some(&old_rev));
+    assert_eq!(sess.document().result_sheet(&SheetId::new("missing-prov")).unwrap().producer_revision, None);
+    assert_eq!(sess.document().result_sheet(&SheetId::new("frozen-old")).unwrap().producer_revision.as_ref(), Some(&old_rev));
+    assert!(audit_project(sess.document()).findings.iter().any(|f| f.rule_id == "AUDIT-16" && f.sheet_id == "old-unpaired"));
+
+    // Automatic recalculation on a data edit also preserves the active historical-default notice.
+    sess.execute("table.setCells", json!({ "sheet_id": "col3", "start_row": 0, "start_col": 0, "rows": [[10.5]] })).expect("edit data cell");
+    assert_eq!(sess.document().result_sheet(&SheetId::new("old-unpaired")).unwrap().producer_revision.as_ref(), Some(&old_rev));
+    assert!(audit_project(sess.document()).findings.iter().any(|f| f.rule_id == "AUDIT-16" && f.sheet_id == "old-unpaired"));
+
+    // Explicitly confirming/updating settings clears the notice and stamps the current producer revision.
+    sess.execute("analysis.updateParams", json!({ "sheet_id": "old-unpaired" })).expect("confirm settings");
+    assert_eq!(sess.document().result_sheet(&SheetId::new("old-unpaired")).unwrap().producer_revision.as_ref(), Some(&current));
+    assert!(!audit_project(sess.document()).findings.iter().any(|f| f.rule_id == "AUDIT-16" && f.sheet_id == "old-unpaired"));
+
+    // Verify failing recalculation clears producer_revision and gates scalar hooks to None.
+    sess.execute(
+        "table.setCells",
+        json!({
+            "sheet_id": "col3",
+            "start_row": 0,
+            "start_col": 0,
+            "rows": [
+                [null, null],
+                [null, null],
+                [null, null],
+                [null, null],
+                [null, null],
+                [null, null],
+            ]
+        }),
+    )
+    .expect("clear data");
+    let _ = sess.execute("project.recalculate", json!({ "sheet_id": "old-unpaired" })).expect("recalc failure path");
+    let failed_rs = sess.document().result_sheet(&SheetId::new("old-unpaired")).unwrap();
+    assert!(matches!(failed_rs.status, ResultStatus::Failed { .. }));
+    assert_eq!(failed_rs.producer_revision, None, "failed recalculation must clear producer_revision");
+    assert!(failed_rs.scalars.is_empty(), "failed recalculation must clear scalar hooks");
+}

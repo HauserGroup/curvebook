@@ -10,8 +10,9 @@
 
 pub mod preflight_audit;
 pub use preflight_audit::{
-    ALL_AUDIT_RULES, AuditFinding, AuditSeverity, PartialAuditSheet, ProjectAuditReport, audit_project, render_audit_report_markdown,
-    render_audit_report_text,
+    ALL_AUDIT_RULES, AuditFinding, AuditSeverity, CalculationCorrectionAdvisory, CorrectionCategory, DOCUMENTED_CALCULATION_CORRECTIONS,
+    PartialAuditSheet, ProducerProvenanceAssessment, ProjectAuditReport, ProvenanceCertainty, assess_result_producer_provenance, audit_project,
+    current_producer_revision, render_audit_report_markdown, render_audit_report_text,
 };
 pub mod cmd;
 pub use cmd::graph_presets::{
