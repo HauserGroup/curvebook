@@ -18,8 +18,8 @@ use super::super::stats_modals::{ModalActionButtonSpec, render_modal_action_butt
 use super::super::ui_kit::{TickSliderSpec, TickSliderStop, tick_slider};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::inputs::{
-    PilotRowCtx, localized_prompt, render_effect_row, render_log_rank_event_inputs, render_stage2_anova_inputs, render_stage2_paired_t_inputs,
-    render_stage2_regression_inputs, sync_anova_group_means,
+    PilotRowCtx, localized_prompt, render_allocation_ratio_row, render_effect_row, render_log_rank_event_inputs, render_stage2_anova_inputs,
+    render_stage2_paired_t_inputs, render_stage2_regression_inputs, sync_anova_group_means,
 };
 use super::{PowerResultsSubTab, PowerStudioEguiState, edit_power_state, render_calm_next_step_card};
 
@@ -83,6 +83,14 @@ pub(super) fn render_stage1_design(
         edit_power_state(pw, intents, |next| next.solve_target = target);
     }
 
+    if matches!(pw.family, PowerTestFamily::TwoSampleUnpairedT | PowerTestFamily::TwoProportions | PowerTestFamily::LogRankSurvival)
+        && pw.sample_size_group2.is_none()
+    {
+        form.ui.add_space(4.0);
+        let mut row_ctx = PilotRowCtx { pw, state, preset: &app.locale_preset, intents };
+        render_allocation_ratio_row(&mut form, &mut row_ctx);
+    }
+
     if pw.family == PowerTestFamily::OneWayAnova {
         form.ui.add_space(4.0);
         let step = form.stepper_row(StepperRowSpec::new("power.design.anova_groups", "Number of Groups (k)", &pw.anova_groups.to_string()));
@@ -104,7 +112,9 @@ pub(super) fn render_stage1_design(
     }
 
     form.ui.add_space(8.0);
-    let compute_en = if let Some(prompt) = pw.awaiting_effect_prompt() {
+    let compute_en = if let Some(err) = state.effect_input_errors.values().next() {
+        ControlEnablement::disabled(err.clone())
+    } else if let Some(prompt) = pw.awaiting_effect_prompt() {
         ControlEnablement::disabled(prompt)
     } else if let Some(ref err) = pw.validation_error {
         ControlEnablement::disabled(err.clone())

@@ -70,6 +70,7 @@ fn extract_input_n(req: &PowerAnalysisRequest, ctx: &ResolvedContext) -> Result<
 fn min_group2_integer_n(ctx: &ResolvedContext) -> usize {
     match &ctx.effect {
         ResolvedEffect::UnpairedT { welch_sds: Some(_), .. } => 2,
+        _ if ctx.family == PowerTestFamily::TwoSampleUnpairedT && (ctx.allocation_ratio < 0.05 || ctx.allocation_ratio > 20.0) => 2,
         _ => 1,
     }
 }

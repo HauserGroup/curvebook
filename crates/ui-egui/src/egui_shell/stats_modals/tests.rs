@@ -415,6 +415,109 @@ fn power_studio_exposes_accesskit_grids_and_target_power_disable() {
 }
 
 #[test]
+fn power_studio_exposes_unequal_allocation_readout_validation_and_reopen_roundtrip() {
+    use super::super::FrameInspectMeta;
+    use super::super::power_studio::{PowerStudioEguiState, render_power_studio_modal};
+    use crate::dialogs_canvas::ActiveDialog;
+    use crate::power_wizard::{PowerEffectInputMode, PowerWizardStage, PowerWizardState};
+    use curvebook_stats::power::PowerTestFamily;
+
+    let doc = ProjectDocument::new("Power Unequal Alloc").unwrap();
+    let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    let h = EguiUnitHarness::new(1024.0, 768.0);
+    h.ctx.enable_accesskit();
+
+    let mut pw = PowerWizardState::default();
+    pw.family = PowerTestFamily::TwoSampleUnpairedT;
+    pw.effect_mode = PowerEffectInputMode::MeansAndSd;
+    pw.mean_diff = Some(5.0);
+    pw.sd = Some(10.0);
+    pw.sd_group2 = None;
+    pw.allocation_ratio = 2.0;
+    pw.alpha = 0.05;
+    pw.target_power = 0.80;
+    pw.stage = PowerWizardStage::ExperimentDesign;
+    let res = pw.recalculate().expect("recalculate pooled-SD unequal allocation");
+    assert_eq!((res.n_per_group, res.n_group2, res.total_n), (48, Some(96), 144));
+
+    // Reopen round-trip preserves allocation ratio, single pooled SD, and computed arm sizes.
+    let spec = pw.to_doc_spec(None);
+    let mut reopened = PowerWizardState::default();
+    reopened.sync_from_doc_spec(&spec);
+    let reopened_res = reopened.recalculate().expect("reopened power calculation");
+    assert_eq!((reopened_res.n_per_group, reopened_res.n_group2, reopened_res.total_n), (48, Some(96), 144));
+    assert_eq!(reopened.allocation_ratio, 2.0);
+    assert_eq!(reopened.sd, Some(10.0));
+    assert_eq!(reopened.sd_group2, None);
+
+    app.canvas_dialogs.power_wizard = pw;
+    app.canvas_dialogs.active_dialog = ActiveDialog::PowerAndSampleSize;
+    let mut pw_state = PowerStudioEguiState::default();
+    let mut pw_meta = FrameInspectMeta::default();
+    let mut ak = None;
+    for _ in 0..2 {
+        let out = h.run(|ui, tokens, meta, intents| {
+            let _ = render_power_studio_modal(ui.ctx(), &app, &mut pw_state, tokens, meta, intents);
+        });
+        pw_meta = out.meta;
+        ak = out.accesskit_update;
+    }
+
+    let ratio_entry = pw_meta.find_by_widget_id("power.design.allocation_ratio").expect("allocation ratio textbox");
+    assert_eq!(ratio_entry.role, "textbox");
+    assert_eq!(ratio_entry.label, "Allocation ratio (n₂/n₁)");
+    let n1_entry = pw_meta.find_by_widget_id("power.readout.n_group1").expect("n1 readout");
+    assert_eq!(n1_entry.label, "Group 1 (n₁)");
+    assert_eq!(n1_entry.value, Some(serde_json::json!("48")));
+    let n2_entry = pw_meta.find_by_widget_id("power.readout.n_group2").expect("n2 readout");
+    assert_eq!(n2_entry.label, "Group 2 (n₂)");
+    assert_eq!(n2_entry.value, Some(serde_json::json!("96")));
+    let total_entry = pw_meta.find_by_widget_id("power.readout.total_n").expect("total readout");
+    assert_eq!(total_entry.value, Some(serde_json::json!("144")));
+    let nodes = ak.expect("AccessKit update").nodes;
+    let label_texts: Vec<&str> = nodes.iter().filter_map(|(_, n)| n.label()).collect();
+    assert!(label_texts.contains(&"Group 1 (n₁): 48"), "missing n1 AccessKit label in {label_texts:?}");
+    assert!(label_texts.contains(&"Group 2 (n₂): 96"), "missing n2 AccessKit label in {label_texts:?}");
+    assert!(label_texts.contains(&"Total Sample Size: 144"), "missing total AccessKit label in {label_texts:?}");
+
+    // Invalid allocation ratio text records a field error, preserves prior valid ratio, and disables Next / Calculate.
+    let preset = app.locale_preset.clone();
+    for bad in ["0", "-2", "NaN", "inf", ""] {
+        let err = super::super::power_studio::apply_typed_allocation_ratio(&mut app.canvas_dialogs.power_wizard, bad, &preset);
+        assert!(err.is_err(), "expected validation error for `{bad}`");
+        assert_eq!(app.canvas_dialogs.power_wizard.allocation_ratio, 2.0, "rejected `{bad}` must not overwrite valid ratio");
+    }
+    let last_err = super::super::power_studio::apply_typed_allocation_ratio(&mut app.canvas_dialogs.power_wizard, "0", &preset).unwrap_err();
+    pw_state.effect_input_errors.insert("power.design.allocation_ratio".to_owned(), last_err);
+    let err_out = h.run(|ui, tokens, meta, intents| {
+        let _ = render_power_studio_modal(ui.ctx(), &app, &mut pw_state, tokens, meta, intents);
+    });
+    assert!(!err_out.meta.find_by_widget_id("modal.next").expect("modal.next").enabled, "Next must be disabled on invalid allocation ratio");
+    assert!(
+        !err_out.meta.find_by_widget_id("power.compute_defaults").expect("power.compute_defaults").enabled,
+        "Calculate must be disabled on invalid allocation ratio"
+    );
+    assert!(err_out.meta.find_by_widget_id("power.design.allocation_ratio.error").is_some(), "inline error must render below allocation ratio");
+
+    // Narrative protocol wording must state n1 and n2 separately across all 3 solve targets when unequal.
+    for target in [
+        curvebook_stats::power::PowerSolveTarget::SampleSize,
+        curvebook_stats::power::PowerSolveTarget::Power,
+        curvebook_stats::power::PowerSolveTarget::DetectableEffect,
+    ] {
+        let mut pw = app.canvas_dialogs.power_wizard.clone();
+        pw.solve_target = target;
+        let res = pw.recalculate().expect("recalculate unequal plan").clone();
+        let text = super::super::power_studio::build_narrative_paragraph(&pw, &res);
+        assert!(
+            text.contains(&format!("{} in group 1 and {} in group 2 (total N = {})", res.n_per_group, res.n_group2.unwrap(), res.total_n)),
+            "expected unequal group phrasing for {target:?}, got: {text}"
+        );
+        assert!(!text.contains("per group"), "must not print 'per group' for unequal allocation {target:?}: {text}");
+    }
+}
+
+#[test]
 fn retarget_picker_table_structure_summary_spells_out_dimensions_and_localizes() {
     use super::analyze_picker::{format_retarget_candidate_label, format_table_structure_summary};
     use curvebook_doc::{ColumnDesignHint, ColumnTable, GroupedTable, NestedTable, SubcolumnMode, TableKind, XyTable};

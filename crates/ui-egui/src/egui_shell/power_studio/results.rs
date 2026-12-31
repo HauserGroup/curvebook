@@ -376,33 +376,31 @@ pub fn build_narrative_paragraph_with_preset(pw: &PowerWizardState, res: &PowerA
     let eff_s = loc(format!("{:.3}", res.effect_size));
     let achieved_s = loc(format!("{:.1}", res.achieved_power * 100.0));
     let crit_s = loc(format!("{:.3}", res.critical_value));
+    let n_desc = match res.n_group2 {
+        Some(n2) if n2 != res.n_per_group => format!("{} in group 1 and {n2} in group 2 (total N = {})", res.n_per_group, res.total_n),
+        _ => format!("{} per group (total N = {})", res.n_per_group, res.total_n),
+    };
     match pw.solve_target {
         PowerSolveTarget::SampleSize => format!(
-            "For a {} {} test at α = {alpha_s} targeting {target_s}% statistical power with standardized effect {} = {eff_s}, a required sample size of {} per group (total N = {}) gives {achieved_s}% power ({}; critical threshold = {crit_s}). {}",
+            "For a {} {} test at α = {alpha_s} targeting {target_s}% statistical power with standardized effect {} = {eff_s}, a required sample size of {n_desc} gives {achieved_s}% power ({}; critical threshold = {crit_s}). {}",
             tail,
             res.family.label(),
             pw.family.default_effect_label(),
-            res.n_per_group,
-            res.total_n,
             power_lbl,
             POWER_PLANNING_ONLY_NOTE,
         ),
         PowerSolveTarget::Power => format!(
-            "For a {} {} test at α = {alpha_s} with a fixed sample size of {} per group (total N = {}) and standardized effect {} = {eff_s}, the planned statistical power ({}) is {achieved_s}% (critical threshold = {crit_s}). {}",
+            "For a {} {} test at α = {alpha_s} with a fixed sample size of {n_desc} and standardized effect {} = {eff_s}, the planned statistical power ({}) is {achieved_s}% (critical threshold = {crit_s}). {}",
             tail,
             res.family.label(),
-            res.n_per_group,
-            res.total_n,
             pw.family.default_effect_label(),
             power_lbl,
             POWER_PLANNING_ONLY_NOTE,
         ),
         PowerSolveTarget::DetectableEffect => format!(
-            "For a {} {} test at α = {alpha_s} targeting {target_s}% power with {} per group (total N = {}), the minimum detectable standardized effect is {} = {eff_s} (critical threshold = {crit_s}). {}",
+            "For a {} {} test at α = {alpha_s} targeting {target_s}% power with {n_desc}, the minimum detectable standardized effect is {} = {eff_s} (critical threshold = {crit_s}). {}",
             tail,
             res.family.label(),
-            res.n_per_group,
-            res.total_n,
             pw.family.default_effect_label(),
             POWER_PLANNING_ONLY_NOTE,
         ),

@@ -11,7 +11,7 @@ use serde_json::json;
 use crate::grid_view::format_localized_draft_f64;
 use crate::i18n::{LocalePreset, tr};
 use crate::power_wizard::{
-    POWER_ENTER_CORRELATION_PROMPT, POWER_ENTER_EVENT_PROB_PROMPT, PowerEffectInputMode, PowerField, PowerFieldDomain, PowerWizardState,
+    POWER_ENTER_CORRELATION_PROMPT, POWER_ENTER_EVENT_PROB_PROMPT, PowerEffectInputMode, PowerField, PowerFieldDomain, PowerWizardState, step_within,
 };
 
 use super::super::form_ctx::{FormCtx, NumericBounds, SegmentItem};
@@ -249,14 +249,14 @@ fn paint_step_btn(ui: &egui::Ui, tokens: &super::super::Tokens, rect: Rect, resp
     } else {
         tokens.surface_recessed
     };
-    ui_kit::paint_rect_snapped(
-        ui.painter(),
-        rect,
-        CornerRadius::same(m.radius_md),
-        bg,
-        Stroke::new(m.stroke_thin_pt, tokens.input_border),
-        StrokeKind::Inside,
-    );
+    let stroke = if matches!(tokens.mode, curvebook_ui_kit::UiThemeMode::HighContrast) {
+        Stroke::new(m.stroke_thin_pt, tokens.button_border)
+    } else if resp.hovered() || resp.is_pointer_button_down_on() {
+        Stroke::new(m.stroke_thin_pt, tokens.hover_border)
+    } else {
+        Stroke::NONE
+    };
+    ui_kit::paint_rect_snapped(ui.painter(), rect, CornerRadius::same(m.radius_md), bg, stroke, StrokeKind::Inside);
     let font = FontId::proportional(m.font_ui_body_pt);
     let galley = ui.painter().layout_no_wrap(sym.to_owned(), font, tokens.text_primary);
     let ppp = ui.painter().pixels_per_point();
@@ -370,5 +370,137 @@ pub(super) fn render_stage2_regression_inputs(form: &mut FormCtx<'_>, ctx: &mut 
         for field in [PowerField::Slope, PowerField::SigmaX, PowerField::SigmaEps] {
             render_effect_row(form, ctx, field);
         }
+    }
+}
+
+const ALLOCATION_RATIO_WIDGET_ID: &str = "power.design.allocation_ratio";
+
+/// Validate and store typed allocation ratio (`n2 / n1 > 0`), leaving the current ratio untouched on error.
+pub(crate) fn apply_typed_allocation_ratio(pw: &mut PowerWizardState, raw: &str, preset: &LocalePreset) -> Result<(), String> {
+    let label = tr(&preset.locale, "pw.design.allocation_ratio");
+    let value = NumericBounds::StrictlyPositive.validate_draft(raw, preset, label)?;
+    pw.allocation_ratio = value;
+    Ok(())
+}
+
+/// Render the editable Stage 1 allocation ratio (`n2 / n1`) row with `−`/`+` steppers and inline validation.
+pub(super) fn render_allocation_ratio_row(form: &mut FormCtx<'_>, ctx: &mut PilotRowCtx<'_>) {
+    let pw = ctx.pw;
+    let state = &mut *ctx.state;
+    let preset = ctx.preset;
+    let intents = &mut *ctx.intents;
+    let m = form.tokens.metrics;
+    let row_h = m.min_hit_target_pt;
+    let btn_w = m.min_hit_target_pt.max(26.0);
+    let input_w = 78.0_f32;
+    let controls_w = btn_w * 2.0 + input_w + m.space_xs * 2.0;
+    let gap = m.space_md;
+    let avail_w = form.ui.available_width();
+    let vis_clip = if form.meta.viewport_rect.is_positive() { form.ui.clip_rect().intersect(form.meta.viewport_rect) } else { form.ui.clip_rect() };
+    let row_top = form.ui.cursor().top();
+    if row_top >= vis_clip.bottom() || row_top + row_h <= vis_clip.top() {
+        form.ui.allocate_space(Vec2::new(avail_w.max(64.0), row_h));
+        return;
+    }
+
+    let label = tr(form.tokens.locale, "pw.design.allocation_ratio");
+    let draft_id = Id::unique(("power_alloc_ratio_draft", state.effect_input_generation));
+    let canonical = if pw.allocation_ratio.is_finite() { format_localized_draft_f64(pw.allocation_ratio, preset) } else { String::new() };
+    crate::egui_shell::keep_alive_temp::<String>(form.ui.ctx(), draft_id);
+    let mut draft: String = form.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| canonical.clone());
+    let has_err = state.effect_input_errors.contains_key(ALLOCATION_RATIO_WIDGET_ID);
+
+    let mut delta: i8 = 0;
+    let mut text_changed = false;
+    let mut has_focus = false;
+
+    form.horizontal(|row| {
+        let tip_mode = row.tooltip_mode();
+        row.ui.spacing_mut().item_spacing.x = gap;
+        let lbl_w = if avail_w >= 260.0 {
+            (avail_w - controls_w - gap).clamp_or_lo(80.0, 280.0)
+        } else {
+            (row.ui.available_width() - controls_w - gap).max(60.0)
+        };
+        let (lbl_galley, lbl_elided) =
+            ui_kit::elided_galley(row.ui.painter(), label, FontId::proportional(m.font_ui_body_pt), row.tokens.text_primary, lbl_w.max(24.0), false);
+        let (lbl_rect, lbl_resp) = row.ui.allocate_exact_size(Vec2::new(lbl_w, row_h), ui_kit::static_text_sense(row.ui).union(Sense::hover()));
+        let lbl_pos = Pos2::new(lbl_rect.left(), ui_kit::centered_singleline_text_y(row.ui.painter(), lbl_rect, &lbl_galley));
+        ui_kit::paint_static_text(row.ui, &lbl_resp, lbl_pos, lbl_galley, row.tokens.text_primary);
+        let clean_label = label.trim().trim_end_matches([':', '：', ' ']);
+        let a11y_lbl = clean_label.to_owned();
+        lbl_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, a11y_lbl.clone()));
+        if lbl_elided && !label.trim().is_empty() {
+            let _ = ui_kit::show_tooltip_with_mode(&lbl_resp, row.tokens, TooltipSpec::new(label), tip_mode);
+        }
+
+        row.ui.spacing_mut().item_spacing.x = m.space_xs;
+        let locale = row.tokens.locale;
+        let dec_name = tr(locale, "a11y.stepper.decrease_named").replace("{name}", clean_label);
+        let inc_name = tr(locale, "a11y.stepper.increase_named").replace("{name}", clean_label);
+
+        let (dec_rect, mut dec_resp) = row.ui.allocate_exact_size(Vec2::new(btn_w, row_h), Sense::click());
+        dec_resp = dec_resp.on_hover_cursor(CursorIcon::PointingHand);
+        paint_step_btn(row.ui, row.tokens, dec_rect, &dec_resp, "\u{2212}");
+        let dec_a11y = dec_name.clone();
+        dec_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, dec_a11y.clone()));
+        ui_kit::record_widget(
+            row.ui,
+            row.meta,
+            &dec_resp,
+            ui_kit::WidgetMetaSpec::new("power.design.allocation_ratio.dec", "button", &dec_name, row.z_layer),
+        );
+        if dec_resp.clicked() {
+            delta = -1;
+        }
+
+        let te_resp = ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
+            ui.add_sized(Vec2::new(input_w, row_h), ui_kit::singleline_text_edit(&mut draft).id(draft_id).hint_text("1"))
+        });
+        let _ = te_resp.clone().labelled_by(lbl_resp.id);
+        row.record_visible(&te_resp, FrameInspectEntryInput::new(ALLOCATION_RATIO_WIDGET_ID, "textbox", clean_label).value(Some(json!(draft))));
+        text_changed = te_resp.changed();
+        has_focus = te_resp.has_focus();
+
+        let (inc_rect, mut inc_resp) = row.ui.allocate_exact_size(Vec2::new(btn_w, row_h), Sense::click());
+        inc_resp = inc_resp.on_hover_cursor(CursorIcon::PointingHand);
+        paint_step_btn(row.ui, row.tokens, inc_rect, &inc_resp, "+");
+        let inc_a11y = inc_name.clone();
+        inc_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, inc_a11y.clone()));
+        ui_kit::record_widget(
+            row.ui,
+            row.meta,
+            &inc_resp,
+            ui_kit::WidgetMetaSpec::new("power.design.allocation_ratio.inc", "button", &inc_name, row.z_layer),
+        );
+        if inc_resp.clicked() {
+            delta = 1;
+        }
+    });
+
+    if delta != 0 {
+        state.effect_input_errors.remove(ALLOCATION_RATIO_WIDGET_ID);
+        form.ui.ctx().data_mut(|d| d.remove::<String>(draft_id));
+        edit_power_state(pw, intents, |next| {
+            next.allocation_ratio = step_within(Some(next.allocation_ratio), 0.0, f64::from(delta) * 0.5, 0.1, 100.0);
+        });
+    } else if text_changed {
+        form.ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft.clone()));
+        let mut outcome = Ok(());
+        edit_power_state(pw, intents, |next| outcome = apply_typed_allocation_ratio(next, &draft, preset));
+        match outcome {
+            Ok(()) => {
+                state.effect_input_errors.remove(ALLOCATION_RATIO_WIDGET_ID);
+            }
+            Err(reason) => {
+                state.effect_input_errors.insert(ALLOCATION_RATIO_WIDGET_ID.to_owned(), reason);
+            }
+        }
+    } else if !has_focus && !has_err && draft != canonical {
+        form.ui.ctx().data_mut(|d| d.insert_temp(draft_id, canonical));
+    }
+
+    if let Some(err) = state.effect_input_errors.get(ALLOCATION_RATIO_WIDGET_ID) {
+        form.inline_field_error("power.design.allocation_ratio.error", err);
     }
 }
