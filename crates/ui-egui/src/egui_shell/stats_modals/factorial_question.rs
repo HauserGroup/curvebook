@@ -645,4 +645,119 @@ mod tests {
             .expect("SetEditParamsDraft on pair 0.2 click");
         assert_eq!(updated, vec![(0, 1), (0, 2)]);
     }
+
+    #[test]
+    fn ew_a08_factorial_factor_names_and_editable_two_way_inputs() {
+        use curvebook_doc::{DataSheet, GroupedTable, SheetId, SubcolumnMode};
+
+        let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 2).expect("grouped");
+        g.row_factor_title = String::from("Drug");
+        g.column_factor_title = String::from("Time");
+        let ds = DataSheet::new(SheetId::new("g-ew8"), "G", TableArchetype::Grouped(g)).expect("sheet");
+        let mut doc = ProjectDocument::new("EW-A08").expect("doc");
+        doc.data_sheets.push(ds);
+        let fac = FactorialAnovaSpec::default();
+        let spec = AnalysisSpec::new(SheetId::new("r-ew8"), SheetId::new("g-ew8"), AnalysisKind::FactorialAnova(fac.clone())).expect("spec");
+
+        // 1. factorial_three_way::factorial_factor_names returns custom column_factor_title.
+        let names = super::super::factorial_three_way::factorial_factor_names(&doc, &spec, &fac, "en");
+        assert_eq!(names, vec![String::from("Drug"), String::from("Time")]);
+
+        // Empty column_factor_title falls back to localized default.
+        let mut doc_empty = doc.clone();
+        if let TableArchetype::Grouped(ref mut grp) = doc_empty.data_sheets[0].archetype {
+            grp.column_factor_title.clear();
+        }
+        let fallback_names = super::super::factorial_three_way::factorial_factor_names(&doc_empty, &spec, &fac, "en");
+        assert_eq!(fallback_names, vec![String::from("Drug"), String::from(tr("en", "transform.extract.role.column_factor"))]);
+
+        // 2. Editable Row/Column factor inputs expose AccessKit textbox metadata and emit table.setTitles.
+        let ctx = egui::Context::default();
+        let tokens = Tokens::default();
+        let raw =
+            || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() };
+        // Warm up Grid layout so frame-2 clipped_rect reflects settled column widths.
+        let mut intents = PendingUiIntents::default();
+        let mut meta = FrameInspectMeta::default();
+        for _ in 0..2 {
+            meta = FrameInspectMeta::default();
+            let mut out = ctx.run_ui(raw(), |ui| {
+                let mut form = FormCtx::modal(ui, &tokens, &mut meta);
+                let TableArchetype::Grouped(grp) = &doc.data_sheets[0].archetype else { return };
+                super::super::factorial_mv::render_two_way_factor_name_inputs(&mut form, "g-ew8", grp, 1, &mut intents);
+            });
+            out.textures_delta.clear();
+        }
+
+        let row_box = meta.find_by_widget_id("edit.fac.row_factor_title").expect("row factor textbox");
+        let col_box = meta.find_by_widget_id("edit.fac.col_factor_title").expect("col factor textbox");
+        assert_eq!(row_box.role, "textbox");
+        assert_eq!(col_box.role, "textbox");
+        assert_eq!(row_box.label, tr("en", "stat_params.fac.row_factor"));
+        assert_eq!(col_box.label, tr("en", "stat_params.fac.column_factor"));
+        assert_eq!(row_box.value, Some(serde_json::json!("Drug")));
+        assert_eq!(col_box.value, Some(serde_json::json!("Time")));
+
+        // Focus col_box, replace text with "Dose", press Enter -> emits table.setTitles.
+        let pos = col_box.clipped_rect.center();
+        let step = |events: Vec<egui::Event>, intents: &mut PendingUiIntents| -> FrameInspectMeta {
+            let mut input = raw();
+            input.events = events;
+            let mut m = FrameInspectMeta::default();
+            let mut out_step = ctx.run_ui(input, |ui| {
+                let mut form = FormCtx::modal(ui, &tokens, &mut m);
+                let TableArchetype::Grouped(grp) = &doc.data_sheets[0].archetype else { return };
+                super::super::factorial_mv::render_two_way_factor_name_inputs(&mut form, "g-ew8", grp, 1, intents);
+            });
+            out_step.textures_delta.clear();
+            m
+        };
+        let _ = step(
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+            ],
+            &mut intents,
+        );
+        let _ = step(
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+            ],
+            &mut intents,
+        );
+        let _ = step(
+            vec![egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers { ctrl: true, command: true, ..egui::Modifiers::NONE },
+            }],
+            &mut intents,
+        );
+        let m_typed = step(vec![egui::Event::Text(String::from("Dose"))], &mut intents);
+        assert_eq!(
+            m_typed.find_by_widget_id("edit.fac.col_factor_title").and_then(|n| n.value.clone()),
+            Some(serde_json::json!("Dose")),
+            "focused={:?}, intents={:?}",
+            ctx.memory(|mem| mem.focused()),
+            intents.intents()
+        );
+        let _ = step(
+            vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+            &mut intents,
+        );
+
+        let cmd = intents
+            .intents()
+            .iter()
+            .find_map(|i| match i {
+                crate::egui_shell::UiIntent::EngineCommand { command_id, params } if command_id == "table.setTitles" => Some(params),
+                _ => None,
+            })
+            .expect("table.setTitles intent on Enter");
+        assert_eq!(cmd.get("sheet_id").and_then(|v| v.as_str()), Some("g-ew8"));
+        assert_eq!(cmd.get("column_factor_title").and_then(|v| v.as_str()), Some("Dose"));
+    }
 }

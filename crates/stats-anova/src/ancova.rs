@@ -1287,6 +1287,7 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
             "All rows had finite response, group, and covariate values."
         },
     ));
+    out.tabs.push(crate::sheet::group_descriptives::build_ancova_group_descriptives_tab(sheet, spec, ancova_spec, &obs));
     append_listwise_filtered_checklist_and_footnote(&mut out, "ANCOVA", obs.omitted_rows, res.n);
     append_ignored_text_checklist_and_footnote(&mut out, "ANCOVA", &ignored_non_numeric);
     out.observation_accounting = Some(accounting);

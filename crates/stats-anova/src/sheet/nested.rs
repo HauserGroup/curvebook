@@ -298,6 +298,7 @@ pub fn run_nested_analysis(sheet: &DataSheet, spec: &AnalysisSpec, nested_spec: 
     out.observation_accounting = Some(curvebook_stats_core::common::unpaired_observation_accounting(analyzed_total, ignored_total, excluded_total));
     append_ignored_text_checklist_and_footnote(&mut out, "nested ANOVA", &ignored_non_numeric);
     append_small_sample_note(&mut out.checklist, &unit_ns, "biological units per group");
+    crate::sheet::group_descriptives::append_nested_group_descriptives(&mut out, nested, &selected_groups);
     append_uncheckable_assumptions(&mut out.checklist, None);
     sanitize_result_sheet_floats(&mut out)?;
     Ok(out)

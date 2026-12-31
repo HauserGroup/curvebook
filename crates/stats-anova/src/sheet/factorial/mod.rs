@@ -239,10 +239,8 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
     out.tabs.push(main_tab);
     out.tabs.extend(aux_tabs);
     let is_summary_only = curvebook_doc::table_is_summary_only(sheet);
-    out.tabs.push(descriptives::build_factorial_group_descriptives_tab(sheet, spec, &obs, fac_spec, is_summary_only));
-    if let Some(int_tab) =
-        descriptives::build_two_by_two_interaction_contrast_tab(&obs, &result, &post_hoc, fac_spec, is_reml_table, confidence, p_fmt)
-    {
+    out.tabs.push(descriptives::build_factorial_group_descriptives_tab(sheet, spec, &obs, fac_spec, &factor_source_indices, is_summary_only));
+    if let Some(int_tab) = descriptives::build_two_by_two_interaction_contrast_tab(&obs, &result, &post_hoc, fac_spec, confidence, p_fmt) {
         out.tabs.push(int_tab);
     }
 
