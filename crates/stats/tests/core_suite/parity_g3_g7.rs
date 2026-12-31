@@ -510,7 +510,7 @@ fn multiple_row_tests_student_nonparametric_and_mv_archetypes() {
         &["FeatSkew"],
         &[("GroupA", &[&[1.0, 2.0, 3.0, 4.0, 100.0]]), ("GroupB", &[&[10.0, 11.0, 12.0, 13.0, 200.0]])],
     );
-    for (paired, expected_hdr) in [(false, "Hodges-Lehmann shift (A - B)"), (true, "Hodges-Lehmann pseudomedian (A - B)")] {
+    for (paired, expected_hdr) in [(false, "Hodges-Lehmann shift (GroupA - GroupB)"), (true, "Hodges-Lehmann pseudomedian (GroupA - GroupB)")] {
         let res = run_kind(
             &skew_sheet,
             AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec {
