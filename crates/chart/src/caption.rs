@@ -539,13 +539,13 @@ fn axis_title_has_unit(title: &str) -> bool {
     let trimmed = title.trim();
     if let (Some(open), Some(close)) = (trimmed.rfind('('), trimmed.rfind(')'))
         && close > open + 1
-        && !trimmed[open + 1..close].trim().is_empty()
+        && trimmed.get(open + 1..close).is_some_and(|s| !s.trim().is_empty())
     {
         return true;
     }
     if let (Some(open), Some(close)) = (trimmed.rfind('['), trimmed.rfind(']'))
         && close > open + 1
-        && !trimmed[open + 1..close].trim().is_empty()
+        && trimmed.get(open + 1..close).is_some_and(|s| !s.trim().is_empty())
     {
         return true;
     }
