@@ -182,6 +182,15 @@ pub(crate) fn estimation_graph_mode_for_result(
             curvebook_doc::EstimationComparisonMode::Auto
         }),
         curvebook_doc::AnalysisKind::OneWayAnova(anova) => {
+            let is_rm = matches!(
+                anova.method,
+                curvebook_doc::OneWayMethod::RepeatedMeasures { .. }
+                    | curvebook_doc::OneWayMethod::LognormalRepeatedMeasures { .. }
+                    | curvebook_doc::OneWayMethod::Friedman
+            );
+            if is_rm && res.pairwise_comparisons.len() == 1 {
+                return Some(curvebook_doc::EstimationComparisonMode::PairedRepeated);
+            }
             let shared = anova.multiplicity.effective_control_column().is_some()
                 || res.pairwise_comparisons.first().is_some_and(|f| res.pairwise_comparisons.iter().all(|r| r.group_b == f.group_b));
             Some(if shared { curvebook_doc::EstimationComparisonMode::SharedControl } else { curvebook_doc::EstimationComparisonMode::Auto })
