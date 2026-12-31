@@ -966,6 +966,12 @@
         "canvas_size_pt": {
           "$ref": "#/$defs/SizePt"
         },
+        "caption": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "comparison_selection_rule": {
           "type": [
             "string",
