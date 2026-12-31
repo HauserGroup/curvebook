@@ -180,9 +180,11 @@ pub(super) fn render_factorial_three_way_design_controls(
 pub(super) fn factorial_factor_names(doc: &ProjectDocument, spec: &AnalysisSpec, f: &FactorialAnovaSpec, locale: &str) -> Vec<String> {
     match spec.source_sheet_id.as_ref().and_then(|src| resolve_source_data_sheet(doc, src)).map(|ds| &ds.archetype) {
         Some(TableArchetype::Grouped(grouped)) if !f.three_way => {
-            let title = grouped.row_factor_title.trim();
-            let rows = if title.is_empty() { tr(locale, "transform.extract.role.row_factor") } else { title };
-            vec![rows.to_owned(), tr(locale, "transform.extract.role.column_factor").to_owned()]
+            let row_title = grouped.row_factor_title.trim();
+            let rows = if row_title.is_empty() { tr(locale, "transform.extract.role.row_factor") } else { row_title };
+            let col_title = grouped.column_factor_title.trim();
+            let cols = if col_title.is_empty() { tr(locale, "transform.extract.role.column_factor") } else { col_title };
+            vec![rows.to_owned(), cols.to_owned()]
         }
         Some(TableArchetype::MultipleVariables(mv)) => {
             f.multifactor_columns.iter().filter_map(|&c| mv.variables.get(c)).map(|v| v.title.clone()).collect()

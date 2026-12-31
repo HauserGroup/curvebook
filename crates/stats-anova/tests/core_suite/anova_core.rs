@@ -672,7 +672,7 @@ fn audit_rv29_30_sphericity_and_nested_reml_guards() {
         }),
     )
     .unwrap();
-    assert_eq!(r_nt2.tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["nested-anova", "variance-components"]);
+    assert_eq!(r_nt2.tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["nested-anova", "variance-components", "group-descriptives"]);
     assert!(r_nt2.checklist.iter().any(|c| c.assumption == "Numeric input validation" && c.status == ChecklistStatus::Warn));
 }
 

@@ -312,12 +312,10 @@ pub(crate) fn run_rm_one_way_reml(
             &[(String::from("Selected columns"), scan.non_numeric_cells)],
         );
     }
-    let mut reml_cond_vals: Vec<Vec<f64>> = vec![Vec::new(); k];
-    for (&y, &c) in scan.y_vec.iter().zip(scan.cond_ids.iter()) {
-        if let Some(bucket) = reml_cond_vals.get_mut(c) {
-            bucket.push(if is_lognormal { y.exp() } else { y });
-        }
-    }
+    let reml_cond_vals: Vec<Vec<f64>> = (0..k)
+        .map(|c| scan.y_vec.iter().zip(&scan.cond_ids).filter(|&(_, &ci)| ci == c).map(|(&y, _)| if is_lognormal { y.exp() } else { y }).collect())
+        .collect();
+    crate::sheet::group_descriptives::append_rm_group_descriptives(out, col_tab, indices, None, is_lognormal);
     let zero_var_reml = detect_zero_variance_slices(cond_labels.iter().zip(reml_cond_vals.iter()).map(|(lbl, v)| (lbl.as_str(), v.as_slice())));
     append_zero_variance_groups_warning(&mut out.checklist, &zero_var_reml);
     append_small_sample_note(&mut out.checklist, &[n_subjects], "subjects");
@@ -612,6 +610,7 @@ pub(crate) fn run_rm_one_way_anova_sheet(
             (col_tab.data_sets[col_idx].title.clone(), vals)
         })
         .collect();
+    crate::sheet::group_descriptives::append_rm_group_descriptives(out, col_tab, &indices, Some(blocks.len()), is_lognormal);
     let zero_var_rm = detect_zero_variance_slices(cond_slices_raw.iter().map(|(lbl, v)| (lbl.as_str(), v.as_slice())));
     append_zero_variance_groups_warning(&mut out.checklist, &zero_var_rm);
     append_small_sample_note(&mut out.checklist, &[blocks.len()], "subjects");
@@ -883,6 +882,7 @@ fn run_grouped_run_blocked_anova_sheet(
         },
     )?;
 
+    crate::sheet::group_descriptives::append_run_blocked_group_descriptives(out, grouped, &indices);
     out.observation_accounting = Some(ObservationAccounting {
         omitted_excluded: run_omissions.omitted_excluded,
         omitted_non_numeric: run_omissions.omitted_non_numeric,

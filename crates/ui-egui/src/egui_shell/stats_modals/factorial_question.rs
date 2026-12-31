@@ -90,10 +90,12 @@ pub(super) fn factorial_factor_metadata(
                         if t.is_empty() { format!("Column {}", i + 1) } else { t.to_owned() }
                     })
                     .collect();
-                vec![
-                    (0, String::from(tr(locale, "stat_params.fac.row_factor")), row_levels),
-                    (1, String::from(tr(locale, "stat_params.fac.column_factor")), col_levels),
-                ]
+                let row_trimmed = g.row_factor_title.trim();
+                let row_label = if row_trimmed.is_empty() { String::from(tr(locale, "stat_params.fac.row_factor")) } else { row_trimmed.to_owned() };
+                let col_trimmed = g.column_factor_title.trim();
+                let col_label =
+                    if col_trimmed.is_empty() { String::from(tr(locale, "stat_params.fac.column_factor")) } else { col_trimmed.to_owned() };
+                vec![(0, row_label, row_levels), (1, col_label, col_levels)]
             }
         }
         _ => Vec::new(),
@@ -464,6 +466,30 @@ mod tests {
     }
 
     #[test]
+    fn two_way_grouped_metadata_preserves_custom_row_and_column_factor_names() {
+        use curvebook_doc::{GroupedTable, SubcolumnMode};
+
+        let mut doc = ProjectDocument::new("FacNames").expect("doc");
+        let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 2).expect("grp");
+        grp.row_factor_title = String::from("Dose");
+        grp.column_factor_title = String::from("Genotype");
+        grp.row_titles = vec![String::from("Low"), String::from("High")];
+        grp.data_sets[0].title = String::from("WT");
+        grp.data_sets[1].title = String::from("KO");
+        doc.add_data_sheet(DataSheet::new("g-names", "GN", TableArchetype::Grouped(grp)).expect("ds")).expect("add");
+        let fac = FactorialAnovaSpec::default();
+        let spec = AnalysisSpec::new("res-fn", "g-names", AnalysisKind::FactorialAnova(fac.clone())).expect("spec");
+        let meta = factorial_factor_metadata(&doc, &spec, &fac, "en");
+        assert_eq!(
+            meta,
+            vec![
+                (0, String::from("Dose"), vec![String::from("Low"), String::from("High")]),
+                (1, String::from("Genotype"), vec![String::from("WT"), String::from("KO")]),
+            ]
+        );
+    }
+
+    #[test]
     fn switching_grouped_target_factor_to_columns_clamps_control_and_pairs_to_selected_datasets() {
         use crate::egui_shell::UiIntent;
         use curvebook_doc::{GroupedTable, MultiplicitySpec, SubcolumnMode};
@@ -618,5 +644,186 @@ mod tests {
             })
             .expect("SetEditParamsDraft on pair 0.2 click");
         assert_eq!(updated, vec![(0, 1), (0, 2)]);
+    }
+
+    #[test]
+    fn ew_a08_factorial_factor_names_and_editable_two_way_inputs() {
+        use curvebook_doc::{DataSheet, GroupedTable, SheetId, SubcolumnMode};
+
+        let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 2).expect("grouped");
+        g.row_factor_title = String::from("Drug");
+        g.column_factor_title = String::from("Time");
+        let ds = DataSheet::new(SheetId::new("g-ew8"), "G", TableArchetype::Grouped(g)).expect("sheet");
+        let mut doc = ProjectDocument::new("EW-A08").expect("doc");
+        doc.data_sheets.push(ds);
+        let fac = FactorialAnovaSpec::default();
+        let spec = AnalysisSpec::new(SheetId::new("r-ew8"), SheetId::new("g-ew8"), AnalysisKind::FactorialAnova(fac.clone())).expect("spec");
+
+        // 1. factorial_three_way::factorial_factor_names returns custom column_factor_title.
+        let names = super::super::factorial_three_way::factorial_factor_names(&doc, &spec, &fac, "en");
+        assert_eq!(names, vec![String::from("Drug"), String::from("Time")]);
+
+        // Empty column_factor_title falls back to localized default.
+        let mut doc_empty = doc.clone();
+        if let TableArchetype::Grouped(ref mut grp) = doc_empty.data_sheets[0].archetype {
+            grp.column_factor_title.clear();
+        }
+        let fallback_names = super::super::factorial_three_way::factorial_factor_names(&doc_empty, &spec, &fac, "en");
+        assert_eq!(fallback_names, vec![String::from("Drug"), String::from(tr("en", "transform.extract.role.column_factor"))]);
+
+        // 2. Editable Row/Column factor inputs expose AccessKit textbox metadata and stage renames until OK.
+        let ctx = egui::Context::default();
+        let tokens = Tokens::default();
+        let raw =
+            || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() };
+        // Warm up Grid layout so frame-2 clipped_rect reflects settled column widths.
+        let mut intents = PendingUiIntents::default();
+        let mut state = super::super::StatsModalsEguiState { open_generation: 1, ..Default::default() };
+        let mut meta = FrameInspectMeta::default();
+        for _ in 0..2 {
+            meta = FrameInspectMeta::default();
+            let mut out = ctx.run_ui(raw(), |ui| {
+                let mut form = FormCtx::modal(ui, &tokens, &mut meta);
+                let TableArchetype::Grouped(grp) = &doc.data_sheets[0].archetype else { return };
+                super::super::factorial_mv::render_two_way_factor_name_inputs(&mut form, "g-ew8", grp, &mut state);
+            });
+            out.textures_delta.clear();
+        }
+
+        let row_box = meta.find_by_widget_id("edit.fac.row_factor_title").expect("row factor textbox");
+        let col_box = meta.find_by_widget_id("edit.fac.col_factor_title").expect("col factor textbox");
+        assert_eq!(row_box.role, "textbox");
+        assert_eq!(col_box.role, "textbox");
+        assert_eq!(row_box.label, tr("en", "stat_params.fac.row_factor"));
+        assert_eq!(col_box.label, tr("en", "stat_params.fac.column_factor"));
+        assert_eq!(row_box.value, Some(serde_json::json!("Drug")));
+        assert_eq!(col_box.value, Some(serde_json::json!("Time")));
+
+        // Focus col_box, replace text with "Dose", press Enter & blur -> NEVER emits table.setTitles directly.
+        let pos = col_box.clipped_rect.center();
+        let step = |events: Vec<egui::Event>, st: &mut super::super::StatsModalsEguiState, ints: &mut PendingUiIntents| -> FrameInspectMeta {
+            let mut input = raw();
+            input.events = events;
+            let mut m = FrameInspectMeta::default();
+            let mut out_step = ctx.run_ui(input, |ui| {
+                let mut form = FormCtx::modal(ui, &tokens, &mut m);
+                let TableArchetype::Grouped(grp) = &doc.data_sheets[0].archetype else { return };
+                super::super::factorial_mv::render_two_way_factor_name_inputs(&mut form, "g-ew8", grp, st);
+            });
+            out_step.textures_delta.clear();
+            let _ = ints;
+            m
+        };
+        let _ = step(
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+            ],
+            &mut state,
+            &mut intents,
+        );
+        let _ = step(
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+            ],
+            &mut state,
+            &mut intents,
+        );
+        let _ = step(
+            vec![egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers { ctrl: true, command: true, ..egui::Modifiers::NONE },
+            }],
+            &mut state,
+            &mut intents,
+        );
+        let m_typed = step(vec![egui::Event::Text(String::from("Dose"))], &mut state, &mut intents);
+        assert_eq!(
+            m_typed.find_by_widget_id("edit.fac.col_factor_title").and_then(|n| n.value.clone()),
+            Some(serde_json::json!("Dose")),
+            "focused={:?}, intents={:?}",
+            ctx.memory(|mem| mem.focused()),
+            intents.intents()
+        );
+        let _ = step(
+            vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+            &mut state,
+            &mut intents,
+        );
+        // Click outside to blur.
+        let away = egui::pos2(750.0, 550.0);
+        let _ = step(
+            vec![
+                egui::Event::PointerMoved(away),
+                egui::Event::PointerButton { pos: away, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+                egui::Event::PointerButton { pos: away, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+            ],
+            &mut state,
+            &mut intents,
+        );
+        assert!(
+            !intents
+                .intents()
+                .iter()
+                .any(|i| matches!(i, crate::egui_shell::UiIntent::EngineCommand { command_id, .. } if command_id == "table.setTitles")),
+            "blur/Enter must not emit table.setTitles before OK"
+        );
+        assert_eq!(state.fac_pending_col_title, Some((String::from("g-ew8"), String::from("Dose"))));
+
+        // Cancel / Esc (reset_closed_session) drops the staged rename cleanly.
+        state.reset_closed_session();
+        assert_eq!(state.fac_pending_col_title, None);
+        assert_eq!(state.fac_pending_row_title, None);
+    }
+
+    #[test]
+    fn ew_a08_pending_factor_title_commits_only_on_ok_not_cancel() {
+        use curvebook_doc::{DataSheet, GroupedTable, SheetId, SubcolumnMode};
+
+        let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 2).expect("grouped");
+        g.row_factor_title = String::from("Drug");
+        g.column_factor_title = String::from("Time");
+        let ds = DataSheet::new(SheetId::new("g-ew8-ok"), "G", TableArchetype::Grouped(g)).expect("sheet");
+        let mut doc = ProjectDocument::new("EW-A08-OK").expect("doc");
+        doc.data_sheets.push(ds);
+        let spec = AnalysisSpec::new(SheetId::new("r-ew8-ok"), SheetId::new("g-ew8-ok"), AnalysisKind::FactorialAnova(FactorialAnovaSpec::default()))
+            .expect("spec");
+        let rs = curvebook_doc::ResultSheet::new(spec).expect("rs");
+        doc.result_sheets.push(rs);
+        let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc));
+        let r_id = SheetId::new("r-ew8-ok");
+        if let Some(rs_copy) = app.document().result_sheet(&r_id).cloned() {
+            app.canvas_dialogs.edit_params.open_for_result(&rs_copy);
+        }
+        app.canvas_dialogs.active_dialog = crate::dialogs_canvas::ActiveDialog::EditAnalysisParameters { result_sheet_id: r_id };
+
+        // Cancel discards staged title.
+        app.egui_views.stats_modals.fac_pending_col_title = Some((String::from("g-ew8-ok"), String::from("CancelledName")));
+        let _ = crate::egui_shell::dialog_actions::execute_dialog_button_action(&mut app, "cancel").expect("cancel");
+        let col_after_cancel = match &app.document().data_sheets[0].archetype {
+            TableArchetype::Grouped(grp) => grp.column_factor_title.clone(),
+            _ => String::new(),
+        };
+        assert_eq!(col_after_cancel, "Time");
+        assert_eq!(app.egui_views.stats_modals.fac_pending_col_title, None);
+
+        // Re-open and OK applies staged title via table.setTitles even when analysis params are unchanged.
+        let r_id = SheetId::new("r-ew8-ok");
+        if let Some(rs_copy) = app.document().result_sheet(&r_id).cloned() {
+            app.canvas_dialogs.edit_params.open_for_result(&rs_copy);
+        }
+        app.canvas_dialogs.active_dialog = crate::dialogs_canvas::ActiveDialog::EditAnalysisParameters { result_sheet_id: r_id };
+        app.egui_views.stats_modals.fac_pending_col_title = Some((String::from("g-ew8-ok"), String::from("Dose")));
+        let _ = crate::egui_shell::dialog_actions::execute_dialog_button_action(&mut app, "ok").expect("ok");
+        let col_after_ok = match &app.document().data_sheets[0].archetype {
+            TableArchetype::Grouped(grp) => grp.column_factor_title.clone(),
+            _ => String::new(),
+        };
+        assert_eq!(col_after_ok, "Dose");
+        assert_eq!(app.egui_views.stats_modals.fac_pending_col_title, None);
     }
 }

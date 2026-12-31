@@ -437,6 +437,7 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
         raw_slices_owned.iter().map(Vec::len).collect()
     };
     let is_lognormal = matches!(anova_spec.method, OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelch | OneWayMethod::LognormalWelchBf);
+    crate::sheet::group_descriptives::append_one_way_group_descriptives(&mut out, sheet, &group_inputs, is_summary, is_lognormal);
     let zero_var_groups = if is_summary {
         detect_zero_variance_summaries(group_inputs.iter().map(|g| (g.label.as_str(), g.n, g.mean, g.sd)))
     } else {

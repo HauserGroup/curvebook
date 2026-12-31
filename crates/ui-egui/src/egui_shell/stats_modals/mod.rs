@@ -668,6 +668,9 @@ pub struct StatsModalsEguiState {
     pub(crate) dose_response_x_scale_cache: crate::egui_shell::fit_modal::DoseResponseXScaleCache,
     #[doc(hidden)]
     pub predicate_cache: StatsModalPredicateCache,
+    /// Pending two-way grouped-table factor renames applied on OK/Apply (`I5.3`, `U11`).
+    pub fac_pending_row_title: Option<(String, String)>,
+    pub fac_pending_col_title: Option<(String, String)>,
     /// Persistent One-Way ANOVA transient state (pair filter, disclosures) for the delegating wrapper.
     pub anova: crate::egui_shell::stat_anova_modal::AnovaModalEguiState,
 }
@@ -693,6 +696,8 @@ impl StatsModalsEguiState {
         self.toggle_memory = StatsToggleMemory::default();
         self.method_reference_focus = None;
         self.numeric_field_errors.clear();
+        self.fac_pending_row_title = None;
+        self.fac_pending_col_title = None;
         self.reset_disclosures();
         self.anova.open_session_sheet_id = None;
         self.anova.numeric_field_errors.clear();
