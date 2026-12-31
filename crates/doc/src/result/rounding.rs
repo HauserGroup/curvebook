@@ -148,7 +148,16 @@ impl ResultTabSeContext {
                     if is_se_header(header) {
                         Some(c_idx)
                     } else if is_se_paired_column_header(header) {
-                        nearest_se_col(c_idx, &se_cols)
+                        let target_is_log = is_log_scale_header(header);
+                        let compatible: Vec<usize> = se_cols
+                            .iter()
+                            .copied()
+                            .filter(|&sc| {
+                                let se_hdr = tab.column_headers.get(sc).map_or("", String::as_str);
+                                !is_log_scale_header(se_hdr) || target_is_log
+                            })
+                            .collect();
+                        nearest_se_col(c_idx, &compatible)
                     } else {
                         None
                     }
@@ -224,6 +233,11 @@ fn nearest_se_col(col: usize, se_cols: &[usize]) -> Option<usize> {
         return se_cols.first().copied();
     }
     se_cols.iter().copied().min_by_key(|&se_c| se_c.abs_diff(col))
+}
+
+fn is_log_scale_header(header: &str) -> bool {
+    let lower = header.trim().to_ascii_lowercase();
+    has_ascii_word(&lower, "log") || has_ascii_word(&lower, "ln") || has_ascii_word(&lower, "log2") || has_ascii_word(&lower, "log10")
 }
 
 fn is_se_header(header: &str) -> bool {
@@ -759,5 +773,44 @@ mod tests {
         }
         assert!(!is_se_paired_column_header("Calcium"));
         assert!(is_se_paired_column_header("95% CI"));
+    }
+
+    #[test]
+    fn log_scale_se_never_pairs_with_original_scale_geometric_columns() {
+        let tab = ResultTab {
+            id: String::from("multiple-row-comparisons"),
+            title: String::from("Multiple Row-Wise Comparisons"),
+            kind: ResultTabKind::MultipleComparisons,
+            column_headers: vec![
+                String::from("Geo. Mean (Control)"),
+                String::from("Geo. Mean (Treated)"),
+                String::from("Geo. Mean Ratio (Control / Treated)"),
+                String::from("95% Marginal CI of Ratio"),
+                String::from("Log Difference (ln Control - ln Treated)"),
+                String::from("log2 Fold Change"),
+                String::from("SE of log difference"),
+            ],
+            row_labels: vec![String::from("GeneA")],
+            rows: vec![vec![
+                ResultCell::Number { value: 0.0042, prefix: None, units: None },
+                ResultCell::Number { value: 0.0019, prefix: None, units: None },
+                ResultCell::Number { value: 0.0085, prefix: None, units: None },
+                ResultCell::ConfidenceInterval { lower: crate::CiBound::Finite(0.0031), upper: crate::CiBound::Finite(0.0234) },
+                ResultCell::Number { value: -4.77, prefix: None, units: None },
+                ResultCell::Number { value: -6.88, prefix: None, units: None },
+                ResultCell::Number { value: 0.51, prefix: None, units: None },
+            ]],
+            footnotes: Vec::new(),
+        };
+        let ctx = ResultTabSeContext::from_tab(&tab);
+        // Original-scale Geo. Mean, Ratio, and Ratio CI must NOT inherit SE of log difference decimals (2).
+        for c in 0..4 {
+            assert_eq!(ctx.decimals_for_cell(0, c), None, "col {c} must not pair with SE of log difference");
+        }
+        // Log Difference and the SE column itself pair with SE of log difference (0.51 -> 2 decimals);
+        // log2 Fold Change is not in `is_se_paired_column_header` so remains None.
+        assert_eq!(ctx.decimals_for_cell(0, 4), Some(2));
+        assert_eq!(ctx.decimals_for_cell(0, 5), None);
+        assert_eq!(ctx.decimals_for_cell(0, 6), Some(2));
     }
 }

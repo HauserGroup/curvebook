@@ -273,9 +273,9 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
         TabBuilder::new("multiple-row-comparisons", "Multiple Row-Wise Comparisons", ResultTabKind::MultipleComparisons).headers([
             format!("Geo. Mean ({lbl_a})"),
             format!("Geo. Mean ({lbl_b})"),
-            String::from("Geo. Mean Ratio (A / B)"),
+            format!("Geo. Mean Ratio ({lbl_a} / {lbl_b})"),
             format!("{pct}% Marginal CI of Ratio"),
-            String::from("Log Difference (ln A - ln B)"),
+            format!("Log Difference (ln {lbl_a} - ln {lbl_b})"),
             String::from("log2 Fold Change"),
             String::from("Statistic"),
             String::from("df"),
@@ -283,15 +283,14 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
             String::from(adj_p_hdr),
             String::from("Significant"),
             String::from("SE of log difference"),
-            format!("{pct}% CI lower (marginal)"),
-            format!("{pct}% CI upper (marginal)"),
         ])
     } else if mr.nonparametric {
-        let contrast_hdr = if mr.paired { "Hodges-Lehmann pseudomedian (A - B)" } else { "Hodges-Lehmann shift (A - B)" };
+        let contrast_hdr =
+            if mr.paired { format!("Hodges-Lehmann pseudomedian ({lbl_a} - {lbl_b})") } else { format!("Hodges-Lehmann shift ({lbl_a} - {lbl_b})") };
         TabBuilder::new("multiple-row-comparisons", "Multiple Row-Wise Comparisons", ResultTabKind::MultipleComparisons).headers([
             format!("Median ({lbl_a})"),
             format!("Median ({lbl_b})"),
-            String::from(contrast_hdr),
+            contrast_hdr,
             String::from("Statistic"),
             String::from("df"),
             String::from("Raw P"),
@@ -302,7 +301,7 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
         TabBuilder::new("multiple-row-comparisons", "Multiple Row-Wise Comparisons", ResultTabKind::MultipleComparisons).headers([
             format!("Mean ({lbl_a})"),
             format!("Mean ({lbl_b})"),
-            String::from("Difference (A - B)"),
+            format!("Difference ({lbl_a} - {lbl_b})"),
             String::from("Statistic"),
             String::from("df"),
             String::from("Raw P"),
@@ -331,8 +330,6 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
                     p_cell_at_alpha(e.adjusted_p_or_q, p_fmt, threshold),
                     ResultCell::Boolean(e.significant),
                     opt_num_cell(se_opt),
-                    opt_num_cell(ratio_ci_opt.map(|(lo, _)| lo)),
-                    opt_num_cell(ratio_ci_opt.map(|(_, hi)| hi)),
                 ],
             );
         } else if mr.nonparametric {

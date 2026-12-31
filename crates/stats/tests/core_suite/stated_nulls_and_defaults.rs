@@ -374,11 +374,21 @@ fn sc_a1_4_multiple_row_contrasts_se_marginal_ci_oracle_and_ten_row_fixture() {
     assert!((cell_f(&trv.rows[0][col(trv, "99.9% CI lower (marginal)")]) + 4.848018541580).abs() < 1e-9);
     assert!((cell_f(&trv.rows[0][col(trv, "99.9% CI upper (marginal)")]) + 0.511981458420).abs() < 1e-9);
 
-    // 4. Ratio paired t-test at 99.9% CI.
+    // 4. Ratio paired t-test at 99.9% CI: no duplicate ratio CI columns, actual group labels in headers.
     let rs_r = run_mr(MultipleRowTestsSpec { lognormal_mode: LognormalRowTestMode::RatioPaired, ..Default::default() });
     let tr = tab_by_id(&rs_r, "multiple-row-comparisons");
+    assert_eq!(tr.column_headers.len(), 12, "duplicate ratio CI columns must be removed: {:?}", tr.column_headers);
+    assert!(tr.column_headers.iter().all(|h| !h.contains("CI lower (marginal)") && !h.contains("CI upper (marginal)")));
+    assert!(tr.column_headers[2].contains('(') && !tr.column_headers[2].contains("(A / B)"), "must use actual group names: {}", tr.column_headers[2]);
     // oracle: exact closed-form ratio paired t-test verified against R 4.x t.test(log(a), log(b), paired=TRUE, conf.level=0.999)
     assert!((cell_f(&tr.rows[0][col(tr, "SE of log difference")]) - 0.024286231822).abs() < 1e-10);
-    assert!((cell_f(&tr.rows[0][col(tr, "99.9% CI lower (marginal)")]) - 1.075526170314).abs() < 1e-9);
-    assert!((cell_f(&tr.rows[0][col(tr, "99.9% CI upper (marginal)")]) - 1.634004193955).abs() < 1e-9);
+    match &tr.rows[0][col(tr, "99.9% Marginal CI of Ratio")] {
+        curvebook_doc::ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Finite(lo), upper: curvebook_doc::CiBound::Finite(hi) } => {
+            // oracle: exact closed-form ratio paired t-test verified against R 4.x exp(t.test(log(a), log(b), paired=TRUE, conf.level=0.999)$conf.int)
+            assert!((lo - 1.075526170314).abs() < 1e-9, "lo={lo}");
+            assert!((hi - 1.634004193955).abs() < 1e-9, "hi={hi}");
+        }
+        other => panic!("expected finite ratio CI cell, got {other:?}"),
+    }
+    assert!(tw.column_headers[2].starts_with("Difference (") && !tw.column_headers[2].contains("(A - B)"), "{}", tw.column_headers[2]);
 }
