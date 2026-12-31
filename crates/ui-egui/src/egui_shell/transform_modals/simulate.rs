@@ -25,6 +25,19 @@ pub(super) fn relocalize_simulate_params_draft(draft: &mut String, old_preset: &
     }
 }
 
+pub(super) fn existing_saved_simulate_seed(app: &UiApp) -> Option<u64> {
+    let crate::dialogs_canvas::ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog else {
+        return None;
+    };
+    if app.canvas_dialogs.edit_params.pending_create {
+        return None;
+    }
+    match app.document().result_sheet(result_sheet_id).map(|rs| &rs.analysis.kind) {
+        Some(AnalysisKind::Transform(TransformAnalysisSpec::Simulate { seed, .. })) => Some(*seed),
+        _ => None,
+    }
+}
+
 pub(super) fn push_simulate_draft(app: &UiApp, mut tr_spec: TransformAnalysisSpec, intents: &mut PendingUiIntents) {
     if let Some(mut spec) = app.canvas_dialogs.edit_params.draft.clone() {
         if let (
@@ -174,7 +187,7 @@ pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformMod
             ("X max:", "edit.transform.simulate.x_max", "X Max", &mut state.simulate.x_max_draft, 64.0, &xy_en),
             ("Rows:", "edit.transform.simulate.row_count", "Row Count", &mut state.simulate.row_count_draft, 56.0, &rows_en),
             ("Replicates:", "edit.transform.simulate.replicates", "Replicates", &mut state.simulate.replicates_draft, 48.0, &xy_en),
-            ("Seed:", "edit.transform.simulate.seed", "RNG Seed", &mut state.simulate.seed_draft, 64.0, &seed_en),
+            ("Seed:", "edit.transform.simulate.seed", "RNG Seed", &mut state.simulate.seed_draft, 148.0, &seed_en),
         ] {
             row.ui.label(prefix);
             changed |= modal_text_field_with_enablement(row, wid, lbl, buf, None, w, field_en).changed();
@@ -225,7 +238,8 @@ pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformMod
         });
     }
 
-    match validate_and_build_simulate_spec(state, &app.locale_preset) {
+    let saved_seed = if from_edit { existing_saved_simulate_seed(app) } else { None };
+    match validate_and_build_simulate_spec(state, &app.locale_preset, saved_seed) {
         Ok(tr_spec) => {
             state.validation_error = None;
             if from_edit && changed {
@@ -241,13 +255,21 @@ pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformMod
 pub(super) fn validate_and_build_simulate_spec(
     state: &TransformModalsEguiState,
     preset: &crate::i18n::LocalePreset,
+    existing_saved_seed: Option<u64>,
 ) -> Result<TransformAnalysisSpec, String> {
     let is_non_xy_mode = matches!(state.simulate.simulation_mode, Some(SimulationMode::Column { .. } | SimulationMode::Contingency2x2 { .. }));
     let eq = state.simulate.equation_id_draft.trim();
     if !is_non_xy_mode && eq.is_empty() {
         return Err(String::from("Choose a model preset or enter a custom equation."));
     }
-    let seed = state.simulate.seed_draft.trim().parse::<u64>().map_err(|_| String::from("Simulation seed must be a non-negative integer."))?;
+    let seed = state
+        .simulate
+        .seed_draft
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|&s| (1..=curvebook_platform::MAX_JS_SAFE_SEED).contains(&s) || existing_saved_seed == Some(s))
+        .ok_or_else(|| format!("RNG seed must be a whole number from 1 to {}.", curvebook_platform::MAX_JS_SAFE_SEED))?;
     let row_count = state
         .simulate
         .row_count_draft

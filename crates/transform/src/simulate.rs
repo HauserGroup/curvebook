@@ -1107,4 +1107,64 @@ mod tests {
             1e-12,
         );
     }
+
+    #[test]
+    fn xy_column_and_contingency_2x2_are_bit_reproducible_by_seed() {
+        use curvebook_doc::{ColumnSimulationSpec, ContingencySimDesign, ContingencySimulationSpec};
+        let xy1 = sim(
+            12345,
+            (8, 3),
+            (-9.0, -3.0),
+            "hill_4pl",
+            &[("Bottom", 0.0), ("Top", 100.0), ("LogEC50", -6.0), ("HillSlope", 1.0)],
+            Sn::Gaussian { sd: 4.0 },
+        )
+        .unwrap();
+        let xy2 = sim(
+            12345,
+            (8, 3),
+            (-9.0, -3.0),
+            "hill_4pl",
+            &[("Bottom", 0.0), ("Top", 100.0), ("LogEC50", -6.0), ("HillSlope", 1.0)],
+            Sn::Gaussian { sd: 4.0 },
+        )
+        .unwrap();
+        let xy3 = sim(
+            12346,
+            (8, 3),
+            (-9.0, -3.0),
+            "hill_4pl",
+            &[("Bottom", 0.0), ("Top", 100.0), ("LogEC50", -6.0), ("HillSlope", 1.0)],
+            Sn::Gaussian { sd: 4.0 },
+        )
+        .unwrap();
+        assert_eq!(th::as_xy(&xy1).data_sets[0].cells, th::as_xy(&xy2).data_sets[0].cells);
+        assert_ne!(th::as_xy(&xy1).data_sets[0].cells, th::as_xy(&xy3).data_sets[0].cells);
+
+        let col_spec = ColumnSimulationSpec {
+            column_means: vec![10.0, 14.0],
+            hooked_means: Vec::new(),
+            within_sd: 2.5,
+            random_effect_sd: Some(1.2),
+            outlier_fraction: 0.1,
+            outlier_shift_sd: 4.0,
+        };
+        let c0a = simulate_column_sheet("c0a", "C0", 0, 12, &col_spec, None).unwrap();
+        let c0b = simulate_column_sheet("c0b", "C0", 0, 12, &col_spec, None).unwrap();
+        let c1 = simulate_column_sheet("c1", "C1", 99, 12, &col_spec, None).unwrap();
+        assert_eq!(c0a.archetype, c0b.archetype, "legacy seed 0 must reproduce identically");
+        assert_ne!(c0a.archetype, c1.archetype);
+
+        for (design, cell_params, fixed_totals) in [
+            (ContingencySimDesign::FixedGrandTotal, [0.2, 0.3, 0.1, 0.4], vec![200]),
+            (ContingencySimDesign::FixedRowTotals, [0.4, 0.6, 0.7, 0.3], vec![80, 120]),
+            (ContingencySimDesign::FixedColumnTotals, [0.3, 0.5, 0.7, 0.5], vec![90, 110]),
+            (ContingencySimDesign::PoissonCounts, [15.0, 22.0, 8.0, 31.0], vec![]),
+        ] {
+            let cs = ContingencySimulationSpec { design, cell_params, fixed_totals };
+            let t1 = simulate_contingency_2x2("t1", "T", 777, &cs).unwrap();
+            let t2 = simulate_contingency_2x2("t2", "T", 777, &cs).unwrap();
+            assert_eq!(t1.archetype, t2.archetype, "{design:?} must reproduce identically for same seed");
+        }
+    }
 }

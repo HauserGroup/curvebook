@@ -735,7 +735,7 @@ fn cb_1915_and_cb_1916_pharmacology_clears_k_op_and_simulate_keeps_mode() {
     sim_st.simulate.equation_id_draft.clear();
     sim_st.simulate.x_min_draft = String::from("0");
     sim_st.simulate.x_max_draft = String::from("0");
-    let built = validate_and_build_simulate_spec(&sim_st, &crate::i18n::LocalePreset::for_locale("en")).expect("valid 2x2 sim");
+    let built = validate_and_build_simulate_spec(&sim_st, &crate::i18n::LocalePreset::for_locale("en"), None).expect("valid 2x2 sim");
     assert!(matches!(built, TransformAnalysisSpec::Simulate { simulation_mode: m, .. } if m == mode));
 }
 
@@ -746,7 +746,7 @@ fn michaelis_menten_simulation_preset_covers_only_possible_concentrations() {
     let preset = crate::i18n::LocalePreset::for_locale("en");
     let mut state = TransformModalsEguiState::default();
     choose_simulate_preset(&mut state.simulate, "michaelis_menten", &preset);
-    let TransformAnalysisSpec::Simulate { x_min, x_max, .. } = validate_and_build_simulate_spec(&state, &preset).expect("spec") else {
+    let TransformAnalysisSpec::Simulate { x_min, x_max, .. } = validate_and_build_simulate_spec(&state, &preset, None).expect("spec") else {
         panic!("expected a simulation spec");
     };
     // The log-dose default of -9..-3 also passes through x = -Km, where the model is undefined.
@@ -1439,4 +1439,29 @@ fn untouched_tab_visit_and_commit_preserve_pharmacology_baseline_and_extract_spe
     let mut ext_intents = PendingUiIntents::default();
     assert!(commit_edit_transform_draft_if_needed(&app, Some(&mv_ds), TransformModalKind::ExtractAndRearrange, &mut st, &mut ext_intents));
     assert!(ext_intents.intents().is_empty(), "untouched ExtractAndRearrange must not rewrite selected_data_sets");
+}
+
+#[test]
+fn simulate_seed_validation_preserves_legacy_and_omits_monte_carlo() {
+    use super::TransformModalKind;
+    use super::simulate::validate_and_build_simulate_spec;
+    let en = crate::i18n::LocalePreset::for_locale("en");
+    let mut st = TransformModalsEguiState::default();
+    st.simulate.seed_draft = String::from("0");
+    assert!(validate_and_build_simulate_spec(&st, &en, None).is_err(), "new simulation must reject seed 0");
+    assert!(validate_and_build_simulate_spec(&st, &en, Some(0)).is_ok(), "legacy saved seed 0 must remain valid");
+    let over = curvebook_platform::MAX_JS_SAFE_SEED + 1;
+    st.simulate.seed_draft = over.to_string();
+    assert!(validate_and_build_simulate_spec(&st, &en, None).is_err(), "new simulation must reject > MAX_JS_SAFE_SEED");
+    assert!(validate_and_build_simulate_spec(&st, &en, Some(over)).is_ok(), "legacy > MAX_JS_SAFE_SEED must remain valid");
+    let h = EguiUnitHarness::new(720.0, 620.0);
+    let app = crate::UiApp::from_session(curvebook_engine::Session::new());
+    let mut open_st = TransformModalsEguiState { open_kind: Some(TransformModalKind::Simulate), ..Default::default() };
+    let out = h.run(|ui, tokens, meta, intents| {
+        super::render_transform_modal(ui.ctx(), &app, &mut open_st, tokens, meta, intents);
+    });
+    let seed_node = out.meta.find_by_widget_id("edit.transform.simulate.seed").expect("seed node");
+    assert_eq!(seed_node.label, "RNG Seed");
+    assert!(seed_node.enabled);
+    assert!(out.texts().iter().all(|t| !t.to_ascii_lowercase().contains("monte carlo")));
 }

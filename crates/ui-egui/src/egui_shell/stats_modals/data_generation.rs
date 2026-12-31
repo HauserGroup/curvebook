@@ -43,6 +43,7 @@ pub fn render_dialogs_r9_modal(
         state.open_generation = state.open_generation.wrapping_add(1);
         state.numeric_field_errors.remove("rand_groups.seed");
         state.numeric_field_errors.remove("rand_sample.seed");
+        state.numeric_field_errors.remove("sim_dist.seed");
     }
     let report = match &app.canvas_dialogs.active_dialog {
         ActiveDialog::RandomizeGroups => render_randomize_groups_modal(ctx, app, state, locale, tokens, meta, intents),
@@ -55,6 +56,7 @@ pub fn render_dialogs_r9_modal(
         state.open_generation = state.open_generation.wrapping_add(1);
         state.numeric_field_errors.remove("rand_groups.seed");
         state.numeric_field_errors.remove("rand_sample.seed");
+        state.numeric_field_errors.remove("sim_dist.seed");
     }
     report
 }
@@ -105,6 +107,7 @@ fn render_r9_footer(
             state.open_session_sheet_id = None;
             state.numeric_field_errors.remove("rand_groups.seed");
             state.numeric_field_errors.remove("rand_sample.seed");
+            state.numeric_field_errors.remove("sim_dist.seed");
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
         }
     });
@@ -116,6 +119,7 @@ fn handle_r9_keyboard(ctx: &Context, ok_enabled: bool, state: &mut StatsModalsEg
         state.open_session_sheet_id = None;
         state.numeric_field_errors.remove("rand_groups.seed");
         state.numeric_field_errors.remove("rand_sample.seed");
+        state.numeric_field_errors.remove("sim_dist.seed");
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     } else if !ctx.egui_wants_keyboard_input() && ok_enabled && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
     {
@@ -417,16 +421,15 @@ fn render_simulate_dist_modal(
     intents: &mut PendingUiIntents,
 ) -> StatsModalFrameReport {
     let sd = &app.canvas_dialogs.simulate_distributions;
-    let ok_en = evaluate_dialog_button_for_app(app, "ok").unwrap_or_else(ControlEnablement::enabled);
     let col_idx = sd.selected_col_idx.min(sd.columns.len().saturating_sub(1));
 
     let capture = show_analysis_modal(
         AnalysisModalHost { ctx, tokens, meta, intents, state },
         ModalShellSpec::analysis_dialog(ctx, "dialog.simulate_distributions", tr(locale, "cmd.table.simulateDistributions"), 600.0, 480.0)
-            .with_banner(Some("Simulate synthetic probability columns for power/Monte Carlo benchmarks."), "sim_dist.banner")
+            .with_banner(Some("Simulate synthetic probability columns using a reproducible RNG seed."), "sim_dist.banner")
             .with_footer_reserve(40.0),
         |_, _, _, _| {},
-        |ui, _, _w, _h, meta, intents| {
+        |ui, state, _w, _h, meta, intents| {
             let mut form = FormCtx::modal(ui, tokens, meta);
             let rows_val = sd.n_rows.to_string();
             let step_rows = form.stepper_row(StepperRowSpec::new("sim_dist.rows", "Number of Rows", &rows_val));
@@ -435,12 +438,30 @@ fn render_simulate_dist_modal(
                 next.n_rows = if step_rows > 0 { (sd.n_rows + 25).min(10_000) } else { sd.n_rows.saturating_sub(25).max(5) };
                 intents.push(UiIntent::UpdateSimulateDistributionsState(Box::new(next)));
             }
-            let seed_val = sd.seed.to_string();
-            let step_seed = form.stepper_row(StepperRowSpec::new("sim_dist.seed", "PRNG Seed", &seed_val));
-            if step_seed != 0 {
+            let mut next_seed = None;
+            form.horizontal(|row| {
+                next_seed = row.u64_input(
+                    U64InputSpec {
+                        widget_id: "sim_dist.seed",
+                        error_key: "sim_dist.seed",
+                        draft_id: egui::Id::unique(("sim_dist.seed.draft", state.open_generation)),
+                        label: "PRNG Seed:",
+                        width_pt: 168.0,
+                        current_value: sd.seed,
+                        min: 1,
+                        max: curvebook_platform::MAX_JS_SAFE_SEED,
+                        invalid_message: SEED_VALIDATION_MSG,
+                    },
+                    &mut state.numeric_field_errors,
+                );
+            });
+            if let Some(seed) = next_seed {
                 let mut next = sd.clone();
-                next.seed = if step_seed > 0 { sd.seed.saturating_add(1) } else { sd.seed.saturating_sub(1).max(1) };
+                next.seed = seed;
                 intents.push(UiIntent::UpdateSimulateDistributionsState(Box::new(next)));
+            }
+            if let Some(err) = state.numeric_field_errors.get("sim_dist.seed").cloned() {
+                form.inline_field_error("sim_dist.seed.error", &err);
             }
             if form.modal_checkbox(
                 "simulate.use_multiple_variables",
@@ -541,8 +562,12 @@ fn render_simulate_dist_modal(
                 }
             }
         },
-        |ui, state, meta, intents| render_r9_footer(ui, locale, &ok_en, state, tokens, meta, intents),
+        |ui, state, meta, intents| {
+            let ok_en = effective_r9_ok_enablement(app, state, "sim_dist.seed");
+            render_r9_footer(ui, locale, &ok_en, state, tokens, meta, intents);
+        },
     );
+    let ok_en = effective_r9_ok_enablement(app, state, "sim_dist.seed");
     handle_r9_keyboard(ctx, ok_en.enabled, state, intents);
     StatsModalFrameReport::from(capture)
 }
