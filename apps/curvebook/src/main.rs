@@ -19,7 +19,7 @@ use curvebook::desktop_host::{
     current_epoch_ms, dir_has_active_lease, dir_has_unrecovered_crash, ensure_private_recovery_root, format_recovery_failure_warning,
     open_document_from_files_with_warnings, open_fresh_journal_for_seeded_session, open_or_isolate_recovery_dir,
 };
-use curvebook::gui_window::{NativeDesktopLaunchError, run_native_desktop_with_control_and_presentation};
+use curvebook::gui_window::{NativeDesktopGuards, NativeDesktopLaunchError, run_native_desktop_with_guards};
 use curvebook_engine::{ExternalPathPolicy, Session};
 use curvebook_format::recovery::{CrashRecoveryJournal, DirectoryJournalBackend, RecoveryReport};
 #[cfg(test)]
@@ -42,7 +42,9 @@ use control_server::{
     ControlTokenFileGuard, MAX_CONTROL_TOKEN_FILE_BYTES, control_token_file_path, resolve_control_auth, serve_control_with_pref_persistence,
     start_live_window_control_on_listener, write_control_token_file,
 };
-use control_server::{resolve_control_token_dir_with_env, run_authenticated_control_server, start_live_window_control_server};
+use control_server::{
+    resolve_control_token_dir_with_env, run_authenticated_control_server, start_live_window_control_server, sweep_stale_control_token_files,
+};
 #[cfg(all(test, unix))]
 use paths_and_prefs::current_unix_uid;
 use paths_and_prefs::{
@@ -275,6 +277,15 @@ fn launch_application_with_env_and_reexec(
         curvebook::startup_log::init_startup_log(app_paths.data_dir.join("startup.log"));
     }
     let control_token_dir = if cfg.control_port.is_some() { Some(resolve_control_token_dir_with_env(env_get)?) } else { None };
+    if let Some(token_dir) = control_token_dir.as_deref() {
+        let _ = sweep_stale_control_token_files(token_dir, cfg.control_port, cfg.control_token_file.as_deref());
+    } else if !no_prefs
+        && !cfg.headless_once
+        && !cfg!(test)
+        && let Ok(token_dir) = resolve_control_token_dir_with_env(env_get)
+    {
+        let _ = sweep_stale_control_token_files(&token_dir, None, cfg.control_token_file.as_deref());
+    }
     let validated_font = cfg.ttf_font.as_deref().map(load_validated_ttf_font).transpose()?;
 
     let launch_window = should_launch_window(cfg);
@@ -294,6 +305,14 @@ fn launch_application_with_env_and_reexec(
         let state_dir = (!no_prefs).then_some(app_paths.data_dir.as_path());
         reexec_before_guards(state_dir, env_get).map_err(StartupError::from)?;
         curvebook_ui_egui::egui_shell::fonts::start_host_font_warmup();
+    }
+    if !no_prefs && !cfg.headless_once && !cfg!(test) {
+        // Run unbounded directory sweeps off the startup critical path so accumulated stale lock
+        // or staging entries from prior sessions never delay window launch or `--control` startup.
+        let _ = std::thread::Builder::new().name(String::from("cb-startup-sweep")).spawn(|| {
+            let _ = curvebook_platform::fs::sweep_stale_write_locks(curvebook_platform::fs::DEFAULT_STALE_WRITE_LOCK_MAX_AGE);
+            let _ = curvebook_ui_egui::os_integration::cleanup_all_stale_stage_dirs();
+        });
     }
     let enable_recovery = !no_prefs && (app_paths.portable || !cfg.headless_once);
     let initial_viewport = if launch_window { ViewportMetrics::new(1280.0, 800.0, 2.0) } else { ViewportMetrics::new(400.0, 260.0, 2.0) };
@@ -383,6 +402,7 @@ fn launch_application_with_env_and_reexec(
             runtime_guard.record_startup_import_warnings(initial_win_id, &warn_payload);
         }
         let _ = runtime_guard.scan_and_offer_kept_recovery_work(initial_win_id, current_epoch_ms());
+        let _ = runtime_guard.prune_empty_recovery_dirs();
         if !startup_files.is_empty() {
             let _ = runtime_guard.focus_window(initial_win_id);
         }
@@ -424,11 +444,11 @@ fn launch_application_with_env_and_reexec(
             None
         };
         let runtime = std::mem::DropGuard::dismiss(runtime_guard);
-        let res = run_native_desktop_with_control_and_presentation(runtime, extra_ttf_bytes, cleanup, live_control, cfg.presentation)
-            .map_err(StartupError::from);
-        drop(single_instance_guard);
-        drop(live_guards);
-        return res;
+        let guards = NativeDesktopGuards {
+            single_instance: single_instance_guard,
+            live_control_server: live_guards.map(|g| Box::new(g) as Box<dyn std::any::Any + Send>),
+        };
+        return run_native_desktop_with_guards(runtime, extra_ttf_bytes, cleanup, live_control, cfg.presentation, guards).map_err(StartupError::from);
     }
 
     if cfg.headless_once {

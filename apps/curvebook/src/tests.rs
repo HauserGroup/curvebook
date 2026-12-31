@@ -495,7 +495,7 @@ fn control_token_cli_env_override_and_restricted_file_cleanup() -> Result<(), Bo
 
     super::write_control_token_file(&token_path, &auth)?;
     {
-        let _guard = super::ControlTokenFileGuard { path: token_path.clone(), expected_token: auth.as_str().to_owned() };
+        let _guard = super::ControlTokenFileGuard::owned(token_path.clone(), auth.as_str().to_owned());
         assert_eq!(std::fs::read_to_string(&token_path)?, auth.as_str());
         #[cfg(unix)]
         {
@@ -788,7 +788,7 @@ fn live_window_control_server_roundtrip_and_token_cleanup() -> Result<(), Box<dy
     let token_path = super::control_token_file_path(&app_paths.config_dir, addr.port());
     let auth = ControlAuth::generate()?;
     super::write_control_token_file(&token_path, &auth)?;
-    let token_guard = super::ControlTokenFileGuard { path: token_path.clone(), expected_token: auth.as_str().to_owned() };
+    let token_guard = super::ControlTokenFileGuard::owned(token_path.clone(), auth.as_str().to_owned());
 
     let vp = ViewportMetrics::new(960.0, 640.0, 1.0);
     let mut rt = DesktopHostRuntime::new(DesktopHostConfig { in_window_menus: true, initial_viewport: vp, ..DesktopHostConfig::default() });

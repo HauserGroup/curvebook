@@ -29,6 +29,8 @@ pub struct LeftBehindRecoveryItem {
     pub unreadable: bool,
     /// Whether it is unreadable only because a newer CurveBook version saved it (the work is intact).
     pub newer_version: bool,
+    /// Approximate age in whole days since this workspace was saved, when known.
+    pub age_days: Option<u64>,
 }
 
 /// User action chosen inside the left-behind recovery prompt modal.
@@ -42,6 +44,8 @@ pub enum RecoveryPromptAction {
     CancelDiscard,
     /// Permanently delete the selected item (already confirmed) while keeping remaining items untouched.
     Discard { id: String },
+    /// Permanently delete all eligible closed items at least 30 days old (user-triggered only).
+    DiscardOlderThan30Days,
     /// Close the prompt and leave all remaining items untouched on disk for the next launch.
     Close,
 }
@@ -63,13 +67,19 @@ fn format_item_details(locale: &str, item: &LeftBehindRecoveryItem) -> String {
         Some(file) => tr(locale, "dialog.recovery.from_file").replace("{file}", file),
         None => tr(locale, "dialog.recovery.unsaved_project").to_owned(),
     };
-    match item.sheet_count {
+    let base = match item.sheet_count {
         Some(1) => format!("{source} · {}", tr(locale, "dialog.recovery.sheet_count_one")),
         Some(count) => {
             let count_str = tr(locale, "dialog.recovery.sheet_count_many").replace("{count}", &count.to_string());
             format!("{source} · {count_str}")
         }
         None => source,
+    };
+    match item.age_days {
+        Some(0) => format!("{base} · Today"),
+        Some(1) => format!("{base} · 1 day ago"),
+        Some(days) => format!("{base} · {days} days ago"),
+        None => base,
     }
 }
 
@@ -234,12 +244,35 @@ pub(super) fn render_recovery_prompt_modal(
             }
         },
         |ui, meta, intents| {
+            let has_old_items = state.items.iter().any(|item| !item.unreadable && item.age_days.is_some_and(|d| d >= 30));
+            let old_lbl = "Discard items older than 30 days";
+            let leading: &[&str] = if has_old_items { &[old_lbl] } else { &[] };
             render_trailing_modal_footer(
                 ui,
                 meta,
-                TrailingModalFooterSpec { body_w, leading_labels: &[], trailing_labels: &[close_lbl], tokens },
+                TrailingModalFooterSpec { body_w, leading_labels: leading, trailing_labels: &[close_lbl], tokens },
                 intents,
-                |_, _, _| {},
+                |ui, meta, intents| {
+                    if has_old_items
+                        && app_destructive_button(
+                            ui,
+                            meta,
+                            AppBtn {
+                                widget_id: "recovery_prompt.discard_older_30d",
+                                label: old_lbl,
+                                command_id: None,
+                                selected: false,
+                                enabled: true,
+                                disabled_reason: None,
+                                role: AppBtnRole::FooterSecondary,
+                            },
+                            tokens,
+                        )
+                        .clicked()
+                    {
+                        intents.push(UiIntent::ResolveRecoveryPrompt { action: RecoveryPromptAction::DiscardOlderThan30Days });
+                    }
+                },
                 |ui, meta, intents| {
                     if app_button_with_tooltip(
                         ui,

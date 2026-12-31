@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use super::DesktopHostError;
 use super::recovery::{
-    BoxedJournalBackend, abort_journal_lease_best_effort, clean_native_archive_path, cleanup_isolated_instance_dir_best_effort,
+    BoxedJournalBackend, abort_journal_lease_best_effort, clean_native_archive_path, close_window_journal_cleanly, discard_window_journal_on_close,
     maybe_renew_journal_lease_checked, maybe_renew_journal_lease_periodically, read_verified_clean_native_archive_bytes, sync_journal_document_path,
 };
 use super::types::{
@@ -1118,26 +1118,27 @@ impl DesktopWindowSession {
         Ok(output)
     }
 
+    /// Perform throttled in-memory recovery lease renewal and retry any pending `ops.journal`
+    /// truncation for this window (zero disk I/O unless near the renewal threshold or pending cleanup).
+    pub(super) fn maintain_recovery_journal(&mut self) {
+        if let Some(journal) = &mut self.recovery_journal {
+            maybe_renew_journal_lease_periodically(journal);
+            if journal.has_pending_journal_cleanup() {
+                let _ = journal.retry_pending_cleanup();
+            }
+        }
+    }
+
     /// Finish the recovery journal on process-level shutdown paths that do not ask the user
     /// (such as `finish_exit` and `--headless-once` WAL healing).
     ///
     /// Unsaved work is kept as a snapshot plus a record that marks it unsaved for the next launch.
     /// A window with nothing unsaved leaves no snapshot, so whatever is found later is unsaved work.
-    pub(super) fn close_journal_cleanly(&mut self) -> Result<(), DesktopHostError> {
+    pub(super) fn close_journal_cleanly(&mut self, recovery_root: Option<&Path>) -> Result<(), DesktopHostError> {
         if !self.has_unsaved_changes() || self.app.document().total_sheet_count() == 0 {
-            return self.discard_journal_on_window_close();
+            return self.discard_journal_on_window_close(recovery_root);
         }
-        if let Some(journal) = self.recovery_journal.take() {
-            let owner_id = journal.lease().owner_id.clone();
-            if let Some(dir) = self.recovery_dir.as_deref() {
-                super::kept_recovery::write_kept_recovery_metadata_best_effort(dir, &owner_id, self.app.session());
-            }
-            let _backend = self
-                .app
-                .session_mut()
-                .close_journal_cleanly(journal)
-                .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to close recovery journal cleanly: {err}")))?;
-        }
+        close_window_journal_cleanly(self.app.session_mut(), &mut self.recovery_journal, self.recovery_dir.as_deref())?;
         self.last_checkpoint_mutation_seq = None;
         self.deferred_journal_seed = false;
         self.recovered_unsaved_checkpoint = false;
@@ -1148,48 +1149,8 @@ impl DesktopWindowSession {
     /// closes and forced "Don't Save" discards) or a shutdown with nothing unsaved, so discarded edits or closed windows never
     /// resurrect into a later empty window (`CB-1964`). Unclean exits (crashes) bypass this method
     /// and keep the snapshot + WAL intact for recovery.
-    pub(super) fn discard_journal_on_window_close(&mut self) -> Result<(), DesktopHostError> {
-        if let Some(journal) = self.recovery_journal.take() {
-            let owner_id = journal.lease().owner_id.clone();
-            let mut backend = journal.abandon();
-            match backend
-                .read_lease()
-                .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to verify recovery lease before close: {err}")))?
-            {
-                Some(current) if current.owner_id == owner_id => {}
-                Some(other) => {
-                    return Err(DesktopHostError::RecoveryJournal(format!(
-                        "cannot close journal cleanly: recovery lock is now owned by `{}` (expected `{owner_id}`)",
-                        other.owner_id
-                    )));
-                }
-                None => {
-                    return Err(DesktopHostError::RecoveryJournal(format!(
-                        "cannot close journal cleanly: recovery lock for `{owner_id}` was already removed"
-                    )));
-                }
-            }
-            backend.clear_journal().map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to clear recovery journal cleanly: {err}")))?;
-            backend
-                .clear_snapshot_covered_seq()
-                .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to clear recovery snapshot metadata cleanly: {err}")))?;
-            if let Some(dir) = self.recovery_dir.as_deref() {
-                let snap_path = dir.join(curvebook_format::SNAPSHOT_FILE_NAME);
-                if let Ok(meta) = std::fs::symlink_metadata(&snap_path)
-                    && !meta.file_type().is_symlink()
-                    && meta.is_file()
-                {
-                    let _ = std::fs::remove_file(&snap_path);
-                }
-                super::kept_recovery::remove_kept_recovery_metadata_best_effort(dir);
-            }
-            backend
-                .release_lease(&owner_id)
-                .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to release recovery lease cleanly: {err}")))?;
-            if let Some(dir) = self.recovery_dir.as_deref() {
-                cleanup_isolated_instance_dir_best_effort(dir);
-            }
-        }
+    pub(super) fn discard_journal_on_window_close(&mut self, recovery_root: Option<&Path>) -> Result<(), DesktopHostError> {
+        discard_window_journal_on_close(&mut self.recovery_journal, self.recovery_dir.as_deref(), recovery_root)?;
         self.last_checkpoint_mutation_seq = None;
         self.deferred_journal_seed = false;
         self.recovered_unsaved_checkpoint = false;

@@ -6,13 +6,16 @@ use std::ffi::OsString;
 use std::io::{BufReader, Read};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use curvebook::desktop_host::{DesktopWindowSession, LiveControlFrameOutput};
 use curvebook::gui_window::{LiveControlChannel, LiveControlPostHook};
 use curvebook::live_control::{
-    LiveControlBridge, LiveControlServerGuard, serve_live_control_io, spawn_live_control_accept_loop_with_reject, write_busy_control_error,
+    LiveControlBridge, LiveControlServerGuard, serve_live_control_io, spawn_live_control_accept_loop_with_reject_and_on_exit,
+    write_busy_control_error,
 };
+use curvebook_platform::sync::Mutex;
 use curvebook_ui_egui::control_io::CONTROL_CLIENT_IDLE_TIMEOUT;
 use curvebook_ui_egui::{ControlAuth, ControlPostRequestContext, UiApp, bind_control_tcp_listener, validate_loopback_addr};
 
@@ -26,16 +29,130 @@ pub(crate) use curvebook_platform::private_fs::read_control_token_file;
 pub(crate) struct ControlTokenFileGuard {
     pub(crate) path: PathBuf,
     pub(crate) expected_token: String,
+    pub(crate) unlink_on_drop: bool,
+}
+
+impl ControlTokenFileGuard {
+    pub(crate) fn owned(path: PathBuf, expected_token: String) -> Self {
+        Self { path, expected_token, unlink_on_drop: true }
+    }
+
+    pub(crate) fn borrowed(path: PathBuf, expected_token: String) -> Self {
+        Self { path, expected_token, unlink_on_drop: false }
+    }
 }
 
 impl Drop for ControlTokenFileGuard {
     fn drop(&mut self) {
+        if !self.unlink_on_drop {
+            return;
+        }
         if let Ok(on_disk) = read_control_token_file(&self.path)
             && on_disk.verify(&self.expected_token)
         {
             let _ = std::fs::remove_file(&self.path);
         }
     }
+}
+
+fn token_paths_equivalent(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    if let (Ok(abs_a), Ok(abs_b)) = (std::path::absolute(a), std::path::absolute(b))
+        && abs_a == abs_b
+    {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b))
+            && ma.dev() == mb.dev()
+            && ma.ino() == mb.ino()
+        {
+            return true;
+        }
+    }
+    curvebook_format::recovery::canonicalize_document_path_string(a) == curvebook_format::recovery::canonicalize_document_path_string(b)
+}
+
+fn parse_control_token_port(file_name: &str) -> Option<u16> {
+    let digits = file_name.strip_prefix("control-")?.strip_suffix(".token")?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let port = digits.parse::<u16>().ok()?;
+    (port > 0).then_some(port)
+}
+
+fn is_loopback_control_port_live(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    match bind_control_tcp_listener(addr) {
+        Ok(probe) => {
+            drop(probe);
+            false
+        }
+        Err(_) => true,
+    }
+}
+
+/// Sweep stale auto-generated `control-<port>.token` regular non-symlink files left behind by
+/// prior crashes, `SIGTERM`, or macOS quits in `token_dir`.
+///
+/// Skips live listening loopback ports, `active_port`, and any explicit `user_token_file`.
+pub(crate) fn sweep_stale_control_token_files(token_dir: &Path, active_port: Option<u16>, user_token_file: Option<&Path>) -> usize {
+    sweep_stale_control_token_files_with(token_dir, active_port, user_token_file, &is_loopback_control_port_live)
+}
+
+fn sweep_stale_control_token_files_with(
+    token_dir: &Path,
+    active_port: Option<u16>,
+    user_token_file: Option<&Path>,
+    is_port_live: &dyn Fn(u16) -> bool,
+) -> usize {
+    let Ok(dir_meta) = std::fs::symlink_metadata(token_dir) else {
+        return 0;
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return 0;
+    }
+    if curvebook_platform::private_fs::verify_private_secret_dir(token_dir, "control token directory", false).is_err() {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(token_dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let os_name = entry.file_name();
+        let Some(name) = os_name.to_str() else {
+            continue;
+        };
+        let Some(port) = parse_control_token_port(name) else {
+            continue;
+        };
+        if active_port == Some(port) {
+            continue;
+        }
+        let path = entry.path();
+        if user_token_file.is_some_and(|user_path| token_paths_equivalent(user_path, &path)) {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            continue;
+        }
+        if is_port_live(port) {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            removed = removed.saturating_add(1);
+        }
+    }
+    removed
 }
 
 pub(crate) fn control_token_file_path(config_dir: &Path, port: u16) -> PathBuf {
@@ -139,7 +256,7 @@ pub(crate) fn run_authenticated_control_server(
 
 pub(crate) struct LiveControlServerGuards {
     _server_guard: LiveControlServerGuard,
-    _token_guard: ControlTokenFileGuard,
+    _token_guard: Arc<Mutex<Option<ControlTokenFileGuard>>>,
 }
 
 pub(crate) fn start_live_window_control_server(
@@ -154,8 +271,13 @@ pub(crate) fn start_live_window_control_server(
     let checked = validate_loopback_addr(addr)?;
     let listener = bind_control_tcp_listener(checked).map_err(|err| format!("failed to bind control socket {checked}: {err}"))?;
     let token_path = control_token_file_path(control_token_dir, port);
-    write_control_token_file(&token_path, &auth)?;
-    let token_guard = ControlTokenFileGuard { path: token_path, expected_token: auth.as_str().to_owned() };
+    let user_supplied_same_file = cfg.control_token_file.as_deref().is_some_and(|user_path| token_paths_equivalent(user_path, &token_path));
+    let token_guard = if user_supplied_same_file {
+        ControlTokenFileGuard::borrowed(token_path, auth.as_str().to_owned())
+    } else {
+        write_control_token_file(&token_path, &auth)?;
+        ControlTokenFileGuard::owned(token_path, auth.as_str().to_owned())
+    };
     start_live_window_control_on_listener(listener, auth, app_paths, no_prefs, token_guard)
 }
 
@@ -171,13 +293,20 @@ pub(crate) fn start_live_window_control_on_listener(
     if let Some(hook) = make_control_pref_persist_hook(app_paths, no_prefs) {
         channel = channel.with_post_hook(hook);
     }
-    let server_guard = spawn_live_control_accept_loop_with_reject(
+    let shared_token_guard = Arc::new(Mutex::named("control_server.token_guard", Some(token_guard)));
+    let token_guard_for_accept_exit = Arc::clone(&shared_token_guard);
+    let server_guard = spawn_live_control_accept_loop_with_reject_and_on_exit(
         bridge,
         move || listener.accept().map(|(stream, _)| stream),
         serve_live_control_tcp_stream,
         reject_busy_control_tcp_stream,
+        move || {
+            if let Ok(mut guard) = token_guard_for_accept_exit.lock() {
+                let _ = guard.take();
+            }
+        },
     )?;
-    let guards = LiveControlServerGuards { _server_guard: server_guard, _token_guard: token_guard };
+    let guards = LiveControlServerGuards { _server_guard: server_guard, _token_guard: shared_token_guard };
     Ok((guards, channel))
 }
 
@@ -348,15 +477,98 @@ mod tests {
 
         write_control_token_file(&token_path, &new_auth)?;
         {
-            let _stale = ControlTokenFileGuard { path: token_path.clone(), expected_token: old_auth.as_str().to_owned() };
+            let _stale = ControlTokenFileGuard::owned(token_path.clone(), old_auth.as_str().to_owned());
         }
         assert!(token_path.exists(), "stale guard must not unlink a newer instance's token file");
         assert_eq!(std::fs::read_to_string(&token_path)?, new_auth.as_str());
 
         {
-            let _owner = ControlTokenFileGuard { path: token_path.clone(), expected_token: new_auth.as_str().to_owned() };
+            let _owner = ControlTokenFileGuard::owned(token_path.clone(), new_auth.as_str().to_owned());
         }
         assert!(!token_path.exists(), "matching owner guard must unlink its own token file on drop");
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn user_supplied_control_token_file_is_never_unlinked_on_drop() -> Result<(), Box<dyn std::error::Error>> {
+        use super::{LaunchConfig, control_token_file_path, start_live_window_control_server, write_control_token_file};
+        use crate::paths_and_prefs::resolve_app_paths;
+
+        let dir = std::env::temp_dir().join(format!(
+            "cb-ctrl-user-tok-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+        ));
+        curvebook_platform::private_fs::ensure_private_secret_dir(&dir)?;
+        let probe = match TcpListener::bind("127.0.0.1:0") {
+            Ok(l) => l,
+            Err(_) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Ok(());
+            }
+        };
+        let port = probe.local_addr()?.port();
+        drop(probe);
+
+        let paths = resolve_app_paths(None, Some(&dir))?;
+        let user_token_path = control_token_file_path(&dir, port);
+        let auth = curvebook_ui_egui::ControlAuth::generate()?;
+        write_control_token_file(&user_token_path, &auth)?;
+
+        let cfg = LaunchConfig { control_token_file: Some(user_token_path.clone()), ..LaunchConfig::default() };
+        let (guards, channel) = start_live_window_control_server(port, &cfg, &paths, &dir, true)?;
+        drop(channel);
+        drop(guards);
+
+        assert!(user_token_path.is_file(), "user-supplied --control-token-file must never be unlinked on server stop");
+        assert_eq!(std::fs::read_to_string(&user_token_path)?, auth.as_str());
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn sweep_stale_control_token_files_removes_dead_ports_and_skips_live_active_and_symlinks() -> Result<(), Box<dyn std::error::Error>> {
+        use super::{control_token_file_path, sweep_stale_control_token_files_with, write_control_token_file};
+
+        let dir = std::env::temp_dir().join(format!(
+            "cb-ctrl-sweep-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+        ));
+        curvebook_platform::private_fs::ensure_private_secret_dir(&dir)?;
+
+        let auth = curvebook_ui_egui::ControlAuth::generate()?;
+        let stale_tok = control_token_file_path(&dir, 41_101);
+        let live_tok = control_token_file_path(&dir, 41_102);
+        let active_tok = control_token_file_path(&dir, 41_103);
+        let user_tok = control_token_file_path(&dir, 41_104);
+        let unrelated = dir.join("preferences.json");
+        write_control_token_file(&stale_tok, &auth)?;
+        write_control_token_file(&live_tok, &auth)?;
+        write_control_token_file(&active_tok, &auth)?;
+        write_control_token_file(&user_tok, &auth)?;
+        std::fs::write(&unrelated, b"{}")?;
+
+        #[cfg(unix)]
+        let sym_tok = {
+            let outside = dir.join("outside.txt");
+            std::fs::write(&outside, b"keep")?;
+            let sym = control_token_file_path(&dir, 41_105);
+            std::os::unix::fs::symlink(&outside, &sym)?;
+            sym
+        };
+
+        let removed = sweep_stale_control_token_files_with(&dir, Some(41_103), Some(&user_tok), &|port| port == 41_102);
+        assert_eq!(removed, 1, "only stale port 41101 token should be removed");
+        assert!(!stale_tok.exists(), "stale token must be removed");
+        assert!(live_tok.is_file(), "live listening port token must be preserved");
+        assert!(active_tok.is_file(), "active_port token must be preserved");
+        assert!(user_tok.is_file(), "explicit user_token_file must be preserved");
+        assert!(unrelated.is_file(), "unrelated files must be untouched");
+        #[cfg(unix)]
+        assert!(sym_tok.symlink_metadata()?.file_type().is_symlink(), "symlink token file must never be removed");
+
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }

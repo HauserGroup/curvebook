@@ -203,7 +203,16 @@ fn r1_s11_03_lease_renewal_new_instance_isolation_and_multiwindow_close_all_forc
         serde_json::to_vec(&curvebook_format::JournalLockLease::new("external-owner", now_epoch_ms(), 300_000)?)?,
     )?;
     let close_err = primary_rt.close_all_force().expect_err("stolen lock on w1 must report error");
-    assert!(close_err.to_string().contains("external-owner") && !w2_dir.join(LOCKFILE_NAME).exists() && recovery_root.join(LOCKFILE_NAME).is_file());
+    let close_msg = close_err.to_string();
+    assert!(
+        close_msg.contains("recovery lock was replaced")
+            && close_msg.contains("Save As")
+            && close_msg.contains("Close Anyway")
+            && !close_msg.contains("external-owner")
+            && !w2_dir.join(LOCKFILE_NAME).exists()
+            && recovery_root.join(LOCKFILE_NAME).is_file(),
+        "unexpected close_all_force error or lock state: {close_msg}"
+    );
     Ok(())
 }
 

@@ -73,14 +73,19 @@ pub(super) fn render_unsaved_modal(
                     "dialog.unsaved.open_example_prompt",
                     "You have unsaved changes. Save before opening the example project?",
                 ),
+                UnsavedChangesPromptContext::RecoveryLockLost => state.recovery_lock_lost_detail.as_deref().unwrap_or(
+                    "This window's recovery lock was removed or replaced. Use Save As\u{2026} to keep a copy of your work, or choose Close Anyway to close this window.",
+                ),
                 UnsavedChangesPromptContext::WindowClose => tr(locale, "w6.view.shell.unsaved_prompt"),
             };
             ui.add(egui::Label::new(prompt_txt).wrap());
         },
         |ui, meta, intents| {
-            let dont_save_lbl = tr(locale, "w6.view.shell.dont_save");
+            let lock_lost = matches!(state.unsaved_changes_context, UnsavedChangesPromptContext::RecoveryLockLost);
+            let dont_save_lbl = if lock_lost { "Close Anyway" } else { tr(locale, "w6.view.shell.dont_save") };
             let cancel_lbl = tr(locale, "btn.cancel");
-            let save_lbl = tr(locale, "menu.file.save");
+            let save_lbl = if lock_lost { "Save As\u{2026}" } else { tr(locale, "menu.file.save") };
+            let save_cmd = if lock_lost { "project.saveAs" } else { "project.save" };
             render_trailing_modal_footer(
                 ui,
                 meta,
@@ -131,7 +136,7 @@ pub(super) fn render_unsaved_modal(
                         AppBtn {
                             widget_id: "dialog.button.save",
                             label: save_lbl,
-                            command_id: Some("project.save"),
+                            command_id: Some(save_cmd),
                             selected: true,
                             enabled: true,
                             disabled_reason: None,

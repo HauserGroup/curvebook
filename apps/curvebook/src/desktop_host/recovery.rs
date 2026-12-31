@@ -9,11 +9,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use curvebook_doc::ErrorCode;
 use curvebook_engine::{ExternalPathPolicy, Session};
-use curvebook_format::recovery::{ActiveJournalLease, JournalLockLease, canonicalize_document_path_string, is_lease_reclaimable, scan_recovery_root};
+use curvebook_format::recovery::{
+    ActiveJournalLease, JournalLockLease, canonicalize_document_path_string, is_isolated_journal_dir_name, is_lease_reclaimable,
+    renew_directory_lease_if_owned, scan_recovery_root,
+};
 use curvebook_format::{
     CrashRecoveryJournal, DirectoryJournalBackend, FormatError, JournalBackend, JournalRecoveryWarning, RecoveryReport, SnapshotPublishOutcome,
 };
 use curvebook_math::SafeClamp;
+use curvebook_platform::sync::Mutex;
 
 use super::{DesktopHostError, DesktopWindowId};
 
@@ -48,6 +52,10 @@ impl JournalBackend for BoxedJournalBackend {
         self.0.release_lease(owner_id)
     }
 
+    fn restore_evicted_lease(&mut self, owner_id: &str, stale: &JournalLockLease) -> Result<(), FormatError> {
+        self.0.restore_evicted_lease(owner_id, stale)
+    }
+
     fn read_lease(&self) -> Result<Option<JournalLockLease>, FormatError> {
         self.0.read_lease()
     }
@@ -64,6 +72,15 @@ impl JournalBackend for BoxedJournalBackend {
         self.0.write_snapshot_with_seq_outcome(bytes, covered_seq)
     }
 
+    fn write_snapshot_with_seq_and_crc_outcome(
+        &mut self,
+        bytes: &[u8],
+        snapshot_crc32: u32,
+        covered_seq: u64,
+    ) -> Result<SnapshotPublishOutcome, FormatError> {
+        self.0.write_snapshot_with_seq_and_crc_outcome(bytes, snapshot_crc32, covered_seq)
+    }
+
     fn read_snapshot(&self) -> Result<Option<Vec<u8>>, FormatError> {
         self.0.read_snapshot()
     }
@@ -74,6 +91,10 @@ impl JournalBackend for BoxedJournalBackend {
 
     fn read_snapshot_covered_seq_for(&self, snapshot_bytes: &[u8]) -> Result<Option<u64>, FormatError> {
         self.0.read_snapshot_covered_seq_for(snapshot_bytes)
+    }
+
+    fn read_snapshot_covered_seq_for_crc(&self, snapshot_bytes: &[u8], snapshot_crc32: u32) -> Result<Option<u64>, FormatError> {
+        self.0.read_snapshot_covered_seq_for_crc(snapshot_bytes, snapshot_crc32)
     }
 
     fn clear_snapshot_covered_seq(&mut self) -> Result<(), FormatError> {
@@ -104,6 +125,85 @@ impl JournalBackend for BoxedJournalBackend {
         self.0.clear_journal()
     }
 }
+
+/// Shared registry of active recovery journal `(dir, owner_id)` pairs held by live desktop
+/// windows so the background watchdog can renew leases periodically while the GUI is completely
+/// idle (zero repaints / zero `step_logic` frames).
+#[derive(Debug)]
+pub struct LeaseKeepaliveRegistry {
+    entries: Mutex<Vec<(PathBuf, String)>>,
+}
+
+impl Default for LeaseKeepaliveRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LeaseKeepaliveRegistry {
+    /// Construct an empty lease-keepalive registry.
+    #[must_use]
+    pub fn new() -> Self {
+        Self { entries: Mutex::named("desktop_host.lease_keepalive", Vec::new()) }
+    }
+
+    /// Register or update the active `(dir, owner_id)` lease for an open window.
+    pub fn register(&self, dir: PathBuf, owner_id: String) {
+        if let Ok(mut guard) = self.entries.lock() {
+            if let Some(existing) = guard.iter_mut().find(|(d, _)| d == &dir) {
+                existing.1 = owner_id;
+            } else {
+                guard.push((dir, owner_id));
+            }
+        }
+    }
+
+    /// Remove a previously registered `(dir, owner_id)` entry before closing or releasing the lease.
+    pub fn unregister(&self, dir: &Path, owner_id: &str) {
+        if let Ok(mut guard) = self.entries.lock() {
+            guard.retain(|(d, o)| !(d == dir && o == owner_id));
+        }
+    }
+
+    /// Remove all registered leases (for example on clean process teardown).
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.entries.lock() {
+            guard.clear();
+        }
+    }
+
+    /// Snapshot currently registered `(dir, owner_id)` leases without holding the lock during I/O.
+    #[must_use]
+    pub fn snapshot(&self) -> Vec<(PathBuf, String)> {
+        self.entries.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    /// Renew every currently registered live recovery lease on disk using
+    /// [`renew_directory_lease_if_owned`] (preserving `document_path` and returning `Ok(false)` if
+    /// already released).
+    pub fn renew_all(&self, now_epoch_ms: u64) -> usize {
+        self.renew_all_with(now_epoch_ms, renew_directory_lease_if_owned)
+    }
+
+    /// Invoke `renew(dir, owner_id, now_epoch_ms)` for every currently registered live lease,
+    /// returning how many leases reported `Ok(true)` (renewed).
+    pub fn renew_all_with<F>(&self, now_epoch_ms: u64, mut renew: F) -> usize
+    where
+        F: FnMut(&Path, &str, u64) -> Result<bool, FormatError>,
+    {
+        let entries = self.snapshot();
+        let mut renewed = 0usize;
+        for (dir, owner_id) in entries {
+            if matches!(renew(&dir, &owner_id, now_epoch_ms), Ok(true)) {
+                renewed = renewed.saturating_add(1);
+            }
+        }
+        renewed
+    }
+}
+
+/// Periodic interval used by the background watchdog to renew leases for completely idle windows.
+pub const DEFAULT_IDLE_LEASE_RENEW_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Prefix used for concurrent-instance open notices so the GUI renders them as amber warnings (`R30.7`).
 pub const CONCURRENT_OPEN_NOTICE_PREFIX: &str = "Concurrent instance notice: ";
@@ -263,9 +363,18 @@ pub fn open_or_isolate_recovery_dir(
     now_epoch_ms: u64,
     path_policy: &ExternalPathPolicy,
 ) -> Result<OpenedRecoverySession, DesktopHostError> {
-    if dir_has_active_lease(candidate_dir, now_epoch_ms) {
+    let open_isolated = || -> Result<(PathBuf, Session, CrashRecoveryJournal<DirectoryJournalBackend>, RecoveryReport), DesktopHostError> {
         let isolated_dir = allocate_fresh_isolated_journal_dir(root, window_id, now_epoch_ms)?;
-        let (session, journal, report) = open_dir_with_policy_safe_recovery(&isolated_dir, owner_id, ttl_ms, now_epoch_ms, path_policy)?;
+        match open_dir_with_policy_safe_recovery(&isolated_dir, owner_id, ttl_ms, now_epoch_ms, path_policy) {
+            Ok((session, journal, report)) => Ok((isolated_dir, session, journal, report)),
+            Err(err) => {
+                cleanup_isolated_instance_dir_best_effort(&isolated_dir, Some(root));
+                Err(err)
+            }
+        }
+    };
+    if dir_has_active_lease(candidate_dir, now_epoch_ms) {
+        let (isolated_dir, session, journal, report) = open_isolated()?;
         return Ok(OpenedRecoverySession { dir: isolated_dir, session, journal, report, failed_primary_error: None });
     }
     match open_dir_with_policy_safe_recovery(candidate_dir, owner_id, ttl_ms, now_epoch_ms, path_policy) {
@@ -273,14 +382,12 @@ pub fn open_or_isolate_recovery_dir(
             Ok(OpenedRecoverySession { dir: candidate_dir.to_path_buf(), session, journal, report, failed_primary_error: None })
         }
         Err(err) if is_recovery_lease_contention_message(&err.to_string()) => {
-            let isolated_dir = allocate_fresh_isolated_journal_dir(root, window_id, now_epoch_ms)?;
-            let (session, journal, report) = open_dir_with_policy_safe_recovery(&isolated_dir, owner_id, ttl_ms, now_epoch_ms, path_policy)?;
+            let (isolated_dir, session, journal, report) = open_isolated()?;
             Ok(OpenedRecoverySession { dir: isolated_dir, session, journal, report, failed_primary_error: None })
         }
         Err(err) => {
             eprintln!("curvebook recovery warning: {err}");
-            let isolated_dir = allocate_fresh_isolated_journal_dir(root, window_id, now_epoch_ms)?;
-            let (session, journal, report) = open_dir_with_policy_safe_recovery(&isolated_dir, owner_id, ttl_ms, now_epoch_ms, path_policy)?;
+            let (isolated_dir, session, journal, report) = open_isolated()?;
             Ok(OpenedRecoverySession { dir: isolated_dir, session, journal, report, failed_primary_error: Some(err.to_string()) })
         }
     }
@@ -323,11 +430,190 @@ pub(super) fn read_verified_clean_native_archive_bytes(session: &Session, archiv
     Some(raw_bytes)
 }
 
-/// Remove an isolated `instance-*` recovery directory after its lease has been cleanly released (`CB-1212`).
-pub(super) fn cleanup_isolated_instance_dir_best_effort(dir: &Path) {
-    if dir.file_name().and_then(|n| n.to_str()).is_some_and(|name| name.starts_with("instance-")) {
-        let _ = std::fs::remove_dir_all(dir);
+/// Remove an empty isolated `instance-*` or `win-*` recovery directory (never `recovery_root`
+/// and never a symlink) after its lease has been cleanly released (`CB-1212`).
+pub(super) fn cleanup_isolated_instance_dir_best_effort(dir: &Path, recovery_root: Option<&Path>) {
+    if recovery_root.is_some_and(|root| paths_equal(dir, root)) {
+        return;
     }
+    let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    if !is_isolated_journal_dir_name(name) {
+        return;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return;
+    }
+    // Remove only when empty so unexpected files or preserved crash snapshots are never deleted.
+    let _ = std::fs::remove_dir(dir);
+}
+
+/// Remove leftover empty non-symlink `win-*` / `instance-*` directories under `recovery_root`
+/// on startup, skipping `exclude_dirs` and any `instance-<pid>-*` belonging to a live peer PID.
+#[must_use]
+pub fn prune_empty_recovery_dirs(recovery_root: &Path, exclude_dirs: &[PathBuf]) -> usize {
+    prune_empty_recovery_dirs_with(recovery_root, exclude_dirs, std::process::id(), &curvebook_platform::fs::is_pid_alive)
+}
+
+/// Like [`prune_empty_recovery_dirs`], with explicit `current_pid` and `pid_alive` probe for tests.
+#[must_use]
+pub fn prune_empty_recovery_dirs_with(
+    recovery_root: &Path,
+    exclude_dirs: &[PathBuf],
+    current_pid: u32,
+    pid_alive: &dyn Fn(u32) -> Option<bool>,
+) -> usize {
+    let Ok(root_meta) = std::fs::symlink_metadata(recovery_root) else {
+        return 0;
+    };
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(recovery_root) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let os_name = entry.file_name();
+        let Some(name) = os_name.to_str() else {
+            continue;
+        };
+        if !is_isolated_journal_dir_name(name) {
+            continue;
+        }
+        let path = entry.path();
+        if paths_contain_equivalent(exclude_dirs, &path) {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        if super::kept_recovery::parse_instance_dir_pid(name).is_some_and(|pid| pid != current_pid && pid_alive(pid) == Some(true)) {
+            continue;
+        }
+        // `remove_dir` atomically fails with `DirectoryNotEmpty` if any file exists inside.
+        if std::fs::remove_dir(&path).is_ok() {
+            removed = removed.saturating_add(1);
+        }
+    }
+    removed
+}
+
+fn verify_journal_lease_owner(journal: &CrashRecoveryJournal<BoxedJournalBackend>, action: &str) -> Result<(), DesktopHostError> {
+    let owner_id = journal.lease().owner_id.as_str();
+    match journal
+        .backend()
+        .read_lease()
+        .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to verify recovery lock before {action}: {err}")))?
+    {
+        Some(current) if current.owner_id == owner_id => Ok(()),
+        Some(_) => Err(DesktopHostError::RecoveryJournal(format!(
+            "Cannot {action} because this window's recovery lock was replaced by another CurveBook window. Use Save As\u{2026} to keep a copy of your work, or choose Close Anyway to close this window."
+        ))),
+        None => Err(DesktopHostError::RecoveryJournal(format!(
+            "Cannot {action} because this window's recovery lock was removed. Use Save As\u{2026} to keep a copy of your work, or choose Close Anyway to close this window."
+        ))),
+    }
+}
+
+/// Close a recovery journal cleanly while keeping its final snapshot + `kept_work.json` on disk.
+///
+/// Pre-verifies lease ownership before consuming `recovery_journal` so a failed ownership check
+/// leaves the window's journal handle intact.
+pub(super) fn close_window_journal_cleanly(
+    session: &mut Session,
+    recovery_journal: &mut Option<CrashRecoveryJournal<BoxedJournalBackend>>,
+    recovery_dir: Option<&Path>,
+) -> Result<(), DesktopHostError> {
+    let Some(journal) = recovery_journal.as_mut() else {
+        return Ok(());
+    };
+    verify_journal_lease_owner(journal, "close journal cleanly")?;
+    let final_snapshot_bytes = curvebook_format::save_recovery_snapshot_bytes(session.document())
+        .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to serialize final recovery snapshot: {err}")))?;
+    let _ = journal
+        .checkpoint(&final_snapshot_bytes)
+        .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to checkpoint recovery journal cleanly: {err}")))?;
+    let owner_id = journal.lease().owner_id.clone();
+    if let Some(dir) = recovery_dir {
+        super::kept_recovery::write_kept_recovery_metadata_best_effort(dir, &owner_id, session);
+    }
+    journal
+        .backend_mut()
+        .clear_journal()
+        .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to clear recovery journal cleanly: {err}")))?;
+    journal
+        .backend_mut()
+        .clear_snapshot_covered_seq()
+        .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to clear recovery snapshot metadata cleanly: {err}")))?;
+    journal.release_lease().map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to release recovery lease cleanly: {err}")))?;
+    let _ = recovery_journal.take();
+    Ok(())
+}
+
+/// Discard recovery WAL, metadata, and snapshot on an intentional user window close or a shutdown
+/// with nothing unsaved, propagating `snapshot.curvebook` removal errors and keeping
+/// `recovery_journal` intact if lease verification or file removal fails.
+pub(super) fn discard_window_journal_on_close(
+    recovery_journal: &mut Option<CrashRecoveryJournal<BoxedJournalBackend>>,
+    recovery_dir: Option<&Path>,
+    recovery_root: Option<&Path>,
+) -> Result<(), DesktopHostError> {
+    let Some(journal) = recovery_journal.as_mut() else {
+        return Ok(());
+    };
+    verify_journal_lease_owner(journal, "close journal cleanly")?;
+    let owner_id = journal.lease().owner_id.clone();
+    journal
+        .backend_mut()
+        .clear_journal()
+        .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to clear recovery journal cleanly: {err}")))?;
+    journal
+        .backend_mut()
+        .clear_snapshot_covered_seq()
+        .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to clear recovery snapshot metadata cleanly: {err}")))?;
+    if let Some(dir) = recovery_dir {
+        // Re-verify lease ownership immediately before unlinking `snapshot.curvebook`.
+        verify_journal_lease_owner(journal, "remove recovery snapshot")?;
+        let snap_path = dir.join(curvebook_format::SNAPSHOT_FILE_NAME);
+        match std::fs::symlink_metadata(&snap_path) {
+            Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() => {
+                if let Err(err) = std::fs::remove_file(&snap_path)
+                    && err.kind() != std::io::ErrorKind::NotFound
+                {
+                    return Err(DesktopHostError::RecoveryJournal(format!(
+                        "failed to remove recovery snapshot `{}` cleanly: {err}",
+                        snap_path.display()
+                    )));
+                }
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(DesktopHostError::RecoveryJournal(format!(
+                    "failed to inspect recovery snapshot `{}` before close: {err}",
+                    snap_path.display()
+                )));
+            }
+        }
+        super::kept_recovery::remove_kept_recovery_metadata_best_effort(dir);
+    }
+    journal
+        .backend_mut()
+        .release_lease(&owner_id)
+        .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to release recovery lease cleanly: {err}")))?;
+    let _ = recovery_journal.take();
+    if let Some(dir) = recovery_dir {
+        cleanup_isolated_instance_dir_best_effort(dir, recovery_root);
+    }
+    Ok(())
 }
 
 /// Attach a crash-recovery journal to an already-loaded `session` without replaying any untrusted
@@ -403,10 +689,16 @@ pub(super) fn open_fresh_journal_for_seeded_session_with_options(
                 eprintln!("curvebook recovery warning: failed to open recovery journal in `{}`: {err}", candidate_dir.display());
             }
             let fresh_dir = allocate_fresh_isolated_journal_dir(root, window_id, now_epoch_ms)?;
-            let (fresh_journal, fresh_report) =
-                Session::open_dir_journal_lease_only(&fresh_dir, owner_id, ttl_ms, now_epoch_ms).map_err(|iso_err| {
-                    DesktopHostError::RecoveryJournal(format!("failed to open isolated recovery journal in `{}`: {iso_err}", fresh_dir.display()))
-                })?;
+            let (fresh_journal, fresh_report) = match Session::open_dir_journal_lease_only(&fresh_dir, owner_id, ttl_ms, now_epoch_ms) {
+                Ok(opened) => opened,
+                Err(iso_err) => {
+                    cleanup_isolated_instance_dir_best_effort(&fresh_dir, Some(root));
+                    return Err(DesktopHostError::RecoveryJournal(format!(
+                        "failed to open isolated recovery journal in `{}`: {iso_err}",
+                        fresh_dir.display()
+                    )));
+                }
+            };
             (fresh_dir, fresh_journal, fresh_report)
         }
     };
@@ -423,8 +715,13 @@ pub(super) fn open_fresh_journal_for_seeded_session_with_options(
             restore_evicted_stale_lease_best_effort(&candidate_dir_owned, stale_lease);
         }
         let fresh_dir = allocate_fresh_isolated_journal_dir(root, window_id, now_epoch_ms)?;
-        let (fresh_journal, _) = Session::open_dir_journal_lease_only(&fresh_dir, owner_id, ttl_ms, now_epoch_ms)
-            .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to open fresh recovery journal in `{}`: {err}", fresh_dir.display())))?;
+        let (fresh_journal, _) = match Session::open_dir_journal_lease_only(&fresh_dir, owner_id, ttl_ms, now_epoch_ms) {
+            Ok(opened) => opened,
+            Err(err) => {
+                cleanup_isolated_instance_dir_best_effort(&fresh_dir, Some(root));
+                return Err(DesktopHostError::RecoveryJournal(format!("failed to open fresh recovery journal in `{}`: {err}", fresh_dir.display())));
+            }
+        };
         (fresh_dir, fresh_journal)
     } else {
         (candidate_dir_owned, journal)
@@ -445,6 +742,7 @@ pub(super) fn open_fresh_journal_for_seeded_session_with_options(
         };
         if let Err(err) = seed_res {
             abort_journal_lease_best_effort(final_journal);
+            cleanup_isolated_instance_dir_best_effort(&final_dir, Some(root));
             return Err(DesktopHostError::RecoveryJournal(format!("failed to seed recovery snapshot in `{}`: {err}", final_dir.display())));
         }
     }
@@ -637,34 +935,5 @@ pub fn claim_isolated_journal_dir(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn read_verified_clean_native_archive_bytes_rejects_external_tampering() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = std::env::temp_dir().join(format!("cb-recovery-wal-{}-{}", std::process::id(), current_epoch_ms()));
-        std::fs::create_dir_all(&dir)?;
-        let archive_path = dir.join("baseline.curvebook");
-
-        let mut session = Session::new();
-        session
-            .execute("sheet.createData", serde_json::json!({ "sheet_id": "ds-1", "title": "Original", "kind": "column", "cols": 1, "rows": 2 }))?;
-        session.execute("project.save", serde_json::json!({ "path": archive_path.to_string_lossy() }))?;
-        assert!(!session.is_dirty());
-        assert!(session.file_fingerprint().is_some());
-
-        // Matching on-disk archive succeeds and returns verified bytes.
-        let verified = read_verified_clean_native_archive_bytes(&session, &archive_path);
-        assert!(verified.is_some(), "clean session with matching FileFingerprint must reuse archive bytes");
-
-        // External replacement on disk breaks FileFingerprint verification -> returns None (forcing session serialization).
-        std::fs::write(&archive_path, b"tampered-external-bytes")?;
-        assert!(
-            read_verified_clean_native_archive_bytes(&session, &archive_path).is_none(),
-            "externally modified archive must fail FileFingerprint check"
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(())
-    }
-}
+#[path = "recovery_tests.rs"]
+mod tests;

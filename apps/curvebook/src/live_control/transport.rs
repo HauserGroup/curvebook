@@ -2,12 +2,14 @@
 
 //! Socket-thread live-control accept loop, pre-auth verification, slot promotion, and line framing.
 
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use curvebook_platform::PendingControlChallenge;
+use curvebook_platform::sync::Mutex;
 use curvebook_ui_egui::control_io::{
     CONTROL_AUTH_FAILURE_DELAY, CONTROL_CLIENT_IDLE_TIMEOUT, CONTROL_HTTP_FORBIDDEN_RESPONSE, CONTROL_PRE_AUTH_LIFETIME, ControlClientPool,
     ControlClientSlotGuard, MAX_PRE_AUTH_EMPTY_LINES, MAX_PRE_AUTH_FAILURES, drain_oversized_control_reader_briefly, is_http_request_line,
@@ -17,8 +19,8 @@ use curvebook_ui_egui::{ControlAuth, ControlResponse, MAX_CONTROL_LINE_BYTES};
 use serde_json::Value;
 
 use super::{
-    AUTHENTICATED_SEND_DEADLINE, CONTROL_LINE_READ_DEADLINE, LiveControlBridge, LiveControlServerGuard, LiveDispatchOptions, LiveReadStatus,
-    MAX_CONCURRENT_CONTROL_CLIENTS, MAX_PRE_AUTH_CONTROL_LINE_BYTES,
+    AUTHENTICATED_SEND_DEADLINE, CONTROL_LINE_READ_DEADLINE, ClientShutdownHookMap, LiveControlBridge, LiveControlServerGuard, LiveDispatchOptions,
+    LiveReadStatus, MAX_CONCURRENT_CONTROL_CLIENTS, MAX_PRE_AUTH_CONTROL_LINE_BYTES,
 };
 use crate::desktop_host::{ControlFrameKind, classify_control_frame};
 
@@ -117,9 +119,9 @@ fn is_fatal_accept_error(err: &io::Error) -> bool {
 /// Returns an error if spawning the accept thread fails.
 pub fn spawn_live_control_accept_loop_with_reject<S, A, F, R>(
     bridge: LiveControlBridge,
-    mut accept_next: A,
+    accept_next: A,
     serve_client: F,
-    mut on_rejected: R,
+    on_rejected: R,
 ) -> Result<LiveControlServerGuard, String>
 where
     S: Send + 'static,
@@ -127,18 +129,49 @@ where
     F: Fn(S, &LiveControlBridge) -> io::Result<()> + Clone + Send + Sync + 'static,
     R: FnMut(S) + Send + 'static,
 {
+    spawn_live_control_accept_loop_with_reject_and_on_exit(bridge, accept_next, serve_client, on_rejected, || {})
+}
+
+/// Like [`spawn_live_control_accept_loop_with_reject`], plus an `on_accept_exit` hook invoked
+/// whenever the accept loop terminates (including on a fatal `accept` error), allowing callers to
+/// clean up associated token files immediately.
+///
+/// # Errors
+/// Returns an error if spawning the accept thread fails.
+pub fn spawn_live_control_accept_loop_with_reject_and_on_exit<S, A, F, R, E>(
+    bridge: LiveControlBridge,
+    mut accept_next: A,
+    serve_client: F,
+    mut on_rejected: R,
+    on_accept_exit: E,
+) -> Result<LiveControlServerGuard, String>
+where
+    S: Send + 'static,
+    A: FnMut() -> io::Result<S> + Send + 'static,
+    F: Fn(S, &LiveControlBridge) -> io::Result<()> + Clone + Send + Sync + 'static,
+    R: FnMut(S) + Send + 'static,
+    E: FnOnce() + Send + 'static,
+{
     let shutdown = Arc::clone(bridge.shutdown_flag());
     let active_clients = Arc::new(AtomicUsize::new(0));
-    let pool = ControlClientPool::new();
+    let active_shutdown_hooks: ClientShutdownHookMap = Arc::new(Mutex::named("live_control.active_shutdown_hooks", BTreeMap::new()));
     let (drain_tx, drain_rx) = mpsc::channel();
-    let loop_clients = Arc::clone(&active_clients);
+    let dispatch_ctx = AcceptDispatchCtx {
+        bridge,
+        pool: ControlClientPool::new(),
+        active_clients: Arc::clone(&active_clients),
+        active_shutdown_hooks: Arc::clone(&active_shutdown_hooks),
+        next_client_id: AtomicU64::new(1),
+        drain_tx,
+    };
     let accept_thread = std::thread::Builder::new()
         .name(String::from("curvebook-control-accept"))
         .spawn(move || {
+            let _on_exit_guard = std::mem::DropGuard::new(on_accept_exit, |cb| cb());
             let mut last_error_log: Option<Instant> = None;
-            while !bridge.is_shutdown() {
+            while !dispatch_ctx.bridge.is_shutdown() {
                 match accept_next() {
-                    Ok(stream) => dispatch_accepted_stream(stream, &bridge, &pool, &loop_clients, &drain_tx, &serve_client, &mut on_rejected),
+                    Ok(stream) => dispatch_accepted_stream(stream, &dispatch_ctx, &serve_client, &mut on_rejected),
                     Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(10));
                     }
@@ -148,13 +181,13 @@ where
                             io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted | io::ErrorKind::ConnectionReset | io::ErrorKind::TimedOut
                         ) => {}
                     Err(err) if is_fatal_accept_error(&err) => {
-                        if !bridge.is_shutdown() {
+                        if !dispatch_ctx.bridge.is_shutdown() {
                             eprintln!("live control listener stopping on non-recoverable accept error: {err}");
                         }
                         break;
                     }
                     Err(err) => {
-                        if !bridge.is_shutdown() {
+                        if !dispatch_ctx.bridge.is_shutdown() {
                             let should_log = last_error_log.is_none_or(|prev| prev.elapsed() >= ACCEPT_ERROR_LOG_INTERVAL);
                             if should_log {
                                 eprintln!("live control listener transient accept error: {err}");
@@ -167,31 +200,54 @@ where
             }
         })
         .map_err(|err| format!("failed to spawn live control accept thread: {err}"))?;
-    Ok(LiveControlServerGuard::new(shutdown, accept_thread).with_client_tracking(active_clients, drain_rx))
+    Ok(LiveControlServerGuard::new(shutdown, accept_thread).with_client_tracking(active_clients, drain_rx, active_shutdown_hooks))
 }
 
-fn dispatch_accepted_stream<S, F, R>(
-    stream: S,
-    bridge: &LiveControlBridge,
-    pool: &ControlClientPool,
-    active_clients: &Arc<AtomicUsize>,
-    drain_tx: &mpsc::Sender<()>,
-    serve_client: &F,
-    on_rejected: &mut R,
-) where
+struct AcceptDispatchCtx {
+    bridge: LiveControlBridge,
+    pool: ControlClientPool,
+    active_clients: Arc<AtomicUsize>,
+    active_shutdown_hooks: ClientShutdownHookMap,
+    next_client_id: AtomicU64,
+    drain_tx: mpsc::Sender<()>,
+}
+
+fn dispatch_accepted_stream<S, F, R>(stream: S, ctx: &AcceptDispatchCtx, serve_client: &F, on_rejected: &mut R)
+where
     S: Send + 'static,
     F: Fn(S, &LiveControlBridge) -> io::Result<()> + Clone + Send + Sync + 'static,
     R: FnMut(S),
 {
     let evict_hook = curvebook_ui_egui::build_control_stream_evict_hook(&stream);
-    if let Ok(slot) = pool.admit_pre_auth(evict_hook) {
-        active_clients.fetch_add(1, Ordering::AcqRel);
-        let guard = std::mem::DropGuard::new((Arc::clone(active_clients), drain_tx.clone()), |(active_clients, drain_tx)| {
-            if active_clients.fetch_sub(1, Ordering::AcqRel) == 1 {
-                let _ = drain_tx.send(());
+    let stop_shutdown_hook = curvebook_ui_egui::build_control_stream_evict_hook(&stream);
+    if let Ok(slot) = ctx.pool.admit_pre_auth(evict_hook) {
+        let client_id = ctx.next_client_id.fetch_add(1, Ordering::Relaxed);
+        if let Some(hook) = stop_shutdown_hook {
+            if let Ok(mut map) = ctx.active_shutdown_hooks.lock() {
+                map.insert(client_id, hook);
             }
-        });
-        let client_bridge = bridge.clone();
+            if ctx.bridge.is_shutdown()
+                && let Ok(mut map) = ctx.active_shutdown_hooks.lock()
+                && let Some(early_hook) = map.remove(&client_id)
+            {
+                drop(map);
+                early_hook();
+            }
+        }
+        ctx.active_clients.fetch_add(1, Ordering::AcqRel);
+        let hooks_for_cleanup = Arc::clone(&ctx.active_shutdown_hooks);
+        let guard = std::mem::DropGuard::new(
+            (Arc::clone(&ctx.active_clients), ctx.drain_tx.clone(), hooks_for_cleanup, client_id),
+            |(active_clients, drain_tx, hooks, cid)| {
+                if let Ok(mut map) = hooks.lock() {
+                    let _ = map.remove(&cid);
+                }
+                if active_clients.fetch_sub(1, Ordering::AcqRel) == 1 {
+                    let _ = drain_tx.send(());
+                }
+            },
+        );
+        let client_bridge = ctx.bridge.clone();
         let client_serve = serve_client.clone();
         let spawned = std::thread::Builder::new().name(String::from("curvebook-control-client")).spawn(move || {
             let _guard = guard;
@@ -719,6 +775,31 @@ mod tests {
         }
         std::thread::sleep(Duration::from_millis(60));
         assert_eq!(attempts.load(Ordering::Acquire), 2, "accept loop must break after fatal error without spinning");
+        guard.stop();
+    }
+
+    #[test]
+    fn live_control_accept_loop_invokes_on_exit_cleanup_on_fatal_error() {
+        let auth = curvebook_ui_egui::ControlAuth::generate().expect("auth");
+        let (bridge, _channel) = LiveControlBridge::new(auth);
+        let cleaned_up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cleaned_bg = Arc::clone(&cleaned_up);
+        let mut guard = spawn_live_control_accept_loop_with_reject_and_on_exit(
+            bridge,
+            || -> io::Result<()> { Err(io::Error::new(io::ErrorKind::InvalidInput, "fatal accept error")) },
+            |_s, _b| Ok(()),
+            |_s| {},
+            move || {
+                cleaned_bg.store(true, Ordering::Release);
+            },
+        )
+        .expect("spawn accept loop");
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !cleaned_up.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(cleaned_up.load(Ordering::Acquire), "fatal accept error must invoke on_accept_exit cleanup immediately");
         guard.stop();
     }
 

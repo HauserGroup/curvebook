@@ -120,6 +120,29 @@ impl CurveBookNativeApp {
             }
             return;
         }
+        if matches!(prompt_context, Some(UnsavedChangesPromptContext::RecoveryLockLost)) {
+            match action {
+                UnsavedCloseAction::Save => match self.handle_native_save(window_id, true) {
+                    Ok(()) => self.clear_window_notice_if_key(window_id, &NoticeKey::Operation(String::from("project.save"))),
+                    Err(err) => {
+                        self.lifecycle.quit_in_progress = false;
+                        self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("project.save"))));
+                    }
+                },
+                UnsavedCloseAction::DontSave => match self.runtime.close_window_abandoning_journal(window_id) {
+                    Ok(outcome) => self.apply_close_outcome(Some(ctx), &outcome),
+                    Err(err) => {
+                        self.lifecycle.quit_in_progress = false;
+                        self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("window.close"))));
+                    }
+                },
+                UnsavedCloseAction::Cancel => {
+                    self.lifecycle.close_dialog_open = false;
+                    self.lifecycle.quit_in_progress = false;
+                }
+            }
+            return;
+        }
         match action {
             UnsavedCloseAction::Save => match self.handle_native_save(window_id, false) {
                 Ok(()) => {
@@ -144,7 +167,16 @@ impl CurveBookNativeApp {
                 Ok(outcome) => self.apply_close_outcome(Some(ctx), &outcome),
                 Err(err) => {
                     self.lifecycle.quit_in_progress = false;
-                    self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("window.close"))));
+                    if matches!(err, crate::desktop_host::DesktopHostError::RecoveryJournal(_)) {
+                        if let Ok(win) = self.runtime.window_mut(window_id) {
+                            win.app_mut().egui_views.app_modals.recovery_lock_lost_detail = Some(err.to_string());
+                            win.app_mut().egui_views.app_modals.unsaved_changes_context = UnsavedChangesPromptContext::RecoveryLockLost;
+                            win.app_mut().egui_views.app_modals.unsaved_changes_open = true;
+                        }
+                        self.lifecycle.close_dialog_open = true;
+                    } else {
+                        self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("window.close"))));
+                    }
                 }
             },
             UnsavedCloseAction::Cancel => {
@@ -332,6 +364,10 @@ impl CurveBookNativeApp {
                     self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::RecoveryJournal));
                 }
             },
+            RecoveryPromptAction::DiscardOlderThan30Days => {
+                let _ = self.runtime.discard_kept_recovery_work_older_than(window_id, crate::desktop_host::MAX_KEPT_RECOVERY_AGE_MS, now_ms);
+                self.clear_window_notice_if_key(window_id, &NoticeKey::RecoveryJournal);
+            }
             // Answered inside the prompt; never handed to the host.
             RecoveryPromptAction::AskDiscard { .. } | RecoveryPromptAction::CancelDiscard => {}
             RecoveryPromptAction::Close => {

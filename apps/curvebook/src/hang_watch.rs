@@ -613,9 +613,54 @@ impl HangWatchdog {
         Self::spawn_with_config(beacon, logs_dir, Duration::from_millis(DEFAULT_POLL_INTERVAL_MS), DEFAULT_STALL_THRESHOLD_MS, std::process::id())
     }
 
+    /// Spawn the background hang watchdog with an optional low-overhead periodic tick callback
+    /// (for example renewing live recovery journal leases while the desktop window is completely
+    /// idle, without touching `egui` or requesting repaints).
+    #[must_use]
+    pub fn spawn_with_periodic_tick<F>(beacon: Arc<HangBeacon>, logs_dir: PathBuf, tick_interval: Duration, on_tick: F) -> Option<Self>
+    where
+        F: FnMut() + Send + 'static,
+    {
+        Self::spawn_with_config_and_tick(
+            beacon,
+            logs_dir,
+            Duration::from_millis(DEFAULT_POLL_INTERVAL_MS),
+            DEFAULT_STALL_THRESHOLD_MS,
+            std::process::id(),
+            Some((tick_interval, Box::new(on_tick))),
+        )
+    }
+
     /// Spawn the background hang watchdog with explicit timing and PID (used by deterministic tests).
     #[must_use]
     pub fn spawn_with_config(beacon: Arc<HangBeacon>, logs_dir: PathBuf, poll_interval: Duration, threshold_ms: u64, pid: u32) -> Option<Self> {
+        Self::spawn_with_config_and_tick(beacon, logs_dir, poll_interval, threshold_ms, pid, None)
+    }
+
+    /// Spawn the background hang watchdog with explicit timing, PID, and optional periodic tick callback.
+    #[must_use]
+    pub fn spawn_with_config_and_tick(
+        beacon: Arc<HangBeacon>,
+        logs_dir: PathBuf,
+        poll_interval: Duration,
+        threshold_ms: u64,
+        pid: u32,
+        periodic_tick: Option<(Duration, Box<dyn FnMut() + Send + 'static>)>,
+    ) -> Option<Self> {
+        Self::spawn_with_spawner(beacon, logs_dir, poll_interval, threshold_ms, pid, periodic_tick, |task| {
+            std::thread::Builder::new().name(String::from("curvebook-hang-watch")).spawn(task)
+        })
+    }
+
+    fn spawn_with_spawner(
+        beacon: Arc<HangBeacon>,
+        logs_dir: PathBuf,
+        poll_interval: Duration,
+        threshold_ms: u64,
+        pid: u32,
+        mut periodic_tick: Option<(Duration, Box<dyn FnMut() + Send + 'static>)>,
+        spawner: impl FnOnce(Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<JoinHandle<()>>,
+    ) -> Option<Self> {
         let (stop_tx, stop_rx) = mpsc::channel();
         let report_file_name = hang_report_filename(pid);
         let lock_file_name = hang_report_lock_filename(pid);
@@ -623,59 +668,70 @@ impl HangWatchdog {
         let thread_logs_dir = logs_dir.clone();
         let thread_file_name = report_file_name.clone();
 
-        let join = std::thread::Builder::new()
-            .name(String::from("curvebook-hang-watch"))
-            .spawn(move || {
-                let mut stall_active = false;
-                let mut report_written = false;
-                let mut last_stall_ms = 0u64;
-                let mut last_phase = HangPhase::Idle;
-                loop {
-                    match stop_rx.recv_timeout(poll_interval) {
-                        Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                        Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    }
-                    if let Some((phase, elapsed_ms)) = beacon.elapsed_stall_ms(beacon.monotonic_ms())
-                        && elapsed_ms >= threshold_ms
-                    {
-                        last_stall_ms = elapsed_ms;
-                        last_phase = phase;
-                        if !stall_active {
-                            stall_active = true;
-                            let report = beacon.format_hang_report(elapsed_ms, phase, pid, now_epoch_ms());
-                            match write_hang_report_atomic(&thread_logs_dir, &thread_file_name, &report) {
-                                Ok(()) => report_written = true,
-                                Err(err) => {
-                                    crate::startup_log::log_line(
-                                        "hang_watch.report_error",
-                                        &format!("failed to write hang report `{thread_file_name}`: {err}"),
-                                    );
-                                }
+        let join = match spawner(Box::new(move || {
+            let mut stall_active = false;
+            let mut report_written = false;
+            let mut last_stall_ms = 0u64;
+            let mut last_phase = HangPhase::Idle;
+            let mut last_periodic_tick = Instant::now();
+            loop {
+                match stop_rx.recv_timeout(poll_interval) {
+                    Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+                if let Some((interval, ref mut on_tick)) = periodic_tick
+                    && last_periodic_tick.elapsed() >= interval
+                {
+                    last_periodic_tick = Instant::now();
+                    on_tick();
+                }
+                if let Some((phase, elapsed_ms)) = beacon.elapsed_stall_ms(beacon.monotonic_ms())
+                    && elapsed_ms >= threshold_ms
+                {
+                    last_stall_ms = elapsed_ms;
+                    last_phase = phase;
+                    if !stall_active {
+                        stall_active = true;
+                        let report = beacon.format_hang_report(elapsed_ms, phase, pid, now_epoch_ms());
+                        match write_hang_report_atomic(&thread_logs_dir, &thread_file_name, &report) {
+                            Ok(()) => report_written = true,
+                            Err(err) => {
+                                crate::startup_log::log_line(
+                                    "hang_watch.report_error",
+                                    &format!("failed to write hang report `{thread_file_name}`: {err}"),
+                                );
                             }
-                            crate::startup_log::log_line(
-                                "hang_watch.stall",
-                                &format!("UI phase={} stalled for {}ms (report={})", phase.label(), elapsed_ms, thread_file_name),
-                            );
-                        }
-                    } else if stall_active {
-                        beacon.record_stall_recovery(last_stall_ms);
-                        if report_written {
-                            remove_hang_report_best_effort(&thread_logs_dir, &thread_file_name);
-                            report_written = false;
                         }
                         crate::startup_log::log_line(
-                            "hang_watch.recovered",
-                            &format!("UI recovered after {}ms stall in phase={}", last_stall_ms, last_phase.label()),
+                            "hang_watch.stall",
+                            &format!("UI phase={} stalled for {}ms (report={})", phase.label(), elapsed_ms, thread_file_name),
                         );
-                        stall_active = false;
-                        last_stall_ms = 0;
                     }
+                } else if stall_active {
+                    beacon.record_stall_recovery(last_stall_ms);
+                    if report_written {
+                        remove_hang_report_best_effort(&thread_logs_dir, &thread_file_name);
+                        report_written = false;
+                    }
+                    crate::startup_log::log_line(
+                        "hang_watch.recovered",
+                        &format!("UI recovered after {}ms stall in phase={}", last_stall_ms, last_phase.label()),
+                    );
+                    stall_active = false;
+                    last_stall_ms = 0;
                 }
-                if report_written {
-                    remove_hang_report_best_effort(&thread_logs_dir, &thread_file_name);
-                }
-            })
-            .ok()?;
+            }
+            if report_written {
+                remove_hang_report_best_effort(&thread_logs_dir, &thread_file_name);
+            }
+        })) {
+            Ok(handle) => handle,
+            Err(_) => {
+                drop(lock_file);
+                remove_hang_report_best_effort(&logs_dir, &lock_file_name);
+                return None;
+            }
+        };
 
         Some(Self { stop_tx: Some(stop_tx), join: Some(join), logs_dir, report_file_name, lock_file_name, lock_file })
     }
@@ -950,5 +1006,52 @@ mod tests {
         beacon.set_paused(true);
         beacon.set_paused_at(false, 9_000);
         assert_eq!(beacon.elapsed_stall_ms(9_500), None);
+    }
+
+    #[test]
+    fn hang_watchdog_cleans_up_lock_file_when_thread_spawn_fails() {
+        let logs_dir = fresh_temp_dir("spawn_fail_cleanup");
+        let beacon = Arc::new(HangBeacon::new());
+        let test_pid = 515_151;
+        let lock_path = logs_dir.join(hang_report_lock_filename(test_pid));
+
+        let res = HangWatchdog::spawn_with_spawner(beacon, logs_dir.clone(), Duration::from_millis(10), 50, test_pid, None, |_task| {
+            Err(std::io::Error::new(std::io::ErrorKind::ResourceBusy, "simulated thread spawn failure"))
+        });
+        assert!(res.is_none());
+        assert!(!lock_path.exists(), "failed watchdog thread spawn must remove empty hang-report-<pid>.lock");
+
+        let _ = std::fs::remove_dir_all(&logs_dir);
+    }
+
+    #[test]
+    fn hang_watchdog_periodic_tick_fires_while_idle() {
+        let logs_dir = fresh_temp_dir("periodic_tick");
+        let beacon = Arc::new(HangBeacon::new());
+        let ticks = Arc::new(AtomicU32::new(0));
+        let ticks_bg = Arc::clone(&ticks);
+        let watchdog = HangWatchdog::spawn_with_config_and_tick(
+            beacon,
+            logs_dir.clone(),
+            Duration::from_millis(10),
+            5_000,
+            616_161,
+            Some((
+                Duration::from_millis(20),
+                Box::new(move || {
+                    ticks_bg.fetch_add(1, Ordering::AcqRel);
+                }),
+            )),
+        )
+        .expect("spawn watchdog with periodic tick");
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while ticks.load(Ordering::Acquire) < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(ticks.load(Ordering::Acquire) >= 2, "periodic tick must fire while UI beacon stays idle");
+
+        drop(watchdog);
+        let _ = std::fs::remove_dir_all(&logs_dir);
     }
 }

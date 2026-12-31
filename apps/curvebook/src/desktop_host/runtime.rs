@@ -102,6 +102,7 @@ pub struct DesktopHostRuntime {
     pub(super) concurrent_lease_scan_cache: Option<CachedConcurrentLeaseScan>,
     pub(super) concurrent_lease_scan_count: u64,
     pub(super) kept_recovery_work: Vec<super::kept_recovery::KeptRecoveryWorkEntry>,
+    pub(super) lease_keepalive: Arc<super::recovery::LeaseKeepaliveRegistry>,
 }
 
 impl DesktopHostRuntime {
@@ -132,7 +133,14 @@ impl DesktopHostRuntime {
             concurrent_lease_scan_cache: None,
             concurrent_lease_scan_count: 0,
             kept_recovery_work: Vec::new(),
+            lease_keepalive: Arc::new(super::recovery::LeaseKeepaliveRegistry::new()),
         }
+    }
+
+    /// Access the shared registry of active recovery leases for background idle keepalive.
+    #[must_use]
+    pub fn lease_keepalive_registry(&self) -> Arc<super::recovery::LeaseKeepaliveRegistry> {
+        Arc::clone(&self.lease_keepalive)
     }
 
     /// Returns `true` when `command_id` is handled by the unified native save-export descriptor

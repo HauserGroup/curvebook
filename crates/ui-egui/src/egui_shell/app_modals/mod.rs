@@ -116,6 +116,7 @@ pub enum UnsavedChangesPromptContext {
         id: curvebook_engine::ExampleProjectId,
         mode: curvebook_engine::ExampleOpenMode,
     },
+    RecoveryLockLost,
 }
 
 /// Typed write-conflict category surfaced when saving a project file (`R30.1`, `CB-179`, `CB-181`).
@@ -264,6 +265,7 @@ pub struct AppModalsEguiState {
     pub preferences: PreferencesModalState,
     pub unsaved_changes_open: bool,
     pub unsaved_changes_context: UnsavedChangesPromptContext,
+    pub recovery_lock_lost_detail: Option<String>,
     pub pending_unsaved_action: Option<UnsavedCloseAction>,
     pub pending_unsaved_context: Option<UnsavedChangesPromptContext>,
     pub pending_template_params: Option<serde_json::Value>,
@@ -298,6 +300,7 @@ impl Default for AppModalsEguiState {
             preferences: PreferencesModalState::default(),
             unsaved_changes_open: false,
             unsaved_changes_context: UnsavedChangesPromptContext::WindowClose,
+            recovery_lock_lost_detail: None,
             pending_unsaved_action: None,
             pending_unsaved_context: None,
             pending_template_params: None,
