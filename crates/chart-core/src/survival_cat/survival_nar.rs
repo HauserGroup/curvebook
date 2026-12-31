@@ -429,5 +429,28 @@ mod tests {
             sc12.warnings
         );
         assert!(sc12.plotted_points.len() >= 4, "must plot both events and censored points for 1/2 coded cohort");
+
+        // 3. VP8.1/VP4.6: Excluded negative time rows emit figure warning with exact omitted invalid-row count.
+        let mut surv_neg = SurvivalTable::new(1, 3).expect("surv_neg");
+        surv_neg.cohorts[0].title = String::from("Arm Neg");
+        surv_neg.times[0] = Cell::number(5.0);
+        surv_neg.cohorts[0].cells[0][0] = Cell::number(1.0);
+        surv_neg.times[1] = Cell::number(-2.0);
+        surv_neg.times[1].excluded = true;
+        surv_neg.cohorts[0].cells[1][0] = Cell::number(1.0);
+        surv_neg.times[2] = Cell::number(-5.0);
+        surv_neg.times[2].excluded = true;
+        surv_neg.cohorts[0].cells[2][0] = Cell::number(0.0);
+        let ds_neg = DataSheet::new(SheetId::new("surv-neg-excl"), "SurvNegExcl", TableArchetype::Survival(surv_neg)).expect("ds_neg");
+        let mut doc_neg = ProjectDocument::default();
+        doc_neg.add_data_sheet(ds_neg.clone()).expect("add ds_neg");
+        let mut gs_neg = GraphSheet::new_uninitialized_for_data(SheetId::new("g-neg"), &ds_neg).expect("gs_neg");
+        gs_neg.spec.kind = GraphKind::Survival;
+        let sc_neg = crate::compile_graph(&gs_neg, &doc_neg).expect("compile neg");
+        assert!(
+            sc_neg.warnings.iter().any(|w| w.code == "invalid_survival_observations_omitted" && w.message.contains("2 excluded row(s)")),
+            "expected omitted invalid-row count warning, got {:?}",
+            sc_neg.warnings
+        );
     }
 }

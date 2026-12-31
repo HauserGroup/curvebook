@@ -284,6 +284,7 @@ pub(super) fn extract_km_cohorts(spec: &GraphSpec, doc: &ProjectDocument, warnin
             return Vec::new();
         }
         if !res.fitted_curves.is_empty() || matches!(res.analysis.kind, AnalysisKind::Survival(_)) {
+            forward_invalid_survival_time_warnings(res, warnings);
             return build_km_from_result_sheet(spec, res);
         }
     }
@@ -327,6 +328,7 @@ pub(super) fn extract_km_cohorts(spec: &GraphSpec, doc: &ProjectDocument, warnin
     }
 
     if let Some(res) = km_result {
+        forward_invalid_survival_time_warnings(res, warnings);
         return build_km_from_result_sheet(spec, res);
     }
 
@@ -410,6 +412,9 @@ fn build_km_from_survival_table(
         spec.series.iter().filter(|s| s.data_set_index < surv.cohorts.len()).map(|s| s.data_set_index).collect()
     };
     let custom_coding = extract_km_status_coding(km_result);
+    if let Some(res) = km_result {
+        forward_invalid_survival_time_warnings(res, warnings);
+    }
 
     let mut out = Vec::with_capacity(indices.len());
     for (pos, &c_idx) in indices.iter().enumerate() {
@@ -428,7 +433,15 @@ fn build_km_from_survival_table(
                 continue;
             }
         };
+        let raw_obs_len = raw_obs.len();
         let obs = filter_finite_survival_observations(raw_obs);
+        let dropped_non_finite = raw_obs_len.saturating_sub(obs.len());
+        if dropped_non_finite > 0 {
+            warnings.push(ChartWarning::new(
+                "invalid_survival_observations_omitted",
+                format!("survival cohort '{}' omitted {dropped_non_finite} row(s) with non-finite survival time", cohort_col.title),
+            ));
+        }
         if obs.is_empty() {
             continue;
         }
@@ -437,21 +450,36 @@ fn build_km_from_survival_table(
         let censored_times: Vec<(f64, Option<usize>, usize)> =
             obs.iter().filter(|o| o.status == SurvivalStatus::Censored).map(|o| (o.time, Some(o.row), c_idx)).collect();
         let mut excluded_times = Vec::new();
+        let mut omitted_invalid_excluded = 0_usize;
         for (row_idx, time_cell) in surv.times.iter().enumerate() {
             let Some(ev_cell) = cohort_col.cell(row_idx, 0) else { continue };
             if ev_cell.is_empty() {
                 continue;
             }
             if let Some(t) = time_cell.excluded_number_value() {
-                if t >= 0.0 {
+                if t.is_finite() && t >= 0.0 {
                     excluded_times.push(t);
+                } else {
+                    omitted_invalid_excluded += 1;
                 }
             } else if ev_cell.excluded
                 && let Some(t) = time_cell.active_number()
-                && t >= 0.0
             {
-                excluded_times.push(t);
+                if t.is_finite() && t >= 0.0 {
+                    excluded_times.push(t);
+                } else {
+                    omitted_invalid_excluded += 1;
+                }
             }
+        }
+        if omitted_invalid_excluded > 0 {
+            warnings.push(ChartWarning::new(
+                "invalid_survival_observations_omitted",
+                format!(
+                    "survival cohort '{}' omitted {omitted_invalid_excluded} excluded row(s) with invalid survival time (t < 0 or non-finite)",
+                    cohort_col.title
+                ),
+            ));
         }
 
         if let Some(res) = km_result
@@ -536,6 +564,16 @@ fn build_km_from_survival_table(
         }
     }
     out
+}
+
+fn forward_invalid_survival_time_warnings(res: &ResultSheet, warnings: &mut Vec<ChartWarning>) {
+    if let Some(item) = res.checklist.iter().find(|i| i.assumption == "Invalid negative survival times") {
+        let msg = match item.diagnostic_metric.as_deref() {
+            Some(metric) if !metric.trim().is_empty() => format!("{metric}: {}", item.explanation),
+            _ => item.explanation.clone(),
+        };
+        warnings.push(ChartWarning::new("invalid_survival_observations_omitted", msg));
+    }
 }
 
 fn filter_finite_survival_observations(obs: Vec<curvebook_doc::SurvivalObservation>) -> Vec<curvebook_doc::SurvivalObservation> {
