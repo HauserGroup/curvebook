@@ -454,3 +454,169 @@ fn example_curvebook_projects_load_and_compile_cleanly() {
         assert_eq!(reopened, doc, "{label}: round-trip document mismatch");
     }
 }
+
+#[test]
+fn storage_contract_migration_future_refusal_and_reopen_preserves_legacy_defaults() {
+    use curvebook_doc::analysis::AlternativeHypothesis;
+    use curvebook_doc::{
+        AnalysisSpec, CURRENT_SCHEMA_VERSION, ConfidenceLevel, ContingencySpec, FigureStyleProfile, GraphSheet, GraphSpec, MultiplicityMethod,
+        MultiplicitySpec, SeriesStyleOverrideFlags, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, TransformAnalysisSpec, TwoGroupMethod,
+        TwoGroupSpec,
+    };
+    use curvebook_format::archive::{ensure_existing_archive_not_newer_bytes, migrate_document_json};
+
+    fn repack_with_version(base_zip: &[u8], doc_json: &Value, schema_version: u32) -> Vec<u8> {
+        let zip = ZipArchive::from_bytes(base_zip).unwrap();
+        let mut manifest: Value = serde_json::from_str(zip.get_utf8("manifest.json").unwrap().unwrap()).unwrap();
+        let doc_bytes = serde_json::to_vec(doc_json).unwrap();
+        manifest["schema_version"] = json!(schema_version);
+        manifest["document_crc32"] = json!(crc32fast::hash(&doc_bytes));
+        let mut zw = ZipWriter::new();
+        for (name, payload) in zip.iter() {
+            if name != "manifest.json" && name != "document.json" {
+                zw.add_file(name, payload.to_vec()).unwrap();
+            }
+        }
+        zw.add_file("manifest.json", serde_json::to_vec(&manifest).unwrap()).unwrap();
+        zw.add_file("document.json", doc_bytes).unwrap();
+        zw.finish().unwrap()
+    }
+
+    let mut doc = ProjectDocument::new("Contract Fixture").unwrap();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap();
+    col.data_sets[0].title = String::from("Ctrl");
+    col.data_sets[1].title = String::from("Drug");
+    for r in 0..4 {
+        col.data_sets[0].cells[r][0] = Cell::number(r as f64 + 1.0);
+        col.data_sets[1].cells[r][0] = Cell::number(r as f64 + 3.0);
+    }
+    doc.add_data_sheet(DataSheet::new("ds-1", "Data", TableArchetype::Column(col)).unwrap()).unwrap();
+
+    let mut tg = TwoGroupSpec {
+        method: TwoGroupMethod::UnpairedT,
+        two_tailed: false,
+        alternative: Some(AlternativeHypothesis::Less),
+        ..TwoGroupSpec::default()
+    };
+    tg.multiplicity.method = MultiplicityMethod::None;
+    let mut tg_analysis = AnalysisSpec::new("res-tg", "ds-1", AnalysisKind::TwoGroupComparison(tg)).unwrap();
+    tg_analysis.confidence_level = ConfidenceLevel::new(99.9).unwrap();
+    let mut tg_res = ResultSheet::new(tg_analysis).unwrap();
+    tg_res.frozen = true;
+    tg_res.status = ResultStatus::FrozenStale;
+    doc.result_sheets.push(tg_res);
+    let imp_spec = AnalysisSpec::new(
+        "res-imp",
+        "ds-1",
+        AnalysisKind::ImportedSnapshot(curvebook_doc::ImportedSnapshotSpec { original_kind_label: String::from("t test") }),
+    )
+    .unwrap();
+    doc.result_sheets.push(ResultSheet::new_imported(imp_spec, "external", "t test", "Preserved provenance").unwrap());
+
+    let cont = ContingencySpec { null_proportion: Some(0.3), ..ContingencySpec::default() };
+    doc.result_sheets.push(ResultSheet::new(AnalysisSpec::new("res-cont", "ds-1", AnalysisKind::Contingency(cont)).unwrap()).unwrap());
+
+    let km = SurvivalAnalysisSpec::KaplanMeier {
+        log_rank_mantel_cox: true,
+        gehan_breslow_wilcoxon: false,
+        trend_test: false,
+        asymmetrical_greenwood_ci: true,
+        multiplicity: MultiplicitySpec::default(),
+        mv_time_column: None,
+        mv_status_column: None,
+        mv_group_column: None,
+        event_code: Some(2.0),
+        censored_code: Some(5.0),
+        treat_other_as: SurvivalOtherValuePolicy::Exclude,
+        ratio_median_ci: false,
+        mv_status_columns: Vec::new(),
+        mv_group_columns: Vec::new(),
+        compute_rmst: false,
+        rmst_horizon: None,
+    };
+    doc.result_sheets.push(ResultSheet::new(AnalysisSpec::new("res-km", "ds-1", AnalysisKind::Survival(km)).unwrap()).unwrap());
+
+    doc.result_sheets.push(
+        ResultSheet::new(
+            AnalysisSpec::new(
+                "res-sim",
+                "ds-1",
+                AnalysisKind::Transform(TransformAnalysisSpec::Simulate {
+                    seed: 123_456,
+                    row_count: 5,
+                    replicates: 2,
+                    x_min: 0.0,
+                    x_max: 4.0,
+                    equation_id: String::from("line"),
+                    parameters: vec![(String::from("slope"), 2.0)],
+                    noise: curvebook_doc::SimulationNoise::None,
+                    simulation_mode: None,
+                }),
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+    );
+
+    let mut gspec = GraphSpec::default_for_data_sheet(&doc.data_sheets[0]);
+    gspec.figure_style.profile = FigureStyleProfile::LegacyV1;
+    gspec.series[0].style_overrides = SeriesStyleOverrideFlags { marker_shape: true, ..SeriesStyleOverrideFlags::default() };
+    doc.graph_sheets.push(GraphSheet {
+        id: SheetId::new("graph-1"),
+        title: String::from("Graph"),
+        initialized: true,
+        spec: gspec,
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    });
+
+    // Save, copy, and reopen idempotently.
+    let saved = save_project_bytes(&doc).unwrap();
+    let copied_bytes = saved.clone();
+    let reopened = open_project_bytes(&copied_bytes).unwrap();
+    assert_eq!(reopened, doc);
+    assert_eq!(reopened.result_sheets[0].status, ResultStatus::FrozenStale);
+    assert!(reopened.result_sheets[0].frozen);
+    assert_eq!(reopened.result_sheets[1].status, ResultStatus::Imported);
+    assert!(reopened.result_sheets[1].provenance.is_imported());
+    assert_eq!(reopened.result_sheets[0].analysis.confidence_level.percent(), 99.9);
+    assert_eq!(reopened.graph_sheets[0].spec.figure_style.profile, FigureStyleProfile::LegacyV1);
+    assert!(reopened.graph_sheets[0].spec.series[0].style_overrides.marker_shape);
+
+    // Simulate a genuine v16 archive (manifest + document at schema 16) omitting v17's `multiplicity`.
+    let mut v16_json = serde_json::to_value(&doc).unwrap();
+    v16_json["schema_version"] = json!(16);
+    if let Some(tg_obj) = v16_json["result_sheets"][0]["analysis"]["kind"]["TwoGroupComparison"].as_object_mut() {
+        tg_obj.remove("multiplicity");
+    }
+    let migrated_v16 = migrate_document_json(v16_json.clone(), 16).unwrap();
+    assert_eq!(migrated_v16["schema_version"], json!(CURRENT_SCHEMA_VERSION));
+    let v16_archive = repack_with_version(&saved, &v16_json, 16);
+    let from_v16 = open_project_bytes(&v16_archive).unwrap();
+    if let AnalysisKind::TwoGroupComparison(spec) = &from_v16.result_sheets[0].analysis.kind {
+        assert_eq!(spec.method, TwoGroupMethod::UnpairedT);
+        assert_eq!(spec.alternative, Some(AlternativeHypothesis::Less));
+        assert_eq!(spec.multiplicity.method, MultiplicityMethod::None);
+    } else {
+        panic!("expected TwoGroupComparison");
+    }
+
+    // Future schema (CURRENT + 1) with hypothetical additive 1.x fields is refused on open AND overwrite preflight.
+    let future_ver = CURRENT_SCHEMA_VERSION + 1;
+    let mut future_json = serde_json::to_value(&doc).unwrap();
+    future_json["schema_version"] = json!(future_ver);
+    future_json["data_sheets"][0]["value_bounds"] = json!([{"row": 0, "col": 0, "subcol": 0, "kind": "below_limit", "limit": 0.5}]);
+    future_json["data_sheets"][0]["visit_schedule"] = json!({"visits": ["Day 0", "Day 7"]});
+    future_json["data_sheets"][0]["imputation_provenance"] = json!([]);
+    let future_archive = repack_with_version(&saved, &future_json, future_ver);
+
+    assert!(matches!(
+        open_project_bytes(&future_archive),
+        Err(FormatError::UnsupportedSchemaVersion { version, max_supported }) if version == future_ver && max_supported == CURRENT_SCHEMA_VERSION
+    ));
+    assert!(matches!(
+        ensure_existing_archive_not_newer_bytes(&future_archive),
+        Err(FormatError::UnsupportedSchemaVersion { version, max_supported }) if version == future_ver && max_supported == CURRENT_SCHEMA_VERSION
+    ));
+}

@@ -140,7 +140,7 @@ Projects saved under `v0` through `v16` migrate forward cleanly (`v16 -> v17`), 
 
 ## 3. Adding a `VersionStep` Migration & Updating Schemas
 
-Whenever a change alters persisted JSON structure, adds required fields, or changes serialized semantics:
+Whenever a change alters persisted JSON structure, adds required fields, or changes serialized semantics (see [implementation/storage-contract.md](implementation/storage-contract.md) for the pre-1.0 schema contract, field owners, and `1.x` additive migration blueprint):
 
 1. **Bump the version constant:** Increment `CURRENT_SCHEMA_VERSION` in `crates/doc/src/error.rs` (used by `crates/format/src/archive/`), or the target format's `CURRENT_PLATE_MAP_VERSION` in `crates/format/src/plate.rs` / `CURRENT_PREFERENCES_VERSION` in `crates/format/src/versioned.rs` / `CURRENT_JOURNAL_VERSION` / `CURRENT_LOCK_VERSION` in `crates/format/src/recovery/`.
 2. **Add a `VersionStep`:** Implement a pure `from_version -> from_version + 1` migration step transforming the serialized JSON payload (updating `"schema_version"`/`"version"`/`"format_version"` alongside migrated fields) and append it sequentially to `MIGRATION_STEPS` in `crates/format/src/archive/`, `PLATE_MAP_MIGRATION_STEPS` in `crates/format/src/plate.rs`, or `PREFERENCES_MIGRATION_STEPS` in `crates/format/src/versioned.rs` (a `const` assert ties each slice's length to its version constant). Never skip step numbers or mutate files in place during migration tests before validation succeeds.
