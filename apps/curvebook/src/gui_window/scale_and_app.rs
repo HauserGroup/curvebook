@@ -1027,6 +1027,7 @@ pub fn run_native_desktop_with_guards(
     }
 
     let lease_keepalive = pending_runtime.lease_keepalive_registry();
+    let keepalive_for_watchdog = Arc::clone(&lease_keepalive);
     let (hang_watchdog, prior_hang_notice) = if let Some(data_dir) = crate::startup_log::log_dir() {
         let logs_dir = data_dir.join("logs");
         let prior = crate::hang_watch::inspect_and_rotate_stale_hang_reports(&logs_dir, std::process::id());
@@ -1035,13 +1036,41 @@ pub fn run_native_desktop_with_guards(
             logs_dir,
             crate::desktop_host::DEFAULT_IDLE_LEASE_RENEW_INTERVAL,
             move || {
-                let _ = lease_keepalive.renew_all(crate::desktop_host::current_epoch_ms());
+                let _ = keepalive_for_watchdog.renew_all(crate::desktop_host::current_epoch_ms());
             },
         );
         (watchdog, prior)
     } else {
         (None, None)
     };
+    let (idle_lease_stop_tx, idle_lease_handle) = if hang_watchdog.is_none() {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let interval = crate::desktop_host::DEFAULT_IDLE_LEASE_RENEW_INTERVAL;
+        let handle = std::thread::Builder::new()
+            .name(String::from("curvebook-lease-keepalive"))
+            .spawn(move || {
+                loop {
+                    match rx.recv_timeout(interval) {
+                        Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                            let _ = lease_keepalive.renew_all(crate::desktop_host::current_epoch_ms());
+                        }
+                    }
+                }
+            })
+            .ok();
+        (Some(tx), handle)
+    } else {
+        (None, None)
+    };
+    let _idle_lease_guard = std::mem::DropGuard::new((idle_lease_stop_tx, idle_lease_handle), |(tx, handle)| {
+        if let Some(tx) = tx {
+            let _ = tx.try_send(());
+        }
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
+    });
 
     gpu_sentinel.arm();
     let first_frame_seq = Arc::new(AtomicU64::new(0));

@@ -531,19 +531,29 @@ pub(super) fn close_window_journal_cleanly(
     recovery_journal: &mut Option<CrashRecoveryJournal<BoxedJournalBackend>>,
     recovery_dir: Option<&Path>,
 ) -> Result<(), DesktopHostError> {
-    let Some(journal_ref) = recovery_journal.as_ref() else {
+    let Some(journal) = recovery_journal.as_mut() else {
         return Ok(());
     };
-    verify_journal_lease_owner(journal_ref, "close journal cleanly")?;
-    let owner_id = journal_ref.lease().owner_id.clone();
+    verify_journal_lease_owner(journal, "close journal cleanly")?;
+    let final_snapshot_bytes = curvebook_format::save_recovery_snapshot_bytes(session.document())
+        .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to serialize final recovery snapshot: {err}")))?;
+    let _ = journal
+        .checkpoint(&final_snapshot_bytes)
+        .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to checkpoint recovery journal cleanly: {err}")))?;
+    let owner_id = journal.lease().owner_id.clone();
     if let Some(dir) = recovery_dir {
         super::kept_recovery::write_kept_recovery_metadata_best_effort(dir, &owner_id, session);
     }
-    if let Some(journal) = recovery_journal.take() {
-        let _backend = session
-            .close_journal_cleanly(journal)
-            .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to close recovery journal cleanly: {err}")))?;
-    }
+    journal
+        .backend_mut()
+        .clear_journal()
+        .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to clear recovery journal cleanly: {err}")))?;
+    journal
+        .backend_mut()
+        .clear_snapshot_covered_seq()
+        .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to clear recovery snapshot metadata cleanly: {err}")))?;
+    journal.release_lease().map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to release recovery lease cleanly: {err}")))?;
+    let _ = recovery_journal.take();
     Ok(())
 }
 

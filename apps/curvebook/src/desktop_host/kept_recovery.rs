@@ -340,7 +340,8 @@ pub fn scan_kept_recovery_work_with(
 }
 
 fn is_orphaned_recovery_temp_name(name: &str) -> bool {
-    name.starts_with('.') && (name.contains(".tmp.") || name.ends_with(".tmp"))
+    const PREFIXES: [&str; 4] = [".curvebook.", ".snapshot.", ".kept_work.", ".ops.journal."];
+    PREFIXES.iter().any(|p| name.starts_with(p)) && (name.contains(".tmp.") || name.ends_with(".tmp"))
 }
 
 fn kept_entry_timestamp_ms(dir: &Path) -> u64 {
@@ -385,7 +386,7 @@ pub fn prune_kept_recovery_work_with(
     let entries = scan_kept_recovery_work_with(recovery_root, open_dirs, now_epoch_ms, current_pid, pid_alive);
     let mut eligible: Vec<(u64, String, PathBuf)> = entries
         .into_iter()
-        .filter(|entry| entry.id != PRIMARY_ITEM_ID && !entry.newer_version && entry.dir != recovery_root)
+        .filter(|entry| entry.id != PRIMARY_ITEM_ID && !entry.newer_version && !entry.unreadable && entry.dir != recovery_root)
         .map(|entry| (kept_entry_timestamp_ms(&entry.dir), entry.id, entry.dir))
         .collect();
     // Sort newest-first so the newest `max_entries` items are retained.
@@ -406,6 +407,42 @@ pub fn prune_kept_recovery_work_with(
     removed
 }
 
+struct EvictionGuard(PathBuf);
+
+impl Drop for EvictionGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn try_acquire_eviction_lock(dir: &Path, now_epoch_ms: u64) -> Result<EvictionGuard, DesktopHostError> {
+    let evict_path = dir.join(EVICTION_LOCK_FILE_NAME);
+    if has_live_eviction_lock(dir, now_epoch_ms) {
+        return Err(DesktopHostError::RecoveryJournal(format!("recovery directory `{}` is locked for eviction", dir.display())));
+    }
+    // Remove only an already-verified expired regular lockfile before exclusive `create_new`.
+    if is_regular_non_symlink_file(&evict_path) && !has_live_eviction_lock(dir, now_epoch_ms) {
+        let _ = std::fs::remove_file(&evict_path);
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&evict_path)
+        .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to acquire eviction lock on `{}`: {err}", dir.display())))?;
+    let payload = serde_json::json!({
+        "owner_id": format!("kept-prune-{}-{now_epoch_ms}", std::process::id()),
+        "acquired_wall_ms": now_epoch_ms,
+        "ttl_ms": EVICTION_LOCK_FALLBACK_TTL_MS,
+        "host_id": curvebook_platform::local_host_fingerprint(),
+    });
+    if let Ok(bytes) = serde_json::to_vec(&payload) {
+        use std::io::Write;
+        let _ = file.write_all(&bytes);
+        let _ = file.sync_all();
+    }
+    Ok(EvictionGuard(evict_path))
+}
+
 fn remove_known_kept_recovery_dir_safely(root: &Path, dir: &Path) -> Result<(), DesktopHostError> {
     let is_root = dir == root;
     let is_window_dir = dir.parent() == Some(root) && dir.file_name().and_then(|n| n.to_str()).is_some_and(is_isolated_journal_dir_name);
@@ -419,14 +456,28 @@ fn remove_known_kept_recovery_dir_safely(root: &Path, dir: &Path) -> Result<(), 
     if !is_regular_non_symlink_dir(dir) {
         return Err(DesktopHostError::RecoveryJournal(format!("refusing to discard non-directory or symlink recovery path `{}`", dir.display())));
     }
-    for file_name in [
-        SNAPSHOT_FILE_NAME,
-        KEPT_WORK_META_FILE_NAME,
-        SNAPSHOT_META_FILE_NAME,
-        SNAPSHOT_PENDING_META_FILE_NAME,
-        curvebook_format::JOURNAL_FILE_NAME,
-        EVICTION_LOCK_FILE_NAME,
-    ] {
+    let _evict_guard = try_acquire_eviction_lock(dir, current_epoch_ms())?;
+    // Re-verify under the exclusive eviction lock that no peer acquired a lease or wrote a WAL.
+    let backend = DirectoryJournalBackend::open_dir(dir)
+        .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to re-check recovery directory `{}`: {err}", dir.display())))?;
+    match backend.read_lease() {
+        Ok(None) => {}
+        Ok(Some(_)) | Err(_) => {
+            return Err(DesktopHostError::RecoveryJournal(format!("refusing to discard `{}` because a lease is now present", dir.display())));
+        }
+    }
+    match backend.read_journal_bytes() {
+        Ok(bytes) if !bytes.iter().any(|b| !b.is_ascii_whitespace()) => {}
+        Ok(_) | Err(_) => {
+            return Err(DesktopHostError::RecoveryJournal(format!(
+                "refusing to discard `{}` because uncheckpointed journal records exist",
+                dir.display()
+            )));
+        }
+    }
+    for file_name in
+        [SNAPSHOT_FILE_NAME, KEPT_WORK_META_FILE_NAME, SNAPSHOT_META_FILE_NAME, SNAPSHOT_PENDING_META_FILE_NAME, curvebook_format::JOURNAL_FILE_NAME]
+    {
         let candidate = dir.join(file_name);
         if is_regular_non_symlink_file(&candidate) {
             std::fs::remove_file(&candidate).map_err(|err| DesktopHostError::io(format!("failed to remove `{}`", candidate.display()), err))?;
@@ -445,6 +496,7 @@ fn remove_known_kept_recovery_dir_safely(root: &Path, dir: &Path) -> Result<(), 
             }
         }
     }
+    drop(_evict_guard);
     // Best-effort remove the now-empty window directory; leave intact if unexpected files remain.
     if is_window_dir {
         let _ = std::fs::remove_dir(dir);
@@ -666,6 +718,9 @@ mod tests {
         std::fs::create_dir_all(&child)?;
         std::fs::write(child.join(SNAPSHOT_FILE_NAME), b"snap")?;
         std::fs::write(child.join(EVICTION_LOCK_FILE_NAME), b"{stale")?;
+        if let Ok(f) = std::fs::OpenOptions::new().write(true).open(child.join(EVICTION_LOCK_FILE_NAME)) {
+            let _ = f.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1));
+        }
         std::fs::write(child.join(".snapshot.curvebook.tmp.99999.1"), b"orphan-tmp")?;
         std::fs::write(child.join(".kept_work.json.tmp.99999.2"), b"orphan-meta-tmp")?;
 
@@ -716,6 +771,10 @@ mod tests {
         let newer_dir = dir.join("win-future");
         write_entry(&newer_dir, now_ms.saturating_sub(MAX_KEPT_RECOVERY_AGE_MS + 10_000), &newer_bytes)?;
 
+        // Unreadable child snapshot (even old) must never be auto-pruned (P1-01).
+        let unreadable_dir = dir.join("win-unreadable");
+        write_entry(&unreadable_dir, now_ms.saturating_sub(MAX_KEPT_RECOVERY_AGE_MS + 10_000), b"not-a-valid-zip")?;
+
         // 1 expired old child + 4 recent children with max_entries = 2 -> keeps only 2 newest recent children.
         let expired_dir = dir.join("instance-999999-s1-win-1");
         write_entry(&expired_dir, now_ms.saturating_sub(MAX_KEPT_RECOVERY_AGE_MS + 5_000), &valid_snap)?;
@@ -731,6 +790,7 @@ mod tests {
         assert_eq!(pruned, 3, "expected 1 expired + 2 oldest excess children pruned");
         assert!(dir.join(SNAPSHOT_FILE_NAME).is_file(), "primary kept work must not be auto-pruned");
         assert!(newer_dir.join(SNAPSHOT_FILE_NAME).is_file(), "newer-version kept work must never be auto-pruned");
+        assert!(unreadable_dir.join(SNAPSHOT_FILE_NAME).is_file(), "unreadable kept work must never be auto-pruned (P1-01)");
         assert!(!expired_dir.exists(), "expired abandoned child must be pruned");
         assert!(!recent_dirs[0].exists() && !recent_dirs[1].exists(), "oldest excess children beyond max_entries must be pruned");
         assert!(recent_dirs[2].is_dir() && recent_dirs[3].is_dir(), "newest 2 children must be retained");
