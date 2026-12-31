@@ -141,23 +141,36 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
     }
 
     let row_means_mode = lin_spec.replicate_fit_mode == ReplicateFitMode::RowMeansOnly;
-    let mut fits: Vec<(usize, String, SimpleLinearResult, Vec<Option<String>>)> = Vec::with_capacity(datasets.len());
+    let source_row_titles = super::interp_labels::source_row_titles(sheet);
+    type LinearFitEntry = (usize, String, SimpleLinearResult, Vec<LinearUnknownMeta>, Vec<LinearUnknownMeta>);
+    let mut fits: Vec<LinearFitEntry> = Vec::with_capacity(datasets.len());
     let mut withheld_row_means_single_rep = false;
     for (ds, n_excluded) in datasets.iter().zip(excluded) {
         let mut opts = options.clone();
-        let mut x_from_y_labels: Vec<Option<String>> = Vec::new();
+        let mut x_meta: Vec<LinearUnknownMeta> = Vec::new();
+        let mut y_meta: Vec<LinearUnknownMeta> = Vec::new();
         let mut withhold_pred_flags: Vec<bool> = Vec::new();
         if lin_spec.interpolate_unknowns {
             if row_means_mode {
-                let (vals, withhold_flags, labels) = collect_row_means_linear_unknowns(&ds.unknowns_y);
+                let (vals, withhold_flags, meta) = collect_row_means_linear_unknowns(&ds.unknowns_y);
                 opts.unknown_y_values = vals;
                 withhold_pred_flags = withhold_flags;
-                x_from_y_labels = labels;
+                x_meta = meta;
             } else {
                 opts.unknown_y_values = ds.unknowns_y.iter().map(|value| value.value()).collect();
-                x_from_y_labels.resize(opts.unknown_y_values.len(), None);
+                x_meta = ds
+                    .unknowns_y
+                    .iter()
+                    .map(|u| match *u {
+                        UnknownResponse::Single((row, _)) => LinearUnknownMeta { row, replicate_subcolumn: None, replicate_mean_count: None },
+                        UnknownResponse::Replicate { row, subcol, .. } => {
+                            LinearUnknownMeta { row, replicate_subcolumn: Some(subcol), replicate_mean_count: None }
+                        }
+                    })
+                    .collect();
             }
             opts.unknown_x_values = ds.unknowns_x.iter().map(|&(_, x)| x).collect();
+            y_meta = ds.unknowns_x.iter().map(|&(row, _)| LinearUnknownMeta { row, replicate_subcolumn: None, replicate_mean_count: None }).collect();
         }
         let mut fit = fit_linear_points(&ds.points, &opts, n_excluded)?;
         for (item, &withhold) in fit.interpolated_x_from_y.iter_mut().zip(withhold_pred_flags.iter()) {
@@ -185,7 +198,7 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
             points: overlay_points,
         });
         record_linear_fit_scalars_and_checklist(&mut result, ds.data_set_index, &ds.label, &fit);
-        fits.push((ds.data_set_index, ds.label.clone(), fit, x_from_y_labels));
+        fits.push((ds.data_set_index, ds.label.clone(), fit, x_meta, y_meta));
     }
 
     let fixed_pt = lin_spec.effective_fixed_point();
@@ -203,31 +216,31 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
     // Main summary tab across datasets.
     let conf_pct = format_percent_label(options.confidence_level.percent());
     let mut summary_tab = TabBuilder::new("linear_summary", "Best-Fit Values", ResultTabKind::MainSummary)
-        .headers(fits.iter().map(|(_, lbl, _, _)| lbl.as_str()))
-        .row("Slope", fits.iter().map(|(_, _, f, _)| num_cell(f.slope)))
-        .row("Y-intercept", fits.iter().map(|(_, _, f, _)| num_cell(f.intercept)))
-        .row("SE of Slope", fits.iter().map(|(_, _, f, _)| num_cell(f.se_slope)))
-        .row("SE of Intercept", fits.iter().map(|(_, _, f, _)| num_cell(f.se_intercept)))
+        .headers(fits.iter().map(|(_, lbl, _, _, _)| lbl.as_str()))
+        .row("Slope", fits.iter().map(|(_, _, f, _, _)| num_cell(f.slope)))
+        .row("Y-intercept", fits.iter().map(|(_, _, f, _, _)| num_cell(f.intercept)))
+        .row("SE of Slope", fits.iter().map(|(_, _, f, _, _)| num_cell(f.se_slope)))
+        .row("SE of Intercept", fits.iter().map(|(_, _, f, _, _)| num_cell(f.se_intercept)))
         .row(
             format!("{conf_pct}% CI Slope"),
-            fits.iter().map(|(_, _, f, _)| linear_ci_cell(f.sy_x, CiBound::Finite(f.ci_slope.0), CiBound::Finite(f.ci_slope.1))),
+            fits.iter().map(|(_, _, f, _, _)| linear_ci_cell(f.sy_x, CiBound::Finite(f.ci_slope.0), CiBound::Finite(f.ci_slope.1))),
         )
-        .row("R squared", fits.iter().map(|(_, _, f, _)| num_cell(f.r_squared)))
-        .row("Sy.x", fits.iter().map(|(_, _, f, _)| num_cell(f.sy_x)))
-        .row("F", fits.iter().map(|(_, _, f, _)| infer_f_cell(f)))
-        .row("P value", fits.iter().map(|(_, _, f, _)| infer_p_cell(f)))
-        .row("Runs test P value", fits.iter().map(|(_, _, f, _)| p_cell_opt_stars(f.runs_test.p_too_few_runs, p_fmt, alpha, show_stars)))
-        .row("X-intercept", fits.iter().map(|(_, _, f, _)| opt_num_cell(f.x_intercept)))
+        .row("R squared", fits.iter().map(|(_, _, f, _, _)| num_cell(f.r_squared)))
+        .row("Sy.x", fits.iter().map(|(_, _, f, _, _)| num_cell(f.sy_x)))
+        .row("F", fits.iter().map(|(_, _, f, _, _)| infer_f_cell(f)))
+        .row("P value", fits.iter().map(|(_, _, f, _, _)| infer_p_cell(f)))
+        .row("Runs test P value", fits.iter().map(|(_, _, f, _, _)| p_cell_opt_stars(f.runs_test.p_too_few_runs, p_fmt, alpha, show_stars)))
+        .row("X-intercept", fits.iter().map(|(_, _, f, _, _)| opt_num_cell(f.x_intercept)))
         .row(
             format!("{conf_pct}% CI X-intercept"),
-            fits.iter().map(|(_, _, f, _)| {
+            fits.iter().map(|(_, _, f, _, _)| {
                 let (lo, hi) = f.x_intercept_ci.to_ci_bounds();
                 linear_ci_cell(f.sy_x, lo, hi)
             }),
         )
         .row(
             format!("{conf_pct}% CI Y-intercept"),
-            fits.iter().map(|(_, _, f, _)| {
+            fits.iter().map(|(_, _, f, _, _)| {
                 if fixed_pt.is_some_and(|(x0, _)| x0 == 0.0) {
                     text_cell("Fixed by constraint")
                 } else {
@@ -235,20 +248,21 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
                 }
             }),
         )
-        .row("F (DFn, DFd)", fits.iter().map(|(_, _, f, _)| text_cell(format!("1, {}", f.df_residual))))
-        .row("Equation", fits.iter().map(|(_, _, f, _)| text_cell(format_linear_equation(f.slope, f.intercept, fixed_pt))));
+        .row("F (DFn, DFd)", fits.iter().map(|(_, _, f, _, _)| text_cell(format!("1, {}", f.df_residual))))
+        .row("Equation", fits.iter().map(|(_, _, f, _, _)| text_cell(format_linear_equation(f.slope, f.intercept, fixed_pt))));
     if lin_spec.standard_addition {
-        summary_tab.push_row("Unknown concentration (-X-intercept)", fits.iter().map(|(_, _, f, _)| opt_num_cell(f.standard_addition_concentration)));
+        summary_tab
+            .push_row("Unknown concentration (-X-intercept)", fits.iter().map(|(_, _, f, _, _)| opt_num_cell(f.standard_addition_concentration)));
         summary_tab.push_row(
             format!("{conf_pct}% CI Unknown concentration"),
-            fits.iter().map(|(_, _, f, _)| {
+            fits.iter().map(|(_, _, f, _, _)| {
                 let (lo, hi) = f.standard_addition_ci.unwrap_or(InverseIntervalSet::Undefined).to_ci_bounds();
                 linear_ci_cell(f.sy_x, lo, hi)
             }),
         );
     }
     // SC-A4.1/SC-A4.2: Always emit observation counts & residual df regardless of X-range filter.
-    append_linear_observation_counts(&mut summary_tab, fits.iter().map(|(_, _, f, _)| [f.n, f.n_excluded_by_range, f.df_residual]));
+    append_linear_observation_counts(&mut summary_tab, fits.iter().map(|(_, _, f, _, _)| [f.n, f.n_excluded_by_range, f.df_residual]));
     append_linear_summary_footnotes(&mut summary_tab, &fits, &accounting, fixed_pt, lin_spec);
     result.tabs.push(summary_tab.build());
 
@@ -291,47 +305,65 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
         }
     }
 
-    // Interpolated unknowns tab.
+    // Interpolated unknowns tab (carrying source row titles 1:1 through filtering, duplicates, and failures; R39.5 / EW-A01).
     if lin_spec.interpolate_unknowns {
-        let mut tab = TabBuilder::new("linear_interpolated", "Interpolated Unknowns", ResultTabKind::InterpolatedUnknowns).headers([
-            "Input",
-            "Interpolated",
-            "Mean-Response CI",
-            "Calibration / Prediction Interval",
-        ]);
+        let all_rows = fits.iter().flat_map(|(_, _, _, xm, ym)| xm.iter().chain(ym.iter()).map(|m| m.row));
+        let (has_titles, dup_titles) = super::interp_labels::title_stats(source_row_titles, all_rows);
+        let mut headers = Vec::with_capacity(6);
+        if has_titles {
+            headers.push("Sample / Row Title");
+        }
+        headers.extend(["Input", "Interpolated", "Mean-Response CI", "Calibration / Prediction Interval", "Direction"]);
+        let mut tab = TabBuilder::new("linear_interpolated", "Interpolated Unknowns", ResultTabKind::InterpolatedUnknowns).headers(headers);
         let mut has_rows = false;
         let to_ci_bound = |v: Option<f64>| match v {
             Some(x) if x.is_finite() => CiBound::Finite(x),
             _ => CiBound::Unavailable,
         };
-        for (_, lbl, f, x_labels) in &fits {
-            for (idx, item) in f.interpolated_x_from_y.iter().enumerate() {
+        for (_, lbl, f, x_meta, y_meta) in &fits {
+            let mut push_entry = |item: &crate::linear::LinearInterpolation, meta: &LinearUnknownMeta, direction: &str| {
                 has_rows = true;
-                let row_label = match x_labels.get(idx).and_then(Option::as_deref) {
-                    Some(custom) => format!("{lbl} ({custom})"),
-                    None => format!("{lbl} (X from Y={})", format_adaptive_scalar(item.input_value, 6)),
+                let fallback = match meta.replicate_mean_count {
+                    Some(1) => format!("row {}, single replicate, {direction}={}", meta.row + 1, format_adaptive_scalar(item.input_value, 6)),
+                    Some(count) => format!("row {}, mean of {count}, {direction}={}", meta.row + 1, format_adaptive_scalar(item.input_value, 6)),
+                    None => format!("{direction}={}", format_adaptive_scalar(item.input_value, 6)),
                 };
-                tab.push_row(
-                    row_label,
-                    [
-                        num_cell(item.input_value),
-                        num_cell(item.estimate),
+                let row_lbl = super::interp_labels::row_label(
+                    lbl,
+                    meta.row,
+                    meta.replicate_subcolumn,
+                    meta.replicate_mean_count,
+                    &fallback,
+                    source_row_titles,
+                    &dup_titles,
+                );
+                let failed = !item.estimate.is_finite();
+                let est_cell = num_cell(item.estimate);
+                let (ci_cell_out, pi_cell_out) = if failed {
+                    (ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable), ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable))
+                } else {
+                    (
                         linear_ci_cell(f.sy_x, item.ci_lower, item.ci_upper),
                         linear_ci_cell(f.sy_x, to_ci_bound(item.pred_lower), to_ci_bound(item.pred_upper)),
-                    ],
-                );
+                    )
+                };
+                let mut cells = Vec::with_capacity(6);
+                if has_titles {
+                    cells.push(text_cell(super::interp_labels::title_cell_text(meta.row, source_row_titles, &dup_titles)));
+                }
+                cells.extend([num_cell(item.input_value), est_cell, ci_cell_out, pi_cell_out, text_cell(direction)]);
+                tab.push_row(row_lbl, cells);
+                if failed {
+                    tab.push_footnote(format!("{lbl} (row {}, {direction}): interpolation failed (non-finite input or zero slope).", meta.row + 1));
+                }
+            };
+            for (idx, item) in f.interpolated_x_from_y.iter().enumerate() {
+                let meta = x_meta.get(idx).copied().unwrap_or(LinearUnknownMeta { row: idx, replicate_subcolumn: None, replicate_mean_count: None });
+                push_entry(item, &meta, "X from Y");
             }
-            for item in &f.interpolated_y_from_x {
-                has_rows = true;
-                tab.push_row(
-                    format!("{lbl} (Y from X={})", format_adaptive_scalar(item.input_value, 6)),
-                    [
-                        num_cell(item.input_value),
-                        num_cell(item.estimate),
-                        linear_ci_cell(f.sy_x, item.ci_lower, item.ci_upper),
-                        linear_ci_cell(f.sy_x, to_ci_bound(item.pred_lower), to_ci_bound(item.pred_upper)),
-                    ],
-                );
+            for (idx, item) in f.interpolated_y_from_x.iter().enumerate() {
+                let meta = y_meta.get(idx).copied().unwrap_or(LinearUnknownMeta { row: idx, replicate_subcolumn: None, replicate_mean_count: None });
+                push_entry(item, &meta, "Y from X");
             }
         }
         if has_rows {
@@ -350,16 +382,18 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
     }
 
     append_auc_scalars_and_tab(&mut result, &datasets, None);
-    accounting.analyzed = fits.iter().map(|(_, _, f, _)| f.n).sum();
+    accounting.analyzed = fits.iter().map(|(_, _, f, _, _)| f.n).sum();
     append_observation_accounting_checklist(&mut result, "Linear regression", &accounting, &ignored_non_numeric);
     result.observation_accounting = Some(accounting);
     result.status = ResultStatus::UpToDate;
     Ok(result)
 }
 
+type LinearFitRow = (usize, String, SimpleLinearResult, Vec<LinearUnknownMeta>, Vec<LinearUnknownMeta>);
+
 fn append_linear_summary_footnotes(
     summary_tab: &mut TabBuilder,
-    fits: &[(usize, String, SimpleLinearResult, Vec<Option<String>>)],
+    fits: &[LinearFitRow],
     accounting: &ObservationAccounting,
     fixed_pt: Option<(f64, f64)>,
     lin_spec: &LinearRegressionSpec,
@@ -371,7 +405,7 @@ fn append_linear_summary_footnotes(
             accounting.excluded_cells, total_missing, accounting.omitted_out_of_range
         ));
     }
-    if fits.iter().any(|(_, _, f, _)| f.df_residual > 0 && f.sy_x.is_finite() && f.sy_x <= 0.0) {
+    if fits.iter().any(|(_, _, f, _, _)| f.df_residual > 0 && f.sy_x.is_finite() && f.sy_x <= 0.0) {
         summary_tab.push_footnote("Exact fit (zero residual variance): inferential SE, CI, and F-test unavailable.");
     }
     if let Some((x0, y0)) = fixed_pt {
@@ -384,7 +418,7 @@ fn append_linear_summary_footnotes(
         };
         summary_tab.push_footnote(label);
     }
-    if fits.iter().any(|(_, _, f, _)| f.r_squared.is_nan()) {
+    if fits.iter().any(|(_, _, f, _, _)| f.r_squared.is_nan()) {
         summary_tab.push_footnote(UNDEFINED_R_SQUARED_NOTE);
     }
     if lin_spec.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
@@ -458,18 +492,25 @@ fn append_linear_observation_counts(tab: &mut TabBuilder, counts: impl Iterator<
     }
 }
 
-fn collect_row_means_linear_unknowns(unknowns: &[UnknownResponse]) -> (Vec<f64>, Vec<bool>, Vec<Option<String>>) {
+#[derive(Debug, Clone, Copy)]
+struct LinearUnknownMeta {
+    row: usize,
+    replicate_subcolumn: Option<usize>,
+    replicate_mean_count: Option<usize>,
+}
+
+fn collect_row_means_linear_unknowns(unknowns: &[UnknownResponse]) -> (Vec<f64>, Vec<bool>, Vec<LinearUnknownMeta>) {
     let mut values = Vec::new();
     let mut withhold_pred = Vec::new();
-    let mut labels = Vec::new();
+    let mut meta = Vec::new();
     let mut by_row: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
     for &resp in unknowns {
         match resp {
             UnknownResponse::Replicate { row, value, .. } => by_row.entry(row).or_default().push(value),
-            UnknownResponse::Single((_, value)) => {
+            UnknownResponse::Single((row, value)) => {
                 values.push(value);
                 withhold_pred.push(false);
-                labels.push(None);
+                meta.push(LinearUnknownMeta { row, replicate_subcolumn: None, replicate_mean_count: None });
             }
         }
     }
@@ -485,14 +526,9 @@ fn collect_row_means_linear_unknowns(unknowns: &[UnknownResponse]) -> (Vec<f64>,
         let mean_y = sum.total();
         values.push(mean_y);
         withhold_pred.push(count == 1);
-        let label = if count == 1 {
-            format!("row {}, single replicate, X from Y={}", row + 1, format_adaptive_scalar(mean_y, 6))
-        } else {
-            format!("row {}, mean of {count}, X from Y={}", row + 1, format_adaptive_scalar(mean_y, 6))
-        };
-        labels.push(Some(label));
+        meta.push(LinearUnknownMeta { row, replicate_subcolumn: None, replicate_mean_count: Some(count) });
     }
-    (values, withhold_pred, labels)
+    (values, withhold_pred, meta)
 }
 
 struct DemingDuplicateDataset {

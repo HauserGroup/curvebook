@@ -931,31 +931,23 @@ pub(super) fn append_cleaned_data_tab_and_analyzable_sheet(result: &mut ResultSh
     }
 }
 
-pub(super) fn append_nonlinear_interpolated_tab(result: &mut ResultSheet, fit: &NonlinearFitResult) {
+pub(super) fn append_nonlinear_interpolated_tab(result: &mut ResultSheet, fit: &NonlinearFitResult, source_row_titles: &[String]) {
     let inverse = || fit.interpolated_x.iter().map(|item| (item, "X from Y"));
-    append_interpolated_tab(
-        result,
-        fit,
-        "nonlinear_interpolated",
-        "Interpolated Unknowns",
-        inverse()
-            .filter(|(item, _)| item.replicate_subcolumn.is_none() && item.replicate_mean_count.is_none())
-            .chain(fit.interpolated_y.iter().map(|item| (item, "Y from X"))),
-    );
-    append_interpolated_tab(
-        result,
-        fit,
-        "nonlinear_interpolated_mean_x",
-        "Interpolated Mean X",
-        inverse().filter(|(item, _)| item.replicate_mean_count.is_some()),
-    );
-    append_interpolated_tab(
-        result,
-        fit,
-        "nonlinear_interpolated_replicates",
-        "Interpolated Replicates",
-        inverse().filter(|(item, _)| item.replicate_subcolumn.is_some()),
-    );
+    let specs = [
+        (
+            "nonlinear_interpolated",
+            "Interpolated Unknowns",
+            inverse()
+                .filter(|(item, _)| item.replicate_subcolumn.is_none() && item.replicate_mean_count.is_none())
+                .chain(fit.interpolated_y.iter().map(|item| (item, "Y from X")))
+                .collect::<Vec<_>>(),
+        ),
+        ("nonlinear_interpolated_mean_x", "Interpolated Mean X", inverse().filter(|(item, _)| item.replicate_mean_count.is_some()).collect()),
+        ("nonlinear_interpolated_replicates", "Interpolated Replicates", inverse().filter(|(item, _)| item.replicate_subcolumn.is_some()).collect()),
+    ];
+    for (id, title, rows) in specs {
+        append_interpolated_tab(result, fit, id, title, source_row_titles, rows.into_iter());
+    }
 
     // Expose dual `Interpolated Mean X` and `Interpolated Replicates` rows as `analyzable_data`
     // using `SubcolumnMode::UpperLowerLimits` on X (`[estimate, ci_lower, ci_upper]`) so downstream
@@ -986,9 +978,10 @@ pub(super) fn append_nonlinear_interpolated_tab(result: &mut ResultSheet, fit: &
                 ds.title = "Input Y".to_owned();
             }
             let ds_names = dataset_display_names(fit);
+            let (_, dup_titles) = super::interp_labels::title_stats(source_row_titles, dual_rows.iter().map(|i| i.row));
             for (r, item) in dual_rows.iter().enumerate() {
                 let lbl = ds_names.get(&item.data_set_index).cloned().unwrap_or_else(|| format!("DS{}", item.data_set_index + 1));
-                let source = if let Some(subcol) = item.replicate_subcolumn {
+                let fallback = if let Some(subcol) = item.replicate_subcolumn {
                     format!("row {}, replicate {}", item.row + 1, subcol + 1)
                 } else if let Some(count) = item.replicate_mean_count {
                     format!("row {}, mean of {count}", item.row + 1)
@@ -996,7 +989,15 @@ pub(super) fn append_nonlinear_interpolated_tab(result: &mut ResultSheet, fit: &
                     format!("row {}", item.row + 1)
                 };
                 if let Some(rt) = xy.row_titles.get_mut(r) {
-                    *rt = format!("{lbl} ({source})");
+                    *rt = super::interp_labels::row_label(
+                        &lbl,
+                        item.row,
+                        item.replicate_subcolumn,
+                        item.replicate_mean_count.map(std::num::NonZeroUsize::get),
+                        &fallback,
+                        source_row_titles,
+                        &dup_titles,
+                    );
                 }
                 if let Some(x_row) = xy.x_cells.get_mut(r) {
                     if item.output_estimate.is_finite()
@@ -1044,22 +1045,24 @@ pub(super) fn append_interpolated_tab<'a>(
     fit: &NonlinearFitResult,
     id: &str,
     title: &str,
+    source_row_titles: &[String],
     rows: impl Iterator<Item = (&'a InterpolatedUnknown, &'static str)>,
 ) {
-    let mut tab = TabBuilder::new(id, title, ResultTabKind::InterpolatedUnknowns).headers([
-        "Input",
-        "Interpolated",
-        "Mean-Response CI",
-        "Calibration / Prediction Interval",
-        "Direction",
-        "Dataset",
-    ]);
-    let mut has_rows = false;
+    let items: Vec<(&'a InterpolatedUnknown, &'static str)> = rows.collect();
+    if items.is_empty() {
+        return;
+    }
+    let (has_titles, dup_titles) = super::interp_labels::title_stats(source_row_titles, items.iter().map(|(i, _)| i.row));
+    let mut headers = Vec::with_capacity(7);
+    if has_titles {
+        headers.push("Sample / Row Title");
+    }
+    headers.extend(["Input", "Interpolated", "Mean-Response CI", "Calibration / Prediction Interval", "Direction", "Dataset"]);
+    let mut tab = TabBuilder::new(id, title, ResultTabKind::InterpolatedUnknowns).headers(headers);
     let mut has_robust_ci_suppression = false;
 
     let ds_names = dataset_display_names(fit);
-    for (item, direction) in rows {
-        has_rows = true;
+    for (item, direction) in items {
         let lbl = ds_names.get(&item.data_set_index).cloned().unwrap_or_else(|| format!("DS{}", item.data_set_index + 1));
         let source = if let Some(subcol) = item.replicate_subcolumn {
             format!("row {}, replicate {}", item.row + 1, subcol + 1)
@@ -1072,41 +1075,40 @@ pub(super) fn append_interpolated_tab<'a>(
         let ds_converged = ds_entry.map_or(fit.status.is_converged_or_ambiguous(), FittedDatasetResult::is_converged_or_ambiguous);
         let ds_df = ds_entry.map_or(fit.df, |d| d.df);
         let suppress_ci = fit.is_robust_cauchy() || !item.inference_availability.is_available();
-        if suppress_ci {
-            has_robust_ci_suppression = true;
-        }
+        has_robust_ci_suppression |= suppress_ci;
         let uncomputed_ci = !ds_converged || !item.output_estimate.is_finite() || ds_df == 0;
-        let ci_rendered = if suppress_ci {
-            text_cell("Not applicable")
+        let (ci_rendered, pred_rendered) = if suppress_ci {
+            (text_cell("Not applicable"), text_cell("Not applicable"))
         } else if uncomputed_ci {
-            ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable)
+            (ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable), ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable))
         } else {
-            ci_bounds_cell(item.ci_lower, item.ci_upper)
-        };
-        let pred_rendered = if suppress_ci {
-            text_cell("Not applicable")
-        } else if uncomputed_ci {
-            ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable)
-        } else {
-            ci_bounds_cell(item.pred_lower, item.pred_upper)
+            (ci_bounds_cell(item.ci_lower, item.ci_upper), ci_bounds_cell(item.pred_lower, item.pred_upper))
         };
         let interp_cell =
             if !ds_converged { text_cell(ds_entry.map_or("Not converged", dataset_failure_cell_text)) } else { num_cell(item.output_estimate) };
-        tab.push_row(
-            format!("{lbl} ({source})"),
-            [num_cell(item.input_value), interp_cell, ci_rendered, pred_rendered, text_cell(direction), text_cell(lbl.as_str())],
+        let mut cells = Vec::with_capacity(7);
+        if has_titles {
+            cells.push(text_cell(super::interp_labels::title_cell_text(item.row, source_row_titles, &dup_titles)));
+        }
+        cells.extend([num_cell(item.input_value), interp_cell, ci_rendered, pred_rendered, text_cell(direction), text_cell(lbl.as_str())]);
+        let rlabel = super::interp_labels::row_label(
+            &lbl,
+            item.row,
+            item.replicate_subcolumn,
+            item.replicate_mean_count.map(std::num::NonZeroUsize::get),
+            &source,
+            source_row_titles,
+            &dup_titles,
         );
+        tab.push_row(rlabel, cells);
         if let Some(note) = &item.note {
-            let source = if item.replicate_subcolumn.is_some() || item.replicate_mean_count.is_some() {
+            let note_src = if item.replicate_subcolumn.is_some() || item.replicate_mean_count.is_some() {
                 source
             } else {
                 format!("row {}, {direction}", item.row + 1)
             };
-            tab.push_footnote(format!("{lbl} ({source}): {note}"));
+            tab.push_footnote(format!("{lbl} ({note_src}): {note}"));
         }
-    }
-    if !has_rows {
-        return;
     }
     if has_robust_ci_suppression {
         tab.push_footnote(
