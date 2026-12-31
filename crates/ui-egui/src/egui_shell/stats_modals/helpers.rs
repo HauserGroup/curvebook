@@ -499,25 +499,29 @@ pub(super) fn render_difference_direction_selector(
     intents: &mut PendingUiIntents,
 ) {
     use curvebook_doc::DifferenceDirection;
-    form.ui.add_space(4.0);
-    form.section_title_with_tooltip(
-        "Subtraction Direction",
-        "Controls whether estimates, differences, ratios, and confidence intervals are computed as first group minus/over second (A \u{2212} B) or reversed (B \u{2212} A).",
-    );
-    if let Some(dir) = form.segmented_row([
-        SegmentItem::new(
-            "edit.direction.a_minus_b",
-            "A \u{2212} B",
-            DifferenceDirection::FirstMinusSecond,
-            current == DifferenceDirection::FirstMinusSecond,
-        ),
-        SegmentItem::new(
-            "edit.direction.b_minus_a",
-            "B \u{2212} A",
-            DifferenceDirection::SecondMinusFirst,
-            current == DifferenceDirection::SecondMinusFirst,
-        ),
-    ]) {
+    let mut picked = None;
+    form.horizontal(|row| {
+        row.section_title_with_tooltip(
+            "Subtraction Direction",
+            "Controls whether estimates, differences, ratios, and confidence intervals are computed as first group minus/over second (A \u{2212} B) or reversed (B \u{2212} A).",
+        );
+        row.ui.add_space(row.tokens.metrics.space_sm);
+        picked = row.segmented_row([
+            SegmentItem::new(
+                "edit.direction.a_minus_b",
+                "A \u{2212} B",
+                DifferenceDirection::FirstMinusSecond,
+                current == DifferenceDirection::FirstMinusSecond,
+            ),
+            SegmentItem::new(
+                "edit.direction.b_minus_a",
+                "B \u{2212} A",
+                DifferenceDirection::SecondMinusFirst,
+                current == DifferenceDirection::SecondMinusFirst,
+            ),
+        ]);
+    });
+    if let Some(dir) = picked {
         edit_analysis_draft(spec, intents, |kind| match kind {
             AnalysisKind::TwoGroupComparison(tg) => tg.difference_direction = Some(dir),
             AnalysisKind::MultipleRowTTests(mr) => mr.difference_direction = Some(dir),
