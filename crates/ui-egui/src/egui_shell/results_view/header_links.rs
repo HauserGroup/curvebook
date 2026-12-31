@@ -383,13 +383,13 @@ fn render_result_bar_right_action(
     ui: &mut egui::Ui,
     rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     rs: &ResultSheet,
-    plot_ready_tab: Option<&ResultTab>,
-    can_chain_analyze: bool,
+    actions: (Option<&ResultTab>, bool, bool),
     layout: (Rect, f32, f32),
-    labels: (&str, &str, bool),
+    labels: (&str, &str, &str, bool),
 ) {
+    let (plot_ready_tab, can_graph_result, can_chain_analyze) = actions;
     let (right_rect, right_desired, min_elided_slot) = layout;
-    let (new_graph_lbl, analyze_derived_lbl, enabled) = labels;
+    let (new_graph_lbl, graph_result_lbl, analyze_derived_lbl, enabled) = labels;
     let tokens = rcx.tokens;
     if right_rect.width() + 0.5 < right_desired.min(min_elided_slot) {
         return;
@@ -403,6 +403,8 @@ fn render_result_bar_right_action(
             json!({ "result_sheet_id": rs.id.as_str(), "tab_id": tab.id, "auto_graph": true }),
             true,
         )
+    } else if can_graph_result {
+        ("result.graph_result", graph_result_lbl, "graph.create", "graph.create", json!({ "data_sheet_id": rs.id.as_str() }), true)
     } else if can_chain_analyze {
         ("result.analyze_derived", analyze_derived_lbl, "ui.analyze.open", "ui.analyze.open", json!({ "sheet_id": rs.id.as_str() }), false)
     } else {
@@ -471,8 +473,15 @@ pub(super) fn render_result_links_and_tab_bar(
     if (!enabled || bracket_targets.len() <= 1) && state.brackets_picker_open_sheet.as_ref() == Some(&rs.id) {
         state.brackets_picker_open_sheet = None;
     }
+    let can_graph_result = plot_ready_tab.is_none() && curvebook_engine::result_is_estimation_graph_eligible(doc, rs);
     let can_chain_analyze = rs.analyzable_data.is_some();
-    if bracket_targets.is_empty() && plot_ready_tab.is_none() && !can_chain_analyze && scoped_excluded == 0 && active_constraints.is_empty() {
+    if bracket_targets.is_empty()
+        && plot_ready_tab.is_none()
+        && !can_graph_result
+        && !can_chain_analyze
+        && scoped_excluded == 0
+        && active_constraints.is_empty()
+    {
         return;
     }
 
@@ -497,18 +506,21 @@ pub(super) fn render_result_links_and_tab_bar(
     let brackets_lbl = tr(locale, "results.add_brackets_to_graph");
     let brackets_tip = tr(locale, "results.add_brackets_to_graph.tooltip");
     let new_graph_lbl = tr_or_fallback(locale, "results.new_graph_from_tab", "New Graph from Tab");
+    let graph_result_lbl = tr_or_fallback(locale, "results.graph_result", "Graph Result");
     let analyze_derived_lbl = tr_or_fallback(locale, "menu.analyze.analyze", "Analyze\u{2026}");
 
     let has_left = !bracket_targets.is_empty() || scoped_excluded > 0 || !active_constraints.is_empty();
     let min_elided_slot = m.min_hit_target_pt + m.space_lg;
     let right_desired = if plot_ready_tab.is_some() {
         measure_ghost_w(ui.ctx(), new_graph_lbl)
+    } else if can_graph_result {
+        measure_ghost_w(ui.ctx(), graph_result_lbl)
     } else if can_chain_analyze {
         measure_ghost_w(ui.ctx(), analyze_derived_lbl)
     } else {
         0.0
     };
-    let right_w = if plot_ready_tab.is_none() && !can_chain_analyze {
+    let right_w = if plot_ready_tab.is_none() && !can_graph_result && !can_chain_analyze {
         0.0
     } else if has_left {
         right_desired.min((inner_rect.width() * 0.45).max(min_elided_slot).min(inner_rect.width()))
@@ -569,10 +581,9 @@ pub(super) fn render_result_links_and_tab_bar(
         ui,
         rcx,
         rs,
-        plot_ready_tab,
-        can_chain_analyze,
+        (plot_ready_tab, can_graph_result, can_chain_analyze),
         (right_rect, right_desired, min_elided_slot),
-        (new_graph_lbl, analyze_derived_lbl, enabled),
+        (new_graph_lbl, graph_result_lbl, analyze_derived_lbl, enabled),
     );
 
     if enabled
