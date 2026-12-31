@@ -56,6 +56,7 @@ pub(super) struct CummingData {
     pub(super) is_lognormal: bool,
     pub(super) is_hodges_lehmann: bool,
     pub(super) is_trimmed: bool,
+    pub(super) is_rank_based: bool,
     pub(super) is_adjacent: bool,
     pub(super) paired: bool,
     pub(super) draw_paired_lines: bool,
@@ -74,6 +75,7 @@ struct CummingLinkContext<'a> {
     linked_two_group_paired: Option<bool>,
     is_lognormal: bool,
     is_hodges_lehmann: bool,
+    is_rank_based: bool,
     is_sample_median: bool,
     is_trimmed: bool,
     trim_proportion: f64,
@@ -144,6 +146,7 @@ fn resolve_cumming_link_context<'a>(
         linked_two_group_paired: None,
         is_lognormal: false,
         is_hodges_lehmann: false,
+        is_rank_based: false,
         is_sample_median: false,
         is_trimmed: false,
         trim_proportion: 0.20,
@@ -194,6 +197,7 @@ fn resolve_cumming_link_context<'a>(
                     anova.method,
                     OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } | OneWayMethod::Friedman
                 );
+                ctx.is_rank_based = matches!(anova.method, OneWayMethod::KruskalWallis | OneWayMethod::Friedman);
                 if graph.spec.estimation.effect_size == EstimationEffectSize::MeanDifference {
                     ctx.is_lognormal = matches!(
                         anova.method,
@@ -476,8 +480,10 @@ fn build_cumming_contrasts(
             continue;
         };
         // Linked OneWayAnova (including RM, REML, and run-blocked) binds directly to the producing
-        // result's pairwise comparisons; never substitute an unrelated bootstrap distribution.
+        // result's pairwise comparisons only when the requested effect size matches what the result
+        // estimates (`MeanDifference`, or mean rank difference on Kruskal-Wallis/Friedman).
         if ctx.is_one_way_anova
+            && effective_effect == EstimationEffectSize::MeanDifference
             && let Some(res) = ctx.linked_res_opt
         {
             if let Some(bound) = resolve_linked_anova_contrast(res, ctrl_group, test_group, plot_idx, ctx.is_lognormal, ctx.confidence, warnings) {
@@ -848,6 +854,7 @@ pub(super) fn extract_cumming_data(graph: &GraphSheet, doc: &ProjectDocument, wa
         is_lognormal: ctx.is_lognormal,
         is_hodges_lehmann: ctx.is_hodges_lehmann,
         is_trimmed: ctx.is_trimmed,
+        is_rank_based: ctx.is_rank_based && effective_effect == EstimationEffectSize::MeanDifference,
         is_adjacent,
         paired: is_paired,
         draw_paired_lines,

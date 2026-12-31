@@ -78,7 +78,13 @@ fn compute_cumming_bounds(data: &CummingData) -> ((f64, f64), (f64, f64), String
         eff_bounds.1 = eff_bounds.1.clamp_or_lo(0.05, 1.05);
     }
 
-    let base_title = if data.is_lognormal {
+    (raw_bounds, eff_bounds, cumming_effect_title(data))
+}
+
+fn cumming_effect_title(data: &CummingData) -> String {
+    let base_title = if data.is_rank_based {
+        "Mean rank difference"
+    } else if data.is_lognormal {
         if data.paired { "Ratio of paired geometric means" } else { "Ratio of geometric means" }
     } else if data.is_hodges_lehmann {
         if data.paired { "Hodges\u{2013}Lehmann shift" } else { "Hodges\u{2013}Lehmann diff." }
@@ -117,7 +123,7 @@ fn compute_cumming_bounds(data: &CummingData) -> ((f64, f64), (f64, f64), String
     } else {
         ""
     };
-    (raw_bounds, eff_bounds, format!("{base_title}{dir_suffix}{coverage_suffix}"))
+    format!("{base_title}{dir_suffix}{coverage_suffix}")
 }
 
 fn emit_cumming_paired_trajectories(
@@ -142,12 +148,15 @@ fn emit_cumming_paired_trajectories(
                 x_axis.map_value(group.x_pos).zip(y_axis.map_value(v))
             };
             if let Some(((_, px), (_, py))) = mapped {
-                pts.push(PointPt::new(px, py));
+                pts.push((gi, PointPt::new(px, py)));
             }
         }
+        // Break RM subject trajectory lines across missing intermediate conditions (`F4.9`).
         for win in pts.windows(2) {
-            let &[p0, p1] = win else { continue };
-            scene.primitives.push(ScenePrimitive::Path { path: Path2D::line(p0, p1), fill: None, stroke: Some(slope_stroke), clip: Some(clip) });
+            let &[(g0, p0), (g1, p1)] = win else { continue };
+            if g1 == g0 + 1 {
+                scene.primitives.push(ScenePrimitive::Path { path: Path2D::line(p0, p1), fill: None, stroke: Some(slope_stroke), clip: Some(clip) });
+            }
         }
     }
 }

@@ -643,3 +643,73 @@ fn blocked_complete_five_blocks_vs_reml_17_dishes_and_asymmetric_fixture() -> Te
     assert!(t_d2.ci.1 - t_d2.ci.0 > (t_d1.ci.1 - t_d1.ci.0) * 3.0);
     Ok(())
 }
+
+#[test]
+fn rank_based_linked_anova_titles_mean_rank_difference_and_respects_effect_size() -> TestResult {
+    use curvebook_doc::{MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod};
+    use curvebook_stats::anova::run_one_way_anova;
+
+    let boot = BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 200, seed: 29 };
+    let order = [0, 1, 2, 3, 4, 5];
+    let ds = workflow4_asymmetric_blocked_sheet("wf4-rank-eff", &order, None);
+
+    // 1. Kruskal-Wallis Dunn & Friedman title effect axis "Mean rank difference" (not "Mean difference").
+    for (tag, method, mult) in [
+        ("kw", OneWayMethod::KruskalWallis, MultiplicityMethod::Dunnett { control_column: 0 }),
+        ("fried", OneWayMethod::Friedman, MultiplicityMethod::Dunnett { control_column: 0 }),
+    ] {
+        let cfg = OneWayAnovaSpec {
+            method,
+            multiplicity: MultiplicitySpec {
+                method: mult,
+                control_column: Some(0),
+                report_confidence_intervals: true,
+                ..MultiplicitySpec::default()
+            },
+            ..OneWayAnovaSpec::default()
+        };
+        let spec = AnalysisSpec::new(SheetId::new(format!("r-{tag}")), ds.id.clone(), AnalysisKind::OneWayAnova(cfg.clone()))?;
+        let rs = run_one_way_anova(&ds, &spec, &cfg)?;
+        let (doc, gs) =
+            build_estimation_graph(&format!("g-{tag}"), &ds, Some(&rs), CartesianOrientation::Vertical, EstimationEffectSize::MeanDifference, boot);
+        let sc = compile_graph(&gs, &doc)?;
+        let texts = super::common::scene_texts(&sc);
+        assert!(texts.iter().any(|t| t.contains("Mean rank difference")), "{tag}: expected 'Mean rank difference' in {texts:?}");
+        assert!(!texts.iter().any(|t| t.starts_with("Mean difference")), "{tag}: must not say 'Mean difference': {texts:?}");
+    }
+
+    // 2. Requesting HedgesG / MedianDifference / CliffsDelta on a linked OneWayAnova computes the chosen
+    // effect instead of mislabeling the ANOVA's raw mean difference or clamping to ±1.05.
+    let rs_rm = run_rm_one_way_control("r-eff-rm", &ds, MultiplicityMethod::Dunnett { control_column: 0 }, false);
+    for (eff, expect_label) in [
+        (EstimationEffectSize::HedgesG, "Hedges' g"),
+        (EstimationEffectSize::MedianDifference, "median difference"),
+        (EstimationEffectSize::CliffsDelta, "median difference"), // paired CliffsDelta falls back to paired median diff
+    ] {
+        let (doc, gs) = build_estimation_graph("g-eff-rm", &ds, Some(&rs_rm), CartesianOrientation::Vertical, eff, boot);
+        let sc = compile_graph(&gs, &doc)?;
+        let texts = super::common::scene_texts(&sc);
+        assert!(
+            texts.iter().any(|t| t.to_ascii_lowercase().contains(&expect_label.to_ascii_lowercase())),
+            "{eff:?}: expected '{expect_label}' in {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t.contains("Mean difference")), "{eff:?}: must not label as Mean difference: {texts:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn rm_trajectory_breaks_across_missing_middle_condition() -> TestResult {
+    let boot = BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 200, seed: 31 };
+    let order = [0, 1, 2, 3, 4, 5];
+    // Exclude Day-6 Drug 1 dish (MIDDLE column 1, row 5), leaving Control (0) and Drug 2 (2).
+    let ds = workflow4_asymmetric_blocked_sheet("wf4-mid-gap", &order, Some((1, 5)));
+    let rs_reml = run_rm_one_way_control("r-mid-gap", &ds, curvebook_doc::MultiplicityMethod::Dunnett { control_column: 0 }, true);
+    let (doc, gs) =
+        build_estimation_graph("g-mid-gap", &ds, Some(&rs_reml), CartesianOrientation::Horizontal, EstimationEffectSize::MeanDifference, boot);
+    let sc = compile_graph(&gs, &doc)?;
+    // Days 1-5 each have 2 adjacent segments = 10 segments. Day 6 has ONLY col 0 and col 2,
+    // so NO segment should bridge col 0 -> col 2 across the missing middle condition!
+    assert_eq!(paired_slope_segment_count(&sc), 10, "expected 10 segments (no bridge across missing middle condition)");
+    Ok(())
+}
