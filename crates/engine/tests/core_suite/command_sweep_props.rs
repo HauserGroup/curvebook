@@ -8,7 +8,7 @@
 //!    transactional rollback on error, and exact `ProjectDocument` undo/redo equality.
 
 use crate::prelude::*;
-use std::{collections::BTreeSet, fs, path::Path, path::PathBuf, sync::atomic::AtomicBool};
+use std::{collections::BTreeSet, fs, path::PathBuf, sync::atomic::AtomicBool};
 
 use curvebook_engine::cmd;
 use proptest::collection::vec;
