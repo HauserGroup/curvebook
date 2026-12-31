@@ -998,3 +998,43 @@ fn palette_change_recolours_series_even_when_the_patch_also_sets_point_overrides
     };
     assert_eq!(recoloured(true), recoloured(false));
 }
+
+#[test]
+fn inspect_sheet_detail_exposes_figure_description_signed_gaps_and_empty_view() {
+    let mut session = session_with(
+        "FigureDesc",
+        vec![xy_sheet(
+            "d",
+            "Dose Gap",
+            "Dose (nM)",
+            &[1.0, 2.0, 4.0, 8.0, 16.0],
+            &[("Response A (%)", &[15.0, 30.0, 60.0, 80.0, 95.0]), ("Response B (%)", &[5.0, 15.0, 35.0, 65.0, 85.0])],
+        )],
+    );
+    ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g", "data_sheet_id": "d", "title": "Dose Gap" }));
+    ok_cmd(&mut session, "graph.setAxes", json!({ "sheet_id": "g", "axis": "x", "title": "Dose (nM)" }));
+    ok_cmd(&mut session, "graph.setAxes", json!({ "sheet_id": "g", "axis": "y", "title": "Response (%)" }));
+
+    let detail = inspect_sheet_detail(session.document(), &SheetId::new("g"), false).expect("graph detail");
+    assert_eq!(detail["is_empty_view"], json!(false));
+    assert_eq!(detail["units"], json!({ "x": "nM", "y": "%" }));
+    let overview = detail["accessible_overview"].as_str().expect("overview");
+    assert!(overview.contains("+25 percentage points at 4 nM (60% vs 35%)"), "{overview}");
+    assert_eq!(detail["exact_values"].as_array().expect("exact_values").len(), 10);
+    let gaps = detail["signed_comparisons"].as_array().expect("signed_comparisons");
+    assert!(gaps.iter().any(|g| g["x"] == json!(4.0) && g["signed_diff"] == json!(25.0)));
+
+    // Empty view (all observations excluded & hidden) still exposes exact source observations.
+    let mut empty_session = session_with("EmptyFig", vec![xy_sheet("e", "All Hidden", "Dose", &[1.0, 2.0], &[("Y", &[10.0, 20.0])])]);
+    ok_cmd(
+        &mut empty_session,
+        "table.excludeCells",
+        json!({ "sheet_id": "e", "range": { "start": { "row": 0, "col": 0 }, "end": { "row": 1, "col": 0 } } }),
+    );
+    ok_cmd(&mut empty_session, "graph.create", json!({ "sheet_id": "ge", "data_sheet_id": "e", "title": "Empty Plot" }));
+    ok_cmd(&mut empty_session, "graph.setSpec", json!({ "sheet_id": "ge", "hide_excluded_points": true }));
+    let edetail = inspect_sheet_detail(empty_session.document(), &SheetId::new("ge"), false).expect("empty graph detail");
+    assert_eq!(edetail["is_empty_view"], json!(true));
+    assert!(edetail["empty_view_reason"].as_str().is_some_and(|r| r.contains("source observation(s) remain accessible")));
+    assert_eq!(edetail["exact_values"].as_array().expect("exact_values").len(), 2);
+}

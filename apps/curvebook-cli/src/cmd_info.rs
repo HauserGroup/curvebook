@@ -60,7 +60,7 @@ pub fn build_info_json(file_label: &str, loaded: &LoadedProject) -> Result<Value
     let tables: Vec<Value> = summary.data_sheets.iter().zip(&doc.data_sheets).map(|(s, ds)| summarize_table_json(s, ds)).collect();
     let info_sheets: Vec<Value> = summary.info_sheets.iter().map(summarize_info_sheet_json).collect();
     let analyses: Vec<Value> = doc.result_sheets.iter().map(summarize_result_sheet_json).collect();
-    let graphs: Vec<Value> = summary.graph_sheets.iter().zip(&doc.graph_sheets).map(|(s, g)| summarize_graph_sheet_json(s, g)).collect();
+    let graphs: Vec<Value> = summary.graph_sheets.iter().zip(&doc.graph_sheets).map(|(s, g)| summarize_graph_sheet_json(s, g, doc)).collect();
     let layouts: Vec<Value> = summary.layout_sheets.iter().map(summarize_layout_sheet_json).collect();
 
     Ok(json!({
@@ -245,8 +245,8 @@ fn format_ci_bound(bound: curvebook_doc::CiBound) -> Value {
     }
 }
 
-fn summarize_graph_sheet_json(summary: &GraphSheetSummary, g: &curvebook_doc::GraphSheet) -> Value {
-    json!({
+fn summarize_graph_sheet_json(summary: &GraphSheetSummary, g: &curvebook_doc::GraphSheet, doc: &ProjectDocument) -> Value {
+    let mut val = json!({
         "id": summary.id,
         "title": summary.title,
         "initialized": summary.initialized,
@@ -257,7 +257,14 @@ fn summarize_graph_sheet_json(summary: &GraphSheetSummary, g: &curvebook_doc::Gr
         "y_title": g.spec.y_axis.title,
         "canvas_width_pt": summary.width_pt,
         "canvas_height_pt": summary.height_pt,
-    })
+    });
+    if let Ok(scene) = curvebook_chart::compile_graph(g, doc)
+        && let Some(obj) = val.as_object_mut()
+    {
+        let desc = curvebook_chart::FigureDescription::from_graph(g, &scene, doc);
+        obj.insert(String::from("description"), serde_json::to_value(&desc).unwrap_or(Value::Null));
+    }
+    val
 }
 
 fn summarize_layout_sheet_json(summary: &LayoutSheetSummary) -> Value {
@@ -346,7 +353,7 @@ fn print_human_sections(summary: &ProjectInspectSummary, doc: &ProjectDocument) 
     }
     if !summary.graph_sheets.is_empty() {
         println!("Graphs:");
-        for g in &summary.graph_sheets {
+        for (g, gs) in summary.graph_sheets.iter().zip(&doc.graph_sheets) {
             println!(
                 "  - {} [{}] `{}` (initialized: {}, series: {})",
                 sanitize_terminal_text(&g.id),
@@ -355,6 +362,10 @@ fn print_human_sections(summary: &ProjectInspectSummary, doc: &ProjectDocument) 
                 g.initialized,
                 g.series_count
             );
+            if let Ok(scene) = curvebook_chart::compile_graph(gs, doc) {
+                let desc = curvebook_chart::FigureDescription::from_graph(gs, &scene, doc);
+                println!("    {}", sanitize_terminal_text(&desc.overview));
+            }
         }
     }
     if !summary.layout_sheets.is_empty() {
@@ -446,5 +457,33 @@ mod tests {
         assert!(!p3.json);
 
         assert!(parse_info_args(&args(&["-study.curvebook"])).is_err());
+    }
+
+    #[test]
+    fn info_json_includes_figure_description_and_signed_gap_without_fit() {
+        use curvebook_doc::{Cell, DataSheet, GraphSheet, SheetId, SubcolumnMode, TableArchetype, XyTable};
+
+        let mut xy = XyTable::new(SubcolumnMode::Single, 2, 3).unwrap();
+        xy.x_title = String::from("Dose (nM)");
+        xy.data_sets[0].title = String::from("Response A (%)");
+        xy.data_sets[1].title = String::from("Response B (%)");
+        for (r, (d, a, b)) in [(1.0, 15.0, 5.0), (4.0, 60.0, 35.0), (16.0, 95.0, 85.0)].into_iter().enumerate() {
+            xy.x_cells[r][0] = Cell::number(d);
+            xy.data_sets[0].cells[r][0] = Cell::number(a);
+            xy.data_sets[1].cells[r][0] = Cell::number(b);
+        }
+        let ds = DataSheet::new(SheetId::new("d-gap"), "Gap Data", TableArchetype::Xy(xy)).unwrap();
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-gap"), &ds).unwrap();
+        gs.spec.x_axis.title = String::from("Dose (nM)");
+        gs.spec.y_axis.title = String::from("Response (%)");
+        let mut doc = ProjectDocument::new("CLI Gap").unwrap();
+        doc.add_data_sheet(ds).unwrap();
+        doc.add_graph_sheet(gs).unwrap();
+
+        let loaded = LoadedProject { doc, format_tag: "curvebook", warnings: Vec::new() };
+        let report = build_info_json("gap.curvebook", &loaded).unwrap();
+        let desc = &report["graphs"][0]["description"];
+        assert!(desc["overview"].as_str().unwrap_or("").contains("+25 percentage points at 4 nM (60% vs 35%)"), "{desc}");
+        assert_eq!(desc["exact_values"].as_array().map(Vec::len), Some(6));
     }
 }

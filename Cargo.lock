@@ -834,6 +834,7 @@ dependencies = [
  "curvebook-text",
  "image",
  "proptest",
+ "serde",
  "serde_json",
 ]
 

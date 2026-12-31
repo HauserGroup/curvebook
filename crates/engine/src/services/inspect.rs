@@ -662,8 +662,24 @@ pub fn inspect_sheet_detail(doc: &ProjectDocument, sheet_id: &SheetId, include_c
                 "height_pt": gs.spec.canvas_size_pt.height,
                 "upstream_dependencies": deps,
             });
-            if include_cells && let Some(obj) = val.as_object_mut() {
-                obj.insert(String::from("spec"), serde_json::to_value(&gs.spec).unwrap_or(Value::Null));
+            if let Some(obj) = val.as_object_mut() {
+                if let Ok(scene) = curvebook_chart::compile_graph(gs, doc) {
+                    let desc = curvebook_chart::FigureDescription::from_graph(gs, &scene, doc);
+                    let (values_preview, values_truncated) = slice_preview_vec(&desc.exact_values, MAX_RESULT_PREVIEW_SCALARS);
+                    obj.insert(String::from("accessible_overview"), json!(desc.overview));
+                    obj.insert(String::from("caption"), json!(desc.caption));
+                    obj.insert(String::from("is_empty_view"), json!(desc.is_empty_view));
+                    obj.insert(String::from("empty_view_reason"), json!(desc.empty_view_reason));
+                    obj.insert(String::from("units"), json!({ "x": desc.x_unit, "y": desc.y_unit }));
+                    obj.insert(String::from("omissions"), serde_json::to_value(&desc.omissions).unwrap_or(Value::Null));
+                    obj.insert(String::from("signed_comparisons"), serde_json::to_value(&desc.signed_comparisons).unwrap_or(Value::Null));
+                    obj.insert(String::from("comparison_unavailable_reason"), json!(desc.comparison_unavailable_reason));
+                    obj.insert(String::from("exact_values"), serde_json::to_value(&values_preview).unwrap_or(Value::Null));
+                    obj.insert(String::from("exact_values_truncated"), Value::Bool(values_truncated));
+                }
+                if include_cells {
+                    obj.insert(String::from("spec"), serde_json::to_value(&gs.spec).unwrap_or(Value::Null));
+                }
             }
             val
         }),

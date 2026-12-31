@@ -330,3 +330,54 @@ fn live_regions_emit_accesskit_live_polite_and_surface_in_ui_inspect() -> TestRe
 
     Ok(())
 }
+
+#[test]
+fn canvas_figure_description_exposes_example_c_and_empty_view_in_ui_inspect() -> TestRes {
+    let (mut app, _) = seed_xy_app(&[1.0, 4.0, 16.0], &[15.0, 60.0, 95.0]);
+    exec(
+        &mut app,
+        "sheet.createData",
+        json!({ "sheet_id": "d-gap", "title": "Dose Gap", "kind": "xy", "rows": 3, "cols": 2, "x_title": "Dose (nM)" }),
+    )?;
+    exec(&mut app, "table.setTitles", json!({ "sheet_id": "d-gap", "x_title": "Dose (nM)", "titles": ["Response A (%)", "Response B (%)"] }))?;
+    exec(&mut app, "table.setXCells", json!({ "sheet_id": "d-gap", "values": [1.0, 4.0, 16.0] }))?;
+    exec(
+        &mut app,
+        "table.setCells",
+        json!({
+            "sheet_id": "d-gap",
+            "edits": [
+                { "row": 0, "col": 0, "value": 15.0 },
+                { "row": 1, "col": 0, "value": 60.0 },
+                { "row": 2, "col": 0, "value": 95.0 },
+                { "row": 0, "col": 1, "value": 5.0 },
+                { "row": 1, "col": 1, "value": 35.0 },
+                { "row": 2, "col": 1, "value": 85.0 }
+            ]
+        }),
+    )?;
+    exec(&mut app, "graph.create", json!({ "sheet_id": "g-gap", "data_sheet_id": "d-gap", "title": "Dose Response Gap" }))?;
+    exec(&mut app, "graph.setAxes", json!({ "sheet_id": "g-gap", "axis": "x", "title": "Dose (nM)" }))?;
+    exec(&mut app, "graph.setAxes", json!({ "sheet_id": "g-gap", "axis": "y", "title": "Response (%)" }))?;
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "g-gap" }))?;
+    app.nav.welcome.open = false;
+    app.egui_views.launcher_open = false;
+    app.host_draws_menu_bar = false;
+    app.sync_views();
+
+    let mut driver = make_commit_driver(app);
+    driver.run_settled();
+    let snap = inspect_ui_tree_for_metrics(&driver.state().app, ViewportMetrics::default(), Some("canvas"), true);
+    let canvas_nodes = snap.canvas_elements.as_ref().ok_or("expected canvas_elements in ui.inspect snapshot")?;
+    let node =
+        canvas_nodes.iter().find(|w| w.widget_id == "canvas.figure_description").ok_or("expected canvas.figure_description node in ui.inspect")?;
+    ensure(node.role == "figure", format!("expected role=figure, got {}", node.role))?;
+    ensure(
+        node.label.contains("+25 percentage points at 4 nM (60% vs 35%)"),
+        format!("expected signed gap in accessible figure label, got {}", node.label),
+    )?;
+    let val = node.value.as_ref().ok_or("expected structured value on canvas.figure_description")?;
+    ensure(val["is_empty_view"] == json!(false), "expected non-empty view")?;
+    ensure(val["exact_values"].as_array().map(Vec::len) == Some(6), format!("expected 6 exact values, got {}", val["exact_values"]))?;
+    Ok(())
+}
