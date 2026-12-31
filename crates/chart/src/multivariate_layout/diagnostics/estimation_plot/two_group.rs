@@ -806,10 +806,13 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
         summarize_unpaired_estimation(&obs_a, &obs_b, confidence, effect_mode, welch, trim_proportion)?
     };
 
+    let allow_median_override = graph.spec.estimation.effect_size == EstimationEffectSize::MedianDifference
+        && effect_mode == EffectMode::SampleMedianDiff
+        && linked_method != Some(TwoGroupMethod::PairedSignTest);
     let use_bootstrap = linked_boot_spec.is_some()
         || linked_res_opt.is_none()
         || matches!(linked_method, Some(TwoGroupMethod::ShiftFunction))
-        || (graph.spec.estimation.effect_size == EstimationEffectSize::MedianDifference && effect_mode == EffectMode::SampleMedianDiff);
+        || allow_median_override;
 
     let mut diff_density: Option<BootstrapDensityCurve> = None;
     match (use_bootstrap, effect_mode) {
@@ -860,16 +863,21 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
             };
             match resolve_bootstrap_distribution(&query) {
                 Ok(dist) => {
-                    // Only override parametric CI when bootstrap CI was explicitly requested on the linked
-                    // analysis or the graph is unlinked / explicitly showing SampleMedianDiff.
-                    if linked_boot_spec.is_some() || linked_res_opt.is_none() || effect_mode == EffectMode::SampleMedianDiff {
+                    // Only override parametric CI and attach bootstrap density when bootstrap CI was
+                    // explicitly requested on the linked analysis, the graph is unlinked, or the
+                    // graph explicitly overrides an analytic test to SampleMedianDiff.
+                    if linked_boot_spec.is_some()
+                        || linked_res_opt.is_none()
+                        || matches!(linked_method, Some(TwoGroupMethod::ShiftFunction))
+                        || allow_median_override
+                    {
                         diff = dist.ci.estimate;
                         diff_ci = Some((dist.ci.lower, dist.ci.upper));
                         if effect_mode == EffectMode::HodgesLehmannMedianDiff {
                             effect_mode = EffectMode::SampleMedianDiff;
                         }
+                        diff_density = dist.density;
                     }
-                    diff_density = dist.density;
                 }
                 Err(reason) => {
                     warnings.push(ChartWarning::new("estimation_bootstrap_degenerate", format!("bootstrap CI unavailable: {reason}")));

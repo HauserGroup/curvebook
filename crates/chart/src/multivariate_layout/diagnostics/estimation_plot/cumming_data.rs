@@ -9,7 +9,7 @@ use curvebook_math::{ConfidenceLevel, sorted_finite, varies_only_by_rounding};
 use curvebook_palette::Rgba8;
 use curvebook_stats::bootstrap::{BootstrapDensityCurve, two_group_cliffs_delta_stat};
 use curvebook_stats::column::summarize_trimmed_mean;
-use curvebook_stats::common::quartiles_hinge;
+use curvebook_stats::common::{paired_diffs_vary_only_by_rounding, quartiles_hinge};
 use curvebook_stats::two_group::{
     lognormal_unpaired_t_test, lognormal_welch_t_test, mann_whitney_u, paired_sign_test, ratio_paired_t_test, wilcoxon_matched_pairs,
 };
@@ -20,8 +20,8 @@ use super::super::{
     resolve_source_data_sheet_checked,
 };
 use super::shared::{
-    BootstrapQuery, ObsPoint, TrimmedContrastQuery, effective_paired_lines, resolve_bootstrap_distribution, resolve_trimmed_contrast,
-    sanitize_ci_bounds,
+    BootstrapQuery, ObsPoint, TrimmedContrastQuery, effective_paired_lines, group_mean_ci, resolve_bootstrap_distribution, resolve_trimmed_contrast,
+    sanitize_ci_bounds, unpaired_diff_ci,
 };
 use crate::scene::{ChartWarning, SourceCellId};
 
@@ -311,6 +311,28 @@ fn collect_cumming_raw_groups(graph: &GraphSheet, ds: &DataSheet, ctx: &CummingL
     Some(raw_groups)
 }
 
+fn emit_ci_unavailable_warning(warnings: &mut Vec<ChartWarning>, confidence: ConfidenceLevel) {
+    warnings.push(ChartWarning::new(
+        "estimation_plot_ci_unavailable",
+        format!("confidence interval could not be computed for the effect estimate at {:.0}% confidence; omitting CI whisker", confidence.percent()),
+    ));
+}
+
+fn push_analytic_contrast(
+    contrasts: &mut Vec<CummingContrast>,
+    warnings: &mut Vec<ChartWarning>,
+    confidence: ConfidenceLevel,
+    plot_group_idx: usize,
+    estimate: f64,
+    ci: Option<(f64, f64)>,
+    color: Rgba8,
+) {
+    if ci.is_none() {
+        emit_ci_unavailable_warning(warnings, confidence);
+    }
+    contrasts.push(CummingContrast { plot_group_idx, estimate, ci, density: None, color });
+}
+
 fn build_cumming_contrasts(
     groups: &[CummingGroup],
     contrast_pairs: &[(usize, usize, usize)],
@@ -364,13 +386,7 @@ fn build_cumming_contrasts(
                     .map(|r| (r.geometric_mean_ratio, r.geometric_mean_ratio_ci)),
             };
             if let Some((Some(est), ci_opt)) = ratio_res {
-                contrasts.push(CummingContrast {
-                    plot_group_idx: plot_idx,
-                    estimate: est,
-                    ci: sanitize_ci_bounds(ci_opt, true),
-                    density: None,
-                    color: plot_group.color,
-                });
+                push_analytic_contrast(&mut contrasts, warnings, ctx.confidence, plot_idx, est, sanitize_ci_bounds(ci_opt, true), plot_group.color);
                 continue;
             }
         }
@@ -396,13 +412,7 @@ fn build_cumming_contrasts(
                 _ => None,
             };
             if let Some((est, ci_opt)) = hl_res {
-                contrasts.push(CummingContrast {
-                    plot_group_idx: plot_idx,
-                    estimate: est,
-                    ci: sanitize_ci_bounds(ci_opt, false),
-                    density: None,
-                    color: plot_group.color,
-                });
+                push_analytic_contrast(&mut contrasts, warnings, ctx.confidence, plot_idx, est, sanitize_ci_bounds(ci_opt, false), plot_group.color);
                 continue;
             }
         }
@@ -427,29 +437,92 @@ fn build_cumming_contrasts(
                 },
                 warnings,
             );
-            contrasts.push(CummingContrast {
-                plot_group_idx: plot_idx,
-                estimate: est,
-                ci: sanitize_ci_bounds(ci, false),
-                density: None,
-                color: plot_group.color,
-            });
+            push_analytic_contrast(&mut contrasts, warnings, ctx.confidence, plot_idx, est, sanitize_ci_bounds(ci, false), plot_group.color);
             continue;
         }
 
-        if ctx.is_sample_median
-            && ctx.linked_method == Some(TwoGroupMethod::PairedSignTest)
+        if ctx.linked_method == Some(TwoGroupMethod::PairedSignTest)
             && ctx.linked_res_opt.is_some()
             && ctx.linked_boot_spec.is_none()
+            && matches!(effective_effect, EstimationEffectSize::MeanDifference | EstimationEffectSize::MedianDifference)
             && let Ok(res) = paired_sign_test(&vals_test, &vals_ctrl, true, ctx.confidence)
         {
-            contrasts.push(CummingContrast {
-                plot_group_idx: plot_idx,
-                estimate: res.median_difference,
-                ci: sanitize_ci_bounds(res.ci, false),
-                density: None,
-                color: plot_group.color,
-            });
+            push_analytic_contrast(
+                &mut contrasts,
+                warnings,
+                ctx.confidence,
+                plot_idx,
+                res.median_difference,
+                sanitize_ci_bounds(res.ci, false),
+                plot_group.color,
+            );
+            continue;
+        }
+
+        // Parametric linked two-group comparisons without an explicit bootstrap CI must use the
+        // matching analytic t-interval with zero bootstrap density (even on a cache hit).
+        if ctx.linked_res_opt.is_some()
+            && ctx.linked_boot_spec.is_none()
+            && effective_effect == EstimationEffectSize::MeanDifference
+            && matches!(ctx.linked_method, Some(TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT | TwoGroupMethod::PairedT))
+        {
+            let analytic = if is_paired {
+                let diffs: Vec<f64> = vals_test.iter().zip(&vals_ctrl).map(|(&t, &c)| t - c).collect();
+                group_mean_ci(&diffs, ctx.confidence).map(|(d, dlo, dhi)| {
+                    let ci = if paired_diffs_vary_only_by_rounding(&vals_test, &vals_ctrl, &diffs) {
+                        None
+                    } else {
+                        sanitize_ci_bounds(Some((dlo, dhi)), false)
+                    };
+                    (d, ci)
+                })
+            } else {
+                let welch = ctx.linked_method == Some(TwoGroupMethod::WelchT);
+                unpaired_diff_ci(&vals_test, &vals_ctrl, ctx.confidence, welch)
+            };
+            if let Some((est, ci)) = analytic {
+                push_analytic_contrast(&mut contrasts, warnings, ctx.confidence, plot_idx, est, ci, plot_group.color);
+                continue;
+            }
+        }
+
+        let compute_fallback_est = || {
+            if effective_effect == EstimationEffectSize::CliffsDelta {
+                two_group_cliffs_delta_stat(&vals_test, &vals_ctrl).unwrap_or(f64::NAN)
+            } else if ctx.is_lognormal {
+                let lt = SummaryMoments::from_slice(&vals_test.iter().map(|v| v.ln()).collect::<Vec<_>>()).map(|m| m.mean).unwrap_or(0.0);
+                let lc = SummaryMoments::from_slice(&vals_ctrl.iter().map(|v| v.ln()).collect::<Vec<_>>()).map(|m| m.mean).unwrap_or(0.0);
+                (lt - lc).exp()
+            } else if use_median {
+                test_group.center - ctrl_group.center
+            } else {
+                let mt = SummaryMoments::from_slice(&vals_test).map(|m| m.mean).unwrap_or(0.0);
+                let mc = SummaryMoments::from_slice(&vals_ctrl).map(|m| m.mean).unwrap_or(0.0);
+                mt - mc
+            }
+        };
+
+        // Never fall back to an unrelated cached/computed bootstrap distribution for a linked
+        // non-bootstrap analysis whose analytic inference is unavailable (explicit standardized
+        // effect-size requests like Hedges' g / Cliff's delta and non-sign-test MedianDifference
+        // overrides still use their requested bootstrap path).
+        let suppress_bootstrap_fallback = ctx.linked_res_opt.is_some()
+            && ctx.linked_boot_spec.is_none()
+            && !matches!(ctx.linked_method, Some(TwoGroupMethod::ShiftFunction))
+            && (effective_effect == EstimationEffectSize::MeanDifference
+                || (effective_effect == EstimationEffectSize::MedianDifference && ctx.linked_method == Some(TwoGroupMethod::PairedSignTest)));
+        if suppress_bootstrap_fallback {
+            emit_ci_unavailable_warning(warnings, ctx.confidence);
+            let fallback_est = compute_fallback_est();
+            if fallback_est.is_finite() && effective_effect != EstimationEffectSize::HedgesG {
+                contrasts.push(CummingContrast {
+                    plot_group_idx: plot_idx,
+                    estimate: fallback_est,
+                    ci: None,
+                    density: None,
+                    color: plot_group.color,
+                });
+            }
             continue;
         }
 
@@ -479,19 +552,7 @@ fn build_cumming_contrasts(
                     "estimation_bootstrap_degenerate",
                     format!("bootstrap CI unavailable for {} vs {}: {reason}", test_group.label, ctrl_group.label),
                 ));
-                let fallback_est = if effective_effect == EstimationEffectSize::CliffsDelta {
-                    two_group_cliffs_delta_stat(&vals_test, &vals_ctrl).unwrap_or(f64::NAN)
-                } else if ctx.is_lognormal {
-                    let lt = SummaryMoments::from_slice(&vals_test.iter().map(|v| v.ln()).collect::<Vec<_>>()).map(|m| m.mean).unwrap_or(0.0);
-                    let lc = SummaryMoments::from_slice(&vals_ctrl.iter().map(|v| v.ln()).collect::<Vec<_>>()).map(|m| m.mean).unwrap_or(0.0);
-                    (lt - lc).exp()
-                } else if use_median {
-                    test_group.center - ctrl_group.center
-                } else {
-                    let mt = SummaryMoments::from_slice(&vals_test).map(|m| m.mean).unwrap_or(0.0);
-                    let mc = SummaryMoments::from_slice(&vals_ctrl).map(|m| m.mean).unwrap_or(0.0);
-                    mt - mc
-                };
+                let fallback_est = compute_fallback_est();
                 if fallback_est.is_finite() && effective_effect != EstimationEffectSize::HedgesG {
                     contrasts.push(CummingContrast {
                         plot_group_idx: plot_idx,
