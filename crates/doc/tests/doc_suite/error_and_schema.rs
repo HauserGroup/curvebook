@@ -710,7 +710,14 @@ fn resolved_membership_tracks_units_states_and_refuses_unlike_reconciliation() {
     res_b.frozen = true;
     let m_frozen = ResolvedMembership::resolve_for_result(&res_b, &doc);
     assert_eq!(m_frozen.result_state, MembershipResultState::FrozenSnapshot);
+    assert_eq!(m_frozen.recorded_rows, None);
     assert_eq!(m_frozen.accounting.map(|a| a.analyzed), Some(3));
+    let m_b_live = {
+        let mut live = res_b.clone();
+        live.frozen = false;
+        ResolvedMembership::resolve_for_result(&live, &doc)
+    };
+    assert!(matches!(m_b_live.reconcile_counts(&m_frozen), Err(MembershipMismatch::PopulationMismatch { .. })));
 
     // Unlinked raw selection.
     let m_raw = ResolvedMembership::resolve_unlinked_data(&xy_ds, vec![0], CountingUnit::Observations);

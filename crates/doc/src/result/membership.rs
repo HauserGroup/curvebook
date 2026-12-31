@@ -195,7 +195,6 @@ impl ResolvedMembership {
         let source_ds = resolve_source_table(res, doc);
         let source_sheet_id = res.analysis.source_sheet_id.clone();
         let analyzed_columns = source_ds.map_or_else(|| res.analysis.selected_data_sets.clone(), |ds| analyzed_column_indices(ds, &res.analysis));
-        let recorded_rows = source_ds.map(|ds| ds.archetype.row_count());
         let summary_only = source_ds.is_some_and(table_is_summary_only);
 
         let result_state = match res.status {
@@ -212,6 +211,7 @@ impl ResolvedMembership {
             ResultStatus::Dirty => MembershipResultState::Stale,
             ResultStatus::Imported | ResultStatus::ImportedStale => MembershipResultState::Imported,
         };
+        let recorded_rows = if result_state == MembershipResultState::FrozenSnapshot { None } else { source_ds.map(|ds| ds.archetype.row_count()) };
 
         let accounting = match result_state {
             MembershipResultState::Current | MembershipResultState::FrozenSnapshot => res.observation_accounting().copied(),
@@ -271,6 +271,13 @@ impl ResolvedMembership {
         }
         if self.summary_only != other.summary_only {
             return Err(MembershipMismatch::PopulationMismatch { reason: "summary-only and raw tables cannot be subtracted" });
+        }
+        if self.result_state != other.result_state
+            && (self.result_state == MembershipResultState::FrozenSnapshot || other.result_state == MembershipResultState::FrozenSnapshot)
+        {
+            return Err(MembershipMismatch::PopulationMismatch {
+                reason: "cannot reconcile live counts against a frozen snapshot whose source table may have changed",
+            });
         }
         let Some(lhs) = self.accounting else {
             return Err(MembershipMismatch::AccountingUnavailable { side: "lhs", state: self.result_state });
