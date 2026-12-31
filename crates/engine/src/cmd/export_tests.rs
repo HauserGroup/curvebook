@@ -315,3 +315,55 @@ fn parse_tiff_compression_delegates_and_rewrites_pointer() {
     assert_eq!(err.details.as_ref().and_then(|d| d.get("pointer")).and_then(Value::as_str), Some("/compression"));
     assert_eq!(err.details.as_ref().and_then(|d| d.get("compression")).and_then(Value::as_str), Some("zip"));
 }
+
+#[test]
+fn cropped_and_target_width_exports_keep_uniform_scale_and_pdf_png_parity() {
+    let doc = doc_with_graph_and_layout();
+    let target_w_pt = 89.0 * 72.0 / 25.4; // 89 mm
+    let dpi = 300_u16;
+    let width_px = ((89.0 / 25.4) * f64::from(dpi)).round() as u32;
+    let typography = curvebook_text::ExportTypography::global_default();
+
+    // 1. Crop-first then uniform-scale scene matches PDF and PNG target dimensions identically.
+    let opts = crate::services::ExportSceneOptions { crop_to_content: true, crop_margin_pt: Some(4.0), target_width_pt: Some(target_w_pt) };
+    let uncropped = crate::services::compile_visual_scene_for_export_with_options(
+        &doc,
+        &SheetId::new("g1"),
+        typography,
+        &crate::services::ExportSceneOptions { crop_to_content: true, crop_margin_pt: Some(4.0), target_width_pt: None },
+    )
+    .expect("cropped unscaled");
+    let scaled = crate::services::compile_visual_scene_for_export_with_options(&doc, &SheetId::new("g1"), typography, &opts).expect("cropped scaled");
+    let s_expected = target_w_pt / uncropped.width_pt;
+    assert!((scaled.width_pt - target_w_pt).abs() < 1e-6);
+    assert!((scaled.height_pt / uncropped.height_pt - s_expected).abs() < 1e-6, "uniform aspect ratio must be preserved");
+    let (u_text, s_text) = (
+        uncropped.primitives.iter().find_map(|p| match p {
+            curvebook_chart::ScenePrimitive::Text(t) => Some(t),
+            _ => None,
+        }),
+        scaled.primitives.iter().find_map(|p| match p {
+            curvebook_chart::ScenePrimitive::Text(t) => Some(t),
+            _ => None,
+        }),
+    );
+    if let (Some(ut), Some(st)) = (u_text, s_text) {
+        assert!((st.font_size_pt / ut.font_size_pt - s_expected).abs() < 1e-6, "relative text size must scale uniformly");
+        assert!((st.anchor_pt.x / scaled.width_pt - ut.anchor_pt.x / uncropped.width_pt).abs() < 1e-6);
+        assert!((st.anchor_pt.y / scaled.height_pt - ut.anchor_pt.y / uncropped.height_pt).abs() < 1e-6);
+    }
+
+    // 2. Cropped PNG with omitted height_px preserves aspect ratio matching PDF at 89 mm.
+    let mut session = Session::from_document(doc);
+    let pdf_res = session
+        .execute("graph.exportPdf", json!({ "sheet_id": "g1", "crop_to_content": true, "crop_margin_pt": 4.0, "target_width_pt": target_w_pt }))
+        .expect("cropped pdf");
+    let png_res = session
+        .execute("graph.exportPng", json!({ "sheet_id": "g1", "width_px": width_px, "dpi": dpi, "crop_to_content": true, "crop_margin_pt": 4.0 }))
+        .expect("cropped png without height_px");
+    let pw = png_res.payload["width_px"].as_u64().expect("png width") as f64;
+    let ph = png_res.payload["height_px"].as_u64().expect("png height") as f64;
+    let pdf_w = pdf_res.payload["width_pt"].as_f64().expect("pdf width");
+    let pdf_h = pdf_res.payload["height_pt"].as_f64().expect("pdf height");
+    assert!(((pw / ph) - (pdf_w / pdf_h)).abs() < 0.01, "PNG aspect {} vs PDF aspect {}", pw / ph, pdf_w / pdf_h);
+}

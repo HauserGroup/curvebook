@@ -254,6 +254,91 @@ pub fn crop_scene_to_content_with_typography(scene: &ChartScene, margin_pt: f64,
     out
 }
 
+const fn scale_pt(p: PointPt, s: f64) -> PointPt {
+    PointPt::new(p.x * s, p.y * s)
+}
+
+const fn scale_rect(r: RectPt, s: f64) -> RectPt {
+    RectPt { x: r.x * s, y: r.y * s, width: r.width * s, height: r.height * s }
+}
+
+fn scale_path(path: &mut Path2D, s: f64) {
+    for cmd in &mut path.commands {
+        match cmd {
+            PathCmd::MoveTo(p) | PathCmd::LineTo(p) => *p = scale_pt(*p, s),
+            PathCmd::QuadTo { control, to } => {
+                *control = scale_pt(*control, s);
+                *to = scale_pt(*to, s);
+            }
+            PathCmd::CubicTo { c1, c2, to } => {
+                *c1 = scale_pt(*c1, s);
+                *c2 = scale_pt(*c2, s);
+                *to = scale_pt(*to, s);
+            }
+            PathCmd::Close => {}
+        }
+    }
+}
+
+/// Uniformly scale `scene` in both X and Y so its width equals `target_width_pt`, preserving
+/// aspect ratio, circular geometry, stroke weights, and relative text size/position across all
+/// vector and raster export backends (`FIG-A11`, `R38.42`).
+#[must_use]
+pub fn scale_scene_uniformly_to_width_pt(scene: &ChartScene, target_width_pt: f64) -> ChartScene {
+    if !target_width_pt.is_finite() || target_width_pt <= 0.0 || !scene.width_pt.is_finite() || scene.width_pt <= 0.0 {
+        return scene.clone();
+    }
+    let s = target_width_pt / scene.width_pt;
+    if !s.is_finite() || s <= 0.0 || (s - 1.0).abs() <= 1e-12 {
+        return scene.clone();
+    }
+    let mut out = scene.clone();
+    out.width_pt = target_width_pt;
+    out.height_pt = (scene.height_pt * s).max(1.0);
+    out.plot_rect_pt = scale_rect(out.plot_rect_pt, s);
+    for prim in &mut out.primitives {
+        match prim {
+            ScenePrimitive::Path { path, stroke, clip, .. } => {
+                scale_path(path, s);
+                if let Some(st) = stroke {
+                    st.width_pt *= s;
+                }
+                if let Some(c) = clip {
+                    *c = scale_rect(*c, s);
+                }
+            }
+            ScenePrimitive::Text(text) => {
+                text.anchor_pt = scale_pt(text.anchor_pt, s);
+                text.font_size_pt *= s;
+            }
+            ScenePrimitive::RasterImage(raster) => {
+                raster.bounds_pt = scale_rect(raster.bounds_pt, s);
+                if let Some(c) = &mut raster.clip {
+                    *c = scale_rect(*c, s);
+                }
+            }
+            ScenePrimitive::PushClip { rect } => {
+                *rect = scale_rect(*rect, s);
+            }
+            ScenePrimitive::PopClip | ScenePrimitive::PushGroup { .. } | ScenePrimitive::PopGroup => {}
+        }
+    }
+    for pt in &mut out.plotted_points {
+        pt.center_pt = scale_pt(pt.center_pt, s);
+        pt.radius_pt *= s;
+    }
+    for hit in &mut out.text_hit_targets {
+        hit.bounds_pt = scale_rect(hit.bounds_pt, s);
+    }
+    for layer in &mut out.raster_layers {
+        layer.bounds_pt = scale_rect(layer.bounds_pt, s);
+    }
+    for inlay in &mut out.inlay_bounds {
+        inlay.bounds_pt = scale_rect(inlay.bounds_pt, s);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use curvebook_palette::Rgba8;

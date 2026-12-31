@@ -365,47 +365,11 @@ pub const MIN_EXPORT_TARGET_WIDTH_PT: f64 = 18.0;
 /// Maximum allowed `target_width_pt` for vector width scaling.
 pub const MAX_EXPORT_TARGET_WIDTH_PT: f64 = 14_400.0;
 
-fn scale_layout_sheet_to_width_pt(layout: &curvebook_doc::LayoutSheet, target_w_pt: f64) -> Result<curvebook_doc::LayoutSheet, EngineError> {
-    let orig = layout.spec.page_size_pt();
-    if !orig.width.is_finite() || orig.width <= 0.0 || !orig.height.is_finite() || orig.height <= 0.0 {
-        return Err(EngineError::with_code(ErrorCode::BadInput, "layout page dimensions must be positive and finite"));
-    }
-    let scale = target_w_pt / orig.width;
-    if !scale.is_finite() || scale <= 0.0 {
-        return Err(EngineError::with_code(ErrorCode::BadInput, "invalid layout width scale factor"));
-    }
-    let mut scaled = layout.clone();
-    scaled.spec.width *= scale;
-    scaled.spec.height *= scale;
-    scaled.spec.row_gutter_pt *= scale;
-    scaled.spec.col_gutter_pt *= scale;
-    for item in &mut scaled.spec.items {
-        match item {
-            curvebook_doc::LayoutItem::LiveGraph { bounds_pt, .. }
-            | curvebook_doc::LayoutItem::LiveTable { bounds_pt, .. }
-            | curvebook_doc::LayoutItem::TextCallout { bounds_pt, .. } => {
-                bounds_pt.x *= scale;
-                bounds_pt.y *= scale;
-                bounds_pt.width *= scale;
-                bounds_pt.height *= scale;
-            }
-            curvebook_doc::LayoutItem::EmbeddedImage { bounds_pt, crop, .. } => {
-                bounds_pt.x *= scale;
-                bounds_pt.y *= scale;
-                bounds_pt.width *= scale;
-                bounds_pt.height *= scale;
-                crop.left_pt *= scale;
-                crop.right_pt *= scale;
-                crop.top_pt *= scale;
-                crop.bottom_pt *= scale;
-            }
-        }
-    }
-    Ok(scaled)
-}
-
 /// Compile a graph or layout sheet for export using explicit scaling and crop options without
 /// mutating `doc` (`FIG-A11`, `R38.42`).
+///
+/// Always crops to content first (when enabled) and then scales uniformly in both X and Y to
+/// `target_width_pt`, so vector and raster outputs share identical relative geometry and text size.
 ///
 /// # Errors
 /// Returns [`EngineError`] for invalid `target_width_pt` / `crop_margin_pt`, missing sheets, or
@@ -433,30 +397,9 @@ pub fn compile_visual_scene_for_export_with_options(
     }
 
     let mut scene = if let Some(graph) = doc.graph_sheet(id) {
-        let mut owned;
-        let target_graph = if let Some(tw) = scene_opts.target_width_pt {
-            let orig_w = graph.spec.canvas_size_pt.width;
-            let orig_h = graph.spec.canvas_size_pt.height;
-            if !orig_w.is_finite() || orig_w <= 0.0 || !orig_h.is_finite() || orig_h <= 0.0 {
-                return Err(EngineError::with_code(ErrorCode::BadInput, "graph canvas dimensions must be positive and finite"));
-            }
-            let target_h = (tw * (orig_h / orig_w)).max(1.0);
-            owned = graph.clone();
-            owned.spec.canvas_size_pt = curvebook_doc::SizePt::new(tw, target_h);
-            &owned
-        } else {
-            graph
-        };
-        compile_graph_for_export(target_graph, doc, &CompileOptions::default(), typography)?
+        compile_graph_for_export(graph, doc, &CompileOptions::default(), typography)?
     } else if let Some(layout) = doc.layout_sheet(id) {
-        let owned;
-        let target_layout = if let Some(tw) = scene_opts.target_width_pt {
-            owned = scale_layout_sheet_to_width_pt(layout, tw)?;
-            &owned
-        } else {
-            layout
-        };
-        let mut compiled = compile_layout_for_export(target_layout, doc, typography)?;
+        let mut compiled = compile_layout_for_export(layout, doc, typography)?;
         for issue in preflight_check_scene_with_typography(&compiled, typography) {
             if !compiled.warnings.iter().any(|w| w.code == issue.code) {
                 compiled.warnings.push(ChartWarning::new(issue.code, issue.message));
@@ -472,6 +415,9 @@ pub fn compile_visual_scene_for_export_with_options(
     if scene_opts.crop_to_content {
         let margin = scene_opts.crop_margin_pt.unwrap_or(curvebook_chart::DEFAULT_CROP_MARGIN_PT);
         scene = curvebook_chart::crop_scene_to_content_with_typography(&scene, margin, typography);
+    }
+    if let Some(tw) = scene_opts.target_width_pt {
+        scene = curvebook_chart::scale_scene_uniformly_to_width_pt(&scene, tw);
     }
     Ok(scene)
 }

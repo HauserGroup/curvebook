@@ -383,10 +383,12 @@ fn export_figure_command_and_params_at_size(
             let mut params = json!({
                 "sheet_id": sheet_id.as_str(),
                 "width_px": width_px,
-                "height_px": height_px,
                 "dpi": ef.dpi,
             });
             if let Some(obj) = params.as_object_mut() {
+                if !ef.crop_to_content {
+                    obj.insert(String::from("height_px"), json!(height_px));
+                }
                 if ef.transparent_bg {
                     obj.insert(String::from("transparent_bg"), json!(true));
                 }
@@ -405,11 +407,13 @@ fn export_figure_command_and_params_at_size(
             let mut params = json!({
                 "sheet_id": sheet_id.as_str(),
                 "width_px": width_px,
-                "height_px": height_px,
                 "dpi": ef.dpi,
                 "compression": comp,
             });
             if let Some(obj) = params.as_object_mut() {
+                if !ef.crop_to_content {
+                    obj.insert(String::from("height_px"), json!(height_px));
+                }
                 if ef.transparent_bg {
                     obj.insert(String::from("transparent_bg"), json!(true));
                 }
@@ -423,13 +427,15 @@ fn export_figure_command_and_params_at_size(
             let mut params = json!({
                 "sheet_id": sheet_id.as_str(),
                 "width_px": width_px,
-                "height_px": height_px,
                 "dpi": ef.dpi,
             });
-            if ef.color_space.eq_ignore_ascii_case("grayscale")
-                && let Some(obj) = params.as_object_mut()
-            {
-                obj.insert(String::from("grayscale"), json!(true));
+            if let Some(obj) = params.as_object_mut() {
+                if !ef.crop_to_content {
+                    obj.insert(String::from("height_px"), json!(height_px));
+                }
+                if ef.color_space.eq_ignore_ascii_case("grayscale") {
+                    obj.insert(String::from("grayscale"), json!(true));
+                }
             }
             ("export.jpg", params)
         }
@@ -924,16 +930,27 @@ fn render_export_dimensions_section(
             intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
         }
 
+        let is_svg_or_pdf = matches!(ef.format, ExportFigureFormat::Svg | ExportFigureFormat::Pdf);
+        let h_disabled = dims_disabled || is_svg_or_pdf || ef.crop_to_content;
+        let h_disabled_reason = if dims_disabled {
+            dim_disabled_reason
+        } else if ef.crop_to_content {
+            Some("Height follows the cropped content's aspect ratio")
+        } else if is_svg_or_pdf {
+            Some("Vector height follows the figure's aspect ratio from the width")
+        } else {
+            None
+        };
         let h_cfg = ScrubUnitFieldConfig {
             step_per_pt: 2.0,
             decimals: if ef.unit == "px" { 0 } else { 1 },
             allow_unit_switch: false,
-            enabled: !dims_disabled,
-            disabled_reason: dim_disabled_reason,
+            enabled: !h_disabled,
+            disabled_reason: h_disabled_reason,
             ..ScrubUnitFieldConfig::new("export.height", tr(locale, "export.height"), dim_min, dim_max)
         };
         let h_out = render_scrub_unit_field(ui, h_display, &mut state.export_height_spinner, h_cfg, tokens, meta);
-        if !dims_disabled && let Some(val) = h_out.committed_value {
+        if !h_disabled && let Some(val) = h_out.committed_value {
             let mut next = ef.clone();
             let px = match ef.unit.as_str() {
                 "mm" => (val / 25.4) * dpi_f,

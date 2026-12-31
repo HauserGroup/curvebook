@@ -644,6 +644,16 @@ pub(crate) fn exec_graph_export_png(ctx: &mut Ctx<'_>, params: ExportPngParams) 
     exec_png_with_id(ctx, "graph.exportPng", params)
 }
 
+fn raster_target_width_pt(width_px: Option<u32>, height_px: Option<u32>, dpi: Option<u16>) -> Option<f64> {
+    if height_px.is_some() {
+        return None;
+    }
+    let w_px = f64::from(width_px?);
+    let eff_dpi = f64::from(dpi.unwrap_or(300).max(1));
+    let w_pt = (w_px / eff_dpi) * 72.0;
+    (w_pt.is_finite() && (crate::services::MIN_EXPORT_TARGET_WIDTH_PT..=crate::services::MAX_EXPORT_TARGET_WIDTH_PT).contains(&w_pt)).then_some(w_pt)
+}
+
 fn exec_png_with_id(ctx: &mut Ctx<'_>, command_id: &str, params: ExportPngParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let return_bytes = params.return_bytes.unwrap_or(params.path.is_none());
@@ -659,8 +669,9 @@ fn exec_png_with_id(ctx: &mut Ctx<'_>, command_id: &str, params: ExportPngParams
         },
         strict: params.strict.unwrap_or(false),
     };
+    let target_width_pt = raster_target_width_pt(params.width_px, params.height_px, params.dpi);
     let scene_opts =
-        ExportSceneOptions { crop_to_content: params.crop_to_content.unwrap_or(false), crop_margin_pt: params.crop_margin_pt, target_width_pt: None };
+        ExportSceneOptions { crop_to_content: params.crop_to_content.unwrap_or(false), crop_margin_pt: params.crop_margin_pt, target_width_pt };
     let artifact = export_document_artifact_with_scene_options(
         ctx.session.document(),
         &req,
@@ -718,8 +729,9 @@ pub(crate) fn exec_export_tiff(ctx: &mut Ctx<'_>, params: ExportTiffParams) -> R
         },
         strict: params.strict.unwrap_or(false),
     };
+    let target_width_pt = raster_target_width_pt(params.width_px, params.height_px, params.dpi);
     let scene_opts =
-        ExportSceneOptions { crop_to_content: params.crop_to_content.unwrap_or(false), crop_margin_pt: params.crop_margin_pt, target_width_pt: None };
+        ExportSceneOptions { crop_to_content: params.crop_to_content.unwrap_or(false), crop_margin_pt: params.crop_margin_pt, target_width_pt };
     let artifact = export_document_artifact_with_scene_options(
         ctx.session.document(),
         &req,
@@ -765,8 +777,9 @@ pub(crate) fn exec_export_jpg(ctx: &mut Ctx<'_>, params: ExportJpgParams) -> Res
         },
         strict: params.strict.unwrap_or(false),
     };
+    let target_width_pt = raster_target_width_pt(params.width_px, params.height_px, params.dpi);
     let scene_opts =
-        ExportSceneOptions { crop_to_content: params.crop_to_content.unwrap_or(false), crop_margin_pt: params.crop_margin_pt, target_width_pt: None };
+        ExportSceneOptions { crop_to_content: params.crop_to_content.unwrap_or(false), crop_margin_pt: params.crop_margin_pt, target_width_pt };
     let artifact = export_document_artifact_with_scene_options(
         ctx.session.document(),
         &req,

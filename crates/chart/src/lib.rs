@@ -19,7 +19,7 @@ pub use caption::{
 };
 pub use crop::{
     CROP_MARGIN_PRESETS_PT, DEFAULT_CROP_MARGIN_PT, MAX_CROP_MARGIN_PT, crop_scene_to_content, crop_scene_to_content_with_typography,
-    scene_ink_bounds_pt, scene_ink_bounds_pt_with_typography,
+    scale_scene_uniformly_to_width_pt, scene_ink_bounds_pt, scene_ink_bounds_pt_with_typography,
 };
 pub use dirty_bounds::{DirtySceneRect, scene_dirty_bounds_pt};
 pub use figure_description::{DisplayAccountingSummary, ExactPointValue, FigureDescription, SignedSeriesGap, extract_explicit_unit};

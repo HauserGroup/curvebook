@@ -449,7 +449,8 @@ fn publication_export_89mm_crop_and_text_modes_preserve_source_sheets() {
     .unwrap();
     let svg_out_str = String::from_utf8(svg_out.bytes).unwrap();
     assert!(!svg_out_str.contains("<text"), "outlined SVG must not contain <text> elements");
-    assert!(svg_out.width_pt.unwrap() < width_89mm_pt || svg_out.height_pt.unwrap() < (width_89mm_pt * 240.0 / 360.0));
+    assert!((svg_out.width_pt.unwrap() - width_89mm_pt).abs() < 1e-3, "crop-first then uniform scale must hit exact target width");
+    assert!(svg_out.height_pt.unwrap() > 0.0);
 
     // 3. Cropped PDF & PNG & Layout SVG match recompiled cropped dimensions.
     let pdf_req = super::ExportArtifactRequest::new(
@@ -475,7 +476,7 @@ fn publication_export_89mm_crop_and_text_modes_preserve_source_sheets() {
         "test.layout.svg",
     )
     .unwrap();
-    assert!(layout_cropped.width_pt.unwrap() < width_89mm_pt);
+    assert!((layout_cropped.width_pt.unwrap() - width_89mm_pt).abs() < 1e-3, "crop-first then uniform scale must hit exact target width on layouts");
 
     // 4. Invalid target_width_pt and crop_margin_pt are rejected cleanly.
     let bad_w = super::compile_visual_scene_for_export_with_options(

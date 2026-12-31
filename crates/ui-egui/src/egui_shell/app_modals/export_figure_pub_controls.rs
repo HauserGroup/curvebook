@@ -9,7 +9,7 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::ControlEnablement;
 
-const CROP_MARGIN_OPTIONS_PT: [u8; 5] = [2, 4, 6, 8, 12];
+const CROP_MARGIN_OPTIONS_PT: [u8; 4] = [2, 4, 6, 12];
 
 /// Compute target physical width in points when the user scaled an SVG/PDF export width.
 pub(super) fn vector_target_width_pt(ef: &ExportFigureState) -> Option<f64> {
@@ -60,7 +60,7 @@ pub(super) fn render_publication_export_controls(
         tr(locale, "export.crop.to_content"),
         ef.crop_to_content,
         &enabled,
-        tr(locale, "export.crop.to_content"),
+        "Trim outer whitespace around the drawn figure ink, keeping a small even margin on all sides.",
     ) {
         let mut next = ef.clone();
         next.crop_to_content = !next.crop_to_content;
@@ -75,14 +75,12 @@ pub(super) fn render_publication_export_controls(
                     2 => "export.crop_margin.2",
                     4 => "export.crop_margin.4",
                     6 => "export.crop_margin.6",
-                    8 => "export.crop_margin.8",
                     _ => "export.crop_margin.12",
                 };
                 let lbl = match m {
                     2 => "2 pt",
                     4 => "4 pt",
                     6 => "6 pt",
-                    8 => "8 pt",
                     _ => "12 pt",
                 };
                 SegmentItem::new(wid, lbl, m, ef.crop_margin_pt == m)
@@ -110,9 +108,6 @@ pub(super) fn render_publication_export_controls(
         if let Some(outline) = picked_outline {
             let mut next = ef.clone();
             next.outline_text = outline;
-            if outline {
-                next.embed_fonts = false;
-            }
             intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
         }
 
@@ -127,7 +122,7 @@ pub(super) fn render_publication_export_controls(
                 tr(locale, "export.svg.embed_fonts"),
                 ef.embed_fonts && !ef.outline_text,
                 &emb_en,
-                tr(locale, "export.svg.embed_fonts"),
+                "Embed font outlines/subsets inside the SVG so text renders identically on systems without matching fonts.",
             ) {
                 let mut next = ef.clone();
                 next.embed_fonts = !next.embed_fonts;

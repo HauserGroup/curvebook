@@ -645,7 +645,9 @@ impl ExportFigureState {
             ExportFigureFormat::Png | ExportFigureFormat::Tiff(_) | ExportFigureFormat::Jpg => {
                 if let Some(obj) = params.as_object_mut() {
                     obj.insert(String::from("width_px"), json!(self.width_px.max(16)));
-                    obj.insert(String::from("height_px"), json!(self.height_px.max(16)));
+                    if !self.crop_to_content {
+                        obj.insert(String::from("height_px"), json!(self.height_px.max(16)));
+                    }
                     obj.insert(String::from("dpi"), json!(self.dpi.max(72)));
                     if let ExportFigureFormat::Tiff(compression) = self.format {
                         obj.insert(String::from("compression"), json!(format!("{compression:?}")));

@@ -142,4 +142,17 @@ fn svg_and_pdf_export_commands_emit_crop_text_mode_embed_fonts_and_target_width(
     assert!(pdf_params.get("embed_fonts").is_none());
     assert_eq!(pdf_params["crop_to_content"], serde_json::json!(true));
     assert!(pdf_params["target_width_pt"].as_f64().is_some());
+
+    // Cropped raster export omits height_px so cropped aspect ratio stays uniform (circular stays circular).
+    {
+        let ef = &mut app.canvas_dialogs.export_figure;
+        ef.format = crate::dialogs_canvas::ExportFigureFormat::Png;
+        ef.crop_to_content = true;
+    }
+    let (png_cmd, png_params) = export_figure_command_and_params(&app, false, &ids[0]);
+    assert_eq!(png_cmd, "graph.exportPng");
+    assert_eq!(png_params["crop_to_content"], serde_json::json!(true));
+    assert!(png_params.get("height_px").is_none(), "cropped raster export must omit height_px: {png_params}");
+    let commit = app.canvas_dialogs.export_figure.commit_intent(&ids[0]);
+    assert!(commit.params.get("height_px").is_none(), "commit_intent must omit height_px when cropped");
 }
