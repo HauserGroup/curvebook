@@ -105,8 +105,13 @@ pub(super) fn render_data_advanced_section(
                 ui,
                 tokens,
                 meta,
-                &StudioSwitchPatchSpec::new("inspector.graph.box_show_all_points", "Show all points", all_points, ctx_in.enabled)
-                    .with_tooltip("Superimpose all individual observations across the box using deterministic beeswarm placement"),
+                &StudioSwitchPatchSpec::new(
+                    "inspector.graph.box_show_all_points",
+                    tr(locale, "inspector.graph.show_all_points"),
+                    all_points,
+                    ctx_in.enabled,
+                )
+                .with_tooltip(tr(locale, "tooltip.studio.data.box_show_all_points")),
                 |next_show| {
                     if apply_all {
                         let patches: Vec<Value> = gs
@@ -191,8 +196,13 @@ pub(super) fn render_data_advanced_section(
                     ui,
                     tokens,
                     meta,
-                    &StudioSwitchPatchSpec::new("inspector.graph.violin_show_all_points", "Show all points", all_full_pts, ctx_in.enabled)
-                        .with_tooltip("Superimpose all individual observations across the full symmetric violin"),
+                    &StudioSwitchPatchSpec::new(
+                        "inspector.graph.violin_show_all_points",
+                        tr(locale, "inspector.graph.show_all_points"),
+                        all_full_pts,
+                        ctx_in.enabled,
+                    )
+                    .with_tooltip(tr(locale, "tooltip.studio.data.violin_show_all_points")),
                     |next_show| {
                         push_existing_series_field(
                             gs,
