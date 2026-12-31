@@ -24,6 +24,8 @@ mod two_group_robust;
 #[cfg(test)]
 mod categorical_tests;
 #[cfg(test)]
+mod roc_tests;
+#[cfg(test)]
 mod survival_tests;
 #[cfg(test)]
 mod tests;
