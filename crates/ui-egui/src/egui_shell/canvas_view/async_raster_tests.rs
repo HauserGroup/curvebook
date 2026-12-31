@@ -545,6 +545,7 @@ fn prune_arriving_while_render_job_in_flight_is_not_dropped_by_post_render_coale
     let snap = results.read_or_recover().expect("results");
     assert_eq!(snap.worker_applied_prune_gen, 2, "Prune drained by post-render coalesce must still run on next loop iteration");
     assert_eq!(snap.worker_kept_slots_len, 0, "kept_by_slot must be freed even when Prune arrived during an in-flight render");
+    assert!(snap.completed.is_empty(), "completed raster must not be stored for a sheet deleted while rendering");
     drop(tx);
     handle.join().expect("worker join");
 }

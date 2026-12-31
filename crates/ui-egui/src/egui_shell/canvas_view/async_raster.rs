@@ -435,7 +435,8 @@ pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterWorkerMsg>, results: 
             guard.last_render_ms = elapsed_ms;
             guard.rendered_count = guard.rendered_count.saturating_add(1);
             guard.worker_kept_slots_len = kept_by_slot.len();
-            if !superseded && sheet_still_live {
+            let still_live_now = sheet_still_live && (guard.prune_generation == 0 || guard.retained_sheets.contains(&job.req_key.sheet_id));
+            if !superseded && still_live_now {
                 guard.store_completed(job.slot_key, job.req_key, rendered, elapsed_ms);
             }
         }
