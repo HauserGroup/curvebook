@@ -352,26 +352,31 @@ pub fn kaplan_meier_rmst(
     Ok(RmstAnalysisResult { tau, tau_is_default, groups, comparisons })
 }
 
-fn km_pointwise_ci(surv: f64, se: f64, greenwood_sum: f64, z_crit: f64, log_log: bool) -> (f64, f64) {
-    if surv <= 0.0 {
-        return (0.0, 0.0);
+fn km_pointwise_ci(surv: f64, se: f64, greenwood_sum: f64, z_crit: f64, log_log: bool) -> (Option<f64>, Option<f64>) {
+    if !surv.is_finite()
+        || !se.is_finite()
+        || !greenwood_sum.is_finite()
+        || !z_crit.is_finite()
+        || surv <= 0.0
+        || surv >= 1.0
+        || se <= 0.0
+        || greenwood_sum <= 0.0
+        || z_crit <= 0.0
+    {
+        return (None, None);
     }
-    if surv >= 1.0 {
-        return (1.0, 1.0);
-    }
-    if log_log {
+    let (lo, hi) = if log_log {
         let ln_s = surv.ln();
-        if ln_s.abs() <= 1e-15 {
-            return (1.0, 1.0);
+        if !ln_s.is_finite() || ln_s.abs() <= 1e-15 {
+            return (None, None);
         }
         let se_ll = greenwood_sum.sqrt() / ln_s.abs();
         let lnl_s = (-ln_s).ln();
-        let lo = (-(lnl_s + z_crit * se_ll).exp()).exp().clamp_or_lo(0.0, 1.0);
-        let hi = (-(lnl_s - z_crit * se_ll).exp()).exp().clamp_or_lo(0.0, 1.0);
-        (lo, hi)
+        ((-(lnl_s + z_crit * se_ll).exp()).exp().clamp_or_lo(0.0, 1.0), (-(lnl_s - z_crit * se_ll).exp()).exp().clamp_or_lo(0.0, 1.0))
     } else {
         ((surv - z_crit * se).clamp_or_lo(0.0, 1.0), (surv + z_crit * se).clamp_or_lo(0.0, 1.0))
-    }
+    };
+    if lo.is_finite() && hi.is_finite() && !values_equal_within_rounding(lo, hi) { (Some(lo), Some(hi)) } else { (None, None) }
 }
 
 fn km_quantile_time(steps: &[KaplanMeierStep], target_s: f64) -> Option<f64> {
@@ -412,7 +417,9 @@ fn brookmeyer_crowley_median_ci(steps: &[KaplanMeierStep], z_crit: f64, asymmetr
             continue;
         }
         let greenwood_sum = (s.greenwood_se / s.survival).powi(2);
-        let (ci_lo, ci_hi) = km_pointwise_ci(s.survival, s.greenwood_se, greenwood_sum, z_crit, asymmetrical_log_log_ci);
+        let (Some(ci_lo), Some(ci_hi)) = km_pointwise_ci(s.survival, s.greenwood_se, greenwood_sum, z_crit, asymmetrical_log_log_ci) else {
+            continue;
+        };
         if lo_time.is_none() && ci_lo <= 0.5 + 1e-12 {
             lo_time = Some(s.time);
         }

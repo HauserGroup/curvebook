@@ -49,8 +49,8 @@ pub(super) struct KmPointStep {
     pub(super) time: f64,
     pub(super) survival: f64,
     pub(super) greenwood_se: f64,
-    ci_lower: f64,
-    ci_upper: f64,
+    ci_lower: Option<f64>,
+    ci_upper: Option<f64>,
     n_at_risk_before: usize,
 }
 
@@ -466,9 +466,11 @@ fn build_km_from_survival_table(
                 .iter()
                 .filter(|p| p.x.is_finite() && p.y.is_finite())
                 .map(|p| {
-                    let ci_lo = p.ci_lower.filter(|v| v.is_finite()).unwrap_or(p.y);
-                    let ci_hi = p.ci_upper.filter(|v| v.is_finite()).unwrap_or(p.y);
-                    let se = lookup_step_greenwood_se(&computed_steps, p.x, ci_lo, ci_hi, res.analysis.confidence_level);
+                    let (ci_lo, ci_hi) = (p.ci_lower.filter(|v| v.is_finite()), p.ci_upper.filter(|v| v.is_finite()));
+                    let se = match (ci_lo, ci_hi) {
+                        (Some(lo), Some(hi)) => lookup_step_greenwood_se(&computed_steps, p.x, lo, hi, res.analysis.confidence_level),
+                        _ => computed_steps.iter().find(|s| (s.time - p.x).abs() <= 1e-12).map_or(0.0, |s| s.greenwood_se),
+                    };
                     let at_risk = sorted_obs_times.len().saturating_sub(sorted_obs_times.partition_point(|&t| t < p.x));
                     KmPointStep { time: p.x, survival: p.y, greenwood_se: se, ci_lower: ci_lo, ci_upper: ci_hi, n_at_risk_before: at_risk }
                 })
@@ -547,7 +549,7 @@ fn compute_km_steps_result(label: &str, obs: &[curvebook_doc::SurvivalObservatio
     }
     let km = kaplan_meier_curve(label, &finite_obs, false, ConfidenceLevel::DEFAULT_95).map_err(|e| e.to_string())?;
     let mut steps = Vec::with_capacity(km.steps.len() + 1);
-    steps.push(KmPointStep { time: 0.0, survival: 1.0, greenwood_se: 0.0, ci_lower: 1.0, ci_upper: 1.0, n_at_risk_before: km.n_total });
+    steps.push(KmPointStep { time: 0.0, survival: 1.0, greenwood_se: 0.0, ci_lower: None, ci_upper: None, n_at_risk_before: km.n_total });
     for s in &km.steps {
         steps.push(KmPointStep {
             time: s.time,
@@ -679,7 +681,7 @@ fn build_km_from_cox_profile_tab(spec: &GraphSpec, tab: &ResultTab) -> Vec<KmCur
                     Some(value) if value.is_finite() => value,
                     _ => return None,
                 };
-                Some(KmPointStep { time: t, survival: s, greenwood_se: 0.0, ci_lower: s, ci_upper: s, n_at_risk_before: 0 })
+                Some(KmPointStep { time: t, survival: s, greenwood_se: 0.0, ci_lower: None, ci_upper: None, n_at_risk_before: 0 })
             })
             .collect();
         if steps.is_empty() {
@@ -727,12 +729,14 @@ fn build_km_from_result_sheet(spec: &GraphSpec, res: &ResultSheet) -> Vec<KmCurv
             .iter()
             .filter(|p| p.x.is_finite() && p.y.is_finite())
             .map(|p| {
-                let ci_lo = p.ci_lower.filter(|v| v.is_finite()).unwrap_or(p.y);
-                let ci_hi = p.ci_upper.filter(|v| v.is_finite()).unwrap_or(p.y);
+                let (ci_lo, ci_hi) = (p.ci_lower.filter(|v| v.is_finite()), p.ci_upper.filter(|v| v.is_finite()));
                 let se = find_by_schedule_time(&nar_se, p.x, |&(t, _)| t)
                     .map(|&(_, s)| s)
                     .or_else(|| (first_nar_t.is_some_and(|t0| p.x < t0 - 1e-12) && p.y >= 1.0 - 1e-12).then_some(0.0))
-                    .unwrap_or_else(|| fallback_greenwood_se_from_ci(ci_lo, ci_hi, res.analysis.confidence_level));
+                    .unwrap_or_else(|| match (ci_lo, ci_hi) {
+                        (Some(lo), Some(hi)) => fallback_greenwood_se_from_ci(lo, hi, res.analysis.confidence_level),
+                        _ => 0.0,
+                    });
                 KmPointStep {
                     time: p.x,
                     survival: p.y,
@@ -1046,7 +1050,7 @@ fn collect_km_ci_runs(
             let (Some(xa), Some(xb)) = (seg_x.map_strict(a.time.max(seg_lo)), seg_x.map_strict(b.time.min(seg_hi))) else {
                 continue;
             };
-            push_ci_run(&mut runs, &mut cur_key, &[xa, xb], map_y(a.ci_lower, a.ci_upper));
+            push_ci_run(&mut runs, &mut cur_key, &[xa, xb], a.ci_lower.zip(a.ci_upper).and_then(|(lo, hi)| map_y(lo, hi)));
         }
     } else {
         for st in &cohort.steps {
@@ -1054,7 +1058,7 @@ fn collect_km_ci_runs(
                 continue;
             }
             let Some(xs) = seg_x.map_strict(st.time) else { continue };
-            push_ci_run(&mut runs, &mut cur_key, &[xs], map_y(st.ci_lower, st.ci_upper));
+            push_ci_run(&mut runs, &mut cur_key, &[xs], st.ci_lower.zip(st.ci_upper).and_then(|(lo, hi)| map_y(lo, hi)));
         }
     }
     if let Some(last_all) = cohort.steps.last() {
@@ -1063,7 +1067,7 @@ fn collect_km_ci_runs(
             let (t0, t1) = (last_all.time.max(seg_lo), tail_hi.min(seg_hi));
             if t1 > t0
                 && let (Some(xa), Some(xb)) = (seg_x.map_strict(t0), seg_x.map_strict(t1))
-                && let Some(ys) = map_y(last_all.ci_lower, last_all.ci_upper)
+                && let Some(ys) = last_all.ci_lower.zip(last_all.ci_upper).and_then(|(lo, hi)| map_y(lo, hi))
             {
                 let continues_run = cur_key == Some((ys.0, ys.2)) && !runs.is_empty();
                 let xs: &[f64] = if cohort.staircase || !continues_run { &[xa, xb] } else { &[xb] };

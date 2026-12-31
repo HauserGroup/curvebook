@@ -314,3 +314,115 @@ fn f58_km_validates_control_column_and_selected_pairs_when_active_cohorts_drop_b
     .expect_err("excluded control cohort must fail even when only 1 cohort remains");
     assert!(matches!(err_one, StatsError::InvalidParameter { name: "control_column", value } if (value - 2.0).abs() < 1e-12), "{err_one:?}");
 }
+
+#[test]
+fn km_boundary_steps_omit_pointwise_cis_and_match_r_survfit_on_interior() {
+    use curvebook_doc::{CiBound, SurvivalObservation, SurvivalStatus};
+    use curvebook_math::ConfidenceLevel;
+    use curvebook_stats_survival::survival::kaplan_meier_curve;
+    use curvebook_testkit::oracle::CaseFile;
+
+    let oracles = CaseFile::from_json_str(
+        "crates/stats-survival/tests/oracles/km_boundary_and_interior.json",
+        include_str!("../oracles/km_boundary_and_interior.json"),
+    )
+    .expect("valid R survfit KM boundary/interior oracle");
+    let cid = "km_leading_censor_ties_and_final_zero_ci95";
+    let case = oracles.case(cid).expect("oracle case");
+    let times = case.input_f64_vec(&oracles.file, "times").expect("times");
+    let events: Vec<bool> =
+        case.input_value(&oracles.file, "events").expect("events").as_array().expect("array").iter().map(|v| v.as_bool().expect("bool")).collect();
+    let obs: Vec<SurvivalObservation> = times
+        .iter()
+        .zip(events.iter())
+        .enumerate()
+        .map(|(row, (&time, &ev))| SurvivalObservation { row, time, status: if ev { SurvivalStatus::Event } else { SurvivalStatus::Censored } })
+        .collect();
+    let pairs: Vec<(f64, bool)> = times.iter().copied().zip(events.iter().copied()).collect();
+
+    for log_log in [true, false] {
+        let km = kaplan_meier_curve("Cohort", &obs, log_log, ConfidenceLevel::DEFAULT_95).expect("km curve");
+        assert_eq!(km.steps.len(), 10, "leading censor + 8 interior (incl. censoring-only and tied) + final zero");
+
+        // Boundary S(t) = 1.0 (leading censor) and S(t) = 0.0 (final event) MUST serialize null, never [1, 1] or [0, 0].
+        let first = &km.steps[0];
+        let last = km.steps.last().expect("final step");
+        assert_eq!(first.survival, 1.0);
+        assert_eq!(last.survival, 0.0);
+        for (name, step) in [("leading S=1", first), ("final S=0", last)] {
+            assert_eq!(
+                (step.ci_lower, step.ci_upper),
+                (None, None),
+                "log_log={log_log} {name} must omit pointwise CI as None, got ({:?}, {:?})",
+                step.ci_lower,
+                step.ci_upper
+            );
+        }
+
+        // Interior steps (0 < S(t) < 1) match independent R 4.6.1 survival::survfit oracle exactly.
+        let int_steps = &km.steps[1..9];
+        let int_times: Vec<f64> = int_steps.iter().map(|s| s.time).collect();
+        let int_surv: Vec<f64> = int_steps.iter().map(|s| s.survival).collect();
+        let int_se: Vec<f64> = int_steps.iter().map(|s| s.greenwood_se).collect();
+        let int_lo: Vec<f64> = int_steps.iter().map(|s| s.ci_lower.expect("interior finite lower")).collect();
+        let int_hi: Vec<f64> = int_steps.iter().map(|s| s.ci_upper.expect("interior finite upper")).collect();
+        oracles.assert_assertion(cid, "interior_times", int_times);
+        oracles.assert_assertion(cid, "interior_survival", int_surv);
+        oracles.assert_assertion(cid, "interior_greenwood_se", int_se);
+        if log_log {
+            oracles.assert_assertion(cid, "interior_loglog_lower", int_lo);
+            oracles.assert_assertion(cid, "interior_loglog_upper", int_hi);
+        } else {
+            oracles.assert_assertion(cid, "interior_plain_lower", int_lo);
+            oracles.assert_assertion(cid, "interior_plain_upper", int_hi);
+        }
+
+        // Censoring-only interior step at t=10 leaves S, SE, and CIs identical to t=8 while dropping next risk set.
+        assert_eq!(km.steps[5].n_events, 0);
+        assert_eq!(km.steps[5].n_censored, 1);
+        assert_eq!(km.steps[5].survival, km.steps[4].survival);
+        assert_eq!(km.steps[5].greenwood_se, km.steps[4].greenwood_se);
+        assert_eq!(km.steps[6].n_at_risk, km.steps[5].n_at_risk - 1);
+    }
+
+    // All-censored cohort: S(t) = 1.0 everywhere, pointwise CIs omitted, median undefined.
+    let all_cens_obs: Vec<SurvivalObservation> = [2.0, 5.0, 9.0, 14.0]
+        .into_iter()
+        .enumerate()
+        .map(|(row, time)| SurvivalObservation { row, time, status: SurvivalStatus::Censored })
+        .collect();
+    let km_cens = kaplan_meier_curve("AllCens", &all_cens_obs, true, ConfidenceLevel::DEFAULT_95).expect("all-censored km");
+    assert_eq!(km_cens.median_survival, None);
+    assert_eq!(km_cens.median_ci, (None, None));
+    for s in &km_cens.steps {
+        assert_eq!(s.survival, 1.0);
+        assert_eq!((s.ci_lower, s.ci_upper), (None, None), "all-censored step must omit CI");
+    }
+
+    // Rendered ResultSheet (number-at-risk table + fitted_curves overlay) marks boundary CIs unavailable with SP10.3 footnote.
+    let sheet = survival_sheet("km-boundary-sheet", &[("Cohort", &pairs)]);
+    let rs = run_kind(&sheet, km_default_kind()).expect("km result sheet");
+    let nar = tab_by_id(&rs, "number-at-risk");
+    assert_eq!(nar.rows[0][5], ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable });
+    assert_eq!(nar.rows[9][5], ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable });
+    for row in &nar.rows[1..9] {
+        assert!(
+            matches!(row[5], ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), upper: CiBound::Finite(_) }),
+            "interior row must preserve finite CI, got {:?}",
+            row[5]
+        );
+    }
+    assert!(
+        nar.footnotes.iter().any(|f| f.contains("S(t) = 1") && f.contains("S(t) = 0") && f.contains("indeterminate")),
+        "SP10.3 footnote must explain both zero-variance S(t)=1 and indeterminate S(t)=0 boundaries: {:?}",
+        nar.footnotes
+    );
+    let curve = &rs.fitted_curves[0];
+    assert!(curve.points[0].ci_lower.is_none() && curve.points[0].ci_upper.is_none());
+    assert!(curve.points[1].ci_lower.is_none() && curve.points[1].ci_upper.is_none());
+    assert!(curve.points.last().expect("final overlay").ci_lower.is_none());
+    assert!(curve.points.last().expect("final overlay").ci_upper.is_none());
+    for pt in &curve.points[2..10] {
+        assert!(pt.ci_lower.is_some() && pt.ci_upper.is_some(), "interior overlay must keep finite CI: {pt:?}");
+    }
+}

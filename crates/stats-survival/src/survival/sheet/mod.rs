@@ -330,7 +330,10 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
                 let mut curve_pts = Vec::with_capacity(km.steps.len() + 1);
                 curve_pts.push(CurveSamplePoint { x: 0.0, y: 1.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None });
                 for s in &km.steps {
-                    let (ci_lower, ci_upper) = non_degenerate_overlay_ci(s.greenwood_se, s.ci_lower, s.ci_upper);
+                    let (ci_lower, ci_upper) = match (s.ci_lower, s.ci_upper) {
+                        (Some(lo), Some(hi)) => non_degenerate_overlay_ci(s.greenwood_se, lo, hi),
+                        _ => (None, None),
+                    };
                     curve_pts.push(CurveSamplePoint { x: s.time, y: s.survival, ci_lower, ci_upper, pred_lower: None, pred_upper: None });
                 }
                 out.fitted_curves.push(FittedCurveOverlay {
@@ -388,7 +391,12 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             let mut nar_unavail_ci = false;
             for km in &km_results {
                 for s in &km.steps {
-                    let ci_display = non_degenerate_ci_cell(s.greenwood_se, s.ci_lower, s.ci_upper);
+                    let ci_display = match (s.ci_lower, s.ci_upper) {
+                        (Some(lo), Some(hi)) => non_degenerate_ci_cell(s.greenwood_se, lo, hi),
+                        _ => {
+                            ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Unavailable, upper: curvebook_doc::CiBound::Unavailable }
+                        }
+                    };
                     if matches!(ci_display, ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Unavailable, .. }) {
                         nar_unavail_ci = true;
                     }
@@ -407,7 +415,7 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             }
             if nar_unavail_ci {
                 nar_tab.push_footnote(
-                    "Pointwise Greenwood confidence intervals are marked unavailable at steps with zero standard error (e.g., S(t) = 1 before any event or S(t) = 0 after the final failure).",
+                    "Pointwise Greenwood confidence intervals are marked unavailable when undefined or degenerate at boundaries (S(t) = 1 before any event, where Greenwood variance is zero; S(t) = 0 after the risk set drops to zero, where the final Greenwood term is indeterminate; or when bounds collapse within rounding).",
                 );
             }
             out.tabs.push(nar_tab.build());
