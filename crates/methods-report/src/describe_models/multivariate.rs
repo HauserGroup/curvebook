@@ -527,13 +527,15 @@ pub(crate) fn describe_multivariate(s: &MultivariateSpec, res: &ResultSheet, sou
                 ""
             };
             let conf_pct = format_exact_float(res.analysis.confidence_level.percent());
+            let has_ci_tab = res.tabs.iter().any(|t| t.id == "corr-matrix-ci");
             let ci_clause = match resolved {
-                CorrelationMethod::Pearson => format!(
+                CorrelationMethod::Pearson if has_ci_tab => format!(
                     " Marginal (unadjusted) {conf_pct}% confidence intervals were computed via Fisher's (1921) z-transform and omitted when n < 4 or |r| = 1."
                 ),
-                CorrelationMethod::Spearman => format!(
+                CorrelationMethod::Spearman if has_ci_tab => format!(
                     " Marginal (unadjusted) {conf_pct}% confidence intervals were computed via the Bonett-Wright (2000) variance-stabilized Fisher-z transform and omitted when n < 4 or |rho| = 1."
                 ),
+                CorrelationMethod::Pearson | CorrelationMethod::Spearman => String::new(),
                 CorrelationMethod::KendallTauB => String::from(" Confidence intervals were not computed for Kendall's tau-b."),
             };
             let const_note = res
@@ -677,6 +679,16 @@ mod tests {
             ),
             remediation: None,
         });
+        let ci_tab = curvebook_doc::ResultTab {
+            id: String::from("corr-matrix-ci"),
+            title: String::from("Confidence Intervals"),
+            kind: curvebook_doc::ResultTabKind::ParametersAndConfidenceIntervals,
+            column_headers: Vec::new(),
+            row_labels: Vec::new(),
+            rows: Vec::new(),
+            footnotes: Vec::new(),
+        };
+        rs.tabs.push(ci_tab.clone());
         let txt_sp = text_of(&describe_multivariate(&mv_sp, &rs, None));
         assert!(txt_sp.contains("Bonett-Wright (2000)"), "{txt_sp}");
         assert!(txt_sp.contains("99.9%"), "{txt_sp}");
@@ -684,9 +696,16 @@ mod tests {
         assert!(txt_sp.contains("Marginal (unadjusted)"), "{txt_sp}");
         assert!(txt_sp.contains("FlatCol"), "{txt_sp}");
 
+        // Without the corr-matrix-ci tab (e.g. legacy result sheets), omit the marginal CI sentence.
+        let mut rs_no_ci = rs.clone();
+        rs_no_ci.tabs.clear();
+        let txt_no_ci = text_of(&describe_multivariate(&mv_sp, &rs_no_ci, None));
+        assert!(!txt_no_ci.contains("Marginal (unadjusted)") && !txt_no_ci.contains("Bonett-Wright"), "{txt_no_ci}");
+
         let mv_p = MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: Some(CorrelationMethod::Pearson) };
         let spec_p = AnalysisSpec::new(SheetId::new("r-p"), SheetId::new("d"), AnalysisKind::Multivariate(mv_p.clone()))?;
-        let rs_p = ResultSheet::new(spec_p)?;
+        let mut rs_p = ResultSheet::new(spec_p)?;
+        rs_p.tabs.push(ci_tab);
         let txt_p = text_of(&describe_multivariate(&mv_p, &rs_p, None));
         assert!(txt_p.contains("Fisher's (1921) z-transform"), "{txt_p}");
         assert!(txt_p.contains("|r| = 1"), "{txt_p}");
