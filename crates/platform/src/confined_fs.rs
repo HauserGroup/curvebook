@@ -8,24 +8,31 @@ use std::fs::{File, Metadata};
 use std::io::{ErrorKind, Write};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use cap_std::ambient_authority;
-use cap_std::fs::{Dir as CapDir, Metadata as CapMetadata, OpenOptions as CapOpenOptions, Permissions as CapPermissions};
+use cap_std::fs::{Dir as CapDir, OpenOptions as CapOpenOptions, Permissions as CapPermissions};
 #[cfg(unix)]
 use cap_std::fs::{MetadataExt as CapMetadataExt, OpenOptionsExt as CapOpenOptionsExt};
 
 use crate::PlatformError;
 use crate::fs::{
     AtomicWriteGuard, DEFAULT_STALE_TEMP_MAX_AGE, FileFingerprint, FileIdentity, MAX_AUTO_SWEEP_DIR_ENTRIES, acquire_path_write_lock,
-    check_dir_sync_result, create_unique_sibling_temp_with, fingerprint_open_file, is_pid_alive, keep_permissions_result, read_bounded_to_end,
+    check_dir_sync_result, create_unique_sibling_temp_with, fingerprint_open_file, is_pid_alive, read_bounded_to_end, remove_file_resilient,
     retry_windows_sharing, sanitize_sibling_stem, sanitize_temp_tag, should_remove_stale_temp, should_run_auto_sweep, stale_temp_candidate_pid,
     sync_file_best_effort, validate_regular_file_meta,
 };
 #[cfg(unix)]
 use crate::fs::{unix_o_nofollow, unix_o_nonblock};
-use crate::sha256::sha256_bytes;
+
+mod staged;
+pub use staged::StagedConfinedSibling;
+use staged::{
+    cap_file_identity_from_meta, cap_system_time_to_std, fingerprint_from_cap_meta_and_bytes, is_cur_dir_only,
+    preserve_confined_permissions_best_effort, validate_cap_regular_file_meta,
+};
+pub(crate) use staged::{is_escape_io_error, validate_relative_subpath};
 
 /// Opaque file permissions captured from a [`ConfinedDir`] entry so callers outside
 /// `curvebook-platform` can preserve permissions across staged writes without depending on `cap-std`.
@@ -80,10 +87,9 @@ impl ConfinedDir {
         if !meta.is_dir() {
             return Err(PlatformError::InvalidPath { reason: format!("path `{}` must be a directory", path.display()) });
         }
-        let canonical_root = std::fs::canonicalize(path)
-            .map_err(|err| PlatformError::Io { context: format!("canonicalize directory `{}`", path.display()), message: err.to_string() })?;
+        let canonical_root = std::fs::canonicalize(path).map_err(|err| io_err(format!("canonicalize directory `{}`", path.display()), &err))?;
         let dir = CapDir::open_ambient_dir(&canonical_root, ambient_authority())
-            .map_err(|err| PlatformError::Io { context: format!("open directory `{}`", canonical_root.display()), message: err.to_string() })?;
+            .map_err(|err| io_err(format!("open directory `{}`", canonical_root.display()), &err))?;
         Ok(Self { dir, display_root: canonical_root })
     }
 
@@ -96,13 +102,10 @@ impl ConfinedDir {
         match std::fs::symlink_metadata(path) {
             Ok(_) => Self::open_ambient(path),
             Err(err) if err.kind() == ErrorKind::NotFound => {
-                std::fs::create_dir_all(path).map_err(|create_err| PlatformError::Io {
-                    context: format!("create directory `{}`", path.display()),
-                    message: create_err.to_string(),
-                })?;
+                std::fs::create_dir_all(path).map_err(|err| io_err(format!("create directory `{}`", path.display()), &err))?;
                 Self::open_ambient(path)
             }
-            Err(err) => Err(PlatformError::Io { context: format!("inspect directory `{}`", path.display()), message: err.to_string() }),
+            Err(err) => Err(io_err(format!("inspect directory `{}`", path.display()), &err)),
         }
     }
 
@@ -111,10 +114,7 @@ impl ConfinedDir {
     /// # Errors
     /// Returns [`PlatformError::Io`] if duplicating the handle fails.
     pub fn try_clone(&self) -> Result<Self, PlatformError> {
-        let cloned = self.dir.try_clone().map_err(|err| PlatformError::Io {
-            context: format!("clone directory handle `{}`", self.display_root.display()),
-            message: err.to_string(),
-        })?;
+        let cloned = self.dir.try_clone().map_err(|err| io_err(format!("clone directory handle `{}`", self.display_root.display()), &err))?;
         Ok(Self { dir: cloned, display_root: self.display_root.clone() })
     }
 
@@ -254,13 +254,7 @@ impl ConfinedDir {
     /// Returns [`PlatformError::PathEscape`], [`PlatformError::InvalidPath`],
     /// [`PlatformError::FileTooLarge`], or [`PlatformError::Io`].
     pub fn read_regular_file_bytes(&self, rel: &Path, max_bytes: usize) -> Result<Vec<u8>, PlatformError> {
-        let Some((bytes, _)) = self.read_regular_file_inner(rel, max_bytes, false)? else {
-            return Err(PlatformError::Io {
-                context: format!("inspect file `{}`", self.display_root.join(rel).display()),
-                message: String::from("file not found"),
-            });
-        };
-        Ok(bytes)
+        self.read_regular_file_bytes_with_fingerprint(rel, max_bytes).map(|(bytes, _)| bytes)
     }
 
     /// Read all bytes from an existing regular file at `rel` strictly beneath this handle and
@@ -375,15 +369,9 @@ impl ConfinedDir {
         expected_dev_ino: Option<(u64, u64)>,
         label: &str,
     ) -> Result<(), PlatformError> {
-        let cloned = self.dir.try_clone().map_err(|err| PlatformError::Io {
-            context: format!("inspect open {label} `{}`", self.display_root.display()),
-            message: err.to_string(),
-        })?;
+        let cloned = self.dir.try_clone().map_err(|err| io_err(format!("inspect open {label} `{}`", self.display_root.display()), &err))?;
         let std_file = cloned.into_std_file();
-        let meta = std_file.metadata().map_err(|err| PlatformError::Io {
-            context: format!("inspect open {label} `{}`", self.display_root.display()),
-            message: err.to_string(),
-        })?;
+        let meta = std_file.metadata().map_err(|err| io_err(format!("inspect open {label} `{}`", self.display_root.display()), &err))?;
         if !meta.is_dir() {
             return Err(PlatformError::InvalidPath { reason: format!("refusing unsafe non-directory {label} `{}`", self.display_root.display()) });
         }
@@ -412,28 +400,31 @@ impl ConfinedDir {
     /// directory handle, returning both the open writable [`File`] and armed cleanup/rename guard
     /// (`CB-305`).
     pub(crate) fn stage_private_sibling_empty(&self, target_name: &OsStr) -> Result<(File, StagedConfinedSibling), PlatformError> {
+        let parent_clone = self.try_clone()?;
         let stem = sanitize_sibling_stem(Path::new(target_name));
         let (cap_file, staged_name) = self.create_unique_sibling_temp(&stem, "tmp", true)?;
-        let parent_clone = self.try_clone()?;
-        let staged = StagedConfinedSibling { parent: parent_clone, file_name: staged_name, armed: true };
+        let staged = StagedConfinedSibling::new(parent_clone, staged_name);
         Ok((cap_file.into_std(), staged))
     }
 
-    /// Open or create a private regular advisory lockfile strictly beneath this directory handle,
-    /// refusing pre-existing or raced symlinks, non-regular entries, wrong UID, or permissive modes
-    /// (`CB-304`).
-    pub(crate) fn open_lock_file(&self, file_name: &str) -> Result<File, PlatformError> {
+    /// Open (or optionally create) a private regular advisory lockfile strictly beneath this
+    /// directory handle, refusing pre-existing or raced symlinks, non-regular entries, wrong UID,
+    /// or permissive modes (`CB-304`).
+    pub(crate) fn open_lock_file(&self, file_name: &str, create: bool) -> Result<Option<File>, PlatformError> {
         let clean = validate_relative_subpath(Path::new(file_name), &self.display_root, false)?;
         let display_path = self.display_root.join(&clean);
-        if let Some(meta) = self.symlink_metadata_if_exists(&clean)?
-            && (meta.is_symlink || !meta.is_file)
-        {
-            return Err(PlatformError::InvalidPath {
-                reason: format!("refusing unsafe symlink or non-regular write lock file `{}`", display_path.display()),
-            });
+        match self.symlink_metadata_if_exists(&clean)? {
+            Some(meta) if meta.is_symlink || !meta.is_file => {
+                return Err(PlatformError::InvalidPath {
+                    reason: format!("refusing unsafe symlink or non-regular write lock file `{}`", display_path.display()),
+                });
+            }
+            Some(_) => {}
+            None if !create => return Ok(None),
+            None => {}
         }
         let mut opts = CapOpenOptions::new();
-        opts.create(true).read(true).write(true).truncate(false);
+        opts.create(create).read(true).write(true).truncate(false);
         #[cfg(unix)]
         {
             opts.mode(0o600);
@@ -441,18 +432,20 @@ impl ConfinedDir {
                 opts.custom_flags(flag);
             }
         }
-        let cap_file = self.dir.open_with(&clean, &opts).map_err(|err| {
-            if is_escape_io_error(&err) || crate::fs::is_unix_eloop(&err) {
-                PlatformError::InvalidPath { reason: format!("refusing unsafe symlink or escaping write lock file `{}`", display_path.display()) }
-            } else {
-                PlatformError::Io { context: format!("open write lock file `{}`", display_path.display()), message: err.to_string() }
+        let cap_file = match self.dir.open_with(&clean, &opts) {
+            Ok(file) => file,
+            Err(err) if !create && err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) if is_escape_io_error(&err) || crate::fs::is_unix_eloop(&err) => {
+                return Err(PlatformError::InvalidPath {
+                    reason: format!("refusing unsafe symlink or escaping write lock file `{}`", display_path.display()),
+                });
             }
-        })?;
+            Err(err) => {
+                return Err(PlatformError::Io { context: format!("open write lock file `{}`", display_path.display()), message: err.to_string() });
+            }
+        };
         let std_file = cap_file.into_std();
-        let fmeta = std_file.metadata().map_err(|err| PlatformError::Io {
-            context: format!("inspect write lock file `{}`", display_path.display()),
-            message: err.to_string(),
-        })?;
+        let fmeta = std_file.metadata().map_err(|err| io_err(format!("inspect write lock file `{}`", display_path.display()), &err))?;
         if !fmeta.file_type().is_file() {
             return Err(PlatformError::InvalidPath { reason: format!("refusing non-regular write lock file `{}`", display_path.display()) });
         }
@@ -476,7 +469,7 @@ impl ConfinedDir {
                 reason: format!("refusing symlink or reparse-point write lock file `{}`", display_path.display()),
             });
         }
-        Ok(std_file)
+        Ok(Some(std_file))
     }
 
     /// Open or create a regular file at `rel` strictly beneath this directory handle for appending
@@ -537,10 +530,7 @@ impl ConfinedDir {
             }
         })?;
         let std_file = cap_file.into_std();
-        let fmeta = std_file.metadata().map_err(|err| PlatformError::Io {
-            context: format!("inspect open {label} target `{}`", display_path.display()),
-            message: err.to_string(),
-        })?;
+        let fmeta = std_file.metadata().map_err(|err| io_err(format!("inspect open {label} target `{}`", display_path.display()), &err))?;
         if !fmeta.file_type().is_file() {
             return Err(PlatformError::InvalidPath { reason: format!("refusing non-regular {label} target `{}`", display_path.display()) });
         }
@@ -578,38 +568,27 @@ impl ConfinedDir {
         bytes: &[u8],
         existing_perms: Option<ConfinedPermissions>,
     ) -> Result<StagedConfinedSibling, PlatformError> {
+        let parent_clone = self.try_clone()?;
         let stem = sanitize_sibling_stem(Path::new(target_name));
         let safe_tag = sanitize_temp_tag(tag);
-        let (cap_file, staged_name) = self.create_unique_sibling_temp(&stem, &safe_tag, existing_perms.is_some())?;
-        let parent_clone = self.try_clone()?;
-        let staged = StagedConfinedSibling { parent: parent_clone, file_name: staged_name, armed: true };
-        let display_staged = staged.display_path();
-
-        let std_file = {
-            if let Some(perms) = existing_perms {
-                // Keep cap_file open to apply permissions via the handle before converting to std::fs::File.
+        let staged;
+        {
+            let (cap_file, staged_name) = self.create_unique_sibling_temp(&stem, &safe_tag, existing_perms.is_some())?;
+            staged = StagedConfinedSibling::new(parent_clone, staged_name);
+            let display_staged = staged.display_path();
+            let std_file = if let Some(perms) = existing_perms {
                 let mut f = cap_file;
-                f.write_all(bytes).map_err(|err| PlatformError::Io {
-                    context: format!("write temp file `{}`", display_staged.display()),
-                    message: err.to_string(),
-                })?;
-                preserve_confined_permissions_best_effort(&f, perms.0).map_err(|err| PlatformError::Io {
-                    context: format!("set permissions on temp file `{}`", display_staged.display()),
-                    message: err.to_string(),
-                })?;
+                f.write_all(bytes).map_err(|err| io_err(format!("write temp file `{}`", display_staged.display()), &err))?;
+                preserve_confined_permissions_best_effort(&f, perms.0)
+                    .map_err(|err| io_err(format!("set permissions on temp file `{}`", display_staged.display()), &err))?;
                 f.into_std()
             } else {
                 let mut f = cap_file.into_std();
-                f.write_all(bytes).map_err(|err| PlatformError::Io {
-                    context: format!("write temp file `{}`", display_staged.display()),
-                    message: err.to_string(),
-                })?;
+                f.write_all(bytes).map_err(|err| io_err(format!("write temp file `{}`", display_staged.display()), &err))?;
                 f
-            }
-        };
-        sync_file_best_effort(&std_file)
-            .map_err(|err| PlatformError::Io { context: format!("sync temp file `{}`", display_staged.display()), message: err.to_string() })?;
-        drop(std_file);
+            };
+            sync_file_best_effort(&std_file).map_err(|err| io_err(format!("sync temp file `{}`", display_staged.display()), &err))?;
+        }
         Ok(staged)
     }
 
@@ -691,7 +670,22 @@ impl ConfinedDir {
             return Err(PlatformError::ModifiedExternally { path: display_target.display().to_string() });
         }
 
-        let staged = parent_dir.write_staged_sibling(&target_name, "tmp", bytes, existing_perms)?;
+        #[cfg(windows)]
+        let (stage_perms, restore_ro) = if !guard.refuse_readonly && existing_perms.as_ref().is_some_and(ConfinedPermissions::readonly) {
+            (
+                existing_perms.map(|mut p| {
+                    p.0.set_readonly(false);
+                    p
+                }),
+                true,
+            )
+        } else {
+            (existing_perms, false)
+        };
+        #[cfg(not(windows))]
+        let stage_perms = existing_perms;
+
+        let staged = parent_dir.write_staged_sibling(&target_name, "tmp", bytes, stage_perms)?;
         let staged_display = staged.display_path();
         if had_existing && guard.preserve_os_metadata {
             crate::fs::preserve_macos_metadata_best_effort(&display_target, &staged_display);
@@ -701,6 +695,7 @@ impl ConfinedDir {
             .map_err(|err| PlatformError::Io { context: format!("pre-rename hook for `{}`", display_target.display()), message: err.to_string() })?;
 
         let _write_lock = acquire_path_write_lock(&display_target)?;
+        let mut target_was_readonly = false;
         if let Some(lmeta) = parent_dir.symlink_metadata_if_exists(target_name_path)? {
             if lmeta.is_symlink {
                 return Err(PlatformError::PathEscape {
@@ -713,7 +708,8 @@ impl ConfinedDir {
                     reason: format!("target path `{}` exists and is not a regular file", display_target.display()),
                 });
             }
-            if guard.refuse_readonly && lmeta.permissions.readonly() {
+            target_was_readonly = lmeta.permissions.readonly();
+            if guard.refuse_readonly && target_was_readonly {
                 return Err(PlatformError::ReadOnlyTarget { path: display_target.display().to_string() });
             }
         }
@@ -723,15 +719,31 @@ impl ConfinedDir {
             return Err(PlatformError::ModifiedExternally { path: display_target.display().to_string() });
         }
 
-        staged.persist_to(&target_name)?;
+        #[cfg(windows)]
+        {
+            let cleared_ro = !guard.refuse_readonly && target_was_readonly && parent_dir.set_entry_readonly_best_effort(target_name_path, false);
+            if let Err(err) = staged.persist_to(&target_name) {
+                if cleared_ro {
+                    let _ = parent_dir.set_entry_readonly_best_effort(target_name_path, true);
+                }
+                return Err(err);
+            }
+            if restore_ro || cleared_ro {
+                let _ = parent_dir.set_entry_readonly_best_effort(target_name_path, true);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = target_was_readonly;
+            staged.persist_to(&target_name)?;
+        }
         let dir_sync_result = parent_dir.sync_all();
         let post_meta_result =
             parent_dir.dir.symlink_metadata(target_name_path).map_err(|err| parent_dir.map_err(&err, "inspect saved file", target_name_path));
         drop(_write_lock);
 
         if should_run_auto_sweep(&parent_dir.display_root) {
-            let stem = sanitize_sibling_stem(target_name_path);
-            let _ = parent_dir.sweep_stale_temp_files_inner(Some(&stem), DEFAULT_STALE_TEMP_MAX_AGE, MAX_AUTO_SWEEP_DIR_ENTRIES);
+            let _ = parent_dir.sweep_stale_temp_files_inner(None, DEFAULT_STALE_TEMP_MAX_AGE, MAX_AUTO_SWEEP_DIR_ENTRIES);
         }
         Ok(crate::fs::finalize_after_rename_outcome(&display_target, bytes, dir_sync_result, post_meta_result, fingerprint_from_cap_meta_and_bytes))
     }
@@ -766,6 +778,20 @@ impl ConfinedDir {
     pub fn remove_file(&self, rel: &Path) -> Result<(), PlatformError> {
         let clean = validate_relative_subpath(rel, &self.display_root, false)?;
         self.dir.remove_file(&clean).map_err(|err| self.map_err(&err, "remove file", &clean))
+    }
+
+    /// Remove a regular file or symlink at `rel` if present, returning `Ok(true)` if removed or
+    /// `Ok(false)` when already absent (`ErrorKind::NotFound`).
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::PathEscape`] or [`PlatformError::Io`].
+    pub fn remove_file_if_exists(&self, rel: &Path) -> Result<bool, PlatformError> {
+        let clean = validate_relative_subpath(rel, &self.display_root, false)?;
+        match self.dir.remove_file(&clean) {
+            Ok(()) => Ok(true),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(self.map_err(&err, "remove file", &clean)),
+        }
     }
 
     /// Remove an empty directory at `rel` strictly beneath this directory handle.
@@ -812,16 +838,10 @@ impl ConfinedDir {
     /// # Errors
     /// Returns [`PlatformError::Io`] if reading the directory fails.
     pub fn list_entry_names(&self) -> Result<Vec<std::ffi::OsString>, PlatformError> {
-        let entries = self
-            .dir
-            .entries()
-            .map_err(|err| PlatformError::Io { context: format!("read directory `{}`", self.display_root.display()), message: err.to_string() })?;
+        let entries = self.dir.entries().map_err(|err| io_err(format!("read directory `{}`", self.display_root.display()), &err))?;
         let mut names = Vec::new();
         for entry in entries {
-            let entry = entry.map_err(|err| PlatformError::Io {
-                context: format!("inspect directory entry in `{}`", self.display_root.display()),
-                message: err.to_string(),
-            })?;
+            let entry = entry.map_err(|err| io_err(format!("inspect directory entry in `{}`", self.display_root.display()), &err))?;
             names.push(entry.file_name());
         }
         Ok(names)
@@ -839,11 +859,18 @@ impl ConfinedDir {
         opts.write(true).create_new(true);
         #[cfg(unix)]
         opts.mode(0o644);
-        let mut file = self.dir.open_with(&clean, &opts).map_err(|err| self.map_err(&err, "create file", &clean))?.into_std();
-        file.write_all(bytes)
-            .map_err(|err| PlatformError::Io { context: format!("write file `{}`", display_path.display()), message: err.to_string() })?;
-        sync_file_best_effort(&file)
-            .map_err(|err| PlatformError::Io { context: format!("sync file `{}`", display_path.display()), message: err.to_string() })?;
+        let mut cleanup = std::mem::DropGuard::new(None::<&Path>, |target| {
+            if let Some(p) = target {
+                let _ = self.remove_entry_resilient(p);
+            }
+        });
+        {
+            let mut file = self.dir.open_with(&clean, &opts).map_err(|err| self.map_err(&err, "create file", &clean))?.into_std();
+            *cleanup = Some(&clean);
+            file.write_all(bytes).map_err(|err| io_err(format!("write file `{}`", display_path.display()), &err))?;
+            sync_file_best_effort(&file).map_err(|err| io_err(format!("sync file `{}`", display_path.display()), &err))?;
+        }
+        *cleanup = None;
         Ok(())
     }
 
@@ -948,9 +975,7 @@ impl ConfinedDir {
             Err(err) => return Err(self.map_err(&err, "open file", clean)),
         };
         let std_file = cap_file.into_std();
-        let fd_meta = std_file
-            .metadata()
-            .map_err(|err| PlatformError::Io { context: format!("inspect open file `{}`", display_path.display()), message: err.to_string() })?;
+        let fd_meta = std_file.metadata().map_err(|err| io_err(format!("inspect open file `{}`", display_path.display()), &err))?;
         validate_regular_file_meta(&display_path, &fd_meta, max_bytes)?;
         Ok(Some((std_file, fd_meta)))
     }
@@ -973,11 +998,41 @@ impl ConfinedDir {
         })
     }
 
-    fn sweep_stale_temp_files_inner(&self, stem_filter: Option<&str>, max_age: Duration, max_entries: usize) -> Result<usize, PlatformError> {
-        let entries = self
-            .dir
-            .entries()
-            .map_err(|err| PlatformError::Io { context: format!("read directory `{}`", self.display_root.display()), message: err.to_string() })?;
+    fn set_entry_readonly_best_effort(&self, rel: &Path, readonly: bool) -> bool {
+        let Ok(meta) = self.dir.symlink_metadata(rel) else {
+            return false;
+        };
+        let mut perms = meta.permissions();
+        if perms.readonly() == readonly {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use cap_std::fs::PermissionsExt as _;
+            let mode = perms.mode();
+            perms.set_mode(if readonly { mode & !0o222 } else { mode | 0o200 });
+        }
+        #[cfg(not(unix))]
+        perms.set_readonly(readonly);
+        self.dir.set_permissions(rel, perms).is_ok()
+    }
+
+    fn remove_entry_resilient(&self, rel: &Path) -> std::io::Result<()> {
+        remove_file_resilient(
+            || self.dir.remove_file(rel),
+            || {
+                let _ = self.set_entry_readonly_best_effort(rel, false);
+            },
+        )
+    }
+
+    pub(crate) fn sweep_stale_temp_files_inner(
+        &self,
+        stem_filter: Option<&str>,
+        max_age: Duration,
+        max_entries: usize,
+    ) -> Result<usize, PlatformError> {
+        let entries = self.dir.entries().map_err(|err| io_err(format!("read directory `{}`", self.display_root.display()), &err))?;
         let now = SystemTime::now();
         let current_pid = std::process::id();
         let mut removed = 0usize;
@@ -986,29 +1041,16 @@ impl ConfinedDir {
             if scanned >= max_entries {
                 break;
             }
-            let Ok(entry) = entry_res else {
-                continue;
-            };
+            let Ok(entry) = entry_res else { continue };
             let os_name = entry.file_name();
-            let Some(name) = os_name.to_str() else {
-                continue;
-            };
-            let Some(pid) = stale_temp_candidate_pid(name, stem_filter, current_pid) else {
-                continue;
-            };
-            let Ok(meta) = self.dir.symlink_metadata(&os_name) else {
-                continue;
-            };
+            let Some(name) = os_name.to_str() else { continue };
+            let Some(pid) = stale_temp_candidate_pid(name, stem_filter, current_pid) else { continue };
+            let Ok(meta) = self.dir.symlink_metadata(&os_name) else { continue };
             if !meta.file_type().is_file() {
                 continue;
             }
-            let Some(modified) = meta.modified().ok().and_then(cap_system_time_to_std) else {
-                continue;
-            };
-            if !should_remove_stale_temp(now, modified, max_age, pid, &is_pid_alive) {
-                continue;
-            }
-            if self.dir.remove_file(&os_name).is_ok() {
+            let Some(modified) = meta.modified().ok().and_then(cap_system_time_to_std) else { continue };
+            if should_remove_stale_temp(now, modified, max_age, pid, &is_pid_alive) && self.remove_entry_resilient(Path::new(&os_name)).is_ok() {
                 removed = removed.saturating_add(1);
             }
         }
@@ -1023,152 +1065,10 @@ impl ConfinedDir {
         if is_escape_io_error(err) {
             return self.escape_err(rel);
         }
-        PlatformError::Io { context: format!("{op} `{}`", self.display_root.join(rel).display()), message: err.to_string() }
+        io_err(format!("{op} `{}`", self.display_root.join(rel).display()), err)
     }
 }
 
-/// Guard owning a freshly written, `sync_all`-ed sibling staging file anchored to a [`ConfinedDir`].
-///
-/// Dropping a [`StagedConfinedSibling`] removes the staged file via the retained directory handle
-/// unless committed with [`Self::persist_to`] or handed off via [`Self::into_file_name`].
-#[derive(Debug)]
-pub struct StagedConfinedSibling {
-    parent: ConfinedDir,
-    file_name: String,
-    armed: bool,
-}
-
-impl StagedConfinedSibling {
-    /// Borrow the staged file's single-component name within its parent [`ConfinedDir`].
-    #[must_use]
-    pub fn file_name(&self) -> &str {
-        &self.file_name
-    }
-
-    /// Display path of the staged file (for diagnostics and pre-rename test hooks).
-    #[must_use]
-    pub fn display_path(&self) -> PathBuf {
-        self.parent.display_root.join(&self.file_name)
-    }
-
-    /// Disarm automatic cleanup and hand off ownership of the staged file name to the caller.
-    #[must_use]
-    pub fn into_file_name(mut self) -> String {
-        self.armed = false;
-        std::mem::take(&mut self.file_name)
-    }
-
-    /// Atomically rename the staged sibling onto `target_name` within the retained parent directory
-    /// handle, disarming cleanup on success.
-    ///
-    /// # Errors
-    /// Returns [`PlatformError::Io`] or [`PlatformError::PathEscape`] if renaming fails.
-    pub fn persist_to(mut self, target_name: &OsStr) -> Result<(), PlatformError> {
-        let target_path = Path::new(target_name);
-        self.parent.rename_entry(Path::new(&self.file_name), target_path)?;
-        self.armed = false;
-        Ok(())
-    }
-}
-
-impl Drop for StagedConfinedSibling {
-    fn drop(&mut self) {
-        if self.armed && !self.file_name.is_empty() {
-            let _ = self.parent.dir.remove_file(&self.file_name);
-        }
-    }
-}
-
-pub(crate) fn is_escape_io_error(err: &std::io::Error) -> bool {
-    if err.kind() == ErrorKind::CrossesDevices {
-        return true;
-    }
-    if err.kind() == ErrorKind::PermissionDenied && err.to_string().contains("outside of the filesystem") {
-        return true;
-    }
-    false
-}
-
-fn is_cur_dir_only(path: &Path) -> bool {
-    path.as_os_str().is_empty() || path == Path::new(".")
-}
-
-pub(crate) fn validate_relative_subpath(rel: &Path, display_root: &Path, allow_empty_cur_dir: bool) -> Result<PathBuf, PlatformError> {
-    let mut normalized = PathBuf::new();
-    for comp in rel.components() {
-        match comp {
-            Component::Normal(seg) => {
-                if seg.to_string_lossy().contains(':') {
-                    return Err(PlatformError::InvalidPath {
-                        reason: format!("path `{}` must not contain `:` (NTFS alternate data streams are not permitted)", rel.display()),
-                    });
-                }
-                normalized.push(seg);
-            }
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(PlatformError::PathEscape { path: rel.display().to_string(), workdir: display_root.display().to_string() });
-            }
-        }
-    }
-    if normalized.as_os_str().is_empty() {
-        if allow_empty_cur_dir {
-            return Ok(PathBuf::from("."));
-        }
-        return Err(PlatformError::InvalidPath { reason: String::from("relative path must not be empty") });
-    }
-    Ok(normalized)
-}
-
-fn validate_cap_regular_file_meta(display_path: &Path, meta: &CapMetadata, max_bytes: usize) -> Result<(), PlatformError> {
-    if !meta.file_type().is_file() {
-        return Err(PlatformError::InvalidPath { reason: format!("path `{}` must be a regular file", display_path.display()) });
-    }
-    let max_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
-    if meta.len() > max_u64 {
-        return Err(PlatformError::FileTooLarge { path: display_path.display().to_string(), actual_bytes: Some(meta.len()), limit_bytes: max_bytes });
-    }
-    Ok(())
-}
-
-fn cap_system_time_to_std(ts: cap_std::time::SystemTime) -> Option<SystemTime> {
-    let epoch = cap_std::time::SystemTime::from_std(SystemTime::UNIX_EPOCH);
-    if let Ok(dur) = ts.duration_since(epoch) {
-        SystemTime::UNIX_EPOCH.checked_add(dur)
-    } else if let Ok(dur) = epoch.duration_since(ts) {
-        SystemTime::UNIX_EPOCH.checked_sub(dur)
-    } else {
-        None
-    }
-}
-
-#[cfg(unix)]
-fn cap_file_identity_from_meta(meta: &CapMetadata) -> Option<FileIdentity> {
-    Some(FileIdentity { dev: meta.dev(), ino: meta.ino() })
-}
-
-#[cfg(not(unix))]
-const fn cap_file_identity_from_meta(_meta: &CapMetadata) -> Option<FileIdentity> {
-    None
-}
-
-fn preserve_confined_permissions_best_effort(file: &cap_std::fs::File, perms: CapPermissions) -> std::io::Result<()> {
-    let target_is_readonly = perms.readonly();
-    #[cfg(unix)]
-    {
-        use cap_std::fs::PermissionsExt as _;
-        if file.metadata().is_ok_and(|meta| (meta.permissions().mode() & 0o7777) == (perms.mode() & 0o7777)) {
-            return Ok(());
-        }
-    }
-    keep_permissions_result(cfg!(windows), target_is_readonly, file.set_permissions(perms))
-}
-
-fn fingerprint_from_cap_meta_and_bytes(meta: &CapMetadata, bytes: &[u8]) -> FileFingerprint {
-    FileFingerprint {
-        len: u64::try_from(bytes.len()).unwrap_or(meta.len()),
-        modified: meta.modified().ok().and_then(cap_system_time_to_std),
-        identity: cap_file_identity_from_meta(meta),
-        sha256: sha256_bytes(bytes),
-    }
+fn io_err(context: String, err: &std::io::Error) -> PlatformError {
+    PlatformError::Io { context, message: err.to_string() }
 }

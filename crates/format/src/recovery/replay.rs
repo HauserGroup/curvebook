@@ -282,10 +282,17 @@ pub(super) fn recover_journal_contents<B: JournalBackend>(backend: &mut B, limit
 
     let total_discarded = parsed.discarded_corrupt_tail_lines.saturating_add(parsed.discarded_corrupt_interior_lines);
     let remaining_journal_bytes = if total_discarded > 0 || stripped_covered_records {
-        let cleaned_bytes = build_cleaned_journal_bytes(&seqs, &kept_crcs, &commands, parsed.total_bytes)?;
-        let len = cleaned_bytes.len();
-        backend.replace_journal_bytes_atomic(&cleaned_bytes)?;
-        len
+        if seqs.is_empty() {
+            if backend.clear_journal().is_err() {
+                backend.replace_journal_bytes_atomic(&[])?;
+            }
+            0
+        } else {
+            let cleaned_bytes = build_cleaned_journal_bytes(&seqs, &kept_crcs, &commands, parsed.total_bytes)?;
+            let len = cleaned_bytes.len();
+            backend.replace_journal_bytes_atomic(&cleaned_bytes)?;
+            len
+        }
     } else {
         parsed.total_bytes
     };
@@ -304,4 +311,57 @@ pub(super) fn recover_journal_contents<B: JournalBackend>(backend: &mut B, limit
         remaining_record_count,
         remaining_journal_bytes,
     })
+}
+
+pub(super) struct CompactedJournalStats {
+    pub(super) remaining_record_count: usize,
+    pub(super) remaining_journal_bytes: usize,
+}
+
+/// Strip already-covered records (`seq <= covered_seq` and snapshot markers) from `ops.journal`
+/// while preserving any newer uncheckpointed commands (`seq > covered_seq`) atomically.
+pub(super) fn compact_covered_journal_records<B: JournalBackend>(
+    backend: &mut B,
+    limits: JournalLimits,
+    covered_seq: u64,
+) -> Result<CompactedJournalStats, FormatError> {
+    let mut reader: Box<dyn std::io::BufRead + '_> = match backend.open_journal_stream(limits.max_bytes)? {
+        Some(stream) => stream,
+        None => {
+            let raw_journal = backend.read_journal_bytes()?;
+            if raw_journal.len() > limits.max_bytes {
+                return Err(FormatError::JournalLimitExceeded {
+                    reason: format!(
+                        "journal `{JOURNAL_FILE_NAME}` size ({} bytes) exceeds maximum replay limit ({} bytes)",
+                        raw_journal.len(),
+                        limits.max_bytes
+                    ),
+                });
+            }
+            Box::new(std::io::Cursor::new(raw_journal))
+        }
+    };
+    let parsed = stream_and_parse_journal(&mut *reader, limits, None)?;
+    drop(reader);
+
+    let mut commands = Vec::with_capacity(parsed.records.len());
+    let mut seqs = Vec::with_capacity(parsed.records.len());
+    let mut kept_crcs = Vec::with_capacity(parsed.records.len());
+    for record in parsed.records {
+        if is_snapshot_marker(&record.command_json) || record.seq <= covered_seq {
+            continue;
+        }
+        commands.push(record.command_json);
+        seqs.push(record.seq);
+        kept_crcs.push(record.crc32);
+    }
+
+    if seqs.is_empty() {
+        backend.clear_journal()?;
+        return Ok(CompactedJournalStats { remaining_record_count: 0, remaining_journal_bytes: 0 });
+    }
+    let cleaned_bytes = build_cleaned_journal_bytes(&seqs, &kept_crcs, &commands, parsed.total_bytes)?;
+    let remaining_journal_bytes = cleaned_bytes.len();
+    backend.replace_journal_bytes_atomic(&cleaned_bytes)?;
+    Ok(CompactedJournalStats { remaining_record_count: commands.len(), remaining_journal_bytes })
 }

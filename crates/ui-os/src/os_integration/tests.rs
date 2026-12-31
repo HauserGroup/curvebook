@@ -776,3 +776,381 @@ fn macos_pasteboard_candidates_enforce_utf8_locale_for_finder_launches() {
         assert_eq!(String::from_utf8_lossy(&out.stdout), "en_US.UTF-8|UTF-8|");
     }
 }
+
+#[test]
+fn cleanup_all_stale_stage_dirs_sweeps_all_prefixes_respecting_print_age_and_live_pids() -> Result<(), String> {
+    use std::time::{Duration, SystemTime};
+
+    let root = std::env::temp_dir().join(format!("curvebook-all-stage-sweep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).map_err(|e| format!("create root: {e}"))?;
+
+    let current_pid = std::process::id();
+    let dead_pid = current_pid.saturating_add(100_000);
+    let other_live_pid = current_pid.saturating_add(100_001);
+
+    let make_dir = |name: &str| -> Result<std::path::PathBuf, String> {
+        let p = root.join(name);
+        std::fs::create_dir_all(&p).map_err(|e| format!("mkdir {name}: {e}"))?;
+        std::fs::write(p.join("payload.bin"), b"data").map_err(|e| format!("write {name}: {e}"))?;
+        Ok(p)
+    };
+
+    // Short-lived non-print prefixes from dead PID: must be removed immediately even when fresh.
+    let mut dead_short_dirs = Vec::new();
+    for prefix in ["pb-write", "pb-read-pdf", "pb-read-img", "pb-win", "open-url"] {
+        dead_short_dirs.push(make_dir(&format!("curvebook-{prefix}-{dead_pid}-0000000000000001"))?);
+    }
+
+    // Current-PID short-lived dir: must NEVER be removed even if `now` is far in the future.
+    let current_short = make_dir(&format!("curvebook-pb-write-{current_pid}-0000000000000002"))?;
+    // Other live-PID short-lived dir: survives while fresh (< 600s), removed once >= 600s old.
+    let other_live_short = make_dir(&format!("curvebook-open-url-{other_live_pid}-0000000000000003"))?;
+    // Print staging dirs: survive while < 3600s even if PID is dead, removed once >= 3600s old.
+    let print_preview = make_dir(&format!("curvebook-print-preview-{dead_pid}-0000000000000004"))?;
+    let print_dialog = make_dir(&format!("curvebook-print-dialog-{dead_pid}-0000000000000005"))?;
+    // Unrelated directory: must never be touched.
+    let unrelated = make_dir("other-app-staging-dir")?;
+
+    let pid_probe = |pid: u32| -> Option<bool> {
+        if pid == dead_pid {
+            Some(false)
+        } else if pid == current_pid || pid == other_live_pid {
+            Some(true)
+        } else {
+            None
+        }
+    };
+
+    // Sweep 1 (fresh: now + 10s): removes all 5 dead-PID short-lived dirs, keeps print dirs + live short dirs + unrelated.
+    let now_fresh = SystemTime::now() + Duration::from_secs(10);
+    let removed_fresh = super::cleanup_all_stale_stage_dirs_in_with(&root, now_fresh, current_pid, &pid_probe);
+    assert_eq!(removed_fresh, 5, "expected all 5 dead-PID short-lived dirs removed");
+    for d in &dead_short_dirs {
+        assert!(!d.exists(), "dead-PID stage dir {} must be removed", d.display());
+    }
+    assert!(current_short.is_dir(), "live current-PID dir must survive");
+    assert!(other_live_short.is_dir(), "fresh other-live-PID dir must survive");
+    assert!(print_preview.is_dir(), "fresh print-preview dir must survive");
+    assert!(print_dialog.is_dir(), "fresh print-dialog dir must survive");
+    assert!(unrelated.is_dir(), "unrelated dir must survive");
+
+    // Sweep 2 (15 min later: >= 600s, < 3600s): removes other_live_short, keeps current_short and print dirs.
+    let now_15m = SystemTime::now() + Duration::from_secs(900);
+    let removed_15m = super::cleanup_all_stale_stage_dirs_in_with(&root, now_15m, current_pid, &pid_probe);
+    assert_eq!(removed_15m, 1, "expected only aged non-current short-lived dir removed");
+    assert!(!other_live_short.exists(), "aged non-current short-lived dir must be removed");
+    assert!(current_short.is_dir(), "current-PID short-lived dir must NEVER be removed");
+    assert!(print_preview.is_dir(), "15m-old print-preview dir must survive (< 3600s)");
+    assert!(print_dialog.is_dir(), "15m-old print-dialog dir must survive (< 3600s)");
+
+    // Sweep 3 (2 hours later: >= 3600s): removes print-preview and print-dialog, keeps current_short and unrelated.
+    let now_2h = SystemTime::now() + Duration::from_secs(7200);
+    let removed_2h = super::cleanup_all_stale_stage_dirs_in_with(&root, now_2h, current_pid, &pid_probe);
+    assert_eq!(removed_2h, 2, "expected print-preview and print-dialog removed past 3600s");
+    assert!(!print_preview.exists());
+    assert!(!print_dialog.exists());
+    assert!(current_short.is_dir(), "current-PID short-lived dir must still never be removed");
+    assert!(unrelated.is_dir());
+
+    // Real helper `cleanup_all_stale_stage_dirs_in` preserves current-PID dir and sweeps aged print dir.
+    let old_print = make_dir(&format!("curvebook-print-preview-{current_pid}-0000000000000009"))?;
+    let removed_real = super::cleanup_all_stale_stage_dirs_in(&root, SystemTime::now() + Duration::from_secs(7200));
+    assert_eq!(removed_real, 1);
+    assert!(!old_print.exists());
+    assert!(current_short.is_dir());
+
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn windows_preview_launcher_removes_ps1_immediately_before_disarming_pdf_stage_dir() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!("curvebook-win-preview-ps1-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).map_err(|e| format!("create root: {e}"))?;
+
+    // 1. Success path: `open_preview.ps1` exists while runner executes, is deleted immediately after
+    //    runner returns, and the disarmed stage dir keeps only the staged PDF.
+    let mut stage_dir = Some(super::StageDirGuard::create_in(&root, "print-preview")?);
+    let stage_path = stage_dir.as_ref().expect("stage dir").path().to_path_buf();
+    let pdf_path = stage_path.join("figure.pdf");
+    std::fs::write(&pdf_path, b"%PDF-1.7\n%%EOF\n").map_err(|e| format!("write pdf: {e}"))?;
+    let ps1_path = stage_path.join("open_preview.ps1");
+
+    let mut saw_ps1_during_run = false;
+    let outcome = super::printing::run_windows_preview_with(&mut stage_dir, &pdf_path, |cand| {
+        assert_eq!(cand.program, "powershell");
+        saw_ps1_during_run = ps1_path.is_file();
+        Ok(super::CandidateOutcome::Completed(curvebook_platform::process::ProcessOutput {
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            status_code: Some(0),
+            success: true,
+        }))
+    })?;
+    assert!(matches!(outcome, super::CandidateOutcome::Completed(_)));
+    assert!(saw_ps1_during_run, "open_preview.ps1 must exist while powershell executes");
+    assert!(!ps1_path.exists(), "open_preview.ps1 must be deleted immediately after powershell exits");
+    drop(stage_dir);
+    assert!(pdf_path.is_file(), "disarmed stage dir must keep PDF alive for detached viewer");
+    assert!(!ps1_path.exists(), "open_preview.ps1 must not remain in disarmed stage dir");
+
+    // 2. Error path: both `open_preview.ps1` and stage dir are cleaned up.
+    let mut fail_stage = Some(super::StageDirGuard::create_in(&root, "print-preview")?);
+    let fail_path = fail_stage.as_ref().expect("fail stage").path().to_path_buf();
+    let fail_pdf = fail_path.join("figure.pdf");
+    std::fs::write(&fail_pdf, b"%PDF-1.7\n%%EOF\n").map_err(|e| format!("write fail pdf: {e}"))?;
+    let err = super::printing::run_windows_preview_with(&mut fail_stage, &fail_pdf, |_| Err(String::from("simulated powershell failure")));
+    assert!(err.is_err());
+    assert!(!fail_path.join("open_preview.ps1").exists(), "open_preview.ps1 must be deleted on error");
+    drop(fail_stage);
+    assert!(!fail_path.exists(), "armed stage dir must be deleted on error");
+
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn xdg_print_portal_caps_concurrency_enforces_timeout_and_cancels_on_shutdown() -> Result<(), String> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
+
+    struct CancellableMockPortal {
+        rx: mpsc::Receiver<Option<u32>>,
+        cancel_tx: Option<mpsc::Sender<Option<u32>>>,
+        print_calls: Arc<AtomicUsize>,
+    }
+
+    impl super::XdgPrintPortalAdapter for CancellableMockPortal {
+        fn sender_segment(&self) -> String {
+            String::from("1_77")
+        }
+        fn subscribe_response(&mut self, _request_path: &str) -> bool {
+            true
+        }
+        fn call_print(&mut self, _pdf_file: &std::fs::File, _title: &str, handle_token: &str) -> Option<String> {
+            self.print_calls.fetch_add(1, Ordering::SeqCst);
+            Some(format!("/org/freedesktop/portal/desktop/request/1_77/{handle_token}"))
+        }
+        fn await_response(&mut self, _actual_handle_path: &str, _predicted_path: &str) -> Option<u32> {
+            self.rx.recv().ok().flatten()
+        }
+        fn cancel_handle(&self) -> Option<Box<dyn FnOnce() + Send>> {
+            let tx = self.cancel_tx.clone()?;
+            Some(Box::new(move || {
+                let _ = tx.send(None);
+            }))
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("curvebook-xdg-portal-bounds-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).map_err(|e| format!("create root: {e}"))?;
+
+    let make_stage = |name: &str| -> Result<(Option<super::StageDirGuard>, std::path::PathBuf, std::path::PathBuf), String> {
+        let guard = super::StageDirGuard::create_in(&root, "print-dialog")?;
+        let dir = guard.path().to_path_buf();
+        let pdf = dir.join(name);
+        std::fs::write(&pdf, b"%PDF-1.7\n%%EOF\n").map_err(|e| format!("write pdf: {e}"))?;
+        Ok((Some(guard), dir, pdf))
+    };
+
+    // 1. Bounded response timeout unblocks waiting watcher, skips fallback, and deletes stage dir.
+    let timeout_watchers = super::printing::XdgPortalWatchers::new(2, Duration::from_millis(60));
+    let (mut stage_to, dir_to, pdf_to) = make_stage("timeout.pdf")?;
+    let (tx_to, rx_to) = mpsc::channel();
+    let print_calls = Arc::new(AtomicUsize::new(0));
+    let fallback_ran = Arc::new(AtomicBool::new(false));
+    let fb_flag = Arc::clone(&fallback_ran);
+    let (_st, handle_to) = super::printing::launch_xdg_print_portal_async_in(
+        &timeout_watchers,
+        CancellableMockPortal { rx: rx_to, cancel_tx: Some(tx_to), print_calls: Arc::clone(&print_calls) },
+        &mut stage_to,
+        &pdf_to,
+        "Timeout Test",
+        move |_, _, _| {
+            fb_flag.store(true, Ordering::Release);
+            None
+        },
+    )?
+    .expect("timeout portal launch");
+    let res_to = handle_to.join().map_err(|_| String::from("timeout watcher panicked"))?;
+    assert!(res_to.is_none(), "timed-out portal must return None");
+    assert!(!fallback_ran.load(Ordering::Acquire), "timed-out portal must not launch surprise fallback viewer");
+    assert!(!dir_to.exists(), "timed-out portal must drop StageDirGuard and delete temp PDF dir");
+    assert_eq!(timeout_watchers.active_count(), 0);
+
+    // 2. Concurrency cap rejects launches past max_concurrent WITHOUT sending D-Bus Print, and
+    //    `shutdown()` immediately unblocks all active watchers and cleans up their StageDirGuards.
+    let cap_watchers = super::printing::XdgPortalWatchers::new(2, Duration::from_secs(60));
+    let cap_prints = Arc::new(AtomicUsize::new(0));
+    let cap_fallbacks = Arc::new(AtomicUsize::new(0));
+    let mut dirs = Vec::new();
+    let mut handles = Vec::new();
+    for idx in 0..2 {
+        let (mut stg, dir, pdf) = make_stage(&format!("cap-{idx}.pdf"))?;
+        let (tx, rx) = mpsc::channel();
+        let fb_count = Arc::clone(&cap_fallbacks);
+        let (_st, h) = super::printing::launch_xdg_print_portal_async_in(
+            &cap_watchers,
+            CancellableMockPortal { rx, cancel_tx: Some(tx), print_calls: Arc::clone(&cap_prints) },
+            &mut stg,
+            &pdf,
+            "Cap Test",
+            move |_, _, _| {
+                fb_count.fetch_add(1, Ordering::SeqCst);
+                None
+            },
+        )?
+        .expect("within-cap portal launch");
+        dirs.push(dir);
+        handles.push(h);
+    }
+    assert_eq!(cap_watchers.active_count(), 2);
+    assert_eq!(cap_prints.load(Ordering::SeqCst), 2);
+
+    // 3rd launch exceeds cap: must return Ok(None) WITHOUT calling D-Bus `Print`.
+    let (mut stg_over, _dir_over, pdf_over) = make_stage("over-cap.pdf")?;
+    let (tx_over, rx_over) = mpsc::channel();
+    let over = super::printing::launch_xdg_print_portal_async_in(
+        &cap_watchers,
+        CancellableMockPortal { rx: rx_over, cancel_tx: Some(tx_over), print_calls: Arc::clone(&cap_prints) },
+        &mut stg_over,
+        &pdf_over,
+        "Over Cap",
+        |_, _, _| None,
+    )?;
+    assert!(over.is_none(), "launch past concurrency cap must return Ok(None)");
+    assert_eq!(cap_prints.load(Ordering::SeqCst), 2, "must not send D-Bus Print when concurrency cap is full");
+    assert!(stg_over.is_some(), "stage dir must remain owned by caller when portal capacity is full");
+    drop(stg_over);
+
+    // Shutdown unblocks both active watchers, skips fallback, and cleans up their StageDirGuards.
+    assert!(cap_watchers.shutdown(Duration::from_secs(2)), "shutdown must drain all active portal watchers");
+    for h in handles {
+        let out = h.join().map_err(|_| String::from("watcher panicked on shutdown"))?;
+        assert!(out.is_none());
+    }
+    assert_eq!(cap_fallbacks.load(Ordering::SeqCst), 0, "shutdown must not launch fallback viewers");
+    for d in &dirs {
+        assert!(!d.exists(), "shutdown must drop StageDirGuard and delete {}", d.display());
+    }
+
+    // Launches after shutdown return Err (never Ok(None), so `open_os_print_dialog_impl` aborts
+    // cleanly instead of falling through to `xdg-open` during exit) without sending D-Bus Print.
+    let (mut stg_after, dir_after, pdf_after) = make_stage("after-shutdown.pdf")?;
+    let (tx_after, rx_after) = mpsc::channel();
+    let after = super::printing::launch_xdg_print_portal_async_in(
+        &cap_watchers,
+        CancellableMockPortal { rx: rx_after, cancel_tx: Some(tx_after), print_calls: Arc::clone(&cap_prints) },
+        &mut stg_after,
+        &pdf_after,
+        "After Shutdown",
+        |_, _, _| None,
+    );
+    assert!(
+        matches!(after, Err(ref msg) if msg.contains("shutting down")),
+        "launch after shutdown must return Err to prevent xdg-open fallback during exit"
+    );
+    assert_eq!(cap_prints.load(Ordering::SeqCst), 2);
+    drop(stg_after);
+    assert!(!dir_after.exists(), "armed stage dir must be cleaned up on shutdown rejection");
+
+    // Racing shutdown between D-Bus `Print` and `arm_slot` also returns Err, invokes cancel_handle,
+    // and keeps stage_dir armed so `open_os_print_dialog_impl` does not fall through to `xdg-open`.
+    struct ShutdownDuringPrintPortal {
+        watchers: super::printing::XdgPortalWatchers,
+        cancelled_called: Arc<AtomicBool>,
+    }
+    impl super::XdgPrintPortalAdapter for ShutdownDuringPrintPortal {
+        fn sender_segment(&self) -> String {
+            String::from("1_88")
+        }
+        fn subscribe_response(&mut self, _request_path: &str) -> bool {
+            true
+        }
+        fn call_print(&mut self, _pdf_file: &std::fs::File, _title: &str, handle_token: &str) -> Option<String> {
+            let _ = self.watchers.shutdown(Duration::from_millis(50));
+            Some(format!("/org/freedesktop/portal/desktop/request/1_88/{handle_token}"))
+        }
+        fn await_response(&mut self, _actual_handle_path: &str, _predicted_path: &str) -> Option<u32> {
+            None
+        }
+        fn cancel_handle(&self) -> Option<Box<dyn FnOnce() + Send>> {
+            let flag = Arc::clone(&self.cancelled_called);
+            Some(Box::new(move || flag.store(true, Ordering::Release)))
+        }
+    }
+    let race_watchers = super::printing::XdgPortalWatchers::new(2, Duration::from_secs(60));
+    let race_cancel_called = Arc::new(AtomicBool::new(false));
+    let (mut stg_race, dir_race, pdf_race) = make_stage("race-shutdown.pdf")?;
+    let race_res = super::printing::launch_xdg_print_portal_async_in(
+        &race_watchers,
+        ShutdownDuringPrintPortal { watchers: race_watchers.clone(), cancelled_called: Arc::clone(&race_cancel_called) },
+        &mut stg_race,
+        &pdf_race,
+        "Race Shutdown",
+        |_, _, _| None,
+    );
+    assert!(
+        matches!(race_res, Err(ref msg) if msg.contains("shutting down")),
+        "shutdown racing between Print and arm_slot must return Err to prevent xdg-open fallback"
+    );
+    assert!(race_cancel_called.load(Ordering::Acquire), "cancel_handle must be invoked when arm_slot observes shutdown");
+    assert!(stg_race.is_some(), "stage_dir must remain armed on shutdown race");
+    drop(stg_race);
+    assert!(!dir_race.exists(), "stage_dir must delete temp PDF dir when dropped after shutdown race");
+
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn linux_clipboard_bundle_shares_deadline_and_aborts_immediately_on_error() {
+    use std::time::Duration;
+
+    let payloads = vec![
+        ("image/png", "png", vec![0x89, b'P', b'N', b'G']),
+        ("application/pdf", "pdf", b"%PDF-1.7".to_vec()),
+        ("image/svg+xml", "svg", b"<svg/>".to_vec()),
+    ];
+
+    // 1. Timeout or I/O error aborts immediately on attempt 1 instead of stacking across 6 candidates.
+    let mut attempts = 0usize;
+    let err =
+        super::clipboard::linux::write_linux_clipboard_bundle_with_runner(&payloads, true, true, Duration::from_secs(10), |_cand, _bytes, bounds| {
+            attempts += 1;
+            assert!(bounds.wall_timeout <= Duration::from_secs(10));
+            assert!(bounds.idle_timeout <= Duration::from_secs(10));
+            Err(String::from("`wl-copy` timed out after 10000ms (wall deadline exceeded)"))
+        })
+        .expect_err("timeout must return Err instead of swallowing across remaining candidates");
+    assert_eq!(attempts, 1, "must stop immediately on timeout/I/O error");
+    assert!(err.contains("timed out"));
+
+    // 2. ProgramNotFound on wl-copy falls through cleanly to xclip within the shared deadline.
+    let mut seen_programs = Vec::new();
+    let status =
+        super::clipboard::linux::write_linux_clipboard_bundle_with_runner(&payloads, true, true, Duration::from_secs(10), |cand, _bytes, bounds| {
+            seen_programs.push(cand.program.clone());
+            assert!(bounds.wall_timeout <= Duration::from_secs(10));
+            if cand.program == "wl-copy" {
+                Ok(super::CandidateOutcome::NotFound)
+            } else {
+                Ok(super::CandidateOutcome::Completed(curvebook_platform::process::ProcessOutput {
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                    status_code: Some(0),
+                    success: true,
+                }))
+            }
+        })
+        .expect("xclip fallback after wl-copy NotFound");
+    assert_eq!(seen_programs, vec!["wl-copy", "xclip"]);
+    assert_eq!(status.availability, OsAdapterAvailability::Submitted);
+    assert_eq!(status.backend, "xclip");
+}

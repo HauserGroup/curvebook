@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use curvebook_platform::{ConfinedDir, ConfinedPermissions, PlatformError};
+use curvebook_platform::{ConfinedDir, ConfinedPermissions, StagedConfinedSibling};
 
 use crate::error::FormatError;
 use crate::zip::ZipLimits;
@@ -295,38 +295,32 @@ pub(super) struct StagedWrite {
 }
 
 pub(super) struct UnpackedStageGuard {
-    staged: Vec<Option<(ConfinedDir, String)>>,
-    active: bool,
+    staged: Vec<Option<StagedConfinedSibling>>,
 }
 
 impl UnpackedStageGuard {
     fn new(len: usize) -> Self {
-        Self { staged: Vec::with_capacity(len), active: true }
+        Self { staged: Vec::with_capacity(len) }
     }
 
-    fn push(&mut self, parent: ConfinedDir, stage_name: String) {
-        self.staged.push(Some((parent, stage_name)));
+    fn push(&mut self, staged: StagedConfinedSibling) {
+        self.staged.push(Some(staged));
     }
 
-    fn take(&mut self, idx: usize) {
-        if let Some(slot) = self.staged.get_mut(idx) {
-            slot.take();
+    fn disarm_committed(&mut self, idx: usize) {
+        if let Some(slot) = self.staged.get_mut(idx)
+            && let Some(staged) = slot.take()
+        {
+            let _ = staged.into_file_name();
         }
     }
 
     #[cfg(test)]
     pub(super) fn preserve_for_recovery(&mut self) {
-        self.active = false;
-    }
-}
-
-impl Drop for UnpackedStageGuard {
-    fn drop(&mut self) {
-        if !self.active {
-            return;
-        }
-        for (parent, stage_name) in self.staged.iter().flatten() {
-            let _ = parent.remove_file(Path::new(stage_name));
+        for slot in &mut self.staged {
+            if let Some(staged) = slot.take() {
+                let _ = staged.into_file_name();
+            }
         }
     }
 }
@@ -360,8 +354,9 @@ pub(super) fn stage_planned_unpacked_entries(
             None => root.try_clone().map_err(FormatError::from)?,
         };
 
-        let (stage_name, stage_rel) = stage_unpacked_entry_file(&parent_dir, target_name, rel, bytes, write.perms)?;
-        guard.push(parent_dir.try_clone().map_err(FormatError::from)?, stage_name.clone());
+        let (staged_sibling, stage_rel) = stage_unpacked_entry_file(&parent_dir, target_name, rel, bytes, write.perms)?;
+        let stage_name = staged_sibling.file_name().to_owned();
+        guard.push(staged_sibling);
         staged.push(StagedWrite { rel: rel.to_owned(), stage_rel, parent_dir, target_name: target_name.to_owned(), stage_name, prior: write.prior });
     }
 
@@ -444,9 +439,11 @@ where
                     rollback_failures.join("; ")
                 )));
             }
+            // Full rollback succeeded: re-arm automatic `.curvebook.tx/` cleanup.
+            tx_guard.rearm_for_cleanup();
             return Err(FormatError::Io(err));
         }
-        guard.take(idx);
+        guard.disarm_committed(idx);
     }
     Ok(())
 }
@@ -464,11 +461,8 @@ where
                 }
             }
             PriorSnapshot::DidNotExist => {
-                if let Err(err) = item.parent_dir.remove_file(Path::new(&item.target_name)) {
-                    let is_not_found = matches!(&err, PlatformError::Io { message, .. } if message.to_ascii_lowercase().contains("not found") || message.to_ascii_lowercase().contains("no such file"));
-                    if !is_not_found {
-                        failures.push(format!("{}: {err}", item.rel));
-                    }
+                if let Err(err) = item.parent_dir.remove_file_if_exists(Path::new(&item.target_name)) {
+                    failures.push(format!("{}: {err}", item.rel));
                 }
             }
         }

@@ -267,6 +267,10 @@ impl TxDirGuard {
         self.active = false;
     }
 
+    pub(super) fn rearm_for_cleanup(&mut self) {
+        self.active = true;
+    }
+
     pub(super) fn finish(mut self) -> Result<(), FormatError> {
         self.active = false;
         if let Ok(tx_dir) = self.root.open_dir(Path::new(UNPACKED_TX_DIR))
@@ -362,8 +366,10 @@ pub(super) fn begin_unpacked_delta_tx(
     if root.symlink_metadata_if_exists(Path::new(UNPACKED_TX_DIR)).map_err(|e| map_confined_err(e, UNPACKED_TX_DIR))?.is_some() {
         root.remove_dir_all(Path::new(UNPACKED_TX_DIR)).map_err(|e| map_confined_err(e, UNPACKED_TX_DIR))?;
     }
-    let tx_dir = root.create_dir_all_and_open(Path::new(UNPACKED_TX_DIR)).map_err(|e| map_confined_err(e, UNPACKED_TX_DIR))?;
+    // Construct `TxDirGuard` BEFORE creating `.curvebook.tx/` so a `try_clone()` error never leaves
+    // an unguarded transaction directory behind.
     let guard = TxDirGuard::new(root)?;
+    let tx_dir = root.create_dir_all_and_open(Path::new(UNPACKED_TX_DIR)).map_err(|e| map_confined_err(e, UNPACKED_TX_DIR))?;
     let next_dir = tx_dir.create_dir_all_and_open(Path::new(UNPACKED_TX_NEXT_DIR)).map_err(|e| map_confined_err(e, UNPACKED_TX_NEXT_DIR))?;
     write_snapshot_dir(&next_dir, &next_delta)?;
     if let Some(prev) = prev_delta.as_deref() {
@@ -400,10 +406,11 @@ pub(super) fn write_unpacked_tx_commit_marker(
     tx_dir.sync_all().map_err(FormatError::from)
 }
 
-/// Strictly validate that `rel` matches the staged sibling file naming convention created by
-/// `stage_unpacked_entry_file` (`[sheets/|assets/].{stem}.stage.{pid}.{seq}`), preventing tampered
-/// `.curvebook.tx/COMMITTING` markers from deleting `.git/` metadata or user files.
-pub(super) fn validate_unpacked_stage_rel_path(rel: &str) -> Result<(), FormatError> {
+/// Parse and strictly validate that `rel` matches the staged sibling file naming convention
+/// created by `stage_unpacked_entry_file` (`[sheets/|assets/].{stem}.stage.{pid}.{seq}`),
+/// returning its parsed PID and preventing tampered `.curvebook.tx/COMMITTING` markers from
+/// deleting `.git/` metadata or user files.
+pub(super) fn parse_unpacked_stage_rel_pid(rel: &str) -> Result<u32, FormatError> {
     validate_unpacked_relative_path(rel)?;
     let file_name = match rel.split_once('/') {
         None => rel,
@@ -416,7 +423,7 @@ pub(super) fn validate_unpacked_stage_rel_path(rel: &str) -> Result<(), FormatEr
     let Some((before_seq, seq)) = without_dot.rsplit_once('.') else {
         return Err(FormatError::UnsafePath { path: rel.to_owned() });
     };
-    let Some((before_pid, pid)) = before_seq.rsplit_once('.') else {
+    let Some((before_pid, pid_str)) = before_seq.rsplit_once('.') else {
         return Err(FormatError::UnsafePath { path: rel.to_owned() });
     };
     let Some((stem, tag)) = before_pid.rsplit_once('.') else {
@@ -428,10 +435,85 @@ pub(super) fn validate_unpacked_stage_rel_path(rel: &str) -> Result<(), FormatEr
         && stem != "."
         && stem != ".."
         && stem.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'));
-    if tag != "stage" || !valid_digits(pid) || !valid_digits(seq) || !valid_stem {
+    if tag != "stage" || !valid_digits(pid_str) || !valid_digits(seq) || !valid_stem {
         return Err(FormatError::UnsafePath { path: rel.to_owned() });
     }
+    let pid: u32 = pid_str.parse().map_err(|_| FormatError::UnsafePath { path: rel.to_owned() })?;
+    let seq_num: u64 = seq.parse().map_err(|_| FormatError::UnsafePath { path: rel.to_owned() })?;
+    if pid == 0 || seq_num == 0 {
+        return Err(FormatError::UnsafePath { path: rel.to_owned() });
+    }
+    Ok(pid)
+}
+
+pub(super) fn validate_unpacked_stage_rel_path(rel: &str) -> Result<(), FormatError> {
+    let _ = parse_unpacked_stage_rel_pid(rel)?;
     Ok(())
+}
+
+fn should_clean_orphaned_stage_file(pid: u32, current_pid: u32, is_hard_expired: bool) -> bool {
+    if pid == current_pid {
+        return false;
+    }
+    is_hard_expired || curvebook_platform::fs::is_pid_alive(pid) != Some(true)
+}
+
+fn cleanup_orphaned_stage_files_in_dir(dir: &ConfinedDir, prefix: Option<&str>, current_pid: u32, now: std::time::SystemTime) {
+    let Ok(names) = dir.list_entry_names() else {
+        return;
+    };
+    for os_name in names {
+        let Some(name) = os_name.to_str() else {
+            continue;
+        };
+        let rel = match prefix {
+            Some(sub) => format!("{sub}/{name}"),
+            None => name.to_owned(),
+        };
+        let Ok(pid) = parse_unpacked_stage_rel_pid(&rel) else {
+            continue;
+        };
+        let Ok(Some(meta)) = dir.symlink_metadata_if_exists(Path::new(name)) else {
+            continue;
+        };
+        if meta.is_symlink || !meta.is_file {
+            continue;
+        }
+        let is_hard_expired = std::fs::symlink_metadata(dir.display_root().join(name))
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|m| now.duration_since(m).ok())
+            .is_some_and(|age| age >= curvebook_platform::fs::STALE_TEMP_HARD_MAX_AGE);
+        if should_clean_orphaned_stage_file(pid, current_pid, is_hard_expired) {
+            let _ = dir.remove_file_if_exists(Path::new(name));
+        }
+    }
+}
+
+fn cleanup_orphaned_unpacked_stage_files(root: &ConfinedDir) {
+    let current_pid = std::process::id();
+    let now = std::time::SystemTime::now();
+    cleanup_orphaned_stage_files_in_dir(root, None, current_pid, now);
+    for subdir in [SHEETS_DIR, ASSETS_DIR] {
+        if let Ok(Some(meta)) = root.symlink_metadata_if_exists(Path::new(subdir))
+            && !meta.is_symlink
+            && meta.is_dir
+            && let Ok(sub) = root.open_dir(Path::new(subdir))
+        {
+            cleanup_orphaned_stage_files_in_dir(&sub, Some(subdir), current_pid, now);
+        }
+    }
+}
+
+fn prune_empty_unpacked_subdirs(root: &ConfinedDir) {
+    for subdir in [SHEETS_DIR, ASSETS_DIR] {
+        if let Ok(Some(meta)) = root.symlink_metadata_if_exists(Path::new(subdir))
+            && !meta.is_symlink
+            && meta.is_dir
+        {
+            let _ = root.remove_dir(Path::new(subdir));
+        }
+    }
 }
 
 fn remove_stage_rel_files(root: &ConfinedDir, stage_rels: &[String]) -> Result<(), FormatError> {
@@ -473,11 +555,14 @@ pub(super) fn reconcile_pending_unpacked_tx(root: &ConfinedDir) -> Result<bool, 
     }
     let tx_dir = root.open_dir(Path::new(UNPACKED_TX_DIR)).map_err(|e| map_confined_err(e, UNPACKED_TX_DIR))?;
     let marker_rel = format!("{UNPACKED_TX_DIR}/{UNPACKED_TX_COMMIT_MARKER}");
-    let Some(_marker_is_dir) = ensure_non_symlink_subpath(&tx_dir, UNPACKED_TX_COMMIT_MARKER, &marker_rel)? else {
+    let marker_is_regular = matches!(ensure_non_symlink_subpath(&tx_dir, UNPACKED_TX_COMMIT_MARKER, &marker_rel)?, Some(false));
+    if !marker_is_regular {
+        cleanup_orphaned_unpacked_stage_files(root);
+        prune_empty_unpacked_subdirs(root);
         root.remove_dir_all(Path::new(UNPACKED_TX_DIR)).map_err(FormatError::from)?;
         root.sync_all().map_err(FormatError::from)?;
         return Ok(true);
-    };
+    }
     let cap = usize::try_from(crate::zip::MAX_ZIP_ENTRY_BYTES).unwrap_or(usize::MAX);
     let marker_bytes = tx_dir.read_regular_file_bytes(Path::new(UNPACKED_TX_COMMIT_MARKER), cap).map_err(|e| map_confined_err(e, &marker_rel))?;
     let record: UnpackedTxCommitRecord =

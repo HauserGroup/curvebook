@@ -9,7 +9,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use curvebook_doc::ProjectDocument;
-use curvebook_platform::{AtomicWriteGuard, ConfinedDir, ConfinedPermissions, FileFingerprint, PlatformError};
+use curvebook_platform::{AtomicWriteGuard, ConfinedDir, ConfinedPermissions, FileFingerprint, PlatformError, StagedConfinedSibling};
 
 use crate::error::FormatError;
 use crate::zip::sanitize_zip_path;
@@ -71,11 +71,11 @@ pub(super) fn stage_unpacked_entry_file(
     rel: &str,
     bytes: &[u8],
     existing_perms: Option<ConfinedPermissions>,
-) -> Result<(String, String), FormatError> {
+) -> Result<(StagedConfinedSibling, String), FormatError> {
     let staged = parent.write_staged_sibling(OsStr::new(target_name), "stage", bytes, existing_perms).map_err(|err| map_confined_err(err, rel))?;
-    let stage_name = staged.into_file_name();
-    let stage_rel = stage_rel_for_entry(rel, &stage_name)?;
-    Ok((stage_name, stage_rel))
+    // Validate `stage_rel` while `staged` is still armed so errors never leak the temp file.
+    let stage_rel = stage_rel_for_entry(rel, staged.file_name())?;
+    Ok((staged, stage_rel))
 }
 
 /// Inspect any existing unpacked `.curvebook.d/` directory at `dir` (and any pending crash
@@ -253,11 +253,26 @@ where
                 }
             }
         }
-        if let Some(expected) = guard.expected_fingerprint.as_ref()
-            && let Some(actual) = capture_unpacked_project_fingerprint_in(root).map_err(FormatError::from)?
-            && !expected.matches_on_disk(&actual)
-        {
-            return Err(FormatError::ModifiedExternally { path: root.display_root().display().to_string() });
+        if let Some(expected) = guard.expected_fingerprint.as_ref() {
+            // Compare against the effective project state (overlaying a pending `COMMITTING`
+            // transaction to match `open_project_unpacked_dir_with_warnings_and_fingerprint`)
+            // without mutating disk when rejecting an external modification.
+            let actual = match inspect_pending_tx_state(root)? {
+                PendingUnpackedTx::None => capture_unpacked_project_fingerprint_in(root).map_err(FormatError::from)?,
+                PendingUnpackedTx::Committing { .. } => match open_project_unpacked_dir_in_loaded(root, true) {
+                    Ok(loaded) => loaded.unpacked_fingerprint,
+                    Err(
+                        err
+                        @ (FormatError::UnsupportedSchemaVersion { .. } | FormatError::InvalidArchiveKind { .. } | FormatError::UnsafePath { .. }),
+                    ) => return Err(err),
+                    Err(_) => capture_unpacked_project_fingerprint_in(root).map_err(FormatError::from)?,
+                },
+            };
+            if let Some(actual) = actual
+                && !expected.matches_on_disk(&actual)
+            {
+                return Err(FormatError::ModifiedExternally { path: root.display_root().display().to_string() });
+            }
         }
     }
     let tx_reconciled = reconcile_pending_unpacked_tx(root)?;
@@ -301,6 +316,10 @@ where
         cleanup_new_dirs();
         return Err(err);
     }
+    // Preserve `.curvebook.tx/` immediately once `COMMITTING` is durable so any panic mid-commit
+    // or mid-rollback leaves the recovery journal intact; only a verified full rollback re-arms
+    // automatic cleanup or `tx_guard.finish()` removes it after commit succeeds.
+    tx_guard.preserve_for_recovery();
 
     if let Err(err) = commit_staged_unpacked_entries_with_rollback(&staged, &mut stage_guard, &mut tx_guard, &mut on_commit_entry, restore_file) {
         drop(stage_guard);
@@ -789,6 +808,144 @@ mod guard_tests {
             use std::os::unix::fs::PermissionsExt as _;
             let _ = std::fs::set_permissions(&manifest_path, std::fs::Permissions::from_mode(0o644));
         }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reconcile_pre_commit_and_dir_marker_cleans_orphaned_stage_files_and_empty_subdirs() {
+        use curvebook_doc::ProjectDocument;
+
+        use super::{UNPACKED_TX_COMMIT_MARKER, UNPACKED_TX_DIR, open_project_unpacked_dir, save_project_unpacked_dir};
+
+        let base = std::env::temp_dir().join(format!("cb_unpacked_precommit_orphans_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let proj_dir = base.join("proj.curvebook.d");
+
+        let doc_v1 = ProjectDocument::new("V1").unwrap();
+        save_project_unpacked_dir(&doc_v1, &proj_dir).expect("initial save");
+
+        #[cfg(unix)]
+        let dead_pid = {
+            let mut child = std::process::Command::new("sh")
+                .args(["-c", "exit 0"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let pid = child.id();
+            let _ = child.wait();
+            pid
+        };
+        #[cfg(not(unix))]
+        let dead_pid = std::process::id().wrapping_add(50_000).max(2);
+        let cur_pid = std::process::id();
+
+        // Case 1: `.curvebook.tx/next/` without `COMMITTING`, plus orphaned stage files & empty assets dir.
+        std::fs::create_dir_all(proj_dir.join(UNPACKED_TX_DIR).join("next")).unwrap();
+        std::fs::create_dir_all(proj_dir.join("sheets")).unwrap();
+        std::fs::create_dir_all(proj_dir.join("assets")).unwrap();
+        let root_orphan = proj_dir.join(format!(".manifest.json.stage.{dead_pid}.1"));
+        let sheet_orphan = proj_dir.join("sheets").join(format!(".s1.csv.stage.{dead_pid}.2"));
+        let asset_orphan = proj_dir.join("assets").join(format!(".img.png.stage.{dead_pid}.3"));
+        let live_self_stage = proj_dir.join(format!(".document.json.stage.{cur_pid}.4"));
+        let user_note = proj_dir.join(".user-note");
+        for f in [&root_orphan, &sheet_orphan, &asset_orphan, &live_self_stage, &user_note] {
+            std::fs::write(f, b"data").unwrap();
+        }
+
+        let doc_v2 = ProjectDocument::new("V2").unwrap();
+        save_project_unpacked_dir(&doc_v2, &proj_dir).expect("save reconciles pre-commit tx");
+        assert!(!proj_dir.join(UNPACKED_TX_DIR).exists());
+        assert!(!root_orphan.exists(), "dead-PID root stage orphan must be cleaned");
+        assert!(!sheet_orphan.exists(), "dead-PID sheets stage orphan must be cleaned");
+        assert!(!asset_orphan.exists(), "dead-PID assets stage orphan must be cleaned");
+        assert!(!proj_dir.join("assets").exists(), "empty newly-created assets/ dir must be pruned");
+        assert!(live_self_stage.exists(), "current-PID stage file must not be deleted");
+        assert!(user_note.exists(), "user file must never be deleted");
+        assert_eq!(open_project_unpacked_dir(&proj_dir).unwrap().title, "V2");
+
+        // Case 2: `.curvebook.tx/COMMITTING` planted as a directory (not a regular file) must not
+        // error out; reconcile cleans it as an incomplete pre-commit tx.
+        std::fs::create_dir_all(proj_dir.join(UNPACKED_TX_DIR).join(UNPACKED_TX_COMMIT_MARKER)).unwrap();
+        let dir_marker_orphan = proj_dir.join(format!(".document.json.stage.{dead_pid}.9"));
+        std::fs::write(&dir_marker_orphan, b"stale").unwrap();
+        let doc_v3 = ProjectDocument::new("V3").unwrap();
+        save_project_unpacked_dir(&doc_v3, &proj_dir).expect("save handles COMMITTING directory cleanly");
+        assert!(!proj_dir.join(UNPACKED_TX_DIR).exists());
+        assert!(!dir_marker_orphan.exists());
+        assert_eq!(open_project_unpacked_dir(&proj_dir).unwrap().title, "V3");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mid_commit_panic_preserves_tx_recovery_and_guarded_save_matches_pending_overlay_fp() {
+        use curvebook_doc::ProjectDocument;
+        use curvebook_platform::AtomicWriteGuard;
+
+        use super::{
+            MidCommitDirective, UNPACKED_TX_COMMIT_MARKER, UNPACKED_TX_DIR, open_project_unpacked_dir,
+            open_project_unpacked_dir_with_warnings_and_fingerprint, save_project_unpacked_dir_driven, save_project_unpacked_dir_guarded,
+        };
+
+        let base = std::env::temp_dir().join(format!("cb_unpacked_panic_and_fp_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let proj_dir = base.join("proj.curvebook.d");
+
+        let doc_v1 = ProjectDocument::new("V1").unwrap();
+        let out_v1 = save_project_unpacked_dir_guarded(&doc_v1, &proj_dir, &AtomicWriteGuard::default()).expect("save V1");
+        let fp_v1 = out_v1.fingerprint.expect("fp V1");
+
+        // 1. Mid-commit panic MUST preserve `.curvebook.tx/COMMITTING` and `.curvebook.tx/next/`
+        //    so recovery stays intact instead of `TxDirGuard::drop` deleting the recovery journal.
+        let doc_v2 = ProjectDocument::new("V2").unwrap();
+        let panic_dir = proj_dir.clone();
+        let panic_doc = doc_v2.clone();
+        let panic_res = std::panic::catch_unwind(move || {
+            let _ = save_project_unpacked_dir_driven(&panic_doc, &panic_dir, |rel| {
+                if rel == super::MANIFEST_PATH {
+                    panic!("simulated mid-commit panic");
+                }
+                MidCommitDirective::Proceed
+            });
+        });
+        assert!(panic_res.is_err(), "expected simulated mid-commit panic");
+        assert!(proj_dir.join(UNPACKED_TX_DIR).join(UNPACKED_TX_COMMIT_MARKER).is_file(), "COMMITTING marker must survive mid-commit panic");
+
+        // 2. Opening the crashed directory yields V2 + overlay fingerprint `fp_v2`.
+        let (opened_v2, _warnings, fp_v2_opt) = open_project_unpacked_dir_with_warnings_and_fingerprint(&proj_dir).expect("open recovered V2");
+        assert_eq!(opened_v2.title, "V2");
+        let fp_v2 = fp_v2_opt.expect("overlay fingerprint must be captured");
+
+        // 3. A stale writer holding `fp_v1` must still get `ModifiedExternally` without deleting `.curvebook.tx/`.
+        let doc_stale = ProjectDocument::new("Stale").unwrap();
+        let stale_err = save_project_unpacked_dir_guarded(&doc_stale, &proj_dir, &AtomicWriteGuard::default().with_expected_fingerprint(Some(fp_v1)))
+            .unwrap_err();
+        assert!(matches!(stale_err, FormatError::ModifiedExternally { .. }), "expected ModifiedExternally for stale fp_v1, got {stale_err:?}");
+        assert!(proj_dir.join(UNPACKED_TX_DIR).join(UNPACKED_TX_COMMIT_MARKER).is_file(), "rejected save must preserve pending tx");
+
+        // 4. Saving V3 with `fp_v2` (from opening the crashed dir) must reconcile and succeed!
+        let doc_v3 = ProjectDocument::new("V3").unwrap();
+        let out_v3 = save_project_unpacked_dir_guarded(&doc_v3, &proj_dir, &AtomicWriteGuard::default().with_expected_fingerprint(Some(fp_v2)))
+            .expect("guarded save with recovered overlay fingerprint must succeed");
+        assert!(out_v3.fingerprint.is_some());
+        assert!(!proj_dir.join(UNPACKED_TX_DIR).exists(), "tx dir must be cleaned after reconciled save");
+        assert_eq!(open_project_unpacked_dir(&proj_dir).unwrap().title, "V3");
+
+        // 5. Verified full rollback (FailRollback) still cleans up `.curvebook.tx/` cleanly.
+        let doc_v4 = ProjectDocument::new("V4").unwrap();
+        let rb_err = save_project_unpacked_dir_driven(&doc_v4, &proj_dir, |rel| {
+            if rel == super::MANIFEST_PATH {
+                MidCommitDirective::FailRollback(std::io::Error::other("injected rollback"))
+            } else {
+                MidCommitDirective::Proceed
+            }
+        });
+        assert!(rb_err.is_err());
+        assert!(!proj_dir.join(UNPACKED_TX_DIR).exists(), "clean full rollback must clean up .curvebook.tx");
+        assert_eq!(open_project_unpacked_dir(&proj_dir).unwrap().title, "V3");
 
         let _ = std::fs::remove_dir_all(&base);
     }

@@ -233,6 +233,11 @@ impl ProcessCommand {
 
         let mut guard = ChildGuard::new(child);
         let cancelled = Arc::new(AtomicBool::new(false));
+        // Declared after `guard` so on panic unwind `cancelled` flips first and `ChildGuard::drop`
+        // kills the process group next, unblocking worker threads cleanly.
+        let _cancel_on_drop = std::mem::DropGuard::new(Arc::clone(&cancelled), |flag| {
+            flag.store(true, Ordering::Release);
+        });
         let (tx, rx) = mpsc::channel::<StreamEvent>();
 
         let stdin_handle = match spawn_stdin_writer(stdin_pipe, self.stdin_bytes.clone(), tx.clone()) {
@@ -772,6 +777,28 @@ impl Drop for ChildGuard {
     }
 }
 
+const KILLER_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[cfg(any(unix, windows, test))]
+fn wait_killer_bounded(killer: &mut Child, timeout: Duration) -> bool {
+    let deadline = add_deadline(Instant::now(), timeout);
+    loop {
+        match killer.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = killer.kill();
+                    let _ = killer.try_wait();
+                    return false;
+                }
+                std::thread::sleep(EXIT_POLL_INTERVAL.min(deadline.saturating_duration_since(now)));
+            }
+            Err(_) => return false,
+        }
+    }
+}
+
 #[cfg(unix)]
 pub(crate) const UNIX_KILL_BINS: [&str; 4] =
     ["/bin/kill", "/usr/bin/kill", "/run/current-system/sw/bin/kill", "/run/current-system/profile/bin/kill"];
@@ -787,7 +814,7 @@ fn kill_process_group(pgid: u32) {
         cmd.env_clear().args(["-s", "KILL", "--", &target]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         match cmd.spawn() {
             Ok(mut killer) => {
-                let _ = killer.wait();
+                let _ = wait_killer_bounded(&mut killer, KILLER_WAIT_TIMEOUT);
                 return;
             }
             Err(err) if err.kind() == ErrorKind::NotFound => continue,
@@ -825,7 +852,7 @@ fn kill_process_group(pgid: u32) {
         .stderr(Stdio::null())
         .creation_flags(WINDOWS_CREATE_NO_WINDOW);
     if let Ok(mut killer) = cmd.spawn() {
-        let _ = killer.wait();
+        let _ = wait_killer_bounded(&mut killer, KILLER_WAIT_TIMEOUT);
     }
 }
 
@@ -914,6 +941,10 @@ impl MonitorState {
         Ok(None)
     }
 
+    const fn all_streams_done(&self) -> bool {
+        self.stdout_eof && self.stderr_eof && self.stdin_done
+    }
+
     fn wait_for_completion(
         &mut self,
         guard: &mut ChildGuard,
@@ -921,12 +952,13 @@ impl MonitorState {
         cancelled: &AtomicBool,
     ) -> Result<ExitStatus, PlatformError> {
         loop {
-            self.poll_child_exit(guard)?;
-            if let Some(status) = self.try_finish_on_exit(guard)? {
-                return Ok(status);
-            }
-
-            if self.stdout_eof && self.stderr_eof && self.stdin_done {
+            // Keep the child handle un-reaped while any pipe is still open so the OS process
+            // handle/zombie pins PID/PGID until timeout tree-kill or stream completion.
+            if self.all_streams_done() {
+                self.poll_child_exit(guard)?;
+                if let Some(status) = self.try_finish_on_exit(guard)? {
+                    return Ok(status);
+                }
                 let remaining = self.remaining_until_deadline()?;
                 std::thread::sleep(remaining.min(EXIT_POLL_INTERVAL));
                 continue;
@@ -936,11 +968,14 @@ impl MonitorState {
             match rx.recv_timeout(remaining) {
                 Ok(event) => self.handle_event(event)?,
                 Err(RecvTimeoutError::Timeout) => {
-                    // Re-poll child exit before declaring timeout so a process that finished right
-                    // as `wait_slice` elapsed does not spuriously lose to an idle/wall deadline.
-                    self.poll_child_exit(guard)?;
-                    if let Some(status) = self.try_finish_on_exit(guard)? {
-                        return Ok(status);
+                    while let Ok(event) = rx.try_recv() {
+                        self.handle_event(event)?;
+                    }
+                    if self.all_streams_done() {
+                        self.poll_child_exit(guard)?;
+                        if let Some(status) = self.try_finish_on_exit(guard)? {
+                            return Ok(status);
+                        }
                     }
                     if let Some(err) = self.check_timeout(Instant::now()) {
                         cancelled.store(true, Ordering::Release);

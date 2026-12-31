@@ -2,16 +2,19 @@ use std::fs::File;
 #[cfg(not(feature = "confined-fs"))]
 use std::fs::OpenOptions;
 use std::io::ErrorKind;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt as _;
 #[cfg(all(unix, not(feature = "confined-fs")))]
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::PlatformError;
 use crate::sha256::sha256_bytes;
 use crate::sync::{KeyedLockGuard, KeyedLockTable};
 
+use super::hardening::{remove_file_resilient, set_readonly_best_effort};
 use super::io_err;
 #[cfg(not(feature = "confined-fs"))]
 use super::is_unix_eloop;
@@ -19,6 +22,44 @@ use super::is_unix_eloop;
 use super::unix_o_nofollow;
 
 const DEFAULT_WRITE_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_LOCK_REACQUIRE_ATTEMPTS: usize = 8;
+const WINDOWS_LOCK_OPEN_RETRY_DELAY: Duration = Duration::from_millis(10);
+
+/// Default minimum age (24 hours) before an unlocked `<sha256>.lock` file in the per-user
+/// `write-locks/` directory is pruned by [`sweep_stale_write_locks`].
+pub const DEFAULT_STALE_WRITE_LOCK_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn path_write_lock_table() -> &'static KeyedLockTable {
+    static LOCK_TABLE: OnceLock<KeyedLockTable> = OnceLock::new();
+    LOCK_TABLE.get_or_init(|| KeyedLockTable::new("platform.path_write_lock"))
+}
+
+fn decode_hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    }
+}
+
+pub(super) fn parse_write_lock_key_from_name(file_name: &str) -> Option<[u8; 32]> {
+    let hex = file_name.strip_suffix(".lock")?;
+    let bytes = hex.as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let (pairs, remainder) = bytes.as_chunks::<2>();
+    if !remainder.is_empty() {
+        return None;
+    }
+    let mut key = [0_u8; 32];
+    for (dst, &[hi_byte, lo_byte]) in key.iter_mut().zip(pairs) {
+        let hi = decode_hex_nibble(hi_byte)?;
+        let lo = decode_hex_nibble(lo_byte)?;
+        *dst = (hi << 4) | lo;
+    }
+    Some(key)
+}
 
 /// RAII guard holding both the in-process keyed write lock and the cross-process OS advisory
 /// file lock for a canonicalized filesystem path (`CB-268`, `CB-269`, `CB-304`, `CB-307`).
@@ -123,6 +164,13 @@ fn resolve_write_lock_dir() -> Result<PathBuf, PlatformError> {
 }
 
 pub(super) fn open_verified_lock_file_in(lock_dir: &Path, file_name: &str) -> Result<File, PlatformError> {
+    open_verified_lock_file_in_mode(lock_dir, file_name, true)?.ok_or_else(|| PlatformError::Io {
+        context: format!("open write lock file `{}`", lock_dir.join(file_name).display()),
+        message: String::from("lock file unexpectedly missing after create"),
+    })
+}
+
+fn open_verified_lock_file_in_mode(lock_dir: &Path, file_name: &str, create: bool) -> Result<Option<File>, PlatformError> {
     #[cfg(feature = "confined-fs")]
     {
         #[cfg(unix)]
@@ -134,7 +182,9 @@ pub(super) fn open_verified_lock_file_in(lock_dir: &Path, file_name: &str) -> Re
         };
         #[cfg(not(any(unix, windows)))]
         let confined = crate::confined_fs::ConfinedDir::open_ambient(lock_dir)?;
-        let file = confined.open_lock_file(file_name)?;
+        let Some(file) = confined.open_lock_file(file_name, create)? else {
+            return Ok(None);
+        };
         #[cfg(windows)]
         {
             let sid = crate::private_fs::current_windows_user_sid()?;
@@ -145,7 +195,7 @@ pub(super) fn open_verified_lock_file_in(lock_dir: &Path, file_name: &str) -> Re
                 "write lock file",
             )?;
         }
-        Ok(file)
+        Ok(Some(file))
     }
 
     #[cfg(not(feature = "confined-fs"))]
@@ -167,11 +217,15 @@ pub(super) fn open_verified_lock_file_in(lock_dir: &Path, file_name: &str) -> Re
                 });
             }
             Ok(_) => {}
-            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                if !create {
+                    return Ok(None);
+                }
+            }
             Err(err) => return Err(io_err(&format!("inspect write lock file `{}`", lock_path.display()), &err)),
         }
         let mut opts = OpenOptions::new();
-        opts.create(true).read(true).write(true).truncate(false);
+        opts.create(create).read(true).write(true).truncate(false);
         #[cfg(unix)]
         {
             opts.mode(0o600);
@@ -185,13 +239,14 @@ pub(super) fn open_verified_lock_file_in(lock_dir: &Path, file_name: &str) -> Re
             const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
             opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
         }
-        let file = opts.open(&lock_path).map_err(|err| {
-            if is_unix_eloop(&err) {
-                PlatformError::InvalidPath { reason: format!("refusing unsafe symlink write lock file `{}`", lock_path.display()) }
-            } else {
-                io_err(&format!("open write lock file `{}`", lock_path.display()), &err)
+        let file = match opts.open(&lock_path) {
+            Ok(file) => file,
+            Err(err) if !create && err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) if is_unix_eloop(&err) => {
+                return Err(PlatformError::InvalidPath { reason: format!("refusing unsafe symlink write lock file `{}`", lock_path.display()) });
             }
-        })?;
+            Err(err) => return Err(io_err(&format!("open write lock file `{}`", lock_path.display()), &err)),
+        };
         let fmeta = file.metadata().map_err(|err| io_err(&format!("inspect write lock file `{}`", lock_path.display()), &err))?;
         if !fmeta.file_type().is_file() {
             return Err(PlatformError::InvalidPath { reason: format!("refusing non-regular write lock file `{}`", lock_path.display()) });
@@ -220,7 +275,7 @@ pub(super) fn open_verified_lock_file_in(lock_dir: &Path, file_name: &str) -> Re
             let sid = crate::private_fs::current_windows_user_sid()?;
             crate::private_fs::verify_windows_sddl(&lock_path, &sid, crate::private_fs::WindowsPrivateObjectKind::TokenFileRead, "write lock file")?;
         }
-        Ok(file)
+        Ok(Some(file))
     }
 }
 
@@ -253,6 +308,23 @@ pub(super) fn acquire_os_flock_with_timeout(file: &File, display_path: &Path, ti
     }
 }
 
+#[cfg(unix)]
+fn lock_file_matches_path_identity(file: &File, lock_path: &Path) -> bool {
+    let (Ok(fmeta), Ok(pmeta)) = (file.metadata(), std::fs::symlink_metadata(lock_path)) else {
+        return false;
+    };
+    !pmeta.file_type().is_symlink() && pmeta.file_type().is_file() && fmeta.dev() == pmeta.dev() && fmeta.ino() == pmeta.ino()
+}
+
+#[cfg(not(unix))]
+fn lock_file_matches_path_identity(_file: &File, lock_path: &Path) -> bool {
+    std::fs::symlink_metadata(lock_path).is_ok_and(|pmeta| !crate::private_fs::is_unsafe_symlink_or_reparse(&pmeta) && pmeta.file_type().is_file())
+}
+
+pub(super) const fn should_retry_lock_open(windows: bool, err: &PlatformError, attempt: usize, max_attempts: usize) -> bool {
+    windows && attempt + 1 < max_attempts && matches!(err, PlatformError::Io { .. })
+}
+
 /// Acquire an exclusive in-process and cross-process advisory write lock for `path`.
 ///
 /// The lock key canonicalizes the deepest existing ancestor and rejoins non-existent tail
@@ -269,18 +341,203 @@ pub fn acquire_path_write_lock(path: &Path) -> Result<PathWriteLockGuard, Platfo
     if path.as_os_str().is_empty() {
         return Err(PlatformError::InvalidPath { reason: String::from("write lock target path must not be empty") });
     }
-    static LOCK_TABLE: OnceLock<KeyedLockTable> = OnceLock::new();
     let key = target_write_lock_key(path);
-    let table = LOCK_TABLE.get_or_init(|| KeyedLockTable::new("platform.path_write_lock"));
-    let in_process = table
+    let in_process = path_write_lock_table()
         .lock_with_timeout(key, DEFAULT_WRITE_LOCK_TIMEOUT)
         .map_err(|err| PlatformError::Io { context: format!("acquire write lock for `{}`", path.display()), message: err.to_string() })?;
 
     let lock_dir = resolve_write_lock_dir()?;
     let lock_file_name = format!("{}.lock", crate::sha256::digest_to_hex(&key));
     let lock_path = lock_dir.join(&lock_file_name);
-    let file = open_verified_lock_file_in(&lock_dir, &lock_file_name)?;
-    let os_lock = if acquire_os_flock_with_timeout(&file, &lock_path, DEFAULT_WRITE_LOCK_TIMEOUT)? { Some(file) } else { None };
+    for attempt in 0..MAX_LOCK_REACQUIRE_ATTEMPTS {
+        let file = match open_verified_lock_file_in(&lock_dir, &lock_file_name) {
+            Ok(file) => file,
+            Err(err) if should_retry_lock_open(cfg!(windows), &err, attempt, MAX_LOCK_REACQUIRE_ATTEMPTS) => {
+                // On Windows, a concurrent `sweep_stale_write_locks` unlink leaves the path in
+                // `STATUS_DELETE_PENDING` until the sweeper drops its handle; back off briefly
+                // and retry while still failing immediately on `PlatformError::InvalidPath`.
+                std::thread::sleep(WINDOWS_LOCK_OPEN_RETRY_DELAY);
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        if !acquire_os_flock_with_timeout(&file, &lock_path, DEFAULT_WRITE_LOCK_TIMEOUT)? {
+            return Ok(PathWriteLockGuard { os_lock: None, _in_process: in_process });
+        }
+        // Re-verify path identity after locking so an unlink race with `sweep_stale_write_locks`
+        // retries on the live path instead of locking an unlinked inode.
+        if lock_file_matches_path_identity(&file, &lock_path) {
+            let _ = file.set_modified(SystemTime::now());
+            return Ok(PathWriteLockGuard { os_lock: Some(file), _in_process: in_process });
+        }
+        let _ = file.unlock();
+        drop(file);
+    }
 
-    Ok(PathWriteLockGuard { os_lock, _in_process: in_process })
+    Err(PlatformError::Io {
+        context: format!("acquire OS write lock `{}`", lock_path.display()),
+        message: String::from("lock file was repeatedly unlinked during acquisition"),
+    })
+}
+
+#[cfg(unix)]
+pub(super) fn resolve_existing_unix_write_lock_dir_with_env(
+    env_get: &impl Fn(&str) -> Option<std::ffi::OsString>,
+    temp_dir: &Path,
+) -> Result<Option<PathBuf>, PlatformError> {
+    let uid = crate::private_fs::current_unix_uid()?;
+    let base_root = if let Some(raw_xdg_rt) = env_get("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        let rt_dir = PathBuf::from(raw_xdg_rt);
+        if crate::private_fs::verify_unix_dir(&rt_dir, uid, "XDG_RUNTIME_DIR", true, 0o077).is_ok() {
+            rt_dir.join("curvebook")
+        } else {
+            temp_dir.join(format!("curvebook-uid-{uid}"))
+        }
+    } else {
+        temp_dir.join(format!("curvebook-uid-{uid}"))
+    };
+    match std::fs::symlink_metadata(&base_root) {
+        Ok(_) => crate::private_fs::verify_unix_dir(&base_root, uid, "per-user write-lock root", true, 0o077)?,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(io_err(&format!("inspect per-user write-lock root `{}`", base_root.display()), &err)),
+    }
+    let candidate = base_root.join("write-locks");
+    match std::fs::symlink_metadata(&candidate) {
+        Ok(_) => {
+            crate::private_fs::verify_unix_dir(&candidate, uid, "per-user write-lock directory", true, 0o077)?;
+            Ok(Some(candidate))
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(io_err(&format!("inspect write-lock directory `{}`", candidate.display()), &err)),
+    }
+}
+
+fn resolve_existing_write_lock_dir() -> Result<Option<PathBuf>, PlatformError> {
+    #[cfg(unix)]
+    {
+        resolve_existing_unix_write_lock_dir_with_env(&|key| std::env::var_os(key), &std::env::temp_dir())
+    }
+
+    #[cfg(windows)]
+    {
+        let sid = crate::private_fs::current_windows_user_sid()?;
+        let candidate = windows_write_lock_dir_for_sid(&std::env::temp_dir(), &sid);
+        if let Some(base_root) = candidate.parent() {
+            match std::fs::symlink_metadata(base_root) {
+                Ok(_) => crate::private_fs::verify_private_secret_dir(base_root, "per-user write-lock root", true)?,
+                Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+                Err(err) => return Err(io_err(&format!("inspect per-user write-lock root `{}`", base_root.display()), &err)),
+            }
+        }
+        match std::fs::symlink_metadata(&candidate) {
+            Ok(_) => {
+                crate::private_fs::verify_private_secret_dir(&candidate, "per-user write-lock directory", true)?;
+                Ok(Some(candidate))
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(io_err(&format!("inspect write-lock directory `{}`", candidate.display()), &err)),
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        let candidate = std::env::temp_dir().join("curvebook-write-locks");
+        match std::fs::symlink_metadata(&candidate) {
+            Ok(_) => Ok(Some(candidate)),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(io_err(&format!("inspect write-lock directory `{}`", candidate.display()), &err)),
+        }
+    }
+}
+
+/// Prune unlocked `<sha256>.lock` files older than `max_age` in the verified per-user
+/// `write-locks/` directory.
+///
+/// Safety guarantees:
+/// - Returns `Ok(0)` without creating directories if `write-locks/` does not exist yet.
+/// - Verifies per-user directory ownership/permissions (`0o700` on Unix, private SDDL on Windows)
+///   and never follows symlinks or deletes non-`<64-hex>.lock` entries.
+/// - Acquires both the non-blocking in-process keyed lock and non-blocking OS `try_lock()`,
+///   re-verifies metadata/age/identity while locked, and unlinks safely before releasing the lock.
+///
+/// # Errors
+/// Returns [`PlatformError::InvalidPath`] if the per-user lock directory fails ownership/symlink/
+/// mode checks, or [`PlatformError::Io`] if directory reading fails.
+pub fn sweep_stale_write_locks(max_age: Duration) -> Result<usize, PlatformError> {
+    let Some(lock_dir) = resolve_existing_write_lock_dir()? else {
+        return Ok(0);
+    };
+    sweep_stale_write_locks_in(&lock_dir, max_age)
+}
+
+pub(super) fn sweep_stale_write_locks_in(lock_dir: &Path, max_age: Duration) -> Result<usize, PlatformError> {
+    sweep_stale_write_locks_in_at(lock_dir, max_age, SystemTime::now())
+}
+
+pub(super) fn sweep_stale_write_locks_in_at(lock_dir: &Path, max_age: Duration, now: SystemTime) -> Result<usize, PlatformError> {
+    #[cfg(unix)]
+    {
+        let expected_uid = crate::private_fs::current_unix_uid()?;
+        crate::private_fs::verify_unix_dir(lock_dir, expected_uid, "per-user write-lock directory", true, 0o077)?;
+    }
+    #[cfg(windows)]
+    {
+        crate::private_fs::verify_private_secret_dir(lock_dir, "per-user write-lock directory", true)?;
+    }
+
+    let entries = std::fs::read_dir(lock_dir).map_err(|err| io_err(&format!("read write-lock directory `{}`", lock_dir.display()), &err))?;
+    let mut removed = 0usize;
+
+    for entry_res in entries {
+        let Ok(entry) = entry_res else {
+            continue;
+        };
+        let os_name = entry.file_name();
+        let Some(name) = os_name.to_str() else {
+            continue;
+        };
+        let Some(key) = parse_write_lock_key_from_name(name) else {
+            continue;
+        };
+        // Skip immediately if any thread in this process currently holds the write lock for `key`.
+        let Ok(_in_process) = path_write_lock_table().lock_with_timeout(key, Duration::ZERO) else {
+            continue;
+        };
+
+        let lock_path = lock_dir.join(name);
+        let Ok(pre_meta) = std::fs::symlink_metadata(&lock_path) else {
+            continue;
+        };
+        if crate::private_fs::is_unsafe_symlink_or_reparse(&pre_meta) || !pre_meta.file_type().is_file() {
+            continue;
+        }
+        let Ok(pre_modified) = pre_meta.modified() else {
+            continue;
+        };
+        if now.duration_since(pre_modified).ok().is_none_or(|age| age < max_age) {
+            continue;
+        }
+
+        let Ok(Some(file)) = open_verified_lock_file_in_mode(lock_dir, name, false) else {
+            continue;
+        };
+        // Only remove lockfiles when an exclusive OS lock is definitively acquired.
+        if file.try_lock().is_err() {
+            continue;
+        }
+
+        let still_stale_and_same = file.metadata().is_ok_and(|fmeta| {
+            fmeta.file_type().is_file()
+                && fmeta.modified().ok().and_then(|m| now.duration_since(m).ok()).is_some_and(|age| age >= max_age)
+                && lock_file_matches_path_identity(&file, &lock_path)
+        });
+        if still_stale_and_same && remove_file_resilient(|| std::fs::remove_file(&lock_path), || set_readonly_best_effort(&lock_path, false)).is_ok()
+        {
+            removed = removed.saturating_add(1);
+        }
+        let _ = file.unlock();
+        drop(file);
+    }
+
+    Ok(removed)
 }

@@ -8,25 +8,33 @@ mod sweep;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use self::hardening::sync_file_best_effort;
 #[cfg(feature = "confined-fs")]
-pub(crate) use self::hardening::{keep_permissions_result, retry_windows_sharing, sync_file_best_effort};
+pub(crate) use self::hardening::{keep_permissions_result, remove_file_resilient, retry_windows_sharing};
 
 #[cfg(test)]
 use self::atomic::resolve_parent_dir;
+#[cfg(any(test, feature = "confined-fs"))]
+pub(crate) use self::atomic::sanitize_temp_tag;
 pub use self::atomic::{
     AtomicWriteGuard, AtomicWriteOutcome, StagedSibling, write_atomic, write_atomic_guarded, write_atomic_guarded_outcome,
     write_atomic_guarded_with_hook, write_atomic_guarded_with_hook_outcome, write_atomic_with_hook, write_staged_sibling,
 };
 pub(crate) use self::atomic::{create_unique_sibling_temp_with, sanitize_sibling_stem};
-#[cfg(any(test, feature = "confined-fs"))]
-pub(crate) use self::atomic::{finalize_after_rename_outcome, preserve_macos_metadata_best_effort, sanitize_temp_tag};
-pub use self::locks::{PathWriteLockGuard, acquire_path_write_lock};
+#[cfg(feature = "confined-fs")]
+pub(crate) use self::atomic::{finalize_after_rename_outcome, preserve_macos_metadata_best_effort};
+pub use self::locks::{DEFAULT_STALE_WRITE_LOCK_MAX_AGE, PathWriteLockGuard, acquire_path_write_lock, sweep_stale_write_locks};
 #[cfg(all(test, unix))]
-use self::locks::{acquire_os_flock_with_timeout, open_verified_lock_file_in, resolve_unix_write_lock_dir_with_env, target_write_lock_key};
+use self::locks::{
+    acquire_os_flock_with_timeout, open_verified_lock_file_in, resolve_existing_unix_write_lock_dir_with_env, resolve_unix_write_lock_dir_with_env,
+    sweep_stale_write_locks_in, sweep_stale_write_locks_in_at, target_write_lock_key,
+};
+#[cfg(test)]
+use self::locks::{parse_write_lock_key_from_name, should_retry_lock_open};
 pub use self::read::is_unix_eloop;
 use self::read::open_nonblocking_regular_file;
 pub(crate) use self::read::read_bounded_to_end;
-#[cfg(any(test, feature = "confined-fs"))]
+#[cfg(feature = "confined-fs")]
 pub(crate) use self::read::validate_regular_file_meta;
 pub use self::read::{
     open_regular_file_bounded, open_regular_file_bounded_no_follow, open_regular_file_readonly, read_regular_file_bytes,
@@ -35,11 +43,14 @@ pub use self::read::{
 };
 #[cfg(unix)]
 pub use self::read::{unix_o_nofollow, unix_o_nonblock};
+pub(crate) use self::sweep::should_run_auto_sweep;
+#[cfg(any(test, not(feature = "confined-fs")))]
+pub(crate) use self::sweep::sweep_stale_temp_files_inner;
 pub use self::sweep::{is_pid_alive, sweep_stale_temp_files};
 #[cfg(test)]
-use self::sweep::{parse_sibling_temp_name, should_run_auto_sweep_at, sweep_stale_temp_files_inner, sweep_stale_temp_files_with};
-#[cfg(any(test, feature = "confined-fs"))]
-pub(crate) use self::sweep::{should_remove_stale_temp, should_run_auto_sweep, stale_temp_candidate_pid};
+use self::sweep::{parse_sibling_temp_name, should_run_auto_sweep_at, sweep_stale_temp_files_with};
+#[cfg(feature = "confined-fs")]
+pub(crate) use self::sweep::{should_remove_stale_temp, stale_temp_candidate_pid};
 
 use std::fs::{File, Metadata};
 use std::io::{ErrorKind, Read};

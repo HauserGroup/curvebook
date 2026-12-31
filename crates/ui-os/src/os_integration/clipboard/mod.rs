@@ -1,6 +1,6 @@
 mod bundle;
 #[cfg(all(unix, not(target_os = "macos")))]
-mod linux;
+pub(super) mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(any(target_os = "windows", test))]
@@ -16,7 +16,10 @@ use self::macos::write_os_clipboard_bundle_platform;
 #[cfg(target_os = "windows")]
 use self::windows::write_os_clipboard_bundle_platform;
 
+pub(super) use self::worker::shutdown_clipboard_worker;
+
 use curvebook_doc::MAX_IMAGE_ASSET_BYTES;
+use curvebook_platform::process::DEFAULT_MAX_OUTPUT_BYTES;
 
 use crate::error::UiOsError;
 
@@ -25,8 +28,18 @@ use super::StageDirGuard;
 #[cfg(all(unix, not(target_os = "macos")))]
 use super::has_nonempty_env;
 use super::{
-    CandidateOutcome, OsAdapterAvailability, OsAdapterStatus, OsCommandCandidate, ProcessBounds, run_candidate, run_first_available_candidate,
+    CandidateOutcome, OsAdapterAvailability, OsAdapterStatus, OsCommandCandidate, ProcessBounds, run_candidate,
+    run_first_available_candidate_with_bounds,
 };
+
+const fn text_clipboard_bounds() -> ProcessBounds {
+    ProcessBounds { wall_timeout: worker::TEXT_OP_TIMEOUT, idle_timeout: worker::TEXT_OP_TIMEOUT, max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(super) const fn binary_clipboard_bounds() -> ProcessBounds {
+    ProcessBounds { wall_timeout: worker::BINARY_OP_TIMEOUT, idle_timeout: worker::BINARY_OP_TIMEOUT, max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES }
+}
 
 #[cfg(any(target_os = "macos", all(unix, not(target_os = "macos")), test))]
 const MAX_PASTEBOARD_PDF_BYTES: usize = 128 * 1024 * 1024;
@@ -356,7 +369,8 @@ function run(argv) {
             let stage_dir = StageDirGuard::create("pb-read-pdf").map_err(UiOsError::Clipboard)?;
             let out_path = stage_dir.path().join("read.pdf");
             let candidate = OsCommandCandidate::new("/usr/bin/osascript", &["-l", "JavaScript", "-e", JXA_READ_PDF, &out_path.to_string_lossy()]);
-            let CandidateOutcome::Completed(output) = run_candidate(&candidate, None, ProcessBounds::default()).map_err(UiOsError::Clipboard)? else {
+            let CandidateOutcome::Completed(output) = run_candidate(&candidate, None, binary_clipboard_bounds()).map_err(UiOsError::Clipboard)?
+            else {
                 return Err(UiOsError::Clipboard(String::from("macOS osascript clipboard reader is unavailable")));
             };
             let marker = String::from_utf8_lossy(&output.stdout).trim().to_owned();
@@ -432,7 +446,7 @@ function run(argv) {
             let stage_dir = StageDirGuard::create("pb-read-img").map_err(UiOsError::Clipboard)?;
             let out_path = stage_dir.path().join("clipboard-image.bin");
             let candidate = OsCommandCandidate::new("/usr/bin/osascript", &["-l", "JavaScript", "-e", JXA_READ_IMG, &out_path.to_string_lossy()]);
-            let Ok(CandidateOutcome::Completed(output)) = run_candidate(&candidate, None, ProcessBounds::default()) else {
+            let Ok(CandidateOutcome::Completed(output)) = run_candidate(&candidate, None, binary_clipboard_bounds()) else {
                 return Ok(None);
             };
             let marker = String::from_utf8_lossy(&output.stdout).trim().to_owned();
@@ -470,7 +484,7 @@ function run(argv) {
                 out_path.to_string_lossy().replace('\'', "''")
             );
             let candidate = OsCommandCandidate::new("powershell", &["-NoProfile", "-NonInteractive", "-STA", "-Command", &script]);
-            let Ok(CandidateOutcome::Completed(output)) = run_candidate(&candidate, None, ProcessBounds::default()) else {
+            let Ok(CandidateOutcome::Completed(output)) = run_candidate(&candidate, None, binary_clipboard_bounds()) else {
                 return Ok(None);
             };
             let marker = String::from_utf8_lossy(&output.stdout).trim().to_owned();
@@ -545,20 +559,34 @@ pub(super) fn write_os_clipboard_bundle_with(
 }
 
 pub(super) fn write_os_pasteboard_with(candidates: &[OsCommandCandidate], text: &str) -> Result<OsAdapterStatus, UiOsError> {
-    run_first_available_candidate(candidates, Some(text.as_bytes()), false, "no OS clipboard adapter binary found on PATH", |candidate, output| {
-        let detail = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        let detail = if detail.is_empty() { format!("wrote {} bytes to OS pasteboard", text.len()) } else { detail };
-        Ok(OsAdapterStatus::submitted(candidate.program.clone(), detail))
-    })
+    run_first_available_candidate_with_bounds(
+        candidates,
+        Some(text.as_bytes()),
+        text_clipboard_bounds(),
+        false,
+        "no OS clipboard adapter binary found on PATH",
+        |candidate, output| {
+            let detail = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            let detail = if detail.is_empty() { format!("wrote {} bytes to OS pasteboard", text.len()) } else { detail };
+            Ok(OsAdapterStatus::submitted(candidate.program.clone(), detail))
+        },
+    )
     .map_err(UiOsError::Clipboard)
 }
 
 pub(super) fn read_os_pasteboard_with(candidates: &[OsCommandCandidate]) -> Result<OsAdapterStatus, UiOsError> {
-    run_first_available_candidate(candidates, None, true, "no OS clipboard adapter binary found on PATH", |candidate, output| {
-        let text = String::from_utf8(output.stdout).map_err(|err| format!("OS pasteboard returned non-UTF-8 text: {err}"))?;
-        let detail = format!("read {} bytes from OS pasteboard", text.len());
-        Ok(OsAdapterStatus::read_ok(candidate.program.clone(), detail, Some(text)))
-    })
+    run_first_available_candidate_with_bounds(
+        candidates,
+        None,
+        text_clipboard_bounds(),
+        true,
+        "no OS clipboard adapter binary found on PATH",
+        |candidate, output| {
+            let text = String::from_utf8(output.stdout).map_err(|err| format!("OS pasteboard returned non-UTF-8 text: {err}"))?;
+            let detail = format!("read {} bytes from OS pasteboard", text.len());
+            Ok(OsAdapterStatus::read_ok(candidate.program.clone(), detail, Some(text)))
+        },
+    )
     .map_err(UiOsError::Clipboard)
 }
 
@@ -683,6 +711,19 @@ mod tests {
             let expected = err.to_string();
             let read = finish_text_read(Err(err));
             assert!(matches!(&read, Err(UiOsError::Clipboard(msg)) if *msg == expected), "{expected}: {read:?}");
+        }
+    }
+
+    #[test]
+    fn clipboard_subprocess_bounds_align_with_worker_timeouts() {
+        let text_bounds = super::text_clipboard_bounds();
+        assert_eq!(text_bounds.wall_timeout, super::worker::TEXT_OP_TIMEOUT);
+        assert_eq!(text_bounds.idle_timeout, super::worker::TEXT_OP_TIMEOUT);
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            let bin_bounds = super::binary_clipboard_bounds();
+            assert_eq!(bin_bounds.wall_timeout, super::worker::BINARY_OP_TIMEOUT);
+            assert_eq!(bin_bounds.idle_timeout, super::worker::BINARY_OP_TIMEOUT);
         }
     }
 }

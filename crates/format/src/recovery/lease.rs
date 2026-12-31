@@ -57,6 +57,26 @@ fn parse_local_curvebook_pid(owner_id: &str) -> Option<u32> {
     Some(pid)
 }
 
+/// Refresh the on-disk `curvebook.lock` lease in `dir` if and only if `dir` exists as a regular
+/// non-symlink directory and its current lease is owned by `owner_id`.
+///
+/// Serializes on `.curvebook.lock.evict`, preserves the current on-disk `document_path`, `host_id`,
+/// and `ttl_ms`, monotonically advances `acquired_epoch_ms`, and never creates `dir` or resurrects
+/// an already-released lockfile (returning `Ok(false)` when absent or owned by another writer).
+pub fn renew_directory_lease_if_owned(dir: &Path, owner_id: &str, now_epoch_ms: u64) -> Result<bool, FormatError> {
+    if owner_id.trim().is_empty() {
+        return Err(FormatError::Io(String::from("journal lock owner_id must not be empty")));
+    }
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if !meta.file_type().is_symlink() && meta.is_dir() => {}
+        Ok(_) => return Err(FormatError::Io(format!("journal directory `{}` must be a regular non-symlink directory", dir.display()))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(FormatError::from(err)),
+    }
+    let mut backend = DirectoryJournalBackend::open_dir(dir)?;
+    backend.renew_lease_if_owned(owner_id, now_epoch_ms)
+}
+
 /// Exclusive writer lease stored in `curvebook.lock` or serialized web-storage state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JournalLockLease {

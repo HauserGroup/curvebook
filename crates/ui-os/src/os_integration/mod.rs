@@ -274,6 +274,12 @@ const MAX_STAGE_DIR_CREATE_ATTEMPTS: usize = 32;
 
 const STALE_PREVIEW_MAX_AGE_SECS: u64 = 3600;
 
+const STALE_SHORT_LIVED_STAGE_MAX_AGE_SECS: u64 = 600;
+
+const PRINT_STAGE_PREFIXES: &[&str] = &["print-preview", "print-dialog"];
+
+const SHORT_LIVED_STAGE_PREFIXES: &[&str] = &["pb-write", "pb-read-pdf", "pb-read-img", "pb-win", "open-url"];
+
 fn stage_dir_nonce(seq: u64) -> u64 {
     let time_ns =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0_u64, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
@@ -285,6 +291,117 @@ fn stage_dir_nonce(seq: u64) -> u64 {
     x ^= x >> 27;
     x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
     x ^ (x >> 31)
+}
+
+fn parse_stage_dir_pid(name: &str, prefix: &str) -> Option<u32> {
+    let rest = name.strip_prefix("curvebook-")?.strip_prefix(prefix)?.strip_prefix('-')?;
+    let (pid_str, nonce_str) = rest.split_once('-')?;
+    if nonce_str.is_empty() || !nonce_str.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let pid = pid_str.parse::<u32>().ok()?;
+    (pid > 0).then_some(pid)
+}
+
+fn match_stage_dir_prefix(name: &str) -> Option<(&'static str, bool)> {
+    let rest = name.strip_prefix("curvebook-")?;
+    for &prefix in PRINT_STAGE_PREFIXES {
+        if rest.strip_prefix(prefix).is_some_and(|after| after.starts_with('-')) {
+            return Some((prefix, true));
+        }
+    }
+    for &prefix in SHORT_LIVED_STAGE_PREFIXES {
+        if rest.strip_prefix(prefix).is_some_and(|after| after.starts_with('-')) {
+            return Some((prefix, false));
+        }
+    }
+    None
+}
+
+fn should_remove_stage_dir(
+    name: &str,
+    prefix: &str,
+    is_print: bool,
+    modified: Option<std::time::SystemTime>,
+    now: std::time::SystemTime,
+    current_pid: u32,
+    pid_alive: &impl Fn(u32) -> Option<bool>,
+) -> bool {
+    let age_secs = modified.and_then(|m| now.duration_since(m).ok()).map(|d| d.as_secs());
+    if is_print {
+        return age_secs.is_some_and(|secs| secs >= STALE_PREVIEW_MAX_AGE_SECS);
+    }
+    if let Some(pid) = parse_stage_dir_pid(name, prefix) {
+        if pid == current_pid {
+            return false;
+        }
+        if pid_alive(pid) == Some(false) {
+            return true;
+        }
+    }
+    age_secs.is_some_and(|secs| secs >= STALE_SHORT_LIVED_STAGE_MAX_AGE_SECS)
+}
+
+fn cleanup_all_stale_stage_dirs_in_with(
+    base: &std::path::Path,
+    now: std::time::SystemTime,
+    current_pid: u32,
+    pid_alive: &impl Fn(u32) -> Option<bool>,
+) -> usize {
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        let Some((prefix, is_print)) = match_stage_dir_prefix(name_str) else {
+            continue;
+        };
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        if should_remove_stage_dir(name_str, prefix, is_print, meta.modified().ok(), now, current_pid, pid_alive)
+            && curvebook_platform::fs::remove_dir_all_if_not_symlink(&path).is_ok()
+        {
+            removed = removed.saturating_add(1);
+        }
+    }
+    removed
+}
+
+pub(super) fn cleanup_all_stale_stage_dirs_in(base: &std::path::Path, now: std::time::SystemTime) -> usize {
+    cleanup_all_stale_stage_dirs_in_with(base, now, std::process::id(), &curvebook_platform::fs::is_pid_alive)
+}
+
+/// Sweep all stale CurveBook temporary staging directories (`print-preview`, `print-dialog`,
+/// `pb-write`, `pb-read-pdf`, `pb-read-img`, `pb-win`, `open-url`) in the system temp directory.
+///
+/// Print staging directories (`print-preview`, `print-dialog`) are removed once older than one
+/// hour so detached OS viewers keep reading freshly launched PDFs. Short-lived non-print staging
+/// directories are removed when their creating PID is no longer alive or once older than 10
+/// minutes, never removing live directories owned by the current process.
+///
+/// Returns the number of stale staging directories removed (best-effort, infallible).
+pub fn cleanup_all_stale_stage_dirs() -> usize {
+    cleanup_all_stale_stage_dirs_in(&std::env::temp_dir(), std::time::SystemTime::now())
+}
+
+/// Shut down background OS integration workers cleanly on application exit.
+///
+/// Closes the `"cb-clipboard"` worker channel and waits briefly for any in-flight subprocess and
+/// staging-directory guard to drop, and cancels active Linux XDG Print Portal response watchers so
+/// their staged PDF directories are removed before process exit.
+pub fn shutdown_os_integration_workers() {
+    clipboard::shutdown_clipboard_worker();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    printing::shutdown_xdg_print_portal_watchers();
 }
 
 fn cleanup_stale_stage_dirs(base: &std::path::Path, prefix: &str) {
@@ -456,17 +573,23 @@ fn run_first_available_candidate(
     missing_detail: &str,
     on_completed: impl FnOnce(&OsCommandCandidate, ProcessOutput) -> Result<OsAdapterStatus, String>,
 ) -> Result<OsAdapterStatus, String> {
+    run_first_available_candidate_with_bounds(candidates, stdin_bytes, ProcessBounds::default(), capture_output, missing_detail, on_completed)
+}
+
+fn run_first_available_candidate_with_bounds(
+    candidates: &[OsCommandCandidate],
+    stdin_bytes: Option<&[u8]>,
+    bounds: ProcessBounds,
+    capture_output: bool,
+    missing_detail: &str,
+    on_completed: impl FnOnce(&OsCommandCandidate, ProcessOutput) -> Result<OsAdapterStatus, String>,
+) -> Result<OsAdapterStatus, String> {
     let mut missing = Vec::new();
     for candidate in candidates {
-        let outcome = if capture_output {
-            spawn_candidate_with_stdin(candidate, stdin_bytes)?
-        } else {
-            spawn_candidate_discard_output(candidate, stdin_bytes)?
-        };
-        if let Some(output) = outcome {
-            return on_completed(candidate, output);
+        match run_candidate_with_stdio(candidate, stdin_bytes, bounds, capture_output)? {
+            CandidateOutcome::Completed(output) => return on_completed(candidate, output),
+            CandidateOutcome::NotFound => missing.push(candidate.program.as_str()),
         }
-        missing.push(candidate.program.as_str());
     }
     Ok(OsAdapterStatus::unavailable(missing.join("/"), missing_detail))
 }
@@ -488,20 +611,6 @@ impl Default for ProcessBounds {
 enum CandidateOutcome {
     NotFound,
     Completed(ProcessOutput),
-}
-
-fn spawn_candidate_with_stdin(candidate: &OsCommandCandidate, stdin_bytes: Option<&[u8]>) -> Result<Option<ProcessOutput>, String> {
-    match run_candidate(candidate, stdin_bytes, ProcessBounds::default())? {
-        CandidateOutcome::NotFound => Ok(None),
-        CandidateOutcome::Completed(output) => Ok(Some(output)),
-    }
-}
-
-fn spawn_candidate_discard_output(candidate: &OsCommandCandidate, stdin_bytes: Option<&[u8]>) -> Result<Option<ProcessOutput>, String> {
-    match run_candidate_with_stdio(candidate, stdin_bytes, ProcessBounds::default(), false)? {
-        CandidateOutcome::NotFound => Ok(None),
-        CandidateOutcome::Completed(output) => Ok(Some(output)),
-    }
 }
 
 fn run_candidate(candidate: &OsCommandCandidate, stdin_bytes: Option<&[u8]>, bounds: ProcessBounds) -> Result<CandidateOutcome, String> {

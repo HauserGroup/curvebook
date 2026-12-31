@@ -1,7 +1,15 @@
+#[cfg(all(unix, not(target_os = "macos")))]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(all(unix, not(target_os = "macos")))]
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Duration;
+#[cfg(all(unix, not(target_os = "macos")))]
+use std::time::Instant;
 
 use curvebook_math::SafeClamp;
 use curvebook_platform::process::DEFAULT_MAX_OUTPUT_BYTES;
+#[cfg(all(unix, not(target_os = "macos")))]
+use curvebook_platform::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -135,6 +143,35 @@ pub(super) fn build_windows_preview_candidate(stage_dir: &std::path::Path, pdf_p
     ))
 }
 
+#[cfg(any(target_os = "windows", test))]
+pub(super) fn run_windows_preview_with<F>(
+    stage_dir: &mut Option<StageDirGuard>,
+    pdf_path: &std::path::Path,
+    runner: F,
+) -> Result<CandidateOutcome, String>
+where
+    F: FnOnce(&OsCommandCandidate) -> Result<CandidateOutcome, String>,
+{
+    let Some(stage_root) = stage_dir.as_ref().map(|g| g.path().to_path_buf()) else {
+        return Err(String::from("failed to resolve print staging directory"));
+    };
+    let candidate = build_windows_preview_candidate(&stage_root, pdf_path)?;
+    let ps1_path = stage_root.join("open_preview.ps1");
+    let ps1_cleanup = std::mem::DropGuard::new(ps1_path, |path| {
+        let _ = std::fs::remove_file(&path);
+    });
+    let outcome = runner(&candidate)?;
+    // Remove `open_preview.ps1` immediately after `powershell` exits and BEFORE disarming
+    // `stage_dir`, so only the staged PDF remains for the detached viewer.
+    drop(ps1_cleanup);
+    if matches!(outcome, CandidateOutcome::Completed(_))
+        && let Some(guard) = stage_dir.as_mut()
+    {
+        guard.disarm();
+    }
+    Ok(outcome)
+}
+
 /// Stage a print spool PDF cleanly under `<safe_title>.pdf` and open host print preview when enabled.
 ///
 /// # Errors
@@ -180,11 +217,28 @@ pub(super) enum XdgPortalPrintOutcome {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
+pub(super) const MAX_CONCURRENT_XDG_PRINT_PORTALS: usize = 4;
+
+#[cfg(all(unix, not(target_os = "macos")))]
+const XDG_PORTAL_RESPONSE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+#[cfg(all(unix, not(target_os = "macos")))]
+const XDG_PORTAL_SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
+
+#[cfg(all(unix, not(target_os = "macos")))]
+const XDG_PORTAL_METHOD_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[cfg(all(unix, not(target_os = "macos")))]
 pub(super) trait XdgPrintPortalAdapter {
     fn sender_segment(&self) -> String;
     fn subscribe_response(&mut self, request_path: &str) -> bool;
     fn call_print(&mut self, pdf_file: &std::fs::File, title: &str, handle_token: &str) -> Option<String>;
     fn await_response(&mut self, actual_handle_path: &str, predicted_path: &str) -> Option<u32>;
+    /// Optional cancellation callback invoked on response timeout or process shutdown to unblock
+    /// an in-progress [`Self::await_response`] call.
+    fn cancel_handle(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        None
+    }
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -197,7 +251,7 @@ struct ZbusPrintPortalAdapter {
 #[cfg(all(unix, not(target_os = "macos")))]
 impl ZbusPrintPortalAdapter {
     fn connect_session() -> Option<Self> {
-        let conn = zbus::blocking::Connection::session().ok()?;
+        let conn = zbus::blocking::connection::Builder::session().ok()?.method_timeout(XDG_PORTAL_METHOD_TIMEOUT).build().ok()?;
         Some(Self { conn, destination: "org.freedesktop.portal.Desktop", predicted_signals: None })
     }
 }
@@ -258,6 +312,293 @@ impl XdgPrintPortalAdapter for ZbusPrintPortalAdapter {
         };
         let (response_code, _results): (u32, HashMap<String, OwnedValue>) = signal.body().deserialize().ok()?;
         Some(response_code)
+    }
+
+    fn cancel_handle(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        let conn = self.conn.clone();
+        Some(Box::new(move || {
+            let _ = conn.close();
+        }))
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+struct ActivePortalSlot {
+    id: u64,
+    deadline: Option<Instant>,
+    cancelled: Arc<AtomicBool>,
+    cancel_fn: Option<Box<dyn FnOnce() + Send>>,
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+struct XdgPortalWatchersState {
+    max_concurrent: usize,
+    response_timeout: Duration,
+    shutting_down: bool,
+    next_id: u64,
+    active: Vec<ActivePortalSlot>,
+    empty_waiters: Vec<mpsc::SyncSender<()>>,
+    timer_tx: Option<mpsc::SyncSender<()>>,
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[derive(Clone)]
+pub(super) struct XdgPortalWatchers {
+    state: Arc<Mutex<XdgPortalWatchersState>>,
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+struct PortalSlotGuard {
+    watchers: XdgPortalWatchers,
+    id: u64,
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+impl Drop for PortalSlotGuard {
+    fn drop(&mut self) {
+        self.watchers.release_slot(self.id);
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+enum ReserveSlotOutcome {
+    Reserved(PortalSlotGuard, Arc<AtomicBool>),
+    AtCapacity,
+    ShuttingDown,
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+enum ArmSlotOutcome {
+    Armed,
+    ShuttingDown,
+    MissingSlot,
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+impl XdgPortalWatchers {
+    pub(super) fn new(max_concurrent: usize, response_timeout: Duration) -> Self {
+        Self {
+            state: Arc::new(Mutex::named(
+                "ui.xdg_print_portal_watchers",
+                XdgPortalWatchersState {
+                    max_concurrent: max_concurrent.max(1),
+                    response_timeout,
+                    shutting_down: false,
+                    next_id: 0,
+                    active: Vec::new(),
+                    empty_waiters: Vec::new(),
+                    timer_tx: None,
+                },
+            )),
+        }
+    }
+
+    fn reserve_slot(&self) -> ReserveSlotOutcome {
+        let Ok(mut guard) = self.state.lock() else {
+            return ReserveSlotOutcome::AtCapacity;
+        };
+        if guard.shutting_down {
+            return ReserveSlotOutcome::ShuttingDown;
+        }
+        if guard.active.len() >= guard.max_concurrent {
+            return ReserveSlotOutcome::AtCapacity;
+        }
+        guard.next_id = guard.next_id.saturating_add(1);
+        let id = guard.next_id;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        guard.active.push(ActivePortalSlot { id, deadline: None, cancelled: Arc::clone(&cancelled), cancel_fn: None });
+        ReserveSlotOutcome::Reserved(PortalSlotGuard { watchers: self.clone(), id }, cancelled)
+    }
+
+    fn arm_slot(&self, id: u64, cancel_fn: Option<Box<dyn FnOnce() + Send>>) -> ArmSlotOutcome {
+        let mut reject_cancel: Option<Box<dyn FnOnce() + Send>> = None;
+        let mut wake_timer: Option<mpsc::SyncSender<()>> = None;
+        let mut spawn_timer_rx: Option<mpsc::Receiver<()>> = None;
+
+        let outcome = if let Ok(mut guard) = self.state.lock() {
+            if guard.shutting_down {
+                if let Some(slot) = guard.active.iter_mut().find(|s| s.id == id) {
+                    slot.cancelled.store(true, Ordering::Release);
+                }
+                reject_cancel = cancel_fn;
+                ArmSlotOutcome::ShuttingDown
+            } else {
+                let response_timeout = guard.response_timeout;
+                if let Some(slot) = guard.active.iter_mut().find(|s| s.id == id) {
+                    let deadline = Instant::now() + response_timeout;
+                    slot.deadline = Some(deadline);
+                    slot.cancel_fn = cancel_fn;
+                    if let Some(tx) = guard.timer_tx.as_ref() {
+                        wake_timer = Some(tx.clone());
+                    } else {
+                        let (tx, rx) = mpsc::sync_channel::<()>(1);
+                        guard.timer_tx = Some(tx);
+                        spawn_timer_rx = Some(rx);
+                    }
+                    ArmSlotOutcome::Armed
+                } else {
+                    reject_cancel = cancel_fn;
+                    ArmSlotOutcome::MissingSlot
+                }
+            }
+        } else {
+            reject_cancel = cancel_fn;
+            ArmSlotOutcome::MissingSlot
+        };
+
+        if let Some(cancel) = reject_cancel {
+            cancel();
+        }
+        if let Some(tx) = wake_timer {
+            let _ = tx.try_send(());
+        }
+        if let Some(rx) = spawn_timer_rx {
+            let state_ref = Arc::clone(&self.state);
+            if std::thread::Builder::new().name(String::from("cb-xdg-portal-timer")).spawn(move || xdg_portal_timer_loop(&state_ref, &rx)).is_err()
+                && let Ok(mut guard) = self.state.lock()
+            {
+                guard.timer_tx = None;
+            }
+        }
+        outcome
+    }
+
+    fn disarm_slot(&self, id: u64) -> bool {
+        if let Ok(mut guard) = self.state.lock()
+            && let Some(slot) = guard.active.iter_mut().find(|s| s.id == id)
+        {
+            slot.deadline = None;
+            let _ = slot.cancel_fn.take();
+            return slot.cancelled.load(Ordering::Acquire);
+        }
+        false
+    }
+
+    fn release_slot(&self, id: u64) {
+        let (waiters, timer_tx) = if let Ok(mut guard) = self.state.lock() {
+            if let Some(pos) = guard.active.iter().position(|s| s.id == id) {
+                let _ = guard.active.try_remove(pos);
+            }
+            let waiters = if guard.active.is_empty() { std::mem::take(&mut guard.empty_waiters) } else { Vec::new() };
+            let timer_tx = guard.timer_tx.clone();
+            (waiters, timer_tx)
+        } else {
+            (Vec::new(), None)
+        };
+        if let Some(tx) = timer_tx {
+            let _ = tx.try_send(());
+        }
+        for waiter in waiters {
+            let _ = waiter.try_send(());
+        }
+    }
+
+    pub(super) fn shutdown(&self, max_wait: Duration) -> bool {
+        let (cancels, done_rx) = {
+            let Ok(mut guard) = self.state.lock() else {
+                return false;
+            };
+            guard.shutting_down = true;
+            let mut cancels = Vec::new();
+            for slot in &mut guard.active {
+                slot.cancelled.store(true, Ordering::Release);
+                slot.deadline = None;
+                if let Some(cancel) = slot.cancel_fn.take() {
+                    cancels.push(cancel);
+                }
+            }
+            let _ = guard.timer_tx.take();
+            let done_rx = if guard.active.is_empty() {
+                None
+            } else {
+                let (tx, rx) = mpsc::sync_channel::<()>(1);
+                guard.empty_waiters.push(tx);
+                Some(rx)
+            };
+            (cancels, done_rx)
+        };
+
+        for cancel in cancels {
+            cancel();
+        }
+        if let Some(rx) = done_rx {
+            let _ = rx.recv_timeout(max_wait);
+        }
+        self.active_count() == 0
+    }
+
+    pub(super) fn active_count(&self) -> usize {
+        self.state.lock().map_or(0, |guard| guard.active.len())
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn xdg_portal_timer_loop(state: &Mutex<XdgPortalWatchersState>, rx: &mpsc::Receiver<()>) {
+    loop {
+        let (expired_cancels, next_wait) = {
+            let Ok(mut guard) = state.lock() else {
+                return;
+            };
+            if guard.shutting_down {
+                guard.timer_tx = None;
+                return;
+            }
+            let now = Instant::now();
+            let mut expired_cancels = Vec::new();
+            let mut earliest: Option<Instant> = None;
+            for slot in &mut guard.active {
+                let Some(deadline) = slot.deadline else {
+                    continue;
+                };
+                if now >= deadline {
+                    slot.cancelled.store(true, Ordering::Release);
+                    slot.deadline = None;
+                    if let Some(cancel) = slot.cancel_fn.take() {
+                        expired_cancels.push(cancel);
+                    }
+                } else {
+                    earliest = Some(match earliest {
+                        Some(prev) => prev.min(deadline),
+                        None => deadline,
+                    });
+                }
+            }
+            let next_wait = earliest.map(|t| t.saturating_duration_since(now));
+            if next_wait.is_none() && expired_cancels.is_empty() {
+                guard.timer_tx = None;
+                return;
+            }
+            (expired_cancels, next_wait)
+        };
+
+        for cancel in expired_cancels {
+            cancel();
+        }
+        match next_wait {
+            Some(wait) => {
+                if matches!(rx.recv_timeout(wait), Err(mpsc::RecvTimeoutError::Disconnected)) {
+                    return;
+                }
+            }
+            None => continue,
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+static XDG_PORTAL_WATCHERS: OnceLock<XdgPortalWatchers> = OnceLock::new();
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn global_xdg_portal_watchers() -> &'static XdgPortalWatchers {
+    XDG_PORTAL_WATCHERS.get_or_init(|| XdgPortalWatchers::new(MAX_CONCURRENT_XDG_PRINT_PORTALS, XDG_PORTAL_RESPONSE_TIMEOUT))
+}
+
+/// Signal all active Linux XDG Print Portal watchers to cancel and wait briefly for them to clean
+/// up their staged PDF directories. Does not initialize global state if no portal was opened.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn shutdown_xdg_print_portal_watchers() {
+    if let Some(watchers) = XDG_PORTAL_WATCHERS.get() {
+        let _ = watchers.shutdown(XDG_PORTAL_SHUTDOWN_WAIT);
     }
 }
 
@@ -329,7 +670,19 @@ fn launch_xdg_open_print_preview(stage_dir: &mut Option<StageDirGuard>, pdf_path
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-pub(super) fn launch_xdg_print_portal_async_with_fallback<A, F>(
+struct PortalWorkerStart<A, F> {
+    adapter: A,
+    actual_handle: String,
+    predicted_path: String,
+    stage_guard: Option<StageDirGuard>,
+    worker_pdf_path: std::path::PathBuf,
+    worker_title: String,
+    fallback: F,
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn launch_xdg_print_portal_async_in<A, F>(
+    watchers: &XdgPortalWatchers,
     mut adapter: A,
     stage_dir: &mut Option<StageDirGuard>,
     pdf_path: &std::path::Path,
@@ -340,28 +693,93 @@ where
     A: XdgPrintPortalAdapter + Send + 'static,
     F: FnOnce(&mut Option<StageDirGuard>, &std::path::Path, &str) -> Option<OsAdapterStatus> + Send + 'static,
 {
-    let Some((actual_handle, predicted_path)) = initiate_xdg_print_portal_request(&mut adapter, pdf_path, title) else {
-        return Ok(None);
+    let (slot_guard, cancelled) = match watchers.reserve_slot() {
+        ReserveSlotOutcome::Reserved(guard, flag) => (guard, flag),
+        ReserveSlotOutcome::AtCapacity => return Ok(None),
+        ReserveSlotOutcome::ShuttingDown => {
+            return Err(String::from("XDG print portal launch aborted: application is shutting down"));
+        }
     };
-    let owned_stage_dir = stage_dir.take();
-    let worker_pdf_path = pdf_path.to_path_buf();
-    let worker_title = title.to_owned();
+    let slot_id = slot_guard.id;
+    let watchers_for_worker = watchers.clone();
+    let (start_tx, start_rx) = mpsc::sync_channel::<PortalWorkerStart<A, F>>(1);
+
+    // Spawn the watcher thread BEFORE calling D-Bus `Print` so spawn failures or capacity caps
+    // never open an orphaned system print dialog.
     let handle = std::thread::Builder::new()
         .name(String::from("cb-xdg-print-portal"))
         .spawn(move || {
+            let _slot_guard = slot_guard;
+            let Ok(mut payload) = start_rx.recv() else {
+                return None;
+            };
             // Keep the staged PDF directory alive until the portal finishes (or fallback disarms it).
-            let mut stage_guard = owned_stage_dir;
-            let portal_status = adapter
-                .await_response(&actual_handle, &predicted_path)
-                .and_then(|response_code| xdg_portal_status_from_response_code(response_code, &worker_title));
-            if let Some(status) = portal_status {
+            let response_code = payload.adapter.await_response(&payload.actual_handle, &payload.predicted_path);
+            let was_cancelled = watchers_for_worker.disarm_slot(slot_id) || cancelled.load(Ordering::Acquire);
+            if let Some(status) = response_code.and_then(|code| xdg_portal_status_from_response_code(code, &payload.worker_title)) {
                 return Some(status);
             }
-            fallback(&mut stage_guard, &worker_pdf_path, &worker_title)
+            if was_cancelled {
+                // Process shutdown or bounded response timeout: drop `stage_guard` cleanly without
+                // launching a surprise fallback viewer window.
+                return None;
+            }
+            (payload.fallback)(&mut payload.stage_guard, &payload.worker_pdf_path, &payload.worker_title)
         })
         .map_err(|err| format!("failed to spawn XDG print portal worker thread: {err}"))?;
+
+    let Some((actual_handle, predicted_path)) = initiate_xdg_print_portal_request(&mut adapter, pdf_path, title) else {
+        drop(start_tx);
+        let _ = handle.join();
+        return Ok(None);
+    };
+
+    let cancel_fn = adapter.cancel_handle();
+    match watchers.arm_slot(slot_id, cancel_fn) {
+        ArmSlotOutcome::Armed => {}
+        ArmSlotOutcome::ShuttingDown => {
+            drop(start_tx);
+            let _ = handle.join();
+            return Err(String::from("XDG print portal launch cancelled: application is shutting down"));
+        }
+        ArmSlotOutcome::MissingSlot => {
+            drop(start_tx);
+            let _ = handle.join();
+            return Ok(None);
+        }
+    }
+
+    let payload = PortalWorkerStart {
+        adapter,
+        actual_handle,
+        predicted_path,
+        stage_guard: stage_dir.take(),
+        worker_pdf_path: pdf_path.to_path_buf(),
+        worker_title: title.to_owned(),
+        fallback,
+    };
+    if start_tx.send(payload).is_err() {
+        let _ = handle.join();
+        return Err(String::from("XDG print portal worker thread exited before receiving request"));
+    }
+
     let status = OsAdapterStatus::submitted("org.freedesktop.portal.Print", format!("opened system print dialog for `{title}`"));
     Ok(Some((status, handle)))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn launch_xdg_print_portal_async_with_fallback<A, F>(
+    adapter: A,
+    stage_dir: &mut Option<StageDirGuard>,
+    pdf_path: &std::path::Path,
+    title: &str,
+    fallback: F,
+) -> Result<Option<XdgPortalAsyncLaunch>, String>
+where
+    A: XdgPrintPortalAdapter + Send + 'static,
+    F: FnOnce(&mut Option<StageDirGuard>, &std::path::Path, &str) -> Option<OsAdapterStatus> + Send + 'static,
+{
+    launch_xdg_print_portal_async_in(global_xdg_portal_watchers(), adapter, stage_dir, pdf_path, title, fallback)
 }
 
 /// Submit the XDG Print Portal request and offload the blocking `Request.Response` wait onto a
@@ -428,30 +846,48 @@ fn open_os_print_dialog_impl(
     // On macOS and Windows (and Linux when the XDG Print Portal is unavailable), open the staged
     // PDF in the OS viewer (Preview on macOS, default PDF app on Windows, `xdg-open` on Linux)
     // so the user can print from there.
-    #[cfg(target_os = "macos")]
-    let candidate = {
-        let path_str = pdf_path.to_string_lossy().into_owned();
-        OsCommandCandidate::from_args("/usr/bin/open", vec![String::from("-a"), String::from("Preview"), path_str])
-    };
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let candidate = {
-        let path_str = pdf_path.to_string_lossy().into_owned();
-        OsCommandCandidate::from_args("xdg-open", vec![path_str])
-    };
     #[cfg(target_os = "windows")]
-    let candidate = build_windows_preview_candidate(&stage_root, &pdf_path)?;
-
-    // Use `discard_output()` so detached viewers launched by `xdg-open` / `open` / `Start-Process`
-    // do not inherit captured pipes (preventing idle-timeout kills and post-close SIGPIPE).
-    match run_candidate_with_stdio(&candidate, None, ProcessBounds::default(), false)? {
-        CandidateOutcome::Completed(_output) => {
-            if let Some(guard) = stage_dir.as_mut() {
-                guard.disarm();
+    {
+        match run_windows_preview_with(&mut stage_dir, &pdf_path, |candidate| {
+            run_candidate_with_stdio(candidate, None, ProcessBounds::default(), false)
+        })? {
+            CandidateOutcome::Completed(_output) => {
+                Ok(OsAdapterStatus::submitted("powershell", format!("opened print preview `{safe_title}.pdf` ({} bytes)", spool.pdf_bytes.len())))
             }
-            Ok(OsAdapterStatus::submitted(candidate.program, format!("opened print preview `{safe_title}.pdf` ({} bytes)", spool.pdf_bytes.len())))
+            CandidateOutcome::NotFound => {
+                Ok(OsAdapterStatus::unavailable("powershell", format!("OS print preview launcher not found after staging `{safe_title}.pdf`")))
+            }
         }
-        CandidateOutcome::NotFound => {
-            Ok(OsAdapterStatus::unavailable(candidate.program, format!("OS print preview launcher not found after staging `{safe_title}.pdf`")))
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        #[cfg(target_os = "macos")]
+        let candidate = {
+            let path_str = pdf_path.to_string_lossy().into_owned();
+            OsCommandCandidate::from_args("/usr/bin/open", vec![String::from("-a"), String::from("Preview"), path_str])
+        };
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let candidate = {
+            let path_str = pdf_path.to_string_lossy().into_owned();
+            OsCommandCandidate::from_args("xdg-open", vec![path_str])
+        };
+
+        // Use `discard_output()` so detached viewers launched by `xdg-open` / `open`
+        // do not inherit captured pipes (preventing idle-timeout kills and post-close SIGPIPE).
+        match run_candidate_with_stdio(&candidate, None, ProcessBounds::default(), false)? {
+            CandidateOutcome::Completed(_output) => {
+                if let Some(guard) = stage_dir.as_mut() {
+                    guard.disarm();
+                }
+                Ok(OsAdapterStatus::submitted(
+                    candidate.program,
+                    format!("opened print preview `{safe_title}.pdf` ({} bytes)", spool.pdf_bytes.len()),
+                ))
+            }
+            CandidateOutcome::NotFound => {
+                Ok(OsAdapterStatus::unavailable(candidate.program, format!("OS print preview launcher not found after staging `{safe_title}.pdf`")))
+            }
         }
     }
 }

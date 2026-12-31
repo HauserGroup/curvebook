@@ -6,8 +6,11 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::PlatformError;
 use crate::sync::Mutex;
 
+use super::hardening::{remove_file_resilient, set_readonly_best_effort};
 use super::locks::target_write_lock_key;
 use super::{AUTO_SWEEP_COOLDOWN, AUTO_SWEEP_MAX_TRACKED_DIRS, STALE_TEMP_HARD_MAX_AGE, io_err};
+
+const SWEEPABLE_TEMP_TAGS: &[&str] = &["tmp", "stage", "cbbak", "cbexp"];
 
 pub(crate) fn should_run_auto_sweep(dir: &Path) -> bool {
     should_run_auto_sweep_at(dir, Instant::now())
@@ -70,7 +73,10 @@ pub(crate) fn parse_sibling_temp_name(file_name: &str) -> Option<(&str, &str, u3
     let (before_seq, seq_str) = rest.rsplit_once('.')?;
     let (before_pid, pid_str) = before_seq.rsplit_once('.')?;
     let (stem, tag) = before_pid.rsplit_once('.')?;
-    if stem.is_empty() || tag.is_empty() {
+    if stem.is_empty() || stem == "." || stem == ".." || tag.is_empty() {
+        return None;
+    }
+    if !pid_str.bytes().all(|b| b.is_ascii_digit()) || !seq_str.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     let pid: u32 = pid_str.parse().ok()?;
@@ -79,6 +85,20 @@ pub(crate) fn parse_sibling_temp_name(file_name: &str) -> Option<(&str, &str, u3
         return None;
     }
     Some((stem, tag, pid, seq))
+}
+
+fn parse_export_backup_temp_name(file_name: &str) -> Option<(u32, u64)> {
+    let rest = file_name.strip_prefix(".cb-export-bak.")?.strip_suffix(".tmp")?;
+    let (pid_str, seq_str) = rest.split_once('.')?;
+    if pid_str.is_empty() || seq_str.is_empty() || !pid_str.bytes().all(|b| b.is_ascii_digit()) || !seq_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let pid: u32 = pid_str.parse().ok()?;
+    let seq: u64 = seq_str.parse().ok()?;
+    if pid == 0 || seq == 0 {
+        return None;
+    }
+    Some((pid, seq))
 }
 
 #[cfg(unix)]
@@ -161,16 +181,29 @@ pub fn is_pid_alive(pid: u32) -> Option<bool> {
 }
 
 pub(crate) fn stale_temp_candidate_pid(name: &str, stem_filter: Option<&str>, current_pid: u32) -> Option<u32> {
-    let (stem, tag, pid, _seq) = parse_sibling_temp_name(name)?;
-    if tag != "tmp" || pid == current_pid {
-        return None;
+    if let Some((stem, tag, pid, _seq)) = parse_sibling_temp_name(name) {
+        if !SWEEPABLE_TEMP_TAGS.contains(&tag) || pid == current_pid {
+            return None;
+        }
+        if let Some(expected_stem) = stem_filter
+            && stem != expected_stem
+        {
+            return None;
+        }
+        return Some(pid);
     }
-    if let Some(expected_stem) = stem_filter
-        && stem != expected_stem
-    {
-        return None;
+    if let Some((pid, _seq)) = parse_export_backup_temp_name(name) {
+        if pid == current_pid {
+            return None;
+        }
+        if let Some(expected_stem) = stem_filter
+            && expected_stem != "cb-export-bak"
+        {
+            return None;
+        }
+        return Some(pid);
     }
-    Some(pid)
+    None
 }
 
 pub(crate) fn should_remove_stale_temp(
@@ -190,7 +223,7 @@ pub(crate) fn should_remove_stale_temp(
     elapsed >= STALE_TEMP_HARD_MAX_AGE || pid_alive(pid) == Some(false)
 }
 
-pub(super) fn sweep_stale_temp_files_inner(
+pub(crate) fn sweep_stale_temp_files_inner(
     dir: &Path,
     stem_filter: Option<&str>,
     max_age: Duration,
@@ -239,7 +272,7 @@ pub(super) fn sweep_stale_temp_files_with(
         if !should_remove_stale_temp(now, modified, max_age, pid, pid_alive) {
             continue;
         }
-        if std::fs::remove_file(&path).is_ok() {
+        if remove_file_resilient(|| std::fs::remove_file(&path), || set_readonly_best_effort(&path, false)).is_ok() {
             removed = removed.saturating_add(1);
         }
     }

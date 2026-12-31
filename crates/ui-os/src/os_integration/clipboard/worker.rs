@@ -30,6 +30,9 @@ pub(super) const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 /// Maximum exponential backoff cap.
 pub(super) const MAX_BACKOFF: Duration = Duration::from_secs(60);
 
+/// Maximum time [`shutdown_clipboard_worker`] waits for an active clipboard job to drain and join.
+pub(super) const SHUTDOWN_JOIN_WAIT: Duration = Duration::from_secs(2);
+
 type WorkerJob = Box<dyn FnOnce() + Send + 'static>;
 type LogHook = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -75,6 +78,7 @@ pub(super) fn backoff_duration(consecutive_failures: u32, initial: Duration, max
 #[derive(Debug, Default)]
 struct WorkerState {
     busy: bool,
+    shut_down: bool,
     consecutive_failures: u32,
     backoff_until: Option<Instant>,
     logged_loss: bool,
@@ -83,6 +87,8 @@ struct WorkerState {
 pub(super) struct ClipboardWorker {
     tx: Mutex<Option<Sender<WorkerJob>>>,
     state: Arc<Mutex<WorkerState>>,
+    done_rx: Mutex<Option<mpsc::Receiver<()>>>,
+    join: Mutex<Option<std::thread::JoinHandle<()>>>,
     initial_backoff: Duration,
     max_backoff: Duration,
     log: LogHook,
@@ -92,7 +98,11 @@ impl ClipboardWorker {
     /// Spawn a new background clipboard worker with custom backoff bounds and log sink.
     pub(super) fn spawn_with(thread_name: &str, initial_backoff: Duration, max_backoff: Duration, log: LogHook) -> Result<Self, std::io::Error> {
         let (tx, rx) = mpsc::channel::<WorkerJob>();
-        std::thread::Builder::new().name(thread_name.to_owned()).spawn(move || {
+        let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
+        let join_handle = std::thread::Builder::new().name(thread_name.to_owned()).spawn(move || {
+            let _done_guard = std::mem::DropGuard::new(done_tx, |signal| {
+                let _ = signal.try_send(());
+            });
             for job in rx {
                 job();
             }
@@ -100,10 +110,48 @@ impl ClipboardWorker {
         Ok(Self {
             tx: Mutex::named("ui.clipboard_worker.tx", Some(tx)),
             state: Arc::new(Mutex::named("ui.clipboard_worker.state", WorkerState::default())),
+            done_rx: Mutex::named("ui.clipboard_worker.done", Some(done_rx)),
+            join: Mutex::named("ui.clipboard_worker.join", Some(join_handle)),
             initial_backoff,
             max_backoff,
             log,
         })
+    }
+
+    /// Close the worker job channel and wait up to `max_wait` for the thread to exit and join so
+    /// any active subprocess/staging-directory guards drop cleanly before process exit.
+    ///
+    /// Returns `true` if the worker thread exited and joined within `max_wait`.
+    pub(super) fn shutdown(&self, max_wait: Duration) -> bool {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.shut_down = true;
+        }
+        if let Ok(mut tx_guard) = self.tx.lock() {
+            let _ = tx_guard.take();
+        }
+        let finished = if let Ok(done_guard) = self.done_rx.lock() {
+            match done_guard.as_ref() {
+                Some(rx) => match rx.recv_timeout(max_wait) {
+                    Ok(()) | Err(RecvTimeoutError::Disconnected) => true,
+                    Err(RecvTimeoutError::Timeout) => false,
+                },
+                None => true,
+            }
+        } else {
+            false
+        };
+        if finished {
+            if let Ok(mut done_guard) = self.done_rx.lock() {
+                let _ = done_guard.take();
+            }
+            let handle = self.join.lock().ok().and_then(|mut guard| guard.take());
+            if let Some(join_handle) = handle
+                && join_handle.thread().id() != std::thread::current().id()
+            {
+                let _ = join_handle.join();
+            }
+        }
+        finished
     }
 
     /// Execute `job` on the background worker thread, waiting at most `timeout` on the calling thread.
@@ -115,6 +163,9 @@ impl ClipboardWorker {
         let now = Instant::now();
         {
             let mut guard = self.state.lock().map_err(|_| WorkerError::Disconnected)?;
+            if guard.shut_down {
+                return Err(WorkerError::Disconnected);
+            }
             if guard.busy {
                 return Err(WorkerError::Busy);
             }
@@ -217,6 +268,13 @@ where
     worker.execute(timeout, label, job)
 }
 
+/// Shut down the global clipboard worker thread if it has been spawned (never spawning it lazily).
+pub(in crate::os_integration) fn shutdown_clipboard_worker() {
+    if let Some(Some(worker)) = CLIPBOARD_WORKER.get() {
+        let _ = worker.shutdown(SHUTDOWN_JOIN_WAIT);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,6 +351,44 @@ mod tests {
         assert_eq!(recorded.len(), 2, "expected 1 loss log + 1 recovery log, got {recorded:?}");
         assert!(recorded.first().is_some_and(|m| m.contains("unavailable")));
         assert!(recorded.get(1).is_some_and(|m| m.contains("recovered")));
+        assert!(worker.shutdown(Duration::from_secs(2)), "idle clipboard worker must shut down cleanly");
+        Ok(())
+    }
+
+    #[test]
+    fn shutdown_joins_active_job_cleanly_and_bounds_stalled_wait() -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        // 1. Active job drops its cleanup guard before `shutdown` returns.
+        let worker = ClipboardWorker::spawn_with("cb-clipboard-shut-1", INITIAL_BACKOFF, MAX_BACKOFF, Arc::new(|_| {}))?;
+        let started = Arc::new(Barrier::new(2));
+        let started_bg = Arc::clone(&started);
+        let guard_dropped = Arc::new(AtomicBool::new(false));
+        let guard_dropped_bg = Arc::clone(&guard_dropped);
+        let (tx, rx) = mpsc::channel();
+        let _ = worker.execute(Duration::from_millis(20), "slow", move || {
+            let _cleanup = std::mem::DropGuard::new(guard_dropped_bg, |flag| flag.store(true, Ordering::Release));
+            started_bg.wait();
+            let _ = rx.recv_timeout(Duration::from_secs(2));
+        });
+        started.wait();
+        let _ = tx.send(());
+        assert!(worker.shutdown(Duration::from_secs(2)), "worker must exit and join within bound");
+        assert!(guard_dropped.load(Ordering::Acquire), "in-flight guard must drop before shutdown returns");
+        assert_eq!(worker.execute(Duration::from_millis(50), "after_shutdown", || 1), Err(WorkerError::Disconnected));
+
+        // 2. Permanently blocked job respects bounded shutdown wait, then joins once unblocked.
+        let stalled = ClipboardWorker::spawn_with("cb-clipboard-shut-2", INITIAL_BACKOFF, MAX_BACKOFF, Arc::new(|_| {}))?;
+        let gate = Arc::new(Barrier::new(2));
+        let gate_bg = Arc::clone(&gate);
+        let _ = stalled.execute(Duration::from_millis(10), "stalled", move || {
+            gate_bg.wait();
+        });
+        let started_shut = Instant::now();
+        assert!(!stalled.shutdown(Duration::from_millis(40)), "stalled worker must not block past max_wait");
+        assert!(started_shut.elapsed() < Duration::from_secs(1), "shutdown must return promptly on timeout");
+        gate.wait();
+        assert!(stalled.shutdown(Duration::from_secs(2)), "worker must join once unblocked");
         Ok(())
     }
 }
