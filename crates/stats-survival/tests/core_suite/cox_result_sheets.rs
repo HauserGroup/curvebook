@@ -308,7 +308,7 @@ fn cox_complete_case_omits_excluded_or_missing_predictor_row_before_status_valid
 
 #[test]
 fn cox_non_nested_omits_lrt_single_event_schoenfeld_is_nan_and_km_hr_names_groups() {
-    use curvebook_doc::{FormulaTerm, ModelFormulaSpec, MultiplicitySpec};
+    use curvebook_doc::{FormulaTerm, ModelFormulaSpec};
     // 1. CB-1624: Cox non-nested comparison (full = X1 + X2, reduced = X3) must omit LRT and emit footnote.
     let mut mv = MultipleVariablesTable::new(5, 10).unwrap();
     for (i, t) in ["Time", "Status", "X1", "X2", "X3"].into_iter().enumerate() {
@@ -412,7 +412,7 @@ fn cox_non_nested_omits_lrt_single_event_schoenfeld_is_nan_and_km_hr_names_group
             gehan_breslow_wilcoxon: false,
             trend_test: false,
             asymmetrical_greenwood_ci: true,
-            multiplicity: MultiplicitySpec::default(),
+            multiplicity: curvebook_doc::MultiplicitySpec::default(),
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
@@ -500,4 +500,249 @@ fn issue_647_cox_nested_model_check_resists_1e9_offsets() {
     let p_1e9 = scalar_val(&rs_nested_1e9, "Cox nested LRT P").expect("1e9 nested Cox LRT P");
     // oracle: exact Cox partial-likelihood translation invariance under constant covariate offset (Cox 1972).
     assert!((p_1e9 - p_0).abs() < 1e-6, "nested Cox LRT P must be shift-invariant: unshifted={p_0}, 1e9={p_1e9}");
+}
+
+#[test]
+fn survival_adapters_omit_and_account_for_negative_and_blank_times_while_direct_routines_reject() {
+    use curvebook_doc::{SurvivalObservation, SurvivalStatus, SurvivalTable};
+    use curvebook_math::ConfidenceLevel;
+    use curvebook_stats_core::error::StatsError;
+    use curvebook_stats_survival::survival::{CoxSubject, cox_ph_regression, kaplan_meier_curve};
+
+    let km_surv_spec = |sid: &SheetId| {
+        AnalysisSpec::new(
+            SheetId::new(format!("r-{}", sid.as_str())),
+            sid.clone(),
+            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+                log_rank_mantel_cox: false,
+                gehan_breslow_wilcoxon: false,
+                trend_test: false,
+                asymmetrical_greenwood_ci: true,
+                multiplicity: curvebook_doc::MultiplicitySpec::default(),
+                mv_time_column: None,
+                mv_status_column: None,
+                mv_group_column: None,
+                event_code: None,
+                censored_code: None,
+                treat_other_as: Default::default(),
+                ratio_median_ci: false,
+                mv_status_columns: Vec::new(),
+                mv_group_columns: Vec::new(),
+                compute_rmst: false,
+                rmst_horizon: None,
+            }),
+        )
+        .unwrap()
+    };
+
+    // 1. SurvivalTable KM adapter: negative time + blank time + valid t = 0.0 / -0.0 + normal rows.
+    let mut t = SurvivalTable::new(1, 7).unwrap();
+    t.cohorts[0].title = String::from("Arm");
+    let st_rows: &[(Option<f64>, Option<f64>)] = &[
+        (Some(-3.0), Some(1.0)), // invalid negative time -> omitted_invalid
+        (None, Some(1.0)),       // blank time -> omitted_missing
+        (Some(0.0), Some(0.0)),  // valid baseline t = 0 (censored)
+        (Some(-0.0), Some(1.0)), // valid baseline t = -0.0 -> normalized to 0.0 (event)
+        (Some(2.0), Some(1.0)),
+        (Some(5.0), Some(0.0)),
+        (None, None), // fully blank spacer row
+    ];
+    for (r, &(tm, st)) in st_rows.iter().enumerate() {
+        t.times[r] = tm.map_or_else(Cell::empty, Cell::number);
+        t.cohorts[0].cells[r][0] = st.map_or_else(Cell::empty, Cell::number);
+    }
+    let st_sheet = DataSheet::new(SheetId::new("surv-neg-blank"), "Surv neg", TableArchetype::Survival(t)).unwrap();
+    let st_rs = run_analysis(&st_sheet, &km_surv_spec(&st_sheet.id)).expect("SurvivalTable KM must omit negative/blank rows and analyze valid rows");
+    let st_acc = st_rs.observation_accounting.as_ref().expect("observation_accounting");
+    assert_eq!(st_acc.analyzed, 4);
+    assert_eq!(st_acc.events, Some(2));
+    assert_eq!(st_acc.censored, Some(2));
+    assert_eq!(st_acc.omitted_invalid, 1);
+    assert_eq!(st_acc.omitted_missing, 1);
+    assert!(
+        st_rs.checklist.iter().any(|c| c.assumption == "Invalid negative survival times" && c.status == ChecklistStatus::Warn),
+        "must warn on omitted negative survival times: {:?}",
+        st_rs.checklist
+    );
+    assert!(
+        st_rs.checklist.iter().any(|c| c.assumption == "Baseline time t = 0 observed" && c.status == ChecklistStatus::Info),
+        "must note valid baseline event at t = 0: {:?}",
+        st_rs.checklist
+    );
+
+    // 2. SurvivalTable KM with ONLY negative-time rows -> typed InsufficientSampleSize.
+    let mut t_none = SurvivalTable::new(1, 2).unwrap();
+    t_none.times[0] = Cell::number(-1.0);
+    t_none.cohorts[0].cells[0][0] = Cell::number(1.0);
+    t_none.times[1] = Cell::number(-4.0);
+    t_none.cohorts[0].cells[1][0] = Cell::number(0.0);
+    let t_none_sheet = DataSheet::new(SheetId::new("surv-all-neg"), "All neg", TableArchetype::Survival(t_none)).unwrap();
+    assert!(matches!(run_analysis(&t_none_sheet, &km_surv_spec(&t_none_sheet.id)), Err(StatsError::InsufficientSampleSize { actual: 0, .. })));
+
+    // 3. MultipleVariables KM & Cox PH adapters: negative time + blank row + valid t = 0.0 + normal rows.
+    let mut mv = MultipleVariablesTable::new(4, 10).unwrap();
+    for (i, title) in ["Time", "Status", "Group", "X"].iter().enumerate() {
+        mv.variables[i].title = (*title).to_owned();
+    }
+    mv.variables[2].role = curvebook_doc::VariableRole::Categorical;
+    let mv_rows = [
+        (Some(-2.5), Some(1.0), "A", Some(0.5)), // negative time -> omitted_invalid
+        (None, Some(1.0), "A", Some(1.0)),       // blank time -> omitted_missing
+        (Some(0.0), Some(1.0), "A", Some(0.2)),  // valid t = 0 event
+        (Some(-0.0), Some(0.0), "A", Some(0.8)), // valid t = -0.0 -> 0.0 censor
+        (Some(2.0), Some(1.0), "A", Some(1.2)),
+        (Some(4.0), Some(0.0), "A", Some(0.4)),
+        (Some(3.0), Some(1.0), "B", Some(1.5)),
+        (Some(6.0), Some(1.0), "B", Some(2.0)),
+        (Some(8.0), Some(0.0), "B", Some(0.7)),
+        (None, None, "", None), // blank spacer row
+    ];
+    for (r, &(tm, st, g, x)) in mv_rows.iter().enumerate() {
+        mv.variables[0].cells[r] = tm.map_or_else(Cell::empty, Cell::number);
+        mv.variables[1].cells[r] = st.map_or_else(Cell::empty, Cell::number);
+        mv.variables[2].cells[r] = if g.is_empty() { Cell::empty() } else { Cell::text(g) };
+        mv.variables[3].cells[r] = x.map_or_else(Cell::empty, Cell::number);
+    }
+    let mv_sheet = DataSheet::new(SheetId::new("mv-neg-blank"), "MV neg", TableArchetype::MultipleVariables(mv)).unwrap();
+    let mv_km_spec = AnalysisSpec::new(
+        SheetId::new("mv-km-res"),
+        mv_sheet.id.clone(),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: curvebook_doc::MultiplicitySpec::default(),
+            mv_time_column: Some(0),
+            mv_status_column: Some(1),
+            mv_group_column: Some(2),
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
+        }),
+    )
+    .unwrap();
+    let mv_km_rs = run_analysis(&mv_sheet, &mv_km_spec).expect("MV KM must omit negative/blank rows");
+    let mv_km_acc = mv_km_rs.observation_accounting.as_ref().expect("mv km accounting");
+    assert_eq!(mv_km_acc.analyzed, 7);
+    assert_eq!(mv_km_acc.omitted_invalid, 1);
+    assert_eq!(mv_km_acc.omitted_missing, 1);
+    assert!(mv_km_rs.checklist.iter().any(|c| c.assumption == "Invalid negative survival times" && c.status == ChecklistStatus::Warn));
+
+    let cox_spec = AnalysisSpec::new(
+        SheetId::new("mv-cox-res"),
+        mv_sheet.id.clone(),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+            time_column: 0,
+            status_column: 1,
+            predictor_columns: vec![3],
+            tie_method: CoxTieMethod::Efron,
+            formula: None,
+            covariate_profiles: Vec::new(),
+            nested_comparison: None,
+            emit_cox_snell_residuals: false,
+            ci_method: curvebook_doc::RegressionCiMethod::Wald,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            reference_levels: Vec::new(),
+        }),
+    )
+    .unwrap();
+    let cox_rs = run_analysis(&mv_sheet, &cox_spec).expect("MV Cox PH must omit negative/blank rows");
+    let cox_acc = cox_rs.observation_accounting.as_ref().expect("cox accounting");
+    assert_eq!(cox_acc.analyzed, 7);
+    assert_eq!(cox_acc.omitted_invalid, 1);
+    assert_eq!(cox_acc.omitted_missing, 1);
+    assert!(cox_rs.checklist.iter().any(|c| c.assumption == "Invalid negative survival times" && c.status == ChecklistStatus::Warn));
+
+    // 4. Direct numerical routines MUST keep strict validation against negative / non-finite times.
+    for bad_t in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let obs = [
+            SurvivalObservation { row: 0, time: bad_t, status: SurvivalStatus::Event },
+            SurvivalObservation { row: 1, time: 2.0, status: SurvivalStatus::Event },
+        ];
+        assert!(matches!(
+            kaplan_meier_curve("Direct", &obs, true, ConfidenceLevel::DEFAULT_95),
+            Err(StatsError::InvalidParameter { name: "survival_time", .. })
+        ));
+        let subs = [
+            CoxSubject { time: bad_t, event: true, x: vec![1.0] },
+            CoxSubject { time: 2.0, event: true, x: vec![2.0] },
+            CoxSubject { time: 4.0, event: false, x: vec![3.0] },
+        ];
+        assert!(matches!(
+            cox_ph_regression(&subs, &[String::from("X")], CoxTieMethod::Efron, ConfidenceLevel::DEFAULT_95),
+            Err(StatsError::InvalidParameter { name: "cox_subject", .. })
+        ));
+    }
+}
+
+#[test]
+fn survival_strict_default_status_rejects_unknown_and_reports_per_group_negative_times() {
+    // 1. Default status policy on SurvivalTable must reject unknown numeric status codes (P1-07).
+    let mut bad_st = curvebook_doc::SurvivalTable::new(2, 3).unwrap();
+    bad_st.cohorts[0].title = String::from("Ctrl");
+    bad_st.cohorts[1].title = String::from("Drug");
+    for (r, &(t, c0, c1)) in [(1.0, 1.0, 0.0), (2.0, 2.0, 1.0), (3.0, 0.0, 0.0)].iter().enumerate() {
+        bad_st.times[r] = Cell::number(t);
+        bad_st.cohorts[0].cells[r][0] = Cell::number(c0);
+        bad_st.cohorts[1].cells[r][0] = Cell::number(c1);
+    }
+    let bad_sheet = DataSheet::new(SheetId::new("surv-bad-status"), "Bad status", TableArchetype::Survival(bad_st)).unwrap();
+    let km_spec = AnalysisSpec::new(
+        SheetId::new("km-bad-status"),
+        bad_sheet.id.clone(),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: curvebook_doc::MultiplicitySpec::default(),
+            mv_time_column: None,
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
+        }),
+    )
+    .unwrap();
+    assert!(
+        matches!(run_analysis(&bad_sheet, &km_spec), Err(curvebook_stats_core::error::StatsError::InvalidParameter { name: "survival_status", value }) if (value - 2.0).abs() < 1e-12),
+        "default policy must reject unknown status code 2.0"
+    );
+
+    // 2. Per-group negative-time omission count and explicit invalid-input rule (SP5/SP5.2, P1-24).
+    let mut neg_st = curvebook_doc::SurvivalTable::new(2, 5).unwrap();
+    neg_st.cohorts[0].title = String::from("Ctrl");
+    neg_st.cohorts[1].title = String::from("Drug");
+    let rows: [(f64, Option<f64>, Option<f64>); 5] = [
+        (-2.0, Some(1.0), Some(1.0)),
+        (-1.0, Some(0.0), None),
+        (1.0, Some(1.0), Some(1.0)),
+        (2.0, Some(0.0), Some(1.0)),
+        (3.0, Some(1.0), Some(0.0)),
+    ];
+    for (r, &(t, c0, c1)) in rows.iter().enumerate() {
+        neg_st.times[r] = Cell::number(t);
+        neg_st.cohorts[0].cells[r][0] = c0.map_or_else(Cell::empty, Cell::number);
+        neg_st.cohorts[1].cells[r][0] = c1.map_or_else(Cell::empty, Cell::number);
+    }
+    let neg_sheet = DataSheet::new(SheetId::new("surv-per-group"), "Per group", TableArchetype::Survival(neg_st)).unwrap();
+    let neg_spec = AnalysisSpec::new(SheetId::new("km-per-group"), neg_sheet.id.clone(), km_spec.kind.clone()).unwrap();
+    let neg_rs = run_analysis(&neg_sheet, &neg_spec).expect("KM per-group neg time");
+    let chk = neg_rs.checklist.iter().find(|c| c.assumption == "Invalid negative survival times").expect("neg-time checklist item");
+    assert!(chk.explanation.contains("impossible values are invalid input"), "expected explicit rule: {}", chk.explanation);
+    assert!(chk.explanation.contains("Ctrl: 2, Drug: 1"), "expected per-group omitted counts: {}", chk.explanation);
 }
