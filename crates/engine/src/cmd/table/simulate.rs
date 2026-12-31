@@ -373,6 +373,7 @@ pub(crate) fn exec_simulate_xy(ctx: &mut Ctx<'_>, p: SimulateXyParams) -> Result
             "equation_id": equation_id,
             "row_count": row_count,
             "replicates": replicates,
+            "seed": seed,
             "skipped_rows": report.skipped_rows,
             "skipped_observations": report.skipped_observations,
             "warnings": &all_warnings,
@@ -1051,5 +1052,124 @@ mod f21_tests {
         assert!(out.warnings.iter().any(|w| w.contains("out-xy")), "expected detached outbound link warning, got {:?}", out.warnings);
         assert!(s.document().data_sheet(&SheetId::new("d2")).unwrap().linked_regions.is_empty());
         assert!(matches!(s.document().result_sheet(&SheetId::new("fit1")).unwrap().status, ResultStatus::Failed { .. }));
+    }
+
+    #[test]
+    fn simulate_persists_seed_across_recalc_and_reopen_without_redraw() {
+        use curvebook_doc::{
+            AnalysisKind, ColumnSimulationSpec, ContingencySimDesign, ContingencySimulationSpec, ProjectDocument, SimulationMode, SimulationNoise,
+            TransformAnalysisSpec,
+        };
+
+        let mut s = Session::new();
+        s.execute("sheet.createData", json!({ "sheet_id": "src", "kind": "xy", "cols": 1, "rows": 3 })).unwrap();
+
+        let cases = [
+            (
+                "res-sim-xy",
+                TransformAnalysisSpec::Simulate {
+                    seed: 4242,
+                    row_count: 8,
+                    replicates: 3,
+                    x_min: -9.0,
+                    x_max: -3.0,
+                    equation_id: String::from("hill_4pl"),
+                    parameters: vec![
+                        (String::from("Bottom"), 0.0),
+                        (String::from("Top"), 100.0),
+                        (String::from("LogEC50"), -6.0),
+                        (String::from("HillSlope"), 1.0),
+                    ],
+                    noise: SimulationNoise::Gaussian { sd: 3.0 },
+                    simulation_mode: Some(SimulationMode::XyCurve),
+                },
+            ),
+            (
+                "res-sim-col",
+                TransformAnalysisSpec::Simulate {
+                    seed: 0, // legacy seed must survive reopen & recalc verbatim
+                    row_count: 10,
+                    replicates: 1,
+                    x_min: 0.0,
+                    x_max: 1.0,
+                    equation_id: String::new(),
+                    parameters: Vec::new(),
+                    noise: SimulationNoise::None,
+                    simulation_mode: Some(SimulationMode::Column(ColumnSimulationSpec {
+                        column_means: vec![5.0, 9.0],
+                        hooked_means: Vec::new(),
+                        within_sd: 1.5,
+                        random_effect_sd: None,
+                        outlier_fraction: 0.0,
+                        outlier_shift_sd: 0.0,
+                    })),
+                },
+            ),
+            (
+                "res-sim-2x2",
+                TransformAnalysisSpec::Simulate {
+                    seed: 9007199254740991,
+                    row_count: 2,
+                    replicates: 1,
+                    x_min: 0.0,
+                    x_max: 1.0,
+                    equation_id: String::new(),
+                    parameters: Vec::new(),
+                    noise: SimulationNoise::None,
+                    simulation_mode: Some(SimulationMode::Contingency2x2(ContingencySimulationSpec {
+                        design: ContingencySimDesign::FixedGrandTotal,
+                        cell_params: [0.25, 0.25, 0.15, 0.35],
+                        fixed_totals: vec![120],
+                    })),
+                },
+            ),
+        ];
+        let mut before = Vec::new();
+        for (rid, tr_spec) in &cases {
+            s.execute("transform.run", json!({ "sheet_id": rid, "source_sheet_id": "src", "kind": AnalysisKind::Transform(tr_spec.clone()) }))
+                .unwrap();
+            let rs = s.document().result_sheet(&SheetId::new(*rid)).unwrap();
+            before.push(rs.analyzable_data.clone().unwrap());
+        }
+        s.execute("project.recalculate", json!({})).unwrap();
+        for ((rid, _), orig) in cases.iter().zip(&before) {
+            let after = s.document().result_sheet(&SheetId::new(*rid)).unwrap().analyzable_data.as_ref().unwrap();
+            assert_eq!(after.archetype, orig.archetype, "{rid}: recalc must not redraw");
+        }
+        let encoded = serde_json::to_string(s.document()).unwrap();
+        let reopened: ProjectDocument = serde_json::from_str(&encoded).unwrap();
+        let mut s2 = Session::from_document(reopened);
+        s2.execute("project.recalculate", json!({})).unwrap();
+        for ((rid, orig_spec), orig) in cases.iter().zip(&before) {
+            let rs = s2.document().result_sheet(&SheetId::new(*rid)).unwrap();
+            assert_eq!(rs.analysis.kind, AnalysisKind::Transform(orig_spec.clone()), "{rid}: persisted seed/spec changed on reopen");
+            let after = rs.analyzable_data.as_ref().unwrap();
+            assert_eq!(after.archetype, orig.archetype, "{rid}: reopen + recalc must not redraw");
+        }
+        let xy_out = s2
+            .execute(
+                "table.simulateXy",
+                json!({ "sheet_id": "xy-direct", "seed": 314, "row_count": 5, "replicates": 2, "noise_kind": "gaussian", "noise_sd": 1.0 }),
+            )
+            .unwrap();
+        assert_eq!(xy_out.payload["seed"], 314);
+        let d_a = s2
+            .execute(
+                "table.simulateDistributions",
+                json!({ "sheet_id": "dist-a", "seed": 271, "n_rows": 6, "columns": [{ "name": "G", "distribution": "gaussian", "mean": 0.0, "sd": 1.0 }] }),
+            )
+            .unwrap();
+        let d_b = s2
+            .execute(
+                "table.simulateDistributions",
+                json!({ "sheet_id": "dist-b", "seed": 271, "n_rows": 6, "columns": [{ "name": "G", "distribution": "gaussian", "mean": 0.0, "sd": 1.0 }] }),
+            )
+            .unwrap();
+        assert_eq!(d_a.payload["seed"], 271);
+        assert_eq!(d_b.payload["seed"], 271);
+        assert_eq!(
+            s2.document().data_sheet(&SheetId::new("dist-a")).unwrap().archetype,
+            s2.document().data_sheet(&SheetId::new("dist-b")).unwrap().archetype
+        );
     }
 }

@@ -115,6 +115,7 @@ const TEXT_WIDGET_FIELDS: &[TextWidgetFieldSpec] = &[
     TextWidgetFieldSpec::modal("rand_groups.title_input"),
     TextWidgetFieldSpec::modal("rand_groups.seed"),
     TextWidgetFieldSpec::modal("rand_sample.seed"),
+    TextWidgetFieldSpec::modal("sim_dist.seed"),
     TextWidgetFieldSpec::modal_multiline("fit.eq.custom_dsl"),
     TextWidgetFieldSpec::modal_multiline("fit.dsl.input"),
     TextWidgetFieldSpec::modal("fit.eq.search"),
@@ -653,6 +654,21 @@ fn sync_modal_text_field(app: &mut UiApp, fid: &str, text: &str) -> bool {
                 && let Some(col0) = app.canvas_dialogs.simulate_distributions.columns.first_mut()
             {
                 col0.name = t.to_owned();
+            }
+        }
+        "sim_dist.seed" => {
+            if let Ok(seed) = text.trim().parse::<u64>() {
+                app.canvas_dialogs.simulate_distributions.seed = seed;
+            }
+        }
+        "rand_groups.seed" => {
+            if let Ok(seed) = text.trim().parse::<u64>() {
+                app.canvas_dialogs.randomize_groups.seed = seed;
+            }
+        }
+        "rand_sample.seed" => {
+            if let Ok(seed) = text.trim().parse::<u64>() {
+                app.canvas_dialogs.random_sample_rows.seed = seed;
             }
         }
         "sample.title" => {

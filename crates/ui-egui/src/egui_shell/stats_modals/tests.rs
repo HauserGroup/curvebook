@@ -1369,3 +1369,26 @@ fn clustering_and_pca_disclosure_toggles_emit_zero_draft_edits() {
     click_widget(&app_pca, &mut st_pca, "edit.pca.advanced_toggle");
     assert!(!st_pca.pca_advanced_open);
 }
+
+#[test]
+fn simulate_distributions_seed_input_and_no_monte_carlo_copy() {
+    use super::StatsModalsEguiState;
+    use crate::dialogs_canvas::ActiveDialog;
+    let mut app_sd = crate::UiApp::from_session(curvebook_engine::Session::new());
+    app_sd.canvas_dialogs.active_dialog = ActiveDialog::SimulateDistributions;
+    let mut st = StatsModalsEguiState::default();
+    let h = EguiUnitHarness::new(720.0, 560.0);
+    crate::egui_shell::fonts::install_default_egui_fonts_cached(&h.ctx);
+    let out = h.run(|ui, tokens, meta, intents| {
+        let _ = super::data_generation::render_dialogs_r9_modal(ui.ctx(), &app_sd, &mut st, tokens, meta, intents);
+    });
+    let seed = out.meta.find_by_widget_id("sim_dist.seed").expect("sim_dist.seed");
+    assert!(seed.enabled);
+    assert!(out.texts().iter().all(|t| !t.to_ascii_lowercase().contains("monte carlo")), "desktop setup must not mention Monte Carlo");
+    st.numeric_field_errors.insert(String::from("sim_dist.seed"), String::from("bad seed"));
+    let out_err = h.run(|ui, tokens, meta, intents| {
+        let _ = super::data_generation::render_dialogs_r9_modal(ui.ctx(), &app_sd, &mut st, tokens, meta, intents);
+    });
+    let ok = out_err.meta.find_by_widget_id("modal.ok").expect("modal.ok");
+    assert!(!ok.enabled, "invalid seed must disable OK");
+}
