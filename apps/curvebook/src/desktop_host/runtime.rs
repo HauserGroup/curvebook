@@ -1061,6 +1061,7 @@ impl DesktopHostRuntime {
         // Render and validate every table before modifying any file on disk (`GAP-07-05`).
         let excluded_mode_param = batch.parse_excluded_mode().map_err(DesktopHostError::InvalidInput)?;
         let mut staged_entries: Vec<(String, Vec<u8>)> = Vec::with_capacity(planned.len());
+        let mut table_warnings: Vec<String> = Vec::new();
         for (sheet_id, file_name) in planned {
             let outcome =
                 win.app_mut().execute_typed(curvebook_engine::EngineCommand::TableExportCsv(curvebook_engine::cmd::table::ExportCsvParams {
@@ -1073,6 +1074,9 @@ impl DesktopHostRuntime {
                     include_column_titles: batch.include_column_titles,
                     return_bytes: None,
                 }))?;
+            for w in outcome.warnings {
+                table_warnings.push(format!("{file_name}: {w}"));
+            }
             let csv_text = outcome
                 .payload
                 .get("csv")
@@ -1088,10 +1092,11 @@ impl DesktopHostRuntime {
             "count": count,
             "leftover_files": report.leftover_files,
         });
-        if !report.leftover_files.is_empty()
+        table_warnings.extend(report.leftover_files);
+        if !table_warnings.is_empty()
             && let Some(obj) = payload.as_object_mut()
         {
-            obj.insert(String::from("warnings"), json!(report.leftover_files));
+            obj.insert(String::from("warnings"), json!(table_warnings));
         }
         Ok(DesktopEventOutcome::command(window_id, format!("native_file_dialog.completed:{COMMAND_ID}"), COMMAND_ID, Some(payload)))
     }
