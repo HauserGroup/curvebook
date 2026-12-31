@@ -538,17 +538,21 @@ fn logistic_training_roc_labels_apparent_auc_and_omits_inferential_se_ci_p() {
     for forbidden in ["ROC AUC SE (DeLong)", "ROC AUC CI", "ROC P (vs 0.5)"] {
         assert!(gof.row_labels.iter().all(|l| l != forbidden), "apparent in-sample logistic fit must omit {forbidden}, got {:?}", gof.row_labels);
     }
-    assert!(
-        gof.footnotes.iter().any(|f| f.contains("Apparent (in-sample) AUC") && f.contains("Chen et al.")),
-        "gof tab must carry SC-A1.10 optimism warning footnote: {:?}",
-        gof.footnotes
-    );
     let sl_roc_tab = sl_rs.tabs.iter().find(|t| t.id == "roc-curve").expect("roc-curve tab");
     assert!(sl_roc_tab.title.contains("Apparent (in-sample)"), "roc-curve title must say Apparent (in-sample): {}", sl_roc_tab.title);
-    assert!(sl_roc_tab.footnotes.iter().any(|f| f.contains("Apparent (in-sample) AUC") && f.contains("omitted")));
     assert!(
-        sl_rs.checklist.iter().any(|c| c.assumption.starts_with("Apparent (in-sample) ROC AUC") && c.status == ChecklistStatus::Warn),
-        "simple logistic checklist must warn on apparent ROC AUC: {:?}",
+        sl_roc_tab.footnotes.iter().any(|f| f.contains("Apparent (in-sample) AUC") && f.contains("Chen et al.") && f.contains("omitted")),
+        "roc-curve tab must carry SC-A1.10 optimism footnote: {:?}",
+        sl_roc_tab.footnotes
+    );
+    assert!(
+        !gof.footnotes.iter().any(|f| f.contains("Apparent (in-sample) AUC")),
+        "gof tab should not duplicate the apparent ROC footnote: {:?}",
+        gof.footnotes
+    );
+    assert!(
+        sl_rs.checklist.iter().any(|c| c.assumption.starts_with("Apparent (in-sample) ROC AUC") && c.status == ChecklistStatus::Info),
+        "simple logistic checklist must record apparent ROC AUC as Info (not Warn): {:?}",
         sl_rs.checklist
     );
 

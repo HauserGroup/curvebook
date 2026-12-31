@@ -455,11 +455,10 @@ pub fn run_simple_logistic_analysis(sheet: &DataSheet, spec: &AnalysisSpec, sl_s
             has_roc_rows = true;
             if let Some(reason) = roc.inference_omission {
                 let msg = format!("{}: {}", ds.title, reason.explanation());
-                gof_kv.push_footnote(msg.clone());
                 roc_tab.push_footnote(msg);
                 out.checklist.push(checklist_item(
                     format!("Apparent (in-sample) ROC AUC ({})", ds.title),
-                    ChecklistStatus::Warn,
+                    ChecklistStatus::Info,
                     Some(format!("AUC = {:.3}", roc.auc)),
                     reason.explanation(),
                 ));

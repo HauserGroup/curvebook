@@ -965,6 +965,9 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
         vec![summary_row],
     );
     summary_tab.footnotes.push(format!("CI estimator: {ci_method_label}; P value (vs. 0.5): {}.", res.p_value_method.label()));
+    summary_tab.footnotes.push(String::from(
+        "Inferential SE, CI, and P value assume scores come from independent or external observations not fitted to these outcomes.",
+    ));
     if res.p_value_method == RocPValueMethod::ExactMannWhitneyRankTest
         && let Some(p_min) =
             exact_min_p::exact_min_p_mann_whitney(res.n_controls, res.n_cases, curvebook_doc::analysis::AlternativeHypothesis::TwoSided)
