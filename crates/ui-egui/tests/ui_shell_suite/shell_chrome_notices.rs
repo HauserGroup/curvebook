@@ -268,6 +268,7 @@ fn issue_647_recovery_prompt_modal_accesskit_i18n_and_render() -> TestRes {
             sheet_count: Some(3),
             unreadable: false,
             newer_version: false,
+            age_days: None,
         },
         LeftBehindRecoveryItem {
             id: String::from("instance-41001-win-2"),
@@ -276,6 +277,7 @@ fn issue_647_recovery_prompt_modal_accesskit_i18n_and_render() -> TestRes {
             sheet_count: Some(1),
             unreadable: false,
             newer_version: false,
+            age_days: None,
         },
         LeftBehindRecoveryItem {
             id: String::from("instance-41002-win-1"),
@@ -284,6 +286,7 @@ fn issue_647_recovery_prompt_modal_accesskit_i18n_and_render() -> TestRes {
             sheet_count: None,
             unreadable: true,
             newer_version: false,
+            age_days: None,
         },
     ];
 
@@ -402,6 +405,7 @@ fn recovery_prompt_discard_asks_in_the_row_and_enter_or_escape_never_deletes() -
         sheet_count: Some(2),
         unreadable: false,
         newer_version: false,
+        age_days: None,
     };
     for locale in ["en", "de", "ar"] {
         let mut app = UiApp::new();

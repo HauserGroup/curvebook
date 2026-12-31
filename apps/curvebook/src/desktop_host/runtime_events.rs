@@ -819,6 +819,47 @@ impl DesktopHostRuntime {
         })
     }
 
+    /// Close `window_id` after the user explicitly chooses **Close Anyway** when the window's
+    /// recovery lock was removed or replaced, dropping the in-memory journal handle without
+    /// modifying or deleting any recovery files on disk.
+    ///
+    /// # Errors
+    /// Returns [`DesktopHostError::UnknownWindow`] if `window_id` does not exist.
+    pub fn close_window_abandoning_journal(&mut self, window_id: DesktopWindowId) -> Result<DesktopEventOutcome, DesktopHostError> {
+        if !self.windows.contains_key(&window_id) {
+            return Err(DesktopHostError::UnknownWindow(window_id));
+        }
+        self.persist_window_preferences(window_id);
+        let lease_entry = self.windows.get(&window_id).and_then(|win| {
+            let dir = win.recovery_dir.clone()?;
+            let owner = win.recovery_journal.as_ref()?.lease().owner_id.clone();
+            Some((dir, owner))
+        });
+        if let Some((ref dir, ref owner)) = lease_entry {
+            self.lease_keepalive.unregister(dir, owner);
+        }
+        if let Some(win) = self.windows.get_mut(&window_id) {
+            win.recovery_journal = None;
+        }
+        let _ = self.windows.remove(&window_id);
+        self.concurrent_lease_scan_cache = None;
+        if self.focused_window == Some(window_id) {
+            self.focused_window = self.windows.keys().next_back().copied();
+            if let Some(next_id) = self.focused_window
+                && let Some(next_win) = self.windows.get_mut(&next_id)
+            {
+                next_win.focused = true;
+            }
+        }
+        Ok(DesktopEventOutcome {
+            handled: true,
+            action: String::from("window.closed"),
+            window_id: Some(window_id),
+            close_disposition: Some(CloseDisposition::Closed),
+            ..Default::default()
+        })
+    }
+
     pub(super) fn handle_window_focused(&mut self, window_id: DesktopWindowId) -> Result<DesktopEventOutcome, DesktopHostError> {
         if !self.windows.contains_key(&window_id) {
             return Err(DesktopHostError::UnknownWindow(window_id));

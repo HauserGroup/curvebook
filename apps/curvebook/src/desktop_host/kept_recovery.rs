@@ -86,6 +86,8 @@ pub struct KeptRecoveryWorkEntry {
     pub unreadable: bool,
     /// `true` when `unreadable` only because a newer CurveBook version wrote the snapshot.
     pub newer_version: bool,
+    /// Approximate age in whole days since this workspace was saved, when known.
+    pub age_days: Option<u64>,
 }
 
 impl KeptRecoveryWorkEntry {
@@ -99,6 +101,7 @@ impl KeptRecoveryWorkEntry {
             sheet_count: self.sheet_count,
             unreadable: self.unreadable,
             newer_version: self.newer_version,
+            age_days: self.age_days,
         }
     }
 }
@@ -271,7 +274,7 @@ struct SnapshotUnreadable {
 }
 
 /// Describe the kept work in `dir`, or `None` when its snapshot has no sheets to restore.
-fn inspect_kept_recovery_dir(id: String, dir: &Path) -> Option<KeptRecoveryWorkEntry> {
+fn inspect_kept_recovery_dir(id: String, dir: &Path, now_epoch_ms: u64) -> Option<KeptRecoveryWorkEntry> {
     let kept_meta = read_kept_recovery_metadata(dir);
     let source_file_path = kept_meta.as_ref().and_then(|m| m.source_file_path.as_deref()).map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from);
     let source_file_name = source_file_path.as_ref().and_then(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_owned));
@@ -285,6 +288,8 @@ fn inspect_kept_recovery_dir(id: String, dir: &Path) -> Option<KeptRecoveryWorkE
         }
         Err(err) => (recorded_title, None, err.newer_version),
     };
+    let ts_ms = kept_entry_timestamp_ms(dir);
+    let age_days = (ts_ms > 0).then(|| now_epoch_ms.saturating_sub(ts_ms) / (24 * 60 * 60 * 1000));
     Some(KeptRecoveryWorkEntry {
         id,
         dir: dir.to_path_buf(),
@@ -294,6 +299,7 @@ fn inspect_kept_recovery_dir(id: String, dir: &Path) -> Option<KeptRecoveryWorkE
         sheet_count,
         unreadable: sheet_count.is_none(),
         newer_version,
+        age_days,
     })
 }
 
@@ -335,7 +341,7 @@ pub fn scan_kept_recovery_work_with(
     candidates
         .into_iter()
         .filter(|(_, dir)| is_kept_recovery_dir_closed(dir, open_dirs, now_epoch_ms, current_pid, pid_alive))
-        .filter_map(|(id, dir)| inspect_kept_recovery_dir(id, &dir))
+        .filter_map(|(id, dir)| inspect_kept_recovery_dir(id, &dir, now_epoch_ms))
         .collect()
 }
 
@@ -535,15 +541,7 @@ impl DesktopHostRuntime {
             return Vec::new();
         };
         let open_dirs: Vec<PathBuf> = self.windows.values().filter_map(|win| win.recovery_dir.clone()).collect();
-        let _ = prune_kept_recovery_work_with(
-            &root,
-            &open_dirs,
-            now_epoch_ms,
-            current_pid,
-            pid_alive,
-            MAX_KEPT_RECOVERY_ENTRIES,
-            MAX_KEPT_RECOVERY_AGE_MS,
-        );
+        // Never auto-delete left-behind user work on startup; keep items on disk until the user chooses.
         let found = scan_kept_recovery_work_with(&root, &open_dirs, now_epoch_ms, current_pid, pid_alive);
         self.kept_recovery_work = found.clone();
         if !found.is_empty()
@@ -630,6 +628,37 @@ impl DesktopHostRuntime {
             prompt_win.app_mut().egui_views.app_modals.remove_recovery_prompt_item(item_id);
         }
         Ok(())
+    }
+
+    /// User-triggered cleanup: remove eligible closed child items at least `min_age_ms` old and
+    /// refresh the open recovery prompt list.
+    #[must_use]
+    pub fn discard_kept_recovery_work_older_than(&mut self, prompt_window_id: DesktopWindowId, min_age_ms: u64, now_epoch_ms: u64) -> usize {
+        let Some(root) = self.config.recovery_root.clone() else {
+            return 0;
+        };
+        let open_dirs: Vec<PathBuf> = self.windows.values().filter_map(|win| win.recovery_dir.clone()).collect();
+        let removed = prune_kept_recovery_work_with(
+            &root,
+            &open_dirs,
+            now_epoch_ms,
+            std::process::id(),
+            &curvebook_platform::fs::is_pid_alive,
+            usize::MAX,
+            min_age_ms,
+        );
+        let found = scan_kept_recovery_work_with(&root, &open_dirs, now_epoch_ms, std::process::id(), &curvebook_platform::fs::is_pid_alive);
+        self.kept_recovery_work = found.clone();
+        if let Ok(prompt_win) = self.window_mut(prompt_window_id) {
+            if found.is_empty() {
+                prompt_win.app_mut().egui_views.app_modals.recovery_prompt = None;
+                prompt_win.app_mut().egui_views.app_modals.pending_recovery_prompt_action = None;
+            } else {
+                let ui_items = found.iter().map(KeptRecoveryWorkEntry::to_ui_item).collect();
+                prompt_win.app_mut().egui_views.app_modals.open_recovery_prompt(ui_items);
+            }
+        }
+        removed
     }
 
     /// Dismiss the recovery prompt modal on `prompt_window_id` while leaving all remaining
@@ -794,6 +823,55 @@ mod tests {
         assert!(!expired_dir.exists(), "expired abandoned child must be pruned");
         assert!(!recent_dirs[0].exists() && !recent_dirs[1].exists(), "oldest excess children beyond max_entries must be pruned");
         assert!(recent_dirs[2].is_dir() && recent_dirs[3].is_dir(), "newest 2 children must be retained");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn scan_and_offer_keeps_31_day_old_item_and_reports_age() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("cb_kept_31d_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+
+        let mut doc = curvebook_doc::ProjectDocument::default();
+        let sheet = curvebook_doc::DataSheet::new(
+            curvebook_doc::SheetId::new("s1"),
+            "Old Sheet",
+            curvebook_doc::TableArchetype::Column(curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::default(), 1, 1)?),
+        )?;
+        doc.add_data_sheet(sheet)?;
+        let valid_snap = curvebook_format::save_recovery_snapshot_bytes(&doc)?;
+
+        let day_ms = 24_u64 * 60 * 60 * 1000;
+        let now_ms = 1_700_000_000_000_u64;
+        let old_dir = dir.join("instance-999999-s1-win-1");
+        std::fs::create_dir_all(&old_dir)?;
+        std::fs::write(old_dir.join(SNAPSHOT_FILE_NAME), &valid_snap)?;
+        let meta = KeptRecoveryMetadata {
+            format_version: CURRENT_KEPT_WORK_META_VERSION,
+            owner_id: String::from("old-owner"),
+            pid: 999_999,
+            host_id: None,
+            saved_epoch_ms: now_ms.saturating_sub(31 * day_ms),
+            title: String::from("Old Unsaved"),
+            source_file_path: None,
+            sheet_count: 1,
+        };
+        std::fs::write(old_dir.join(KEPT_WORK_META_FILE_NAME), serde_json::to_vec(&meta)?)?;
+
+        let mut cfg = super::super::DesktopHostConfig::default();
+        cfg.recovery_root = Some(dir.clone());
+        let mut rt = DesktopHostRuntime::new(cfg);
+        let w1 = rt.open_window(None, ViewportMetrics::new(1280.0, 800.0, 1.0))?;
+        let offered = rt.scan_and_offer_kept_recovery_work_with(w1, now_ms, std::process::id(), &|_| Some(false));
+        assert_eq!(offered.len(), 1, "31-day-old kept item must still be offered, never auto-deleted");
+        assert_eq!(offered[0].age_days, Some(31));
+        assert!(old_dir.join(SNAPSHOT_FILE_NAME).is_file(), "31-day-old snapshot must stay on disk until user chooses");
+
+        let removed = rt.discard_kept_recovery_work_older_than(w1, MAX_KEPT_RECOVERY_AGE_MS, now_ms);
+        assert_eq!(removed, 1, "user-triggered cleanup must discard eligible 31-day-old item");
+        assert!(!old_dir.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())

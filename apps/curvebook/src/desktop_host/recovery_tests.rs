@@ -209,10 +209,39 @@ fn window_close_failure_preserves_window_and_journal_handle_without_blank_window
     std::fs::write(rec_dir.join(curvebook_format::LOCKFILE_NAME), serde_json::to_vec(&stolen)?)?;
 
     let err = rt.dispatch(DesktopHostEvent::WindowCloseRequested { window_id: w1, force: true }).expect_err("stolen lease must fail window close");
-    assert!(err.to_string().contains("owned by `curvebook-pid-stolen`"), "unexpected close error: {err}");
+    let msg = err.to_string();
+    assert!(msg.contains("Save As") && msg.contains("Close Anyway"), "unexpected close error: {msg}");
+    assert!(!msg.contains("curvebook-pid-stolen"), "error must not expose internal lock IDs: {msg}");
     assert_eq!(rt.window_count(), 1, "failed close must NOT remove window from runtime (blank-window trap)");
     assert_eq!(rt.focused_window_id(), Some(w1), "failed close must preserve focused_window_id");
     assert!(rt.window(w1)?.has_recovery_journal(), "failed close must keep window recovery_journal handle intact");
+
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn deleted_lock_file_returns_plain_language_error_and_close_anyway_abandons_journal_without_deleting_files() -> Result<(), Box<dyn std::error::Error>>
+{
+    let root = std::env::temp_dir().join(format!("cb-deleted-lock-{}-{}", std::process::id(), current_epoch_ms()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root)?;
+
+    let vp = ViewportMetrics::new(1024.0, 720.0, 1.0);
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(root.clone()), ..DesktopHostConfig::default() });
+    let w1 = rt.open_window(None, vp)?;
+    let rec_dir = rt.window(w1)?.recovery_dir().ok_or("missing recovery dir")?.to_path_buf();
+    let lock_path = rec_dir.join(curvebook_format::LOCKFILE_NAME);
+    std::fs::remove_file(&lock_path)?;
+
+    let err = rt.dispatch(DesktopHostEvent::WindowCloseRequested { window_id: w1, force: true }).expect_err("missing lock must fail normal close");
+    let msg = err.to_string();
+    assert!(msg.contains("removed") && msg.contains("Save As") && msg.contains("Close Anyway"), "unexpected message: {msg}");
+    assert!(!msg.contains("curvebook-pid-"), "must not expose internal lock ID: {msg}");
+
+    let outcome = rt.close_window_abandoning_journal(w1)?;
+    assert_eq!(outcome.close_disposition, Some(crate::desktop_host::CloseDisposition::Closed));
+    assert_eq!(rt.window_count(), 0, "Close Anyway must close the window even when lock file is deleted");
 
     let _ = std::fs::remove_dir_all(&root);
     Ok(())

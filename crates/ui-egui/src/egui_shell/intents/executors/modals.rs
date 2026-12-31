@@ -838,7 +838,7 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
                         modals.recovery_prompt = None;
                         modals.pending_recovery_prompt_action = Some(action);
                     }
-                    RecoveryPromptAction::Discard { .. } | RecoveryPromptAction::Restore { .. } => {
+                    RecoveryPromptAction::Discard { .. } | RecoveryPromptAction::DiscardOlderThan30Days | RecoveryPromptAction::Restore { .. } => {
                         modals.pending_recovery_prompt_action = Some(action);
                     }
                 }

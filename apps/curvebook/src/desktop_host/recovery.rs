@@ -511,14 +511,15 @@ fn verify_journal_lease_owner(journal: &CrashRecoveryJournal<BoxedJournalBackend
     match journal
         .backend()
         .read_lease()
-        .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to verify recovery lease before {action}: {err}")))?
+        .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to verify recovery lock before {action}: {err}")))?
     {
         Some(current) if current.owner_id == owner_id => Ok(()),
-        Some(other) => Err(DesktopHostError::RecoveryJournal(format!(
-            "cannot {action}: recovery lock is now owned by `{}` (expected `{owner_id}`)",
-            other.owner_id
+        Some(_) => Err(DesktopHostError::RecoveryJournal(format!(
+            "Cannot {action} because this window's recovery lock was replaced by another CurveBook window. Use Save As\u{2026} to keep a copy of your work, or choose Close Anyway to close this window."
         ))),
-        None => Err(DesktopHostError::RecoveryJournal(format!("cannot {action}: recovery lock for `{owner_id}` was already removed"))),
+        None => Err(DesktopHostError::RecoveryJournal(format!(
+            "Cannot {action} because this window's recovery lock was removed. Use Save As\u{2026} to keep a copy of your work, or choose Close Anyway to close this window."
+        ))),
     }
 }
 

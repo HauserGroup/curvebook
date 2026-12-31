@@ -887,8 +887,18 @@ impl CurveBookNativeApp {
             }
             Err(err) => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("window.close"))));
-                self.lifecycle.close_dialog_open = true;
+                if matches!(err, crate::desktop_host::DesktopHostError::RecoveryJournal(_)) {
+                    if let Ok(win) = self.runtime.window_mut(window_id) {
+                        win.app_mut().egui_views.app_modals.recovery_lock_lost_detail = Some(err.to_string());
+                        win.app_mut().egui_views.app_modals.unsaved_changes_context =
+                            curvebook_ui_egui::egui_shell::app_modals::UnsavedChangesPromptContext::RecoveryLockLost;
+                        win.app_mut().egui_views.app_modals.unsaved_changes_open = true;
+                    }
+                    self.lifecycle.close_dialog_open = true;
+                } else {
+                    self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("window.close"))));
+                    self.lifecycle.close_dialog_open = true;
+                }
             }
         }
     }
