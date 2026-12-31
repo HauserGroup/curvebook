@@ -25,6 +25,7 @@ pub struct FormulaOverwriteConfirmState {
     pub sheet_id: SheetId,
     pub col: usize,
     pub target_title: String,
+    pub requested_title: Option<String>,
     pub new_col_title: String,
     pub formula: String,
     pub entered_cell_count: usize,
@@ -61,12 +62,14 @@ pub fn check_formula_overwrite_target(
     if entered_cell_count == 0 {
         return None;
     }
-    let desired_title = title.map(str::trim).filter(|t| !t.is_empty()).unwrap_or(&var.title);
+    let requested_title = title.map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
+    let desired_title = requested_title.as_deref().unwrap_or(&var.title);
     let new_col_title = unique_new_calc_title(mv, desired_title);
     Some(FormulaOverwriteConfirmState {
         sheet_id: sheet_id.clone(),
         col: resolved_col,
         target_title: var.title.clone(),
+        requested_title,
         new_col_title,
         formula: formula.trim().to_owned(),
         entered_cell_count,
@@ -222,7 +225,7 @@ pub fn render_formula_overwrite_confirm_modal(
         doc,
         &confirm.sheet_id,
         Some(confirm.col),
-        Some(&confirm.target_title),
+        confirm.requested_title.as_deref(),
         &confirm.formula,
         confirm.close_formula_bar_on_commit,
     );
@@ -233,6 +236,7 @@ pub fn render_formula_overwrite_confirm_modal(
     if live_confirm.entered_cell_count != confirm.entered_cell_count
         || live_confirm.excluded_cell_count != confirm.excluded_cell_count
         || live_confirm.target_title != confirm.target_title
+        || live_confirm.requested_title != confirm.requested_title
     {
         mv_state.overwrite_confirm = Some(live_confirm.clone());
     }
@@ -291,38 +295,23 @@ pub fn render_formula_overwrite_confirm_modal(
                 .wrap(),
             );
             ui.add_space(tokens.metrics.space_sm);
+            let undo_key = if cfg!(target_os = "macos") { "Cmd+Z" } else { "Ctrl+Z" };
             ui.add(
                 egui::Label::new(
-                    egui::RichText::new("Overwriting is a single undoable step (Ctrl+Z restores all entered cells and exclusion notes).")
-                        .small()
-                        .color(tokens.text_muted),
+                    egui::RichText::new(format!(
+                        "Overwriting is a single undoable step ({undo_key} restores all entered cells and exclusion notes)."
+                    ))
+                    .small()
+                    .color(tokens.text_muted),
                 )
                 .wrap(),
             );
         },
         |ui, meta, (close_ref, create_ref, overwrite_ref)| {
             let wrap_footer = ui.ctx().content_rect().width() < 640.0;
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(wrap_footer), |ui| {
+            // Place destructive Overwrite Column on the leading side, separated from Cancel and the safe primary default.
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = tokens.metrics.space_sm;
-                // Primary safe default first (rightmost in RTL footer / Enter key).
-                let (_, new_clicked) = button(
-                    ui,
-                    tokens,
-                    Some(&mut *meta),
-                    ButtonRole::Primary,
-                    ButtonSpec {
-                        widget_id: "mv.overwrite_confirm.create_new",
-                        command_id: Some("table.setCalculatedVariable"),
-                        value: Some(json!({ "sheet_id": live_confirm.sheet_id.as_str(), "title": live_confirm.new_col_title })),
-                        strong_text: true,
-                        z_layer: ZLayer::ModalDialog,
-                        ..ButtonSpec::new("Create New Calculated Column")
-                    },
-                );
-                if new_clicked {
-                    **create_ref = true;
-                    **close_ref = true;
-                }
                 let (_, overwrite_clicked) = button(
                     ui,
                     tokens,
@@ -344,19 +333,41 @@ pub fn render_formula_overwrite_confirm_modal(
                     **overwrite_ref = true;
                     **close_ref = true;
                 }
-                let (_, cancel_clicked) = secondary_button(
-                    ui,
-                    tokens,
-                    Some(&mut *meta),
-                    ButtonSpec {
-                        widget_id: "mv.overwrite_confirm.cancel",
-                        z_layer: ZLayer::ModalDialog,
-                        ..ButtonSpec::new(tr(locale, "btn.cancel"))
-                    },
-                );
-                if cancel_clicked {
-                    **close_ref = true;
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(wrap_footer), |ui| {
+                    ui.spacing_mut().item_spacing.x = tokens.metrics.space_sm;
+                    // Primary safe default first (rightmost in RTL footer / Enter key).
+                    let (_, new_clicked) = button(
+                        ui,
+                        tokens,
+                        Some(&mut *meta),
+                        ButtonRole::Primary,
+                        ButtonSpec {
+                            widget_id: "mv.overwrite_confirm.create_new",
+                            command_id: Some("table.setCalculatedVariable"),
+                            value: Some(json!({ "sheet_id": live_confirm.sheet_id.as_str(), "title": live_confirm.new_col_title })),
+                            strong_text: true,
+                            z_layer: ZLayer::ModalDialog,
+                            ..ButtonSpec::new("Create New Calculated Column")
+                        },
+                    );
+                    if new_clicked {
+                        **create_ref = true;
+                        **close_ref = true;
+                    }
+                    let (_, cancel_clicked) = secondary_button(
+                        ui,
+                        tokens,
+                        Some(&mut *meta),
+                        ButtonSpec {
+                            widget_id: "mv.overwrite_confirm.cancel",
+                            z_layer: ZLayer::ModalDialog,
+                            ..ButtonSpec::new(tr(locale, "btn.cancel"))
+                        },
+                    );
+                    if cancel_clicked {
+                        **close_ref = true;
+                    }
+                });
             });
         },
     );
@@ -377,13 +388,14 @@ pub fn render_formula_overwrite_confirm_modal(
         }
         close_confirm = true;
     } else if overwrite {
+        let final_title = live_confirm.requested_title.as_deref().unwrap_or(&live_confirm.target_title);
         mv_state.draft_dirty = false;
         intents.push_engine(
             "table.setCalculatedVariable",
             json!({
                 "sheet_id": live_confirm.sheet_id.as_str(),
                 "col": live_confirm.col,
-                "title": live_confirm.target_title,
+                "title": final_title,
                 "formula": live_confirm.formula,
                 "overwrite_entered": true,
             }),
