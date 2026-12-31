@@ -599,3 +599,32 @@ fn import_fidelity_guard_plate_preview_grid_and_compute_preview_align() {
     assert_eq!(table.rows[7][12], "");
     assert_eq!(table.rows[7][11], "811.5");
 }
+
+#[test]
+fn import_fidelity_guard_headerless_9x13_blank_col0_not_shifted() {
+    let case = PlateCase {
+        rows: 9,
+        cols: 13,
+        format: DelimFormat::Tsv,
+        row_label: RowLabelMode::None,
+        header: HeaderMode::None,
+        col0: Col0Mode::AllBlank,
+        present: vec![true; 9 * 13],
+        add_frac: false,
+    };
+    assert_plate_matches(&case, "headerless 9x13 all-blank col0");
+    assert_preview_preserves_alignment(&case, "headerless 9x13 all-blank col0");
+
+    let flag_case = PlateCase {
+        rows: 2,
+        cols: 13,
+        format: DelimFormat::Csv,
+        row_label: RowLabelMode::None,
+        header: HeaderMode::None,
+        col0: Col0Mode::UniformFlag("OVRFLW"),
+        present: vec![true; 2 * 13],
+        add_frac: false,
+    };
+    assert_plate_matches(&flag_case, "headerless 2x13 uniform OVRFLW col0");
+    assert_preview_preserves_alignment(&flag_case, "headerless 2x13 uniform OVRFLW col0");
+}

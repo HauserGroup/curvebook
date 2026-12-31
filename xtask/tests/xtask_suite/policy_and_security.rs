@@ -452,7 +452,9 @@ fn r2_s13_01_release_workflow_pins_license_tools_and_html_includes_full_texts() 
 fn r2_s13_02_release_workflow_freebsd_and_all_jobs_avoid_script_injection() {
     let root = workspace_root().unwrap();
     let release = fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
-    assert!(release.contains("envs: 'CURVEBOOK_VERSION'"));
+    let envs_line = release.lines().map(str::trim).find(|l| l.starts_with("envs:")).unwrap_or("");
+    assert!(envs_line.contains("CURVEBOOK_VERSION"), "FreeBSD envs line must forward CURVEBOOK_VERSION: {envs_line}");
+    assert!(!envs_line.contains("${{"), "FreeBSD envs line must not interpolate expressions: {envs_line}");
     assert!(release.contains("version: ${{ steps.version_parity.outputs.version }}"));
     assert!(release.contains("CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}"));
     assert!(!release.contains("CURVEBOOK_VERSION=\"${{ inputs.version }}\""));

@@ -756,10 +756,6 @@ pub(super) fn first_column_holds_row_labels(table: &SpreadsheetPreviewTable, pre
     if table.rows.iter().any(|r| r.first().is_some_and(is_number)) {
         return false;
     }
-    // One column more than a 96-well or 384-well plate (with at most one row of column numbers).
-    if width == 25 || (width == 13 && table.rows.len() <= 9) {
-        return true;
-    }
     let mut labels = table.rows.iter().filter_map(|r| r.first()).map(|c| c.trim()).filter(|c| !c.is_empty());
     let Some(first) = labels.next() else {
         // A blank column is a label column only when the column numbers start after it.
