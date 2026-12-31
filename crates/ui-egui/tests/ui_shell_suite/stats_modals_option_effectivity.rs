@@ -610,3 +610,69 @@ fn mv_paired_subject_variable_selector_round_trips_and_toggles_cleanly() -> Test
     }
     Ok(())
 }
+
+#[test]
+fn scientific_baseline_reopened_paired_analysis_matches_ui_inspect_and_direction() -> TestRes {
+    let csv = "Subject,Group,Response\nS3,Post,35\nS1,Pre,10\nS5,Pre,50\nS2,Post,25\nS4,Pre,40\nS1,Post,12\nS3,Pre,30\nS2,Pre,20\nS4,Post,46\n";
+    let mut session = Session::new();
+    session.execute("table.importCsv", json!({ "sheet_id": "mv-base", "archetype": "multiple_variables", "csv": csv })).map_err(|e| e.to_string())?;
+    session
+        .execute(
+            "stats.run",
+            json!({
+                "sheet_id": "res-base",
+                "source_sheet_id": "mv-base",
+                "kind": "paired_t",
+                "mv_group_column": 1,
+                "mv_response_column": 2,
+                "subject_variable": 0,
+                "difference_direction": "second_minus_first"
+            }),
+        )
+        .map_err(|e| e.to_string())?;
+    session.execute("table.excludeCells", json!({ "sheet_id": "mv-base", "cells": [{ "row": 8, "col": 2 }] })).map_err(|e| e.to_string())?;
+
+    let saved = session.execute("project.save", json!({ "return_bytes": true })).map_err(|e| e.to_string())?;
+    let b64 = saved.payload.get("bytes_base64").and_then(|v| v.as_str()).ok_or("missing bytes_base64")?;
+    let mut reopened = Session::new();
+    reopened.execute("project.open", json!({ "bytes_base64": b64 })).map_err(|e| e.to_string())?;
+
+    // Verify reopened result sheet retains exact counts and mean difference before opening UI.
+    let rs = reopened.document().result_sheet(&SheetId::new("res-base")).ok_or("missing res-base")?;
+    let tab = rs.tabs.first().ok_or("missing summary tab")?;
+    let pairs = tab
+        .row_labels
+        .iter()
+        .enumerate()
+        .find(|(_, l)| l.contains("Number of pairs"))
+        .and_then(|(r, _)| tab.rows.get(r))
+        .and_then(|row| row.iter().find_map(curvebook_doc::ResultCell::as_f64))
+        .ok_or("missing Number of pairs")?;
+    let mean_diff = tab
+        .row_labels
+        .iter()
+        .enumerate()
+        .find(|(_, l)| l.contains("Mean of differences"))
+        .and_then(|(r, _)| tab.rows.get(r))
+        .and_then(|row| row.iter().find_map(curvebook_doc::ResultCell::as_f64))
+        .ok_or("missing Mean of differences")?;
+    assert!((pairs - 3.0).abs() < 1e-12);
+    assert!((mean_diff.abs() - 4.0).abs() < 1e-12);
+
+    let app = UiApp::from_session(reopened);
+    let mut driver = make_sync_driver(app, 1280.0, 900.0);
+    open_edit_params_driver(&mut driver, &SheetId::new("res-base"))?;
+    let inspect = driver.frame_meta();
+    let subj_btn = inspect.find_by_widget_id("edit.two_group.subj.0").ok_or("missing edit.two_group.subj.0 in ui_inspect")?;
+    assert_eq!(subj_btn.role, "button");
+    assert!(subj_btn.enabled, "subject pairing button must be enabled for paired MV comparison");
+    assert!(!subj_btn.label.trim().is_empty(), "subject pairing button must have an accessible label");
+    match &driver.state().app.canvas_dialogs.edit_params.draft.as_ref().ok_or("missing draft")?.kind {
+        AnalysisKind::TwoGroupComparison(tg) => {
+            assert_eq!(tg.subject_variable, Some(0));
+            assert_eq!(tg.difference_direction, Some(curvebook_doc::DifferenceDirection::SecondMinusFirst));
+        }
+        other => return Err(format!("unexpected draft kind: {other:?}")),
+    }
+    Ok(())
+}

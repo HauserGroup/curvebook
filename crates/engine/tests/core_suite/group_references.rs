@@ -556,3 +556,185 @@ fn an_xy_ancova_control_follows_its_data_set() {
     let err = err_cmd(&mut s, "analysis.updateParams", json!({ "sheet_id": "r", "selected_data_sets": [1, 3] }));
     assert_eq!(err.code, ErrorCode::BadInput);
 }
+
+fn paired_summary_metric(s: &Session, res_id: &str, needle: &str) -> Result<f64, String> {
+    let rs = s.document().result_sheet(&SheetId::new(res_id)).ok_or_else(|| format!("missing result sheet `{res_id}`"))?;
+    let tab = rs.tabs.first().ok_or_else(|| String::from("missing summary tab"))?;
+    for (r, label) in tab.row_labels.iter().enumerate() {
+        if label.contains(needle)
+            && let Some(row) = tab.rows.get(r)
+            && let Some(v) = row.iter().find_map(curvebook_doc::ResultCell::as_f64)
+        {
+            return Ok(v);
+        }
+    }
+    Err(format!("metric `{needle}` not found in {:?}", tab.row_labels))
+}
+
+#[test]
+fn scientific_baseline_import_pair_analyse_exclude_save_reopen_export_matches_across_clients() -> Result<(), String> {
+    use std::sync::atomic::AtomicBool;
+
+    let csv = "\
+Subject,Group,Response
+S3,Post,35
+S1,Pre,10
+S5,Pre,50
+S2,Post,25
+S4,Pre,40
+S1,Post,12
+S3,Pre,30
+S2,Pre,20
+S4,Post,46
+";
+    let not_cancelled = AtomicBool::new(false);
+    let mut s = Session::new();
+    let tmp = TempDir::new("r39-27-baseline");
+    let proj_path = tmp.path().join("baseline.curvebook");
+    let csv_out_path = tmp.path().join("data_marked.csv");
+    let res_out_path = tmp.path().join("result.csv");
+
+    // 1. Import shuffled tidy Multiple Variables table with an unpaired subject (S5).
+    s.execute("table.importCsv", json!({ "sheet_id": "mv-base", "archetype": "multiple_variables", "csv": csv })).map_err(|e| e.to_string())?;
+
+    // 2–3. Pair strictly by Subject ID and run paired t-test (Pre=first, Post=second).
+    s.execute(
+        "stats.run",
+        json!({
+            "sheet_id": "res-base",
+            "source_sheet_id": "mv-base",
+            "kind": "paired_t",
+            "mv_group_column": 1,
+            "mv_response_column": 2,
+            "subject_variable": 0,
+            "difference_direction": "second_minus_first"
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+
+    // Differences (Post - Pre) for S1..S4: [2, 5, 5, 6] (S5 unpaired omitted).
+    // Note: first discovered group is "Post" (row 0), so second_minus_first computes Pre - Post = -4.5.
+    let diff_dir_a = paired_summary_metric(&s, "res-base", "Mean of differences")?;
+    let pairs_a = paired_summary_metric(&s, "res-base", "Number of pairs")?;
+    let df_a = paired_summary_metric(&s, "res-base", "df")?;
+    assert!((pairs_a - 4.0).abs() < 1e-12, "expected 4 complete pairs (S5 omitted), got {pairs_a}");
+    assert!((df_a - 3.0).abs() < 1e-12, "expected df=3, got {df_a}");
+    assert!((diff_dir_a.abs() - 4.5).abs() < 1e-12, "expected |mean diff| = 4.5, got {diff_dir_a}");
+
+    // Flipping direction reverses the exact sign without changing pair count or df.
+    s.execute("analysis.updateParams", json!({ "sheet_id": "res-base", "difference_direction": "first_minus_second" })).map_err(|e| e.to_string())?;
+    let diff_dir_b = paired_summary_metric(&s, "res-base", "Mean of differences")?;
+    assert!((diff_dir_b + diff_dir_a).abs() < 1e-12, "direction reversal must negate mean diff: {diff_dir_a} vs {diff_dir_b}");
+
+    // Restore second_minus_first before exclusion.
+    s.execute("analysis.updateParams", json!({ "sheet_id": "res-base", "difference_direction": "second_minus_first" })).map_err(|e| e.to_string())?;
+
+    // 4. Exclude S4 Post observation (row 8, col 2, value 46) -> remaining pairs [2, 5, 5]: mean=4.0, SD=sqrt(3), SE=1.0, |t|=4.0, df=2.
+    s.execute("table.excludeCells", json!({ "sheet_id": "mv-base", "cells": [{ "row": 8, "col": 2 }] })).map_err(|e| e.to_string())?;
+    let pairs_excl = paired_summary_metric(&s, "res-base", "Number of pairs")?;
+    let df_excl = paired_summary_metric(&s, "res-base", "df")?;
+    let diff_excl = paired_summary_metric(&s, "res-base", "Mean of differences")?;
+    let t_excl = paired_summary_metric(&s, "res-base", "t")?;
+    assert!((pairs_excl - 3.0).abs() < 1e-12, "expected 3 pairs after excluding S4 Post, got {pairs_excl}");
+    assert!((df_excl - 2.0).abs() < 1e-12, "expected df=2 after excluding S4 Post, got {df_excl}");
+    assert!((diff_excl.abs() - 4.0).abs() < 1e-12, "expected |mean diff|=4.0, got {diff_excl}");
+    assert!((t_excl.abs() - 4.0).abs() < 1e-12, "expected |t|=4.0, got {t_excl}");
+
+    // 5–6. Save via CLI caller and reopen via both CLI (path) and MCP (bytes_base64) callers.
+    let saved = s
+        .execute_with_caller(
+            "project.save",
+            json!({ "path": proj_path.display().to_string(), "return_bytes": true }),
+            curvebook_engine::Caller::Cli,
+            &not_cancelled,
+        )
+        .map_err(|e| e.to_string())?;
+    let saved_b64 = saved.payload.get("bytes_base64").and_then(|v| v.as_str()).ok_or("missing bytes_base64")?;
+
+    let mut reopened_cli = Session::new();
+    reopened_cli
+        .execute_with_caller("project.open", json!({ "path": proj_path.display().to_string() }), curvebook_engine::Caller::Cli, &not_cancelled)
+        .map_err(|e| e.to_string())?;
+
+    let mut reopened_mcp = Session::new();
+    reopened_mcp
+        .execute_with_caller("project.open", json!({ "bytes_base64": saved_b64 }), curvebook_engine::Caller::Mcp, &not_cancelled)
+        .map_err(|e| e.to_string())?;
+
+    for (client_name, rsess) in [("CLI", &reopened_cli), ("MCP", &reopened_mcp)] {
+        let p = paired_summary_metric(rsess, "res-base", "Number of pairs")?;
+        let df = paired_summary_metric(rsess, "res-base", "df")?;
+        let d = paired_summary_metric(rsess, "res-base", "Mean of differences")?;
+        let t = paired_summary_metric(rsess, "res-base", "t")?;
+        assert_eq!(p.to_bits(), pairs_excl.to_bits(), "{client_name} pair count drift");
+        assert_eq!(df.to_bits(), df_excl.to_bits(), "{client_name} df drift");
+        assert_eq!(d.to_bits(), diff_excl.to_bits(), "{client_name} mean diff drift");
+        assert_eq!(t.to_bits(), t_excl.to_bits(), "{client_name} t drift");
+        let spec = rsess.document().result_sheet(&SheetId::new("res-base")).ok_or("missing res-base")?;
+        match &spec.analysis.kind {
+            AnalysisKind::TwoGroupComparison(tg) => {
+                assert_eq!(tg.subject_variable, Some(0), "{client_name} lost subject_variable");
+                assert_eq!(tg.difference_direction, Some(curvebook_doc::DifferenceDirection::SecondMinusFirst), "{client_name} lost direction");
+            }
+            other => return Err(format!("{client_name} unexpected analysis kind: {other:?}")),
+        }
+    }
+
+    // 7. Export data (marked vs blank vs plain_value, with/without headers) and result CSV; verify exact parity.
+    let cli_marked = reopened_cli
+        .execute_with_caller(
+            "table.exportCsv",
+            json!({ "sheet_id": "mv-base", "excluded_mode": "marked", "return_bytes": true, "path": csv_out_path.display().to_string() }),
+            curvebook_engine::Caller::Cli,
+            &not_cancelled,
+        )
+        .map_err(|e| e.to_string())?;
+    let mcp_marked = reopened_mcp
+        .execute_with_caller(
+            "table.exportCsv",
+            json!({ "sheet_id": "mv-base", "excluded_mode": "marked", "return_bytes": true }),
+            curvebook_engine::Caller::Mcp,
+            &not_cancelled,
+        )
+        .map_err(|e| e.to_string())?;
+    let cli_csv = cli_marked.payload.get("csv").and_then(|v| v.as_str()).ok_or("missing cli csv")?;
+    let mcp_csv = mcp_marked.payload.get("csv").and_then(|v| v.as_str()).ok_or("missing mcp csv")?;
+    assert_eq!(cli_csv, mcp_csv, "CLI and MCP exported CSV must match byte-for-byte");
+    assert!(cli_csv.contains("46*"), "marked export must preserve excluded marker on S4 Post: {cli_csv}");
+
+    let blank_out = reopened_mcp
+        .execute_with_caller(
+            "table.exportCsv",
+            json!({ "sheet_id": "mv-base", "excluded_mode": "blank", "include_column_titles": false }),
+            curvebook_engine::Caller::Mcp,
+            &not_cancelled,
+        )
+        .map_err(|e| e.to_string())?;
+    assert!(blank_out.warnings.iter().any(|w| w.contains("excluded_flags_dropped")), "blank export must warn about dropped exclusion flags");
+    let blank_csv = blank_out.payload.get("csv").and_then(|v| v.as_str()).ok_or("missing blank csv")?;
+    assert!(!blank_csv.starts_with("Subject,Group,Response"), "headerless export must omit column titles");
+
+    let cli_res = reopened_cli
+        .execute_with_caller(
+            "table.exportCsv",
+            json!({ "sheet_id": "res-base", "return_bytes": true, "path": res_out_path.display().to_string() }),
+            curvebook_engine::Caller::Cli,
+            &not_cancelled,
+        )
+        .map_err(|e| e.to_string())?;
+    let mcp_res = reopened_mcp
+        .execute_with_caller(
+            "table.exportCsv",
+            json!({ "sheet_id": "res-base", "return_bytes": true }),
+            curvebook_engine::Caller::Mcp,
+            &not_cancelled,
+        )
+        .map_err(|e| e.to_string())?;
+    let cli_res_csv = cli_res.payload.get("csv").and_then(|v| v.as_str()).ok_or("missing cli res csv")?;
+    let mcp_res_csv = mcp_res.payload.get("csv").and_then(|v| v.as_str()).ok_or("missing mcp res csv")?;
+    assert_eq!(cli_res_csv, mcp_res_csv, "CLI and MCP exported result CSV must match byte-for-byte");
+    assert!(cli_res_csv.contains("Number of pairs") && cli_res_csv.contains('3'), "result CSV missing pair count: {cli_res_csv}");
+    assert!(cli_res_csv.contains("Mean of differences") && cli_res_csv.contains('4'), "result CSV missing mean diff: {cli_res_csv}");
+
+    Ok(())
+}
