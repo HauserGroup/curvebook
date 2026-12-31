@@ -8,7 +8,7 @@ use crate::import_state::{SpreadsheetFileKind, XlsxTargetMode};
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::FormCtx;
-use super::super::ui_kit::{choice_pill, record_modal_input, record_modal_text};
+use super::super::ui_kit::{TooltipMode, TooltipSpec, choice_pill, record_modal_input, record_modal_text, show_tooltip_with_mode};
 use super::{FrameInspectMeta, PreviewModalShared, render_callout_box};
 
 fn preview_role_label(role: curvebook_doc::VariableRole) -> &'static str {
@@ -54,18 +54,32 @@ pub(super) fn render_preview_role_strip(
         g.horizontal(|cell_ui| {
             let wid = format!("import_preview.col_role.{data_col}");
             let active = !inferred;
+            let disabled_reason = if can_override_role {
+                None
+            } else if use_live_link {
+                Some("Column type overrides are unavailable while Live Link is enabled; turn off Live Link to lock variable roles")
+            } else {
+                Some("Detected variable type (override available for non-linked Multiple Variables CSV/TSV imports)")
+            };
             let resp = choice_pill(cell_ui, tokens, role_lbl, active, can_override_role);
             let ak = format!("Column {} type: {role_lbl}", table.headers.get(c_idx).map_or("", String::as_str));
             resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, can_override_role, ak.clone()));
-            FormCtx::modal(cell_ui, tokens, meta).record_modal(&resp, &wid, "button", role_lbl, Some(role_lbl.to_owned()), can_override_role);
-            let resp = if can_override_role {
-                resp.on_hover_text("Click to override column type (Continuous / Categorical / Label)")
-            } else if use_live_link {
-                resp.on_hover_text("Column type overrides are unavailable while Live Link is enabled; turn off Live Link to lock variable roles")
+            let entry = crate::egui_shell::FrameInspectEntryInput::modal(&wid, "button", role_lbl, Some(role_lbl.to_owned()), can_override_role);
+            FormCtx::modal(cell_ui, tokens, meta).record_modal_entry(&resp, crate::egui_shell::FrameInspectEntryInput { disabled_reason, ..entry });
+            let resp = if let Some(reason) = disabled_reason {
+                show_tooltip_with_mode(&resp, tokens, TooltipSpec::new(role_lbl).with_disabled_reason(reason), TooltipMode::ModalAlwaysOpen)
             } else {
-                resp.on_hover_text("Detected variable type (override available for non-linked CSV/TSV imports)")
+                let summary = if active {
+                    "Click to cycle type (sets Multiple Variables table); right-click to reset to Detected"
+                } else {
+                    "Click to override column type (sets Multiple Variables table)"
+                };
+                show_tooltip_with_mode(&resp, tokens, TooltipSpec::new(role_lbl).with_summary(summary), TooltipMode::ModalAlwaysOpen)
             };
-            if can_override_role && resp.clicked() {
+            if can_override_role && active && resp.secondary_clicked() {
+                sh.st.to_mut().column_roles.remove(&data_col);
+                sh.dirty = true;
+            } else if can_override_role && resp.clicked() {
                 let next_role = next_preview_role(role);
                 let st_mut = sh.st.to_mut();
                 st_mut.target_kind = Some(curvebook_doc::TableKind::MultipleVariables);

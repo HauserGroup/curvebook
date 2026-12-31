@@ -531,6 +531,11 @@ fn import_preview_role_strip_accesskit_click_live_link_gate_and_cancel() {
     let linked_meta = render_once(&mut app, &mut views, Vec::new());
     let linked_role0 = linked_meta.find_by_widget_id("import_preview.col_role.0").expect("linked col_role.0");
     assert!(!linked_role0.enabled, "role override pill must disable while Live Link is enabled");
+    assert!(
+        linked_role0.disabled_reason.as_deref().is_some_and(|r| r.contains("Live Link")),
+        "disabled role pill must expose Live Link disabled_reason in inspection data, got {:?}",
+        linked_role0.disabled_reason
+    );
     let linked_snap = app.grid.import.compute_preview();
     let linked_tbl = linked_snap.table.expect("linked preview table");
     assert!(linked_tbl.column_role_inferred[0], "live-linked preview must ignore column_roles overrides");
