@@ -29,6 +29,7 @@ use curvebook_math::dist::chi2_sf;
 use curvebook_math::{ConfidenceLevel, format_adaptive_scalar};
 
 use super::binomial::exact_binomial_test;
+use super::ci_reasons::{TwoByTwoOrientation, append_ci_notes, explain_ci_cell, opt_ratio_cell, two_by_two_ci_reasons};
 use super::contingency::{
     BARNARD_MAX_GRID_CELLS, BARNARD_MAX_TOTAL, ReducedContingencyTable, analyze_reduced_contingency, barnard_exact_2x2, checked_sum_u64,
     checked_table_margins, mcnemar_detailed, reduce_zero_margin_table,
@@ -279,34 +280,20 @@ fn append_mcnemar_outputs(out: &mut ResultSheet, mc: &McNemarResult, confidence:
     };
     let disc_total = mc.b.checked_add(mc.c).ok_or(StatsError::InvalidParameter { name: "mcnemar_discordant_total", value: f64::INFINITY })?;
     let disc_prop_cell = if disc_total > 0 { num_cell((mc.b as f64) / (disc_total as f64)) } else { ResultCell::Empty };
-    out.tabs.push(
+    let dor_reason = "Undefined: zero discordant pairs (b = c = 0)";
+    let mut mc_tab =
         TabBuilder::new("contingency-mcnemar", "McNemar discordant pairs & exact odds ratio", ResultTabKind::ParametersAndConfidenceIntervals)
             .headers([String::from("Estimate"), format!("{}% exact CI", confidence.percent())])
             .row("Discordant pair ratio (b / c)", [text_cell(format!("{} / {}", mc.b, mc.c)), ResultCell::Empty])
-            .row("Discordant odds ratio (Clopper-Pearson)", [or_cell, opt_ci_cell(mc.discordant_or_ci)])
+            .row("Discordant odds ratio (Clopper-Pearson)", [or_cell, explain_ci_cell(mc.discordant_or_ci, dor_reason)])
             .row("Discordant proportion b / (b + c)", [disc_prop_cell, ci_cell(mc.discordant_p_ci.0, mc.discordant_p_ci.1)])
             .row("McNemar chi-square (Yates)", [num_cell(mc.chi_square_yates), ResultCell::Empty])
-            .row("McNemar exact P value", [p_cell_at_alpha(mc.exact_p_value, p_fmt, confidence.alpha()), ResultCell::Empty])
-            .build(),
-    );
-    Ok(())
-}
-
-fn opt_ratio_cell(val: Option<f64>) -> ResultCell {
-    match val {
-        Some(v) if v.is_finite() => num_cell(v),
-        Some(v) if v.is_infinite() && v.is_sign_positive() => ResultCell::Text(String::from("∞")),
-        _ => ResultCell::Empty,
+            .row("McNemar exact P value", [p_cell_at_alpha(mc.exact_p_value, p_fmt, confidence.alpha()), ResultCell::Empty]);
+    if mc.discordant_or_ci.is_none() {
+        append_ci_notes(&mut mc_tab, out, &[format!("Discordant odds ratio CI unavailable ({dor_reason}).")]);
     }
-}
-
-struct TwoByTwoOrientation<'a> {
-    kept_rows: [usize; 2],
-    kept_cols: [usize; 2],
-    selected_cols: &'a [usize],
-    row0_label: &'a str,
-    row1_label: &'a str,
-    col0_label: &'a str,
+    out.tabs.push(mc_tab.build());
+    Ok(())
 }
 
 fn append_2x2_ratios_tab(
@@ -345,19 +332,26 @@ fn append_2x2_ratios_tab(
             push_scalar(out, k, None, x);
         }
     };
+    let reasons = two_by_two_ci_reasons(counts, &r2x2, cont_spec);
     if cont_spec.compute_odds_and_risk_ratios {
         push_opt("Odds ratio", r2x2.odds_ratio);
         push_opt("Reciprocal odds ratio", r2x2.reciprocal_odds_ratio);
         push_opt("Relative risk", r2x2.relative_risk);
         push_opt("Risk difference", Some(r2x2.risk_difference));
         push_opt("NNT", nnt_val);
-        tab.push_row("Odds ratio (Baptista-Pike CI)", [opt_ratio_cell(r2x2.odds_ratio), opt_ci_cell(r2x2.or_baptista_pike_ci)])
-            .push_row("Relative risk (Koopman CI)", [opt_ratio_cell(r2x2.relative_risk), opt_ci_cell(r2x2.rr_koopman_ci)])
-            .push_row("Reciprocal of odds ratio (1/OR)", [opt_ratio_cell(r2x2.reciprocal_odds_ratio), opt_ci_cell(r2x2.reciprocal_or_ci)])
-            .push_row("Risk difference (Newcombe CI)", [num_cell(r2x2.risk_difference), opt_ci_cell(r2x2.rd_newcombe_ci)])
-            .push_row("Number needed to treat (NNT)", [text_cell(nnt_pt_label), text_cell(nnt_ci_label)])
-            .push_row("NNT magnitude (1 / |RD|)", [opt_num_cell(nnt_val), opt_ci_cell(nnt_ci_bounds)])
-            .push_footnote(nnt_basis);
+        tab.push_row(
+            "Odds ratio (Baptista-Pike CI)",
+            [opt_ratio_cell(r2x2.odds_ratio), explain_ci_cell(r2x2.or_baptista_pike_ci, reasons.or_reason)],
+        )
+        .push_row("Relative risk (Koopman CI)", [opt_ratio_cell(r2x2.relative_risk), explain_ci_cell(r2x2.rr_koopman_ci, reasons.rr_reason)])
+        .push_row(
+            "Reciprocal of odds ratio (1/OR)",
+            [opt_ratio_cell(r2x2.reciprocal_odds_ratio), explain_ci_cell(r2x2.reciprocal_or_ci, reasons.rec_or_reason)],
+        )
+        .push_row("Risk difference (Newcombe CI)", [num_cell(r2x2.risk_difference), explain_ci_cell(r2x2.rd_newcombe_ci, reasons.rd_reason)])
+        .push_row("Number needed to treat (NNT)", [text_cell(nnt_pt_label), text_cell(nnt_ci_label)])
+        .push_row("NNT magnitude (1 / |RD|)", [opt_num_cell(nnt_val), opt_ci_cell(nnt_ci_bounds)])
+        .push_footnote(nnt_basis);
     }
     if cont_spec.compute_sensitivity_specificity {
         push_opt("Sensitivity", r2x2.sensitivity);
@@ -376,11 +370,12 @@ fn append_2x2_ratios_tab(
                 r2x2.npv_clopper_pearson_ci,
             ),
         };
-        tab.push_row(format!("Sensitivity ({ci_lbl})"), [opt_num_cell(r2x2.sensitivity), opt_ci_cell(sens_ci)])
-            .push_row(format!("Specificity ({ci_lbl})"), [opt_num_cell(r2x2.specificity), opt_ci_cell(spec_ci)])
+        tab.push_row(format!("Sensitivity ({ci_lbl})"), [opt_num_cell(r2x2.sensitivity), explain_ci_cell(sens_ci, reasons.sens_reason)])
+            .push_row(format!("Specificity ({ci_lbl})"), [opt_num_cell(r2x2.specificity), explain_ci_cell(spec_ci, reasons.spec_reason)])
             .push_row(format!("PPV ({ci_lbl})"), [num_cell(r2x2.ppv), ci_cell(ppv_ci.0, ppv_ci.1)])
             .push_row(format!("NPV ({ci_lbl})"), [num_cell(r2x2.npv), ci_cell(npv_ci.0, npv_ci.1)]);
     }
+    append_ci_notes(&mut tab, out, &reasons.notes);
     out.tabs.push(tab.build());
     Ok(())
 }
@@ -392,25 +387,19 @@ fn append_contingency_percentage_tabs(
     col_labels: &[String],
 ) -> Result<(), StatsError> {
     let (r_sums, c_sums, total_count) = checked_table_margins(counts)?;
-    let pct_cell = |num: u64, den: u64| -> ResultCell { if den > 0 { num_cell(100.0 * (num as f64) / (den as f64)) } else { ResultCell::Empty } };
-
-    let mut row_tab =
-        TabBuilder::new("contingency-pct-row", "Row percentages (%)", ResultTabKind::DescriptiveSummary).headers(col_labels.iter().cloned());
-    let mut col_tab =
-        TabBuilder::new("contingency-pct-col", "Column percentages (%)", ResultTabKind::DescriptiveSummary).headers(col_labels.iter().cloned());
-    let mut tot_tab =
-        TabBuilder::new("contingency-pct-total", "Total percentages (%)", ResultTabKind::DescriptiveSummary).headers(col_labels.iter().cloned());
-
+    let pct_cell = |num: u64, den: u64| if den > 0 { num_cell(100.0 * (num as f64) / (den as f64)) } else { ResultCell::Empty };
+    let (mut row_tab, mut col_tab, mut tot_tab) = (
+        TabBuilder::new("contingency-pct-row", "Row percentages (%)", ResultTabKind::DescriptiveSummary).headers(col_labels.iter().cloned()),
+        TabBuilder::new("contingency-pct-col", "Column percentages (%)", ResultTabKind::DescriptiveSummary).headers(col_labels.iter().cloned()),
+        TabBuilder::new("contingency-pct-total", "Total percentages (%)", ResultTabKind::DescriptiveSummary).headers(col_labels.iter().cloned()),
+    );
     for (r, row) in counts.iter().enumerate() {
-        let r_lbl = row_labels.get(r).map_or_else(|| format!("Row {}", r + 1), Clone::clone);
-        let r_den = r_sums.get(r).copied().unwrap_or(0);
+        let (r_lbl, r_den) = (row_labels.get(r).map_or_else(|| format!("Row {}", r + 1), Clone::clone), r_sums.get(r).copied().unwrap_or(0));
         row_tab.push_row(r_lbl.clone(), row.iter().map(|&v| pct_cell(v, r_den)));
         col_tab.push_row(r_lbl.clone(), row.iter().enumerate().map(|(c, &v)| pct_cell(v, c_sums.get(c).copied().unwrap_or(0))));
         tot_tab.push_row(r_lbl, row.iter().map(|&v| pct_cell(v, total_count)));
     }
-    out.tabs.push(row_tab.build());
-    out.tabs.push(col_tab.build());
-    out.tabs.push(tot_tab.build());
+    out.tabs.extend([row_tab.build(), col_tab.build(), tot_tab.build()]);
     Ok(())
 }
 
@@ -524,10 +513,13 @@ fn run_contingency_analysis_inner(
         headers.push(String::from("Cramer's V / Phi"));
         headers.push(format!("{}% CI", confidence.percent()));
         row_main.push(num_cell(res.phi.unwrap_or(res.cramers_v)));
-        row_main.push(opt_ci_cell(res.cramers_v_ci));
+        row_main.push(explain_ci_cell(res.cramers_v_ci, "Undefined: noncentral chi-square CI unavailable"));
     }
     let mut main_tab =
         TabBuilder::new("contingency-main", "Contingency analysis", ResultTabKind::MainSummary).headers(headers).row(primary.name, row_main);
+    if cont_spec.compute_phi_and_cramers_v && res.cramers_v_ci.is_none() {
+        main_tab.push_footnote("Cramer's V / Phi CI unavailable because noncentral chi-square inversion did not converge for this table.");
+    }
     if let Some(note) = primary.footnote {
         main_tab.push_footnote(note);
     }
@@ -661,10 +653,10 @@ fn run_mcnemar_sheet(
         headers.push(format!("{}% CI", confidence.percent()));
         if let Some(res) = &aux_res {
             row_main.push(num_cell(res.phi.unwrap_or(res.cramers_v)));
-            row_main.push(opt_ci_cell(res.cramers_v_ci));
+            row_main.push(explain_ci_cell(res.cramers_v_ci, "Undefined: noncentral chi-square CI unavailable"));
         } else {
-            row_main.push(ResultCell::Empty);
-            row_main.push(ResultCell::Empty);
+            row_main.push(text_cell("Undefined: zero margin"));
+            row_main.push(text_cell("Undefined: zero margin"));
         }
     }
 
@@ -1166,18 +1158,15 @@ fn run_parts_of_whole_gof(
         (false, false) => "Chi-square goodness of fit (uniform expected)",
     };
     let alpha = confidence.alpha();
-    let chi2_row = [num_cell(chi2), num_cell(df), p_cell_at_alpha(p_val, p_fmt, alpha)];
-    let g2_row = [num_cell(g2), num_cell(df), p_cell_at_alpha(g2_p, p_fmt, alpha)];
+    let (chi2_row, g2_row) =
+        ([num_cell(chi2), num_cell(df), p_cell_at_alpha(p_val, p_fmt, alpha)], [num_cell(g2), num_cell(df), p_cell_at_alpha(g2_p, p_fmt, alpha)]);
     let gof_tab = TabBuilder::new("parts-gof", title, ResultTabKind::MainSummary).headers(["Statistic", "df", "P value"]);
-    out.tabs.push(
-        if is_g2 {
-            gof_tab.row("Likelihood-ratio G2", g2_row).row("Pearson chi-square", chi2_row)
-        } else {
-            gof_tab.row("Pearson chi-square", chi2_row).row("Likelihood-ratio G2", g2_row)
-        }
-        .build(),
-    );
-    out.tabs.push(cat_tab.build());
+    let gof_tab = if is_g2 {
+        gof_tab.row("Likelihood-ratio G2", g2_row).row("Pearson chi-square", chi2_row)
+    } else {
+        gof_tab.row("Pearson chi-square", chi2_row).row("Likelihood-ratio G2", g2_row)
+    };
+    out.tabs.extend([gof_tab.build(), cat_tab.build()]);
 
     let expected_ok = min_expected >= 5.0 || (active_categories > 2 && (lt5_count as f64) / (active_categories as f64) <= 0.2 && min_expected >= 1.0);
     out.checklist.push(checklist_item(

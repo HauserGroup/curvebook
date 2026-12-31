@@ -49,6 +49,7 @@
 //! builders (`sheet`). Every public item is re-exported here.
 
 mod binomial;
+mod ci_reasons;
 mod cmh;
 mod contingency;
 mod kappa;
