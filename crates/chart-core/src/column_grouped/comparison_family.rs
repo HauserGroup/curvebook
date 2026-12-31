@@ -97,8 +97,13 @@ pub(super) fn emit_bracket_family_disclosure(
         .find(|b| !matches!(b.label_mode, curvebook_doc::BracketLabelMode::Custom(_)))
         .and_then(|b| doc.result_sheet(&b.result_sheet_id));
     let any_live_ref = graph.spec.comparisons.iter().any(|b| !matches!(b.label_mode, curvebook_doc::BracketLabelMode::Custom(_)));
+    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     if any_live_ref {
-        let filter_rule = graph.spec.comparisons.iter().any(|b| b.hide_if_non_significant).then_some("significant only");
+        let filter_rule = graph
+            .spec
+            .comparison_selection_rule
+            .as_deref()
+            .or_else(|| graph.spec.comparisons.iter().any(|b| b.hide_if_non_significant).then_some("significant only"));
         let disclosure = describe_comparison_family_disclosure(shown_live, primary_res, filter_rule);
         if let Some(lbl) = disclosure.label {
             if !graph.spec.dismissed_advisories.iter().any(|c| c == "comparison_subset_shown") {
@@ -108,7 +113,10 @@ pub(super) fn emit_bracket_family_disclosure(
                     "Keep all planned comparisons visible by default, or state the exact selection rule and adjustment set in the caption.",
                 ));
             }
-            tags.push(lbl);
+            // Keep saved LegacyV1 figures unchanged (dismissible notice only; `F2.11`).
+            if !legacy_v1 {
+                tags.push(lbl);
+            }
         }
     }
     if !tags.is_empty() {
@@ -196,5 +204,54 @@ mod tests {
         assert!(d_unknown.is_subset);
         assert_eq!(d_unknown.planned, None);
         assert_eq!(d_unknown.label.as_deref(), Some("3 comparisons shown (planned family size unknown)"));
+    }
+
+    #[test]
+    fn legacy_v1_comparison_subset_emits_advisory_without_on_figure_badge() {
+        use curvebook_doc::{
+            BracketLabelMode, BracketStyle, Cell, ColumnDesignHint, ColumnTable, DataSheet, FigureStyleProfile, GraphSheet, PairwiseBracketSpec,
+            SheetId, TableArchetype,
+        };
+
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 2).expect("col");
+        for (c, col_ds) in col.data_sets.iter_mut().enumerate().take(3) {
+            col_ds.title = format!("G{c}");
+            col_ds.cells[0][0] = Cell::number(c as f64 + 1.0);
+        }
+        let ds = DataSheet::new(SheetId::new("ds-leg"), "Data", TableArchetype::Column(col)).expect("ds");
+        let mut res = dummy_one_way_with_pairs(vec![make_pair(0, 0.01), make_pair(1, 0.02), make_pair(0, 0.04)]);
+        res.id = SheetId::new("res-leg");
+        res.analysis.source_sheet_id = Some(ds.id.clone());
+        let mut doc = ProjectDocument::new("Leg").expect("doc");
+        doc.add_data_sheet(ds.clone()).expect("add ds");
+        doc.add_result_sheet(res.clone()).expect("add res");
+
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-leg"), &ds).expect("gs");
+        gs.spec.comparisons = vec![PairwiseBracketSpec {
+            result_sheet_id: res.id.clone(),
+            group_a: 0,
+            group_b: 1,
+            style: BracketStyle::Square,
+            label_mode: BracketLabelMode::NumericPOrQ,
+            hide_if_non_significant: false,
+            stroke_width_pt: 0.9,
+            font_size_pt: 8.5,
+            bracket_step_pt: None,
+            cells: None,
+        }];
+        gs.spec.comparison_selection_rule = Some(String::from("author-picked pairs"));
+        gs.spec.figure_style.profile = FigureStyleProfile::LegacyV1;
+        let mut scene_leg = ChartScene::new("g-leg", "Leg", 252.0, 200.0, None);
+        let mut tags_leg = Vec::new();
+        emit_bracket_family_disclosure(&mut scene_leg, &gs, &doc, &mut tags_leg, 1, &ExportTypography::default());
+        assert!(tags_leg.is_empty(), "LegacyV1 must not add on-figure comparison-count badge: {tags_leg:?}");
+        assert!(scene_leg.warnings.iter().any(|w| w.code == "comparison_subset_shown"));
+
+        gs.spec.figure_style.profile = FigureStyleProfile::UnifiedV1;
+        let mut scene_u = ChartScene::new("g-u", "Unified", 252.0, 200.0, None);
+        let mut tags_u = Vec::new();
+        emit_bracket_family_disclosure(&mut scene_u, &gs, &doc, &mut tags_u, 1, &ExportTypography::default());
+        assert_eq!(tags_u.len(), 1);
+        assert!(tags_u[0].contains("author-picked pairs"), "got {tags_u:?}");
     }
 }

@@ -375,7 +375,7 @@ pub(super) fn fit_bottom_caption_font_size_pt(rich: &RichText, base_pt: f64, can
     let max_width_pt = (canvas_width_pt - 12.0).max(40.0);
     let measured = measure_text_pt_with_typography(rich, font_size_pt, typography, None);
     if measured.width_pt > max_width_pt && measured.width_pt.is_finite() && measured.width_pt > 0.0 {
-        font_size_pt = (font_size_pt * (max_width_pt / measured.width_pt)).clamp_or_lo(4.0, font_size_pt);
+        font_size_pt = (font_size_pt * (max_width_pt / measured.width_pt)).clamp_or_lo(5.0, font_size_pt);
     }
     font_size_pt
 }
@@ -597,17 +597,57 @@ pub(super) fn render_cld_labels_oriented(
         }
     }
     if !cld.caption.trim().is_empty() {
-        let rich = RichText::plain(cld.caption.clone());
-        let caption_pt = fit_bottom_caption_font_size_pt(&rich, cld.font_size_pt.clamp_or_lo(6.5, 7.5), scene.width_pt, typography);
-        let caption_y = (scene.height_pt - 4.0).max(scene.plot_rect_pt.bottom() + 12.0);
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich,
-            anchor_pt: PointPt::new(scene.width_pt * 0.5, caption_y),
-            anchor: TextAnchor::Middle,
-            font_size_pt: caption_pt,
-            rotation_deg: 0.0,
-            color: cld.color,
-        }));
+        let base_pt = cld.font_size_pt.clamp_or_lo(6.5, 7.5);
+        let max_width_pt = (scene.width_pt - 12.0).max(40.0);
+        let single_rich = RichText::plain(cld.caption.clone());
+        let measured = measure_text_pt_with_typography(&single_rich, 5.0, typography, None);
+        if measured.width_pt <= max_width_pt {
+            let caption_pt = fit_bottom_caption_font_size_pt(&single_rich, base_pt, scene.width_pt, typography);
+            let caption_y = (scene.height_pt - 4.0).max(scene.plot_rect_pt.bottom() + 12.0);
+            scene.primitives.push(ScenePrimitive::Text(PositionedText {
+                rich: single_rich,
+                anchor_pt: PointPt::new(scene.width_pt * 0.5, caption_y),
+                anchor: TextAnchor::Middle,
+                font_size_pt: caption_pt,
+                rotation_deg: 0.0,
+                color: cld.color,
+            }));
+        } else {
+            // Wrap to two lines at a word boundary so font size stays >= 5.0 pt on narrow figures (`F2.3`).
+            let words: Vec<&str> = cld.caption.split_whitespace().collect();
+            let mid = words.len() / 2;
+            let mut best_split = mid.max(1);
+            let mut best_diff = usize::MAX;
+            for idx in 1..words.len() {
+                let l1 = words.get(..idx).unwrap_or_default().iter().map(|w| w.len() + 1).sum::<usize>();
+                let l2 = words.get(idx..).unwrap_or_default().iter().map(|w| w.len() + 1).sum::<usize>();
+                let diff = l1.abs_diff(l2);
+                if diff < best_diff {
+                    best_diff = diff;
+                    best_split = idx;
+                }
+            }
+            let line1 = words.get(..best_split).unwrap_or_default().join(" ");
+            let line2 = words.get(best_split..).unwrap_or_default().join(" ");
+            let l1_pt = fit_bottom_caption_font_size_pt(&RichText::plain(line1.clone()), base_pt, scene.width_pt, typography);
+            let l2_pt = fit_bottom_caption_font_size_pt(&RichText::plain(line2.clone()), base_pt, scene.width_pt, typography);
+            let caption_pt = l1_pt.min(l2_pt).max(5.0);
+            let line_h = caption_pt * 1.2;
+            let y2 = (scene.height_pt - 3.0).max(scene.plot_rect_pt.bottom() + 12.0 + line_h);
+            let y1 = y2 - line_h;
+            for (text, y) in [(line1, y1), (line2, y2)] {
+                if !text.is_empty() {
+                    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+                        rich: RichText::plain(text),
+                        anchor_pt: PointPt::new(scene.width_pt * 0.5, y),
+                        anchor: TextAnchor::Middle,
+                        font_size_pt: caption_pt,
+                        rotation_deg: 0.0,
+                        color: cld.color,
+                    }));
+                }
+            }
+        }
     }
 }
 
