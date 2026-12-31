@@ -353,7 +353,7 @@ impl DirectoryJournalBackend {
             let recognized = matches!(snapshot_read, Ok(Some(ref on_disk)) if on_disk.as_slice() == bytes)
                 && matches!(seq_read, Ok(Some(seq)) if seq == covered_seq);
             if !recognized {
-                let not_regular_file = std::fs::symlink_metadata(&self.snapshot_path()).is_ok_and(|m| !m.file_type().is_file());
+                let not_regular_file = std::fs::symlink_metadata(self.snapshot_path()).is_ok_and(|m| !m.file_type().is_file());
                 let definitely_not_published = not_regular_file
                     || matches!(snapshot_read, Ok(None))
                     || matches!(snapshot_read, Ok(Some(ref on_disk)) if on_disk.as_slice() != bytes);
