@@ -54,6 +54,9 @@ pub(super) fn render_data_advanced_section(
         let target = SeriesTarget { gs, series, targets, sel_idx, apply_all };
         has_violin_raincloud = targets.iter().any(|s| matches!(s.gdo, GraphicalDataObject::Violin { .. }));
 
+        // Group 0: Bulk dataset subset formatting & override resets (`R38.41`).
+        super::subset_overrides::render_subset_picker_and_override_resets(ui, gs, state, ctx_in, meta, intents);
+
         // Group 1: Lines & Strokes (Show symbols, Connecting Line Mode, Bar Border, Error Bar Stroke).
         render_lines_and_strokes_group(ui, app, target, state, ctx_in, meta, intents);
 

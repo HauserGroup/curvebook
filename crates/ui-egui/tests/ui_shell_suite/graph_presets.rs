@@ -454,7 +454,9 @@ fn graph_inspector_select_datasets_subset_and_override_resets_workflow() -> Test
     let mut driver = make_shell_driver_with_state(ShellTestState::new(app).with_merge_passes(), ViewportMetrics::new(1280.0, 900.0, 1.0), tokens);
     driver.run_settled();
 
-    // Expand Select Datasets… and toggle subset {0, 2}.
+    // Expand Advanced -> Select Datasets… and toggle subset {0, 2}.
+    driver.click_widget_id("inspector.graph.data.advanced_toggle")?;
+    driver.run_settled();
     driver.click_widget_id("inspector.graph.select_datasets")?;
     driver.run_settled();
     ensure(
@@ -462,6 +464,7 @@ fn graph_inspector_select_datasets_subset_and_override_resets_workflow() -> Test
         "expected subset_picker_open=true after clicking Select Datasets…",
     )?;
     // Disabled subset buttons explain why instead of modal fallback.
+    crate::helpers::scroll_inspector_to(&mut driver, "inspector.graph.subset.opacity_half")?;
     let disabled_op = driver.frame_meta().find_by_widget_id("inspector.graph.subset.opacity_half").ok_or("missing opacity_half")?;
     assert!(!disabled_op.enabled, "opacity_half must be disabled with no subset selected");
     assert_eq!(disabled_op.disabled_reason.as_deref(), Some("Select at least one dataset."));
@@ -482,6 +485,7 @@ fn graph_inspector_select_datasets_subset_and_override_resets_workflow() -> Test
 
     // Series color picker applies to selected subset {0, 2} and leaves series 1 untouched.
     let orig_c1 = driver.state().app.document().graph_sheet(&SheetId::new("g3")).ok_or("missing g3")?.spec.series[1].palette_slot;
+    crate::helpers::scroll_inspector_to(&mut driver, "inspector.graph.series_color")?;
     driver.click_widget_id("inspector.graph.series_color")?;
     driver.run_settled();
     driver.click_widget_id("inspector.graph.color.black")?;
@@ -512,6 +516,7 @@ fn graph_inspector_select_datasets_subset_and_override_resets_workflow() -> Test
     assert_eq!(alpha_of(&g.spec.series[2]), 128);
 
     // Scoped reset clears series 0 override while keeping series 1 override.
+    crate::helpers::scroll_inspector_to(&mut driver, "inspector.graph.reset_series_overrides")?;
     driver.click_widget_id("inspector.graph.reset_series_overrides")?;
     driver.run_settled();
     let ovs = &driver.state().app.document().graph_sheet(&SheetId::new("g3")).ok_or("missing g3")?.spec.point_overrides;
