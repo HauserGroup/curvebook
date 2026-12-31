@@ -538,6 +538,7 @@ fn pre10_storage_contract_sort_copy_and_memory_footprint() {
         mv_group_column: None,
         event_code: Some(2.0),
         censored_code: Some(9.0),
+        status_codes: None,
         treat_other_as: SurvivalOtherValuePolicy::Exclude,
         ratio_median_ci: false,
         mv_status_columns: Vec::new(),

@@ -527,6 +527,7 @@ fn storage_contract_migration_future_refusal_and_reopen_preserves_legacy_default
         mv_group_column: None,
         event_code: Some(2.0),
         censored_code: Some(5.0),
+        status_codes: None,
         treat_other_as: SurvivalOtherValuePolicy::Exclude,
         ratio_median_ci: false,
         mv_status_columns: Vec::new(),

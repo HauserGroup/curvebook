@@ -1030,6 +1030,7 @@ fn survival_status_codes_round_trip_legacy_verbatim_and_reject_invalid_tokens() 
         mv_group_columns: Vec::new(),
         compute_rmst: false,
         rmst_horizon: None,
+        reference_group: None,
     };
     let json = serde_json::to_string(&km_typed).expect("serialize typed KM");
     let round: SurvivalAnalysisSpec = serde_json::from_str(&json).expect("deserialize typed KM");
@@ -1060,6 +1061,7 @@ fn survival_status_codes_round_trip_legacy_verbatim_and_reject_invalid_tokens() 
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         };
         assert!(AnalysisSpec::new("res-bad-km", "ds-1", AnalysisKind::Survival(bad_km)).is_err());
     }

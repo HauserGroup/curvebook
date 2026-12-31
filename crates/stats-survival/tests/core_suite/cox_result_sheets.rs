@@ -819,6 +819,7 @@ fn survival_typed_status_codes_reconcile_inputs_and_reject_collisions() {
                 mv_group_columns: Vec::new(),
                 compute_rmst: false,
                 rmst_horizon: None,
+                reference_group: None,
             }),
         )
         .unwrap()
