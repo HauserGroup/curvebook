@@ -190,3 +190,183 @@ fn recovery_rejects_symlinks_and_fifos_without_blocking() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn failed_snapshot_write_unlinks_orphan_pending_meta() {
+    let dir = std::env::temp_dir().join(format!("cb-recovery-pending-meta-unlink-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut backend = DirectoryJournalBackend::open_dir(&dir).unwrap();
+    // Plant a directory at `snapshot.curvebook` so writing the snapshot fails before commit.
+    std::fs::create_dir(backend.snapshot_path()).unwrap();
+
+    let err = backend.write_snapshot_with_seq(b"SNAPSHOT-FAIL", 5).unwrap_err();
+    assert!(matches!(err, FormatError::Io(_)));
+    assert!(
+        !dir.join(super::SNAPSHOT_PENDING_META_FILE_NAME).exists(),
+        "snapshot.pending.meta.json must be unlinked when snapshot write fails before commit"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn replay_clears_journal_file_instead_of_leaving_zero_byte_file_when_all_records_covered() {
+    let dir = std::env::temp_dir().join(format!("cb-recovery-replay-clear-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let backend = DirectoryJournalBackend::open_dir(&dir).unwrap();
+    let (mut journal, _) = CrashRecoveryJournal::open_or_recover(backend, "w1", 5_000, 1_000).unwrap();
+    journal.record_command(serde_json::json!({"op": "a"})).unwrap();
+    journal.record_command(serde_json::json!({"op": "b"})).unwrap();
+    journal.backend_mut().write_snapshot_with_seq(b"SNAP-SEQ-2", 2).unwrap();
+    let journal_path = journal.backend().journal_path();
+    assert!(journal_path.exists());
+    drop(journal.abandon());
+
+    let reopen_backend = DirectoryJournalBackend::open_dir(&dir).unwrap();
+    let (_reopened, report) = CrashRecoveryJournal::open_or_recover(reopen_backend, "w2", 5_000, 10_000).unwrap();
+    assert_eq!(report.snapshot.as_deref(), Some(b"SNAP-SEQ-2".as_slice()));
+    assert_eq!(report.snapshot_covered_seq, Some(2));
+    assert!(report.recovered_commands.is_empty());
+    assert!(!journal_path.exists(), "ops.journal must be removed via clear_journal() rather than replaced with a 0-byte file");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn retry_pending_cleanup_compacts_covered_prefix_after_new_commands_appended() {
+    struct ToggleFailClearDirBackend {
+        inner: DirectoryJournalBackend,
+        fail_clear: bool,
+    }
+
+    impl JournalBackend for ToggleFailClearDirBackend {
+        fn acquire_lease(&mut self, l: &JournalLockLease, t: u64) -> Result<Option<JournalLockLease>, FormatError> {
+            self.inner.acquire_lease(l, t)
+        }
+        fn renew_lease(&mut self, l: &JournalLockLease, t: u64) -> Result<(), FormatError> {
+            self.inner.renew_lease(l, t)
+        }
+        fn release_lease(&mut self, o: &str) -> Result<(), FormatError> {
+            self.inner.release_lease(o)
+        }
+        fn read_lease(&self) -> Result<Option<JournalLockLease>, FormatError> {
+            self.inner.read_lease()
+        }
+        fn write_snapshot_atomic(&mut self, b: &[u8]) -> Result<(), FormatError> {
+            self.inner.write_snapshot_atomic(b)
+        }
+        fn write_snapshot_with_seq(&mut self, b: &[u8], seq: u64) -> Result<(), FormatError> {
+            self.inner.write_snapshot_with_seq(b, seq)
+        }
+        fn write_snapshot_with_seq_outcome(&mut self, b: &[u8], seq: u64) -> Result<super::SnapshotPublishOutcome, FormatError> {
+            self.inner.write_snapshot_with_seq_outcome(b, seq)
+        }
+        fn write_snapshot_with_seq_and_crc_outcome(&mut self, b: &[u8], crc: u32, seq: u64) -> Result<super::SnapshotPublishOutcome, FormatError> {
+            self.inner.write_snapshot_with_seq_and_crc_outcome(b, crc, seq)
+        }
+        fn read_snapshot(&self) -> Result<Option<Vec<u8>>, FormatError> {
+            self.inner.read_snapshot()
+        }
+        fn read_snapshot_covered_seq(&self) -> Result<Option<u64>, FormatError> {
+            self.inner.read_snapshot_covered_seq()
+        }
+        fn read_snapshot_covered_seq_for(&self, b: &[u8]) -> Result<Option<u64>, FormatError> {
+            self.inner.read_snapshot_covered_seq_for(b)
+        }
+        fn read_snapshot_covered_seq_for_crc(&self, b: &[u8], crc: u32) -> Result<Option<u64>, FormatError> {
+            self.inner.read_snapshot_covered_seq_for_crc(b, crc)
+        }
+        fn clear_snapshot_covered_seq(&mut self) -> Result<(), FormatError> {
+            self.inner.clear_snapshot_covered_seq()
+        }
+        fn append_journal_line(&mut self, s: &str) -> Result<(), FormatError> {
+            self.inner.append_journal_line(s)
+        }
+        fn read_journal_bytes(&self) -> Result<Vec<u8>, FormatError> {
+            self.inner.read_journal_bytes()
+        }
+        fn open_journal_stream(&self, max_bytes: usize) -> Result<Option<Box<dyn std::io::BufRead + '_>>, FormatError> {
+            self.inner.open_journal_stream(max_bytes)
+        }
+        fn replace_journal_bytes_atomic(&mut self, b: &[u8]) -> Result<(), FormatError> {
+            self.inner.replace_journal_bytes_atomic(b)
+        }
+        fn clear_journal(&mut self) -> Result<(), FormatError> {
+            if self.fail_clear {
+                return Err(FormatError::Io(String::from("simulated clear failure")));
+            }
+            self.inner.clear_journal()
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!("cb-recovery-retry-after-append-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let backend = ToggleFailClearDirBackend { inner: DirectoryJournalBackend::open_dir(&dir).unwrap(), fail_clear: true };
+    let (mut journal, _) = CrashRecoveryJournal::open_or_recover(backend, "w1", 5_000, 1_000).unwrap();
+    assert_eq!(journal.record_command(serde_json::json!({"op": "c1"})).unwrap(), 1);
+    assert_eq!(journal.record_command(serde_json::json!({"op": "c2"})).unwrap(), 2);
+
+    let outcome = journal.checkpoint(b"SNAP-2").unwrap();
+    assert!(outcome.pending_journal_cleanup && journal.has_pending_journal_cleanup());
+
+    // Append a new command while cleanup is still pending.
+    assert_eq!(journal.record_command(serde_json::json!({"op": "c3"})).unwrap(), 3);
+    assert!(journal.has_pending_journal_cleanup());
+
+    // Now retry_pending_cleanup must compact away c1/c2, keep c3, and clear pending_journal_cleanup!
+    journal.backend_mut().fail_clear = false;
+    assert!(journal.retry_pending_cleanup().unwrap());
+    assert!(!journal.has_pending_journal_cleanup(), "pending_journal_cleanup must not remain stuck after new commands");
+
+    let on_disk = String::from_utf8(journal.backend().read_journal_bytes().unwrap()).unwrap();
+    assert!(!on_disk.contains("\"c1\"") && !on_disk.contains("\"c2\""), "covered records must be compacted out: {on_disk}");
+    assert!(on_disk.contains("\"c3\""), "uncovered new command must be preserved: {on_disk}");
+
+    // Crash and reopen verifies snapshot + only c3 replay cleanly.
+    drop(journal.abandon());
+    let (_reopened, rep) = CrashRecoveryJournal::open_or_recover(DirectoryJournalBackend::open_dir(&dir).unwrap(), "w2", 5_000, 10_000).unwrap();
+    assert_eq!(rep.snapshot.as_deref(), Some(b"SNAP-2".as_slice()));
+    assert_eq!(rep.recovered_seqs, vec![3]);
+    assert_eq!(rep.recovered_commands, vec![serde_json::json!({"op": "c3"})]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn renew_directory_lease_if_owned_preserves_metadata_and_never_creates_or_resurrects() {
+    let dir = std::env::temp_dir().join(format!("cb-recovery-renew-if-owned-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // 1. Missing directory returns Ok(false) without creating it.
+    assert!(!super::renew_directory_lease_if_owned(&dir, "owner-1", 50_000).unwrap());
+    assert!(!dir.exists(), "renew_directory_lease_if_owned must not create missing dir");
+
+    // 2. Active lease with document_path is refreshed monotonically while preserving metadata.
+    let backend = DirectoryJournalBackend::open_dir(&dir).unwrap();
+    let (mut journal, _) = CrashRecoveryJournal::open_or_recover(backend, "owner-1", 300_000, 10_000).unwrap();
+    journal.set_document_path(Some(String::from("/work/project.curvebook")), 10_000).unwrap();
+    let before = journal.backend().read_lease().unwrap().unwrap();
+
+    assert!(super::renew_directory_lease_if_owned(&dir, "owner-1", 80_000).unwrap());
+    let after = journal.backend().read_lease().unwrap().unwrap();
+    assert_eq!(after.acquired_epoch_ms, 80_000);
+    assert_eq!(after.document_path, before.document_path);
+    assert_eq!(after.host_id, before.host_id);
+    assert_eq!(after.ttl_ms, before.ttl_ms);
+
+    // Earlier timestamp never moves acquired_epoch_ms backwards.
+    assert!(super::renew_directory_lease_if_owned(&dir, "owner-1", 50_000).unwrap());
+    assert_eq!(journal.backend().read_lease().unwrap().unwrap().acquired_epoch_ms, 80_000);
+
+    // 3. Different owner returns Ok(false) without modifying the active lease.
+    assert!(!super::renew_directory_lease_if_owned(&dir, "other-owner", 99_000).unwrap());
+    assert_eq!(journal.backend().read_lease().unwrap().unwrap().owner_id, "owner-1");
+    assert_eq!(journal.backend().read_lease().unwrap().unwrap().acquired_epoch_ms, 80_000);
+
+    // 4. After lease release, returns Ok(false) without resurrecting curvebook.lock.
+    journal.release_lease().unwrap();
+    assert!(!super::renew_directory_lease_if_owned(&dir, "owner-1", 120_000).unwrap());
+    assert!(journal.backend().read_lease().unwrap().is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

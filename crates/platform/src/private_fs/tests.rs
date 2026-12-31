@@ -186,6 +186,28 @@ mod unix_tests {
         assert_eq!(read_private_secret_file(&token_path, 128).unwrap(), Some(b"secret-token-value".to_vec()));
         assert_eq!(read_private_secret_file(&control_token_file_path(&token_dir, 9999), 128).unwrap(), None);
 
+        // Auto-sweep removes aged dead-PID sibling temp files on secret write.
+        let dead_pid = {
+            let mut child = std::process::Command::new("sh")
+                .args(["-c", "exit 0"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let pid = child.id();
+            let _ = child.wait();
+            pid
+        };
+        let sweep_dir = root.join("sweep-cfg");
+        ensure_private_secret_dir(&sweep_dir).unwrap();
+        let stale_tmp = sweep_dir.join(format!(".control-8080.token.tmp.{dead_pid}.1"));
+        std::fs::write(&stale_tmp, b"orphaned").unwrap();
+        let aged = std::time::SystemTime::now() - crate::fs::DEFAULT_STALE_TEMP_MAX_AGE - std::time::Duration::from_secs(60);
+        std::fs::OpenOptions::new().write(true).open(&stale_tmp).unwrap().set_modified(aged).unwrap();
+        write_private_secret_file(&control_token_file_path(&sweep_dir, 9125), b"fresh-secret").unwrap();
+        assert!(!stale_tmp.exists(), "write_private_secret_file must auto-sweep stale temp siblings");
+
         let _ = std::fs::remove_dir_all(&root);
     }
 

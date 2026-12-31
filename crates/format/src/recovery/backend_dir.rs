@@ -348,9 +348,18 @@ impl DirectoryJournalBackend {
 
         let mut warnings = Vec::new();
         if let Err(err) = write_non_symlink_atomic(&self.snapshot_path(), bytes) {
-            let recognized = matches!(self.read_snapshot(), Ok(Some(ref on_disk)) if on_disk.as_slice() == bytes)
-                && matches!(self.read_snapshot_covered_seq_with_crc(snapshot_crc, snapshot_len), Ok(Some(seq)) if seq == covered_seq);
+            let snapshot_read = self.read_snapshot();
+            let seq_read = self.read_snapshot_covered_seq_with_crc(snapshot_crc, snapshot_len);
+            let recognized = matches!(snapshot_read, Ok(Some(ref on_disk)) if on_disk.as_slice() == bytes)
+                && matches!(seq_read, Ok(Some(seq)) if seq == covered_seq);
             if !recognized {
+                let not_regular_file = std::fs::symlink_metadata(self.snapshot_path()).is_ok_and(|m| !m.file_type().is_file());
+                let definitely_not_published = not_regular_file
+                    || matches!(snapshot_read, Ok(None))
+                    || matches!(snapshot_read, Ok(Some(ref on_disk)) if on_disk.as_slice() != bytes);
+                if definitely_not_published {
+                    let _ = std::fs::remove_file(&pending_path);
+                }
                 return Err(err);
             }
             warnings.push(JournalRecoveryWarning {
@@ -562,6 +571,23 @@ impl DirectoryJournalBackend {
             }
         }
         Err(FormatError::LeaseContention { reason: String::from(timeout_msg) })
+    }
+
+    pub(super) fn renew_lease_if_owned(&mut self, owner_id: &str, now_epoch_ms: u64) -> Result<bool, FormatError> {
+        if owner_id.trim().is_empty() {
+            return Err(FormatError::Io(String::from("journal lock owner_id must not be empty")));
+        }
+        let _guard = self.acquire_eviction_guard_with_retry(owner_id, "concurrent journal lock contention during background renewal")?;
+        let Some(mut existing) = self.read_lease()? else {
+            return Ok(false);
+        };
+        if existing.owner_id != owner_id {
+            return Ok(false);
+        }
+        existing.acquired_epoch_ms = existing.acquired_epoch_ms.max(now_epoch_ms);
+        let bytes = serde_json::to_vec(&existing)?;
+        write_non_symlink_atomic(&self.lock_path(), &bytes)?;
+        Ok(true)
     }
 
     fn evict_lock_inside_guard(&mut self, lease_bytes: &[u8], now_epoch_ms: u64) -> Result<Option<Option<JournalLockLease>>, FormatError> {

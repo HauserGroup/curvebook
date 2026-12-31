@@ -111,3 +111,48 @@ fn macos_utf8_locale_default_populates_finder_launch_env_and_preserves_existing_
     assert!(!removed_env.iter().any(|(k, _)| k == "LANG"));
     assert!(removed_env.iter().any(|(k, v)| k == "LC_CTYPE" && v == "UTF-8"));
 }
+
+#[cfg(unix)]
+#[test]
+fn wait_for_completion_keeps_child_unreaped_and_pgid_pinned_while_pipes_stay_open() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::{ChildGuard, MonitorState, ProcessCommand, StreamEvent};
+    use crate::{PlatformError, TimeoutKind};
+
+    let cmd =
+        ProcessCommand::new("sh").args(["-c", "sleep 10 & exit 0"]).wall_timeout(Duration::from_millis(120)).idle_timeout(Duration::from_secs(5));
+    let child = cmd.spawn_child().expect("spawn parent with pipe-holding grandchild");
+    let mut guard = ChildGuard::new(child);
+    let (_tx, rx) = mpsc::channel::<StreamEvent>();
+    let cancelled = AtomicBool::new(false);
+
+    // Keep stdout/stderr open (`stdout_eof = false`) so the parent exits immediately while
+    // the grandchild keeps pipes open: `wait_for_completion` must NOT reap `guard.child` early!
+    let mut state = MonitorState::new(&cmd, false, false, true);
+    let err = state.wait_for_completion(&mut guard, &rx, &cancelled).unwrap_err();
+    assert!(matches!(err, PlatformError::TimedOut { kind: TimeoutKind::Wall, .. }), "unexpected err: {err:?}");
+    assert!(guard.child.is_some(), "child handle must remain un-reaped while pipes are open so PID/PGID stays pinned for kill_group_and_wait");
+    assert!(guard.pgid.is_some(), "pgid must remain pinned until process-group kill runs");
+    guard.kill_group_and_wait();
+    assert!(guard.child.is_none());
+    assert!(guard.pgid.is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn wait_killer_bounded_returns_promptly_for_exiting_and_hanging_child() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let mut fast = Command::new("sh").args(["-c", "exit 0"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    assert!(super::wait_killer_bounded(&mut fast, Duration::from_secs(2)));
+
+    let mut stuck = Command::new("sh").args(["-c", "sleep 10"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let start = Instant::now();
+    assert!(!super::wait_killer_bounded(&mut stuck, Duration::from_millis(80)));
+    assert!(start.elapsed() < Duration::from_secs(2), "wait_killer_bounded stalled: {:?}", start.elapsed());
+    let _ = stuck.wait();
+}

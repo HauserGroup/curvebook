@@ -5,6 +5,7 @@
 
 use std::fs::{File, Permissions};
 use std::io::{self, ErrorKind};
+use std::path::Path;
 use std::time::Duration;
 
 /// Bounded retry delays (in milliseconds) for transient Windows AV/indexer sharing-violation
@@ -146,6 +147,64 @@ where
 {
     let delays: &[u64] = if cfg!(windows) { WINDOWS_SHARING_RETRY_DELAYS_MS } else { &[] };
     retry_io_with_backoff(delays, |err| is_transient_windows_rename_error(cfg!(windows), err), op, |ms| std::thread::sleep(Duration::from_millis(ms)))
+}
+
+/// Toggle the read-only attribute on `path` best-effort (preserving owner write bit on Unix).
+pub(crate) fn set_readonly_best_effort(path: &Path, readonly: bool) {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        let mut perms = meta.permissions();
+        if perms.readonly() != readonly {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = perms.mode();
+                let next_mode = if readonly { mode & !0o222 } else { mode | 0o200 };
+                perms.set_mode(next_mode);
+            }
+            #[cfg(not(unix))]
+            {
+                perms.set_readonly(readonly);
+            }
+            let _ = std::fs::set_permissions(path, perms);
+        }
+    }
+}
+
+/// Remove a file with transient Windows sharing retries (`ERROR_SHARING_VIOLATION` /
+/// `ERROR_LOCK_VIOLATION`), clearing a read-only attribute and retrying once when removal fails
+/// with `PermissionDenied` (testable across all platforms via injected clock/platform parameters).
+pub(crate) fn remove_file_resilient_with<Rm, ClearRo, S>(
+    windows: bool,
+    delays_ms: &[u64],
+    mut remove_once: Rm,
+    mut clear_readonly: ClearRo,
+    mut sleep_ms: S,
+) -> io::Result<()>
+where
+    Rm: FnMut() -> io::Result<()>,
+    ClearRo: FnMut(),
+    S: FnMut(u64),
+{
+    let first = retry_io_with_backoff(delays_ms, |err| is_windows_sharing_violation(windows, err), &mut remove_once, &mut sleep_ms);
+    match first {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::PermissionDenied => {
+            clear_readonly();
+            retry_io_with_backoff(delays_ms, |e| is_transient_windows_rename_error(windows, e), &mut remove_once, &mut sleep_ms)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Remove a file resiliently: retries transient Windows sharing violations and clears read-only
+/// attributes on `PermissionDenied` before retrying removal.
+pub(crate) fn remove_file_resilient<Rm, ClearRo>(remove_once: Rm, clear_readonly: ClearRo) -> io::Result<()>
+where
+    Rm: FnMut() -> io::Result<()>,
+    ClearRo: FnMut(),
+{
+    let delays: &[u64] = if cfg!(windows) { WINDOWS_SHARING_RETRY_DELAYS_MS } else { &[] };
+    remove_file_resilient_with(cfg!(windows), delays, remove_once, clear_readonly, |ms| std::thread::sleep(Duration::from_millis(ms)))
 }
 
 /// Actionable macOS Folder Privacy guidance when sibling temp creation is denied and an existing
@@ -356,5 +415,63 @@ mod tests {
 
         drop(file);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_file_resilient_retries_windows_sharing_and_clears_readonly_on_permission_denied() {
+        // 1. Windows sharing violation retries with backoff without touching readonly attribute.
+        let mut attempts = 0usize;
+        let mut cleared = 0usize;
+        let mut sleeps = Vec::new();
+        super::remove_file_resilient_with(
+            true,
+            WINDOWS_SHARING_RETRY_DELAYS_MS,
+            || {
+                attempts += 1;
+                if attempts < 3 { Err(io::Error::from_raw_os_error(32)) } else { Ok(()) }
+            },
+            || cleared += 1,
+            |ms| sleeps.push(ms),
+        )
+        .expect("should succeed after transient sharing retries");
+        assert_eq!(attempts, 3);
+        assert_eq!(cleared, 0);
+        assert_eq!(sleeps, vec![15, 30]);
+
+        // 2. PermissionDenied clears read-only immediately (zero sharing sleeps beforehand) and succeeds on retry.
+        let mut ro_attempts = 0usize;
+        let ro_cleared = AtomicUsize::new(0);
+        let mut ro_sleeps = Vec::new();
+        super::remove_file_resilient_with(
+            true,
+            WINDOWS_SHARING_RETRY_DELAYS_MS,
+            || {
+                ro_attempts += 1;
+                if ro_cleared.load(Ordering::Relaxed) == 0 { Err(io::Error::from(ErrorKind::PermissionDenied)) } else { Ok(()) }
+            },
+            || {
+                ro_cleared.fetch_add(1, Ordering::Relaxed);
+            },
+            |ms| ro_sleeps.push(ms),
+        )
+        .expect("should clear readonly and succeed");
+        assert_eq!(ro_attempts, 2);
+        assert_eq!(ro_cleared.load(Ordering::Relaxed), 1);
+        assert!(ro_sleeps.is_empty(), "must clear readonly before burning sharing backoff");
+
+        // 3. Non-transient NotFound stops immediately without clearing readonly or sleeping.
+        let mut nf_cleared = 0usize;
+        let mut nf_sleeps = Vec::new();
+        let err = super::remove_file_resilient_with(
+            true,
+            WINDOWS_SHARING_RETRY_DELAYS_MS,
+            || Err(io::Error::from(ErrorKind::NotFound)),
+            || nf_cleared += 1,
+            |ms| nf_sleeps.push(ms),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::NotFound);
+        assert_eq!(nf_cleared, 0);
+        assert!(nf_sleeps.is_empty());
     }
 }

@@ -11,7 +11,7 @@ use crate::PlatformError;
 
 use super::hardening::{
     macos_tcc_cannot_create_guidance, macos_tcc_existing_file_guidance, macos_tcc_guarded_create_guidance, preserve_permissions_best_effort,
-    retry_windows_sharing, sync_file_best_effort,
+    remove_file_resilient, retry_windows_sharing, set_readonly_best_effort, sync_file_best_effort,
 };
 use super::locks::acquire_path_write_lock;
 use super::sweep::{should_run_auto_sweep, sweep_stale_temp_files_inner};
@@ -109,37 +109,10 @@ impl StagedSibling {
     }
 }
 
-fn set_readonly_best_effort(path: &Path, readonly: bool) {
-    if let Ok(meta) = std::fs::symlink_metadata(path) {
-        let mut perms = meta.permissions();
-        if perms.readonly() != readonly {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                let mode = perms.mode();
-                let next_mode = if readonly { mode & !0o222 } else { mode | 0o200 };
-                perms.set_mode(next_mode);
-            }
-            #[cfg(not(unix))]
-            {
-                perms.set_readonly(readonly);
-            }
-            let _ = std::fs::set_permissions(path, perms);
-        }
-    }
-}
-
 impl Drop for StagedSibling {
     fn drop(&mut self) {
-        if self.armed
-            && !self.path.as_os_str().is_empty()
-            && let Err(err) = std::fs::remove_file(&self.path)
-            && err.kind() == ErrorKind::PermissionDenied
-        {
-            // On Windows, a read-only staged sibling cannot be unlinked until its read-only
-            // attribute is cleared.
-            set_readonly_best_effort(&self.path, false);
-            let _ = std::fs::remove_file(&self.path);
+        if self.armed && !self.path.as_os_str().is_empty() {
+            let _ = remove_file_resilient(|| std::fs::remove_file(&self.path), || set_readonly_best_effort(&self.path, false));
         }
     }
 }
@@ -192,16 +165,20 @@ fn write_staged_sibling_inner(
 ) -> Result<StagedSibling, StageError> {
     let stem = sanitize_sibling_stem(target);
     let safe_tag = sanitize_temp_tag(tag);
-    let (mut file, staged_path) = create_unique_sibling_temp(parent, &stem, &safe_tag, existing_perms.is_some())?;
-    let staged = StagedSibling::new(staged_path);
+    // Declare `staged` outside the file-writing scope so `file` is guaranteed to close BEFORE
+    // `StagedSibling::drop` unlinks the temp file on error or panic unwind (required on Windows).
+    let staged;
+    {
+        let (mut file, staged_path) = create_unique_sibling_temp(parent, &stem, &safe_tag, existing_perms.is_some())?;
+        staged = StagedSibling::new(staged_path);
 
-    file.write_all(bytes).map_err(|err| StageError::Other(io_err(&format!("write temp file `{}`", staged.path.display()), &err)))?;
-    if let Some(perms) = existing_perms {
-        preserve_permissions_best_effort(&file, perms)
-            .map_err(|err| StageError::Other(io_err(&format!("set permissions on temp file `{}`", staged.path.display()), &err)))?;
+        file.write_all(bytes).map_err(|err| StageError::Other(io_err(&format!("write temp file `{}`", staged.path.display()), &err)))?;
+        if let Some(perms) = existing_perms {
+            preserve_permissions_best_effort(&file, perms)
+                .map_err(|err| StageError::Other(io_err(&format!("set permissions on temp file `{}`", staged.path.display()), &err)))?;
+        }
+        sync_file_best_effort(&file).map_err(|err| StageError::Other(io_err(&format!("sync temp file `{}`", staged.path.display()), &err)))?;
     }
-    sync_file_best_effort(&file).map_err(|err| StageError::Other(io_err(&format!("sync temp file `{}`", staged.path.display()), &err)))?;
-    drop(file);
     Ok(staged)
 }
 
@@ -425,11 +402,10 @@ where
         std::fs::metadata(&resolved_target).map_err(|err| io_err(&format!("inspect saved file `{}`", resolved_target.display()), &err));
     drop(_write_lock);
 
-    // Best-effort rate-limited cleanup of stale orphaned `.{stem}.tmp.{pid}.{seq}` siblings left
-    // behind by prior hard crashes (SIGKILL/power loss) for the same target stem (`CB-473`).
+    // Best-effort rate-limited cleanup of stale orphaned sibling temp files across `parent`
+    // (`stem_filter = None` so the directory-wide 60s cooldown never starves sibling stems; `CB-473`).
     if should_run_auto_sweep(parent) {
-        let stem = sanitize_sibling_stem(&resolved_target);
-        let _ = sweep_stale_temp_files_inner(parent, Some(&stem), DEFAULT_STALE_TEMP_MAX_AGE, MAX_AUTO_SWEEP_DIR_ENTRIES);
+        let _ = sweep_stale_temp_files_inner(parent, None, DEFAULT_STALE_TEMP_MAX_AGE, MAX_AUTO_SWEEP_DIR_ENTRIES);
     }
     Ok(finalize_after_rename_outcome(&resolved_target, bytes, dir_sync_result, post_meta_result, FileFingerprint::from_metadata_and_bytes))
 }

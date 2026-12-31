@@ -1,9 +1,9 @@
 #[cfg(target_os = "windows")]
-use super::super::{CandidateOutcome, OsAdapterStatus, OsCommandCandidate, ProcessBounds, StageDirGuard, run_candidate};
+use super::super::{CandidateOutcome, OsAdapterStatus, OsCommandCandidate, StageDirGuard, run_candidate};
 #[cfg(target_os = "windows")]
 use super::worker::{BINARY_OP_TIMEOUT, run_on_clipboard_worker};
 #[cfg(target_os = "windows")]
-use super::{ClipboardBundle, build_cf_html_payload, stage_optional_file};
+use super::{ClipboardBundle, binary_clipboard_bounds, build_cf_html_payload, stage_optional_file};
 
 pub(in crate::os_integration) const PS_WRITE_PASTEBOARD: &str = r#"param(
   [string]$EmfPath,
@@ -104,7 +104,7 @@ fn write_os_clipboard_bundle_windows(bundle: &ClipboardBundle, flavors: &[String
         "powershell",
         &["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-File", &ps1_arg, &emf_arg, &png_arg, &html_arg, &svg_arg],
     );
-    if let Ok(CandidateOutcome::Completed(output)) = run_candidate(&candidate, None, ProcessBounds::default()) {
+    if let Ok(CandidateOutcome::Completed(output)) = run_candidate(&candidate, None, binary_clipboard_bounds()) {
         let wrote_count = String::from_utf8_lossy(&output.stdout).trim().parse::<usize>().unwrap_or(0);
         if wrote_count > 0 {
             return Ok(OsAdapterStatus::submitted(

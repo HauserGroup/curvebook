@@ -1,6 +1,6 @@
-use super::super::{CandidateOutcome, OsAdapterStatus, OsCommandCandidate, ProcessBounds, StageDirGuard, run_candidate};
+use super::super::{CandidateOutcome, OsAdapterStatus, OsCommandCandidate, StageDirGuard, run_candidate};
 use super::worker::{BINARY_OP_TIMEOUT, run_on_clipboard_worker};
-use super::{ClipboardBundle, stage_optional_file};
+use super::{ClipboardBundle, binary_clipboard_bounds, stage_optional_file};
 
 pub(super) fn write_os_clipboard_bundle_platform(bundle: &ClipboardBundle, flavors: &[&str]) -> Result<OsAdapterStatus, String> {
     let owned_bundle = bundle.clone();
@@ -59,7 +59,7 @@ function run(argv) {
         "/usr/bin/osascript",
         &["-l", "JavaScript", "-e", JXA_WRITE_PASTEBOARD, &pdf_arg, &tiff_arg, &png_arg, &svg_arg, &html_arg],
     );
-    if let Ok(CandidateOutcome::Completed(output)) = run_candidate(&candidate, None, ProcessBounds::default()) {
+    if let Ok(CandidateOutcome::Completed(output)) = run_candidate(&candidate, None, binary_clipboard_bounds()) {
         let wrote_count = String::from_utf8_lossy(&output.stdout).trim().parse::<usize>().unwrap_or(0);
         if wrote_count > 0 {
             return Ok(OsAdapterStatus::submitted(

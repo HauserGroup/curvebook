@@ -299,23 +299,30 @@ fn write_private_secret_file_confined(parent: &Path, raw_name: &std::ffi::OsStr,
     let parent_dir = crate::confined_fs::ConfinedDir::open_ambient(parent)?;
 
     reject_unsafe_confined_target(&parent_dir, raw_name, path)?;
-    let (mut file, staged) = parent_dir.stage_private_sibling_empty(raw_name)?;
-
-    #[cfg(windows)]
+    // Bind `staged` outside the file-writing block so `file` closes BEFORE `staged` drops on error/panic.
+    let staged;
     {
-        let sid = current_windows_user_sid()?;
-        let tmp_path = staged.display_path();
-        apply_windows_private_acl(&tmp_path, &sid, false)?;
-        verify_windows_sddl(&tmp_path, &sid, WindowsPrivateObjectKind::TokenFileCreated, "staging control token file")?;
-    }
+        let (mut file, s) = parent_dir.stage_private_sibling_empty(raw_name)?;
+        staged = s;
 
-    file.write_all(secret).map_err(|err| io_err(&format!("write control token file `{}`", path.display()), &err))?;
-    file.sync_all().map_err(|err| io_err(&format!("sync control token file `{}`", path.display()), &err))?;
-    drop(file);
+        #[cfg(windows)]
+        {
+            let sid = current_windows_user_sid()?;
+            let tmp_path = staged.display_path();
+            apply_windows_private_acl(&tmp_path, &sid, false)?;
+            verify_windows_sddl(&tmp_path, &sid, WindowsPrivateObjectKind::TokenFileCreated, "staging control token file")?;
+        }
+
+        file.write_all(secret).map_err(|err| io_err(&format!("write control token file `{}`", path.display()), &err))?;
+        crate::fs::sync_file_best_effort(&file).map_err(|err| io_err(&format!("sync control token file `{}`", path.display()), &err))?;
+    }
 
     reject_unsafe_confined_target(&parent_dir, raw_name, path)?;
     staged.persist_to(raw_name)?;
     let _ = parent_dir.sync_all();
+    if crate::fs::should_run_auto_sweep(parent_dir.display_root()) {
+        let _ = parent_dir.sweep_stale_temp_files_inner(None, crate::fs::DEFAULT_STALE_TEMP_MAX_AGE, crate::fs::MAX_AUTO_SWEEP_DIR_ENTRIES);
+    }
     Ok(())
 }
 
@@ -324,39 +331,45 @@ fn write_private_secret_file_unconfined(parent: &Path, _raw_name: &std::ffi::OsS
     reject_unsafe_target_file(path, "inspect control token file")?;
 
     let stem = crate::fs::sanitize_sibling_stem(path);
-    let (mut file, tmp_name) = crate::fs::create_unique_sibling_temp_with(parent, &stem, "tmp", |tmp_name| {
-        let candidate = parent.join(tmp_name);
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            // Create the staging file with `0600` atomically BEFORE writing any secret byte.
-            opts.mode(0o600);
-        }
-        match opts.open(&candidate) {
-            Ok(f) => Ok(Some(f)),
-            Err(err) if err.kind() == ErrorKind::AlreadyExists => Ok(None),
-            Err(err) => Err(io_err(&format!("create staging control token file `{}`", candidate.display()), &err)),
-        }
-    })?;
-    let staged = crate::fs::StagedSibling::new(parent.join(tmp_name));
-
-    #[cfg(windows)]
+    // Bind `staged` outside the file-writing block so `file` closes BEFORE `staged` drops on error/panic.
+    let staged;
     {
-        let sid = current_windows_user_sid()?;
-        let tmp_path = staged.path();
-        apply_windows_private_acl(tmp_path, &sid, false)?;
-        verify_windows_sddl(tmp_path, &sid, WindowsPrivateObjectKind::TokenFileCreated, "staging control token file")?;
-    }
+        let (mut file, tmp_name) = crate::fs::create_unique_sibling_temp_with(parent, &stem, "tmp", |tmp_name| {
+            let candidate = parent.join(tmp_name);
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                // Create the staging file with `0600` atomically BEFORE writing any secret byte.
+                opts.mode(0o600);
+            }
+            match opts.open(&candidate) {
+                Ok(f) => Ok(Some(f)),
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => Ok(None),
+                Err(err) => Err(io_err(&format!("create staging control token file `{}`", candidate.display()), &err)),
+            }
+        })?;
+        staged = crate::fs::StagedSibling::new(parent.join(tmp_name));
 
-    file.write_all(secret).map_err(|err| io_err(&format!("write control token file `{}`", path.display()), &err))?;
-    file.sync_all().map_err(|err| io_err(&format!("sync control token file `{}`", path.display()), &err))?;
-    drop(file);
+        #[cfg(windows)]
+        {
+            let sid = current_windows_user_sid()?;
+            let tmp_path = staged.path();
+            apply_windows_private_acl(tmp_path, &sid, false)?;
+            verify_windows_sddl(tmp_path, &sid, WindowsPrivateObjectKind::TokenFileCreated, "staging control token file")?;
+        }
+
+        file.write_all(secret).map_err(|err| io_err(&format!("write control token file `{}`", path.display()), &err))?;
+        crate::fs::sync_file_best_effort(&file).map_err(|err| io_err(&format!("sync control token file `{}`", path.display()), &err))?;
+    }
 
     reject_unsafe_target_file(path, "re-inspect control token file")?;
 
     staged.persist_to(path)?;
     let _ = crate::fs::sync_dir(parent);
+    if crate::fs::should_run_auto_sweep(parent) {
+        let _ = crate::fs::sweep_stale_temp_files_inner(parent, None, crate::fs::DEFAULT_STALE_TEMP_MAX_AGE, crate::fs::MAX_AUTO_SWEEP_DIR_ENTRIES);
+    }
     Ok(())
 }
 

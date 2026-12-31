@@ -20,13 +20,13 @@ use self::backend_dir::read_bounded_lock_bytes;
 pub use self::lease::{
     ActiveJournalLease, IsolatedJournalOpen, JournalLockLease, RecoveryRootScan, canonicalize_document_path_string, find_concurrent_document_leases,
     is_dead_local_owner, is_dead_same_host_owner, is_isolated_journal_dir_name, is_lease_contention_error, is_lease_reclaimable,
-    open_or_fallback_isolated_dir, scan_recovery_root,
+    open_or_fallback_isolated_dir, renew_directory_lease_if_owned, scan_recovery_root,
 };
 pub use self::wal::{JournalOpRecord, compute_record_crc32};
 
 #[cfg(test)]
 use self::replay::{LazySnapshotDigest, extract_matching_snapshot_marker};
-use self::replay::{PublishedSnapshotMarker, build_snapshot_marker_record, recover_journal_contents};
+use self::replay::{PublishedSnapshotMarker, build_snapshot_marker_record, compact_covered_journal_records, recover_journal_contents};
 use self::wal::encode_journal_op_ndjson_line;
 
 use serde::{Deserialize, Serialize};
@@ -814,19 +814,35 @@ impl<B: JournalBackend> CrashRecoveryJournal<B> {
         Ok(CheckpointOutcome { covered_seq, pending_journal_cleanup: false, warnings })
     }
 
-    /// Retry post-publication `ops.journal` truncation when an earlier [`Self::checkpoint`] left
-    /// covered records on disk and no newer uncheckpointed commands have been appended since.
+    /// Retry post-publication `ops.journal` cleanup when an earlier [`Self::checkpoint`] left
+    /// covered records on disk.
     ///
-    /// Returns `Ok(true)` if pending cleanup ran and succeeded, `Ok(false)` if no safe cleanup
-    /// is pending, or `Err` if lease verification or journal removal fails.
+    /// If no newer commands were appended since that checkpoint, removes `ops.journal` directly via
+    /// `clear_journal()`. If newer commands were appended after the failed `clear_journal()`,
+    /// atomically compacts away only the covered prefix (`seq <= covered_seq` and snapshot markers)
+    /// while preserving all newer commands (`seq > covered_seq`).
+    ///
+    /// Returns `Ok(true)` if pending cleanup ran and succeeded, `Ok(false)` if no cleanup is
+    /// pending, or `Err` if lease verification or journal cleanup/compaction fails.
     pub fn retry_pending_cleanup(&mut self) -> Result<bool, FormatError> {
-        if !self.pending_journal_cleanup || self.published_covered_seq != Some(self.last_seq) {
+        if !self.pending_journal_cleanup {
             return Ok(false);
         }
         self.ensure_lease_ownership("retry journal cleanup")?;
-        self.backend.clear_journal()?;
-        self.pending_record_count = 0;
-        self.pending_journal_bytes = 0;
+        let Some(covered_seq) = self.published_covered_seq else {
+            self.pending_journal_cleanup = false;
+            return Ok(false);
+        };
+        if covered_seq >= self.last_seq {
+            self.backend.clear_journal()?;
+            self.pending_record_count = 0;
+            self.pending_journal_bytes = 0;
+            self.pending_journal_cleanup = false;
+            return Ok(true);
+        }
+        let compacted = compact_covered_journal_records(&mut self.backend, self.limits, covered_seq)?;
+        self.pending_record_count = compacted.remaining_record_count;
+        self.pending_journal_bytes = compacted.remaining_journal_bytes;
         self.pending_journal_cleanup = false;
         Ok(true)
     }
