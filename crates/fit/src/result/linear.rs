@@ -389,9 +389,11 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
     Ok(result)
 }
 
+type LinearFitRow = (usize, String, SimpleLinearResult, Vec<LinearUnknownMeta>, Vec<LinearUnknownMeta>);
+
 fn append_linear_summary_footnotes(
     summary_tab: &mut TabBuilder,
-    fits: &[(usize, String, SimpleLinearResult, Vec<Option<String>>)],
+    fits: &[LinearFitRow],
     accounting: &ObservationAccounting,
     fixed_pt: Option<(f64, f64)>,
     lin_spec: &LinearRegressionSpec,
@@ -403,7 +405,7 @@ fn append_linear_summary_footnotes(
             accounting.excluded_cells, total_missing, accounting.omitted_out_of_range
         ));
     }
-    if fits.iter().any(|(_, _, f, _)| f.df_residual > 0 && f.sy_x.is_finite() && f.sy_x <= 0.0) {
+    if fits.iter().any(|(_, _, f, _, _)| f.df_residual > 0 && f.sy_x.is_finite() && f.sy_x <= 0.0) {
         summary_tab.push_footnote("Exact fit (zero residual variance): inferential SE, CI, and F-test unavailable.");
     }
     if let Some((x0, y0)) = fixed_pt {
@@ -416,7 +418,7 @@ fn append_linear_summary_footnotes(
         };
         summary_tab.push_footnote(label);
     }
-    if fits.iter().any(|(_, _, f, _)| f.r_squared.is_nan()) {
+    if fits.iter().any(|(_, _, f, _, _)| f.r_squared.is_nan()) {
         summary_tab.push_footnote(UNDEFINED_R_SQUARED_NOTE);
     }
     if lin_spec.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
