@@ -76,3 +76,77 @@ fn release_project_opens_recalculates_and_round_trips_and_batch_replays() -> Res
     assert_eq!(fs::read(original)?, PROJECT, "saving the edited copy must leave the original archive intact");
     Ok(())
 }
+
+#[test]
+fn power_achieved_power_batch_extraction_hook_and_conflicting_alias_refusal() -> Result<(), Box<dyn Error>> {
+    use curvebook_doc::{AnalysisKind, PowerAnalysisSpec, PowerEffectSpec, PowerSolveTarget, PowerTailMode, PowerTestFamily};
+
+    let dir = TempDir::new("power_key_compat")?;
+    let wd = CliHarness::path_str(dir.path())?;
+    let power_spec = PowerAnalysisSpec {
+        family: PowerTestFamily::TwoSampleUnpairedT,
+        solve_target: PowerSolveTarget::SampleSize,
+        tail_mode: PowerTailMode::TwoSided,
+        alpha: 0.05,
+        target_power: Some(0.80),
+        effect: PowerEffectSpec::Standardized(0.8),
+        ..PowerAnalysisSpec::default()
+    };
+    let manifest = json!({
+        "schema": "curvebook.batch.v1",
+        "commands": [
+            { "cmd": "sheet.createData", "params": { "sheet_id": "src-xy", "title": "Seed", "kind": "xy", "cols": 1, "rows": 2 } },
+            { "cmd": "analysis.run", "params": { "sheet_id": "power-1", "source_sheet_id": "src-xy", "kind": serde_json::to_value(AnalysisKind::PowerAnalysis(power_spec))? } },
+            { "cmd": "graph.create", "params": { "sheet_id": "g-power", "data_sheet_id": "src-xy", "kind": "xy", "title": "Power={{result:power-1:AchievedPower}}" } },
+            { "cmd": "project.save", "params": { "path": "power-compat.curvebook" } }
+        ],
+        "exports": [
+            { "format": "json", "sheet": "power-1", "out": "power-1.json" },
+            { "format": "json", "sheet": "power-1", "out": "power-1-copy.json" }
+        ]
+    });
+    let batch_path = dir.child("power-batch.json");
+    fs::write(&batch_path, serde_json::to_string_pretty(&manifest)?)?;
+    let args = ["batch", CliHarness::path_str(&batch_path)?, "--workdir", wd].map(str::to_owned);
+    let out = CliHarness::run_bounded(&args, Duration::from_secs(30))?;
+    assert!(out.status.success(), "power batch failed: {}", String::from_utf8_lossy(&out.stderr));
+
+    // Re-export matches identically.
+    let export_a = fs::read_to_string(dir.child("power-1.json"))?;
+    let export_b = fs::read_to_string(dir.child("power-1-copy.json"))?;
+    assert_eq!(export_a, export_b, "repeated JSON export must be byte-identical");
+
+    // Extract scalars via `curvebook-cli info --json`.
+    let archive_path = dir.child("power-compat.curvebook");
+    let (info, _) = CliHarness::run_checked_json(&["info", CliHarness::path_str(&archive_path)?, "--json"])?;
+    let res_list = info["analyses"].as_array().ok_or("info JSON missing analyses")?;
+    let power_res = res_list.iter().find(|r| r["id"] == json!("power-1")).ok_or("info JSON missing power-1")?;
+    let achieved_val = power_res["scalars"]["AchievedPower"].as_f64().ok_or("missing scalars.AchievedPower")?;
+    assert!((0.80..=1.0).contains(&achieved_val));
+    let entries = power_res["scalar_entries"].as_array().ok_or("missing scalar_entries")?;
+    let achieved_entries = entries.iter().filter(|e| e["key"] == json!("AchievedPower")).count();
+    assert_eq!(achieved_entries, 1, "AchievedPower must not be duplicated in scalar_entries");
+
+    // Saved inline hook in graph title stays intact on reopen and resolves cleanly.
+    let opened = open_project(&dir, "power-compat.curvebook")?;
+    let graph = opened.document().graph_sheet(&SheetId::new("g-power")).ok_or("missing g-power")?;
+    assert_eq!(graph.spec.title, "Power={{result:power-1:AchievedPower}}");
+    let resolved = curvebook_chart::scales::resolve_template_hooks(&graph.spec.title, opened.document(), Some(&SheetId::new("src-xy")));
+    assert!(resolved.starts_with("Power=") && !resolved.contains("{{"), "hook did not resolve: {resolved}");
+
+    // Conflicting duplicate alias + canonical keys inside `curvebook.batch.v1` must be rejected.
+    let conflict_manifest = json!({
+        "schema": "curvebook.batch.v1",
+        "commands": [
+            { "cmd": "sheet.rename", "params": { "id": "src-xy", "sheet_id": "src-xy", "title": "Renamed" } }
+        ]
+    });
+    let conflict_path = dir.child("conflict-batch.json");
+    fs::write(&conflict_path, serde_json::to_string_pretty(&conflict_manifest)?)?;
+    let conflict_args = ["batch", CliHarness::path_str(&conflict_path)?, "--workdir", wd].map(str::to_owned);
+    let conflict_out = CliHarness::run_bounded(&conflict_args, Duration::from_secs(30))?;
+    assert!(!conflict_out.status.success(), "conflicting alias+canonical batch manifest must fail");
+    let stderr = String::from_utf8_lossy(&conflict_out.stderr);
+    assert!(stderr.contains("conflicting duplicate fields"), "unexpected stderr: {stderr}");
+    Ok(())
+}

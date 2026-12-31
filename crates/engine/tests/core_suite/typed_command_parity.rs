@@ -454,3 +454,96 @@ fn table_structure_setters_wire_vs_typed_and_double_option_null_parity() {
         "table-structure setters must match bit-for-bit between wire and typed paths"
     );
 }
+
+#[test]
+fn public_power_keys_hook_lookup_gating_and_alias_conflicts() {
+    use curvebook_chart::scales::resolve_template_hooks;
+    use curvebook_doc::{
+        AnalysisKind, ImportedSnapshotSpec, PowerAnalysisSpec, PowerEffectSpec, PowerSolveTarget, PowerTailMode, PowerTestFamily, ResultScalarEntry,
+        ResultSheet, ResultStatus, SheetId,
+    };
+
+    let mut session = Session::new();
+    session.execute("sheet.createData", json!({ "sheet_id": "src-xy", "title": "Seed", "kind": "xy", "cols": 1, "rows": 2 })).unwrap();
+
+    let power_spec = PowerAnalysisSpec {
+        family: PowerTestFamily::TwoSampleUnpairedT,
+        solve_target: PowerSolveTarget::SampleSize,
+        tail_mode: PowerTailMode::TwoSided,
+        alpha: 0.05,
+        target_power: Some(0.80),
+        effect: PowerEffectSpec::Standardized(0.8),
+        ..PowerAnalysisSpec::default()
+    };
+    let kind_json = serde_json::to_value(AnalysisKind::PowerAnalysis(power_spec)).unwrap();
+    session.execute("analysis.run", json!({ "sheet_id": "power-1", "source_sheet_id": "src-xy", "kind": kind_json })).unwrap();
+
+    let achieved_count = {
+        let rs = session.document().result_sheet(&SheetId::new("power-1")).expect("power-1 result");
+        assert_eq!(rs.status, ResultStatus::UpToDate);
+        let cnt = rs.scalars.iter().filter(|s| s.key.eq_ignore_ascii_case("AchievedPower")).count();
+        assert_eq!(cnt, 1, "AchievedPower must appear exactly once (no duplicate statistic)");
+        let val = rs.lookup_scalar("AchievedPower", None).expect("AchievedPower scalar");
+        let cont = rs.lookup_scalar("PowerAtContinuousN", None).expect("PowerAtContinuousN scalar");
+        assert!((0.80..=1.0).contains(&val) && cont.is_finite());
+        assert_eq!(rs.lookup_scalar("achievedpower", None), Some(val), "lookup_scalar must be case-insensitive");
+        assert_eq!(rs.lookup_scalar("AchievedPower", Some(0)), None, "global scalar must not match dataset-scoped lookup_scalar");
+        // Verify zero duplicate values share a synonym key for AchievedPower outside PowerAtContinuousN.
+        let same_val_keys: Vec<&str> = rs.scalars.iter().filter(|s| (s.value - val).abs() < 1e-15).map(|s| s.key.as_str()).collect();
+        assert_eq!(same_val_keys, vec!["AchievedPower"], "no duplicate synonym scalar may mirror AchievedPower");
+
+        let rendered = resolve_template_hooks("Power={{result:power-1:AchievedPower}}", session.document(), None);
+        assert!(rendered.starts_with("Power=") && !rendered.contains("{{"), "saved AchievedPower hook must resolve: {rendered}");
+        let rendered_ds = resolve_template_hooks("Power={{result:power-1:0:AchievedPower}}", session.document(), None);
+        assert_eq!(rendered_ds, rendered, "inline indexed hook falls back to global scalar when exact dataset key is absent");
+        (cnt, val, rendered)
+    };
+
+    // Rerun leaves AchievedPower bit-identical with count == 1.
+    session.execute("project.recalculate", json!({})).unwrap();
+    let rs_after = session.document().result_sheet(&SheetId::new("power-1")).expect("power-1 after recalc");
+    assert_eq!(rs_after.scalars.iter().filter(|s| s.key.eq_ignore_ascii_case("AchievedPower")).count(), achieved_count.0);
+    assert_eq!(rs_after.lookup_scalar("AchievedPower", None), Some(achieved_count.1));
+    assert_eq!(resolve_template_hooks("Power={{result:power-1:AchievedPower}}", session.document(), None), achieved_count.2);
+
+    // Exercise dataset-scoped isolation and status/provenance gating on a scratch document copy.
+    let mut doc = session.document().clone();
+    let power_rs = doc.result_sheet_mut(&SheetId::new("power-1")).unwrap();
+    power_rs.scalars.push(ResultScalarEntry { key: String::from("GroupMetric"), data_set_index: Some(0), value: 11.0, units: None });
+    power_rs.scalars.push(ResultScalarEntry { key: String::from("GroupMetric"), data_set_index: Some(1), value: 22.0, units: None });
+    assert_eq!(power_rs.lookup_scalar("GroupMetric", Some(0)), Some(11.0));
+    assert_eq!(power_rs.lookup_scalar("GroupMetric", Some(1)), Some(22.0));
+    assert_eq!(power_rs.lookup_scalar("GroupMetric", Some(2)), None);
+    assert_eq!(resolve_template_hooks("{{result:power-1:1:GroupMetric}}", &doc, None), "22");
+    assert_eq!(resolve_template_hooks("{{result:power-1:2:GroupMetric}}", &doc, None), "{{result:power-1:2:GroupMetric}}");
+
+    // FrozenStale remains readable; Dirty and Failed return None and keep hooks literal.
+    doc.result_sheet_mut(&SheetId::new("power-1")).unwrap().status = ResultStatus::FrozenStale;
+    assert_eq!(doc.result_sheet(&SheetId::new("power-1")).unwrap().lookup_scalar("AchievedPower", None), Some(achieved_count.1));
+    for unreadable in
+        [ResultStatus::Dirty, ResultStatus::Failed { code: curvebook_doc::ErrorCode::BadInput, message: String::from("synthetic failure") }]
+    {
+        doc.result_sheet_mut(&SheetId::new("power-1")).unwrap().status = unreadable;
+        assert_eq!(doc.result_sheet(&SheetId::new("power-1")).unwrap().lookup_scalar("AchievedPower", None), None);
+        assert_eq!(resolve_template_hooks("{{result:power-1:AchievedPower}}", &doc, None), "{{result:power-1:AchievedPower}}");
+    }
+
+    // Imported snapshots never leak into live scalar lookups or hooks.
+    let imp_spec = curvebook_doc::AnalysisSpec::new(
+        "imp-1",
+        "src-xy",
+        AnalysisKind::ImportedSnapshot(ImportedSnapshotSpec { original_kind_label: String::from("Power") }),
+    )
+    .unwrap();
+    let mut imp_rs = ResultSheet::new_imported(imp_spec, "external", "Power", "snapshot").unwrap();
+    imp_rs.scalars.push(ResultScalarEntry { key: String::from("AchievedPower"), data_set_index: None, value: 0.99, units: None });
+    doc.result_sheets.push(imp_rs);
+    assert_eq!(doc.result_sheet(&SheetId::new("imp-1")).unwrap().lookup_scalar("AchievedPower", None), None);
+    assert_eq!(resolve_template_hooks("{{result:imp-1:AchievedPower}}", &doc, None), "{{result:imp-1:AchievedPower}}");
+
+    // Conflicting retired alias + canonical key is rejected on live execution.
+    let err = session
+        .execute("sheet.rename", json!({ "id": "src-xy", "sheet_id": "src-xy", "title": "Renamed" }))
+        .expect_err("conflicting alias+canonical keys must fail");
+    assert_eq!(err.code, curvebook_engine::ErrorCode::BadInput);
+}
