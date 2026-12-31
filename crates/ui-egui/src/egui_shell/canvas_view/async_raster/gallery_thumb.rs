@@ -191,6 +191,7 @@ fn upload_gallery_thumb_lru(
         // Once the gallery thumbnail texture is uploaded, release any gallery-only full scene (`CB-1207`).
         d.get_temp_mut_or_default::<CompiledSceneLruCache>(compiled_scene_lru_id()).evict_gallery_only(sheet_id);
     });
+    crate::egui_shell::keep_alive_temp::<GalleryThumbLruCache>(ctx, cache_id);
     tex_id
 }
 
@@ -219,6 +220,7 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
     let content_rev = resolve_sheet_content_rev(ui.ctx(), app, sheet_id);
     let filter_slug = app.preview_filter.as_str().to_owned();
     let gallery_cache_id = gallery_thumb_lru_id();
+    crate::egui_shell::keep_alive_temp::<GalleryThumbLruCache>(ui.ctx(), gallery_cache_id);
 
     // Fast path: if the gallery texture is already valid for `content_rev`, paint it directly
     // without compiling or pinning a full `ChartScene` (`CB-1202`, `CB-1207`).

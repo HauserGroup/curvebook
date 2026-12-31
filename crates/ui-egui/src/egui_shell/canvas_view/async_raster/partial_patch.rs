@@ -49,18 +49,25 @@ pub(super) fn record_committed_scene(
 ) {
     let slot_id = committed_scene_slot_id(slot_tag);
     let sanitized_ms = full_render_ms.filter(|ms| ms.is_finite() && *ms > 0.0);
-    ctx.data_mut(|d| {
-        d.insert_temp(
-            slot_id,
-            CommittedCanvasScene {
-                sheet_id: sheet_id.clone(),
-                mutation_seq,
-                scene: Arc::clone(scene),
-                full_render_ms: sanitized_ms,
-                last_patch_ms_per_mpx: None,
-            },
-        );
-    });
+    crate::egui_shell::insert_temp_gc(
+        ctx,
+        slot_id,
+        CommittedCanvasScene {
+            sheet_id: sheet_id.clone(),
+            mutation_seq,
+            scene: Arc::clone(scene),
+            full_render_ms: sanitized_ms,
+            last_patch_ms_per_mpx: None,
+        },
+    );
+}
+
+/// Keep an existing [`CommittedCanvasScene`] for `slot_tag` alive for the current frame.
+pub(super) fn keep_alive_committed_scene(ctx: &egui::Context, slot_tag: &str) {
+    let slot_id = committed_scene_slot_id(slot_tag);
+    if ctx.data(|d| d.get_temp::<CommittedCanvasScene>(slot_id).is_some()) {
+        crate::egui_shell::keep_alive_temp::<CommittedCanvasScene>(ctx, slot_id);
+    }
 }
 
 /// Clear any committed scene retained for `slot_tag` (e.g. after a rasterization failure).
@@ -69,6 +76,12 @@ pub(super) fn clear_committed_scene(ctx: &egui::Context, slot_tag: &str) {
     ctx.data_mut(|d| {
         d.remove::<CommittedCanvasScene>(slot_id);
     });
+}
+
+#[cfg(test)]
+pub(super) fn has_committed_scene_for_test(ctx: &egui::Context, slot_tag: &str) -> bool {
+    let slot_id = committed_scene_slot_id(slot_tag);
+    ctx.data(|d| d.get_temp::<CommittedCanvasScene>(slot_id).is_some())
 }
 
 #[cfg(test)]
@@ -267,24 +280,23 @@ pub(super) fn try_apply_dirty_rect_patch(
             measured_rate = Some(elapsed_ms / dirty_mpx);
         }
         handle.set_partial([rect_px[0] as usize, rect_px[1] as usize], patch_img, egui::TextureOptions::LINEAR);
-        ctx.data_mut(|d| d.insert_temp(tex_slot_id, handle));
+        crate::egui_shell::insert_temp_gc(ctx, tex_slot_id, handle);
     }
 
     state.slot.rendering_in_flight = false;
     drag_preview::retire_drag_preview_if_superseded(ctx, req_key.mutation_seq, state);
     state.slot.last_mutation_seq = req_key.mutation_seq;
-    ctx.data_mut(|d| {
-        d.insert_temp(
-            slot_id,
-            CommittedCanvasScene {
-                sheet_id: spec.sheet_id.clone(),
-                mutation_seq: req_key.mutation_seq,
-                scene: Arc::clone(spec.scene),
-                full_render_ms: committed.full_render_ms,
-                last_patch_ms_per_mpx: measured_rate,
-            },
-        );
-    });
+    crate::egui_shell::insert_temp_gc(
+        ctx,
+        slot_id,
+        CommittedCanvasScene {
+            sheet_id: spec.sheet_id.clone(),
+            mutation_seq: req_key.mutation_seq,
+            scene: Arc::clone(spec.scene),
+            full_render_ms: committed.full_render_ms,
+            last_patch_ms_per_mpx: measured_rate,
+        },
+    );
     spec.painter.image(tex_id, geom.visible_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
     true
 }

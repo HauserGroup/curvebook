@@ -23,7 +23,7 @@ fn evicted_raster_can_be_resubmitted_without_forgetting_newer_work() {
             let sheet_id = SheetId::new(format!("other-{idx}"));
             results.store_completed((String::from("canvas"), sheet_id.clone()), RasterRequestKey { sheet_id, ..pending.clone() }, None, 1.0);
         }
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel::<RasterWorkerMsg>(MAX_RASTER_CHANNEL_CAPACITY);
         let handle = AsyncRasterWorkerHandle {
             owner: Arc::new(AsyncRasterWorkerOwner {
                 tx: RwLock::named("test.raster_tx", Some(tx)),
@@ -48,7 +48,9 @@ fn evicted_raster_can_be_resubmitted_without_forgetting_newer_work() {
         if newer_pending {
             assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)), "a newer pending request must stay pending");
         } else {
-            let retried = rx.try_recv().expect("evicted raster request must be resubmitted");
+            let RasterWorkerMsg::Job(retried) = rx.try_recv().expect("evicted raster request must be resubmitted") else {
+                panic!("expected RasterWorkerMsg::Job");
+            };
             assert_eq!((retried.slot_key, retried.req_key), (slot_key, pending));
         }
     }
@@ -129,38 +131,42 @@ fn gallery_thumb_settle_debounce_defers_during_drag_and_until_settled() {
 
 #[test]
 fn coalesce_pending_raster_jobs_replaces_duplicate_slots_in_place() {
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel::<RasterWorkerMsg>(MAX_RASTER_CHANNEL_CAPACITY);
     let pending_counter = Arc::new(AtomicUsize::new(0));
     let scene = Arc::new(ChartScene::new("s", "S", 100.0, 100.0, None));
     let ctx = egui::Context::default();
 
-    let make_job = |slot: &str, sid: &str, rev: u64| RasterJobRequest {
-        slot_key: (slot.to_owned(), SheetId::new(sid)),
-        req_key: RasterRequestKey {
-            sheet_id: SheetId::new(sid),
-            mutation_seq: rev,
-            width_px: 100,
-            height_px: 100,
-            dpi: 96,
-            filter_slug: String::from("normal"),
-            view_affine_bits: [0; 6],
-        },
-        scene: Arc::clone(&scene),
-        filter: CanvasPreviewFilter::Normal,
-        view_affine: None,
-        may_copy: false,
-        ctx_wake: ctx.clone(),
-        job_guard: PendingJobGuard::acquire(&pending_counter),
+    let make_job = |slot: &str, sid: &str, rev: u64| {
+        RasterWorkerMsg::Job(Box::new(RasterJobRequest {
+            slot_key: (slot.to_owned(), SheetId::new(sid)),
+            req_key: RasterRequestKey {
+                sheet_id: SheetId::new(sid),
+                mutation_seq: rev,
+                width_px: 100,
+                height_px: 100,
+                dpi: 96,
+                filter_slug: String::from("normal"),
+                view_affine_bits: [0; 6],
+            },
+            scene: Arc::clone(&scene),
+            filter: CanvasPreviewFilter::Normal,
+            view_affine: None,
+            may_copy: false,
+            ctx_wake: ctx.clone(),
+            job_guard: PendingJobGuard::acquire(&pending_counter),
+        }))
     };
 
     tx.send(make_job("gallery_thumb", "g-1", 1)).expect("send 1");
     tx.send(make_job("gallery_thumb", "g-2", 1)).expect("send 2");
+    tx.send(RasterWorkerMsg::Prune).expect("send prune");
     tx.send(make_job("gallery_thumb", "g-1", 2)).expect("send 3");
     tx.send(make_job("gallery_thumb", "g-1", 3)).expect("send 4");
     assert_eq!(pending_counter.load(Ordering::Acquire), 4);
 
     let mut pending = Vec::new();
-    coalesce_pending_raster_jobs(&rx, &mut pending);
+    let saw_prune = coalesce_pending_raster_jobs(&rx, &mut pending);
+    assert!(saw_prune, "coalesce must report Prune wakeups");
     assert_eq!(pending.len(), 2, "duplicate slot_key jobs must coalesce in place");
     assert_eq!(pending[0].slot_key.1.as_str(), "g-1");
     assert_eq!(pending[0].req_key.mutation_seq, 3);
@@ -250,6 +256,7 @@ fn cb_1575_partial_patch_budget_uses_per_canvas_full_render_ms_and_resets_rate()
     let next = Arc::new(next);
 
     let ctx = egui::Context::default();
+    crate::egui_shell::EguiMemoryGc::ensure_registered(&ctx);
     let app = UiApp::new();
     let paper = Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 240.0));
     let view_affine_bits = view_affine.map(f64::to_bits);
@@ -311,4 +318,279 @@ fn cb_1575_partial_patch_budget_uses_per_canvas_full_render_ms_and_resets_rate()
 
     record_committed_scene(&ctx, "main", &sid, 3, &next, Some(1.0));
     assert_eq!(committed_patch_rate_for_test(&ctx, "main"), None, "CB-1575: full render must reset last_patch_ms_per_mpx");
+}
+
+#[test]
+fn canvas_textures_and_committed_scenes_gc_on_omission_and_clear_on_raster_failure() {
+    use curvebook_palette::Rgba8;
+    use egui::{Pos2, Rect, Vec2};
+
+    let ctx = egui::Context::default();
+    crate::egui_shell::EguiMemoryGc::ensure_registered(&ctx);
+    let app = UiApp::new();
+    let paper = Rect::from_min_size(Pos2::ZERO, Vec2::new(160.0, 120.0));
+    let scene = Arc::new(ChartScene::new("g-gc", "GC", 160.0, 120.0, Some(Rgba8::WHITE)));
+    let sid = SheetId::new("g-gc");
+    let mut main_state = CanvasViewEguiState { synchronous_raster: true, ..CanvasViewEguiState::default() };
+    let mut split_state = CanvasViewEguiState { synchronous_raster: true, ..CanvasViewEguiState::default() };
+
+    let run = |f: &mut dyn FnMut(&mut egui::Ui)| {
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(paper), ..Default::default() }, f);
+        out.textures_delta.clear();
+    };
+
+    // Frame 1: render both main and split slots.
+    run(&mut |ui| {
+        composite_async_scene_texture(
+            ui,
+            &app,
+            CompositeSceneSpec { scene: &scene, sheet_id: &sid, paper_rect: paper, viewport_rect: paper, slot_tag: "main", painter: ui.painter() },
+            &mut main_state,
+        );
+        composite_async_scene_texture(
+            ui,
+            &app,
+            CompositeSceneSpec { scene: &scene, sheet_id: &sid, paper_rect: paper, viewport_rect: paper, slot_tag: "split", painter: ui.painter() },
+            &mut split_state,
+        );
+    });
+    assert!(ctx.data(|d| d.get_temp::<egui::TextureHandle>(canvas_texture_slot_id("main")).is_some()));
+    assert!(ctx.data(|d| d.get_temp::<egui::TextureHandle>(canvas_texture_slot_id("split")).is_some()));
+    assert!(partial_patch::has_committed_scene_for_test(&ctx, "main"));
+    assert!(partial_patch::has_committed_scene_for_test(&ctx, "split"));
+
+    // Frame 2: close split view (render only main) -> split TextureHandle & CommittedCanvasScene GC'd.
+    run(&mut |ui| {
+        composite_async_scene_texture(
+            ui,
+            &app,
+            CompositeSceneSpec { scene: &scene, sheet_id: &sid, paper_rect: paper, viewport_rect: paper, slot_tag: "main", painter: ui.painter() },
+            &mut main_state,
+        );
+    });
+    assert!(ctx.data(|d| d.get_temp::<egui::TextureHandle>(canvas_texture_slot_id("main")).is_some()));
+    assert!(partial_patch::has_committed_scene_for_test(&ctx, "main"));
+    assert!(
+        ctx.data(|d| d.get_temp::<egui::TextureHandle>(canvas_texture_slot_id("split")).is_none()),
+        "closing split view must free split TextureHandle"
+    );
+    assert!(!partial_patch::has_committed_scene_for_test(&ctx, "split"), "closing split view must free split CommittedCanvasScene");
+
+    // Frame 3: switch away from main canvas -> main TextureHandle & CommittedCanvasScene GC'd.
+    run(&mut |_ui| {});
+    assert!(ctx.data(|d| d.get_temp::<egui::TextureHandle>(canvas_texture_slot_id("main")).is_none()), "leaving canvas must free main TextureHandle");
+    assert!(!partial_patch::has_committed_scene_for_test(&ctx, "main"), "leaving canvas must free main CommittedCanvasScene");
+
+    // Frame 4: switching back to the SAME graph must detect GC eviction and re-upload cleanly (no dangling TextureId).
+    run(&mut |ui| {
+        composite_async_scene_texture(
+            ui,
+            &app,
+            CompositeSceneSpec { scene: &scene, sheet_id: &sid, paper_rect: paper, viewport_rect: paper, slot_tag: "main", painter: ui.painter() },
+            &mut main_state,
+        );
+    });
+    assert!(ctx.data(|d| d.get_temp::<egui::TextureHandle>(canvas_texture_slot_id("main")).is_some()));
+    assert!(main_state.slot.cached_texture.is_some());
+
+    // Frame 5: raster failure explicitly removes old TextureHandle from ctx.data immediately.
+    let mut raw_bad = ChartScene::new("g-bad", "Bad", 160.0, 120.0, Some(Rgba8::WHITE));
+    raw_bad.width_pt = 0.0;
+    let bad_scene = Arc::new(raw_bad);
+    let bad_id = SheetId::new("g-bad");
+    run(&mut |ui| {
+        composite_async_scene_texture(
+            ui,
+            &app,
+            CompositeSceneSpec {
+                scene: &bad_scene,
+                sheet_id: &bad_id,
+                paper_rect: paper,
+                viewport_rect: paper,
+                slot_tag: "main",
+                painter: ui.painter(),
+            },
+            &mut main_state,
+        );
+    });
+    assert!(main_state.slot.last_raster_failed);
+    assert!(main_state.slot.cached_texture.is_none());
+    assert!(
+        ctx.data(|d| d.get_temp::<egui::TextureHandle>(canvas_texture_slot_id("main")).is_none()),
+        "raster failure must immediately remove old TextureHandle from ctx.data"
+    );
+    assert!(!partial_patch::has_committed_scene_for_test(&ctx, "main"));
+}
+
+#[test]
+fn prune_deleted_sheets_wakes_idle_raster_worker_to_free_kept_buffers() {
+    use std::time::{Duration, Instant};
+
+    use curvebook_doc::{DataSheet, GraphSheet, ProjectDocument, SubcolumnMode, TableArchetype, XyTable};
+    use curvebook_palette::Rgba8;
+
+    let ctx = egui::Context::default();
+    let worker = AsyncRasterWorkerHandle::get_or_spawn(&ctx).expect("spawn worker");
+    let mut doc = ProjectDocument::new("PruneWake").expect("doc");
+    let ds = DataSheet::new(SheetId::new("d1"), "D1", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 2).expect("xy"))).expect("ds");
+    let gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g1"), &ds).expect("gs");
+    doc.data_sheets.push(ds);
+    doc.graph_sheets.push(gs);
+    worker.prune_deleted_sheets(&doc);
+
+    let scene = Arc::new(ChartScene::new("g1", "G1", 120.0, 90.0, Some(Rgba8::WHITE)));
+    let req_key = RasterRequestKey {
+        sheet_id: SheetId::new("g1"),
+        mutation_seq: 1,
+        width_px: 120,
+        height_px: 90,
+        dpi: 96,
+        filter_slug: String::from("normal"),
+        view_affine_bits: quantize_view_affine_bits([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+    };
+    let _ = worker.poll_or_submit(SubmitJobSpec {
+        slot_key: (String::from("main"), SheetId::new("g1")),
+        req_key,
+        scene: &scene,
+        filter: CanvasPreviewFilter::Normal,
+        view_affine: Some([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+        may_copy: true,
+        ctx_wake: &ctx,
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if worker.owner.results.read_or_recover().is_ok_and(|g| g.rendered_count >= 1 && g.worker_kept_slots_len == 1) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(worker.owner.results.read_or_recover().expect("results").worker_kept_slots_len, 1, "worker must retain pan-reuse buffer");
+
+    // Delete `g1` while worker is completely idle and submit NO new render jobs.
+    doc.graph_sheets.clear();
+    worker.prune_deleted_sheets(&doc);
+
+    let target_gen = worker.owner.results.read_or_recover().expect("results").prune_generation;
+    let deadline2 = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline2 {
+        if worker.owner.results.read_or_recover().is_ok_and(|g| g.worker_applied_prune_gen == target_gen && g.worker_kept_slots_len == 0) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let final_res = worker.owner.results.read_or_recover().expect("results");
+    assert_eq!(final_res.worker_applied_prune_gen, target_gen, "idle worker must wake immediately on RasterWorkerMsg::Prune");
+    assert_eq!(final_res.worker_kept_slots_len, 0, "idle worker must free kept_by_slot buffers for deleted sheets without new jobs");
+}
+
+#[test]
+fn prune_arriving_while_render_job_in_flight_is_not_dropped_by_post_render_coalesce() {
+    use std::time::{Duration, Instant};
+
+    use curvebook_palette::Rgba8;
+
+    let (tx, rx) = mpsc::sync_channel::<RasterWorkerMsg>(MAX_RASTER_CHANNEL_CAPACITY);
+    let results = Arc::new(RwLock::named(
+        "test.raster_results_inflight_prune",
+        RasterWorkerResults {
+            retained_sheets: [SheetId::new("g-live")].into_iter().collect(),
+            prune_generation: 1,
+            ..RasterWorkerResults::default()
+        },
+    ));
+    let results_bg = Arc::clone(&results);
+    let handle =
+        std::thread::Builder::new().name(String::from("test-raster-prune")).spawn(move || raster_worker_loop(&rx, &results_bg)).expect("spawn");
+
+    let pending_counter = Arc::new(AtomicUsize::new(0));
+    let ctx = egui::Context::default();
+    // Build a scene large enough that the Prune message is already queued in `rx` before render completes
+    // and gets drained by the post-render `coalesce_pending_raster_jobs` call.
+    let scene = Arc::new(ChartScene::new("g-live", "Live", 240.0, 180.0, Some(Rgba8::WHITE)));
+    let req = RasterJobRequest {
+        slot_key: (String::from("main"), SheetId::new("g-live")),
+        req_key: RasterRequestKey {
+            sheet_id: SheetId::new("g-live"),
+            mutation_seq: 1,
+            width_px: 240,
+            height_px: 180,
+            dpi: 96,
+            filter_slug: String::from("normal"),
+            view_affine_bits: quantize_view_affine_bits([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+        },
+        scene,
+        filter: CanvasPreviewFilter::Normal,
+        view_affine: Some([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+        may_copy: true,
+        ctx_wake: ctx,
+        job_guard: PendingJobGuard::acquire(&pending_counter),
+    };
+    tx.send(RasterWorkerMsg::Job(Box::new(req))).expect("send job");
+    // Immediately update retained_sheets to empty and enqueue Prune right behind the Job so it is
+    // drained alongside/immediately after the Job finishes, with zero subsequent jobs submitted.
+    if let Ok(mut guard) = results.write_or_recover() {
+        guard.retained_sheets.clear();
+        guard.prune_generation = 2;
+    }
+    tx.send(RasterWorkerMsg::Prune).expect("send prune");
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if results.read_or_recover().is_ok_and(|g| g.rendered_count >= 1 && g.worker_applied_prune_gen == 2 && g.worker_kept_slots_len == 0) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let snap = results.read_or_recover().expect("results");
+    assert_eq!(snap.worker_applied_prune_gen, 2, "Prune drained by post-render coalesce must still run on next loop iteration");
+    assert_eq!(snap.worker_kept_slots_len, 0, "kept_by_slot must be freed even when Prune arrived during an in-flight render");
+    drop(tx);
+    handle.join().expect("worker join");
+}
+
+#[test]
+fn stale_sheet_caches_prune_on_sheet_deletion_even_on_scene_hit_and_gallery_cache_gcs() {
+    use curvebook_doc::{DataSheet, GraphSheet, ProjectDocument, SubcolumnMode, TableArchetype, XyTable};
+    use egui::{Pos2, Rect, Vec2};
+
+    let mut doc = ProjectDocument::new("CachePrune").expect("doc");
+    let ds = DataSheet::new(SheetId::new("d1"), "D1", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 2).expect("xy"))).expect("ds");
+    let g1 = GraphSheet::new_uninitialized_for_data(SheetId::new("g1"), &ds).expect("g1");
+    let g2 = GraphSheet::new_uninitialized_for_data(SheetId::new("g2"), &ds).expect("g2");
+    doc.data_sheets.push(ds);
+    doc.graph_sheets.push(g1);
+    doc.graph_sheets.push(g2);
+
+    let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    let ctx = egui::Context::default();
+    crate::egui_shell::EguiMemoryGc::ensure_registered(&ctx);
+    let paper = Rect::from_min_size(Pos2::ZERO, Vec2::new(240.0, 180.0));
+    let tokens = crate::egui_shell::Tokens::default();
+
+    // Compile both g1 and g2 into CompiledSceneLruCache, and render gallery thumb for g2.
+    assert!(resolve_cached_scene_entry(&ctx, &app, &SheetId::new("g1")).is_some());
+    assert!(resolve_cached_scene_entry(&ctx, &app, &SheetId::new("g2")).is_some());
+    let mut out1 = ctx.run_ui(egui::RawInput { screen_rect: Some(paper), ..Default::default() }, |ui| {
+        let _ = render_gallery_scene_thumbnail(ui, &app, &SheetId::new("g2"), paper, &tokens, true);
+    });
+    out1.textures_delta.clear();
+    assert!(ctx.data(|d| d.get_temp::<CompiledSceneLruCache>(compiled_scene_lru_id()).is_some_and(|c| c.contains(&SheetId::new("g2")))));
+    assert!(ctx.data(|d| d.get_temp::<gallery_thumb::GalleryThumbLruCache>(gallery_thumb::gallery_thumb_lru_id()).is_some()));
+
+    // Delete g2 while g1 stays unchanged -> resolving g1 hits CompiledSceneLruCache AND still prunes g2!
+    let _ = app.execute_command("sheet.delete", serde_json::json!({ "sheet_id": "g2" })).expect("delete g2");
+    assert!(resolve_cached_scene_entry(&ctx, &app, &SheetId::new("g1")).is_some());
+    assert!(
+        !ctx.data(|d| d.get_temp::<CompiledSceneLruCache>(compiled_scene_lru_id()).is_some_and(|c| c.contains(&SheetId::new("g2")))),
+        "deleted g2 must be pruned from CompiledSceneLruCache even when g1 hits cache"
+    );
+
+    // Leaving gallery for an omitted frame lets EguiMemoryGc drop GalleryThumbLruCache & its textures.
+    let mut out2 = ctx.run_ui(egui::RawInput { screen_rect: Some(paper), ..Default::default() }, |_ui| {});
+    out2.textures_delta.clear();
+    assert!(
+        ctx.data(|d| d.get_temp::<gallery_thumb::GalleryThumbLruCache>(gallery_thumb::gallery_thumb_lru_id()).is_none()),
+        "EguiMemoryGc must evict GalleryThumbLruCache after leaving Portfolio Gallery"
+    );
 }

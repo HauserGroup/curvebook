@@ -395,8 +395,9 @@ fn deadline_watchdog_sets_cancelled_without_a_check_and_stops_on_drop() {
     drop(watchdog);
 
     let generous = super::RunBudget::with_parts(Instant::now() + Duration::from_secs(60), Arc::new(AtomicBool::new(false)), 256);
+    let started_drop = Instant::now();
     drop(generous.start_deadline_watchdog());
-    std::thread::sleep(Duration::from_millis(20));
+    assert!(started_drop.elapsed() < Duration::from_secs(2), "dropping DeadlineWatchdog must unblock and join promptly");
     assert!(!generous.cancelled.load(std::sync::atomic::Ordering::Relaxed), "dropping the watchdog must not cancel the run");
 }
 

@@ -43,6 +43,9 @@ pub const MAX_TASK_TTL_MS: u64 = 3_600_000;
 /// Suggested client polling interval returned on `CreateTaskResult` and active `tasks/get` replies.
 pub const DEFAULT_POLL_INTERVAL_MS: u64 = 100;
 
+/// Bounded wait applied when joining finished/cancelled async task worker threads during shutdown/drop.
+pub(crate) const TASK_SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Parsed client opt-in parameters for the `io.modelcontextprotocol/tasks` extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TaskRequestOptions {
@@ -146,16 +149,61 @@ struct TestWorkerStartGate {
     release_rx: std::sync::mpsc::Receiver<()>,
 }
 
+struct TrackedWorkerHandle {
+    done_rx: std::sync::mpsc::Receiver<()>,
+    join: std::thread::JoinHandle<()>,
+}
+
 #[derive(Default)]
 struct TaskRegistryInner {
     next_id: u64,
     latest_known_generation: u64,
     tasks: VecDeque<TaskRecord>,
+    worker_handles: Vec<TrackedWorkerHandle>,
     #[cfg(test)]
     next_worker_gate: Option<TestWorkerStartGate>,
 }
 
+impl Drop for TaskRegistryInner {
+    fn drop(&mut self) {
+        let handles = std::mem::take(&mut self.worker_handles);
+        let current = std::thread::current().id();
+        for item in handles {
+            if item.join.thread().id() != current && item.join.is_finished() {
+                let _ = item.join.join();
+            }
+        }
+    }
+}
+
+fn join_handles_safely(handles: Vec<std::thread::JoinHandle<()>>) {
+    let current = std::thread::current().id();
+    for handle in handles {
+        if handle.thread().id() != current {
+            let _ = handle.join();
+        }
+    }
+}
+
 impl TaskRegistryInner {
+    fn take_finished_handles(&mut self) -> Vec<std::thread::JoinHandle<()>> {
+        let mut finished = Vec::new();
+        let mut idx = 0usize;
+        while idx < self.worker_handles.len() {
+            let is_done = self
+                .worker_handles
+                .get(idx)
+                .is_some_and(|h| h.join.is_finished() || matches!(h.done_rx.try_recv(), Ok(()) | Err(std::sync::mpsc::TryRecvError::Disconnected)));
+            if is_done {
+                if let Some(tracked) = self.worker_handles.try_remove(idx) {
+                    finished.push(tracked.join);
+                }
+            } else {
+                idx += 1;
+            }
+        }
+        finished
+    }
     fn prune_expired(&mut self, now: Instant) {
         self.tasks.retain(|entry| !entry.is_expired(now));
     }
@@ -247,21 +295,87 @@ impl TaskRegistry {
 
     /// Signal cooperative cancellation on every active (`working`) background task.
     pub(crate) fn cancel_all(&self) {
-        if let Ok(guard) = self.inner.lock() {
+        let finished = if let Ok(mut guard) = self.inner.lock() {
             for entry in &guard.tasks {
                 if !entry.outcome.status().is_terminal() {
                     entry.cancel_token.store(true, Ordering::Release);
                 }
             }
+            guard.take_finished_handles()
+        } else {
+            Vec::new()
+        };
+        join_handles_safely(finished);
+    }
+
+    /// Cancel all active tasks and join completed/cancelled worker threads within a bounded wait.
+    pub(crate) fn shutdown_and_join(&self) {
+        let _ = self.shutdown_and_join_with_timeout(TASK_SHUTDOWN_JOIN_TIMEOUT);
+    }
+
+    /// Cancel all active tasks and wait up to `max_wait` across remaining worker threads to join
+    /// them cleanly. Returns the number of worker threads joined.
+    pub(crate) fn shutdown_and_join_with_timeout(&self, max_wait: Duration) -> usize {
+        let tracked = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return 0;
+            };
+            for entry in &guard.tasks {
+                if !entry.outcome.status().is_terminal() {
+                    entry.cancel_token.store(true, Ordering::Release);
+                }
+            }
+            std::mem::take(&mut guard.worker_handles)
+        };
+        let deadline = Instant::now() + max_wait;
+        let current = std::thread::current().id();
+        let mut joined = 0usize;
+        let mut still_running = Vec::new();
+        for item in tracked {
+            if item.join.thread().id() == current {
+                continue;
+            }
+            if item.join.is_finished() {
+                let _ = item.join.join();
+                joined = joined.saturating_add(1);
+                continue;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let ready = if remaining.is_zero() {
+                matches!(item.done_rx.try_recv(), Ok(()) | Err(std::sync::mpsc::TryRecvError::Disconnected))
+            } else {
+                matches!(item.done_rx.recv_timeout(remaining), Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected))
+            };
+            if ready {
+                let _ = item.join.join();
+                joined = joined.saturating_add(1);
+            } else {
+                still_running.push(item);
+            }
         }
+        if !still_running.is_empty()
+            && let Ok(mut guard) = self.inner.lock()
+        {
+            guard.worker_handles.extend(still_running);
+        }
+        joined
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tracked_handle_count(&self) -> usize {
+        self.inner.lock().map_or(0, |guard| guard.worker_handles.len())
     }
 
     /// Eagerly drop retained `updated_session` payloads from completed tasks whose
     /// `base_session_generation` no longer matches `current_generation`.
     pub(crate) fn prune_stale_sessions(&self, current_generation: u64) {
-        if let Ok(mut guard) = self.inner.lock() {
+        let finished = if let Ok(mut guard) = self.inner.lock() {
             guard.prune_stale_sessions(current_generation);
-        }
+            guard.take_finished_handles()
+        } else {
+            Vec::new()
+        };
+        join_handles_safely(finished);
     }
 
     /// Test-only synchronization hook: holds the next spawned task worker thread right before
@@ -293,17 +407,22 @@ impl TaskRegistry {
         let before_hash = state.sheet_inventory_hash();
         let cancel_token = Arc::new(AtomicBool::new(false));
 
-        let task_id = {
+        let (task_id, pre_finished) = {
             let Ok(mut guard) = self.inner.lock() else {
                 return Err((ERR_INTERNAL_ERROR, String::from("task registry lock unavailable")));
             };
+            let finished = guard.take_finished_handles();
             guard.prune_expired(now);
             guard.prune_stale_sessions(base_session_generation);
             if guard.active_count() >= MAX_CONCURRENT_TASKS {
+                drop(guard);
+                join_handles_safely(finished);
                 return Err((ERR_SERVER_BUSY, format!("server busy: maximum {MAX_CONCURRENT_TASKS} concurrent async tasks already running")));
             }
             while guard.tasks.len() >= MAX_RETAINED_TASKS {
                 if !guard.evict_one_terminal() {
+                    drop(guard);
+                    join_handles_safely(finished);
                     return Err((ERR_SERVER_BUSY, format!("server busy: retained task limit ({MAX_RETAINED_TASKS}) reached")));
                 }
             }
@@ -320,8 +439,9 @@ impl TaskRegistry {
                 cancel_token: Arc::clone(&cancel_token),
                 outcome: TaskOutcome::Working,
             });
-            id
+            (id, finished)
         };
+        join_handles_safely(pre_finished);
 
         #[cfg(test)]
         let test_gate = self.inner.lock().ok().and_then(|mut guard| guard.next_worker_gate.take());
@@ -330,7 +450,11 @@ impl TaskRegistry {
         let registry_ref = Arc::clone(&self.inner);
         let worker_task_id = task_id.clone();
         let worker_cancel = Arc::clone(&cancel_token);
+        let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(1);
         let spawn_res = std::thread::Builder::new().name(format!("mcp-{task_id}")).spawn(move || {
+            let _done_guard = std::mem::DropGuard::new(done_tx, |tx| {
+                let _ = tx.try_send(());
+            });
             #[cfg(test)]
             if let Some(gate) = test_gate {
                 let _ = gate.entered_tx.send(());
@@ -384,11 +508,22 @@ impl TaskRegistry {
             }
         });
 
-        if let Err(err) = spawn_res {
-            if let Ok(mut guard) = self.inner.lock() {
-                guard.tasks.retain(|entry| entry.id != task_id);
+        match spawn_res {
+            Ok(join) => {
+                let post_finished = if let Ok(mut guard) = self.inner.lock() {
+                    guard.worker_handles.push(TrackedWorkerHandle { done_rx, join });
+                    guard.take_finished_handles()
+                } else {
+                    Vec::new()
+                };
+                join_handles_safely(post_finished);
             }
-            return Err((ERR_INTERNAL_ERROR, format!("failed to spawn async task worker: {err}")));
+            Err(err) => {
+                if let Ok(mut guard) = self.inner.lock() {
+                    guard.tasks.retain(|entry| entry.id != task_id);
+                }
+                return Err((ERR_INTERNAL_ERROR, format!("failed to spawn async task worker: {err}")));
+            }
         }
 
         Ok(json!({
@@ -410,12 +545,15 @@ impl TaskRegistry {
 
         let current_generation = state.session_mutation_generation();
         let now = Instant::now();
-        let (resolved, commit) = {
+        let (resolved, commit, finished_handles) = {
             let Ok(mut guard) = self.inner.lock() else {
                 return Err((ERR_INTERNAL_ERROR, String::from("task registry lock unavailable")));
             };
+            let finished = guard.take_finished_handles();
             guard.prune_expired(now);
             let Some(entry) = guard.tasks.iter_mut().find(|entry| entry.id == task_id) else {
+                drop(guard);
+                join_handles_safely(finished);
                 return Err((ERR_INVALID_PARAMS, format!("unknown or expired taskId: {task_id}")));
             };
 
@@ -450,8 +588,9 @@ impl TaskRegistry {
                 entry.outcome = TaskOutcome::Failed { message, error_payload };
             }
 
-            (state_snapshot, commit)
+            (state_snapshot, commit, finished)
         };
+        join_handles_safely(finished_handles);
 
         if let PendingCommit::Install { mut session, sheet_inventory_changed } = commit {
             // `CB-1667`: preserve any save-file path/fingerprint recorded on the active session
@@ -504,57 +643,70 @@ impl TaskRegistry {
     /// Cooperatively cancel a task via `tasks/cancel`, returning an empty acknowledgement `{}`.
     pub(crate) fn cancel_task(&self, task_id: &str) -> Result<Value, (i64, String)> {
         let now = Instant::now();
-        let Ok(mut guard) = self.inner.lock() else {
-            return Err((ERR_INTERNAL_ERROR, String::from("task registry lock unavailable")));
+        let (res, finished) = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return Err((ERR_INTERNAL_ERROR, String::from("task registry lock unavailable")));
+            };
+            let finished = guard.take_finished_handles();
+            guard.prune_expired(now);
+            let res = match guard.tasks.iter_mut().find(|entry| entry.id == task_id) {
+                None => Err((ERR_INVALID_PARAMS, format!("unknown or expired taskId: {task_id}"))),
+                Some(entry) if entry.outcome.status().is_terminal() => {
+                    Err((ERR_INVALID_PARAMS, format!("cannot cancel taskId {task_id}: task is already {}", entry.outcome.status().as_str())))
+                }
+                Some(entry) => {
+                    entry.cancel_token.store(true, Ordering::Release);
+                    entry.outcome = TaskOutcome::Cancelled { message: String::from("task cancelled") };
+                    Ok(json!({}))
+                }
+            };
+            (res, finished)
         };
-        guard.prune_expired(now);
-        let Some(entry) = guard.tasks.iter_mut().find(|entry| entry.id == task_id) else {
-            return Err((ERR_INVALID_PARAMS, format!("unknown or expired taskId: {task_id}")));
-        };
-        if entry.outcome.status().is_terminal() {
-            return Err((ERR_INVALID_PARAMS, format!("cannot cancel taskId {task_id}: task is already {}", entry.outcome.status().as_str())));
-        }
-        entry.cancel_token.store(true, Ordering::Release);
-        entry.outcome = TaskOutcome::Cancelled { message: String::from("task cancelled") };
-        Ok(json!({}))
+        join_handles_safely(finished);
+        res
     }
 
     /// List active and retained terminal tasks via `tasks/list`.
     pub(crate) fn list_tasks(&self) -> Result<Value, (i64, String)> {
         let now = Instant::now();
-        let Ok(mut guard) = self.inner.lock() else {
-            return Err((ERR_INTERNAL_ERROR, String::from("task registry lock unavailable")));
+        let (tasks, finished) = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return Err((ERR_INTERNAL_ERROR, String::from("task registry lock unavailable")));
+            };
+            let finished = guard.take_finished_handles();
+            guard.prune_expired(now);
+            let tasks: Vec<Value> = guard
+                .tasks
+                .iter()
+                .map(|entry| match &entry.outcome {
+                    TaskOutcome::Working => json!({
+                        "taskId": entry.id,
+                        "status": TaskStatus::Working.as_str(),
+                        "ttlMs": entry.ttl_ms,
+                        "pollIntervalMs": entry.poll_interval_ms,
+                    }),
+                    TaskOutcome::Completed { .. } => json!({
+                        "taskId": entry.id,
+                        "status": TaskStatus::Completed.as_str(),
+                        "ttlMs": entry.ttl_ms,
+                    }),
+                    TaskOutcome::Cancelled { message } => json!({
+                        "taskId": entry.id,
+                        "status": TaskStatus::Cancelled.as_str(),
+                        "statusMessage": message,
+                        "ttlMs": entry.ttl_ms,
+                    }),
+                    TaskOutcome::Failed { message, .. } => json!({
+                        "taskId": entry.id,
+                        "status": TaskStatus::Failed.as_str(),
+                        "statusMessage": message,
+                        "ttlMs": entry.ttl_ms,
+                    }),
+                })
+                .collect();
+            (tasks, finished)
         };
-        guard.prune_expired(now);
-        let tasks: Vec<Value> = guard
-            .tasks
-            .iter()
-            .map(|entry| match &entry.outcome {
-                TaskOutcome::Working => json!({
-                    "taskId": entry.id,
-                    "status": TaskStatus::Working.as_str(),
-                    "ttlMs": entry.ttl_ms,
-                    "pollIntervalMs": entry.poll_interval_ms,
-                }),
-                TaskOutcome::Completed { .. } => json!({
-                    "taskId": entry.id,
-                    "status": TaskStatus::Completed.as_str(),
-                    "ttlMs": entry.ttl_ms,
-                }),
-                TaskOutcome::Cancelled { message } => json!({
-                    "taskId": entry.id,
-                    "status": TaskStatus::Cancelled.as_str(),
-                    "statusMessage": message,
-                    "ttlMs": entry.ttl_ms,
-                }),
-                TaskOutcome::Failed { message, .. } => json!({
-                    "taskId": entry.id,
-                    "status": TaskStatus::Failed.as_str(),
-                    "statusMessage": message,
-                    "ttlMs": entry.ttl_ms,
-                }),
-            })
-            .collect();
+        join_handles_safely(finished);
         Ok(json!({ "tasks": tasks }))
     }
 

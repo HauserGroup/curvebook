@@ -135,8 +135,14 @@ impl RecentSummaryCache {
 
     /// Resolve or lazily upload the `egui::TextureHandle` for a cached summary thumbnail.
     pub(crate) fn texture_for(&mut self, ctx: &egui::Context, raw_path: &str) -> Option<egui::TextureHandle> {
-        let entry = self.entries.get(raw_path)?;
-        let img = entry.thumbnail.as_ref()?;
+        let Some(entry) = self.entries.get(raw_path) else {
+            self.textures.remove(raw_path);
+            return None;
+        };
+        let Some(img) = entry.thumbnail.as_ref() else {
+            self.textures.remove(raw_path);
+            return None;
+        };
         let fp = entry.fingerprint;
         if let Some((cached_fp, handle)) = self.textures.get(raw_path)
             && *cached_fp == fp
@@ -281,12 +287,15 @@ impl RecentProbeWorkerHandle {
             return;
         }
         for outcome in guard.completed.drain(..) {
-            if cache.entries.len() >= MAX_CACHED_ENTRIES {
-                cache.entries.clear();
-                cache.textures.clear();
-            }
             match outcome {
                 RecentProbeOutcome::Probed { raw_path, summary } => {
+                    if cache.entries.len() >= MAX_CACHED_ENTRIES && !cache.entries.contains_key(&raw_path) {
+                        cache.entries.clear();
+                        cache.textures.clear();
+                    }
+                    if summary.thumbnail.is_none() {
+                        cache.textures.remove(&raw_path);
+                    }
                     cache.entries.insert(raw_path, summary);
                 }
                 RecentProbeOutcome::Unchanged { raw_path, epoch } => {
@@ -395,7 +404,7 @@ pub(super) fn resolve_recent_card_data(
         }
     };
     let texture = cache.texture_for(ctx, raw_path);
-    ctx.data_mut(|d| d.insert_temp(cache_id, cache));
+    crate::egui_shell::insert_temp_gc(ctx, cache_id, cache);
     (summary, texture)
 }
 
@@ -879,5 +888,69 @@ mod tests {
         assert!(tex.is_some(), "CB-1287: background probe must deliver decoded thumbnail");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recent_summary_drops_stale_texture_preserves_full_cache_updates_and_gcs_on_leave() {
+        let ctx = egui::Context::default();
+        crate::egui_shell::EguiMemoryGc::ensure_registered(&ctx);
+        let mut cache = RecentSummaryCache::default();
+        let img = std::sync::Arc::new(egui::ColorImage::filled([4, 4], egui::Color32::WHITE));
+        let path_a = String::from("/tmp/recent_a.curvebook");
+        cache.entries.insert(
+            path_a.clone(),
+            super::RecentProjectSummary {
+                fingerprint: Some(super::RecentFileFingerprint { byte_len: 10, ..Default::default() }),
+                counts: None,
+                thumbnail: Some(img),
+                file_available: true,
+                checked_epoch: 1,
+            },
+        );
+        assert!(cache.texture_for(&ctx, &path_a).is_some());
+        assert!(cache.textures.contains_key(&path_a));
+
+        // Removing thumbnail from entry must evict stale TextureHandle on next `texture_for`.
+        if let Some(entry) = cache.entries.get_mut(&path_a) {
+            entry.thumbnail = None;
+        }
+        assert!(cache.texture_for(&ctx, &path_a).is_none());
+        assert!(!cache.textures.contains_key(&path_a), "stale TextureHandle must be removed when entry.thumbnail is None");
+
+        // Fill cache to MAX_CACHED_ENTRIES and verify `drain_completed` updates an existing path
+        // (both Unchanged and Probed) without wiping the cache.
+        for idx in 1..super::MAX_CACHED_ENTRIES {
+            let p = format!("/tmp/recent_{idx}.curvebook");
+            cache.entries.insert(p, super::RecentProjectSummary::fallback(true, 1));
+        }
+        assert_eq!(cache.entries.len(), super::MAX_CACHED_ENTRIES);
+
+        let worker = super::RecentProbeWorkerHandle::get_or_spawn(&ctx).expect("spawn recent worker");
+        if let Ok(mut guard) = worker.owner.results.write_or_recover() {
+            guard.completed.push(super::RecentProbeOutcome::Unchanged { raw_path: path_a.clone(), epoch: 2 });
+            guard
+                .completed
+                .push(super::RecentProbeOutcome::Probed { raw_path: path_a.clone(), summary: super::RecentProjectSummary::fallback(true, 3) });
+        }
+        worker.drain_completed(&mut cache);
+        assert_eq!(cache.entries.len(), super::MAX_CACHED_ENTRIES, "updating an existing path at cap must not wipe cache");
+        assert_eq!(cache.entries.get(&path_a).map(|e| e.checked_epoch), Some(3));
+
+        // Registering via `resolve_recent_card_data` puts RecentSummaryCache under EguiMemoryGc so
+        // leaving Welcome Hub frees it after an omitted frame.
+        let cache_id = egui::Id::unique("egui_shell.welcome_recent_summary_cache");
+        let policy = ExternalPathPolicy::RejectExternal;
+        let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = super::resolve_recent_card_data(ui.ctx(), &path_a, 1, &policy);
+        });
+        out1.textures_delta.clear();
+        assert!(ctx.data(|d| d.get_temp::<RecentSummaryCache>(cache_id).is_some()));
+
+        let mut out2 = ctx.run_ui(egui::RawInput::default(), |_ui| {});
+        out2.textures_delta.clear();
+        assert!(
+            ctx.data(|d| d.get_temp::<RecentSummaryCache>(cache_id).is_none()),
+            "EguiMemoryGc must evict RecentSummaryCache after leaving Welcome Hub"
+        );
     }
 }
