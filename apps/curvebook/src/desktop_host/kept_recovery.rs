@@ -430,22 +430,19 @@ fn try_acquire_eviction_lock(dir: &Path, now_epoch_ms: u64) -> Result<EvictionGu
     if is_regular_non_symlink_file(&evict_path) && !has_live_eviction_lock(dir, now_epoch_ms) {
         let _ = std::fs::remove_file(&evict_path);
     }
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&evict_path)
-        .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to acquire eviction lock on `{}`: {err}", dir.display())))?;
     let payload = serde_json::json!({
         "owner_id": format!("kept-prune-{}-{now_epoch_ms}", std::process::id()),
         "acquired_wall_ms": now_epoch_ms,
         "ttl_ms": EVICTION_LOCK_FALLBACK_TTL_MS,
         "host_id": curvebook_platform::local_host_fingerprint(),
     });
-    if let Ok(bytes) = serde_json::to_vec(&payload) {
-        use std::io::Write;
-        let _ = file.write_all(&bytes);
-        let _ = file.sync_all();
-    }
+    let bytes = serde_json::to_vec(&payload)
+        .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to serialize eviction lock for `{}`: {err}", dir.display())))?;
+    let confined = curvebook_platform::ConfinedDir::open_ambient(dir)
+        .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to open recovery dir `{}`: {err}", dir.display())))?;
+    confined
+        .write_new_file(Path::new(EVICTION_LOCK_FILE_NAME), &bytes)
+        .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to acquire eviction lock on `{}`: {err}", dir.display())))?;
     Ok(EvictionGuard(evict_path))
 }
 
