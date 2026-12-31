@@ -588,15 +588,48 @@ fn render_producer_provenance_section(
     let small = tokens.metrics.font_ui_small_pt;
     let assessment = curvebook_engine::assess_result_producer_provenance(rs);
 
-    ui.add_space(6.0);
-    widgets::divider(ui);
-    ui.add_space(4.0);
-    ui.label(egui::RichText::new("Calculation provenance").size(small).strong().color(tokens.text_strong));
-
+    let active_advisories: Vec<(usize, &curvebook_engine::CalculationCorrectionAdvisory, egui::Id)> = assessment
+        .advisories
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, adv)| {
+            let dismiss_id = ui.make_persistent_id(("prov_adv_dismissed", rs.analysis.id.as_str(), adv.id.as_str()));
+            (!ui.data(|d| d.get_temp::<bool>(dismiss_id).unwrap_or(false))).then_some((idx, adv, dismiss_id))
+        })
+        .collect();
     let rev_text = match &assessment.producer_revision {
         Some(rev) => rev.display_label(),
         None => String::from("Unknown build (no producer revision recorded)"),
     };
+    let toggle_id = ui.make_persistent_id(("prov_details_open", rs.analysis.id.as_str()));
+    let has_active_notice = !active_advisories.is_empty();
+    let expanded = has_active_notice || ui.data(|d| d.get_temp::<bool>(toggle_id).unwrap_or(false));
+
+    ui.add_space(6.0);
+    widgets::divider(ui);
+    ui.add_space(4.0);
+    if !has_active_notice {
+        if super::helpers::studio_disclosure_button_with_tooltip(
+            ui,
+            tokens,
+            meta,
+            (
+                "inspector.results.provenance_details",
+                "Calculation details",
+                Some("Show or hide calculation build details and historical-notice status."),
+            ),
+            expanded,
+            ctx_in.enabled,
+        ) {
+            ui.data_mut(|d| d.insert_temp(toggle_id, !expanded));
+        }
+        if !expanded {
+            return;
+        }
+    } else {
+        ui.label(egui::RichText::new("Calculation provenance").size(small).strong().color(tokens.text_strong));
+    }
+
     let rev_resp = ui.add(egui::Label::new(egui::RichText::new(&rev_text).size(small).color(tokens.text_muted)).wrap());
     record_prov_text(ui, meta, &rev_resp, "inspector.results.producer_revision", &rev_text);
 
@@ -605,13 +638,9 @@ fn render_producer_provenance_section(
         record_prov_text(ui, meta, &note_resp, "inspector.results.producer_uncertainty", note);
     }
 
-    for (idx, adv) in assessment.advisories.iter().enumerate() {
-        let dismiss_id = ui.make_persistent_id(("prov_adv_dismissed", rs.analysis.id.as_str(), adv.id.as_str()));
-        if ui.data(|d| d.get_temp::<bool>(dismiss_id).unwrap_or(false)) {
-            continue;
-        }
+    for (idx, adv, dismiss_id) in active_advisories {
         ui.add_space(tokens.metrics.space_xxs);
-        let headline = format!("{} [{}] ({})", adv.category.label(), adv.id, adv.certainty.label());
+        let headline = format!("{} ({})", adv.category.label(), adv.certainty.label());
         let color =
             if adv.certainty == curvebook_engine::ProvenanceCertainty::ConfirmedFromProducerRevision { tokens.warning } else { tokens.text_strong };
         ui.horizontal(|row| {
@@ -623,6 +652,26 @@ fn render_producer_provenance_section(
             }
         });
         ui.add(egui::Label::new(egui::RichText::new(&adv.summary).size(small).color(tokens.text_muted)).wrap());
+    }
+
+    if has_active_notice {
+        ui.add_space(tokens.metrics.space_xs);
+        if studio_full_button_with_shortcut(
+            ui,
+            tokens,
+            meta,
+            &StudioButtonSpec::new(
+                "inspector.results.review_settings",
+                "Review settings",
+                "Open analysis settings to inspect or update this method without overwriting saved values.",
+                ctx_in.enabled,
+            )
+            .with_primary(true)
+            .with_command_id(Some("ui.editParams.open")),
+            None,
+        ) {
+            intents.push_ui("ui.editParams.open", json!({ "result_sheet_id": rs.id.as_str() }));
+        }
     }
 
     ui.add_space(tokens.metrics.space_xxs);

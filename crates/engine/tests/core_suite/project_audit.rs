@@ -619,7 +619,7 @@ fn calculation_provenance_mixed_version_preservation_advisories_and_explicit_rec
     // Assessments & preflight AUDIT-16 distinguish confirmed vs uncertain vs unaffected vs F2.11 rendering.
     let a_old = assess_result_producer_provenance(reopened_2.result_sheet(&SheetId::new("old-unpaired")).unwrap());
     assert!(a_old.recalculate_eligible);
-    assert!(a_old.rendering_separation_note.contains("F2.11"));
+    assert!(a_old.rendering_separation_note.contains("live-rendering") && !a_old.rendering_separation_note.contains("F2.11"));
     assert_eq!(a_old.advisories.len(), 1);
     assert_eq!(a_old.advisories[0].id, "CALC-LEGACY-TWO-GROUP-WELCH-DEFAULT");
     assert_eq!(a_old.advisories[0].category, CorrectionCategory::HistoricalCalculation);
@@ -642,14 +642,25 @@ fn calculation_provenance_mixed_version_preservation_advisories_and_explicit_rec
     assert!(audit.findings.iter().any(|f| f.rule_id == "AUDIT-16" && f.sheet_id == "missing-prov" && f.severity == AuditSeverity::Info));
     assert!(!audit.findings.iter().any(|f| f.rule_id == "AUDIT-16" && f.sheet_id == "same-build-unaffected"));
 
-    // Explicit recalculation updates ONLY the targeted eligible sheet, refuses frozen/imported.
+    // Explicit bare recalculation updates unaffected old sheets, but preserves the historical
+    // calculation notice on unchanged legacy `UnpairedT` until settings are explicitly reviewed.
     let mut sess = Session::from_document(reopened_2);
     assert!(sess.execute("project.recalculate", json!({ "sheet_id": "frozen-old" })).is_err());
     assert!(sess.execute("project.recalculate", json!({ "sheet_id": "imported-snap" })).is_err());
     sess.execute("project.recalculate", json!({ "sheet_id": "old-unpaired" })).expect("recalc old-unpaired");
-    assert_eq!(sess.document().result_sheet(&SheetId::new("old-unpaired")).unwrap().producer_revision.as_ref(), Some(&current));
+    assert_eq!(sess.document().result_sheet(&SheetId::new("old-unpaired")).unwrap().producer_revision.as_ref(), Some(&old_rev));
     assert_eq!(sess.document().result_sheet(&SheetId::new("missing-prov")).unwrap().producer_revision, None);
     assert_eq!(sess.document().result_sheet(&SheetId::new("frozen-old")).unwrap().producer_revision.as_ref(), Some(&old_rev));
+    assert!(audit_project(sess.document()).findings.iter().any(|f| f.rule_id == "AUDIT-16" && f.sheet_id == "old-unpaired"));
+
+    // Automatic recalculation on a data edit also preserves the active historical-default notice.
+    sess.execute("table.setCells", json!({ "sheet_id": "col3", "start_row": 0, "start_col": 0, "rows": [[10.5]] })).expect("edit data cell");
+    assert_eq!(sess.document().result_sheet(&SheetId::new("old-unpaired")).unwrap().producer_revision.as_ref(), Some(&old_rev));
+    assert!(audit_project(sess.document()).findings.iter().any(|f| f.rule_id == "AUDIT-16" && f.sheet_id == "old-unpaired"));
+
+    // Explicitly confirming/updating settings clears the notice and stamps the current producer revision.
+    sess.execute("analysis.updateParams", json!({ "sheet_id": "old-unpaired" })).expect("confirm settings");
+    assert_eq!(sess.document().result_sheet(&SheetId::new("old-unpaired")).unwrap().producer_revision.as_ref(), Some(&current));
     assert!(!audit_project(sess.document()).findings.iter().any(|f| f.rule_id == "AUDIT-16" && f.sheet_id == "old-unpaired"));
 
     // Verify failing recalculation clears producer_revision and gates scalar hooks to None.

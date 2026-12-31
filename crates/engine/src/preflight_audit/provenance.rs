@@ -93,32 +93,32 @@ pub const DOCUMENTED_CALCULATION_CORRECTIONS: &[CalculationCorrectionRule] = &[
         id: "CALC-LEGACY-ONE-SAMPLE-MULTIPLICITY",
         schema_before: 17,
         category: CorrectionCategory::HistoricalCalculation,
-        method_description: "One-sample t/Wilcoxon test with multiplicity = none",
-        summary: "Before schema v17, multi-column one-sample tests defaulted to unadjusted p-values (newer builds default to Holm-Bonferroni). If this result predates schema v17, existing saved values are preserved unchanged; edit the analysis multiplicity setting to switch to Holm-Bonferroni.",
+        method_description: "One-sample test without multiple-comparison adjustment",
+        summary: "Earlier versions of CurveBook defaulted multi-column one-sample tests to unadjusted p-values (newer versions default to Holm-Bonferroni). If this result came from an earlier version, saved values remain unchanged; edit the analysis settings to switch to Holm-Bonferroni.",
         matches_spec: is_legacy_one_sample_unadjusted,
     },
     CalculationCorrectionRule {
         id: "CALC-LEGACY-AUC-REPLICATE-MODE",
         schema_before: 17,
         category: CorrectionCategory::HistoricalCalculation,
-        method_description: "Area under the curve with replicate_mode omitted",
-        summary: "Before schema v17, replicate handling defaulted implicitly to independent time points rather than an explicit replicate_mode setting. If this result predates schema v17, existing saved estimates are preserved unchanged on reopen.",
+        method_description: "Area under the curve with default replicate handling",
+        summary: "Earlier versions of CurveBook treated replicates implicitly as independent time points rather than recording an explicit replicate setting. If this result came from an earlier version, saved estimates remain unchanged on reopen.",
         matches_spec: is_legacy_auc_replicate_mode,
     },
     CalculationCorrectionRule {
         id: "CALC-LEGACY-TWO-GROUP-WELCH-DEFAULT",
         schema_before: 13,
         category: CorrectionCategory::HistoricalCalculation,
-        method_description: "Two-group comparison using pooled-variance UnpairedT",
-        summary: "Before schema v13, unpaired two-group comparisons defaulted to equal-variance Student t (newer builds default to Welch t). If this result predates schema v13, saved results keep UnpairedT unchanged on reopen.",
+        method_description: "Two-group comparison using equal-variance Student's t-test",
+        summary: "Earlier versions of CurveBook defaulted unpaired two-group comparisons to equal-variance Student's t-test (newer versions default to Welch's t-test). If this result came from an earlier version, saved results keep Student's t-test unchanged on reopen.",
         matches_spec: is_legacy_two_group_student_t,
     },
     CalculationCorrectionRule {
         id: "CALC-LEGACY-ONE-WAY-WELCH-DEFAULT",
         schema_before: 13,
         category: CorrectionCategory::HistoricalCalculation,
-        method_description: "One-way ANOVA using homoscedastic OrdinaryAnova",
-        summary: "Before schema v13, one-way ANOVA defaulted to equal-variance Fisher ANOVA (newer builds default to Welch ANOVA). If this result predates schema v13, saved results keep OrdinaryAnova unchanged on reopen.",
+        method_description: "One-way ANOVA using equal-variance Fisher ANOVA",
+        summary: "Earlier versions of CurveBook defaulted one-way ANOVA to equal-variance Fisher ANOVA (newer versions default to Welch ANOVA). If this result came from an earlier version, saved results keep equal-variance ANOVA unchanged on reopen.",
         matches_spec: is_legacy_one_way_ordinary_anova,
     },
 ];
@@ -230,7 +230,7 @@ mod tests {
         let assessment = assess_result_producer_provenance(&rs);
         assert!(!assessment.rendering_separation_note.contains("F2.11"), "unexpected internal ID: {}", assessment.rendering_separation_note);
         let adv = assessment.advisories.iter().find(|a| a.id == "CALC-LEGACY-TWO-GROUP-WELCH-DEFAULT").expect("Student t advisory");
-        assert!(adv.summary.contains("If this result predates schema v13"), "expected conditional wording: {}", adv.summary);
-        assert!(!adv.summary.starts_with("Saved before schema v13"), "must not accuse missing-provenance results: {}", adv.summary);
+        assert!(adv.summary.contains("If this result came from an earlier version"), "expected conditional plain wording: {}", adv.summary);
+        assert!(!adv.summary.contains("schema v13") && !adv.summary.contains("UnpairedT"), "must not expose schema/variant names: {}", adv.summary);
     }
 }

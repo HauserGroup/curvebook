@@ -814,7 +814,13 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
             }
             computed.sort_cell_details();
             computed.status = ResultStatus::UpToDate;
-            computed.producer_revision = Some(crate::preflight_audit::current_producer_revision());
+            let had_prior_output = !(target.producer_revision.is_none()
+                && target.tabs.is_empty()
+                && target.scalars.is_empty()
+                && matches!(target.status, ResultStatus::Dirty));
+            let has_active_advisory = had_prior_output && !crate::preflight_audit::assess_result_producer_provenance(target).advisories.is_empty();
+            computed.producer_revision =
+                if has_active_advisory { target.producer_revision.clone() } else { Some(crate::preflight_audit::current_producer_revision()) };
             *target = computed;
             if let Some(cache) = ctx.fingerprint_cache.as_deref_mut() {
                 if let Some(fp) = input_fp {

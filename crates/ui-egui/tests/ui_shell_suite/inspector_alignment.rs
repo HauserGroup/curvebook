@@ -764,9 +764,19 @@ fn interpret_panel_producer_provenance_uncertainty_f211_separation_and_recalc() 
     let unc = drv.frame_meta().find_by_widget_id("inspector.results.producer_uncertainty").ok_or("missing producer_uncertainty")?;
     assert!(unc.label.contains("cannot confirm"), "expected uncertainty explanation, got `{}`", unc.label);
     let adv = drv.frame_meta().find_by_widget_id("inspector.results.provenance_advisory.0").ok_or("missing provenance advisory")?;
-    assert!(adv.label.contains("CALC-LEGACY-TWO-GROUP-WELCH-DEFAULT") && adv.label.contains("Uncertain"), "got `{}`", adv.label);
-    let sep = drv.frame_meta().find_by_widget_id("inspector.results.rendering_separation_note").ok_or("missing F2.11 separation note")?;
-    assert!(sep.label.contains("F2.11"), "expected F2.11 separation note, got `{}`", sep.label);
+    assert!(
+        adv.label.contains("Historical calculation notice") && adv.label.contains("Uncertain") && !adv.label.contains("CALC-LEGACY-"),
+        "got `{}`",
+        adv.label
+    );
+    let sep = drv.frame_meta().find_by_widget_id("inspector.results.rendering_separation_note").ok_or("missing live-rendering separation note")?;
+    assert!(
+        sep.label.contains("live-rendering") && !sep.label.contains("F2.11"),
+        "expected plain live-rendering separation note, got `{}`",
+        sep.label
+    );
+    let rev_btn = drv.frame_meta().find_by_widget_id("inspector.results.review_settings").ok_or("missing review settings button")?;
+    assert!(rev_btn.enabled, "active notice must offer Review settings primary action");
     let recalc_btn = drv.frame_meta().find_by_widget_id("inspector.results.recalculate").ok_or("missing recalculate button")?;
     assert!(recalc_btn.enabled, "eligible non-frozen result must enable explicit recalculation");
     Ok(())
