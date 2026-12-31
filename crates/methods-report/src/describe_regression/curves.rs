@@ -138,7 +138,7 @@ pub(crate) fn describe_spline_lowess(s: &SplineLowessSpec, res: &ResultSheet) ->
     vec![ReportBlock::Paragraph(vec![plain(format!("{method_text} {}", extras.join(" ")))])]
 }
 
-pub(crate) fn describe_area_under_curve(s: &AreaUnderCurveSpec, res: &ResultSheet) -> Vec<ReportBlock> {
+pub(crate) fn describe_area_under_curve(s: &AreaUnderCurveSpec, res: &ResultSheet, source_ds: Option<&curvebook_doc::DataSheet>) -> Vec<ReportBlock> {
     let baseline_text = match s.baseline {
         AucBaseline::Fixed { value } => format!("a fixed horizontal reference baseline at Y = {}", format_exact_float(value)),
         AucBaseline::FirstPoint => String::from(
@@ -205,8 +205,29 @@ pub(crate) fn describe_area_under_curve(s: &AreaUnderCurveSpec, res: &ResultShee
     } else {
         format!("Peaks within the effective integration window were filtered by {}.", peak_filters.join(" and "))
     };
+    let tied_x_note = if res.is_computed_readable() {
+        let total_tied: usize = res.scalars.iter().filter(|sc| sc.key == "RepeatedXValuesAveraged").map(|sc| sc.value.round() as usize).sum();
+        if total_tied > 0 {
+            let sub_mode = source_ds.and_then(|ds| ds.archetype.primary_subcolumn_mode());
+            let rule = match sub_mode {
+                Some(m) if m.is_pre_summarized() && m.supports_parametric_moments() => {
+                    "sample-size-weighted pooling of summary Y values (using entered N) at each distinct sorted X"
+                }
+                Some(m) if m.is_pre_summarized() => {
+                    "unweighted arithmetic mean of summary Y values (no N subcolumn supplied) at each distinct sorted X"
+                }
+                Some(curvebook_doc::SubcolumnMode::RawReplicates(_)) => "arithmetic mean across all replicate Y values at each distinct sorted X",
+                _ => "arithmetic mean of Y at each distinct sorted X",
+            };
+            format!(" Repeated/tied X values were handled by {rule} before trapezoidal integration ({total_tied} duplicate X row(s) averaged).")
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
     vec![ReportBlock::Paragraph(vec![plain(format!(
-        "Area under the curve (AUC) was computed by the linear trapezoidal rule (Yeh & Kwan 1978) over {window_text}, using {baseline_text} and linear bridging across interior missing or excluded observations. {mode_text} {peak_text}"
+        "Area under the curve (AUC) was computed by the linear trapezoidal rule (Yeh & Kwan 1978) over {window_text}, using {baseline_text} and linear bridging across interior missing or excluded observations. {mode_text}{tied_x_note} {peak_text}"
     ))])]
 }
 
@@ -434,4 +455,56 @@ pub(in crate::describe_regression) fn describe_theoretical_distribution_plot(dis
         "Theoretical {fam_lbl} {mode_lbl} was evaluated across a deterministic grid (parameters: [{}]), emitting an analyzable coordinate table and summary scalars.{shade_note}",
         params_str.join(", ")
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, AreaUnderCurveSpec, DescriptiveSpec, ProjectDocument, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus,
+        ResultTab, ResultTabKind,
+    };
+
+    use crate::ReportFormat;
+    use crate::describe::describe_analysis_kind;
+    use crate::render::render_blocks;
+
+    #[test]
+    fn methods_report_discloses_undefined_means_and_tied_x_auc() {
+        let doc = ProjectDocument::new("R39.12").unwrap();
+        let desc_spec = DescriptiveSpec::default();
+        let desc_an = AnalysisSpec::new("an-desc", "s1", AnalysisKind::DescriptiveStats(desc_spec.clone())).unwrap();
+        let mut desc_res = ResultSheet::new(desc_an.clone()).unwrap();
+        desc_res.status = ResultStatus::UpToDate;
+        desc_res.tabs.push(ResultTab {
+            id: String::from("desc-summary"),
+            title: String::from("Descriptive Statistics"),
+            kind: ResultTabKind::DescriptiveSummary,
+            column_headers: vec![String::from("Pos"), String::from("NonPos")],
+            row_labels: vec![String::from("Geometric mean"), String::from("Harmonic mean")],
+            rows: vec![
+                vec![
+                    ResultCell::Number { value: 2.0, prefix: None, units: None },
+                    ResultCell::Text(String::from("Undefined: column contains zero or negative values")),
+                ],
+                vec![
+                    ResultCell::Number { value: 1.5, prefix: None, units: None },
+                    ResultCell::Text(String::from("Undefined: column contains zero or non-positive values")),
+                ],
+            ],
+            footnotes: Vec::new(),
+        });
+        let desc_text = render_blocks(&describe_analysis_kind(&doc, &desc_an, &desc_res, None), ReportFormat::PlainText);
+        assert!(desc_text.contains("Geometric mean was undefined for NonPos"), "got: {desc_text}");
+        assert!(desc_text.contains("Harmonic mean was undefined for NonPos"), "got: {desc_text}");
+        assert!(desc_text.contains("arithmetic mean not substituted"), "got: {desc_text}");
+
+        let auc_spec = AreaUnderCurveSpec::default();
+        let auc_an = AnalysisSpec::new("an-auc", "s1", AnalysisKind::AreaUnderCurve(auc_spec.clone())).unwrap();
+        let mut auc_res = ResultSheet::new(auc_an.clone()).unwrap();
+        auc_res.status = ResultStatus::UpToDate;
+        auc_res.scalars.push(ResultScalarEntry { key: String::from("RepeatedXValuesAveraged"), data_set_index: Some(0), value: 2.0, units: None });
+        let auc_text = render_blocks(&describe_analysis_kind(&doc, &auc_an, &auc_res, None), ReportFormat::PlainText);
+        assert!(auc_text.contains("Repeated/tied X values were handled by arithmetic mean of Y at each distinct sorted X"), "got: {auc_text}");
+        assert!(auc_text.contains("2 duplicate X row(s) averaged"), "got: {auc_text}");
+    }
 }

@@ -24,6 +24,7 @@ use super::auc::{
     AucWindowOptions, WindowedAucResult, auc_num_cell, boundary_tol, collapse_tied_auc_points, compute_windowed_auc_on_knots,
     count_non_numeric_x_rows, format_compact_f64, validate_window_options,
 };
+use super::auc_ties::{TiedXSummary, build_tied_x_checklist_item, format_tied_x_footnote, push_tied_x_scalar};
 use super::{compute_xy_observation_accounting, prepare_sorted_points};
 use curvebook_transform_core::{TransformError, bounded_suffixed_str};
 
@@ -46,6 +47,7 @@ struct DatasetPerSubjectSummary {
     n_subjects: usize,
     omitted_subjects: usize,
     total_bridged_missing: usize,
+    total_tied_x: TiedXSummary,
     mean_net_auc: f64,
     sd_net_auc: Option<f64>,
     sem_net_auc: Option<f64>,
@@ -256,6 +258,8 @@ fn evaluate_dataset_per_subject(
     let mut neg_aucs = Vec::new();
     let mut total_aucs = Vec::new();
     let mut total_bridged = 0_usize;
+    let mut total_tied_excess = 0_usize;
+    let mut total_tied_xs: Vec<f64> = Vec::new();
 
     for s in 0..n_replicates {
         let raw_subject_title = raw_subject_title_for(ds, s);
@@ -275,6 +279,7 @@ fn evaluate_dataset_per_subject(
             Err(String::from("No active observations"))
         } else {
             let sorted = prepare_sorted_points(&raw_pts)?;
+            let tied_x = TiedXSummary::from_sorted_xs(sorted.iter().map(|p| p.x));
             let knots = collapse_tied_auc_points(&sorted)?;
             if knots.len() < 2 {
                 Err(String::from("Fewer than 2 distinct finite X points"))
@@ -294,6 +299,8 @@ fn evaluate_dataset_per_subject(
                         neg_aucs.push(internal.result.auc.negative_area);
                         total_aucs.push(internal.result.auc.total_area);
                         total_bridged = total_bridged.saturating_add(bridged_missing);
+                        total_tied_excess = total_tied_excess.saturating_add(tied_x.excess_observations);
+                        total_tied_xs.extend_from_slice(&tied_x.repeated_xs);
                         Ok(EvaluatedSubjectAuc { result: internal.result, bridged_missing })
                     }
                     Err(reason) => Err(reason),
@@ -340,6 +347,8 @@ fn evaluate_dataset_per_subject(
         (None, None, None)
     };
 
+    total_tied_xs.sort_by(f64::total_cmp);
+    total_tied_xs.dedup();
     Ok(DatasetEvalParts {
         subjects,
         summary: Ok(DatasetPerSubjectSummary {
@@ -349,6 +358,7 @@ fn evaluate_dataset_per_subject(
             n_subjects,
             omitted_subjects,
             total_bridged_missing: total_bridged,
+            total_tied_x: TiedXSummary { excess_observations: total_tied_excess, repeated_xs: total_tied_xs },
             mean_net_auc,
             sd_net_auc,
             sem_net_auc,
@@ -446,6 +456,12 @@ fn build_per_subject_summary_tab(outcomes: &[DatasetPerSubjectOutcome], spec: &A
         footnotes.push(format!(
             "Confidence interval left blank for {zero_var_ci_sets} data set(s) with zero between-subject AUC variance (degenerate Student-t interval)."
         ));
+    }
+    let (tied_excess, tied_series) = outcomes.iter().filter_map(|o| o.summary.as_ref().ok()).fold((0_usize, 0_usize), |(tot, cnt), s| {
+        if s.total_tied_x.is_empty() { (tot, cnt) } else { (tot.saturating_add(s.total_tied_x.excess_observations), cnt.saturating_add(1)) }
+    });
+    if tied_excess > 0 {
+        footnotes.push(format_tied_x_footnote(tied_excess, tied_series, spec));
     }
 
     ResultTab {
@@ -576,6 +592,7 @@ fn push_per_subject_scalars(scalars: &mut Vec<ResultScalarEntry>, outcomes: &[Da
                 scalars.push(ResultScalarEntry { key: String::from("AucCiUpper"), data_set_index: Some(entry.ds_idx), value: hi, units: None });
             }
         }
+        push_tied_x_scalar(scalars, entry.ds_idx, &s.total_tied_x);
     }
 }
 
@@ -715,6 +732,16 @@ fn build_per_subject_checklist(
             ),
             remediation: None,
         });
+    }
+    let tied: Vec<(&str, &TiedXSummary)> = outcomes
+        .iter()
+        .filter_map(|o| {
+            let s = o.summary.as_ref().ok()?;
+            (!s.total_tied_x.is_empty()).then_some((o.title.as_str(), &s.total_tied_x))
+        })
+        .collect();
+    if let Some(item) = build_tied_x_checklist_item(&tied, spec) {
+        items.push(item);
     }
 
     if spec.x_min.is_none() || spec.x_max.is_none() {

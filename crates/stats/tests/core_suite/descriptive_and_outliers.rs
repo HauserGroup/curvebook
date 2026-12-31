@@ -906,3 +906,68 @@ fn descriptive_default_omits_normality_while_standalone_normality_leads_with_qq_
     assert_eq!(row_cell(small_tab, "Anderson-Darling A2*", 0), &ResultCell::Text(String::from("\u{2014}")));
     assert_eq!(row_cell(small_tab, "D'Agostino-Pearson K2", 1), &ResultCell::Text(String::from("\u{2014}")));
 }
+
+#[test]
+fn undefined_geometric_and_harmonic_means_explain_reasons_without_substitution() {
+    // D1 oracle: Kirkwood (1979), Lam et al. (1985), Bullen (2003).
+    let pos = [1.0, 2.0, 4.0, 8.0];
+    let with_zero = [0.0, 2.0, 4.0, 8.0];
+    let with_neg = [-1.0, 2.0, 4.0, 8.0];
+    let neg_zero = [-0.0, 2.0, 4.0, 8.0];
+    let single = [5.0];
+    let sheet = col_sheet("undef-means", &[("Pos", &pos), ("Zero", &with_zero), ("Neg", &with_neg), ("NegZero", &neg_zero), ("Single", &single)]);
+    let res = run_kind(&sheet, AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
+    let tab = tab_by_id(&res, "desc-summary");
+
+    // Positive column: exact geometric mean = (1*2*4*8)^(1/4) = 64^(1/4) = 2*sqrt(2)
+    // and harmonic mean = 4 / (1 + 1/2 + 1/4 + 1/8) = 32 / 15.
+    match row_cell(tab, "Geometric mean", 0) {
+        ResultCell::Number { value, .. } => assert_close(*value, 64.0_f64.powf(0.25), 1e-12, "Pos geometric mean"),
+        other => panic!("expected numeric geometric mean for Pos, got {other:?}"),
+    }
+    match row_cell(tab, "Harmonic mean", 0) {
+        ResultCell::Number { value, .. } => assert_close(*value, 32.0 / 15.0, 1e-12, "Pos harmonic mean"),
+        other => panic!("expected numeric harmonic mean for Pos, got {other:?}"),
+    }
+    // Single positive observation: means defined (= 5.0), geometric SD factor reports n < 2.
+    match row_cell(tab, "Geometric mean", 4) {
+        ResultCell::Number { value, .. } => assert_close(*value, 5.0, 1e-12, "Single geometric mean"),
+        other => panic!("expected numeric geometric mean for Single, got {other:?}"),
+    }
+    assert_eq!(row_cell(tab, "Geometric SD factor", 4), &ResultCell::Text(String::from("Undefined: n < 2")));
+
+    // Zero, negative, and -0.0 columns: explicit text reasons, never substituted arithmetic mean.
+    for col in [1, 2, 3] {
+        assert_eq!(row_cell(tab, "Geometric mean", col), &ResultCell::Text(String::from("Undefined: column contains zero or negative values")));
+        assert_eq!(row_cell(tab, "Geometric SD factor", col), &ResultCell::Text(String::from("Undefined: column contains zero or negative values")));
+        assert_eq!(row_cell(tab, "Harmonic mean", col), &ResultCell::Text(String::from("Undefined: column contains zero or non-positive values")));
+    }
+
+    assert!(tab.footnotes.iter().any(|f| f.contains("Geometric mean") && f.contains("arithmetic mean is not substituted")));
+    assert!(tab.footnotes.iter().any(|f| f.contains("Harmonic mean") && f.contains("arithmetic mean is not substituted")));
+    let chk = res.checklist.iter().find(|c| c.assumption == "Undefined geometric/harmonic mean").expect("undefined means checklist item");
+    assert_eq!(chk.status, ChecklistStatus::Info);
+    assert!(chk.explanation.contains("Zero") && chk.explanation.contains("Neg") && chk.explanation.contains("NegZero"));
+    assert!(chk.explanation.contains("arithmetic mean is not substituted"));
+}
+
+#[test]
+fn descriptive_xy_trapezoidal_auc_discloses_tied_x_rows() {
+    // Unsorted duplicate X rows at X = 1.0 (Y = 2.0 and Y = 6.0 -> mean Y = 4.0).
+    // Integral over (0,0)-(1,4)-(2,2) = 0.5*1*(0+4) + 0.5*1*(4+2) = 2 + 3 = 5.0 (Yeh & Kwan 1978).
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 4).unwrap();
+    xy.data_sets[0].title = String::from("TiedCurve");
+    for (r, (x, y)) in [(2.0, 2.0), (1.0, 2.0), (0.0, 0.0), (1.0, 6.0)].into_iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x)).unwrap();
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let sheet = DataSheet::new("xy-tied-auc", "XY Tied AUC", TableArchetype::Xy(xy)).unwrap();
+    let res = run_kind(&sheet, AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
+    assert_close(scalar_opt(&res, "Trapezoidal AUC", Some(0)).unwrap(), 5.0, 1e-12, "tied X trapezoidal AUC");
+    assert_close(scalar_opt(&res, "RepeatedXValuesAveraged", Some(0)).unwrap(), 1.0, 1e-12, "duplicate X row count");
+    let tab = tab_by_id(&res, "desc-summary");
+    assert!(tab.footnotes.iter().any(|f| f.contains("Repeated/tied X values averaged") && f.contains("Yeh & Kwan 1978")));
+    let chk = res.checklist.iter().find(|c| c.assumption == "Repeated/tied X values averaged (AUC)").expect("tied X checklist item");
+    assert_eq!(chk.status, ChecklistStatus::Info);
+    assert!(chk.explanation.contains("TiedCurve"));
+}

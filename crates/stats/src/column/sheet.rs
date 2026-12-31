@@ -91,12 +91,17 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
         return Err(StatsError::EmptyInput);
     }
 
-    append_xy_trapezoidal_auc(&mut res, sheet, &spec.selected_data_sets)?;
+    let tied_auc_footnote = append_xy_trapezoidal_auc(&mut res, sheet, &spec.selected_data_sets)?;
 
     let p_fmt = spec.p_value_format;
     let conf = spec.confidence_level;
     let ignored_total: usize = extracted.ignored_non_numeric.iter().map(|(_, c)| *c).sum();
     let finalize = |mut res: ResultSheet, analyzed_rows: usize| -> Result<ResultSheet, StatsError> {
+        if let Some(ref note) = tied_auc_footnote
+            && let Some(tab) = res.tabs.first_mut()
+        {
+            tab.footnotes.push(note.clone());
+        }
         res.observation_accounting = Some(unpaired_observation_accounting(analyzed_rows, ignored_total, extracted.total_excluded_cells));
         append_ignored_text_checklist_and_footnote(&mut res, "descriptive statistics", &extracted.ignored_non_numeric);
         sanitize_result_sheet_floats(&mut res)?;
@@ -257,6 +262,25 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
             "Compensated moments, quantiles, and exact binomial median confidence intervals computed.",
         ));
     }
+    let undef_geom: Vec<&str> =
+        summaries.iter().filter(|s| desc.visible_metrics.geometric_mean && s.n > 0 && s.geometric_mean.is_none()).map(|s| s.label.as_str()).collect();
+    let undef_harm: Vec<&str> =
+        summaries.iter().filter(|s| desc.visible_metrics.harmonic_mean && s.n > 0 && s.harmonic_mean.is_none()).map(|s| s.label.as_str()).collect();
+    if !undef_geom.is_empty() || !undef_harm.is_empty() {
+        let mut parts = Vec::new();
+        if !undef_geom.is_empty() {
+            parts.push(format!("geometric mean undefined for {} (zero or negative values; Kirkwood 1979; Bullen 2003)", undef_geom.join(", ")));
+        }
+        if !undef_harm.is_empty() {
+            parts.push(format!("harmonic mean undefined for {} (zero or non-positive values; Lam et al. 1985; Bullen 2003)", undef_harm.join(", ")));
+        }
+        res.checklist.push(checklist_item(
+            "Undefined geometric/harmonic mean",
+            ChecklistStatus::Info,
+            Some(format!("{} column(s) affected", undef_geom.len().max(undef_harm.len()))),
+            format!("{}; the arithmetic mean is not substituted.", parts.join("; ")),
+        ));
+    }
     append_uncheckable_assumptions(&mut res.checklist, None);
 
     finalize(res, raw_series.iter().map(|s| s.values.len()).sum())
@@ -266,20 +290,24 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
 /// (`sum_i 0.5 * (x_{i+1} - x_i) * (y_i + y_{i+1})`)
 /// for [`TableArchetype::Xy`] when at least 2 distinct sorted finite `(x, mean_y)` knots exist.
 /// Tied `X` rows are collapsed to their replicate-weighted mean `Y` before integration.
-fn append_xy_trapezoidal_auc(res: &mut ResultSheet, sheet: &DataSheet, selected: &[usize]) -> Result<(), StatsError> {
+fn append_xy_trapezoidal_auc(res: &mut ResultSheet, sheet: &DataSheet, selected: &[usize]) -> Result<Option<String>, StatsError> {
     let TableArchetype::Xy(xy) = &sheet.archetype else {
-        return Ok(());
+        return Ok(None);
     };
     let ds_indices = try_resolve_selected_indices(selected, xy.data_sets.len())?;
+    let mut tied_notes: Vec<String> = Vec::new();
+    let mut total_tied = 0_usize;
     for ds_idx in ds_indices {
         let ds = &xy.data_sets[ds_idx];
         let mut raw_pts: Vec<(f64, f64, f64)> = Vec::new();
+        let mut active_row_xs: Vec<f64> = Vec::new();
         for r in 0..xy.row_count() {
             let Some(x_raw) = xy.x_summary_at(r)? else { continue };
             if !x_raw.is_finite() {
                 continue;
             }
             let x = normalize_zero(x_raw);
+            let before = raw_pts.len();
             if xy.y_subcolumn_mode.supports_parametric_moments() {
                 if let Some(pt) = xy.summarized_y_point(r, ds_idx)?
                     && pt.mean.is_finite()
@@ -299,6 +327,16 @@ fn append_xy_trapezoidal_auc(res: &mut ResultSheet, sheet: &DataSheet, selected:
                     raw_pts.push((x, y, 1.0));
                 }
             }
+            if raw_pts.len() > before {
+                active_row_xs.push(x);
+            }
+        }
+        active_row_xs.sort_by(f64::total_cmp);
+        let ds_tied = active_row_xs.windows(2).filter(|w| w[0] == w[1]).count();
+        if ds_tied > 0 {
+            total_tied = total_tied.saturating_add(ds_tied);
+            tied_notes.push(format!("{} ({ds_tied} duplicate X row(s))", ds.title));
+            push_scalar(res, "RepeatedXValuesAveraged", Some(ds_idx), ds_tied as f64);
         }
         raw_pts.sort_by(|a, b| a.0.total_cmp(&b.0));
 
@@ -333,7 +371,20 @@ fn append_xy_trapezoidal_auc(res: &mut ResultSheet, sheet: &DataSheet, selected:
             push_scalar(res, "Trapezoidal AUC", Some(ds_idx), auc_acc.total());
         }
     }
-    Ok(())
+    if total_tied > 0 {
+        let msg = format!(
+            "Repeated/tied X values averaged for trapezoidal AUC (Yeh & Kwan 1978): {total_tied} duplicate X row(s) were collapsed using replicate-weighted mean Y at each distinct sorted X ({}).",
+            tied_notes.join("; ")
+        );
+        res.checklist.push(checklist_item(
+            "Repeated/tied X values averaged (AUC)",
+            ChecklistStatus::Info,
+            Some(format!("{total_tied} duplicate X row(s) averaged")),
+            msg.clone(),
+        ));
+        return Ok(Some(msg));
+    }
+    Ok(None)
 }
 
 /// Emit per-row `N`, `Mean`, `SD`, `Min`, `Max` in `"row-descriptive-stats"` when `>= 2`
@@ -884,12 +935,35 @@ fn build_descriptive_tab(
         tab.push_row("Coefficient of variation (%)", summaries.iter().map(|s| opt_num_cell(s.cv_percent)));
     }
     if visible.geometric_mean {
-        tab.push_row("Geometric mean", summaries.iter().map(|s| opt_num_cell(s.geometric_mean)))
-            .push_row("Geometric SD factor", summaries.iter().map(|s| opt_num_cell(s.geometric_sd_factor)))
-            .push_row(format!("{pct}% CI of Geometric mean"), summaries.iter().map(|s| opt_ci_cell(s.geometric_mean_ci)));
+        tab.push_row(
+            "Geometric mean",
+            summaries.iter().map(|s| match s.geometric_mean {
+                Some(v) => num_cell(v),
+                None if s.n > 0 => text_cell("Undefined: column contains zero or negative values"),
+                None => opt_num_cell(None),
+            }),
+        )
+        .push_row(
+            "Geometric SD factor",
+            summaries.iter().map(|s| match s.geometric_sd_factor {
+                Some(v) => num_cell(v),
+                None if s.geometric_mean.is_none() && s.n > 0 => text_cell("Undefined: column contains zero or negative values"),
+                None if s.n == 1 => text_cell("Undefined: n < 2"),
+                None => opt_num_cell(None),
+            }),
+        )
+        .push_row(format!("{pct}% CI of Geometric mean"), summaries.iter().map(|s| opt_ci_cell(s.geometric_mean_ci)));
     }
     if visible.harmonic_mean {
-        tab.push_row("Harmonic mean", summaries.iter().map(|s| opt_num_cell(s.harmonic_mean))).push_row(
+        tab.push_row(
+            "Harmonic mean",
+            summaries.iter().map(|s| match s.harmonic_mean {
+                Some(v) => num_cell(v),
+                None if s.n > 0 => text_cell("Undefined: column contains zero or non-positive values"),
+                None => opt_num_cell(None),
+            }),
+        )
+        .push_row(
             format!("{pct}% CI of Harmonic mean"),
             summaries.iter().map(|s| opt_ci_cell(s.harmonic_mean_ci.filter(|&(lo, hi)| !crate::common::values_equal_within_rounding(lo, hi)))),
         );
@@ -946,6 +1020,19 @@ fn build_descriptive_tab(
     {
         tab.push_footnote(
             "Location confidence intervals are omitted for columns with zero spread (constant or rounding-identical values) because no finite sampling-error interval is defined when variance is zero.",
+        );
+    }
+    if visible.geometric_mean && summaries.iter().any(|s| s.n > 0 && s.geometric_mean.is_none()) {
+        tab.push_footnote(
+            "Geometric mean, geometric SD factor, and geometric-mean CI are undefined for columns containing zero or negative values (Kirkwood 1979; Bullen 2003); the arithmetic mean is not substituted.",
+        );
+    }
+    if visible.geometric_mean && summaries.iter().any(|s| s.n == 1 && s.geometric_mean.is_some()) {
+        tab.push_footnote("Geometric SD factor and geometric-mean CI are undefined when n < 2.");
+    }
+    if visible.harmonic_mean && summaries.iter().any(|s| s.n > 0 && s.harmonic_mean.is_none()) {
+        tab.push_footnote(
+            "Harmonic mean and harmonic-mean CI are undefined for columns containing zero or non-positive values (Lam et al. 1985; Bullen 2003); the arithmetic mean is not substituted.",
         );
     }
     tab.build()

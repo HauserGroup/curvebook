@@ -14,6 +14,7 @@
 
 mod auc;
 mod auc_per_subject;
+mod auc_ties;
 mod calculus;
 mod smooth;
 

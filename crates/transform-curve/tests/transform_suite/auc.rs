@@ -834,3 +834,75 @@ fn auc_observation_accounting_counts_replicates_and_out_of_window_points() {
     assert_eq!(acc_win.omitted_excluded, 1);
     assert_eq!(acc_win.omitted_out_of_range, 12);
 }
+
+#[test]
+fn auc_discloses_repeated_tied_x_rows_and_does_not_flag_replicates() {
+    // D1 oracle: Yeh & Kwan (1978), Bailer (1988).
+    // Unsorted duplicate X rows at X = 1.0 (Y = 2.0 and Y = 6.0 -> mean Y = 4.0).
+    // Integral over (0,0)-(1,4)-(2,2) = 0.5*1*(0+4) + 0.5*1*(4+2) = 5.0.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 4).unwrap();
+    xy.data_sets[0].title = String::from("TiedSeries");
+    for (r, (x, y)) in [(2.0, 2.0), (1.0, 2.0), (0.0, 0.0), (1.0, 6.0)].into_iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x)).unwrap();
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let src = DataSheet::new("auc-tied-x", "AUC Tied X", TableArchetype::Xy(xy)).unwrap();
+
+    for mode in [curvebook_doc::AucReplicateMode::RowMeanOnly, curvebook_doc::AucReplicateMode::IndependentCohortsBailer] {
+        let spec = AreaUnderCurveSpec { replicate_mode: Some(mode), ..AreaUnderCurveSpec::default() };
+        let an = AnalysisSpec::new("an-auc-tied", src.id.clone(), AnalysisKind::AreaUnderCurve(spec.clone())).unwrap();
+        let res = execute_area_under_curve(&src, &an, &spec).unwrap();
+        let net = res.scalars.iter().find(|s| s.key == "NetArea").unwrap().value;
+        assert!((net - 5.0).abs() < 1e-12, "expected net AUC 5.0, got {net}");
+        let tied = res.scalars.iter().find(|s| s.key == "RepeatedXValuesAveraged").expect("RepeatedXValuesAveraged scalar").value;
+        assert!((tied - 1.0).abs() < 1e-12, "expected 1 duplicate X row collapsed, got {tied}");
+        let tab = res.tabs.iter().find(|t| t.id == "auc-summary").unwrap();
+        assert!(tab.footnotes.iter().any(|f| f.contains("Repeated/tied X values averaged") && f.contains("Yeh & Kwan 1978")));
+        let chk = res.checklist.iter().find(|c| c.assumption == "Repeated/tied X values averaged").expect("tied X checklist item");
+        assert_eq!(chk.status, ChecklistStatus::Info);
+        assert!(chk.explanation.contains("TiedSeries") && chk.explanation.contains("X = 1"));
+    }
+
+    // Normal triplicate table with distinct X rows must NOT emit RepeatedXValuesAveraged.
+    let mut xy_rep = XyTable::new(SubcolumnMode::RawReplicates(3), 1, 3).unwrap();
+    for r in 0..3 {
+        xy_rep.set_x_cell(r, Cell::number(r as f64)).unwrap();
+        for (s, cell) in xy_rep.data_sets[0].cells[r].iter_mut().enumerate().take(3) {
+            *cell = Cell::number((r + s) as f64);
+        }
+    }
+    let src_rep = DataSheet::new("auc-distinct-rep", "AUC Rep", TableArchetype::Xy(xy_rep)).unwrap();
+    let spec_rep = AreaUnderCurveSpec::default();
+    let an_rep = AnalysisSpec::new("an-auc-rep", src_rep.id.clone(), AnalysisKind::AreaUnderCurve(spec_rep.clone())).unwrap();
+    let res_rep = execute_area_under_curve(&src_rep, &an_rep, &spec_rep).unwrap();
+    assert!(res_rep.scalars.iter().all(|s| s.key != "RepeatedXValuesAveraged"));
+    assert!(res_rep.checklist.iter().all(|c| c.assumption != "Repeated/tied X values averaged"));
+
+    // All-identical X rows must return an error rather than fabricating a zero-width AUC.
+    let mut xy_same = XyTable::new(SubcolumnMode::Single, 1, 3).unwrap();
+    for (r, y) in [1.0, 2.0, 3.0].into_iter().enumerate() {
+        xy_same.set_x_cell(r, Cell::number(5.0)).unwrap();
+        xy_same.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let src_same = DataSheet::new("auc-all-same-x", "AUC Same X", TableArchetype::Xy(xy_same)).unwrap();
+    let an_same = AnalysisSpec::new("an-auc-same", src_same.id.clone(), AnalysisKind::AreaUnderCurve(spec_rep.clone())).unwrap();
+    assert!(execute_area_under_curve(&src_same, &an_same, &spec_rep).is_err());
+
+    // Per-subject mode with a repeated timestamp within subjects must also disclose tied X.
+    let mut xy_ps = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 4).unwrap();
+    xy_ps.data_sets[0].title = String::from("Longitudinal");
+    for (r, (x, y0, y1)) in [(0.0, 0.0, 0.0), (1.0, 2.0, 4.0), (1.0, 6.0, 8.0), (2.0, 2.0, 2.0)].into_iter().enumerate() {
+        xy_ps.set_x_cell(r, Cell::number(x)).unwrap();
+        xy_ps.data_sets[0].cells[r][0] = Cell::number(y0);
+        xy_ps.data_sets[0].cells[r][1] = Cell::number(y1);
+    }
+    let src_ps = DataSheet::new("auc-ps-tied", "AUC PS Tied", TableArchetype::Xy(xy_ps)).unwrap();
+    let spec_ps = AreaUnderCurveSpec { replicate_mode: Some(curvebook_doc::AucReplicateMode::PerSubject), ..AreaUnderCurveSpec::default() };
+    let an_ps = AnalysisSpec::new("an-auc-ps", src_ps.id.clone(), AnalysisKind::AreaUnderCurve(spec_ps.clone())).unwrap();
+    let res_ps = execute_area_under_curve(&src_ps, &an_ps, &spec_ps).unwrap();
+    let ps_tied = res_ps.scalars.iter().find(|s| s.key == "RepeatedXValuesAveraged").expect("per-subject tied X scalar").value;
+    assert!((ps_tied - 2.0).abs() < 1e-12, "expected 2 duplicate subject-timepoint observations collapsed, got {ps_tied}");
+    let ps_tab = res_ps.tabs.iter().find(|t| t.id == "auc-summary").unwrap();
+    assert!(ps_tab.footnotes.iter().any(|f| f.contains("Repeated/tied X values averaged") && f.contains("within each subject")));
+    assert!(res_ps.checklist.iter().any(|c| c.assumption == "Repeated/tied X values averaged"));
+}
