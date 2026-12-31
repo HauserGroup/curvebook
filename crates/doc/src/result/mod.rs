@@ -6,6 +6,7 @@
 mod accounting;
 mod comparison_cells;
 mod error_code;
+mod membership;
 mod scope;
 #[cfg(test)]
 mod validate_tests;
@@ -13,6 +14,9 @@ mod validate_tests;
 pub use accounting::{ObservationAccounting, ObservationAccountingKind, PairedObservationAccounting};
 pub use comparison_cells::ComparisonCell;
 pub use error_code::{ErrorCategory, ErrorCode};
+pub use membership::{
+    CountingUnit, MembershipDiff, MembershipIdentityState, MembershipMismatch, MembershipResultState, ResolvedMembership, table_is_summary_only,
+};
 pub use scope::{analysis_uses_xy_x, analyzed_column_indices, count_excluded_cells_scoped, resolve_result_excluded_cell_count};
 
 use curvebook_palette::Rgba8;

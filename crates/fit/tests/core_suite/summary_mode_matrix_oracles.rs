@@ -712,3 +712,80 @@ fn poisson_row_means_rejects_negative_raw_count_and_accepts_excluded() {
     .unwrap();
     assert!(ok.fitted_curves.iter().all(|fc| fc.converged));
 }
+
+#[test]
+fn resolved_membership_distinguishes_two_fits_summary_only_and_stale_results() {
+    use curvebook_doc::{
+        CountingUnit, LinearRegressionSpec, MembershipIdentityState, MembershipMismatch, MembershipResultState, ProjectDocument, ResolvedMembership,
+        ResultStatus,
+    };
+
+    // 1. Two different fits on the exact same 10-row XY selection with 2 exclusions.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 10).unwrap();
+    for (r, (x, y)) in [(1.0, 4.0), (2.0, 6.0), (3.0, -2.0), (4.0, -1.0), (5.0, 0.0), (6.0, 2.0), (7.0, 4.0), (8.0, 6.0), (9.0, 8.0), (10.0, 10.0)]
+        .into_iter()
+        .enumerate()
+    {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = if r < 2 { Cell::excluded_number(y) } else { Cell::number(y) };
+    }
+    let ds = DataSheet::new("xy-two-fits", "Responses", TableArchetype::Xy(xy)).unwrap();
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone()).unwrap();
+
+    let fit_full = execute_analysis(
+        &AnalysisSpec::new("fit-full", "xy-two-fits", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).unwrap(),
+        &ds,
+        &HookContext::default(),
+    )
+    .unwrap();
+    let fit_range = execute_analysis(
+        &AnalysisSpec::new(
+            "fit-range",
+            "xy-two-fits",
+            AnalysisKind::LinearRegression(LinearRegressionSpec { x_range_filter: Some((Some(4.0), Some(9.0))), ..LinearRegressionSpec::default() }),
+        )
+        .unwrap(),
+        &ds,
+        &HookContext::default(),
+    )
+    .unwrap();
+
+    let m_full = ResolvedMembership::resolve_for_result(&fit_full, &doc);
+    let m_range = ResolvedMembership::resolve_for_result(&fit_range, &doc);
+    assert_eq!(m_full.recorded_rows, Some(10));
+    assert_eq!(m_range.recorded_rows, Some(10));
+    assert_eq!(m_full.counting_unit, CountingUnit::FittedObservations);
+    assert_eq!(m_full.identities, MembershipIdentityState::Unavailable);
+    assert_eq!(m_full.accounting.map(|a| (a.analyzed, a.omitted_excluded, a.omitted_out_of_range)), Some((8, 2, 0)));
+    assert_eq!(m_range.accounting.map(|a| (a.analyzed, a.omitted_excluded, a.omitted_out_of_range)), Some((6, 2, 2)));
+    let diff = m_full.reconcile_counts(&m_range).unwrap();
+    assert_eq!(diff.analyzed_delta, 2);
+    assert_eq!(diff.omitted_delta, -2);
+
+    // 2. Stale result hides accounting.
+    let mut stale = fit_full;
+    stale.status = ResultStatus::Dirty;
+    let m_stale = ResolvedMembership::resolve_for_result(&stale, &doc);
+    assert_eq!(m_stale.result_state, MembershipResultState::Stale);
+    assert_eq!(m_stale.accounting, None);
+
+    // 3. Summary-only table classifies counting unit as SummaryValues and refuses subtraction vs raw fit.
+    let mut sum_xy = XyTable::new(SubcolumnMode::MeanSdN, 1, 4).unwrap();
+    for (r, (x, m, sd, n)) in [(1.0, 2.0, 0.2, 3.0), (2.0, 4.0, 0.3, 3.0), (3.0, 6.0, 0.4, 3.0), (4.0, 8.0, 0.3, 3.0)].into_iter().enumerate() {
+        sum_xy.x_cells[r][0] = Cell::number(x);
+        sum_xy.data_sets[0].cells[r] = vec![Cell::number(m), Cell::number(sd), Cell::number(n)];
+    }
+    let sum_ds = DataSheet::new("xy-sum", "Summary", TableArchetype::Xy(sum_xy)).unwrap();
+    doc.add_data_sheet(sum_ds.clone()).unwrap();
+    let fit_sum = execute_analysis(
+        &AnalysisSpec::new("fit-sum", "xy-sum", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).unwrap(),
+        &sum_ds,
+        &HookContext::default(),
+    )
+    .unwrap();
+    let m_sum = ResolvedMembership::resolve_for_result(&fit_sum, &doc);
+    assert!(m_sum.summary_only);
+    assert_eq!(m_sum.counting_unit, CountingUnit::SummaryValues);
+    assert!(matches!(m_range.reconcile_counts(&m_sum), Err(MembershipMismatch::UnitMismatch { .. })));
+}

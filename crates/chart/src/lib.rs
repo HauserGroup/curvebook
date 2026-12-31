@@ -33,8 +33,37 @@ pub use curvebook_chart_core::{
     survival_cat, table_layout, xy,
 };
 
+pub use curvebook_doc::{
+    CountingUnit, MembershipDiff, MembershipIdentityState, MembershipMismatch, MembershipResultState, ResolvedMembership, table_is_summary_only,
+};
 use curvebook_doc::{GraphSheet, LayoutSheet, ProjectDocument};
 use curvebook_text::ExportTypography;
+
+/// Resolve recorded and analyzed membership independently for every linked fit referenced by
+/// `graph` (each series' `regression_overlay` plus `primary_source_sheet_id` when it points to a
+/// [`curvebook_doc::ResultSheet`]), deduplicated by `ResultSheet` ID without collapsing distinct
+/// fits on the same table selection into one aggregate count.
+#[must_use]
+pub fn resolve_graph_fit_memberships(graph: &GraphSheet, doc: &ProjectDocument) -> Vec<ResolvedMembership> {
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+    for series in &graph.spec.series {
+        if let Some(ov) = &series.regression_overlay
+            && !seen.contains(&ov.result_sheet_id)
+            && let Some(res) = doc.result_sheet(&ov.result_sheet_id)
+        {
+            seen.push(ov.result_sheet_id.clone());
+            out.push(ResolvedMembership::resolve_for_result(res, doc));
+        }
+    }
+    let primary = &graph.spec.primary_source_sheet_id;
+    if !seen.contains(primary)
+        && let Some(res) = doc.result_sheet(primary)
+    {
+        out.push(ResolvedMembership::resolve_for_result(res, doc));
+    }
+    out
+}
 
 /// Compile a single [`GraphSheet`] within `doc` into a resolution-independent [`ChartScene`]
 /// using backward-compatible default [`CompileOptions`].

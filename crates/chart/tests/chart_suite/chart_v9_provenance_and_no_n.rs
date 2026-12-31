@@ -199,3 +199,65 @@ fn v9_mean_sd_and_mean_sem_plot_error_bars_and_warn_when_ci95_requested() {
         .collect();
     assert!(vert_stems.len() >= 2, "expected Column MeanSem vertical error-bar stems for both bars, got {vert_stems:?}");
 }
+
+#[test]
+fn graph_fit_memberships_keeps_two_fits_on_one_selection_separate() {
+    use curvebook_chart::{CountingUnit, MembershipIdentityState, MembershipResultState, resolve_graph_fit_memberships};
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, LinearRegressionSpec, ObservationAccounting, ObservationAccountingKind, RegressionOverlaySpec, ResultSheet,
+        ResultStatus,
+    };
+
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 6).unwrap();
+    for r in 0..6 {
+        xy.x_cells[r][0] = Cell::number((r + 1) as f64);
+        xy.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64 * 2.0);
+    }
+    let ds = DataSheet::new(SheetId::new("xy-ov"), "XY", TableArchetype::Xy(xy)).unwrap();
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone()).unwrap();
+
+    let mut r1 =
+        ResultSheet::new(AnalysisSpec::new("fit-1", "xy-ov", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).unwrap()).unwrap();
+    r1.status = ResultStatus::UpToDate;
+    r1.observation_accounting = Some(ObservationAccounting::new(ObservationAccountingKind::Regression, 6));
+
+    let mut r2 =
+        ResultSheet::new(AnalysisSpec::new("fit-2", "xy-ov", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).unwrap()).unwrap();
+    r2.status = ResultStatus::UpToDate;
+    r2.frozen = true;
+    r2.observation_accounting =
+        Some(ObservationAccounting { omitted_out_of_range: 2, ..ObservationAccounting::new(ObservationAccountingKind::Regression, 4) });
+
+    doc.add_result_sheet(r1).unwrap();
+    doc.add_result_sheet(r2).unwrap();
+
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-two-fits"), &ds).unwrap();
+    gs.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+        result_sheet_id: SheetId::new("fit-1"),
+        sample_segments: 256,
+        show_confidence_band: false,
+        show_prediction_band: false,
+        shaded_ribbon: false,
+    });
+    let mut s2 = gs.spec.series[0].clone();
+    s2.regression_overlay = Some(RegressionOverlaySpec {
+        result_sheet_id: SheetId::new("fit-2"),
+        sample_segments: 256,
+        show_confidence_band: false,
+        show_prediction_band: false,
+        shaded_ribbon: false,
+    });
+    gs.spec.series.push(s2);
+
+    let memberships = resolve_graph_fit_memberships(&gs, &doc);
+    assert_eq!(memberships.len(), 2, "two distinct fits on one selection must not collapse into one count");
+    assert_eq!(memberships[0].result_sheet_id, Some(SheetId::new("fit-1")));
+    assert_eq!(memberships[0].result_state, MembershipResultState::Current);
+    assert_eq!(memberships[0].accounting.map(|a| a.analyzed), Some(6));
+    assert_eq!(memberships[0].counting_unit, CountingUnit::FittedObservations);
+    assert_eq!(memberships[0].identities, MembershipIdentityState::Unavailable);
+    assert_eq!(memberships[1].result_sheet_id, Some(SheetId::new("fit-2")));
+    assert_eq!(memberships[1].result_state, MembershipResultState::FrozenSnapshot);
+    assert_eq!(memberships[1].accounting.map(|a| (a.analyzed, a.omitted_out_of_range)), Some((4, 2)));
+}

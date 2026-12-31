@@ -376,12 +376,7 @@ fn collect_ds_active_point_sources(ds: &DataSheet, col_idx: usize, include_repli
 }
 
 fn is_ds_pre_summarized(ds: &DataSheet) -> bool {
-    match &ds.archetype {
-        TableArchetype::Column(col) => col.subcolumn_mode.is_pre_summarized(),
-        TableArchetype::Grouped(g) => g.subcolumn_mode.is_pre_summarized(),
-        TableArchetype::Xy(xy) => xy.y_subcolumn_mode.is_pre_summarized(),
-        _ => false,
-    }
+    curvebook_doc::table_is_summary_only(ds)
 }
 
 fn collect_ds_active_values_with_sources(ds: &DataSheet, col_idx: usize) -> (Vec<(f64, SourceCellId)>, String) {
