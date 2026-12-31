@@ -567,6 +567,52 @@ pub(crate) fn describe_multiple_row_tests(s: &MultipleRowTestsSpec, res: &Result
         (LognormalRowTestMode::None, false, false, false) => "Welch's unpaired t-tests without assuming equal SD",
     };
     let mut runs = vec![plain(format!("Row-wise two-group comparisons were evaluated using {family}. "))];
+    let is_lognormal = s.lognormal_mode != LognormalRowTestMode::None;
+    let cmp_tab = res.is_computed_readable().then(|| res.tabs.iter().find(|t| t.id == "multiple-row-comparisons")).flatten();
+    let dir_label =
+        cmp_tab.and_then(|t| t.column_headers.get(2)).and_then(|h| h.rsplit_once('(').and_then(|(_, rest)| rest.strip_suffix(')'))).map_or_else(
+            || match (is_lognormal, s.effective_difference_direction().is_reversed()) {
+                (true, true) => String::from("B / A"),
+                (true, false) => String::from("A / B"),
+                (false, true) => String::from("B - A"),
+                (false, false) => String::from("A - B"),
+            },
+            str::to_owned,
+        );
+    let conf_pct = format_exact_float(res.analysis.confidence_level.percent());
+    if !s.nonparametric {
+        let (quantity_desc, se_desc) =
+            if is_lognormal { ("geometric mean ratio", "SE of log difference") } else { ("difference", "standard error (SE)") };
+        let adj_clause = match s.multiplicity.method {
+            MultiplicityMethod::None | MultiplicityMethod::FisherLsd => String::from("separately from unadjusted raw P values"),
+            m if m.is_fdr() => String::from("separately from FDR-adjusted q values"),
+            _ => String::from("separately from multiplicity-adjusted P values"),
+        };
+        let method_cite = match (is_lognormal, effective_paired, s.assume_equal_sd) {
+            (false, false, false) => " (Welch 1947)",
+            _ => "",
+        };
+        runs.push(plain(format!(
+            "Each eligible row reports its {quantity_desc} ({dir_label}), {se_desc}, and marginal (single-row unadjusted) {conf_pct}% confidence interval {adj_clause}{method_cite}. "
+        )));
+    } else {
+        runs.push(plain(format!("Contrasts are reported in the {dir_label} direction. ")));
+    }
+    if res.is_computed_readable()
+        && let Some(sum_tab) = res.tabs.iter().find(|t| t.id == "multiple-row-summary")
+    {
+        let get_cnt = |lbl: &str| {
+            sum_tab.row_labels.iter().position(|r| r == lbl).and_then(|idx| sum_tab.rows.get(idx)).and_then(|row| row.first()).and_then(|c| match c {
+                ResultCell::Integer(n) => Some(*n),
+                _ => None,
+            })
+        };
+        if let (Some(planned), Some(estimable), Some(tested), Some(skipped)) =
+            (get_cnt("Rows planned"), get_cnt("Rows estimable"), get_cnt("Rows tested"), get_cnt("Rows skipped"))
+        {
+            runs.push(plain(format!("Row counts: {planned} planned, {estimable} estimable, {tested} tested, {skipped} skipped. ")));
+        }
+    }
     runs.extend(describe_non_anova_multiplicity_runs(
         &s.multiplicity,
         "Multiple comparisons across rows used no post-hoc multiplicity correction (unadjusted raw P values).",
@@ -686,5 +732,122 @@ mod direction_reference_tests {
         let rs = ResultSheet::new(spec).unwrap();
         let text = two_group_tail_text(&tg, &rs, Some(&ds));
         assert!(text.contains("mean(Treated) - mean(Vehicle) > 0"), "expected swapped real group names in: {text}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, MultipleRowTestsSpec, ResultSheet, ResultTab, ResultTabKind};
+
+    use super::*;
+
+    fn render_blocks_plain(blocks: &[ReportBlock]) -> String {
+        blocks
+            .iter()
+            .filter_map(|b| match b {
+                ReportBlock::Paragraph(runs) => Some(
+                    runs.iter()
+                        .map(|r| match r {
+                            TextRun::Plain(s) | TextRun::Bold(s) | TextRun::Code(s) => s.as_str(),
+                            TextRun::Math { plain, .. } => plain.as_str(),
+                        })
+                        .collect::<String>(),
+                ),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn describe_multiple_row_tests_matches_actual_test_scale_correction_and_group_names() {
+        // Student unpaired with Bonferroni: must NOT cite Welch 1947 or Benjamini & Hochberg 1995.
+        let spec_s = MultipleRowTestsSpec {
+            assume_equal_sd: true,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Bonferroni, ..MultiplicitySpec::default() },
+            ..MultipleRowTestsSpec::default()
+        };
+        let aspec_s = AnalysisSpec::new("r1", "d1", AnalysisKind::MultipleRowTTests(spec_s.clone())).expect("spec");
+        let mut res_s = ResultSheet::new(aspec_s).expect("res");
+        res_s.status = ResultStatus::UpToDate;
+        res_s.tabs.push(ResultTab {
+            id: String::from("multiple-row-comparisons"),
+            title: String::from("Multiple Row-Wise Comparisons"),
+            kind: ResultTabKind::MultipleComparisons,
+            column_headers: vec![String::from("Mean (Ctrl)"), String::from("Mean (Drug)"), String::from("Difference (Ctrl - Drug)")],
+            row_labels: Vec::new(),
+            rows: Vec::new(),
+            footnotes: Vec::new(),
+        });
+        let txt_s = render_blocks_plain(&describe_multiple_row_tests(&spec_s, &res_s));
+        assert!(txt_s.contains("unpaired Student's t-tests"), "{txt_s}");
+        assert!(txt_s.contains("Ctrl - Drug"), "{txt_s}");
+        assert!(txt_s.contains("multiplicity-adjusted P values"), "{txt_s}");
+        assert!(!txt_s.contains("Welch 1947"), "{txt_s}");
+        assert!(!txt_s.contains("Benjamini & Hochberg"), "{txt_s}");
+
+        // Ratio paired with no multiplicity correction.
+        let spec_r = MultipleRowTestsSpec {
+            lognormal_mode: LognormalRowTestMode::RatioPaired,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::None, ..MultiplicitySpec::default() },
+            ..MultipleRowTestsSpec::default()
+        };
+        let aspec_r = AnalysisSpec::new("r2", "d1", AnalysisKind::MultipleRowTTests(spec_r.clone())).expect("spec");
+        let mut res_r = ResultSheet::new(aspec_r).expect("res");
+        res_r.status = ResultStatus::UpToDate;
+        res_r.tabs.push(ResultTab {
+            id: String::from("multiple-row-comparisons"),
+            title: String::from("Multiple Row-Wise Comparisons"),
+            kind: ResultTabKind::MultipleComparisons,
+            column_headers: vec![String::from("Geo. Mean (Pre)"), String::from("Geo. Mean (Post)"), String::from("Geo. Mean Ratio (Pre / Post)")],
+            row_labels: Vec::new(),
+            rows: Vec::new(),
+            footnotes: Vec::new(),
+        });
+        let txt_r = render_blocks_plain(&describe_multiple_row_tests(&spec_r, &res_r));
+        assert!(txt_r.contains("ratio paired t-tests"), "{txt_r}");
+        assert!(txt_r.contains("Pre / Post"), "{txt_r}");
+        assert!(txt_r.contains("SE of log difference"), "{txt_r}");
+        assert!(txt_r.contains("unadjusted raw P values"), "{txt_r}");
+        assert!(!txt_r.contains("Welch 1947"), "{txt_r}");
+        assert!(!txt_r.contains("Benjamini & Hochberg"), "{txt_r}");
+    }
+
+    #[test]
+    fn multiple_row_report_states_se_marginal_ci_direction_and_counts() -> Result<(), Box<dyn std::error::Error>> {
+        let mr = MultipleRowTestsSpec { difference_direction: Some(curvebook_doc::DifferenceDirection::SecondMinusFirst), ..Default::default() };
+        let mut spec = AnalysisSpec::new("r-mr", "d-mr", AnalysisKind::MultipleRowTTests(mr.clone()))?;
+        spec.confidence_level = curvebook_math::ConfidenceLevel::new(99.9)?;
+        let mut rs = ResultSheet::new(spec)?;
+        rs.status = ResultStatus::UpToDate;
+        rs.tabs.push(ResultTab {
+            id: String::from("multiple-row-summary"),
+            title: String::from("Summary"),
+            kind: ResultTabKind::MainSummary,
+            column_headers: vec![String::from("Value")],
+            row_labels: ["Rows planned", "Rows estimable", "Rows tested", "Rows skipped"].into_iter().map(String::from).collect(),
+            rows: vec![vec![ResultCell::Integer(10)], vec![ResultCell::Integer(8)], vec![ResultCell::Integer(8)], vec![ResultCell::Integer(2)]],
+            footnotes: Vec::new(),
+        });
+        let txt = describe_multiple_row_tests(&mr, &rs)
+            .iter()
+            .filter_map(|b| match b {
+                ReportBlock::Paragraph(runs) => Some(
+                    runs.iter()
+                        .map(|r| match r {
+                            TextRun::Plain(s) | TextRun::Bold(s) | TextRun::Code(s) => s.as_str(),
+                            TextRun::Math { plain, .. } => plain.as_str(),
+                        })
+                        .collect::<String>(),
+                ),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(txt.contains("B - A"), "{txt}");
+        assert!(txt.contains("standard error (SE)"), "{txt}");
+        assert!(txt.contains("marginal (single-row unadjusted) 99.9%"), "{txt}");
+        assert!(txt.contains("10 planned, 8 estimable, 8 tested, 2 skipped"), "{txt}");
+        Ok(())
     }
 }
