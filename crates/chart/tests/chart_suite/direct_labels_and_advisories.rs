@@ -443,11 +443,19 @@ fn hidden_bar_baseline_preserves_manual_10_60_frame_and_separates_advisory_from_
     use curvebook_chart::xy::{hidden_bar_baseline, resolve_bar_baseline, resolve_quantity_baseline};
     use curvebook_doc::{StudyDeclaration, StudyNormalizationBasis};
 
-    // 1. Only Reference / Denominator qualify as declared ratios (never free-text Custom or label).
+    // 1. Only non-percent Reference qualifies as a declared ratio (never Denominator, % of control, Custom, or bare label).
     assert!(ratio_study_declaration().is_declared_ratio());
     assert!(
-        StudyDeclaration {
+        !StudyDeclaration {
             normalization_basis: Some(StudyNormalizationBasis::Denominator { source: curvebook_doc::StudySourceRef::Column { col: 0 } }),
+            ..StudyDeclaration::default()
+        }
+        .is_declared_ratio()
+    );
+    assert!(
+        !StudyDeclaration {
+            units: Some(String::from("% of control")),
+            normalization_basis: Some(StudyNormalizationBasis::Reference { source: curvebook_doc::StudySourceRef::Column { col: 0 } }),
             ..StudyDeclaration::default()
         }
         .is_declared_ratio()
@@ -482,6 +490,47 @@ fn hidden_bar_baseline_preserves_manual_10_60_frame_and_separates_advisory_from_
     gr_dismissed.spec.dismissed_advisories.push(ADVISORY_HIDDEN_BAR_BASELINE.to_owned());
     let sc_dismissed = compile_graph(&gr_dismissed, &doc_amt).expect("compile dismissed");
     assert!(!sc_dismissed.warnings.iter().any(|w| w.code == ADVISORY_HIDDEN_BAR_BASELINE));
+
+    // VP3.2 + F2.11: Linear-axis explicitly declared ratio anchors at 1; Denominator and % of control anchor at 0;
+    // LegacyV1 filled-area XY graph keeps its stored/data Y range instead of pulling down to 0 or 1.
+    let (doc_ratio, mut gr_ratio) = make_column_bar_doc(&[1.4, 2.0, 2.8], Some(ratio_study_declaration()));
+    gr_ratio.spec.y_axis = AxisSpec::linear("Fold change");
+    let sc_ratio = compile_graph(&gr_ratio, &doc_ratio).expect("compile linear ratio bar");
+    assert!(
+        sc_ratio
+            .primitives
+            .iter()
+            .any(|p| matches!(p, curvebook_chart::ScenePrimitive::Text(t) if t.rich.plain_text() == "1" || t.rich.plain_text() == "1.0")),
+        "linear-axis declared ratio bar should include baseline tick 1"
+    );
+    let mut xy_area = curvebook_doc::XyTable::new(SubcolumnMode::Single, 1, 3).expect("xy");
+    for (r, (x, y)) in [(1.0, 10.0), (2.0, 12.0), (3.0, 14.0)].into_iter().enumerate() {
+        xy_area.x_cells[r][0] = Cell::number(x);
+        xy_area.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let mut doc_area = ProjectDocument::default();
+    let ds_area = DataSheet::new(SheetId::new("xy-area"), "Area", TableArchetype::Xy(xy_area)).expect("ds");
+    let mut gr_area = GraphSheet::new_uninitialized_for_data(SheetId::new("g-area"), &ds_area).expect("gr");
+    gr_area.spec.figure_style.profile = curvebook_doc::FigureStyleProfile::LegacyV1;
+    gr_area.spec.series[0].gdo = curvebook_doc::GraphicalDataObject::ScatterAndLine {
+        marker: None,
+        line: Some(ConnectingLineStyle {
+            kind: LineConnectionKind::PointToPoint,
+            color: curvebook_palette::Rgba8::rgb(10, 20, 30),
+            stroke_width_pt: 1.0,
+            dash_style: LineDashStyle::Solid,
+        }),
+        area_fill: Some(curvebook_doc::AreaFillSpec { fill_color: curvebook_palette::Rgba8::rgba(10, 20, 30, 80), baseline_y: 0.0 }),
+        replicate_lines: curvebook_doc::ReplicateLineMode::default(),
+    };
+    doc_area.add_data_sheet(ds_area).expect("add");
+    doc_area.add_graph_sheet(gr_area.clone()).expect("add");
+    let sc_area = compile_graph(&gr_area, &doc_area).expect("compile legacy area");
+    let area_has_zero_tick = sc_area
+        .primitives
+        .iter()
+        .any(|p| matches!(p, curvebook_chart::ScenePrimitive::Text(t) if t.rich.plain_text() == "0" && t.anchor_pt.x < sc_area.plot_rect_pt.x));
+    assert!(!area_has_zero_tick, "LegacyV1 area graph must preserve its Y range instead of anchoring to 0");
 
     // 3. Declared ratio bars: manual 2-10 hides baseline 1; manual 0.5-4.0 shows baseline 1 cleanly.
     let (doc_ratio, mut gr_ratio) = make_column_bar_doc(&[1.5, 2.5, 3.0], Some(ratio_study_declaration()));

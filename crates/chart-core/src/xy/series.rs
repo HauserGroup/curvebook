@@ -139,6 +139,7 @@ pub fn compile_xy_graph_with_options_and_typography(
     );
     let fit_summary_w =
         crate::fit_summary::reserved_adjacent_fit_summary_width_pt(graph, doc, scene.width_pt, has_y2, &options.fit_summary, typography);
+    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let (x_vals, mut y_vals, mut y2_vals) = collect_xy_domain_values(&graph.spec, &extracted);
     let mut has_bar_y = false;
     let mut has_bar_y2 = false;
@@ -149,7 +150,7 @@ pub fn compile_xy_graph_with_options_and_typography(
         let ratio = crate::xy::sheet_declares_ratio(doc, &s.source_sheet_id);
         let anchor_opt = match &s.gdo {
             GraphicalDataObject::BarWithReplicates { .. } => Some(if ratio { 1.0 } else { 0.0 }),
-            GraphicalDataObject::ScatterAndLine { area_fill: Some(af), .. } => {
+            GraphicalDataObject::ScatterAndLine { area_fill: Some(af), .. } if !legacy_v1 => {
                 if af.baseline_y == 0.0 {
                     Some(if ratio { 1.0 } else { 0.0 })
                 } else {
@@ -174,7 +175,6 @@ pub fn compile_xy_graph_with_options_and_typography(
     }
     let y_headroom = crate::scales::DEFAULT_AUTORANGE_HEADROOM.default_xy_top_headroom_frac;
 
-    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, 0.0);
     let y_preview_axis = SegmentedAxis::build_with_legacy_v1_mode(
         &graph.spec.y_axis,

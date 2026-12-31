@@ -256,12 +256,22 @@ impl StudyDeclaration {
             && self.normalization_basis.is_none()
     }
 
-    /// True when the study explicitly declares a ratio/relative normalization basis
-    /// ([`StudyNormalizationBasis::Reference`] or [`StudyNormalizationBasis::Denominator`]).
-    /// Free-text [`StudyNormalizationBasis::Custom`] and quantity labels are never guessed as ratios.
+    /// True when the study explicitly declares a non-percent ratio/fold-change normalization basis
+    /// ([`StudyNormalizationBasis::Reference`] without percent units/label).
+    /// [`StudyNormalizationBasis::Denominator`] (e.g. amount per mg protein), percent-of-control,
+    /// free-text [`StudyNormalizationBasis::Custom`], and bare quantity labels never anchor at 1.
     #[must_use]
-    pub const fn is_declared_ratio(&self) -> bool {
-        matches!(self.normalization_basis, Some(StudyNormalizationBasis::Reference { .. } | StudyNormalizationBasis::Denominator { .. }))
+    pub fn is_declared_ratio(&self) -> bool {
+        let is_percent = |s: &str| {
+            let lower = s.to_ascii_lowercase();
+            lower.contains('%') || lower.contains("percent") || lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|tok| tok == "pct")
+        };
+        if !matches!(self.normalization_basis, Some(StudyNormalizationBasis::Reference { .. })) {
+            return false;
+        }
+        let units_pct = self.units.as_deref().is_some_and(is_percent);
+        let label_pct = self.quantity_label.as_deref().is_some_and(is_percent);
+        !units_pct && !label_pct
     }
 
     /// Validate string bounds and sheet identifiers across all declared bindings.

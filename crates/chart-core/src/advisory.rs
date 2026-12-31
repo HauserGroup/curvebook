@@ -893,7 +893,7 @@ fn check_hidden_bar_baseline(spec: &GraphSpec, doc: &ProjectDocument) -> Option<
         return Some(ChartWarning::advisory(
             ADVISORY_HIDDEN_BAR_BASELINE,
             format!("{subject} uses a logarithmic axis without declared ratio semantics, hiding baseline 0"),
-            "Use individual dot or strip plots for log-scale amounts, declare a ratio normalization basis (baseline 1), or use a linear axis starting at 0.",
+            "Use individual dot or strip plots for log-scale amounts, declare a fold-change/reference ratio basis (baseline 1), or use a linear axis starting at 0.",
         ));
     }
     let baseline_label = if baseline == 1.0 { "1 (ratio baseline)" } else { "0" };
