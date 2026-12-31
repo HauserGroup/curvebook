@@ -129,19 +129,48 @@ pub(super) fn render_live_sidebar(
     let refused = state.effect_input_errors.values().next().map(String::as_str);
     if let Some(res) = pw.result.as_ref().filter(|_| refused.is_none()) {
         let planned_power_lbl = localized_planned_power_label(locale, res);
-        for (lbl, val) in [
-            (tr(locale, "pw.readout.required_n_group"), res.n_per_group.to_string()),
-            (tr(locale, "pw.readout.total_n"), res.total_n.to_string()),
-            (planned_power_lbl.as_str(), crate::grid_view::localize_decimal_str(format!("{:.1}%", res.achieved_power * 100.0), preset)),
-            (tr(locale, "pw.readout.std_effect"), crate::grid_view::localize_decimal_str(format!("{:.3}", res.effect_size), preset)),
-            (tr(locale, "pw.readout.critical_threshold"), crate::grid_view::localize_decimal_str(format!("{:.3}", res.critical_value), preset)),
-        ] {
-            form.ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(lbl).small().color(tokens.text_muted));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(val).small().strong().color(tokens.text_strong));
-                });
-            });
+        let mut rows: Vec<(&str, &str, String)> = Vec::with_capacity(6);
+        if let Some(n2) = res.n_group2
+            && n2 != res.n_per_group
+        {
+            rows.push(("power.readout.n_group1", tr(locale, "pw.readout.required_n_group1"), res.n_per_group.to_string()));
+            rows.push(("power.readout.n_group2", tr(locale, "pw.readout.required_n_group2"), n2.to_string()));
+        } else {
+            rows.push(("power.readout.n_group", tr(locale, "pw.readout.required_n_group"), res.n_per_group.to_string()));
+        }
+        rows.push(("power.readout.total_n", tr(locale, "pw.readout.total_n"), res.total_n.to_string()));
+        rows.push((
+            "power.readout.planned_power",
+            planned_power_lbl.as_str(),
+            crate::grid_view::localize_decimal_str(format!("{:.1}%", res.achieved_power * 100.0), preset),
+        ));
+        rows.push((
+            "power.readout.std_effect",
+            tr(locale, "pw.readout.std_effect"),
+            crate::grid_view::localize_decimal_str(format!("{:.3}", res.effect_size), preset),
+        ));
+        rows.push((
+            "power.readout.critical_threshold",
+            tr(locale, "pw.readout.critical_threshold"),
+            crate::grid_view::localize_decimal_str(format!("{:.3}", res.critical_value), preset),
+        ));
+        for (wid, lbl, val) in rows {
+            let val_resp = form
+                .ui
+                .horizontal(|ui| {
+                    ui.label(egui::RichText::new(lbl).small().color(tokens.text_muted));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let resp = ui.label(egui::RichText::new(&val).small().strong().color(tokens.text_strong));
+                        let val_a11y = format!("{lbl}: {val}");
+                        let ak_lbl = val_a11y.clone();
+                        resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, val_a11y.clone()));
+                        ui.ctx().accesskit_node_builder(resp.id, |node| node.set_label(ak_lbl));
+                        resp
+                    })
+                    .inner
+                })
+                .inner;
+            form.record_if_visible(&val_resp, crate::egui_shell::FrameInspectEntryInput::new(wid, "label", lbl).value(Some(serde_json::json!(val))));
         }
         render_sidebar_retrodesign_readout(&mut form, res, preset);
     } else if let Some(prompt) = pw.awaiting_effect_prompt().filter(|_| refused.is_none()) {

@@ -155,3 +155,52 @@ fn one_sided_logrank_detectable_effect_handles_target_power_le_alpha() {
         }
     }
 }
+
+#[test]
+fn pooled_unpaired_t_unequal_allocation_matches_r_oracle_and_guards_extremes() {
+    use curvebook_stats_core::error::StatsError;
+
+    // Independent R oracle: two-sided alpha = 0.05, power = 0.80, mean_diff = 5, pooled SD = 10 (d = 0.5).
+    // Note: r = 0.5 rounds ceil(n1_cont) = 96, n2 = 48 (symmetric with r = 2.0 -> 48, 96), matching R's exact power for (96, 48).
+    for (ratio, exp_n1, exp_n2, exp_total, exp_power) in [
+        (1.0, 64_usize, 64_usize, 128_usize, 0.801_459_557_922_327_f64),
+        (2.0, 48, 96, 144, 0.802_139_549_667_809),
+        (3.0, 43, 129, 172, 0.806_046_091_345_258),
+        (0.5, 96, 48, 144, 0.802_139_549_667_809),
+    ] {
+        let req = PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+            .with_alpha(0.05)
+            .with_target_power(0.80)
+            .with_allocation_ratio(ratio)
+            .with_effect(PowerEffectSpec::MeanDiffAndSd { mean_diff: 5.0, sd: 10.0, sd_group2: None, within_pair_correlation: None });
+        let res = solve_power(&req).expect("valid pooled-SD allocation ratio");
+        assert_eq!(res.n_per_group, exp_n1, "r={ratio} n1");
+        assert_eq!(res.n_group2, Some(exp_n2), "r={ratio} n2");
+        assert_eq!(res.total_n, exp_total, "r={ratio} total");
+        assert!((res.achieved_power - exp_power).abs() < 1e-10, "r={ratio} achieved_power={} expected={exp_power}", res.achieved_power);
+    }
+
+    // Extreme allocation ratios (r < 0.05 or r > 20) keep both arms >= 2 so df >= 2.
+    for ratio in [0.02_f64, 50.0] {
+        let req = PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+            .with_alpha(0.05)
+            .with_target_power(0.80)
+            .with_allocation_ratio(ratio)
+            .with_effect(PowerEffectSpec::MeanDiffAndSd { mean_diff: 5.0, sd: 1.0, sd_group2: None, within_pair_correlation: None });
+        let res = solve_power(&req).expect("extreme allocation ratio succeeds with n1, n2 >= 2");
+        let n2 = res.n_group2.expect("unpaired t reports n2");
+        assert!(res.n_per_group >= 2, "r={ratio} must keep n1 >= 2, got {}", res.n_per_group);
+        assert!(n2 >= 2, "r={ratio} must keep n2 >= 2, got {n2}");
+        assert!(res.n_per_group + n2 - 2 >= 2, "r={ratio} must keep df >= 2");
+        assert!(res.achieved_power >= 0.80 - 1e-12, "r={ratio} power={}", res.achieved_power);
+    }
+
+    // Degenerate allocation ratios must return typed InvalidParameter errors.
+    for bad_ratio in [0.0_f64, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let req = PowerAnalysisRequest::unpaired_t(0.5, 0.05, 0.80).with_allocation_ratio(bad_ratio);
+        assert!(
+            matches!(solve_power(&req), Err(StatsError::InvalidParameter { name: "allocation_ratio", .. })),
+            "expected InvalidParameter for r={bad_ratio}"
+        );
+    }
+}

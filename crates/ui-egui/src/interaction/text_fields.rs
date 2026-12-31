@@ -2,7 +2,7 @@ use curvebook_doc::SheetId;
 use curvebook_math::SafeClamp;
 
 use crate::UiApp;
-use crate::egui_shell::power_studio::apply_typed_effect_value;
+use crate::egui_shell::power_studio::{apply_typed_allocation_ratio, apply_typed_effect_value};
 use crate::error::UiError;
 use crate::grid_view::parse_localized_number_input;
 use crate::power_wizard::PowerField;
@@ -62,6 +62,7 @@ const TEXT_WIDGET_FIELDS: &[TextWidgetFieldSpec] = &[
     TextWidgetFieldSpec::workspace("fit.wr.x_min", false, false),
     TextWidgetFieldSpec::workspace("fit.wr.x_max", false, false),
     // Modal textboxes (cleared on dialog close)
+    TextWidgetFieldSpec::modal("power.design.allocation_ratio"),
     TextWidgetFieldSpec::modal("power.standardized_effect"),
     TextWidgetFieldSpec::modal("power.within_pair_correlation"),
     TextWidgetFieldSpec::modal("power.alpha"),
@@ -536,6 +537,22 @@ pub fn sync_edit_params_text_buffers(app: &mut UiApp) {
 
 fn sync_power_or_format_points_text_field(app: &mut UiApp, fid: &str, text: &str) -> bool {
     match fid {
+        "power.design.allocation_ratio" => {
+            let preset = app.locale_preset.clone();
+            let pw = &mut app.canvas_dialogs.power_wizard;
+            let outcome = apply_typed_allocation_ratio(pw, text, &preset);
+            let _ = pw.recalculate();
+            let errors = &mut app.egui_views.power_studio.effect_input_errors;
+            match outcome {
+                Ok(()) => {
+                    errors.remove("power.design.allocation_ratio");
+                }
+                Err(reason) => {
+                    errors.insert("power.design.allocation_ratio".to_owned(), reason);
+                }
+            }
+            true
+        }
         "power.standardized_effect" => {
             sync_power_effect_field(app, PowerField::StandardizedEffect, text);
             true

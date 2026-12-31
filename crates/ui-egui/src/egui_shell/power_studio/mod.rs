@@ -25,8 +25,8 @@ use super::ui_kit::ModalShellSpec;
 use super::unit_spinners::{ScrubUnitFieldState, ScrubUnitKind};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
-pub(crate) use inputs::apply_typed_effect_value;
 pub use inputs::sync_anova_group_means;
+pub(crate) use inputs::{apply_typed_allocation_ratio, apply_typed_effect_value};
 pub use results::build_narrative_paragraph;
 
 use results::render_stage4_results;
@@ -201,7 +201,9 @@ pub fn render_power_studio_modal(
         evaluate_dialog_button(&app.canvas_dialogs, app.document(), "next").unwrap_or_else(ControlEnablement::enabled)
     };
     let can_next = match first_effect_err.as_ref() {
-        Some(err) if pw.stage == PowerWizardStage::EffectSize && can_next_base.enabled => ControlEnablement::disabled(err.clone()),
+        Some(err) if matches!(pw.stage, PowerWizardStage::ExperimentDesign | PowerWizardStage::EffectSize) && can_next_base.enabled => {
+            ControlEnablement::disabled(err.clone())
+        }
         _ => can_next_base,
     };
     let can_back = if is_edit_mode {

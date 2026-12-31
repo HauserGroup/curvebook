@@ -90,7 +90,10 @@ pub(super) fn min_integer_n_for_context(ctx: &ResolvedContext, n2_explicit: Opti
             CorrelationPowerMethod::FisherZ | CorrelationPowerMethod::FisherZWithTCrit => 4,
         }),
         PowerTestFamily::TwoSampleUnpairedT => {
-            if matches!(&ctx.effect, ResolvedEffect::UnpairedT { welch_sds: Some(_), .. }) {
+            if matches!(&ctx.effect, ResolvedEffect::UnpairedT { welch_sds: Some(_), .. })
+                || ctx.allocation_ratio < 0.05
+                || ctx.allocation_ratio > 20.0
+            {
                 return Ok(2);
             }
             let n2_at_one = match n2_explicit.or(ctx.fixed_n2) {
@@ -117,23 +120,23 @@ pub(super) fn min_curve_integer_n(ctx: &ResolvedContext) -> Result<usize, StatsE
                 };
                 return Ok(base.max(need));
             }
-            let need = match &ctx.effect {
-                ResolvedEffect::UnpairedT { welch_sds: Some(_), .. } => {
-                    let start = (MIN_WELCH_CONTINUOUS_N / ctx.allocation_ratio).ceil().max(MIN_WELCH_CONTINUOUS_N);
-                    let mut n = f64_to_checked_usize("sample_size", start)?;
-                    while (n as f64) * ctx.allocation_ratio < MIN_WELCH_CONTINUOUS_N {
-                        n = n.checked_add(1).ok_or(StatsError::InvalidParameter { name: "sample_size", value: f64::INFINITY })?;
-                    }
-                    n
+            let require_pair = matches!(&ctx.effect, ResolvedEffect::UnpairedT { welch_sds: Some(_), .. })
+                || ctx.allocation_ratio < 0.05
+                || ctx.allocation_ratio > 20.0;
+            let need = if require_pair {
+                let start = (MIN_WELCH_CONTINUOUS_N / ctx.allocation_ratio).ceil().max(MIN_WELCH_CONTINUOUS_N);
+                let mut n = f64_to_checked_usize("sample_size", start)?;
+                while (n as f64) * ctx.allocation_ratio < MIN_WELCH_CONTINUOUS_N {
+                    n = n.checked_add(1).ok_or(StatsError::InvalidParameter { name: "sample_size", value: f64::INFINITY })?;
                 }
-                _ => {
-                    let start = (1.0 / ctx.allocation_ratio).max(2.25 / (1.0 + ctx.allocation_ratio)).ceil().max(1.0);
-                    let mut n = f64_to_checked_usize("sample_size", start)?;
-                    while (n as f64) * ctx.allocation_ratio < 1.0 || (n as f64) + (n as f64) * ctx.allocation_ratio - 2.0 <= 0.0 {
-                        n = n.checked_add(1).ok_or(StatsError::InvalidParameter { name: "sample_size", value: f64::INFINITY })?;
-                    }
-                    n
+                n
+            } else {
+                let start = (1.0 / ctx.allocation_ratio).max(2.25 / (1.0 + ctx.allocation_ratio)).ceil().max(1.0);
+                let mut n = f64_to_checked_usize("sample_size", start)?;
+                while (n as f64) * ctx.allocation_ratio < 1.0 || (n as f64) + (n as f64) * ctx.allocation_ratio - 2.0 <= 0.0 {
+                    n = n.checked_add(1).ok_or(StatsError::InvalidParameter { name: "sample_size", value: f64::INFINITY })?;
                 }
+                n
             };
             Ok(base.max(need))
         }
