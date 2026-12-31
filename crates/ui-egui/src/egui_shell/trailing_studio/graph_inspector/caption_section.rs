@@ -122,6 +122,9 @@ fn live_linked_clause_values(doc: &ProjectDocument, gs: &GraphSheet) -> Option<B
             CaptionClause::OmissionReconciliation { .. } => {
                 map.insert(format!("reconciliation:{primary_id}"), render_clause_english(clause));
             }
+            CaptionClause::DispersionRule { .. } => {
+                map.insert(format!("dispersion_rule:{primary_id}"), render_clause_english(clause));
+            }
         }
     }
     Some(map)

@@ -189,6 +189,17 @@ pub(crate) fn extract_live_caption_entries(doc: &ProjectDocument, graph: &GraphS
                     required_qualification: false,
                 });
             }
+            CaptionClause::DispersionRule { label } => {
+                entries.push(ResolvedCaptionEntry {
+                    clause_key: format!("dispersion_rule:{primary_id}"),
+                    binding: CaptionBindingTarget::Graph { sheet_id: graph.id.clone() },
+                    group_label: None,
+                    typed_value: label.clone(),
+                    unit: None,
+                    rendered_english: curvebook_chart::render_clause_english(clause),
+                    required_qualification: true,
+                });
+            }
         }
     }
     entries
