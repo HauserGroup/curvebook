@@ -26,15 +26,17 @@ const BM_DEFAULT_PERMS: u32 = 10_000;
 
 pub(super) fn alternative_selector_labels(
     method: TwoGroupMethod,
+    direction: curvebook_doc::DifferenceDirection,
 ) -> (&'static str, &'static str, &'static str, &'static str, &'static str, &'static str) {
+    let swapped = matches!(direction, curvebook_doc::DifferenceDirection::SecondMinusFirst);
     match method {
         TwoGroupMethod::BrunnerMunzel => (
             "edit.tg.bm_alt.two_sided",
             "Two-sided (p \u{2260} 0.5)",
             "edit.tg.bm_alt.greater",
-            "Greater (B > A)",
+            if swapped { "Greater (A > B)" } else { "Greater (B > A)" },
             "edit.tg.bm_alt.less",
-            "Less (B < A)",
+            if swapped { "Less (A < B)" } else { "Less (B < A)" },
         ),
         TwoGroupMethod::OneSampleRatioT { .. } => (
             "edit.tg.alt.two_sided",
@@ -60,6 +62,9 @@ pub(super) fn alternative_selector_labels(
             "edit.tg.alt.less",
             "Less (median < hyp.)",
         ),
+        _ if swapped => {
+            ("edit.tg.alt.two_sided", "Two-sided (B \u{2260} A)", "edit.tg.alt.greater", "Greater (B > A)", "edit.tg.alt.less", "Less (B < A)")
+        }
         _ => ("edit.tg.alt.two_sided", "Two-sided (A \u{2260} B)", "edit.tg.alt.greater", "Greater (A > B)", "edit.tg.alt.less", "Less (A < B)"),
     }
 }

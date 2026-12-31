@@ -35,10 +35,50 @@ fn brunner_munzel_permutation_info(res: &ResultSheet) -> Option<(bool, u64, Opti
     }
 }
 
-fn two_group_tail_text(s: &TwoGroupSpec) -> String {
+fn resolve_two_group_labels(s: &TwoGroupSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> (String, String) {
+    let (a, b) = if let (Some(ds), Some(g)) = (source_ds, s.mv_group_column) {
+        let mut levels = Vec::new();
+        if let TableArchetype::MultipleVariables(mv) = &ds.archetype
+            && let Some(var) = mv.variables.get(g)
+        {
+            for lvl in var.ordered_levels() {
+                if lvl.included_count > 0 {
+                    levels.push(lvl.level);
+                }
+            }
+        }
+        if levels.len() >= 2 { (levels[0].clone(), levels[1].clone()) } else { (String::from("A"), String::from("B")) }
+    } else if let Some(ds) = source_ds {
+        let sel = &res.analysis.selected_data_sets;
+        let idx0 = sel.first().copied().unwrap_or(0);
+        let idx1 = sel.get(1).copied().unwrap_or(1);
+        let t0 = match &ds.archetype {
+            TableArchetype::Column(c) => c.data_sets.get(idx0).map(|d| d.title.trim().to_owned()),
+            _ => None,
+        }
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| String::from("A"));
+        let t1 = match &ds.archetype {
+            TableArchetype::Column(c) => c.data_sets.get(idx1).map(|d| d.title.trim().to_owned()),
+            _ => None,
+        }
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| String::from("B"));
+        (t0, t1)
+    } else {
+        (String::from("A"), String::from("B"))
+    };
+    match s.effective_difference_direction() {
+        curvebook_doc::DifferenceDirection::FirstMinusSecond => (a, b),
+        curvebook_doc::DifferenceDirection::SecondMinusFirst => (b, a),
+    }
+}
+
+fn two_group_tail_text(s: &TwoGroupSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> String {
     use curvebook_doc::analysis::AlternativeHypothesis;
 
     let alt = s.effective_alternative();
+    let (lhs, rhs) = resolve_two_group_labels(s, res, source_ds);
     let two_sided_rank = matches!(alt, AlternativeHypothesis::TwoSided);
     match s.method {
         TwoGroupMethod::KolmogorovSmirnov => {
@@ -50,51 +90,55 @@ fn two_group_tail_text(s: &TwoGroupSpec) -> String {
         }
         TwoGroupMethod::BrunnerMunzel => match alt {
             AlternativeHypothesis::TwoSided => String::from("two-sided"),
-            AlternativeHypothesis::Greater => String::from("one-sided (pre-specified alternative: p = P(A < B) + 0.5*P(A = B) > 0.5)"),
-            AlternativeHypothesis::Less => String::from("one-sided (pre-specified alternative: p = P(A < B) + 0.5*P(A = B) < 0.5)"),
+            AlternativeHypothesis::Greater => format!("one-sided (pre-specified alternative: p = P({lhs} < {rhs}) + 0.5*P({lhs} = {rhs}) > 0.5)"),
+            AlternativeHypothesis::Less => format!("one-sided (pre-specified alternative: p = P({lhs} < {rhs}) + 0.5*P({lhs} = {rhs}) < 0.5)"),
         },
         TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT => match alt {
             AlternativeHypothesis::TwoSided => String::from("two-sided"),
-            AlternativeHypothesis::Greater => String::from("one-sided (pre-specified alternative: mean(A) - mean(B) > 0)"),
-            AlternativeHypothesis::Less => String::from("one-sided (pre-specified alternative: mean(A) - mean(B) < 0)"),
+            AlternativeHypothesis::Greater => format!("one-sided (pre-specified alternative: mean({lhs}) - mean({rhs}) > 0)"),
+            AlternativeHypothesis::Less => format!("one-sided (pre-specified alternative: mean({lhs}) - mean({rhs}) < 0)"),
         },
         TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT => match alt {
             AlternativeHypothesis::TwoSided => String::from("two-sided"),
-            AlternativeHypothesis::Greater => String::from("one-sided (pre-specified alternative: geometric mean ratio A / B > 1, ln A - ln B > 0)"),
-            AlternativeHypothesis::Less => String::from("one-sided (pre-specified alternative: geometric mean ratio A / B < 1, ln A - ln B < 0)"),
+            AlternativeHypothesis::Greater => {
+                format!("one-sided (pre-specified alternative: geometric mean ratio {lhs} / {rhs} > 1, ln {lhs} - ln {rhs} > 0)")
+            }
+            AlternativeHypothesis::Less => {
+                format!("one-sided (pre-specified alternative: geometric mean ratio {lhs} / {rhs} < 1, ln {lhs} - ln {rhs} < 0)")
+            }
         },
         TwoGroupMethod::YuenT => match alt {
             AlternativeHypothesis::TwoSided => String::from("two-sided"),
-            AlternativeHypothesis::Greater => String::from("one-sided (pre-specified alternative: trimmed_mean(A) - trimmed_mean(B) > 0)"),
-            AlternativeHypothesis::Less => String::from("one-sided (pre-specified alternative: trimmed_mean(A) - trimmed_mean(B) < 0)"),
+            AlternativeHypothesis::Greater => format!("one-sided (pre-specified alternative: trimmed_mean({lhs}) - trimmed_mean({rhs}) > 0)"),
+            AlternativeHypothesis::Less => format!("one-sided (pre-specified alternative: trimmed_mean({lhs}) - trimmed_mean({rhs}) < 0)"),
         },
         TwoGroupMethod::PairedYuenT => match (s.paired_trimmed_estimand, alt) {
             (_, AlternativeHypothesis::TwoSided) => String::from("two-sided"),
             (curvebook_doc::PairedTrimmedEstimand::WithinPairDifferences, AlternativeHypothesis::Greater) => {
-                String::from("one-sided (pre-specified alternative: trimmed mean of within-pair differences (A - B) > 0)")
+                format!("one-sided (pre-specified alternative: trimmed mean of within-pair differences ({lhs} - {rhs}) > 0)")
             }
             (curvebook_doc::PairedTrimmedEstimand::WithinPairDifferences, AlternativeHypothesis::Less) => {
-                String::from("one-sided (pre-specified alternative: trimmed mean of within-pair differences (A - B) < 0)")
+                format!("one-sided (pre-specified alternative: trimmed mean of within-pair differences ({lhs} - {rhs}) < 0)")
             }
             (curvebook_doc::PairedTrimmedEstimand::MarginalTrimmedMeans, AlternativeHypothesis::Greater) => {
-                String::from("one-sided (pre-specified alternative: difference of marginal trimmed means (trimmed_mean(A) - trimmed_mean(B)) > 0)")
+                format!("one-sided (pre-specified alternative: difference of marginal trimmed means (trimmed_mean({lhs}) - trimmed_mean({rhs})) > 0)")
             }
             (curvebook_doc::PairedTrimmedEstimand::MarginalTrimmedMeans, AlternativeHypothesis::Less) => {
-                String::from("one-sided (pre-specified alternative: difference of marginal trimmed means (trimmed_mean(A) - trimmed_mean(B)) < 0)")
+                format!("one-sided (pre-specified alternative: difference of marginal trimmed means (trimmed_mean({lhs}) - trimmed_mean({rhs})) < 0)")
             }
         },
         TwoGroupMethod::PairedT => match alt {
             AlternativeHypothesis::TwoSided => String::from("two-sided"),
-            AlternativeHypothesis::Greater => String::from("one-sided (pre-specified alternative: mean paired difference (A - B) > 0)"),
-            AlternativeHypothesis::Less => String::from("one-sided (pre-specified alternative: mean paired difference (A - B) < 0)"),
+            AlternativeHypothesis::Greater => format!("one-sided (pre-specified alternative: mean paired difference ({lhs} - {rhs}) > 0)"),
+            AlternativeHypothesis::Less => format!("one-sided (pre-specified alternative: mean paired difference ({lhs} - {rhs}) < 0)"),
         },
         TwoGroupMethod::RatioPairedT => match alt {
             AlternativeHypothesis::TwoSided => String::from("two-sided"),
             AlternativeHypothesis::Greater => {
-                String::from("one-sided (pre-specified alternative: geometric mean paired ratio (A / B) > 1, ln(A / B) > 0)")
+                format!("one-sided (pre-specified alternative: geometric mean paired ratio ({lhs} / {rhs}) > 1, ln({lhs} / {rhs}) > 0)")
             }
             AlternativeHypothesis::Less => {
-                String::from("one-sided (pre-specified alternative: geometric mean paired ratio (A / B) < 1, ln(A / B) < 0)")
+                format!("one-sided (pre-specified alternative: geometric mean paired ratio ({lhs} / {rhs}) < 1, ln({lhs} / {rhs}) < 0)")
             }
         },
         TwoGroupMethod::OneSampleT { hypothetical } => match alt {
@@ -113,8 +157,8 @@ fn two_group_tail_text(s: &TwoGroupSpec) -> String {
         },
         TwoGroupMethod::MannWhitneyU | TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest => match alt {
             AlternativeHypothesis::TwoSided => String::from("two-sided"),
-            AlternativeHypothesis::Greater => String::from("one-sided (pre-specified alternative: A > B)"),
-            AlternativeHypothesis::Less => String::from("one-sided (pre-specified alternative: A < B)"),
+            AlternativeHypothesis::Greater => format!("one-sided (pre-specified alternative: {lhs} > {rhs})"),
+            AlternativeHypothesis::Less => format!("one-sided (pre-specified alternative: {lhs} < {rhs})"),
         },
         TwoGroupMethod::OneSampleWilcoxon { hypothetical } => match alt {
             AlternativeHypothesis::TwoSided => String::from("two-sided"),
@@ -428,7 +472,7 @@ fn append_two_group_effect_size_runs(s: &TwoGroupSpec, res: &ResultSheet, runs: 
 }
 
 pub(crate) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
-    let tail_text = two_group_tail_text(s);
+    let tail_text = two_group_tail_text(s, res, source_ds);
     let method_desc = describe_two_group_method_sentence(s, res, source_ds);
 
     let mut runs = if s.method == TwoGroupMethod::ShiftFunction {
@@ -617,4 +661,30 @@ fn append_two_group_bootstrap_description(s: &TwoGroupSpec, res: &ResultSheet, u
         " Nonparametric {method_name} bootstrap confidence intervals (B = {} resamples, seed = {}; Efron, 1987; Efron & Tibshirani, 1993) were computed{scale_desc} for {metrics_desc}{unavailable_clause}.",
         boot.resamples, boot.seed
     )));
+}
+
+#[cfg(test)]
+mod direction_reference_tests {
+    use super::*;
+    use curvebook_doc::analysis::AlternativeHypothesis;
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, ColumnDesignHint, ColumnTable, DifferenceDirection, SheetId};
+
+    #[test]
+    fn one_sided_alternative_uses_actual_swapped_group_names() {
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap();
+        col.data_sets[0].title = String::from("Vehicle");
+        col.data_sets[1].title = String::from("Treated");
+        let ds = DataSheet::new(SheetId::new("d1"), "Study", TableArchetype::Column(col)).unwrap();
+        let tg = TwoGroupSpec {
+            method: TwoGroupMethod::WelchT,
+            two_tailed: false,
+            alternative: Some(AlternativeHypothesis::Greater),
+            difference_direction: Some(DifferenceDirection::SecondMinusFirst),
+            ..TwoGroupSpec::default()
+        };
+        let spec = AnalysisSpec::new(SheetId::new("r1"), SheetId::new("d1"), AnalysisKind::TwoGroupComparison(tg.clone())).unwrap();
+        let rs = ResultSheet::new(spec).unwrap();
+        let text = two_group_tail_text(&tg, &rs, Some(&ds));
+        assert!(text.contains("mean(Treated) - mean(Vehicle) > 0"), "expected swapped real group names in: {text}");
+    }
 }

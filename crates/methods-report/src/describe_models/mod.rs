@@ -722,7 +722,7 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
             mv_group_columns,
             compute_rmst,
             rmst_horizon,
-            reference_group: _,
+            reference_group,
         } => {
             let ci_mode = if *asymmetrical_greenwood_ci {
                 "asymmetrical log-log transformed Greenwood confidence intervals"
@@ -741,6 +741,15 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
             let mut runs = vec![plain(format!(
                 "Time-to-event distributions with right-censoring were estimated by the Kaplan-Meier product-limit method using {ci_mode}.{comparison_sentence}"
             ))];
+            if let Some(ref_grp) = reference_group {
+                let ref_label = match ref_grp {
+                    curvebook_doc::StableGroupRef::Level { label } => label.trim().to_owned(),
+                    curvebook_doc::StableGroupRef::Column { index } => column_title_at(source_ds, *index),
+                };
+                if !ref_label.is_empty() {
+                    runs.push(plain(format!(" Hazard ratios use {ref_label} as the reference denominator.")));
+                }
+            }
             if let (Some(tc), Some(sc)) = (mv_time_column, mv_status_column) {
                 let g_lbl = mv_group_column.map_or_else(|| String::from("none"), |gc| column_title_at(source_ds, gc));
                 push_labeled_code(&mut runs, " Extracted from multivariable columns: time=", column_title_at(source_ds, *tc), "");

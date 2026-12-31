@@ -364,7 +364,7 @@ pub(super) fn render_two_group_design(
         let mut core_items = Vec::new();
         if uses_explicit_alternative_selector(t.method) {
             let cur_alt = t.effective_alternative();
-            let (ts_id, ts_lbl, gr_id, gr_lbl, le_id, le_lbl) = alternative_selector_labels(t.method);
+            let (ts_id, ts_lbl, gr_id, gr_lbl, le_id, le_lbl) = alternative_selector_labels(t.method, t.effective_difference_direction());
             if let Some(alt) = form.radio_grid(
                 [
                     RadioItem::new(ts_id, ts_lbl, AlternativeHypothesis::TwoSided)
