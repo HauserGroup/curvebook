@@ -1158,15 +1158,22 @@ fn export_docx_notes_numbers_raster_dpi_stale_csv_pdf_and_emf_transparency_regre
         dpi: 300,
     };
 
-    // CB-1771: Word export does not round 12365.475 / 12340.1 / 12399.2 before the decimal point.
+    // CB-1771 + R39.16: Word export shares SE-driven display precision with result tabs without
+    // rounding digits before the decimal point (12365.475 with SEM ~13.7 -> 12365), while exact
+    // values remain preserved in CSV/JSON export.
     let docx_desc =
         export_docx_artifact(s.document(), &mk_docx(Vec::new(), vec![SheetId::new("desc1")], false, OoxmlVectorFormat::PngWithSvg), None, "test")
             .unwrap();
     let desc_zip = ZipArchive::from_bytes(&docx_desc.bytes).unwrap();
     let desc_xml = std::str::from_utf8(desc_zip.get("word/document.xml").unwrap()).unwrap();
-    assert!(desc_xml.contains("12365.475"), "CB-1771: Word export must keep exact mean 12365.475:\n{desc_xml}");
+    assert!(
+        desc_xml.contains("12365"),
+        "CB-1771/R39.16: Word export must keep SE-rounded mean 12365 without rounding digits before decimal:\n{desc_xml}"
+    );
     assert!(desc_xml.contains("12340.1"), "CB-1771: Word export must keep exact min 12340.1");
     assert!(desc_xml.contains("12399.2"), "CB-1771: Word export must keep exact max 12399.2");
+    let desc_csv = ok_cmd(&mut s, "analysis.exportCsv", json!({ "sheet_id": "desc1" }));
+    assert!(desc_csv.payload["csv"].as_str().unwrap_or("").contains("12365.475"), "R39.16: full-precision CSV export must keep exact mean 12365.475");
 
     // CB-1688: Word export writes result table footnotes below each table (including with FullReport).
     let welch_notes: Vec<String> =
