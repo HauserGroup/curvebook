@@ -8,8 +8,137 @@ use crate::import_state::{SpreadsheetFileKind, XlsxTargetMode};
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::FormCtx;
-use super::super::ui_kit::{choice_pill, record_modal_input, record_modal_text};
+use super::super::ui_kit::{TooltipMode, TooltipSpec, choice_pill, record_modal_input, record_modal_text, show_tooltip_with_mode};
 use super::{FrameInspectMeta, PreviewModalShared, render_callout_box};
+
+fn preview_role_label(role: curvebook_doc::VariableRole) -> &'static str {
+    match role {
+        curvebook_doc::VariableRole::Continuous => "Continuous",
+        curvebook_doc::VariableRole::Categorical => "Categorical",
+        curvebook_doc::VariableRole::Label => "Label",
+        curvebook_doc::VariableRole::Calculated => "Calculated",
+    }
+}
+
+fn next_preview_role(role: curvebook_doc::VariableRole) -> curvebook_doc::VariableRole {
+    match role {
+        curvebook_doc::VariableRole::Continuous => curvebook_doc::VariableRole::Categorical,
+        curvebook_doc::VariableRole::Categorical => curvebook_doc::VariableRole::Label,
+        curvebook_doc::VariableRole::Label | curvebook_doc::VariableRole::Calculated => curvebook_doc::VariableRole::Continuous,
+    }
+}
+
+/// Render the per-column detected variable-type badge, inline override toggle, and parse-warning
+/// counter directly beneath the header row of `render_live_table_preview` (`EW-A02`, `R39.1`).
+pub(super) fn render_preview_role_strip(
+    g: &mut Ui,
+    meta: &mut FrameInspectMeta,
+    sh: &mut PreviewModalShared<'_>,
+    table: &crate::import_state::SpreadsheetPreviewTable,
+) {
+    let tokens = sh.tokens;
+    let is_delimited = sh.st.file_kind.is_delimited();
+    let use_live_link = sh.st.is_live_link && sh.st.supports_live_link();
+    let is_mv = table.resolved_kind == Some(curvebook_doc::TableKind::MultipleVariables);
+    let can_override_role = is_delimited && !use_live_link && is_mv;
+    g.label(RichText::new("").small());
+    for (c_idx, role_opt) in table.column_roles.iter().enumerate() {
+        let Some(role) = *role_opt else {
+            g.label(RichText::new("Row title").small().color(tokens.text_muted));
+            continue;
+        };
+        let data_col = c_idx.saturating_sub(table.column_data_start);
+        let inferred = table.column_role_inferred.get(c_idx).copied().unwrap_or(true);
+        let role_lbl = preview_role_label(role);
+        let bad_count = table.column_non_numeric_counts.get(c_idx).copied().unwrap_or(0);
+        g.horizontal(|cell_ui| {
+            let wid = format!("import_preview.col_role.{data_col}");
+            let active = !inferred;
+            let disabled_reason = if can_override_role {
+                None
+            } else if use_live_link {
+                Some("Column type overrides are unavailable while Live Link is enabled; turn off Live Link to lock variable roles")
+            } else {
+                Some("Detected variable type (override available for non-linked Multiple Variables CSV/TSV imports)")
+            };
+            let resp = choice_pill(cell_ui, tokens, role_lbl, active, can_override_role);
+            let ak = format!("Column {} type: {role_lbl}", table.headers.get(c_idx).map_or("", String::as_str));
+            resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, can_override_role, ak.clone()));
+            let entry = crate::egui_shell::FrameInspectEntryInput::modal(&wid, "button", role_lbl, Some(role_lbl.to_owned()), can_override_role);
+            FormCtx::modal(cell_ui, tokens, meta).record_modal_entry(&resp, crate::egui_shell::FrameInspectEntryInput { disabled_reason, ..entry });
+            let resp = if let Some(reason) = disabled_reason {
+                show_tooltip_with_mode(&resp, tokens, TooltipSpec::new(role_lbl).with_disabled_reason(reason), TooltipMode::ModalAlwaysOpen)
+            } else {
+                let summary = if active {
+                    "Click to cycle type (sets Multiple Variables table); right-click to reset to Detected"
+                } else {
+                    "Click to override column type (sets Multiple Variables table)"
+                };
+                show_tooltip_with_mode(&resp, tokens, TooltipSpec::new(role_lbl).with_summary(summary), TooltipMode::ModalAlwaysOpen)
+            };
+            if can_override_role && active && resp.secondary_clicked() {
+                sh.st.to_mut().column_roles.remove(&data_col);
+                sh.dirty = true;
+            } else if can_override_role && resp.clicked() {
+                let next_role = next_preview_role(role);
+                let st_mut = sh.st.to_mut();
+                st_mut.target_kind = Some(curvebook_doc::TableKind::MultipleVariables);
+                st_mut.column_roles.insert(data_col, next_role);
+                sh.dirty = true;
+            }
+            if bad_count > 0 {
+                let badge = format!("! {bad_count}");
+                let warn_wid = format!("import_preview.col_warn.{data_col}");
+                let col_name = table.headers.get(c_idx).map_or("", String::as_str);
+                let warn_resp =
+                    cell_ui.add(egui::Label::new(RichText::new(&badge).small().strong().color(tokens.warning)).sense(egui::Sense::hover()));
+                let summary = format!("{bad_count} non-numeric cell(s) in column `{col_name}`");
+                let _ = super::ui_kit::show_tooltip_with_mode(
+                    &warn_resp,
+                    tokens,
+                    super::ui_kit::TooltipSpec::new("Malformed numeric values").with_summary(&summary),
+                    super::ui_kit::TooltipMode::ModalAlwaysOpen,
+                );
+                record_modal_text(cell_ui, &warn_resp, meta, &warn_wid, &badge);
+            }
+        });
+    }
+    g.end_row();
+}
+
+/// Render one preview body cell, flagging malformed non-numeric values inline (`EW-A02`, `R39.1`).
+pub(super) fn render_preview_data_cell(
+    g: &mut Ui,
+    meta: &mut FrameInspectMeta,
+    tokens: &super::Tokens,
+    table: &crate::import_state::SpreadsheetPreviewTable,
+    r_idx: usize,
+    c_idx: usize,
+    val: &str,
+) {
+    let malformed = table.malformed_cells.get(r_idx).and_then(|r| r.get(c_idx)).copied().unwrap_or(false);
+    let shown;
+    let resp = if malformed {
+        shown = format!("! {val}");
+        let r = g.add(egui::Label::new(RichText::new(&shown).small().strong().color(tokens.warning)).sense(egui::Sense::hover()));
+        let _ = super::ui_kit::show_tooltip_with_mode(
+            &r,
+            tokens,
+            super::ui_kit::TooltipSpec::new("Non-numeric value").with_summary("Non-numeric value in numeric column"),
+            super::ui_kit::TooltipMode::ModalAlwaysOpen,
+        );
+        let ak = format!("{shown} (non-numeric value in numeric column)");
+        r.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, ak.clone()));
+        r
+    } else {
+        shown = val.to_owned();
+        g.label(RichText::new(val).small().color(tokens.text_primary))
+    };
+    if r_idx < 8 && c_idx < 8 {
+        let wid = format!("import_preview.cell.{r_idx}.{c_idx}");
+        record_modal_text(g, &resp, meta, &wid, &shown);
+    }
+}
 
 /// Render the `.xlsx` target picker (**Tables** first with a live-link recommendation, then
 /// **Defined Names**, then **Worksheet + Cell Range**) whenever structured targets exist.
@@ -209,6 +338,9 @@ pub(super) fn render_more_source_linking_unified(ui: &mut Ui, meta: &mut FrameIn
         link_on = !link_on;
         let st = sh.st.to_mut();
         st.is_live_link = link_on;
+        if link_on {
+            st.column_roles.clear();
+        }
         // Default-on for live links, default-off when toggling back to one-shot import.
         st.record_source_constants = link_on;
         sh.dirty = true;

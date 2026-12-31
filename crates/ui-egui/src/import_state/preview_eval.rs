@@ -5,7 +5,8 @@ use curvebook_doc::{
 };
 use curvebook_format::{
     CsvFilteredImportSpec, CsvOptions, FormulaCellCounts, XlsxImportOptions, collapse_merged_header_rows, import_csv_sheets_with_filter,
-    import_xlsx_bytes_preview_with_options, import_xlsx_bytes_with_options, parse_delimited_records, write_delimited_records,
+    import_csv_sheets_with_filter_and_roles, import_xlsx_bytes_preview_with_options, import_xlsx_bytes_with_options, parse_delimited_records,
+    write_delimited_records,
 };
 
 use crate::grid_view::parse_localized_number_input;
@@ -13,7 +14,8 @@ use crate::i18n::LocalePreset;
 
 use super::delimited::{MAX_PREVIEW_COLS, MAX_PREVIEW_PARSE_ROWS, MAX_PREVIEW_ROWS, parse_delimited_records_bounded};
 use super::preview_infer::{
-    datasheet_to_preview_table, extract_xlsx_preview_grid_from_sheet, format_import_warning_line, infer_delimited_table_kind, transpose_string_matrix,
+    append_column_issue_warnings, datasheet_to_preview_table, extract_xlsx_preview_grid_from_sheet, format_import_warning_line,
+    infer_delimited_table_kind, transpose_string_matrix,
 };
 use super::{
     ImportOriginKind, ImportState, PreparedDelimitedImport, SpreadsheetFileKind, SpreadsheetPreviewSnapshot, SpreadsheetPreviewTable,
@@ -353,7 +355,7 @@ impl ImportState {
             ));
         }
 
-        let warnings: Vec<String> = report.warnings.iter().map(format_import_warning_line).collect();
+        let mut warnings: Vec<String> = report.warnings.iter().map(format_import_warning_line).collect();
 
         let active_sheet_name = self.xlsx_sheets.get(self.active_preview_sheet_index).map(|s| s.name.as_str());
         let preview_ds = if is_named_target {
@@ -372,6 +374,7 @@ impl ImportState {
             tbl.emitted_sheet_count = emitted_sheet_titles.len();
             tbl.emitted_sheet_titles = emitted_sheet_titles;
             tbl.preamble_entry_count = preamble_entry_count;
+            append_column_issue_warnings(&tbl, &mut warnings);
             tbl
         });
 
@@ -392,7 +395,11 @@ impl ImportState {
             Err(err) => return SpreadsheetPreviewSnapshot { error: Some(err), ..SpreadsheetPreviewSnapshot::default() },
         };
 
-        let multi = match import_csv_sheets_with_filter(
+        let use_live_link = self.is_live_link && self.supports_live_link();
+        let role_overrides =
+            (!use_live_link && prepared.resolved_kind == curvebook_doc::TableKind::MultipleVariables && !self.column_roles.is_empty())
+                .then_some(&self.column_roles);
+        let multi = match import_csv_sheets_with_filter_and_roles(
             SheetId::new("preview"),
             self.default_title_stem(),
             &prepared.csv_text,
@@ -404,12 +411,13 @@ impl ImportState {
                 split_by_column: prepared.split_by_column,
                 extract_preamble_info: prepared.extract_preamble_info,
             },
+            role_overrides,
         ) {
             Ok(res) => res,
             Err(err) => return SpreadsheetPreviewSnapshot { error: Some(err.to_string()), ..SpreadsheetPreviewSnapshot::default() },
         };
 
-        let warnings: Vec<String> = multi.warnings.iter().map(format_import_warning_line).collect();
+        let mut warnings: Vec<String> = multi.warnings.iter().map(format_import_warning_line).collect();
         let emitted_sheet_titles: Vec<String> = multi.sheets.iter().map(|ds| ds.title.clone()).collect();
         let preamble_entry_count = multi.info_sheet.as_ref().map_or(0, |info| info.constants.len());
 
@@ -431,6 +439,7 @@ impl ImportState {
             tbl.emitted_sheet_count = emitted_sheet_titles.len();
             tbl.emitted_sheet_titles = emitted_sheet_titles;
             tbl.preamble_entry_count = preamble_entry_count;
+            append_column_issue_warnings(&tbl, &mut warnings);
             tbl
         });
 

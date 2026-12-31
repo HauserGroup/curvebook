@@ -382,6 +382,7 @@ pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Res
         UiIntent::CloseImportDataPreview => {
             if app.canvas_dialogs.active_dialog == ActiveDialog::ImportDataPreview {
                 app.canvas_dialogs.active_dialog = ActiveDialog::None;
+                app.grid.import.column_roles.clear();
             }
             Ok(UiIntentOutcome::ShellUpdated)
         }

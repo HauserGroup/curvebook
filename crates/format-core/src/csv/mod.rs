@@ -9,7 +9,8 @@ mod import;
 pub use export::{export_datasheet_to_csv, export_datasheet_to_csv_with_neutralization, measure_datasheet_csv_bytes};
 pub use import::{
     CsvFilteredImportSpec, CsvMultiImportResult, collapse_merged_header_rows, detect_xy_x_subcolumn_header, import_csv_sheets_with_filter,
-    import_csv_to_datasheet, import_csv_to_datasheet_with_budget, import_csv_to_datasheet_with_x_mode, make_deterministic_split_id,
+    import_csv_sheets_with_filter_and_roles, import_csv_to_datasheet, import_csv_to_datasheet_with_budget, import_csv_to_datasheet_with_x_mode,
+    make_deterministic_split_id,
 };
 
 use std::fmt::Write as _;

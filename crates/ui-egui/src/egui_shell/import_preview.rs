@@ -652,7 +652,11 @@ fn render_table_type_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
     if let Some(next_kind) = picked
         && next_kind != sh.st.target_kind
     {
-        sh.st.to_mut().target_kind = next_kind;
+        let st_mut = sh.st.to_mut();
+        st_mut.target_kind = next_kind;
+        if next_kind != Some(TableKind::MultipleVariables) {
+            st_mut.column_roles.clear();
+        }
         sh.dirty = true;
     }
 }
@@ -711,11 +715,12 @@ fn render_inline_diagnostics(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &Prev
     ui.add_space(tokens.metrics.space_sm);
 }
 
-fn render_live_table_preview(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &PreviewModalShared<'_>) {
+fn render_live_table_preview(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut PreviewModalShared<'_>) {
     let tokens = sh.tokens;
     let locale = sh.locale;
 
-    let Some(ref table) = sh.snapshot.table else {
+    let snap = std::sync::Arc::clone(&sh.snapshot);
+    let Some(ref table) = snap.table else {
         return;
     };
 
@@ -763,15 +768,13 @@ fn render_live_table_preview(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &Prev
                             }
                             g.end_row();
 
+                            xlsx_ui::render_preview_role_strip(g, meta, sh, table);
+
                             // Data rows
                             for (r_idx, row_vals) in table.rows.iter().enumerate() {
                                 g.label(RichText::new(format!("{}", r_idx + 1)).small().color(tokens.text_muted));
                                 for (c_idx, val) in row_vals.iter().enumerate() {
-                                    let resp = g.label(RichText::new(val).small().color(tokens.text_primary));
-                                    if r_idx < 8 && c_idx < 8 {
-                                        let wid = format!("import_preview.cell.{r_idx}.{c_idx}");
-                                        record_modal_text(g, &resp, meta, &wid, val);
-                                    }
+                                    xlsx_ui::render_preview_data_cell(g, meta, tokens, table, r_idx, c_idx, val);
                                 }
                                 g.end_row();
                             }

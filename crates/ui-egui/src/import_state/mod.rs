@@ -150,6 +150,10 @@ pub struct ImportState {
     // --- Destination & Placement ---
     pub target_sheet_id: Option<SheetId>,
     pub target_kind: Option<TableKind>,
+    /// Explicit per-column variable role overrides (`Continuous`, `Categorical`, `Label`) keyed by
+    /// zero-based data-column index (`EW-A02`, `R39.1`), passed identically to preview and commit.
+    #[serde(default)]
+    pub column_roles: std::collections::BTreeMap<usize, curvebook_doc::VariableRole>,
     pub target_existing_sheet: bool,
     pub destination: SpreadsheetImportDestination,
     pub project_has_content: bool,
@@ -220,6 +224,7 @@ impl Default for ImportState {
             row_wrap_width: 0,
             target_sheet_id: None,
             target_kind: None,
+            column_roles: std::collections::BTreeMap::new(),
             target_existing_sheet: false,
             destination: SpreadsheetImportDestination::AddToCurrentProject,
             project_has_content: false,

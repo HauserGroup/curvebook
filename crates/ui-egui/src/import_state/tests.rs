@@ -1252,3 +1252,77 @@ fn f35_mv_reshape_preview_and_commit_handles_transpose() {
     assert_eq!(mv_ex_tr.variables[1].cells[0], Cell::text("00123"));
     assert_eq!(mv_ex_tr.variables[1].cells[1], Cell::text("0099"));
 }
+
+#[test]
+fn import_preview_roles_malformed_cells_override_cancel_undo_and_clean_paste() {
+    use curvebook_doc::{Cell, TableArchetype, TableKind, VariableRole};
+
+    for (locale, delim, dec, csv_text) in [
+        ("en", ',', '.', "Code,Concentration\n00123,1.5\n1e2,oops\nNA,2.5\n*tag,3.5\n"),
+        ("de", ';', ',', "Code;Concentration\n00123;1,5\n1e2;oops\nNA;2,5\n*tag;3,5\n"),
+    ] {
+        let mut app = UiApp::new();
+        app.locale = String::from(locale);
+        app.grid.import = ImportState {
+            file_kind: SpreadsheetFileKind::Csv,
+            file_name: String::from("samples.csv"),
+            delimiter: delim,
+            decimal_separator: dec,
+            header_rows: 1,
+            raw_text: String::from(csv_text),
+            target_kind: Some(TableKind::MultipleVariables),
+            ..ImportState::default()
+        };
+        app.grid.import.column_roles.insert(0, VariableRole::Categorical);
+        app.grid.import.column_roles.insert(1, VariableRole::Continuous);
+
+        // Preview reflects exact role overrides, verbatim literal text, and malformed-cell warning summary.
+        let snap = app.grid.import.compute_preview();
+        let tbl = snap.table.expect("preview table");
+        assert_eq!(tbl.headers, vec!["Code", "Concentration"]);
+        assert_eq!(tbl.column_roles, vec![Some(VariableRole::Categorical), Some(VariableRole::Continuous)]);
+        assert_eq!(tbl.column_role_inferred, vec![false, false]);
+        assert_eq!(tbl.column_non_numeric_counts, vec![0, 1]);
+        assert!(tbl.malformed_cells[1][1] && !tbl.malformed_cells[1][0]);
+        assert_eq!(tbl.rows[0][0], "00123");
+        assert_eq!(tbl.rows[1][0], "1e2");
+        assert_eq!(tbl.rows[2][0], "NA");
+        assert_eq!(tbl.rows[3][0], "*tag");
+        assert!(
+            snap.warnings.iter().any(|w| w.contains("1 non-numeric cell(s) in column `Concentration`")),
+            "expected malformed-cell warning for locale={locale}, got {:?}",
+            snap.warnings
+        );
+
+        // Cancel clears overrides and leaves zero imported sheets (no partial table).
+        app.canvas_dialogs.active_dialog = crate::dialogs_canvas::ActiveDialog::ImportDataPreview;
+        let mut close_intents = crate::egui_shell::PendingUiIntents::new();
+        close_intents.push(crate::egui_shell::UiIntent::CloseImportDataPreview);
+        let _ = close_intents.commit_all_if_settled(&mut app, false);
+        assert!(app.grid.import.column_roles.is_empty());
+        assert!(app.document().data_sheets.is_empty());
+
+        // Re-apply overrides and commit; committed table matches preview 1:1, and undo removes it cleanly.
+        app.grid.import.column_roles.insert(0, VariableRole::Categorical);
+        app.grid.import.column_roles.insert(1, VariableRole::Continuous);
+        commit_spreadsheet_import_preview(&mut app).expect("commit preview");
+        assert_eq!(app.document().data_sheets.len(), 1);
+        let TableArchetype::MultipleVariables(mv) = &app.document().data_sheets[0].archetype else { panic!("expected MV") };
+        assert_eq!(mv.variables[0].role, VariableRole::Categorical);
+        assert_eq!(mv.variables[0].cells.as_slice(), &[Cell::text("00123"), Cell::text("1e2"), Cell::text("NA"), Cell::text("*tag")]);
+        assert_eq!(mv.variables[1].cells[0], Cell::number(1.5));
+        assert_eq!(mv.variables[1].cells[1], Cell::text("oops"));
+
+        app.execute_command("edit.undo", serde_json::json!({})).expect("undo import");
+        assert!(app.document().data_sheets.is_empty());
+    }
+
+    // Clean ordinary paste completes immediately with zero dialog interruption.
+    let mut app = UiApp::new();
+    app.execute_command("sheet.createData", serde_json::json!({ "sheet_id": "d1", "kind": "column", "cols": 2, "rows": 2 })).unwrap();
+    app.execute_command("table.paste", serde_json::json!({ "sheet_id": "d1", "text": "1\t2\n3\t4\n" })).unwrap();
+    assert_eq!(app.canvas_dialogs.active_dialog, crate::dialogs_canvas::ActiveDialog::None);
+    let TableArchetype::Column(col) = &app.document().data_sheets[0].archetype else { panic!("expected Column") };
+    assert_eq!(col.data_sets[0].cells[0][0], Cell::number(1.0));
+    assert_eq!(col.data_sets[1].cells[1][0], Cell::number(4.0));
+}

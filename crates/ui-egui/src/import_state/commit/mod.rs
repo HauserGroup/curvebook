@@ -193,17 +193,39 @@ pub fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiIntentOutc
                     }));
                     (String::from("table.pasteLink"), out, Vec::new())
                 } else {
+                    let thousands_param = if !st.thousands_separator.conflicts_with_decimal(st.decimal_separator) {
+                        st.thousands_separator.wire_param().map(str::to_owned)
+                    } else {
+                        None
+                    };
+                    let column_roles_param = if prepared.resolved_kind == curvebook_doc::TableKind::MultipleVariables && !st.column_roles.is_empty() {
+                        let mut m = std::collections::BTreeMap::new();
+                        for (&col_idx, &role) in &st.column_roles {
+                            let role_str = match role {
+                                curvebook_doc::VariableRole::Continuous => "continuous",
+                                curvebook_doc::VariableRole::Categorical => "categorical",
+                                curvebook_doc::VariableRole::Label => "label",
+                                curvebook_doc::VariableRole::Calculated => continue,
+                            };
+                            m.insert(col_idx.to_string(), role_str.to_owned());
+                        }
+                        (!m.is_empty()).then_some(m)
+                    } else {
+                        None
+                    };
                     let mut csv_params = curvebook_engine::cmd::table::ImportCsvParams {
                         title: Some(title.clone()),
                         archetype: Some(archetype_str.to_owned()),
                         delimiter: Some(delim_str.clone()),
                         decimal_separator: Some(dec_str.clone()),
+                        thousands_separator: thousands_param,
                         has_header: Some(st.header_rows > 0),
                         header_rows: Some(st.header_rows),
                         has_row_titles: Some(st.has_row_titles),
                         split_by_column: prepared.split_by_column,
                         extract_preamble_info: prepared.extract_preamble_info.then_some(true),
                         record_source_constants: st.record_source_constants.then_some(true),
+                        column_roles: column_roles_param,
                         ..Default::default()
                     };
                     if prepared.use_disk_path {

@@ -253,6 +253,16 @@ pub struct SpreadsheetPreviewTable {
     pub resolved_kind: Option<TableKind>,
     pub headers: Vec<String>,
     pub rows: Vec<Vec<String>>,
+    /// Index of the first data column in `headers` / `rows` (`1` when a leading `"Row Title"` column is shown, else `0`).
+    pub column_data_start: usize,
+    /// Detected or overridden [`curvebook_doc::VariableRole`] per preview column (`None` for the leading `"Row Title"` stub).
+    pub column_roles: Vec<Option<curvebook_doc::VariableRole>>,
+    /// Whether each column's role was automatically inferred (`true`) vs explicitly overridden by the user (`false`).
+    pub column_role_inferred: Vec<bool>,
+    /// Number of non-numeric active text cells detected in each numeric/`Continuous` column (across the previewed/materialized rows).
+    pub column_non_numeric_counts: Vec<usize>,
+    /// Per-cell malformed numeric flags aligned with `rows` (`true` for non-numeric text inside a numeric/`Continuous` column).
+    pub malformed_cells: Vec<Vec<bool>>,
     pub total_rows: usize,
     pub total_cols: usize,
     pub truncated_rows: bool,

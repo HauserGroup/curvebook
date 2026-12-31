@@ -233,6 +233,21 @@ impl ImportState {
         if let Some(kind) = self.target_kind {
             map.insert(String::from("archetype"), json!(kind.as_wire_name()));
         }
+        if !self.column_roles.is_empty() && matches!(self.target_kind, Some(curvebook_doc::TableKind::MultipleVariables)) {
+            let mut roles_map = serde_json::Map::new();
+            for (&col_idx, &role) in &self.column_roles {
+                let role_str = match role {
+                    curvebook_doc::VariableRole::Continuous => "continuous",
+                    curvebook_doc::VariableRole::Categorical => "categorical",
+                    curvebook_doc::VariableRole::Label => "label",
+                    curvebook_doc::VariableRole::Calculated => continue,
+                };
+                roles_map.insert(col_idx.to_string(), json!(role_str));
+            }
+            if !roles_map.is_empty() {
+                map.insert(String::from("column_roles"), Value::Object(roles_map));
+            }
+        }
         // `table.importCsv`'s engine wire schema (`ImportFilterSchema`) rejects `missing_sentinels`
         // and `filter_pattern`; strip them here (the wizard already applies them during preview/prep,
         // while live links pass the full `ImportFilterSpec` via `table.pasteLink`).
