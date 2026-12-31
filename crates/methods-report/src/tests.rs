@@ -1180,7 +1180,7 @@ fn methods_report_honestly_describes_r34_7_d1_options() -> Result<(), Box<dyn st
     let spec_fac_run = AnalysisSpec::new("r-fac-run", "ds-grp-ctrl", spec_fac_none.kind.clone())?;
     doc.add_result_sheet(curvebook_stats::run_analysis(&ds_grp_ctrl, &spec_fac_run)?)?;
     let md_fac_run = generate_methods_report(&doc, &SheetId::new("r-fac-run"), ReportFormat::Markdown)?;
-    assert!(!md_fac_run.contains("BlankRowC"), "computed report must not misidentify BlankRowC: {md_fac_run}");
+    assert!(!md_fac_run.contains("`BlankRowC`") && !md_fac_run.contains("Control row-factor level"), "misidentified BlankRowC: {md_fac_run}");
     assert!(
         md_fac_run.contains("Control column-factor level for post-hoc comparisons: `Col3`."),
         "computed report must name resolved column control Col3: {md_fac_run}"

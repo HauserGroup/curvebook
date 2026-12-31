@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::effect_sizes::scale_pow2;
 use curvebook_doc::{
     AnalysisSpec, DataSheet, FactorialAnovaSpec, MixedModelDfMethod, PValueFormat, RepeatedMeasuresDesign, ResultCell, ResultTab, ResultTabKind,
     TableArchetype,
@@ -439,11 +440,14 @@ pub(super) fn build_two_by_two_interaction_contrast_tab(
             let diffs: Vec<f64> = (0..m.s_count)
                 .map(|s| sign * ((m.cell_samples[1][1][s] - m.cell_samples[1][0][s]) - (m.cell_samples[0][1][s] - m.cell_samples[0][0][s])))
                 .collect();
-            match SummaryMoments::from_slice(&diffs) {
+            let max_abs = diffs.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+            let scaled: Vec<f64> = if max_abs.is_finite() && max_abs > 0.0 { diffs.iter().map(|v| v / max_abs).collect() } else { diffs };
+            let scale = if max_abs.is_finite() && max_abs > 0.0 { max_abs } else { 1.0 };
+            match SummaryMoments::from_slice(&scaled) {
                 Ok(dm) => {
                     let df = (m.s_count - 1) as f64;
-                    let se_opt = dm.sample_sd().ok().map(|sd| sd / (m.s_count as f64).sqrt()).filter(|se| se.is_finite() && *se > 0.0);
-                    (dm.mean, se_opt, Some(df), String::from("Complete 2×2 repeated-measures subject contrast"))
+                    let se_opt = dm.sample_sd().ok().map(|sd| sd * scale / (m.s_count as f64).sqrt()).filter(|se| se.is_finite() && *se > 0.0);
+                    (dm.mean * scale, se_opt, Some(df), String::from("Complete 2×2 repeated-measures subject contrast"))
                 }
                 Err(_) => (f64::NAN, None, None, String::from("Undefined")),
             }
@@ -455,18 +459,30 @@ pub(super) fn build_two_by_two_interaction_contrast_tab(
             let m10 = mean_of(&cells[1][0]);
             let m11 = mean_of(&cells[1][1]);
             let est = sign * ((m11 - m10) - (m01 - m00));
-            let (ms_err, df_err) = if fac_spec.has_repeated_measures() && !result.error_strata.is_empty() {
-                let last = &result.error_strata[result.error_strata.len() - 1];
-                (last.ms, last.df)
-            } else {
-                (result.ms_residual, result.df_residual)
+            let inv_sum = 1.0 / (counts[0][0] as f64) + 1.0 / (counts[0][1] as f64) + 1.0 / (counts[1][0] as f64) + 1.0 / (counts[1][1] as f64);
+            let (se_val, df_err) = match post_hoc {
+                // Keep variance/SE in scaled space so extreme magnitudes (e.g. 1e-170) never underflow MS to zero.
+                FactorialPostHocContext::RmBalanced(m) => {
+                    let se =
+                        if m.err_ab_ms.is_finite() && m.err_ab_ms > 0.0 { scale_pow2((m.err_ab_ms * inv_sum).sqrt(), m.err_exp) } else { f64::NAN };
+                    (se, m.err_ab_df)
+                }
+                FactorialPostHocContext::Ols(m) => (m.sd_resid * inv_sum.sqrt(), m.df_resid),
+                _ => {
+                    let (ms_err, df_err) = if fac_spec.has_repeated_measures() && !result.error_strata.is_empty() {
+                        let last = &result.error_strata[result.error_strata.len() - 1];
+                        (last.ms, last.df)
+                    } else {
+                        (result.ms_residual, result.df_residual)
+                    };
+                    let se = if ms_err.is_finite() && ms_err > 0.0 { (ms_err * inv_sum).sqrt() } else { f64::NAN };
+                    (se, df_err)
+                }
             };
-            if df_err <= 0.0 || !ms_err.is_finite() || ms_err <= 0.0 {
+            if df_err <= 0.0 || !se_val.is_finite() || se_val <= 0.0 {
                 (est, None, Some(df_err), String::from("Undefined (zero residual df or zero residual variance)."))
             } else {
-                let inv_sum = 1.0 / (counts[0][0] as f64) + 1.0 / (counts[0][1] as f64) + 1.0 / (counts[1][0] as f64) + 1.0 / (counts[1][1] as f64);
-                let se = (ms_err * inv_sum).sqrt();
-                (est, (se.is_finite() && se > 0.0).then_some(se), Some(df_err), String::from("t² equals the 2×2 interaction F statistic"))
+                (est, Some(se_val), Some(df_err), String::from("t² equals the 2×2 interaction F statistic"))
             }
         }
     };
