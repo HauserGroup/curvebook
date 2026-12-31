@@ -491,6 +491,8 @@ pub(super) fn render_nested_subordinate_observations(
     }
     let clip = scene.plot_rect_pt;
     let mut emitted_any = false;
+    let mut truncated_count = 0_usize;
+    let mut hidden_count = 0_usize;
     let group_start_idx = scene.primitives.len();
     for item in items {
         let Some(group) = table.groups.get(item.col_index) else {
@@ -525,32 +527,59 @@ pub(super) fn render_nested_subordinate_observations(
         let mut obs_emitted = 0_usize;
         for (r, row_cells) in group.cells.iter().enumerate() {
             for (b, cell) in row_cells.iter().enumerate() {
-                if obs_emitted >= super::summary_bars::MAX_REPLICATE_MARKERS {
-                    break;
-                }
                 let Some(val) = cell.active_number() else {
                     continue;
                 };
                 if !val.is_finite() {
                     continue;
                 }
+                if obs_emitted >= super::summary_bars::MAX_REPLICATE_MARKERS {
+                    truncated_count += 1;
+                    continue;
+                }
                 let Some((seg_idx, py)) = val_axis.map_value(val) else {
+                    hidden_count += 1;
                     continue;
                 };
+                let seg_clip = val_axis.segment_clip_rect(clip, seg_idx);
                 // Deterministic cluster around each sub-unit lane + golden-ratio row jitter.
                 let unit_lane = if n_units == 1 { 0.0 } else { (b as f64 / denom - 0.5) * 1.1 };
                 let row_hash = (((r.wrapping_mul(2_654_435_761) ^ b.wrapping_mul(40_503)) & 0xFFFF) as f64) / 65_535.0 - 0.5;
                 let jitter_pt = (unit_lane * 0.55 + row_hash * 0.45) * half_slot_pt;
                 let pt = if is_horizontal { PointPt { x: py, y: center_pt + jitter_pt } } else { PointPt { x: center_pt + jitter_pt, y: py } };
                 if !pt.x.is_finite() || !pt.y.is_finite() {
+                    hidden_count += 1;
                     continue;
                 }
-                let seg_clip = val_axis.segment_clip_rect(clip, seg_idx);
+                let in_clip = if is_horizontal {
+                    pt.x >= seg_clip.x - 0.5 && pt.x <= seg_clip.right() + 0.5
+                } else {
+                    pt.y >= seg_clip.y - 0.5 && pt.y <= seg_clip.bottom() + 0.5
+                };
+                if !in_clip {
+                    hidden_count += 1;
+                    continue;
+                }
                 crate::emit_marker(&mut scene.primitives, pt, &dot_style, Some(seg_clip));
                 emitted_any = true;
                 obs_emitted += 1;
             }
         }
+    }
+    if truncated_count > 0 && !scene.warnings.iter().any(|w| w.code == "nested_subordinate_observations_truncated") {
+        scene.warnings.push(ChartWarning::new(
+            "nested_subordinate_observations_truncated",
+            format!(
+                "subordinate observation overlay capped to {} markers per group ({truncated_count} additional observation(s) not drawn)",
+                super::summary_bars::MAX_REPLICATE_MARKERS
+            ),
+        ));
+    }
+    if hidden_count > 0 && !scene.warnings.iter().any(|w| w.code == "nested_subordinate_observations_hidden") {
+        scene.warnings.push(ChartWarning::new(
+            "nested_subordinate_observations_hidden",
+            format!("{hidden_count} subordinate observation(s) fall outside the current axis range or scale and are not shown"),
+        ));
     }
     if emitted_any {
         scene.primitives.insert(group_start_idx, ScenePrimitive::PushGroup { id: String::from("nested-subordinate-points") });
@@ -563,18 +592,39 @@ pub(super) fn render_nested_subordinate_observations(
 /// (`FIG-A1`, `R38.35`). Never infers independence from column layout alone.
 #[must_use]
 pub fn nested_graph_unit_summary_for_sheet(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet, table: &NestedTable) -> Option<String> {
-    let base = nested_graph_unit_summary(graph, table)?;
+    let base_raw = nested_graph_unit_summary(graph, table)?;
     let total_observations: usize =
         table.groups.iter().flat_map(|g| g.cells.iter()).flat_map(|row| row.iter()).filter(|cell| cell.active_number().is_some()).count();
-    let obs_noun = if total_observations == 1 { "observation" } else { "observations" };
-    let declared_independent = matches!(
-        sheet.study_design.as_ref().and_then(|d| d.independent_unit.as_ref()),
-        Some(unit_ref) if !matches!(unit_ref, curvebook_doc::StudySourceRef::Broken { .. })
-    );
-    let scope_note = if declared_independent {
-        format!("declared independent units; {total_observations} {obs_noun}")
+    let is_legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let base = if !is_legacy_v1 && total_observations > 0 {
+        if base_raw.contains("points are unit means") {
+            base_raw.replace("points are unit means", "large points are unit means; small points are individual observations")
+        } else {
+            format!("{base_raw}; small points are individual observations")
+        }
     } else {
-        format!("grouping only (independent unit not declared); {total_observations} {obs_noun}")
+        base_raw
+    };
+    let obs_noun = if total_observations == 1 { "observation" } else { "observations" };
+    let scope_note = match sheet.study_design.as_ref().and_then(|d| d.independent_unit.as_ref()) {
+        Some(curvebook_doc::StudySourceRef::Column { col }) if *col < table.groups.len() => {
+            format!("declared independent units; {total_observations} {obs_noun}")
+        }
+        Some(curvebook_doc::StudySourceRef::Column { col }) => {
+            format!("declared independent unit (column {}); {total_observations} {obs_noun}", col + 1)
+        }
+        Some(curvebook_doc::StudySourceRef::Level { label: Some(lbl), .. }) => {
+            format!("declared independent unit ({lbl}); {total_observations} {obs_noun}")
+        }
+        Some(curvebook_doc::StudySourceRef::Level { col, .. }) => {
+            format!("declared independent unit (column {}); {total_observations} {obs_noun}", col + 1)
+        }
+        Some(curvebook_doc::StudySourceRef::Sheet { sheet_id, .. }) => {
+            format!("declared independent unit ({}); {total_observations} {obs_noun}", sheet_id.as_str())
+        }
+        Some(curvebook_doc::StudySourceRef::Broken { .. }) | None => {
+            format!("grouping only (independent unit not declared); {total_observations} {obs_noun}")
+        }
     };
     Some(format!("{base}; {scope_note}"))
 }

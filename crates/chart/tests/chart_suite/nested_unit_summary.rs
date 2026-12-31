@@ -51,8 +51,10 @@ fn nested_graph_emits_unit_count_and_summary_caption_in_scene() -> TestResult {
     }
 
     let expected = "n = 4 mice/group (from wells); points are unit means; bars show 95% CI of unit means";
+    let expected_scene_head =
+        "n = 4 mice/group (from wells); large points are unit means; small points are individual observations; bars show 95% CI of unit means";
     let scope_note = "grouping only (independent unit not declared); 24 observations";
-    let expected_scene = format!("{expected}; {scope_note}");
+    let expected_scene = format!("{expected_scene_head}; {scope_note}");
     assert_eq!(nested_graph_unit_summary(&gs, &nested).as_deref(), Some(expected));
 
     let scene = compile_graph(&gs, &doc)?;
@@ -66,7 +68,7 @@ fn nested_graph_emits_unit_count_and_summary_caption_in_scene() -> TestResult {
         })
         .collect();
     let has_full_single = texts.iter().any(|t| t == &expected_scene);
-    let has_wrapped_pair = texts.iter().any(|t| t == expected) && texts.iter().any(|t| t == scope_note);
+    let has_wrapped_pair = texts.iter().any(|t| t == expected_scene_head) && texts.iter().any(|t| t == scope_note);
     assert!(has_full_single || has_wrapped_pair, "expected nested unit caption `{expected_scene}` (single or wrapped) in scene texts: {texts:?}");
 
     let issues = preflight_check_scene(&scene);
@@ -398,5 +400,66 @@ fn nested_three_cultures_of_100_cells_separates_units_observations_and_declarati
     gs_legacy.spec.figure_style.profile = FigureStyleProfile::LegacyV1;
     let scene_legacy = compile_graph(&gs_legacy, &doc)?;
     assert!(!scene_legacy.primitives.iter().any(|p| matches!(p, ScenePrimitive::PushGroup { id } if id == "nested-subordinate-points")));
+    Ok(())
+}
+
+#[test]
+fn nested_subordinate_observations_expand_auto_y_warn_when_hidden_and_name_mismatched_unit() -> TestResult {
+    use curvebook_chart::{ScenePrimitive, nested_graph_unit_summary_for_sheet};
+    use curvebook_doc::{StudyDeclaration, StudySourceRef};
+    use curvebook_palette::MarkerStyle;
+
+    // 3 units all have mean = 10, but individual observations spread from 0 to 100.
+    let mut nested = NestedTable::new(1, 3, 2)?;
+    nested.row_titles = vec![String::from("Cell 1"), String::from("Cell 2")];
+    nested.groups[0].title = String::from("Treated");
+    nested.groups[0].subcolumn_titles = (1..=3).map(|b| format!("Dish {b}")).collect();
+    for b in 0..3 {
+        nested.groups[0].cells[0][b] = Cell::number(0.0);
+        nested.groups[0].cells[1][b] = Cell::number(20.0 + (b as f64) * 40.0); // max = 100.0
+    }
+    let mut ds = DataSheet::new(SheetId::new("nested-spread"), "Spread", TableArchetype::Nested(nested.clone()))?;
+    ds.study_design = Some(StudyDeclaration {
+        independent_unit: Some(StudySourceRef::Level { col: 0, level_index: None, label: Some(String::from("Cage")) }),
+        ..StudyDeclaration::default()
+    });
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-nested-spread"), &ds)?;
+    gs.spec.series[0].gdo =
+        GraphicalDataObject::AlignedDotPlot { summary: SummaryMeasure::Mean, marker: MarkerStyle::default(), show_crossbar: true };
+
+    // Caption distinguishes large unit means from small observations & names mismatched declared unit.
+    let summary = nested_graph_unit_summary_for_sheet(&gs, &ds, &nested).expect("summary");
+    assert!(summary.contains("large points are unit means; small points are individual observations"), "{summary}");
+    assert!(summary.contains("declared independent unit (Cage)"), "{summary}");
+
+    // Auto Y range includes all subordinate observations up to 100 (no hidden warning).
+    let scene_auto = compile_graph(&gs, &doc)?;
+    assert!(
+        !scene_auto.warnings.iter().any(|w| w.code == "nested_subordinate_observations_hidden"),
+        "auto Y range should include subordinate observations: {:?}",
+        scene_auto.warnings
+    );
+    let y_tick_max = scene_auto
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) if t.anchor == curvebook_chart::TextAnchor::End => t.rich.plain_text().parse::<f64>().ok(),
+            _ => None,
+        })
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(y_tick_max >= 100.0, "expected auto Y axis to reach >= 100, got max tick {y_tick_max}");
+
+    // Manual Y range [0, 30] hides high subordinate observations and emits nested_subordinate_observations_hidden.
+    let mut gs_man = gs.clone();
+    gs_man.spec.y_axis.segments[0].min = Some(0.0);
+    gs_man.spec.y_axis.segments[0].max = Some(30.0);
+    let scene_man = compile_graph(&gs_man, &doc)?;
+    assert!(
+        scene_man.warnings.iter().any(|w| w.code == "nested_subordinate_observations_hidden" && w.message.contains("2 subordinate")),
+        "expected hidden subordinate warning with count 2, got {:?}",
+        scene_man.warnings
+    );
     Ok(())
 }

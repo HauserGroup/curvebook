@@ -576,7 +576,8 @@ pub fn compile_column_or_grouped_graph_with_typography(
         ));
     }
 
-    let (cat_vals, mut val_vals, y2_vals) = collect_domain_values(graph, &mut items, &tick_positions, &mut scene.warnings);
+    let (cat_vals, mut val_vals, mut y2_vals) = collect_domain_values(graph, &mut items, &tick_positions, &mut scene.warnings);
+    extend_domain_with_nested_subordinates(graph, &primary.archetype, legacy_v1, &items, &mut val_vals, &mut y2_vals);
     if is_horizontal {
         val_vals.extend(y2_vals.iter().copied());
     }
@@ -1394,6 +1395,40 @@ fn push_grouped_cell(
         stack_group: slot.stack_group,
         cached_unclipped_kde: None,
     });
+}
+
+fn extend_domain_with_nested_subordinates(
+    graph: &GraphSheet,
+    archetype: &TableArchetype,
+    legacy_v1: bool,
+    items: &[CategorySlotItem],
+    val_vals: &mut Vec<f64>,
+    y2_vals: &mut Vec<f64>,
+) {
+    let TableArchetype::Nested(nested) = archetype else {
+        return;
+    };
+    if legacy_v1 {
+        return;
+    }
+    for item in items {
+        let Some(group) = nested.groups.get(item.col_index) else {
+            continue;
+        };
+        let target_axis = if item.bind_to_right_y2 { graph.spec.y2_axis.as_ref() } else { Some(&graph.spec.y_axis) };
+        let has_log = target_axis.is_some_and(|ax| ax.segments.iter().any(|s| is_log_like(s.scale)));
+        let target_vals = if item.bind_to_right_y2 { &mut *y2_vals } else { &mut *val_vals };
+        for row_cells in &group.cells {
+            for cell in row_cells {
+                if let Some(v) = cell.active_number()
+                    && v.is_finite()
+                    && (!has_log || v > 0.0)
+                {
+                    target_vals.push(v);
+                }
+            }
+        }
+    }
 }
 
 fn collect_domain_values(
