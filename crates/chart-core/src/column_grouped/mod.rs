@@ -527,14 +527,7 @@ pub fn compile_column_or_grouped_graph_with_typography(
         typography,
     );
 
-    let nested_caption_lines = primary_opt
-        .and_then(|primary| match &primary.archetype {
-            TableArchetype::Nested(nested) => nested_graph_unit_summary_for_sheet(graph, primary, nested),
-            _ => None,
-        })
-        .map(|caption| split_nested_unit_caption_lines(&caption, scene.width_pt, typography))
-        .unwrap_or_default();
-    let bottom_caption_extra_pt = if nested_caption_lines.is_empty() { 0.0 } else { nested_caption_reserved_bottom_pt(&nested_caption_lines) };
+    let (nested_caption_lines, bottom_caption_extra_pt) = resolve_nested_caption_lines(graph, primary_opt, scene.width_pt, typography);
 
     let applied_extra_right = if is_horizontal {
         configure_horizontal_plot_rect(
@@ -1395,6 +1388,23 @@ fn push_grouped_cell(
         stack_group: slot.stack_group,
         cached_unclipped_kde: None,
     });
+}
+
+fn resolve_nested_caption_lines(
+    graph: &GraphSheet,
+    primary_opt: Option<&curvebook_doc::DataSheet>,
+    width_pt: f64,
+    typography: &curvebook_text::ExportTypography,
+) -> (Vec<String>, f64) {
+    let lines = primary_opt
+        .and_then(|primary| match &primary.archetype {
+            TableArchetype::Nested(nested) => nested_graph_unit_summary_for_sheet(graph, primary, nested),
+            _ => None,
+        })
+        .map(|caption| split_nested_unit_caption_lines(&caption, width_pt, typography))
+        .unwrap_or_default();
+    let extra_pt = if lines.is_empty() { 0.0 } else { nested_caption_reserved_bottom_pt(&lines) };
+    (lines, extra_pt)
 }
 
 fn extend_domain_with_nested_subordinates(
