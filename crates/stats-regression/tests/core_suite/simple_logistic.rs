@@ -46,7 +46,11 @@ fn d1_oracle_dose_response_positive_slope_matches_r_4_5_2() {
     assert_eq!(res.n_non_events, 11);
 
     let roc = res.roc.as_ref().expect("ROC result present");
-    assert!(roc.se.is_finite() && roc.se > 0.0);
+    assert_eq!(roc.provenance, curvebook_stats_categorical::roc::RocEvaluationProvenance::ApparentInSample);
+    assert_eq!(roc.se, None);
+    assert_eq!(roc.ci, None);
+    assert_eq!(roc.p_value_vs_05, None);
+    assert_eq!(roc.inference_omission, Some(curvebook_stats_categorical::roc::RocInferenceOmissionReason::ApparentInSampleOptimism));
 
     let unk_rows: Vec<_> = res.row_predictions.iter().filter(|r| r.is_unknown_row).collect();
     assert_eq!(unk_rows.len(), 3);
@@ -240,7 +244,7 @@ fn result_sheet_includes_tabs_overlay_unknown_predictions_and_separation_checkli
     assert_eq!(res.tabs.len(), 4);
     assert_eq!(res.tabs[0].title, "Parameter Estimates");
     assert_eq!(res.tabs[1].title, "Goodness of Fit");
-    assert_eq!(res.tabs[2].title, "ROC Curve");
+    assert_eq!(res.tabs[2].title, "Apparent (in-sample) ROC Curve");
     assert_eq!(res.tabs[3].title, "Row Classification");
     assert_eq!(res.tabs[3].rows.len(), 12);
     assert_eq!(res.fitted_curves.len(), 2);
@@ -511,4 +515,94 @@ fn simple_logistic_omits_collapsed_ratio_ci_at_x_1e17() {
     let or1_idx = params.row_labels.iter().position(|l| l == "Odds Ratio (beta_1)").expect("OR beta_1 row");
     assert_eq!(params.rows[or1_idx][2], ResultCell::Empty, "collapsed OR CI cell must be Empty rather than [1.0, 1.0]");
     assert!(params.footnotes.iter().any(|f| f.contains("collapsed") || f.contains("omitted")));
+}
+
+#[test]
+fn logistic_training_roc_labels_apparent_auc_and_omits_inferential_se_ci_p() {
+    use curvebook_doc::{GlmSpec, MultipleVariablesTable};
+
+    let x = [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 5.5, 6.0, 6.5];
+    let y = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0];
+
+    // 1. Simple logistic ResultSheet: apparent in-sample AUC must omit DeLong SE, CI, and P-value.
+    let sl_rs = run_kind(&xy_multi_sheet("sl-apparent-roc", &x, &[("Y", &y)]), AnalysisKind::SimpleLogisticRegression(SimpleLogisticSpec::default()))
+        .unwrap();
+    assert!(sl_rs.lookup_scalar("ROC_AUC", Some(0)).is_some_and(|v| v > 0.5 && v < 1.0));
+    assert!(sl_rs.lookup_scalar("ROC_AUC_SE", Some(0)).is_none(), "apparent in-sample logistic fit must omit ROC_AUC_SE scalar");
+    let gof = sl_rs.tabs.iter().find(|t| t.id == "goodness-of-fit").expect("goodness-of-fit tab");
+    assert!(
+        gof.row_labels.iter().any(|l| l == "Apparent (in-sample) ROC AUC"),
+        "expected explicit Apparent (in-sample) ROC AUC row, got {:?}",
+        gof.row_labels
+    );
+    for forbidden in ["ROC AUC SE (DeLong)", "ROC AUC CI", "ROC P (vs 0.5)"] {
+        assert!(gof.row_labels.iter().all(|l| l != forbidden), "apparent in-sample logistic fit must omit {forbidden}, got {:?}", gof.row_labels);
+    }
+    let sl_roc_tab = sl_rs.tabs.iter().find(|t| t.id == "roc-curve").expect("roc-curve tab");
+    assert!(sl_roc_tab.title.contains("Apparent (in-sample)"), "roc-curve title must say Apparent (in-sample): {}", sl_roc_tab.title);
+    assert!(
+        sl_roc_tab.footnotes.iter().any(|f| f.contains("Apparent (in-sample) AUC") && f.contains("Chen et al.") && f.contains("omitted")),
+        "roc-curve tab must carry SC-A1.10 optimism footnote: {:?}",
+        sl_roc_tab.footnotes
+    );
+    assert!(
+        !gof.footnotes.iter().any(|f| f.contains("Apparent (in-sample) AUC")),
+        "gof tab should not duplicate the apparent ROC footnote: {:?}",
+        gof.footnotes
+    );
+    assert!(
+        sl_rs.checklist.iter().any(|c| c.assumption.starts_with("Apparent (in-sample) ROC AUC") && c.status == ChecklistStatus::Info),
+        "simple logistic checklist must record apparent ROC AUC as Info (not Warn): {:?}",
+        sl_rs.checklist
+    );
+
+    // 2. Multiple logistic GLM ResultSheet: apparent in-sample AUC keeps key but discloses optimism.
+    let mut mv = MultipleVariablesTable::new(2, x.len()).unwrap();
+    mv.variables[0].title = String::from("X");
+    mv.variables[1].title = String::from("Y");
+    for (r, (&xv, &yv)) in x.iter().zip(y.iter()).enumerate() {
+        mv.variables[0].cells[r] = Cell::number(xv);
+        mv.variables[1].cells[r] = Cell::number(yv);
+    }
+    let mv_sheet = DataSheet::new("mv-apparent-roc", "MV Logistic", TableArchetype::MultipleVariables(mv)).unwrap();
+    let glm_rs = run_kind(
+        &mv_sheet,
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            response_column: 1,
+            predictor_columns: vec![0],
+            family: curvebook_doc::GlmFamily::Logistic,
+            ..GlmSpec::default()
+        }),
+    )
+    .unwrap();
+    assert!(glm_rs.lookup_scalar("ROC AUC", None).is_some_and(|v| v > 0.5 && v < 1.0));
+    let glm_roc = glm_rs.tabs.iter().find(|t| t.id == "glm-logistic-roc").expect("glm-logistic-roc tab");
+    assert!(glm_roc.title.contains("Apparent (in-sample)"), "glm roc tab title must say Apparent (in-sample): {}", glm_roc.title);
+    assert!(
+        glm_roc.footnotes.iter().any(|f| f.contains("Apparent (in-sample) AUC") && f.contains("Chen et al.")),
+        "glm roc tab must carry SC-A1.10 optimism footnote: {:?}",
+        glm_roc.footnotes
+    );
+
+    // 3. Constant predicted probabilities (constant X => flat p_i) emit AUC=0.5, ConstantPredictions, and omit SE/CI/P.
+    let x_const = [5.0; 12];
+    let sl_const = simple_logistic_regression(&x_const, &y, &[], 0.5, ConfidenceLevel::DEFAULT_95);
+    if let Ok(fit) = sl_const
+        && let Some(roc) = &fit.roc
+    {
+        assert_close(roc.auc, 0.5, 1e-12, "constant logistic ROC AUC == 0.5");
+        assert_eq!((roc.se, roc.ci, roc.p_value_vs_05), (None, None, None));
+        assert_eq!(roc.inference_omission, Some(curvebook_stats_categorical::roc::RocInferenceOmissionReason::ConstantPredictions));
+    }
+    // Same constant predictions in multiple logistic regression (intercept-only design matrix).
+    let ones = curvebook_math::linalg::DenseMatrix::from_row_major(y.len(), 1, vec![1.0; y.len()]).unwrap();
+    let mlog_const = curvebook_stats_regression::regression::multiple_logistic_regression(
+        &ones,
+        &y,
+        &[String::from("Intercept")],
+        false,
+        ConfidenceLevel::DEFAULT_95,
+    )
+    .unwrap();
+    assert_close(mlog_const.roc_auc.expect("intercept-only AUC"), 0.5, 1e-12, "intercept-only multiple logistic AUC == 0.5");
 }

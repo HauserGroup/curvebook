@@ -317,10 +317,16 @@ fn append_gof_rows(kv: &mut KvTabBuilder, ds_label: Option<&str>, res: &SimpleLo
     kv.push_cell(pfx("Nagelkerke R squared"), opt_num_cell(res.nagelkerke_r2.is_finite().then_some(res.nagelkerke_r2)));
     kv.push_cell(pfx("McFadden R squared"), opt_num_cell(res.mcfadden_r2.is_finite().then_some(res.mcfadden_r2)));
     if let Some(roc) = &res.roc {
-        kv.push_cell(pfx("ROC AUC"), num_cell(roc.auc));
-        kv.push_cell(pfx("ROC AUC SE (DeLong)"), num_cell(roc.se));
-        kv.push_cell(pfx("ROC AUC CI"), ci_cell(roc.ci.0, roc.ci.1));
-        kv.push_cell(pfx("ROC P (vs 0.5)"), p_cell_at_alpha(roc.p_value_vs_05, p_fmt, alpha));
+        kv.push_cell(pfx("Apparent (in-sample) ROC AUC"), num_cell(roc.auc));
+        if let Some(se) = roc.se {
+            kv.push_cell(pfx("ROC AUC SE (DeLong)"), num_cell(se));
+        }
+        if let Some(ci) = roc.ci {
+            kv.push_cell(pfx("ROC AUC CI"), ci_cell(ci.0, ci.1));
+        }
+        if let Some(p) = roc.p_value_vs_05 {
+            kv.push_cell(pfx("ROC P (vs 0.5)"), p_cell_at_alpha(p, p_fmt, alpha));
+        }
     }
     kv.push_cell(pfx("Classification cutoff"), num_cell(res.classification_cutoff));
     kv.push_cell(pfx("Accuracy"), opt_num_cell(res.accuracy.is_finite().then_some(res.accuracy)));
@@ -352,7 +358,9 @@ fn push_dataset_scalars(out: &mut ResultSheet, data_set_index: usize, res: &Simp
     push_scalar(out, "Nagelkerke_R2", ds, res.nagelkerke_r2);
     if let Some(roc) = &res.roc {
         push_scalar(out, "ROC_AUC", ds, roc.auc);
-        push_scalar(out, "ROC_AUC_SE", ds, roc.se);
+        if let Some(se) = roc.se {
+            push_scalar(out, "ROC_AUC_SE", ds, se);
+        }
     }
     push_scalar(out, "Accuracy", ds, res.accuracy);
 }
@@ -375,7 +383,7 @@ pub fn run_simple_logistic_analysis(sheet: &DataSheet, spec: &AnalysisSpec, sl_s
         "Wald P",
     ]);
     let mut gof_kv = KvTabBuilder::new("goodness-of-fit", "Goodness of Fit", ResultTabKind::MainSummary, "Value");
-    let mut roc_tab = TabBuilder::new("roc-curve", "ROC Curve", ResultTabKind::CurveCoordinates).headers([
+    let mut roc_tab = TabBuilder::new("roc-curve", "Apparent (in-sample) ROC Curve", ResultTabKind::CurveCoordinates).headers([
         "Probability Cutoff",
         "Sensitivity",
         "Specificity",
@@ -445,6 +453,16 @@ pub fn run_simple_logistic_analysis(sheet: &DataSheet, spec: &AnalysisSpec, sl_s
 
         if let Some(roc) = &res.roc {
             has_roc_rows = true;
+            if let Some(reason) = roc.inference_omission {
+                let msg = format!("{}: {}", ds.title, reason.explanation());
+                roc_tab.push_footnote(msg);
+                out.checklist.push(checklist_item(
+                    format!("Apparent (in-sample) ROC AUC ({})", ds.title),
+                    ChecklistStatus::Info,
+                    Some(format!("AUC = {:.3}", roc.auc)),
+                    reason.explanation(),
+                ));
+            }
             for (pt_idx, pt) in roc.points.iter().enumerate() {
                 let row_label = if multi { format!("{} #{}", ds.title, pt_idx + 1) } else { format!("Point {}", pt_idx + 1) };
                 roc_tab.push_row(

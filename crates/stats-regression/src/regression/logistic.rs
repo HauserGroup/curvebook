@@ -5,6 +5,9 @@
 //! - McCullagh, P., & Nelder, J. A. (1989). *Generalized Linear Models* (2nd ed.). Chapman & Hall.
 //! - Albert, A., & Anderson, J. A. (1984). *Biometrika*, 71(1), 1-10. `doi:10.1093/biomet/71.1.1`.
 //! - Hosmer, D. W., & Lemeshow, S. (1980). *Comm. Stat. – Theory and Methods*, 9(10), 1043-1069.
+//! - Chen, W., Samuelson, F. W., Gallas, B. D., Kang, L., Sahiner, B., & Petrick, N. (2013).
+//!   On the assessment of the added value of new predictive biomarkers. *BMC Medical Research
+//!   Methodology*, 13, 98. `doi:10.1186/1471-2288-13-98`.
 
 use curvebook_doc::{GlmDispersionMode, RegressionCiMethod};
 use curvebook_math::ConfidenceLevel;
@@ -20,7 +23,7 @@ use super::irls_linalg::{
 };
 use super::{GlmFitOpts, GlmTermEstimate, MultipleLogisticResult};
 use crate::glm_ext::{HosmerLemeshowBin, compute_glm_sandwich_cov, compute_hosmer_lemeshow_bins, profile_ci_logistic_cancellable};
-use curvebook_stats_categorical::roc::{RocCiMethod, RocResult, roc_curve_analysis};
+use curvebook_stats_categorical::roc::{RocCiMethod, RocCurveReport, RocEvaluationProvenance, roc_curve_analysis_with_provenance};
 use curvebook_stats_core::error::{CancellableStatsError, StatsError};
 use curvebook_stats_core::primitives::regression::compute_vifs;
 
@@ -534,7 +537,7 @@ pub(super) struct LogisticFitBundle {
     pub(super) beta_cis: Vec<(f64, f64)>,
     pub(super) used_profile_ci: bool,
     pub(super) cox_snell_r2: f64,
-    pub(super) roc: Option<RocResult>,
+    pub(super) roc: Option<RocCurveReport>,
     pub(super) hl_bins: Vec<HosmerLemeshowBin>,
 }
 
@@ -683,7 +686,7 @@ pub(super) fn multiple_logistic_regression_with_options(
 
     let ctrls: Vec<f64> = probs_final.iter().zip(y_binary.iter()).filter(|(_, y)| **y == 0.0).map(|(p, _)| *p).collect();
     let cases: Vec<f64> = probs_final.iter().zip(y_binary.iter()).filter(|(_, y)| **y == 1.0).map(|(p, _)| *p).collect();
-    let roc = roc_curve_analysis(&ctrls, &cases, RocCiMethod::DeLong, confidence).ok();
+    let roc = roc_curve_analysis_with_provenance(&ctrls, &cases, RocCiMethod::DeLong, confidence, RocEvaluationProvenance::ApparentInSample).ok();
     let roc_auc = roc.as_ref().map(|r| r.auc);
 
     let result = MultipleLogisticResult {

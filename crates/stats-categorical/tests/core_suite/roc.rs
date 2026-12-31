@@ -689,3 +689,73 @@ fn roc_fawcett_2006_and_youden_1950_match_published_oracles() {
         ],
     );
 }
+
+#[test]
+fn roc_provenance_separates_apparent_external_missing_and_constant_scores() {
+    use curvebook_stats_categorical::roc::{RocEvaluationProvenance, RocInferenceOmissionReason, roc_curve_analysis_with_provenance};
+
+    let conf = ConfidenceLevel::DEFAULT_95;
+    let controls = [0.12, 0.25, 0.31, 0.42, 0.55, 0.61];
+    let cases = [0.35, 0.48, 0.66, 0.72, 0.84, 0.91];
+
+    // 1. Identical non-degenerate scores under three distinct provenances:
+    //    only ExternalIndependent yields DeLong SE, CI, and AUC=0.5 P-value.
+    let ext = roc_curve_analysis_with_provenance(&controls, &cases, RocCiMethod::DeLong, conf, RocEvaluationProvenance::ExternalIndependent).unwrap();
+    let app = roc_curve_analysis_with_provenance(&controls, &cases, RocCiMethod::DeLong, conf, RocEvaluationProvenance::ApparentInSample).unwrap();
+    let unk = roc_curve_analysis_with_provenance(&controls, &cases, RocCiMethod::DeLong, conf, RocEvaluationProvenance::Unspecified).unwrap();
+    let legacy = roc_curve_analysis(&controls, &cases, RocCiMethod::DeLong, conf).unwrap();
+
+    assert_close(ext.auc, legacy.auc, 1e-12, "external AUC matches legacy");
+    assert_close(app.auc, ext.auc, 1e-12, "apparent AUC matches external on identical scores");
+    assert_close(unk.auc, ext.auc, 1e-12, "unspecified AUC matches external on identical scores");
+    assert_eq!(app.points, ext.points);
+    assert_eq!(unk.points, ext.points);
+
+    assert_eq!(ext.inference_omission, None);
+    assert_close(ext.se.expect("external SE"), legacy.se, 1e-12, "external SE");
+    assert_eq!(ext.ci, Some(legacy.ci));
+    assert_close(ext.p_value_vs_05.expect("external P"), legacy.p_value_vs_05, 1e-12, "external P");
+    assert_eq!(ext.p_value_method, Some(legacy.p_value_method));
+
+    for (label, rep, expected_reason) in [
+        ("apparent", &app, RocInferenceOmissionReason::ApparentInSampleOptimism),
+        ("unspecified", &unk, RocInferenceOmissionReason::MissingProvenance),
+    ] {
+        assert_eq!(rep.se, None, "{label} must omit SE");
+        assert_eq!(rep.ci, None, "{label} must omit CI");
+        assert_eq!(rep.p_value_vs_05, None, "{label} must omit P-value");
+        assert_eq!(rep.p_value_method, None, "{label} must omit P-value method");
+        assert_eq!(rep.inference_omission, Some(expected_reason));
+    }
+
+    // 2. Constant predictions (exact and 1-ULP tied) omit SE/CI/P with ConstantPredictions across ALL provenances & methods (no Wilson fallback).
+    for prov in [RocEvaluationProvenance::ExternalIndependent, RocEvaluationProvenance::ApparentInSample, RocEvaluationProvenance::Unspecified] {
+        for method in [RocCiMethod::DeLong, RocCiMethod::HanleyMcNeil, RocCiMethod::Newcombe] {
+            let c_rep = roc_curve_analysis_with_provenance(&[0.3; 8], &[0.1_f64 + 0.2_f64; 8], method, conf, prov).unwrap();
+            assert_close(c_rep.auc, 0.5, 1e-12, "constant predictions AUC == 0.5");
+            assert_eq!(c_rep.se, None);
+            assert_eq!(c_rep.ci, None);
+            assert_eq!(c_rep.p_value_vs_05, None);
+            assert_eq!(c_rep.inference_omission, Some(RocInferenceOmissionReason::ConstantPredictions));
+        }
+    }
+
+    // 3. External DeLong perfect separation and singleton groups omit SE/CI/P cleanly with typed SP10.3 reasons.
+    let sep = roc_curve_analysis_with_provenance(
+        &[1.0, 2.0, 3.0],
+        &[10.0, 11.0, 12.0],
+        RocCiMethod::DeLong,
+        conf,
+        RocEvaluationProvenance::ExternalIndependent,
+    )
+    .unwrap();
+    assert_close(sep.auc, 1.0, 1e-12, "perfect sep AUC");
+    assert_eq!((sep.se, sep.ci, sep.p_value_vs_05), (None, None, None));
+    assert_eq!(sep.inference_omission, Some(RocInferenceOmissionReason::PerfectSeparation));
+
+    let single =
+        roc_curve_analysis_with_provenance(&[1.0, 2.0, 3.0], &[2.5], RocCiMethod::DeLong, conf, RocEvaluationProvenance::ExternalIndependent)
+            .unwrap();
+    assert_eq!((single.se, single.ci, single.p_value_vs_05), (None, None, None));
+    assert_eq!(single.inference_omission, Some(RocInferenceOmissionReason::InsufficientGroupSize));
+}

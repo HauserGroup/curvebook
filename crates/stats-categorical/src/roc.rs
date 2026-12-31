@@ -22,6 +22,9 @@
 //!   *Journal of Clinical Epidemiology*, 59(8), 798-801. `doi:10.1016/j.jclinepi.2005.11.025`.
 //! - Wilson, E. B. (1927). Probable inference, the law of succession, and statistical inference.
 //!   *Journal of the American Statistical Association*, 22(158), 209-212. `doi:10.2307/2276774`.
+//! - Chen, W., Samuelson, F. W., Gallas, B. D., Kang, L., Sahiner, B., & Petrick, N. (2013).
+//!   On the assessment of the added value of new predictive biomarkers. *BMC Medical Research
+//!   Methodology*, 13, 98. `doi:10.1186/1471-2288-13-98`.
 
 pub use curvebook_doc::RocCiMethod;
 use curvebook_doc::{
@@ -98,6 +101,93 @@ impl RocPValueMethod {
             Self::AsymptoticMannWhitneyRankTest => "Asymptotic Mann-Whitney rank test",
         }
     }
+}
+
+/// Evaluation provenance of scores supplied to an ROC curve analysis (`SC-A1.10`, Chen et al. 2013).
+///
+/// Conventional DeLong (1988), Hanley–McNeil (1982), and Newcombe (2006) inference applies only to
+/// independent external evaluation cohorts or pre-specified predictors not fit on the same
+/// outcomes. Scores produced by fitting a model to the same outcomes (`ApparentInSample`) carry
+/// optimism bias and omit inferential SE, CI, and `AUC = 0.5` *P*-values. Unspecified provenance
+/// (`Unspecified`) suppresses inference conservatively rather than guessing validation from data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RocEvaluationProvenance {
+    /// Provenance was not supplied; treat conservatively and omit inferential SE, CI, and *P*-value.
+    #[default]
+    Unspecified,
+    /// Scores are fitted in-sample predictions evaluated on the same training outcomes that fit the model.
+    ApparentInSample,
+    /// Scores are independent/external evaluation scores (or fixed pre-specified predictors not fit on these outcomes).
+    ExternalIndependent,
+}
+
+/// Typed `SP10.3` reason inferential ROC statistics (SE, CI, and *P*-value vs. 0.5) were omitted (`SC-A1.10`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RocInferenceOmissionReason {
+    /// Apparent in-sample evaluation on the training outcomes that fit the model (Chen et al. 2013).
+    ApparentInSampleOptimism,
+    /// Evaluation provenance was not specified; independence cannot be inferred from numeric scores.
+    MissingProvenance,
+    /// All canonicalized scores are equal (zero variance); inferential AUC variance is undefined.
+    ConstantPredictions,
+    /// Fewer than 2 observations in at least one group; nonparametric DeLong variance is undefined.
+    InsufficientGroupSize,
+    /// Complete separation (`AUC` is 0 or 1); nonparametric DeLong variance is zero.
+    PerfectSeparation,
+}
+
+impl RocInferenceOmissionReason {
+    /// Plain-language `SP10.3` explanation describing why inferential SE, CI, and *P*-value are omitted.
+    #[must_use]
+    pub const fn explanation(self) -> &'static str {
+        match self {
+            Self::ApparentInSampleOptimism => {
+                "Apparent (in-sample) AUC — optimistic on training data; evaluate on independent data for valid inference (Chen et al., 2013). Inferential SE, CI, and AUC = 0.5 P-value are omitted."
+            }
+            Self::MissingProvenance => {
+                "ROC evaluation provenance was not specified; inferential SE, CI, and AUC = 0.5 P-value are omitted rather than assuming external validation."
+            }
+            Self::ConstantPredictions => {
+                "Undefined: zero variance in predicted probabilities (constant predictions). Inferential SE, CI, and AUC = 0.5 P-value are omitted."
+            }
+            Self::InsufficientGroupSize => {
+                "Inferential SE, CI, and AUC = 0.5 P-value are omitted because fewer than 2 observations are present in at least one group."
+            }
+            Self::PerfectSeparation => "Perfect separation: nonparametric variance is zero. Inferential SE, CI, and AUC = 0.5 P-value are omitted.",
+        }
+    }
+}
+
+/// Provenance-aware ROC curve result that represents suppressed inference explicitly (`None` +
+/// [`RocInferenceOmissionReason`]) rather than emitting invalid apparent CIs or Wilson fallbacks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RocCurveReport {
+    /// Declared provenance of the evaluated scores.
+    pub provenance: RocEvaluationProvenance,
+    /// Number of reference negative (`control`) observations.
+    pub n_controls: usize,
+    /// Number of positive (`case`) observations.
+    pub n_cases: usize,
+    /// Empirical trapezoidal area under the ROC curve in `[0, 1]`.
+    pub auc: f64,
+    /// Standard error of `auc` (`None` when suppressed by provenance or degeneracy).
+    pub se: Option<f64>,
+    /// Two-sided confidence interval `(lower, upper)` in `[0, 1]` (`None` when suppressed).
+    pub ci: Option<(f64, f64)>,
+    /// Two-sided *P*-value testing `H0: AUC = 0.5` (`None` when suppressed).
+    pub p_value_vs_05: Option<f64>,
+    /// Significance test used for `p_value_vs_05` (`None` when suppressed).
+    pub p_value_method: Option<RocPValueMethod>,
+    /// Reason inferential SE, CI, and *P*-value were omitted (`None` when valid external inference is reported).
+    pub inference_omission: Option<RocInferenceOmissionReason>,
+    /// Operating point maximizing Youden's *J* index across candidate thresholds.
+    pub optimal_cutoff: RocOperatingPoint,
+    /// Full empirical staircase operating points ordered descending in `cutoff`.
+    pub points: Vec<RocOperatingPoint>,
+    /// DeLong (1988) structural placement vector `V_{10}` indexed over `cases`.
+    pub delong_v10: Vec<f64>,
+    /// DeLong (1988) structural placement vector `V_{01}` indexed over `controls`.
+    pub delong_v01: Vec<f64>,
 }
 
 /// Complete ROC curve analysis for `cases` vs. `controls`.
@@ -334,24 +424,20 @@ fn canonicalize_roc_scores(cases_sorted: &mut [(f64, usize)], controls_sorted: &
     }
 }
 
-/// Compute empirical ROC curve, trapezoidal AUC, DeLong (1988) exact SE/CI, Hanley–McNeil SE/CI,
-/// or Newcombe (2006, Method 5) score-type CI, and optimal Youden *J* cutoff assuming higher test
-/// values indicate `cases`.
-///
-/// DeLong's structural-components variance (`RocCiMethod::DeLong`) requires `controls.len() >= 2`
-/// and `cases.len() >= 2` because the component sample variances divide by `n - 1` (DeLong et al.
-/// 1988); single-subject groups return [`StatsError::InsufficientSampleSize`]. Under
-/// `RocCiMethod::HanleyMcNeil`, single-subject groups use the Hanley & McNeil (1982) SE together
-/// with a boundary-aware Wilson score CI and exact Mann–Whitney *U* rank-sum *P* value. Under
-/// `RocCiMethod::Newcombe`, empty groups return [`StatsError::InsufficientSampleSize`] while
-/// single-subject groups (`n0 == 1` or `n1 == 1`) and boundary AUCs (`0.0` or `1.0`) are supported
-/// natively by the Newcombe (2006) score equation.
-pub fn roc_curve_analysis(controls: &[f64], cases: &[f64], ci_method: RocCiMethod, confidence: ConfidenceLevel) -> Result<RocResult, StatsError> {
+struct EmpiricalRocBundle {
+    controls_clean: Vec<f64>,
+    cases_clean: Vec<f64>,
+    all_constant: bool,
+    points: Vec<RocOperatingPoint>,
+    auc: f64,
+    v10: Vec<f64>,
+    v01: Vec<f64>,
+    optimal_cutoff: RocOperatingPoint,
+}
+
+fn empirical_roc_and_placements(controls: &[f64], cases: &[f64]) -> Result<EmpiricalRocBundle, StatsError> {
     let n0 = controls.len();
     let n1 = cases.len();
-    if matches!(ci_method, RocCiMethod::DeLong) && (n0 < 2 || n1 < 2) {
-        return Err(StatsError::InsufficientSampleSize { context: "DeLong ROC variance", required: 2, actual: n0.min(n1) });
-    }
     if n0 == 0 || n1 == 0 {
         return Err(StatsError::InsufficientSampleSize { context: "ROC curve groups", required: 1, actual: n0.min(n1) });
     }
@@ -370,8 +456,10 @@ pub fn roc_curve_analysis(controls: &[f64], cases: &[f64], ci_method: RocCiMetho
     canonicalize_roc_scores(&mut cases_sorted, &mut controls_sorted);
     let controls_clean: Vec<f64> = controls_sorted.iter().map(|&(v, _)| v).collect();
     let cases_clean: Vec<f64> = cases_sorted.iter().map(|&(v, _)| v).collect();
-
+    let min_val = cases_sorted[0].0.min(controls_sorted[0].0);
     let max_val = cases_sorted[n1 - 1].0.max(controls_sorted[n0 - 1].0);
+    let all_constant = min_val == max_val;
+
     let step = 1.0_f64.max(max_val.abs() * 1e-12);
     let sentinel = max_val + step;
     let sentinel_cutoff = if sentinel.is_finite() { sentinel } else { f64::MAX };
@@ -428,18 +516,114 @@ pub fn roc_curve_analysis(controls: &[f64], cases: &[f64], ci_method: RocCiMetho
         });
     }
 
-    // Trapezoidal AUC across points.
     let mut auc = 0.0_f64;
     for w in points.windows(2) {
         let dx = w[1].one_minus_specificity - w[0].one_minus_specificity;
         let avg_y = 0.5 * (w[1].sensitivity + w[0].sensitivity);
         auc += dx * avg_y;
     }
-    auc = auc.clamp_or_lo(0.0, 1.0);
-
-    // DeLong structural components V_10 (for each case) and V_01 (for each control) via O(N)
-    // sorted two-pointer midrank sweep (Sun & Xu 2014).
+    auc = if all_constant { 0.5 } else { auc.clamp_or_lo(0.0, 1.0) };
     let (v10, v01) = compute_delong_placements(&cases_sorted, &controls_sorted);
+    let optimal_cutoff = points.iter().skip(1).max_by(|a, b| a.youden_j.total_cmp(&b.youden_j)).cloned().unwrap_or_else(|| points[0].clone());
+    Ok(EmpiricalRocBundle { controls_clean, cases_clean, all_constant, points, auc, v10, v01, optimal_cutoff })
+}
+
+/// Compute a provenance-aware empirical ROC report (`SC-A1.10`, Chen et al. 2013).
+///
+/// Identical numeric scores produce different inferential outputs depending on `provenance`:
+/// - [`RocEvaluationProvenance::ApparentInSample`]: reports apparent AUC and operating points,
+///   omits SE/CI/`P`, and sets [`RocInferenceOmissionReason::ApparentInSampleOptimism`] (or
+///   [`RocInferenceOmissionReason::ConstantPredictions`] when scores are constant).
+/// - [`RocEvaluationProvenance::Unspecified`]: suppresses SE/CI/`P` conservatively with
+///   [`RocInferenceOmissionReason::MissingProvenance`] (or `ConstantPredictions`).
+/// - [`RocEvaluationProvenance::ExternalIndependent`]: omits SE/CI/`P` on constant predictions
+///   (never emits a Wilson fallback or `[0.5, 0.5]`), and under `RocCiMethod::DeLong` also omits
+///   SE/CI/`P` for `n < 2` or perfect separation (`AUC` in `{0, 1}`); otherwise delegates to
+///   [`roc_curve_analysis`] for valid external inference.
+pub fn roc_curve_analysis_with_provenance(
+    controls: &[f64],
+    cases: &[f64],
+    ci_method: RocCiMethod,
+    confidence: ConfidenceLevel,
+    provenance: RocEvaluationProvenance,
+) -> Result<RocCurveReport, StatsError> {
+    let emp = empirical_roc_and_placements(controls, cases)?;
+    let n_controls = controls.len();
+    let n_cases = cases.len();
+    let omit = |reason: RocInferenceOmissionReason| RocCurveReport {
+        provenance,
+        n_controls,
+        n_cases,
+        auc: emp.auc,
+        se: None,
+        ci: None,
+        p_value_vs_05: None,
+        p_value_method: None,
+        inference_omission: Some(reason),
+        optimal_cutoff: emp.optimal_cutoff.clone(),
+        points: emp.points.clone(),
+        delong_v10: emp.v10.clone(),
+        delong_v01: emp.v01.clone(),
+    };
+    if emp.all_constant {
+        return Ok(omit(RocInferenceOmissionReason::ConstantPredictions));
+    }
+    match provenance {
+        RocEvaluationProvenance::ApparentInSample => return Ok(omit(RocInferenceOmissionReason::ApparentInSampleOptimism)),
+        RocEvaluationProvenance::Unspecified => return Ok(omit(RocInferenceOmissionReason::MissingProvenance)),
+        RocEvaluationProvenance::ExternalIndependent => {}
+    }
+    if matches!(ci_method, RocCiMethod::DeLong) {
+        if n_controls < 2 || n_cases < 2 {
+            return Ok(omit(RocInferenceOmissionReason::InsufficientGroupSize));
+        }
+        if emp.auc <= 0.0 || emp.auc >= 1.0 {
+            return Ok(omit(RocInferenceOmissionReason::PerfectSeparation));
+        }
+    }
+    let res = roc_curve_analysis(controls, cases, ci_method, confidence)?;
+    if matches!(ci_method, RocCiMethod::DeLong) && (!res.se.is_finite() || res.se <= 0.0) {
+        return Ok(omit(RocInferenceOmissionReason::PerfectSeparation));
+    }
+    Ok(RocCurveReport {
+        provenance,
+        n_controls: res.n_controls,
+        n_cases: res.n_cases,
+        auc: res.auc,
+        se: Some(res.se),
+        ci: Some(res.ci),
+        p_value_vs_05: Some(res.p_value_vs_05),
+        p_value_method: Some(res.p_value_method),
+        inference_omission: None,
+        optimal_cutoff: res.optimal_cutoff,
+        points: res.points,
+        delong_v10: res.delong_v10,
+        delong_v01: res.delong_v01,
+    })
+}
+
+/// Compute empirical ROC curve, trapezoidal AUC, DeLong (1988) exact SE/CI, Hanley–McNeil SE/CI,
+/// or Newcombe (2006, Method 5) score-type CI, and optimal Youden *J* cutoff assuming higher test
+/// values indicate `cases`.
+///
+/// DeLong's structural-components variance (`RocCiMethod::DeLong`) requires `controls.len() >= 2`
+/// and `cases.len() >= 2` because the component sample variances divide by `n - 1` (DeLong et al.
+/// 1988); single-subject groups return [`StatsError::InsufficientSampleSize`]. Under
+/// `RocCiMethod::HanleyMcNeil`, single-subject groups use the Hanley & McNeil (1982) SE together
+/// with a boundary-aware Wilson score CI and exact Mann–Whitney *U* rank-sum *P* value. Under
+/// `RocCiMethod::Newcombe`, empty groups return [`StatsError::InsufficientSampleSize`] while
+/// single-subject groups (`n0 == 1` or `n1 == 1`) and boundary AUCs (`0.0` or `1.0`) are supported
+/// natively by the Newcombe (2006) score equation.
+pub fn roc_curve_analysis(controls: &[f64], cases: &[f64], ci_method: RocCiMethod, confidence: ConfidenceLevel) -> Result<RocResult, StatsError> {
+    let n0 = controls.len();
+    let n1 = cases.len();
+    if matches!(ci_method, RocCiMethod::DeLong) && (n0 < 2 || n1 < 2) {
+        return Err(StatsError::InsufficientSampleSize { context: "DeLong ROC variance", required: 2, actual: n0.min(n1) });
+    }
+    let EmpiricalRocBundle { controls_clean, cases_clean, points, auc, v10, v01, optimal_cutoff, .. } =
+        empirical_roc_and_placements(controls, cases)?;
+    let n0f = n0 as f64;
+    let n1f = n1 as f64;
 
     let se = match ci_method {
         RocCiMethod::DeLong => {
@@ -497,8 +681,6 @@ pub fn roc_curve_analysis(controls: &[f64], cases: &[f64], ci_method: RocCiMetho
         let (p_val, exact_p_used) = mann_whitney_two_sided_p(&controls_clean, &cases_clean)?;
         (p_val, if exact_p_used { RocPValueMethod::ExactMannWhitneyRankTest } else { RocPValueMethod::AsymptoticMannWhitneyRankTest })
     };
-
-    let optimal_cutoff = points.iter().skip(1).max_by(|a, b| a.youden_j.total_cmp(&b.youden_j)).cloned().unwrap_or_else(|| points[0].clone());
 
     Ok(RocResult {
         n_controls: n0,
@@ -783,6 +965,9 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
         vec![summary_row],
     );
     summary_tab.footnotes.push(format!("CI estimator: {ci_method_label}; P value (vs. 0.5): {}.", res.p_value_method.label()));
+    summary_tab.footnotes.push(String::from(
+        "Inferential SE, CI, and P value assume scores come from independent or external observations not fitted to these outcomes.",
+    ));
     if res.p_value_method == RocPValueMethod::ExactMannWhitneyRankTest
         && let Some(p_min) =
             exact_min_p::exact_min_p_mann_whitney(res.n_controls, res.n_cases, curvebook_doc::analysis::AlternativeHypothesis::TwoSided)
