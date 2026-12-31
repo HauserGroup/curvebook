@@ -44,7 +44,16 @@ pub fn datasheet_to_preview_table(ds: &DataSheet, max_rows: usize, max_cols: usi
         TableArchetype::Nested(t) => preview_nested_table(t, shown_rows, &preset),
     };
 
-    let has_rt = headers.first().is_some_and(|h| h == "Row Title");
+    let has_rt = match &ds.archetype {
+        TableArchetype::Xy(t) => t.row_titles_expanded || t.row_titles.iter().any(|s| !s.trim().is_empty()),
+        TableArchetype::Column(t) => t.row_titles_expanded || t.row_titles.iter().any(|s| !s.trim().is_empty()),
+        TableArchetype::Grouped(t) => t.row_titles.iter().any(|s| !s.trim().is_empty()),
+        TableArchetype::Contingency(t) => t.row_titles.iter().any(|s| !s.trim().is_empty()),
+        TableArchetype::PartsOfWhole(t) => t.slice_labels.iter().any(|s| !s.trim().is_empty()),
+        TableArchetype::Survival(t) => t.row_titles_expanded || t.row_titles.iter().any(|s| !s.trim().is_empty()),
+        TableArchetype::MultipleVariables(t) => t.row_titles_expanded || t.row_titles.iter().any(|s| !s.trim().is_empty()),
+        TableArchetype::Nested(t) => t.row_titles_expanded || t.row_titles.iter().any(|s| !s.trim().is_empty()),
+    };
     let column_data_start = usize::from(has_rt);
     let mut meta = compute_column_roles_and_issues(ds, headers.len(), shown_rows, column_data_start);
 

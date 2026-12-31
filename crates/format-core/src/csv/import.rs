@@ -814,6 +814,13 @@ fn build_datasheet_from_parsed_csv_with_warnings(
         warnings: RefCell::new(Vec::new()),
     };
     let ds = assemble_tabular_datasheet(id, title, target_kind, subcolumn_mode, explicit_x_subcolumn_mode, opts.has_row_titles, &src)?;
+    if let (Some(roles), curvebook_doc::TableArchetype::MultipleVariables(mv)) = (column_roles, &ds.archetype)
+        && let Some(&oob_idx) = roles.keys().find(|&&idx| idx >= mv.variables.len())
+    {
+        return Err(FormatError::InvalidPipeline {
+            reason: format!("`column_roles` column index {oob_idx} is out of range (table has {} column(s))", mv.variables.len()),
+        });
+    }
     warnings.extend(src.warnings.into_inner());
     Ok(ds)
 }

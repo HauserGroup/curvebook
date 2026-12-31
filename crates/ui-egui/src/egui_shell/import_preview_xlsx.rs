@@ -39,7 +39,8 @@ pub(super) fn render_preview_role_strip(
     let tokens = sh.tokens;
     let is_delimited = sh.st.file_kind.is_delimited();
     let use_live_link = sh.st.is_live_link && sh.st.supports_live_link();
-    let can_override_role = is_delimited && !use_live_link;
+    let is_mv = table.resolved_kind == Some(curvebook_doc::TableKind::MultipleVariables);
+    let can_override_role = is_delimited && !use_live_link && is_mv;
     g.label(RichText::new("").small());
     for (c_idx, role_opt) in table.column_roles.iter().enumerate() {
         let Some(role) = *role_opt else {

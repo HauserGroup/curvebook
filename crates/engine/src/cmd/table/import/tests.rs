@@ -393,3 +393,50 @@ fn import_csv_column_roles_validation_commit_and_undo_no_partial_table() {
     s.execute("edit.undo", json!({})).unwrap();
     assert!(s.document().data_sheet(&SheetId::new("mv1")).is_none());
 }
+
+#[test]
+fn import_csv_column_roles_rejects_dup_normalized_keys_oob_and_non_replace_existing() {
+    use serde_json::json;
+    let mut s = Session::new();
+    // P1-34: duplicate normalized keys ("0" and " 0 ") must fail.
+    let err = s
+        .execute(
+            "table.importCsv",
+            json!({
+                "archetype": "multiple_variables",
+                "csv": "A,B\n1,2\n",
+                "column_roles": { "0": "categorical", " 0 ": "continuous" }
+            }),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("duplicate `column_roles`"), "unexpected error: {err}");
+
+    // P1-34: out-of-range column index must fail.
+    let err = s
+        .execute(
+            "table.importCsv",
+            json!({
+                "archetype": "multiple_variables",
+                "csv": "A,B\n1,2\n",
+                "column_roles": { "5": "label" }
+            }),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("out of range"), "unexpected error: {err}");
+
+    // P1-08: replace: false on existing sheet with column_roles must fail instead of silently ignoring.
+    s.execute("table.importCsv", json!({ "sheet_id": "mv-exist", "archetype": "multiple_variables", "csv": "A,B\n1,2\n" })).unwrap();
+    let err = s
+        .execute(
+            "table.importCsv",
+            json!({
+                "sheet_id": "mv-exist",
+                "archetype": "multiple_variables",
+                "replace": false,
+                "csv": "A,B\n3,4\n",
+                "column_roles": { "0": "categorical" }
+            }),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("replace: true"), "unexpected error: {err}");
+}

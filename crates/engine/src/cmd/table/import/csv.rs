@@ -119,6 +119,7 @@ fn parse_import_column_roles(
     raw: Option<&BTreeMap<String, String>>,
     effective_kind: Option<TableKind>,
     has_link: bool,
+    targets_existing_without_replace: bool,
 ) -> Result<Option<BTreeMap<usize, VariableRole>>, EngineError> {
     let Some(map) = raw else {
         return Ok(None);
@@ -128,6 +129,10 @@ fn parse_import_column_roles(
     }
     if effective_kind != Some(TableKind::MultipleVariables) {
         return Err(bad_input("`column_roles` is only supported when importing as a `multiple_variables` table")
+            .with_details(json!({ "pointer": "/column_roles" })));
+    }
+    if targets_existing_without_replace {
+        return Err(bad_input("`column_roles` requires `replace: true` when importing into an existing sheet")
             .with_details(json!({ "pointer": "/column_roles" })));
     }
     if has_link {
@@ -140,6 +145,10 @@ fn parse_import_column_roles(
             bad_input(format!("invalid `column_roles` column index `{k}`; expected a non-negative integer"))
                 .with_details(json!({ "pointer": format!("/column_roles/{k}") }))
         })?;
+        if parsed.contains_key(&idx) {
+            return Err(bad_input(format!("duplicate `column_roles` entry for column index {idx} (key `{k}`)"))
+                .with_details(json!({ "pointer": format!("/column_roles/{k}") })));
+        }
         let role = parse_variable_role(v).map_err(|e| e.with_details(json!({ "pointer": format!("/column_roles/{k}") })))?;
         if role == VariableRole::Calculated {
             return Err(bad_input("`column_roles` supports `continuous`, `categorical`, or `label` (not `calculated`)")
@@ -801,7 +810,12 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
         }
     }
     let subcolumn_mode = parse_subcolumn_mode(p.subcolumn_mode.as_ref(), p.replicates, effective_kind)?;
-    let column_roles = parse_import_column_roles(p.column_roles.as_ref(), effective_kind, targets_existing && p.link == Some(true))?;
+    let column_roles = parse_import_column_roles(
+        p.column_roles.as_ref(),
+        effective_kind,
+        targets_existing && p.link == Some(true),
+        targets_existing && p.replace != Some(true),
+    )?;
 
     let mut dirty_seeds: Vec<SheetId> = Vec::new();
     let mut imported_sheet_ids: Vec<String> = Vec::new();
