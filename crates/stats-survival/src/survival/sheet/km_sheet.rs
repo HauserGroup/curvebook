@@ -10,7 +10,9 @@ use super::super::km::{
 };
 use super::super::{KaplanMeierCohortResult, SurvivalComparisonResult, compare_rmst_groups, kaplan_meier_rmst_group, resolve_rmst_horizon};
 use super::cox_sheet::cell_has_entry;
-use super::{MvKmObsBuffers, is_binary_status_column, parse_mv_km_obs, resolve_survival_control_vs_all_procedure, resolve_survival_selected_pairs_procedure};
+use super::{
+    MvKmObsBuffers, is_binary_status_column, parse_mv_km_obs, resolve_survival_control_vs_all_procedure, resolve_survival_selected_pairs_procedure,
+};
 use crate::cox_ext::{ResolvedSurvivalStatusCoding, median_survival_ratio_ci};
 use curvebook_stats_core::common::{
     TabBuilder, checklist_item, ci_cell, is_ignored_non_numeric_cell, mv_cell_token, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha,
