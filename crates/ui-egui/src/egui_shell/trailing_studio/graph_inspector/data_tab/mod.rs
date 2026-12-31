@@ -423,7 +423,7 @@ pub(super) fn render_data_tab(
         let target = SeriesTarget { gs, series, targets, sel_idx, apply_all };
 
         let has_subset = !apply_all && !state.graph_inspector.selected_series_subset.is_empty();
-        let subset_indices = has_subset.then(|| subset_overrides::resolved_target_indices(gs, state)).unwrap_or_default();
+        let subset_indices = if has_subset { subset_overrides::resolved_target_indices(gs, state) } else { Vec::new() };
         let subset_specs: Vec<SeriesSpec> = subset_indices.iter().filter_map(|&i| gs.spec.series.get(i).cloned()).collect();
         let style_target =
             if !subset_specs.is_empty() { SeriesTarget { gs, series, targets: &subset_specs, sel_idx, apply_all: false } } else { target };
