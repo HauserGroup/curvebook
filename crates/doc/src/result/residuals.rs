@@ -285,9 +285,41 @@ impl DiagnosticCoordinateSet {
     }
 
     /// `(expected_normal_quantile, residual)` pairs with both values finite (Normal Q-Q plot).
+    ///
+    /// Recomputes Blom (1958) plotting positions `p_i = (i - 0.375) / (n + 0.25)` over the active
+    /// finite residual values whenever the table omits precomputed quantiles or contains missing rows.
     #[must_use]
     pub fn normal_qq_points(&self) -> Vec<(f64, f64)> {
-        self.rows.iter().filter_map(|r| Some((r.expected_normal_quantile?, r.residual?))).collect()
+        self.normal_qq_points_for_dataset(None)
+    }
+
+    /// `(expected_normal_quantile, residual)` pairs filtered to an optional `data_set` label with
+    /// per-subset Blom (1958) normal quantiles matching the filtered finite residual scale (`SP*`).
+    #[must_use]
+    pub fn normal_qq_points_for_dataset(&self, data_set: Option<&str>) -> Vec<(f64, f64)> {
+        let mut res_vals: Vec<f64> = self
+            .rows
+            .iter()
+            .filter(|r| match data_set {
+                Some(ds) => r.data_set_label.as_deref() == Some(ds),
+                None => true,
+            })
+            .filter_map(|r| r.residual.filter(|v| v.is_finite()))
+            .collect();
+        res_vals.sort_by(f64::total_cmp);
+        let n = res_vals.len();
+        if n == 0 {
+            return Vec::new();
+        }
+        let denom = (n as f64) + 0.25;
+        res_vals
+            .into_iter()
+            .enumerate()
+            .filter_map(|(rank, r)| {
+                let p = ((rank as f64) + 0.625) / denom;
+                curvebook_math::dist::norm_ppf(p).ok().filter(|q| q.is_finite()).map(|q| (q, r))
+            })
+            .collect()
     }
 }
 
@@ -353,9 +385,9 @@ fn locate_diagnostic_columns(tab: &crate::ResultTab) -> DiagnosticColumns {
             low.starts_with("residual (")
         })
     });
-    let abs_residual = find_exact(&["AbsResidual", "|Residual|"]);
-    let expected_qq = find_exact(&["ExpectedNormalQuantile", "Q-Q Normal Quantile"]);
-    let row_order = find_exact(&["RowOrder"]);
+    let abs_residual = find_exact(&["Absolute residual", "AbsResidual", "|Residual|"]);
+    let expected_qq = find_exact(&["Expected normal quantile", "ExpectedNormalQuantile", "Q-Q Normal Quantile"]);
+    let row_order = find_exact(&["Row", "RowOrder"]);
     let data_set = find_exact(&["Data Set"]);
     let allow_unweighted_actual_reconstruction = tab.id == "nonlinear_residuals" && actual.is_none() && exact_unweighted_res.is_some();
     DiagnosticColumns { actual, predicted, residual, abs_residual, expected_qq, row_order, data_set, allow_unweighted_actual_reconstruction }

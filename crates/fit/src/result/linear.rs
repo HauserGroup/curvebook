@@ -920,7 +920,7 @@ fn append_linear_residuals_tab(result: &mut ResultSheet, fits: &[(usize, String,
     }
 
     let multi_ds = fits.len() > 1;
-    let mut headers = vec!["Observed", "Predicted", "Residual", "AbsResidual", "RowOrder", "ExpectedNormalQuantile"];
+    let mut headers = vec!["Observed", "Predicted", "Residual", "Absolute residual", "Row", "Expected normal quantile"];
     if multi_ds {
         headers.push("Data Set");
     }

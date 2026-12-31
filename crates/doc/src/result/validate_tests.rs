@@ -268,7 +268,7 @@ fn diagnostic_coordinates_bind_by_result_identity_and_track_edges() {
         id: String::from("test-residuals"),
         title: String::from("Residuals"),
         kind: ResultTabKind::Residuals,
-        column_headers: ["Observed", "Predicted", "Residual", "AbsResidual", "RowOrder", "ExpectedNormalQuantile"]
+        column_headers: ["Observed", "Predicted", "Residual", "Absolute residual", "Row", "Expected normal quantile"]
             .into_iter()
             .map(String::from)
             .collect(),
