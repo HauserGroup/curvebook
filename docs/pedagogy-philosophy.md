@@ -20,6 +20,12 @@ It complements — and does not duplicate — [Statistical Philosophy](statistic
 
 CurveBook serves the experimental scientists described in [Statistical Philosophy §1.3](statistical-philosophy.md#13-who-we-are-designing-for) and [Design Philosophy §1.1](design-philosophy.md#11-the-scientists-work) — alongside students, trainees, and instructors who use CurveBook for lab onboarding or coursework.
 
+### 1.1 Foundations
+
+*Populated as sources are triaged in [`pedagogy-philosophy-sources.md`](pedagogy-philosophy-sources.md).*
+
+- **Learner-centered growth and uneven expertise ([Soloway, Guzdial & Hay, 1994](pedagogy-philosophy-sources.md#soloway-guzdial--hay-1994)).** Professionals are learners whenever they step into an unfamiliar method, and expertise develops unevenly across tasks (*horizontal décalage*) — the same scientist may want zero support for dose–response curves and full explanation on their first survival analysis. Software scaffolding should therefore be task-local and permanently available on demand rather than tied to a global Beginner/Expert mode, and CurveBook rejects rigid "tight process control" gates for **all** users regardless of experience level.
+
 ---
 
 ## 2. Taking a position

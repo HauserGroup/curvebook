@@ -47,11 +47,9 @@ Sources already read in full and triaged in [`design-philosophy-sources.md`](des
 
 ## Versions read
 
-*None yet. Add entries here only after reading and triaging each source under the protocol above.*
-
 | Key | Source kind | Version read | Coverage |
 |---|---|---|---|
-| *(pending triage)* | — | — | — |
+| Soloway, Guzdial & Hay 1994 | Conceptual framework / position paper + classroom system retrospectives | Journal version, ACM *interactions* 1(2), April 1994, "Learner-Centered Design: The Challenge For HCI In The 21st Century", pp. 36–48. Read in full apart from the reference list. **Verdict 4** (foundation). | pp. 36–48 (Figs. 1–7, Tables 1–2) |
 
 ---
 
@@ -70,13 +68,28 @@ Sources already read in full and triaged in [`design-philosophy-sources.md`](des
 
 ## Claim tables
 
-*Populated as sources in `Versions read` are triaged.*
+### Soloway, Guzdial & Hay 1994
+
+*Evidence limit:* Position paper and retrospective classroom anecdotes (high-school students) rather than controlled empirical evaluations; empirical outcomes are cited out to secondary papers (`Guzdial 1993`, `Soloway et al. 1993`). Used for conceptual foundation rather than quantitative UI thresholds.
+
+| Locator | Claim | Kind |
+|---|---|---|
+| p. 39, Table 1 ("Why Support Learning and Learners?") | Professionals are not uniformly experts; when confronting an unfamiliar method they face the same understanding, motivation, and growth hurdles as students. | stated |
+| p. 40 ("Why Support Learning and Learners?") | Learning in the context of meaningful work drives attention and perseverance, whereas arbitrary, decontextualized cookbook exercises become low-priority chores. | stated |
+| pp. 40–41, Table 2 & Fig. 2b ("TILT Model") | Learner-centered software addresses four learner needs beyond ease of use: understanding, motivation ("low overhead, immediate success"), diversity, and growth (the person changes from day 1 to day 100 while conventional software does not). | stated |
+| pp. 43–44, Figs. 3–5 ("GPC Editor" & "MediaText") | Tight process control and familiar-metaphor constraints help novices succeed early (high benefit-to-cost curve), but learners quickly resent rigid scaffolding that cannot fade once they gain confidence. | stated |
+| p. 46, Fig. 7 ("Emile") | Learners progress unevenly across skills (*horizontal décalage*) and switch scaffolds off and on per subtask; effective scaffolding is not all-or-nothing, but present when wanted and out of the way when working independently. | stated |
+| pp. 46–47 ("Challenges to Realizing Scaffolding In Software") | Unlike human tutoring, fading is not always appropriate for software-realized scaffolding: supports such as help systems and tool adaptation should remain permanently available on demand. | stated |
+| p. 43 & p. 46 | For CurveBook, *horizontal décalage* implies task-local, pull-only scaffolding rather than a global Beginner/Expert mode or manual scaffolding preference screen, and CurveBook rejects rigid "tight process control" gates for **all** users regardless of experience level. | ours |
 
 ---
 
 ## Decision log
 
-*No decisions yet. Record resolved trade-offs here as positions emerge from triage.*
+### Decision #1 — No tight process-control gates at any experience level
+
+- **Position:** CurveBook will not use rigid "tight process control" (forcing users through locked, sequential task gates) for **any** user—including students and newcomers in Mode 3—even though Soloway, Guzdial & Hay (1994, pp. 43–44) used it in their GPC Editor.
+- **Rationale:** Even in Soloway et al.'s own classroom observations, learners resented non-fading process control once they gained confidence, and rigid gating conflicts with CurveBook's direct-manipulation and non-patronizing principles (`DP2.4`, `DP4`). Scaffolding in CurveBook stays task-local and pull-only.
 
 ---
 
