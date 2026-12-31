@@ -725,7 +725,7 @@ fn render_km_reference_cohort_picker(
     }
     form.section_title_with_tooltip(
         "Reference Cohort (HR Denominator)",
-        "Selects the reference cohort for Hazard Ratio direction (HR = hazard(other) / hazard(reference)) and vs-control comparisons.",
+        "Selects the reference cohort for Hazard Ratio direction (HR = hazard(other) / hazard(reference)) across two-cohort, vs-control, and pairwise comparisons involving this cohort.",
     );
     let cur_label = match current {
         None => String::from("Default (second cohort)"),
@@ -765,9 +765,23 @@ fn render_km_reference_cohort_picker(
             .value(Some(serde_json::json!(cur_label))),
     );
     if let Some(next_ref) = chosen {
+        let mapped_ctrl_col = next_ref.as_ref().and_then(|target| {
+            choices.iter().position(|(cand, _)| cand == target).map(|pos| match target {
+                StableGroupRef::Column { index } => *index,
+                StableGroupRef::Level { .. } => pos,
+            })
+        });
         edit_analysis_draft(spec, intents, |kind| {
-            if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { reference_group, .. }) = kind {
+            if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { reference_group, multiplicity, .. }) = kind {
                 *reference_group = next_ref;
+                if let Some(ci) = mapped_ctrl_col {
+                    if let curvebook_doc::MultiplicityMethod::Dunnett { ref mut control_column } = multiplicity.method {
+                        *control_column = ci;
+                        multiplicity.control_column = None;
+                    } else if multiplicity.effective_control_column().is_some() {
+                        multiplicity.control_column = Some(ci);
+                    }
+                }
             }
         });
     }
@@ -979,5 +993,142 @@ mod tests {
         };
         assert_eq!(*mv_group_column, None);
         assert!(cleared.level_numbering.is_empty(), "removing KM cohort column must clear stale level_numbering");
+    }
+
+    #[test]
+    fn km_reference_group_syncs_with_dunnett_control_column() {
+        let mut doc = ProjectDocument::new("KmRefSync").expect("doc");
+        let mut surv = curvebook_doc::SurvivalTable::new(3, 3).expect("surv");
+        surv.cohorts[0].title = String::from("ArmA");
+        surv.cohorts[1].title = String::from("ArmB");
+        surv.cohorts[2].title = String::from("ArmC");
+        doc.add_data_sheet(DataSheet::new("surv-1", "Surv", TableArchetype::Survival(surv)).expect("ds")).expect("add");
+        let spec = AnalysisSpec::new(
+            "res-km-sync",
+            "surv-1",
+            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+                log_rank_mantel_cox: true,
+                gehan_breslow_wilcoxon: false,
+                trend_test: false,
+                asymmetrical_greenwood_ci: true,
+                multiplicity: MultiplicitySpec {
+                    method: MultiplicityMethod::Dunnett { control_column: 2 },
+                    threshold: 0.05,
+                    report_confidence_intervals: true,
+                    control_column: Some(2),
+                    selected_pairs: None,
+                },
+                mv_time_column: None,
+                mv_status_column: None,
+                mv_group_column: None,
+                event_code: None,
+                censored_code: None,
+                treat_other_as: Default::default(),
+                ratio_median_ci: false,
+                mv_status_columns: Vec::new(),
+                mv_group_columns: Vec::new(),
+                compute_rmst: false,
+                rmst_horizon: None,
+                reference_group: Some(curvebook_doc::StableGroupRef::Column { index: 2 }),
+            }),
+        )
+        .expect("spec");
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let tokens = Tokens::default();
+        let raw =
+            || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() };
+        let mut meta = FrameInspectMeta::default();
+        let mut out = ctx.run_ui(raw(), |ui| {
+            let mut form = FormCtx::modal(ui, &tokens, &mut meta);
+            render_km_reference_cohort_picker(
+                &mut form,
+                &doc,
+                &spec,
+                Some(&curvebook_doc::StableGroupRef::Column { index: 2 }),
+                &mut PendingUiIntents::default(),
+            );
+        });
+        out.textures_delta.clear();
+        let dd_pos = meta.find_by_widget_id("edit.km.reference_group").expect("reference dropdown").clipped_rect.center();
+        for pressed in [true, false] {
+            let mut input = raw();
+            input.events.push(egui::Event::PointerMoved(dd_pos));
+            input.events.push(egui::Event::PointerButton {
+                pos: dd_pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let mut out_o = ctx.run_ui(input, |ui| {
+                let mut m = FrameInspectMeta::default();
+                let mut form = FormCtx::modal(ui, &tokens, &mut m);
+                render_km_reference_cohort_picker(
+                    &mut form,
+                    &doc,
+                    &spec,
+                    Some(&curvebook_doc::StableGroupRef::Column { index: 2 }),
+                    &mut PendingUiIntents::default(),
+                );
+            });
+            out_o.textures_delta.clear();
+        }
+        let mut out_p = ctx.run_ui(raw(), |ui| {
+            let mut m = FrameInspectMeta::default();
+            let mut form = FormCtx::modal(ui, &tokens, &mut m);
+            render_km_reference_cohort_picker(
+                &mut form,
+                &doc,
+                &spec,
+                Some(&curvebook_doc::StableGroupRef::Column { index: 2 }),
+                &mut PendingUiIntents::default(),
+            );
+        });
+        out_p.textures_delta.clear();
+        let arm_a_bounds = out_p
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .and_then(|u| u.nodes.iter().find_map(|(_, n)| (n.label() == Some("ArmA")).then(|| n.bounds()).flatten()))
+            .expect("ArmA popup option bounds");
+        let arm_a_pos = egui::pos2(((arm_a_bounds.x0 + arm_a_bounds.x1) * 0.5) as f32, ((arm_a_bounds.y0 + arm_a_bounds.y1) * 0.5) as f32);
+        let mut click_intents = PendingUiIntents::default();
+        for pressed in [true, false] {
+            let mut input = raw();
+            input.events.push(egui::Event::PointerMoved(arm_a_pos));
+            input.events.push(egui::Event::PointerButton {
+                pos: arm_a_pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let mut out_c = ctx.run_ui(input, |ui| {
+                let mut m = FrameInspectMeta::default();
+                let mut form = FormCtx::modal(ui, &tokens, &mut m);
+                render_km_reference_cohort_picker(
+                    &mut form,
+                    &doc,
+                    &spec,
+                    Some(&curvebook_doc::StableGroupRef::Column { index: 2 }),
+                    &mut click_intents,
+                );
+            });
+            out_c.textures_delta.clear();
+        }
+        let updated = click_intents
+            .intents()
+            .iter()
+            .find_map(|i| match i {
+                UiIntent::SetEditParamsDraft { spec } => Some(spec.as_ref().clone()),
+                _ => None,
+            })
+            .expect("SetEditParamsDraft when selecting ArmA reference cohort");
+        let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { reference_group, multiplicity, .. }) = updated.kind else {
+            panic!("expected KM");
+        };
+        assert_eq!(reference_group, Some(curvebook_doc::StableGroupRef::Column { index: 0 }));
+        assert_eq!(multiplicity.method, MultiplicityMethod::Dunnett { control_column: 0 });
+        assert_eq!(multiplicity.control_column, None);
     }
 }

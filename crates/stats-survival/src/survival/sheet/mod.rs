@@ -535,6 +535,7 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
                 km_results: &km_results,
                 cohort_obs: &cohort_obs,
                 multi_status,
+                ref_pos,
             };
             let km_fmt = KmFormatOpts { p_fmt, confidence };
             if multi_status && endpoint_groups.is_empty() && cohort_obs.len() >= 2 {
