@@ -267,7 +267,8 @@ fn collect_mv_km_for_status(mv: &MultipleVariablesTable, ctx: &MvKmStatusCollect
         levels
             .iter()
             .zip(neg_by_bucket)
-            .filter_map(|(lvl, count)| (count > 0).then(|| (if multi_status { format!("{}: {lvl}", status_var.title) } else { lvl.clone() }, count)))
+            .filter(|(_, count)| *count > 0)
+            .map(|(lvl, count)| (if multi_status { format!("{}: {lvl}", status_var.title) } else { lvl.clone() }, count))
             .collect()
     } else if ungrouped_neg_count > 0 {
         let lbl = if multi_status {

@@ -73,6 +73,25 @@ struct SurvivalTableExtraction {
     negative_time_by_cohort: Vec<(String, usize)>,
 }
 
+fn parse_default_survival_status(table: &curvebook_doc::SurvivalTable, st: f64) -> Result<Option<curvebook_doc::SurvivalStatus>, StatsError> {
+    let ev = table.event_code as f64;
+    let cens = table.censored_code as f64;
+    if !st.is_finite() {
+        return Err(StatsError::InvalidParameter { name: "survival_status", value: st });
+    }
+    if !ev.is_finite() || !cens.is_finite() || (ev - cens).abs() <= 1e-12 {
+        return Err(StatsError::InvalidParameter { name: "survival_status_codes", value: ev });
+    }
+    let tol = 1e-12 * (1.0 + ev.abs().max(cens.abs()));
+    if (st - ev).abs() <= tol {
+        Ok(Some(curvebook_doc::SurvivalStatus::Event))
+    } else if (st - cens).abs() <= tol {
+        Ok(Some(curvebook_doc::SurvivalStatus::Censored))
+    } else {
+        Err(StatsError::InvalidParameter { name: "survival_status", value: st })
+    }
+}
+
 fn extract_survival_table_cohorts_with_accounting(
     table: &curvebook_doc::SurvivalTable,
     indices: &[usize],
@@ -178,22 +197,7 @@ fn extract_survival_table_cohorts_with_accounting(
                 continue;
             };
             let parsed_status = if use_default_policy {
-                let ev = table.event_code as f64;
-                let cens = table.censored_code as f64;
-                if !st.is_finite() {
-                    return Err(StatsError::InvalidParameter { name: "survival_status", value: st });
-                }
-                if !ev.is_finite() || !cens.is_finite() || (ev - cens).abs() <= 1e-12 {
-                    return Err(StatsError::InvalidParameter { name: "survival_status_codes", value: ev });
-                }
-                let tol = 1e-12 * (1.0 + ev.abs().max(cens.abs()));
-                if (st - ev).abs() <= tol {
-                    Some(curvebook_doc::SurvivalStatus::Event)
-                } else if (st - cens).abs() <= tol {
-                    Some(curvebook_doc::SurvivalStatus::Censored)
-                } else {
-                    return Err(StatsError::InvalidParameter { name: "survival_status", value: st });
-                }
+                parse_default_survival_status(table, st)?
             } else {
                 parse_survival_status_with_policy(st, event_code, censored_code, treat_other_as)?
             };
@@ -245,8 +249,12 @@ fn extract_survival_table_cohorts_with_accounting(
         }
     }
     let negative_time_rows = counted_time_neg.into_iter().filter(|&v| v).count();
-    let negative_time_by_cohort: Vec<(String, usize)> =
-        indices.iter().zip(neg_by_cohort).filter_map(|(&c_idx, count)| (count > 0).then(|| (table.cohorts[c_idx].title.clone(), count))).collect();
+    let negative_time_by_cohort: Vec<(String, usize)> = indices
+        .iter()
+        .zip(neg_by_cohort)
+        .filter(|(_, count)| *count > 0)
+        .map(|(&c_idx, count)| (table.cohorts[c_idx].title.clone(), count))
+        .collect();
     Ok(SurvivalTableExtraction { cohorts: list, accounting, ignored_non_numeric, negative_time_rows, negative_time_by_cohort })
 }
 
