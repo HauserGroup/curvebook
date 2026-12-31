@@ -598,6 +598,7 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
                     if matches!(ci_display, ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Unavailable, .. }) {
                         nar_unavail_ci = true;
                     }
+                    let se_display = if s.survival <= 0.0 { text_cell("Unavailable") } else { num_cell(metric.transform_se(s.greenwood_se)) };
                     nar_tab.push_row(
                         format!("{} @ {:.3}", km.label, s.time),
                         [
@@ -608,7 +609,7 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
                             num_cell(metric.transform_probability(s.survival)),
                             ci_display,
                             count_cell(s.n_censored),
-                            num_cell(metric.transform_se(s.greenwood_se)),
+                            se_display,
                         ],
                     );
                 }

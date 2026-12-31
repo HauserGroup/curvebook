@@ -423,6 +423,12 @@ fn km_boundary_steps_omit_pointwise_cis_and_match_r_survfit_on_interior() {
         "SP10.3 footnote must explain both zero-variance S(t)=1 and indeterminate S(t)=0 boundaries: {:?}",
         nar.footnotes
     );
+    assert_eq!(nar.rows[9][7], ResultCell::Text(String::from("Unavailable")), "Greenwood SE must be Unavailable when S(t) = 0");
+    assert!(
+        matches!(nar.rows[0][7], ResultCell::Number { value, .. } if value == 0.0),
+        "Greenwood SE must remain 0 before the first event, got {:?}",
+        nar.rows[0][7]
+    );
     let curve = &rs.fitted_curves[0];
     assert!(curve.points[0].ci_lower.is_none() && curve.points[0].ci_upper.is_none());
     assert!(curve.points[1].ci_lower.is_none() && curve.points[1].ci_upper.is_none());
