@@ -35,7 +35,7 @@ Active tracks grouped by horizon. The planning review uses v0.5.0 (`de6208e13`).
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout) | `R17.7`, `R17.9`, `R17.12`, `R10.33` done | Post-`1.0` (non-blocking) |
 | **Curve comparison & independent-run pooling** | [`R26.17`](#r2617-two-stage-comparison-of-independent-experiment-curves) | Builds on `crates/fit` global fitting | Post-`1.0` (non-blocking) |
 | **GPCR pharmacology** | [`R26.18`](#r2618-gpcr-ligand-bias-workflow-iuphar-review-32) | Builds on `crates/fit` operational models; pairs with `R26.17` | Post-`1.0` (non-blocking) |
-| **Engine ergonomics & compiler-grade patterns** | Deferred situational: [`R37.4`](#r374-coverage-mark-branch-assertions-for-subtle-regression-tests)–[`R37.6`](#r376-inline-snapshot-testing-expect-test-for-structured-text-outputs) | Independent (`R37.1`–`R37.3` done) | Deferred |
+| **Engine ergonomics & compiler-grade patterns** | [`R37.7`](#r377-shipped-release-fat-lto-and-single-cgu-build-settings), [`R37.8`](#r378-targeted-text-and-error-path-hygiene); deferred situational: [`R37.4`](#r374-coverage-mark-branch-assertions-for-subtle-regression-tests)–[`R37.6`](#r376-inline-snapshot-testing-expect-test-for-structured-text-outputs) | Independent (`R37.1`–`R37.3` done) | Post-`0.5.0` / deferred |
 | **Flow cytometry standard files** | [`R17.13`](#r1713-read-fcs-31-and-32-flow-cytometry-files) (FCS) → [`R17.14`](#r1714-compensation-and-cytometry-display-transforms) (transforms) → [`R17.15`](#r1715-read-gating-ml-20-gates-and-assign-events-to-populations) (Gating-ML) → [`R17.16`](#r1716-population-statistics-tables-from-fcs-files-and-a-gating-file) (statistics tables) | Chain in order; `R17.16` builds on `R17.12` (done) and [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) | Nice to have at some point |
 | **Advanced graphing & visual backlog** | [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)–[`R24.3`](#r243-workflow-specification-backlog--full-visual-parity-audit-post-beta) | None | Deferred backlog |
 
@@ -152,6 +152,22 @@ Owner: open · Status: deferred · Was: rust-analyzer pattern review 2026-12-16 
 Adopt `expect-test` (`UPDATE_EXPECT=1`) for inline reviewable snapshots of DSL AST/diagnostic dumps, `methods_report` prose, CLI/MCP JSON envelopes, and `ui.inspect` accessibility trees while keeping all `D1` numerical oracles in pinned external R/Python JSON files.
 
 - [ ] Trigger if maintaining multi-line string assertions in `crates/{fit,engine,mcp,ui-egui}` becomes a recurring friction point in PR diffs.
+
+### R37.7 Shipped-release Fat LTO and single-CGU build settings
+Owner: maintainers · Status: in progress — claimed: agent, 2026-12-30, branch chore/R37.7-release-fat-lto · Was: binary-size & runtime audit 2026-12-30 (follow-up to `#770`) · Depends on: none · Gate: post-Beta (non-blocking)
+
+Enable whole-program Fat LTO (`CARGO_PROFILE_RELEASE_LTO=fat`) and `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1` on the 5 shipped-binary build jobs (`linux`, `macos`, `windows-x64`, `windows-arm64`, `freebsd`) in `.github/workflows/release.yml` while keeping local `[profile.release]` (`lto = "thin"`, `codegen-units = 16`) and `[profile.release-perf]` fast.
+
+- [x] Configure `CARGO_PROFILE_RELEASE_LTO=fat` and `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1` across all 5 platform build jobs in `.github/workflows/release.yml` (forwarding both env vars into the FreeBSD VM) and raise build-job timeouts from `60` to `90` minutes.
+- [x] Verify via `cargo xtask telemetry`, `cargo xtask status`, and a local Fat LTO `curvebook-cli` release build comparing stripped size against the ThinLTO baseline (`56 MB` / `21.38 MB` gzipped → `46 MB` / `19.52 MB` gzipped).
+
+### R37.8 Targeted `.text` and error-path hygiene
+Owner: open · Status: todo · Was: binary-size & runtime audit 2026-12-30 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Reduce generated `.text` size and happy-path stack frames without sacrificing runtime speed:
+
+- [ ] Replace inline `json!({ ... })` schema codegen in `crates/mcp/src/tools/catalog.rs` (`build_core_tools`, ~295 KB of `.text`) with static JSON schema definitions parsed once via `OnceLock`, preserving exact `mcp_suite` schema-parity output.
+- [ ] Box `EngineError`'s ~88-byte payload behind `Box<EngineErrorInner>` (`#[serde(transparent)]` with `Deref`/`DerefMut`) in `crates/engine/src/error.rs` so `Result<T, EngineError>` shrinks to 8 B on the stack across all 153 commands, and enable `clippy::result_large_err = "warn"` in `Cargo.toml`.
 
 ---
 

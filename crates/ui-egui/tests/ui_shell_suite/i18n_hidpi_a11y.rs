@@ -1325,7 +1325,7 @@ fn r10_2_human_path_only_blocks_synthetic_bypasses() {
             app.focus_widget_id = Some("grid.cell.0.0.0".into());
         }
         let err = dispatch_gui_action(&mut app, action, params).expect_err(action);
-        assert_eq!((err.code, err.details), (ErrorCode::Conflict, Some(json!({ "code": "human_path_only_policy" }))));
+        assert_eq!((err.code, err.details.as_ref()), (ErrorCode::Conflict, Some(&json!({ "code": "human_path_only_policy" }))));
     }
 }
 

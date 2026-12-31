@@ -122,6 +122,7 @@ suspicious_xor_used_as_pow = "warn"
 # Anti-clone lints: catch hidden allocations and unnecessary clones on Copy items.
 cloned_instead_of_copied = "warn"
 implicit_clone = "warn"
+result_large_err = "warn"
 
 [workspace.lints.cargo]
 blanket_hint_mostly_unused = "deny"

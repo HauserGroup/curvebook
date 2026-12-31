@@ -678,7 +678,8 @@ impl ImportState {
 
         let preset = LocalePreset::for_locale("en");
         let has_rt_col = table.headers.first().is_some_and(|h| h == "Row Title");
-        let start_col = if has_rt_col { 1 } else { usize::from(first_column_holds_row_labels(&table, &preset)) };
+        let start_col =
+            if has_rt_col { 1 } else { usize::from(first_column_holds_row_labels_with_header_mode(&table, &preset, self.header_rows == 0)) };
 
         // Strip a leading plate column-number header row (e.g. `1, 2, ..., 12` or `1..=24`) when
         // present in `table.rows`, without dropping numeric row A of a headerless plate (`CB-1820`).
@@ -721,7 +722,12 @@ fn headers_are_sequential_1_to_n(headers: &[String]) -> bool {
 
 /// Decide whether the first column of a plate block labels its rows (`A`..`H`) rather than holding
 /// the wells of plate column 1, which may all be blank or hold reader messages such as `OVRFLW`.
+#[cfg(test)]
 pub(super) fn first_column_holds_row_labels(table: &SpreadsheetPreviewTable, preset: &LocalePreset) -> bool {
+    first_column_holds_row_labels_with_header_mode(table, preset, false)
+}
+
+fn first_column_holds_row_labels_with_header_mode(table: &SpreadsheetPreviewTable, preset: &LocalePreset, headerless: bool) -> bool {
     let is_number = |cell: &String| parse_plate_cell_opt(cell, preset).is_some();
     if !table.rows.iter().any(|r| r.iter().skip(1).any(is_number)) {
         return false;
@@ -756,15 +762,15 @@ pub(super) fn first_column_holds_row_labels(table: &SpreadsheetPreviewTable, pre
     if table.rows.iter().any(|r| r.first().is_some_and(is_number)) {
         return false;
     }
-    // One column more than a 96-well or 384-well plate (with at most one row of column numbers).
-    if width == 25 || (width == 13 && table.rows.len() <= 9) {
-        return true;
-    }
     let mut labels = table.rows.iter().filter_map(|r| r.first()).map(|c| c.trim()).filter(|c| !c.is_empty());
     let Some(first) = labels.next() else {
-        // A blank column is a label column only when the column numbers start after it.
+        // A blank column is a label column when the column numbers start after it, or on a
+        // full-width 384-well block (25 cols) / headerless 8x13 96-well block (`tests.rs:587`).
         let titled_from_second = table.headers.get(1).is_some_and(|h| h.trim() == "1") && table.headers.get(2).is_none_or(|h| h.trim() == "2");
-        return titled_from_second || is_leading_plate_col_number_row(&table.rows, 1);
+        return titled_from_second
+            || is_leading_plate_col_number_row(&table.rows, 1)
+            || width == 25
+            || (headerless && width == 13 && table.rows.len() == 8);
     };
     let is_row_letter = first.len() == 1 && first.bytes().all(|b| b.is_ascii_alphabetic());
     is_row_letter || table.rows.len() == 1 || labels.any(|label| label != first)
