@@ -1073,3 +1073,77 @@ fn parameter_summary_uses_one_unit_for_doses_in_column_titles() {
     assert!(tab.footnotes.iter().any(|n| n.contains("no common X scale") && n.contains("`1 mg`")), "{:?}", tab.footnotes);
     assert!(matches!(result.analyzable_data.as_ref().unwrap().archetype, TableArchetype::Column(_)));
 }
+
+#[test]
+fn interpolation_row_title_edit_updates_carried_label_and_exports_csv() {
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 13).unwrap();
+    xy.x_title = String::from("LogConc");
+    xy.data_sets[0].title = String::from("Response");
+    // 7 standard-curve rows (log_agonist_vs_response_4pl, Bottom=5, Top=100, LogEC50=-6, Hill=1.15).
+    let stds = [-9.0, -8.0, -7.0, -6.0, -5.0, -4.0, -3.0];
+    for (r, &lx) in stds.iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(lx)).unwrap();
+        let y = 5.0 + (100.0 - 5.0) / (1.0 + 10.0_f64.powf((-6.0 - lx) * 1.15));
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    // Row 7: unique titled unknown (X from Y)
+    xy.row_titles[7] = String::from("Ctrl Unknown");
+    xy.data_sets[0].cells[7][0] = Cell::number(52.5);
+    // Row 8: excluded titled unknown (must be omitted without shifting later labels)
+    xy.row_titles[8] = String::from("Excluded Sample");
+    xy.data_sets[0].cells[8][0] = Cell::excluded_number(60.0);
+    // Row 9: duplicate title #1
+    xy.row_titles[9] = String::from("Patient A");
+    xy.data_sets[0].cells[9][0] = Cell::number(40.0);
+    // Row 10: failed inverse interpolation (above Top=100) — must stay aligned without shifting row 11!
+    xy.row_titles[10] = String::from("Over Range");
+    xy.data_sets[0].cells[10][0] = Cell::number(500.0);
+    // Row 11: duplicate title #2 (case/whitespace variant)
+    xy.row_titles[11] = String::from(" patient a ");
+    xy.data_sets[0].cells[11][0] = Cell::number(70.0);
+    // Row 12: untitled unknown in mixed table (deterministic fallback, never blank)
+    xy.x_cells[12][0] = Cell::number(-6.0);
+
+    let ds = DataSheet::new("xy-interp-ids", "Standards", TableArchetype::Xy(xy)).unwrap();
+    let mut session = session_with("InterpIds", vec![ds]);
+    session
+        .execute(
+            "analysis.run",
+            json!({
+                "sheet_id": "res-4pl-ids",
+                "source_sheet_id": "xy-interp-ids",
+                "kind": "log_agonist_vs_response_4pl",
+                "interpolate_unknowns": true
+            }),
+        )
+        .expect("4PL interpolation run");
+
+    let tab = rs(&session, "res-4pl-ids").tabs.iter().find(|t| t.id == "nonlinear_interpolated").expect("nonlinear_interpolated tab");
+    assert_eq!(tab.column_headers[0], "Sample / Row Title");
+    assert_eq!(tab.rows.len(), 5, "excluded row 8 omitted; failed row 10 retained in place");
+    assert_eq!(tab.rows[0][0], ResultCell::Text(String::from("Ctrl Unknown")));
+    assert_eq!(tab.rows[1][0], ResultCell::Text(String::from("Patient A [row 10]")));
+    assert_eq!(tab.rows[2][0], ResultCell::Text(String::from("Over Range")));
+    assert_eq!(tab.rows[2][2], ResultCell::Empty, "failed interpolation must keep Empty numeric cell with footnote");
+    assert!(tab.footnotes.iter().any(|f| f.contains("row 11")), "failed row 11 must record footnote: {:?}", tab.footnotes);
+    assert_eq!(tab.rows[3][0], ResultCell::Text(String::from("patient a [row 12]")));
+    assert_eq!(tab.rows[4][0], ResultCell::Text(String::from("row 13")));
+    assert!(matches!(tab.rows[3][2], ResultCell::Number { .. }), "row after failure must stay finite and aligned");
+
+    // Edit source row title on row 7 -> recalculation must update carried label & Sample / Row Title column.
+    session.execute("table.setRowTitles", json!({ "sheet_id": "xy-interp-ids", "row": 7, "title": "Renamed Ctrl" })).expect("rename row 7");
+    let tab_after = rs(&session, "res-4pl-ids").tabs.iter().find(|t| t.id == "nonlinear_interpolated").expect("tab after rename");
+    assert_eq!(tab_after.rows[0][0], ResultCell::Text(String::from("Renamed Ctrl")));
+    assert!(tab_after.row_labels[0].contains("Renamed Ctrl"));
+
+    // CSV export carries Sample / Row Title column, disambiguated duplicates, Unavailable failure, and aligned following rows.
+    let csv = curvebook_format::export_result_tab_csv(tab_after, &curvebook_format::CsvOptions::default());
+    let lines: Vec<&str> = csv.lines().collect();
+    assert_eq!(lines.len(), 6, "header + 5 rows: {csv}");
+    assert!(lines[0].starts_with("Row,Sample / Row Title,"), "CSV header: {}", lines[0]);
+    assert!(lines[1].contains("Renamed Ctrl"));
+    assert!(lines[2].contains("Patient A [row 10]"));
+    assert!(lines[3].contains("Over Range") && lines[3].contains("Unavailable"));
+    assert!(lines[4].contains("patient a [row 12]"));
+    assert!(lines[5].contains("row 13"));
+}

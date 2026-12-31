@@ -380,7 +380,7 @@ pub fn execute_nonlinear_analysis_cancellable(
             reason: "Poisson deviance regression requires strictly positive fitted means (mu > 0)".to_owned(),
         });
     }
-    populate_nonlinear_result_sheet(&mut result, &fit, &datasets, nl_spec, spec.p_value_format);
+    populate_nonlinear_result_sheet(&mut result, &fit, &datasets, nl_spec, spec.p_value_format, super::interp_labels::source_row_titles(sheet));
     if let Some(rout) = &fit.rout {
         let mut outlier_cells: Vec<SourceCellId> = Vec::new();
         for point in rout.audit.iter().filter(|point| point.is_outlier) {
@@ -553,6 +553,7 @@ fn populate_nonlinear_result_sheet(
     datasets: &[DatasetSeries],
     nl_spec: &NonlinearFitSpec,
     p_fmt: PValueFormat,
+    source_row_titles: &[String],
 ) {
     append_nonlinear_parameter_tab(result, fit, nl_spec);
     let is_robust = fit.is_robust_cauchy() || nl_spec.method == curvebook_doc::FitMethod::RobustCauchy;
@@ -576,7 +577,7 @@ fn populate_nonlinear_result_sheet(
     if fit.rout.is_some() {
         append_nonlinear_outliers_tab(result, fit, nl_spec);
     }
-    append_nonlinear_interpolated_tab(result, fit);
+    append_nonlinear_interpolated_tab(result, fit, source_row_titles);
 
     // Curve overlays + derived scalars.
     for (idx, ds_res) in fit.datasets.iter().enumerate() {

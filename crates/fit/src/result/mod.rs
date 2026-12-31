@@ -15,6 +15,7 @@
 mod auc;
 mod aux_tabs;
 mod checklist;
+mod interp_labels;
 mod linear;
 mod nonlinear;
 mod scale_checks;

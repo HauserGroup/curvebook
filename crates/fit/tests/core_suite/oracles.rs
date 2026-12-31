@@ -1356,3 +1356,101 @@ fn cb177_raw_polynomial_translation_invariance_and_r_oracles() {
     let deg_res = exec_nl(&deg_sheet, nl_fast("polynomial_2"));
     assert!(deg_res.checklist.iter().any(|item| item.explanation.contains("centered_poly_2")));
 }
+
+#[test]
+fn linear_and_replicate_interpolation_carry_row_titles_through_reorder_duplicates_and_failures() {
+    use curvebook_doc::{ReplicateFitMode, SubcolumnMode, XColumnMode};
+
+    // 1. Linear regression (IndividualReplicates): titled, duplicate, excluded, empty, and Y-from-X, plus reordered rows.
+    let make_linear = |swap_unknowns: bool| {
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 10).unwrap();
+        for (r, (x, y)) in [(0.0, 2.0), (1.0, 4.0), (2.0, 6.0), (3.0, 8.0), (4.0, 10.0)].into_iter().enumerate() {
+            xy.set_x_cell(r, Cell::number(x)).unwrap();
+            xy.data_sets[0].cells[r][0] = Cell::number(y);
+        }
+        let u5 = if swap_unknowns { ("Dup", 7.0) } else { ("First", 5.0) };
+        let u7 = if swap_unknowns { ("First", 5.0) } else { ("Dup", 7.0) };
+        xy.row_titles[5] = String::from(u5.0);
+        xy.data_sets[0].cells[5][0] = Cell::number(u5.1);
+        xy.row_titles[6] = String::from("Excluded");
+        xy.data_sets[0].cells[6][0] = Cell::excluded_number(9.0);
+        xy.row_titles[7] = String::from(u7.0);
+        xy.data_sets[0].cells[7][0] = Cell::number(u7.1);
+        xy.row_titles[8] = String::from("Dup");
+        xy.data_sets[0].cells[8][0] = Cell::number(3.0);
+        // Row 9: forward Y from X with explicit title.
+        xy.row_titles[9] = String::from("Forward X");
+        xy.set_x_cell(9, Cell::number(2.5)).unwrap();
+        DataSheet::new("lin-ids", "LinearIDs", TableArchetype::Xy(xy)).unwrap()
+    };
+
+    let lin_a = exec_lin(&make_linear(false), LinearRegressionSpec { interpolate_unknowns: true, ..Default::default() });
+    let tab_a = find_tab(&lin_a, "linear_interpolated");
+    assert_eq!(tab_a.column_headers[0], "Sample / Row Title");
+    assert_eq!(tab_a.rows.len(), 4);
+    assert_eq!(tab_a.rows[0][0], ResultCell::Text(String::from("First")));
+    assert_eq!(tab_a.rows[1][0], ResultCell::Text(String::from("Dup [row 8]")));
+    assert_eq!(tab_a.rows[2][0], ResultCell::Text(String::from("Dup [row 9]")));
+    assert_eq!(tab_a.rows[3][0], ResultCell::Text(String::from("Forward X")));
+
+    let lin_b = exec_lin(&make_linear(true), LinearRegressionSpec { interpolate_unknowns: true, ..Default::default() });
+    let tab_b = find_tab(&lin_b, "linear_interpolated");
+    assert_eq!(tab_b.rows[0][0], ResultCell::Text(String::from("Dup [row 6]")));
+    assert_eq!(tab_b.rows[1][0], ResultCell::Text(String::from("First")));
+    assert_eq!(tab_b.rows[2][0], ResultCell::Text(String::from("Dup [row 9]")));
+    assert!((tab_b.rows[1][2].as_f64().unwrap() - 1.5).abs() < 1e-10, "First (Y=5) must stay at X=1.5 after reorder");
+
+    // 2. Zero-slope linear regression: inverse X-from-Y fails cleanly with Unavailable and footnote while Y-from-X succeeds.
+    let mut flat = XyTable::new(SubcolumnMode::Single, 1, 6).unwrap();
+    for (r, x) in [0.0, 1.0, 2.0, 3.0].into_iter().enumerate() {
+        flat.set_x_cell(r, Cell::number(x)).unwrap();
+        flat.data_sets[0].cells[r][0] = Cell::number(5.0);
+    }
+    flat.row_titles[4] = String::from("Flat Fail");
+    flat.data_sets[0].cells[4][0] = Cell::number(7.0);
+    flat.row_titles[5] = String::from("After Flat");
+    flat.set_x_cell(5, Cell::number(2.0)).unwrap();
+    let flat_ds = DataSheet::new("flat-lin", "Flat", TableArchetype::Xy(flat)).unwrap();
+    let flat_res = exec_lin(&flat_ds, LinearRegressionSpec { interpolate_unknowns: true, ..Default::default() });
+    let flat_tab = find_tab(&flat_res, "linear_interpolated");
+    assert_eq!(flat_tab.rows[0][0], ResultCell::Text(String::from("Flat Fail")));
+    assert_eq!(flat_tab.rows[0][2], ResultCell::Empty, "failed interpolation must keep Empty numeric cell with footnote");
+    assert_eq!(flat_tab.rows[1][0], ResultCell::Text(String::from("After Flat")));
+    assert!((flat_tab.rows[1][2].as_f64().unwrap() - 5.0).abs() < 1e-10);
+    assert!(flat_tab.footnotes.iter().any(|f| f.contains("row 5") && f.contains("zero slope")));
+
+    // 3. Replicate table (2 replicates per row): single titled row stays un-disambiguated; duplicate rows disambiguate cleanly.
+    let mut rep =
+        XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, SubcolumnMode::RawReplicates(2), 1, 7).unwrap();
+    for (r, (x, y0, y1)) in [(0.0, 2.0, 2.1), (1.0, 4.0, 3.9), (2.0, 6.0, 6.1), (3.0, 8.0, 7.9), (4.0, 10.0, 10.1)].into_iter().enumerate() {
+        rep.set_x_cell(r, Cell::number(x)).unwrap();
+        rep.data_sets[0].cells[r] = vec![Cell::number(y0), Cell::number(y1)];
+    }
+    rep.row_titles[5] = String::from("Unique Rep");
+    rep.data_sets[0].cells[5] = vec![Cell::number(5.0), Cell::number(5.2)];
+    rep.row_titles[6] = String::from("Other Rep");
+    rep.data_sets[0].cells[6] = vec![Cell::number(7.0), Cell::number(7.2)];
+    let rep_ds = DataSheet::new("rep-lin", "Rep", TableArchetype::Xy(rep)).unwrap();
+    let rep_res = exec_lin(
+        &rep_ds,
+        LinearRegressionSpec { interpolate_unknowns: true, replicate_fit_mode: ReplicateFitMode::RowMeansOnly, ..Default::default() },
+    );
+    let rep_tab = find_tab(&rep_res, "linear_interpolated");
+    assert_eq!(rep_tab.rows[0][0], ResultCell::Text(String::from("Unique Rep")));
+    assert_eq!(rep_tab.rows[1][0], ResultCell::Text(String::from("Other Rep")));
+    assert!(rep_tab.row_labels[0].contains("Unique Rep, mean of 2"));
+
+    let mut nl_rep = nl_fast("straight_line");
+    nl_rep.interpolate_unknowns = true;
+    nl_rep.replicate_fit_mode = ReplicateFitMode::RowMeansOnly;
+    let nl_res = exec_nl(&rep_ds, nl_rep);
+    let nl_mean = find_tab(&nl_res, "nonlinear_interpolated_mean_x");
+    assert_eq!(nl_mean.rows[0][0], ResultCell::Text(String::from("Unique Rep")));
+    let nl_reps = find_tab(&nl_res, "nonlinear_interpolated_replicates");
+    assert_eq!(nl_reps.rows[0][0], ResultCell::Text(String::from("Unique Rep")), "same-row replicates must not be treated as duplicate titles");
+    assert_eq!(nl_reps.rows[1][0], ResultCell::Text(String::from("Unique Rep")));
+    assert!(nl_reps.row_labels[0].contains("replicate 1") && nl_reps.row_labels[1].contains("replicate 2"));
+    let follow_on = nl_res.analyzable_data.as_ref().expect("follow-on interpolated sheet");
+    let TableArchetype::Xy(fx) = &follow_on.archetype else { panic!("expected XY follow-on") };
+    assert!(fx.row_titles[0].contains("Unique Rep"), "analyzable_data must carry row title: {:?}", fx.row_titles);
+}
