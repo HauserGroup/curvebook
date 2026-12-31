@@ -94,7 +94,7 @@ pub const DOCUMENTED_CALCULATION_CORRECTIONS: &[CalculationCorrectionRule] = &[
         schema_before: 17,
         category: CorrectionCategory::HistoricalCalculation,
         method_description: "One-sample t/Wilcoxon test with multiplicity = none",
-        summary: "Saved before schema v17 when multi-column one-sample tests defaulted to unadjusted p-values (newer builds default to Holm-Bonferroni). Existing saved results are preserved unchanged until explicitly recalculated.",
+        summary: "Before schema v17, multi-column one-sample tests defaulted to unadjusted p-values (newer builds default to Holm-Bonferroni). If this result predates schema v17, existing saved values are preserved unchanged; edit the analysis multiplicity setting to switch to Holm-Bonferroni.",
         matches_spec: is_legacy_one_sample_unadjusted,
     },
     CalculationCorrectionRule {
@@ -102,7 +102,7 @@ pub const DOCUMENTED_CALCULATION_CORRECTIONS: &[CalculationCorrectionRule] = &[
         schema_before: 17,
         category: CorrectionCategory::HistoricalCalculation,
         method_description: "Area under the curve with replicate_mode omitted",
-        summary: "Saved before schema v17 when replicate handling defaulted implicitly to independent time points rather than an explicit replicate_mode setting. Existing saved estimates are preserved unchanged on reopen.",
+        summary: "Before schema v17, replicate handling defaulted implicitly to independent time points rather than an explicit replicate_mode setting. If this result predates schema v17, existing saved estimates are preserved unchanged on reopen.",
         matches_spec: is_legacy_auc_replicate_mode,
     },
     CalculationCorrectionRule {
@@ -110,7 +110,7 @@ pub const DOCUMENTED_CALCULATION_CORRECTIONS: &[CalculationCorrectionRule] = &[
         schema_before: 13,
         category: CorrectionCategory::HistoricalCalculation,
         method_description: "Two-group comparison using pooled-variance UnpairedT",
-        summary: "Saved before schema v13 when unpaired two-group comparisons defaulted to equal-variance Student t (newer builds default to Welch t). Saved results keep UnpairedT unchanged on reopen.",
+        summary: "Before schema v13, unpaired two-group comparisons defaulted to equal-variance Student t (newer builds default to Welch t). If this result predates schema v13, saved results keep UnpairedT unchanged on reopen.",
         matches_spec: is_legacy_two_group_student_t,
     },
     CalculationCorrectionRule {
@@ -118,7 +118,7 @@ pub const DOCUMENTED_CALCULATION_CORRECTIONS: &[CalculationCorrectionRule] = &[
         schema_before: 13,
         category: CorrectionCategory::HistoricalCalculation,
         method_description: "One-way ANOVA using homoscedastic OrdinaryAnova",
-        summary: "Saved before schema v13 when one-way ANOVA defaulted to equal-variance Fisher ANOVA (newer builds default to Welch ANOVA). Saved results keep OrdinaryAnova unchanged on reopen.",
+        summary: "Before schema v13, one-way ANOVA defaulted to equal-variance Fisher ANOVA (newer builds default to Welch ANOVA). If this result predates schema v13, saved results keep OrdinaryAnova unchanged on reopen.",
         matches_spec: is_legacy_one_way_ordinary_anova,
     },
 ];
@@ -128,7 +128,7 @@ pub const DOCUMENTED_CALCULATION_CORRECTIONS: &[CalculationCorrectionRule] = &[
 pub struct CalculationCorrectionAdvisory {
     /// Stable rule ID from [`DOCUMENTED_CALCULATION_CORRECTIONS`].
     pub id: String,
-    /// Always [`CorrectionCategory::HistoricalCalculation`] (never `F2.11` live-rendering rules).
+    /// Always [`CorrectionCategory::HistoricalCalculation`] (never live-rendering rules).
     pub category: CorrectionCategory,
     /// Confirmed against stored `producer_revision` or uncertain because provenance is missing.
     pub certainty: ProvenanceCertainty,
@@ -151,7 +151,7 @@ pub struct ProducerProvenanceAssessment {
     /// Human-readable explanation when `producer_revision` is missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missing_provenance_note: Option<String>,
-    /// Explicit note separating historical calculation notices from `F2.11` live-rendering corrections.
+    /// Explicit note separating historical calculation notices from live-rendering corrections.
     pub rendering_separation_note: String,
     /// Documented historical calculation advisories matching this result sheet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -169,7 +169,7 @@ pub fn current_producer_revision() -> ProducerRevision {
 pub fn assess_result_producer_provenance(rs: &ResultSheet) -> ProducerProvenanceAssessment {
     let recalculate_eligible = !rs.is_imported() && !rs.frozen;
     let rendering_separation_note = String::from(
-        "Historical calculation notices are separate from F2.11 live-rendering rules (saved figure styles, small-n bars, and colour-map centering).",
+        "Historical calculation notices are separate from live-rendering rules (saved figure styles, small-n bars, and colour-map centering).",
     );
     if rs.is_imported() {
         return ProducerProvenanceAssessment {
@@ -210,5 +210,27 @@ pub fn assess_result_producer_provenance(rs: &ResultSheet) -> ProducerProvenance
         missing_provenance_note,
         rendering_separation_note,
         advisories,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, SheetId, TwoGroupMethod, TwoGroupSpec};
+
+    #[test]
+    fn missing_provenance_advisory_uses_conditional_wording_without_internal_ids() {
+        let spec = AnalysisSpec::new(
+            SheetId::new("r1"),
+            SheetId::new("d1"),
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, ..TwoGroupSpec::default() }),
+        )
+        .unwrap();
+        let rs = ResultSheet::new(spec).unwrap();
+        let assessment = assess_result_producer_provenance(&rs);
+        assert!(!assessment.rendering_separation_note.contains("F2.11"), "unexpected internal ID: {}", assessment.rendering_separation_note);
+        let adv = assessment.advisories.iter().find(|a| a.id == "CALC-LEGACY-TWO-GROUP-WELCH-DEFAULT").expect("Student t advisory");
+        assert!(adv.summary.contains("If this result predates schema v13"), "expected conditional wording: {}", adv.summary);
+        assert!(!adv.summary.starts_with("Saved before schema v13"), "must not accuse missing-provenance results: {}", adv.summary);
     }
 }

@@ -606,13 +606,22 @@ fn render_producer_provenance_section(
     }
 
     for (idx, adv) in assessment.advisories.iter().enumerate() {
+        let dismiss_id = ui.make_persistent_id(("prov_adv_dismissed", rs.analysis.id.as_str(), adv.id.as_str()));
+        if ui.data(|d| d.get_temp::<bool>(dismiss_id).unwrap_or(false)) {
+            continue;
+        }
         ui.add_space(tokens.metrics.space_xxs);
         let headline = format!("{} [{}] ({})", adv.category.label(), adv.id, adv.certainty.label());
         let color =
             if adv.certainty == curvebook_engine::ProvenanceCertainty::ConfirmedFromProducerRevision { tokens.warning } else { tokens.text_strong };
-        let adv_hdr = ui.add(egui::Label::new(egui::RichText::new(&headline).size(small).strong().color(color)).wrap());
-        let wid = format!("inspector.results.provenance_advisory.{idx}");
-        record_prov_text(ui, meta, &adv_hdr, &wid, &headline);
+        ui.horizontal(|row| {
+            let adv_hdr = row.add(egui::Label::new(egui::RichText::new(&headline).size(small).strong().color(color)).wrap());
+            let wid = format!("inspector.results.provenance_advisory.{idx}");
+            record_prov_text(row, meta, &adv_hdr, &wid, &headline);
+            if row.small_button("Dismiss").clicked() {
+                row.data_mut(|d| d.insert_temp(dismiss_id, true));
+            }
+        });
         ui.add(egui::Label::new(egui::RichText::new(&adv.summary).size(small).color(tokens.text_muted)).wrap());
     }
 
