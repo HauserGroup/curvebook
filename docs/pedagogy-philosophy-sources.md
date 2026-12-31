@@ -55,14 +55,14 @@ Sources already read in full and triaged in [`design-philosophy-sources.md`](des
 
 ## Candidate reading queue
 
-> **Unread — do not cite until read and triaged.** Broad topic areas to sample and triage before drafting positions in [`pedagogy-philosophy.md`](pedagogy-philosophy.md):
+> **Unread — do not cite until read and triaged.** Broad topic areas and concrete candidate sources to sample and triage before drafting positions in [`pedagogy-philosophy.md`](pedagogy-philosophy.md):
 
-1. **Minimalist instruction & learning by doing** (action-oriented documentation, error recovery, learning without upfront lectures).
-2. **Cognitive load, worked examples & fading scaffolding** (intrinsic vs. extraneous load, expertise reversal effect).
-3. **Cognitive apprenticeship & active learning** (making expert reasoning visible during authentic tasks).
-4. **Statistics education & statistical thinking** (conceptual reasoning vs. procedural recipe-following, simulation/visual intuition, common misconceptions).
-5. **Interactive / explorable statistical understanding** (direct manipulation of data/models for intuition and misconception repair).
-6. **Onboarding, retention & returning users** (empirical comparisons of tours, blank slates, and example projects across multi-week gaps).
+1. **Minimalist instruction & learning by doing** — Carroll (1990) *The Nurnberg Funnel*, Carroll & Rosson (1987) *Paradox of the Active User*, van der Meij & Carroll (1995), Merrill (2002) *(already cited in [`documentation-design.md` §3](documentation-design.md#3-tutorial-rules-t1t11) without a full ledger yet)*.
+2. **Cognitive load, worked examples & fading scaffolding** — Chandler & Sweller (1991), Kalyuga, Ayres, Chandler & Sweller (2003) *The Expertise Reversal Effect*, Clark & Mayer (2016).
+3. **Software-realized scaffolding for science inquiry** — Quintana et al. (2004) *A Scaffolding Design Framework for Software to Support Science Inquiry*.
+4. **Statistics education & statistical thinking** — conceptual reasoning vs. procedural recipe-following, simulation/visual intuition, common misconceptions.
+5. **Interactive / explorable statistical understanding** — Victor (2011) *Explorable Explanations* (practitioner craft source for Mode 3) plus empirical HCI studies on direct manipulation for misconception repair.
+6. **Onboarding, retention & returning users** — empirical comparisons of tours, blank slates, and example projects across multi-week gaps.
 
 ---
 

@@ -64,6 +64,6 @@ Questions this philosophy aims to answer from empirical HCI, cognitive science, 
 | Statistical defaults, assumptions, reporting, methods | [Statistical Philosophy](statistical-philosophy.md) |
 | Graphs, figures, visual encodings, captions | [Visualisation Philosophy](visualisation-philosophy.md) and [Figure Design](figure-design.md) |
 | UX chrome, discovery, `DP2.5` complexity review, `DP5` in-place help | [Design Philosophy](design-philosophy.md) and [Interface Design](interface-design.md) |
-| Published manual tiers, plain-language style, reference pages | [Documentation Design](documentation-design.md) |
+| Published manual tiers, tutorials (`T1`–`T11`), writing (`W1`–`W12`), page types (`P1`–`P12`) — concrete documentation spec under this philosophy | [Documentation Design](documentation-design.md) (and `R12.21` in [`ROADMAP.md`](ROADMAP.md) for `Examples ↔ Tutorials ↔ References` alignment) |
 | Evidence ledger, triage protocol, candidate reading queue, decision log | [Pedagogy Philosophy: sources](pedagogy-philosophy-sources.md) |
 | Post-`1.0.0` implementation scope (placeholder) | [Pedagogy Philosophy: scope](pedagogy-philosophy-scope.md) |
