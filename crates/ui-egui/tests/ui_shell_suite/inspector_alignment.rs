@@ -754,7 +754,7 @@ fn interpret_panel_producer_provenance_uncertainty_f211_separation_and_recalc() 
     let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
     let mut drv = make_shell_driver_with_state(
         ShellTestState::new(app).with_commit_all().with_merge_passes(),
-        ViewportMetrics::new(1440.0, 1800.0, 1.0),
+        ViewportMetrics::new(1440.0, 2400.0, 1.0),
         tokens,
     );
     drv.run_settled();

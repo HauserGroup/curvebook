@@ -8,6 +8,7 @@ mod comparison_cells;
 mod error_code;
 mod membership;
 mod provenance;
+mod residuals;
 mod scope;
 #[cfg(test)]
 mod validate_tests;
@@ -19,6 +20,7 @@ pub use membership::{
     CountingUnit, MembershipDiff, MembershipIdentityState, MembershipMismatch, MembershipResultState, ResolvedMembership, table_is_summary_only,
 };
 pub use provenance::ProducerRevision;
+pub use residuals::{ResidualDefinition, ResidualKind, ResidualNormalityCalibration, ResidualScale};
 pub use scope::{analysis_uses_xy_x, analyzed_column_indices, count_excluded_cells_scoped, resolve_result_excluded_cell_count};
 
 use curvebook_palette::Rgba8;
@@ -577,6 +579,9 @@ pub struct ResultSheet {
     /// Preserved verbatim across open/save when unknown (`None`), imported, or frozen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub producer_revision: Option<ProducerRevision>,
+    /// Model-specific residual definition, scale, identity, and normality-calibration regime (`SC-A5.1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub residual_definition: Option<ResidualDefinition>,
     /// Pre-evaluated bootstrap sampling distributions cached for instant estimation-plot rendering (`R26.7`).
     #[serde(default, skip_serializing_if = "crate::SharedVec::is_empty")]
     pub bootstrap_distributions: crate::SharedVec<ResultBootstrapDistribution>,
@@ -609,6 +614,7 @@ impl ResultSheet {
             observation_accounting: None,
             p_value_method: None,
             producer_revision: None,
+            residual_definition: None,
             bootstrap_distributions: crate::SharedVec::new(),
             floating_notes: Vec::new(),
             color_tag: None,
@@ -656,6 +662,7 @@ impl ResultSheet {
             observation_accounting,
             p_value_method,
             producer_revision,
+            residual_definition,
             bootstrap_distributions,
             floating_notes: _,
             color_tag: _,
@@ -673,6 +680,7 @@ impl ResultSheet {
         *observation_accounting = None;
         *p_value_method = None;
         *producer_revision = None;
+        *residual_definition = None;
         bootstrap_distributions.clear();
     }
 
@@ -1041,6 +1049,8 @@ pub(crate) struct RawResultSheet {
     #[serde(default)]
     producer_revision: Option<ProducerRevision>,
     #[serde(default)]
+    residual_definition: Option<ResidualDefinition>,
+    #[serde(default)]
     bootstrap_distributions: Vec<ResultBootstrapDistribution>,
     floating_notes: Vec<FloatingNote>,
     color_tag: Option<Rgba8>,
@@ -1068,6 +1078,7 @@ impl ResultSheet {
             observation_accounting: raw.observation_accounting,
             p_value_method: raw.p_value_method,
             producer_revision: raw.producer_revision,
+            residual_definition: raw.residual_definition,
             bootstrap_distributions: raw.bootstrap_distributions.into(),
             floating_notes: raw.floating_notes,
             color_tag: raw.color_tag,

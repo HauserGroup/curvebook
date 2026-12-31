@@ -774,10 +774,37 @@ pub fn run_glm_analysis_cancellable(
     let accounting = design.accounting;
 
     let pop_res = match glm_spec.family {
-        GlmFamily::Linear => populate_linear_glm_sheet(&mut out, design, glm_spec, confidence, p_fmt),
-        GlmFamily::Logistic => populate_logistic_glm_sheet(&mut out, design, glm_spec, confidence, p_fmt, cancelled),
-        GlmFamily::Poisson => populate_poisson_glm_sheet(&mut out, design, glm_spec, confidence, p_fmt, cancelled),
-        GlmFamily::NegativeBinomial => populate_negbin_glm_sheet(&mut out, design, glm_spec, confidence, p_fmt, cancelled),
+        GlmFamily::Linear => {
+            out.residual_definition = Some(curvebook_doc::ResidualDefinition::new(curvebook_doc::ResidualKind::PooledRaw, "Linear GLM (OLS)"));
+            populate_linear_glm_sheet(&mut out, design, glm_spec, confidence, p_fmt)
+        }
+        GlmFamily::Logistic => {
+            let def = curvebook_doc::ResidualDefinition::new(curvebook_doc::ResidualKind::GlmDeviance, "Logistic GLM (binomial logit)");
+            out.residual_definition = Some(def.clone());
+            out.checklist.push(curvebook_stats_core::residuals::build_residual_normality_checklist(
+                &curvebook_stats_core::residuals::glm_residuals(def.kind, Vec::new(), &def.model_label),
+                confidence.alpha(),
+            ));
+            populate_logistic_glm_sheet(&mut out, design, glm_spec, confidence, p_fmt, cancelled)
+        }
+        GlmFamily::Poisson => {
+            let def = curvebook_doc::ResidualDefinition::new(curvebook_doc::ResidualKind::GlmDeviance, "Poisson GLM (log link)");
+            out.residual_definition = Some(def.clone());
+            out.checklist.push(curvebook_stats_core::residuals::build_residual_normality_checklist(
+                &curvebook_stats_core::residuals::glm_residuals(def.kind, Vec::new(), &def.model_label),
+                confidence.alpha(),
+            ));
+            populate_poisson_glm_sheet(&mut out, design, glm_spec, confidence, p_fmt, cancelled)
+        }
+        GlmFamily::NegativeBinomial => {
+            let def = curvebook_doc::ResidualDefinition::new(curvebook_doc::ResidualKind::GlmDeviance, "Negative Binomial NB2 GLM (log link)");
+            out.residual_definition = Some(def.clone());
+            out.checklist.push(curvebook_stats_core::residuals::build_residual_normality_checklist(
+                &curvebook_stats_core::residuals::glm_residuals(def.kind, Vec::new(), &def.model_label),
+                confidence.alpha(),
+            ));
+            populate_negbin_glm_sheet(&mut out, design, glm_spec, confidence, p_fmt, cancelled)
+        }
     };
     if cancelled.is_some_and(|f| f.load(Ordering::Relaxed)) {
         return Err(CancellableStatsError::Cancelled);

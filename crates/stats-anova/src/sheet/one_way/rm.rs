@@ -9,8 +9,8 @@ use curvebook_math::dist::{f_sf, student_t_two_sided_p};
 use curvebook_math::sum::SummaryMoments;
 
 use super::multiplicity::{
-    append_friedman_multiplicity, append_group_normality_checklist, append_rm_non_sphericity_family_multiplicity,
-    append_rm_paired_contrast_multiplicity, append_rm_subject_linear_trend, validate_rm_parametric_multiplicity,
+    append_friedman_multiplicity, append_rm_non_sphericity_family_multiplicity, append_rm_paired_contrast_multiplicity,
+    append_rm_subject_linear_trend, validate_rm_parametric_multiplicity,
 };
 use super::reml_emit::{
     RemlEffectDesign, RemlFitDesignRef, build_reml_effect_design, emit_ar1_rm_reml, emit_random_intercept_reml, emit_unstructured_rm_reml,
@@ -550,12 +550,12 @@ pub(crate) fn run_rm_one_way_anova_sheet(
                 )),
                 sph_explanation,
             ));
-            let condition_slices: Vec<Vec<f64>> = (0..indices.len()).map(|pos| blocks.iter().map(|b| b[pos]).collect()).collect();
-            append_group_normality_checklist(
-                &mut out.checklist,
-                &condition_slices,
+            super::multiplicity::append_rm_normality_checks(
+                out,
+                blocks,
+                indices.len(),
+                matches!(anova_spec.method, OneWayMethod::LognormalRepeatedMeasures { .. }),
                 confidence.alpha(),
-                "Repeated-measures condition normality (Shapiro-Wilk)",
             );
         }
         OneWayMethod::Friedman => {

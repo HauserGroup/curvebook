@@ -1273,8 +1273,14 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
         resid_rows,
     ));
 
-    // Residual normality diagnostic (Shapiro-Wilk, 3 <= n <= 5000).
-    out.checklist.push(build_ancova_residual_normality_checklist(&res.residuals, alpha));
+    // Model-specific residual definition and diagnostics-only Shapiro-Wilk check (SC-A5.1).
+    let ancova_res_model = curvebook_stats_core::residuals::ModelResiduals {
+        definition: curvebook_doc::ResidualDefinition::new(curvebook_doc::ResidualKind::PooledRaw, "Additive ANCOVA (Y ~ group + covariate)"),
+        values: res.residuals.clone(),
+        omitted_reason: None,
+    };
+    out.residual_definition = Some(ancova_res_model.definition.clone());
+    out.checklist.push(curvebook_stats_core::residuals::build_residual_normality_checklist(&ancova_res_model, alpha));
 
     // Observation accounting & model fit checklist items.
     out.checklist.push(checklist_item(
@@ -1294,49 +1300,6 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
 
     sanitize_result_sheet_floats(&mut out)?;
     Ok(out)
-}
-
-fn build_ancova_residual_normality_checklist(residuals: &[f64], alpha: f64) -> curvebook_doc::ChecklistItem {
-    if residuals.len() < 3 {
-        return checklist_item(
-            "Residual normality (Shapiro-Wilk)",
-            ChecklistStatus::Info,
-            Some(format!("n = {}", residuals.len())),
-            "Fewer than 3 residuals are available; Shapiro-Wilk normality testing requires 3 to 5000 residuals.",
-        );
-    }
-    if residuals.len() > 5000 {
-        return checklist_item(
-            "Residual normality (Shapiro-Wilk)",
-            ChecklistStatus::Info,
-            Some(format!("n = {}", residuals.len())),
-            "Residual count exceeds the Shapiro-Wilk upper limit of 5000 observations; inspect the Normal Q-Q plot.",
-        );
-    }
-    match curvebook_stats_core::primitives::normality::shapiro_wilk(residuals, alpha) {
-        Ok(sw) => checklist_item(
-            "Residual normality (Shapiro-Wilk)",
-            if sw.passed { ChecklistStatus::Info } else { ChecklistStatus::Warn },
-            Some(format!("Shapiro-Wilk W = {:.4}, {}", sw.statistic, crate::format_checklist_p_clause("P", sw.p_value))),
-            if sw.passed {
-                "No violation detected by Shapiro-Wilk on the ANCOVA residuals. Small samples can give this check low power."
-            } else {
-                "Shapiro-Wilk test suggests ANCOVA residuals depart from Gaussian normality; inspect the Normal Q-Q plot and residual distribution."
-            },
-        ),
-        Err(StatsError::ZeroVariance { .. }) => checklist_item(
-            "Residual normality (Shapiro-Wilk)",
-            ChecklistStatus::Info,
-            Some(String::from("exact fit (zero residual variance)")),
-            "ANCOVA residuals have zero variance (exact model fit); Shapiro-Wilk W is degenerate.",
-        ),
-        Err(err) => checklist_item(
-            "Residual normality (Shapiro-Wilk)",
-            ChecklistStatus::Info,
-            None,
-            format!("Residual normality diagnostic unavailable: {err}."),
-        ),
-    }
 }
 #[cfg(test)]
 #[path = "ancova_tests.rs"]

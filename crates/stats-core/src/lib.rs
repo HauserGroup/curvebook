@@ -14,6 +14,7 @@ pub mod exact_min_p;
 pub mod formula_design;
 pub mod multiplicity;
 pub mod primitives;
+pub mod residuals;
 pub mod series_extract;
 
 pub use error::{CancellableStatsError, StatsError, is_cancelled};

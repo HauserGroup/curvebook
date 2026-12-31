@@ -34,7 +34,9 @@ pub(crate) fn is_inconclusive_info_item(item: &ChecklistItem) -> bool {
         return false;
     }
     // Details-drawer-only universal caveats (SP7.5 / SP8.3 / SP10.1) must never raise a result-sheet banner.
-    if matches!(item.assumption.as_str(), "Uncheckable assumptions" | "Small-sample note (n <= 5)") {
+    // Calibrated residual-normality rejections use `ChecklistStatus::Warn` directly (`DP5`); `Info` entries
+    // for residual normality are non-rejections, inapplicable non-Gaussian GLMs, or caveats for the drawer.
+    if matches!(item.assumption.as_str(), "Uncheckable assumptions" | "Small-sample note (n <= 5)" | "Residual normality (Shapiro-Wilk)") {
         return false;
     }
     // Routine non-rejecting assumption checks (SP7.3) use `ChecklistStatus::Info` with a low-power
@@ -834,6 +836,23 @@ mod tests {
         // Genuine assumption warnings/violations still raise a banner.
         let warn_sw = ChecklistItem { status: ChecklistStatus::Warn, ..clean_sw };
         assert!(is_flagged_checklist_item(&warn_sw));
+
+        // Residual normality (Shapiro-Wilk): Warn raises banner, Info (non-rejection/caveat) stays in drawer (DP5).
+        let res_warn = ChecklistItem {
+            assumption: String::from("Residual normality (Shapiro-Wilk)"),
+            status: ChecklistStatus::Warn,
+            diagnostic_metric: Some(String::from("Shapiro-Wilk W = 0.71, P = 0.001")),
+            explanation: String::from("Diagnostics-only Shapiro-Wilk W suggests residuals may depart from Gaussian normality."),
+            remediation: None,
+        };
+        let res_info = ChecklistItem {
+            status: ChecklistStatus::Info,
+            explanation: String::from("Small samples can distort the null distribution of W."),
+            ..res_warn.clone()
+        };
+        assert!(is_flagged_checklist_item(&res_warn));
+        assert!(!is_inconclusive_info_item(&res_info));
+        assert!(!is_flagged_checklist_item(&res_info));
     }
 
     #[test]

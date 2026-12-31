@@ -872,6 +872,15 @@ pub(crate) fn append_group_normality_checklist(checklist: &mut Vec<ChecklistItem
     }
 }
 
+pub(super) fn append_rm_normality_checks(out: &mut ResultSheet, blocks: &[Vec<f64>], k_conds: usize, is_log: bool, alpha: f64) {
+    let condition_slices: Vec<Vec<f64>> = (0..k_conds).map(|pos| blocks.iter().map(|b| b[pos]).collect()).collect();
+    let rm_label = if is_log { "Lognormal RM one-way ANOVA" } else { "RM one-way ANOVA" };
+    let rm_res = curvebook_stats_core::residuals::rm_block_conditional_residuals(blocks, k_conds, rm_label);
+    out.residual_definition = Some(rm_res.definition.clone());
+    append_group_normality_checklist(&mut out.checklist, &condition_slices, alpha, "Repeated-measures condition normality (Shapiro-Wilk)");
+    out.checklist.push(curvebook_stats_core::residuals::build_residual_normality_checklist(&rm_res, alpha));
+}
+
 pub(crate) fn append_one_way_checklist(out: &mut ResultSheet, res: &OneWayAnovaResult, raw_slices: &[Vec<f64>], is_welch: bool, alpha: f64) {
     if res.variance_tests.available && res.variance_tests.brown_forsythe_p.is_finite() {
         let equal_var_ok = res.variance_tests.brown_forsythe_p >= alpha;

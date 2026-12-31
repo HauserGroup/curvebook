@@ -142,33 +142,51 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
             )?;
             out.tabs.push(build_variance_homogeneity_tab(&res.variance_tests, is_summary, p_fmt, confidence.alpha()));
             append_one_way_checklist(&mut out, &res, &raw_slices_owned, false, confidence.alpha());
+            out.residual_definition = Some(curvebook_doc::ResidualDefinition::new(curvebook_doc::ResidualKind::PooledRaw, "Ordinary one-way ANOVA"));
+            if is_summary {
+                out.checklist.push(curvebook_stats_core::residuals::build_residual_normality_checklist(
+                    &curvebook_stats_core::residuals::ModelResiduals::omitted(
+                        curvebook_doc::ResidualKind::PooledRaw,
+                        "Ordinary one-way ANOVA",
+                        curvebook_stats_core::residuals::SUMMARY_ONLY_RESIDUALS_REASON,
+                    ),
+                    confidence.alpha(),
+                ));
+            } else {
+                let refs: Vec<&[f64]> = raw_slices_owned.iter().map(Vec::as_slice).collect();
+                let mres = curvebook_stats_core::residuals::pooled_group_residuals(&refs, false, "Ordinary one-way ANOVA");
+                out.checklist.push(curvebook_stats_core::residuals::build_residual_normality_checklist(&mres, confidence.alpha()));
+            }
         }
-        OneWayMethod::WelchAnova => emit_unequal_var_one_way(
-            UnequalVarOneWayCtx {
-                out: &mut out,
-                group_inputs: &group_inputs,
-                raw_slices_owned: &raw_slices_owned,
-                raw_res_opt,
-                anova_spec,
-                p_fmt,
-                confidence,
-            },
-            false,
-            false,
-        )?,
-        OneWayMethod::BrownForsytheAndWelch => emit_unequal_var_one_way(
-            UnequalVarOneWayCtx {
-                out: &mut out,
-                group_inputs: &group_inputs,
-                raw_slices_owned: &raw_slices_owned,
-                raw_res_opt,
-                anova_spec,
-                p_fmt,
-                confidence,
-            },
-            false,
-            true,
-        )?,
+        OneWayMethod::WelchAnova | OneWayMethod::BrownForsytheAndWelch => {
+            let is_bf = matches!(anova_spec.method, OneWayMethod::BrownForsytheAndWelch);
+            let label = if is_bf { "Brown-Forsythe & Welch one-way ANOVA" } else { "Welch unequal-variance one-way ANOVA" };
+            out.residual_definition = Some(curvebook_doc::ResidualDefinition::new(curvebook_doc::ResidualKind::GroupStandardized, label));
+            emit_unequal_var_one_way(
+                UnequalVarOneWayCtx {
+                    out: &mut out,
+                    group_inputs: &group_inputs,
+                    raw_slices_owned: &raw_slices_owned,
+                    raw_res_opt,
+                    anova_spec,
+                    p_fmt,
+                    confidence,
+                },
+                false,
+                is_bf,
+            )?;
+            let refs: Vec<&[f64]> = raw_slices_owned.iter().map(Vec::as_slice).collect();
+            let mres = if is_summary {
+                curvebook_stats_core::residuals::ModelResiduals::omitted(
+                    curvebook_doc::ResidualKind::GroupStandardized,
+                    label,
+                    curvebook_stats_core::residuals::SUMMARY_ONLY_RESIDUALS_REASON,
+                )
+            } else {
+                curvebook_stats_core::residuals::welch_group_standardized_residuals(&refs, false, label)
+            };
+            out.checklist.push(curvebook_stats_core::residuals::build_residual_normality_checklist(&mres, confidence.alpha()));
+        }
         OneWayMethod::KruskalWallis => {
             if raw_slices_owned.is_empty() {
                 return Err(StatsError::RequiresRawReplicates);

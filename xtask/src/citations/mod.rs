@@ -124,6 +124,10 @@ pub const ORACLE_COVERAGE_ALLOWLIST: &[AllowlistedModule] = &[
     allow("crates/stats-core/src/assumptions.rs", "ResultSheet checklist plumbing for uncheckable study-design assumptions and small-sample notes"),
     allow("crates/stats-core/src/multiplicity_tab.rs", "ResultTab formatting plumbing for pairwise multiplicity tables"),
     allow(
+        "crates/stats-core/src/residuals.rs",
+        "Residual definition/checklist helpers verified by closed-form identity tests and delegating normality testing to oracle-verified shapiro_wilk",
+    ),
+    allow(
         "crates/stats-anova/src/posthoc/families.rs",
         "Non-numerical one-way multiplicity method resolution and post-hoc ResultTab formatting delegating math to oracle-verified primitives",
     ),

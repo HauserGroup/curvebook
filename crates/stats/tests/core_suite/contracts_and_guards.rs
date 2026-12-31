@@ -1325,3 +1325,111 @@ fn resolved_membership_incomplete_pairs_preserves_precedence_and_honest_identiti
     assert_eq!(acc.omitted_missing, 1);
     assert_eq!(acc.rows_omitted(), 3);
 }
+
+#[test]
+fn model_specific_residuals_definitions_edge_cases_and_calibration_caveats() {
+    use curvebook_doc::{ResidualKind, ResidualNormalityCalibration, ResidualScale};
+    use curvebook_stats_core::residuals::{
+        SUMMARY_ONLY_RESIDUALS_REASON, ZERO_RESIDUAL_VARIANCE_REASON, build_residual_normality_checklist, conditional_residuals, glm_residuals,
+        marginal_residuals, paired_difference_residuals, pooled_group_residuals, rm_block_conditional_residuals, welch_group_standardized_residuals,
+    };
+
+    // 1. Pooled raw vs log-scale group residuals.
+    let g1 = [2.0, 4.0, 6.0];
+    let g2 = [10.0, 20.0, 30.0];
+    let raw = pooled_group_residuals(&[&g1, &g2], false, "Student t");
+    assert_eq!((raw.definition.kind, raw.definition.scale), (ResidualKind::PooledRaw, ResidualScale::Response));
+    assert_close(raw.values.iter().sum::<f64>(), 0.0, 1e-12, "pooled raw sum == 0");
+    let log_r = pooled_group_residuals(&[&g1, &g2], true, "Lognormal t");
+    assert_eq!((log_r.definition.kind, log_r.definition.scale), (ResidualKind::PooledLog, ResidualScale::LogResponse));
+    assert_close(log_r.values.iter().sum::<f64>(), 0.0, 1e-12, "pooled log sum == 0");
+
+    // 2. Welch group-standardized residuals: unit variance per group & zero-SD omission.
+    let w = welch_group_standardized_residuals(&[&g1, &g2], false, "Welch t");
+    assert_eq!((w.definition.kind, w.definition.scale), (ResidualKind::GroupStandardized, ResidualScale::Standardized));
+    assert_eq!(w.definition.calibration, ResidualNormalityCalibration::HeteroscedasticCaveat);
+    let ss1: f64 = w.values[..3].iter().map(|v| v * v).sum();
+    let ss2: f64 = w.values[3..].iter().map(|v| v * v).sum();
+    assert_close(ss1 / 2.0, 1.0, 1e-12, "group 1 standardized var == 1");
+    assert_close(ss2 / 2.0, 1.0, 1e-12, "group 2 standardized var == 1");
+    let w_chk = build_residual_normality_checklist(&w, 0.05);
+    assert_eq!(w_chk.status, ChecklistStatus::Info);
+    assert!(w_chk.explanation.contains("distorts the null distribution of W"));
+
+    let w_zero = welch_group_standardized_residuals(&[&[5.0, 5.0, 5.0], &g2], false, "Welch t");
+    assert_eq!(w_zero.omitted_reason, Some(ZERO_RESIDUAL_VARIANCE_REASON));
+    assert_eq!(build_residual_normality_checklist(&w_zero, 0.05).status, ChecklistStatus::Info);
+
+    // 3. Paired centered differences & ratio paired log differences.
+    let pd = paired_difference_residuals(&[1.0, 3.0, 5.0], false, "Paired t");
+    assert_eq!(pd.definition.kind, ResidualKind::PairedCenteredDifference);
+    assert_close(pd.values[0], -2.0, 1e-12, "paired centered diff");
+    let pld = paired_difference_residuals(&[0.0, 1.0, 2.0], true, "Ratio paired t");
+    assert_eq!(pld.definition.kind, ResidualKind::PairedCenteredLogDifference);
+    assert_close(pld.values[1], 0.0, 1e-12, "paired log centered diff");
+
+    // 4. Conditional vs marginal RM residuals.
+    let blocks = vec![vec![1.0, 3.0, 5.0], vec![10.0, 12.0, 15.0], vec![20.0, 22.0, 26.0]];
+    let rm_c = rm_block_conditional_residuals(&blocks, 3, "RM one-way ANOVA");
+    assert_eq!(rm_c.definition.kind, ResidualKind::Conditional);
+    assert_eq!(rm_c.definition.calibration, ResidualNormalityCalibration::DependentCaveat);
+    assert_close(rm_c.values.iter().sum::<f64>(), 0.0, 1e-12, "RM conditional sum == 0");
+    let rm_chk = build_residual_normality_checklist(&rm_c, 0.05);
+    assert_eq!(rm_chk.status, ChecklistStatus::Info);
+    assert!(rm_chk.explanation.contains("within-subject correlation"));
+    let marg = marginal_residuals(vec![-9.0, 0.0, 11.0], "REML marginal");
+    assert_eq!(marg.definition.kind, ResidualKind::Marginal);
+    assert_ne!(conditional_residuals(vec![0.0], "RM").definition.kind, marg.definition.kind);
+
+    // 5. GLM non-Gaussian residuals never run Shapiro-Wilk.
+    let glm_r = glm_residuals(ResidualKind::GlmDeviance, vec![-0.5, 0.2, 1.1], "Logistic GLM");
+    assert_eq!(glm_r.definition.calibration, ResidualNormalityCalibration::InapplicableNonGaussian);
+    let g_chk = build_residual_normality_checklist(&glm_r, 0.05);
+    assert_eq!((g_chk.status, g_chk.diagnostic_metric.as_deref()), (ChecklistStatus::Info, Some("Not applicable")));
+
+    // 6. End-to-end ResultSheet residual_definition across two-group, ANOVA, ANCOVA, and GLM.
+    let col2 = col_sheet("c2-r", &[("A", &[1.0, 2.0, 3.0, 4.0]), ("B", &[3.0, 5.0, 7.0, 9.0])]);
+    let welch_rs = run_kind(&col2, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, ..Default::default() })).unwrap();
+    assert_eq!(welch_rs.residual_definition.unwrap().kind, ResidualKind::GroupStandardized);
+    assert!(welch_rs.checklist.iter().any(|c| c.assumption == "Residual normality (Shapiro-Wilk)"
+        && c.status == ChecklistStatus::Info
+        && c.explanation.contains("distorts the null distribution of W")));
+    let log_welch_rs =
+        run_kind(&col2, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::LognormalWelchT, ..Default::default() })).unwrap();
+    assert_eq!(log_welch_rs.residual_definition.unwrap().kind, ResidualKind::LogGroupStandardized);
+    assert!(log_welch_rs.checklist.iter().any(|c| c.assumption == "Residual normality (Shapiro-Wilk)"
+        && c.status == ChecklistStatus::Info
+        && c.diagnostic_metric.as_deref().is_some_and(|m| m.contains("Log-scale group-standardized"))));
+    let paired_rs =
+        run_kind(&col2, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::PairedT, ..Default::default() })).unwrap();
+    assert_eq!(paired_rs.residual_definition.unwrap().kind, ResidualKind::PairedCenteredDifference);
+    let paired_sw_count = paired_rs.checklist.iter().filter(|c| c.assumption.contains("Normality") || c.assumption.contains("Shapiro-Wilk")).count();
+    assert_eq!(paired_sw_count, 1, "paired t-test must emit exactly one Shapiro-Wilk normality check: {:?}", paired_rs.checklist);
+    assert!(paired_rs.checklist.iter().any(|c| c.assumption == "Residual normality (Shapiro-Wilk)" && c.status == ChecklistStatus::Info));
+    let col3 = col_sheet("c3-r", &[("A", &[1.0, 2.0, 3.0, 4.0]), ("B", &[2.0, 3.0, 5.0, 6.0]), ("C", &[5.0, 6.0, 8.0, 9.0])]);
+    let bf_rs =
+        run_kind(&col3, AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::BrownForsytheAndWelch, ..Default::default() })).unwrap();
+    assert_eq!(bf_rs.residual_definition.unwrap().kind, ResidualKind::GroupStandardized);
+    assert!(bf_rs.checklist.iter().any(|c| c.assumption == "Residual normality (Shapiro-Wilk)"
+        && c.status == ChecklistStatus::Info
+        && c.explanation.contains("distorts the null distribution of W")));
+    let sum_col = presum_col_sheet("sum-r", SubcolumnMode::MeanSdN, &[("A", &[&[10.0, 2.0, 5.0]]), ("B", &[&[12.0, 2.5, 5.0]])]);
+    let sum_rs =
+        run_kind(&sum_col, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, ..Default::default() })).unwrap();
+    assert!(sum_rs.checklist.iter().any(|c| c.explanation == SUMMARY_ONLY_RESIDUALS_REASON && c.status == ChecklistStatus::Info));
+    let mv_bin = mv_num_sheet("mv-b", &[("Y", &[0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]), ("X", &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0])]);
+    let log_rs = run_kind(
+        &mv_bin,
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::Logistic,
+            response_column: 0,
+            predictor_columns: vec![1],
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    assert_eq!(log_rs.residual_definition.unwrap().kind, ResidualKind::GlmDeviance);
+    assert!(log_rs.checklist.iter().any(|c| c.assumption == "Residual normality (Shapiro-Wilk)"
+        && c.status == ChecklistStatus::Info
+        && c.explanation.contains("not applicable")));
+}
