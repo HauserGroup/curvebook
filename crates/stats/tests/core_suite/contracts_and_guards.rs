@@ -1403,6 +1403,8 @@ fn model_specific_residuals_definitions_edge_cases_and_calibration_caveats() {
     let paired_rs =
         run_kind(&col2, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::PairedT, ..Default::default() })).unwrap();
     assert_eq!(paired_rs.residual_definition.unwrap().kind, ResidualKind::PairedCenteredDifference);
+    let paired_sw_count = paired_rs.checklist.iter().filter(|c| c.assumption.contains("Normality") || c.assumption.contains("Shapiro-Wilk")).count();
+    assert_eq!(paired_sw_count, 1, "paired t-test must emit exactly one Shapiro-Wilk normality check: {:?}", paired_rs.checklist);
     assert!(paired_rs.checklist.iter().any(|c| c.assumption == "Residual normality (Shapiro-Wilk)" && c.status == ChecklistStatus::Info));
     let col3 = col_sheet("c3-r", &[("A", &[1.0, 2.0, 3.0, 4.0]), ("B", &[2.0, 3.0, 5.0, 6.0]), ("C", &[5.0, 6.0, 8.0, 9.0])]);
     let bf_rs =

@@ -276,22 +276,6 @@ pub(super) fn append_paired_normality_checklist(checklist: &mut Vec<ChecklistIte
         .filter_map(|(&a, &b)| if is_ratio { (a > 0.0 && b > 0.0).then(|| (a / b).ln()) } else { Some(a - b) })
         .collect();
     append_small_sample_note(checklist, &[diffs.len()], "pairs");
-    if diffs.len() >= 3
-        && let Ok(sw) = shapiro_wilk(&diffs, alpha)
-    {
-        let violated = !sw.passed;
-        let p_clause = curvebook_stats_core::common::format_checklist_p_clause("p", sw.p_value);
-        checklist.push(checklist_item(
-            "Normality of paired differences",
-            if violated { ChecklistStatus::Warn } else { ChecklistStatus::Info },
-            Some(format!("Shapiro-Wilk W = {:.4}, {p_clause}", sw.statistic)),
-            if violated {
-                "Shapiro-Wilk test suggests paired differences depart from Gaussian normality; inspect the distribution of differences and a Normal Q-Q plot."
-            } else {
-                "No violation detected by Shapiro-Wilk for the paired differences. Small samples can give this check low power."
-            },
-        ));
-    }
     let mres = curvebook_stats_core::residuals::paired_difference_residuals(
         &diffs,
         is_ratio,

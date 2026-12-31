@@ -973,6 +973,11 @@ fn single_dataset_presummarized_poisson_gof_matches_grouped_means_label_and_foot
     nl.profile_likelihood_ci = false;
     let spec = AnalysisSpec::new("fit-pois-presum", "xy-pois-presum", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
     let res = execute_analysis(&spec, &sheet, &HookContext::default()).unwrap();
+    assert_eq!(
+        res.residual_definition.as_ref().map(|d| d.kind),
+        Some(curvebook_doc::ResidualKind::GlmPearson),
+        "Poisson curve fits must record Pearson residuals (GlmPearson), matching results.rs",
+    );
     let gof = res.tabs.iter().find(|t| t.id == "nonlinear_gof").expect("nonlinear_gof tab");
     assert!(
         gof.row_labels.iter().any(|lbl| lbl == "Poisson Deviance (grouped means)"),

@@ -382,7 +382,7 @@ pub fn execute_nonlinear_analysis_cancellable(
     }
     populate_nonlinear_result_sheet(&mut result, &fit, &datasets, nl_spec, spec.p_value_format, super::interp_labels::source_row_titles(sheet));
     let nl_res_kind = if config.method == curvebook_doc::FitMethod::PoissonDeviance {
-        curvebook_doc::ResidualKind::GlmDeviance
+        curvebook_doc::ResidualKind::GlmPearson
     } else if !matches!(nl_spec.weighting, curvebook_doc::WeightingScheme::None) {
         curvebook_doc::ResidualKind::Weighted
     } else {
