@@ -630,7 +630,7 @@ fn wf40_linear_glm_aic_type_iii_covariance_residuals_and_normality_checklist() {
 
     let resid_tab = tab_by_id(&res, "glm-linear-residuals");
     assert_eq!(resid_tab.kind, ResultTabKind::Residuals);
-    assert_eq!(resid_tab.column_headers, vec!["Observed Y", "Predicted Y", "Residual", "Leverage", "Cook's D"]);
+    assert_eq!(resid_tab.column_headers, vec!["Observed Y", "Predicted Y", "Residual", "Leverage", "Cook's D", "X", "Weight", "Weighted Residual"]);
     assert_eq!(resid_tab.rows.len(), 10);
     let mut lev_sum = 0.0;
     for (i, &yi) in y.iter().enumerate() {

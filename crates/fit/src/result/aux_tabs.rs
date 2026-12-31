@@ -691,30 +691,43 @@ pub(super) fn append_nonlinear_residuals_tab(result: &mut ResultSheet, fit: &Non
 
     let ds_names = dataset_display_names(fit);
     let multi_ds = fit.datasets.len() > 1;
-    let mut tab = TabBuilder::new("nonlinear_residuals", "Residuals", ResultTabKind::Residuals).headers([
-        "Predicted Y",
-        "Residual",
-        "Weighted Residual",
-        "Studentized Residual",
-        "Q-Q Normal Quantile",
-        "Data Set",
-    ]);
+    const HEADERS: [&str; 9] =
+        ["Predicted Y", "Residual", "Weighted Residual", "Studentized Residual", "Q-Q Normal Quantile", "Data Set", "X", "Observed Y", "Weight"];
+    let mut tab = TabBuilder::new("nonlinear_residuals", "Residuals", ResultTabKind::Residuals).headers(HEADERS);
     let mut flat_idx = 0_usize;
+    let mut any_nonunit_weight = false;
     for ds in &active_datasets {
         let ds_label = ds_names.get(&ds.data_set_index).cloned().unwrap_or_else(|| format!("DS{}", ds.data_set_index + 1));
         for (i, &yh) in ds.y_hat.iter().enumerate() {
             let lbl = if multi_ds { format!("{ds_label} #{}", i + 1) } else { format!("Pt {}", i + 1) };
-            let res = ds.residuals.get(i).copied().unwrap_or(f64::NAN);
-            let w_res = ds.weighted_residuals.get(i).copied().unwrap_or(f64::NAN);
+            let (res, w_res) = (ds.residuals.get(i).copied().unwrap_or(f64::NAN), ds.weighted_residuals.get(i).copied().unwrap_or(f64::NAN));
             let stud_cell = if fit.is_robust_cauchy() {
                 text_cell("Not applicable")
             } else {
                 num_cell(ds.studentized_residuals.get(i).copied().unwrap_or(f64::NAN))
             };
-            let qq = qq_quantiles.get(flat_idx).copied().unwrap_or(f64::NAN);
-            tab.push_row(lbl, [num_cell(yh), num_cell(res), num_cell(w_res), stud_cell, num_cell(qq), text_cell(ds_label.clone())]);
+            let (x_val, weight) = (ds.x_values.get(i).copied().unwrap_or(f64::NAN), ds.weights.get(i).copied().unwrap_or(f64::NAN));
+            let obs_y = ds.observed_y.get(i).copied().unwrap_or_else(|| if yh.is_finite() && res.is_finite() { yh + res } else { f64::NAN });
+            any_nonunit_weight |= weight.is_finite() && (weight - 1.0).abs() > 1e-12;
+            tab.push_row(
+                lbl,
+                [
+                    num_cell(yh),
+                    num_cell(res),
+                    num_cell(w_res),
+                    stud_cell,
+                    num_cell(qq_quantiles.get(flat_idx).copied().unwrap_or(f64::NAN)),
+                    text_cell(ds_label.clone()),
+                    num_cell(x_val),
+                    num_cell(obs_y),
+                    num_cell(weight),
+                ],
+            );
             flat_idx += 1;
         }
+    }
+    if any_nonunit_weight {
+        tab.push_footnote("Weighted Residual = sqrt(Weight) * (Observed Y - Predicted Y).");
     }
     if partial {
         let omitted: Vec<String> = fit

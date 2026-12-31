@@ -554,6 +554,9 @@ pub(in crate::solver) fn assemble_dataset_results(
         }
 
         let mut ds_y_hat = Vec::new();
+        let mut ds_x_vals = Vec::new();
+        let mut ds_obs_y = Vec::new();
+        let mut ds_weights = Vec::new();
         let mut ds_res = Vec::new();
         let mut ds_x_res: Vec<(f64, f64)> = Vec::new();
         let mut ds_base_w_abs_res = Vec::new();
@@ -577,6 +580,9 @@ pub(in crate::solver) fn assemble_dataset_results(
                 let r = rec.point.y - yh;
                 let w_rep = rec.rep_n as f64;
                 ds_y_hat.push(yh);
+                ds_x_vals.push(scalar_x_or_nan(&rec.point.x));
+                ds_obs_y.push(rec.point.y);
+                ds_weights.push(effective_weight_from_sqrt(rec.sqrt_weight));
                 ds_res.push(r);
                 ds_x_res.push((rec.point.x0(), r));
                 ds_base_w_abs_res.push((r * rec.sqrt_weight).abs());
@@ -756,6 +762,9 @@ pub(in crate::solver) fn assemble_dataset_results(
             param_names: model.param_names().to_vec(),
             observed_x_range: (scalar_x && x_min.is_finite() && x_max.is_finite()).then_some((x_min, x_max)),
             y_hat: ds_y_hat,
+            x_values: ds_x_vals,
+            observed_y: ds_obs_y,
+            weights: ds_weights,
             residuals: ds_res,
             weighted_residuals: ds_w_res,
             studentized_residuals: ds_stud_res,
@@ -805,6 +814,17 @@ pub(in crate::solver) fn assemble_dataset_results(
     }
 
     Ok(AssembledDatasets { ds_results, ds_raw_rss_scaled, derived_scalars, interpolated_x, interpolated_y })
+}
+
+fn scalar_x_or_nan(x: &[f64]) -> f64 {
+    match x {
+        [v] if v.is_finite() => *v,
+        _ => f64::NAN,
+    }
+}
+
+fn effective_weight_from_sqrt(sqrt_w: f64) -> f64 {
+    if sqrt_w.is_finite() { sqrt_w * sqrt_w } else { f64::NAN }
 }
 
 #[cfg(test)]

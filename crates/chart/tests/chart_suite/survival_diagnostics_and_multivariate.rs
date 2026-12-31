@@ -1021,10 +1021,12 @@ fn gap_02_12_nonlinear_residuals_dataset_column_and_filtering() -> TestResult {
 
     // Legacy fallback: strip the "Data Set" column to simulate a saved pre-fix table.
     let mut legacy_res = fit_res;
-    if let Some(tab) = legacy_res.tabs.iter_mut().find(|t| t.id == "nonlinear_residuals") {
-        let _ = tab.column_headers.pop();
+    if let Some(tab) = legacy_res.tabs.iter_mut().find(|t| t.id == "nonlinear_residuals")
+        && let Some(ds_pos) = tab.column_headers.iter().position(|h| h == "Data Set")
+    {
+        let _ = tab.column_headers.try_remove(ds_pos);
         for row in &mut tab.rows {
-            let _ = row.pop();
+            let _ = row.try_remove(ds_pos);
         }
     }
     let mut doc_legacy = ProjectDocument::default();

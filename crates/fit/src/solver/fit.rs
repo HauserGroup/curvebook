@@ -228,6 +228,7 @@ pub(in crate::solver) fn fit_plot_function_only(
         derived_scalars.push(model.derived_transforms_for_dataset(&ds_params, eval_ds_idx));
         check_fit_abort(cancelled)?;
         let mut ds_yh = Vec::with_capacity(ds.points.len());
+        let mut ds_x_vals = Vec::with_capacity(ds.points.len());
         let mut ds_res = Vec::with_capacity(ds.points.len());
         let mut ds_y_vals = Vec::with_capacity(ds.points.len());
         let mut ds_rss = NeumaierSum::new();
@@ -242,6 +243,10 @@ pub(in crate::solver) fn fit_plot_function_only(
             if yh.is_finite() && pt.y.is_finite() {
                 let r = pt.y - yh;
                 ds_yh.push(yh);
+                ds_x_vals.push(match pt.x.as_slice() {
+                    [x] if x.is_finite() => *x,
+                    _ => f64::NAN,
+                });
                 ds_res.push(r);
                 ds_y_vals.push(pt.y);
                 ds_rss.add(r * r);
@@ -292,6 +297,9 @@ pub(in crate::solver) fn fit_plot_function_only(
             param_names: model.param_names().to_vec(),
             observed_x_range: None,
             y_hat: ds_yh,
+            x_values: ds_x_vals,
+            observed_y: ds_y_vals.clone(),
+            weights: vec![1.0; ds_y_vals.len()],
             residuals: ds_res.clone(),
             weighted_residuals: ds_res.clone(),
             studentized_residuals: if is_robust { Vec::new() } else { vec![0.0; ds_res.len()] },

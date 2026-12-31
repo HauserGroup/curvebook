@@ -1072,3 +1072,101 @@ fn xy_per_subcolumn_qq_with_include_x_column_plots_y_series_not_x() -> TestResul
     assert!(y_hi < 20.0, "Q-Q plot must render Y Response:1 (~1..6), not X Dose (100..600): resolved_y_domain=({y_lo}, {y_hi})");
     Ok(())
 }
+
+#[test]
+fn residuals_vs_predictor_linear_and_nonlinear_weighted_excluded_and_repeated_x() -> TestResult {
+    use curvebook_doc::{
+        GlmFamily, GlmSpec, GlmWeightSpec, MultipleVariablesTable, NonlinearFitSpec, ResultCell, SubcolumnMode, VariableRole, WeightingScheme,
+        XyTable,
+    };
+    use curvebook_stats::regression::run_glm_analysis;
+
+    // 1. Nonlinear weighted fit with an excluded row and repeated X = 2.0.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 7)?;
+    xy.data_sets[0].title = String::from("Signal");
+    let raw_pts =
+        [(1.0, 2.2, false), (2.0, 4.1, false), (2.0, 4.9, false), (3.0, 6.2, false), (4.0, 8.4, false), (5.0, 99.0, true), (6.0, 11.7, false)];
+    for (r, (x, y, excl)) in raw_pts.into_iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = if excl { Cell::excluded_number(y) } else { Cell::number(y) };
+    }
+    let ds_nl = DataSheet::new(SheetId::new("ds-nl-rx"), "NlRx", TableArchetype::Xy(xy))?;
+    let mut nl = NonlinearFitSpec::new("straight_line");
+    nl.weighting = WeightingScheme::RelativeSquare;
+    nl.emit_residuals_tab = true;
+    let an_nl = AnalysisSpec::new(SheetId::new("res-nl-rx"), ds_nl.id.clone(), AnalysisKind::NonlinearRegression(Box::new(nl)))?;
+    let fit_res = curvebook_fit::execute_analysis(&an_nl, &ds_nl, &Default::default())?;
+    let nl_tab = fit_res.tabs.iter().find(|t| t.id == "nonlinear_residuals").expect("nonlinear_residuals");
+    assert_eq!(nl_tab.rows.len(), 6, "excluded row must be omitted by producer");
+    assert!(["X", "Observed Y", "Weight"].iter().all(|h| nl_tab.column_headers.iter().any(|c| c == h)), "headers: {:?}", nl_tab.column_headers);
+    let x_col = nl_tab.column_headers.iter().position(|h| h == "X").expect("X col");
+    let x_vals: Vec<f64> = nl_tab.rows.iter().filter_map(|r| r.get(x_col).and_then(ResultCell::as_f64)).collect();
+    assert_eq!(x_vals.iter().filter(|&&x| (x - 2.0).abs() < 1e-12).count(), 2, "repeated X=2 must not collapse");
+    assert!(!x_vals.iter().any(|&x| (x - 5.0).abs() < 1e-12), "excluded X=5 must be absent");
+
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds_nl.clone())?;
+    doc.add_result_sheet(fit_res.clone())?;
+    let gs_nl = diag_graph_for_result("g-nl-rx", &ds_nl, fit_res.id.clone(), DiagnosticPlotKind::ResidualPlot)?;
+    let sc_nl = compile_graph(&gs_nl, &doc)?;
+    let texts_nl = plain_texts(&sc_nl);
+    assert_eq!(sc_nl.plotted_points.len(), 6, "all 6 active rows incl. repeated X must plot");
+    assert!(texts_nl.iter().any(|t| t.contains("Predictor (X)")), "expected Predictor (X) title: {texts_nl:?}");
+    assert!(texts_nl.iter().any(|t| t.contains("Weighted Residual")), "expected Weighted Residual label: {texts_nl:?}");
+    assert!(
+        sc_nl
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ScenePrimitive::Path { stroke: Some(s), .. } if s.dash != curvebook_palette::LineDashStyle::Solid)),
+        "zero dashed reference line missing"
+    );
+
+    // Empty Residuals tab must NOT fall back to raw data columns.
+    let mut empty_res = fit_res;
+    if let Some(tab) = empty_res.tabs.iter_mut().find(|t| t.id == "nonlinear_residuals") {
+        tab.rows.clear();
+    }
+    let mut doc_empty = ProjectDocument::default();
+    doc_empty.add_data_sheet(ds_nl)?;
+    doc_empty.add_result_sheet(empty_res)?;
+    let sc_empty = compile_graph(&gs_nl, &doc_empty)?;
+    assert!(sc_empty.plotted_points.is_empty(), "empty Residuals tab must never fall back to raw columns");
+
+    // 2. Linear GLM weighted single-predictor fit with repeated X = 2.0.
+    let mut mv = MultipleVariablesTable::new(3, 6)?;
+    for (idx, (title, vals)) in
+        [("Dose", vec![1.0, 2.0, 2.0, 3.0, 4.0, 5.0]), ("Response", vec![2.1, 4.0, 4.6, 6.3, 8.1, 10.2]), ("W", vec![1.0, 4.0, 4.0, 2.0, 1.0, 0.5])]
+            .into_iter()
+            .enumerate()
+    {
+        mv.variables[idx].title = String::from(title);
+        mv.variables[idx].role = VariableRole::Continuous;
+        mv.variables[idx].cells = vals.into_iter().map(Cell::number).collect::<Vec<_>>().into();
+    }
+    let ds_glm = DataSheet::new(SheetId::new("ds-glm-rx"), "GlmRx", TableArchetype::MultipleVariables(mv))?;
+    let glm_spec = GlmSpec {
+        family: GlmFamily::Linear,
+        response_column: 1,
+        predictor_columns: vec![0],
+        weights: GlmWeightSpec::Column(2),
+        ..GlmSpec::default()
+    };
+    let an_glm = AnalysisSpec::new(SheetId::new("res-glm-rx"), ds_glm.id.clone(), AnalysisKind::GeneralizedLinearModel(glm_spec.clone()))?;
+    let glm_res = run_glm_analysis(&ds_glm, &an_glm, &glm_spec)?;
+    let glm_tab = glm_res.tabs.iter().find(|t| t.id == "glm-linear-residuals").expect("glm-linear-residuals");
+    assert!(
+        ["X", "Weight", "Weighted Residual"].iter().all(|h| glm_tab.column_headers.iter().any(|c| c == h)),
+        "glm headers: {:?}",
+        glm_tab.column_headers
+    );
+    assert_eq!(glm_tab.rows.len(), 6);
+    doc.add_data_sheet(ds_glm.clone())?;
+    doc.add_result_sheet(glm_res.clone())?;
+    let gs_glm = diag_graph_for_result("g-glm-rx", &ds_glm, glm_res.id, DiagnosticPlotKind::ResidualPlot)?;
+    let sc_glm = compile_graph(&gs_glm, &doc)?;
+    let texts_glm = plain_texts(&sc_glm);
+    assert_eq!(sc_glm.plotted_points.len(), 6, "all 6 GLM rows incl. repeated X must plot");
+    assert!(texts_glm.iter().any(|t| t.contains("Predictor (X)")), "expected Predictor (X) on GLM: {texts_glm:?}");
+    assert!(texts_glm.iter().any(|t| t.contains("Weighted Residual")), "expected Weighted Residual on GLM: {texts_glm:?}");
+    Ok(())
+}
