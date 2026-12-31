@@ -40,7 +40,7 @@ fn build_archive_zip_from_doc_json(doc_json: &serde_json::Value, schema_version:
 
 #[test]
 fn v14_to_v15_migration_roundtrips_and_v16_is_refused_with_unsupported_schema_version() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 17);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 18);
 
     let mut doc = ProjectDocument::new("V14 Study").unwrap();
     doc.add_data_sheet(col_sheet("ds-1", "Assay", &[1.0, 2.0, 3.0])).unwrap();
@@ -74,7 +74,7 @@ fn v15_to_v16_migration_and_concentration_to_log_m_roundtrip() {
         AnalysisKind, AnalysisSpec, AsymmetricCiTransformPolicy, ErrorPropagationMode, MathTransformPreset, ResultSheet, TransformAnalysisSpec,
     };
 
-    assert_eq!(CURRENT_SCHEMA_VERSION, 17);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 18);
 
     // 1. Migrate a schema-v15 project archive forward to v16 without loss.
     let mut v15_doc = ProjectDocument::new("V15 Concentration Study").unwrap();
@@ -83,11 +83,11 @@ fn v15_to_v16_migration_and_concentration_to_log_m_roundtrip() {
     v15_json["schema_version"] = json!(15);
 
     let migrated = migrate_document_json(v15_json.clone(), 15).expect("migrate v15 -> v16");
-    assert_eq!(migrated["schema_version"], json!(17));
+    assert_eq!(migrated["schema_version"], json!(CURRENT_SCHEMA_VERSION));
 
     let v15_zip = build_archive_zip_from_doc_json(&v15_json, 15);
     let reopened_v15 = open_project_bytes(&v15_zip).expect("open v15 archive");
-    assert_eq!(reopened_v15.schema_version, 17);
+    assert_eq!(reopened_v15.schema_version, CURRENT_SCHEMA_VERSION);
     assert_eq!(reopened_v15.data_sheets.len(), 1);
 
     // 2. Round-trip schema-v16 `MathTransformPreset::ConcentrationToLogM` through archive save/reopen.
@@ -110,7 +110,7 @@ fn v15_to_v16_migration_and_concentration_to_log_m_roundtrip() {
     v16_doc.result_sheets.push(ResultSheet::new(spec).unwrap());
     let bytes = save_project_bytes(&v16_doc).expect("save v16 project");
     let reopened_v16 = open_project_bytes(&bytes).expect("reopen v16 project");
-    assert_eq!(reopened_v16.schema_version, 17);
+    assert_eq!(reopened_v16.schema_version, CURRENT_SCHEMA_VERSION);
     assert!(matches!(
         &reopened_v16.result_sheets[0].analysis.kind,
         AnalysisKind::Transform(TransformAnalysisSpec::Math {

@@ -356,6 +356,7 @@ fn resolve_table_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str) -> Re
         | "table.setTitles"
         | "table.setSubcolumnTitles"
         | "table.setRowTitlesExpanded"
+        | "table.setStudyDesign"
         | "table.setColumnDesignHint"
         | "table.setXyMode"
         | "table.setGroupedStructure" => HostCommandRoute::dialog(HostDialogOpener::CommandPalette, active_data_sheet_id(doc), Some(base_cmd)),

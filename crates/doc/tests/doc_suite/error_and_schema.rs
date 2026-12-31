@@ -725,3 +725,60 @@ fn resolved_membership_tracks_units_states_and_refuses_unlike_reconciliation() {
     assert_eq!(m_raw.result_state, MembershipResultState::Unlinked);
     assert_eq!(m_raw.accounting, None);
 }
+
+#[test]
+fn study_declaration_round_trips_remap_reorder_conflicts_and_zero_overhead() {
+    use curvebook_doc::{
+        DataSheet, MultipleVariablesTable, ProjectDocument, SheetId, StudyDeclaration, StudyNormalizationBasis, StudyRoleSlot, StudySourceRef,
+        TableArchetype, remap_document_sheet_references,
+    };
+
+    // Absent declaration omits JSON key completely (zero overhead for ordinary tables).
+    let plain = DataSheet::new("d-plain", "Plain", TableArchetype::MultipleVariables(MultipleVariablesTable::new(2, 2).unwrap())).unwrap();
+    let plain_json = serde_json::to_value(&plain).unwrap();
+    assert!(plain_json.get("study_design").is_none());
+
+    // Unnamed group + nested culture + day block + external Sheet ref round-trip identically.
+    let mut ds = DataSheet::new("d-study", "Study", TableArchetype::MultipleVariables(MultipleVariablesTable::new(4, 3).unwrap())).unwrap();
+    ds.study_design = Some(StudyDeclaration {
+        allocation: Some(StudySourceRef::Level { col: 0, level_index: Some(0), label: None }),
+        block: Some(StudySourceRef::Column { col: 1 }),
+        parent: Some(StudySourceRef::Column { col: 2 }),
+        independent_unit: Some(StudySourceRef::Column { col: 3 }),
+        quantity_label: Some(String::from("OD450")),
+        units: Some(String::from("AU")),
+        reference_group: Some(StudySourceRef::Sheet { sheet_id: SheetId::new("ref-1"), col: Some(0) }),
+        normalization_basis: Some(StudyNormalizationBasis::Denominator { source: StudySourceRef::Column { col: 1 } }),
+    });
+    let rt: DataSheet = serde_json::from_str(&serde_json::to_string(&ds).unwrap()).unwrap();
+    assert_eq!(rt.study_design, ds.study_design);
+
+    // Reorder columns via `map_columns` updates local indices without touching external `Sheet` refs.
+    let mut sd = ds.study_design.clone().unwrap();
+    sd.map_columns(|c| match c {
+        0 => Some(3),
+        1 => Some(0),
+        2 => None, // removed column becomes Broken conflict instead of rebinding silently
+        3 => Some(2),
+        other => Some(other),
+    });
+    assert_eq!(sd.allocation, Some(StudySourceRef::Level { col: 3, level_index: Some(0), label: None }));
+    assert_eq!(sd.block, Some(StudySourceRef::Column { col: 0 }));
+    assert_eq!(sd.independent_unit, Some(StudySourceRef::Column { col: 2 }));
+    assert_eq!(sd.reference_group, Some(StudySourceRef::Sheet { sheet_id: SheetId::new("ref-1"), col: Some(0) }));
+    assert!(matches!(sd.parent, Some(StudySourceRef::Broken { previous_col: Some(2), .. })));
+    let conflicts = sd.conflicts(4);
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0].slot, StudyRoleSlot::Parent);
+
+    // `remap_document_sheet_references` updates `StudySourceRef::Sheet`.
+    let mut doc = ProjectDocument::new("Remap").unwrap();
+    doc.add_data_sheet(ds).unwrap();
+    let mut remap = std::collections::BTreeMap::new();
+    remap.insert(SheetId::new("ref-1"), SheetId::new("ref-renamed"));
+    remap_document_sheet_references(&mut doc, &remap);
+    assert_eq!(
+        doc.data_sheets[0].study_design.as_ref().and_then(|s| s.reference_group.as_ref()),
+        Some(&StudySourceRef::Sheet { sheet_id: SheetId::new("ref-renamed"), col: Some(0) })
+    );
+}

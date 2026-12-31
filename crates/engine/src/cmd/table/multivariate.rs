@@ -244,6 +244,11 @@ pub(crate) fn exec_recode_levels(ctx: &mut Ctx<'_>, p: RecodeLevelsParams) -> Re
                     updated_formula_literals += 1;
                 }
             }
+            if let Some(ds) = doc.data_sheet_mut(id)
+                && let Some(sd) = &mut ds.study_design
+            {
+                sd.rename_levels(col_idx, &pairs);
+            }
             let mut updated_reference_levels = 0_usize;
             for (sheet_id, column) in super::convert::columns_showing_variable(doc, id, col_idx) {
                 for gs in &mut doc.graph_sheets {

@@ -567,6 +567,7 @@ fn data_sheet_schema() -> SchemaNode {
             ("plate_well_origins", array_schema(ref_schema("PlateCellOrigin"))),
             ("origin", nullable_schema(ref_schema(SheetOrigin::schema_name()))),
             ("format_metadata", nullable_schema(ref_schema("TableFormatMetadata"))),
+            ("study_design", nullable_schema(ref_schema("StudyDeclaration"))),
         ],
         &["id", "title", "archetype", "frozen", "info_sheet_id", "linked_regions", "floating_notes", "color_tag"],
         false,
@@ -903,6 +904,7 @@ pub fn project_document_schema() -> SchemaNode {
     .with_def("CellExclusionNote", cell_exclusion_note_schema())
     .with_def("PlateCellOrigin", plate_cell_origin_schema())
     .with_def("TableFormatMetadata", crate::table_format::table_format_metadata_schema())
+    .with_def("StudyDeclaration", crate::study_design::study_declaration_schema())
     .with_def("LinkedDataRegion", linked_data_region_schema())
     .with_def("TableArchetype", table_archetype_schema())
     .with_def("InfoConstant", info_constant_schema())
