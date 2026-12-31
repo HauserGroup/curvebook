@@ -518,18 +518,27 @@ fn cld_and_nested_unit_captions_scale_to_narrow_canvas_and_do_not_overlap() {
     gs.spec.compact_letter_display = Some(CompactLetterDisplaySpec::new(res.id));
 
     let sc = compile_graph(&gs, &doc).unwrap();
-    let cld_text = sc
+    let cld_lines: Vec<_> = sc
         .primitives
         .iter()
-        .find_map(|p| match p {
+        .filter_map(|p| match p {
             ScenePrimitive::Text(t)
-                if t.rich.plain_text().contains("sharing a letter") || t.rich.plain_text().contains("not significantly different") =>
+                if t.rich.plain_text().contains("sharing")
+                    || t.rich.plain_text().contains("letter")
+                    || t.rich.plain_text().contains("significantly")
+                    || t.rich.plain_text().contains("α =") =>
             {
                 Some(t)
             }
             _ => None,
         })
-        .expect("CLD caption primitive missing");
+        .collect();
+    assert!(!cld_lines.is_empty(), "CLD caption primitive missing");
+    let joined_cld = cld_lines.iter().map(|t| t.rich.plain_text()).collect::<Vec<_>>().join(" ");
+    assert!(
+        joined_cld.contains("sharing a letter") || joined_cld.contains("not significantly different"),
+        "unexpected CLD caption lines: {joined_cld:?}"
+    );
     let nested_text = sc
         .primitives
         .iter()
@@ -539,11 +548,15 @@ fn cld_and_nested_unit_captions_scale_to_narrow_canvas_and_do_not_overlap() {
         })
         .expect("nested unit caption primitive missing");
 
-    assert!(cld_text.font_size_pt < 6.5, "long CLD caption on narrow 160pt canvas must scale below 6.5pt, got {}", cld_text.font_size_pt);
     assert!(
-        (cld_text.anchor_pt.y - nested_text.anchor_pt.y).abs() >= 8.0,
-        "CLD caption y={} and nested caption y={} overlap on bottom margin",
-        cld_text.anchor_pt.y,
+        cld_lines.iter().all(|t| t.font_size_pt >= 5.0 && t.font_size_pt < 6.5),
+        "long CLD caption on narrow 160pt canvas must stay in [5.0, 6.5) pt, got {:?}",
+        cld_lines.iter().map(|t| t.font_size_pt).collect::<Vec<_>>()
+    );
+    assert!(
+        cld_lines.iter().all(|t| (t.anchor_pt.y - nested_text.anchor_pt.y).abs() >= 8.0),
+        "CLD caption y={:?} and nested caption y={} overlap on bottom margin",
+        cld_lines.iter().map(|t| t.anchor_pt.y).collect::<Vec<_>>(),
         nested_text.anchor_pt.y
     );
 }
