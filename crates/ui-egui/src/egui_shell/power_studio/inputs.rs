@@ -249,14 +249,14 @@ fn paint_step_btn(ui: &egui::Ui, tokens: &super::super::Tokens, rect: Rect, resp
     } else {
         tokens.surface_recessed
     };
-    ui_kit::paint_rect_snapped(
-        ui.painter(),
-        rect,
-        CornerRadius::same(m.radius_md),
-        bg,
-        Stroke::new(m.stroke_thin_pt, tokens.input_border),
-        StrokeKind::Inside,
-    );
+    let stroke = if matches!(tokens.mode, curvebook_ui_kit::UiThemeMode::HighContrast) {
+        Stroke::new(m.stroke_thin_pt, tokens.button_border)
+    } else if resp.hovered() || resp.is_pointer_button_down_on() {
+        Stroke::new(m.stroke_thin_pt, tokens.hover_border)
+    } else {
+        Stroke::NONE
+    };
+    ui_kit::paint_rect_snapped(ui.painter(), rect, CornerRadius::same(m.radius_md), bg, stroke, StrokeKind::Inside);
     let font = FontId::proportional(m.font_ui_body_pt);
     let galley = ui.painter().layout_no_wrap(sym.to_owned(), font, tokens.text_primary);
     let ppp = ui.painter().pixels_per_point();
