@@ -716,7 +716,7 @@ pub struct CsvExportOptionsState {
     /// Decimal separator (`'.'` or `','`).
     #[serde(default = "default_csv_decimal_separator")]
     pub decimal_separator: char,
-    /// How excluded cells are serialized (`marked` [default], `blank`, or `plain_value`).
+    /// How excluded cells are serialized (`marked` (default), `blank`, or `plain_value`).
     #[serde(default)]
     pub excluded_mode: CsvExcludedExportMode,
     /// Include column header titles row (default `true`).
