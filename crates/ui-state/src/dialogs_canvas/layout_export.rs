@@ -668,7 +668,43 @@ const fn default_csv_decimal_separator() -> char {
     '.'
 }
 
-/// Editable options for CSV/TSV export (`R10.29`).
+const fn default_true() -> bool {
+    true
+}
+
+/// Representation of excluded cells when exporting delimited CSV/TSV files (`EW-A04`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CsvExcludedExportMode {
+    /// Emit numeric values with trailing `*` and text values with `[excluded]:...` (default).
+    #[default]
+    Marked,
+    /// Emit excluded cells as empty delimited fields.
+    Blank,
+    /// Emit excluded cells as raw full-precision underlying numbers or text without markers.
+    #[serde(alias = "plain")]
+    PlainValue,
+}
+
+impl CsvExcludedExportMode {
+    /// Canonical lowercase snake_case wire label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Marked => "marked",
+            Self::Blank => "blank",
+            Self::PlainValue => "plain_value",
+        }
+    }
+
+    /// Return `true` when `self` omits exclusion markers (`Blank` or `PlainValue`).
+    #[must_use]
+    pub const fn omits_exclusion_flags(self) -> bool {
+        !matches!(self, Self::Marked)
+    }
+}
+
+/// Editable options for CSV/TSV export (`R10.29`, `R39.3`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CsvExportOptionsState {
     /// Selected result tab ID (`None` = All tabs tidy). Only used for [`CsvExportTargetKind::ResultSheet`].
@@ -680,11 +716,17 @@ pub struct CsvExportOptionsState {
     /// Decimal separator (`'.'` or `','`).
     #[serde(default = "default_csv_decimal_separator")]
     pub decimal_separator: char,
+    /// How excluded cells are serialized (`marked` [default], `blank`, or `plain_value`).
+    #[serde(default)]
+    pub excluded_mode: CsvExcludedExportMode,
+    /// Include column header titles row (default `true`).
+    #[serde(default = "default_true")]
+    pub include_column_titles: bool,
 }
 
 impl Default for CsvExportOptionsState {
     fn default() -> Self {
-        Self { tab_id: None, delimiter: ',', decimal_separator: '.' }
+        Self { tab_id: None, delimiter: ',', decimal_separator: '.', excluded_mode: CsvExcludedExportMode::Marked, include_column_titles: true }
     }
 }
 
@@ -693,6 +735,8 @@ impl CsvExportOptionsState {
     /// decimal separator with a semicolon delimiter (`CsvOptions::european_csv()`).
     pub fn reset_for_locale(&mut self, decimal_separator: char) {
         self.tab_id = None;
+        self.excluded_mode = CsvExcludedExportMode::Marked;
+        self.include_column_titles = true;
         if decimal_separator == ',' {
             self.delimiter = ';';
             self.decimal_separator = ',';

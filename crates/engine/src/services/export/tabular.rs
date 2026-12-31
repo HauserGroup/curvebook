@@ -1,9 +1,10 @@
 //! Tabular CSV and JSON document/sheet export.
 
+use curvebook_chart::ChartWarning;
 use curvebook_doc::{DataSheet, ErrorCode, ProjectDocument, ResultSheet};
 use curvebook_format::{
-    CsvOptions, export_datasheet_to_csv, export_result_sheet_json, result_sheet_export_warning, try_export_result_sheet_tidy_csv_with_warnings,
-    try_export_result_tab_csv_with_warnings,
+    CsvOptions, count_excluded_cells, export_datasheet_to_csv, export_result_sheet_json, result_sheet_export_warning,
+    try_export_result_sheet_tidy_csv_with_warnings, try_export_result_tab_csv_with_warnings,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -106,7 +107,20 @@ pub(super) fn export_csv_artifact(
         .or_else(|| tab_index.map(|idx| format!("tab index {idx}")))
         .or_else(|| tidy.then(|| String::from("`tidy: true`")));
     let (target_id, csv_text, warnings) = match resolve_tabular_target(doc, target, tab_desc.is_some(), tab_desc.as_deref())? {
-        TabularTarget::Data(ds) => (ds.id.as_str().to_owned(), export_datasheet_to_csv(ds, options)?, Vec::new()),
+        TabularTarget::Data(ds) => {
+            let excluded_count = count_excluded_cells(ds);
+            let mut warns = Vec::new();
+            if excluded_count > 0 && options.excluded_mode.omits_exclusion_flags() {
+                warns.push(ChartWarning::new(
+                    "excluded_flags_dropped",
+                    format!(
+                        "{excluded_count} excluded cell(s) exported with excluded_mode `{}`; exclusion flags are not embedded in the output",
+                        options.excluded_mode.as_str()
+                    ),
+                ));
+            }
+            (ds.id.as_str().to_owned(), export_datasheet_to_csv(ds, options)?, warns)
+        }
         TabularTarget::Result(rs) => {
             let (text, raw_warnings) = if tidy {
                 try_export_result_sheet_tidy_csv_with_warnings(rs, options)?

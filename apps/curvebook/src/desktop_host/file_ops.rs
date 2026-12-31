@@ -589,7 +589,7 @@ pub(super) const NATIVE_EXPORT_SPECS: &[NativeExportSpec] = {
             extensions: &["csv", "tsv"],
             default_name: "table.csv",
             target_kind: Some(TableOrResult),
-            allowed_keys: &["delimiter", "decimal_separator"],
+            allowed_keys: &["delimiter", "decimal_separator", "excluded_mode", "include_column_titles"],
             reveal_in_folder: false,
         },
         NativeExportSpec {

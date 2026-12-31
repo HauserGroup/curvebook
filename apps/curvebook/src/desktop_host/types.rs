@@ -426,6 +426,52 @@ pub(super) struct PendingAllTablesExport {
     pub(super) dir: PathBuf,
     pub(super) delimiter: String,
     pub(super) decimal_separator: String,
+    pub(super) excluded_mode: Option<String>,
+    pub(super) include_column_titles: Option<bool>,
+}
+
+impl PendingAllTablesExport {
+    pub(super) fn from_params(dir: PathBuf, params: &serde_json::Value, default_decimal: String) -> Self {
+        Self {
+            dir,
+            delimiter: params.get("delimiter").and_then(serde_json::Value::as_str).unwrap_or(",").to_owned(),
+            decimal_separator: params.get("decimal_separator").and_then(serde_json::Value::as_str).map_or(default_decimal, ToOwned::to_owned),
+            excluded_mode: params.get("excluded_mode").and_then(serde_json::Value::as_str).map(ToOwned::to_owned),
+            include_column_titles: params.get("include_column_titles").and_then(serde_json::Value::as_bool),
+        }
+    }
+
+    pub(super) fn parse_excluded_mode(&self) -> Result<Option<curvebook_engine::cmd::table::CsvExcludedMode>, String> {
+        match self.excluded_mode.as_deref() {
+            None => Ok(None),
+            Some("marked") => Ok(Some(curvebook_engine::cmd::table::CsvExcludedMode::Marked)),
+            Some("blank") => Ok(Some(curvebook_engine::cmd::table::CsvExcludedMode::Blank)),
+            Some("plain_value" | "plain") => Ok(Some(curvebook_engine::cmd::table::CsvExcludedMode::PlainValue)),
+            Some(other) => Err(format!("unknown `excluded_mode` `{other}`; expected `marked`, `blank`, or `plain_value`")),
+        }
+    }
+
+    pub(super) fn completed_payload(
+        dir: &std::path::Path,
+        exported_files: Vec<String>,
+        leftover_files: Vec<String>,
+        mut table_warnings: Vec<String>,
+    ) -> serde_json::Value {
+        let count = exported_files.len();
+        table_warnings.extend(leftover_files.iter().cloned());
+        let mut payload = serde_json::json!({
+            "path": dir.to_string_lossy(),
+            "exported_files": exported_files,
+            "count": count,
+            "leftover_files": leftover_files,
+        });
+        if !table_warnings.is_empty()
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert(String::from("warnings"), serde_json::json!(table_warnings));
+        }
+        payload
+    }
 }
 
 /// How Export All Data Tables treats a planned file name that already exists in the folder.

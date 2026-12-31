@@ -1,8 +1,8 @@
 //! Data-table cell mutation, X-cell mutation, paste/transpose, and CSV export commands.
 
 mod export_csv;
-pub use export_csv::ExportCsvParams;
 pub(crate) use export_csv::exec_export_csv;
+pub use export_csv::{CsvExcludedMode, ExportCsvParams};
 
 use curvebook_doc::{
     AnalysisKind, Cell, CellCoord, CellParseMode, CellValue, DataSheet, DocError, GraphAnnotation, ImportLinkSpec, ImportPlacementSpec, LayoutItem,

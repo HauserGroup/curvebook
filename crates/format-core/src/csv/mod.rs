@@ -6,7 +6,10 @@ mod decimal_comma;
 mod export;
 mod import;
 
-pub use export::{export_datasheet_to_csv, export_datasheet_to_csv_with_neutralization, measure_datasheet_csv_bytes};
+pub use export::{
+    ExcludedExportMode, count_excluded_cells, export_datasheet_to_csv, export_datasheet_to_csv_with_neutralization, format_cell_token,
+    measure_datasheet_csv_bytes,
+};
 pub use import::{
     CsvFilteredImportSpec, CsvMultiImportResult, collapse_merged_header_rows, detect_xy_x_subcolumn_header, import_csv_sheets_with_filter,
     import_csv_sheets_with_filter_and_roles, import_csv_to_datasheet, import_csv_to_datasheet_with_budget, import_csv_to_datasheet_with_x_mode,
@@ -46,6 +49,10 @@ pub struct CsvOptions {
     pub missing_sentinels: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub excluded_sentinels: Vec<String>,
+    #[serde(default, skip_serializing_if = "ExcludedExportMode::is_marked")]
+    pub excluded_mode: ExcludedExportMode,
+    #[serde(default = "export::default_true", skip_serializing_if = "export::is_true")]
+    pub include_column_titles: bool,
 }
 
 impl Default for CsvOptions {
@@ -106,6 +113,8 @@ impl CsvOptions {
             parse_asterisk_exclusions: true,
             missing_sentinels: default_missing_sentinels(),
             excluded_sentinels: Vec::new(),
+            excluded_mode: ExcludedExportMode::Marked,
+            include_column_titles: true,
         }
     }
 
@@ -505,28 +514,6 @@ pub fn parse_cell_token(raw: &str, opts: &CsvOptions) -> Cell {
     )
 }
 
-/// Format a [`Cell`] back to an unquoted delimited field string.
-#[must_use]
-pub fn format_cell_token(cell: &Cell, opts: &CsvOptions) -> String {
-    let mut out = match &cell.value {
-        CellValue::Empty => String::new(),
-        CellValue::Number(v) if v.is_finite() => {
-            let clean = if *v == 0.0 { 0.0 } else { *v };
-            let mut s = format!("{clean}");
-            if opts.decimal_separator == ',' {
-                s = s.replace('.', ",");
-            }
-            s
-        }
-        CellValue::Number(_) => String::new(),
-        CellValue::Text(s) => s.clone(),
-    };
-    if cell.excluded && opts.parse_asterisk_exclusions {
-        out.push('*');
-    }
-    out
-}
-
 pub(super) fn push_detection_limit_review_warning(
     rows: &[Vec<ParsedCsvField>],
     opts: &CsvOptions,
@@ -864,8 +851,16 @@ impl<'a, W: CsvSink> CsvStreamWriter<'a, W> {
         }
     }
 
+    pub(super) const fn include_column_titles(&self) -> bool {
+        self.opts.include_column_titles
+    }
+
     fn write_number_cell(&mut self, v: f64, excluded: bool) {
         self.write_sep();
+        if excluded && self.opts.excluded_mode == ExcludedExportMode::Blank {
+            return;
+        }
+        let mark_excluded = excluded && self.opts.excluded_mode == ExcludedExportMode::Marked && self.opts.parse_asterisk_exclusions;
         if v.is_finite() {
             let clean = if v == 0.0 { 0.0 } else { v };
             self.scratch.clear();
@@ -875,7 +870,7 @@ impl<'a, W: CsvSink> CsvStreamWriter<'a, W> {
                     self.scratch.replace_range(dot..=dot, ",");
                 }
             }
-            if excluded && self.opts.parse_asterisk_exclusions {
+            if mark_excluded {
                 self.scratch.push('*');
             }
             if needs_csv_quotes(&self.scratch, self.opts) {
@@ -883,7 +878,7 @@ impl<'a, W: CsvSink> CsvStreamWriter<'a, W> {
             } else {
                 self.out.push_str(&self.scratch);
             }
-        } else if excluded && self.opts.parse_asterisk_exclusions {
+        } else if mark_excluded {
             if needs_csv_quotes("*", self.opts) {
                 push_quoted_csv_field(&mut self.out, "*", self.opts.quote_char);
             } else {
@@ -893,10 +888,15 @@ impl<'a, W: CsvSink> CsvStreamWriter<'a, W> {
     }
 
     fn write_cell(&mut self, cell: &Cell) {
+        if cell.excluded && self.opts.excluded_mode == ExcludedExportMode::Blank {
+            self.write_empty_cell();
+            return;
+        }
+        let mark_excluded = cell.excluded && self.opts.excluded_mode == ExcludedExportMode::Marked && self.opts.parse_asterisk_exclusions;
         match &cell.value {
             CellValue::Empty => {
                 self.write_sep();
-                if cell.excluded && self.opts.parse_asterisk_exclusions {
+                if mark_excluded {
                     if needs_csv_quotes("*", self.opts) {
                         push_quoted_csv_field(&mut self.out, "*", self.opts.quote_char);
                     } else {
@@ -907,12 +907,11 @@ impl<'a, W: CsvSink> CsvStreamWriter<'a, W> {
             CellValue::Number(v) => self.write_number_cell(*v, cell.excluded),
             CellValue::Text(raw) => {
                 let safe = neutralize_csv_formula_cow(raw, self.neutralize_formulas);
-                if cell.excluded && self.opts.parse_asterisk_exclusions {
-                    // Always emit quoted `[excluded]:...` for excluded text so `MultipleVariables`
-                    // categorical/label `LiteralText` re-imports preserve the excluded flag (`CB-1770`).
+                if mark_excluded {
                     let encoded = encode_quoted_excluded_text(&safe);
                     self.write_field(&encoded, true);
-                } else if self.opts.parse_asterisk_exclusions
+                } else if self.opts.excluded_mode == ExcludedExportMode::Marked
+                    && self.opts.parse_asterisk_exclusions
                     && let Some(escaped) = escape_quoted_active_text(&safe)
                 {
                     self.write_field(&escaped, true);

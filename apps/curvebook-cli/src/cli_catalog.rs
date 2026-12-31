@@ -292,6 +292,27 @@ const EXPORT_CONVERT_FLAGS: &[CliFlagSpec] = &[
         description: "Export result sheets in wide multi-column format instead of tidy long format for `csv` and `tsv` exports.",
     },
     CliFlagSpec {
+        long: "--excluded-mode",
+        short: None,
+        value_placeholder: Some("<marked|blank|plain_value>"),
+        default_value: "marked",
+        description: "How excluded cells are written in `csv` and `tsv` exports (`marked`, `blank`, or `plain_value`).",
+    },
+    CliFlagSpec {
+        long: "--include-column-titles",
+        short: None,
+        value_placeholder: None,
+        default_value: "true",
+        description: "Include the column header titles row in `csv` and `tsv` exports.",
+    },
+    CliFlagSpec {
+        long: "--no-column-titles",
+        short: None,
+        value_placeholder: None,
+        default_value: "false",
+        description: "Omit the column header titles row in `csv` and `tsv` exports.",
+    },
+    CliFlagSpec {
         long: "--strict",
         short: None,
         value_placeholder: None,

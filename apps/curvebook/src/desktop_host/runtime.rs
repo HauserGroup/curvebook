@@ -637,11 +637,10 @@ impl DesktopHostRuntime {
         let req = file_dialog_req("ui.export.allTablesCsv", NativeFileDialogKind::PickFolder, "Export All Data Tables", &[], None);
         match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
             Some(dir) => {
-                let delimiter = params.get("delimiter").and_then(Value::as_str).unwrap_or(",").to_owned();
                 let default_decimal =
                     self.window(window_id).map(|w| w.app().locale_preset.decimal_separator.to_string()).unwrap_or_else(|_| String::from("."));
-                let decimal_separator = params.get("decimal_separator").and_then(Value::as_str).map_or(default_decimal, ToOwned::to_owned);
-                self.export_all_tables_to_dir(window_id, PendingAllTablesExport { dir, delimiter, decimal_separator }, None)
+                let batch = PendingAllTablesExport::from_params(dir, params, default_decimal);
+                self.export_all_tables_to_dir(window_id, batch, None)
             }
             None => Ok(Self::cancelled_file_dialog_outcome(window_id, "ui.export.allTablesCsv")),
         }
@@ -1060,7 +1059,9 @@ impl DesktopHostRuntime {
         }
 
         // Render and validate every table before modifying any file on disk (`GAP-07-05`).
+        let excluded_mode_param = batch.parse_excluded_mode().map_err(DesktopHostError::InvalidInput)?;
         let mut staged_entries: Vec<(String, Vec<u8>)> = Vec::with_capacity(planned.len());
+        let mut table_warnings: Vec<String> = Vec::new();
         for (sheet_id, file_name) in planned {
             let outcome =
                 win.app_mut().execute_typed(curvebook_engine::EngineCommand::TableExportCsv(curvebook_engine::cmd::table::ExportCsvParams {
@@ -1069,8 +1070,13 @@ impl DesktopHostRuntime {
                     delimiter: Some(batch.delimiter.clone()),
                     decimal_separator: Some(batch.decimal_separator.clone()),
                     neutralize_formulas: None,
+                    excluded_mode: excluded_mode_param,
+                    include_column_titles: batch.include_column_titles,
                     return_bytes: None,
                 }))?;
+            for w in outcome.warnings {
+                table_warnings.push(format!("{file_name}: {w}"));
+            }
             let csv_text = outcome
                 .payload
                 .get("csv")
@@ -1079,18 +1085,7 @@ impl DesktopHostRuntime {
             staged_entries.push((file_name, csv_text.as_bytes().to_vec()));
         }
         let report = write_staged_export_batch_in_dir(&confined_dir, &staged_entries)?;
-        let count = report.exported_files.len();
-        let mut payload = json!({
-            "path": dir.to_string_lossy(),
-            "exported_files": report.exported_files,
-            "count": count,
-            "leftover_files": report.leftover_files,
-        });
-        if !report.leftover_files.is_empty()
-            && let Some(obj) = payload.as_object_mut()
-        {
-            obj.insert(String::from("warnings"), json!(report.leftover_files));
-        }
+        let payload = PendingAllTablesExport::completed_payload(&dir, report.exported_files, report.leftover_files, table_warnings);
         Ok(DesktopEventOutcome::command(window_id, format!("native_file_dialog.completed:{COMMAND_ID}"), COMMAND_ID, Some(payload)))
     }
 

@@ -813,3 +813,121 @@ fn convert_export_and_batch_refuse_inapplicable_format_options() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn export_csv_cli_excluded_mode_and_no_column_titles_match_engine() {
+    use super::{AdvancedExportOptions, ExportRequest, export_from_document};
+    use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, DataSetColumn, DataSheet, SubcolumnMode, TableArchetype};
+    use curvebook_engine::Session;
+    use curvebook_format::ExcludedExportMode;
+
+    let mut doc = ProjectDocument::new("CLI CSV Export").unwrap();
+    let mut ds_a = DataSetColumn::new("Dose, \"mg\"", 3, 1).unwrap();
+    ds_a.cells = vec![vec![Cell::number(0.0)], vec![Cell::excluded_number(12.345_678_901_234)], vec![Cell::empty()]].into();
+    let mut ds_b = DataSetColumn::new("Notes", 3, 1).unwrap();
+    ds_b.cells = vec![vec![Cell::text("ok")], vec![Cell::excluded_text("QC_FAIL")], vec![Cell::text("tail")]].into();
+    doc.data_sheets.push(
+        DataSheet::new(
+            SheetId::new("ds-mix"),
+            "Mix",
+            TableArchetype::Column(ColumnTable {
+                subcolumn_mode: SubcolumnMode::Single,
+                data_sets: vec![ds_a, ds_b],
+                row_titles: Vec::new(),
+                row_titles_expanded: false,
+                design_hint: ColumnDesignHint::default(),
+            }),
+        )
+        .unwrap(),
+    );
+
+    let dir = std::env::temp_dir().join(format!("curvebook_cli_csv_r39_3_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let archive = dir.join("mix.curvebook");
+    curvebook_format::save_project_file(&archive, &doc).unwrap();
+
+    let mut session = Session::from_document(doc.clone());
+    for (name, cli_mode, engine_mode, include_titles, expect_warn) in [
+        ("marked.csv", ExcludedExportMode::Marked, "marked", true, false),
+        ("blank.csv", ExcludedExportMode::Blank, "blank", true, true),
+        ("plain_no_hdr.csv", ExcludedExportMode::PlainValue, "plain_value", false, true),
+    ] {
+        let out_path = dir.join(name);
+        let summary = export_from_document(&ExportRequest {
+            doc: &doc,
+            out_path: &out_path,
+            format: ExportFormat::Document(DocumentExportFormat::Csv),
+            sheet: Some("ds-mix"),
+            dpi: None,
+            pretty: true,
+            tab_index: None,
+            pdf_version: PdfVersion::Pdf17,
+            embedded_truetype_font: None,
+            experimental: false,
+            advanced: AdvancedExportOptions {
+                excluded_mode: Some(cli_mode),
+                include_column_titles: Some(include_titles),
+                ..AdvancedExportOptions::default()
+            },
+            cancelled: None,
+        })
+        .unwrap();
+        let cli_csv = std::fs::read_to_string(&out_path).unwrap();
+        let eng = session
+            .execute(
+                "table.exportCsv",
+                serde_json::json!({
+                    "sheet_id": "ds-mix",
+                    "excluded_mode": engine_mode,
+                    "include_column_titles": include_titles,
+                }),
+            )
+            .unwrap();
+        assert_eq!(cli_csv, eng.payload["csv"].as_str().unwrap(), "CLI vs engine mismatch for {name}");
+        assert_eq!(summary.excluded_mode, Some(engine_mode));
+        assert_eq!(summary.excluded_cells_count, 2);
+        assert_eq!(summary.warnings.iter().any(|w| w.contains("excluded_flags_dropped")), expect_warn, "warning mismatch for {name}");
+    }
+
+    // CLI parser handles new flags and refuses invalid / conflicting / inapplicable combinations.
+    let parsed = parse_convert_args(&[
+        archive.display().to_string(),
+        dir.join("p.csv").display().to_string(),
+        String::from("--excluded-mode"),
+        String::from("plain_value"),
+        String::from("--no-column-titles"),
+    ])
+    .unwrap();
+    assert_eq!(parsed.advanced.excluded_mode, Some(ExcludedExportMode::PlainValue));
+    assert_eq!(parsed.advanced.include_column_titles, Some(false));
+
+    let bad_mode = parse_convert_args(&[
+        archive.display().to_string(),
+        dir.join("bad.csv").display().to_string(),
+        String::from("--excluded-mode"),
+        String::from("bogus"),
+    ]);
+    assert!(matches!(bad_mode, Err(CliError::Usage(_))));
+
+    let conflict = parse_convert_args(&[
+        archive.display().to_string(),
+        dir.join("c.csv").display().to_string(),
+        String::from("--include-column-titles"),
+        String::from("--no-column-titles"),
+    ]);
+    assert!(matches!(conflict, Err(CliError::Usage(_))));
+
+    let svg_err = run_export(&[
+        archive.display().to_string(),
+        dir.join("bad.svg").display().to_string(),
+        String::from("--excluded-mode"),
+        String::from("blank"),
+    ]);
+    assert!(matches!(svg_err, Err(CliError::Usage(ref m)) if m.contains("excluded_mode")));
+
+    let png_err = run_export(&[archive.display().to_string(), dir.join("bad.png").display().to_string(), String::from("--no-column-titles")]);
+    assert!(matches!(png_err, Err(CliError::Usage(ref m)) if m.contains("include_column_titles")));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

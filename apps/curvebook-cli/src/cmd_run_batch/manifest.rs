@@ -285,6 +285,18 @@ fn parse_single_export_entry(idx: usize, item: &Value, resolver: &PathResolver) 
         svg_outline_text: svg_outline_text_opt.unwrap_or(false),
         pdf_outline_text: pdf_outline_text_opt.unwrap_or(false),
         tidy: parse_export_opt_bool(idx, "tidy", obj.get("tidy"))?,
+        excluded_mode: match obj.get("excluded_mode").filter(|v| !v.is_null()) {
+            None => None,
+            Some(v) => {
+                let raw = v
+                    .as_str()
+                    .ok_or_else(|| CliError::Schema(format!("export[{idx}].excluded_mode must be a string (`marked`, `blank`, or `plain_value`)")))?;
+                Some(curvebook_format::ExcludedExportMode::parse_str(raw).ok_or_else(|| {
+                    CliError::Schema(format!("export[{idx}].excluded_mode `{raw}` is invalid (expected `marked`, `blank`, or `plain_value`)"))
+                })?)
+            }
+        },
+        include_column_titles: parse_export_opt_bool(idx, "include_column_titles", obj.get("include_column_titles"))?,
         strict: parse_export_bool_default(idx, "strict", obj.get("strict"), false)?,
         pdf_version_explicit: pdf_version_val.is_some_and(|v| !v.is_null()),
         pretty_explicit: obj.get("pretty").is_some_and(|v| !v.is_null()),

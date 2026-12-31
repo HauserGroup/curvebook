@@ -197,6 +197,7 @@ pub(super) fn extract_tidy_data(p: &ImportTidyLongParams, policy: &ExternalPathP
         parse_asterisk_exclusions: false,
         missing_sentinels: Vec::new(),
         excluded_sentinels: Vec::new(),
+        ..CsvOptions::csv()
     };
     let mut records = parse_delimited_records(&text, &opts)?;
     if records.len() < 2 {

@@ -1369,3 +1369,121 @@ fn csv_mv_untyped_leading_zero_ids_preserved_while_explicit_continuous_and_zeros
     assert_eq!(first_variable(&s2).role, VariableRole::Continuous);
     assert_eq!([cell_num(&s2, "mv", 0, 0, 0), cell_num(&s2, "mv", 1, 0, 0)], [Some(7.0), Some(99.0)]);
 }
+
+#[test]
+fn delimited_export_excluded_modes_header_toggle_and_roundtrip() {
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "mix", "title": "Mixed Export", "kind": "column", "cols": 2, "rows": 4 }));
+    ok_cmd(&mut s, "table.setTitles", json!({ "sheet_id": "mix", "titles": ["Dose, \"ng/mL\"", "Notes"] }));
+    let active_hi = 1.234_567_890_123_456_7_f64;
+    let excl_hi = 45.678_901_234_567_89_f64;
+    ok_cmd(
+        &mut s,
+        "table.setCells",
+        json!({
+            "sheet_id": "mix",
+            "start_row": 0,
+            "start_col": 0,
+            "rows": [
+                [0.0, "ok"],
+                [active_hi, "QC_FAIL"],
+                [excl_hi, "note, quoted"],
+                [null, "keep"],
+            ]
+        }),
+    );
+    ok_cmd(
+        &mut s,
+        "table.excludeCells",
+        json!({ "sheet_id": "mix", "range": { "start": { "row": 2, "col": 0, "subcol": 0 }, "end": { "row": 2, "col": 0, "subcol": 0 } }, "excluded": true }),
+    );
+    ok_cmd(
+        &mut s,
+        "table.excludeCells",
+        json!({ "sheet_id": "mix", "range": { "start": { "row": 1, "col": 1, "subcol": 0 }, "end": { "row": 1, "col": 1, "subcol": 0 } }, "excluded": true }),
+    );
+
+    // 1. Default (`marked`, `include_column_titles = true`): full precision, zero warnings, lossless round-trip.
+    let marked = ok_cmd(&mut s, "table.exportCsv", json!({ "sheet_id": "mix" }));
+    assert_eq!(marked.payload["excluded_mode"], json!("marked"));
+    assert_eq!(marked.payload["excluded_cells_count"], json!(2));
+    assert_eq!(marked.payload["include_column_titles"], json!(true));
+    assert!(marked.warnings.is_empty(), "marked export must not emit lossy warning, got {:?}", marked.warnings);
+    let marked_csv = marked.payload["csv"].as_str().expect("marked csv");
+    assert!(marked_csv.starts_with("\"Dose, \"\"ng/mL\"\"\",Notes\n"), "quoted header mismatch: {marked_csv}");
+    assert!(marked_csv.contains(&format!("{active_hi}")), "full-precision active value missing: {marked_csv}");
+    assert!(marked_csv.contains(&format!("{excl_hi}*")), "marked excluded number missing: {marked_csv}");
+    assert!(marked_csv.contains("\"[excluded]:QC_FAIL\""), "marked excluded text missing: {marked_csv}");
+
+    ok_cmd(
+        &mut s,
+        "table.importCsv",
+        json!({
+            "sheet_id": "mix-re-marked",
+            "archetype": "column",
+            "has_header": true,
+            "csv": marked_csv,
+        }),
+    );
+    let re_ds = s.document().data_sheet(&SheetId::new("mix-re-marked")).expect("reimported marked");
+    let TableArchetype::Column(re_col) = &re_ds.archetype else { panic!("expected column") };
+    assert_eq!(re_col.data_sets[0].title, "Dose, \"ng/mL\"");
+    assert_eq!(re_col.data_sets[0].cell(0, 0), Some(&Cell::number(0.0)));
+    assert_eq!(re_col.data_sets[0].cell(1, 0), Some(&Cell::number(active_hi)));
+    assert_eq!(re_col.data_sets[0].cell(2, 0), Some(&Cell::excluded_number(excl_hi)));
+    assert_eq!(re_col.data_sets[0].cell(3, 0), Some(&Cell::empty()));
+    assert_eq!(re_col.data_sets[1].cell(1, 0), Some(&Cell::excluded_text("QC_FAIL")));
+
+    // 2. `blank`: excluded cells become empty fields, lossy warning emitted with exact count.
+    let blank = ok_cmd(&mut s, "table.exportCsv", json!({ "sheet_id": "mix", "excluded_mode": "blank" }));
+    assert_eq!(blank.payload["excluded_mode"], json!("blank"));
+    assert_eq!(blank.payload["excluded_cells_count"], json!(2));
+    assert!(
+        blank.warnings.iter().any(|w| w.contains("excluded_flags_dropped") && w.contains('2')),
+        "blank export must warn about dropped flags: {:?}",
+        blank.warnings
+    );
+    let blank_csv = blank.payload["csv"].as_str().expect("blank csv");
+    assert!(!blank_csv.contains(&format!("{excl_hi}")) && !blank_csv.contains("QC_FAIL") && !blank_csv.contains("[excluded]:"));
+    assert_eq!(blank_csv.lines().nth(1), Some("0,ok"));
+    assert_eq!(blank_csv.lines().nth(2), Some(format!("{active_hi},").as_str()));
+    assert_eq!(blank_csv.lines().nth(3), Some(",\"note, quoted\""));
+
+    // 3. `plain_value` + `include_column_titles: false`: header omitted, raw values emitted, R39.2 sentinel reimport works.
+    let plain = ok_cmd(&mut s, "table.exportCsv", json!({ "sheet_id": "mix", "excluded_mode": "plain_value", "include_column_titles": false }));
+    assert_eq!(plain.payload["excluded_mode"], json!("plain_value"));
+    assert_eq!(plain.payload["excluded_cells_count"], json!(2));
+    assert_eq!(plain.payload["include_column_titles"], json!(false));
+    assert!(plain.warnings.iter().any(|w| w.contains("excluded_flags_dropped") && w.contains('2')));
+    let plain_csv = plain.payload["csv"].as_str().expect("plain csv");
+    let plain_lines: Vec<&str> = plain_csv.lines().collect();
+    assert_eq!(plain_lines.len(), 4, "header row must be omitted: {plain_csv}");
+    assert_eq!(plain_lines[0], "0,ok");
+    assert_eq!(plain_lines[1], format!("{active_hi},QC_FAIL"));
+    assert_eq!(plain_lines[2], format!("{excl_hi},\"note, quoted\""));
+    assert_eq!(plain_lines[3], ",keep");
+
+    ok_cmd(
+        &mut s,
+        "table.importCsv",
+        json!({
+            "sheet_id": "mix-re-plain",
+            "archetype": "column",
+            "has_header": false,
+            "filter": { "excluded_sentinels": ["QC_FAIL"] },
+            "csv": plain_csv,
+        }),
+    );
+    let re_plain = s.document().data_sheet(&SheetId::new("mix-re-plain")).expect("reimported plain");
+    let TableArchetype::Column(rp) = &re_plain.archetype else { panic!("expected column") };
+    assert_eq!(rp.data_sets[0].cell(0, 0), Some(&Cell::number(0.0)));
+    assert_eq!(rp.data_sets[0].cell(2, 0), Some(&Cell::number(excl_hi)));
+    assert_eq!(rp.data_sets[1].cell(1, 0), Some(&Cell::excluded_text("QC_FAIL")));
+
+    // 4. Clean sheet with zero excluded cells emits no warning even under `plain_value`.
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "clean", "title": "Clean", "kind": "column", "cols": 1, "rows": 1 }));
+    ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "clean", "row": 0, "col": 0, "value": 1.5 }));
+    let clean_out = ok_cmd(&mut s, "table.exportCsv", json!({ "sheet_id": "clean", "excluded_mode": "plain_value" }));
+    assert_eq!(clean_out.payload["excluded_cells_count"], json!(0));
+    assert!(clean_out.warnings.is_empty(), "clean sheet must not warn: {:?}", clean_out.warnings);
+}

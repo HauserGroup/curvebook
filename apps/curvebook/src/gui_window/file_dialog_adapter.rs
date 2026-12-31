@@ -229,12 +229,18 @@ impl CurveBookNativeApp {
                 }
             } else if let Some(warnings) = outcome.command_result.as_ref().and_then(|res| res.get("warnings")).and_then(serde_json::Value::as_array) {
                 let warning_lines: Vec<String> = warnings.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
-                if let Some(warn_banner) = curvebook_ui_egui::format_figure_export_warnings_banner(&warning_lines) {
+                let banner = if curvebook_ui_egui::is_figure_export_command(command_id) {
+                    curvebook_ui_egui::format_figure_export_warnings_banner(&warning_lines)
+                } else {
+                    format_table_export_warnings_banner(&warning_lines)
+                };
+                if let Some(warn_banner) = banner {
+                    let key = if curvebook_ui_egui::is_figure_export_command(command_id) { NoticeKey::FigureExport } else { cmd_key.clone() };
                     let already_published = self
                         .window_notice(target_window)
-                        .is_some_and(|n| n.severity == NoticeSeverity::Warning && n.message == warn_banner && n.key == Some(NoticeKey::FigureExport));
+                        .is_some_and(|n| n.severity == NoticeSeverity::Warning && n.message == warn_banner && n.key.as_ref() == Some(&key));
                     if !already_published {
-                        self.set_window_notice(target_window, NoticeSeverity::Warning, warn_banner, None, Some(NoticeKey::FigureExport));
+                        self.set_window_notice(target_window, NoticeSeverity::Warning, warn_banner, None, Some(key));
                     }
                 } else {
                     self.clear_window_notice_if_key(target_window, &cmd_key);
@@ -534,11 +540,42 @@ impl CurveBookNativeApp {
     }
 }
 
+pub(super) fn format_table_export_warnings_banner(warnings: &[String]) -> Option<String> {
+    let cleaned: Vec<String> = warnings
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            s.replace("excluded_flags_dropped: ", "")
+                .replace("with excluded_mode `blank`", "as blank fields")
+                .replace("with excluded_mode `plain_value`", "as plain values")
+                .replace("with excluded_mode `marked`", "with exclusion markers")
+        })
+        .collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+    Some(format!("Table exported with {} warning(s): {}", cleaned.len(), cleaned.join("; ")))
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
-    use super::should_bypass_native_file_picker;
+    use super::{format_table_export_warnings_banner, should_bypass_native_file_picker};
+
+    #[test]
+    fn table_export_warning_banner_uses_plain_language_without_internal_codes() {
+        let msg = format_table_export_warnings_banner(&[String::from(
+            "results.csv: excluded_flags_dropped: 2 excluded cell(s) exported with excluded_mode `blank`; exclusion flags are not embedded in the output",
+        )])
+        .expect("banner");
+        assert!(msg.starts_with("Table exported with 1 warning(s):"), "{msg}");
+        assert!(!msg.contains("Figure exported with"), "{msg}");
+        assert!(!msg.contains("excluded_flags_dropped"), "{msg}");
+        assert!(!msg.contains("excluded_mode"), "{msg}");
+        assert!(msg.contains("as blank fields"), "{msg}");
+    }
 
     #[test]
     fn native_export_commands_including_ooxml_bypass_picker_when_path_present() {
