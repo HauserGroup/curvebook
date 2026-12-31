@@ -804,3 +804,41 @@ fn r38_16_blocked_result_to_estimation_graph_exclude_undo_reopen_roundtrip() {
     assert_eq!(d_reopen.exact_values.len(), 18);
     assert_eq!(d_reopen.caption, d_before.caption);
 }
+
+#[test]
+fn r38_37_graph_result_eligibility_covers_paired_independent_and_rejects_one_sample() {
+    use curvebook_doc::{DiagnosticPlotKind, EstimationComparisonMode, GraphKind, SheetId};
+
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "ds-r3837", "kind": "column", "cols": 2, "rows": 6, "auto_graph": false }));
+    ok_cmd(&mut s, "table.setTitles", json!({ "sheet_id": "ds-r3837", "titles": ["Ctrl", "Tx"] }));
+    for (r, (a, b)) in [(5.0, 8.0), (6.0, 10.0), (7.0, 11.0), (8.0, 14.0), (9.0, 13.0), (10.0, 17.0)].into_iter().enumerate() {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-r3837", "col": 0, "row": r, "value": a }));
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-r3837", "col": 1, "row": r, "value": b }));
+    }
+
+    for (tag, kind, expect_mode) in [
+        ("welch", "welch_t", EstimationComparisonMode::Auto),
+        ("pooled", "unpaired_t", EstimationComparisonMode::Auto),
+        ("mw", "mann_whitney", EstimationComparisonMode::Auto),
+        ("paired", "paired_t", EstimationComparisonMode::PairedRepeated),
+        ("wil", "wilcoxon_signed_rank", EstimationComparisonMode::PairedRepeated),
+        ("ratio", "ratio_paired_t", EstimationComparisonMode::PairedRepeated),
+    ] {
+        let rid = format!("res-{tag}");
+        let gid = format!("g-{tag}");
+        ok_cmd(&mut s, "stats.run", json!({ "sheet_id": rid, "source_sheet_id": "ds-r3837", "kind": kind }));
+        let res = s.document().result_sheet(&SheetId::new(&rid)).expect("result sheet");
+        assert!(curvebook_engine::result_is_estimation_graph_eligible(s.document(), res), "{kind} must be eligible");
+        ok_cmd(&mut s, "graph.create", json!({ "sheet_id": gid, "data_sheet_id": rid }));
+        let gs = s.document().graph_sheet(&SheetId::new(&gid)).expect("graph sheet");
+        assert_eq!(gs.spec.kind, GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot), "{kind}");
+        assert_eq!(gs.spec.estimation.comparison_mode, expect_mode, "{kind}");
+        assert_eq!(gs.spec.primary_source_sheet_id.as_str(), rid);
+    }
+
+    // One-sample comparisons must NOT be advertised as eligible two-group estimation plots.
+    ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "res-one-sample", "source_sheet_id": "ds-r3837", "kind": "one_sample_t", "hypothetical": 0.0 }));
+    let res_os = s.document().result_sheet(&SheetId::new("res-one-sample")).expect("one-sample result");
+    assert!(!curvebook_engine::result_is_estimation_graph_eligible(s.document(), res_os), "one_sample_t must not be eligible");
+}

@@ -171,37 +171,52 @@ fn extract_paired_col_pair(
     (labels.0, obs_a, labels.1, obs_b, links)
 }
 
+type PairedMvGroups = (Vec<ObsPoint>, Vec<ObsPoint>, Vec<(f64, f64)>);
+
 fn pair_mv_groups(
     raw_a: Vec<(ObsPoint, Option<String>)>,
     raw_b: Vec<(ObsPoint, Option<String>)>,
+    strict_subject_id: bool,
     warnings: &mut Vec<ChartWarning>,
-) -> (Vec<ObsPoint>, Vec<ObsPoint>, Vec<(f64, f64)>) {
+) -> Option<PairedMvGroups> {
     let orig_a = raw_a.len();
     let orig_b = raw_b.len();
+    let norm = |id: Option<String>| id.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    let raw_a: Vec<(ObsPoint, Option<String>)> = raw_a.into_iter().map(|(p, id)| (p, norm(id))).collect();
+    let raw_b: Vec<(ObsPoint, Option<String>)> = raw_b.into_iter().map(|(p, id)| (p, norm(id))).collect();
     let all_labeled = !raw_a.is_empty() && !raw_b.is_empty() && raw_a.iter().all(|(_, id)| id.is_some()) && raw_b.iter().all(|(_, id)| id.is_some());
 
     let mut matched_a = Vec::new();
     let mut matched_b = Vec::new();
     let mut links = Vec::new();
 
-    if all_labeled {
-        let mut by_id_b: BTreeMap<String, Vec<ObsPoint>> = BTreeMap::new();
-        for (pt, id_opt) in raw_b {
+    if strict_subject_id || all_labeled {
+        let mut by_id: BTreeMap<String, (Vec<ObsPoint>, Vec<ObsPoint>)> = BTreeMap::new();
+        for (pa, id_opt) in raw_a {
             if let Some(id) = id_opt {
-                by_id_b.entry(id).or_default().push(pt);
+                by_id.entry(id).or_default().0.push(pa);
             }
         }
-        for bucket in by_id_b.values_mut() {
-            bucket.reverse();
+        for (pb, id_opt) in raw_b {
+            if let Some(id) = id_opt {
+                by_id.entry(id).or_default().1.push(pb);
+            }
         }
-        for (pa, id_opt) in raw_a {
-            if let Some(id) = id_opt
-                && let Some(bucket) = by_id_b.get_mut(&id)
-                && let Some(pb) = bucket.pop()
-            {
-                links.push((pa.value, pb.value));
-                matched_a.push(pa);
-                matched_b.push(pb);
+        for (subj_id, (va, mut vb)) in by_id {
+            if strict_subject_id && (va.len() > 1 || vb.len() > 1) {
+                warnings.push(ChartWarning::new(
+                    "duplicate_subject_group_entry",
+                    format!("duplicate active entry for subject '{subj_id}'; omitted paired estimation plot"),
+                ));
+                return None;
+            }
+            vb.reverse();
+            for pa in va {
+                if let Some(pb) = vb.pop() {
+                    links.push((pa.value, pb.value));
+                    matched_a.push(pa);
+                    matched_b.push(pb);
+                }
             }
         }
     } else {
@@ -219,7 +234,7 @@ fn pair_mv_groups(
             format!("excluded {dropped} unmatched observation(s) in paired MultipleVariables estimation plot"),
         ));
     }
-    (matched_a, matched_b, links)
+    Some((matched_a, matched_b, links))
 }
 
 fn series_col_pair(graph: &GraphSheet, ds: &DataSheet, limit: usize) -> Option<(usize, usize)> {
@@ -241,16 +256,39 @@ pub(super) struct TwoGroupExtractOpts {
     pub(super) preferred_cols: Option<(usize, usize)>,
     pub(super) mv_group_col: Option<usize>,
     pub(super) mv_resp_col: Option<usize>,
+    pub(super) subject_variable: Option<usize>,
     pub(super) linked_control_col: Option<usize>,
     pub(super) is_one_way_anova: bool,
     pub(super) paired: bool,
+    pub(super) reverse_direction: bool,
 }
 
 fn orient_pair_for_control((a, b): (usize, usize), control_col: Option<usize>) -> (usize, usize) {
     if control_col == Some(b) && a != b { (b, a) } else { (a, b) }
 }
 
+fn maybe_reverse_extracted(mut out: ExtractedTwoGroups, reverse: bool) -> ExtractedTwoGroups {
+    if reverse {
+        std::mem::swap(&mut out.0, &mut out.2);
+        std::mem::swap(&mut out.1, &mut out.3);
+        for pair in &mut out.4 {
+            std::mem::swap(&mut pair.0, &mut pair.1);
+        }
+    }
+    out
+}
+
 pub(super) fn extract_two_groups_from_sheet(
+    ds: &DataSheet,
+    graph: &GraphSheet,
+    opts: &TwoGroupExtractOpts,
+    warnings: &mut Vec<ChartWarning>,
+) -> Option<ExtractedTwoGroups> {
+    let extracted = extract_two_groups_from_sheet_inner(ds, graph, opts, warnings)?;
+    Some(maybe_reverse_extracted(extracted, opts.reverse_direction))
+}
+
+fn extract_two_groups_from_sheet_inner(
     ds: &DataSheet,
     graph: &GraphSheet,
     opts: &TwoGroupExtractOpts,
@@ -343,17 +381,27 @@ pub(super) fn extract_two_groups_from_sheet(
             };
             if let Some(ci) = cat_idx {
                 let ri = mv_resp_col
-                    .filter(|&i| i < mv.variables.len() && i != ci)
-                    .or_else(|| graph.spec.multivariate.as_ref().map(|m| m.y_column).filter(|&i| i < mv.variables.len() && i != ci))
+                    .filter(|&i| i < mv.variables.len() && i != ci && Some(i) != opts.subject_variable)
                     .or_else(|| {
-                        mv.variables
-                            .iter()
-                            .enumerate()
-                            .position(|(i, v)| i != ci && matches!(v.role, VariableRole::Continuous | VariableRole::Calculated))
+                        graph
+                            .spec
+                            .multivariate
+                            .as_ref()
+                            .map(|m| m.y_column)
+                            .filter(|&i| i < mv.variables.len() && i != ci && Some(i) != opts.subject_variable)
+                    })
+                    .or_else(|| {
+                        mv.variables.iter().enumerate().position(|(i, v)| {
+                            i != ci && Some(i) != opts.subject_variable && matches!(v.role, VariableRole::Continuous | VariableRole::Calculated)
+                        })
                     })?;
                 let cat_col = mv.variables.get(ci)?;
                 let resp_col = mv.variables.get(ri)?;
-                let subj_col = mv.variables.iter().position(|v| v.role == VariableRole::Label);
+                let strict_subject_id = opts.subject_variable.is_some();
+                let subj_col = opts
+                    .subject_variable
+                    .filter(|&i| i < mv.variables.len() && i != ci && i != ri)
+                    .or_else(|| mv.variables.iter().position(|v| v.role == VariableRole::Label));
                 let levels = column_categorical_levels(cat_col, None);
                 let [first_lvl, second_lvl, ..] = levels.as_slice() else {
                     return None;
@@ -376,7 +424,7 @@ pub(super) fn extract_two_groups_from_sheet(
                     }
                 }
                 if paired {
-                    let (obs_a, obs_b, links) = pair_mv_groups(raw_a, raw_b, warnings);
+                    let (obs_a, obs_b, links) = pair_mv_groups(raw_a, raw_b, strict_subject_id, warnings)?;
                     return Some((la, obs_a, lb, obs_b, links));
                 }
                 let obs_a = raw_a.into_iter().map(|(pt, _)| pt).collect();

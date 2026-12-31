@@ -664,8 +664,10 @@ struct TwoGroupLinkContext<'a> {
     preferred_cols: Option<(usize, usize)>,
     mv_group_col: Option<usize>,
     mv_resp_col: Option<usize>,
+    subject_variable: Option<usize>,
     linked_control_col: Option<usize>,
     is_one_way_anova: bool,
+    reverse_direction: bool,
     source_ds: Option<&'a DataSheet>,
 }
 
@@ -689,8 +691,10 @@ fn resolve_two_group_link_context<'a>(
         preferred_cols: None,
         mv_group_col: None,
         mv_resp_col: None,
+        subject_variable: None,
         linked_control_col: None,
         is_one_way_anova: false,
+        reverse_direction: false,
         source_ds: None,
     };
 
@@ -739,6 +743,8 @@ fn resolve_two_group_link_context<'a>(
                 }
                 ctx.mv_group_col = tg.mv_group_column;
                 ctx.mv_resp_col = tg.mv_response_column;
+                ctx.subject_variable = tg.subject_variable;
+                ctx.reverse_direction = tg.effective_difference_direction().is_reversed();
                 if let [a, b, ..] = res.analysis.selected_data_sets.as_slice() {
                     ctx.preferred_cols = Some((*a, *b));
                 }
@@ -768,7 +774,9 @@ fn resolve_two_group_link_context<'a>(
         return None;
     }
 
-    if graph.spec.estimation.effect_size == EstimationEffectSize::MedianDifference && ctx.effect_mode == EffectMode::ArithmeticMeanDiff {
+    if graph.spec.estimation.effect_size == EstimationEffectSize::MedianDifference
+        && matches!(ctx.effect_mode, EffectMode::ArithmeticMeanDiff | EffectMode::HodgesLehmannMedianDiff)
+    {
         ctx.effect_mode = EffectMode::SampleMedianDiff;
     }
     Some(ctx)
@@ -799,9 +807,11 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
         preferred_cols: ctx.preferred_cols,
         mv_group_col: ctx.mv_group_col,
         mv_resp_col: ctx.mv_resp_col,
+        subject_variable: ctx.subject_variable,
         linked_control_col: ctx.linked_control_col,
         is_one_way_anova: ctx.is_one_way_anova,
         paired: is_paired,
+        reverse_direction: ctx.reverse_direction,
     };
     let (label_a, mut obs_a, label_b, mut obs_b, mut paired_links) = extract_two_groups_from_sheet(ds, graph, &extract_opts, warnings)?;
 

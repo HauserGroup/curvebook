@@ -83,7 +83,9 @@ struct CummingLinkContext<'a> {
     selected_cols: Option<Vec<usize>>,
     mv_group_col: Option<usize>,
     mv_resp_col: Option<usize>,
+    subject_variable: Option<usize>,
     linked_control_col: Option<usize>,
+    reverse_direction: bool,
     source_ds: Option<&'a DataSheet>,
 }
 
@@ -154,7 +156,9 @@ fn resolve_cumming_link_context<'a>(
         selected_cols: None,
         mv_group_col: None,
         mv_resp_col: None,
+        subject_variable: None,
         linked_control_col: None,
+        reverse_direction: false,
         source_ds: None,
     };
     if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, |r| {
@@ -172,6 +176,8 @@ fn resolve_cumming_link_context<'a>(
                 ctx.paired_trimmed_estimand = tg.paired_trimmed_estimand;
                 ctx.mv_group_col = tg.mv_group_column;
                 ctx.mv_resp_col = tg.mv_response_column;
+                ctx.subject_variable = tg.subject_variable;
+                ctx.reverse_direction = tg.effective_difference_direction().is_reversed();
                 if graph.spec.estimation.effect_size == EstimationEffectSize::MeanDifference {
                     ctx.is_lognormal =
                         matches!(tg.method, TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT | TwoGroupMethod::RatioPairedT);
@@ -293,13 +299,19 @@ fn collect_cumming_raw_groups(graph: &GraphSheet, ds: &DataSheet, ctx: &CummingL
             if let Some(ci) = cat_idx {
                 let ri = ctx
                     .mv_resp_col
-                    .filter(|&i| i < mv.variables.len() && i != ci)
-                    .or_else(|| graph.spec.multivariate.as_ref().map(|m| m.y_column).filter(|&i| i < mv.variables.len() && i != ci))
+                    .filter(|&i| i < mv.variables.len() && i != ci && Some(i) != ctx.subject_variable)
                     .or_else(|| {
-                        mv.variables
-                            .iter()
-                            .enumerate()
-                            .position(|(i, v)| i != ci && matches!(v.role, VariableRole::Continuous | VariableRole::Calculated))
+                        graph
+                            .spec
+                            .multivariate
+                            .as_ref()
+                            .map(|m| m.y_column)
+                            .filter(|&i| i < mv.variables.len() && i != ci && Some(i) != ctx.subject_variable)
+                    })
+                    .or_else(|| {
+                        mv.variables.iter().enumerate().position(|(i, v)| {
+                            i != ci && Some(i) != ctx.subject_variable && matches!(v.role, VariableRole::Continuous | VariableRole::Calculated)
+                        })
                     })?;
                 let cat_var = mv.variables.get(ci)?;
                 let resp_var = mv.variables.get(ri)?;
@@ -380,9 +392,94 @@ fn unique_row_block_ids(ds: &DataSheet) -> Option<BTreeMap<usize, String>> {
     (!map.is_empty()).then_some(map)
 }
 
-fn build_paired_trajectories(ds: &DataSheet, groups: &[CummingGroup]) -> Vec<Vec<(usize, f64)>> {
+fn mv_subject_row_map(ds: &DataSheet, subject_col: Option<usize>) -> Option<BTreeMap<usize, String>> {
+    let TableArchetype::MultipleVariables(mv) = &ds.archetype else {
+        return None;
+    };
+    let s_col = subject_col?;
+    let s_var = mv.variables.get(s_col)?;
+    let mut map = BTreeMap::new();
+    for r in 0..mv.row_count() {
+        if let Some(tok) = cell_token(s_var, r).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
+            map.insert(r, tok);
+        }
+    }
+    Some(map)
+}
+
+fn pair_cumming_obs(
+    test_obs: &[ObsPoint],
+    ctrl_obs: &[ObsPoint],
+    subject_map: Option<&BTreeMap<usize, String>>,
+    warnings: &mut Vec<ChartWarning>,
+) -> Option<(Vec<f64>, Vec<f64>)> {
+    let Some(smap) = subject_map else {
+        let mut ctrl_by_row: BTreeMap<usize, f64> = BTreeMap::new();
+        for o in ctrl_obs {
+            ctrl_by_row.insert(o.source.row, o.value);
+        }
+        let (mut vt, mut vc) = (Vec::new(), Vec::new());
+        for o in test_obs {
+            if let Some(&cv) = ctrl_by_row.get(&o.source.row) {
+                vt.push(o.value);
+                vc.push(cv);
+            }
+        }
+        return Some((vt, vc));
+    };
+    let mut by_id: BTreeMap<String, (Vec<f64>, Vec<f64>)> = BTreeMap::new();
+    for o in ctrl_obs {
+        if let Some(id) = smap.get(&o.source.row) {
+            by_id.entry(id.clone()).or_default().0.push(o.value);
+        }
+    }
+    for o in test_obs {
+        if let Some(id) = smap.get(&o.source.row) {
+            by_id.entry(id.clone()).or_default().1.push(o.value);
+        }
+    }
+    let (mut vt, mut vc) = (Vec::new(), Vec::new());
+    for (id, (c_vals, t_vals)) in by_id {
+        if c_vals.len() > 1 || t_vals.len() > 1 {
+            warnings.push(ChartWarning::new(
+                "duplicate_subject_group_entry",
+                format!("duplicate active entry for subject '{id}'; omitted paired estimation contrast"),
+            ));
+            return None;
+        }
+        if let (Some(&cv), Some(&tv)) = (c_vals.first(), t_vals.first()) {
+            vc.push(cv);
+            vt.push(tv);
+        }
+    }
+    let dropped = ctrl_obs.len().saturating_sub(vc.len()) + test_obs.len().saturating_sub(vt.len());
+    if dropped > 0 {
+        warnings.push(ChartWarning::new(
+            "unmatched_mv_paired_observations_omitted",
+            format!("excluded {dropped} unmatched observation(s) in paired MultipleVariables estimation plot"),
+        ));
+    }
+    Some((vt, vc))
+}
+
+fn build_paired_trajectories(ds: &DataSheet, groups: &[CummingGroup], subject_map: Option<&BTreeMap<usize, String>>) -> Vec<Vec<(usize, f64)>> {
     let mut trajectories = Vec::new();
-    if let Some(id_map) = unique_row_block_ids(ds) {
+    if let Some(smap) = subject_map {
+        let mut by_id: BTreeMap<String, Vec<(usize, f64)>> = BTreeMap::new();
+        for (gi, g) in groups.iter().enumerate() {
+            for o in &g.obs {
+                if let Some(id) = smap.get(&o.source.row) {
+                    by_id.entry(id.clone()).or_default().push((gi, o.value));
+                }
+            }
+        }
+        for (_, mut segs) in by_id {
+            if segs.len() >= 2 {
+                segs.sort_by_key(|&(gi, _)| gi);
+                trajectories.push(segs);
+            }
+        }
+    } else if let Some(id_map) = unique_row_block_ids(ds) {
         let mut by_block: BTreeMap<String, Vec<(usize, f64)>> = BTreeMap::new();
         for (gi, g) in groups.iter().enumerate() {
             for o in &g.obs {
@@ -467,12 +564,13 @@ fn resolve_linked_anova_contrast(
 fn build_cumming_contrasts(
     groups: &[CummingGroup],
     contrast_pairs: &[(usize, usize, usize)],
-    is_paired: bool,
+    pairing: (bool, Option<&BTreeMap<usize, String>>),
     effective_effect: EstimationEffectSize,
     ctx: &CummingLinkContext<'_>,
     boot_spec: BootstrapCiSpec,
     warnings: &mut Vec<ChartWarning>,
 ) -> Vec<CummingContrast> {
+    let (is_paired, subject_map) = pairing;
     let use_median = matches!(effective_effect, EstimationEffectSize::MedianDifference | EstimationEffectSize::CliffsDelta);
     let mut contrasts = Vec::with_capacity(contrast_pairs.len());
     for &(ctrl_idx, test_idx, plot_idx) in contrast_pairs {
@@ -493,18 +591,10 @@ fn build_cumming_contrasts(
         }
 
         let (vals_test, vals_ctrl): (Vec<f64>, Vec<f64>) = if is_paired {
-            let mut ctrl_by_row: BTreeMap<usize, f64> = BTreeMap::new();
-            for o in &ctrl_group.obs {
-                ctrl_by_row.insert(o.source.row, o.value);
-            }
-            let (mut vt, mut vc) = (Vec::new(), Vec::new());
-            for o in &test_group.obs {
-                if let Some(&cv) = ctrl_by_row.get(&o.source.row) {
-                    vt.push(o.value);
-                    vc.push(cv);
-                }
-            }
-            (vt, vc)
+            let Some(pair) = pair_cumming_obs(&test_group.obs, &ctrl_group.obs, subject_map, warnings) else {
+                continue;
+            };
+            pair
         } else {
             (test_group.obs.iter().map(|o| o.value).collect(), ctrl_group.obs.iter().map(|o| o.value).collect())
         };
@@ -812,6 +902,8 @@ pub(super) fn extract_cumming_data(graph: &GraphSheet, doc: &ProjectDocument, wa
         0
     } else if let Some(cc) = ctx.linked_control_col {
         groups.iter().position(|g| g.col_index == cc)?
+    } else if ctx.reverse_direction && groups.len() == 2 {
+        1
     } else {
         0
     };
@@ -821,7 +913,8 @@ pub(super) fn extract_cumming_data(graph: &GraphSheet, doc: &ProjectDocument, wa
         (0..groups.len()).filter(|&j| j != control_group_idx).map(|j| (control_group_idx, j, j)).collect()
     };
 
-    let paired_trajectories = if is_paired { build_paired_trajectories(ds, &groups) } else { Vec::new() };
+    let subject_map = if is_paired { mv_subject_row_map(ds, ctx.subject_variable) } else { None };
+    let paired_trajectories = if is_paired { build_paired_trajectories(ds, &groups, subject_map.as_ref()) } else { Vec::new() };
 
     let mut effective_effect = if ctx.is_sample_median { EstimationEffectSize::MedianDifference } else { est_spec.effect_size };
     if is_paired && effective_effect == EstimationEffectSize::CliffsDelta {
@@ -835,7 +928,7 @@ pub(super) fn extract_cumming_data(graph: &GraphSheet, doc: &ProjectDocument, wa
     let contrasts = build_cumming_contrasts(
         &groups,
         &contrast_pairs,
-        is_paired,
+        (is_paired, subject_map.as_ref()),
         effective_effect,
         &ctx,
         ctx.linked_boot_spec.unwrap_or(est_spec.bootstrap),

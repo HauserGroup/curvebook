@@ -159,7 +159,7 @@ pub fn result_is_estimation_graph_eligible(doc: &ProjectDocument, res: &curveboo
         return false;
     }
     match &res.analysis.kind {
-        curvebook_doc::AnalysisKind::TwoGroupComparison(_) => true,
+        curvebook_doc::AnalysisKind::TwoGroupComparison(tg) => !tg.method.is_one_sample(),
         curvebook_doc::AnalysisKind::OneWayAnova(_) => !res.pairwise_comparisons.is_empty(),
         _ => false,
     }
