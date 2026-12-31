@@ -522,6 +522,7 @@ H06\tHighDose\t90\t0";
                 mv_group_columns: Vec::new(),
                 compute_rmst: false,
                 rmst_horizon: None,
+                reference_group: None,
             }))
             .map_err(|e| e.to_string())?;
             sess.execute("analysis.run", json!({ "source_sheet_id": ref_mv_id.as_str(), "kind": k })).map_err(|e| e.to_string())?;

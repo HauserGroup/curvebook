@@ -544,6 +544,7 @@ fn pre10_storage_contract_sort_copy_and_memory_footprint() {
         mv_group_columns: Vec::new(),
         compute_rmst: false,
         rmst_horizon: None,
+        reference_group: None,
     };
     full_doc.result_sheets.push(ResultSheet::new(AnalysisSpec::new("res-km", "ds-1", AnalysisKind::Survival(km)).unwrap()).unwrap());
 

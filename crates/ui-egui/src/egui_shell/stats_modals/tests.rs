@@ -587,6 +587,7 @@ fn survival_km_and_cox_expose_status_coding_and_reject_duplicate_codes() {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         }),
     )
     .unwrap();

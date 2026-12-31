@@ -403,7 +403,7 @@ fn run_pre_summarized_two_group(
             if indices.len() < 2 {
                 return Err(StatsError::InsufficientSampleSize { context: "two-group comparison columns", required: 2, actual: indices.len() }.into());
             }
-            let (idx_a, idx_b) = (indices[0], indices[1]);
+            let (idx_a, idx_b) = if tg.effective_difference_direction().is_reversed() { (indices[1], indices[0]) } else { (indices[0], indices[1]) };
             let (lbl_a, mean_a, sd_a, n_a) = extract_pre_summarized_group(col_tab, idx_a, conf)?;
             let (lbl_b, mean_b, sd_b, n_b) = extract_pre_summarized_group(col_tab, idx_b, conf)?;
             let is_welch = matches!(tg.method, TwoGroupMethod::WelchT);
@@ -539,7 +539,11 @@ fn run_two_group_analysis_inner(
     let is_lognormal = matches!(tg.method, TwoGroupMethod::RatioPairedT | TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT);
 
     if let Some(mv_in) = resolve_mv_two_group_inputs(sheet, spec, tg)? {
-        let MvTwoGroupExtraction { group_a: lvl_a, group_b: lvl_b, skipped_missing, ignored_non_numeric, accounting } = mv_in;
+        let MvTwoGroupExtraction { mut group_a, mut group_b, skipped_missing, ignored_non_numeric, accounting } = mv_in;
+        if tg.effective_difference_direction().is_reversed() {
+            std::mem::swap(&mut group_a, &mut group_b);
+        }
+        let (lvl_a, lvl_b) = (group_a, group_b);
         if matches!(
             tg.method,
             TwoGroupMethod::PairedT
@@ -655,7 +659,7 @@ fn run_two_group_analysis_inner(
     if cols.len() < 2 {
         return Err(StatsError::InsufficientSampleSize { context: "two-group comparison columns", required: 2, actual: cols.len() }.into());
     }
-    let (ca, cb) = (&cols[0], &cols[1]);
+    let (ca, cb) = if tg.effective_difference_direction().is_reversed() { (&cols[1], &cols[0]) } else { (&cols[0], &cols[1]) };
     let pair = GroupPairMeta { idx_a: ca.index, idx_b: cb.index, lbl_a: &ca.label, lbl_b: &cb.label };
     let unpaired_ignored = || -> Vec<(String, usize)> {
         [ca, cb].into_iter().filter(|c| c.non_numeric_count > 0).map(|c| (c.label.clone(), c.non_numeric_count)).collect()

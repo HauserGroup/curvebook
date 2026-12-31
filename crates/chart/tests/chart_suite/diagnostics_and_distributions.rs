@@ -1269,6 +1269,7 @@ fn fa_sec09_09_survival_censoring_nan_and_contingency_log() -> TestResult {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         }),
     )?)?;
     km_res.status = ResultStatus::UpToDate;
@@ -2425,6 +2426,5 @@ fn sec09_05_pre_summarized_grouped_heatmap_normal_qq_and_residual_extract_subcol
         assert!(scene_qq2.plotted_points.is_empty(), "2 pre-summarized rows must NOT render fake 6-point Q-Q");
         assert!(scene_qq2.warnings.iter().any(|w| w.code == "insufficient_qq_sample"));
     }
-
     Ok(())
 }

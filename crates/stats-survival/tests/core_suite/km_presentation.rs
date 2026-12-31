@@ -37,6 +37,7 @@ fn km_default_kind() -> AnalysisKind {
         mv_group_columns: Vec::new(),
         compute_rmst: false,
         rmst_horizon: None,
+        reference_group: None,
     })
 }
 
@@ -255,6 +256,7 @@ fn f58_km_validates_control_column_and_selected_pairs_when_active_cohorts_drop_b
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         })
     };
 
@@ -425,4 +427,129 @@ fn km_boundary_steps_omit_pointwise_cis_and_match_r_survfit_on_interior() {
     for pt in &curve.points[2..10] {
         assert!(pt.ci_lower.is_some() && pt.ci_upper.is_some(), "interior overlay must keep finite CI: {pt:?}");
     }
+}
+
+#[test]
+fn km_reference_group_reverses_hr_reports_undefined_reciprocal_and_refuses_missing_target() {
+    use curvebook_doc::{CiBound, StableGroupRef};
+    use curvebook_stats_core::error::StatsError;
+
+    let km_with_ref = |reference_group: Option<StableGroupRef>| {
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: MultiplicitySpec::default(),
+            mv_time_column: None,
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: true,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
+            reference_group,
+        })
+    };
+    let ci_bounds = |cell: &ResultCell| -> (f64, f64) {
+        match cell {
+            ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) } => (*lo, *hi),
+            other => panic!("expected finite CI, got {other:?}"),
+        }
+    };
+
+    let sh = survival_sheet(
+        "km-ref-dir",
+        &[
+            ("ArmA", &[(2.0, true), (4.0, true), (6.0, false), (8.0, true), (10.0, false)]),
+            ("ArmB", &[(3.0, false), (5.0, true), (9.0, true), (12.0, false), (15.0, true)]),
+        ],
+    );
+    let r_def = run_kind(&sh, km_with_ref(None)).unwrap();
+    let r_ref_b = run_kind(&sh, km_with_ref(Some(StableGroupRef::Column { index: 1 }))).unwrap();
+    let r_ref_a = run_kind(&sh, km_with_ref(Some(StableGroupRef::Column { index: 0 }))).unwrap();
+
+    let hr_def = cell_num(&tab_by_id(&r_def, "hazard-ratio").rows[0][0]);
+    let hr_b = cell_num(&tab_by_id(&r_ref_b, "hazard-ratio").rows[0][0]);
+    let hr_a = cell_num(&tab_by_id(&r_ref_a, "hazard-ratio").rows[0][0]);
+    assert!((hr_def - hr_b).abs() < 1e-12, "historic order matches ArmB reference");
+    assert!((hr_a - 1.0 / hr_b).abs() < 1e-12, "reversing reference must invert HR: hr_b={hr_b}, hr_a={hr_a}");
+    let (lo_b, hi_b) = ci_bounds(&tab_by_id(&r_ref_b, "hazard-ratio").rows[0][1]);
+    let (lo_a, hi_a) = ci_bounds(&tab_by_id(&r_ref_a, "hazard-ratio").rows[0][1]);
+    assert!((lo_a - 1.0 / hi_b).abs() < 1e-12 && (hi_a - 1.0 / lo_b).abs() < 1e-12);
+    assert!(tab_by_id(&r_ref_a, "hazard-ratio").footnotes.iter().any(|f| f.contains("Group A = \"ArmB\", Group B = \"ArmA\"")));
+
+    // Undefined reciprocal: zero events in ArmA -> choosing ArmA as reference reports MH HR/CI unavailable cleanly.
+    let zero_ev = survival_sheet(
+        "km-zero-ev",
+        &[("ZeroEv", &[(2.0, false), (4.0, false), (6.0, false), (8.0, false)]), ("Events", &[(3.0, true), (5.0, true), (7.0, true), (9.0, false)])],
+    );
+    let r_zero_ref = run_kind(&zero_ev, km_with_ref(Some(StableGroupRef::Level { label: String::from("ZeroEv") }))).unwrap();
+    let hr_tab_z = tab_by_id(&r_zero_ref, "hazard-ratio");
+    assert!(
+        matches!(hr_tab_z.rows[0][0], ResultCell::Text(ref s) if s == "\u{2014}"),
+        "expected em-dash for undefined MH HR, got {:?}",
+        hr_tab_z.rows[0][0]
+    );
+    assert!(hr_tab_z.footnotes.iter().any(|f| f.contains("Mantel-Haenszel hazard ratio and confidence interval are omitted")));
+
+    // Missing reference target fails with typed error (never clamps to 0).
+    let err_col = run_kind(&sh, km_with_ref(Some(StableGroupRef::Column { index: 7 }))).unwrap_err();
+    assert!(matches!(err_col, StatsError::MissingColumn { index: 7 }), "{err_col:?}");
+    let err_lvl = run_kind(&sh, km_with_ref(Some(StableGroupRef::Level { label: String::from("Ghost") }))).unwrap_err();
+    assert!(matches!(err_lvl, StatsError::ReferenceLevelWithoutData { ref level } if level == "Ghost"), "{err_lvl:?}");
+
+    // 3+ cohorts with AllPairs (Bonferroni): reference cohort is placed second in every pair containing it.
+    let sh3 = survival_sheet(
+        "km-ref-3",
+        &[
+            ("ArmA", &[(2.0, true), (4.0, true), (6.0, false), (8.0, true), (10.0, false)]),
+            ("ArmB", &[(3.0, false), (5.0, true), (9.0, true), (12.0, false), (15.0, true)]),
+            ("ArmC", &[(1.0, false), (7.0, false), (11.0, true), (14.0, false), (18.0, true)]),
+        ],
+    );
+    let km3_with_ref = |reference_group: Option<StableGroupRef>, mult: MultiplicitySpec| {
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: mult,
+            mv_time_column: None,
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
+            reference_group,
+        })
+    };
+    let bonf = MultiplicitySpec { method: curvebook_doc::MultiplicityMethod::Bonferroni, ..MultiplicitySpec::default() };
+    let r3_def = run_kind(&sh3, km3_with_ref(None, bonf.clone())).unwrap();
+    let r3_ref_a = run_kind(&sh3, km3_with_ref(Some(StableGroupRef::Column { index: 0 }), bonf)).unwrap();
+    let pw_def = tab_by_id(&r3_def, "survival-pairwise");
+    let pw_ref = tab_by_id(&r3_ref_a, "survival-pairwise");
+    assert_eq!(pw_ref.row_labels, vec!["ArmB vs. ArmA", "ArmC vs. ArmA", "ArmB vs. ArmC"]);
+    let hr_def_ab = cell_num(&pw_def.rows[0][3]);
+    let hr_ref_ba = cell_num(&pw_ref.rows[0][3]);
+    assert!((hr_ref_ba - 1.0 / hr_def_ab).abs() < 1e-12, "3-cohort AllPairs must invert HR when reference is ArmA");
+
+    // 3+ cohorts vs-control: reference_group drives control_column consistently.
+    let vs_ctrl = MultiplicitySpec {
+        method: curvebook_doc::MultiplicityMethod::Dunnett { control_column: 2 },
+        control_column: Some(2),
+        ..MultiplicitySpec::default()
+    };
+    let r3_ctrl = run_kind(&sh3, km3_with_ref(Some(StableGroupRef::Column { index: 0 }), vs_ctrl)).unwrap();
+    let pw_ctrl = tab_by_id(&r3_ctrl, "survival-pairwise");
+    assert_eq!(pw_ctrl.row_labels, vec!["ArmB vs. ArmA", "ArmC vs. ArmA"]);
 }

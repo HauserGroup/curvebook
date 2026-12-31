@@ -212,6 +212,7 @@ fn is_compare_or_anova_key_allowed(kind: &AnalysisKind, table_kind: TableKind, k
         AnalysisKind::TwoGroupComparison(tg) => match key {
             "permutation_count" | "permutation_seed" => matches!(tg.method, TwoGroupMethod::BrunnerMunzel) && tg.permutation_p,
             "two_tailed" | "one_tailed" | "alternative" => !matches!(tg.method, TwoGroupMethod::KolmogorovSmirnov | TwoGroupMethod::ShiftFunction),
+            "difference_direction" => !tg.method.is_one_sample(),
             "compute_effect_sizes" => is_two_group_effect_size_method(tg.method),
             "mv_group_column" => table_kind == TableKind::MultipleVariables && !tg.method.is_one_sample(),
             "mv_response_column" => table_kind == TableKind::MultipleVariables,
@@ -261,7 +262,13 @@ fn is_compare_or_anova_key_allowed(kind: &AnalysisKind, table_kind: TableKind, k
             "max_interaction_order" => fac.formula.is_none(),
             _ => true,
         },
-        AnalysisKind::NestedComparison(nested) => !(nested.two_group_t_test && (MULTIPLICITY_GATED_KEYS.contains(&key) || key == "alpha")),
+        AnalysisKind::NestedComparison(nested) => {
+            if key == "difference_direction" {
+                nested.two_group_t_test
+            } else {
+                !(nested.two_group_t_test && (MULTIPLICITY_GATED_KEYS.contains(&key) || key == "alpha"))
+            }
+        }
         AnalysisKind::Contingency(c) => {
             let assoc = is_contingency_2x2_assoc_method(table_kind, c.method);
             match key {

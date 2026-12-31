@@ -180,6 +180,7 @@ fn survival_letter_caption_names_pairwise_log_rank_and_the_executed_adjustment()
         mv_group_columns: Vec::new(),
         compute_rmst: false,
         rmst_horizon: None,
+        reference_group: None,
     });
     let res = ResultSheet::new(AnalysisSpec::new("r", "d", kind).expect("spec")).expect("result sheet");
     let caption = format!("{:?}", curvebook_stats::cld::describe_cld_source(&res, None));

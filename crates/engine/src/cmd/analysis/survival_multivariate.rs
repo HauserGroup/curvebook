@@ -487,6 +487,7 @@ pub(super) fn is_key_allowed_for_survival_multivariate(kind: &AnalysisKind, key:
                     | "mv_group_columns"
                     | "compute_rmst"
                     | "rmst_horizon"
+                    | "reference_group"
             ) || is_key_allowed_for_multiplicity(multiplicity, key, true, true)
         }
         AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { .. }) => matches!(
@@ -639,9 +640,16 @@ pub(super) fn resolve_survival_multivariate_shorthand(name: &str) -> Option<Anal
 pub(super) fn apply_survival_multivariate_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<(), EngineError> {
     match kind {
         AnalysisKind::Survival(spec) => match spec {
-            SurvivalAnalysisSpec::KaplanMeier { multiplicity, treat_other_as, .. } => {
+            SurvivalAnalysisSpec::KaplanMeier { multiplicity, treat_other_as, reference_group, .. } => {
                 apply_enum_field(norm, "treat_other_as", treat_other_as, "`treat_other_as`")?;
                 apply_multiplicity_override(multiplicity, norm, true, true)?;
+                if let Some(val) = norm.get("reference_group") {
+                    *reference_group = if val.is_null() {
+                        None
+                    } else {
+                        Some(serde_json::from_value(val.clone()).map_err(|e| bad_input(format!("invalid `reference_group`: {e}")))?)
+                    };
+                }
             }
             SurvivalAnalysisSpec::CoxProportionalHazards { reference_levels, tie_method, ci_method, treat_other_as, .. } => {
                 apply_reference_levels(norm, reference_levels)?;
@@ -739,6 +747,7 @@ pub(super) fn default_km_survival() -> SurvivalAnalysisSpec {
         mv_group_columns: Vec::new(),
         compute_rmst: false,
         rmst_horizon: None,
+        reference_group: None,
     }
 }
 

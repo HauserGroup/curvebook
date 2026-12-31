@@ -364,7 +364,7 @@ pub(super) fn render_two_group_design(
         let mut core_items = Vec::new();
         if uses_explicit_alternative_selector(t.method) {
             let cur_alt = t.effective_alternative();
-            let (ts_id, ts_lbl, gr_id, gr_lbl, le_id, le_lbl) = alternative_selector_labels(t.method);
+            let (ts_id, ts_lbl, gr_id, gr_lbl, le_id, le_lbl) = alternative_selector_labels(t.method, t.effective_difference_direction());
             if let Some(alt) = form.radio_grid(
                 [
                     RadioItem::new(ts_id, ts_lbl, AlternativeHypothesis::TwoSided)
@@ -407,6 +407,9 @@ pub(super) fn render_two_group_design(
             CoreOption::EffectSizes => edit_two_group(spec, intents, |tg| tg.compute_effect_sizes = !t.compute_effect_sizes),
             CoreOption::DialogClick(wid) => intents.push(UiIntent::DialogWidgetClick { widget_id: String::from(wid) }),
         });
+        if !t.method.is_one_sample() {
+            super::helpers::render_difference_direction_selector(&mut form, spec, t.effective_difference_direction(), intents);
+        }
     }
 
     let has_adv_error = [

@@ -1811,6 +1811,7 @@ fn oracle_end_to_end_run_analysis_sheets() {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         }),
     )
     .unwrap();
@@ -2467,6 +2468,7 @@ fn d1_kaplan_meier_rmst_matches_r_survival_oracle() {
             mv_group_columns: Vec::new(),
             compute_rmst: true,
             rmst_horizon: None,
+            reference_group: None,
         }),
     )
     .unwrap();

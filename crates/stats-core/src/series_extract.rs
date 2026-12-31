@@ -646,3 +646,24 @@ fn aggregate_replicate_datasets(
     }
     (out, total_excluded_cells, ignored)
 }
+
+/// Resolve an optional [`curvebook_doc::StableGroupRef`] against `(column_or_cohort_index, label)`
+/// pairs without clamping missing targets to `0` (`R39.7`, `docs/pitfalls.md` #35).
+///
+/// Returns `Ok(None)` when `reference` is `None`, `Ok(Some(position))` when matched, or a typed
+/// [`StatsError`] naming the missing column index or level label.
+pub fn resolve_stable_group_ref(reference: Option<&curvebook_doc::StableGroupRef>, groups: &[(usize, &str)]) -> Result<Option<usize>, StatsError> {
+    let Some(ref_target) = reference else {
+        return Ok(None);
+    };
+    match ref_target {
+        curvebook_doc::StableGroupRef::Column { index } => {
+            groups.iter().position(|(idx, _)| idx == index).map(Some).ok_or(StatsError::MissingColumn { index: *index })
+        }
+        curvebook_doc::StableGroupRef::Level { label } => groups
+            .iter()
+            .position(|(_, lbl)| *lbl == label.as_str())
+            .map(Some)
+            .ok_or_else(|| StatsError::ReferenceLevelWithoutData { level: label.clone() }),
+    }
+}

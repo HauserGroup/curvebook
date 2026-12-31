@@ -463,6 +463,7 @@ fn untouched_stats_edge_legacy_effective_views_stale_errors_and_locale_switch() 
                 ratio_median_ci: false,
                 compute_rmst: false,
                 rmst_horizon: None,
+                reference_group: None,
             }),
             SpecMeta::non_default_a(),
         );
@@ -961,6 +962,7 @@ fn untouched_stats_edge_toggle_memory_factorial_lock_and_minor_fixes() -> TestRe
                 ratio_median_ci: false,
                 compute_rmst: false,
                 rmst_horizon: None,
+                reference_group: None,
             }),
         )
         .map_err(|e| e.to_string())?;

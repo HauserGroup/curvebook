@@ -881,6 +881,7 @@ fn honest_models_cld_and_bracket_captions_across_fallbacks_and_alphas() {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         }),
     )
     .expect("surv spec");

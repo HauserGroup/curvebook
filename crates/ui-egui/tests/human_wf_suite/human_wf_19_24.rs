@@ -416,6 +416,7 @@ fn wf21_human_kaplan_meier_survival_logistic_and_r4() -> TestRes {
         mv_group_columns: Vec::new(),
         compute_rmst: true,
         rmst_horizon: Some(10.0),
+        reference_group: None,
     }))
     .map_err(|e| e.to_string())?;
     run.verify_reference(

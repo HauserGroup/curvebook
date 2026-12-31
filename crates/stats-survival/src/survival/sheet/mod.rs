@@ -18,8 +18,8 @@ use crate::cox_ext::{compute_cox_vifs, cox_profile_likelihood_ci, parse_survival
 use curvebook_stats_core::common::{
     SurvivalFollowupSummary, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote,
     append_small_sample_note, append_uncheckable_assumptions, checklist_item, ci_cell, count_cell, init_result_sheet, is_ignored_non_numeric_cell,
-    num_cell, opt_num_cell, push_scalar, record_omitted_row_reason, sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices,
-    validate_selected_data_sets, values_equal_within_rounding,
+    num_cell, opt_num_cell, push_scalar, record_omitted_row_reason, resolve_stable_group_ref, sanitize_result_sheet_floats, text_cell,
+    try_resolve_selected_indices, validate_selected_data_sets, values_equal_within_rounding,
 };
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::multiplicity::MultiplicityProcedure;
@@ -295,6 +295,116 @@ pub fn kaplan_meier_level_numbering(sheet: &DataSheet, spec: &AnalysisSpec, surv
     extract_mv_km_cohorts(mv, &mv_km_spec(&spec.selected_data_sets, surv_spec).ok()?).ok()?.numbering
 }
 
+fn resolve_km_reference_and_multiplicity<'a>(
+    reference_group: Option<&curvebook_doc::StableGroupRef>,
+    multiplicity: &'a curvebook_doc::MultiplicitySpec,
+    indices: &[usize],
+    labels: &[&str],
+) -> Result<(Option<usize>, std::borrow::Cow<'a, curvebook_doc::MultiplicitySpec>), StatsError> {
+    let pairs: Vec<(usize, &str)> = indices.iter().copied().zip(labels.iter().copied()).collect();
+    let ref_pos = resolve_stable_group_ref(reference_group, &pairs)?;
+    let eff_mult = if let Some(rp) = ref_pos
+        && multiplicity.selected_pairs.is_none()
+        && (multiplicity.effective_control_column().is_some() || matches!(multiplicity.method, curvebook_doc::MultiplicityMethod::Dunnett { .. }))
+    {
+        std::borrow::Cow::Owned(multiplicity.clone().with_control_column(indices[rp]))
+    } else {
+        std::borrow::Cow::Borrowed(multiplicity)
+    };
+    Ok((ref_pos, eff_mult))
+}
+
+type TaggedKmCohort = (usize, String, Vec<SurvivalObservation>, Option<(usize, String)>);
+
+struct ExtractedKmSheet {
+    cohorts: Vec<TaggedKmCohort>,
+    accounting: curvebook_doc::ObservationAccounting,
+    ignored_non_numeric: Vec<(String, usize)>,
+    multi_status: bool,
+    negative_time_rows: usize,
+    negative_time_by_cohort: Vec<(String, usize)>,
+    resolved_kind: Option<AnalysisKind>,
+}
+
+fn extract_km_cohorts_for_sheet(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: &SurvivalAnalysisSpec) -> Result<ExtractedKmSheet, StatsError> {
+    let SurvivalAnalysisSpec::KaplanMeier { event_code, censored_code, treat_other_as, .. } = surv_spec else {
+        return Err(StatsError::IncompatibleTable { analysis: "Kaplan-Meier survival", actual: sheet.archetype.kind() });
+    };
+    match &sheet.archetype {
+        TableArchetype::Survival(table) => {
+            let indices = try_resolve_selected_indices(&spec.selected_data_sets, table.cohorts.len())?;
+            if indices.is_empty() {
+                return Err(StatsError::EmptyInput);
+            }
+            let ext = extract_survival_table_cohorts_with_accounting(table, &indices, *event_code, *censored_code, *treat_other_as)?;
+            let cohorts = ext.cohorts.into_iter().map(|(i, l, o)| (i, l, o, None)).collect();
+            Ok(ExtractedKmSheet {
+                cohorts,
+                accounting: ext.accounting,
+                ignored_non_numeric: ext.ignored_non_numeric,
+                multi_status: false,
+                negative_time_rows: ext.negative_time_rows,
+                negative_time_by_cohort: ext.negative_time_by_cohort,
+                resolved_kind: None,
+            })
+        }
+        TableArchetype::MultipleVariables(mv) => {
+            let mv_ext = extract_mv_km_cohorts(mv, &mv_km_spec(&spec.selected_data_sets, surv_spec)?)?;
+            let resolved_kind = if let Some(numbering) = &mv_ext.numbering {
+                Some(
+                    curvebook_doc::resolve_level_references(
+                        &AnalysisKind::Survival(surv_spec.clone()),
+                        &spec.level_numbering,
+                        std::slice::from_ref(numbering),
+                    )
+                    .map_err(|level| StatsError::ReferenceLevelWithoutData { level })?,
+                )
+            } else {
+                None
+            };
+            let cohorts = mv_ext.cohorts.into_iter().zip(mv_ext.endpoint_tags).map(|((i, l, o), ep)| (i, l, o, ep)).collect();
+            Ok(ExtractedKmSheet {
+                cohorts,
+                accounting: mv_ext.accounting,
+                ignored_non_numeric: mv_ext.ignored_non_numeric,
+                multi_status: mv_ext.multi_status,
+                negative_time_rows: mv_ext.negative_time_rows,
+                negative_time_by_cohort: mv_ext.negative_time_by_cohort,
+                resolved_kind,
+            })
+        }
+        other => Err(StatsError::IncompatibleTable { analysis: "Kaplan-Meier survival", actual: other.kind() }),
+    }
+}
+
+fn retain_non_empty_km_cohorts(
+    cohorts: &mut Vec<TaggedKmCohort>,
+    negative_time_rows: usize,
+    omitted_invalid: usize,
+) -> Result<Vec<String>, StatsError> {
+    let mut omitted_cohorts = Vec::new();
+    cohorts.retain(|(_, label, obs, _)| {
+        if obs.is_empty() {
+            omitted_cohorts.push(label.clone());
+            false
+        } else {
+            true
+        }
+    });
+    if cohorts.is_empty() {
+        return if negative_time_rows > 0 || omitted_invalid > 0 {
+            Err(StatsError::InsufficientSampleSize {
+                context: "Kaplan-Meier survival (no valid t >= 0 rows remain after omitting invalid rows)",
+                required: 1,
+                actual: 0,
+            })
+        } else {
+            Err(StatsError::EmptyInput)
+        };
+    }
+    Ok(omitted_cohorts)
+}
+
 /// Execute a [`SurvivalAnalysisSpec`] against a `Survival` or `MultipleVariables` [`DataSheet`].
 ///
 /// # Edge cases (Kaplan–Meier)
@@ -316,53 +426,24 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             trend_test,
             asymmetrical_greenwood_ci,
             multiplicity,
-            event_code,
-            censored_code,
-            treat_other_as,
+            event_code: _,
+            censored_code: _,
+            treat_other_as: _,
             ratio_median_ci,
             compute_rmst,
             rmst_horizon,
+            reference_group,
             ..
         } => {
-            type TaggedKmCohort = (usize, String, Vec<SurvivalObservation>, Option<(usize, String)>);
-            let mut resolved_kind = None;
-            let (mut cohorts, mut accounting, ignored_non_numeric, multi_status, negative_time_rows, negative_time_by_cohort) = match &sheet.archetype
-            {
-                TableArchetype::Survival(table) => {
-                    let indices = try_resolve_selected_indices(&spec.selected_data_sets, table.cohorts.len())?;
-                    if indices.is_empty() {
-                        return Err(StatsError::EmptyInput);
-                    }
-                    let ext = extract_survival_table_cohorts_with_accounting(table, &indices, *event_code, *censored_code, *treat_other_as)?;
-                    let tagged: Vec<TaggedKmCohort> = ext.cohorts.into_iter().map(|(i, l, o)| (i, l, o, None)).collect();
-                    (tagged, ext.accounting, ext.ignored_non_numeric, false, ext.negative_time_rows, ext.negative_time_by_cohort)
-                }
-                TableArchetype::MultipleVariables(mv) => {
-                    let mv_ext = extract_mv_km_cohorts(mv, &mv_km_spec(&spec.selected_data_sets, surv_spec)?)?;
-                    if let Some(numbering) = &mv_ext.numbering {
-                        let resolved = curvebook_doc::resolve_level_references(
-                            &AnalysisKind::Survival(surv_spec.clone()),
-                            &spec.level_numbering,
-                            std::slice::from_ref(numbering),
-                        )
-                        .map_err(|level| StatsError::ReferenceLevelWithoutData { level })?;
-                        resolved_kind = Some(resolved);
-                    }
-                    let tagged: Vec<TaggedKmCohort> =
-                        mv_ext.cohorts.into_iter().zip(mv_ext.endpoint_tags).map(|((i, l, o), ep)| (i, l, o, ep)).collect();
-                    (
-                        tagged,
-                        mv_ext.accounting,
-                        mv_ext.ignored_non_numeric,
-                        mv_ext.multi_status,
-                        mv_ext.negative_time_rows,
-                        mv_ext.negative_time_by_cohort,
-                    )
-                }
-                other => {
-                    return Err(StatsError::IncompatibleTable { analysis: "Kaplan-Meier survival", actual: other.kind() });
-                }
-            };
+            let ExtractedKmSheet {
+                mut cohorts,
+                mut accounting,
+                ignored_non_numeric,
+                multi_status,
+                negative_time_rows,
+                negative_time_by_cohort,
+                resolved_kind,
+            } = extract_km_cohorts_for_sheet(sheet, spec, surv_spec)?;
 
             let multiplicity = match &resolved_kind {
                 Some(AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. })) => multiplicity,
@@ -371,28 +452,12 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
 
             // Cohorts whose cells are all blank or excluded carry no information; drop them so a
             // fully excluded arm reduces the comparison instead of failing the whole analysis.
-            let mut omitted_cohorts: Vec<String> = Vec::new();
-            cohorts.retain(|(_, label, obs, _)| {
-                if obs.is_empty() {
-                    omitted_cohorts.push(label.clone());
-                    false
-                } else {
-                    true
-                }
-            });
-            if cohorts.is_empty() {
-                return if negative_time_rows > 0 || accounting.omitted_invalid > 0 {
-                    Err(StatsError::InsufficientSampleSize {
-                        context: "Kaplan-Meier survival (no valid t >= 0 rows remain after omitting invalid rows)",
-                        required: 1,
-                        actual: 0,
-                    })
-                } else {
-                    Err(StatsError::EmptyInput)
-                };
-            }
+            let omitted_cohorts = retain_non_empty_km_cohorts(&mut cohorts, negative_time_rows, accounting.omitted_invalid)?;
 
             let indices: Vec<usize> = cohorts.iter().map(|(idx, _, _, _)| *idx).collect();
+            let labels: Vec<&str> = cohorts.iter().map(|(_, lbl, _, _)| lbl.as_str()).collect();
+            let (ref_pos, multiplicity_cow) = resolve_km_reference_and_multiplicity(reference_group.as_ref(), multiplicity, &indices, &labels)?;
+            let multiplicity = multiplicity_cow.as_ref();
             validate_km_multiplicity_targets(&indices, multiplicity)?;
             let mut cohort_obs = Vec::with_capacity(cohorts.len());
             let mut km_results = Vec::with_capacity(cohorts.len());
@@ -498,13 +563,21 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             // Curve comparisons across independent cohorts. When cohorts arise from multiple status
             // columns on the same subjects, keep valid within-status between-group comparisons and
             // omit cross-endpoint comparisons.
-            let endpoint_groups = partition_km_comparison_endpoints(&endpoint_tags, multi_status, cohort_obs.len());
+            let mut endpoint_groups = partition_km_comparison_endpoints(&endpoint_tags, multi_status, cohort_obs.len());
+            if let Some(rp) = ref_pos {
+                for (_, positions) in &mut endpoint_groups {
+                    if positions.len() == 2 && positions[0] == rp {
+                        positions.swap(0, 1);
+                    }
+                }
+            }
             let km_data = KmEndpointData {
                 endpoint_groups: &endpoint_groups,
                 indices: &indices,
                 km_results: &km_results,
                 cohort_obs: &cohort_obs,
                 multi_status,
+                ref_pos,
             };
             let km_fmt = KmFormatOpts { p_fmt, confidence };
             if multi_status && endpoint_groups.is_empty() && cohort_obs.len() >= 2 {

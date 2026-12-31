@@ -36,6 +36,7 @@ pub(super) struct KmEndpointData<'a> {
     pub(super) km_results: &'a [KaplanMeierCohortResult],
     pub(super) cohort_obs: &'a [Vec<SurvivalObservation>],
     pub(super) multi_status: bool,
+    pub(super) ref_pos: Option<usize>,
 }
 
 pub(super) struct KmComparisonOpts<'a> {
@@ -69,6 +70,7 @@ struct KmPairwiseEndpoint<'a> {
     sorted_cohorts: &'a [&'a [(f64, SurvivalStatus)]],
     mult: &'a curvebook_doc::MultiplicitySpec,
     fmt: KmFormatOpts,
+    ref_pos: Option<usize>,
 }
 
 fn is_binary_status_column(mv: &MultipleVariablesTable, col_idx: usize, event_code: Option<f64>, censored_code: Option<f64>) -> bool {
@@ -745,7 +747,7 @@ pub(super) fn append_km_endpoint_comparisons(
     opts: &KmComparisonOpts<'_>,
     fmt: KmFormatOpts,
 ) -> Result<(), StatsError> {
-    let KmEndpointData { endpoint_groups, indices, km_results, cohort_obs, multi_status } = *data;
+    let KmEndpointData { endpoint_groups, indices, km_results, cohort_obs, multi_status, ref_pos } = *data;
     let KmComparisonOpts { log_rank_mantel_cox, gehan_breslow_wilcoxon, trend_test, ratio_median_ci, multiplicity } = *opts;
     let KmFormatOpts { p_fmt, confidence } = fmt;
     let mut cmp_tab =
@@ -902,11 +904,19 @@ pub(super) fn append_km_endpoint_comparisons(
                 _ => std::borrow::Cow::Borrowed(multiplicity),
             };
             let non_estimable_before = pw_non_estimable.len();
+            let ep_ref_pos = ref_pos.and_then(|rp| positions.iter().position(|&p| p == rp));
             let (added, note) = append_survival_pairwise_rows(
                 out,
                 &mut pw_tab,
                 &mut pw_non_estimable,
-                &KmPairwiseEndpoint { indices: &ep_indices, km_results: &ep_km, sorted_cohorts: &ep_sorted, mult: &ep_mult, fmt },
+                &KmPairwiseEndpoint {
+                    indices: &ep_indices,
+                    km_results: &ep_km,
+                    sorted_cohorts: &ep_sorted,
+                    mult: &ep_mult,
+                    fmt,
+                    ref_pos: ep_ref_pos,
+                },
             )?;
             pw_rows += added;
             let estimable = added.saturating_sub(pw_non_estimable.len() - non_estimable_before);
@@ -1025,9 +1035,11 @@ fn resolve_survival_pairwise_plan(
     indices: &[usize],
     km_results: &[KaplanMeierCohortResult],
     mult: &curvebook_doc::MultiplicitySpec,
+    ref_pos: Option<usize>,
 ) -> Result<SurvivalPairwisePlan, StatsError> {
     let k = indices.len();
-    let all_pairs = || -> Vec<(usize, usize)> { (0..k).flat_map(|i| ((i + 1)..k).map(move |j| (i, j))).collect() };
+    let all_pairs =
+        || -> Vec<(usize, usize)> { (0..k).flat_map(|i| ((i + 1)..k).map(move |j| if ref_pos == Some(i) { (j, i) } else { (i, j) })).collect() };
     let family = curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(mult)?;
 
     let requested = MultiplicityProcedure::from(mult.method);
@@ -1094,8 +1106,8 @@ fn append_survival_pairwise_rows(
     non_estimable_pairs: &mut Vec<String>,
     endpoint: &KmPairwiseEndpoint<'_>,
 ) -> Result<(usize, Option<String>), StatsError> {
-    let KmPairwiseEndpoint { indices, km_results, sorted_cohorts, mult, fmt: KmFormatOpts { p_fmt, confidence } } = *endpoint;
-    let plan = resolve_survival_pairwise_plan(indices, km_results, mult)?;
+    let KmPairwiseEndpoint { indices, km_results, sorted_cohorts, mult, fmt: KmFormatOpts { p_fmt, confidence }, ref_pos } = *endpoint;
+    let plan = resolve_survival_pairwise_plan(indices, km_results, mult, ref_pos)?;
     let mut pairs = Vec::with_capacity(plan.pair_indices.len());
     let mut raw_p = Vec::with_capacity(plan.pair_indices.len());
     for (i, j) in plan.pair_indices {

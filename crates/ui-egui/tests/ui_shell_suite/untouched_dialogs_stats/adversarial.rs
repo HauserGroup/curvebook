@@ -241,6 +241,7 @@ fn build_bounds_and_precision_cases() -> Vec<StatsDialogCase> {
                 mv_group_columns: Vec::new(),
                 compute_rmst: true,
                 rmst_horizon: Some(12.375),
+                reference_group: None,
             }),
             SpecMeta::default_meta(),
         ),

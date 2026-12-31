@@ -533,6 +533,7 @@ fn storage_contract_migration_future_refusal_and_reopen_preserves_legacy_default
         mv_group_columns: Vec::new(),
         compute_rmst: false,
         rmst_horizon: None,
+        reference_group: None,
     };
     doc.result_sheets.push(ResultSheet::new(AnalysisSpec::new("res-km", "ds-1", AnalysisKind::Survival(km)).unwrap()).unwrap());
 

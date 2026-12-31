@@ -5,6 +5,7 @@ use crate::TableKind;
 
 #[cfg(doc)]
 use super::AnalysisSpec;
+use super::direction::DifferenceDirection;
 use super::{MultiplicitySpec, default_col_b, default_true, is_default};
 
 /// Replicate-subcolumn aggregation rule for Descriptive Statistics (`docs/implementation/statistics-implementation.md` §2.1).
@@ -610,6 +611,12 @@ pub struct TwoGroupSpec {
     /// desktop modal or engine commands default to [`super::MultiplicityMethod::HolmBonferroni`].
     #[serde(default, skip_serializing_if = "is_default")]
     pub multiplicity: MultiplicitySpec,
+    /// Explicit subtraction direction (`A - B` vs `B - A`) for two-group comparisons (`R39.7`).
+    ///
+    /// When `None`, preserves historic `A - B` (first selected group minus second selected group)
+    /// ordering. Ignored for one-sample methods.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub difference_direction: Option<DifferenceDirection>,
 }
 
 impl Default for TwoGroupSpec {
@@ -630,11 +637,21 @@ impl Default for TwoGroupSpec {
             trim_proportion: DEFAULT_TRIM_PROPORTION,
             paired_trimmed_estimand: PairedTrimmedEstimand::default(),
             multiplicity: MultiplicitySpec::default(),
+            difference_direction: None,
         }
     }
 }
 
 impl TwoGroupSpec {
+    /// Resolve the effective subtraction direction (`FirstMinusSecond` when omitted).
+    #[must_use]
+    pub const fn effective_difference_direction(&self) -> DifferenceDirection {
+        match self.difference_direction {
+            Some(dir) => dir,
+            None => DifferenceDirection::FirstMinusSecond,
+        }
+    }
+
     /// Resolve the pre-specified [`AlternativeHypothesis`] for parametric *t*-tests and
     /// nonparametric rank/sign tests.
     ///
@@ -684,43 +701,6 @@ impl TwoGroupSpec {
     }
 }
 
-/// Bland-Altman method-comparison specification (`column_a` vs `column_b`; Bland & Altman 1986, 1999).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct BlandAltmanSpec {
-    /// Zero-based index of measurement method *A*.
-    #[serde(default)]
-    pub column_a: usize,
-    /// Zero-based index of reference/comparison measurement method *B*.
-    #[serde(default = "default_col_b")]
-    pub column_b: usize,
-    /// When `false`, evaluates absolute differences `A - B` vs pair averages `(A + B) / 2`; when `true`, evaluates percentage differences `100 * (A - B) / ((A + B) / 2)`. Limits of agreement are `bias ± z_{1 - alpha/2} * SD_diff` at [`AnalysisSpec::confidence_level`].
-    #[serde(default)]
-    pub percent_difference: bool,
-    /// Explicit comparison mode on [`TableKind::Xy`] tables: `Some(true)` locks comparison to `X` versus `Y[xy_y_column.unwrap_or(0)]` regardless of whether additional `Y` data sets are added later, `Some(false)` compares `Y[column_a]` versus `Y[column_b]`, and `None` preserves legacy auto-selection (`X` vs `Y[xy_y_column.unwrap_or(0)]` when one `Y` data set exists, `Y[column_a]` vs `Y[column_b]` otherwise).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub xy_compare_x_vs_y: Option<bool>,
-    /// Zero-based `Y` data-set index (`XyTable::data_sets`) compared against `X` in XY X-vs-Y mode; defaults to `0` when `None`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub xy_y_column: Option<usize>,
-}
-
-impl BlandAltmanSpec {
-    /// Zero-based `Y` data-set index compared against `X` in XY X-vs-Y mode (`0` when `xy_y_column` is `None`).
-    #[must_use]
-    pub const fn effective_xy_y_column(&self) -> usize {
-        match self.xy_y_column {
-            Some(idx) => idx,
-            None => 0,
-        }
-    }
-}
-
-impl Default for BlandAltmanSpec {
-    fn default() -> Self {
-        Self { column_a: 0, column_b: 1, percent_difference: false, xy_compare_x_vs_y: None, xy_y_column: None }
-    }
-}
-
 /// Lognormal or ratio transformation mode for row-wise [`MultipleRowTestsSpec`] comparisons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum LognormalRowTestMode {
@@ -764,9 +744,23 @@ pub struct MultipleRowTestsSpec {
     /// Optional lognormal or ratio-paired log-space transformation mode (defaults to `LognormalRowTestMode::None`).
     #[serde(default, skip_serializing_if = "LognormalRowTestMode::is_none")]
     pub lognormal_mode: LognormalRowTestMode,
+    /// Explicit subtraction direction (`A - B` vs `B - A`) across tested rows (`R39.7`).
+    ///
+    /// When `None`, preserves historic `A - B` ordering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub difference_direction: Option<DifferenceDirection>,
 }
 
 impl MultipleRowTestsSpec {
+    /// Resolve the effective subtraction direction (`FirstMinusSecond` when omitted).
+    #[must_use]
+    pub const fn effective_difference_direction(&self) -> DifferenceDirection {
+        match self.difference_direction {
+            Some(dir) => dir,
+            None => DifferenceDirection::FirstMinusSecond,
+        }
+    }
+
     /// Whether each row compares matched pairs. The ratio-paired mode is paired whatever
     /// [`Self::paired`] says.
     #[must_use]
@@ -783,6 +777,7 @@ impl Default for MultipleRowTestsSpec {
             assume_equal_sd: false,
             multiplicity: MultiplicitySpec::fdr_default(),
             lognormal_mode: LognormalRowTestMode::None,
+            difference_direction: None,
         }
     }
 }

@@ -307,6 +307,7 @@ mod tests {
                 mv_group_columns: Vec::new(),
                 compute_rmst: false,
                 rmst_horizon: None,
+                reference_group: None,
             }),
         )
         .expect("spec");

@@ -934,6 +934,8 @@ pub(crate) fn norm_alnum_lower(raw: &str) -> String {
 const CUSTOM_HANDLED_PATCH_KEYS: &[&str] = &[
     "method",
     "alternative",
+    "difference_direction",
+    "reference_group",
     "multiplicity",
     "tie_method",
     "reference_levels",

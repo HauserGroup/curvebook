@@ -536,6 +536,7 @@ fn survival_analyses_report_subjects_events_censored_and_omitted_rows() {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         }),
     );
     let km_acc = rs(&km_session, "res-km-table").observation_accounting().unwrap();
@@ -624,6 +625,7 @@ fn survival_analyses_report_subjects_events_censored_and_omitted_rows() {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         }),
     );
     run_spec(

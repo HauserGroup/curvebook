@@ -105,6 +105,7 @@ pub(super) fn build_seeded_random_cases(seed: u64) -> Vec<StatsDialogCase> {
                 },
                 trim_proportion: 0.20,
                 sphericity_correction: sph,
+                reference_group: None,
             }),
             meta,
             allow_failed: false,

@@ -532,7 +532,22 @@ pub(super) fn render_stat_multiplicity_tab(
         AnalysisKind::Ancova(a) => a.multiplicity.effective_control_column(),
         AnalysisKind::FactorialAnova(f) => f.multiplicity.effective_control_column(),
         AnalysisKind::NestedComparison(n) => n.multiplicity.effective_control_column(),
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => multiplicity.effective_control_column(),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, reference_group, .. }) => {
+            if multiplicity.effective_control_column().is_some() {
+                if let Some(r) = reference_group {
+                    match r {
+                        curvebook_doc::StableGroupRef::Column { index } => Some(*index),
+                        curvebook_doc::StableGroupRef::Level { label } => {
+                            ctrl_options.iter().find(|(_, lbl)| lbl == label).map(|(ci, _)| *ci).or_else(|| multiplicity.effective_control_column())
+                        }
+                    }
+                } else {
+                    multiplicity.effective_control_column()
+                }
+            } else {
+                None
+            }
+        }
         _ => None,
     };
     if let Some(control_column) = active_ctrl_col
@@ -568,6 +583,12 @@ pub(super) fn render_stat_multiplicity_tab(
                     .iter()
                     .map(|(ci, lbl)| SegmentItem::new(format!("edit.post_hoc.control_col.{ci}"), lbl.as_str(), *ci, control_column == *ci)),
             ) {
+                let is_mv = spec
+                    .source_sheet_id
+                    .as_ref()
+                    .and_then(|id| super::super::helpers::resolve_source_data_sheet(app.document(), id))
+                    .is_some_and(|ds| matches!(ds.archetype, curvebook_doc::TableArchetype::MultipleVariables(_)));
+                let chosen_label = ctrl_options.iter().find(|(opt_ci, _)| *opt_ci == ci).map(|(_, lbl)| lbl.clone());
                 edit_analysis_draft(spec, intents, |kind| {
                     if let AnalysisKind::FactorialAnova(f) = kind {
                         f.control_factor = control_factor;
@@ -576,7 +597,14 @@ pub(super) fn render_stat_multiplicity_tab(
                         AnalysisKind::Ancova(a) => Some(&mut a.multiplicity),
                         AnalysisKind::FactorialAnova(f) => Some(&mut f.multiplicity),
                         AnalysisKind::NestedComparison(n) => Some(&mut n.multiplicity),
-                        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => Some(multiplicity),
+                        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, reference_group, .. }) => {
+                            *reference_group = if is_mv {
+                                chosen_label.clone().map(|label| curvebook_doc::StableGroupRef::Level { label })
+                            } else {
+                                Some(curvebook_doc::StableGroupRef::Column { index: ci })
+                            };
+                            Some(multiplicity)
+                        }
                         _ => None,
                     };
                     if let Some(mult) = mult_opt {

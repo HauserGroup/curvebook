@@ -288,11 +288,26 @@ fn resolve_two_group_banner(t: &curvebook_doc::TwoGroupSpec, alpha: f64, is_pre_
         | TwoGroupMethod::PairedYuenT
         | TwoGroupMethod::MannWhitneyU
         | TwoGroupMethod::WilcoxonSignedRank
-        | TwoGroupMethod::PairedSignTest => match t.effective_alternative() {
-            curvebook_doc::analysis::AlternativeHypothesis::TwoSided => "two-sided",
-            curvebook_doc::analysis::AlternativeHypothesis::Greater => "one-sided Greater (A > B)",
-            curvebook_doc::analysis::AlternativeHypothesis::Less => "one-sided Less (A < B)",
-        },
+        | TwoGroupMethod::PairedSignTest => {
+            let swapped = matches!(t.effective_difference_direction(), curvebook_doc::DifferenceDirection::SecondMinusFirst);
+            match t.effective_alternative() {
+                curvebook_doc::analysis::AlternativeHypothesis::TwoSided => "two-sided",
+                curvebook_doc::analysis::AlternativeHypothesis::Greater => {
+                    if swapped {
+                        "one-sided Greater (B > A)"
+                    } else {
+                        "one-sided Greater (A > B)"
+                    }
+                }
+                curvebook_doc::analysis::AlternativeHypothesis::Less => {
+                    if swapped {
+                        "one-sided Less (B < A)"
+                    } else {
+                        "one-sided Less (A < B)"
+                    }
+                }
+            }
+        }
     };
     let m = match t.method {
         TwoGroupMethod::UnpairedT => "Unpaired Student t-test",

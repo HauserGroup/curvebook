@@ -129,6 +129,7 @@ fn survival_uncheckable_assumptions_include_followup_extent_and_censoring() {
         mv_group_columns: Vec::new(),
         compute_rmst: false,
         rmst_horizon: None,
+        reference_group: None,
     });
     let rs = run_kind(&sheet, km).expect("km result");
 

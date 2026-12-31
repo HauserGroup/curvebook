@@ -607,6 +607,7 @@ fn remap_survival_delete(s: &mut SurvivalAnalysisSpec, ctx: &DeleteRemapCtx<'_>,
             mv_group_column,
             mv_status_columns,
             mv_group_columns,
+            reference_group,
             ..
         } => {
             let uses_cohort_columns = mv_group_column.is_none()
@@ -621,6 +622,9 @@ fn remap_survival_delete(s: &mut SurvivalAnalysisSpec, ctx: &DeleteRemapCtx<'_>,
             *mv_group_columns = map_col_list_poison(plan, source_meta, mv_group_columns, "KaplanMeier mv_group_columns", sheet_title, warnings);
             if uses_cohort_columns {
                 remap_multiplicity_delete_poison(multiplicity, plan, source_meta, "KaplanMeier multiplicity", sheet_title, warnings);
+                if let Some(curvebook_doc::StableGroupRef::Column { index }) = reference_group {
+                    remap_req_col_poison(plan, source_meta, index, "KaplanMeier reference_group", sheet_title, warnings);
+                }
             }
         }
         SurvivalAnalysisSpec::CoxProportionalHazards {
@@ -818,6 +822,9 @@ pub(super) fn remap_analysis_spec_for_delete_columns(
         }
         AnalysisKind::OneWayAnova(s) => {
             remap_multiplicity_delete_poison(&mut s.multiplicity, plan, source_meta, "OneWayAnova multiplicity", &sheet_title, warnings);
+            if let Some(curvebook_doc::StableGroupRef::Column { index }) = &mut s.reference_group {
+                remap_req_col_poison(plan, source_meta, index, "OneWayAnova reference_group", &sheet_title, warnings);
+            }
         }
         AnalysisKind::Ancova(s) => remap_ancova_delete(s, selected_was_empty, &old_selected, &spec.selected_data_sets, &ctx, warnings),
         AnalysisKind::MultipleRowTTests(s) => {

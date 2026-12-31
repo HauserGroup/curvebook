@@ -451,3 +451,80 @@ fn shared_confidence_level_control_round_trips_both_locales_and_rejects_invalid(
     }
     Ok(())
 }
+
+#[test]
+fn direction_and_reference_selectors_accesskit_round_trip_and_untouched_preservation() -> TestRes {
+    use curvebook_doc::{ColumnTable, DifferenceDirection, StableGroupRef, SurvivalAnalysisSpec, SurvivalTable};
+
+    let mut doc = ProjectDocument::new("Direction & Reference UI").map_err(|e| e.to_string())?;
+    let mut col = ColumnTable::new(ColumnDesignHint::default(), 2, 4).map_err(|e| e.to_string())?;
+    col.data_sets[0].title = String::from("Vehicle");
+    col.data_sets[1].title = String::from("Drug");
+    for r in 0..4 {
+        col.data_sets[0].cells[r][0] = Cell::number(10.0 + r as f64);
+        col.data_sets[1].cells[r][0] = Cell::number(14.0 + r as f64);
+    }
+    doc.add_data_sheet(DataSheet::new(SheetId::new("ds-tg"), "TwoGroup", TableArchetype::Column(col)).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+
+    let mut surv = SurvivalTable::new(2, 4).map_err(|e| e.to_string())?;
+    surv.cohorts[0].title = String::from("Ctrl");
+    surv.cohorts[1].title = String::from("Treated");
+    for r in 0..4 {
+        surv.times[r] = Cell::number((r + 1) as f64 * 2.0);
+        surv.cohorts[0].cells[r][0] = Cell::number(if r % 2 == 0 { 1.0 } else { 0.0 });
+        surv.cohorts[1].cells[r][0] = Cell::number(if r == 3 { 1.0 } else { 0.0 });
+    }
+    doc.add_data_sheet(DataSheet::new(SheetId::new("ds-km"), "Survival", TableArchetype::Survival(surv)).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    doc.active_sheet_id = Some(SheetId::new("ds-tg"));
+
+    let mut session = Session::from_document(doc);
+    session.execute("stats.run", json!({ "sheet_id": "res-tg", "source_sheet_id": "ds-tg", "kind": "welch_t" })).map_err(|e| e.to_string())?;
+    session.execute("stats.run", json!({ "sheet_id": "res-km", "source_sheet_id": "ds-km", "kind": "kaplan_meier" })).map_err(|e| e.to_string())?;
+
+    // 1. Two-group modal: verify AccessKit nodes, untouched OK leaves spec unchanged, flipping twice round-trips.
+    let app = UiApp::from_session(session.clone());
+    let mut driver = make_sync_driver(app, 1280.0, 900.0);
+    open_edit_params_driver(&mut driver, &SheetId::new("res-tg"))?;
+    let a_node = driver.frame_meta().find_by_widget_id("edit.direction.a_minus_b").expect("A - B button");
+    let b_node = driver.frame_meta().find_by_widget_id("edit.direction.b_minus_a").expect("B - A button");
+    assert_eq!(a_node.role, "radio");
+    assert_eq!(b_node.role, "radio");
+    let before = driver.state().app.document().result_sheet(&SheetId::new("res-tg")).unwrap().analysis.clone();
+    driver.click_widget_id("modal.ok")?;
+    driver.run_settled();
+    let after_untouched = driver.state().app.document().result_sheet(&SheetId::new("res-tg")).unwrap().analysis.clone();
+    assert_eq!(before.kind, after_untouched.kind, "untouched OK must preserve difference_direction");
+
+    open_edit_params_driver(&mut driver, &SheetId::new("res-tg"))?;
+    driver.click_widget_id("edit.direction.b_minus_a")?;
+    driver.run_settled();
+    match &driver.state().app.canvas_dialogs.edit_params.draft.as_ref().expect("draft").kind {
+        AnalysisKind::TwoGroupComparison(tg) => assert_eq!(tg.difference_direction, Some(DifferenceDirection::SecondMinusFirst)),
+        other => panic!("unexpected draft kind: {other:?}"),
+    }
+    driver.click_widget_id("edit.direction.a_minus_b")?;
+    driver.run_settled();
+    match &driver.state().app.canvas_dialogs.edit_params.draft.as_ref().expect("draft").kind {
+        AnalysisKind::TwoGroupComparison(tg) => assert_eq!(tg.difference_direction, Some(DifferenceDirection::FirstMinusSecond)),
+        other => panic!("unexpected draft kind: {other:?}"),
+    }
+
+    // 2. Kaplan-Meier modal: reference cohort dropdown exposed with AccessKit combobox role and untouched OK preserves None.
+    let app_km = UiApp::from_session(session);
+    let mut km_driver = make_sync_driver(app_km, 1280.0, 900.0);
+    open_edit_params_driver(&mut km_driver, &SheetId::new("res-km"))?;
+    let km_ref_node = km_driver.frame_meta().find_by_widget_id("edit.km.reference_group").expect("KM reference cohort combobox");
+    assert_eq!(km_ref_node.role, "combobox");
+    assert_eq!(km_ref_node.label, "Reference Cohort");
+    km_driver.click_widget_id("modal.ok")?;
+    km_driver.run_settled();
+    match &km_driver.state().app.document().result_sheet(&SheetId::new("res-km")).unwrap().analysis.kind {
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { reference_group, .. }) => {
+            assert_eq!(*reference_group, None::<StableGroupRef>);
+        }
+        other => panic!("unexpected KM kind: {other:?}"),
+    }
+    Ok(())
+}

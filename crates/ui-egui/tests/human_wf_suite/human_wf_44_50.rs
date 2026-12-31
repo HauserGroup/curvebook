@@ -596,6 +596,7 @@ fn wf47_human_kaplan_meier_number_at_risk_and_pairwise() -> TestRes {
         mv_group_columns: Vec::new(),
         compute_rmst: false,
         rmst_horizon: None,
+        reference_group: None,
     });
     run.verify_reference(
         ReferenceSpec::for_result(rs_id.clone(), |sess| {
@@ -1035,6 +1036,7 @@ fn survival_number_at_risk_toggle_on_main_data_tab() -> TestRes {
         mv_group_columns: Vec::new(),
         compute_rmst: false,
         rmst_horizon: None,
+        reference_group: None,
     });
     run.verify_reference(
         ReferenceSpec::for_result(rs_id.clone(), |sess| {

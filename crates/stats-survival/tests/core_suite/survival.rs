@@ -100,6 +100,7 @@ fn audit_19_20_survival_rank_df_censored_status_times_and_pairwise() {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         })
     };
     let r01 = run_kind_sel(&sh0, km(MultiplicitySpec::default(), false), vec![0, 1]).unwrap();
@@ -122,7 +123,6 @@ fn audit_19_20_survival_rank_df_censored_status_times_and_pairwise() {
     let pw = tab_by_id(&r_all, "survival-pairwise");
     assert!(matches!(pw.rows[0][0], ResultCell::Empty) && r_all.pairwise_comparisons.len() == 2);
     assert_close(cell_p(&pw.rows[1][2]), (2.0 * cell_p(&pw.rows[1][1])).min(1.0), 1e-12, "Bonferroni m=2");
-
     // 3. KM rejects NaN/Inf/negative times (RV-31); Cox & MV KM enforce strict {0, 1} status (R1-S02-09).
     for bad_t in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1e-9, -5.0] {
         let bad_obs = obs(&[(2.0, true), (bad_t, false), (6.0, true)]);
@@ -153,6 +153,7 @@ fn audit_19_20_survival_rank_df_censored_status_times_and_pairwise() {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         });
         assert!(
             matches!(run_kind(&sh, mv_km), Err(StatsError::InvalidParameter { name: "survival_status", value }) if (value - bad_st).abs() < 1e-12)
@@ -237,7 +238,6 @@ fn audit_19_20_survival_rank_df_censored_status_times_and_pairwise() {
 #[test]
 fn audit_16_cox_concordance_separation_schoenfeld_time_and_complete_case() {
     let conf = ConfidenceLevel::DEFAULT_95;
-
     // 1. Zero comparable pairs -> concordance None & scalar omitted (#16).
     let same_t: Vec<_> = (0..4).map(|i| CoxSubject { time: 10.0, event: true, x: vec![i as f64] }).collect();
     let fit0 = cox_ph_regression(&same_t, &["Dose".into()], CoxTieMethod::Breslow, conf).unwrap();
@@ -493,6 +493,7 @@ fn km_kind() -> AnalysisKind {
         mv_group_columns: Vec::new(),
         compute_rmst: false,
         rmst_horizon: None,
+        reference_group: None,
     })
 }
 fn assert_two_arm_equivalent(reduced: &ResultSheet, two_arm: &ResultSheet, label: &str) {
@@ -757,6 +758,7 @@ fn r35_surv_oe_hr_genuine_mh_and_peto_oracles() {
                 mv_group_columns: Vec::new(),
                 compute_rmst: false,
                 rmst_horizon: None,
+                reference_group: None,
             }),
         )
         .unwrap()
@@ -1291,6 +1293,7 @@ fn mv_km_high_cardinality_multi_status_cohorts_preserve_counts() {
             mv_group_columns: vec![3],
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         }),
     )
     .unwrap();
@@ -1456,6 +1459,7 @@ fn pairwise_log_rank_names_the_executed_adjustment_not_the_requested_one() {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         });
         let res = run_kind(&sheet, kind).unwrap();
         let tab = res.tabs.iter().find(|t| t.kind == ResultTabKind::MultipleComparisons).expect("pairwise tab").clone();

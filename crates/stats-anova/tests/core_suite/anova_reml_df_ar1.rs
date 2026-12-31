@@ -409,6 +409,7 @@ fn r36_4a_nested_t_test_and_one_way_kr_vs_satterthwaite_oracles() {
             two_group_t_test: true,
             df_method: MixedModelDfMethod::Satterthwaite,
             multiplicity: MultiplicitySpec::default(),
+            difference_direction: None,
         }),
     )
     .unwrap();

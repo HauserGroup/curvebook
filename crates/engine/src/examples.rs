@@ -621,6 +621,7 @@ fn complete_kaplan_meier_survival(session: &mut Session) -> Result<(), EngineErr
         mv_group_columns: Vec::new(),
         compute_rmst: false,
         rmst_horizon: None,
+        reference_group: None,
     });
     session.execute(
         "analysis.run",
@@ -1207,6 +1208,7 @@ fn complete_nested_t_test(session: &mut Session) -> Result<(), EngineError> {
         two_group_t_test: true,
         df_method: MixedModelDfMethod::KenwardRoger,
         multiplicity: MultiplicitySpec::default(),
+        difference_direction: None,
     });
     session.execute(
         "analysis.run",

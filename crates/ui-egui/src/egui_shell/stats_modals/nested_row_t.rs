@@ -52,6 +52,9 @@ pub(super) fn render_misc_stats_design(
                     }
                 });
             }
+            if n.two_group_t_test {
+                super::helpers::render_difference_direction_selector(&mut form, spec, n.effective_difference_direction(), intents);
+            }
             render_df_method_picker(form.ui, spec, n.df_method, &ControlEnablement::enabled(), form.tokens, form.meta, intents);
             render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
         }
@@ -531,6 +534,7 @@ fn render_row_t_design(
             }
         });
     }
+    super::helpers::render_difference_direction_selector(&mut form, spec, m.effective_difference_direction(), intents);
 }
 
 fn passing_bablok_column_titles(doc: &ProjectDocument, source_id: Option<&curvebook_doc::SheetId>) -> Vec<String> {

@@ -238,6 +238,7 @@ fn survival_km_and_cox_reports() {
             mv_group_columns: Vec::new(),
             compute_rmst: false,
             rmst_horizon: None,
+            reference_group: None,
         }),
     )
     .unwrap();
@@ -676,6 +677,7 @@ fn survival_multiplicity_plans() {
                 mv_group_columns: Vec::new(),
                 compute_rmst: false,
                 rmst_horizon: None,
+                reference_group: None,
             }),
         );
     }
