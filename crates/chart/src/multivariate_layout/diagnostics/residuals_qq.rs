@@ -1,7 +1,8 @@
 //! Regression residual scatter and normal/lognormal Q-Q diagnostic plot builders.
 
 use curvebook_doc::{
-    AnalysisKind, GraphSheet, ProjectDocument, ResidualPlotKind, ResidualPlotXAxis, ResultSheet, ResultTab, ResultTabKind, SheetId, TableArchetype,
+    AnalysisKind, FigureStyleProfile, GraphSheet, ProjectDocument, ResidualKind, ResidualPlotKind, ResidualPlotXAxis, ResultSheet, ResultTab,
+    ResultTabKind, SheetId, TableArchetype,
 };
 use curvebook_math::dist::norm_ppf;
 use curvebook_palette::{LineDashStyle, Rgba8};
@@ -20,6 +21,86 @@ use super::{
 };
 use crate::scene::{ChartError, ChartScene, ChartWarning, SourceCellId};
 use crate::survival_cat::{PlotMarginConfig, solid_stroke};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResidualScale {
+    Raw,
+    Weighted,
+    Deviance,
+    Pearson,
+}
+
+impl ResidualScale {
+    fn for_result(res: &ResultSheet, legacy_v1: bool) -> Self {
+        if legacy_v1 {
+            return Self::Raw;
+        }
+        match res.residual_definition.as_ref().map(|d| d.kind) {
+            Some(ResidualKind::Weighted) => Self::Weighted,
+            Some(ResidualKind::GlmDeviance) => Self::Deviance,
+            Some(ResidualKind::GlmPearson) => Self::Pearson,
+            _ => Self::Raw,
+        }
+    }
+
+    fn y_axis_title(self) -> &'static str {
+        match self {
+            Self::Raw => "Residual",
+            Self::Weighted => "Weighted Residual",
+            Self::Deviance => "Deviance Residual",
+            Self::Pearson => "Pearson Residual",
+        }
+    }
+
+    fn qq_y_axis_title(self) -> &'static str {
+        match self {
+            Self::Raw => "Residual Quantiles",
+            Self::Weighted => "Weighted Residual Quantiles",
+            Self::Deviance => "Deviance Residual Quantiles",
+            Self::Pearson => "Pearson Residual Quantiles",
+        }
+    }
+
+    fn find_column(self, headers: &[String]) -> Option<usize> {
+        let needle = match self {
+            Self::Raw => return None,
+            Self::Weighted => "weighted residual",
+            Self::Deviance => "deviance residual",
+            Self::Pearson => "pearson residual",
+        };
+        find_header_col(headers, |h| h == needle || h.contains(needle))
+    }
+}
+
+fn extract_scaled_residuals_from_tab(
+    res: &ResultSheet,
+    tab: &ResultTab,
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    scale: ResidualScale,
+) -> Option<(Vec<DiagPoint>, usize)> {
+    let y_col = scale.find_column(&tab.column_headers)?;
+    let (ds_col, x_col, _, _) = super::extract_residuals_cols(&tab.column_headers);
+    let mut omitted = 0_usize;
+    let pts = super::extract_filtered_tab_diag_points(res, tab, ds_col, graph, doc, |i, _, row| {
+        let Some(yv) = row.get(y_col).and_then(result_cell_num) else {
+            omitted += 1;
+            return None;
+        };
+        let xv = match x_col {
+            Some(xc) => match row.get(xc).and_then(result_cell_num) {
+                Some(v) => v,
+                None => {
+                    omitted += 1;
+                    return None;
+                }
+            },
+            None => (i + 1) as f64,
+        };
+        Some((xv, yv))
+    });
+    (!pts.is_empty()).then_some((pts, omitted))
+}
 
 // 2f. Residual Plot (Fitted vs Residual + Zero Baseline)
 
@@ -167,15 +248,26 @@ fn extract_residuals_tab_with_labels(res: &ResultSheet, tab: &ResultTab, graph: 
 }
 
 fn extract_residual_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> ExtractedResiduals {
+    let legacy_v1 = matches!(graph.spec.figure_style.profile, FigureStyleProfile::LegacyV1);
     let has_resid_tab =
         |r: &ResultSheet| !matches!(r.analysis.kind, AnalysisKind::BlandAltman(_)) && r.tabs.iter().any(|t| t.kind == ResultTabKind::Residuals);
     let want_custom_axes =
         graph.spec.residual_x_axis == Some(ResidualPlotXAxis::Predictor) || graph.spec.residual_y_kind == Some(ResidualPlotKind::Weighted);
     if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, has_resid_tab) {
+        let scale = ResidualScale::for_result(res, legacy_v1);
         if !want_custom_axes
-            && let Some((_, pts)) = extract_diagnostic_coordinate_points(res, graph, doc, |r| Some((r.predicted?, r.residual?)))
+            && scale != ResidualScale::Raw
+            && let Some(tab) = res.tabs.iter().find(|t| t.kind == ResultTabKind::Residuals)
+            && let Some((pts, omitted)) = extract_scaled_residuals_from_tab(res, tab, graph, doc, scale)
+        {
+            emit_omitted_diagnostic_rows_warning(omitted, warnings);
+            return ExtractedResiduals { points: pts, x_label: String::from("Fitted Value"), y_label: scale.y_axis_title(), x_summary_label: "Fitted" };
+        }
+        if !want_custom_axes
+            && let Some((coords, pts)) = extract_diagnostic_coordinate_points(res, graph, doc, |r| Some((r.predicted?, r.residual?)))
             && !pts.is_empty()
         {
+            emit_omitted_diagnostic_rows_warning(coords.omitted_row_count, warnings);
             return ExtractedResiduals { points: pts, x_label: String::from("Fitted Value"), y_label: "Residual", x_summary_label: "Fitted" };
         }
         if let Some(tab) = res.tabs.iter().find(|t| t.kind == ResultTabKind::Residuals) {
@@ -343,7 +435,7 @@ pub(in crate::multivariate_layout) fn compile_normal_qq_plot(
     scene: &mut ChartScene,
     typography: &curvebook_text::ExportTypography,
 ) -> Result<(), ChartError> {
-    let (pts, is_residual, force_identity_line) = extract_qq_points(graph, doc, &mut scene.warnings);
+    let (pts, is_residual, force_identity_line, scale) = extract_qq_points(graph, doc, &mut scene.warnings);
     compile_qq_plot(
         graph,
         doc,
@@ -357,11 +449,11 @@ pub(in crate::multivariate_layout) fn compile_normal_qq_plot(
                 "at least 3 finite observations required for Normal Q-Q plot"
             },
             default_x_title: "Theoretical Normal Quantiles",
-            default_y_title: if is_residual { "Residual Quantiles" } else { "Sample Quantiles" },
+            default_y_title: if is_residual { scale.qq_y_axis_title() } else { "Sample Quantiles" },
             force_identity_line,
             fallback_identity_line: false,
             x_summary_label: "Theoretical",
-            y_summary_label: if is_residual { "Residual" } else { "Sample" },
+            y_summary_label: if is_residual { scale.y_axis_title() } else { "Sample" },
         },
         typography,
     )
@@ -514,7 +606,8 @@ fn values_to_qq_diag_points(mut vals: Vec<(f64, SourceCellId, String)>) -> Vec<D
         .collect()
 }
 
-fn extract_qq_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> (Vec<DiagPoint>, bool, bool) {
+fn extract_qq_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> (Vec<DiagPoint>, bool, bool, ResidualScale) {
+    let legacy_v1 = matches!(graph.spec.figure_style.profile, FigureStyleProfile::LegacyV1);
     // 1. Prefer explicit ResultTabKind::NormalQq (excluding BlandAltman), prioritizing `normal-qq` over `lognormal-qq`.
     if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, |r| {
         !matches!(r.analysis.kind, AnalysisKind::BlandAltman(_)) && r.tabs.iter().any(|t| t.kind == ResultTabKind::NormalQq)
@@ -574,7 +667,7 @@ fn extract_qq_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut V
                 let force_identity = is_resid_tab
                     && res.residual_definition.as_ref().and_then(|d| d.qq_reference_line.or_else(|| d.kind.default_qq_reference_line(pts.len())))
                         == Some(curvebook_doc::QqReferenceLineMode::IdentityLine);
-                return (pts, is_resid_tab, force_identity);
+                return (pts, is_resid_tab, force_identity, ResidualScale::Raw);
             }
         } else if let Some(oc) = yc {
             let vals: Vec<(usize, f64)> = tab
@@ -608,7 +701,7 @@ fn extract_qq_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut V
                 };
                 let pts = values_to_qq_diag_points(inputs);
                 if pts.len() >= 3 {
-                    return (pts, is_resid_tab, false);
+                    return (pts, is_resid_tab, false, ResidualScale::Raw);
                 }
             }
         }
@@ -622,10 +715,33 @@ fn extract_qq_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut V
     if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, |r| {
         !matches!(r.analysis.kind, AnalysisKind::BlandAltman(_)) && r.tabs.iter().any(|t| t.kind == ResultTabKind::Residuals)
     }) {
+        let scale = ResidualScale::for_result(res, legacy_v1);
+        if scale != ResidualScale::Raw
+            && let Some(tab) = res.tabs.iter().find(|t| t.kind == ResultTabKind::Residuals)
+            && let Some((scaled_pts, omitted)) = extract_scaled_residuals_from_tab(res, tab, graph, doc, scale)
+        {
+            let vals: Vec<(f64, SourceCellId, String)> = scaled_pts.into_iter().map(|pt| (pt.y, pt.source, pt.series_label)).collect();
+            let pairs = values_to_qq_diag_points(vals);
+            if pairs.len() >= 3 {
+                emit_omitted_diagnostic_rows_warning(omitted, warnings);
+                let force_identity =
+                    res.residual_definition.as_ref().and_then(|d| d.qq_reference_line.or_else(|| d.kind.default_qq_reference_line(pairs.len())))
+                        == Some(curvebook_doc::QqReferenceLineMode::IdentityLine);
+                return (pairs, true, force_identity, scale);
+            }
+        }
         if let Some((coords, qq_pts)) = extract_diagnostic_coordinate_points(res, graph, doc, |r| Some((r.expected_normal_quantile?, r.residual?))) {
             let force_identity = coords.qq_reference_line == Some(curvebook_doc::QqReferenceLineMode::IdentityLine);
             if qq_pts.len() >= 3 {
-                return (qq_pts, true, force_identity);
+                emit_omitted_diagnostic_rows_warning(coords.omitted_row_count, warnings);
+                // Re-rank theoretical normal quantiles when filtering to a subset of rows (`SP8.1`).
+                let out_pts = if qq_pts.len() < coords.rows.len() {
+                    let vals: Vec<(f64, SourceCellId, String)> = qq_pts.into_iter().map(|pt| (pt.y, pt.source, pt.series_label)).collect();
+                    values_to_qq_diag_points(vals)
+                } else {
+                    qq_pts
+                };
+                return (out_pts, true, force_identity, ResidualScale::Raw);
             }
         }
         if let Some((coords, resid_pts)) = extract_diagnostic_coordinate_points(res, graph, doc, |r| Some((r.predicted?, r.residual?))) {
@@ -633,7 +749,8 @@ fn extract_qq_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut V
             let vals: Vec<(f64, SourceCellId, String)> = resid_pts.into_iter().map(|pt| (pt.y, pt.source, pt.series_label)).collect();
             let pairs = values_to_qq_diag_points(vals);
             if pairs.len() >= 3 {
-                return (pairs, true, force_identity);
+                emit_omitted_diagnostic_rows_warning(coords.omitted_row_count, warnings);
+                return (pairs, true, force_identity, ResidualScale::Raw);
             }
         }
         if let Some(tab) = res.tabs.iter().find(|t| t.kind == ResultTabKind::Residuals) {
@@ -641,20 +758,29 @@ fn extract_qq_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut V
                 extract_residuals_tab_points(res, tab, graph, doc).into_iter().map(|pt| (pt.y, pt.source, pt.series_label)).collect();
             let pairs = values_to_qq_diag_points(vals);
             if pairs.len() >= 3 {
-                return (pairs, true, false);
+                return (pairs, true, false, ResidualScale::Raw);
             }
         }
     }
     if has_blocked_matching_result(graph, doc, has_qq_or_resid) {
-        return (Vec::new(), true, false);
+        return (Vec::new(), true, false, ResidualScale::Raw);
     }
     if blocks_raw_fallback_for_linked_result(graph, doc) {
         warn_linked_result_without_diagnostic(graph, doc, "residual Q-Q", warnings);
-        return (Vec::new(), true, false);
+        return (Vec::new(), true, false, ResidualScale::Raw);
     }
 
     // 3. Fallback to raw DataSheet observations (only when graph targets a DataSheet directly).
-    (values_to_qq_diag_points(extract_raw_qq_tagged_values(graph, doc, warnings)), false, false)
+    (values_to_qq_diag_points(extract_raw_qq_tagged_values(graph, doc, warnings)), false, false, ResidualScale::Raw)
+}
+
+fn emit_omitted_diagnostic_rows_warning(omitted_count: usize, warnings: &mut Vec<ChartWarning>) {
+    if omitted_count > 0 && !warnings.iter().any(|w| w.code == "diagnostic_rows_omitted") {
+        warnings.push(ChartWarning::new(
+            "diagnostic_rows_omitted",
+            format!("{omitted_count} residual table row(s) had missing or non-finite coordinates and were omitted"),
+        ));
+    }
 }
 
 fn find_lognormal_qq_tab(res: &ResultSheet) -> Option<&ResultTab> {
