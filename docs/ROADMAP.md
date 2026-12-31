@@ -31,7 +31,7 @@ Active tracks grouped by horizon. The planning review uses v0.5.0 (`de6208e13`).
 | **1.0 cross-OS desktop QA** | [`R10.24`](#r1024-cross-os-release-candidate-desktop-qa-10-gate) (absorbs `R10.13`) | `1.0.0-rc.1` signed installers on macOS, Windows 11, Linux | **1.0 gate** |
 | **Legal & copyright (administrative)** | [`R12.20`](#r1220-website-privacy-contact-and-institutional-copyright-confirmation) (website privacy contact done; institutional/copyright confirmation separate) | Written institutional / copyright confirmation | Ongoing (administrative track) |
 | **Spec-vs-code gap closure** | [`R34.6`](#r346-wire-headless-transform-simulation-and-welcome-hub-controls-into-the-desktop-gui) and [`R34.7`](#r347-wire-missing-core-statistics-and-curve-fitting-modal-controls-and-engine-completions), [`R34.15`](#r3415-linear-replicatefitmode-contingency-ratios-and-safe-archive-live-recompute) (partial) | See individual dependencies (`R34.1`–`R34.5`, `R34.9`–`R34.14`, `R34.16` done) | R34.6–7 residuals in 1.x, R34.8 done |
-| **Desktop polish & analysis UX** | [`R30.9`](#r309-macos-finder-open-file-delegate-binding-blocked-upstream), [`R31.9`](#r319-contextual-text-toolbar-scientific-text-formatting--toolbarspec-sync), [`R26.12`](#r2612-exclusion-sensitivity-comparison-manual-exclusions) | Independent (`R30.9` blocked on safe `winit`/`eframe` hook; `R10.65` done) | Post-`1.0` (non-blocking) |
+| **Desktop polish & analysis UX** | [`R36.16`](#r3616-show-what-undo-and-redo-changed), [`R30.9`](#r309-macos-finder-open-file-delegate-binding-blocked-upstream), [`R31.9`](#r319-contextual-text-toolbar-scientific-text-formatting--toolbarspec-sync), [`R26.12`](#r2612-exclusion-sensitivity-comparison-manual-exclusions) | Independent (`R30.9` blocked on safe `winit`/`eframe` hook; `R10.65` done) | Post-`1.0` (non-blocking) |
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout) | `R17.7`, `R17.9`, `R17.12`, `R10.33` done | Post-`1.0` (non-blocking) |
 | **Curve comparison & independent-run pooling** | [`R26.17`](#r2617-two-stage-comparison-of-independent-experiment-curves) | Builds on `crates/fit` global fitting | Post-`1.0` (non-blocking) |
 | **GPCR pharmacology** | [`R26.18`](#r2618-gpcr-ligand-bias-workflow-iuphar-review-32) | Builds on `crates/fit` operational models; pairs with `R26.17` | Post-`1.0` (non-blocking) |
@@ -1039,6 +1039,36 @@ The safe startup file queue, URL parser, and warm-launch routing seam landed in 
 Owner: maintainers · Status: done — #378, #392–#396, #503, #504, #513, #515, #603, #718, #719, #721 · Was: GUI polish loop 2026-12-05; Design Philosophy pass 2026-12-13–15 · Depends on: none · Gate: none (post-Beta)
 
 All screenshot-loop and Design Philosophy polish items landed (final 14 items in #718, #719, and #721); the working `docs/gui-polish-inbox.md` backlog is retired and preserved in git history.
+
+### R36.16 Show what Undo and Redo changed
+Owner: open · Status: todo · Depends on: R36.12 (done) · Gate: post-1.0 (non-blocking)
+
+A scientist edits a value, moves to another cell and presses Undo. They should be able to identify the restored value without losing their place. Start with one visible data cell and one short, localized status message such as “Undid edit to B12”. Redo should identify the same cell. The cue must never imply that linked analyses have finished recalculating.
+
+#### First implementation
+
+- [ ] **Identify the completed action.** Trace menu, shortcut (including alternate Redo), palette and existing Undo affordances through the UI command paths in [app_commands.rs](../crates/ui-egui/src/app_commands.rs). After pending edits have been resolved, capture the relevant `Session::undo_metadata()` or `redo_metadata()` immediately before the history operation. Publish feedback once, only after a successful mutation and any enclosing group commits. Keep editor-local undo, cancelled drafts, empty history, errors and rollbacks silent.
+- [ ] **Resolve one trustworthy target.** Start with the [single-cell delta](../crates/engine/src/undo.rs) for `table.setCell`. Verify sheet ID, row, column and subcolumn against the resulting table. Use the grid's own mapping for displayed addresses, including replicate subcolumns. Grouped edits can inherit a leading command and merge bounded, independently deduplicated target lists. Never infer a unique delta from list lengths, zip sheets to objects or report a count from those lists. If the UI cannot distinguish a delta from a group, add a read-only typed engine accessor for the actual history payload. Keep execution through the existing engine commands.
+- [ ] **Preserve context.** Paint only in the focused pane when the verified cell is visible. For a known off-screen target, give the sheet and address in the status area. For ambiguous, removed or grouped targets, use a localized action summary without guessing an address. Never change selection, focus, scroll position or active sheet to show feedback. Avoid a second notice when the invoking control already confirms the same action.
+- [ ] **Keep the cue transient.** Use an accent outline and subtle tint behind legible text, preserving focus, selection, exclusion and Find marks. Show immediately, hold for a proposed 500 ms, then fade within the [motion limit](design-language.md#9-motion) of 150 ms. Under Reduce Motion hold the same static indication and clear it instantly. Expose the message through AccessKit once, independently of paint timing. Give the text the usual status-message lifetime.
+- [ ] **Bound the work.** Keep one transient cue per window. Replace it on rapid Undo/Redo and clear it on unrelated mutations, pane or sheet changes and project reset. Schedule a wake-up at the end of the hold, repaint only during the fade and stop on expiry. Avoid full-table scans and document clones. Keep overlays out of project files, undo history, recovery journals, chart scenes and exports.
+
+#### Evidence before landing the implementation
+
+| Exercise | Required result |
+|---|---|
+| Edit a replicate, move selection, undo by keyboard and redo from the menu | The right subcolumn changes, the address matches the visible cue, and focus and selection stay put. Compare values and history depth with a fresh engine session. |
+| Undo a paste, a multi-sheet group or a change outside the viewport | No guessed target, false count, forced navigation or stale highlight. Include a group with repeated edits to one coordinate. |
+| Cancel an inline edit, fail a command, repeat Undo/Redo rapidly, then reopen a different project with the same sheet ID | Only committed operations produce feedback. The newest cue wins and none leaks into the reopened project. |
+| Inspect at onset, hold, fade and expiry with controlled time | Verify normal and reduced motion, light and dark themes, keyboard focus, a long translation and no idle repaint loop. Pair any screenshot with same-state AccessKit inspection under [I9.1](interface-design.md#91-known-accessibility-failure-modes). |
+
+Extend an existing [five-stage workflow](extending.md#writing-a-workflow-test) through rendered controls and add focused tests for timing and ambiguous history entries. Compare the prototype with status text alone on a dense table. Keep the visual cue only if reviewers can locate the changed cell more easily without confusing it with selection.
+
+#### Follow-ups to evaluate separately
+
+1. Reuse the cue for explicit Find jumps and linked-sheet navigation while preserving existing persistent match highlighting. Give exclusion and restoration feedback only when the affected observations are known. Require stable source identities before cross-highlighting graphs and grids.
+2. Audit remaining dialog friction, lost navigation state and UI-thread stalls. Reuse the existing [200 ms busy-card delay](../apps/curvebook/src/gui_window/background_task.rs) and cancellation policy. Review file exports separately because cancellation must preserve atomic writes.
+3. Prototype a 120–150 ms viewport-only Fit or reveal transition on dense layouts if orientation remains a problem. Direct input interrupts immediately. Keep wheel zoom, panning and panel toggles instant. Never animate between scientific values, fitted curves or axis results.
 
 ### R31.9 Contextual `Text` toolbar, scientific text formatting & toolbar/spec sync
 Owner: open · Status: todo · Was: desktop shell sanity check 2026-12-11 · Depends on: none · Gate: post-Beta (non-blocking)
