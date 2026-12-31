@@ -135,6 +135,8 @@ pub(super) struct OverlayDrawTarget<'a> {
     pub(super) dy_pt: f64,
     pub(super) legacy_v1: bool,
     pub(super) fit_curve_pt: f64,
+    pub(super) slot_idx: usize,
+    pub(super) series_count: usize,
 }
 
 pub(super) fn render_fitted_curve_overlay(
@@ -175,7 +177,15 @@ pub(super) fn render_fitted_curve_overlay(
         curvebook_doc::GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => l.dash_style,
         _ => LineDashStyle::Solid,
     };
-    let interior_dash = if overlay.curve.ambiguous { LineDashStyle::Dashed } else { base_dash };
+    // Saved LegacyV1 graphs keep non-ambiguous fitted curves solid instead of inheriting connecting-line dash (F2.11).
+    let interior_dash = if overlay.curve.ambiguous {
+        LineDashStyle::Dashed
+    } else if target.legacy_v1 {
+        LineDashStyle::Solid
+    } else {
+        base_dash
+    };
+    let resolved_dash = crate::hatching::resolve_line_dash_style(interior_dash, palette, target.slot_idx, target.series_count, target.legacy_v1);
     let support_bounds = overlay
         .support
         .as_ref()
@@ -224,7 +234,7 @@ pub(super) fn render_fitted_curve_overlay(
         marked_lo_boundary |= drew_lo;
         marked_hi_boundary |= drew_hi;
     }
-    if interior_dash != LineDashStyle::Solid
+    if resolved_dash != LineDashStyle::Solid
         && let Some((obs_lo, obs_hi)) = support_bounds
     {
         for (draw, bx, align) in [(marked_lo_boundary, obs_lo, TextAnchor::End), (marked_hi_boundary, obs_hi, TextAnchor::Start)] {
@@ -591,22 +601,27 @@ fn emit_extrapolated_midpoint_markers(
         let mx = mp.x + target.dx_data;
         let (_, raw_px, x_clipped) = target.x_axis.map_clamped_to_nearest(mx);
         let px = (raw_px + target.dx_pt).clamp_or_lo(target.clip.x + 5.0, (target.clip.right() - 5.0).max(target.clip.x + 5.0));
-        let py = match mp.y.filter(|v| v.is_finite()) {
+        let (py, y_missing) = match mp.y.filter(|v| v.is_finite()) {
             Some(yv) => {
                 let (_, raw_py, _) = target.y_axis.map_clamped_to_nearest(yv);
-                (raw_py + target.dy_pt).clamp_or_lo(target.clip.y + 8.0, (target.clip.bottom() - 8.0).max(target.clip.y + 8.0))
+                ((raw_py + target.dy_pt).clamp_or_lo(target.clip.y + 8.0, (target.clip.bottom() - 8.0).max(target.clip.y + 8.0)), false)
             }
-            None => (target.clip.bottom() - 10.0).max(target.clip.y + 8.0),
+            None => (
+                (target.clip.y + 0.5 * target.clip.height).clamp_or_lo(target.clip.y + 8.0, (target.clip.bottom() - 8.0).max(target.clip.y + 8.0)),
+                true,
+            ),
         };
-        crate::markers::emit_marker(primitives, PointPt::new(px, py), &marker, Some(target.clip));
-        let anchor = if px > target.clip.x + target.clip.width * 0.65 { TextAnchor::End } else { TextAnchor::Start };
-        let lx = px + if anchor == TextAnchor::Start { 5.0 } else { -5.0 };
-        let arrow = if x_clipped {
+        let arrow = if x_clipped || y_missing {
             if mx < target.x_axis.segments.first().map_or(mx, |s| s.domain_min.min(s.domain_max)) { "<- " } else { " ->" }
         } else {
             ""
         };
-        let label = format!("{}{} (extrap.)", mp.name, arrow);
+        if !y_missing {
+            crate::markers::emit_marker(primitives, PointPt::new(px, py), &marker, Some(target.clip));
+        }
+        let anchor = if px > target.clip.x + target.clip.width * 0.65 { TextAnchor::End } else { TextAnchor::Start };
+        let lx = px + if anchor == TextAnchor::Start { 5.0 } else { -5.0 };
+        let label = if y_missing { format!("{} = {}{} (extrap.)", mp.name, mp.x, arrow) } else { format!("{}{} (extrap.)", mp.name, arrow) };
         primitives.push(ScenePrimitive::Text(PositionedText {
             rich: RichText::plain(label),
             anchor_pt: PointPt::new(lx.clamp_or_lo(target.clip.x + 2.0, (target.clip.right() - 2.0).max(target.clip.x + 2.0)), py - 4.0),

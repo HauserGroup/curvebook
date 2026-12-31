@@ -1270,5 +1270,14 @@ fn fitted_support_splits_extrapolation_marks_dashed_boundary_and_extrapolated_ec
         sc_dashed.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == "extrap.")),
         "dashed series must mark the extrapolation boundary explicitly with 'extrap.' label"
     );
+
+    // 4. Saved LegacyV1 graph with a dashed connecting line keeps its non-ambiguous fitted curve solid (F2.11).
+    let mut gs_legacy = gs_dashed.clone();
+    gs_legacy.spec.figure_style.profile = curvebook_doc::FigureStyleProfile::LegacyV1;
+    let sc_legacy = compile_graph(&gs_legacy, &doc)?;
+    assert!(
+        !sc_legacy.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == "extrap.")),
+        "LegacyV1 graph with dashed connecting line must keep non-ambiguous fitted curve interior solid"
+    );
     Ok(())
 }
