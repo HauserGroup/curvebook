@@ -48,8 +48,13 @@ pub const HANDOFF_IO_TIMEOUT: Duration = Duration::from_secs(1);
 /// Short socket poll timeout inside `handle_handoff_connection` so total deadlines and shutdown
 /// signals interrupt slow-loris peers promptly.
 const HANDOFF_POLL_TIMEOUT: Duration = Duration::from_millis(50);
+/// Bounded server-side write timeout inside `handle_handoff_connection` so a stalled peer can
+/// never hold the listener past [`HANDOFF_SHUTDOWN_WAIT`] during shutdown.
+const HANDOFF_WRITE_TIMEOUT: Duration = Duration::from_millis(100);
 /// Maximum time `PrimaryInstanceGuard::drop` waits for the handoff thread to join.
 const HANDOFF_SHUTDOWN_WAIT: Duration = Duration::from_millis(500);
+/// Wakeup retry step used by `PrimaryInstanceGuard::drop` while waiting for the accept loop.
+const HANDOFF_SHUTDOWN_WAKE_STEP: Duration = Duration::from_millis(50);
 
 /// Persisted owner-only instance descriptor in `<data_dir>/instance.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,8 +231,11 @@ fn write_json_line<T: Serialize>(stream: &mut LoopbackStream, value: &T, max_byt
     bytes.len() <= max_bytes && stream.write_all(&bytes).is_ok() && stream.flush().is_ok()
 }
 
-fn write_error_reply(stream: &mut LoopbackStream, error: &str) {
-    let _ = stream.set_timeouts(HANDOFF_IO_TIMEOUT);
+fn write_error_reply(stream: &mut LoopbackStream, error: &str, stop_flag: &AtomicBool) {
+    if stop_flag.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = stream.set_timeouts(HANDOFF_WRITE_TIMEOUT);
     let _ = write_json_line(stream, &HandoffReply { ok: false, error: Some(error.to_owned()) }, MAX_HANDOFF_REPLY_BYTES);
 }
 
@@ -244,7 +252,7 @@ fn read_handoff_line(
     let error =
         match read_bounded_control_line_with_eviction(reader, max_bytes, HANDOFF_IO_TIMEOUT, HANDOFF_IO_TIMEOUT, Some(deadline), stop_flag, None) {
             Ok(ControlLineReadStatus::Line(bytes)) => {
-                let _ = stream.set_timeouts(HANDOFF_IO_TIMEOUT);
+                let _ = stream.set_timeouts(HANDOFF_WRITE_TIMEOUT);
                 return Some(bytes);
             }
             Ok(ControlLineReadStatus::Eof | ControlLineReadStatus::Shutdown) => return None,
@@ -252,7 +260,7 @@ fn read_handoff_line(
             Ok(ControlLineReadStatus::IdleTimeout) => "read_timeout",
             Err(_) => "read_failed",
         };
-    write_error_reply(stream, error);
+    write_error_reply(stream, error, stop_flag);
     None
 }
 
@@ -261,7 +269,7 @@ where
     F: Fn(Vec<PathBuf>) -> Result<(), &'static str> + Send + Sync + 'static,
 {
     let Ok(read_stream) = stream.try_clone() else {
-        write_error_reply(&mut stream, "read_failed");
+        write_error_reply(&mut stream, "read_failed", stop_flag);
         return;
     };
     let mut reader = BufReader::new(read_stream);
@@ -272,21 +280,21 @@ where
         return;
     };
     let Ok(opening) = serde_json::from_slice::<HandoffOpening>(&raw) else {
-        write_error_reply(&mut stream, "invalid_json");
+        write_error_reply(&mut stream, "invalid_json", stop_flag);
         return;
     };
     let (pending, server_nonce, server_proof) = match auth.begin_server_challenge(&opening.client_nonce) {
         Ok(Some(challenge)) => challenge,
         Ok(None) => {
-            write_error_reply(&mut stream, "invalid_nonce");
+            write_error_reply(&mut stream, "invalid_nonce", stop_flag);
             return;
         }
         Err(_) => {
-            write_error_reply(&mut stream, "challenge_failed");
+            write_error_reply(&mut stream, "challenge_failed", stop_flag);
             return;
         }
     };
-    if !write_json_line(&mut stream, &HandoffChallenge { server_nonce, server_proof }, MAX_HANDOFF_REPLY_BYTES) {
+    if stop_flag.load(Ordering::Acquire) || !write_json_line(&mut stream, &HandoffChallenge { server_nonce, server_proof }, MAX_HANDOFF_REPLY_BYTES) {
         return;
     }
 
@@ -294,15 +302,15 @@ where
         return;
     };
     let Ok(req) = serde_json::from_slice::<HandoffRequest>(&raw) else {
-        write_error_reply(&mut stream, "invalid_json");
+        write_error_reply(&mut stream, "invalid_json", stop_flag);
         return;
     };
     if !auth.verify_challenge_response(pending, &req.client_proof) {
-        write_error_reply(&mut stream, "unauthorized");
+        write_error_reply(&mut stream, "unauthorized", stop_flag);
         return;
     }
     if req.paths.len() > MAX_HANDOFF_PATHS {
-        write_error_reply(&mut stream, "too_many_paths");
+        write_error_reply(&mut stream, "too_many_paths", stop_flag);
         return;
     }
 
@@ -314,12 +322,15 @@ where
         valid_paths.push(PathBuf::from(raw_path));
     }
 
+    if stop_flag.load(Ordering::Acquire) {
+        return;
+    }
     match on_paths(valid_paths) {
         Ok(()) => {
             let _ = write_json_line(&mut stream, &HandoffReply { ok: true, error: None }, MAX_HANDOFF_REPLY_BYTES);
         }
         Err(code) => {
-            write_error_reply(&mut stream, code);
+            write_error_reply(&mut stream, code, stop_flag);
         }
     }
 }
@@ -390,6 +401,16 @@ where
     }
 }
 
+fn remove_own_instance_file(instance_path: &Path, pid: u32, port: u16, token: &str) {
+    if let Some(current) = load_instance_descriptor(instance_path)
+        && current.pid == pid
+        && current.port == port
+        && current.token == token
+    {
+        let _ = std::fs::remove_file(instance_path);
+    }
+}
+
 /// Active loopback single-instance listener guard; stops the listener thread and removes its own
 /// `instance.json` cleanly on [`Drop`].
 pub struct PrimaryInstanceGuard {
@@ -427,6 +448,14 @@ impl PrimaryInstanceGuard {
     where
         F: Fn(Vec<PathBuf>) + Send + Sync + 'static,
     {
+        Self::start_with_handler_and_spawner(data_dir, on_paths, |name, task| std::thread::Builder::new().name(name.to_owned()).spawn(task))
+    }
+
+    fn start_with_handler_and_spawner<F, S>(data_dir: &Path, on_paths: F, mut spawn_thread: S) -> Result<Self, String>
+    where
+        F: Fn(Vec<PathBuf>) + Send + Sync + 'static,
+        S: FnMut(&str, Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<JoinHandle<()>>,
+    {
         // Leave `instance.json` untouched while its existing owner is still alive so launching a
         // second copy without file arguments never hijacks or deletes the primary listener (`CB-1972`).
         if is_primary_instance_alive(data_dir, HANDOFF_IO_TIMEOUT) {
@@ -442,22 +471,28 @@ impl PrimaryInstanceGuard {
         curvebook_platform::write_private_secret_file(&instance_path, &bytes)
             .map_err(|err| format!("failed to write owner-only `{}`: {err}", instance_path.display()))?;
 
+        let token_copy = auth.as_str().to_owned();
+        // Clean up `instance.json` automatically if spawning either background thread fails.
+        let startup_file_guard = std::mem::DropGuard::new((instance_path.clone(), pid, port, token_copy.clone()), |(path, pid, port, token)| {
+            remove_own_instance_file(&path, pid, port, &token);
+        });
+
         let stop_flag = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop_flag);
-        let token_copy = auth.as_str().to_owned();
         let (done_tx, done_rx) = mpsc::channel();
         // Decouple caller callbacks from the accept thread via a bounded channel so a slow or
         // blocked `on_paths` handler can never stall shutdown or leave the listener bound after
         // `instance.json` is unlinked.
         let (dispatch_tx, dispatch_rx) = mpsc::sync_channel::<Vec<PathBuf>>(16);
-        let _dispatch_join = std::thread::Builder::new()
-            .name(String::from("curvebook-single-instance-dispatch"))
-            .spawn(move || {
+        let _dispatch_join = spawn_thread(
+            "curvebook-single-instance-dispatch",
+            Box::new(move || {
                 while let Ok(paths) = dispatch_rx.recv() {
                     on_paths(paths);
                 }
-            })
-            .map_err(|err| format!("failed to spawn single-instance dispatch thread: {err}"))?;
+            }),
+        )
+        .map_err(|err| format!("failed to spawn single-instance dispatch thread: {err}"))?;
         let enqueue_paths = move |paths: Vec<PathBuf>| -> Result<(), &'static str> {
             match dispatch_tx.try_send(paths) {
                 Ok(()) => Ok(()),
@@ -471,20 +506,31 @@ impl PrimaryInstanceGuard {
                 }
             }
         };
-        let join = std::thread::Builder::new()
-            .name(String::from("curvebook-single-instance"))
-            .spawn(move || {
+        let fatal_cleanup_path = instance_path.clone();
+        let fatal_cleanup_token = token_copy.clone();
+        let join = spawn_thread(
+            "curvebook-single-instance",
+            Box::new(move || {
                 let _exit_signal = std::mem::DropGuard::new(done_tx, |tx| {
                     let _ = tx.send(());
                 });
+                let fatal_stop = Arc::clone(&thread_stop);
+                let _fatal_cleanup =
+                    std::mem::DropGuard::new((fatal_cleanup_path, pid, port, fatal_cleanup_token), move |(path, pid, port, token)| {
+                        if !fatal_stop.load(Ordering::Acquire) {
+                            remove_own_instance_file(&path, pid, port, &token);
+                        }
+                    });
                 run_accept_loop_with(
                     &thread_stop,
                     || listener.accept_stream(),
                     |stream| handle_handoff_connection(stream, &auth, &enqueue_paths, &thread_stop),
                 );
-            })
-            .map_err(|err| format!("failed to spawn single-instance listener thread: {err}"))?;
+            }),
+        )
+        .map_err(|err| format!("failed to spawn single-instance listener thread: {err}"))?;
 
+        std::mem::DropGuard::dismiss(startup_file_guard);
         Ok(Self { port, token: token_copy, pid, instance_path, stop_flag, done_rx: Some(done_rx), join: Some(join) })
     }
 
@@ -498,10 +544,32 @@ impl PrimaryInstanceGuard {
 impl Drop for PrimaryInstanceGuard {
     fn drop(&mut self) {
         self.stop_flag.store(true, Ordering::Release);
-        let _ = LoopbackStream::connect(self.port, Duration::from_millis(100));
         let mut listener_exited = self.join.is_none();
         if let Some(handle) = self.join.take() {
-            let exited = self.done_rx.take().is_some_and(|rx| rx.recv_timeout(HANDOFF_SHUTDOWN_WAIT).is_ok());
+            let deadline = Instant::now() + HANDOFF_SHUTDOWN_WAIT;
+            let done_rx = self.done_rx.take();
+            let mut exited = false;
+            loop {
+                let _ = LoopbackStream::connect(self.port, HANDOFF_SHUTDOWN_WAKE_STEP);
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                let step = remaining.min(HANDOFF_SHUTDOWN_WAKE_STEP);
+                if let Some(ref rx) = done_rx {
+                    match rx.recv_timeout(step) {
+                        Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            exited = true;
+                            break;
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                } else {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    break;
+                }
+            }
             if exited {
                 let _ = handle.join();
             }
@@ -509,13 +577,8 @@ impl Drop for PrimaryInstanceGuard {
         }
         // Only remove instance.json once the accept thread has exited (closing the socket) and
         // only if instance.json still points to this process and token.
-        if listener_exited
-            && let Some(current) = load_instance_descriptor(&self.instance_path)
-            && current.pid == self.pid
-            && current.port == self.port
-            && current.token == self.token
-        {
-            let _ = std::fs::remove_file(&self.instance_path);
+        if listener_exited {
+            remove_own_instance_file(&self.instance_path, self.pid, self.port, &self.token);
         }
     }
 }
@@ -916,6 +979,62 @@ mod tests {
 
         drop(primary);
         assert!(!instance_file_path(&dir).exists(), "dropping primary cleans up its own instance.json");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn start_unlinks_instance_json_if_thread_spawn_fails() {
+        let dir = fresh_private_dir("spawn_fail");
+        let path = instance_file_path(&dir);
+
+        // 1. Dispatch thread spawn failure must unlink newly written instance.json.
+        let err1 = PrimaryInstanceGuard::start_with_handler_and_spawner(
+            &dir,
+            |_| {},
+            |_name, _task| Err(std::io::Error::new(std::io::ErrorKind::ResourceBusy, "simulated dispatch spawn failure")),
+        );
+        assert!(err1.is_err());
+        assert!(!path.exists(), "instance.json must be removed if dispatch thread spawn fails");
+
+        // 2. Listener thread spawn failure (after dispatch thread succeeded) must also unlink instance.json.
+        let mut spawned = 0usize;
+        let err2 = PrimaryInstanceGuard::start_with_handler_and_spawner(
+            &dir,
+            |_| {},
+            |name, task| {
+                spawned += 1;
+                if spawned == 1 {
+                    std::thread::Builder::new().name(name.to_owned()).spawn(task)
+                } else {
+                    Err(std::io::Error::new(std::io::ErrorKind::ResourceBusy, "simulated listener spawn failure"))
+                }
+            },
+        );
+        assert!(err2.is_err());
+        assert!(!path.exists(), "instance.json must be removed if listener thread spawn fails");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drop_unlinks_instance_json_even_when_peer_stalls_mid_handshake() {
+        let dir = fresh_private_dir("stalled_handshake_unlink");
+        let path = instance_file_path(&dir);
+        let guard = PrimaryInstanceGuard::start_with_handler(&dir, |_| {}).expect("start primary");
+        let port = guard.port();
+
+        let mut peer = LoopbackStream::connect(port, Duration::from_secs(1)).expect("connect peer");
+        let _ = peer.write_all(b"{\"client_nonce\":\"ab");
+        let _ = peer.flush();
+        std::thread::sleep(Duration::from_millis(30));
+
+        let started = Instant::now();
+        drop(guard);
+        let elapsed = started.elapsed();
+        drop(peer);
+
+        assert!(elapsed < Duration::from_millis(500), "drop must finish within shutdown wait (elapsed={elapsed:?})");
+        assert!(!path.exists(), "drop must reliably join listener and unlink instance.json");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

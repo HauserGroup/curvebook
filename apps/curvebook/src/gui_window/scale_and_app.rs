@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use curvebook_text::TrueTypeFont;
 use eframe::egui;
 
+use super::lifecycle::NativeDesktopGuards;
 use super::{CleanupHook, CurveBookNativeApp};
 use crate::desktop_host::{DesktopHostRuntime, DesktopWindowId};
 use crate::live_control::LiveControlChannel;
@@ -54,13 +55,6 @@ pub fn install_desktop_font_definitions_for_locale(ctx: &egui::Context, extra_tt
 /// `ALIGNED_NUMERAL_FONT_FAMILY` metadata) into `ctx`.
 pub fn install_desktop_font_definitions(ctx: &egui::Context, extra_ttf: Option<&[u8]>) {
     install_desktop_font_definitions_for_locale(ctx, extra_ttf, "en");
-}
-
-impl Drop for CurveBookNativeApp {
-    fn drop(&mut self) {
-        self.drain_pending_control_on_exit();
-        let _ = self.runtime.close_clean_windows_force();
-    }
 }
 
 impl eframe::App for CurveBookNativeApp {
@@ -898,6 +892,9 @@ impl super::CurveBookNativeApp {
             );
             if failed == 0 && unrecovered_dirty == 0 {
                 self.graphics.device_lost_recovered = true;
+                if let Some(flag) = self.graphics.device_lost_recovered_flag.as_ref() {
+                    flag.store(true, Ordering::Release);
+                }
             }
             self.graphics.graphics_device_notice = Some(curvebook_ui_egui::StatusNotice::new(
                 curvebook_ui_egui::NoticeSeverity::Error,
@@ -950,11 +947,37 @@ pub fn run_native_desktop_with_control(
 /// # Errors
 /// Returns an error if no open window is present or `eframe` window startup fails.
 pub fn run_native_desktop_with_control_and_presentation(
+    runtime: DesktopHostRuntime,
+    extra_ttf: Option<Vec<u8>>,
+    on_exit_cleanup: CleanupHook,
+    control: Option<LiveControlChannel>,
+    presentation: crate::presentation::PresentationConfig,
+) -> Result<(), NativeDesktopLaunchError> {
+    run_native_desktop_with_guards(runtime, extra_ttf, on_exit_cleanup, control, presentation, NativeDesktopGuards::default())
+}
+
+/// Ordered guard bundle held inside the `eframe` app creator closure until moved into
+/// [`CurveBookNativeApp`]. Field declaration order guarantees `single_instance` drops FIRST if
+/// `eframe::run_native` fails before constructing the app (before any blocking error dialog).
+struct PendingLaunchGuards {
+    single_instance: Option<crate::single_instance::PrimaryInstanceGuard>,
+    first_frame_guard: Option<super::gpu_startup::FirstFrameHangGuard>,
+    live_control_server: Option<Box<dyn std::any::Any + Send>>,
+}
+
+/// Launch the interactive native desktop window while taking ownership of pre-launch host guards
+/// (`single_instance`, `live_control_server`) so macOS Dock › Quit (`eframe::App::on_exit`) and
+/// pre-window graphics initialization failures tear them down in strict order.
+///
+/// # Errors
+/// Returns an error if no open window is present or `eframe` window startup fails.
+pub fn run_native_desktop_with_guards(
     mut runtime: DesktopHostRuntime,
     extra_ttf: Option<Vec<u8>>,
     on_exit_cleanup: CleanupHook,
     control: Option<LiveControlChannel>,
     presentation: crate::presentation::PresentationConfig,
+    guards: NativeDesktopGuards,
 ) -> Result<(), NativeDesktopLaunchError> {
     let interactive_dialogs = control.is_none() && should_show_native_error_dialog();
     if control.is_none() {
@@ -1003,10 +1026,18 @@ pub fn run_native_desktop_with_control_and_presentation(
         crate::startup_log::log_line("wgpu.config", "macos fallback active: switching eframe renderer to Glow (OpenGL)");
     }
 
+    let lease_keepalive = pending_runtime.lease_keepalive_registry();
     let (hang_watchdog, prior_hang_notice) = if let Some(data_dir) = crate::startup_log::log_dir() {
         let logs_dir = data_dir.join("logs");
         let prior = crate::hang_watch::inspect_and_rotate_stale_hang_reports(&logs_dir, std::process::id());
-        let watchdog = crate::hang_watch::HangWatchdog::spawn(crate::hang_watch::global_hang_beacon(), logs_dir);
+        let watchdog = crate::hang_watch::HangWatchdog::spawn_with_periodic_tick(
+            crate::hang_watch::global_hang_beacon(),
+            logs_dir,
+            crate::desktop_host::DEFAULT_IDLE_LEASE_RENEW_INTERVAL,
+            move || {
+                let _ = lease_keepalive.renew_all(crate::desktop_host::current_epoch_ms());
+            },
+        );
         (watchdog, prior)
     } else {
         (None, None)
@@ -1017,6 +1048,10 @@ pub fn run_native_desktop_with_control_and_presentation(
     let window_hidden = Arc::new(AtomicBool::new(false));
     let first_frame_guard =
         super::gpu_startup::FirstFrameHangGuard::spawn(Arc::clone(&gpu_sentinel), Arc::clone(&first_frame_seq), Arc::clone(&window_hidden));
+    let pending_guards =
+        PendingLaunchGuards { single_instance: guards.single_instance, first_frame_guard, live_control_server: guards.live_control_server };
+    let device_lost_recovered_flag = Arc::new(AtomicBool::new(false));
+    let app_device_lost_flag = Arc::clone(&device_lost_recovered_flag);
     let app_sentinel = Arc::clone(&gpu_sentinel);
     let app_first_frame_seq = Arc::clone(&first_frame_seq);
     let app_window_hidden = Arc::clone(&window_hidden);
@@ -1025,6 +1060,7 @@ pub fn run_native_desktop_with_control_and_presentation(
         "CurveBook",
         native_options,
         Box::new(move |cc| {
+            let PendingLaunchGuards { single_instance, first_frame_guard, live_control_server } = pending_guards;
             if let Ok(mut guard) = surface_repaint_ctx.lock() {
                 *guard = Some(cc.egui_ctx.clone());
             }
@@ -1051,8 +1087,12 @@ pub fn run_native_desktop_with_control_and_presentation(
             let mut app = CurveBookNativeApp::new(runtime, primary_window_id, Some(on_exit_cleanup))
                 .with_device_lost_slot(pending_device_lost, interactive_dialogs)
                 .with_uncaptured_gpu_error_slot(pending_uncaptured_error)
+                .with_device_lost_recovered_flag(app_device_lost_flag)
                 .with_gpu_startup_sentinel(app_sentinel)
                 .with_first_frame_trackers(app_first_frame_seq, app_window_hidden)
+                .with_single_instance_guard(single_instance)
+                .with_first_frame_guard(first_frame_guard)
+                .with_live_control_guards(live_control_server)
                 .with_hang_watchdog(hang_watchdog, prior_hang_notice)
                 .with_interactive_accesskit_gating(true)
                 .with_async_background_tasks(true);
@@ -1075,10 +1115,14 @@ pub fn run_native_desktop_with_control_and_presentation(
             Ok(Box::new(app))
         }),
     );
-    drop(first_frame_guard);
+    // Note: `pending_guards` (including `single_instance`) has already been dropped either inside
+    // `CurveBookNativeApp::finish_exit` / `Drop` or when `eframe::run_native` dropped the creator
+    // closure on failure — before `show_native_graphics_error_dialog` below.
     match run_result {
         Ok(()) => {
-            gpu_sentinel.disarm_on_clean_exit();
+            if !device_lost_recovered_flag.load(Ordering::Acquire) {
+                gpu_sentinel.disarm_on_clean_exit();
+            }
             Ok(())
         }
         Err(err) => {

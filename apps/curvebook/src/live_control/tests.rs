@@ -1105,3 +1105,47 @@ fn live_ui_screenshot_and_inspect_enforce_strict_params_and_preserve_flat_viewpo
 
     Ok(())
 }
+
+#[test]
+fn live_control_stop_shuts_down_stalled_active_tcp_clients_promptly() -> Result<(), Box<dyn std::error::Error>> {
+    let Some((listener, addr)) = probe_loopback_listener()? else {
+        return Ok(());
+    };
+    listener.set_nonblocking(true)?;
+    let auth = ControlAuth::from_token("stop-stalled-client-secret")?;
+    let (bridge, _channel) = LiveControlBridge::new(auth);
+    let client_entered = Arc::new(AtomicBool::new(false));
+    let client_entered_bg = Arc::clone(&client_entered);
+
+    let mut guard = spawn_live_control_accept_loop_with_reject(
+        bridge.clone(),
+        move || listener.accept().map(|(s, _)| s),
+        move |mut stream: TcpStream, _b: &LiveControlBridge| {
+            stream.set_nonblocking(false)?;
+            // Simulate a long blocking read/write timeout (e.g. CONTROL_CLIENT_IDLE_TIMEOUT = 2s+).
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+            client_entered_bg.store(true, Ordering::Release);
+            let mut buf = [0u8; 16];
+            let _ = stream.read(&mut buf);
+            Ok(())
+        },
+        |_busy| {},
+    )?;
+
+    let stalled_peer = TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
+    let enter_deadline = Instant::now() + Duration::from_secs(2);
+    while !client_entered.load(Ordering::Acquire) && Instant::now() < enter_deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(client_entered.load(Ordering::Acquire), "stalled client must have entered handler");
+
+    let stop_started = Instant::now();
+    guard.stop();
+    let elapsed = stop_started.elapsed();
+    drop(stalled_peer);
+
+    assert!(elapsed < Duration::from_millis(1200), "LiveControlServerGuard::stop must shut down stalled TCP clients promptly (elapsed={elapsed:?})");
+    assert_eq!(guard.active_client_count(), 0, "stalled client thread must exit after socket shutdown");
+    Ok(())
+}

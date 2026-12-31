@@ -7,6 +7,7 @@
 //! `instance-*`.
 
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use curvebook_doc::ProjectDocument;
 use curvebook_engine::Session;
@@ -27,10 +28,19 @@ pub(super) const KEPT_WORK_META_FILE_NAME: &str = "kept_work.json";
 const CURRENT_KEPT_WORK_META_VERSION: u32 = 1;
 const MAX_KEPT_WORK_META_BYTES: usize = 64 * 1024;
 const EVICTION_LOCK_FILE_NAME: &str = ".curvebook.lock.evict";
+/// Fallback TTL for corrupt/unparseable `.curvebook.lock.evict` files (matches `EVICTION_LOCK_TTL_MS`
+/// in `curvebook-format`: 5 seconds), so fresh partial writes fail closed while abandoned corrupt
+/// guards expire instead of trapping a recovery folder forever.
+const EVICTION_LOCK_FALLBACK_TTL_MS: u64 = 5_000;
 /// Item identifier of work kept in the recovery root itself (window 1 of the normal app).
 const PRIMARY_ITEM_ID: &str = "primary";
 const SNAPSHOT_META_FILE_NAME: &str = "snapshot.meta.json";
 const SNAPSHOT_PENDING_META_FILE_NAME: &str = "snapshot.pending.meta.json";
+
+/// Maximum number of kept-recovery child workspaces retained automatically across launches.
+pub const MAX_KEPT_RECOVERY_ENTRIES: usize = 32;
+/// Maximum age (30 days) before an abandoned kept-recovery child workspace expires automatically.
+pub const MAX_KEPT_RECOVERY_AGE_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct KeptRecoveryMetadata {
@@ -155,6 +165,11 @@ fn read_kept_recovery_metadata(dir: &Path) -> Option<KeptRecoveryMetadata> {
     if parsed.format_version == CURRENT_KEPT_WORK_META_VERSION { Some(parsed) } else { None }
 }
 
+fn file_mtime_epoch_ms(meta: &std::fs::Metadata) -> Option<u64> {
+    let dur = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some(u64::try_from(dur.as_millis()).unwrap_or(u64::MAX))
+}
+
 fn has_live_eviction_lock(dir: &Path, now_epoch_ms: u64) -> bool {
     let evict_path = dir.join(EVICTION_LOCK_FILE_NAME);
     let meta = match std::fs::symlink_metadata(&evict_path) {
@@ -165,8 +180,12 @@ fn has_live_eviction_lock(dir: &Path, now_epoch_ms: u64) -> bool {
     if meta.file_type().is_symlink() || !meta.is_file() {
         return true;
     }
-    let Ok(Some(bytes)) = curvebook_platform::fs::read_regular_file_bytes_if_exists(&evict_path, MAX_KEPT_WORK_META_BYTES) else {
-        return true;
+    let fallback_live_by_mtime =
+        || file_mtime_epoch_ms(&meta).is_none_or(|mtime_ms| now_epoch_ms < mtime_ms.saturating_add(EVICTION_LOCK_FALLBACK_TTL_MS));
+    let bytes = match curvebook_platform::fs::read_regular_file_bytes_if_exists(&evict_path, MAX_KEPT_WORK_META_BYTES) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return false,
+        Err(_) => return fallback_live_by_mtime(),
     };
     match serde_json::from_slice::<EvictionLockProbe>(&bytes) {
         Ok(existing) => {
@@ -174,7 +193,7 @@ fn has_live_eviction_lock(dir: &Path, now_epoch_ms: u64) -> bool {
                 && !is_dead_same_host_owner(&existing.owner_id, existing.host_id.as_deref())
                 && now_epoch_ms < existing.acquired_wall_ms.saturating_add(existing.ttl_ms)
         }
-        Err(_) => true,
+        Err(_) => fallback_live_by_mtime(),
     }
 }
 
@@ -320,6 +339,73 @@ pub fn scan_kept_recovery_work_with(
         .collect()
 }
 
+fn is_orphaned_recovery_temp_name(name: &str) -> bool {
+    name.starts_with('.') && (name.contains(".tmp.") || name.ends_with(".tmp"))
+}
+
+fn kept_entry_timestamp_ms(dir: &Path) -> u64 {
+    if let Some(meta) = read_kept_recovery_metadata(dir)
+        && meta.saved_epoch_ms > 0
+    {
+        return meta.saved_epoch_ms;
+    }
+    std::fs::symlink_metadata(dir.join(SNAPSHOT_FILE_NAME)).ok().and_then(|meta| file_mtime_epoch_ms(&meta)).unwrap_or(0)
+}
+
+/// Prune expired (`age >= MAX_KEPT_RECOVERY_AGE_MS`) or excess (oldest beyond
+/// `MAX_KEPT_RECOVERY_ENTRIES`) closed kept-recovery child directories under `recovery_root`.
+///
+/// Never touches `recovery_root` itself (`primary`), open directories, live peers, active leases,
+/// unrecovered crashes, or snapshots created by newer CurveBook schema versions.
+#[must_use]
+pub fn prune_kept_recovery_work(recovery_root: &Path, open_dirs: &[PathBuf], now_epoch_ms: u64) -> usize {
+    prune_kept_recovery_work_with(
+        recovery_root,
+        open_dirs,
+        now_epoch_ms,
+        std::process::id(),
+        &curvebook_platform::fs::is_pid_alive,
+        MAX_KEPT_RECOVERY_ENTRIES,
+        MAX_KEPT_RECOVERY_AGE_MS,
+    )
+}
+
+/// Like [`prune_kept_recovery_work`], with explicit `current_pid`, `pid_alive` probe, count cap,
+/// and age ceiling for deterministic unit testing.
+#[must_use]
+pub fn prune_kept_recovery_work_with(
+    recovery_root: &Path,
+    open_dirs: &[PathBuf],
+    now_epoch_ms: u64,
+    current_pid: u32,
+    pid_alive: &dyn Fn(u32) -> Option<bool>,
+    max_entries: usize,
+    max_age_ms: u64,
+) -> usize {
+    let entries = scan_kept_recovery_work_with(recovery_root, open_dirs, now_epoch_ms, current_pid, pid_alive);
+    let mut eligible: Vec<(u64, String, PathBuf)> = entries
+        .into_iter()
+        .filter(|entry| entry.id != PRIMARY_ITEM_ID && !entry.newer_version && entry.dir != recovery_root)
+        .map(|entry| (kept_entry_timestamp_ms(&entry.dir), entry.id, entry.dir))
+        .collect();
+    // Sort newest-first so the newest `max_entries` items are retained.
+    eligible.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+
+    let mut kept = 0usize;
+    let mut removed = 0usize;
+    for (ts_ms, _id, dir) in eligible {
+        let expired = max_age_ms > 0 && ts_ms > 0 && now_epoch_ms.saturating_sub(ts_ms) >= max_age_ms;
+        if expired || kept >= max_entries {
+            if remove_known_kept_recovery_dir_safely(recovery_root, &dir).is_ok() {
+                removed = removed.saturating_add(1);
+            }
+        } else {
+            kept = kept.saturating_add(1);
+        }
+    }
+    removed
+}
+
 fn remove_known_kept_recovery_dir_safely(root: &Path, dir: &Path) -> Result<(), DesktopHostError> {
     let is_root = dir == root;
     let is_window_dir = dir.parent() == Some(root) && dir.file_name().and_then(|n| n.to_str()).is_some_and(is_isolated_journal_dir_name);
@@ -333,12 +419,30 @@ fn remove_known_kept_recovery_dir_safely(root: &Path, dir: &Path) -> Result<(), 
     if !is_regular_non_symlink_dir(dir) {
         return Err(DesktopHostError::RecoveryJournal(format!("refusing to discard non-directory or symlink recovery path `{}`", dir.display())));
     }
-    for file_name in
-        [SNAPSHOT_FILE_NAME, KEPT_WORK_META_FILE_NAME, SNAPSHOT_META_FILE_NAME, SNAPSHOT_PENDING_META_FILE_NAME, curvebook_format::JOURNAL_FILE_NAME]
-    {
+    for file_name in [
+        SNAPSHOT_FILE_NAME,
+        KEPT_WORK_META_FILE_NAME,
+        SNAPSHOT_META_FILE_NAME,
+        SNAPSHOT_PENDING_META_FILE_NAME,
+        curvebook_format::JOURNAL_FILE_NAME,
+        EVICTION_LOCK_FILE_NAME,
+    ] {
         let candidate = dir.join(file_name);
         if is_regular_non_symlink_file(&candidate) {
             std::fs::remove_file(&candidate).map_err(|err| DesktopHostError::io(format!("failed to remove `{}`", candidate.display()), err))?;
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let os_name = entry.file_name();
+            if let Some(name) = os_name.to_str()
+                && is_orphaned_recovery_temp_name(name)
+            {
+                let candidate = entry.path();
+                if is_regular_non_symlink_file(&candidate) {
+                    let _ = std::fs::remove_file(&candidate);
+                }
+            }
         }
     }
     // Best-effort remove the now-empty window directory; leave intact if unexpected files remain.
@@ -379,6 +483,15 @@ impl DesktopHostRuntime {
             return Vec::new();
         };
         let open_dirs: Vec<PathBuf> = self.windows.values().filter_map(|win| win.recovery_dir.clone()).collect();
+        let _ = prune_kept_recovery_work_with(
+            &root,
+            &open_dirs,
+            now_epoch_ms,
+            current_pid,
+            pid_alive,
+            MAX_KEPT_RECOVERY_ENTRIES,
+            MAX_KEPT_RECOVERY_AGE_MS,
+        );
         let found = scan_kept_recovery_work_with(&root, &open_dirs, now_epoch_ms, current_pid, pid_alive);
         self.kept_recovery_work = found.clone();
         if !found.is_empty()
@@ -531,6 +644,96 @@ mod tests {
         assert!(!found.iter().any(|e| e.dir == bad_wal_dir), "unreadable/non-regular ops.journal must fail closed and never be offered: {found:?}");
         assert!(!found.iter().any(|e| e.dir == bad_evict_dir), "unparseable .curvebook.lock.evict must fail closed and never be offered: {found:?}");
         assert!(bad_wal_dir.join(SNAPSHOT_FILE_NAME).is_file() && bad_evict_dir.join(SNAPSHOT_FILE_NAME).is_file());
+
+        // Once EVICTION_LOCK_FALLBACK_TTL_MS has elapsed, the stale corrupt eviction lock no longer
+        // permanently traps `bad_evict_dir`.
+        let after_ttl = now_ms.saturating_add(EVICTION_LOCK_FALLBACK_TTL_MS + 1_000);
+        let found_after_ttl = scan_kept_recovery_work_with(&dir, &[], after_ttl, std::process::id(), &|_| Some(false));
+        assert!(
+            found_after_ttl.iter().any(|e| e.dir == bad_evict_dir),
+            "expired corrupt .curvebook.lock.evict must become reclaimable after TTL fallback: {found_after_ttl:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn remove_known_kept_recovery_dir_cleans_stale_evict_and_orphaned_tmp_files() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("cb-kept-clean-tmp-{}-{}", std::process::id(), current_epoch_ms()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let child = dir.join("win-9");
+        std::fs::create_dir_all(&child)?;
+        std::fs::write(child.join(SNAPSHOT_FILE_NAME), b"snap")?;
+        std::fs::write(child.join(EVICTION_LOCK_FILE_NAME), b"{stale")?;
+        std::fs::write(child.join(".snapshot.curvebook.tmp.99999.1"), b"orphan-tmp")?;
+        std::fs::write(child.join(".kept_work.json.tmp.99999.2"), b"orphan-meta-tmp")?;
+
+        remove_known_kept_recovery_dir_safely(&dir, &child)?;
+        assert!(!child.exists(), "discarding kept recovery dir must remove stale evict lock, orphaned .tmp.* files, and empty dir");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn prune_kept_recovery_work_enforces_count_cap_age_expiry_and_preserves_newer_version_and_primary() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("cb-kept-retention-{}-{}", std::process::id(), current_epoch_ms()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+
+        let mut session = Session::new();
+        session.execute("sheet.createData", serde_json::json!({ "sheet_id": "s1", "title": "S1" }))?;
+        let valid_snap = curvebook_format::save_recovery_snapshot_bytes(session.document())?;
+
+        let now_ms = current_epoch_ms();
+        let write_entry = |folder: &Path, saved_epoch_ms: u64, snap_bytes: &[u8]| -> Result<(), Box<dyn std::error::Error>> {
+            std::fs::create_dir_all(folder)?;
+            std::fs::write(folder.join(SNAPSHOT_FILE_NAME), snap_bytes)?;
+            let meta = KeptRecoveryMetadata {
+                format_version: CURRENT_KEPT_WORK_META_VERSION,
+                owner_id: String::from("curvebook-pid-999999-win-1"),
+                pid: 999_999,
+                host_id: None,
+                saved_epoch_ms,
+                title: String::from("Work"),
+                source_file_path: None,
+                sheet_count: 1,
+            };
+            std::fs::write(folder.join(KEPT_WORK_META_FILE_NAME), serde_json::to_vec(&meta)?)?;
+            Ok(())
+        };
+
+        // Primary kept work (even old) is preserved.
+        write_entry(&dir, now_ms.saturating_sub(MAX_KEPT_RECOVERY_AGE_MS + 10_000), &valid_snap)?;
+
+        // Newer-version child snapshot (even old) is preserved.
+        let newer = curvebook_doc::CURRENT_SCHEMA_VERSION + 1;
+        let mut archive = curvebook_format::ZipWriter::new();
+        archive.add_file("manifest.json", format!(r#"{{"schema_version":{newer}}}"#).into_bytes())?;
+        archive.add_file("document.json", format!(r#"{{"schema_version":{newer},"title":"Future"}}"#).into_bytes())?;
+        let newer_bytes = archive.finish()?;
+        let newer_dir = dir.join("win-future");
+        write_entry(&newer_dir, now_ms.saturating_sub(MAX_KEPT_RECOVERY_AGE_MS + 10_000), &newer_bytes)?;
+
+        // 1 expired old child + 4 recent children with max_entries = 2 -> keeps only 2 newest recent children.
+        let expired_dir = dir.join("instance-999999-s1-win-1");
+        write_entry(&expired_dir, now_ms.saturating_sub(MAX_KEPT_RECOVERY_AGE_MS + 5_000), &valid_snap)?;
+        let recent_dirs: Vec<PathBuf> = (1_u64..=4_u64)
+            .map(|i| {
+                let p = dir.join(format!("instance-999999-s{}-win-1", i + 10));
+                write_entry(&p, now_ms.saturating_sub((5 - i) * 1_000), &valid_snap).expect("write recent");
+                p
+            })
+            .collect();
+
+        let pruned = prune_kept_recovery_work_with(&dir, &[], now_ms, std::process::id(), &|_| Some(false), 2, MAX_KEPT_RECOVERY_AGE_MS);
+        assert_eq!(pruned, 3, "expected 1 expired + 2 oldest excess children pruned");
+        assert!(dir.join(SNAPSHOT_FILE_NAME).is_file(), "primary kept work must not be auto-pruned");
+        assert!(newer_dir.join(SNAPSHOT_FILE_NAME).is_file(), "newer-version kept work must never be auto-pruned");
+        assert!(!expired_dir.exists(), "expired abandoned child must be pruned");
+        assert!(!recent_dirs[0].exists() && !recent_dirs[1].exists(), "oldest excess children beyond max_entries must be pruned");
+        assert!(recent_dirs[2].is_dir() && recent_dirs[3].is_dir(), "newest 2 children must be retained");
 
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())

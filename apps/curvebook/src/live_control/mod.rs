@@ -8,9 +8,12 @@ mod ui_dispatch;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, SyncView, mpsc};
 use std::time::{Duration, Instant};
+
+use curvebook_platform::sync::Mutex;
 
 pub use curvebook_ui_egui::control_io::{
     CONTROL_LINE_READ_DEADLINE, ControlLineReadStatus as LiveReadStatus, MAX_PRE_AUTH_CONTROL_LINE_BYTES, read_bounded_control_line_with_deadlines,
@@ -29,8 +32,9 @@ pub(crate) use transport::is_fatal_unix_accept_errno;
 #[cfg(test)]
 use transport::{promote_current_live_control_slot, serve_live_control_io_with_slot};
 pub use transport::{
-    serve_live_control_io, spawn_live_control_accept_loop, spawn_live_control_accept_loop_with_reject, write_busy_control_error,
-    write_oversized_control_error, write_oversized_control_error_with_limit,
+    serve_live_control_io, spawn_live_control_accept_loop, spawn_live_control_accept_loop_with_reject,
+    spawn_live_control_accept_loop_with_reject_and_on_exit, write_busy_control_error, write_oversized_control_error,
+    write_oversized_control_error_with_limit,
 };
 #[cfg(test)]
 pub(crate) use ui_dispatch::finalize_live_screenshot_payload_with_limit;
@@ -50,10 +54,16 @@ pub(crate) struct LiveScreenshotPayloadInput<'a> {
 /// Hard bound on concurrent authenticated live-window control client connections (`RV-10`).
 pub const MAX_CONCURRENT_CONTROL_CLIENTS: usize = MAX_AUTHENTICATED_CONTROL_CLIENTS;
 
-const CLIENT_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+/// Graceful wait for active client threads to flush in-flight replies (such as `app.quit`) before
+/// forcibly shutting down any remaining stalled client sockets.
+const CLIENT_GRACEFUL_DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
+/// Additional bounded wait after shutting down stalled client sockets.
+const CLIENT_FORCE_DRAIN_TIMEOUT: Duration = Duration::from_millis(300);
 /// Maximum wall-clock wait for an authenticated live-control request to enter the UI queue
 /// while the queue is saturated (separate from waiting for long-running replies).
 pub(super) const AUTHENTICATED_SEND_DEADLINE: Duration = Duration::from_secs(2);
+
+pub(super) type ClientShutdownHookMap = Arc<Mutex<BTreeMap<u64, Box<dyn FnOnce() + Send>>>>;
 
 /// RAII guard that stops and joins the live-window control accept thread (and drains active client
 /// response flushes up to a bounded timeout) on drop.
@@ -62,6 +72,7 @@ pub struct LiveControlServerGuard {
     accept_thread: Option<std::thread::JoinHandle<()>>,
     active_clients: Arc<AtomicUsize>,
     drain_rx: SyncView<mpsc::Receiver<()>>,
+    active_shutdown_hooks: ClientShutdownHookMap,
 }
 
 impl LiveControlServerGuard {
@@ -69,22 +80,29 @@ impl LiveControlServerGuard {
     #[must_use]
     pub fn new(shutdown: Arc<AtomicBool>, accept_thread: std::thread::JoinHandle<()>) -> Self {
         let (_tx, rx) = mpsc::channel();
-        Self { shutdown, accept_thread: Some(accept_thread), active_clients: Arc::new(AtomicUsize::new(0)), drain_rx: SyncView::new(rx) }
+        Self {
+            shutdown,
+            accept_thread: Some(accept_thread),
+            active_clients: Arc::new(AtomicUsize::new(0)),
+            drain_rx: SyncView::new(rx),
+            active_shutdown_hooks: Arc::new(Mutex::named("live_control.active_shutdown_hooks", BTreeMap::new())),
+        }
     }
 
-    pub(super) fn with_client_tracking(mut self, active_clients: Arc<AtomicUsize>, drain_rx: mpsc::Receiver<()>) -> Self {
+    pub(super) fn with_client_tracking(
+        mut self,
+        active_clients: Arc<AtomicUsize>,
+        drain_rx: mpsc::Receiver<()>,
+        active_shutdown_hooks: ClientShutdownHookMap,
+    ) -> Self {
         self.active_clients = active_clients;
         self.drain_rx = SyncView::new(drain_rx);
+        self.active_shutdown_hooks = active_shutdown_hooks;
         self
     }
 
-    /// Signal shutdown, join the accept thread, and wait (bounded) for active client handlers to flush replies.
-    pub fn stop(&mut self) {
-        self.shutdown.store(true, Ordering::Release);
-        if let Some(handle) = self.accept_thread.take() {
-            let _ = handle.join();
-        }
-        let deadline = Instant::now() + CLIENT_DRAIN_TIMEOUT;
+    fn wait_for_active_clients(&mut self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
         let rx = self.drain_rx.as_mut();
         while self.active_clients.load(Ordering::Acquire) > 0 {
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
@@ -96,6 +114,31 @@ impl LiveControlServerGuard {
             if rx.recv_timeout(remaining).is_err() {
                 break;
             }
+        }
+    }
+
+    fn shutdown_remaining_clients(&self) {
+        let hooks: Vec<Box<dyn FnOnce() + Send>> = match self.active_shutdown_hooks.lock() {
+            Ok(mut map) => std::mem::take(&mut *map).into_values().collect(),
+            Err(_) => Vec::new(),
+        };
+        for hook in hooks {
+            hook();
+        }
+    }
+
+    /// Signal shutdown, join the accept thread, wait briefly for in-flight replies to flush,
+    /// then forcibly shut down any stalled active client sockets so teardown never stalls for
+    /// `CONTROL_CLIENT_IDLE_TIMEOUT`.
+    pub fn stop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        if let Some(handle) = self.accept_thread.take() {
+            let _ = handle.join();
+        }
+        self.wait_for_active_clients(CLIENT_GRACEFUL_DRAIN_TIMEOUT);
+        if self.active_clients.load(Ordering::Acquire) > 0 {
+            self.shutdown_remaining_clients();
+            self.wait_for_active_clients(CLIENT_FORCE_DRAIN_TIMEOUT);
         }
     }
 

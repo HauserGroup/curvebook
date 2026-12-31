@@ -32,6 +32,7 @@ mod compositor_gpu;
 mod file_dialog_adapter;
 mod gpu_startup;
 mod intent_dispatch;
+mod lifecycle;
 mod scale_and_app;
 pub mod screen_density;
 mod window_switcher;
@@ -48,6 +49,8 @@ use gpu_startup::{
     CURRENT_GPU_STARTUP_STATE_VERSION, GPU_STARTUP_STATE_FILE, GpuFallbackRung, GpuStartupLoadOutcome, GpuStartupSentinel, GpuStartupState,
     load_gpu_startup_state, plan_gpu_startup, resolve_wgpu_backends, resolve_windows_wgpu_backends,
 };
+pub use lifecycle::NativeDesktopGuards;
+pub(crate) use lifecycle::NativeLifecycleState;
 #[cfg(test)]
 pub(crate) use scale_and_app::configure_native_viewport_builder;
 #[cfg(test)]
@@ -59,7 +62,7 @@ use scale_and_app::{
 };
 pub use scale_and_app::{
     NativeDesktopLaunchError, build_egui_font_definitions, install_desktop_font_definitions, run_native_desktop, run_native_desktop_with_control,
-    run_native_desktop_with_control_and_presentation,
+    run_native_desktop_with_control_and_presentation, run_native_desktop_with_guards,
 };
 
 type CleanupHook = Box<dyn FnOnce(&mut DesktopHostRuntime) -> Result<(), String>>;
@@ -69,7 +72,7 @@ pub use crate::live_control::{LiveControlChannel, LiveControlPostHook, LiveContr
 
 /// Interactive `eframe::App` wrapping a [`DesktopHostRuntime`] session.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum PendingPostSaveAction {
+pub(super) enum PendingPostSaveAction {
     CloseWindow { quit_in_progress: bool },
     UnsavedPrompt(curvebook_ui_egui::egui_shell::app_modals::UnsavedChangesPromptContext),
 }
@@ -94,17 +97,6 @@ pub(crate) struct NativeFrameState {
     pub(super) last_non_toast_focus_id: Option<egui::Id>,
     pub(super) interactive_accesskit_gating: bool,
     pub(super) bg_inline_edit_snapshot: Option<background_task::BackgroundInlineEditSnapshot>,
-}
-
-/// Window close/quit confirmation, exit cleanup, and OS open-file queue state.
-pub(crate) struct NativeLifecycleState {
-    pub(crate) close_dialog_open: bool,
-    pub(crate) quit_in_progress: bool,
-    pending_post_save_action: Option<(DesktopWindowId, PendingPostSaveAction)>,
-    pub(crate) close_confirmed: bool,
-    pub(super) on_exit_cleanup: Option<CleanupHook>,
-    pub(super) pending_os_open_files: crate::os_open_file::OsOpenFileQueue,
-    pub(super) hang_watchdog: Option<crate::hang_watch::HangWatchdog>,
 }
 
 /// Live-control RPC channel, synthetic input batches, and deferred intent state.
@@ -134,6 +126,7 @@ pub(crate) struct NativeGraphicsState {
     pub(super) screen_density: screen_density::ScreenDensityTracker,
     pub(super) interactive_graphics_dialogs: bool,
     pub(super) device_lost_recovered: bool,
+    pub(super) device_lost_recovered_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 #[cfg(target_os = "macos")]
@@ -254,15 +247,7 @@ impl CurveBookNativeApp {
             runtime,
             primary_window_id,
             frame: NativeFrameState::default(),
-            lifecycle: NativeLifecycleState {
-                close_dialog_open: false,
-                quit_in_progress: false,
-                pending_post_save_action: None,
-                close_confirmed: false,
-                on_exit_cleanup,
-                pending_os_open_files: crate::os_open_file::OsOpenFileQueue::new(),
-                hang_watchdog: None,
-            },
+            lifecycle: NativeLifecycleState::new(on_exit_cleanup),
             live: NativeLiveControlState::default(),
             graphics: NativeGraphicsState::default(),
             background: background_task::NativeBackgroundTaskState::default(),
@@ -373,6 +358,11 @@ impl CurveBookNativeApp {
                 Some(StatusNotice::new(NoticeSeverity::Warning, msg, None, Some(NoticeKey::Operation(String::from("graphics.compatibility_mode")))));
         }
         self.graphics.gpu_startup_sentinel = Some(sentinel);
+        self
+    }
+
+    pub(super) fn with_device_lost_recovered_flag(mut self, flag: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.graphics.device_lost_recovered_flag = Some(flag);
         self
     }
 
@@ -582,6 +572,7 @@ impl CurveBookNativeApp {
     /// persistence). Called by [`eframe::App::logic`] before `ui()` (and even when minimized).
     pub fn step_logic(&mut self, ctx: &egui::Context) {
         self.frame.frame_seq = self.frame.frame_seq.wrapping_add(1);
+        self.maintain_recovery_journals_throttled();
         self.poll_pending_graphics_errors();
         self.poll_background_task(ctx);
         let _ = self.poll_live_control(ctx);
@@ -772,25 +763,6 @@ impl CurveBookNativeApp {
         }
     }
 
-    /// Run shutdown cleanup, signal any attached live-control server to stop, and close all windows.
-    pub fn finish_exit(&mut self) {
-        self.cancel_active_background_task();
-        crate::os_open_file::clear_os_open_file_repaint_ctx();
-        #[cfg(target_os = "macos")]
-        crate::mac_menu::clear_egui_repaint_event_handler();
-        self.drain_pending_control_on_exit();
-        if let Some(cleanup) = self.lifecycle.on_exit_cleanup.take()
-            && let Err(err) = cleanup(&mut self.runtime)
-        {
-            eprintln!("curvebook shutdown cleanup warning: {err}");
-        }
-        if self.graphics.device_lost_recovered {
-            let _ = self.runtime.close_clean_windows_force();
-        } else {
-            let _ = self.runtime.close_all_force();
-        }
-    }
-
     pub(crate) fn active_window_id(&self) -> DesktopWindowId {
         self.runtime.focused_window_id().unwrap_or(self.primary_window_id)
     }
@@ -839,16 +811,22 @@ impl CurveBookNativeApp {
         if !matches!(outcome.close_disposition, Some(CloseDisposition::Closed)) {
             return;
         }
+        if let Some(closed_id) = outcome.window_id {
+            self.cancel_background_tasks_for_window(closed_id);
+        }
+        self.cancel_orphaned_background_tasks();
         self.lifecycle.close_dialog_open = false;
         if self.runtime.window_count() > 0 && self.lifecycle.quit_in_progress {
             match self.runtime.request_app_quit(None, false) {
                 Ok(next_outcome) => {
+                    self.cancel_orphaned_background_tasks();
                     if let Some(CloseDisposition::PromptUnsaved { window_id, .. }) = next_outcome.close_disposition {
                         self.focus_and_prompt_unsaved(ctx, window_id);
                         return;
                     }
                 }
                 Err(err) => {
+                    self.cancel_orphaned_background_tasks();
                     self.lifecycle.quit_in_progress = false;
                     let active_id = self.active_window_id();
                     self.set_window_notice(active_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("app.quit"))));

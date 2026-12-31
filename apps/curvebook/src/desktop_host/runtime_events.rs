@@ -27,13 +27,13 @@ use super::file_ops::{
     drop_import_mode_command_for_path, interchange_import_command_for_extension, is_unpacked_project_target, open_import_mode_prompt_if_needed,
     session_from_loaded_project,
 };
-use super::kept_recovery::dir_snapshot_holds_work;
+use super::kept_recovery::{dir_snapshot_holds_work, remove_kept_recovery_metadata_best_effort};
 use super::recovery::{
     BoxedJournalBackend, DEFAULT_RECOVERY_LOCK_TTL_MS, SeededJournalOpenSpec, abort_journal_lease_best_effort, allocate_fresh_isolated_journal_dir,
-    claim_isolated_journal_dir, clean_native_archive_path, current_epoch_ms, dir_has_active_lease, dir_has_unrecovered_crash,
-    format_concurrent_open_notice, format_recovery_failure_warning, is_recovery_lease_contention_message, maybe_renew_journal_lease_periodically,
-    open_dir_with_policy_safe_recovery, open_fresh_journal_for_seeded_session_with_options, open_or_isolate_recovery_dir, paths_contain_equivalent,
-    paths_equal, recovery_owner_for_window, session_has_document,
+    claim_isolated_journal_dir, clean_native_archive_path, cleanup_isolated_instance_dir_best_effort, current_epoch_ms, dir_has_active_lease,
+    dir_has_unrecovered_crash, format_concurrent_open_notice, format_recovery_failure_warning, is_recovery_lease_contention_message,
+    maybe_renew_journal_lease_periodically, open_dir_with_policy_safe_recovery, open_fresh_journal_for_seeded_session_with_options,
+    open_or_isolate_recovery_dir, paths_contain_equivalent, paths_equal, prune_empty_recovery_dirs, recovery_owner_for_window, session_has_document,
 };
 use super::runtime::{CachedActiveLease, CachedConcurrentLeaseScan, DesktopHostRuntime, DirStamp, LockFileStamp};
 use super::session::{DesktopWindowSession, configure_app_overrides, is_pure_ui_command, resolve_path_identity};
@@ -254,7 +254,7 @@ impl DesktopHostRuntime {
                 let journal_dir = self.choose_window_journal_dir(&dir, id, has_doc, now_epoch_ms)?;
                 let owner_id = recovery_owner_for_window(id);
                 if !has_doc {
-                    let opened = open_or_isolate_recovery_dir(
+                    let opened = match open_or_isolate_recovery_dir(
                         &dir,
                         &journal_dir,
                         id,
@@ -262,7 +262,16 @@ impl DesktopHostRuntime {
                         DEFAULT_RECOVERY_LOCK_TTL_MS,
                         now_epoch_ms,
                         &self.config.path_policy,
-                    )?;
+                    ) {
+                        Ok(opened) => opened,
+                        Err(err) => {
+                            cleanup_isolated_instance_dir_best_effort(&journal_dir, Some(&dir));
+                            return Err(err);
+                        }
+                    };
+                    if !paths_equal(&opened.dir, &journal_dir) {
+                        cleanup_isolated_instance_dir_best_effort(&journal_dir, Some(&dir));
+                    }
                     let win_id =
                         self.install_window_session(id, opened.session, viewport, Some((opened.dir, opened.journal, Some(opened.report))))?;
                     if let Some(err) = opened.failed_primary_error
@@ -278,7 +287,7 @@ impl DesktopHostRuntime {
                     return Ok(win_id);
                 }
                 let deferred_seed = allow_archive_byte_reuse && clean_native_archive_path(&session).is_some();
-                let (final_dir, final_journal, seeded_deferred) = open_fresh_journal_for_seeded_session_with_options(
+                let (final_dir, final_journal, seeded_deferred) = match open_fresh_journal_for_seeded_session_with_options(
                     &SeededJournalOpenSpec {
                         root: &dir,
                         candidate_dir: &journal_dir,
@@ -290,7 +299,16 @@ impl DesktopHostRuntime {
                         allow_archive_byte_reuse,
                     },
                     &session,
-                )?;
+                ) {
+                    Ok(opened) => opened,
+                    Err(err) => {
+                        cleanup_isolated_instance_dir_best_effort(&journal_dir, Some(&dir));
+                        return Err(err);
+                    }
+                };
+                if !paths_equal(&final_dir, &journal_dir) {
+                    cleanup_isolated_instance_dir_best_effort(&journal_dir, Some(&dir));
+                }
                 let win_id = self.install_window_session(id, session, viewport, Some((final_dir, final_journal, None)))?;
                 if seeded_deferred && let Ok(win) = self.window_mut(win_id) {
                     win.deferred_journal_seed = true;
@@ -540,8 +558,9 @@ impl DesktopHostRuntime {
             if let Some(cleanup) = self.window_preferences_drop_hook.as_ref() {
                 (cleanup.0)(pref_baseline_id);
             }
-            if let Some((_, journal, _)) = recovery {
+            if let Some((dir, journal, _)) = recovery {
                 abort_journal_lease_best_effort(journal);
+                cleanup_isolated_instance_dir_best_effort(&dir, self.config.recovery_root.as_deref());
             }
             return Err(err);
         }
@@ -549,6 +568,12 @@ impl DesktopHostRuntime {
 
         let (recovery_dir, recovery_journal, recovered_from_crash, recovery_warnings, recovered_cmds) = match recovery {
             Some((dir, journal, report_opt)) => {
+                if report_opt.is_some() {
+                    // Remove stale `kept_work.json` once this window has claimed and reopened the
+                    // recovery folder (both primary auto-reopen and explicit Restore).
+                    remove_kept_recovery_metadata_best_effort(&dir);
+                }
+                self.lease_keepalive.register(dir.clone(), journal.lease().owner_id.clone());
                 let recovered = report_opt.as_ref().is_some_and(|r| {
                     r.recovered_from_stale_lock.is_some()
                         || !r.recovered_commands.is_empty()
@@ -607,6 +632,25 @@ impl DesktopHostRuntime {
         self.record_local_lease_update(id, created_isolated_dir);
         self.refresh_concurrent_open_notice(id);
         Ok(id)
+    }
+
+    /// Perform throttled recovery journal lease renewal and retry pending WAL cleanup across all
+    /// open windows (zero disk I/O unless near the renewal threshold or cleanup is pending).
+    pub fn maintain_recovery_journals(&mut self) {
+        for win in self.windows.values_mut() {
+            win.maintain_recovery_journal();
+        }
+    }
+
+    /// Prune leftover empty non-symlink `win-*`/`instance-*` directories under `recovery_root`,
+    /// excluding all currently open window recovery directories.
+    #[must_use]
+    pub fn prune_empty_recovery_dirs(&self) -> usize {
+        let Some(root) = self.config.recovery_root.as_deref() else {
+            return 0;
+        };
+        let open_dirs: Vec<PathBuf> = self.windows.values().filter_map(|win| win.recovery_dir.clone()).collect();
+        prune_empty_recovery_dirs(root, &open_dirs)
     }
 
     /// Force-close all open windows and finalize any attached crash-recovery journals cleanly.
@@ -730,11 +774,33 @@ impl DesktopHostRuntime {
             });
         }
 
-        let close_res = if let Some(mut removed) = self.windows.remove(&window_id) {
-            if discard_snapshot { removed.discard_journal_on_window_close() } else { removed.close_journal_cleanly() }
-        } else {
-            Ok(())
-        };
+        let recovery_root = self.config.recovery_root.clone();
+        let lease_entry = self.windows.get(&window_id).and_then(|win| {
+            let dir = win.recovery_dir.clone()?;
+            let owner = win.recovery_journal.as_ref()?.lease().owner_id.clone();
+            Some((dir, owner))
+        });
+        if let Some((ref dir, ref owner)) = lease_entry {
+            self.lease_keepalive.unregister(dir, owner);
+        }
+        if let Some(win) = self.windows.get_mut(&window_id) {
+            let close_res = if discard_snapshot {
+                win.discard_journal_on_window_close(recovery_root.as_deref())
+            } else {
+                win.close_journal_cleanly(recovery_root.as_deref())
+            };
+            if let Err(err) = close_res {
+                if let Some((dir, owner)) = lease_entry
+                    && win.recovery_journal.is_some()
+                {
+                    self.lease_keepalive.register(dir, owner);
+                }
+                return Err(err);
+            }
+        }
+        // Only remove the window after journal finalization succeeded so a failed lease check or
+        // snapshot removal never leaves the user staring at a blank window with lost state.
+        let _ = self.windows.remove(&window_id);
         self.concurrent_lease_scan_cache = None;
         if self.focused_window == Some(window_id) {
             self.focused_window = self.windows.keys().next_back().copied();
@@ -744,7 +810,6 @@ impl DesktopHostRuntime {
                 next_win.focused = true;
             }
         }
-        close_res?;
         Ok(DesktopEventOutcome {
             handled: true,
             action: String::from("window.closed"),
