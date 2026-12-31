@@ -15,7 +15,7 @@ use crate::i18n::tr;
 use crate::inspect::ZLayer;
 
 use super::TrailingStudioContext;
-use super::helpers::{StudioButtonSpec, studio_full_button, studio_two_col_row};
+use super::helpers::{StudioButtonSpec, studio_disclosure_button_with_tooltip, studio_full_button, studio_two_col_row};
 
 /// Persistent UI state for the optional Study Design section (transient draft only, never persisted).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -76,6 +76,15 @@ fn slot_label(slot: StudyRoleSlot) -> &'static str {
     }
 }
 
+fn slot_row_label(slot: StudyRoleSlot) -> &'static str {
+    match slot {
+        StudyRoleSlot::Block => "Block (recorded only)",
+        StudyRoleSlot::Parent => "Parent (recorded only)",
+        StudyRoleSlot::IndependentUnit => "Independent unit (recorded only)",
+        other => slot_label(other),
+    }
+}
+
 struct RoleDropdownCtx<'a> {
     ds: &'a DataSheet,
     ctx_in: &'a TrailingStudioContext<'a>,
@@ -97,7 +106,7 @@ fn render_role_dropdown(
     let disabled_reason = rctx.disabled_reason;
     let tokens = ctx_in.tokens;
     let slug = slot_slug(slot);
-    let label = slot_label(slot);
+    let label = slot_row_label(slot);
     let selected_lbl = format_study_source_label(ds, current.as_ref());
     let col_count = ds.archetype.column_count();
     let mut next_selection: Option<Option<StudySourceRef>> = None;
@@ -187,17 +196,17 @@ pub(super) fn render_study_design_section(
     ui.add_space(tokens.metrics.space_sm);
     widgets::divider(ui);
     ui.add_space(tokens.metrics.space_xxs);
-    if studio_full_button(
+    if studio_disclosure_button_with_tooltip(
         ui,
         tokens,
         meta,
-        &StudioButtonSpec::new(
+        (
             "inspector.study_design.toggle",
             &toggle_label,
-            "Optionally bind allocation, block, parent, replication unit, quantity, and reference group for new analyses.",
-            ctx_in.enabled,
-        )
-        .with_command_id(Some("table.setStudyDesign")),
+            Some("Optionally bind allocation, reference group, normalization, and (recorded only for now) block, parent, and independent unit."),
+        ),
+        sd_state.expanded,
+        ctx_in.enabled,
     ) {
         sd_state.expanded = !sd_state.expanded;
     }
@@ -303,6 +312,13 @@ pub(super) fn render_study_design_section(
             }
 
             let can_apply = editable && !diffs.is_empty();
+            let apply_disabled_reason = if !editable {
+                disabled_reason
+            } else if diffs.is_empty() {
+                Some("No changes to apply.")
+            } else {
+                None
+            };
             if studio_full_button(
                 ui,
                 tokens,
@@ -315,7 +331,7 @@ pub(super) fn render_study_design_section(
                 )
                 .with_primary(true)
                 .with_command_id(Some("table.setStudyDesign"))
-                .with_disabled_reason(disabled_reason),
+                .with_disabled_reason(apply_disabled_reason),
             ) {
                 sd_state.dirty = false;
                 intents.push_engine(

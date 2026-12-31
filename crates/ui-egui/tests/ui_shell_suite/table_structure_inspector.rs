@@ -280,6 +280,11 @@ fn study_design_optional_editor_keeps_ordinary_graphing_uninterrupted_and_requir
 
     click_mv(&mut driver, "inspector.study_design.toggle")?;
     driver.run_settled();
+    // Clean form disables Apply with explicit reason instead of modal fallback.
+    scroll_to_mv(&mut driver, "inspector.study_design.apply")?;
+    let clean_apply = driver.frame_meta().find_by_widget_id("inspector.study_design.apply").ok_or("missing Apply Study Design button")?;
+    assert!(!clean_apply.enabled, "Apply Study Design must be disabled when no changes exist");
+    assert_eq!(clean_apply.disabled_reason.as_deref(), Some("No changes to apply."));
     // Scroll suggestions into view (accept.allocation sits right below the toggle).
     click_mv(&mut driver, "inspector.study_design.accept.allocation")?;
     driver.run_settled();
