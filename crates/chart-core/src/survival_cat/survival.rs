@@ -419,7 +419,7 @@ fn build_km_from_survival_table(
     let mut out = Vec::with_capacity(indices.len());
     for (pos, &c_idx) in indices.iter().enumerate() {
         let Some(cohort_col) = surv.cohorts.get(c_idx) else { continue };
-        let raw_obs_res: Result<Vec<curvebook_doc::SurvivalObservation>, String> = match custom_coding {
+        let raw_obs_res: Result<Vec<curvebook_doc::SurvivalObservation>, String> = match &custom_coding {
             Some(coding) => cohort_observations_with_coding(surv, c_idx, coding),
             None => surv.cohort_observations(c_idx).map_err(|err| err.to_string()),
         };
