@@ -430,15 +430,22 @@ fn shared_confidence_level_control_round_trips_both_locales_and_rejects_invalid(
         driver.type_text(invalid_in)?;
         driver.run_settled();
         assert!(driver.frame_meta().find_by_widget_id("edit.conf.error").is_some(), "missing inline error for `{invalid_in}` in {locale}");
+        if let Some(ok_btn) = driver.frame_meta().find_by_widget_id("modal.ok") {
+            assert!(!ok_btn.enabled, "OK must be blocked while confidence input is invalid in {locale}");
+        }
         let after_invalid = driver.state().app.canvas_dialogs.edit_params.draft.as_ref().expect("draft").confidence_level.percent();
         assert!((after_invalid - 99.9).abs() < 1e-12, "invalid `{invalid_in}` must not mutate saved level in {locale}");
 
-        // Valid boundary limit updates draft cleanly and clears error.
+        // Valid boundary limit clears error live, commits only on blur/Enter (never mid-keystroke), and re-enables OK.
         driver.click_widget_id("edit.conf.input")?;
         driver.press_key("a", KeyModifiers { ctrl: true, ..Default::default() })?;
         driver.type_text(valid_in)?;
         driver.run_settled();
         assert!(driver.frame_meta().find_by_widget_id("edit.conf.error").is_none(), "error must clear after valid `{valid_in}` in {locale}");
+        let mid_keystroke = driver.state().app.canvas_dialogs.edit_params.draft.as_ref().expect("draft").confidence_level.percent();
+        assert!((mid_keystroke - 99.9).abs() < 1e-12, "typing `{valid_in}` must not commit before Enter or blur in {locale}");
+        driver.press_key("Tab", KeyModifiers::default())?;
+        driver.run_settled();
         let after_valid = driver.state().app.canvas_dialogs.edit_params.draft.as_ref().expect("draft").confidence_level.percent();
         assert!((after_valid - expected_pct).abs() < 1e-12, "expected {expected_pct} for `{valid_in}` in {locale}, got {after_valid}");
     }

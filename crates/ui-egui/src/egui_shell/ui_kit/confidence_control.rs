@@ -15,10 +15,17 @@ use crate::egui_shell::form_ctx::{FormCtx, RadioItem};
 /// Configuration for [`render_confidence_level_control`].
 pub(in crate::egui_shell) struct ConfidenceLevelControlSpec<'a> {
     pub prefix: &'a str,
+    pub session_seq: u64,
     pub current: ConfidenceLevel,
     pub decimal_separator: char,
     pub preset_labels: [&'a str; 3],
     pub preset_tooltips: [Option<&'a str>; 3],
+}
+
+/// Output from [`render_confidence_level_control`].
+pub(in crate::egui_shell) struct ConfidenceLevelControlOutcome {
+    pub chosen: Option<ConfidenceLevel>,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +43,7 @@ struct ConfidenceDraft {
 pub(in crate::egui_shell) fn render_confidence_level_control(
     form: &mut FormCtx<'_>,
     spec: &ConfidenceLevelControlSpec<'_>,
-) -> Option<ConfidenceLevel> {
+) -> ConfidenceLevelControlOutcome {
     let current_pct = spec.current.percent();
     let presets = [
         (format!("{}.90", spec.prefix), 90.0_f64, spec.preset_labels[0], spec.preset_tooltips[0]),
@@ -58,7 +65,7 @@ pub(in crate::egui_shell) fn render_confidence_level_control(
         chosen = Some(level);
     }
 
-    let draft_id = Id::unique(("cb_conf_level_draft", spec.prefix));
+    let draft_id = Id::unique(("cb_conf_level_draft", spec.prefix, spec.session_seq));
     let synced_bits = chosen.map_or(current_pct, ConfidenceLevel::percent).to_bits();
     let mut draft = form.ui.ctx().data(|d| d.get_temp::<ConfidenceDraft>(draft_id)).unwrap_or_else(|| ConfidenceDraft {
         raw: curvebook_ui_kit::format_confidence_percent(current_pct, spec.decimal_separator),
@@ -77,17 +84,21 @@ pub(in crate::egui_shell) fn render_confidence_level_control(
     let input_id = form.ui.make_persistent_id(&input_wid);
     let tokens = form.tokens;
     let mut edited = false;
+    let mut committed = false;
     let mut input_resp: Option<egui::Response> = None;
     form.ui.add_space(tokens.metrics.space_xxs);
     form.ui.horizontal(|row| {
         row.label(egui::RichText::new("Custom level (%)").size(tokens.metrics.font_ui_body_pt).color(tokens.text_muted));
         let edit_w = 88.0;
         let resp = super::input_border_scope(row, tokens, |ui| {
-            ui.add(super::singleline_text_edit(&mut draft.raw).id(input_id).desired_width(edit_w).hint_text("1.01–99.99"))
+            ui.add(super::singleline_text_edit(&mut draft.raw).id(input_id).desired_width(edit_w).hint_text("0.01\u{2013}99.99"))
         });
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, String::from("Custom confidence level (%)")));
         if resp.changed() {
             edited = true;
+        }
+        if resp.lost_focus() || (resp.has_focus() && row.input(|i| i.key_pressed(egui::Key::Enter))) {
+            committed = true;
         }
         input_resp = Some(resp);
     });
@@ -98,14 +109,18 @@ pub(in crate::egui_shell) fn render_confidence_level_control(
         );
     }
 
-    if edited {
+    // Validate live so invalid text clears on correction, but only commit valid levels on Enter or blur
+    // so typing multi-digit values like "100" never commits an intermediate prefix like "10%".
+    if edited || committed {
         match curvebook_ui_kit::parse_confidence_percent_input(&draft.raw, spec.decimal_separator) {
             Ok(level) => {
                 draft.error = None;
-                draft.synced_bits = level.percent().to_bits();
-                draft.decimal_separator = spec.decimal_separator;
-                if (level.percent() - current_pct).abs() > 1e-12 {
-                    chosen = Some(level);
+                if committed {
+                    draft.synced_bits = level.percent().to_bits();
+                    draft.decimal_separator = spec.decimal_separator;
+                    if (level.percent() - current_pct).abs() > 1e-12 {
+                        chosen = Some(level);
+                    }
                 }
             }
             Err(msg) => {
@@ -118,8 +133,11 @@ pub(in crate::egui_shell) fn render_confidence_level_control(
         let err_wid = format!("{}.error", spec.prefix);
         let resp = form.ui.colored_label(tokens.link_red, err);
         form.record_response(&resp, FrameInspectEntryInput::new(&err_wid, "status", err).value(Some(json!(err))).enabled(true));
+    } else {
+        form.ui.add_space(tokens.metrics.line_height_ui_small_pt);
     }
 
+    let err_out = draft.error.clone();
     form.ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft));
-    chosen
+    ConfidenceLevelControlOutcome { chosen, error: err_out }
 }

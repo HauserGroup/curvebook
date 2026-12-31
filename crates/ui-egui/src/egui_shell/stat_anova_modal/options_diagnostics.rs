@@ -13,7 +13,7 @@ use super::super::{PendingUiIntents, StatParamsIntent, UiIntent};
 use super::helpers::{modal_clipped_text, render_alpha_stepper};
 use super::{AnovaModalEguiState, TabRenderCtx};
 
-pub(super) fn render_tab_options(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, _state: &mut AnovaModalEguiState, intents: &mut PendingUiIntents) {
+pub(super) fn render_tab_options(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, state: &mut AnovaModalEguiState, intents: &mut PendingUiIntents) {
     let tokens = form.tokens;
     let m = tokens.metrics;
     let meta = &mut *form.meta;
@@ -22,19 +22,26 @@ pub(super) fn render_tab_options(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, _
         let mut card = FormCtx::modal(ui, tokens, meta);
         render_alpha_stepper(&mut card, &rc, intents);
 
-        if let Ok(cur_level) = curvebook_doc::ConfidenceLevel::from_percent(rc.conf_pct)
-            && let Some(level) = super::super::ui_kit::render_confidence_level_control(
+        if let Ok(cur_level) = curvebook_doc::ConfidenceLevel::from_percent(rc.conf_pct) {
+            let outcome = super::super::ui_kit::render_confidence_level_control(
                 &mut card,
                 &super::super::ui_kit::ConfidenceLevelControlSpec {
                     prefix: "edit.conf",
+                    session_seq: state.last_open_session_seq,
                     current: cur_level,
                     decimal_separator: rc.locale_preset.decimal_separator,
                     preset_labels: ["90% CI (α=0.10)", "95% CI (α=0.05)", "99% CI (α=0.01)"],
                     preset_tooltips: [None, None, None],
                 },
-            )
-        {
-            intents.push(UiIntent::SetEditParamsConfidence { level });
+            );
+            if let Some(err) = outcome.error {
+                state.numeric_field_errors.insert(String::from("edit.conf.input"), err);
+            } else {
+                state.numeric_field_errors.remove("edit.conf.input");
+            }
+            if let Some(level) = outcome.chosen {
+                intents.push(UiIntent::SetEditParamsConfidence { level });
+            }
         }
     });
 

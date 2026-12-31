@@ -271,6 +271,7 @@ pub struct FitModalEguiState {
     pub user_eq_overwrite: bool,
     pub user_eq_status_message: Option<String>,
     pub user_eq_error_message: Option<String>,
+    pub confidence_error: Option<String>,
     pub output_advanced_open: bool,
     pub weight_advanced_open: bool,
     pub show_method_reference: bool,
@@ -318,6 +319,7 @@ pub(crate) fn reset_session_drafts(state: &mut FitModalEguiState) {
     state.user_eq_overwrite = false;
     state.user_eq_status_message = None;
     state.user_eq_error_message = None;
+    state.confidence_error = None;
     state.output_advanced_open = false;
     state.weight_advanced_open = false;
     state.show_method_reference = false;

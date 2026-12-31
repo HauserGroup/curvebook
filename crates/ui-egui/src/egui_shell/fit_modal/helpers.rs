@@ -304,7 +304,10 @@ pub(super) fn compute_fit_alerts(
     preset: &LocalePreset,
 ) -> (Vec<String>, Option<String>) {
     let mut alerts = Vec::new();
-    let mut blocking: Option<String> = None;
+    let mut blocking: Option<String> = state.confidence_error.clone();
+    if let Some(ref err) = state.confidence_error {
+        alerts.push(err.clone());
+    }
     check_draft_numeric_alerts(nl, params, state, preset, &mut alerts, &mut blocking);
 
     if let Some((Some(xmin), Some(xmax))) = nl.x_range_filter

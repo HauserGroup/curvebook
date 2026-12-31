@@ -159,10 +159,11 @@ pub(super) fn render_fit_output_tab(
             edit_fit_draft(spec, intents, |fit| fit.profile_likelihood_ci = use_profile);
         }
 
-        if let Some(level) = super::super::ui_kit::render_confidence_level_control(
+        let conf_out = super::super::ui_kit::render_confidence_level_control(
             &mut form,
             &super::super::ui_kit::ConfidenceLevelControlSpec {
                 prefix: "fit.conf",
+                session_seq: state.last_open_session_seq,
                 current: spec.confidence_level,
                 decimal_separator: tab_ctx.locale_preset.decimal_separator,
                 preset_labels: ["90% CI", "95% CI", "99% CI"],
@@ -172,7 +173,9 @@ pub(super) fn render_fit_output_tab(
                     Some(fit_ci_hover_help(locale, FitCiChoice::Confidence99)),
                 ],
             },
-        ) {
+        );
+        state.confidence_error = conf_out.error;
+        if let Some(level) = conf_out.chosen {
             intents.push(UiIntent::SetEditParamsConfidence { level });
         }
     });

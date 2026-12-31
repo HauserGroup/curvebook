@@ -28,16 +28,23 @@ pub(super) fn render_stat_options_tab(
         "Confidence Level & Alpha",
         "Set the significance threshold (alpha) and corresponding confidence interval coverage (1 - alpha).",
     );
-    if let Some(level) = crate::egui_shell::ui_kit::render_confidence_level_control(
+    let conf_out = crate::egui_shell::ui_kit::render_confidence_level_control(
         &mut form,
         &crate::egui_shell::ui_kit::ConfidenceLevelControlSpec {
             prefix: "edit.conf",
+            session_seq: state.last_open_session_seq,
             current: spec.confidence_level,
             decimal_separator: crate::i18n::LocalePreset::for_locale(tokens.locale).decimal_separator,
             preset_labels: ["90% CI", "95% CI", "99% CI"],
             preset_tooltips: [None, None, None],
         },
-    ) {
+    );
+    if let Some(err) = conf_out.error {
+        state.numeric_field_errors.insert(String::from("edit.conf.input"), err);
+    } else {
+        state.numeric_field_errors.remove("edit.conf.input");
+    }
+    if let Some(level) = conf_out.chosen {
         intents.push(UiIntent::SetEditParamsConfidence { level });
     }
 
