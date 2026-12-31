@@ -315,6 +315,13 @@ pub(super) fn build_paste_link_spec(
         if let Some(ref pred) = p.exclude_row_predicate {
             parsed.filter.exclude_row_predicate = Some(pred.clone());
         }
+        let conflicts = curvebook_doc::find_conflicting_sentinels(&parsed.filter.missing_sentinels, &parsed.filter.excluded_sentinels);
+        if !conflicts.is_empty() {
+            return Err(crate::cmd::helpers::bad_input_ptr(
+                "/link_spec/filter/excluded_sentinels",
+                format!("conflicting missing and excluded sentinel token(s): {}", conflicts.join(", ")),
+            ));
+        }
         return Ok((parsed, None));
     }
 

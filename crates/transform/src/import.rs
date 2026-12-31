@@ -7,8 +7,9 @@ use curvebook_doc::{
     BaselineOperation, Cell, CellCoord, CellValue, CiBound, DataSheet, DelimitedField, DelimitedScanError, DelimitedScanOptions,
     DelimitedVisitorError, ImportFilterSpec, ImportLinkSpec, ImportReshapeMode, InfoSheet, LinkSource, LinkedDataRegion, MAX_DATA_SETS, MAX_ROWS,
     MAX_SUBCOLUMNS, MAX_TITLE_BYTES, NestedGroupColumn, PlacementMode, ResultCell, ResultSheet, SheetCellRange, SheetId, TableArchetype, XColumnMode,
-    default_column_label, default_missing_sentinels, parse_delimited_field_cell, scan_delimited, transpose_cell_grid, truncate_utf8_to_bytes,
-    validate_data_sets, validate_rows, validate_sheet_cells, validate_title,
+    default_column_label, default_missing_sentinels, find_conflicting_sentinels, is_delimited_missing_sentinel, looks_like_detection_limit_token,
+    parse_delimited_field_cell_with_sentinels, scan_delimited, transpose_cell_grid, truncate_utf8_to_bytes, validate_data_sets, validate_rows,
+    validate_sheet_cells, validate_title,
 };
 
 use crate::error::TransformError;
@@ -501,11 +502,12 @@ fn extract_stage1(
         (&LinkSource::ExternalDelimitedFile { delimiter, decimal_separator, .. }, ImportSourcePayload::DelimitedText { text, .. })
         | (&LinkSource::Clipboard, ImportSourcePayload::DelimitedText { text, delimiter, decimal_separator }) => {
             let sep = DelimitedSepConfig { delimiter, decimal_sep: decimal_separator, thousands_override };
+            let sentinels = curvebook_doc::SentinelMapping { missing: &filter.missing_sentinels, excluded: &filter.excluded_sentinels };
             let (g, raw, w) = parse_delimited_text_and_raw_with_blanks(
                 text,
                 sep,
                 filter.parse_asterisk_exclusions,
-                &filter.missing_sentinels,
+                sentinels,
                 true,
                 retain_raw,
                 retain_raw_if_leading_zero,
@@ -643,7 +645,7 @@ struct DelimitedSepConfig {
 #[cfg(test)]
 fn parse_delimited_text(text: &str, delimiter: char, decimal_sep: char, parse_asterisk: bool) -> Result<Vec<Vec<Cell>>, TransformError> {
     let sep = DelimitedSepConfig { delimiter, decimal_sep, thousands_override: None };
-    Ok(parse_delimited_text_and_raw_with_blanks(text, sep, parse_asterisk, &[], false, false, false)?.0)
+    Ok(parse_delimited_text_and_raw_with_blanks(text, sep, parse_asterisk, curvebook_doc::SentinelMapping::default(), false, false, false)?.0)
 }
 
 type ParsedGridWithRaw = (Vec<Vec<Cell>>, Vec<Vec<(String, bool)>>, Vec<Vec<Option<String>>>);
@@ -653,11 +655,15 @@ fn parse_delimited_text_and_raw_with_blanks(
     text: &str,
     sep: DelimitedSepConfig,
     parse_asterisk: bool,
-    custom_missing_sentinels: &[String],
+    mapping: curvebook_doc::SentinelMapping<'_>,
     preserve_blank_lines: bool,
     retain_raw: bool,
     retain_raw_if_leading_zero: bool,
 ) -> Result<ParsedDelimitedWithWarnings, TransformError> {
+    let conflicts = find_conflicting_sentinels(mapping.missing, mapping.excluded);
+    if !conflicts.is_empty() {
+        return Err(TransformError::InvalidSpec { message: format!("conflicting missing and excluded sentinel token(s): {}", conflicts.join(", ")) });
+    }
     let DelimitedSepConfig { delimiter, decimal_sep, thousands_override } = sep;
     if decimal_sep != '.' && decimal_sep != ',' {
         return Err(TransformError::InvalidSpec { message: format!("unsupported decimal separator `{decimal_sep}` (expected '.' or ',')") });
@@ -717,22 +723,42 @@ fn parse_delimited_text_and_raw_with_blanks(
         ));
     }
     let default_sentinels;
-    let sentinels: &[String] = if custom_missing_sentinels.is_empty() {
+    let sentinels: &[String] = if mapping.missing.is_empty() {
         default_sentinels = default_missing_sentinels();
         &default_sentinels
     } else {
-        custom_missing_sentinels
+        mapping.missing
     };
+    let eff_mapping = curvebook_doc::SentinelMapping { missing: sentinels, excluded: mapping.excluded };
     let keep_raw = retain_raw
         || (retain_raw_if_leading_zero
             && raw_rows.iter().any(|row| row.iter().any(|f| curvebook_doc::is_leading_zero_integer_token(&f.text, parse_asterisk))));
     let mut cell_rows = Vec::with_capacity(raw_rows.len());
     let mut raw_text_rows = if keep_raw { Vec::with_capacity(raw_rows.len()) } else { Vec::new() };
+    let mut dl_tokens: Vec<String> = Vec::new();
     for row in raw_rows {
         let mut cells = Vec::with_capacity(row.len());
         let mut raws = if keep_raw { Vec::with_capacity(row.len()) } else { Vec::new() };
         for field in row {
-            cells.push(parse_delimited_field_cell(&field.text, field.quoted, eff_decimal, thousands, parse_asterisk, sentinels));
+            let t = field.text.trim();
+            if !field.quoted
+                && looks_like_detection_limit_token(t)
+                && !is_delimited_missing_sentinel(t, sentinels)
+                && !is_delimited_missing_sentinel(t, mapping.excluded)
+                && dl_tokens.len() < 8
+                && !dl_tokens.iter().any(|x| x == t)
+            {
+                dl_tokens.push(t.to_owned());
+            }
+            cells.push(parse_delimited_field_cell_with_sentinels(
+                &field.text,
+                field.quoted,
+                eff_decimal,
+                thousands,
+                parse_asterisk,
+                eff_mapping,
+                curvebook_doc::CellParseMode::Numeric,
+            ));
             if keep_raw {
                 raws.push((field.text, field.quoted));
             }
@@ -741,6 +767,9 @@ fn parse_delimited_text_and_raw_with_blanks(
         if keep_raw {
             raw_text_rows.push(raws);
         }
+    }
+    if !dl_tokens.is_empty() {
+        warnings.push(format!("Retained detection-limit token(s) as text for review: {}.", dl_tokens.join(", ")));
     }
     Ok((cell_rows, raw_text_rows, warnings))
 }

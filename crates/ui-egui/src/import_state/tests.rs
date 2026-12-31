@@ -1044,8 +1044,14 @@ fn f32_missing_sentinels_preview_and_non_live_warnings() {
     res.expect("non-live commit");
     let msgs: Vec<&str> = app.import_warnings.warnings.iter().map(|w| w.message.as_str()).collect();
     assert!(
-        msgs.iter().any(|m| m.contains("missing_sentinels")) && msgs.iter().any(|m| m.contains("filter_pattern")),
-        "expected explicit warnings naming ignored missing_sentinels and filter_pattern, got {msgs:?}"
+        msgs.iter().any(|m| m.contains("filter_pattern")) && msgs.iter().all(|m| !m.contains("does not accept custom filter.missing_sentinels")),
+        "expected missing_sentinels to be applied directly and only filter_pattern warned, got {msgs:?}"
+    );
+    let imported = app.document().data_sheets.iter().last().expect("imported sheet");
+    assert!(
+        imported.cell(curvebook_doc::CellCoord::new(0, 1, 0)).is_some_and(|c| c.is_empty()),
+        "custom missing_sentinel 'BDL' must be applied on non-live CSV commit, got {:?}",
+        imported.cell(curvebook_doc::CellCoord::new(0, 1, 0))
     );
 }
 

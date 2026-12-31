@@ -56,6 +56,7 @@ fn is_fast_path_tidy_pivot(app: &UiApp, state: &ImportState) -> bool {
         && state.filter.decimate_every_k.is_none_or(|k| k <= 1)
         && state.filter.row_match.is_none()
         && state.filter.missing_sentinels.is_empty()
+        && state.filter.excluded_sentinels.is_empty()
         && state.filter.filter_pattern.as_deref().is_none_or(|p| p.trim().is_empty())
         && state.filter_pattern.trim().is_empty()
         && state.exclude_predicate.trim().is_empty()
@@ -377,13 +378,14 @@ fn commit_external_csv_non_live(app: &mut UiApp, state: &ImportState, path: &str
     params.insert(String::from("has_header"), json!(state.has_header_row()));
     params.insert(String::from("header_rows"), json!(state.header_rows));
     let extra_filter_warnings = ignored_non_live_filter_warnings(&state.filter);
+    let mut csv_filter = state.filter.clone();
+    csv_filter.filter_pattern = None;
+    if csv_filter != curvebook_doc::ImportFilterSpec::default() {
+        params.insert(String::from("filter"), json!(csv_filter));
+    }
     let target_id_opt = if state.target_existing_sheet {
         let target_id = resolve_existing_target_sheet(app, state)?;
-        let mut csv_filter = state.filter.clone();
-        csv_filter.missing_sentinels.clear();
-        csv_filter.filter_pattern = None;
         params.insert(String::from("sheet_id"), json!(target_id.as_str()));
-        params.insert(String::from("filter"), json!(csv_filter));
         insert_placement_anchor_fields(&mut params, state.placement.mode, state.placement.anchor);
         params.insert(String::from("mode"), json!(placement_mode_wire_name(state.placement.mode)));
         params.insert(String::from("propagate_title_header"), json!(state.has_header_row()));

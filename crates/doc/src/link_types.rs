@@ -260,6 +260,10 @@ pub struct ImportFilterSpec {
     /// Optional custom missing-value sentinel tokens (e.g. `["ND", "BLQ"]`); empty falls back to [`crate::default_missing_sentinels`] (`R10.33`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_sentinels: Vec<String>,
+    /// Optional custom excluded-value sentinel tokens (e.g. `["BAD", "QC_FAIL"]`); matching
+    /// unquoted cells import with `excluded = true` while preserving their value/text (`R39.2`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_sentinels: Vec<String>,
     /// Optional case-insensitive substring pattern marking matching cells `excluded = true` (`R10.33`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter_pattern: Option<String>,
@@ -277,6 +281,7 @@ impl Default for ImportFilterSpec {
             exclude_row_predicate: None,
             row_match: None,
             missing_sentinels: Vec::new(),
+            excluded_sentinels: Vec::new(),
             filter_pattern: None,
         }
     }

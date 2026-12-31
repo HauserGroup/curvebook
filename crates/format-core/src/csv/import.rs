@@ -16,7 +16,8 @@ use crate::import_common::{
 use super::decimal_comma::detect_decimal_comma_split_columns;
 use super::{
     CsvOptions, MAX_IMPORT_CELLS, ParsedCsvField, collect_xy_temporal_x_warnings, map_csv_scan_error, parse_csv_field_cell,
-    parse_csv_field_cell_with_mode, parse_delimited_records_with_quotes_and_limits, strip_csv_formula_guard_str, strip_sep_directive,
+    parse_csv_field_cell_with_mode, parse_delimited_records_with_quotes_and_limits, push_detection_limit_review_warning, strip_csv_formula_guard_str,
+    strip_sep_directive,
 };
 
 /// Detect contiguous multi-subcolumn `X` headers (`X:Mean/X:SD/X:N`, `X:Mean/X:Lower/X:Upper`,
@@ -340,6 +341,7 @@ pub fn import_csv_sheets_with_filter_and_roles(
     let headers = collapse_delimited_headers(active_rows.get(..header_count).unwrap_or(&[]));
     let data_rows_slice = active_rows.get(header_count..).unwrap_or(&[]);
     let total_cols = headers.len().max(data_rows_slice.iter().map(Vec::len).max().unwrap_or(0));
+    push_detection_limit_review_warning(data_rows_slice, &parse_opts, base_title.as_str(), &mut warnings);
 
     if parse_opts.delimiter == ',' && parse_opts.decimal_separator == ',' {
         let header_cols = if header_count > 0 { headers.len() } else { 0 };

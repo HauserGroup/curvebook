@@ -130,9 +130,11 @@ pub use cell::{
 };
 pub use citation::{CURVEBOOK_CITATION, SoftwareAuthor, SoftwareCitation};
 pub use delimited::{
-    BorrowedDelimitedField, DelimitedField, DelimitedScanError, DelimitedScanOptions, DelimitedVisitorError, decode_quoted_excluded_or_escaped_text,
-    default_missing_sentinels, encode_quoted_excluded_text, escape_quoted_active_text, is_delimited_missing_sentinel, parse_delimited_field_cell,
-    parse_delimited_field_cell_with_mode, parse_delimited_token, parse_delimited_token_with_mode, scan_delimited, scan_delimited_borrowed,
+    BorrowedDelimitedField, DelimitedField, DelimitedScanError, DelimitedScanOptions, DelimitedVisitorError, SentinelMapping,
+    decode_quoted_excluded_or_escaped_text, default_missing_sentinels, encode_quoted_excluded_text, escape_quoted_active_text,
+    find_conflicting_sentinels, is_delimited_missing_sentinel, looks_like_detection_limit_token, parse_delimited_field_cell,
+    parse_delimited_field_cell_with_mode, parse_delimited_field_cell_with_sentinels, parse_delimited_token, parse_delimited_token_with_mode,
+    parse_delimited_token_with_sentinels, scan_delimited, scan_delimited_borrowed,
 };
 pub use error::{
     CURRENT_SCHEMA_VERSION, ConfidenceLevel, DocError, MAX_DATA_SETS, MAX_DISPLAY_DECIMALS, MAX_IMPORT_CELLS, MAX_PROJECT_CELL_TEXT_BYTES,

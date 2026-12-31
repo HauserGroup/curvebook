@@ -235,7 +235,6 @@ pub fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiIntentOutc
                     }
                     let mut csv_filter = prepared.filter.clone();
                     let extra_filter_warnings = super::command_params::ignored_non_live_filter_warnings(&csv_filter);
-                    csv_filter.missing_sentinels.clear();
                     csv_filter.filter_pattern = None;
                     if csv_filter != ImportFilterSpec::default() {
                         csv_params.filter = Some(json!(csv_filter));

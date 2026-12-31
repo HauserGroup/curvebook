@@ -455,6 +455,20 @@ pub(super) fn parse_import_filter_val(val: Option<&Value>) -> Result<ImportFilte
     filter.baseline = obj.baseline;
     filter.exclude_row_predicate = obj.exclude_row_predicate;
     filter.row_match = obj.row_match.map(ColumnEqualsFilterSchema::into_doc);
+    if let Some(ms) = obj.missing_sentinels {
+        filter.missing_sentinels = ms;
+    }
+    if let Some(es) = obj.excluded_sentinels {
+        filter.excluded_sentinels = es;
+    }
+    filter.filter_pattern = obj.filter_pattern;
+    let conflicts = curvebook_doc::find_conflicting_sentinels(&filter.missing_sentinels, &filter.excluded_sentinels);
+    if !conflicts.is_empty() {
+        return Err(crate::cmd::helpers::bad_input_ptr(
+            "/filter/excluded_sentinels",
+            format!("conflicting missing and excluded sentinel token(s): {}", conflicts.join(", ")),
+        ));
+    }
     Ok(filter)
 }
 
@@ -541,6 +555,12 @@ pub(crate) struct ImportFilterSchema {
     exclude_row_predicate: Option<String>,
     /// Optional exact trimmed text-equality row filter targeting one zero-based column.
     row_match: Option<ColumnEqualsFilterSchema>,
+    /// Optional custom missing-value sentinel tokens (e.g. `["ND", "NA"]`).
+    missing_sentinels: Option<Vec<String>>,
+    /// Optional custom excluded-value sentinel tokens (e.g. `["BAD", "QC_FAIL"]`).
+    excluded_sentinels: Option<Vec<String>>,
+    /// Optional case-insensitive substring pattern marking matching cells excluded.
+    filter_pattern: Option<String>,
 }
 
 pub(crate) fn validate_project_cell_budget(doc: &ProjectDocument) -> Result<(), EngineError> {
