@@ -418,3 +418,183 @@ fn legacy_v11_scene_equivalence_within_1e_9_pt() -> TestResult {
     }
     Ok(())
 }
+
+fn unified_baseline_fixture_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/unified_v1_baseline_scenes.json")
+}
+
+fn build_unified_and_f211_baseline_scenes() -> TestResult<BTreeMap<String, ChartScene>> {
+    use curvebook_chart::preflight_check_scene;
+    use curvebook_doc::{FigureStyleProfile, GraphAxisScale};
+
+    let mut doc = ProjectDocument::default();
+    let mut scenes = BTreeMap::new();
+
+    // 1. UnifiedV1 XY (252 x 180 pt single-column journal size).
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 2, 4)?;
+    xy.data_sets[0].title = String::from("Control");
+    xy.data_sets[1].title = String::from("Treated");
+    for (r, (x, y0, y1)) in
+        [(1.0, [1.2, 1.5], [1.4, 1.8]), (2.0, [2.1, 2.5], [3.5, 4.1]), (5.0, [4.2, 4.8], [6.8, 7.4]), (10.0, [7.9, 8.5], [11.2, 12.0])]
+            .into_iter()
+            .enumerate()
+    {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r] = vec![Cell::number(y0[0]), Cell::number(y0[1])];
+        xy.data_sets[1].cells[r] = vec![Cell::number(y1[0]), Cell::number(y1[1])];
+    }
+    let xy_ds = DataSheet::new(SheetId::new("u-data-xy"), "Dose Response", TableArchetype::Xy(xy))?;
+    let mut xy_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("u-graph-xy"), &xy_ds)?;
+    xy_gs.spec.canvas_size_pt = SizePt::new(252.0, 180.0);
+    xy_gs.spec.figure_style = FigureStyle::unified_v1();
+    doc.add_data_sheet(xy_ds)?;
+    doc.add_graph_sheet(xy_gs.clone())?;
+
+    // 2. UnifiedV1 three-column everyday fixture (Vehicle, Low, High; n = 4 each).
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4)?;
+    col.data_sets[0].title = String::from("Vehicle");
+    col.data_sets[1].title = String::from("Low");
+    col.data_sets[2].title = String::from("High");
+    for (c, vals) in [[2.0, 2.3, 2.7, 2.2], [4.1, 4.5, 4.8, 4.3], [7.0, 7.5, 8.0, 7.3]].into_iter().enumerate() {
+        for (r, v) in vals.into_iter().enumerate() {
+            col.data_sets[c].cells[r][0] = Cell::number(v);
+        }
+    }
+    let col_ds = DataSheet::new(SheetId::new("u-data-col"), "Groups", TableArchetype::Column(col))?;
+    let mut col_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("u-graph-col"), &col_ds)?;
+    col_gs.spec.canvas_size_pt = SizePt::new(252.0, 180.0);
+    col_gs.spec.figure_style = FigureStyle::unified_v1();
+    doc.add_data_sheet(col_ds)?;
+    doc.add_graph_sheet(col_gs.clone())?;
+
+    // 3. UnifiedV1 Example a (equal means = 10, equal sample SD = sqrt(54/5)).
+    let mut eq = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 6)?;
+    eq.data_sets[0].title = String::from("Group 1");
+    eq.data_sets[1].title = String::from("Group 2");
+    for (c, vals) in [[7.0, 7.0, 7.0, 13.0, 13.0, 13.0], [5.0, 9.0, 9.0, 11.0, 11.0, 15.0]].into_iter().enumerate() {
+        for (r, v) in vals.into_iter().enumerate() {
+            eq.data_sets[c].cells[r][0] = Cell::number(v);
+        }
+    }
+    let eq_ds = DataSheet::new(SheetId::new("u-data-eq"), "Equal Means", TableArchetype::Column(eq))?;
+    let mut eq_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("u-graph-eq"), &eq_ds)?;
+    eq_gs.spec.canvas_size_pt = SizePt::new(252.0, 180.0);
+    eq_gs.spec.figure_style = FigureStyle::unified_v1();
+    doc.add_data_sheet(eq_ds)?;
+    doc.add_graph_sheet(eq_gs.clone())?;
+
+    for (key, gs) in [("unified_xy", &xy_gs), ("unified_column", &col_gs), ("unified_equal_means", &eq_gs)] {
+        let sc = compile_graph(gs, &doc)?;
+        assert_all_primitives_finite(&sc);
+        let issues = preflight_check_scene(&sc);
+        assert!(issues.is_empty(), "{key}: expected clean single-column preflight, got {issues:?}");
+        scenes.insert(String::from(key), sc);
+    }
+    assert_eq!(scenes["unified_column"].plotted_points.len(), 12, "three-column fixture must show all 12 replicates");
+    assert_eq!(scenes["unified_equal_means"].plotted_points.len(), 12, "Example a must show all 12 individual points");
+
+    // 4. UnifiedV1 two-panel layout baseline.
+    let mut layout_spec = LayoutSpec { style_profile: FigureStyleProfile::UnifiedV1, ..LayoutSpec::default() };
+    layout_spec.items.push(LayoutItem::LiveGraph {
+        id: String::from("panel-a"),
+        graph_sheet_id: xy_gs.id.clone(),
+        bounds_pt: DocRectPt { x: 36.0, y: 36.0, width: 252.0, height: 180.0 },
+        scale_percent: 100.0,
+        badge_override: None,
+    });
+    layout_spec.items.push(LayoutItem::LiveGraph {
+        id: String::from("panel-b"),
+        graph_sheet_id: col_gs.id.clone(),
+        bounds_pt: DocRectPt { x: 304.0, y: 36.0, width: 252.0, height: 180.0 },
+        scale_percent: 100.0,
+        badge_override: None,
+    });
+    let layout = LayoutSheet::new(SheetId::new("u-layout"), "Unified Figure", layout_spec)?;
+    doc.add_layout_sheet(layout.clone())?;
+    let layout_scene = compile_layout(&layout, &doc)?;
+    assert_all_primitives_finite(&layout_scene);
+    scenes.insert(String::from("unified_layout"), layout_scene);
+
+    // 5. F2.11 historical LegacyV1 correction-check triplet (affected live, frozen-source copy, unaffected control).
+    let mut f_aff_xy = XyTable::new(SubcolumnMode::Single, 1, 5)?;
+    f_aff_xy.data_sets[0].title = String::from("Response");
+    for (r, (x, y)) in [(1.0, -2.0), (2.0, -1.0), (3.0, 0.0), (4.0, 2.0), (5.0, 4.0)].into_iter().enumerate() {
+        f_aff_xy.x_cells[r][0] = Cell::number(x);
+        f_aff_xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let f_aff_ds = DataSheet::new(SheetId::new("f211-data-live"), "Legacy Log Y", TableArchetype::Xy(f_aff_xy.clone()))?;
+    let mut f_aff_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("f211-graph-live"), &f_aff_ds)?;
+    stamp_v11_graph(&mut f_aff_gs);
+    f_aff_gs.spec.y_axis.segments[0].scale = GraphAxisScale::Log10;
+    doc.add_data_sheet(f_aff_ds)?;
+    doc.add_graph_sheet(f_aff_gs.clone())?;
+
+    // Frozen-source copy: `sheet.freeze` only supports DataSheet/ResultSheet today, not GraphSheet.
+    let mut f_frz_ds = DataSheet::new(SheetId::new("f211-data-frozen"), "Legacy Log Y (Frozen)", TableArchetype::Xy(f_aff_xy))?;
+    f_frz_ds.frozen = true;
+    let mut f_frz_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("f211-graph-frozen"), &f_frz_ds)?;
+    stamp_v11_graph(&mut f_frz_gs);
+    f_frz_gs.spec.y_axis.segments[0].scale = GraphAxisScale::Log10;
+    doc.add_data_sheet(f_frz_ds)?;
+    doc.add_graph_sheet(f_frz_gs.clone())?;
+
+    let mut f_ctl_xy = XyTable::new(SubcolumnMode::Single, 1, 5)?;
+    f_ctl_xy.data_sets[0].title = String::from("Control");
+    for (r, (x, y)) in [(1.0, 2.0), (2.0, 4.0), (3.0, 6.0), (4.0, 8.0), (5.0, 10.0)].into_iter().enumerate() {
+        f_ctl_xy.x_cells[r][0] = Cell::number(x);
+        f_ctl_xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let f_ctl_ds = DataSheet::new(SheetId::new("f211-data-control"), "Legacy Control", TableArchetype::Xy(f_ctl_xy))?;
+    let mut f_ctl_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("f211-graph-control"), &f_ctl_ds)?;
+    stamp_v11_graph(&mut f_ctl_gs);
+    f_ctl_gs.spec.y_axis.segments[0].scale = GraphAxisScale::Log10;
+    doc.add_data_sheet(f_ctl_ds)?;
+    doc.add_graph_sheet(f_ctl_gs.clone())?;
+
+    let sc_live = compile_graph(&f_aff_gs, &doc)?;
+    let sc_frozen = compile_graph(&f_frz_gs, &doc)?;
+    let sc_control = compile_graph(&f_ctl_gs, &doc)?;
+    for sc in [&sc_live, &sc_frozen, &sc_control] {
+        assert_all_primitives_finite(sc);
+    }
+    assert!(
+        sc_live.warnings.iter().any(|w| w.code == "non_positive_on_log_axis"),
+        "affected live LegacyV1 graph must flag non-positive log Y values: {:?}",
+        sc_live.warnings
+    );
+    assert_eq!(sc_live.plotted_points.len(), 2, "only positive Y values [2, 4] plot on log Y");
+    assert_eq!(sc_frozen.plotted_points.len(), 2, "frozen copy retains identical starting plotted points");
+    assert!(
+        !sc_control.warnings.iter().any(|w| w.code == "non_positive_on_log_axis"),
+        "unaffected control must have zero log-domain warnings: {:?}",
+        sc_control.warnings
+    );
+    assert_eq!(sc_control.plotted_points.len(), 5, "all 5 positive control points plot on log Y");
+
+    scenes.insert(String::from("f211_affected_live"), sc_live);
+    scenes.insert(String::from("f211_frozen_copy"), sc_frozen);
+    scenes.insert(String::from("f211_unaffected_control"), sc_control);
+    Ok(scenes)
+}
+
+#[test]
+fn unified_v1_and_f211_correction_baselines_within_1e_9_pt() -> TestResult {
+    let actual = build_unified_and_f211_baseline_scenes()?;
+    let path = unified_baseline_fixture_path();
+    if std::env::var("UPDATE_UNIFIED_BASELINES").as_deref() == Ok("1") {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string(&actual)?;
+        std::fs::write(&path, json)?;
+    }
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|e| format!("missing UnifiedV1/F2.11 baseline fixture {}: {e} (run with UPDATE_UNIFIED_BASELINES=1)", path.display()))?;
+    let expected: BTreeMap<String, ChartScene> = serde_json::from_str(&raw)?;
+    assert_eq!(expected.len(), actual.len(), "UnifiedV1/F2.11 baseline scene key count mismatch");
+    for (name, exp_scene) in &expected {
+        let act_scene = actual.get(name).ok_or_else(|| format!("missing compiled scene `{name}`"))?;
+        assert_scene_near(name, exp_scene, act_scene);
+    }
+    Ok(())
+}
