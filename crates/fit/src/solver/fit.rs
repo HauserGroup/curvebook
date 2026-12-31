@@ -907,6 +907,7 @@ pub(in crate::solver) fn finalize_fit_uncertainty(
                         bounds: &bounds,
                         confidence: config.confidence,
                         cancelled,
+                        exact_zero_var: Some(constant_zero_var),
                     };
                     let cis = compute_profile_likelihood_cis_checked(&profile_inputs, |fixed_idx, fixed_val, seed| {
                         solve_profile_subproblem(eval, seed, fixed_idx, fixed_val, &unstable_from_reduction, ss_within_total)

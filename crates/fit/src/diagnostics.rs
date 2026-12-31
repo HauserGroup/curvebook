@@ -548,7 +548,7 @@ pub fn compute_profile_likelihood_cis<F>(
 where
     F: FnMut(usize, f64, &[f64]) -> Option<(f64, Vec<f64>)>,
 {
-    let inputs = ProfileCiInputs { theta_hat, ss_min, ss_scale: None, df, cov_diag, bounds, confidence, cancelled: None };
+    let inputs = ProfileCiInputs { theta_hat, ss_min, ss_scale: None, df, cov_diag, bounds, confidence, cancelled: None, exact_zero_var: None };
     compute_profile_likelihood_cis_checked(&inputs, |k, val, seed| {
         profile_solve(k, val, seed).map(|(objective, theta)| ProfileStep { objective, theta, converged: true })
     })
@@ -564,27 +564,36 @@ pub(crate) struct ProfileCiInputs<'a> {
     pub bounds: &'a [(Option<f64>, Option<f64>)],
     pub confidence: ConfidenceLevel,
     pub cancelled: Option<&'a std::sync::atomic::AtomicBool>,
+    /// Optional unified exact/zero-residual decision from the solver (`F2`); overrides the
+    /// fallback `ss_min / ss_scale` check when provided (preserving profile CIs when `ss_within > 0`).
+    pub exact_zero_var: Option<bool>,
 }
 
 pub(crate) fn compute_profile_likelihood_cis_checked<F>(inputs: &ProfileCiInputs<'_>, profile_solve: F) -> Vec<(CiBound, CiBound)>
 where
     F: FnMut(usize, f64, &[f64]) -> Option<ProfileStep>,
 {
-    let ProfileCiInputs { theta_hat, ss_min, ss_scale, df, cov_diag, bounds, confidence, cancelled } = *inputs;
+    let ProfileCiInputs { theta_hat, ss_min, ss_scale, df, cov_diag, bounds, confidence, cancelled, exact_zero_var } = *inputs;
     let p = theta_hat.len();
     if p == 0 || df == 0 || !ss_min.is_finite() || cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
         return vec![(CiBound::Open, CiBound::Open); p];
     }
     let eps_rel_tol = 64.0 * f64::EPSILON;
-    let is_exact_fit = if ss_min <= 0.0 {
-        true
-    } else if let Some(scale) = ss_scale.filter(|s| s.is_finite() && *s > 0.0) {
-        (ss_min / scale).sqrt() <= eps_rel_tol
-    } else {
-        let has_nontrivial_rel_se =
-            theta_hat.iter().zip(cov_diag.standard_errors.iter()).any(|(&th, &se)| se.is_finite() && se > 1e-14 * th.abs().max(f64::MIN_POSITIVE));
-        let param_sq_scale = theta_hat.iter().map(|&t| t * t).fold(0.0_f64, f64::max);
-        !has_nontrivial_rel_se && param_sq_scale > 0.0 && (ss_min / param_sq_scale).sqrt() <= eps_rel_tol
+    let is_exact_fit = match exact_zero_var {
+        Some(flag) => flag,
+        None if ss_min <= 0.0 => true,
+        None => {
+            if let Some(scale) = ss_scale.filter(|s| s.is_finite() && *s > 0.0) {
+                (ss_min / scale).sqrt() <= eps_rel_tol
+            } else {
+                let has_nontrivial_rel_se = theta_hat
+                    .iter()
+                    .zip(cov_diag.standard_errors.iter())
+                    .any(|(&th, &se)| se.is_finite() && se > 1e-14 * th.abs().max(f64::MIN_POSITIVE));
+                let param_sq_scale = theta_hat.iter().map(|&t| t * t).fold(0.0_f64, f64::max);
+                !has_nontrivial_rel_se && param_sq_scale > 0.0 && (ss_min / param_sq_scale).sqrt() <= eps_rel_tol
+            }
+        }
     };
     if is_exact_fit {
         return vec![(CiBound::Unavailable, CiBound::Unavailable); p];

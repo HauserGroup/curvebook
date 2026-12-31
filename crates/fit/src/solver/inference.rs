@@ -308,48 +308,80 @@ pub(in crate::solver) fn scaled_rms((scale, ssq): (f64, f64), denom: f64) -> f64
 /// Ch. 3–4; Seber & Wild 1989, Ch. 2).
 pub(in crate::solver) const ROUNDING_DUST_EPS_MULT: f64 = 64.0;
 
-/// Whether weighted residuals represent exact zero residual error or pure IEEE-754 rounding dust
-/// relative to the weighted response scale (never true when `ss_within > 0`, non-finite values are
-/// present, or `obs` is empty).
+/// Distinguishes resolved residuals from exact-zero and ULP-level rounding-dust residuals (`R39.30`, F1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::solver) enum ResidualResolution {
+    /// Residual magnitude exceeds the IEEE-754 rounding-dust threshold (or non-finite / within-row error exists).
+    Resolved,
+    /// Non-zero weighted residuals within `ROUNDING_DUST_EPS_MULT * f64::EPSILON` relative RMS.
+    RoundingDust,
+    /// Exact zero weighted residuals on finite observations with zero within-row error.
+    ExactZero,
+}
+
+impl ResidualResolution {
+    #[must_use]
+    pub(in crate::solver) const fn is_unresolved(self) -> bool {
+        matches!(self, Self::RoundingDust | Self::ExactZero)
+    }
+}
+
+/// Classify whether weighted residuals represent exact zero residual error, pure IEEE-754 rounding
+/// dust relative to the weighted response scale, or resolved scatter (`F1`, `F3`).
 ///
-/// Computed via [`scaled_sum_squares`] on the RMS scale with no fixed response-unit floor, so
-/// extreme units (e.g. `1e-200`, `1e150`) and constant data scaled by `1e-9` (`SC-A4.6`) remain
-/// strictly scale-invariant.
-pub(in crate::solver) fn is_rounding_dust_residuals(obs: &[ObsRecord], weighted_res: &[f64], y_hat: &[f64], weighted_ss: f64) -> bool {
+/// Always validates finiteness of `obs`, `weighted_res`, and `y_hat` before returning an
+/// unresolved variant, and never treats fits with `ss_within > 0` or empty `obs` as unresolved.
+pub(in crate::solver) fn classify_residual_resolution(
+    obs: &[ObsRecord],
+    weighted_res: &[f64],
+    y_hat: &[f64],
+    weighted_ss: f64,
+) -> ResidualResolution {
     if obs.is_empty() || !weighted_ss.is_finite() || obs.iter().any(|o| !o.ss_within.is_finite() || o.ss_within > 0.0) {
-        return false;
+        return ResidualResolution::Resolved;
     }
     if weighted_res.len() != obs.len() || y_hat.len() != obs.len() {
-        return is_rounding_dust_ss(obs, weighted_ss);
+        return if is_rounding_dust_ss(obs, weighted_ss) { ResidualResolution::RoundingDust } else { ResidualResolution::Resolved };
     }
     if weighted_res.iter().any(|r| !r.is_finite()) {
-        return false;
+        return ResidualResolution::Resolved;
     }
     let (r_scale, r_ssq) = scaled_sum_squares(weighted_res.iter().copied());
     if !r_scale.is_finite() || !r_ssq.is_finite() {
-        return false;
-    }
-    if r_scale == 0.0 || r_ssq == 0.0 {
-        return true;
+        return ResidualResolution::Resolved;
     }
     let mut max_wy = 0.0_f64;
     for (o, &yh) in obs.iter().zip(y_hat.iter()) {
         if !o.sqrt_weight.is_finite() || !o.point.y.is_finite() || !yh.is_finite() {
-            return false;
+            return ResidualResolution::Resolved;
         }
         let wy = (o.sqrt_weight * o.point.y).abs();
         let wyh = (o.sqrt_weight * yh).abs();
         if !wy.is_finite() || !wyh.is_finite() {
-            return false;
+            return ResidualResolution::Resolved;
         }
         max_wy = max_wy.max(wy).max(wyh);
     }
+    if r_scale == 0.0 || r_ssq == 0.0 {
+        return ResidualResolution::ExactZero;
+    }
     if max_wy > 0.0 && max_wy.is_finite() {
         let rel_rms = (r_scale / max_wy) * (r_ssq / (obs.len() as f64)).sqrt();
-        rel_rms.is_finite() && rel_rms <= ROUNDING_DUST_EPS_MULT * f64::EPSILON
+        if rel_rms.is_finite() && rel_rms <= ROUNDING_DUST_EPS_MULT * f64::EPSILON {
+            ResidualResolution::RoundingDust
+        } else {
+            ResidualResolution::Resolved
+        }
     } else {
-        false
+        ResidualResolution::Resolved
     }
+}
+
+/// Whether weighted residuals represent exact zero residual error or pure IEEE-754 rounding dust
+/// relative to the weighted response scale (never true when `ss_within > 0`, non-finite values are
+/// present, or `obs` is empty).
+pub(in crate::solver) fn is_rounding_dust_residuals(obs: &[ObsRecord], weighted_res: &[f64], y_hat: &[f64], weighted_ss: f64) -> bool {
+    classify_residual_resolution(obs, weighted_res, y_hat, weighted_ss).is_unresolved()
 }
 
 /// Whether `weighted_ss` is zero or pure floating-point rounding dust relative to the weighted
@@ -361,9 +393,6 @@ pub(in crate::solver) fn is_rounding_dust_ss(obs: &[ObsRecord], weighted_ss: f64
     if obs.iter().any(|o| !o.ss_within.is_finite() || o.ss_within > 0.0) {
         return false;
     }
-    if weighted_ss == 0.0 {
-        return true;
-    }
     let mut max_wy = 0.0_f64;
     for o in obs {
         if !o.sqrt_weight.is_finite() || !o.point.y.is_finite() {
@@ -374,6 +403,9 @@ pub(in crate::solver) fn is_rounding_dust_ss(obs: &[ObsRecord], weighted_ss: f64
             return false;
         }
         max_wy = max_wy.max(wy);
+    }
+    if weighted_ss == 0.0 {
+        return true;
     }
     if max_wy > 0.0 && max_wy.is_finite() {
         let rel_rms = (weighted_ss.sqrt() / max_wy) / (obs.len() as f64).sqrt();

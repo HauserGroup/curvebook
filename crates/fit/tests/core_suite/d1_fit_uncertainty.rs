@@ -987,4 +987,52 @@ mod fit_precision_and_band_suppression {
         }
         assert!(!has_any_ci_band(&fit, 0) && !has_any_ci_band(&fit, 1));
     }
+
+    #[test]
+    fn r39_30_f4_boundary_oracles_ulp_offset_replicated_ss_within_and_nonfinite() {
+        let line = get_builtin_model("straight_line").unwrap();
+        let cfg = SolverConfig { compute_profile_ci: true, compute_bands: true, ..SolverConfig::default() };
+
+        // 1. Genuine residual well above 64 * eps (1e-12 relative) preserves finite SE & profile CI.
+        let ds_resolved = series_xy(0, "Resolved", &[0.0, 1.0, 2.0, 3.0, 4.0], &[1.0, 3.0 + 1e-11, 5.0 - 1e-11, 7.0 + 1e-11, 9.0 - 1e-11]);
+        let fit_res = fit_with(line.as_ref(), &[ds_resolved], &cfg);
+        assert!(fit_res.parameters.iter().all(|p| p.se.is_finite() && p.se > 0.0), "resolved residual must retain finite SE");
+        assert!(
+            fit_res.parameters.iter().all(|p| matches!((p.ci_lower, p.ci_upper), (CiBound::Finite(_), CiBound::Finite(_)))),
+            "resolved residual must retain finite profile CIs"
+        );
+
+        // 2. Large constant offset (1e8 + linear) with genuine scatter keeps finite SE.
+        let ds_offset = series_xy(0, "Offset", &[0.0, 1.0, 2.0, 3.0, 4.0], &[1e8 + 1.1, 1e8 + 2.9, 1e8 + 5.2, 1e8 + 6.8, 1e8 + 9.1]);
+        let fit_off = fit_with(line.as_ref(), &[ds_offset], &cfg);
+        assert!(fit_off.parameters.iter().all(|p| p.se.is_finite() && p.se > 0.0), "1e8 offset noisy fit must retain finite SE");
+
+        // 3. Replicated ss_within > 0 with exact mean curve (mean residuals == 0) preserves finite SE & profile CIs (F2).
+        let xs_rep = [0.0, 1.0, 2.0, 3.0, 4.0];
+        let mut pts_rep = Vec::new();
+        for (row, &x) in xs_rep.iter().enumerate() {
+            let y_mean = 1.0 + 2.0 * x;
+            pts_rep.push(curvebook_fit::DataPoint { row, n: Some(3.0), sd: Some(1.0), ..curvebook_fit::DataPoint::xy(x, y_mean) });
+        }
+        let ds_rep = curvebook_fit::DatasetSeries {
+            data_set_index: 0,
+            label: String::from("RepExactMean"),
+            points: pts_rep,
+            unknowns_y: Vec::new(),
+            unknowns_x: Vec::new(),
+            is_pre_summarized: true,
+            column_title_value: None,
+        };
+        let fit_rep = fit_with(line.as_ref(), &[ds_rep], &cfg);
+        assert!(
+            fit_rep.parameters.iter().all(|p| p.se.is_finite() && p.se > 0.0),
+            "replicated ss_within > 0 with exact mean fit must retain finite SE: {:?}",
+            fit_rep.parameters
+        );
+        assert!(
+            fit_rep.parameters.iter().all(|p| matches!((p.ci_lower, p.ci_upper), (CiBound::Finite(_), CiBound::Finite(_)))),
+            "replicated ss_within > 0 must retain finite profile CIs (F2): {:?}",
+            fit_rep.parameters
+        );
+    }
 }

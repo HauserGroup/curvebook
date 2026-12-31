@@ -389,7 +389,26 @@ fn r45_versioned_serde_roundtrip_and_legacy_compatibility() {
             && matches!(comp_rt.outcome, ModelComparisonOutcome::NotApplicableInRobustMode { .. })
     );
 
-    let ls_fit = fit_nonlinear(model.as_ref(), &data, &HookContext::default(), &SolverConfig::default()).unwrap();
+    // Add tiny deterministic measurement noise for the legacy LS-with-SE serde roundtrip check
+    // (noiseless exact fits intentionally omit SEs under R39.30).
+    let ls_data = vec![DatasetSeries {
+        data_set_index: 0,
+        label: "Dose".into(),
+        points: xs
+            .iter()
+            .zip(ys.iter())
+            .enumerate()
+            .map(|(row, (&x, &y))| {
+                let jitter = if row % 2 == 0 { 0.15 } else { -0.15 };
+                DataPoint { row, ..DataPoint::xy(x, y + jitter) }
+            })
+            .collect(),
+        unknowns_y: vec![(11, 55.0).into()],
+        unknowns_x: vec![(12, -6.5)],
+        is_pre_summarized: false,
+        column_title_value: None,
+    }];
+    let ls_fit = fit_nonlinear(model.as_ref(), &ls_data, &HookContext::default(), &SolverConfig::default()).unwrap();
     let mut ls_val = serde_json::to_value(&ls_fit).unwrap();
     let obj = ls_val.as_object_mut().unwrap();
     for k in ["fit_method", "inference_availability", "rsdr"] {
