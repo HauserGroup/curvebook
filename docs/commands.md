@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 154
+Registered commands: 155
 
 ## Project & Files (`project`)
 
