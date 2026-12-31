@@ -136,13 +136,13 @@ fn push_linear_precision_footnote(
     tab: &mut TabBuilder,
     checklist: &mut Vec<ChecklistItem>,
     classes: &[curvebook_doc::DatasetFitPrecision],
-    fits: &[(usize, String, SimpleLinearResult, Vec<Option<String>>)],
+    fits: &[LinearFitRow],
 ) {
     let notes: Vec<String> = classes
         .iter()
         .filter_map(|entry| {
             let reason = entry.precision_class.band_suppression_reason()?;
-            let lbl = fits.iter().find(|(idx, _, _, _)| *idx == entry.data_set_index).map_or("Series", |(_, l, _, _)| l.as_str());
+            let lbl = fits.iter().find(|(idx, _, _, _, _)| *idx == entry.data_set_index).map_or("Series", |(_, l, _, _, _)| l.as_str());
             Some(format!("{lbl}: {} — {reason}.", entry.precision_class.label()))
         })
         .collect();
