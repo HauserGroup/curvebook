@@ -90,9 +90,15 @@ pub(super) fn render_preview_role_strip(
                 let badge = format!("! {bad_count}");
                 let warn_wid = format!("import_preview.col_warn.{data_col}");
                 let col_name = table.headers.get(c_idx).map_or("", String::as_str);
-                let warn_resp = cell_ui
-                    .label(RichText::new(&badge).small().strong().color(tokens.warning))
-                    .on_hover_text(format!("{bad_count} non-numeric cell(s) in column `{col_name}`"));
+                let warn_resp =
+                    cell_ui.add(egui::Label::new(RichText::new(&badge).small().strong().color(tokens.warning)).sense(egui::Sense::hover()));
+                let summary = format!("{bad_count} non-numeric cell(s) in column `{col_name}`");
+                let _ = super::ui_kit::show_tooltip_with_mode(
+                    &warn_resp,
+                    tokens,
+                    super::ui_kit::TooltipSpec::new("Malformed numeric values").with_summary(&summary),
+                    super::ui_kit::TooltipMode::ModalAlwaysOpen,
+                );
                 record_modal_text(cell_ui, &warn_resp, meta, &warn_wid, &badge);
             }
         });
@@ -114,7 +120,13 @@ pub(super) fn render_preview_data_cell(
     let shown;
     let resp = if malformed {
         shown = format!("! {val}");
-        let r = g.label(RichText::new(&shown).small().strong().color(tokens.warning)).on_hover_text("Non-numeric value in numeric column");
+        let r = g.add(egui::Label::new(RichText::new(&shown).small().strong().color(tokens.warning)).sense(egui::Sense::hover()));
+        let _ = super::ui_kit::show_tooltip_with_mode(
+            &r,
+            tokens,
+            super::ui_kit::TooltipSpec::new("Non-numeric value").with_summary("Non-numeric value in numeric column"),
+            super::ui_kit::TooltipMode::ModalAlwaysOpen,
+        );
         let ak = format!("{shown} (non-numeric value in numeric column)");
         r.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, ak.clone()));
         r
