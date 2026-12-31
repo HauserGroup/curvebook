@@ -52,13 +52,13 @@ fn is_valid_command_id_format(id: &str) -> bool {
 fn registry_matches_command_id_category_effect_and_schema_spec() {
     let built = cmd::build_registry().expect("registry build must succeed with zero duplicates");
     let reg = cmd::registry();
-    assert_eq!(built.len(), 153, "expected 153 registered commands");
-    assert_eq!(reg.len(), 153);
+    assert_eq!(built.len(), 154, "expected 154 registered commands");
+    assert_eq!(reg.len(), 154);
 
     let built_ids: BTreeSet<&str> = built.specs().map(|s| s.id).collect();
     let reg_ids: BTreeSet<&str> = reg.specs().map(|s| s.id).collect();
     assert_eq!(built_ids, reg_ids, "cmd::build_registry() IDs must match cmd::registry() 1:1");
-    assert_eq!(reg_ids.len(), 153, "command IDs must be unique across all 153 commands");
+    assert_eq!(reg_ids.len(), 154, "command IDs must be unique across all 154 commands");
 
     let mut group_total = 0usize;
     for &group in CommandGroup::all() {
@@ -67,7 +67,7 @@ fn registry_matches_command_id_category_effect_and_schema_spec() {
         assert!(!group_specs.is_empty(), "group `{}` has zero commands", group.as_str());
         group_total += group_specs.len();
     }
-    assert_eq!(group_total, 153, "CommandGroup::all() partition must sum to 153");
+    assert_eq!(group_total, 154, "CommandGroup::all() partition must sum to 154");
 
     let markdown = cmd::render_commands_markdown();
     assert!(markdown.starts_with("# CurveBook Command Reference\n"));
@@ -969,7 +969,7 @@ mod table_schemas_closed {
     #[test]
     fn fa_sec12_07_all_30_table_schemas_closed_and_flatten_commands_reject_unknown_keys() -> TestResult {
         let specs = table::specs();
-        assert_eq!(specs.len(), 46);
+        assert_eq!(specs.len(), 47);
         let ids: BTreeSet<&str> = specs
             .iter()
             .map(|s| {
@@ -977,7 +977,7 @@ mod table_schemas_closed {
                 s.id
             })
             .collect();
-        assert_eq!(ids.len(), 46);
+        assert_eq!(ids.len(), 47);
 
         let mut session = session_with(
             "SEC12-07",
@@ -1035,6 +1035,7 @@ mod table_schemas_closed {
             ("table.convertArchetype", json!({ "sheet_id": "xy1", "target_kind": "Column", "bogus": 1 })),
             ("table.setSubcolumnMode", json!({ "sheet_id": "xy1", "subcolumn_mode": "raw_replicates", "replicates": 2, "bogus": 1 })),
             ("table.setRowTitlesExpanded", json!({ "sheet_id": "xy1", "expanded": true, "bogus": 1 })),
+            ("table.setStudyDesign", json!({ "sheet_id": "xy1", "study_design": null, "bogus": 1 })),
             ("table.setColumnDesignHint", json!({ "sheet_id": "col1", "design_hint": "PairedRepeatedMeasures", "bogus": 1 })),
             ("table.setXyMode", json!({ "sheet_id": "xy1", "x_mode": "numbers", "bogus": 1 })),
             ("table.setGroupedStructure", json!({ "sheet_id": "xy1", "row_numeric_spacing": [1.0], "bogus": 1 })),
