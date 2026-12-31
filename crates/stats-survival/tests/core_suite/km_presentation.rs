@@ -39,6 +39,7 @@ fn km_default_kind() -> AnalysisKind {
         compute_rmst: false,
         rmst_horizon: None,
         reference_group: None,
+        display_metric: None,
     })
 }
 
@@ -259,6 +260,7 @@ fn f58_km_validates_control_column_and_selected_pairs_when_active_cohorts_drop_b
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         })
     };
 
@@ -535,6 +537,7 @@ fn km_reference_group_reverses_hr_reports_undefined_reciprocal_and_refuses_missi
             compute_rmst: false,
             rmst_horizon: None,
             reference_group,
+            display_metric: None,
         })
     };
     let bonf = MultiplicitySpec { method: curvebook_doc::MultiplicityMethod::Bonferroni, ..MultiplicitySpec::default() };
@@ -556,4 +559,139 @@ fn km_reference_group_reverses_hr_reports_undefined_reciprocal_and_refuses_missi
     let r3_ctrl = run_kind(&sh3, km3_with_ref(Some(StableGroupRef::Column { index: 0 }), vs_ctrl)).unwrap();
     let pw_ctrl = tab_by_id(&r3_ctrl, "survival-pairwise");
     assert_eq!(pw_ctrl.row_labels, vec!["ArmB vs. ArmA", "ArmC vs. ArmA"]);
+}
+
+#[test]
+fn km_schedule_reports_censored_greenwood_se_and_all_four_orientations_preserving_invariants() {
+    use curvebook_doc::{CiBound, MultiplicitySpec, SurvivalDisplayMetric};
+    use curvebook_testkit::oracle::CaseFile;
+
+    let oracles = CaseFile::from_json_str(
+        "crates/stats-survival/tests/oracles/km_boundary_and_interior.json",
+        include_str!("../oracles/km_boundary_and_interior.json"),
+    )
+    .expect("valid R survfit KM boundary/interior oracle");
+    let cid = "km_leading_censor_ties_and_final_zero_ci95";
+    let case = oracles.case(cid).expect("oracle case");
+    let times = case.input_f64_vec(&oracles.file, "times").expect("times");
+    let events: Vec<bool> =
+        case.input_value(&oracles.file, "events").expect("events").as_array().expect("array").iter().map(|v| v.as_bool().expect("bool")).collect();
+    let pairs: Vec<(f64, bool)> = times.iter().copied().zip(events.iter().copied()).collect();
+    let get_vec = |name: &str| -> Vec<f64> {
+        let curvebook_testkit::oracle::ExpectedValue::FloatVec(vs) = &case.assertion(&oracles.file, name).expect(name).expected else {
+            panic!("expected FloatVec for {name}");
+        };
+        vs.iter()
+            .map(|e| match e {
+                curvebook_testkit::oracle::FloatElement::Finite(v) => *v,
+                other => panic!("expected finite oracle float for {name}, got {other:?}"),
+            })
+            .collect()
+    };
+    let exp_surv = get_vec("interior_survival");
+    let exp_se = get_vec("interior_greenwood_se");
+    let exp_lo = get_vec("interior_loglog_lower");
+    let exp_hi = get_vec("interior_loglog_upper");
+
+    let arm_b: Vec<(f64, bool)> = pairs.iter().map(|&(t, e)| (t + 2.0, e)).collect();
+    let sheet = survival_sheet("km-sc-a6-2arm", &[("ArmA", &pairs), ("ArmB", &arm_b)]);
+
+    let km_with_metric = |metric: Option<SurvivalDisplayMetric>| {
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: MultiplicitySpec::default(),
+            mv_time_column: None,
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            status_codes: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
+            reference_group: None,
+            display_metric: metric,
+        })
+    };
+
+    let base = run_kind(&sheet, km_with_metric(None)).expect("default FractionSurvival KM");
+    let base_chi2 = base.lookup_scalar("Log-rank chi-square", None).expect("chi2");
+    let base_hr = base.lookup_scalar("Hazard ratio (log-rank)", None).expect("hr");
+    let base_med_a = base.lookup_scalar("Median survival (ArmA)", None).expect("med a");
+    let base_curves = base.fitted_curves.clone();
+
+    for (metric, opt, expected_val_hdr, expected_se_hdr) in [
+        (SurvivalDisplayMetric::FractionSurvival, None, "Survival", "Greenwood SE"),
+        (SurvivalDisplayMetric::PercentSurvival, Some(SurvivalDisplayMetric::PercentSurvival), "Survival (%)", "Greenwood SE (%)"),
+        (SurvivalDisplayMetric::FractionCumulativeEvent, Some(SurvivalDisplayMetric::FractionCumulativeEvent), "Cumulative event", "Greenwood SE"),
+        (
+            SurvivalDisplayMetric::PercentCumulativeEvent,
+            Some(SurvivalDisplayMetric::PercentCumulativeEvent),
+            "Cumulative event (%)",
+            "Greenwood SE (%)",
+        ),
+    ] {
+        let rs = run_kind(&sheet, km_with_metric(opt)).expect("km metric run");
+        // Invariance across display orientation & scale (SC-A6.3).
+        assert_eq!(rs.lookup_scalar("Log-rank chi-square", None), Some(base_chi2));
+        assert_eq!(rs.lookup_scalar("Hazard ratio (log-rank)", None), Some(base_hr));
+        assert_eq!(rs.lookup_scalar("Median survival (ArmA)", None), Some(base_med_a));
+        assert_eq!(rs.fitted_curves, base_curves, "raw fitted_curves must stay invariant in [0, 1]");
+
+        let nar = tab_by_id(&rs, "number-at-risk");
+        assert_eq!(nar.column_headers[4], expected_val_hdr);
+        assert_eq!(nar.column_headers[6], "Censored");
+        assert_eq!(nar.column_headers[7], expected_se_hdr);
+        assert_eq!(nar.column_headers[5], if metric.is_percent() { "95% CI (%)" } else { "95% CI" });
+
+        // First 10 rows belong to ArmA (`t = 1..=20` with tied event+censor at `t = 6`).
+        let arm_a_rows = &nar.rows[0..10];
+        // Tied event + censor at t = 6 (row index 3): 11 - 3 = 8 at risk, d=1, c=1 -> next row (t = 8) n_at_risk=6.
+        assert_eq!(arm_a_rows[3][1].as_f64(), Some(6.0));
+        assert_eq!(arm_a_rows[3][2].as_f64(), Some(8.0));
+        assert_eq!(arm_a_rows[3][3].as_f64(), Some(1.0));
+        assert_eq!(arm_a_rows[3][6].as_f64(), Some(1.0));
+        assert_eq!(arm_a_rows[4][1].as_f64(), Some(8.0));
+        assert_eq!(arm_a_rows[4][2].as_f64(), Some(6.0));
+
+        // Boundary rows (S = 1 at row 0, S = 0 at row 9) keep Unavailable CI across ALL 4 modes.
+        for b_idx in [0, 9] {
+            assert_eq!(
+                arm_a_rows[b_idx][5],
+                ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable },
+                "metric={metric:?} boundary row {b_idx} must omit CI"
+            );
+        }
+
+        // Verify all 8 interior steps against independent R survfit oracle (value, Greenwood SE, monotonic CI).
+        let scale = metric.scale_factor();
+        for i in 0..8 {
+            let row = &arm_a_rows[i + 1];
+            let got_v = row[4].as_f64().expect("interior probability");
+            let want_v = if metric.is_cumulative_event() { (1.0 - exp_surv[i]) * scale } else { exp_surv[i] * scale };
+            assert!((got_v - want_v).abs() <= 1e-13 * scale, "metric={metric:?} step {i} val: {got_v} vs {want_v}");
+
+            let got_se = row[7].as_f64().expect("interior Greenwood SE");
+            let want_se = exp_se[i] * scale;
+            assert!((got_se - want_se).abs() <= 1e-13 * scale, "metric={metric:?} step {i} se: {got_se} vs {want_se}");
+
+            let (want_lo, want_hi) = metric.transform_ci(exp_lo[i], exp_hi[i]);
+            match row[5] {
+                ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) } => {
+                    assert!((lo - want_lo).abs() <= 1e-13 * scale, "metric={metric:?} step {i} lo: {lo} vs {want_lo}");
+                    assert!((hi - want_hi).abs() <= 1e-13 * scale, "metric={metric:?} step {i} hi: {hi} vs {want_hi}");
+                }
+                ref other => panic!("metric={metric:?} interior step {i} must have finite CI, got {other:?}"),
+            }
+        }
+        if metric != SurvivalDisplayMetric::FractionSurvival {
+            assert!(nar.footnotes.iter().any(|f| f.contains(expected_val_hdr) && f.contains("invariant")));
+        }
+    }
 }

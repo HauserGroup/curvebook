@@ -73,6 +73,7 @@ fn sp8_3_stated_null_and_assumptions_attached_across_test_families() {
                 compute_rmst: false,
                 rmst_horizon: None,
                 reference_group: None,
+                display_metric: None,
             }),
             "non-informative censoring",
         ),

@@ -10,10 +10,8 @@ use super::{describe_models::describe_survival_pairwise_runs, render::append_md_
 fn dual_fnv1a(bytes: &[u8]) -> (usize, u64, u64) {
     let (mut h1, mut h2): (u64, u64) = (0xcbf2_9ce4_8422_2325, 0xaf63_bd4c_8601_b7df);
     for &b in bytes {
-        h1 ^= u64::from(b);
-        h1 = h1.wrapping_mul(0x0100_0000_01b3);
-        h2 = h2.wrapping_mul(0x0100_0000_01b3);
-        h2 ^= u64::from(b);
+        h1 = (h1 ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        h2 = h2.wrapping_mul(0x0100_0000_01b3) ^ u64::from(b);
     }
     (bytes.len(), h1, h2)
 }
@@ -623,6 +621,7 @@ fn survival_scoped_posthoc_and_contingency_and_trimmed_means_reports_match_execu
                 compute_rmst: false,
                 rmst_horizon: None,
                 reference_group: None,
+                display_metric: None,
             }),
         )?)
     };
@@ -804,6 +803,7 @@ fn exclusion_reasons_include_xy_x_and_survival_time_and_small_n_omits_figure_dis
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         }),
     )?;
     doc_surv.add_result_sheet(curvebook_stats::run_analysis(&surv_ds, &km_spec)?)?;

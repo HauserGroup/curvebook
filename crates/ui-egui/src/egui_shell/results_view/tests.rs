@@ -170,6 +170,7 @@ fn r20_10_explicit_ci_and_unstable_formatting_zero_question_marks() {
         compute_rmst: false,
         rmst_horizon: None,
         reference_group: None,
+        display_metric: None,
     };
     let mut s_rs = ResultSheet::new(AnalysisSpec::new("s-1", "ds-s", AnalysisKind::Survival(surv_spec)).unwrap()).unwrap();
     let s_tab = ResultTab {

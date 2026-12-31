@@ -240,24 +240,18 @@ fn survival_y_scale_factor(spec: &GraphSpec) -> f64 {
 
 fn km_cohort_y_scale(spec: &GraphSpec, metric: SurvivalDisplayMetric) -> f64 {
     match metric {
-        SurvivalDisplayMetric::FractionSurvival => 1.0,
+        SurvivalDisplayMetric::FractionSurvival | SurvivalDisplayMetric::FractionCumulativeEvent => 1.0,
         SurvivalDisplayMetric::PercentCumulativeEvent => 100.0,
         SurvivalDisplayMetric::PercentSurvival => survival_y_scale_factor(spec),
     }
 }
 
 fn transform_km_value(surv: f64, metric: SurvivalDisplayMetric, scale_pct: f64) -> f64 {
-    match metric {
-        SurvivalDisplayMetric::PercentCumulativeEvent => (1.0 - surv) * scale_pct,
-        SurvivalDisplayMetric::PercentSurvival | SurvivalDisplayMetric::FractionSurvival => surv * scale_pct,
-    }
+    if metric.is_cumulative_event() { (1.0 - surv) * scale_pct } else { surv * scale_pct }
 }
 
 pub(super) fn transform_km_ci(ci_lo: f64, ci_hi: f64, metric: SurvivalDisplayMetric, scale_pct: f64) -> (f64, f64) {
-    match metric {
-        SurvivalDisplayMetric::PercentCumulativeEvent => ((1.0 - ci_hi) * scale_pct, (1.0 - ci_lo) * scale_pct),
-        SurvivalDisplayMetric::PercentSurvival | SurvivalDisplayMetric::FractionSurvival => (ci_lo * scale_pct, ci_hi * scale_pct),
-    }
+    if metric.is_cumulative_event() { ((1.0 - ci_hi) * scale_pct, (1.0 - ci_lo) * scale_pct) } else { (ci_lo * scale_pct, ci_hi * scale_pct) }
 }
 
 fn is_survival_result_for(res: &ResultSheet, primary: &SheetId) -> bool {

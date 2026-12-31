@@ -987,6 +987,7 @@ const CUSTOM_HANDLED_PATCH_KEYS: &[&str] = &[
     "event_code",
     "censored_code",
     "status_codes",
+    "display_metric",
     "treat_other_as",
     "dispersion_mode",
     "retention_rule",

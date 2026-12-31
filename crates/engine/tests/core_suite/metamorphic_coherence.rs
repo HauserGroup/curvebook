@@ -895,6 +895,7 @@ fn metamorphic_all_33_analysis_kinds_coherence_and_relations() {
         compute_rmst: false,
         rmst_horizon: None,
         reference_group: None,
+        display_metric: None,
     });
     let surv_base = exercise(surv.clone(), km_kind.clone(), "kind/survival");
     let surv_scaled = run_spec_on_sheet(transform_scale_y(&surv, 7.0, &[]), km_kind).unwrap();

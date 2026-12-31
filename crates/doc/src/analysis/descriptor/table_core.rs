@@ -542,6 +542,7 @@ pub(super) const CORE_ANALYSIS_DESCRIPTORS: [AnalysisKindDescriptor; 16] = [
             "mv_group_columns",
             "compute_rmst",
             "rmst_horizon",
+            "display_metric",
             "formula",
             "covariate_profiles",
             "nested_comparison",

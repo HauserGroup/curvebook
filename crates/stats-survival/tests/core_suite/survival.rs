@@ -103,6 +103,7 @@ fn audit_19_20_survival_rank_df_censored_status_times_and_pairwise() {
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         })
     };
     let r01 = run_kind_sel(&sh0, km(MultiplicitySpec::default(), false, None), vec![0, 1]).unwrap();
@@ -486,6 +487,7 @@ fn km_kind() -> AnalysisKind {
         compute_rmst: false,
         rmst_horizon: None,
         reference_group: None,
+        display_metric: None,
     })
 }
 fn assert_two_arm_equivalent(reduced: &ResultSheet, two_arm: &ResultSheet, label: &str) {
@@ -752,6 +754,7 @@ fn r35_surv_oe_hr_genuine_mh_and_peto_oracles() {
                 compute_rmst: false,
                 rmst_horizon: None,
                 reference_group: None,
+                display_metric: None,
             }),
         )
         .unwrap()
@@ -1291,6 +1294,7 @@ fn mv_km_high_cardinality_multi_status_cohorts_preserve_counts() {
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         }),
     )
     .unwrap();
@@ -1458,6 +1462,7 @@ fn pairwise_log_rank_names_the_executed_adjustment_not_the_requested_one() {
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         });
         let res = run_kind(&sheet, kind).unwrap();
         let tab = res.tabs.iter().find(|t| t.kind == ResultTabKind::MultipleComparisons).expect("pairwise tab").clone();

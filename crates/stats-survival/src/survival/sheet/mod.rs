@@ -481,6 +481,7 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             compute_rmst,
             rmst_horizon,
             reference_group,
+            display_metric,
             ..
         } => {
             let ExtractedKmSheet {
@@ -568,20 +569,28 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             }
             out.tabs.push(m_tab.build());
 
-            // Number at risk tab.
+            // Number at risk & full KM schedule tab (SC-A6.1 Greenwood SE + omitted boundary CIs,
+            // SC-A6.2 Censored count, SC-A6.3 Fraction/Percent x Survival/Cumulative Event parity).
+            // Columns 0..=5 preserve fixed indices consumed by chart-core `survival_nar.rs`.
+            let metric = display_metric.unwrap_or(curvebook_doc::SurvivalDisplayMetric::FractionSurvival);
             let mut nar_tab = TabBuilder::new("number-at-risk", "Survival Schedule & Number at Risk", ResultTabKind::NumberAtRisk).headers([
                 String::from("Cohort"),
                 String::from("Time"),
                 String::from("At risk"),
                 String::from("Events"),
-                String::from("Survival"),
-                format!("{}% CI", confidence.percent()),
+                String::from(metric.schedule_value_header()),
+                metric.schedule_ci_header(confidence.percent()),
+                String::from("Censored"),
+                String::from(metric.schedule_se_header()),
             ]);
             let mut nar_unavail_ci = false;
             for km in &km_results {
                 for s in &km.steps {
                     let ci_display = match (s.ci_lower, s.ci_upper) {
-                        (Some(lo), Some(hi)) => non_degenerate_ci_cell(s.greenwood_se, lo, hi),
+                        (Some(lo), Some(hi)) => {
+                            let (t_lo, t_hi) = metric.transform_ci(lo, hi);
+                            non_degenerate_ci_cell(metric.transform_se(s.greenwood_se), t_lo, t_hi)
+                        }
                         _ => {
                             ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Unavailable, upper: curvebook_doc::CiBound::Unavailable }
                         }
@@ -596,11 +605,19 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
                             num_cell(s.time),
                             count_cell(s.n_at_risk),
                             count_cell(s.n_events),
-                            num_cell(s.survival),
+                            num_cell(metric.transform_probability(s.survival)),
                             ci_display,
+                            count_cell(s.n_censored),
+                            num_cell(metric.transform_se(s.greenwood_se)),
                         ],
                     );
                 }
+            }
+            if metric != curvebook_doc::SurvivalDisplayMetric::FractionSurvival {
+                nar_tab.push_footnote(format!(
+                    "Schedule displayed as {} (log-rank tests, hazard ratios, median survival, and underlying fitted survival probabilities are invariant to display orientation and scale).",
+                    metric.schedule_value_header()
+                ));
             }
             if nar_unavail_ci {
                 nar_tab.push_footnote(

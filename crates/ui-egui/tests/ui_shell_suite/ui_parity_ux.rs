@@ -906,6 +906,7 @@ fn edit_analysis_params_mode_toggle_off_clears_stale_fields_and_passes_engine_up
             compute_rmst: true,
             rmst_horizon: Some(4.0),
             reference_group: None,
+            display_metric: None,
         }),
         &["edit.km.rmst"],
         &|saved| {

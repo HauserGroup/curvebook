@@ -742,6 +742,7 @@ fn fa_sec09_06_failed_results_and_strict_template_hooks() -> TestResult {
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         }),
     )?)?;
     failed_km.status = ResultStatus::Failed { code: ErrorCode::BadInput, message: String::from("failed km") };

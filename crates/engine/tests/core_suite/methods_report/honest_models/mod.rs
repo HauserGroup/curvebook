@@ -956,6 +956,7 @@ fn honest_models_round2_power_categorical_freq_survival_cmh() {
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         }),
     )
     .expect("km");
@@ -1003,6 +1004,7 @@ fn honest_models_round2_power_categorical_freq_survival_cmh() {
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         }),
     )
     .expect("km paired dirty");

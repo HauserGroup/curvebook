@@ -1265,6 +1265,7 @@ fn fa_sec09_09_survival_censoring_nan_and_contingency_log() -> TestResult {
             compute_rmst: false,
             rmst_horizon: None,
             reference_group: None,
+            display_metric: None,
         }),
     )?)?;
     km_res.status = ResultStatus::UpToDate;

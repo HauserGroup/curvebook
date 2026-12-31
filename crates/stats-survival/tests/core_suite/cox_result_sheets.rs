@@ -431,6 +431,7 @@ fn cox_non_nested_omits_lrt_single_event_schoenfeld_is_nan_and_km_hr_names_group
             reference_group: None,
             compute_rmst: false,
             rmst_horizon: None,
+            display_metric: None,
         }),
     )
     .unwrap();
@@ -540,6 +541,7 @@ fn survival_adapters_omit_and_account_for_negative_and_blank_times_while_direct_
                 compute_rmst: false,
                 rmst_horizon: None,
                 reference_group: None,
+                display_metric: None,
             }),
         )
         .unwrap()
@@ -636,6 +638,7 @@ fn survival_adapters_omit_and_account_for_negative_and_blank_times_while_direct_
             reference_group: None,
             compute_rmst: false,
             rmst_horizon: None,
+            display_metric: None,
         }),
     )
     .unwrap();
@@ -820,6 +823,7 @@ fn survival_typed_status_codes_reconcile_inputs_and_reject_collisions() {
                 compute_rmst: false,
                 rmst_horizon: None,
                 reference_group: None,
+                display_metric: None,
             }),
         )
         .unwrap()
