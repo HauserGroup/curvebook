@@ -17,6 +17,34 @@ use crate::ids::{HookSource, SheetId, SizePt, extract_template_hooks};
 use crate::links::DataSheet;
 use crate::{default_true, is_default};
 
+/// Explicit X-axis choice for [`DiagnosticPlotKind::ResidualPlot`] (`VP4.4`, `F2.11`).
+///
+/// Saved/legacy graphs with `None` default to [`Self::FittedValue`] so existing figures remain unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum ResidualPlotXAxis {
+    /// Plot residuals against model-fitted / predicted values (`Y_hat`).
+    #[default]
+    #[serde(alias = "fitted", alias = "fitted_value")]
+    FittedValue,
+    /// Plot residuals against the observed predictor (`X`).
+    #[serde(alias = "predictor", alias = "x")]
+    Predictor,
+}
+
+/// Explicit residual scale choice for [`DiagnosticPlotKind::ResidualPlot`] (`F2.11`).
+///
+/// Saved/legacy graphs with `None` default to [`Self::Raw`] so existing figures remain unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum ResidualPlotKind {
+    /// Plot raw/unweighted residuals (`y - y_hat`).
+    #[default]
+    #[serde(alias = "raw")]
+    Raw,
+    /// Plot objective-weighted residuals (`sqrt(w) * (y - y_hat)`).
+    #[serde(alias = "weighted")]
+    Weighted,
+}
+
 /// Specialized diagnostic plot subtypes (`docs/implementation/graphing-and-layouts.md` §2.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum DiagnosticPlotKind {
@@ -512,6 +540,12 @@ pub struct GraphSpec {
     /// Explicit scale override for [`DiagnosticPlotKind::ForestPlot`] (`Some(true)` = ratio with null line 1, `Some(false)` = difference with null line 0, `None` = auto).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forest_ratio_scale: Option<bool>,
+    /// Explicit X-axis choice for [`DiagnosticPlotKind::ResidualPlot`] (`None` preserves legacy `FittedValue`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub residual_x_axis: Option<ResidualPlotXAxis>,
+    /// Explicit residual scale choice for [`DiagnosticPlotKind::ResidualPlot`] (`None` preserves legacy `Raw`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub residual_y_kind: Option<ResidualPlotKind>,
     /// Row/column header display and rotation settings on [`DiagnosticPlotKind::Heatmap`].
     #[serde(default)]
     pub heatmap_labels: HeatmapLabelSpec,
@@ -777,6 +811,8 @@ impl GraphSpec {
             forest_show_pooled_diamond: is_meta_analysis_forest_table(&sheet.archetype),
             forest_include_intercept: false,
             forest_ratio_scale: None,
+            residual_x_axis: None,
+            residual_y_kind: None,
             heatmap_labels: HeatmapLabelSpec::default(),
             histogram: HistogramSpec::default(),
             estimation: EstimationPlotSpec::default(),
@@ -860,6 +896,10 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             #[serde(default)]
             forest_ratio_scale: Option<bool>,
             #[serde(default)]
+            residual_x_axis: Option<ResidualPlotXAxis>,
+            #[serde(default)]
+            residual_y_kind: Option<ResidualPlotKind>,
+            #[serde(default)]
             heatmap_labels: HeatmapLabelSpec,
             #[serde(default)]
             histogram: HistogramSpec,
@@ -916,6 +956,8 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             forest_show_pooled_diamond: raw.forest_show_pooled_diamond,
             forest_include_intercept: raw.forest_include_intercept,
             forest_ratio_scale: raw.forest_ratio_scale,
+            residual_x_axis: raw.residual_x_axis,
+            residual_y_kind: raw.residual_y_kind,
             heatmap_labels: raw.heatmap_labels,
             histogram: raw.histogram,
             estimation: raw.estimation,

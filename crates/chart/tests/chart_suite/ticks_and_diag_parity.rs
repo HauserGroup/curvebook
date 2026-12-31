@@ -1107,7 +1107,19 @@ fn residuals_vs_predictor_linear_and_nonlinear_weighted_excluded_and_repeated_x(
     let mut doc = ProjectDocument::default();
     doc.add_data_sheet(ds_nl.clone())?;
     doc.add_result_sheet(fit_res.clone())?;
-    let gs_nl = diag_graph_for_result("g-nl-rx", &ds_nl, fit_res.id.clone(), DiagnosticPlotKind::ResidualPlot)?;
+    // Saved/legacy weighted-fit residual plot (`None`/`None`) keeps raw residuals, Fitted Value X, and user axis title (`F2.11`, `VP4.4`).
+    let mut gs_legacy = diag_graph_for_result("g-nl-rx-legacy", &ds_nl, fit_res.id.clone(), DiagnosticPlotKind::ResidualPlot)?;
+    gs_legacy.spec.x_axis.title = String::from("Custom Fitted Axis");
+    let sc_legacy = compile_graph(&gs_legacy, &doc)?;
+    let texts_legacy = plain_texts(&sc_legacy);
+    assert_eq!(sc_legacy.plotted_points.len(), 6);
+    assert!(texts_legacy.iter().any(|t| t == "Custom Fitted Axis"), "user axis title must be preserved: {texts_legacy:?}");
+    assert!(!texts_legacy.iter().any(|t| t.contains("Weighted Residual")), "legacy None must stay raw: {texts_legacy:?}");
+
+    // New weighted-fit residual plot (`Some(Predictor)`, `Some(Weighted)`) uses weighted residuals + predictor X.
+    let mut gs_nl = diag_graph_for_result("g-nl-rx", &ds_nl, fit_res.id.clone(), DiagnosticPlotKind::ResidualPlot)?;
+    gs_nl.spec.residual_x_axis = Some(curvebook_doc::ResidualPlotXAxis::Predictor);
+    gs_nl.spec.residual_y_kind = Some(curvebook_doc::ResidualPlotKind::Weighted);
     let sc_nl = compile_graph(&gs_nl, &doc)?;
     let texts_nl = plain_texts(&sc_nl);
     assert_eq!(sc_nl.plotted_points.len(), 6, "all 6 active rows incl. repeated X must plot");
@@ -1162,11 +1174,13 @@ fn residuals_vs_predictor_linear_and_nonlinear_weighted_excluded_and_repeated_x(
     assert_eq!(glm_tab.rows.len(), 6);
     doc.add_data_sheet(ds_glm.clone())?;
     doc.add_result_sheet(glm_res.clone())?;
-    let gs_glm = diag_graph_for_result("g-glm-rx", &ds_glm, glm_res.id, DiagnosticPlotKind::ResidualPlot)?;
+    let mut gs_glm = diag_graph_for_result("g-glm-rx", &ds_glm, glm_res.id, DiagnosticPlotKind::ResidualPlot)?;
+    gs_glm.spec.residual_x_axis = Some(curvebook_doc::ResidualPlotXAxis::Predictor);
+    gs_glm.spec.residual_y_kind = Some(curvebook_doc::ResidualPlotKind::Weighted);
     let sc_glm = compile_graph(&gs_glm, &doc)?;
     let texts_glm = plain_texts(&sc_glm);
     assert_eq!(sc_glm.plotted_points.len(), 6, "all 6 GLM rows incl. repeated X must plot");
-    assert!(texts_glm.iter().any(|t| t.contains("Predictor (X)")), "expected Predictor (X) on GLM: {texts_glm:?}");
+    assert!(texts_glm.iter().any(|t| t == "Dose"), "expected predictor variable title 'Dose' on GLM: {texts_glm:?}");
     assert!(texts_glm.iter().any(|t| t.contains("Weighted Residual")), "expected Weighted Residual on GLM: {texts_glm:?}");
     Ok(())
 }

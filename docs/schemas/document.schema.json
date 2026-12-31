@@ -1004,6 +1004,34 @@
             "null"
           ]
         },
+        "residual_x_axis": {
+          "anyOf": [
+            {
+              "enum": [
+                "FittedValue",
+                "Predictor"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "residual_y_kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "Raw",
+                "Weighted"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "title": {
           "description": "Title text capped at 4,096 UTF-8 bytes by runtime validate_title (JSON Schema maxLength bounds code points; multi-byte characters also count toward the 4,096 UTF-8 byte ceiling).",
           "maxLength": 4096,

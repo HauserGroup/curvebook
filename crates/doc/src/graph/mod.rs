@@ -38,8 +38,8 @@ pub(crate) use sheet::RawGraphSheet;
 pub use spec::{
     DiagnosticPlotKind, EstimationComparisonMode, EstimationEffectSize, EstimationPlotSpec, GraphKind, GraphSpec, HeatmapColumnLabelAngle,
     HeatmapColumnLabelMode, HeatmapLabelSpec, HeatmapRowLabelMode, HistogramBinAlignment, HistogramDisplayStyle, HistogramMultiSeriesMode,
-    HistogramSpec, MAX_VOLCANO_AUTO_LABELS, MAX_VOLCANO_PINNED_LABEL_BYTES, MAX_VOLCANO_PINNED_LABELS, SurvivalDisplayMetric, VolcanoLabelMode,
-    VolcanoLabelRank, VolcanoNsRenderMode, VolcanoSpec,
+    HistogramSpec, MAX_VOLCANO_AUTO_LABELS, MAX_VOLCANO_PINNED_LABEL_BYTES, MAX_VOLCANO_PINNED_LABELS, ResidualPlotKind, ResidualPlotXAxis,
+    SurvivalDisplayMetric, VolcanoLabelMode, VolcanoLabelRank, VolcanoNsRenderMode, VolcanoSpec,
 };
 pub use style::{ApplyStyleOutcome, StyleCopyGroups};
 pub(crate) use style::{apply_figure_style_roles, donor_y_error_bars, is_pure_numeric_tick_format};

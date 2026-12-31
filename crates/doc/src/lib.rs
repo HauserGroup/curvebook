@@ -156,9 +156,9 @@ pub use graph::{
     HeatmapRowLabelMode, HistogramBinAlignment, HistogramDisplayStyle, HistogramMultiSeriesMode, HistogramSpec, LegendMode, LegendSpec,
     LineConnectionKind, LogitDomain, MAX_CAPTION_SPANS, MAX_VOLCANO_AUTO_LABELS, MAX_VOLCANO_PINNED_LABEL_BYTES, MAX_VOLCANO_PINNED_LABELS,
     MultivariateGraphEncoding, MultivariatePlotMode, PairwiseBracketSpec, PairwiseDisplayMode, PartsOfWholeLayout, PointStyleOverride,
-    RegressionOverlaySpec, ReplicateLineMode, ReplicateOverlayStyle, SMALL_N_ERROR_BAR_LIMIT, SeriesOffsetSpec, SeriesSpec, SeriesStyleOverrideFlags,
-    SizeChannelMapping, SmallNErrorBars, StyleCopyGroups, SummaryMeasure, SurvivalDisplayMetric, TickDirection, TickLabelFormat, VolcanoLabelMode,
-    VolcanoLabelRank, VolcanoNsRenderMode, VolcanoSpec, WhiskerMethod, default_marker_shape,
+    RegressionOverlaySpec, ReplicateLineMode, ReplicateOverlayStyle, ResidualPlotKind, ResidualPlotXAxis, SMALL_N_ERROR_BAR_LIMIT, SeriesOffsetSpec,
+    SeriesSpec, SeriesStyleOverrideFlags, SizeChannelMapping, SmallNErrorBars, StyleCopyGroups, SummaryMeasure, SurvivalDisplayMetric, TickDirection,
+    TickLabelFormat, VolcanoLabelMode, VolcanoLabelRank, VolcanoNsRenderMode, VolcanoSpec, WhiskerMethod, default_marker_shape,
 };
 pub use graph_style_patch::{AxisStyleSnapshot, GraphStyleSnapshot};
 pub use ids::{

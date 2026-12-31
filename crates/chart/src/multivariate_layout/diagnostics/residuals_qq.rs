@@ -1,6 +1,8 @@
 //! Regression residual scatter and normal/lognormal Q-Q diagnostic plot builders.
 
-use curvebook_doc::{AnalysisKind, GraphSheet, ProjectDocument, ResultSheet, ResultTab, ResultTabKind, SheetId, TableArchetype};
+use curvebook_doc::{
+    AnalysisKind, GraphSheet, ProjectDocument, ResidualPlotKind, ResidualPlotXAxis, ResultSheet, ResultTab, ResultTabKind, SheetId, TableArchetype,
+};
 use curvebook_math::dist::norm_ppf;
 use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_stats::common::quartiles_hinge;
@@ -22,8 +24,37 @@ use crate::survival_cat::{PlotMarginConfig, solid_stroke};
 
 struct ExtractedResiduals {
     points: Vec<DiagPoint>,
-    x_label: &'static str,
+    x_label: String,
     y_label: &'static str,
+    x_summary_label: &'static str,
+}
+
+fn resolve_predictor_x_label(res: &ResultSheet, graph: &GraphSheet, doc: &ProjectDocument) -> String {
+    if let Some(ds) = resolve_analysis_source_data_sheet(res, graph, doc) {
+        match &ds.archetype {
+            TableArchetype::Xy(xy) => {
+                let t = xy.x_title.trim();
+                if !t.is_empty() && t != "X" {
+                    return t.to_owned();
+                }
+            }
+            TableArchetype::MultipleVariables(mv) => {
+                let col_idx = match &res.analysis.kind {
+                    AnalysisKind::GeneralizedLinearModel(glm) if glm.predictor_columns.len() == 1 => glm.predictor_columns.first().copied(),
+                    AnalysisKind::LinearRegression(_) => graph.spec.multivariate.as_ref().map(|m| m.x_column).or(Some(0)),
+                    _ => None,
+                };
+                if let Some(v) = col_idx.and_then(|c| mv.variables.get(c)) {
+                    let t = v.title.trim();
+                    if !t.is_empty() {
+                        return t.to_owned();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    String::from("Predictor (X)")
 }
 
 pub(in crate::multivariate_layout) fn compile_residual_plot(
@@ -63,7 +94,7 @@ pub(in crate::multivariate_layout) fn compile_residual_plot(
         &y_axis,
         &DiagScatterStyle {
             base_marker: diag_circle_marker(&graph.spec, graph.spec.palette.color_at(0), 4.8, 0.5),
-            x_summary_label: extracted.x_label,
+            x_summary_label: extracted.x_summary_label,
             y_summary_label: extracted.y_label,
         },
     );
@@ -74,9 +105,13 @@ fn extract_residuals_tab_with_labels(res: &ResultSheet, tab: &ResultTab, graph: 
     let headers = &tab.column_headers;
     let ds_col = find_dataset_col(headers);
     let pred_x_col = find_header_col(headers, |h| h == "x" || h == "predictor (x)" || h == "predictor");
-    let use_predictor_x = pred_x_col.is_some_and(|xc| tab.rows.iter().any(|r| r.get(xc).and_then(result_cell_num).is_some_and(f64::is_finite)));
+    // Respect persisted residual_x_axis / residual_y_kind choices (`F2.11`, `VP4.4`):
+    // None defaults to FittedValue / Raw so saved graphs remain unchanged.
+    let want_predictor_x = graph.spec.residual_x_axis == Some(ResidualPlotXAxis::Predictor);
+    let want_weighted_y = graph.spec.residual_y_kind == Some(ResidualPlotKind::Weighted);
+    let use_predictor_x =
+        want_predictor_x && pred_x_col.is_some_and(|xc| tab.rows.iter().any(|r| r.get(xc).and_then(result_cell_num).is_some_and(f64::is_finite)));
 
-    let weight_col = find_header_col(headers, |h| h == "weight" || h == "weights");
     let w_res_col = find_header_col(headers, |h| h.contains("weighted") && (h.contains("residual") || h.contains("resid")));
     let raw_res_col = find_header_col(headers, |h| {
         (h.contains("residual") || h.contains("resid"))
@@ -89,18 +124,7 @@ fn extract_residuals_tab_with_labels(res: &ResultSheet, tab: &ResultTab, graph: 
             && !h.contains("abs")
             && !h.contains("squared")
     });
-    let has_nonunit_weights = weight_col
-        .is_some_and(|wc| tab.rows.iter().any(|r| r.get(wc).and_then(result_cell_num).is_some_and(|w| w.is_finite() && (w - 1.0).abs() > 1e-12)))
-        || match (w_res_col, raw_res_col) {
-            (Some(wrc), Some(rrc)) => tab.rows.iter().any(|r| {
-                matches!(
-                    (r.get(wrc).and_then(result_cell_num), r.get(rrc).and_then(result_cell_num)),
-                    (Some(wr), Some(rr)) if wr.is_finite() && rr.is_finite() && (wr - rr).abs() > 1e-12
-                )
-            }),
-            _ => false,
-        };
-    let use_weighted_y = has_nonunit_weights && w_res_col.is_some();
+    let use_weighted_y = want_weighted_y && w_res_col.is_some();
 
     if use_predictor_x || use_weighted_y {
         let x_col = if use_predictor_x {
@@ -122,16 +146,23 @@ fn extract_residuals_tab_with_labels(res: &ResultSheet, tab: &ResultTab, graph: 
                 Some((result_cell_num(row.get(xc)?)?, result_cell_num(row.get(yc)?)?))
             });
             if !points.is_empty() {
+                let x_label = if use_predictor_x { resolve_predictor_x_label(res, graph, doc) } else { String::from("Fitted Value") };
                 return ExtractedResiduals {
                     points,
-                    x_label: if use_predictor_x { "Predictor (X)" } else { "Fitted Value" },
+                    x_label,
                     y_label: if use_weighted_y { "Weighted Residual" } else { "Residual" },
+                    x_summary_label: if use_predictor_x { "Predictor" } else { "Fitted" },
                 };
             }
         }
     }
 
-    ExtractedResiduals { points: extract_residuals_tab_points(res, tab, graph, doc), x_label: "Fitted Value", y_label: "Residual" }
+    ExtractedResiduals {
+        points: extract_residuals_tab_points(res, tab, graph, doc),
+        x_label: String::from("Fitted Value"),
+        y_label: "Residual",
+        x_summary_label: "Fitted",
+    }
 }
 
 fn extract_residual_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> ExtractedResiduals {
@@ -145,10 +176,15 @@ fn extract_residual_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
             return extracted;
         }
         // Never silently fall back to raw data columns when a matching result sheet owns a Residuals tab (`R38.40`).
-        return ExtractedResiduals { points: Vec::new(), x_label: extracted.x_label, y_label: extracted.y_label };
+        return ExtractedResiduals {
+            points: Vec::new(),
+            x_label: extracted.x_label,
+            y_label: extracted.y_label,
+            x_summary_label: extracted.x_summary_label,
+        };
     }
     if has_blocked_matching_result(graph, doc, has_resid_tab) {
-        return ExtractedResiduals { points: Vec::new(), x_label: "Fitted Value", y_label: "Residual" };
+        return ExtractedResiduals { points: Vec::new(), x_label: String::from("Fitted Value"), y_label: "Residual", x_summary_label: "Fitted" };
     }
     if blocks_raw_fallback_for_linked_result(graph, doc) {
         warn_linked_result_without_diagnostic(graph, doc, "residual", warnings);
@@ -156,7 +192,7 @@ fn extract_residual_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
     }
 
     let Some(ds) = resolve_source_data_sheet_checked(graph, doc, warnings) else {
-        return ExtractedResiduals { points: Vec::new(), x_label: "Fitted Value", y_label: "Residual" };
+        return ExtractedResiduals { points: Vec::new(), x_label: String::from("Fitted Value"), y_label: "Residual", x_summary_label: "Fitted" };
     };
     let ds_idx = super::resolve_diagnostic_dataset_index(graph, doc, None);
     let pairs_with_sources: Vec<(f64, f64, SourceCellId, String)> = match &ds.archetype {
@@ -174,8 +210,9 @@ fn extract_residual_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
             if y_lbl.to_ascii_lowercase().contains("resid") {
                 return ExtractedResiduals {
                     points: raw.into_iter().map(|(x, y, source, series_label)| DiagPoint { x, y, label: None, source, series_label }).collect(),
-                    x_label: "Fitted Value",
+                    x_label: String::from("Fitted Value"),
                     y_label: "Residual",
+                    x_summary_label: "Fitted",
                 };
             }
             raw
@@ -192,16 +229,18 @@ fn extract_residual_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
                     .enumerate()
                     .map(|(i, (v, source))| DiagPoint { x: (i + 1) as f64, y: v - mean, label: None, source, series_label: lbl.clone() })
                     .collect(),
-                x_label: "Fitted Value",
+                x_label: String::from("Fitted Value"),
                 y_label: "Residual",
+                x_summary_label: "Fitted",
             };
         }
         _ => Vec::new(),
     };
     ExtractedResiduals {
         points: ols_diag_points(pairs_with_sources, |_, fitted, resid, _| (fitted, resid)),
-        x_label: "Fitted Value",
+        x_label: String::from("Fitted Value"),
         y_label: "Residual",
+        x_summary_label: "Fitted",
     }
 }
 
