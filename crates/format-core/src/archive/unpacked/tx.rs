@@ -455,7 +455,7 @@ fn should_clean_orphaned_stage_file(pid: u32, current_pid: u32, is_hard_expired:
     if pid == current_pid {
         return false;
     }
-    is_hard_expired || curvebook_platform::fs::is_pid_alive(pid) != Some(true)
+    is_hard_expired || curvebook_platform::fs::is_pid_alive(pid) == Some(false)
 }
 
 fn cleanup_orphaned_stage_files_in_dir(dir: &ConfinedDir, prefix: Option<&str>, current_pid: u32, now: std::time::SystemTime) {

@@ -348,10 +348,18 @@ impl DirectoryJournalBackend {
 
         let mut warnings = Vec::new();
         if let Err(err) = write_non_symlink_atomic(&self.snapshot_path(), bytes) {
-            let recognized = matches!(self.read_snapshot(), Ok(Some(ref on_disk)) if on_disk.as_slice() == bytes)
-                && matches!(self.read_snapshot_covered_seq_with_crc(snapshot_crc, snapshot_len), Ok(Some(seq)) if seq == covered_seq);
+            let snapshot_read = self.read_snapshot();
+            let seq_read = self.read_snapshot_covered_seq_with_crc(snapshot_crc, snapshot_len);
+            let recognized = matches!(snapshot_read, Ok(Some(ref on_disk)) if on_disk.as_slice() == bytes)
+                && matches!(seq_read, Ok(Some(seq)) if seq == covered_seq);
             if !recognized {
-                let _ = std::fs::remove_file(&pending_path);
+                let not_regular_file = std::fs::symlink_metadata(&self.snapshot_path()).is_ok_and(|m| !m.file_type().is_file());
+                let definitely_not_published = not_regular_file
+                    || matches!(snapshot_read, Ok(None))
+                    || matches!(snapshot_read, Ok(Some(ref on_disk)) if on_disk.as_slice() != bytes);
+                if definitely_not_published {
+                    let _ = std::fs::remove_file(&pending_path);
+                }
                 return Err(err);
             }
             warnings.push(JournalRecoveryWarning {

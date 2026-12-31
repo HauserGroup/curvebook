@@ -343,6 +343,11 @@ pub(super) fn compact_covered_journal_records<B: JournalBackend>(
     };
     let parsed = stream_and_parse_journal(&mut *reader, limits, None)?;
     drop(reader);
+    if !parsed.warnings.is_empty() {
+        return Err(FormatError::InvalidJournal {
+            reason: format!("refusing to compact `{JOURNAL_FILE_NAME}` while {} recovery warning(s) remain unacknowledged", parsed.warnings.len()),
+        });
+    }
 
     let mut commands = Vec::with_capacity(parsed.records.len());
     let mut seqs = Vec::with_capacity(parsed.records.len());
