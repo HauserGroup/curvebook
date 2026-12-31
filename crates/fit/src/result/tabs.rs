@@ -277,7 +277,12 @@ pub(super) fn should_mask_parameter_as_unstable(p: &FittedParameterSummary, fit:
         Some(IdentifiabilityMode::ReportAll) => false,
         Some(IdentifiabilityMode::IdentifyAmbiguousFits) => p.notes.contains(&ParameterNote::Unstable) || !p.estimate.is_finite(),
         Some(IdentifiabilityMode::IdentifyUnstableParameters) | None => {
-            p.notes.contains(&ParameterNote::Unstable) || !p.estimate.is_finite() || (param_dataset_ambiguous(fit, p) && !p.se.is_finite())
+            p.notes.contains(&ParameterNote::Unstable)
+                || !p.estimate.is_finite()
+                || (param_dataset_ambiguous(fit, p)
+                    && !p.se.is_finite()
+                    && (p.notes.contains(&ParameterNote::Ambiguous)
+                        || !matches!((p.ci_lower, p.ci_upper), (CiBound::Unavailable, CiBound::Unavailable))))
         }
     }
 }

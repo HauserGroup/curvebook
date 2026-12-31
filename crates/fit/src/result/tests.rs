@@ -25,7 +25,8 @@ fn build_4pl_sheet_with_unknowns(extra_out_of_range_y: Option<f64>) -> DataSheet
     let mut sheet = DataSheet::new("dose-4pl", "4PL Standard Curve", TableArchetype::Xy(xy)).unwrap();
 
     for (r, &lx) in std_xs.iter().enumerate() {
-        let y = hill_4pl(lx, 5.0, 100.0, -6.0, 1.15);
+        let noise = if r % 2 == 0 { 0.0005 } else { -0.0005 };
+        let y = hill_4pl(lx, 5.0, 100.0, -6.0, 1.15) + noise;
         sheet.set_x_or_time_cell(r, 0, Cell::number(lx)).unwrap();
         sheet.set_cell(CellCoord::new(r, 0, 0), Cell::number(y)).unwrap();
     }

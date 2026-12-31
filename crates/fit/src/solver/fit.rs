@@ -17,13 +17,12 @@ use crate::diagnostics::{
     compute_deviance_profile_likelihood_cis_checked, compute_hougaard_skewness_from_cov_into, compute_poisson_covariance_diagnostics,
     compute_profile_likelihood_cis_checked,
 };
-use crate::linear::varies_only_by_rounding;
 use crate::solver::curves::{CurveOverlayContext, build_curve_overlay};
 use crate::solver::datasets::{fit_independent_datasets, fit_single_or_shared};
 use crate::solver::identifiability;
 use crate::solver::identifiability::Assessment;
 use crate::solver::inference::{
-    compute_adj_r_squared, compute_r_squared, compute_rmse, is_rounding_dust_ss, rout_detect_outliers_mb2006, total_sum_of_squares,
+    compute_adj_r_squared, compute_r_squared, compute_rmse, is_rounding_dust_residuals, rout_detect_outliers_mb2006, total_sum_of_squares,
     unscaled_cov_for_stable_subspace, unscaled_cov_from_diag_or_j, wald_ci_bounds,
 };
 use crate::solver::irls::{fit_cauchy_irls, fit_cauchy_predicted_y_irls, fit_poisson_irls, fit_predicted_y_irls};
@@ -529,6 +528,7 @@ pub(in crate::solver) struct FinalizedUncertainty {
     pub(in crate::solver) profile_cis: Vec<(CiBound, CiBound)>,
     pub(in crate::solver) t_crit: f64,
     pub(in crate::solver) sigma_w: f64,
+    pub(in crate::solver) exact_zero_var: bool,
 }
 
 fn mask_unstable_cov_slot(cov: &mut CovarianceDiagnostics, u: usize) {
@@ -713,43 +713,6 @@ fn clear_cov_for_constant_zero_var(cov: &mut CovarianceDiagnostics) {
     }
 }
 
-fn all_datasets_constant_y(obs: &[ObsRecord]) -> bool {
-    let Some(max_ds) = obs.iter().map(|o| o.ds_local_idx).max() else {
-        return true;
-    };
-    if max_ds == 0 {
-        return varies_only_by_rounding(obs.iter().map(|o| o.point.y));
-    }
-    let mut bounds = vec![(f64::INFINITY, f64::NEG_INFINITY, false); max_ds + 1];
-    for o in obs {
-        if !o.point.y.is_finite() {
-            return false;
-        }
-        if let Some((lo, hi, seen)) = bounds.get_mut(o.ds_local_idx) {
-            *seen = true;
-            *lo = lo.min(o.point.y);
-            *hi = hi.max(o.point.y);
-        }
-    }
-    bounds.into_iter().filter(|&(_, _, seen)| seen).all(|(lo, hi, _)| hi - lo <= 16.0 * f64::EPSILON * lo.abs().max(hi.abs()))
-}
-
-fn distinct_x_levels(xs: &mut [f64]) -> usize {
-    xs.sort_by(f64::total_cmp);
-    let Some((&first, rest)) = xs.split_first() else {
-        return 0;
-    };
-    let mut distinct = 1_usize;
-    let mut prev = first;
-    for &x in rest {
-        if (x - prev).abs() > 16.0 * f64::EPSILON * x.abs().max(prev.abs()) {
-            distinct += 1;
-            prev = x;
-        }
-    }
-    distinct
-}
-
 pub(in crate::solver) fn dataset_is_x_saturated_or_constant_y(points: &[DataPoint], layout: &ParameterLayout, ds_local_idx: usize) -> bool {
     let mut xs = Vec::with_capacity(points.len());
     let mut ys = Vec::with_capacity(points.len());
@@ -778,38 +741,32 @@ pub(in crate::solver) fn dataset_is_x_saturated_or_constant_y(points: &[DataPoin
     p_free > 0 && distinct_x_levels(&mut xs) <= p_free
 }
 
-fn all_datasets_x_saturated(obs: &[ObsRecord], layout: &ParameterLayout) -> bool {
-    let Some(max_ds) = obs.iter().map(|o| o.ds_local_idx).max() else {
-        return true;
+fn distinct_x_levels(xs: &mut [f64]) -> usize {
+    xs.sort_by(f64::total_cmp);
+    let Some((&first, rest)) = xs.split_first() else {
+        return 0;
     };
-    let mut by_ds: Vec<Vec<f64>> = vec![Vec::new(); max_ds + 1];
-    for o in obs {
-        if o.point.x.len() != 1 || !o.point.x0().is_finite() {
-            return false;
-        }
-        if let Some(bucket) = by_ds.get_mut(o.ds_local_idx) {
-            bucket.push(o.point.x0());
+    let mut distinct = 1_usize;
+    let mut prev = first;
+    for &x in rest {
+        if (x - prev).abs() > 16.0 * f64::EPSILON * x.abs().max(prev.abs()) {
+            distinct += 1;
+            prev = x;
         }
     }
-    by_ds.iter_mut().enumerate().filter(|(_, xs)| !xs.is_empty()).all(|(ds_idx, xs)| {
-        let p_free = layout.bindings.get(ds_idx).map_or(layout.p_model, |bs| bs.iter().filter(|b| matches!(b, ParamBinding::Free(_))).count());
-        p_free > 0 && distinct_x_levels(xs) <= p_free
-    })
+    distinct
 }
 
-fn is_zero_var_degenerate_fit(
+fn is_exact_zero_residual_fit(
     obs: &[ObsRecord],
-    layout: &ParameterLayout,
+    weighted_res: &[f64],
+    y_hat: &[f64],
     weighted_ss: f64,
     ss_within_total: f64,
     df: usize,
     is_poisson: bool,
 ) -> bool {
-    !is_poisson
-        && df > 0
-        && ss_within_total == 0.0
-        && (all_datasets_constant_y(obs) || all_datasets_x_saturated(obs, layout))
-        && is_rounding_dust_ss(obs, weighted_ss)
+    !is_poisson && df > 0 && ss_within_total == 0.0 && is_rounding_dust_residuals(obs, weighted_res, y_hat, weighted_ss)
 }
 
 pub(in crate::solver) fn finalize_fit_uncertainty(
@@ -839,6 +796,7 @@ pub(in crate::solver) fn finalize_fit_uncertainty(
             profile_cis: vec![(CiBound::Open, CiBound::Open); k_free],
             t_crit: f64::NAN,
             sigma_w: f64::NAN,
+            exact_zero_var: false,
         });
     }
     let is_poisson = config.method == FitMethod::PoissonDeviance;
@@ -878,7 +836,7 @@ pub(in crate::solver) fn finalize_fit_uncertainty(
         lm_out.status = FitStatus::Ambiguous;
     }
 
-    let constant_zero_var = is_zero_var_degenerate_fit(obs, layout, lm_out.weighted_ss, ss_within_total, df, is_poisson);
+    let constant_zero_var = is_exact_zero_residual_fit(obs, &lm_out.weighted_res, &lm_out.y_hat, lm_out.weighted_ss, ss_within_total, df, is_poisson);
     if constant_zero_var {
         clear_cov_for_constant_zero_var(&mut cov);
     }
@@ -949,6 +907,7 @@ pub(in crate::solver) fn finalize_fit_uncertainty(
                         bounds: &bounds,
                         confidence: config.confidence,
                         cancelled,
+                        exact_zero_var: Some(constant_zero_var),
                     };
                     let cis = compute_profile_likelihood_cis_checked(&profile_inputs, |fixed_idx, fixed_val, seed| {
                         solve_profile_subproblem(eval, seed, fixed_idx, fixed_val, &unstable_from_reduction, ss_within_total)
@@ -995,7 +954,8 @@ pub(in crate::solver) fn finalize_fit_uncertainty(
     if !matches!(lm_out.status, FitStatus::Converged | FitStatus::Ambiguous) && matches!(identifiability.fit, FitIdentifiability::Identifiable) {
         identifiability.fit = FitIdentifiability::NotAssessed;
     }
-    let mut out = FinalizedUncertainty { cov, identifiability, cov_unscaled, hougaard, profile_cis, t_crit, sigma_w };
+    let mut out =
+        FinalizedUncertainty { cov, identifiability, cov_unscaled, hougaard, profile_cis, t_crit, sigma_w, exact_zero_var: constant_zero_var };
     if !constant_zero_var && effective_mode == Some(IdentifiabilityMode::IdentifyUnstableParameters) && !out.identifiability.unstable.is_empty() {
         reconcile_unstable_uncertainty(&mut out, &unstable_from_reduction, k_free, cov_df, cov_ss, &lm_out.j_mat);
     }
@@ -1038,6 +998,7 @@ mod tests {
             profile_cis: vec![(CiBound::Finite(0.5), CiBound::Finite(1.5)), (CiBound::Finite(1.5), CiBound::Finite(2.5))],
             t_crit: 4.302_652_729_911_275,
             sigma_w: (cov_ss / (cov_df as f64)).sqrt(),
+            exact_zero_var: false,
         }
     }
 

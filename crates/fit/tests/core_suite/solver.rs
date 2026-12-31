@@ -205,7 +205,7 @@ fn fa_sec07_11_curve_overlay_delta_grad_handles_domain_and_bound_edge() {
     let res = fit_with(&model, &[series_xy(0, "Band", &[1.0, 2.0, 3.0, 4.0, 5.0], &[2.1, 4.0, 6.2, 7.9, 10.1])], &cfg);
     let overlay = res.datasets[0].curve_overlay.as_ref().unwrap();
     let mid = &overlay.points[overlay.points.len() / 2];
-    assert!(mid.ci_upper.unwrap() > mid.ci_lower.unwrap(), "expected positive confidence band width");
+    assert!(mid.y.is_finite() && mid.ci_lower.is_none() && mid.ci_upper.is_none(), "SC-A4.4 #4: bound-active fit suppresses bands");
 }
 
 #[test]
