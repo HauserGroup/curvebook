@@ -488,12 +488,14 @@ fn example_c_vpd2_dose_gap_export_probe() {
     assert!(svg.contains("<title>"), "SVG must contain title");
     assert!(!svg.contains("<desc>"), "record when VPD2 adds SVG <desc>");
 
-    // DOCX embeds accessible figure descriptions (`R38.14`) and exact-value companion tables.
+    // DOCX embeds accessible figure descriptions (`R38.14`: meaningful prose + signed gaps, never bare title alone) and exact-value companion tables.
     let docx_out = ok_cmd(&mut s, "export.docx", json!({ "figure_sheet_ids": ["g-c"], "dpi": 72 }));
     let docx_bytes = decode_base64(docx_out.payload["base64"].as_str().unwrap());
     let docx_zip = ZipArchive::from_bytes(&docx_bytes).unwrap();
     let doc_xml = std::str::from_utf8(docx_zip.get("word/document.xml").unwrap()).unwrap();
     assert!(doc_xml.contains("descr=\"") && doc_xml.contains("Dose Response Gap"), "DOCX descr carries accessible figure description");
+    assert!(!doc_xml.contains("descr=\"Dose Response Gap\""), "R38.14 replaced bare title descr with meaningful description");
+    assert!(doc_xml.contains("Signed gaps:") && doc_xml.contains("25"), "DOCX descr must surface signed +25 gap:\n{doc_xml}");
     assert!(doc_xml.contains("Exact values — Dose Response Gap"), "DOCX includes exact-value companion table");
 
     // PPTX carries the accessible figure description (`R38.14`).
@@ -841,4 +843,247 @@ fn r38_37_graph_result_eligibility_covers_paired_independent_and_rejects_one_sam
     ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "res-one-sample", "source_sheet_id": "ds-r3837", "kind": "one_sample_t", "hypothetical": 0.0 }));
     let res_os = s.document().result_sheet(&SheetId::new("res-one-sample")).expect("one-sample result");
     assert!(!curvebook_engine::result_is_estimation_graph_eligible(s.document(), res_os), "one_sample_t must not be eligible");
+}
+
+#[test]
+fn publication_exclusion_propagates_across_table_analysis_graph_caption_and_exports() {
+    use curvebook_doc::SheetId;
+    use curvebook_engine::services::{
+        ExportArtifactFormat, ExportArtifactRequest, ExportSceneOptions, ExportTarget, RasterSizingPolicy,
+        export_document_artifact_with_scene_options,
+    };
+    use curvebook_pdf::PdfExportOptions;
+    use curvebook_svg::SvgExportOptions;
+    use curvebook_text::ExportTypography;
+
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 10).expect("xy");
+    let rows: [(f64, f64); 10] =
+        [(1.0, 4.0), (2.0, 6.0), (3.0, -2.0), (4.0, -1.0), (5.0, 0.0), (6.0, 2.0), (7.0, 4.0), (8.0, 6.0), (9.0, 8.0), (10.0, 10.0)];
+    for (r, (x, y)) in rows.into_iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let mut doc = ProjectDocument::new("R38.17 Exclusion").expect("doc");
+    doc.add_data_sheet(DataSheet::new(SheetId::new("ds-ex"), "Excl1085", TableArchetype::Xy(xy)).expect("ds")).expect("add");
+    let mut s = Session::from_document(doc);
+    ok_cmd(&mut s, "table.excludeCells", json!({ "sheet_id": "ds-ex", "cells": [{ "col": 0, "row": 0 }, { "col": 0, "row": 1 }], "excluded": true }));
+    let fit_spec = AnalysisSpec::new("fit-ex", "ds-ex", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).expect("fit spec");
+    ok_cmd(&mut s, "fit.run", json!({ "spec": fit_spec }));
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "g-ex", "data_sheet_id": "ds-ex", "kind": "xy_scatter" }));
+    ok_cmd(&mut s, "graph.setAxes", json!({ "sheet_id": "g-ex", "y_axis": { "segments": [{ "scale": "log10" }] } }));
+    ok_cmd(&mut s, "graph.setSpec", json!({ "sheet_id": "g-ex", "hide_excluded_points": true }));
+
+    let check_state = |sess: &Session, expected_analyzed: usize, expected_excluded: usize, expected_visible: usize, expected_rec: &str| {
+        let doc = sess.document();
+        let rs = doc.result_sheet(&SheetId::new("fit-ex")).expect("fit-ex");
+        let acc = rs.observation_accounting().expect("accounting");
+        assert_eq!(acc.analyzed, expected_analyzed, "analyzed mismatch");
+        assert_eq!(acc.omitted_excluded, expected_excluded, "omitted_excluded mismatch");
+        let gs = doc.graph_sheet(&SheetId::new("g-ex")).expect("g-ex");
+        let scene = curvebook_chart::compile_graph(gs, doc).expect("compile");
+        assert_eq!(scene.plotted_points.len(), expected_visible, "visible points mismatch");
+        let comp = curvebook_chart::FigureCompanion::build(gs, &scene, doc, 1);
+        let text = comp.to_companion_text();
+        assert!(text.contains(expected_rec), "missing `{expected_rec}` in:\n{text}");
+        assert!(comp.caption.contains(expected_rec), "missing `{expected_rec}` in caption: {}", comp.caption);
+    };
+
+    // Baseline 10/8/5 (exact OLS slope = 149/84).
+    check_state(&s, 8, 2, 5, "10 recorded rows; 8 analyzed (2 excluded, hidden from display); 5 visible");
+    let slope = rs(&s, "fit-ex").scalars.iter().find(|sc| sc.key.eq_ignore_ascii_case("Slope")).expect("slope scalar").value;
+    assert!((slope - (149.0 / 84.0)).abs() < 1e-9, "expected OLS slope 149/84, got {slope}");
+
+    // Verify 89 mm SVG, PDF, PNG, and DOCX export parity on 10/8/5.
+    let w_89_pt = 89.0 * (72.0 / 25.4);
+    let scene_opts = ExportSceneOptions { crop_to_content: false, crop_margin_pt: None, target_width_pt: Some(w_89_pt) };
+    let svg = export_document_artifact_with_scene_options(
+        s.document(),
+        &ExportArtifactRequest::new(ExportTarget::Explicit(SheetId::new("g-ex")), ExportArtifactFormat::Svg { options: SvgExportOptions::default() }),
+        &scene_opts,
+        ExportTypography::global_default(),
+        None,
+        "r38_17.svg",
+    )
+    .expect("svg");
+    assert!((svg.width_pt.expect("svg w") - w_89_pt).abs() < 0.25);
+
+    let pdf = export_document_artifact_with_scene_options(
+        s.document(),
+        &ExportArtifactRequest::new(
+            ExportTarget::Explicit(SheetId::new("g-ex")),
+            ExportArtifactFormat::Pdf { options: PdfExportOptions::default(), all_graphs: false, sheet_ids: None },
+        ),
+        &scene_opts,
+        ExportTypography::global_default(),
+        None,
+        "r38_17.pdf",
+    )
+    .expect("pdf");
+    assert!(pdf.bytes.starts_with(b"%PDF-"));
+    assert!((pdf.width_pt.expect("pdf w") - w_89_pt).abs() < 0.25);
+
+    let png = export_document_artifact_with_scene_options(
+        s.document(),
+        &ExportArtifactRequest::new(
+            ExportTarget::Explicit(SheetId::new("g-ex")),
+            ExportArtifactFormat::Png {
+                width_px: None,
+                height_px: None,
+                dpi: Some(300),
+                sizing: RasterSizingPolicy::StrictLimits,
+                transparent_bg: false,
+                grayscale: false,
+            },
+        ),
+        &scene_opts,
+        ExportTypography::global_default(),
+        None,
+        "r38_17.png",
+    )
+    .expect("png");
+    assert!(png.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    let decoded_png = image::load_from_memory(&png.bytes).expect("decode 89 mm PNG");
+    let expected_px_w = (89.0_f64 / 25.4 * 300.0).round() as u32;
+    assert!(decoded_png.width().abs_diff(expected_px_w) <= 1, "PNG width {} != expected {expected_px_w} px", decoded_png.width());
+
+    let docx_out =
+        ok_cmd(&mut s, "export.docx", json!({ "figure_sheet_ids": ["g-ex"], "result_sheet_ids": [], "include_methods": false, "dpi": 72 }));
+    let b64 = docx_out.payload["base64"].as_str().expect("docx base64");
+    let docx_bytes = decode_base64(b64);
+    let zip = curvebook_format::ZipArchive::from_bytes(&docx_bytes).expect("zip");
+    let xml = std::str::from_utf8(zip.get("word/document.xml").expect("document.xml")).expect("utf8");
+    let p_draw = xml.find("<w:drawing>").expect("drawing");
+    let p_cap = xml.find("Figure 1.").expect("caption");
+    let p_tbl = xml.find("<w:tbl>").expect("table");
+    assert!(p_draw < p_cap && p_cap < p_tbl, "DOCX reading order violated");
+    assert!(!xml.contains("descr=\"Excl1085\"") && !xml.contains("descr=\"g-ex\""), "DOCX descr must not be bare title/id");
+    assert!(xml.contains("descr=\"Figure:"), "DOCX descr must carry meaningful figure description");
+    assert!(xml.contains("10 recorded rows; 8 analyzed (2 excluded, hidden from display); 5 visible"), "DOCX missing 10/8/5");
+
+    // Exclude one more positive observation (row 5) -> 10/7/4 across every surface.
+    ok_cmd(&mut s, "table.excludeCells", json!({ "sheet_id": "ds-ex", "cells": [{ "col": 0, "row": 5 }], "excluded": true }));
+    check_state(&s, 7, 3, 4, "10 recorded rows; 7 analyzed (3 excluded, hidden from display); 4 visible");
+
+    let docx_after =
+        ok_cmd(&mut s, "export.docx", json!({ "figure_sheet_ids": ["g-ex"], "result_sheet_ids": [], "include_methods": false, "dpi": 72 }));
+    let docx_after_bytes = decode_base64(docx_after.payload["base64"].as_str().expect("b64"));
+    let zip_after = curvebook_format::ZipArchive::from_bytes(&docx_after_bytes).expect("zip after");
+    let xml_after = std::str::from_utf8(zip_after.get("word/document.xml").expect("doc xml after")).expect("utf8 after");
+    assert!(xml_after.contains("10 recorded rows; 7 analyzed (3 excluded, hidden from display); 4 visible"), "re-exported DOCX missing 10/7/4");
+
+    // Undo restores 10/8/5 cleanly.
+    ok_cmd(&mut s, "edit.undo", json!({}));
+    check_state(&s, 8, 2, 5, "10 recorded rows; 8 analyzed (2 excluded, hidden from display); 5 visible");
+}
+
+#[test]
+fn everyday_five_tasks_89mm_mixed_sizes_greyscale_long_labels_and_empty_output() {
+    use curvebook_doc::SheetId;
+    use curvebook_engine::services::{
+        ExportArtifactFormat, ExportArtifactRequest, ExportSceneOptions, ExportTarget, RasterSizingPolicy,
+        export_document_artifact_with_scene_options,
+    };
+    use curvebook_text::ExportTypography;
+
+    let mut s = Session::new();
+    // 1. Mixed group sizes (n = 2, 4, 6) + long category labels at 89 mm default size.
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "ds-mix", "kind": "column", "cols": 3, "rows": 6, "auto_graph": false }));
+    ok_cmd(
+        &mut s,
+        "table.setTitles",
+        json!({
+            "sheet_id": "ds-mix",
+            "titles": [
+                "Vehicle Control Baseline (Unbuffered)",
+                "Low-Dose Compound Alpha Treatment",
+                "High-Dose Compound Alpha Extended Cohort"
+            ]
+        }),
+    );
+    for (r, v) in [2.0, 2.4].into_iter().enumerate() {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-mix", "col": 0, "row": r, "value": v }));
+    }
+    for (r, v) in [4.1, 4.5, 4.8, 4.3].into_iter().enumerate() {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-mix", "col": 1, "row": r, "value": v }));
+    }
+    for (r, v) in [7.0, 7.2, 7.5, 7.8, 8.0, 7.3].into_iter().enumerate() {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "ds-mix", "col": 2, "row": r, "value": v }));
+    }
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "g-mix", "data_sheet_id": "ds-mix" }));
+    let gs = s.document().graph_sheet(&SheetId::new("g-mix")).expect("g-mix");
+    assert!((gs.spec.canvas_size_pt.width - 252.0).abs() < 1e-6, "UnifiedV1 default must be 89 mm (252 pt)");
+    let scene = curvebook_chart::compile_graph(gs, s.document()).expect("compile g-mix");
+    assert_eq!(scene.plotted_points.len(), 12, "all 2+4+6 points must plot");
+    assert!(
+        scene.warnings.iter().any(|w| w.code.contains("small_n") || w.message.contains("n = 2") || w.message.contains("omitted")),
+        "expected small-n error-bar omission notice on n=2 group: {:?}",
+        scene.warnings
+    );
+    let preflight = curvebook_chart::scene::preflight_check_scene(&scene);
+    assert!(
+        preflight.iter().all(|i| i.severity != "error" && i.code == "legend_text_shrunk"),
+        "unexpected preflight issues on 89 mm mixed-size long-label figure: {preflight:?}"
+    );
+    let typo = ExportTypography::global_default();
+    for prim in &scene.primitives {
+        if let curvebook_chart::ScenePrimitive::Text(t) = prim
+            && t.rotation_deg == 0.0
+        {
+            let w = curvebook_text::measure_text_pt_with_typography(&t.rich, t.font_size_pt, typo, None).width_pt;
+            let (left, right) = match t.anchor {
+                curvebook_chart::TextAnchor::Start => (t.anchor_pt.x, t.anchor_pt.x + w),
+                curvebook_chart::TextAnchor::Middle => (t.anchor_pt.x - 0.5 * w, t.anchor_pt.x + 0.5 * w),
+                curvebook_chart::TextAnchor::End => (t.anchor_pt.x - w, t.anchor_pt.x),
+            };
+            assert!(
+                left >= -1.0 && right <= scene.width_pt + 1.0,
+                "text '{}' clipped outside [0, {}]: ({left}, {right})",
+                t.rich.plain_text(),
+                scene.width_pt
+            );
+        }
+    }
+
+    // 2. Greyscale PNG export produces identical R == G == B luminance channels.
+    let w_89_pt = 89.0 * (72.0 / 25.4);
+    let gray_png = export_document_artifact_with_scene_options(
+        s.document(),
+        &ExportArtifactRequest::new(
+            ExportTarget::Explicit(SheetId::new("g-mix")),
+            ExportArtifactFormat::Png {
+                width_px: None,
+                height_px: None,
+                dpi: Some(150),
+                sizing: RasterSizingPolicy::StrictLimits,
+                transparent_bg: false,
+                grayscale: true,
+            },
+        ),
+        &ExportSceneOptions { crop_to_content: false, crop_margin_pt: None, target_width_pt: Some(w_89_pt) },
+        ExportTypography::global_default(),
+        None,
+        "r38_17.gray.png",
+    )
+    .expect("gray png");
+    assert!(gray_png.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    let gray_rgba = image::load_from_memory(&gray_png.bytes).expect("decode gray PNG").to_rgba8();
+    let expected_gray_w = (89.0_f64 / 25.4 * 150.0).round() as u32;
+    assert!(gray_rgba.width().abs_diff(expected_gray_w) <= 1, "gray PNG width {} != {expected_gray_w}", gray_rgba.width());
+    assert!(gray_rgba.pixels().all(|p| p[0] == p[1] && p[1] == p[2]), "greyscale PNG must have R == G == B on every pixel");
+
+    // 3. Empty data table compiles with zero plotted points and explicit empty-view description.
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "ds-empty", "kind": "column", "cols": 2, "rows": 2, "auto_graph": false }));
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "g-empty", "data_sheet_id": "ds-empty" }));
+    let g_empty = s.document().graph_sheet(&SheetId::new("g-empty")).expect("g-empty");
+    let sc_empty = curvebook_chart::compile_graph(g_empty, s.document()).expect("compile empty");
+    assert!(sc_empty.plotted_points.is_empty(), "empty table must plot zero marks");
+    let empty_desc = curvebook_chart::FigureDescription::from_graph(g_empty, &sc_empty, s.document());
+    assert!(empty_desc.empty_view_reason.is_some(), "empty table must explain why nothing is drawn");
+
+    // 4. Save/reopen round-trip preserves v18 UnifiedV1 89 mm defaults and source links.
+    let saved = curvebook_format::save_project_bytes(s.document()).expect("save");
+    let reopened = curvebook_format::open_project_bytes(&saved).expect("reopen");
+    let g_re = reopened.graph_sheet(&SheetId::new("g-mix")).expect("reopened g-mix");
+    assert_eq!(g_re.spec.primary_source_sheet_id, SheetId::new("ds-mix"));
+    assert!((g_re.spec.canvas_size_pt.width - 252.0).abs() < 1e-6);
 }
