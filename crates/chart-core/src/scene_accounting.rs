@@ -4,7 +4,13 @@
 //! requiring downstream callers (captions, accessible descriptions, methods reports) to parse
 //! English warning prose.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
+
+fn default_visible_unit() -> Cow<'static, str> {
+    Cow::Borrowed("observations")
+}
 
 /// Layer category within a series' display accounting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -48,6 +54,9 @@ pub struct SeriesDisplayAccounting {
     pub layer: DisplayLayerKind,
     /// Number of unique measurements visibly drawn in this layer.
     pub visible_count: usize,
+    /// What `visible_count` counts (`"observations"` by default, or `"means"`/`"medians"` when replicates are summarized).
+    #[serde(default = "default_visible_unit")]
+    pub visible_unit: Cow<'static, str>,
     /// Subset of [`DisplayOmissionReason::NonPositiveOnLogAxis`] that were exact zero (`0.0`).
     /// Never added on top of [`Self::total_omitted`].
     pub zero_on_log_count: usize,
@@ -59,7 +68,15 @@ impl SeriesDisplayAccounting {
     /// Create an empty display-accounting record for `(series_index, series_label, layer)`.
     #[must_use]
     pub fn new(series_index: usize, series_label: impl Into<String>, layer: DisplayLayerKind) -> Self {
-        Self { series_index, series_label: series_label.into(), layer, visible_count: 0, zero_on_log_count: 0, omitted_by_reason: Vec::new() }
+        Self {
+            series_index,
+            series_label: series_label.into(),
+            layer,
+            visible_count: 0,
+            visible_unit: default_visible_unit(),
+            zero_on_log_count: 0,
+            omitted_by_reason: Vec::new(),
+        }
     }
 
     /// Record one omitted observation under its single primary reason.
@@ -94,5 +111,11 @@ impl SeriesDisplayAccounting {
     #[must_use]
     pub fn total_accounted(&self) -> usize {
         self.visible_count.saturating_add(self.total_omitted())
+    }
+
+    /// Format the visible count together with what it counts (e.g. `"4 means"` or `"12 observations"`).
+    #[must_use]
+    pub fn visible_summary(&self) -> String {
+        format!("{} {}", self.visible_count, self.visible_unit)
     }
 }

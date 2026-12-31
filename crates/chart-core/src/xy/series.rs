@@ -49,6 +49,7 @@ struct ExtractedXySeries {
     excluded_points: Vec<(f64, f64)>,
     has_x_err: bool,
     has_y_err: bool,
+    summarizes_replicates_unit: &'static str,
     label: String,
     default_color: Rgba8,
     fitted_overlay: Option<FittedOverlayData>,
@@ -588,6 +589,7 @@ fn extract_all_xy_series(graph: &GraphSheet, doc: &ProjectDocument, warnings: &m
         let mut fallback_label = format!("Series {}", idx + 1);
         let has_x_err = series_spec.x_error_bars.is_some();
         let has_y_err = series_spec.y_error_bars.is_some();
+        let mut summarizes_replicates_unit = "observations";
 
         let sheet_id = sheet_opt.map_or_else(|| series_spec.source_sheet_id.clone(), |s| s.id.clone());
         if let Some(sheet) = sheet_opt
@@ -595,6 +597,10 @@ fn extract_all_xy_series(graph: &GraphSheet, doc: &ProjectDocument, warnings: &m
         {
             if let Some(ds) = xy.data_sets.get(series_spec.data_set_index) {
                 fallback_label = ds.title.clone();
+                if has_y_err && matches!(xy.y_subcolumn_mode, SubcolumnMode::RawReplicates(n) if n > 1) {
+                    summarizes_replicates_unit =
+                        if series_spec.y_error_bars.is_some_and(|e| e.metric == ErrorBarMetric::InterquartileRange) { "medians" } else { "means" };
+                }
                 if series_spec.show_raw_data || series_spec.regression_overlay.is_none() {
                     extract_xy_table_series(
                         xy,
@@ -671,6 +677,7 @@ fn extract_all_xy_series(graph: &GraphSheet, doc: &ProjectDocument, warnings: &m
             excluded_points,
             has_x_err,
             has_y_err,
+            summarizes_replicates_unit,
             label,
             default_color: color,
             fitted_overlay,
@@ -1212,6 +1219,9 @@ fn render_xy_series(
         visible_active_count = summary_markers.len();
     }
     active_accounting.visible_count = visible_active_count;
+    if !markers_emit_replicates && spec.y_error_bars.is_some() {
+        active_accounting.visible_unit = std::borrow::Cow::Borrowed(data.summarizes_replicates_unit);
+    }
     scene.record_display_accounting(active_accounting);
     emit_rout_outlier_markers(scene, data, &RoutOutlierCtx { x_axis, y_axis, first_series_point, dx_data, dx_pt, dy_pt });
     if !data.excluded_points.is_empty() {

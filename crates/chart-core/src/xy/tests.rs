@@ -664,3 +664,34 @@ fn degenerate_error_bars_warn_and_omit_impossible_or_overflowing_whiskers() {
         assert!(warnings.iter().any(|w| w.code == expected_code), "{summary:?}: {warnings:?}");
     }
 }
+
+#[test]
+fn xy_display_accounting_records_visible_unit_for_replicates_with_and_without_error_bars() {
+    use crate::scene::DisplayLayerKind;
+    use curvebook_doc::ErrorBarSpec;
+
+    let (doc, mut gs) = make_xy_replicates_graph(&[10.0, 12.0, 14.0, 16.0]);
+
+    // With error bars: 2 summarized means drawn (one per X row).
+    gs.spec.series[0].y_error_bars = Some(ErrorBarSpec::default());
+    let scene_means = compile_graph(&gs, &doc).expect("compile with error bars");
+    let acct_means = scene_means
+        .display_accounting
+        .iter()
+        .find(|e| e.series_index == 0 && e.layer == DisplayLayerKind::ActivePoints)
+        .expect("active accounting with error bars");
+    assert_eq!(acct_means.visible_unit, "means");
+    assert_eq!(acct_means.visible_summary(), "2 means");
+    assert_eq!(acct_means.visible_count, 2);
+
+    // Without error bars: 8 raw replicate observations drawn (2 rows × 4 replicates).
+    gs.spec.series[0].y_error_bars = None;
+    let scene_obs = compile_graph(&gs, &doc).expect("compile without error bars");
+    let acct_obs = scene_obs
+        .display_accounting
+        .iter()
+        .find(|e| e.series_index == 0 && e.layer == DisplayLayerKind::ActivePoints)
+        .expect("active accounting without error bars");
+    assert_eq!(acct_obs.visible_unit, "observations");
+    assert_eq!(acct_obs.visible_summary(), "8 observations");
+}
