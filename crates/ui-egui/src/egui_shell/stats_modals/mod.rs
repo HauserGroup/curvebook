@@ -22,6 +22,8 @@ mod two_group;
 mod two_group_robust;
 
 #[cfg(test)]
+mod categorical_tests;
+#[cfg(test)]
 mod tests;
 
 use curvebook_doc::AnalysisSpec;
