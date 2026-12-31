@@ -1081,13 +1081,10 @@ mod tests {
         let render = |spec_inner: RocSpec| -> Result<String, Box<dyn std::error::Error>> {
             let mut rs = ResultSheet::new(AnalysisSpec::new("roc-1", "d-1", AnalysisKind::RocCurve(spec_inner))?)?;
             rs.status = ResultStatus::UpToDate;
-            let blocks = super::describe_roc(
-                match &rs.analysis.kind {
-                    AnalysisKind::RocCurve(s) => s,
-                    _ => unreachable!(),
-                },
-                &rs,
-            );
+            let AnalysisKind::RocCurve(s) = &rs.analysis.kind else {
+                return Err("expected RocCurve analysis kind".into());
+            };
+            let blocks = super::describe_roc(s, &rs);
             let txt = blocks
                 .into_iter()
                 .flat_map(|b| match b {
