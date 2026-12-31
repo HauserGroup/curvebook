@@ -311,7 +311,13 @@ impl ResultSheetViewState {
                 }
             }
             ResultCell::PValue { raw, formatted, stars } => {
-                let p_text = if raw.is_finite() { p_format.format_p(*raw) } else { formatted.clone() };
+                let p_text = if raw.is_finite() && (0.0..=1.0).contains(raw) {
+                    p_format.format_p(*raw)
+                } else if !formatted.is_empty() {
+                    formatted.clone()
+                } else {
+                    p_format.format_p(*raw)
+                };
                 if stars.is_empty() { p_text } else { format!("{p_text} {stars}") }
             }
             ResultCell::Text(s) => {

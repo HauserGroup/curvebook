@@ -318,6 +318,20 @@ mod tests {
         // new_custom filters non-finite and non-positive scientific_below cutoffs.
         assert_eq!(PValueFormat::new_custom(2, Some(0.0)), PValueFormat::Custom { decimals: 2, scientific_below: None });
         assert_eq!(PValueFormat::new_custom(2, Some(-1e-3)), PValueFormat::Custom { decimals: 2, scientific_below: None });
+        // Subnormal, -0.0, exact 0.0, boundary, and scientific_below checks.
+        assert_eq!(PValueFormat::FourDecimal.format_p(0.0), "< 0.0001");
+        assert_eq!(PValueFormat::FourDecimal.format_p(-0.0), "< 0.0001");
+        assert_eq!(PValueFormat::FourDecimal.format_p(5e-324), "< 0.0001");
+        assert_eq!(PValueFormat::FourDecimal.format_p(f64::MIN_POSITIVE), "< 0.0001");
+        assert_eq!(PValueFormat::FourDecimal.format_p(0.000_099_99), "< 0.0001");
+        assert_eq!(PValueFormat::FourDecimal.format_p(0.0001), "0.0001");
+        assert_eq!(PValueFormat::FourDecimal.format_p(0.99995), "> 0.9999");
+        assert_eq!(PValueFormat::FourDecimal.format_p(1.0), "1.0000");
+        assert_eq!(PValueFormat::Apa.format_p(5e-324), "< .001");
+        assert_eq!(PValueFormat::Nejm.format_p(5e-324), "< 0.001");
+        let sci = PValueFormat::new_custom(3, Some(1e-4));
+        assert_eq!(sci.format_p(5e-324), "4.941e-324");
+        assert_eq!(sci.format_p(0.0), "< 0.001");
         assert_eq!(PValueFormat::new_custom(2, Some(f64::INFINITY)), PValueFormat::Custom { decimals: 2, scientific_below: None });
         assert_eq!(PValueFormat::new_custom(2, Some(1e-4)), PValueFormat::Custom { decimals: 2, scientific_below: Some(1e-4) });
 

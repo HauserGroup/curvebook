@@ -1287,3 +1287,13 @@ fn diagnostic_columns_dependency_and_hougaard_format_uniformly_and_preserve_raw_
     assert!(copied.contains("4.441e-16"), "clipboard copy must remain untouched by display-only near-zero snapping: {copied}");
     assert!(copied.contains("1.649\n"), "clipboard copy must remain untouched by display-only zero-padding: {copied}");
 }
+
+#[test]
+fn full_precision_tooltip_reveals_sub_1e15_value_rounded_to_zero() {
+    use super::formatting::full_precision_detail_for_cell;
+
+    let cell = ResultCell::Number { value: 1e-16, prefix: None, units: None };
+    let preset = crate::i18n::LocalePreset::for_locale("en");
+    let tip = full_precision_detail_for_cell(&cell, "0.0000", "en", &preset).expect("sub-1e-15 value rounded to 0.0000 must expose exact value");
+    assert!(tip.contains("1.0000000000e-16"), "got {tip}");
+}

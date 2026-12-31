@@ -2,7 +2,7 @@
 
 use curvebook_doc::{
     AnalysisKind, ChecklistItem, ChecklistStatus, CiBound, DataSheet, PValueFormat, ProjectDocument, ResultCell, ResultSheet, ResultTab,
-    ResultTabKind, ResultTabSeContext, SurvivalAnalysisSpec, format_with_decimal_places,
+    ResultTabKind, ResultTabSeContext, SurvivalAnalysisSpec, format_significant_digits, format_with_decimal_places,
 };
 
 use super::{
@@ -38,8 +38,10 @@ pub(super) fn append_results_section(blocks: &mut Vec<ReportBlock>, doc: &Projec
     }
 
     let p_star_ctx = PStarContext::for_sheet(doc, res);
+    let sig_figs = res.analysis.kind.output_significant_digits();
+    let is_imported = res.is_imported();
     for tab in &res.tabs {
-        if let Some(tbl) = render_result_tab_block(tab, res.analysis.p_value_format, p_star_ctx) {
+        if let Some(tbl) = render_result_tab_block(tab, res.analysis.p_value_format, p_star_ctx, sig_figs, is_imported) {
             blocks.push(tbl);
         }
     }
@@ -127,7 +129,13 @@ fn cell_p_alpha(tab: &ResultTab, header: &str, row_label: &str, ctx: PStarContex
     ctx.default_alpha
 }
 
-fn render_result_tab_block(tab: &ResultTab, p_format: PValueFormat, ctx: PStarContext) -> Option<ReportBlock> {
+fn render_result_tab_block(
+    tab: &ResultTab,
+    p_format: PValueFormat,
+    ctx: PStarContext,
+    sig_figs: Option<u8>,
+    is_imported: bool,
+) -> Option<ReportBlock> {
     if tab.rows.is_empty() {
         return None;
     }
@@ -172,7 +180,7 @@ fn render_result_tab_block(tab: &ResultTab, p_format: PValueFormat, ctx: PStarCo
             let header = tab.column_headers.get(c_idx).map_or("", String::as_str);
             let cell_alpha = cell_p_alpha(tab, header, &label, ctx);
             let se_decimals = se_ctx.decimals_for_cell(idx, c_idx);
-            cells.push(format_result_cell(cell, p_format, cell_alpha, se_decimals));
+            cells.push(format_result_cell(cell, p_format, cell_alpha, se_decimals, sig_figs, is_imported));
         }
         rows.push(cells);
     }
@@ -194,9 +202,17 @@ fn render_result_tab_block(tab: &ResultTab, p_format: PValueFormat, ctx: PStarCo
     Some(ReportBlock::Table(TableBlock { caption: vec![plain(&tab.title)], headers, rows, footnotes }))
 }
 
-fn format_result_cell(cell: &ResultCell, p_format: PValueFormat, alpha: f64, se_decimals: Option<usize>) -> Vec<TextRun> {
-    let fmt_num = |v: f64| match se_decimals {
-        Some(d) if v.is_finite() => format_with_decimal_places(v, d),
+fn format_result_cell(
+    cell: &ResultCell,
+    p_format: PValueFormat,
+    alpha: f64,
+    se_decimals: Option<usize>,
+    sig_figs: Option<u8>,
+    is_imported: bool,
+) -> Vec<TextRun> {
+    let fmt_num = |v: f64| match (sig_figs, se_decimals) {
+        (Some(d), _) if v.is_finite() => format_significant_digits(v, d),
+        (None, Some(d)) if v.is_finite() => format_with_decimal_places(v, d),
         _ => format_stat_value(v),
     };
     match cell {
@@ -224,7 +240,15 @@ fn format_result_cell(cell: &ResultCell, p_format: PValueFormat, alpha: f64, se_
             vec![plain("["), lo, plain(", "), hi, plain("]")]
         }
         ResultCell::PValue { raw, formatted, stars } => {
-            let base = if formatted.trim().is_empty() { format_stat_value(*raw) } else { formatted.clone() };
+            let base = if !is_imported && raw.is_finite() && (0.0..=1.0).contains(raw) {
+                p_format.format_p(*raw)
+            } else if !formatted.trim().is_empty() {
+                formatted.clone()
+            } else if raw.is_finite() {
+                p_format.format_p(*raw)
+            } else {
+                format_stat_value(*raw)
+            };
             let trimmed_stars = stars.trim();
             if trimmed_stars.is_empty() {
                 vec![plain(base)]
@@ -262,4 +286,44 @@ fn format_checklist_item(item: &ChecklistItem) -> Vec<TextRun> {
     }
     runs.push(plain(&item.explanation));
     runs
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{CiBound, PValueFormat, ResultCell};
+
+    use super::format_result_cell;
+    use crate::TextRun;
+
+    fn run_text(runs: Vec<TextRun>) -> String {
+        runs.into_iter()
+            .map(|r| match r {
+                TextRun::Plain(s) | TextRun::Bold(s) | TextRun::Code(s) => s,
+                TextRun::Math { plain, .. } => plain,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn format_result_cell_honors_sig_figs_se_decimals_and_live_p_format() {
+        let num = ResultCell::Number { value: 12.3456, prefix: None, units: None };
+        assert_eq!(run_text(format_result_cell(&num, PValueFormat::FourDecimal, 0.05, Some(2), Some(3), false)), "12.3");
+        assert_eq!(run_text(format_result_cell(&num, PValueFormat::FourDecimal, 0.05, Some(2), None, false)), "12.35");
+
+        let ci = ResultCell::ConfidenceInterval { lower: CiBound::Finite(1.2345), upper: CiBound::Finite(2.3456) };
+        assert_eq!(run_text(format_result_cell(&ci, PValueFormat::FourDecimal, 0.05, Some(2), None, false)), "[1.23, 2.35]");
+        assert_eq!(run_text(format_result_cell(&ci, PValueFormat::FourDecimal, 0.05, Some(2), Some(2), false)), "[1.2, 2.3]");
+
+        // Computed sheet uses live p_value_format over stale stored `formatted` text.
+        let p_tiny = ResultCell::PValue { raw: 5e-324, formatted: String::from("0.0000"), stars: String::new() };
+        assert_eq!(run_text(format_result_cell(&p_tiny, PValueFormat::FourDecimal, 0.05, None, None, false)), "< 0.0001");
+        assert_eq!(run_text(format_result_cell(&p_tiny, PValueFormat::Apa, 0.05, None, None, false)), "< .001");
+        let sci = PValueFormat::new_custom(3, Some(1e-4));
+        assert_eq!(run_text(format_result_cell(&p_tiny, sci, 0.05, None, None, false)), "4.941e-324");
+        // Exact 0.0 never prints scientific 0 or "0.0000".
+        let p_zero = ResultCell::PValue { raw: 0.0, formatted: String::new(), stars: String::new() };
+        assert_eq!(run_text(format_result_cell(&p_zero, sci, 0.05, None, None, false)), "< 0.001");
+        // Imported sheet retains its original stored `formatted` string.
+        assert_eq!(run_text(format_result_cell(&p_tiny, PValueFormat::Apa, 0.05, None, None, true)), "0.0000");
+    }
 }
