@@ -1,6 +1,7 @@
 //! Column, grouped bar, replicate scatter, box-and-whisker, violin, floating bar,
 //! before/after paired lines, and auto-stacked collision-free significance brackets.
 
+mod bracket_geometry;
 mod brackets_cld;
 pub(crate) mod comparison_family;
 mod items;
