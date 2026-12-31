@@ -325,7 +325,7 @@ fn structured_residuals_tabs_reconcile_membership_across_anova_and_ancova() -> R
         OneWayMethod, QqReferenceLineMode, ResultTabKind, SheetId, SubcolumnMode, TableArchetype,
     };
 
-    let expected_headers = ["Observed", "Predicted", "Residual", "AbsResidual", "RowOrder", "ExpectedNormalQuantile"];
+    let expected_headers = ["Observed", "Predicted", "Residual", "Absolute residual", "Row", "Expected normal quantile"];
 
     // 1. Ordinary one-way ANOVA emits QuartileLine + 9 reconciled rows (zero invented rows).
     let mut col = ColumnTable::new(ColumnDesignHint::default(), 3, 3)?;

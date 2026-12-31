@@ -351,9 +351,9 @@ pub fn build_residuals_result_tab(tab_id: &str, title: &str, definition: &Residu
         "Observed",
         "Predicted",
         "Residual",
-        "AbsResidual",
-        "RowOrder",
-        "ExpectedNormalQuantile",
+        "Absolute residual",
+        "Row",
+        "Expected normal quantile",
     ]);
     for row in rows {
         tab.push_row(
