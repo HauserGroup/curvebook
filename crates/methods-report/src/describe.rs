@@ -1106,6 +1106,10 @@ fn describe_power_analysis_spec_base(spec: &PowerAnalysisSpec) -> String {
         } else {
             parts.push(format!("sample size n = {} (allocation ratio k = {})", format_exact_float(n1), format_exact_float(spec.allocation_ratio)));
         }
+    } else if matches!(spec.family, PowerTestFamily::TwoSampleUnpairedT | PowerTestFamily::TwoProportions | PowerTestFamily::LogRankSurvival)
+        && (spec.allocation_ratio - 1.0).abs() > 1e-12
+    {
+        parts.push(format!("allocation ratio k = {}", format_exact_float(spec.allocation_ratio)));
     }
     if let Some(ev) = spec.target_events {
         parts.push(format!("target events D = {}", format_exact_float(ev)));
@@ -1186,4 +1190,25 @@ fn describe_power_design_analysis(spec: &PowerAnalysisSpec, res: Option<&ResultS
     }
 
     if sentences.is_empty() { None } else { Some(sentences.join(" ")) }
+}
+
+#[cfg(test)]
+mod power_alloc_tests {
+    use super::*;
+
+    #[test]
+    fn two_group_sample_size_plan_states_unequal_allocation_ratio() {
+        let spec = PowerAnalysisSpec {
+            family: PowerTestFamily::TwoSampleUnpairedT,
+            solve_target: curvebook_doc::PowerSolveTarget::SampleSize,
+            allocation_ratio: 2.0,
+            sample_size: None,
+            sample_size_group2: None,
+            target_power: Some(0.8),
+            effect: PowerEffectSpec::Standardized(0.5),
+            ..PowerAnalysisSpec::default()
+        };
+        let text = describe_power_analysis_spec_base(&spec);
+        assert!(text.contains("allocation ratio k = 2"), "expected unequal allocation ratio in: {text}");
+    }
 }
