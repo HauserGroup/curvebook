@@ -138,7 +138,7 @@ pub(crate) fn describe_spline_lowess(s: &SplineLowessSpec, res: &ResultSheet) ->
     vec![ReportBlock::Paragraph(vec![plain(format!("{method_text} {}", extras.join(" ")))])]
 }
 
-pub(crate) fn describe_area_under_curve(s: &AreaUnderCurveSpec, res: &ResultSheet) -> Vec<ReportBlock> {
+pub(crate) fn describe_area_under_curve(s: &AreaUnderCurveSpec, res: &ResultSheet, source_ds: Option<&curvebook_doc::DataSheet>) -> Vec<ReportBlock> {
     let baseline_text = match s.baseline {
         AucBaseline::Fixed { value } => format!("a fixed horizontal reference baseline at Y = {}", format_exact_float(value)),
         AucBaseline::FirstPoint => String::from(
@@ -208,9 +208,20 @@ pub(crate) fn describe_area_under_curve(s: &AreaUnderCurveSpec, res: &ResultShee
     let tied_x_note = if res.is_computed_readable() {
         let total_tied: usize = res.scalars.iter().filter(|sc| sc.key == "RepeatedXValuesAveraged").map(|sc| sc.value.round() as usize).sum();
         if total_tied > 0 {
-            format!(
-                " Repeated/tied X values were handled by averaging Y (arithmetic mean) at each distinct sorted X before trapezoidal integration ({total_tied} duplicate observation(s) collapsed)."
-            )
+            let sub_mode = source_ds.and_then(|ds| ds.archetype.primary_subcolumn_mode());
+            let rule = match sub_mode {
+                Some(m) if m.is_pre_summarized() && m.supports_parametric_moments() => {
+                    "sample-size-weighted pooling of summary Y values (using entered N) at each distinct sorted X"
+                }
+                Some(m) if m.is_pre_summarized() => {
+                    "unweighted arithmetic mean of summary Y values (no N subcolumn supplied) at each distinct sorted X"
+                }
+                Some(m) if matches!(m, curvebook_doc::SubcolumnMode::RawReplicates(_)) => {
+                    "arithmetic mean across all replicate Y values at each distinct sorted X"
+                }
+                _ => "arithmetic mean of Y at each distinct sorted X",
+            };
+            format!(" Repeated/tied X values were handled by {rule} before trapezoidal integration ({total_tied} duplicate X row(s) averaged).")
         } else {
             String::new()
         }
@@ -495,7 +506,7 @@ mod tests {
         auc_res.status = ResultStatus::UpToDate;
         auc_res.scalars.push(ResultScalarEntry { key: String::from("RepeatedXValuesAveraged"), data_set_index: Some(0), value: 2.0, units: None });
         let auc_text = render_blocks(&describe_analysis_kind(&doc, &auc_an, &auc_res, None), ReportFormat::PlainText);
-        assert!(auc_text.contains("Repeated/tied X values were handled by averaging Y"), "got: {auc_text}");
-        assert!(auc_text.contains("2 duplicate observation(s) collapsed"), "got: {auc_text}");
+        assert!(auc_text.contains("Repeated/tied X values were handled by arithmetic mean of Y at each distinct sorted X"), "got: {auc_text}");
+        assert!(auc_text.contains("2 duplicate X row(s) averaged"), "got: {auc_text}");
     }
 }
