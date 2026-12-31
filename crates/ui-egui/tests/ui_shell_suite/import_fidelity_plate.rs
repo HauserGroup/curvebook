@@ -400,7 +400,14 @@ fn arb_plate_case() -> impl Strategy<Value = PlateCase> {
             && !matches!(raw_header, HeaderMode::SequentialAsHeader | HeaderMode::SequentialAsData))
             || (raw_label == RowLabelMode::None
                 && raw_header == HeaderMode::SequentialAsData
-                && !((rows == PLATE_96_ROWS && cols <= PLATE_96_COLS) || (rows == PLATE_384_ROWS && cols <= PLATE_384_COLS)));
+                && !((rows == PLATE_96_ROWS && cols <= PLATE_96_COLS) || (rows == PLATE_384_ROWS && cols <= PLATE_384_COLS)))
+            // Byte-identical to a headerless 8x12 96-well plate with a blank row-label column
+            // (`import_state::tests::plate_editor_keeps_wells_in_place_when_plate_column_one_is_blank`).
+            || (raw_label == RowLabelMode::None
+                && raw_header == HeaderMode::None
+                && col0 == Col0Mode::AllBlank
+                && rows == PLATE_96_ROWS
+                && cols == PLATE_96_COLS + 1);
         let header = if needs_seq_header { HeaderMode::SequentialAsHeader } else { raw_header };
         let len = rows * cols;
         prop::collection::vec(prop::bool::weighted(0.75), len).prop_map(move |mut present| {
@@ -627,4 +634,30 @@ fn import_fidelity_guard_headerless_9x13_blank_col0_not_shifted() {
     };
     assert_plate_matches(&flag_case, "headerless 2x13 uniform OVRFLW col0");
     assert_preview_preserves_alignment(&flag_case, "headerless 2x13 uniform OVRFLW col0");
+
+    let named_8x13_blank = PlateCase {
+        rows: 8,
+        cols: 13,
+        format: DelimFormat::Csv,
+        row_label: RowLabelMode::None,
+        header: HeaderMode::NamedAsHeader,
+        col0: Col0Mode::AllBlank,
+        present: vec![true; 8 * 13],
+        add_frac: false,
+    };
+    assert_plate_matches(&named_8x13_blank, "named-header 8x13 all-blank col0");
+    assert_preview_preserves_alignment(&named_8x13_blank, "named-header 8x13 all-blank col0");
+
+    let flag_8x13 = PlateCase {
+        rows: 8,
+        cols: 13,
+        format: DelimFormat::Csv,
+        row_label: RowLabelMode::None,
+        header: HeaderMode::None,
+        col0: Col0Mode::UniformFlag("OVRFLW"),
+        present: vec![true; 8 * 13],
+        add_frac: false,
+    };
+    assert_plate_matches(&flag_8x13, "headerless 8x13 uniform OVRFLW col0");
+    assert_preview_preserves_alignment(&flag_8x13, "headerless 8x13 uniform OVRFLW col0");
 }
