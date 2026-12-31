@@ -330,10 +330,10 @@ fn collect_column_exact_values(
             let Some(val) = cell.as_f64() else {
                 continue;
             };
-            let (visible, omission_reason) = if cell.excluded {
-                if crate::should_draw_excluded_points(&graph.spec) { (true, None) } else { (false, Some(DisplayOmissionReason::ExcludedHidden)) }
-            } else if let Some(reason) = check_axis_omission(val, &graph.spec.y_axis) {
+            let (visible, omission_reason) = if let Some(reason) = check_axis_omission(val, &graph.spec.y_axis) {
                 (false, Some(reason))
+            } else if cell.excluded {
+                if crate::should_draw_excluded_points(&graph.spec) { (true, None) } else { (false, Some(DisplayOmissionReason::ExcludedHidden)) }
             } else {
                 (true, None)
             };
@@ -358,14 +358,13 @@ fn classify_xy_point(graph: &GraphSheet, x_raw: Option<f64>, y_raw: Option<f64>,
     if !x.is_finite() || !y.is_finite() {
         return (false, Some(DisplayOmissionReason::NonFinite));
     }
+    if let Some(reason) = check_axis_omission(x, &graph.spec.x_axis).or_else(|| check_axis_omission(y, &graph.spec.y_axis)) {
+        return (false, Some(reason));
+    }
     if excluded {
         return if crate::should_draw_excluded_points(&graph.spec) { (true, None) } else { (false, Some(DisplayOmissionReason::ExcludedHidden)) };
     }
-    if let Some(reason) = check_axis_omission(x, &graph.spec.x_axis).or_else(|| check_axis_omission(y, &graph.spec.y_axis)) {
-        (false, Some(reason))
-    } else {
-        (true, None)
-    }
+    (true, None)
 }
 
 fn explain_empty_view(omissions: &[DisplayAccountingSummary], exact_values: &[ExactPointValue], y_scale: AxisScale) -> String {
@@ -429,8 +428,14 @@ fn compute_signed_xy_comparisons(
     let label_a = series_display_label(graph, 0, &col0.title);
     let label_b = series_display_label(graph, 1, &col1.title);
 
-    let unit_a = extract_explicit_unit(&label_a).or_else(|| y_unit.map(ToOwned::to_owned));
-    let unit_b = extract_explicit_unit(&label_b).or_else(|| y_unit.map(ToOwned::to_owned));
+    let right_y_unit = graph.spec.y2_axis.as_ref().and_then(|ax| extract_explicit_unit(&ax.title));
+    let axis_unit_for =
+        |s: &curvebook_doc::SeriesSpec| -> Option<String> { if s.bind_to_right_y2 { right_y_unit.clone() } else { y_unit.map(ToOwned::to_owned) } };
+    let unit_a = extract_explicit_unit(&label_a).or_else(|| axis_unit_for(s0));
+    let unit_b = extract_explicit_unit(&label_b).or_else(|| axis_unit_for(s1));
+    if s0.bind_to_right_y2 != s1.bind_to_right_y2 && (unit_a.is_none() || unit_b.is_none()) {
+        return (Vec::new(), Some(String::from("Series use separate Y axes without matching recorded units; cross-axis gaps were withheld.")));
+    }
     if let (Some(ua), Some(ub)) = (&unit_a, &unit_b)
         && ua != ub
     {
@@ -442,20 +447,31 @@ fn compute_signed_xy_comparisons(
     let collect_unique = |xy: &curvebook_doc::XyTable, col: &curvebook_doc::DataSetColumn| -> Result<HashMap<u64, (f64, f64)>, f64> {
         let mut map = HashMap::new();
         for (r, row) in col.cells.iter().enumerate() {
-            let (Some(x), Some(yc)) = (xy.x_value_at(r), row.first()) else {
+            let Some(x) = xy.x_value_at(r) else {
                 continue;
             };
-            if yc.excluded {
+            if !x.is_finite() {
                 continue;
             }
-            let Some(y) = yc.active_number() else {
-                continue;
-            };
-            if !x.is_finite() || !y.is_finite() {
+            let mut sum = 0.0_f64;
+            let mut count = 0_usize;
+            for yc in row {
+                if yc.excluded {
+                    continue;
+                }
+                if let Some(y) = yc.active_number()
+                    && y.is_finite()
+                {
+                    sum += y;
+                    count += 1;
+                }
+            }
+            if count == 0 {
                 continue;
             }
+            let y_mean = sum / (count as f64);
             let norm_x = if x == 0.0 { 0.0 } else { x };
-            if map.insert(norm_x.to_bits(), (norm_x, y)).is_some() {
+            if map.insert(norm_x.to_bits(), (norm_x, y_mean)).is_some() {
                 return Err(norm_x);
             }
         }
@@ -522,7 +538,13 @@ fn format_largest_gap_sentence(gaps: &[SignedSeriesGap]) -> Option<String> {
     let x_str = format_value_with_unit(largest.x, largest.x_unit.as_deref());
     let a_str = format_value_with_unit(largest.value_a, largest.value_unit.as_deref());
     let b_str = format_value_with_unit(largest.value_b, largest.value_unit.as_deref());
-    Some(format!("Largest signed gap ({}): {diff_str} at {x_str} ({a_str} vs {b_str}).", largest.direction_label))
+    let k = gaps.len();
+    let qual = if k > 1 {
+        format!("Largest of {k} observed gaps (difference of means; descriptive only)")
+    } else {
+        String::from("Observed gap (difference of means; descriptive only)")
+    };
+    Some(format!("{qual} ({}): {diff_str} at {x_str} ({a_str} vs {b_str}).", largest.direction_label))
 }
 
 trait CellFloatExt {
@@ -535,5 +557,45 @@ impl CellFloatExt for Cell {
             curvebook_doc::CellValue::Number(v) => Some(v),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{AxisSegment, AxisSpec, SheetId, SubcolumnMode, XyTable};
+
+    #[test]
+    fn figure_description_checks_log_omission_before_excluded_y2_units_and_averages_replicates() {
+        let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 2, 1).expect("xy");
+        xy.x_cells = vec![vec![Cell::number(1.0)]].into();
+        xy.data_sets[0].title = String::from("Drug");
+        xy.data_sets[0].cells[0] = vec![Cell::number(-10.0), Cell::number(30.0)]; // mean = 10.0 (opposite signs!)
+        xy.data_sets[1].title = String::from("Ctrl");
+        xy.data_sets[1].cells[0] = vec![Cell::number(2.0), Cell::number(2.0)]; // mean = 2.0
+        let ds = DataSheet::new(SheetId::new("xy-fd"), "XY", TableArchetype::Xy(xy)).expect("ds");
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds.clone()).expect("add ds");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-fd"), &ds).expect("gs");
+        gs.spec.y_axis = AxisSpec::linear("Response (mM)");
+        gs.spec.y_axis.segments = vec![AxisSegment { scale: AxisScale::Log10, ..AxisSegment::default() }];
+
+        // Excluded 0 on log Y axis must be omitted (not visible).
+        let (vis, reason) = classify_xy_point(&gs, Some(1.0), Some(0.0), true);
+        assert!(!vis && reason == Some(DisplayOmissionReason::NonPositiveOnLogAxis), "got ({vis}, {reason:?})");
+
+        // Opposite-sign replicates average to mean = 10 vs 2 -> gap = +8.
+        let (gaps, note) = compute_signed_xy_comparisons(&gs, &doc, None, Some("mM"));
+        assert!(note.is_none(), "unexpected note: {note:?}");
+        assert_eq!(gaps.len(), 1);
+        assert!((gaps[0].signed_diff - 8.0).abs() < 1e-12, "expected diff of means +8, got {}", gaps[0].signed_diff);
+        let sent = format_largest_gap_sentence(&gaps).expect("sentence");
+        assert!(sent.contains("difference of means; descriptive only"), "{sent}");
+
+        // Cross-axis (y vs y2) without matching units withholds gaps.
+        gs.spec.series[1].bind_to_right_y2 = true;
+        gs.spec.y2_axis = Some(AxisSpec::linear("Signal (AU)"));
+        let (y2_gaps, y2_note) = compute_signed_xy_comparisons(&gs, &doc, None, Some("mM"));
+        assert!(y2_gaps.is_empty() && y2_note.as_deref().is_some_and(|m| m.contains("differ")), "{y2_note:?}");
     }
 }
