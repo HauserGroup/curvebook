@@ -604,7 +604,7 @@ mod tests {
             rows: vec![vec![ResultCell::Text(String::from("1, 4"))], vec![ResultCell::Text(String::from("Y = 1.99714*X + 0.126667"))]],
             footnotes: Vec::new(),
         });
-        let txt = render_plain(&describe_linear_regression(&lin_free, &rs_free));
+        let txt = render_plain(&describe_linear_regression(&lin_free, &rs_free, None));
         assert!(txt.contains("99.9%"), "{txt}");
         assert!(txt.contains("DFn = 1, DFd = N - 2"), "{txt}");
         assert!(txt.contains("Y = 1.99714*X + 0.126667"), "{txt}");
@@ -614,7 +614,7 @@ mod tests {
         let lin_orig = LinearRegressionSpec { force_through_origin: true, ..LinearRegressionSpec::default() };
         let spec_orig = AnalysisSpec::new("r-orig", "d-lin", AnalysisKind::LinearRegression(lin_orig))?;
         let rs_orig = ResultSheet::new(spec_orig)?;
-        let txt_orig = render_plain(&describe_linear_regression(&lin_orig, &rs_orig));
+        let txt_orig = render_plain(&describe_linear_regression(&lin_orig, &rs_orig, None));
         assert!(txt_orig.contains("DFn = 1, DFd = N - 1"), "{txt_orig}");
         assert!(txt_orig.contains("fixed by constraint"), "{txt_orig}");
 
@@ -622,7 +622,7 @@ mod tests {
         let lin_fp = LinearRegressionSpec { fixed_point: Some((2.0, 5.0)), ..LinearRegressionSpec::default() };
         let spec_fp = AnalysisSpec::new("r-fp", "d-lin", AnalysisKind::LinearRegression(lin_fp))?;
         let rs_fp = ResultSheet::new(spec_fp)?;
-        let txt_fp = render_plain(&describe_linear_regression(&lin_fp, &rs_fp));
+        let txt_fp = render_plain(&describe_linear_regression(&lin_fp, &rs_fp, None));
         assert!(!txt_fp.contains("fixed by constraint"), "{txt_fp}");
 
         // Multi-dataset linear summary emits one labeled equation and F df per dataset.
@@ -640,7 +640,7 @@ mod tests {
             ],
             footnotes: Vec::new(),
         });
-        let txt_multi = render_plain(&describe_linear_regression(&lin_free, &rs_multi));
+        let txt_multi = render_plain(&describe_linear_regression(&lin_free, &rs_multi, None));
         assert!(txt_multi.contains("Control: Y = 2*X + 1"), "{txt_multi}");
         assert!(txt_multi.contains("Treated: Y = 3*X - 0.5"), "{txt_multi}");
         assert!(txt_multi.contains("Control: (1, 4)"), "{txt_multi}");
