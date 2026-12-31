@@ -614,3 +614,25 @@ fn wizard_sentinel_controls_expose_accesskit_and_reject_conflicting_tokens() {
         cx.state.wizard.parse_error
     );
 }
+
+#[test]
+fn wizard_preview_and_serialize_preserve_numeric_excluded_sentinel_for_clipboard_and_csv() {
+    let app = UiApp::new();
+    for origin in [ImportOriginKind::Clipboard, ImportOriginKind::ExternalDelimitedFile] {
+        let wiz = ImportState {
+            origin_kind: origin,
+            raw_text: String::from("X,Y\n1,-99\n2,5\n"),
+            delimiter: ',',
+            decimal_separator: '.',
+            ..ImportState::default()
+        };
+        let draft = ImportWizardPipelineDraft { excluded_tokens_draft: String::from("-99"), ..ImportWizardPipelineDraft::default() };
+        let prepared = super::preview::prepare_wizard_import_data(&app, &wiz, &draft, true);
+        assert_eq!(prepared.grid.len(), 3);
+        let excl_cell = &prepared.grid[1][1];
+        assert!(excl_cell.excluded, "expected -99 cell to be marked excluded for {origin:?}, got {excl_cell:?}");
+        assert_eq!(excl_cell.value, CellValue::Number(-99.0));
+        let serialized = super::preview::serialize_grid_for_import(&prepared.grid, ',', '.', true);
+        assert!(serialized.contains("-99*"), "expected serialized excluded marker for {origin:?}, got `{serialized}`");
+    }
+}

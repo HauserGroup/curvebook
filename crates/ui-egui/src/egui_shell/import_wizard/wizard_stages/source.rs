@@ -472,7 +472,7 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
             }
             FormCtx::modal(row, tokens, &mut FrameInspectMeta::default()).label_with_tooltip(
                 "Excluded:",
-                "Comma-separated unquoted tokens imported with excluded = true while preserving numeric values or verbatim text (must not overlap Missing Sentinels).",
+                "Comma-separated unquoted tokens imported as excluded while preserving their numeric values or text (must not overlap Missing values).",
             );
             let exr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
                 ui.add(

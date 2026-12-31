@@ -72,12 +72,12 @@ pub(in crate::egui_shell::import_wizard) fn commit_wizard_import(cx: &mut Import
         } else {
             None
         };
-        commit_wiz.raw_text = serialize_grid_for_import(
-            &prepared.grid,
-            commit_wiz.delimiter,
-            commit_wiz.decimal_separator,
-            commit_wiz.filter.parse_asterisk_exclusions,
-        );
+        let has_excluded = prepared.grid.iter().flatten().any(|c| c.excluded);
+        let preserve_asterisk = commit_wiz.filter.parse_asterisk_exclusions || has_excluded;
+        commit_wiz.raw_text = serialize_grid_for_import(&prepared.grid, commit_wiz.delimiter, commit_wiz.decimal_separator, preserve_asterisk);
+        if has_excluded {
+            commit_wiz.filter.parse_asterisk_exclusions = true;
+        }
         // Internal data sheets emit pure data cells without a header row, and plate/row-wrap
         // reshapes output reshaped data blocks; never consume row 0 as headers there. Otherwise
         // `prepared.grid` has already collapsed multi-row headers (`header_rows > 1`) into a

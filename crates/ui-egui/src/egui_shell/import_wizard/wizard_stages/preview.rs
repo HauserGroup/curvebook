@@ -321,7 +321,26 @@ pub(super) fn prepare_wizard_import_preview_cached(
     prepared
 }
 
-fn wizard_csv_options(delim: char, decimal_sep: char, thousands_sep: Option<char>) -> CsvOptions {
+fn token_matches_sentinel(trimmed: &str, sentinels: &[&str]) -> bool {
+    sentinels.iter().any(|s| s.eq_ignore_ascii_case(trimmed))
+}
+
+fn cell_matches_excluded_sentinel(cell: &Cell, excluded_tokens: &[&str]) -> bool {
+    if excluded_tokens.is_empty() {
+        return false;
+    }
+    match &cell.value {
+        CellValue::Text(s) => token_matches_sentinel(s.trim(), excluded_tokens),
+        CellValue::Number(n) => {
+            let s = format!("{n}");
+            token_matches_sentinel(s.trim(), excluded_tokens)
+                || (n.fract() == 0.0 && n.is_finite() && token_matches_sentinel(&format!("{}", *n as i64), excluded_tokens))
+        }
+        CellValue::Empty => false,
+    }
+}
+
+fn wizard_csv_options(delim: char, decimal_sep: char, thousands_sep: Option<char>, excluded_sentinels: Vec<String>) -> CsvOptions {
     CsvOptions {
         delimiter: delim,
         quote_char: '"',
@@ -331,7 +350,7 @@ fn wizard_csv_options(delim: char, decimal_sep: char, thousands_sep: Option<char
         has_row_titles: false,
         parse_asterisk_exclusions: false,
         missing_sentinels: Vec::new(),
-        excluded_sentinels: Vec::new(),
+        excluded_sentinels,
     }
 }
 
@@ -342,6 +361,8 @@ pub(super) fn prepare_wizard_import_data(
     preview_cap: bool,
 ) -> PreparedWizardImport {
     let missing_tokens: Vec<&str> = state.missing_tokens_draft.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+    let excluded_tokens: Vec<&str> =
+        state.excluded_tokens_draft.split(',').map(str::trim).filter(|s| !s.is_empty() && !token_matches_sentinel(s, &missing_tokens)).collect();
     let mut extracted_kv = Vec::new();
     let mut extracted_notes = String::new();
     let mut split_blocks = Vec::new();
@@ -360,13 +381,15 @@ pub(super) fn prepare_wizard_import_data(
                 };
             }
         };
-        if !missing_tokens.is_empty() {
+        if !missing_tokens.is_empty() || !excluded_tokens.is_empty() {
             for row in &mut grid {
                 for cell in row.iter_mut() {
                     if let CellValue::Text(ref s) = cell.value
-                        && missing_tokens.iter().any(|m| m.eq_ignore_ascii_case(s.trim()))
+                        && token_matches_sentinel(s.trim(), &missing_tokens)
                     {
                         *cell = Cell::empty();
+                    } else if cell_matches_excluded_sentinel(cell, &excluded_tokens) {
+                        cell.excluded = true;
                     }
                 }
             }
@@ -389,7 +412,12 @@ pub(super) fn prepare_wizard_import_data(
         ImportOriginKind::Clipboard | ImportOriginKind::ExternalDelimitedFile | ImportOriginKind::Reshape => {
             let src_raw = if !state.raw_source_draft.is_empty() { state.raw_source_draft.as_str() } else { wiz.raw_text.as_str() };
             let delim = if wiz.delimiter == '\0' { '\t' } else { wiz.delimiter };
-            let opts = wizard_csv_options(delim, wiz.decimal_separator, wiz.thousands_separator.as_char());
+            let opts = wizard_csv_options(
+                delim,
+                wiz.decimal_separator,
+                wiz.thousands_separator.as_char(),
+                excluded_tokens.iter().map(|s| (*s).to_owned()).collect(),
+            );
             let mut records = match parse_delimited_records_bounded(src_raw, &wiz.encoding, &opts, preview_cap.then(|| preview_row_budget(wiz))) {
                 Ok(r) => r,
                 Err(err) => {
@@ -408,7 +436,7 @@ pub(super) fn prepare_wizard_import_data(
             let (kvs, notes) = extract_delimited_preamble(&mut records, row_start, state.extract_info_metadata, wiz.decimal_separator);
             extracted_kv = kvs;
             extracted_notes = notes;
-            build_wizard_grid_from_records(records, delim, wiz, &missing_tokens, preview_cap)
+            build_wizard_grid_from_records(records, delim, wiz, &missing_tokens, &excluded_tokens, preview_cap)
         }
         ImportOriginKind::InternalDataSheet => match read_internal_data_sheet_grid(app, wiz, &missing_tokens, preview_cap) {
             Ok(g) => g,
@@ -447,6 +475,7 @@ fn build_wizard_grid_from_records(
     delim: char,
     wiz: &ImportState,
     missing_tokens: &[&str],
+    excluded_tokens: &[&str],
     preview_cap: bool,
 ) -> Vec<Vec<Cell>> {
     records.retain(|row| row.iter().any(|cell| !cell.trim().is_empty()));
@@ -477,10 +506,15 @@ fn build_wizard_grid_from_records(
             row.iter()
                 .map(|tok| {
                     let trimmed = tok.trim();
-                    if missing_tokens.iter().any(|m| m.eq_ignore_ascii_case(trimmed)) {
+                    if token_matches_sentinel(trimmed, missing_tokens) {
                         Cell::empty()
                     } else {
-                        Cell::parse_import_token_with_thousands(trimmed, eff_decimal, eff_thousands, wiz.filter.parse_asterisk_exclusions)
+                        let mut cell =
+                            Cell::parse_import_token_with_thousands(trimmed, eff_decimal, eff_thousands, wiz.filter.parse_asterisk_exclusions);
+                        if token_matches_sentinel(trimmed, excluded_tokens) {
+                            cell.excluded = true;
+                        }
+                        cell
                     }
                 })
                 .collect(),
