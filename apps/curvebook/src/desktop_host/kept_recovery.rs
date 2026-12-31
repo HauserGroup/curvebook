@@ -860,8 +860,7 @@ mod tests {
         };
         std::fs::write(old_dir.join(KEPT_WORK_META_FILE_NAME), serde_json::to_vec(&meta)?)?;
 
-        let mut cfg = super::super::DesktopHostConfig::default();
-        cfg.recovery_root = Some(dir.clone());
+        let cfg = super::super::DesktopHostConfig { recovery_root: Some(dir.clone()), ..Default::default() };
         let mut rt = DesktopHostRuntime::new(cfg);
         let w1 = rt.open_window(None, ViewportMetrics::new(1280.0, 800.0, 1.0))?;
         let offered = rt.scan_and_offer_kept_recovery_work_with(w1, now_ms, std::process::id(), &|_| Some(false));
