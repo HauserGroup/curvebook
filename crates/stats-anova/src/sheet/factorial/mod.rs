@@ -244,15 +244,7 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
         out.tabs.push(int_tab);
     }
 
-    let is_saturated_fixed_effects = !is_reml_table
-        && !obs.rows.is_empty()
-        && !fac_spec.has_repeated_measures()
-        && result.error_strata.is_empty()
-        && fac_spec.formula.is_none()
-        && fac_spec.max_interaction_order >= obs.factor_levels.len();
-    if is_saturated_fixed_effects {
-        append_factorial_residuals(&mut out, &obs.rows, fac_spec.three_way);
-    }
+    maybe_append_factorial_residuals(&mut out, is_reml_table, &obs.rows, obs.factor_levels.len(), fac_spec, !result.error_strata.is_empty());
 
     if fac_spec.emit_consolidated_data_tab {
         out.tabs.push(build_consolidated_data_tab(&obs));
@@ -560,6 +552,26 @@ fn validate_preselected_cells_observed(
         }
     }
     Ok(())
+}
+
+fn maybe_append_factorial_residuals(
+    out: &mut ResultSheet,
+    is_reml_table: bool,
+    obs_rows: &[(Vec<usize>, f64)],
+    num_factors: usize,
+    fac_spec: &FactorialAnovaSpec,
+    has_error_strata: bool,
+) {
+    if is_reml_table
+        || obs_rows.is_empty()
+        || fac_spec.has_repeated_measures()
+        || has_error_strata
+        || fac_spec.formula.is_some()
+        || fac_spec.max_interaction_order < num_factors
+    {
+        return;
+    }
+    append_factorial_residuals(out, obs_rows, fac_spec.three_way);
 }
 
 fn append_factorial_residuals(out: &mut ResultSheet, obs_rows: &[(Vec<usize>, f64)], three_way: bool) {
