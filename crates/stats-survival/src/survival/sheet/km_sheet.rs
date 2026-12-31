@@ -9,8 +9,8 @@ use super::super::km::{
     compare_from_weighted_stats, hazard_ratio_from_stats, prepare_sorted_cohort, sweep_sorted_cohorts, trend_from_log_rank_stats,
 };
 use super::super::{KaplanMeierCohortResult, SurvivalComparisonResult, compare_rmst_groups, kaplan_meier_rmst_group, resolve_rmst_horizon};
-use super::SurvivalStatusCoding;
 use super::cox_sheet::cell_has_entry;
+use super::{SurvivalStatusCoding, resolve_survival_control_vs_all_procedure, resolve_survival_selected_pairs_procedure};
 use crate::cox_ext::{median_survival_ratio_ci, parse_survival_status_with_policy};
 use curvebook_stats_core::common::{
     TabBuilder, checklist_item, ci_cell, is_ignored_non_numeric_cell, mv_cell_token, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha,
@@ -1153,90 +1153,6 @@ fn append_survival_pairwise_rows(
         pw_tab.push_row(pair_label, row);
     }
     Ok((row_count, plan.note))
-}
-
-fn resolve_survival_selected_pairs_procedure(requested: MultiplicityProcedure, m: usize) -> (MultiplicityProcedure, Option<String>) {
-    match requested {
-        MultiplicityProcedure::None => (
-            MultiplicityProcedure::None,
-            Some(format!("Selected-pairs mode evaluated {m} planned pairwise log-rank comparison(s) without multiplicity adjustment.")),
-        ),
-        MultiplicityProcedure::FisherLsd => (
-            MultiplicityProcedure::None,
-            Some(format!(
-                "Fisher's LSD reports unadjusted pairwise log-rank P values across {m} selected cohort pair(s) without familywise error control."
-            )),
-        ),
-        MultiplicityProcedure::Bonferroni
-        | MultiplicityProcedure::Sidak
-        | MultiplicityProcedure::HolmBonferroni
-        | MultiplicityProcedure::Hochberg
-        | MultiplicityProcedure::Hommel
-        | MultiplicityProcedure::HolmSidak
-        | MultiplicityProcedure::BenjaminiHochbergFdr
-        | MultiplicityProcedure::BenjaminiYekutieliFdr
-        | MultiplicityProcedure::TwoStageBkyFdr => {
-            (requested, Some(format!("Selected-pairs mode evaluated {m} planned pairwise log-rank comparison(s).")))
-        }
-        MultiplicityProcedure::TamhaneT2 => (
-            MultiplicityProcedure::Sidak,
-            Some(format!(
-                "Tamhane's T2 is defined for parametric ANOVA contrasts rather than censored survival curves; {m} selected log-rank comparisons were adjusted via Sidak."
-            )),
-        ),
-        _ => (
-            MultiplicityProcedure::Bonferroni,
-            Some(format!(
-                "Requested ANOVA post-hoc procedure is defined for parametric or rank contrasts rather than censored survival curves; {m} selected log-rank comparisons were adjusted via Bonferroni."
-            )),
-        ),
-    }
-}
-
-fn resolve_survival_control_vs_all_procedure(requested: MultiplicityProcedure, ctrl_lbl: &str, m: usize) -> (MultiplicityProcedure, Option<String>) {
-    match requested {
-        MultiplicityProcedure::None => (
-            MultiplicityProcedure::None,
-            Some(format!(
-                "Control-comparison mode compared each non-control cohort against '{ctrl_lbl}' ({m} log-rank comparisons) without multiplicity adjustment."
-            )),
-        ),
-        MultiplicityProcedure::Dunnett { .. } => (
-            MultiplicityProcedure::Bonferroni,
-            Some(format!(
-                "Dunnett control-comparison mode compared each non-control cohort against '{ctrl_lbl}' ({m} log-rank comparisons) with Bonferroni FWER adjustment; exact Dunnett multivariate-t quantiles apply only to Gaussian ANOVA contrasts."
-            )),
-        ),
-        MultiplicityProcedure::FisherLsd => (
-            MultiplicityProcedure::None,
-            Some(format!(
-                "Fisher's LSD reports unadjusted pairwise log-rank P values against control cohort '{ctrl_lbl}' ({m} comparisons) without familywise error control."
-            )),
-        ),
-        MultiplicityProcedure::Bonferroni
-        | MultiplicityProcedure::Sidak
-        | MultiplicityProcedure::HolmBonferroni
-        | MultiplicityProcedure::Hochberg
-        | MultiplicityProcedure::Hommel
-        | MultiplicityProcedure::HolmSidak
-        | MultiplicityProcedure::BenjaminiHochbergFdr
-        | MultiplicityProcedure::BenjaminiYekutieliFdr
-        | MultiplicityProcedure::TwoStageBkyFdr => {
-            (requested, Some(format!("Control-comparison mode compared each non-control cohort against '{ctrl_lbl}' ({m} log-rank comparisons).")))
-        }
-        MultiplicityProcedure::TamhaneT2 => (
-            MultiplicityProcedure::Sidak,
-            Some(format!(
-                "Tamhane's T2 is defined for parametric ANOVA contrasts rather than censored survival curves; {m} log-rank comparisons against '{ctrl_lbl}' were adjusted via Sidak."
-            )),
-        ),
-        _ => (
-            MultiplicityProcedure::Bonferroni,
-            Some(format!(
-                "Requested ANOVA post-hoc procedure is defined for parametric or rank contrasts rather than censored survival curves; {m} log-rank comparisons against '{ctrl_lbl}' were adjusted via Bonferroni."
-            )),
-        ),
-    }
 }
 
 #[cfg(test)]
