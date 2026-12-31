@@ -91,8 +91,11 @@ fn validate_media_slice(kind: &str, bytes: &[u8], figure_name: &str) -> Result<(
 /// Pre-rendered figure with physical dimensions in PostScript points.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OoxmlFigure {
-    /// Human-readable figure name (used for alt-text / `cNvPr` / `wp:docPr` names).
+    /// Human-readable figure name (used for `cNvPr` / `wp:docPr` names).
     pub name: String,
+    /// Meaningful non-visual description written to `descr` attributes (`R38.14`, `03a`).
+    /// Falls back to `name` only when absent or blank.
+    pub description: Option<String>,
     /// Native figure width in PostScript points (must be finite and `> 0`).
     pub width_pt: f64,
     /// Native figure height in PostScript points (must be finite and `> 0`).

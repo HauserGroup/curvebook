@@ -177,6 +177,7 @@ fn write_figure_item(w: &mut OoxmlXmlWriter, caption: Option<&str>, figure: &Oox
     let fig_num = state.figure_num;
 
     let display_name = if figure.name.trim().is_empty() { "Figure" } else { figure.name.as_str() };
+    let descr_text = figure.description.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(display_name);
     let cx_s = cx.to_string();
     let cy_s = cy.to_string();
     let id_s = doc_pr_id.to_string();
@@ -190,7 +191,7 @@ fn write_figure_item(w: &mut OoxmlXmlWriter, caption: Option<&str>, figure: &Oox
     w.start("wp:inline", &[("distT", "0"), ("distB", "0"), ("distL", "0"), ("distR", "0")])?;
     w.empty("wp:extent", &[("cx", &cx_s), ("cy", &cy_s)])?;
     w.empty("wp:effectExtent", &[("l", "0"), ("t", "0"), ("r", "0"), ("b", "0")])?;
-    w.empty("wp:docPr", &[("id", &id_s), ("name", display_name), ("descr", display_name)])?;
+    w.empty("wp:docPr", &[("id", &id_s), ("name", display_name), ("descr", descr_text)])?;
     w.start("wp:cNvGraphicFramePr", &[])?;
     w.empty("a:graphicFrameLocks", &[("noChangeAspect", "1")])?;
     w.end("wp:cNvGraphicFramePr")?;
@@ -199,7 +200,7 @@ fn write_figure_item(w: &mut OoxmlXmlWriter, caption: Option<&str>, figure: &Oox
     w.start("a:graphicData", &[("uri", NS_PIC)])?;
     w.start("pic:pic", &[])?;
     w.start("pic:nvPicPr", &[])?;
-    w.empty("pic:cNvPr", &[("id", &id_s), ("name", display_name), ("descr", display_name)])?;
+    w.empty("pic:cNvPr", &[("id", &id_s), ("name", display_name), ("descr", descr_text)])?;
     w.start("pic:cNvPicPr", &[])?;
     w.empty("a:picLocks", &[("noChangeAspect", "1")])?;
     w.end("pic:cNvPicPr")?;

@@ -61,21 +61,19 @@ fn compile_ooxml_visual_sheet(
 
 fn render_ooxml_figure(
     name: String,
+    description: Option<String>,
     scene: &ChartScene,
-    vector_format: OoxmlVectorFormat,
-    outline_text: bool,
-    dpi: u16,
-    strict: bool,
+    opts: &OoxmlFigureBatchOpts<'_>,
     typography: &ExportTypography,
 ) -> Result<(OoxmlFigure, Vec<ChartWarning>), EngineError> {
     let mut warnings = scene.warnings.clone();
-    if strict {
+    if opts.strict {
         append_strict_preflight_warnings(&mut warnings, scene, typography);
     }
     let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
-    let image = match vector_format {
+    let image = match opts.vector_format {
         OoxmlVectorFormat::PngWithSvg => {
-            let spec = resolve_strict_raster_target(scene, None, None, Some(dpi))?;
+            let spec = resolve_strict_raster_target(scene, None, None, Some(opts.dpi))?;
             let raster = render_scene_with_options_and_typography(
                 scene,
                 spec,
@@ -84,7 +82,7 @@ fn render_ooxml_figure(
                 Some(&mut fallbacks),
             )?;
             let png_bytes = encode_png(&raster)?;
-            let svg_opts = SvgExportOptions { outline_text, ..SvgExportOptions::default() };
+            let svg_opts = SvgExportOptions { outline_text: opts.outline_text, ..SvgExportOptions::default() };
             let svg_bytes = render_svg_with_typography(scene, &svg_opts, typography, Some(&mut fallbacks))?.into_bytes();
             OoxmlFigureImage::PngWithSvg { png_bytes, svg_bytes }
         }
@@ -94,7 +92,7 @@ fn render_ooxml_figure(
             OoxmlFigureImage::Emf { emf_bytes }
         }
         OoxmlVectorFormat::PngOnly => {
-            let spec = resolve_strict_raster_target(scene, None, None, Some(dpi))?;
+            let spec = resolve_strict_raster_target(scene, None, None, Some(opts.dpi))?;
             let raster = render_scene_with_options_and_typography(
                 scene,
                 spec,
@@ -107,7 +105,7 @@ fn render_ooxml_figure(
         }
     };
     append_fallback_warnings(&mut warnings, &fallbacks);
-    Ok((OoxmlFigure { name, width_pt: scene.width_pt, height_pt: scene.height_pt, image }, warnings))
+    Ok((OoxmlFigure { name, description, width_pt: scene.width_pt, height_pt: scene.height_pt, image }, warnings))
 }
 
 fn map_report_runs_to_docx(runs: Vec<TextRun>) -> Vec<DocxTextRun> {
@@ -343,7 +341,7 @@ struct OoxmlFigureBatchOpts<'a> {
 }
 
 struct RenderedOoxmlFigures {
-    figures: Vec<(String, OoxmlFigure)>,
+    figures: Vec<(String, OoxmlFigure, Option<curvebook_chart::FigureCompanion>)>,
     warnings: Vec<ChartWarning>,
     first_dims: Option<(f64, f64)>,
 }
@@ -384,8 +382,8 @@ fn compile_and_render_ooxml_figures(
         }
     }
 
-    let mut rendered_by_id: BTreeMap<SheetId, (OoxmlFigure, Vec<ChartWarning>)> = BTreeMap::new();
-    let mut figures: Vec<(String, OoxmlFigure)> = Vec::with_capacity(sheet_ids.len());
+    let mut rendered_by_id: BTreeMap<SheetId, (OoxmlFigure, Option<curvebook_chart::FigureCompanion>, Vec<ChartWarning>)> = BTreeMap::new();
+    let mut figures: Vec<(String, OoxmlFigure, Option<curvebook_chart::FigureCompanion>)> = Vec::with_capacity(sheet_ids.len());
     let mut warnings: Vec<ChartWarning> = Vec::new();
     let mut first_dims: Option<(f64, f64)> = None;
 
@@ -397,14 +395,16 @@ fn compile_and_render_ooxml_figures(
             first_dims = Some((scene.width_pt, scene.height_pt));
         }
         if !rendered_by_id.contains_key(sid) {
-            let rendered = render_ooxml_figure(sheet_title.clone(), scene, opts.vector_format, opts.outline_text, opts.dpi, opts.strict, typography)?;
-            rendered_by_id.insert(sid.clone(), rendered);
+            let companion = doc.graph_sheet(sid).map(|g| curvebook_chart::FigureCompanion::build(g, scene, doc, 0));
+            let descr = companion.as_ref().map(|c| c.description.clone());
+            let (figure, fig_warnings) = render_ooxml_figure(sheet_title.clone(), descr, scene, opts, typography)?;
+            rendered_by_id.insert(sid.clone(), (figure, companion, fig_warnings));
         }
-        let (figure, fig_warnings) = rendered_by_id
+        let (figure, companion, fig_warnings) = rendered_by_id
             .get(sid)
             .ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, format!("rendered figure missing for `{sid}`")))?;
         warnings.extend(fig_warnings.iter().cloned());
-        figures.push((sheet_title.clone(), figure.clone()));
+        figures.push((sheet_title.clone(), figure.clone(), companion.clone()));
     }
 
     Ok(RenderedOoxmlFigures { figures, warnings, first_dims })
@@ -468,7 +468,7 @@ pub(super) fn export_pptx_artifact_with_typography(
         cancelled,
     )?;
     let slides: Vec<PptxSlide> =
-        batch.figures.into_iter().map(|(sheet_title, figure)| PptxSlide { title: req.include_titles.then_some(sheet_title), figure }).collect();
+        batch.figures.into_iter().map(|(sheet_title, figure, _)| PptxSlide { title: req.include_titles.then_some(sheet_title), figure }).collect();
 
     let opts = PptxExportOptions {
         slide_size: req.slide_size,
@@ -606,8 +606,55 @@ pub(super) fn export_docx_artifact_with_typography(
     let mut warned_result_ids: Vec<SheetId> = Vec::new();
     let mut cached_result_items: BTreeMap<SheetId, Vec<DocxItem>> = BTreeMap::new();
 
-    for (sheet_title, figure) in fig_batch.figures {
-        items.push(DocxItem::Figure { caption: Some(sheet_title), figure });
+    for (sheet_title, figure, companion_opt) in fig_batch.figures {
+        match companion_opt {
+            Some(companion) => {
+                // `03a-scientific-figure-contract.md` DOCX reading order:
+                // 1) drawing (with meaningful `descr`) + visible caption,
+                // 2) meaningful accessible description paragraph,
+                // 3) associated exact-value table.
+                items.push(DocxItem::Figure { caption: Some(companion.caption.clone()), figure });
+                if !companion.description.trim().is_empty() {
+                    items.push(DocxItem::Paragraph { runs: vec![DocxTextRun::Plain(companion.description.clone())] });
+                }
+                if !companion.exact_values.is_empty() {
+                    let rows: Vec<Vec<String>> = companion
+                        .exact_values
+                        .iter()
+                        .map(|v| {
+                            vec![
+                                v.series_label.clone(),
+                                v.row_index.to_string(),
+                                v.x.map(format_exact_float).unwrap_or_default(),
+                                v.y.map(format_exact_float).unwrap_or_default(),
+                                if v.excluded { String::from("yes") } else { String::from("no") },
+                                if v.visible { String::from("yes") } else { String::from("no") },
+                                v.omission_reason.map(curvebook_chart::omission_reason_label).unwrap_or("").to_owned(),
+                            ]
+                        })
+                        .collect();
+                    items.push(DocxItem::ResultTable {
+                        title: format!("Exact values — {sheet_title}"),
+                        tabs: vec![DocxTable {
+                            subtitle: None,
+                            headers: vec![
+                                String::from("Series"),
+                                String::from("Row"),
+                                String::from("X"),
+                                String::from("Y"),
+                                String::from("Excluded"),
+                                String::from("Visible"),
+                                String::from("Omission"),
+                            ],
+                            rows,
+                        }],
+                    });
+                }
+            }
+            None => {
+                items.push(DocxItem::Figure { caption: Some(sheet_title), figure });
+            }
+        }
     }
 
     for (idx, sid) in req.result_sheet_ids.iter().enumerate() {

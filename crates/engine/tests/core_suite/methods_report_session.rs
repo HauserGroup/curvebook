@@ -542,6 +542,11 @@ fn result_generate_report_is_scene_independent_without_figure_and_reconciles_10_
     let facts = curvebook_chart::FigureCaptionFacts::resolve(gs_ref, &scene, session.document());
     let ctx = FigureDisplayContext::from_caption_facts(&facts).expect("context");
     assert_eq!(ctx.graph_sheet_id, SheetId::new("g-1085"));
+    let companion = curvebook_chart::FigureCompanion::build(gs_ref, &scene, session.document(), 3);
+    let detached = companion.to_companion_text();
+    assert!(detached.contains("Figure ID: g-1085") && detached.contains("Revision: 3"), "{detached}");
+    assert!(detached.contains("10 recorded rows; 8 analyzed (2 excluded, hidden from display); 5 visible"), "{detached}");
+    assert!(detached.contains("3 non-positive on log axis (1 equal to zero)"), "{detached}");
 
     let err = session
         .execute("result.generateReport", json!({ "result_sheet_id": "fit-1085", "figure_sheet_id": "g-missing" }))

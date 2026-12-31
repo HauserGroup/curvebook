@@ -10,6 +10,7 @@
 pub mod caption;
 pub mod crop;
 pub mod dirty_bounds;
+pub mod figure_companion;
 pub mod figure_description;
 pub mod multivariate_layout;
 
@@ -22,6 +23,7 @@ pub use crop::{
     scale_scene_uniformly_to_width_pt, scene_ink_bounds_pt, scene_ink_bounds_pt_with_typography,
 };
 pub use dirty_bounds::{DirtySceneRect, scene_dirty_bounds_pt};
+pub use figure_companion::{FigureCompanion, caption_lost_required_fact};
 pub use figure_description::{DisplayAccountingSummary, ExactPointValue, FigureDescription, SignedSeriesGap, extract_explicit_unit};
 pub use multivariate_layout::{ResolvedLayoutPanelMetrics, resolve_layout_panel_metrics, resolve_volcano_fc_cutoffs, rotated_cropped_aabb_pt};
 

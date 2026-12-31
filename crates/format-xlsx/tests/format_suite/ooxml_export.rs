@@ -14,7 +14,7 @@ const SAMPLE_SVG: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10
 const SAMPLE_EMF: &[u8] = b"\x01\x00\x00\x00fake-emf-bytes";
 
 fn sample_figure(name: &str, width_pt: f64, height_pt: f64, image: OoxmlFigureImage) -> OoxmlFigure {
-    OoxmlFigure { name: name.to_owned(), width_pt, height_pt, image }
+    OoxmlFigure { name: name.to_owned(), description: None, width_pt, height_pt, image }
 }
 
 fn png_svg_image() -> OoxmlFigureImage {
