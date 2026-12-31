@@ -1103,7 +1103,9 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
         if auc >= 0.5 {
             format!("Prespecified direction: {dir_note}. Direction was not flipped automatically.")
         } else {
-            format!("Observed AUC < 0.5 under prespecified direction ({dir_note}); lower discrimination than chance was reported faithfully without auto-flipping.")
+            format!(
+                "Observed AUC < 0.5 under prespecified direction ({dir_note}); lower discrimination than chance was reported faithfully without auto-flipping. Verify whether higher or lower values indicate the positive group in analysis settings."
+            )
         },
     ));
     if let Some(inf) = &infer {

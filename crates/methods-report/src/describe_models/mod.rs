@@ -968,18 +968,23 @@ pub(super) fn describe_roc(s: &RocSpec, res: &ResultSheet) -> Vec<ReportBlock> {
         }
         _ => String::new(),
     };
+    let ci_omitted = matches!(s.evaluation_scope, Some(curvebook_doc::RocEvaluationScope::ApparentInSample))
+        || recorded_ci.is_some_and(|c| {
+            let low = c.to_ascii_lowercase();
+            low.contains("omit") || low.contains("apparent") || low.contains("undefined")
+        });
     let is_lower = matches!(s.abnormal_direction, curvebook_doc::RocAbnormalDirection::LowerIsPositive);
     let dir_clause = if is_lower {
-        " Prespecified direction: lower score values indicate the positive/abnormal group."
+        " Direction used: lower score values indicate the positive/abnormal group."
     } else {
-        " Prespecified direction: higher score values indicate the positive/abnormal group."
+        " Direction used: higher score values indicate the positive/abnormal group."
     };
     let scope_clause = match s.evaluation_scope {
         Some(curvebook_doc::RocEvaluationScope::ApparentInSample) => {
             " Evaluation scope: apparent in-sample scores (inferential AUC SE, CI, and P value omitted to avoid optimism bias)."
         }
         Some(curvebook_doc::RocEvaluationScope::ExternalValidation) => " Evaluation scope: external/independent validation scores.",
-        None => "",
+        None => " Evaluation scope: unspecified.",
     };
     let op_str = if is_lower { "<=" } else { ">=" };
     let prespec_clause = match s.prespecified_cutpoint {
@@ -996,13 +1001,19 @@ pub(super) fn describe_roc(s: &RocSpec, res: &ResultSheet) -> Vec<ReportBlock> {
     } else {
         ""
     };
-    let omitted_clause = if res.is_computed_readable() && p_clause.is_empty() && scope_clause.is_empty() {
-        " Inferential AUC SE, CI, and P value were omitted (see summary table reason)."
+    let auc_clause = if ci_omitted {
+        String::from("and area under the curve (AUC)")
     } else {
-        ""
+        format!("and area under the curve (AUC) with confidence intervals via {ci_method}{p_clause}")
     };
+    let omitted_clause =
+        if res.is_computed_readable() && ci_omitted && !matches!(s.evaluation_scope, Some(curvebook_doc::RocEvaluationScope::ApparentInSample)) {
+            " Inferential AUC SE, CI, and P value were omitted (see summary table reason)."
+        } else {
+            ""
+        };
     vec![ReportBlock::Paragraph(vec![plain(format!(
-        "Diagnostic discrimination was quantified via Receiver Operating Characteristic (ROC) curve analysis, computing sensitivity, specificity, an exploratory (post-selection) Youden's J cutpoint, and area under the curve (AUC) with confidence intervals via {ci_method}{p_clause}.{dir_clause}{scope_clause}{omitted_clause}{prespec_clause}{optimism_clause}"
+        "Diagnostic discrimination was quantified via Receiver Operating Characteristic (ROC) curve analysis, computing sensitivity, specificity, an exploratory (post-selection) Youden's J cutpoint, {auc_clause}.{dir_clause}{scope_clause}{omitted_clause}{prespec_clause}{optimism_clause}"
     ))])]
 }
 
@@ -1060,6 +1071,53 @@ mod tests {
         let txt = generate_methods_report(&doc, &SheetId::new("res-1"), ReportFormat::PlainText)?;
         assert!(txt.contains("Odds ratio (Baptista-Pike CI)") && txt.contains("Undefined: zero column margin"), "{txt}");
         assert!(txt.contains("open infinite bound"), "{txt}");
+        Ok(())
+    }
+
+    #[test]
+    fn roc_methods_report_omits_ci_for_apparent_scope_and_states_direction_and_scope() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_doc::{RocAbnormalDirection, RocEvaluationScope, RocSpec};
+
+        let render = |spec_inner: RocSpec| -> Result<String, Box<dyn std::error::Error>> {
+            let mut rs = ResultSheet::new(AnalysisSpec::new("roc-1", "d-1", AnalysisKind::RocCurve(spec_inner))?)?;
+            rs.status = ResultStatus::UpToDate;
+            let blocks = super::describe_roc(
+                match &rs.analysis.kind {
+                    AnalysisKind::RocCurve(s) => s,
+                    _ => unreachable!(),
+                },
+                &rs,
+            );
+            let txt = blocks
+                .into_iter()
+                .flat_map(|b| match b {
+                    crate::ReportBlock::Paragraph(runs) => runs,
+                    _ => Vec::new(),
+                })
+                .map(|r| match r {
+                    crate::TextRun::Plain(t) | crate::TextRun::Bold(t) | crate::TextRun::Code(t) => t,
+                    crate::TextRun::Math { plain, .. } => plain,
+                })
+                .collect::<Vec<_>>()
+                .join("");
+            Ok(txt)
+        };
+
+        let apparent = render(RocSpec {
+            evaluation_scope: Some(RocEvaluationScope::ApparentInSample),
+            abnormal_direction: RocAbnormalDirection::LowerIsPositive,
+            ..Default::default()
+        })?;
+        assert!(!apparent.contains("confidence intervals via"), "apparent scope must omit CI clause: {apparent}");
+        assert!(apparent.contains("Direction used: lower score values"), "{apparent}");
+
+        let unspecified = render(RocSpec { evaluation_scope: None, ..Default::default() })?;
+        assert!(unspecified.contains("Evaluation scope: unspecified."), "{unspecified}");
+        assert!(unspecified.contains("Direction used: higher score values"), "{unspecified}");
+
+        let external = render(RocSpec { evaluation_scope: Some(RocEvaluationScope::ExternalValidation), ..Default::default() })?;
+        assert!(external.contains("confidence intervals via"), "{external}");
+        assert!(external.contains("external/independent validation"), "{external}");
         Ok(())
     }
 }
