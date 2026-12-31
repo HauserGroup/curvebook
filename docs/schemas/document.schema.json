@@ -2550,6 +2550,22 @@
                   "Robust"
                 ],
                 "type": "string"
+              },
+              "secondary_classes": {
+                "items": {
+                  "enum": [
+                    "PositiveDf",
+                    "ExactZeroResidual",
+                    "SaturatedZeroDf",
+                    "NearExactNoisy",
+                    "Underdetermined",
+                    "BoundActive",
+                    "Ambiguous",
+                    "Robust"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
               }
             },
             "required": [

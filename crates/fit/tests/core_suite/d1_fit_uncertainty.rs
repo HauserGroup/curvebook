@@ -1142,5 +1142,89 @@ mod fit_precision_and_band_suppression {
             ),
             "ordinary linear regression must refuse df = 0 (n = 2) with InsufficientData rather than fabricating a perfect fit"
         );
+
+        // 8. F5: Additive secondary facets (e.g., ExactZeroResidual + BoundActive co-occur).
+        let mut nl_ex_bnd = nl_fast("straight_line");
+        nl_ex_bnd.parameter_rules = vec![rule_local_bounds("Slope", Some(2.0), Some(2.0), None)];
+        let res_ex_bnd = exec_nl(&sh_exact, nl_ex_bnd);
+        let entry_eb = res_ex_bnd.fit_precision_entry(0).expect("precision entry for exact+bound");
+        assert!(entry_eb.has_class(FitPrecisionClass::ExactZeroResidual), "expected ExactZeroResidual, got {entry_eb:?}");
+        assert!(entry_eb.has_class(FitPrecisionClass::BoundActive), "expected BoundActive secondary facet, got {entry_eb:?}");
+
+        // 9. F6: Scale-invariant NearExactNoisy on large/small Y scales (non-constant tiny noise).
+        let xs_tiny: Vec<f64> = [0.0, 1.0, 2.0, 3.0, 4.0].to_vec();
+        let ys_tiny: Vec<f64> = [1e-9, 3e-9 + 1e-13, 5e-9 - 1e-13, 7e-9 + 1e-13, 9e-9].to_vec();
+        let sh_tiny = xy_sheet_single("nl-tiny-near", "TinyNear", "Y", &xs_tiny, &ys_tiny);
+        let res_tiny = exec_nl(&sh_tiny, nl_exact.clone());
+        assert_eq!(res_tiny.fit_precision_for_dataset(0), Some(FitPrecisionClass::NearExactNoisy));
+
+        // 10. F7 & F8: Shared global fit with 1 exact + 1 noisy dataset keeps pooled variance positive,
+        // preserves bands, and uses global fit.df (not rounded fractional per-dataset effective_df).
+        let mut xy_shared = XyTable::new(SubcolumnMode::Single, 2, 5).unwrap();
+        xy_shared.data_sets[0].title = String::from("ExactDS");
+        xy_shared.data_sets[1].title = String::from("NoisyDS");
+        for (r, (x, y0, y1)) in [(0.0, 1.0, 2.0), (1.0, 3.0, 4.2), (2.0, 5.0, 5.8), (3.0, 7.0, 8.1), (4.0, 9.0, 9.9)].into_iter().enumerate() {
+            xy_shared.set_x_cell(r, Cell::number(x)).unwrap();
+            xy_shared.data_sets[0].cells[r][0] = Cell::number(y0);
+            xy_shared.data_sets[1].cells[r][0] = Cell::number(y1);
+        }
+        let sh_shared = DataSheet::new("nl-shared-mix", "SharedMix", TableArchetype::Xy(xy_shared)).unwrap();
+        let mut nl_shared = nl_fast("straight_line");
+        nl_shared.confidence_bands = true;
+        nl_shared.parameter_rules = vec![crate::common::rule_shared("Slope")];
+        let res_shared = exec_nl(&sh_shared, nl_shared.clone());
+        assert_eq!(res_shared.fit_precision_for_dataset(0), Some(FitPrecisionClass::PositiveDf));
+        assert_eq!(res_shared.fit_precision_for_dataset(1), Some(FitPrecisionClass::PositiveDf));
+        assert!(res_shared.fitted_curves[0].points.iter().any(|p| p.ci_lower.is_some()));
+
+        // Shared fit where all datasets are exact -> both classified ExactZeroResidual, bands suppressed.
+        let mut xy_sh_ex = XyTable::new(SubcolumnMode::Single, 2, 4).unwrap();
+        xy_sh_ex.data_sets[0].title = String::from("ExA");
+        xy_sh_ex.data_sets[1].title = String::from("ExB");
+        for (r, x) in [0.0, 1.0, 2.0, 3.0].into_iter().enumerate() {
+            xy_sh_ex.set_x_cell(r, Cell::number(x)).unwrap();
+            xy_sh_ex.data_sets[0].cells[r][0] = Cell::number(1.0 + 2.0 * x);
+            xy_sh_ex.data_sets[1].cells[r][0] = Cell::number(5.0 + 2.0 * x);
+        }
+        let sh_sh_ex = DataSheet::new("nl-shared-ex", "SharedEx", TableArchetype::Xy(xy_sh_ex)).unwrap();
+        let res_sh_ex = exec_nl(&sh_sh_ex, nl_shared);
+        assert_eq!(res_sh_ex.fit_precision_for_dataset(0), Some(FitPrecisionClass::ExactZeroResidual));
+        assert_eq!(res_sh_ex.fit_precision_for_dataset(1), Some(FitPrecisionClass::ExactZeroResidual));
+        assert!(res_sh_ex.fitted_curves[0].points.iter().all(|p| p.ci_lower.is_none()));
+
+        // 11. F9 & I6.8: Exact/unresolved finite linear interpolations report Unavailable (never Open/zero-width),
+        // and FitPrecisionClass::Robust uses plain prose without internal enum names.
+        let exact_ols = curvebook_fit::linear::simple_linear_regression(
+            &[
+                curvebook_fit::DataPoint::xy(1.0, 3.0),
+                curvebook_fit::DataPoint::xy(2.0, 5.0),
+                curvebook_fit::DataPoint::xy(3.0, 7.0),
+                curvebook_fit::DataPoint::xy(4.0, 9.0),
+            ],
+            &curvebook_fit::linear::SimpleLinearOptions { unknown_y_values: vec![6.0], unknown_x_values: vec![2.5], ..Default::default() },
+        )
+        .unwrap();
+        for it in exact_ols.interpolated_x_from_y.iter().chain(&exact_ols.interpolated_y_from_x) {
+            assert_eq!((it.ci_lower, it.ci_upper, it.pred_lower, it.pred_upper), (CiBound::Unavailable, CiBound::Unavailable, None, None));
+        }
+        let flat_ols = curvebook_fit::linear::simple_linear_regression(
+            &[
+                curvebook_fit::DataPoint::xy(1.0, 5.0),
+                curvebook_fit::DataPoint::xy(2.0, 5.0),
+                curvebook_fit::DataPoint::xy(3.0, 5.0),
+                curvebook_fit::DataPoint::xy(4.0, 5.0),
+            ],
+            &curvebook_fit::linear::SimpleLinearOptions { unknown_y_values: vec![5.0], ..Default::default() },
+        )
+        .unwrap();
+        let flat_it = &flat_ols.interpolated_x_from_y[0];
+        assert_eq!(
+            (flat_it.ci_lower, flat_it.ci_upper, flat_it.pred_lower, flat_it.pred_upper),
+            (CiBound::Unavailable, CiBound::Unavailable, None, None)
+        );
+        assert!(
+            !FitPrecisionClass::Robust.band_suppression_reason().unwrap_or_default().contains("NotApplicableInRobustMode"),
+            "I6.8: Robust band suppression reason must use plain language"
+        );
     }
 }

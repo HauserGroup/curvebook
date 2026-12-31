@@ -678,7 +678,13 @@ impl ResultSheet {
     /// Look up the persisted [`FitPrecisionClass`] for `data_set_index`, or `None` for legacy/non-regression sheets.
     #[must_use]
     pub fn fit_precision_for_dataset(&self, data_set_index: usize) -> Option<FitPrecisionClass> {
-        self.fit_precision_classes.iter().find(|entry| entry.data_set_index == data_set_index).map(|entry| entry.precision_class)
+        self.fit_precision_entry(data_set_index).map(|entry| entry.precision_class)
+    }
+
+    /// Look up the full persisted [`DatasetFitPrecision`] entry (primary + secondary facets) for `data_set_index`.
+    #[must_use]
+    pub fn fit_precision_entry(&self, data_set_index: usize) -> Option<&DatasetFitPrecision> {
+        self.fit_precision_classes.iter().find(|entry| entry.data_set_index == data_set_index)
     }
 
     /// Look up attached diagnostic metadata for `(tab_id, row, col)` if present in `O(log D)` time.

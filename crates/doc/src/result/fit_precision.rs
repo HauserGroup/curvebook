@@ -95,7 +95,7 @@ impl FitPrecisionClass {
             Self::Underdetermined => Some("underdetermined fit (fewer active observations than free parameters or rank-deficient)"),
             Self::BoundActive => Some("active box-constraint boundary hit invalidates symmetric delta-method confidence and prediction bands"),
             Self::Ambiguous => Some("ambiguous or unstable parameter estimation invalidates covariance-based bands"),
-            Self::Robust => Some("robust (Cauchy) regression does not provide least-squares covariance for bands (NotApplicableInRobustMode)"),
+            Self::Robust => Some("robust (Cauchy) regression does not provide least-squares covariance for bands"),
         }
     }
 
@@ -115,10 +115,45 @@ impl FitPrecisionClass {
 }
 
 /// Per-dataset [`FitPrecisionClass`] record persisted on [`super::ResultSheet`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct DatasetFitPrecision {
     /// Zero-based data-set column index on the upstream [`crate::DataSheet`].
     pub data_set_index: usize,
-    /// Typed fit-precision and band-eligibility classification recorded at source.
+    /// Primary typed fit-precision and band-eligibility classification recorded at source.
     pub precision_class: FitPrecisionClass,
+    /// Additional co-occurring precision facets (e.g., `BoundActive` alongside `ExactZeroResidual`
+    /// or `SaturatedZeroDf`), kept optional for full backward compatibility.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secondary_classes: Vec<FitPrecisionClass>,
+}
+
+impl DatasetFitPrecision {
+    /// Construct a single-facet precision record with no secondary classes.
+    #[must_use]
+    pub const fn new(data_set_index: usize, precision_class: FitPrecisionClass) -> Self {
+        Self { data_set_index, precision_class, secondary_classes: Vec::new() }
+    }
+
+    /// Construct a precision record carrying deduplicated co-occurring secondary facets.
+    #[must_use]
+    pub fn with_secondary(data_set_index: usize, precision_class: FitPrecisionClass, secondary: Vec<FitPrecisionClass>) -> Self {
+        let mut secondary_classes = Vec::new();
+        for c in secondary {
+            if c != precision_class && !secondary_classes.contains(&c) {
+                secondary_classes.push(c);
+            }
+        }
+        Self { data_set_index, precision_class, secondary_classes }
+    }
+
+    /// Return whether `class` matches the primary or any secondary facet.
+    #[must_use]
+    pub fn has_class(&self, class: FitPrecisionClass) -> bool {
+        self.precision_class == class || self.secondary_classes.contains(&class)
+    }
+
+    /// Iterate over primary followed by secondary facets.
+    pub fn all_classes(&self) -> impl Iterator<Item = FitPrecisionClass> + '_ {
+        std::iter::once(self.precision_class).chain(self.secondary_classes.iter().copied())
+    }
 }

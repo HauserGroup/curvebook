@@ -350,9 +350,9 @@ fn fit_precision_classes_roundtrip_and_default_absent_on_legacy_json() {
     assert_eq!(legacy_decoded.fit_precision_for_dataset(0), None, "legacy absent classification must never be synthesized");
 
     sheet.fit_precision_classes = vec![
-        super::DatasetFitPrecision { data_set_index: 0, precision_class: super::FitPrecisionClass::ExactZeroResidual },
-        super::DatasetFitPrecision { data_set_index: 1, precision_class: super::FitPrecisionClass::SaturatedZeroDf },
-        super::DatasetFitPrecision { data_set_index: 2, precision_class: super::FitPrecisionClass::NearExactNoisy },
+        super::DatasetFitPrecision::new(0, super::FitPrecisionClass::ExactZeroResidual),
+        super::DatasetFitPrecision::new(1, super::FitPrecisionClass::SaturatedZeroDf),
+        super::DatasetFitPrecision::new(2, super::FitPrecisionClass::NearExactNoisy),
     ];
     let encoded = serde_json::to_string(&sheet).expect("serialize classified sheet");
     let decoded: ResultSheet = serde_json::from_str(&encoded).expect("deserialize classified sheet");

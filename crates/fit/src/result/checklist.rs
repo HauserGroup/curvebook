@@ -464,53 +464,92 @@ fn append_residual_diagnostic_checks(result: &mut ResultSheet, fit: &NonlinearFi
     }
 }
 
-/// Classify a fitted nonlinear dataset using the R39.30 source checks (`SC-A4.6`, `SC-A4.4`).
-/// Never labels `df == 0` alone as exact or perfect.
+/// Scale-invariant relative-residual-RMS check identifying very tight but non-exact fits (`F6`),
+/// consistent with `is_rounding_dust_residuals`'s `64 * f64::EPSILON * ref_rms` exact floor.
+fn is_near_exact_relative_rms(residuals: impl Iterator<Item = f64>, observed_y: impl Iterator<Item = f64>, n_hint: usize) -> bool {
+    let n_f = n_hint.max(1) as f64;
+    let (res_sc, res_ssq) = curvebook_math::sum::scaled_sum_squares(residuals);
+    let (ref_sc, ref_ssq) = curvebook_math::sum::scaled_sum_squares(observed_y);
+    let res_rms = if res_sc.is_finite() && res_sc > 0.0 { res_sc * (res_ssq / n_f).sqrt() } else { 0.0 };
+    let ref_rms = if ref_sc.is_finite() && ref_sc > 0.0 { ref_sc * (ref_ssq / n_f).sqrt() } else { 0.0 };
+    res_rms > 0.0 && ref_rms > 0.0 && res_rms <= 1e-3 * ref_rms
+}
+
+/// Classify a fitted nonlinear dataset using the R39.30 source checks (`SC-A4.6`, `SC-A4.4`),
+/// returning the primary [`FitPrecisionClass`] plus any co-occurring secondary facets (`F5`).
+/// Never labels `df == 0` alone as exact or perfect; uses global `fit.df`/`fit.n_obs < fit.k_free`
+/// for shared fits and unrounded `effective_df`/`effective_k_free` for independent fits (`F8`).
 pub(super) fn classify_nonlinear_dataset_precision(
     fit: &NonlinearFitResult,
     ds: &FittedDatasetResult,
     is_robust: bool,
     is_plot_only: bool,
-) -> Option<FitPrecisionClass> {
+) -> Option<DatasetFitPrecision> {
     if is_plot_only || ds.status == FitStatus::NotFitted {
         return None;
-    }
-    if ds.status == FitStatus::InsufficientData || ds.n_obs < ds.k_free {
-        return Some(FitPrecisionClass::Underdetermined);
-    }
-    if is_robust {
-        return Some(FitPrecisionClass::Robust);
-    }
-    let has_ambig_or_unstable_param = fit.parameters.iter().any(|p| {
-        p.dataset_index.is_none_or(|d| d == ds.data_set_index)
-            && (p.notes.contains(&ParameterNote::Ambiguous) || p.notes.contains(&ParameterNote::Unstable))
-    });
-    if ds.ambiguous || ds.status == FitStatus::Ambiguous || has_ambig_or_unstable_param {
-        return Some(FitPrecisionClass::Ambiguous);
-    }
-    if ds.df == 0 {
-        return Some(FitPrecisionClass::SaturatedZeroDf);
-    }
-    if ds.exact_zero_var {
-        return Some(FitPrecisionClass::ExactZeroResidual);
     }
     let has_bound_hit = fit.parameters.iter().any(|p| {
         p.dataset_index.is_none_or(|d| d == ds.data_set_index)
             && (p.notes.contains(&ParameterNote::HitLowerBound) || p.notes.contains(&ParameterNote::HitUpperBound))
     });
+    let has_ambig_or_unstable_param = fit.parameters.iter().any(|p| {
+        p.dataset_index.is_none_or(|d| d == ds.data_set_index)
+            && (p.notes.contains(&ParameterNote::Ambiguous) || p.notes.contains(&ParameterNote::Unstable))
+    });
+    let is_underdetermined = if fit.has_shared_parameters {
+        ds.status == FitStatus::InsufficientData || fit.n_obs < fit.k_free
+    } else if let Some(eff_k) = ds.effective_k_free {
+        ds.status == FitStatus::InsufficientData || (ds.n_obs as f64) + 1e-12 < eff_k
+    } else {
+        ds.status == FitStatus::InsufficientData || ds.n_obs < ds.k_free
+    };
+    let is_saturated_zero_df = if fit.has_shared_parameters {
+        fit.df == 0
+    } else if let Some(eff_df) = ds.effective_df {
+        eff_df <= 1e-12
+    } else {
+        ds.df == 0
+    };
+    let is_ambig = ds.ambiguous || ds.status == FitStatus::Ambiguous || has_ambig_or_unstable_param;
+    let is_exact = ds.exact_zero_var && !is_saturated_zero_df && !is_underdetermined;
+    let is_near_exact = ds.status == FitStatus::Converged
+        && !is_exact
+        && !is_saturated_zero_df
+        && !is_underdetermined
+        && is_near_exact_relative_rms(
+            ds.residuals.iter().copied(),
+            ds.y_hat.iter().zip(ds.residuals.iter()).map(|(&yh, &r)| yh + r),
+            ds.residuals.len(),
+        );
+
+    let mut facets = Vec::new();
+    if is_underdetermined {
+        facets.push(FitPrecisionClass::Underdetermined);
+    }
+    if is_robust {
+        facets.push(FitPrecisionClass::Robust);
+    }
+    if is_ambig {
+        facets.push(FitPrecisionClass::Ambiguous);
+    }
+    if !is_underdetermined && is_saturated_zero_df {
+        facets.push(FitPrecisionClass::SaturatedZeroDf);
+    }
+    if is_exact {
+        facets.push(FitPrecisionClass::ExactZeroResidual);
+    }
     if has_bound_hit {
-        return Some(FitPrecisionClass::BoundActive);
+        facets.push(FitPrecisionClass::BoundActive);
     }
-    if ds.status == FitStatus::Converged {
-        if ds.r_squared.is_finite() && ds.r_squared > 1.0 - 1e-6 {
-            return Some(FitPrecisionClass::NearExactNoisy);
-        }
-        return Some(FitPrecisionClass::PositiveDf);
+    if facets.is_empty() && ds.status == FitStatus::Converged {
+        facets.push(if is_near_exact { FitPrecisionClass::NearExactNoisy } else { FitPrecisionClass::PositiveDf });
     }
-    None
+    let mut iter = facets.into_iter();
+    let primary = iter.next()?;
+    Some(DatasetFitPrecision::with_secondary(ds.data_set_index, primary, iter.collect()))
 }
 
-/// Persist [`FitPrecisionClass`] per dataset on `result` and emit matching footnotes and an
+/// Persist [`DatasetFitPrecision`] per dataset on `result` and emit matching footnotes and an
 /// `Info` checklist disclosure when any dataset is non-standard or suppresses bands.
 pub(super) fn append_fit_precision_classes_and_disclosure(result: &mut ResultSheet, fit: &NonlinearFitResult, is_robust: bool, is_plot_only: bool) {
     if is_plot_only {
@@ -519,17 +558,22 @@ pub(super) fn append_fit_precision_classes_and_disclosure(result: &mut ResultShe
     let ds_names = dataset_display_names(fit);
     let mut notes = Vec::new();
     for ds in &fit.datasets {
-        let Some(class) = classify_nonlinear_dataset_precision(fit, ds, is_robust, is_plot_only) else {
+        let Some(entry) = classify_nonlinear_dataset_precision(fit, ds, is_robust, is_plot_only) else {
             continue;
         };
-        result.fit_precision_classes.push(DatasetFitPrecision { data_set_index: ds.data_set_index, precision_class: class });
-        if let Some(reason) = class.band_suppression_reason() {
-            let name = ds_names.get(&ds.data_set_index).cloned().unwrap_or_else(|| format!("DS{}", ds.data_set_index + 1));
-            notes.push(format!("{name}: {} — {reason}.", class.label()));
-        } else if class == FitPrecisionClass::NearExactNoisy {
-            let name = ds_names.get(&ds.data_set_index).cloned().unwrap_or_else(|| format!("DS{}", ds.data_set_index + 1));
-            notes.push(format!("{name}: {} — small non-zero residual variance preserved supported SE, CIs, and bands.", class.label()));
+        let mut ds_parts = Vec::new();
+        for c in entry.all_classes() {
+            if let Some(reason) = c.band_suppression_reason() {
+                ds_parts.push(format!("{} — {reason}", c.label()));
+            } else if c == FitPrecisionClass::NearExactNoisy {
+                ds_parts.push(format!("{} — small non-zero residual variance preserved supported SE, CIs, and bands", c.label()));
+            }
         }
+        if !ds_parts.is_empty() {
+            let name = ds_names.get(&ds.data_set_index).cloned().unwrap_or_else(|| format!("DS{}", ds.data_set_index + 1));
+            notes.push(format!("{name}: {}.", ds_parts.join("; ")));
+        }
+        result.fit_precision_classes.push(entry);
     }
     if notes.is_empty() {
         return;

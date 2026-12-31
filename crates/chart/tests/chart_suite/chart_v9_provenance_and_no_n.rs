@@ -757,7 +757,7 @@ fn chart_suppresses_bands_for_persisted_unsupported_fit_precision_classes() {
         let an = AnalysisSpec::new("res-pb", "xy-pb", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("straight_line")))).unwrap();
         let mut rs = ResultSheet::new(an).unwrap();
         rs.status = ResultStatus::UpToDate;
-        rs.fit_precision_classes = vec![DatasetFitPrecision { data_set_index: 0, precision_class: class }];
+        rs.fit_precision_classes = vec![DatasetFitPrecision::new(0, class)];
         rs.fitted_curves.push(FittedCurveOverlay {
             data_set_index: 0,
             equation_id: String::from("straight_line"),

@@ -646,14 +646,19 @@ pub(super) fn format_fit_precision_note(res: &ResultSheet, source_ds: Option<&Da
         .iter()
         .filter_map(|entry| {
             let ds_lbl = crate::dataset_or_curve_label(res, source_ds, entry.data_set_index);
-            let c = entry.precision_class;
-            if let Some(reason) = c.band_suppression_reason() {
-                Some(format!("{ds_lbl}: {} ({reason})", c.label()))
-            } else if c == curvebook_doc::FitPrecisionClass::NearExactNoisy {
-                Some(format!("{ds_lbl}: {} (supported SE, CIs, and bands retained)", c.label()))
-            } else {
-                None
-            }
+            let parts: Vec<String> = entry
+                .all_classes()
+                .filter_map(|c| {
+                    if let Some(reason) = c.band_suppression_reason() {
+                        Some(format!("{} ({reason})", c.label()))
+                    } else if c == curvebook_doc::FitPrecisionClass::NearExactNoisy {
+                        Some(format!("{} (supported SE, CIs, and bands retained)", c.label()))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            (!parts.is_empty()).then(|| format!("{ds_lbl}: {}", parts.join("; ")))
         })
         .collect();
     (!notes.is_empty()).then(|| format!("Fit precision and uncertainty eligibility: {}.", notes.join("; ")))
@@ -1126,8 +1131,8 @@ mod tests {
         let mut rs = ResultSheet::new(AnalysisSpec::new("fit-fp", "xy-fp", AnalysisKind::NonlinearRegression(Box::new(nl)))?)?;
         rs.status = ResultStatus::UpToDate;
         rs.fit_precision_classes = vec![
-            curvebook_doc::DatasetFitPrecision { data_set_index: 0, precision_class: curvebook_doc::FitPrecisionClass::ExactZeroResidual },
-            curvebook_doc::DatasetFitPrecision { data_set_index: 1, precision_class: curvebook_doc::FitPrecisionClass::SaturatedZeroDf },
+            curvebook_doc::DatasetFitPrecision::new(0, curvebook_doc::FitPrecisionClass::ExactZeroResidual),
+            curvebook_doc::DatasetFitPrecision::new(1, curvebook_doc::FitPrecisionClass::SaturatedZeroDf),
         ];
         doc.add_result_sheet(rs)?;
         let txt = generate_methods_report(&doc, &SheetId::new("fit-fp"), ReportFormat::PlainText)?;
@@ -1138,8 +1143,7 @@ mod tests {
         let lin_an = AnalysisSpec::new("lin-fp", "xy-fp", AnalysisKind::LinearRegression(curvebook_doc::LinearRegressionSpec::default()))?;
         let mut lin_rs = ResultSheet::new(lin_an)?;
         lin_rs.status = ResultStatus::UpToDate;
-        lin_rs.fit_precision_classes =
-            vec![curvebook_doc::DatasetFitPrecision { data_set_index: 1, precision_class: curvebook_doc::FitPrecisionClass::ExactZeroResidual }];
+        lin_rs.fit_precision_classes = vec![curvebook_doc::DatasetFitPrecision::new(1, curvebook_doc::FitPrecisionClass::ExactZeroResidual)];
         doc.add_result_sheet(lin_rs)?;
         let lin_txt = generate_methods_report(&doc, &SheetId::new("lin-fp"), ReportFormat::PlainText)?;
         assert!(

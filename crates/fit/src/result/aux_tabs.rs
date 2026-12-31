@@ -341,7 +341,7 @@ pub(super) fn append_comparison_tab(
                     .text("Test statistic", "Not applicable")
                     .text("P value", "Not applicable")
                     .text("Preferred model", "Not applicable")
-                    .text("Inference availability", "Not applicable (NotApplicableInRobustMode)")
+                    .text("Inference availability", "Not applicable in robust mode")
                     .footnote(reason.as_str())
                     .build(),
             );

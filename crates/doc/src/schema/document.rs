@@ -719,6 +719,7 @@ fn result_sheet_schema() -> SchemaNode {
                     vec![
                         ("data_set_index", integer_schema()),
                         ("precision_class", enum_schema_from_names(&crate::FitPrecisionClass::ALL, |c| c.serde_name())),
+                        ("secondary_classes", array_schema(enum_schema_from_names(&crate::FitPrecisionClass::ALL, |c| c.serde_name()))),
                     ],
                     &["data_set_index", "precision_class"],
                     true,

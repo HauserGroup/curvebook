@@ -102,13 +102,21 @@ fn classify_linear_fit_precision(
     overlay_points: &mut [CurveSamplePoint],
 ) {
     let k_free = if has_fixed_point { 1_usize } else { 2_usize };
+    let is_near_exact_rms = {
+        let n_f = fit.residuals.len().max(1) as f64;
+        let (res_sc, res_ssq) = curvebook_math::sum::scaled_sum_squares(fit.residuals.iter().map(|r| r.residual));
+        let (ref_sc, ref_ssq) = curvebook_math::sum::scaled_sum_squares(fit.residuals.iter().map(|r| r.y));
+        let res_rms = if res_sc.is_finite() && res_sc > 0.0 { res_sc * (res_ssq / n_f).sqrt() } else { 0.0 };
+        let ref_rms = if ref_sc.is_finite() && ref_sc > 0.0 { ref_sc * (ref_ssq / n_f).sqrt() } else { 0.0 };
+        res_rms > 0.0 && ref_rms > 0.0 && res_rms <= 1e-3 * ref_rms
+    };
     let class = if fit.n < k_free {
         curvebook_doc::FitPrecisionClass::Underdetermined
     } else if fit.df_residual == 0 {
         curvebook_doc::FitPrecisionClass::SaturatedZeroDf
     } else if fit.sy_x == 0.0 {
         curvebook_doc::FitPrecisionClass::ExactZeroResidual
-    } else if fit.r_squared.is_finite() && fit.r_squared > 1.0 - 1e-6 {
+    } else if is_near_exact_rms {
         curvebook_doc::FitPrecisionClass::NearExactNoisy
     } else {
         curvebook_doc::FitPrecisionClass::PositiveDf
@@ -121,7 +129,7 @@ fn classify_linear_fit_precision(
             pt.pred_upper = None;
         }
     }
-    classes.push(curvebook_doc::DatasetFitPrecision { data_set_index, precision_class: class });
+    classes.push(curvebook_doc::DatasetFitPrecision::new(data_set_index, class));
 }
 
 fn push_linear_precision_footnote(

@@ -1331,13 +1331,24 @@ fn interpolate_x_list(unknown_ys: &[f64], ctx: &InverseQuadraticContext) -> Vec<
     let k_cal = ctx.n_inv + 1.0;
 
     for &y0 in unknown_ys {
-        let x_hat = if y0.is_finite() && ctx.slope != 0.0 && ctx.slope.is_finite() { (y0 - ctx.intercept) / ctx.slope } else { f64::NAN };
-        if !x_hat.is_finite() {
+        if !y0.is_finite() {
             out.push(LinearInterpolation {
                 input_value: y0,
                 estimate: f64::NAN,
                 ci_lower: CiBound::Open,
                 ci_upper: CiBound::Open,
+                pred_lower: None,
+                pred_upper: None,
+            });
+            continue;
+        }
+        let x_hat = if ctx.slope != 0.0 && ctx.slope.is_finite() { (y0 - ctx.intercept) / ctx.slope } else { f64::NAN };
+        if !x_hat.is_finite() || !ctx.sy_x.is_finite() || ctx.sy_x <= 0.0 || !ctx.t_crit.is_finite() || ctx.s_xx_scaled <= 0.0 {
+            out.push(LinearInterpolation {
+                input_value: y0,
+                estimate: x_hat,
+                ci_lower: CiBound::Unavailable,
+                ci_upper: CiBound::Unavailable,
                 pred_lower: None,
                 pred_upper: None,
             });
@@ -1360,8 +1371,7 @@ fn interpolate_x_list(unknown_ys: &[f64], ctx: &InverseQuadraticContext) -> Vec<
 fn interpolate_y_list(unknown_xs: &[f64], ctx: &InverseQuadraticContext) -> Vec<LinearInterpolation> {
     let mut out = Vec::with_capacity(unknown_xs.len());
     for &x0 in unknown_xs {
-        let y_hat = if x0.is_finite() { ctx.intercept + ctx.slope * x0 } else { f64::NAN };
-        if !y_hat.is_finite() || !ctx.sy_x.is_finite() || !ctx.t_crit.is_finite() || ctx.s_xx_scaled <= 0.0 {
+        if !x0.is_finite() {
             out.push(LinearInterpolation {
                 input_value: x0,
                 estimate: f64::NAN,
@@ -1372,7 +1382,8 @@ fn interpolate_y_list(unknown_xs: &[f64], ctx: &InverseQuadraticContext) -> Vec<
             });
             continue;
         }
-        if ctx.sy_x <= 0.0 {
+        let y_hat = ctx.intercept + ctx.slope * x0;
+        if !y_hat.is_finite() || !ctx.sy_x.is_finite() || ctx.sy_x <= 0.0 || !ctx.t_crit.is_finite() || ctx.s_xx_scaled <= 0.0 {
             out.push(LinearInterpolation {
                 input_value: x0,
                 estimate: y_hat,
