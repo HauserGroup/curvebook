@@ -99,10 +99,24 @@ fn apply_two_group_method_selection(
     }
     let default_multi_col_holm = ep.pending_create && method.is_one_sample() && spec.selected_data_sets.len() >= 2;
     let alpha = spec.confidence_level.alpha();
+    if let AnalysisKind::TwoGroupComparison(cur) = &spec.kind
+        && cur.method.is_paired()
+        && !method.is_paired()
+        && cur.subject_variable.is_some()
+    {
+        state.toggle_memory.tg_subject_variable = cur.subject_variable;
+    }
+    let restore_subj = if method.is_paired() { state.toggle_memory.tg_subject_variable } else { None };
     edit_two_group(spec, intents, |tg| {
         let was_bm = tg.method == TwoGroupMethod::BrunnerMunzel;
+        let was_paired = tg.method.is_paired();
         tg.method = method;
         crate::modal_predicates::sanitize_two_group_method_options(tg);
+        if !method.is_paired() {
+            tg.subject_variable = None;
+        } else if !was_paired && tg.subject_variable.is_none() {
+            tg.subject_variable = restore_subj.filter(|&c| tg.mv_group_column != Some(c) && tg.mv_response_column != Some(c));
+        }
         if tg.method != TwoGroupMethod::BrunnerMunzel {
             tg.permutation_p = false;
             tg.permutation_count = None;
@@ -590,7 +604,19 @@ pub(super) fn render_two_group_design(
                             }
                         });
                     }
-                    if t.method.is_paired() && row.modal_seg_btn(&format!("edit.two_group.subj.{idx}"), "Subj", t.subject_variable == Some(idx), &en)
+                    let subj_en = if t.method.is_paired() {
+                        ControlEnablement::enabled()
+                    } else {
+                        ControlEnablement::disabled("Subject ID matching only applies to paired or repeated-measures tests.")
+                    };
+                    let subj_selected = t.method.is_paired() && t.subject_variable == Some(idx);
+                    if row.modal_seg_btn_with_tooltip(
+                        &format!("edit.two_group.subj.{idx}"),
+                        "Subj",
+                        subj_selected,
+                        &subj_en,
+                        "Identify the column containing matched subject or block IDs across the two groups.",
+                    ) && t.method.is_paired()
                     {
                         edit_two_group(spec, intents, |tg| {
                             if tg.subject_variable == Some(idx) {

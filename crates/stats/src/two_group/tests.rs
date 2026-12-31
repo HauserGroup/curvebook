@@ -431,4 +431,12 @@ fn tidy_mv_paired_by_subject_id_order_invariant_omissions_duplicates_and_legacy_
     let sp_wide = AnalysisSpec::new(SheetId::new("rw"), wide.id.clone(), AnalysisKind::TwoGroupComparison(tg_wide.clone())).unwrap();
     let rw = run_two_group_analysis(&wide, &sp_wide, &tg_wide).unwrap();
     assert!((rw.lookup_scalar("t", None).unwrap() - t_f).abs() < 1e-12);
+
+    // Paired MV test without a subject column returns plain-language remediation (no raw key).
+    let tg_no_subj =
+        TwoGroupSpec { method: TwoGroupMethod::PairedT, mv_group_column: Some(1), mv_response_column: Some(2), ..TwoGroupSpec::default() };
+    let sp_no_subj = AnalysisSpec::new(SheetId::new("r-nosubj"), s_ord.id.clone(), AnalysisKind::TwoGroupComparison(tg_no_subj.clone())).unwrap();
+    let msg = run_two_group_analysis(&s_ord, &sp_no_subj, &tg_no_subj).expect_err("missing subject column must fail").to_string();
+    assert!(msg.contains("subject or block ID column"), "expected plain remediation, got: {msg}");
+    assert!(!msg.contains("paired_method_on_mv_categorical_grouping"), "must not leak raw key: {msg}");
 }

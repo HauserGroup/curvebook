@@ -585,5 +585,28 @@ fn mv_paired_subject_variable_selector_round_trips_and_toggles_cleanly() -> Test
         AnalysisKind::TwoGroupComparison(tg) => assert_eq!(tg.subject_variable, Some(0)),
         other => panic!("unexpected draft kind: {other:?}"),
     }
+    // Switching to an unpaired method keeps `Subj` visible & disabled with a reason, clears
+    // `subject_variable` on the draft, and remembers it when switching back to Paired Student t.
+    driver.click_widget_id("edit.tg.welch_t")?;
+    driver.run_settled();
+    let subj_disabled = driver.frame_meta().find_by_widget_id("edit.two_group.subj.0").ok_or("Subj button must remain visible when unpaired")?;
+    assert!(!subj_disabled.enabled, "Subj button must be disabled for unpaired methods");
+    assert!(subj_disabled.disabled_reason.as_deref().is_some_and(|s| !s.trim().is_empty()), "disabled Subj button must expose disabled_reason");
+    match &driver.state().app.canvas_dialogs.edit_params.draft.as_ref().expect("draft").kind {
+        AnalysisKind::TwoGroupComparison(tg) => {
+            assert_eq!(tg.method, TwoGroupMethod::WelchT);
+            assert_eq!(tg.subject_variable, None);
+        }
+        other => panic!("unexpected draft kind: {other:?}"),
+    }
+    driver.click_widget_id("edit.tg.paired_t")?;
+    driver.run_settled();
+    match &driver.state().app.canvas_dialogs.edit_params.draft.as_ref().expect("draft").kind {
+        AnalysisKind::TwoGroupComparison(tg) => {
+            assert_eq!(tg.method, TwoGroupMethod::PairedT);
+            assert_eq!(tg.subject_variable, Some(0));
+        }
+        other => panic!("unexpected draft kind: {other:?}"),
+    }
     Ok(())
 }

@@ -123,6 +123,11 @@ impl fmt::Display for StatsError {
                     )
                 }
             }
+            Self::InvalidParameter { name: "paired_method_on_mv_categorical_grouping", .. } => {
+                f.write_str(
+                    "paired tests on a multivariable table require a subject or block ID column to match observations across groups; select a subject column in the analysis options or switch to an unpaired test",
+                )
+            }
             Self::InvalidParameter { name, value } => {
                 write!(f, "invalid parameter `{name}` = {value}")
             }
