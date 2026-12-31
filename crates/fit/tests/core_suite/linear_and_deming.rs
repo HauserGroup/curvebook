@@ -975,7 +975,8 @@ fn sc_a4_linear_reporting_df_equation_intercept_ci_and_exclusions_oracle() {
     assert_eq!(get_row(&res_free, "Residual degrees of freedom"), ResultCell::Integer(4));
     assert_eq!(res_free.observation_accounting.as_ref().unwrap().analyzed, 6);
     assert_eq!(res_free.observation_accounting.as_ref().unwrap().excluded_cells, 1);
-    assert!(find_tab(&res_free, "linear_summary").footnotes.iter().any(|f| f.contains("1 user-excluded cell(s)")));
+    assert!(find_tab(&res_free, "linear_summary").footnotes.iter().any(|f| f.contains("Observations: 1 user-excluded cell(s)")));
+    assert!(!find_tab(&res_free, "linear_summary").footnotes.iter().any(|f| f.contains("Observation ledger:")));
 
     // 2. Origin-forced model: DFd = N - 1 = 5, Equation = Y = b1*X, Y-intercept CI = "Fixed by constraint".
     let lin_orig = LinearRegressionSpec { force_through_origin: true, ..LinearRegressionSpec::default() };
@@ -988,6 +989,17 @@ fn sc_a4_linear_reporting_df_equation_intercept_ci_and_exclusions_oracle() {
     assert_eq!(get_row(&res_orig, "F (DFn, DFd)"), ResultCell::Text(String::from("1, 5")));
     assert_eq!(get_row(&res_orig, "95% CI Y-intercept"), ResultCell::Text(String::from("Fixed by constraint")));
     assert!(matches!(get_row(&res_orig, "Equation"), ResultCell::Text(ref s) if s.starts_with("Y = ") && s.ends_with("*X")));
+
+    // 2b. Non-origin fixed point (X0 = 2.0, Y0 = 4.0): Y-intercept varies with slope, so its CI is finite (not "Fixed by constraint").
+    let lin_fp = LinearRegressionSpec { fixed_point: Some((2.0, 4.0)), ..LinearRegressionSpec::default() };
+    let spec_fp = AnalysisSpec::new("r-lin-fp", "xy-r3917", AnalysisKind::LinearRegression(lin_fp)).unwrap();
+    let res_fp = execute_analysis(&spec_fp, &sheet, &HookContext::default()).unwrap();
+    assert!(
+        matches!(get_row(&res_fp, "95% CI Y-intercept"), ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) } if lo < hi),
+        "non-origin fixed point must report finite Y-intercept CI, got {:?}",
+        get_row(&res_fp, "95% CI Y-intercept")
+    );
+    assert!(!find_tab(&res_fp, "linear_summary").footnotes.iter().any(|f| f.contains("Y-intercept CI is fixed by constraint")));
 
     // 3. Exact noiseless fit (sy_x == 0, N >= 3): omits SE, CI, F, P with explicit footnote.
     let exact_sheet = xy_sheet_single("xy-exact", "Exact", "Obs", &[1.0, 2.0, 3.0, 4.0], &[3.0, 5.0, 7.0, 9.0]);

@@ -228,7 +228,7 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
         .row(
             format!("{conf_pct}% CI Y-intercept"),
             fits.iter().map(|(_, _, f, _)| {
-                if fixed_pt.is_some() {
+                if fixed_pt.is_some_and(|(x0, _)| x0 == 0.0) {
                     text_cell("Fixed by constraint")
                 } else {
                     linear_ci_cell(f.sy_x, CiBound::Finite(f.ci_intercept.0), CiBound::Finite(f.ci_intercept.1))
@@ -367,7 +367,7 @@ fn append_linear_summary_footnotes(
     let total_missing = accounting.omitted_missing.saturating_add(accounting.ignored_non_numeric_cells);
     if accounting.excluded_cells > 0 || total_missing > 0 {
         summary_tab.push_footnote(format!(
-            "Observation ledger: {} user-excluded cell(s), {} omitted/missing or non-numeric cell(s), {} excluded by X range filter.",
+            "Observations: {} user-excluded cell(s), {} omitted/missing or non-numeric cell(s), {} excluded by X range filter.",
             accounting.excluded_cells, total_missing, accounting.omitted_out_of_range
         ));
     }
@@ -377,12 +377,10 @@ fn append_linear_summary_footnotes(
     if let Some((x0, y0)) = fixed_pt {
         let label = if x0 == 0.0 && y0 == 0.0 {
             String::from("Intercept constrained through the origin (0, 0); Y-intercept CI is fixed by constraint.")
+        } else if x0 == 0.0 {
+            format!("Line constrained through fixed point (0, {}); Y-intercept CI is fixed by constraint.", format_adaptive_scalar(y0, 6))
         } else {
-            format!(
-                "Line constrained through fixed point ({}, {}); Y-intercept CI is fixed by constraint.",
-                format_adaptive_scalar(x0, 6),
-                format_adaptive_scalar(y0, 6)
-            )
+            format!("Line constrained through fixed point ({}, {}).", format_adaptive_scalar(x0, 6), format_adaptive_scalar(y0, 6))
         };
         summary_tab.push_footnote(label);
     }
