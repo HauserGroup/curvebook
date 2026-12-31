@@ -17,6 +17,7 @@ use crate::scene::{ChartWarning, FillPaint, Path2D, PathCmd, PointPt, Positioned
 pub(super) struct FittedOverlayData {
     pub(super) spec: RegressionOverlaySpec,
     pub(super) curve: FittedCurveOverlay,
+    pub(super) support: Option<curvebook_doc::FittedCurveSupport>,
     pub(super) imported_label: Option<String>,
     pub(super) distribution: Option<DistributionOverlayMeta>,
 }
@@ -118,8 +119,9 @@ pub(super) fn resolve_fitted_overlay<'a>(
             && s.regression_overlay.as_ref().is_some_and(|ov| ov.result_sheet_id == spec.result_sheet_id)
     });
     let distribution = resolve_distribution_overlay_meta(res, &effective_curve, has_sibling_shade);
+    let support = res.fit_support_for_dataset(series.data_set_index).cloned();
     let outliers = if res.has_displayable_output() { res.eliminated_outliers.as_slice() } else { &[] };
-    Some((FittedOverlayData { spec: effective_spec, curve: effective_curve, imported_label, distribution }, outliers))
+    Some((FittedOverlayData { spec: effective_spec, curve: effective_curve, support, imported_label, distribution }, outliers))
 }
 
 #[derive(Clone, Copy)]
@@ -169,7 +171,22 @@ pub(super) fn render_fitted_curve_overlay(
     let total_samples = usize::from(overlay.spec.sample_segments.clamp_or_lo(256, 1024));
     let total_x_span: f64 = target.x_axis.segments.iter().map(|s| (s.span_end_pt - s.span_start_pt).abs()).sum::<f64>().max(1.0);
 
+    let base_dash = match &series_spec.gdo {
+        curvebook_doc::GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => l.dash_style,
+        _ => LineDashStyle::Solid,
+    };
+    let interior_dash = if overlay.curve.ambiguous { LineDashStyle::Dashed } else { base_dash };
+    let support_bounds = overlay
+        .support
+        .as_ref()
+        .and_then(|s| s.observed_x_range)
+        .filter(|(lo, hi)| lo.is_finite() && hi.is_finite() && hi >= lo)
+        .map(|(lo, hi)| (lo + target.dx_data, hi + target.dx_data));
+
     let mut last_curve_pt: Option<PointPt> = None;
+    let mut warned_extrap = false;
+    let mut marked_lo_boundary = false;
+    let mut marked_hi_boundary = false;
     for seg_x in &target.x_axis.segments {
         let seg_weight = ((seg_x.span_end_pt - seg_x.span_start_pt).abs() / total_x_span).clamp_or_lo(0.1, 1.0);
         let seg_samples = ((total_samples as f64) * seg_weight).round().max(16.0) as usize;
@@ -187,7 +204,8 @@ pub(super) fn render_fitted_curve_overlay(
         }
         let ctx = OverlayRenderCtx {
             spec: &overlay.spec,
-            ambiguous: overlay.curve.ambiguous,
+            interior_dash,
+            support_bounds,
             color: target.color,
             clip: target.clip,
             dx_pt: target.dx_pt,
@@ -195,7 +213,53 @@ pub(super) fn render_fitted_curve_overlay(
             legacy_v1: target.legacy_v1,
             fit_curve_pt: target.fit_curve_pt,
         };
-        emit_overlay_bands_and_curve(primitives, warnings, &resampled, seg_x, target.y_axis, ctx);
+        let (has_extrap, drew_lo, drew_hi) = emit_overlay_bands_and_curve(primitives, warnings, &resampled, seg_x, target.y_axis, ctx);
+        if has_extrap && !warned_extrap {
+            warned_extrap = true;
+            if let Some((raw_lo, raw_hi)) = overlay.support.as_ref().and_then(|s| s.observed_x_range) {
+                warnings
+                    .push(ChartWarning::notice("curve_extrapolated", format!("fitted curve extends beyond observed X range [{raw_lo}, {raw_hi}]")));
+            }
+        }
+        marked_lo_boundary |= drew_lo;
+        marked_hi_boundary |= drew_hi;
+    }
+    if interior_dash != LineDashStyle::Solid
+        && let Some((obs_lo, obs_hi)) = support_bounds
+    {
+        for (draw, bx, align) in [(marked_lo_boundary, obs_lo, TextAnchor::End), (marked_hi_boundary, obs_hi, TextAnchor::Start)] {
+            if !draw {
+                continue;
+            }
+            if let Some(sp) = interpolate_curve_sample(&src, bx, false)
+                && let (Some((_, px)), Some((_, py))) = (target.x_axis.map_value(bx), target.y_axis.map_value(sp.y))
+            {
+                let cx = px + target.dx_pt;
+                let cy = py + target.dy_pt;
+                primitives.push(ScenePrimitive::Path {
+                    path: Path2D { commands: vec![PathCmd::MoveTo(PointPt::new(cx, cy - 5.0)), PathCmd::LineTo(PointPt::new(cx, cy + 5.0))] },
+                    fill: None,
+                    stroke: Some(stroke_with_dash(target.color, target.fit_curve_pt.max(0.8), LineDashStyle::Solid)),
+                    clip: Some(target.clip),
+                });
+                let lx = (cx + if align == TextAnchor::Start { 3.0 } else { -3.0 })
+                    .clamp_or_lo(target.clip.x + 2.0, (target.clip.right() - 2.0).max(target.clip.x + 2.0));
+                let ly = (cy - 6.0).clamp_or_lo(target.clip.y + 8.0, (target.clip.bottom() - 2.0).max(target.clip.y + 8.0));
+                primitives.push(ScenePrimitive::Text(PositionedText {
+                    rich: RichText::plain("extrap."),
+                    anchor_pt: PointPt::new(lx, ly),
+                    anchor: align,
+                    font_size_pt: 7.0,
+                    rotation_deg: 0.0,
+                    color: target.color,
+                }));
+            }
+        }
+    }
+    if let Some(support) = &overlay.support
+        && !support.extrapolated_midpoints.is_empty()
+    {
+        emit_extrapolated_midpoint_markers(primitives, warnings, &support.extrapolated_midpoints, target);
     }
     if let (Some(tag), Some(pt)) = (overlay.imported_label.as_deref(), last_curve_pt) {
         let anchor_x = (pt.x - 4.0).clamp_or_lo(target.clip.x + 4.0, (target.clip.right() - 4.0).max(target.clip.x + 4.0));
@@ -338,7 +402,8 @@ pub(super) fn interpolate_curve_sample(src: &[CurveSamplePoint], x: f64, use_log
 #[derive(Clone, Copy)]
 struct OverlayRenderCtx<'a> {
     spec: &'a RegressionOverlaySpec,
-    ambiguous: bool,
+    interior_dash: LineDashStyle,
+    support_bounds: Option<(f64, f64)>,
     color: Rgba8,
     clip: RectPt,
     dx_pt: f64,
@@ -351,7 +416,7 @@ struct OverlayRenderCtx<'a> {
 struct OverlayBandBuffers {
     pred: Vec<(PointPt, PointPt)>,
     ci: Vec<(PointPt, PointPt)>,
-    curve: Vec<PointPt>,
+    curve: Vec<(f64, PointPt)>,
 }
 
 fn emit_overlay_bands_and_curve(
@@ -361,11 +426,14 @@ fn emit_overlay_bands_and_curve(
     seg_x: &ResolvedSegment,
     y_axis: &SegmentedAxis,
     ctx: OverlayRenderCtx<'_>,
-) {
+) -> (bool, bool, bool) {
     // Split runs cleanly per Y AxisSegment so discontinuous Y segments never join across gaps.
     let mut bufs = OverlayBandBuffers::default();
     let mut active_y_seg: Option<usize> = None;
     let mut warned_clip = false;
+    let mut has_extrap = false;
+    let mut drew_lo = false;
+    let mut drew_hi = false;
 
     for sp in samples {
         let Some(raw_px) = seg_x.map_strict(sp.x) else {
@@ -375,10 +443,13 @@ fn emit_overlay_bands_and_curve(
         let mapped_y = y_axis.map_value(sp.y);
         if let Some((sy, py)) = mapped_y {
             if active_y_seg.is_some() && active_y_seg != Some(sy) {
-                flush_overlay_run(primitives, &mut bufs, ctx);
+                let (e, lo, hi) = flush_overlay_run(primitives, &mut bufs, ctx);
+                has_extrap |= e;
+                drew_lo |= lo;
+                drew_hi |= hi;
             }
             active_y_seg = Some(sy);
-            bufs.curve.push(PointPt::new(px, py + ctx.dy_pt));
+            bufs.curve.push((sp.x, PointPt::new(px, py + ctx.dy_pt)));
             if let Some(y_seg) = y_axis.segments.get(sy) {
                 if ctx.spec.show_prediction_band
                     && let (Some(lo), Some(hi)) = (sp.pred_lower, sp.pred_upper)
@@ -404,36 +475,148 @@ fn emit_overlay_bands_and_curve(
                 }
             }
         } else {
-            flush_overlay_run(primitives, &mut bufs, ctx);
+            let (e, lo, hi) = flush_overlay_run(primitives, &mut bufs, ctx);
+            has_extrap |= e;
+            drew_lo |= lo;
+            drew_hi |= hi;
             active_y_seg = None;
         }
     }
-    flush_overlay_run(primitives, &mut bufs, ctx);
+    let (e, lo, hi) = flush_overlay_run(primitives, &mut bufs, ctx);
+    (has_extrap || e, drew_lo || lo, drew_hi || hi)
 }
 
-fn flush_overlay_run(primitives: &mut Vec<ScenePrimitive>, bufs: &mut OverlayBandBuffers, ctx: OverlayRenderCtx<'_>) {
+fn emit_curve_stroke_run(primitives: &mut Vec<ScenePrimitive>, pts: &[PointPt], dash: LineDashStyle, ctx: OverlayRenderCtx<'_>) {
+    if pts.len() < 2 {
+        return;
+    }
+    let fitted = if !ctx.legacy_v1 && pts.len() >= 4 {
+        let p = fit_polyline_to_cubics(pts, DEFAULT_CURVE_FIT_TOLERANCE_PT);
+        (!p.is_empty()).then_some(p)
+    } else {
+        build_connecting_path(pts, LineConnectionKind::PointToPoint)
+    };
+    if let Some(path) = fitted {
+        primitives.push(ScenePrimitive::Path {
+            path,
+            fill: None,
+            stroke: Some(stroke_with_dash(ctx.color, ctx.fit_curve_pt, dash)),
+            clip: Some(ctx.clip),
+        });
+    }
+}
+
+fn flush_overlay_run(primitives: &mut Vec<ScenePrimitive>, bufs: &mut OverlayBandBuffers, ctx: OverlayRenderCtx<'_>) -> (bool, bool, bool) {
     emit_band_geometry(primitives, &bufs.pred, ctx.spec.shaded_ribbon, ctx.color.with_alpha(38), LineDashStyle::Dotted, ctx.clip);
     emit_band_geometry(primitives, &bufs.ci, ctx.spec.shaded_ribbon, ctx.color.with_alpha(68), LineDashStyle::Dashed, ctx.clip);
+    let mut has_extrap = false;
+    let mut drew_lo = false;
+    let mut drew_hi = false;
     if bufs.curve.len() >= 2 {
-        let fitted = if !ctx.legacy_v1 && bufs.curve.len() >= 4 {
-            let p = fit_polyline_to_cubics(&bufs.curve, DEFAULT_CURVE_FIT_TOLERANCE_PT);
-            (!p.is_empty()).then_some(p)
-        } else {
-            build_connecting_path(&bufs.curve, LineConnectionKind::PointToPoint)
-        };
-        if let Some(path) = fitted {
-            let dash = if ctx.ambiguous { LineDashStyle::Dashed } else { LineDashStyle::Solid };
-            primitives.push(ScenePrimitive::Path {
-                path,
-                fill: None,
-                stroke: Some(stroke_with_dash(ctx.color, ctx.fit_curve_pt, dash)),
-                clip: Some(ctx.clip),
-            });
+        let extrap_dash = if ctx.interior_dash == LineDashStyle::Solid { LineDashStyle::Dashed } else { ctx.interior_dash };
+        match ctx.support_bounds {
+            Some((obs_lo, obs_hi)) => {
+                let tol = (obs_hi - obs_lo).abs().max(obs_lo.abs()).max(obs_hi.abs()) * 1e-9;
+                let mut left_extrap = Vec::new();
+                let mut interior = Vec::new();
+                let mut right_extrap = Vec::new();
+                let mut prev: Option<(f64, PointPt)> = None;
+                let lerp_pt = |a: (f64, PointPt), b: (f64, PointPt), bx: f64| -> PointPt {
+                    let span = b.0 - a.0;
+                    let t = if span.abs() > 0.0 { ((bx - a.0) / span).clamp_or_lo(0.0, 1.0) } else { 0.0 };
+                    PointPt::new(a.1.x + t * (b.1.x - a.1.x), a.1.y + t * (b.1.y - a.1.y))
+                };
+                for &(x, pt) in &bufs.curve {
+                    if let Some(p) = prev {
+                        if p.0 < obs_lo - tol && x >= obs_lo - tol {
+                            let bp = lerp_pt(p, (x, pt), obs_lo);
+                            left_extrap.push(bp);
+                            interior.push(bp);
+                            drew_lo = true;
+                        }
+                        if p.0 <= obs_hi + tol && x > obs_hi + tol {
+                            let bp = lerp_pt(p, (x, pt), obs_hi);
+                            interior.push(bp);
+                            right_extrap.push(bp);
+                            drew_hi = true;
+                        }
+                    }
+                    if x < obs_lo - tol {
+                        left_extrap.push(pt);
+                        has_extrap = true;
+                    } else if x > obs_hi + tol {
+                        right_extrap.push(pt);
+                        has_extrap = true;
+                    } else {
+                        interior.push(pt);
+                    }
+                    prev = Some((x, pt));
+                }
+                emit_curve_stroke_run(primitives, &left_extrap, extrap_dash, ctx);
+                emit_curve_stroke_run(primitives, &interior, ctx.interior_dash, ctx);
+                emit_curve_stroke_run(primitives, &right_extrap, extrap_dash, ctx);
+                drew_lo &= left_extrap.len() >= 2 && interior.len() >= 2;
+                drew_hi &= right_extrap.len() >= 2 && interior.len() >= 2;
+            }
+            None => {
+                let pts: Vec<PointPt> = bufs.curve.iter().map(|(_, pt)| *pt).collect();
+                emit_curve_stroke_run(primitives, &pts, ctx.interior_dash, ctx);
+            }
         }
     }
     bufs.pred.clear();
     bufs.ci.clear();
     bufs.curve.clear();
+    (has_extrap, drew_lo, drew_hi)
+}
+
+fn emit_extrapolated_midpoint_markers(
+    primitives: &mut Vec<ScenePrimitive>,
+    warnings: &mut Vec<ChartWarning>,
+    midpoints: &[curvebook_doc::ExtrapolatedMidpoint],
+    target: OverlayDrawTarget<'_>,
+) {
+    let marker = curvebook_palette::MarkerStyle {
+        shape: curvebook_palette::MarkerShape::Diamond,
+        fill_mode: curvebook_palette::MarkerFillMode::Open,
+        size_pt: 6.0,
+        fill_color: Rgba8::TRANSPARENT,
+        stroke_color: target.color,
+        stroke_width_pt: 1.25,
+    };
+    for mp in midpoints {
+        if !mp.x.is_finite() {
+            continue;
+        }
+        let mx = mp.x + target.dx_data;
+        let (_, raw_px, x_clipped) = target.x_axis.map_clamped_to_nearest(mx);
+        let px = (raw_px + target.dx_pt).clamp_or_lo(target.clip.x + 5.0, (target.clip.right() - 5.0).max(target.clip.x + 5.0));
+        let py = match mp.y.filter(|v| v.is_finite()) {
+            Some(yv) => {
+                let (_, raw_py, _) = target.y_axis.map_clamped_to_nearest(yv);
+                (raw_py + target.dy_pt).clamp_or_lo(target.clip.y + 8.0, (target.clip.bottom() - 8.0).max(target.clip.y + 8.0))
+            }
+            None => (target.clip.bottom() - 10.0).max(target.clip.y + 8.0),
+        };
+        crate::markers::emit_marker(primitives, PointPt::new(px, py), &marker, Some(target.clip));
+        let anchor = if px > target.clip.x + target.clip.width * 0.65 { TextAnchor::End } else { TextAnchor::Start };
+        let lx = px + if anchor == TextAnchor::Start { 5.0 } else { -5.0 };
+        let arrow = if x_clipped {
+            if mx < target.x_axis.segments.first().map_or(mx, |s| s.domain_min.min(s.domain_max)) { "<- " } else { " ->" }
+        } else {
+            ""
+        };
+        let label = format!("{}{} (extrap.)", mp.name, arrow);
+        primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: RichText::plain(label),
+            anchor_pt: PointPt::new(lx.clamp_or_lo(target.clip.x + 2.0, (target.clip.right() - 2.0).max(target.clip.x + 2.0)), py - 4.0),
+            anchor,
+            font_size_pt: 7.0,
+            rotation_deg: 0.0,
+            color: target.color,
+        }));
+        warnings.push(ChartWarning::notice("extrapolated_midpoint", format!("{} = {} lies outside observed predictor range", mp.name, mp.x)));
+    }
 }
 
 fn emit_band_geometry(

@@ -157,3 +157,73 @@ impl DatasetFitPrecision {
         std::iter::once(self.precision_class).chain(self.secondary_classes.iter().copied())
     }
 }
+
+/// Band computation basis for a fitted curve overlay (`R38.11`, `VPD5`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum FitBandKind {
+    /// Pointwise mean-response confidence band (`y ± t_df * SE_mean(x)`).
+    PointwiseConfidence,
+    /// Pointwise single-observation prediction band (`y ± t_df * SE_pred(x)`).
+    PointwisePrediction,
+    /// Pointwise mean confidence and single-observation prediction bands (regression default).
+    PointwiseConfidenceAndPrediction,
+    /// Simultaneous Working–Hotelling / Scheffé confidence band over the full curve.
+    SimultaneousWorkingHotelling,
+}
+
+impl FitBandKind {
+    /// Complete ordered list of canonical [`FitBandKind`] variants.
+    pub const ALL: [Self; 4] =
+        [Self::PointwiseConfidence, Self::PointwisePrediction, Self::PointwiseConfidenceAndPrediction, Self::SimultaneousWorkingHotelling];
+
+    /// Canonical serde variant name for JSON schema generation.
+    #[must_use]
+    pub const fn serde_name(self) -> &'static str {
+        match self {
+            Self::PointwiseConfidence => "PointwiseConfidence",
+            Self::PointwisePrediction => "PointwisePrediction",
+            Self::PointwiseConfidenceAndPrediction => "PointwiseConfidenceAndPrediction",
+            Self::SimultaneousWorkingHotelling => "SimultaneousWorkingHotelling",
+        }
+    }
+
+    /// Plain-English label identifying the band computation basis.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::PointwiseConfidence => "pointwise confidence band",
+            Self::PointwisePrediction => "pointwise prediction band",
+            Self::PointwiseConfidenceAndPrediction => "pointwise confidence & prediction bands",
+            Self::SimultaneousWorkingHotelling => "simultaneous Working-Hotelling band",
+        }
+    }
+}
+
+/// Derived dose–response midpoint lying outside the fitted predictor support (`SP6.3`, `VPD5`).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ExtrapolatedMidpoint {
+    /// Parameter name (e.g. `"EC50"`, `"IC50"`, `"LogEC50"`, `"LogIC50"`).
+    pub name: String,
+    /// Fitted predictor coordinate in the equation's own X scale.
+    pub x: f64,
+    /// Optional model response evaluated at `x` when finite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
+}
+
+/// Predictor support, band basis, and extrapolated midpoints recorded alongside a
+/// [`super::FittedCurveOverlay`] on [`super::ResultSheet`] (`R38.11`, `VPD5`).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FittedCurveSupport {
+    /// Zero-based data-set column index matching [`super::FittedCurveOverlay::data_set_index`].
+    pub data_set_index: usize,
+    /// Observed predictor range `[x_min_fit, x_max_fit]` of active observations actually fitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_x_range: Option<(f64, f64)>,
+    /// Band computation basis (`PointwiseConfidence`, `SimultaneousWorkingHotelling`, etc.).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub band_kind: Option<FitBandKind>,
+    /// Derived midpoints lying strictly outside `observed_x_range`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extrapolated_midpoints: Vec<ExtrapolatedMidpoint>,
+}

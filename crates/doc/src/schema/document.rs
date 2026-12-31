@@ -726,6 +726,35 @@ fn result_sheet_schema() -> SchemaNode {
                     true,
                 )),
             ),
+            (
+                "fitted_curve_support",
+                array_schema(object_schema(
+                    vec![
+                        ("data_set_index", integer_schema()),
+                        (
+                            "observed_x_range",
+                            nullable_schema(SchemaNode {
+                                schema_type: Some(SchemaTypeSpec::Single(SchemaType::Array)),
+                                items: Some(Box::new(number_schema())),
+                                min_items: Some(2),
+                                max_items: Some(2),
+                                ..SchemaNode::default()
+                            }),
+                        ),
+                        ("band_kind", nullable_schema(enum_schema_from_names(&crate::FitBandKind::ALL, |k| k.serde_name()))),
+                        (
+                            "extrapolated_midpoints",
+                            array_schema(object_schema(
+                                vec![("name", string_schema()), ("x", number_schema()), ("y", nullable_schema(number_schema()))],
+                                &["name", "x"],
+                                true,
+                            )),
+                        ),
+                    ],
+                    &["data_set_index"],
+                    true,
+                )),
+            ),
             ("checklist", array_schema(ref_schema(ChecklistItem::schema_name()))),
             ("cell_details", array_schema(ref_schema("ResultCellDetail"))),
             ("observation_accounting", nullable_schema(ref_schema("ObservationAccounting"))),

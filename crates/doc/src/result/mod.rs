@@ -18,7 +18,7 @@ mod validate_tests;
 pub use accounting::{ObservationAccounting, ObservationAccountingKind, PairedObservationAccounting};
 pub use comparison_cells::ComparisonCell;
 pub use error_code::{ErrorCategory, ErrorCode};
-pub use fit_precision::{DatasetFitPrecision, FitPrecisionClass};
+pub use fit_precision::{DatasetFitPrecision, ExtrapolatedMidpoint, FitBandKind, FitPrecisionClass, FittedCurveSupport};
 pub use membership::{
     CountingUnit, MembershipDiff, MembershipIdentityState, MembershipMismatch, MembershipResultState, ResolvedMembership, table_is_summary_only,
 };
@@ -549,6 +549,9 @@ pub struct ResultSheet {
     /// Per-dataset fit-precision and band-eligibility classification recorded at source (`SC-A4.6`, `SC-A4.4`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fit_precision_classes: Vec<DatasetFitPrecision>,
+    /// Per-dataset fitted predictor support, band kind, and extrapolated midpoints (`R38.11`, `VPD5`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fitted_curve_support: Vec<FittedCurveSupport>,
     /// Plain-language assumption and data-hygiene diagnostics.
     pub checklist: Vec<ChecklistItem>,
     /// Optional per-cell diagnostic metadata (such as raw iterates behind `"Unstable"` cells).
@@ -598,6 +601,7 @@ impl ResultSheet {
             fitted_curves: crate::SharedVec::new(),
             eliminated_outliers: Vec::new(),
             fit_precision_classes: Vec::new(),
+            fitted_curve_support: Vec::new(),
             checklist: Vec::new(),
             cell_details: Vec::new(),
             observation_accounting: None,
@@ -647,6 +651,7 @@ impl ResultSheet {
             fitted_curves,
             eliminated_outliers,
             fit_precision_classes,
+            fitted_curve_support,
             checklist,
             cell_details,
             observation_accounting,
@@ -666,6 +671,7 @@ impl ResultSheet {
         fitted_curves.clear();
         eliminated_outliers.clear();
         fit_precision_classes.clear();
+        fitted_curve_support.clear();
         checklist.clear();
         cell_details.clear();
         *observation_accounting = None;
@@ -685,6 +691,12 @@ impl ResultSheet {
     #[must_use]
     pub fn fit_precision_entry(&self, data_set_index: usize) -> Option<&DatasetFitPrecision> {
         self.fit_precision_classes.iter().find(|entry| entry.data_set_index == data_set_index)
+    }
+
+    /// Look up the persisted [`FittedCurveSupport`] for `data_set_index`, or `None` for legacy/non-regression sheets.
+    #[must_use]
+    pub fn fit_support_for_dataset(&self, data_set_index: usize) -> Option<&FittedCurveSupport> {
+        self.fitted_curve_support.iter().find(|entry| entry.data_set_index == data_set_index)
     }
 
     /// Look up attached diagnostic metadata for `(tab_id, row, col)` if present in `O(log D)` time.
@@ -1044,6 +1056,8 @@ pub(crate) struct RawResultSheet {
     eliminated_outliers: Vec<crate::SourceCellId>,
     #[serde(default)]
     fit_precision_classes: Vec<DatasetFitPrecision>,
+    #[serde(default)]
+    fitted_curve_support: Vec<FittedCurveSupport>,
     checklist: Vec<ChecklistItem>,
     #[serde(default)]
     cell_details: Vec<ResultCellDetail>,
@@ -1079,6 +1093,7 @@ impl ResultSheet {
             fitted_curves: raw.fitted_curves.into(),
             eliminated_outliers: raw.eliminated_outliers,
             fit_precision_classes: raw.fit_precision_classes,
+            fitted_curve_support: raw.fitted_curve_support,
             checklist: raw.checklist,
             cell_details: raw.cell_details,
             observation_accounting: raw.observation_accounting,

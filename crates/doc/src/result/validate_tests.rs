@@ -450,4 +450,26 @@ fn runtime_p_value_method_serde_roundtrip_and_backward_compatibility() {
     assert_eq!(decoded.runtime_p_value_method(), None);
     decoded.status = ResultStatus::Imported;
     assert_eq!(decoded.runtime_p_value_method(), None);
+
+#[test]
+fn fitted_curve_support_roundtrips_and_defaults_absent_on_legacy_json() {
+    let mut sheet = base_computed_sheet();
+    let legacy_json = serde_json::to_string(&sheet).expect("serialize legacy sheet");
+    assert!(!legacy_json.contains("fitted_curve_support"), "empty fitted_curve_support must be skipped on serialization");
+    let legacy_decoded: ResultSheet = serde_json::from_str(&legacy_json).expect("deserialize legacy sheet");
+    assert_eq!(legacy_decoded.fit_support_for_dataset(0), None);
+
+    sheet.fitted_curve_support.push(super::FittedCurveSupport {
+        data_set_index: 0,
+        observed_x_range: Some((0.0, 8.0)),
+        band_kind: Some(super::FitBandKind::PointwiseConfidenceAndPrediction),
+        extrapolated_midpoints: vec![super::ExtrapolatedMidpoint { name: String::from("EC50"), x: 11.2, y: Some(50.0) }],
+    });
+    let encoded = serde_json::to_string(&sheet).expect("serialize support sheet");
+    let decoded: ResultSheet = serde_json::from_str(&encoded).expect("deserialize support sheet");
+    let sup = decoded.fit_support_for_dataset(0).expect("support roundtripped");
+    assert_eq!(sup.observed_x_range, Some((0.0, 8.0)));
+    assert_eq!(sup.band_kind, Some(super::FitBandKind::PointwiseConfidenceAndPrediction));
+    assert_eq!(sup.extrapolated_midpoints.len(), 1);
+    assert_eq!(sup.extrapolated_midpoints[0].name, "EC50");
 }

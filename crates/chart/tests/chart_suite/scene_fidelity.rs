@@ -1139,3 +1139,136 @@ fn dense_scatter_uses_automatic_threshold_and_preserves_legacy_v1() -> TestResul
     assert!(compile_graph(&legacy, &doc)?.raster_layers.is_empty());
     Ok(())
 }
+
+#[test]
+fn fitted_support_splits_extrapolation_marks_dashed_boundary_and_extrapolated_ec50() -> TestResult {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, ConnectingLineStyle, DataSheet, ExtrapolatedMidpoint, FitBandKind, FittedCurveSupport, GraphicalDataObject,
+        LineConnectionKind, NonlinearFitSpec, ProjectDocument, RegressionOverlaySpec, SheetId, SubcolumnMode, TableArchetype, XyTable,
+    };
+    use curvebook_fit::execute_analysis as execute_fit;
+    use curvebook_palette::LineDashStyle;
+
+    // Example d: time-course observations from 0 to 8 hours (plus one excluded check after refit).
+    let make_doc = |exclude_last: bool| -> TestResult<(ProjectDocument, DataSheet)> {
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 5)?;
+        for (r, (t, y)) in [(0.0, 10.0), (2.0, 22.0), (4.0, 34.0), (6.0, 45.0), (8.0, 56.0)].into_iter().enumerate() {
+            xy.x_cells[r][0] = Cell::number(t);
+            let mut c = Cell::number(y);
+            if exclude_last && r == 4 {
+                c.excluded = true;
+            }
+            xy.data_sets[0].cells[r][0] = c;
+        }
+        let ds = DataSheet::new(SheetId::new("xy-ex-d"), "Example d", TableArchetype::Xy(xy))?;
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds.clone())?;
+        Ok((doc, ds))
+    };
+
+    // 1. Default fit stays strictly within fitted predictor range [0, 8], records pointwise band kind,
+    //    and shrinks to [0, 6] when the final point (t = 8 h) is excluded and refitted.
+    let (mut doc, ds) = make_doc(false)?;
+    let mut nl = NonlinearFitSpec::new("straight_line");
+    nl.confidence_bands = true;
+    let spec_default = AnalysisSpec::new(SheetId::new("fit-default"), ds.id.clone(), AnalysisKind::NonlinearRegression(Box::new(nl.clone())))?;
+    let res_default = execute_fit(&spec_default, &ds, &Default::default())?;
+    let sup_default = res_default.fit_support_for_dataset(0).expect("fit support recorded");
+    assert_eq!(sup_default.observed_x_range, Some((0.0, 8.0)));
+    assert_eq!(sup_default.band_kind, Some(FitBandKind::PointwiseConfidence));
+    let default_curve_max_x = res_default.fitted_curves[0].points.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+    assert!((default_curve_max_x - 8.0).abs() < 1e-9, "default fit must stop at 8h, got {default_curve_max_x}");
+
+    let (_, ds_excl) = make_doc(true)?;
+    let res_excl = execute_fit(&spec_default, &ds_excl, &Default::default())?;
+    let sup_excl = res_excl.fit_support_for_dataset(0).expect("excluded refit support recorded");
+    assert_eq!(sup_excl.observed_x_range, Some((0.0, 6.0)), "excluding final point must shrink fitted support to [0, 6]");
+    let excl_curve_max_x = res_excl.fitted_curves[0].points.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+    assert!((excl_curve_max_x - 6.0).abs() < 1e-9, "refitted curve must stop at 6h, got {excl_curve_max_x}");
+
+    // 2. Requested extension to 12h splits solid interior [0, 8] and dashed extension [8, 12]
+    //    at full opacity and stroke width (never faded/hidden).
+    nl.plot_x_min = Some(0.0);
+    nl.plot_x_max = Some(12.0);
+    let spec_ext = AnalysisSpec::new(SheetId::new("fit-ext-12h"), ds.id.clone(), AnalysisKind::NonlinearRegression(Box::new(nl)))?;
+    let mut res_ext = execute_fit(&spec_ext, &ds, &Default::default())?;
+    res_ext.fitted_curve_support = vec![FittedCurveSupport {
+        data_set_index: 0,
+        observed_x_range: Some((0.0, 8.0)),
+        band_kind: Some(FitBandKind::PointwiseConfidenceAndPrediction),
+        extrapolated_midpoints: vec![ExtrapolatedMidpoint { name: String::from("EC50"), x: 11.2, y: Some(74.0) }],
+    }];
+    doc.add_result_sheet(res_default.clone())?;
+    doc.add_result_sheet(res_ext.clone())?;
+
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-ex-d"), &ds)?;
+    gs.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+        result_sheet_id: res_default.id.clone(),
+        show_confidence_band: true,
+        show_prediction_band: false,
+        shaded_ribbon: true,
+        sample_segments: 256,
+    });
+    let sc_default = compile_graph(&gs, &doc)?;
+    assert!(!sc_default.warnings.iter().any(|w| w.code == "curve_extrapolated"));
+
+    gs.spec.series[0].regression_overlay.as_mut().expect("overlay").result_sheet_id = res_ext.id.clone();
+    let sc_ext = compile_graph(&gs, &doc)?;
+    assert!(sc_ext.warnings.iter().any(|w| w.code == "curve_extrapolated"));
+    assert!(sc_ext.warnings.iter().any(|w| w.code == "extrapolated_midpoint"));
+    let curve_color = gs.spec.palette.color_at(0);
+    let solid_strokes: Vec<_> = sc_ext
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { fill: None, stroke: Some(st), .. }
+                if st.dash == LineDashStyle::Solid && st.color == curve_color && st.color.a == 255 =>
+            {
+                Some(st.width_pt)
+            }
+            _ => None,
+        })
+        .collect();
+    let dashed_strokes: Vec<_> = sc_ext
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { fill: None, stroke: Some(st), .. }
+                if st.dash == LineDashStyle::Dashed && st.color == curve_color && st.color.a == 255 =>
+            {
+                Some(st.width_pt)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!solid_strokes.is_empty() && !dashed_strokes.is_empty(), "expected both solid interior and full-opacity dashed extrapolated curve");
+    assert!((solid_strokes[0] - dashed_strokes[0]).abs() < 1e-9, "extrapolated stroke width must match fitted curve");
+    assert!(
+        sc_ext.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("EC50 (extrap.)"))),
+        "expected extrapolated EC50 marker label"
+    );
+
+    // 3. Dashed series keeps its dash style and adds an explicit boundary tick + "extrap." label.
+    let mut gs_dashed = gs;
+    if let GraphicalDataObject::ScatterAndLine { line: Some(l), .. } = &mut gs_dashed.spec.series[0].gdo {
+        l.dash_style = LineDashStyle::Dashed;
+    } else {
+        gs_dashed.spec.series[0].gdo = GraphicalDataObject::ScatterAndLine {
+            marker: None,
+            line: Some(ConnectingLineStyle {
+                kind: LineConnectionKind::PointToPoint,
+                dash_style: LineDashStyle::Dashed,
+                stroke_width_pt: 1.2,
+                color: curvebook_palette::Rgba8::BLACK,
+            }),
+            replicate_lines: curvebook_doc::ReplicateLineMode::default(),
+            area_fill: None,
+        };
+    }
+    let sc_dashed = compile_graph(&gs_dashed, &doc)?;
+    assert!(
+        sc_dashed.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == "extrap.")),
+        "dashed series must mark the extrapolation boundary explicitly with 'extrap.' label"
+    );
+    Ok(())
+}
