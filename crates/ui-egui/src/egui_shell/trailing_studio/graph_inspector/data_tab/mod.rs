@@ -6,6 +6,7 @@ mod advanced;
 mod palette;
 mod series_controls;
 mod specialized;
+mod subset_overrides;
 
 use curvebook_doc::{
     CartesianOrientation, ConnectingLineStyle, DiagnosticPlotKind, ErrorBarDirection, GraphKind, GraphSheet, GraphicalDataObject, GroupedArrangement,
@@ -420,12 +421,18 @@ pub(super) fn render_data_tab(
         let targets: &[SeriesSpec] = if apply_all { &gs.spec.series } else { std::slice::from_ref(series) };
         let target = SeriesTarget { gs, series, targets, sel_idx, apply_all };
 
+        let has_subset = !apply_all && !state.graph_inspector.selected_series_subset.is_empty();
+        let subset_indices = if has_subset { subset_overrides::resolved_target_indices(gs, state) } else { Vec::new() };
+        let subset_specs: Vec<SeriesSpec> = subset_indices.iter().filter_map(|&i| gs.spec.series.get(i).cloned()).collect();
+        let style_target =
+            if !subset_specs.is_empty() { SeriesTarget { gs, series, targets: &subset_specs, sel_idx, apply_all: false } } else { target };
+
         if matches!(gs.spec.kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped) {
             render_series_display_control(ui, target, state, ctx_in, meta, intents);
         }
 
-        render_series_color_picker(ui, target, state, ctx_in, meta, intents);
-        render_series_opacity_slider(ui, target, ctx_in, meta, intents);
+        render_series_color_picker(ui, style_target, &subset_indices, state, ctx_in, meta, intents);
+        render_series_opacity_slider(ui, style_target, &subset_indices, ctx_in, meta, intents);
 
         // `CB-1818`: show raw-data toggle only on graph kinds whose chart compiler honours it.
         if graph_kind_supports_raw_data(gs.spec.kind) {
@@ -655,6 +662,7 @@ fn render_series_selector(
                         },
                     ) {
                         state.graph_inspector.apply_all_series = !state.graph_inspector.apply_all_series;
+                        state.graph_inspector.selected_series_subset.clear();
                         state.graph_inspector.active_popup = None;
                         state.graph_inspector.reset_series_spinners();
                     }
@@ -684,6 +692,7 @@ fn render_series_selector(
                     {
                         state.graph_series_index = idx;
                         state.graph_inspector.apply_all_series = false;
+                        state.graph_inspector.selected_series_subset.clear();
                         state.graph_inspector.active_popup = None;
                         state.graph_inspector.reset_series_spinners();
                     }
@@ -808,6 +817,7 @@ fn render_series_display_control(
 fn render_series_opacity_slider(
     ui: &mut egui::Ui,
     target: SeriesTarget<'_>,
+    subset_indices: &[usize],
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -867,7 +877,13 @@ fn render_series_opacity_slider(
             },
         ) {
             let alpha_u8 = ((next_pct / 100.0) * 255.0).round().clamp_or_lo(0.0, 255.0) as u8;
-            push_series_field(gs, sel_idx, apply_all, "alpha", json!(alpha_u8), intents);
+            if !subset_indices.is_empty() {
+                let mut fields = Map::new();
+                fields.insert(String::from("alpha"), json!(alpha_u8));
+                subset_overrides::push_subset_series_patch(gs, subset_indices, fields, intents);
+            } else {
+                push_series_field(gs, sel_idx, apply_all, "alpha", json!(alpha_u8), intents);
+            }
         }
     });
 }

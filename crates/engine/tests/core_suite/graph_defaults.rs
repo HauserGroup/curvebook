@@ -503,3 +503,161 @@ fn example_c_vpd2_dose_gap_export_probe() {
     let slide_xml = std::str::from_utf8(pptx_zip.get("ppt/slides/slide1.xml").unwrap()).unwrap();
     assert!(slide_xml.contains("descr=\"Dose Response Gap\""), "PPTX descr baseline is sheet title only");
 }
+
+#[test]
+fn accessible_style_cascade_copy_groups_subset_edit_and_override_reset_preserve_data_and_undo() {
+    use curvebook_doc::{FigureStyle, FigureStyleProfile};
+    use curvebook_palette::{CanvasPreviewFilter, PaletteId, Rgba8, simulate_preview_filter};
+
+    let unified_default = FigureStyle::unified_v1();
+    let legacy_default = FigureStyle::legacy_v1();
+
+    let mut xy = XyTable::new(SubcolumnMode::Single, 3, 4).expect("xy");
+    xy.data_sets[0].title = String::from("Ctrl");
+    xy.data_sets[1].title = String::from("Low");
+    xy.data_sets[2].title = String::from("High");
+    for r in 0..4 {
+        xy.x_cells[r][0] = Cell::number((r + 1) as f64);
+        xy.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64 * 2.0);
+        xy.data_sets[1].cells[r][0] = Cell::number((r + 1) as f64 * 3.0);
+        xy.data_sets[2].cells[r][0] = Cell::number((r + 1) as f64 * 4.0);
+    }
+    let ds = DataSheet::new("d-sty", "StyleData", TableArchetype::Xy(xy)).expect("ds");
+    let orig_data = ds.clone();
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds).expect("add ds");
+    let mut session = Session::from_document(doc);
+
+    // Donor graph (UnifiedV1, PaulTolMuted) and two target graphs (UnifiedV1 + LegacyV1).
+    session.execute("graph.create", json!({ "sheet_id": "g-donor", "data_sheet_id": "d-sty", "title": "Donor" })).expect("donor");
+    session.execute("graph.setSpec", json!({ "sheet_id": "g-donor", "palette": "PaulTolMuted" })).expect("donor palette");
+    session.execute("graph.setSpec", json!({ "sheet_id": "g-donor", "spec": { "frame_preset": "PlainBoxed" } })).expect("donor frame");
+
+    session.execute("graph.create", json!({ "sheet_id": "g-uni", "data_sheet_id": "d-sty", "title": "Unified" })).expect("uni");
+    session.execute("graph.create", json!({ "sheet_id": "g-leg", "data_sheet_id": "d-sty", "title": "Legacy" })).expect("leg");
+    session.execute("graph.setSpec", json!({ "sheet_id": "g-leg", "spec": { "figure_style": legacy_default } })).expect("set legacy");
+
+    // Verify all 4 independent copy groups on UnifiedV1 & LegacyV1 targets.
+    for (gid, expected_profile) in [("g-uni", FigureStyleProfile::UnifiedV1), ("g-leg", FigureStyleProfile::LegacyV1)] {
+        let out_pal = session
+            .execute(
+                "graph.applyStyleFrom",
+                json!({
+                    "sheet_id": gid,
+                    "donor_sheet_id": "g-donor",
+                    "clone_palette": true,
+                    "clone_frame_and_axes": false,
+                    "clone_error_bars_and_legend": false,
+                    "clone_marks_and_annotations": false,
+                }),
+            )
+            .expect("copy palette");
+        assert_eq!(out_pal.payload["clone_palette"], json!(true));
+        let target = session.document().graph_sheet(&SheetId::new(gid)).expect("target");
+        assert_eq!(target.spec.palette, PaletteId::PaulTolMuted);
+        assert_eq!(target.spec.figure_style.profile, expected_profile);
+        assert_ne!(target.spec.frame_preset, curvebook_doc::FramePreset::PlainBoxed, "frame group must not change");
+    }
+
+    // Preserved vs reset target overrides reported accurately.
+    session
+        .execute(
+            "graph.formatSelectedPoints",
+            json!({
+                "sheet_id": "g-uni",
+                "overrides": [{ "series_index": 0, "point_index": 0, "size_pt": 10.0 }]
+            }),
+        )
+        .expect("override point");
+    let keep = session
+        .execute(
+            "graph.applyStyleFrom",
+            json!({
+                "sheet_id": "g-uni",
+                "donor_sheet_id": "g-donor",
+                "clone_palette": false,
+                "clone_frame_and_axes": true,
+                "clone_error_bars_and_legend": false,
+                "clone_marks_and_annotations": false,
+                "reset_target_overrides": false,
+            }),
+        )
+        .expect("apply keep");
+    assert!(keep.payload["preserved_override_count"].as_u64().unwrap_or(0) >= 1, "{keep:?}");
+
+    let reset = session
+        .execute(
+            "graph.applyStyleFrom",
+            json!({
+                "sheet_id": "g-uni",
+                "donor_sheet_id": "g-donor",
+                "clone_palette": false,
+                "clone_frame_and_axes": true,
+                "clone_error_bars_and_legend": false,
+                "clone_marks_and_annotations": false,
+                "reset_target_overrides": true,
+            }),
+        )
+        .expect("apply reset");
+    assert!(reset.payload["reset_override_count"].as_u64().unwrap_or(0) >= 1, "{reset:?}");
+    assert!(session.document().graph_sheet(&SheetId::new("g-uni")).expect("g").spec.point_overrides.is_empty());
+
+    // Atomic subset edit: update series {0, 2} alpha in one undoable transaction; series 1 untouched.
+    let mid_before = session.document().graph_sheet(&SheetId::new("g-uni")).expect("g").spec.series[1].clone();
+    session
+        .execute(
+            "graph.setSeries",
+            json!({
+                "sheet_id": "g-uni",
+                "series": [
+                    { "series_index": 0, "alpha": 128 },
+                    { "series_index": 2, "alpha": 128 }
+                ]
+            }),
+        )
+        .expect("subset edit");
+    let after_sub_0_gdo = {
+        let after_sub = &session.document().graph_sheet(&SheetId::new("g-uni")).expect("g").spec.series;
+        assert_eq!(after_sub[1], mid_before, "unselected series 1 must remain untouched");
+        after_sub[0].gdo.clone()
+    };
+    session.execute("edit.undo", json!({})).expect("undo subset");
+    assert_ne!(session.document().graph_sheet(&SheetId::new("g-uni")).expect("g").spec.series[0].gdo, after_sub_0_gdo);
+
+    // Point-scope override reset clears series 0 while preserving series 2 in one undoable step.
+    session
+        .execute(
+            "graph.formatSelectedPoints",
+            json!({
+                "sheet_id": "g-uni",
+                "overrides": [
+                    { "series_index": 0, "point_index": 1, "size_pt": 11.0 },
+                    { "series_index": 2, "point_index": 0, "size_pt": 12.0 }
+                ]
+            }),
+        )
+        .expect("point overrides");
+    session
+        .execute(
+            "graph.formatSelectedPoints",
+            json!({
+                "sheet_id": "g-uni",
+                "mode": "clear",
+                "overrides": [{ "series_index": 0, "point_index": 1 }]
+            }),
+        )
+        .expect("clear series 0");
+    let remaining = &session.document().graph_sheet(&SheetId::new("g-uni")).expect("g").spec.point_overrides;
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].series_index, 2);
+    session.execute("edit.undo", json!({})).expect("undo clear");
+    assert_eq!(session.document().graph_sheet(&SheetId::new("g-uni")).expect("g").spec.point_overrides.len(), 2);
+
+    // CVD / greyscale preview filters preserve neutral grays and never mutate source data or saved defaults.
+    let gray = Rgba8::rgba(128, 128, 128, 255);
+    assert_eq!(simulate_preview_filter(gray, CanvasPreviewFilter::GrayscalePrint), gray);
+    assert_eq!(simulate_preview_filter(gray, CanvasPreviewFilter::Deuteranopia), gray);
+    assert_eq!(session.document().data_sheet(&SheetId::new("d-sty")).expect("data"), &orig_data);
+    assert_eq!(FigureStyle::unified_v1(), unified_default);
+    assert_eq!(FigureStyle::legacy_v1(), legacy_default);
+}

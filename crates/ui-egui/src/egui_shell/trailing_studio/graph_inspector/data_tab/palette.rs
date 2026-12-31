@@ -171,6 +171,7 @@ fn human_series_color_name(locale: &str, c: Rgba8) -> String {
 pub(super) fn render_series_color_picker(
     ui: &mut egui::Ui,
     target: SeriesTarget<'_>,
+    subset_indices: &[usize],
     state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
@@ -365,7 +366,11 @@ pub(super) fn render_series_color_picker(
         let mut fields = Map::new();
         fields.insert(String::from("color"), json!(color));
         fields.insert(String::from("palette_slot"), json!(slot_opt));
-        push_series_patch(gs, sel_idx, apply_all, fields, intents);
+        if !subset_indices.is_empty() {
+            super::subset_overrides::push_subset_series_patch(gs, subset_indices, fields, intents);
+        } else {
+            push_series_patch(gs, sel_idx, apply_all, fields, intents);
+        }
         return;
     }
 
