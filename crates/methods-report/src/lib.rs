@@ -801,7 +801,7 @@ fn build_cld_explanation_paragraph(doc: &ProjectDocument, res: &ResultSheet) -> 
 }
 
 fn build_figure_dispersion_paragraph(doc: &ProjectDocument, res: &ResultSheet) -> Option<ReportBlock> {
-    type DispersionKey = (Vec<&'static str>, Vec<&'static str>, String);
+    type DispersionKey = (Vec<&'static str>, Vec<&'static str>, String, Option<String>);
     let mut grouped: Vec<(DispersionKey, Vec<String>)> = Vec::new();
     for gs in &doc.graph_sheets {
         let linked = res
@@ -826,7 +826,8 @@ fn build_figure_dispersion_paragraph(doc: &ProjectDocument, res: &ResultSheet) -
             continue;
         }
         let note = curvebook_chart::scales::small_n_omission_note(&gs.spec, doc, &error_bars);
-        let key = (error_bars, whiskers, note);
+        let per_series = curvebook_chart::scales::format_per_series_dispersion_detail(&gs.spec, doc);
+        let key = (error_bars, whiskers, note, per_series);
         let title = if gs.title.trim().is_empty() { gs.id.as_str().to_owned() } else { gs.title.clone() };
         if let Some((_, titles)) = grouped.iter_mut().find(|(k, _)| *k == key) {
             if !titles.contains(&title) {
@@ -840,16 +841,20 @@ fn build_figure_dispersion_paragraph(doc: &ProjectDocument, res: &ResultSheet) -
         return None;
     }
     let mut sentences = Vec::with_capacity(grouped.len());
-    for ((error_bars, whiskers, note), titles) in grouped {
+    for ((error_bars, whiskers, note, per_series), titles) in grouped {
         let fig_list: Vec<String> = titles.iter().map(|t| format!("\"{t}\"")).collect();
         let fig_noun = if fig_list.len() == 1 { "figure" } else { "figures" };
-        let desc = match (error_bars.is_empty(), whiskers.is_empty()) {
-            (false, true) => format!("error bars represent {}{note}", error_bars.join(", ")),
-            (true, false) => format!("box-plot whiskers represent {}", whiskers.join(", ")),
-            (false, false) => {
-                format!("error bars represent {}{note}; box-plot whiskers represent {}", error_bars.join(", "), whiskers.join(", "))
+        let desc = if let Some(series_detail) = per_series {
+            format!("dispersion by series: {series_detail}{note}")
+        } else {
+            match (error_bars.is_empty(), whiskers.is_empty()) {
+                (false, true) => format!("error bars represent {}{note}", error_bars.join(", ")),
+                (true, false) => format!("box-plot whiskers represent {}", whiskers.join(", ")),
+                (false, false) => {
+                    format!("error bars represent {}{note}; box-plot whiskers represent {}", error_bars.join(", "), whiskers.join(", "))
+                }
+                (true, true) => continue,
             }
-            (true, true) => continue,
         };
         sentences.push(format!("Figure dispersion ({fig_noun} {}): {desc}.", fig_list.join(", ")));
     }

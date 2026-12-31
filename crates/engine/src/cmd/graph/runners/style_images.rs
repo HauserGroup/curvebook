@@ -364,9 +364,15 @@ pub(crate) fn exec_graph_apply_canvas_preset(ctx: &mut Ctx<'_>, params: ApplyCan
 
 pub(crate) fn exec_graph_preflight_check(ctx: &mut Ctx<'_>, params: PreflightCheckParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
-    let scene = compile_scene_for_sheet(ctx.session.document(), &id)?;
-    let issues = preflight_check_scene(&scene);
-    let passed = issues.is_empty();
+    let doc = ctx.session.document();
+    let scene = compile_scene_for_sheet(doc, &id)?;
+    let mut issues = preflight_check_scene(&scene);
+    if let Some(gs) = doc.graph_sheet(&id)
+        && let Some(legacy_issue) = curvebook_chart::scales::legacy_unlabelled_dispersion_preflight_issue(&gs.spec, doc)
+    {
+        issues.push(legacy_issue);
+    }
+    let passed = issues.iter().all(|i| i.severity != "warn" && i.severity != "error");
     Ok(CommandOutcome::read_only(
         "graph.preflightCheck",
         format!("preflight checked `{id}` ({} issues)", issues.len()),

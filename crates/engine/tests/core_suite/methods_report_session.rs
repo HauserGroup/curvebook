@@ -543,3 +543,56 @@ fn result_generate_report_is_scene_independent_without_figure_and_reconciles_10_
         .expect_err("missing figure must error");
     assert_eq!(err.code, ErrorCode::NotFound);
 }
+
+#[test]
+fn mixed_series_dispersion_in_methods_report_and_legacy_preflight_notice() {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, DescriptiveSpec, ErrorBarMetric, ErrorBarSpec, FigureStyle, GraphSheet, WhiskerMethod};
+    use curvebook_engine::methods_report::ReportScope;
+
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 5).expect("col");
+    col.data_sets[0].title = String::from("Ctrl");
+    col.data_sets[1].title = String::from("Drug");
+    col.data_sets[2].title = String::from("Box");
+    for r in 0..5 {
+        col.data_sets[0].cells[r][0] = Cell::number(r as f64 + 1.0);
+        col.data_sets[1].cells[r][0] = Cell::number(r as f64 + 10.0);
+        col.data_sets[2].cells[r][0] = Cell::number(r as f64 + 20.0);
+    }
+    let ds = DataSheet::new("col-mix", "MixData", TableArchetype::Column(col)).expect("ds");
+    let spec = AnalysisSpec::new("res-mix", "col-mix", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("spec");
+    let res = curvebook_doc::ResultSheet::new(spec).expect("res");
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-mix"), &ds).expect("gs");
+    gs.title = String::from("Mixed Uncertainty");
+    gs.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
+    gs.spec.series[1].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::ConfidenceInterval95, ..ErrorBarSpec::default() });
+    gs.spec.series[2].gdo = curvebook_doc::GraphicalDataObject::BoxAndWhisker {
+        whiskers: WhiskerMethod::Tukey1_5Iqr,
+        show_outliers: true,
+        fill_color: curvebook_palette::Rgba8::rgba(100, 120, 160, 180),
+        stroke_color: curvebook_palette::Rgba8::rgb(20, 20, 20),
+        show_all_points: false,
+    };
+
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds).expect("add ds");
+    doc.add_result_sheet(res).expect("add res");
+    doc.add_graph_sheet(gs).expect("add gs");
+    let mut session = Session::from_document(doc);
+
+    // 1. Methods report names each series' uncertainty rule (FD24).
+    let report = generate_methods_report_with_scope(session.document(), &SheetId::new("res-mix"), ReportFormat::PlainText, ReportScope::Methods)
+        .expect("methods report");
+    assert!(report.contains("Ctrl: SD"), "{report}");
+    assert!(report.contains("Drug: 95% CI"), "{report}");
+    assert!(report.contains("Box: whiskers: Tukey 1.5"), "{report}");
+
+    // 2. LegacyV1 preflight emits quiet dismissible info notice without failing export or changing scene (FD25).
+    session.execute("graph.setSpec", json!({ "sheet_id": "g-mix", "spec": { "figure_style": FigureStyle::legacy_v1() } })).expect("set legacy");
+    let pf = session.execute("graph.preflightCheck", json!({ "sheet_id": "g-mix" })).expect("preflight");
+    assert_eq!(pf.payload["passed"], json!(true));
+    let issues = pf.payload["issues"].as_array().expect("issues");
+    assert!(issues.iter().any(|i| i["code"] == "legacy_missing_dispersion_label" && i["severity"] == "info"), "{issues:?}");
+    session.execute("graph.dismissAdvisory", json!({ "sheet_id": "g-mix", "code": "legacy_missing_dispersion_label" })).expect("dismiss");
+    let pf_after = session.execute("graph.preflightCheck", json!({ "sheet_id": "g-mix" })).expect("preflight after");
+    assert!(pf_after.payload["issues"].as_array().expect("issues").iter().all(|i| i["code"] != "legacy_missing_dispersion_label"), "{pf_after:?}");
+}

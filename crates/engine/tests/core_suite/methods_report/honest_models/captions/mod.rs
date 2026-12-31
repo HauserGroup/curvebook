@@ -32,7 +32,7 @@ use super::{
 use crate::common::{col_sheet, col_sheet_hint, ok_cmd, survival_sheet, xy_rep_sheet, xy_sheet};
 
 fn find_dispersion_scene_text(texts: &[String]) -> Option<&str> {
-    texts.iter().find(|t| t.starts_with("Error bars:") || t.starts_with("Whiskers:")).map(String::as_str)
+    texts.iter().find(|t| t.starts_with("Error bars:") || t.starts_with("Whiskers:") || t.starts_with("Dispersion by series:")).map(String::as_str)
 }
 
 fn find_cld_scene_text(texts: &[String]) -> Option<&str> {
