@@ -403,8 +403,7 @@ fn confidence_level_decimal_entry_90_999_boundaries_and_invalid_rejections() {
                 tab.column_headers.iter().position(|h| h.to_ascii_lowercase().contains("lower")),
                 tab.column_headers.iter().position(|h| h.to_ascii_lowercase().contains("upper")),
             ) && let Some(row) = tab.rows.first()
-                && let (Some(ResultCell::Number { value: lo, .. }), Some(ResultCell::Number { value: hi, .. })) =
-                    (row.get(lo_idx), row.get(hi_idx))
+                && let (Some(ResultCell::Number { value: lo, .. }), Some(ResultCell::Number { value: hi, .. })) = (row.get(lo_idx), row.get(hi_idx))
             {
                 return hi - lo;
             }
