@@ -27,32 +27,38 @@ pub(crate) enum GroupDescriptiveValues<'a> {
 pub(crate) struct GroupDescriptiveEntry<'a> {
     pub(crate) label: String,
     pub(crate) n: usize,
-    pub(crate) missing_excluded: usize,
+    pub(crate) pooled_measurements: Option<usize>,
+    pub(crate) missing: usize,
+    pub(crate) excluded: usize,
     pub(crate) values: GroupDescriptiveValues<'a>,
 }
 
 /// Build the canonical `group-descriptives` tab (`Group Descriptives`, `ResultTabKind::DescriptiveSummary`)
-/// reporting `n`, `Missing / excluded`, `Mean`, `SD (data spread)`, and Hyndman–Fan Type-6 `Median`.
+/// reporting `n` (independent units when nested/run-blocked, with optional `Measurements`),
+/// `Missing`, `Excluded`, `Mean`, `SD (data spread)`, and Hyndman–Fan Type-6 `Median`.
 pub(crate) fn build_group_descriptives_tab(group_header: &str, entries: &[GroupDescriptiveEntry<'_>], extra_footnotes: &[String]) -> ResultTab {
-    let mut tab = TabBuilder::new("group-descriptives", "Group Descriptives", ResultTabKind::DescriptiveSummary).headers([
-        group_header,
-        "n",
-        "Missing / excluded",
-        "Mean",
-        "SD (data spread)",
-        "Median",
-    ]);
+    let show_pooled = entries.iter().any(|e| e.pooled_measurements.is_some());
+    let mut headers = vec![group_header, "n"];
+    if show_pooled {
+        headers.push("Measurements");
+    }
+    headers.extend(["Missing", "Excluded", "Mean", "SD (data spread)", "Median"]);
+    let mut tab = TabBuilder::new("group-descriptives", "Group Descriptives", ResultTabKind::DescriptiveSummary).headers(headers);
     let mut has_empty = false;
     let mut has_single = false;
     let mut has_summary = false;
 
     for (idx, entry) in entries.iter().enumerate() {
-        let mut row = Vec::with_capacity(6);
+        let mut row = Vec::with_capacity(if show_pooled { 8 } else { 7 });
         row.push(text_cell(entry.label.clone()));
         row.push(count_cell(entry.n));
-        row.push(count_cell(entry.missing_excluded));
+        if show_pooled {
+            row.push(entry.pooled_measurements.map_or(ResultCell::Empty, count_cell));
+        }
+        row.push(count_cell(entry.missing));
+        row.push(count_cell(entry.excluded));
 
-        if entry.n == 0 {
+        if entry.n == 0 && entry.pooled_measurements.unwrap_or(0) == 0 {
             has_empty = true;
             row.extend([ResultCell::Empty, ResultCell::Empty, ResultCell::Empty]);
         } else {
@@ -107,17 +113,20 @@ pub(crate) fn build_group_descriptives_tab(group_header: &str, entries: &[GroupD
 
 /// Extract per-column `(raw_finite_values, excluded_or_non_numeric_count)` on the original data scale
 /// for a `ColumnTable` or `MultipleVariablesTable` (used by one-way ANOVA variants including lognormal).
-fn extract_unpaired_raw_column_descriptives(sheet: &DataSheet, col_idx: usize) -> (Vec<f64>, usize) {
+fn extract_unpaired_raw_column_descriptives(sheet: &DataSheet, col_idx: usize) -> (Vec<f64>, usize, usize) {
     let mut vals = Vec::new();
-    let mut missing_excl = 0_usize;
+    let mut missing = 0_usize;
+    let mut excluded = 0_usize;
     match &sheet.archetype {
         TableArchetype::Column(col_tab) => {
             if let Some(ds) = col_tab.data_sets.get(col_idx) {
                 for cell in ds.cells.iter().flatten() {
                     if let Some(v) = cell.active_number().filter(|v| v.is_finite()) {
                         vals.push(v);
-                    } else if cell.excluded || is_ignored_non_numeric_cell(cell) {
-                        missing_excl += 1;
+                    } else if cell.excluded {
+                        excluded += 1;
+                    } else if is_ignored_non_numeric_cell(cell) {
+                        missing += 1;
                     }
                 }
             }
@@ -127,15 +136,17 @@ fn extract_unpaired_raw_column_descriptives(sheet: &DataSheet, col_idx: usize) -
                 for cell in &var.cells {
                     if let Some(v) = cell.active_number().filter(|v| v.is_finite()) {
                         vals.push(v);
-                    } else if cell.excluded || is_ignored_non_numeric_cell(cell) {
-                        missing_excl += 1;
+                    } else if cell.excluded {
+                        excluded += 1;
+                    } else if is_ignored_non_numeric_cell(cell) {
+                        missing += 1;
                     }
                 }
             }
         }
         _ => {}
     }
-    (vals, missing_excl)
+    (vals, missing, excluded)
 }
 
 /// Append `group-descriptives` for unpaired one-way ANOVA variants (raw and summary-only,
@@ -155,33 +166,37 @@ pub(crate) fn append_one_way_group_descriptives(
         let entries: Vec<GroupDescriptiveEntry<'_>> = group_inputs
             .iter()
             .map(|g| {
-                let (_, missing_excl) = extract_unpaired_raw_column_descriptives(sheet, g.index);
+                let (_, missing, excluded) = extract_unpaired_raw_column_descriptives(sheet, g.index);
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let n = g.n.max(0.0).round() as usize;
                 let sd = (n >= 2 && g.sd.is_finite()).then_some(g.sd);
                 GroupDescriptiveEntry {
                     label: g.label.clone(),
                     n,
-                    missing_excluded: missing_excl,
+                    pooled_measurements: None,
+                    missing,
+                    excluded,
                     values: GroupDescriptiveValues::PreSummarized { mean: g.mean, sd },
                 }
             })
             .collect();
         out.tabs.push(build_group_descriptives_tab("Group", &entries, &extra));
     } else {
-        let owned: Vec<(String, Vec<f64>, usize)> = group_inputs
+        let owned: Vec<(String, Vec<f64>, usize, usize)> = group_inputs
             .iter()
             .map(|g| {
-                let (vals, missing_excl) = extract_unpaired_raw_column_descriptives(sheet, g.index);
-                (g.label.clone(), vals, missing_excl)
+                let (vals, missing, excluded) = extract_unpaired_raw_column_descriptives(sheet, g.index);
+                (g.label.clone(), vals, missing, excluded)
             })
             .collect();
         let entries: Vec<GroupDescriptiveEntry<'_>> = owned
             .iter()
-            .map(|(label, vals, missing_excl)| GroupDescriptiveEntry {
+            .map(|(label, vals, missing, excluded)| GroupDescriptiveEntry {
                 label: label.clone(),
                 n: vals.len(),
-                missing_excluded: *missing_excl,
+                pooled_measurements: None,
+                missing: *missing,
+                excluded: *excluded,
                 values: GroupDescriptiveValues::Raw(vals),
             })
             .collect();
@@ -205,26 +220,29 @@ pub(crate) fn append_rm_group_descriptives(
         })
         .map_or(0, |r| r + 1);
 
-    let owned: Vec<(String, Vec<f64>, usize)> = indices
+    let owned: Vec<(String, Vec<f64>, usize, usize)> = indices
         .iter()
         .map(|&c| {
             let ds = &col_tab.data_sets[c];
             let label = if ds.title.trim().is_empty() { format!("Column {}", c + 1) } else { ds.title.trim().to_owned() };
             let mut vals = Vec::new();
-            let mut missing_excl = 0_usize;
+            let mut missing = 0_usize;
+            let mut excluded = 0_usize;
             for r in 0..active_end {
                 match ds.cell(r, 0) {
                     Some(cell) => {
                         if let Some(v) = cell.active_number().filter(|v| v.is_finite()) {
                             vals.push(v);
+                        } else if cell.excluded {
+                            excluded += 1;
                         } else {
-                            missing_excl += 1;
+                            missing += 1;
                         }
                     }
-                    None => missing_excl += 1,
+                    None => missing += 1,
                 }
             }
-            (label, vals, missing_excl)
+            (label, vals, missing, excluded)
         })
         .collect();
 
@@ -233,7 +251,7 @@ pub(crate) fn append_rm_group_descriptives(
         extra.push(String::from("Descriptives are reported on the original (untransformed) data scale."));
     }
     if let Some(bn) = complete_block_n
-        && owned.iter().any(|(_, vals, _)| vals.len() != bn)
+        && owned.iter().any(|(_, vals, _, _)| vals.len() != bn)
     {
         extra.push(format!(
             "Descriptive condition counts (n) include all active values per condition; listwise model/test inference used {bn} complete subject block(s)."
@@ -241,10 +259,12 @@ pub(crate) fn append_rm_group_descriptives(
     }
     let entries: Vec<GroupDescriptiveEntry<'_>> = owned
         .iter()
-        .map(|(label, vals, missing_excl)| GroupDescriptiveEntry {
+        .map(|(label, vals, missing, excluded)| GroupDescriptiveEntry {
             label: label.clone(),
             n: vals.len(),
-            missing_excluded: *missing_excl,
+            pooled_measurements: None,
+            missing: *missing,
+            excluded: *excluded,
             values: GroupDescriptiveValues::Raw(vals),
         })
         .collect();
@@ -253,30 +273,45 @@ pub(crate) fn append_rm_group_descriptives(
 
 /// Append `group-descriptives` for run-blocked one-way ANOVA on a `GroupedTable`.
 pub(crate) fn append_run_blocked_group_descriptives(out: &mut ResultSheet, grouped: &curvebook_doc::GroupedTable, indices: &[usize]) {
-    let owned: Vec<(String, Vec<f64>, usize)> = indices
+    let owned: Vec<(String, Vec<f64>, usize, usize, usize)> = indices
         .iter()
         .map(|&c| {
             let ds = &grouped.data_sets[c];
             let label = if ds.title.trim().is_empty() { format!("Column {}", c + 1) } else { ds.title.trim().to_owned() };
             let mut vals = Vec::new();
-            let mut missing_excl = 0_usize;
-            for cell in ds.cells.iter().flatten() {
-                if let Some(v) = cell.active_number().filter(|v| v.is_finite()) {
-                    vals.push(v);
-                } else if cell.excluded || is_ignored_non_numeric_cell(cell) {
-                    missing_excl += 1;
+            let mut active_runs = 0_usize;
+            let mut missing = 0_usize;
+            let mut excluded = 0_usize;
+            for row in &ds.cells {
+                let mut run_has_active = false;
+                for cell in row {
+                    if let Some(v) = cell.active_number().filter(|v| v.is_finite()) {
+                        vals.push(v);
+                        run_has_active = true;
+                    } else if cell.excluded {
+                        excluded += 1;
+                    } else if is_ignored_non_numeric_cell(cell) {
+                        missing += 1;
+                    }
+                }
+                if run_has_active {
+                    active_runs += 1;
                 }
             }
-            (label, vals, missing_excl)
+            (label, vals, active_runs, missing, excluded)
         })
         .collect();
-    let extra = vec![String::from("Descriptives pool all active technical replicates per condition across runs; inference uses run-level means.")];
+    let extra = vec![String::from(
+        "n reports independent run blocks with active observations; Measurements pools all active technical replicates per condition (Mean/SD/Median summarize pooled measurements).",
+    )];
     let entries: Vec<GroupDescriptiveEntry<'_>> = owned
         .iter()
-        .map(|(label, vals, missing_excl)| GroupDescriptiveEntry {
+        .map(|(label, vals, active_runs, missing, excluded)| GroupDescriptiveEntry {
             label: label.clone(),
-            n: vals.len(),
-            missing_excluded: *missing_excl,
+            n: *active_runs,
+            pooled_measurements: Some(vals.len()),
+            missing: *missing,
+            excluded: *excluded,
             values: GroupDescriptiveValues::Raw(vals),
         })
         .collect();
@@ -285,32 +320,38 @@ pub(crate) fn append_run_blocked_group_descriptives(out: &mut ResultSheet, group
 
 /// Append `group-descriptives` for nested ANOVA / nested t-test across selected groups.
 pub(crate) fn append_nested_group_descriptives(out: &mut ResultSheet, nested: &curvebook_doc::NestedTable, selected_groups: &[usize]) {
-    let owned: Vec<(String, Vec<f64>, usize)> = selected_groups
+    let owned: Vec<(String, Vec<f64>, usize, usize, usize)> = selected_groups
         .iter()
         .map(|&g_idx| {
             let group = &nested.groups[g_idx];
             let label = if group.title.trim().is_empty() { format!("Group {}", g_idx + 1) } else { group.title.trim().to_owned() };
             let mut vals = Vec::new();
-            let mut missing_excl = 0_usize;
+            let mut missing = 0_usize;
+            let mut excluded = 0_usize;
             for cell in group.cells.iter().flatten() {
                 if let Some(v) = cell.active_number().filter(|v| v.is_finite()) {
                     vals.push(v);
-                } else if cell.excluded || is_ignored_non_numeric_cell(cell) {
-                    missing_excl += 1;
+                } else if cell.excluded {
+                    excluded += 1;
+                } else if is_ignored_non_numeric_cell(cell) {
+                    missing += 1;
                 }
             }
-            (label, vals, missing_excl)
+            let unit_n = group.active_unit_count();
+            (label, vals, unit_n, missing, excluded)
         })
         .collect();
     let extra = vec![String::from(
-        "Descriptives pool all active technical replicates per group; nested REML inference accounts for biological-unit clustering.",
+        "n reports independent biological units with active observations; Measurements pools all active technical replicates per group (Mean/SD/Median summarize pooled measurements).",
     )];
     let entries: Vec<GroupDescriptiveEntry<'_>> = owned
         .iter()
-        .map(|(label, vals, missing_excl)| GroupDescriptiveEntry {
+        .map(|(label, vals, unit_n, missing, excluded)| GroupDescriptiveEntry {
             label: label.clone(),
-            n: vals.len(),
-            missing_excluded: *missing_excl,
+            n: *unit_n,
+            pooled_measurements: Some(vals.len()),
+            missing: *missing,
+            excluded: *excluded,
             values: GroupDescriptiveValues::Raw(vals),
         })
         .collect();
@@ -333,6 +374,7 @@ pub(crate) fn build_ancova_group_descriptives_tab(
         }
     }
     let mut missing_by_group = vec![0_usize; k];
+    let mut excluded_by_group = vec![0_usize; k];
     let mut unassigned_omitted = 0_usize;
     match &sheet.archetype {
         TableArchetype::MultipleVariables(mv) => {
@@ -355,7 +397,16 @@ pub(crate) fn build_ancova_group_descriptives_tab(
                         continue;
                     }
                     if let Some(g_idx) = g_idx_opt {
-                        missing_by_group[g_idx] += 1;
+                        let any_excl = yc.is_some_and(|c| c.excluded)
+                            || ancova_spec
+                                .covariate_columns
+                                .iter()
+                                .any(|&c| mv.variables.get(c).and_then(|v| v.cells.get(r)).is_some_and(|cell| cell.excluded));
+                        if any_excl {
+                            excluded_by_group[g_idx] += 1;
+                        } else {
+                            missing_by_group[g_idx] += 1;
+                        }
                     } else {
                         unassigned_omitted += 1;
                     }
@@ -374,7 +425,11 @@ pub(crate) fn build_ancova_group_descriptives_tab(
                     for (g_pos, &ds_idx) in selected.iter().enumerate() {
                         if let Some(sub_cells) = xy.data_sets.get(ds_idx).and_then(|ds| ds.cells.get(r)) {
                             for cell in sub_cells.iter().take(y_subs) {
-                                if (cell.excluded || is_ignored_non_numeric_cell(cell) || (!x_ok && cell.active_number().is_some()))
+                                if cell.excluded {
+                                    if let Some(slot) = excluded_by_group.get_mut(g_pos) {
+                                        *slot += 1;
+                                    }
+                                } else if (is_ignored_non_numeric_cell(cell) || (!x_ok && cell.active_number().is_some()))
                                     && let Some(slot) = missing_by_group.get_mut(g_pos)
                                 {
                                     *slot += 1;
@@ -403,7 +458,9 @@ pub(crate) fn build_ancova_group_descriptives_tab(
         .map(|(g, lbl)| GroupDescriptiveEntry {
             label: lbl.clone(),
             n: vals_by_group[g].len(),
-            missing_excluded: missing_by_group[g],
+            pooled_measurements: None,
+            missing: missing_by_group[g],
+            excluded: excluded_by_group[g],
             values: GroupDescriptiveValues::Raw(&vals_by_group[g]),
         })
         .collect();

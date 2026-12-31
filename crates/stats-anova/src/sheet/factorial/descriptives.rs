@@ -65,6 +65,7 @@ fn source_to_compacted(factor_source_indices: &[Option<Vec<usize>>], factor: usi
 struct ScannedDescCells {
     raw_by_cell: BTreeMap<Vec<usize>, Vec<f64>>,
     missing_by_cell: BTreeMap<Vec<usize>, usize>,
+    excluded_by_cell: BTreeMap<Vec<usize>, usize>,
     unassigned: usize,
     has_source_scan: bool,
 }
@@ -72,9 +73,10 @@ struct ScannedDescCells {
 fn scan_mv_desc_cells(mv: &curvebook_doc::MultipleVariablesTable, obs: &FactorialObservations, fac_spec: &FactorialAnovaSpec) -> ScannedDescCells {
     let mut raw_by_cell: BTreeMap<Vec<usize>, Vec<f64>> = BTreeMap::new();
     let mut missing_by_cell: BTreeMap<Vec<usize>, usize> = BTreeMap::new();
+    let mut excluded_by_cell: BTreeMap<Vec<usize>, usize> = BTreeMap::new();
     let mut unassigned = 0_usize;
     let Some(resp_var) = fac_spec.response_column.and_then(|idx| mv.variables.get(idx)) else {
-        return ScannedDescCells { raw_by_cell, missing_by_cell, unassigned, has_source_scan: false };
+        return ScannedDescCells { raw_by_cell, missing_by_cell, excluded_by_cell, unassigned, has_source_scan: false };
     };
     let cell_has_entry = |c: Option<&curvebook_doc::Cell>| c.is_some_and(|cell| cell.excluded || !cell.is_empty());
     for r in 0..mv.row_count() {
@@ -99,6 +101,8 @@ fn scan_mv_desc_cells(mv: &curvebook_doc::MultipleVariablesTable, obs: &Factoria
         if let Some(coords) = coords_opt {
             if let Some(y) = rc.and_then(|c| c.active_number()).filter(|v| v.is_finite()) {
                 raw_by_cell.entry(coords).or_default().push(y);
+            } else if rc.is_some_and(|c| c.excluded) {
+                *excluded_by_cell.entry(coords).or_insert(0) += 1;
             } else {
                 *missing_by_cell.entry(coords).or_insert(0) += 1;
             }
@@ -106,7 +110,7 @@ fn scan_mv_desc_cells(mv: &curvebook_doc::MultipleVariablesTable, obs: &Factoria
             unassigned += 1;
         }
     }
-    ScannedDescCells { raw_by_cell, missing_by_cell, unassigned, has_source_scan: true }
+    ScannedDescCells { raw_by_cell, missing_by_cell, excluded_by_cell, unassigned, has_source_scan: true }
 }
 
 fn scan_three_way_grouped_desc_cells(
@@ -116,6 +120,7 @@ fn scan_three_way_grouped_desc_cells(
 ) -> ScannedDescCells {
     let mut raw_by_cell: BTreeMap<Vec<usize>, Vec<f64>> = BTreeMap::new();
     let mut missing_by_cell: BTreeMap<Vec<usize>, usize> = BTreeMap::new();
+    let mut excluded_by_cell: BTreeMap<Vec<usize>, usize> = BTreeMap::new();
     let selected: Vec<usize> = if selected_data_sets.is_empty() {
         (0..grouped.data_sets.len()).collect()
     } else {
@@ -138,6 +143,8 @@ fn scan_three_way_grouped_desc_cells(
                 for cell in cell_row {
                     if let Some(v) = cell.active_number().filter(|v| v.is_finite()) {
                         raw_by_cell.entry(coords.clone()).or_default().push(v);
+                    } else if cell.excluded {
+                        *excluded_by_cell.entry(coords.clone()).or_insert(0) += 1;
                     } else {
                         *missing_by_cell.entry(coords.clone()).or_insert(0) += 1;
                     }
@@ -145,7 +152,7 @@ fn scan_three_way_grouped_desc_cells(
             }
         }
     }
-    ScannedDescCells { raw_by_cell, missing_by_cell, unassigned: 0, has_source_scan: true }
+    ScannedDescCells { raw_by_cell, missing_by_cell, excluded_by_cell, unassigned: 0, has_source_scan: true }
 }
 
 /// Build the automatic `Group Descriptives` tab (`SC-A1.2`) preserving every factor's real name
@@ -167,7 +174,8 @@ pub(super) fn build_factorial_group_descriptives_tab(
         .collect();
     headers.extend([
         String::from("n"),
-        String::from("Missing / excluded"),
+        String::from("Missing"),
+        String::from("Excluded"),
         String::from("n (fitted)"),
         String::from("Mean"),
         String::from("SD (data spread)"),
@@ -179,7 +187,8 @@ pub(super) fn build_factorial_group_descriptives_tab(
         fitted_by_cell.entry(coords.clone()).or_default().push(*y);
     }
 
-    let mut raw_rows: Vec<(Vec<String>, Vec<f64>, usize, usize)> = Vec::new();
+    type RawDescRow = (Vec<String>, Vec<f64>, usize, usize, usize);
+    let mut raw_rows: Vec<RawDescRow> = Vec::new();
     let mut cartesian_capped = false;
     let mut unassigned_omitted = 0_usize;
 
@@ -202,28 +211,37 @@ pub(super) fn build_factorial_group_descriptives_tab(
                 let ds = &grouped.data_sets[c];
                 let c_name = if ds.title.trim().is_empty() { format!("Column {}", c + 1) } else { ds.title.trim().to_owned() };
                 let mut vals = Vec::new();
-                let mut missing_excl = 0_usize;
+                let mut missing = 0_usize;
+                let mut excluded = 0_usize;
                 if let Some(cell_row) = ds.cells.get(r) {
                     for cell in cell_row {
                         if let Some(v) = cell.active_number().filter(|v| v.is_finite()) {
                             vals.push(v);
+                        } else if cell.excluded {
+                            excluded += 1;
                         } else {
-                            missing_excl += 1;
+                            missing += 1;
                         }
                     }
                 }
                 let fitted_key = row_map.get(&r).copied().zip(col_map.get(&c).copied());
                 let fitted_n = fitted_key.and_then(|(ri, ci)| fitted_by_cell.get(&vec![ri, ci])).map_or(0, Vec::len);
-                raw_rows.push((vec![r_name.clone(), c_name], vals, missing_excl, fitted_n));
+                raw_rows.push((vec![r_name.clone(), c_name], vals, missing, excluded, fitted_n));
             }
         }
     } else {
-        let ScannedDescCells { mut raw_by_cell, missing_by_cell, unassigned, has_source_scan } = match &sheet.archetype {
+        let ScannedDescCells { mut raw_by_cell, missing_by_cell, excluded_by_cell, unassigned, has_source_scan } = match &sheet.archetype {
             TableArchetype::MultipleVariables(mv) if !fac_spec.multifactor_columns.is_empty() => scan_mv_desc_cells(mv, obs, fac_spec),
             TableArchetype::Grouped(grouped) if fac_spec.three_way && obs.factor_names.len() == 3 => {
                 scan_three_way_grouped_desc_cells(grouped, &spec.selected_data_sets, factor_source_indices)
             }
-            _ => ScannedDescCells { raw_by_cell: BTreeMap::new(), missing_by_cell: BTreeMap::new(), unassigned: 0, has_source_scan: false },
+            _ => ScannedDescCells {
+                raw_by_cell: BTreeMap::new(),
+                missing_by_cell: BTreeMap::new(),
+                excluded_by_cell: BTreeMap::new(),
+                unassigned: 0,
+                has_source_scan: false,
+            },
         };
         unassigned_omitted = unassigned;
         let radices: Vec<usize> = obs.factor_levels.iter().map(Vec::len).collect();
@@ -232,7 +250,8 @@ pub(super) fn build_factorial_group_descriptives_tab(
             grid
         } else {
             cartesian_capped = true;
-            let mut keys: Vec<Vec<usize>> = fitted_by_cell.keys().chain(raw_by_cell.keys()).chain(missing_by_cell.keys()).cloned().collect();
+            let mut keys: Vec<Vec<usize>> =
+                fitted_by_cell.keys().chain(raw_by_cell.keys()).chain(missing_by_cell.keys()).chain(excluded_by_cell.keys()).cloned().collect();
             keys.sort();
             keys.dedup();
             keys
@@ -244,12 +263,16 @@ pub(super) fn build_factorial_group_descriptives_tab(
                 .map(|(f, &lvl)| obs.factor_levels.get(f).and_then(|v| v.get(lvl)).cloned().unwrap_or_else(|| format!("{}", lvl + 1)))
                 .collect();
             let fitted_n = fitted_by_cell.get(&coords).map_or(0, Vec::len);
-            let (vals, missing_excl) = if has_source_scan {
-                (raw_by_cell.remove(&coords).unwrap_or_default(), missing_by_cell.get(&coords).copied().unwrap_or(0))
+            let (vals, missing, excluded) = if has_source_scan {
+                (
+                    raw_by_cell.remove(&coords).unwrap_or_default(),
+                    missing_by_cell.get(&coords).copied().unwrap_or(0),
+                    excluded_by_cell.get(&coords).copied().unwrap_or(0),
+                )
             } else {
-                (fitted_by_cell.get(&coords).cloned().unwrap_or_default(), 0)
+                (fitted_by_cell.get(&coords).cloned().unwrap_or_default(), 0, 0)
             };
-            raw_rows.push((names, vals, missing_excl, fitted_n));
+            raw_rows.push((names, vals, missing, excluded, fitted_n));
         }
     }
 
@@ -258,14 +281,15 @@ pub(super) fn build_factorial_group_descriptives_tab(
     let mut desc_fitted_differ = false;
     let mut tab = TabBuilder::new("group-descriptives", "Group Descriptives", ResultTabKind::DescriptiveSummary).headers(headers);
 
-    for (idx, (level_names, vals, missing_excl, fitted_n)) in raw_rows.into_iter().enumerate() {
+    for (idx, (level_names, vals, missing, excluded, fitted_n)) in raw_rows.into_iter().enumerate() {
         let n = vals.len();
         if n != fitted_n {
             desc_fitted_differ = true;
         }
         let mut row: Vec<ResultCell> = level_names.into_iter().map(text_cell).collect();
         row.push(count_cell(n));
-        row.push(count_cell(missing_excl));
+        row.push(count_cell(missing));
+        row.push(count_cell(excluded));
         row.push(count_cell(fitted_n));
         if n == 0 {
             has_empty = true;
@@ -331,6 +355,11 @@ pub(super) fn build_two_by_two_interaction_contrast_tab(
     p_fmt: PValueFormat,
 ) -> Option<ResultTab> {
     if obs.factor_levels.len() != 2 || obs.factor_levels[0].len() != 2 || obs.factor_levels[1].len() != 2 {
+        return None;
+    }
+    if fac_spec.max_interaction_order < 2
+        || (fac_spec.formula.is_some() && !result.terms.iter().any(|t| t.name.contains('\u{00d7}') || t.name.contains(':')))
+    {
         return None;
     }
     let [a1, a2] = [obs.factor_levels[0][0].as_str(), obs.factor_levels[0][1].as_str()];
@@ -472,7 +501,7 @@ pub(super) fn build_two_by_two_interaction_contrast_tab(
         [text_cell(direction), num_cell(est), se_c, t_c, df_opt.map_or(ResultCell::Empty, num_cell), ci_c, p_c, text_cell(final_note)],
     );
     tab.push_footnote(
-        "2×2 interaction contrast (difference of differences) follows Maxwell, Delaney & Kelley (2017, Ch. 7); flip direction using swap_direction.",
+        "2×2 interaction contrast (difference of differences) follows Maxwell, Delaney & Kelley (2017, Ch. 7); direction can be reversed in the analysis options.",
     );
     Some(tab.build())
 }

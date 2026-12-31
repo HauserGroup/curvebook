@@ -87,6 +87,8 @@ fn reset_analysis_modal_drafts(app: &mut UiApp) {
     crate::dialogs_canvas::clear_fit_parameter_inputs(app);
     app.egui_views.stats_modals.open_session_sheet_id = None;
     app.egui_views.stats_modals.numeric_field_errors.clear();
+    app.egui_views.stats_modals.fac_pending_row_title = None;
+    app.egui_views.stats_modals.fac_pending_col_title = None;
     app.egui_views.transform_modals.synced_edit_sheet_id = None;
     app.canvas_dialogs.analyze.extracted_result_tab_id = None;
 }
@@ -1049,6 +1051,34 @@ fn commit_edit_params_action(app: &mut UiApp, action: &str) -> Result<Value, Eng
     });
     let doc = app.session.document();
     let mut intents = app.canvas_dialogs.edit_params.commit_intents(Some(doc));
+    let pending_factor_titles: Option<serde_json::Value> = {
+        let row_t = app.egui_views.stats_modals.fac_pending_row_title.as_ref();
+        let col_t = app.egui_views.stats_modals.fac_pending_col_title.as_ref();
+        let sheet_id = row_t.map(|(s, _)| s.as_str()).or_else(|| col_t.map(|(s, _)| s.as_str()));
+        sheet_id.and_then(|sid| {
+            let mut payload = serde_json::Map::new();
+            let mut any = false;
+            if let Some((s, t)) = row_t
+                && s == sid
+            {
+                payload.insert(String::from("row_factor_title"), json!(t));
+                any = true;
+            }
+            if let Some((s, t)) = col_t
+                && s == sid
+            {
+                payload.insert(String::from("column_factor_title"), json!(t));
+                any = true;
+            }
+            if any {
+                payload.insert(String::from("sheet_id"), json!(sid));
+                Some(serde_json::Value::Object(payload))
+            } else {
+                None
+            }
+        })
+    };
+    let has_pending_factor_titles = pending_factor_titles.is_some();
     if !was_pending_create
         && create_normalize_graph
         && let ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog
@@ -1068,6 +1098,7 @@ fn commit_edit_params_action(app: &mut UiApp, action: &str) -> Result<Value, Eng
     if !was_pending_create
         && !create_normalize_graph
         && save_desc_default.is_none()
+        && !has_pending_factor_titles
         && let ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog
         && let Some(rs) = doc.result_sheet(result_sheet_id)
         && !matches!(rs.status, curvebook_doc::ResultStatus::Dirty | curvebook_doc::ResultStatus::Failed { .. })
@@ -1086,6 +1117,9 @@ fn commit_edit_params_action(app: &mut UiApp, action: &str) -> Result<Value, Eng
         }
     }
     let primary_out = app.execute_atomic_group(|app| {
+        if let Some(params) = pending_factor_titles {
+            let _ = app.execute_command("table.setTitles", params)?;
+        }
         let mut iter = intents.into_iter();
         let mut primary = iter.next().ok_or_else(|| bad_input("missing analysis parameter draft"))?;
         if was_pending_create
@@ -1123,6 +1157,8 @@ fn commit_edit_params_action(app: &mut UiApp, action: &str) -> Result<Value, Eng
     if let Some(desc_default) = save_desc_default {
         app.set_saved_descriptive_default(Some(desc_default));
     }
+    app.egui_views.stats_modals.fac_pending_row_title = None;
+    app.egui_views.stats_modals.fac_pending_col_title = None;
     if close {
         close_active_modal(app);
         reset_analysis_modal_drafts(app);

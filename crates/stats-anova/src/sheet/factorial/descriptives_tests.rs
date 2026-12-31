@@ -58,8 +58,9 @@ fn sc_a1_1_and_sc_a1_2_factorial_descriptives_and_2x2_interaction_oracle() -> Re
     assert_eq!(&gd.column_headers[..2], &["Drug", "Time"]);
     assert_eq!(gd.rows.len(), 4);
     assert_eq!(cell_i(&gd.rows[3][2]), 3); // descriptive n
-    assert_eq!(cell_i(&gd.rows[3][3]), 1); // missing/excluded
-    assert_eq!(cell_i(&gd.rows[3][4]), 3); // fitted n
+    assert_eq!(cell_i(&gd.rows[3][3]), 0); // missing
+    assert_eq!(cell_i(&gd.rows[3][4]), 1); // excluded
+    assert_eq!(cell_i(&gd.rows[3][5]), 3); // fitted n
 
     let ic = rs.tabs.iter().find(|t| t.id == "interaction-contrast-2x2").ok_or("missing interaction-contrast-2x2")?;
     // oracle: exact closed-form unbalanced 2x2 interaction verified against R 4.x lm(y ~ a * b), Maxwell et al. (2017) Ch. 7
@@ -123,12 +124,19 @@ fn sc_a1_1_and_sc_a1_2_factorial_descriptives_and_2x2_interaction_oracle() -> Re
     let rs_m = run_factorial_anova(&sh_m, &spec_m, &FactorialAnovaSpec::default())?;
     let gd_m = rs_m.tabs.iter().find(|t| t.id == "group-descriptives").ok_or("missing miss descriptives")?;
     assert_eq!(cell_i(&gd_m.rows[3][2]), 0);
-    assert!(matches!(gd_m.rows[1][6], ResultCell::Empty)); // SD omitted for n=1
+    assert!(matches!(gd_m.rows[1][7], ResultCell::Empty)); // SD omitted for n=1
     assert!(gd_m.footnotes.iter().any(|f| f.contains("n = 0")));
     assert!(gd_m.footnotes.iter().any(|f| f.contains("n < 2")));
     let ic_m = rs_m.tabs.iter().find(|t| t.id == "interaction-contrast-2x2").ok_or("missing miss interaction")?;
     assert!(matches!(ic_m.rows[0][1], ResultCell::Empty));
     assert!(matches!(ic_m.rows[0][7], ResultCell::Text(ref s) if s.contains("empty")));
+    assert!(!ic_m.footnotes.iter().any(|f| f.contains("swap_direction")), "must not leak raw swap_direction key");
+
+    // 4. Main effects only (max_interaction_order = 1) omits 2x2 interaction contrast tab.
+    let me_cfg = FactorialAnovaSpec { max_interaction_order: 1, ..Default::default() };
+    let spec_me = AnalysisSpec::new(SheetId::new("r-f22-me"), sh.id.clone(), AnalysisKind::FactorialAnova(me_cfg.clone()))?;
+    let rs_me = run_factorial_anova(&sh, &spec_me, &me_cfg)?;
+    assert!(!rs_me.tabs.iter().any(|t| t.id == "interaction-contrast-2x2"), "Main effects only must omit 2x2 interaction contrast tab");
     Ok(())
 }
 
@@ -292,13 +300,14 @@ fn sc_a1_2_duplicate_titles_and_mv_missing_empty_cells() -> Result<(), Box<dyn s
     let rs = run_factorial_anova(&sh, &spec, &FactorialAnovaSpec::default())?;
     let gd = rs.tabs.iter().find(|t| t.id == "group-descriptives").ok_or("missing dup descriptives")?;
     assert_eq!(gd.rows.len(), 4);
-    assert!((cell_f(&gd.rows[0][5]) - 2.0).abs() < 1e-12);
-    assert!((cell_f(&gd.rows[1][5]) - 11.0).abs() < 1e-12);
-    assert!((cell_f(&gd.rows[2][5]) - 21.0).abs() < 1e-12);
-    assert!((cell_f(&gd.rows[3][5]) - 101.0).abs() < 1e-12);
-    assert_eq!(cell_i(&gd.rows[3][2]), 2);
-    assert_eq!(cell_i(&gd.rows[3][3]), 1);
-    assert_eq!(cell_i(&gd.rows[3][4]), 2);
+    assert!((cell_f(&gd.rows[0][6]) - 2.0).abs() < 1e-12);
+    assert!((cell_f(&gd.rows[1][6]) - 11.0).abs() < 1e-12);
+    assert!((cell_f(&gd.rows[2][6]) - 21.0).abs() < 1e-12);
+    assert!((cell_f(&gd.rows[3][6]) - 101.0).abs() < 1e-12);
+    assert_eq!(cell_i(&gd.rows[3][2]), 2); // n
+    assert_eq!(cell_i(&gd.rows[3][3]), 0); // missing
+    assert_eq!(cell_i(&gd.rows[3][4]), 1); // excluded
+    assert_eq!(cell_i(&gd.rows[3][5]), 2); // fitted n
 
     // 2. MultipleVariables 2x2 with empty cell (A2, B2), excluded y in (A1, B2), and missing factor row.
     let mut col_a = VariableColumn::new("Drug", 0)?;
@@ -332,15 +341,16 @@ fn sc_a1_2_duplicate_titles_and_mv_missing_empty_cells() -> Result<(), Box<dyn s
     let rs_mv = run_factorial_anova(&sh_mv, &spec_mv, &mv_cfg)?;
     let gd_mv = rs_mv.tabs.iter().find(|t| t.id == "group-descriptives").ok_or("missing mv descriptives")?;
     assert_eq!(gd_mv.rows.len(), 4, "Cartesian product must emit empty (A2, B2)");
-    // (A1, B2) row has n=2, missing/excluded=1, fitted=2.
+    // (A1, B2) row has n=2, missing=0, excluded=1, fitted=2.
     let row_a1b2 = gd_mv.rows.iter().find(|r| cell_s(&r[0]) == "A1" && cell_s(&r[1]) == "B2").ok_or("missing A1,B2")?;
     assert_eq!(cell_i(&row_a1b2[2]), 2);
-    assert_eq!(cell_i(&row_a1b2[3]), 1);
-    assert_eq!(cell_i(&row_a1b2[4]), 2);
+    assert_eq!(cell_i(&row_a1b2[3]), 0);
+    assert_eq!(cell_i(&row_a1b2[4]), 1);
+    assert_eq!(cell_i(&row_a1b2[5]), 2);
     // (A2, B2) row is empty (n = 0).
     let row_a2b2 = gd_mv.rows.iter().find(|r| cell_s(&r[0]) == "A2" && cell_s(&r[1]) == "B2").ok_or("missing A2,B2")?;
     assert_eq!(cell_i(&row_a2b2[2]), 0);
-    assert!(matches!(row_a2b2[5], ResultCell::Empty));
+    assert!(matches!(row_a2b2[6], ResultCell::Empty));
     assert!(gd_mv.footnotes.iter().any(|f| f.contains("n = 0")));
     assert!(gd_mv.footnotes.iter().any(|f| f.contains("1 non-empty row(s)")));
 
@@ -366,8 +376,9 @@ fn sc_a1_2_duplicate_titles_and_mv_missing_empty_cells() -> Result<(), Box<dyn s
     let gd_g3 = rs_g3.tabs.iter().find(|t| t.id == "group-descriptives").ok_or("missing 3-way descriptives")?;
     assert_eq!(gd_g3.rows.len(), 8);
     assert_eq!(cell_i(&gd_g3.rows[7][3]), 1); // n
-    assert_eq!(cell_i(&gd_g3.rows[7][4]), 1); // missing/excluded
-    assert_eq!(cell_i(&gd_g3.rows[7][5]), 1); // fitted n
+    assert_eq!(cell_i(&gd_g3.rows[7][4]), 0); // missing
+    assert_eq!(cell_i(&gd_g3.rows[7][5]), 1); // excluded
+    assert_eq!(cell_i(&gd_g3.rows[7][6]), 1); // fitted n
     Ok(())
 }
 
@@ -402,8 +413,8 @@ fn sc_a1_2_one_way_nested_and_ancova_emit_group_descriptives() -> Result<(), Box
         assert_eq!(gd.rows.len(), 3);
         assert_eq!(cell_i(&gd.rows[0][1]), 5);
         // Original scale check (even for LognormalOrdinary!).
-        assert!((cell_f(&gd.rows[0][3]) - 4.0).abs() < 1e-12, "{method:?}: mean={}", cell_f(&gd.rows[0][3]));
-        assert!((cell_f(&gd.rows[0][5]) - 4.0).abs() < 1e-12, "{method:?}: median={}", cell_f(&gd.rows[0][5]));
+        assert!((cell_f(&gd.rows[0][4]) - 4.0).abs() < 1e-12, "{method:?}: mean={}", cell_f(&gd.rows[0][4]));
+        assert!((cell_f(&gd.rows[0][6]) - 4.0).abs() < 1e-12, "{method:?}: median={}", cell_f(&gd.rows[0][6]));
     }
 
     // 2. Summary-only one-way ANOVA marks Median unavailable.
@@ -418,9 +429,9 @@ fn sc_a1_2_one_way_nested_and_ancova_emit_group_descriptives() -> Result<(), Box
     let spec_sum = AnalysisSpec::new(SheetId::new("r-sum"), sh_sum.id.clone(), AnalysisKind::OneWayAnova(sum_cfg.clone()))?;
     let rs_sum = run_one_way_anova(&sh_sum, &spec_sum, &sum_cfg)?;
     let gd_sum = rs_sum.tabs.iter().find(|t| t.id == "group-descriptives").ok_or("missing summary group-descriptives")?;
-    assert!(cell_s(&gd_sum.rows[0][5]).contains("Unavailable"));
+    assert!(cell_s(&gd_sum.rows[0][6]).contains("Unavailable"));
 
-    // 3. Nested ANOVA emits group-descriptives with pooled technical-replicate counts & missing/excluded.
+    // 3. Nested ANOVA reports independent units as n, pooled technical replicates as Measurements, and separate Missing/Excluded.
     let mut nt = NestedTable::new(2, 2, 2)?;
     nt.groups[0].title = String::from("Ctrl");
     nt.groups[1].title = String::from("Trt");
@@ -432,10 +443,13 @@ fn sc_a1_2_one_way_nested_and_ancova_emit_group_descriptives() -> Result<(), Box
     let spec_nt = AnalysisSpec::new(SheetId::new("r-nt"), sh_nt.id.clone(), AnalysisKind::NestedComparison(nt_cfg.clone()))?;
     let rs_nt = run_nested_analysis(&sh_nt, &spec_nt, &nt_cfg)?;
     let gd_nt = rs_nt.tabs.iter().find(|t| t.id == "group-descriptives").ok_or("missing nested group-descriptives")?;
+    assert_eq!(gd_nt.column_headers[1..5], ["n", "Measurements", "Missing", "Excluded"]);
     assert_eq!(gd_nt.rows.len(), 2);
-    assert_eq!(cell_i(&gd_nt.rows[1][1]), 3);
-    assert_eq!(cell_i(&gd_nt.rows[1][2]), 1);
-    assert!((cell_f(&gd_nt.rows[1][3]) - 11.0).abs() < 1e-12);
+    assert_eq!(cell_i(&gd_nt.rows[1][1]), 2); // independent biological units
+    assert_eq!(cell_i(&gd_nt.rows[1][2]), 3); // pooled technical measurements
+    assert_eq!(cell_i(&gd_nt.rows[1][3]), 0); // missing
+    assert_eq!(cell_i(&gd_nt.rows[1][4]), 1); // excluded
+    assert!((cell_f(&gd_nt.rows[1][5]) - 11.0).abs() < 1e-12);
 
     // 4. ANCOVA emits group-descriptives with per-group omitted counts & unassigned footnote.
     let mut g_col = VariableColumn::new("Arm", 0)?;
@@ -471,8 +485,9 @@ fn sc_a1_2_one_way_nested_and_ancova_emit_group_descriptives() -> Result<(), Box
     assert_eq!(gd_anc.column_headers[0], "Arm");
     assert_eq!(gd_anc.rows.len(), 2);
     assert_eq!(cell_i(&gd_anc.rows[1][1]), 3);
-    assert_eq!(cell_i(&gd_anc.rows[1][2]), 1);
-    assert!((cell_f(&gd_anc.rows[1][3]) - 24.0).abs() < 1e-12);
+    assert_eq!(cell_i(&gd_anc.rows[1][2]), 0); // missing
+    assert_eq!(cell_i(&gd_anc.rows[1][3]), 1); // excluded
+    assert!((cell_f(&gd_anc.rows[1][4]) - 24.0).abs() < 1e-12);
     assert!(gd_anc.footnotes.iter().any(|f| f.contains("1 omitted row(s)")));
     Ok(())
 }

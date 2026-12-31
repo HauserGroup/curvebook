@@ -99,7 +99,7 @@ pub(super) fn render_factorial_anova_design(
         && let Some(ds) = spec.source_sheet_id.as_ref().and_then(|src| resolve_source_data_sheet(doc, src))
         && let TableArchetype::Grouped(grouped) = &ds.archetype
     {
-        render_two_way_factor_name_inputs(&mut form, ds.id.as_str(), grouped, state.open_generation, intents);
+        render_two_way_factor_name_inputs(&mut form, ds.id.as_str(), grouped, state);
     }
     if let Some(ds) = spec.source_sheet_id.as_ref().and_then(|src| resolve_source_data_sheet(doc, src))
         && let TableArchetype::MultipleVariables(mv) = &ds.archetype
@@ -169,30 +169,24 @@ pub(super) fn render_factorial_anova_design(
     render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
 }
 
-/// Render editable row- and column-factor name inputs (`EW-A08`) synchronized with
-/// `table.setTitles` for two-way `GroupedTable` factorial ANOVA setups.
+/// Render editable row- and column-factor name inputs (`EW-A08`) staged in `state` and applied
+/// via `table.setTitles` only when the user clicks OK/Apply (`I5.3`, `U11`).
 pub(super) fn render_two_way_factor_name_inputs(
     form: &mut FormCtx<'_>,
     sheet_id: &str,
     grouped: &curvebook_doc::GroupedTable,
-    open_generation: u64,
-    intents: &mut PendingUiIntents,
+    state: &mut StatsModalsEguiState,
 ) {
     let locale = form.tokens.locale;
-    let fields: [(&str, &str, &str, &str, &str); 2] = [
-        (
-            "edit.fac.row_factor_title",
-            "edit_fac_row_factor_title",
-            tr(locale, "stat_params.fac.row_factor"),
-            grouped.row_factor_title.as_str(),
-            "row_factor_title",
-        ),
+    let open_generation = state.open_generation;
+    let fields: [(&str, &str, &str, &str, bool); 2] = [
+        ("edit.fac.row_factor_title", "edit_fac_row_factor_title", tr(locale, "stat_params.fac.row_factor"), grouped.row_factor_title.as_str(), true),
         (
             "edit.fac.col_factor_title",
             "edit_fac_col_factor_title",
             tr(locale, "stat_params.fac.column_factor"),
             grouped.column_factor_title.as_str(),
-            "column_factor_title",
+            false,
         ),
     ];
     form.ui.add_space(4.0);
@@ -200,11 +194,13 @@ pub(super) fn render_two_way_factor_name_inputs(
     let meta = &mut *form.meta;
     egui::Grid::new("edit_fac_grouped_factor_names").num_columns(2).spacing([8.0, 4.0]).show(form.ui, |grid_ui| {
         let mut grid_form = FormCtx::modal(grid_ui, tokens, meta);
-        for (widget_id, salt, label, current, param_key) in fields {
+        for (widget_id, salt, label, current, is_row) in fields {
             grid_form.ui.label(label);
+            let pending_slot = if is_row { &mut state.fac_pending_row_title } else { &mut state.fac_pending_col_title };
+            let effective = pending_slot.as_ref().filter(|(sid, _)| sid == sheet_id).map_or(current, |(_, title)| title.as_str());
             let draft_id = egui::Id::unique((salt, sheet_id, open_generation));
             crate::egui_shell::keep_alive_temp::<String>(grid_form.ui.ctx(), draft_id);
-            let mut draft: String = grid_form.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| current.to_owned());
+            let mut draft: String = grid_form.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| effective.to_owned());
             let resp = crate::egui_shell::ui_kit::input_border_scope(grid_form.ui, grid_form.tokens, |ui| {
                 ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut draft).id(draft_id).hint_text(label).desired_width(180.0))
             });
@@ -214,25 +210,27 @@ pub(super) fn render_two_way_factor_name_inputs(
                 &resp,
                 crate::egui_shell::FrameInspectEntryInput::new(widget_id, "textbox", label).value(Some(serde_json::json!(draft))),
             );
-            let enter_pressed = resp.has_focus() && grid_form.ui.input(|i| i.key_pressed(egui::Key::Enter));
             if resp.changed() {
                 grid_form.ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft.clone()));
-            } else if !resp.has_focus() && !resp.lost_focus() && draft != current {
-                draft = current.to_owned();
-                grid_form.ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft.clone()));
-            }
-            if resp.lost_focus() || enter_pressed {
                 let trimmed = draft.trim();
                 if trimmed != current.trim() {
-                    let mut payload = serde_json::Map::new();
-                    payload.insert(String::from("sheet_id"), json!(sheet_id));
-                    payload.insert(param_key.to_owned(), json!(trimmed));
-                    intents.push_engine("table.setTitles", serde_json::Value::Object(payload));
+                    *pending_slot = Some((sheet_id.to_owned(), trimmed.to_owned()));
+                } else if pending_slot.as_ref().is_some_and(|(sid, _)| sid == sheet_id) {
+                    *pending_slot = None;
                 }
+            } else if !resp.has_focus() && !resp.lost_focus() && draft != effective {
+                draft = effective.to_owned();
+                grid_form.ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft.clone()));
             }
             grid_form.ui.end_row();
         }
     });
+    let has_pending = state.fac_pending_row_title.as_ref().is_some_and(|(sid, _)| sid == sheet_id)
+        || state.fac_pending_col_title.as_ref().is_some_and(|(sid, _)| sid == sheet_id);
+    if has_pending {
+        form.ui.add_space(2.0);
+        form.ui.label(egui::RichText::new("Renames the factor on the data table when you click OK.").small().color(tokens.text_muted));
+    }
 }
 
 /// Give `fa` other factor columns, keeping the control or pairs of `pinned` on their factor.
