@@ -166,6 +166,25 @@ fn untouched_stats_autographs_secondary_posthoc_and_factorial_order() -> TestRes
         }
     }
 
+    // 2b. New desktop One-Way ANOVA analysis excludes Newman-Keuls (`R39.15`).
+    {
+        let fresh = retention_case(
+            "ph_new_no_nk",
+            DS_COL_UNPAIRED,
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova)),
+            SpecMeta::non_default_a(),
+        );
+        let _ = setup_and_snapshot(&mut driver, "res-ph-new-no-nk", &fresh)?;
+        dispatch_ui_command(&mut driver.state_mut().app, "ui.editParams.open", &json!({ "sheet_id": "res-ph-new-no-nk" }))?;
+        sync_app_to_driver(&mut driver);
+        driver.click_widget_id("edit.tab.multiple_comparisons")?;
+        driver.click_widget_id("edit.post_hoc.more_toggle")?;
+        if driver.frame_meta().find_by_widget_id("edit.post_hoc.newman_keuls").is_some() {
+            failures.push(String::from("Newman-Keuls must be excluded from new desktop One-Way ANOVA analyses"));
+        }
+        force_close_dialog(&mut driver);
+    }
+
     // 3. 2-way Grouped FactorialAnova disables `edit.fac.order.3` with clear reason.
     let fac2 = retention_case("fac_2way_ord3", DS_GRP_2X3, AnalysisKind::FactorialAnova(FactorialAnovaSpec::default()), SpecMeta::non_default_a());
     let _ = setup_and_snapshot(&mut driver, "res-fac-2way-ord3", &fac2)?;

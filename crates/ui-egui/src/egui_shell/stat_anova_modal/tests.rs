@@ -193,3 +193,61 @@ fn reml_block_info_formats_localized_df_label_without_rust_debug_ident() {
     assert!(info.label.contains("Kenward\u{2013}Roger"), "expected human Kenward–Roger label, got `{}`", info.label);
     assert!(!info.label.contains("KenwardRoger"), "must not leak raw Rust Debug enum `KenwardRoger`");
 }
+
+#[test]
+fn newman_keuls_visibility_is_latched_on_open_and_explains_withdrawal() {
+    use super::TabRenderCtx;
+    use super::multiple_comparisons::render_tab_multiple_comparisons;
+    use curvebook_doc::{MultiplicityMethod, MultiplicitySpec, OneWayMethod, PValueFormat};
+
+    let render_mc = |state: &mut AnovaModalEguiState, anova: &OneWayAnovaSpec| -> FrameInspectMeta {
+        let doc = ProjectDocument::new("NK Latch").expect("doc");
+        let res_id = SheetId::try_new("res-nk").expect("res id");
+        let spec =
+            AnalysisSpec::new(res_id.clone(), SheetId::try_new("col-1").expect("col"), AnalysisKind::OneWayAnova(anova.clone())).expect("spec");
+        let ep = EditAnalysisParametersState { assume_gaussian: true, draft: Some(spec), ..Default::default() };
+        let ctx = egui::Context::default();
+        let tokens = Tokens::default();
+        let mut meta = FrameInspectMeta::default();
+        let mut intents = PendingUiIntents::default();
+        let preset = crate::i18n::LocalePreset::for_locale("en");
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 900.0))), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| {
+            let mut form = super::super::form_ctx::FormCtx::modal(ui, &tokens, &mut meta);
+            render_tab_multiple_comparisons(
+                &mut form,
+                TabRenderCtx {
+                    ep: &ep,
+                    anova,
+                    doc: &doc,
+                    result_sheet_id: &res_id,
+                    locale: "en",
+                    locale_preset: &preset,
+                    spec_p_fmt: PValueFormat::FourDecimal,
+                    spec_show_stars: true,
+                    conf_pct: 95.0,
+                },
+                state,
+                &mut intents,
+            );
+        });
+        out.textures_delta.clear();
+        meta
+    };
+
+    // Opened with legacy NK, then switched to Tukey within the same session -> NK stays visible with withdrawal tooltip.
+    let tukey_anova = OneWayAnovaSpec {
+        method: OneWayMethod::OrdinaryAnova,
+        multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..Default::default() },
+        ..Default::default()
+    };
+    let mut legacy_state = AnovaModalEguiState { more_post_hoc_open: true, opened_with_legacy_nk: true, ..Default::default() };
+    let meta_legacy = render_mc(&mut legacy_state, &tukey_anova);
+    let nk_entry = meta_legacy.entries.iter().find(|e| e.widget_id == "edit.post_hoc.newman_keuls").expect("NK must remain visible during session");
+    assert!(nk_entry.label.contains("legacy"), "expected legacy label, got `{}`", nk_entry.label);
+
+    // Opened without legacy NK -> NK stays hidden.
+    let mut fresh_state = AnovaModalEguiState { more_post_hoc_open: true, opened_with_legacy_nk: false, ..Default::default() };
+    let meta_fresh = render_mc(&mut fresh_state, &tukey_anova);
+    assert!(meta_fresh.entries.iter().all(|e| e.widget_id != "edit.post_hoc.newman_keuls"), "NK must stay hidden for non-legacy analyses");
+}

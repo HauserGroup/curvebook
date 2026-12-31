@@ -190,6 +190,7 @@ fn fit_mv_three_way_rm_outcome(out: &mut ResultSheet, ctx: MvThreeWayRmCtx<'_>) 
             rm_flags
         ),
     ));
+    let sphericity_term_adjustments = super::grouped::term_sphericity_adjustments_three_way(&rm3, fac_spec.sphericity_correction);
     Ok(GroupedFactorialOutcome {
         result: rm3.anova,
         observations: data,
@@ -200,6 +201,7 @@ fn fit_mv_three_way_rm_outcome(out: &mut ResultSheet, ctx: MvThreeWayRmCtx<'_>) 
         source_factor_radices,
         accounting,
         ignored_non_numeric,
+        sphericity_term_adjustments,
     })
 }
 
@@ -408,5 +410,6 @@ pub(crate) fn run_multifactor_mv(
         source_factor_radices,
         accounting,
         ignored_non_numeric,
+        sphericity_term_adjustments: None,
     })
 }

@@ -91,6 +91,9 @@ pub(super) fn render_tab_multiple_comparisons(
                 Some("Single-step, step-up, range, and simultaneous-contrast familywise error-rate adjustments."),
                 true,
             );
+            // R39.15 / I3.5 / V4.12: Compute once when the dialog opens so switching away and back
+            // during the same edit session does not make the legacy Newman-Keuls option disappear.
+            let include_legacy_nk = state.opened_with_legacy_nk;
             let fwer_secondary: [(&str, &str, MultiplicityMethod); 11] = [
                 ("edit.post_hoc.bonferroni", "bonferroni", MultiplicityMethod::Bonferroni),
                 ("edit.post_hoc.sidak", "sidak", MultiplicityMethod::Sidak),
@@ -105,12 +108,22 @@ pub(super) fn render_tab_multiple_comparisons(
                 ("edit.post_hoc.linear_trend", "linear_trend", MultiplicityMethod::LinearTrend),
             ];
             if let Some((_, slug)) = card.radio_two_col(
-                fwer_secondary.into_iter().map(|(wid, slug, method)| {
-                    RadioItem::new(wid, post_hoc_banner_name(rc.locale, method), (method, slug))
-                        .with_enablement(gate(method))
-                        .with_tooltip(multiplicity_hover_help(rc.locale, method))
-                        .with_definition(multiplicity_term_definition(rc.locale, method))
-                }),
+                fwer_secondary.into_iter().filter(|(_, _, method)| *method != MultiplicityMethod::NewmanKeuls || include_legacy_nk).map(
+                    |(wid, slug, method)| {
+                        let (label, tooltip): (String, &str) = if method == MultiplicityMethod::NewmanKeuls {
+                            (
+                                format!("{} (legacy)", post_hoc_banner_name(rc.locale, method)),
+                                "Withdrawn from new analyses because Newman\u{2013}Keuls does not control the strong familywise error rate when comparing more than 3 groups. Shown here only because this saved analysis uses it.",
+                            )
+                        } else {
+                            (post_hoc_banner_name(rc.locale, method).to_owned(), multiplicity_hover_help(rc.locale, method))
+                        };
+                        RadioItem::new(wid, label, (method, slug))
+                            .with_enablement(gate(method))
+                            .with_tooltip(tooltip)
+                            .with_definition(multiplicity_term_definition(rc.locale, method))
+                    },
+                ),
                 |(method, _)| mult.method == *method,
             ) {
                 intents.push(UiIntent::StatParams(StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));

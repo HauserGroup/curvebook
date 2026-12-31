@@ -1044,3 +1044,209 @@ fn saved_two_way_anova_all_pairs_ignores_leftover_control_factor() {
     assert!(!res_scoped.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-a"));
     assert!(res_scoped.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-b"));
 }
+
+/// D1 R oracle (`SC-A2.1`, Greenhouse & Geisser 1959; Maxwell, Delaney & Kelley 2017 Ch. 11–12):
+/// verifies `3x2` (`p=1`, `eps_GG=1`, `df_int=2`), `3x4` non-spherical split-plot (`eps_GG`,
+/// `df1 adj`, `df2 adj`, `P` matching R 4.x `aov`), and fully repeated + mixed 3-way RM ANOVA
+/// tables expose adjusted df and epsilon directly in `"factorial-anova"`.
+#[test]
+fn sc_a2_1_split_plot_3x2_3x4_and_three_way_gg_adjusted_df_oracle() {
+    use curvebook_doc::{
+        AnalysisSpec, DataSheet, GroupedTable, RepeatedMeasuresDesign, ResultCell, RmSphericityCorrection, SheetId, SubcolumnMode, TableArchetype,
+    };
+    use curvebook_stats_anova::run_factorial_anova;
+
+    let cell_num = |c: &ResultCell| match *c {
+        ResultCell::Number { value, .. } => Some(value),
+        ResultCell::PValue { raw, .. } => Some(raw),
+        _ => None,
+    };
+
+    // 1. 3x2 split-plot: 3 independent groups (cols) x 2 repeated times (rows), 4 subjects/group.
+    let mut g32 = GroupedTable::new(SubcolumnMode::RawReplicates(4), 3, 2).unwrap();
+    g32.row_factor_title = String::from("Time");
+    g32.column_factor_title = String::from("Group");
+    let rows32: [[[f64; 2]; 4]; 3] = [
+        [[10.0, 12.0], [11.0, 12.5], [9.5, 11.8], [10.5, 12.2]],
+        [[15.0, 17.5], [14.5, 16.8], [16.0, 18.0], [14.8, 17.1]],
+        [[20.0, 24.0], [21.0, 25.5], [19.0, 23.2], [20.5, 24.8]],
+    ];
+    for (c, grp) in rows32.iter().enumerate() {
+        g32.data_sets[c].title = format!("G{}", c + 1);
+        for (s, pair) in grp.iter().enumerate() {
+            for (r, &v) in pair.iter().enumerate() {
+                g32.data_sets[c].cells[r][s] = Cell::number(v);
+            }
+        }
+    }
+    let sh32 = DataSheet::new(SheetId::new("sp-32"), "SplitPlot3x2", TableArchetype::Grouped(g32)).unwrap();
+    let cfg_gg = FactorialAnovaSpec {
+        repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+        sphericity_correction: RmSphericityCorrection::GreenhouseGeisser,
+        ..Default::default()
+    };
+    let rs32 =
+        run_factorial_anova(&sh32, &AnalysisSpec::new("an-32", "sp-32", AnalysisKind::FactorialAnova(cfg_gg.clone())).unwrap(), &cfg_gg).unwrap();
+    let t32 = tab_by_id(&rs32, "factorial-anova");
+    let col_idx = |tab: &curvebook_doc::ResultTab, name: &str| tab.column_headers.iter().position(|h| h == name).unwrap();
+    let (c_eps, c_df1, c_df2) = (col_idx(t32, "G-G epsilon"), col_idx(t32, "df1 adj"), col_idx(t32, "df2 adj"));
+    // Interaction row: unadj df=2, p=1 => eps_GG=1.0, df1_adj=2.0, df2_adj=9.0.
+    let int_idx32 = t32.row_labels.iter().position(|l| l == "Time × Group").unwrap();
+    assert_close(cell_num(&t32.rows[int_idx32][1]).unwrap(), 2.0, 1e-12, "3x2 int df");
+    assert_close(cell_num(&t32.rows[int_idx32][c_eps]).unwrap(), 1.0, 1e-12, "3x2 int eps_GG");
+    assert_close(cell_num(&t32.rows[int_idx32][c_df1]).unwrap(), 2.0, 1e-12, "3x2 int df1_adj");
+    assert_close(cell_num(&t32.rows[int_idx32][c_df2]).unwrap(), 9.0, 1e-12, "3x2 int df2_adj");
+    // Between-group term leaves epsilon empty.
+    let grp_idx32 = t32.row_labels.iter().position(|l| l == "Group").unwrap();
+    assert!(matches!(t32.rows[grp_idx32][c_eps], ResultCell::Empty));
+
+    // 2. 3x4 non-spherical split-plot validated against R 4.x `aov` + pooled Helmert covariance.
+    let mat34: [[f64; 4]; 12] = [
+        [10.0, 11.2, 16.5, 22.0],
+        [11.0, 12.1, 14.0, 29.5],
+        [9.5, 10.8, 19.2, 18.0],
+        [10.5, 11.9, 13.0, 26.0],
+        [15.0, 16.1, 21.0, 31.0],
+        [14.2, 15.3, 18.5, 36.2],
+        [16.1, 17.0, 24.5, 27.8],
+        [14.8, 16.0, 19.0, 33.0],
+        [20.0, 21.1, 23.0, 42.0],
+        [21.5, 22.4, 28.0, 35.0],
+        [19.0, 20.2, 22.5, 44.5],
+        [20.8, 21.9, 27.0, 37.0],
+    ];
+    let mut g34 = GroupedTable::new(SubcolumnMode::RawReplicates(4), 3, 4).unwrap();
+    g34.row_factor_title = String::from("Time");
+    g34.column_factor_title = String::from("Group");
+    for g in 0..3 {
+        g34.data_sets[g].title = format!("G{}", g + 1);
+        for s in 0..4 {
+            for r in 0..4 {
+                g34.data_sets[g].cells[r][s] = Cell::number(mat34[g * 4 + s][r]);
+            }
+        }
+    }
+    let sh34 = DataSheet::new(SheetId::new("sp-34"), "SplitPlot3x4", TableArchetype::Grouped(g34)).unwrap();
+    let rs34 =
+        run_factorial_anova(&sh34, &AnalysisSpec::new("an-34", "sp-34", AnalysisKind::FactorialAnova(cfg_gg.clone())).unwrap(), &cfg_gg).unwrap();
+    let t34 = tab_by_id(&rs34, "factorial-anova");
+    let (c_eps34, c_df1_34, c_df2_34) = (col_idx(t34, "G-G epsilon"), col_idx(t34, "df1 adj"), col_idx(t34, "df2 adj"));
+    let tm_idx = t34.row_labels.iter().position(|l| l == "Time").unwrap();
+    let gt_idx = t34.row_labels.iter().position(|l| l == "Time × Group").unwrap();
+    // oracle: R 4.x aov() + pooled within-group Helmert covariance (Greenhouse & Geisser 1959)
+    assert_close(cell_num(&t34.rows[tm_idx][c_eps34]).unwrap(), 0.350319135962, 1e-8, "3x4 time eps_GG");
+    assert_close(cell_num(&t34.rows[tm_idx][c_df1_34]).unwrap(), 1.0509574079, 1e-8, "3x4 time df1_adj");
+    assert_close(cell_num(&t34.rows[tm_idx][c_df2_34]).unwrap(), 9.4586166710, 1e-8, "3x4 time df2_adj");
+    assert_close(cell_num(&t34.rows[tm_idx][4]).unwrap(), 6.040232356507e-6, 1e-9, "3x4 time p_GG");
+    // oracle: R 4.x aov() + pooled within-group Helmert covariance (Greenhouse & Geisser 1959)
+    assert_close(cell_num(&t34.rows[gt_idx][c_eps34]).unwrap(), 0.350319135962, 1e-8, "3x4 g:tm eps_GG");
+    assert_close(cell_num(&t34.rows[gt_idx][c_df1_34]).unwrap(), 2.1019148158, 1e-8, "3x4 g:tm df1_adj");
+    assert_close(cell_num(&t34.rows[gt_idx][c_df2_34]).unwrap(), 9.4586166710, 1e-8, "3x4 g:tm df2_adj");
+    // oracle: R 4.x pf(F, df1_adj, df2_adj, lower.tail=FALSE) (Greenhouse & Geisser 1959)
+    assert_close(cell_num(&t34.rows[gt_idx][4]).unwrap(), 3.970060300283e-1, 1e-8, "3x4 g:tm p_GG");
+
+    // 3. Fully repeated and mixed 3-way RM ANOVA expose G-G epsilon + adjusted df directly in factorial-anova.
+    let mut g3w = GroupedTable::new(SubcolumnMode::RawReplicates(5), 4, 3).unwrap();
+    g3w.three_way_grouping = Some(curvebook_doc::ThreeWayColumnGrouping {
+        factor_1_name: String::from("Drug"),
+        factor_1_levels: [String::from("D0"), String::from("D1")],
+        factor_2_name: String::from("Dose"),
+        factor_2_levels: [String::from("Lo"), String::from("Hi")],
+    });
+    g3w.row_factor_title = String::from("Time");
+    for (c, ds) in g3w.data_sets.iter_mut().enumerate().take(4) {
+        for (r, row) in ds.cells.iter_mut().enumerate().take(3) {
+            for (s, cell) in row.iter_mut().enumerate().take(5) {
+                let v = 10.0 + (c as f64) * 3.0 + (r as f64) * 2.0 + (s as f64) * 0.7 + ((c * 5 + r * 3 + s * 2) % 7) as f64 * 0.4;
+                *cell = Cell::number(v);
+            }
+        }
+    }
+    let sh3w = DataSheet::new(SheetId::new("rm-3w"), "ThreeWayRM", TableArchetype::Grouped(g3w)).unwrap();
+    for flags in [[true, true, true], [false, true, true]] {
+        let cfg3 = FactorialAnovaSpec {
+            three_way: true,
+            three_way_rm_factors: Some(flags),
+            sphericity_correction: RmSphericityCorrection::GreenhouseGeisser,
+            ..Default::default()
+        };
+        let rs3 =
+            run_factorial_anova(&sh3w, &AnalysisSpec::new("an-3w", "rm-3w", AnalysisKind::FactorialAnova(cfg3.clone())).unwrap(), &cfg3).unwrap();
+        let tab3 = tab_by_id(&rs3, "factorial-anova");
+        let (c_eps3, c_df1_3, _c_df2_3) = (col_idx(tab3, "G-G epsilon"), col_idx(tab3, "df1 adj"), col_idx(tab3, "df2 adj"));
+        // Within-subject Time row carries finite epsilon in (0, 1] and df1_adj == eps * df.
+        let t_idx = tab3.row_labels.iter().position(|l| l == "Time").unwrap();
+        let eps = cell_num(&tab3.rows[t_idx][c_eps3]).unwrap();
+        assert!(eps > 0.0 && eps <= 1.0, "flags={flags:?}: eps={eps}");
+        assert_close(cell_num(&tab3.rows[t_idx][c_df1_3]).unwrap(), cell_num(&tab3.rows[t_idx][1]).unwrap() * eps, 1e-10, "3w df1_adj");
+    }
+}
+
+/// Verify KM Holm default (`SPD15`) and `SPD17` planned/estimable/tested separation including an
+/// estimate without a valid test (`p_value: NaN`) and expected false positives `m * alpha`.
+#[test]
+fn spd15_km_holm_default_and_spd17_estimate_without_valid_test() {
+    use curvebook_doc::{PValueFormat, SurvivalAnalysisSpec};
+    use curvebook_math::ConfidenceLevel;
+    use curvebook_stats_core::multiplicity::{PairwiseComparisonDetail, build_multiplicity_tab_with_spec, format_sp8_6_family_footnote};
+
+    let make_surv = |id: &str, k: usize| {
+        let mut st = curvebook_doc::SurvivalTable::new(k, 3).unwrap();
+        for r in 0..3 {
+            st.times[r] = Cell::number((r + 1) as f64);
+        }
+        for (c, cohort) in st.cohorts.iter_mut().enumerate().take(k) {
+            cohort.title = format!("Arm{c}");
+            for row in cohort.cells.iter_mut().take(3) {
+                row[0] = Cell::number(1.0);
+            }
+        }
+        curvebook_doc::DataSheet::new(id, id, curvebook_doc::TableArchetype::Survival(st)).unwrap()
+    };
+    let sh2 = make_surv("km-2", 2);
+    assert_eq!(SurvivalAnalysisSpec::default_km_multiplicity_method(&sh2, &[], None, &[], false), MultiplicityMethod::None);
+    let sh3 = make_surv("km-3", 3);
+    assert_eq!(SurvivalAnalysisSpec::default_km_multiplicity_method(&sh3, &[], None, &[], false), MultiplicityMethod::HolmBonferroni);
+
+    let details = vec![
+        PairwiseComparisonDetail {
+            group_a: 0,
+            group_b: 1,
+            label_a: String::from("A"),
+            label_b: String::from("B"),
+            mean_diff: 2.0,
+            se_diff: 0.5,
+            statistic: 4.0,
+            df: 10.0,
+            raw_p: 0.0025,
+            adjusted_p_or_q: 0.0025,
+            is_fdr_q: false,
+            ci: Some((0.9, 3.1)),
+            significant: true,
+            significance_alpha: None,
+        },
+        PairwiseComparisonDetail {
+            group_a: 2,
+            group_b: 3,
+            label_a: String::from("C"),
+            label_b: String::from("D"),
+            mean_diff: 1.5,
+            se_diff: f64::NAN,
+            statistic: f64::NAN,
+            df: f64::NAN,
+            raw_p: f64::NAN,
+            adjusted_p_or_q: f64::NAN,
+            is_fdr_q: false,
+            ci: None,
+            significant: false,
+            significance_alpha: None,
+        },
+    ];
+    let spec = MultiplicitySpec { method: MultiplicityMethod::FisherLsd, ..Default::default() };
+    let tab = build_multiplicity_tab_with_spec(&details, "SPD17 check", PValueFormat::FourDecimal, ConfidenceLevel::DEFAULT_95, false, Some(&spec));
+    assert_eq!(tab.rows.len(), 2);
+    assert!(matches!(tab.rows[1][0], curvebook_doc::ResultCell::Number { value, .. } if (value - 1.5).abs() < 1e-12));
+    assert!(matches!(tab.rows[1][5], curvebook_doc::ResultCell::Empty));
+    let fn_txt = format_sp8_6_family_footnote(&spec, 2, ConfidenceLevel::DEFAULT_95, true, Some(IntervalCoverage::Marginal));
+    assert!(fn_txt.contains("m * alpha = 2 * 0.0500 = 0.10"), "{fn_txt}");
+}

@@ -667,5 +667,6 @@ pub(crate) fn run_rm_grouped_reml(
         source_factor_radices,
         accounting,
         ignored_non_numeric,
+        sphericity_term_adjustments: None,
     })
 }

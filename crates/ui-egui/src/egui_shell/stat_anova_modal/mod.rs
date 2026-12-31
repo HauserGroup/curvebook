@@ -119,6 +119,7 @@ pub struct AnovaModalEguiState {
     pub numeric_field_errors: std::collections::BTreeMap<String, String>,
     pub open_generation: u64,
     pub last_open_session_seq: u64,
+    pub opened_with_legacy_nk: bool,
 }
 
 impl Default for AnovaModalEguiState {
@@ -136,6 +137,7 @@ impl Default for AnovaModalEguiState {
             numeric_field_errors: std::collections::BTreeMap::new(),
             open_generation: 0,
             last_open_session_seq: 0,
+            opened_with_legacy_nk: false,
         }
     }
 }
@@ -349,6 +351,7 @@ fn reset_inactive_modal_state(ctx: &Context, state: &mut AnovaModalEguiState) {
     state.more_post_hoc_open = false;
     state.why_welch_open = false;
     state.numeric_field_errors.clear();
+    state.opened_with_legacy_nk = false;
     super::ui_kit::dismiss_active_term_definition_popover(ctx);
 }
 
@@ -381,6 +384,7 @@ fn sync_modal_state_from_app(ctx: &Context, app: &UiApp, state: &mut AnovaModalE
                 &spec.kind,
                 AnalysisKind::OneWayAnova(a) if is_non_default_secondary_post_hoc_method(a.multiplicity.method)
             );
+        state.opened_with_legacy_nk = matches!(&spec.kind, AnalysisKind::OneWayAnova(a) if a.multiplicity.method == MultiplicityMethod::NewmanKeuls);
         let rm_tab_enabled = ep.paired_or_matched && ep.assume_gaussian;
         if let Some(tab) = AnovaModalTab::from_slug(&ep.active_tab) {
             state.active_tab = if !rm_tab_enabled && tab == AnovaModalTab::AssumptionsAndTest { AnovaModalTab::ExperimentalDesign } else { tab };

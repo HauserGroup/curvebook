@@ -506,13 +506,14 @@ pub(super) fn render_stat_multiplicity_tab(
 
             form.disclosure_subgroup_title(
                 "Simultaneous Contrasts, Range & Adaptive FDR",
-                Some("Simultaneous Scheff\u{00e9} contrasts, step-down Duncan ranges, and two-stage BKY false discovery rate."),
+                Some("Simultaneous Scheff\u{00e9} contrasts, step-down Duncan ranges, two-stage BKY, and arbitrary-dependence BY false discovery rate."),
                 false,
             );
             let other_items = [
                 ("scheffe", "Scheff\u{00e9} (simultaneous contrasts)", MultiplicityMethod::Scheffe),
                 ("duncan", tr(locale, "stat_params.post_hoc.duncan_desc"), MultiplicityMethod::Duncan),
                 ("bky", "Two-Stage BKY (adaptive FDR)", MultiplicityMethod::TwoStageBkyFdr),
+                ("by", tr(locale, "stat_params.post_hoc.by"), MultiplicityMethod::BenjaminiYekutieliFdr),
             ]
             .into_iter()
             .map(|(slug, lbl, method)| {
