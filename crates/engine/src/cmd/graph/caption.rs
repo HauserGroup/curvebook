@@ -163,9 +163,13 @@ pub(crate) fn extract_live_caption_entries(doc: &ProjectDocument, graph: &GraphS
                     required_qualification: true,
                 });
             }
-            CaptionClause::DisplayAccounting { series_label, visible, .. } => {
+            CaptionClause::DisplayAccounting { series_label, layer, visible, .. } => {
+                let layer_key = match layer {
+                    curvebook_chart::DisplayLayerKind::ActivePoints => "active",
+                    curvebook_chart::DisplayLayerKind::ExcludedPoints => "excluded",
+                };
                 entries.push(ResolvedCaptionEntry {
-                    clause_key: format!("display_accounting:{series_label}"),
+                    clause_key: format!("display_accounting:{series_label}:{layer_key}"),
                     binding: CaptionBindingTarget::Graph { sheet_id: graph.id.clone() },
                     group_label: None,
                     typed_value: visible.to_string(),
@@ -302,6 +306,44 @@ pub(crate) fn reconcile_caption_spec(spec: &mut FigureCaptionSpec, doc: &Project
             spec.reconcile_live_value(&span_id, val, unit);
         } else if expected_group_label.is_some() {
             spec.poison_missing_group(&span_id, format!("group binding `{key}` is no longer present in the source table"));
+        } else if let Some(span) = spec.spans.iter_mut().find(|s| s.id == span_id) {
+            // Lost non-group live fact: withhold stale linked text and mark overridden facts as
+            // missing their source instead of keeping dead wording active.
+            match &mut span.kind {
+                CaptionSpanKind::LinkedClause { last_value, .. } => {
+                    *last_value = None;
+                }
+                CaptionSpanKind::OverriddenFact { current_value, review_state, .. } => {
+                    *current_value = None;
+                    if !matches!(review_state, CaptionSpanReviewState::SourceMissing { .. }) {
+                        *review_state =
+                            CaptionSpanReviewState::SourceMissing { reason: format!("underlying figure fact `{key}` is no longer present") };
+                    }
+                }
+                CaptionSpanKind::AuthorProse { .. } | CaptionSpanKind::RemovedOptionalPlaceholder { .. } => {}
+            }
+        }
+    }
+
+    // Ensure every live required qualification stays represented in the reconciled caption spec.
+    let existing_keys: BTreeSet<String> = spec.spans.iter().filter_map(|s| s.clause_key().map(str::to_owned)).collect();
+    for entry in &live_entries {
+        if entry.required_qualification && !existing_keys.contains(entry.clause_key.as_str()) {
+            let mut span_id = entry.clause_key.clone();
+            let mut suffix = 1_usize;
+            while spec.spans.iter().any(|s| s.id == span_id) {
+                span_id = format!("{}:required:{suffix}", entry.clause_key);
+                suffix += 1;
+            }
+            spec.spans.push(CaptionSpan {
+                id: span_id,
+                kind: CaptionSpanKind::LinkedClause {
+                    clause_key: entry.clause_key.clone(),
+                    binding: entry.binding.clone(),
+                    last_value: Some(entry.rendered_english.clone()),
+                    required_qualification: true,
+                },
+            });
         }
     }
 }
@@ -309,15 +351,28 @@ pub(crate) fn reconcile_caption_spec(spec: &mut FigureCaptionSpec, doc: &Project
 /// Compute structured caption-review preflight issues for `graph` without mutating `doc`.
 pub(crate) fn caption_preflight_issues(doc: &ProjectDocument, graph: &GraphSheet) -> (Vec<PreflightIssue>, Value) {
     let Some(stored) = &graph.spec.caption else {
-        return (Vec::new(), json!({ "mode": "automatic", "overridden_count": 0, "pending_review_count": 0, "missing_source_count": 0 }));
+        return (
+            Vec::new(),
+            json!({
+                "mode": "automatic",
+                "overridden_count": 0,
+                "pending_review_count": 0,
+                "missing_source_count": 0,
+                "withheld_lost_fact_count": 0,
+                "missing_required_count": 0
+            }),
+        );
     };
     let mut reconciled = stored.clone();
     reconcile_caption_spec(&mut reconciled, doc, graph);
 
+    let stored_keys: BTreeSet<&str> = stored.spans.iter().filter_map(CaptionSpan::clause_key).collect();
     let mut issues = Vec::new();
     let mut overridden_json = Vec::new();
     let mut pending_count = 0_usize;
     let mut missing_count = 0_usize;
+    let mut withheld_lost_fact_count = 0_usize;
+    let mut missing_required_count = 0_usize;
 
     for span in &reconciled.spans {
         match &span.kind {
@@ -408,6 +463,22 @@ pub(crate) fn caption_preflight_issues(doc: &ProjectDocument, graph: &GraphSheet
                     message: format!("linked caption clause `{}` lost its source ({reason}); never rebound to another group", span.id),
                 });
             }
+            CaptionSpanKind::LinkedClause { clause_key, last_value: None, .. } => {
+                withheld_lost_fact_count += 1;
+                issues.push(PreflightIssue {
+                    code: String::from("caption_lost_fact_withheld"),
+                    severity: String::from("warn"),
+                    message: format!("linked caption clause `{clause_key}` no longer matches a live figure fact and was withheld"),
+                });
+            }
+            CaptionSpanKind::LinkedClause { clause_key, required_qualification: true, .. } if !stored_keys.contains(clause_key.as_str()) => {
+                missing_required_count += 1;
+                issues.push(PreflightIssue {
+                    code: String::from("caption_missing_required_qualification"),
+                    severity: String::from("warn"),
+                    message: format!("required qualification `{clause_key}` was missing from the saved caption and was restored for review"),
+                });
+            }
             CaptionSpanKind::RemovedOptionalPlaceholder { clause_key, last_known_value, .. } => {
                 issues.push(PreflightIssue {
                     code: String::from("caption_optional_placeholder_removed"),
@@ -427,6 +498,8 @@ pub(crate) fn caption_preflight_issues(doc: &ProjectDocument, graph: &GraphSheet
         "overridden_count": overridden_json.len(),
         "pending_review_count": pending_count,
         "missing_source_count": missing_count,
+        "withheld_lost_fact_count": withheld_lost_fact_count,
+        "missing_required_count": missing_required_count,
         "overridden_facts": overridden_json,
     });
     (issues, summary)
@@ -467,6 +540,16 @@ pub(crate) fn exec_graph_edit_caption(ctx: &mut Ctx<'_>, params: GraphEditCaptio
             let span_id = params.span_id.clone().unwrap_or_else(|| format!("prose:{}", next_caption.spans.len()));
             next_caption.auto_generated = false;
             if let Some(existing) = next_caption.spans.iter_mut().find(|s| s.id == span_id) {
+                let is_required = matches!(
+                    existing.kind,
+                    CaptionSpanKind::LinkedClause { required_qualification: true, .. }
+                        | CaptionSpanKind::OverriddenFact { required_qualification: true, .. }
+                );
+                if is_required {
+                    return Err(bad_input(format!(
+                        "required qualification `{span_id}` cannot be replaced with author prose; add a separate prose span instead"
+                    )));
+                }
                 existing.kind = CaptionSpanKind::AuthorProse { text };
             } else {
                 let insert_at = params.insert_index.map_or(next_caption.spans.len(), |i| i.min(next_caption.spans.len()));

@@ -602,3 +602,80 @@ fn live_caption_edits_preserve_prose_flag_changes_poison_lost_links_and_roundtri
     session.execute("graph.editCaption", json!({ "sheet_id": "g-cap", "action": "reset" })).unwrap();
     assert!(session.document().graph_sheet(&SheetId::new("g-cap")).unwrap().spec.caption.is_none());
 }
+
+#[test]
+fn live_caption_withholds_lost_facts_restores_missing_required_guards_prose_and_splits_display_keys() {
+    use curvebook_doc::{CaptionBindingTarget, CaptionSpanKind};
+    let mut doc = ProjectDocument::new("Caption Reconciliation").unwrap();
+    let mut col = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap();
+    col.data_sets[0].title = String::from("Ctrl");
+    col.data_sets[1].title = String::from("Drug");
+    for r in 0..3 {
+        col.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64);
+        col.data_sets[1].cells[r][0] = Cell::number((r + 5) as f64);
+    }
+    col.data_sets[1].cells[2][0] = Cell::number(9.0);
+    col.data_sets[1].cells[2][0].excluded = true;
+    doc.add_data_sheet(DataSheet::new(SheetId::new("col-r"), "Data", TableArchetype::Column(col)).unwrap()).unwrap();
+    let mut session = Session::from_document(doc);
+    session.execute("graph.create", json!({ "data_sheet_id": "col-r", "sheet_id": "g-r" })).unwrap();
+    session.execute("graph.setAxes", json!({ "sheet_id": "g-r", "axis": "y", "scale": "log10" })).unwrap();
+    session.execute("graph.editCaption", json!({ "sheet_id": "g-r", "action": "init_auto" })).unwrap();
+
+    // 1. DisplayAccounting keys distinguish active vs excluded layers.
+    let entries = super::caption::extract_live_caption_entries(session.document(), session.document().graph_sheet(&SheetId::new("g-r")).unwrap());
+    let has_active = entries.iter().any(|e| e.clause_key.ends_with(":active"));
+    let has_excluded = entries.iter().any(|e| e.clause_key.ends_with(":excluded"));
+    if has_active && entries.iter().any(|e| e.clause_key.starts_with("display_accounting:")) {
+        let keys: std::collections::BTreeSet<&str> =
+            entries.iter().filter(|e| e.clause_key.starts_with("display_accounting:")).map(|e| e.clause_key.as_str()).collect();
+        assert_eq!(
+            keys.len(),
+            entries.iter().filter(|e| e.clause_key.starts_with("display_accounting:")).count(),
+            "display_accounting keys must be unique across active/excluded layers: {keys:?}"
+        );
+        if has_excluded {
+            assert!(keys.iter().any(|k| k.ends_with(":active")) && keys.iter().any(|k| k.ends_with(":excluded")));
+        }
+    }
+
+    // 2. set_prose refuses to replace a required qualification clause ID.
+    let err = session
+        .execute("graph.editCaption", json!({ "sheet_id": "g-r", "action": "set_prose", "span_id": "axis_scale:Y", "text": "custom override" }))
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::BadInput);
+    assert!(err.message.contains("required qualification"), "unexpected error: {}", err.message);
+
+    // 3. Inject a stale non-group linked fact and delete the required axis_scale:Y span;
+    //    reconcile + preflight must withhold the lost fact, restore axis_scale:Y, and flag both.
+    if let Some(gs) = session.doc.graph_sheet_mut(&SheetId::new("g-r"))
+        && let Some(cap) = gs.spec.caption.as_mut()
+    {
+        cap.spans.retain(|s| s.id != "axis_scale:Y");
+        cap.spans.push(curvebook_doc::CaptionSpan {
+            id: String::from("unit_unknown:Y2"),
+            kind: CaptionSpanKind::LinkedClause {
+                clause_key: String::from("unit_unknown:Y2"),
+                binding: CaptionBindingTarget::AxisUnit { axis: curvebook_doc::CaptionAxisSlot::Y2 },
+                last_value: Some(String::from("Y2-axis units are not recorded.")),
+                required_qualification: false,
+            },
+        });
+    }
+    let pf = session.execute("graph.preflightCheck", json!({ "sheet_id": "g-r" })).unwrap();
+    let issues = pf.payload["issues"].as_array().unwrap();
+    assert!(issues.iter().any(|i| i["code"] == "caption_lost_fact_withheld"), "expected lost-fact warning, got {issues:?}");
+    assert!(issues.iter().any(|i| i["code"] == "caption_missing_required_qualification"), "expected missing-required warning, got {issues:?}");
+    assert_eq!(pf.payload["caption_review"]["withheld_lost_fact_count"], json!(1));
+    assert_eq!(pf.payload["caption_review"]["missing_required_count"], json!(1));
+
+    session.execute("graph.editCaption", json!({ "sheet_id": "g-r", "action": "sync" })).unwrap();
+    let synced = session.document().graph_sheet(&SheetId::new("g-r")).unwrap().spec.caption.as_ref().unwrap();
+    let lost = synced.spans.iter().find(|s| s.id == "unit_unknown:Y2").unwrap();
+    assert!(matches!(&lost.kind, CaptionSpanKind::LinkedClause { last_value: None, .. }), "lost fact must be withheld: {lost:?}");
+    let restored_req = synced.spans.iter().find(|s| s.clause_key() == Some("axis_scale:Y")).unwrap();
+    assert!(
+        matches!(&restored_req.kind, CaptionSpanKind::LinkedClause { required_qualification: true, last_value: Some(_), .. }),
+        "missing required qualification must be restored: {restored_req:?}"
+    );
+}

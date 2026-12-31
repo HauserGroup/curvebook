@@ -975,5 +975,43 @@ fn live_caption_inspector_accesskit_ownership_review_and_locale_switch() -> Test
         de_unit_unknown.label.contains("[Verknüpft] Einheiten der Y-Achse sind nicht angegeben."),
         format!("expected localized LinkedClause text in German, got: {}", de_unit_unknown.label),
     )?;
+
+    // Switch back to English and verify plain labels (no raw IDs), "Update from data",
+    // inline prose composer, and stale-linked-clause indicator instead of "[Linked]".
+    driver.state_mut().app.set_locale("en");
+    let mut en_tokens = curvebook_ui_kit::Tokens::for_mode(curvebook_ui_kit::UiThemeMode::Light);
+    en_tokens.locale = "en";
+    driver.set_tokens(en_tokens);
+    exec(
+        &mut driver.state_mut().app,
+        "graph.editCaption",
+        json!({ "sheet_id": "gs-xy", "action": "remove_placeholder", "span_id": "unit_unknown:Y" }),
+    )?;
+    exec(&mut driver.state_mut().app, "graph.setAxes", json!({ "sheet_id": "gs-xy", "y_axis": { "title": "Response (nM)" } }))?;
+    exec(&mut driver.state_mut().app, "sheet.rename", json!({ "sheet_id": "gs-xy", "title": "Renamed Live Figure" }))?;
+    sync_app_to_driver(&mut driver);
+    driver.run_settled();
+
+    let sync_btn = driver.frame_meta().find_by_widget_id("inspector.graph.caption.sync").expect("sync button");
+    ensure(sync_btn.label == "Update from data", format!("expected plain Update from data label, got {}", sync_btn.label))?;
+    let add_btn = driver.frame_meta().find_by_widget_id("inspector.graph.caption.add_prose").expect("add prose button");
+    ensure(!add_btn.enabled && add_btn.disabled_reason.is_some(), "blank author note button must be disabled with reason")?;
+    ensure(has_widget(&driver, "inspector.graph.caption.edit_prose.0"), "expected inline TextEdit for author prose span")?;
+    for entry in driver.frame_meta().entries.iter().filter(|e| e.widget_id.starts_with("inspector.graph.caption.span.")) {
+        ensure(
+            !entry.label.contains("group_count:") && !entry.label.contains("unit_unknown:"),
+            format!("raw clause ID leaked into inspector label: {}", entry.label),
+        )?;
+    }
+    let stale_linked = driver
+        .frame_meta()
+        .entries
+        .iter()
+        .find(|e| e.widget_id.starts_with("inspector.graph.caption.span.") && e.label.contains("Renamed Live Figure"))
+        .expect("stale linked figure title span");
+    ensure(
+        stale_linked.label.contains("[Needs update]") && !stale_linked.label.contains("[Linked]"),
+        format!("stale linked clause must not display [Linked]: {}", stale_linked.label),
+    )?;
     Ok(())
 }
