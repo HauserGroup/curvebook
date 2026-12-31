@@ -42,6 +42,7 @@ struct CatSlotDraw<'a> {
     box_w: f64,
     y_axis: &'a SegmentedAxis,
     legacy_v1: bool,
+    declared_ratio: bool,
     style: &'a crate::ResolvedFigureStyle,
 }
 
@@ -132,7 +133,7 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
     match draw.gdo {
         GraphicalDataObject::BarWithReplicates { border_color, border_width_pt, replicate_overlay, .. } => {
             if let Some(center_y) = slot.center_opt {
-                let base_data = crate::xy::resolve_bar_baseline(y_axis);
+                let base_data = crate::xy::resolve_quantity_baseline(y_axis, draw.declared_ratio);
                 let first_dom_min = y_axis.segments.first().map(|seg| (crate::xy::is_log_like(seg.scale), seg.domain_min.min(seg.domain_max)));
                 if first_dom_min.is_some_and(|(is_log, dom_min)| (is_log || base_data > 0.0) && center_y < dom_min) {
                     scene.warnings.push(ChartWarning::new(
@@ -510,9 +511,11 @@ pub(super) fn compile_categorical_summary(
         draw_empty_open_frame(scene);
         return Ok(());
     }
+    let declared_ratio = crate::xy::sheet_declares_ratio(doc, sheet_id);
     if matches!(gdo, GraphicalDataObject::BarWithReplicates { .. }) && !is_log_y {
-        data_lo = data_lo.min(0.0);
-        data_hi = data_hi.max(0.0);
+        let anchor = if declared_ratio { 1.0 } else { 0.0 };
+        data_lo = data_lo.min(anchor);
+        data_hi = data_hi.max(anchor);
     }
 
     let resolved_cld = resolve_categorical_cld_overlay(graph, doc, &levels, &slots, &mut scene.warnings);
@@ -525,7 +528,8 @@ pub(super) fn compile_categorical_summary(
         let pad_base = if raw_span > 0.0 { raw_span } else { data_hi.abs().max(1.0) };
         let y_pad = pad_base * 0.12;
         let y_hi_pad = if resolved_cld.is_some() { pad_base * 0.18 } else { y_pad };
-        (data_lo - if matches!(gdo, GraphicalDataObject::BarWithReplicates { .. }) && data_lo >= 0.0 { 0.0 } else { y_pad }, data_hi + y_hi_pad)
+        let anchor = if declared_ratio { 1.0 } else { 0.0 };
+        (data_lo - if matches!(gdo, GraphicalDataObject::BarWithReplicates { .. }) && data_lo >= anchor { 0.0 } else { y_pad }, data_hi + y_hi_pad)
     };
     let x_cats: Vec<(f64, String)> = levels.iter().enumerate().map(|(i, l)| ((i as f64) + 0.5, l.clone())).collect();
     let (x_axis, y_axis, _) = layout_and_render_segmented_chrome(
@@ -596,6 +600,7 @@ pub(super) fn compile_categorical_summary(
                 box_w,
                 y_axis: &y_axis,
                 legacy_v1: matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1),
+                declared_ratio,
                 style: &style,
             },
         );

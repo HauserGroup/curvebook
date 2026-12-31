@@ -303,6 +303,7 @@ pub(super) fn render_before_after_connectors_oriented(
 pub(super) struct ItemRenderFlags {
     pub(super) is_horizontal: bool,
     pub(super) legacy_v1: bool,
+    pub(super) declared_ratio: bool,
     pub(super) style: crate::ResolvedFigureStyle,
 }
 
@@ -343,7 +344,7 @@ fn render_bar_item_oriented(
     stacks: &mut StackAccum,
     flags: ItemRenderFlags,
 ) -> Option<f64> {
-    let ItemRenderFlags { is_horizontal, legacy_v1, style } = flags;
+    let ItemRenderFlags { is_horizontal, legacy_v1, declared_ratio, style } = flags;
     let GraphicalDataObject::BarWithReplicates { summary, fill_color, border_color, border_width_pt, replicate_overlay } = item.gdo else {
         return None;
     };
@@ -366,16 +367,12 @@ fn render_bar_item_oriented(
             (0.0, center)
         }
     } else {
-        let b = if val_axis.segments.iter().any(|s| is_log_like(s.scale)) {
-            if center <= 0.0 {
-                scene.warnings.push(ChartWarning::new("non_positive_on_log_axis", format!("bar value {center} omitted on log axis")));
-                return None;
-            }
-            crate::xy::resolve_bar_baseline(val_axis)
-        } else {
-            crate::xy::resolve_bar_baseline(val_axis)
-        };
-        (b, center)
+        let is_log = val_axis.segments.iter().any(|s| is_log_like(s.scale));
+        if is_log && center <= 0.0 {
+            scene.warnings.push(ChartWarning::new("non_positive_on_log_axis", format!("bar value {center} omitted on log axis")));
+            return None;
+        }
+        (crate::xy::resolve_quantity_baseline(val_axis, declared_ratio), center)
     };
 
     let (_, tip_pv, tip_clipped) = val_axis.map_clamped_to_nearest(tip_data);
@@ -483,7 +480,7 @@ fn render_aligned_dot_item_oriented(
     val_axis: &SegmentedAxis,
     flags: ItemRenderFlags,
 ) -> Option<f64> {
-    let ItemRenderFlags { is_horizontal, legacy_v1, style } = flags;
+    let ItemRenderFlags { is_horizontal, legacy_v1, style, .. } = flags;
     let (summary, raw_marker, show_crossbar) = match &item.gdo {
         GraphicalDataObject::AlignedDotPlot { summary, marker, show_crossbar } => (*summary, *marker, *show_crossbar),
         GraphicalDataObject::ScatterAndLine { marker, .. } => {

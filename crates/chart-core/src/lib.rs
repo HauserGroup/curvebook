@@ -548,6 +548,7 @@ where
     }
 
     advisory::append_advisory_warnings(graph, doc, &mut scene);
+    advisory::append_display_omission_warnings(&mut scene);
 
     let style = resolve_figure_style(doc, &graph.spec);
     if !graph.spec.title.trim().is_empty() {

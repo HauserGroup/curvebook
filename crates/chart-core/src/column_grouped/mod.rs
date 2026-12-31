@@ -573,7 +573,12 @@ pub fn compile_column_or_grouped_graph_with_typography(
         prepare_superimposed_items(&mut items);
     }
 
-    let include_zero = items.iter().any(|it| matches!(it.gdo, GraphicalDataObject::BarWithReplicates { .. }));
+    let has_bar = items.iter().any(|it| matches!(it.gdo, GraphicalDataObject::BarWithReplicates { .. }));
+    let declared_ratio = crate::xy::sheet_declares_ratio(doc, &graph.spec.primary_source_sheet_id);
+    if has_bar && declared_ratio {
+        val_vals.push(1.0);
+    }
+    let include_zero = has_bar && !declared_ratio;
     let headroom = if is_horizontal {
         if active_bracket_est > 0 || resolved_cld.is_some() { 0.14 } else { 0.05 }
     } else {
@@ -643,7 +648,7 @@ pub fn compile_column_or_grouped_graph_with_typography(
         &override_idx,
         &mut items,
         ConnectorAxes { x: cat_axis, y: val_axis, y2: y2_axis.as_ref() },
-        ItemRenderFlags { is_horizontal, legacy_v1: item_legacy_v1, style },
+        ItemRenderFlags { is_horizontal, legacy_v1: item_legacy_v1, declared_ratio, style },
         &mut bounds,
     );
 

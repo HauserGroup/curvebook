@@ -14,7 +14,7 @@ use curvebook_math::AxisScale;
 use curvebook_palette::{ColorRamp, ColormapKind, MarkerFillMode, PaletteId};
 
 use crate::resolve_data_sheet_or_upstream;
-use crate::scene::{ChartScene, ChartWarning};
+use crate::scene::{ChartScene, ChartWarning, DisplayLayerKind, DisplayOmissionReason};
 
 /// Advisory code: more than 8 colour-coded categories or exceeding the active palette's distinct count (`F5.10`).
 pub const ADVISORY_TOO_MANY_COLORS: &str = "advisory_too_many_colors";
@@ -32,9 +32,21 @@ pub const ADVISORY_ONE_SIDED_DIVERGING: &str = "advisory_one_sided_diverging";
 pub const ADVISORY_SMALL_N_BOXPLOT: &str = "advisory_small_n_boxplot";
 /// Advisory code: bar chart on a nonlinear or broken value axis (`F4.4`, `F5.10`).
 pub const ADVISORY_BAR_NONLINEAR_OR_BROKEN_AXIS: &str = "advisory_bar_nonlinear_or_broken_axis";
+/// Advisory code: magnitude bar or filled-area plot hides its quantity baseline (`0` for amounts,
+/// `1` for declared ratios) or uses a logarithmic axis without ratio semantics (`R38.10`, `VPD4`).
+pub const ADVISORY_HIDDEN_BAR_BASELINE: &str = "advisory_hidden_bar_baseline";
 
-/// Evaluate all 8 `F5.10` figure-design advisory checks for `graph` and append any non-dismissed
-/// advisory warnings to `scene.warnings`.
+/// Non-dismissible factual warning code: observations omitted as non-positive on a logarithmic axis (`R38.4`, `R38.10`).
+pub const WARNING_DISPLAY_OMISSION_NON_POSITIVE_LOG: &str = "display_omission_non_positive_log";
+/// Non-dismissible factual warning code: observations omitted outside another nonlinear axis domain (`R38.4`, `R38.10`).
+pub const WARNING_DISPLAY_OMISSION_OUT_OF_DOMAIN: &str = "display_omission_out_of_domain";
+/// Non-dismissible factual warning code: observations falling inside a broken-axis gap (`R38.4`, `R38.10`).
+pub const WARNING_DISPLAY_OMISSION_AXIS_BREAK: &str = "display_omission_axis_break";
+/// Non-dismissible factual warning code: finite in-domain observations clipped outside manual axis bounds (`R38.4`, `R38.10`).
+pub const WARNING_DISPLAY_OMISSION_FRAME_CLIPPED: &str = "display_omission_frame_clipped";
+
+/// Evaluate all `F5.10` / `VPD4` figure-design advisory checks for `graph` and append any
+/// non-dismissed advisory warnings to `scene.warnings`.
 #[doc(hidden)]
 pub fn append_advisory_warnings(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) {
     let spec = &graph.spec;
@@ -80,6 +92,102 @@ pub fn append_advisory_warnings(graph: &GraphSheet, doc: &ProjectDocument, scene
     {
         scene.warnings.push(w);
     }
+    if !is_dismissed(ADVISORY_HIDDEN_BAR_BASELINE)
+        && let Some(w) = check_hidden_bar_baseline(spec, doc)
+    {
+        scene.warnings.push(w);
+    }
+}
+
+/// Derive deduplicated, non-dismissible factual omission warnings from `scene.display_accounting`
+/// (`R38.4`, `R38.10`).
+///
+/// Clears any prior `display_omission_*` warnings before appending so repeated passes never
+/// produce duplicates. Never consults `GraphSpec::dismissed_advisories`.
+#[doc(hidden)]
+pub fn append_display_omission_warnings(scene: &mut ChartScene) {
+    scene.warnings.retain(|w| {
+        !matches!(
+            w.code.as_str(),
+            WARNING_DISPLAY_OMISSION_NON_POSITIVE_LOG
+                | WARNING_DISPLAY_OMISSION_OUT_OF_DOMAIN
+                | WARNING_DISPLAY_OMISSION_AXIS_BREAK
+                | WARNING_DISPLAY_OMISSION_FRAME_CLIPPED
+        )
+    });
+
+    let mut log_active = 0_usize;
+    let mut log_excl = 0_usize;
+    let mut zero_active = 0_usize;
+    let mut zero_excl = 0_usize;
+    let mut domain_active = 0_usize;
+    let mut domain_excl = 0_usize;
+    let mut break_active = 0_usize;
+    let mut break_excl = 0_usize;
+    let mut clip_active = 0_usize;
+    let mut clip_excl = 0_usize;
+
+    for entry in &scene.display_accounting {
+        let log_n = entry.omitted_count(DisplayOmissionReason::NonPositiveOnLogAxis);
+        let domain_n = entry.omitted_count(DisplayOmissionReason::OutOfScaleDomain);
+        let break_n = entry.omitted_count(DisplayOmissionReason::AxisBreakGap);
+        let clip_n = entry.omitted_count(DisplayOmissionReason::FrameClipped);
+        match entry.layer {
+            DisplayLayerKind::ActivePoints => {
+                log_active = log_active.saturating_add(log_n);
+                zero_active = zero_active.saturating_add(entry.zero_on_log_count);
+                domain_active = domain_active.saturating_add(domain_n);
+                break_active = break_active.saturating_add(break_n);
+                clip_active = clip_active.saturating_add(clip_n);
+            }
+            DisplayLayerKind::ExcludedPoints => {
+                log_excl = log_excl.saturating_add(log_n);
+                zero_excl = zero_excl.saturating_add(entry.zero_on_log_count);
+                domain_excl = domain_excl.saturating_add(domain_n);
+                break_excl = break_excl.saturating_add(break_n);
+                clip_excl = clip_excl.saturating_add(clip_n);
+            }
+        }
+    }
+
+    let push_omission = |warnings: &mut Vec<ChartWarning>, code: &str, active: usize, excl: usize, detail: &str, extra: Option<String>| {
+        if active == 0 && excl == 0 {
+            return;
+        }
+        let mut parts = Vec::with_capacity(2);
+        if active > 0 {
+            parts.push(format!("{active} active point(s)"));
+        }
+        if excl > 0 {
+            parts.push(format!("{excl} excluded point(s)"));
+        }
+        let msg = match extra {
+            Some(note) => format!("{} {detail} ({note})", parts.join(" and ")),
+            None => format!("{} {detail}", parts.join(" and ")),
+        };
+        warnings.push(ChartWarning::new(code, msg));
+    };
+
+    let zero_total = zero_active.saturating_add(zero_excl);
+    let log_extra = (zero_total > 0).then(|| format!("{zero_total} exact zero"));
+    push_omission(
+        &mut scene.warnings,
+        WARNING_DISPLAY_OMISSION_NON_POSITIVE_LOG,
+        log_active,
+        log_excl,
+        "omitted as non-positive on logarithmic axis",
+        log_extra,
+    );
+    push_omission(
+        &mut scene.warnings,
+        WARNING_DISPLAY_OMISSION_OUT_OF_DOMAIN,
+        domain_active,
+        domain_excl,
+        "omitted outside nonlinear axis domain",
+        None,
+    );
+    push_omission(&mut scene.warnings, WARNING_DISPLAY_OMISSION_AXIS_BREAK, break_active, break_excl, "omitted inside broken-axis gap", None);
+    push_omission(&mut scene.warnings, WARNING_DISPLAY_OMISSION_FRAME_CLIPPED, clip_active, clip_excl, "clipped outside manual axis frame", None);
 }
 
 /// 1. `> 8` colour-coded categories or exceeding active palette's distinct count (Wong, 2010a).
@@ -702,6 +810,97 @@ fn check_bar_nonlinear_or_broken_axis(spec: &GraphSpec) -> Option<ChartWarning> 
         ADVISORY_BAR_NONLINEAR_OR_BROKEN_AXIS,
         format!("Bar chart uses a {detail} value axis, distorting visual bar-length ratios"),
         "Use a linear, unbroken value axis for bars or switch to markers/dot plots.",
+    ))
+}
+
+/// 9. Magnitude bar or filled-area plot whose axis hides its quantity baseline (`0` for amounts,
+///    `1` for declared ratios) or uses a log axis without ratio semantics (`R38.10`, `VPD4`).
+fn check_hidden_bar_baseline(spec: &GraphSpec, doc: &ProjectDocument) -> Option<ChartWarning> {
+    let is_bar_or_area = |s: &curvebook_doc::SeriesSpec| {
+        s.show_raw_data
+            && matches!(s.gdo, GraphicalDataObject::BarWithReplicates { .. } | GraphicalDataObject::ScatterAndLine { area_fill: Some(_), .. })
+    };
+    let primary_declared_ratio = crate::xy::sheet_declares_ratio(doc, &spec.primary_source_sheet_id);
+
+    let (check_primary, check_y2, has_area) = match spec.kind {
+        GraphKind::Contingency | GraphKind::Histogram => (true, false, false),
+        GraphKind::MultipleVariables => {
+            let is_mv_bar = spec.multivariate.as_ref().is_some_and(|mv| {
+                matches!(mv.plot_mode, MultivariatePlotMode::CategoricalSummary { gdo: GraphicalDataObject::BarWithReplicates { .. }, .. })
+            });
+            (is_mv_bar, false, false)
+        }
+        GraphKind::Column | GraphKind::Grouped | GraphKind::Xy => {
+            let prim = spec.series.iter().any(|s| !s.bind_to_right_y2 && is_bar_or_area(s));
+            let y2 = matches!(spec.orientation, CartesianOrientation::Vertical)
+                && spec.y2_axis.is_some()
+                && spec.series.iter().any(|s| s.bind_to_right_y2 && is_bar_or_area(s));
+            let area = spec.series.iter().any(|s| s.show_raw_data && matches!(s.gdo, GraphicalDataObject::ScatterAndLine { area_fill: Some(_), .. }));
+            (prim, y2, area)
+        }
+        GraphKind::Survival | GraphKind::PartsOfWhole | GraphKind::Diagnostic(_) => (false, false, false),
+    };
+    if !check_primary && !check_y2 {
+        return None;
+    }
+
+    let axis_baseline_issue = |axis: &AxisSpec, declared_ratio: bool| -> Option<(f64, bool)> {
+        if axis.segments.is_empty() {
+            return None;
+        }
+        let anchor = if declared_ratio { 1.0 } else { 0.0 };
+        let is_log = axis.segments.iter().any(|seg| crate::xy::is_log_like(seg.scale));
+        if is_log {
+            if !declared_ratio {
+                return Some((0.0, true));
+            }
+            let hides_one = axis
+                .segments
+                .iter()
+                .all(|seg| seg.min.is_some_and(|lo| lo.is_finite() && lo > 1.0) || seg.max.is_some_and(|hi| hi.is_finite() && hi < 1.0));
+            return hides_one.then_some((1.0, false));
+        }
+        let hides_anchor = axis
+            .segments
+            .iter()
+            .all(|seg| seg.min.is_some_and(|lo| lo.is_finite() && lo > anchor) || seg.max.is_some_and(|hi| hi.is_finite() && hi < anchor));
+        hides_anchor.then_some((anchor, false))
+    };
+
+    let primary_axis = match spec.orientation {
+        CartesianOrientation::Vertical => &spec.y_axis,
+        CartesianOrientation::Horizontal => &spec.x_axis,
+    };
+    let prim_ratio = match spec.kind {
+        GraphKind::Xy => {
+            spec.series.iter().filter(|s| !s.bind_to_right_y2 && is_bar_or_area(s)).all(|s| crate::xy::sheet_declares_ratio(doc, &s.source_sheet_id))
+        }
+        _ => primary_declared_ratio,
+    };
+    let issue = if check_primary { axis_baseline_issue(primary_axis, prim_ratio) } else { None }.or_else(|| {
+        if !check_y2 {
+            return None;
+        }
+        let y2 = spec.y2_axis.as_ref()?;
+        let y2_ratio =
+            spec.series.iter().filter(|s| s.bind_to_right_y2 && is_bar_or_area(s)).all(|s| crate::xy::sheet_declares_ratio(doc, &s.source_sheet_id));
+        axis_baseline_issue(y2, y2_ratio)
+    });
+
+    let (baseline, log_without_ratio) = issue?;
+    let subject = if has_area { "Magnitude bar/area plot" } else { "Magnitude bar chart" };
+    if log_without_ratio {
+        return Some(ChartWarning::advisory(
+            ADVISORY_HIDDEN_BAR_BASELINE,
+            format!("{subject} uses a logarithmic axis without declared ratio semantics, hiding baseline 0"),
+            "Use individual dot or strip plots for log-scale amounts, declare a fold-change/reference ratio basis (baseline 1), or use a linear axis starting at 0.",
+        ));
+    }
+    let baseline_label = if baseline == 1.0 { "1 (ratio baseline)" } else { "0" };
+    Some(ChartWarning::advisory(
+        ADVISORY_HIDDEN_BAR_BASELINE,
+        format!("{subject} manual axis range hides baseline {baseline_label}; the chosen axis limits are preserved"),
+        format!("Include baseline {baseline_label} for length comparisons, or switch to dot/strip plots to display values on the truncated range."),
     ))
 }
 

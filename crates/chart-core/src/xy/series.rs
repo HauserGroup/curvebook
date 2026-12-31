@@ -50,6 +50,7 @@ struct ExtractedXySeries {
     has_x_err: bool,
     has_y_err: bool,
     summarizes_replicates_unit: &'static str,
+    declared_ratio: bool,
     label: String,
     default_color: Rgba8,
     fitted_overlay: Option<FittedOverlayData>,
@@ -138,14 +139,42 @@ pub fn compile_xy_graph_with_options_and_typography(
     );
     let fit_summary_w =
         crate::fit_summary::reserved_adjacent_fit_summary_width_pt(graph, doc, scene.width_pt, has_y2, &options.fit_summary, typography);
-    let (x_vals, y_vals, y2_vals) = collect_xy_domain_values(&graph.spec, &extracted);
-    let has_bar_y =
-        graph.spec.series.iter().any(|s| !s.bind_to_right_y2 && s.show_raw_data && matches!(s.gdo, GraphicalDataObject::BarWithReplicates { .. }));
-    let has_bar_y2 =
-        graph.spec.series.iter().any(|s| s.bind_to_right_y2 && s.show_raw_data && matches!(s.gdo, GraphicalDataObject::BarWithReplicates { .. }));
+    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let (x_vals, mut y_vals, mut y2_vals) = collect_xy_domain_values(&graph.spec, &extracted);
+    let mut has_bar_y = false;
+    let mut has_bar_y2 = false;
+    for s in &graph.spec.series {
+        if !s.show_raw_data {
+            continue;
+        }
+        let ratio = crate::xy::sheet_declares_ratio(doc, &s.source_sheet_id);
+        let anchor_opt = match &s.gdo {
+            GraphicalDataObject::BarWithReplicates { .. } => Some(if ratio { 1.0 } else { 0.0 }),
+            GraphicalDataObject::ScatterAndLine { area_fill: Some(af), .. } if !legacy_v1 => {
+                if af.baseline_y == 0.0 {
+                    Some(if ratio { 1.0 } else { 0.0 })
+                } else {
+                    af.baseline_y.is_finite().then_some(af.baseline_y)
+                }
+            }
+            _ => None,
+        };
+        if let Some(anchor) = anchor_opt {
+            if anchor == 0.0 {
+                if s.bind_to_right_y2 {
+                    has_bar_y2 = true;
+                } else {
+                    has_bar_y = true;
+                }
+            } else if s.bind_to_right_y2 {
+                y2_vals.push(anchor);
+            } else {
+                y_vals.push(anchor);
+            }
+        }
+    }
     let y_headroom = crate::scales::DEFAULT_AUTORANGE_HEADROOM.default_xy_top_headroom_frac;
 
-    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, 0.0);
     let y_preview_axis = SegmentedAxis::build_with_legacy_v1_mode(
         &graph.spec.y_axis,
@@ -666,6 +695,7 @@ fn extract_all_xy_series(graph: &GraphSheet, doc: &ProjectDocument, warnings: &m
         } else {
             None
         };
+        let declared_ratio = crate::xy::sheet_declares_ratio(doc, &sheet_id);
         out.push(ExtractedXySeries {
             series_index: idx,
             sheet_id,
@@ -678,6 +708,7 @@ fn extract_all_xy_series(graph: &GraphSheet, doc: &ProjectDocument, warnings: &m
             has_x_err,
             has_y_err,
             summarizes_replicates_unit,
+            declared_ratio,
             label,
             default_color: color,
             fitted_overlay,
@@ -964,22 +995,23 @@ fn emit_xy_area_fill(
 ) {
     let (x_axis, y_axis) = axes;
     let (dx_pt, dy_pt) = offsets;
+    let baseline_y = af.baseline_y;
     let kind = line_opt.map_or(LineConnectionKind::PointToPoint, |l| l.kind);
     let area_cells = build_clipped_xy_area_cell_paths(data_runs, x_axis, y_axis, kind, (dx_pt, dy_pt), clip);
     let mut warned_log_floor = false;
     for (y_seg_idx, cell_clip, top_path) in area_cells {
         let (raw_base_py, base_clipped) = y_axis.segments.get(y_seg_idx).map_or_else(
             || {
-                let (_, p, c) = y_axis.map_clamped_to_nearest(af.baseline_y);
+                let (_, p, c) = y_axis.map_clamped_to_nearest(baseline_y);
                 (p, c)
             },
-            |seg| seg.map_clamped(af.baseline_y),
+            |seg| seg.map_clamped(baseline_y),
         );
-        if base_clipped && !warned_log_floor && y_axis.segments.iter().any(|s| is_log_like(s.scale)) && af.baseline_y <= 0.0 {
+        if base_clipped && !warned_log_floor && y_axis.segments.iter().any(|s| is_log_like(s.scale)) && baseline_y <= 0.0 {
             warned_log_floor = true;
             scene
                 .warnings
-                .push(ChartWarning::new("log_axis_floor_clip", format!("area fill baseline {} clipped to segment floor on log axis", af.baseline_y)));
+                .push(ChartWarning::new("log_axis_floor_clip", format!("area fill baseline {baseline_y} clipped to segment floor on log axis")));
         }
         if let Some(mut poly) = build_area_polygon_from_path(top_path, raw_base_py) {
             if dx_pt != 0.0 || dy_pt != 0.0 {
@@ -1063,6 +1095,7 @@ fn render_xy_series(
     data: &ExtractedXySeries,
     axes: (&SegmentedAxis, &SegmentedAxis),
 ) {
+    let declared_ratio = data.declared_ratio;
     let (x_axis, y_axis) = axes;
     let clip = scene.plot_rect_pt;
     let is_bar = matches!(spec.gdo, GraphicalDataObject::BarWithReplicates { .. });
@@ -1134,12 +1167,19 @@ fn render_xy_series(
     let mut bars_emitted_points = false;
     if is_bar {
         let fill_pattern = crate::hatching::resolve_fill_pattern(spec.fill_pattern, graph_spec.palette, slot_idx, series_count, legacy_v1);
-        bars_emitted_points =
-            render_xy_bars(scene, data, &summary_markers, &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip, legacy_v1, fill_pattern });
+        bars_emitted_points = render_xy_bars(
+            scene,
+            data,
+            &summary_markers,
+            &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip, legacy_v1, declared_ratio, fill_pattern },
+        );
     }
 
     // 3. Area fill under connecting lines
-    if let Some(af) = area_opt {
+    if let Some(mut af) = area_opt {
+        if declared_ratio && af.baseline_y == 0.0 {
+            af.baseline_y = 1.0;
+        }
         emit_xy_area_fill(scene, af, line_opt, &data_runs, (x_axis, y_axis), (dx_pt, dy_pt), clip);
     }
 
@@ -1266,6 +1306,7 @@ struct XyBarRenderCtx<'a> {
     dy_pt: f64,
     clip: RectPt,
     legacy_v1: bool,
+    declared_ratio: bool,
     fill_pattern: curvebook_palette::FillPattern,
 }
 
@@ -1275,7 +1316,7 @@ fn render_xy_bars(
     summary_markers: &[(PointPt, usize, f64, f64)],
     ctx: &XyBarRenderCtx<'_>,
 ) -> bool {
-    let &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip, legacy_v1, fill_pattern } = ctx;
+    let &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip, legacy_v1, declared_ratio, fill_pattern } = ctx;
     let GraphicalDataObject::BarWithReplicates { fill_color, border_color, border_width_pt, replicate_overlay, .. } = spec.gdo else {
         return false;
     };
@@ -1295,7 +1336,7 @@ fn render_xy_bars(
         if min_dx.is_finite() { crate::clamp_f64_safe(min_dx * 0.65, 4.0, 28.0) } else { 14.0 }
     };
 
-    let base_data = crate::xy::resolve_bar_baseline(y_axis);
+    let base_data = crate::xy::resolve_quantity_baseline(y_axis, declared_ratio);
     let border = (border_width_pt.is_finite() && border_width_pt > 0.0).then(|| StrokePaint::solid(border_color, border_width_pt));
 
     for &(pt, row, vx, vy) in summary_markers {
