@@ -1073,10 +1073,13 @@ fn eval_km_at(steps: &[KmPointStep], t: f64, staircase: bool) -> f64 {
     current
 }
 
+#[path = "survival_ci.rs"]
+mod survival_ci;
 #[path = "survival_nar.rs"]
 mod survival_nar;
 
+use survival_ci::draw_km_ci_band;
 use survival_nar::{
-    cohort_nar_rows, cohort_observations_with_coding, draw_km_ci_band, draw_number_at_risk_table, extract_censored_from_nar_rows,
-    extract_km_status_coding, find_by_schedule_time, greenwood_se_series_from_nar, nar_at_time,
+    cohort_nar_rows, cohort_observations_with_coding, draw_number_at_risk_table, extract_censored_from_nar_rows, extract_km_status_coding,
+    find_by_schedule_time, greenwood_se_series_from_nar, nar_at_time,
 };
