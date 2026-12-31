@@ -853,3 +853,41 @@ fn set_calculated_variable_guards_nonempty_entered_data_and_preserves_replay() -
     assert_eq!(mv.variables[1].cells[0].active_number(), Some(15.0));
     Ok(())
 }
+
+#[test]
+fn set_calculated_variable_overwrite_reports_cleared_exclusions_count() -> Result<(), String> {
+    let mut s = Session::new();
+    s.execute(
+        "table.importCsv",
+        json!({
+            "sheet_id": "mv-excl",
+            "archetype": "multiple_variables",
+            "csv": "Dose,Resp\n1,10\n2,20\n3,30\n4,40\n"
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    s.execute(
+        "table.setCells",
+        json!({
+            "sheet_id": "mv-excl",
+            "edits": [
+                { "row": 0, "col": 1, "excluded": true },
+                { "row": 2, "col": 1, "excluded": true }
+            ]
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    let out = s
+        .execute(
+            "table.setCalculatedVariable",
+            json!({
+                "sheet_id": "mv-excl",
+                "col": 1,
+                "formula": "[Dose] * 2",
+                "overwrite_entered": true
+            }),
+        )
+        .map_err(|e| e.to_string())?;
+    assert_eq!(out.payload["cleared_exclusions"], json!(2));
+    Ok(())
+}

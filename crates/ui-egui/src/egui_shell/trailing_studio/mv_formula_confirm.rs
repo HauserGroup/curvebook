@@ -28,6 +28,7 @@ pub struct FormulaOverwriteConfirmState {
     pub new_col_title: String,
     pub formula: String,
     pub entered_cell_count: usize,
+    pub excluded_cell_count: usize,
     pub close_formula_bar_on_commit: bool,
 }
 
@@ -56,6 +57,7 @@ pub fn check_formula_overwrite_target(
         return None;
     }
     let entered_cell_count = var.cells.iter().filter(|c| c.has_entry()).count();
+    let excluded_cell_count = var.cells.iter().filter(|c| c.excluded).count();
     if entered_cell_count == 0 {
         return None;
     }
@@ -68,6 +70,7 @@ pub fn check_formula_overwrite_target(
         new_col_title,
         formula: formula.trim().to_owned(),
         entered_cell_count,
+        excluded_cell_count,
         close_formula_bar_on_commit,
     })
 }
@@ -105,33 +108,40 @@ pub(super) fn render_mv_variable_insertion_list(
 
     ui.add_space(tokens.metrics.space_xs);
     let var_filter_id = ui.make_persistent_id("inspector.mv.var_filter");
-    let var_filter_hint = "Search variables...";
+    let var_filter_hint = tr(locale, "mv.panel.search_vars");
     let var_filter_disabled = effective_disabled_reason(ctx_in.enabled, None, locale);
     let enabled = ctx_in.enabled;
-    ui.horizontal(|row| {
-        row.spacing_mut().item_spacing.x = tokens.metrics.space_xs;
-        studio_subheader_with_tooltip(row, tokens, tr(locale, "mv.panel.column_vars"), tr(locale, "tooltip.studio.mv.column_vars"));
-        let filter_w = row.available_width().max(72.0);
-        let mut var_filter_edit = crate::egui_shell::ui_kit::singleline_text_edit(&mut mv_state.var_filter)
-            .id(var_filter_id)
-            .desired_width(filter_w)
-            .hint_text(var_filter_hint);
-        if !ctx_in.enabled {
-            var_filter_edit = var_filter_edit.interactive(false);
-        }
-        let var_filter_resp = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| ui.add(var_filter_edit));
-        var_filter_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, String::from(var_filter_hint)));
-        FormCtx::workspace(row, tokens, meta).record_visible(
-            &var_filter_resp,
-            crate::egui_shell::FrameInspectEntryInput::new("inspector.mv.var_filter", "textbox", var_filter_hint)
-                .value(Some(json!(mv_state.var_filter)))
-                .enabled(ctx_in.enabled)
-                .disabled_reason(var_filter_disabled),
-        );
-    });
+    let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
+    let var_filter_h = tokens.metrics.min_hit_target_pt;
+    let var_filter_top = ui.cursor().top();
+    let var_filter_focused = ui.ctx().memory(|m| m.has_focus(var_filter_id));
+    if !var_filter_focused && (var_filter_top >= vis_clip.bottom() || var_filter_top + var_filter_h <= vis_clip.top()) {
+        ui.allocate_space(Vec2::new(ui.available_width().max(72.0), var_filter_h));
+    } else {
+        ui.horizontal(|row| {
+            row.spacing_mut().item_spacing.x = tokens.metrics.space_xs;
+            studio_subheader_with_tooltip(row, tokens, tr(locale, "mv.panel.column_vars"), tr(locale, "tooltip.studio.mv.column_vars"));
+            let filter_w = row.available_width().max(72.0);
+            let mut var_filter_edit = crate::egui_shell::ui_kit::singleline_text_edit(&mut mv_state.var_filter)
+                .id(var_filter_id)
+                .desired_width(filter_w)
+                .hint_text(var_filter_hint);
+            if !ctx_in.enabled {
+                var_filter_edit = var_filter_edit.interactive(false);
+            }
+            let var_filter_resp = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| ui.add(var_filter_edit));
+            var_filter_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, String::from(var_filter_hint)));
+            FormCtx::workspace(row, tokens, meta).record_visible(
+                &var_filter_resp,
+                crate::egui_shell::FrameInspectEntryInput::new("inspector.mv.var_filter", "textbox", var_filter_hint)
+                    .value(Some(json!(mv_state.var_filter)))
+                    .enabled(ctx_in.enabled)
+                    .disabled_reason(var_filter_disabled),
+            );
+        });
+    }
 
     ui.add_space(tokens.metrics.space_xs);
-    let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
     let var_scroll_h = super::helpers::SECTION_BTN_H + 2.0 * tokens.metrics.space_xs;
     let var_inner_max_w = (ui.available_width() - super::helpers::SCROLL_BAR_RESERVE_PT).max(120.0);
     let var_scroll_top = ui.cursor().top();
@@ -220,7 +230,10 @@ pub fn render_formula_overwrite_confirm_modal(
         mv_state.overwrite_confirm = None;
         return ModalCaptureReport::default();
     };
-    if live_confirm.entered_cell_count != confirm.entered_cell_count || live_confirm.target_title != confirm.target_title {
+    if live_confirm.entered_cell_count != confirm.entered_cell_count
+        || live_confirm.excluded_cell_count != confirm.excluded_cell_count
+        || live_confirm.target_title != confirm.target_title
+    {
         mv_state.overwrite_confirm = Some(live_confirm.clone());
     }
 
@@ -261,6 +274,14 @@ pub fn render_formula_overwrite_confirm_modal(
                 ))
                 .wrap(),
             );
+            if live_confirm.excluded_cell_count > 0 {
+                let excl = live_confirm.excluded_cell_count;
+                let excl_noun = if excl == 1 { "exclusion" } else { "exclusions" };
+                ui.add_space(tokens.metrics.space_xs);
+                ui.add(
+                    egui::Label::new(egui::RichText::new(format!("{excl} {excl_noun} in this column will be cleared.")).color(tokens.warning)).wrap(),
+                );
+            }
             ui.add_space(tokens.metrics.space_sm);
             ui.add(
                 egui::Label::new(format!(

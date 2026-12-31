@@ -702,7 +702,7 @@ fn table_simulate_distributions_and_simulate_transform_validation() {
 fn calculated_column_guards_and_cycle_detection() {
     // 1. Manual edits, clear, paste, and MV-mutation guards.
     let mut s = session_with("Calc Guards", vec![make_mv_calc_sheet("mv-calc"), col_sheet("src-1", "Source", &[("S", &[99.0; 4])])]);
-    ok_cmd(&mut s, "table.setCalculatedVariable", json!({ "sheet_id": "mv-calc", "col": 2, "formula": "=A + B" }));
+    ok_cmd(&mut s, "table.setCalculatedVariable", json!({ "sheet_id": "mv-calc", "col": 2, "formula": "=A + B", "overwrite_entered": true }));
     assert_eq!(mv_table(&s, "mv-calc").variables[2].cells[0].active_number(), Some(11.0));
     assert_sheet_err_matrix(
         &mut s,
@@ -766,7 +766,7 @@ fn calculated_column_guards_and_cycle_detection() {
 
     // 2. Cycle guard runs before mutation.
     let mut sc = session_with("Cycle Guard", vec![make_mv_calc_sheet("mv-cyc")]);
-    ok_cmd(&mut sc, "table.setCalculatedVariable", json!({ "sheet_id": "mv-cyc", "col": 1, "formula": "=A * 2" }));
+    ok_cmd(&mut sc, "table.setCalculatedVariable", json!({ "sheet_id": "mv-cyc", "col": 1, "formula": "=A * 2", "overwrite_entered": true }));
     assert_cmd_err_matrix(
         &mut sc,
         "table.setCalculatedVariable",
@@ -774,7 +774,7 @@ fn calculated_column_guards_and_cycle_detection() {
         &[
             ("self_col", json!({ "sheet_id": "mv-cyc", "col": 2, "formula": "=C + 1" })),
             ("self_new_title", json!({ "sheet_id": "mv-cyc", "title": "LoopCol", "formula": "=LoopCol + 1" })),
-            ("mutual_cycle", json!({ "sheet_id": "mv-cyc", "col": 0, "formula": "=B + 1" })),
+            ("mutual_cycle", json!({ "sheet_id": "mv-cyc", "col": 0, "formula": "=B + 1", "overwrite_entered": true })),
             ("overwrite_self", json!({ "sheet_id": "mv-cyc", "col": 1, "formula": "=B + A" })),
         ],
     );
@@ -831,7 +831,7 @@ fn mv_rename_collision_and_positional_alias_shadowing_rejected() {
             ],
         )],
     );
-    ok_cmd(&mut s2, "table.setCalculatedVariable", json!({ "sheet_id": "mv-alias", "col": 2, "formula": "A * 2" }));
+    ok_cmd(&mut s2, "table.setCalculatedVariable", json!({ "sheet_id": "mv-alias", "col": 2, "formula": "A * 2", "overwrite_entered": true }));
     assert_eq!(mv_col_nums(&s2, "mv-alias", 2), vec![Some(2.0), Some(4.0)]);
     assert_err_matrix(
         &mut s2,
@@ -2754,7 +2754,9 @@ fn engine_audit_regressions_remapping_clone_mv_and_checkpoints() {
     });
     let mut mv_s = Session::from_document(mv_doc);
     assert_eq!(ds(&mv_s, "mv-1").exclusion_notes.len(), 1);
-    ok_cmd(&mut mv_s, "table.setCalculatedVariable", json!({ "sheet_id": "mv-1", "col": 0, "formula": "=1 + 1" }));
+    let cb731_out =
+        ok_cmd(&mut mv_s, "table.setCalculatedVariable", json!({ "sheet_id": "mv-1", "col": 0, "formula": "=1 + 1", "overwrite_entered": true }));
+    assert_eq!(cb731_out.payload["cleared_exclusions"], json!(0));
     assert!(ds(&mv_s, "mv-1").exclusion_notes.is_empty(), "CB-731");
     assert_eq!(ok_cmd(&mut mv_s, "project.createCheckpoint", json!({ "name": "CP1" })).payload["checkpoint_count"], json!(1));
 }

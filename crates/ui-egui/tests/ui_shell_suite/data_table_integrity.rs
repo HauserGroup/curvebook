@@ -711,12 +711,13 @@ fn formula_overwrite_confirm_and_searchable_insertion_workflow() -> TestRes {
     use curvebook_doc::{CellCoord, CellValue, VariableSource};
 
     let mut app = build_integrity_demo_app();
-    // Mark one cell in `Dose` (col 2) excluded with a note to verify Undo restores both value and note.
+    // Mark two cells in `Dose` (col 2) excluded (one with a note) to verify SP5.1 disclosure and Undo restoration.
     exec(
         &mut app,
         "table.excludeCellsWithReason",
         json!({ "sheet_id": "mv-demo", "row": 0, "col": 2, "reason_tag": "outlier", "note": "keep note" }),
     )?;
+    exec(&mut app, "table.excludeCellsWithReason", json!({ "sheet_id": "mv-demo", "row": 1, "col": 2, "reason_tag": "technical" }))?;
     let mut driver = make_commit_driver(app);
     driver.run_settled();
 
@@ -739,6 +740,17 @@ fn formula_overwrite_confirm_and_searchable_insertion_workflow() -> TestRes {
     let create_new_btn = driver.frame_meta().find_by_widget_id("mv.overwrite_confirm.create_new").ok_or("missing create_new")?;
     let overwrite_btn = driver.frame_meta().find_by_widget_id("mv.overwrite_confirm.overwrite").ok_or("missing overwrite")?;
     ensure(create_new_btn.enabled && overwrite_btn.enabled, "modal action buttons must be enabled")?;
+    ensure(
+        driver.state().views.trailing_studio.mv.overwrite_confirm.as_ref().is_some_and(|c| c.excluded_cell_count == 2),
+        "overwrite confirm modal must record 2 excluded cells in Dose",
+    )?;
+    let ak_has_warning = driver.accesskit_tree().is_some_and(|tree| {
+        tree.nodes.iter().any(|(_, node)| {
+            node.label().is_some_and(|l| l.contains("2 exclusions in this column will be cleared."))
+                || node.value().is_some_and(|v| v.contains("2 exclusions in this column will be cleared."))
+        })
+    });
+    ensure(ak_has_warning, "overwrite confirm modal must disclose cleared exclusions count")?;
 
     // 1a. Cancel dismisses modal, keeps draft intact, and leaves `Dose` untouched.
     driver.click_widget_id("mv.overwrite_confirm.cancel")?;

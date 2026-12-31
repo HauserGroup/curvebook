@@ -634,7 +634,7 @@ pub(crate) fn exec_set_calculated_variable(ctx: &mut Ctx<'_>, p: SetCalculatedVa
     let is_replay = ctx.caller == Caller::Replay;
     let cancelled = ctx.cancelled;
 
-    let (id, col_idx, recalc) = mutate_doc_data_sheet_and_recalc_with_evaluated_formulas(ctx, &raw_id, false, |doc, id| {
+    let (id, (col_idx, cleared_exclusions), recalc) = mutate_doc_data_sheet_and_recalc_with_evaluated_formulas(ctx, &raw_id, false, |doc, id| {
         let other_cells = doc.total_allocated_cells()?.saturating_sub(doc.data_sheet(id).map_or(0, |d| d.archetype.allocated_cell_slots()));
         let info_snapshot = doc.data_sheet(id).and_then(|ds| resolve_info_sheet_for_data_sheet(doc, ds)).cloned();
         let (resolved_col_idx, created_new, row_count, cur_slots, old_titles) = {
@@ -718,7 +718,7 @@ pub(crate) fn exec_set_calculated_variable(ctx: &mut Ctx<'_>, p: SetCalculatedVa
             }
             None
         };
-        let col_idx = {
+        let (col_idx, cleared_exclusions) = {
             let ds = require_unfrozen_data_sheet_mut(doc, id)?;
             if !created_new {
                 ensure_range_outside_linked_regions(
@@ -762,16 +762,20 @@ pub(crate) fn exec_set_calculated_variable(ctx: &mut Ctx<'_>, p: SetCalculatedVa
                 return Err(err.into());
             }
             let was_entered = mv.variables.get(col_idx).is_some_and(|v| matches!(v.source, VariableSource::Entered));
+            let mut cleared_exclusions = 0_usize;
             if let Some(var) = mv.variables.get_mut(col_idx) {
                 if was_entered {
                     for cell in &mut var.cells {
+                        if cell.excluded {
+                            cleared_exclusions = cleared_exclusions.saturating_add(1);
+                        }
                         cell.excluded = false;
                     }
                 }
                 var.set_calculated_formula(&p.formula);
             }
             ds.plate_well_origins.retain(|o| o.coord.col != col_idx);
-            col_idx
+            (col_idx, cleared_exclusions)
         };
 
         if let Some(rewrites) = pending_mv_rewrites {
@@ -787,7 +791,7 @@ pub(crate) fn exec_set_calculated_variable(ctx: &mut Ctx<'_>, p: SetCalculatedVa
         if !created_new && p.title.is_some() {
             propagate_mv_variable_renames(doc, id, &old_titles);
         }
-        Ok(col_idx)
+        Ok((col_idx, cleared_exclusions))
     })?;
     Ok(recalc.outcome(
         "table.setCalculatedVariable",
@@ -796,6 +800,7 @@ pub(crate) fn exec_set_calculated_variable(ctx: &mut Ctx<'_>, p: SetCalculatedVa
             "sheet_id": id.as_str(),
             "column": col_idx,
             "formula": formula,
+            "cleared_exclusions": cleared_exclusions,
         }),
     ))
 }
