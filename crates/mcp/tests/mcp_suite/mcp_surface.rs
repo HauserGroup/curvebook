@@ -1221,5 +1221,9 @@ fn doc_inspect_on_graph_exposes_accessible_overview_signed_gap_and_exact_values(
     assert_eq!(inspected["is_empty_view"], json!(false));
     let overview = inspected["accessible_overview"].as_str().expect("accessible_overview");
     assert!(overview.contains("+25 percentage points at 4 nM (60% vs 35%)"), "{overview}");
-    assert_eq!(inspected["exact_values"].as_array().expect("exact_values").len(), 6);
+    assert!(inspected.get("exact_values").is_none(), "compact doc_inspect must omit exact_values: {inspected}");
+
+    let inspected_full =
+        call_ok_json(&mut state, "doc_inspect", json!({ "sheet_id": "g-gap", "include_cells": true })).expect("doc_inspect graph full");
+    assert_eq!(inspected_full["exact_values"].as_array().expect("exact_values").len(), 6);
 }

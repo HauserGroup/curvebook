@@ -339,10 +339,15 @@ pub(crate) fn finalize_non_analysis_sheet_inspect(
                 obj.insert(String::from("kind"), spec_kind);
             }
             if !fetch_detail_cells {
-                obj.remove("spec");
+                for key in ["spec", "exact_values", "exact_values_truncated", "omissions", "signed_comparisons"] {
+                    obj.remove(key);
+                }
             }
             if !full_detail {
-                strip_empty_or_null(obj, &["primary_source_sheet_id", "upstream_dependencies"]);
+                strip_empty_or_null(
+                    obj,
+                    &["primary_source_sheet_id", "upstream_dependencies", "empty_view_reason", "comparison_unavailable_reason", "caption"],
+                );
             }
         }
         "layouts" => {
@@ -383,7 +388,25 @@ pub(crate) fn normalize_live_non_analysis_sheet_resource(val: &mut Value, uri: &
             }
         }
         "graphs" => {
-            for key in ["kind", "spec_kind", "primary_source_sheet_id", "series_count", "annotations_count", "comparisons_count", "series_summary"] {
+            for key in [
+                "kind",
+                "spec_kind",
+                "primary_source_sheet_id",
+                "series_count",
+                "annotations_count",
+                "comparisons_count",
+                "series_summary",
+                "accessible_overview",
+                "caption",
+                "is_empty_view",
+                "empty_view_reason",
+                "units",
+                "omissions",
+                "signed_comparisons",
+                "comparison_unavailable_reason",
+                "exact_values",
+                "exact_values_truncated",
+            ] {
                 obj.remove(key);
             }
         }
