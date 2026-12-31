@@ -927,7 +927,7 @@ macro_rules! with_core_engine_commands {
                     label: "Set Study Design",
                     menu_path: "Change/Study Design",
                     summary: "Set or clear optional reusable study-role and quantity declarations on a data table without rewriting existing analyses.",
-                    beginner: "Bind allocation, block, parent, replication unit, quantity, reference, and normalization to stable sources for new analyses.",
+                    beginner: "Bind allocation (used by new analyses), plus block, parent, replication unit, quantity, reference, and normalization (recorded only for now).",
                     effects: Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT),
                     enabled: helpers::has_data_sheet,
                 },

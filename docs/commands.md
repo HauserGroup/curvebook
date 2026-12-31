@@ -613,7 +613,7 @@ Registered commands: 154
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
 - **Menu:** `Change/Study Design`
 - **Summary:** Set or clear optional reusable study-role and quantity declarations on a data table without rewriting existing analyses.
-- **Beginner note:** Bind allocation, block, parent, replication unit, quantity, reference, and normalization to stable sources for new analyses.
+- **Beginner note:** Bind allocation (used by new analyses), plus block, parent, replication unit, quantity, reference, and normalization (recorded only for now).
 - **Parameters:** `sheet_id*` (string), `study_design` (any, default `null`)
 
 ### `table.setSubcolumnMode` — Set Subcolumn Mode
