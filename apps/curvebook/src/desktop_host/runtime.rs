@@ -1085,19 +1085,7 @@ impl DesktopHostRuntime {
             staged_entries.push((file_name, csv_text.as_bytes().to_vec()));
         }
         let report = write_staged_export_batch_in_dir(&confined_dir, &staged_entries)?;
-        let count = report.exported_files.len();
-        let mut payload = json!({
-            "path": dir.to_string_lossy(),
-            "exported_files": report.exported_files,
-            "count": count,
-            "leftover_files": report.leftover_files,
-        });
-        table_warnings.extend(report.leftover_files);
-        if !table_warnings.is_empty()
-            && let Some(obj) = payload.as_object_mut()
-        {
-            obj.insert(String::from("warnings"), json!(table_warnings));
-        }
+        let payload = PendingAllTablesExport::completed_payload(&dir, report.exported_files, report.leftover_files, table_warnings);
         Ok(DesktopEventOutcome::command(window_id, format!("native_file_dialog.completed:{COMMAND_ID}"), COMMAND_ID, Some(payload)))
     }
 

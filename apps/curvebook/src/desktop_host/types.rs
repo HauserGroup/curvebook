@@ -450,6 +450,28 @@ impl PendingAllTablesExport {
             Some(other) => Err(format!("unknown `excluded_mode` `{other}`; expected `marked`, `blank`, or `plain_value`")),
         }
     }
+
+    pub(super) fn completed_payload(
+        dir: &std::path::Path,
+        exported_files: Vec<String>,
+        leftover_files: Vec<String>,
+        mut table_warnings: Vec<String>,
+    ) -> serde_json::Value {
+        let count = exported_files.len();
+        table_warnings.extend(leftover_files.iter().cloned());
+        let mut payload = serde_json::json!({
+            "path": dir.to_string_lossy(),
+            "exported_files": exported_files,
+            "count": count,
+            "leftover_files": leftover_files,
+        });
+        if !table_warnings.is_empty()
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert(String::from("warnings"), serde_json::json!(table_warnings));
+        }
+        payload
+    }
 }
 
 /// How Export All Data Tables treats a planned file name that already exists in the folder.
