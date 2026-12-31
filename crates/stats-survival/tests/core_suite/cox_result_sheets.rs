@@ -422,9 +422,9 @@ fn cox_non_nested_omits_lrt_single_event_schoenfeld_is_nan_and_km_hr_names_group
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
+            reference_group: None,
             compute_rmst: false,
             rmst_horizon: None,
-            reference_group: None,
         }),
     )
     .unwrap();
@@ -531,6 +531,7 @@ fn survival_adapters_omit_and_account_for_negative_and_blank_times_while_direct_
                 mv_group_columns: Vec::new(),
                 compute_rmst: false,
                 rmst_horizon: None,
+                reference_group: None,
             }),
         )
         .unwrap()
@@ -623,6 +624,7 @@ fn survival_adapters_omit_and_account_for_negative_and_blank_times_while_direct_
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
+            reference_group: None,
             compute_rmst: false,
             rmst_horizon: None,
         }),
@@ -714,6 +716,7 @@ fn survival_strict_default_status_rejects_unknown_and_reports_per_group_negative
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
+            reference_group: None,
             compute_rmst: false,
             rmst_horizon: None,
         }),
