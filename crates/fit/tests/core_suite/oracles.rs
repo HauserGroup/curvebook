@@ -1146,7 +1146,7 @@ fn r46_6_inverse_interpolation_calibration_vs_mean_response_and_deming_note() {
 
     let lin_res = exec_lin(&sheet, LinearRegressionSpec { interpolate_unknowns: true, ..Default::default() });
     let lin_tab = find_tab(&lin_res, "linear_interpolated");
-    assert_eq!(lin_tab.column_headers, vec!["Input", "Interpolated", "Mean-Response CI", "Calibration / Prediction Interval"]);
+    assert_eq!(lin_tab.column_headers, vec!["Input", "Interpolated", "Mean-Response CI", "Calibration / Prediction Interval", "Direction"]);
     let (l_cl, l_ch) = unwrap_ci_cell(&lin_tab.rows[0][2], "lin CI");
     let (l_pl, l_ph) = unwrap_ci_cell(&lin_tab.rows[0][3], "lin PI");
     linear_fieller_oracles().assert_case(
@@ -1387,11 +1387,14 @@ fn linear_and_replicate_interpolation_carry_row_titles_through_reorder_duplicate
     let lin_a = exec_lin(&make_linear(false), LinearRegressionSpec { interpolate_unknowns: true, ..Default::default() });
     let tab_a = find_tab(&lin_a, "linear_interpolated");
     assert_eq!(tab_a.column_headers[0], "Sample / Row Title");
+    assert_eq!(tab_a.column_headers[5], "Direction");
     assert_eq!(tab_a.rows.len(), 4);
     assert_eq!(tab_a.rows[0][0], ResultCell::Text(String::from("First")));
+    assert_eq!(tab_a.rows[0][5], ResultCell::Text(String::from("X from Y")));
     assert_eq!(tab_a.rows[1][0], ResultCell::Text(String::from("Dup [row 8]")));
     assert_eq!(tab_a.rows[2][0], ResultCell::Text(String::from("Dup [row 9]")));
     assert_eq!(tab_a.rows[3][0], ResultCell::Text(String::from("Forward X")));
+    assert_eq!(tab_a.rows[3][5], ResultCell::Text(String::from("Y from X")));
 
     let lin_b = exec_lin(&make_linear(true), LinearRegressionSpec { interpolate_unknowns: true, ..Default::default() });
     let tab_b = find_tab(&lin_b, "linear_interpolated");

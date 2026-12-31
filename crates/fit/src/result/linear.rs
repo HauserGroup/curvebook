@@ -309,11 +309,11 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
     if lin_spec.interpolate_unknowns {
         let all_rows = fits.iter().flat_map(|(_, _, _, xm, ym)| xm.iter().chain(ym.iter()).map(|m| m.row));
         let (has_titles, dup_titles) = super::interp_labels::title_stats(source_row_titles, all_rows);
-        let mut headers = Vec::with_capacity(5);
+        let mut headers = Vec::with_capacity(6);
         if has_titles {
             headers.push("Sample / Row Title");
         }
-        headers.extend(["Input", "Interpolated", "Mean-Response CI", "Calibration / Prediction Interval"]);
+        headers.extend(["Input", "Interpolated", "Mean-Response CI", "Calibration / Prediction Interval", "Direction"]);
         let mut tab = TabBuilder::new("linear_interpolated", "Interpolated Unknowns", ResultTabKind::InterpolatedUnknowns).headers(headers);
         let mut has_rows = false;
         let to_ci_bound = |v: Option<f64>| match v {
@@ -347,11 +347,11 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
                         linear_ci_cell(f.sy_x, to_ci_bound(item.pred_lower), to_ci_bound(item.pred_upper)),
                     )
                 };
-                let mut cells = Vec::with_capacity(5);
+                let mut cells = Vec::with_capacity(6);
                 if has_titles {
                     cells.push(text_cell(super::interp_labels::title_cell_text(meta.row, source_row_titles, &dup_titles)));
                 }
-                cells.extend([num_cell(item.input_value), est_cell, ci_cell_out, pi_cell_out]);
+                cells.extend([num_cell(item.input_value), est_cell, ci_cell_out, pi_cell_out, text_cell(direction)]);
                 tab.push_row(row_lbl, cells);
                 if failed {
                     tab.push_footnote(format!("{lbl} (row {}, {direction}): interpolation failed (non-finite input or zero slope).", meta.row + 1));
