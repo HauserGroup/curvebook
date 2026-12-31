@@ -142,18 +142,18 @@ impl RocInferenceOmissionReason {
     pub const fn explanation(self) -> &'static str {
         match self {
             Self::ApparentInSampleOptimism => {
-                "Apparent (in-sample) AUC — optimistic on training data; evaluate on independent data for valid inference (Chen et al., 2013). DeLong SE, CI, and AUC = 0.5 P-value are omitted."
+                "Apparent (in-sample) AUC — optimistic on training data; evaluate on independent data for valid inference (Chen et al., 2013). Inferential SE, CI, and AUC = 0.5 P-value are omitted."
             }
             Self::MissingProvenance => {
                 "ROC evaluation provenance was not specified; inferential SE, CI, and AUC = 0.5 P-value are omitted rather than assuming external validation."
             }
             Self::ConstantPredictions => {
-                "Undefined: zero variance in predicted probabilities (constant predictions). DeLong SE, CI, and AUC = 0.5 P-value are omitted."
+                "Undefined: zero variance in predicted probabilities (constant predictions). Inferential SE, CI, and AUC = 0.5 P-value are omitted."
             }
             Self::InsufficientGroupSize => {
-                "DeLong SE, CI, and AUC = 0.5 P-value are omitted because fewer than 2 observations are present in at least one group."
+                "Inferential SE, CI, and AUC = 0.5 P-value are omitted because fewer than 2 observations are present in at least one group."
             }
-            Self::PerfectSeparation => "Perfect separation: nonparametric DeLong variance is zero. DeLong SE, CI, and AUC = 0.5 P-value are omitted.",
+            Self::PerfectSeparation => "Perfect separation: nonparametric variance is zero. Inferential SE, CI, and AUC = 0.5 P-value are omitted.",
         }
     }
 }
