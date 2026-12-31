@@ -9,7 +9,7 @@ use egui::{CornerRadius, Vec2};
 use serde_json::{Map, Value, json};
 
 use crate::egui_shell::trailing_studio::helpers::{
-    SeriesChipSwatch, StudioButtonSpec, StudioSeriesChipSpec, studio_full_button, studio_series_chip, studio_sized_button,
+    SeriesChipSwatch, StudioButtonSpec, StudioSeriesChipSpec, studio_full_button, studio_series_toggle_chip, studio_sized_button,
 };
 use crate::egui_shell::trailing_studio::{TrailingStudioContext, TrailingStudioEguiState};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, rgba8_to_color32};
@@ -19,7 +19,7 @@ use super::super::push_per_series_patches;
 use super::{series_primary_color, series_supports_line};
 
 /// Return the deduplicated, in-bounds series indices targeted by the current selector state.
-fn resolved_target_indices(gs: &GraphSheet, state: &TrailingStudioEguiState) -> Vec<usize> {
+pub(super) fn resolved_target_indices(gs: &GraphSheet, state: &TrailingStudioEguiState) -> Vec<usize> {
     let count = gs.spec.series.len();
     if count == 0 {
         return Vec::new();
@@ -39,7 +39,7 @@ fn resolved_target_indices(gs: &GraphSheet, state: &TrailingStudioEguiState) -> 
     vec![idx]
 }
 
-fn push_subset_series_patch(gs: &GraphSheet, indices: &[usize], mut fields: Map<String, Value>, intents: &mut PendingUiIntents) {
+pub(super) fn push_subset_series_patch(gs: &GraphSheet, indices: &[usize], mut fields: Map<String, Value>, intents: &mut PendingUiIntents) {
     if indices.is_empty() {
         return;
     }
@@ -109,7 +109,7 @@ pub(super) fn render_subset_picker_and_override_resets(
                             let swatch = rgba8_to_color32(series_primary_color(s).with_alpha(255));
                             let selected = state.graph_inspector.selected_series_subset.contains(&idx);
                             let wid = format!("inspector.graph.subset.{idx}");
-                            if studio_series_chip(
+                            if studio_series_toggle_chip(
                                 row,
                                 tokens,
                                 meta,
@@ -136,6 +136,7 @@ pub(super) fn render_subset_picker_and_override_resets(
 
                     let active_subset = resolved_target_indices(gs, state);
                     let has_subset = !state.graph_inspector.selected_series_subset.is_empty();
+                    let subset_disabled_reason = (ctx_in.enabled && !has_subset).then_some("Select at least one dataset.");
                     let cell_w = ((box_ui.available_width() - gap) * 0.5).max(64.0);
                     box_ui.add_space(gap);
                     box_ui.horizontal(|row| {
@@ -151,7 +152,8 @@ pub(super) fn render_subset_picker_and_override_resets(
                                 "Set fill/stroke opacity to 50% for the selected dataset subset",
                                 ctx_in.enabled && has_subset,
                             )
-                            .with_command_id(Some("graph.setSeries")),
+                            .with_command_id(Some("graph.setSeries"))
+                            .with_disabled_reason(subset_disabled_reason),
                         ) {
                             let mut fields = Map::new();
                             fields.insert(String::from("alpha"), json!(128));
@@ -168,7 +170,8 @@ pub(super) fn render_subset_picker_and_override_resets(
                                 "Set fill/stroke opacity to 100% for the selected dataset subset",
                                 ctx_in.enabled && has_subset,
                             )
-                            .with_command_id(Some("graph.setSeries")),
+                            .with_command_id(Some("graph.setSeries"))
+                            .with_disabled_reason(subset_disabled_reason),
                         ) {
                             let mut fields = Map::new();
                             fields.insert(String::from("alpha"), json!(255));
@@ -192,7 +195,8 @@ pub(super) fn render_subset_picker_and_override_resets(
                                     "Connect points with lines for the selected dataset subset",
                                     ctx_in.enabled && has_subset,
                                 )
-                                .with_command_id(Some("graph.setSeries")),
+                                .with_command_id(Some("graph.setSeries"))
+                                .with_disabled_reason(subset_disabled_reason),
                             ) {
                                 let mut fields = Map::new();
                                 fields.insert(String::from("connecting_line"), json!({ "kind": "Straight" }));
@@ -209,7 +213,8 @@ pub(super) fn render_subset_picker_and_override_resets(
                                     "Hide connecting lines for the selected dataset subset",
                                     ctx_in.enabled && has_subset,
                                 )
-                                .with_command_id(Some("graph.setSeries")),
+                                .with_command_id(Some("graph.setSeries"))
+                                .with_disabled_reason(subset_disabled_reason),
                             ) {
                                 let mut fields = Map::new();
                                 fields.insert(String::from("connecting_line"), Value::Null);

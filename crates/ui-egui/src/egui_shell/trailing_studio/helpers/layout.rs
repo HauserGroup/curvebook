@@ -140,6 +140,25 @@ pub(in crate::egui_shell::trailing_studio) fn studio_series_chip(
     meta: &mut FrameInspectMeta,
     spec: &StudioSeriesChipSpec<'_>,
 ) -> bool {
+    studio_series_chip_inner(ui, tokens, meta, spec, false)
+}
+
+pub(in crate::egui_shell::trailing_studio) fn studio_series_toggle_chip(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: &StudioSeriesChipSpec<'_>,
+) -> bool {
+    studio_series_chip_inner(ui, tokens, meta, spec, true)
+}
+
+fn studio_series_chip_inner(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: &StudioSeriesChipSpec<'_>,
+    allow_unpick: bool,
+) -> bool {
     let m = tokens.metrics;
     let h = m.min_hit_target_pt;
     let pad_l = m.space_sm;
@@ -253,7 +272,7 @@ pub(in crate::egui_shell::trailing_studio) fn studio_series_chip(
             .disabled_reason(disabled_reason)
             .ellipsized(ellipsized),
     );
-    spec.enabled && !spec.selected && resp.clicked()
+    spec.enabled && (allow_unpick || !spec.selected) && resp.clicked()
 }
 
 pub(in crate::egui_shell::trailing_studio) struct StudioTextInputSpec<'a> {

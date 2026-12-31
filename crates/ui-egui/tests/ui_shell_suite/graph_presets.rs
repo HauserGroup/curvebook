@@ -461,11 +461,43 @@ fn graph_inspector_select_datasets_subset_and_override_resets_workflow() -> Test
         driver.state().views.trailing_studio.graph_inspector.subset_picker_open,
         "expected subset_picker_open=true after clicking Select Datasets…",
     )?;
+    // Disabled subset buttons explain why instead of modal fallback.
+    let disabled_op = driver.frame_meta().find_by_widget_id("inspector.graph.subset.opacity_half").ok_or("missing opacity_half")?;
+    assert!(!disabled_op.enabled, "opacity_half must be disabled with no subset selected");
+    assert_eq!(disabled_op.disabled_reason.as_deref(), Some("Select at least one dataset."));
+
+    // Clicking a selected subset chip unpicks it cleanly.
+    driver.click_widget_id("inspector.graph.subset.0")?;
+    driver.run_settled();
+    assert_eq!(driver.state().views.trailing_studio.graph_inspector.selected_series_subset, vec![0]);
+    driver.click_widget_id("inspector.graph.subset.0")?;
+    driver.run_settled();
+    assert!(driver.state().views.trailing_studio.graph_inspector.selected_series_subset.is_empty(), "re-clicking selected chip must unpick it");
+
     driver.click_widget_id("inspector.graph.subset.0")?;
     driver.run_settled();
     driver.click_widget_id("inspector.graph.subset.2")?;
     driver.run_settled();
     assert_eq!(driver.state().views.trailing_studio.graph_inspector.selected_series_subset, vec![0, 2]);
+
+    // Series color picker applies to selected subset {0, 2} and leaves series 1 untouched.
+    let orig_c1 = driver.state().app.document().graph_sheet(&SheetId::new("g3")).ok_or("missing g3")?.spec.series[1].palette_slot;
+    driver.click_widget_id("inspector.graph.series_color")?;
+    driver.run_settled();
+    driver.click_widget_id("inspector.graph.color.black")?;
+    driver.run_settled();
+    {
+        let g = driver.state().app.document().graph_sheet(&SheetId::new("g3")).ok_or("missing g3")?;
+        let rgb_of = |s: &curvebook_doc::SeriesSpec| match &s.gdo {
+            curvebook_doc::GraphicalDataObject::ScatterAndLine { marker, .. } => {
+                marker.as_ref().map(|m| (m.fill_color.r, m.fill_color.g, m.fill_color.b))
+            }
+            _ => None,
+        };
+        assert_eq!(rgb_of(&g.spec.series[0]), Some((0, 0, 0)));
+        assert_eq!(rgb_of(&g.spec.series[2]), Some((0, 0, 0)));
+        assert_eq!(g.spec.series[1].palette_slot, orig_c1, "unselected series 1 must keep its color");
+    }
 
     // Apply bulk subset alpha in one transaction (leaves series 1 untouched).
     driver.click_widget_id("inspector.graph.subset.opacity_half")?;
