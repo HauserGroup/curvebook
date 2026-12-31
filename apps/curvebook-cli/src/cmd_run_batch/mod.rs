@@ -136,7 +136,7 @@ impl RunBudget {
             }
         });
         // If the thread cannot be spawned, the between-step `check` still enforces the deadline.
-        DeadlineWatchdog { _stop: stop_tx, _thread: spawned.ok() }
+        DeadlineWatchdog { stop: Some(stop_tx), thread: spawned.ok() }
     }
 
     pub(crate) fn check(&self) -> Result<(), CliError> {
@@ -153,11 +153,24 @@ impl RunBudget {
     }
 }
 
-/// Guard returned by [`RunBudget::start_deadline_watchdog`]; dropping it disconnects the channel and ends
-/// the watchdog thread without tripping cancellation.
+/// Guard returned by [`RunBudget::start_deadline_watchdog`]; dropping it disconnects the channel and
+/// joins the watchdog thread cleanly without tripping cancellation.
 pub(crate) struct DeadlineWatchdog {
-    _stop: std::sync::mpsc::Sender<()>,
-    _thread: Option<std::thread::JoinHandle<()>>,
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for DeadlineWatchdog {
+    fn drop(&mut self) {
+        // Drop the stop sender first so `stop_rx.recv_timeout(...)` unblocks immediately, then
+        // join the watchdog thread so it never outlives the caller scope.
+        let _ = self.stop.take();
+        if let Some(handle) = self.thread.take()
+            && handle.thread().id() != std::thread::current().id()
+        {
+            let _ = handle.join();
+        }
+    }
 }
 
 #[derive(Default)]

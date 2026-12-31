@@ -128,11 +128,7 @@ pub(super) fn split_annotation_layers(scene: &ChartScene, annotation_index: usiz
 
 fn keep_drag_preview_texture_alive(ctx: &egui::Context, slot_tag: &str) {
     let tid = canvas_texture_slot_id(slot_tag);
-    crate::egui_shell::keep_alive_in_ctx(ctx, tid, move |c| {
-        c.data_mut(|d| {
-            d.remove::<egui::TextureHandle>(tid);
-        });
-    });
+    crate::egui_shell::keep_alive_temp::<egui::TextureHandle>(ctx, tid);
 }
 
 /// Drop the preview and free its layer textures.

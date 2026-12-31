@@ -260,7 +260,8 @@ pub struct McpServerState {
 
 impl Drop for McpServerState {
     fn drop(&mut self) {
-        self.tasks.cancel_all();
+        self.control_conn = None;
+        self.tasks.shutdown_and_join();
     }
 }
 
@@ -927,6 +928,7 @@ impl McpServerState {
     /// Mark this server state as shutting down so subsequent operational requests are rejected.
     pub fn mark_shutting_down(&mut self) {
         self.shutting_down = true;
+        self.control_conn = None;
         self.tasks.cancel_all();
     }
 
