@@ -2,7 +2,7 @@
 
 > **Draft product scope (post-`1.0.0` horizon).** Outlines what CurveBook could build in `1.1+` so the desktop interface, results, example projects, and manual realize the draft [`pedagogy-philosophy.md`](pedagogy-philosophy.md) without increasing perceived complexity for working scientists (`DP2.5`). Do not claim or schedule waves from this file until [`pedagogy-philosophy.md`](pedagogy-philosophy.md) is triaged and adopted.
 
-CurveBook already ships strong ambient foundations: individual-point and estimation-plot defaults, linked residual diagnostics, explicit fitted-support vs. extrapolation styling, design-first analysis setup with zero setup *p*-values, bilingual Command Palette search, structured methods reports, and tiered scientist guides vs. technical references. This scope focuses strictly on the **soft, pull-only** additions that make CurveBook easier to learn and quietly better to learn *with*.
+CurveBook already ships strong ambient foundations: individual-point and estimation-plot defaults, linked residual diagnostics, explicit fitted-support vs. extrapolation styling, design-first analysis setup with zero setup *p*-values, bilingual Command Palette search, structured methods reports, and tiered scientist guides vs. technical references. This scope separates **ambient, pull-only research aids** (Mode 2: learning *while using* the tool) from **opt-in teaching & study materials** (Mode 3: learning *with* the tool) and **instrumental mastery** (Mode 1: learning *the* tool) so everyday research stays quiet.
 
 ```mermaid
 flowchart LR

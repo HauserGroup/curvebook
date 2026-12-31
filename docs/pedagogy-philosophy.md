@@ -1,8 +1,8 @@
-# CurveBook Pedagogy Philosophy (Learning the Tool and Learning with the Tool)
+# CurveBook Pedagogy Philosophy (Learning the Tool, While Using It, and With It)
 
 > **Draft scaffolding — not yet adopted.** This document is an initial structure for CurveBook's fourth philosophy pillar, prepared for post-`1.0.0` literature triage and review. Provisional principles (`PP1`–`PP6`) and requirements are working hypotheses until backed by triaged sources in [`pedagogy-philosophy-sources.md`](pedagogy-philosophy-sources.md) and promoted by explicit maintainer decision.
 
-**Scope.** This document governs **how scientists learn CurveBook and how scientists learn *with* CurveBook**: first-run fluency, returning after weeks away, novice-to-expert progression, in-place statistical and visual explanation, plain-language result reading, example projects, and alignment between the desktop interface and the user manual. It complements — and does not duplicate — the adopted [Statistical Philosophy](statistical-philosophy.md) (what is statistically sound), [Visualisation Philosophy](visualisation-philosophy.md) (what is visually honest), [Design Philosophy](design-philosophy.md) (how the interface behaves and feels), and [Documentation Design](documentation-design.md) (how published manuals and references are structured).
+**Scope.** This document governs **how scientists learn CurveBook, how scientists learn *while using* CurveBook, and how scientists and students learn *with* CurveBook**: first-run fluency, returning after weeks away, novice-to-expert progression, ambient and pull-only statistical/visual explanation during real research, intentional example projects and teaching materials, and alignment between the desktop interface and the user manual. It complements — and does not duplicate — the adopted [Statistical Philosophy](statistical-philosophy.md) (what is statistically sound), [Visualisation Philosophy](visualisation-philosophy.md) (what is visually honest), [Design Philosophy](design-philosophy.md) (how the interface behaves and feels), and [Documentation Design](documentation-design.md) (how published manuals and references are structured).
 
 **MUST**, **SHOULD**, and **MAY** follow RFC 2119 / RFC 8174 as in [`design-language.md`](design-language.md#how-to-read-this-spec). Source locators, maintenance and triage rules, the decision log, and unplaced ideas live in [`pedagogy-philosophy-sources.md`](pedagogy-philosophy-sources.md). Phased product scope and non-goals live in [`pedagogy-philosophy-scope.md`](pedagogy-philosophy-scope.md).
 
@@ -14,14 +14,17 @@
 
 **A scientific instrument should leave its user more capable than it found them — without ever feeling like a classroom.**
 
-Most technical software treats approachability and depth as opposing ends of a slider: either hide power behind a simplified mode that experts outgrow, or expose every control up front and leave newcomers to memorize recipes. CurveBook rejects that trade-off. Both **learning *the* tool** (instrumental mastery) and **learning *with* the tool** (statistical and visual judgment) share one mechanism: **learning through real work, with transparent cause-and-effect, fading scaffolding, and pull-only depth.**
+Most technical software treats approachability and depth as opposing ends of a slider: either hide power behind a simplified mode that experts outgrow, or expose every control up front and leave newcomers to memorize recipes. CurveBook rejects that trade-off. All three modes of learning — **learning *the* tool**, **learning *while using* the tool**, and **learning *with* the tool** — share one mechanism (**learning through real work, with transparent cause-and-effect and fading scaffolding**) while respecting a strict boundary between ambient research work and opt-in study.
 
-### 1.1 Two halves of one progression
+### 1.1 Three modes of learning
 
-| Dimension | Focus | What CurveBook supports |
-|---|---|---|
-| **Learning *the* tool** | Instrumental mastery: first 5 minutes → returning after weeks → daily fluency | Productive first use without tutorials; stable spatial landmarks and recognition over recall; searching in the scientist's own vocabulary; smooth progression from direct manipulation to reusable templates, batching, and scriptable CLI/MCP workflows — with no "beginner mode" wall. |
-| **Learning *with* the tool** | Scientific, statistical, and visual judgment | Ambient teaching through honest defaults and figures (individual points, estimation plots, residuals, explicit support vs. extrapolation); design-first questions before results; pull-only definitions and plain-language reading anchored to *the scientist's own numbers*; curated example projects and matched manual guides. |
+| Mode | Who & intent | Design boundary | What CurveBook supports |
+|---|---|---|---|
+| **1. Learning *the* tool** | Working scientist building fluency: first 5 minutes → returning after weeks → daily power user | Recognition over recall, zero tours, no "beginner mode" wall | Productive first use without tutorials; stable spatial landmarks; searching in the scientist's own vocabulary; smooth progression from direct manipulation to reusable templates, batching, and scriptable CLI/MCP workflows. |
+| **2. Learning *while using* the tool** | Working scientist doing real research (did *not* ask to be taught) | **Strict `DP2.5`:** ambient defaults + pull-only depth, zero interruptions, peer-to-peer tone | Quiet teaching through honest defaults and figures (individual points, estimation plots, residuals, explicit support vs. extrapolation); design-first questions before results; pull-only definitions and collapsed plain-language reading anchored to *the scientist's own numbers*. |
+| **3. Learning *with* the tool** | Students, trainees, PIs, or courses intentionally exploring a concept | **Opt-in space:** rich, hands-on, sandbox-safe — never leaks into normal research workspaces | Curated single-concept sandbox `.curvebook` examples (*Pairing*, *Pseudoreplication*, *Extrapolation*), paired Tier 1 scientist guides, and reproducible lab-onboarding or classroom datasets. |
+
+Separating **Mode 2** (ambient) from **Mode 3** (intentional) is deliberate: it keeps the everyday research workspace razor-quiet for a scientist on a deadline, while giving opt-in study and teaching materials permission to be explicitly pedagogical because the user chose to open them.
 
 ### 1.2 Who we are designing for
 
