@@ -11,7 +11,7 @@ use serde_json::json;
 
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, ui_kit, widgets};
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_template};
 use crate::inspect::ZLayer;
 
 use super::TrailingStudioContext;
@@ -186,11 +186,13 @@ pub(super) fn render_study_design_section(
     let saved = ds.study_design.as_ref();
     let conflicts = saved.map_or_else(Vec::new, |s| s.conflicts(ds.archetype.column_count()));
     let toggle_label = if !conflicts.is_empty() {
-        format!("Study Design ({} conflict)", conflicts.len())
+        let count_str = conflicts.len().to_string();
+        tr_template(locale, "inspector.study_design.toggle.conflicts", &[("count", count_str.as_str())])
+            .unwrap_or_else(|| format!("Study Design ({count_str} conflict)"))
     } else if saved.is_some() {
-        String::from("Study Design (declared)")
+        String::from(tr(locale, "inspector.study_design.toggle.declared"))
     } else {
-        String::from("Study Design (optional)")
+        String::from(tr(locale, "inspector.study_design.toggle.optional"))
     };
 
     ui.add_space(tokens.metrics.space_sm);
@@ -200,11 +202,7 @@ pub(super) fn render_study_design_section(
         ui,
         tokens,
         meta,
-        (
-            "inspector.study_design.toggle",
-            &toggle_label,
-            Some("Optionally bind allocation, reference group, normalization, and (recorded only for now) block, parent, and independent unit."),
-        ),
+        ("inspector.study_design.toggle", &toggle_label, Some(tr(locale, "inspector.study_design.toggle.tooltip"))),
         sd_state.expanded,
         ctx_in.enabled,
     ) {
