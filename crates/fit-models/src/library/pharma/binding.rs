@@ -5,13 +5,16 @@
 //! al. (1989), Swillens (1995), Wang (1995), Christopoulos & Kenakin (2002), Motulsky &
 //! Christopoulos (2004), and Hulme & Trevethick (2010).
 
-use super::enzyme::{eval_competition_mass_balance, tighten_competition_bracket};
+#[path = "binding_competition.rs"]
+mod binding_competition;
+
 use super::{estimate_positive_x_midpoint, positive_or_default, safe_pow10, shared_global_rule, sigmoid_from_log_x};
 use crate::library::{
     ModelMeta, ParametricModel, all_finite_params, assoc_koff_grad_factor, checked_eval_1d, data_x_min_max, data_y_min_max, estimate_x_at_ymid,
     ln_ratio, log10_1p, push_finite_scalar, safe_exp, safe_one_minus_exp,
 };
 use crate::types::{DataPoint, DerivedScalar, EquationCategory};
+use binding_competition::{eval_competition_mass_balance, tighten_competition_bracket};
 use curvebook_doc::ParameterRule;
 use curvebook_math::SafeClamp;
 
