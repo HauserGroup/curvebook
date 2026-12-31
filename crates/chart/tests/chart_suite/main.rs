@@ -23,6 +23,7 @@ mod nested_unit_summary;
 mod point_brushing_preflight;
 mod protrusion_layout_and_shared_legend;
 mod reference_renders;
+mod residual_diagnostic_sources;
 mod scales_axes;
 mod scene_fidelity;
 mod survival_diagnostics_and_multivariate;

@@ -10,10 +10,10 @@ use super::scatter_common::{
     emit_horizontal_ref_line, emit_segmented_linear_ref_line, layout_diag_xy_frame, proportional_axis_pad,
 };
 use super::{
-    DiagPoint, active_mv_xy_pairs_with_sources, active_xy_pairs_with_sources, collect_ds_active_values_with_sources, extract_residuals_tab_points,
-    find_dataset_col, find_header_col, find_matching_result_where_checked, has_blocked_matching_result, is_ds_pre_summarized, ols_diag_points,
-    resolve_analysis_source_data_sheet, resolve_source_data_sheet_checked, result_cell_num, selected_dataset_label_in_tab, tab_row_matches_dataset,
-    warn_pre_summarized_summary_only,
+    DiagPoint, active_mv_xy_pairs_with_sources, active_xy_pairs_with_sources, blocks_raw_fallback_for_linked_result,
+    collect_ds_active_values_with_sources, extract_residuals_tab_points, find_dataset_col, find_header_col, find_matching_result_where_checked,
+    has_blocked_matching_result, is_ds_pre_summarized, ols_diag_points, resolve_analysis_source_data_sheet, resolve_source_data_sheet_checked,
+    result_cell_num, selected_dataset_label_in_tab, tab_row_matches_dataset, warn_linked_result_without_diagnostic, warn_pre_summarized_summary_only,
 };
 use crate::scene::{ChartError, ChartScene, ChartWarning, SourceCellId};
 use crate::survival_cat::{PlotMarginConfig, solid_stroke};
@@ -76,6 +76,10 @@ fn extract_residual_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
         }
     }
     if has_blocked_matching_result(graph, doc, has_resid_tab) {
+        return Vec::new();
+    }
+    if blocks_raw_fallback_for_linked_result(graph, doc) {
+        warn_linked_result_without_diagnostic(graph, doc, "residual", warnings);
         return Vec::new();
     }
 
@@ -200,7 +204,7 @@ pub(in crate::multivariate_layout) fn compile_normal_qq_plot(
     scene: &mut ChartScene,
     typography: &curvebook_text::ExportTypography,
 ) -> Result<(), ChartError> {
-    let pts = extract_qq_points(graph, doc, &mut scene.warnings);
+    let (pts, is_residual) = extract_qq_points(graph, doc, &mut scene.warnings);
     compile_qq_plot(
         graph,
         doc,
@@ -208,12 +212,16 @@ pub(in crate::multivariate_layout) fn compile_normal_qq_plot(
         pts,
         &QqPlotConfig {
             empty_code: "insufficient_qq_sample",
-            empty_msg: "at least 3 finite observations required for Normal Q-Q plot",
+            empty_msg: if is_residual {
+                "at least 3 finite residuals required for residual Normal Q-Q plot"
+            } else {
+                "at least 3 finite observations required for Normal Q-Q plot"
+            },
             default_x_title: "Theoretical Normal Quantiles",
-            default_y_title: "Sample Quantiles",
+            default_y_title: if is_residual { "Residual Quantiles" } else { "Sample Quantiles" },
             fallback_identity_line: false,
             x_summary_label: "Theoretical",
-            y_summary_label: "Sample",
+            y_summary_label: if is_residual { "Residual" } else { "Sample" },
         },
         typography,
     )
@@ -365,7 +373,7 @@ fn values_to_qq_diag_points(mut vals: Vec<(f64, SourceCellId, String)>) -> Vec<D
         .collect()
 }
 
-fn extract_qq_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> Vec<DiagPoint> {
+fn extract_qq_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> (Vec<DiagPoint>, bool) {
     // 1. Prefer explicit ResultTabKind::NormalQq (excluding BlandAltman), prioritizing `normal-qq` over `lognormal-qq`.
     if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, |r| {
         !matches!(r.analysis.kind, AnalysisKind::BlandAltman(_)) && r.tabs.iter().any(|t| t.kind == ResultTabKind::NormalQq)
@@ -418,9 +426,11 @@ fn extract_qq_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut V
         };
 
         let is_descriptive = matches!(res.analysis.kind, AnalysisKind::DescriptiveStats(_));
+        let is_resid_tab =
+            !is_descriptive && obs_col.and_then(|c| tab.column_headers.get(c)).is_some_and(|h| h.to_ascii_lowercase().contains("resid"));
         if !is_descriptive && let (Some(ec), Some(oc)) = (xc, yc) {
             if let Some(pts) = extract_qq_pairs_from_tab(tab, ec, oc, &ctx, |v| v) {
-                return pts;
+                return (pts, is_resid_tab);
             }
         } else if let Some(oc) = yc {
             let vals: Vec<(usize, f64)> = tab
@@ -454,7 +464,7 @@ fn extract_qq_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut V
                 };
                 let pts = values_to_qq_diag_points(inputs);
                 if pts.len() >= 3 {
-                    return pts;
+                    return (pts, is_resid_tab);
                 }
             }
         }
@@ -473,15 +483,19 @@ fn extract_qq_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut V
             extract_residuals_tab_points(res, tab, graph, doc).into_iter().map(|pt| (pt.y, pt.source, pt.series_label)).collect();
         let pairs = values_to_qq_diag_points(vals);
         if pairs.len() >= 3 {
-            return pairs;
+            return (pairs, true);
         }
     }
     if has_blocked_matching_result(graph, doc, has_qq_or_resid) {
-        return Vec::new();
+        return (Vec::new(), true);
+    }
+    if blocks_raw_fallback_for_linked_result(graph, doc) {
+        warn_linked_result_without_diagnostic(graph, doc, "residual Q-Q", warnings);
+        return (Vec::new(), true);
     }
 
-    // 3. Fallback to raw DataSheet observations.
-    values_to_qq_diag_points(extract_raw_qq_tagged_values(graph, doc, warnings))
+    // 3. Fallback to raw DataSheet observations (only when graph targets a DataSheet directly).
+    (values_to_qq_diag_points(extract_raw_qq_tagged_values(graph, doc, warnings)), false)
 }
 
 fn find_lognormal_qq_tab(res: &ResultSheet) -> Option<&ResultTab> {
@@ -561,6 +575,10 @@ fn extract_lognormal_qq_points(graph: &GraphSheet, doc: &ProjectDocument, warnin
     }
 
     if has_blocked_matching_result(graph, doc, has_ln_qq_tab) {
+        return Vec::new();
+    }
+    if blocks_raw_fallback_for_linked_result(graph, doc) {
+        warn_linked_result_without_diagnostic(graph, doc, "lognormal Q-Q", warnings);
         return Vec::new();
     }
 
