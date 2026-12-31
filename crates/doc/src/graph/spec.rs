@@ -614,6 +614,10 @@ pub struct GraphSpec {
     /// Explicit residual scale choice for [`DiagnosticPlotKind::ResidualPlot`] (`None` preserves legacy `Raw`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub residual_y_kind: Option<ResidualPlotKind>,
+    /// When `true`, filters displayed contrast-family rows on [`DiagnosticPlotKind::ForestPlot`] to
+    /// significant contrasts without altering the underlying family or multiplicity adjustment (`R38.38`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forest_significant_only: bool,
     /// Row/column header display and rotation settings on [`DiagnosticPlotKind::Heatmap`].
     #[serde(default)]
     pub heatmap_labels: HeatmapLabelSpec,
@@ -881,6 +885,7 @@ impl GraphSpec {
             forest_ratio_scale: None,
             residual_x_axis: None,
             residual_y_kind: None,
+            forest_significant_only: false,
             heatmap_labels: HeatmapLabelSpec::default(),
             histogram: HistogramSpec::default(),
             estimation: EstimationPlotSpec::default(),
@@ -968,6 +973,8 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             #[serde(default)]
             residual_y_kind: Option<ResidualPlotKind>,
             #[serde(default)]
+            forest_significant_only: bool,
+            #[serde(default)]
             heatmap_labels: HeatmapLabelSpec,
             #[serde(default)]
             histogram: HistogramSpec,
@@ -1026,6 +1033,7 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             forest_ratio_scale: raw.forest_ratio_scale,
             residual_x_axis: raw.residual_x_axis,
             residual_y_kind: raw.residual_y_kind,
+            forest_significant_only: raw.forest_significant_only,
             heatmap_labels: raw.heatmap_labels,
             histogram: raw.histogram,
             estimation: raw.estimation,

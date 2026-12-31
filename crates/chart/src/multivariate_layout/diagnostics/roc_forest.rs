@@ -20,7 +20,7 @@ use super::{
     result_cell_num,
 };
 use crate::markers::emit_marker;
-use crate::scene::{ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PathCmd, PointPt, PositionedText, ScenePrimitive, TextAnchor};
+use crate::scene::{ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PointPt, PositionedText, ScenePrimitive, TextAnchor};
 use crate::survival_cat::{
     PlotMarginConfig, SegmentedFrameSpec, alpha_fill, layout_and_render_segmented_chrome, path_close, path_line, path_move, polygon_path,
     solid_stroke, text_metrics,
@@ -295,19 +295,39 @@ fn trapezoidal_auc(pts: &[(f64, f64)]) -> f64 {
 
 // 2e. Forest Plot (OR/HR CIs + Diamond Pooled Estimate)
 
-struct ForestEntry {
-    label: String,
-    estimate: f64,
-    lower: f64,
-    upper: f64,
-    lower_open: bool,
-    upper_open: bool,
-    is_pooled: bool,
+pub(super) struct ForestEntry {
+    pub(super) label: String,
+    pub(super) estimate: f64,
+    pub(super) lower: f64,
+    pub(super) upper: f64,
+    pub(super) lower_open: bool,
+    pub(super) upper_open: bool,
+    pub(super) is_pooled: bool,
+    pub(super) is_point_only: bool,
+    pub(super) is_unavailable: bool,
+    pub(super) right_text_override: Option<String>,
+}
+
+impl ForestEntry {
+    fn interval(label: String, estimate: f64, lower: f64, upper: f64, lower_open: bool, upper_open: bool, is_pooled: bool) -> Self {
+        Self {
+            label,
+            estimate,
+            lower,
+            upper,
+            lower_open,
+            upper_open,
+            is_pooled,
+            is_point_only: false,
+            is_unavailable: false,
+            right_text_override: None,
+        }
+    }
 }
 
 /// Whether an axis title names a ratio measure (`Odds ratio`, `HR (log scale)`). The logarithm of a
 /// ratio (`Log odds ratio`, `ln(HR)`) is additive around zero and is not one.
-fn title_implies_ratio_scale(title: &str) -> bool {
+pub(super) fn title_implies_ratio_scale(title: &str) -> bool {
     let mut tokens = title.split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty()).peekable();
     while let Some(tok) = tokens.next() {
         let lower = tok.to_ascii_lowercase();
@@ -347,12 +367,16 @@ fn is_explicit_pooled_label(label: &str) -> bool {
 struct ForestExtracted {
     entries: Vec<ForestEntry>,
     is_covariate_regression: bool,
+    is_contrast_family: bool,
     is_ratio_scale: bool,
     confidence: ConfidenceLevel,
     /// `true` when `confidence` is an assumed 95% (raw data tables carry no interval level).
     confidence_assumed: bool,
     /// `true` when at least one row was omitted for having a zero-width / rounding-only CI.
     omitted_zero_width_ci: bool,
+    coverage: Option<curvebook_doc::IntervalCoverage>,
+    is_fdr: bool,
+    disclosure_label: Option<String>,
 }
 
 pub(in crate::multivariate_layout) fn compile_forest_plot(
@@ -387,16 +411,21 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
     }
     let ci_pct_raw = format!("{:.2}", extracted.confidence.percent());
     let ci_pct = curvebook_math::format::trim_decimal_trailing_zeros(&ci_pct_raw);
-    let default_x_title = if is_ratio { format!("Effect Ratio ({ci_pct}% CI)") } else { format!("Effect Estimate ({ci_pct}% CI)") };
+    let default_x_title = super::contrast_forest::default_forest_x_title(is_ratio, extracted.coverage, extracted.is_fdr, ci_pct);
     let working_graph = apply_default_axis_titles(&working_graph, default_x_title, "", true);
     let graph = &working_graph;
 
     let x_scale = graph.spec.x_axis.segments.first().map_or(AxisScale::Linear, |s| s.scale);
     let is_log = matches!(x_scale, AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln);
-    let all_positive = extracted.entries.iter().all(|e| (e.lower_open || e.lower > 0.0) && e.estimate > 0.0 && (e.upper_open || e.upper > 0.0));
+    let all_positive = extracted
+        .entries
+        .iter()
+        .filter(|e| !e.is_unavailable)
+        .all(|e| (e.lower_open || e.lower > 0.0) && e.estimate > 0.0 && (e.upper_open || e.upper > 0.0));
     let ref_x: f64 = if is_log || (all_positive && is_ratio) { 1.0 } else { 0.0 };
 
     maybe_append_pooled_forest_entry(&mut extracted, graph, is_log || ref_x == 1.0, &mut scene.warnings);
+    let disclosure_label = extracted.disclosure_label.take();
     let entries = extracted.entries;
 
     let x_bounds = forest_x_bounds(&entries, graph, ref_x, is_log);
@@ -405,6 +434,9 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
     let ci_labels: Vec<String> = entries
         .iter()
         .map(|e| {
+            if let Some(ref text) = e.right_text_override {
+                return text.clone();
+            }
             let lo_s = if e.lower_open { String::from("-\u{221E}") } else { format_diag_compact_value(e.lower) };
             let hi_s = if e.upper_open { String::from("+\u{221E}") } else { format_diag_compact_value(e.upper) };
             format!("{} [{lo_s}, {hi_s}]", format_diag_compact_value(e.estimate))
@@ -475,7 +507,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
         } else {
             style.forest_label_pt
         };
-        let fitted_label = fit_forest_text(&entry.label, entry.is_pooled, avail_left_w, lbl_font_pt, typography);
+        let fitted_label = super::contrast_forest::fit_forest_text(&entry.label, entry.is_pooled, avail_left_w, lbl_font_pt, typography);
         let mut label_rich = RichText::plain(&fitted_label);
         if entry.is_pooled {
             for sp in &mut label_rich.spans {
@@ -497,7 +529,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
         } else {
             style.dense_pt
         };
-        let fitted_ci = fit_forest_text(ci_text, false, avail_right_w, ci_font_pt, typography);
+        let fitted_ci = super::contrast_forest::fit_forest_text(ci_text, false, avail_right_w, ci_font_pt, typography);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: RichText::plain(fitted_ci),
             anchor_pt: PointPt::new(r.right() + 6.0, cy + 3.0),
@@ -507,6 +539,9 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
             color: Rgba8::rgb(35, 35, 35),
         }));
 
+        if entry.is_unavailable {
+            continue;
+        }
         let x_est_opt = x_axis.map_value(entry.estimate);
         if is_log && (entry.lower <= 0.0 || entry.upper <= 0.0 || entry.estimate <= 0.0) {
             scene.warnings.push(ChartWarning::new(
@@ -573,7 +608,9 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
                 });
             }
         } else {
-            emit_forest_ci_whisker(scene, entry, &x_axis, r, cy, primary_col);
+            if !entry.is_point_only {
+                super::contrast_forest::emit_forest_ci_whisker(scene, entry, &x_axis, r, cy, primary_col);
+            }
             if let Some((seg_idx, x_est_pt)) = x_est_opt {
                 let seg_clip = x_axis.segment_clip_rect(r, seg_idx);
                 emit_marker(
@@ -592,6 +629,9 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
             }
         }
     }
+    if let Some(lbl) = disclosure_label {
+        super::contrast_forest::emit_comparison_disclosure_badge(scene, &lbl, typography);
+    }
     Ok(())
 }
 
@@ -599,7 +639,14 @@ fn maybe_append_pooled_forest_entry(extracted: &mut ForestExtracted, graph: &Gra
     if !graph.spec.forest_show_pooled_diamond || extracted.entries.iter().any(|e| e.is_pooled) {
         return;
     }
-    if extracted.is_covariate_regression {
+    if extracted.is_contrast_family {
+        if extracted.entries.len() >= 2 {
+            warnings.push(ChartWarning::new(
+                "pooled_diamond_suppressed_for_contrasts",
+                "fixed-effect pooled summary diamond is not applicable to pairwise contrast families and was omitted",
+            ));
+        }
+    } else if extracted.is_covariate_regression {
         if extracted.entries.len() >= 2 {
             warnings.push(ChartWarning::new(
                 "pooled_diamond_suppressed_for_covariates",
@@ -697,15 +744,7 @@ impl ForestEntrySink<'_> {
             ));
             return;
         }
-        self.entries.push(ForestEntry {
-            is_pooled,
-            label,
-            estimate: est,
-            lower: lo.min(est),
-            upper: hi.max(est),
-            lower_open: false,
-            upper_open: false,
-        });
+        self.entries.push(ForestEntry::interval(label, est, lo.min(est), hi.max(est), false, false, is_pooled));
     }
 }
 
@@ -746,6 +785,7 @@ fn is_covariate_regression_kind(kind: &AnalysisKind) -> bool {
 
 fn is_forest_result_sheet(res: &ResultSheet) -> bool {
     is_covariate_regression_kind(&res.analysis.kind)
+        || super::contrast_forest::is_contrast_family_result(res)
         || res.tabs.iter().any(|t| {
             (t.kind == ResultTabKind::ParametersAndConfidenceIntervals || t.kind == ResultTabKind::MainSummary)
                 && t.rows.iter().any(|r| r.iter().any(|c| matches!(c, ResultCell::ConfidenceInterval { .. })))
@@ -824,118 +864,133 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
     let empty = ForestExtracted {
         entries: Vec::new(),
         is_covariate_regression: false,
+        is_contrast_family: false,
         is_ratio_scale: false,
         confidence: ConfidenceLevel::DEFAULT_95,
         confidence_assumed: true,
         omitted_zero_width_ci: false,
+        coverage: None,
+        is_fdr: false,
+        disclosure_label: None,
     };
-    if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, is_forest_result_sheet)
-        && let Some(tab) = res.tabs.iter().find(|t| t.kind == ResultTabKind::ParametersAndConfidenceIntervals || t.kind == ResultTabKind::MainSummary)
-    {
-        let mut sink = ForestEntrySink { entries: Vec::new(), warnings, omitted_zero_width_ci: false };
-        let is_log_x = is_log_like(graph.spec.x_axis.segments.first().map_or(AxisScale::Linear, |s| s.scale));
-        let (est_col_opt, ci_col_opt, is_ratio_scale) = select_forest_columns(tab);
-        for (r, row) in tab.rows.iter().enumerate() {
-            let ci_cell = ci_col_opt
-                .and_then(|ci_c| match row.get(ci_c) {
-                    Some(ResultCell::ConfidenceInterval { lower, upper }) => Some((*lower, *upper)),
-                    _ => None,
-                })
-                .or_else(|| {
-                    row.iter().find_map(|c| match c {
-                        ResultCell::ConfidenceInterval { lower, upper } => Some((*lower, *upper)),
+    if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, is_forest_result_sheet) {
+        if let Some(cf) = super::contrast_forest::extract_contrast_forest_entries(graph, res, warnings) {
+            return ForestExtracted {
+                entries: cf.entries,
+                is_covariate_regression: false,
+                is_contrast_family: true,
+                is_ratio_scale: cf.is_ratio_scale,
+                confidence: cf.confidence,
+                confidence_assumed: false,
+                omitted_zero_width_ci: false,
+                coverage: Some(cf.coverage),
+                is_fdr: cf.is_fdr,
+                disclosure_label: cf.disclosure_label,
+            };
+        }
+        if let Some(tab) = res.tabs.iter().find(|t| t.kind == ResultTabKind::ParametersAndConfidenceIntervals || t.kind == ResultTabKind::MainSummary)
+        {
+            let mut sink = ForestEntrySink { entries: Vec::new(), warnings, omitted_zero_width_ci: false };
+            let is_log_x = is_log_like(graph.spec.x_axis.segments.first().map_or(AxisScale::Linear, |s| s.scale));
+            let (est_col_opt, ci_col_opt, is_ratio_scale) = select_forest_columns(tab);
+            for (r, row) in tab.rows.iter().enumerate() {
+                let ci_cell = ci_col_opt
+                    .and_then(|ci_c| match row.get(ci_c) {
+                        Some(ResultCell::ConfidenceInterval { lower, upper }) => Some((*lower, *upper)),
                         _ => None,
                     })
-                });
-            let Some((lo_b, hi_b)) = ci_cell else {
-                continue;
-            };
-            let label = tab.row_labels.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("Study {}", r + 1));
-            let is_pooled = !is_covariate_regression_kind(&res.analysis.kind) && is_explicit_pooled_label(&label);
-            let is_intercept = {
-                let t = label.trim().to_ascii_lowercase();
-                t == "(intercept)" || t == "intercept"
-            };
-            if is_covariate_regression_kind(&res.analysis.kind) && is_intercept && !graph.spec.forest_include_intercept {
-                continue;
-            }
-            let est_opt = est_col_opt.and_then(|ec| row.get(ec)).and_then(ResultCell::as_f64).filter(|v| v.is_finite());
-            match (lo_b, hi_b) {
-                (curvebook_doc::CiBound::Finite(lo), curvebook_doc::CiBound::Finite(hi)) => {
-                    let est = match est_opt {
-                        Some(value) => value,
-                        None if (is_log_x || is_ratio_scale) && lo > 0.0 && hi > 0.0 => (lo * hi).sqrt(),
-                        None => 0.5 * (lo + hi),
-                    };
-                    sink.push_validated((label, is_pooled), est, lo, hi);
-                }
-                (curvebook_doc::CiBound::Open, curvebook_doc::CiBound::Finite(hi)) => {
-                    let Some(est) = est_opt.filter(|&e| hi.is_finite() && e <= hi + 1e-12) else {
-                        sink.warnings
-                            .push(ChartWarning::new("forest_open_ci", format!("omitted forest row '{label}': open lower CI without valid estimate")));
-                        continue;
-                    };
-                    sink.warnings.push(ChartWarning::new(
-                        "forest_open_ci",
-                        format!("forest row '{label}' has an unbounded lower confidence limit; rendered with an open arrow"),
-                    ));
-                    sink.entries.push(ForestEntry {
-                        is_pooled,
-                        label,
-                        estimate: est,
-                        lower: est,
-                        upper: hi.max(est),
-                        lower_open: true,
-                        upper_open: false,
+                    .or_else(|| {
+                        row.iter().find_map(|c| match c {
+                            ResultCell::ConfidenceInterval { lower, upper } => Some((*lower, *upper)),
+                            _ => None,
+                        })
                     });
+                let Some((lo_b, hi_b)) = ci_cell else {
+                    continue;
+                };
+                let label = tab.row_labels.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("Study {}", r + 1));
+                let is_pooled = !is_covariate_regression_kind(&res.analysis.kind) && is_explicit_pooled_label(&label);
+                let is_intercept = {
+                    let t = label.trim().to_ascii_lowercase();
+                    t == "(intercept)" || t == "intercept"
+                };
+                if is_covariate_regression_kind(&res.analysis.kind) && is_intercept && !graph.spec.forest_include_intercept {
+                    continue;
                 }
-                (curvebook_doc::CiBound::Finite(lo), curvebook_doc::CiBound::Open) => {
-                    let Some(est) = est_opt.filter(|&e| lo.is_finite() && e >= lo - 1e-12) else {
-                        sink.warnings
-                            .push(ChartWarning::new("forest_open_ci", format!("omitted forest row '{label}': open upper CI without valid estimate")));
-                        continue;
-                    };
-                    sink.warnings.push(ChartWarning::new(
-                        "forest_open_ci",
-                        format!("forest row '{label}' has an unbounded upper confidence limit; rendered with an open arrow"),
-                    ));
-                    sink.entries.push(ForestEntry {
-                        is_pooled,
-                        label,
-                        estimate: est,
-                        lower: lo.min(est),
-                        upper: est,
-                        lower_open: false,
-                        upper_open: true,
-                    });
-                }
-                (curvebook_doc::CiBound::Open, curvebook_doc::CiBound::Open) => {
-                    let Some(est) = est_opt else {
-                        sink.warnings
-                            .push(ChartWarning::new("forest_open_ci", format!("omitted forest row '{label}': unbounded CI without finite estimate")));
-                        continue;
-                    };
-                    sink.warnings.push(ChartWarning::new(
-                        "forest_open_ci",
-                        format!("forest row '{label}' has unbounded confidence limits; rendered with open arrows"),
-                    ));
-                    sink.entries.push(ForestEntry { is_pooled, label, estimate: est, lower: est, upper: est, lower_open: true, upper_open: true });
-                }
-                _ => {
-                    sink.warnings
-                        .push(ChartWarning::new("forest_unavailable_ci", format!("omitted forest row '{label}': confidence interval unavailable")));
+                let est_opt = est_col_opt.and_then(|ec| row.get(ec)).and_then(ResultCell::as_f64).filter(|v| v.is_finite());
+                match (lo_b, hi_b) {
+                    (curvebook_doc::CiBound::Finite(lo), curvebook_doc::CiBound::Finite(hi)) => {
+                        let est = match est_opt {
+                            Some(value) => value,
+                            None if (is_log_x || is_ratio_scale) && lo > 0.0 && hi > 0.0 => (lo * hi).sqrt(),
+                            None => 0.5 * (lo + hi),
+                        };
+                        sink.push_validated((label, is_pooled), est, lo, hi);
+                    }
+                    (curvebook_doc::CiBound::Open, curvebook_doc::CiBound::Finite(hi)) => {
+                        let Some(est) = est_opt.filter(|&e| hi.is_finite() && e <= hi + 1e-12) else {
+                            sink.warnings.push(ChartWarning::new(
+                                "forest_open_ci",
+                                format!("omitted forest row '{label}': open lower CI without valid estimate"),
+                            ));
+                            continue;
+                        };
+                        sink.warnings.push(ChartWarning::new(
+                            "forest_open_ci",
+                            format!("forest row '{label}' has an unbounded lower confidence limit; rendered with an open arrow"),
+                        ));
+                        sink.entries.push(ForestEntry::interval(label, est, est, hi.max(est), true, false, is_pooled));
+                    }
+                    (curvebook_doc::CiBound::Finite(lo), curvebook_doc::CiBound::Open) => {
+                        let Some(est) = est_opt.filter(|&e| lo.is_finite() && e >= lo - 1e-12) else {
+                            sink.warnings.push(ChartWarning::new(
+                                "forest_open_ci",
+                                format!("omitted forest row '{label}': open upper CI without valid estimate"),
+                            ));
+                            continue;
+                        };
+                        sink.warnings.push(ChartWarning::new(
+                            "forest_open_ci",
+                            format!("forest row '{label}' has an unbounded upper confidence limit; rendered with an open arrow"),
+                        ));
+                        sink.entries.push(ForestEntry::interval(label, est, lo.min(est), est, false, true, is_pooled));
+                    }
+                    (curvebook_doc::CiBound::Open, curvebook_doc::CiBound::Open) => {
+                        let Some(est) = est_opt else {
+                            sink.warnings.push(ChartWarning::new(
+                                "forest_open_ci",
+                                format!("omitted forest row '{label}': unbounded CI without finite estimate"),
+                            ));
+                            continue;
+                        };
+                        sink.warnings.push(ChartWarning::new(
+                            "forest_open_ci",
+                            format!("forest row '{label}' has unbounded confidence limits; rendered with open arrows"),
+                        ));
+                        sink.entries.push(ForestEntry::interval(label, est, est, est, true, true, is_pooled));
+                    }
+                    _ => {
+                        sink.warnings.push(ChartWarning::new(
+                            "forest_unavailable_ci",
+                            format!("omitted forest row '{label}': confidence interval unavailable"),
+                        ));
+                    }
                 }
             }
-        }
-        if !sink.entries.is_empty() || sink.omitted_zero_width_ci || is_covariate_regression_kind(&res.analysis.kind) {
-            return ForestExtracted {
-                entries: sink.entries,
-                is_covariate_regression: is_covariate_regression_kind(&res.analysis.kind),
-                is_ratio_scale,
-                confidence: res.analysis.confidence_level,
-                confidence_assumed: false,
-                omitted_zero_width_ci: sink.omitted_zero_width_ci,
-            };
+            if !sink.entries.is_empty() || sink.omitted_zero_width_ci || is_covariate_regression_kind(&res.analysis.kind) {
+                return ForestExtracted {
+                    entries: sink.entries,
+                    is_covariate_regression: is_covariate_regression_kind(&res.analysis.kind),
+                    is_contrast_family: false,
+                    is_ratio_scale,
+                    confidence: res.analysis.confidence_level,
+                    confidence_assumed: false,
+                    omitted_zero_width_ci: sink.omitted_zero_width_ci,
+                    coverage: None,
+                    is_fdr: false,
+                    disclosure_label: None,
+                };
+            }
         }
     }
 
@@ -1026,10 +1081,14 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
     ForestExtracted {
         entries: sink.entries,
         is_covariate_regression: false,
+        is_contrast_family: false,
         is_ratio_scale: false,
         confidence: ConfidenceLevel::DEFAULT_95,
         confidence_assumed: true,
         omitted_zero_width_ci: sink.omitted_zero_width_ci,
+        coverage: None,
+        is_fdr: false,
+        disclosure_label: None,
     }
 }
 
@@ -1094,64 +1153,7 @@ fn compute_pooled_forest_entry(
     if !est.is_finite() || !lo.is_finite() || !hi.is_finite() {
         return None;
     }
-    Some(ForestEntry {
-        label: String::from("Pooled (FE)"),
-        estimate: est,
-        lower: lo,
-        upper: hi,
-        lower_open: false,
-        upper_open: false,
-        is_pooled: true,
-    })
-}
-
-fn emit_forest_ci_whisker(
-    scene: &mut ChartScene,
-    entry: &ForestEntry,
-    x_axis: &crate::xy::SegmentedAxis,
-    r: crate::scene::RectPt,
-    cy: f64,
-    color: Rgba8,
-) {
-    let ci_stroke = solid_stroke(color, 1.2, LineDashStyle::Solid);
-    let draw_lo = if entry.lower_open { x_axis.segments.first().map_or(entry.lower, |s| s.domain_min.min(s.domain_max)) } else { entry.lower };
-    let draw_hi = if entry.upper_open { x_axis.segments.last().map_or(entry.upper, |s| s.domain_min.max(s.domain_max)) } else { entry.upper };
-    for span in x_axis.map_interval(draw_lo, draw_hi) {
-        let seg_clip = x_axis.segment_clip_rect(r, span.segment_index);
-        scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::line(PointPt::new(span.start_pt, cy), PointPt::new(span.end_pt, cy)),
-            fill: None,
-            stroke: Some(ci_stroke),
-            clip: Some(seg_clip),
-        });
-    }
-    if entry.lower_open {
-        let tip_x = r.x + 1.5;
-        let arrow = Path2D {
-            commands: vec![
-                PathCmd::MoveTo(PointPt::new(tip_x + 4.0, cy - 2.8)),
-                PathCmd::LineTo(PointPt::new(tip_x, cy)),
-                PathCmd::LineTo(PointPt::new(tip_x + 4.0, cy + 2.8)),
-            ],
-        };
-        scene.primitives.push(ScenePrimitive::Path { path: arrow, fill: None, stroke: Some(ci_stroke), clip: Some(r) });
-    }
-    if entry.upper_open {
-        let tip_x = r.right() - 1.5;
-        let arrow = Path2D {
-            commands: vec![
-                PathCmd::MoveTo(PointPt::new(tip_x - 4.0, cy - 2.8)),
-                PathCmd::LineTo(PointPt::new(tip_x, cy)),
-                PathCmd::LineTo(PointPt::new(tip_x - 4.0, cy + 2.8)),
-            ],
-        };
-        scene.primitives.push(ScenePrimitive::Path { path: arrow, fill: None, stroke: Some(ci_stroke), clip: Some(r) });
-    }
-}
-
-fn fit_forest_text(label: &str, bold: bool, max_w: f64, font_pt: f64, typography: &curvebook_text::ExportTypography) -> String {
-    let weight = if bold { curvebook_text::SpanWeight::Bold } else { curvebook_text::SpanWeight::Regular };
-    crate::scales::truncate_plain_to_width_pt_with_weight(label, max_w, font_pt, weight, typography)
+    Some(ForestEntry::interval(String::from("Pooled (FE)"), est, lo, hi, false, false, true))
 }
 
 #[cfg(test)]

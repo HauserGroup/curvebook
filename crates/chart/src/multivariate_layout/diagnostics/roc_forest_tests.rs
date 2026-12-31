@@ -10,7 +10,18 @@ use super::{ForestEntry, compute_pooled_forest_entry};
 use crate::{ScenePrimitive, TextAnchor, compile_graph};
 
 fn entry(label: &str, estimate: f64, lower: f64, upper: f64) -> ForestEntry {
-    ForestEntry { label: String::from(label), estimate, lower, upper, lower_open: false, upper_open: false, is_pooled: false }
+    ForestEntry {
+        label: String::from(label),
+        estimate,
+        lower,
+        upper,
+        lower_open: false,
+        upper_open: false,
+        is_pooled: false,
+        is_point_only: false,
+        is_unavailable: false,
+        right_text_override: None,
+    }
 }
 
 #[test]

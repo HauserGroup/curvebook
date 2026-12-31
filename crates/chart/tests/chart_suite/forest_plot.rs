@@ -81,6 +81,187 @@ fn forest_plot_draws_a_covariate_named_total_as_a_covariate() -> TestResult {
     Ok(())
 }
 
+type ContrastRow<'a> = (&'a str, Option<f64>, Option<(f64, f64)>, Option<f64>, bool);
+
+fn contrast_family_doc(
+    method: curvebook_doc::MultiplicityMethod,
+    est_header: &str,
+    ci_header: Option<&str>,
+    adj_header: &str,
+    rows: Vec<ContrastRow<'_>>,
+    is_fdr: bool,
+) -> TestResult<(ProjectDocument, GraphSheet, SheetId)> {
+    use curvebook_doc::{
+        CiBound, ColumnDesignHint, ColumnTable, MultiplicitySpec, OneWayAnovaSpec, PairwiseComparisonRecord, ResultSheet, ResultStatus, ResultTab,
+        ResultTabKind,
+    };
+    let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 2)?;
+    let ds = DataSheet::new(SheetId::new("ds-cf"), "CF", TableArchetype::Column(col))?;
+    let mut spec = AnalysisSpec::new(
+        SheetId::new("res-cf"),
+        ds.id.clone(),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            multiplicity: MultiplicitySpec { method, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::default()
+        }),
+    )?;
+    spec.confidence_level = curvebook_math::ConfidenceLevel::DEFAULT_95;
+    let res_id = spec.id.clone();
+    let mut res = ResultSheet::new(spec)?;
+    res.status = ResultStatus::UpToDate;
+    let mut headers = vec![String::from(est_header), String::from(adj_header)];
+    if let Some(ch) = ci_header {
+        headers.push(String::from(ch));
+    }
+    headers.push(String::from("Significant"));
+    let mut row_labels = Vec::with_capacity(rows.len());
+    let mut tab_rows = Vec::with_capacity(rows.len());
+    for (idx, (lbl, est, ci, p_val, sig)) in rows.into_iter().enumerate() {
+        row_labels.push(String::from(lbl));
+        let mut r = vec![
+            est.map_or(ResultCell::Empty, |v| ResultCell::Number { value: v, prefix: None, units: None }),
+            p_val.map_or(ResultCell::Empty, |p| ResultCell::PValue { raw: p, formatted: format!("{p:.4}"), stars: String::new() }),
+        ];
+        if ci_header.is_some() {
+            r.push(match ci {
+                Some((lo, hi)) => ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) },
+                None => ResultCell::Empty,
+            });
+        }
+        r.push(ResultCell::Boolean(sig));
+        tab_rows.push(r);
+        if let Some(p) = p_val {
+            res.pairwise_comparisons.push(PairwiseComparisonRecord {
+                group_a: 0,
+                group_b: idx + 1,
+                label_a: String::from("T"),
+                label_b: format!("C{idx}"),
+                estimate_diff: est,
+                raw_p_or_q: p,
+                is_fdr_q: is_fdr,
+                significant: sig,
+            });
+        }
+    }
+    res.tabs.push(ResultTab {
+        id: String::from("multiple-comparisons"),
+        title: String::from("Multiple comparisons"),
+        kind: ResultTabKind::MultipleComparisons,
+        column_headers: headers,
+        row_labels,
+        rows: tab_rows,
+        footnotes: vec![String::from("One contrast unestimable due to insufficient data.")],
+    });
+    let doc = doc_with_sheets(vec![ds.clone()], vec![res])?;
+    let mut gs = graph_for("g-cf", &ds, res_id.clone(), GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot))?;
+    gs.spec.forest_show_pooled_diamond = true;
+    Ok((doc, gs, res_id))
+}
+
+#[test]
+fn contrast_family_forest_honors_coverage_null_unestimable_and_subset_filter() -> TestResult {
+    use curvebook_doc::MultiplicityMethod;
+
+    // 1. Simultaneous (Tukey) difference contrasts -> null 0, simultaneous CI, pooled diamond suppressed.
+    let (doc_sim, gs_sim, res_sim) = contrast_family_doc(
+        MultiplicityMethod::TukeyHsd,
+        "Mean Diff.",
+        Some("95% Simultaneous CI of Diff."),
+        "Adjusted P",
+        vec![
+            ("B vs. A", Some(2.5), Some((0.8, 4.2)), Some(0.004), true),
+            ("C vs. A", Some(-0.4), Some((-2.1, 1.3)), Some(0.72), false),
+            ("D vs. A", None, None, None, false),
+        ],
+        false,
+    )?;
+    let sc_sim = compile_graph(&gs_sim, &doc_sim)?;
+    let t_sim = plain_texts(&sc_sim);
+    let (lo_sim, _) = sc_sim.resolved_x_domain.expect("x domain");
+    assert!(lo_sim < 0.0, "difference contrast forest must include null 0: {lo_sim}");
+    assert!(t_sim.iter().any(|t| t.contains("simultaneous CI")), "missing simultaneous label: {t_sim:?}");
+    assert!(t_sim.iter().any(|t| t == "D vs. A"), "unestimable contrast row must be preserved: {t_sim:?}");
+    assert!(t_sim.iter().any(|t| t.contains("unavailable")), "unestimable row must show reason: {t_sim:?}");
+    assert!(sc_sim.warnings.iter().any(|w| w.code == "pooled_diamond_suppressed_for_contrasts"));
+
+    // 2. Display filter (`forest_significant_only = true`) leaves ResultSheet adjustment set untouched
+    //    and reports the exact same family identities/counts as R38.13 bracket subset disclosure.
+    let mut gs_filt = gs_sim.clone();
+    gs_filt.spec.forest_significant_only = true;
+    let sc_filt = compile_graph(&gs_filt, &doc_sim)?;
+    let t_filt = plain_texts(&sc_filt);
+    assert!(t_filt.iter().any(|t| t == "B vs. A"));
+    assert!(!t_filt.iter().any(|t| t == "C vs. A"));
+    let mut doc_with_summary = doc_sim.clone();
+    if let Some(res_mut) = doc_with_summary.result_sheets.iter_mut().find(|r| r.id == res_sim) {
+        res_mut.tabs.push(curvebook_doc::ResultTab {
+            id: String::from("multiple-row-summary"),
+            title: String::from("Summary"),
+            kind: curvebook_doc::ResultTabKind::MainSummary,
+            column_headers: vec![String::from("Value")],
+            row_labels: vec![String::from("Rows planned"), String::from("Rows estimable")],
+            rows: vec![vec![ResultCell::Integer(3)], vec![ResultCell::Integer(2)]],
+            footnotes: Vec::new(),
+        });
+    }
+    let expected_disc =
+        curvebook_chart::column_grouped::describe_comparison_family_disclosure(1, doc_with_summary.result_sheet(&res_sim), Some("significant only"));
+    let disc_lbl = expected_disc.label.expect("subset label");
+    assert_eq!(disc_lbl, "1 of 3 planned comparisons shown (2 estimable); significant only");
+    assert!(t_filt.iter().any(|t| t.contains(&disc_lbl)), "expected `{disc_lbl}` in {t_filt:?}");
+    assert!(sc_filt.warnings.iter().any(|w| w.code == "comparison_subset_shown"));
+    assert_eq!(doc_sim.result_sheet(&res_sim).expect("res").pairwise_comparisons.len(), 2, "adjustment family must stay intact");
+
+    // 3. Ratio contrasts (OR/HR) -> null line at 1 (log10 domain > 0).
+    let (doc_rat, gs_rat, _) = contrast_family_doc(
+        MultiplicityMethod::TukeyHsd,
+        "Hazard Ratio",
+        Some("95% Simultaneous CI of Ratio"),
+        "Adjusted P",
+        vec![("High vs. Low", Some(2.0), Some((1.2, 3.3)), Some(0.008), true), ("Mid vs. Low", Some(1.4), Some((0.9, 2.2)), Some(0.14), false)],
+        false,
+    )?;
+    let sc_rat = compile_graph(&gs_rat, &doc_rat)?;
+    let (lo_rat, hi_rat) = sc_rat.resolved_x_domain.expect("ratio x domain");
+    assert!(lo_rat > 0.0 && lo_rat < 1.0 && hi_rat > 1.0, "ratio contrast forest must span null 1 on positive axis: ({lo_rat}, {hi_rat})");
+
+    // 4. Marginal (Fisher's LSD) -> labeled marginal + SP8.6 advisory.
+    let (doc_mar, gs_mar, _) = contrast_family_doc(
+        MultiplicityMethod::FisherLsd,
+        "Mean Diff.",
+        Some("95% Marginal CI of Diff."),
+        "Unadjusted P",
+        vec![("B vs. A", Some(1.8), Some((0.3, 3.3)), Some(0.02), true)],
+        false,
+    )?;
+    let sc_mar = compile_graph(&gs_mar, &doc_mar)?;
+    assert!(plain_texts(&sc_mar).iter().any(|t| t.contains("marginal CI, unadjusted")));
+    assert!(sc_mar.warnings.iter().any(|w| w.code == "marginal_ci_coverage"));
+
+    // 5. Omitted (Holm-Bonferroni & BH FDR) -> point estimate only, adj. P / FDR q shown, CI omitted disclosed.
+    for (method, adj_hdr, is_fdr, expected_tag) in [
+        (MultiplicityMethod::HolmBonferroni, "Adjusted P", false, "adj. P"),
+        (MultiplicityMethod::BenjaminiHochbergFdr, "FDR q value", true, "FDR q"),
+    ] {
+        let (doc_om, gs_om, _) = contrast_family_doc(
+            method,
+            "Mean Diff.",
+            None,
+            adj_hdr,
+            vec![("B vs. A", Some(3.0), None, Some(0.012), true), ("C vs. A", Some(0.5), None, Some(0.41), false)],
+            is_fdr,
+        )?;
+        let sc_om = compile_graph(&gs_om, &doc_om)?;
+        let texts = plain_texts(&sc_om);
+        assert!(sc_om.warnings.iter().any(|w| w.code == "contrast_ci_omitted"), "{method:?} must warn contrast_ci_omitted");
+        assert!(
+            texts.iter().any(|t| t.contains(expected_tag) && t.contains("CI omitted")),
+            "{method:?} missing `{expected_tag}` / `CI omitted`: {texts:?}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn forest_axis_titled_log_ratio_stays_linear_around_zero() -> TestResult {
     for (title, ratio) in [

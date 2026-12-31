@@ -233,6 +233,21 @@ pub(super) fn render_data_advanced_section(
                     intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "forest_show_pooled_diamond": next }));
                 },
             );
+            studio_switch_patch_row(
+                ui,
+                tokens,
+                meta,
+                &StudioSwitchPatchSpec::new(
+                    "inspector.graph.forest_significant_only",
+                    tr(locale, "inspector.graph.forest_significant_only"),
+                    gs.spec.forest_significant_only,
+                    ctx_in.enabled,
+                )
+                .with_tooltip(tr(locale, "tooltip.studio.data.forest_significant_only")),
+                |next| {
+                    intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "forest_significant_only": next }));
+                },
+            );
         }
     }
 

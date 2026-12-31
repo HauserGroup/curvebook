@@ -644,6 +644,7 @@ pub(crate) fn exec_graph_set_spec(ctx: &mut Ctx<'_>, params: GraphSetSpecParams)
             "paper_fill",
             "orientation",
             "forest_show_pooled_diamond",
+            "forest_significant_only",
             "estimation_paired_lines",
             "estimation",
             "volcano",
@@ -715,6 +716,9 @@ pub(crate) fn exec_graph_set_spec(ctx: &mut Ctx<'_>, params: GraphSetSpecParams)
         mark_chosen_error_bars(current_spec, &mut new_spec, patch.get("series"));
         if let Some(f_val) = patch.get("forest_show_pooled_diamond").or_else(|| params.patch_fields.get("forest_show_pooled_diamond")) {
             new_spec.forest_show_pooled_diamond = f_val.as_bool().ok_or_else(|| bad_input("`forest_show_pooled_diamond` must be a boolean"))?;
+        }
+        if let Some(fs_val) = patch.get("forest_significant_only").or_else(|| params.patch_fields.get("forest_significant_only")) {
+            new_spec.forest_significant_only = fs_val.as_bool().ok_or_else(|| bad_input("`forest_significant_only` must be a boolean"))?;
         }
         if let Some(est_val) = patch.get("estimation").or_else(|| params.patch_fields.get("estimation")) {
             new_spec.estimation = parse_estimation_plot_spec(est_val, current_spec.estimation)?;
