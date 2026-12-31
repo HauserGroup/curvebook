@@ -47,7 +47,7 @@ fn resolve_two_group_labels(s: &TwoGroupSpec, res: &ResultSheet, source_ds: Opti
                 }
             }
         }
-        if levels.len() >= 2 { (levels[0].clone(), levels[1].clone()) } else { (String::from("A"), String::from("B")) }
+        if let (Some(a), Some(b)) = (levels.first(), levels.get(1)) { (a.clone(), b.clone()) } else { (String::from("A"), String::from("B")) }
     } else if let Some(ds) = source_ds {
         let sel = &res.analysis.selected_data_sets;
         let idx0 = sel.first().copied().unwrap_or(0);
