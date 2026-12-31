@@ -85,16 +85,16 @@ impl ResidualKind {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::PooledRaw => "Pooled raw residuals (y - y_hat)",
-            Self::PooledLog => "Pooled log-scale residuals (ln y - ln y_hat)",
-            Self::GroupStandardized => "Group-standardized residuals ((y - y_bar_g) / s_g)",
-            Self::LogGroupStandardized => "Log-scale group-standardized residuals ((ln y - mean_g) / s_g)",
-            Self::PairedCenteredDifference => "Paired centered differences (d - d_bar)",
-            Self::PairedCenteredLogDifference => "Paired centered log-differences (ln(a/b) - mean)",
-            Self::Conditional => "Conditional subject-centered residuals (y - y_hat_cond)",
-            Self::Marginal => "Marginal residuals (y - X * beta_hat)",
-            Self::Weighted => "Weighted residuals (sqrt(w) * (y - y_hat))",
-            Self::GlmPearson => "GLM Pearson residuals ((y - mu) / sqrt(V(mu)))",
+            Self::PooledRaw => "Pooled raw residuals",
+            Self::PooledLog => "Pooled log-scale residuals",
+            Self::GroupStandardized => "Group-standardized residuals",
+            Self::LogGroupStandardized => "Log-scale group-standardized residuals",
+            Self::PairedCenteredDifference => "Paired centered differences",
+            Self::PairedCenteredLogDifference => "Paired centered log-differences",
+            Self::Conditional => "Conditional subject-centered residuals",
+            Self::Marginal => "Marginal residuals",
+            Self::Weighted => "Weighted residuals",
+            Self::GlmPearson => "GLM Pearson residuals",
             Self::GlmDeviance => "GLM signed deviance residuals",
         }
     }

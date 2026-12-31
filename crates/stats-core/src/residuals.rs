@@ -172,11 +172,12 @@ pub fn glm_residuals(kind: ResidualKind, values: Vec<f64>, model_label: &str) ->
     ModelResiduals { definition: ResidualDefinition::new(effective, model_label), values, omitted_reason: None }
 }
 
-/// Build a diagnostics-only `ChecklistStatus::Info` Shapiro–Wilk residual normality item (`SC-A5.1`).
+/// Build a diagnostics-only Shapiro–Wilk residual normality item (`SC-A5.1`).
 ///
-/// Always emits [`ChecklistStatus::Info`] (never `Pass`, never `Warn`, never prescribing a test
-/// switch, exclusion, or transformation; `SP3.3`, `SP7.3`) and includes explicit calibration caveats
-/// for dependent (RM/REML) and heteroscedastic (Welch) residuals.
+/// Emits [`ChecklistStatus::Warn`] when a calibrated Gaussian check rejects normality (`DP5`), and
+/// [`ChecklistStatus::Info`] otherwise (non-rejection, dependent RM/REML or heteroscedastic Welch
+/// caveats, inapplicable non-Gaussian GLMs, or unavailable checks); never prescribes a test switch,
+/// exclusion, or transformation (`SP3.3`, `SP7.3`).
 #[must_use]
 pub fn build_residual_normality_checklist(res: &ModelResiduals, alpha: f64) -> ChecklistItem {
     const NAME: &str = "Residual normality (Shapiro-Wilk)";
@@ -200,20 +201,24 @@ pub fn build_residual_normality_checklist(res: &ModelResiduals, alpha: f64) -> C
     }
     match shapiro_wilk(&res.values, alpha) {
         Ok(sw) => {
-            let explanation = match res.definition.calibration {
+            let (status, explanation) = match res.definition.calibration {
                 ResidualNormalityCalibration::StandardGaussian => {
-                    let lead = if sw.passed {
-                        "No violation detected by Shapiro-Wilk."
+                    if sw.passed {
+                        (ChecklistStatus::Info, format!("No violation detected by Shapiro-Wilk. {}", res.definition.kind.calibration_caveat()))
                     } else {
-                        "Shapiro-Wilk suggests residuals may depart from Gaussian normality."
-                    };
-                    format!("{lead} {}", res.definition.kind.calibration_caveat())
+                        (
+                            ChecklistStatus::Warn,
+                            String::from(
+                                "Diagnostics-only Shapiro-Wilk W (Royston 1992, 1995) suggests residuals may depart from Gaussian normality. Inspect the Normal Q-Q plot alongside this statistic.",
+                            ),
+                        )
+                    }
                 }
-                _ => res.definition.kind.calibration_caveat().to_owned(),
+                _ => (ChecklistStatus::Info, res.definition.kind.calibration_caveat().to_owned()),
             };
             checklist_item(
                 NAME,
-                ChecklistStatus::Info,
+                status,
                 Some(format!(
                     "Shapiro-Wilk W = {:.4}, P = {} ({})",
                     sw.statistic,
@@ -257,6 +262,13 @@ mod tests {
         assert_eq!(wl.definition.kind, curvebook_doc::ResidualKind::LogGroupStandardized);
         assert!((wl.values[..3].iter().map(|x| x * x).sum::<f64>() / 2.0 - 1.0).abs() < 1e-12);
         assert!(welch_group_standardized_residuals(&[&[0.0, 1.0, 2.0], &g2], true, "Lognormal Welch t").omitted_reason.is_some());
+
+        // Non-normal residuals on calibrated Gaussian check must emit Warn without small-sample low-power caveat.
+        let skewed = [0.0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 10.0, 25.0];
+        let raw_skew = pooled_group_residuals(&[&skewed], false, "Student t");
+        let item = build_residual_normality_checklist(&raw_skew, 0.05);
+        assert_eq!(item.status, ChecklistStatus::Warn, "rejected Shapiro-Wilk must not emit Info: {item:?}");
+        assert!(!item.explanation.to_ascii_lowercase().contains("small sample"), "rejection must not show small-sample caveat: {}", item.explanation);
 
         let pd = paired_difference_residuals(&[1.0, 3.0, 5.0], false, "Paired t");
         assert!(pd.values.iter().sum::<f64>().abs() < 1e-12);
