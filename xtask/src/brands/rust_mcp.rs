@@ -27,6 +27,17 @@ fn is_negative_brand_guard_literal(path: &str, src: &str, lit: &ExtractedLiteral
         .is_some_and(|(_, tail)| !tail.contains(']') && blanked.get(lit.quote_end.saturating_sub(ls)..).unwrap_or("").contains(']'))
 }
 
+fn static_mcp_catalog_tool_name(src: &str, quote_start: usize) -> Option<&str> {
+    let prefix = src.get(..quote_start)?;
+    if !prefix.trim_end().ends_with("input_schema: parse_static_schema(") {
+        return None;
+    }
+    let marker = "name: String::from(\"";
+    let (_, after) = prefix.rsplit_once(marker)?;
+    let (name, _) = after.split_once('"')?;
+    Some(name)
+}
+
 pub(super) fn scan_rust(path: &str, text: &str, out: &mut Vec<BrandHit>) {
     const FMT_TOKS: &str = "table.importPrism importPrism import_prism_bytes project.exportPrism exportPrism export_prism_bytes project_export_prism ExportPrismParams run_project_export_prism <PrismFile </PrismFile> PrismXMLVersion PrismTableMeta";
     let (lines, mut lexer, mut scratch) = (text.lines().collect::<Vec<_>>(), RustLexer::new(text), TokenScratch::default());
@@ -56,6 +67,15 @@ pub(super) fn scan_rust(path: &str, text: &str, out: &mut Vec<BrandHit>) {
         } else if lexer.try_skip_char_literal() {
         } else if let Some(lit) = lexer.try_read_raw_string().or_else(|| lexer.try_read_quoted_string()) {
             let rel_path = norm_rel(path);
+            if rel_path == "crates/mcp/src/tools/catalog.rs"
+                && lit.text.trim_start().starts_with('{')
+                && let Some(entry_tool) = static_mcp_catalog_tool_name(text, lit.quote_start)
+                && let Ok(val) = serde_json::from_str::<serde_json::Value>(&lit.text)
+            {
+                let ctx = McpScanCtx { source: path, method: "tools/list", called_tool: None, entry_tool: Some(entry_tool) };
+                scan_mcp_json_value(ctx, "/result/tools/0/inputSchema", &val, out);
+                continue;
+            }
             if is_negative_brand_guard_literal(path, text, &lit)
                 || (rel_path == INTEROP_CORPUS_ALLOWLIST_FILE && lit.text == INTEROP_CORPUS_DEFAULT_DIR)
                 || (rel_path == PZFX_EXPORT_ALLOWLIST_FILE && lit.text == PZFX_VENDOR_ROOT_ELEMENT)

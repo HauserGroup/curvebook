@@ -1002,6 +1002,40 @@ fn mcp_leaf_string_guards_allow_canonical_and_reject_spoofed_contexts() {
 }
 
 #[test]
+fn check_static_mcp_catalog_schema_allows_only_format_enum_prism() {
+    let p = ["pri", "sm"].concat();
+    let ok_src = format!(
+        "ToolDefinition {{\n\
+         name: String::from(\"open_file\"),\n\
+         input_schema: parse_static_schema(\n\
+             r#\"{{\"type\":\"object\",\"properties\":{{\"format\":{{\"enum\":[\"{p}\",\"pzfx\"]}}}}}}\"#,\n\
+         ),\n\
+         }}"
+    );
+    assert!(scan("crates/mcp/src/tools/catalog.rs", &ok_src).is_empty());
+
+    let bad_desc = format!(
+        "ToolDefinition {{\n\
+         name: String::from(\"open_file\"),\n\
+         input_schema: parse_static_schema(\n\
+             r#\"{{\"type\":\"object\",\"properties\":{{\"format\":{{\"description\":\"{p}\"}}}}}}\"#,\n\
+         ),\n\
+         }}"
+    );
+    assert!(scan("crates/mcp/src/tools/catalog.rs", &bad_desc).iter().any(|h| h.brand == "prism"));
+
+    let bad_tool = format!(
+        "ToolDefinition {{\n\
+         name: String::from(\"other_tool\"),\n\
+         input_schema: parse_static_schema(\n\
+             r#\"{{\"type\":\"object\",\"properties\":{{\"format\":{{\"enum\":[\"{p}\"]}}}}}}\"#,\n\
+         ),\n\
+         }}"
+    );
+    assert!(scan("crates/mcp/src/tools/catalog.rs", &bad_tool).iter().any(|h| h.brand == "prism"));
+}
+
+#[test]
 fn check_tiff_metadata_fails_closed_on_bigtiff_truncated_and_oversized_ifd() {
     let over_entries = [b"II\x2A\x00".as_slice(), &8u32.to_le_bytes(), &257u16.to_le_bytes()].concat();
     let trunc_ifd = [b"II\x2A\x00".as_slice(), &8u32.to_le_bytes(), &1u16.to_le_bytes(), &[0u8; 4]].concat();
