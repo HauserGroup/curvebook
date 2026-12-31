@@ -325,3 +325,122 @@ fn session_execute_bootstrap_experimental_units_cb078() {
             && c.diagnostic_metric.as_deref().is_some_and(|m| m.to_ascii_lowercase().contains("nested")))
     );
 }
+
+#[test]
+fn confidence_level_decimal_entry_90_999_boundaries_and_invalid_rejections() {
+    use curvebook_doc::{CiBound, ConfidenceLevel, ResultCell};
+
+    let mut session = Session::new();
+    ok_cmd(
+        &mut session,
+        "table.importCsv",
+        json!({
+            "sheet_id": "col-ci",
+            "title": "Two Groups",
+            "archetype": "column",
+            "csv": "Control,Treated\n10.0,14.2\n11.4,15.8\n12.1,16.1\n10.8,14.9\n11.7,15.5\n"
+        }),
+    );
+    ok_cmd(
+        &mut session,
+        "table.importCsv",
+        json!({
+            "sheet_id": "xy-ci",
+            "title": "Line",
+            "archetype": "xy",
+            "csv": "X,Y\n1,2.1\n2,3.9\n3,6.2\n4,7.8\n5,10.1\n"
+        }),
+    );
+
+    // Trace 90% and 99.9% through descriptive column stats, unpaired t-test, row statistics, and linear regression.
+    for (tag, pct) in [("90", 90.0_f64), ("999", 99.9_f64)] {
+        let tg_id = format!("tg-{tag}");
+        let desc_id = format!("desc-{tag}");
+        let row_id = format!("row-{tag}");
+        let lin_id = format!("lin-{tag}");
+        ok_cmd(&mut session, "stats.run", json!({ "sheet_id": tg_id, "source_sheet_id": "col-ci", "kind": "unpaired_t", "confidence_percent": pct }));
+        ok_cmd(
+            &mut session,
+            "stats.run",
+            json!({ "sheet_id": desc_id, "source_sheet_id": "col-ci", "kind": "descriptive", "confidence_percent": pct }),
+        );
+        ok_cmd(
+            &mut session,
+            "transform.run",
+            json!({ "sheet_id": row_id, "source_sheet_id": "col-ci", "kind": "row_statistics", "summary": "mean_ci", "confidence_percent": pct }),
+        );
+        ok_cmd(
+            &mut session,
+            "fit.run",
+            json!({ "sheet_id": lin_id, "source_sheet_id": "xy-ci", "kind": "straight_line", "confidence_percent": pct }),
+        );
+
+        for sid in [&tg_id, &desc_id, &row_id, &lin_id] {
+            let sheet = rs(&session, sid);
+            assert!((sheet.analysis.confidence_level.percent() - pct).abs() < 1e-12, "{sid} stored wrong confidence level");
+        }
+        // Methods report reflects exact decimal confidence level (never rounded to 100%).
+        let rep = ok_cmd(&mut session, "result.generateReport", json!({ "result_sheet_id": tg_id }));
+        let md = rep.payload["report"].as_str().unwrap_or("");
+        assert!(md.contains(&format!("{pct}%")), "report missing exact {pct}%: {md}");
+        if (pct - 99.9).abs() < 1e-9 {
+            assert!(!md.contains("100%"), "report rounded 99.9% up to 100%: {md}");
+        }
+    }
+
+    // Verify 99.9% CI is strictly wider than 90% CI on unpaired_t, descriptive column stats, row statistics, and linear regression.
+    let ci_width = |sid: &str| -> f64 {
+        let sheet = rs(&session, sid);
+        for tab in &sheet.tabs {
+            for row in &tab.rows {
+                for cell in row {
+                    if let ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) } = cell {
+                        return hi - lo;
+                    }
+                }
+            }
+            if let (Some(lo_idx), Some(hi_idx)) = (
+                tab.column_headers.iter().position(|h| h.to_ascii_lowercase().contains("lower")),
+                tab.column_headers.iter().position(|h| h.to_ascii_lowercase().contains("upper")),
+            ) && let Some(row) = tab.rows.first()
+                && let (Some(ResultCell::Number { value: lo, .. }), Some(ResultCell::Number { value: hi, .. })) = (row.get(lo_idx), row.get(hi_idx))
+            {
+                return hi - lo;
+            }
+        }
+        0.0
+    };
+    assert!(ci_width("tg-999") > ci_width("tg-90"), "99.9% two-group CI must be wider than 90% CI");
+    assert!(ci_width("desc-999") > ci_width("desc-90"), "99.9% descriptive CI must be wider than 90% CI");
+    assert!(ci_width("row-90") > 0.0 && ci_width("row-999") > ci_width("row-90"), "99.9% row statistics CI must be wider than 90% CI");
+    assert!(ci_width("lin-999") > ci_width("lin-90"), "99.9% linear regression CI must be wider than 90% CI");
+
+    // Verify exact `(1.0, 99.99]` limits (`1.01` and `99.99`) through engine + archive reopen.
+    ok_cmd(&mut session, "stats.run", json!({ "sheet_id": "tg-min", "source_sheet_id": "col-ci", "kind": "unpaired_t", "confidence_percent": 1.01 }));
+    ok_cmd(
+        &mut session,
+        "stats.run",
+        json!({ "sheet_id": "tg-max", "source_sheet_id": "col-ci", "kind": "unpaired_t", "confidence_percent": 99.99 }),
+    );
+    assert!((rs(&session, "tg-min").analysis.confidence_level.percent() - 1.01).abs() < 1e-12);
+    assert!((rs(&session, "tg-max").analysis.confidence_level.percent() - 99.99).abs() < 1e-12);
+    let saved = curvebook_format::save_project_bytes(session.document()).expect("save archive");
+    let reopened = curvebook_format::open_project_bytes(&saved).expect("reopen archive");
+    assert!((reopened.result_sheet(&SheetId::new("tg-999")).unwrap().analysis.confidence_level.percent() - 99.9).abs() < 1e-12);
+    assert!((reopened.result_sheet(&SheetId::new("tg-min")).unwrap().analysis.confidence_level.percent() - 1.01).abs() < 1e-12);
+    assert!((reopened.result_sheet(&SheetId::new("tg-max")).unwrap().analysis.confidence_level.percent() - 99.99).abs() < 1e-12);
+
+    // Reject out-of-range, fraction-like (`<= 1.0`), and non-finite levels without mutating saved spec.
+    for bad in [json!(0.0), json!(0.01), json!(0.95), json!(1.0), json!(100.0), json!(99.991), json!(-95.0)] {
+        let err = session
+            .execute("analysis.updateParams", json!({ "sheet_id": "tg-999", "confidence_percent": bad }))
+            .expect_err("invalid confidence level must be rejected");
+        assert_eq!(err.code, ErrorCode::BadInput, "expected BadInput for {bad}, got {err:?}");
+        assert!((rs(&session, "tg-999").analysis.confidence_level.percent() - 99.9).abs() < 1e-12);
+    }
+    assert!((ConfidenceLevel::from_percent(0.01).expect("0.01% valid").percent() - 0.01).abs() < 1e-12);
+    assert!(ConfidenceLevel::from_percent(0.009).is_err());
+    assert!(ConfidenceLevel::from_percent(f64::NAN).is_err());
+    assert!(ConfidenceLevel::from_percent(f64::INFINITY).is_err());
+    assert!(ConfidenceLevel::from_percent(f64::NEG_INFINITY).is_err());
+}

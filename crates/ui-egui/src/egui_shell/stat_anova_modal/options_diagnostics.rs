@@ -6,14 +6,14 @@ use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, 
 use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
 
-use super::super::form_ctx::{FormCtx, RadioItem};
+use super::super::form_ctx::FormCtx;
 use super::super::stats_modals::{AnovaTerm, anova_term_definition};
 use super::super::ui_kit::{TermTriggerSpec, term_definition_trigger};
 use super::super::{PendingUiIntents, StatParamsIntent, UiIntent};
 use super::helpers::{modal_clipped_text, render_alpha_stepper};
 use super::{AnovaModalEguiState, TabRenderCtx};
 
-pub(super) fn render_tab_options(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, _state: &mut AnovaModalEguiState, intents: &mut PendingUiIntents) {
+pub(super) fn render_tab_options(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, state: &mut AnovaModalEguiState, intents: &mut PendingUiIntents) {
     let tokens = form.tokens;
     let m = tokens.metrics;
     let meta = &mut *form.meta;
@@ -22,14 +22,26 @@ pub(super) fn render_tab_options(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, _
         let mut card = FormCtx::modal(ui, tokens, meta);
         render_alpha_stepper(&mut card, &rc, intents);
 
-        if let Some(pct) = card.radio_grid(
-            [("edit.conf.90", 90.0_f64, "90% CI (α=0.10)"), ("edit.conf.95", 95.0, "95% CI (α=0.05)"), ("edit.conf.99", 99.0, "99% CI (α=0.01)")]
-                .into_iter()
-                .map(|(wid, pct, lbl)| RadioItem::new(wid, lbl, pct)),
-            |&p| (rc.conf_pct - p).abs() < 0.05,
-        ) && let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(pct)
-        {
-            intents.push(UiIntent::SetEditParamsConfidence { level });
+        if let Ok(cur_level) = curvebook_doc::ConfidenceLevel::from_percent(rc.conf_pct) {
+            let outcome = super::super::ui_kit::render_confidence_level_control(
+                &mut card,
+                &super::super::ui_kit::ConfidenceLevelControlSpec {
+                    prefix: "edit.conf",
+                    session_seq: state.last_open_session_seq,
+                    current: cur_level,
+                    decimal_separator: rc.locale_preset.decimal_separator,
+                    preset_labels: ["90% CI (α=0.10)", "95% CI (α=0.05)", "99% CI (α=0.01)"],
+                    preset_tooltips: [None, None, None],
+                },
+            );
+            if let Some(err) = outcome.error {
+                state.numeric_field_errors.insert(String::from("edit.conf.input"), err);
+            } else {
+                state.numeric_field_errors.remove("edit.conf.input");
+            }
+            if let Some(level) = outcome.chosen {
+                intents.push(UiIntent::SetEditParamsConfidence { level });
+            }
         }
     });
 

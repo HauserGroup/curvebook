@@ -11,6 +11,7 @@
 //! primitives with zero dependency on `curvebook-engine`, `curvebook-ui-os`, or `curvebook-ui-egui`.
 
 pub mod action_rank;
+pub mod confidence;
 pub mod control_enablement;
 pub mod font_roles;
 pub mod frame_meta;
@@ -26,6 +27,7 @@ pub mod widgets;
 pub mod z_layer;
 
 pub use action_rank::ActionRank;
+pub use confidence::{format_confidence_percent, parse_confidence_percent_input};
 pub use control_enablement::ControlEnablement;
 pub use font_roles::{
     ALIGNED_NUMERAL_FONT_FAMILY, BOLD_FONT_FAMILY, SHORTCUT_PILL_FONT_PT, aligned_numeral_font_id, has_aligned_numeral_font, has_bold_font,

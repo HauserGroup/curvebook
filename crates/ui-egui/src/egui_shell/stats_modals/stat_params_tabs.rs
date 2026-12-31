@@ -28,16 +28,23 @@ pub(super) fn render_stat_options_tab(
         "Confidence Level & Alpha",
         "Set the significance threshold (alpha) and corresponding confidence interval coverage (1 - alpha).",
     );
-    let conf_pct = spec.confidence_level.percent();
-    if let Some(pct) = form.radio_grid(
-        [
-            RadioItem::new("edit.conf.90", "90% CI", 90.0_f64),
-            RadioItem::new("edit.conf.95", "95% CI", 95.0),
-            RadioItem::new("edit.conf.99", "99% CI", 99.0),
-        ],
-        |&p| (conf_pct - p).abs() < 0.05,
-    ) && let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(pct)
-    {
+    let conf_out = crate::egui_shell::ui_kit::render_confidence_level_control(
+        &mut form,
+        &crate::egui_shell::ui_kit::ConfidenceLevelControlSpec {
+            prefix: "edit.conf",
+            session_seq: state.last_open_session_seq,
+            current: spec.confidence_level,
+            decimal_separator: crate::i18n::LocalePreset::for_locale(tokens.locale).decimal_separator,
+            preset_labels: ["90% CI", "95% CI", "99% CI"],
+            preset_tooltips: [None, None, None],
+        },
+    );
+    if let Some(err) = conf_out.error {
+        state.numeric_field_errors.insert(String::from("edit.conf.input"), err);
+    } else {
+        state.numeric_field_errors.remove("edit.conf.input");
+    }
+    if let Some(level) = conf_out.chosen {
         intents.push(UiIntent::SetEditParamsConfidence { level });
     }
 
@@ -178,7 +185,11 @@ pub(super) fn render_stat_diagnostics_tab(
             );
         }
         AnalysisKind::LinearRegression(lin) => {
-            let conf_band_lbl = format!("Plot {:.0}% confidence bands", spec.confidence_level.percent());
+            let pct_lbl = curvebook_ui_kit::format_confidence_percent(
+                spec.confidence_level.percent(),
+                crate::i18n::LocalePreset::for_locale(tokens.locale).decimal_separator,
+            );
+            let conf_band_lbl = format!("Plot {pct_lbl}% confidence bands");
             form.check_list(
                 [
                     CheckItem::new("edit.lin.conf_bands", conf_band_lbl, lin.confidence_bands, true),
