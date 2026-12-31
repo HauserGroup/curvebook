@@ -138,8 +138,11 @@ impl FigureCaptionFacts {
                 clauses.push(CaptionClause::AxisScaleNotice { axis, scale: seg.scale, unit: None });
             }
         }
-        // Structured per-axis units are not stored on AxisSpec yet; report unknown honestly.
-        clauses.push(CaptionClause::UnitUnknown { axis: "Y" });
+        // Structured per-axis units are not stored on AxisSpec yet; omit the unknown-unit notice
+        // when the axis title already embeds a parenthesized or bracketed unit (e.g. "Response (%)").
+        if !axis_title_has_unit(&graph.spec.y_axis.title) {
+            clauses.push(CaptionClause::UnitUnknown { axis: "Y" });
+        }
 
         let memberships = resolve_graph_fit_memberships(graph, doc);
 
@@ -168,10 +171,10 @@ impl FigureCaptionFacts {
         };
         clauses.push(CaptionClause::Normalization(norm_prov));
 
-        // Independent per-group sample counts where known.
+        // Independent per-group sample counts for plotted series only.
         let source_ds = doc.resolve_source_data_sheet(&graph.spec.primary_source_sheet_id);
         if let Some(ds) = source_ds {
-            let groups = collect_group_sample_counts(ds);
+            let groups = collect_group_sample_counts(ds, graph);
             if !groups.is_empty() {
                 let first_n = groups.first().map(|g| g.count).unwrap_or(0);
                 let unequal = groups.len() > 1 && groups.iter().any(|g| g.count != first_n);
@@ -318,7 +321,7 @@ pub const fn multiplicity_method_label(method: MultiplicityMethod) -> Option<&'s
         MultiplicityMethod::BenjaminiYekutieliFdr => Some("Benjamini–Yekutieli FDR"),
         MultiplicityMethod::TwoStageBkyFdr => Some("two-stage Benjamini–Krieger–Yekutieli FDR"),
         MultiplicityMethod::NewmanKeuls => Some("Student–Newman–Keuls"),
-        MultiplicityMethod::FisherLsd => Some("unadjusted Fisher LSD"),
+        MultiplicityMethod::FisherLsd => Some("Fisher LSD (unadjusted)"),
         MultiplicityMethod::Scheffe => Some("Scheffé"),
     }
 }
@@ -357,9 +360,13 @@ pub fn render_clause_english(clause: &CaptionClause) -> String {
         }
         CaptionClause::SelectionRule { label } => format!("Selection rule: {label}."),
         CaptionClause::ExecutedAdjustment { method, is_fdr, threshold } => {
-            let thresh = format_exact_float(*threshold);
-            let metric = if *is_fdr { "Q" } else { "alpha" };
-            format!("Multiplicity adjustment executed: {method} ({metric} = {thresh}).")
+            if *method == "Fisher LSD (unadjusted)" {
+                String::from("Pairwise comparison method: Fisher LSD (no multiplicity correction applied).")
+            } else {
+                let thresh = format_exact_float(*threshold);
+                let metric = if *is_fdr { "Q" } else { "alpha" };
+                format!("Multiplicity adjustment executed: {method} ({metric} = {thresh}).")
+            }
         }
         CaptionClause::Normalization(NormalizationProvenance::None) => String::new(),
         CaptionClause::Normalization(NormalizationProvenance::PreAnalysis { description, control_reference }) => {
@@ -401,9 +408,9 @@ pub fn render_clause_english(clause: &CaptionClause) -> String {
                 }
             }
             if omitted.is_empty() {
-                format!("Fit `{result_sheet_id}`{state_note} analyzed {n} {unit_lbl}.")
+                format!("Linked analysis{state_note} analyzed {n} {unit_lbl}.")
             } else {
-                format!("Fit `{result_sheet_id}`{state_note} analyzed {n} {unit_lbl} ({} omitted).", omitted.join(", "))
+                format!("Linked analysis{state_note} analyzed {n} {unit_lbl} ({} omitted).", omitted.join(", "))
             }
         }
         CaptionClause::StaleResultNotice { result_sheet_id, state } => {
@@ -445,14 +452,17 @@ pub fn render_clause_english(clause: &CaptionClause) -> String {
             zero_on_log,
             other_display_omitted,
         } => {
-            let mut out = format!("Reconciliation: {total_recorded} recorded rows; {analyzed} analyzed");
+            let mut out = format!("Data summary: {total_recorded} recorded rows; {analyzed} analyzed");
             if *excluded_total > 0 {
-                if *excluded_hidden == *excluded_total {
+                let excluded_omitted = excluded_total.saturating_sub(*visible_excluded);
+                if *visible_excluded == 0 && *excluded_hidden == *excluded_total {
                     let _ = write!(out, " ({excluded_total} excluded, hidden from display)");
-                } else if *excluded_hidden == 0 {
+                } else if excluded_omitted == 0 {
                     let _ = write!(out, " ({excluded_total} excluded, shown as separate marks)");
+                } else if *visible_excluded == 0 {
+                    let _ = write!(out, " ({excluded_total} excluded, {excluded_omitted} omitted from display)");
                 } else {
-                    let _ = write!(out, " ({excluded_total} excluded, {excluded_hidden} hidden from display)");
+                    let _ = write!(out, " ({excluded_total} excluded, {visible_excluded} drawn, {excluded_omitted} omitted from display)");
                 }
             }
             let total_visible = visible_active.saturating_add(*visible_excluded);
@@ -525,7 +535,26 @@ const fn counting_unit_label(unit: CountingUnit) -> &'static str {
     }
 }
 
-fn collect_group_sample_counts(ds: &DataSheet) -> Vec<GroupSampleCount> {
+fn axis_title_has_unit(title: &str) -> bool {
+    let trimmed = title.trim();
+    if let (Some(open), Some(close)) = (trimmed.rfind('('), trimmed.rfind(')'))
+        && close > open + 1
+        && !trimmed[open + 1..close].trim().is_empty()
+    {
+        return true;
+    }
+    if let (Some(open), Some(close)) = (trimmed.rfind('['), trimmed.rfind(']'))
+        && close > open + 1
+        && !trimmed[open + 1..close].trim().is_empty()
+    {
+        return true;
+    }
+    false
+}
+
+fn collect_group_sample_counts(ds: &DataSheet, graph: &GraphSheet) -> Vec<GroupSampleCount> {
+    let plotted_indices: HashSet<usize> = graph.spec.series.iter().map(|s| s.data_set_index).collect();
+    let include_idx = |idx: usize| plotted_indices.is_empty() || plotted_indices.contains(&idx);
     let summary_only = table_is_summary_only(ds);
     let counting_unit = if summary_only { CountingUnit::SummaryValues } else { CountingUnit::Observations };
     match &ds.archetype {
@@ -533,6 +562,7 @@ fn collect_group_sample_counts(ds: &DataSheet) -> Vec<GroupSampleCount> {
             .data_sets
             .iter()
             .enumerate()
+            .filter(|(idx, _)| include_idx(*idx))
             .map(|(idx, col)| GroupSampleCount {
                 label: if col.title.trim().is_empty() { format!("Column {}", idx + 1) } else { col.title.trim().to_owned() },
                 count: col.cells.iter().flat_map(|r| r.iter()).filter(|c| c.active_number().is_some()).count(),
@@ -544,6 +574,7 @@ fn collect_group_sample_counts(ds: &DataSheet) -> Vec<GroupSampleCount> {
             .data_sets
             .iter()
             .enumerate()
+            .filter(|(idx, _)| include_idx(*idx))
             .map(|(idx, col)| GroupSampleCount {
                 label: if col.title.trim().is_empty() { format!("Group {}", idx + 1) } else { col.title.trim().to_owned() },
                 count: col.cells.iter().flat_map(|r| r.iter()).filter(|c| c.active_number().is_some()).count(),
@@ -555,6 +586,7 @@ fn collect_group_sample_counts(ds: &DataSheet) -> Vec<GroupSampleCount> {
             .data_sets
             .iter()
             .enumerate()
+            .filter(|(idx, _)| include_idx(*idx))
             .map(|(idx, col)| GroupSampleCount {
                 label: if col.title.trim().is_empty() { format!("Series {}", idx + 1) } else { col.title.trim().to_owned() },
                 count: col
@@ -573,6 +605,7 @@ fn collect_group_sample_counts(ds: &DataSheet) -> Vec<GroupSampleCount> {
             .cohorts
             .iter()
             .enumerate()
+            .filter(|(idx, _)| include_idx(*idx))
             .map(|(idx, cohort)| GroupSampleCount {
                 label: if cohort.title.trim().is_empty() { format!("Cohort {}", idx + 1) } else { cohort.title.trim().to_owned() },
                 count: cohort
@@ -612,11 +645,18 @@ fn append_selection_rules(clauses: &mut Vec<CaptionClause>, res: &ResultSheet) {
 }
 
 fn append_executed_adjustment(clauses: &mut Vec<CaptionClause>, res: &ResultSheet) {
-    if let AnalysisKind::OneWayAnova(ow) = &res.analysis.kind {
-        let executed = curvebook_stats::anova::executed_one_way_multiplicity_method(ow);
-        if let Some(method) = multiplicity_method_label(executed) {
-            clauses.push(CaptionClause::ExecutedAdjustment { method, is_fdr: executed.is_fdr(), threshold: ow.multiplicity.threshold });
+    let (executed, threshold) = match &res.analysis.kind {
+        AnalysisKind::OneWayAnova(ow) => (curvebook_stats::anova::executed_one_way_multiplicity_method(ow), ow.multiplicity.threshold),
+        AnalysisKind::FactorialAnova(fac) => (fac.multiplicity.method, fac.multiplicity.threshold),
+        AnalysisKind::NestedComparison(n) => (n.multiplicity.method, n.multiplicity.threshold),
+        AnalysisKind::TwoGroupComparison(tg) => (tg.multiplicity.method, tg.multiplicity.threshold),
+        AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
+            (multiplicity.method, multiplicity.threshold)
         }
+        _ => return,
+    };
+    if let Some(method) = multiplicity_method_label(executed) {
+        clauses.push(CaptionClause::ExecutedAdjustment { method, is_fdr: executed.is_fdr(), threshold });
     }
 }
 
@@ -726,4 +766,57 @@ fn build_single_series_reconciliation(memberships: &[ResolvedMembership], displa
         zero_on_log: active.zero_on_log_count,
         other_display_omitted,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, GraphSheet, SheetId};
+
+    #[test]
+    fn caption_filters_plotted_columns_omits_unit_unknown_with_axis_unit_and_handles_fisher_lsd() {
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 5, 3).expect("col");
+        for (i, name) in ["G1", "G2", "G3", "G4", "G5"].into_iter().enumerate() {
+            col.data_sets[i].title = String::from(name);
+            for r in 0..3 {
+                col.data_sets[i].cells[r][0] = Cell::number((i + r + 1) as f64);
+            }
+        }
+        let ds = DataSheet::new(SheetId::new("c5"), "FiveGroups", TableArchetype::Column(col)).expect("ds");
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds.clone()).expect("add ds");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-c5"), &ds).expect("gs");
+        gs.spec.y_axis.title = String::from("Concentration (nM)");
+        gs.spec.series.retain(|s| s.data_set_index == 1 || s.data_set_index == 3);
+        let scene = ChartScene::new("g-c5", "FiveGroups", 300.0, 200.0, None);
+        let spec = FigureCaptionFacts::resolve(&gs, &scene, &doc);
+        let text = spec.render_english();
+        assert!(!text.contains("Y-axis units are not recorded"), "unit in axis title must suppress UnitUnknown: {text}");
+        assert!(text.contains("G2 (n = 3)") && text.contains("G4 (n = 3)"), "must include plotted columns: {text}");
+        assert!(!text.contains("G1") && !text.contains("G3") && !text.contains("G5"), "must omit unplotted columns: {text}");
+
+        // Excluded 0 omitted on log axis must not say "shown as separate marks".
+        let rec_text = render_clause_english(&CaptionClause::OmissionReconciliation {
+            total_recorded: 5,
+            analyzed: 4,
+            visible_active: 4,
+            visible_excluded: 0,
+            excluded_total: 1,
+            excluded_hidden: 0,
+            non_positive_on_log: 0,
+            zero_on_log: 0,
+            other_display_omitted: 0,
+        });
+        assert!(!rec_text.contains("shown as separate marks"), "must not falsely claim excluded point drawn: {rec_text}");
+        assert!(rec_text.contains("1 omitted from display"), "{rec_text}");
+
+        // Fisher LSD must not claim a multiplicity adjustment was executed.
+        let lsd_text = render_clause_english(&CaptionClause::ExecutedAdjustment {
+            method: multiplicity_method_label(MultiplicityMethod::FisherLsd).unwrap(),
+            is_fdr: false,
+            threshold: 0.05,
+        });
+        assert!(lsd_text.contains("no multiplicity correction applied"), "{lsd_text}");
+        assert!(!lsd_text.contains("Multiplicity adjustment executed"), "{lsd_text}");
+    }
 }
