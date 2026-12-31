@@ -789,7 +789,10 @@ pub fn format_cld_caption(sheet: &ResultSheet, alpha_override: Option<f64>) -> S
     let meta = describe_cld_source(sheet, alpha_override);
     let cutoff = curvebook_math::format_exact_float(meta.threshold);
     let sym = if meta.is_fdr { "Q" } else { "\u{03b1}" };
-    format!("{} sharing at least one letter are not significantly different ({}, {sym} = {cutoff}).", meta.subject, meta.test_name)
+    format!(
+        "{} sharing at least one letter are not significantly different ({}, {sym} = {cutoff}); sharing a letter does not prove equality, and overlapping sets (e.g. ab vs bc) do not differ.",
+        meta.subject, meta.test_name
+    )
 }
 
 #[cfg(test)]

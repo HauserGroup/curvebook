@@ -800,6 +800,23 @@ fn build_cld_explanation_paragraph(doc: &ProjectDocument, res: &ResultSheet) -> 
     Some(ReportBlock::Paragraph(runs))
 }
 
+/// Format an `SPD19`/`VPD9` comparison-family disclosure statement for reports and captions,
+/// keeping displayed, planned, and estimable counts distinct without inferring family size from
+/// visible marks (`R38.13`, `FIG-A8`).
+#[must_use]
+pub fn describe_comparison_subset(shown: usize, planned: Option<usize>, estimable: Option<usize>, selection_rule: Option<&str>) -> String {
+    let base = match (planned, estimable) {
+        (Some(p), Some(e)) if e < p => format!("{shown} of {p} planned comparisons shown ({e} estimable)"),
+        (Some(p), _) if shown == 0 => format!("0 of {p} planned comparisons shown"),
+        (Some(p), _) => format!("{shown} of {p} comparisons shown"),
+        (None, _) => format!("{shown} comparisons shown (planned family size unknown)"),
+    };
+    match selection_rule.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(rule) => format!("{base}; selection rule: {rule}"),
+        None => base,
+    }
+}
+
 fn build_figure_dispersion_paragraph(doc: &ProjectDocument, res: &ResultSheet) -> Option<ReportBlock> {
     type DispersionKey = (Vec<&'static str>, Vec<&'static str>, String, Option<String>);
     let mut grouped: Vec<(DispersionKey, Vec<String>)> = Vec::new();

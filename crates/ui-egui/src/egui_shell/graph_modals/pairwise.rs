@@ -86,6 +86,28 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
             draft.auto_add_from_analysis(gctx.app.document());
             dirty = true;
         }
+        let remove_enabled = !draft.brackets.is_empty();
+        if FormCtx::modal(ui, gctx.tokens, gctx.meta)
+            .modal_button_with_tooltip(
+                ModalButtonSpec {
+                    widget_id: "pairwise.remove_all",
+                    label: crate::i18n::tr_or_fallback(gctx.locale, "pairwise.remove_all", "Remove All"),
+                    command_id: None,
+                    selected: false,
+                    enabled: remove_enabled,
+                    disabled_reason: (!remove_enabled).then_some("No comparison brackets to remove"),
+                    primary: false,
+                    ranked: true,
+                },
+                "Remove all comparison brackets from this graph (undoable).",
+            )
+            .clicked()
+            && remove_enabled
+        {
+            draft.brackets.clear();
+            draft.brackets_dirty = true;
+            dirty = true;
+        }
         let sig_only_lbl = tr(gctx.locale, "pairwise.show_significant_only");
         let hide_ns_tip = tr(gctx.locale, "tooltip.graph.pairwise.hide_ns");
         if gctx.form(ui).modal_checkbox_with_tooltip(
@@ -272,7 +294,18 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
         }
     });
     ui.add_space(4.0);
-    ui.label(format!("{}: {}", tr(gctx.locale, "pairwise.active_brackets"), draft.brackets.len()));
+    let src_res = draft.selected_result_sheet_id.as_ref().and_then(|rid| gctx.app.document().result_sheet(rid));
+    let shown_count = draft.brackets.iter().filter(|b| !matches!(b.label_mode, BracketLabelMode::Custom(_))).count();
+    let family_info = curvebook_chart::column_grouped::describe_comparison_family_disclosure(
+        shown_count,
+        src_res,
+        draft.hide_non_significant.then_some("significant only"),
+    );
+    let status_text = match family_info.label.as_deref() {
+        Some(lbl) => format!("{}: {} ({lbl})", tr(gctx.locale, "pairwise.active_brackets"), draft.brackets.len()),
+        None => format!("{}: {}", tr(gctx.locale, "pairwise.active_brackets"), draft.brackets.len()),
+    };
+    ui.label(status_text);
 
     if dirty {
         gctx.intents.push(UiIntent::UpdatePairwiseState(Box::new(draft)));

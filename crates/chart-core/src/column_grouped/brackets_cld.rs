@@ -768,10 +768,20 @@ pub(super) fn render_pairwise_brackets_oriented(
         return;
     }
     let mut resolved = resolve_brackets(graph, doc, bounds, &mut scene.warnings);
+    let mut status_tags: Vec<String> = Vec::new();
+    for tag in resolved.iter().filter_map(|br| br.status_tag) {
+        if !status_tags.iter().any(|t| t == tag) {
+            status_tags.push(tag.to_owned());
+        }
+    }
+    if resolved.iter().any(|br| br.is_custom_label) {
+        status_tags.push(String::from("custom text"));
+    }
+    let shown_live = resolved.iter().filter(|br| !br.is_custom_label).count();
+    super::comparison_family::emit_bracket_family_disclosure(scene, graph, doc, &mut status_tags, shown_live, typography);
     if resolved.is_empty() {
         return;
     }
-    emit_bracket_status_badge(scene, &resolved, typography);
     for br in &resolved {
         if br.is_custom_label {
             scene.custom_bracket_labels.push(br.label.plain_text());
@@ -1178,26 +1188,8 @@ fn result_status_tag(res: &ResultSheet) -> Option<&'static str> {
     }
 }
 
-fn emit_bracket_status_badge(scene: &mut ChartScene, resolved: &[ResolvedBracket], typography: &ExportTypography) {
-    let mut tags: Vec<&'static str> = Vec::new();
-    for tag in resolved.iter().filter_map(|br| br.status_tag) {
-        if !tags.contains(&tag) {
-            tags.push(tag);
-        }
-    }
-    if !tags.is_empty() {
-        let badge = RichText::plain(format!("[Comparisons: {}]", tags.join("; ")));
-        let font_size_pt = fit_bottom_caption_font_size_pt(&badge, 7.0, scene.width_pt, typography);
-        let anchor_pt = PointPt::new((scene.width_pt - 4.0).max(4.0), (font_size_pt + 2.0).min((scene.height_pt - 2.0).max(font_size_pt)));
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: badge,
-            anchor_pt,
-            anchor: TextAnchor::End,
-            font_size_pt,
-            rotation_deg: 0.0,
-            color: Rgba8::rgb(146, 64, 14),
-        }));
-    }
+pub(super) fn fit_bottom_caption_font_size_pt_pub(rich: &RichText, max_pt: f64, width_pt: f64, typography: &ExportTypography) -> f64 {
+    fit_bottom_caption_font_size_pt(rich, max_pt, width_pt, typography)
 }
 
 fn comparison_threshold(res: &ResultSheet, rec: &PairwiseComparisonRecord) -> f64 {
