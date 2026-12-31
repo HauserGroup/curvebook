@@ -369,3 +369,132 @@ fn visibility_fixture_display_accounting_covers_5_7_8_10_break_clip_and_log_zero
     assert_eq!(a0.zero_on_log_count, 1);
     assert_eq!(a0.total_accounted(), 3);
 }
+
+#[test]
+fn factual_captions_reconcile_10_8_5_unknown_units_unequal_groups_stale_norm_and_executed_adjustment() {
+    use curvebook_chart::{CaptionClause, FigureCaptionFacts, NormalizationProvenance};
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, AxisScale, AxisSpec, BracketLabelMode, BracketStyle, ErrorCode, LinearRegressionSpec, MultiplicityMethod,
+        MultiplicitySpec, NormalizeAnchor, OneWayAnovaSpec, OneWayMethod, PairwiseBracketSpec, RegressionOverlaySpec, TransformAnalysisSpec,
+    };
+
+    // 1. 10/8/5 visibility fixture on log Y: exact reconciliation, unknown units, log != normalization.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 10).unwrap();
+    xy.data_sets[0].title = String::from("Response");
+    for (r, (x, y)) in [(1.0, 4.0), (2.0, 6.0), (3.0, -2.0), (4.0, -1.0), (5.0, 0.0), (6.0, 2.0), (7.0, 4.0), (8.0, 6.0), (9.0, 8.0), (10.0, 10.0)]
+        .into_iter()
+        .enumerate()
+    {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = if r < 2 { Cell::excluded_number(y) } else { Cell::number(y) };
+    }
+    let ds = DataSheet::new(SheetId::new("xy-cap"), "Responses", TableArchetype::Xy(xy)).unwrap();
+    let fit_spec = AnalysisSpec::new("fit-cap", "xy-cap", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).unwrap();
+    let fit_res = curvebook_fit::execute_analysis(&fit_spec, &ds, &Default::default()).unwrap();
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone()).unwrap();
+    doc.add_result_sheet(fit_res).unwrap();
+
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-cap"), &ds).unwrap();
+    gs.title = String::from("Dose Response");
+    gs.spec.y_axis = AxisSpec::linear("Response");
+    gs.spec.y_axis.segments[0].scale = AxisScale::Log10;
+    gs.spec.hide_excluded_points = true;
+    gs.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+        result_sheet_id: SheetId::new("fit-cap"),
+        sample_segments: 256,
+        show_confidence_band: false,
+        show_prediction_band: false,
+        shaded_ribbon: false,
+    });
+    let sc = compile_graph(&gs, &doc).unwrap();
+    let facts = FigureCaptionFacts::resolve(&gs, &sc, &doc);
+    let english = facts.render_english();
+    assert!(english.contains("10 recorded rows; 8 analyzed (2 excluded, hidden from display); 5 visible"), "{english}");
+    assert!(english.contains("3 non-positive on log axis (1 equal to zero)"), "{english}");
+    assert!(english.contains("not data normalisation"), "{english}");
+    assert!(english.contains("Y-axis units are not recorded."), "{english}");
+    assert!(facts.clauses.contains(&CaptionClause::Normalization(NormalizationProvenance::None)));
+
+    // 2. Stale/Failed results withhold analyzed count and executed adjustment claims.
+    doc.result_sheet_mut(&SheetId::new("fit-cap")).unwrap().status = ResultStatus::Dirty;
+    let stale_facts = FigureCaptionFacts::resolve(&gs, &sc, &doc);
+    let stale_text = stale_facts.render_english();
+    assert!(stale_text.contains("stale (pending recalculation); analyzed count and adjustment claims are withheld"), "{stale_text}");
+    assert!(!stale_facts.clauses.iter().any(|c| matches!(c, CaptionClause::OmissionReconciliation { .. })));
+
+    doc.result_sheet_mut(&SheetId::new("fit-cap")).unwrap().status =
+        ResultStatus::Failed { code: ErrorCode::SolverFailed, message: String::from("boom") };
+    let failed_text = FigureCaptionFacts::resolve(&gs, &sc, &doc).render_english();
+    assert!(failed_text.contains("failed; analyzed count and adjustment claims are withheld"), "{failed_text}");
+
+    // 3. Unequal groups + executed OneWayAnova multiplicity fallback (KruskalWallis requesting TukeyHsd executes Dunn rank-sum).
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 5).unwrap();
+    col.data_sets[0].title = String::from("Control");
+    col.data_sets[1].title = String::from("Treated");
+    for r in 0..3 {
+        col.data_sets[0].cells[r][0] = Cell::number(r as f64 + 1.0);
+    }
+    for r in 0..5 {
+        col.data_sets[1].cells[r][0] = Cell::number(r as f64 + 10.0);
+    }
+    let cds = DataSheet::new(SheetId::new("col-ug"), "Groups", TableArchetype::Column(col)).unwrap();
+    let ow = OneWayAnovaSpec {
+        method: OneWayMethod::KruskalWallis,
+        multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, threshold: 0.05, ..MultiplicitySpec::default() },
+        ..OneWayAnovaSpec::default()
+    };
+    let mut ow_res = ResultSheet::new(AnalysisSpec::new("kw-1", "col-ug", AnalysisKind::OneWayAnova(ow)).unwrap()).unwrap();
+    ow_res.status = ResultStatus::UpToDate;
+    let mut doc_ug = ProjectDocument::default();
+    doc_ug.add_data_sheet(cds.clone()).unwrap();
+    doc_ug.add_result_sheet(ow_res).unwrap();
+    let mut gs_ug = GraphSheet::new_uninitialized_for_data(SheetId::new("g-ug"), &cds).unwrap();
+    gs_ug.spec.comparisons.push(PairwiseBracketSpec {
+        result_sheet_id: SheetId::new("kw-1"),
+        group_a: 0,
+        group_b: 1,
+        style: BracketStyle::Square,
+        label_mode: BracketLabelMode::SummaryStars,
+        hide_if_non_significant: false,
+        stroke_width_pt: 1.0,
+        font_size_pt: 8.5,
+        bracket_step_pt: None,
+        cells: None,
+    });
+    let sc_ug = compile_graph(&gs_ug, &doc_ug).unwrap();
+    let ug_text = FigureCaptionFacts::resolve(&gs_ug, &sc_ug, &doc_ug).render_english();
+    assert!(ug_text.contains("Group sizes (unequal): Control (n = 3), Treated (n = 5)."), "{ug_text}");
+    assert!(ug_text.contains("Multiplicity adjustment executed: Dunn rank-sum (alpha = 0.05)."), "{ug_text}");
+    assert!(!ug_text.contains("Tukey HSD"), "must report executed method, never unexecuted spec intent: {ug_text}");
+
+    // 4. Display-only normalisation (plotted sheet normalised, linked fit reads raw unnormalised table).
+    let norm_spec = AnalysisSpec::new(
+        "norm-1",
+        "xy-cap",
+        AnalysisKind::Transform(TransformAnalysisSpec::Normalize {
+            zero_anchor: NormalizeAnchor::FixedValue(0.0),
+            hundred_anchor: NormalizeAnchor::ColumnMax,
+            output_percent: true,
+            per_data_set: true,
+        }),
+    )
+    .unwrap();
+    let mut norm_res = ResultSheet::new(norm_spec).unwrap();
+    norm_res.status = ResultStatus::UpToDate;
+    doc.result_sheet_mut(&SheetId::new("fit-cap")).unwrap().status = ResultStatus::UpToDate;
+    doc.add_result_sheet(norm_res).unwrap();
+    let mut gs_norm = gs.clone();
+    gs_norm.id = SheetId::new("g-norm");
+    gs_norm.spec.primary_source_sheet_id = SheetId::new("norm-1");
+    let norm_text = FigureCaptionFacts::resolve(&gs_norm, &sc, &doc).render_english();
+    assert!(norm_text.contains("Display-only normalisation:"), "{norm_text}");
+    assert!(norm_text.contains("linked analysis used unnormalised input values"), "{norm_text}");
+
+    // 5. Custom formatter overrides clauses cleanly for localization.
+    let custom = facts.render_with_formatter(&|c| match c {
+        CaptionClause::UnitUnknown { axis } => Some(format!("CUSTOM_UNIT_{axis}")),
+        _ => None,
+    });
+    assert!(custom.contains("CUSTOM_UNIT_Y"), "{custom}");
+}

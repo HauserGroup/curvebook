@@ -254,3 +254,24 @@ fn empty_fallback_cells_fall_back_to_english_and_picker_labels_omit_draft_suffix
         assert_eq!(tr_or_fallback(loc, key, "Caller Fallback"), en, "tr_or_fallback({loc}, {key}) must fall back to English");
     }
 }
+
+#[test]
+fn caption_keys_translate_with_matching_placeholders_and_fall_back_to_english() {
+    use super::tr_template;
+
+    let en = tr_template("en", "caption.reconciliation", &[("recorded", "10"), ("analyzed", "8"), ("visible", "5")]).expect("en caption template");
+    assert_eq!(en, "Reconciliation: 10 recorded rows; 8 analyzed; 5 visible.");
+
+    let de = tr_template("de", "caption.reconciliation", &[("recorded", "10"), ("analyzed", "8"), ("visible", "5")]).expect("de caption template");
+    assert_eq!(de, "Abgleich: 10 erfasste Zeilen; 8 analysiert; 5 sichtbar.");
+
+    let es = tr_template("es", "caption.reconciliation", &[("recorded", "10"), ("analyzed", "8"), ("visible", "5")]).expect("es caption template");
+    assert_eq!(es, "Conciliación: 10 filas registradas; 8 analizadas; 5 visibles.");
+
+    // Unpopulated locale falls back cleanly to English.
+    let fr = tr_template("fr", "caption.reconciliation", &[("recorded", "10"), ("analyzed", "8"), ("visible", "5")]).expect("fr fallback");
+    assert_eq!(fr, en);
+
+    assert_eq!(tr_template("de", "caption.unit_unknown", &[("axis", "Y")]).as_deref(), Some("Einheiten der Y-Achse sind nicht angegeben."));
+    assert_eq!(tr_template("en", "caption.does_not_exist", &[]), None);
+}

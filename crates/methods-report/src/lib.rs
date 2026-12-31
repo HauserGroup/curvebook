@@ -205,6 +205,76 @@ pub fn build_methods_report_blocks(
     Ok(blocks)
 }
 
+/// Optional figure-specific display reconciliation attached when a caller requests a report
+/// scoped to one figure revision (`R38.5`). Analysis-only report entry points remain strictly
+/// scene-independent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FigureDisplayContext {
+    /// Graph sheet ID whose scene supplied the display accounting.
+    pub graph_sheet_id: SheetId,
+    /// Display title of the figure.
+    pub graph_title: String,
+    /// Factual figure-display clauses resolved from the same revision as the compiled scene.
+    pub clauses: Vec<String>,
+}
+
+impl FigureDisplayContext {
+    /// Build a [`FigureDisplayContext`] from locale-free [`curvebook_chart::FigureCaptionFacts`].
+    ///
+    /// Returns `None` if no non-empty display clauses are present beyond the figure title.
+    #[must_use]
+    pub fn from_caption_facts(facts: &curvebook_chart::FigureCaptionFacts) -> Option<Self> {
+        let clauses: Vec<String> = facts
+            .clauses
+            .iter()
+            .filter(|clause| !matches!(clause, curvebook_chart::CaptionClause::FigureTitle { .. }))
+            .map(curvebook_chart::render_clause_english)
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty())
+            .collect();
+        if clauses.is_empty() {
+            return None;
+        }
+        Some(Self { graph_sheet_id: facts.graph_sheet_id.clone(), graph_title: facts.graph_title.clone(), clauses })
+    }
+}
+
+/// Generate a deterministic, clean-room statistical methods report for `result_sheet_id` inside
+/// `doc`, optionally appending figure-specific display reconciliation context (`R38.5`).
+///
+/// Passing `display: None` produces output byte-identical to [`generate_methods_report_with_scope`],
+/// keeping analysis-only reports strictly scene-independent.
+///
+/// # Errors
+/// Returns [`MethodsReportError`] if `result_sheet_id` is empty or does not match a [`ResultSheet`] in `doc`.
+pub fn generate_methods_report_with_figure_display(
+    doc: &ProjectDocument,
+    result_sheet_id: &SheetId,
+    format: ReportFormat,
+    scope: ReportScope,
+    display: Option<&FigureDisplayContext>,
+) -> Result<String, MethodsReportError> {
+    let mut blocks = build_methods_report_blocks(doc, result_sheet_id, scope, SoftwareAttribution::running())?;
+    if let Some(ctx) = display
+        && !ctx.clauses.is_empty()
+    {
+        match scope {
+            ReportScope::Methods => {
+                blocks.push(ReportBlock::Paragraph(vec![
+                    plain(format!("Figure display context (figure \"{}\"): ", ctx.graph_title)),
+                    plain(ctx.clauses.join(" ")),
+                ]));
+            }
+            ReportScope::FullReport => {
+                blocks.push(ReportBlock::Section(vec![plain(format!("Figure Display Context ({})", ctx.graph_title))]));
+                let bullets = ctx.clauses.iter().map(|c| vec![plain(c.clone())]).collect();
+                blocks.push(ReportBlock::Bullets(bullets));
+            }
+        }
+    }
+    Ok(render_blocks(&blocks, format))
+}
+
 /// Generate a deterministic, clean-room statistical methods report for `result_sheet_id` inside
 /// `doc` using an explicit [`SoftwareAttribution`] (`R14.7`), keeping formatting independent of
 /// compile-time package versions when callers supply a fixed version.

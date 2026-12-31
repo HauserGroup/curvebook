@@ -7,9 +7,14 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 #![deny(clippy::indexing_slicing)]
 
+pub mod caption;
 pub mod dirty_bounds;
 pub mod multivariate_layout;
 
+pub use caption::{
+    CaptionClause, FigureCaptionFacts, GroupSampleCount, NormalizationProvenance, multiplicity_method_label, omission_reason_label,
+    render_clause_english,
+};
 pub use dirty_bounds::{DirtySceneRect, scene_dirty_bounds_pt};
 pub use multivariate_layout::{ResolvedLayoutPanelMetrics, resolve_layout_panel_metrics, resolve_volcano_fc_cutoffs, rotated_cropped_aabb_pt};
 

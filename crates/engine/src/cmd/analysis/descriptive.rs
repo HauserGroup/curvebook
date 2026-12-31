@@ -22,7 +22,9 @@ use super::{
     AnalysisDomain, RunAnalysisParams, analysis_kind_schema, apply_enum_field, create_linked_graph_for_result, de_present_opt,
     exec_analysis_with_domain, opt_bool_checked, opt_f64_checked, set_payload_str,
 };
-use crate::methods_report::{ReportFormat, ReportScope, generate_methods_report_with_scope};
+use crate::methods_report::{
+    FigureDisplayContext, ReportFormat, ReportScope, generate_methods_report_with_figure_display, generate_methods_report_with_scope,
+};
 use crate::{CommandOutcome, EngineError};
 
 #[allow(dead_code)]
@@ -270,6 +272,10 @@ pub struct GenerateReportParams {
     #[schemars(length(min = 1))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    /// Optional graph sheet ID to attach figure-specific display accounting and reconciliation clauses.
+    #[schemars(length(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub figure_sheet_id: Option<String>,
     /// Optional output file path.
     #[schemars(length(min = 1))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -508,14 +514,34 @@ pub(crate) fn exec_result_generate_report(ctx: &mut Ctx<'_>, params: GenerateRep
         })?,
     };
     let return_bytes = params.return_bytes.unwrap_or(params.path.is_none());
-    let report = generate_methods_report_with_scope(ctx.session.document(), &id, format, scope)?;
-    let payload = json!({
+    let doc = ctx.session.document();
+    let (report, figure_caption, resolved_figure_id) = match params.figure_sheet_id.as_deref() {
+        None => (generate_methods_report_with_scope(doc, &id, format, scope)?, None, None),
+        Some(raw_gid) => {
+            let gid = parse_sheet_id(raw_gid)?;
+            let gs = doc.graph_sheet(&gid).ok_or_else(|| {
+                EngineError::with_code(ErrorCode::NotFound, format!("graph sheet `{gid}` not found"))
+                    .with_remediation("Provide an existing graph sheet ID from `sheet.list`.")
+                    .with_details(json!({ "pointer": "/figure_sheet_id", "graph_sheet_id": gid.as_str() }))
+            })?;
+            let scene = curvebook_chart::compile_graph(gs, doc)?;
+            let facts = curvebook_chart::FigureCaptionFacts::resolve(gs, &scene, doc);
+            let display_ctx = FigureDisplayContext::from_caption_facts(&facts);
+            let rendered = generate_methods_report_with_figure_display(doc, &id, format, scope, display_ctx.as_ref())?;
+            (rendered, Some(facts.render_english()), Some(gid))
+        }
+    };
+    let mut payload = json!({
         "sheet_id": id.as_str(),
         "format": format.as_str(),
         "scope": scope.as_str(),
         "byte_len": report.len(),
         "path": params.path,
     });
+    if let (Some(caption), Some(gid)) = (figure_caption, resolved_figure_id) {
+        set_payload_str(&mut payload, "figure_sheet_id", gid.as_str());
+        set_payload_str(&mut payload, "figure_caption", &caption);
+    }
     write_export_outcome(
         ctx,
         TextExportSpec {
