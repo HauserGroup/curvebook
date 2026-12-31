@@ -233,6 +233,10 @@ pub(super) fn render_data_advanced_section(
                     intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "forest_show_pooled_diamond": next }));
                 },
             );
+            let is_contrast_forest = app
+                .document()
+                .result_sheet(&gs.spec.primary_source_sheet_id)
+                .is_some_and(|r| r.tabs.iter().any(|t| t.kind == curvebook_doc::ResultTabKind::MultipleComparisons && !t.rows.is_empty()));
             studio_switch_patch_row(
                 ui,
                 tokens,
@@ -241,9 +245,13 @@ pub(super) fn render_data_advanced_section(
                     "inspector.graph.forest_significant_only",
                     tr(locale, "inspector.graph.forest_significant_only"),
                     gs.spec.forest_significant_only,
-                    ctx_in.enabled,
+                    ctx_in.enabled && is_contrast_forest,
                 )
-                .with_tooltip(tr(locale, "tooltip.studio.data.forest_significant_only")),
+                .with_tooltip(if is_contrast_forest {
+                    tr(locale, "tooltip.studio.data.forest_significant_only")
+                } else {
+                    "Applies only to forest plots linked to a multiple-comparisons contrast family."
+                }),
                 |next| {
                     intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "forest_significant_only": next }));
                 },

@@ -20,6 +20,7 @@ fn entry(label: &str, estimate: f64, lower: f64, upper: f64) -> ForestEntry {
         is_pooled: false,
         is_point_only: false,
         is_unavailable: false,
+        is_dimmed: false,
         right_text_override: None,
     }
 }

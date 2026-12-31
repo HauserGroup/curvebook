@@ -191,7 +191,13 @@ fn contrast_family_forest_honors_coverage_null_unestimable_and_subset_filter() -
     let sc_filt = compile_graph(&gs_filt, &doc_sim)?;
     let t_filt = plain_texts(&sc_filt);
     assert!(t_filt.iter().any(|t| t == "B vs. A"));
-    assert!(!t_filt.iter().any(|t| t == "C vs. A"));
+    // Non-significant rows are dimmed instead of hidden (`R38.38`).
+    assert!(t_filt.iter().any(|t| t == "C vs. A"), "non-significant row must remain visible (dimmed): {t_filt:?}");
+    let dimmed_c = sc_filt.primitives.iter().any(|p| match p {
+        ScenePrimitive::Text(t) if t.rich.plain_text() == "C vs. A" => t.color.a < 180,
+        _ => false,
+    });
+    assert!(dimmed_c, "non-significant row C vs. A must be rendered dimmed");
     let mut doc_with_summary = doc_sim.clone();
     if let Some(res_mut) = doc_with_summary.result_sheets.iter_mut().find(|r| r.id == res_sim) {
         res_mut.tabs.push(curvebook_doc::ResultTab {
@@ -396,5 +402,96 @@ fn f24_unlinked_column_roc_and_forest_respect_remapped_series() -> TestResult {
     let sc_xyf = compile_graph(&gs_xyf, &doc_xyf)?;
     let (_, xyf_hi) = sc_xyf.resolved_x_domain.expect("xy forest x domain");
     assert!(xyf_hi < 10.0, "XY subcolumn Forest must read remapped series [1], not col 0=80: hi={xyf_hi}");
+    Ok(())
+}
+
+#[test]
+fn contrast_forest_multi_family_concentration_est_col_dismiss_and_unadjusted() -> TestResult {
+    use curvebook_doc::{CiBound, MultiplicityMethod, ResultCell, ResultTab, ResultTabKind};
+
+    let (mut doc, mut gs, res_id) = contrast_family_doc(
+        MultiplicityMethod::None,
+        "Estimate A",
+        Some("95% Marginal CI"),
+        "Unadjusted P",
+        vec![("B vs. A", Some(99.0), Some((90.0, 108.0)), Some(0.02), true)],
+        false,
+    )?;
+    if let Some(res_mut) = doc.result_sheets.iter_mut().find(|r| r.id == res_id) {
+        if let Some(tab0) = res_mut.tabs.first_mut() {
+            tab0.id = String::from("fam-a");
+            tab0.title = String::from("Factor A");
+            // Ensure "Diff (B - A)" wins over "Estimate A" and "Concentration" stays linear.
+            tab0.column_headers = vec![
+                String::from("Estimate A"),
+                String::from("Concentration"),
+                String::from("Diff (B - A)"),
+                String::from("95% Marginal CI"),
+                String::from("Unadjusted P"),
+            ];
+            tab0.row_labels = vec![String::from("B vs. A")];
+            tab0.rows = vec![vec![
+                ResultCell::Number { value: 99.0, prefix: None, units: None },
+                ResultCell::Number { value: 500.0, prefix: None, units: None },
+                ResultCell::Number { value: -1.5, prefix: None, units: None },
+                ResultCell::ConfidenceInterval { lower: CiBound::Finite(-3.0), upper: CiBound::Finite(0.0) },
+                ResultCell::PValue { raw: 0.02, formatted: String::from("0.02"), stars: String::new() },
+            ]];
+        }
+        // Add a second comparison family tab to verify multi-family notice + tab selector.
+        res_mut.tabs.push(ResultTab {
+            id: String::from("fam-b"),
+            title: String::from("Factor B"),
+            kind: ResultTabKind::MultipleComparisons,
+            column_headers: vec![String::from("Diff (Y - X)"), String::from("95% Simultaneous CI"), String::from("Adjusted P")],
+            row_labels: vec![String::from("Y vs. X")],
+            rows: vec![vec![
+                ResultCell::Number { value: 2.0, prefix: None, units: None },
+                ResultCell::ConfidenceInterval { lower: CiBound::Finite(0.5), upper: CiBound::Finite(3.5) },
+                ResultCell::PValue { raw: 0.01, formatted: String::from("0.01"), stars: String::new() },
+            ]],
+            footnotes: Vec::new(),
+        });
+    }
+    gs.spec.dismissed_advisories.push(String::from("marginal_ci_coverage"));
+    let sc = compile_graph(&gs, &doc)?;
+    let texts = plain_texts(&sc);
+    assert!(texts.iter().any(|t| t == "B vs. A"), "expected Factor A row: {texts:?}");
+    let (lo, hi) = sc.resolved_x_domain.expect("x domain");
+    assert!(lo < 0.0 && hi < 50.0, "Diff (B - A) must beat Estimate A and Concentration must stay linear: ({lo}, {hi})");
+    assert!(!sc.warnings.iter().any(|w| w.code == "marginal_ci_coverage"), "dismissed advisory must stay suppressed");
+    assert!(
+        sc.warnings.iter().any(|w| w.code == "multiple_contrast_families" && w.message.contains("Factor B")),
+        "expected multi-family disclosure naming Factor B: {:?}",
+        sc.warnings
+    );
+
+    // Selecting second tab switches plotted family and discloses Factor A.
+    gs.spec.forest_family_tab_id = Some(String::from("fam-b"));
+    let sc_b = compile_graph(&gs, &doc)?;
+    let texts_b = plain_texts(&sc_b);
+    assert!(texts_b.iter().any(|t| t == "Y vs. X"), "expected Factor B row: {texts_b:?}");
+    assert!(
+        sc_b.warnings.iter().any(|w| w.code == "multiple_contrast_families" && w.message.contains("Factor A")),
+        "expected disclosure naming Factor A: {:?}",
+        sc_b.warnings
+    );
+
+    // Unadjusted omitted CI says "unadjusted P", never "adjusted P".
+    if let Some(res_mut) = doc.result_sheets.iter_mut().find(|r| r.id == res_id)
+        && let Some(tab0) = res_mut.tabs.iter_mut().find(|t| t.id == "fam-a")
+    {
+        tab0.column_headers = vec![String::from("Diff (B - A)"), String::from("Unadjusted P")];
+        tab0.rows = vec![vec![
+            ResultCell::Number { value: -1.5, prefix: None, units: None },
+            ResultCell::PValue { raw: 0.02, formatted: String::from("0.02"), stars: String::new() },
+        ]];
+    }
+    gs.spec.forest_family_tab_id = Some(String::from("fam-a"));
+    gs.spec.x_axis.title.clear();
+    let sc_u = compile_graph(&gs, &doc)?;
+    let t_u = plain_texts(&sc_u);
+    assert!(t_u.iter().any(|t| t.contains("unadjusted P")), "expected 'unadjusted P' in {t_u:?}");
+    assert!(!t_u.iter().any(|t| t.contains("; adjusted P shown")), "must not say 'adjusted P shown' when unadjusted: {t_u:?}");
     Ok(())
 }

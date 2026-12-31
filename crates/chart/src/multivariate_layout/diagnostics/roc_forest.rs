@@ -305,6 +305,7 @@ pub(super) struct ForestEntry {
     pub(super) is_pooled: bool,
     pub(super) is_point_only: bool,
     pub(super) is_unavailable: bool,
+    pub(super) is_dimmed: bool,
     pub(super) right_text_override: Option<String>,
 }
 
@@ -320,6 +321,7 @@ impl ForestEntry {
             is_pooled,
             is_point_only: false,
             is_unavailable: false,
+            is_dimmed: false,
             right_text_override: None,
         }
     }
@@ -376,6 +378,7 @@ struct ForestExtracted {
     omitted_zero_width_ci: bool,
     coverage: Option<curvebook_doc::IntervalCoverage>,
     is_fdr: bool,
+    is_unadjusted: bool,
     disclosure_label: Option<String>,
 }
 
@@ -411,7 +414,14 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
     }
     let ci_pct_raw = format!("{:.2}", extracted.confidence.percent());
     let ci_pct = curvebook_math::format::trim_decimal_trailing_zeros(&ci_pct_raw);
-    let default_x_title = super::contrast_forest::default_forest_x_title(is_ratio, extracted.coverage, extracted.is_fdr, ci_pct);
+    let default_x_title = super::contrast_forest::default_forest_x_title(
+        is_ratio,
+        extracted.coverage,
+        extracted.is_fdr,
+        extracted.is_unadjusted,
+        extracted.is_contrast_family,
+        ci_pct,
+    );
     let working_graph = apply_default_axis_titles(&working_graph, default_x_title, "", true);
     let graph = &working_graph;
 
@@ -514,13 +524,14 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
                 sp.weight = curvebook_text::SpanWeight::Bold;
             }
         }
+        let (label_color, ci_color, row_primary, row_stroke) = forest_row_colors(entry.is_dimmed, primary_col);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: label_rich,
             anchor_pt: PointPt::new(r.x - 6.0, cy + 3.0),
             anchor: TextAnchor::End,
             font_size_pt: lbl_font_pt,
             rotation_deg: 0.0,
-            color: Rgba8::BLACK,
+            color: label_color,
         }));
 
         let ci_raw_w = text_metrics(ci_text, style.dense_pt, typography).width_pt;
@@ -536,7 +547,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
             anchor: TextAnchor::Start,
             font_size_pt: ci_font_pt,
             rotation_deg: 0.0,
-            color: Rgba8::rgb(35, 35, 35),
+            color: ci_color,
         }));
 
         if entry.is_unavailable {
@@ -609,7 +620,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
             }
         } else {
             if !entry.is_point_only {
-                super::contrast_forest::emit_forest_ci_whisker(scene, entry, &x_axis, r, cy, primary_col);
+                super::contrast_forest::emit_forest_ci_whisker(scene, entry, &x_axis, r, cy, row_primary);
             }
             if let Some((seg_idx, x_est_pt)) = x_est_opt {
                 let seg_clip = x_axis.segment_clip_rect(r, seg_idx);
@@ -620,8 +631,8 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
                         shape: MarkerShape::Square,
                         fill_mode: MarkerFillMode::Filled,
                         size_pt: 5.5,
-                        fill_color: primary_col,
-                        stroke_color: Rgba8::BLACK,
+                        fill_color: row_primary,
+                        stroke_color: row_stroke,
                         stroke_width_pt: 0.6,
                     },
                     Some(seg_clip),
@@ -633,6 +644,19 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
         super::contrast_forest::emit_comparison_disclosure_badge(scene, &lbl, typography);
     }
     Ok(())
+}
+
+fn forest_row_colors(is_dimmed: bool, primary_col: Rgba8) -> (Rgba8, Rgba8, Rgba8, Rgba8) {
+    if is_dimmed {
+        (
+            Rgba8::rgba(0, 0, 0, 95),
+            Rgba8::rgba(35, 35, 35, 95),
+            Rgba8::rgba(primary_col.r, primary_col.g, primary_col.b, 95),
+            Rgba8::rgba(0, 0, 0, 95),
+        )
+    } else {
+        (Rgba8::BLACK, Rgba8::rgb(35, 35, 35), primary_col, Rgba8::BLACK)
+    }
 }
 
 fn maybe_append_pooled_forest_entry(extracted: &mut ForestExtracted, graph: &GraphSheet, on_log_scale: bool, warnings: &mut Vec<ChartWarning>) {
@@ -871,6 +895,7 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
         omitted_zero_width_ci: false,
         coverage: None,
         is_fdr: false,
+        is_unadjusted: false,
         disclosure_label: None,
     };
     if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, is_forest_result_sheet) {
@@ -883,8 +908,9 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                 confidence: cf.confidence,
                 confidence_assumed: false,
                 omitted_zero_width_ci: false,
-                coverage: Some(cf.coverage),
+                coverage: cf.coverage,
                 is_fdr: cf.is_fdr,
+                is_unadjusted: cf.is_unadjusted,
                 disclosure_label: cf.disclosure_label,
             };
         }
@@ -988,6 +1014,7 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                     omitted_zero_width_ci: sink.omitted_zero_width_ci,
                     coverage: None,
                     is_fdr: false,
+                    is_unadjusted: false,
                     disclosure_label: None,
                 };
             }
@@ -1088,6 +1115,7 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
         omitted_zero_width_ci: sink.omitted_zero_width_ci,
         coverage: None,
         is_fdr: false,
+        is_unadjusted: false,
         disclosure_label: None,
     }
 }

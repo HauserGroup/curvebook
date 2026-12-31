@@ -31,8 +31,9 @@ pub(super) struct ContrastForestExtracted {
     pub(super) entries: Vec<ForestEntry>,
     pub(super) is_ratio_scale: bool,
     pub(super) confidence: ConfidenceLevel,
-    pub(super) coverage: IntervalCoverage,
+    pub(super) coverage: Option<IntervalCoverage>,
     pub(super) is_fdr: bool,
+    pub(super) is_unadjusted: bool,
     pub(super) disclosure_label: Option<String>,
 }
 
@@ -57,14 +58,14 @@ fn find_est_col(tab: &ResultTab) -> Option<usize> {
         .position(|h| {
             let l = h.to_ascii_lowercase();
             !is_excluded(&l)
-                && (l.contains("ratio")
-                    || l.contains("diff")
-                    || l.contains("estimate")
-                    || l.contains("shift")
-                    || l.contains("contrast")
-                    || l == "hr"
-                    || l == "or"
-                    || l == "rr")
+                && !l.contains("concentration")
+                && (l.contains("diff") || l.contains("ratio") || l.contains("shift") || l.contains("contrast") || l == "hr" || l == "or" || l == "rr")
+        })
+        .or_else(|| {
+            tab.column_headers.iter().position(|h| {
+                let l = h.to_ascii_lowercase();
+                !is_excluded(&l) && l.contains("estimate")
+            })
         })
         .or_else(|| {
             tab.column_headers.iter().position(|h| {
@@ -108,25 +109,25 @@ fn find_sig_col(tab: &ResultTab) -> Option<usize> {
     tab.column_headers.iter().position(|h| h.to_ascii_lowercase().contains("significant"))
 }
 
-fn resolve_coverage(tab: &ResultTab, ci_col: Option<usize>, res: &ResultSheet) -> IntervalCoverage {
+fn resolve_coverage(tab: &ResultTab, ci_col: Option<usize>, res: &ResultSheet) -> Option<IntervalCoverage> {
     let header_ci = ci_col.and_then(|c| tab.column_headers.get(c)).map(|h| h.to_ascii_lowercase()).unwrap_or_default();
     if header_ci.contains("simultaneous") {
-        return IntervalCoverage::Simultaneous;
+        return Some(IntervalCoverage::Simultaneous);
     }
     if header_ci.contains("marginal") {
-        return IntervalCoverage::Marginal;
+        return Some(IntervalCoverage::Marginal);
     }
     if let Some(spec) = res.analysis.kind.multiplicity_spec() {
         let spec_cov = spec.method.interval_coverage();
         if spec_cov == IntervalCoverage::Omitted {
-            return IntervalCoverage::Omitted;
+            return Some(IntervalCoverage::Omitted);
         }
         if !spec.report_confidence_intervals || ci_col.is_none() {
-            return IntervalCoverage::Omitted;
+            return Some(IntervalCoverage::Omitted);
         }
-        return spec_cov;
+        return Some(spec_cov);
     }
-    if ci_col.is_some() { IntervalCoverage::Simultaneous } else { IntervalCoverage::Omitted }
+    if ci_col.is_none() { Some(IntervalCoverage::Omitted) } else { None }
 }
 
 fn cell_p_value(cell: Option<&ResultCell>) -> Option<f64> {
@@ -176,7 +177,16 @@ pub(super) fn extract_contrast_forest_entries(
     res: &ResultSheet,
     warnings: &mut Vec<ChartWarning>,
 ) -> Option<ContrastForestExtracted> {
-    let tab = res.tabs.iter().find(|t| is_contrast_family_tab(t))?;
+    let mc_tabs: Vec<&ResultTab> = res.tabs.iter().filter(|t| is_contrast_family_tab(t)).collect();
+    let &first_tab = mc_tabs.first()?;
+    let tab = graph.spec.forest_family_tab_id.as_deref().and_then(|want| mc_tabs.iter().copied().find(|t| t.id == want)).unwrap_or(first_tab);
+    if mc_tabs.len() > 1 {
+        let others: Vec<&str> = mc_tabs.iter().filter(|t| t.id != tab.id).map(|t| t.title.as_str()).collect();
+        warnings.push(ChartWarning::notice(
+            "multiple_contrast_families",
+            format!("Plotting family '{}'; other comparison families not shown: {}.", tab.title, others.join(", ")),
+        ));
+    }
     let est_col = find_est_col(tab);
     let ci_col = find_ci_col(tab);
     let (adj_p_col, col_is_fdr) = find_adj_p_col(tab);
@@ -220,30 +230,26 @@ pub(super) fn extract_contrast_forest_entries(
 
         let Some(est) = est_opt else {
             let reason = unavailable_reason_from_row(tab, row, est_col);
-            if !graph.spec.forest_significant_only {
-                entries.push(ForestEntry {
-                    label,
-                    estimate: f64::NAN,
-                    lower: f64::NAN,
-                    upper: f64::NAN,
-                    lower_open: false,
-                    upper_open: false,
-                    is_pooled: false,
-                    is_point_only: false,
-                    is_unavailable: true,
-                    right_text_override: Some(reason),
-                });
-            }
+            entries.push(ForestEntry {
+                label,
+                estimate: f64::NAN,
+                lower: f64::NAN,
+                upper: f64::NAN,
+                lower_open: false,
+                upper_open: false,
+                is_pooled: false,
+                is_point_only: false,
+                is_unavailable: true,
+                is_dimmed: graph.spec.forest_significant_only,
+                right_text_override: Some(reason),
+            });
             continue;
         };
         estimable_count += 1;
 
-        if graph.spec.forest_significant_only && !significant {
-            continue;
-        }
-
+        let is_dimmed = graph.spec.forest_significant_only && !significant;
         let p_lbl = format_p_label(row_is_fdr, is_unadjusted, p_opt);
-        if coverage == IntervalCoverage::Omitted {
+        if coverage == Some(IntervalCoverage::Omitted) {
             entries.push(ForestEntry {
                 label,
                 estimate: est,
@@ -254,6 +260,7 @@ pub(super) fn extract_contrast_forest_entries(
                 is_pooled: false,
                 is_point_only: true,
                 is_unavailable: false,
+                is_dimmed,
                 right_text_override: Some(format!("{} ({p_lbl}; CI omitted)", format_diag_compact_value(est))),
             });
             continue;
@@ -265,23 +272,22 @@ pub(super) fn extract_contrast_forest_entries(
         });
         match ci_cell {
             Some((CiBound::Finite(lo), CiBound::Finite(hi))) if lo.is_finite() && hi.is_finite() && lo <= hi => {
-                let lo_c = lo.min(est);
-                let hi_c = hi.max(est);
                 entries.push(ForestEntry {
                     label,
                     estimate: est,
-                    lower: lo_c,
-                    upper: hi_c,
+                    lower: lo,
+                    upper: hi,
                     lower_open: false,
                     upper_open: false,
                     is_pooled: false,
                     is_point_only: false,
                     is_unavailable: false,
+                    is_dimmed,
                     right_text_override: Some(format!(
                         "{} [{}, {}] ({p_lbl})",
                         format_diag_compact_value(est),
-                        format_diag_compact_value(lo_c),
-                        format_diag_compact_value(hi_c)
+                        format_diag_compact_value(lo),
+                        format_diag_compact_value(hi)
                     )),
                 });
             }
@@ -290,12 +296,13 @@ pub(super) fn extract_contrast_forest_entries(
                     label,
                     estimate: est,
                     lower: est,
-                    upper: hi.max(est),
+                    upper: hi,
                     lower_open: true,
                     upper_open: false,
                     is_pooled: false,
                     is_point_only: false,
                     is_unavailable: false,
+                    is_dimmed,
                     right_text_override: Some(format!("{} (-\u{221E}, {}] ({p_lbl})", format_diag_compact_value(est), format_diag_compact_value(hi))),
                 });
             }
@@ -303,13 +310,14 @@ pub(super) fn extract_contrast_forest_entries(
                 entries.push(ForestEntry {
                     label,
                     estimate: est,
-                    lower: lo.min(est),
+                    lower: lo,
                     upper: est,
                     lower_open: false,
                     upper_open: true,
                     is_pooled: false,
                     is_point_only: false,
                     is_unavailable: false,
+                    is_dimmed,
                     right_text_override: Some(format!("{} [{}, +\u{221E}) ({p_lbl})", format_diag_compact_value(est), format_diag_compact_value(lo))),
                 });
             }
@@ -325,6 +333,7 @@ pub(super) fn extract_contrast_forest_entries(
                     is_pooled: false,
                     is_point_only: true,
                     is_unavailable: false,
+                    is_dimmed,
                     right_text_override: Some(format!("{} ({p_lbl}; CI unavailable)", format_diag_compact_value(est))),
                 });
             }
@@ -332,7 +341,7 @@ pub(super) fn extract_contrast_forest_entries(
     }
 
     let planned = tab.rows.len();
-    let shown = entries.len();
+    let shown = entries.iter().filter(|e| !e.is_dimmed).count();
     let filter_rule = graph.spec.forest_significant_only.then_some("significant only");
     let mut disclosure_label = None;
     if shown < planned || estimable_count < planned {
@@ -379,23 +388,40 @@ pub(super) fn extract_contrast_forest_entries(
     }
 
     match coverage {
-        IntervalCoverage::Marginal => {
-            warnings.push(ChartWarning::advisory(
-                "marginal_ci_coverage",
-                "Intervals are marginal (single-contrast coverage, unadjusted for multiplicity).",
-                "Do not interpret marginal intervals as simultaneous family-wide coverage (SP8.6).",
-            ));
+        Some(IntervalCoverage::Marginal) => {
+            if !graph.spec.dismissed_advisories.iter().any(|c| c == "marginal_ci_coverage") {
+                warnings.push(ChartWarning::advisory(
+                    "marginal_ci_coverage",
+                    "Intervals are marginal (single-contrast coverage, unadjusted for multiplicity).",
+                    "Do not interpret marginal intervals as simultaneous family-wide coverage.",
+                ));
+            }
         }
-        IntervalCoverage::Omitted => {
+        Some(IntervalCoverage::Omitted) => {
+            let p_note = if is_fdr {
+                "FDR q"
+            } else if is_unadjusted {
+                "unadjusted P"
+            } else {
+                "adjusted P"
+            };
             warnings.push(ChartWarning::new(
                 "contrast_ci_omitted",
-                "Simultaneous confidence intervals are omitted because adjusting P values alone does not adjust confidence intervals; point estimates and adjusted P/q values are shown.",
+                format!("Confidence intervals are omitted; point estimates and {p_note} values are shown."),
             ));
         }
-        IntervalCoverage::Simultaneous => {}
+        Some(IntervalCoverage::Simultaneous) | None => {}
     }
 
-    Some(ContrastForestExtracted { entries, is_ratio_scale, confidence: res.analysis.confidence_level, coverage, is_fdr, disclosure_label })
+    Some(ContrastForestExtracted {
+        entries,
+        is_ratio_scale,
+        confidence: res.analysis.confidence_level,
+        coverage,
+        is_fdr,
+        is_unadjusted,
+        disclosure_label,
+    })
 }
 
 pub(super) fn emit_forest_ci_whisker(
@@ -447,18 +473,30 @@ pub(super) fn fit_forest_text(label: &str, bold: bool, max_w: f64, font_pt: f64,
     crate::scales::truncate_plain_to_width_pt_with_weight(label, max_w, font_pt, weight, typography)
 }
 
-pub(super) fn default_forest_x_title(is_ratio: bool, coverage: Option<IntervalCoverage>, is_fdr: bool, ci_pct: &str) -> String {
+pub(super) fn default_forest_x_title(
+    is_ratio: bool,
+    coverage: Option<IntervalCoverage>,
+    is_fdr: bool,
+    is_unadjusted: bool,
+    is_contrast_family: bool,
+    ci_pct: &str,
+) -> String {
+    let p_tag = if is_fdr {
+        "FDR q"
+    } else if is_unadjusted {
+        "unadjusted P"
+    } else {
+        "adjusted P"
+    };
     match (is_ratio, coverage) {
         (true, Some(IntervalCoverage::Simultaneous)) => format!("Effect Ratio ({ci_pct}% simultaneous CI)"),
         (false, Some(IntervalCoverage::Simultaneous)) => format!("Contrast Estimate ({ci_pct}% simultaneous CI)"),
         (true, Some(IntervalCoverage::Marginal)) => format!("Effect Ratio ({ci_pct}% marginal CI, unadjusted)"),
         (false, Some(IntervalCoverage::Marginal)) => format!("Contrast Estimate ({ci_pct}% marginal CI, unadjusted)"),
-        (true, Some(IntervalCoverage::Omitted)) => {
-            format!("Effect Ratio (simultaneous CI omitted; {} shown)", if is_fdr { "FDR q" } else { "adjusted P" })
-        }
-        (false, Some(IntervalCoverage::Omitted)) => {
-            format!("Contrast Estimate (simultaneous CI omitted; {} shown)", if is_fdr { "FDR q" } else { "adjusted P" })
-        }
+        (true, Some(IntervalCoverage::Omitted)) => format!("Effect Ratio (CI omitted; {p_tag} shown)"),
+        (false, Some(IntervalCoverage::Omitted)) => format!("Contrast Estimate (CI omitted; {p_tag} shown)"),
+        (true, None) if is_contrast_family => format!("Effect Ratio ({ci_pct}% CI; coverage not stated)"),
+        (false, None) if is_contrast_family => format!("Contrast Estimate ({ci_pct}% CI; coverage not stated)"),
         (true, None) => format!("Effect Ratio ({ci_pct}% CI)"),
         (false, None) => format!("Effect Estimate ({ci_pct}% CI)"),
     }

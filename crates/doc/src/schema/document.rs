@@ -509,6 +509,7 @@ fn graph_spec_schema() -> SchemaNode {
             ("comparison_selection_rule", nullable_schema(string_schema())),
             ("residual_x_axis", nullable_schema(enum_schema(&["FittedValue", "Predictor"]))),
             ("residual_y_kind", nullable_schema(enum_schema(&["Raw", "Weighted"]))),
+            ("forest_family_tab_id", nullable_schema(string_schema())),
             ("rasterize_dense_scatter_threshold", nullable_schema(integer_schema().with_minimum_i64(0))),
             ("caption", nullable_schema(SchemaNode { schema_type: Some(SchemaTypeSpec::Single(SchemaType::Object)), ..SchemaNode::default() })),
         ],
