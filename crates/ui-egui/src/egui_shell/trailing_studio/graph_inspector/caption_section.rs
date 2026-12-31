@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use crate::egui_shell::trailing_studio::TrailingStudioContext;
 use crate::egui_shell::trailing_studio::helpers::{StudioButtonSpec, studio_full_button, studio_subheader_with_tooltip};
-use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, widgets};
+use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, ui_kit, widgets};
 use crate::i18n::{tr, tr_template};
 use crate::inspect::ZLayer;
 
@@ -285,7 +285,8 @@ pub(super) fn render_live_caption_section(
         };
 
         let row_wid = format!("inspector.graph.caption.span.{idx}");
-        let resp = ui.add(egui::Label::new(egui::RichText::new(&summary).small().color(tokens.text_muted)).wrap()).on_hover_text(&badge);
+        let resp = ui.add(egui::Label::new(egui::RichText::new(&summary).small().color(tokens.text_muted)).wrap());
+        ui_kit::show_tooltip(&resp, tokens, ui_kit::TooltipSpec::new(&badge));
         let a11y_label = summary.clone();
         resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, ctx_in.enabled, a11y_label.clone()));
         meta.record_response(
@@ -316,10 +317,12 @@ pub(super) fn render_live_caption_section(
                     text.clone()
                 };
                 let edit_wid = format!("inspector.graph.caption.edit_prose.{idx}");
-                let edit_resp = ui.add_enabled(
-                    ctx_in.enabled,
-                    egui::TextEdit::singleline(&mut draft).desired_width(ui.available_width()).id(egui::Id::unique(&edit_wid)),
-                );
+                let edit_resp = ui_kit::input_border_scope(ui, tokens, |ui| {
+                    ui.add_enabled(
+                        ctx_in.enabled,
+                        ui_kit::singleline_text_edit(&mut draft).desired_width(ui.available_width()).id(egui::Id::unique(&edit_wid)),
+                    )
+                });
                 let a11y_edit = format!("{badge}: {text}");
                 edit_resp.widget_info(move || egui::WidgetInfo::text_edit(ctx_in.enabled, &a11y_edit, &a11y_edit, ""));
                 meta.record_response(
@@ -412,13 +415,15 @@ pub(super) fn render_live_caption_section(
     let new_note_key = ui.scope_id().with(("caption_new_note_draft", gs.id.as_str()));
     let mut new_note: String = ui.data(|d| d.get_temp(new_note_key)).unwrap_or_default();
     let add_lbl = tr(locale, "caption_editor.label.add_note");
-    let note_resp = ui.add_enabled(
-        ctx_in.enabled,
-        egui::TextEdit::singleline(&mut new_note)
-            .hint_text(add_lbl)
-            .desired_width(ui.available_width())
-            .id(egui::Id::unique("inspector.graph.caption.new_prose")),
-    );
+    let note_resp = ui_kit::input_border_scope(ui, tokens, |ui| {
+        ui.add_enabled(
+            ctx_in.enabled,
+            ui_kit::singleline_text_edit(&mut new_note)
+                .hint_text(add_lbl)
+                .desired_width(ui.available_width())
+                .id(egui::Id::unique("inspector.graph.caption.new_prose")),
+        )
+    });
     let note_resp_label = add_lbl.to_owned();
     note_resp.widget_info(move || egui::WidgetInfo::text_edit(ctx_in.enabled, &note_resp_label, &note_resp_label, ""));
     meta.record_response(
