@@ -498,6 +498,23 @@ fn power_studio_exposes_unequal_allocation_readout_validation_and_reopen_roundtr
         "Calculate must be disabled on invalid allocation ratio"
     );
     assert!(err_out.meta.find_by_widget_id("power.design.allocation_ratio.error").is_some(), "inline error must render below allocation ratio");
+
+    // Narrative protocol wording must state n1 and n2 separately across all 3 solve targets when unequal.
+    for target in [
+        curvebook_stats::power::PowerSolveTarget::SampleSize,
+        curvebook_stats::power::PowerSolveTarget::Power,
+        curvebook_stats::power::PowerSolveTarget::DetectableEffect,
+    ] {
+        let mut pw = app.canvas_dialogs.power_wizard.clone();
+        pw.solve_target = target;
+        let res = pw.recalculate().expect("recalculate unequal plan").clone();
+        let text = super::super::power_studio::build_narrative_paragraph(&pw, &res);
+        assert!(
+            text.contains(&format!("{} in group 1 and {} in group 2 (total N = {})", res.n_per_group, res.n_group2.unwrap(), res.total_n)),
+            "expected unequal group phrasing for {target:?}, got: {text}"
+        );
+        assert!(!text.contains("per group"), "must not print 'per group' for unequal allocation {target:?}: {text}");
+    }
 }
 
 #[test]
