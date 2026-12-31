@@ -13,6 +13,7 @@ use crate::egui_shell::trailing_studio::helpers::{
 };
 use crate::egui_shell::trailing_studio::{TrailingStudioContext, TrailingStudioEguiState};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, rgba8_to_color32};
+use crate::i18n::tr;
 
 use super::super::push_per_series_patches;
 use super::{series_primary_color, series_supports_line};
@@ -71,8 +72,13 @@ pub(super) fn render_subset_picker_and_override_resets(
     let count = gs.spec.series.len();
 
     if count >= 2 {
+        let locale = tokens.locale;
         let subset_len = state.graph_inspector.selected_series_subset.iter().filter(|&&i| i < count).count();
-        let button_label = if subset_len > 0 { format!("Select Datasets ({subset_len} selected)…") } else { String::from("Select Datasets…") };
+        let button_label = if subset_len > 0 {
+            tr(locale, "inspector.graph.select_datasets_count").replace("{n}", &subset_len.to_string())
+        } else {
+            tr(locale, "inspector.graph.select_datasets").to_owned()
+        };
         if studio_full_button(
             ui,
             tokens,
