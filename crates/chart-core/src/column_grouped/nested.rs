@@ -521,7 +521,7 @@ pub(super) fn render_nested_subordinate_observations(
             size_pt: 2.0,
             fill_color: dot_color,
             stroke_color: dot_color,
-            stroke_width_pt: 0.0,
+            stroke_width_pt: 0.0, // design-token-exempt: borderless subordinate dot has zero stroke width
         };
         let denom = n_units.saturating_sub(1).max(1) as f64;
         let mut obs_emitted = 0_usize;
@@ -629,24 +629,33 @@ pub fn nested_graph_unit_summary_for_sheet(graph: &GraphSheet, sheet: &curvebook
     Some(format!("{base}; {scope_note}"))
 }
 
-/// Split a nested bottom caption into one or two lines so the scope/observation disclosure fits
-/// cleanly within standard journal figure widths without shrinking below 5 pt or clipping.
+/// Split a nested bottom caption into multiple lines along `; ` clause boundaries so the
+/// scope/observation disclosure fits cleanly within standard journal figure widths at >= 5 pt.
 pub(super) fn split_nested_unit_caption_lines(caption: &str, canvas_width_pt: f64, typography: &ExportTypography) -> Vec<String> {
     let max_width_pt = (canvas_width_pt - 12.0).max(40.0);
-    let measured_5pt = curvebook_text::measure_text_pt_with_typography(&RichText::plain(caption), 5.0, typography, None);
-    if measured_5pt.width_pt <= max_width_pt {
+    let fits_5pt = |s: &str| curvebook_text::measure_text_pt_with_typography(&RichText::plain(s), 5.0, typography, None).width_pt <= max_width_pt;
+    if fits_5pt(caption) {
         return vec![caption.to_owned()];
     }
-    for marker in ["; grouping only ", "; declared independent "] {
-        if let Some(pos) = caption.find(marker) {
-            let head = caption.get(..pos).unwrap_or(caption).trim();
-            let tail = caption.get(pos + 2..).unwrap_or("").trim();
-            if !head.is_empty() && !tail.is_empty() {
-                return vec![head.to_owned(), tail.to_owned()];
-            }
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for clause in caption.split("; ").map(str::trim).filter(|c| !c.is_empty()) {
+        if current.is_empty() {
+            current.push_str(clause);
+            continue;
+        }
+        let candidate = format!("{current}; {clause}");
+        if fits_5pt(&candidate) {
+            current = candidate;
+        } else {
+            lines.push(current);
+            current = clause.to_owned();
         }
     }
-    vec![caption.to_owned()]
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    if lines.is_empty() { vec![caption.to_owned()] } else { lines }
 }
 
 /// Vertical bottom margin (in pt) reserved for `lines` of nested unit-count caption text.

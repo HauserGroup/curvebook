@@ -69,7 +69,11 @@ fn nested_graph_emits_unit_count_and_summary_caption_in_scene() -> TestResult {
         .collect();
     let has_full_single = texts.iter().any(|t| t == &expected_scene);
     let has_wrapped_pair = texts.iter().any(|t| t == expected_scene_head) && texts.iter().any(|t| t == scope_note);
-    assert!(has_full_single || has_wrapped_pair, "expected nested unit caption `{expected_scene}` (single or wrapped) in scene texts: {texts:?}");
+    let has_wrapped_clauses = expected_scene.split("; ").all(|clause| texts.iter().any(|t| t.contains(clause)));
+    assert!(
+        has_full_single || has_wrapped_pair || has_wrapped_clauses,
+        "expected nested unit caption `{expected_scene}` (single or wrapped) in scene texts: {texts:?}"
+    );
 
     let issues = preflight_check_scene(&scene);
     assert!(
