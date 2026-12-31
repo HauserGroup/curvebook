@@ -615,8 +615,8 @@ fn render_producer_provenance_section(
             meta,
             (
                 "inspector.results.provenance_details",
-                "Calculation details",
-                Some("Show or hide calculation build details and historical-notice status."),
+                tr(tokens.locale, "results.provenance_details"),
+                Some(tr(tokens.locale, "tooltip.studio.results.provenance_details")),
             ),
             expanded,
             ctx_in.enabled,
