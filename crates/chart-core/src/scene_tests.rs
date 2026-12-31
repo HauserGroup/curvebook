@@ -311,3 +311,30 @@ fn preflight_skips_empty_clipped_text_and_flags_non_finite_font_size_and_path_bb
     let r = Path2D::rect(RectPt::new(5.0, 10.0, 20.0, 30.0)).bbox_pt().expect("rect bbox");
     assert!((r.x - 5.0).abs() < 1e-12 && (r.y - 10.0).abs() < 1e-12 && (r.width - 20.0).abs() < 1e-12 && (r.height - 30.0).abs() < 1e-12);
 }
+
+#[test]
+fn display_accounting_deduplicates_passes_and_counts_zero_once() {
+    use super::{DisplayLayerKind, DisplayOmissionReason, SeriesDisplayAccounting};
+
+    let mut scene = ChartScene::new("acct", "Acct", 252.0, 180.0, Some(Rgba8::WHITE));
+    let mut first = SeriesDisplayAccounting::new(0, "Series A", DisplayLayerKind::ActivePoints);
+    first.visible_count = 5;
+    first.record_omission(DisplayOmissionReason::NonPositiveOnLogAxis, false);
+    first.record_omission(DisplayOmissionReason::NonPositiveOnLogAxis, true);
+    assert_eq!(first.omitted_count(DisplayOmissionReason::NonPositiveOnLogAxis), 2);
+    assert_eq!(first.zero_on_log_count, 1);
+    assert_eq!(first.total_omitted(), 2, "zero must be a subset count, never added twice");
+    assert_eq!(first.total_accounted(), 7);
+
+    scene.record_display_accounting(first);
+    let mut second_pass = SeriesDisplayAccounting::new(0, "Series A", DisplayLayerKind::ActivePoints);
+    second_pass.visible_count = 5;
+    second_pass.record_omission(DisplayOmissionReason::NonPositiveOnLogAxis, false);
+    second_pass.record_omission(DisplayOmissionReason::NonPositiveOnLogAxis, false);
+    second_pass.record_omission(DisplayOmissionReason::NonPositiveOnLogAxis, true);
+    scene.record_display_accounting(second_pass);
+
+    assert_eq!(scene.display_accounting.len(), 1, "repeated pass for same (series, layer) must replace, not append");
+    assert_eq!(scene.display_accounting[0].total_omitted(), 3);
+    assert_eq!(scene.display_accounting[0].zero_on_log_count, 1);
+}

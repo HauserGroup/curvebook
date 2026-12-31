@@ -49,6 +49,7 @@ struct ExtractedXySeries {
     excluded_points: Vec<(f64, f64)>,
     has_x_err: bool,
     has_y_err: bool,
+    summarizes_replicates_unit: &'static str,
     label: String,
     default_color: Rgba8,
     fitted_overlay: Option<FittedOverlayData>,
@@ -588,6 +589,7 @@ fn extract_all_xy_series(graph: &GraphSheet, doc: &ProjectDocument, warnings: &m
         let mut fallback_label = format!("Series {}", idx + 1);
         let has_x_err = series_spec.x_error_bars.is_some();
         let has_y_err = series_spec.y_error_bars.is_some();
+        let mut summarizes_replicates_unit = "observations";
 
         let sheet_id = sheet_opt.map_or_else(|| series_spec.source_sheet_id.clone(), |s| s.id.clone());
         if let Some(sheet) = sheet_opt
@@ -595,6 +597,10 @@ fn extract_all_xy_series(graph: &GraphSheet, doc: &ProjectDocument, warnings: &m
         {
             if let Some(ds) = xy.data_sets.get(series_spec.data_set_index) {
                 fallback_label = ds.title.clone();
+                if has_y_err && matches!(xy.y_subcolumn_mode, SubcolumnMode::RawReplicates(n) if n > 1) {
+                    summarizes_replicates_unit =
+                        if series_spec.y_error_bars.is_some_and(|e| e.metric == ErrorBarMetric::InterquartileRange) { "medians" } else { "means" };
+                }
                 if series_spec.show_raw_data || series_spec.regression_overlay.is_none() {
                     extract_xy_table_series(
                         xy,
@@ -671,6 +677,7 @@ fn extract_all_xy_series(graph: &GraphSheet, doc: &ProjectDocument, warnings: &m
             excluded_points,
             has_x_err,
             has_y_err,
+            summarizes_replicates_unit,
             label,
             default_color: color,
             fitted_overlay,
@@ -1115,7 +1122,7 @@ fn render_xy_series(
     let markers_emit_replicates =
         marker_opt.is_some() && !data.replicates.is_empty() && (spec.y_error_bars.is_none() || !data.omitted_small_n_rows.is_empty());
     let track_replicates_for_hidden = !data.replicates.is_empty() && (is_spaghetti || markers_emit_replicates);
-    let CollectedXyRuns { data_runs, summary_markers } = collect_xy_runs_and_hidden_warnings(
+    let CollectedXyRuns { data_runs, summary_markers, mut active_accounting } = collect_xy_runs_and_hidden_warnings(
         &XyRunCollectCtx { override_idx, x_axis, y_axis, offsets: (dx_data, dx_pt, dy_pt), track_replicates_for_hidden, legacy_v1 },
         spec,
         data,
@@ -1185,6 +1192,7 @@ fn render_xy_series(
 
     let first_series_point = scene.plotted_points.len();
     // 6. Markers (either raw individual replicates when y_error_bars is None, or summarized centers)
+    let mut visible_active_count = 0_usize;
     if let Some(marker) = marker_opt {
         let ctx = XyMarkerCtx {
             override_idx,
@@ -1200,30 +1208,54 @@ fn render_xy_series(
         };
         let scatter_start = scene.primitives.len();
         let emitted_count = emit_xy_markers(scene, data, &summary_markers, &ctx);
+        visible_active_count = emitted_count;
         scene.record_scatter_layer_if_dense(graph_spec, format!("xy-scatter-{}", data.series_index), scatter_start, emitted_count, clip, Some(clip));
     } else if line_opt.is_some() && !is_spaghetti && !bars_emitted_points {
         for &(pt, row, vx, vy) in &summary_markers {
             push_xy_point_meta(scene, data, pt, 6.0, (row, 0, vx, vy));
         }
+        visible_active_count = summary_markers.len();
+    } else if bars_emitted_points {
+        visible_active_count = summary_markers.len();
     }
+    active_accounting.visible_count = visible_active_count;
+    if !markers_emit_replicates && spec.y_error_bars.is_some() {
+        active_accounting.visible_unit = std::borrow::Cow::Borrowed(data.summarizes_replicates_unit);
+    }
+    scene.record_display_accounting(active_accounting);
     emit_rout_outlier_markers(scene, data, &RoutOutlierCtx { x_axis, y_axis, first_series_point, dx_data, dx_pt, dy_pt });
-    if crate::should_draw_excluded_points(graph_spec) && !data.excluded_points.is_empty() {
-        let excl_size = marker_opt.map_or(style.marker_diameter_pt, |m| m.size_pt);
-        let excl_marker = crate::excluded_point_marker_style(excl_size);
-        let mut hidden_excluded = 0_usize;
-        for &(ex, ey) in &data.excluded_points {
-            if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(ex + dx_data), y_axis.map_value(ey)) {
-                emit_marker(&mut scene.primitives, PointPt::new(px + dx_pt, py + dy_pt), &excl_marker, Some(clip));
-            } else {
-                hidden_excluded += 1;
+    if !data.excluded_points.is_empty() {
+        let mut excl_accounting =
+            crate::scene::SeriesDisplayAccounting::new(data.series_index, data.label.clone(), crate::scene::DisplayLayerKind::ExcludedPoints);
+        if crate::should_draw_excluded_points(graph_spec) {
+            let excl_size = marker_opt.map_or(style.marker_diameter_pt, |m| m.size_pt);
+            let excl_marker = crate::excluded_point_marker_style(excl_size);
+            let mut hidden_excluded = 0_usize;
+            for &(ex, ey) in &data.excluded_points {
+                let shifted_x = ex + dx_data;
+                let x_mapped = x_axis.map_value(shifted_x);
+                let y_mapped = y_axis.map_value(ey);
+                if let (Some((_, px)), Some((_, py))) = (x_mapped, y_mapped) {
+                    emit_marker(&mut scene.primitives, PointPt::new(px + dx_pt, py + dy_pt), &excl_marker, Some(clip));
+                    excl_accounting.visible_count = excl_accounting.visible_count.saturating_add(1);
+                } else {
+                    hidden_excluded += 1;
+                    let (reason, is_zero) = classify_primary_display_miss(x_axis, y_axis, shifted_x, ey, x_mapped.is_some(), y_mapped.is_some());
+                    excl_accounting.record_omission(reason, is_zero);
+                }
+            }
+            if hidden_excluded > 0 {
+                scene.warnings.push(ChartWarning::new(
+                    "excluded_points_outside_axis",
+                    format!("{hidden_excluded} excluded point(s) in '{}' lie outside the visible axis range", data.label),
+                ));
+            }
+        } else {
+            for _ in &data.excluded_points {
+                excl_accounting.record_omission(crate::scene::DisplayOmissionReason::ExcludedHidden, false);
             }
         }
-        if hidden_excluded > 0 {
-            scene.warnings.push(ChartWarning::new(
-                "excluded_points_outside_axis",
-                format!("{hidden_excluded} excluded point(s) in '{}' lie outside the visible axis range", data.label),
-            ));
-        }
+        scene.record_display_accounting(excl_accounting);
     }
 }
 
@@ -1618,15 +1650,65 @@ fn classify_axis_miss(axis: &SegmentedAxis, val: f64) -> AxisMissKind {
     }
 }
 
+fn classify_primary_display_miss(
+    x_axis: &SegmentedAxis,
+    y_axis: &SegmentedAxis,
+    x_val: f64,
+    y_val: f64,
+    x_ok: bool,
+    y_ok: bool,
+) -> (crate::scene::DisplayOmissionReason, bool) {
+    use crate::scene::DisplayOmissionReason as R;
+
+    let x_miss = (!x_ok).then(|| (x_val, classify_axis_miss(x_axis, x_val)));
+    let y_miss = (!y_ok).then(|| (y_val, classify_axis_miss(y_axis, y_val)));
+    let mut best: Option<(u8, R)> = None;
+    let mut is_zero_on_log = false;
+    for (axis, miss_opt) in [(x_axis, x_miss), (y_axis, y_miss)] {
+        let Some((val, miss)) = miss_opt else { continue };
+        let (prio, reason) = match miss {
+            AxisMissKind::DomainRejected(_, _) if !val.is_finite() => (0, R::NonFinite),
+            AxisMissKind::DomainRejected("non_positive_on_log_axis", _) => {
+                if val == 0.0 && !axis.segments.iter().any(|s| s.zero_dose_anchor) {
+                    is_zero_on_log = true;
+                }
+                (1, R::NonPositiveOnLogAxis)
+            }
+            AxisMissKind::DomainRejected(_, _) => (2, R::OutOfScaleDomain),
+            AxisMissKind::BreakGap => (3, R::AxisBreakGap),
+            AxisMissKind::OutOfRange => (4, R::FrameClipped),
+        };
+        if best.is_none_or(|(p, _)| prio < p) {
+            best = Some((prio, reason));
+        }
+    }
+    let reason = best.map_or(R::FrameClipped, |(_, r)| r);
+    (reason, reason == R::NonPositiveOnLogAxis && is_zero_on_log)
+}
+
 #[derive(Default)]
 struct XyHiddenTracker {
     out_of_range_count: usize,
     break_gap_count: usize,
     omitted_zero_x_on_log_count: usize,
     domain_rejections: Vec<(&'static str, &'static str, AxisScale, usize)>,
+    structured: Option<crate::scene::SeriesDisplayAccounting>,
 }
 
 impl XyHiddenTracker {
+    fn new(series_index: usize, series_label: &str) -> Self {
+        Self {
+            structured: Some(crate::scene::SeriesDisplayAccounting::new(series_index, series_label, crate::scene::DisplayLayerKind::ActivePoints)),
+            ..Self::default()
+        }
+    }
+
+    fn record_point_hidden(&mut self) {
+        if let Some(acc) = &mut self.structured {
+            acc.record_omission(crate::scene::DisplayOmissionReason::PointHidden, false);
+        }
+    }
+
     fn record_domain_rejection(&mut self, code: &'static str, axis_label: &'static str, scale: AxisScale) {
         if let Some(entry) = self.domain_rejections.iter_mut().find(|e| e.0 == code && e.1 == axis_label) {
             entry.3 += 1;
@@ -1636,6 +1718,10 @@ impl XyHiddenTracker {
     }
 
     fn record_miss(&mut self, x_axis: &SegmentedAxis, y_axis: &SegmentedAxis, x_val: f64, y_val: f64, x_ok: bool, y_ok: bool) {
+        if let Some(acc) = &mut self.structured {
+            let (reason, is_zero) = classify_primary_display_miss(x_axis, y_axis, x_val, y_val, x_ok, y_ok);
+            acc.record_omission(reason, is_zero);
+        }
         let x_miss = (!x_ok).then(|| classify_axis_miss(x_axis, x_val));
         let y_miss = (!y_ok).then(|| classify_axis_miss(y_axis, y_val));
 
@@ -1696,6 +1782,7 @@ fn flush_data_run(current: &mut Vec<(f64, f64)>, runs: &mut Vec<Vec<(f64, f64)>>
 struct CollectedXyRuns {
     data_runs: Vec<Vec<(f64, f64)>>,
     summary_markers: Vec<(PointPt, usize, f64, f64)>,
+    active_accounting: crate::scene::SeriesDisplayAccounting,
 }
 
 struct XyRunCollectCtx<'a> {
@@ -1718,7 +1805,7 @@ fn collect_xy_runs_and_hidden_warnings(
     let mut data_runs: Vec<Vec<(f64, f64)>> = Vec::new();
     let mut current_data_run: Vec<(f64, f64)> = Vec::new();
     let mut summary_markers: Vec<(PointPt, usize, f64, f64)> = Vec::new();
-    let mut hidden_tracker = XyHiddenTracker::default();
+    let mut hidden_tracker = XyHiddenTracker::new(data.series_index, &data.label);
 
     let process_point = |pt: &XyDatum,
                          current_data_run: &mut Vec<(f64, f64)>,
@@ -1757,6 +1844,9 @@ fn collect_xy_runs_and_hidden_warnings(
                 if !legacy_v1 {
                     flush_data_run(&mut current_data_run, &mut data_runs);
                 }
+                if !track_replicates_for_hidden {
+                    hidden_tracker.record_point_hidden();
+                }
                 continue;
             }
             process_point(pt, &mut current_data_run, &mut data_runs, &mut summary_markers, &mut hidden_tracker);
@@ -1777,6 +1867,9 @@ fn collect_xy_runs_and_hidden_warnings(
             pt_idx += 1;
             if is_xy_summary_row_hidden(override_idx, spec, data, pt.row) {
                 flush_data_run(&mut current_data_run, &mut data_runs);
+                if !track_replicates_for_hidden {
+                    hidden_tracker.record_point_hidden();
+                }
                 continue;
             }
             process_point(pt, &mut current_data_run, &mut data_runs, &mut summary_markers, &mut hidden_tracker);
@@ -1787,6 +1880,7 @@ fn collect_xy_runs_and_hidden_warnings(
     if track_replicates_for_hidden {
         for &(rx, ry, row, subcol) in &data.replicates {
             if override_idx.is_point_hidden(data.series_index, row, Some(subcol)) {
+                hidden_tracker.record_point_hidden();
                 continue;
             }
             let shifted_x = rx + dx_data;
@@ -1798,5 +1892,8 @@ fn collect_xy_runs_and_hidden_warnings(
         }
     }
     hidden_tracker.emit_warnings(&data.label, warnings);
-    CollectedXyRuns { data_runs, summary_markers }
+    let active_accounting = hidden_tracker
+        .structured
+        .unwrap_or_else(|| crate::scene::SeriesDisplayAccounting::new(data.series_index, &data.label, crate::scene::DisplayLayerKind::ActivePoints));
+    CollectedXyRuns { data_runs, summary_markers, active_accounting }
 }

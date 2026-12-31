@@ -261,3 +261,111 @@ fn graph_fit_memberships_keeps_two_fits_on_one_selection_separate() {
     assert_eq!(memberships[1].result_state, MembershipResultState::FrozenSnapshot);
     assert_eq!(memberships[1].accounting.map(|a| (a.analyzed, a.omitted_out_of_range)), Some((4, 2)));
 }
+
+#[test]
+fn visibility_fixture_display_accounting_covers_5_7_8_10_break_clip_and_log_zero_once() {
+    use curvebook_chart::{DisplayLayerKind, DisplayOmissionReason, ResolvedMembership, resolve_graph_fit_memberships};
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, AxisScale, AxisSegment, AxisSpec, LinearRegressionSpec, RegressionOverlaySpec};
+
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 10).unwrap();
+    xy.data_sets[0].title = String::from("Response");
+    for (r, (x, y)) in [(1.0, 4.0), (2.0, 6.0), (3.0, -2.0), (4.0, -1.0), (5.0, 0.0), (6.0, 2.0), (7.0, 4.0), (8.0, 6.0), (9.0, 8.0), (10.0, 10.0)]
+        .into_iter()
+        .enumerate()
+    {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = if r < 2 { Cell::excluded_number(y) } else { Cell::number(y) };
+    }
+    let ds = DataSheet::new(SheetId::new("xy-1085"), "Responses", TableArchetype::Xy(xy)).unwrap();
+    let fit_spec = AnalysisSpec::new("fit-1085", "xy-1085", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).unwrap();
+    let fit_res = curvebook_fit::execute_analysis(&fit_spec, &ds, &Default::default()).unwrap();
+
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone()).unwrap();
+    doc.add_result_sheet(fit_res).unwrap();
+
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-1085"), &ds).unwrap();
+    gs.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+        result_sheet_id: SheetId::new("fit-1085"),
+        sample_segments: 256,
+        show_confidence_band: false,
+        show_prediction_band: false,
+        shaded_ribbon: false,
+    });
+
+    let layer_of = |sc: &curvebook_chart::ChartScene, kind: DisplayLayerKind| {
+        sc.display_accounting.iter().find(|e| e.series_index == 0 && e.layer == kind).cloned().expect("layer accounting present")
+    };
+
+    let mut log_y = AxisSpec::linear("Response");
+    log_y.segments[0].scale = AxisScale::Log10;
+    let lin_y = AxisSpec::linear("Response");
+
+    // 5, 7, 8, and 10 visible points across (Y scale, hide_excluded_points); fitted membership stays fixed at 8.
+    for (y_axis, hide_excl, exp_active_vis, exp_active_log_omit, exp_zero_log, exp_excl_vis, exp_excl_hidden) in
+        [(&log_y, true, 5, 3, 1, 0, 2), (&log_y, false, 5, 3, 1, 2, 0), (&lin_y, true, 8, 0, 0, 0, 2), (&lin_y, false, 8, 0, 0, 2, 0)]
+    {
+        gs.spec.y_axis = y_axis.clone();
+        gs.spec.hide_excluded_points = hide_excl;
+        let sc = compile_graph(&gs, &doc).unwrap();
+        let active = layer_of(&sc, DisplayLayerKind::ActivePoints);
+        let excl = layer_of(&sc, DisplayLayerKind::ExcludedPoints);
+
+        assert_eq!(active.visible_count, exp_active_vis);
+        assert_eq!(active.omitted_count(DisplayOmissionReason::NonPositiveOnLogAxis), exp_active_log_omit);
+        assert_eq!(active.zero_on_log_count, exp_zero_log);
+        assert_eq!(active.total_accounted(), 8);
+
+        assert_eq!(excl.visible_count, exp_excl_vis);
+        assert_eq!(excl.omitted_count(DisplayOmissionReason::ExcludedHidden), exp_excl_hidden);
+        assert_eq!(excl.total_accounted(), 2);
+        assert_eq!(active.visible_count + excl.visible_count, exp_active_vis + exp_excl_vis);
+        assert_eq!(active.total_accounted() + excl.total_accounted(), 10);
+
+        let fit_mem = resolve_graph_fit_memberships(&gs, &doc);
+        assert_eq!(fit_mem.len(), 1);
+        assert_eq!(fit_mem[0].accounting.map(|a| (a.analyzed, a.omitted_excluded)), Some((8, 2)));
+        let _ = ResolvedMembership::resolve_for_result(doc.result_sheet(&SheetId::new("fit-1085")).unwrap(), &doc);
+    }
+
+    // Manual frame clip vs scale break produce distinct omission reasons.
+    let mut clipped_y = AxisSpec::linear("Response");
+    clipped_y.segments[0].min = Some(3.0);
+    clipped_y.segments[0].max = Some(9.0);
+    gs.spec.y_axis = clipped_y;
+    gs.spec.hide_excluded_points = true;
+    let sc_clip = compile_graph(&gs, &doc).unwrap();
+    let clip_active = layer_of(&sc_clip, DisplayLayerKind::ActivePoints);
+    assert_eq!(clip_active.omitted_count(DisplayOmissionReason::FrameClipped), 5); // -2, -1, 0, 2, 10
+    assert_eq!(clip_active.omitted_count(DisplayOmissionReason::AxisBreakGap), 0);
+
+    let mut broken_y = AxisSpec::linear("Response");
+    broken_y.segments = vec![
+        AxisSegment { scale: AxisScale::Linear, min: Some(-2.0), max: Some(2.0), ..AxisSegment::default() },
+        AxisSegment { scale: AxisScale::Linear, min: Some(6.0), max: Some(10.0), ..AxisSegment::default() },
+    ];
+    gs.spec.y_axis = broken_y;
+    let sc_break = compile_graph(&gs, &doc).unwrap();
+    let break_active = layer_of(&sc_break, DisplayLayerKind::ActivePoints);
+    assert_eq!(break_active.omitted_count(DisplayOmissionReason::AxisBreakGap), 1); // y = 4
+    assert_eq!(break_active.omitted_count(DisplayOmissionReason::FrameClipped), 0);
+
+    // Log-log origin (0.0, 0.0) contributes ONCE to NonPositiveOnLogAxis and zero_on_log_count.
+    let mut xy0 = XyTable::new(SubcolumnMode::Single, 1, 3).unwrap();
+    for (r, (x, y)) in [(0.0, 0.0), (1.0, 2.0), (2.0, 4.0)].into_iter().enumerate() {
+        xy0.x_cells[r][0] = Cell::number(x);
+        xy0.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let ds0 = DataSheet::new(SheetId::new("xy-log0"), "LogLog", TableArchetype::Xy(xy0)).unwrap();
+    let mut doc0 = ProjectDocument::default();
+    doc0.add_data_sheet(ds0.clone()).unwrap();
+    let mut gs0 = GraphSheet::new_uninitialized_for_data(SheetId::new("g-log0"), &ds0).unwrap();
+    gs0.spec.x_axis.segments[0].scale = AxisScale::Log10;
+    gs0.spec.y_axis.segments[0].scale = AxisScale::Log10;
+    let sc0 = compile_graph(&gs0, &doc0).unwrap();
+    let a0 = layer_of(&sc0, DisplayLayerKind::ActivePoints);
+    assert_eq!(a0.visible_count, 2);
+    assert_eq!(a0.omitted_count(DisplayOmissionReason::NonPositiveOnLogAxis), 1);
+    assert_eq!(a0.zero_on_log_count, 1);
+    assert_eq!(a0.total_accounted(), 3);
+}

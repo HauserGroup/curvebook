@@ -743,6 +743,10 @@ pub struct ChartScene {
     /// with translucent fill (e.g. small-`n` replicate overlays) to mitigate overplotting.
     #[serde(skip)]
     pub overplotting_mitigated_points: std::collections::HashSet<usize>,
+    /// Deduplicated per-`(series, layer)` structured display accounting emitted during compilation
+    /// (in-memory only so serialized legacy/unified scene baselines remain unchanged).
+    #[serde(skip)]
+    pub display_accounting: Vec<SeriesDisplayAccounting>,
     /// Optional contiguous primitive ranges marked for selective rasterization in vector
     /// exports (`PDF`/`SVG`) while preserving vector axes, ticks, text, and fitted curves.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -787,6 +791,7 @@ impl ChartScene {
             inlay_bounds: Vec::new(),
             inlay_primitive_spans: Vec::new(),
             overplotting_mitigated_points: std::collections::HashSet::new(),
+            display_accounting: Vec::new(),
             raster_layers: Vec::new(),
         }
     }
@@ -932,6 +937,16 @@ impl ChartScene {
     }
 
     /// Hit-test placed direct line-end series labels in scene coordinates (`F5.8`).
+    /// Insert or replace the structured display-accounting record for `(series_index, layer)`,
+    /// ensuring repeated compile passes never double-count the same series and layer.
+    pub fn record_display_accounting(&mut self, entry: SeriesDisplayAccounting) {
+        if let Some(existing) = self.display_accounting.iter_mut().find(|e| e.series_index == entry.series_index && e.layer == entry.layer) {
+            *existing = entry;
+        } else {
+            self.display_accounting.push(entry);
+        }
+    }
+
     #[must_use]
     pub fn hit_test_direct_label(&self, pt: PointPt, padding_pt: f64) -> Option<&DirectLabelMeta> {
         let pad = if padding_pt.is_finite() { padding_pt.max(0.0) } else { 0.0 };
@@ -941,9 +956,12 @@ impl ChartScene {
     }
 }
 
+#[path = "scene_accounting.rs"]
+mod accounting;
 #[path = "scene_preflight.rs"]
 mod preflight;
 
+pub use accounting::{DisplayLayerKind, DisplayOmissionReason, SeriesDisplayAccounting};
 pub use preflight::{detect_inlay_overlaps, preflight_check_scene, preflight_check_scene_for_raster, preflight_check_scene_with_typography};
 pub(crate) use preflight::{rendered_primitives_bounds_pt, text_primitive_bounds_pt};
 

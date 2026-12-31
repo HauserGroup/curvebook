@@ -71,10 +71,10 @@ pub use markers::{MarkerSizingMode, build_marker_path, build_marker_path_with_mo
 pub use raster_layer::{DEFAULT_DENSE_SCATTER_RASTER_THRESHOLD, DEFAULT_RASTER_LAYER_DPI, RasterLayer};
 pub use scales::merge_and_dedupe_legend_entries;
 pub use scene::{
-    AnnotationPrimitiveSpan, ChartError, ChartScene, ChartWarning, ChartWarningSeverity, DirectLabelMeta, FillPaint, FillRule, LineCap, LineJoin,
-    Path2D, PathCmd, PlottedPointMeta, PointPt, PositionedText, PreflightIssue, RasterContentHash, RectPt, SceneInlayBounds, SceneInlayKind,
-    ScenePrimitive, SceneRasterImage, SourceCellId, StrokePaint, TextAnchor, TextHitKind, TextHitTarget, detect_inlay_overlaps,
-    preflight_check_scene, preflight_check_scene_for_raster,
+    AnnotationPrimitiveSpan, ChartError, ChartScene, ChartWarning, ChartWarningSeverity, DirectLabelMeta, DisplayLayerKind, DisplayOmissionReason,
+    FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PlottedPointMeta, PointPt, PositionedText, PreflightIssue, RasterContentHash, RectPt,
+    SceneInlayBounds, SceneInlayKind, ScenePrimitive, SceneRasterImage, SeriesDisplayAccounting, SourceCellId, StrokePaint, TextAnchor, TextHitKind,
+    TextHitTarget, detect_inlay_overlaps, preflight_check_scene, preflight_check_scene_for_raster,
 };
 pub use table_layout::{BorderOrientation, StrokePriority, TableBorderSegment, coalesce_table_borders, shrink_auto_columns};
 
