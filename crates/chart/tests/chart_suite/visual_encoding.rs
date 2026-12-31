@@ -654,6 +654,10 @@ fn figure_style_group3_and_group4_roles_produce_measurable_scene_changes() {
             raw_p_or_q: 0.02,
             is_fdr_q: false,
             significant: true,
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
         },
         PairwiseComparisonRecord {
             group_a: 0,
@@ -664,6 +668,10 @@ fn figure_style_group3_and_group4_roles_produce_measurable_scene_changes() {
             raw_p_or_q: 0.002,
             is_fdr_q: false,
             significant: true,
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
         },
     ];
     col_doc.add_result_sheet(rs).unwrap();

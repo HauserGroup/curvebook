@@ -146,6 +146,10 @@ pub(super) fn populate_mann_whitney_sheet(res: &mut ResultSheet, pair: GroupPair
         raw_p_or_q: out.p_value,
         is_fdr_q: false,
         significant: out.p_value <= alpha,
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
     append_small_sample_note(&mut res.checklist, &[out.n_a, out.n_b], "per group");
     res.checklist.push(checklist_item(
@@ -248,6 +252,10 @@ pub(super) fn populate_brunner_munzel_sheet(res: &mut ResultSheet, pair: GroupPa
         raw_p_or_q: out.p_value,
         is_fdr_q: false,
         significant: out.p_value <= alpha,
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
     if out.all_tied {
         res.checklist.push(checklist_item(
@@ -344,6 +352,10 @@ pub(super) fn populate_wilcoxon_paired_sheet(res: &mut ResultSheet, pair: GroupP
         raw_p_or_q: out.p_value,
         is_fdr_q: false,
         significant: out.p_value <= alpha,
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
     append_small_sample_note(&mut res.checklist, &[out.n_pairs], "pairs");
     res.checklist.push(checklist_item(
@@ -382,6 +394,10 @@ pub(super) fn populate_ks_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>, 
         raw_p_or_q: out.p_value,
         is_fdr_q: false,
         significant: out.p_value <= alpha,
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
     append_small_sample_note(&mut res.checklist, &[out.n_a, out.n_b], "per group");
     res.checklist.push(checklist_item(
@@ -445,6 +461,10 @@ pub(super) fn populate_paired_sign_sheet(res: &mut ResultSheet, pair: GroupPairM
         raw_p_or_q: out.p_value,
         is_fdr_q: false,
         significant: out.p_value <= alpha,
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
 
     append_small_sample_note(&mut res.checklist, &[out.n_total], "pairs");

@@ -197,9 +197,23 @@ impl PairwiseComparisonDetail {
         }
     }
 
-    /// Convert to [`PairwiseComparisonRecord`] for [`curvebook_doc::ResultSheet`].
+    /// Convert to [`PairwiseComparisonRecord`] for [`curvebook_doc::ResultSheet`] without
+    /// declaring interval coverage.
     #[must_use]
     pub fn to_record(&self) -> PairwiseComparisonRecord {
+        self.to_record_with_coverage(None)
+    }
+
+    /// Convert to [`PairwiseComparisonRecord`] carrying the producing procedure's exact
+    /// confidence interval, standard error, and [`curvebook_doc::IntervalCoverage`].
+    #[must_use]
+    pub fn to_record_with_coverage(&self, coverage: Option<curvebook_doc::IntervalCoverage>) -> PairwiseComparisonRecord {
+        let (ci_lower, ci_upper) = match self.ci {
+            Some((lo, hi)) if lo.is_finite() && hi.is_finite() => (Some(lo), Some(hi)),
+            _ => (None, None),
+        };
+        let ci_coverage = if ci_lower.is_some() { coverage } else { coverage.map(|_| curvebook_doc::IntervalCoverage::Omitted) };
+        let standard_error = (self.se_diff.is_finite() && self.se_diff >= 0.0).then_some(self.se_diff);
         PairwiseComparisonRecord {
             group_a: self.group_a,
             group_b: self.group_b,
@@ -209,6 +223,10 @@ impl PairwiseComparisonDetail {
             raw_p_or_q: self.adjusted_p_or_q,
             is_fdr_q: self.is_fdr_q,
             significant: self.significant,
+            ci_lower,
+            ci_upper,
+            ci_coverage,
+            standard_error,
         }
     }
 }

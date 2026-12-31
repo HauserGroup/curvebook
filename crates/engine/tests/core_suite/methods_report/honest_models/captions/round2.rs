@@ -182,6 +182,10 @@ fn honest_models_f60_and_f72_volcano_unadjusted_p_and_posthoc_threshold_honesty(
         significant: true,
         is_fdr_q: true,
         estimate_diff: Some(2.0),
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
     doc.add_result_sheet(rs_fdr10).expect("add fdr10");
     let mut gv_fdr10 = GraphSheet::new_uninitialized_for_data(SheetId::new("g-f72-fdr10"), &col_ds).expect("gv");
@@ -218,6 +222,10 @@ fn honest_models_f60_and_f72_volcano_unadjusted_p_and_posthoc_threshold_honesty(
         significant: false,
         is_fdr_q: false,
         estimate_diff: Some(2.0),
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
     doc.add_result_sheet(rs_fwer99).expect("add fwer99");
     let mut gv_fwer99 = GraphSheet::new_uninitialized_for_data(SheetId::new("g-f72-fwer99"), &col_ds).expect("gv");

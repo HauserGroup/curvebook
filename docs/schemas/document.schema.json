@@ -1692,6 +1692,33 @@
     "PairwiseComparisonRecord": {
       "additionalProperties": false,
       "properties": {
+        "ci_coverage": {
+          "anyOf": [
+            {
+              "enum": [
+                "Simultaneous",
+                "Marginal",
+                "Omitted"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ci_lower": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "ci_upper": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "estimate_diff": {
           "type": [
             "number",
@@ -1722,6 +1749,13 @@
         },
         "significant": {
           "type": "boolean"
+        },
+        "standard_error": {
+          "minimum": 0.0,
+          "type": [
+            "number",
+            "null"
+          ]
         }
       },
       "required": [

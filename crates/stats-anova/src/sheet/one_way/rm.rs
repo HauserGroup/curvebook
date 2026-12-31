@@ -379,7 +379,8 @@ pub(crate) fn run_rm_one_way_anova_sheet(
             return Err(StatsError::EmptyInput);
         }
         settle_constant_rows(&mut scan.blocks);
-        if scan.incomplete_rows > 0 || anova_spec.mixed_effects_reml || anova_spec.residual_covariance != ResidualCovariance::CompoundSymmetry {
+        let use_reml = (scan.incomplete_rows > 0 && anova_spec.fit_reml_on_missing) || anova_spec.mixed_effects_reml;
+        if use_reml || anova_spec.residual_covariance != ResidualCovariance::CompoundSymmetry {
             return run_rm_one_way_reml(col_tab, out, &indices, &scan, anova_spec, confidence, p_fmt);
         }
     }
@@ -989,7 +990,7 @@ fn emit_run_blocked_contrasts_tab(out: &mut ResultSheet, ctx: RunBlockedContrast
             n_slices: 1,
             pairs,
         })?;
-        out.pairwise_comparisons.extend(details.iter().map(curvebook_stats_core::multiplicity::PairwiseComparisonDetail::to_record));
+        out.pairwise_comparisons.extend(details.iter().map(|d| d.to_record_with_coverage(Some(mult_method.interval_coverage()))));
         adj_details = Some(details);
         mult_note = note;
     }

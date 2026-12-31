@@ -117,6 +117,10 @@ fn build_project() -> ProjectDocument {
             raw_p_or_q: 0.0041,
             is_fdr_q: false,
             significant: true,
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
         },
         PairwiseComparisonRecord {
             group_a: 1,
@@ -127,6 +131,10 @@ fn build_project() -> ProjectDocument {
             raw_p_or_q: 0.48,
             is_fdr_q: false,
             significant: false,
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
         },
     ];
     res.checklist = vec![
@@ -596,6 +604,10 @@ fn pairwise_bracket_eligibility_rejects_subset_and_stacked_and_non_category() {
         raw_p_or_q: 0.01,
         is_fdr_q: false,
         significant: true,
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
     doc.add_data_sheet(grp_ds).unwrap();
     doc.add_graph_sheet(g_stacked).unwrap();

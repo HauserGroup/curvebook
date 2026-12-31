@@ -509,6 +509,10 @@ fn cld_and_nested_unit_captions_scale_to_narrow_canvas_and_do_not_overlap() {
         raw_p_or_q: 0.002,
         is_fdr_q: false,
         significant: true,
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
     doc.add_result_sheet(res.clone()).unwrap();
 

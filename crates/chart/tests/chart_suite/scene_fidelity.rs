@@ -125,6 +125,10 @@ fn bracket_endpoints_align_with_named_bar_centers_and_stars_reflect_effective_al
                 is_fdr_q: false,
                 significant: sig_mid,
                 estimate_diff: Some(-12.0),
+                ci_lower: None,
+                ci_upper: None,
+                ci_coverage: None,
+                standard_error: None,
             },
             PairwiseComparisonRecord {
                 group_a: 0,
@@ -135,6 +139,10 @@ fn bracket_endpoints_align_with_named_bar_centers_and_stars_reflect_effective_al
                 is_fdr_q: false,
                 significant: sig_high,
                 estimate_diff: Some(-20.0),
+                ci_lower: None,
+                ci_upper: None,
+                ci_coverage: None,
+                standard_error: None,
             },
         ];
         Ok(rs)
@@ -316,6 +324,10 @@ fn bracket_endpoints_align_with_named_bar_centers_and_stars_reflect_effective_al
         is_fdr_q: false,
         significant: true,
         estimate_diff: Some(-10.0),
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
     let doc_grp = doc_with_sheets(vec![ds_grp.clone()], vec![rs_grp])?;
     let mut gs_grp = graph_for("g-grp", &ds_grp, ds_grp.id.clone(), GraphKind::Grouped)?;

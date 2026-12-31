@@ -336,3 +336,310 @@ fn asymmetric_paired_variance_controls_keep_distinct_parametric_cis() -> TestRes
     assert!(widths[1] > widths[0] * 4.0, "Drug 2 CI width ({:.3}) must vastly exceed Drug 1 ({:.3})", widths[1], widths[0]);
     Ok(())
 }
+
+// ============================================================================
+// R38.15 — Blocked contrasts resolved from a linked OneWayAnova result
+// (Workflow 4 reusable fixtures shared downstream with R38.37)
+// ============================================================================
+
+/// Canonical Workflow 4 balanced 6-day dish dataset (`Control`, `Drug 1`, `Drug 2`),
+/// yielding within-day mean differences `+2.5` and `+4.5` relative to Control.
+pub fn workflow4_balanced_blocked_sheet(id: &str, row_order: &[usize], drug1_shift: f64, swap_drug1_rows: Option<(usize, usize)>) -> DataSheet {
+    let day_ids = ["Day 1", "Day 2", "Day 3", "Day 4", "Day 5", "Day 6"];
+    let ctrl = [5.0, 8.0, 11.0, 14.0, 17.0, 20.0];
+    let mut d1 = [7.0, 11.0, 13.0, 17.0, 19.0, 23.0]; // diffs: [2, 3, 2, 3, 2, 3], mean = +2.5
+    let d2 = [9.0, 13.0, 15.0, 19.0, 21.0, 25.0]; // diffs: [4, 5, 4, 5, 4, 5], mean = +4.5
+    if let Some((i, j)) = swap_drug1_rows {
+        d1.swap(i, j);
+    }
+    build_blocked_sheet(id, &day_ids, [&ctrl, &d1, &d2], row_order, drug1_shift, None)
+}
+
+/// Canonical Workflow 4 asymmetric-variance 6-day dish dataset (`Control`, `Drug 1`, `Drug 2`):
+/// Control `[5, 8, 11, 14, 17, 20]`, Drug 1 diffs `[2, 3, 2, 3, 2, 3]` (var `0.3`),
+/// Drug 2 diffs `[1, 7, 3, 5, 2, 9]` (var `9.5`), with optional excluded `(col, day_idx)`.
+pub fn workflow4_asymmetric_blocked_sheet(id: &str, row_order: &[usize], exclude: Option<(usize, usize)>) -> DataSheet {
+    let day_ids = ["Day 1", "Day 2", "Day 3", "Day 4", "Day 5", "Day 6"];
+    let ctrl = [5.0, 8.0, 11.0, 14.0, 17.0, 20.0];
+    let d1 = [7.0, 11.0, 13.0, 17.0, 19.0, 23.0]; // diffs: [2, 3, 2, 3, 2, 3], mean 2.5, var 0.3
+    let d2 = [6.0, 15.0, 14.0, 19.0, 19.0, 29.0]; // diffs: [1, 7, 3, 5, 2, 9], mean 4.5, var 9.5
+    build_blocked_sheet(id, &day_ids, [&ctrl, &d1, &d2], row_order, 0.0, exclude)
+}
+
+fn build_blocked_sheet(
+    id: &str,
+    day_ids: &[&str; 6],
+    series: [&[f64; 6]; 3],
+    row_order: &[usize],
+    drug1_shift: f64,
+    exclude: Option<(usize, usize)>,
+) -> DataSheet {
+    let [ctrl, d1, d2] = series;
+    let mut col = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 3, 6).expect("column table");
+    col.data_sets[0].title = String::from("Control");
+    col.data_sets[1].title = String::from("Drug 1");
+    col.data_sets[2].title = String::from("Drug 2");
+    col.row_titles = row_order.iter().map(|&idx| String::from(day_ids[idx])).collect();
+    for (r, &day_idx) in row_order.iter().enumerate() {
+        col.data_sets[0].cells[r][0] = Cell::number(ctrl[day_idx]);
+        col.data_sets[1].cells[r][0] = Cell::number(d1[day_idx] + drug1_shift);
+        col.data_sets[2].cells[r][0] = Cell::number(d2[day_idx]);
+        if let Some((exc_col, exc_day)) = exclude
+            && exc_day == day_idx
+        {
+            col.data_sets[exc_col].cells[r][0].excluded = true;
+        }
+    }
+    DataSheet::new(SheetId::new(id), "Workflow 4 Blocked Dishes", TableArchetype::Column(col)).expect("data sheet")
+}
+
+fn run_rm_one_way_control(id: &str, ds: &DataSheet, method: curvebook_doc::MultiplicityMethod, mixed_effects_reml: bool) -> ResultSheet {
+    let spec = AnalysisSpec::new(
+        SheetId::new(id),
+        ds.id.clone(),
+        AnalysisKind::OneWayAnova(curvebook_doc::OneWayAnovaSpec {
+            method: curvebook_doc::OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+            mixed_effects_reml,
+            fit_reml_on_missing: mixed_effects_reml,
+            multiplicity: curvebook_doc::MultiplicitySpec {
+                method,
+                threshold: 0.05,
+                report_confidence_intervals: true,
+                control_column: (method != curvebook_doc::MultiplicityMethod::None).then_some(0),
+                selected_pairs: None,
+            },
+            ..Default::default()
+        }),
+    )
+    .expect("spec");
+    curvebook_stats::run_analysis(ds, &spec).expect("run blocked analysis")
+}
+
+fn extract_horizontal_effect_axis_title(scene: &curvebook_chart::ChartScene) -> Option<String> {
+    scene.primitives.iter().find_map(|p| match p {
+        ScenePrimitive::Text(t) if t.rich.plain_text().contains("difference") => Some(t.rich.plain_text()),
+        _ => None,
+    })
+}
+
+fn extract_all_horizontal_cis(scene: &curvebook_chart::ChartScene) -> Vec<(f64, f64)> {
+    let Some(clip) = scene.primitives.iter().find_map(|p| match p {
+        ScenePrimitive::Path { path, stroke: Some(st), clip: Some(clip), .. } if st.color == Rgba8::BLACK && (st.width_pt - 2.0).abs() < 0.05 => {
+            matches!(path.commands.as_slice(), [PathCmd::MoveTo(p0), PathCmd::LineTo(p1)] if (p0.y - p1.y).abs() < 1e-6 && (p1.x - p0.x).abs() > 1.0)
+                .then_some(*clip)
+        }
+        _ => None,
+    }) else {
+        return Vec::new();
+    };
+    let mut ticks: Vec<(f64, f64)> = scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) if t.rotation_deg == 0.0 && t.anchor_pt.x >= clip.x - 10.0 && t.anchor_pt.x <= clip.right() + 10.0 => {
+                let raw = t.rich.plain_text().replace('\u{2212}', "-");
+                let v: f64 = raw.trim().parse().ok()?;
+                Some((v, t.anchor_pt.x))
+            }
+            _ => None,
+        })
+        .collect();
+    ticks.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let (Some(&(v0, x0)), Some(&(v1, x1))) = (ticks.first(), ticks.last()) else {
+        return Vec::new();
+    };
+    let inv = |x: f64| v0 + (x - x0) * (v1 - v0) / (x1 - x0);
+    let mut cis: Vec<(f64, (f64, f64))> = scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, stroke: Some(st), .. } if st.color == Rgba8::BLACK && (st.width_pt - 2.0).abs() < 0.05 => {
+                match path.commands.as_slice() {
+                    [PathCmd::MoveTo(p0), PathCmd::LineTo(p1)] if (p0.y - p1.y).abs() < 1e-6 && (p1.x - p0.x).abs() > 1.0 => {
+                        Some((p0.y, (inv(p0.x.min(p1.x)), inv(p0.x.max(p1.x)))))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    cis.sort_by(|a, b| a.0.total_cmp(&b.0));
+    cis.into_iter().map(|(_, ci)| ci).collect()
+}
+
+fn paired_slope_segment_count(scene: &curvebook_chart::ChartScene) -> usize {
+    scene
+        .primitives
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                ScenePrimitive::Path { stroke: Some(st), path, .. }
+                    if st.color == Rgba8::rgba(95, 105, 118, 155) && (st.width_pt - 0.85).abs() < 0.05 && path.commands.len() == 2
+            )
+        })
+        .count()
+}
+
+#[test]
+fn blocked_linked_contrasts_bind_estimates_intervals_and_coverage_independently() -> TestResult {
+    let boot = BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 200, seed: 7 };
+    let order_base = [0, 1, 2, 3, 4, 5];
+    let order_shuffled = [3, 0, 5, 2, 4, 1];
+
+    // 1. Balanced Workflow 4: +2.5 and +4.5 with Dunnett simultaneous CI, Fisher's LSD marginal CI,
+    //    Holm omitted CI, and None missing contrast (no bootstrap fallback).
+    let ds = workflow4_balanced_blocked_sheet("wf4-bal", &order_base, 0.0, None);
+    let rs_dun = run_rm_one_way_control("r-wf4-dun", &ds, curvebook_doc::MultiplicityMethod::Dunnett { control_column: 0 }, false);
+    assert_eq!(rs_dun.pairwise_comparisons.len(), 2);
+    let d1_rec = rs_dun.pairwise_comparisons.iter().find(|r| r.group_a == 1 && r.group_b == 0).ok_or("missing d1")?;
+    let d2_rec = rs_dun.pairwise_comparisons.iter().find(|r| r.group_a == 2 && r.group_b == 0).ok_or("missing d2")?;
+    assert!((d1_rec.estimate_diff.ok_or("d1 est")? - 2.5).abs() < 1e-12);
+    assert!((d2_rec.estimate_diff.ok_or("d2 est")? - 4.5).abs() < 1e-12);
+    assert_eq!(d1_rec.ci_coverage, Some(curvebook_doc::IntervalCoverage::Simultaneous));
+    assert!(d1_rec.interval().is_some() && d2_rec.interval().is_some());
+    assert!(d1_rec.standard_error.is_some());
+
+    let (doc_dun, gs_dun) =
+        build_estimation_graph("g-wf4-dun", &ds, Some(&rs_dun), CartesianOrientation::Horizontal, EstimationEffectSize::MeanDifference, boot);
+    let sc_dun = compile_graph(&gs_dun, &doc_dun)?;
+    assert_eq!(count_half_violins(&sc_dun), 0, "linked blocked result must suppress bootstrap density");
+    assert_eq!(count_effect_whiskers(&sc_dun, CartesianOrientation::Horizontal), 2);
+    assert!(extract_horizontal_effect_axis_title(&sc_dun).is_some_and(|t| t.contains("[simultaneous CI]")));
+    let plotted_cis = extract_all_horizontal_cis(&sc_dun);
+    assert_eq!(plotted_cis.len(), 2);
+    let (e1_lo, e1_hi) = d1_rec.interval().ok_or("d1 ci")?;
+    let (e2_lo, e2_hi) = d2_rec.interval().ok_or("d2 ci")?;
+    assert!(
+        plotted_cis.iter().any(|&(lo, hi)| (lo - e1_lo).abs() <= 0.15 && (hi - e1_hi).abs() <= 0.15),
+        "Drug 1 CI ({e1_lo:.3}, {e1_hi:.3}) missing from {plotted_cis:?}"
+    );
+    assert!(
+        plotted_cis.iter().any(|&(lo, hi)| (lo - e2_lo).abs() <= 0.15 && (hi - e2_hi).abs() <= 0.15),
+        "Drug 2 CI ({e2_lo:.3}, {e2_hi:.3}) missing from {plotted_cis:?}"
+    );
+
+    // Marginal CI coverage (Fisher's LSD).
+    let rs_lsd = run_rm_one_way_control("r-wf4-lsd", &ds, curvebook_doc::MultiplicityMethod::FisherLsd, false);
+    assert_eq!(rs_lsd.pairwise_comparisons[0].ci_coverage, Some(curvebook_doc::IntervalCoverage::Marginal));
+    let (doc_lsd, gs_lsd) =
+        build_estimation_graph("g-wf4-lsd", &ds, Some(&rs_lsd), CartesianOrientation::Horizontal, EstimationEffectSize::MeanDifference, boot);
+    let sc_lsd = compile_graph(&gs_lsd, &doc_lsd)?;
+    assert!(extract_horizontal_effect_axis_title(&sc_lsd).is_some_and(|t| t.contains("[marginal CI]")));
+
+    // Omitted CI coverage (Holm-Sidak): zero CI whiskers, explicit unavailable warning.
+    let rs_holm = run_rm_one_way_control("r-wf4-holm", &ds, curvebook_doc::MultiplicityMethod::HolmSidak, false);
+    assert_eq!(rs_holm.pairwise_comparisons[0].ci_coverage, Some(curvebook_doc::IntervalCoverage::Omitted));
+    assert!(rs_holm.pairwise_comparisons[0].interval().is_none());
+    let (doc_holm, gs_holm) =
+        build_estimation_graph("g-wf4-holm", &ds, Some(&rs_holm), CartesianOrientation::Horizontal, EstimationEffectSize::MeanDifference, boot);
+    let sc_holm = compile_graph(&gs_holm, &doc_holm)?;
+    assert_eq!(count_half_violins(&sc_holm), 0);
+    assert_eq!(count_effect_whiskers(&sc_holm, CartesianOrientation::Horizontal), 0);
+    assert!(sc_holm.warnings.iter().any(|w| w.code == "estimation_plot_ci_unavailable"));
+    assert!(extract_horizontal_effect_axis_title(&sc_holm).is_some_and(|t| t.contains("[CI omitted]")));
+
+    // None multiplicity: missing contrasts emit explicit warning without falling back to bootstrap.
+    let rs_none = run_rm_one_way_control("r-wf4-none", &ds, curvebook_doc::MultiplicityMethod::None, false);
+    let (doc_none, gs_none) =
+        build_estimation_graph("g-wf4-none", &ds, Some(&rs_none), CartesianOrientation::Horizontal, EstimationEffectSize::MeanDifference, boot);
+    let sc_none = compile_graph(&gs_none, &doc_none)?;
+    assert_eq!(count_half_violins(&sc_none), 0);
+    assert!(sc_none.warnings.iter().any(|w| w.code == "estimation_linked_contrast_missing"));
+
+    // 2. Identifier-preserving shuffle preserves estimates, CIs, and paired trajectory count.
+    let ds_shuf = workflow4_balanced_blocked_sheet("wf4-shuf", &order_shuffled, 0.0, None);
+    let rs_shuf = run_rm_one_way_control("r-wf4-shuf", &ds_shuf, curvebook_doc::MultiplicityMethod::Dunnett { control_column: 0 }, false);
+    let (doc_shuf, gs_shuf) =
+        build_estimation_graph("g-wf4-shuf", &ds_shuf, Some(&rs_shuf), CartesianOrientation::Horizontal, EstimationEffectSize::MeanDifference, boot);
+    let sc_shuf = compile_graph(&gs_shuf, &doc_shuf)?;
+    assert_eq!(paired_slope_segment_count(&sc_shuf), paired_slope_segment_count(&sc_dun));
+    for (a, b) in rs_dun.pairwise_comparisons.iter().zip(&rs_shuf.pairwise_comparisons) {
+        assert!((a.estimate_diff.ok_or("a")? - b.estimate_diff.ok_or("b")?).abs() < 1e-12);
+        assert_eq!(a.interval().map(|(lo, hi)| (lo.round(), hi.round())), b.interval().map(|(lo, hi)| (lo.round(), hi.round())));
+    }
+
+    // 3. Swapping two unequal Drug 1 day assignments keeps mean diffs (+2.5, +4.5) while changing paired paths.
+    let ds_swap = workflow4_balanced_blocked_sheet("wf4-swap", &order_base, 0.0, Some((0, 1)));
+    let rs_swap = run_rm_one_way_control("r-wf4-swap", &ds_swap, curvebook_doc::MultiplicityMethod::Dunnett { control_column: 0 }, false);
+    assert!((rs_swap.pairwise_comparisons[0].estimate_diff.ok_or("swap d1")? - 2.5).abs() < 1e-12);
+    assert!((rs_swap.pairwise_comparisons[1].estimate_diff.ok_or("swap d2")? - 4.5).abs() < 1e-12);
+    let (doc_swap, gs_swap) =
+        build_estimation_graph("g-wf4-swap", &ds_swap, Some(&rs_swap), CartesianOrientation::Horizontal, EstimationEffectSize::MeanDifference, boot);
+    let sc_swap = compile_graph(&gs_swap, &doc_swap)?;
+    assert_ne!(sc_swap.primitives, sc_dun.primitives, "day swap must change paired trajectories / intervals");
+
+    // 4. Shifting every Drug 1 value by +1.0 moves Drug 1 contrast to +3.5 while keeping Drug 2 fixed at +4.5.
+    let ds_shift = workflow4_balanced_blocked_sheet("wf4-shift", &order_base, 1.0, None);
+    let rs_shift = run_rm_one_way_control("r-wf4-shift", &ds_shift, curvebook_doc::MultiplicityMethod::Dunnett { control_column: 0 }, false);
+    assert!((rs_shift.pairwise_comparisons[0].estimate_diff.ok_or("shift d1")? - 3.5).abs() < 1e-12);
+    assert!((rs_shift.pairwise_comparisons[1].estimate_diff.ok_or("shift d2")? - 4.5).abs() < 1e-12);
+    Ok(())
+}
+
+#[test]
+fn blocked_complete_five_blocks_vs_reml_17_dishes_and_asymmetric_fixture() -> TestResult {
+    let boot = BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 200, seed: 13 };
+    let order_base = [0, 1, 2, 3, 4, 5];
+    let order_shuffled = [4, 2, 5, 0, 3, 1];
+
+    // Exclude Day-6 Drug 2 dish (col 2, day index 5).
+    let ds_asym = workflow4_asymmetric_blocked_sheet("wf4-asym", &order_base, Some((2, 5)));
+    let ds_asym_shuf = workflow4_asymmetric_blocked_sheet("wf4-asym-shuf", &order_shuffled, Some((2, 5)));
+
+    // Complete-block (listwise): 5 complete blocks.
+    let rs_cb = run_rm_one_way_control("r-asym-cb", &ds_asym, curvebook_doc::MultiplicityMethod::Dunnett { control_column: 0 }, false);
+    let rs_cb_shuf = run_rm_one_way_control("r-asym-cb-s", &ds_asym_shuf, curvebook_doc::MultiplicityMethod::Dunnett { control_column: 0 }, false);
+    assert_eq!(rs_cb.observation_accounting.as_ref().map(|a| a.analyzed), Some(5));
+    assert_eq!(rs_cb_shuf.observation_accounting.as_ref().map(|a| a.analyzed), Some(5));
+
+    // Mixed-effects REML: retains all 17 available dishes across 6 days.
+    let rs_reml = run_rm_one_way_control("r-asym-reml", &ds_asym, curvebook_doc::MultiplicityMethod::Dunnett { control_column: 0 }, true);
+    let rs_reml_shuf = run_rm_one_way_control("r-asym-reml-s", &ds_asym_shuf, curvebook_doc::MultiplicityMethod::Dunnett { control_column: 0 }, true);
+    assert_eq!(rs_reml.observation_accounting.as_ref().map(|a| a.analyzed), Some(17));
+    assert_eq!(rs_reml_shuf.observation_accounting.as_ref().map(|a| a.analyzed), Some(17));
+
+    // Estimates and intervals remain invariant under identifier-preserving day reordering and differ
+    // between complete-block (5 blocks) and mixed-effects REML (17 dishes).
+    for (rs, rs_s, tag, tol) in [(&rs_cb, &rs_cb_shuf, "complete-block", 1e-12), (&rs_reml, &rs_reml_shuf, "REML", 1e-7)] {
+        for (a, b) in rs.pairwise_comparisons.iter().zip(&rs_s.pairwise_comparisons) {
+            let (ae, be) = (a.estimate_diff.ok_or("a")?, b.estimate_diff.ok_or("b")?);
+            assert!((ae - be).abs() < tol, "{tag}: estimate shifted under reorder: {ae} vs {be}");
+            let (alo, ahi) = a.interval().ok_or("a ci")?;
+            let (blo, bhi) = b.interval().ok_or("b ci")?;
+            assert!((alo - blo).abs() < tol && (ahi - bhi).abs() < tol, "{tag}: CI shifted under reorder: ({alo}, {ahi}) vs ({blo}, {bhi})");
+        }
+    }
+    let cb_d1 = rs_cb.pairwise_comparisons[0].estimate_diff.ok_or("cb d1")?;
+    let reml_d1 = rs_reml.pairwise_comparisons[0].estimate_diff.ok_or("reml d1")?;
+    // Day 6 Drug 1 diff is 3.0; dropping Day 6 shifts complete-block Drug 1 mean to 2.4 while REML retains Day 6 (+2.5).
+    assert!((cb_d1 - 2.4).abs() < 1e-12, "complete-block Drug 1={cb_d1}");
+    assert!((reml_d1 - 2.5).abs() < 1e-2, "REML Drug 1={reml_d1}");
+
+    // Linked estimation graphs bind each producer's own interval and render 11 slope segments
+    // (Days 1-5 have 2 segments each + Day 6 retains Control->Drug 1 = 11 total segments).
+    let (doc_cb, gs_cb) =
+        build_estimation_graph("g-asym-cb", &ds_asym, Some(&rs_cb), CartesianOrientation::Horizontal, EstimationEffectSize::MeanDifference, boot);
+    let sc_cb = compile_graph(&gs_cb, &doc_cb)?;
+    assert_eq!(paired_slope_segment_count(&sc_cb), 11);
+    assert_eq!(count_half_violins(&sc_cb), 0);
+
+    let (doc_reml, gs_reml) =
+        build_estimation_graph("g-asym-reml", &ds_asym, Some(&rs_reml), CartesianOrientation::Horizontal, EstimationEffectSize::MeanDifference, boot);
+    let sc_reml = compile_graph(&gs_reml, &doc_reml)?;
+    assert_eq!(paired_slope_segment_count(&sc_reml), 11);
+    assert_eq!(count_half_violins(&sc_reml), 0);
+
+    // Separate paired t-test controls retain 6 pairs for Drug 1 (SE = sqrt(0.3/6)) and 5 pairs for Drug 2.
+    let ctrl = [5.0, 8.0, 11.0, 14.0, 17.0, 20.0];
+    let d1 = [7.0, 11.0, 13.0, 17.0, 19.0, 23.0];
+    let d2_5 = [6.0, 15.0, 14.0, 19.0, 19.0];
+    let t_d1 = paired_t_test(&d1, &ctrl, true, ConfidenceLevel::DEFAULT_95)?;
+    let t_d2 = paired_t_test(&d2_5, &ctrl[..5], true, ConfidenceLevel::DEFAULT_95)?;
+    assert!((t_d1.sem_of_differences - (0.3_f64 / 6.0).sqrt()).abs() < 1e-12);
+    assert_eq!(t_d1.n_pairs, 6);
+    assert_eq!(t_d2.n_pairs, 5);
+    assert!(t_d2.ci.1 - t_d2.ci.0 > (t_d1.ci.1 - t_d1.ci.0) * 3.0);
+    Ok(())
+}

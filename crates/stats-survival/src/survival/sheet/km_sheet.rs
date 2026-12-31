@@ -1128,21 +1128,12 @@ fn append_survival_pairwise_rows(
 
     let row_count = pairs.len();
     for ((i, j, chi2, rp, hr), ap) in pairs.into_iter().zip(adj) {
-        let lbl_a = km_results[i].label.clone();
-        let lbl_b = km_results[j].label.clone();
+        let (lbl_a, lbl_b) = (km_results[i].label.clone(), km_results[j].label.clone());
         let pair_label = format!("{lbl_a} vs. {lbl_b}");
         let sig_cell = if ap.is_finite() {
             let sig = ap <= sig_alpha;
-            out.pairwise_comparisons.push(PairwiseComparisonRecord {
-                group_a: indices[i],
-                group_b: indices[j],
-                label_a: lbl_a,
-                label_b: lbl_b,
-                estimate_diff: hr.log_rank_hr_opt(),
-                raw_p_or_q: ap,
-                is_fdr_q: is_fdr,
-                significant: sig,
-            });
+            let (group_a, group_b, estimate_diff) = (indices[i], indices[j], hr.log_rank_hr_opt());
+            out.pairwise_comparisons.push(PairwiseComparisonRecord { group_a, group_b, label_a: lbl_a, label_b: lbl_b, estimate_diff, raw_p_or_q: ap, is_fdr_q: is_fdr, significant: sig, ci_lower: None, ci_upper: None, ci_coverage: None, standard_error: None });
             ResultCell::Boolean(sig)
         } else {
             non_estimable_pairs.push(pair_label.clone());

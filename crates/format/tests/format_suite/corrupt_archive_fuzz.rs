@@ -151,6 +151,10 @@ fn build_rich_eight_archetype_project() -> ProjectDocument {
         raw_p_or_q: 0.0021,
         is_fdr_q: false,
         significant: true,
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
     res.fitted_curves.push(FittedCurveOverlay {
         data_set_index: 0,

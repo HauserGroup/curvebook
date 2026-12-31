@@ -1105,8 +1105,7 @@ fn f24_estimation_plots_respect_mv_cols_selected_cols_series_and_dunnett_control
         }),
     )
     .expect("spec");
-    let mut res_anova = ResultSheet::new(anova_spec).expect("res");
-    res_anova.status = ResultStatus::UpToDate;
+    let res_anova = curvebook_stats::run_analysis(&ds_anova, &anova_spec).expect("run dunnett anova");
     let mut gs_anova = GraphSheet::new_uninitialized_for_data(SheetId::new("g-dunnett"), &ds_anova).expect("gs");
     gs_anova.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
     gs_anova.spec.primary_source_sheet_id = res_anova.id.clone();
@@ -1215,7 +1214,7 @@ fn f46_estimation_plot_keeps_gardner_altman_on_insert_aligns_linked_two_group_an
 fn f61_one_way_anova_estimation_stays_on_mv_numeric_cols_and_honors_series_without_control_col() {
     use curvebook_doc::{
         AnalysisKind, AnalysisSpec, EstimationComparisonMode, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec,
-        OneWayMethod, ResultSheet, ResultStatus, VariableRole,
+        OneWayMethod, VariableRole,
     };
 
     // (a) MV table with 3 numeric columns ["Ctrl", "Low", "High"] + inserted categorical col 3 "Batch"
@@ -1234,20 +1233,17 @@ fn f61_one_way_anova_estimation_stays_on_mv_numeric_cols_and_honors_series_witho
         mv.variables[3].cells[r] = Cell::text(b);
     }
     let ds_mv = DataSheet::new(SheetId::new("mv-f61"), "MvF61", TableArchetype::MultipleVariables(mv)).expect("ds");
-    let mut res_mv = ResultSheet::new(
-        AnalysisSpec::new(
-            SheetId::new("res-mv-f61"),
-            ds_mv.id.clone(),
-            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                method: OneWayMethod::OrdinaryAnova,
-                multiplicity: MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 0 }, ..MultiplicitySpec::default() },
-                ..OneWayAnovaSpec::default()
-            }),
-        )
-        .expect("spec"),
+    let mv_spec = AnalysisSpec::new(
+        SheetId::new("res-mv-f61"),
+        ds_mv.id.clone(),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::OrdinaryAnova,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 0 }, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::default()
+        }),
     )
-    .expect("res");
-    res_mv.status = ResultStatus::UpToDate;
+    .expect("spec");
+    let res_mv = curvebook_stats::run_analysis(&ds_mv, &mv_spec).expect("run mv anova");
     let mut gs_mv = GraphSheet::new_uninitialized_for_data(SheetId::new("g-mv-f61"), &ds_mv).expect("gs");
     gs_mv.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
     gs_mv.spec.primary_source_sheet_id = res_mv.id.clone();
@@ -1277,20 +1273,17 @@ fn f61_one_way_anova_estimation_stays_on_mv_numeric_cols_and_honors_series_witho
         }
     }
     let ds_col = DataSheet::new(SheetId::new("col-f61"), "ColF61", TableArchetype::Column(col)).expect("ds");
-    let mut res_tukey = ResultSheet::new(
-        AnalysisSpec::new(
-            SheetId::new("res-tukey-f61"),
-            ds_col.id.clone(),
-            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                method: OneWayMethod::OrdinaryAnova,
-                multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
-                ..OneWayAnovaSpec::default()
-            }),
-        )
-        .expect("spec"),
+    let tukey_spec = AnalysisSpec::new(
+        SheetId::new("res-tukey-f61"),
+        ds_col.id.clone(),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::OrdinaryAnova,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::default()
+        }),
     )
-    .expect("res");
-    res_tukey.status = ResultStatus::UpToDate;
+    .expect("spec");
+    let res_tukey = curvebook_stats::run_analysis(&ds_col, &tukey_spec).expect("run tukey anova");
     let mut gs_tukey = GraphSheet::new_uninitialized_for_data(SheetId::new("g-tukey-f61"), &ds_col).expect("gs");
     gs_tukey.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
     gs_tukey.spec.primary_source_sheet_id = res_tukey.id.clone();

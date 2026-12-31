@@ -653,6 +653,10 @@ fn external_archive_pairwise_p_abs_tol_accepts_as190_tail_noise_and_keeps_mean_d
             raw_p_or_q: pw_p,
             is_fdr_q: false,
             significant: true,
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
         }];
         compare_recomputed_against_reference(&make_test_result_sheet(s, pw), &reference, 1e-9, 1e-6)
     };
@@ -1194,6 +1198,10 @@ fn external_archive_pairwise_crosswalk_matches_unordered_pairs_and_skips_invalid
         raw_p_or_q: p,
         is_fdr_q: false,
         significant: sig,
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     };
     let matching_sheet =
         make_test_result_sheet(vec![], vec![rec(1, 3, "Ctrl", "Drug", 4.25, 3e-18, true), rec(1, 2, "Ctrl", "Low", 1.0, 0.01, true)]);
@@ -1243,6 +1251,10 @@ fn external_archive_pairwise_crosswalk_fdr_q_and_individual_p() {
                 raw_p_or_q: p,
                 is_fdr_q,
                 significant: false,
+                ci_lower: None,
+                ci_upper: None,
+                ci_coverage: None,
+                standard_error: None,
             }],
         )
     };

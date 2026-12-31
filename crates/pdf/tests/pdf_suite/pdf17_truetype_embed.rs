@@ -527,38 +527,21 @@ fn cld_compiled_graph_exports_deterministic_pdf17_with_selectable_and_outlined_l
         AnalysisSpec::new(SheetId::new("res-cld"), SheetId::new("col-cld"), AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).expect("spec");
     let mut res = ResultSheet::new(spec).expect("res");
     res.status = ResultStatus::UpToDate;
-    res.pairwise_comparisons = vec![
-        PairwiseComparisonRecord {
-            group_a: 0,
-            group_b: 1,
-            label_a: String::from("Ctrl"),
-            label_b: String::from("Mid"),
-            estimate_diff: Some(-4.0),
-            raw_p_or_q: 0.14,
-            is_fdr_q: false,
-            significant: false,
-        },
-        PairwiseComparisonRecord {
-            group_a: 0,
-            group_b: 2,
-            label_a: String::from("Ctrl"),
-            label_b: String::from("High"),
-            estimate_diff: Some(-12.0),
-            raw_p_or_q: 0.001,
-            is_fdr_q: false,
-            significant: true,
-        },
-        PairwiseComparisonRecord {
-            group_a: 1,
-            group_b: 2,
-            label_a: String::from("Mid"),
-            label_b: String::from("High"),
-            estimate_diff: Some(-8.0),
-            raw_p_or_q: 0.12,
-            is_fdr_q: false,
-            significant: false,
-        },
-    ];
+    let pw = |a, b, la: &str, lb: &str, d, p, sig| PairwiseComparisonRecord {
+        group_a: a,
+        group_b: b,
+        label_a: la.into(),
+        label_b: lb.into(),
+        estimate_diff: Some(d),
+        raw_p_or_q: p,
+        is_fdr_q: false,
+        significant: sig,
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
+    };
+    res.pairwise_comparisons = vec![pw(0, 1, "Ctrl", "Mid", -4.0, 0.14, false), pw(0, 2, "Ctrl", "High", -12.0, 0.001, true), pw(1, 2, "Mid", "High", -8.0, 0.12, false)];
 
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-cld"), &ds).expect("gs");
     gs.spec.title = String::from("CLD PDF 1.7 Figure");

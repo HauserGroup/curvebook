@@ -288,6 +288,27 @@ pub struct PairwiseComparisonRecord {
     pub is_fdr_q: bool,
     /// `true` when the comparison crosses the configured family-wise `alpha` or FDR `Q` threshold.
     pub significant: bool,
+    /// Lower bound of the contrast confidence interval from the producing analysis, when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci_lower: Option<f64>,
+    /// Upper bound of the contrast confidence interval from the producing analysis, when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci_upper: Option<f64>,
+    /// Coverage semantics of `[ci_lower, ci_upper]` (simultaneous, marginal, or omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci_coverage: Option<crate::IntervalCoverage>,
+    /// Standard error of `estimate_diff` from the producing analysis, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standard_error: Option<f64>,
+}
+
+impl PairwiseComparisonRecord {
+    /// Return the finite confidence interval `(lower, upper)` when both bounds are present and ordered.
+    #[must_use]
+    pub fn interval(&self) -> Option<(f64, f64)> {
+        let (lo, hi) = (self.ci_lower?, self.ci_upper?);
+        (lo.is_finite() && hi.is_finite() && lo < hi).then_some((lo, hi))
+    }
 }
 
 /// Sampled curve coordinate plus optional confidence and prediction band bounds for `curvebook-chart`.

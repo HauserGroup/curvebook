@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use curvebook_doc::{
-    AnalysisKind, BootstrapCiSpec, DataSheet, EstimationComparisonMode, EstimationEffectSize, GraphSheet, PairedTrimmedEstimand, ProjectDocument,
-    ResultSheet, TableArchetype, TwoGroupMethod, VariableRole,
+    AnalysisKind, BootstrapCiSpec, DataSheet, EstimationComparisonMode, EstimationEffectSize, GraphSheet, IntervalCoverage, OneWayMethod,
+    PairedTrimmedEstimand, ProjectDocument, ResultSheet, TableArchetype, TwoGroupMethod, VariableRole,
 };
 use curvebook_math::sum::SummaryMoments;
 use curvebook_math::{ConfidenceLevel, sorted_finite, varies_only_by_rounding};
@@ -41,6 +41,7 @@ pub(super) struct CummingContrast {
     pub(super) plot_group_idx: usize,
     pub(super) estimate: f64,
     pub(super) ci: Option<(f64, f64)>,
+    pub(super) ci_coverage: Option<IntervalCoverage>,
     pub(super) density: Option<BootstrapDensityCurve>,
     pub(super) color: Rgba8,
 }
@@ -68,6 +69,7 @@ struct CummingLinkContext<'a> {
     linked_res_opt: Option<&'a ResultSheet>,
     has_linked_analysis: bool,
     is_one_way_anova: bool,
+    is_rm_one_way: bool,
     linked_method: Option<TwoGroupMethod>,
     linked_two_group_paired: Option<bool>,
     is_lognormal: bool,
@@ -137,6 +139,7 @@ fn resolve_cumming_link_context<'a>(
         linked_res_opt: None,
         has_linked_analysis: false,
         is_one_way_anova: false,
+        is_rm_one_way: false,
         linked_method: None,
         linked_two_group_paired: None,
         is_lognormal: false,
@@ -185,8 +188,25 @@ fn resolve_cumming_link_context<'a>(
                 }
             }
             AnalysisKind::OneWayAnova(anova) => {
+                ctx.linked_res_opt = Some(res);
                 ctx.is_one_way_anova = true;
-                ctx.linked_control_col = anova.multiplicity.effective_control_column();
+                ctx.is_rm_one_way = matches!(
+                    anova.method,
+                    OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } | OneWayMethod::Friedman
+                );
+                if graph.spec.estimation.effect_size == EstimationEffectSize::MeanDifference {
+                    ctx.is_lognormal = matches!(
+                        anova.method,
+                        OneWayMethod::LognormalOrdinary
+                            | OneWayMethod::LognormalWelch
+                            | OneWayMethod::LognormalWelchBf
+                            | OneWayMethod::LognormalRepeatedMeasures { .. }
+                    );
+                }
+                ctx.linked_control_col = anova.multiplicity.effective_control_column().or_else(|| {
+                    let first = res.pairwise_comparisons.first()?;
+                    res.pairwise_comparisons.iter().all(|r| r.group_b == first.group_b).then_some(first.group_b)
+                });
                 if !res.analysis.selected_data_sets.is_empty() {
                     ctx.selected_cols = Some(res.analysis.selected_data_sets.clone());
                 }
@@ -206,7 +226,7 @@ fn cumming_col_indices(graph: &GraphSheet, ds: &DataSheet, ctx: &CummingLinkCont
     if let Some(sel) = ctx.selected_cols.as_deref() {
         return sel.iter().copied().filter(|&i| i < limit).collect();
     }
-    let is_two_group = ctx.linked_res_opt.is_some();
+    let is_two_group = ctx.linked_res_opt.is_some() && !ctx.is_one_way_anova;
     let use_series = !ctx.has_linked_analysis || is_two_group || (ctx.is_one_way_anova && ctx.linked_control_col.is_none());
     if use_series {
         let has_own = graph.spec.series.iter().any(|s| s.source_sheet_id == ds.id);
@@ -330,7 +350,114 @@ fn push_analytic_contrast(
     if ci.is_none() {
         emit_ci_unavailable_warning(warnings, confidence);
     }
-    contrasts.push(CummingContrast { plot_group_idx, estimate, ci, density: None, color });
+    contrasts.push(CummingContrast { plot_group_idx, estimate, ci, ci_coverage: None, density: None, color });
+}
+
+/// Build a stable `row_index -> block_id` map when every active row carries a unique non-empty
+/// block/day identifier (`row_titles`), ensuring paired trajectories stay invariant under row shuffles.
+fn unique_row_block_ids(ds: &DataSheet) -> Option<BTreeMap<usize, String>> {
+    let titles: &[String] = match &ds.archetype {
+        TableArchetype::Column(c) => &c.row_titles,
+        TableArchetype::Grouped(g) => &g.row_titles,
+        _ => return None,
+    };
+    let mut map = BTreeMap::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (r, raw) in titles.iter().enumerate() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !seen.insert(trimmed.to_owned()) {
+            return None;
+        }
+        map.insert(r, trimmed.to_owned());
+    }
+    (!map.is_empty()).then_some(map)
+}
+
+fn build_paired_trajectories(ds: &DataSheet, groups: &[CummingGroup]) -> Vec<Vec<(usize, f64)>> {
+    let mut trajectories = Vec::new();
+    if let Some(id_map) = unique_row_block_ids(ds) {
+        let mut by_block: BTreeMap<String, Vec<(usize, f64)>> = BTreeMap::new();
+        for (gi, g) in groups.iter().enumerate() {
+            for o in &g.obs {
+                let key = id_map.get(&o.source.row).cloned().unwrap_or_else(|| format!("__row_{}", o.source.row));
+                by_block.entry(key).or_default().push((gi, o.value));
+            }
+        }
+        for (_, mut segs) in by_block {
+            if segs.len() >= 2 {
+                segs.sort_by_key(|&(gi, _)| gi);
+                trajectories.push(segs);
+            }
+        }
+    } else {
+        let mut by_row: BTreeMap<usize, Vec<(usize, f64)>> = BTreeMap::new();
+        for (gi, g) in groups.iter().enumerate() {
+            for o in &g.obs {
+                by_row.entry(o.source.row).or_default().push((gi, o.value));
+            }
+        }
+        for (_, mut segs) in by_row {
+            if segs.len() >= 2 {
+                segs.sort_by_key(|&(gi, _)| gi);
+                trajectories.push(segs);
+            }
+        }
+    }
+    trajectories
+}
+
+/// Bind a single contrast directly to the linked `OneWayAnova` result's `pairwise_comparisons`,
+/// preserving its exact estimate, interval bounds, and coverage without recomputing an unrelated bootstrap.
+fn resolve_linked_anova_contrast(
+    res: &ResultSheet,
+    ctrl_group: &CummingGroup,
+    test_group: &CummingGroup,
+    plot_idx: usize,
+    is_lognormal: bool,
+    confidence: ConfidenceLevel,
+    warnings: &mut Vec<ChartWarning>,
+) -> Option<CummingContrast> {
+    let (ctrl_col, test_col) = (ctrl_group.col_index, test_group.col_index);
+    let Some(rec) = res
+        .pairwise_comparisons
+        .iter()
+        .find(|r| (r.group_a == test_col && r.group_b == ctrl_col) || (r.group_a == ctrl_col && r.group_b == test_col))
+    else {
+        warnings.push(ChartWarning::new(
+            "estimation_linked_contrast_missing",
+            format!("linked result does not contain a contrast for {} vs {}; omitted estimate and interval", test_group.label, ctrl_group.label),
+        ));
+        return None;
+    };
+    let Some(raw_est) = rec.estimate_diff.filter(|v| v.is_finite()) else {
+        warnings.push(ChartWarning::new(
+            "estimation_linked_contrast_missing",
+            format!("linked contrast for {} vs {} has no additive estimate", test_group.label, ctrl_group.label),
+        ));
+        return None;
+    };
+    let reversed = rec.group_a == ctrl_col && rec.group_b == test_col;
+    let signed_est = if reversed { -raw_est } else { raw_est };
+    let estimate = if is_lognormal { signed_est.exp() } else { signed_est };
+    if !estimate.is_finite() {
+        return None;
+    }
+    let raw_ci = rec.interval().map(|(lo, hi)| if reversed { (-hi, -lo) } else { (lo, hi) });
+    let ci = if is_lognormal { sanitize_ci_bounds(raw_ci.map(|(lo, hi)| (lo.exp(), hi.exp())), true) } else { sanitize_ci_bounds(raw_ci, false) };
+    if ci.is_none() {
+        let reason = match rec.ci_coverage {
+            Some(IntervalCoverage::Omitted) => "interval omitted by linked procedure",
+            _ => "confidence interval unavailable in linked result",
+        };
+        warnings.push(ChartWarning::new(
+            "estimation_plot_ci_unavailable",
+            format!("{reason} for {} vs {} at {:.0}% confidence; omitting CI whisker", test_group.label, ctrl_group.label, confidence.percent()),
+        ));
+    }
+    Some(CummingContrast { plot_group_idx: plot_idx, estimate, ci, ci_coverage: rec.ci_coverage, density: None, color: test_group.color })
 }
 
 fn build_cumming_contrasts(
@@ -348,6 +475,17 @@ fn build_cumming_contrasts(
         let (Some(ctrl_group), Some(test_group), Some(plot_group)) = (groups.get(ctrl_idx), groups.get(test_idx), groups.get(plot_idx)) else {
             continue;
         };
+        // Linked OneWayAnova (including RM, REML, and run-blocked) binds directly to the producing
+        // result's pairwise comparisons; never substitute an unrelated bootstrap distribution.
+        if ctx.is_one_way_anova
+            && let Some(res) = ctx.linked_res_opt
+        {
+            if let Some(bound) = resolve_linked_anova_contrast(res, ctrl_group, test_group, plot_idx, ctx.is_lognormal, ctx.confidence, warnings) {
+                contrasts.push(bound);
+            }
+            continue;
+        }
+
         let (vals_test, vals_ctrl): (Vec<f64>, Vec<f64>) = if is_paired {
             let mut ctrl_by_row: BTreeMap<usize, f64> = BTreeMap::new();
             for o in &ctrl_group.obs {
@@ -519,6 +657,7 @@ fn build_cumming_contrasts(
                     plot_group_idx: plot_idx,
                     estimate: fallback_est,
                     ci: None,
+                    ci_coverage: None,
                     density: None,
                     color: plot_group.color,
                 });
@@ -544,6 +683,7 @@ fn build_cumming_contrasts(
                 plot_group_idx: plot_idx,
                 estimate: dist.ci.estimate,
                 ci: sanitize_ci_bounds(Some((dist.ci.lower, dist.ci.upper)), ctx.is_lognormal),
+                ci_coverage: None,
                 density: dist.density,
                 color: plot_group.color,
             }),
@@ -558,6 +698,7 @@ fn build_cumming_contrasts(
                         plot_group_idx: plot_idx,
                         estimate: fallback_est,
                         ci: None,
+                        ci_coverage: None,
                         density: None,
                         color: plot_group.color,
                     });
@@ -614,26 +755,30 @@ pub(super) fn extract_cumming_data(graph: &GraphSheet, doc: &ProjectDocument, wa
     }
 
     let want_paired_lines = effective_paired_lines(graph);
-    let is_paired = match ctx.linked_two_group_paired {
-        Some(linked_paired) => {
-            if !linked_paired && (want_paired_lines || mode == EstimationComparisonMode::PairedRepeated) {
-                warnings.push(ChartWarning::new(
-                    "paired_lines_ignored_for_unpaired_test",
-                    format!(
-                        "paired slope lines ignored because linked {:?} analysis is unpaired",
-                        ctx.linked_method.unwrap_or(TwoGroupMethod::UnpairedT)
-                    ),
-                ));
+    let is_paired = if ctx.is_one_way_anova {
+        ctx.is_rm_one_way
+    } else {
+        match ctx.linked_two_group_paired {
+            Some(linked_paired) => {
+                if !linked_paired && (want_paired_lines || mode == EstimationComparisonMode::PairedRepeated) {
+                    warnings.push(ChartWarning::new(
+                        "paired_lines_ignored_for_unpaired_test",
+                        format!(
+                            "paired slope lines ignored because linked {:?} analysis is unpaired",
+                            ctx.linked_method.unwrap_or(TwoGroupMethod::UnpairedT)
+                        ),
+                    ));
+                }
+                linked_paired
             }
-            linked_paired
+            None => match mode {
+                EstimationComparisonMode::PairedRepeated => true,
+                EstimationComparisonMode::Auto => want_paired_lines,
+                EstimationComparisonMode::SharedControl | EstimationComparisonMode::AdjacentPairs => false,
+            },
         }
-        None => match mode {
-            EstimationComparisonMode::PairedRepeated => true,
-            EstimationComparisonMode::Auto => want_paired_lines,
-            EstimationComparisonMode::SharedControl | EstimationComparisonMode::AdjacentPairs => false,
-        },
     };
-    let draw_paired_lines = is_paired && (want_paired_lines || mode == EstimationComparisonMode::PairedRepeated);
+    let draw_paired_lines = is_paired && (want_paired_lines || mode == EstimationComparisonMode::PairedRepeated || ctx.is_rm_one_way);
 
     let use_median =
         matches!(est_spec.effect_size, EstimationEffectSize::MedianDifference | EstimationEffectSize::CliffsDelta) || ctx.is_sample_median;
@@ -670,21 +815,7 @@ pub(super) fn extract_cumming_data(graph: &GraphSheet, doc: &ProjectDocument, wa
         (0..groups.len()).filter(|&j| j != control_group_idx).map(|j| (control_group_idx, j, j)).collect()
     };
 
-    let mut paired_trajectories: Vec<Vec<(usize, f64)>> = Vec::new();
-    if is_paired {
-        let mut by_row: BTreeMap<usize, Vec<(usize, f64)>> = BTreeMap::new();
-        for (gi, g) in groups.iter().enumerate() {
-            for o in &g.obs {
-                by_row.entry(o.source.row).or_default().push((gi, o.value));
-            }
-        }
-        for (_, mut segs) in by_row {
-            if segs.len() >= 2 {
-                segs.sort_by_key(|&(gi, _)| gi);
-                paired_trajectories.push(segs);
-            }
-        }
-    }
+    let paired_trajectories = if is_paired { build_paired_trajectories(ds, &groups) } else { Vec::new() };
 
     let mut effective_effect = if ctx.is_sample_median { EstimationEffectSize::MedianDifference } else { est_spec.effect_size };
     if is_paired && effective_effect == EstimationEffectSize::CliffsDelta {

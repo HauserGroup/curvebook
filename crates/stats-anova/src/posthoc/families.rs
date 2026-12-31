@@ -88,7 +88,8 @@ pub(crate) fn push_pairwise_outputs_with_opts(out: &mut ResultSheet, details: &[
         tab.footnotes.push(String::from("Confidence intervals are omitted where the contrast standard error is zero."));
     }
     out.tabs.push(tab);
-    out.pairwise_comparisons.extend(kept.iter().map(PairwiseComparisonDetail::to_record));
+    let coverage = effective_spec.as_ref().map(|s| s.method.interval_coverage());
+    out.pairwise_comparisons.extend(kept.iter().map(|d| d.to_record_with_coverage(coverage)));
 }
 
 pub(crate) fn push_pairwise_outputs_with_effective_method(

@@ -996,6 +996,10 @@ fn fa_sec09_07_horizontal_column_and_grouped_before_after() -> TestResult {
         raw_p_or_q: 0.002,
         is_fdr_q: false,
         significant: true,
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
     doc.add_result_sheet(anova_res.clone())?;
 
@@ -1367,6 +1371,10 @@ fn build_three_group_bracket_doc(status: ResultStatus) -> TestRes<(ProjectDocume
         raw_p_or_q: 0.002,
         is_fdr_q: false,
         significant: true,
+        ci_lower: None,
+        ci_upper: None,
+        ci_coverage: None,
+        standard_error: None,
     });
 
     spec.comparisons.push(PairwiseBracketSpec {
@@ -2687,6 +2695,10 @@ fn cb_160_significance_stars_respect_analysis_confidence_level() -> TestResult {
             raw_p_or_q: 0.03,
             is_fdr_q: false,
             significant,
+            ci_lower: None,
+            ci_upper: None,
+            ci_coverage: None,
+            standard_error: None,
         });
         res
     };

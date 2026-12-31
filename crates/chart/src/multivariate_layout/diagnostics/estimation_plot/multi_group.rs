@@ -108,7 +108,16 @@ fn compute_cumming_bounds(data: &CummingData) -> ((f64, f64), (f64, f64), String
     } else {
         String::from(" (test \u{2212} control)")
     };
-    (raw_bounds, eff_bounds, format!("{base_title}{dir_suffix}"))
+    let coverage_suffix = if let Some(cov) = data.contrasts.iter().find_map(|c| c.ci_coverage) {
+        match cov {
+            curvebook_doc::IntervalCoverage::Simultaneous => " [simultaneous CI]",
+            curvebook_doc::IntervalCoverage::Marginal => " [marginal CI]",
+            curvebook_doc::IntervalCoverage::Omitted => " [CI omitted]",
+        }
+    } else {
+        ""
+    };
+    (raw_bounds, eff_bounds, format!("{base_title}{dir_suffix}{coverage_suffix}"))
 }
 
 fn emit_cumming_paired_trajectories(
