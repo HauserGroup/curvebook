@@ -269,6 +269,10 @@ impl ParametricModel for CompetitionOneSiteKi {
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         vec![(None, None), (None, None), (None, None), (Some(0.0), None), (Some(1e-30), None)]
     }
+    fn mandatory_constant_params(&self) -> &[String] {
+        static REQUIRED: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| vec![String::from("HotConc_nM"), String::from("HotKd_nM")]);
+        &REQUIRED
+    }
     fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
         super::one_site_ki_derived(params)
     }
@@ -314,6 +318,11 @@ impl ParametricModel for CompetitionTwoSiteKi {
         let (s2, _) = sigmoid_from_log_x(x0, log_ic50_lo, -1.0)?;
         let y = bottom + (top - bottom) * (f_hi * s1 + (1.0 - f_hi) * s2);
         y.is_finite().then_some(y)
+    }
+    fn mandatory_constant_params(&self) -> &[String] {
+        static REQUIRED: std::sync::LazyLock<Vec<String>> =
+            std::sync::LazyLock::new(|| vec![String::from("HotNM"), String::from("HotKdNMHi"), String::from("HotKdNMLo")]);
+        &REQUIRED
     }
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (ymin, ymax) = data_y_min_max(points);

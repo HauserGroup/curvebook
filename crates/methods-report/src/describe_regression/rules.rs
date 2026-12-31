@@ -336,7 +336,11 @@ pub(in crate::describe_regression) fn format_relational_constraints_sentence(con
     Some(format!("Relational parameter ordering constraints enforced: {}.", rel_parts.join(", ")))
 }
 
-pub(in crate::describe_regression) fn append_nonlinear_identifiability_and_flags(s: &NonlinearFitSpec, extras: &mut Vec<Vec<TextRun>>) {
+pub(in crate::describe_regression) fn append_nonlinear_identifiability_and_flags(
+    res: &ResultSheet,
+    s: &NonlinearFitSpec,
+    extras: &mut Vec<Vec<TextRun>>,
+) {
     if let Some(mode) = s.effective_identifiability_mode() {
         let mode_desc = match mode {
             IdentifiabilityMode::IdentifyUnstableParameters => {
@@ -388,9 +392,28 @@ pub(in crate::describe_regression) fn append_nonlinear_identifiability_and_flags
     if let Some(digits) = s.output_significant_digits {
         extras.push(vec![plain(format!("Output formatting precision: {digits} significant digits."))]);
     }
-    if matches!(s.equation_id.as_str(), "one_site_fit_ki" | "two_sites_fit_ki") {
-        extras.push(vec![plain(
-            "Optimization was performed on the log10 Ki scale; natural-scale Ki (= 10^LogKi) and its asymmetric confidence interval endpoints were obtained by monotonic back-transformation, preserving open profile-likelihood limits (Cheng & Prusoff 1973; Christopoulos 1998).",
-        )]);
+    if !s.plot_function_only && matches!(s.equation_id.as_str(), "one_site_fit_ki" | "two_sites_fit_ki") {
+        let has_derived_ki = res.tabs.iter().find(|t| t.id == "nonlinear_derived").is_some_and(|t| {
+            t.row_labels.iter().any(|lbl| lbl == "Ki" || lbl.starts_with("Ki ") || lbl.starts_with("KiHi") || lbl.starts_with("KiLo"))
+        });
+        let has_params_tab = res.tabs.iter().any(|t| t.id == "nonlinear_parameters");
+        let is_robust = s.method == curvebook_doc::FitMethod::RobustCauchy;
+        if has_params_tab && !has_derived_ki {
+            extras.push(vec![plain(
+                "Optimization was performed on the log10 Ki scale, but natural-scale Ki was omitted from the derived-values table (for example because |LogKi| exceeded 300 or the fit did not converge) (Cheng & Prusoff 1973; Christopoulos 1998).",
+            )]);
+        } else if is_robust {
+            extras.push(vec![plain(
+                "Optimization was performed on the log10 Ki scale; natural-scale Ki (= 10^LogKi) was obtained by back-transformation. Confidence intervals were not reported because robust (Cauchy) regression does not provide least-squares covariance (Cheng & Prusoff 1973; Christopoulos 1998).",
+            )]);
+        } else if s.profile_likelihood_ci {
+            extras.push(vec![plain(
+                "Optimization was performed on the log10 Ki scale; natural-scale Ki (= 10^LogKi) and its asymmetric confidence interval endpoints were obtained by monotonic back-transformation, preserving open profile-likelihood limits (Cheng & Prusoff 1973; Christopoulos 1998).",
+            )]);
+        } else if res.is_computed_readable() || has_derived_ki {
+            extras.push(vec![plain(
+                "Optimization was performed on the log10 Ki scale; natural-scale Ki (= 10^LogKi) and its asymmetric confidence interval endpoints were obtained by monotonic back-transformation of asymptotic confidence limits (Cheng & Prusoff 1973; Christopoulos 1998).",
+            )]);
+        }
     }
 }

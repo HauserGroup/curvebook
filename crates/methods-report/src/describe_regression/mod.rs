@@ -583,7 +583,7 @@ pub(super) fn describe_nonlinear_regression(
 
     // 4. Model comparison and residual / range diagnostics
     let mut extras = Vec::new();
-    append_nonlinear_identifiability_and_flags(s, &mut extras);
+    append_nonlinear_identifiability_and_flags(res, s, &mut extras);
     if let Some((method, question)) = s.effective_comparison() {
         if s.method == FitMethod::RobustCauchy {
             extras.push(vec![plain(
@@ -1152,12 +1152,55 @@ mod tests {
         );
 
         let ki_an = AnalysisSpec::new("ki-rep", "xy-fp", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("one_site_fit_ki"))))?;
-        doc.add_result_sheet(ResultSheet::new(ki_an)?)?;
+        let mut ki_rs = ResultSheet::new(ki_an)?;
+        ki_rs.status = ResultStatus::UpToDate;
+        doc.add_result_sheet(ki_rs)?;
         let ki_txt = generate_methods_report(&doc, &SheetId::new("ki-rep"), ReportFormat::PlainText)?;
         assert!(
-            ki_txt.contains("log10 Ki scale") && ki_txt.contains("Cheng & Prusoff 1973") && ki_txt.contains("Christopoulos 1998"),
+            ki_txt.contains("log10 Ki scale")
+                && ki_txt.contains("asymmetric confidence interval endpoints")
+                && ki_txt.contains("Cheng & Prusoff 1973")
+                && ki_txt.contains("Christopoulos 1998"),
             "got: {ki_txt}"
         );
+
+        let mut ki_rob_spec = NonlinearFitSpec::new("one_site_fit_ki");
+        ki_rob_spec.method = curvebook_doc::FitMethod::RobustCauchy;
+        let mut ki_rob_rs = ResultSheet::new(AnalysisSpec::new("ki-rob", "xy-fp", AnalysisKind::NonlinearRegression(Box::new(ki_rob_spec)))?)?;
+        ki_rob_rs.status = ResultStatus::UpToDate;
+        doc.add_result_sheet(ki_rob_rs)?;
+        let ki_rob_txt = generate_methods_report(&doc, &SheetId::new("ki-rob"), ReportFormat::PlainText)?;
+        assert!(
+            ki_rob_txt.contains("Confidence intervals were not reported") && !ki_rob_txt.contains("profile-likelihood limits"),
+            "robust Ki report must not claim profile CIs: {ki_rob_txt}"
+        );
+
+        let mut ki_prof_spec = NonlinearFitSpec::new("one_site_fit_ki");
+        ki_prof_spec.profile_likelihood_ci = true;
+        let mut ki_prof_rs = ResultSheet::new(AnalysisSpec::new("ki-prof", "xy-fp", AnalysisKind::NonlinearRegression(Box::new(ki_prof_spec)))?)?;
+        ki_prof_rs.status = ResultStatus::UpToDate;
+        doc.add_result_sheet(ki_prof_rs)?;
+        let ki_prof_txt = generate_methods_report(&doc, &SheetId::new("ki-prof"), ReportFormat::PlainText)?;
+        assert!(ki_prof_txt.contains("preserving open profile-likelihood limits"), "got: {ki_prof_txt}");
+
+        let mut ki_omit_rs = ResultSheet::new(AnalysisSpec::new(
+            "ki-omit",
+            "xy-fp",
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("one_site_fit_ki"))),
+        )?)?;
+        ki_omit_rs.status = ResultStatus::UpToDate;
+        ki_omit_rs.tabs.push(curvebook_doc::ResultTab {
+            id: String::from("nonlinear_parameters"),
+            title: String::from("Best-Fit Values"),
+            kind: curvebook_doc::ResultTabKind::ParametersAndConfidenceIntervals,
+            column_headers: vec![String::from("Best-fit value")],
+            row_labels: vec![String::from("LogKi")],
+            rows: vec![vec![curvebook_doc::ResultCell::Empty]],
+            footnotes: Vec::new(),
+        });
+        doc.add_result_sheet(ki_omit_rs)?;
+        let ki_omit_txt = generate_methods_report(&doc, &SheetId::new("ki-omit"), ReportFormat::PlainText)?;
+        assert!(ki_omit_txt.contains("natural-scale Ki was omitted"), "got: {ki_omit_txt}");
         Ok(())
     }
 }

@@ -1059,14 +1059,66 @@ fn one_site_fit_ki_emits_back_transformed_ki_asymmetric_ci_open_bounds_and_const
         Err(FitError::InvalidConstant { .. } | FitError::InvalidParameter { .. })
     ));
 
-    // Open profile-likelihood endpoint propagates CiBound::Open cleanly to DerivedScalar.
+    // F10: Omitting or leaving a mandatory assay constant free must fail typed layout validation.
+    let err_missing = fit_nonlinear(m1.as_ref(), &[series_xy(0, "MissingConst", &xs, &ys)], &HookContext::default(), &SolverConfig::default());
+    assert!(err_missing.is_err(), "one_site_fit_ki must reject omitted HotConc_nM/HotKd_nM");
+    let m2 = get_builtin_model("two_sites_fit_ki").unwrap();
+    let err_m2_missing = fit_nonlinear(m2.as_ref(), &[series_xy(0, "MissingConst2", &xs, &ys)], &HookContext::default(), &SolverConfig::default());
+    assert!(err_m2_missing.is_err(), "two_sites_fit_ki must reject omitted HotNM/HotKdNMHi/HotKdNMLo");
+
+    // F12: Open profile-likelihood endpoint propagates CiBound::Open AND exact 10^bound on DerivedScalar
+    // and in the formatted `nonlinear_derived` ResultSheet cell.
     let xs_open = [-10.0, -9.0, -8.0, -7.0];
     let ys_open = [99.0, 96.0, 90.0, 82.0];
-    let open_cfg = SolverConfig { parameter_rules: rules, compute_profile_ci: true, ..SolverConfig::default() };
+    let open_cfg = SolverConfig { parameter_rules: rules.clone(), compute_profile_ci: true, ..SolverConfig::default() };
     let res_open = fit_nonlinear(m1.as_ref(), &[series_xy(0, "Open", &xs_open, &ys_open)], &HookContext::default(), &open_cfg).unwrap();
     let log_ki_open = res_open.parameters.iter().find(|p| p.name == "LogKi" && p.dataset_index == Some(0)).unwrap();
-    if let Some(ki_open) = res_open.derived_scalars[0].iter().find(|d| d.name == "Ki") {
-        assert_eq!(ki_open.ci_lower_open, log_ki_open.ci_lower == CiBound::Open);
-        assert_eq!(ki_open.ci_upper_open, log_ki_open.ci_upper == CiBound::Open);
+    assert!(
+        matches!(
+            (log_ki_open.ci_lower, log_ki_open.ci_upper),
+            (CiBound::Open, CiBound::Finite(_)) | (CiBound::Finite(_), CiBound::Open) | (CiBound::Open, CiBound::Open)
+        ),
+        "expected an open profile-likelihood LogKi endpoint, got ({:?}, {:?})",
+        log_ki_open.ci_lower,
+        log_ki_open.ci_upper
+    );
+    let ki_open = res_open.derived_scalars[0].iter().find(|d| d.name == "Ki").expect("derived Ki scalar");
+    assert_eq!(ki_open.ci_lower_open, log_ki_open.ci_lower == CiBound::Open);
+    assert_eq!(ki_open.ci_upper_open, log_ki_open.ci_upper == CiBound::Open);
+    if let CiBound::Finite(b) = log_ki_open.ci_lower {
+        assert_approx_eq(ki_open.ci_lower.expect("finite lower Ki"), 10_f64.powf(b), 1e-12, 1e-30, "Ki open-ray lower");
     }
+    if let CiBound::Finite(b) = log_ki_open.ci_upper {
+        assert_approx_eq(ki_open.ci_upper.expect("finite upper Ki"), 10_f64.powf(b), 1e-12, 1e-30, "Ki open-ray upper");
+    }
+    let sh_open = crate::common::xy_sheet_single("ki-open-sh", "OpenKi", "Binding", &xs_open, &ys_open);
+    let mut nl_open = curvebook_doc::NonlinearFitSpec::new("one_site_fit_ki");
+    nl_open.parameter_rules = rules.clone();
+    nl_open.profile_likelihood_ci = true;
+    let rs_open = crate::common::exec_nl(&sh_open, nl_open);
+    let dtab = rs_open.tabs.iter().find(|t| t.id == "nonlinear_derived").expect("nonlinear_derived tab");
+    let ki_ridx = dtab.row_labels.iter().position(|l| l == "Ki").expect("Ki row in nonlinear_derived");
+    let ci_col = dtab.column_headers.iter().position(|h| h.contains("Confidence Interval")).expect("CI column");
+    let curvebook_doc::ResultCell::ConfidenceInterval { lower, upper } = dtab.rows[ki_ridx][ci_col] else {
+        panic!("expected ConfidenceInterval cell, got {:?}", dtab.rows[ki_ridx][ci_col]);
+    };
+    assert_eq!(lower == CiBound::Open, log_ki_open.ci_lower == CiBound::Open);
+    assert_eq!(upper == CiBound::Open, log_ki_open.ci_upper == CiBound::Open);
+
+    // F14: Extreme |LogKi| > 300 in executed ResultSheet emits omission footnote & Warn checklist item.
+    let xs_ext: Vec<f64> = (-310..=-304).map(|i| i as f64).collect();
+    let ys_ext: Vec<f64> = xs_ext
+        .iter()
+        .enumerate()
+        .map(|(i, &x)| 10.0 + 90.0 / (1.0 + 10_f64.powf(x - (-307.0 + shift))) + if i % 2 == 0 { 0.3 } else { -0.3 })
+        .collect();
+    let sh_ext = crate::common::xy_sheet_single("ki-ext-sh", "ExtremeKi", "Binding", &xs_ext, &ys_ext);
+    let mut nl_ext = curvebook_doc::NonlinearFitSpec::new("one_site_fit_ki");
+    nl_ext.parameter_rules = rules;
+    let rs_ext = crate::common::exec_nl(&sh_ext, nl_ext);
+    assert!(
+        rs_ext.checklist.iter().any(|c| c.assumption == "Natural-scale Ki back-transformation" && c.status == curvebook_doc::ChecklistStatus::Warn),
+        "expected Warn checklist disclosing omitted Ki when |LogKi| > 300, got {:?}",
+        rs_ext.checklist
+    );
 }
