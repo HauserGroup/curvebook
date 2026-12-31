@@ -216,9 +216,7 @@ pub(crate) fn describe_area_under_curve(s: &AreaUnderCurveSpec, res: &ResultShee
                 Some(m) if m.is_pre_summarized() => {
                     "unweighted arithmetic mean of summary Y values (no N subcolumn supplied) at each distinct sorted X"
                 }
-                Some(m) if matches!(m, curvebook_doc::SubcolumnMode::RawReplicates(_)) => {
-                    "arithmetic mean across all replicate Y values at each distinct sorted X"
-                }
+                Some(curvebook_doc::SubcolumnMode::RawReplicates(_)) => "arithmetic mean across all replicate Y values at each distinct sorted X",
                 _ => "arithmetic mean of Y at each distinct sorted X",
             };
             format!(" Repeated/tied X values were handled by {rule} before trapezoidal integration ({total_tied} duplicate X row(s) averaged).")
