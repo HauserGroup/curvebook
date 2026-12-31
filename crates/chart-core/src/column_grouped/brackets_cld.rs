@@ -11,8 +11,11 @@ use curvebook_palette::Rgba8;
 use curvebook_stats::cld::{CldOptions, compute_cld_from_result_sheet, format_cld_caption};
 use curvebook_text::{ExportTypography, LocaleNumberPolicy, RichText, format_pvalue_label, measure_text_pt_with_typography};
 
+use super::bracket_geometry::{
+    bracket_leg_height, emit_bracket_geometry, emit_bracket_geometry_with_leg_len, emit_horizontal_bracket_geometry, nominal_bracket_leg_len,
+};
 use super::{CategorySlotItem, ExtractedKind, RenderedSlotBound, gdo_summary_measure, raw_values, row_display_label};
-use crate::scene::{ChartScene, ChartWarning, Path2D, PathCmd, PointPt, PositionedText, ScenePrimitive, StrokePaint, TextAnchor};
+use crate::scene::{ChartScene, ChartWarning, PointPt, PositionedText, ScenePrimitive, TextAnchor};
 use crate::xy::{compute_central_tendency, expand_doc_text, primary_info_sheet_id};
 
 #[doc(hidden)]
@@ -375,7 +378,7 @@ pub(super) fn fit_bottom_caption_font_size_pt(rich: &RichText, base_pt: f64, can
     let max_width_pt = (canvas_width_pt - 12.0).max(40.0);
     let measured = measure_text_pt_with_typography(rich, font_size_pt, typography, None);
     if measured.width_pt > max_width_pt && measured.width_pt.is_finite() && measured.width_pt > 0.0 {
-        font_size_pt = (font_size_pt * (max_width_pt / measured.width_pt)).clamp_or_lo(4.0, font_size_pt);
+        font_size_pt = (font_size_pt * (max_width_pt / measured.width_pt)).clamp_or_lo(5.0, font_size_pt);
     }
     font_size_pt
 }
@@ -597,17 +600,57 @@ pub(super) fn render_cld_labels_oriented(
         }
     }
     if !cld.caption.trim().is_empty() {
-        let rich = RichText::plain(cld.caption.clone());
-        let caption_pt = fit_bottom_caption_font_size_pt(&rich, cld.font_size_pt.clamp_or_lo(6.5, 7.5), scene.width_pt, typography);
-        let caption_y = (scene.height_pt - 4.0).max(scene.plot_rect_pt.bottom() + 12.0);
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich,
-            anchor_pt: PointPt::new(scene.width_pt * 0.5, caption_y),
-            anchor: TextAnchor::Middle,
-            font_size_pt: caption_pt,
-            rotation_deg: 0.0,
-            color: cld.color,
-        }));
+        let base_pt = cld.font_size_pt.clamp_or_lo(6.5, 7.5);
+        let max_width_pt = (scene.width_pt - 12.0).max(40.0);
+        let single_rich = RichText::plain(cld.caption.clone());
+        let measured = measure_text_pt_with_typography(&single_rich, 5.0, typography, None);
+        if measured.width_pt <= max_width_pt {
+            let caption_pt = fit_bottom_caption_font_size_pt(&single_rich, base_pt, scene.width_pt, typography);
+            let caption_y = (scene.height_pt - 4.0).max(scene.plot_rect_pt.bottom() + 12.0);
+            scene.primitives.push(ScenePrimitive::Text(PositionedText {
+                rich: single_rich,
+                anchor_pt: PointPt::new(scene.width_pt * 0.5, caption_y),
+                anchor: TextAnchor::Middle,
+                font_size_pt: caption_pt,
+                rotation_deg: 0.0,
+                color: cld.color,
+            }));
+        } else {
+            // Wrap to two lines at a word boundary so font size stays >= 5.0 pt on narrow figures (`F2.3`).
+            let words: Vec<&str> = cld.caption.split_whitespace().collect();
+            let mid = words.len() / 2;
+            let mut best_split = mid.max(1);
+            let mut best_diff = usize::MAX;
+            for idx in 1..words.len() {
+                let l1 = words.get(..idx).unwrap_or_default().iter().map(|w| w.len() + 1).sum::<usize>();
+                let l2 = words.get(idx..).unwrap_or_default().iter().map(|w| w.len() + 1).sum::<usize>();
+                let diff = l1.abs_diff(l2);
+                if diff < best_diff {
+                    best_diff = diff;
+                    best_split = idx;
+                }
+            }
+            let line1 = words.get(..best_split).unwrap_or_default().join(" ");
+            let line2 = words.get(best_split..).unwrap_or_default().join(" ");
+            let l1_pt = fit_bottom_caption_font_size_pt(&RichText::plain(line1.clone()), base_pt, scene.width_pt, typography);
+            let l2_pt = fit_bottom_caption_font_size_pt(&RichText::plain(line2.clone()), base_pt, scene.width_pt, typography);
+            let caption_pt = l1_pt.min(l2_pt).max(5.0);
+            let line_h = caption_pt * 1.2;
+            let y2 = (scene.height_pt - 3.0).max(scene.plot_rect_pt.bottom() + 12.0 + line_h);
+            let y1 = y2 - line_h;
+            for (text, y) in [(line1, y1), (line2, y2)] {
+                if !text.is_empty() {
+                    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+                        rich: RichText::plain(text),
+                        anchor_pt: PointPt::new(scene.width_pt * 0.5, y),
+                        anchor: TextAnchor::Middle,
+                        font_size_pt: caption_pt,
+                        rotation_deg: 0.0,
+                        color: cld.color,
+                    }));
+                }
+            }
+        }
     }
 }
 
@@ -768,10 +811,20 @@ pub(super) fn render_pairwise_brackets_oriented(
         return;
     }
     let mut resolved = resolve_brackets(graph, doc, bounds, &mut scene.warnings);
+    let mut status_tags: Vec<String> = Vec::new();
+    for tag in resolved.iter().filter_map(|br| br.status_tag) {
+        if !status_tags.iter().any(|t| t == tag) {
+            status_tags.push(tag.to_owned());
+        }
+    }
+    if resolved.iter().any(|br| br.is_custom_label) {
+        status_tags.push(String::from("custom text"));
+    }
+    let shown_live = resolved.iter().filter(|br| !br.is_custom_label).count();
+    super::comparison_family::emit_bracket_family_disclosure(scene, graph, doc, &mut status_tags, shown_live, typography);
     if resolved.is_empty() {
         return;
     }
-    emit_bracket_status_badge(scene, &resolved, typography);
     for br in &resolved {
         if br.is_custom_label {
             scene.custom_bracket_labels.push(br.label.plain_text());
@@ -1178,26 +1231,8 @@ fn result_status_tag(res: &ResultSheet) -> Option<&'static str> {
     }
 }
 
-fn emit_bracket_status_badge(scene: &mut ChartScene, resolved: &[ResolvedBracket], typography: &ExportTypography) {
-    let mut tags: Vec<&'static str> = Vec::new();
-    for tag in resolved.iter().filter_map(|br| br.status_tag) {
-        if !tags.contains(&tag) {
-            tags.push(tag);
-        }
-    }
-    if !tags.is_empty() {
-        let badge = RichText::plain(format!("[Comparisons: {}]", tags.join("; ")));
-        let font_size_pt = fit_bottom_caption_font_size_pt(&badge, 7.0, scene.width_pt, typography);
-        let anchor_pt = PointPt::new((scene.width_pt - 4.0).max(4.0), (font_size_pt + 2.0).min((scene.height_pt - 2.0).max(font_size_pt)));
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: badge,
-            anchor_pt,
-            anchor: TextAnchor::End,
-            font_size_pt,
-            rotation_deg: 0.0,
-            color: Rgba8::rgb(146, 64, 14),
-        }));
-    }
+pub(super) fn fit_bottom_caption_font_size_pt_pub(rich: &RichText, max_pt: f64, width_pt: f64, typography: &ExportTypography) -> f64 {
+    fit_bottom_caption_font_size_pt(rich, max_pt, width_pt, typography)
 }
 
 fn comparison_threshold(res: &ResultSheet, rec: &PairwiseComparisonRecord) -> f64 {
@@ -1251,74 +1286,6 @@ fn build_bracket_label(
     }
 }
 
-fn emit_horizontal_bracket_geometry(primitives: &mut Vec<ScenePrimitive>, br: &ResolvedBracket, bar_x: f64) {
-    let stroke = StrokePaint::solid(Rgba8::BLACK, br.stroke_width_pt);
-    let path = match br.style {
-        BracketStyle::FlatLine => Path2D::line(PointPt::new(bar_x, br.x_lo), PointPt::new(bar_x, br.x_hi)),
-        BracketStyle::HalfTick => bracket_legs_path(br.x_lo, br.x_hi, bar_x, 2.5, true),
-        BracketStyle::Square => bracket_legs_path(br.x_lo, br.x_hi, bar_x, 4.0, true),
-        BracketStyle::CurlyBrace => curly_brace_path(br.x_lo, br.x_hi, bar_x, 4.0, true),
-    };
-    primitives.push(ScenePrimitive::Path { path, fill: None, stroke: Some(stroke), clip: None });
-}
-
-fn bracket_leg_height(style: BracketStyle) -> f64 {
-    match style {
-        BracketStyle::FlatLine => 0.0,
-        BracketStyle::HalfTick => 2.5,
-        BracketStyle::Square => 5.0,
-        BracketStyle::CurlyBrace => 4.5,
-    }
-}
-
-fn nominal_bracket_leg_len(style: BracketStyle, leg_scale: f64) -> f64 {
-    match style {
-        BracketStyle::FlatLine => 0.0,
-        BracketStyle::HalfTick => (2.5 * leg_scale).max(1.2),
-        BracketStyle::Square => (4.5 * leg_scale).max(1.6),
-        BracketStyle::CurlyBrace => (4.0 * leg_scale).max(1.6),
-    }
-}
-
-fn emit_bracket_geometry(primitives: &mut Vec<ScenePrimitive>, br: &ResolvedBracket, bar_y: f64, leg_scale: f64) {
-    let leg_len = match br.style {
-        BracketStyle::FlatLine => 0.0,
-        BracketStyle::HalfTick => (2.5 * leg_scale).max(1.5),
-        BracketStyle::Square => (5.0 * leg_scale).max(2.0),
-        BracketStyle::CurlyBrace => (4.5 * leg_scale).max(2.0),
-    };
-    emit_bracket_geometry_with_leg_len(primitives, br, bar_y, leg_len);
-}
-
-fn emit_bracket_geometry_with_leg_len(primitives: &mut Vec<ScenePrimitive>, br: &ResolvedBracket, bar_y: f64, leg_len: f64) {
-    let stroke = StrokePaint::solid(Rgba8::BLACK, br.stroke_width_pt);
-    let clamped = leg_len.max(0.0);
-    let path = match br.style {
-        BracketStyle::FlatLine => Path2D::line(PointPt::new(br.x_lo, bar_y), PointPt::new(br.x_hi, bar_y)),
-        BracketStyle::HalfTick | BracketStyle::Square => bracket_legs_path(br.x_lo, br.x_hi, bar_y, clamped, false),
-        BracketStyle::CurlyBrace => curly_brace_path(br.x_lo, br.x_hi, bar_y, clamped, false),
-    };
-    primitives.push(ScenePrimitive::Path { path, fill: None, stroke: Some(stroke), clip: None });
-}
-
-fn bracket_legs_path(a0: f64, a1: f64, bar: f64, tick_len: f64, horizontal: bool) -> Path2D {
-    let pt = |along: f64, perp: f64| if horizontal { PointPt::new(perp, along) } else { PointPt::new(along, perp) };
-    let tip = if horizontal { bar - tick_len } else { bar + tick_len };
-    Path2D { commands: vec![PathCmd::MoveTo(pt(a0, tip)), PathCmd::LineTo(pt(a0, bar)), PathCmd::LineTo(pt(a1, bar)), PathCmd::LineTo(pt(a1, tip))] }
-}
-
-fn curly_brace_path(a0: f64, a1: f64, bar: f64, amp: f64, horizontal: bool) -> Path2D {
-    let pt = |along: f64, perp: f64| if horizontal { PointPt::new(perp, along) } else { PointPt::new(along, perp) };
-    let mid = 0.5 * (a0 + a1);
-    let (base, peak) = if horizontal { (bar - amp, bar + 1.5) } else { (bar + amp, bar - 1.5) };
-    Path2D {
-        commands: vec![
-            PathCmd::MoveTo(pt(a0, base)),
-            PathCmd::CubicTo { c1: pt(a0, bar), c2: pt(mid, base), to: pt(mid, peak) },
-            PathCmd::CubicTo { c1: pt(mid, base), c2: pt(a1, bar), to: pt(a1, base) },
-        ],
-    }
-}
 #[cfg(test)]
 #[path = "brackets_cld_tests.rs"]
 mod tests;

@@ -2332,6 +2332,7 @@ pairwise.auto_add	Auto-Add Comparisons	Vergleiche automatisch hinzufügen	Añadi
 pairwise.bracket_style	Bracket Style	Klammerstil	Estilo de corchete	Style des crochets	括弧のスタイル	괄호 스타일	Estilo dos colchetes	括号样式	括號樣式	Stile delle parentesi	Haakstijl	Styl klamer	Стиль скобок	Parantez Stili	Klammetype	نمط الأقواس	סגנון הסוגריים
 pairwise.display_mode	Display Mode	Anzeigemodus	Modo de visualización	Mode d’affichage	表示モード	표시 모드	Modo de exibição	显示模式	顯示模式	Modalità di visualizzazione	Weergavemodus	Tryb wyświetlania	Режим отображения	Görüntüleme Modu	Visningstilstand	وضع العرض	מצב תצוגה
 pairwise.labels	Labels	Beschriftungen	Etiquetas	Étiquettes	ラベル	레이블	Rótulos	标签	標籤	Etichette	Labels	Etykiety	Подписи	Etiketler	Mærkater	التسميات	תוויות
+pairwise.remove_all	Remove All	Alle entfernen	Quitar todos
 pairwise.show_significant_only	Show significant pairs only	Nur signifikante Paare anzeigen	Mostrar solo pares significativos	Afficher uniquement les paires significatives	有意なペアのみ表示	유의한 쌍만 표시	Mostrar apenas pares significativos	仅显示显著配对	僅顯示顯著配對	Mostra solo coppie significative	Alleen significante paren tonen	Pokaż tylko istotne pary	Показывать только значимые пары	Yalnızca anlamlı çiftleri göster	Vis kun signifikante par	إظهار الأزواج ذات الدلالة فقط	הצג זוגות מובהקים בלבד
 palette.badge.analysis	Analysis	Analyse	Análisis	Analyse	解析	분석	Análise	分析	分析	Analisi	Analyse	Analiza	Анализ	Analiz	Analyse	تحليل	ניתוח
 palette.badge.column	Column	Spalte	Columna	Colonne	列	열	Coluna	列	欄	Colonna	Kolom	Kolumna	Столбец	Sütun	Kolonne	عمود	עמודה

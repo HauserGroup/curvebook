@@ -343,6 +343,7 @@ pub(crate) fn exec_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, params: Grap
                     ))
                     .with_remediation("Select a cell-level simple-effect comparison pair (e.g. `Row | ColA` vs `Row | ColB`)."));
                 }
+                spec.comparison_selection_rule = Some(String::from("author-picked pairs"));
                 upsert_comparison_bracket(
                     &mut spec.comparisons,
                     PairwiseBracketSpec {
@@ -365,6 +366,7 @@ pub(crate) fn exec_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, params: Grap
             }
             (None, None) => {
                 let significant_only = params.significant_only.unwrap_or(false);
+                spec.comparison_selection_rule = significant_only.then(|| String::from("significant only"));
                 let mut added = 0_usize;
                 let mut updated = 0_usize;
                 for cmp in comparisons {

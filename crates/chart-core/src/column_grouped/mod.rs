@@ -1,7 +1,9 @@
 //! Column, grouped bar, replicate scatter, box-and-whisker, violin, floating bar,
 //! before/after paired lines, and auto-stacked collision-free significance brackets.
 
+mod bracket_geometry;
 mod brackets_cld;
+pub(crate) mod comparison_family;
 mod items;
 pub(crate) mod nested;
 mod raincloud;
@@ -22,6 +24,7 @@ pub use brackets_cld::is_grouped_cell_comparison;
 pub use brackets_cld::{
     CldSlotMeta, ResolvedCldLabels, cld_reserved_bottom_margin_pt, cld_reserved_top_margin_pt, render_cld_labels, resolve_cld_overlay,
 };
+pub use comparison_family::{ComparisonFamilyDisclosure, describe_comparison_family_disclosure, explicit_family_counts};
 #[doc(hidden)]
 pub use items::{
     BoxWhiskerRenderCfg, HalfViolinSpec, KDE_SAMPLES, ReplicateDotCtx, ViolinRenderCfg, emit_half_violin_polygon, emit_replicate_dots_oriented,

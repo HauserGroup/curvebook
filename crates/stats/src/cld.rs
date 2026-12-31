@@ -781,9 +781,8 @@ pub fn describe_cld_source(sheet: &ResultSheet, alpha_override: Option<f64>) -> 
 
 /// Format the concise self-explaining caption for a Compact Letter Display (`SP7.4`; Piepho, 2018).
 ///
-/// Always states that means (or groups) sharing at least one letter are not significantly
-/// different, naming the executed test and significance level, without implying that differing
-/// letter sets (`ab` vs `bc`) indicate a difference or that a shared letter proves equality.
+/// States that means (or groups) sharing at least one letter are not significantly different,
+/// naming the executed test and significance level concisely without contradictory wording.
 #[must_use]
 pub fn format_cld_caption(sheet: &ResultSheet, alpha_override: Option<f64>) -> String {
     let meta = describe_cld_source(sheet, alpha_override);

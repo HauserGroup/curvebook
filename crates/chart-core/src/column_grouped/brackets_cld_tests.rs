@@ -388,3 +388,40 @@ fn horizontal_pairwise_brackets_render_all_four_styles() {
         "CurlyBrace horizontal bracket must emit a 3-command cubic brace pointing right, got {curly_paths:?}"
     );
 }
+
+#[test]
+fn cld_caption_on_252pt_figure_stays_at_least_5pt() {
+    use crate::column_grouped::{ResolvedCldLabels, render_cld_labels};
+    use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, DataSheet, GraphSheet, SheetId, TableArchetype};
+    use curvebook_palette::Rgba8;
+
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 2).expect("col");
+    col.data_sets[0].cells[0][0] = Cell::number(1.0);
+    col.data_sets[1].cells[0][0] = Cell::number(2.0);
+    let ds = DataSheet::new(SheetId::new("ds-cld252"), "D", TableArchetype::Column(col)).expect("ds");
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-cld252"), &ds).expect("gs");
+    gs.spec.canvas_size_pt = curvebook_doc::SizePt::new(252.0, 200.0);
+    let mut scene = crate::scene::ChartScene::new("g-cld252", "CLD", 252.0, 200.0, None);
+    scene.plot_rect_pt = crate::scene::RectPt::new(36.0, 24.0, 200.0, 140.0);
+    let cld = ResolvedCldLabels {
+        font_size_pt: 8.0,
+        offset_pt: 4.0,
+        color: Rgba8::BLACK,
+        labels: Vec::new(),
+        caption: String::from(
+            "Means sharing at least one letter are not significantly different (Tukey's multiple comparisons test with Holm-Sidak follow-up, α = 0.05).",
+        ),
+        prefer_row_colon_col: false,
+    };
+    render_cld_labels(&mut scene, &gs, &cld, &mut [], &ExportTypography::default());
+    let caption_fonts: Vec<f64> = scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) => Some(t.font_size_pt),
+            _ => None,
+        })
+        .collect();
+    assert!(!caption_fonts.is_empty(), "expected rendered CLD caption");
+    assert!(caption_fonts.iter().all(|&pt| pt >= 5.0), "CLD caption font must be >= 5.0 pt on 252 pt figure: {caption_fonts:?}");
+}
