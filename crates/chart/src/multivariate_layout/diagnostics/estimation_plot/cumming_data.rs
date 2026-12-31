@@ -177,7 +177,7 @@ fn resolve_cumming_link_context<'a>(
                 ctx.mv_group_col = tg.mv_group_column;
                 ctx.mv_resp_col = tg.mv_response_column;
                 ctx.subject_variable = tg.subject_variable;
-                ctx.reverse_direction = tg.effective_difference_direction().is_reversed();
+                ctx.reverse_direction = !tg.effective_difference_direction().is_reversed();
                 if graph.spec.estimation.effect_size == EstimationEffectSize::MeanDifference {
                     ctx.is_lognormal =
                         matches!(tg.method, TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT | TwoGroupMethod::RatioPairedT);

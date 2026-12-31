@@ -744,7 +744,7 @@ fn resolve_two_group_link_context<'a>(
                 ctx.mv_group_col = tg.mv_group_column;
                 ctx.mv_resp_col = tg.mv_response_column;
                 ctx.subject_variable = tg.subject_variable;
-                ctx.reverse_direction = tg.effective_difference_direction().is_reversed();
+                ctx.reverse_direction = !tg.effective_difference_direction().is_reversed();
                 if let [a, b, ..] = res.analysis.selected_data_sets.as_slice() {
                     ctx.preferred_cols = Some((*a, *b));
                 }
@@ -866,7 +866,10 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
             };
             let (ctrl_col, test_col) = match (obs_a.first(), obs_b.first()) {
                 (Some(oa), Some(ob)) if oa.source.col != ob.source.col => (Some(oa.source.col), Some(ob.source.col)),
-                _ => ctx.preferred_cols.map_or((Some(0), Some(1)), |(a, b)| (Some(a), Some(b))),
+                _ => {
+                    let (p0, p1) = ctx.preferred_cols.unwrap_or((0, 1));
+                    if ctx.reverse_direction { (Some(p1), Some(p0)) } else { (Some(p0), Some(p1)) }
+                }
             };
             let query = BootstrapQuery {
                 linked_res: linked_res_opt,

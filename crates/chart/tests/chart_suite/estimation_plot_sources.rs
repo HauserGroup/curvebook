@@ -156,9 +156,9 @@ fn linked_parametric_suppresses_cached_bootstrap_and_matches_ci_on_both_layouts(
         let rs = run_two_group(&format!("res-src-{tag}"), &ds, method, conf90, None);
         assert!(rs.bootstrap_distributions.is_empty());
         let expected_ci = match method {
-            TwoGroupMethod::UnpairedT => unpaired_t_test(&b, &a, true, conf90)?.ci,
-            TwoGroupMethod::WelchT => welch_t_test(&b, &a, true, conf90)?.ci,
-            TwoGroupMethod::PairedT => paired_t_test(&b, &a, true, conf90)?.ci,
+            TwoGroupMethod::UnpairedT => unpaired_t_test(&a, &b, true, conf90)?.ci,
+            TwoGroupMethod::WelchT => welch_t_test(&a, &b, true, conf90)?.ci,
+            TwoGroupMethod::PairedT => paired_t_test(&a, &b, true, conf90)?.ci,
             _ => return Err("unexpected method".into()),
         };
 
@@ -308,8 +308,8 @@ fn asymmetric_paired_variance_controls_keep_distinct_parametric_cis() -> TestRes
         .map(|(tag, drug, expected_mean, expected_var)| {
             let ds = two_col_sheet(&format!("est-asym-{tag}"), ColumnDesignHint::PairedRepeatedMeasures, "Control", &ctrl, tag, drug);
             let rs = run_two_group(&format!("res-asym-{tag}"), &ds, TwoGroupMethod::PairedT, conf, None);
-            let ref_res = paired_t_test(drug, &ctrl, true, conf).expect("paired t");
-            assert!((ref_res.mean_of_differences - expected_mean).abs() < 1e-12);
+            let ref_res = paired_t_test(&ctrl, drug, true, conf).expect("paired t");
+            assert!((ref_res.mean_of_differences + expected_mean).abs() < 1e-12);
             assert!((ref_res.sem_of_differences - (expected_var / 6.0).sqrt()).abs() < 1e-12);
 
             let (doc, gs) = build_estimation_graph(
@@ -774,7 +774,7 @@ fn paired_and_independent_estimand_fidelity_and_direction_roundtrip() -> TestRes
     assert_eq!(count_half_violins(&sc_mw), 0, "Mann-Whitney must suppress cached bootstrap density");
     assert!(extract_vertical_effect_axis_title(&sc_mw).is_some_and(|t| t.contains("Hodges\u{2013}Lehmann")));
     let mw_est = parse_label_estimate(&extract_vertical_delta_label(&sc_mw).ok_or("mw delta")?).ok_or("mw num")?;
-    let mw_ref = curvebook_stats::two_group::mann_whitney_u(&b, &a, true, conf)?;
+    let mw_ref = curvebook_stats::two_group::mann_whitney_u(&a, &b, true, conf)?;
     assert!((mw_est - mw_ref.hodges_lehmann_diff).abs() < 0.01, "MW est={mw_est}, HL={}", mw_ref.hodges_lehmann_diff);
 
     // Explicit MedianDifference override on Mann-Whitney renders sample median difference, not HL.
@@ -790,7 +790,7 @@ fn paired_and_independent_estimand_fidelity_and_direction_roundtrip() -> TestRes
     assert_eq!(count_half_violins(&sc_wil), 0, "Wilcoxon must suppress cached bootstrap density");
     assert!(extract_vertical_effect_axis_title(&sc_wil).is_some_and(|t| t.contains("Hodges\u{2013}Lehmann")));
     let wil_est = parse_label_estimate(&extract_vertical_delta_label(&sc_wil).ok_or("wil delta")?).ok_or("wil num")?;
-    let wil_ref = curvebook_stats::two_group::wilcoxon_matched_pairs(&b, &a, true, conf, false)?;
+    let wil_ref = curvebook_stats::two_group::wilcoxon_matched_pairs(&a, &b, true, conf, false)?;
     assert!((wil_est - wil_ref.hodges_lehmann_pseudomedian).abs() < 0.01);
 
     let rs_sign = run_two_group("res-r3837-sign", &ds_pair, TwoGroupMethod::PairedSignTest, conf, None);
@@ -799,16 +799,16 @@ fn paired_and_independent_estimand_fidelity_and_direction_roundtrip() -> TestRes
     let sc_sign = compile_graph(&gs_sign, &doc_sign)?;
     assert!(extract_vertical_effect_axis_title(&sc_sign).is_some_and(|t| t.contains("Paired median difference")));
     let sign_est = parse_label_estimate(&extract_vertical_delta_label(&sc_sign).ok_or("sign delta")?).ok_or("sign num")?;
-    assert!((sign_est - paired_sign_test(&b, &a, true, conf)?.median_difference).abs() < 0.01);
+    assert!((sign_est - paired_sign_test(&a, &b, true, conf)?.median_difference).abs() < 0.01);
 
     // 2. Reverse subtraction direction once (sign flip / ratio reciprocal) and twice (round-trip invariance).
-    for (tag, ds, method, is_ratio) in [
-        ("welch", &ds_indep, TwoGroupMethod::WelchT, false),
-        ("pooled", &ds_indep, TwoGroupMethod::UnpairedT, false),
-        ("paired", &ds_pair, TwoGroupMethod::PairedT, false),
-        ("log_unpaired", &ds_indep, TwoGroupMethod::LognormalUnpairedT, true),
-        ("log_welch", &ds_indep, TwoGroupMethod::LognormalWelchT, true),
-        ("ratio_paired", &ds_pair, TwoGroupMethod::RatioPairedT, true),
+    for (tag, ds, g_a, g_b, method, is_ratio) in [
+        ("welch", &ds_indep, "Ctrl", "Tx", TwoGroupMethod::WelchT, false),
+        ("pooled", &ds_indep, "Ctrl", "Tx", TwoGroupMethod::UnpairedT, false),
+        ("paired", &ds_pair, "Pre", "Post", TwoGroupMethod::PairedT, false),
+        ("log_unpaired", &ds_indep, "Ctrl", "Tx", TwoGroupMethod::LognormalUnpairedT, true),
+        ("log_welch", &ds_indep, "Ctrl", "Tx", TwoGroupMethod::LognormalWelchT, true),
+        ("ratio_paired", &ds_pair, "Pre", "Post", TwoGroupMethod::RatioPairedT, true),
     ] {
         let mk_rs = |dir: DifferenceDirection| {
             run_two_group_with(
@@ -836,11 +836,22 @@ fn paired_and_independent_estimand_fidelity_and_direction_roundtrip() -> TestRes
             assert_eq!(sc0.primitives, sc2.primitives, "{tag}/{orient:?}: double direction reversal must round-trip identically");
 
             if orient == CartesianOrientation::Vertical {
-                let e0 = parse_label_estimate(&extract_vertical_delta_label(&sc0).ok_or("e0")?).ok_or("p0")?;
-                let e1 = parse_label_estimate(&extract_vertical_delta_label(&sc1).ok_or("e1")?).ok_or("p1")?;
+                let lbl0 = extract_vertical_delta_label(&sc0).ok_or("e0")?;
+                let lbl1 = extract_vertical_delta_label(&sc1).ok_or("e1")?;
+                let e0 = parse_label_estimate(&lbl0).ok_or("p0")?;
+                let e1 = parse_label_estimate(&lbl1).ok_or("p1")?;
+                let (exp_fwd_tok, exp_rev_tok) = if is_ratio {
+                    (format!("({g_a} / {g_b}"), format!("({g_b} / {g_a}"))
+                } else {
+                    (format!("({g_a} \u{2212} {g_b}"), format!("({g_b} \u{2212} {g_a}"))
+                };
+                assert!(lbl0.contains(&exp_fwd_tok), "{tag}: FirstMinusSecond label must contain '{exp_fwd_tok}', got '{lbl0}'");
+                assert!(lbl1.contains(&exp_rev_tok), "{tag}: SecondMinusFirst label must contain '{exp_rev_tok}', got '{lbl1}'");
                 if is_ratio {
+                    assert!(e0 < 1.0 && e1 > 1.0, "{tag}: Ctrl/Tx must be <1 and Tx/Ctrl >1, got {e0} / {e1}");
                     assert!((e0 * e1 - 1.0).abs() < 0.02, "{tag}: ratio must reciprocate: {e0} * {e1}");
                 } else {
+                    assert!(e0 < 0.0 && e1 > 0.0, "{tag}: Ctrl-Tx must be <0 and Tx-Ctrl >0, got {e0} / {e1}");
                     assert!((e0 + e1).abs() < 0.02, "{tag}: diff must negate: {e0} + {e1}");
                 }
             } else {
@@ -929,7 +940,7 @@ fn id_matched_mv_pairs_shuffle_partner_removal_and_duplicate_rejection() -> Test
         if orient == CartesianOrientation::Vertical {
             let e0 = parse_label_estimate(&extract_vertical_delta_label(&sc0).ok_or("mv e0")?).ok_or("p0")?;
             let e1 = parse_label_estimate(&extract_vertical_delta_label(&sc1).ok_or("mv e1")?).ok_or("p1")?;
-            assert!((e0 - 3.0).abs() < 0.01 && (e1 - 3.0).abs() < 0.01, "expected +3.0, got {e0} / {e1}");
+            assert!((e0 + 3.0).abs() < 0.01 && (e1 + 3.0).abs() < 0.01, "expected Pre - Post = -3.0, got {e0} / {e1}");
         } else {
             let (lo0, hi0) = extract_cumming_horizontal_ci(&sc0).ok_or("mv h0")?;
             let (lo1, hi1) = extract_cumming_horizontal_ci(&sc1).ok_or("mv h1")?;
@@ -999,8 +1010,8 @@ fn asymmetric_day_fixture_both_paired_results_keep_distinct_interval_widths() ->
     let ctrl = [5.0, 8.0, 11.0, 14.0, 17.0, 20.0];
     let drug1 = [7.0, 11.0, 13.0, 17.0, 19.0, 23.0];
     let drug2 = [6.0, 15.0, 14.0, 19.0, 19.0, 29.0];
-    let ref1 = paired_t_test(&drug1, &ctrl, true, conf)?;
-    let ref2 = paired_t_test(&drug2, &ctrl, true, conf)?;
+    let ref1 = paired_t_test(&ctrl, &drug1, true, conf)?;
+    let ref2 = paired_t_test(&ctrl, &drug2, true, conf)?;
 
     let rs1 = run_two_group_with("res-asym-p1", &ds, vec![0, 1], TwoGroupSpec { method: TwoGroupMethod::PairedT, ..Default::default() }, conf);
     let rs2 = run_two_group_with("res-asym-p2", &ds, vec![0, 2], TwoGroupSpec { method: TwoGroupMethod::PairedT, ..Default::default() }, conf);
@@ -1015,7 +1026,7 @@ fn asymmetric_day_fixture_both_paired_results_keep_distinct_interval_widths() ->
         if orient == CartesianOrientation::Vertical {
             let e1 = parse_label_estimate(&extract_vertical_delta_label(&sc1).ok_or("d1 lbl")?).ok_or("d1 num")?;
             let e2 = parse_label_estimate(&extract_vertical_delta_label(&sc2).ok_or("d2 lbl")?).ok_or("d2 num")?;
-            assert!((e1 - 2.5).abs() < 0.01 && (e2 - 4.5).abs() < 0.01, "expected +2.5 and +4.5, got {e1} and {e2}");
+            assert!((e1 + 2.5).abs() < 0.01 && (e2 + 4.5).abs() < 0.01, "expected Control - Drug = -2.5 and -4.5, got {e1} and {e2}");
         } else {
             let (lo1, hi1) = extract_cumming_horizontal_ci(&sc1).ok_or("ci1")?;
             let (lo2, hi2) = extract_cumming_horizontal_ci(&sc2).ok_or("ci2")?;
