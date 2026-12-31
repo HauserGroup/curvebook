@@ -982,6 +982,7 @@ pub(super) fn render_mv_formula_studio(
         }
         intents.push_ui("ui.table.openFormulaBar", open_params);
     }
+    super::study_design_panel::render_study_design_section(ui, ds, mutation_seq, &mut state.study_design, &ctx_in, meta, intents);
     ui.add_space(tokens.metrics.space_md);
 }
 
