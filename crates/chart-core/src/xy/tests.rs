@@ -472,6 +472,8 @@ fn femtomolar_curve_interpolation_and_broken_axis_distribution_and_histogram_nev
             dy_pt: 0.0,
             legacy_v1: false,
             fit_curve_pt: 1.5,
+            slot_idx: 0,
+            series_count: 1,
         },
     );
     let gap_mid_y = plot_r.y + 0.5 * plot_r.height;
