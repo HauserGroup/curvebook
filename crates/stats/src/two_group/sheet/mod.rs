@@ -430,45 +430,8 @@ fn run_pre_summarized_two_group(
     }
 }
 
-fn run_two_group_analysis_inner(
-    sheet: &DataSheet,
-    spec: &AnalysisSpec,
-    tg: &TwoGroupSpec,
-    cancelled: Option<&AtomicBool>,
-) -> Result<ResultSheet, CancellableStatsError> {
-    enforce_summary_mode_matrix(sheet, &AnalysisKind::TwoGroupComparison(tg.clone()))?;
-    if let Some(ref eq) = tg.equivalence {
-        if !two_group_method_supports_tost(tg.method) {
-            return Err(StatsError::IncompatibleAnalysisSpec {
-                expected: "TOST equivalence testing is supported for UnpairedT, WelchT, PairedT, and OneSampleT",
-            }
-            .into());
-        }
-        if !eq.lower.is_finite() || !eq.upper.is_finite() || eq.lower >= eq.upper {
-            return Err(StatsError::InvalidParameter { name: "equivalence_bounds", value: eq.lower }.into());
-        }
-    }
-    if let Some(boot_spec) = tg.bootstrap_ci {
-        validate_bootstrap_spec(boot_spec)?;
-        if !two_group_method_supports_bootstrap_ci(tg.method) {
-            return Err(StatsError::IncompatibleAnalysisSpec {
-                expected: "bootstrap confidence intervals are supported only for two-group comparisons (not one-sample tests)",
-            }
-            .into());
-        }
-        if sheet.archetype.primary_subcolumn_mode().is_some_and(curvebook_doc::SubcolumnMode::is_pre_summarized) {
-            return Err(StatsError::RequiresRawReplicates.into());
-        }
-    }
-    let bf_prior_r = validate_bayes_factor_spec(tg)?;
-    let alternative = tg.effective_alternative();
-    let is_two_sided = matches!(alternative, AlternativeHypothesis::TwoSided);
-    let mut res = init_result_sheet(spec)?;
-    let conf = spec.confidence_level;
-    let p_fmt = spec.p_value_format;
-    let fmt = SheetFormatCtx { conf, p_fmt };
-
-    let res_kind = match tg.method {
+fn two_group_residual_definition(method: TwoGroupMethod) -> Option<(curvebook_doc::ResidualKind, &'static str)> {
+    match method {
         TwoGroupMethod::UnpairedT => Some((curvebook_doc::ResidualKind::PooledRaw, "Unpaired Student's t-test")),
         TwoGroupMethod::WelchT => Some((curvebook_doc::ResidualKind::GroupStandardized, "Welch unequal-variance t-test")),
         TwoGroupMethod::LognormalUnpairedT => Some((curvebook_doc::ResidualKind::PooledLog, "Lognormal unpaired t-test")),
@@ -476,7 +439,50 @@ fn run_two_group_analysis_inner(
         TwoGroupMethod::PairedT => Some((curvebook_doc::ResidualKind::PairedCenteredDifference, "Paired t-test")),
         TwoGroupMethod::RatioPairedT => Some((curvebook_doc::ResidualKind::PairedCenteredLogDifference, "Ratio paired t-test")),
         _ => None,
-    };
+    }
+}
+
+fn validate_two_group_options(sheet: &DataSheet, tg: &TwoGroupSpec) -> Result<Option<f64>, StatsError> {
+    if let Some(ref eq) = tg.equivalence {
+        if !two_group_method_supports_tost(tg.method) {
+            return Err(StatsError::IncompatibleAnalysisSpec {
+                expected: "TOST equivalence testing is supported for UnpairedT, WelchT, PairedT, and OneSampleT",
+            });
+        }
+        if !eq.lower.is_finite() || !eq.upper.is_finite() || eq.lower >= eq.upper {
+            return Err(StatsError::InvalidParameter { name: "equivalence_bounds", value: eq.lower });
+        }
+    }
+    if let Some(boot_spec) = tg.bootstrap_ci {
+        validate_bootstrap_spec(boot_spec)?;
+        if !two_group_method_supports_bootstrap_ci(tg.method) {
+            return Err(StatsError::IncompatibleAnalysisSpec {
+                expected: "bootstrap confidence intervals are supported only for two-group comparisons (not one-sample tests)",
+            });
+        }
+        if sheet.archetype.primary_subcolumn_mode().is_some_and(curvebook_doc::SubcolumnMode::is_pre_summarized) {
+            return Err(StatsError::RequiresRawReplicates);
+        }
+    }
+    validate_bayes_factor_spec(tg)
+}
+
+fn run_two_group_analysis_inner(
+    sheet: &DataSheet,
+    spec: &AnalysisSpec,
+    tg: &TwoGroupSpec,
+    cancelled: Option<&AtomicBool>,
+) -> Result<ResultSheet, CancellableStatsError> {
+    enforce_summary_mode_matrix(sheet, &AnalysisKind::TwoGroupComparison(tg.clone()))?;
+    let bf_prior_r = validate_two_group_options(sheet, tg)?;
+    let alternative = tg.effective_alternative();
+    let is_two_sided = matches!(alternative, AlternativeHypothesis::TwoSided);
+    let mut res = init_result_sheet(spec)?;
+    let conf = spec.confidence_level;
+    let p_fmt = spec.p_value_format;
+    let fmt = SheetFormatCtx { conf, p_fmt };
+
+    let res_kind = two_group_residual_definition(tg.method);
     if let Some((rk, lbl)) = res_kind {
         res.residual_definition = Some(curvebook_doc::ResidualDefinition::new(rk, lbl));
     }
