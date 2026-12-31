@@ -107,6 +107,7 @@ pub(super) struct MvKmExtraction {
     /// Cohorts in the order that the control group and selected pairs count them; `None` without a group column.
     pub(super) numbering: Option<LevelNumbering>,
     pub(super) negative_time_rows: usize,
+    pub(super) negative_time_by_cohort: Vec<(String, usize)>,
 }
 
 /// Every combination of included levels of `group_cols`, one name per column.
@@ -132,6 +133,7 @@ struct SingleStatusKmResult {
     cohorts: Vec<(Option<usize>, String, Vec<SurvivalObservation>)>,
     omitted_rows: Vec<(usize, (bool, bool, bool))>,
     negative_time_rows: Vec<usize>,
+    negative_time_by_cohort: Vec<(String, usize)>,
     status_non_num: usize,
     status_excluded: usize,
 }
@@ -172,6 +174,8 @@ fn collect_mv_km_for_status(mv: &MultipleVariablesTable, ctx: &MvKmStatusCollect
     let status_var = &mv.variables[status_col];
     let mut omitted_rows: Vec<(usize, (bool, bool, bool))> = Vec::new();
     let mut negative_time_rows: Vec<usize> = Vec::new();
+    let mut neg_by_bucket: Vec<usize> = vec![0; levels.len()];
+    let mut ungrouped_neg_count = 0_usize;
     let (mut status_non_num, mut status_excluded) = (0_usize, 0_usize);
     let mut cohorts = Vec::new();
 
@@ -201,13 +205,19 @@ fn collect_mv_km_for_status(mv: &MultipleVariablesTable, ctx: &MvKmStatusCollect
                     omitted_rows.push((r, (row_has_excl, row_has_non_num, false)));
                     continue;
                 }
+                let pos_opt =
+                    if toks.len() == 1 { level_index.get(toks[0].as_str()).copied() } else { level_index.get(toks.join(" / ").as_str()).copied() };
+                let prev_neg_len = negative_time_rows.len();
                 let Some(obs) =
                     parse_mv_km_obs(r, tc, sc, status_coding, (row_has_excl, row_has_non_num), &mut omitted_rows, &mut negative_time_rows)?
                 else {
+                    if negative_time_rows.len() > prev_neg_len
+                        && let Some(pos) = pos_opt
+                    {
+                        neg_by_bucket[pos] += 1;
+                    }
                     continue;
                 };
-                let pos_opt =
-                    if toks.len() == 1 { level_index.get(toks[0].as_str()).copied() } else { level_index.get(toks.join(" / ").as_str()).copied() };
                 if let Some(pos) = pos_opt {
                     buckets[pos].push(obs);
                 } else {
@@ -232,10 +242,13 @@ fn collect_mv_km_for_status(mv: &MultipleVariablesTable, ctx: &MvKmStatusCollect
                 status_excluded += usize::from(s_excl);
                 let (t_non_num, s_non_num) = (tc.is_some_and(is_ignored_non_numeric_cell), sc.is_some_and(is_ignored_non_numeric_cell));
                 status_non_num += usize::from(s_non_num);
+                let prev_neg_len = negative_time_rows.len();
                 if let Some(o) =
                     parse_mv_km_obs(r, tc, sc, status_coding, (t_excl || s_excl, t_non_num || s_non_num), &mut omitted_rows, &mut negative_time_rows)?
                 {
                     obs.push(o);
+                } else if negative_time_rows.len() > prev_neg_len {
+                    ungrouped_neg_count += 1;
                 }
             }
         }
@@ -250,7 +263,25 @@ fn collect_mv_km_for_status(mv: &MultipleVariablesTable, ctx: &MvKmStatusCollect
             cohorts.push((None, lbl, obs));
         }
     }
-    Ok(SingleStatusKmResult { cohorts, omitted_rows, negative_time_rows, status_non_num, status_excluded })
+    let negative_time_by_cohort: Vec<(String, usize)> = if !group_cols.is_empty() {
+        levels
+            .iter()
+            .zip(neg_by_bucket)
+            .filter_map(|(lvl, count)| (count > 0).then(|| (if multi_status { format!("{}: {lvl}", status_var.title) } else { lvl.clone() }, count)))
+            .collect()
+    } else if ungrouped_neg_count > 0 {
+        let lbl = if multi_status {
+            status_var.title.clone()
+        } else if time_var.title.trim().is_empty() {
+            String::from("Overall")
+        } else {
+            time_var.title.clone()
+        };
+        vec![(lbl, ungrouped_neg_count)]
+    } else {
+        Vec::new()
+    };
+    Ok(SingleStatusKmResult { cohorts, omitted_rows, negative_time_rows, negative_time_by_cohort, status_non_num, status_excluded })
 }
 
 pub(super) fn extract_mv_km_cohorts(mv: &MultipleVariablesTable, spec: &MvKmSpec<'_>) -> Result<MvKmExtraction, StatsError> {
@@ -392,6 +423,7 @@ pub(super) fn extract_mv_km_cohorts(mv: &MultipleVariablesTable, spec: &MvKmSpec
     // counts each skipped subject row at most once rather than multiplying by `status_cols.len()`.
     let mut omitted_by_row: std::collections::BTreeMap<usize, (bool, bool, bool)> = std::collections::BTreeMap::new();
     let mut neg_rows: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+    let mut negative_time_by_cohort: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for (endpoint, &status_col) in status_cols.iter().enumerate() {
         let res = collect_mv_km_for_status(
             mv,
@@ -408,6 +440,9 @@ pub(super) fn extract_mv_km_cohorts(mv: &MultipleVariablesTable, spec: &MvKmSpec
         )?;
         accounting.excluded_cells += res.status_excluded;
         neg_rows.extend(res.negative_time_rows);
+        for (lbl, count) in res.negative_time_by_cohort {
+            *negative_time_by_cohort.entry(lbl).or_insert(0) += count;
+        }
         for (row, (ex, nn, inv)) in res.omitted_rows {
             let entry = omitted_by_row.entry(row).or_insert((false, false, false));
             entry.0 |= ex;
@@ -449,7 +484,17 @@ pub(super) fn extract_mv_km_cohorts(mv: &MultipleVariablesTable, spec: &MvKmSpec
         };
     }
     let numbering = (!group_cols.is_empty()).then_some(LevelNumbering { columns: group_cols, levels: cohort_names });
-    Ok(MvKmExtraction { cohorts: all_cohorts, endpoint_tags, accounting, ignored_non_numeric, multi_status, numbering, negative_time_rows })
+    let negative_time_by_cohort: Vec<(String, usize)> = negative_time_by_cohort.into_iter().collect();
+    Ok(MvKmExtraction {
+        cohorts: all_cohorts,
+        endpoint_tags,
+        accounting,
+        ignored_non_numeric,
+        multi_status,
+        numbering,
+        negative_time_rows,
+        negative_time_by_cohort,
+    })
 }
 
 pub(super) fn partition_km_comparison_endpoints(

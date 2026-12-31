@@ -308,7 +308,7 @@ fn cox_complete_case_omits_excluded_or_missing_predictor_row_before_status_valid
 
 #[test]
 fn cox_non_nested_omits_lrt_single_event_schoenfeld_is_nan_and_km_hr_names_groups() {
-    use curvebook_doc::{FormulaTerm, ModelFormulaSpec, MultiplicitySpec};
+    use curvebook_doc::{FormulaTerm, ModelFormulaSpec};
     // 1. CB-1624: Cox non-nested comparison (full = X1 + X2, reduced = X3) must omit LRT and emit footnote.
     let mut mv = MultipleVariablesTable::new(5, 10).unwrap();
     for (i, t) in ["Time", "Status", "X1", "X2", "X3"].into_iter().enumerate() {
@@ -412,7 +412,7 @@ fn cox_non_nested_omits_lrt_single_event_schoenfeld_is_nan_and_km_hr_names_group
             gehan_breslow_wilcoxon: false,
             trend_test: false,
             asymmetrical_greenwood_ci: true,
-            multiplicity: MultiplicitySpec::default(),
+            multiplicity: curvebook_doc::MultiplicitySpec::default(),
             mv_time_column: None,
             mv_status_column: None,
             mv_group_column: None,
@@ -504,7 +504,7 @@ fn issue_647_cox_nested_model_check_resists_1e9_offsets() {
 
 #[test]
 fn survival_adapters_omit_and_account_for_negative_and_blank_times_while_direct_routines_reject() {
-    use curvebook_doc::{MultiplicitySpec, SurvivalObservation, SurvivalStatus, SurvivalTable};
+    use curvebook_doc::{SurvivalObservation, SurvivalStatus, SurvivalTable};
     use curvebook_math::ConfidenceLevel;
     use curvebook_stats_core::error::StatsError;
     use curvebook_stats_survival::survival::{CoxSubject, cox_ph_regression, kaplan_meier_curve};
@@ -518,7 +518,7 @@ fn survival_adapters_omit_and_account_for_negative_and_blank_times_while_direct_
                 gehan_breslow_wilcoxon: false,
                 trend_test: false,
                 asymmetrical_greenwood_ci: true,
-                multiplicity: MultiplicitySpec::default(),
+                multiplicity: curvebook_doc::MultiplicitySpec::default(),
                 mv_time_column: None,
                 mv_status_column: None,
                 mv_group_column: None,
@@ -612,7 +612,7 @@ fn survival_adapters_omit_and_account_for_negative_and_blank_times_while_direct_
             gehan_breslow_wilcoxon: false,
             trend_test: false,
             asymmetrical_greenwood_ci: true,
-            multiplicity: MultiplicitySpec::default(),
+            multiplicity: curvebook_doc::MultiplicitySpec::default(),
             mv_time_column: Some(0),
             mv_status_column: Some(1),
             mv_group_column: Some(2),
@@ -681,4 +681,68 @@ fn survival_adapters_omit_and_account_for_negative_and_blank_times_while_direct_
             Err(StatsError::InvalidParameter { name: "cox_subject", .. })
         ));
     }
+}
+
+#[test]
+fn survival_strict_default_status_rejects_unknown_and_reports_per_group_negative_times() {
+    // 1. Default status policy on SurvivalTable must reject unknown numeric status codes (P1-07).
+    let mut bad_st = curvebook_doc::SurvivalTable::new(2, 3).unwrap();
+    bad_st.cohorts[0].title = String::from("Ctrl");
+    bad_st.cohorts[1].title = String::from("Drug");
+    for (r, &(t, c0, c1)) in [(1.0, 1.0, 0.0), (2.0, 2.0, 1.0), (3.0, 0.0, 0.0)].iter().enumerate() {
+        bad_st.times[r] = Cell::number(t);
+        bad_st.cohorts[0].cells[r][0] = Cell::number(c0);
+        bad_st.cohorts[1].cells[r][0] = Cell::number(c1);
+    }
+    let bad_sheet = DataSheet::new(SheetId::new("surv-bad-status"), "Bad status", TableArchetype::Survival(bad_st)).unwrap();
+    let km_spec = AnalysisSpec::new(
+        SheetId::new("km-bad-status"),
+        bad_sheet.id.clone(),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: curvebook_doc::MultiplicitySpec::default(),
+            mv_time_column: None,
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
+        }),
+    )
+    .unwrap();
+    assert!(
+        matches!(run_analysis(&bad_sheet, &km_spec), Err(curvebook_stats_core::error::StatsError::InvalidParameter { name: "survival_status", value }) if (value - 2.0).abs() < 1e-12),
+        "default policy must reject unknown status code 2.0"
+    );
+
+    // 2. Per-group negative-time omission count and explicit invalid-input rule (SP5/SP5.2, P1-24).
+    let mut neg_st = curvebook_doc::SurvivalTable::new(2, 5).unwrap();
+    neg_st.cohorts[0].title = String::from("Ctrl");
+    neg_st.cohorts[1].title = String::from("Drug");
+    let rows: [(f64, Option<f64>, Option<f64>); 5] = [
+        (-2.0, Some(1.0), Some(1.0)),
+        (-1.0, Some(0.0), None),
+        (1.0, Some(1.0), Some(1.0)),
+        (2.0, Some(0.0), Some(1.0)),
+        (3.0, Some(1.0), Some(0.0)),
+    ];
+    for (r, &(t, c0, c1)) in rows.iter().enumerate() {
+        neg_st.times[r] = Cell::number(t);
+        neg_st.cohorts[0].cells[r][0] = c0.map_or_else(Cell::empty, Cell::number);
+        neg_st.cohorts[1].cells[r][0] = c1.map_or_else(Cell::empty, Cell::number);
+    }
+    let neg_sheet = DataSheet::new(SheetId::new("surv-per-group"), "Per group", TableArchetype::Survival(neg_st)).unwrap();
+    let neg_spec = AnalysisSpec::new(SheetId::new("km-per-group"), neg_sheet.id.clone(), km_spec.kind.clone()).unwrap();
+    let neg_rs = run_analysis(&neg_sheet, &neg_spec).expect("KM per-group neg time");
+    let chk = neg_rs.checklist.iter().find(|c| c.assumption == "Invalid negative survival times").expect("neg-time checklist item");
+    assert!(chk.explanation.contains("impossible values are invalid input"), "expected explicit rule: {}", chk.explanation);
+    assert!(chk.explanation.contains("Ctrl: 2, Drug: 1"), "expected per-group omitted counts: {}", chk.explanation);
 }

@@ -70,6 +70,7 @@ struct SurvivalTableExtraction {
     accounting: ObservationAccounting,
     ignored_non_numeric: Vec<(String, usize)>,
     negative_time_rows: usize,
+    negative_time_by_cohort: Vec<(String, usize)>,
 }
 
 fn extract_survival_table_cohorts_with_accounting(
@@ -80,12 +81,11 @@ fn extract_survival_table_cohorts_with_accounting(
     treat_other_as: SurvivalOtherValuePolicy,
 ) -> Result<SurvivalTableExtraction, StatsError> {
     let use_default_policy = event_code.is_none() && censored_code.is_none() && treat_other_as == SurvivalOtherValuePolicy::Exclude;
-    let (eff_ev, eff_cens) =
-        if use_default_policy { (Some(table.event_code as f64), Some(table.censored_code as f64)) } else { (event_code, censored_code) };
     let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Survival, 0);
     let mut time_non_num = 0_usize;
     let mut counted_time_non_num = vec![false; table.row_count()];
     let mut counted_time_neg = vec![false; table.row_count()];
+    let mut neg_by_cohort = vec![0_usize; indices.len()];
     let mut cohort_non_num = vec![0_usize; indices.len()];
 
     for (row, tc) in table.times.iter().enumerate() {
@@ -163,6 +163,7 @@ fn extract_survival_table_cohorts_with_accounting(
                 continue;
             }
             if t_raw < 0.0 {
+                neg_by_cohort[pos] += 1;
                 if !counted_time_neg[row] {
                     counted_time_neg[row] = true;
                     record_omitted_row_reason(&mut accounting, false, false, true);
@@ -176,7 +177,27 @@ fn extract_survival_table_cohorts_with_accounting(
                 record_omitted_row_reason(&mut accounting, false, true, false);
                 continue;
             };
-            if let Some(status) = parse_survival_status_with_policy(st, eff_ev, eff_cens, treat_other_as)? {
+            let parsed_status = if use_default_policy {
+                let ev = table.event_code as f64;
+                let cens = table.censored_code as f64;
+                if !st.is_finite() {
+                    return Err(StatsError::InvalidParameter { name: "survival_status", value: st });
+                }
+                if !ev.is_finite() || !cens.is_finite() || (ev - cens).abs() <= 1e-12 {
+                    return Err(StatsError::InvalidParameter { name: "survival_status_codes", value: ev });
+                }
+                let tol = 1e-12 * (1.0 + ev.abs().max(cens.abs()));
+                if (st - ev).abs() <= tol {
+                    Some(curvebook_doc::SurvivalStatus::Event)
+                } else if (st - cens).abs() <= tol {
+                    Some(curvebook_doc::SurvivalStatus::Censored)
+                } else {
+                    return Err(StatsError::InvalidParameter { name: "survival_status", value: st });
+                }
+            } else {
+                parse_survival_status_with_policy(st, event_code, censored_code, treat_other_as)?
+            };
+            if let Some(status) = parsed_status {
                 obs.push(SurvivalObservation { row, time: t, status });
             } else {
                 record_omitted_row_reason(&mut accounting, false, false, true);
@@ -224,7 +245,9 @@ fn extract_survival_table_cohorts_with_accounting(
         }
     }
     let negative_time_rows = counted_time_neg.into_iter().filter(|&v| v).count();
-    Ok(SurvivalTableExtraction { cohorts: list, accounting, ignored_non_numeric, negative_time_rows })
+    let negative_time_by_cohort: Vec<(String, usize)> =
+        indices.iter().zip(neg_by_cohort).filter_map(|(&c_idx, count)| (count > 0).then(|| (table.cohorts[c_idx].title.clone(), count))).collect();
+    Ok(SurvivalTableExtraction { cohorts: list, accounting, ignored_non_numeric, negative_time_rows, negative_time_by_cohort })
 }
 
 fn mv_km_spec<'a>(selected: &'a [usize], surv_spec: &'a SurvivalAnalysisSpec) -> Result<MvKmSpec<'a>, StatsError> {
@@ -294,7 +317,8 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
         } => {
             type TaggedKmCohort = (usize, String, Vec<SurvivalObservation>, Option<(usize, String)>);
             let mut resolved_kind = None;
-            let (mut cohorts, mut accounting, ignored_non_numeric, multi_status, negative_time_rows) = match &sheet.archetype {
+            let (mut cohorts, mut accounting, ignored_non_numeric, multi_status, negative_time_rows, negative_time_by_cohort) = match &sheet.archetype
+            {
                 TableArchetype::Survival(table) => {
                     let indices = try_resolve_selected_indices(&spec.selected_data_sets, table.cohorts.len())?;
                     if indices.is_empty() {
@@ -302,7 +326,7 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
                     }
                     let ext = extract_survival_table_cohorts_with_accounting(table, &indices, *event_code, *censored_code, *treat_other_as)?;
                     let tagged: Vec<TaggedKmCohort> = ext.cohorts.into_iter().map(|(i, l, o)| (i, l, o, None)).collect();
-                    (tagged, ext.accounting, ext.ignored_non_numeric, false, ext.negative_time_rows)
+                    (tagged, ext.accounting, ext.ignored_non_numeric, false, ext.negative_time_rows, ext.negative_time_by_cohort)
                 }
                 TableArchetype::MultipleVariables(mv) => {
                     let mv_ext = extract_mv_km_cohorts(mv, &mv_km_spec(&spec.selected_data_sets, surv_spec)?)?;
@@ -317,7 +341,14 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
                     }
                     let tagged: Vec<TaggedKmCohort> =
                         mv_ext.cohorts.into_iter().zip(mv_ext.endpoint_tags).map(|((i, l, o), ep)| (i, l, o, ep)).collect();
-                    (tagged, mv_ext.accounting, mv_ext.ignored_non_numeric, mv_ext.multi_status, mv_ext.negative_time_rows)
+                    (
+                        tagged,
+                        mv_ext.accounting,
+                        mv_ext.ignored_non_numeric,
+                        mv_ext.multi_status,
+                        mv_ext.negative_time_rows,
+                        mv_ext.negative_time_by_cohort,
+                    )
                 }
                 other => {
                     return Err(StatsError::IncompatibleTable { analysis: "Kaplan-Meier survival", actual: other.kind() });
@@ -532,6 +563,7 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             append_survival_time_notes(
                 &mut out,
                 negative_time_rows,
+                &negative_time_by_cohort,
                 cohort_obs.iter().flatten().any(|o| o.time == 0.0 && o.status == curvebook_doc::SurvivalStatus::Event),
             );
             append_listwise_filtered_checklist_and_footnote(&mut out, "Kaplan-Meier survival", omitted_rows, total_kept);
@@ -631,7 +663,7 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             accounting.censored = Some(cox.n_subjects.saturating_sub(cox.n_events));
             let omitted_rows = accounting.rows_omitted();
             out.observation_accounting = Some(accounting);
-            append_survival_time_notes(&mut out, extraction.negative_time_rows, extraction.subjects.iter().any(|s| s.time == 0.0 && s.event));
+            append_survival_time_notes(&mut out, extraction.negative_time_rows, &[], extraction.subjects.iter().any(|s| s.time == 0.0 && s.event));
             append_listwise_filtered_checklist_and_footnote(&mut out, "Cox proportional hazards", omitted_rows, extraction.subjects.len());
             append_ignored_text_checklist_and_footnote(&mut out, "Cox proportional hazards", &extraction.ignored_non_numeric);
             let cox_times: Vec<f64> = extraction.subjects.iter().map(|s| s.time).collect();
@@ -670,10 +702,24 @@ fn validate_km_multiplicity_targets(indices: &[usize], multiplicity: &curvebook_
     }
 }
 
-fn append_survival_time_notes(out: &mut ResultSheet, negative_time_rows: usize, has_zero_time_event: bool) {
+fn append_survival_time_notes(
+    out: &mut ResultSheet,
+    negative_time_rows: usize,
+    negative_time_by_cohort: &[(String, usize)],
+    has_zero_time_event: bool,
+) {
     if negative_time_rows > 0 {
+        let per_group = if negative_time_by_cohort.is_empty() {
+            String::new()
+        } else {
+            let parts: Vec<String> = negative_time_by_cohort
+                .iter()
+                .map(|(name, count)| format!("{}: {count}", if name.trim().is_empty() { "(untitled)" } else { name.as_str() }))
+                .collect();
+            format!(" Per group: {}.", parts.join(", "))
+        };
         let msg = format!(
-            "{negative_time_rows} row(s) with impossible negative survival time (t < 0) were omitted before fitting; only rows with t >= 0 were analyzed."
+            "{negative_time_rows} row(s) with impossible negative survival time (t < 0) were omitted before fitting because impossible values are invalid input; only rows with t >= 0 were analyzed.{per_group}"
         );
         out.checklist.push(checklist_item(
             "Invalid negative survival times",

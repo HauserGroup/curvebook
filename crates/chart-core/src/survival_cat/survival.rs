@@ -162,7 +162,7 @@ pub(super) fn compile_survival(
             draw_single_km_cohort(scene, cohort, &x_axis, &y_axis, cohort_scale, step_dash, legacy_v1);
             if draw_excluded && !cohort.excluded_times.is_empty() {
                 for &t in &cohort.excluded_times {
-                    if !t.is_finite() {
+                    if !t.is_finite() || t < 0.0 {
                         continue;
                     }
                     let y_val = transform_km_value(eval_km_at(&cohort.steps, t, cohort.staircase), cohort.display_metric, cohort_scale);
