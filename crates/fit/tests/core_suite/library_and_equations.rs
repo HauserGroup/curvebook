@@ -1000,3 +1000,125 @@ fn all_builtin_equations_reject_empty_and_truncated_param_or_grad_slices_without
         }
     }
 }
+
+#[test]
+fn one_site_fit_ki_emits_back_transformed_ki_asymmetric_ci_open_bounds_and_constant_guards() {
+    use curvebook_doc::{CiBound, ParameterRule, ParameterScope};
+    use curvebook_fit::{FitError, HookContext, SolverConfig, fit_nonlinear, get_builtin_model};
+    use curvebook_testkit::assert_approx_eq;
+
+    // D1 oracle: Cheng & Prusoff (1973); Christopoulos (1998); Motulsky & Christopoulos (2004).
+    let (hot_conc, hot_kd, true_log_ki) = (2.5_f64, 1.25_f64, -8.3_f64);
+    let shift = (1.0 + hot_conc / hot_kd).log10();
+    let xs: Vec<f64> = (-11..=-5).map(|i| i as f64).collect();
+    let ys: Vec<f64> = xs
+        .iter()
+        .enumerate()
+        .map(|(i, &x)| 10.0 + 90.0 / (1.0 + 10_f64.powf(x - (true_log_ki + shift))) + if i % 2 == 0 { 0.4 } else { -0.4 })
+        .collect();
+    let m1 = get_builtin_model("one_site_fit_ki").unwrap();
+    let const_rule = |name: &str, v: f64| ParameterRule {
+        name: name.to_owned(),
+        scope: ParameterScope::Constant(v),
+        lower_bound: None,
+        upper_bound: None,
+        initial_override: None,
+    };
+    let rules = vec![const_rule("HotConc_nM", hot_conc), const_rule("HotKd_nM", hot_kd)];
+    let cfg = SolverConfig { parameter_rules: rules.clone(), ..SolverConfig::default() };
+    let fit = fit_nonlinear(m1.as_ref(), &[series_xy(0, "OneSite", &xs, &ys)], &HookContext::default(), &cfg).unwrap();
+    let log_ki_p = fit.parameters.iter().find(|p| p.name == "LogKi" && p.dataset_index == Some(0)).unwrap();
+    let (CiBound::Finite(l_log), CiBound::Finite(u_log)) = (log_ki_p.ci_lower, log_ki_p.ci_upper) else {
+        panic!("expected finite LogKi CI, got ({:?}, {:?})", log_ki_p.ci_lower, log_ki_p.ci_upper);
+    };
+    let ki = fit.derived_scalars[0].iter().find(|d| d.name == "Ki").expect("derived Ki scalar");
+    assert_approx_eq(ki.value, 10_f64.powf(log_ki_p.estimate), 1e-12, 1e-30, "Ki == 10^LogKi");
+    assert_approx_eq(ki.ci_lower.unwrap(), 10_f64.powf(l_log), 1e-12, 1e-30, "Ki lower == 10^L");
+    assert_approx_eq(ki.ci_upper.unwrap(), 10_f64.powf(u_log), 1e-12, 1e-30, "Ki upper == 10^U");
+    let log_ic50 = fit.derived_scalars[0].iter().find(|d| d.name == "LogIC50").expect("derived LogIC50");
+    assert_approx_eq(log_ic50.value, log_ki_p.estimate + shift, 1e-12, 1e-12, "Cheng-Prusoff LogIC50");
+    assert!(fit.derived_scalars[0].iter().any(|d| d.name == "Span"));
+
+    // Extreme exponents |LogKi| > 300 must omit Ki instead of emitting 0.0 or Inf.
+    assert!(m1.derived_transforms(&[100.0, 10.0, -301.0, hot_conc, hot_kd]).iter().all(|d| d.name != "Ki"));
+    assert!(m1.derived_transforms(&[100.0, 10.0, 301.0, hot_conc, hot_kd]).iter().all(|d| d.name != "Ki"));
+
+    // Non-positive assay constants fail with typed FitError::InvalidConstant; NaN fails typed validation.
+    for (cname, bad_val) in [("HotConc_nM", 0.0), ("HotConc_nM", -1.0), ("HotKd_nM", 0.0), ("HotKd_nM", -0.5)] {
+        let mut bad_rules = rules.clone();
+        bad_rules.retain(|r| r.name != cname);
+        bad_rules.push(const_rule(cname, bad_val));
+        let bad_cfg = SolverConfig { parameter_rules: bad_rules, ..SolverConfig::default() };
+        let err = fit_nonlinear(m1.as_ref(), &[series_xy(0, "Bad", &xs, &ys)], &HookContext::default(), &bad_cfg).unwrap_err();
+        assert!(matches!(err, FitError::InvalidConstant { name, .. } if name == cname), "expected InvalidConstant({cname}), got {err:?}");
+    }
+    let nan_cfg =
+        SolverConfig { parameter_rules: vec![const_rule("HotConc_nM", hot_conc), const_rule("HotKd_nM", f64::NAN)], ..SolverConfig::default() };
+    assert!(matches!(
+        fit_nonlinear(m1.as_ref(), &[series_xy(0, "NanKd", &xs, &ys)], &HookContext::default(), &nan_cfg),
+        Err(FitError::InvalidConstant { .. } | FitError::InvalidParameter { .. })
+    ));
+
+    // F10: Omitting or leaving a mandatory assay constant free must fail typed layout validation.
+    let err_missing = fit_nonlinear(m1.as_ref(), &[series_xy(0, "MissingConst", &xs, &ys)], &HookContext::default(), &SolverConfig::default());
+    assert!(err_missing.is_err(), "one_site_fit_ki must reject omitted HotConc_nM/HotKd_nM");
+    let m2 = get_builtin_model("two_sites_fit_ki").unwrap();
+    let err_m2_missing = fit_nonlinear(m2.as_ref(), &[series_xy(0, "MissingConst2", &xs, &ys)], &HookContext::default(), &SolverConfig::default());
+    assert!(err_m2_missing.is_err(), "two_sites_fit_ki must reject omitted HotNM/HotKdNMHi/HotKdNMLo");
+
+    // F12: Open profile-likelihood endpoint propagates CiBound::Open AND exact 10^bound on DerivedScalar
+    // and in the formatted `nonlinear_derived` ResultSheet cell.
+    let xs_open = [-10.0, -9.0, -8.0, -7.0];
+    let ys_open = [99.0, 96.0, 90.0, 82.0];
+    let open_cfg = SolverConfig { parameter_rules: rules.clone(), compute_profile_ci: true, ..SolverConfig::default() };
+    let res_open = fit_nonlinear(m1.as_ref(), &[series_xy(0, "Open", &xs_open, &ys_open)], &HookContext::default(), &open_cfg).unwrap();
+    let log_ki_open = res_open.parameters.iter().find(|p| p.name == "LogKi" && p.dataset_index == Some(0)).unwrap();
+    assert!(
+        matches!(
+            (log_ki_open.ci_lower, log_ki_open.ci_upper),
+            (CiBound::Open, CiBound::Finite(_)) | (CiBound::Finite(_), CiBound::Open) | (CiBound::Open, CiBound::Open)
+        ),
+        "expected an open profile-likelihood LogKi endpoint, got ({:?}, {:?})",
+        log_ki_open.ci_lower,
+        log_ki_open.ci_upper
+    );
+    let ki_open = res_open.derived_scalars[0].iter().find(|d| d.name == "Ki").expect("derived Ki scalar");
+    assert_eq!(ki_open.ci_lower_open, log_ki_open.ci_lower == CiBound::Open);
+    assert_eq!(ki_open.ci_upper_open, log_ki_open.ci_upper == CiBound::Open);
+    if let CiBound::Finite(b) = log_ki_open.ci_lower {
+        assert_approx_eq(ki_open.ci_lower.expect("finite lower Ki"), 10_f64.powf(b), 1e-12, 1e-30, "Ki open-ray lower");
+    }
+    if let CiBound::Finite(b) = log_ki_open.ci_upper {
+        assert_approx_eq(ki_open.ci_upper.expect("finite upper Ki"), 10_f64.powf(b), 1e-12, 1e-30, "Ki open-ray upper");
+    }
+    let sh_open = crate::common::xy_sheet_single("ki-open-sh", "OpenKi", "Binding", &xs_open, &ys_open);
+    let mut nl_open = curvebook_doc::NonlinearFitSpec::new("one_site_fit_ki");
+    nl_open.parameter_rules = rules.clone();
+    nl_open.profile_likelihood_ci = true;
+    let rs_open = crate::common::exec_nl(&sh_open, nl_open);
+    let dtab = rs_open.tabs.iter().find(|t| t.id == "nonlinear_derived").expect("nonlinear_derived tab");
+    let ki_ridx = dtab.row_labels.iter().position(|l| l == "Ki").expect("Ki row in nonlinear_derived");
+    let ci_col = dtab.column_headers.iter().position(|h| h.contains("Confidence Interval")).expect("CI column");
+    let curvebook_doc::ResultCell::ConfidenceInterval { lower, upper } = dtab.rows[ki_ridx][ci_col] else {
+        panic!("expected ConfidenceInterval cell, got {:?}", dtab.rows[ki_ridx][ci_col]);
+    };
+    assert_eq!(lower == CiBound::Open, log_ki_open.ci_lower == CiBound::Open);
+    assert_eq!(upper == CiBound::Open, log_ki_open.ci_upper == CiBound::Open);
+
+    // F14: Extreme |LogKi| > 300 in executed ResultSheet emits omission footnote & Warn checklist item.
+    let xs_ext: Vec<f64> = (-310..=-304).map(|i| i as f64).collect();
+    let ys_ext: Vec<f64> = xs_ext
+        .iter()
+        .enumerate()
+        .map(|(i, &x)| 10.0 + 90.0 / (1.0 + 10_f64.powf(x - (-307.0 + shift))) + if i % 2 == 0 { 0.3 } else { -0.3 })
+        .collect();
+    let sh_ext = crate::common::xy_sheet_single("ki-ext-sh", "ExtremeKi", "Binding", &xs_ext, &ys_ext);
+    let mut nl_ext = curvebook_doc::NonlinearFitSpec::new("one_site_fit_ki");
+    nl_ext.parameter_rules = rules;
+    let rs_ext = crate::common::exec_nl(&sh_ext, nl_ext);
+    assert!(
+        rs_ext.checklist.iter().any(|c| c.assumption == "Natural-scale Ki back-transformation" && c.status == curvebook_doc::ChecklistStatus::Warn),
+        "expected Warn checklist disclosing omitted Ki when |LogKi| > 300, got {:?}",
+        rs_ext.checklist
+    );
+}

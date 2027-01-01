@@ -398,6 +398,7 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
         FitError::InsufficientNumericColumns { required: 2, actual: 1 },
         FitError::UnknownEquation { id: String::from("bad_eq") },
         FitError::InvalidParameter { name: "top", reason: String::from("nan") },
+        FitError::InvalidConstant { name: "HotKd_nM", reason: String::from("must be > 0") },
         FitError::IncompatibleTable { kind: TableKind::Column },
         FitError::ImpossibleWeights { reason: String::from("y=0") },
         FitError::RequiresRawReplicates { analysis: "Deming regression" },
@@ -422,6 +423,7 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
             FitError::EmptyInput | FitError::InsufficientData { .. } | FitError::InsufficientNumericColumns { .. } => ErrorCode::InsufficientData,
             FitError::UnknownEquation { .. } | FitError::HookResolutionError { .. } => ErrorCode::NotFound,
             FitError::InvalidParameter { .. }
+            | FitError::InvalidConstant { .. }
             | FitError::IncompatibleTable { .. }
             | FitError::ImpossibleWeights { .. }
             | FitError::RequiresRawReplicates { .. }

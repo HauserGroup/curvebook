@@ -11,7 +11,9 @@ use curvebook_doc::{
 };
 use curvebook_math::PValueFormat;
 
-use super::{UNDEFINED_R_SQUARED_NOTE, ci_bounds_cell, collect_boundary_hits, format_percent_label, summarize_active_constraints};
+use super::{
+    UNDEFINED_R_SQUARED_NOTE, ci_bounds_cell, collect_boundary_hits, derived_scalar_ci_cell, format_percent_label, summarize_active_constraints,
+};
 use crate::diagnostics::{BatesWattsCurvature, HomoscedasticityResult, NormalityTestResult, RunsTestResult, format_curvature_cell};
 use crate::solver::{FitFlagOutcome, FittedDatasetResult, FittedParameterSummary, NonlinearFitResult, PoissonNonlinearGof};
 use curvebook_fit_models::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
@@ -524,8 +526,43 @@ pub(super) fn append_nonlinear_derived_tab(
     show_se: bool,
     is_robust: bool,
 ) {
-    // Emit a companion derived-values tab surfacing computed `DerivedScalar` SE & CI (`FT-7`).
     let has_derived = fit.derived_scalars.iter().any(|list| list.iter().any(|d| d.value.is_finite()));
+    let mut omitted_ki_notes = Vec::new();
+    if matches!(fit.equation_id.as_str(), "one_site_fit_ki" | "two_sites_fit_ki") {
+        let log_names: &[&str] = if fit.equation_id == "one_site_fit_ki" { &["LogKi"] } else { &["LogKiHi", "LogKiLo"] };
+        for ds_res in &fit.datasets {
+            if !ds_res.is_converged_or_ambiguous() {
+                continue;
+            }
+            for p in &fit.parameters {
+                if p.dataset_index == Some(ds_res.data_set_index)
+                    && log_names.contains(&p.name.as_str())
+                    && p.estimate.is_finite()
+                    && p.estimate.abs() > 300.0
+                {
+                    let ds_lbl = ds_names.get(&ds_res.data_set_index).cloned().unwrap_or_else(|| format!("DS{}", ds_res.data_set_index + 1));
+                    let ki_name = p.name.trim_start_matches("Log");
+                    omitted_ki_notes.push(format!("{ds_lbl} {ki_name} ({} = {:.3})", p.name, p.estimate));
+                }
+            }
+        }
+    }
+    if !omitted_ki_notes.is_empty() {
+        let msg = format!(
+            "Natural-scale Ki was omitted because |LogKi| exceeded 300 (would overflow or underflow IEEE-754 f64): {}.",
+            omitted_ki_notes.join(", ")
+        );
+        if let Some(ptab) = result.tabs.iter_mut().find(|t| t.id == "nonlinear_parameters") {
+            ptab.footnotes.push(msg.clone());
+        }
+        result.checklist.push(curvebook_doc::ChecklistItem {
+            assumption: String::from("Natural-scale Ki back-transformation"),
+            status: curvebook_doc::ChecklistStatus::Warn,
+            diagnostic_metric: Some(format!("{} omitted", omitted_ki_notes.len())),
+            explanation: msg,
+            remediation: None,
+        });
+    }
     if !has_derived {
         return;
     }
@@ -573,17 +610,10 @@ pub(super) fn append_nonlinear_derived_tab(
             }
         }
     }
+    if !omitted_ki_notes.is_empty() {
+        dtab.push_footnote(format!("Natural-scale Ki was omitted for extreme exponents (|LogKi| > 300): {}.", omitted_ki_notes.join(", ")));
+    }
     result.tabs.push(dtab.build());
-}
-
-pub(super) fn derived_scalar_ci_cell(d: &curvebook_fit_models::types::DerivedScalar, ci_unavail: bool) -> ResultCell {
-    if ci_unavail {
-        return ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable);
-    }
-    match (d.ci_lower.filter(|v| v.is_finite()), d.ci_upper.filter(|v| v.is_finite())) {
-        (Some(lo), Some(hi)) if lo < hi => ci_bounds_cell(CiBound::Finite(lo), CiBound::Finite(hi)),
-        _ => ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable),
-    }
 }
 
 /// Fill the nonlinear result tabs and checklist. Checklist thresholds are heuristics, not

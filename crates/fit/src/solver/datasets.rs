@@ -602,6 +602,7 @@ fn classify_recoverable_dataset_error(err: &FitError) -> Option<(FitStatus, Stri
         }
         FitError::UnknownEquation { .. }
         | FitError::InvalidParameter { .. }
+        | FitError::InvalidConstant { .. }
         | FitError::IncompatibleTable { .. }
         | FitError::RequiresRawReplicates { .. }
         | FitError::UnsupportedSubcolumnMode { .. }

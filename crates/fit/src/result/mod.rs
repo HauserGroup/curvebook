@@ -308,3 +308,16 @@ pub(super) fn collect_boundary_hits(fit: &NonlinearFitResult) -> Vec<BoundaryHit
     }
     hits
 }
+
+pub(super) fn derived_scalar_ci_cell(d: &curvebook_fit_models::types::DerivedScalar, ci_unavail: bool) -> ResultCell {
+    if ci_unavail {
+        return ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable);
+    }
+    let lo = if d.ci_lower_open { CiBound::Open } else { d.ci_lower.filter(|v| v.is_finite()).map_or(CiBound::Unavailable, CiBound::Finite) };
+    let hi = if d.ci_upper_open { CiBound::Open } else { d.ci_upper.filter(|v| v.is_finite()).map_or(CiBound::Unavailable, CiBound::Finite) };
+    if matches!((lo, hi), (CiBound::Finite(l), CiBound::Finite(u)) if l >= u) {
+        ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable)
+    } else {
+        ci_bounds_cell(lo, hi)
+    }
+}

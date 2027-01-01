@@ -560,6 +560,12 @@ impl From<FitError> for EngineError {
                 false,
             ),
             FitError::InvalidParameter { name, reason } => (ErrorCode::BadInput, Some(json!({ "name": name, "reason": reason })), None, false),
+            FitError::InvalidConstant { name, reason } => (
+                ErrorCode::BadInput,
+                Some(json!({ "constant": name, "reason": reason })),
+                Some("Provide a strictly positive finite assay constant value."),
+                false,
+            ),
             FitError::IncompatibleTable { kind } => (
                 ErrorCode::BadInput,
                 Some(json!({ "kind": format!("{kind:?}") })),

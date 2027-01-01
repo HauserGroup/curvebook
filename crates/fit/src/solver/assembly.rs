@@ -214,6 +214,34 @@ fn compute_derived_scalar_grads(ctx: &DerivedEvalCtx<'_>, scalars: &[DerivedScal
     (grads, grad_valid)
 }
 
+fn open_ray_monotone_direction(param_name: &str, derived_name: &str, p_lo: CiBound, p_hi: CiBound) -> Option<bool> {
+    let p_lower = param_name.to_ascii_lowercase();
+    let d_lower = derived_name.to_ascii_lowercase();
+    let is_log_to_linear = (p_lower == "logki" && d_lower == "ki")
+        || (p_lower == "logkihi" && d_lower == "kihi")
+        || (p_lower == "logkilo" && d_lower == "kilo")
+        || (p_lower == "logec50" && d_lower == "ec50")
+        || (p_lower == "logic50" && d_lower == "ic50")
+        || (p_lower.starts_with("logec50") && d_lower == p_lower.trim_start_matches("log"))
+        || (p_lower.starts_with("logic50") && d_lower == p_lower.trim_start_matches("log"))
+        || (p_lower.starts_with("logki") && d_lower.starts_with("logic50"));
+    if is_log_to_linear {
+        return Some(true);
+    }
+    if p_lower == "pkb" && d_lower == "kb" {
+        return Some(false);
+    }
+    // Reciprocal decay transforms (HalfLife / Tau = c / K) are strictly decreasing only on the
+    // strictly positive ray; open lower rays can cross the K = 0 pole.
+    if matches!(p_lower.as_str(), "k" | "koff" | "kfast" | "kslow" | "kobs") && matches!(d_lower.as_str(), "halflife" | "tau") {
+        return match (p_lo, p_hi) {
+            (CiBound::Finite(lo), CiBound::Open) if lo.is_finite() && lo > 0.0 => Some(false),
+            _ => None,
+        };
+    }
+    None
+}
+
 fn propagate_single_param_derived_ci(ctx: &DerivedEvalCtx<'_>, sc: &mut DerivedScalar, slot: usize, grad_s: f64, cfg: &DatasetAssemblyConfig<'_>) {
     let se_s = cfg.cov.standard_errors.get(slot).copied().unwrap_or(f64::NAN);
     if se_s.is_finite() && se_s > 0.0 {
@@ -225,12 +253,6 @@ fn propagate_single_param_derived_ci(ctx: &DerivedEvalCtx<'_>, sc: &mut DerivedS
     let Some(param) = cfg.parameters.get(slot) else {
         return;
     };
-    let (CiBound::Finite(p_lo), CiBound::Finite(p_hi)) = (param.ci_lower, param.ci_upper) else {
-        return;
-    };
-    if !p_lo.is_finite() || !p_hi.is_finite() || p_lo > p_hi {
-        return;
-    }
     let Some(&base_val) = ctx.theta.get(slot) else {
         return;
     };
@@ -243,28 +265,94 @@ fn propagate_single_param_derived_ci(ctx: &DerivedEvalCtx<'_>, sc: &mut DerivedS
         *work_theta.get_mut(slot)? = base_val;
         lookup_finite_scalar(&list, &sc.name)
     };
-    // Verify strict monotonicity across [p_lo, p_hi] so singularities (e.g. K crossing 0) suppress CI.
-    let mut sample_xs = [p_lo, p_lo + 0.25 * (p_hi - p_lo), 0.5 * (p_lo + p_hi), p_lo + 0.75 * (p_hi - p_lo), p_hi];
-    sample_xs.sort_unstable_by(f64::total_cmp);
-    let mut sample_ys = [0.0_f64; 5];
-    for (dst, &sx) in sample_ys.iter_mut().zip(sample_xs.iter()) {
-        let Some(sy) = eval_at(sx) else {
-            return;
-        };
-        *dst = sy;
-    }
-    let [y0, _, _, _, y4] = sample_ys;
-    let monotone = if grad_s > 0.0 {
-        sample_ys.windows(2).all(|w| matches!(w, [a, b] if b >= a)) && y4 >= y0
-    } else {
-        sample_ys.windows(2).all(|w| matches!(w, [a, b] if b <= a)) && y0 >= y4
-    };
-    if monotone {
-        let (lo_v, hi_v) = if grad_s > 0.0 { (y0, y4) } else { (y4, y0) };
-        if lo_v.is_finite() && hi_v.is_finite() && lo_v <= hi_v {
-            sc.ci_lower = Some(lo_v);
-            sc.ci_upper = Some(hi_v);
+    let (p_lo_bound, p_hi_bound) = (param.ci_lower, param.ci_upper);
+    match (p_lo_bound, p_hi_bound) {
+        (CiBound::Finite(p_lo), CiBound::Finite(p_hi)) if p_lo.is_finite() && p_hi.is_finite() && p_lo <= p_hi => {
+            // Verify strict monotonicity across [p_lo, p_hi] so singularities (e.g. K crossing 0) suppress CI.
+            let mut sample_xs = [p_lo, p_lo + 0.25 * (p_hi - p_lo), 0.5 * (p_lo + p_hi), p_lo + 0.75 * (p_hi - p_lo), p_hi];
+            sample_xs.sort_unstable_by(f64::total_cmp);
+            let mut sample_ys = [0.0_f64; 5];
+            for (dst, &sx) in sample_ys.iter_mut().zip(sample_xs.iter()) {
+                let Some(sy) = eval_at(sx) else {
+                    return;
+                };
+                *dst = sy;
+            }
+            let [y0, _, _, _, y4] = sample_ys;
+            let monotone = if grad_s > 0.0 {
+                sample_ys.windows(2).all(|w| matches!(w, [a, b] if b >= a)) && y4 >= y0
+            } else {
+                sample_ys.windows(2).all(|w| matches!(w, [a, b] if b <= a)) && y0 >= y4
+            };
+            if monotone {
+                let (lo_v, hi_v) = if grad_s > 0.0 { (y0, y4) } else { (y4, y0) };
+                if lo_v.is_finite() && hi_v.is_finite() && lo_v <= hi_v {
+                    sc.ci_lower = Some(lo_v);
+                    sc.ci_upper = Some(hi_v);
+                }
+            }
         }
+        (CiBound::Open, CiBound::Open) => {
+            if open_ray_monotone_direction(&param.name, &sc.name, p_lo_bound, p_hi_bound).is_some() {
+                sc.ci_lower_open = true;
+                sc.ci_upper_open = true;
+            }
+        }
+        (CiBound::Open, CiBound::Finite(p_hi)) if p_hi.is_finite() => {
+            let Some(increasing) = open_ray_monotone_direction(&param.name, &sc.name, p_lo_bound, p_hi_bound) else {
+                return;
+            };
+            let Some(base_y) = eval_at(base_val) else {
+                return;
+            };
+            let Some(end_y) = eval_at(p_hi) else {
+                return;
+            };
+            let mid_y = eval_at(0.5 * (base_val + p_hi));
+            let order_ok = if increasing {
+                end_y >= base_y && mid_y.is_some_and(|m| m >= base_y && end_y >= m)
+            } else {
+                end_y <= base_y && mid_y.is_some_and(|m| m <= base_y && end_y <= m)
+            };
+            if !order_ok && base_val <= p_hi {
+                return;
+            }
+            if increasing {
+                sc.ci_lower_open = true;
+                sc.ci_upper = Some(end_y);
+            } else {
+                sc.ci_lower = Some(end_y);
+                sc.ci_upper_open = true;
+            }
+        }
+        (CiBound::Finite(p_lo), CiBound::Open) if p_lo.is_finite() => {
+            let Some(increasing) = open_ray_monotone_direction(&param.name, &sc.name, p_lo_bound, p_hi_bound) else {
+                return;
+            };
+            let Some(base_y) = eval_at(base_val) else {
+                return;
+            };
+            let Some(end_y) = eval_at(p_lo) else {
+                return;
+            };
+            let mid_y = eval_at(0.5 * (p_lo + base_val));
+            let order_ok = if increasing {
+                end_y <= base_y && mid_y.is_some_and(|m| m >= end_y && base_y >= m)
+            } else {
+                end_y >= base_y && mid_y.is_some_and(|m| m <= end_y && base_y <= m)
+            };
+            if !order_ok && p_lo <= base_val {
+                return;
+            }
+            if increasing {
+                sc.ci_lower = Some(end_y);
+                sc.ci_upper_open = true;
+            } else {
+                sc.ci_lower_open = true;
+                sc.ci_upper = Some(end_y);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -717,4 +805,23 @@ pub(in crate::solver) fn assemble_dataset_results(
     }
 
     Ok(AssembledDatasets { ds_results, ds_raw_rss_scaled, derived_scalars, interpolated_x, interpolated_y })
+}
+
+#[cfg(test)]
+mod open_ray_monotone_tests {
+    use super::open_ray_monotone_direction;
+    use curvebook_doc::CiBound;
+
+    #[test]
+    fn open_ray_monotone_direction_allows_global_log_transforms_and_blocks_pole_crossings() {
+        assert_eq!(open_ray_monotone_direction("LogKi", "Ki", CiBound::Open, CiBound::Finite(-7.0)), Some(true));
+        assert_eq!(open_ray_monotone_direction("LogKiHi", "KiHi", CiBound::Finite(-8.0), CiBound::Open), Some(true));
+        assert_eq!(open_ray_monotone_direction("LogKiLo", "KiLo", CiBound::Open, CiBound::Open), Some(true));
+        assert_eq!(open_ray_monotone_direction("pKB", "KB", CiBound::Open, CiBound::Finite(9.0)), Some(false));
+        assert_eq!(open_ray_monotone_direction("K", "HalfLife", CiBound::Finite(0.1), CiBound::Open), Some(false));
+        // Crossing K = 0 pole must NOT propagate CiBound::Open.
+        assert_eq!(open_ray_monotone_direction("K", "HalfLife", CiBound::Open, CiBound::Finite(1.0)), None);
+        assert_eq!(open_ray_monotone_direction("K", "HalfLife", CiBound::Finite(0.0), CiBound::Open), None);
+        assert_eq!(open_ray_monotone_direction("K", "HalfLife", CiBound::Open, CiBound::Open), None);
+    }
 }

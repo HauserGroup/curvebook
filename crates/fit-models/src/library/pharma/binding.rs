@@ -5,12 +5,16 @@
 //! al. (1989), Swillens (1995), Wang (1995), Christopoulos & Kenakin (2002), Motulsky &
 //! Christopoulos (2004), and Hulme & Trevethick (2010).
 
+#[path = "binding_competition.rs"]
+mod binding_competition;
+
 use super::{estimate_positive_x_midpoint, positive_or_default, safe_pow10, shared_global_rule, sigmoid_from_log_x};
 use crate::library::{
     ModelMeta, ParametricModel, all_finite_params, assoc_koff_grad_factor, checked_eval_1d, data_x_min_max, data_y_min_max, estimate_x_at_ymid,
     ln_ratio, log10_1p, push_finite_scalar, safe_exp, safe_one_minus_exp,
 };
 use crate::types::{DataPoint, DerivedScalar, EquationCategory};
+use binding_competition::{eval_competition_mass_balance, tighten_competition_bracket};
 use curvebook_doc::ParameterRule;
 use curvebook_math::SafeClamp;
 
@@ -269,6 +273,13 @@ impl ParametricModel for CompetitionOneSiteKi {
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         vec![(None, None), (None, None), (None, None), (Some(0.0), None), (Some(1e-30), None)]
     }
+    fn mandatory_constant_params(&self) -> &[String] {
+        static REQUIRED: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| vec![String::from("HotConc_nM"), String::from("HotKd_nM")]);
+        &REQUIRED
+    }
+    fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
+        super::one_site_ki_derived(params)
+    }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         Some(format!(
             "Y = {} + \\frac{{{} - {}}}{{1 + 10^{{X - {} - \\log(1 + {} / {})}}}}",
@@ -311,6 +322,11 @@ impl ParametricModel for CompetitionTwoSiteKi {
         let (s2, _) = sigmoid_from_log_x(x0, log_ic50_lo, -1.0)?;
         let y = bottom + (top - bottom) * (f_hi * s1 + (1.0 - f_hi) * s2);
         y.is_finite().then_some(y)
+    }
+    fn mandatory_constant_params(&self) -> &[String] {
+        static REQUIRED: std::sync::LazyLock<Vec<String>> =
+            std::sync::LazyLock::new(|| vec![String::from("HotNM"), String::from("HotKdNMHi"), String::from("HotKdNMLo")]);
+        &REQUIRED
     }
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (ymin, ymax) = data_y_min_max(points);
@@ -931,53 +947,6 @@ pub(super) struct CompetitionDepletionState {
     pub(super) hot_nm: f64,
     pub(super) ki: f64,
     pub(super) i_tot: f64,
-}
-
-#[inline]
-fn eval_competition_mass_balance(r: f64, rt: f64, hot_nm: f64, kd: f64, i_tot: f64, ki: f64) -> (f64, f64) {
-    let d_d = kd + r;
-    let d_i = ki + r;
-    let p_d = r / d_d;
-    let q_d = kd / d_d;
-    let p_i = r / d_i;
-    let q_i = ki / d_i;
-    let g = (r - rt) + p_d * hot_nm + p_i * i_tot;
-    let gp = 1.0 + (hot_nm / d_d) * q_d + (i_tot / d_i) * q_i;
-    (g, gp)
-}
-
-fn tighten_competition_bracket(rt: f64, hot_nm: f64, kd: f64, i_tot: f64, ki: f64) -> (f64, f64) {
-    let mut lo = 0.0_f64;
-    let mut hi = rt;
-    let inv_lo = 1.0 + hot_nm / kd + i_tot / ki;
-    if inv_lo.is_finite() && inv_lo > 0.0 {
-        let cand_lo = (rt / inv_lo).min(rt);
-        if cand_lo > 0.0 {
-            let (g_lo, _) = eval_competition_mass_balance(cand_lo, rt, hot_nm, kd, i_tot, ki);
-            if g_lo.is_finite() {
-                if g_lo <= 0.0 {
-                    lo = cand_lo;
-                } else {
-                    hi = cand_lo;
-                }
-            }
-        }
-    }
-    let inv_hi = 1.0 + hot_nm / (kd + rt) + i_tot / (ki + rt);
-    if inv_hi.is_finite() && inv_hi > 0.0 {
-        let cand_hi = (rt / inv_hi).clamp_or_lo(lo, hi);
-        if cand_hi > lo && cand_hi < hi {
-            let (g_hi, _) = eval_competition_mass_balance(cand_hi, rt, hot_nm, kd, i_tot, ki);
-            if g_hi.is_finite() {
-                if g_hi >= 0.0 {
-                    hi = cand_hi;
-                } else {
-                    lo = cand_hi;
-                }
-            }
-        }
-    }
-    (lo, hi)
 }
 
 /// One-site competitive binding with depletion of both radioligand and unlabeled competitor (`X = log10[Competitor M]`).
