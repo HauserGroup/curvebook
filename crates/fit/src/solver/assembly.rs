@@ -96,6 +96,8 @@ pub(in crate::solver) struct DatasetAssemblyConfig<'a> {
     pub(in crate::solver) t_crit: f64,
     pub(in crate::solver) rsd: f64,
     pub(in crate::solver) ambiguous: bool,
+    pub(in crate::solver) curvature: Option<&'a crate::diagnostics::BatesWattsCurvature>,
+    pub(in crate::solver) relative_offset_orthogonality: Option<f64>,
     pub(in crate::solver) solver: &'a SolverConfig,
 }
 
@@ -705,6 +707,8 @@ pub(in crate::solver) fn assemble_dataset_results(
             weighted_sy_x: None,
             poisson_gof: None,
             centered_poly_eval: None,
+            curvature: (datasets.len() == 1).then(|| cfg.curvature.cloned()).flatten(),
+            relative_offset_orthogonality: (datasets.len() == 1).then_some(cfg.relative_offset_orthogonality).flatten(),
             curve_overlay,
         });
     }

@@ -47,6 +47,8 @@ struct FinalizedSolvedUnit {
     cov: CovarianceDiagnostics,
     theta: Vec<f64>,
     hougaard: Vec<f64>,
+    curvature: Option<crate::diagnostics::BatesWattsCurvature>,
+    relative_offset_orthogonality: Option<f64>,
     profile_cis: Vec<(CiBound, CiBound)>,
     identifiability: Assessment,
     exact_zero_var: bool,
@@ -148,6 +150,8 @@ fn finalize_solved_unit(ctx: &FinalizeSolvedUnitCtx<'_>, lm_out: &mut LmRunOutpu
             t_crit: unc.t_crit,
             rsd,
             ambiguous: unc.cov.ambiguous || unc.identifiability.fit.is_ambiguous(),
+            curvature: unc.curvature.as_ref(),
+            relative_offset_orthogonality: unc.relative_offset_orthogonality,
             solver: config,
         },
     )?;
@@ -175,6 +179,8 @@ fn finalize_solved_unit(ctx: &FinalizeSolvedUnitCtx<'_>, lm_out: &mut LmRunOutpu
         cov,
         theta,
         hougaard,
+        curvature: unc.curvature,
+        relative_offset_orthogonality: unc.relative_offset_orthogonality,
         profile_cis,
         identifiability: unc.identifiability,
         exact_zero_var: unc.exact_zero_var,
@@ -358,6 +364,8 @@ pub(in crate::solver) fn fit_single_or_shared(
         rout: rout_result,
         interpolated_x: assembled.interpolated_x,
         interpolated_y: assembled.interpolated_y,
+        curvature: finalized.curvature,
+        relative_offset_orthogonality: finalized.relative_offset_orthogonality,
         has_shared_parameters,
     })
 }
@@ -713,6 +721,8 @@ fn synthesize_failed_dataset_outcome(
         weighted_sy_x: None,
         poisson_gof: None,
         centered_poly_eval: None,
+        curvature: None,
+        relative_offset_orthogonality: None,
         sy_x: f64::NAN,
         rsdr: None,
         runs_test: None,
@@ -762,118 +772,10 @@ fn synthesize_failed_dataset_outcome(
     })
 }
 
-struct IndependentSolveBatch {
-    active_datasets: Option<Vec<DatasetSeries>>,
-    sub_fits: Vec<SingleDatasetOutcome>,
-    rout_result: Option<RoutDetectionResult>,
-    n_outliers_excluded: usize,
-}
+#[path = "datasets_batch.rs"]
+mod datasets_batch;
 
-fn solve_independent_batch(
-    model: &dyn ParametricModel,
-    datasets: &[DatasetSeries],
-    hooks: &HookContext,
-    config: &SolverConfig,
-    all_column_titles: &[f64],
-    budget: &SharedFitBudget,
-    cancelled: Option<&AtomicBool>,
-) -> Result<IndependentSolveBatch, FitError> {
-    check_fit_abort(cancelled)?;
-    budget.check_exceeded()?;
-    let outlier_handling = config.effective_outlier_handling();
-    let mut first_hard_err: Option<FitError> = None;
-    let mut any_non_hard = false;
-
-    let unit_ctx = DatasetUnitCtx { model, hooks, config, column_titles: Some(all_column_titles), cancelled };
-
-    if outlier_handling != OutlierHandling::None {
-        let pre = run_independent_rout_prefilter(
-            &unit_ctx,
-            datasets,
-            config.effective_rout_q_percent(),
-            outlier_handling == OutlierHandling::Eliminate,
-            budget,
-        )?;
-        let mut active = Vec::with_capacity(datasets.len());
-        let mut built = Vec::with_capacity(datasets.len());
-        for (d_idx, (ds, slot)) in datasets.iter().zip(pre.slots).enumerate() {
-            check_fit_abort(cancelled)?;
-            budget.check_exceeded()?;
-            match slot {
-                RoutSlotOutcome::Failed { outcome, hard_error } => {
-                    if let Some(err) = hard_error {
-                        first_hard_err.get_or_insert(err);
-                    } else {
-                        any_non_hard = true;
-                    }
-                    active.push(ds.clone());
-                    built.push(*outcome);
-                }
-                RoutSlotOutcome::Ready { cleaned, seed, n_outliers } => {
-                    let ds_rules = rules_for_dataset(&config.parameter_rules, cleaned.data_set_index);
-                    let mut sub = match solve_single_dataset_unit(&unit_ctx, &cleaned, d_idx, &ds_rules, Some(seed.as_slice())) {
-                        Ok(sub) => {
-                            budget.check_exceeded()?;
-                            check_fit_abort(cancelled)?;
-                            any_non_hard = true;
-                            sub
-                        }
-                        Err(err) => {
-                            budget.check_exceeded()?;
-                            check_fit_abort(cancelled)?;
-                            let Some((status, reason)) = classify_recoverable_dataset_error(&err) else {
-                                return Err(err);
-                            };
-                            first_hard_err.get_or_insert(err);
-                            synthesize_failed_dataset_outcome(&unit_ctx, &cleaned, d_idx, &ds_rules, status, reason)?
-                        }
-                    };
-                    sub.ds_result.n_outliers = n_outliers;
-                    active.push(cleaned);
-                    built.push(sub);
-                }
-            }
-        }
-        if !any_non_hard && let Some(err) = first_hard_err {
-            return Err(err);
-        }
-        return Ok(IndependentSolveBatch {
-            active_datasets: Some(active),
-            sub_fits: built,
-            rout_result: pre.rout,
-            n_outliers_excluded: pre.excluded,
-        });
-    }
-
-    let mut built = Vec::with_capacity(datasets.len());
-    for (d_idx, ds) in datasets.iter().enumerate() {
-        check_fit_abort(cancelled)?;
-        budget.check_exceeded()?;
-        let ds_rules = rules_for_dataset(&config.parameter_rules, ds.data_set_index);
-        let sub = match solve_single_dataset_unit(&unit_ctx, ds, d_idx, &ds_rules, None) {
-            Ok(sub) => {
-                budget.check_exceeded()?;
-                check_fit_abort(cancelled)?;
-                any_non_hard = true;
-                sub
-            }
-            Err(err) => {
-                budget.check_exceeded()?;
-                check_fit_abort(cancelled)?;
-                let Some((status, reason)) = classify_recoverable_dataset_error(&err) else {
-                    return Err(err);
-                };
-                first_hard_err.get_or_insert(err);
-                synthesize_failed_dataset_outcome(&unit_ctx, ds, d_idx, &ds_rules, status, reason)?
-            }
-        };
-        built.push(sub);
-    }
-    if !any_non_hard && let Some(err) = first_hard_err {
-        return Err(err);
-    }
-    Ok(IndependentSolveBatch { active_datasets: None, sub_fits: built, rout_result: None, n_outliers_excluded: 0 })
-}
+use datasets_batch::{IndependentSolveBatch, solve_independent_batch};
 
 struct IndependentCovBlock<'a> {
     global_theta: &'a mut [f64],
@@ -1236,6 +1138,8 @@ pub(in crate::solver) fn fit_independent_datasets(
         rout: rout_result,
         interpolated_x,
         interpolated_y,
+        curvature: None,
+        relative_offset_orthogonality: None,
         has_shared_parameters: false,
     })
 }

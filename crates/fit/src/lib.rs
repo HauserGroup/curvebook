@@ -58,13 +58,13 @@ pub use curvebook_fit_models::{
     format_number_sig_figs, format_polynomial_equation_tex, get_builtin_model, integrate_rk45, list_builtin_equations, nested_builtin_partners,
 };
 pub use diagnostics::{
-    AiccComparisonResult, CovarianceDiagnostics, ExtraSumOfSquaresResult, HomoscedasticityResult, InformationCriteria, LackOfFitResult,
-    LikelihoodRatioResult, NormalityTestResult, RoutDetectionResult, RoutPointAudit, RunsTestResult, anderson_darling_test,
-    anderson_darling_test_at_alpha, compare_models_aicc, compare_models_f_test, compare_models_lrt, compute_covariance_diagnostics,
-    compute_deviance_profile_likelihood_cis, compute_hougaard_skewness, compute_information_criteria, compute_profile_likelihood_cis, compute_rsdr,
-    dagostino_pearson_test, dagostino_pearson_test_at_alpha, homoscedasticity_spearman_test, lilliefors_ks_test, lilliefors_ks_test_at_alpha,
-    replicates_lack_of_fit, replicates_lack_of_fit_at_alpha, rout_detect_outliers, runs_test, runs_test_at_alpha, shapiro_wilk_test,
-    shapiro_wilk_test_at_alpha,
+    AiccComparisonResult, BatesWattsCurvature, CovarianceDiagnostics, ExtraSumOfSquaresResult, HomoscedasticityResult, InformationCriteria,
+    LackOfFitResult, LikelihoodRatioResult, NormalityTestResult, RoutDetectionResult, RoutPointAudit, RunsTestResult, anderson_darling_test,
+    anderson_darling_test_at_alpha, compare_models_aicc, compare_models_f_test, compare_models_lrt, compute_bates_watts_curvature,
+    compute_covariance_diagnostics, compute_deviance_profile_likelihood_cis, compute_hougaard_skewness, compute_information_criteria,
+    compute_profile_likelihood_cis, compute_relative_offset_orthogonality, compute_rsdr, dagostino_pearson_test, dagostino_pearson_test_at_alpha,
+    homoscedasticity_spearman_test, lilliefors_ks_test, lilliefors_ks_test_at_alpha, replicates_lack_of_fit, replicates_lack_of_fit_at_alpha,
+    rout_detect_outliers, runs_test, runs_test_at_alpha, shapiro_wilk_test, shapiro_wilk_test_at_alpha,
 };
 pub use distribution_plot::{ShadedDistributionSeries, TheoreticalDistributionPlot, evaluate_theoretical_distribution};
 pub use linear::{
