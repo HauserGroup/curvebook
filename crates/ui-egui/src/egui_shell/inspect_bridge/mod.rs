@@ -94,6 +94,8 @@ pub enum HybridModalSurface {
     EguiFindReplace,
     /// Native `egui` Navigator sheet delete confirmation modal (`FA-SEC16-04`).
     EguiNavDeleteConfirm,
+    /// Native `egui` MV formula overwrite confirmation modal (`EW-A06`).
+    EguiFormulaOverwriteConfirm,
     /// Native `egui` blocking progress modal overlay (`AUD-08-15`).
     EguiProgressModal,
 }
@@ -171,6 +173,7 @@ impl HybridCoexistenceArbiter {
             Some(crate::ActiveModalKind::ImportWizard) => HybridModalSurface::EguiImportWizard,
             Some(crate::ActiveModalKind::TransformModal) => HybridModalSurface::EguiTransformModal,
             Some(crate::ActiveModalKind::NavDeleteConfirm) => HybridModalSurface::EguiNavDeleteConfirm,
+            Some(crate::ActiveModalKind::FormulaOverwriteConfirm) => HybridModalSurface::EguiFormulaOverwriteConfirm,
             Some(crate::ActiveModalKind::ProgressModal) => HybridModalSurface::EguiProgressModal,
             Some(crate::ActiveModalKind::CanvasDialog) => classify_active_dialog_surface(app),
         };

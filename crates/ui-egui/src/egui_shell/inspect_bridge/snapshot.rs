@@ -130,6 +130,7 @@ const DIALOG_WIDGET_PREFIXES: &[&str] = &[
     "fit.",
     "graph_type.",
     "nav.delete_confirm.",
+    "mv.overwrite_confirm.",
     "unsaved.",
     "prefs.",
     "find.",
@@ -210,7 +211,13 @@ fn resolve_dialog_target_sheet_id(app: &UiApp) -> Option<String> {
         ActiveDialog::PageLayoutComposer { layout_sheet_id } | ActiveDialog::EqualizeScaling { layout_sheet_id } => Some(layout_sheet_id),
         ActiveDialog::CreateGraph { source_sheet_id } | ActiveDialog::RandomSampleRows { source_sheet_id } => source_sheet_id.as_ref(),
         ActiveDialog::Print { sheet_id } => sheet_id.as_ref(),
-        _ => app.egui_views.leading_dock.delete_confirm.as_ref().map(|d| &d.sheet_id),
+        _ => app
+            .egui_views
+            .leading_dock
+            .delete_confirm
+            .as_ref()
+            .map(|d| &d.sheet_id)
+            .or_else(|| app.egui_views.trailing_studio.mv.overwrite_confirm.as_ref().map(|d| &d.sheet_id)),
     };
     sheet_id.map(|s| s.as_str().to_owned())
 }
@@ -235,6 +242,7 @@ fn resolve_dialog_slug(app: &UiApp, decision: &HybridCoexistenceDecision, dialog
         HybridModalSurface::EguiFindReplace => String::from("find_replace"),
         HybridModalSurface::EguiManageVariables => String::from("manage_variables"),
         HybridModalSurface::EguiNavDeleteConfirm => String::from("nav_delete_confirm"),
+        HybridModalSurface::EguiFormulaOverwriteConfirm => String::from("mv_formula_overwrite_confirm"),
         HybridModalSurface::EguiProgressModal => String::from("progress_modal"),
         HybridModalSurface::EguiCommandPalette => String::from("command_palette"),
         _ if app.canvas_dialogs.active_dialog != ActiveDialog::None => active_dialog_slug(&app.canvas_dialogs.active_dialog),
@@ -267,6 +275,7 @@ const FALLBACK_DIALOG_TITLES: &[(&str, &str)] = &[
     ("create_graph", "Create New Graph"),
     ("unsaved_changes", "Unsaved Changes"),
     ("nav_delete_confirm", "Delete Sheet"),
+    ("mv_formula_overwrite_confirm", "Overwrite Entered Data?"),
 ];
 
 fn fallback_dialog_title(app: &UiApp, dialog_kind: &str) -> String {
@@ -281,8 +290,8 @@ fn fallback_dialog_title(app: &UiApp, dialog_kind: &str) -> String {
 }
 
 pub(super) const BUTTON_ACTION_ALIASES: &[(&str, &[&str])] = &[
-    ("ok", &["modal.ok", "graph_type.apply", "import.commit", "transform.commit", "nav.delete_confirm.confirm"]),
-    ("cancel", &["modal.cancel", "nav.delete_confirm.cancel"]),
+    ("ok", &["modal.ok", "graph_type.apply", "import.commit", "transform.commit", "nav.delete_confirm.confirm", "mv.overwrite_confirm.create_new"]),
+    ("cancel", &["modal.cancel", "nav.delete_confirm.cancel", "mv.overwrite_confirm.cancel"]),
     ("apply", &["modal.apply"]),
     ("create", &["modal.create", "power.commit"]),
     ("next", &["modal.next"]),

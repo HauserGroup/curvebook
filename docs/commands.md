@@ -534,7 +534,7 @@ Registered commands: 154
 - **Menu:** `Insert/Calculated Variable`
 - **Summary:** Create or update a formula-driven variable column in a MultipleVariables table and evaluate it.
 - **Beginner note:** Add a computed column whose values update automatically from other variables via a formula.
-- **Parameters:** `col` (any), `formula*` (string), `sheet_id*` (string), `title` (string|null)
+- **Parameters:** `col` (any), `formula*` (string), `overwrite_entered` (boolean, default `false`), `sheet_id*` (string), `title` (string|null)
 
 ### `table.setCategoricalOrder` — Set Categorical Order
 

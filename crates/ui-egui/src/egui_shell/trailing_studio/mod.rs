@@ -19,6 +19,7 @@ mod graph_inspector;
 mod helpers;
 mod metadata_hooks;
 pub(in crate::egui_shell) mod mv_formula;
+pub(in crate::egui_shell) mod mv_formula_confirm;
 mod page_layout;
 mod results_interpret;
 mod study_design_panel;
@@ -46,6 +47,7 @@ pub(in crate::egui_shell) use graph_inspector::{
 };
 pub use metadata_hooks::collect_info_downstream_references;
 pub use mv_formula::{resolve_formula_operand_highlights, studio_formula_signature};
+pub use mv_formula_confirm::{FormulaOverwriteConfirmState, check_formula_overwrite_target, render_formula_overwrite_confirm_modal};
 pub use page_layout::arrange_layout_grid_items;
 pub use study_design_panel::StudyDesignStudioState;
 pub use table_selection::{build_set_display_decimals_payloads, format_data_sheet_structure_summary};
@@ -299,6 +301,10 @@ pub struct MvFormulaStudioState {
     pub synced_titles: Vec<String>,
     /// Title of the new calculated column that was just applied.
     pub added_title: Option<String>,
+    /// Last observed caret position (char offset) inside the studio formula editor.
+    pub formula_caret: Option<usize>,
+    /// Pending overwrite confirmation dialog when applying a formula to nonempty entered data (`EW-A06`).
+    pub overwrite_confirm: Option<FormulaOverwriteConfirmState>,
     eval_cache: Option<mv_formula::MvFormulaEvalCache>,
 }
 
@@ -323,6 +329,8 @@ impl Default for MvFormulaStudioState {
             saved_new_calc_draft: None,
             synced_titles: Vec::new(),
             added_title: None,
+            formula_caret: None,
+            overwrite_confirm: None,
             eval_cache: None,
         }
     }

@@ -61,6 +61,7 @@ pub enum ActiveModalKind {
     ImportWizard,
     TransformModal,
     NavDeleteConfirm,
+    FormulaOverwriteConfirm,
     ProgressModal,
     CanvasDialog,
 }

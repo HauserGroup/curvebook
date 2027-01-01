@@ -672,6 +672,14 @@ fn formula_draft_stays_with_its_variable_when_a_column_is_inserted() -> TestRes 
             driver.run_settled();
             click_studio_inspector(&mut driver, "inspector.mv.apply_formula")?;
             driver.run_settled();
+            if target.is_some() {
+                ensure(
+                    driver.state().views.trailing_studio.mv.overwrite_confirm.is_some(),
+                    format!("applying formula to nonempty entered column must prompt for confirmation; {chip}, insert at {at}"),
+                )?;
+                driver.click_widget_id("mv.overwrite_confirm.overwrite")?;
+                driver.run_settled();
+            }
             let after = titles(&driver);
             let calculated: Vec<&str> = after.iter().filter(|(_, calc)| *calc).map(|(title, _)| title.as_str()).collect();
             let case = format!("{chip}, insert at {at}: {after:?}");
@@ -691,5 +699,160 @@ fn formula_draft_stays_with_its_variable_when_a_column_is_inserted() -> TestRes 
             }
         }
     }
+    Ok(())
+}
+
+/// R39.4 (`EW-A06` + `EW-A07`): Rendered AccessKit test covering the overwrite confirmation modal
+/// (safe new-column-first default, Cancel, Create New, Overwrite + Undo, Formula Bar path, immediate
+/// empty/calculated path) and searchable variable/function insertion, rename, and syntax errors.
+#[test]
+fn formula_overwrite_confirm_and_searchable_insertion_workflow() -> TestRes {
+    use crate::studio_and_footer::click_studio_inspector;
+    use curvebook_doc::{CellCoord, CellValue, VariableSource};
+
+    let mut app = build_integrity_demo_app();
+    // Mark two cells in `Dose` (col 2) excluded (one with a note) to verify SP5.1 disclosure and Undo restoration.
+    exec(
+        &mut app,
+        "table.excludeCellsWithReason",
+        json!({ "sheet_id": "mv-demo", "row": 0, "col": 2, "reason_tag": "outlier", "note": "keep note" }),
+    )?;
+    exec(&mut app, "table.excludeCellsWithReason", json!({ "sheet_id": "mv-demo", "row": 1, "col": 2, "reason_tag": "technical" }))?;
+    let mut driver = make_commit_driver(app);
+    driver.run_settled();
+
+    // 1. EW-A06 via Trailing Studio: nonempty Entered column `Dose` (col 2) opens confirm modal.
+    click_studio_inspector(&mut driver, "inspector.mv.col.2")?;
+    click_studio_inspector(&mut driver, "inspector.mv.formula_input")?;
+    driver.type_text("[Response] * 2")?;
+    click_studio_inspector(&mut driver, "inspector.mv.apply_formula")?;
+    driver.run_settled();
+
+    let modal = driver.frame_meta().find_by_widget_id("dialog.mv_formula_overwrite_confirm").ok_or("missing overwrite confirm modal")?;
+    ensure(modal.role == "dialog" && !modal.label.trim().is_empty(), "overwrite modal must expose dialog role + label")?;
+    ensure(
+        driver.frame_meta().find_by_widget_id("mv.overwrite_confirm.create_new").is_some()
+            && driver.frame_meta().find_by_widget_id("mv.overwrite_confirm.overwrite").is_some()
+            && driver.frame_meta().find_by_widget_id("mv.overwrite_confirm.cancel").is_some(),
+        "overwrite modal must render Create New Calculated Column, Overwrite Column, and Cancel",
+    )?;
+    // Safe default `Create New Calculated Column` is active first / primary.
+    let create_new_btn = driver.frame_meta().find_by_widget_id("mv.overwrite_confirm.create_new").ok_or("missing create_new")?;
+    let overwrite_btn = driver.frame_meta().find_by_widget_id("mv.overwrite_confirm.overwrite").ok_or("missing overwrite")?;
+    ensure(create_new_btn.enabled && overwrite_btn.enabled, "modal action buttons must be enabled")?;
+    ensure(
+        driver.state().views.trailing_studio.mv.overwrite_confirm.as_ref().is_some_and(|c| c.excluded_cell_count == 2),
+        "overwrite confirm modal must record 2 excluded cells in Dose",
+    )?;
+    let ak_has_warning = driver.accesskit_tree().is_some_and(|tree| {
+        tree.nodes.iter().any(|(_, node)| {
+            node.label().is_some_and(|l| l.contains("2 exclusions in this column will be cleared."))
+                || node.value().is_some_and(|v| v.contains("2 exclusions in this column will be cleared."))
+        })
+    });
+    ensure(ak_has_warning, "overwrite confirm modal must disclose cleared exclusions count")?;
+
+    // 1a. Cancel dismisses modal, keeps draft intact, and leaves `Dose` untouched.
+    driver.click_widget_id("mv.overwrite_confirm.cancel")?;
+    driver.run_settled();
+    ensure(driver.state().views.trailing_studio.mv.overwrite_confirm.is_none(), "cancel must clear overwrite modal")?;
+    ensure(driver.state().views.trailing_studio.mv.formula_draft.contains("[Response]"), "cancel must keep formula draft intact")?;
+    {
+        let TableArchetype::MultipleVariables(mv) = &driver.state().app.session().document().data_sheets[0].archetype else {
+            return Err(String::from("expected MultipleVariables"));
+        };
+        ensure(mv.variables[2].source == VariableSource::Entered, "cancel must leave Dose as Entered")?;
+    }
+
+    // 1b. Create New Calculated Column appends a calculated column and leaves `Dose` untouched.
+    click_studio_inspector(&mut driver, "inspector.mv.apply_formula")?;
+    driver.run_settled();
+    driver.click_widget_id("mv.overwrite_confirm.create_new")?;
+    driver.run_settled();
+    {
+        let TableArchetype::MultipleVariables(mv) = &driver.state().app.session().document().data_sheets[0].archetype else {
+            return Err(String::from("expected MultipleVariables"));
+        };
+        ensure(mv.variables[2].source == VariableSource::Entered, "Create New must leave Dose intact")?;
+        ensure(
+            mv.variables.last().is_some_and(|v| matches!(v.source, VariableSource::Calculated { .. })),
+            "Create New must append a Calculated column",
+        )?;
+    }
+
+    // 1c. Overwrite Column replaces `Dose` in one undoable transaction; Undo restores cell + exclusion note.
+    click_studio_inspector(&mut driver, "inspector.mv.col.2")?;
+    click_studio_inspector(&mut driver, "inspector.mv.formula_input")?;
+    driver.press_key("a", KeyModifiers { ctrl: true, ..Default::default() })?;
+    driver.type_text("[Response] * 3")?;
+    click_studio_inspector(&mut driver, "inspector.mv.apply_formula")?;
+    driver.run_settled();
+    driver.click_widget_id("mv.overwrite_confirm.overwrite")?;
+    driver.run_settled();
+    {
+        let ds = &driver.state().app.session().document().data_sheets[0];
+        let TableArchetype::MultipleVariables(mv) = &ds.archetype else {
+            return Err(String::from("expected MV"));
+        };
+        ensure(matches!(mv.variables[2].source, VariableSource::Calculated { .. }), "Overwrite must convert Dose to Calculated")?;
+    }
+    exec(&mut driver.state_mut().app, "edit.undo", json!({}))?;
+    driver.run_settled();
+    {
+        let ds = &driver.state().app.session().document().data_sheets[0];
+        let TableArchetype::MultipleVariables(mv) = &ds.archetype else {
+            return Err(String::from("expected MV"));
+        };
+        ensure(mv.variables[2].source == VariableSource::Entered, "Undo must restore Dose as Entered")?;
+        ensure(mv.variables[2].cells[0].excluded, "Undo must restore excluded flag on Dose[0]")?;
+        ensure(matches!(mv.variables[2].cells[0].value, CellValue::Number(_)), "Undo must restore numeric value on Dose[0]")?;
+        ensure(ds.exclusion_note(CellCoord::new(0, 2, 0)).map(|n| n.note.as_str()) == Some("keep note"), "Undo must restore exclusion note")?;
+    }
+
+    // 1d. Formula Bar path also prompts instead of overwriting entered data immediately.
+    {
+        let app = &mut driver.state_mut().app;
+        let doc = app.session().document().clone();
+        let ds = &doc.data_sheets[0];
+        app.grid.formula_bar.open_for_column(ds, 2, Some(&doc));
+        app.grid.formula_bar.set_input("= [Response] + 1", None, &doc);
+    }
+    driver.state_mut().intents.push(UiIntent::CommitFormulaBar);
+    let _ = commit_shell_intents(&mut driver);
+    driver.run_settled();
+    ensure(
+        driver.state().views.trailing_studio.mv.overwrite_confirm.as_ref().is_some_and(|c| c.close_formula_bar_on_commit),
+        "formula bar commit on nonempty Entered col must open overwrite confirm modal",
+    )?;
+    driver.click_widget_id("mv.overwrite_confirm.cancel")?;
+    driver.run_settled();
+    ensure(driver.state().app.grid.formula_bar.active, "cancelling overwrite confirm must keep formula bar open")?;
+
+    // 2. EW-A07 separately verified: searchable variable list (with Col ref + role badge), function filter, caret insertion & syntax error.
+    click_studio_inspector(&mut driver, "inspector.mv.new_calc_col")?;
+    driver.state_mut().views.trailing_studio.mv.var_filter = String::from("Col C");
+    driver.run_settled();
+    let var_chip = driver.frame_meta().find_by_widget_id("inspector.mv.insert_var.2").ok_or("expected Col C (Dose) chip")?;
+    ensure(var_chip.label.contains("Col C") && var_chip.label.contains("[Dose]"), format!("expected Col C + [Dose] in label: {}", var_chip.label))?;
+    ensure(driver.frame_meta().find_by_widget_id("inspector.mv.insert_var.0").is_none(), "var_filter must hide non-matching Col A")?;
+
+    // Seed formula, insert filtered `Col C` (`Dose`) token at caret index 0 without discarding existing text.
+    driver.state_mut().views.trailing_studio.mv.formula_draft = String::from("+ 1");
+    driver.state_mut().views.trailing_studio.mv.formula_caret = Some(0);
+    driver.run_settled();
+    click_studio_inspector(&mut driver, "inspector.mv.insert_var.2")?;
+    driver.run_settled();
+    ensure(
+        driver.state().views.trailing_studio.mv.formula_draft.starts_with("[Dose]")
+            && driver.state().views.trailing_studio.mv.formula_draft.ends_with("+ 1"),
+        format!("caret insertion must preserve existing text: {:?}", driver.state().views.trailing_studio.mv.formula_draft),
+    )?;
+    driver.state_mut().views.trailing_studio.mv.var_filter.clear();
+
+    // Syntax error surfaces inline and disables apply.
+    driver.state_mut().views.trailing_studio.mv.formula_draft = String::from("log10(");
+    driver.run_settled();
+    let apply_bad = driver.frame_meta().find_by_widget_id("inspector.mv.apply_formula").ok_or("missing apply button")?;
+    ensure(!apply_bad.enabled, "apply button must stay disabled on syntax error")?;
     Ok(())
 }
