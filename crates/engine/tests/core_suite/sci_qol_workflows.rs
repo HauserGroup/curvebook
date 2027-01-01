@@ -1036,7 +1036,7 @@ fn layout_equalize_panel_options_and_pruning_regressions() {
         let mut depth = 0usize;
         let mut panel_depth = None;
         let mut axes_depth = None;
-        let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut left_x, mut right_x) = (f64::INFINITY, f64::NEG_INFINITY);
         for prim in &scene.primitives {
             match prim {
                 curvebook_chart::ScenePrimitive::PushGroup { id } => {
@@ -1057,18 +1057,21 @@ fn layout_equalize_panel_options_and_pruning_regressions() {
                     depth = depth.saturating_sub(1);
                 }
                 curvebook_chart::ScenePrimitive::Path { path, .. } if axes_depth.is_some() => {
-                    for cmd in &path.commands {
-                        if let curvebook_chart::PathCmd::MoveTo(p) | curvebook_chart::PathCmd::LineTo(p) = cmd {
-                            min_x = min_x.min(p.x);
-                            max_x = max_x.max(p.x);
+                    if let (Some(curvebook_chart::PathCmd::MoveTo(a)), Some(curvebook_chart::PathCmd::LineTo(b))) =
+                        (path.commands.first(), path.commands.get(1))
+                    {
+                        if (a.x - b.x).abs() < 1e-4 && (b.y - a.y).abs() > 30.0 {
+                            left_x = left_x.min(a.x);
+                        } else if (a.y - b.y).abs() < 1e-4 && (b.x - a.x).abs() > 30.0 {
+                            right_x = right_x.max(a.x.max(b.x));
                         }
                     }
                 }
                 _ => {}
             }
         }
-        assert!(min_x.is_finite() && max_x > min_x, "no axes found in {panel_group}");
-        max_x - min_x
+        assert!(left_x.is_finite() && right_x > left_x, "no axes found in {panel_group}");
+        right_x - left_x
     };
     let drawn_w0 = panel_axes_w(&compiled, "panel-1");
     let drawn_w1 = panel_axes_w(&compiled, "panel-2");
