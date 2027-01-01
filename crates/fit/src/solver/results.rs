@@ -14,8 +14,8 @@ use curvebook_doc::{
 use curvebook_math::ConfidenceLevel;
 
 use crate::diagnostics::{
-    AiccComparisonResult, CovarianceDiagnostics, ExtraSumOfSquaresResult, HomoscedasticityResult, LackOfFitResult, LikelihoodRatioResult,
-    NormalityTestResult, RoutDetectionResult, RunsTestResult,
+    AiccComparisonResult, BatesWattsCurvature, CovarianceDiagnostics, ExtraSumOfSquaresResult, HomoscedasticityResult, LackOfFitResult,
+    LikelihoodRatioResult, NormalityTestResult, RoutDetectionResult, RunsTestResult,
 };
 use curvebook_fit_models::error::{FitIdentifiability, FitStatus, ParameterNote};
 use curvebook_fit_models::types::DerivedScalar;
@@ -631,6 +631,13 @@ pub struct FittedDatasetResult {
     /// evaluation (e.g. AUC under explicit plot bounds) avoids raw monomial cancellation (CB-218).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub centered_poly_eval: Option<(f64, f64, Vec<f64>)>,
+    /// Bates & Watts (1980, 1988 Ch. 7) RMS relative curvature measures (`c^iota`, `c^theta`) for
+    /// converged least-squares/WLS fits (`None` when inapplicable or unavailable).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curvature: Option<BatesWattsCurvature>,
+    /// Bates & Watts (1988, §2.2.3) relative-offset orthogonality convergence measure (`None` when unavailable).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_offset_orthogonality: Option<f64>,
     /// Sampled fitted curve polyline and optional two-sided confidence/prediction bands (`None` when `compute_bands` is `false` and overlay omitted).
     pub curve_overlay: Option<FittedCurveOverlay>,
 }
@@ -875,6 +882,15 @@ pub struct NonlinearFitResult {
     pub interpolated_x: Vec<InterpolatedUnknown>,
     /// Unknown `Y` values predicted forward from observed `X` values when `interpolate_unknowns` is enabled.
     pub interpolated_y: Vec<InterpolatedUnknown>,
+    /// Bates & Watts (1980, 1988 Ch. 7) RMS relative curvature measures (`c^iota`, `c^theta`) for
+    /// converged least-squares/WLS fits (`None` for robust, Poisson, ambiguous, exact-zero-residual,
+    /// `df == 0`, `k_free == 0`, `k_free > 10`, or independent multi-dataset fits where per-dataset
+    /// curvature lives on [`FittedDatasetResult::curvature`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curvature: Option<BatesWattsCurvature>,
+    /// Bates & Watts (1988, §2.2.3) relative-offset orthogonality convergence measure (`None` when unavailable).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_offset_orthogonality: Option<f64>,
     /// `true` when one or more parameters are shared globally across multiple datasets.
     #[serde(default)]
     pub has_shared_parameters: bool,

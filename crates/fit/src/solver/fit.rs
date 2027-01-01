@@ -40,6 +40,10 @@ use curvebook_fit_models::types::{
     DataPoint, DatasetSeries, HookContext, collapse_datasets_to_row_means, collapse_datasets_to_row_means_preserving_n, filter_datasets_by_range,
 };
 
+use crate::diagnostics::{
+    BatesWattsCurvature, JointCurvatureInputs, compute_hougaard_and_curvature_from_cov_into, compute_relative_offset_orthogonality,
+};
+
 /// Execute nonlinear regression for one or more datasets using any built-in or DSL [`ParametricModel`].
 ///
 /// Least squares is minimised by trust-region Levenberg–Marquardt (Levenberg 1944;
@@ -327,6 +331,8 @@ pub(in crate::solver) fn fit_plot_function_only(
             weighted_sy_x: None,
             poisson_gof: None,
             centered_poly_eval: None,
+            curvature: None,
+            relative_offset_orthogonality: None,
             curve_overlay: Some(overlay),
         });
         budget.check_exceeded()?;
@@ -416,6 +422,8 @@ pub(in crate::solver) fn fit_plot_function_only(
         rout: None,
         interpolated_x: Vec::new(),
         interpolated_y: Vec::new(),
+        curvature: None,
+        relative_offset_orthogonality: None,
         has_shared_parameters: layout.free_slots.iter().any(|s| s.is_shared),
     })
 }
@@ -526,6 +534,8 @@ pub(in crate::solver) struct FinalizedUncertainty {
     pub(in crate::solver) identifiability: Assessment,
     pub(in crate::solver) cov_unscaled: Option<DenseMatrix>,
     pub(in crate::solver) hougaard: Vec<f64>,
+    pub(in crate::solver) curvature: Option<BatesWattsCurvature>,
+    pub(in crate::solver) relative_offset_orthogonality: Option<f64>,
     pub(in crate::solver) profile_cis: Vec<(CiBound, CiBound)>,
     pub(in crate::solver) t_crit: f64,
     pub(in crate::solver) sigma_w: f64,
@@ -628,24 +638,34 @@ fn apply_greedy_hessian_reduction(
     Ok(red)
 }
 
-fn compute_fit_hougaard(
+struct FitCurvatureOpts<'a> {
+    sigma_w: f64,
+    df: usize,
+    is_poisson: bool,
+    config: &'a SolverConfig,
+    hougaard_enabled: bool,
+    curvature_enabled: bool,
+}
+
+fn compute_fit_hougaard_and_curvature(
     eval: SolverEvalCtx<'_>,
     lm_out: &LmRunOutput,
     cov: &CovarianceDiagnostics,
-    sigma_w: f64,
-    is_poisson: bool,
-    enabled: bool,
-) -> Vec<f64> {
+    opts: &FitCurvatureOpts<'_>,
+) -> (Vec<f64>, Option<BatesWattsCurvature>, Option<f64>) {
     let SolverEvalCtx { model, layout, obs, .. } = eval;
+    let FitCurvatureOpts { sigma_w, df, is_poisson, config, hougaard_enabled, curvature_enabled } = *opts;
     let k_free = layout.k_free();
-    if !enabled
+    let rel_offset_only =
+        if curvature_enabled && k_free > 10 { compute_relative_offset_orthogonality(&lm_out.j_mat, &lm_out.weighted_res, df) } else { None };
+    if !hougaard_enabled
         || k_free == 0
         || k_free > 10
         || cov.standard_errors.len() < k_free
         || cov.correlation_matrix.len() < k_free
         || cov.standard_errors.iter().all(|v| !v.is_finite())
     {
-        return vec![f64::NAN; k_free];
+        return (vec![f64::NAN; k_free], None, rel_offset_only);
     }
     let sqrt_w_opt: Option<Vec<f64>> = if is_poisson {
         if obs.len() == lm_out.y_hat.len() && lm_out.y_hat.iter().all(|&yh| yh.is_finite() && yh > 0.0) {
@@ -658,18 +678,34 @@ fn compute_fit_hougaard(
         Some(obs.iter().map(|o| o.sqrt_weight).collect())
     };
     let Some(sqrt_w) = sqrt_w_opt else {
-        return vec![f64::NAN; k_free];
+        return (vec![f64::NAN; k_free], None, None);
     };
     let mut flat_p = vec![0.0_f64; layout.n_datasets * layout.p_model];
-    compute_hougaard_skewness_from_cov_into(
-        &lm_out.theta,
-        &sqrt_w,
-        &lm_out.j_mat,
-        &cov.standard_errors,
-        &cov.correlation_matrix,
+    if is_poisson {
+        let g1 = compute_hougaard_skewness_from_cov_into(
+            &lm_out.theta,
+            &sqrt_w,
+            &lm_out.j_mat,
+            &cov.standard_errors,
+            &cov.correlation_matrix,
+            sigma_w,
+            |th, out| eval_predictions_into(model, layout, obs, th, &mut flat_p, out),
+        );
+        return (g1, None, None);
+    }
+    let joint = JointCurvatureInputs {
+        theta: &lm_out.theta,
+        sqrt_weights: &sqrt_w,
+        weighted_res: &lm_out.weighted_res,
+        j_mat: &lm_out.j_mat,
+        se: &cov.standard_errors,
+        corr: &cov.correlation_matrix,
         sigma_w,
-        |th, out| eval_predictions_into(model, layout, obs, th, &mut flat_p, out),
-    )
+        df,
+        confidence: config.confidence,
+        compute_curvature: curvature_enabled,
+    };
+    compute_hougaard_and_curvature_from_cov_into(&joint, |th, out| eval_predictions_into(model, layout, obs, th, &mut flat_p, out))
 }
 
 fn reconcile_unstable_uncertainty(
@@ -694,6 +730,10 @@ fn reconcile_unstable_uncertainty(
                 newly_masked = true;
             }
         }
+    }
+    if out.identifiability.unstable.iter().any(|&u| u) {
+        out.curvature = None;
+        out.relative_offset_orthogonality = None;
     }
     if newly_masked {
         let remaining_stable: Vec<usize> = (0..k_free).filter(|&i| !out.identifiability.unstable.get(i).copied().unwrap_or(false)).collect();
@@ -794,6 +834,8 @@ pub(in crate::solver) fn finalize_fit_uncertainty(
             identifiability: Assessment::default(),
             cov_unscaled: None,
             hougaard: vec![f64::NAN; k_free],
+            curvature: None,
+            relative_offset_orthogonality: None,
             profile_cis: vec![(CiBound::Open, CiBound::Open); k_free],
             t_crit: f64::NAN,
             sigma_w: f64::NAN,
@@ -856,7 +898,13 @@ pub(in crate::solver) fn finalize_fit_uncertainty(
     let full_rank = cov.numerical_rank == k_free;
     let hougaard_enabled =
         !constant_zero_var && config.compute_hougaard && full_rank && !cov.ambiguous && df > 0 && lm_out.status.is_converged_or_ambiguous();
-    let mut hougaard = compute_fit_hougaard(eval, lm_out, &cov, sigma_w, is_poisson, hougaard_enabled);
+    let curvature_enabled = hougaard_enabled && !is_poisson && unstable_from_reduction.is_empty() && lm_out.status == FitStatus::Converged;
+    let (mut hougaard, curvature, relative_offset_orthogonality) = compute_fit_hougaard_and_curvature(
+        eval,
+        lm_out,
+        &cov,
+        &FitCurvatureOpts { sigma_w, df, is_poisson, config, hougaard_enabled, curvature_enabled },
+    );
 
     let bounds = layout.bounds();
     let profile_computed = !constant_zero_var
@@ -955,8 +1003,18 @@ pub(in crate::solver) fn finalize_fit_uncertainty(
     if !matches!(lm_out.status, FitStatus::Converged | FitStatus::Ambiguous) && matches!(identifiability.fit, FitIdentifiability::Identifiable) {
         identifiability.fit = FitIdentifiability::NotAssessed;
     }
-    let mut out =
-        FinalizedUncertainty { cov, identifiability, cov_unscaled, hougaard, profile_cis, t_crit, sigma_w, exact_zero_var: constant_zero_var };
+    let mut out = FinalizedUncertainty {
+        cov,
+        identifiability,
+        cov_unscaled,
+        hougaard,
+        curvature,
+        relative_offset_orthogonality,
+        profile_cis,
+        t_crit,
+        sigma_w,
+        exact_zero_var: constant_zero_var,
+    };
     if !constant_zero_var && effective_mode == Some(IdentifiabilityMode::IdentifyUnstableParameters) && !out.identifiability.unstable.is_empty() {
         reconcile_unstable_uncertainty(&mut out, &unstable_from_reduction, k_free, cov_df, cov_ss, &lm_out.j_mat);
     }
@@ -996,6 +1054,8 @@ mod tests {
             identifiability: Assessment { unstable, ..Assessment::default() },
             cov_unscaled,
             hougaard: vec![0.05, 0.12],
+            curvature: None,
+            relative_offset_orthogonality: None,
             profile_cis: vec![(CiBound::Finite(0.5), CiBound::Finite(1.5)), (CiBound::Finite(1.5), CiBound::Finite(2.5))],
             t_crit: 4.302_652_729_911_275,
             sigma_w: (cov_ss / (cov_df as f64)).sqrt(),

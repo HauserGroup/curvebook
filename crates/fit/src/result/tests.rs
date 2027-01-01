@@ -659,6 +659,8 @@ fn r19_6_append_nonlinear_parameter_tab_applies_abs_and_empty_for_nan_across_all
         rout: None,
         interpolated_x: Vec::new(),
         interpolated_y: Vec::new(),
+        curvature: None,
+        relative_offset_orthogonality: None,
         has_shared_parameters: false,
     };
 

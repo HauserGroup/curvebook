@@ -600,6 +600,8 @@ mod tests {
             weighted_sy_x: None,
             poisson_gof: None,
             centered_poly_eval: None,
+            curvature: None,
+            relative_offset_orthogonality: None,
             curve_overlay: None,
         };
         let fit = NonlinearFitResult {
@@ -653,6 +655,8 @@ mod tests {
             rout: None,
             interpolated_x: Vec::new(),
             interpolated_y: Vec::new(),
+            curvature: None,
+            relative_offset_orthogonality: None,
             has_shared_parameters: false,
         };
         let series = vec![DatasetSeries {

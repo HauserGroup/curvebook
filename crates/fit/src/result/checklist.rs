@@ -346,6 +346,8 @@ pub(super) fn append_nonlinear_checklist(result: &mut ResultSheet, fit: &Nonline
         });
     }
 
+    crate::diagnostics::append_curvature_checklist_items(result, fit, &dataset_display_names(fit), is_robust);
+
     append_residual_diagnostic_checks(result, fit, nl_spec);
 }
 

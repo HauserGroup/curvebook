@@ -80,9 +80,16 @@ use curvebook_math::rout::{compute_rsdr as math_compute_rsdr, rout_detect_outlie
 use curvebook_math::special::ln_choose;
 use curvebook_math::sum::{NeumaierSum, pearson_r};
 
+#[path = "diagnostics_curvature.rs"]
+mod curvature;
 #[path = "diagnostics_hougaard.rs"]
 mod hougaard;
 
+pub use curvature::{BatesWattsCurvature, compute_bates_watts_curvature, compute_relative_offset_orthogonality};
+pub(crate) use curvature::{
+    JointCurvatureInputs, append_curvature_checklist_items, append_curvature_scalars, compute_hougaard_and_curvature_from_cov_into,
+    format_curvature_cell,
+};
 pub use hougaard::compute_hougaard_skewness;
 pub(crate) use hougaard::compute_hougaard_skewness_from_cov_into;
 

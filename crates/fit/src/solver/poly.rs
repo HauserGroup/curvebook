@@ -563,6 +563,8 @@ mod tests {
             sigma_w: 1.0,
             t_crit: 2.0,
             hougaard: vec![0.0; 4],
+            curvature: None,
+            relative_offset_orthogonality: None,
             profile_cis: vec![(CiBound::Finite(-2.0), CiBound::Finite(2.0)); 4],
             identifiability: crate::solver::identifiability::Assessment::default(),
             exact_zero_var: false,

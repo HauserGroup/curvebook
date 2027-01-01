@@ -94,36 +94,10 @@ where
     compute_hougaard_skewness_from_cov_into(theta, sqrt_weights, j_mat, &se, &corr, sigma, eval_into)
 }
 
-/// Scale-safe zero-allocation Hougaard skewness helper consuming parameter standard errors `se`
-/// and correlation matrix `corr` directly (never forming `(J^T J)^{-1}` or `1 / h^2`).
-pub(crate) fn compute_hougaard_skewness_from_cov_into<F>(
-    theta: &[f64],
-    sqrt_weights: &[f64],
-    j_mat: &DenseMatrix,
-    se: &[f64],
-    corr: &[Vec<f64>],
-    sigma: f64,
-    mut eval_into: F,
-) -> Vec<f64>
-where
-    F: FnMut(&[f64], &mut [f64]) -> bool,
-{
-    let p = theta.len();
-    let n = j_mat.nrows();
-    if p == 0 || n == 0 || sqrt_weights.len() != n || j_mat.ncols() != p || se.len() < p || corr.len() < p || !sigma.is_finite() || sigma <= 0.0 {
-        return vec![f64::NAN; p];
-    }
-    let active: Vec<bool> = se.iter().take(p).map(|&s| s.is_finite() && s > 0.0).collect();
-    if !active.iter().any(|&a| a) {
-        return vec![f64::NAN; p];
-    }
-    let mut f0 = vec![0.0_f64; n];
-    if !eval_into(theta, &mut f0) {
-        return vec![f64::NAN; p];
-    }
-
-    // Press et al. (2007, §5.7): exact power-of-two step from parameter magnitude and SE.
-    let steps: Vec<f64> = theta
+/// Compute exact power-of-two finite-difference steps from parameter magnitudes and standard errors
+/// (Press et al. 2007, §5.7).
+pub(super) fn compute_hougaard_steps(theta: &[f64], se: &[f64]) -> Vec<f64> {
+    theta
         .iter()
         .zip(se.iter())
         .map(|(&t, &se_j)| {
@@ -139,12 +113,113 @@ where
                 2.0_f64.powi(-13)
             }
         })
-        .collect();
-    let inputs = HougaardTensorInputs { theta, f0: &f0, steps: &steps, sqrt_weights, j_mat, se, active: &active, sigma };
-    let Some(w_hat) = build_hougaard_w_hat_tensor(&inputs, &mut eval_into) else {
-        return vec![f64::NAN; p];
-    };
+        .collect()
+}
 
+/// Consumer receiving each diagonal and mixed second-difference sample during
+/// [`sweep_second_differences`].
+pub(super) trait SecondDiffSink {
+    fn on_diag(&mut self, j: usize, fp: &[f64], fm: &[f64]);
+    fn on_mixed(&mut self, j: usize, k: usize, samples: [&[f64]; 4]);
+}
+
+/// Shared single-pass `O(p^2)` central second-difference sweep over active free parameters.
+///
+/// Invokes `sink.on_diag(j, fp, fm)` for each active diagonal second difference `(j, j)` and
+/// `sink.on_mixed(j, k, [fpp, fpm, fmp, fmm])` for each active mixed pair `(j, k)` with `j < k`.
+/// Returns `false` if any model evaluation fails.
+pub(super) fn sweep_second_differences<F, S>(theta: &[f64], steps: &[f64], active: &[bool], n: usize, eval_into: &mut F, sink: &mut S) -> bool
+where
+    F: FnMut(&[f64], &mut [f64]) -> bool,
+    S: SecondDiffSink,
+{
+    let mut work = theta.to_vec();
+    let mut fp = vec![0.0_f64; n];
+    let mut fm = vec![0.0_f64; n];
+    let mut fmp = vec![0.0_f64; n];
+    let mut fmm = vec![0.0_f64; n];
+
+    for (j, (&tj, &hj)) in theta.iter().zip(steps.iter()).enumerate() {
+        if !active.get(j).copied().unwrap_or(false) {
+            continue;
+        }
+        let Some(wj) = work.get_mut(j) else {
+            return false;
+        };
+        *wj = tj + hj;
+        if !eval_into(&work, &mut fp) {
+            return false;
+        }
+        let Some(wj) = work.get_mut(j) else {
+            return false;
+        };
+        *wj = tj - hj;
+        if !eval_into(&work, &mut fm) {
+            return false;
+        }
+        let Some(wj) = work.get_mut(j) else {
+            return false;
+        };
+        *wj = tj;
+        sink.on_diag(j, &fp, &fm);
+
+        for (k, (&tk, &hk)) in theta.iter().zip(steps.iter()).enumerate().skip(j + 1) {
+            if !active.get(k).copied().unwrap_or(false) {
+                continue;
+            }
+            let Some(wj) = work.get_mut(j) else {
+                return false;
+            };
+            *wj = tj + hj;
+            let Some(wk) = work.get_mut(k) else {
+                return false;
+            };
+            *wk = tk + hk;
+            if !eval_into(&work, &mut fp) {
+                return false;
+            }
+            let Some(wk) = work.get_mut(k) else {
+                return false;
+            };
+            *wk = tk - hk;
+            if !eval_into(&work, &mut fm) {
+                return false;
+            }
+            let Some(wj) = work.get_mut(j) else {
+                return false;
+            };
+            *wj = tj - hj;
+            let Some(wk) = work.get_mut(k) else {
+                return false;
+            };
+            *wk = tk + hk;
+            if !eval_into(&work, &mut fmp) {
+                return false;
+            }
+            let Some(wk) = work.get_mut(k) else {
+                return false;
+            };
+            *wk = tk - hk;
+            if !eval_into(&work, &mut fmm) {
+                return false;
+            }
+            let Some(wj) = work.get_mut(j) else {
+                return false;
+            };
+            *wj = tj;
+            let Some(wk) = work.get_mut(k) else {
+                return false;
+            };
+            *wk = tk;
+            sink.on_mixed(j, k, [&fp, &fm, &fmp, &fmm]);
+        }
+    }
+    true
+}
+
+/// Contract the accumulated dimensionless `W_hat` tensor with the correlation matrix `corr`
+/// to produce signed Hougaard skewness `g_{1,i}` per parameter.
+pub(super) fn finalize_hougaard_g1(p: usize, active: &[bool], corr: &[Vec<f64>], w_hat: &[f64]) -> Vec<f64> {
     let mut out = Vec::with_capacity(p);
     for (i, &is_act_i) in active.iter().enumerate() {
         if !is_act_i {
@@ -182,7 +257,66 @@ where
     out
 }
 
-struct HougaardAccum<'a> {
+/// Scale-safe zero-allocation Hougaard skewness helper consuming parameter standard errors `se`
+/// and correlation matrix `corr` directly (never forming `(J^T J)^{-1}` or `1 / h^2`).
+pub(crate) fn compute_hougaard_skewness_from_cov_into<F>(
+    theta: &[f64],
+    sqrt_weights: &[f64],
+    j_mat: &DenseMatrix,
+    se: &[f64],
+    corr: &[Vec<f64>],
+    sigma: f64,
+    mut eval_into: F,
+) -> Vec<f64>
+where
+    F: FnMut(&[f64], &mut [f64]) -> bool,
+{
+    let p = theta.len();
+    let n = j_mat.nrows();
+    if p == 0 || n == 0 || sqrt_weights.len() != n || j_mat.ncols() != p || se.len() < p || corr.len() < p || !sigma.is_finite() || sigma <= 0.0 {
+        return vec![f64::NAN; p];
+    }
+    let active: Vec<bool> = se.iter().take(p).map(|&s| s.is_finite() && s > 0.0).collect();
+    if !active.iter().any(|&a| a) {
+        return vec![f64::NAN; p];
+    }
+    let mut f0 = vec![0.0_f64; n];
+    if !eval_into(theta, &mut f0) {
+        return vec![f64::NAN; p];
+    }
+
+    let steps = compute_hougaard_steps(theta, se);
+    let mut w_flat = vec![0.0_f64; p * p * p];
+    let mut sink = HougaardOnlySink { accum: HougaardAccum::new(sqrt_weights, j_mat, se, &active, sigma, &mut w_flat), f0: &f0, se, steps: &steps };
+    let ok = sweep_second_differences(theta, &steps, &active, n, &mut eval_into, &mut sink);
+    if !ok {
+        return vec![f64::NAN; p];
+    }
+    finalize_hougaard_g1(p, &active, corr, &w_flat)
+}
+
+struct HougaardOnlySink<'a> {
+    accum: HougaardAccum<'a>,
+    f0: &'a [f64],
+    se: &'a [f64],
+    steps: &'a [f64],
+}
+
+impl SecondDiffSink for HougaardOnlySink<'_> {
+    fn on_diag(&mut self, j: usize, fp: &[f64], fm: &[f64]) {
+        if let (Some(&se_j), Some(&hj)) = (self.se.get(j), self.steps.get(j)) {
+            self.accum.record_diag(j, se_j / hj, self.f0, fp, fm);
+        }
+    }
+
+    fn on_mixed(&mut self, j: usize, k: usize, samples: [&[f64]; 4]) {
+        if let (Some(&se_j), Some(&hj), Some(&se_k), Some(&hk)) = (self.se.get(j), self.steps.get(j), self.se.get(k), self.steps.get(k)) {
+            self.accum.record_mixed((j, k), 0.25 * (se_j / hj) * (se_k / hk), samples);
+        }
+    }
+}
+
+pub(super) struct HougaardAccum<'a> {
     p: usize,
     n: usize,
     sqrt_weights: &'a [f64],
@@ -195,13 +329,13 @@ struct HougaardAccum<'a> {
 }
 
 impl<'a> HougaardAccum<'a> {
-    fn new(sqrt_weights: &'a [f64], j_mat: &'a DenseMatrix, se: &'a [f64], active: &'a [bool], sigma: f64, w_flat: &'a mut [f64]) -> Self {
+    pub(super) fn new(sqrt_weights: &'a [f64], j_mat: &'a DenseMatrix, se: &'a [f64], active: &'a [bool], sigma: f64, w_flat: &'a mut [f64]) -> Self {
         let p = se.len();
         let n = sqrt_weights.len();
         Self { p, n, sqrt_weights, j_mat, se, active, sigma, w_flat, accs: vec![NeumaierSum::new(); p] }
     }
 
-    fn record_diag(&mut self, j: usize, se_over_h: f64, f0: &[f64], fp: &[f64], fm: &[f64]) {
+    pub(super) fn record_diag(&mut self, j: usize, se_over_h: f64, f0: &[f64], fp: &[f64], fm: &[f64]) {
         for acc in &mut self.accs {
             *acc = NeumaierSum::new();
         }
@@ -222,7 +356,7 @@ impl<'a> HougaardAccum<'a> {
         }
     }
 
-    fn record_mixed(&mut self, pair: (usize, usize), scale_d2: f64, samples: [&[f64]; 4]) {
+    pub(super) fn record_mixed(&mut self, pair: (usize, usize), scale_d2: f64, samples: [&[f64]; 4]) {
         let (j, k) = pair;
         let [fpp, fpm, fmp, fmm] = samples;
         for acc in &mut self.accs {
@@ -249,80 +383,4 @@ impl<'a> HougaardAccum<'a> {
             }
         }
     }
-}
-
-struct HougaardTensorInputs<'a> {
-    theta: &'a [f64],
-    f0: &'a [f64],
-    steps: &'a [f64],
-    sqrt_weights: &'a [f64],
-    j_mat: &'a DenseMatrix,
-    se: &'a [f64],
-    active: &'a [bool],
-    sigma: f64,
-}
-
-fn build_hougaard_w_hat_tensor<F>(inputs: &HougaardTensorInputs<'_>, eval_into: &mut F) -> Option<Vec<f64>>
-where
-    F: FnMut(&[f64], &mut [f64]) -> bool,
-{
-    let HougaardTensorInputs { theta, f0, steps, sqrt_weights, j_mat, se, active, sigma } = *inputs;
-    let p = theta.len();
-    let n = f0.len();
-    let mut w_flat = vec![0.0_f64; p * p * p];
-    let mut accum = HougaardAccum::new(sqrt_weights, j_mat, se, active, sigma, &mut w_flat);
-
-    let mut work = theta.to_vec();
-    let mut fp = vec![0.0_f64; n];
-    let mut fm = vec![0.0_f64; n];
-    let mut fmp = vec![0.0_f64; n];
-    let mut fmm = vec![0.0_f64; n];
-
-    for (j, (&tj, &hj)) in theta.iter().zip(steps.iter()).enumerate() {
-        if !active.get(j).copied().unwrap_or(false) {
-            continue;
-        }
-        let se_j = *se.get(j)?;
-        let se_over_hj = se_j / hj;
-        *work.get_mut(j)? = tj + hj;
-        if !eval_into(&work, &mut fp) {
-            return None;
-        }
-        *work.get_mut(j)? = tj - hj;
-        if !eval_into(&work, &mut fm) {
-            return None;
-        }
-        *work.get_mut(j)? = tj;
-        accum.record_diag(j, se_over_hj, f0, &fp, &fm);
-
-        for (k, (&tk, &hk)) in theta.iter().zip(steps.iter()).enumerate().skip(j + 1) {
-            if !active.get(k).copied().unwrap_or(false) {
-                continue;
-            }
-            let se_k = *se.get(k)?;
-            let scale_d2 = 0.25 * se_over_hj * (se_k / hk);
-            *work.get_mut(j)? = tj + hj;
-            *work.get_mut(k)? = tk + hk;
-            if !eval_into(&work, &mut fp) {
-                return None;
-            }
-            *work.get_mut(k)? = tk - hk;
-            if !eval_into(&work, &mut fm) {
-                return None;
-            }
-            *work.get_mut(j)? = tj - hj;
-            *work.get_mut(k)? = tk + hk;
-            if !eval_into(&work, &mut fmp) {
-                return None;
-            }
-            *work.get_mut(k)? = tk - hk;
-            if !eval_into(&work, &mut fmm) {
-                return None;
-            }
-            *work.get_mut(j)? = tj;
-            *work.get_mut(k)? = tk;
-            accum.record_mixed((j, k), scale_d2, [&fp, &fm, &fmp, &fmm]);
-        }
-    }
-    Some(w_flat)
 }
