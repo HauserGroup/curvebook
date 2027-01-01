@@ -57,13 +57,23 @@ impl Lcg {
 fn positive_data() -> Vec<Data> {
     let mut out = vec![Data {
         name: String::from("means 5, 50, 6, 80"),
-        groups: vec![vec![4.0, 5.0, 6.0, 5.0, 5.0], vec![42.0, 50.0, 58.0, 49.0, 51.0], vec![5.0, 6.0, 7.0, 6.5, 5.5], vec![72.0, 80.0, 88.0, 79.0, 81.0]],
+        groups: vec![
+            vec![4.0, 5.0, 6.0, 5.0, 5.0],
+            vec![42.0, 50.0, 58.0, 49.0, 51.0],
+            vec![5.0, 6.0, 7.0, 6.5, 5.5],
+            vec![72.0, 80.0, 88.0, 79.0, 81.0],
+        ],
         xs: vec![5.0, 20.0, 45.0, 70.0, 90.0],
     }];
     // Error bars long enough to cross a break.
     out.push(Data {
         name: String::from("wide spread"),
-        groups: vec![vec![1.0, 1.0, 1.0, 1.0, 60.0], vec![5.0, 5.0, 30.0, 5.0, 5.0], vec![60.0, 70.0, 20.0, 90.0, 95.0], vec![40.0, 45.0, 50.0, 2.0, 98.0]],
+        groups: vec![
+            vec![1.0, 1.0, 1.0, 1.0, 60.0],
+            vec![5.0, 5.0, 30.0, 5.0, 5.0],
+            vec![60.0, 70.0, 20.0, 90.0, 95.0],
+            vec![40.0, 45.0, 50.0, 2.0, 98.0],
+        ],
         xs: vec![5.0, 20.0, 45.0, 70.0, 90.0],
     });
     let mut rng = Lcg::new(20_270_101);
@@ -83,7 +93,12 @@ fn positive_data() -> Vec<Data> {
 fn signed_data() -> Vec<Data> {
     let mut out = vec![Data {
         name: String::from("means -60, 30, -90, 70"),
-        groups: vec![vec![-55.0, -60.0, -65.0, -61.0, -59.0], vec![25.0, 30.0, 35.0, 31.0, 29.0], vec![-85.0, -90.0, -95.0, -91.0, -89.0], vec![65.0, 70.0, 75.0, 71.0, 69.0]],
+        groups: vec![
+            vec![-55.0, -60.0, -65.0, -61.0, -59.0],
+            vec![25.0, 30.0, 35.0, 31.0, 29.0],
+            vec![-85.0, -90.0, -95.0, -91.0, -89.0],
+            vec![65.0, 70.0, 75.0, 71.0, 69.0],
+        ],
         xs: vec![5.0, 20.0, 45.0, 70.0, 90.0],
     }];
     let mut rng = Lcg::new(7);
@@ -181,18 +196,6 @@ fn threshold_fig(s: &mut Session, d: &Data) {
     graph(s, "g", "d", None, Some("xy.scatter"));
 }
 
-pub fn debug_scene(name: &str, data: usize, signed: bool, w: &Window) -> ChartScene {
-    let d = if signed { signed_data()[data].clone() } else { positive_data()[data].clone() };
-    let f = FIGURES.iter().chain(POSITIVE_ONLY).chain(COUNTS).find(|f| f.name == name).unwrap();
-    let mut s = Session::new();
-    (f.build)(&mut s, &d);
-    let mut patch = json!({});
-    patch[f.key.key()] = w.json();
-    axes(&mut s, "g", patch);
-    eprintln!("DATA {:.2?}", d.groups);
-    scene(&s, "g")
-}
-
 const FIGURES: &[Figure] = &[
     Figure { name: "xy line with SD", build: |s, d| xy_fig(s, d, "sd"), key: Dir::Y, page: Dir::Y, swarm: true },
     Figure { name: "xy line with range", build: |s, d| xy_fig(s, d, "range"), key: Dir::Y, page: Dir::Y, swarm: true },
@@ -253,7 +256,9 @@ const FIGURES: &[Figure] = &[
             mv_groups_fig(
                 s,
                 d,
-                Some(json!({ "BarWithReplicates": { "summary": "Mean", "fill_color": { "r": 0, "g": 90, "b": 200, "a": 255 }, "border_color": { "r": 0, "g": 0, "b": 0, "a": 255 }, "border_width_pt": 1.0, "replicate_overlay": null } })),
+                Some(
+                    json!({ "BarWithReplicates": { "summary": "Mean", "fill_color": { "r": 0, "g": 90, "b": 200, "a": 255 }, "border_color": { "r": 0, "g": 0, "b": 0, "a": 255 }, "border_width_pt": 1.0, "replicate_overlay": null } }),
+                ),
             );
         },
         key: Dir::Y,
@@ -268,14 +273,26 @@ const POSITIVE_ONLY: &[Figure] = &[
     Figure { name: "survival, percent window", build: survival_fig, key: Dir::Y, page: Dir::Y, swarm: false },
     Figure { name: "histogram bars, X window", build: |s, d| hist_fig(s, d, "hist.bars", false), key: Dir::X, page: Dir::X, swarm: false },
     Figure { name: "histogram curve, X window", build: |s, d| hist_fig(s, d, "hist.curve", false), key: Dir::X, page: Dir::X, swarm: false },
-    Figure { name: "histogram cumulative, Y window", build: |s, d| hist_fig(s, d, "hist.cumulative", false), key: Dir::Y, page: Dir::Y, swarm: false },
+    Figure {
+        name: "histogram cumulative, Y window",
+        build: |s, d| hist_fig(s, d, "hist.cumulative", false),
+        key: Dir::Y,
+        page: Dir::Y,
+        swarm: false,
+    },
 ];
 
 const COUNTS: &[Figure] = &[
     Figure { name: "histogram bars, count window", build: |s, d| hist_fig(s, d, "hist.bars", false), key: Dir::Y, page: Dir::Y, swarm: false },
     Figure { name: "histogram curve, count window", build: |s, d| hist_fig(s, d, "hist.curve", false), key: Dir::Y, page: Dir::Y, swarm: false },
     Figure { name: "histogram step, count window", build: |s, d| hist_fig(s, d, "hist.step", false), key: Dir::Y, page: Dir::Y, swarm: false },
-    Figure { name: "histogram with Gaussian, count window", build: |s, d| hist_fig(s, d, "hist.bars", true), key: Dir::Y, page: Dir::Y, swarm: false },
+    Figure {
+        name: "histogram with Gaussian, count window",
+        build: |s, d| hist_fig(s, d, "hist.bars", true),
+        key: Dir::Y,
+        page: Dir::Y,
+        swarm: false,
+    },
 ];
 
 /// Cloud of points with a cell index for fast nearest-neighbour tests.
@@ -296,9 +313,8 @@ impl Cloud {
         let (rx, ry) = ((tol_x / self.size).ceil() as i64, (tol_y / self.size).ceil() as i64);
         let (cx, cy) = ((p.x / self.size).floor() as i64, (p.y / self.size).floor() as i64);
         (cx - rx..=cx + rx).any(|i| {
-            (cy - ry..=cy + ry).any(|j| {
-                self.cells.get(&(i, j)).is_some_and(|v| v.iter().any(|q| (q.x - p.x).abs() <= tol_x && (q.y - p.y).abs() <= tol_y))
-            })
+            (cy - ry..=cy + ry)
+                .any(|j| self.cells.get(&(i, j)).is_some_and(|v| v.iter().any(|q| (q.x - p.x).abs() <= tol_x && (q.y - p.y).abs() <= tol_y)))
         })
     }
 }
@@ -399,8 +415,81 @@ impl Map<'_> {
     }
 }
 
+/// Differences between two windows that the design allows, worked out from the typed numbers.
+#[derive(Debug, Default)]
+struct Allowed {
+    /// Ranges across the value axis (0 to 1) where lines may be missing.
+    line_gaps: Vec<(f64, f64)>,
+    /// Symbols on the zero line stand for empty bins, not for data.
+    zero_symbols: bool,
+}
+
+/// A group whose mean is off the axis loses its mean line and error bar, which a warning must say
+/// (`check_announced`), and a line that joins means stops where a neighbour is off the axis or
+/// beyond a break.
+fn allowed(fig: &Figure, d: &Data, w: &Window) -> Allowed {
+    let mut out = Allowed { zero_symbols: fig.name.starts_with("histogram curve"), ..Allowed::default() };
+    if !fig.name.starts_with("column") && !fig.name.starts_with("mv groups") {
+        return out;
+    }
+    let means = group_means(d);
+    let n = means.len() as f64;
+    let across = |lo: f64, hi: f64| if fig.name.contains("horizontal") { (1.0 - hi / n, 1.0 - lo / n) } else { (lo / n, hi / n) };
+    let seg = |v: f64| w.segs.iter().position(|(lo, hi)| v >= *lo && v <= *hi);
+    for (i, m) in means.iter().enumerate() {
+        let at = i as f64;
+        if seg(*m).is_none() {
+            out.line_gaps.push(across(at, at + 1.0));
+        }
+        if fig.name.ends_with("with line") && means.get(i + 1).is_some_and(|next| seg(*m).is_none() || seg(*m) != seg(*next)) {
+            out.line_gaps.push(across(at + 0.5, at + 1.5));
+        }
+    }
+    out
+}
+
+fn group_means(d: &Data) -> Vec<f64> {
+    d.groups.iter().map(|g| g.iter().sum::<f64>() / g.len() as f64).collect()
+}
+
+/// Typed numbers that the window keeps out of the figure must be announced, whatever shape shows them.
+fn check_announced(report: &mut Report, case: &str, fig: &Figure, d: &Data, w: &Window, wide: (&ChartScene, &Window), narrow: &ChartScene) {
+    let draws_means = ["column scatter bar", "column bar", "column dots", "mv groups"].iter().any(|n| fig.name.starts_with(n));
+    if draws_means {
+        let off = group_means(d).iter().filter(|m| !w.shows(**m)).count();
+        let said = narrow.warnings.iter().filter(|x| x.message.contains("summary value of") || x.message.contains("bar value")).count();
+        if said < off {
+            report.push("SILENT_SUMMARY", case, format!("{off} means are off the axis but {said} are announced ({})", warning_list(narrow)));
+        }
+    }
+    let values: Vec<f64> = d.groups.iter().flatten().copied().collect();
+    let hidden = if fig.name.starts_with("column") || fig.name.starts_with("grouped") {
+        values.iter().take(if fig.name.starts_with("column") { values.len() } else { 0 }).filter(|v| !w.shows(**v)).count()
+    } else if fig.name.starts_with("histogram") && fig.key == Dir::X {
+        // A bin is 10 wide, so a value further than that from every visible range has no visible bin.
+        values.iter().filter(|v| w.segs.iter().all(|(lo, hi)| **v < lo - 10.0 || **v > hi + 10.0)).count()
+    } else if fig.name.starts_with("histogram bars, count") {
+        let pr = wide.0.plot_rect_pt;
+        let tops = data_shapes(wide.0).into_iter().filter(|x| x.filled && !is_glyph(x)).map(|x| pr.y + pr.height - x.bbox().y);
+        tops.filter_map(|t| wide.1.value_at(t, pr.height)).filter(|v| *v > 0.05 && !w.shows((v * 1e6).round() / 1e6)).count()
+    } else {
+        0
+    };
+    if hidden > 0 && !says_data_missing(narrow) {
+        report.push("SILENT_OMISSION", case, format!("{hidden} typed values are off the axis and no warning says so ({})", warning_list(narrow)));
+    }
+}
+
 /// Compare one figure on two windows. Returns `(rule, detail)` per kind of mismatch.
-fn compare(wide: &ChartScene, ww: &Window, narrow: &ChartScene, nw: &Window, fig_page: Dir, swarm: bool) -> Vec<(&'static str, String)> {
+fn compare(
+    wide: &ChartScene,
+    ww: &Window,
+    narrow: &ChartScene,
+    nw: &Window,
+    fig_page: Dir,
+    swarm: bool,
+    ok: &Allowed,
+) -> Vec<(&'static str, String)> {
     let map = Map { from: wide.plot_rect_pt, to: narrow.plot_rect_pt, wide: ww, narrow: nw, page: fig_page };
     let (wi, ni) = (ink(wide, 0.4, fig_page), ink(narrow, 1.5, fig_page));
     let mut out = Vec::new();
@@ -434,7 +523,9 @@ fn compare(wide: &ChartScene, ww: &Window, narrow: &ChartScene, nw: &Window, fig
     let cross = |p: &PointPt, r: RectPt| if fig_page == Dir::Y { (p.x - r.x) / r.width } else { (p.y - r.y) / r.height };
     let gone: Vec<f64> = wi.glyphs.iter().filter(|p| map.forward(**p).is_none()).map(|p| cross(p, wide.plot_rect_pt)).collect();
     let leads_to_hidden = |p: &PointPt| gone.iter().any(|g| (g - cross(p, pr)).abs() < 0.25);
-    let lost: Vec<PointPt> = wide_strokes.iter().copied().filter(|p| inner(p) && !leads_to_hidden(p) && !narrow_all.near(*p, tol, tol)).collect();
+    let in_gap = |p: &PointPt| ok.line_gaps.iter().any(|(lo, hi)| (*lo..=*hi).contains(&cross(p, pr)));
+    let lost: Vec<PointPt> =
+        wide_strokes.iter().copied().filter(|p| inner(p) && !leads_to_hidden(p) && !in_gap(p) && !narrow_all.near(*p, tol, tol)).collect();
     if lost.len() >= 6 {
         out.push(("LOST_LINE", format!("{} samples of line missing inside the window, first {}", lost.len(), map.describe(lost[0]))));
     }
@@ -487,7 +578,13 @@ fn compare(wide: &ChartScene, ww: &Window, narrow: &ChartScene, nw: &Window, fig
         if thin >= 1.5 || !in_rect(c, pr, 0.5) {
             continue;
         }
-        let nudge = |d: f64| if fig_page == Dir::Y { PointPt { x: c.x, y: (c.y + d).clamp(pr.y, pr.y + pr.height) } } else { PointPt { x: (c.x + d).clamp(pr.x, pr.x + pr.width), y: c.y } };
+        let nudge = |d: f64| {
+            if fig_page == Dir::Y {
+                PointPt { x: c.x, y: (c.y + d).clamp(pr.y, pr.y + pr.height) }
+            } else {
+                PointPt { x: (c.x + d).clamp(pr.x, pr.x + pr.width), y: c.y }
+            }
+        };
         let has_wide = [-2.5, -1.0, 0.0, 1.0, 2.5].iter().any(|d| {
             map.backward(nudge(*d)).is_some_and(|q| {
                 wi.areas.iter().any(|w| {
@@ -502,9 +599,13 @@ fn compare(wide: &ChartScene, ww: &Window, narrow: &ChartScene, nw: &Window, fig
         }
     }
 
-    let hidden = wi.glyphs.iter().filter(|p| map.forward(**p).is_none()).count();
+    let zero_line = wide.plot_rect_pt.y + wide.plot_rect_pt.height;
+    let hidden = wi.glyphs.iter().filter(|p| map.forward(**p).is_none() && !(ok.zero_symbols && (p.y - zero_line).abs() < 0.5)).count();
     if hidden > 0 && !says_data_missing(narrow) {
-        out.push(("SILENT_OMISSION", format!("{hidden} symbols fall outside the window and no warning says so (warnings: {})", warning_list(narrow))));
+        out.push((
+            "SILENT_OMISSION",
+            format!("{hidden} symbols fall outside the window and no warning says so (warnings: {})", warning_list(narrow)),
+        ));
     }
     out
 }
@@ -526,13 +627,14 @@ fn sweep(report: &mut Report, figures: &[Figure], datasets: &[Data], wide: &Wind
                 let sc = scene(&s, "g");
                 report.cases += 1;
                 let case = format!("{} | {} | {:?} {:?}", fig.name, d.name, w.scale, w.segs);
-                for (rule, detail) in compare(&base, wide, &sc, w, fig.page, fig.swarm) {
+                for (rule, detail) in compare(&base, wide, &sc, w, fig.page, fig.swarm, &allowed(fig, d, w)) {
                     // Pairing lines stop at a break by design (`emit_before_after_trajectory`).
                     if rule == "LOST_LINE" && fig.name.contains("before-after") && w.segs.len() > 1 {
                         continue;
                     }
                     report.push(rule, case.clone(), detail);
                 }
+                check_announced(report, &case, fig, d, w, (&base, wide), &sc);
                 labels_and_legends::check_ticks(report, &case, &sc, w, fig.page);
             }
         }
@@ -608,7 +710,8 @@ fn shaded_ranges_and_reference_lines_follow_the_axis_window() {
             let axis = |w: &Window| {
                 let mut a = w.json();
                 let col = json!({ "r": 200, "g": 200, "b": 0, "a": 90 });
-                a["thresholds"] = json!([{ "value": lo, "shade_to": hi, "label": null, "color": col, "stroke_width_pt": 1.0, "dash_style": "Solid" }]);
+                a["thresholds"] =
+                    json!([{ "value": lo, "shade_to": hi, "label": null, "color": col, "stroke_width_pt": 1.0, "dash_style": "Solid" }]);
                 let mut p = json!({});
                 p[key.key()] = a;
                 p
@@ -621,7 +724,7 @@ fn shaded_ranges_and_reference_lines_follow_the_axis_window() {
                 let sc = scene(&s, "g");
                 r.cases += 1;
                 let case = format!("range {lo}-{hi} on {key:?} | {:?}", w.segs);
-                for (rule, detail) in compare(&base, &wide, &sc, w, key, false) {
+                for (rule, detail) in compare(&base, &wide, &sc, w, key, false, &Allowed::default()) {
                     r.push(rule, case.clone(), detail);
                 }
             }

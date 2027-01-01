@@ -6,7 +6,7 @@ use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_text::{ExportTypography, LocaleNumberPolicy, RichText, parse_markup};
 
 use crate::scales::{
-    AdditionalTicksFormatCtx, AxisOrientation, ResolvedAdditionalTick, ResolvedAxis, active_segment_scientific_multiplier_exp,
+    AdditionalTicksFormatCtx, AxisOrientation, ResolvedAdditionalTick, ResolvedAxis, SegmentIntervalPt, active_segment_scientific_multiplier_exp,
     compute_additional_ticks_for_segments, compute_segment_major_ticks_with_multiplier,
 };
 use crate::scene::{ChartScene, ChartWarning, LineCap, LineJoin, RectPt, StrokePaint};
@@ -223,7 +223,28 @@ pub fn sheet_declares_ratio(doc: &ProjectDocument, sheet_id: &SheetId) -> bool {
     resolve_data_sheet(doc, sheet_id).and_then(|ds| ds.study_design.as_ref()).is_some_and(curvebook_doc::StudyDeclaration::is_declared_ratio)
 }
 
-impl SegmentedAxis {}
+impl SegmentedAxis {
+    /// Spans of a magnitude bar drawn from `base` to `tip`.
+    ///
+    /// Leaves out a segment that the bar only touches at its baseline: the bar has no length there,
+    /// and a hairline would show a value from the other side of the baseline as a bar of height zero.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn bar_spans(&self, base: f64, tip: f64) -> Vec<SegmentIntervalPt> {
+        let mut spans = self.resolved.map_interval(base, tip);
+        spans.retain(|span| {
+            (span.end_pt - span.start_pt).abs() > 1e-6
+                || base == tip
+                || self
+                    .resolved
+                    .segments
+                    .iter()
+                    .find(|s| s.segment_index == span.segment_index)
+                    .is_some_and(|s| (s.domain_min.min(s.domain_max)..=s.domain_min.max(s.domain_max)).contains(&tip))
+        });
+        spans
+    }
+}
 
 /// Resolve a `DataSheet` from either top-level `data_sheets` or an analyzable `ResultSheet`.
 pub(crate) fn resolve_data_sheet<'a>(doc: &'a ProjectDocument, id: &SheetId) -> Option<&'a DataSheet> {

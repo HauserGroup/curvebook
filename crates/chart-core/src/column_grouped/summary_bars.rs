@@ -4,10 +4,10 @@ use curvebook_doc::{ErrorBarSpec, GraphicalDataObject, SmallNErrorBars, SummaryM
 use curvebook_palette::{FillPattern, Rgba8};
 
 use super::items::{emit_clipped_domain_warning, oriented_pt, oriented_span_rect};
-use super::{CategorySlotItem, ExtractedKind, RawObs, ReplicateDotCtx, SlotGeom, raw_values};
+use super::{CategorySlotItem, ExtractedKind, RawObs, SlotGeom, raw_values};
 use crate::hatching::{HatchMetrics, emit_patterned_path, emit_patterned_rect};
 use crate::scene::{ChartScene, ChartWarning, FillPaint, Path2D, PointPt, RectPt, ScenePrimitive, StrokePaint};
-use crate::xy::{SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, is_log_like};
+use crate::xy::{SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, format_point_value, is_log_like};
 
 pub(super) type SummaryEb<'a> = (f64, f64, f64, Vec<RawObs>, Option<&'a ErrorBarSpec>);
 
@@ -93,28 +93,37 @@ pub(super) fn subsample_sorted_indices(pts_v: &[f64], cap: usize) -> Vec<usize> 
     (0..cap).filter_map(|i| order.get(((i as u64 * last) / denom) as usize).copied()).collect()
 }
 
-/// Report values that [`super::emit_replicate_dots_oriented`] could not place on the value axis.
-pub(super) fn warn_hidden_points(warnings: &mut Vec<ChartWarning>, ctx: &ReplicateDotCtx<'_>, hidden: &[f64]) {
-    let on_log_axis = ctx.val_axis.segments.iter().any(|s| is_log_like(s.scale));
+/// Report data points that could not be placed on the value axis.
+pub(super) fn warn_hidden_points(warnings: &mut Vec<ChartWarning>, val_axis: &SegmentedAxis, series_label: &str, hidden: &[f64]) {
+    let on_log_axis = val_axis.segments.iter().any(|s| is_log_like(s.scale));
     let non_positive = if on_log_axis { hidden.iter().filter(|v| **v <= 0.0).count() } else { 0 };
     let points = |k: usize| if k == 1 { String::from("1 point") } else { format!("{k} points") };
     if non_positive > 0 {
         warnings.push(ChartWarning::new(
             "non_positive_on_log_axis",
             format!(
-                "{} in '{}' at zero or below cannot be drawn on the log axis; any summary drawn for the group still includes them",
-                points(non_positive),
-                ctx.series_label
+                "{} in '{series_label}' at zero or below cannot be drawn on the log axis; any summary drawn for the group still includes them",
+                points(non_positive)
             ),
         ));
     }
     let off_scale = hidden.len() - non_positive;
     if off_scale > 0 {
-        warnings.push(ChartWarning::new(
-            "axis_segment_out_of_range",
-            format!("{} in '{}' hidden outside axis range", points(off_scale), ctx.series_label),
-        ));
+        warnings.push(ChartWarning::new("axis_segment_out_of_range", format!("{} in '{series_label}' hidden outside axis range", points(off_scale))));
     }
+}
+
+/// Report that the summary value of a group has no place on the value axis. `lost` names what is
+/// missing from the figure because of that, with its verb ("its error bar is").
+#[doc(hidden)]
+pub fn warn_hidden_summary(warnings: &mut Vec<ChartWarning>, val_axis: &SegmentedAxis, series_label: &str, value: f64, lost: &str) {
+    if val_axis.map_value(value).is_some() {
+        return;
+    }
+    warnings.push(ChartWarning::new(
+        "axis_segment_out_of_range",
+        format!("the summary value of '{series_label}' ({}) is outside the axis range, so {lost} not drawn", format_point_value(value)),
+    ));
 }
 
 /// Orientation-parameterized floating-bar configuration shared across column, grouped, and

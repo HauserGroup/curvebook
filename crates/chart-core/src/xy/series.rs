@@ -1342,7 +1342,7 @@ fn render_xy_bars(
     let border = (border_width_pt.is_finite() && border_width_pt > 0.0).then(|| StrokePaint::solid(border_color, border_width_pt));
 
     for &(pt, row, vx, vy) in summary_markers {
-        for span in y_axis.map_interval(base_data, vy) {
+        for span in y_axis.bar_spans(base_data, vy) {
             let p0 = span.start_pt + dy_pt;
             let p1 = span.end_pt + dy_pt;
             let y0 = p0.min(p1);

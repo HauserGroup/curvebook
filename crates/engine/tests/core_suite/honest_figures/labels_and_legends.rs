@@ -80,7 +80,13 @@ pub fn tick_labels(scene: &ChartScene, page: Dir) -> Vec<(f64, f64, String)> {
         .iter()
         .filter(|t| match page {
             Dir::Y => t.anchor_pt.x < p.x && t.anchor_pt.y > p.y - 6.0 && t.anchor_pt.y < bottom + 12.0 && t.rotation_deg == 0.0,
-            Dir::X => t.anchor != curvebook_chart::TextAnchor::End && t.anchor_pt.y > bottom && t.anchor_pt.y < bottom + 26.0 && t.anchor_pt.x > p.x - 8.0 && t.anchor_pt.x < p.x + p.width + 8.0,
+            Dir::X => {
+                t.anchor != curvebook_chart::TextAnchor::End
+                    && t.anchor_pt.y > bottom
+                    && t.anchor_pt.y < bottom + 26.0
+                    && t.anchor_pt.x > p.x - 8.0
+                    && t.anchor_pt.x < p.x + p.width + 8.0
+            }
         })
         .filter_map(|t| {
             let v = read_label(t)? * factor;
@@ -217,12 +223,18 @@ fn series_that_look_different_get_their_own_legend_entry() {
             // The same graph on a page whose panels share one legend.
             ok_cmd(&mut s, "layout.create", json!({ "sheet_id": "l", "title": "Figure", "preset": "double_column", "grid_template": [1, 2] }));
             ok_cmd(&mut s, "layout.addPanel", json!({ "sheet_id": "l", "kind": "graph", "graph_sheet_id": "g", "row": 0, "col": 0 }));
-            ok_cmd(&mut s, "layout.setSpec", json!({ "sheet_id": "l", "spec": { "shared_legend": { "enabled": true, "merge": true, "unique": true } } }));
+            ok_cmd(
+                &mut s,
+                "layout.setSpec",
+                json!({ "sheet_id": "l", "spec": { "shared_legend": { "enabled": true, "merge": true, "unique": true } } }),
+            );
             let page = layout_scene(&s, "l");
             r.cases += 1;
             let n = texts(&page).iter().filter(|t| t.rich.plain_text() == "Control").count();
-            // A marker and its own line may share one key; two markers or two line styles may not.
-            if !same && n < 2 {
+            // `merge` may fold a symbol into the key that shows the same symbol on a line; two symbols
+            // or two line styles may not share a key.
+            let folds = a.1 == b.1 && (a.2.is_null() || b.2.is_null());
+            if !same && !folds && n < 2 {
                 r.push("SHARED_LEGEND_MERGED", format!("{} and {}", a.0, b.0), format!("two looks share {n} entry of the shared legend"));
             }
         }
@@ -237,7 +249,10 @@ fn legend_shapes(scene: &ChartScene) -> Vec<Shape> {
         .into_iter()
         .filter(|s| {
             let b = s.bbox();
-            s.clip.is_none() && boxes.iter().any(|r| b.x >= r.x - 1.0 && b.y >= r.y - 1.0 && b.x + b.width <= r.x + r.width + 1.0 && b.y + b.height <= r.y + r.height + 1.0)
+            s.clip.is_none()
+                && boxes
+                    .iter()
+                    .any(|r| b.x >= r.x - 1.0 && b.y >= r.y - 1.0 && b.x + b.width <= r.x + r.width + 1.0 && b.y + b.height <= r.y + r.height + 1.0)
         })
         .collect()
 }
@@ -279,7 +294,11 @@ fn a_legend_shows_only_line_styles_that_the_plot_draws() {
                 let key_dashed = legend_shapes(&sc).iter().any(|x| x.dashed);
                 let plot_dashed = data_shapes(&sc).iter().any(|x| x.dashed);
                 if key_dashed && !plot_dashed {
-                    r.push("LEGEND_UNDRAWN_STYLE", format!("{option} {palette} restyled={restyle}"), "the legend shows a dashed line that the plot does not draw");
+                    r.push(
+                        "LEGEND_UNDRAWN_STYLE",
+                        format!("{option} {palette} restyled={restyle}"),
+                        "the legend shows a dashed line that the plot does not draw",
+                    );
                 }
             }
         }
@@ -312,7 +331,11 @@ fn every_series_is_named_or_the_reader_is_told() {
                 })
                 .count();
             if shown < n && !sc.warnings.iter().any(|w| w.code.contains("legend")) {
-                r.push("LEGEND_ENTRY_LOST", format!("{n} series, bordered={bordered}"), format!("{shown} of {n} names are on the page and no warning mentions it"));
+                r.push(
+                    "LEGEND_ENTRY_LOST",
+                    format!("{n} series, bordered={bordered}"),
+                    format!("{shown} of {n} names are on the page and no warning mentions it"),
+                );
             }
         }
     }

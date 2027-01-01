@@ -565,7 +565,7 @@ pub fn compile_histogram_graph_with_typography(
     let alpha_u8 = effective_bar_alpha_u8(graph.spec.histogram.bar_alpha, series_count, graph.spec.histogram.multi_series_mode);
     let source_id: SheetId = graph.spec.primary_source_sheet_id.clone();
 
-    let mut clipped_y_bins = 0_usize;
+    let (hidden_x_bins, clipped_y_bins) = count_hidden_bins(&data, &x_axis, &y_axis, graph.spec.histogram.display_style);
     match graph.spec.histogram.display_style {
         HistogramDisplayStyle::Bars => {
             let bar_style =
@@ -573,7 +573,7 @@ pub fn compile_histogram_graph_with_typography(
             render_histogram_bars(scene, &data, (&x_axis, &y_axis), r, bar_style, &source_id);
         }
         HistogramDisplayStyle::XyCurve => {
-            clipped_y_bins += render_histogram_xy_curve(scene, &data, (&x_axis, &y_axis), r, style.fit_curve_pt, &source_id);
+            render_histogram_xy_curve(scene, &data, (&x_axis, &y_axis), r, style.fit_curve_pt, &source_id);
         }
         HistogramDisplayStyle::StepOutline => {
             for s in &data.series {
@@ -584,9 +584,7 @@ pub fn compile_histogram_graph_with_typography(
                 for (b_idx, bin) in s.bins.iter().enumerate() {
                     raw_poly.push((bin.edge_low, bin.value));
                     raw_poly.push((bin.edge_high, bin.value));
-                    if y_axis.map_value(bin.value).is_none() {
-                        clipped_y_bins += 1;
-                    } else if let (Some((_, cx)), Some((_, cy))) = (x_axis.map_value(bin.center), y_axis.map_value(bin.value)) {
+                    if let (Some((_, cx)), Some((_, cy))) = (x_axis.map_value(bin.center), y_axis.map_value(bin.value)) {
                         scene.plotted_points.push(PlottedPointMeta {
                             source_cell: SourceCellId { sheet_id: source_id.clone(), row: b_idx, col: s.data_set_index, subcol: 0 },
                             center_pt: PointPt::new(cx, cy),
@@ -616,6 +614,12 @@ pub fn compile_histogram_graph_with_typography(
             emit_split_polyline(scene, &finite_pts, &x_axis, &y_axis, stroke);
         }
     }
+    if hidden_x_bins > 0 {
+        scene.warnings.push(ChartWarning::new(
+            "histogram_values_outside_axis",
+            format!("{hidden_x_bins} histogram bin(s) with data lie outside the X-axis limits and are not shown"),
+        ));
+    }
     if clipped_y_bins > 0 {
         scene.warnings.push(ChartWarning::new(
             "histogram_values_outside_axis",
@@ -634,6 +638,33 @@ pub fn compile_histogram_graph_with_typography(
     let final_legend = if show_legend { legend_items.as_slice() } else { &[] };
     render_legend_and_annotations(scene, graph, doc, final_legend, typography)?;
     Ok(())
+}
+
+/// Count the bins whose data the axis limits keep out of the figure: `(outside X, cut off along Y)`.
+fn count_hidden_bins(data: &CompiledHistogramData, x_axis: &SegmentedAxis, y_axis: &SegmentedAxis, style: HistogramDisplayStyle) -> (usize, usize) {
+    let is_curve = matches!(style, HistogramDisplayStyle::XyCurve);
+    let is_cumulative = data.effective_mode.is_cumulative();
+    let (mut outside_x, mut outside_y) = (0_usize, 0_usize);
+    for s in &data.series {
+        let mut prev_value = 0.0;
+        for bin in &s.bins {
+            // A cumulative bin adds data only where the count rises.
+            let has_data = bin.value != if is_cumulative { prev_value } else { 0.0 };
+            prev_value = bin.value;
+            let shown_x = if is_curve {
+                x_axis.map_value(if is_cumulative { bin.edge_high } else { bin.center }).is_some()
+            } else {
+                let (lo, hi) = (bin.edge_low.min(bin.edge_high), bin.edge_low.max(bin.edge_high));
+                x_axis.segments.iter().any(|seg| hi > seg.domain_min.min(seg.domain_max) && lo < seg.domain_min.max(seg.domain_max))
+            };
+            if !shown_x {
+                outside_x += usize::from(has_data);
+            } else if y_axis.map_value(bin.value).is_none() && (is_curve || bin.value != 0.0) {
+                outside_y += 1;
+            }
+        }
+    }
+    (outside_x, outside_y)
 }
 
 fn histogram_cell_clip(seg_x: &crate::scales::ResolvedSegment, seg_y: &crate::scales::ResolvedSegment, plot_rect: RectPt) -> Option<RectPt> {
@@ -728,10 +759,9 @@ fn render_histogram_xy_curve(
     r: RectPt,
     fit_curve_pt: f64,
     source_id: &SheetId,
-) -> usize {
+) {
     let (x_axis, y_axis) = axes;
     let is_cumulative = data.effective_mode.is_cumulative();
-    let mut clipped_y_count = 0_usize;
     for s in &data.series {
         let curve_color = s.color.with_alpha(255);
         let marker = MarkerStyle {
@@ -756,7 +786,6 @@ fn render_histogram_xy_curve(
                 continue;
             };
             let Some((y_seg_idx, cy)) = y_axis.map_value(bin.value) else {
-                clipped_y_count += 1;
                 continue;
             };
             let pt = PointPt::new(cx, cy);
@@ -777,7 +806,6 @@ fn render_histogram_xy_curve(
             emit_marker(&mut scene.primitives, pt, &marker, Some(clip_rect));
         }
     }
-    clipped_y_count
 }
 
 fn draw_histogram_excluded_marks(

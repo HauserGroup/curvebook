@@ -13,8 +13,12 @@ fn y_value(scene: &ChartScene, w: &Window, y: f64) -> f64 {
 fn whiskers_start_at_the_box_and_end_at_a_measured_value() {
     let mut r = Report::default();
     let mut rng = Lcg::new(99);
-    let mut samples: Vec<Vec<f64>> =
-        vec![vec![0.0, 0.0, 0.0, 0.0, 0.0, 100.0], vec![100.0, 100.0, 100.0, 100.0, 0.0], vec![1.0, 2.0, 3.0, 4.0, 90.0], vec![10.0, 50.0, 52.0, 54.0, 95.0]];
+    let mut samples: Vec<Vec<f64>> = vec![
+        vec![0.0, 0.0, 0.0, 0.0, 0.0, 100.0],
+        vec![100.0, 100.0, 100.0, 100.0, 0.0],
+        vec![1.0, 2.0, 3.0, 4.0, 90.0],
+        vec![10.0, 50.0, 52.0, 54.0, 95.0],
+    ];
     for _ in 0..12 {
         let n = 4 + (rng.unit() * 5.0) as usize;
         let mut v: Vec<f64> = (0..n).map(|_| rng.range(30.0, 45.0)).collect();
@@ -84,7 +88,11 @@ fn a_cumulative_curve_counts_the_values_up_to_each_x() {
                         // A step may stand on either side of its edge; a point on the curve may not.
                         let lo = v.iter().filter(|d| **d <= x + 1e-6).count() as f64;
                         let prev = v.iter().filter(|d| **d <= x - width).count() as f64;
-                        let ok = if option == "hist.step" { y.abs() < 0.01 || y >= prev - 0.2 && y <= v.iter().filter(|d| **d <= x + width).count() as f64 + 0.2 } else { (y - lo).abs() < 0.3 };
+                        let ok = if option == "hist.step" {
+                            y.abs() < 0.01 || y >= prev - 0.2 && y <= v.iter().filter(|d| **d <= x + width).count() as f64 + 0.2
+                        } else {
+                            (y - lo).abs() < 0.3
+                        };
                         if !ok && bad.is_none() {
                             bad = Some(format!("the curve reads {y:.1} at x = {x:.1}, but {lo} values are that small"));
                         }
@@ -106,7 +114,8 @@ fn missing_rows(sc: &ChartScene, keys: &[String]) -> usize {
 }
 
 fn admits_missing_rows(sc: &ChartScene) -> bool {
-    texts(sc).iter().any(|t| t.rich.plain_text().contains("more")) || sc.warnings.iter().any(|w| w.code.contains("table") || w.message.contains("row"))
+    texts(sc).iter().any(|t| t.rich.plain_text().contains("more"))
+        || sc.warnings.iter().any(|w| w.code.contains("table") || w.message.contains("row"))
 }
 
 #[test]
@@ -114,22 +123,36 @@ fn a_table_in_a_figure_shows_every_row_or_says_how_many_are_missing() {
     let mut r = Report::default();
     for k in [3_usize, 4, 5, 7] {
         let mut s = Session::new();
-        let cols: Vec<Col> = (0..k).map(|c| some(&[1.0 + c as f64 * 3.0, 2.0 + c as f64 * 3.0, 3.5 + c as f64 * 3.0, 2.2 + c as f64 * 3.0])).collect();
+        let cols: Vec<Col> =
+            (0..k).map(|c| some(&[1.0 + c as f64 * 3.0, 2.0 + c as f64 * 3.0, 3.5 + c as f64 * 3.0, 2.2 + c as f64 * 3.0])).collect();
         column_table(&mut s, "d", &cols);
         ok_cmd(&mut s, "stats.run", json!({ "kind": "one_way_anova", "source_sheet_id": "d", "sheet_id": "res", "multiplicity": "tukey" }));
         graph(&mut s, "g", "d", None, Some("col.scatter_bar"));
         let tabs: Vec<(String, usize)> = rs(&s, "res").tabs.iter().map(|t| (t.id.clone(), t.rows.len())).collect();
         for (tab, n) in tabs {
-            let keys: Vec<String> = rs(&s, "res").tabs.iter().find(|t| t.id == tab).unwrap().row_labels.iter().filter(|t| !t.trim().is_empty()).cloned().collect();
+            let keys: Vec<String> =
+                rs(&s, "res").tabs.iter().find(|t| t.id == tab).unwrap().row_labels.iter().filter(|t| !t.trim().is_empty()).cloned().collect();
             let mut s2 = Session::from_document(s.document().clone());
-            ok_cmd(&mut s2, "graph.addAnnotation", json!({ "sheet_id": "g", "kind": "table", "result_sheet_id": "res", "tab_id": tab, "bounds_pt": [60.0, 40.0, 260.0, 150.0] }));
+            ok_cmd(
+                &mut s2,
+                "graph.addAnnotation",
+                json!({ "sheet_id": "g", "kind": "table", "result_sheet_id": "res", "tab_id": tab, "bounds_pt": [60.0, 40.0, 260.0, 150.0] }),
+            );
             ok_cmd(&mut s2, "layout.create", json!({ "sheet_id": "l", "title": "Figure", "preset": "double_column" }));
-            ok_cmd(&mut s2, "layout.addPanel", json!({ "sheet_id": "l", "kind": "table", "source_sheet_id": "res", "tab_id": tab, "bounds_pt": [20.0, 20.0, 260.0, 120.0] }));
+            ok_cmd(
+                &mut s2,
+                "layout.addPanel",
+                json!({ "sheet_id": "l", "kind": "table", "source_sheet_id": "res", "tab_id": tab, "bounds_pt": [20.0, 20.0, 260.0, 120.0] }),
+            );
             for (place, sc) in [("graph", scene(&s2, "g")), ("page", layout_scene(&s2, "l"))] {
                 r.cases += 1;
                 let miss = missing_rows(&sc, &keys);
                 if miss > 0 && !admits_missing_rows(&sc) {
-                    r.push("TABLE_ROWS_LOST", format!("{k} groups, tab {tab} ({n} rows) on a {place}"), format!("{miss} rows are missing and nothing says so"));
+                    r.push(
+                        "TABLE_ROWS_LOST",
+                        format!("{k} groups, tab {tab} ({n} rows) on a {place}"),
+                        format!("{miss} rows are missing and nothing says so"),
+                    );
                 }
             }
         }
@@ -139,7 +162,11 @@ fn a_table_in_a_figure_shows_every_row_or_says_how_many_are_missing() {
         column_table(&mut s, "d", &[(0..rows).map(|i| Some(1000.0 + i as f64)).collect()]);
         let keys: Vec<String> = (0..rows).filter(|i| picked.as_ref().is_none_or(|p| p.contains(i))).map(|i| format!("{}", 1000 + i)).collect();
         ok_cmd(&mut s, "layout.create", json!({ "sheet_id": "l", "title": "Figure", "preset": "double_column" }));
-        ok_cmd(&mut s, "layout.addPanel", json!({ "sheet_id": "l", "kind": "table", "source_sheet_id": "d", "bounds_pt": [20.0, 20.0, 200.0, 160.0] }));
+        ok_cmd(
+            &mut s,
+            "layout.addPanel",
+            json!({ "sheet_id": "l", "kind": "table", "source_sheet_id": "d", "bounds_pt": [20.0, 20.0, 200.0, 160.0] }),
+        );
         if let Some(p) = &picked {
             let mut items = serde_json::to_value(&ls(&s, "l").spec.items).unwrap();
             set_key(&mut items, "selected_rows", &json!(p));
@@ -149,7 +176,11 @@ fn a_table_in_a_figure_shows_every_row_or_says_how_many_are_missing() {
         r.cases += 1;
         let miss = missing_rows(&sc, &keys);
         if miss > 0 && !admits_missing_rows(&sc) {
-            r.push("TABLE_ROWS_LOST", format!("data table with {rows} rows, picked {picked:?}"), format!("{miss} of {} rows are missing and nothing says so", keys.len()));
+            r.push(
+                "TABLE_ROWS_LOST",
+                format!("data table with {rows} rows, picked {picked:?}"),
+                format!("{miss} of {} rows are missing and nothing says so", keys.len()),
+            );
         }
     }
     r.finish("tables in figures", &[]);

@@ -110,34 +110,23 @@ pub fn format_axis_tick_series_with_options(
         None => 9,
     };
 
-    let shared_dp: usize = match style {
-        AxisTickFormat::Decimal if scale == AxisScale::Linear => values
-            .iter()
-            .filter_map(|&v| {
-                let clean = if v == 0.0 { 0.0 } else { v };
-                if !clean.is_finite() || clean == 0.0 {
-                    return None;
+    // `(value in label units, size of one label unit, decimals that write it in full)`.
+    let parts: Vec<(f64, f64, usize)> = values
+        .iter()
+        .filter(|v| v.is_finite() && **v != 0.0)
+        .filter_map(|&v| {
+            let (digits, exp) = decompose_scientific_abs_with_sig(v.abs(), sig_frac)?;
+            match style {
+                AxisTickFormat::Decimal if scale == AxisScale::Linear => Some((v, 1.0, ((digits.len() as i32) - 1 - exp).max(0) as usize)),
+                AxisTickFormat::ScientificE => {
+                    let unit = 10.0_f64.powi(exp);
+                    Some((v / unit, unit, digits.len().saturating_sub(1)))
                 }
-                let (digits, exp) = decompose_scientific_abs_with_sig(clean.abs(), sig_frac)?;
-                let frac = ((digits.len() as i32) - 1 - exp).max(0) as usize;
-                Some(frac.min(6))
-            })
-            .max()
-            .unwrap_or(0),
-        AxisTickFormat::ScientificE => values
-            .iter()
-            .filter_map(|&v| {
-                let clean = if v == 0.0 { 0.0 } else { v };
-                if !clean.is_finite() || clean == 0.0 {
-                    return None;
-                }
-                let (digits, _) = decompose_scientific_abs_with_sig(clean.abs(), sig_frac)?;
-                Some(digits.len().saturating_sub(1).min(6))
-            })
-            .max()
-            .unwrap_or(0),
-        _ => 0,
-    };
+                _ => None,
+            }
+        })
+        .collect();
+    let shared_dp = shared_label_decimals(&parts);
 
     values
         .iter()
@@ -187,6 +176,23 @@ pub fn format_axis_tick_series_with_options(
             }
         })
         .collect()
+}
+
+/// Decimals shared by all labels of a tick series: at most six, unless six would round a label away
+/// from its tick by more than 1 % of the smallest distance between two ticks.
+fn shared_label_decimals(parts: &[(f64, f64, usize)]) -> usize {
+    let needed = parts.iter().map(|p| p.2).max().unwrap_or(0);
+    let mut sorted: Vec<f64> = parts.iter().map(|&(v, unit, _)| v * unit).collect();
+    sorted.sort_by(f64::total_cmp);
+    let spacing = sorted.iter().zip(sorted.iter().skip(1)).map(|(a, b)| b - a).filter(|d| *d > 0.0).fold(f64::INFINITY, f64::min);
+    let mut dp = needed.min(6);
+    while dp < needed.min(15) && {
+        let scale = 10.0_f64.powi(dp as i32);
+        parts.iter().any(|&(v, unit, _)| ((v * scale).round() / scale - v).abs() * unit > 0.01 * spacing)
+    } {
+        dp += 1;
+    }
+    dp
 }
 
 fn choose_series_style(values: &[f64], scale: AxisScale) -> AxisTickFormat {

@@ -1,7 +1,7 @@
 # 2027-01-01 · honest-figures
 
-**Now:** step 4 of 6, fixing F1 to F8 · updated 18:55 · deadline 22:46
-**So far:** guard proven (18 of 18 known bugs) · 8 found, 0 fixed
+**Now:** step 4 of 6, adding the figures that are new since v0.5.0 to the guard · updated 19:04 · deadline 22:46
+**So far:** guard proven (18 of 18 known bugs) · 9 found, 9 fixed
 **Decisions for you:** none yet
 
 Scope: surfaces, commands, schemas and UI added or changed in `v0.5.0..HEAD` first.
@@ -22,6 +22,7 @@ Scope: surfaces, commands, schemas and UI added or changed in `v0.5.0..HEAD` fir
 - 18:50 Four tests on each old commit had died on the option `grouped.aligned_dot`, which those commits lack. That proves nothing, so the proof copies use `grouped.interleaved` instead.
 - 18:52 Proof complete: 18 of 18 known bugs caught. The figure "mv groups with line" had never drawn a line; it now does and catches CB-1541.
 - 18:54 Sorted the open items. Guard mistakes: the centre of a triangle symbol, and a marker that shares its key with its own line (intended by `merge`). Real: F7 and F8.
+- 19:04 Fixed F1 to F8. The guard now also compares the typed numbers with the warnings, which showed F9 (a violin cut off without a warning); fixed too. Guard: 16 of 16 tests pass. Suites of `chart`, `chart-core`, `text` and `engine`: all pass.
 
 ## Handoff (18:43 to 18:45, kept as written)
 
@@ -82,28 +83,47 @@ The four that were missed before:
 ## Findings
 
 ### F1: a bar whose value is off the axis still leaves a thin line at the axis edge
-P3, open. Column, grouped and multiple-variables bars, both orientations. Smallest case: a column mean of 30 on an axis from -100 to -20 draws a 0.5 pt bar at -20.
+P3, fixed. Column, grouped and multiple-variables bars, both orientations. Smallest case: a column mean of 30 on an axis from -100 to -20 draws a 0.5 pt bar at -20.
+
+Fixed: `SegmentedAxis::bar_spans` leaves out a segment that the bar only touches at its baseline. Also used for XY and contingency bars.
 
 ### F2: a violin whose values are all off the axis draws its median line at the axis edge
-P2, open. Smallest case: values 25 to 35 on an axis from -100 to -20 draw a median line at -20.
+P2, fixed. Smallest case: values 25 to 35 on an axis from -100 to -20 draw a median line at -20.
+
+Fixed: nothing is drawn, and a warning names the median.
 
 ### F3: before-after points outside the axis disappear without a warning
-P2, open. Smallest case: pairs around -60 and 30 on an axis from -100 to -20.
+P2, fixed. Smallest case: pairs around -60 and 30 on an axis from -100 to -20.
+
+Fixed: one warning per group counts the hidden points.
 
 ### F4: a histogram curve leaves out bins outside the X axis without a warning
-P3, open. Smallest case: `hist.curve` with data from 4 to 88 on an X axis from 10 to 60.
+P3, fixed. Smallest case: `hist.curve` with data from 4 to 88 on an X axis from 10 to 60.
+
+Fixed for all three histogram styles. Bars that are cut off at the top of the count axis now give a warning too; before, only the curve and the outline did.
 
 ### F5: a survival curve loses the visible part of a drop that starts above the percent axis
-P3, open. Smallest case: a drop from 40 % to 20 % on a percent axis from 0 to 30 is not drawn between 30 and 20.
+P3, fixed. Smallest case: a drop from 40 % to 20 % on a percent axis from 0 to 30 is not drawn between 30 and 20.
+
+Fixed: each plateau and each drop is cut to the axis separately. Standard-error bars that are partly off the axis now keep their visible part.
 
 ### F6: scientific tick labels name the wrong value
-P2, open. Smallest case: `ScientificE` on an axis from 1000000 to 1000002 labels 1000000.5 as `1.000000e6`.
+P2, fixed. Smallest case: `ScientificE` on an axis from 1000000 to 1000002 labels 1000000.5 as `1.000000e6`.
+
+Fixed: labels use six decimals as before, and more only when six would move a label by more than 1 % of the tick distance.
 
 ### F7: a group's mean line and error bar disappear without a warning
-P2, open. Smallest case: values 1, 1, 1, 1, 60 (mean 12.8) on an axis broken from 10 to 40. All points are visible, so nothing tells the reader that the mean is missing.
+P2, fixed. Smallest case: values 1, 1, 1, 1, 60 (mean 12.8) on an axis broken from 10 to 40. All points are visible, so nothing tells the reader that the mean is missing.
+
+Fixed: a warning names the group, its summary value and what is missing. The marks themselves are still left out; see the decision below.
 
 ### F8: on a page, two series with the same name lose their different looks
-P3, open. Smallest case: a graph with circles and squares, both labelled "Control". Alone it shows both symbols; on a page both series are circles.
+P3, fixed. Smallest case: a graph with circles and squares, both labelled "Control". Alone it shows both symbols; on a page both series are circles.
+
+Fixed: the look is kept per name and occurrence, and a symbol that the user chose is never replaced.
+
+### F9: a violin is cut off at the axis without a warning
+P2, fixed. Smallest case: a violin without points, values 4 to 98, on an axis from 10 to 60. The same warning as for hidden points now counts the values that are off the axis.
 
 ## Final report
 

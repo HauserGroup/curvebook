@@ -226,11 +226,8 @@ impl Window {
     }
 
     pub fn json(&self) -> Value {
-        let segs: Vec<Value> = self
-            .segs
-            .iter()
-            .map(|(lo, hi)| json!({ "min": lo, "max": hi, "scale": self.scale.name(), "length_share": 1.0 }))
-            .collect();
+        let segs: Vec<Value> =
+            self.segs.iter().map(|(lo, hi)| json!({ "min": lo, "max": hi, "scale": self.scale.name(), "length_share": 1.0 })).collect();
         json!({ "segments": segs, "gap_width_pt": GAP_PT })
     }
 
@@ -430,7 +427,11 @@ pub const GLYPH_PT: f64 = 13.0;
 pub fn is_glyph(s: &Shape) -> bool {
     let b = s.bbox();
     // A short bar is a rectangle that is not square; a symbol never is.
-    let bar = s.closed && s.subpaths.len() == 1 && s.subpaths[0].len() == 4 && (b.width - b.height).abs() > 0.05 && s.subpaths[0].iter().all(|p| (p.x - b.x).abs() < 1e-6 || (p.x - b.x - b.width).abs() < 1e-6);
+    let bar = s.closed
+        && s.subpaths.len() == 1
+        && s.subpaths[0].len() == 4
+        && (b.width - b.height).abs() > 0.05
+        && s.subpaths[0].iter().all(|p| (p.x - b.x).abs() < 1e-6 || (p.x - b.x - b.width).abs() < 1e-6);
     // A small violin is closed too, but it is flat or has many points.
     let round = b.width.min(b.height) >= 0.6 * b.width.max(b.height) && s.subpaths.iter().map(Vec::len).sum::<usize>() <= 30;
     s.closed && b.width <= GLYPH_PT && b.height <= GLYPH_PT && !bar && round
@@ -442,7 +443,20 @@ pub fn texts(scene: &ChartScene) -> Vec<&PositionedText> {
 
 /// True when some warning tells the reader that data are not shown.
 pub fn says_data_missing(scene: &ChartScene) -> bool {
-    const WORDS: &[&str] = &["omit", "skipped", "clipped", "outside", "hidden", "not shown", "below the axis", "beyond", "left out", "cut off", "not drawn", "truncated"];
+    const WORDS: &[&str] = &[
+        "omit",
+        "skipped",
+        "clipped",
+        "outside",
+        "hidden",
+        "not shown",
+        "below the axis",
+        "beyond",
+        "left out",
+        "cut off",
+        "not drawn",
+        "truncated",
+    ];
     scene.warnings.iter().filter(|w| w.severity != ChartWarningSeverity::Advisory).any(|w| {
         let m = w.message.to_lowercase();
         WORDS.iter().any(|k| m.contains(k))

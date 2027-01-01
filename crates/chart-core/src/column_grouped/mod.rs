@@ -36,7 +36,7 @@ pub use nested::{
 #[doc(hidden)]
 pub use raincloud::{RaincloudRenderCfg, render_raincloud_obs};
 #[doc(hidden)]
-pub use summary_bars::{FloatingBarRenderCfg, render_floating_bar_bounds};
+pub use summary_bars::{FloatingBarRenderCfg, render_floating_bar_bounds, warn_hidden_summary};
 
 use brackets_cld::{count_active_brackets, item_summary_value, render_cld_labels_oriented, render_pairwise_brackets_oriented};
 use items::{ItemRenderFlags, render_before_after_connectors_oriented, render_single_item_oriented};

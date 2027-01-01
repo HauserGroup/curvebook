@@ -123,7 +123,7 @@ pub(super) fn compile_contingency(
                     continue;
                 }
                 let top_val = acc + val;
-                let spans = y_axis.map_interval(acc, top_val);
+                let spans = y_axis.bar_spans(acc, top_val);
                 if spans.is_empty() {
                     acc = top_val;
                     continue;
@@ -168,7 +168,7 @@ pub(super) fn compile_contingency(
                 };
                 let color = mat.series_colors.get(s_idx).copied().unwrap_or_else(|| graph.spec.palette.color_at(s_idx));
                 let pattern = mat.series_patterns.get(s_idx).copied().unwrap_or(FillPattern::Solid);
-                for span in y_axis.map_interval(0.0, val) {
+                for span in y_axis.bar_spans(0.0, val) {
                     let seg_clip = y_axis.segment_clip_rect(r, span.segment_index);
                     let rect =
                         RectPt::new(center_x - bar_w * 0.5, span.start_pt.min(span.end_pt), bar_w, (span.end_pt - span.start_pt).abs().max(0.5));
@@ -198,7 +198,7 @@ pub(super) fn compile_contingency(
                 }
                 let color = mat.series_colors.get(s_idx).copied().unwrap_or_else(|| graph.spec.palette.color_at(s_idx));
                 let pattern = mat.series_patterns.get(s_idx).copied().unwrap_or(FillPattern::Solid);
-                for span in y_axis.map_interval(0.0, val) {
+                for span in y_axis.bar_spans(0.0, val) {
                     let seg_clip = y_axis.segment_clip_rect(r, span.segment_index);
                     let rect = RectPt::new(x_left, span.start_pt.min(span.end_pt), drawn_w, (span.end_pt - span.start_pt).abs().max(0.5));
                     crate::hatching::emit_patterned_rect(

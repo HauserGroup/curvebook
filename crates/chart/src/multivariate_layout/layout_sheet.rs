@@ -6,7 +6,9 @@ use curvebook_doc::{FigureStyleProfile, LayoutItem, LayoutSheet, MAX_IMAGE_PIXEL
 use curvebook_palette::{LineDashStyle, MarkerShape, Rgba8};
 use curvebook_text::{ExportTypography, parse_markup};
 
-use super::layout_vocab::{apply_layout_visual_vocabulary, build_layout_visual_vocabulary, compute_grid_label_suppressions, suppression_key};
+use super::layout_vocab::{
+    VisualVocabulary, apply_layout_visual_vocabulary, build_layout_visual_vocabulary, compute_grid_label_suppressions, suppression_key,
+};
 use super::panel_order::{PanelOrder, collect_live_graph_metas, resolve_panel_order};
 pub use super::protrusions::ResolvedLayoutPanelMetrics;
 use super::protrusions::{ProtrusionCompileCtx, collect_resolved_panel_metrics, compile_protrusion_grid_layout};
@@ -72,7 +74,7 @@ pub fn compile_layout_scene(layout: &LayoutSheet, doc: &ProjectDocument) -> Resu
 
 pub(super) struct LayoutGraphFetchCtx<'a> {
     pub doc: &'a ProjectDocument,
-    pub visual_vocab: &'a HashMap<String, (Rgba8, MarkerShape)>,
+    pub visual_vocab: &'a VisualVocabulary,
     pub typography: &'a ExportTypography,
 }
 
@@ -232,7 +234,8 @@ fn compile_layout_scene_internal(
     let is_legacy_layout = matches!(layout.spec.style_profile, FigureStyleProfile::LegacyV1);
     let live_graph_metas = collect_live_graph_metas(layout);
     let PanelOrder { reading_order, reading_rank_of, row_indices, col_indices, grid } = resolve_panel_order(layout, &live_graph_metas);
-    let visual_vocab = if is_legacy_layout { HashMap::new() } else { build_layout_visual_vocabulary(doc, &live_graph_metas, &reading_order) };
+    let visual_vocab =
+        if is_legacy_layout { VisualVocabulary::new() } else { build_layout_visual_vocabulary(doc, &live_graph_metas, &reading_order) };
 
     if let Some(grid) = &grid {
         return compile_protrusion_grid_layout(

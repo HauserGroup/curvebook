@@ -31,7 +31,11 @@ fn a_page_reports_the_same_covered_data_as_the_graph_itself() {
             r.cases += 1;
             reported += usize::from(own);
             if own && !page {
-                r.push("PAGE_HIDES_OVERLAP", format!("legend at {x},{y} in {bounds:?}"), "the graph reports that its legend covers data, the page does not");
+                r.push(
+                    "PAGE_HIDES_OVERLAP",
+                    format!("legend at {x},{y} in {bounds:?}"),
+                    "the graph reports that its legend covers data, the page does not",
+                );
             }
         }
     }
@@ -47,19 +51,33 @@ fn panel_letters_follow_the_reading_order() {
         for order in orders {
             for moved_in_grid in [false, true] {
                 let mut s = Session::new();
-                ok_cmd(&mut s, "layout.create", json!({ "sheet_id": "l", "title": "Figure", "preset": "double_column", "grid_template": [rows, cols], "panel_badges": "uppercase" }));
+                ok_cmd(
+                    &mut s,
+                    "layout.create",
+                    json!({ "sheet_id": "l", "title": "Figure", "preset": "double_column", "grid_template": [rows, cols], "panel_badges": "uppercase" }),
+                );
                 let slots: Vec<usize> = order.iter().copied().filter(|k| *k < rows * cols).collect();
                 for (k, slot) in slots.iter().enumerate() {
                     let (d, g) = (format!("d{k}"), format!("g{k}"));
                     two_series(&mut s, 1, &d, &g, &|_| String::from("S"));
                     // Either add the panel to its cell, or add in reading order and move it in the aligned grid.
                     let at = if moved_in_grid { k } else { *slot };
-                    ok_cmd(&mut s, "layout.addPanel", json!({ "sheet_id": "l", "kind": "graph", "graph_sheet_id": g, "row": at / cols, "col": at % cols }));
+                    ok_cmd(
+                        &mut s,
+                        "layout.addPanel",
+                        json!({ "sheet_id": "l", "kind": "graph", "graph_sheet_id": g, "row": at / cols, "col": at % cols }),
+                    );
                 }
                 if moved_in_grid {
-                    let ids: Vec<String> = s.document().layout_sheet(&SheetId::new("l")).expect("layout").spec.items.iter().map(|i| i.id().to_owned()).collect();
-                    let cells: Vec<Value> = ids.iter().zip(&slots).map(|(id, slot)| json!({ "item_id": id, "row": slot / cols, "col": slot % cols })).collect();
-                    ok_cmd(&mut s, "layout.setSpec", json!({ "sheet_id": "l", "spec": { "protrusion_grid": { "enabled": true, "placements": cells } } }));
+                    let ids: Vec<String> =
+                        s.document().layout_sheet(&SheetId::new("l")).expect("layout").spec.items.iter().map(|i| i.id().to_owned()).collect();
+                    let cells: Vec<Value> =
+                        ids.iter().zip(&slots).map(|(id, slot)| json!({ "item_id": id, "row": slot / cols, "col": slot % cols })).collect();
+                    ok_cmd(
+                        &mut s,
+                        "layout.setSpec",
+                        json!({ "sheet_id": "l", "spec": { "protrusion_grid": { "enabled": true, "placements": cells } } }),
+                    );
                 }
                 let sc = layout_scene(&s, "l");
                 r.cases += 1;
@@ -73,7 +91,11 @@ fn panel_letters_follow_the_reading_order() {
                 let read: String = letters.iter().map(|l| l.2.as_str()).collect();
                 let want: String = ["A", "B", "C", "D"].iter().take(slots.len()).copied().collect();
                 if read != want {
-                    r.push("PANEL_LETTERS", format!("{rows}x{cols}, cells {slots:?}, moved in grid {moved_in_grid}"), format!("letters read {read}, expected {want}"));
+                    r.push(
+                        "PANEL_LETTERS",
+                        format!("{rows}x{cols}, cells {slots:?}, moved in grid {moved_in_grid}"),
+                        format!("letters read {read}, expected {want}"),
+                    );
                 }
             }
         }
@@ -90,7 +112,11 @@ fn a_shared_legend_names_every_series_or_says_so() {
                 let mut s = Session::new();
                 two_series(&mut s, n, "d1", "g1", &|k| format!("Strain {k:02}"));
                 two_series(&mut s, n, "d2", "g2", &|k| format!("Strain {k:02}"));
-                ok_cmd(&mut s, "layout.create", json!({ "sheet_id": "l", "title": "Figure", "preset": "double_column", "grid_template": [1, 2], "align_plot_origins": aligned }));
+                ok_cmd(
+                    &mut s,
+                    "layout.create",
+                    json!({ "sheet_id": "l", "title": "Figure", "preset": "double_column", "grid_template": [1, 2], "align_plot_origins": aligned }),
+                );
                 for (c, g) in ["g1", "g2"].iter().enumerate() {
                     ok_cmd(&mut s, "layout.addPanel", json!({ "sheet_id": "l", "kind": "graph", "graph_sheet_id": g, "row": 0, "col": c }));
                 }
@@ -108,7 +134,11 @@ fn a_shared_legend_names_every_series_or_says_so() {
                     })
                     .count();
                 if shown < n && !sc.warnings.iter().any(|w| w.code.contains("legend")) {
-                    r.push("SHARED_LEGEND_ENTRY_LOST", format!("{n} series, {position}, aligned={aligned}"), format!("{shown} of {n} names are on the page and no warning mentions it"));
+                    r.push(
+                        "SHARED_LEGEND_ENTRY_LOST",
+                        format!("{n} series, {position}, aligned={aligned}"),
+                        format!("{shown} of {n} names are on the page and no warning mentions it"),
+                    );
                 }
             }
         }
@@ -122,7 +152,11 @@ fn a_shared_legend_fills_in_each_panels_own_info_values() {
     for hook in ["{{info:Compound}}", "{{info:Compound}} (nM)"] {
         for swap in [false, true] {
             let mut s = Session::new();
-            let pairs = if swap { [("d2", "g2", "i2", "Beta"), ("d1", "g1", "i1", "Alpha")] } else { [("d1", "g1", "i1", "Alpha"), ("d2", "g2", "i2", "Beta")] };
+            let pairs = if swap {
+                [("d2", "g2", "i2", "Beta"), ("d1", "g1", "i1", "Alpha")]
+            } else {
+                [("d1", "g1", "i1", "Alpha"), ("d2", "g2", "i2", "Beta")]
+            };
             for (d, g, i, name) in pairs {
                 series(&mut s, 1, d, Some(i), g, &|_| String::from(hook));
                 ok_cmd(&mut s, "info.setConstant", json!({ "sheet_id": i, "name": "Compound", "value": name }));
@@ -131,7 +165,11 @@ fn a_shared_legend_fills_in_each_panels_own_info_values() {
             for (c, g) in ["g1", "g2"].iter().enumerate() {
                 ok_cmd(&mut s, "layout.addPanel", json!({ "sheet_id": "l", "kind": "graph", "graph_sheet_id": g, "row": 0, "col": c }));
             }
-            ok_cmd(&mut s, "layout.setSpec", json!({ "sheet_id": "l", "spec": { "shared_legend": { "enabled": true, "merge": true, "unique": true } } }));
+            ok_cmd(
+                &mut s,
+                "layout.setSpec",
+                json!({ "sheet_id": "l", "spec": { "shared_legend": { "enabled": true, "merge": true, "unique": true } } }),
+            );
             let sc = layout_scene(&s, "l");
             r.cases += 1;
             for name in ["Alpha", "Beta"] {
