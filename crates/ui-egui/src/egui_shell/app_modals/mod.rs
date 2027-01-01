@@ -8,6 +8,7 @@ mod checkpoints;
 mod data_export_dialogs;
 mod decimal_format;
 mod export_figure;
+mod export_figure_pub_controls;
 mod export_office;
 pub(crate) mod external_links;
 mod fill_series;

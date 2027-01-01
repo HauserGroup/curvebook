@@ -33,16 +33,16 @@ pub use options::{
     tiff_compression_str, validate_dpi, validate_ttf_font_bytes,
 };
 use pdf::{PdfExportParams, export_pdf_artifact};
-use raster::{RasterCodec, RasterExportParams, export_emf_artifact, export_raster_artifact};
+use raster::{EmfExportParams, RasterCodec, RasterExportParams, export_emf_artifact, export_raster_artifact};
 pub(crate) use resolve::pending_result_sheet_warning;
-use resolve::{
-    append_emf_transparency_warning, append_fallback_warnings, append_strict_preflight_warnings, check_cancelled,
-    compile_visual_scene_for_export_with_typography, resolve_visual_scene,
-};
 pub use resolve::{
+    ExportSceneOptions, MAX_EXPORT_TARGET_WIDTH_PT, MIN_EXPORT_TARGET_WIDTH_PT, compile_visual_scene_for_export_with_options,
     compile_visual_scene_for_sheet, compile_visual_scene_for_sheet_with_typography, find_sheet_id_by_name, resolve_csv_export_target,
     resolve_csv_export_target_with_tab_index, resolve_json_target_by_name_or_id, resolve_preview_sheet_id, resolve_strict_raster_target,
     resolve_tabular_sheet_by_name_or_id, resolve_visual_sheet_by_name_or_id,
+};
+use resolve::{
+    append_emf_transparency_warning, append_fallback_warnings, append_strict_preflight_warnings, check_cancelled, resolve_visual_scene_with_options,
 };
 use tabular::{export_csv_artifact, export_json_artifact};
 
@@ -500,10 +500,27 @@ pub fn export_document_artifact_with_typography(
     cancelled: Option<&AtomicBool>,
     context: &str,
 ) -> Result<ExportedArtifact, EngineError> {
+    export_document_artifact_with_scene_options(doc, request, &ExportSceneOptions::default(), typography, cancelled, context)
+}
+
+/// Export a figure or tabular artifact from `doc` applying non-destructive scaling/crop
+/// [`ExportSceneOptions`] before rendering (`FIG-A11`, `R38.42`).
+///
+/// # Errors
+/// Returns [`EngineError`] with structured [`ErrorCode`] for invalid scene options, missing
+/// targets, failed result sheets, resource-limit violations, cancellation, or rendering failures.
+pub fn export_document_artifact_with_scene_options(
+    doc: &ProjectDocument,
+    request: &ExportArtifactRequest,
+    scene_opts: &ExportSceneOptions,
+    typography: &ExportTypography,
+    cancelled: Option<&AtomicBool>,
+    context: &str,
+) -> Result<ExportedArtifact, EngineError> {
     check_cancelled(cancelled, context)?;
     let artifact = match &request.format {
         ExportArtifactFormat::Svg { options } => {
-            let (id, scene) = resolve_visual_scene(doc, &request.target, typography)?;
+            let (id, scene) = resolve_visual_scene_with_options(doc, &request.target, typography, scene_opts)?;
             check_cancelled(cancelled, context)?;
             let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
             let svg = render_svg_with_typography(&scene, options, typography, Some(&mut fallbacks))?;
@@ -531,7 +548,7 @@ pub fn export_document_artifact_with_typography(
         ExportArtifactFormat::Pdf { options, all_graphs, sheet_ids } => export_pdf_artifact(
             doc,
             &request.target,
-            &PdfExportParams { options, all_graphs: *all_graphs, sheet_ids: sheet_ids.as_deref(), strict: request.strict },
+            &PdfExportParams { options, all_graphs: *all_graphs, sheet_ids: sheet_ids.as_deref(), strict: request.strict, scene_opts },
             typography,
             cancelled,
             context,
@@ -547,6 +564,7 @@ pub fn export_document_artifact_with_typography(
                 codec: RasterCodec::Png,
                 transparent_bg: *transparent_bg,
                 grayscale: *grayscale,
+                scene_opts: *scene_opts,
             },
             typography,
             cancelled,
@@ -563,6 +581,7 @@ pub fn export_document_artifact_with_typography(
                 codec: RasterCodec::Tiff(*compression),
                 transparent_bg: *transparent_bg,
                 grayscale: *grayscale,
+                scene_opts: *scene_opts,
             },
             typography,
             cancelled,
@@ -579,20 +598,30 @@ pub fn export_document_artifact_with_typography(
                 codec: RasterCodec::Jpg { quality: *quality },
                 transparent_bg: false,
                 grayscale: *grayscale,
+                scene_opts: *scene_opts,
             },
             typography,
             cancelled,
             context,
         ),
-        ExportArtifactFormat::Emf { require_kind } => {
-            export_emf_artifact(doc, &request.target, *require_kind, request.strict, typography, cancelled, context)
-        }
+        ExportArtifactFormat::Emf { require_kind } => export_emf_artifact(
+            doc,
+            &request.target,
+            EmfExportParams { require_kind: *require_kind, strict: request.strict, scene_opts },
+            typography,
+            cancelled,
+            context,
+        ),
         ExportArtifactFormat::Csv { options, tab_id, tab_index, tidy } => {
             export_csv_artifact(doc, &request.target, options, tab_id.as_deref(), *tab_index, *tidy)
         }
         ExportArtifactFormat::Json { pretty } => export_json_artifact(doc, &request.target, *pretty),
-        ExportArtifactFormat::Pptx(pptx_req) => export_pptx_artifact_with_typography(doc, pptx_req, request.strict, typography, cancelled, context),
-        ExportArtifactFormat::Docx(docx_req) => export_docx_artifact_with_typography(doc, docx_req, request.strict, typography, cancelled, context),
+        ExportArtifactFormat::Pptx(pptx_req) => {
+            export_pptx_artifact_with_typography(doc, pptx_req, request.strict, typography, scene_opts, cancelled, context)
+        }
+        ExportArtifactFormat::Docx(docx_req) => {
+            export_docx_artifact_with_typography(doc, docx_req, request.strict, typography, scene_opts, cancelled, context)
+        }
     }?;
     if request.strict {
         enforce_strict_export(&artifact, context)?;

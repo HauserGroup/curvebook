@@ -379,6 +379,18 @@ pub struct ExportFigureState {
     pub lock_aspect_ratio: bool,
     #[serde(default)]
     pub open_folder_after_export: bool,
+    /// Crop exported figure to its exact compiled scene ink bounds plus `crop_margin_pt` (`FIG-A11`).
+    #[serde(default)]
+    pub crop_to_content: bool,
+    /// Minimal margin in PostScript points (`F2.6` scale: `2 / 4 / 6 / 8 / 12 pt`, default `4`).
+    #[serde(default = "default_export_crop_margin_pt")]
+    pub crop_margin_pt: u8,
+    /// Outline text glyphs as vector paths for SVG/PDF (`false` = Editable text, `true` = Outlines).
+    #[serde(default)]
+    pub outline_text: bool,
+    /// Embed bundled font faces in editable SVG export (mutually exclusive with `outline_text`).
+    #[serde(default)]
+    pub embed_fonts: bool,
     #[serde(default)]
     pub dimension_clamp_note: Option<String>,
     /// Whether width, height or a journal preset was set since the size was last seeded from a sheet.
@@ -402,11 +414,19 @@ impl Default for ExportFigureState {
             unit: default_export_unit(),
             lock_aspect_ratio: true,
             open_folder_after_export: false,
+            crop_to_content: false,
+            crop_margin_pt: default_export_crop_margin_pt(),
+            outline_text: false,
+            embed_fonts: false,
             dimension_clamp_note: None,
             size_chosen: false,
             requested_size_uin: None,
         }
     }
+}
+
+const fn default_export_crop_margin_pt() -> u8 {
+    4
 }
 
 const EXPORT_MIN_PX: f64 = 16.0;
@@ -625,7 +645,9 @@ impl ExportFigureState {
             ExportFigureFormat::Png | ExportFigureFormat::Tiff(_) | ExportFigureFormat::Jpg => {
                 if let Some(obj) = params.as_object_mut() {
                     obj.insert(String::from("width_px"), json!(self.width_px.max(16)));
-                    obj.insert(String::from("height_px"), json!(self.height_px.max(16)));
+                    if !self.crop_to_content {
+                        obj.insert(String::from("height_px"), json!(self.height_px.max(16)));
+                    }
                     obj.insert(String::from("dpi"), json!(self.dpi.max(72)));
                     if let ExportFigureFormat::Tiff(compression) = self.format {
                         obj.insert(String::from("compression"), json!(format!("{compression:?}")));

@@ -353,6 +353,7 @@ fn focus_blur_high_precision_floats_across_modals_and_inspectors() {
                 dimension_clamp_note: None,
                 size_chosen: true,
                 requested_size_uin: None,
+                ..ExportFigureState::default()
             };
             ef.seed_from_sheet(&doc, &SheetId::new("g-hp-ax"));
             let mut app = UiApp::from_session(Session::from_document(doc.clone()));

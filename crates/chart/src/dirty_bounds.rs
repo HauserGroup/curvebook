@@ -63,7 +63,7 @@ impl BoundsAcc {
     }
 }
 
-fn intersect_rect_pt(a: RectPt, b: RectPt) -> Option<RectPt> {
+pub(crate) fn intersect_rect_pt(a: RectPt, b: RectPt) -> Option<RectPt> {
     let x0 = a.x.max(b.x);
     let y0 = a.y.max(b.y);
     let x1 = a.right().min(b.right());
@@ -167,7 +167,7 @@ fn raster_image_bounds_pt(raster: &SceneRasterImage) -> Result<Option<RectPt>, (
 
 /// Return `Ok(Some(rect))` for a bounded visible primitive, `Ok(None)` for a no-op/invisible
 /// primitive, or `Err(())` when the primitive has unbounded/clip-stack effects requiring a full redraw.
-fn primitive_dirty_bounds_pt(prim: &ScenePrimitive) -> Result<Option<RectPt>, ()> {
+pub(crate) fn primitive_dirty_bounds_pt(prim: &ScenePrimitive) -> Result<Option<RectPt>, ()> {
     match prim {
         ScenePrimitive::Path { path, fill, stroke, clip } => {
             let needs_fill = fill.is_some_and(|f| f.color.a > 0);

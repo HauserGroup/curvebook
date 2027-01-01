@@ -348,53 +348,125 @@ pub fn compile_visual_scene_for_sheet_with_typography(
         .with_details(json!({ "sheet_id": id.as_str() })))
 }
 
+/// Non-destructive scene compilation & crop options applied prior to rendering (`FIG-A11`, `R38.42`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ExportSceneOptions {
+    /// When `true`, crop the compiled [`ChartScene`] to its exact ink bounding box plus `crop_margin_pt`.
+    pub crop_to_content: bool,
+    /// Minimal margin in PostScript points around ink bounds (`None` uses [`curvebook_chart::DEFAULT_CROP_MARGIN_PT`]).
+    pub crop_margin_pt: Option<f64>,
+    /// Optional target physical exported width in PostScript points. Recompiles the figure at this
+    /// width while preserving aspect ratio and never mutating the source `GraphSpec` or `LayoutSheet`.
+    pub target_width_pt: Option<f64>,
+}
+
+/// Minimum allowed `target_width_pt` for vector width scaling.
+pub const MIN_EXPORT_TARGET_WIDTH_PT: f64 = 18.0;
+/// Maximum allowed `target_width_pt` for vector width scaling.
+pub const MAX_EXPORT_TARGET_WIDTH_PT: f64 = 14_400.0;
+
+/// Compile a graph or layout sheet for export using explicit scaling and crop options without
+/// mutating `doc` (`FIG-A11`, `R38.42`).
+///
+/// Always crops to content first (when enabled) and then scales uniformly in both X and Y to
+/// `target_width_pt`, so vector and raster outputs share identical relative geometry and text size.
+///
+/// # Errors
+/// Returns [`EngineError`] for invalid `target_width_pt` / `crop_margin_pt`, missing sheets, or
+/// chart compilation errors.
+pub fn compile_visual_scene_for_export_with_options(
+    doc: &ProjectDocument,
+    id: &SheetId,
+    typography: &ExportTypography,
+    scene_opts: &ExportSceneOptions,
+) -> Result<ChartScene, EngineError> {
+    if let Some(tw) = scene_opts.target_width_pt
+        && (!tw.is_finite() || !(MIN_EXPORT_TARGET_WIDTH_PT..=MAX_EXPORT_TARGET_WIDTH_PT).contains(&tw))
+    {
+        return Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            format!("`target_width_pt` must lie in {MIN_EXPORT_TARGET_WIDTH_PT}..={MAX_EXPORT_TARGET_WIDTH_PT}"),
+        )
+        .with_details(json!({ "pointer": "/target_width_pt", "target_width_pt": tw })));
+    }
+    if let Some(m) = scene_opts.crop_margin_pt
+        && (!m.is_finite() || !(0.0..=curvebook_chart::MAX_CROP_MARGIN_PT).contains(&m))
+    {
+        return Err(EngineError::with_code(ErrorCode::BadInput, format!("`crop_margin_pt` must lie in 0..={}", curvebook_chart::MAX_CROP_MARGIN_PT))
+            .with_details(json!({ "pointer": "/crop_margin_pt", "crop_margin_pt": m })));
+    }
+
+    let mut scene = if let Some(graph) = doc.graph_sheet(id) {
+        compile_graph_for_export(graph, doc, &CompileOptions::default(), typography)?
+    } else if let Some(layout) = doc.layout_sheet(id) {
+        let mut compiled = compile_layout_for_export(layout, doc, typography)?;
+        for issue in preflight_check_scene_with_typography(&compiled, typography) {
+            if !compiled.warnings.iter().any(|w| w.code == issue.code) {
+                compiled.warnings.push(ChartWarning::new(issue.code, issue.message));
+            }
+        }
+        compiled
+    } else {
+        return Err(EngineError::with_code(ErrorCode::NotFound, format!("sheet `{id}` is not a graph or layout sheet"))
+            .with_remediation("Supply an existing graph or layout `sheet_id`.")
+            .with_details(json!({ "sheet_id": id.as_str() })));
+    };
+
+    if scene_opts.crop_to_content {
+        let margin = scene_opts.crop_margin_pt.unwrap_or(curvebook_chart::DEFAULT_CROP_MARGIN_PT);
+        scene = curvebook_chart::crop_scene_to_content_with_typography(&scene, margin, typography);
+    }
+    if let Some(tw) = scene_opts.target_width_pt {
+        scene = curvebook_chart::scale_scene_uniformly_to_width_pt(&scene, tw);
+    }
+    Ok(scene)
+}
+
 /// Compile a graph or layout sheet for headless export, omitting hover metadata (`CB-1157`).
+#[allow(dead_code)]
 pub(super) fn compile_visual_scene_for_export_with_typography(
     doc: &ProjectDocument,
     id: &SheetId,
     typography: &ExportTypography,
 ) -> Result<ChartScene, EngineError> {
-    if let Some(graph) = doc.graph_sheet(id) {
-        return Ok(compile_graph_for_export(graph, doc, &CompileOptions::default(), typography)?);
-    }
-    if let Some(layout) = doc.layout_sheet(id) {
-        let mut scene = compile_layout_for_export(layout, doc, typography)?;
-        for issue in preflight_check_scene_with_typography(&scene, typography) {
-            if !scene.warnings.iter().any(|w| w.code == issue.code) {
-                scene.warnings.push(ChartWarning::new(issue.code, issue.message));
-            }
-        }
-        return Ok(scene);
-    }
-    Err(EngineError::with_code(ErrorCode::NotFound, format!("sheet `{id}` is not a graph or layout sheet"))
-        .with_remediation("Supply an existing graph or layout `sheet_id`.")
-        .with_details(json!({ "sheet_id": id.as_str() })))
+    compile_visual_scene_for_export_with_options(doc, id, typography, &ExportSceneOptions::default())
 }
 
-pub(super) fn resolve_visual_scene(
+pub(super) fn resolve_visual_scene_with_options(
     doc: &ProjectDocument,
     target: &ExportTarget,
     typography: &ExportTypography,
+    scene_opts: &ExportSceneOptions,
 ) -> Result<(SheetId, ChartScene), EngineError> {
     match target {
-        ExportTarget::Explicit(id) => Ok((id.clone(), compile_visual_scene_for_export_with_typography(doc, id, typography)?)),
-        ExportTarget::AutoOrExplicit(Some(id)) => Ok((id.clone(), compile_visual_scene_for_export_with_typography(doc, id, typography)?)),
+        ExportTarget::Explicit(id) | ExportTarget::AutoOrExplicit(Some(id)) => {
+            Ok((id.clone(), compile_visual_scene_for_export_with_options(doc, id, typography, scene_opts)?))
+        }
         ExportTarget::AutoOrExplicit(None) => {
             if let Some(active) = &doc.active_sheet_id
                 && (doc.graph_sheet(active).is_some() || doc.layout_sheet(active).is_some())
             {
-                return Ok((active.clone(), compile_visual_scene_for_export_with_typography(doc, active, typography)?));
+                return Ok((active.clone(), compile_visual_scene_for_export_with_options(doc, active, typography, scene_opts)?));
             }
             if let Some(gs) = doc.graph_sheets.first() {
-                return Ok((gs.id.clone(), compile_visual_scene_for_export_with_typography(doc, &gs.id, typography)?));
+                return Ok((gs.id.clone(), compile_visual_scene_for_export_with_options(doc, &gs.id, typography, scene_opts)?));
             }
             if let Some(ls) = doc.layout_sheets.first() {
-                return Ok((ls.id.clone(), compile_visual_scene_for_export_with_typography(doc, &ls.id, typography)?));
+                return Ok((ls.id.clone(), compile_visual_scene_for_export_with_options(doc, &ls.id, typography, scene_opts)?));
             }
             Err(EngineError::with_code(ErrorCode::NotFound, "no GraphSheet or LayoutSheet exists in the current document")
                 .with_remediation("Create a graph or layout sheet before exporting a figure."))
         }
     }
+}
+
+#[allow(dead_code)]
+pub(super) fn resolve_visual_scene(
+    doc: &ProjectDocument,
+    target: &ExportTarget,
+    typography: &ExportTypography,
+) -> Result<(SheetId, ChartScene), EngineError> {
+    resolve_visual_scene_with_options(doc, target, typography, &ExportSceneOptions::default())
 }
 
 pub(super) fn check_raster_dim_bounds(w_f: f64, h_f: f64, dpi_val: u16, max_dim: u32) -> Result<(u32, u32), EngineError> {

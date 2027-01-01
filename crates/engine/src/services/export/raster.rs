@@ -2,8 +2,8 @@
 
 use std::sync::atomic::AtomicBool;
 
-use curvebook_chart::scene::{preflight_check_scene_for_raster, preflight_check_scene_with_typography};
-use curvebook_chart::{ChartWarning, CompileOptions, compile_graph_for_export, compile_layout_for_export};
+use curvebook_chart::ChartWarning;
+use curvebook_chart::scene::preflight_check_scene_for_raster;
 use curvebook_doc::{ErrorCode, ProjectDocument};
 use curvebook_render::{
     RenderOptions, RenderTargetSpec, TiffCompression, convert_raster_to_grayscale, encode_emf_with_typography, encode_jpeg, encode_png, encode_tiff,
@@ -16,8 +16,9 @@ use serde_json::json;
 use crate::EngineError;
 
 use super::{
-    EmfSheetKind, ExportTarget, ExportedArtifact, RasterMetadata, RasterSizingPolicy, append_emf_transparency_warning, append_fallback_warnings,
-    append_strict_preflight_warnings, check_cancelled, resolve_strict_raster_target, resolve_visual_scene,
+    EmfSheetKind, ExportSceneOptions, ExportTarget, ExportedArtifact, RasterMetadata, RasterSizingPolicy, append_emf_transparency_warning,
+    append_fallback_warnings, append_strict_preflight_warnings, check_cancelled, compile_visual_scene_for_export_with_options,
+    resolve_strict_raster_target, resolve_visual_scene_with_options,
 };
 
 pub(super) enum RasterCodec {
@@ -34,6 +35,7 @@ pub(super) struct RasterExportParams {
     pub(super) codec: RasterCodec,
     pub(super) transparent_bg: bool,
     pub(super) grayscale: bool,
+    pub(super) scene_opts: ExportSceneOptions,
 }
 
 pub(super) fn export_raster_artifact(
@@ -44,7 +46,7 @@ pub(super) fn export_raster_artifact(
     cancelled: Option<&AtomicBool>,
     context: &str,
 ) -> Result<ExportedArtifact, EngineError> {
-    let (id, scene) = resolve_visual_scene(doc, target, typography)?;
+    let (id, scene) = resolve_visual_scene_with_options(doc, target, typography, &params.scene_opts)?;
     check_cancelled(cancelled, context)?;
     let spec = match params.sizing {
         RasterSizingPolicy::StrictLimits => resolve_strict_raster_target(&scene, params.width_px, params.height_px, params.dpi)?,
@@ -94,45 +96,45 @@ pub(super) fn export_raster_artifact(
     })
 }
 
+pub(super) struct EmfExportParams<'a> {
+    pub(super) require_kind: Option<EmfSheetKind>,
+    pub(super) strict: bool,
+    pub(super) scene_opts: &'a ExportSceneOptions,
+}
+
 pub(super) fn export_emf_artifact(
     doc: &ProjectDocument,
     target: &ExportTarget,
-    require_kind: Option<EmfSheetKind>,
-    strict: bool,
+    params: EmfExportParams<'_>,
     typography: &ExportTypography,
     cancelled: Option<&AtomicBool>,
     context: &str,
 ) -> Result<ExportedArtifact, EngineError> {
+    let EmfExportParams { require_kind, strict, scene_opts } = params;
     let (id, scene) = match require_kind {
         Some(EmfSheetKind::Graph) => {
             let (ExportTarget::Explicit(id) | ExportTarget::AutoOrExplicit(Some(id))) = target else {
                 return Err(EngineError::with_code(ErrorCode::BadInput, "EMF graph export requires `sheet_id`"));
             };
-            let graph = doc.graph_sheet(id).ok_or_else(|| {
+            let _ = doc.graph_sheet(id).ok_or_else(|| {
                 EngineError::with_code(ErrorCode::NotFound, format!("graph sheet `{}` not found", id.as_str()))
                     .with_remediation("Inspect available graph sheet IDs before retrying.")
                     .with_details(json!({ "sheet_id": id.as_str() }))
             })?;
-            (id.clone(), compile_graph_for_export(graph, doc, &CompileOptions::default(), typography)?)
+            (id.clone(), compile_visual_scene_for_export_with_options(doc, id, typography, scene_opts)?)
         }
         Some(EmfSheetKind::Layout) => {
             let (ExportTarget::Explicit(id) | ExportTarget::AutoOrExplicit(Some(id))) = target else {
                 return Err(EngineError::with_code(ErrorCode::BadInput, "EMF layout export requires `sheet_id`"));
             };
-            let layout = doc.layout_sheet(id).ok_or_else(|| {
+            let _ = doc.layout_sheet(id).ok_or_else(|| {
                 EngineError::with_code(ErrorCode::NotFound, format!("layout sheet `{}` not found", id.as_str()))
                     .with_remediation("Inspect available layout sheet IDs before retrying.")
                     .with_details(json!({ "sheet_id": id.as_str() }))
             })?;
-            let mut scene = compile_layout_for_export(layout, doc, typography)?;
-            for issue in preflight_check_scene_with_typography(&scene, typography) {
-                if !scene.warnings.iter().any(|w| w.code == issue.code) {
-                    scene.warnings.push(ChartWarning::new(issue.code, issue.message));
-                }
-            }
-            (id.clone(), scene)
+            (id.clone(), compile_visual_scene_for_export_with_options(doc, id, typography, scene_opts)?)
         }
-        None => resolve_visual_scene(doc, target, typography)?,
+        None => resolve_visual_scene_with_options(doc, target, typography, scene_opts)?,
     };
     check_cancelled(cancelled, context)?;
     let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
