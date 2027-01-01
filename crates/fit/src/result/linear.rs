@@ -388,7 +388,8 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
     }
 
     append_auc_scalars_and_tab(&mut result, &datasets, None);
-    let total_resid_rows = append_linear_residuals_tab(&mut result, &fits);
+    let fit_refs: Vec<(&str, &SimpleLinearResult)> = fits.iter().map(|(_, lbl, f, _, _)| (lbl.as_str(), f)).collect();
+    let total_resid_rows = append_linear_residuals_tab(&mut result, &fit_refs);
     result.residual_definition = Some(linear_residual_definition(false).with_qq_reference_line_for_n(total_resid_rows));
     accounting.analyzed = fits.iter().map(|(_, _, f, _, _)| f.n).sum();
     append_observation_accounting_checklist(&mut result, "Linear regression", &accounting, &ignored_non_numeric);
@@ -891,14 +892,14 @@ fn build_linear_overlay_points(
 
 /// Emit canonical `linear_residuals` tab (`SC-A5.2`–`SC-A5.5`) with Blom (1958) expected normal
 /// quantiles assigned via deterministic stable sort `(residual, row_order)`.
-fn append_linear_residuals_tab(result: &mut ResultSheet, fits: &[(usize, String, SimpleLinearResult, Vec<Option<String>>)]) -> usize {
-    let total_rows: usize = fits.iter().map(|(_, _, f, _)| f.residuals.len()).sum();
+fn append_linear_residuals_tab(result: &mut ResultSheet, fits: &[(&str, &SimpleLinearResult)]) -> usize {
+    let total_rows: usize = fits.iter().map(|(_, f)| f.residuals.len()).sum();
     if total_rows == 0 {
         return 0;
     }
     let mut finite_order: Vec<(usize, f64)> = Vec::with_capacity(total_rows);
     let mut scan_idx = 0_usize;
-    for (_, _, f, _) in fits {
+    for (_, f) in fits {
         for r in &f.residuals {
             if r.residual.is_finite() {
                 finite_order.push((scan_idx, r.residual));
@@ -926,7 +927,7 @@ fn append_linear_residuals_tab(result: &mut ResultSheet, fits: &[(usize, String,
     }
     let mut tab = TabBuilder::new("linear_residuals", "Residuals", ResultTabKind::Residuals).headers(headers);
     let mut flat_idx = 0_usize;
-    for (_, lbl, f, _) in fits {
+    for (lbl, f) in fits {
         for (i, r) in f.residuals.iter().enumerate() {
             let row_order = i + 1;
             let row_lbl = if multi_ds { format!("{lbl} #{row_order}") } else { format!("Obs {row_order}") };
@@ -934,7 +935,7 @@ fn append_linear_residuals_tab(result: &mut ResultSheet, fits: &[(usize, String,
             let qq = qq_quantiles.get(flat_idx).copied().unwrap_or(f64::NAN);
             let mut cells = vec![num_cell(r.y), num_cell(r.predicted), num_cell(r.residual), num_cell(abs_res), count_cell(row_order), num_cell(qq)];
             if multi_ds {
-                cells.push(text_cell(lbl.clone()));
+                cells.push(text_cell(*lbl));
             }
             tab.push_row(row_lbl, cells);
             flat_idx += 1;
