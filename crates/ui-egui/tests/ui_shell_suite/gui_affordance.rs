@@ -450,12 +450,15 @@ fn export_figure_journal_width_dropdown_segmented_controls_and_accesskit() -> Te
         audit_modal_accesskit_and_inspect(&drv.state().app, &drv, &format!("export_expanded_{tag}"))?;
         maybe_write_modal_shot(&mut drv.state_mut().app, mode, locale, &format!("export_figure_expanded_{tag}"))?;
 
-        // Vector format disables Journal Width dropdown + Unit segments with human disabled_reason.
+        // PDF keeps Journal Width + Unit enabled for publication sizing (R38.42); EMF disables both.
         drv.click_widget_id("export.fmt.pdf")?;
-        let jw_vec = drv.frame_meta().find_by_widget_id("export.journal_width").ok_or("missing export.journal_width on PDF")?;
-        assert!(!jw_vec.enabled && jw_vec.disabled_reason.is_some(), "{tag}: Journal Width must disable on PDF with reason");
-        let unit_vec = drv.frame_meta().find_by_widget_id("export.unit.px").ok_or("missing export.unit.px on PDF")?;
-        assert!(!unit_vec.enabled && unit_vec.disabled_reason.is_some(), "{tag}: Unit must disable on PDF with reason");
+        let jw_pdf = drv.frame_meta().find_by_widget_id("export.journal_width").ok_or("missing export.journal_width on PDF")?;
+        assert!(jw_pdf.enabled, "{tag}: Journal Width must stay enabled on PDF for publication sizing (R38.42)");
+        drv.click_widget_id("export.fmt.emf")?;
+        let jw_vec = drv.frame_meta().find_by_widget_id("export.journal_width").ok_or("missing export.journal_width on EMF")?;
+        assert!(!jw_vec.enabled && jw_vec.disabled_reason.is_some(), "{tag}: Journal Width must disable on EMF with reason");
+        let unit_vec = drv.frame_meta().find_by_widget_id("export.unit.px").ok_or("missing export.unit.px on EMF")?;
+        assert!(!unit_vec.enabled && unit_vec.disabled_reason.is_some(), "{tag}: Unit must disable on EMF with reason");
     }
     Ok(())
 }
@@ -595,9 +598,10 @@ fn export_figure_pdf_dims_disabled_journal_width_dropdown() -> TestRes {
             tokens,
         );
 
-        drv.click_widget_id("export.fmt.pdf")?;
+        drv.click_widget_id("export.more_options_toggle")?;
+        drv.click_widget_id("export.fmt.emf")?;
         let jw = drv.frame_meta().find_by_widget_id("export.journal_width").ok_or("missing export.journal_width")?;
-        assert!(!jw.enabled, "{mode:?}: export.journal_width must be disabled for PDF");
+        assert!(!jw.enabled, "{mode:?}: export.journal_width must be disabled for EMF");
         assert!(jw.disabled_reason.is_some(), "{mode:?}: disabled export.journal_width must expose disabled_reason");
 
         let mut colors = Vec::new();

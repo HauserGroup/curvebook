@@ -321,6 +321,9 @@ fn export_conditional_formats_print_recovery_unsaved_and_find_replace() -> BoxRe
             );
         }
         driver.click_widget_id("export.more_options_toggle")?;
+        if let Some(m) = driver.frame_meta().find_by_widget_id("export.more_options_toggle") {
+            driver.wheel_at(m.clipped_rect.center(), egui::vec2(0.0, -320.0))?;
+        }
         driver.click_widget_id("export.fmt.emf")?;
         driver.click_widget_id("modal.ok")?;
         assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
@@ -333,6 +336,9 @@ fn export_conditional_formats_print_recovery_unsaved_and_find_replace() -> BoxRe
         app.sync_views();
         let mut driver = ShellFixture::driver_at(app, 1440.0, 600.0);
         driver.click_widget_id("export.more_options_toggle")?;
+        if let Some(m) = driver.frame_meta().find_by_widget_id("export.more_options_toggle") {
+            driver.wheel_at(m.clipped_rect.center(), egui::vec2(0.0, -320.0))?;
+        }
         assert_eq!(driver.frame_meta().find_by_widget_id("export.fmt.emf").ok_or("layout EMF")?.command_id.as_deref(), Some("layout.exportEmf"));
         driver.click_widget_id("export.fmt.emf")?;
         driver.click_widget_id("modal.ok")?;
@@ -2349,10 +2355,13 @@ fn export_figure_modal_queues_host_routed_commands_for_all_formats_and_sheets() 
     // 1. GraphSheet exports: PDF (sRGB & CMYK), SVG, PNG, TIFF (Deflate/LZW/None), EMF, transparent_bg.
     let mut driver = make_export_driver("gs-exp")?;
     driver.click_widget_id("export.more_options_toggle")?;
+    if let Some(m) = driver.frame_meta().find_by_widget_id("export.more_options_toggle") {
+        driver.wheel_at(m.clipped_rect.center(), egui::vec2(0.0, -320.0))?;
+    }
     for (clicks, expected_cmd, expected_params, check_close) in [
-        (&["export.fmt.pdf"][..], "graph.exportPdf", json!({ "sheet_id": "gs-exp", "color_space": "srgb" }), true),
-        (&["export.cs.cmyk"], "graph.exportPdf", json!({ "sheet_id": "gs-exp", "color_space": "cmyk" }), false),
-        (&["export.fmt.svg"], "graph.exportSvg", json!({ "sheet_id": "gs-exp" }), false),
+        (&["export.fmt.pdf"][..], "graph.exportPdf", json!({ "sheet_id": "gs-exp", "color_space": "srgb", "outline_text": false }), true),
+        (&["export.cs.cmyk"], "graph.exportPdf", json!({ "sheet_id": "gs-exp", "color_space": "cmyk", "outline_text": false }), false),
+        (&["export.fmt.svg"], "graph.exportSvg", json!({ "sheet_id": "gs-exp", "outline_text": false }), false),
     ] {
         for wid in clicks {
             driver.click_widget_id(wid)?;
@@ -2406,6 +2415,9 @@ fn export_figure_modal_queues_host_routed_commands_for_all_formats_and_sheets() 
     // 2. LayoutSheet exports route via `export.{pdf,svg,png,tiff}` and `layout.exportEmf`.
     let mut ldrv = make_export_driver("ls-exp")?;
     ldrv.click_widget_id("export.more_options_toggle")?;
+    if let Some(m) = ldrv.frame_meta().find_by_widget_id("export.more_options_toggle") {
+        ldrv.wheel_at(m.clipped_rect.center(), egui::vec2(0.0, -320.0))?;
+    }
     for (clicks, expected_cmd) in [
         (&["export.fmt.pdf"][..], "export.pdf"),
         (&["export.fmt.svg"], "export.svg"),
