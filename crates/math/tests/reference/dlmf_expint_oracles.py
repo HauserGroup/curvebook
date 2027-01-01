@@ -39,10 +39,8 @@ def eval_case(fn: str, inp: dict) -> float:
     if fn == "expint_e1":
         return float(mp.e1(x))
     if fn == "expint_e1_scaled":
-        if x_f >= 1e50:
-            # For x >= 1e50, mp.exp(x) * mp.e1(x) = 1/x * (1 - 1/x + 2/x^2 - ...) via DLMF §6.12.E1.
-            return float(mp.mpf(1) / x * (1 - 1 / x + 2 / (x * x)))
-        return float(mp.exp(x) * mp.e1(x))
+        # DLMF §13.6.E6: exp(x) * E_1(x) == U(1, 1, x) (overflow-free in black-box mpmath).
+        return float(mp.hyperu(1, 1, x))
     if fn == "expint_ei":
         return float(mp.ei(x))
     if fn == "expint_en":
@@ -50,10 +48,8 @@ def eval_case(fn: str, inp: dict) -> float:
         return float(mp.expint(n, x))
     if fn == "expint_en_scaled":
         n = int(inp["n"])
-        if x_f >= 1e50:
-            nf = mp.mpf(n)
-            return float(mp.mpf(1) / x * (1 - nf / x + nf * (nf + 1) / (x * x)))
-        return float(mp.exp(x) * mp.expint(n, x))
+        # DLMF §8.19.E1 & §13.6.E6: exp(x) * E_n(x) == U(1, 2 - n, x) (overflow-free in black-box mpmath).
+        return float(mp.hyperu(1, 2 - n, x))
     if fn == "sine_integral":
         if abs(x_f) > 1e50:
             with mp.workdps(400):
@@ -62,9 +58,7 @@ def eval_case(fn: str, inp: dict) -> float:
     if fn == "cosine_integral":
         if abs(x_f) > 1e50:
             with mp.workdps(400):
-                xh = mp.mpf(x_f)
-                # For x > 1e50, Ci(x) = sin(x)/x - cos(x)/x^2 + O(1/x^3) with 400-dps range reduction.
-                return float(mp.sin(xh) / xh - mp.cos(xh) / (xh * xh))
+                return float(mp.ci(mp.mpf(x_f)))
         return float(mp.ci(x))
     raise ValueError(f"Unknown oracle function {fn!r}")
 
