@@ -511,7 +511,7 @@ fn graph_spec_schema() -> SchemaNode {
             ("residual_y_kind", nullable_schema(enum_schema(&["Raw", "Weighted"]))),
             ("forest_family_tab_id", nullable_schema(string_schema())),
             ("rasterize_dense_scatter_threshold", nullable_schema(integer_schema().with_minimum_i64(0))),
-            ("caption", nullable_schema(SchemaNode { schema_type: Some(SchemaTypeSpec::Single(SchemaType::Object)), ..SchemaNode::default() })),
+            ("caption", nullable_schema(ref_schema("FigureCaptionSpec"))),
         ],
         &[
             "kind",
@@ -721,19 +721,19 @@ fn result_sheet_schema() -> SchemaNode {
                 "fit_precision_classes",
                 array_schema(object_schema(
                     vec![
-                        ("data_set_index", integer_schema()),
+                        ("data_set_index", integer_schema().with_minimum_i64(0)),
                         ("precision_class", enum_schema_from_names(&crate::FitPrecisionClass::ALL, |c| c.serde_name())),
                         ("secondary_classes", array_schema(enum_schema_from_names(&crate::FitPrecisionClass::ALL, |c| c.serde_name()))),
                     ],
                     &["data_set_index", "precision_class"],
-                    true,
+                    false,
                 )),
             ),
             (
                 "fitted_curve_support",
                 array_schema(object_schema(
                     vec![
-                        ("data_set_index", integer_schema()),
+                        ("data_set_index", integer_schema().with_minimum_i64(0)),
                         (
                             "observed_x_range",
                             nullable_schema(SchemaNode {
@@ -750,12 +750,12 @@ fn result_sheet_schema() -> SchemaNode {
                             array_schema(object_schema(
                                 vec![("name", string_schema()), ("x", number_schema()), ("y", nullable_schema(number_schema()))],
                                 &["name", "x"],
-                                true,
+                                false,
                             )),
                         ),
                     ],
                     &["data_set_index"],
-                    true,
+                    false,
                 )),
             ),
             ("checklist", array_schema(ref_schema(ChecklistItem::schema_name()))),
@@ -955,6 +955,7 @@ pub fn project_document_schema() -> SchemaNode {
     .with_def("PlateCellOrigin", plate_cell_origin_schema())
     .with_def("TableFormatMetadata", crate::table_format::table_format_metadata_schema())
     .with_def("StudyDeclaration", crate::study_design::study_declaration_schema())
+    .with_def("FigureCaptionSpec", crate::graph::figure_caption_spec_schema())
     .with_def("LinkedDataRegion", linked_data_region_schema())
     .with_def("TableArchetype", table_archetype_schema())
     .with_def("InfoConstant", info_constant_schema())

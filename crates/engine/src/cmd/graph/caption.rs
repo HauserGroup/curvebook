@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::helpers::mutate_graph_sheet;
 use super::params::GraphEditCaptionParams;
 use crate::cmd::Ctx;
-use crate::cmd::helpers::{bad_input, parse_sheet_id, require_graph_sheet};
+use crate::cmd::helpers::{bad_input, bad_input_ptr, parse_sheet_id, require_graph_sheet};
 use crate::{CommandOutcome, EngineError};
 
 /// Resolved live factual entry extracted from one [`CaptionClause`] for source-bound caption sync.
@@ -537,7 +537,38 @@ fn ensure_seeded_caption(doc: &ProjectDocument, graph: &GraphSheet) -> FigureCap
 /// Undoable engine command `graph.editCaption` supporting live caption prose edits, fact overrides
 /// retaining typed values & bindings, optional placeholder removal, required qualification
 /// protection, review/dismiss actions, sync, and reset (`R38.9`).
+fn validate_caption_action_params(params: &GraphEditCaptionParams) -> Result<(), EngineError> {
+    let (allow_span_id, allow_text, allow_insert_index, allow_reviewed, allow_unit, allow_reason) = match params.action.as_str() {
+        "init_auto" | "sync" | "reset" => (false, false, false, false, false, false),
+        "set_prose" | "insert_prose" => (true, true, true, false, false, false),
+        "override_fact" => (true, true, false, true, true, false),
+        "remove_placeholder" | "restore_placeholder" | "mark_reviewed" => (true, false, false, false, false, false),
+        "dismiss_review" => (true, false, false, false, false, true),
+        other => return Err(bad_input_ptr("/action", format!("unsupported `graph.editCaption` action `{other}`"))),
+    };
+    if !allow_span_id && params.span_id.is_some() {
+        return Err(bad_input_ptr("/span_id", format!("`span_id` does not apply to `graph.editCaption` action `{}`", params.action)));
+    }
+    if !allow_text && params.text.is_some() {
+        return Err(bad_input_ptr("/text", format!("`text` does not apply to `graph.editCaption` action `{}`", params.action)));
+    }
+    if !allow_insert_index && params.insert_index.is_some() {
+        return Err(bad_input_ptr("/insert_index", format!("`insert_index` does not apply to `graph.editCaption` action `{}`", params.action)));
+    }
+    if !allow_reviewed && params.reviewed_value.is_some() {
+        return Err(bad_input_ptr("/reviewed_value", format!("`reviewed_value` does not apply to `graph.editCaption` action `{}`", params.action)));
+    }
+    if !allow_unit && params.unit.is_some() {
+        return Err(bad_input_ptr("/unit", format!("`unit` does not apply to `graph.editCaption` action `{}`", params.action)));
+    }
+    if !allow_reason && params.reason.is_some() {
+        return Err(bad_input_ptr("/reason", format!("`reason` does not apply to `graph.editCaption` action `{}`", params.action)));
+    }
+    Ok(())
+}
+
 pub(crate) fn exec_graph_edit_caption(ctx: &mut Ctx<'_>, params: GraphEditCaptionParams) -> Result<CommandOutcome, EngineError> {
+    validate_caption_action_params(&params)?;
     let graph_id = parse_sheet_id(&params.sheet_id)?;
     let snapshot = require_graph_sheet(ctx.session.document(), &graph_id)?.clone();
     let mut next_caption = ensure_seeded_caption(ctx.session.document(), &snapshot);
@@ -697,19 +728,20 @@ pub(crate) fn exec_graph_edit_caption(ctx: &mut Ctx<'_>, params: GraphEditCaptio
 
     next_caption.validate().map_err(|e: DocError| bad_input(e.to_string()))?;
     let is_reset = params.action == "reset";
+    let desired_caption = if is_reset { None } else { Some(next_caption.clone()) };
+    let payload = json!({
+        "sheet_id": graph_id.as_str(),
+        "action": params.action,
+        "restored_required_qualification": restored_required,
+        "caption": if is_reset { Value::Null } else { serde_json::to_value(&next_caption).unwrap_or(Value::Null) },
+    });
+    if snapshot.spec.caption == desired_caption {
+        return Ok(CommandOutcome::read_only("graph.editCaption", message, payload));
+    }
     mutate_graph_sheet(&mut ctx.session.doc, &graph_id, false, true, |_, spec| {
-        spec.caption = if is_reset { None } else { Some(next_caption.clone()) };
+        spec.caption = desired_caption.clone();
         Ok(())
     })?;
 
-    Ok(CommandOutcome::mutated(
-        "graph.editCaption",
-        message,
-        json!({
-            "sheet_id": graph_id.as_str(),
-            "action": params.action,
-            "restored_required_qualification": restored_required,
-            "caption": if is_reset { Value::Null } else { serde_json::to_value(&next_caption).unwrap_or(Value::Null) },
-        }),
-    ))
+    Ok(CommandOutcome::mutated("graph.editCaption", message, payload))
 }

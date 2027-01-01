@@ -6,6 +6,7 @@
 mod annotations;
 mod axis;
 mod caption;
+pub(crate) use caption::figure_caption_spec_schema;
 mod series;
 mod sheet;
 mod spec;

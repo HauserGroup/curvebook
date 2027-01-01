@@ -268,7 +268,7 @@ fn dp_guard_nested_unknown_keys_and_contradictory_survival_status_rejected() {
         let mut unknown_p = json!({
             "source_sheet_id": "mv-1",
             "kind": kind,
-            "status_codes": { "event_codes": ["1"], "censored_codes": ["0"], UNKNOWN_KEY: true }
+            "status_codes": { "event": "1", "censored": "0", UNKNOWN_KEY: true }
         });
         for (k, v) in base_cols.as_object().unwrap() {
             unknown_p.as_object_mut().unwrap().insert(k.clone(), v.clone());
@@ -285,7 +285,7 @@ fn dp_guard_nested_unknown_keys_and_contradictory_survival_status_rejected() {
             let mut contra_p = json!({
                 "source_sheet_id": "mv-1",
                 "kind": kind,
-                "status_codes": { "event_codes": ["1"], "censored_codes": ["0"] },
+                "status_codes": { "event": "1", "censored": "0" },
                 legacy_key: 1.0,
             });
             for (k, v) in base_cols.as_object().unwrap() {

@@ -331,6 +331,10 @@ pub(super) fn render_live_caption_section(
                 });
                 let a11y_edit = format!("{badge}: {text}");
                 edit_resp.widget_info(move || egui::WidgetInfo::text_edit(ctx_in.enabled, &a11y_edit, &a11y_edit, ""));
+                let edit_disabled_reason = (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active"));
+                if let Some(reason) = edit_disabled_reason {
+                    let _ = ui_kit::show_tooltip(&edit_resp, tokens, ui_kit::TooltipSpec::new(&badge).with_disabled_reason(reason));
+                }
                 meta.record_response(
                     ui,
                     &edit_resp,
@@ -341,7 +345,7 @@ pub(super) fn render_live_caption_section(
                         command_id: Some("graph.editCaption"),
                         value: Some(json!(draft)),
                         enabled: ctx_in.enabled,
-                        disabled_reason: None,
+                        disabled_reason: edit_disabled_reason,
                         z_layer: ZLayer::Workspace,
                         ellipsized: false,
                         full_label: None,
@@ -432,6 +436,10 @@ pub(super) fn render_live_caption_section(
     });
     let note_resp_label = add_lbl.to_owned();
     note_resp.widget_info(move || egui::WidgetInfo::text_edit(ctx_in.enabled, &note_resp_label, &note_resp_label, ""));
+    let note_disabled_reason = (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active"));
+    if let Some(reason) = note_disabled_reason {
+        let _ = ui_kit::show_tooltip(&note_resp, tokens, ui_kit::TooltipSpec::new(add_lbl).with_disabled_reason(reason));
+    }
     meta.record_response(
         ui,
         &note_resp,
@@ -442,7 +450,7 @@ pub(super) fn render_live_caption_section(
             command_id: Some("graph.editCaption"),
             value: Some(json!(new_note)),
             enabled: ctx_in.enabled,
-            disabled_reason: None,
+            disabled_reason: note_disabled_reason,
             z_layer: ZLayer::Workspace,
             ellipsized: false,
             full_label: None,

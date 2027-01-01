@@ -169,6 +169,14 @@ pub(crate) fn exec_convert_archetype(ctx: &mut Ctx<'_>, p: ConvertArchetypeParam
         )));
     }
     converted.id = sheet_id.clone();
+    if let Some(mut sd) = old_ds.study_design.clone() {
+        sd.map_columns(|c| match impact.col_plan.cols.get(c) {
+            Some(col_plan::ColMapTarget::Exact(new_c)) => Some(*new_c),
+            Some(col_plan::ColMapTarget::Expanded(vec)) => vec.first().copied(),
+            Some(col_plan::ColMapTarget::MovedToX | col_plan::ColMapTarget::Unmappable) | None => None,
+        });
+        converted.study_design = Some(sd);
+    }
     validate_project_cell_budget_after_change(doc, Some(&sheet_id), converted.archetype.allocated_cell_slots())?;
     preserve_mappable_incoming_links(&old_ds, &mut converted, &impact.col_plan);
     converted.prune_stale_exclusion_notes();

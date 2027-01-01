@@ -633,6 +633,889 @@
       "title": "ErrorCode",
       "type": "string"
     },
+    "FigureCaptionSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "auto_generated": {
+          "type": "boolean"
+        },
+        "spans": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "binding": {
+                        "oneOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "enum": [
+                                  "graph"
+                                ],
+                                "type": "string"
+                              },
+                              "sheet_id": {
+                                "$ref": "#/$defs/SheetId"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "sheet_id"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "enum": [
+                                  "result"
+                                ],
+                                "type": "string"
+                              },
+                              "result_sheet_id": {
+                                "$ref": "#/$defs/SheetId"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "result_sheet_id"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "group_a": {
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "group_b": {
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "kind": {
+                                "enum": [
+                                  "comparison"
+                                ],
+                                "type": "string"
+                              },
+                              "result_sheet_id": {
+                                "$ref": "#/$defs/SheetId"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "result_sheet_id",
+                              "group_a",
+                              "group_b"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "expected_label": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "group_index": {
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "kind": {
+                                "enum": [
+                                  "group"
+                                ],
+                                "type": "string"
+                              },
+                              "source_sheet_id": {
+                                "$ref": "#/$defs/SheetId"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "source_sheet_id",
+                              "group_index"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "axis": {
+                                "enum": [
+                                  "x",
+                                  "y",
+                                  "y2"
+                                ],
+                                "type": "string"
+                              },
+                              "kind": {
+                                "enum": [
+                                  "axis_unit"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "axis"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "enum": [
+                                  "panel"
+                                ],
+                                "type": "string"
+                              },
+                              "panel_id": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "panel_id"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "enum": [
+                                  "counting_unit"
+                                ],
+                                "type": "string"
+                              },
+                              "result_sheet_id": {
+                                "anyOf": [
+                                  {
+                                    "$ref": "#/$defs/SheetId"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "source_sheet_id": {
+                                "$ref": "#/$defs/SheetId"
+                              },
+                              "unit": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "source_sheet_id",
+                              "unit"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "former_group_index": {
+                                "minimum": 0,
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "former_sheet_id": {
+                                "anyOf": [
+                                  {
+                                    "$ref": "#/$defs/SheetId"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "kind": {
+                                "enum": [
+                                  "broken"
+                                ],
+                                "type": "string"
+                              },
+                              "reason": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "reason"
+                            ],
+                            "type": "object"
+                          }
+                        ],
+                        "title": "CaptionBindingTarget"
+                      },
+                      "clause_key": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "enum": [
+                          "linked_clause"
+                        ],
+                        "type": "string"
+                      },
+                      "last_value": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "required_qualification": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "clause_key",
+                      "binding"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "author_prose"
+                        ],
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "text"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "binding": {
+                        "oneOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "enum": [
+                                  "graph"
+                                ],
+                                "type": "string"
+                              },
+                              "sheet_id": {
+                                "$ref": "#/$defs/SheetId"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "sheet_id"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "enum": [
+                                  "result"
+                                ],
+                                "type": "string"
+                              },
+                              "result_sheet_id": {
+                                "$ref": "#/$defs/SheetId"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "result_sheet_id"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "group_a": {
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "group_b": {
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "kind": {
+                                "enum": [
+                                  "comparison"
+                                ],
+                                "type": "string"
+                              },
+                              "result_sheet_id": {
+                                "$ref": "#/$defs/SheetId"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "result_sheet_id",
+                              "group_a",
+                              "group_b"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "expected_label": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "group_index": {
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "kind": {
+                                "enum": [
+                                  "group"
+                                ],
+                                "type": "string"
+                              },
+                              "source_sheet_id": {
+                                "$ref": "#/$defs/SheetId"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "source_sheet_id",
+                              "group_index"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "axis": {
+                                "enum": [
+                                  "x",
+                                  "y",
+                                  "y2"
+                                ],
+                                "type": "string"
+                              },
+                              "kind": {
+                                "enum": [
+                                  "axis_unit"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "axis"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "enum": [
+                                  "panel"
+                                ],
+                                "type": "string"
+                              },
+                              "panel_id": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "panel_id"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "enum": [
+                                  "counting_unit"
+                                ],
+                                "type": "string"
+                              },
+                              "result_sheet_id": {
+                                "anyOf": [
+                                  {
+                                    "$ref": "#/$defs/SheetId"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "source_sheet_id": {
+                                "$ref": "#/$defs/SheetId"
+                              },
+                              "unit": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "source_sheet_id",
+                              "unit"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "former_group_index": {
+                                "minimum": 0,
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "former_sheet_id": {
+                                "anyOf": [
+                                  {
+                                    "$ref": "#/$defs/SheetId"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "kind": {
+                                "enum": [
+                                  "broken"
+                                ],
+                                "type": "string"
+                              },
+                              "reason": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "reason"
+                            ],
+                            "type": "object"
+                          }
+                        ],
+                        "title": "CaptionBindingTarget"
+                      },
+                      "clause_key": {
+                        "type": "string"
+                      },
+                      "current_value": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "kind": {
+                        "enum": [
+                          "overridden_fact"
+                        ],
+                        "type": "string"
+                      },
+                      "last_reviewed_value": {
+                        "type": "string"
+                      },
+                      "literal_text": {
+                        "type": "string"
+                      },
+                      "required_qualification": {
+                        "type": "boolean"
+                      },
+                      "review_state": {
+                        "oneOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "state": {
+                                "enum": [
+                                  "current"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "state"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "current_value": {
+                                "type": "string"
+                              },
+                              "previous_value": {
+                                "type": "string"
+                              },
+                              "reason": {
+                                "type": "string"
+                              },
+                              "state": {
+                                "enum": [
+                                  "pending_review"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "state",
+                              "reason",
+                              "previous_value",
+                              "current_value"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "at_value": {
+                                "type": "string"
+                              },
+                              "reason": {
+                                "type": "string"
+                              },
+                              "state": {
+                                "enum": [
+                                  "dismissed"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "state",
+                              "at_value",
+                              "reason"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "reason": {
+                                "type": "string"
+                              },
+                              "state": {
+                                "enum": [
+                                  "source_missing"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "state",
+                              "reason"
+                            ],
+                            "type": "object"
+                          }
+                        ],
+                        "title": "CaptionSpanReviewState"
+                      },
+                      "unit": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "clause_key",
+                      "binding",
+                      "literal_text",
+                      "last_reviewed_value"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "binding": {
+                        "oneOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "enum": [
+                                  "graph"
+                                ],
+                                "type": "string"
+                              },
+                              "sheet_id": {
+                                "$ref": "#/$defs/SheetId"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "sheet_id"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "enum": [
+                                  "result"
+                                ],
+                                "type": "string"
+                              },
+                              "result_sheet_id": {
+                                "$ref": "#/$defs/SheetId"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "result_sheet_id"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "group_a": {
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "group_b": {
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "kind": {
+                                "enum": [
+                                  "comparison"
+                                ],
+                                "type": "string"
+                              },
+                              "result_sheet_id": {
+                                "$ref": "#/$defs/SheetId"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "result_sheet_id",
+                              "group_a",
+                              "group_b"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "expected_label": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "group_index": {
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "kind": {
+                                "enum": [
+                                  "group"
+                                ],
+                                "type": "string"
+                              },
+                              "source_sheet_id": {
+                                "$ref": "#/$defs/SheetId"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "source_sheet_id",
+                              "group_index"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "axis": {
+                                "enum": [
+                                  "x",
+                                  "y",
+                                  "y2"
+                                ],
+                                "type": "string"
+                              },
+                              "kind": {
+                                "enum": [
+                                  "axis_unit"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "axis"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "enum": [
+                                  "panel"
+                                ],
+                                "type": "string"
+                              },
+                              "panel_id": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "panel_id"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "enum": [
+                                  "counting_unit"
+                                ],
+                                "type": "string"
+                              },
+                              "result_sheet_id": {
+                                "anyOf": [
+                                  {
+                                    "$ref": "#/$defs/SheetId"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "source_sheet_id": {
+                                "$ref": "#/$defs/SheetId"
+                              },
+                              "unit": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "source_sheet_id",
+                              "unit"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "former_group_index": {
+                                "minimum": 0,
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              },
+                              "former_sheet_id": {
+                                "anyOf": [
+                                  {
+                                    "$ref": "#/$defs/SheetId"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "kind": {
+                                "enum": [
+                                  "broken"
+                                ],
+                                "type": "string"
+                              },
+                              "reason": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "reason"
+                            ],
+                            "type": "object"
+                          }
+                        ],
+                        "title": "CaptionBindingTarget"
+                      },
+                      "clause_key": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "enum": [
+                          "removed_optional_placeholder"
+                        ],
+                        "type": "string"
+                      },
+                      "last_known_value": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "clause_key",
+                      "binding"
+                    ],
+                    "type": "object"
+                  }
+                ],
+                "title": "CaptionSpanKind"
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "title": "CaptionSpan",
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "spans"
+      ],
+      "title": "FigureCaptionSpec",
+      "type": "object"
+    },
     "FigureStyle": {
       "additionalProperties": false,
       "properties": {
@@ -967,9 +1850,13 @@
           "$ref": "#/$defs/SizePt"
         },
         "caption": {
-          "type": [
-            "object",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FigureCaptionSpec"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "comparison_selection_rule": {
@@ -2573,9 +3460,10 @@
         },
         "fit_precision_classes": {
           "items": {
-            "additionalProperties": true,
+            "additionalProperties": false,
             "properties": {
               "data_set_index": {
+                "minimum": 0,
                 "type": "integer"
               },
               "precision_class": {
@@ -2618,7 +3506,7 @@
         },
         "fitted_curve_support": {
           "items": {
-            "additionalProperties": true,
+            "additionalProperties": false,
             "properties": {
               "band_kind": {
                 "anyOf": [
@@ -2637,11 +3525,12 @@
                 ]
               },
               "data_set_index": {
+                "minimum": 0,
                 "type": "integer"
               },
               "extrapolated_midpoints": {
                 "items": {
-                  "additionalProperties": true,
+                  "additionalProperties": false,
                   "properties": {
                     "name": {
                       "type": "string"

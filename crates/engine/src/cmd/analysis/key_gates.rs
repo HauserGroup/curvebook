@@ -110,6 +110,20 @@ pub(super) fn validate_contradictory_params(kind: &AnalysisKind, map: &Map<Strin
             if has_non_null(map, "mv_group_column") && has_non_null(map, "mv_group_columns") {
                 return reject_pair("mv_group_column", "mv_group_columns", "single vs multi-column group selectors");
             }
+            if has_non_null(map, "status_codes") && has_non_null(map, "event_code") {
+                return reject_pair("status_codes", "event_code", "typed status_codes conflicts with legacy event_code");
+            }
+            if has_non_null(map, "status_codes") && has_non_null(map, "censored_code") {
+                return reject_pair("status_codes", "censored_code", "typed status_codes conflicts with legacy censored_code");
+            }
+        }
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { .. }) => {
+            if has_non_null(map, "status_codes") && has_non_null(map, "event_code") {
+                return reject_pair("status_codes", "event_code", "typed status_codes conflicts with legacy event_code");
+            }
+            if has_non_null(map, "status_codes") && has_non_null(map, "censored_code") {
+                return reject_pair("status_codes", "censored_code", "typed status_codes conflicts with legacy censored_code");
+            }
         }
         AnalysisKind::FitSplineLowess(_) => {
             if has_non_null(map, "smoothing_knots") && has_non_null(map, "smoothing_df") {

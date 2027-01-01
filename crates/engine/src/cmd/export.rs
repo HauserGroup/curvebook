@@ -962,6 +962,12 @@ pub(crate) fn exec_export_docx(ctx: &mut Ctx<'_>, params: ExportDocxParams) -> R
             if params.dpi.is_some() {
                 return Err(bad_input_ptr("/dpi", "`dpi` applies only when `figure_sheet_ids` is non-empty"));
             }
+            if params.crop_to_content.is_some() {
+                return Err(bad_input_ptr("/crop_to_content", "`crop_to_content` applies only when `figure_sheet_ids` is non-empty"));
+            }
+            if params.crop_margin_pt.is_some() {
+                return Err(bad_input_ptr("/crop_margin_pt", "`crop_margin_pt` applies only when `figure_sheet_ids` is non-empty"));
+            }
         } else {
             validate_ooxml_figure_options(vector_format, params.dpi.is_some(), params.outline_text.is_some())?;
         }

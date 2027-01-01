@@ -14,7 +14,7 @@ use crate::schema::{SchemaNode, enum_schema, integer_schema, nullable_schema, ob
 
 /// Stable reference to a column, categorical level, or external sheet source inside a [`StudyDeclaration`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum StudySourceRef {
     /// Zero-based column index inside the owning [`DataSheet`](crate::DataSheet).
     Column {
@@ -116,6 +116,19 @@ impl StudySourceRef {
         }
     }
 
+    fn poison_deleted_sheet_ids(&mut self, deleted: &[SheetId]) {
+        if let Self::Sheet { sheet_id, col } = self
+            && deleted.contains(sheet_id)
+        {
+            let prev = *col;
+            let deleted_id = sheet_id.as_str().to_owned();
+            *self = Self::Broken {
+                previous_col: prev,
+                reason: Some(format!("referenced sheet `{deleted_id}` was deleted")),
+            };
+        }
+    }
+
     fn conflict_message(&self, col_count: usize) -> Option<String> {
         match self {
             Self::Column { col } | Self::Level { col, .. } if *col >= col_count => {
@@ -144,7 +157,7 @@ impl StudySourceRef {
 
 /// Declared normalization basis for a [`DataSheet`](crate::DataSheet)'s primary quantity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum StudyNormalizationBasis {
     /// Raw unnormalized quantity scale.
     None,
@@ -215,6 +228,7 @@ pub struct StudyConflict {
 ///
 /// Absent (`None`) for ordinary tables with zero overhead.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StudyDeclaration {
     /// Allocation / treatment-group source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -386,6 +400,22 @@ impl StudyDeclaration {
             source.remap_sheet_id(remap);
         }
     }
+
+    /// Poison external [`StudySourceRef::Sheet`] bindings pointing to any sheet in `deleted`.
+    pub fn poison_deleted_sheet_ids(&mut self, deleted: &[SheetId]) {
+        if deleted.is_empty() {
+            return;
+        }
+        for r in [self.allocation.as_mut(), self.block.as_mut(), self.parent.as_mut(), self.independent_unit.as_mut(), self.reference_group.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            r.poison_deleted_sheet_ids(deleted);
+        }
+        if let Some(StudyNormalizationBasis::Reference { source } | StudyNormalizationBasis::Denominator { source }) = &mut self.normalization_basis {
+            source.poison_deleted_sheet_ids(deleted);
+        }
+    }
 }
 
 fn study_source_ref_schema() -> SchemaNode {
@@ -434,7 +464,7 @@ fn study_normalization_basis_schema() -> SchemaNode {
 }
 
 /// Draft 2020-12 JSON Schema for [`StudyDeclaration`].
-pub(crate) fn study_declaration_schema() -> SchemaNode {
+pub fn study_declaration_schema() -> SchemaNode {
     object_schema(
         vec![
             ("allocation", nullable_schema(study_source_ref_schema())),
