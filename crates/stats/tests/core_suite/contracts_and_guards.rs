@@ -1428,8 +1428,37 @@ fn model_specific_residuals_definitions_edge_cases_and_calibration_caveats() {
         }),
     )
     .unwrap();
-    assert_eq!(log_rs.residual_definition.unwrap().kind, ResidualKind::GlmDeviance);
+    assert_eq!(log_rs.residual_definition.as_ref().unwrap().kind, ResidualKind::GlmDeviance);
     assert!(log_rs.checklist.iter().any(|c| c.assumption == "Residual normality (Shapiro-Wilk)"
         && c.status == ChecklistStatus::Info
         && c.explanation.contains("not applicable")));
+
+    // 7. Result-bound diagnostic coordinates across ANOVA & GLM (SC-A5.4, SC-A5.5).
+    let ord_rs = run_kind(&col3, AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::OrdinaryAnova, ..Default::default() })).unwrap();
+    let ord_cc = ord_rs.diagnostic_coordinates().expect("one-way diagnostic coords");
+    assert_eq!(ord_cc.result_sheet_id, ord_rs.id);
+    assert_eq!(ord_cc.source_sheet_id.as_ref(), Some(&col3.id));
+    assert_eq!(ord_cc.actual_vs_predicted_points().len(), 12);
+    assert_eq!(ord_cc.homoscedasticity_points().len(), 12);
+    assert_eq!(ord_cc.omitted_row_count, 0);
+    let mv_lin = mv_num_sheet("mv-l", &[("Y", &[2.1, 3.9, 6.2, 7.8, 10.1, 12.0]), ("X", &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0])]);
+    let lin_rs = run_kind(
+        &mv_lin,
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::Linear,
+            response_column: 0,
+            predictor_columns: vec![1],
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let lin_cc = lin_rs.diagnostic_coordinates().expect("linear GLM diagnostic coords");
+    assert_eq!(lin_cc.tab_id, "glm-linear-residuals");
+    assert!(lin_cc.actual_vs_predicted_identity_line);
+    assert_eq!(lin_cc.actual_vs_predicted_points().len(), 6);
+    assert_eq!(lin_cc.homoscedasticity_points().len(), 6);
+    let log_cc = log_rs.diagnostic_coordinates().expect("logistic GLM diagnostic coords");
+    assert_eq!(log_cc.tab_id, "glm-logistic-predictions");
+    assert_eq!(log_cc.actual_vs_predicted_points().len(), 8);
+    assert!(log_cc.homoscedasticity_points().is_empty());
 }
