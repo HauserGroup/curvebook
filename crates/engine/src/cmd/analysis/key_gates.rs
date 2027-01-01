@@ -274,7 +274,9 @@ fn is_compare_or_anova_key_allowed(kind: &AnalysisKind, table_kind: TableKind, k
             let assoc = is_contingency_2x2_assoc_method(table_kind, c.method);
             match key {
                 "null_proportion" => matches!(c.method, ContingencyMethod::ExactBinomial),
-                "expected_proportions" => table_kind == TableKind::PartsOfWhole && matches!(c.method, ContingencyMethod::PearsonChiSquare { .. }),
+                "expected_proportions" | "expected_input_mode" => {
+                    table_kind == TableKind::PartsOfWhole && matches!(c.method, ContingencyMethod::PearsonChiSquare { .. })
+                }
                 "compute_odds_and_risk_ratios" | "compute_sensitivity_specificity" | "compute_phi_and_cramers_v" => assoc,
                 "diagnostic_ci_method" => assoc && c.compute_sensitivity_specificity,
                 "nnt_treatment_row" | "nnt_outcome_column" | "nnt_outcome_is_adverse" => assoc,
@@ -558,9 +560,11 @@ pub(super) fn validate_spec_mode_semantics(source_ds: &DataSheet, spec: &Analysi
                 return Err(bad_input("`null_proportion` only applies to `ExactBinomial`"));
             }
             if (table_kind != TableKind::PartsOfWhole || !matches!(c.method, ContingencyMethod::PearsonChiSquare { .. }))
-                && c.expected_proportions.is_some()
+                && (c.expected_proportions.is_some() || c.expected_input_mode.is_some())
             {
-                return Err(bad_input("`expected_proportions` only applies to chi-square goodness-of-fit on Parts of Whole tables"));
+                return Err(bad_input(
+                    "`expected_proportions` and `expected_input_mode` only apply to chi-square goodness-of-fit on Parts of Whole tables",
+                ));
             }
             let assoc = is_contingency_2x2_assoc_method(table_kind, c.method);
             if !assoc && (c.nnt_treatment_row.is_some() || c.nnt_outcome_column.is_some() || c.nnt_outcome_is_adverse.is_some()) {
@@ -760,6 +764,7 @@ fn clear_stale_contingency(c: &mut curvebook_doc::ContingencySpec, patch: &Map<S
     }
     if !matches!(c.method, ContingencyMethod::PearsonChiSquare { .. }) {
         clear_opt_if_absent(patch, "expected_proportions", &mut c.expected_proportions);
+        clear_opt_if_absent(patch, "expected_input_mode", &mut c.expected_input_mode);
     }
 }
 

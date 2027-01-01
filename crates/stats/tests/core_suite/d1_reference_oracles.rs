@@ -1875,6 +1875,7 @@ fn oracle_end_to_end_run_analysis_multifactor_mv_and_nested() {
             compute_sensitivity_specificity: true,
             compute_phi_and_cramers_v: true,
             expected_proportions: None,
+            expected_input_mode: None,
             null_proportion: None,
             ..Default::default()
         }),

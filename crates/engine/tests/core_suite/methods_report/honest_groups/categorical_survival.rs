@@ -626,3 +626,44 @@ fn honest_groups_survival_competing_risks_and_roc_matrix() {
 
     assert_no_honesty_findings("honest_groups_survival_competing_risks_and_roc_matrix", checked, &findings);
 }
+
+#[test]
+fn categorical_hypotheses_engine_validation_and_counts_report() {
+    let mut session = Session::new();
+    create_pow_table(&mut session, "pow-h", &["A", "B", "C"], &[30.0, 50.0, 20.0]);
+    create_pow_table(&mut session, "pow-b", &["Yes", "No"], &[7.0, 3.0]);
+
+    session
+        .execute(
+            "analysis.run",
+            json!({ "sheet_id": "g-pct", "source_sheet_id": "pow-h", "kind": "contingency", "method": "pearson", "expected_input_mode": "proportions", "expected_proportions": [25.0, 50.0, 25.0] }),
+        )
+        .unwrap();
+    session
+        .execute(
+            "analysis.run",
+            json!({ "sheet_id": "g-cnt", "source_sheet_id": "pow-h", "kind": "contingency", "method": "pearson", "expected_input_mode": "counts", "expected_proportions": [25.0, 50.0, 25.0] }),
+        )
+        .unwrap();
+    let chi_p = session.document().result_sheet(&SheetId::new("g-pct")).unwrap().lookup_scalar("Goodness-of-fit chi-square", None).unwrap();
+    let chi_c = session.document().result_sheet(&SheetId::new("g-cnt")).unwrap().lookup_scalar("Goodness-of-fit chi-square", None).unwrap();
+    assert!((chi_p - chi_c).abs() < 1e-12);
+    let md_cnt = generate_methods_report(session.document(), &SheetId::new("g-cnt"), ReportFormat::Markdown).unwrap();
+    assert!(md_cnt.contains("Expected counts were specified directly (25, 50, 25; sum = 100)"), "got: {md_cnt}");
+
+    session
+        .execute("analysis.run", json!({ "sheet_id": "b-h", "source_sheet_id": "pow-b", "kind": "exact_binomial", "null_proportion": 0.25 }))
+        .unwrap();
+    let md_bin = generate_methods_report(session.document(), &SheetId::new("b-h"), ReportFormat::Markdown).unwrap();
+    assert!(md_bin.contains("null proportion p0 = 0.25 (H0: p = 0.25)"), "got: {md_bin}");
+
+    for bad in [
+        json!({ "sheet_id": "bad1", "source_sheet_id": "pow-h", "kind": "contingency", "method": "pearson", "expected_input_mode": "equal", "expected_proportions": [1.0, 1.0, 1.0] }),
+        json!({ "sheet_id": "bad2", "source_sheet_id": "pow-h", "kind": "contingency", "method": "pearson", "expected_input_mode": "counts" }),
+        json!({ "sheet_id": "bad3", "source_sheet_id": "pow-h", "kind": "contingency", "method": "pearson", "expected_input_mode": "proportions", "expected_proportions": [1.0, 0.0, 1.0] }),
+        json!({ "sheet_id": "bad4", "source_sheet_id": "pow-b", "kind": "exact_binomial", "null_proportion": 0.0 }),
+        json!({ "sheet_id": "bad5", "source_sheet_id": "pow-b", "kind": "exact_binomial", "null_proportion": 1.0 }),
+    ] {
+        assert!(session.execute("analysis.run", bad.clone()).is_err(), "expected error for {bad}");
+    }
+}

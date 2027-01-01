@@ -902,6 +902,7 @@ fn wave20_contingency_and_two_group_seams() {
         diagnostic_ci_method: curvebook_doc::DiagnosticCiMethod::ClopperPearson,
         compute_phi_and_cramers_v: false,
         expected_proportions: Some(vec![0.25, 0.75]),
+        expected_input_mode: Some(curvebook_doc::ExpectedInputMode::Proportions),
         null_proportion: Some(0.5),
         nnt_treatment_row: Some(0),
         nnt_outcome_column: Some(0),

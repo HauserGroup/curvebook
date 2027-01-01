@@ -22,6 +22,8 @@ mod two_group;
 mod two_group_robust;
 
 #[cfg(test)]
+mod categorical_tests;
+#[cfg(test)]
 mod tests;
 
 use curvebook_doc::AnalysisSpec;
@@ -662,6 +664,7 @@ pub struct StatsModalsEguiState {
     pub two_group_why_welch_open: bool,
     pub stat_more_post_hoc_open: bool,
     pub contingency_more_methods_open: bool,
+    pub contingency_null_p0_as_percent: bool,
     pub desc_more_metrics_open: bool,
     pub cluster_advanced_open: bool,
     pub pca_advanced_open: bool,
@@ -699,6 +702,7 @@ impl StatsModalsEguiState {
         self.numeric_field_errors.clear();
         self.fac_pending_row_title = None;
         self.fac_pending_col_title = None;
+        self.contingency_null_p0_as_percent = false;
         self.reset_disclosures();
         self.anova.open_session_sheet_id = None;
         self.anova.numeric_field_errors.clear();

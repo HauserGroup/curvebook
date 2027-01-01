@@ -961,6 +961,7 @@ const CUSTOM_HANDLED_PATCH_KEYS: &[&str] = &[
     "x_range_filter",
     "y_range_filter",
     "expected_proportions",
+    "expected_input_mode",
     "x_transform",
     "y_transform",
     "error_propagation",

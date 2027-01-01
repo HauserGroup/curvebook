@@ -11,8 +11,9 @@
 //! - Altman, D. G. (1998). Confidence intervals for the number needed to treat. *BMJ*, 317(7168),
 //!   1309-1312. `doi:10.1136/bmj.317.7168.1309`.
 
-use curvebook_doc::{ChecklistStatus, ContingencySpec, ResultCell, ResultSheet};
-use curvebook_stats_core::common::{TabBuilder, checklist_item, num_cell, opt_ci_cell, text_cell};
+use curvebook_doc::{ChecklistStatus, ContingencySpec, ExpectedInputMode, ResultCell, ResultSheet};
+use curvebook_stats_core::common::{TabBuilder, checklist_item, num_cell, opt_ci_cell, push_scalar, text_cell};
+use curvebook_stats_core::error::StatsError;
 
 use super::types::TwoByTwoRatiosResult;
 
@@ -135,4 +136,65 @@ pub(super) fn append_ci_notes(tab: &mut TabBuilder, out: &mut ResultSheet, notes
         Some(format!("{} note(s)", notes.len())),
         notes.join(" "),
     ));
+}
+
+/// Resolve and validate expected proportions for one-way goodness-of-fit under `expected_input_mode`.
+///
+/// Legacy `None` keeps structural-zero support (`w == 0` allowed when `obs == 0`), while explicit
+/// `Proportions` or `Counts` modes require strictly positive finite weights matching `k`.
+pub(super) fn resolve_gof_expected_proportions(cont_spec: &ContingencySpec, k: usize) -> Result<(Vec<f64>, bool), StatsError> {
+    let mode = cont_spec.expected_input_mode;
+    if mode == Some(ExpectedInputMode::Equal) && cont_spec.expected_proportions.is_some() {
+        return Err(StatsError::InvalidParameter { name: "expected_input_mode", value: 0.0 });
+    }
+    if matches!(mode, Some(ExpectedInputMode::Proportions | ExpectedInputMode::Counts)) && cont_spec.expected_proportions.is_none() {
+        return Err(StatsError::InvalidParameter { name: "expected_proportions", value: f64::NAN });
+    }
+    let Some(weights) = &cont_spec.expected_proportions else {
+        return Ok((vec![1.0 / (k as f64); k], false));
+    };
+    if weights.len() != k {
+        return Err(StatsError::DimensionMismatch { expected: k, actual: weights.len() });
+    }
+    let strict_positive = matches!(mode, Some(ExpectedInputMode::Proportions | ExpectedInputMode::Counts));
+    if let Some(&bad) = weights.iter().find(|&&w| !w.is_finite() || if strict_positive { w <= 0.0 } else { w < 0.0 }) {
+        return Err(StatsError::InvalidParameter { name: "expected_proportions", value: bad });
+    }
+    let sum: f64 = weights.iter().sum();
+    if !sum.is_finite() || sum <= 0.0 {
+        return Err(StatsError::InvalidParameter { name: "expected_proportions_sum", value: sum });
+    }
+    Ok((weights.iter().map(|&w| w / sum).collect(), true))
+}
+
+/// Record user-entered expected counts or percentages verbatim on the GoF category tab and scalars.
+pub(super) fn append_gof_expected_input_note(cat_tab: &mut TabBuilder, out: &mut ResultSheet, cont_spec: &ContingencySpec, observed_total: f64) {
+    let Some(entered) = &cont_spec.expected_proportions else {
+        return;
+    };
+    let entered_sum: f64 = entered.iter().sum();
+    let formatted: Vec<String> = entered.iter().map(|&v| curvebook_math::format_adaptive_scalar(v, 6)).collect();
+    match cont_spec.expected_input_mode {
+        Some(ExpectedInputMode::Counts) => {
+            push_scalar(out, "Entered expected counts sum", None, entered_sum);
+            let sum_note = if (entered_sum - observed_total).abs() <= 1e-9 * observed_total.max(1.0) {
+                format!("matches observed total N = {}", curvebook_math::format_adaptive_scalar(observed_total, 6))
+            } else {
+                format!("normalized to unit sum against observed total N = {}", curvebook_math::format_adaptive_scalar(observed_total, 6))
+            };
+            cat_tab.push_footnote(format!(
+                "Entered expected counts: [{}] (sum = {}; {sum_note}).",
+                formatted.join(", "),
+                curvebook_math::format_adaptive_scalar(entered_sum, 6),
+            ));
+        }
+        Some(ExpectedInputMode::Proportions) => {
+            cat_tab.push_footnote(format!(
+                "Entered expected weights/percentages: [{}] (sum = {}; normalized to 1.0).",
+                formatted.join(", "),
+                curvebook_math::format_adaptive_scalar(entered_sum, 6),
+            ));
+        }
+        _ => {}
+    }
 }

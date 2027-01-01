@@ -488,6 +488,7 @@ pub(super) const CORE_ANALYSIS_DESCRIPTORS: [AnalysisKindDescriptor; 16] = [
             "diagnostic_ci_method",
             "compute_phi_and_cramers_v",
             "expected_proportions",
+            "expected_input_mode",
             "null_proportion",
             "nnt_treatment_row",
             "nnt_outcome_column",

@@ -43,6 +43,7 @@ pub(super) fn build_other_stats_cases() -> Vec<StatsDialogCase> {
                 diagnostic_ci_method: DiagnosticCiMethod::ClopperPearson,
                 compute_phi_and_cramers_v: true,
                 expected_proportions: None,
+                expected_input_mode: None,
                 null_proportion: None,
                 nnt_treatment_row: Some(1),
                 nnt_outcome_column: Some(1),

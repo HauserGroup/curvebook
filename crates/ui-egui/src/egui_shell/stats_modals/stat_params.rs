@@ -1071,9 +1071,14 @@ fn render_stat_design_tab(
             }
         }
         AnalysisKind::Survival(surv) => render_survival_design(ui, rcx, state, spec, surv),
-        AnalysisKind::Contingency(c) => {
-            render_contingency_design(ui, ContingencyDesignCtx { doc, ep, spec, c }, state, rcx.tokens, rcx.meta, rcx.intents)
-        }
+        AnalysisKind::Contingency(c) => render_contingency_design(
+            ui,
+            ContingencyDesignCtx { doc, ep, spec, c, locale_preset: &rcx.app.locale_preset },
+            state,
+            rcx.tokens,
+            rcx.meta,
+            rcx.intents,
+        ),
         AnalysisKind::Multivariate(mv) => {
             render_multivariate_design_controls(
                 ui,

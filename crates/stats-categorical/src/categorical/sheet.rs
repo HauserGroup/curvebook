@@ -29,7 +29,10 @@ use curvebook_math::dist::chi2_sf;
 use curvebook_math::{ConfidenceLevel, format_adaptive_scalar};
 
 use super::binomial::exact_binomial_test;
-use super::ci_reasons::{TwoByTwoOrientation, append_ci_notes, explain_ci_cell, opt_ratio_cell, two_by_two_ci_reasons};
+use super::ci_reasons::{
+    TwoByTwoOrientation, append_ci_notes, append_gof_expected_input_note, explain_ci_cell, opt_ratio_cell, resolve_gof_expected_proportions,
+    two_by_two_ci_reasons,
+};
 use super::contingency::{
     BARNARD_MAX_GRID_CELLS, BARNARD_MAX_TOTAL, ReducedContingencyTable, analyze_reduced_contingency, barnard_exact_2x2, checked_sum_u64,
     checked_table_margins, mcnemar_detailed, reduce_zero_margin_table,
@@ -1021,6 +1024,7 @@ fn run_exact_binomial_analysis(
                     p_cell_at_alpha(res.p_value_upper, p_fmt, alpha),
                 ],
             )
+            .footnote(format!("Null hypothesis H0: p = {}.", format_adaptive_scalar(p0, 6)))
             .build(),
     );
 
@@ -1086,21 +1090,7 @@ fn run_parts_of_whole_gof(
     }
     let total = total_u64 as f64;
 
-    let (proportions, is_custom) = if let Some(weights) = &cont_spec.expected_proportions {
-        if weights.len() != k {
-            return Err(StatsError::DimensionMismatch { expected: k, actual: weights.len() });
-        }
-        if let Some(&bad) = weights.iter().find(|&&w| !w.is_finite() || w < 0.0) {
-            return Err(StatsError::InvalidParameter { name: "expected_proportions", value: bad });
-        }
-        let sum: f64 = weights.iter().sum();
-        if !sum.is_finite() || sum <= 0.0 {
-            return Err(StatsError::InvalidParameter { name: "expected_proportions_sum", value: sum });
-        }
-        (weights.iter().map(|&w| w / sum).collect::<Vec<_>>(), true)
-    } else {
-        (vec![1.0 / (k as f64); k], false)
-    };
+    let (proportions, is_custom) = resolve_gof_expected_proportions(cont_spec, k)?;
 
     let mut chi2 = 0.0_f64;
     let mut g2 = 0.0_f64;
@@ -1166,6 +1156,7 @@ fn run_parts_of_whole_gof(
     } else {
         gof_tab.row("Pearson chi-square", chi2_row).row("Likelihood-ratio G2", g2_row)
     };
+    append_gof_expected_input_note(&mut cat_tab, &mut out, cont_spec, total);
     out.tabs.extend([gof_tab.build(), cat_tab.build()]);
 
     let expected_ok = min_expected >= 5.0 || (active_categories > 2 && (lt5_count as f64) / (active_categories as f64) <= 0.2 && min_expected >= 1.0);

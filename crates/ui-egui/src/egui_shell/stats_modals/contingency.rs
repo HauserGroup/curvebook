@@ -1,15 +1,18 @@
 //! Contingency, CMH, Competing Risks, and Fraction of Total design controls.
 
-use curvebook_doc::{AnalysisKind, AnalysisSpec, ContingencyMethod, FractionDenominator, KappaWeighting, ProjectDocument, ProportionCiMethod};
-use egui::Ui;
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, ContingencyMethod, ExpectedInputMode, FractionDenominator, KappaWeighting, ProjectDocument, ProportionCiMethod,
+    TableArchetype,
+};
+use egui::{Id, Ui};
 
 use crate::dialogs_canvas::EditAnalysisParametersState;
-use crate::i18n::tr;
+use crate::i18n::{LocalePreset, format_localized_draft_f64, tr};
 use crate::modal_predicates::{
     r5_contingency_2x2_effect_sizes, r5_contingency_cochran_armitage_trend, r6_contingency_ci_selector, source_table_shape,
 };
 
-use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, edit_analysis_draft};
+use crate::egui_shell::form_ctx::{CheckItem, FormCtx, NumericBounds, RadioItem, SegmentItem, ValidatedF64Spec, edit_analysis_draft};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens};
 
 use super::helpers::render_dataset_checklist;
@@ -19,6 +22,7 @@ pub(super) struct ContingencyDesignCtx<'a> {
     pub(super) ep: &'a EditAnalysisParametersState,
     pub(super) spec: &'a AnalysisSpec,
     pub(super) c: &'a curvebook_doc::ContingencySpec,
+    pub(super) locale_preset: &'a LocalePreset,
 }
 
 /// Return `true` when `method` is staged inside the collapsed "More methods" disclosure (`I5.6`, `R36.13`).
@@ -49,7 +53,7 @@ pub(super) fn render_contingency_design(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let ContingencyDesignCtx { doc, ep, spec, c } = cx;
+    let ContingencyDesignCtx { doc, ep, spec, c, locale_preset } = cx;
     let (rows, cols, _) = source_table_shape(doc, spec.source_sheet_id.as_ref());
     let two_by_two_en = r5_contingency_2x2_effect_sizes(rows, cols);
     let trend_en = r5_contingency_cochran_armitage_trend(rows, cols);
@@ -160,6 +164,24 @@ pub(super) fn render_contingency_design(
                 cg.method = method;
             }
         });
+    }
+
+    if matches!(c.method, ContingencyMethod::ExactBinomial) {
+        render_exact_binomial_null_section(&mut form, spec, c, locale_preset, state, intents);
+    } else {
+        state.numeric_field_errors.remove("edit.cont.null_p0.input");
+    }
+
+    let pow_table = spec.source_sheet_id.as_ref().and_then(|id| doc.resolve_source_data_sheet(id)).and_then(|ds| match &ds.archetype {
+        TableArchetype::PartsOfWhole(pow) => Some(pow),
+        _ => None,
+    });
+    if let Some(pow) = pow_table
+        && matches!(c.method, ContingencyMethod::PearsonChiSquare { yates_continuity: false })
+    {
+        render_gof_expected_section(&mut form, spec, c, pow, locale_preset, state, intents);
+    } else {
+        clear_gof_field_errors(&mut state.numeric_field_errors);
     }
 
     enum ContToggle {
@@ -328,6 +350,240 @@ pub(super) fn render_competing_risks_design(
     render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
 }
 
+fn clear_gof_field_errors(errors: &mut std::collections::BTreeMap<String, String>) {
+    errors.retain(|k, _| !k.starts_with("edit.cont.gof."));
+}
+
+fn render_exact_binomial_null_section(
+    form: &mut FormCtx<'_>,
+    spec: &AnalysisSpec,
+    c: &curvebook_doc::ContingencySpec,
+    locale_preset: &LocalePreset,
+    state: &mut super::StatsModalsEguiState,
+    intents: &mut PendingUiIntents,
+) {
+    form.ui.add_space(6.0);
+    form.section_title_with_tooltip(
+        "Null Hypothesis Proportion (p\u{2080})",
+        "Specify the hypothesized success probability H\u{2080}: p = p\u{2080} as a proportion strictly in (0, 1) or percentage strictly in (0, 100)%.",
+    );
+    let as_pct = state.contingency_null_p0_as_percent;
+    if let Some(new_pct) = form.segmented_row([
+        SegmentItem::new("edit.cont.null_p0.unit.prop", "Proportion (0\u{2013}1)", false, !as_pct),
+        SegmentItem::new("edit.cont.null_p0.unit.pct", "Percent (0\u{2013}100%)", true, as_pct),
+    ]) {
+        state.contingency_null_p0_as_percent = new_pct;
+        state.numeric_field_errors.remove("edit.cont.null_p0.input");
+    }
+    let eff_p0 = c.null_proportion.unwrap_or(0.5);
+    let (display_val, bounds, label) = if state.contingency_null_p0_as_percent {
+        (eff_p0 * 100.0, NumericBounds::OpenRange(0.0, 100.0), "Null percent (%)")
+    } else {
+        (eff_p0, NumericBounds::OpenRange(0.0, 1.0), "Null proportion (p\u{2080})")
+    };
+    let session_tag = state.open_session_sheet_id.as_deref().unwrap_or("");
+    let draft_id = Id::unique(("edit.cont.null_p0", session_tag, state.open_generation, state.contingency_null_p0_as_percent));
+    let mut updated = None;
+    form.ui.horizontal(|ui| {
+        let mut row = FormCtx::modal(ui, form.tokens, form.meta);
+        updated = row.f64_input_validated(
+            ValidatedF64Spec {
+                widget_id: "edit.cont.null_p0.input",
+                draft_id,
+                label,
+                width_pt: 110.0,
+                height_pt: 24.0,
+                current_value: display_val,
+                bounds,
+            },
+            locale_preset,
+            &mut state.numeric_field_errors,
+        );
+    });
+    if let Some(val) = updated {
+        let p0 = if state.contingency_null_p0_as_percent { val / 100.0 } else { val };
+        if p0.is_finite() && p0 > 0.0 && p0 < 1.0 {
+            edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::Contingency(cg) = kind {
+                    cg.null_proportion = Some(p0);
+                }
+            });
+        }
+    }
+    if let Some(err) = state.numeric_field_errors.get("edit.cont.null_p0.input") {
+        let resp = form.ui.add(egui::Label::new(egui::RichText::new(err).small().color(form.tokens.error)).wrap().selectable(true));
+        form.record_visible(&resp, FrameInspectEntryInput::new("edit.cont.null_p0.input.error", "alert", err));
+    } else {
+        form.ui.label(
+            egui::RichText::new(format!(
+                "Testing H\u{2080}: p = {} ({}%)",
+                format_localized_draft_f64(eff_p0, locale_preset),
+                format_localized_draft_f64(eff_p0 * 100.0, locale_preset),
+            ))
+            .small()
+            .color(form.tokens.text_muted),
+        );
+    }
+}
+
+fn render_gof_expected_section(
+    form: &mut FormCtx<'_>,
+    spec: &AnalysisSpec,
+    c: &curvebook_doc::ContingencySpec,
+    pow: &curvebook_doc::PartsOfWholeTable,
+    locale_preset: &LocalePreset,
+    state: &mut super::StatsModalsEguiState,
+    intents: &mut PendingUiIntents,
+) {
+    let series_idx = spec.selected_data_sets.first().copied().unwrap_or(0);
+    let Ok(slices) = pow.fractions_for_series(series_idx) else {
+        return;
+    };
+    let k = slices.len();
+    if k < 2 {
+        return;
+    }
+    let observed_total: f64 = slices.iter().map(|s| s.value).filter(|v| v.is_finite() && *v >= 0.0).sum();
+    let active_mode =
+        c.expected_input_mode.unwrap_or(if c.expected_proportions.is_some() { ExpectedInputMode::Proportions } else { ExpectedInputMode::Equal });
+
+    form.ui.add_space(6.0);
+    form.section_title_with_tooltip(
+        "Expected Distribution (Goodness of Fit)",
+        "Choose equal proportions (1/k), explicit positive proportions/percentages, or positive expected counts for each category.",
+    );
+    let session_tag = state.open_session_sheet_id.as_deref().unwrap_or("");
+    let mode_draft_key = |m: ExpectedInputMode| Id::unique(("edit.cont.gof.mode_draft", session_tag, state.open_generation, m));
+    // Persist the active mode's current vector before switching so toggling modes keeps drafts until dialog close.
+    if active_mode != ExpectedInputMode::Equal
+        && let Some(vals) = c.expected_proportions.as_ref().filter(|v| v.len() == k)
+    {
+        form.ui.data_mut(|d| d.insert_temp(mode_draft_key(active_mode), vals.clone()));
+    }
+    if let Some(new_mode) = form.segmented_row([
+        SegmentItem::new("edit.cont.gof.mode.equal", "Equal (1/k)", ExpectedInputMode::Equal, active_mode == ExpectedInputMode::Equal),
+        SegmentItem::new(
+            "edit.cont.gof.mode.proportions",
+            "Proportions / %",
+            ExpectedInputMode::Proportions,
+            active_mode == ExpectedInputMode::Proportions,
+        ),
+        SegmentItem::new("edit.cont.gof.mode.counts", "Expected counts", ExpectedInputMode::Counts, active_mode == ExpectedInputMode::Counts),
+    ]) {
+        clear_gof_field_errors(&mut state.numeric_field_errors);
+        let saved_for_target = form.ui.data(|d| d.get_temp::<Vec<f64>>(mode_draft_key(new_mode))).filter(|v| v.len() == k);
+        let next_props = match new_mode {
+            ExpectedInputMode::Equal => None,
+            ExpectedInputMode::Proportions => saved_for_target
+                .or_else(|| c.expected_proportions.clone().filter(|v| v.len() == k && active_mode == ExpectedInputMode::Proportions))
+                .or_else(|| Some(vec![1.0 / (k as f64); k])),
+            ExpectedInputMode::Counts => saved_for_target
+                .or_else(|| c.expected_proportions.clone().filter(|v| v.len() == k && active_mode == ExpectedInputMode::Counts))
+                .or_else(|| {
+                    let per = if observed_total > 0.0 { observed_total / (k as f64) } else { 1.0 };
+                    Some(vec![per; k])
+                }),
+        };
+        edit_analysis_draft(spec, intents, |kind| {
+            if let AnalysisKind::Contingency(cg) = kind {
+                cg.expected_input_mode = Some(new_mode);
+                cg.expected_proportions = next_props;
+            }
+        });
+    }
+
+    if active_mode == ExpectedInputMode::Equal {
+        clear_gof_field_errors(&mut state.numeric_field_errors);
+        form.ui.label(
+            egui::RichText::new(format!(
+                "Each of the {k} categories uses equal expected proportion {} (1/{k}).",
+                format_localized_draft_f64(1.0 / (k as f64), locale_preset),
+            ))
+            .small()
+            .color(form.tokens.text_muted),
+        );
+        return;
+    }
+
+    let mut current_vals = c.expected_proportions.clone().unwrap_or_else(|| vec![1.0 / (k as f64); k]);
+    if current_vals.len() != k {
+        state.numeric_field_errors.insert(
+            String::from("edit.cont.gof.length"),
+            format!("Expected distribution has {} entries, but the table has {k} categories.", current_vals.len()),
+        );
+        let err = state.numeric_field_errors.get("edit.cont.gof.length").cloned().unwrap_or_default();
+        let resp = form.ui.add(egui::Label::new(egui::RichText::new(&err).small().color(form.tokens.error)).wrap().selectable(true));
+        form.record_visible(&resp, FrameInspectEntryInput::new("edit.cont.gof.length.error", "alert", &err));
+        let reset_btn = form.ui.button("Reset to equal");
+        form.record_visible(&reset_btn, FrameInspectEntryInput::new("edit.cont.gof.reset_equal", "button", "Reset to equal"));
+        if reset_btn.clicked() {
+            clear_gof_field_errors(&mut state.numeric_field_errors);
+            edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::Contingency(cg) = kind {
+                    cg.expected_input_mode = Some(ExpectedInputMode::Equal);
+                    cg.expected_proportions = None;
+                }
+            });
+        }
+        return;
+    }
+    state.numeric_field_errors.remove("edit.cont.gof.length");
+    let mut changed_idx: Option<(usize, f64)> = None;
+    for (i, slice) in slices.iter().enumerate() {
+        let cat_label = if slice.label.trim().is_empty() { format!("Category {}", i + 1) } else { slice.label.clone() };
+        let wid = format!("edit.cont.gof.expected.{i}");
+        let draft_id = Id::unique(("edit.cont.gof.expected", session_tag, state.open_generation, active_mode, i));
+        let mut updated = None;
+        form.ui.horizontal(|ui| {
+            let mut row = FormCtx::modal(ui, form.tokens, form.meta);
+            let field_label = format!("{cat_label} (obs {})", format_localized_draft_f64(slice.value, locale_preset));
+            updated = row.f64_input_validated(
+                ValidatedF64Spec {
+                    widget_id: &wid,
+                    draft_id,
+                    label: &field_label,
+                    width_pt: 96.0,
+                    height_pt: 24.0,
+                    current_value: current_vals[i],
+                    bounds: NumericBounds::StrictlyPositive,
+                },
+                locale_preset,
+                &mut state.numeric_field_errors,
+            );
+        });
+        if let Some(val) = updated {
+            changed_idx = Some((i, val));
+        }
+        if let Some(err) = state.numeric_field_errors.get(&wid) {
+            let resp = form.ui.add(egui::Label::new(egui::RichText::new(err).small().color(form.tokens.error)).wrap().selectable(true));
+            form.record_visible(&resp, FrameInspectEntryInput::new(&format!("{wid}.error"), "alert", err));
+        }
+    }
+    if let Some((i, val)) = changed_idx {
+        current_vals[i] = val;
+        edit_analysis_draft(spec, intents, |kind| {
+            if let AnalysisKind::Contingency(cg) = kind {
+                cg.expected_input_mode = Some(active_mode);
+                cg.expected_proportions = Some(current_vals.clone());
+            }
+        });
+    }
+
+    let entered_sum: f64 = current_vals.iter().sum();
+    let sum_note = match active_mode {
+        ExpectedInputMode::Counts => format!(
+            "Sum of entered expected counts: {} (observed N = {}; entered counts retained in reporting).",
+            format_localized_draft_f64(entered_sum, locale_preset),
+            format_localized_draft_f64(observed_total, locale_preset),
+        ),
+        _ => {
+            format!("Sum of entered weights: {} (normalized to 1 for the chi-square test).", format_localized_draft_f64(entered_sum, locale_preset),)
+        }
+    };
+    let sum_resp = form.ui.label(egui::RichText::new(&sum_note).small().color(form.tokens.text_muted));
+    form.record_visible(&sum_resp, FrameInspectEntryInput::new("edit.cont.gof.sum", "status", &sum_note));
+}
+
 pub(super) fn render_fraction_of_total_design(
     ui: &mut Ui,
     doc: &ProjectDocument,
@@ -395,4 +651,108 @@ pub(super) fn render_fraction_of_total_design(
     }
     form.ui.add_space(4.0);
     render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::egui_shell::UiIntent;
+    use curvebook_doc::{Cell, PartsOfWholeTable, SheetId};
+
+    fn gof_spec(mode: Option<ExpectedInputMode>, props: Option<Vec<f64>>) -> AnalysisSpec {
+        AnalysisSpec::new(
+            SheetId::new("res-gof"),
+            SheetId::new("pow-1"),
+            AnalysisKind::Contingency(curvebook_doc::ContingencySpec {
+                expected_input_mode: mode,
+                expected_proportions: props,
+                ..Default::default()
+            }),
+        )
+        .expect("spec")
+    }
+
+    fn pow_table() -> PartsOfWholeTable {
+        let mut pow = PartsOfWholeTable::new(1, 3).expect("pow");
+        pow.slice_labels = vec![String::from("A"), String::from("B"), String::from("C")];
+        pow.data_sets[0].title = String::from("Observed");
+        pow.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)], vec![Cell::number(30.0)]].into();
+        pow
+    }
+
+    #[test]
+    fn gof_preserves_per_mode_drafts_and_offers_reset_on_length_mismatch() {
+        let pow = pow_table();
+        let preset = LocalePreset::default();
+        let tokens = Tokens::default();
+        let ctx = egui::Context::default();
+        let mut state =
+            super::super::StatsModalsEguiState { open_session_sheet_id: Some(String::from("res-gof")), open_generation: 1, ..Default::default() };
+        let raw =
+            || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() };
+
+        let render_once =
+            |spec: &AnalysisSpec, st: &mut super::super::StatsModalsEguiState, click_wid: Option<&str>| -> (FrameInspectMeta, PendingUiIntents) {
+                let mut meta = FrameInspectMeta::default();
+                let mut intents = PendingUiIntents::default();
+                let AnalysisKind::Contingency(ref c) = spec.kind else { panic!("expected contingency") };
+                let mut out = ctx.run_ui(raw(), |ui| {
+                    let mut form = FormCtx::modal(ui, &tokens, &mut meta);
+                    render_gof_expected_section(&mut form, spec, c, &pow, &preset, st, &mut intents);
+                });
+                out.textures_delta.clear();
+                if let Some(wid) = click_wid {
+                    let pos = meta.find_by_widget_id(wid).expect(wid).clipped_rect.center();
+                    for pressed in [true, false] {
+                        let mut input = raw();
+                        input.events.push(egui::Event::PointerMoved(pos));
+                        input.events.push(egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                        let mut m2 = FrameInspectMeta::default();
+                        let mut out_c = ctx.run_ui(input, |ui| {
+                            let mut form = FormCtx::modal(ui, &tokens, &mut m2);
+                            render_gof_expected_section(&mut form, spec, c, &pow, &preset, st, &mut intents);
+                        });
+                        out_c.textures_delta.clear();
+                    }
+                }
+                (meta, intents)
+            };
+
+        // Enter Proportions draft [0.2, 0.3, 0.5], switch to Equal, then switch back to Proportions.
+        let s_prop = gof_spec(Some(ExpectedInputMode::Proportions), Some(vec![0.2, 0.3, 0.5]));
+        let _ = render_once(&s_prop, &mut state, Some("edit.cont.gof.mode.equal"));
+        let s_eq = gof_spec(Some(ExpectedInputMode::Equal), None);
+        let (_, intents_back) = render_once(&s_eq, &mut state, Some("edit.cont.gof.mode.proportions"));
+        let restored = intents_back
+            .intents()
+            .iter()
+            .find_map(|i| match i {
+                UiIntent::SetEditParamsDraft { spec } => Some(spec.as_ref().clone()),
+                _ => None,
+            })
+            .expect("SetEditParamsDraft switching back to Proportions");
+        let AnalysisKind::Contingency(rc) = restored.kind else { panic!("expected contingency") };
+        assert_eq!(rc.expected_proportions, Some(vec![0.2, 0.3, 0.5]));
+
+        // Length mismatch exposes Reset to equal button which recovers to Equal/None.
+        let s_bad = gof_spec(Some(ExpectedInputMode::Proportions), Some(vec![0.5, 0.5]));
+        let (meta_bad, intents_reset) = render_once(&s_bad, &mut state, Some("edit.cont.gof.reset_equal"));
+        assert!(meta_bad.find_by_widget_id("edit.cont.gof.length.error").is_some());
+        let recovered = intents_reset
+            .intents()
+            .iter()
+            .find_map(|i| match i {
+                UiIntent::SetEditParamsDraft { spec } => Some(spec.as_ref().clone()),
+                _ => None,
+            })
+            .expect("SetEditParamsDraft on Reset to equal");
+        let AnalysisKind::Contingency(rec) = recovered.kind else { panic!("expected contingency") };
+        assert_eq!(rec.expected_input_mode, Some(ExpectedInputMode::Equal));
+        assert_eq!(rec.expected_proportions, None);
+    }
 }
