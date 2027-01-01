@@ -1,0 +1,170 @@
+//! Box plots, cumulative curves and tables inside a figure agree with the numbers in the sheet.
+
+use super::axis_window::Lcg;
+use super::*;
+
+/// Value under a point for a single-segment linear Y axis.
+fn y_value(scene: &ChartScene, w: &Window, y: f64) -> f64 {
+    let p = scene.plot_rect_pt;
+    w.value_at(p.y + p.height - y, p.height).unwrap_or(f64::NAN)
+}
+
+#[test]
+fn whiskers_start_at_the_box_and_end_at_a_measured_value() {
+    let mut r = Report::default();
+    let mut rng = Lcg::new(99);
+    let mut samples: Vec<Vec<f64>> =
+        vec![vec![0.0, 0.0, 0.0, 0.0, 0.0, 100.0], vec![100.0, 100.0, 100.0, 100.0, 0.0], vec![1.0, 2.0, 3.0, 4.0, 90.0], vec![10.0, 50.0, 52.0, 54.0, 95.0]];
+    for _ in 0..12 {
+        let n = 4 + (rng.unit() * 5.0) as usize;
+        let mut v: Vec<f64> = (0..n).map(|_| rng.range(30.0, 45.0)).collect();
+        v[0] = rng.range(0.0, 100.0);
+        samples.push(v);
+    }
+    let w = Window::lin(&[(-5.0, 105.0)]);
+    for option in ["col.box_tukey", "col.box_whisker"] {
+        for v in &samples {
+            let mut s = Session::new();
+            column_table(&mut s, "d", &[some(v)]);
+            graph(&mut s, "g", "d", None, Some(option));
+            axes(&mut s, "g", json!({ "y_axis": w.json() }));
+            let sc = scene(&s, "g");
+            r.cases += 1;
+            let case = format!("{option} {v:.1?}");
+            let marks = data_shapes(&sc);
+            // The box is the widest closed shape; whisker stems are vertical open lines.
+            let Some(bx) = marks.iter().filter(|m| m.closed && !is_glyph(m)).map(Shape::bbox).max_by(|a, b| a.width.total_cmp(&b.width)) else {
+                continue;
+            };
+            for m in marks.iter().filter(|m| !m.closed && !m.filled) {
+                let b = m.bbox();
+                if b.width > 0.01 || b.height < 0.5 {
+                    continue;
+                }
+                let inside = (b.y + b.height).min(bx.y + bx.height) - b.y.max(bx.y);
+                if inside > 1.0 {
+                    r.push("WHISKER_IN_BOX", case.clone(), format!("a whisker runs {inside:.1} pt inside the box"));
+                }
+                for end in [b.y, b.y + b.height] {
+                    let u = y_value(&sc, &w, end);
+                    let at_box = (end - bx.y).abs() < 0.6 || (end - bx.y - bx.height).abs() < 0.6;
+                    if !at_box && !v.iter().any(|d| (d - u).abs() < 0.4) {
+                        r.push("WHISKER_END", case.clone(), format!("a whisker ends at {u:.2}, which is not a measured value"));
+                    }
+                }
+            }
+        }
+    }
+    r.finish("whiskers", &[]);
+}
+
+#[test]
+fn a_cumulative_curve_counts_the_values_up_to_each_x() {
+    let mut r = Report::default();
+    let mut rng = Lcg::new(4);
+    for k in 0..6 {
+        let v: Vec<f64> = (0..24).map(|_| rng.range(3.0, 97.0)).collect();
+        for option in ["hist.cumulative", "hist.curve", "hist.step"] {
+            for width in [10.0, 25.0] {
+                let mut s = Session::new();
+                column_table(&mut s, "d", &[some(&v)]);
+                graph(&mut s, "g", "d", None, Some(option));
+                spec(&mut s, "g", json!({ "histogram": { "cumulative": true, "binning_rule": { "ExplicitWidth": { "width": width } } } }));
+                let (wx, wy) = (Window::lin(&[(-30.0, 130.0)]), Window::lin(&[(0.0, 26.0)]));
+                axes(&mut s, "g", json!({ "x_axis": wx.json(), "y_axis": wy.json() }));
+                let sc = scene(&s, "g");
+                r.cases += 1;
+                let p = sc.plot_rect_pt;
+                let case = format!("{option} width {width} sample {k}");
+                let mut bad = None;
+                for m in data_shapes(&sc).iter().filter(|m| !m.closed && !m.filled && !is_glyph(m)) {
+                    for q in m.subpaths.iter().flatten() {
+                        let (x, y) = (wx.value_at(q.x - p.x, p.width), wy.value_at(p.y + p.height - q.y, p.height));
+                        let (Some(x), Some(y)) = (x, y) else { continue };
+                        // A step may stand on either side of its edge; a point on the curve may not.
+                        let lo = v.iter().filter(|d| **d <= x + 1e-6).count() as f64;
+                        let prev = v.iter().filter(|d| **d <= x - width).count() as f64;
+                        let ok = if option == "hist.step" { y.abs() < 0.01 || y >= prev - 0.2 && y <= v.iter().filter(|d| **d <= x + width).count() as f64 + 0.2 } else { (y - lo).abs() < 0.3 };
+                        if !ok && bad.is_none() {
+                            bad = Some(format!("the curve reads {y:.1} at x = {x:.1}, but {lo} values are that small"));
+                        }
+                    }
+                }
+                if let Some(b) = bad {
+                    r.push("CUMULATIVE_SHIFTED", case, b);
+                }
+            }
+        }
+    }
+    r.finish("cumulative curves", &[]);
+}
+
+/// Rows that a reader can find in the scene, by a marker text that is unique per row.
+fn missing_rows(sc: &ChartScene, keys: &[String]) -> usize {
+    let all: Vec<String> = texts(sc).iter().map(|t| t.rich.plain_text()).collect();
+    keys.iter().filter(|k| !all.iter().any(|t| t.contains(k.as_str()))).count()
+}
+
+fn admits_missing_rows(sc: &ChartScene) -> bool {
+    texts(sc).iter().any(|t| t.rich.plain_text().contains("more")) || sc.warnings.iter().any(|w| w.code.contains("table") || w.message.contains("row"))
+}
+
+#[test]
+fn a_table_in_a_figure_shows_every_row_or_says_how_many_are_missing() {
+    let mut r = Report::default();
+    for k in [3_usize, 4, 5, 7] {
+        let mut s = Session::new();
+        let cols: Vec<Col> = (0..k).map(|c| some(&[1.0 + c as f64 * 3.0, 2.0 + c as f64 * 3.0, 3.5 + c as f64 * 3.0, 2.2 + c as f64 * 3.0])).collect();
+        column_table(&mut s, "d", &cols);
+        ok_cmd(&mut s, "stats.run", json!({ "kind": "one_way_anova", "source_sheet_id": "d", "sheet_id": "res", "multiplicity": "tukey" }));
+        graph(&mut s, "g", "d", None, Some("col.scatter_bar"));
+        let tabs: Vec<(String, usize)> = rs(&s, "res").tabs.iter().map(|t| (t.id.clone(), t.rows.len())).collect();
+        for (tab, n) in tabs {
+            let keys: Vec<String> = rs(&s, "res").tabs.iter().find(|t| t.id == tab).unwrap().row_labels.iter().filter(|t| !t.trim().is_empty()).cloned().collect();
+            let mut s2 = Session::from_document(s.document().clone());
+            ok_cmd(&mut s2, "graph.addAnnotation", json!({ "sheet_id": "g", "kind": "table", "result_sheet_id": "res", "tab_id": tab, "bounds_pt": [60.0, 40.0, 260.0, 150.0] }));
+            ok_cmd(&mut s2, "layout.create", json!({ "sheet_id": "l", "title": "Figure", "preset": "double_column" }));
+            ok_cmd(&mut s2, "layout.addPanel", json!({ "sheet_id": "l", "kind": "table", "source_sheet_id": "res", "tab_id": tab, "bounds_pt": [20.0, 20.0, 260.0, 120.0] }));
+            for (place, sc) in [("graph", scene(&s2, "g")), ("page", layout_scene(&s2, "l"))] {
+                r.cases += 1;
+                let miss = missing_rows(&sc, &keys);
+                if miss > 0 && !admits_missing_rows(&sc) {
+                    r.push("TABLE_ROWS_LOST", format!("{k} groups, tab {tab} ({n} rows) on a {place}"), format!("{miss} rows are missing and nothing says so"));
+                }
+            }
+        }
+    }
+    for (rows, picked) in [(5_usize, None), (30, None), (30, Some(vec![24_usize])), (30, Some(vec![0, 12, 29])), (80, None)] {
+        let mut s = Session::new();
+        column_table(&mut s, "d", &[(0..rows).map(|i| Some(1000.0 + i as f64)).collect()]);
+        let keys: Vec<String> = (0..rows).filter(|i| picked.as_ref().is_none_or(|p| p.contains(i))).map(|i| format!("{}", 1000 + i)).collect();
+        ok_cmd(&mut s, "layout.create", json!({ "sheet_id": "l", "title": "Figure", "preset": "double_column" }));
+        ok_cmd(&mut s, "layout.addPanel", json!({ "sheet_id": "l", "kind": "table", "source_sheet_id": "d", "bounds_pt": [20.0, 20.0, 200.0, 160.0] }));
+        if let Some(p) = &picked {
+            let mut items = serde_json::to_value(&ls(&s, "l").spec.items).unwrap();
+            set_key(&mut items, "selected_rows", &json!(p));
+            ok_cmd(&mut s, "layout.setSpec", json!({ "sheet_id": "l", "spec": { "items": items } }));
+        }
+        let sc = layout_scene(&s, "l");
+        r.cases += 1;
+        let miss = missing_rows(&sc, &keys);
+        if miss > 0 && !admits_missing_rows(&sc) {
+            r.push("TABLE_ROWS_LOST", format!("data table with {rows} rows, picked {picked:?}"), format!("{miss} of {} rows are missing and nothing says so", keys.len()));
+        }
+    }
+    r.finish("tables in figures", &[]);
+}
+
+/// Set `key` wherever it can live on a layout table item.
+fn set_key(v: &mut Value, key: &str, val: &Value) {
+    match v {
+        Value::Array(a) => a.iter_mut().for_each(|x| set_key(x, key, val)),
+        Value::Object(o) => {
+            if o.contains_key("source_sheet_id") {
+                o.insert(key.to_string(), val.clone());
+            }
+            o.values_mut().for_each(|x| set_key(x, key, val));
+        }
+        _ => {}
+    }
+}
