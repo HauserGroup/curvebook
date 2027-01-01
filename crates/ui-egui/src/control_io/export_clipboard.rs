@@ -4,10 +4,10 @@ use std::path::Path;
 
 use curvebook_doc::{ErrorCode, ProjectDocument, SheetId, SheetSection};
 use curvebook_engine::services::{
-    DEFAULT_EXPORT_DPI, DEFAULT_PREVIEW_DPI, DocumentExportFormat, ExportArtifactFormat, ExportArtifactRequest, ExportOptionApplicability,
-    ExportOptionsSpec, ExportTarget, RasterSizingPolicy, compile_visual_scene_for_sheet_with_typography, export_document_artifact,
-    load_validated_ttf_font, parse_csv_delimiter_opt, parse_dpi, parse_dpi_opt, parse_pdf_color_space, parse_pdf_version, parse_tiff_compression,
-    resolve_csv_export_target, resolve_tidy_flag,
+    DEFAULT_PREVIEW_DPI, DocumentExportFormat, ExportArtifactFormat, ExportArtifactRequest, ExportOptionApplicability, ExportOptionsSpec,
+    ExportTarget, RasterSizingPolicy, compile_visual_scene_for_sheet_with_typography, export_document_artifact, load_validated_ttf_font,
+    parse_csv_delimiter_opt, parse_dpi, parse_dpi_opt, parse_pdf_color_space, parse_pdf_version, parse_tiff_compression, resolve_csv_export_target,
+    resolve_tidy_flag,
 };
 use curvebook_engine::{EngineError, Session, WriteTargetKind};
 use curvebook_pdf::{PdfColorSpace, PdfExportOptions, PdfVersion};
@@ -342,7 +342,7 @@ pub(super) fn handle_doc_export(app: &UiApp, params: &Value) -> Result<Value, Co
     spec.pdf_version = pdf_version_opt.unwrap_or(PdfVersion::Pdf17);
     spec.pdf_outline_text = pdf_outline_text_opt.unwrap_or(false);
     spec.all_graphs = all_graphs_opt.unwrap_or(false);
-    spec.dpi = Some(dpi_opt.unwrap_or(DEFAULT_EXPORT_DPI));
+    spec.dpi = dpi_opt;
     spec.width_px = width_px;
     spec.height_px = height_px;
     spec.tiff_compression = tiff_compression_opt.unwrap_or(TiffCompression::Deflate);

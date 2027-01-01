@@ -941,12 +941,12 @@ fn export_result_delimited_cli_omits_titles_without_losing_rows() {
     save_project_file(&archive, session.document()).unwrap();
 
     for ext in ["csv", "tsv"] {
-        for tab in [None, Some("0")] {
+        for tidy in [true, false] {
             let export = |label: &str, include_header| {
                 let output = dir.join(format!("{label}.{ext}"));
                 let mut args = vec![archive.display().to_string(), output.display().to_string(), "--sheet".into(), "result".into()];
-                if let Some(tab_index) = tab {
-                    args.extend(["--tab-index".into(), String::from(tab_index)]);
+                if !tidy {
+                    args.push("--no-tidy".into());
                 }
                 if !include_header {
                     args.push("--no-column-titles".into());
@@ -957,8 +957,8 @@ fn export_result_delimited_cli_omits_titles_without_losing_rows() {
             let full = export("full", true);
             let body = export("body", false);
             let (_, rows) = full.split_once('\n').expect("header followed by result rows");
-            assert!(!rows.is_empty(), "expected populated {ext} result for tab {tab:?}");
-            assert_eq!(body, rows, "{ext} with tab {tab:?}: only the header should be omitted");
+            assert!(!rows.is_empty(), "expected populated {ext} result with tidy={tidy}");
+            assert_eq!(body, rows, "{ext} with tidy={tidy}: only the header should be omitted");
         }
     }
     std::fs::remove_dir_all(dir).unwrap();
