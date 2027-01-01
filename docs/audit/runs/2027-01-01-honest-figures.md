@@ -1,6 +1,6 @@
 # 2027-01-01 · honest-figures
 
-**Now:** step 4 of 6, proof with the extended guard, then the pull request · updated 19:41 · deadline 22:46
+**Now:** step 5 of 6, two fresh reviewers and `cargo xtask ci quick` · updated 19:45 · deadline 22:46
 **So far:** guard proven (18 of 18 known bugs) · 21 found, 21 fixed
 **Decisions for you:** should a two-panel estimation plot follow axis limits (F13)? · should the visible part of an error bar be drawn when its mean is off the axis (F7)?
 
@@ -26,6 +26,7 @@ Scope: surfaces, commands, schemas and UI added or changed in `v0.5.0..HEAD` fir
 - 19:15 Put 24 more graph kinds and variants through the crop check (146 cases): area fill, XY bars, right axis, fitted curves, stacked, contingency, nested and all diagnostic plots with axes. Found and fixed F10 to F14. Suites of `chart`, `chart-core`, `text` and `engine`: all pass.
 - 19:21 Added six more axis scales to the crop check (756 cases, no fault) and a check of violin widths. Found and fixed F15: a cropped violin was drawn up to three times too wide. 
 - 19:41 A new check reads all text in 116 figures of every kind, and in figures with long names, small pages and short axes: on the page, not over other text, enough contrast. Found and fixed F16 to F21. The worst (F16): with default settings, three long group names were cut off or covered by the legend. Suites of `chart`, `chart-core`, `text` and `engine`: all pass.
+- 19:45 The guard is registered in `core_suite/main.rs`, and all 23 tests pass. Proof repeated with the extended guard: 18 of 18 known bugs caught. Removed the temporary runner. Merged `origin/main` (`aff264d12`, CI green).
 
 ## Handoff (18:43 to 18:45, kept as written)
 

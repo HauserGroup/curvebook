@@ -139,6 +139,7 @@ Run **File › Export › Check Before Export** to inspect compiled vector primi
 - Any visible text (including subscripts and superscripts) renders smaller than 5.0 pt.
 - Any stroked path renders thinner than 0.25 pt.
 - A text anchor or bounding box falls outside the canvas or clip rectangle.
+- Two labels are printed over each other, for example long group names over a legend.
 
 ### Supported export formats and hard safety limits {#export-formats}
 
