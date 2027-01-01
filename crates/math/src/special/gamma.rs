@@ -1,8 +1,14 @@
-//! Gamma, log-gamma, Stirling remainder, beta, digamma, factorial, binomial, and Loader deviance
-//! primitives in pure IEEE-754 `f64`.
+//! Gamma, log-gamma, Stirling remainder, beta, digamma, trigamma, polygamma, factorial,
+//! Pochhammer rising factorial, binomial, and Loader deviance primitives in pure IEEE-754 `f64`.
 //!
 //! References:
-//! - NIST Digital Library of Mathematical Functions, Ch. 5 (Gamma Function).
+//! - NIST Digital Library of Mathematical Functions (DLMF), Ch. 5 (Gamma Function),
+//!   `https://dlmf.nist.gov/5` (§5.2 `https://dlmf.nist.gov/5.2`, §5.5 `https://dlmf.nist.gov/5.5`,
+//!   §5.15 `https://dlmf.nist.gov/5.15`).
+//! - Schneider, B. E. (1978). Algorithm AS 121: Trigamma function. *Applied Statistics*
+//!   (*JRSS-C*), 27(1), 97-99.
+//! - Amos, D. E. (1983). Algorithm 610: A portable FORTRAN subroutine for derivatives of the psi
+//!   function. *ACM TOMS*, 9(4), 494-502.
 //! - Loader, C. (2000). Fast and accurate computation of binomial probabilities.
 //! - DiDonato, A. R., & Morris, A. H. (1992). Algorithm 708: Significant digit computation of the
 //!   incomplete beta function ratios. *ACM TOMS*, 18(3), 360-373.
@@ -10,10 +16,15 @@
 use std::sync::OnceLock;
 
 use crate::error::MathError;
+use crate::normalize_zero;
+use crate::special::dd::Dd;
+use crate::special::work_budget::charge_math_work_step;
 
 const HALF_LN_2PI: f64 = 0.918_938_533_204_672_7;
 const EULER_GAMMA: f64 = std::f64::consts::EULER_GAMMA;
 const STIRLING_CUTOFF: f64 = 12.0;
+const EXP_OVERFLOW_LN: f64 = 709.782_712_893_384;
+const POCHHAMMER_DIRECT_MAX_N: u32 = 64;
 
 /// Exact Bernoulli coefficients `B_{2k} / (2k * (2k - 1))` for `k = 1..=8` in Stirling's series.
 const STIRLING_COEFFS: [f64; 8] =
@@ -21,6 +32,21 @@ const STIRLING_COEFFS: [f64; 8] =
 
 /// Exact Bernoulli coefficients `B_{2k} / (2k)` for `k = 1..=8` in the asymptotic digamma series.
 const DIGAMMA_COEFFS: [f64; 8] = [1.0 / 12.0, -1.0 / 120.0, 1.0 / 252.0, -1.0 / 240.0, 1.0 / 132.0, -691.0 / 32_760.0, 1.0 / 12.0, -3617.0 / 8160.0];
+
+/// Exact even Bernoulli numbers `B_{2k}` for `k = 1..=10` (`B_2` through `B_{20}`, DLMF §24.2),
+/// used in the trigamma (first 8 terms) and higher-order polygamma asymptotic expansions (§5.15.E8).
+const BERNOULLI_EVEN: [f64; 10] = [
+    1.0 / 6.0,
+    -1.0 / 30.0,
+    1.0 / 42.0,
+    -1.0 / 30.0,
+    5.0 / 66.0,
+    -691.0 / 2_730.0,
+    7.0 / 6.0,
+    -3_617.0 / 510.0,
+    43_867.0 / 798.0,
+    -174_611.0 / 330.0,
+];
 
 static ZETA_MINUS_ONE: OnceLock<[f64; 32]> = OnceLock::new();
 static FACTORIAL_TABLE: OnceLock<[f64; 171]> = OnceLock::new();
@@ -53,15 +79,10 @@ pub(crate) fn zeta_minus_one_table() -> &'static [f64; 32] {
 fn factorial_table() -> &'static [f64; 171] {
     FACTORIAL_TABLE.get_or_init(|| {
         let mut table = [1.0_f64; 171];
-        let mut hi = 1.0_f64;
-        let mut lo = 0.0_f64;
+        let mut acc = Dd::ONE;
         for (n, slot) in table.iter_mut().enumerate().skip(2) {
-            let kf = n as f64;
-            let p = hi * kf;
-            let err = hi.mul_add(kf, -p) + lo * kf;
-            hi = p + err;
-            lo = err - (hi - p);
-            *slot = hi;
+            acc = acc.mul_f64(n as f64);
+            *slot = acc.hi;
         }
         table
     })
@@ -70,15 +91,10 @@ fn factorial_table() -> &'static [f64; 171] {
 fn ln_factorial_table() -> &'static [f64; 171] {
     LN_FACTORIAL_TABLE.get_or_init(|| {
         let mut table = [0.0_f64; 171];
-        let mut hi = 1.0_f64;
-        let mut lo = 0.0_f64;
+        let mut acc = Dd::ONE;
         for (n, slot) in table.iter_mut().enumerate().skip(2) {
-            let kf = n as f64;
-            let p = hi * kf;
-            let err = hi.mul_add(kf, -p) + lo * kf;
-            hi = p + err;
-            lo = err - (hi - p);
-            *slot = hi.ln() + lo / hi;
+            acc = acc.mul_f64(n as f64);
+            *slot = acc.hi.ln() + acc.lo / acc.hi;
         }
         table
     })
@@ -237,6 +253,65 @@ pub fn ln_gamma(x: f64) -> Result<f64, MathError> {
     Ok((x - 0.5) * x.ln() - x + HALF_LN_2PI + stirling_err(x))
 }
 
+/// Natural logarithm of `|Gamma(x)|` paired with `sign(Gamma(x))` (`+1` or `-1`) across the full
+/// finite real line except non-positive integer poles `{0, -1, -2, ...}`.
+///
+/// Uses [`ln_gamma`] for `x > 0` and Euler's reflection formula
+/// `Gamma(x) * Gamma(1 - x) = pi / sin(pi * x)` (NIST DLMF `https://dlmf.nist.gov/5.5` §5.5.E3)
+/// for negative non-integers `x < 0`, avoiding intermediate `Gamma(x)` overflow and subnormal
+/// `sin(pi * dist)` precision loss near poles.
+///
+/// # Errors
+/// Returns [`MathError::DomainError`] if `x` is non-finite (`NaN`, `±Inf`) or a non-positive
+/// integer pole (`0, -1, -2, ...`).
+pub fn ln_gamma_sign(x: f64) -> Result<(f64, i8), MathError> {
+    if !x.is_finite() {
+        return Err(MathError::DomainError { name: "x", value: x });
+    }
+    if x > 0.0 {
+        return Ok((ln_gamma(x)?, 1));
+    }
+    if x.fract() == 0.0 {
+        return Err(MathError::DomainError { name: "x", value: x });
+    }
+    // DLMF §5.7.1: for -1e-16 < x < 0, ln |Gamma(x)| = -ln(|x|) - gamma * x + O(x^2);
+    // |gamma * x / ln(|x|)| < 1.6e-18 << f64::EPSILON (also handles negative subnormals cleanly).
+    if -x < 1e-16 {
+        return Ok((-(-x).ln(), -1));
+    }
+    let n = x.floor();
+    let sign = if (n * 0.5).fract() == 0.0 { 1_i8 } else { -1_i8 };
+    let dist = (x - x.round()).abs();
+    if dist == 0.0 {
+        return Err(MathError::DomainError { name: "x", value: x });
+    }
+    let ln_pi_over_sin = if dist < 1e-9 {
+        // For `dist < 1e-9`, `sin(pi * dist) / (pi * dist) = 1 - O(1e-18)`, so
+        // `ln(pi / sin(pi * dist)) = -ln(dist)` to full binary64 precision.
+        -dist.ln()
+    } else {
+        let sin_abs = (std::f64::consts::PI * dist).sin();
+        if !sin_abs.is_finite() || sin_abs <= 0.0 {
+            return Err(MathError::DomainError { name: "x", value: x });
+        }
+        std::f64::consts::PI.ln() - sin_abs.ln()
+    };
+    let lg = ln_pi_over_sin - ln_gamma(1.0 - x)?;
+    Ok((lg, sign))
+}
+
+/// Exact floating-point factorial `n! = Gamma(n + 1)` for `0 <= n <= 170` (NIST DLMF
+/// `https://dlmf.nist.gov/5.2` §5.2.E1), served from a double-double-accumulated table.
+///
+/// # Errors
+/// Returns [`MathError::DomainError`] if `n > 170` (where `n!` overflows IEEE-754 `f64`).
+pub fn factorial(n: u32) -> Result<f64, MathError> {
+    let Ok(idx) = usize::try_from(n) else {
+        return Err(MathError::DomainError { name: "n", value: f64::from(n) });
+    };
+    factorial_table().get(idx).copied().ok_or(MathError::DomainError { name: "n", value: f64::from(n) })
+}
+
 /// Euler's Gamma function `Gamma(x)` supporting all real `x` except non-positive integer poles.
 ///
 /// # Errors
@@ -370,6 +445,262 @@ pub fn digamma(x: f64) -> Result<f64, MathError> {
     Ok(shift + z.ln() - 0.5 * inv_z - poly * inv_z2)
 }
 
+/// Trigamma function `psi_1(x) = d^2/dx^2 ln Gamma(x)` for all finite real `x` except non-positive
+/// integer poles `{0, -1, -2, ...}`.
+///
+/// Evaluates `x >= 12` via the 8-term Bernoulli asymptotic expansion (NIST DLMF
+/// `https://dlmf.nist.gov/5.15` §5.15.E8; Schneider 1978, Algorithm AS 121), shifts `0 < x < 12`
+/// upward via the recurrence `psi_1(x) = psi_1(x + 1) + 1 / x^2` (§5.15.E5, metered by
+/// [`crate::special::with_math_work_budget`]), and maps `x < 0` via the reflection identity
+/// `psi_1(1 - x) + psi_1(x) = (pi / sin(pi * x))^2` (§5.15.E6).
+///
+/// # Errors
+/// Returns [`MathError::DomainError`] at poles `x in {0, -1, -2, ...}` or non-finite `x`, or
+/// [`MathError::NotConverged`] if an active math work budget is exceeded.
+pub fn trigamma(x: f64) -> Result<f64, MathError> {
+    if !x.is_finite() {
+        return Err(MathError::DomainError { name: "x", value: x });
+    }
+    if x <= 0.0 && x.fract() == 0.0 {
+        return Err(MathError::DomainError { name: "x", value: x });
+    }
+    // DLMF §5.15.E1 / §5.7.6: psi_1(x) = 1/x^2 + pi^2/6 + O(x); for 0 < |x| < 1e-9, relative
+    // error is (pi^2/6) * x^2 < 1.65e-18 << f64::EPSILON (handles subnormals without NaN).
+    if x.abs() < 1e-9 {
+        let inv_x = 1.0 / x;
+        return Ok(inv_x * inv_x);
+    }
+    // DLMF §5.15.E8: psi_1(x) = 1/x + 1/(2x^2) + O(x^{-3}); for x > 1e17, relative error
+    // 1/(2x) < 5e-18 << f64::EPSILON.
+    if x > 1e17 {
+        return Ok(1.0 / x);
+    }
+    if x < 0.0 {
+        let dist = (x - x.round()).abs();
+        if dist == 0.0 {
+            return Err(MathError::DomainError { name: "x", value: x });
+        }
+        let csc_pi = if dist < 1e-9 {
+            1.0 / dist
+        } else {
+            let sin_abs = (std::f64::consts::PI * dist).sin();
+            if !sin_abs.is_finite() || sin_abs <= 0.0 {
+                return Err(MathError::DomainError { name: "x", value: x });
+            }
+            std::f64::consts::PI / sin_abs
+        };
+        return Ok(csc_pi * csc_pi - trigamma(1.0 - x)?);
+    }
+    let mut z = x;
+    let mut acc = 0.0_f64;
+    while z < STIRLING_CUTOFF {
+        charge_math_work_step()?;
+        let inv = 1.0 / z;
+        acc += inv * inv;
+        z += 1.0;
+    }
+    let inv_z = 1.0 / z;
+    let inv_z2 = inv_z * inv_z;
+    let mut poly = BERNOULLI_EVEN[7];
+    for &c in BERNOULLI_EVEN[..7].iter().rev() {
+        poly = poly.mul_add(inv_z2, c);
+    }
+    Ok(acc + inv_z + 0.5 * inv_z2 + poly * inv_z * inv_z2)
+}
+
+/// Evaluates `z^m * |psi^{(m)}(z)| / m!` via the 10-term Bernoulli asymptotic expansion
+/// (DLMF `https://dlmf.nist.gov/5.15` §5.15.E8) for `m >= 2` and `z >= 12 + 1.2 * m`.
+fn polygamma_asymp_series(m_f: f64, z: f64) -> f64 {
+    let inv_z = 1.0 / z;
+    let mut sum = 1.0 / m_f + 0.5 * inv_z;
+    let mut p = 0.5 * ((m_f + 1.0) * inv_z) * inv_z;
+    for (idx, &b2k) in BERNOULLI_EVEN.iter().enumerate() {
+        let term = b2k * p;
+        sum += term;
+        if term.abs() <= 0.25 * f64::EPSILON * sum.abs() {
+            break;
+        }
+        let two_k = 2.0 * ((idx + 1) as f64);
+        p *= ((m_f + two_k) / (two_k + 1.0) * inv_z) * ((m_f + two_k + 1.0) / (two_k + 2.0) * inv_z);
+    }
+    sum
+}
+
+/// Polygamma function `psi^{(m)}(x) = d^{m+1}/dx^{m+1} ln Gamma(x)` of integer order `m >= 0`.
+///
+/// - `m == 0` delegates to [`digamma`] (all finite real `x` except non-positive integers).
+/// - `m == 1` delegates to [`trigamma`] (all finite real `x` except non-positive integers).
+/// - `m >= 2` supports strictly positive finite `x > 0` via log-bounded overflow/underflow
+///   early-outs, metered upward recurrence (DLMF §5.15.E5), and the 10-term Bernoulli asymptotic
+///   expansion (DLMF `https://dlmf.nist.gov/5.15` §5.15.E8; Amos 1983, Algorithm 610).
+///
+/// # Errors
+/// Returns [`MathError::DomainError`] if `x` is non-finite, at a non-positive integer pole, or
+/// `x <= 0.0` when `m >= 2`, or [`MathError::NotConverged`] if an active math work budget is
+/// exceeded.
+pub fn polygamma(m: u32, x: f64) -> Result<f64, MathError> {
+    match m {
+        0 => return digamma(x),
+        1 => return trigamma(x),
+        _ => {}
+    }
+    if !x.is_finite() || x <= 0.0 {
+        return Err(MathError::DomainError { name: "x", value: x });
+    }
+    let sign = if m % 2 == 0 { -1.0_f64 } else { 1.0_f64 };
+    let m_f = f64::from(m);
+    let ln_x = x.ln();
+    let ln_m_fact = ln_factorial(u64::from(m));
+    let ln_mm1_fact = ln_factorial(u64::from(m - 1));
+    let ln_t0 = ln_m_fact - (m_f + 1.0) * ln_x;
+    let ln_int_hi = ln_mm1_fact - m_f * ln_x;
+    let ln_int_lo = ln_mm1_fact - m_f * x.ln_1p();
+
+    // Exact integral comparison bounds (valid for all m >= 2, x > 0):
+    //   m!/x^{m+1} + (m-1)!/(x+1)^m < |psi^{(m)}(x)| < m!/x^{m+1} + (m-1)!/x^m.
+    if ln_t0.max(ln_int_lo) > 710.0 {
+        return Ok(f64::INFINITY.copysign(sign));
+    }
+    if ln_t0.max(ln_int_hi) + std::f64::consts::LN_2 < -746.0 {
+        return Ok(0.0);
+    }
+
+    // Uniform asymptotic threshold ensuring < 1e-19 relative truncation error across all m >= 2.
+    let z_min = STIRLING_CUTOFF + 1.2 * m_f;
+    if x >= z_min {
+        let series = polygamma_asymp_series(m_f, x);
+        let abs_val = if let Some(&fact) = usize::try_from(m).ok().and_then(|idx| factorial_table().get(idx))
+            && let Ok(m_i32) = i32::try_from(m)
+            && let x_pow = x.powi(m_i32)
+            && x_pow.is_finite()
+            && x_pow >= f64::MIN_POSITIVE
+        {
+            (fact / x_pow) * series
+        } else {
+            let ln_val = ln_m_fact - m_f * ln_x + series.ln();
+            if ln_val > EXP_OVERFLOW_LN { f64::INFINITY } else { ln_val.exp() }
+        };
+        return Ok(normalize_zero(sign * abs_val));
+    }
+
+    let mut sum_rel = 1.0_f64;
+    let mut j = 1_u32;
+    let mut need_asymp = true;
+    while x + f64::from(j) < z_min {
+        charge_math_work_step()?;
+        let jf = f64::from(j);
+        let term_rel = (-(m_f + 1.0) * (jf / x).ln_1p()).exp();
+        sum_rel += term_rel;
+        if term_rel * (1.0 + (x + jf) / m_f) <= 0.25 * f64::EPSILON * sum_rel {
+            need_asymp = false;
+            break;
+        }
+        j = j.saturating_add(1);
+    }
+    if need_asymp {
+        let jf = f64::from(j);
+        let z = x + jf;
+        let series = polygamma_asymp_series(m_f, z);
+        let ln_tail = ln_x - m_f * (jf / x).ln_1p() + series.ln();
+        sum_rel += ln_tail.exp();
+    }
+
+    let abs_val = if let Some(&fact) = usize::try_from(m).ok().and_then(|idx| factorial_table().get(idx))
+        && let Ok(mp1_i32) = i32::try_from(m.saturating_add(1))
+        && let x_pow = x.powi(mp1_i32)
+        && x_pow.is_finite()
+        && x_pow >= f64::MIN_POSITIVE
+    {
+        (fact / x_pow) * sum_rel
+    } else {
+        let ln_val = ln_t0 + sum_rel.ln();
+        if ln_val > EXP_OVERFLOW_LN { f64::INFINITY } else { ln_val.exp() }
+    };
+    Ok(normalize_zero(sign * abs_val))
+}
+
+/// Cancellation-free `ln(Gamma(x + n) / Gamma(x))` for strictly positive `x > 0` and `n > 0`.
+fn ln_pochhammer_pos(x: f64, nf: f64) -> Result<f64, MathError> {
+    if x >= STIRLING_CUTOFF {
+        return Ok(nf * x.ln() + aln1p_minus_arg(x, nf) + (nf - 0.5) * (nf / x).ln_1p() + stirling_err(x + nf) - stirling_err(x));
+    }
+    Ok(ln_gamma(x + nf)? - ln_gamma(x)?)
+}
+
+/// Pochhammer rising factorial `(a)_n = Gamma(a + n) / Gamma(a) = a (a + 1) ... (a + n - 1)`
+/// for finite real `a` and non-negative integer `n` (NIST DLMF `https://dlmf.nist.gov/5.2`
+/// §5.2.E4–E5).
+///
+/// Uses a metered double-double product for `n <= 64`, exact zero detection when
+/// `a in {0, -1, ..., -(n - 1)}`, reflection `(a)_n = (-1)^n (1 - a - n)_n` when `a + n <= 0`,
+/// and cancellation-free Stirling / log-gamma evaluation with sign tracking for `n > 64`.
+///
+/// # Errors
+/// Returns [`MathError::DomainError`] if `a` is non-finite (`NaN`, `±Inf`), or
+/// [`MathError::NotConverged`] if an active math work budget is exceeded.
+pub fn pochhammer(a: f64, n: u32) -> Result<f64, MathError> {
+    if !a.is_finite() {
+        return Err(MathError::DomainError { name: "a", value: a });
+    }
+    if n == 0 {
+        return Ok(1.0);
+    }
+    if n == 1 {
+        return Ok(normalize_zero(a));
+    }
+    let nf = f64::from(n);
+    if a <= 0.0 && a.fract() == 0.0 && -a < nf {
+        return Ok(0.0);
+    }
+    if n <= POCHHAMMER_DIRECT_MAX_N {
+        let mut prod = Dd::ONE;
+        let mut use_f64 = false;
+        let mut prod_f64 = 1.0_f64;
+        for k in 0..n {
+            charge_math_work_step()?;
+            let factor = a + f64::from(k);
+            if !use_f64 {
+                let next = prod.mul_f64(factor);
+                if next.is_finite() && next.abs_hi() < 1e150 {
+                    prod = next;
+                    continue;
+                }
+                prod_f64 = prod.hi + prod.lo;
+                use_f64 = true;
+            }
+            prod_f64 *= factor;
+        }
+        let val = if use_f64 { prod_f64 } else { prod.hi + prod.lo };
+        return Ok(normalize_zero(val));
+    }
+    if a > 0.0 {
+        if a == 1.0 && n <= 170 {
+            return factorial(n);
+        }
+        let ln_val = ln_pochhammer_pos(a, nf)?;
+        let val = if ln_val > EXP_OVERFLOW_LN { f64::INFINITY } else { ln_val.exp() };
+        return Ok(normalize_zero(val));
+    }
+    if a + nf <= 0.0 {
+        // Reflection (DLMF §5.2.E5): (a)_n = (-1)^n * (1 - a - n)_n with x = (-a - n) + 1 >= 1.
+        let x = (-a - nf) + 1.0;
+        let sign = if n % 2 == 0 { 1.0_f64 } else { -1.0_f64 };
+        if x == 1.0 && n <= 170 {
+            return Ok(normalize_zero(sign * factorial(n)?));
+        }
+        let ln_val = ln_pochhammer_pos(x, nf)?;
+        let abs_val = if ln_val > EXP_OVERFLOW_LN { f64::INFINITY } else { ln_val.exp() };
+        return Ok(normalize_zero(sign * abs_val));
+    }
+    // Straddles zero with non-integer a < 0 < a + n: use log-gamma with sign tracking.
+    let (lg_an, sg_an) = ln_gamma_sign(a + nf)?;
+    let (lg_a, sg_a) = ln_gamma_sign(a)?;
+    let sign = f64::from(sg_an * sg_a);
+    let ln_val = lg_an - lg_a;
+    let abs_val = if ln_val > EXP_OVERFLOW_LN { f64::INFINITY } else { ln_val.exp() };
+    Ok(normalize_zero(sign * abs_val))
+}
+
 /// Natural logarithm of `n!` for non-negative integer `n`.
 #[must_use]
 pub fn ln_factorial(n: u64) -> f64 {
@@ -420,69 +751,5 @@ pub fn ln_choose(n: u64, k: u64) -> Result<f64, MathError> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{beta, deviance_bd0, digamma, gamma, ln_beta, ln_choose, ln_factorial, ln_gamma};
-
-    #[test]
-    fn ln_gamma_exact_at_half_and_integers_and_near_zeros() {
-        assert_eq!(ln_gamma(1.0).unwrap(), 0.0);
-        assert_eq!(ln_gamma(2.0).unwrap(), 0.0);
-        let half = gamma(0.5).unwrap();
-        assert!((half - std::f64::consts::PI.sqrt()).abs() < 1e-15);
-
-        // Derivative at x = 1 is -gamma_euler; use binary-exact offset u = 2^-40 so 1.0 + u has zero rounding.
-        let u = 2.0_f64.powi(-40);
-        let tiny = ln_gamma(1.0 + u).unwrap();
-        let expected_tiny = -std::f64::consts::EULER_GAMMA * u + (std::f64::consts::PI * std::f64::consts::PI / 12.0) * u * u;
-        assert!((tiny - expected_tiny).abs() < 1e-27, "tiny={tiny:.17e} vs {expected_tiny:.17e}");
-
-        let g10 = gamma(10.0).unwrap();
-        assert!((g10 - 362_880.0).abs() < 1e-9);
-        assert!((gamma(-0.5).unwrap() - (-2.0 * std::f64::consts::PI.sqrt())).abs() < 1e-14);
-    }
-
-    #[test]
-    fn ln_beta_large_arguments_avoid_cancellation() {
-        // B(0.5, 0.5) = pi
-        assert!((beta(0.5, 0.5).unwrap() - std::f64::consts::PI).abs() < 1e-15);
-        // Large imbalanced: ln B(1e8, 0.5) = ln Gamma(0.5) - (ln Gamma(1e8 + 0.5) - ln Gamma(1e8))
-        // ~ 0.5 ln(pi) - 0.5 ln(1e8) = 0.5 * ln(pi / 1e8).
-        let lb = ln_beta(1e8, 0.5).unwrap();
-        let expected = 0.5 * (std::f64::consts::PI / 1e8).ln() + 1.0 / (8.0 * 1e8);
-        assert!((lb - expected).abs() < 1e-14, "lb={lb}, expected={expected}");
-    }
-
-    #[test]
-    fn digamma_and_ln_choose_identities() {
-        // psi(1) = -Euler_gamma, psi(0.5) = -Euler_gamma - 2 ln 2
-        assert!((digamma(1.0).unwrap() + std::f64::consts::EULER_GAMMA).abs() < 1e-15);
-        assert!((digamma(0.5).unwrap() - (-std::f64::consts::EULER_GAMMA - 2.0 * 2.0_f64.ln())).abs() < 1e-15);
-        assert!((ln_choose(10, 3).unwrap().exp() - 120.0).abs() < 1e-12);
-        assert!((ln_factorial(20).exp() - 2_432_902_008_176_640_000.0).abs() / 2.43e18 < 1e-15);
-    }
-
-    #[test]
-    fn deviance_bd0_avoids_ratio_underflow_overflow_and_propagates_nan() {
-        // oracle: analytical Loader (2000) definition bd0(x, np) = x * (ln(x) - ln(np) - 1) + np.
-        // Extreme ratio underflow (x / np -> 0.0 in f64): bd0(1e-200, 1e200) == 1e200.
-        let under = deviance_bd0(1e-200, 1e200);
-        assert!((under - 1e200).abs() <= 1e-15 * 1e200, "under={under:e}");
-
-        // Extreme ratio overflow (x / np -> +Inf in f64): bd0(1e200, 1e-200) == 1e200 * (400 ln 10 - 1).
-        let over = deviance_bd0(1e200, 1e-200);
-        let expected_over = 1e200_f64 * (400.0 * std::f64::consts::LN_10 - 1.0);
-        assert!(over.is_finite() && (over - expected_over).abs() <= 2e-15 * expected_over, "over={over:e} vs {expected_over:e}");
-
-        // Subnormal x with huge np, and near-MAX x with x / np = 10.
-        let sub = deviance_bd0(f64::from_bits(1), 1e200);
-        assert!((sub - 1e200).abs() <= 1e-15 * 1e200, "sub={sub:e}");
-        let big = deviance_bd0(1e308, 1e307);
-        let expected_big = 1e308_f64 * (std::f64::consts::LN_10 - 0.9);
-        assert!(big.is_finite() && (big - expected_big).abs() <= 2e-15 * expected_big, "big={big:e} vs {expected_big:e}");
-
-        // Exact zero and NaN propagation.
-        assert_eq!(deviance_bd0(0.0, 1e200), 1e200);
-        assert!(deviance_bd0(f64::NAN, 1.0).is_nan());
-        assert!(deviance_bd0(1.0, f64::NAN).is_nan());
-    }
-}
+#[path = "gamma_tests.rs"]
+mod tests;

@@ -1,4 +1,6 @@
-//! Error-free double-double scalar arithmetic for hypergeometric cancellation fallbacks.
+//! Error-free double-double scalar arithmetic (`hi + lo`, ~106-bit significand / ~31 decimal
+//! digits) shared across `crates/math/src/special` (factorial/log-factorial tables, Pochhammer
+//! products, and hypergeometric cancellation fallbacks).
 //!
 //! References:
 //! - Dekker, T. J. (1971). A floating-point technique for extending the available precision.
@@ -6,23 +8,27 @@
 //! - Hida, Y., Li, X. S., & Bailey, D. H. (2000). Quad-double arithmetic: Algorithms,
 //!   implementation, and application. LBNL-46996.
 
-use super::{LN_SCALE, SCALE_DN, SCALE_UP};
+/// Exact power-of-two rescaling factors (`2^512` and `2^-512`) so mantissa bits incur zero rounding.
+pub(crate) const SCALE_UP: f64 = f64::from_bits(0x5ff0_0000_0000_0000);
+/// Exact power-of-two downward rescaling factor (`2^-512`).
+pub(crate) const SCALE_DN: f64 = f64::from_bits(0x1ff0_0000_0000_0000);
+/// Natural logarithm of [`SCALE_UP`] (`512 * ln 2`).
+pub(crate) const LN_SCALE: f64 = 512.0 * std::f64::consts::LN_2;
 
 /// Error-free double-double scalar (`hi + lo`, ~106-bit significand / ~31 decimal digits)
-/// following Dekker (1971) and Hida, Li & Bailey (2000), used strictly in cancellation
-/// fallbacks for `hyp1f1` and `hyp2f1`.
+/// following Dekker (1971) and Hida, Li & Bailey (2000).
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Dd {
-    pub(super) hi: f64,
-    pub(super) lo: f64,
+pub(crate) struct Dd {
+    pub(crate) hi: f64,
+    pub(crate) lo: f64,
 }
 
 impl Dd {
-    pub(super) const ZERO: Self = Self { hi: 0.0, lo: 0.0 };
-    pub(super) const ONE: Self = Self { hi: 1.0, lo: 0.0 };
+    pub(crate) const ZERO: Self = Self { hi: 0.0, lo: 0.0 };
+    pub(crate) const ONE: Self = Self { hi: 1.0, lo: 0.0 };
 
     #[inline]
-    pub(super) const fn from_f64(x: f64) -> Self {
+    pub(crate) const fn from_f64(x: f64) -> Self {
         Self { hi: x, lo: 0.0 }
     }
 
@@ -49,7 +55,7 @@ impl Dd {
     }
 
     #[inline]
-    pub(super) fn add(self, rhs: Self) -> Self {
+    pub(crate) fn add(self, rhs: Self) -> Self {
         let s = Self::two_sum(self.hi, rhs.hi);
         let t = Self::two_sum(self.lo, rhs.lo);
         let c = Self::quick_two_sum(s.hi, s.lo + t.hi);
@@ -57,25 +63,25 @@ impl Dd {
     }
 
     #[inline]
-    pub(super) fn sub(self, rhs: Self) -> Self {
+    pub(crate) fn sub(self, rhs: Self) -> Self {
         self.add(Self { hi: -rhs.hi, lo: -rhs.lo })
     }
 
     #[inline]
-    pub(super) fn mul(self, rhs: Self) -> Self {
+    pub(crate) fn mul(self, rhs: Self) -> Self {
         let p = Self::two_prod(self.hi, rhs.hi);
         let e = self.hi.mul_add(rhs.lo, self.lo * rhs.hi);
         Self::quick_two_sum(p.hi, p.lo + e)
     }
 
     #[inline]
-    pub(super) fn mul_f64(self, rhs: f64) -> Self {
+    pub(crate) fn mul_f64(self, rhs: f64) -> Self {
         let p = Self::two_prod(self.hi, rhs);
         Self::quick_two_sum(p.hi, self.lo.mul_add(rhs, p.lo))
     }
 
     #[inline]
-    pub(super) fn div(self, rhs: Self) -> Self {
+    pub(crate) fn div(self, rhs: Self) -> Self {
         let q1 = self.hi / rhs.hi;
         let r = self.sub(rhs.mul_f64(q1));
         let q2 = r.hi / rhs.hi;
@@ -86,12 +92,12 @@ impl Dd {
     }
 
     #[inline]
-    pub(super) fn div_f64(self, rhs: f64) -> Self {
+    pub(crate) fn div_f64(self, rhs: f64) -> Self {
         self.div(Self::from_f64(rhs))
     }
 
     #[inline]
-    pub(super) fn sqrt(self) -> Self {
+    pub(crate) fn sqrt(self) -> Self {
         if self.hi <= 0.0 {
             return Self::ZERO;
         }
@@ -102,22 +108,22 @@ impl Dd {
 
     /// Exact multiplication by a power of two (no mantissa rounding).
     #[inline]
-    pub(super) fn mul_pow2(self, pow2: f64) -> Self {
+    pub(crate) fn mul_pow2(self, pow2: f64) -> Self {
         Self { hi: self.hi * pow2, lo: self.lo * pow2 }
     }
 
     #[inline]
-    pub(super) fn abs_hi(self) -> f64 {
+    pub(crate) fn abs_hi(self) -> f64 {
         self.hi.abs()
     }
 
     #[inline]
-    pub(super) fn is_finite(self) -> bool {
+    pub(crate) fn is_finite(self) -> bool {
         self.hi.is_finite() && self.lo.is_finite()
     }
 }
 
-pub(super) fn rescale_dd_pair(a: &mut Dd, b: &mut Dd, ln_scale: &mut f64) {
+pub(crate) fn rescale_dd_pair(a: &mut Dd, b: &mut Dd, ln_scale: &mut f64) {
     let peak = a.abs_hi().max(b.abs_hi());
     if peak > 1e150 {
         *a = a.mul_pow2(SCALE_DN);

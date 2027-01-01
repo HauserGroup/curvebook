@@ -821,16 +821,11 @@ fn as_exact_i32(x: f64) -> Option<i32> {
 }
 
 fn eval_factorial(x: f64) -> f64 {
-    if !x.is_finite() || x < 0.0 || x.fract() != 0.0 || x > 170.0 {
+    if !x.is_finite() || x < 0.0 || x.fract() != 0.0 || x > f64::from(u32::MAX) {
         return f64::NAN;
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let n = x as u32;
-    let mut acc = 1.0_f64;
-    for k in 2..=n {
-        acc *= f64::from(k);
-    }
-    acc
+    special::factorial(x as u32).unwrap_or(f64::NAN)
 }
 
 /// Maximum absolute Bessel order `|n|` accepted by Formula Studio `BESSEL{J,Y,I,K}` functions

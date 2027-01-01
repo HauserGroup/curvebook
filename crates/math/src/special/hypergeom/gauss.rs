@@ -7,11 +7,11 @@ use crate::error::MathError;
 use crate::special::gamma::{digamma, ln_beta, ln_gamma};
 use crate::special::work_budget::{WORK_BUDGET_ALGORITHM, charge_math_work_step};
 
-use super::dd::{Dd, rescale_dd_pair};
 use super::{
     CANC_DD_REJECT, CANC_F64_REJECT, CANC_F64_SWITCH, LogTrapConfig, MAX_CONTIGUOUS_STEPS, MAX_HYPER_ITERS, MAX_INT_D_DIRECT, SCALE_DN, SCALE_UP,
     integrate_log_sum_exp_trap, is_nonpos_int, ln_gamma_sign, rescale_pair, rescale_triple, signed_exp, try_nonpos_int_deg,
 };
+use crate::special::dd::{Dd, rescale_dd_pair};
 
 /// Gauss hypergeometric function `2F1(a, b; c; x)` for real `x` (DLMF §15.2, §15.8).
 ///

@@ -11,8 +11,8 @@ use curvebook_math::dist::{chi2_isf, chi2_ln_sf, chi2_ppf, f_pdf, lilliefors_d_f
 use curvebook_math::quad::{QuadOptions, gauss_kronrod_15_panel, integrate_adaptive};
 use curvebook_math::roots::{RootOptions, brent_root};
 use curvebook_math::special::{
-    erfc_inv, gamma, ln_beta, ln_choose, ln_factorial, ln_reg_beta_xy, ln_reg_gamma_q, reg_beta, reg_beta_inv, reg_beta_inv_pair, reg_beta_xy,
-    reg_gamma_p, reg_gamma_p_inv, reg_gamma_q, reg_gamma_q_inv,
+    erfc_inv, factorial, gamma, ln_beta, ln_choose, ln_factorial, ln_gamma_sign, ln_reg_beta_xy, ln_reg_gamma_q, pochhammer, polygamma, reg_beta,
+    reg_beta_inv, reg_beta_inv_pair, reg_beta_xy, reg_gamma_p, reg_gamma_p_inv, reg_gamma_q, reg_gamma_q_inv, trigamma,
 };
 use curvebook_math::sum::{SummaryMoments, covariance, lag1_autocorrelation, pearson_r, sample_sd};
 use curvebook_math::{
@@ -29,6 +29,7 @@ use std::fmt;
 const SPECIAL_FILE: &str = "crates/math/tests/oracles/special_and_hypergeom.json";
 const CORE_R461_FILE: &str = "crates/math/tests/oracles/core_distributions.json";
 const MATH_SRC_FILE: &str = "crates/math/tests/oracles/math_src_oracles.json";
+const DLMF_POLYGAMMA_FILE: &str = "crates/math/tests/oracles/dlmf_polygamma.json";
 
 fn special_oracles() -> CaseFile {
     CaseFile::from_json_str(SPECIAL_FILE, include_str!("../oracles/special_and_hypergeom.json")).unwrap()
@@ -40,6 +41,10 @@ fn core_r461_oracles() -> CaseFile {
 
 fn math_src_oracles() -> CaseFile {
     CaseFile::from_json_str(MATH_SRC_FILE, include_str!("../oracles/math_src_oracles.json")).unwrap()
+}
+
+fn dlmf_polygamma_oracles() -> CaseFile {
+    CaseFile::from_json_str(DLMF_POLYGAMMA_FILE, include_str!("../oracles/dlmf_polygamma.json")).unwrap()
 }
 
 #[test]
@@ -1378,4 +1383,38 @@ fn rng_poisson_and_normal_match_r_dpois_and_pnorm() {
     let emp_cdf: Vec<f64> = norm_le.into_iter().map(|c| (c as f64) / nf).collect();
 
     cf.assert_case("rng_poisson_and_normal_r", &[("poisson_pmf", ActualValue::from(emp_pmf)), ("normal_cdf", ActualValue::from(emp_cdf))]);
+}
+
+#[test]
+fn dlmf_ch5_gamma_polygamma_factorial_and_pochhammer_match_120dps_mpmath() {
+    let cf = dlmf_polygamma_oracles();
+    for case in &cf.cases {
+        let fn_name = case.inputs.get("fn").and_then(|v| v.as_str()).expect("oracle fn string");
+        match fn_name {
+            "ln_gamma_sign" => {
+                let x = case.input_f64(DLMF_POLYGAMMA_FILE, "x").unwrap();
+                let (ln_abs, sign) = ln_gamma_sign(x).unwrap();
+                cf.assert_case(&case.id, &[("ln_abs", ActualValue::from(ln_abs)), ("sign", ActualValue::from(f64::from(sign)))]);
+            }
+            "factorial" => {
+                let n = u32::try_from(case.inputs.get("n").and_then(|v| v.as_u64()).expect("factorial n")).unwrap();
+                cf.assert_single(&case.id, factorial(n).unwrap());
+            }
+            "trigamma" => {
+                let x = case.input_f64(DLMF_POLYGAMMA_FILE, "x").unwrap();
+                cf.assert_single(&case.id, trigamma(x).unwrap());
+            }
+            "polygamma" => {
+                let m = u32::try_from(case.inputs.get("m").and_then(|v| v.as_u64()).expect("polygamma m")).unwrap();
+                let x = case.input_f64(DLMF_POLYGAMMA_FILE, "x").unwrap();
+                cf.assert_single(&case.id, polygamma(m, x).unwrap());
+            }
+            "pochhammer" => {
+                let a = case.input_f64(DLMF_POLYGAMMA_FILE, "a").unwrap();
+                let n = u32::try_from(case.inputs.get("n").and_then(|v| v.as_u64()).expect("pochhammer n")).unwrap();
+                cf.assert_single(&case.id, pochhammer(a, n).unwrap());
+            }
+            other => panic!("unexpected oracle fn {other:?} in case {}", case.id),
+        }
+    }
 }
