@@ -73,8 +73,9 @@ fn export_fidelity_distinct_svg_figures_have_distinct_ids() {
 
 fn raster_layouts() -> Session {
     let mut doc = ProjectDocument::default();
-    for (id, width, height) in [("wide", 288.0, 144.0), ("square", 216.0, 216.0), ("portrait", 144.0, 216.0)] {
-        let spec = LayoutSpec { width, height, unit: PhysicalUnit::Points, ..LayoutSpec::default() };
+    for (id, width, height) in [("wide", 288.0, 144.0), ("square", 216.0, 216.0), ("portrait", 144.0, 216.0), ("rounded", 288.0, 119.0)] {
+        let orientation = if width >= height { PageOrientation::Landscape } else { PageOrientation::Portrait };
+        let spec = LayoutSpec { width, height, unit: PhysicalUnit::Points, orientation, ..LayoutSpec::default() };
         doc.add_layout_sheet(LayoutSheet::new(id, id, spec).expect("layout")).expect("add layout");
     }
     Session::from_document(doc)
@@ -90,6 +91,18 @@ fn export_fidelity_raster_pixel_width_preserves_print_size_without_dpi() {
             let (width, _, x_ppm, y_ppm, unit) = super::export_interop_suite::parse_png_phys(&artifact(&out)).expect("PNG dimensions and resolution");
             let ppm = (f64::from(dpi) / 0.0254).round() as u32;
             assert_eq!((width, x_ppm, y_ppm, unit), (width_px, ppm, ppm, 1), "{id}: {width_px} pixels should print at {width_in} inches");
+        }
+    }
+}
+
+#[test]
+fn export_fidelity_single_pixel_axis_infers_dpi_before_rounding_the_other() {
+    let mut session = raster_layouts();
+    for (axis, pixels, dpi) in [("width_px", 96, 24), ("height_px", 40, 24), ("width_px", 140, 35)] {
+        for command in ["export.png", "export.tiff", "export.jpg"] {
+            let out = ok_cmd(&mut session, command, json!({ "sheet_id": "rounded", (axis): pixels }));
+            assert_eq!(out.payload[axis], json!(pixels), "{command}: requested axis");
+            assert_eq!(out.payload["dpi"], json!(dpi), "{command}: inferred DPI for {axis}={pixels}");
         }
     }
 }
@@ -131,7 +144,7 @@ fn export_fidelity_word_keeps_footnotes_by_their_result_tables() {
     for (idx, &table) in tables.iter().enumerate() {
         let end = tables.get(idx + 1).copied().unwrap_or(xml.len());
         let note = format!("Qualification {idx}: retained observations only");
-        assert!(xml[table..end].contains(&note), "Word dropped or moved {note:?}");
+        assert!(xml.get(table..end).expect("result table in XML").contains(&note), "Word dropped or moved {note:?}");
     }
 }
 
@@ -231,7 +244,7 @@ fn export_fidelity_delimited_lossy_policies_disclose_exclusions_and_honor_header
                 let written = &parsed[usize::from(include_header)..];
                 assert_eq!(written.len(), source.len(), "{mode}: row count");
                 for (row, (fields, expected)) in written.iter().zip(source).enumerate() {
-                    let CellValue::Text(label) = expected.value else { unreachable!("fixture contains only text") };
+                    let CellValue::Text(label) = expected.value else { panic!("fixture contains only text") };
                     let value = if expected.excluded && mode == "blank" { "" } else { &label };
                     assert_eq!(fields, &[(row + 1).to_string(), value.to_owned()], "{mode}, row {row}: raw delimited fields");
                 }
@@ -319,7 +332,7 @@ fn export_fidelity_publication_crop_dimensions_and_raster_metadata_match() {
                         assert_eq!(bytes.get(6..11), Some(b"JFIF\0".as_slice()));
                         assert_eq!(bytes[13..18], [1, density[0], density[1], density[0], density[1]], "JPEG density");
                     }
-                    _ => unreachable!("raster command"),
+                    _ => panic!("unexpected raster command {command}"),
                 }
             }
         }

@@ -567,7 +567,9 @@ pub fn resolve_strict_raster_target(
     }
     let resolved_dpi = match (dpi, width_px, height_px) {
         (Some(explicit), _, _) => explicit,
-        (None, Some(_), None) | (None, None, Some(_)) | (None, Some(_), Some(_)) => RenderTargetSpec::effective_dpi_for_pixels(scene, w, h, dpi_val),
+        (None, Some(_), None) => RenderTargetSpec::dpi_for_scale(f64::from(w) / scene.width_pt, dpi_val),
+        (None, None, Some(_)) => RenderTargetSpec::dpi_for_scale(f64::from(h) / scene.height_pt, dpi_val),
+        (None, Some(_), Some(_)) => RenderTargetSpec::effective_dpi_for_pixels(scene, w, h, dpi_val),
         (None, None, None) => dpi_val,
     };
     Ok(RenderTargetSpec { width_px: w, height_px: h, dpi: resolved_dpi })
