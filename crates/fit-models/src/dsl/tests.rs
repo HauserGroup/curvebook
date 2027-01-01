@@ -6,10 +6,13 @@ use crate::library::ParametricModel;
 
 use crate::dsl::ast::{BinaryOp, DatasetFilter, Expr, UnaryOp};
 use crate::dsl::compile::compile_expr;
-use crate::dsl::limits::{MAX_BESSEL_ORDER, MAX_DATASET_EXPANSION, MAX_PARSE_DEPTH};
+use crate::dsl::limits::{MAX_BESSEL_ORDER, MAX_DATASET_EXPANSION, MAX_DSL_INT_ORDER, MAX_DSL_U64_ARG, MAX_PARSE_DEPTH, MAX_POLYGAMMA_ORDER};
 use crate::dsl::model::CompiledDslModel;
 use crate::dsl::ode::integrate_rk45;
-use crate::dsl::special::{dsl_bessel_i, dsl_bessel_j, dsl_bessel_k, dsl_bessel_y, dsl_hyp2f1};
+use crate::dsl::special::{
+    dsl_bessel_i, dsl_bessel_i_nu, dsl_bessel_i_nu_scaled, dsl_bessel_j, dsl_bessel_j_nu, dsl_bessel_k, dsl_bessel_k_nu, dsl_bessel_k_nu_scaled,
+    dsl_bessel_y, dsl_bessel_y_nu, dsl_hyp2f1, parse_nonneg_u32_order, parse_nonneg_u64_exact,
+};
 use crate::dsl::statements::{DslSection, collect_free_idents, expr_references_y, parse_dataset_prefix, parse_section_header};
 
 #[test]
@@ -281,4 +284,48 @@ fn name_suggestions_do_not_depend_on_hash_order() {
         (0..32).map(|_| CompiledDslModel::compile("m", "[Transforms]\nZ = X * K3\n[Model]\nY = K1*X + K2").unwrap_err().to_string()).collect();
     assert_eq!(messages.len(), 1, "{messages:?}");
     assert!(messages.iter().all(|m| m.contains("K1")), "{messages:?}");
+}
+
+#[test]
+fn integer_order_validators_enforce_exactness_and_caps() {
+    assert_eq!(parse_nonneg_u32_order(0.0, MAX_DSL_INT_ORDER), Some(0));
+    assert_eq!(parse_nonneg_u32_order(-0.0, MAX_DSL_INT_ORDER), Some(0));
+    assert_eq!(parse_nonneg_u32_order(42.0 + 1e-13, MAX_DSL_INT_ORDER), Some(42));
+    assert_eq!(parse_nonneg_u32_order(f64::from(MAX_POLYGAMMA_ORDER), MAX_POLYGAMMA_ORDER), Some(MAX_POLYGAMMA_ORDER));
+    assert_eq!(parse_nonneg_u32_order(f64::from(MAX_POLYGAMMA_ORDER) + 1.0, MAX_POLYGAMMA_ORDER), None);
+    assert_eq!(parse_nonneg_u32_order(f64::from(MAX_DSL_INT_ORDER), MAX_DSL_INT_ORDER), Some(MAX_DSL_INT_ORDER));
+    assert_eq!(parse_nonneg_u32_order(f64::from(MAX_DSL_INT_ORDER) + 1.0, MAX_DSL_INT_ORDER), None);
+
+    for bad in [-1.0, -1e-15, 0.5, 2.0 + 1e-11, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(parse_nonneg_u32_order(bad, MAX_DSL_INT_ORDER), None, "u32 order must reject {bad:?}");
+        assert_eq!(parse_nonneg_u64_exact(bad), None, "u64 arg must reject {bad:?}");
+    }
+
+    assert_eq!(parse_nonneg_u64_exact(0.0), Some(0));
+    assert_eq!(parse_nonneg_u64_exact(-0.0), Some(0));
+    assert_eq!(parse_nonneg_u64_exact(MAX_DSL_U64_ARG as f64), Some(MAX_DSL_U64_ARG));
+    assert_eq!(parse_nonneg_u64_exact((MAX_DSL_U64_ARG as f64) + 1.0), None);
+}
+
+#[test]
+fn real_order_bessel_wrappers_match_integer_bits_and_enforce_order_cap() {
+    for n in [-3_i32, 0, 1, 2, 7] {
+        let nf = f64::from(n);
+        assert_eq!(dsl_bessel_j_nu(nf, 2.5).unwrap().to_bits(), dsl_bessel_j(n, 2.5).unwrap().to_bits());
+        assert_eq!(dsl_bessel_y_nu(nf, 2.5).unwrap().to_bits(), dsl_bessel_y(n, 2.5).unwrap().to_bits());
+        assert_eq!(dsl_bessel_i_nu(nf, 2.5).unwrap().to_bits(), dsl_bessel_i(n, 2.5).unwrap().to_bits());
+        assert_eq!(dsl_bessel_k_nu(nf, 2.5).unwrap().to_bits(), dsl_bessel_k(n, 2.5).unwrap().to_bits());
+        assert_eq!(dsl_bessel_i_nu_scaled(nf, 2.5).unwrap().to_bits(), curvebook_math::special::bessel_i_scaled(n, 2.5).unwrap().to_bits());
+        assert_eq!(dsl_bessel_k_nu_scaled(nf, 2.5).unwrap().to_bits(), curvebook_math::special::bessel_k_scaled(n, 2.5).unwrap().to_bits());
+    }
+
+    let over = f64::from(MAX_BESSEL_ORDER) + 0.5;
+    for bad_nu in [over, -over, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(dsl_bessel_j_nu(bad_nu, 2.0).is_none());
+        assert!(dsl_bessel_y_nu(bad_nu, 2.0).is_none());
+        assert!(dsl_bessel_i_nu(bad_nu, 2.0).is_none());
+        assert!(dsl_bessel_k_nu(bad_nu, 2.0).is_none());
+        assert!(dsl_bessel_i_nu_scaled(bad_nu, 2.0).is_none());
+        assert!(dsl_bessel_k_nu_scaled(bad_nu, 2.0).is_none());
+    }
 }

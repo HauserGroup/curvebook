@@ -21,4 +21,7 @@ pub(crate) const MAX_TOTAL_DATASET_INDICES: usize = 50_000;
 pub(in crate::dsl) const MAX_DATASET_CLASSES: usize = 4_096;
 pub(in crate::dsl) const MAX_FILTER_CLASS_MATCHES: usize = 100_000;
 pub(in crate::dsl) const MAX_TOTAL_OPCODES: usize = 100_000;
+pub(in crate::dsl) const MAX_POLYGAMMA_ORDER: u32 = 1_000;
+pub(in crate::dsl) const MAX_DSL_INT_ORDER: u32 = 10_000;
 pub(in crate::dsl) const MAX_BESSEL_ORDER: i32 = 100_000;
+pub(in crate::dsl) const MAX_DSL_U64_ARG: u64 = 1_000_000_000_000_000;

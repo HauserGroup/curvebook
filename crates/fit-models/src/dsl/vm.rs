@@ -16,8 +16,13 @@ use crate::dsl::ast::{BinaryKind, BuiltinFn, CompiledProgram, OpCode, UnaryKind}
 use crate::dsl::budget::{BudgetOverrideGuard, BudgetState, ScopedBudget, ScopedBudgetGuard};
 use crate::dsl::limits::MAX_VM_STEPS;
 use crate::dsl::special::{
-    binomial_upper_tail, dsl_bessel_i, dsl_bessel_j, dsl_bessel_k, dsl_bessel_y, dsl_confluent_u, dsl_hyp1f1, dsl_hyp2f1, factorial_f64,
-    ln_gamma_abs, parse_bessel_order,
+    binomial_upper_tail, dsl_bessel_i, dsl_bessel_i_nu, dsl_bessel_i_nu_scaled, dsl_bessel_j, dsl_bessel_j_nu, dsl_bessel_k, dsl_bessel_k_nu,
+    dsl_bessel_k_nu_scaled, dsl_bessel_y, dsl_bessel_y_nu, dsl_chebyshev_t, dsl_chebyshev_u, dsl_clenshaw_chebyshev, dsl_confluent_u,
+    dsl_cosine_integral, dsl_dawson, dsl_erf_inv, dsl_erfc_inv, dsl_erfcx, dsl_erfi, dsl_expint_e1, dsl_expint_e1_scaled, dsl_expint_ei,
+    dsl_expint_en, dsl_expint_en_scaled, dsl_faddeeva_im, dsl_faddeeva_re, dsl_hermite_h, dsl_hermite_he, dsl_hyp1f1, dsl_hyp2f1, dsl_laguerre_l,
+    dsl_lambert_w0, dsl_lambert_w0_offset, dsl_lambert_wm1, dsl_lambert_wm1_offset, dsl_legendre_p, dsl_legendre_p_deriv, dsl_ln_beta, dsl_ln_choose,
+    dsl_ln_factorial, dsl_pochhammer, dsl_polygamma, dsl_sine_integral, dsl_sph_bessel_i, dsl_sph_bessel_j, dsl_sph_bessel_k, dsl_sph_bessel_y,
+    dsl_trigamma, dsl_voigt, factorial_f64, ln_gamma_abs,
 };
 
 pub(in crate::dsl) trait CurveTransformHost {
@@ -550,20 +555,65 @@ fn eval_bessel_or_hypergeom(bf: BuiltinFn, a: &[f64]) -> Option<f64> {
     match bf {
         BuiltinFn::BesselJ0 => dsl_bessel_j(0, a[0]),
         BuiltinFn::BesselJ1 => dsl_bessel_j(1, a[0]),
-        BuiltinFn::BesselJn => dsl_bessel_j(parse_bessel_order(a[0])?, a[1]),
+        BuiltinFn::BesselJn => dsl_bessel_j_nu(a[0], a[1]),
         BuiltinFn::BesselY0 => dsl_bessel_y(0, a[0]),
         BuiltinFn::BesselY1 => dsl_bessel_y(1, a[0]),
-        BuiltinFn::BesselYn => dsl_bessel_y(parse_bessel_order(a[0])?, a[1]),
+        BuiltinFn::BesselYn => dsl_bessel_y_nu(a[0], a[1]),
         BuiltinFn::BesselI0 => dsl_bessel_i(0, a[0]),
         BuiltinFn::BesselI1 => dsl_bessel_i(1, a[0]),
-        BuiltinFn::BesselIn => dsl_bessel_i(parse_bessel_order(a[0])?, a[1]),
+        BuiltinFn::BesselIn => dsl_bessel_i_nu(a[0], a[1]),
         BuiltinFn::BesselK0 => dsl_bessel_k(0, a[0]),
         BuiltinFn::BesselK1 => dsl_bessel_k(1, a[0]),
-        BuiltinFn::BesselKn => dsl_bessel_k(parse_bessel_order(a[0])?, a[1]),
+        BuiltinFn::BesselKn => dsl_bessel_k_nu(a[0], a[1]),
+        BuiltinFn::BesselIScaled => dsl_bessel_i_nu_scaled(a[0], a[1]),
+        BuiltinFn::BesselKScaled => dsl_bessel_k_nu_scaled(a[0], a[1]),
+        BuiltinFn::SphBesselJ => dsl_sph_bessel_j(a[0], a[1]),
+        BuiltinFn::SphBesselY => dsl_sph_bessel_y(a[0], a[1]),
+        BuiltinFn::SphBesselI => dsl_sph_bessel_i(a[0], a[1]),
+        BuiltinFn::SphBesselK => dsl_sph_bessel_k(a[0], a[1]),
+        BuiltinFn::LegendreP => dsl_legendre_p(a[0], a[1]),
+        BuiltinFn::LegendrePDeriv => dsl_legendre_p_deriv(a[0], a[1]),
+        BuiltinFn::ChebyshevT => dsl_chebyshev_t(a[0], a[1]),
+        BuiltinFn::ChebyshevU => dsl_chebyshev_u(a[0], a[1]),
+        BuiltinFn::ClenshawChebyshev => dsl_clenshaw_chebyshev(a),
+        BuiltinFn::LaguerreL => dsl_laguerre_l(a),
+        BuiltinFn::HermiteH => dsl_hermite_h(a[0], a[1]),
+        BuiltinFn::HermiteHe => dsl_hermite_he(a[0], a[1]),
         BuiltinFn::Hyp1F1 => dsl_hyp1f1(a[0], a[1], a[2]),
         BuiltinFn::Hyp2F1 => dsl_hyp2f1(a[0], a[1], a[2], a[3]),
         BuiltinFn::ConfluentU => dsl_confluent_u(a[0], a[1], a[2]),
         _ => None,
+    }
+}
+
+fn eval_dlmf_special(bf: BuiltinFn, a: &[f64]) -> Option<f64> {
+    match bf {
+        BuiltinFn::Trigamma => dsl_trigamma(a[0]),
+        BuiltinFn::Polygamma => dsl_polygamma(a[0], a[1]),
+        BuiltinFn::Pochhammer => dsl_pochhammer(a[0], a[1]),
+        BuiltinFn::LnBeta => dsl_ln_beta(a[0], a[1]),
+        BuiltinFn::LnFact => dsl_ln_factorial(a[0]),
+        BuiltinFn::LnChoose => dsl_ln_choose(a[0], a[1]),
+        BuiltinFn::Erfcx => dsl_erfcx(a[0]),
+        BuiltinFn::ErfInv => dsl_erf_inv(a[0]),
+        BuiltinFn::ErfcInv => dsl_erfc_inv(a[0]),
+        BuiltinFn::Erfi => dsl_erfi(a[0]),
+        BuiltinFn::Dawson => dsl_dawson(a[0]),
+        BuiltinFn::Voigt => dsl_voigt(a[0], a[1], a[2]),
+        BuiltinFn::FaddeevaRe => dsl_faddeeva_re(a[0], a[1]),
+        BuiltinFn::FaddeevaIm => dsl_faddeeva_im(a[0], a[1]),
+        BuiltinFn::LambertW0 => dsl_lambert_w0(a[0]),
+        BuiltinFn::LambertWm1 => dsl_lambert_wm1(a[0]),
+        BuiltinFn::LambertW0Offset => dsl_lambert_w0_offset(a[0]),
+        BuiltinFn::LambertWm1Offset => dsl_lambert_wm1_offset(a[0]),
+        BuiltinFn::ExpIntE1 => dsl_expint_e1(a[0]),
+        BuiltinFn::ExpIntE1Scaled => dsl_expint_e1_scaled(a[0]),
+        BuiltinFn::ExpIntEi => dsl_expint_ei(a[0]),
+        BuiltinFn::ExpIntEn => dsl_expint_en(a[0], a[1]),
+        BuiltinFn::ExpIntEnScaled => dsl_expint_en_scaled(a[0], a[1]),
+        BuiltinFn::SineIntegral => dsl_sine_integral(a[0]),
+        BuiltinFn::CosineIntegral => dsl_cosine_integral(a[0]),
+        other => eval_bessel_or_hypergeom(other, a),
     }
 }
 
@@ -617,7 +667,7 @@ fn eval_simple_special_or_dist(bf: BuiltinFn, a: &[f64]) -> Option<f64> {
         BuiltinFn::LnGamma => ln_gamma_abs(a[0])?,
         BuiltinFn::Beta => beta(a[0], a[1]).ok()?,
         BuiltinFn::Digamma => digamma(a[0]).ok()?,
-        other => eval_bessel_or_hypergeom(other, a)?,
+        other => eval_dlmf_special(other, a)?,
     };
     Some(val)
 }
