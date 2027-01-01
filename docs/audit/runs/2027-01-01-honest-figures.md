@@ -1,7 +1,7 @@
 # 2027-01-01 · honest-figures
 
-**Now:** step 4 of 6, adding axis scales, colours and the remaining figures to the guard · updated 19:15 · deadline 22:46
-**So far:** guard proven (18 of 18 known bugs) · 14 found, 14 fixed
+**Now:** step 4 of 6, proof with the extended guard, then the pull request · updated 19:41 · deadline 22:46
+**So far:** guard proven (18 of 18 known bugs) · 21 found, 21 fixed
 **Decisions for you:** should a two-panel estimation plot follow axis limits (F13)? · should the visible part of an error bar be drawn when its mean is off the axis (F7)?
 
 Scope: surfaces, commands, schemas and UI added or changed in `v0.5.0..HEAD` first.
@@ -24,6 +24,8 @@ Scope: surfaces, commands, schemas and UI added or changed in `v0.5.0..HEAD` fir
 - 18:54 Sorted the open items. Guard mistakes: the centre of a triangle symbol, and a marker that shares its key with its own line (intended by `merge`). Real: F7 and F8.
 - 19:04 Fixed F1 to F8. The guard now also compares the typed numbers with the warnings, which showed F9 (a violin cut off without a warning); fixed too. Guard: 16 of 16 tests pass. Suites of `chart`, `chart-core`, `text` and `engine`: all pass.
 - 19:15 Put 24 more graph kinds and variants through the crop check (146 cases): area fill, XY bars, right axis, fitted curves, stacked, contingency, nested and all diagnostic plots with axes. Found and fixed F10 to F14. Suites of `chart`, `chart-core`, `text` and `engine`: all pass.
+- 19:21 Added six more axis scales to the crop check (756 cases, no fault) and a check of violin widths. Found and fixed F15: a cropped violin was drawn up to three times too wide. 
+- 19:41 A new check reads all text in 116 figures of every kind, and in figures with long names, small pages and short axes: on the page, not over other text, enough contrast. Found and fixed F16 to F21. The worst (F16): with default settings, three long group names were cut off or covered by the legend. Suites of `chart`, `chart-core`, `text` and `engine`: all pass.
 
 ## Handoff (18:43 to 18:45, kept as written)
 
@@ -150,6 +152,33 @@ Fixed: a warning says that the limits, scale or breaks are ignored. Whether they
 P3, fixed. In estimation plots the lines that join pairs and the confidence intervals; in PCA plots the loading arrows. Smallest case: a pair of 12 and 31 on an axis from 20 to 40.
 
 Fixed: the visible part is drawn. An arrow whose tip or origin is off the axis is drawn without its head, and a warning counts such arrows.
+
+### F15: a cropped violin is drawn too wide
+P2, fixed. In violin and raincloud plots. Smallest case: a violin whose widest part lies off a typed axis range. The part that is left was stretched to the full width: 46 % of its place instead of 14 %.
+
+Fixed: the visible part keeps the width it has in the whole violin.
+
+### F16: long group names are cut off or covered by the legend
+P2, fixed. On a page of the usual size (252 × 180 pt) with default settings. Smallest case: three groups called "Treatment arm 1 high dose" and so on. Four causes: the room for slanted names was worked out for 45° when they were then drawn at 60°; it was limited to 52 % of the page; in a horizontal plot it was limited to 42 % and worked out for a smaller text size; a legend below the plot was put on top of the names when the page was too short.
+
+Fixed: the names get the room they need, down to a plot of 40 pt. When there is still no room for both, a legend that only repeats the names on the axis is left out, with the warning `legend_omitted_repeats_axis`. Figures saved with the old style profile are unchanged.
+
+### F17: numbers on a short axis are printed over each other
+P3, fixed. Smallest case: values from 1 to 9 on an axis of 40 pt. F3.5 in `docs/figure-design.md` says that such labels are thinned.
+
+Fixed: every second label (or third, and so on) is shown; all tick marks stay. An interval that the user typed is not thinned.
+
+### F18: labels in a PCA plot are printed over each other
+P3, fixed. Smallest case: 16 observations. The labels now go through the same routine as those of volcano plots, which was written for both.
+
+### F19: the lower title of an estimation plot runs off the page
+P3, fixed. Three or more paired groups at the usual page size: "Paired mean difference (vs. A)" ran off the page and into the title above it. It now takes two lines and, if needed, a smaller size.
+
+### F20: the check before export does not see text on top of other text
+P3, fixed. `graph.preflightCheck` promises "overlap readiness", but only looked at tables and legends over data. It now reports `text_overlap`.
+
+### F21: the "k* = 3" label of a gap statistic plot is too faint on tinted paper
+P3, fixed. Contrast 2.96 to 1 on the slate paper. The label now gets a darker shade of its colour, as labels at the end of lines already do.
 
 ## Final report
 

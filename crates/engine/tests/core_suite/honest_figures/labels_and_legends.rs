@@ -6,7 +6,7 @@ use curvebook_text::SpanScript;
 use super::axis_window::Dir;
 use super::*;
 
-/// Read a tick label back as a number: `1,000`, `−3`, `10⁵`, `2×10³`, `1.5e-6`, `10.001 k`.
+/// Read a tick label back as a number: `1,000`, `−3`, `10⁵`, `2×10³`, `e³`, `1.5e-6`, `10.001 k`.
 pub fn read_label(t: &PositionedText) -> Option<f64> {
     let mut txt = String::new();
     for span in &t.rich.spans {
@@ -35,6 +35,11 @@ fn read_number(raw: &str) -> Option<f64> {
             _ => head.parse().ok()?,
         };
         return Some(m * 10_f64.powf(e));
+    }
+    // Ticks of a natural-log axis: `e³`, `2·e³`.
+    if let Some((base, exp)) = s.split_once("e^") {
+        let m: f64 = if base.is_empty() { 1.0 } else { base.trim_end_matches(['\u{d7}', '\u{b7}', '*', 'x']).parse().ok()? };
+        return Some(m * exp.parse::<f64>().ok()?.exp());
     }
     let last = s.chars().last()?;
     let f = match last {
@@ -151,7 +156,20 @@ fn tick_labels_name_the_value_at_their_position() {
     ];
     let log: &[(f64, f64)] = &[(1.0, 1e6), (1e-9, 1e-3), (2.0, 9.0), (50.0, 200.0), (95.0, 105.0), (1000.0, 1040.0), (0.5, 50.0)];
     let formats = ["Decimal", "PowerOfTenSuperscript", "ScientificE", "EngineeringSi", "AbsoluteDecimal"];
-    for (scale, ranges) in [(Scale::Linear, lin), (Scale::Log10, log)] {
+    let positive: &[(f64, f64)] = &[(1.0, 1000.0), (0.5, 8.0), (20.0, 90.0), (100.0, 104.0), (1e-6, 1e-2)];
+    let signed: &[(f64, f64)] = &[(-1000.0, 1000.0), (0.0, 5.0), (-3.0, 40.0), (1e4, 1e6), (-0.4, 0.3)];
+    let percent: &[(f64, f64)] = &[(1.0, 99.0), (0.1, 99.9), (20.0, 80.0), (96.0, 99.5)];
+    let scales = [
+        (Scale::Linear, lin),
+        (Scale::Log10, log),
+        (Scale::Log2, positive),
+        (Scale::Ln, positive),
+        (Scale::Reciprocal, positive),
+        (Scale::Symlog, signed),
+        (Scale::Asinh, signed),
+        (Scale::Logit, percent),
+    ];
+    for (scale, ranges) in scales {
         for &(lo, hi) in ranges {
             let w = Window { scale, segs: vec![(lo, hi)] };
             let at = |t: f64| w.value_at(t * 100.0, 100.0).unwrap();

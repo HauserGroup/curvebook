@@ -426,16 +426,26 @@ pub(crate) fn estimate_categorical_x_margins_pt(
     tick_positions: &[(f64, String)],
     typography: &ExportTypography,
 ) -> CategoricalXMarginNeeds {
-    if !graph.spec.x_axis.show_tick_labels || tick_positions.is_empty() {
+    let plot_w = plot_width_est_pt.max(24.0);
+    mapped_categorical_x_margins_pt(graph, doc, plot_w, &map_categorical_x_preview(plot_w, tick_positions), typography)
+}
+
+/// [`estimate_categorical_x_margins_pt`] for labels whose places in `[0, plot_w]` are known.
+pub(crate) fn mapped_categorical_x_margins_pt(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    plot_w: f64,
+    mapped: &[(f64, &str)],
+    typography: &ExportTypography,
+) -> CategoricalXMarginNeeds {
+    if !graph.spec.x_axis.show_tick_labels || mapped.is_empty() {
         return CategoricalXMarginNeeds::default();
     }
     let style = crate::resolve_figure_style(doc, &graph.spec);
     let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let plot_w = plot_width_est_pt.max(24.0);
-    let mapped = map_categorical_x_preview(plot_w, tick_positions);
     let (eff_angle, drop_pt) =
-        resolve_categorical_x_tick_layout(graph.spec.x_axis.tick_angle_deg, true, &mapped, style.tick_pt, legacy_v1, typography);
-    let (over_l, extra_right_pt, _) = measure_mapped_x_tick_margins_pt(&mapped, plot_w, eff_angle, style.tick_pt, typography);
+        resolve_categorical_x_tick_layout(graph.spec.x_axis.tick_angle_deg, true, mapped, style.tick_pt, legacy_v1, typography);
+    let (over_l, extra_right_pt, _) = measure_mapped_x_tick_margins_pt(mapped, plot_w, eff_angle, style.tick_pt, typography);
     if eff_angle.abs() <= ROTATED_X_TICK_ANGLE_THRESHOLD_DEG {
         return CategoricalXMarginNeeds { extra_bottom_pt: 0.0, min_left_pt: if over_l > 0.0 { over_l + 2.0 } else { 0.0 }, extra_right_pt };
     }
@@ -447,7 +457,7 @@ pub(crate) fn estimate_categorical_x_margins_pt(
     if eff_angle < -ROTATED_X_TICK_ANGLE_THRESHOLD_DEG {
         let rad = eff_angle.abs().min(90.0).to_radians();
         let (sin_a, cos_a) = rad.sin_cos();
-        for &(rel_x, lbl) in &mapped {
+        for &(rel_x, lbl) in mapped {
             let m = measure_text_pt_with_typography(&RichText::plain(lbl), style.tick_pt, typography, None);
             let left_ext = m.width_pt * cos_a + m.ascent_pt * sin_a;
             let needed_left = left_ext - rel_x + 4.0;

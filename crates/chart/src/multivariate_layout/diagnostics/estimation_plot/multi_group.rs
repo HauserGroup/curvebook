@@ -8,7 +8,7 @@ use super::cumming_data::{CummingData, CummingGroup, extract_cumming_data};
 use crate::column_grouped::{HalfViolinSpec, emit_half_violin_polygon};
 use crate::markers::emit_marker;
 use crate::scene::{ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PointPt, RectPt, ScenePrimitive, StrokePaint};
-use crate::survival_cat::{PlotMarginConfig, solid_stroke, update_plot_rect_for_labels};
+use crate::survival_cat::{PlotMarginConfig, solid_stroke, text_metrics, update_plot_rect_for_labels};
 use crate::xy::{ChromeAxes, SegmentedAxis, render_cartesian_chrome_full};
 
 // ============================================================================
@@ -79,6 +79,22 @@ fn compute_cumming_bounds(data: &CummingData) -> ((f64, f64), (f64, f64), String
     }
 
     (raw_bounds, eff_bounds, cumming_effect_title(data))
+}
+
+/// Break `title` into two lines before one of its bracketed parts, when it is longer than the
+/// `length_pt` of the panel it belongs to.
+fn break_title_to_panel(title: &str, length_pt: f64, font_pt: f64, typography: &curvebook_text::ExportTypography) -> String {
+    let width = |s: &str| text_metrics(s, font_pt, typography).width_pt;
+    if width(title) <= length_pt || title.contains('\n') {
+        return title.to_owned();
+    }
+    title
+        .match_indices(" (")
+        .chain(title.match_indices(" ["))
+        .filter_map(|(i, _)| Some((title.get(..i)?, title.get(i + 1..)?)))
+        .map(|(a, b)| (width(a).max(width(b)), format!("{a}\n{b}")))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map_or_else(|| title.to_owned(), |(_, broken)| broken)
 }
 
 fn cumming_effect_title(data: &CummingData) -> String {
@@ -406,7 +422,7 @@ pub(super) fn compile_cumming_estimation(
         .map(|lbl| (0.0, lbl))
         .collect();
     let _ = update_plot_rect_for_labels(scene, &preview_spec, &y_preview_ticks, PlotMarginConfig::default(), typography);
-    let union_r = scene.plot_rect_pt;
+    let mut union_r = scene.plot_rect_pt;
 
     let panel_gap = 16.0_f64.min((union_r.height * 0.16).max(2.0));
     let usable_h = (union_r.height - panel_gap).max(2.0);
@@ -414,8 +430,18 @@ pub(super) fn compile_cumming_estimation(
     let min_eff = 32.0_f64.min(usable_h * 0.44);
     let raw_h = (usable_h * 0.56).clamp_or_lo(min_raw, (usable_h - min_eff).max(min_raw));
     let eff_h = (usable_h - raw_h).max(1.0);
-    let raw_rect = RectPt::new(union_r.x, union_r.y, union_r.width, raw_h);
-    let eff_rect = RectPt::new(union_r.x, raw_rect.bottom() + panel_gap, union_r.width, eff_h);
+    let mut raw_rect = RectPt::new(union_r.x, union_r.y, union_r.width, raw_h);
+    let axis_title_pt = crate::resolve_figure_style(doc, &graph.spec).axis_title_pt;
+    let contrast_title = if legacy_v1 { contrast_title } else { break_title_to_panel(&contrast_title, eff_h, axis_title_pt, typography) };
+    if contrast_title.contains('\n') {
+        // Make room for the second line to the left of both panels.
+        preview_spec.y_axis.title = contrast_title.clone();
+        let _ = update_plot_rect_for_labels(scene, &preview_spec, &y_preview_ticks, PlotMarginConfig::default(), typography);
+        let wide = scene.plot_rect_pt;
+        (raw_rect.x, raw_rect.width) = (wide.x, wide.width);
+        (union_r.x, union_r.width) = (wide.x, wide.width);
+    }
+    let eff_rect = RectPt::new(raw_rect.x, raw_rect.bottom() + panel_gap, raw_rect.width, eff_h);
 
     let mut top_graph = graph.clone();
     top_graph.spec.y2_axis = None;
@@ -452,6 +478,14 @@ pub(super) fn compile_cumming_estimation(
     let mut bot_graph = graph.clone();
     bot_graph.spec.title.clear();
     bot_graph.spec.y2_axis = None;
+    if !legacy_v1 {
+        // The title is centred on the lower panel; keep its longer line on the page.
+        let longest = contrast_title.lines().map(|l| text_metrics(l, axis_title_pt, typography).width_pt).fold(0.0_f64, f64::max);
+        let room = 2.0 * (scene.height_pt - 2.0 - (eff_rect.y + 0.5 * eff_rect.height));
+        if longest > room && room > 0.0 {
+            bot_graph.spec.figure_style.type_roles.axis_title_pt = Some((axis_title_pt * room / longest).max(7.0));
+        }
+    }
     bot_graph.spec.y_axis.title = contrast_title;
     bot_graph.spec.y_axis.segments = vec![AxisSegment::default()];
     if bot_graph.spec.x_axis.title == "X" {

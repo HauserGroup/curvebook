@@ -20,9 +20,9 @@ impl Dir {
 }
 
 /// A figure plus the axis that is windowed in the test.
-struct Figure {
-    name: &'static str,
-    build: fn(&mut Session, &Data),
+pub(super) struct Figure {
+    pub name: &'static str,
+    pub build: fn(&mut Session, &Data),
     /// Axis spec key that is changed, and the direction it has on the page.
     key: Dir,
     page: Dir,
@@ -54,7 +54,7 @@ impl Lcg {
     }
 }
 
-fn positive_data() -> Vec<Data> {
+pub(super) fn positive_data() -> Vec<Data> {
     let mut out = vec![Data {
         name: String::from("means 5, 50, 6, 80"),
         groups: vec![
@@ -196,7 +196,7 @@ fn threshold_fig(s: &mut Session, d: &Data) {
     graph(s, "g", "d", None, Some("xy.scatter"));
 }
 
-const FIGURES: &[Figure] = &[
+pub(super) const FIGURES: &[Figure] = &[
     Figure { name: "xy line with SD", build: |s, d| xy_fig(s, d, "sd"), key: Dir::Y, page: Dir::Y, swarm: true },
     Figure { name: "xy line with range", build: |s, d| xy_fig(s, d, "range"), key: Dir::Y, page: Dir::Y, swarm: true },
     Figure { name: "xy line with SD, X window", build: |s, d| xy_fig(s, d, "sd"), key: Dir::X, page: Dir::X, swarm: true },
@@ -268,7 +268,7 @@ const FIGURES: &[Figure] = &[
 ];
 
 /// Figures whose value axis has a fixed natural range, so they get their own windows.
-const POSITIVE_ONLY: &[Figure] = &[
+pub(super) const POSITIVE_ONLY: &[Figure] = &[
     Figure { name: "survival, time window", build: survival_fig, key: Dir::X, page: Dir::X, swarm: false },
     Figure { name: "survival, percent window", build: survival_fig, key: Dir::Y, page: Dir::Y, swarm: false },
     Figure { name: "histogram bars, X window", build: |s, d| hist_fig(s, d, "hist.bars", false), key: Dir::X, page: Dir::X, swarm: false },
@@ -681,6 +681,26 @@ fn a_window_on_a_log_axis_only_crops_the_figure() {
         [Window::log(&[(1.0, 100.0)]), Window::log(&[(10.0, 1000.0)]), Window::log(&[(0.1, 20.0)]), Window::log(&[(1.0, 10.0), (30.0, 300.0)])];
     sweep(&mut r, FIGURES, &positive_data(), &wide, &windows);
     r.finish("log windows", &[]);
+}
+
+#[test]
+fn a_window_on_any_other_scale_only_crops_the_figure() {
+    let mut r = Report::default();
+    for scale in [Scale::Log2, Scale::Ln] {
+        let windows = [&[(1.0, 100.0)][..], &[(10.0, 1000.0)], &[(1.0, 10.0), (30.0, 300.0)]].map(|w| Window::on(scale, w));
+        sweep(&mut r, FIGURES, &positive_data()[..2], &Window::on(scale, &[(0.1, 1000.0)]), &windows);
+    }
+    for scale in [Scale::Symlog, Scale::Asinh] {
+        let windows = [&[(-100.0, -20.0)][..], &[(-50.0, 50.0)], &[(-120.0, -40.0), (10.0, 100.0)]].map(|w| Window::on(scale, w));
+        sweep(&mut r, FIGURES, &signed_data()[..2], &Window::on(scale, &[(-120.0, 120.0)]), &windows);
+    }
+    // 1/x squeezes large values together, so its wide axis starts at 4 and not at 1: the crop must not
+    // magnify the wide figure more than the comparison can resolve.
+    for (scale, lo) in [(Scale::Logit, 1.0), (Scale::Reciprocal, 4.0)] {
+        let windows = [&[(10.0, 60.0)][..], &[(20.0, 99.5)], &[(lo, 20.0), (40.0, 99.5)]].map(|w| Window::on(scale, w));
+        sweep(&mut r, FIGURES, &positive_data()[..2], &Window::on(scale, &[(lo, 99.5)]), &windows);
+    }
+    r.finish("other scales", &[]);
 }
 
 #[test]

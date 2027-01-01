@@ -20,10 +20,11 @@ use super::scatter_common::{
 };
 use super::{find_matching_result_where_checked, has_blocked_matching_result, resolve_source_data_sheet_checked, result_cell_num};
 use crate::markers::emit_marker;
+use crate::scales::label_layout::{LabelRepelConfig, RepelLabelInput, place_repelled_labels};
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, Path2D, PlottedPointMeta, PointPt, PositionedText, ScenePrimitive, SourceCellId, TextAnchor,
 };
-use crate::survival_cat::{PlotMarginConfig, solid_stroke};
+use crate::survival_cat::{PlotMarginConfig, solid_stroke, text_metrics};
 use crate::xy::format_point_value;
 
 struct BiplotScore {
@@ -497,7 +498,19 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
     }
     warn_hidden_marks(scene, hidden_scores, "point");
     scene.record_scatter_layer_if_dense(&graph.spec, "pca-scores", scatter_start, emitted_count, r, Some(r));
+    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let mut spread_labels: Vec<SpreadLabel> = Vec::new();
     for (px, py, label) in pending_obs_labels {
+        if !legacy_v1 {
+            spread_labels.push(SpreadLabel {
+                anchor_pt: PointPt::new(px, py),
+                text: label.to_owned(),
+                font_size_pt: style.pca_obs_label_pt,
+                color: Rgba8::rgb(70, 76, 86),
+                priority: 0.0,
+            });
+            continue;
+        }
         let lbl_w = curvebook_text::measure_text_pt_with_typography(&RichText::plain(label), style.pca_obs_label_pt, typography, None).width_pt;
         let (lbl_x, anchor) = if px + 4.0 + lbl_w <= max_x {
             ((px + 4.0).max(min_x), TextAnchor::Start)
@@ -541,6 +554,16 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
             let len = dx.hypot(dy);
             if len > 2.0 {
                 crate::scales::draw_arrow(&mut scene.primitives, origin, tip, arrow_color, style.arrow_pt, LineDashStyle::Solid, Some(r));
+                if !legacy_v1 {
+                    spread_labels.push(SpreadLabel {
+                        anchor_pt: tip,
+                        text: load.label.clone(),
+                        font_size_pt: style.pca_loading_label_pt,
+                        color: arrow_color,
+                        priority: 1.0,
+                    });
+                    continue;
+                }
                 let ux = dx / len;
                 let uy = dy / len;
                 let lbl_w =
@@ -593,6 +616,7 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
     }
 
     warn_hidden_marks(scene, cut_loadings, "loading arrow with its tip or origin");
+    emit_spread_labels(scene, &spread_labels, &style, typography);
 
     // 4. Compact group legend when categorical groups colored the score points.
     if !data.group_names.is_empty() && graph.spec.legend.visible {
@@ -631,6 +655,54 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
     }
 
     Ok(())
+}
+
+/// A score or loading label, before its place beside its point or arrow tip is chosen.
+struct SpreadLabel {
+    anchor_pt: PointPt,
+    text: String,
+    font_size_pt: f64,
+    color: Rgba8,
+    priority: f64,
+}
+
+/// Draw score and loading labels side by side instead of over each other or over the points.
+fn emit_spread_labels(
+    scene: &mut ChartScene,
+    labels: &[SpreadLabel],
+    style: &crate::ResolvedFigureStyle,
+    typography: &curvebook_text::ExportTypography,
+) {
+    let inputs: Vec<RepelLabelInput> = labels
+        .iter()
+        .map(|l| {
+            let m = text_metrics(&l.text, l.font_size_pt, typography);
+            RepelLabelInput { anchor_pt: l.anchor_pt, width_pt: m.width_pt + 2.0, height_pt: m.height_pt().max(8.5), priority: l.priority }
+        })
+        .collect();
+    let obstacles: Vec<PointPt> = labels.iter().map(|l| l.anchor_pt).collect();
+    let cfg = LabelRepelConfig { padding_pt: style.spacing_xs_pt, leader_min_dist_pt: style.spacing_md_pt, ..LabelRepelConfig::default() };
+    let placements = place_repelled_labels(scene.plot_rect_pt, &inputs, &obstacles, cfg);
+    for ((l, input), placement) in labels.iter().zip(&inputs).zip(placements) {
+        // A label wider than the plot area may use the margin, but not leave the page.
+        let x = placement.text_anchor_pt.x.min(scene.width_pt - input.width_pt).max(2.0);
+        if let Some(end_pt) = placement.leader_end_pt {
+            scene.primitives.push(ScenePrimitive::Path {
+                path: Path2D::line(l.anchor_pt, end_pt),
+                fill: None,
+                stroke: Some(solid_stroke(l.color.with_alpha(175), style.leader_pt, LineDashStyle::Solid)),
+                clip: Some(scene.plot_rect_pt),
+            });
+        }
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: RichText::plain(l.text.clone()),
+            anchor_pt: PointPt::new(x, placement.text_anchor_pt.y),
+            anchor: TextAnchor::Start,
+            font_size_pt: l.font_size_pt,
+            rotation_deg: 0.0,
+            color: l.color,
+        }));
+    }
 }
 
 fn categorical_cell_label(cell: &Cell) -> Option<String> {

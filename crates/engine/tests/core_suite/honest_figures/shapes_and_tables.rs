@@ -62,6 +62,65 @@ fn whiskers_start_at_the_box_and_end_at_a_measured_value() {
     r.finish("whiskers", &[]);
 }
 
+/// Width of the filled outline around `v`, as a share of the plot width, for each of `n` groups.
+fn widths(sc: &ChartScene, w: &Window, v: f64, n: usize) -> Vec<f64> {
+    let p = sc.plot_rect_pt;
+    let y = p.y + p.height - w.pos(v, p.height).unwrap();
+    let areas: Vec<Shape> = data_shapes(sc).into_iter().filter(|x| x.filled && !is_glyph(x)).collect();
+    let steps = 600;
+    (0..n)
+        .map(|g| {
+            let inside = |i: &i32| {
+                let x = p.x + p.width * (g as f64 + f64::from(*i) / f64::from(steps)) / n as f64;
+                areas.iter().any(|a| a.contains(PointPt { x, y }))
+            };
+            (0..steps).filter(inside).count() as f64 / f64::from(steps)
+        })
+        .collect()
+}
+
+#[test]
+fn a_violin_keeps_its_width_when_the_axis_is_cropped() {
+    let mut r = Report::default();
+    // One group has its widest place off every window, one is centred, one has two peaks.
+    let groups = [
+        some(&[5.0, 5.5, 6.0, 5.0, 4.5, 30.0, 45.0]),
+        some(&[40.0, 45.0, 50.0, 55.0, 60.0, 30.0, 70.0]),
+        some(&[8.0, 9.0, 10.0, 11.0, 80.0, 81.0, 50.0]),
+    ];
+    for option in ["col.violin", "col.raincloud"] {
+        let mut s = Session::new();
+        column_table(&mut s, "d", &groups);
+        graph(&mut s, "g", "d", None, Some(option));
+        let mut draw = |w: &Window| {
+            axes(&mut s, "g", json!({ "y_axis": w.json() }));
+            scene(&s, "g")
+        };
+        let wide = Window::lin(&[(-20.0, 120.0)]);
+        let base = draw(&wide);
+        for w in
+            [Window::lin(&[(20.0, 100.0)]), Window::lin(&[(0.0, 40.0)]), Window::lin(&[(35.0, 65.0)]), Window::lin(&[(20.0, 45.0), (55.0, 100.0)])]
+        {
+            let sc = draw(&w);
+            r.cases += 1;
+            for v in [3.0, 9.0, 24.0, 31.0, 38.0, 44.0, 57.0, 63.0, 79.0].into_iter().filter(|v| w.shows(*v)) {
+                let (a, b) = (widths(&base, &wide, v, groups.len()), widths(&sc, &w, v, groups.len()));
+                for (g, (a, b)) in a.iter().zip(&b).enumerate() {
+                    if (a - b).abs() > 0.03 {
+                        let case = format!("{option} {:?}", w.segs);
+                        r.push(
+                            "WIDTH_CHANGED",
+                            case,
+                            format!("group {g} at {v} takes {:.0} % of its slot, but {:.0} % on the wide axis", 100.0 * b, 100.0 * a),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    r.finish("violin widths", &[]);
+}
+
 #[test]
 fn a_cumulative_curve_counts_the_values_up_to_each_x() {
     let mut r = Report::default();

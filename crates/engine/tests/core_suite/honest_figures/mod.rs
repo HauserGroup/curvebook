@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-#![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 //! Generator-driven `honest-figures` class guard: every plotted mark, axis tick, legend entry and
 //! omission warning reflects the data and the axis limits.
 //!
@@ -8,10 +8,11 @@
 //! worktrees (`2b4a344b1`, `ce0a6c415`). Expected positions come from the numbers that were typed
 //! into the table and from the axis limits that were asked for, never from the chart code.
 
-pub mod axis_window;
+mod axis_window;
 mod labels_and_legends;
 mod layouts;
 mod other_families;
+mod readability;
 mod shapes_and_tables;
 
 use std::collections::BTreeMap;
@@ -60,11 +61,11 @@ impl Report {
         let mut msg = String::new();
         for (rule, items) in &by_rule {
             msg.push_str(&format!("\n[{rule}] {} violation(s)\n", items.len()));
-            for item in items.iter().take(400) {
+            for item in items.iter().take(40) {
                 msg.push_str(&format!("  - {item}\n"));
             }
-            if items.len() > 400 {
-                msg.push_str(&format!("  ... and {} more\n", items.len() - 400));
+            if items.len() > 40 {
+                msg.push_str(&format!("  ... and {} more\n", items.len() - 40));
             }
         }
         for (e, n) in expected.iter().zip(&seen) {
@@ -192,19 +193,52 @@ pub fn layout_scene(s: &Session, id: &str) -> ChartScene {
 pub enum Scale {
     Linear,
     Log10,
+    Log2,
+    Ln,
+    /// Log-odds of a percentage.
+    Logit,
+    Reciprocal,
+    /// Linear below 1, decades above, both signs.
+    Symlog,
+    /// Inverse hyperbolic sine with scale 5.
+    Asinh,
 }
 
 impl Scale {
-    pub const fn name(self) -> &'static str {
+    pub fn json(self) -> Value {
         match self {
-            Self::Linear => "Linear",
-            Self::Log10 => "Log10",
+            Self::Linear => json!("Linear"),
+            Self::Log10 => json!("Log10"),
+            Self::Log2 => json!("Log2"),
+            Self::Ln => json!("Ln"),
+            Self::Logit => json!({ "Logit": "Percent" }),
+            Self::Reciprocal => json!("Reciprocal"),
+            Self::Symlog => json!({ "Symlog10": { "linthresh": 1.0 } }),
+            Self::Asinh => json!({ "Asinh": { "scale": 5.0 } }),
         }
     }
     pub fn g(self, v: f64) -> f64 {
         match self {
             Self::Linear => v,
             Self::Log10 => v.log10(),
+            Self::Log2 => v.log2(),
+            Self::Ln => v.ln(),
+            Self::Logit => (v / (100.0 - v)).ln(),
+            Self::Reciprocal => 1.0 / v,
+            Self::Symlog => v.signum() * (1.0 + v.abs()).log10(),
+            Self::Asinh => (v / 5.0).asinh(),
+        }
+    }
+    fn inverse(self, u: f64) -> f64 {
+        match self {
+            Self::Linear => u,
+            Self::Log10 => 10_f64.powf(u),
+            Self::Log2 => u.exp2(),
+            Self::Ln => u.exp(),
+            Self::Logit => 100.0 / (1.0 + (-u).exp()),
+            Self::Reciprocal => 1.0 / u,
+            Self::Symlog => u.signum() * (10_f64.powf(u.abs()) - 1.0),
+            Self::Asinh => 5.0 * u.sinh(),
         }
     }
 }
@@ -222,13 +256,16 @@ impl Window {
     pub fn lin(segs: &[(f64, f64)]) -> Self {
         Self { scale: Scale::Linear, segs: segs.to_vec() }
     }
+    pub fn on(scale: Scale, segs: &[(f64, f64)]) -> Self {
+        Self { scale, segs: segs.to_vec() }
+    }
     pub fn log(segs: &[(f64, f64)]) -> Self {
         Self { scale: Scale::Log10, segs: segs.to_vec() }
     }
 
     pub fn json(&self) -> Value {
         let segs: Vec<Value> =
-            self.segs.iter().map(|(lo, hi)| json!({ "min": lo, "max": hi, "scale": self.scale.name(), "length_share": 1.0 })).collect();
+            self.segs.iter().map(|(lo, hi)| json!({ "min": lo, "max": hi, "scale": self.scale.json(), "length_share": 1.0 })).collect();
         json!({ "segments": segs, "gap_width_pt": GAP_PT })
     }
 
@@ -240,7 +277,7 @@ impl Window {
         self.segs.iter().enumerate().find_map(|(i, &(lo, hi))| {
             let (a, b, u) = (self.scale.g(lo), self.scale.g(hi), self.scale.g(v));
             let tol = 1e-9 * (b - a).abs();
-            (u >= a - tol && u <= b + tol).then(|| (i as f64) * (seg_len + gap) + (u - a) / (b - a) * seg_len)
+            (u >= a.min(b) - tol && u <= a.max(b) + tol).then(|| (i as f64) * (seg_len + gap) + (u - a) / (b - a) * seg_len)
         })
     }
 
@@ -252,20 +289,14 @@ impl Window {
         self.segs.iter().enumerate().find_map(|(i, &(lo, hi))| {
             let t = (d - (i as f64) * (seg_len + gap)) / seg_len;
             let (a, b) = (self.scale.g(lo), self.scale.g(hi));
-            (-1e-9..=1.0 + 1e-9).contains(&t).then(|| {
-                let u = a + t * (b - a);
-                match self.scale {
-                    Scale::Linear => u,
-                    Scale::Log10 => 10_f64.powf(u),
-                }
-            })
+            (-1e-9..=1.0 + 1e-9).contains(&t).then(|| self.scale.inverse(a + t * (b - a)))
         })
     }
 
     /// Largest share of the axis length that one unit takes.
     pub fn density(&self) -> f64 {
         let n = self.segs.len() as f64;
-        self.segs.iter().map(|&(lo, hi)| 1.0 / (n * (self.scale.g(hi) - self.scale.g(lo)))).fold(0.0, f64::max)
+        self.segs.iter().map(|&(lo, hi)| 1.0 / (n * (self.scale.g(hi) - self.scale.g(lo)).abs())).fold(0.0, f64::max)
     }
 
     pub fn shows(&self, v: f64) -> bool {
@@ -407,7 +438,8 @@ pub fn shapes(scene: &ChartScene) -> Vec<Shape> {
                     closed,
                     clip,
                     filled: fill.as_ref().is_some_and(|f| f.color.a > 0),
-                    stroked: stroke.as_ref().is_some_and(|st| st.width_pt > 0.0 && st.color.a > 0),
+                    // Faint lines of 0.5 pt lead from a label to its point; they show no data.
+                    stroked: stroke.as_ref().is_some_and(|st| st.width_pt > 0.0 && st.color.a > 0 && (st.width_pt, st.color.a) != (0.5, 175)),
                     dashed: stroke.as_ref().is_some_and(|st| st.dash != curvebook_palette::LineDashStyle::Solid),
                 });
             }

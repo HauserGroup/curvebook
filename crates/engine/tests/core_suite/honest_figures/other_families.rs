@@ -4,9 +4,9 @@
 use super::axis_window::{Allowed, Dir, Lcg, compare};
 use super::*;
 
-struct Family {
-    name: &'static str,
-    build: fn(&mut Session),
+pub(super) struct Family {
+    pub name: &'static str,
+    pub build: fn(&mut Session),
     /// Axis spec keys that are windowed, each with its direction on the page.
     axes: &'static [(&'static str, Dir)],
 }
@@ -83,7 +83,7 @@ fn regression(s: &mut Session, option: &str) {
     diagnostic(s, option, json!({ "kind": "linear_glm", "response_column": 2, "predictor_columns": [0, 1], "emit_influence_diagnostics": true }));
 }
 
-const FAMILIES: &[Family] = &[
+pub(super) const FAMILIES: &[Family] = &[
     Family {
         name: "xy with area fill",
         build: |s| {

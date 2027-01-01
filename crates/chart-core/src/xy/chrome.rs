@@ -599,6 +599,14 @@ struct XTickAxisCtx<'a> {
     typography: &'a ExportTypography,
 }
 
+/// Smallest `k` for which every `k`-th label clears the one before it (`F3.5`). Each label is given
+/// as its centre and half its length along the axis. An interval the user typed is not thinned.
+fn clear_label_stride(labels: &[(f64, f64)], gap_pt: f64) -> usize {
+    (1..labels.len())
+        .find(|&k| labels.iter().step_by(k).zip(labels.iter().step_by(k).skip(1)).all(|(a, b)| (b.0 - a.0).abs() >= a.1 + b.1 + gap_pt))
+        .unwrap_or(labels.len().max(1))
+}
+
 fn emit_x_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWarning>, ctx: &XTickAxisCtx<'_>) -> (Vec<f64>, f64) {
     let XTickAxisCtx { plot_rect, canvas_size, spine_y, axis, categorical_ticks, policy, style, typography } = *ctx;
     let tick_stroke = StrokePaint::solid(Rgba8::BLACK, axis.stroke_width_pt.max(0.75));
@@ -673,7 +681,13 @@ fn emit_x_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
                 }
             }
         }
-        for (_, x_pt, rich) in majors {
+        let stride = if legacy_v1 || seg.major_tick_interval.is_some() || axis.tick_angle_deg != 0.0 {
+            1
+        } else {
+            let half_w = |rich: &RichText| 0.5 * curvebook_text::measure_text_pt_with_typography(rich, style.tick_pt, typography, None).width_pt;
+            clear_label_stride(&majors.iter().map(|(_, x_pt, rich)| (*x_pt, half_w(rich))).collect::<Vec<_>>(), 1.0)
+        };
+        for (i, (_, x_pt, rich)) in majors.into_iter().enumerate() {
             major_pts.push(x_pt);
             if let Some((o0, o1)) = major_span {
                 primitives.push(ScenePrimitive::Path {
@@ -683,7 +697,7 @@ fn emit_x_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
                     clip: None,
                 });
             }
-            if axis.show_tick_labels {
+            if axis.show_tick_labels && i % stride == 0 {
                 let anchor = if num_rotated { TextAnchor::End } else { TextAnchor::Middle };
                 let (_, right_ext, drop_ext) =
                     crate::cartesian::x_tick_extents_pt(&rich, style.tick_pt, axis.tick_angle_deg, anchor, num_y_off, typography);
@@ -800,7 +814,14 @@ fn emit_y_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
                 }
             }
         }
-        for (_, y_pt, rich) in majors {
+        let stride = if legacy_v1 || seg.major_tick_interval.is_some() || axis.tick_angle_deg != 0.0 {
+            1
+        } else {
+            // Digits are about 0.72 em tall.
+            let half_h = 0.36 * ctx.style.tick_pt;
+            clear_label_stride(&majors.iter().map(|(_, y_pt, _)| (*y_pt, half_h)).collect::<Vec<_>>(), 1.0)
+        };
+        for (i, (_, y_pt, rich)) in majors.into_iter().enumerate() {
             major_pts.push(y_pt);
             if let Some((o0, o1)) = major_span {
                 primitives.push(ScenePrimitive::Path {
@@ -810,7 +831,7 @@ fn emit_y_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
                     clip: None,
                 });
             }
-            if axis.show_tick_labels {
+            if axis.show_tick_labels && i % stride == 0 {
                 primitives.push(ScenePrimitive::Text(PositionedText {
                     rich,
                     anchor_pt: PointPt::new(spine_x + dir * 6.5, y_pt + 3.0),

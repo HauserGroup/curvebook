@@ -134,13 +134,19 @@ pub(in crate::multivariate_layout) fn compile_gap_statistic_plot(
             ((x_opt_pt + 4.0).min(r.right() - 28.0), TextAnchor::Start)
         };
         let style = crate::resolve_figure_style(doc, &graph.spec);
+        let paper = scene.background.unwrap_or(Rgba8::WHITE);
+        let label_color = if matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1) {
+            accent
+        } else {
+            accent.closest_passing_contrast(paper, 4.5).unwrap_or(Rgba8::BLACK)
+        };
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: RichText::plain(k_text),
             anchor_pt: PointPt::new(lbl_x, r.y + 11.0),
             anchor,
             font_size_pt: style.threshold_label_pt,
             rotation_deg: 0.0,
-            color: accent,
+            color: label_color,
         }));
     }
 

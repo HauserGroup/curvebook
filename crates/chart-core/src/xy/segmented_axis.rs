@@ -400,11 +400,18 @@ pub(crate) fn configure_plot_rect_for_y_ticks(
     let right = right_base.min(max_right);
     let top = top_base.min(h * 0.42);
     let max_x_axis_frac = if extra_bottom_pt > 0.0 || rot_extra > 0.0 { 0.52 } else { 0.30 };
+    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let max_x_axis_h = if extra_bottom_pt > 0.0 && !legacy_v1 {
+        // Slanted names may take all but the smallest plot area before they are cut off.
+        (h * max_x_axis_frac).max(h - top - 40.0)
+    } else {
+        h * max_x_axis_frac
+    };
     let mut bottom = if bottom_legend_h > 0.0 {
-        let max_bottom = (h - top - 40.0).max(x_axis_h.min(h * max_x_axis_frac));
+        let max_bottom = (h - top - 40.0).max(x_axis_h.min(max_x_axis_h));
         (x_axis_h + bottom_legend_h).min(max_bottom)
     } else {
-        x_axis_h.min(h * max_x_axis_frac)
+        x_axis_h.min(max_x_axis_h)
     };
     if suppress_bottom_protrusion && bottom_legend_h <= 0.0 {
         bottom = (style.tick_length_pt + 4.0).min(h * max_x_axis_frac);

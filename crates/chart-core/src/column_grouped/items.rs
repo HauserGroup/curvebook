@@ -1242,7 +1242,10 @@ pub(super) fn build_kde_profile<'a>(
         None
     };
 
-    if let Some(curve) = curvebook_stats::bootstrap::gaussian_kde_profile_sorted(sorted, KDE_SAMPLES, clip_to_observed, domain_clamp) {
+    if let Some(mut curve) = curvebook_stats::bootstrap::gaussian_kde_profile_sorted(sorted, KDE_SAMPLES, clip_to_observed, domain_clamp) {
+        if let Some(clamp) = domain_clamp {
+            keep_width_of_whole_profile(&mut curve.points, sorted, clip_to_observed, clamp);
+        }
         return (std::borrow::Cow::Owned(curve.points), unclipped_bounds);
     }
     // Fallback band when observations are constant within the clamped domain.
@@ -1258,6 +1261,20 @@ pub(super) fn build_kde_profile<'a>(
     }
     let fallback = (0..KDE_SAMPLES).map(|i| (lo + (hi - lo) * ((i as f64) / ((KDE_SAMPLES - 1) as f64)), 0.2)).collect();
     (std::borrow::Cow::Owned(fallback), unclipped_bounds)
+}
+
+/// The profile of the visible part has width 1 at its own widest place. When the widest place of the
+/// whole distribution is off the axis, scale it back so that a cropped violin is not drawn wider.
+fn keep_width_of_whole_profile(visible: &mut [(f64, f64)], sorted: &[f64], clip_to_observed: bool, (lo, hi): (f64, f64)) {
+    let Some(whole) = curvebook_stats::bootstrap::gaussian_kde_profile_sorted(sorted, KDE_SAMPLES, clip_to_observed, None) else { return };
+    let widest = |points: &[(f64, f64)]| points.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|p| p.0);
+    let (Some(peak), Some(visible_peak)) = (widest(&whole.points), widest(visible)) else { return };
+    if peak < lo || peak > hi {
+        let scale = interpolate_profile_width(&whole.points, visible_peak);
+        for point in visible {
+            point.1 *= scale;
+        }
+    }
 }
 
 fn interpolate_profile_width(profile: &[(f64, f64)], target_y: f64) -> f64 {

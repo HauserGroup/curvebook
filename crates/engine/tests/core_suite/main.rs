@@ -27,6 +27,7 @@ mod frequency_histogram_engine;
 mod graph_and_layout;
 mod graph_defaults;
 mod group_references;
+mod honest_figures;
 mod import_fidelity_guard;
 mod import_xlsx_plate_and_warnings;
 mod metamorphic_coherence;
