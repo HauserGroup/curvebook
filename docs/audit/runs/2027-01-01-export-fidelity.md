@@ -1,7 +1,7 @@
 # 2027-01-01 · export-fidelity
 
-**Now:** step 3 of 6, proving the guard on old code · updated 18:28:18 CET · deadline 22:08:12 CET  
-**So far:** baseline 00356144e · 2 found, 0 fixed  
+**Now:** step 4 of 6, fixing F1 and F2 · updated 18:29:23 CET · deadline 22:08:12 CET  
+**So far:** guard proven on 12 of 19 known bugs · 2 found, 0 fixed  
 **Decisions for you:** none
 
 ## Log
@@ -24,6 +24,11 @@
 
 - 18:28:04 All three proof builds reached the guard and failed with E0603 before tests could run. Exposed the existing TIFF test helper in the historical checkouts and restarted each proof.
 - 18:28:18 Step 2 complete. The engine guard covers generated dimensions, exclusions, headers, IDs, footnotes, values, warning codes and stroke behavior. The desktop crop preflight check is building.
+
+- 18:29:00 Historical command for all three worktrees: `cargo test --offline --locked -p curvebook-engine --test core_suite export_fidelity_ -- --skip publication_crop --skip delimited_lossy --nocapture`. On a24226ba8: `0 passed; 12 failed; finished in 0.31s`. CB-1470 caught: `strict export refused ... imported_result_provenance` for current imported data. Other overlapping failures count only at their designated revisions.
+- 18:29:11 On 2b4a344b1: `1 passed; 11 failed; finished in 7.19s`. CB-1688 dropped Qualification 0. CB-1694 returned no pending warning. CB-1770 reopened excluded control as active control*. CB-1771 lost digits of 12345.625. CB-1779 recorded 11811 instead of 3543 pixels/metre. CB-1781 reported no EMF stroke alpha warning. CB-1783 omitted the PDF miter limit.
+- 18:29:17 On ce0a6c415: `7 passed; 5 failed; finished in 6.70s`. CB-2023 created four groups for two series. CB-2024 split a 1 pt stroke across two pixels at 128/255. CB-2026 erased an entire hairline column. CB-2027 repeated the background ID. The extra portrait-DPI failure is fixture orientation; the old layout defaults to landscape.
+- 18:29:23 Step 3 complete, 12/19 caught. CB-1471 and CB-1780 lack a historical font-layout probe. CB-1473, CB-1757, CB-1758, CB-1761 and CB-1762 are deliberately outside the scoped legacy interchange sweep. Class will be partial. Draft PR deferred until the local quick gate under AGENTS.md. Started step 4.
 
 ## Findings
 
