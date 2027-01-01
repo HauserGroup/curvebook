@@ -402,3 +402,222 @@ fn extreme_tail_max_studentized_range_isf_and_large_r_cdf() {
         assert!(p_big_sep < p_i32_sep, "p_big_sep={p_big_sep:e} should be < p_i32_sep={p_i32_sep:e}");
     }
 }
+
+// Error-free double-double arithmetic (Knuth TwoSum + FMA TwoProd) for an independent ~31-digit
+// direct `sum_{k=0}^N c_k T_k(x)` reference oracle in `eval_chebyshev_clenshaw` tests.
+#[derive(Clone, Copy)]
+struct Dd(f64, f64);
+
+fn dd_two_sum(a: f64, b: f64) -> Dd {
+    let s = a + b;
+    let bb = s - a;
+    let e = (a - (s - bb)) + (b - bb);
+    Dd(s, e)
+}
+
+fn dd_quick_two_sum(a: f64, b: f64) -> Dd {
+    let s = a + b;
+    let e = b - (s - a);
+    Dd(s, e)
+}
+
+fn dd_add(a: Dd, b: Dd) -> Dd {
+    let s = dd_two_sum(a.0, b.0);
+    let t = dd_two_sum(a.1, b.1);
+    let c = dd_quick_two_sum(s.0, s.1 + t.0);
+    dd_quick_two_sum(c.0, c.1 + t.1)
+}
+
+fn dd_sub(a: Dd, b: Dd) -> Dd {
+    dd_add(a, Dd(-b.0, -b.1))
+}
+
+fn dd_mul(a: Dd, b: Dd) -> Dd {
+    let p = a.0 * b.0;
+    let e = a.0.mul_add(b.0, -p);
+    let c = a.0.mul_add(b.1, a.1 * b.0);
+    dd_quick_two_sum(p, e + c)
+}
+
+fn direct_chebyshev_sum_dd(x: f64, coeffs: &[f64; super::CHEB_POINTS]) -> f64 {
+    let [c0, rest @ ..] = coeffs;
+    let mut sum = Dd(*c0, 0.0);
+    let x_dd = Dd(x, 0.0);
+    let two_x = Dd(2.0 * x, 0.0);
+    let mut t_prev2 = Dd(1.0, 0.0);
+    let mut t_prev1 = x_dd;
+    for (idx, &ck) in rest.iter().enumerate() {
+        let tk = if idx == 0 {
+            t_prev1
+        } else {
+            let next = dd_sub(dd_mul(two_x, t_prev1), t_prev2);
+            t_prev2 = t_prev1;
+            t_prev1 = next;
+            next
+        };
+        sum = dd_add(sum, dd_mul(Dd(ck, 0.0), tk));
+    }
+    sum.0 + sum.1
+}
+
+fn standard_clenshaw_naive(x: f64, coeffs: &[f64; super::CHEB_POINTS]) -> f64 {
+    let [c0, rest @ ..] = coeffs;
+    let two_x = 2.0 * x;
+    let mut b1 = 0.0_f64;
+    let mut b2 = 0.0_f64;
+    for &ck in rest.iter().rev() {
+        let b0 = two_x * b1 - b2 + ck;
+        b2 = b1;
+        b1 = b0;
+    }
+    x * b1 - b2 + *c0
+}
+
+#[test]
+fn modified_clenshaw_matches_direct_chebyshev_across_branches_seams_and_sign_patterns() {
+    use super::{CHEB_POINTS, GaussianRangeTable, PanelKind, eval_chebyshev_clenshaw};
+
+    let xs: &[f64] = &[-1.0, -1.0 + 1e-13, -0.75, -0.5 - 1e-15, -0.5, -0.5 + 1e-15, 0.0, 0.5 - 1e-15, 0.5, 0.5 + 1e-15, 0.75, 1.0 - 1e-13, 1.0];
+
+    // (1) Every single Chebyshev basis polynomial T_m(x), m = 0..=16, verifies every slot and sign.
+    for m in 0..CHEB_POINTS {
+        let mut basis = [0.0_f64; CHEB_POINTS];
+        if let Some(slot) = basis.get_mut(m) {
+            *slot = 1.0;
+        }
+        for &x in xs {
+            let got = eval_chebyshev_clenshaw(x, &basis);
+            let exact = direct_chebyshev_sum_dd(x, &basis);
+            let tol = 32.0 * f64::EPSILON;
+            assert!((got - exact).abs() <= tol, "basis T_{m}({x}): got={got:.17e} vs exact={exact:.17e}");
+            if x == 1.0 {
+                assert_eq!(got, 1.0, "T_{m}(+1) must be exact 1.0");
+            } else if x == -1.0 {
+                let expected = if m % 2 == 0 { 1.0 } else { -1.0 };
+                assert_eq!(got, expected, "T_{m}(-1) must be exact {expected}");
+            }
+        }
+    }
+
+    // (2) Positive (constant-sign), alternating, and mixed-sign Chebyshev series, plus a real
+    //     panel from GaussianRangeTable.
+    let mut positive_decay = [0.0_f64; CHEB_POINTS];
+    let mut positive_const = [1.0_f64; CHEB_POINTS];
+    let mut alternating_decay = [0.0_f64; CHEB_POINTS];
+    let mut alternating_const = [0.0_f64; CHEB_POINTS];
+    let mut mixed_sign = [0.0_f64; CHEB_POINTS];
+    for k in 0..CHEB_POINTS {
+        let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
+        let kf = k as f64;
+        if let Some(slot) = positive_decay.get_mut(k) {
+            *slot = 1.0 / (1.0 + kf);
+        }
+        if let Some(slot) = positive_const.get_mut(k) {
+            *slot = 1.0;
+        }
+        if let Some(slot) = alternating_decay.get_mut(k) {
+            *slot = sign / (1.0 + kf);
+        }
+        if let Some(slot) = alternating_const.get_mut(k) {
+            *slot = sign;
+        }
+        if let Some(slot) = mixed_sign.get_mut(k) {
+            *slot = (1.3 * kf + 0.2).cos() / (1.0 + 0.25 * kf * kf);
+        }
+    }
+
+    let mut tbl = GaussianRangeTable::new(10);
+    tbl.ensure_up_to(12.0);
+    let real_panel_coeffs = tbl
+        .panels
+        .iter()
+        .find_map(|p| match p.kind {
+            PanelKind::Chebyshev { coeffs, .. } => Some(coeffs),
+            PanelKind::ExactFallback => None,
+        })
+        .expect("expected at least one Chebyshev panel for c=10");
+
+    let series_suite: &[(&str, [f64; CHEB_POINTS])] = &[
+        ("positive_decay", positive_decay),
+        ("positive_const", positive_const),
+        ("alternating_decay", alternating_decay),
+        ("alternating_const", alternating_const),
+        ("mixed_sign", mixed_sign),
+        ("gaussian_range_c10_panel", real_panel_coeffs),
+    ];
+
+    for (name, coeffs) in series_suite {
+        let l1_norm: f64 = coeffs.iter().map(|c| c.abs()).sum();
+        for &x in xs {
+            let got = eval_chebyshev_clenshaw(x, coeffs);
+            let exact = direct_chebyshev_sum_dd(x, coeffs);
+            let tol = 32.0 * f64::EPSILON * l1_norm.max(1.0);
+            assert!(
+                (got - exact).abs() <= tol,
+                "series={name} x={x}: got={got:.17e} vs exact={exact:.17e} (err={:.3e}, tol={tol:.3e})",
+                (got - exact).abs()
+            );
+        }
+
+        // Exact branch seam continuity across x = -0.5 and x = +0.5.
+        for &seam in &[-0.5_f64, 0.5_f64] {
+            let left = eval_chebyshev_clenshaw(seam - 1e-15, coeffs);
+            let mid = eval_chebyshev_clenshaw(seam, coeffs);
+            let right = eval_chebyshev_clenshaw(seam + 1e-15, coeffs);
+            // Derivative bound |S'_N(x)| <= sum k^2 |c_k| <= N^2 * L1.
+            let max_step = 1e-12 * l1_norm.max(1.0);
+            assert!((left - mid).abs() <= max_step, "series={name} seam={seam}: left={left:.17e} mid={mid:.17e}");
+            assert!((right - mid).abs() <= max_step, "series={name} seam={seam}: right={right:.17e} mid={mid:.17e}");
+        }
+    }
+
+    // (3) Worst-case endpoint rounding suppression (Gil, Segura & Temme 2007, §3.7.1; Oliver 1977):
+    //     alternating series near x = +1 and constant-sign series near x = -1 where standard
+    //     Clenshaw amplifies roundoff by O(N^2) while Reinsch stays near O(1) machine epsilons.
+    let mut alt_stress = [0.0_f64; CHEB_POINTS];
+    let mut pos_stress = [0.0_f64; CHEB_POINTS];
+    for k in 0..CHEB_POINTS {
+        let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
+        let val = 1.0 + 1e-7 * (k as f64);
+        if let Some(slot) = alt_stress.get_mut(k) {
+            *slot = sign * val;
+        }
+        if let Some(slot) = pos_stress.get_mut(k) {
+            *slot = val;
+        }
+    }
+    let x_near_pos1 = 1.0 - 1e-13;
+    let exact_pos1 = direct_chebyshev_sum_dd(x_near_pos1, &alt_stress);
+    let mod_err_pos1 = (eval_chebyshev_clenshaw(x_near_pos1, &alt_stress) - exact_pos1).abs();
+    let std_err_pos1 = (standard_clenshaw_naive(x_near_pos1, &alt_stress) - exact_pos1).abs();
+    assert!(
+        mod_err_pos1 <= 8.0 * f64::EPSILON * exact_pos1.abs().max(1.0) && mod_err_pos1 <= std_err_pos1 + 4.0 * f64::EPSILON,
+        "near +1 alternating stress: modified err={mod_err_pos1:.3e} vs standard err={std_err_pos1:.3e}"
+    );
+
+    let x_near_neg1 = -1.0 + 1e-13;
+    let exact_neg1 = direct_chebyshev_sum_dd(x_near_neg1, &pos_stress);
+    let mod_err_neg1 = (eval_chebyshev_clenshaw(x_near_neg1, &pos_stress) - exact_neg1).abs();
+    let std_err_neg1 = (standard_clenshaw_naive(x_near_neg1, &pos_stress) - exact_neg1).abs();
+    assert!(
+        mod_err_neg1 <= 8.0 * f64::EPSILON * exact_neg1.abs().max(1.0) && mod_err_neg1 <= std_err_neg1 + 4.0 * f64::EPSILON,
+        "near -1 constant-sign stress: modified err={mod_err_neg1:.3e} vs standard err={std_err_neg1:.3e}"
+    );
+
+    // (4) Degenerate edge cases (docs/pitfalls.md #19, #22): zero coeffs, subnormal x, -0.0, NaN.
+    let zeros = [0.0_f64; CHEB_POINTS];
+    for &x in &[-1.0, -0.5, -0.0, 0.0, 5e-324, 0.5, 1.0] {
+        assert_eq!(eval_chebyshev_clenshaw(x, &zeros), 0.0);
+    }
+    assert!(eval_chebyshev_clenshaw(f64::NAN, &mixed_sign).is_nan());
+    let mut nan_coeffs = mixed_sign;
+    if let Some(slot) = nan_coeffs.get_mut(3) {
+        *slot = f64::NAN;
+    }
+    for &x in &[-1.0, -0.75, 0.0, 0.75, 1.0] {
+        assert!(eval_chebyshev_clenshaw(x, &nan_coeffs).is_nan(), "NaN coefficient must propagate at x={x}");
+    }
+    let sub_got = eval_chebyshev_clenshaw(5e-324, &mixed_sign);
+    let sub_exact = direct_chebyshev_sum_dd(5e-324, &mixed_sign);
+    assert!((sub_got - sub_exact).abs() <= 16.0 * f64::EPSILON);
+}

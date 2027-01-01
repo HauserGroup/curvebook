@@ -17,6 +17,11 @@
 //! - Szegő, G. (1975). *Orthogonal Polynomials* (4th ed.). American Mathematical Society.
 //! - Clenshaw, C. W. (1955). A note on the summation of Chebyshev series.
 //!   *Mathematical Tables and Other Aids to Computation*, 9(51), 118–120.
+//! - Gil, A., Segura, J., & Temme, N. M. (2007). *Numerical Methods for Special Functions*.
+//!   SIAM, §3.7.1 Algorithm 3.2 (pp. 78–79).
+//! - Oliver, J. (1977). An error analysis of the modified Clenshaw method for evaluating Chebyshev
+//!   and Fourier series. *Journal of the Institute of Mathematics and Its Applications*, 20(3),
+//!   379–391.
 
 use std::f64::consts::LN_2;
 
@@ -442,8 +447,16 @@ pub fn chebyshev_u(n: u32, x: f64) -> Result<f64, MathError> {
     Ok(normalize_zero(sign * unscale_pow2(u_curr, exp2)))
 }
 
-/// Evaluate a finite Chebyshev series `sum_{k=0}^{m-1} coeffs[k] * T_k(x)` via Clenshaw's
-/// backward recurrence (DLMF §3.11.E2; Clenshaw 1955).
+/// Evaluate a finite Chebyshev series `sum_{k=0}^{m-1} coeffs[k] * T_k(x)` (where `coeffs[0]` is
+/// the full constant term `c_0`, not halved) via Clenshaw's backward recurrence (DLMF §3.11.E2;
+/// Clenshaw 1955) with Reinsch's Modified Clenshaw stabilization near the endpoints `x = ±1`
+/// (Gil, Segura & Temme 2007, §3.7.1 Algorithm 3.2, pp. 78–79; Oliver 1977).
+///
+/// - For `0.5 < x <= 1.0`: accumulates differences `d_r = b_r - b_{r+1}` with exact `t = 2 (x - 1)`
+///   (by Sterbenz's lemma) to suppress endpoint rounding amplification near `x = +1`.
+/// - For `-1.0 <= x < -0.5`: accumulates sums `d_r = b_r + b_{r+1}` with exact `t = 2 (x + 1)` to
+///   suppress endpoint rounding amplification near `x = -1`.
+/// - For `|x| <= 0.5`, `|x| > 1.0`, and `NaN`: uses standard FMA Clenshaw recurrence.
 ///
 /// Propagates `NaN` in `x` or any coefficient, and returns `0.0` for empty `coeffs` when `x` is
 /// not `NaN`.
@@ -456,15 +469,35 @@ pub fn clenshaw_chebyshev(coeffs: &[f64], x: f64) -> f64 {
     if rest.is_empty() {
         return if x.is_nan() { f64::NAN } else { c0 };
     }
-    let two_x = 2.0 * x;
-    let mut b1 = 0.0_f64;
-    let mut b2 = 0.0_f64;
-    for &ck in rest.iter().rev() {
-        let b0 = two_x * b1 - b2 + ck;
-        b2 = b1;
-        b1 = b0;
+    if x > 0.5 && x <= 1.0 {
+        let t = 2.0 * (x - 1.0);
+        let mut d = 0.0_f64;
+        let mut b = 0.0_f64;
+        for &ck in rest.iter().rev() {
+            d = t.mul_add(b, d) + ck;
+            b += d;
+        }
+        (x - 1.0).mul_add(b, d) + c0
+    } else if x < -0.5 && x >= -1.0 {
+        let t = 2.0 * (x + 1.0);
+        let mut d = 0.0_f64;
+        let mut b = 0.0_f64;
+        for &ck in rest.iter().rev() {
+            d = t.mul_add(b, -d) + ck;
+            b = d - b;
+        }
+        (x + 1.0).mul_add(b, -d) + c0
+    } else {
+        let two_x = 2.0 * x;
+        let mut b1 = 0.0_f64;
+        let mut b2 = 0.0_f64;
+        for &ck in rest.iter().rev() {
+            let b0 = two_x.mul_add(b1, ck - b2);
+            b2 = b1;
+            b1 = b0;
+        }
+        x.mul_add(b1, c0 - b2)
     }
-    x * b1 - b2 + c0
 }
 
 /// Generalized (associated) Laguerre polynomial `L_n^{(alpha)}(x)` for non-negative integer degree
