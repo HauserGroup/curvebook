@@ -1,0 +1,2116 @@
+{
+  "schema_version": 1,
+  "generator": "crates/math/tests/reference/special_asymptotics_oracles.py",
+  "versions": {
+    "mpmath": "1.4.1",
+    "python": "3.13.14"
+  },
+  "notes": "Independent 80-dps mpmath exact oracles for incomplete gamma, incomplete beta, Gauss 2F1 continued fraction, and Reinsch Modified Clenshaw Chebyshev evaluation (Gil, Segura & Temme 2007).",
+  "cases": [
+    {
+      "id": "inc_gamma_12_5_lo",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_gamma (80-dps mpmath.gammainc, GST §8.3.3)",
+      "inputs": {
+        "a": 12.5,
+        "x": 4.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.00050505521140725414,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "q",
+          "expected": 0.9994949447885928,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -7.5908428051456358,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_q",
+          "expected": -0.00050518279475010217,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_gamma_12_5_eq",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_gamma (80-dps mpmath.gammainc, GST §8.3.3)",
+      "inputs": {
+        "a": 12.5,
+        "x": 12.5
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.53762633707338636,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "q",
+          "expected": 0.46237366292661369,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -0.62059150088130821,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_q",
+          "expected": -0.77138192058473842,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_gamma_12_5_hi",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_gamma (80-dps mpmath.gammainc, GST §8.3.3)",
+      "inputs": {
+        "a": 12.5,
+        "x": 28.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.99963671632192719,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "q",
+          "expected": 0.00036328367807280895,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -0.00036334968157399983,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_q",
+          "expected": -7.9203265466034773,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_gamma_50_7_lo",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_gamma (80-dps mpmath.gammainc, GST §8.3.3)",
+      "inputs": {
+        "a": 50.7,
+        "x": 25.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 4.1796987715427066e-06,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "q",
+          "expected": 0.99999582030122847,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -12.385271378248593,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_q",
+          "expected": -4.1797075065079562e-06,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_gamma_50_7_hi",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_gamma (80-dps mpmath.gammainc, GST §8.3.3)",
+      "inputs": {
+        "a": 50.7,
+        "x": 100.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.99999998056258388,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "q",
+          "expected": 1.9437416161053737e-08,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -1.9437416349960312e-08,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_q",
+          "expected": -17.756065960273947,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_gamma_200_5_eq",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_gamma (80-dps mpmath.gammainc, GST §8.3.3)",
+      "inputs": {
+        "a": 200.5,
+        "x": 200.5
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.50939168509213739,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "q",
+          "expected": 0.49060831490786261,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -0.67453803951437219,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_q",
+          "expected": -0.71210919885485158,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_gamma_1000_5_lo",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_gamma (80-dps mpmath.gammainc, GST §8.3.3)",
+      "inputs": {
+        "a": 1000.5,
+        "x": 850.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 2.7307735407904881e-07,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "q",
+          "expected": 0.99999972692264594,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -15.113510733622089,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_q",
+          "expected": -2.7307739136467629e-07,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_gamma_1000_5_hi",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_gamma (80-dps mpmath.gammainc, GST §8.3.3)",
+      "inputs": {
+        "a": 1000.5,
+        "x": 1250.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.99999999999987965,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "q",
+          "expected": 1.2032457143002527e-13,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -1.2032457143003252e-13,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_q",
+          "expected": -29.748583541497851,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_gamma_4096_hi",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_gamma (80-dps mpmath.gammainc, GST §8.3.3)",
+      "inputs": {
+        "a": 4096.0,
+        "x": 4120.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.64783275015105402,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "q",
+          "expected": 0.35216724984894604,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -0.43412271756256143,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_q",
+          "expected": -1.0436490746117506,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_gamma_1e6_lo",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_gamma (80-dps mpmath.gammainc, GST §8.3.3)",
+      "inputs": {
+        "a": 1000000.0,
+        "x": 999000.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.15865521357430365,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "q",
+          "expected": 0.84134478642569632,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -1.8410218993793996,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_q",
+          "expected": -0.1727537310560113,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_gamma_1e6_hi",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_gamma (80-dps mpmath.gammainc, GST §8.3.3)",
+      "inputs": {
+        "a": 1000000.0,
+        "x": 1001000.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.84134478636834031,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "q",
+          "expected": 0.15865521363165971,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -0.17275373112418319,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_q",
+          "expected": -1.8410218990178857,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_gamma_1e12_hi",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_gamma (80-dps mpmath.gammainc, GST §8.3.3)",
+      "inputs": {
+        "a": 1000000000000.0,
+        "x": 1000001000000.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.84134474606858323,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "q",
+          "expected": 0.15865525393141672,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -0.17275377902340194,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_q",
+          "expected": -1.8410216450095176,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_gamma_inv_q_2_0_1",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_gamma_inv (80-dps mpmath.gammainc inverse, GST §10.3)",
+      "inputs": {
+        "a": 2.0,
+        "prob": 0.1,
+        "upper": true
+      },
+      "assertions": [
+        {
+          "name": "x",
+          "expected": 3.8897201698674291,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_x",
+          "expected": 1.3583372192761258,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_gamma_inv_q_10_5_1e_12",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_gamma_inv (80-dps mpmath.gammainc inverse, GST §10.3)",
+      "inputs": {
+        "a": 10.5,
+        "prob": 1e-12,
+        "upper": true
+      },
+      "assertions": [
+        {
+          "name": "x",
+          "expected": 51.297704456700579,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_x",
+          "expected": 3.9376460037427905,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_gamma_inv_q_100_1e_100",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_gamma_inv (80-dps mpmath.gammainc inverse, GST §10.3)",
+      "inputs": {
+        "a": 100.0,
+        "prob": 1e-100,
+        "upper": true
+      },
+      "assertions": [
+        {
+          "name": "x",
+          "expected": 483.2195302225619,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_x",
+          "expected": 6.1804710643107565,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_gamma_inv_q_1000_0_05",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_gamma_inv (80-dps mpmath.gammainc inverse, GST §10.3)",
+      "inputs": {
+        "a": 1000.0,
+        "prob": 0.05,
+        "upper": true
+      },
+      "assertions": [
+        {
+          "name": "x",
+          "expected": 1052.5771180823206,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_x",
+          "expected": 6.9589968342094446,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_gamma_inv_q_1e6_1e_12",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_gamma_inv (80-dps mpmath.gammainc inverse, GST §10.3)",
+      "inputs": {
+        "a": 1000000.0,
+        "prob": 1e-12,
+        "upper": true
+      },
+      "assertions": [
+        {
+          "name": "x",
+          "expected": 1007050.6534381917,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_x",
+          "expected": 13.82253647176452,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_gamma_inv_p_2_1e_12",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_gamma_inv (80-dps mpmath.gammainc inverse, GST §10.3)",
+      "inputs": {
+        "a": 2.0,
+        "prob": 1e-12,
+        "upper": false
+      },
+      "assertions": [
+        {
+          "name": "x",
+          "expected": 1.4142142290401938e-06,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_x",
+          "expected": -13.468936496279586,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_gamma_inv_p_10_5_1e_100",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_gamma_inv (80-dps mpmath.gammainc inverse, GST §10.3)",
+      "inputs": {
+        "a": 10.5,
+        "prob": 1e-100,
+        "upper": false
+      },
+      "assertions": [
+        {
+          "name": "x",
+          "expected": 1.412700459271171e-09,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_x",
+          "expected": -20.377762744909283,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_gamma_inv_p_1000_1e_12",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_gamma_inv (80-dps mpmath.gammainc inverse, GST §10.3)",
+      "inputs": {
+        "a": 1000.0,
+        "prob": 1e-12,
+        "upper": false
+      },
+      "assertions": [
+        {
+          "name": "x",
+          "expected": 793.43922661707688,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_x",
+          "expected": 6.6763769480189792,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_temme_01",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_temme (80-dps mpmath DLMF §8.17.2 beta integral, GST §10.5.2)",
+      "inputs": {
+        "x": 0.4823223304703363,
+        "y": 0.5176776695296637,
+        "a": 10000.0,
+        "b": 10000.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 2.8442829159495203e-07,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -15.072784665782983,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_temme_02",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_temme (80-dps mpmath DLMF §8.17.2 beta integral, GST §10.5.2)",
+      "inputs": {
+        "x": 0.49646446609406725,
+        "y": 0.5035355339059328,
+        "a": 10000.0,
+        "b": 10000.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.15865525385583637,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -1.8410216454858988,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_temme_03",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_temme (80-dps mpmath DLMF §8.17.2 beta integral, GST §10.5.2)",
+      "inputs": {
+        "x": 0.5,
+        "y": 0.5,
+        "a": 10000.0,
+        "b": 10000.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.5,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -0.69314718055994529,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_temme_04",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_temme (80-dps mpmath DLMF §8.17.2 beta integral, GST §10.5.2)",
+      "inputs": {
+        "x": 0.08830873839296657,
+        "y": 0.9116912616070334,
+        "a": 10000.0,
+        "b": 100000.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.0012500591769272873,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -6.6845643872466729,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_temme_05",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_temme (80-dps mpmath DLMF §8.17.2 beta integral, GST §10.5.2)",
+      "inputs": {
+        "x": 0.09004230673704947,
+        "y": 0.9099576932629505,
+        "a": 10000.0,
+        "b": 100000.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.15865226222105103,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -1.8410405018610796,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_temme_06",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_temme (80-dps mpmath DLMF §8.17.2 beta integral, GST §10.5.2)",
+      "inputs": {
+        "x": 0.0926426592531738,
+        "y": 0.9073573407468262,
+        "a": 10000.0,
+        "b": 100000.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.97678929209105103,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -0.023484318478476561,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_temme_07",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_temme (80-dps mpmath DLMF §8.17.2 beta integral, GST §10.5.2)",
+      "inputs": {
+        "x": 0.4989393398282202,
+        "y": 0.5010606601717797,
+        "a": 1000000.0,
+        "b": 1000000.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.0013498847361099406,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -6.6077360708362383,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_temme_08",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_temme (80-dps mpmath DLMF §8.17.2 beta integral, GST §10.5.2)",
+      "inputs": {
+        "x": 0.4996464466094067,
+        "y": 0.5003535533905933,
+        "a": 1000000.0,
+        "b": 1000000.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.15865525393144084,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -1.8410216450093657,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_temme_09",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_temme (80-dps mpmath DLMF §8.17.2 beta integral, GST §10.5.2)",
+      "inputs": {
+        "x": 0.5003535533905933,
+        "y": 0.4996464466094067,
+        "a": 1000000.0,
+        "b": 1000000.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.84134474606855914,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -0.17275377902343064,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_temme_10",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_temme (80-dps mpmath DLMF §8.17.2 beta integral, GST §10.5.2)",
+      "inputs": {
+        "x": 0.00988128639227307,
+        "y": 0.990118713607727,
+        "a": 1000000.0,
+        "b": 100000000.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.022696919179327452,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -3.7855260826777921,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_temme_11",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_temme (80-dps mpmath DLMF §8.17.2 beta integral, GST §10.5.2)",
+      "inputs": {
+        "x": 0.499893933982822,
+        "y": 0.500106066017178,
+        "a": 100000000.0,
+        "b": 100000000.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.0013498978986727782,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -6.6077263200046952,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_temme_12",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_temme (80-dps mpmath DLMF §8.17.2 beta integral, GST §10.5.2)",
+      "inputs": {
+        "x": 0.49996464466094065,
+        "y": 0.5000353553390593,
+        "a": 100000000.0,
+        "b": 100000000.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.15865525393148638,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -1.8410216450090786,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_temme_13",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_temme (80-dps mpmath DLMF §8.17.2 beta integral, GST §10.5.2)",
+      "inputs": {
+        "x": 0.4999999996464466,
+        "y": 0.5000000003535534,
+        "a": 100000000.0,
+        "b": 100000000.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.49999601057699594,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -0.69315515943778461,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_temme_14",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_temme (80-dps mpmath DLMF §8.17.2 beta integral, GST §10.5.2)",
+      "inputs": {
+        "x": 0.5000353553390593,
+        "y": 0.4999646446609407,
+        "a": 100000000.0,
+        "b": 100000000.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.84134474606832366,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -0.17275377902371056,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_temme_15",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_temme (80-dps mpmath DLMF §8.17.2 beta integral, GST §10.5.2)",
+      "inputs": {
+        "x": 0.4999989393398282,
+        "y": 0.5000010606601718,
+        "a": 1000000000000.0,
+        "b": 1000000000000.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.0013498980313226792,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -6.6077262217380817,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_temme_16",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_temme (80-dps mpmath DLMF §8.17.2 beta integral, GST §10.5.2)",
+      "inputs": {
+        "x": 0.4999996464466094,
+        "y": 0.5000003535533906,
+        "a": 1000000000000.0,
+        "b": 1000000000000.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.15865525393243618,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -1.8410216450030921,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_temme_17",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_temme (80-dps mpmath DLMF §8.17.2 beta integral, GST §10.5.2)",
+      "inputs": {
+        "x": 0.0909090042306737,
+        "y": 0.9090909957693263,
+        "a": 1000000000000.0,
+        "b": 10000000000000.0
+      },
+      "assertions": [
+        {
+          "name": "p",
+          "expected": 0.15865525393216881,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        },
+        {
+          "name": "ln_p",
+          "expected": -1.8410216450047774,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_inv_10_10_1e_80",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_inv (80-dps mpmath beta quantile, GST §10.5)",
+      "inputs": {
+        "a": 10.0,
+        "b": 10.0,
+        "p": 1e-80
+      },
+      "assertions": [
+        {
+          "name": "x",
+          "expected": 3.1874482727554289e-09,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "y",
+          "expected": 0.99999999681255169,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_x",
+          "expected": -19.564045154748705,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_y",
+          "expected": -3.1874482778353419e-09,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_inv_10_200_1e_20",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_inv (80-dps mpmath beta quantile, GST §10.5)",
+      "inputs": {
+        "a": 10.0,
+        "b": 200.0,
+        "p": 1e-20
+      },
+      "assertions": [
+        {
+          "name": "x",
+          "expected": 0.00022236827102229209,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "y",
+          "expected": 0.99977763172897771,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_x",
+          "expected": -8.4111756720323196,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_y",
+          "expected": -0.00022239299851207819,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_inv_200_10_1e_20",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_inv (80-dps mpmath beta quantile, GST §10.5)",
+      "inputs": {
+        "a": 200.0,
+        "b": 10.0,
+        "p": 1e-20
+      },
+      "assertions": [
+        {
+          "name": "x",
+          "expected": 0.70354663221085323,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "y",
+          "expected": 0.29645336778914677,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_x",
+          "expected": -0.35162111861050804,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_y",
+          "expected": -1.2158653484981239,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_inv_100_150_1e_6",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_inv (80-dps mpmath beta quantile, GST §10.5)",
+      "inputs": {
+        "a": 100.0,
+        "b": 150.0,
+        "p": 1e-06
+      },
+      "assertions": [
+        {
+          "name": "x",
+          "expected": 0.2614335016823095,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "y",
+          "expected": 0.7385664983176905,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_x",
+          "expected": -1.3415753234857304,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_y",
+          "expected": -0.30304413594916446,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_inv_1000_500_0_02",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_inv (80-dps mpmath beta quantile, GST §10.5)",
+      "inputs": {
+        "a": 1000.0,
+        "b": 500.0,
+        "p": 0.02
+      },
+      "assertions": [
+        {
+          "name": "x",
+          "expected": 0.64144493601138164,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "y",
+          "expected": 0.35855506398861836,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_x",
+          "expected": -0.44403193491397236,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_y",
+          "expected": -1.0256730352318324,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_inv_skew_10_0_5_1e_20",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_inv (80-dps mpmath beta quantile, GST §10.5)",
+      "inputs": {
+        "a": 10.0,
+        "b": 0.5,
+        "p": 1e-20
+      },
+      "assertions": [
+        {
+          "name": "x",
+          "expected": 0.0118895149014768,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "y",
+          "expected": 0.98811048509852317,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_x",
+          "expected": -4.4320983679782859,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_y",
+          "expected": -0.011960760463647885,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_inv_skew_100_5_1e_6",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_inv (80-dps mpmath beta quantile, GST §10.5)",
+      "inputs": {
+        "a": 100.0,
+        "b": 5.0,
+        "p": 1e-06
+      },
+      "assertions": [
+        {
+          "name": "x",
+          "expected": 0.79466934332946138,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "y",
+          "expected": 0.2053306566705386,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_x",
+          "expected": -0.22982917118696083,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_y",
+          "expected": -1.5831336398971212,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_inv_skew_1000_50_0_02",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_inv (80-dps mpmath beta quantile, GST §10.5)",
+      "inputs": {
+        "a": 1000.0,
+        "b": 50.0,
+        "p": 0.02
+      },
+      "assertions": [
+        {
+          "name": "x",
+          "expected": 0.9379887825005484,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "y",
+          "expected": 0.062011217499451647,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_x",
+          "expected": -0.064017289002060537,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_y",
+          "expected": -2.7804399828919251,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "inc_beta_inv_skew_1e4_100_0_25",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#inc_beta_inv (80-dps mpmath beta quantile, GST §10.5)",
+      "inputs": {
+        "a": 10000.0,
+        "b": 100.0,
+        "p": 0.25
+      },
+      "assertions": [
+        {
+          "name": "x",
+          "expected": 0.9894532945286213,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "y",
+          "expected": 0.010546705471378696,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_x",
+          "expected": -0.01060271613627034,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "ln_y",
+          "expected": -4.5519417454232993,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "hyp2f1_cf_1500_3000_0_9",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#hyp2f1_cf (80-dps mpmath.hyp2f1, GST §6.7.2)",
+      "inputs": {
+        "a": 1.0,
+        "b": 1500.5,
+        "c": 3000.25,
+        "x": 0.9
+      },
+      "expected": 1.8189598256737622,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
+    },
+    {
+      "id": "hyp2f1_cf_1e4_25000_0_95",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#hyp2f1_cf (80-dps mpmath.hyp2f1, GST §6.7.2)",
+      "inputs": {
+        "a": 1.0,
+        "b": 10000.0,
+        "c": 25000.0,
+        "x": 0.95
+      },
+      "expected": 1.6129395809627838,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
+    },
+    {
+      "id": "hyp2f1_cf_super_c_10500_1e4_0_9",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#hyp2f1_cf (80-dps mpmath.hyp2f1, GST §6.7.2)",
+      "inputs": {
+        "a": 1.0,
+        "b": 10500.0,
+        "c": 10000.0,
+        "x": 0.9
+      },
+      "expected": 18.156458244862446,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
+    },
+    {
+      "id": "hyp2f1_cf_neg_p_2500_5000_0_9",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#hyp2f1_cf (80-dps mpmath.hyp2f1, GST §6.7.2)",
+      "inputs": {
+        "a": 1.0,
+        "b": -2500.5,
+        "c": 5000.25,
+        "x": 0.9
+      },
+      "expected": 0.68958321152184987,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
+    },
+    {
+      "id": "hyp2f1_cf_pfaff_neg_x_5000_1e4_neg5",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#hyp2f1_cf (80-dps mpmath.hyp2f1, GST §6.7.2)",
+      "inputs": {
+        "a": 1.0,
+        "b": 5000.5,
+        "c": 10000.0,
+        "x": -5.0
+      },
+      "expected": 0.28570845391796118,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
+    },
+    {
+      "id": "hyp2f1_cf_1e3_1e3_0_95",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#hyp2f1_cf (80-dps mpmath.hyp2f1, GST §6.7.2)",
+      "inputs": {
+        "a": 1.0,
+        "b": 1000.0,
+        "c": 1000.5,
+        "x": 0.95
+      },
+      "expected": 19.81525873947853,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-12
+      }
+    },
+    {
+      "id": "clenshaw_pos_decay_near_pos1",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#clenshaw (80-dps mpmath.chebyt sum, GST §3.7.1 Alg. 3.2)",
+      "inputs": {
+        "x": 0.9999999999999,
+        "coeffs": [
+          1.0,
+          0.5,
+          0.3333333333333333,
+          0.25,
+          0.2,
+          0.16666666666666666,
+          0.14285714285714285,
+          0.125,
+          0.1111111111111111,
+          0.1,
+          0.09090909090909091,
+          0.08333333333333333,
+          0.07692307692307693,
+          0.07142857142857142,
+          0.06666666666666667,
+          0.0625,
+          0.058823529411764705
+        ]
+      },
+      "expected": 3.4395525226285102,
+      "comparator": {
+        "kind": "approx",
+        "abs_tol": 1e-13,
+        "rel_tol": 1e-13
+      }
+    },
+    {
+      "id": "clenshaw_alt_const_near_pos1",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#clenshaw (80-dps mpmath.chebyt sum, GST §3.7.1 Alg. 3.2)",
+      "inputs": {
+        "x": 0.9999999999999,
+        "coeffs": [
+          1.0,
+          -1.0,
+          1.0,
+          -1.0,
+          1.0,
+          -1.0,
+          1.0,
+          -1.0,
+          1.0,
+          -1.0,
+          1.0,
+          -1.0,
+          1.0,
+          -1.0,
+          1.0,
+          -1.0,
+          1.0
+        ]
+      },
+      "expected": 0.99999999998639577,
+      "comparator": {
+        "kind": "approx",
+        "abs_tol": 1e-13,
+        "rel_tol": 1e-13
+      }
+    },
+    {
+      "id": "clenshaw_alt_stress_near_pos1",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#clenshaw (80-dps mpmath.chebyt sum, GST §3.7.1 Alg. 3.2)",
+      "inputs": {
+        "x": 0.9999999999999,
+        "coeffs": [
+          1.0,
+          -1.0000001,
+          1.0000002,
+          -1.0000003,
+          1.0000004,
+          -1.0000005,
+          1.0000006,
+          -1.0000007,
+          1.0000008,
+          -1.0000009,
+          1.000001,
+          -1.0000011,
+          1.0000012,
+          -1.0000013,
+          1.0000014,
+          -1.0000015,
+          1.0000016
+        ]
+      },
+      "expected": 1.0000007999863954,
+      "comparator": {
+        "kind": "approx",
+        "abs_tol": 1e-13,
+        "rel_tol": 1e-13
+      }
+    },
+    {
+      "id": "clenshaw_pos_const_near_neg1",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#clenshaw (80-dps mpmath.chebyt sum, GST §3.7.1 Alg. 3.2)",
+      "inputs": {
+        "x": -0.9999999999999,
+        "coeffs": [
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "expected": 0.99999999998639577,
+      "comparator": {
+        "kind": "approx",
+        "abs_tol": 1e-13,
+        "rel_tol": 1e-13
+      }
+    },
+    {
+      "id": "clenshaw_pos_stress_near_neg1",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#clenshaw (80-dps mpmath.chebyt sum, GST §3.7.1 Alg. 3.2)",
+      "inputs": {
+        "x": -0.9999999999999,
+        "coeffs": [
+          1.0,
+          1.0000001,
+          1.0000002,
+          1.0000003,
+          1.0000004,
+          1.0000005,
+          1.0000006,
+          1.0000007,
+          1.0000008,
+          1.0000009,
+          1.000001,
+          1.0000011,
+          1.0000012,
+          1.0000013,
+          1.0000014,
+          1.0000015,
+          1.0000016
+        ]
+      },
+      "expected": 1.0000007999863954,
+      "comparator": {
+        "kind": "approx",
+        "abs_tol": 1e-13,
+        "rel_tol": 1e-13
+      }
+    },
+    {
+      "id": "clenshaw_mixed_neg075",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#clenshaw (80-dps mpmath.chebyt sum, GST §3.7.1 Alg. 3.2)",
+      "inputs": {
+        "x": -0.75,
+        "coeffs": [
+          0.9800665778412416,
+          0.056589761334162325,
+          -0.47111117033432914,
+          -0.17686890662562108,
+          0.12693857518852694,
+          0.12612181354969923,
+          -0.014550003380861353,
+          -0.07488493022283797,
+          -0.02266695239834292,
+          0.03699154334781361,
+          0.03099553683232503,
+          -0.011357576537238559,
+          -0.026912638077656446,
+          -0.004111192395910188,
+          0.018012803447695368,
+          0.011522261194296278,
+          -0.008426604003450282
+        ]
+      },
+      "expected": 0.75944797372805117,
+      "comparator": {
+        "kind": "approx",
+        "abs_tol": 1e-13,
+        "rel_tol": 1e-13
+      }
+    },
+    {
+      "id": "clenshaw_mixed_neg05",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#clenshaw (80-dps mpmath.chebyt sum, GST §3.7.1 Alg. 3.2)",
+      "inputs": {
+        "x": -0.5,
+        "coeffs": [
+          0.9800665778412416,
+          0.056589761334162325,
+          -0.47111117033432914,
+          -0.17686890662562108,
+          0.12693857518852694,
+          0.12612181354969923,
+          -0.014550003380861353,
+          -0.07488493022283797,
+          -0.02266695239834292,
+          0.03699154334781361,
+          0.03099553683232503,
+          -0.011357576537238559,
+          -0.026912638077656446,
+          -0.004111192395910188,
+          0.018012803447695368,
+          0.011522261194296278,
+          -0.008426604003450282
+        ]
+      },
+      "expected": 0.92719880206906269,
+      "comparator": {
+        "kind": "approx",
+        "abs_tol": 1e-13,
+        "rel_tol": 1e-13
+      }
+    },
+    {
+      "id": "clenshaw_mixed_zero",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#clenshaw (80-dps mpmath.chebyt sum, GST §3.7.1 Alg. 3.2)",
+      "inputs": {
+        "x": 0.0,
+        "coeffs": [
+          0.9800665778412416,
+          0.056589761334162325,
+          -0.47111117033432914,
+          -0.17686890662562108,
+          0.12693857518852694,
+          0.12612181354969923,
+          -0.014550003380861353,
+          -0.07488493022283797,
+          -0.02266695239834292,
+          0.03699154334781361,
+          0.03099553683232503,
+          -0.011357576537238559,
+          -0.026912638077656446,
+          -0.004111192395910188,
+          0.018012803447695368,
+          0.011522261194296278,
+          -0.008426604003450282
+        ]
+      },
+      "expected": 1.485651791985489,
+      "comparator": {
+        "kind": "approx",
+        "abs_tol": 1e-13,
+        "rel_tol": 1e-13
+      }
+    },
+    {
+      "id": "clenshaw_mixed_pos05",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#clenshaw (80-dps mpmath.chebyt sum, GST §3.7.1 Alg. 3.2)",
+      "inputs": {
+        "x": 0.5,
+        "coeffs": [
+          0.9800665778412416,
+          0.056589761334162325,
+          -0.47111117033432914,
+          -0.17686890662562108,
+          0.12693857518852694,
+          0.12612181354969923,
+          -0.014550003380861353,
+          -0.07488493022283797,
+          -0.02266695239834292,
+          0.03699154334781361,
+          0.03099553683232503,
+          -0.011357576537238559,
+          -0.026912638077656446,
+          -0.004111192395910188,
+          0.018012803447695368,
+          0.011522261194296278,
+          -0.008426604003450282
+        ]
+      },
+      "expected": 1.27626688196396,
+      "comparator": {
+        "kind": "approx",
+        "abs_tol": 1e-13,
+        "rel_tol": 1e-13
+      }
+    },
+    {
+      "id": "clenshaw_mixed_pos075",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/special_asymptotics_oracles.py#clenshaw (80-dps mpmath.chebyt sum, GST §3.7.1 Alg. 3.2)",
+      "inputs": {
+        "x": 0.75,
+        "coeffs": [
+          0.9800665778412416,
+          0.056589761334162325,
+          -0.47111117033432914,
+          -0.17686890662562108,
+          0.12693857518852694,
+          0.12612181354969923,
+          -0.014550003380861353,
+          -0.07488493022283797,
+          -0.02266695239834292,
+          0.03699154334781361,
+          0.03099553683232503,
+          -0.011357576537238559,
+          -0.026912638077656446,
+          -0.004111192395910188,
+          0.018012803447695368,
+          0.011522261194296278,
+          -0.008426604003450282
+        ]
+      },
+      "expected": 0.84678488164997956,
+      "comparator": {
+        "kind": "approx",
+        "abs_tol": 1e-13,
+        "rel_tol": 1e-13
+      }
+    }
+  ]
+}

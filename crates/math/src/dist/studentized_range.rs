@@ -13,8 +13,13 @@
 //!   studentized range statistic with application to multiple significance testing of simple
 //!   effects. *Journal of Statistical Computation and Simulation*, 30(1), 1-15.
 //!   `doi:10.1080/00949658808811082`.
+//! - Gil, A., Segura, J., & Temme, N. M. (2007). *Numerical Methods for Special Functions*.
+//!   SIAM, §3.7.1 Algorithm 3.2 (pp. 78-79).
 //! - Hartley, H. O. (1942). The range in random samples. *Biometrika*, 32(3/4), 334-348.
 //! - Mason, J. C., & Handscomb, D. C. (2003). *Chebyshev Polynomials*. Chapman & Hall/CRC, §4.6.
+//! - Oliver, J. (1977). An error analysis of the modified Clenshaw method for evaluating Chebyshev
+//!   and Fourier series. *Journal of the Institute of Mathematics and Its Applications*, 20(3),
+//!   379-391.
 //! - Trefethen, L. N. (2013). *Approximation Theory and Approximation Practice*. SIAM, Ch. 4 & 8.
 
 use crate::SafeClamp;
@@ -851,13 +856,27 @@ struct RangePanel {
     kind: PanelKind,
 }
 
+/// Evaluate a Chebyshev series `S_N(x) = sum_{k=0}^{N} c_k T_k(x)` (where `coeffs[0]` is the full
+/// constant term `c_0`, not halved) for `x in [-1, 1]` using Reinsch's Modified Clenshaw algorithm
+/// (Gil, Segura & Temme 2007, §3.7.1 Algorithm 3.2, pp. 78-79; Oliver 1977).
+///
+/// - For `x > 0.5`: accumulates differences `d_r = b_r - b_{r+1}` with exact `t = 2 (x - 1)`
+///   (by Sterbenz's lemma) to suppress endpoint rounding amplification near `x = +1`.
+/// - For `x < -0.5`: accumulates sums `d_r = b_r + b_{r+1}` with exact `t = 2 (x + 1)`
+///   to suppress endpoint rounding amplification near `x = -1`.
+/// - For `|x| <= 0.5`: uses standard Clenshaw recurrence (Algorithm 3.1).
+#[inline]
+pub(crate) fn eval_chebyshev_clenshaw(x: f64, coeffs: &[f64; CHEB_POINTS]) -> f64 {
+    crate::special::clenshaw_chebyshev(coeffs, x)
+}
+
 impl RangePanel {
     #[inline]
     fn eval_max_sf(&self, w: f64, r: usize, c: usize) -> f64 {
         match &self.kind {
             PanelKind::Chebyshev { center, inv_half, coeffs } => {
                 let x = ((w - *center) * *inv_half).clamp_or_lo(-1.0, 1.0);
-                let psi = crate::special::clenshaw_chebyshev(coeffs, x);
+                let psi = eval_chebyshev_clenshaw(x, coeffs);
                 let ln_g = (psi - 0.25 * w * w).min(0.0);
                 max_sf_from_ln_g(ln_g, r)
             }

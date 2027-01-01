@@ -402,3 +402,142 @@ fn extreme_tail_max_studentized_range_isf_and_large_r_cdf() {
         assert!(p_big_sep < p_i32_sep, "p_big_sep={p_big_sep:e} should be < p_i32_sep={p_i32_sep:e}");
     }
 }
+
+fn standard_clenshaw_naive(x: f64, coeffs: &[f64; super::CHEB_POINTS]) -> f64 {
+    let [c0, rest @ ..] = coeffs;
+    let two_x = 2.0 * x;
+    let mut b1 = 0.0_f64;
+    let mut b2 = 0.0_f64;
+    for &ck in rest.iter().rev() {
+        let b0 = two_x * b1 - b2 + ck;
+        b2 = b1;
+        b1 = b0;
+    }
+    x * b1 - b2 + *c0
+}
+
+fn oracle_cheb_coeffs(case: &curvebook_testkit::oracle::Case, file: &str) -> [f64; super::CHEB_POINTS] {
+    case.input_f64_vec(file, "coeffs").unwrap().try_into().expect("expected CHEB_POINTS coefficients")
+}
+
+#[test]
+fn modified_clenshaw_matches_mpmath_oracle_across_branches_seams_and_edges() {
+    use super::{CHEB_POINTS, GaussianRangeTable, PanelKind, eval_chebyshev_clenshaw};
+
+    let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
+        "crates/math/tests/oracles/special_asymptotics.json",
+        include_str!("../../tests/oracles/special_asymptotics.json"),
+    )
+    .unwrap();
+
+    // (1) Independent 80-dps mpmath.chebyt oracle cases covering positive, alternating, mixed-sign,
+    //     and endpoint stress series across all three branches (x < -0.5, |x| <= 0.5, x > 0.5).
+    let mut clenshaw_count = 0_usize;
+    for case in cf.cases.iter().filter(|c| c.id.starts_with("clenshaw_")) {
+        let x = case.input_f64(&cf.file, "x").unwrap();
+        let coeffs = oracle_cheb_coeffs(case, &cf.file);
+        cf.assert_single(&case.id, eval_chebyshev_clenshaw(x, &coeffs));
+        clenshaw_count += 1;
+    }
+    assert_eq!(clenshaw_count, 10, "expected all 10 clenshaw_* mpmath oracle cases");
+
+    // (2) Endpoint rounding suppression (Gil, Segura & Temme 2007, §3.7.1; Oliver 1977) compared
+    //     against exact 80-dps mpmath expectations on alternating near +1 and positive near -1.
+    for case_id in ["clenshaw_alt_stress_near_pos1", "clenshaw_pos_stress_near_neg1"] {
+        let case = cf.case(case_id).unwrap();
+        let x = case.input_f64(&cf.file, "x").unwrap();
+        let coeffs = oracle_cheb_coeffs(case, &cf.file);
+        let exact = case.single_assertion().unwrap().expected.as_finite_f64().unwrap();
+        let mod_err = (eval_chebyshev_clenshaw(x, &coeffs) - exact).abs();
+        let std_err = (standard_clenshaw_naive(x, &coeffs) - exact).abs();
+        assert!(
+            mod_err <= 8.0 * f64::EPSILON * exact.abs().max(1.0) && mod_err <= std_err + 4.0 * f64::EPSILON,
+            "{case_id}: modified err={mod_err:.3e} vs standard err={std_err:.3e}"
+        );
+    }
+
+    // (3) Exact analytical identities for every Chebyshev basis polynomial T_m(x), m = 0..=16:
+    //     T_m(+1) = 1, T_m(-1) = (-1)^m, T_{2j}(0) = (-1)^j, T_{2j+1}(0) = 0, and
+    //     T_m(x) = cos(m * acos(x)) for x in (-1, 1).
+    let xs: &[f64] = &[-1.0, -1.0 + 1e-13, -0.75, -0.5 - 1e-15, -0.5, -0.5 + 1e-15, 0.0, 0.5 - 1e-15, 0.5, 0.5 + 1e-15, 0.75, 1.0 - 1e-13, 1.0];
+    for m in 0..CHEB_POINTS {
+        let mut basis = [0.0_f64; CHEB_POINTS];
+        if let Some(slot) = basis.get_mut(m) {
+            *slot = 1.0;
+        }
+        for &x in xs {
+            let got = eval_chebyshev_clenshaw(x, &basis);
+            if x == 1.0 {
+                assert_eq!(got, 1.0, "T_{m}(+1) must be exact 1.0");
+            } else if x == -1.0 {
+                let expected = if m % 2 == 0 { 1.0 } else { -1.0 };
+                assert_eq!(got, expected, "T_{m}(-1) must be exact {expected}");
+            } else if x == 0.0 {
+                let expected = if m % 2 == 1 {
+                    0.0
+                } else if (m / 2) % 2 == 0 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                assert_eq!(got, expected, "T_{m}(0) must be exact {expected}");
+            } else {
+                let exact = ((m as f64) * x.acos()).cos();
+                let tol = 512.0 * f64::EPSILON;
+                assert!((got - exact).abs() <= tol, "basis T_{m}({x}): got={got:.17e} vs exact={exact:.17e}");
+            }
+        }
+    }
+
+    // (4) Branch seam continuity across x = -0.5 and x = +0.5 for oracle series and a live
+    //     GaussianRangeTable Chebyshev panel.
+    let mixed_case = cf.case("clenshaw_mixed_zero").unwrap();
+    let mixed_coeffs = oracle_cheb_coeffs(mixed_case, &cf.file);
+    let pos_decay_coeffs = oracle_cheb_coeffs(cf.case("clenshaw_pos_decay_near_pos1").unwrap(), &cf.file);
+    let alt_const_coeffs = oracle_cheb_coeffs(cf.case("clenshaw_alt_const_near_pos1").unwrap(), &cf.file);
+
+    let mut tbl = GaussianRangeTable::new(10);
+    tbl.ensure_up_to(12.0);
+    let real_panel_coeffs = tbl
+        .panels
+        .iter()
+        .find_map(|p| match p.kind {
+            PanelKind::Chebyshev { coeffs, .. } => Some(coeffs),
+            PanelKind::ExactFallback => None,
+        })
+        .expect("expected at least one Chebyshev panel for c=10");
+
+    for (name, coeffs) in [
+        ("pos_decay", pos_decay_coeffs),
+        ("alt_const", alt_const_coeffs),
+        ("mixed_sign", mixed_coeffs),
+        ("gaussian_range_c10_panel", real_panel_coeffs),
+    ] {
+        let l1_norm: f64 = coeffs.iter().map(|c| c.abs()).sum();
+        let max_step = 1e-12 * l1_norm.max(1.0);
+        for &seam in &[-0.5_f64, 0.5_f64] {
+            let left = eval_chebyshev_clenshaw(seam - 1e-15, &coeffs);
+            let mid = eval_chebyshev_clenshaw(seam, &coeffs);
+            let right = eval_chebyshev_clenshaw(seam + 1e-15, &coeffs);
+            assert!((left - mid).abs() <= max_step, "series={name} seam={seam}: left={left:.17e} mid={mid:.17e}");
+            assert!((right - mid).abs() <= max_step, "series={name} seam={seam}: right={right:.17e} mid={mid:.17e}");
+        }
+    }
+
+    // (5) Degenerate edge cases (docs/pitfalls.md #19, #22): zero coeffs, subnormal x, -0.0, NaN.
+    let zeros = [0.0_f64; CHEB_POINTS];
+    for &x in &[-1.0, -0.5, -0.0, 0.0, 5e-324, 0.5, 1.0] {
+        assert_eq!(eval_chebyshev_clenshaw(x, &zeros), 0.0);
+    }
+    assert!(eval_chebyshev_clenshaw(f64::NAN, &mixed_coeffs).is_nan());
+    let mut nan_coeffs = mixed_coeffs;
+    if let Some(slot) = nan_coeffs.get_mut(3) {
+        *slot = f64::NAN;
+    }
+    for &x in &[-1.0, -0.75, 0.0, 0.75, 1.0] {
+        assert!(eval_chebyshev_clenshaw(x, &nan_coeffs).is_nan(), "NaN coefficient must propagate at x={x}");
+    }
+    // For subnormal x = 5e-324, |x * S'_N(0)| < 1e-320 so S_N(5e-324) equals S_N(0) to full precision.
+    cf.assert_single("clenshaw_mixed_zero", eval_chebyshev_clenshaw(5e-324, &mixed_coeffs));
+    cf.assert_single("clenshaw_mixed_zero", eval_chebyshev_clenshaw(-0.0, &mixed_coeffs));
+}
