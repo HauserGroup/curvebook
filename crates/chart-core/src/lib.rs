@@ -520,20 +520,22 @@ where
     let mut scene = ChartScene::new(graph.id.as_str(), graph.title.clone(), size.width, size.height, graph.spec.paper_fill);
 
     scene::with_axis_label_suppression(suppression, || -> Result<(), ChartError> {
-        match graph.spec.kind {
-            GraphKind::Xy => xy::compile_xy_graph_with_options_and_typography(graph, doc, options, &mut scene, typography)?,
-            GraphKind::Column | GraphKind::Grouped => {
-                column_grouped::compile_column_or_grouped_graph_with_typography(graph, doc, &mut scene, typography)?
+        scales::with_file_hook_sheet_name(Some(graph.title.as_str()), || -> Result<(), ChartError> {
+            match graph.spec.kind {
+                GraphKind::Xy => xy::compile_xy_graph_with_options_and_typography(graph, doc, options, &mut scene, typography)?,
+                GraphKind::Column | GraphKind::Grouped => {
+                    column_grouped::compile_column_or_grouped_graph_with_typography(graph, doc, &mut scene, typography)?
+                }
+                GraphKind::Survival | GraphKind::Contingency | GraphKind::PartsOfWhole => {
+                    survival_cat::compile_survival_or_categorical_graph_with_typography(graph, doc, &mut scene, typography)?;
+                }
+                GraphKind::Histogram => histogram::compile_histogram_graph_with_typography(graph, doc, &mut scene, typography)?,
+                GraphKind::MultipleVariables | GraphKind::Diagnostic(_) => {
+                    on_multivariate(graph, doc, &mut scene, typography)?;
+                }
             }
-            GraphKind::Survival | GraphKind::Contingency | GraphKind::PartsOfWhole => {
-                survival_cat::compile_survival_or_categorical_graph_with_typography(graph, doc, &mut scene, typography)?;
-            }
-            GraphKind::Histogram => histogram::compile_histogram_graph_with_typography(graph, doc, &mut scene, typography)?,
-            GraphKind::MultipleVariables | GraphKind::Diagnostic(_) => {
-                on_multivariate(graph, doc, &mut scene, typography)?;
-            }
-        }
-        Ok(())
+            Ok(())
+        })
     })?;
 
     if let Some(res) = doc.result_sheet(&graph.spec.primary_source_sheet_id)

@@ -4812,7 +4812,7 @@
       "type": "array"
     },
     "schema_version": {
-      "maximum": 18,
+      "maximum": 19,
       "minimum": 1,
       "type": "integer"
     },

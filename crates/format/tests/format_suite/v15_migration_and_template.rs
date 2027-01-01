@@ -40,7 +40,7 @@ fn build_archive_zip_from_doc_json(doc_json: &serde_json::Value, schema_version:
 
 #[test]
 fn v14_to_v15_migration_roundtrips_and_v16_is_refused_with_unsupported_schema_version() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 18);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 19);
 
     let mut doc = ProjectDocument::new("V14 Study").unwrap();
     doc.add_data_sheet(col_sheet("ds-1", "Assay", &[1.0, 2.0, 3.0])).unwrap();
@@ -74,7 +74,7 @@ fn v15_to_v16_migration_and_concentration_to_log_m_roundtrip() {
         AnalysisKind, AnalysisSpec, AsymmetricCiTransformPolicy, ErrorPropagationMode, MathTransformPreset, ResultSheet, TransformAnalysisSpec,
     };
 
-    assert_eq!(CURRENT_SCHEMA_VERSION, 18);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 19);
 
     // 1. Migrate a schema-v15 project archive forward to v16 without loss.
     let mut v15_doc = ProjectDocument::new("V15 Concentration Study").unwrap();
@@ -456,4 +456,54 @@ fn v15_reopen_preserves_legacy_one_sample_unadjusted_and_auc_replicate_mode() {
         &loaded.result_sheet(&SheetId::new("res-auc-ps")).unwrap().analysis.kind,
         AnalysisKind::AreaUnderCurve(a) if a.effective_replicate_mode() == AucReplicateMode::PerSubject
     ));
+}
+
+#[test]
+fn v18_to_v19_migration_file_constant_save_date_and_sheet_name_roundtrip_and_v20_refusal() {
+    assert_eq!(CURRENT_SCHEMA_VERSION, 19);
+
+    // 1. Migrate a schema-v18 project archive forward to v19 without loss.
+    let mut v18_doc = ProjectDocument::new("V18 Provenance Study").unwrap();
+    v18_doc.add_data_sheet(col_sheet("ds-1", "Assay", &[1.0, 2.0, 3.0])).unwrap();
+    let mut v18_json = serde_json::to_value(&v18_doc).unwrap();
+    v18_json["schema_version"] = json!(18);
+
+    let migrated = migrate_document_json(v18_json.clone(), 18).expect("migrate v18 -> v19");
+    assert_eq!(migrated["schema_version"], json!(19));
+
+    let v18_zip = build_archive_zip_from_doc_json(&v18_json, 18);
+    let reopened_v18 = open_project_bytes(&v18_zip).expect("open v18 archive");
+    assert_eq!(reopened_v18.schema_version, 19);
+    assert_eq!(reopened_v18.data_sheets.len(), 1);
+
+    // 2. Round-trip v19 archive containing {{file:save_date}} and {{file:sheet_name}} tokens and hooks.
+    let mut v19_doc = ProjectDocument::new("V19 Dynamic Tokens").unwrap();
+    let ds = col_sheet("ds-1", "Dose", &[1.0, 2.0, 3.0]);
+    let mut gs = curvebook_doc::GraphSheet::new_uninitialized_for_data("g-1", &ds).unwrap();
+    gs.title = String::from("IC50 Curve");
+    gs.spec.title = String::from("{{file:sheet_name}} ({{file:save_date}})");
+    let mut info = InfoSheet::new_preseeded("info-1", "Metadata").unwrap();
+    info.notes_markdown = String::from("Sheet={{file:sheet_name}} Saved={{file:save_date}}");
+    v19_doc.add_data_sheet(ds).unwrap();
+    v19_doc.add_graph_sheet(gs).unwrap();
+    v19_doc.add_info_sheet(info).unwrap();
+
+    let extracted_graph = extract_template_hooks(&v19_doc.graph_sheets[0].spec.title);
+    assert!(extracted_graph.contains(&HookSource::FileConstant(FileConstantKind::SheetName)));
+    assert!(extracted_graph.contains(&HookSource::FileConstant(FileConstantKind::SaveDate)));
+    let extracted_info = extract_template_hooks(&v19_doc.info_sheets[0].notes_markdown);
+    assert!(extracted_info.contains(&HookSource::FileConstant(FileConstantKind::SheetName)));
+    assert!(extracted_info.contains(&HookSource::FileConstant(FileConstantKind::SaveDate)));
+
+    let saved = save_project_bytes(&v19_doc).expect("save v19 project");
+    let reopened = open_project_bytes(&saved).expect("reopen v19 project");
+    assert_eq!(reopened.schema_version, 19);
+    assert_eq!(reopened.graph_sheets[0].spec.title, "{{file:sheet_name}} ({{file:save_date}})");
+    assert_eq!(reopened.info_sheets[0].notes_markdown, "Sheet={{file:sheet_name}} Saved={{file:save_date}}");
+
+    // 3. Forward refusal: schema v20 (CURRENT + 1) must be rejected cleanly.
+    let mut v20_json = v18_json;
+    v20_json["schema_version"] = json!(20);
+    let v20_zip = build_archive_zip_from_doc_json(&v20_json, 20);
+    assert!(matches!(open_project_bytes(&v20_zip), Err(FormatError::UnsupportedSchemaVersion { version: 20, max_supported: 19 })));
 }

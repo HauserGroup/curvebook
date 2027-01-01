@@ -196,7 +196,7 @@ pub(crate) fn compile_layout_scene_with_typography(
     doc: &ProjectDocument,
     typography: &ExportTypography,
 ) -> Result<ChartScene, ChartError> {
-    compile_layout_scene_internal(layout, doc, typography, None)
+    crate::scales::with_file_hook_sheet_name(Some(layout.title.as_str()), || compile_layout_scene_internal(layout, doc, typography, None))
 }
 
 /// Resolve the exact drawn plot-area metrics for every [`LayoutItem::LiveGraph`] panel in `layout`,
@@ -208,7 +208,9 @@ pub(crate) fn compile_layout_scene_with_typography(
 pub fn resolve_layout_panel_metrics(layout: &LayoutSheet, doc: &ProjectDocument) -> Result<Vec<ResolvedLayoutPanelMetrics>, ChartError> {
     let mut metrics = Vec::new();
     let _ = crate::scene::with_hover_meta_mode(crate::scene::HoverMetaMode::Disabled, || {
-        compile_layout_scene_internal(layout, doc, ExportTypography::bundled_only(), Some(&mut metrics))
+        crate::scales::with_file_hook_sheet_name(Some(layout.title.as_str()), || {
+            compile_layout_scene_internal(layout, doc, ExportTypography::bundled_only(), Some(&mut metrics))
+        })
     })?;
     Ok(metrics)
 }
