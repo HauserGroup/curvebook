@@ -869,7 +869,6 @@ fn paired_and_independent_estimand_fidelity_and_direction_roundtrip() -> TestRes
 }
 
 #[test]
-<<<<<<< HEAD
 fn rm_trajectory_breaks_across_missing_middle_condition() -> TestResult {
     let boot = BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 200, seed: 31 };
     let order = [0, 1, 2, 3, 4, 5];
@@ -882,7 +881,10 @@ fn rm_trajectory_breaks_across_missing_middle_condition() -> TestResult {
     // Days 1-5 each have 2 adjacent segments = 10 segments. Day 6 has ONLY col 0 and col 2,
     // so NO segment should bridge col 0 -> col 2 across the missing middle condition!
     assert_eq!(paired_slope_segment_count(&sc), 10, "expected 10 segments (no bridge across missing middle condition)");
-=======
+    Ok(())
+}
+
+#[test]
 fn id_matched_mv_pairs_shuffle_partner_removal_and_duplicate_rejection() -> TestResult {
     let conf = ConfidenceLevel::DEFAULT_95;
     let boot = BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 200, seed: 29 };
@@ -1046,6 +1048,5 @@ fn asymmetric_day_fixture_both_paired_results_keep_distinct_interval_widths() ->
             assert!(w2 > w1 * 4.0, "Drug 2 CI width ({w2:.3}) must exceed 4x Drug 1 ({w1:.3}) — swapped widths!");
         }
     }
->>>>>>> 98a0a7027 (Honor direction, subject-ID pairing, and estimands in linked estimation plots (R38.37))
     Ok(())
 }
