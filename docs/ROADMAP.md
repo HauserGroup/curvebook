@@ -28,7 +28,7 @@ Active tracks grouped by horizon. The planning review uses v0.5.0 (`de6208e13`).
 | **Scientific and everyday foundations** | [R39](#scientific-and-desktop-foundations-r39) | Independent entry points and shared R38 contracts | R39.27 before 1.0 |
 | **Additive capabilities** | [R40](#additive-capabilities-r40) and [R26.12](#r2612-exclusion-sensitivity-comparison-manual-exclusions) | Named producers per item | 1.x |
 | **Publication typography & micro-craft** | [R41](#publication-typography-and-rendering-micro-craft-r41) (`R41.1`–`R41.9`) | Independent (`R41.1` soft-precedes `R41.6`; `R41.5` coordinates with `R38.5`/`R38.9`) | R41.1–5 before 1.0, R41.6–9 in 1.x |
-| **Performance & responsiveness micro-craft** | [R42](#performance-and-responsiveness-micro-craft-r42) (`R42.1`–`R42.9`) | Independent (`R42.3` coordinates with `R38.5`/`R38.6`) | R42.1–4, R42.8–9 before 1.0, R42.5–7 in 1.x |
+| **Performance & responsiveness micro-craft** | [R42](#performance-and-responsiveness-micro-craft-r42) (`R42.1`–`R42.10`) | Independent (`R42.3` coordinates with `R38.5`/`R38.6`) | R42.1–4, R42.8–9 before 1.0, R42.5–7, R42.10 in 1.x |
 | **1.0 stability & RC soak** | [`R14.9`](#r149-10-stability-freeze-desktop-triage-and-release-candidate-soak-10-gate) | R38.17 and R39.27 | **1.0 gate** |
 | **1.0 cross-OS desktop QA** | [`R10.24`](#r1024-cross-os-release-candidate-desktop-qa-10-gate) (absorbs `R10.13`) | `1.0.0-rc.1` signed installers on macOS, Windows 11, Linux | **1.0 gate** |
 | **Legal & copyright (administrative)** | [`R12.20`](#r1220-website-privacy-contact-and-institutional-copyright-confirmation) (website privacy contact done; institutional/copyright confirmation separate) | Written institutional / copyright confirmation | Ongoing (administrative track) |
@@ -38,7 +38,7 @@ Active tracks grouped by horizon. The planning review uses v0.5.0 (`de6208e13`).
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout) | `R17.7`, `R17.9`, `R17.12`, `R10.33` done | Post-`1.0` (non-blocking) |
 | **Curve comparison & independent-run pooling** | [`R26.17`](#r2617-two-stage-comparison-of-independent-experiment-curves) | Builds on `crates/fit` global fitting | Post-`1.0` (non-blocking) |
 | **GPCR pharmacology** | [`R26.18`](#r2618-gpcr-ligand-bias-workflow-iuphar-review-32) | Builds on `crates/fit` operational models; pairs with `R26.17` | Post-`1.0` (non-blocking) |
-| **Engine ergonomics & compiler-grade patterns** | [`R37.7`](#r377-shipped-release-fat-lto-and-single-cgu-build-settings), [`R37.8`](#r378-targeted-text-and-error-path-hygiene); deferred situational: [`R37.4`](#r374-coverage-mark-branch-assertions-for-subtle-regression-tests)–[`R37.6`](#r376-inline-snapshot-testing-expect-test-for-structured-text-outputs) | Independent (`R37.1`–`R37.3` done) | Post-`0.5.0` / deferred |
+| **Engine ergonomics & compiler-grade patterns** | [`R37.7`](#r377-shipped-release-fat-lto-and-single-cgu-build-settings), [`R37.8`](#r378-targeted-text-and-error-path-hygiene), [`R37.9`](#r379-extract-zero-dependency-curvebook-special-core-for-optional-cratesio-publishing-cratesmath) (after `R14.9`, `R42.1`); deferred situational: [`R37.4`](#r374-coverage-mark-branch-assertions-for-subtle-regression-tests)–[`R37.6`](#r376-inline-snapshot-testing-expect-test-for-structured-text-outputs) | Independent (`R37.1`–`R37.3` done) | Post-`0.5.0` / deferred |
 | **Flow cytometry standard files** | [`R17.13`](#r1713-read-fcs-31-and-32-flow-cytometry-files) (FCS) → [`R17.14`](#r1714-compensation-and-cytometry-display-transforms) (transforms) → [`R17.15`](#r1715-read-gating-ml-20-gates-and-assign-events-to-populations) (Gating-ML) → [`R17.16`](#r1716-population-statistics-tables-from-fcs-files-and-a-gating-file) (statistics tables) | Chain in order; `R17.16` builds on `R17.12` (done) and [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) | Nice to have at some point |
 | **Advanced graphing & visual backlog** | [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)–[`R24.3`](#r243-workflow-specification-backlog--full-visual-parity-audit-post-beta) | None | Deferred backlog |
 
@@ -171,6 +171,14 @@ Reduce generated `.text` size and happy-path stack frames without sacrificing ru
 
 - [ ] Replace inline `json!({ ... })` schema codegen in `crates/mcp/src/tools/catalog.rs` (`build_core_tools`, ~295 KB of `.text`) with static JSON schema definitions parsed once via `OnceLock`, preserving exact `mcp_suite` schema-parity output.
 - [ ] Box `EngineError`'s ~88-byte payload behind `Box<EngineErrorInner>` (`#[serde(transparent)]` with `Deref`/`DerefMut`) in `crates/engine/src/error.rs` so `Result<T, EngineError>` shrinks to 8 B on the stack across all 153 commands, and enable `clippy::result_large_err = "warn"` in `Cargo.toml`.
+
+### R37.9 Extract zero-dependency `curvebook-special` core for optional crates.io publishing (`crates/math`)
+Owner: open · Status: todo · Was: post-1.0 math crate evaluation 2027-01-01 · Depends on: R14.9, R42.1 · Gate: 1.x
+
+- [ ] Split the pure `f64 → Result<f64, MathError>` special-functions kernel (`crates/math/src/special/`, plus optional `dist/`, `sum.rs`, `quad.rs`, `roots.rs`) into a zero-dependency, `#![forbid(unsafe_code)]`, `#![deny(missing_docs)]` workspace crate (`curvebook-special`) re-exported by `curvebook-math`, keeping CurveBook-specific helpers (`format.rs`, `pvalue.rs`, `rout.rs`, `normality.rs`, `quantile.rs`, `linalg/`, `serde` types) internal.
+- [ ] Harden the public API for SemVer: mark `MathError` `#[non_exhaustive]`, keep internal helpers `pub(crate)`, and document `# Domain & Edge Cases`, `# Accuracy`, `# References` (DLMF/peer-reviewed), and runnable `# Examples` doctests on every public function (`RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`).
+- [ ] Verify with 50-digit `mpmath` oracles across interior, subnormal, huge, near-pole, and internal branch-switchover boundaries, oracle-free identity `proptest!` checks (recurrences, Wronskians, reflection/transformation/complement identities), bounded-work tests, and a clean `cargo-mutants` pass (`cargo xtask citations`, `cargo xtask layers`).
+- [ ] Decide post-`1.0` whether to publish on crates.io (adding `README.md`, `CHANGELOG.md`, explicit MSRV/no-SLA policy, and passing `cargo package --list` + `cargo publish --dry-run`) or keep it workspace-only.
 
 ---
 
@@ -1139,6 +1147,31 @@ Owner: open · Status: todo · Was: performance micro-craft audit 2027-01-01 · 
 Owner: open · Status: todo · Was: performance micro-craft audit 2027-01-01 · Depends on: none · Gate: 1.x
 
 - [ ] Extend the existing `CB-1159` XY connecting-line decimator (`crates/chart-core/src/xy/series_paths.rs`) with explicit preview-only sub-pixel LOD for dense scatter clouds, area/band fills, and survival step polylines during desktop raster preview, while guaranteeing full exact coordinates for vector SVG/PDF export.
+
+### R42.10 Faster profile-likelihood intervals in shared-parameter fits
+Owner: open · Status: todo · Was: shared-fit timing review 2027-01-01 · Depends on: none (coordinate `lm.rs` edits with R42.5) · Gate: 1.x
+
+Profile-likelihood intervals are on by default. When curves share a parameter, every interval endpoint refits all curves together through a dense QR, although each curve's own parameters affect only that curve. Fits of 16 or more curves become slow. Smaller fits are unaffected in practice.
+
+| Fit size (4PL, 10 doses, shared `HillSlope`) | Profile intervals on | Profile intervals off |
+|---|---|---|
+| 8 curves | 0.16 s | not measured |
+| 16 curves | 1.1 s | not measured |
+| 32 curves | 7.8 s | 0.07 s |
+| 48 curves | 30 s | not measured |
+| 64 curves | over 45 s (stopped) | 0.18 s |
+| 128 curves | over 45 s (stopped) | 0.98 s |
+
+Single command-line runs of the installed `v0.5.0` on one Mac, including start-up. `lm.rs`, `profile.rs` and `qr.rs` are unchanged since that tag. In a 6 s sample of the 32-curve fit, about 87% of computing time was in Householder QR and its column norms.
+
+- [ ] Reproduce the table on a release build of `main`. Count profile refits, LM iterations and factorizations per endpoint.
+- [ ] Try the smaller fix first: fewer or cheaper refits per endpoint in `crates/fit/src/diagnostics.rs` and `crates/fit/src/solver/profile.rs`, with unchanged root tolerances and endpoint checks. Stop here if it meets the target below.
+- [ ] Otherwise eliminate each curve's own parameters by QR and solve a reduced system for the shared ones, in both the undamped and damped steps of `LmSubproblemFactor`. Use orthogonal transformations, not normal equations. Cite a primary source for the block-angular method (`D1`).
+- [ ] Keep the dense path for relational constraints, rank-deficient curves and any layout without separate per-curve parameters.
+- [ ] Check estimates, standard errors, interval endpoints and open or unavailable bounds against the dense path and an independent shared-fit oracle. Cover active bounds, unequal curve sizes, weighting, Poisson and a curve that does not identify its own parameters. Existing tolerances stay as they are.
+- [ ] Add a release-mode performance check. Proposed target: 32 curves in under 1 s, and 64 curves in no more than five times the 32-curve time.
+
+**Out of scope:** changing the default interval method, switching to symmetric intervals above some curve count, and fits without shared parameters, which are already solved curve by curve.
 
 ---
 
