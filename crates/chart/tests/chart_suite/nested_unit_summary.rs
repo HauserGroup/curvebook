@@ -51,6 +51,10 @@ fn nested_graph_emits_unit_count_and_summary_caption_in_scene() -> TestResult {
     }
 
     let expected = "n = 4 mice/group (from wells); points are unit means; bars show 95% CI of unit means";
+    let expected_scene_head =
+        "n = 4 mice/group (from wells); large points are unit means; small points are individual observations; bars show 95% CI of unit means";
+    let scope_note = "grouping only (independent unit not declared); 24 observations";
+    let expected_scene = format!("{expected_scene_head}; {scope_note}");
     assert_eq!(nested_graph_unit_summary(&gs, &nested).as_deref(), Some(expected));
 
     let scene = compile_graph(&gs, &doc)?;
@@ -63,7 +67,13 @@ fn nested_graph_emits_unit_count_and_summary_caption_in_scene() -> TestResult {
             _ => None,
         })
         .collect();
-    assert!(texts.iter().any(|t| t == expected), "expected nested unit caption `{expected}` in scene texts: {texts:?}");
+    let has_full_single = texts.iter().any(|t| t == &expected_scene);
+    let has_wrapped_pair = texts.iter().any(|t| t == expected_scene_head) && texts.iter().any(|t| t == scope_note);
+    let has_wrapped_clauses = expected_scene.split("; ").all(|clause| texts.iter().any(|t| t.contains(clause)));
+    assert!(
+        has_full_single || has_wrapped_pair || has_wrapped_clauses,
+        "expected nested unit caption `{expected_scene}` (single or wrapped) in scene texts: {texts:?}"
+    );
 
     let issues = preflight_check_scene(&scene);
     assert!(
@@ -283,6 +293,177 @@ fn nested_caption_names_every_error_bar_type_in_use() -> TestResult {
     assert_eq!(
         nested_graph_unit_summary(&gs, &nested).as_deref(),
         Some("n = 4 mice/group (from wells); points are unit means; bars show SD or SEM of unit means")
+    );
+    Ok(())
+}
+
+#[test]
+fn nested_three_cultures_of_100_cells_separates_units_observations_and_declarations() -> TestResult {
+    use curvebook_chart::{FigureCaptionFacts, ScenePrimitive, nested_graph_unit_summary_for_sheet};
+    use curvebook_doc::{FigureStyleProfile, SmallNErrorBars, StudyDeclaration, StudySourceRef, WhiskerMethod};
+
+    let mut nested = NestedTable::new(1, 3, 100)?;
+    nested.row_titles = (1..=100).map(|r| format!("Cell {r}")).collect();
+    nested.groups[0].title = String::from("Culture Set");
+    nested.groups[0].subcolumn_titles = (1..=3).map(|b| format!("Culture {b}")).collect();
+    for (r, row) in nested.groups[0].cells.iter_mut().enumerate() {
+        for (b, cell) in row.iter_mut().enumerate() {
+            *cell = Cell::number(10.0 + (b as f64) * 5.0 + ((r as f64) - 49.5) * 0.1);
+        }
+    }
+
+    let ds_undeclared = DataSheet::new(SheetId::new("ds-cultures"), "Cultures", TableArchetype::Nested(nested.clone()))?;
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds_undeclared.clone())?;
+    let gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-cultures"), &ds_undeclared)?;
+
+    // 1. Without declared independence: grouping only, 3 units separated from 300 observations, default 95% CI omitted.
+    let undeclared_summary = nested_graph_unit_summary_for_sheet(&gs, &ds_undeclared, &nested).expect("undeclared summary");
+    assert!(
+        undeclared_summary.contains("n = 3 cultures (from cells)")
+            && undeclared_summary.contains("grouping only (independent unit not declared); 300 observations")
+            && !undeclared_summary.contains("95% CI"),
+        "{undeclared_summary}"
+    );
+    let scene = compile_graph(&gs, &doc)?;
+    assert!(all_points_finite(&scene));
+    assert_eq!(scene.plotted_points.len(), 3, "only 3 culture unit means should be prominent plotted points");
+    let sub_idx = scene.primitives.iter().position(|p| matches!(p, ScenePrimitive::PushGroup { id } if id == "nested-subordinate-points"));
+    assert!(sub_idx.is_some(), "expected subordinate observations group behind unit summaries");
+    assert!(
+        !scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::PushGroup { id } if id == "error-bars")),
+        "default 95% CI should be omitted at n = 3 units"
+    );
+    let caption_undeclared = FigureCaptionFacts::resolve(&gs, &scene, &doc).render_english();
+    assert!(caption_undeclared.contains("grouping only (independent unit not declared); 300 observations"), "{caption_undeclared}");
+
+    // Determinism: repeat compile emits identical primitives.
+    assert_eq!(compile_graph(&gs, &doc)?.primitives, scene.primitives);
+
+    // 2. Broken independent_unit binding is NOT treated as declared independence.
+    let mut ds_broken = ds_undeclared.clone();
+    ds_broken.study_design = Some(StudyDeclaration {
+        independent_unit: Some(StudySourceRef::Broken { previous_col: Some(0), reason: Some(String::from("deleted")) }),
+        ..StudyDeclaration::default()
+    });
+    let broken_summary = nested_graph_unit_summary_for_sheet(&gs, &ds_broken, &nested).expect("broken summary");
+    assert!(broken_summary.contains("grouping only (independent unit not declared)"), "{broken_summary}");
+
+    // 3. With explicit independent_unit declaration: reports declared independent units separately from 300 observations,
+    //    still omits default 95% CI, and preserves an explicitly chosen 95% CI (`SmallNErrorBars::Show`).
+    let mut ds_declared = ds_undeclared.clone();
+    ds_declared.study_design = Some(StudyDeclaration { independent_unit: Some(StudySourceRef::Column { col: 0 }), ..StudyDeclaration::default() });
+    let mut doc_decl = ProjectDocument::default();
+    doc_decl.add_data_sheet(ds_declared.clone())?;
+    let declared_summary = nested_graph_unit_summary_for_sheet(&gs, &ds_declared, &nested).expect("declared summary");
+    assert!(declared_summary.contains("declared independent units; 300 observations") && !declared_summary.contains("95% CI"), "{declared_summary}");
+    let mut gs_explicit = gs.clone();
+    gs_explicit.spec.series[0].y_error_bars =
+        Some(ErrorBarSpec { metric: ErrorBarMetric::ConfidenceInterval95, small_n: SmallNErrorBars::Show, ..ErrorBarSpec::default() });
+    let explicit_summary = nested_graph_unit_summary_for_sheet(&gs_explicit, &ds_declared, &nested).expect("explicit CI summary");
+    assert!(explicit_summary.contains("95% CI") && explicit_summary.contains("declared independent units; 300 observations"), "{explicit_summary}");
+    let scene_explicit = compile_graph(&gs_explicit, &doc_decl)?;
+    assert!(
+        scene_explicit.primitives.iter().any(|p| matches!(p, ScenePrimitive::PushGroup { id } if id == "error-bars")),
+        "explicitly chosen 95% CI at n = 3 must remain drawn"
+    );
+    let caption_decl = FigureCaptionFacts::resolve(&gs_explicit, &scene_explicit, &doc_decl).render_english();
+    assert!(caption_decl.contains("declared independent units; 300 observations"), "{caption_decl}");
+
+    // 4. Requesting BoxAndWhisker or Violin at n = 3 discloses fallback to unit-mean points and keeps subordinate cloud.
+    for gdo in [
+        GraphicalDataObject::BoxAndWhisker {
+            whiskers: WhiskerMethod::Tukey1_5Iqr,
+            fill_color: Rgba8::rgba(0x44, 0x77, 0xAA, 0xFF),
+            stroke_color: Rgba8::BLACK,
+            show_outliers: true,
+            show_all_points: false,
+        },
+        GraphicalDataObject::Violin {
+            fill_color: Rgba8::rgba(0x44, 0x77, 0xAA, 0xFF),
+            stroke_color: Rgba8::BLACK,
+            clip_to_observed_range: true,
+            show_median_and_quartiles: true,
+            half_violin_with_points: false,
+        },
+    ] {
+        let mut gs_dist = gs.clone();
+        gs_dist.spec.series[0].gdo = gdo;
+        let scene_dist = compile_graph(&gs_dist, &doc)?;
+        assert_eq!(scene_dist.plotted_points.len(), 3);
+        assert!(
+            scene_dist.warnings.iter().any(|w| w.code == "nested_summary_level" && w.message.contains("below n = 5")),
+            "expected disclosed n < 5 fallback warning, got {:?}",
+            scene_dist.warnings
+        );
+        assert!(scene_dist.primitives.iter().any(|p| matches!(p, ScenePrimitive::PushGroup { id } if id == "nested-subordinate-points")));
+    }
+
+    // 5. LegacyV1 preserves saved scenes without injecting nested subordinate observation dots.
+    let mut gs_legacy = gs.clone();
+    gs_legacy.spec.figure_style.profile = FigureStyleProfile::LegacyV1;
+    let scene_legacy = compile_graph(&gs_legacy, &doc)?;
+    assert!(!scene_legacy.primitives.iter().any(|p| matches!(p, ScenePrimitive::PushGroup { id } if id == "nested-subordinate-points")));
+    Ok(())
+}
+
+#[test]
+fn nested_subordinate_observations_expand_auto_y_warn_when_hidden_and_name_mismatched_unit() -> TestResult {
+    use curvebook_chart::{ScenePrimitive, nested_graph_unit_summary_for_sheet};
+    use curvebook_doc::{StudyDeclaration, StudySourceRef};
+    use curvebook_palette::MarkerStyle;
+
+    // 3 units all have mean = 10, but individual observations spread from 0 to 100.
+    let mut nested = NestedTable::new(1, 3, 2)?;
+    nested.row_titles = vec![String::from("Cell 1"), String::from("Cell 2")];
+    nested.groups[0].title = String::from("Treated");
+    nested.groups[0].subcolumn_titles = (1..=3).map(|b| format!("Dish {b}")).collect();
+    for b in 0..3 {
+        nested.groups[0].cells[0][b] = Cell::number(0.0);
+        nested.groups[0].cells[1][b] = Cell::number(20.0 + (b as f64) * 40.0); // max = 100.0
+    }
+    let mut ds = DataSheet::new(SheetId::new("nested-spread"), "Spread", TableArchetype::Nested(nested.clone()))?;
+    ds.study_design = Some(StudyDeclaration {
+        independent_unit: Some(StudySourceRef::Level { col: 0, level_index: None, label: Some(String::from("Cage")) }),
+        ..StudyDeclaration::default()
+    });
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-nested-spread"), &ds)?;
+    gs.spec.series[0].gdo =
+        GraphicalDataObject::AlignedDotPlot { summary: SummaryMeasure::Mean, marker: MarkerStyle::default(), show_crossbar: true };
+
+    // Caption distinguishes large unit means from small observations & names mismatched declared unit.
+    let summary = nested_graph_unit_summary_for_sheet(&gs, &ds, &nested).expect("summary");
+    assert!(summary.contains("large points are unit means; small points are individual observations"), "{summary}");
+    assert!(summary.contains("declared independent unit (Cage)"), "{summary}");
+
+    // Auto Y range includes all subordinate observations up to 100 (no hidden warning).
+    let scene_auto = compile_graph(&gs, &doc)?;
+    assert!(
+        !scene_auto.warnings.iter().any(|w| w.code == "nested_subordinate_observations_hidden"),
+        "auto Y range should include subordinate observations: {:?}",
+        scene_auto.warnings
+    );
+    let y_tick_max = scene_auto
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) if t.anchor == curvebook_chart::TextAnchor::End => t.rich.plain_text().parse::<f64>().ok(),
+            _ => None,
+        })
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(y_tick_max >= 100.0, "expected auto Y axis to reach >= 100, got max tick {y_tick_max}");
+
+    // Manual Y range [0, 30] hides high subordinate observations and emits nested_subordinate_observations_hidden.
+    let mut gs_man = gs.clone();
+    gs_man.spec.y_axis.segments[0].min = Some(0.0);
+    gs_man.spec.y_axis.segments[0].max = Some(30.0);
+    let scene_man = compile_graph(&gs_man, &doc)?;
+    assert!(
+        scene_man.warnings.iter().any(|w| w.code == "nested_subordinate_observations_hidden" && w.message.contains("2 subordinate")),
+        "expected hidden subordinate warning with count 2, got {:?}",
+        scene_man.warnings
     );
     Ok(())
 }

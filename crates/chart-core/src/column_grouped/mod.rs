@@ -30,7 +30,9 @@ pub use items::{
     BoxWhiskerRenderCfg, HalfViolinSpec, KDE_SAMPLES, ReplicateDotCtx, ViolinRenderCfg, emit_half_violin_polygon, emit_replicate_dots_oriented,
     render_box_whisker_obs, render_violin_obs,
 };
-pub use nested::{infer_nested_replicate_noun, infer_nested_unit_noun, nested_graph_unit_summary, pluralize_nested_noun};
+pub use nested::{
+    infer_nested_replicate_noun, infer_nested_unit_noun, nested_graph_unit_summary, nested_graph_unit_summary_for_sheet, pluralize_nested_noun,
+};
 #[doc(hidden)]
 pub use raincloud::{RaincloudRenderCfg, render_raincloud_obs};
 #[doc(hidden)]
@@ -38,7 +40,10 @@ pub use summary_bars::{FloatingBarRenderCfg, render_floating_bar_bounds};
 
 use brackets_cld::{count_active_brackets, item_summary_value, render_cld_labels_oriented, render_pairwise_brackets_oriented};
 use items::{ItemRenderFlags, render_before_after_connectors_oriented, render_single_item_oriented};
-use nested::{NESTED_CAPTION_EXTRA_BOTTOM_PT, extract_nested_items, render_nested_unit_caption};
+use nested::{
+    extract_nested_items, nested_caption_reserved_bottom_pt, render_nested_subordinate_observations, render_nested_unit_caption,
+    split_nested_unit_caption_lines,
+};
 
 use crate::scene::{ChartError, ChartScene, ChartWarning, SourceCellId};
 use crate::xy::{
@@ -522,11 +527,7 @@ pub fn compile_column_or_grouped_graph_with_typography(
         typography,
     );
 
-    let nested_caption = primary_opt.and_then(|primary| match &primary.archetype {
-        TableArchetype::Nested(nested) => nested_graph_unit_summary(graph, nested),
-        _ => None,
-    });
-    let bottom_caption_extra_pt = if nested_caption.is_some() { NESTED_CAPTION_EXTRA_BOTTOM_PT } else { 0.0 };
+    let (nested_caption_lines, bottom_caption_extra_pt) = resolve_nested_caption_lines(graph, primary_opt, scene.width_pt, typography);
 
     let applied_extra_right = if is_horizontal {
         configure_horizontal_plot_rect(
@@ -568,7 +569,8 @@ pub fn compile_column_or_grouped_graph_with_typography(
         ));
     }
 
-    let (cat_vals, mut val_vals, y2_vals) = collect_domain_values(graph, &mut items, &tick_positions, &mut scene.warnings);
+    let (cat_vals, mut val_vals, mut y2_vals) = collect_domain_values(graph, &mut items, &tick_positions, &mut scene.warnings);
+    extend_domain_with_nested_subordinates(graph, &primary.archetype, legacy_v1, &items, &mut val_vals, &mut y2_vals);
     if is_horizontal {
         val_vals.extend(y2_vals.iter().copied());
     }
@@ -646,6 +648,15 @@ pub fn compile_column_or_grouped_graph_with_typography(
     render_before_after_connectors_oriented(scene, &override_idx, primary, &items, connector_axes, &mut bounds, is_horizontal);
 
     let item_legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    if !item_legacy_v1 && let TableArchetype::Nested(nested) = &primary.archetype {
+        render_nested_subordinate_observations(
+            scene,
+            nested,
+            &items,
+            ConnectorAxes { x: cat_axis, y: val_axis, y2: y2_axis.as_ref() },
+            is_horizontal,
+        );
+    }
     render_non_connector_items(
         scene,
         &override_idx,
@@ -672,9 +683,9 @@ pub fn compile_column_or_grouped_graph_with_typography(
         render_pairwise_brackets_oriented(scene, graph, doc, &bounds, is_horizontal, typography);
     }
     let _ = render_legend_and_annotations_with_offset(scene, graph, doc, &legend_items, applied_extra_right, typography)?;
-    if let Some(caption) = nested_caption.as_deref() {
+    if !nested_caption_lines.is_empty() {
         let cld_caption_offset = cld_reserved_bottom_margin_pt(resolved_cld.as_ref().is_some_and(|c| !c.caption.trim().is_empty()));
-        render_nested_unit_caption(scene, caption, cld_caption_offset, typography);
+        render_nested_unit_caption(scene, &nested_caption_lines, cld_caption_offset, typography);
     }
     Ok(())
 }
@@ -1377,6 +1388,57 @@ fn push_grouped_cell(
         stack_group: slot.stack_group,
         cached_unclipped_kde: None,
     });
+}
+
+fn resolve_nested_caption_lines(
+    graph: &GraphSheet,
+    primary_opt: Option<&curvebook_doc::DataSheet>,
+    width_pt: f64,
+    typography: &curvebook_text::ExportTypography,
+) -> (Vec<String>, f64) {
+    let lines = primary_opt
+        .and_then(|primary| match &primary.archetype {
+            TableArchetype::Nested(nested) => nested_graph_unit_summary_for_sheet(graph, primary, nested),
+            _ => None,
+        })
+        .map(|caption| split_nested_unit_caption_lines(&caption, width_pt, typography))
+        .unwrap_or_default();
+    let extra_pt = if lines.is_empty() { 0.0 } else { nested_caption_reserved_bottom_pt(&lines) };
+    (lines, extra_pt)
+}
+
+fn extend_domain_with_nested_subordinates(
+    graph: &GraphSheet,
+    archetype: &TableArchetype,
+    legacy_v1: bool,
+    items: &[CategorySlotItem],
+    val_vals: &mut Vec<f64>,
+    y2_vals: &mut Vec<f64>,
+) {
+    let TableArchetype::Nested(nested) = archetype else {
+        return;
+    };
+    if legacy_v1 {
+        return;
+    }
+    for item in items {
+        let Some(group) = nested.groups.get(item.col_index) else {
+            continue;
+        };
+        let target_axis = if item.bind_to_right_y2 { graph.spec.y2_axis.as_ref() } else { Some(&graph.spec.y_axis) };
+        let has_log = target_axis.is_some_and(|ax| ax.segments.iter().any(|s| is_log_like(s.scale)));
+        let target_vals = if item.bind_to_right_y2 { &mut *y2_vals } else { &mut *val_vals };
+        for row_cells in &group.cells {
+            for cell in row_cells {
+                if let Some(v) = cell.active_number()
+                    && v.is_finite()
+                    && (!has_log || v > 0.0)
+                {
+                    target_vals.push(v);
+                }
+            }
+        }
+    }
 }
 
 fn collect_domain_values(

@@ -21,8 +21,10 @@ pub(crate) fn nested_group_active_unit_count(group: &NestedGroupColumn) -> usize
     group.active_unit_count()
 }
 
-/// Vertical bottom margin (in pt) reserved for the generated nested unit-count caption line.
+/// Vertical bottom margin (in pt) reserved for one generated nested unit-count caption line.
 pub(super) const NESTED_CAPTION_EXTRA_BOTTOM_PT: f64 = 14.0;
+/// Line spacing (in pt) between wrapped nested caption lines.
+const NESTED_CAPTION_LINE_STEP_PT: f64 = 8.5;
 
 pub(super) const fn is_inferential_error_bar(metric: ErrorBarMetric) -> bool {
     matches!(metric, ErrorBarMetric::Sem | ErrorBarMetric::ConfidenceInterval95)
@@ -474,19 +476,221 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
     Some(parts.join("; "))
 }
 
+/// Render subordinate raw replicate observations quietly behind prominent nested unit summaries
+/// (`FIG-A1`, `R38.35`). Uses a deterministic, RNG-free horizontal spread so large cultures (for
+/// example 3 cultures × 100 cells) reveal distribution density without obscuring unit means.
+pub(super) fn render_nested_subordinate_observations(
+    scene: &mut ChartScene,
+    table: &NestedTable,
+    items: &[CategorySlotItem],
+    axes: super::ConnectorAxes<'_>,
+    is_horizontal: bool,
+) {
+    if scene.plot_rect_pt.width <= 0.0 || scene.plot_rect_pt.height <= 0.0 {
+        return;
+    }
+    let clip = scene.plot_rect_pt;
+    let mut emitted_any = false;
+    let mut truncated_count = 0_usize;
+    let mut hidden_count = 0_usize;
+    let group_start_idx = scene.primitives.len();
+    for item in items {
+        let Some(group) = table.groups.get(item.col_index) else {
+            continue;
+        };
+        let n_units = group.biological_unit_count();
+        if n_units == 0 {
+            continue;
+        }
+        let val_axis = if !is_horizontal && item.bind_to_right_y2 { axes.y2.unwrap_or(axes.y) } else { axes.y };
+        let Some((_, center_pt)) = axes.x.map_value(item.x_pos) else {
+            continue;
+        };
+        let half_slot_pt = {
+            let lo = axes.x.map_value(item.x_pos - 0.5 * item.slot_width_data).map(|(_, p)| p);
+            let hi = axes.x.map_value(item.x_pos + 0.5 * item.slot_width_data).map(|(_, p)| p);
+            match (lo, hi) {
+                (Some(a), Some(b)) => curvebook_math::SafeClamp::clamp_or_lo(0.5 * (b - a).abs() * 0.68, 2.0, 28.0),
+                _ => 8.0,
+            }
+        };
+        let dot_color = Rgba8::rgba(item.default_color.r, item.default_color.g, item.default_color.b, 58);
+        let dot_style = MarkerStyle {
+            shape: curvebook_palette::MarkerShape::Circle,
+            fill_mode: curvebook_palette::MarkerFillMode::Filled,
+            size_pt: 2.0,
+            fill_color: dot_color,
+            stroke_color: dot_color,
+            stroke_width_pt: 0.0, // design-token-exempt: borderless subordinate dot has zero stroke width
+        };
+        let denom = n_units.saturating_sub(1).max(1) as f64;
+        let mut obs_emitted = 0_usize;
+        for (r, row_cells) in group.cells.iter().enumerate() {
+            for (b, cell) in row_cells.iter().enumerate() {
+                let Some(val) = cell.active_number() else {
+                    continue;
+                };
+                if !val.is_finite() {
+                    continue;
+                }
+                if obs_emitted >= super::summary_bars::MAX_REPLICATE_MARKERS {
+                    truncated_count += 1;
+                    continue;
+                }
+                let Some((seg_idx, py)) = val_axis.map_value(val) else {
+                    hidden_count += 1;
+                    continue;
+                };
+                let seg_clip = val_axis.segment_clip_rect(clip, seg_idx);
+                // Deterministic cluster around each sub-unit lane + golden-ratio row jitter.
+                let unit_lane = if n_units == 1 { 0.0 } else { (b as f64 / denom - 0.5) * 1.1 };
+                let row_hash = (((r.wrapping_mul(2_654_435_761) ^ b.wrapping_mul(40_503)) & 0xFFFF) as f64) / 65_535.0 - 0.5;
+                let jitter_pt = (unit_lane * 0.55 + row_hash * 0.45) * half_slot_pt;
+                let pt = if is_horizontal { PointPt { x: py, y: center_pt + jitter_pt } } else { PointPt { x: center_pt + jitter_pt, y: py } };
+                if !pt.x.is_finite() || !pt.y.is_finite() {
+                    hidden_count += 1;
+                    continue;
+                }
+                let in_clip = if is_horizontal {
+                    pt.x >= seg_clip.x - 0.5 && pt.x <= seg_clip.right() + 0.5
+                } else {
+                    pt.y >= seg_clip.y - 0.5 && pt.y <= seg_clip.bottom() + 0.5
+                };
+                if !in_clip {
+                    hidden_count += 1;
+                    continue;
+                }
+                crate::emit_marker(&mut scene.primitives, pt, &dot_style, Some(seg_clip));
+                emitted_any = true;
+                obs_emitted += 1;
+            }
+        }
+    }
+    if truncated_count > 0 && !scene.warnings.iter().any(|w| w.code == "nested_subordinate_observations_truncated") {
+        scene.warnings.push(ChartWarning::new(
+            "nested_subordinate_observations_truncated",
+            format!(
+                "subordinate observation overlay capped to {} markers per group ({truncated_count} additional observation(s) not drawn)",
+                super::summary_bars::MAX_REPLICATE_MARKERS
+            ),
+        ));
+    }
+    if hidden_count > 0 && !scene.warnings.iter().any(|w| w.code == "nested_subordinate_observations_hidden") {
+        scene.warnings.push(ChartWarning::new(
+            "nested_subordinate_observations_hidden",
+            format!("{hidden_count} subordinate observation(s) fall outside the current axis range or scale and are not shown"),
+        ));
+    }
+    if emitted_any {
+        scene.primitives.insert(group_start_idx, ScenePrimitive::PushGroup { id: String::from("nested-subordinate-points") });
+        scene.primitives.push(ScenePrimitive::PopGroup);
+    }
+}
+
+/// Generate a nested summary line honoring explicit [`curvebook_doc::DataSheet::study_design`]
+/// independence declarations and separating unit counts from subordinate observation counts
+/// (`FIG-A1`, `R38.35`). Never infers independence from column layout alone.
+#[must_use]
+pub fn nested_graph_unit_summary_for_sheet(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet, table: &NestedTable) -> Option<String> {
+    let base_raw = nested_graph_unit_summary(graph, table)?;
+    let total_observations: usize =
+        table.groups.iter().flat_map(|g| g.cells.iter()).flat_map(|row| row.iter()).filter(|cell| cell.active_number().is_some()).count();
+    let is_legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let base = if !is_legacy_v1 && total_observations > 0 {
+        if base_raw.contains("points are unit means") {
+            base_raw.replace("points are unit means", "large points are unit means; small points are individual observations")
+        } else {
+            format!("{base_raw}; small points are individual observations")
+        }
+    } else {
+        base_raw
+    };
+    let obs_noun = if total_observations == 1 { "observation" } else { "observations" };
+    let scope_note = match sheet.study_design.as_ref().and_then(|d| d.independent_unit.as_ref()) {
+        Some(curvebook_doc::StudySourceRef::Column { col }) if *col < table.groups.len() => {
+            format!("declared independent units; {total_observations} {obs_noun}")
+        }
+        Some(curvebook_doc::StudySourceRef::Column { col }) => {
+            format!("declared independent unit (column {}); {total_observations} {obs_noun}", col + 1)
+        }
+        Some(curvebook_doc::StudySourceRef::Level { label: Some(lbl), .. }) => {
+            format!("declared independent unit ({lbl}); {total_observations} {obs_noun}")
+        }
+        Some(curvebook_doc::StudySourceRef::Level { col, .. }) => {
+            format!("declared independent unit (column {}); {total_observations} {obs_noun}", col + 1)
+        }
+        Some(curvebook_doc::StudySourceRef::Sheet { sheet_id, .. }) => {
+            format!("declared independent unit ({}); {total_observations} {obs_noun}", sheet_id.as_str())
+        }
+        Some(curvebook_doc::StudySourceRef::Broken { .. }) | None => {
+            format!("grouping only (independent unit not declared); {total_observations} {obs_noun}")
+        }
+    };
+    Some(format!("{base}; {scope_note}"))
+}
+
+/// Split a nested bottom caption into multiple lines along `; ` clause boundaries so the
+/// scope/observation disclosure fits cleanly within standard journal figure widths at >= 5 pt.
+pub(super) fn split_nested_unit_caption_lines(caption: &str, canvas_width_pt: f64, typography: &ExportTypography) -> Vec<String> {
+    let max_width_pt = (canvas_width_pt - 12.0).max(40.0);
+    let fits_5pt = |s: &str| curvebook_text::measure_text_pt_with_typography(&RichText::plain(s), 5.0, typography, None).width_pt <= max_width_pt;
+    if fits_5pt(caption) {
+        return vec![caption.to_owned()];
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for clause in caption.split("; ").map(str::trim).filter(|c| !c.is_empty()) {
+        if current.is_empty() {
+            current.push_str(clause);
+            continue;
+        }
+        let candidate = format!("{current}; {clause}");
+        if fits_5pt(&candidate) {
+            current = candidate;
+        } else {
+            lines.push(current);
+            current = clause.to_owned();
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    if lines.is_empty() { vec![caption.to_owned()] } else { lines }
+}
+
+/// Vertical bottom margin (in pt) reserved for `lines` of nested unit-count caption text.
+pub(super) fn nested_caption_reserved_bottom_pt(lines: &[String]) -> f64 {
+    if lines.len() > 1 {
+        NESTED_CAPTION_EXTRA_BOTTOM_PT + NESTED_CAPTION_LINE_STEP_PT * ((lines.len() - 1) as f64)
+    } else {
+        NESTED_CAPTION_EXTRA_BOTTOM_PT
+    }
+}
+
 /// Render the generated nested unit-count caption centered along the bottom margin of `scene`,
-/// scaling font size cleanly on narrow single-column canvases so it never clips outside canvas bounds.
-pub(super) fn render_nested_unit_caption(scene: &mut ChartScene, caption: &str, bottom_offset_pt: f64, typography: &ExportTypography) {
-    let rich = RichText::plain(caption);
-    let font_size_pt = super::brackets_cld::fit_bottom_caption_font_size_pt(&rich, 7.0, scene.width_pt, typography);
+/// wrapping scope disclosures onto a second line when needed and scaling font size cleanly on
+/// narrow canvases so it never clips outside canvas bounds.
+pub(super) fn render_nested_unit_caption(scene: &mut ChartScene, lines: &[String], bottom_offset_pt: f64, typography: &ExportTypography) {
+    if lines.is_empty() {
+        return;
+    }
+    let font_size_pt = lines
+        .iter()
+        .map(|line| super::brackets_cld::fit_bottom_caption_font_size_pt(&RichText::plain(line), 7.0, scene.width_pt, typography))
+        .fold(7.0_f64, f64::min);
     let x = 0.5 * scene.width_pt;
-    let y = (scene.height_pt - 5.0 - bottom_offset_pt.max(0.0)).max(scene.plot_rect_pt.bottom() + 9.0);
-    scene.primitives.push(ScenePrimitive::Text(PositionedText {
-        rich,
-        anchor_pt: PointPt { x, y },
-        anchor: TextAnchor::Middle,
-        font_size_pt,
-        rotation_deg: 0.0,
-        color: Rgba8::rgba(0x4B, 0x55, 0x63, 0xFF),
-    }));
+    let bottom_y = (scene.height_pt - 5.0 - bottom_offset_pt.max(0.0)).max(scene.plot_rect_pt.bottom() + 9.0);
+    let line_step = (font_size_pt * 1.25).max(6.0);
+    let last_idx = lines.len().saturating_sub(1);
+    for (idx, line) in lines.iter().enumerate() {
+        let y = bottom_y - ((last_idx - idx) as f64) * line_step;
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: RichText::plain(line),
+            anchor_pt: PointPt { x, y },
+            anchor: TextAnchor::Middle,
+            font_size_pt,
+            rotation_deg: 0.0,
+            color: Rgba8::rgba(0x4B, 0x55, 0x63, 0xFF),
+        }));
+    }
 }
