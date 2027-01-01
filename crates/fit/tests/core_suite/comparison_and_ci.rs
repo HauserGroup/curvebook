@@ -537,7 +537,13 @@ mod fit_report_clarity_and_null_diag {
         }
 
         let ptab = find_tab(&rs_indep, "nonlinear_parameters");
-        assert!(ptab.footnotes.len() == 2 && ptab.footnotes[1].starts_with("Asymptotic SEs omitted"), "{:?}", ptab.footnotes);
+        assert!(
+            ptab.footnotes.len() == 3
+                && ptab.footnotes[1].starts_with("Asymptotic SEs omitted")
+                && ptab.footnotes[2].starts_with("Fit precision classification:"),
+            "{:?}",
+            ptab.footnotes
+        );
         let footnote = &ptab.footnotes[0];
         assert!(footnote.contains("R² = "), "footnote must use Unicode R²: {footnote}");
         assert!(!footnote.contains("R2 ="), "footnote must not use ASCII R2: {footnote}");
@@ -958,7 +964,7 @@ fn assert_robust_sheet_suppressed(res: &ResultSheet) {
 
     let comp_tab = res.tabs.iter().find(|t| t.kind == ResultTabKind::ModelComparison).unwrap();
     let inf_row = comp_tab.row_labels.iter().position(|l| l == "Inference availability").unwrap();
-    assert_eq!(comp_tab.rows[inf_row][0], ResultCell::Text("Not applicable (NotApplicableInRobustMode)".to_owned()));
+    assert_eq!(comp_tab.rows[inf_row][0], ResultCell::Text("Not applicable in robust mode".to_owned()));
     assert!(comp_tab.rows.iter().flatten().any(|c| c == &na) && comp_tab.footnotes.iter().any(|f| f.contains("NotApplicableInRobustMode")));
     assert!(res.checklist.iter().any(|c| c.status == ChecklistStatus::Info && c.diagnostic_metric.as_deref() == Some("NotApplicableInRobustMode")));
     assert!(!res.checklist.iter().any(|c| c.assumption.contains("Hougaard") || c.assumption.contains("lack of fit")));

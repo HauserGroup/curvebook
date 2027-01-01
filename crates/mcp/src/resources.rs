@@ -833,6 +833,8 @@ struct FilteredResultSheetJson<'a> {
     pairwise_comparisons: &'a [curvebook_doc::PairwiseComparisonRecord],
     fitted_curves: FilteredFittedCurves<'a>,
     eliminated_outliers: &'a [curvebook_doc::SourceCellId],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    fit_precision_classes: &'a [curvebook_doc::DatasetFitPrecision],
     #[serde(skip_serializing_if = "Option::is_none")]
     analyzable_data: Option<&'a DataSheet>,
     checklist: &'a [curvebook_doc::ChecklistItem],
@@ -994,6 +996,7 @@ fn read_result_resource(doc: &ProjectDocument, uri: &str, id_str: &str, query: &
         pairwise_comparisons: &rs.pairwise_comparisons,
         fitted_curves,
         eliminated_outliers: &rs.eliminated_outliers,
+        fit_precision_classes: &rs.fit_precision_classes,
         analyzable_data: rs.analyzable_data.as_ref(),
         checklist: &rs.checklist,
         cell_details: &rs.cell_details,
