@@ -27,11 +27,13 @@ Active tracks grouped by horizon. The planning review uses v0.5.0 (`de6208e13`).
 | **Scientific figures and comparisons** | [R38](#scientific-figures-and-comparisons-r38) | R38.1–2 and R38.43–44 alongside R39 | R38.1–17 and R38.35–44 before 1.0, R38.18–34 in 1.x |
 | **Scientific and everyday foundations** | [R39](#scientific-and-desktop-foundations-r39) | Independent entry points and shared R38 contracts | R39.27 before 1.0 |
 | **Additive capabilities** | [R40](#additive-capabilities-r40) and [R26.12](#r2612-exclusion-sensitivity-comparison-manual-exclusions) | Named producers per item | 1.x |
+| **Publication typography & micro-craft** | [R41](#publication-typography-and-rendering-micro-craft-r41) (`R41.1`–`R41.9`) | Independent (`R41.1` soft-precedes `R41.6`; `R41.5` coordinates with `R38.5`/`R38.9`) | R41.1–5 before 1.0, R41.6–9 in 1.x |
+| **Performance & responsiveness micro-craft** | [R42](#performance-and-responsiveness-micro-craft-r42) (`R42.1`–`R42.7`) | Independent (`R42.3` coordinates with `R38.5`/`R38.6`) | R42.1–4 before 1.0, R42.5–7 in 1.x |
 | **1.0 stability & RC soak** | [`R14.9`](#r149-10-stability-freeze-desktop-triage-and-release-candidate-soak-10-gate) | R38.17 and R39.27 | **1.0 gate** |
 | **1.0 cross-OS desktop QA** | [`R10.24`](#r1024-cross-os-release-candidate-desktop-qa-10-gate) (absorbs `R10.13`) | `1.0.0-rc.1` signed installers on macOS, Windows 11, Linux | **1.0 gate** |
 | **Legal & copyright (administrative)** | [`R12.20`](#r1220-website-privacy-contact-and-institutional-copyright-confirmation) (website privacy contact done; institutional/copyright confirmation separate) | Written institutional / copyright confirmation | Ongoing (administrative track) |
 | **Spec-vs-code gap closure** | [`R34.6`](#r346-wire-headless-transform-simulation-and-welcome-hub-controls-into-the-desktop-gui) and [`R34.7`](#r347-wire-missing-core-statistics-and-curve-fitting-modal-controls-and-engine-completions), [`R34.15`](#r3415-linear-replicatefitmode-contingency-ratios-and-safe-archive-live-recompute) (partial) | See individual dependencies (`R34.1`–`R34.5`, `R34.9`–`R34.14`, `R34.16` done) | R34.6–7 residuals in 1.x, R34.8 done |
-| **Desktop polish & analysis UX** | [`R30.9`](#r309-macos-finder-open-file-delegate-binding-blocked-upstream), [`R31.9`](#r319-contextual-text-toolbar-scientific-text-formatting--toolbarspec-sync), [`R26.12`](#r2612-exclusion-sensitivity-comparison-manual-exclusions) | Independent (`R30.9` blocked on safe `winit`/`eframe` hook; `R10.65` done) | Post-`1.0` (non-blocking) |
+| **Desktop polish & analysis UX** | [`R36.16`](#r3616-show-what-undo-and-redo-changed), [`R30.9`](#r309-macos-finder-open-file-delegate-binding-blocked-upstream), [`R31.9`](#r319-contextual-text-toolbar-scientific-text-formatting--toolbarspec-sync), [`R26.12`](#r2612-exclusion-sensitivity-comparison-manual-exclusions) | Independent (`R30.9` blocked on safe `winit`/`eframe` hook; `R10.65` done) | Post-`1.0` (non-blocking) |
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout) | `R17.7`, `R17.9`, `R17.12`, `R10.33` done | Post-`1.0` (non-blocking) |
 | **Curve comparison & independent-run pooling** | [`R26.17`](#r2617-two-stage-comparison-of-independent-experiment-curves) | Builds on `crates/fit` global fitting | Post-`1.0` (non-blocking) |
 | **GPCR pharmacology** | [`R26.18`](#r2618-gpcr-ligand-bias-workflow-iuphar-review-32) | Builds on `crates/fit` operational models; pairs with `R26.17` | Post-`1.0` (non-blocking) |
@@ -144,7 +146,7 @@ Owner: open · Status: deferred · Was: rust-analyzer pattern review 2026-12-16 
 
 Extend `crates/fit/src/dsl/parser.rs` with recovery token sets and partial `Error` AST nodes so the parser yields a partial syntax tree plus multiple diagnostics on incomplete input instead of stopping at the first syntax error.
 
-- [ ] Trigger when investing in live-as-you-type equation-editor diagnostics, parameter highlighting, or inline autocomplete; preserve strict parser work/memory budgets ([`pitfalls.md` #12](pitfalls.md#12-unbounded-parser-solver-and-control-plane-budgets-and-shutdown-reply-races)).
+- [ ] Trigger when investing in live-as-you-type equation-editor diagnostics, parameter highlighting, or inline autocomplete; preserve strict parser work/memory budgets ([`pitfalls.md` #12](pitfalls.md#12-unbounded-parser-solver-and-control-plane-budgets-and-shutdown-reply-races)). See [`desktop-and-interop-notes.md` §5](implementation/desktop-and-interop-notes.md#5-equation-dsl-editor-guarded-latex-layout-and-dependency-admission-gates) for the pure-function syntax-highlighted / error-underlined `egui` editor and guarded third-party parser admission-gate notes.
 
 ### R37.6 Inline snapshot testing (expect-test) for structured text outputs
 Owner: open · Status: deferred · Was: rust-analyzer pattern review 2026-12-16 (situational) · Depends on: none · Gate: deferred
@@ -1014,6 +1016,121 @@ Owner: open · Status: todo · Depends on: R39.3 · Gate: 1.x · Owns: EW-B57, E
 
 ---
 
+## Publication typography and rendering micro-craft (R41)
+
+Small, self-contained publication-craft PRs (~100–350 LOC each) that build on CurveBook's existing `EqualArea` markers, OpenType `tnum`/kerning shaping, `kurbo::fit_to_bezpath` cubic curve fitting, and vector export backends with zero new UI knobs and zero `.curvebook` schema bumps. Gate visual and metric refinements on `FigureStyleProfile::UnifiedV1` so `LegacyV1` scene equivalence remains intact.
+
+### Before 1.0 (obvious wins)
+
+### R41.1 Wire tabular numerals (`tnum`) across numeric figure surfaces and exports
+Owner: open · Status: todo · Was: typography & rendering micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
+
+- [ ] Add `#[serde(default)] pub tabular_nums: bool` to `PositionedText` (`crates/chart-core/src/scene.rs`) and replace hardcoded `tabular_nums: false` in `crates/text/src/glyph_paths/mod.rs` (`ExportTypographyResolver::shape_export_run`) and `crates/text/src/shaping/ot_shape.rs` measurement so measured width and outlined glyphs match.
+- [ ] Thread `tabular_nums` into embedded-font PDF shaping (`crates/pdf/src/writer/fonts.rs`, currently limited to `FontFamilyKind::GridTabular`), SVG live-text (`font-variant-numeric="tabular-nums"`), and the Vello rasterizer.
+- [ ] Enable `tabular_nums = true` under `UnifiedV1` for Y-axis ticks, colorbar ticks, survival number-at-risk rows, and embedded result/summary tables, preserving `LegacyV1` byte-for-byte.
+
+### R41.2 Axis spine corner crispness at meeting origins and frame corners
+Owner: open · Status: todo · Was: typography & rendering micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
+
+- [ ] Extend spine endpoints by `+0.5 * perpendicular_stroke_w` in `crates/chart-core/src/xy/chrome.rs` (`emit_frame_spines` / `draw_segmented_spine`) only at true meeting corners (`OpenL` origin, `PlainBoxed` all 4 corners, `DualYSecondaryRight` bottom corners) so `LineCap::Butt` spines form crisp square corners at high PDF/SVG zoom.
+- [ ] Leave free outer ends, `OffsetRangeTufte` range-frame endpoints, `OriginCrossing` ends, and interior `AxisBreakGap` endpoints untouched; gate under `UnifiedV1` and add scene-geometry regression tests.
+
+### R41.3 Optical stroke and radius compensation for open/hollow markers
+Owner: open · Status: todo · Was: typography & rendering micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
+
+- [ ] In `crates/chart-core/src/markers.rs` (`emit_marker_with_mode`), under `MarkerSizingMode::EqualArea` (`UnifiedV1`), inset `MarkerFillMode::Open` centerline radii by `0.5 * stroke_w` (clamped so the inner hole stays open, ≥ `0.35 * base_r`) and apply a modest optical stroke boost at small sizes (`3–5 pt`) so hollow markers match the visual weight and outer envelope of filled `EqualArea` markers in print.
+- [ ] Preserve `MarkerSizingMode::LegacyInscribed` and add unit tests across all closed marker shapes and small sizes (`2–6 pt`).
+
+### R41.4 Optical legend swatch spacing and column alignment
+Owner: open · Status: todo · Was: typography & rendering micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
+
+- [ ] Refine swatch slot sizing and placement in `crates/chart-core/src/scales/annotations.rs` (`render_legend_with_placement` and `emit_legend_swatch`) so marker-only and box-only legends tighten their swatch slot rather than leaving an oversized line-width void, while mixed legends keep label X-columns razor-aligned with uniform perceived swatch-to-label spacing.
+- [ ] Keep `auto_legend_box_width_pt`, `auto_legend_reserve`, and `right_gutter_for_guides` in sync so wrapped labels never clip against the legend frame.
+
+### R41.5 True thin spaces (`U+2009`), en-dashes (`U+2013`), and italic statistical symbols
+Owner: open · Status: todo · Was: typography & rendering micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
+
+- [ ] Switch `EngineeringSiOptions::chart_ticks()` (`crates/text/src/number.rs`) and figure number-unit pairs (`−1 k`, `10 µM`, `89 mm`) from ASCII spaces to `U+2009` thin space, verifying non-tofu glyph advance across Vello, outlined SVG/PDF, and embedded-font PDF (with scaled-space fallback when a user font lacks `U+2009`).
+- [ ] Standardize numeric range labels on `U+2013` en-dashes (`1.2–3.4`) and apply `SpanSlope::Italic` consistently to single-letter statistical symbols (*n*, *p*/*P*, *t*, *F*, *R*²) across brackets (`brackets_cld.rs`), fit summaries (`fit_summary.rs`), and auto-generated captions/axis titles (coordinating prose spans with `R38.5`/`R38.9`) while keeping `RichText::plain_text()` intact.
+
+### 1.x
+
+### R41.6 Optical alignment for horizontal minus signs and vertical log superscripts
+Owner: open · Status: todo · Was: typography & rendering micro-craft audit 2027-01-01 · Depends on: R41.1 · Gate: 1.x
+
+- [ ] For unrotated (`rotation_deg == 0.0`) centered horizontal axis ticks starting with `U+2212` (`−`), shift `anchor_pt.x` left by `0.5 * width_pt("−")` so ticks sit visually centered under the digit rather than the combined sign+digit width (`crates/chart-core/src/xy/chrome.rs`, `cartesian.rs`).
+- [ ] On vertical `PowerOfTenSuperscript` log axes (`10⁻⁶`, `10⁰`, `10³`), measure the segment's maximum superscript width and align all `10` bases vertically rather than letting varying superscript widths shift `10` horizontally, updating `cartesian.rs` left-margin reservation accordingly.
+
+### R41.7 Curvature-adaptive fit sampling, asymptote breaks, and cubic band edges
+Owner: open · Status: todo · Was: typography & rendering micro-craft audit 2027-01-01 · Depends on: none · Gate: 1.x
+
+- [ ] Augment `build_curve_overlay_x_grid` (`crates/fit/src/solver/curves.rs`) with bounded recursive midpoint refinement near high-curvature regions (steep Hill/IC₅₀ inflections, rapid exponential decay) under a strict per-curve evaluation budget, feeding the existing `fit_polyline_to_cubics` (`crates/chart-core/src/xy/fit_overlay.rs`).
+- [ ] Emit explicit discontinuity/asymptote breaks when `eval` returns `None`/non-finite or crosses a sign-flipping vertical pole so `fit_overlay.rs` flushes runs cleanly instead of bridging across asymptotes, and upgrade `emit_band_geometry` to emit cubic-fitted CI/prediction band boundaries under `UnifiedV1`.
+
+### R41.8 Hairline background halo / knockout strokes on dense overlays
+Owner: open · Status: todo · Was: typography & rendering micro-craft audit 2027-01-01 · Depends on: none · Gate: 1.x
+
+- [ ] Pass resolved opaque plot background color (`Option<Rgba8>`, `None` on transparent exports) into `xy/fit_overlay.rs`, `column_grouped/summary_bars.rs`, and `column_grouped/items.rs`, emitting a subtle background-colored knockout stroke (`stroke_w + 1.5 pt`, round cap/join, clipped to plot rect) beneath fitted curves, summary crossbars, and median bars over dense scatter/beeswarm clouds under `UnifiedV1`.
+- [ ] Suppress knockout halos automatically whenever the plot background is transparent (`alpha < 255`) so dark-slide exports never show white ghost outlines.
+
+### R41.9 Dash-pattern phase and endpoint symmetry for reference lines and gridlines
+Owner: open · Status: todo · Was: typography & rendering micro-craft audit 2027-01-01 · Depends on: none · Gate: 1.x
+
+- [ ] Add `#[serde(default)] pub dash_offset_pt: f64` to `StrokePaint` (`crates/chart-core/src/scene.rs`) and thread it through SVG (`stroke-dashoffset`), PDF (`[...] phase d`, including quantized phase in `path_state.dash`), and Vello (`kurbo::Stroke::with_dashes`), documenting the GDI `ExtCreatePen` fallback in EMF.
+- [ ] Center dash phase on straight reference lines, threshold lines, and gridlines (`xy/chrome.rs`, `scales/ticks.rs`) so dashes terminate symmetrically at axis spines without awkward 1 pt stubs.
+
+---
+
+## Performance and responsiveness micro-craft (R42)
+
+Subtle, zero-UI-knob performance refinements that build on CurveBook's existing `Arc<UndoEntryInner>` deltas, `TrLoopScratch` solver buffers, `CB-1159` XY polyline decimator, and `PdfPathGraphicsState`/`PdfNum` PDF stream optimization (already shipped). Each item is self-contained, preserves exact numerical/export semantics, and targets instant responsiveness on large datasets (10k–100k points).
+
+### Before 1.0 (obvious wins)
+
+### R42.1 Subnormal and asymptotic early-outs across special functions (`crates/math`)
+Owner: open · Status: todo · Was: performance micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
+
+- [ ] Audit `crates/math/src/special/{bessel,erf,gamma,inc_beta,inc_gamma,hypergeom}` for extreme subnormal, near-zero, and large-argument series/continued-fraction cliffs (mirroring the `#818` `confluent_u(1e-308, ...)` fix) and add analytically justified early-outs with documented tolerances (`D1`).
+- [ ] Add bounded-latency regression tests exercising subnormal (`f64::MIN_POSITIVE`, `1e-308`), huge (`1e100`, `1e308`), and boundary inputs across all audited special functions without altering valid finite results.
+
+### R42.2 Fast spatial hit-testing for dense scatter and beeswarm hover
+Owner: open · Status: todo · Was: performance micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
+
+- [ ] Replace the linear `O(N)` scan in `ChartScene::hit_test_point` (`crates/chart-core/src/scene.rs`) with a lazy compact spatial index (uniform grid or X-sorted binary search) for large point clouds (`plotted_points.len() >= 256`) so pointer hover over 50,000+ points completes in microseconds with identical tie-breaking semantics.
+- [ ] Keep `HoverMetaMode::Disabled` export compiles zero-overhead and add parity + 50k-point benchmark/regression tests.
+
+### R42.3 Revision-gated `FigureCaptionFacts` and `FigureDescription` caching
+Owner: open · Status: todo · Was: performance micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
+
+- [ ] Cache resolved `FigureCaptionFacts` and `FigureDescription` keyed by source `DataSheet` / `ResultSheet` / `GraphSpec` revision (and scene/style fingerprint) across `crates/ui-egui/src/egui_shell/inspect_bridge/snapshot.rs` and `crates/engine/src/services/inspect.rs` so plain repaints, hover moves, and focus changes never recompute captions or AccessKit figure descriptions.
+- [ ] Verify cache invalidation on data edits, analysis recomputes, and graph style/axis mutations with unit tests.
+
+### R42.4 SVG `<defs>` marker symbols and grouped `<g>` paint styles
+Owner: open · Status: todo · Was: performance micro-craft audit 2027-01-01 · Depends on: none · Gate: before 1.0
+
+- [ ] Deduplicate repeated scatter/beeswarm marker shapes in `crates/svg/src/writer/` (mirroring `GlyphDefRegistry`) by emitting each canonical marker geometry once in `<defs>` and stamping `<use href="#m…" x="…" y="…"/>` inside a single styled `<g>` per shared paint state.
+- [ ] Verify 5–10× SVG size reduction on 10,000-point scatter plots and pixel-identical rasterization parity in SVG validation tests.
+
+### 1.x
+
+### R42.5 Scratch-buffer reuse in bootstrap loops and remaining solver outer loops
+Owner: open · Status: todo · Was: performance micro-craft audit 2027-01-01 · Depends on: none · Gate: 1.x
+
+- [ ] Hoist and reuse resample, sorted-copy, and quantile scratch buffers across the 10,000-draw inner loops in `crates/stats/src/bootstrap.rs` (percentile, BCa, and Harrell–Davis bootstrap CIs).
+- [ ] Audit remaining outer-loop Jacobian/QR allocations in `crates/fit/src/solver/lm.rs` (complementing existing `TrLoopScratch` and `DeltaMeanSeScratch`) to eliminate per-iteration heap churn when fitting batch curves.
+
+### R42.6 Frame-reused `ChartScene` and `Path2D` buffers during interactive drags
+Owner: open · Status: todo · Was: performance micro-craft audit 2027-01-01 · Depends on: none · Gate: 1.x
+
+- [ ] Add reusable `ChartScene` / `Path2D` buffer clearing and capacity retention across frames in `crates/chart-core` and `crates/render` during continuous inspector slider scrubs and axis-bound drags so interactive 120 Hz redraws avoid allocator jitter while preserving exact output equality with fresh compiles.
+
+### R42.7 Preview-only sub-pixel LOD for dense scatter, area, and step series
+Owner: open · Status: todo · Was: performance micro-craft audit 2027-01-01 · Depends on: none · Gate: 1.x
+
+- [ ] Extend the existing `CB-1159` XY connecting-line decimator (`crates/chart-core/src/xy/series_paths.rs`) with explicit preview-only sub-pixel LOD for dense scatter clouds, area/band fills, and survival step polylines during desktop raster preview, while guaranteeing full exact coordinates for vector SVG/PDF export.
+
+---
+
 ## Post-Beta & deferred backlog
 
 ### R17.8 Import OpenReadout plate reads with well provenance
@@ -1031,14 +1148,44 @@ Kinetic and spectral reads can follow once the endpoint path is verified. Extend
 ### R30.9 macOS Finder open-file delegate binding (blocked upstream)
 Owner: open · Status: blocked · Was: code audit 2026-12-04 (`CB-183`, sole remaining open finding when `docs/audit/` was retired 2026-12-08) · Depends on: safe `NSApplicationDelegate` hook in `winit` / `eframe` · Gate: none (post-Beta)
 
-The safe startup file queue, URL parser, and warm-launch routing seam landed in `R30.4` (`apps/curvebook/src/mac_menu.rs`), but actual macOS Finder double-click / Open With events (`application:openFile:` / `openURLs:`) cannot be bound while `#![forbid(unsafe_code)]` is enforced and `winit 0.30.13` / `eframe 0.38` expose no safe delegate hook.
+The safe startup file queue, URL parser, and warm-launch routing seam landed in `R30.4` (`apps/curvebook/src/os_open_file.rs`), but actual macOS Finder double-click / Open With events (`application:openFile:` / `openURLs:`) cannot be bound via a custom `NSApplicationDelegate` while `#![forbid(unsafe_code)]` is enforced and `winit 0.30.13` / `eframe 0.38` expose no safe delegate hook. See [`desktop-and-interop-notes.md` §1](implementation/desktop-and-interop-notes.md#1-macos-finder-open-file-dock-quit-and-native-window-menu) for a candidate safe `NSAppleEventManager` path (`fmv-macos-events`, `MIT OR Apache-2.0`, pending licence/source audit) alongside Dock Quit activation and `set_as_windows_menu_for_nsapp()` + main-thread AppKit menu verification.
 
-- [ ] Bind native macOS `application:openFile:` / `openURLs:` events to the existing `R30.4` intake queue once upstream `winit` / `eframe` exposes a safe hook, and verify cold-launch and warm-launch Finder double-click on a signed macOS bundle.
+- [ ] Bind native macOS open-document events (`kAEOpenDocuments` via an audited safe `NSAppleEventManager` crate, or `application:openFile:` / `openURLs:` once upstream `winit` / `eframe` exposes a safe hook) to the existing `R30.4` intake queue, register the macOS `Window` submenu via `set_as_windows_menu_for_nsapp()`, and verify cold-launch and warm-launch Finder double-click on a signed macOS bundle.
 
 ### R10.65 GUI polish backlog from the screenshot loop
 Owner: maintainers · Status: done — #378, #392–#396, #503, #504, #513, #515, #603, #718, #719, #721 · Was: GUI polish loop 2026-12-05; Design Philosophy pass 2026-12-13–15 · Depends on: none · Gate: none (post-Beta)
 
 All screenshot-loop and Design Philosophy polish items landed (final 14 items in #718, #719, and #721); the working `docs/gui-polish-inbox.md` backlog is retired and preserved in git history.
+
+### R36.16 Show what Undo and Redo changed
+Owner: open · Status: todo · Depends on: R36.12 (done) · Gate: post-1.0 (non-blocking)
+
+A scientist edits a value, moves to another cell and presses Undo. They should be able to identify the restored value without losing their place. Start with one visible data cell and one short, localized status message such as “Undid edit to B12”. Redo should identify the same cell. The cue must never imply that linked analyses have finished recalculating.
+
+#### First implementation
+
+- [ ] **Identify the completed action.** Trace menu, shortcut (including alternate Redo), palette and existing Undo affordances through the UI command paths in [app_commands.rs](../crates/ui-egui/src/app_commands.rs). After pending edits have been resolved, capture the relevant `Session::undo_metadata()` or `redo_metadata()` immediately before the history operation. Publish feedback once, only after a successful mutation and any enclosing group commits. Keep editor-local undo, cancelled drafts, empty history, errors and rollbacks silent.
+- [ ] **Resolve one trustworthy target.** Start with the [single-cell delta](../crates/engine/src/undo.rs) for `table.setCell`. Verify sheet ID, row, column and subcolumn against the resulting table. Use the grid's own mapping for displayed addresses, including replicate subcolumns. Grouped edits can inherit a leading command and merge bounded, independently deduplicated target lists. Never infer a unique delta from list lengths, zip sheets to objects or report a count from those lists. If the UI cannot distinguish a delta from a group, add a read-only typed engine accessor for the actual history payload. Keep execution through the existing engine commands.
+- [ ] **Preserve context.** Paint only in the focused pane when the verified cell is visible. For a known off-screen target, give the sheet and address in the status area. For ambiguous, removed or grouped targets, use a localized action summary without guessing an address. Never change selection, focus, scroll position or active sheet to show feedback. Avoid a second notice when the invoking control already confirms the same action.
+- [ ] **Keep the cue transient.** Use an accent outline and subtle tint behind legible text, preserving focus, selection, exclusion and Find marks. Show immediately, hold for a proposed 500 ms, then fade within the [motion limit](design-language.md#9-motion) of 150 ms. Under Reduce Motion hold the same static indication and clear it instantly. Expose the message through AccessKit once, independently of paint timing. Give the text the usual status-message lifetime.
+- [ ] **Bound the work.** Keep one transient cue per window. Replace it on rapid Undo/Redo and clear it on unrelated mutations, pane or sheet changes and project reset. Schedule a wake-up at the end of the hold, repaint only during the fade and stop on expiry. Avoid full-table scans and document clones. Keep overlays out of project files, undo history, recovery journals, chart scenes and exports.
+
+#### Evidence before landing the implementation
+
+| Exercise | Required result |
+|---|---|
+| Edit a replicate, move selection, undo by keyboard and redo from the menu | The right subcolumn changes, the address matches the visible cue, and focus and selection stay put. Compare values and history depth with a fresh engine session. |
+| Undo a paste, a multi-sheet group or a change outside the viewport | No guessed target, false count, forced navigation or stale highlight. Include a group with repeated edits to one coordinate. |
+| Cancel an inline edit, fail a command, repeat Undo/Redo rapidly, then reopen a different project with the same sheet ID | Only committed operations produce feedback. The newest cue wins and none leaks into the reopened project. |
+| Inspect at onset, hold, fade and expiry with controlled time | Verify normal and reduced motion, light and dark themes, keyboard focus, a long translation and no idle repaint loop. Pair any screenshot with same-state AccessKit inspection under [I9.1](interface-design.md#91-known-accessibility-failure-modes). |
+
+Extend an existing [five-stage workflow](extending.md#writing-a-workflow-test) through rendered controls and add focused tests for timing and ambiguous history entries. Compare the prototype with status text alone on a dense table. Keep the visual cue only if reviewers can locate the changed cell more easily without confusing it with selection.
+
+#### Follow-ups to evaluate separately
+
+1. Reuse the cue for explicit Find jumps and linked-sheet navigation while preserving existing persistent match highlighting. Give exclusion and restoration feedback only when the affected observations are known. Require stable source identities before cross-highlighting graphs and grids.
+2. Audit remaining dialog friction, lost navigation state and UI-thread stalls. Reuse the existing [200 ms busy-card delay](../apps/curvebook/src/gui_window/background_task.rs) and cancellation policy. Review file exports separately because cancellation must preserve atomic writes.
+3. Prototype a 120–150 ms viewport-only Fit or reveal transition on dense layouts if orientation remains a problem. Direct input interrupts immediately. Keep wheel zoom, panning and panel toggles instant. Never animate between scientific values, fitted curves or axis results.
 
 ### R31.9 Contextual `Text` toolbar, scientific text formatting & toolbar/spec sync
 Owner: open · Status: todo · Was: desktop shell sanity check 2026-12-11 · Depends on: none · Gate: post-Beta (non-blocking)
@@ -1114,7 +1261,7 @@ Owner: open · Status: deferred · Gate: deferred
 
 Graph freezing, layout and lab sharing now have owners in R40.55–62. R38.42 owns scaled vector output. The existing external donor route uses `sheet.applyPipeline` with `.curvebook`, `.cbtemplate` or `.curvebook.d/`. A separate `.cbmethod` needs demonstrated unmet demand.
 
-- [ ] Reassess ruler guides, paginated table printing, black-only print, cell highlights, additional TIFF and greyscale vector choices, multi-page PDF and managed lab preferences. Keep drawing suites, contact sheets and tiled poster printing out of scope.
+- [ ] Reassess ruler guides, paginated table printing (see [`desktop-and-interop-notes.md` §4](implementation/desktop-and-interop-notes.md#4-paginated-table-printing-r242) for the shared paper-size catalog and headless pagination architecture), black-only print, cell highlights, additional TIFF and greyscale vector choices, multi-page PDF and managed lab preferences. Keep drawing suites, contact sheets and tiled poster printing out of scope.
 
 ### R24.3 Workflow specification backlog & full visual parity audit (post-Beta)
 Owner: open · Status: deferred · Was: reference-coverage audit 2026-11-26 (Cluster 7; deferred post-Beta) · Gate: deferred · Est. note: 16–28 h
@@ -1187,5 +1334,6 @@ Items explicitly deferred, parked, or unlikely:
 - **Deferred 2026-12-11 desktop UI & website nitpicks:**
   - Top-toolbar header polish: subtle semantic hover tint on toolbar icons + red/`error_bg` destructive hover (`#44`), and subordinating toolbar group captions (`File`, `Sheet`, …) below clickable action labels (`#45`).
   - Maybe / revisit later: `Open Example` duplication in the `File` toolbar group (`#8`), self-deprecating humor in the homepage `"We know it’s Beta."` callout (`#14a`), and splitting field-level tooltips (on left labels) from statistical enum option-definition tooltips (`#54`).
-- **Translated READMEs, Plugin SDK / dynamic plugins, multi-project in-window document tabs / multi-window tiling, and external corpus mining:** deferred post-`1.0`.
+- **Translated READMEs, Plugin SDK / dynamic plugins, multi-project in-window document tabs / multi-window tiling (see [`desktop-and-interop-notes.md` §6.7](implementation/desktop-and-interop-notes.md#67-native-multi-window-blueprint-on-stock-egui-immediate-viewports) for a stock-`egui` Immediate Viewports blueprint), and external corpus mining:** deferred post-`1.0`.
 - **Color, Gradients & Print CMYK (Typst audit, parked 2026-12-16):** ICC-calibrated CMYK conversion (`moxcms` + CC0 Compact-ICC-Profile `CGATS TR 001-1995` replacing device-dependent GCR in `crates/palette/src/space.rs`), PDF `Separation` spot colors, adaptive dyadic bisection for perceptual OkLab/OkLCH gradients in SVG/PDF, and sharp-stop discrete gradients (`Gradient::sharp`). Deferred until journal print-CMYK fidelity, spot inks, or perceptual gradient banding are requested by users.
+- **Desktop, interop & editor engineering follow-ups ([quick index](implementation/desktop-and-interop-notes.md#quick-index), recorded 2026-12-30):** Opportunistic fixes and post-`1.0` hardenings documented outside `R30.9` / `R24.2` / `R37.5`, grouped by horizon: quick fixes (`Shift+Space` shadowing, grid CJK `IMEOutput`, inline `TextEditState` reset, macOS `Window` menu & `CFBundleLocalizations`, print-worker shutdown drain, Windows `SystemRoot` validation), host/GPU/Linux polish (`wgpu`/font sweeps, `log::` -> `startup.log`, Linux `zbus` `System` theme & Wayland CSD), interop & grid QoL (magic-byte sniffing, `.ods`, CSV `sep=`, HTML paste, Copy as Markdown, active-row highlight, touch pan, byte-budgeted caches), and automation/tooling (`agent-connection.json`, CLI completions/man pages, `egui_kittest`, corpus/bench diagnostics, no-install MSI preview).
